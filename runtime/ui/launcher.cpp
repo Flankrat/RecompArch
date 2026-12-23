@@ -52,6 +52,7 @@
 #include "../input/xbox_mapping.h"
 
 #include <imgui.h>
+#include <imgui_internal.h>   // (ImGui::GetFocusID: where the keyboard's cursor is)
 #include <imgui_impl_dx11.h>
 #include <atomic>
 #include <cfloat>
@@ -73,6 +74,7 @@ void ImGui_ImplDX11_SetSwapChainDescs(const DXGI_SWAP_CHAIN_DESC* desc_templates
 #include <fstream>
 #include <format>
 #include <thread>
+#include <utility>
 
 namespace fs = std::filesystem;
 
@@ -226,6 +228,7 @@ struct State
     std::vector<fs::path> foundFolders;    // the added folders ("Games found" is open while there are any)
     std::vector<FoundGame> found;
     bool foundReady = false;               // the scan that reads them has finished
+    bool foundCursor = false;              // the keyboard's cursor goes to its first row
     bool buildAllAuto = false;   // opened by itself after an update: closes again if no game needs building
     // after an update, the games built by the older version are first checked for whether
     // their code changed at all (GameBuildMode::Check): checking now, and done for this window
@@ -239,6 +242,8 @@ struct State
     GameListView view = GameListView::List;
     char filter[64] = {};                  // the list's search box
     std::string console;                   // only this console's games are listed (the list beside them); "": all
+    bool toConsoles = false;               // the cursor goes to that list (Left from the games)
+    ImGuiID leftFrom = 0;                  // the game Left was pressed on in the last frame
     int showTab = -1;                      // a tab of the chosen game to open next frame (0 Play, 1 Settings, 2 Mods)
     fs::path data;                  // the chosen one (gameDir itself while nothing is installed)
     DataStatus status = DataStatus::Missing;   // what the quick check found there
@@ -1928,7 +1933,7 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
         // the consoles beside the games, once there are enough of them (DrawConsoleList)
         const bool enough = ConsolesWithGames(st).size() >= kConsoleListFrom;
         if (ImGui::MenuItem("Console list", nullptr, g_config.consoleList && enough, enough))
-            Config_ChangeGlobal([](Config& c) { c.consoleList = !c.consoleList; });
+            Config_ChangeGlobal([on = !g_config.consoleList](Config& c) { c.consoleList = on; });
         if (!enough && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("Shown once you have games of %d consoles or more; with fewer, sort by the Console column.",
                               (int)kConsoleListFrom);
@@ -1936,7 +1941,7 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
         // (Dolphin's "Download Game Covers from GameTDB.com"; ui/covers.h)
         if (ImGui::MenuItem("Box art", nullptr, g_config.gameCovers))
         {
-            Config_ChangeGlobal([](Config& c) { c.gameCovers = !c.gameCovers; });
+            Config_ChangeGlobal([on = !g_config.gameCovers](Config& c) { c.gameCovers = on; });
         }
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Shows each GameCube and Wii game's case cover in the list and grid, downloaded once "
@@ -1951,7 +1956,7 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
 #ifndef __ANDROID__
         if (hub)
         {
-            // updates from the project's GitHub releases (updater.h)
+            // updates from the project's releases (updater.h)
             ImGui::Separator();
             UpdateState us = Updater_State();
             bool working = us == UpdateState::Checking || us == UpdateState::Downloading || us == UpdateState::Preparing;
@@ -1962,7 +1967,7 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
             }
             if (ImGui::MenuItem("Check for updates at start", nullptr, g_config.checkUpdates))
             {
-                Config_ChangeGlobal([](Config& c) { c.checkUpdates = !c.checkUpdates; });
+                Config_ChangeGlobal([on = !g_config.checkUpdates](Config& c) { c.checkUpdates = on; });
             }
         }
 #endif
@@ -2046,6 +2051,11 @@ void DrawConsoleList(State& st, const std::map<std::string, int>& consoles)
         ImGui::PushID(label);
         const bool on = st.console == console;
         if (ImGui::Selectable("##console", on)) st.console = console;
+        if (on && st.toConsoles)
+        {
+            ImGui::SetKeyboardFocusHere(-1);
+            st.toConsoles = false;
+        }
         const bool lit = ImGui::IsItemHovered() || ImGui::IsItemFocused();   // (grey on the bright highlight can't be read)
         // (right click: the console's page)
         if (const ConsoleInfo* c = Console_ByName(console); c && ImGui::BeginPopupContextItem())
@@ -2123,15 +2133,22 @@ void DrawLibrary(State& st, bool& play)
     const std::map<std::string, int> consoles = ConsolesWithGames(st);
     const bool side = g_config.consoleList && consoles.size() >= kConsoleListFrom;
     if (!side || !consoles.count(st.console)) st.console.clear();   // (its last game is gone, or the list is hidden)
-    if (side && ImGui::GetContentRegionAvail().x < ImGui::GetFontSize() * 40)
+    const bool beside = side && ImGui::GetContentRegionAvail().x >= ImGui::GetFontSize() * 40;
+    if (side && !beside)
         DrawConsoleChoice(st, consoles);
-    else if (side)
+    else if (beside)
     {
         DrawConsoleList(st, consoles);
         ImGui::SameLine();
     }
     GameListAction act = GameList_Draw(st.list, current, st.view, st.filter, *st.filter ? "" : st.console.c_str(), 0,
                                        ImGui::GetContentRegionAvail().y);
+    // Left from the games goes to the consoles beside them, onto the one chosen. (By itself the cursor
+    // finds only what lies beside the middle part of the games, and a list of 5 to 10 consoles ends
+    // above it.) From a game only when Left has no other game to go to.
+    const bool left = beside && (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) || ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft));
+    st.toConsoles = beside && ((left && act.framed) || (st.leftFrom && act.inside && ImGui::GetFocusID() == st.leftFrom));
+    st.leftFrom = left && act.inside ? ImGui::GetFocusID() : 0;
     bool busy = st.verifying || BuildingShown(st);
     // (no switching while a check or build of the chosen game runs)
     int pick = act.selected >= 0 ? act.selected : act.activated >= 0 ? act.activated : act.properties >= 0 ? act.properties : -1;
@@ -2230,25 +2247,40 @@ void DrawFoundGames(State& st)
                 {
                     const FoundGame& f = st.found[i];
                     const std::string file = PathUtf8(f.file);
+                    const char* why = FoundGame_Why(f.state);
                     ImGui::TableNextRow();
                     ImGui::TableNextColumn();
+                    // (the row can be picked only so that the keyboard and a controller get to it: that
+                    // scrolls the list, and shows the file and the reason as pointing at it does)
+                    ImGui::PushID(i);
+                    ImGui::Selectable("##row", false, ImGuiSelectableFlags_SpanAllColumns);
+                    if (i == 0 && st.foundCursor)
+                    {
+                        ImGui::SetKeyboardFocusHere(-1);
+                        st.foundCursor = false;
+                    }
+                    const bool lit = ImGui::IsItemHovered();   // (the row the cursor is on, too)
+                    if (lit) ImGui::SetTooltip("%s%s%s", file.c_str(), *why ? "\n" : "", why);
+                    ImGui::SameLine(0, 0);
                     ImGui::TextUnformatted(f.title.empty() ? PathUtf8(f.file.filename()).c_str() : f.title.c_str());
-                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", file.c_str());
+                    ImGui::PopID();
                     ImGui::TableNextColumn();
                     ImGui::TextUnformatted(f.console.c_str());
                     ImGui::TableNextColumn();
                     if (f.state == FoundGame::State::Ready)
                         ImGui::TextColored(ImVec4(0.45f, 0.80f, 0.40f, 1), "%s", FoundGame_StateText(f.state));
+                    else if (lit)
+                        ImGui::TextUnformatted(FoundGame_StateText(f.state));   // (grey on the highlight can't be read)
                     else
                         ImGui::TextDisabled("%s", FoundGame_StateText(f.state));
-                    if (const char* why = FoundGame_Why(f.state); *why && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", why);
                 }
             ImGui::EndTable();
         }
         if (!ready.empty())
         {
             // (Build all games, with these ticked: the player still chooses and starts it there)
-            ImGui::BeginDisabled(st.verifying || Building(st) || st.buildAllFinding);
+            // (nor while Build all works, also when it is only installing: it would show its running list)
+            ImGui::BeginDisabled(st.verifying || Building(st) || BuildQueue_Active() || st.buildAllFinding);
             if (ImGui::Button("Install and build..."))
             {
                 OpenBuildAll(st, {}, &ready);
@@ -2810,7 +2842,7 @@ void DrawUpdate(State& st)
     switch (us)
     {
     case UpdateState::Idle:
-    case UpdateState::Checking: ImGui::TextUnformatted("Looking for a newer release on GitHub..."); break;
+    case UpdateState::Checking: ImGui::TextUnformatted("Looking for a newer release..."); break;
     case UpdateState::UpToDate: ImGui::TextColored(green, "You have the newest version (%s).", g_version); break;
     case UpdateState::Failed:
         ImGui::TextUnformatted(u.version.empty() ? "Couldn't find out whether there is a newer version." : "The update didn't work.");
@@ -2828,7 +2860,7 @@ void DrawUpdate(State& st)
             ImGui::TextWrapped("%s", u.notes.empty() ? "(no notes)" : u.notes.c_str());
         ImGui::EndChild();
         // how it would be installed, and how far that is
-        if (u.filesUrl.empty())
+        if (u.sources.empty())
             ImGui::TextColored(amber, "This release can only be downloaded from its page.");
         else if (us == UpdateState::Available)
             ImGui::TextDisabled("Only the files that changed are downloaded: %.1f MB at most.", u.zipSize / (1024.0 * 1024.0));
@@ -2851,7 +2883,7 @@ void DrawUpdate(State& st)
     if (us == UpdateState::Available)
     {
         const bool busy = HubGame_Running() || Building(st) || st.verifying;
-        ImGui::BeginDisabled(busy || u.filesUrl.empty());
+        ImGui::BeginDisabled(busy || u.sources.empty());
         if (ImGui::Button("Download and install")) Updater_StartInstall();
         ImGui::EndDisabled();
         if (busy && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
@@ -2916,7 +2948,8 @@ void DrawCredits(State& st)
     if (!st.creditsOpen) return;
     static std::vector<CreditEntry> entries;
     static fs::path folder;   // where CREDITS.md is: the program's folder, or the source checkout of a development build
-    if (entries.empty())
+    static bool looked = false;
+    if (!std::exchange(looked, true))
         for (const fs::path& dir : { Platform_ExeDir(), fs::path(AppInfo::kSourceDir) })
         {
             std::ifstream f(dir / "CREDITS.md", std::ios::binary);
@@ -3340,7 +3373,7 @@ void DrawStatusBar(State& st)
                 ImGui::SetTooltip("%s", tip.c_str());
             }
         }
-    // a newer release on GitHub (updater.h)
+    // a newer release (updater.h)
     if (kGameCount > 1)
     {
         UpdateState us = Updater_State();
@@ -3359,6 +3392,13 @@ void DrawStatusBar(State& st)
             ImGui::TextColored(ImVec4(0.45f, 0.8f, 1.0f, 1), "%s %s%s", what, u.version.c_str(), u.sameVersion ? " (updated build)" : "");
             ImGui::SameLine();
             if (ImGui::SmallButton(us == UpdateState::Ready ? "Restart" : "Update...")) st.updateOpen = true;
+        }
+        else if (Updater_NeedsAttention())   // (update information that can't be trusted, or old ones only)
+        {
+            ImGui::SameLine();
+            ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.30f, 1), "  |  Problem with updates:");
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Details...")) st.updateOpen = true;
         }
     }
     // a report just sent (PollReportSend: dismissed by itself)
@@ -3795,8 +3835,8 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             for (const LibraryImage& i : st.images) images.push_back({ i.path, i.id });
             std::vector<KnownGame> games;
             for (const GameListEntry& e : st.list) games.push_back({ e.id, e.title, e.console, e.image, !e.data.empty(), e.unplayable });
-            st.found = FoundGames_List(st.foundFolders, images, Library_Unknown(), Library_Crashed(), games);
-            st.foundReady = true;
+            st.found = FoundGames_List(st.foundFolders, images, Library_Unknown(), Library_Crashed(), Library_Locked(), games);
+            st.foundReady = st.foundCursor = true;
         }
         // the game inside this window: its fullscreen requests (the game is part of this window's
         // own picture, under its menus, so nothing the hub opens needs a window of its own)

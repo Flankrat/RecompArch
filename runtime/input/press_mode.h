@@ -24,9 +24,16 @@ struct PressState
 inline constexpr double kPressHalf = 0.05;
 
 // What the game gets (0..1) for the input's value now. May be asked several times a frame.
-inline float PressMode_Apply(PressMode mode, PressState& s, float value, double now)
+// reachable: the input can be read (its controller is there, the keyboard is ours); when not, what was
+// held is let go, or the game would keep a button nobody can release.
+inline float PressMode_Apply(PressMode mode, PressState& s, float value, double now, bool reachable = true)
 {
     if (mode == PressMode::Normal) return value;
+    if (!reachable)
+    {
+        s = PressState{};
+        return 0.0f;
+    }
     const bool down = value > 0.5f;
     if (down && !s.down)
     {

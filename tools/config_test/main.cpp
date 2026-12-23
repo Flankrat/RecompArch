@@ -12,6 +12,7 @@
 #include "game.h"
 #include "install/game_file.h"
 #include "install/tested_games.h"
+#include "settings_table.h"
 #include "ui/found_games.h"
 #include "ui/game_status.h"
 #include "input/press_mode.h"
@@ -22,6 +23,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -101,6 +103,10 @@ static void PressModes()
     CHECK(PressMode_Apply(PressMode::Keep, k, 0, 1) == 0 && PressMode_Apply(PressMode::Keep, k, 1, 2) == 1);
     CHECK(PressMode_Apply(PressMode::Keep, k, 1, 3) == 1 && PressMode_Apply(PressMode::Keep, k, 0, 4) == 1);
     CHECK(PressMode_Apply(PressMode::Keep, k, 1, 5) == 0 && PressMode_Apply(PressMode::Keep, k, 0, 6) == 0);
+    // held, then the controller is gone: let go, and still so when it is back, until the next press
+    CHECK(PressMode_Apply(PressMode::Keep, k, 1, 7) == 1 && PressMode_Apply(PressMode::Keep, k, 0, 8) == 1);
+    CHECK(PressMode_Apply(PressMode::Keep, k, 0, 9, false) == 0 && PressMode_Apply(PressMode::Keep, k, 0, 10) == 0);
+    CHECK(PressMode_Apply(PressMode::Keep, k, 1, 11) == 1);
 }
 
 // ---- what is found in an added folder (runtime/ui/found_games.h)
@@ -115,20 +121,24 @@ static void FoundGames()
     const std::vector<FoundImage> images = { { a / "moth.rvz", "RBBE01" }, { a / "moth2.iso", "RBBE01" }, { a / "kite.iso", "GAAE01" },
                                              { a / "sub" / "lamp.iso", "GCCE01" }, { a / "tram" / "default.xbe", "12345678" },
                                              { b / "other.iso", "RBBE01" } };
-    const std::vector<FoundGame> f = FoundGames_List({ a }, images, { a / "linux.iso", b / "x.iso" }, { a / "bad.iso" }, games);
-    const S want[] = { S::Ready, S::Ready, S::Installed, S::Copy, S::NoRecipe, S::Unreadable, S::Unknown };
+    const std::vector<FoundGame> f = FoundGames_List({ a }, images, { a / "linux.iso", b / "x.iso" }, { a / "bad.iso" }, { a / "shut.iso", b / "shut.iso" }, games);
+    const S want[] = { S::Ready, S::Ready, S::Installed, S::Copy, S::NoRecipe, S::Locked, S::Unreadable, S::Unknown };
     CHECK(f.size() == std::size(want));   // (nothing of Games2, though its name starts the same)
     if (f.size() != std::size(want)) return;
     for (size_t i = 0; i < f.size(); i++) CHECK(f[i].state == want[i]);
     CHECK(f[0].title == "Lamp" && f[1].title == "Moth" && f[3].file == a / "moth2.iso" && f[4].console == "Xbox");
-    CHECK(FoundGames_List({ a / "" }, images, {}, {}, games).size() == 5);   // (a folder written with a "/" at its end)
-    CHECK(FoundGames_List({}, images, {}, {}, games).empty());
-    CHECK(!*FoundGame_Why(S::Ready) && *FoundGame_Why(S::Copy) && *FoundGame_Why(S::Unknown));
+    CHECK(FoundGames_List({ a / "" }, images, {}, {}, {}, games).size() == 5);   // (a folder written with a "/" at its end)
+    CHECK(FoundGames_List({}, images, {}, {}, {}, games).empty());
+    // a folder and one inside it, both searched: every file comes twice, and is listed once
+    std::vector<FoundImage> twice = images;
+    twice.insert(twice.end(), images.begin(), images.end());
+    CHECK(FoundGames_List({ a, a / "sub" }, twice, { a / "linux.iso", a / "linux.iso" }, { a / "bad.iso", a / "bad.iso" }, { a / "shut.iso", a / "shut.iso" }, games).size() == f.size());
+    CHECK(!*FoundGame_Why(S::Ready) && *FoundGame_Why(S::Copy) && *FoundGame_Why(S::Locked) && *FoundGame_Why(S::Unknown));
     // the Android app's folders and files are addresses, not paths: the same rules hold
     const std::string games1 = "content://documents/tree/primary%3AGames", games2 = games1 + "2";
     const std::vector<FoundGame> u = FoundGames_List({ games1 }, { { games1 + "/document/primary%3AGames%2Fmoth.rvz", "RBBE01" },
                                                                    { games2 + "/document/primary%3AGames2%2Flamp.iso", "GCCE01" } },
-                                                     { games1 + "/document/primary%3AGames%2Fx.iso" }, {},
+                                                     { games1 + "/document/primary%3AGames%2Fx.iso" }, {}, {},
                                                      { { "RBBE01", "Moth", "Wii", games1 + "/document/primary%3AGames%2Fmoth.rvz", false, false } });
     CHECK(u.size() == 2 && u[0].state == S::Ready && u[1].state == S::Unknown);
 }
@@ -314,20 +324,23 @@ static void CreditsText()
                              "- **[One](https://one.example)** by Somebody\n  (MIT): used for `this`\n  and [that](https://t.example).\n\n"
                              "  | Our file | Theirs | How |\n  |---|---|---|\n  | `a.cpp` | `b.cpp` | ported |\n"
                              "- Two: only a name\r\n\n## Second\n\n| Library | Used for | Licence |\n|---|---|---|\n"
-                             "| [Three](https://three.example) by X | drawing | MIT |\n\nA paragraph.\n";
+                             "| [Three](https://three.example) by X | drawing | MIT |\n\nA paragraph with [Four\nand](https://four.example) and [Three](https://three.example).\n";
     const std::vector<CreditEntry> c = Credits_Parse(text);
-    CHECK(c.size() == 3);
-    if (c.size() != 3) return;
+    CHECK(c.size() == 5);
+    if (c.size() != 5) return;
     CHECK(c[0].section == "First" && c[0].name == "One" && c[0].url == "https://one.example");
     CHECK(c[0].text == "by Somebody (MIT): used for this and that.");
     CHECK(c[1].name == "Two" && c[1].text == "only a name" && c[1].url.empty());
-    CHECK(c[2].section == "Second" && c[2].name == "Three by X" && c[2].text == "drawing" && c[2].licence == "MIT" &&
-          c[2].url == "https://three.example");
+    // (linked further inside an entry, or in a paragraph: by name at the section's end, once each)
+    CHECK(c[2].section == "First" && c[2].name == "that" && c[2].url == "https://t.example");
+    CHECK(c[3].section == "Second" && c[3].name == "Three by X" && c[3].text == "drawing" && c[3].licence == "MIT" &&
+          c[3].url == "https://three.example");
+    CHECK(c[4].section == "Second" && c[4].name == "Four and" && c[4].url == "https://four.example");
     CHECK(Credits_Parse("").empty());
     // the real file: whoever must not be missing is there, with a link
     std::ifstream f(TEST_CREDITS_FILE, std::ios::binary);
     const std::vector<CreditEntry> real = Credits_Parse(std::string((std::istreambuf_iterator<char>(f)), {}));
-    for (const char* name : { "Dolphin", "GameTDB", "Dear ImGui", "BlackKnightRecomp" })
+    for (const char* name : { "Dolphin", "GameTDB", "Dear ImGui", "BlackKnightRecomp", "MAME", "Moira", "XenosRecomp" })
     {
         bool found = false;
         for (const CreditEntry& e : real) found |= e.name == name && !e.url.empty() && !e.text.empty();
@@ -335,6 +348,68 @@ static void CreditsText()
         s_failed += !found;
     }
     CHECK(real.size() > 40);
+}
+
+// ---- a game keeps what was chosen for it, also while its console or the global settings happen to say the same
+static void OwnLinesStay(const fs::path& tmp)
+{
+    const fs::path hub = tmp / "OwnLines", game = hub / "games" / "G", ini = hub / "config.ini", gi = game / "config.ini", ci = hub / "consoles" / "wii.ini";
+    std::error_code ec;
+    fs::create_directories(game, ec);
+    fs::create_directories(hub / "consoles", ec);
+    auto read = [](const fs::path& p) {
+        std::ifstream f(p, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(f)), {});
+    };
+    std::ofstream(ini) << "[Video]\ninternal_scale = 1\n[System]\nsettings_version = 4\n";
+    std::ofstream(gi) << "; game settings: only what differs from the global settings\n[Video]\ninternal_scale = 3\nbackend = vulkan\n"
+                         "msaa = nonsense\n[System]\ngame_covers = true\n[x360]\nanisotropy = 4\n";
+    auto useGame = [&] { Config_UseLayered(ini.string(), gi.string(), ci.string()); };
+    auto useConsole = [&] { Config_UseConsole(ini.string(), ci.string()); };
+    // the console gets the game's values, something else is saved for the game, the console goes back
+    useConsole();
+    g_config.internalScale = 3;
+    g_config.gfxBackend = "vulkan";
+    CHECK(Config_SetFamily("x360.anisotropy", "4") && Config_Save());
+    useGame();
+    CHECK(Config_IsGameOverride(&g_config.internalScale, sizeof(int)) && Config_IsGameOverride(&g_config.gfxBackend) &&
+          Config_FamilyIsGameOverride("x360.anisotropy"));
+    CHECK(!Config_IsGameOverride(&g_config.msaa, sizeof(int)) && !Config_IsGameOverride(&g_config.xboxScale, sizeof(int)));
+    CHECK(Config_BelowIsConsoles(&g_config.internalScale, sizeof(int)));
+    g_config.vsync = true;
+    CHECK(Config_Save());
+    std::string text = read(gi);
+    CHECK(text.find("internal_scale = 3") != std::string::npos && text.find("backend = vulkan") != std::string::npos &&
+          text.find("anisotropy = 4") != std::string::npos && text.find("vsync = true") != std::string::npos);
+    CHECK(text.find("game_covers") == std::string::npos && text.find("xbox_scale") == std::string::npos);
+    useConsole();
+    Config_ResetToGlobal(&g_config.internalScale, sizeof(int));
+    Config_ResetToGlobal(&g_config.gfxBackend);
+    Config_FamilyResetToGlobal("x360.anisotropy");
+    CHECK(read(ci).find("internal_scale") == std::string::npos && read(ci).find("backend") == std::string::npos &&
+          read(ci).find("anisotropy") == std::string::npos);
+    useGame();
+    CHECK(g_config.internalScale == 3 && g_config.gfxBackend == "vulkan" && Config_Family(g_config, "x360.anisotropy") == "4");
+    // the other way round: the global value chosen against the console's
+    useConsole();
+    g_config.internalScale = 2;
+    CHECK(Config_Save());
+    useGame();
+    g_config.internalScale = 1;
+    CHECK(Config_Save());
+    useConsole();
+    Config_ResetToGlobal(&g_config.internalScale, sizeof(int));   // (console and global: 1, as the game)
+    useGame();
+    CHECK(Config_IsGameOverride(&g_config.internalScale, sizeof(int)) && Config_Save());
+    CHECK(read(gi).find("internal_scale = 1") != std::string::npos);
+    // until it is put back; a line of several values: only the value that differs is marked
+    Config_ResetToGlobal(&g_config.internalScale, sizeof(int));
+    CHECK(!Config_IsGameOverride(&g_config.internalScale, sizeof(int)) && read(gi).find("internal_scale") == std::string::npos);
+    g_config.crop[2] = 8;
+    CHECK(Config_Save() && Config_IsGameOverride(&g_config.crop[2], sizeof(int)) && !Config_IsGameOverride(&g_config.crop[0], sizeof(int)));
+    Config_ResetToGlobal(&g_config.crop[2], sizeof(int));
+    CHECK(read(gi).find("crop_pixels") == std::string::npos);
+    Config_Switch(ini.string());
 }
 
 // ---- the table of consoles (runtime/consoles.h)
@@ -443,6 +518,32 @@ static void ConsoleLayer(const fs::path& tmp)
     CHECK(g_config.internalScale == 2 && g_config.mods.empty() && g_config.gameOptions.empty());
     Config_ResetToGlobal(&g_config.internalScale, sizeof(int));
     CHECK(g_config.internalScale == 4 && FileText(ci).find("internal_scale") == std::string::npos);
+    // a file without the first line (empty, or written by hand) is read as it stands: opening the page
+    // writes nothing, least of all the shader mode an old full copy of the settings would be moved to
+    for (const char* text : { "", "[Video]\nanisotropy = 8\n" })
+    {
+        std::ofstream(ini, std::ios::binary | std::ios::trunc) << globalText << "[Video]\nshader_mode = specialized\n";
+        std::ofstream(ci, std::ios::binary | std::ios::trunc) << text;
+        Config_Switch(ini.string());
+        Config_UseConsole(ini.string(), ci.string());
+        CHECK(g_config.shaderMode == 0 && g_config.anisotropy == (*text ? 8 : 1) && g_config.internalScale == 4);
+        CHECK(FileText(ci) == text);
+        // the game that was played last isn't the console's: only the change is saved
+        g_config.dataDir = (hub / "games" / "G" / "game" / "AAAE01").string();
+        g_config.isoPath = (hub / "a.iso").string();
+        g_config.vsync = false;
+        CHECK(Config_Save());
+        const std::string saved = FileText(ci);
+        CHECK(saved.find("vsync = false") != std::string::npos && saved.find("[Paths]") == std::string::npos &&
+              saved.find("shader_mode") == std::string::npos);
+        CHECK((saved.find("anisotropy = 8") != std::string::npos) == (*text != 0));
+    }
+    // (nor when an earlier version wrote it there)
+    std::ofstream(ci, std::ios::binary | std::ios::trunc) << "; game settings: x\n[Paths]\ndata = old\niso = old.iso\n";
+    Config_UseLayered(ini.string(), gi.string(), ci.string());
+    CHECK(Config_Below().dataDir == Config_Global().dataDir && Config_Below().isoPath == Config_Global().isoPath);
+    std::ofstream(ini, std::ios::binary | std::ios::trunc) << globalText;
+    Config_Switch(ini.string());
     // what isn't a console's is ignored in its file
     std::ofstream(ci, std::ios::trunc) << "; game settings: x\n[System]\nsettings_version = 1\n[Mods]\non = No\n[Options]\nG.y = on\n";
     Config_UseLayered(ini.string(), gi.string(), ci.string());
@@ -1073,6 +1174,156 @@ static void FamilyRowsCases(const fs::path& tmp)
     }
 }
 
+// ---- the table of settings (runtime/settings_table.h): nothing a settings file holds is missing from
+// it, nothing in it is made up, and what it offers to pick is what the file takes
+static void SettingsTable()
+{
+    // every line of a file, of the families too
+    Config all;
+    size_t families = 0;
+    const FamilySettingsTable* tables = FamilySettings_Tables(families);
+    for (size_t t = 0; t < families; t++)
+        for (uint32_t i = 0; i < tables[t].count; i++)
+            all.familySettings[std::string(tables[t].id) + "." + tables[t].rows[i].key] = tables[t].rows[i].def;
+    const std::string text = Config_Text(all);
+    std::set<std::string> held;   // "[Video] vsync"
+    {
+        std::istringstream in(text);
+        std::string section;
+        for (std::string line; std::getline(in, line);)
+        {
+            if (line.empty() || line[0] == ';') continue;
+            if (line[0] == '[') section = line;
+            else held.insert(section + " " + line.substr(0, line.find(" =")));
+        }
+    }
+    CHECK(held.size() > 150);
+    // the names a table's line stands for ("wiimote#": four)
+    auto names = [](const SettingLine& l) {
+        std::vector<std::string> out;
+        std::istringstream in(l.keys);
+        for (std::string k; in >> k;)
+            if (const size_t at = k.find('#'); at == std::string::npos) out.push_back(k);
+            else
+                for (char n = '1'; n <= '4'; n++) out.push_back(k.substr(0, at) + n + k.substr(at + 1));
+        return out;
+    };
+    std::map<std::string, std::set<std::string>> rowsOf;   // a file's line -> the rows that name it
+    std::set<std::string> ids, consoles = { "gc", "wii", "x360", "xbox" };
+    bool complete = true, real = true, known = true;
+    for (const SettingRow& r : Settings_Rows())
+    {
+        complete &= ids.insert(r.id).second && !r.name.empty() && !r.help.empty() && !r.heading.empty() && !r.lines.empty();
+        for (const SettingLine& l : r.lines)
+        {
+            for (const std::string& k : names(l))
+            {
+                rowsOf[l.section + " " + k].insert(r.id);
+                if (!held.count(l.section + " " + k)) { printf("  not in a settings file: %s %s (%s)\n", l.section.c_str(), k.c_str(), r.id.c_str()); real = false; }
+                real &= Settings_RowOfLine(l.section, k) == &r;
+            }
+            std::istringstream in(l.consoles);
+            for (std::string c; in >> c;) known &= consoles.count(c) == 1;
+            // (a general page's row is every console's; a console's page needs to know whose it is)
+            known &= (r.page == SettingsPage::Shared || r.page == SettingsPage::Console) == !l.consoles.empty();
+        }
+    }
+    CHECK(complete);
+    CHECK(real);
+    CHECK(known);
+    bool once = true;
+    for (const std::string& line : held)
+    {
+        const size_t sp = line.find(' ');
+        const std::string why = Settings_WithoutRow(line.substr(0, sp), line.substr(sp + 1));
+        const size_t n = rowsOf[line].size();
+        if (n == (why.empty() ? 1u : 0u)) continue;
+        printf("  %s: %zu rows%s%s\n", line.c_str(), n, why.empty() ? "" : ", but named as one without: ", why.c_str());
+        once = false;
+    }
+    CHECK(once);
+    // what can be picked is written back as it stands, and is all different; the value a new file starts with is one of them
+    bool picks = true, start = true, limits = true;
+    for (const SettingRow& r : Settings_Rows())
+        for (const SettingLine& l : r.lines)
+        {
+            const std::string key = names(l).front(), head = l.section + "\n" + key + " = ";
+            const auto choices = Setting_Choices(l);
+            picks &= (r.kind != SettingKind::Choice || choices.size() > 1);
+            std::set<std::string> values, labels;
+            for (const auto& [value, label] : choices)
+            {
+                Config c;
+                Config_ParseText(head + value + "\n", c);
+                const std::string back = TextValue(Config_Text(c), l.section, key);
+                if (back != value) { printf("  %s %s = %s comes back as %s\n", l.section.c_str(), key.c_str(), value.c_str(), back.c_str()); picks = false; }
+                picks &= !label.empty() && values.insert(value).second && labels.insert(label).second;
+            }
+            if (r.kind == SettingKind::Choice) start &= values.count(TextValue(text, l.section, key)) == 1;
+            if (l.high > l.low && l.section[1] != 'x')
+                for (const double v : { l.low - 1, l.high + 1 })
+                {
+                    Config c;
+                    Config_ParseText(head + std::to_string((int)v) + "\n", c);
+                    limits &= TextValue(Config_Text(c), l.section, key) == std::to_string((int)(v < l.low ? l.low : l.high));
+                }
+        }
+    CHECK(picks);
+    CHECK(start);
+    CHECK(limits);
+    // one row, another line for each console
+    const SettingRow* res = Settings_Find("internal_resolution");
+    CHECK(res && Setting_LineFor(*res, "wii")->keys == "internal_scale" && Setting_LineFor(*res, "x360")->keys == "xbox_scale" && !Setting_LineFor(*res, "xbox"));
+    CHECK(Setting_LineFor(*Settings_Find("vsync"), "xbox") && !Settings_Find("no_such") && !Settings_RowOfLine("[Input]", "wiimote5"));
+}
+
+// ---- settings by their line (Config_Line and the rest): what the Settings window reads and writes with
+static void ByLine(const fs::path& tmp)
+{
+    const fs::path hub = tmp / "ByLine", game = hub / "games" / "G";
+    fs::create_directories(game);
+    const std::string ini = (hub / "config.ini").string(), gi = (game / "config.ini").string(), ci = (hub / "consoles" / "wii.ini").string();
+    const std::string mark = "; game settings: only what differs from the global settings\n";
+    const std::string V = "[Video]", scale = "internal_scale";
+    std::ofstream(ini, std::ios::binary) << "[Video]\ninternal_scale = 2\n[System]\nsettings_version = 4\n";
+    std::ofstream(gi, std::ios::binary) << mark << "[Video]\nanisotropy = 8\n";
+    Config_Switch(ini);
+    CHECK(Config_Line(g_config, V, scale) == "2" && Config_Line(g_config, V, "no_such").empty() && Config_Line(g_config, "[video]", "VSync") == "false");
+    CHECK(!Config_LineIsOwn(V, scale) && !Config_LineBelowIsConsoles(V, scale));
+    // what a setting can't hold isn't taken, nor turned into something else
+    const std::string before = Config_Text(g_config);
+    CHECK(!Config_SetLine(V, scale, "99") && !Config_SetLine(V, "mouse_cursor", "sometimes") && !Config_SetLine(V, "no_such", "1") &&
+          !Config_SetLine("[x360]", "language", "99") && Config_Text(g_config) == before);
+    CHECK(Config_SetLine(V, "aspect_ratio", "16:9") && g_config.aspectRatio == 1 && Config_SetLine(V, "aspect_ratio", "auto"));
+    // a console's value while the global file is in use: only its file changes
+    bool own = true;
+    CHECK(Config_ConsolesLine(ini, ci, V, scale, &own) == "2" && !own && !fs::exists(ci));
+    const std::string three = "3", bad = "99", two = "2", globalText = FileText(ini);
+    CHECK(!Config_SetConsolesLine(ini, ci, V, scale, &bad) && !fs::exists(ci));
+    CHECK(Config_SetConsolesLine(ini, ci, V, scale, &three) && Config_ConsolesLine(ini, ci, V, scale, &own) == "3" && own);
+    CHECK(Config_Path() == ini && !Config_Layered() && g_config.internalScale == 2 && FileText(ini) == globalText);
+    CHECK(FileText(ci).find("internal_scale = 3") != std::string::npos && FileText(ci).find("vsync") == std::string::npos);
+    // the same while a game of that console is in use: it gets the new value at once, and keeps its own
+    Config_UseLayered(ini, gi, ci);
+    CHECK(Config_Line(g_config, V, scale) == "3" && Config_LineBelowIsConsoles(V, scale) && !Config_LineIsOwn(V, scale) && Config_LineIsOwn(V, "anisotropy"));
+    CHECK(Config_SetConsolesLine(ini, ci, V, scale, &two));
+    CHECK(Config_Path() == gi && Config_Layered() && !Config_EditsConsole() && g_config.internalScale == 2 && g_config.anisotropy == 8);
+    CHECK(Config_LineBelowIsConsoles(V, scale) && FileText(ci).find("internal_scale = 2") != std::string::npos);   // (chosen: it stays, though the global one is the same)
+    // the game's own, and back to the console's
+    CHECK(Config_SetLine(V, scale, "4") && Config_Save() && Config_LineIsOwn(V, scale) && FileText(gi).find("internal_scale = 4") != std::string::npos);
+    Config_ResetLine(V, scale);
+    CHECK(g_config.internalScale == 2 && !Config_LineIsOwn(V, scale) && FileText(gi).find("internal_scale") == std::string::npos);
+    // on the console's own page, then its value taken out again: the global one counts
+    Config_UseConsole(ini, ci);
+    CHECK(Config_LineIsOwn(V, scale) && Config_SetConsolesLine(ini, ci, V, scale, &three) && g_config.internalScale == 3 && Config_EditsConsole());
+    CHECK(Config_SetConsolesLine(ini, ci, V, scale, nullptr) && g_config.internalScale == 2 && !Config_LineIsOwn(V, scale));
+    CHECK(FileText(ci).find("internal_scale") == std::string::npos && Config_ConsolesLine(ini, ci, V, scale, &own) == "2" && !own);
+    // the global value chosen for the console is its own too
+    CHECK(Config_SetConsolesLine(ini, ci, V, scale, &two) && Config_LineIsOwn(V, scale) && FileText(ci).find("internal_scale = 2") != std::string::npos);
+    Config_Switch(ini);
+    CHECK(FileText(ini) == globalText);
+}
+
 int main()
 {
     fs::path tmp = fs::temp_directory_path() / "recomparch_config_test";
@@ -1248,15 +1499,40 @@ int main()
         CHECK(!g_config.gameCovers && Config_Global().gameCovers);
         Config_ChangeGlobal([](Config& c) { c.consoleList = false; c.gameCovers = false; });
         CHECK(Config_Layered() && Config_Path() == (game / "config.ini").string() && g_config.vsync && !g_config.consoleList);
-        std::ifstream f(game / "config.ini");
-        std::string text((std::istreambuf_iterator<char>(f)), {});
+        std::string text;
+        {
+            // (closed again at once: Windows doesn't replace a file somebody has open, and it is saved again below)
+            std::ifstream f(game / "config.ini");
+            text.assign(std::istreambuf_iterator<char>(f), {});
+        }
         CHECK(text.find("vsync = true") != std::string::npos && text.find("console_list") == std::string::npos &&
               text.find("game_covers") == std::string::npos);
         CHECK(PathsValue(hub / "config.ini", "data") == "data");
         Config_Switch((hub / "config.ini").string());
         CHECK(!g_config.consoleList && !g_config.gameCovers && g_config.frameRate == 60 && !g_config.vsync);
+        // switched as the menu does it (the opposite of what is shown), with a game's file from v0.1.54
+        // that holds another value than the global one: the new value counts for everybody
+        for (const bool global : { true, false })
+        {
+            std::ofstream(hub / "config.ini", std::ios::trunc) << "[System]\nsettings_version = 4\ngame_covers = " << (global ? "true\n" : "false\n");
+            std::ofstream(game / "config.ini", std::ios::trunc) << "; game settings: only what differs from the global settings\n[System]\n"
+                                                                   "game_covers = " << (global ? "false\n" : "true\n");
+            Config_Switch((hub / "other.ini").string());
+            Config_UseLayered((hub / "config.ini").string(), (game / "config.ini").string());
+            CHECK(g_config.gameCovers == !global);
+            Config_ChangeGlobal([on = !g_config.gameCovers](Config& c) { c.gameCovers = on; });
+            CHECK(g_config.gameCovers == global && Config_Global().gameCovers == global);
+            Config_Switch((hub / "config.ini").string());
+            CHECK(g_config.gameCovers == global);
+            Config_UseLayered((hub / "config.ini").string(), (game / "config.ini").string());
+            CHECK(g_config.gameCovers == global);
+            Config_Switch((hub / "config.ini").string());
+        }
     }
     ConsoleLayer(tmp);
+    OwnLinesStay(tmp);
+    SettingsTable();
+    ByLine(tmp);
     // a new Config starts with the new default
     {
         g_config = Config{};

@@ -16,6 +16,7 @@
 #include "file_names.h"
 #include "game_file.h"
 #include "install.h"
+#include "room.h"
 #include "xex_plain.h"
 
 #include <algorithm>
@@ -89,16 +90,23 @@ bool OpenVolume(const fs::path& image, Volume& v)
     return false;
 }
 
+// The most entries a disc's directories may list together. Real discs have some thousands. (A
+// damaged image can name one directory from many places: the same few entries, listed again for
+// each of them and for each level below, never come to an end.)
+constexpr size_t kMaxEntries = 500000;
+
 // Every entry of one directory, in tree order, and with recurse those of its subdirectories.
-bool ListDir(Volume& v, uint32_t sector, uint32_t size, const std::string& prefix, std::vector<Entry>& out, int depth,
-             bool recurse, std::string& error)
+// above: the sectors of the directories this one is in (one that holds itself is damaged).
+bool ListDir(Volume& v, uint32_t sector, uint32_t size, const std::string& prefix, std::vector<Entry>& out,
+             std::vector<uint32_t>& above, bool recurse, std::string& error)
 {
     if (size == 0) return true;   // empty directory
-    if (depth > 64 || size > (64u << 20))
+    if (above.size() > 64 || size > (64u << 20) || std::find(above.begin(), above.end(), sector) != above.end())
     {
         error = "the disc's directory tree is damaged";
         return false;
     }
+    above.push_back(sector);
     std::vector<uint8_t> d(size);
     if (!ReadAt(v.f.get(), v.base + sector * kSector, d.data(), size))
     {
@@ -130,12 +138,24 @@ bool ListDir(Volume& v, uint32_t sector, uint32_t size, const std::string& prefi
             return false;
         }
         Entry ent{ prefix + name, Le32(e + 4), Le32(e + 8), (e[12] & 0x10) != 0 };
+        if (out.size() >= kMaxEntries)
+        {
+            error = "the disc's directory tree is damaged (too many entries)";
+            return false;
+        }
         out.push_back(ent);
-        if (recurse && ent.dir && !ListDir(v, ent.sector, ent.size, ent.path + "/", out, depth + 1, true, error)) return false;
+        if (recurse && ent.dir && !ListDir(v, ent.sector, ent.size, ent.path + "/", out, above, true, error)) return false;
         if (right) todo.push_back(right * 4u);
         if (left) todo.push_back(left * 4u);
     }
+    above.pop_back();
     return true;
+}
+
+bool ListVolume(Volume& v, bool recurse, std::vector<Entry>& out, std::string& error)
+{
+    std::vector<uint32_t> above;
+    return ListDir(v, v.rootSector, v.rootSize, "", out, above, recurse, error);
 }
 
 // ---------------------------------------------------------------- executables
@@ -148,7 +168,7 @@ bool TitleFromExecutable(const std::vector<uint8_t>& h, XboxTitle& out, std::str
         {
             const uint8_t* kv = h.data() + 0x18 + i * 8;
             if (Be32(kv) != 0x00040006) continue;   // execution info
-            uint32_t off = Be32(kv + 4);
+            const size_t off = Be32(kv + 4);   // (size_t: in 32 bits a huge offset + 0x10 wraps and passes)
             if (off + 0x10 > h.size()) break;
             out.console = XboxConsole::Xbox360;
             out.titleId = Be32(h.data() + off + 0x0C);
@@ -160,7 +180,7 @@ bool TitleFromExecutable(const std::vector<uint8_t>& h, XboxTitle& out, std::str
     }
     if (h.size() >= 0x11C && memcmp(h.data(), "XBEH", 4) == 0)
     {
-        uint32_t base = Le32(h.data() + 0x104), cert = Le32(h.data() + 0x118);
+        const size_t base = Le32(h.data() + 0x104), cert = Le32(h.data() + 0x118);   // (size_t: as above)
         if (cert < base || cert - base + 0x0C > h.size())
         {
             error = "default.xbe has no certificate (title ID)";
@@ -266,7 +286,7 @@ bool XboxDisc_ReadTitle(const fs::path& image, XboxTitle& out, std::string& erro
         return false;
     }
     std::vector<Entry> root;
-    if (!ListDir(v, v.rootSector, v.rootSize, "", root, 0, false, error)) return false;
+    if (!ListVolume(v, false, root, error)) return false;
     const Entry* exe = FindExecutable(root);
     if (!exe)
     {
@@ -331,10 +351,11 @@ bool XboxDisc_Extract(const fs::path& image, const fs::path& dest, InstallProgre
         return false;
     }
     std::vector<Entry> entries;
-    if (!ListDir(v, v.rootSector, v.rootSize, "", entries, 0, true, error)) return false;
+    if (!ListVolume(v, true, entries, error)) return false;
     uint64_t total = 0;
     for (auto& e : entries)
         if (!e.dir) total += e.size;
+    if (!Install_RoomFor(dest, total, error)) return false;
     progress.total = total;
     progress.done = 0;
     for (auto& e : entries)

@@ -234,10 +234,12 @@ const FamilySettingsTable* GameFamilyTable()
     return g && Game_IsExternal(g) ? FamilySettings_ForConsole(g->console) : nullptr;
 }
 
-// A family row's mark and its button, as GameMark's
+// A family row's mark and its button, as GameMark's. The button's ID is fixed: FamilyRow has pushed the
+// row's key (the key's address, made anew each frame, would be another button on release than on press)
+const char kFamilyRow = 0;
 void FamilyMark(SettingsHost host, const std::string& key, bool needsRestart)
 {
-    if (!LayerMark(key.c_str(), Config_FamilyIsGameOverride(key), Config_FamilyBelowIsConsoles(key))) return;
+    if (!LayerMark(&kFamilyRow, Config_FamilyIsGameOverride(key), Config_FamilyBelowIsConsoles(key))) return;
     Config_FamilyResetToGlobal(key);
     Changed(host, needsRestart);
 }

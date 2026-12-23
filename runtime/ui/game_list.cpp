@@ -17,6 +17,7 @@
 #include "../config.h"
 
 #include <imgui.h>
+#include <imgui_internal.h>   // (GetCurrentWindow, GetFocusID: where the keyboard's cursor is)
 
 #include <algorithm>
 #include <cctype>
@@ -421,7 +422,12 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
             clipper.IncludeItemByIndex((int)(at - shown.begin()));
         while (clipper.Step())
             for (int n = clipper.DisplayStart; n < clipper.DisplayEnd; n++) drawRow(shown[n]);
+        act.inside = ImGui::IsWindowFocused();
+        // (what the cursor stands on after Escape is the table's own scrolling window; IsItemFocused doesn't
+        // know it once the table has ended)
+        const ImGuiID frame = ImGui::GetCurrentWindow()->ChildId;
         ImGui::EndTable();
+        act.framed = frame && ImGui::GetFocusID() == frame;
         return act;
     }
 
@@ -508,6 +514,7 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
     while (clipper.Step())
         for (int n = clipper.DisplayStart * perRow; n < std::min(clipper.DisplayEnd * perRow, (int)shown.size()); n++) drawTile(n);
     if (shown.empty()) ImGui::TextDisabled("No games match.");
+    act.inside = ImGui::IsWindowFocused();
     ImGui::EndChild();
     return act;
 }

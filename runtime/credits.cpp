@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "credits.h"
 
+#include <utility>
+
 namespace
 {
 // Markdown to plain text: links become their text (the first one's address goes to url), ** and ` go
-std::string Plain(const std::string& s, std::string* url)
+std::string Plain(const std::string& s, std::string* url, std::vector<std::pair<std::string, std::string>>* links = nullptr)
 {
     std::string out;
     for (size_t i = 0; i < s.size(); i++)
@@ -19,6 +21,7 @@ std::string Plain(const std::string& s, std::string* url)
         {
             out += Plain(s.substr(i + 1, mid - i - 1), nullptr);
             const std::string link = s.substr(mid + 2, end - mid - 2);
+            if (links && link.compare(0, 4, "http") == 0) links->emplace_back(Plain(s.substr(i + 1, mid - i - 1), nullptr), link);
             if (url && url->empty() && link.compare(0, 4, "http") == 0) *url = link;
             i = end;
             continue;
@@ -48,6 +51,20 @@ std::vector<CreditEntry> Credits_Parse(const std::string& markdown)
     std::vector<CreditEntry> out;
     std::string section, item;   // item: a list item's text so far
     bool licenceColumn = false;
+    std::vector<std::pair<std::string, std::string>> links;   // every project the section links
+    std::string paragraph;                                    // a link can go over two lines
+    // the section's end: the linked projects without an entry of their own, by name
+    auto endSection = [&] {
+        Plain(paragraph, nullptr, &links);
+        paragraph.clear();
+        for (const auto& [name, url] : links)
+        {
+            bool have = false;
+            for (const CreditEntry& e : out) have |= e.url == url;
+            if (!have) out.push_back({ section, name, url, "Named in this section of CREDITS.md.", "" });
+        }
+        links.clear();
+    };
     auto finish = [&] {
         if (item.empty()) return;
         CreditEntry e;
@@ -64,6 +81,7 @@ std::vector<CreditEntry> Credits_Parse(const std::string& markdown)
         if (!rest.empty() && rest[0] == ':') rest = Plain(rest.substr(1), nullptr);
         e.text = rest;
         out.push_back(e);
+        Plain(item, nullptr, &links);
         item.clear();
     };
     for (size_t pos = 0; pos < markdown.size();)
@@ -78,6 +96,7 @@ std::vector<CreditEntry> Credits_Parse(const std::string& markdown)
         if (line.compare(0, 3, "## ") == 0)
         {
             finish();
+            endSection();
             section = line.substr(3);
         }
         else if (section.empty()) continue;
@@ -106,8 +125,13 @@ std::vector<CreditEntry> Credits_Parse(const std::string& markdown)
             item = line.substr(2);
         }
         else if (indent >= 2 && !item.empty()) item += " " + line.substr(indent);
-        else finish();   // (a paragraph of its own)
+        else
+        {
+            finish();   // (a paragraph of its own)
+            paragraph += " " + line;
+        }
     }
     finish();
+    endSection();
     return out;
 }

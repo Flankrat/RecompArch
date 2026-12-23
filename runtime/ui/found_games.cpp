@@ -2,6 +2,7 @@
 #include "found_games.h"
 
 #include <algorithm>
+#include <set>
 
 namespace fs = std::filesystem;
 
@@ -19,12 +20,14 @@ bool In(const fs::path& file, const std::vector<fs::path>& folders)
 
 std::vector<FoundGame> FoundGames_List(const std::vector<fs::path>& folders, const std::vector<FoundImage>& images,
                                        const std::vector<fs::path>& unknown, const std::vector<fs::path>& crashed,
-                                       const std::vector<KnownGame>& games)
+                                       const std::vector<fs::path>& locked, const std::vector<KnownGame>& games)
 {
     std::vector<FoundGame> out;
+    // (a file is found twice when a folder and one inside it are both searched: listed once)
+    std::set<fs::path> listed;
     for (const FoundImage& img : images)
     {
-        if (!In(img.file, folders)) continue;
+        if (!In(img.file, folders) || !listed.insert(img.file.lexically_normal()).second) continue;
         FoundGame f;
         f.file = img.file;
         f.id = img.id;
@@ -40,10 +43,12 @@ std::vector<FoundGame> FoundGames_List(const std::vector<fs::path>& folders, con
         }
         out.push_back(std::move(f));
     }
+    for (const fs::path& p : locked)
+        if (In(p, folders) && listed.insert(p.lexically_normal()).second) out.push_back({ FoundGame::State::Locked, p, "", "", "" });
     for (const fs::path& p : crashed)
-        if (In(p, folders)) out.push_back({ FoundGame::State::Unreadable, p, "", "", "" });
+        if (In(p, folders) && listed.insert(p.lexically_normal()).second) out.push_back({ FoundGame::State::Unreadable, p, "", "", "" });
     for (const fs::path& p : unknown)
-        if (In(p, folders)) out.push_back({ FoundGame::State::Unknown, p, "", "", "" });
+        if (In(p, folders) && listed.insert(p.lexically_normal()).second) out.push_back({ FoundGame::State::Unknown, p, "", "", "" });
     std::stable_sort(out.begin(), out.end(), [](const FoundGame& a, const FoundGame& b) {
         return a.state != b.state ? a.state < b.state : a.title < b.title;
     });
@@ -58,6 +63,7 @@ const char* FoundGame_StateText(FoundGame::State state)
     case FoundGame::State::Installed: return "Already installed";
     case FoundGame::State::Copy: return "Another copy";
     case FoundGame::State::NoRecipe: return "Not supported yet";
+    case FoundGame::State::Locked: return "Can't be opened";
     case FoundGame::State::Unreadable: return "Can't be read";
     case FoundGame::State::Unknown: break;
     }
@@ -70,6 +76,8 @@ const char* FoundGame_Why(FoundGame::State state)
     {
     case FoundGame::State::Copy: return "The game list shows this game once, with another file from your game folders.";
     case FoundGame::State::NoRecipe: return "An Xbox or Xbox 360 game has to be added to RecompArch before it can be played.";
+    case FoundGame::State::Locked:
+        return "The system didn't let RecompArch open this file: you may not have permission to read it, or another program is using it.";
     case FoundGame::State::Unreadable:
         return "Reading this file ended the program before, so it is skipped until the file changes. It may be damaged.";
     case FoundGame::State::Unknown: return "This is not a game of a console RecompArch plays, or the file is damaged.";

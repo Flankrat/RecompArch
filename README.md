@@ -66,13 +66,16 @@ next to it before you build it: played, started in our test, or the problem it h
 
 ## Playing
 
+**New to RecompArch?** The [player guides](docs/players/README.md) explain everything step by step,
+with a page per console. The sections below have the details.
+
 **Download** the newest release from the
 [Releases page](https://github.com/Flankrat/RecompArch/releases) (pre-releases for now):
 `RecompArch-<version>-windows-x64.zip` for Windows 10/11, `RecompArch-<version>-linux-x86_64.tar.xz`
 for Linux and the Steam Deck, or `RecompArch-<version>-android-arm64.apk` for Android
 (experimental, see [Android](#android-experimental)). Extract the zip or tar.xz anywhere: the
 folder is the whole program. Later versions come through the hub itself (**Help > Check for
-updates**).
+updates**); how an update is checked is in [docs/signed-updates.md](docs/signed-updates.md).
 
 Players get **one program, RecompArch**, for every GameCube and Wii game (made by
 `tools/package_all.ps1 -Publish -Hub`, see [Building](#building)). Each game you install gets
@@ -356,7 +359,8 @@ Attach that folder to a bug report: it holds nothing from the game itself.
   program noticing (closed from the task manager, killed, power cut).
 * In it: `report.txt` (what happened, program version, the game and release, Windows/Linux
   version, processor, memory, graphics card and driver, where the game code was with the
-  game's call chain, the start and end of the log), the whole log, `config.ini`, and for a
+  game's call chain, the start and end of the log), the whole log, `config.ini` and what the game
+  and its console set for themselves, and for a
   crash on Windows a small `minidump.dmp` (the program's threads with their stacks and
   registers, and the names of the loaded files; no other memory). In the text files your
   user folder is written as `~`. In the minidump, files are named without their folders

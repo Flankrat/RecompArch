@@ -91,6 +91,6 @@ dependencies {
     implementation("com.google.android.material:material:1.14.0")
     implementation("androidx.preference:preference-ktx:1.2.1")
     implementation("androidx.recyclerview:recyclerview:1.4.0")
-    // the unit tests of the plain Kotlin parts (src/test, "gradlew test"); not in the app
+    // unit tests on the PC (gradlew :app:testDebugUnitTest); not in the app
     testImplementation("junit:junit:4.13.2")
 }

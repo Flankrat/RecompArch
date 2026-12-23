@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+// The Wii U's file service as coreinit's FS functions talk to it (coreinit/coreinit_FS.cpp, from Cemu):
+// they fill in a request, this carries it out on a host thread, and a guest thread is told at a guest
+// time that follows from the request alone, however fast or slow the PC's disk is.
+//
+// What a game sees: /vol/content, its own files, read-only; /vol/save, its saves, a folder on the PC.
+// Names are found whatever their upper and lower case, as on the console's own file system.
+#include <string>
+
+#include "cafe_legacy.h"
+
+using IOSDevHandle = sint32;
+struct IPCIoctlVector               // where a read or a write has its data
+{
+    MEMPTR<void> basePhys;
+    uint32be size;
+    MEMPTR<void> baseVirt;
+};
+static_assert(sizeof(IPCIoctlVector) == 0xC);
+
+namespace iosu::fsa { struct FSAShimBuffer; }
+
+namespace cafe
+{
+void InitializeFiles(const std::string& contentFolder, const std::string& saveFolder);
+void ResetFiles();                  // closes everything (the game has ended)
+// One per FSClient: its own current folder. Returns its handle, 0 when there are too many.
+sint32 OpenFileClient();
+void CloseFileClient(sint32 handle);
+// Carries out request->operationType. Then a guest thread calls callback(result, context).
+void SubmitFileRequest(iosu::fsa::FSAShimBuffer* request, MPTR callback, void* context);
+}

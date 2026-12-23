@@ -222,6 +222,12 @@ object NativeLibrary {
     @JvmStatic external fun geckoSet(index: Int, on: Boolean): String
     @JvmStatic external fun geckoDownload(): Array<String>
 
+    // ---- updates (update_jni.cpp)
+    /** Looks for a newer release through signed update files, on the caller's thread: empty in a
+     *  build without update keys, ["error", why], ["none"], or ["offer", version ("v1.2.3"), title,
+     *  notes, commit, size, SHA-256, address of the APK, more addresses...]. */
+    @JvmStatic external fun updateCheck(manual: Boolean): Array<String>
+
     // ---- the game list's pictures and the game folders (app_jni.cpp)
     /** An installed game's picture: "png:<path>", "rgba:<path>" or "". */
     @JvmStatic external fun gameArt(releaseId: String, dataDir: String): String

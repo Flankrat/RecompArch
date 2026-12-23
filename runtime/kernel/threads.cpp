@@ -15,6 +15,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <format>
+#include <string>
 #include <iterator>
 #include <cstring>
 
@@ -159,6 +161,12 @@ static void SwitchTo(GuestThread* nextThread)
     g_curThread = nextThread;
     SwitchFiber(nextThread->fiber);
     g_curThread = previousThread;
+    // (in a handler that gave the CPU away: its time goes on from now, GuestTimeHere)
+    if (previousThread->irqDepth > 0)
+    {
+        previousThread->irqTb[previousThread->irqDepth - 1] = Timebase_Now();
+        previousThread->irqCpuNs[previousThread->irqDepth - 1] = Platform_ThreadCpuNs();
+    }
     // Running again. Ended records are moved behind the ones for this very thread (which must
     // survive, its fiber is the one executing), released, then cut off the list.
     const auto firstReleasable = std::stable_partition(s_finishedThreads.begin(), s_finishedThreads.end(),
@@ -189,6 +197,27 @@ static void GuestThreadStart(void* record)
           thread->exitLr);
 }
 
+// What is known about an address that the game's OS took for a thread and isn't one: the thread
+// whose stack ends a little above it, as that stack has probably run over
+static std::string NotAThreadText(uint32_t address)
+{
+    constexpr uint32_t kActiveThreads = 0x800000DC, kNext = 0x2FC, kTop = 0x304, kEnd = 0x308, kEndMarker = 0xDEADBABE;
+    std::string text;
+    uint32_t t = Read32(kActiveThreads);
+    for (int n = 0; n < 64 && (t & 0xE0000003u) == 0x80000000u && PhysRangeOk(t, 0x30C); n++, t = Read32(t + kNext))
+    {
+        const uint32_t top = Read32(t + kTop), end = Read32(t + kEnd);
+        if ((end & 0xE0000003u) != 0x80000000u || end >= top || !PhysRangeOk(end, 4)) continue;
+        const bool markerGone = Read32(end) != kEndMarker;
+        if (address < end && end - address <= 0x1000)
+            text += std::format("; it lies {} bytes below the end of thread {:08x}'s stack of {} bytes, which has probably run over{}",
+                                end - address, t, top - end, markerGone ? " (its end marker is gone)" : "");
+        else if (markerGone)
+            text += std::format("; the end marker of thread {:08x}'s stack is gone: it ran over", t);
+    }
+    return text;
+}
+
 // A thread for an OS context that no thread runs yet: it begins with the registers stored in
 // that context, at the context's resume address (saved state 0)
 static GuestThread* NewThreadFromContext(uint32_t contextAddress)
@@ -197,6 +226,13 @@ static GuestThread* NewThreadFromContext(uint32_t contextAddress)
     extern uint32_t g_cpuSr[16];     // cpu module: their values
     GuestThread* const thread = new GuestThread();
     RegistersFromContextBlock(thread->ctx, contextAddress);
+    // A context that resumes at 0 is no thread's: the OS's queues hold something else (Star Fox
+    // Adventures: a stack's back chain, where a movie thread's stack had run over into the message
+    // queue below it, was woken as a waiting thread). Said here, with what is known of the cause;
+    // the call of address 0 that would follow says nothing.
+    if (thread->ctx.srr0 == 0)
+        FATAL("the game's OS switched to {:08x}, which is not a thread (it would resume at 0){}", contextAddress,
+              NotAThreadText(contextAddress));
     if (g_cpuSrSet) memcpy(thread->ctx.sr, g_cpuSr, sizeof thread->ctx.sr);
     thread->osContext = contextAddress;
     thread->entry = thread->ctx.srr0;
@@ -913,6 +949,27 @@ static uint32_t GameVector(uint32_t exc)
     return cached[exc] = vec;
 }
 
+// The guest's time as the running code sees it. Outside interrupt handlers it is the clock. In a
+// handler it is the time the interrupt was taken plus the processor time used since: a console's
+// handler is over in microseconds, so nothing that comes due milliseconds later can interrupt it.
+// Here the host may take the processor away in the middle of one, on a busy PC for longer than an
+// audio tick (5 ms). By the clock the next tick was then due inside the handler of the last one,
+// and where the game switches interrupts on in there (MusyX's audio callback, Star Fox
+// Adventures' movie sound) it nested, eight deep in the end ("exception nesting too deep"), each
+// level a stack frame that isn't there on a 4 KB stack. What comes due meanwhile is taken once the
+// handler is done: the timer thread asks again every half millisecond (scheduler.cpp).
+// (The OS's idle loop can run inside a handler, when that one's end finds no thread to run: it
+// waits for whatever comes next, so the clock counts there.)
+static uint64_t GuestTimeHere(const GuestThread* t, const PPCContext& ctx)
+{
+    const uint64_t now = Timebase_Now();
+    if (!t || t->irqDepth == 0) return now;
+    if (Read32(LOWMEM_RUNNING_THREAD_PTR) == 0 && s_idleLr != 0 && ctx.lr == s_idleLr) return now;
+    const int level = t->irqDepth - 1;
+    const uint64_t usedNs = Platform_ThreadCpuNs() - t->irqCpuNs[level];
+    return std::min(now, t->irqTb[level] + (uint64_t)((double)usedNs * (double)TB_FREQ / 1e9));
+}
+
 // Runs the game's own vector for exc if it has one (GameVector); false if it hasn't. srr0:
 // the address the exception is about (an ISI's), or 0 for the interrupted code's return
 // address; srr1Bits: the cause bits the hardware puts in SRR1 (an ISI's "no page"); vecRet:
@@ -928,6 +985,7 @@ static bool TakeGameVector(PPCContext& ctx, uint8_t* base, uint32_t exc, uint32_
     // return address (cpu.cpp ppc_rfi: srr0 == lr returns here).
     GuestThread* t = g_curThread;
     PPCContext saved = ctx;
+    const uint64_t takenAt = GuestTimeHere(t, ctx);
     int depth = t->irqDepth++;
     if (depth >= 8) FATAL("exception nesting too deep");
     ctx.srr0 = srr0 ? srr0 : saved.lr;
@@ -948,6 +1006,8 @@ static bool TakeGameVector(PPCContext& ctx, uint8_t* base, uint32_t exc, uint32_
     t->irqCtx[depth] = context;
     t->irqJmp[depth] = &jb;
     t->irqExc[depth] = (uint8_t)exc;   // (which exception this level is: hw/mmio.cpp InIrq)
+    t->irqTb[depth] = takenAt;
+    t->irqCpuNs[depth] = Platform_ThreadCpuNs();
     // its rfi back to the interrupted code ends it, whatever lr holds by then (the vector's
     // code and the handlers it calls change lr): Threads_VectorReturn
     t->irqVecRet[depth] = Cpu_CodeAddr(vecRet ? vecRet : saved.lr);
@@ -1012,9 +1072,10 @@ static PPCFunc HandlerFunction(uint32_t handler)
 // the instruction that raised the exception (a floating-point program exception, with
 // srr1Bits its cause bits in SRR1): the handler then works on the registers (the OS's handler
 // on the current context, which the game's error handler gets), and they are taken back
-// afterwards, with *back set to where it returns to (the context's SRR0)
+// afterwards, with *back set to where it returns to (the context's SRR0). takenAt: the guest's
+// time when it was taken (0: now)
 static void EnterExceptionHandler(PPCContext& ctx, uint8_t* base, uint32_t exc, uint32_t at = 0, uint32_t srr1Bits = 0,
-                          uint32_t* back = nullptr)
+                          uint32_t* back = nullptr, uint64_t takenAt = 0)
 {
     g_guestEvents++;
     g_excCount[exc & 15]++;
@@ -1059,7 +1120,13 @@ static void EnterExceptionHandler(PPCContext& ctx, uint8_t* base, uint32_t exc, 
         return;
     }
     const int depth = t->irqDepth;
-    if (depth >= 8) FATAL("exception nesting too deep (exception {}, lr {:08x})", exc, ctx.lr);
+    if (depth >= 8)
+    {
+        std::string levels;   // (each level's exception, and the context it interrupted)
+        for (int i = 0; i < depth; i++) levels += std::format(" {}@{:08x}", t->irqExc[i], t->irqCtx[i]);
+        FATAL("exception nesting too deep (exception {}, lr {:08x}, stack {:08x}; inside{})", exc, ctx.lr, ctx.r[1], levels);
+    }
+    if (!takenAt) takenAt = GuestTimeHere(t, ctx);
     const PPCContext saved = ctx;   // (the interrupted code's registers)
     // where the interrupted code goes on: its return address for recompiled code (it checks
     // for interrupts between calls), the next instruction for interpreted code
@@ -1096,6 +1163,8 @@ static void EnterExceptionHandler(PPCContext& ctx, uint8_t* base, uint32_t exc, 
     t->irqDepth = depth + 1;
     t->irqVecRet[depth] = 0;   // (the OS's handler returns through OSLoadContext)
     t->irqExc[depth] = (uint8_t)exc;   // (which exception this level is: hw/mmio.cpp InIrq)
+    t->irqTb[depth] = takenAt;
+    t->irqCpuNs[depth] = Platform_ThreadCpuNs();
     if (setjmp(jb) == 0)
     {
         // What the processor itself does on taking an exception. SRR1 gets the MSR the
@@ -1178,6 +1247,17 @@ void Cpu_PauseIfRequested();
 // interrupt or the decrementer's until neither is left (or interrupts are off).
 extern "C" void ppc_check_irq(PPCContext& ctx, uint8_t* base)
 {
+    // RECOMP_TEST_IRQ_STALL=<ms> (a test aid): the game thread loses the processor that long once in
+    // each interrupt handler that switches interrupts on, as it can on a busy PC
+    static const int stallMs = [] { const char* e = getenv("RECOMP_TEST_IRQ_STALL"); return e ? atoi(e) : 0; }();
+    if (stallMs > 0 && g_curThread)
+    {
+        static int stalledAt = 0;   // (the deepest level that had its delay)
+        const int level = g_curThread->irqDepth;
+        if (level > stalledAt && (ctx.msr & MSR_EE)) Platform_SleepMs((uint32_t)stallMs);
+        if (level == 0 || (ctx.msr & MSR_EE)) stalledAt = level;
+    }
+
     // a thread under comparison must not be disturbed
     if (g_diffThread != 0 && g_diffThread == Read32(LOWMEM_RUNNING_THREAD_PTR)) return;
     // Events are run only up to the time this check began. The guest's time stands still while
@@ -1187,8 +1267,9 @@ extern "C" void ppc_check_irq(PPCContext& ctx, uint8_t* base)
     // handler ran before the game had done what comes right after starting the request: Call of
     // Duty 2: Big Red One marks a disc read as under way only after DVDReadAsyncPrio returns,
     // and the completion, taken first, was lost (the game froze at its intro movies).
-    const uint64_t entryTime = Timebase_Now();
-    g_lastIrqCheckTb.store(entryTime, std::memory_order_relaxed);
+    // (Inside a handler with interrupts on, the time is the handler's own: GuestTimeHere.)
+    const uint64_t entryTime = GuestTimeHere(g_curThread, ctx);
+    g_lastIrqCheckTb.store(Timebase_Now(), std::memory_order_relaxed);
 
     // Time spent here is not the thread's own running time: the outermost check of the thread
     // that was current on entry measures it, whatever thread is current when it leaves
@@ -1228,7 +1309,7 @@ extern "C" void ppc_check_irq(PPCContext& ctx, uint8_t* base)
         // the command FIFO's high watermark until the GPU has drained it: Rogue Squadron III,
         // which draws on its own thread, took it forever otherwise.
         uint64_t eventLimit = entryTime;
-        if (delivered && HW_PIInterruptPending()) eventLimit = ~0ull;
+        if (delivered && HW_PIInterruptPending()) eventLimit = GuestTimeHere(g_curThread, ctx);
         Sched_RunDue(eventLimit);
 
         const bool externalEnabled = (ctx.msr & MSR_EE) != 0;
@@ -1244,18 +1325,20 @@ extern "C" void ppc_check_irq(PPCContext& ctx, uint8_t* base)
         }
         if (HW_PIInterruptPending())
         {
-            EnterExceptionHandler(ctx, base, EXC_EXTERNAL);
+            EnterExceptionHandler(ctx, base, EXC_EXTERNAL, 0, 0, nullptr, eventLimit);
             delivered = true;
             continue;
         }
-        if (Dec_Expired())
+        // (the decrementer too: due by the handler's time)
+        const bool inHandler = g_curThread && g_curThread->irqDepth > 0;
+        if (Dec_Expired() && (!inHandler || (int64_t)(eventLimit - Dec_Deadline(nullptr)) >= 0))
         {
             Dec_Ack();
             decrementerExceptions++;
             if (decrementerExceptions % 500000 == 0 && decrementerExceptions <= 1500000)
                 LOG_WARN("decrementer exception number {}: last decrementer write {:08x} from lr {:08x}", decrementerExceptions,
                          g_lastDecWrite, g_lastDecWriteLr);
-            EnterExceptionHandler(ctx, base, EXC_DECREMENTER);
+            EnterExceptionHandler(ctx, base, EXC_DECREMENTER, 0, 0, nullptr, eventLimit);
             delivered = true;
             continue;
         }

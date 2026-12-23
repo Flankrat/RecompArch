@@ -3,6 +3,7 @@
 #include "crash_report.h"
 #include "app_info.h"
 #include "game.h"
+#include "game_folder.h"
 #include "log.h"
 #include "minidump_private.h"
 #include "version.h"
@@ -52,6 +53,7 @@ static std::string s_gameId;        // the reported game's ID (GMSE01), for LogO
 static bool s_appOnly = false;      // CrashReport_SetUserDir: no game session in this process
 static fs::path s_recipeDir;        // an experimental game's recipe (CrashReport_SetGame)
 static fs::path s_buildLog;         // the game's build log (cpu/game_build.h), for "build" reports
+static fs::path s_gameSettings, s_consoleSettings;   // what the game and its console set for themselves (game_folder.h)
 static fs::path s_layout;           // <game>-layout.txt next to it (tools/build_game_code.py)
 static std::vector<uintptr_t> s_frames;   // CrashReport_SetHostFrames: pc first
 static std::mutex s_mutex;
@@ -388,6 +390,11 @@ void CrashReport_SetGame(const GameRelease& release, const std::string& dataDir)
     // an experimental game: its recipe, made on this PC, goes into its reports (it is what we
     // need to add the game properly; install/local_games.h)
     s_recipeDir = release.gameInfo && release.gameInfo->experimental ? LocalGames_RecipeDir(*release.gameInfo) : fs::path();
+    if (release.gameInfo && GameFolder_PerGame())
+    {
+        s_gameSettings = GameFolder_Of(*release.gameInfo) / "config.ini";
+        s_consoleSettings = GameFolder_ConsoleSettings(release.gameInfo->console);
+    }
     s_buildLog = release.gameInfo ? GameBuild_Log(*release.gameInfo) : fs::path();
     s_layout = release.gameInfo ? s_buildLog.parent_path() / (std::string(release.gameInfo->id) + "-layout.txt") : fs::path();
     WriteMarker();
@@ -434,6 +441,17 @@ fs::path CrashReport_Write(const char* kind, const std::string& what, void* exce
         extra += "  game.log     the last game session's log (the game's own: what it did)\n";
     }
     CopyPrivate(s_userDir / "config.ini", dir / "config.ini");
+    // what its console and the game itself set differently (small files: only the differences)
+    if (std::error_code ec; !s_consoleSettings.empty() && fs::exists(s_consoleSettings, ec))
+    {
+        CopyPrivate(s_consoleSettings, dir / "console-config.ini");
+        extra += "  console-config.ini  the settings of this console that differ from config.ini\n";
+    }
+    if (std::error_code ec; !s_gameSettings.empty() && fs::exists(s_gameSettings, ec))
+    {
+        CopyPrivate(s_gameSettings, dir / "game-config.ini");
+        extra += "  game-config.ini     the settings of this game that differ from those\n";
+    }
     // which version of the game's disc is installed (its code files' sizes and checksums)
     if (!s_dataDir.empty())
         if (std::string disc = Install_Fingerprint(s_dataDir); !disc.empty())
