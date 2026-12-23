@@ -51,8 +51,8 @@ OLD, NEW = b'the save from before', b'half of'
 PIECES = 10
 
 
-def game_file(slow=False):
-    """slow: when it is asked to save, it takes three seconds."""
+def game_file(slow=False, restless=False):
+    """slow: when it is asked to save, it takes three seconds. restless: it draws one picture after the other, without a pause."""
     a = game.Assembler()
     if slow:
         a.data('client a', b'\0' * 0x1700, 64)
@@ -144,8 +144,9 @@ def game_file(slow=False):
     a.code(m.li(3, TELEVISION), m.li(4, 0), m.li(5, 0))
     a.call('OSScreenPutFontEx')
     screens('OSScreenFlipBuffersEx')
-    a.code(m.li(3, 0), m.lis(4, 15), m.ori(4, 4, 0xCE61))        # a sixtieth of a second
-    a.call('OSSleepTicks')
+    if not restless:
+        a.code(m.li(3, 0), m.lis(4, 15), m.ori(4, 4, 0xCE61))    # a sixtieth of a second
+        a.call('OSSleepTicks')
     a.jump(m.b, 'again')
     a.label('leave')
     a.address(3, 'left')
@@ -839,6 +840,15 @@ class FamilyTest(unittest.TestCase):
         self.assertEqual(status, 0, lines)
         said = [line.split('] ', 2)[-1] for line in lines if '[OSConsole] pressed' in line or '[OSConsole] released' in line]
         self.assertEqual(said, [f'{what} {pad:x}' for _, pad in pads for what in ('pressed', 'released')])
+
+    def test_a_game_that_never_waits_sees_each_press(self):
+        with open(os.path.join(self.here, 'restless.rpx'), 'wb') as out:
+            out.write(game_file(restless=True))
+        build_cafe_game.main([os.path.join(self.here, 'restless.rpx'), '--out', os.path.join(self.here, 'restless')])
+        status, lines = self.play('--each=1:0x1000;0x2000;0x4000;0x8000;0x0001;0x0002', '--seconds=1', image=os.path.join(self.here, 'restless', 'cafe_image.bin'))
+        self.assertEqual(status, 0, lines)
+        said = [line.split('] ', 2)[-1] for line in lines if '[OSConsole] pressed' in line]
+        self.assertEqual(said, ['pressed 4000', 'pressed 8000', 'pressed 1000', 'pressed 2000', 'pressed 200', 'pressed 100'], lines)
 
     def test_stopped_before_it_began(self):
         status, lines = self.play('--stop-early=before')

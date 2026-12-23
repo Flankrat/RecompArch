@@ -69,6 +69,7 @@ constexpr float kStickAsButton = 0.5f;
 constexpr float kTouchWidth = 3883, kTouchHeight = 3694, kTouchLeft = 92, kTouchTop = 254;   // the raw range (Cemu's numbers, vpad.cpp):
                                                                                              // only its being undone below counts
 uint64 s_lastSample;
+std::chrono::steady_clock::time_point s_lastRead;     // the PC's time of that sample
 uint32 s_lastButtons;
 float s_angle[3];                    // how far it was turned; no motion yet, so only what the game sets
 
@@ -100,12 +101,16 @@ uint32 VPADRead(uint32 channel, Status* status, uint32 count, uint32be* error)
         return 0;
     }
     const uint64 now = cafe::Ticks();
-    if (now - s_lastSample < kEachSample)
+    // By the PC's time as well: a game that draws without ever waiting costs the PC much and the guest's clock little, and would be
+    // given a new sample so seldom that the player's presses go by unseen
+    const auto real = std::chrono::steady_clock::now();
+    if ((now - s_lastSample < kEachSample) && real - s_lastRead < std::chrono::microseconds(1000000 / 180))
     {
         if (error) *error = kReadNothingNew;
         return 0;
     }
     s_lastSample = now;
+    s_lastRead = real;
     const cafe::PadState pad = cafe::Pad();
     const uint32 buttons = Buttons(pad);
     status->hold = buttons;
@@ -169,6 +174,7 @@ void VPADSetGyroAngle(uint32 channel, float x, float y, float z)
 void Initialize()
 {
     s_lastSample = 0;
+    s_lastRead = {};
     s_lastButtons = 0;
     cafe::SetMotor(nullptr, 0);
     for (float& a : s_angle) a = 0;
