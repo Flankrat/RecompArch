@@ -242,9 +242,10 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | RecompArch | From Mednafen (`src/ss/...`) | How |
   |---|---|---|
   | `runtime/saturn/scu_dsp.h`, `scu_dsp.cpp` | `scu_dsp_common.inc`, `scu_dsp_gen.cpp`, `scu_dsp_mvi.cpp`, `scu_dsp_jmp.cpp`, `scu_dsp_misc.cpp`, and the DSP parts of `scu.inc` | adapted (the SCU DSP: every instruction, its DMA, timing and the CPUs' ports) into one set of functions that serves the interpreter and the recompiled programs; the files list the changes |
-  | `runtime/saturn/mednafen/ss/`, `mednafen/hw_cpu/m68k/` | the console's hardware (both SH-2, SCU, SMPC, VDP1, VDP2, SCSP, CD block, cartridges, controllers) and the 68000, from `src/ss` and `src/hw_cpu/m68k` | as they are; ten files changed, each with a note at its top (no BIOS file, no disc images, no arcade games, no debugger, saves as bytes, our SCU DSP, compiled SH-2 code) |
+  | `runtime/saturn/mednafen/ss/`, `mednafen/hw_cpu/m68k/` | the console's hardware (both SH-2, SCU, SMPC, VDP1, VDP2, SCSP, CD block, cartridges, controllers) and the 68000, from `src/ss` and `src/hw_cpu/m68k` | as they are; eleven files changed, each with a note at its top (no BIOS file, no disc images, no arcade games, no debugger, saves as bytes, our SCU DSP, compiled SH-2 code) |
   | `runtime/saturn/mednafen/*.h`, `hash/`, `resampler/`, `string/`, `video/`, `cdrom/` | Mednafen's general headers those files need, from `src` (`resampler.h` is Speex's, BSD 3-clause; `gettext.h` is the Free Software Foundation's, LGPL-2.0-or-later) | as they are |
   | `runtime/saturn/machine.inc` | the start, saving and stopping code of `ss.cpp` | rewritten without files and settings |
+  | `runtime/saturn/disc.cpp` | `cdrom/CDInterface.h`, `CDUtility.h` (from `src`), the game number in `ss.cpp` (`CalcGameID`) | follows: a disc in the form its CD block reads, and how its lists of games are asked; written new |
   | `tools/saturn_sh2.py`, `runtime/saturn/sh2_code.h`, `sh2_run.inc` | `sh7095.h`, `sh7095.inc`, `sh7095_ops.inc` and the run loop of `ss.cpp` | adapted: the SH-2's clock rules, `MAC.L`/`MAC.W` and the pipeline's state, for compiled code that runs beside Mednafen's interpreter |
 
 - **[Yabause](https://github.com/Yabause/yabause)** by Theo Berkau, Guillaume Duhamel and others, as kept in
@@ -716,6 +717,9 @@ documentation.
   (`core/hw/maple/maple_devs.cpp`).
 - [MAME](https://www.mamedev.org/) `src/mame/sega/powervr2.cpp` (Olivier Galibert, BSD-3-Clause): what the
   forms of the Dreamcast's scan line interrupt mean; written new.
+- [Kronos](https://github.com/FCare/Kronos) (GPL-2.0-or-later) and
+  [Ymir](https://github.com/StrikerX3/Ymir) (GPL-3.0): facts about a Saturn disc's header and how
+  its first program is found (`tools/saturn_ip.py`, `runtime/saturn/disc_start.cpp`); no code.
 - Delfinovin: GameCube adapter to XInput
   bridge supported without admin rights (planned).
 

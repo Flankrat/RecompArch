@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The Saturn as a console family (runtime/family/family.h): a library beside the program, which gives the host finished
-// pictures and sound and takes pads and settings from it. For now it plays program files (saturn.h, ReadProgram), not
-// discs.
+// pictures and sound and takes pads and settings from it. It plays discs (disc.h) and program files (saturn.h, ReadProgram).
 #include "family/family.h"
 #include "saturn.h"
+#include "disc.h"
 #include "sh2_code.h"
 
 #include <algorithm>
@@ -58,7 +58,16 @@ struct RaGame
     std::condition_variable changed; // paused, stop, ended
     bool ended = false;
     bool compiled = false; // compiled code is there
+    uint64_t frames = 0;   // frames since the console last started (its instruction counts start again then too)
 };
+
+namespace saturn_family {
+// When the log says how much of the game ran as compiled code: at frame 600 and each time the count doubles (1200, 2400,
+// 4800, ...). The share is counted from the start, so one line at 600 frames (still the logos) says little about a game
+// played for minutes; doubling keeps a long run's log short. The machine test checks the rule.
+bool ShareDue(uint64_t frames);
+bool ShareDue(uint64_t frames) { return frames >= 600 && frames % 600 == 0 && ((frames / 600) & (frames / 600 - 1)) == 0; }
+} // namespace saturn_family
 
 namespace {
 
@@ -269,10 +278,11 @@ const saturn::SatLibrary* LoadCode(const char* file, std::string& why)
 void SayCompiled(RaGame* g)
 {
     const saturn::Counts c = saturn::CountInstructions();
-    char text[160];
+    char text[200];
     double share[2];
     for (int n = 0; n < 2; n++) share[n] = 100.0 * double(c.compiled[n]) / double(std::max<uint64_t>(1, c.compiled[n] + c.interpreted[n]));
-    std::snprintf(text, sizeof text, "compiled code did %.2f %% of the first processor's instructions and %.2f %% of the second's", share[0], share[1]);
+    std::snprintf(text, sizeof text, "after %llu frames, compiled code did %.2f %% of the first processor's instructions and %.2f %% of the second's",
+                  (unsigned long long)g->frames, share[0], share[1]);
     Say(g, RA_LOG_INFO, text);
 }
 
@@ -305,7 +315,7 @@ void Play(RaGame* g)
     saturn::Start(g->program);
     g->state = RA_STATE_RUNNING;
     Clock::time_point due = Clock::now();
-    uint32_t frames = 0;
+    g->frames = 0;
     while (!g->stop)
     {
         if (g->paused)
@@ -328,6 +338,7 @@ void Play(RaGame* g)
         {
             KeepSpoiled(g);
             saturn::Start(g->program);
+            g->frames = 0; // (Start counts the instructions from 0 again)
         }
         for (uint32_t port = 0; port < 2; port++) // (more with the multitap, once the host has more ports)
         {
@@ -338,7 +349,7 @@ void Play(RaGame* g)
         }
         saturn::Frame f;
         saturn::RunFrame(f);
-        if (g->compiled && ++frames == 600) SayCompiled(g); // (closing the hub's window ends the program before Start can say it)
+        if (g->compiled && saturn_family::ShareDue(++g->frames)) SayCompiled(g); // (closing the hub's window ends the program before Start can say it)
         if (Clock::now() >= g->next_try) WriteAllDue(g);
 
         RaAudioBlock sound{};
@@ -376,6 +387,48 @@ std::atomic<bool> s_opened{ false }; // Mednafen's state is global: one game at 
 
 int Probe(const RaHost*, const RaGameInfo* game) { return game->console && !std::strcmp(game->console, "saturn") ? 1 : 0; }
 
+// A disc image, or a program file? The list files and packed images by their names; a .bin can be both, and no program is
+// bigger than the console's two work RAMs.
+bool IsDiscFile(const fs::path& file, uintmax_t size)
+{
+    std::string ext = file.extension().string();
+    for (char& c : ext) if (c >= 'A' && c <= 'Z') c += 32;
+    return ext == ".cue" || ext == ".chd" || ext == ".iso" || ((ext == ".bin" || ext == ".img") && size > (2u << 20) + 0x10000);
+}
+
+// The console for this game: what the player set, and for a disc what it asks for. False: `error`.
+bool Configure(RaGame* g, const saturn::DiscStart* disc, saturn::Config& config, std::string& error)
+{
+    const auto number = [](const std::string& s) { return std::atoi(s.c_str()); };
+    const std::string region = Setting(g->host, "saturn.region"), television = Setting(g->host, "saturn.television"),
+                      cartridge = Setting(g->host, "saturn.cartridge");
+    config.area = region.size() == 1 && std::strchr("JTUBKAEL", region[0]) ? region[0] : disc ? saturn::PreferredArea(disc->areas) : 0;
+    config.pal = television == "50" || (television != "60" && saturn::AreaIs50Hz(config.area));
+    config.cartridge_mb = number(cartridge);
+    const saturn::GameNeeds needs = disc ? saturn::NeedsOf(*disc) : saturn::GameNeeds{};
+    config.cache = Setting(g->host, "saturn.full_cache") == "1" ? saturn::Config::Cache::Full : needs.cache;
+    config.quirks = needs.quirks;
+    if (!disc) return true;
+    if (!needs.other_cartridge.empty())
+    {
+        error = "this game needs " + needs.other_cartridge + ", which RecompArch can't play with yet";
+        return false;
+    }
+    if (needs.cartridge_mb && !config.cartridge_mb) config.cartridge_mb = needs.cartridge_mb; // (the player's choice stays, if it is one)
+    config.master_stack = disc->master_stack;
+    config.slave_stack = disc->slave_stack;
+    std::string text = "disc: " + disc->title + " (" + disc->product + " " + disc->version + "), regions " + (disc->areas.empty() ? "?" : disc->areas) + ", disc "
+                       + std::to_string(disc->number) + " of " + std::to_string(disc->count) + ", first program " + disc->file;
+    Say(g, RA_LOG_INFO, text.c_str());
+    text = std::string("console: region ") + (config.area ? config.area : '-') + (config.pal ? ", 50 Hz" : ", 60 Hz") + ", cartridge "
+           + (config.cartridge_mb ? std::to_string(config.cartridge_mb) + " MB" : "for saves") + ", cache "
+           + (config.cache == saturn::Config::Cache::Full ? "exact" : config.cache == saturn::Config::Cache::Bypass ? "bypassed" : "for data");
+    Say(g, RA_LOG_INFO, text.c_str());
+    if (config.area && !disc->areas.empty() && disc->areas.find(config.area) == std::string::npos)
+        Say(g, RA_LOG_WARN, "the disc isn't made for the region that is set: the game may refuse to run");
+    return true;
+}
+
 RaGame* Open(const RaHost* host, const RaGameInfo* game, char* err, size_t err_size)
 {
     const auto fail = [&](const std::string& why) -> RaGame* {
@@ -389,25 +442,33 @@ RaGame* Open(const RaHost* host, const RaGameInfo* game, char* err, size_t err_s
     else if (game->install_dir)
         for (const char* name : { "program.elf", "program.bin" })
             if (file.empty() && fs::is_regular_file(Utf8(game->install_dir) / name, ec)) file = Utf8(game->install_dir) / name;
-    if (file.empty()) return fail("there is no program file to play");
+    if (file.empty()) return fail("there is no disc or program file to play");
     const auto size = fs::file_size(file, ec);
-    if (ec) return fail("the program file could not be opened");
-    if (size > (64u << 20)) return fail("that file is not a Saturn program (discs can't be played yet)");
-    std::ifstream in(file, std::ios::binary);
-    const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), {});
+    if (ec) return fail("the file could not be opened");
 
     auto g = std::make_unique<RaGame>();
     g->host = host;
     std::string error;
-    if (!saturn::ReadProgram(bytes, g->program, error)) return fail(error);
+    std::shared_ptr<saturn::DiscImage> disc;
+    saturn::DiscStart start;
+    if (IsDiscFile(file, size))
+    {
+        disc = saturn::OpenDiscFile(file, error);
+        if (!disc || !saturn::ReadDiscStart(*disc, start, error)) return fail(error);
+        g->program = std::move(start.program);
+    }
+    else
+    {
+        std::ifstream in(file, std::ios::binary);
+        const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), {});
+        if (!saturn::ReadProgram(bytes, g->program, error)) return fail(error);
+    }
     char saves[4096];
     if (host->path(host, RA_PATH_SAVES, saves, sizeof saves) != RA_OK) return fail("there is no folder for saves");
     g->saves = Utf8(saves);
 
     saturn::Config config;
-    config.pal = Setting(host, "saturn.television") == "50";
-    config.cartridge_mb = std::atoi(Setting(host, "saturn.cartridge").c_str());
-    config.full_cache = Setting(host, "saturn.full_cache") == "1";
+    if (!Configure(g.get(), disc ? &start : nullptr, config, error)) return fail(error);
     for (const saturn::SaveKind kind : { saturn::SaveKind::Internal, saturn::SaveKind::Cartridge, saturn::SaveKind::Clock })
     {
         if (kind == saturn::SaveKind::Cartridge && config.cartridge_mb) continue; // (another cartridge sits there)
@@ -422,6 +483,16 @@ RaGame* Open(const RaHost* host, const RaGameInfo* game, char* err, size_t err_s
     try { saturn::Open(config, calls); }
     catch (const std::exception& e) { return fail(e.what()); }
     s_opened = true;
+    if (disc)
+    {
+        try { saturn::InsertDisc(disc); }
+        catch (const std::exception& e)
+        {
+            saturn::Close();
+            s_opened = false;
+            return fail(e.what());
+        }
+    }
     if (game->game_code_lib && *game->game_code_lib)
     {
         std::string why;
@@ -441,6 +512,7 @@ int Start(RaGame* g)
         catch (const std::exception& e) { Say(g, RA_LOG_ERROR, e.what()); }
         if (g->compiled) SayCompiled(g);
         saturn::Close();
+        saturn::RemoveDisc();
         WriteLast(g);
         s_opened = false;
         std::lock_guard<std::mutex> l(g->lock);
@@ -492,9 +564,11 @@ int Stop(RaGame* g)
 }
 
 const RaSetting kSettings[] = {
-    { "television", "Television", "The console's region: 60 pictures a second (Japan, America) or 50 (Europe). Some games only play right on one.", "system",
-      RA_SETTING_CHOICE, "60", "60=60 Hz|50=50 Hz", 0, 0, 0 },
-    { "cartridge", "Cartridge", "What sits in the cartridge slot. Some fighting games need the 1 MB or 4 MB memory cartridge.", "system", RA_SETTING_CHOICE,
+    { "region", "Region", "Where the console was sold. Automatic: one the disc names. Many games choose their language by it, and some only run on their own.",
+      "system", RA_SETTING_CHOICE, "auto", "auto=Automatic|U=North America|J=Japan|E=Europe|K=Korea|B=South America|T=Asia|A=Asia (50 Hz)|L=South America (50 Hz)", 0, 0, 0 },
+    { "television", "Television", "60 pictures a second (Japan, America) or 50 (Europe). Automatic: as in the console's region. Some games only play right on one.",
+      "system", RA_SETTING_CHOICE, "auto", "auto=Automatic|60=60 Hz|50=50 Hz", 0, 0, 0 },
+    { "cartridge", "Cartridge", "What sits in the cartridge slot. Games known to need a memory cartridge get it by themselves.", "system", RA_SETTING_CHOICE,
       "0", "0=Saves|1=1 MB memory|4=4 MB memory", 0, 0, 0 },
     { "full_cache", "Exact processor cache", "Slower. A few games need it to work.", "system", RA_SETTING_BOOL, "0", nullptr, 0, 0, 0 },
 };
