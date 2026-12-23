@@ -569,6 +569,25 @@ static void TestCompiledStops()
         }
 }
 
+// A program that changes an instruction a little further on, in the same function (make_tests.py's last one).
+static void TestOwnChange()
+{
+    const TestProgram& p = programs[sizeof(programs) / sizeof(programs[0]) - 1];
+    for (const TestProgram* code : {(const TestProgram*)nullptr, &p})
+    {
+        auto s = std::make_unique<Side>();
+        std::vector<uint8_t> mem(kMemory);
+        PutPrograms(mem.data());
+        s->cpu = {};
+        s->cpu.user = &s->bus, s->bus.mem = mem.data(), s->bus.count = 0, s->changed = false;
+        s->bus.code_first = p.base & 0xFFFFFF, s->bus.code_end = s->bus.code_first + 2 * p.half_count;
+        s->cpu.pc = s->cpu.r[1] = p.base, s->cpu.r[2] = 0x40A9; // mov 9, r5
+        s->cpu.limit = 20;
+        RunTurn(*s, code);
+        Check(s->cpu.r[5] == 9, code ? "a changed instruction, compiled" : "a changed instruction, interpreted");
+    }
+}
+
 static void TestRecompiled()
 {
     auto a = std::make_unique<Side>(), b = std::make_unique<Side>(); // a: interpreter only; b: recompiled where there is some
@@ -677,6 +696,7 @@ int main()
     TestExceptions();
     TestResults();
     TestCompiledStops();
+    TestOwnChange();
     TestRecompiled();
     printf(g_failed ? "%d FAILED\n" : "all V810 tests passed\n", g_failed);
     return g_failed ? 1 : 0;
