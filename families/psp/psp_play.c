@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Plays a PSP program without a window, for tests: runs a number of frames and writes down what came out.
  *
- *   psp_play PROGRAM MEMORY_STICK DATA FRAMES [log] [press=FROM-TO:BUTTONS(hex)]... [stick=FROM-TO:X,Y]... [shot=FRAME:FILE.ppm]... [wav=FILE] [twice]
+ *   psp_play PROGRAM MEMORY_STICK DATA FRAMES [log] [press=FROM-TO:BUTTONS(hex)]... [stick=FROM-TO:X,Y]... [shot=FRAME:FILE.ppm]... [wav=FILE] [clock=now] [twice]
  *
+ * The console's clock always starts at the same moment (Nov 14 2023), so that two runs can be compared; clock=now: the PC's time.
  * twice: starts it a second time after the first has ended. X and Y: -1 to 1. The exit code is 0 when all frames
  * ran or the program ended by itself, 1 when it wasn't started, 3 when an error stopped it. Prints: frames run, how often the picture changed, a checksum of the last picture, sound pairs, how loud. */
 #include <stdio.h>
@@ -13,10 +14,9 @@
 
 static uint32_t picture[480 * 272];
 
-static uint64_t hash(const void* p, size_t n)
+static uint64_t hash(const void* p, size_t n, uint64_t h)
 {
     const uint8_t* b = (const uint8_t*)p;
-    uint64_t h = 0xCBF29CE484222325ull;
     while (n--) h = (h ^ *b++) * 0x100000001B3ull;
     return h;
 }
@@ -42,9 +42,11 @@ static int play(int argc, char** argv)
     if (argc < 5) { printf("usage: psp_play PROGRAM MEMORY_STICK DATA FRAMES ...\n"); return 2; }
     game.program = argv[1]; game.memory_stick = argv[2]; game.data = argv[3];
     frames = atoi(argv[4]);
+    game.clock = 1700000000;
     for (i = 5; i < argc; i++)
     {
         if (!strcmp(argv[i], "log")) game.log = 1;
+        if (!strcmp(argv[i], "clock=now")) game.clock = 0;
         if (!strncmp(argv[i], "wav=", 4) && (wav = fopen(argv[i] + 4, "wb")) != NULL) fseek(wav, 44, SEEK_SET);
     }
     if (!psp_base_start(&game, error, sizeof error)) { printf("not started: %s\n", error); return 1; }
@@ -68,14 +70,14 @@ static int play(int argc, char** argv)
         }
         if (psp_base_picture(picture))
         {
-            const uint64_t h = hash(picture, sizeof picture);
+            const uint64_t h = hash(picture, sizeof picture, 0xCBF29CE484222325ull);
             if (h != last) { changes++; last = h; if (first < 0) first = frame; }
         }
         while ((n = psp_base_sound(sound, 8192)) > 0)
         {
             for (i = 0; i < 2 * n; i++) { const int v = sound[i] < 0 ? -sound[i] : sound[i]; if (v > loud) loud = v; }
             if (wav) fwrite(sound, 4, (size_t)n, wav);
-            sound_hash = (sound_hash ^ hash(sound, (size_t)n * 4)) * 0x100000001B3ull;
+            sound_hash = hash(sound, (size_t)n * 4, sound_hash);     /* (one sum over all of it, however it is handed out) */
             pairs += (unsigned long long)n;
         }
         for (i = 5; i < argc; i++)

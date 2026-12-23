@@ -212,17 +212,29 @@ CUTS = [
 """),
     # --- damaged files found by trying: a disc without a readable directory, a program whose lists lie outside it
     ('Core/FileSystems/ISOFileSystem.cpp', '\tTreeEntry *entry = treeroot;', '\tTreeEntry', '\tif (!treeroot)\n\t\treturn nullptr;\n\tTreeEntry *entry = treeroot;\n'),
-    ('Core/HLE/sceKernelModule.cpp', '\tmodule->nm.ent_top = modinfo->libent;', '\tmodule->nm.ent_top', """\tfor (const auto &list : { std::pair<u32, u32>(modinfo->libent, modinfo->libentend), std::pair<u32, u32>(modinfo->libstub, modinfo->libstubend) }) {
-\t\tif (list.second != list.first && (list.second < list.first || !Memory::IsValidRange(list.first, list.second - list.first))) {
+    ('Core/HLE/sceKernelModule.cpp', '\tmodule->libstub = modinfo->libstub;', '\tmodule->libstub =', """\tfor (const auto &list : { std::pair<u32, u32>(modinfo->libent, modinfo->libentend), std::pair<u32, u32>(modinfo->libstub, modinfo->libstubend) }) {
+\t\tif (list.second != list.first && (((list.first | list.second) & 3) || list.second < list.first || !Memory::IsValidRange(list.first, list.second - list.first))) {
 \t\t\t*error_string = "ELF file corrupt: its lists of functions lie outside it";
+\t\t\tdelete[] newptr;
 \t\t\tmodule->Cleanup();
 \t\t\tkernelObjects.Destroy<PSPModule>(module->GetUID());
 \t\t\terror = SCE_KERNEL_ERROR_ILLEGAL_OBJECT;
 \t\t\treturn nullptr;
 \t\t}
 \t}
-\tmodule->nm.ent_top = modinfo->libent;
+\tmodule->libstub = modinfo->libstub;
 """),
+    # (and a loop without end over an entry of size 0; it only wrote a report for PPSSPP's server, which is never sent)
+    ('Core/HLE/sceKernelModule.cpp', '\tif (needReport) {', '\t}', ''),
+    # (and a check that ended the whole program: a code section whose length isn't a multiple of 4)
+    ('Core/MIPS/MIPSAnalyst.cpp', '\tbool ScanForFunctions(', '\t\t_assert_((endAddr', '\tbool ScanForFunctions(u32 startAddr, u32 endAddr, bool insertSymbols) {\n\t\tstartAddr = (startAddr + 3) & ~3u;\n\t\tendAddr &= ~3u;\n'),
+    # --- the same program gives the same picture every time: PPSSPP changes how a surface is drawn while its
+    #     threads already draw with it, so some pictures came out differently from run to run. One thread draws
+    #     (PPSSPP repaired it otherwise on Oct 5 2026, f015bd11; nothing of that is used here)
+    ('GPU/Software/BinManager.cpp', 'static constexpr bool FORCE_SINGLE_THREAD', 'static constexpr bool', 'static constexpr bool FORCE_SINGLE_THREAD = true;     // RecompArch\n'),
+    # --- a sender that waited for room in a message pipe runs at once when a less important thread makes room,
+    #     as it already is the other way round
+    ('Core/HLE/sceKernelMsgPipe.cpp', '\t\t\t\tm->CheckSendThreads();', '\t\t\t\tm->CheckSendThreads', '\t\t\t\tif (m->CheckSendThreads())\n\t\t\t\t\tneedsResched = true;\n'),
     # --- PPSSPP's own tools, and the microphone through its Windows program
     ('Core/HLE/sceUsbMic.cpp', '#define HAVE_WIN32_MICROPHONE', '#define', ''),
     ('Core/System.cpp', '#include "ext/lua', '#include', ''),

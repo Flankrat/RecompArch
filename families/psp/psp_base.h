@@ -26,6 +26,8 @@ typedef struct PspBaseGame
     const char* memory_stick; /* the folder that is the memory stick: saves go to PSP/SAVEDATA in it */
     const char* data;     /* PPSSPP's data files that we ship (compat.ini), or "" */
     int log;              /* 1: PPSSPP's log on standard output */
+    int64_t clock;        /* what the console's clock shows at the start, in seconds since 1970 (UTC); 0: the PC's time.
+                             Games draw their random numbers from it: a test that compares two runs sets it */
 } PspBaseGame;
 
 /* 1: running. 0: `error` says why not, in words for the player */

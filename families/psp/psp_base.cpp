@@ -30,6 +30,7 @@
 #include "Core/CoreTiming.h"
 #include "Core/HLE/sceCtrl.h"
 #include "Core/HLE/sceDisplay.h"
+#include "Core/HLE/sceRtc.h"
 #include "Core/HLE/sceUtility.h"
 #include "Core/HW/Display.h"
 #include "Core/MIPS/MIPS.h"
@@ -222,6 +223,7 @@ int psp_base_start(const PspBaseGame *game, char *error, int error_size)
         if (game->log) printf("PPSSPP: %s\n", why.c_str());
         return fail(for_the_player(why));
     }
+    if (game->clock) RtcSetBaseTime((int32_t)game->clock);      // (nothing of the program has run yet)
     if (gpu) gpu->BeginHostFrame(g_Config.GetDisplayLayoutConfig(DeviceOrientation::Landscape));
     coreState = CORE_RUNNING_CPU;
     g_down = 0;
