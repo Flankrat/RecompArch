@@ -608,14 +608,13 @@ class SettingsActivity : AppCompatActivity() {
             val account = NativeLibrary.raAccount()
             val enabled = account[0] == "true"
             val loggedIn = account[2] == "true"
-            cat.addPreference(SwitchPreferenceCompat(ctx).apply {
+            SwitchPreferenceCompat(ctx).apply {
                 isPersistent = false
                 title = getString(R.string.ra_enable)
                 summary = getString(R.string.ra_about)
-                isChecked = enabled
                 isIconSpaceReserved = false
                 setOnPreferenceChangeListener { _, v -> NativeLibrary.raSetEnabled(v as Boolean); build(); true }
-            })
+            }.also { cat.addPreference(it); it.isChecked = enabled }   // (in this order: gameSection)
             cat.addPreference(Preference(ctx).apply {
                 isIconSpaceReserved = false
                 isEnabled = enabled
@@ -687,13 +686,13 @@ class SettingsActivity : AppCompatActivity() {
             if (presets.size > 1) {
                 val names = presets.dropLast(1).map { it.substringBefore('\t') }
                 val current = presets.last().toInt()
-                cat.addPreference(ListPreference(ctx).apply {
+                // (added first, then its value: a row that isn't kept in the settings by itself is emptied when it is added)
+                ListPreference(ctx).apply {
                     title = getString(R.string.version)
                     isPersistent = false
                     isIconSpaceReserved = false
                     entries = (names + getString(R.string.version_custom)).toTypedArray()
                     entryValues = (names.indices.map { "$it" } + "-1").toTypedArray()
-                    value = "$current"
                     summary = if (current >= 0) presets[current].substringAfter('\t') else getString(R.string.version_custom_about)
                     setOnPreferenceChangeListener { _, v ->
                         val p = (v as String).toInt()
@@ -703,7 +702,7 @@ class SettingsActivity : AppCompatActivity() {
                         }
                         false
                     }
-                })
+                }.also { cat.addPreference(it); it.value = "$current" }
             }
             var group: PreferenceCategory? = null
             var lastGroup: String? = null
@@ -718,17 +717,17 @@ class SettingsActivity : AppCompatActivity() {
                     screen.addPreference(group)
                     lastGroup = grp
                 }
-                group.addPreference(SwitchPreferenceCompat(ctx).apply {
+                val into = group
+                SwitchPreferenceCompat(ctx).apply {
                     title = name
                     summary = about + if (credit.isNotEmpty()) " (by $credit)" else ""
                     isPersistent = false
                     isIconSpaceReserved = false
-                    isChecked = f[5] == "1"
                     setOnPreferenceChangeListener { _, v ->
                         NativeLibrary.setGameOption(index.toInt(), v as Boolean)
                         true
                     }
-                })
+                }.also { into.addPreference(it); it.isChecked = f[5] == "1" }
             }
         }
 
