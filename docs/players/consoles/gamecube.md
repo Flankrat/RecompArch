@@ -19,7 +19,7 @@ adapter. See [Controllers](../controllers.md).
 
 * **Internal resolution** makes the picture sharper than on the console. Some games also have
   widescreen or a higher frame rate among their settings or game options.
-* The two memory card slots are in the settings, on the **System** tab. One of them must be set to
+* The two memory card slots are on the GameCube's page in **Options > Settings...**. One of them must be set to
   **Memory Card**, or you can't save.
 * For games that connect to a Game Boy Advance, choose **GBA** for a port in **Options >
   Controllers...**. **GBA (Integrated)** needs your own Game Boy Advance BIOS file.

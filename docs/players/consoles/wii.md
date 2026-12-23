@@ -15,7 +15,7 @@ moves the pointer.
   the H key.
 * The [Controllers guide](../controllers.md) covers motion, real Wii Remotes and changing buttons.
 * Some Wii games can also be played with a GameCube controller. Such games show a setting for it on the
-  **Input** tab.
+  **Controllers** part of the settings.
 
 **Saves.** They are [backed up for you](../saves.md#automatic-backups-gamecube-and-wii), and you can
 [exchange them with Dolphin](../saves.md#move-saves-from-or-to-dolphin-gamecube-and-wii). Saves

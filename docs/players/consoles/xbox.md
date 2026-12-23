@@ -19,7 +19,7 @@ buttons. To change buttons, use **Options > Controllers...**, under **Xbox Contr
 
 **Good to know**
 
-* **Texture filtering** on the **Display** tab makes surfaces smoother. The higher choices are slower.
+* **Texture filtering** under **Picture** makes surfaces smoother. The higher choices are slower.
 * **Widescreen (16:9) console** tells the game that you have a wide screen. Games that don't know about
   widescreen ignore it.
 * The console's own settings take effect the next time the game starts.
