@@ -47,7 +47,7 @@ constexpr size_t DC_FRAGMENT_LIMIT = 2u << 20;      // see-through dots kept at 
 
 // What can be due. Two things at the same cycle happen in this order.
 enum DcEvent { DC_EV_LINE, DC_EV_TMU0, DC_EV_TMU1, DC_EV_TMU2, DC_EV_TA, DC_EV_RENDER, DC_EV_CH2, DC_EV_PVR_DMA,
-               DC_EV_MAPLE, DC_EV_G2_0, DC_EV_G2_1, DC_EV_G2_2, DC_EV_G2_3, DC_EV_DMAC, DC_EV_COUNT };
+               DC_EV_MAPLE, DC_EV_G2_0, DC_EV_G2_1, DC_EV_G2_2, DC_EV_G2_3, DC_EV_DMAC, DC_EV_WATCHDOG, DC_EV_COUNT };
 
 // The system chip's interrupt sources: number = 32 * register (0 normal, 1 external, 2 error) + bit
 enum DcIrq { DC_IRQ_RENDER_VIDEO = 0, DC_IRQ_RENDER_ISP = 1, DC_IRQ_RENDER_TSP = 2, DC_IRQ_VBLANK_IN = 3, DC_IRQ_VBLANK_OUT = 4,
@@ -119,8 +119,11 @@ struct DcMachine : DcBusHead
     uint8_t tstr = 0;
     DcTimer timer[3];
     DcDmaChannel dma[4];
+    uint64_t dma_end[4];                            // when "done" is told; the bytes have moved already
     uint32_t dmaor = 0;
     uint16_t scif_control = 0;
+    uint8_t watch_count = 0, watch_control = 0;     // the watchdog: counts up to 255, then an interrupt or a restart
+    uint64_t watch_since = 0;
     alignas(32) uint8_t store_queue[64] = {};
 
     // system chip
@@ -165,6 +168,8 @@ struct DcMachine : DcBusHead
     DcDisc* disc = nullptr;
     uint32_t disc_head = 0;                         // the sector the drive would read next
     uint32_t DiscTime(uint32_t sector, uint32_t count) const;       // cycles such a read takes from now
+    uint32_t DiscEnd() const;                       // the first sector behind the last track; 0: no disc
+    bool OnDisc(uint32_t sector, uint32_t count) const { return uint64_t(sector) + count <= DiscEnd(); }
     DcDiscSound disc_sound;
     int DiscSound(uint32_t* sector) const;          // DC_SOUND_..., and where it is
     std::function<void(int reason)> leave_game;     // the program gives up the console (DC_LEAVE_...); it has stopped
@@ -201,6 +206,8 @@ private:
     void OnChipWrite(uint32_t a, uint32_t v, int size);
     void TimerSync(int i);
     void TimerSchedule(int i);
+    void WatchdogSync();
+    void WatchdogSchedule();
     void DmaTry(int channel);
     bool dma_moving_ = false;                       // one of the processor's transfers is moving bytes right now
     bool Running(DcEvent end) const { return due[end] != DC_NEVER; }        // a transfer whose end is still to come

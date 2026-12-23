@@ -92,6 +92,11 @@ static void CheckLimits()
     CHECK(m.unknown.size() == DC_UNKNOWN_LIMIT && m.unknown_more == tried - DC_UNKNOWN_LIMIT);
     m.Write(0xA1000000, 0, 4);
     CHECK(m.unknown[0x01000000] == 2 && m.unknown_more == tried - DC_UNKNOWN_LIMIT);
+    // the empty boot memory is one address in this list, however much of it is read
+    auto q = std::make_unique<DcMachine>();
+    uint32_t any = 0;
+    for (uint32_t a = 0; a < 0x200000; a += 4) any |= Word(*q, 0xA0000000 + a);
+    CHECK(any == 0 && q->unknown.size() == 1 && q->unknown[0] == 0x80000 && q->unknown_more == 0);
     for (uint32_t a = 0; a < 0x100000; a += 4) m.Write(0xFC000000 + a, a, 4);
     CHECK(m.plain.size() == DC_PLAIN_LIMIT && Word(m, 0xFC000010) == 0x10);
     for (uint32_t a = 0; a < 0x10000; a += 4) m.Write(0xA0700000 + a, a + 1, 4);
@@ -150,6 +155,12 @@ static void CheckTransfers()
         for (uint32_t i = 0; i < 4; i++) m.Write(FROM + i * 4, set[i], 4);
         m.Write(0xFFA00040, 1, 4);
         for (uint32_t i = 0; i < 4; i++) m.Write(0xFFA00010 + i * 4, set[i], 4);
+        CHECK((m.dma[1].control & 3) == 1);         // moved, but its time isn't over
+        Put(m, 0x8C010000, {0xAFFE, 0x0009});
+        Start(m, 0x8C010000);
+        m.Run(4 * 8 - 10);
+        CHECK((m.dma[1].control & 3) == 1);
+        m.Run(1000);
         CHECK((m.dma[1].control & 3) == 3 && m.dma[1].count == 0);
     }
     {   // channel 1 starts channel 3: that one runs, but after it
@@ -160,11 +171,11 @@ static void CheckTransfers()
         m.Write(FROM + 0x100, 0x600DF00D, 4);
         m.Write(0xFFA00040, 1, 4);
         m.Write(0xFFA00010, FROM, 4), m.Write(0xFFA00014, 0xFFA00030, 4), m.Write(0xFFA00018, 4, 4), m.Write(0xFFA0001C, 0x5431, 4);
-        CHECK(Word(m, 0x8C200000) == 0 && (m.dma[1].control & 2) && !(m.dma[3].control & 2));
+        CHECK(Word(m, 0x8C200000) == 0 && !(m.dma[1].control & 2) && !(m.dma[3].control & 2));
         Put(m, 0x8C010000, {0xAFFE, 0x0009});
         Start(m, 0x8C010000);
         m.Run(1000);
-        CHECK(Word(m, 0x8C200000) == 0x600DF00D && (m.dma[3].control & 2));
+        CHECK(Word(m, 0x8C200000) == 0x600DF00D && (m.dma[3].control & 2) && (m.dma[1].control & 2));
     }
 }
 
@@ -228,6 +239,60 @@ static void CheckTimers()
             CHECK(fine);
         }
     CHECK(m.interrupts == 0);
+}
+
+// The watchdog: how fast it counts, its interrupt, what a write needs, and what happens when nobody resets it
+static void CheckWatchdog()
+{
+    auto p = std::make_unique<DcMachine>();
+    DcMachine& m = *p;
+    int left = -1;
+    m.leave_game = [&](int reason) { left = reason; };
+    auto count = [&] { return m.Read(0xFFC00008, 1); };
+    auto control = [&] { return m.Read(0xFFC0000C, 1); };
+    Put(m, 0x8C010000, {0xAFFE, 0x0009});           // bra to itself
+    Put(m, 0x8C000600, {0xAFFE, 0x0009});
+    Start(m, 0x8C010000);
+    m.cpu.sr |= 0xF0;
+    for (const uint32_t speed : {0u, 3u, 7u})
+    {
+        const uint64_t tick = 32ull << speed;
+        m.Write(0xFFC0000C, 0xA500 | speed, 2), m.Write(0xFFC00008, 0x5A05, 2);
+        m.Run(m.now() + 1000 * tick);
+        CHECK(count() == 5 && control() == speed);  // stands still
+        m.Write(0xFFC0000C, 0xFFFFA580 | speed, 2); // (only the lower half of a register's value counts)
+        const uint64_t from = m.now();
+        m.Run(from + 250 * tick);
+        CHECK(count() == 5 + (m.now() - from) / tick && control() == (0x80 | speed));
+        m.Run(from + 251 * tick);
+        CHECK(count() == (5 + (m.now() - from) / tick) % 256 && control() == (0x88 | speed));
+        m.Write(0xFFC0000C, 0xA580 | speed, 2);     // the flag goes, the counting doesn't stop
+        CHECK(control() == (0x80 | speed));
+        m.Write(0xFFC0000C, 0xA588 | speed, 2);     // and it can't be set
+        CHECK(control() == (0x80 | speed));
+    }
+    m.Write(0xFFC0000C, 0xA500, 2), m.Write(0xFFC00008, 0x5A21, 2);
+    m.Write(0xFFC00008, 0x7777, 2), m.Write(0xFFC00008, 0x5A, 1), m.Write(0xFFC00008, 0x5A11, 4), m.Write(0xFFC0000C, 0x5A80, 2);
+    CHECK(count() == 0x21 && control() == 0);       // without its word, or not as 16 bits: nothing
+    CHECK(m.interrupts == 0 && left == -1);
+    // the interrupt, at the level the program gave it
+    m.Write(0xFFD00008, 0x3000, 2), m.Write(0xFFC00008, 0x5A00, 2), m.Write(0xFFC0000C, 0xA580, 2);
+    m.cpu.sr = SH_SR_MD | 0x30;
+    m.Run(m.now() + 256 * 32 + 100);
+    CHECK(m.interrupts == 0 && control() == 0x88);
+    m.cpu.sr = SH_SR_MD | 0x20;
+    m.Run(m.now() + 100);
+    CHECK(m.interrupts == 1 && m.intevt == 0x560);
+    // as a watchdog: a program that resets it in time goes on, one that doesn't has left the console
+    m.Write(0xFFC0000C, 0xA540, 2), m.Write(0xFFC00008, 0x5A00, 2), m.Write(0xFFC0000C, 0xA5C0, 2);
+    for (int i = 0; i < 20; i++) m.Run(m.now() + 200 * 32), m.Write(0xFFC00008, 0x5A00, 2);
+    CHECK(left == -1 && !m.stopped);
+    m.Run(m.now() + 255 * 32);
+    CHECK(left == -1 && !m.stopped);
+    m.Run(m.now() + 2 * 32);
+    CHECK(left == DC_LEAVE_RESTART && m.stopped && control() == 0x50);
+    m.Reset();
+    CHECK(control() == 0 && count() == 0 && !m.stopped);
 }
 
 // An interrupt gets in when it may, the strongest first, and the time it takes is the console's
@@ -650,7 +715,18 @@ static void CheckMoreTransfers()
     // flags that can only be cleared: writing 1 doesn't set them
     m.Write(0xFFA0003C, 2, 4), m.Write(0xFFD8001C, 0x100, 2);
     CHECK(m.dma[3].control == 0 && m.Read(0xFFD8001C, 2) == 0);
-    CHECK(m.dma[1].control & 2);
+    CHECK(!(m.dma[1].control & 2));                 // still on its way
+    auto wait = [&] { m.stopped = true, m.Run(m.now() + 1000), m.stopped = false; };
+    m.Write(0xFFA0001C, 0x0410, 4), wait();         // switched off: that end is never told
+    CHECK(!(m.dma[1].control & 2) && m.dma_end[1] == DC_NEVER);
+    // two at once: each is told at its own end
+    channel1(0x8C100000, 0x8C300100, 50, 0x0411);
+    m.Write(0xFFA00030, 0x8C100000, 4), m.Write(0xFFA00034, 0x8C300200, 4), m.Write(0xFFA00038, 100, 4), m.Write(0xFFA0003C, 0x0411, 4);
+    m.stopped = true, m.Run(m.now() + 600), m.stopped = false;
+    CHECK((m.dma[1].control & 2) && !(m.dma[3].control & 2));
+    wait();
+    CHECK(m.dma[3].control & 2);
+    m.Write(0xFFA0003C, 0, 4);
     m.Write(0xFFA0001C, 0x0413, 4);
     CHECK(m.dma[1].control & 2);
     m.Write(0xFFA0001C, 0x0410, 4);
@@ -1122,8 +1198,10 @@ static void CheckDisc()
 {
     struct Disc : DcDisc
     {
+        int asked = 0;
         bool Read(uint32_t sector, uint32_t count, uint8_t* out) override
         {
+            asked++;
             if (sector < 45000 || sector + count > 45100) return false;
             for (uint32_t i = 0; i < count * 2048; i++) out[i] = uint8_t(sector + i / 2048);
             return true;
@@ -1142,6 +1220,11 @@ static void CheckDisc()
     const uint32_t next = h.disc_ready_at(h.m, 45012, 2);
     CHECK(next == 2 * (DC_CLOCK / 880) && far > next + DC_CLOCK / 50 && far < DC_CLOCK);
     CHECK(h.disc_ready_at(h.m, 45014, 2) > next + DC_CLOCK / 51);        // the arm has to move
+    // numbers outside the disc never reach the reader, and take no longer than its last sector
+    const int asked = disc.asked;
+    CHECK(!h.disc_read(h.m, 45100, 1, data) && !h.disc_read(h.m, 45099, 2, data) && !h.disc_read(h.m, 0xFFFFFFFF, 1, data) && !h.disc_read(h.m, 45099, 0xFFFFFFFF, data) && disc.asked == asked);
+    CHECK(h.disc_read(h.m, 45099, 1, data) && disc.asked == asked + 1);
+    CHECK(h.disc_ready_at(h.m, 0xFFFFFFFF, 0xFFFFFFFF) == h.disc_ready_at(h.m, 45100, 0) && h.disc_ready_at(h.m, 45099, 0xFFFFFFFF) == h.disc_ready_at(h.m, 45099, 1));
     CHECK(h.ram(h.m, 0x8C000000, 16) == p->ram && !h.ram(h.m, 0x8CFFFFFF, 2) && !h.ram(h.m, 0, 1) && h.now(h.m) == p->now());
 }
 
@@ -1178,6 +1261,11 @@ static void CheckBios()
     m.cpu.pc = 0x8C010000, m.cpu.r[5] = 5;
     m.Run(m.now() + 1000);
     CHECK(m.cpu.r[5] == 5 && m.cpu.pc == 0x8C010006);
+    // a transfer works without the program switching the unit on, as after a console's start
+    m.Write(0x8C100100, 0x12345678, 4);
+    m.Write(0xFFA00010, 0x0C100100, 4), m.Write(0xFFA00014, 0x0C100200, 4), m.Write(0xFFA00018, 1, 4), m.Write(0xFFA0001C, 0x5431, 4);
+    m.Run(m.now() + 100);
+    CHECK(Word(m, 0x8C100200) == 0x12345678 && (Word(m, 0xFFA0001C) & 2) && Word(m, 0xFFA0002C) == 0x1203);
     // functions that never return don't fill memory
     for (int i = 0; i < 1000; i++) m.CallProgram(0x8C020000, 0);
     // coming to the end, and crashing without handlers of one's own
@@ -1208,6 +1296,13 @@ static void CheckBios()
     auto wait = [&](uint64_t sectors) { m.stopped = true; m.Run(m.now() + sectors * sector); };
     CHECK(h.sound_state(h.m, &at) == DC_SOUND_NONE);
     h.sound_play(h.m, 100, 110, 1);
+    CHECK(h.sound_state(h.m, &at) == DC_SOUND_NONE);        // no disc
+    struct Music : DcDisc { bool Read(uint32_t, uint32_t, uint8_t*) override { return false; } } music;
+    music.tracks = {{1, 1, 1, 0, 110, 0}};
+    m.disc = &music;
+    h.sound_play(h.m, 100, 111, 1);
+    CHECK(h.sound_state(h.m, &at) == DC_SOUND_NONE);        // goes on behind the disc's end
+    h.sound_play(h.m, 100, 110, 1);
     wait(5);
     CHECK(h.sound_state(h.m, &at) == DC_SOUND_PLAYING && at == 105);
     h.sound_pause(h.m), wait(50);
@@ -1222,6 +1317,7 @@ static void CheckBios()
     CHECK(h.sound_state(h.m, nullptr) == DC_SOUND_NONE);
     h.sound_play(h.m, 5, 5, 0);
     CHECK(h.sound_state(h.m, nullptr) == DC_SOUND_NONE);
+    m.disc = nullptr;
     h.disc_dma_done(h.m);
     CHECK(m.irq_state[0] >> DC_IRQ_DISC_DMA & 1);
     // the disc's kind, and whole sectors only where the file has them
@@ -1234,6 +1330,9 @@ static void CheckBios()
     std::vector<uint8_t> data(2352);
     CHECK(h.disc_kind(h.m) == DC_DISC_NONE && !h.disc_has_whole(h.m) && !h.disc_read_whole(h.m, 7, 1, data.data()));
     m.disc = &disc, disc.kind = DC_DISC_CD;
+    CHECK(!h.disc_read_whole(h.m, 7, 1, data.data()));      // it has no tracks yet
+    disc.tracks = {{1, 1, 1, 0, 8, 0}};
+    CHECK(!h.disc_read_whole(h.m, 8, 1, data.data()) && !h.disc_read_whole(h.m, 7, 2, data.data()));
     CHECK(h.disc_kind(h.m) == DC_DISC_CD && h.disc_has_whole(h.m) && h.disc_read_whole(h.m, 7, 1, data.data()) && data[2351] == 7);
 }
 
@@ -1283,7 +1382,7 @@ int main(int argc, char** argv)
         auto next = [&]() -> const char* { return i + 1 < argc ? argv[++i] : ""; };
         if (a == "--check")
         {
-            CheckMemory(), CheckLimits(), CheckTransfers(), CheckScanLines(), CheckTimers(), CheckInterrupts(), CheckTwo(), CheckBeam(), CheckDrawing(), CheckVmu(), CheckDisc();
+            CheckMemory(), CheckLimits(), CheckTransfers(), CheckScanLines(), CheckTimers(), CheckWatchdog(), CheckInterrupts(), CheckTwo(), CheckBeam(), CheckDrawing(), CheckVmu(), CheckDisc();
             CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckLists(), CheckMoreDrawing(), CheckManyLayers(), CheckParts(), CheckSorted(), CheckSmallerCopies(), CheckOverwrittenCode(), CheckBios(), CheckSaves();
             std::printf("%s\n", bad ? "FAILED" : "all right");
             return bad != 0;

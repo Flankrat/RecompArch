@@ -122,9 +122,11 @@ void DcMachine::Reset()
     tra = expevt = intevt = ccr = mmucr = dmaor = 0;
     qacr[0] = qacr[1] = 0;
     icr = 0, tstr = 0, scif_control = 0;
+    watch_count = watch_control = 0, watch_since = 0;
     for (auto& x : ipr) x = 0;
     for (auto& x : timer) x = DcTimer();
     for (auto& x : dma) x = DcDmaChannel();
+    std::fill(std::begin(dma_end), std::end(dma_end), DC_NEVER);
     std::fill(&irq_state[0], &irq_state[3], 0u);
     std::fill(&irq_mask[0][0], &irq_mask[0][0] + 9, 0u);
     std::fill(std::begin(sb), std::end(sb), 0u);
@@ -317,9 +319,13 @@ void DcMachine::Happen(int event)
         sb[(0x1818 + (event - DC_EV_G2_0) * 0x20) / 4] = 0;
         Raise(DC_IRQ_G2_0 + event - DC_EV_G2_0);
         break;
-    case DC_EV_DMAC:                                // the interrupt is looked at anyway; a transfer that was
-        for (int i = 0; i < 4; i++) DmaTry(i);      // asked for while another one moved starts now
+    case DC_EV_DMAC:
+        for (int i = 0; i < 4; i++)
+            if (dma_end[i] <= now()) dma_end[i] = DC_NEVER, dma[i].control |= 2, dma[i].count = 0;
+        Schedule(DC_EV_DMAC, *std::min_element(std::begin(dma_end), std::end(dma_end)));
+        for (int i = 0; i < 4; i++) DmaTry(i);      // one that was asked for while another one moved starts now
         break;
+    case DC_EV_WATCHDOG: WatchdogSync(); WatchdogSchedule(); break;
     default: break;
     }
 }
@@ -345,6 +351,7 @@ bool DcMachine::TakeInterrupt()
         if ((timer[i].control & 0x120) == 0x120) offer(ipr[0] >> (12 - i * 4) & 15, 0x400 + uint32_t(i) * 0x20);
     for (int i = 0; i < 4; i++)
         if ((dma[i].control & 6) == 6) offer(ipr[2] >> 8 & 15, 0x640 + uint32_t(i) * 0x20);
+    if ((watch_control & 0x48) == 8) offer(ipr[1] >> 12 & 15, 0x560);
     if (scif_control & 0x80) offer(ipr[2] >> 4 & 15, 0x760);     // serial port: always ready to send
     if (level <= int(cpu.sr >> 4 & 15) || (cpu.sr & SH_SR_BL && !sleeping)) return false;
     sleeping = false;
@@ -379,6 +386,9 @@ uint32_t DcMachine::Read(uint32_t a, int size)
     switch (p >> 26)
     {
     case 0:
+        // The console's boot memory: nothing is there and we need nothing from it. KallistiOS reads all 2 MB once, which a real
+        // drive waits for before it answers. Counted as one address, so that it doesn't push out what is worth knowing
+        if (p < 0x00200000) { Unknown(0, false, 0); return 0; }
         if (p >= 0x00800000 && p < 0x01000000) return from(sound_ram, p & 0x1FFFFF);
         if (p >= 0x00200000 && p < 0x00240000) return from(flash, p & 0x1FFFF);
         if (p >= (DC_FONT_AT & 0x1FFFFFFF) && p < (DC_FONT_AT & 0x1FFFFFFF) + DC_FONT_SIZE) return from(font, p - (DC_FONT_AT & 0x1FFFFFFF));
@@ -495,6 +505,25 @@ void DcMachine::TimerSchedule(int i)
     Schedule(DcEvent(DC_EV_TMU0 + i), wanted ? t.since + (uint64_t(t.count) + 1) * tick : DC_NEVER);
 }
 
+// ---- the watchdog: eight bits that count the processor's clock divided by 32, 64, ... 4096, so one round takes
+// 41 us to 5.25 ms. At the end of a round comes an interrupt; or, as a real watchdog, the console starts again
+void DcMachine::WatchdogSync()
+{
+    if (!(watch_control & 0x80)) { watch_since = now(); return; }
+    const uint64_t tick = 32ull << (watch_control & 7), passed = (now() - watch_since) / tick, count = watch_count + passed;
+    watch_since += passed * tick;
+    watch_count = uint8_t(count);
+    if (count < 256) return;
+    if (!(watch_control & 0x40)) { watch_control |= 8; return Attend(); }
+    watch_control = uint8_t((watch_control | 0x10) & ~0x80);
+    if (log) log("the program's watchdog ran out: a console starts again");
+    Leave(DC_LEAVE_RESTART);
+}
+void DcMachine::WatchdogSchedule()
+{
+    Schedule(DC_EV_WATCHDOG, watch_control & 0x80 ? watch_since + (256ull - watch_count) * (32ull << (watch_control & 7)) : DC_NEVER);
+}
+
 // ---- the processor's own registers (addresses with the top three bits off)
 uint32_t DcMachine::OnChipRead(uint32_t a, int)
 {
@@ -521,6 +550,8 @@ uint32_t DcMachine::OnChipRead(uint32_t a, int)
     case 0x1F00003C: return qacr[1];
     case 0x1F800030: return Plain(a) & ~0x300u;   // port A: bits 8 and 9 say which cable: 0 = VGA
     case 0x1FA00040: return dmaor;
+    case 0x1FC00008: WatchdogSync(); return watch_count;
+    case 0x1FC0000C: WatchdogSync(); return watch_control;
     case 0x1FD00000: return icr;
     case 0x1FD00004: case 0x1FD00008: case 0x1FD0000C: return ipr[(a - 0x1FD00004) / 4];
     case 0x1FD80004: return tstr;
@@ -531,7 +562,7 @@ uint32_t DcMachine::OnChipRead(uint32_t a, int)
     return Plain(a);
 }
 
-void DcMachine::OnChipWrite(uint32_t a, uint32_t v, int)
+void DcMachine::OnChipWrite(uint32_t a, uint32_t v, int size)
 {
     if (a >= 0x1FD80008 && a < 0x1FD8002C)
     {
@@ -556,7 +587,10 @@ void DcMachine::OnChipWrite(uint32_t a, uint32_t v, int)
         case 0: d.source = v; break;
         case 4: d.target = v; break;
         case 8: d.count = v & 0xFFFFFF; break;
-        default: d.control = (v & ~2u) | (d.control & v & 2); break;                    // "done" can only be cleared
+        default:
+            d.control = (v & ~2u) | (d.control & v & 2);            // "done" can only be cleared
+            if (!(v & 1)) dma_end[i] = DC_NEVER;    // switched off before its end: no end is told
+            break;
         }
         return DmaTry(i);
     }
@@ -570,6 +604,14 @@ void DcMachine::OnChipWrite(uint32_t a, uint32_t v, int)
     case 0x1F000038: qacr[0] = v; return;
     case 0x1F00003C: qacr[1] = v; return;
     case 0x1FA00040: dmaor = v; for (int i = 0; i < 4; i++) DmaTry(i); return;
+    case 0x1FC00008: case 0x1FC0000C:               // only 16 bits at a time and with a word of its own in the upper half
+        if (size != 2 || (v >> 8 & 0xFF) != (a & 4 ? 0xA5u : 0x5Au)) return;
+        WatchdogSync();
+        if (a & 4) watch_control = uint8_t((v & 0xE7) | (watch_control & v & 0x18));     // the two "round is over" flags can only be cleared
+        else watch_count = uint8_t(v);
+        watch_since = now();
+        Attend();
+        return WatchdogSchedule();
     case 0x1FD00000: icr = uint16_t(v); return;
     case 0x1FD00004: case 0x1FD00008: case 0x1FD0000C: ipr[(a - 0x1FD00004) / 4] = uint16_t(v); Attend(); return;
     case 0x1FD80004:
@@ -593,7 +635,7 @@ void DcMachine::DmaTry(int i)
 {
     if (dma_moving_) return;
     DcDmaChannel& d = dma[i];
-    if (!(dmaor & 1) || (d.control & 3) != 1 || (d.control >> 8 & 15) != 4) return;     // on, not done, "start by itself"
+    if (dma_end[i] != DC_NEVER || !(dmaor & 1) || (d.control & 3) != 1 || (d.control >> 8 & 15) != 4) return;     // on, not done, "start by itself"
     static const uint32_t sizes[8] = {8, 1, 2, 4, 32, 4, 4, 4};
     const uint32_t size = sizes[d.control >> 4 & 7];
     const uint64_t units = d.count ? d.count : 0x1000000;
@@ -603,15 +645,25 @@ void DcMachine::DmaTry(int i)
     for (uint64_t k = 0; k < units; k++, d.source += s, d.target += t)
         for (uint32_t o = 0; o < size; o += part) DcWrite(&cpu, d.target + o, DcRead(&cpu, d.source + o, int(part)), int(part));
     dma_moving_ = false;
-    d.count = 0;
-    d.control |= 2;
-    Schedule(DC_EV_DMAC, now() + units * 8);
+    dma_end[i] = now() + units * 8;
+    Schedule(DC_EV_DMAC, *std::min_element(std::begin(dma_end), std::end(dma_end)));
 }
 
 // ---- the disc and our own system calls
 // Rough: the arm needs 20 to 200 ms depending on how far it goes, then about 1.8 MB a second arrive.
+// A program may ask for any number. What lies outside the disc never gets to the reader or to the music: a read fails, after the
+// time it takes the arm to get to the disc's end.
+uint32_t DcMachine::DiscEnd() const
+{
+    uint64_t end = 0;
+    if (disc)
+        for (const DcTrack& t : disc->tracks) end = std::max(end, uint64_t(t.start) + t.sectors);
+    return uint32_t(std::min<uint64_t>(end, 0xFFFFFFFF));
+}
 uint32_t DcMachine::DiscTime(uint32_t sector, uint32_t count) const
 {
+    const uint32_t end = DiscEnd();
+    sector = std::min(sector, end), count = std::min(count, end - sector);
     const uint64_t far = sector > disc_head ? sector - disc_head : disc_head - sector;
     const uint64_t seek = far ? DC_CLOCK / 50 + far * (DC_CLOCK * 9 / 50) / 549150 : 0;
     return uint32_t(std::min<uint64_t>(seek + uint64_t(count) * (DC_CLOCK / 880), 0xFFFFFFFF));
@@ -634,6 +686,11 @@ void DcMachine::PrepareBios()
     auto put = [&](uint32_t at) { const uint16_t word = HOST_CALL; std::memcpy(Ptr(at, 2), &word, 2); };
     for (uint32_t i = 0; i < DC_OWN_COUNT; i++) put(DC_OWN_CALLS + i * 32);
     for (const uint32_t offset : {0x100u, 0x400u, 0x600u}) put(DC_OWN_VECTORS + offset);
+    // How a console's start leaves the transfer unit: switched on, channel 2 (the graphics chip's) first and ready. Programs count
+    // on it and don't switch it on themselves: KallistiOS, kernel/arch/dreamcast/hardware/dmac.c, dma_init. The "done" bit is
+    // our conclusion: the same file waits for a channel that is on and not done, so a console can't leave it like that.
+    dmaor = 0x8201;
+    dma[2].control = 0x1203;
     code_check_++;
 }
 
@@ -717,14 +774,14 @@ DcBiosHost DcMachine::BiosHost()
     };
     h.disc_read = [](void* m, uint32_t sector, uint32_t count, uint8_t* out) {
         M& x = *static_cast<M*>(m);
-        if (!x.disc || !x.disc->Read(sector, count, out)) return 0;
+        if (!x.OnDisc(sector, count) || !x.disc || !x.disc->Read(sector, count, out)) return 0;
         x.disc_head = sector + count;
         return 1;
     };
     h.disc_has_whole = [](void* m) { const DcDisc* d = static_cast<M*>(m)->disc; return int(d && d->HasWhole()); };
     h.disc_read_whole = [](void* m, uint32_t sector, uint32_t count, uint8_t* out) {
         M& x = *static_cast<M*>(m);
-        if (!x.disc || !x.disc->ReadWhole(sector, count, out)) return 0;
+        if (!x.OnDisc(sector, count) || !x.disc || !x.disc->ReadWhole(sector, count, out)) return 0;
         x.disc_head = sector + count;
         return 1;
     };
@@ -733,7 +790,7 @@ DcBiosHost DcMachine::BiosHost()
     h.sound_play = [](void* m, uint32_t first, uint32_t end, int repeats) {
         M& x = *static_cast<M*>(m);
         x.disc_sound = DcDiscSound();
-        if (first < end) x.disc_sound = {DC_SOUND_PLAYING, repeats, first, end, x.now(), 0};
+        if (first < end && x.OnDisc(first, end - first)) x.disc_sound = {DC_SOUND_PLAYING, repeats, first, end, x.now(), 0};
     };
     h.sound_pause = [](void* m) {
         M& x = *static_cast<M*>(m);
