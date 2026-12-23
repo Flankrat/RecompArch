@@ -102,7 +102,8 @@ PPC_FORCEINLINE void espresso_stwcx(PPCContext& ctx, uint8_t* base, uint32_t ea,
 // here that it isn't the one to go on, and returns too, until the one whose stack r1 points into: the
 // runtime runs the rest of that one (ppc_lr_jump: from LR until it returns; it gets entry_sp, what r1
 // was when the function began). So no such function has to be recognised, and the PC's stack is
-// given back on the way.
+// given back on the way. (r1 tells them apart, so all must be on one stack: a program that puts a stack of
+// its own under itself by hand, instead of asking the system for a coroutine, falls out of all of them.)
 #define ESPRESSO_CAME_BACK(here)                                  \
     do {                                                          \
         if (ctx.lr != (here)) [[unlikely]]                        \

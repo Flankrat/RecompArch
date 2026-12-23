@@ -36,6 +36,7 @@ struct GameEnd
     enum { Left, Waits, Failed } how; // it ended itself; every thread waits for good; it can't go on
     sint32 code = 0;
     std::string text;
+    bool forced = false;             // Left, but not by itself: StopGame
 };
 struct GameSetup
 {
@@ -47,6 +48,7 @@ struct GameSetup
     uint64 title = 0;                // the program's number on the console (its app.xml)
     uint64 leaveAfter = 0;           // milliseconds of guest time after which it is told to leave (0: never)
     SchedulerSettings threads;
+    std::function<void(const std::string& title, const std::string& text)> tell;   // something the player should know; from any thread
 };
 // Loads the game, runs it to its end on the PC's threads and gives everything back.
 GameEnd RunGame(const GameSetup& setup);
@@ -54,6 +56,7 @@ void StopGame();                     // from another thread of the PC: ends it w
 // Ends the game with a message for the player; the calling guest thread doesn't go on.
 [[noreturn]] void GameFailed(const std::string& text);
 void GameLeft(sint32 code);
+void TellPlayer(const std::string& title, const std::string& text);   // GameSetup::tell, and the log
 
 // Where a data item of the console's libraries lies: where the game's import of it was linked to, or
 // somewhere in the system area if the game doesn't use it.

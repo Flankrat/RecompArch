@@ -30,7 +30,10 @@ void Interp_DataCacheFlushHint(uint32_t) {}
 extern "C" PPCFunc ppc_lookup(uint32_t address) { return cafe::FindFunction(address); }
 extern "C" void ppc_call_indirect(PPCContext& ctx, uint8_t*, uint32_t address)
 {
-    cafe::CallGuest(ctx, address);
+    // (not CallGuest: that is for calls by the system. A jump out of what is called here, longjmp or an
+    // exception, may go on in the function that called: its ESPRESSO_CAME_BACK sees to that)
+    espresso(ctx).target = address;
+    cafe::FindFunction(address)(ctx, memory_base);
 }
 extern "C" uint32_t ppc_mftb(PPCContext&, uint32_t tbr) { return (uint32_t)(tbr == 269 ? cafe::Ticks() >> 32 : cafe::Ticks()); }
 // (a Wii U game has no hardware registers in its address space)

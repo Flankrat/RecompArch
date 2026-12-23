@@ -52,8 +52,11 @@ bool RunOwn(PPCContext& cpu, uint8_t* base, uint32 word)
 void CallGuest(PPCContext& cpu, uint32 address)
 {
     espresso(cpu).target = address;
-    const uint32 lr = cpu.lr;
+    const uint32 lr = cpu.lr, sp = cpu.r[1];
     FindFunction(address)(cpu, memory_base);
+    // (a jump that goes on in this very function, but in a part of it that a compiler put elsewhere: that one
+    // stands as a function of its own, and leaves through here)
+    if (cpu.lr != lr && cpu.r[1] < sp) GoOnAtLr(cpu, sp);
     if (cpu.lr != lr) GameFailed(std::format("The game jumped to {:08X}, out of the function at {:08X} that the system had called.", cpu.lr, address));
 }
 

@@ -7,8 +7,9 @@ namespace cafe
 {
 void InitializeLife(const GameSetup& setup);
 // Tells the game to leave the way the HOME menu does: it is asked to give up the screen, then to end.
-// From any thread of the PC.
+// From any thread of the PC, also while it is still being loaded: then it is the first thing it hears.
 void AskToLeave();
+void EndLife();                      // after it has ended
 }
 
 namespace coreinit

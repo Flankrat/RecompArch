@@ -9,7 +9,8 @@
 
 namespace cafe
 {
-// Calls the function at a guest address: recompiled, one of ours, or interpreted.
+// A call by the system of the function at a guest address: recompiled, one of ours, or interpreted. It has
+// to come back here: there is no function of the game around it that a jump could go on in.
 void CallGuest(PPCContext& cpu, uint32 address);
 // Runs code from espresso(cpu).target on until it returns, as a recompiled function does.
 void Interpret(PPCContext& __restrict cpu, uint8_t* __restrict base);

@@ -6,15 +6,19 @@
 //   cafe_code.dll / .so   its recompiled functions
 //   content               its files
 // Saves go where the program says.
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <format>
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -27,6 +31,7 @@
 #include "cafe_loader.h"
 #include "cafe_pad.h"
 #include "cafe_screen.h"
+#include "cafe_unfinished.h"
 
 namespace fs = std::filesystem;
 
@@ -117,14 +122,29 @@ void ShowPictures(RaGame* game)
 
 void Play(RaGame* game)
 {
-    game->running = true;
+    {
+        std::lock_guard lock(game->lock);
+        if (game->stopping)          // (before it began: it doesn't)
+        {
+            game->over = true;
+            game->changed.notify_all();
+            return;
+        }
+        game->running = true;
+    }
     const cafe::GameEnd end = cafe::RunGame(game->setup);
     if (end.how == cafe::GameEnd::Failed)
     {
         Say(RA_LOG_ERROR, end.text);
         game->host->notice(game->host, RA_NOTICE_WARNING, "The game stopped", end.text.c_str());
     }
-    else Say(RA_LOG_INFO, end.how == cafe::GameEnd::Left ? std::format("the game ended itself ({})", end.code) : "every thread of the game waits for good");
+    else if (end.how == cafe::GameEnd::Waits)
+    {
+        Say(RA_LOG_WARN, "every thread of the game waits for good");
+        game->host->notice(game->host, RA_NOTICE_WARNING, "The game stopped",
+                           "Nothing goes on in it any more: all its threads wait for something. That may be a fault of the game or of RecompArch.");
+    }
+    else Say(RA_LOG_INFO, end.forced ? "the game was ended: it did not leave by itself" : std::format("the game ended itself ({})", end.code));
     std::lock_guard lock(game->lock);
     game->over = true;
     game->changed.notify_all();
@@ -154,6 +174,7 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* error, size_t err
     game->setup.content = PathToUtf8(image.parent_path() / "content");
     game->setup.save = PathToUtf8(PathFromUtf8(saves) / "wiiu" / "save");
     game->setup.card = PathToUtf8(PathFromUtf8(saves) / "wiiu" / "sdcard");
+    game->setup.tell = [host](const std::string& title, const std::string& text) { host->notice(host, RA_NOTICE_WARNING, title.c_str(), text.c_str()); };
     s_game = game.get();
     game->setup.threads.sideBySide = Setting("wiiu.cores") == "side";
     game->setup.threads = cafe::SettingsFromEnvironment(game->setup.threads);
@@ -195,18 +216,28 @@ RaRunState State(RaGame* game)
     if (!game->running) return RA_STATE_STARTING;
     return game->paused ? RA_STATE_PAUSED : RA_STATE_RUNNING;
 }
-// The game is asked to leave, as the HOME menu does it, so that it can save; if it doesn't, it is ended.
+// The game is asked to leave, as the HOME menu does it, so that it can save. If it doesn't, it is ended after
+// kPatience, counted from its last change to a save; at the latest after kLongest, because the host ends the
+// process 5 seconds after its own request. A save cut off by that goes back to the one before (cafe_unfinished.h).
 int Stop(RaGame* game)
 {
-    constexpr std::chrono::seconds kPatience{ 2 };
-    game->stopping = true;
-    if (!game->running || game->over) return RA_OK;
+    using Clock = std::chrono::steady_clock;
+    constexpr std::chrono::milliseconds kPatience{ 2000 }, kLongest{ 4000 }, kStep{ 20 };
+    const Clock::time_point asked = Clock::now();
+    {
+        std::lock_guard lock(game->lock);
+        game->stopping = true;
+        if (!game->running || game->over) return RA_OK;
+    }
     cafe::HoldThreads(false);
     cafe::AskToLeave();
     std::unique_lock lock(game->lock);
     const auto over = [&] { return game->over.load(); };
-    if (game->changed.wait_for(lock, kPatience, over)) return RA_OK;
+    while (Clock::now() < std::min(asked + kLongest, std::max(asked, cafe::unfinished::LastChange()) + kPatience))
+        if (game->changed.wait_for(lock, kStep, over)) return RA_OK;
+    lock.unlock();
     cafe::StopGame();
+    lock.lock();
     return game->changed.wait_for(lock, kPatience, over) ? RA_OK : RA_ERR_FAILED;
 }
 

@@ -309,6 +309,38 @@ def made_code(a):
     a.jump(m.b, 'made code done')
 
 
+def jumps(a):
+    """What longjmp and a C++ exception do: LR and r1 as they were further out, and a return. From a function that
+    was called through a pointer (a callback, a virtual function), with one and with three calls open."""
+    a.data('kept', b'\0' * 8)
+    a.enter('thrower')
+    a.address(4, 'kept')
+    a.code(m.lwz(0, 0, 4), m.mtlr(0), m.lwz(1, 4, 4), m.addi(3, 3, 1), m.BLR)
+    a.enter('by pointer')
+    a.address(12, 'thrower')
+    a.code(m.mtctr(12), m.addi(3, 3, 10), m.BCTRL, m.li(3, -1))
+    a.leave()
+    a.enter('deep')
+    a.jump(m.bl, 'by pointer')
+    a.code(m.li(3, -2))
+    a.leave()
+    a.label('jumps')
+    for value, function in ((100, 'thrower'), (200, 'by pointer'), (300, 'deep')):
+        a.address(4, 'kept')
+        a.address(5, 'landed from ' + function)
+        a.code(m.stw(5, 0, 4), m.stw(1, 4, 4))
+        a.address(12, function)
+        a.code(m.li(31, value + 7), m.mtctr(12), m.li(3, value), m.BCTRL, m.li(3, -3))
+        a.jump(m.b, 'after ' + function)
+        a.label('landed from ' + function)
+        a.code(m.addi(3, 3, 1000))
+        a.label('after ' + function)
+        a.show('a jump out of ' + function, value + 1001 + (0 if function == 'thrower' else 10))
+        a.code(m.mr(3, 31))
+        a.show('and its register', value + 7)
+    a.jump(m.b, 'jumps done')
+
+
 # names a PC might take for something else, and one that isn't UTF-8 (Shift-JIS): Windows can't have
 # them, so the game is told "not found" there; elsewhere they are names like any other
 ODD = ['nul', 'folder/nul', 'aux.sav', 'COM1', '...', ' ', 'folder/.. ', 'same.', 'same ', b'\x83\x65\x83\x58\x83\x67']
@@ -327,6 +359,9 @@ def files(a):
     for name in ('folder', 'empty', 'empty/...', 'same', 'full.sav', 'new.sav'):
         a.data('at ' + name, '/vol/save/' + name)
     a.data('content', '/vol/content/a.txt')
+    a.data('all saves', '/vol/save/.')
+    a.data('on the card', '/vol/external01/moved')
+    a.data('the card', '/vol/external01')
     for k, name in enumerate(ODD):
         a.data(f'odd {k}', b'/vol/save/' + (name if isinstance(name, bytes) else name.encode()) + b'\0')
 
@@ -363,6 +398,11 @@ def files(a):
     call('FSOpenDir', 'at empty', 'file')
     a.show('the folder is still there', 0)
     call('FSCloseDir', '*file')
+    # the folders themselves can't be moved, nor put something else in their place
+    call('FSRename', 'all saves', 'on the card')
+    a.show('all saves moved to the card', -10)
+    call('FSRename', 'at empty', 'the card')
+    a.show('a folder made the card', -10)
     # every file handle in use, then a save opened for writing: refused, and left as it was
     call('FSOpenFile', 'at full.sav', 'mode w', 'file')
     call('FSWriteFile', 'saved', 1, len(SAVED), '*file', 0)
@@ -394,13 +434,15 @@ def files(a):
     a.show('with one file closed', 0)
     call('FSReadFile', 'buffer', 1, 64, '*file', 0)
     a.show('still in it', len(SAVED))
+    call('FSReadFile', 'buffer', 0x40000000, 2, '*file', 0)
+    a.show('two gigabytes at once', -0x400)
     a.give('FSDelClient', 'client', 0)
     a.jump(m.b, 'files done')
 
 
 def game_file():
     a = Program()
-    parts = ((coroutines, 'coroutines'), (tasks, 'tasks'), (fast_memory, 'fast memory'), (made_code, 'made code'), (files, 'files'))
+    parts = ((coroutines, 'coroutines'), (tasks, 'tasks'), (fast_memory, 'fast memory'), (made_code, 'made code'), (jumps, 'jumps'), (files, 'files'))
     a.enter('main', 31, 30, 29, 28)
     for _, name in parts:
         a.jump(m.b, 'tasks begin' if name == 'tasks' else name)
@@ -433,10 +475,11 @@ class CallsTest(unittest.TestCase):
                 strangers = ['half \ud800']
                 with open(os.path.join(save, strangers[0]), 'wb'):
                     pass
-            done = subprocess.run([self.program, self.image, f'--content={self.content}', f'--save={save}', *options],
+            done = subprocess.run([self.program, self.image, f'--content={self.content}', f'--save={save}',
+                                   f'--card={os.path.join(self.folder.name, "card")}', *options],
                                   capture_output=True, text=True, errors='replace', timeout=300)
             text = ''.join(line for line in done.stdout.partition('decisions: ')[0].splitlines(True)
-                           if 'was not recompiled' not in line and not line.startswith('warning: MPWait'))
+                           if 'was not recompiled' not in line and 'a jump out of open' not in line and not line.startswith('warning: MPWait'))
             self.assertEqual((text, done.returncode), (self.expected, 0), done.stderr[-2000:])
             with open(os.path.join(save, 'full.sav'), 'rb') as f:
                 self.assertEqual(f.read(), SAVED)

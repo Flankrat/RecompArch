@@ -4,8 +4,12 @@
 //
 // Usage: <program> <recomparch_wiiu library> <folder>/cafe_image.bin <folder for saves>
 //            [--seconds=n]         asks the game to stop after n seconds (else: until it ends by itself)
+//            [--stop-early=when]   asks it to stop before it is started (before) or while it is being loaded (loading)
 //            [--pause=n]           after n seconds it is paused for half a second; no picture may come then
+//            [--stop-paused=n]     pauses it after n seconds and asks it to stop then
 //            [--press=n:buttons]   presses these pad buttons (RaPad's bits) after n seconds
+//            [--each=n:pad;pad...] after n seconds one after the other, each let go in between; a pad is
+//                                  buttons,lx,ly,rx,ry,lt,rt
 //            [--set=key=value]...  a setting, e.g. screen=gamepad
 //            [--picture=<file.ppm>] writes the last picture
 // Exit status: 0 when the game ended or stopped as asked, 1 for anything else.
@@ -36,7 +40,7 @@ std::mutex s_lock;
 std::vector<unsigned char> s_picture;
 unsigned s_width, s_height;
 std::atomic<int> s_pictures{ 0 }, s_notices{ 0 };
-std::atomic<unsigned> s_buttons{ 0 };
+RaPad s_pad{};                       // under s_lock
 
 RaHost Host()
 {
@@ -67,10 +71,12 @@ RaHost Host()
     h.audio_push = [](const RaHost*, const RaAudioBlock*) { return RA_OK; };
     h.pad = [](const RaHost*, uint32_t port, RaPad* pad) {
         const uint32_t size = pad->struct_size;
-        *pad = {};
+        {
+            std::lock_guard lock(s_lock);
+            *pad = s_pad;
+        }
         pad->struct_size = size;
         pad->connected = port == 0;
-        pad->buttons = (uint16_t)s_buttons;
         return RA_OK;
     };
     h.rumble = [](const RaHost*, uint32_t, uint16_t, uint16_t) { return RA_OK; };
@@ -87,6 +93,12 @@ RaHost Host()
     return h;
 }
 void Wait(double seconds) { std::this_thread::sleep_for(std::chrono::duration<double>(seconds)); }
+void Press(const RaPad& pad, double seconds)
+{
+    { std::lock_guard lock(s_lock); s_pad = pad; }
+    Wait(seconds);
+    { std::lock_guard lock(s_lock); s_pad = {}; }
+}
 }
 
 int main(int argc, char** argv)
@@ -96,16 +108,33 @@ int main(int argc, char** argv)
         std::puts("usage: <library> <cafe_image.bin> <folder for saves> [options]");
         return 1;
     }
-    double seconds = 0, pause = 0, press = 0;
-    unsigned buttons = 0;
-    std::string picture;
+    double seconds = 0, pause = 0, press = 0, each = 0, stopPaused = 0;
+    RaPad button{};
+    std::vector<RaPad> pads;
+    std::string picture, early;
     s_saves = argv[3];
     for (int i = 4; i < argc; i++)
     {
         const std::string a = argv[i];
         if (a.starts_with("--seconds=")) seconds = std::atof(a.c_str() + 10);
+        else if (a.starts_with("--stop-early=")) early = a.substr(13);
         else if (a.starts_with("--pause=")) pause = std::atof(a.c_str() + 8);
-        else if (a.starts_with("--press=")) { press = std::atof(a.c_str() + 8); buttons = (unsigned)std::strtoul(a.c_str() + a.find(':') + 1, nullptr, 0); }
+        else if (a.starts_with("--press=")) { press = std::atof(a.c_str() + 8); button.buttons = (uint16_t)std::strtoul(a.c_str() + a.find(':') + 1, nullptr, 0); }
+        else if (a.starts_with("--stop-paused=")) stopPaused = std::atof(a.c_str() + 14);
+        else if (a.starts_with("--each="))
+        {
+            each = std::atof(a.c_str() + 7);
+            for (size_t at = a.find(':'); at != std::string::npos; at = a.find(';', at + 1))
+            {
+                int v[7] = {};
+                std::sscanf(a.c_str() + at + 1, "%i,%i,%i,%i,%i,%i,%i", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6]);
+                RaPad pad{};
+                pad.buttons = (uint16_t)v[0];
+                pad.lx = (int16_t)v[1]; pad.ly = (int16_t)v[2]; pad.rx = (int16_t)v[3]; pad.ry = (int16_t)v[4];
+                pad.lt = (uint8_t)v[5]; pad.rt = (uint8_t)v[6];
+                pads.push_back(pad);
+            }
+        }
         else if (a.starts_with("--picture=")) picture = a.substr(10);
         else if (a.starts_with("--set=")) { const size_t at = a.find('=', 6); s_settings["wiiu." + a.substr(6, at - 6)] = a.substr(at + 1); }
         else { std::printf("unknown option %s\n", argv[i]); return 1; }
@@ -135,10 +164,26 @@ int main(int argc, char** argv)
     if (!game) { std::printf("not opened: %s\n", error); return 1; }
     std::atomic<bool> over{ false };
     int bad = 0;
+    const auto stop = [&] {
+        const auto asked = std::chrono::steady_clock::now();
+        const int stopped = family->stop(game);
+        std::printf("stop: %d\n", stopped);
+        std::printf("it took %.1f s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - asked).count());
+        bad += stopped != RA_OK;
+    };
+    if (early == "before") stop();
     std::thread player([&] {
+        if (early == "loading")
+        {
+            while (family->state(game) == RA_STATE_STARTING) std::this_thread::yield();
+            stop();
+        }
         double now = 0;
         const auto until = [&](double then) { while (now < then && !over) { Wait(0.02); now += 0.02; } return !over; };
-        if (press && until(press)) { s_buttons = buttons; Wait(0.2); s_buttons = 0; }
+        if (press && until(press)) Press(button, 0.2);
+        if (each && until(each))
+            for (const RaPad& pad : pads) { Press(pad, 0.12); Wait(0.12); }
+        if (stopPaused && until(stopPaused)) { family->pause(game, 1); Wait(0.3); stop(); }
         if (pause && until(pause))
         {
             family->pause(game, 1);
@@ -155,12 +200,7 @@ int main(int argc, char** argv)
             std::printf("resumed: %s\n", s_pictures > before ? "goes on" : "STAYED");
             bad += s_pictures <= before;
         }
-        if (seconds && until(seconds))
-        {
-            const int stopped = family->stop(game);
-            std::printf("stop: %d\n", stopped);
-            bad += stopped != RA_OK;
-        }
+        if (seconds && until(seconds)) stop();
     });
     const int started = family->start(game);
     over = true;

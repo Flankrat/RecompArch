@@ -7,7 +7,7 @@
 // Modified for RecompArch: requests go to cafe_files.cpp instead of an emulated IOSU; the SD card is a folder of the PC that is
 // always in the same place, if there is one; no other place to mount; FSAGetFreeSpaceSize and
 // FSAGetDeviceInfo asked for each other's answer, FSAChangeMode for a folder's rewinding; a fatal mistake
-// ends the game with a message; taking a request out of the queue also cuts the link back to it.
+// ends the game with a message, a read or write of 2 GB or more is only refused; taking a request out of the queue also cuts the link back to it.
 #include "../cafe_base.h"
 #include "coreinit_Thread.h"
 #include "coreinit_FS.h"
@@ -982,7 +982,6 @@ namespace coreinit
 		if (transferSizeS64 < 0 || (transferSizeS64 >= 2LL * 1024LL * 1024LL * 1024LL))
 		{
 			// size below 0 or over 2GB
-			cemu_assert(false);
 			return -0x400;
 		}
 
@@ -1076,7 +1075,6 @@ namespace coreinit
 		if (transferSizeS64 < 0 || (transferSizeS64 >= 2LL * 1024LL * 1024LL * 1024LL))
 		{
 			// size below 0 or over 2GB
-			cemu_assert(false);
 			return -0x400;
 		}
 

@@ -10,6 +10,7 @@ namespace
 {
 uint64 s_title;
 bool s_homeMenu, s_leaving;
+bool s_ready = false, s_asked = false;     // (under the scheduler lock) it can be told; it is to be told once it can
 
 void Tell(coreinit::SysMessageId what, uint32 value)
 {
@@ -51,12 +52,23 @@ void InitializeLife(const GameSetup& setup)
     coreinit::OSCreateThreadType(s_thread.GetPtr(), MakeCallable(SystemThread), 0, nullptr, s_stack.GetPtr() + s_stack.GetByteSize(),
                                  (sint32)s_stack.GetByteSize(), 1, 7, OSThread_t::THREAD_TYPE::TYPE_IO);
     coreinit::OSResumeThread(s_thread.GetPtr());
+    __OSLockScheduler();
     if (setup.leaveAfter) AddEvent(setup.leaveAfter * (Espresso::CORE_CLOCK / 1000), Signal, nullptr);
+    if (s_asked) AddEvent(0, Signal, nullptr);
+    s_ready = true;
+    __OSUnlockScheduler();
 }
 void AskToLeave()
 {
     __OSLockScheduler();
-    AddEvent(CyclesFromOutside(), Signal, nullptr);
+    if (s_ready) AddEvent(CyclesFromOutside(), Signal, nullptr);
+    s_asked = true;
+    __OSUnlockScheduler();
+}
+void EndLife()
+{
+    __OSLockScheduler();
+    s_ready = s_asked = false;
     __OSUnlockScheduler();
 }
 }

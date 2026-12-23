@@ -31,6 +31,8 @@
 #include "coreinit/coreinit_Thread.h"
 #include "coreinit/coreinit_Time.h"
 
+#include <utility>
+
 std::optional<CoreinitSharedData> gCoreinitData;
 void coreinit_start(PPCContext* cpu);
 
@@ -99,14 +101,22 @@ namespace cafe
 {
 void AddArguments(const std::vector<std::string>& arguments);
 
-static GameEnd s_end;
+static GameEnd s_end{ GameEnd::Waits, 0, {} };   // (as it is between two games: one may be stopped before it began)
+static bool s_cutOff = false;                     // it was ended, or failed; else it ended itself
 static std::mutex s_endLock;
+static std::function<void(const std::string&, const std::string&)> s_tell;   // (set while no other thread runs)
+
+void TellPlayer(const std::string& title, const std::string& text)
+{
+    LOG_WARN("{}: {}", title, text);
+    if (s_tell) s_tell(title, text);
+}
 
 static void EndWith(GameEnd end)
 {
     {
         std::lock_guard lock(s_endLock);
-        if (s_end.how == GameEnd::Waits) s_end = std::move(end);   // (the first reason counts)
+        if (s_end.how == GameEnd::Waits) { s_cutOff = end.how == GameEnd::Failed; s_end = std::move(end); }   // (the first reason counts)
     }
     StopThreads();
     for (;;) PPCCore_switchToScheduler();     // (the calling thread is not resumed)
@@ -123,7 +133,7 @@ void StopGame()
 {
     {
         std::lock_guard lock(s_endLock);
-        if (s_end.how == GameEnd::Waits) s_end = { GameEnd::Left, 0, {} };
+        if (s_end.how == GameEnd::Waits) { s_cutOff = true; s_end = { GameEnd::Left, 0, {} }; }
     }
     StopThreads();
 }
@@ -167,10 +177,10 @@ static void PrepareCoreinit()
 
 GameEnd RunGame(const GameSetup& setup)
 {
-    s_end = { GameEnd::Waits, 0, {} };
     uint8* memory = MapConsoleMemory();
     if (!memory) return { GameEnd::Failed, 0, "The PC has no room for the game's memory (4 GB of addresses, about 1.2 GB used)." };
     std::string error;
+    s_tell = setup.tell;
     ForgetPictures();
     StartThreads(memory, setup.threads);
     if (LoadImageFile(setup.image, error))
@@ -189,8 +199,14 @@ GameEnd RunGame(const GameSetup& setup)
     else s_end = { GameEnd::Failed, 0, error };
     EndThreads();
     proc_ui::ReleaseMemory();
-    ResetFiles();
+    EndLife();
+    if (ResetFiles(s_cutOff))
+        TellPlayer("The last save does not count", "The game was ended while it was still saving. The save from before that was kept.");
+    s_tell = nullptr;
     gCoreinitData.reset();
-    return s_end;
+    std::lock_guard lock(s_endLock);
+    s_end.forced = s_cutOff && s_end.how == GameEnd::Left;
+    s_cutOff = false;
+    return std::exchange(s_end, { GameEnd::Waits, 0, {} });
 }
 }

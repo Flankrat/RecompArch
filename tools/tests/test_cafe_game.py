@@ -727,7 +727,8 @@ class GameTest(unittest.TestCase):
         with open(self.image, 'rb') as f:
             good = f.read()
         bad = os.path.join(self.folder.name, 'bad.bin')
-        for data in (b'', good[:-5], b'XXXX' + good[4:]):
+        changed = [good[:at] + bytes([good[at] ^ 0x10]) + good[at + 1:] for at in range(0, len(good), len(good) // 40)]
+        for data in (b'', b'RCIM', good[:-5], good + b'\0', b'XXXX' + good[4:], *changed):
             with open(bad, 'wb') as f:
                 f.write(data)
             done = subprocess.run([self.program, bad], capture_output=True, text=True, timeout=60)

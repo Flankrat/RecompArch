@@ -34,6 +34,7 @@ import os
 import re
 import struct
 import sys
+import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rpx                                              # noqa: E402
@@ -379,7 +380,8 @@ def generate(program):
 
 def image(linked):
     """cafe_image.bin: what the runtime puts into memory, and the names it may be asked for
-    (runtime/cafe/cafe_loader.cpp reads it). Big-endian numbers; a text is its length and its bytes."""
+    (runtime/cafe/cafe_loader.cpp reads it). Big-endian numbers; a text is its length and its bytes. At the
+    end the CRC-32 of all of it: a damaged file is refused, not played."""
     out = bytearray()
 
     def put(*values):
@@ -389,7 +391,7 @@ def image(linked):
                 out.extend(struct.pack('>I', len(data)) + data)
             else:
                 out.extend(struct.pack('>I', v))
-    put(0x5243494D, 1, linked.sda_base, linked.sda2_base,
+    put(0x5243494D, 2, linked.sda_base, linked.sda2_base,
         max(rpx.align_up(p.tables[1], rpx.PAGE) for p in linked.modules), len(linked.modules))
     for p in linked.modules:
         tls = [s for s in p.module.sections if s.flags & rpx.SHF_TLS and s.index in p.addresses]
@@ -412,6 +414,7 @@ def image(linked):
     put(len(exports))
     for export in exports:
         put(*export)
+    put(zlib.crc32(out))
     return bytes(out)
 
 

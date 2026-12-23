@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The Wii U as the program sees it: runtime/cafe built as the family library, a made-up game built by
 tools/build_cafe_game.py into a folder, both played by a made-up hub (tools/cafe_test/family_main.cpp). The game
-writes on both screens until it is told to leave, and says which buttons it was given.
+writes on both screens until it is told to leave, and says which buttons it was given. A second one saves, and
+is ended or ends itself in the middle of it.
 
   python -m unittest discover -s tools/tests -p test_cafe_family.py -v
 """
 import glob
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -25,23 +27,69 @@ WIDTH, HEIGHT = 1280, 720
 RED = 0xC0000000
 
 
-def game_file():
+def file_call(a, name, client, *arguments):
+    """name(client, block, ..., no errors handled); '*': the word at the client's 'file'."""
+    a.address(3, 'client ' + client)
+    a.address(4, 'block ' + client)
+    for register, value in enumerate((*arguments, 0), 5):
+        if value == '*':
+            a.address(register, 'file ' + client)
+            a.code(m.lwz(register, 0, register))
+        elif isinstance(value, str):
+            a.address(register, value)
+        elif value > 0x7FFF:
+            a.code(m.lis(register, value >> 16))
+        else:
+            a.code(m.li(register, value))
+    a.call(name)
+
+
+OLD, NEW = b'the save from before', b'half of'
+PIECES = 10
+
+
+def game_file(slow=False):
+    """slow: when it is asked to save, it takes three seconds."""
     a = game.Assembler()
+    if slow:
+        a.data('client a', b'\0' * 0x1700, 64)
+        a.data('block a', b'\0' * 0xA80, 64)
+        a.data('file a', b'\0' * 4)
+        a.data('old', OLD, 64)
+        a.data('at save', '/vol/save/save.sav')
+        a.data('mode', 'w')
     a.data('status', b'\0' * 0xAC, 4)
     a.data('error', b'\0' * 4)
     a.data('text', 'A')
     a.data('pressed', 'pressed %x\n')
     a.data('saved', 'asked to save\n')
     a.data('left', 'left the loop\n')
+    a.data('released', 'released %x\n')
 
     def screens(name, *more):
         for screen in (TELEVISION, GAMEPAD):
             a.code(m.li(3, screen), *more)
             a.call(name)
 
-    a.enter('save')
+    a.enter('save', 31)
     a.address(3, 'saved')
     a.call('OSReport')
+    if slow:
+        a.call('FSInit')
+        a.address(3, 'client a')
+        a.code(m.li(4, 0))
+        a.call('FSAddClient')
+        a.address(3, 'block a')
+        a.call('FSInitCmdBlock')
+        file_call(a, 'FSOpenFile', 'a', 'at save', 'mode', 'file a')
+        a.code(m.li(31, PIECES))
+        a.label('next piece')
+        file_call(a, 'FSWriteFile', 'a', 'old', 1, len(OLD), '*', 0)
+        a.code(m.li(3, 0), m.lis(4, 0x11D))              # 0.3 seconds
+        a.call('OSSleepTicks')
+        a.code(m.addic_(31, 31, -1))
+        a.jump(m.bne, 'next piece')
+        file_call(a, 'FSCloseFile', 'a', '*')
     a.code(m.li(3, 0))
     a.leave()
 
@@ -75,6 +123,12 @@ def game_file():
     a.address(3, 'pressed')
     a.call('OSReport')
     a.label('nothing pressed')
+    a.address(4, 'status', 8)
+    a.code(m.lwz(4, 0, 4), m.cmpwi(4, 0))
+    a.jump(m.beq, 'nothing released')
+    a.address(3, 'released')
+    a.call('OSReport')
+    a.label('nothing released')
     screens('OSScreenClearBufferEx', m.lis(4, RED >> 16))
     a.address(6, 'text')
     a.code(m.li(3, TELEVISION), m.li(4, 0), m.li(5, 0))
@@ -89,6 +143,78 @@ def game_file():
     a.call('ProcUIShutdown', 'proc_ui')
     a.code(m.li(3, 5))
     a.call('exit')
+    a.leave()
+    a.file.entry = m.TEXT + a.labels['main']
+    return a.build()
+
+
+LARGE = 32 << 20
+
+
+def saving_game_file(ends):
+    """Saves twice, the second time only half. Then it ends itself, with two writes still under way (ends), or it
+    never listens to being told to leave."""
+    a = game.Assembler()
+    for client in 'ab':
+        a.data('client ' + client, b'\0' * 0x1700, 64)
+        a.data('block ' + client, b'\0' * 0xA80, 64)
+        a.data('file ' + client, b'\0' * 4)
+    a.data('old', OLD, 64)
+    a.data('new', NEW, 64)
+    for name in ('save', 'large', 'last', 'short'):
+        a.data('at ' + name, f'/vol/save/{name}.sav')
+    a.data('mode', 'w')
+    a.data('says', '%s %d\n')
+    a.data('half', 'half saved')
+    a.data('told', b'\0' * 12)
+
+    def call(*arguments):
+        file_call(a, *arguments)
+
+    a.label('told so')
+    a.code(m.BLR)
+    a.enter('main', 31)
+    a.call('FSInit')
+    for client in 'ab':
+        a.address(3, 'client ' + client)
+        a.code(m.li(4, 0))
+        a.call('FSAddClient')
+        a.address(3, 'block ' + client)
+        a.call('FSInitCmdBlock')
+    call('FSOpenFile', 'a', 'at save', 'mode', 'file a')
+    call('FSWriteFile', 'a', 'old', 1, len(OLD), '*', 0)
+    call('FSCloseFile', 'a', '*')
+    call('FSOpenFile', 'a', 'at short', 'mode', 'file a')
+    call('FSWriteFile', 'a', 'old', 1, len(OLD), '*', 0)
+    call('FSCloseFile', 'a', '*')
+    call('FSOpenFile', 'a', 'at short', 'mode', 'file a')
+    call('FSWriteFile', 'a', 'new', 1, len(NEW), '*', 0)
+    call('FSCloseFile', 'a', '*')
+    if ends:
+        call('FSOpenFile', 'a', 'at large', 'mode', 'file a')
+        call('FSOpenFile', 'b', 'at last', 'mode', 'file b')
+        a.address(31, 'told')
+        a.address(4, 'told so')
+        a.code(m.stw(4, 0, 31))
+        # (a large one keeps the PC busy; the other has to wait for it, and the game is gone by then)
+        for client, source, size in (('a', 0x30000000, LARGE), ('b', 'old', len(OLD))):
+            a.code(m.stw(31, 8, 1))              # (the ninth parameter)
+            call('FSWriteFileAsync', client, source, 1, size, '*', 0)
+        a.code(m.li(3, 5))
+        a.call('exit')
+    else:
+        call('FSOpenFile', 'a', 'at save', 'mode', 'file a')
+        call('FSWriteFile', 'a', 'new', 1, len(NEW), '*', 0)
+        call('FSOpenFile', 'b', 'at last', 'mode', 'file b')
+        call('FSWriteFile', 'b', 'new', 1, len(NEW), '*', 0)
+        a.code(m.mr(5, 3))
+        a.address(3, 'says')
+        a.address(4, 'half')
+        a.call('OSReport')
+        a.label('for ever')
+        a.code(m.li(3, 0), m.lis(4, 15))
+        a.call('OSSleepTicks')
+        a.jump(m.b, 'for ever')
     a.leave()
     a.file.entry = m.TEXT + a.labels['main']
     return a.build()
@@ -118,9 +244,9 @@ class FamilyTest(unittest.TestCase):
         subprocess.run([*game.CXX, '-std=c++20', *([] if game.WINDOWS else ['-pthread']), '-o', cls.hub,
                         os.path.join(game.ROOT, 'tools', 'cafe_test', 'family_main.cpp'), *([] if game.WINDOWS else ['-ldl'])], check=True)
 
-    def play(self, *options, image=None):
+    def play(self, *options, image=None, **environment):
         done = subprocess.run([self.hub, self.library, image or self.image, os.path.join(self.here, 'saves'), *options],
-                              capture_output=True, text=True, timeout=120)
+                              capture_output=True, text=True, timeout=120, env={**os.environ, **environment})
         lines = [line for line in done.stdout.splitlines() if not line.startswith('[debug]')]
         return done.returncode, lines
 
@@ -131,7 +257,7 @@ class FamilyTest(unittest.TestCase):
         text = '\n'.join(lines)
         self.assertEqual(status, 0, text)
         said = [line.split('] ', 2)[-1] for line in lines if '[OSConsole]' in line]
-        self.assertEqual(said, ['pressed 4020', 'asked to save', 'left the loop'], text)
+        self.assertEqual(said, ['pressed 4020', 'released 4020', 'asked to save', 'left the loop'], text)
         for line in ('paused: stood still', 'resumed: goes on', '[info] the game ended itself (5)', 'stop: 0'):
             self.assertIn(line, lines)
         with open(picture, 'rb') as f:
@@ -156,6 +282,110 @@ class FamilyTest(unittest.TestCase):
     def test_side_by_side(self):
         status, lines = self.play('--seconds=1', '--set=cores=side')
         self.assertEqual(status, 0, lines)
+
+    def saving_game(self, name, ends):
+        """Builds that game: its image and its folder of saves, empty."""
+        with open(os.path.join(self.here, name + '.rpx'), 'wb') as out:
+            out.write(saving_game_file(ends))
+        build_cafe_game.main([os.path.join(self.here, name + '.rpx'), '--out', os.path.join(self.here, name)])
+        shutil.rmtree(os.path.join(self.here, 'saves'), ignore_errors=True)
+        return os.path.join(self.here, name, 'cafe_image.bin'), os.path.join(self.here, 'saves', 'wiiu', 'save')
+
+    def check_saves(self, saves, **wanted):
+        found = {}
+        for name in os.listdir(saves):
+            with open(os.path.join(saves, name), 'rb') as f:
+                found[name.removesuffix('.sav')] = f.read()
+        self.assertEqual(sorted(found), sorted(wanted))
+        for name, content in wanted.items():
+            self.assertTrue(found[name] == content, f'{name}: {len(found[name])} bytes, {found[name][:40]}')
+
+    def test_a_save_cut_off_goes_back_to_the_one_before(self):
+        image, saves = self.saving_game('stubborn', ends=False)
+        status, lines = self.play('--seconds=2', image=image)
+        self.assertEqual(status, 1, lines)                       # (the hub counts what the player is told)
+        self.assertEqual([line.split(':')[0] for line in lines if line.startswith('[notice]')], ['[notice] The last save does not count'])
+        for line in ('stop: 0', '[info] the game was ended: it did not leave by itself'):
+            self.assertIn(line, lines)
+        self.assertTrue(any('half saved' in line for line in lines), lines)
+        self.check_saves(saves, save=OLD, short=NEW)
+        self.assertEqual(sorted(os.listdir(os.path.dirname(saves))), ['save', 'sdcard'])
+
+    def test_a_save_when_the_program_itself_is_ended(self):
+        image, saves = self.saving_game('stubborn too', ends=False)
+        with subprocess.Popen([self.hub, self.library, image, os.path.join(self.here, 'saves')], stdout=subprocess.PIPE, text=True) as hub:
+            for line in hub.stdout:
+                if 'half saved' in line:
+                    break
+            hub.kill()
+        self.check_saves(saves, save=NEW, last=NEW, short=NEW)              # (nobody was there to put it back)
+        copy = os.path.join(os.path.dirname(saves), 'unfinished', 'save', 'save.sav')
+        with open(copy, 'rb') as f:
+            self.assertEqual(f.read(), OLD)
+        # the next start does: here one that is stopped before the game writes again, or after, which is the same
+        status, lines = self.play('--seconds=1', image=image)
+        self.assertIn('stop: 0', lines)
+        self.assertTrue(any('ended while it was saving' in line for line in lines), lines)
+        self.assertFalse(os.path.exists(copy))
+        with open(os.path.join(saves, 'save.sav'), 'rb') as f:
+            self.assertEqual(f.read(), OLD)
+
+    def test_what_was_being_written_when_the_game_ended_is_written(self):
+        image, saves = self.saving_game('leaver', ends=True)
+        for _ in range(3):
+            status, lines = self.play(image=image)
+            self.assertEqual(status, 0, lines)
+            self.assertIn('[info] the game ended itself (5)', lines)
+            self.check_saves(saves, save=OLD, large=bytes(LARGE), last=OLD, short=NEW)
+
+    def test_a_save_that_takes_long_is_finished(self):
+        with open(os.path.join(self.here, 'slow.rpx'), 'wb') as out:
+            out.write(game_file(slow=True))
+        build_cafe_game.main([os.path.join(self.here, 'slow.rpx'), '--out', os.path.join(self.here, 'slow')])
+        shutil.rmtree(os.path.join(self.here, 'saves'), ignore_errors=True)
+        status, lines = self.play('--seconds=1', image=os.path.join(self.here, 'slow', 'cafe_image.bin'))
+        self.assertEqual(status, 0, lines)
+        self.assertIn('[info] the game ended itself (5)', lines)
+        self.check_saves(os.path.join(self.here, 'saves', 'wiiu', 'save'), save=OLD * PIECES)
+
+    def test_a_full_disk_is_told_and_the_old_save_stays(self):
+        image, saves = self.saving_game('full disk', ends=True)
+        self.play(image=image)
+        for most, wanted in ((len(NEW), OLD), (0, OLD)):         # (nothing longer than that fits any more)
+            status, lines = self.play(image=image, RECOMP_TEST_DISK_FULL=str(most))
+            self.assertEqual(status, 1, lines)
+            self.assertEqual([line.split(':')[0] for line in lines if line.startswith('[notice]')], ['[notice] The game could not save'])
+            with open(os.path.join(saves, 'save.sav'), 'rb') as f:
+                self.assertEqual(f.read(), wanted)
+
+    def test_stopped_while_paused(self):
+        status, lines = self.play('--stop-paused=1')
+        self.assertEqual(status, 0, lines)
+        self.assertIn('[info] the game ended itself (5)', lines)
+
+    def test_every_button_and_direction(self):
+        # what the host's pad has -> what the GamePad says: the buttons by where they lie, then the sticks and triggers
+        buttons = {0x0001: 0x0200, 0x0002: 0x0100, 0x0004: 0x0800, 0x0008: 0x0400, 0x0010: 0x0008, 0x0020: 0x0004, 0x0040: 0x40000,
+                   0x0080: 0x20000, 0x0100: 0x0020, 0x0200: 0x0010, 0x0400: 0x0002, 0x1000: 0x4000, 0x2000: 0x8000, 0x4000: 0x1000, 0x8000: 0x2000}
+        pads = [(f'{host:#x}', pad) for host, pad in buttons.items()]
+        for place, low, high in ((1, 0x40000000, 0x20000000), (2, 0x08000000, 0x10000000), (3, 0x04000000, 0x02000000), (4, 0x00800000, 0x01000000)):
+            pads += [('0,' * place + str(way), pad) for way, pad in ((-32768, low), (32767, high))]
+        pads += [('0,0,0,0,0,255', 0x80), ('0,0,0,0,0,0,255', 0x40)]
+        status, lines = self.play('--each=1:' + ';'.join(pad for pad, _ in pads), '--seconds=1')
+        self.assertEqual(status, 0, lines)
+        said = [line.split('] ', 2)[-1] for line in lines if '[OSConsole] pressed' in line or '[OSConsole] released' in line]
+        self.assertEqual(said, [f'{what} {pad:x}' for _, pad in pads for what in ('pressed', 'released')])
+
+    def test_stopped_before_it_began(self):
+        status, lines = self.play('--stop-early=before')
+        self.assertEqual(status, 0, lines)
+        self.assertEqual([line for line in lines if line.startswith(('stop', 'pictures', '[info]'))], ['stop: 0', 'pictures: 0, last 0 x 0'])
+
+    def test_stopped_while_it_is_being_loaded(self):
+        for _ in range(3):
+            status, lines = self.play('--stop-early=loading')
+            self.assertEqual(status, 0, lines)
+            self.assertIn('[info] the game ended itself (5)', lines)     # (it was told, and left: not ended by force)
 
     def test_what_is_missing_is_said(self):
         status, lines = self.play(image=os.path.join(self.here, 'cafe_image.bin'))

@@ -49,7 +49,7 @@ static_assert(sizeof(Status) == 0xAC);
 constexpr uint32 kReadNothingNew = (uint32)-1, kReadNoPad = (uint32)-2;
 constexpr uint64 kEachSample = Espresso::TIMER_CLOCK / 180;      // (the GamePad answers about 180 times a second)
 constexpr float kStickAsButton = 0.5f;
-constexpr float kTouchWidth = 3883, kTouchHeight = 3694, kTouchLeft = 92, kTouchTop = 254;   // the raw range, measured by none of us:
+constexpr float kTouchWidth = 3883, kTouchHeight = 3694, kTouchLeft = 92, kTouchTop = 254;   // the raw range (Cemu's numbers, vpad.cpp):
                                                                                              // only its being undone below counts
 uint64 s_lastSample;
 uint32 s_lastButtons;
