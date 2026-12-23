@@ -2,16 +2,20 @@
 package io.github.flankrat.recomparch
 
 import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.drawable.Drawable
 import android.net.Uri
-import android.graphics.Typeface
 import android.os.Bundle
-import android.text.InputType
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -20,21 +24,19 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.updatePadding
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.progressindicator.LinearProgressIndicator
-import com.google.android.material.textfield.TextInputEditText
-import com.google.android.material.textfield.TextInputLayout
 import java.io.File
 
 /**
- * The app's main screen: the installed games (Play), installing a game from the player's own
- * disc image, and the Wii common key. Runs in the app's main process; the game runs in its own
- * (GameActivity).
+ * The app's main screen: the installed games (Play), the games in the player's folders that aren't
+ * installed yet, the choice of one console's games (from as many consoles on as in the desktop hub),
+ * and installing games. Runs in the app's main process; the game runs in its own (GameActivity).
  */
 class MainActivity : AppCompatActivity() {
     companion object {
@@ -44,30 +46,20 @@ class MainActivity : AppCompatActivity() {
         const val EXTRA_RESTART_TITLE = "restart_title"
     }
 
-    /** One installed release (NativeLibrary.listGames' row). */
-    private data class Game(val data: String, val folder: String, val id: String, val title: String,
-                            val release: String, val codePath: String, val hasCode: Boolean, val experimental: Boolean,
-                            val modsUnbuilt: Boolean,
-                            /** An experimental game we have tried: plays / runs / problem, else "" (and that in words) */
-                            val tested: String = "", val testedText: String = "",
-                            /** "x360" / "xbox": another console's game, whose code is its family library
-                             *  (built here with the Xbox 360 build kit, or built on a PC and imported);
-                             *  "" GameCube/Wii */
-                            val console: String = "",
-                            /** another console's game: this app's kit builds it here */
-                            val kitBuilds: Boolean = false,
-                            /** another console's game: its library wasn't built by this app's kit */
-                            val outdated: Boolean = false)
-
-    private lateinit var list: LinearLayout
+    private lateinit var list: RecyclerView
+    private lateinit var consoleBar: WrapRow          // the choice of a console above the games ...
+    private lateinit var consoleButton: MaterialButton
+    private lateinit var consoleSide: LinearLayout    // ... or, where there is room, beside them
+    private lateinit var sideScroll: ScrollView
+    private var rows: List<Any> = emptyList()         // what the list shows: Heading, GameRow, Library.Disc, String
     private val ui = Handler(Looper.getMainLooper())
-    private var importFor: Game? = null    // the game a picked code library is for
+    private var importFor: GameRow? = null    // the game a picked code library is for
 
     // ---- the file pickers (Android's own: the app needs no storage permission). A picked file
     // is read through its descriptor, /proc/self/fd/<n>, which the core opens like any path.
-    private val pickDisc = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { install(it) } }
-    private val pickKey = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { setKey(it) } }
-    private var keyPicked = NativeLibrary.KEY_WII   // which key the file being picked is for
+    private val pickDisc = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { install(listOf(it)) } }
+    private val showFound = registerForActivityResult(FoundGamesActivity.Pick()) { if (it.isNotEmpty()) install(it) }
+    private val keys = PlayerKeys(this)
     private val pickCode = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val game = importFor
         if (uri != null && game != null) importCode(uri, game)
@@ -86,21 +78,37 @@ class MainActivity : AppCompatActivity() {
             menu.add(R.string.settings).setOnMenuItemClickListener { startActivity(SettingsActivity.intent(this@MainActivity)); true }
             menu.add(R.string.game_folders).setOnMenuItemClickListener { foldersDialog(); true }
             menu.add(R.string.build_all).setOnMenuItemClickListener { buildAll(); true }
+            // (as the desktop hub's Options > Consoles: a page for each, with its own settings)
+            menu.add(R.string.consoles).setOnMenuItemClickListener { startActivity(ConsolesActivity.intent(this@MainActivity)); true }
             menu.add(R.string.controllers).setOnMenuItemClickListener { startActivity(ControllersActivity.intent(this@MainActivity)); true }
             // (as the desktop hub's Tools > Save Manager: every installed game's saves, importing them)
             menu.add(R.string.save_manager).setOnMenuItemClickListener { startActivity(SaveManagerActivity.intent(this@MainActivity)); true }
             if (NativeLibrary.takesKeys()) {
-                menu.add(R.string.wii_key).setOnMenuItemClickListener { keyDialog(NativeLibrary.KEY_WII); true }
-                menu.add(R.string.xbox360_key).setOnMenuItemClickListener { keyDialog(NativeLibrary.KEY_XBOX360); true }
+                menu.add(R.string.wii_key).setOnMenuItemClickListener { keys.ask(NativeLibrary.KEY_WII); true }
+                menu.add(R.string.xbox360_key).setOnMenuItemClickListener { keys.ask(NativeLibrary.KEY_XBOX360); true }
             }
             menu.add(R.string.share_log).setOnMenuItemClickListener { shareLog(); true }
             menu.add(R.string.share_fifo).setOnMenuItemClickListener { shareFifo(); true }
             menu.add(R.string.update_check).setOnMenuItemClickListener { Updater.checkNow(this@MainActivity); true }
+            menu.add(R.string.credits_title).setOnMenuItemClickListener { startActivity(CreditsActivity.intent(this@MainActivity)); true }
             menu.add(R.string.about).setOnMenuItemClickListener { about(); true }
         }
         root.addView(toolbar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), dp(16)) }
-        root.addView(ScrollView(this).apply { addView(list) }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        root.addView(consoleChoice(), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        list = RecyclerView(this).apply {
+            id = R.id.games_list
+            layoutManager = LinearLayoutManager(this@MainActivity)
+            adapter = Rows()
+            clipToPadding = false
+            setPadding(dp(16), 0, dp(16), dp(16))
+        }
+        consoleSide = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(8), dp(8), dp(8), dp(8)) }
+        sideScroll = ScrollView(this).apply { addView(consoleSide) }
+        root.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(sideScroll, LinearLayout.LayoutParams(dp(240), MATCH_PARENT))
+            addView(list, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
+        }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         val installButton = MaterialButton(this).apply {
             text = getString(R.string.install_disc)
             setOnClickListener { pickDisc.launch(arrayOf("*/*")) }
@@ -108,12 +116,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(installButton, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
             setMargins(dp(16), dp(8), dp(16), dp(16))
         })
-        // (edge to edge: keep clear of the status and navigation bars)
-        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-            v.updatePadding(left = bars.left, top = bars.top, right = bars.right, bottom = bars.bottom)
-            insets
-        }
+        keepClearOfBars(root)
         setContentView(root)
         restartIfAsked(intent)
     }
@@ -132,10 +135,19 @@ class MainActivity : AppCompatActivity() {
         ui.postDelayed({ startGame(data, release, title) }, 700)   // (once the old process is gone)
     }
 
+    private var resumed = false
+
+    override fun onPause() {
+        resumed = false
+        super.onPause()
+    }
+
     override fun onResume() {
         super.onResume()
+        resumed = true
         refresh()
         if (BuildService.running) buildDialog()
+        showInstall()
         scanFolders()
         Reports.offerPending(this)
         Updater.resumePending(this)
@@ -170,10 +182,10 @@ class MainActivity : AppCompatActivity() {
 
     // ---- building a game's code on the phone (cpu/game_build.h through the core)
 
-    private fun build(g: Game) {
+    private fun build(g: GameRow) {
         // an Xbox 360 game: hours of compiling on a phone; said first (a stopped build goes on
         // from where it was the next time: the compiled parts are kept, tools/build_xbox_code.py)
-        if (g.console.isNotEmpty()) {
+        if (g.family.isNotEmpty()) {
             MaterialAlertDialogBuilder(this).setTitle(R.string.build_x360_title)
                 .setMessage(R.string.build_x360_text)
                 .setPositiveButton(R.string.build_code) { _, _ -> startBuild(g) }
@@ -183,7 +195,7 @@ class MainActivity : AppCompatActivity() {
         startBuild(g)
     }
 
-    private fun startBuild(g: Game) {
+    private fun startBuild(g: GameRow) {
         val error = NativeLibrary.buildStart(g.id)
         if (error.isNotEmpty()) { message(getString(R.string.build_code), error); return }
         // the build goes on in the background (BuildService), its notification showing how far
@@ -202,12 +214,15 @@ class MainActivity : AppCompatActivity() {
             .setView(LinearProgressIndicator(this).apply { isIndeterminate = true; setPadding(dp(24), dp(16), dp(24), 0) })
             .setCancelable(false).show()
         Thread {
-            val rows = NativeLibrary.buildAllFind().map { it.split('\t') }.filter { it.size >= 3 }
+            val all = NativeLibrary.buildAllFind().map { it.split('\t') }.filter { it.size >= 3 }
             ui.post {
                 wait.dismiss()
+                // (with a console chosen: its games, as the desktop's "Build all its games")
+                val mine = HubData.games.orEmpty().filter { it.standing.console == console }.map { it.id }.toSet()
+                val rows = if (console.isEmpty()) all else all.filter { it[0] in mine }
                 if (rows.isEmpty()) { message(getString(R.string.build_all), getString(R.string.build_all_none)); return@post }
                 val picked = BooleanArray(rows.size) { true }
-                MaterialAlertDialogBuilder(this).setTitle(R.string.build_all)
+                MaterialAlertDialogBuilder(this).setTitle(if (console.isEmpty()) getString(R.string.build_all) else getString(R.string.build_all_of, console))
                     .setMultiChoiceItems(rows.map { "${it[1]} (${it[2]})" }.toTypedArray(), picked) { _, i, on -> picked[i] = on }
                     .setPositiveButton(R.string.build_all_start) { _, _ ->
                         val ids = rows.filterIndexed { i, _ -> picked[i] }.map { it[0] }.toTypedArray()
@@ -290,93 +305,286 @@ class MainActivity : AppCompatActivity() {
         ui.postDelayed(poll, 300)
     }
 
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    // ---- the choice of a console (Hub.kt ConsoleChoice; the desktop hub's console list)
+
+    private var console = ""   // the console whose games are shown, by name; "" all
+    private var consoleCounts: Map<String, Int> = emptyMap()
+
+    private fun consoleChoice(): View {
+        console = AppSettings.console(this)
+        val arrow: Drawable? = getDrawable(R.drawable.ic_drop_down)
+        consoleButton = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, arrow, null)
+            setOnClickListener { pickConsole() }
+            // (R1 / L1 change it while something else has the focus: said then)
+            ViewCompat.setAccessibilityLiveRegion(this, ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE)
+        }
+        consoleBar = WrapRow(this, gap = dp(8)).apply {
+            setPadding(dp(16), 0, dp(16), 0)
+            addView(consoleButton)
+            addView(MaterialButton(this@MainActivity, null, androidx.appcompat.R.attr.borderlessButtonStyle).apply {
+                text = getString(R.string.console_settings)
+                setOnClickListener { openConsolePage() }
+            })
+        }
+        return consoleBar
+    }
+
+    private fun label(name: String, games: Int) = getString(R.string.console_count, name.ifEmpty { getString(R.string.all_games) }, games)
+    private fun gamesInAll() = (HubData.games?.size ?: 0) + notInstalled().size
+
+    private fun pickConsole() {
+        val names = listOf("") + consoleCounts.keys
+        MaterialAlertDialogBuilder(this).setTitle(R.string.consoles)
+            .setSingleChoiceItems(names.map { label(it, consoleCounts[it] ?: gamesInAll()) }.toTypedArray(), names.indexOf(console)) { d, i ->
+                d.dismiss()
+                chooseConsole(names[i])
+            }
+            .setNegativeButton(android.R.string.cancel, null).show()
+    }
+
+    private fun chooseConsole(name: String) {
+        console = name
+        AppSettings.setConsole(this, name)
+        showRows()
+        list.scrollToPosition(0)
+    }
+
+    private fun openConsolePage() {
+        val c = HubData.consoleNamed(console)
+        startActivity(if (c != null) SettingsActivity.console(this, c) else ConsolesActivity.intent(this))
+    }
+
+    /** A controller's L1 / R1: the previous or next console. */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val step = when (event.keyCode) { KeyEvent.KEYCODE_BUTTON_R1 -> 1; KeyEvent.KEYCODE_BUTTON_L1 -> -1; else -> 0 }
+        if (step == 0 || !ConsoleChoice.shown(consoleCounts, HubData.consoleListFrom)) return super.dispatchKeyEvent(event)
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) chooseConsole(ConsoleChoice.next(console, consoleCounts, step))
+        return true
+    }
+
+    /** The choice drawn: a button over the list, or (from 840 dp on: a tablet, an unfolded phone) a list beside it. */
+    private fun showConsoleChoice() {
+        val shown = ConsoleChoice.shown(consoleCounts, HubData.consoleListFrom)
+        val wide = resources.configuration.screenWidthDp >= 840
+        consoleBar.visibility = if (shown && !wide) View.VISIBLE else View.GONE
+        sideScroll.visibility = if (shown && wide) View.VISIBLE else View.GONE
+        if (!shown) return
+        consoleButton.text = label(console, consoleCounts[console] ?: gamesInAll())
+        if (!wide) return
+        val focused = consoleSide.findFocus()?.tag
+        consoleSide.removeAllViews()
+        for (name in listOf("") + consoleCounts.keys)
+            consoleSide.addView(sideRow(label(name, consoleCounts[name] ?: gamesInAll()), name == console) { chooseConsole(name) }.apply {
+                tag = name
+                if (name == focused) post { requestFocus() }
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        consoleSide.addView(sideRow(getString(R.string.console_settings), false) { openConsolePage() },
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(12) })
+    }
+
+    private fun sideRow(label: String, chosen: Boolean, click: () -> Unit) = MaterialButton(this, null,
+        if (chosen) com.google.android.material.R.attr.materialButtonTonalStyle else androidx.appcompat.R.attr.borderlessButtonStyle).apply {
+        text = label
+        isSelected = chosen   // (a screen reader says so)
+        gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        setOnClickListener { click() }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)   // (turned, folded: AndroidManifest.xml; the screen stays)
+        showRows()
+    }
 
     // ---- the game list
 
-    private fun games(): List<Game> = NativeLibrary.listGames().mapNotNull { row ->
-        val f = row.split('\t')
-        if (f.size < 7) null else Game(f[0], f[1], f[2], f[3], f[4], f[5], f[6] == "1", f.getOrNull(7) == "1", f.getOrNull(8) == "1",
-                                  f.getOrNull(9) ?: "", f.getOrNull(10) ?: "", f.getOrNull(11) ?: "",
-                                  f.getOrNull(12) == "1", f.getOrNull(13) == "1")
+    private class Heading(val text: String)
+
+    private var found = Library.Found()   // the game folders, as last searched
+    private var scanning = false
+    private var scanAgain = false         // a folder was added while they were being searched
+    private var newFolder: Uri? = null    // the folder just added: what is in it is shown once it is searched
+    private val standings = HashMap<String, FileStanding>()
+    private fun standing(id: String) = standings.getOrPut(id) { FileStanding.parse(NativeLibrary.fileStatus(id)) }
+
+    /** The game folders' games that aren't installed, each once. */
+    private fun notInstalled(): List<Library.Disc> {
+        val installed = HubData.games.orEmpty().map { it.id }.toSet()
+        return found.discs.filter { it.gameId !in installed }.distinctBy { it.gameId }
     }
 
-    private var discs: List<Library.Disc> = emptyList()   // the game folders, as last searched
-    private var scanning = false
-
+    /** The installed games read again. Only while this screen is in front: reading them puts each game's
+     *  settings in use, and a settings screen over this one is changing one's. */
     private fun refresh() {
-        list.removeAllViews()
-        val games = games()
-        val installed = games.map { it.id }.toSet()
-        val others = discs.filter { it.gameId !in installed }.distinctBy { it.gameId }
-        if (games.isEmpty() && others.isEmpty()) {
-            list.addView(TextView(this).apply {
-                text = getString(if (Library.folders(this@MainActivity).isEmpty()) R.string.no_games else R.string.no_games_folders)
-                gravity = Gravity.CENTER
-                setPadding(dp(16), dp(48), dp(16), dp(16))
+        if (!resumed) return
+        HubData.readGames()
+        showRows()
+    }
+
+    /** What the list shows, from what was last read. */
+    private fun showRows() {
+        val games = HubData.games.orEmpty()
+        val others = notInstalled()
+        consoleCounts = ConsoleChoice.counts(games.map { it.standing.console } + others.map { standing(it.gameId).standing.console })
+        // (the chosen console's last game is gone: all of them. What was chosen stays remembered: its games
+        // may only not have been found yet)
+        val chosen = ConsoleChoice.valid(AppSettings.console(this), consoleCounts, HubData.consoleListFrom)
+        console = chosen
+        fun shown(name: String) = chosen.isEmpty() || name == chosen
+        val out = ArrayList<Any>()
+        if (games.isEmpty() && others.isEmpty())
+            out.add(getString(if (Library.folders(this).isEmpty()) R.string.no_games else R.string.no_games_folders))
+        out.addAll(games.filter { shown(it.standing.console) })
+        // the game folders' games that aren't installed yet, as the desktop's game list shows them
+        val more = others.filter { shown(standing(it.gameId).standing.console) }
+        if (more.isNotEmpty()) out.add(Heading(getString(R.string.in_game_folders)))
+        out.addAll(more)
+        rows = out
+        showConsoleChoice()
+        list.adapter?.notifyDataSetChanged()
+    }
+
+    /** The list's rows: a card is made when it comes into view. */
+    private inner class Rows : RecyclerView.Adapter<Rows.Holder>() {
+        inner class Holder(val box: FrameLayout) : RecyclerView.ViewHolder(box)
+
+        init { setHasStableIds(true) }   // (the focus of a controller stays on its card when the list is read again)
+        override fun getItemId(position: Int): Long = when (val r = rows[position]) {
+            is GameRow -> "game ${r.data}"
+            is Library.Disc -> "file ${r.uri}"
+            is Heading -> "heading"
+            else -> "text"
+        }.let { id -> id.fold(1125899906842597L) { h, c -> 31 * h + c.code } }
+
+        override fun getItemCount() = rows.size
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = Holder(FrameLayout(parent.context).apply {
+            layoutParams = RecyclerView.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) }
+        })
+
+        override fun onBindViewHolder(holder: Holder, position: Int) {
+            holder.box.removeAllViews()
+            holder.box.addView(when (val r = rows[position]) {
+                is GameRow -> card(r)
+                is Library.Disc -> discCard(r)
+                is Heading -> heading(r.text)
+                else -> text(r as String).apply { gravity = Gravity.CENTER; setPadding(dp(16), dp(48), dp(16), dp(16)) }
             })
-        }
-        for (g in games) list.addView(card(g), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
-        // the game folders' discs that aren't installed yet, as the desktop's game list shows them
-        if (others.isNotEmpty()) {
-            list.addView(TextView(this).apply {
-                text = getString(R.string.in_game_folders)
-                setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_TitleSmall)
-                setPadding(dp(4), dp(20), dp(4), dp(4))
-            })
-            for (d in others) list.addView(discCard(d), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
         }
     }
 
     /** The game folders searched again (in the background), then the list. */
     private fun scanFolders() {
-        if (scanning || Library.folders(this).isEmpty()) return
+        if (Library.folders(this).isEmpty()) return
+        if (scanning) { scanAgain = true; return }
         scanning = true
+        val added = newFolder
+        val app = applicationContext
         Thread {
-            val found = try { Library.scan(this) } catch (_: Exception) { discs }
-            ui.post { scanning = false; discs = found; if (!isFinishing) refresh() }
+            val new = try { Library.scan(app) } catch (_: Exception) { found }
+            ui.post {
+                scanning = false
+                found = new
+                if (isDestroyed) return@post
+                if (HubData.games != null) showRows()
+                if (scanAgain) { scanAgain = false; scanFolders() }
+                else if (added != null) { newFolder = null; showFoundGames(added) }
+            }
         }.start()
     }
 
-    /** A picture at the start of a card (loaded in the background). */
-    private fun artView(art: () -> String): android.widget.ImageView {
-        val v = android.widget.ImageView(this).apply {
-            scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
-            setPadding(dp(12), dp(8), 0, dp(8))
+    /** What is in a folder just added (ui/found_games.h, as in the desktop hub): a line per file. */
+    private fun showFoundGames(folder: Uri) {
+        val games = HubData.games.orEmpty().map { "${it.id}\t${it.title}\t${it.standing.console}\t\t1\t0" } + notInstalled().map {
+            val s = standing(it.gameId)
+            "${it.gameId}\t${it.title.ifEmpty { it.name }}\t${s.standing.console}\t${it.uri}\t0\t${if (s.unplayable) 1 else 0}"
         }
-        Thread {
-            val bmp = Library.picture(art())
-            if (bmp != null) ui.post { v.setImageBitmap(bmp) }
-        }.start()
-        return v
+        HubData.found = NativeLibrary.foundGames(arrayOf(Library.documentsIn(folder)), found.discs.map { "${it.uri}\t${it.gameId}" }.toTypedArray(),
+            found.unknown.map { "$it" }.toTypedArray(), found.crashed.map { "$it" }.toTypedArray(), games.toTypedArray())
+            .mapNotNull { FoundRow.parse(it) }
+        if (HubData.found.isEmpty()) message(getString(R.string.games_found), getString(R.string.games_found_none))
+        else showFound.launch(Unit)
     }
 
-    private fun withArt(box: View, art: () -> String): View {
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+    private val pictures = java.util.concurrent.Executors.newFixedThreadPool(2)   // (a fast scroll asks for many)
+
+    /** What stands in front of a card's title: the game's picture (loaded in the background), or its drawn label. */
+    private fun artView(title: String, art: () -> String): View {
+        val box = FrameLayout(this).apply {
+            setPadding(dp(12), dp(8), 0, dp(8))
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS   // (the title says it)
+        }
+        pictures.execute {
+            val bmp = Library.picture(art())
+            ui.post {
+                if (bmp != null) box.addView(ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; setImageBitmap(bmp) })
+                else box.addView(LabelView(this, title), FrameLayout.LayoutParams(dp(104), MATCH_PARENT, Gravity.CENTER))
+            }
+        }
+        return box
+    }
+
+    private fun withArt(box: View, title: String, art: () -> String): View {
+        // (large text on a narrow screen: the title needs the whole width, so the picture stands above it)
+        val config = resources.configuration
+        val above = config.fontScale > 1.3f && config.screenWidthDp < 600
+        val row = LinearLayout(this).apply {
+            orientation = if (above) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            gravity = if (above) Gravity.START else Gravity.CENTER_VERTICAL
+        }
         // (a GameCube banner is 96×32, a Wii icon or a built game's icon square: 160×72 dp shows a
         // banner at 1.5× and an icon at 56 dp; the old 104×44 left a banner about 84 dp wide)
-        row.addView(artView(art), LinearLayout.LayoutParams(dp(160), dp(72)))
-        row.addView(box, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        row.addView(artView(title, art), LinearLayout.LayoutParams(dp(160), dp(72)))
+        row.addView(box, if (above) LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT) else LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         return row
     }
 
-    private fun discCard(d: Library.Disc): View {
+    /** A game's title, its console and version, and the two things said about it: status and compatibility. */
+    private fun about(title: String, details: List<String>, s: Standing, note: String): View {
+        val line = details.filter { it.isNotEmpty() }.joinToString(" · ")
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(12)) }
-        box.addView(TextView(this).apply {
-            text = d.title.ifEmpty { d.name }
-            setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_TitleMedium)
-        })
-        box.addView(TextView(this).apply {
-            text = "${d.gameId} · ${getString(if (d.known) R.string.status_not_installed else R.string.status_not_installed_exp)} · ${d.name}"
-            setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodySmall)
-        })
-        val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
-        buttons.addView(MaterialButton(this).apply {
-            text = getString(R.string.install)
-            setOnClickListener { install(d.uri) }
-        })
-        box.addView(buttons, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        return MaterialCardView(this).apply { addView(withArt(box) { d.art }) }
+        box.addView(text(title, com.google.android.material.R.style.TextAppearance_Material3_TitleMedium))
+        box.addView(text(line, com.google.android.material.R.style.TextAppearance_Material3_BodySmall))
+        val said = WrapRow(this, gap = dp(8)).apply { setPadding(0, dp(4), 0, 0) }
+        said.addView(text(s.status, com.google.android.material.R.style.TextAppearance_Material3_LabelLarge))
+        if (s.compat.isNotEmpty()) said.addView(badge(s.compat, s.runsWell))
+        box.addView(said)
+        if (note.isNotEmpty()) box.addView(text(note, com.google.android.material.R.style.TextAppearance_Material3_BodySmall).apply { setPadding(0, dp(4), 0, 0) })
+        // one stop for a screen reader, with what is a colour or an outline here in words
+        box.contentDescription = listOf(title, line, getString(R.string.said_status, s.status),
+            if (s.compat.isEmpty()) "" else getString(R.string.said_compat, s.compat), note).filter { it.isNotEmpty() }.joinToString(". ")
+        for (i in 0 until box.childCount) box.getChildAt(i).importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        ViewCompat.setScreenReaderFocusable(box, true)
+        return box
+    }
+
+    private fun textButton(label: Int, title: String, click: () -> Unit) =
+        MaterialButton(this, null, androidx.appcompat.R.attr.borderlessButtonStyle).apply { say(label, title); setOnClickListener { click() } }
+    private fun mainButton(label: Int, title: String, click: () -> Unit) =
+        MaterialButton(this).apply { say(label, title); setOnClickListener { click() } }
+    /** A button's words, and with the game's name for a screen reader: every card has the same buttons. */
+    private fun MaterialButton.say(label: Int, title: String) {
+        id = label   // (the list gives a controller's focus back to the button with this id when it is read again)
+        text = getString(label)
+        contentDescription = getString(R.string.button_of_game, text, title)
+    }
+
+    /** A card: what the game is, and under it its buttons across the whole width, the main one last. (Next to
+     *  the picture a phone has room for about two: one long row there squeezed Build game code to a letter
+     *  per line, wrapped Settings, and pushed Play off the card.) */
+    private fun gameCard(title: String, about: View, art: () -> String, vararg buttons: View?): View {
+        val actions = WrapRow(this, atEnd = true).apply { setPadding(dp(8), 0, dp(8), dp(8)) }
+        for (b in buttons) if (b != null) actions.addView(b)
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(withArt(about, title, art))
+        if (actions.childCount > 0) content.addView(actions, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        return MaterialCardView(this).apply { addView(content) }
+    }
+
+    private fun discCard(d: Library.Disc): View {
+        val title = d.title.ifEmpty { d.name }
+        val s = standing(d.gameId)
+        return gameCard(title, about(title, listOf(s.standing.console, d.gameId, d.name), s.standing, s.testedText), { d.art },
+            if (s.unplayable) null else mainButton(R.string.install, title) { install(listOf(d.uri)) })
     }
 
     /** Game folders: add one (Android's folder picker) or remove one. */
@@ -389,7 +597,7 @@ class MainActivity : AppCompatActivity() {
             .setItems(if (folders.isEmpty()) null else names) { _, which ->
                 MaterialAlertDialogBuilder(this).setTitle(names[which]).setMessage(R.string.game_folder_remove_ask)
                     .setPositiveButton(R.string.remove) { _, _ ->
-                        Library.removeFolder(this, folders[which]); discs = emptyList(); refresh(); scanFolders()
+                        Library.removeFolder(this, folders[which]); found = Library.Found(); refresh(); scanFolders()
                     }
                     .setNegativeButton(android.R.string.cancel, null).show()
             }
@@ -400,73 +608,40 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null) { Library.addFolder(this, uri); scanFolders() }
+        if (uri != null) { Library.addFolder(this, uri); newFolder = uri; scanFolders() }
     }
 
-    private fun card(g: Game): View {
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(12)) }
-        box.addView(TextView(this).apply {
-            text = g.title
-            setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_TitleMedium)
-        })
-        box.addView(TextView(this).apply {
-            // the status the desktop hub's game list shows (ui/game_list.cpp): Not built yet,
-            // Experimental (a game nobody has played yet), or Functional (also an experimental
-            // game we have played: the tested-games list, install/tested_games.h)
-            val status = getString(when { !g.hasCode -> R.string.status_not_built
-                                          g.experimental && g.tested != "plays" -> R.string.experimental
-                                          else -> R.string.status_functional })
-            text = "${g.release} · ${g.id} · $status"
-            setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodySmall)
-        })
-        // an experimental game we have tried: what we saw, before it is built (as the hub shows it)
-        if (g.experimental && g.testedText.isNotEmpty() && !g.hasCode) box.addView(TextView(this).apply {
-            text = g.testedText
-            setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodySmall)
-        })
-        // The buttons go under the picture and title, across the whole card, a few to a row,
-        // each row right-aligned with the main action (Build / Play) last. (Next to the picture
-        // a phone has room for about two: one long row there squeezed Build game code to a
-        // letter per line, wrapped Settings, and pushed Play off the card.)
-        val actions = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(8), 0, dp(8), dp(8)) }
-        fun row(vararg views: View?) {
-            val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
-            for (v in views) if (v != null) r.addView(v, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-            if (r.childCount > 0) actions.addView(r, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        }
-        fun textButton(label: Int, click: () -> Unit) =
-            MaterialButton(this, null, androidx.appcompat.R.attr.borderlessButtonStyle).apply {
-                text = getString(label); setOnClickListener { click() }
-            }
-        fun mainButton(label: Int, click: () -> Unit) =
-            MaterialButton(this).apply { text = getString(label); setOnClickListener { click() } }
-        // Mods (GameCube/Wii games' mods and cheats) and Settings
-        row(if (g.console.isEmpty()) textButton(R.string.mods) { startActivity(ModsActivity.intent(this@MainActivity, g.id, g.data, "${g.title} (${g.release})")) } else null,
-            textButton(R.string.settings) {
-                startActivity(SettingsActivity.intent(this@MainActivity, g.id, "${g.title} (${g.release})").putExtra(SettingsActivity.EXTRA_DATA, g.data))
-            })
+    private val kitInApk by lazy { BuildKit.inApk(this) }
+
+    private fun card(g: GameRow): View {
         // another console's game (Xbox 360): built here when the APK has the Xbox 360 build kit
         // (tools/package_android.sh -x; batch 12 stage 3), as a GameCube/Wii game is
-        val canBuild = BuildKit.inApk(this) && (g.console.isEmpty() || g.kitBuilds)
-        if (!g.hasCode) {
+        val canBuild = kitInApk && (g.family.isEmpty() || g.kitBuilds)
+        val name = "${g.title} (${g.release})"
+        return gameCard(g.title,
+            // (an experimental game we have tried: what we saw, before it is built, as the hub shows it)
+            about(g.title, listOf(g.standing.console, g.release, g.id), g.standing, if (g.experimental && !g.hasCode) g.testedText else ""),
+            { NativeLibrary.gameArt(g.id, g.data) },
+            // Mods (GameCube/Wii games' mods and cheats) and Settings
+            if (g.family.isEmpty()) textButton(R.string.mods, g.title) { startActivity(ModsActivity.intent(this, g.id, g.data, name)) } else null,
+            textButton(R.string.settings, g.title) {
+                startActivity(SettingsActivity.intent(this, g.id, name).putExtra(SettingsActivity.EXTRA_DATA, g.data)
+                    .putExtra(SettingsActivity.EXTRA_CONSOLE, g.standing.consoleId))
+            },
             // the game's code: built here from the installed disc, or (for testing) one built on a PC
-            row(textButton(R.string.import_code) { importFor = g; pickCode.launch(arrayOf("*/*")) })
-            if (canBuild) row(mainButton(R.string.build_code) { build(g) })
-        } else {
-            // code mods that are on and not built in yet: the game's code again, with them; an
-            // Xbox 360 game's library from an older kit or from a PC: built again here
-            row(if (g.modsUnbuilt && canBuild) textButton(R.string.build_with_mods) { build(g) }
-                else if (g.console.isNotEmpty() && g.outdated && canBuild) textButton(R.string.build_again) { build(g) }
-                else null,
-                mainButton(R.string.play) { play(g) })
-        }
-        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        content.addView(withArt(box) { NativeLibrary.gameArt(g.id, g.data) })
-        content.addView(actions, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        return MaterialCardView(this).apply { addView(content) }
+            if (!g.hasCode) textButton(R.string.import_code, g.title) { importFor = g; pickCode.launch(arrayOf("*/*")) } else null,
+            when {
+                !g.hasCode -> if (canBuild) mainButton(R.string.build_code, g.title) { build(g) } else null
+                // code mods that are on and not built in yet: the game's code again, with them; an
+                // Xbox 360 game's library from an older kit or from a PC: built again here
+                g.modsUnbuilt && canBuild -> textButton(R.string.build_with_mods, g.title) { build(g) }
+                g.family.isNotEmpty() && g.outdated && canBuild -> textButton(R.string.build_again, g.title) { build(g) }
+                else -> null
+            },
+            if (g.hasCode) mainButton(R.string.play, g.title) { play(g) } else null)
     }
 
-    private fun play(g: Game) = startGame(g.data, g.id, "${g.title} (${g.release})")
+    private fun play(g: GameRow) = startGame(g.data, g.id, "${g.title} (${g.release})")
 
     private fun startGame(data: String, release: String?, title: String?) {
         startActivity(Intent(this, GameActivity::class.java).putExtra(GameActivity.EXTRA_DATA, data)
@@ -475,97 +650,106 @@ class MainActivity : AppCompatActivity() {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
-    // ---- installing a game from a disc image
+    // ---- installing games from their files (InstallQueue: one after another, apart from this screen)
 
-    private fun install(uri: Uri) {
-        val pfd = try { contentResolver.openFileDescriptor(uri, "r") } catch (e: Exception) { null }
-        if (pfd == null) { message(getString(R.string.install_disc), getString(R.string.cant_open)); return }
-        val bar = LinearProgressIndicator(this).apply { isIndeterminate = true; setPadding(dp(24), dp(16), dp(24), 0) }
+    private fun install(files: List<Uri>) {
+        val titles = found.discs.associate { it.uri to it.title.ifEmpty { it.name } }
+        val items = files.map { InstallQueue.Item(it, titles[it] ?: Library.nameOf(this, it).ifEmpty { getString(R.string.this_file) }) }
+        val app = applicationContext
+        if (!HubData.installs.start(items) { uri -> installOne(app, uri) }) return
+        showInstall()
+    }
+
+    private fun installOne(app: android.content.Context, uri: Uri): String {
+        val pfd = try { app.contentResolver.openFileDescriptor(uri, "r") } catch (_: Exception) { null } ?: return app.getString(R.string.cant_open)
+        return pfd.use { NativeLibrary.installDisc("/proc/self/fd/${it.fd}", Library.nameOf(app, uri)) }
+    }
+
+    private var installShown: AlertDialog? = null
+
+    /** The install's progress over this screen, and at its end what came of it; also when this screen was
+     *  made again meanwhile. */
+    private fun showInstall() {
+        val queue = HubData.installs
+        if (installShown != null || isFinishing) return
+        if (!queue.running) { installsDone(); return }
+        val bar = LinearProgressIndicator(this).apply { isIndeterminate = true }
+        val what = text("").apply {
+            setPadding(0, 0, 0, dp(12))
+            ViewCompat.setAccessibilityLiveRegion(this, ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE)   // (each game is said once)
+        }
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(24), dp(16), dp(24), 0); addView(what); addView(bar) }
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val dialog = MaterialAlertDialogBuilder(this)
             .setTitle(R.string.installing)
-            .setView(bar)
+            .setView(box)
             .setCancelable(false)
-            .setNegativeButton(R.string.cancel) { _, _ -> NativeLibrary.installCancel() }
+            .setNegativeButton(R.string.cancel) { _, _ -> queue.cancel(); NativeLibrary.installCancel() }
             .show()
+        installShown = dialog
         // progress: polled from the installer while it runs
-        val poll = object : Runnable {
+        ui.post(object : Runnable {
             override fun run() {
+                if (isDestroyed) return
+                if (!queue.running) {
+                    installShown = null
+                    if (dialog.isShowing) dialog.dismiss()
+                    window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    if (resumed) installsDone()   // (else when this screen is in front again: onResume)
+                    return
+                }
+                val now = queue.current?.title ?: ""
+                val line = if (queue.count > 1) getString(R.string.install_n_of_m, queue.index + 1, queue.count, now) else now
+                if (what.text.toString() != line) what.text = line
                 val p = NativeLibrary.installProgress()
                 if (p[1] > 0) { bar.isIndeterminate = false; bar.max = 1000; bar.progress = (p[0] * 1000 / p[1]).toInt() }
                 ui.postDelayed(this, 250)
             }
-        }
-        ui.post(poll)
-        Thread {
-            val error = NativeLibrary.installDisc("/proc/self/fd/${pfd.fd}")
-            pfd.close()
-            ui.post {
-                ui.removeCallbacks(poll)
-                dialog.dismiss()
-                refresh()
-                when {
-                    error.isEmpty() -> {}
-                    error.startsWith("key-") -> {
-                        // "key-<which>: <why>"
-                        val which = error.substring(4).substringBefore(':').toIntOrNull() ?: NativeLibrary.KEY_WII
-                        MaterialAlertDialogBuilder(this).setTitle(getString(R.string.key_needed, keyName(which)))
-                            .setMessage(error.substringAfter(": "))
-                            .setPositiveButton(R.string.enter_key) { _, _ -> keyDialog(which) }
-                            .setNegativeButton(android.R.string.cancel, null).show()
-                    }
-                    else -> message(getString(R.string.install_disc), error)
-                }
+        })
+    }
+
+    override fun onDestroy() {
+        installShown?.dismiss()   // (the screen is made again: the new one shows it)
+        installShown = null
+        pictures.shutdown()
+        super.onDestroy()
+    }
+
+    private fun installsDone() {
+        val results = HubData.installs.takeResults() ?: return
+        refresh()
+        val failed = results.filter { it.error.isNotEmpty() }
+        // "key-<which>: <why>"
+        val key = failed.firstOrNull { it.error.startsWith("key-") }?.error
+        val which = key?.substring(4)?.substringBefore(':')?.toIntOrNull()
+        fun why(error: String) = if (error.startsWith("key-")) error.substringAfter(": ") else error
+        when {
+            failed.isEmpty() && results.size < 2 -> {}   // (its card is there)
+            results.size < 2 && which != null -> askKey(which, why(failed[0].error))
+            results.size < 2 -> message(getString(R.string.install_disc), failed[0].error)
+            else -> {
+                val good = results.size - failed.size
+                val text = (listOf(resources.getQuantityString(R.plurals.n_installed, good, good)) +
+                    failed.map { "${it.item.title}: ${why(it.error)}" }).joinToString("\n\n")
+                val b = MaterialAlertDialogBuilder(this).setTitle(R.string.install_done).setMessage(text)
+                    .setNegativeButton(R.string.close, null)
+                if (which != null) b.setNeutralButton(R.string.enter_key) { _, _ -> keys.ask(which) }
+                if (good > 0 && kitInApk) b.setPositiveButton(R.string.build_their_code) { _, _ -> buildAll() }
+                b.show()
             }
-        }.start()
-    }
-
-    // ---- the console keys (the player's own: typed or pasted in, or from their key file; none is
-    // included): the Wii common key, the Xbox 360 executable key
-
-    private fun keyName(which: Int) =
-        getString(if (which == NativeLibrary.KEY_XBOX360) R.string.xbox360_key else R.string.wii_key)
-
-    private fun keyDialog(which: Int) {
-        val wii = which == NativeLibrary.KEY_WII
-        val field = TextInputEditText(this).apply {
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
-                InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-            typeface = Typeface.MONOSPACE
-            isSingleLine = true
-        }
-        val box = TextInputLayout(this).apply {
-            hint = getString(R.string.key_hint, keyName(which))
-            addView(field)
-            setPadding(dp(24), dp(8), dp(24), 0)
-        }
-        val dialog = MaterialAlertDialogBuilder(this)
-            .setTitle(keyName(which))
-            .setMessage(if (NativeLibrary.haveKey(which)) getString(R.string.key_have, keyName(which))
-                        else getString(if (wii) R.string.wii_key_enter else R.string.xbox360_key_enter))
-            .setView(box)
-            .setPositiveButton(R.string.save, null)
-            .setNeutralButton(R.string.choose_key) { _, _ -> keyPicked = which; pickKey.launch(arrayOf("*/*")) }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
-        // (checked before it closes: a wrong key keeps the box open with the reason under it)
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            val error = NativeLibrary.setKeyText(which, field.text?.toString() ?: "")
-            if (error.isEmpty()) {
-                dialog.dismiss()
-                message(keyName(which), getString(R.string.key_saved, keyName(which)))
-            } else box.error = error
         }
     }
 
-    private fun setKey(uri: Uri) {
-        val error = contentResolver.openFileDescriptor(uri, "r")?.use { NativeLibrary.setKeyFile(keyPicked, "/proc/self/fd/${it.fd}") }
-            ?: getString(R.string.cant_open)
-        message(keyName(keyPicked), error.ifEmpty { getString(R.string.key_saved, keyName(keyPicked)) })
+    private fun askKey(which: Int, why: String) {
+        MaterialAlertDialogBuilder(this).setTitle(getString(R.string.key_needed, keys.name(which)))
+            .setMessage(why)
+            .setPositiveButton(R.string.enter_key) { _, _ -> keys.ask(which) }
+            .setNegativeButton(android.R.string.cancel, null).show()
     }
 
     // ---- a game's code library built elsewhere (a stop-gap until the app builds it on the phone)
 
-    private fun importCode(uri: Uri, g: Game) {
+    private fun importCode(uri: Uri, g: GameRow) {
         val error = contentResolver.openFileDescriptor(uri, "r")?.use {
             NativeLibrary.importGameCode("/proc/self/fd/${it.fd}", g.codePath)
         } ?: getString(R.string.cant_open)
@@ -609,7 +793,11 @@ class MainActivity : AppCompatActivity() {
         startActivity(Intent.createChooser(send, getString(title)))
     }
 
-    private fun about() = message(getString(R.string.about), getString(R.string.credits))
+    private fun about() {
+        MaterialAlertDialogBuilder(this).setTitle(getString(R.string.about_title, BuildConfig.VERSION_NAME)).setMessage(R.string.about_text)
+            .setPositiveButton(android.R.string.ok, null)
+            .setNeutralButton(R.string.credits_title) { _, _ -> startActivity(CreditsActivity.intent(this)) }.show()
+    }
 
     private fun message(title: String, text: String) {
         MaterialAlertDialogBuilder(this).setTitle(title).setMessage(text).setPositiveButton(android.R.string.ok, null).show()

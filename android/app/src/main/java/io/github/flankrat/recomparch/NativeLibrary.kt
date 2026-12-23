@@ -76,10 +76,27 @@ object NativeLibrary {
     @JvmStatic external fun touchLayout(releaseId: String): String
 
     // ---- the app's screens
-    /** One row per installed release: data folder, game folder, release ID, title, release name, code library path, "1" if it's there. */
+    /** One row per installed release (GameRow.parse). */
     @JvmStatic external fun listGames(): Array<String>
-    /** Installs a disc image (blocks): "" when done, else why not ("key-<n>: …" when a key of the player's is needed: KEY_…). */
-    @JvmStatic external fun installDisc(imagePath: String): String
+    /** Installs a disc image (blocks): "" when done, else why not ("key-<n>: …" when a key of the player's is needed: KEY_…).
+     *  imagePath: "/proc/self/fd/<n>"; name: what Android calls the file (a file handed over that way has no name of its own). */
+    @JvmStatic external fun installDisc(imagePath: String, name: String): String
+
+    // ---- what the desktop hub knows about consoles (hub_jni.cpp; Hub.kt has the rows)
+    @JvmStatic external fun consoles(): Array<String>
+    /** From how many consoles with games on the choice of one is shown. */
+    @JvmStatic external fun consoleListFrom(): Int
+    /** The endings of the files the installer takes ("iso"). */
+    @JvmStatic external fun gameFileEndings(): Array<String>
+    /** The settings rows of a console's own family (none for GameCube and Wii). */
+    @JvmStatic external fun familyRows(console: String): Array<String>
+    /** What is in folders the player added: images "<address>\t<game ID>", games "<ID>\t<title>\t<console>\t<address>\t<1 installed>\t<1 no recipe>". */
+    @JvmStatic external fun foundGames(folders: Array<String>, images: Array<String>, unknown: Array<String>, crashed: Array<String>,
+                                       games: Array<String>): Array<String>
+    /** CREDITS.md's entries (its text as UTF-8). */
+    @JvmStatic external fun credits(markdown: ByteArray): Array<String>
+    /** What a list says about a game file that isn't installed (FileStanding.parse). */
+    @JvmStatic external fun fileStatus(gameId: String): String
     /** [bytes written, bytes in all (0 while unknown)] of the install running. */
     @JvmStatic external fun installProgress(): LongArray
     @JvmStatic external fun installCancel()
@@ -109,8 +126,10 @@ object NativeLibrary {
     @JvmStatic external fun exportSaves(gameId: String, wii: Boolean, dest: String): String
 
     // ---- the settings screens (config.ini: the global settings, and a game's own on top)
-    /** Makes the global ("") or a release's game's settings the ones in use: [config.ini text, "section/key"s the game sets itself]. */
+    /** Makes the global ("") or a release's game's settings the ones in use: [config.ini text, "section/key"s the game sets itself, those it has from its console]. */
     @JvmStatic external fun settingsOpen(releaseId: String): Array<String>
+    /** The same for a console's page (its id): what is set for all its games. */
+    @JvmStatic external fun settingsOpenConsole(consoleId: String): Array<String>
     /** One setting, as its config.ini line, saved at once. */
     @JvmStatic external fun settingsSet(section: String, key: String, value: String)
     /** A game's setting back to the global one. */
@@ -207,7 +226,7 @@ object NativeLibrary {
     /** An installed game's picture: "png:<path>", "rgba:<path>" or "". */
     @JvmStatic external fun gameArt(releaseId: String, dataDir: String): String
     /** A disc image: "<game ID>\t<title>\t<1 known>\t<picture>", or "" if it isn't one. */
-    @JvmStatic external fun discInfo(imagePath: String): String
+    @JvmStatic external fun discInfo(imagePath: String, name: String): String
 
     /**
      * An HTTPS request for the core (platform/android/http.cpp: sending reports), on the

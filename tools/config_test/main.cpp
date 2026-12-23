@@ -9,16 +9,27 @@
 #include "app_info.h"
 #include "consoles.h"
 #include "credits.h"
+#include "game.h"
+#include "install/game_file.h"
+#include "install/tested_games.h"
 #include "ui/found_games.h"
+#include "ui/game_status.h"
 #include "input/press_mode.h"
 #include "family/family_settings.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <sstream>
 #include <string>
+#include <vector>
+
+#ifndef _WIN32
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -113,6 +124,187 @@ static void FoundGames()
     CHECK(FoundGames_List({ a / "" }, images, {}, {}, games).size() == 5);   // (a folder written with a "/" at its end)
     CHECK(FoundGames_List({}, images, {}, {}, games).empty());
     CHECK(!*FoundGame_Why(S::Ready) && *FoundGame_Why(S::Copy) && *FoundGame_Why(S::Unknown));
+    // the Android app's folders and files are addresses, not paths: the same rules hold
+    const std::string games1 = "content://documents/tree/primary%3AGames", games2 = games1 + "2";
+    const std::vector<FoundGame> u = FoundGames_List({ games1 }, { { games1 + "/document/primary%3AGames%2Fmoth.rvz", "RBBE01" },
+                                                                   { games2 + "/document/primary%3AGames2%2Flamp.iso", "GCCE01" } },
+                                                     { games1 + "/document/primary%3AGames%2Fx.iso" }, {},
+                                                     { { "RBBE01", "Moth", "Wii", games1 + "/document/primary%3AGames%2Fmoth.rvz", false, false } });
+    CHECK(u.size() == 2 && u[0].state == S::Ready && u[1].state == S::Unknown);
+}
+
+// ---- what a list says about a game (runtime/ui/game_status.h)
+static void GameStatuses()
+{
+    GameInfo gc{}, own{}, x360{}, bk{};
+    gc.console = "gc"; gc.id = "kite";
+    own.console = "wii"; own.experimental = true;
+    x360.console = "x360"; x360.program = "cores/x360/Tram";
+    bk.console = "wii"; bk.id = "blackknight";
+    GameStatus s = GameStatus_Installed(&gc, "GAAE01", true, false);
+    CHECK(s.status == "Ready" && s.compat == "Functional" && s.ready && !s.experimental && !s.unplayable);
+    s = GameStatus_Installed(&gc, "GAAE01", false, false);
+    CHECK(s.status == "Not built yet" && s.compat == "Functional" && !s.ready);
+    s = GameStatus_Installed(&own, "ZZZZ99", true, false);
+    CHECK(s.status == "Ready" && s.compat == "Experimental" && s.experimental && !s.tested);
+    s = GameStatus_Installed(&x360, "12345678", true, true);
+    CHECK(s.status == "Update available" && s.compat == "In progress" && s.ready);
+    CHECK(GameStatus_Installed(&x360, "12345678", false, true).status == "Not built yet");
+    CHECK(GameStatus_Installed(&bk, "RENE8P", false, false).compat == "Playable" && GameStatus_NotInstalled(&bk, "RENE8P").compat == "Playable");
+    s = GameStatus_Installed(nullptr, "GAAE01", true, false);
+    CHECK(s.status == "Unknown release" && s.compat.empty() && !s.ready);
+    s = GameStatus_NotInstalled(&gc, "GAAE01");
+    CHECK(s.status == "Not installed" && s.compat == "Functional" && !s.ready && !s.experimental);
+    s = GameStatus_NotInstalled(nullptr, "ZZZZ99");
+    CHECK(s.status == "Not installed" && s.compat == "Experimental" && s.experimental && !s.unplayable);
+    s = GameStatus_NotInstalled(nullptr, "12345678");
+    CHECK(s.status == "Not supported" && s.compat.empty() && s.unplayable && !s.experimental);
+    CHECK(GameStatus_NotInstalled(&x360, "FRRUSA").compat == "In progress");
+    // a disc without a recipe that we have played is Functional, one that only started stays Experimental
+    int plays = 0, others = 0;
+    for (char a = 'A'; a <= 'Z'; a++)
+        for (char b = 'A'; b <= 'Z'; b++)
+            for (const char* tail : { "E01", "P01", "E41", "E69", "E08" })
+                for (char c : { 'G', 'R', 'S' })
+                {
+                    const std::string id = std::string{ c, a, b } + tail;
+                    const TestedGame* t = TestedGames_Find(id);
+                    if (!t) continue;
+                    const bool good = t->status == TestedStatus::Plays;
+                    (good ? plays : others)++;
+                    s = GameStatus_NotInstalled(nullptr, id);
+                    if ((s.compat == "Functional") != good || s.experimental == good || s.tested != t || GameStatus_TestedFunctional(id) != good)
+                    {
+                        printf("  %s\n", id.c_str());
+                        CHECK(!"a tested game's compatibility");
+                    }
+                }
+    printf("  tested games looked at: %d play, %d other\n", plays, others);
+    CHECK(others > 0);
+    CHECK(GameStatus_Console(&own, "GAAE01") == "wii" && GameStatus_Console(nullptr, "GAAE01") == "gc" &&
+          GameStatus_Console(nullptr, "RAAE01") == "wii" && GameStatus_Console(nullptr, "SAAE01") == "wii" &&
+          GameStatus_Console(nullptr, "12345678") == "xbox" && GameStatus_Console(nullptr, "").empty());
+    CHECK(GameStatus_RunsWell("Playable") && GameStatus_RunsWell("Functional") && !GameStatus_RunsWell("In progress") &&
+          !GameStatus_RunsWell("Experimental") && !GameStatus_RunsWell(""));
+}
+
+// ---- game files by contents and by descriptor (runtime/install/game_file.h). The files are made here:
+// a few marks in zeros
+static std::string KindOf(const std::vector<uint8_t>& f)
+{
+    const GameFileKind k = GameFile_KindOf(f.data(), std::min(f.size(), kGameFileStart), f.size());
+    return k.console ? k.console : "";
+}
+static void Put32(std::vector<uint8_t>& f, size_t at, uint32_t v)
+{
+    for (int i = 0; i < 4; i++) f[at + i] = (uint8_t)(v >> (24 - 8 * i));
+}
+static std::vector<uint8_t> GameBoyFile(uint8_t color, int sizeByte)
+{
+    std::vector<uint8_t> f((size_t)0x8000 << sizeByte);
+    for (int i = 0; i < 4; i++) f[0x134 + i] = "KITE"[i];
+    f[0x143] = color;
+    f[0x148] = (uint8_t)sizeByte;
+    for (int i = 0x134; i <= 0x14C; i++) f[0x14D] = (uint8_t)(f[0x14D] - f[i] - 1);
+    return f;
+}
+static void GameFiles(const fs::path& tmp)
+{
+    std::vector<uint8_t> gc(0x9000), wii(0x9000);
+    Put32(gc, 0x1C, 0xC2339F3D);
+    Put32(wii, 0x18, 0x5D1C9EA3);
+    CHECK(KindOf(gc) == "gc" && KindOf(wii) == "wii");
+    // the same discs in their containers
+    for (const char* magic : { "RVZ\x01", "WIA\x01" })
+        for (const auto* disc : { &gc, &wii })
+        {
+            std::vector<uint8_t> f(0x9000);
+            std::copy(magic, magic + 4, f.begin());
+            std::copy(disc->begin(), disc->begin() + 0x80, f.begin() + 0x58);
+            CHECK(KindOf(f) == (disc == &gc ? "gc" : "wii"));
+        }
+    std::vector<uint8_t> ciso(0x10000);
+    std::copy_n("CISO", 4, ciso.begin());
+    std::copy(gc.begin(), gc.begin() + 0x80, ciso.begin() + 0x8000);
+    CHECK(KindOf(ciso).empty());   // (its table says the first block isn't there)
+    ciso[8] = 1;
+    CHECK(KindOf(ciso) == "gc");
+    std::vector<uint8_t> tgc(0x9000), wbfs(0x9000);
+    Put32(tgc, 0, 0xAE0F38A2);
+    std::copy_n("WBFS", 4, wbfs.begin());
+    CHECK(KindOf(tgc) == "gc" && KindOf(wbfs) == "wii");
+    // Game Boy: the checksum and the size have to fit; the Color's bit
+    CHECK(KindOf(GameBoyFile(0, 0)) == "gb" && KindOf(GameBoyFile(0x80, 1)) == "gbc" && KindOf(GameBoyFile(0xC0, 5)) == "gbc");
+    std::vector<uint8_t> bad = GameBoyFile(0, 0);
+    bad[0x134]++;
+    CHECK(KindOf(bad).empty());
+    bad = GameBoyFile(0, 1);
+    bad.resize(0x8000);   // (cut short)
+    CHECK(KindOf(bad).empty());
+    bad = GameBoyFile(0, 0);
+    bad[0x148] = 0xFF;    // (no such size)
+    CHECK(KindOf(bad).empty());
+    // not games: nothing, a few bytes, zeros and other fillings of a cartridge's size, text
+    CHECK(KindOf({}).empty() && KindOf({ 'R', 'V', 'Z', 1 }).empty() && KindOf(std::vector<uint8_t>(0x1F)).empty());
+    for (int fill = 0; fill < 256; fill++)
+        if (!KindOf(std::vector<uint8_t>(0x8000, (uint8_t)fill)).empty()) CHECK(!"a file of one byte is no game");
+    // any start of a file, however short, is read within its bounds
+    for (const auto* f : { &gc, &ciso, &tgc })
+        for (size_t n = 0; n < 0x200; n++) KindOf(std::vector<uint8_t>(f->begin(), f->begin() + n));
+
+    // an ordinary path has its own name
+    const fs::path file = tmp / "Kite (World).gb";
+    const std::vector<uint8_t> kite = GameBoyFile(0, 0);
+    std::ofstream(file, std::ios::binary).write((const char*)kite.data(), (std::streamsize)kite.size());
+    CHECK(GameFile_Name(file) == "Kite (World).gb" && GameFile_Descriptor(file) == -1 && GameFile_Size(file) == 0x8000);
+    CHECK(GameFile_Kind(file).console && std::string(GameFile_Kind(file).console) == "gb");
+    CHECK(!GameFile_Kind(tmp / "not there.gb").console && GameFile_Size(tmp / "not there.gb") == 0 && !GameFile_Open(tmp / "not there.gb"));
+#ifndef _WIN32
+    // an open file, as the Android app hands it over
+    const int fd = open(file.c_str(), O_RDONLY);
+    const fs::path opened = "/proc/self/fd/" + std::to_string(fd);
+    CHECK(GameFile_Descriptor(opened) == fd && GameFile_Descriptor("/proc/self/fd/") == -1 && GameFile_Descriptor("/proc/self/fd/1x") == -1 &&
+          GameFile_Descriptor("/proc/self/fd/99999999999999999999") == -1 && GameFile_Descriptor("/data/proc/self/fd/1") == -1);
+    CHECK(GameFile_Name(opened).empty() && GameFile_Size(opened) == 0x8000);
+    {
+        GameFile_Named named(opened, "Kite (World).gb");
+        CHECK(GameFile_Name(opened) == "Kite (World).gb" && GameFile_Name(opened).extension() == ".gb" &&
+              GameFile_Name(opened).stem() == "Kite (World)");
+    }
+    CHECK(GameFile_Name(opened).empty());   // (the number is used again for another file)
+    auto name = [&](const std::string& given) {
+        GameFile_Named named(opened, given);
+        const std::u8string u = GameFile_Name(opened).u8string();
+        return std::string(u.begin(), u.end());
+    };
+    // names come from other apps: one plain file name is left of them
+    CHECK(name("../../config.ini") == "config.ini" && name("a\\b.gb") == "b.gb" && name("a\tb\n.gb") == "a b .gb");
+    CHECK(name("..").empty() && name("folder/").empty() && name("").empty());
+    CHECK(name("\xE5\x87\xA7.gb") == "\xE5\x87\xA7.gb");
+    std::string longName;
+    for (int i = 0; i < 200; i++) longName += "\xE5\x87\xA7";
+    const std::string cut = name(longName + ".gb");
+    CHECK(cut.size() <= 255 && cut.size() > 240 && cut.substr(cut.size() - 3) == ".gb" && (cut.size() - 3) % 3 == 0);
+    // its contents, wherever it was read to before, and also when it may not be opened again
+    lseek(fd, 0x100, SEEK_SET);
+    CHECK(GameFile_Kind(opened).console && std::string(GameFile_Kind(opened).console) == "gb");
+    CHECK(lseek(fd, 0, SEEK_CUR) == 0x100);
+    fs::permissions(file, fs::perms::none);
+    if (FILE* again = fopen(opened.c_str(), "rb"))
+    {
+        printf("  (this user may open anything again: the refusal isn't tested)\n");
+        fclose(again);
+    }
+    FILE* f = GameFile_Open(opened);
+    CHECK(f != nullptr);
+    char title[5] = {};
+    CHECK(f && fseek(f, 0x134, SEEK_SET) == 0 && fread(title, 1, 4, f) == 4 && std::string(title) == "KITE");
+    if (f) fclose(f);
+    CHECK(GameFile_Kind(opened).console != nullptr && fcntl(fd, F_GETFD) != -1);   // (the app's own descriptor stays open)
+    fs::permissions(file, fs::perms::owner_all);
+    close(fd);
+    CHECK(!GameFile_Kind(opened).console && !GameFile_Open(opened));
+#endif
 }
 
 // ---- the credits as the hub shows them (runtime/credits.h)
@@ -1074,6 +1266,8 @@ int main()
     ConsoleTable();
     CreditsText();
     FoundGames();
+    GameStatuses();
+    GameFiles(tmp);
     PressModes();
     RoundTrips(tmp);
     UnpinnedRules(tmp);

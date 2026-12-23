@@ -58,7 +58,7 @@
     <string name="sm_too_big">That folder has too much in it to be a save folder (over 64 MB of saves).</string>
     <string name="no_games">No games installed yet.
 
-Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with the button below. Its card then appears here, with Play, Settings and, until its code is built, the button for its game code.</string>
+Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with the button below, or add the folder your games are in with Game folders in the menu. A game\'s card then appears here, with Play, Settings and, until its code is built, the button for its game code.</string>
     <string name="installing">Installing…</string>
     <string name="cancel">Cancel</string>
     <string name="yes">Yes</string>
@@ -67,7 +67,6 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="quit_title">Quit the game?</string>
     <string name="quit_text">Anything the game hasn\'t saved yet is lost.</string>
     <string name="play">Play</string>
-    <string name="credits">RecompArch is a static recompiler for GameCube and Wii games. Much of what makes it work is learned from the Dolphin emulator (dolphin-emu.org), with thanks. No keys and no game data are included: the games come from your own discs.</string>
     <string name="about">About</string>
     <string name="cant_open">Couldn\'t open that file.</string>
     <string name="key_needed">This game needs the %1$s</string>
@@ -79,8 +78,7 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="share_fifo">Share FIFO recording</string>
     <string name="no_fifo">There is no FIFO recording yet. While a game plays, open its menu and choose \"Start/stop FIFO recording\", play the part that looks wrong for a few seconds, then choose it again.</string>
     <string name="settings">Settings</string>
-    <string name="game_settings_note">This game\'s settings (the global ones unless changed here)</string>
-    <string name="use_global">Use the global settings</string>
+    <string name="game_settings_note">This game\'s settings (its console\'s and the global ones unless changed here)</string>
     <string name="use_global_one">Use the global setting for this game again?</string>
     <string name="use_global_short">Use global</string>
     <string name="this_game">This game: %1$s</string>
@@ -205,9 +203,6 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="build_keep_open">This takes a few minutes. Keep the app open: Android may stop it in the background.</string>
     <string name="build_done">%1$s\'s code is built. Tap Play.</string>
     <string name="build_failed">The build failed: %1$s\n\nIts log has the details.</string>
-    <string name="experimental">Experimental</string>
-    <string name="status_not_built">Not built yet</string>
-    <string name="status_functional">Functional</string>
     <string name="share_build_log">Share build log</string>
     <string name="report_title_crash">Send a report to the developers?</string>
     <string name="report_title_game">Report a problem with this game</string>
@@ -369,8 +364,6 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="rescan">Search again</string>
     <string name="in_game_folders">In your game folders</string>
     <string name="no_games_folders">No games found yet. Searching your game folders…</string>
-    <string name="status_not_installed">Not installed</string>
-    <string name="status_not_installed_exp">Not installed (experimental)</string>
     <string name="install">Install</string>
     <string name="builds_channel">Building game code</string>
     <string name="build_starting">Starting…</string>
@@ -490,4 +483,57 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="gba_choose">Choose another...</string>
     <string name="gba_remove">Remove</string>
     <string name="gba_read_failed">The file couldn\'t be opened.</string>
+    <!-- Consoles: the choice of one above the games, each one's page, a folder's games, the credits.
+         (The names, the status and compatibility words and the reasons come from the core, the same as the
+         desktop hub's: runtime/consoles.cpp, ui/game_status.cpp, ui/found_games.cpp) -->
+    <string name="back">Back</string>
+    <string name="consoles">Consoles</string>
+    <string name="all_games">All games</string>
+    <string name="console_count">%1$s (%2$d)</string>
+    <string name="console_settings">Console settings</string>
+    <string name="console_settings_of">%1$s settings</string>
+    <string name="console_settings_note">For every %1$s game, unless its own settings change it</string>
+    <string name="console_about">%1$s. Installs from %2$s.</string>
+    <string name="console_games">%1$s, %2$d ready to play</string>
+    <plurals name="n_games">
+        <item quantity="one">%1$d game</item>
+        <item quantity="other">%1$d games</item>
+    </plurals>
+    <string name="consoles_about">Settings of one console: %1$s</string>
+    <string name="key_in_place">%1$s: in place</string>
+    <string name="key_missing">%1$s: not given. Only games that are encrypted need it.</string>
+    <string name="this_console">This console: %1$s</string>
+    <string name="from_console">From %1$s: %2$s</string>
+    <string name="use_global_console">Use the global setting for this console again?</string>
+    <string name="use_console_one">Use %1$s\'s setting for this game again?</string>
+    <string name="use_console_short">Use %1$s\'s</string>
+    <string name="reset_page">Put back everything set here</string>
+    <string name="settings_put_back_note">A setting changed here says so; touch and hold it (or hold A) to put it back.</string>
+    <string name="rumble_strength">Rumble strength</string>
+    <string name="build_all_of">Build all: %1$s</string>
+    <string name="said_status">Status: %1$s</string>
+    <string name="said_compat">Compatibility: %1$s</string>
+    <string name="button_of_game">%1$s: %2$s</string>
+    <string name="this_file">This file</string>
+    <string name="games_found">Games found</string>
+    <string name="games_found_none">There are no game files in that folder. It stays among the game folders: games put there later show up in the list.</string>
+    <string name="not_now">Not now</string>
+    <plurals name="install_n">
+        <item quantity="one">Install %1$d game</item>
+        <item quantity="other">Install %1$d games</item>
+    </plurals>
+    <string name="install_n_of_m">%1$d of %2$d: %3$s</string>
+    <string name="install_done">Installing finished</string>
+    <plurals name="n_installed">
+        <item quantity="one">%1$d game installed.</item>
+        <item quantity="other">%1$d games installed.</item>
+    </plurals>
+    <string name="build_their_code">Build their code…</string>
+    <string name="credits_title">Credits</string>
+    <string name="credits_intro">RecompArch is free software under the GNU General Public License, version 3 or later. It is built on the work of the people below. None of them is responsible for RecompArch.</string>
+    <string name="credits_missing">The list of credits is missing from this version of the app. It is on the project\'s page, in CREDITS.md.</string>
+    <string name="licence_texts">Licence texts</string>
+    <string name="open_page">open the project\'s page</string>
+    <string name="about_title">RecompArch %1$s</string>
+    <string name="about_text">Turns console games into programs for this device. No keys and no game data are included: the games come from your own discs.</string>
 </resources>

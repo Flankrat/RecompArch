@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.flankrat.recomparch
 
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import org.json.JSONObject
 import java.io.File
 import java.nio.ByteBuffer
@@ -14,8 +17,8 @@ import java.nio.ByteOrder
 
 /**
  * The player's game folders, as the desktop hub's (ui/library.h): folders of disc images picked
- * with Android's folder picker (kept with a lasting permission), searched for GameCube and Wii
- * images in the background so the game list shows every game in them, installed or not.
+ * with Android's folder picker (kept with a lasting permission), searched for game
+ * files in the background so the game list shows every game in them, installed or not.
  * Installing still copies the game's files into the app. Images seen before (same document,
  * size and time) come from a cache instead of being opened again.
  */
@@ -23,11 +26,25 @@ object Library {
     /** One disc image found in a game folder. */
     data class Disc(val uri: Uri, val name: String, val gameId: String, val title: String, val known: Boolean, val art: String)
 
+    /** What a search of the folders found: the games, the files that look like one but aren't one we know,
+     *  and those that are skipped because reading them ended the app. */
+    data class Found(val discs: List<Disc> = emptyList(), val unknown: List<Uri> = emptyList(), val crashed: List<Uri> = emptyList())
+
     private const val PREFS = "library"
     private const val FOLDERS = "folders"
     private const val CACHE = "library_cache.json"
-    // the image kinds the installer reads (nod), as the desktop's game folders search for
-    private val extensions = setOf("iso", "gcm", "ciso", "gcz", "wbfs", "wia", "rvz", "nfs", "tgc")
+    private const val READING = "library_reading.json"   // the file being read right now (there: the app ended while it was)
+    // the kinds of files the installer reads, as the desktop's game folders search for
+    private val extensions by lazy { NativeLibrary.gameFileEndings().toSet() }
+    // (a file this version doesn't know is looked at again by the next one, which may)
+    private const val VERSION = BuildConfig.VERSION_NAME + " " + BuildConfig.RECOMP_COMMIT
+
+    /** What Android calls the file the player picked ("" when it doesn't say). */
+    fun nameOf(context: Context, uri: Uri): String = try {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst() && !it.isNull(0)) it.getString(0) else null
+        } ?: ""
+    } catch (_: Exception) { "" }
 
     fun folders(context: Context): List<Uri> =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getStringSet(FOLDERS, emptySet())!!.map { Uri.parse(it) }.sortedBy { it.toString() }
@@ -53,32 +70,60 @@ object Library {
     fun describe(tree: Uri): String = DocumentsContract.getTreeDocumentId(tree).substringAfter(':').ifEmpty { tree.lastPathSegment ?: "?" }
 
     /**
-     * Every disc image in the folders and their subfolders (a few levels down), read or taken
+     * Every game file in the folders and their subfolders (a few levels down), read or taken
      * from the cache. Blocks: call it on a worker thread.
      */
-    fun scan(context: Context): List<Disc> {
+    fun scan(context: Context): Found {
         val cacheFile = File(context.filesDir, CACHE)
         val old = try { JSONObject(cacheFile.readText()) } catch (_: Exception) { JSONObject() }
+        noteCrash(context, old)
         val cache = JSONObject()
-        val out = ArrayList<Disc>()
+        val discs = ArrayList<Disc>()
+        val unknown = ArrayList<Uri>()
+        val crashed = ArrayList<Uri>()
         for (tree in folders(context)) {
             val root = try { DocumentsContract.getTreeDocumentId(tree) } catch (_: Exception) { continue }
             walk(context, tree, root, 0) { doc, name, size, time ->
                 val uri = DocumentsContract.buildDocumentUriUsingTree(tree, doc)
                 val key = uri.toString()
+                if (cache.has(key)) return@walk   // (a folder inside another one)
                 val stamp = "$size:$time"
                 var entry = old.optJSONObject(key)?.takeIf { it.optString("stamp") == stamp }
-                if (entry == null) entry = read(context, uri)?.also { it.put("stamp", stamp) }
+                    ?.takeIf { it.optString("id").isNotEmpty() || it.optString("version") == VERSION }
+                if (entry == null) entry = read(context, uri, name, stamp)?.also {
+                    it.put("stamp", stamp)
+                    if (it.optString("id").isEmpty()) it.put("version", VERSION)
+                }
                 if (entry != null) {
                     cache.put(key, entry)
-                    if (entry.optString("id").isNotEmpty())
-                        out.add(Disc(uri, name, entry.getString("id"), entry.optString("title"), entry.optBoolean("known"), entry.optString("art")))
+                    if (entry.optBoolean("crashed")) crashed.add(uri)
+                    else if (entry.optString("id").isEmpty()) unknown.add(uri)
+                    else discs.add(Disc(uri, name, entry.getString("id"), entry.optString("title"), entry.optBoolean("known"), entry.optString("art")))
                 }
             }
         }
         try { cacheFile.writeText(cache.toString()) } catch (_: Exception) {}
-        return out.sortedBy { it.title.lowercase() }
+        return Found(discs.sortedBy { it.title.lowercase() }, unknown, crashed)
     }
+
+    /**
+     * A file that crashed the app while it was being read is skipped until it changes or a new version
+     * comes, as in the desktop hub, instead of ending the app at every start. Only a real crash counts:
+     * Android also ends an app that is in the background, whatever it was reading.
+     */
+    private fun noteCrash(context: Context, cache: JSONObject) {
+        val file = File(context.filesDir, READING)
+        val reading = try { JSONObject(file.readText()) } catch (_: Exception) { null }
+        file.delete()
+        val key = reading?.optString("file")?.ifEmpty { null } ?: return
+        val last = context.getSystemService(ActivityManager::class.java).getHistoricalProcessExitReasons(null, 0, 8)
+            .firstOrNull { it.processName == context.packageName } ?: return
+        if (last.reason != ApplicationExitInfo.REASON_CRASH_NATIVE && last.reason != ApplicationExitInfo.REASON_CRASH) return
+        cache.put(key, JSONObject().put("crashed", true).put("version", VERSION).put("stamp", reading.optString("stamp")))
+    }
+
+    /** The start every file's address in that folder has (scan makes them from it). */
+    fun documentsIn(tree: Uri): String = DocumentsContract.buildDocumentUriUsingTree(tree, "").toString().removeSuffix("/").removeSuffix("/document")
 
     /** The files below a document, depth first (at most four folders down). */
     private fun walk(context: Context, tree: Uri, doc: String, depth: Int, found: (String, String, Long, Long) -> Unit) {
@@ -100,10 +145,13 @@ object Library {
         if (depth < 4) for (d in dirs) walk(context, tree, d, depth + 1, found)
     }
 
-    /** What a disc image is (through the core), or null if it couldn't be opened. */
-    private fun read(context: Context, uri: Uri): JSONObject? {
+    /** What a game file is (through the core), or null if it couldn't be opened. */
+    private fun read(context: Context, uri: Uri, name: String, stamp: String): JSONObject? {
         val pfd = try { context.contentResolver.openFileDescriptor(uri, "r") } catch (_: Exception) { null } ?: return null
-        val info = pfd.use { NativeLibrary.discInfo("/proc/self/fd/${it.fd}") }.split('\t')
+        val reading = File(context.filesDir, READING)
+        try { reading.writeText(JSONObject().put("file", uri.toString()).put("stamp", stamp).toString()) } catch (_: Exception) {}
+        val info = pfd.use { NativeLibrary.discInfo("/proc/self/fd/${it.fd}", name) }.split('\t')
+        reading.delete()
         return JSONObject().apply {
             put("id", info.getOrElse(0) { "" })
             put("title", info.getOrElse(1) { "" })
@@ -112,7 +160,6 @@ object Library {
         }
     }
 
-    /** A game picture from the core ("png:<path>" or "rgba:<path>"), or null. */
     /** A picture without its fully transparent edges. A built game's icon (tools/game_icon.py)
      *  is its banner centred in a square with transparent sides; shown as it is, a GameCube
      *  banner (3:1) was a thin strip a third of the card's picture height. */
@@ -130,7 +177,18 @@ object Library {
         return Bitmap.createBitmap(b, left, top, right - left + 1, bottom - top + 1)
     }
 
-    fun picture(art: String): Bitmap? = try {
+    /** A game picture from the core ("png:<path>" or "rgba:<path>"), or null. */
+    fun picture(art: String): Bitmap? {
+        if (art.isEmpty()) return null
+        val key = art + " " + File(art.substringAfter(':')).lastModified()
+        pictures.get(key)?.let { return it }
+        return load(art)?.also { pictures.put(key, it) }
+    }
+
+    // (the ones seen last: scrolling back doesn't read them again)
+    private val pictures = android.util.LruCache<String, Bitmap>(80)
+
+    private fun load(art: String): Bitmap? = try {
         when {
             art.startsWith("png:") -> BitmapFactory.decodeFile(art.removePrefix("png:"))?.let { trim(it) }
             art.startsWith("rgba:") -> {

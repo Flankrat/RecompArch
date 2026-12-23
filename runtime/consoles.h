@@ -24,6 +24,10 @@ struct ConsoleInfo
     const char* files;       // the game files it installs from, for the player
 };
 
+// The choice of a console beside the games is only shown from this many consoles with games on (with
+// fewer, sorting by console does); the hub's and the Android app's rule
+inline constexpr size_t kConsoleListFrom = 5;
+
 // This program's consoles, sorted by name
 size_t Consoles_Count();
 const ConsoleInfo& Consoles_At(size_t i);

@@ -14,6 +14,7 @@
 //   address at 0x118 (little-endian); the title ID is at certificate + 0x08.
 #include "xbox_disc.h"
 #include "file_names.h"
+#include "game_file.h"
 #include "install.h"
 #include "xex_plain.h"
 
@@ -73,7 +74,7 @@ struct Volume
 // the game partition's volume descriptor at one of the known offsets
 bool OpenVolume(const fs::path& image, Volume& v)
 {
-    v.f = Open(image, L"rb");
+    v.f = File(GameFile_Open(image));   // (also a file the Android app hands over: game_file.h)
     if (!v.f) return false;
     uint8_t vd[kSector];
     for (uint64_t base : kPartitionOffsets)

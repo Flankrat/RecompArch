@@ -5,6 +5,19 @@ plugins {
     id("com.android.application")
 }
 
+// CREDITS.md, the repository's own, as an asset (CreditsActivity): one text, in the app and beside the
+// desktop program
+abstract class CreditsAsset : DefaultTask() {
+    @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val credits: RegularFileProperty
+    @get:OutputDirectory abstract val folder: DirectoryProperty
+
+    @TaskAction fun copy() {
+        credits.get().asFile.copyTo(folder.get().asFile.resolve("CREDITS.md"), overwrite = true)
+    }
+}
+val creditsAsset = tasks.register<CreditsAsset>("creditsAsset") { credits.set(rootProject.file("../CREDITS.md")) }
+androidComponents.onVariants { it.sources.assets?.addGeneratedSourceDirectory(creditsAsset, CreditsAsset::folder) }
+
 // The app's version: the release's version name (tools/package_android.sh passes it), and a
 // version code made from it, so every release's code is higher than the one before and Android
 // sees each release as newer: major * 1000000 + minor * 1000 + patch (0.1.30 -> 1030). Anything
@@ -77,4 +90,7 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.8.0")
     implementation("com.google.android.material:material:1.14.0")
     implementation("androidx.preference:preference-ktx:1.2.1")
+    implementation("androidx.recyclerview:recyclerview:1.4.0")
+    // the unit tests of the plain Kotlin parts (src/test, "gradlew test"); not in the app
+    testImplementation("junit:junit:4.13.2")
 }

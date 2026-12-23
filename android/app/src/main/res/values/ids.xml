@@ -2,4 +2,9 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <item name="settings_frame" type="id" />
+    <!-- lists that keep their place when a screen is made again -->
+    <item name="games_list" type="id" />
+    <item name="consoles_scroll" type="id" />
+    <item name="found_list" type="id" />
+    <item name="credits_list" type="id" />
 </resources>
