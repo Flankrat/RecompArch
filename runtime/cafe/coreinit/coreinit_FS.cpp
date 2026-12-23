@@ -4,15 +4,20 @@
 // MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 //
 // From Cemu, src/Cafe/OS/libs/coreinit/coreinit_FS.cpp, commit cf79c58637cd.
-// Modified for RecompArch: requests go to cafe_files.cpp instead of an emulated IOSU; no SD card and no other place to mount; the
-// newer FSA functions (used by homebrew) left out; a fatal mistake ends the game with a message; taking a
-// request out of the queue also cuts the link back to it.
+// Modified for RecompArch: requests go to cafe_files.cpp instead of an emulated IOSU; the SD card is a folder of the PC that is
+// always in the same place, if there is one; no other place to mount; FSAGetFreeSpaceSize and
+// FSAGetDeviceInfo asked for each other's answer, FSAChangeMode for a folder's rewinding; a fatal mistake
+// ends the game with a message, a read or write of 2 GB or more is only refused; a request that is refused
+// before it is sent answers with its error, not with 0; FSFlushFile can be called; taking a request out of
+// the queue also cuts the link back to it; a full disk has an answer of its own (STORAGE_FULL).
 #include "../cafe_base.h"
 #include "coreinit_Thread.h"
 #include "coreinit_FS.h"
 #include "coreinit_MessageQueue.h"
 #include "../common/PPCCallback.h"
 #include "../cafe_loader.h"
+#include "coreinit_IPCBuf.h"
+#include "coreinit_Memory.h"
 
 #define FS_CB_PLACEHOLDER_FINISHCMD (MPTR)(0xF122330E)
 
@@ -96,7 +101,11 @@ namespace coreinit
 		// so we can just hard code it. Other mount types are not (yet) supported.
 		if (mountSourceType == MOUNT_TYPE::SD)
 		{
-			return FS_RESULT::END_ITERATION; // (there is no SD card)
+			if (!cafe::HasCard())
+				return FS_RESULT::END_ITERATION;
+			mountSourceInfo->sourceType = 0;
+			strcpy(mountSourceInfo->path, "/sd");
+			return FS_RESULT::SUCCESS;
 		}
 		else
 		{
@@ -104,6 +113,26 @@ namespace coreinit
 		}
 
 		return FS_RESULT::END_ITERATION;
+	}
+
+	FS_RESULT FSMount(FSClient_t* fsClient, FSCmdBlock_t* fsCmdBlock, FS_MOUNT_SOURCE* mountSourceInfo, char* mountPathOut, sint32 mountPathMaxLength, FS_ERROR_MASK errMask)
+	{
+		if (mountSourceInfo->sourceType != 0)
+		{
+			return FS_RESULT::ERR_PLACEHOLDER;
+		}
+
+		if (!strcmp(mountSourceInfo->path, "/sd"))
+		{
+			const char* sdMountPath = "/vol/external01";
+			if (!cafe::HasCard())
+				return FS_RESULT::NOT_FOUND;
+			// note: mount path should not end with a slash
+			if (!strcpy_whole(mountPathOut, mountPathMaxLength, sdMountPath))
+				return FS_RESULT::ERR_PLACEHOLDER; // string does not fit
+		}
+
+		return FS_RESULT::SUCCESS;
 	}
 
 	// return the aligned FSClientBody struct inside a FSClient struct
@@ -377,6 +406,11 @@ namespace coreinit
 		cafe::SubmitFileRequest(shimBuffer, callback.GetMPTR(), context);
 	}
 
+	FSA_RESULT __FSAIPCSubmitCommand(iosu::fsa::FSAShimBuffer* shimBuffer)
+	{
+		return (FSA_RESULT)cafe::DoFileRequest(shimBuffer);
+	}
+
 	void __FSUpdateQueue(FSCmdQueue* cmdQueue)
 	{
 		FSLockMutex();
@@ -462,6 +496,7 @@ namespace coreinit
 		case FSA_CMD_OPERATION_TYPE::SETPOS:
 		case FSA_CMD_OPERATION_TYPE::ISEOF:
 		case FSA_CMD_OPERATION_TYPE::CLOSEFILE:
+		case FSA_CMD_OPERATION_TYPE::FLUSHFILE:
 		case FSA_CMD_OPERATION_TYPE::APPENDFILE:
 		case FSA_CMD_OPERATION_TYPE::TRUNCATEFILE:
 		case FSA_CMD_OPERATION_TYPE::FLUSHQUOTA:
@@ -526,6 +561,10 @@ namespace coreinit
 		case FSA_RESULT::PERMISSION_ERROR:
 		{
 			return FS_RESULT::PERMISSION_ERROR;
+		}
+		case FSA_RESULT::STORAGE_FULL:
+		{
+			return FS_RESULT::STORAGE_FULL;
 		}
 		case FSA_RESULT::NOT_FILE:
 		{
@@ -735,10 +774,9 @@ namespace coreinit
 		}
 		else
 		{
-			// todo - error handling
-			cemuLog_log(LogType::Force, "FS handleAsyncResult(): unexpected error {:08x}", errHandling);
-			cemu_assert_debug(false);
-			return 0;
+			// refused before it was sent: there is no answer to wait for
+			cemuLog_log(LogType::Force, "FS: a request was refused at once ({})", fsStatus);
+			return fsStatus;
 		}
 	}
 
@@ -950,7 +988,6 @@ namespace coreinit
 		if (transferSizeS64 < 0 || (transferSizeS64 >= 2LL * 1024LL * 1024LL * 1024LL))
 		{
 			// size below 0 or over 2GB
-			cemu_assert(false);
 			return -0x400;
 		}
 
@@ -1044,7 +1081,6 @@ namespace coreinit
 		if (transferSizeS64 < 0 || (transferSizeS64 >= 2LL * 1024LL * 1024LL * 1024LL))
 		{
 			// size below 0 or over 2GB
-			cemu_assert(false);
 			return -0x400;
 		}
 
@@ -1853,10 +1889,684 @@ namespace coreinit
 		return 0; // no error
 	}
 
+	std::vector<FSAClientHandle> s_fsa_activeClients;
+
+	FSAClientHandle FSAAddClientEx(void* data)
+	{
+		if (data != NULL)
+		{
+			// TODO
+			cemu_assert_unimplemented();
+		}
+
+		IOSDevHandle handle = cafe::OpenFileClient();
+		if (!handle)
+		{
+			return (FSAClientHandle)FSA_RESULT::PERMISSION_ERROR;
+		}
+
+		__OSLockScheduler();
+		s_fsa_activeClients.push_back((FSAClientHandle)handle);
+		__OSUnlockScheduler();
+
+		return (FSAClientHandle)handle;
+	}
+
+	FSAClientHandle FSAAddClient(void* data)
+	{
+		return FSAAddClientEx(data);
+	}
+
+	FSA_RESULT FSADelClient(FSAClientHandle clientHandle)
+	{
+		if (clientHandle == 0)
+		{
+			return FSA_RESULT::INVALID_CLIENT_HANDLE;
+		}
+		__OSLockScheduler();
+
+		auto it = std::find(s_fsa_activeClients.begin(), s_fsa_activeClients.end(), clientHandle);
+		if (it != s_fsa_activeClients.end())
+		{
+			cafe::CloseFileClient(clientHandle);
+			s_fsa_activeClients.erase(it);
+		}
+
+		__OSUnlockScheduler();
+
+		return FSA_RESULT::OK;
+	}
+
+	CafeStaticVar<coreinit::IPCBufPool_t*> s_fsaIpcPool{coreinit::g_coreinitStaticData};
+	CafeStaticVar<uint8, 0x37500> s_fsaIpcPoolBuffer{coreinit::g_coreinitStaticData};
+	CafeStaticVar<uint32be> s_fsaIpcPoolBufferNumItems{coreinit::g_coreinitStaticData};
+
+	bool s_fsaInitDone = false;
+
+	void FSAInit()
+	{
+		if (!s_fsaInitDone)
+		{
+			s_fsaIpcPool = IPCBufPoolCreate(s_fsaIpcPoolBuffer.GetPtr(), s_fsaIpcPoolBuffer.GetByteSize(), sizeof(iosu::fsa::FSAShimBuffer), &s_fsaIpcPoolBufferNumItems, 0);
+			s_fsaInitDone = true;
+		}
+	}
+
+	bool FSAShimCheckClientHandle(FSAClientHandle clientHandle)
+	{
+		__OSLockScheduler();
+		const bool found = std::find(s_fsa_activeClients.begin(), s_fsa_activeClients.end(), clientHandle) != s_fsa_activeClients.end();
+		__OSUnlockScheduler();
+		return found;
+	}
+
+	FSA_RESULT FSAShimAllocateBuffer(MEMPTR<MEMPTR<iosu::fsa::FSAShimBuffer>> outBuffer)
+	{
+		if (!s_fsaInitDone)
+			return FSA_RESULT::NOT_INIT;
+
+		auto ptr = IPCBufPoolAllocate(s_fsaIpcPool, sizeof(iosu::fsa::FSAShimBuffer));
+
+		if (!ptr)
+			return FSA_RESULT::OUT_OF_RESOURCES;
+
+		std::memset(ptr, 0, sizeof(iosu::fsa::FSAShimBuffer));
+		outBuffer[0] = reinterpret_cast<iosu::fsa::FSAShimBuffer*>(ptr);
+		return FSA_RESULT::OK;
+	}
+
+	FSA_RESULT FSAShimFreeBuffer(iosu::fsa::FSAShimBuffer* buffer)
+	{
+		IPCBufPoolFree(s_fsaIpcPool, (uint8_t*)buffer);
+		return FSA_RESULT::OK;
+	}
+
+	FSA_RESULT FSACloseFile(FSAClientHandle client, uint32 fileHandle)
+	{
+		if (!FSAShimCheckClientHandle(client))
+			return FSA_RESULT::INVALID_CLIENT_HANDLE;
+
+		StackAllocator<MEMPTR<iosu::fsa::FSAShimBuffer>, 1> shimBuffer;
+		FSA_RESULT result = FSAShimAllocateBuffer(shimBuffer.GetPointer());
+		if (result != FSA_RESULT::OK)
+			return result;
+
+		result = __FSPrepareCmd_CloseFile(shimBuffer->GetPtr(), client, fileHandle);
+		if (result == FSA_RESULT::OK)
+			result = __FSAIPCSubmitCommand(shimBuffer->GetPtr());
+
+		FSAShimFreeBuffer(shimBuffer->GetPtr());
+		return result;
+	}
+
+	FSA_RESULT FSAFlushFile(FSAClientHandle client, uint32_t fileHandle)
+	{
+		if (!FSAShimCheckClientHandle(client))
+			return FSA_RESULT::INVALID_CLIENT_HANDLE;
+
+		StackAllocator<MEMPTR<iosu::fsa::FSAShimBuffer>, 1> shimBuffer;
+		FSA_RESULT result = FSAShimAllocateBuffer(shimBuffer.GetPointer());
+		if (result != FSA_RESULT::OK)
+			return result;
+
+		result = __FSPrepareCmd_FlushFile(shimBuffer->GetPtr(), client, fileHandle);
+		if (result == FSA_RESULT::OK)
+			result = __FSAIPCSubmitCommand(shimBuffer->GetPtr());
+
+		FSAShimFreeBuffer(shimBuffer->GetPtr());
+		return result;
+	}
+
+	FSA_RESULT FSAMakeDir(FSAClientHandle client, const char* path, uint32 uknVal660)
+	{
+		if (!FSAShimCheckClientHandle(client))
+			return FSA_RESULT::INVALID_CLIENT_HANDLE;
+
+		StackAllocator<MEMPTR<iosu::fsa::FSAShimBuffer>, 1> shimBuffer;
+		FSA_RESULT result = FSAShimAllocateBuffer(shimBuffer.GetPointer());
+		if (result != FSA_RESULT::OK)
+			return result;
+
+		result = __FSPrepareCmd_MakeDir(shimBuffer->GetPtr(), client, path, uknVal660);
+		if (result == FSA_RESULT::OK)
+			result = __FSAIPCSubmitCommand(shimBuffer->GetPtr());
+
+		FSAShimFreeBuffer(shimBuffer->GetPtr());
+		return result;
+	}
+
+	FSA_RESULT FSARename(FSAClientHandle client, char* oldPath, char* newPath)
+	{
+		if (!FSAShimCheckClientHandle(client))
+			return FSA_RESULT::INVALID_CLIENT_HANDLE;
+
+		StackAllocator<MEMPTR<iosu::fsa::FSAShimBuffer>, 1> shimBuffer;
+		FSA_RESULT result = FSAShimAllocateBuffer(shimBuffer.GetPointer());
+		if (result != FSA_RESULT::OK)
+			return result;
+
+		result = __FSPrepareCmd_Rename(shimBuffer->GetPtr(), client, oldPath, newPath);
+		if (result == FSA_RESULT::OK)
+			result = __FSAIPCSubmitCommand(shimBuffer->GetPtr());
+
+		FSAShimFreeBuffer(shimBuffer->GetPtr());
+		return result;
+	}
+
+	FSA_RESULT FSAChangeDir(FSAClientHandle client, char* path)
+	{
+		if (!FSAShimCheckClientHandle(client))
+			return FSA_RESULT::INVALID_CLIENT_HANDLE;
+
+		StackAllocator<MEMPTR<iosu::fsa::FSAShimBuffer>, 1> shimBuffer;
+		FSA_RESULT result = FSAShimAllocateBuffer(shimBuffer.GetPointer());
+		if (result != FSA_RESULT::OK)
+			return result;
+
+		result = __FSPrepareCmd_ChangeDir(shimBuffer->GetPtr(), client, (uint8_t*)path);
+		if (result == FSA_RESULT::OK)
+			result = __FSAIPCSubmitCommand(shimBuffer->GetPtr());
+
+		FSAShimFreeBuffer(shimBuffer->GetPtr());
+		return result;
+	}
+
+	FSA_RESULT FSAReadDir(FSAClientHandle client, FSDirHandle2 dirHandle, MEMPTR<FSDirEntry_t> directoryEntry)
+	{
+		if (directoryEntry.IsNull())
+			return FSA_RESULT::INVALID_BUFFER;
+
+		if (!FSAShimCheckClientHandle(client))
+			return FSA_RESULT::INVALID_CLIENT_HANDLE;
+
+		StackAllocator<MEMPTR<iosu::fsa::FSAShimBuffer>, 1> shimBuffer;
+		FSA_RESULT result = FSAShimAllocateBuffer(shimBuffer.GetPointer());
+		if (result != FSA_RESULT::OK)
+			return result;
+
+		result = __FSPrepareCmd_ReadDir(shimBuffer->GetPtr(), client, dirHandle);
+		if (result == FSA_RESULT::OK)
+		{
+			result = __FSAIPCSubmitCommand(shimBuffer->GetPtr());
+			if (result == FSA_RESULT::OK)
+			{
+				*directoryEntry = shimBuffer->GetPtr()->response.cmdReadDir.dirEntry;
+			}
+		}
+
+		FSAShimFreeBuffer(shimBuffer->GetPtr());
+		return result;
+	}
+
+	FSA_RESULT FSAOpenDir(FSAClientHandle client, char* path, MEMPTR<uint32be> dirHandle)
+	{
+		if (dirHandle.IsNull())
+			return FSA_RESULT::INVALID_BUFFER;
+
+		if (!FSAShimCheckClientHandle(client))
+			return FSA_RESULT::INVALID_CLIENT_HANDLE;
+
+		StackAllocator<MEMPTR<iosu::fsa::FSAShimBuffer>, 1> shimBuffer;
+		FSA_RESULT result = FSAShimAllocateBuffer(shimBuffer.GetPointer());
+		if (result != FSA_RESULT::OK)
+			return result;
+
+		result = __FSPrepareCmd_OpenDir(shimBuffer->GetPtr(), client, path);
+		if (result == FSA_RESULT::OK)
+		{
+			result = __FSAIPCSubmitCommand(shimBuffer->GetPtr());
+			if (result == FSA_RESULT::OK)
+			{
+				*dirHandle = shimBuffer->GetPtr()->response.cmdOpenDir.dirHandleOutput;
+			}
+		}
+
+		FSAShimFreeBuffer(shimBuffer->GetPtr());
+		return result;
+	}
+
+	FSA_RESULT FSACloseDir(FSAClientHandle client, FSDirHandle2 dirHandle)
+	{
+		if (!FSAShimCheckClientHandle(client))
+			return FSA_RESULT::INVALID_CLIENT_HANDLE;
+
+		StackAllocator<MEMPTR<iosu::fsa::FSAShimBuffer>, 1> shimBuffer;
+		FSA_RESULT result = FSAShimAllocateBuffer(shimBuffer.GetPointer());
+		if (result != FSA_RESULT::OK)
+			return result;
+
+		result = __FSPrepareCmd_CloseDir(shimBuffer->GetPtr(), client, dirHandle);
+		if (result == FSA_RESULT::OK)
+		{
+			result = __FSAIPCSubmitCommand(shimBuffer->GetPtr());
+		}
+
+		FSAShimFreeBuffer(shimBuffer->GetPtr());
+		return result;
+	}
+
+	FSA_RESULT FSARewindDir(FSAClientHandle client, FSDirHandle2 dirHandle)
+	{
+		if (!FSAShimCheckClientHandle(client))
+			return FSA_RESULT::INVALID_CLIENT_HANDLE;
+
+		StackAllocator<MEMPTR<iosu::fsa::FSAShimBuffer>, 1> shimBuffer;
+		FSA_RESULT result = FSAShimAllocateBuffer(shimBuffer.GetPointer());
+		if (result != FSA_RESULT::OK)
+			return result;
+
+		result = __FSPrepareCmd_RewindDir(shimBuffer->GetPtr(), client, dirHandle);
+		if (result == FSA_RESULT::OK)
+		{
+			result = __FSAIPCSubmitCommand(shimBuffer->GetPtr());
+		}
+
+		FSAShimFreeBuffer(shimBuffer->GetPtr());
+		return result;
+	}
+
+	FSA_RESULT FSAOpenFileEx(FSAClientHandle client, char* path, char* mode, uint32 createMode, uint32 openFlag, uint32_t preallocSize, MEMPTR<uint32be> outFileHandle)
+	{
+		if (outFileHandle.IsNull())
+			return FSA_RESULT::INVALID_BUFFER;
+
+		if (!FSAShimCheckClientHandle(client))
+			return FSA_RESULT::INVALID_CLIENT_HANDLE;
+
+		StackAllocator<MEMPTR<iosu::fsa::FSAShimBuffer>, 1> shimBuffer;
+		FSA_RESULT result = FSAShimAllocateBuffer(shimBuffer.GetPointer());
+		if (result != FSA_RESULT::OK)
+			return result;
+
+		result = __FSPrepareCmd_OpenFile(shimBuffer->GetPtr(), client, path, mode, createMode, openFlag, preallocSize);
+		if (result == FSA_RESULT::OK)
+		{
+			result = __FSAIPCSubmitCommand(shimBuffer->GetPtr());
+			if (result == FSA_RESULT::OK)
+			{
+				*outFileHandle = shimBuffer->GetPtr()->response.cmdOpenFile.fileHandleOutput;
+			}
+		}
+
+		FSAShimFreeBuffer(shimBuffer->GetPtr());
+		return result;
+	}
+
+	FSA_RESULT FSAGetStatFile(FSAClientHandle client, FSFileHandle2 fileHandle, MEMPTR<FSStat_t> outStat)
+	{
+		if (outStat.IsNull())
+			return FSA_RESULT::INVALID_BUFFER;
+
+		if (!FSAShimCheckClientHandle(client))
+			return FSA_RESULT::INVALID_CLIENT_HANDLE;
+
+		StackAllocator<MEMPTR<iosu::fsa::FSAShimBuffer>, 1> shimBuffer;
+		FSA_RESULT result = FSAShimAllocateBuffer(shimBuffer.GetPointer());
+		if (result != FSA_RESULT::OK)
+			return result;
+
+		result = __FSPrepareCmd_GetStatFile(shimBuffer->GetPtr(), client, fileHandle);
+		if (result == FSA_RESULT::OK)
+		{
+			result = __FSAIPCSubmitCommand(shimBuffer->GetPtr());
+			if (result == FSA_RESULT::OK)
+			{
+				*outStat = shimBuffer->GetPtr()->response.cmdStatFile.statOut;
+			}
+		}
+
+		FSAShimFreeBuffer(shimBuffer->GetPtr());
+		return result;
+	}
+
+	FSA_RESULT FSASetPosFile(FSAClientHandle client, FSFileHandle2 fileHandle, uint32_t pos)
+	{
+		if (!FSAShimCheckClientHandle(client))
+			return FSA_RESULT::INVALID_CLIENT_HANDLE;
+
+		StackAllocator<MEMPTR<iosu::fsa::FSAShimBuffer>, 1> shimBuffer;
+		FSA_RESULT result = FSAShimAllocateBuffer(shimBuffer.GetPointer());
+		if (result != FSA_RESULT::OK)
+			return result;
+
+		result = __FSPrepareCmd_SetPosFile(shimBuffer->GetPtr(), client, fileHandle, pos);
+		if (result == FSA_RESULT::OK)
+		{
+			result = __FSAIPCSubmitCommand(shimBuffer->GetPtr());
+		}
+
+		FSAShimFreeBuffer(shimBuffer->GetPtr());
+		return result;
+	}
+
+	FSA_RESULT FSATruncateFile(FSAClientHandle client, FSFileHandle2 fileHandle)
+	{
+		if (!FSAShimCheckClientHandle(client))
+			return FSA_RESULT::INVALID_CLIENT_HANDLE;
+
+		StackAllocator<MEMPTR<iosu::fsa::FSAShimBuffer>, 1> shimBuffer;
+		FSA_RESULT result = FSAShimAllocateBuffer(shimBuffer.GetPointer());
+		if (result != FSA_RESULT::OK)
+			return result;
+
+		result = __FSPrepareCmd_TruncateFile(shimBuffer->GetPtr(), client, fileHandle);
+		if (result == FSA_RESULT::OK)
+		{
+			result = __FSAIPCSubmitCommand(shimBuffer->GetPtr());
+		}
+
+		FSAShimFreeBuffer(shimBuffer->GetPtr());
+		return result;
+	}
+
+	FSA_RESULT FSARemove(FSAClientHandle client, char* path)
+	{
+		if (!FSAShimCheckClientHandle(client))
+			return FSA_RESULT::INVALID_CLIENT_HANDLE;
+
+		StackAllocator<MEMPTR<iosu::fsa::FSAShimBuffer>, 1> shimBuffer;
+		FSA_RESULT result = FSAShimAllocateBuffer(shimBuffer.GetPointer());
+		if (result != FSA_RESULT::OK)
+			return result;
+
+		result = __FSPrepareCmd_Remove(shimBuffer->GetPtr(), client, (uint8_t*)path);
+		if (result == FSA_RESULT::OK)
+		{
+			result = __FSAIPCSubmitCommand(shimBuffer->GetPtr());
+		}
+
+		FSAShimFreeBuffer(shimBuffer->GetPtr());
+		return result;
+	}
+
+	FSA_RESULT __FSPrepareCmd_ChangeMode(iosu::fsa::FSAShimBuffer* fsaShimBuffer, IOSDevHandle fsaHandle, uint8_t* path, uint32 permission, uint32 permissionMask)
+	{
+		if (fsaShimBuffer == nullptr)
+			return FSA_RESULT::INVALID_BUFFER;
+		if (path == nullptr)
+			return FSA_RESULT::INVALID_PATH;
+
+		fsaShimBuffer->fsaDevHandle = fsaHandle;
+		fsaShimBuffer->ipcReqType = 0;
+		fsaShimBuffer->operationType = (uint32)FSA_CMD_OPERATION_TYPE::CHANGEMODE;
+
+		size_t pathLen = strlen((char*)path);
+
+		for (sint32 i = 0; i < pathLen; i++)
+			fsaShimBuffer->request.cmdChangeMode.path[i] = path[i];
+		for (size_t i = pathLen; i < FSA_CMD_PATH_MAX_LENGTH; i++)
+			fsaShimBuffer->request.cmdChangeMode.path[i] = '\0';
+
+		fsaShimBuffer->request.cmdChangeMode.mode1 = permission;
+		fsaShimBuffer->request.cmdChangeMode.mode2 = permissionMask;
+
+		return FSA_RESULT::OK;
+	}
+
+	FSA_RESULT FSAChangeMode(FSAClientHandle client, const char* path, uint32 permission)
+	{
+		if (!FSAShimCheckClientHandle(client))
+			return FSA_RESULT::INVALID_CLIENT_HANDLE;
+
+		StackAllocator<MEMPTR<iosu::fsa::FSAShimBuffer>, 1> shimBuffer;
+		FSA_RESULT result = FSAShimAllocateBuffer(shimBuffer.GetPointer());
+		if (result != FSA_RESULT::OK)
+			return result;
+
+		result = __FSPrepareCmd_ChangeMode(shimBuffer->GetPtr(), client, (uint8_t*)path, permission, 0x666);
+		if (result == FSA_RESULT::OK)
+		{
+			result = __FSAIPCSubmitCommand(shimBuffer->GetPtr());
+		}
+
+		FSAShimFreeBuffer(shimBuffer->GetPtr());
+		return result;
+	}
+
+	FSA_RESULT FSAReadFile(FSAClientHandle client, void* buffer, uint32_t size, uint32_t count, FSFileHandle2 handle, uint32_t flags)
+	{
+		if (!FSAShimCheckClientHandle(client))
+			return FSA_RESULT::INVALID_CLIENT_HANDLE;
+
+		StackAllocator<MEMPTR<iosu::fsa::FSAShimBuffer>, 1> shimBuffer;
+		FSA_RESULT result = FSAShimAllocateBuffer(shimBuffer.GetPointer());
+		if (result != FSA_RESULT::OK)
+			return result;
+
+		result = __FSPrepareCmd_ReadFile(shimBuffer->GetPtr(), client, buffer, size, count, 0, handle, flags & ~0x2);
+		if (result == FSA_RESULT::OK)
+		{
+			result = __FSAIPCSubmitCommand(shimBuffer->GetPtr());
+		}
+
+		FSAShimFreeBuffer(shimBuffer->GetPtr());
+		return result;
+	}
+
+	FSA_RESULT FSAWriteFile(FSAClientHandle client, void* buffer, uint32_t size, uint32_t count, FSFileHandle2 handle, uint32_t flags)
+	{
+		if (!FSAShimCheckClientHandle(client))
+			return FSA_RESULT::INVALID_CLIENT_HANDLE;
+
+		StackAllocator<MEMPTR<iosu::fsa::FSAShimBuffer>, 1> shimBuffer;
+		FSA_RESULT result = FSAShimAllocateBuffer(shimBuffer.GetPointer());
+		if (result != FSA_RESULT::OK)
+			return result;
+
+		result = __FSPrepareCmd_WriteFile(shimBuffer->GetPtr(), client, buffer, size, count, 0, handle, flags & ~0x2);
+		if (result == FSA_RESULT::OK)
+		{
+			result = __FSAIPCSubmitCommand(shimBuffer->GetPtr());
+		}
+
+		FSAShimFreeBuffer(shimBuffer->GetPtr());
+		return result;
+	}
+
+	FSA_RESULT FSAGetInfoByQuery(FSAClientHandle client, char* path, uint32_t queryType, MEMPTR<void> outData)
+	{
+		if (outData.IsNull())
+			return FSA_RESULT::INVALID_BUFFER;
+
+		StackAllocator<MEMPTR<iosu::fsa::FSAShimBuffer>, 1> shimBuffer;
+		FSA_RESULT result = FSAShimAllocateBuffer(shimBuffer.GetPointer());
+		if (result != FSA_RESULT::OK)
+			return result;
+
+		result = __FSPrepareCmd_QueryInfo(shimBuffer->GetPtr(), client, (uint8_t*)path, queryType);
+		if (result == FSA_RESULT::OK)
+		{
+			result = __FSAIPCSubmitCommand(shimBuffer->GetPtr());
+			if (result == FSA_RESULT::OK)
+			{
+				if (queryType == FSA_QUERY_TYPE_FREESPACE)
+				{
+					*MEMPTR<uint64be>(outData.GetMPTR()) = shimBuffer->GetPtr()->response.cmdQueryInfo.queryFreeSpace.freespace;
+				}
+				else if (queryType == FSA_QUERY_TYPE_DEVICE_INFO)
+				{
+					*MEMPTR<FSADeviceInfo_t>(outData.GetMPTR()) = shimBuffer->GetPtr()->response.cmdQueryInfo.queryDeviceInfo.info;
+				}
+				else if (queryType == FSA_QUERY_TYPE_STAT)
+				{
+					*MEMPTR<FSStat_t>(outData.GetMPTR()) = shimBuffer->GetPtr()->response.cmdQueryInfo.queryStat.stat;
+				}
+				else
+				{
+					// TODO: implement other query types
+					cemu_assert_unimplemented();
+					result = FSA_RESULT::FATAL_ERROR;
+				}
+			}
+		}
+
+		FSAShimFreeBuffer(shimBuffer->GetPtr());
+		return result;
+	}
+
+	FSA_RESULT FSAGetStat(FSAClientHandle client, char* path, FSStat_t* outStat)
+	{
+		return FSAGetInfoByQuery(client, path, FSA_QUERY_TYPE_STAT, outStat);
+	}
+
+	FSA_RESULT FSAGetFreeSpaceSize(FSAClientHandle client, char* path, uint64* outSize)
+	{
+		return FSAGetInfoByQuery(client, path, FSA_QUERY_TYPE_FREESPACE, outSize);
+	}
+
+	FSA_RESULT FSAGetDeviceInfo(FSAClientHandle client, char* path, void* outSize)
+	{
+		return FSAGetInfoByQuery(client, path, FSA_QUERY_TYPE_DEVICE_INFO, outSize);
+	}
+
+	CafeStaticVar s_fsaStr_OK(g_coreinitStaticData, "FSA_STATUS_OK");
+	CafeStaticVar s_fsaStr_NOT_INIT(g_coreinitStaticData, "FSA_STATUS_NOT_INIT");
+	CafeStaticVar s_fsaStr_END_OF_DIRECTORY(g_coreinitStaticData, "FSA_STATUS_END_OF_DIRECTORY");
+	CafeStaticVar s_fsaStr_END_OF_FILE(g_coreinitStaticData, "FSA_STATUS_END_OF_FILE");
+	CafeStaticVar s_fsaStr_MAX_CLIENTS(g_coreinitStaticData, "FSA_STATUS_MAX_CLIENTS");
+	CafeStaticVar s_fsaStr_MAX_FILES(g_coreinitStaticData, "FSA_STATUS_MAX_FILES");
+	CafeStaticVar s_fsaStr_MAX_DIRS(g_coreinitStaticData, "FSA_STATUS_MAX_DIRS");
+	CafeStaticVar s_fsaStr_ALREADY_EXISTS(g_coreinitStaticData, "FSA_STATUS_ALREADY_EXISTS");
+	CafeStaticVar s_fsaStr_NOT_FOUND(g_coreinitStaticData, "FSA_STATUS_NOT_FOUND");
+	CafeStaticVar s_fsaStr_PERMISSION_ERROR(g_coreinitStaticData, "FSA_STATUS_PERMISSION_ERROR");
+	CafeStaticVar s_fsaStr_STORAGE_FULL(g_coreinitStaticData, "FSA_STATUS_STORAGE_FULL");
+	CafeStaticVar s_fsaStr_INVALID_PARAM(g_coreinitStaticData, "FSA_STATUS_INVALID_PARAM");
+	CafeStaticVar s_fsaStr_INVALID_PATH(g_coreinitStaticData, "FSA_STATUS_INVALID_PATH");
+	CafeStaticVar s_fsaStr_INVALID_BUFFER(g_coreinitStaticData, "FSA_STATUS_INVALID_BUFFER");
+	CafeStaticVar s_fsaStr_INVALID_ALIGNMENT(g_coreinitStaticData, "FSA_STATUS_INVALID_ALIGNMENT");
+	CafeStaticVar s_fsaStr_INVALID_CLIENT_HANDLE(g_coreinitStaticData, "FSA_STATUS_INVALID_CLIENT_HANDLE");
+	CafeStaticVar s_fsaStr_INVALID_FILE_HANDLE(g_coreinitStaticData, "FSA_STATUS_INVALID_FILE_HANDLE");
+	CafeStaticVar s_fsaStr_INVALID_DIR_HANDLE(g_coreinitStaticData, "FSA_STATUS_INVALID_DIR_HANDLE");
+	CafeStaticVar s_fsaStr_NOT_FILE(g_coreinitStaticData, "FSA_STATUS_NOT_FILE");
+	CafeStaticVar s_fsaStr_NOT_DIR(g_coreinitStaticData, "FSA_STATUS_NOT_DIR");
+	CafeStaticVar s_fsaStr_OUT_OF_RESOURCES(g_coreinitStaticData, "FSA_STATUS_OUT_OF_RESOURCES");
+	CafeStaticVar s_fsaStr_UNKNOWN(g_coreinitStaticData, "FSA_STATUS_???");
+
+	const char* FSAGetStatusStr(FSA_RESULT status)
+	{
+		switch (status)
+		{
+		case FSA_RESULT::OK:
+		{
+			return s_fsaStr_OK.GetPtr();
+		}
+		case FSA_RESULT::NOT_INIT:
+		{
+			return s_fsaStr_NOT_INIT.GetPtr();
+		}
+		case FSA_RESULT::END_OF_DIRECTORY:
+		{
+			return s_fsaStr_END_OF_DIRECTORY.GetPtr();
+		}
+		case FSA_RESULT::END_OF_FILE:
+		{
+			return s_fsaStr_END_OF_FILE.GetPtr();
+		}
+		case FSA_RESULT::MAX_CLIENTS:
+		{
+			return s_fsaStr_MAX_CLIENTS.GetPtr();
+		}
+		case FSA_RESULT::MAX_FILES:
+		{
+			return s_fsaStr_MAX_FILES.GetPtr();
+		}
+		case FSA_RESULT::MAX_DIRS:
+		{
+			return s_fsaStr_MAX_DIRS.GetPtr();
+		}
+		case FSA_RESULT::ALREADY_EXISTS:
+		{
+			return s_fsaStr_ALREADY_EXISTS.GetPtr();
+		}
+		case FSA_RESULT::NOT_FOUND:
+		{
+			return s_fsaStr_NOT_FOUND.GetPtr();
+		}
+		case FSA_RESULT::PERMISSION_ERROR:
+		{
+			return s_fsaStr_PERMISSION_ERROR.GetPtr();
+		}
+		case FSA_RESULT::STORAGE_FULL:
+		{
+			return s_fsaStr_STORAGE_FULL.GetPtr();
+		}
+		case FSA_RESULT::INVALID_PARAM:
+		{
+			return s_fsaStr_INVALID_PARAM.GetPtr();
+		}
+		case FSA_RESULT::INVALID_PATH:
+		{
+			return s_fsaStr_INVALID_PATH.GetPtr();
+		}
+		case FSA_RESULT::INVALID_BUFFER:
+		{
+			return s_fsaStr_INVALID_BUFFER.GetPtr();
+		}
+		case FSA_RESULT::INVALID_ALIGNMENT:
+		{
+			return s_fsaStr_INVALID_ALIGNMENT.GetPtr();
+		}
+		case FSA_RESULT::INVALID_CLIENT_HANDLE:
+		{
+			return s_fsaStr_INVALID_CLIENT_HANDLE.GetPtr();
+		}
+		case FSA_RESULT::INVALID_FILE_HANDLE:
+		{
+			return s_fsaStr_INVALID_FILE_HANDLE.GetPtr();
+		}
+		case FSA_RESULT::INVALID_DIR_HANDLE:
+		{
+			return s_fsaStr_INVALID_DIR_HANDLE.GetPtr();
+		}
+		case FSA_RESULT::NOT_FILE:
+		{
+			return s_fsaStr_NOT_FILE.GetPtr();
+		}
+		case FSA_RESULT::NOT_DIR:
+		{
+			return s_fsaStr_NOT_DIR.GetPtr();
+		}
+		case FSA_RESULT::OUT_OF_RESOURCES:
+		{
+			return s_fsaStr_OUT_OF_RESOURCES.GetPtr();
+		}
+		case FSA_RESULT::FATAL_ERROR:
+		{
+			return s_fsaStr_UNKNOWN.GetPtr();
+		}
+		}
+		cemu_assert_unimplemented();
+		return s_fsaStr_UNKNOWN.GetPtr();
+	}
+
+	FSA_RESULT FSAMount(FSAClientHandle client, const char* source, const char* target, uint32 flags, void* arg_buf, uint32_t arg_len)
+	{
+		if ("/dev/sdcard01" == std::string_view(source) && "/vol/external01" == std::string_view(target) && flags == 0 && arg_buf == nullptr && arg_len == 0)
+		{
+			return cafe::HasCard() ? FSA_RESULT::OK : FSA_RESULT::NOT_FOUND;
+		}
+		else
+		{
+			cemu_assert_unimplemented();
+		}
+
+		return FSA_RESULT::FATAL_ERROR;
+	}
+
+	FSA_RESULT FSAUnmount(FSAClientHandle client,
+						  const char* mountedTarget,
+						  uint32 flags)
+	{
+		return FSA_RESULT::OK;
+	}
+
 	void InitializeFS()
 	{
 		sFSInitialized = true;
 		sFSShutdown = false;
+		s_fsaInitDone = false;
+		s_fsa_activeClients.clear();
+		InitializeIPCBuf();
 		OSInitMutex(&s_fsGlobalMutex);
 
 		cafeExportRegister("coreinit", FSInit, LogType::CoreinitFile);
@@ -1865,6 +2575,7 @@ namespace coreinit
 		cafeExportRegister("coreinit", FSGetMountSource, LogType::CoreinitFile);
 		cafeExportRegister("coreinit", FSGetMountSourceNext, LogType::CoreinitFile);
 
+		cafeExportRegister("coreinit", FSMount, LogType::CoreinitFile);
 
 		// client management
 		cafeExportRegister("coreinit", FSAddClientEx, LogType::CoreinitFile);
@@ -1883,6 +2594,8 @@ namespace coreinit
 		cafeExportRegister("coreinit", FSOpenFileEx, LogType::CoreinitFile);
 		cafeExportRegister("coreinit", FSCloseFileAsync, LogType::CoreinitFile);
 		cafeExportRegister("coreinit", FSCloseFile, LogType::CoreinitFile);
+		cafeExportRegister("coreinit", FSFlushFileAsync, LogType::CoreinitFile);
+		cafeExportRegister("coreinit", FSFlushFile, LogType::CoreinitFile);
 
 		cafeExportRegister("coreinit", FSReadFileAsync, LogType::CoreinitFile);
 		cafeExportRegister("coreinit", FSReadFile, LogType::CoreinitFile);
@@ -1949,6 +2662,36 @@ namespace coreinit
 		cafeExportRegister("coreinit", FSGetVolumeState, LogType::CoreinitFile);
 		cafeExportRegister("coreinit", FSGetErrorCodeForViewer, LogType::Placeholder);
 		cafeExportRegister("coreinit", FSGetLastErrorCodeForViewer, LogType::Placeholder);
+
+		cafeExportRegister("coreinit", FSAMakeDir, LogType::Placeholder);
+		cafeExportRegister("coreinit", FSAInit, LogType::Placeholder);
+		cafeExportRegister("coreinit", FSAAddClient, LogType::Placeholder);
+		cafeExportRegister("coreinit", FSADelClient, LogType::Placeholder);
+		cafeExportRegister("coreinit", FSARewindDir, LogType::Placeholder);
+		cafeExportRegister("coreinit", FSAGetDeviceInfo, LogType::Placeholder);
+		cafeExportRegister("coreinit", FSARename, LogType::Placeholder);
+
+		cafeExportRegister("coreinit", FSAChangeDir, LogType::Placeholder);
+
+		cafeExportRegister("coreinit", FSAMount, LogType::Placeholder);
+		cafeExportRegister("coreinit", FSAUnmount, LogType::Placeholder);
+
+		cafeExportRegister("coreinit", FSAChangeMode, LogType::Placeholder);
+		cafeExportRegister("coreinit", FSAReadDir, LogType::Placeholder);
+		cafeExportRegister("coreinit", FSAOpenDir, LogType::Placeholder);
+		cafeExportRegister("coreinit", FSACloseDir, LogType::Placeholder);
+		cafeExportRegister("coreinit", FSACloseFile, LogType::Placeholder);
+		cafeExportRegister("coreinit", FSAFlushFile, LogType::Placeholder);
+		cafeExportRegister("coreinit", FSAOpenFileEx, LogType::Placeholder);
+		cafeExportRegister("coreinit", FSAGetStatFile, LogType::Placeholder);
+		cafeExportRegister("coreinit", FSAGetFreeSpaceSize, LogType::Placeholder);
+		cafeExportRegister("coreinit", FSASetPosFile, LogType::Placeholder);
+		cafeExportRegister("coreinit", FSATruncateFile, LogType::Placeholder);
+		cafeExportRegister("coreinit", FSARemove, LogType::Placeholder);
+		cafeExportRegister("coreinit", FSAReadFile, LogType::Placeholder);
+		cafeExportRegister("coreinit", FSAWriteFile, LogType::Placeholder);
+		cafeExportRegister("coreinit", FSAGetStat, LogType::Placeholder);
+		cafeExportRegister("coreinit", FSAGetStatusStr, LogType::Placeholder);
 
 		g_fsRegisteredClientBodies = nullptr;
 	}
