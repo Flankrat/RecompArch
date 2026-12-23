@@ -539,7 +539,7 @@ void TextureRules()
         s.Set(TEXA, 0x55), s.Set(TEX0_1, tex0(T8, table(TABLE, CT24, 0, 1))), Is(texel(s, 5, 1), 0x77151515, "a table of 24 bits keeps its alpha");
         s.Set(TEXCLUT, 5 | 2 << 6 | 7 << 12), s.Set(TEX0_1, tex0(T8, table(TABLE + 32, CT32, 2, 1, true))), Is(texel(s, 5, 1), 0x66000015, "a table in one row");
         // TEX2 loads a table as TEX0 does, and leaves the rest of TEX0 alone
-        s.Set(TEX2_1, (uint64_t)T8 << 20 | table(TABLE, CT32, 0, 1)), Is(texel(s, 5, 1), 0x77151515, "a table loaded by TEX2");
+        s.Set(TEX2_1, (uint64_t)T8 << 20 | table(TABLE, CT32, 0, 1)), Is(texel(s, 5, 3), 0x77353535, "a table loaded by TEX2");
         // no table without a texture that uses it
         s.Set(TEX0_1, tex0(CT32, table(TABLE + 32, CT32, 0, 3))), s.Send();
         Check(s.m.table[0x15] == 0x1515 && s.m.table_base[1] == 0, "graphics, a texture without a table loads one");
