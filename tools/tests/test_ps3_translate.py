@@ -220,12 +220,13 @@ class FinderTest(unittest.TestCase):
 
     def test_call_that_may_not_happen(self):
         text = "\n".join(self.written(find([0x40820009, BLR, BLR], START)))  # bnel
-        self.assertRegex(text, rf"BranchTaken.*PPU_CALL\(ppu_{CODE + 8:08X}\(c\), 0x{CODE + 4:08X}u\) else c\.lr = 0x{CODE + 4:08X}u;")
+        self.assertRegex(text, rf"BranchTaken.*PPU_CALL\(ppu_{CODE + 8:08X}\(c\), 0x{CODE + 4:08X}u\)( \}})? else c\.lr = 0x{CODE + 4:08X}u;")
 
     def written(self, f):
         with tempfile.TemporaryDirectory() as t:
             ppu_translate.translate(f.p, pathlib.Path(t))
-            return (pathlib.Path(t) / "ppu_code_0.cpp").read_text().splitlines()
+            lines = (pathlib.Path(t) / "ppu_code_0.cpp").read_text().splitlines()
+            return [line for line in lines if "c.budget -=" not in line]  # (counting time is another matter)
 
     def jump_table(self, check=0x28030002, entries=(0x20, 0x28, 0x30)):
         code = [check, 0x4181001C,                    # cmplwi r3,2 ; bgt to the end
@@ -255,7 +256,7 @@ class FinderTest(unittest.TestCase):
         self.assertEqual(f.unresolved, {CODE + 4})
         with tempfile.TemporaryDirectory() as t:
             ppu_translate.translate(f.p, pathlib.Path(t))
-            self.assertIn("PPU_JUMP(uint32_t(c.ctr) & ~3u)", (pathlib.Path(t) / "ppu_code_0.cpp").read_text())
+            self.assertIn("const uint32_t to = uint32_t(c.ctr) & ~3u; if (to <= 0x00010004u) PPU_STOP_POINT PPU_JUMP(to)", (pathlib.Path(t) / "ppu_code_0.cpp").read_text())
 
 
 class ReaderTest(unittest.TestCase):
@@ -407,14 +408,17 @@ class WholeProgramTest(unittest.TestCase):
             run = ROOT / "runtime/ps3/ppu"
             subprocess.run([*CXX, "-std=c++20", "-O1", "-DPS3_TRANSLATED", f"-I{run}", "-o", str(t / "run"), str(ROOT / "tools/ps3_test/ppu_programs.cpp"),
                             str(run / "ppu_run.cpp"), *map(str, files)], check=True)
+            counted = set()
             for how in ([], ["--translated"]):
                 got = subprocess.run([str(t / "run"), str(elf), *how], capture_output=True, timeout=300)
                 self.assertEqual((got.stdout, got.returncode), (want.stdout, want.returncode), f"{name} {options} {how}")
-                interpreted = int(re.search(rb"interpreted (\d+)", got.stderr).group(1))
+                interpreted, count = map(int, re.search(rb"interpreted (\d+) counted (\d+)", got.stderr).groups())
+                counted.add(count)
                 if how:
                     self.assertLessEqual(interpreted, most_interpreted)
                 else:
                     self.assertGreater(interpreted, 100000)
+            self.assertEqual(len(counted), 1, "guest time is the same, translated or not")
 
     def test_flow(self):
         self.compare("flow", ["-O2"], 100)

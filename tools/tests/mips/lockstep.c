@@ -36,6 +36,16 @@ static unsigned let_stores_through(MipsState* s, int compiled)
     return count;
 }
 
+/* memory for one console, with something behind it that only this console has: a read past the end then
+ * makes the two differ on every computer, not only where the allocator happens to leave different bytes there */
+static uint8_t* new_ram(int behind)
+{
+    uint8_t* p = (uint8_t*)malloc(RAM_SIZE + 16);
+    if (!p) exit(2);
+    memset(p + RAM_SIZE, behind, 16);
+    return p;
+}
+
 static uint64_t seed;
 static uint32_t rnd(void)
 {
@@ -101,9 +111,9 @@ int main(int argc, char** argv)
     seed = strtoull(argv[3], NULL, 0) * 0x9E3779B97F4A7C15ull | 1;
     rounds = (unsigned)atoi(argv[4]);
     memset(&ca, 0, sizeof ca);
-    ca.ram = (uint8_t*)malloc(RAM_SIZE);
+    ca.ram = new_ram(0x4A);   /* (4A......: a coprocessor 2 command, which shows in the results) */
     cb = ca;
-    cb.ram = (uint8_t*)malloc(RAM_SIZE);
+    cb.ram = new_ram(0x11);
     if (!mips_code_init(&a) || !mips_code_init(&b) || !mips_code_add(&a, &mips_piece_handler) || !mips_code_add_at(&a, &mips_piece_main, MOVED)) return 2;
     code_a = a.code; code_b = b.code;
 
