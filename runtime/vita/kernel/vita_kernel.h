@@ -116,6 +116,7 @@ public:
         uint64_t since = 0;                 // when it went to sleep, or was told that its time is up: it goes on no earlier
         uint64_t until = kNever;
         std::function<void()> then;         // nobody woke it: done right before it goes on
+        std::function<bool()> ready;        // of a Moment: is it here? What it changes when it says yes is done by then
         bool callbacks = false;             // its callbacks may run meanwhile
         bool over = false;                  // it has ended while a callback ran, with `result`
         // of a message pipe; `answer` is told how many bytes have gone through so far
@@ -144,11 +145,12 @@ public:
         int exitStatus = 0;
         int core = -1;
         std::vector<uint32_t> starts;       // the main thread: starts still to be run
+        std::function<void()> ended;        // a thread of the system's: called each time its function has come back
         ArmCtx registers{};
     };
     struct Object
     {
-        enum Kind { Mutex, LightMutex, Semaphore, ThreadEnd, EventFlag, Condition, LightCondition, Pipe } kind = Mutex;
+        enum Kind { Mutex, LightMutex, Semaphore, ThreadEnd, EventFlag, Condition, LightCondition, Pipe, Moment } kind = Mutex;
         int id = 0;
         std::string name;
         bool byPriority = false, recursive = false;
@@ -191,6 +193,9 @@ public:
     uint32_t SignalCondition(Object& o, bool all, int onlyThread = 0);
     uint32_t Transfer(Object& o, bool send, uint32_t buffer, uint32_t size, uint32_t mode, uint32_t answer, uint32_t timeout, bool tryOnly);
     void CancelPipe(Object& o);
+    // For the system's own parts. The running thread goes on when ready() says yes: at once, or when Look finds it so. Look asks everybody, in the order they came
+    uint32_t WaitUntil(Object& moment, std::function<bool()> ready);
+    void Look(Object& moment);
     std::map<uint32_t, int> lightObjects;   // address of the program's work area -> object
 
     int NewCallback(const std::string& name, uint32_t function, uint32_t common);   // the current thread's
@@ -244,6 +249,7 @@ private:
     std::map<int, std::unique_ptr<Object>> m_objects;
     std::map<Thread*, Object*> m_ends;      // who waits for a thread's end
     std::map<int, Callback> m_callbacks;
+    std::function<void()> m_after;          // to be done when the running thread has been put away
     bool m_interrupt = false;               // the running thread's callbacks are due when its registers have been put away
     Core m_cores[kCores];
     int m_core = 0;
