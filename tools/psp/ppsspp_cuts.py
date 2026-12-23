@@ -344,9 +344,9 @@ NEVER = [
 # (fetch_ppsspp.bitrate_findings), so a copy of the formula in a known shape elsewhere stops the fetch too. A regular
 # expression can't see every possible shape: a new pin is still read by a person.
 OURS = r'recomp_atrac_bitrate\('               # our own function (families/psp/atrac_bitrate.h)
-# a function named for a bit rate: its body must call ours or hold no arithmetic on frame sizes, sample rates or numbers
-# (so a pass-through like AtracCtx.h's `int Bitrate() const override { return track_.Bitrate(); }` is fine)
-BITRATE_FUNCTION = r'(?i)^\s*[\w:<>*&\s]*?\b\w*bit_?rate\w*\s*\([^;]*\)\s*(const\s*)?(override\s*|final\s*)?(\{.*)?$'
+# a function named for a bit rate (also "kbps", rev-171h): its body must call ours or hold no arithmetic on frame sizes,
+# sample rates or numbers (so a pass-through like AtracCtx.h's `int Bitrate() const override { return track_.Bitrate(); }` is fine)
+BITRATE_FUNCTION = r'(?i)^\s*[\w:<>*&\s]*?\b\w*(bit_?rate|kbps)\w*\s*\([^;]*\)\s*(const\s*)?(override\s*|final\s*)?(\{.*)?$'
 FORMULA = (r'(?i)(\bbytesPerFrame\b|\bsampleSize\b|bufferMaxSize_|SamplesPerFrame|SampleRate|\b\d{3,}\b)',
            r'[\w)\]]\s*[*/]\s*[\w(]')     # (both on one line: a size or number, and a multiplication or division)
 # an assignment to a rate from a frame size, anywhere, must call ours; one to a bit rate must not go on to the next line
