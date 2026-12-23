@@ -5,7 +5,7 @@
   python tools/build_cafe_game.py <game.rpx | its code folder | a decrypted game's folder> --out <folder>
       [--content <the game's content folder>] [--llvm <folder with clang and lld>] [--jobs N]
   An encrypted game (.wud, .wux, a title folder with title.tmd): add --installer <recomparch_wiiu_install>
-      [--key-file <the player's Wii U key file>]; it is installed into <out>/game first, then built.
+      [--key-file <the player's Wii U key file>] [--title <title ID, for a disc with several games>]; it is installed into <out>/game first, then built.
   RecompArch.exe --family recomparch_wiiu.dll <folder>/cafe_image.bin
 
 Written to the folder: cafe_image.bin, cafe_code.dll (Linux: .so), content (a copy), and build, which holds
@@ -53,7 +53,9 @@ def unpack(options):
     if options.installer and (title or image):
         target = os.path.join(options.out, 'game')
         if not os.path.isdir(target):
-            command = [options.installer, game, target] + (['--key-file', options.key_file] if options.key_file else [])
+            command = [options.installer, game, target]
+            for option, value in (('--key-file', options.key_file), ('--title', options.title)):
+                command += [option, value] if value else []
             done = subprocess.run(command, capture_output=True, text=True)
             if done.returncode:
                 sys.exit(f'build_cafe_game: {done.stdout.strip()}')
@@ -73,6 +75,7 @@ def main(arguments=None):
     parser.add_argument('--installer', help='recomparch_wiiu_install, for a game that is still encrypted (a .wud, '
                         '.wux or a title folder with title.tmd): it is installed into <out>/game first')
     parser.add_argument('--key-file', help="the player's Wii U key file, passed on to the installer (its path only)")
+    parser.add_argument('--title', help='which game of a disc image with several, for the installer (it lists them)')
     options = parser.parse_args(arguments)
     options.game, content = unpack(options)
     options.content = options.content or content

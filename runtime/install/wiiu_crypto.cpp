@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // AES-128 and SHA-1 (wiiu_crypto.h), written from FIPS-197 and FIPS 180-4.
+// Empty without RECOMP_PLAYER_KEYS, so that a source list can't bring AES into such a build.
+#ifndef RECOMP_PLAYER_KEYS
+#define RECOMP_PLAYER_KEYS 1   // CMake sets it; on by default as in player_key.h
+#endif
+#if RECOMP_PLAYER_KEYS
 #include "wiiu_crypto.h"
 
 #include <cstring>
@@ -251,3 +256,4 @@ void Sha1::Of(const void* data, size_t size, uint8_t out[20])
     s.Final(out);
 }
 }   // namespace wiiu_crypto
+#endif   // RECOMP_PLAYER_KEYS

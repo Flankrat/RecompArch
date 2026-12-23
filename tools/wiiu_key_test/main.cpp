@@ -122,9 +122,40 @@ static void TestDiscKeyFiles()
     WriteFile(g_root / "dk" / "big.txt", Bytes(70000, '0'));
     CHECK(!WiiuPlain_ReadDiscKeys(g_root / "dk" / "big.txt", keys));
     CHECK(!WiiuPlain_ReadDiscKeys(g_root / "dk" / "missing.key", keys));
-#if RECOMP_PLAYER_KEYS
+    // a list that was in use is emptied first; a long list keeps to its limit
+    std::string many;
+    for (int i = 0; i < 1900; i++) many += "00112233445566778899aabbccddeeff\n";
+    WriteFile(g_root / "dk" / "many.txt", Bytes(many.begin(), many.end()));
+    CHECK(WiiuPlain_ReadDiscKeys(g_root / "dk" / "many.txt", keys) && keys.size() == 1900 && keys[1899][15] == 0xFF);
+    // the key file as recomparch_wiiu_install reads it: the form and the words of the program's key files
+    auto keyFile = [](const std::string& lines, NamedKeys& values, std::string& why) {
+        const fs::path f = g_root / "dk" / "named.key";
+        WriteFile(f, Bytes(lines.begin(), lines.end()));
+        why.clear();
+        const bool ok = WiiuPlain_ReadKeyFile(f, values, why);
+        NamedKeys other;   // PlayerKey_ParseNamed must judge every one of these the same way
+        std::string otherError;
+        const bool otherOk = PlayerKey_ParseNamed(lines, other, otherError) && WiiuPlain_CheckValues(other, otherError);
+        CHECK(ok == otherOk && why == otherError && (!ok || values == other));
+        return ok;
+    };
+    NamedKeys v;
     std::string error;
-    NamedKeys v = { { "wiiu_common", Bytes(15) } };
+    CHECK(keyFile("\xEF\xBB\xBF; made up\r\n wiiu_common = 00 11-22:33 44556677 8899aabb CCDDEEFF \r\n# ab = cd\n\nwiiu_ab=0f0e", v, error));
+    CHECK(v.size() == 2 && v["wiiu_common"].size() == 16 && v["wiiu_common"][1] == 0x11 && v["wiiu_common"][15] == 0xFF &&
+          v["wiiu_ab"] == (Bytes{ 0x0F, 0x0E }));
+    CHECK(keyFile("wiiu_a = 0102\nwiiu_a = 01 02\n", v, error));
+    for (const char* bad : { "wiiu_a = 0102\nwiiu_a = 0103\n", "wiiu_a = 0102\nwiiu_a = 010203\n", "abcdef\n", "wiiu_a = 012\n", "wiiu_a = 01xx\n",
+                             "wiiu_a =\n", " = 01\n", "# only a comment\n", "", "wiiu_a = 01 # 02\n" })
+    {
+        CHECK(!keyFile(bad, v, error) && v.empty() && !error.empty());
+        for (const char* digits : { "0102", "0103", "abcdef", "012" }) CHECK(error.find(digits) == std::string::npos);
+    }
+    CHECK(!WiiuPlain_ReadKeyFile(g_root / "dk" / "missing.key", v, error) && !error.empty());
+    v.clear();
+#if RECOMP_PLAYER_KEYS
+    CHECK(!keyFile("wiiu_common = 0011\n", v, error) && error.find("needs 32") != std::string::npos);
+    v = { { "wiiu_common", Bytes(15) } };
     CHECK(!WiiuPlain_CheckValues(v, error) && error.find("wiiu_common") != std::string::npos);
     v = { { "wiiu_common", Bytes(16) }, { "wiiu_later", Bytes(3) } };
     CHECK(WiiuPlain_CheckValues(v, error));
@@ -217,6 +248,7 @@ struct Title
     std::vector<TitleFile> files;
     std::vector<bool> hashed;   // per content index; 0 (the file table) is never hashed here
     uint8_t fileType = 0;       // the entries' type byte (0x80: listed without data)
+    std::function<void(Bytes&)> h3Hook;    // changes a hashed content's H3 list; the TMD gets the hash of what it leaves
     std::function<void(Bytes&)> fstHook;   // changes the file table before it is encrypted (damaged-table cases)
     // made by Build:
     Bytes fst, tmd, tik;
@@ -318,6 +350,11 @@ static void Build(Title& t)
     {
         uint8_t hash[20];
         EncryptContent(t.titleKey, (uint16_t)c, t.hashed[c], data[c], t.raw[c], t.h3[c], hash);
+        if (t.h3Hook && t.hashed[c])
+        {
+            t.h3Hook(t.h3[c]);
+            wiiu_test::Sha1(t.h3[c].data(), t.h3[c].size(), hash);
+        }
         const size_t e = 0xB04 + c * 0x30;
         Put32(t.tmd, e, ContentId(c));
         Put16(t.tmd, e + 4, (uint16_t)c);
@@ -355,82 +392,127 @@ static void WriteNus(const Title& t, const fs::path& folder)
 // A made-up disc image as wiiu_plain.cpp reads it (WIIU-KEYS-DESIGN.md "Disc image"): disc ID at 0x10000, the table
 // of contents under the disc key at 0x18000, an SI partition (its file table and the title's ticket and TMD under the
 // disc key) and the game partition (contents under the title key, as in a NUS title)
-static Bytes BuildDisc(const Title& t, const Bytes& discKey)
+struct DiscOptions
+{
+    // where a title's ticket and TMD lie in its part of the SI files. The TMD runs from the second 0x10000 chunk into
+    // the third, whose first block (the TMD's bytes 0xB00-0xB0F: content 0's record) needs the chunk's own IV
+    size_t tikAt = 0, tmdAt = 0x1F500;
+    bool chained = false;      // the SI files in one chain, as the other known reader takes them (wiiu_plain.cpp Reading)
+    bool chainedTable = false; // the SI file table in the middle of a chunk, with an IV of its own
+    size_t emptyTitles = 0;    // folders in the SI partition that all name the first title's ticket and TMD
+    uint32_t tmdSize = 0;      // the TMD's size as the SI file table states it (0: the right one)
+    enum { AsWudd, SameIndex, Backwards, Padded } h3 = AsWudd;   // the order of the H3 lists in a game partition
+};
+static Bytes BuildDisc(const std::vector<const Title*>& titles, const Bytes& discKey, const DiscOptions& o = {})
 {
     const uint64_t siVol = 0x20000, siData = 0x40000;
-    // SI partition's files: ticket at 0, a made-up certificate at 0x400, TMD at 0x1F500: it runs from the second chunk
-    // into the third, whose first block (the TMD's bytes 0xB00-0xB0F: content 0's record) needs the chunk's own IV
-    const size_t tmdAt = 0x1F500;
-    Bytes siFiles(tmdAt + t.tmd.size(), 0);
-    std::memcpy(siFiles.data(), t.tik.data(), t.tik.size());
     const Bytes cert = MadeUp("cert", 0x100);
-    std::memcpy(siFiles.data() + 0x400, cert.data(), cert.size());
-    std::memcpy(siFiles.data() + tmdAt, t.tmd.data(), t.tmd.size());
-    siFiles.resize((siFiles.size() + 0xFFFF) / 0x10000 * 0x10000, 0);
-    const Bytes siFst = BuildFst({ { "01/title.tik", 0, 0, (uint32_t)t.tik.size() },
-                                   { "01/title.cert", 0, 0x400, (uint32_t)cert.size() },
-                                   { "01/title.tmd", 0, tmdAt, (uint32_t)t.tmd.size() } },
-                                 { (uint32_t)((siData - siVol) / 0x8000) });
-    const uint64_t gmVol = siData + siFiles.size();
-    const uint64_t size = (gmVol + t.gmBlocks * 0x8000 + 0xFFFF) / 0x10000 * 0x10000;
-    Bytes img(size, 0);
+    Bytes siFiles;
+    std::vector<FstEntry> siEntries;
+    for (size_t i = 0; i < titles.size(); i++)
+    {
+        const Title& t = *titles[i];
+        const size_t at = siFiles.size();
+        siFiles.resize(at + (std::max(o.tikAt + t.tik.size(), o.tmdAt + t.tmd.size()) + 0xFFFF) / 0x10000 * 0x10000, 0);
+        std::memcpy(siFiles.data() + at + 0x400, cert.data(), cert.size());
+        std::memcpy(siFiles.data() + at + o.tikAt, t.tik.data(), t.tik.size());
+        std::memcpy(siFiles.data() + at + o.tmdAt, t.tmd.data(), t.tmd.size());
+        const std::string folder = "0" + std::to_string(i + 1) + "/";
+        siEntries.push_back({ folder + "title.tik", 0, at + o.tikAt, (uint32_t)t.tik.size() });
+        siEntries.push_back({ folder + "title.cert", 0, at + 0x400, (uint32_t)cert.size() });
+        siEntries.push_back({ folder + "title.tmd", 0, at + o.tmdAt, o.tmdSize ? o.tmdSize : (uint32_t)t.tmd.size() });
+    }
+    for (size_t i = 0; i < o.emptyTitles; i++)
+    {
+        siEntries.push_back({ "x" + std::to_string(i) + "/title.tik", 0, o.tikAt, (uint32_t)titles[0]->tik.size() });
+        siEntries.push_back({ "x" + std::to_string(i) + "/title.tmd", 0, o.tmdAt, (uint32_t)titles[0]->tmd.size() });
+    }
+    const Bytes siFst = BuildFst(siEntries, { (uint32_t)((siData - siVol) / 0x8000) });
+    std::vector<uint64_t> gmVols;
+    uint64_t end = siData + siFiles.size();
+    for (const Title* t : titles)
+    {
+        gmVols.push_back(end);
+        end += t->gmBlocks * 0x8000;
+    }
+    Bytes img((end + 0xFFFF) / 0x10000 * 0x10000, 0);
     std::memcpy(img.data(), "WUP-P-TEST", 10);
     Put32(img, 0x10000, 0xCC549EB9);
     // table of contents (CBC from 0x18000, IV = the raw block before it: zeros here)
     Bytes toc(0x8000, 0);
     Put32(toc, 0, 0xCCA6E67B);
     Put32(toc, 4, 0x8000);
-    Put32(toc, 0x1C, 2);
+    Put32(toc, 0x1C, (uint32_t)(1 + titles.size()));
     std::memcpy(toc.data() + 0x800, "SI", 2);
     toc[0x800 + 31] = 1;
     Put32(toc, 0x800 + 32, (uint32_t)(siVol / 0x8000));
-    char gm[24];
-    std::snprintf(gm, sizeof gm, "GM%016llX", (unsigned long long)t.titleId);
-    std::memcpy(toc.data() + 0x880, gm, 18);
-    toc[0x880 + 31] = 1;
-    Put32(toc, 0x880 + 32, (uint32_t)(gmVol / 0x8000));
+    for (size_t i = 0; i < titles.size(); i++)
+    {
+        const size_t e = 0x880 + i * 0x80;
+        char gm[24];
+        std::snprintf(gm, sizeof gm, "GM%016llX", (unsigned long long)titles[i]->titleId);
+        std::memcpy(toc.data() + e, gm, 18);
+        toc[e + 31] = 1;
+        Put32(toc, e + 32, (uint32_t)(gmVols[i] / 0x8000));
+    }
     uint8_t iv[16] = {};
     std::memcpy(iv, img.data() + 0x18000 - 16, 16);
     wiiu_test::CbcEncrypt(discKey.data(), iv, toc.data(), toc.size());
     std::memcpy(img.data() + 0x18000, toc.data(), toc.size());
-    // SI volume header (plain), its file table at block 2 (0x30000, a chunk start: IV zero)
+    // SI volume header (plain), its file table at block 2 (0x30000, a chunk start: IV zero), or at block 3 with an IV of
+    // its own and something in front of it
+    const uint32_t fstBlock = o.chainedTable ? 3 : 2;
+    if (o.chainedTable) std::memset(img.data() + siVol + 3 * 0x8000 - 16, 0x55, 16);
     Put32(img, siVol, 0xCC93A4F5);
     Put32(img, siVol + 4, 0x8000);
     Put32(img, siVol + 20, (uint32_t)siFst.size());
-    Put32(img, siVol + 24, 2);
+    Put32(img, siVol + 24, fstBlock);
     Bytes fst = siFst;
     fst.resize((fst.size() + 15) / 16 * 16, 0);
     std::memset(iv, 0, 16);
     wiiu_test::CbcEncrypt(discKey.data(), iv, fst.data(), fst.size());
-    std::memcpy(img.data() + siVol + 0x10000, fst.data(), fst.size());
+    std::memcpy(img.data() + siVol + fstBlock * 0x8000, fst.data(), fst.size());
     // SI files: each 0x10000 chunk on its own, IV = (its offset in the section >> 16) in the last 8 bytes
-    for (size_t j = 0; j * 0x10000 < siFiles.size(); j++)
+    // (chained: one chain over all of them, IV = the section's number, 0)
+    std::memset(iv, 0, 16);
+    if (o.chained) wiiu_test::CbcEncrypt(discKey.data(), iv, siFiles.data(), siFiles.size());
+    else for (size_t j = 0; j * 0x10000 < siFiles.size(); j++)
     {
         std::memset(iv, 0, 16);
         for (int i = 0; i < 8; i++) iv[8 + i] = (uint8_t)((uint64_t)j >> (56 - 8 * i));
         wiiu_test::CbcEncrypt(discKey.data(), iv, siFiles.data() + j * 0x10000, 0x10000);
     }
     std::memcpy(img.data() + siData, siFiles.data(), siFiles.size());
-    // game partition: volume header with the H3 lists (an offset per list, list i+1 for content i), contents
-    const size_t lists = t.raw.size() + 1;
-    Bytes h3(lists * 4, 0);
-    Put32(h3, 0, (uint32_t)h3.size());
-    for (size_t c = 0; c < t.raw.size(); c++)
+    // each game partition: volume header with the H3 lists (an offset per list, list i+1 for content i), contents
+    for (size_t i = 0; i < titles.size(); i++)
     {
-        Put32(h3, 4 * (c + 1), (uint32_t)h3.size());
-        h3.insert(h3.end(), t.h3[c].begin(), t.h3[c].end());
+        const Title& t = *titles[i];
+        const uint64_t gmVol = gmVols[i];
+        const size_t n = t.raw.size(), lists = n + 1;
+        Bytes h3(lists * 4, 0);
+        Put32(h3, 0, (uint32_t)h3.size());
+        for (size_t k = 0; k < n; k++)
+        {
+            const size_t place = o.h3 == DiscOptions::SameIndex ? k : k + 1;
+            Put32(h3, 4 * place, (uint32_t)h3.size());
+            const Bytes& list = t.h3[o.h3 == DiscOptions::Backwards ? n - 1 - k : k];
+            h3.insert(h3.end(), list.begin(), list.end());
+            if (o.h3 == DiscOptions::Padded) h3.insert(h3.end(), 12, 0);
+        }
+        if (o.h3 == DiscOptions::SameIndex) Put32(h3, 4 * n, (uint32_t)h3.size());
+        Put32(img, gmVol, 0xCC93A4F5);
+        Put32(img, gmVol + 4, 0x8000);
+        Put32(img, gmVol + 12, (uint32_t)h3.size());
+        Put32(img, gmVol + 16, (uint32_t)lists);
+        Put32(img, gmVol + 20, (uint32_t)t.raw[0].size());
+        Put32(img, gmVol + 24, 1);
+        std::memcpy(img.data() + gmVol + 64, h3.data(), h3.size());
+        std::memcpy(img.data() + gmVol + 0x8000, t.raw[0].data(), t.raw[0].size());
+        for (size_t c = 1; c < n; c++) std::memcpy(img.data() + gmVol + (uint64_t)t.section[c] * 0x8000, t.raw[c].data(), t.raw[c].size());
     }
-    Put32(img, gmVol, 0xCC93A4F5);
-    Put32(img, gmVol + 4, 0x8000);
-    Put32(img, gmVol + 12, (uint32_t)h3.size());
-    Put32(img, gmVol + 16, (uint32_t)lists);
-    Put32(img, gmVol + 20, (uint32_t)t.raw[0].size());
-    Put32(img, gmVol + 24, 1);
-    std::memcpy(img.data() + gmVol + 64, h3.data(), h3.size());
-    std::memcpy(img.data() + gmVol + 0x8000, t.raw[0].data(), t.raw[0].size());
-    for (size_t c = 1; c < t.raw.size(); c++) std::memcpy(img.data() + gmVol + (uint64_t)t.section[c] * 0x8000, t.raw[c].data(), t.raw[c].size());
     return img;
 }
+static Bytes BuildDisc(const Title& t, const Bytes& discKey) { return BuildDisc({ &t }, discKey); }
 
 // .wux: sectors of 0x8000, equal sectors stored once
 static Bytes BuildWux(const Bytes& img)
@@ -567,6 +649,45 @@ static void TestNus()
     // already there: refused, nothing changed
     r = WiiuPlain_Install(nus, g_root / "nus-game", &keys);
     CHECK(r.what == WiiuOpen::Refused && SameFiles(t, g_root / "nus-game"));
+    // an output folder written with a slash at its end is the same folder
+    r = WiiuPlain_Install(nus, g_root / "nus-slash" / "", &keys);
+    CHECK(r.what == WiiuOpen::Plain && r.folder == g_root / "nus-slash" && SameFiles(t, g_root / "nus-slash"));
+    CHECK(!fs::exists(g_root / "nus-slash" / ".part") && !fs::exists(g_root / "nus-slash.part"));
+    r = WiiuPlain_Install(nus, fs::path(), &keys);
+    CHECK(r.what == WiiuOpen::Refused);
+    // the last step fails (something else took the name): nothing of ours stays, and the next try works
+    wiiu_test::g_step = [](const char* step, const fs::path&) {
+        if (std::string(step) == "rename") WriteFile(g_root / "nus-late" / "theirs.txt", Bytes(1, 'x'));
+    };
+    r = WiiuPlain_Install(nus, g_root / "nus-late", &keys);
+    CHECK(r.what == WiiuOpen::Refused && !fs::exists(g_root / "nus-late.part") && ReadFile(g_root / "nus-late" / "theirs.txt").size() == 1);
+    wiiu_test::g_step = nullptr;
+    fs::remove_all(g_root / "nus-late");
+    r = WiiuPlain_Install(nus, g_root / "nus-late", &keys);
+    CHECK(r.what == WiiuOpen::Plain && SameFiles(t, g_root / "nus-late"));
+    // a file system error on the way: the same
+    wiiu_test::g_step = [](const char* step, const fs::path& p) {
+        if (std::string(step) == "write") throw fs::filesystem_error("made up", p, std::make_error_code(std::errc::io_error));
+    };
+    r = WiiuPlain_Install(nus, g_root / "nus-error", &keys);
+    CHECK(r.what == WiiuOpen::Refused && NothingLeft(g_root / "nus-error"));
+    // a file that is there already is never written over (two names can be one for the system): full and empty ones
+    wiiu_test::g_step = [](const char* step, const fs::path& p) {
+        if (std::string(step) == "write") WriteFile(p / "code" / "cos.xml", Bytes(1, 'x'));
+    };
+    r = WiiuPlain_Install(nus, g_root / "nus-twice", &keys);
+    CHECK(r.what == WiiuOpen::Damaged && r.message.find("cos.xml is there twice") != std::string::npos && NothingLeft(g_root / "nus-twice"));
+    wiiu_test::g_step = [](const char* step, const fs::path& p) {
+        if (std::string(step) == "write") WriteFile(p / "code" / "empty.bin", Bytes(1, 'x'));
+    };
+    r = WiiuPlain_Install(nus, g_root / "nus-twice", &keys);
+    CHECK(r.what == WiiuOpen::Damaged && r.message.find("empty.bin is there twice") != std::string::npos && NothingLeft(g_root / "nus-twice"));
+    wiiu_test::g_step = nullptr;
+    // not enough free space
+    WiiuLimits full;
+    full.spareSpace = 1ull << 62;
+    r = WiiuPlain_Install(nus, g_root / "nus-full", &keys, nullptr, full);
+    CHECK(r.what == WiiuOpen::TooBig && r.message == "There isn't enough free space for this Wii U game." && NothingLeft(g_root / "nus-full"));
     // no key file / no value / a wrong value
     r = WiiuPlain_Install(nus, g_root / "n1", nullptr);
     CHECK(r.what == WiiuOpen::AskKeyFile && NothingLeft(g_root / "n1"));
@@ -659,9 +780,50 @@ static void TestNusDamage()
         Put64(b, 0xB04 + 2 * 0x30 + 8, 0x10000 * 19 - 16);
         WriteFile(d / "title.tmd", b);
     }, WiiuOpen::Damaged, "hashed size");
+    // links aren't followed: a content, a ticket or an H3 list that is one is missing (where the system lets us make one)
+    for (const std::string& name : { c1 + ".app", c2 + ".h3", std::string("title.tik") })
+    {
+        std::error_code ec;
+        fs::create_symlink(g_root / "nowhere", g_root / "link-try", ec);
+        const bool links = !ec;
+        fs::remove(g_root / "link-try", ec);
+        if (!links) break;
+        attempt([&](const fs::path& d) {
+            const fs::path real = g_root / ("real-" + name);
+            fs::remove(real);
+            fs::rename(d / name, real);
+            fs::create_symlink(real, d / name);
+        }, WiiuOpen::PartMissing, "a link");
+    }
+    // the TMD states far more than there is, or than an install may read: at once, not after hours
+    attempt([&](const fs::path& d) {
+        Bytes b = ReadFile(d / "title.tmd");
+        Put64(b, 0xB04 + 0x30 + 8, 60ull << 30);
+        WriteFile(d / "title.tmd", b);
+    }, WiiuOpen::Damaged, "content bigger than its file");
+    attempt([&](const fs::path& d) {
+        Bytes b = ReadFile(d / "title.tmd");
+        Put64(b, 0xB04 + 0x30 + 8, 1ull << 40);
+        WriteFile(d / "title.tmd", b);
+    }, WiiuOpen::TooBig, "content bigger than any install");
     // the original still installs
     WriteNus(t, g_root / "dmg-ok");
     CHECK(WiiuPlain_Install(g_root / "dmg-ok", g_root / "dmg-ok-out", &keys).what == WiiuOpen::Plain);
+    // an H3 list whose hash is right: too short for the content is damaged, one entry more is fine
+    for (const bool longer : { false, true })
+    {
+        Title h;
+        h.common = t.common;
+        h.titleKey = t.titleKey;
+        h.files = { { "code/a.rpx", 1, MadeUp("a", 100) }, { "content/b.bin", 2, MadeUp("b", 100) } };
+        h.hashed = { false, false, true };
+        h.h3Hook = [longer](Bytes& list) { list.resize(longer ? list.size() + 20 : 0); };
+        Build(h);
+        const std::string name = longer ? "h3-longer" : "h3-shorter";
+        WriteNus(h, g_root / name);
+        const WiiuOpenResult r = WiiuPlain_Install(g_root / name, g_root / (name + "-out"), &keys);
+        CHECK(longer ? r.what == WiiuOpen::Plain && SameFiles(h, g_root / (name + "-out")) : r.what == WiiuOpen::Damaged && NothingLeft(g_root / (name + "-out")));
+    }
 }
 #endif
 
@@ -689,10 +851,18 @@ static void TestNamesAndLimits()
     };
     const Bytes small = MadeUp("small", 10);
     for (const char* bad : { "code/../x.bin", "code/./x.bin", "code/a\\b.bin", "code/c:d.bin", "code/con", "code/NUL.txt", "code/COM1.dat",
-                             "code/trail.", "code/trail ", "code/\x01name", "code/\xff\xfe.bin", "code/\xc3.bin" })
+                             "code/trail.", "code/trail ", "code/\x01name", "code/\xff\xfe.bin", "code/\xc3.bin",
+                             "code/LPT1", "code/lpt9.txt", "code/COM\xC2\xB9", "code/lpt\xC2\xB3.x", "code/con .txt", "code/CONIN$", "code/conout$.a",
+                             "code/\xC0\xAF.b", "code/\xE0\x80\xAF.b", "code/\xED\xA0\x80.b", "code/\xF0\x80\x80\xAF.b", "code/\xF4\x90\x80\x80.b",
+                             "code/\xF5\x80\x80\x80.b" })
         tryTitle({ { "code/ok.bin", 1, small }, { bad, 1, small } }, WiiuOpen::Damaged, bad);
     tryTitle({ { "code/Same.bin", 1, small }, { "code/same.bin", 1, small } }, WiiuOpen::Damaged, "same name in another case");
-    tryTitle({ { "code/caf\xc3\xa9.bin", 1, small } }, WiiuOpen::Plain, "UTF-8 name");
+    for (const char* good : { "code/caf\xc3\xa9.bin", "code/com.bin", "code/COM10", "code/lptx.txt", "code/console.txt", "code/\xE3\x82\xB2.b", "code/\xF0\x9F\x8E\xAE.b" })
+        tryTitle({ { good, 1, small } }, WiiuOpen::Plain, good);
+    // two names that differ in the case of a letter past Z: two files where the system keeps them apart, else refused
+    WriteFile(g_root / fs::path(u8"case-\u00e9"), small);
+    const bool apart = !fs::exists(g_root / fs::path(u8"case-\u00c9"));
+    tryTitle({ { "code/\xc3\xa9.bin", 1, small }, { "code/\xc3\x89.bin", 1, small } }, apart ? WiiuOpen::Plain : WiiuOpen::Damaged, "accented case");
     tryTitle({ { "other/only.bin", 1, small } }, WiiuOpen::Damaged, "no code, content or meta");
     const fs::path listed = tryTitle({ { "code/a.bin", 1, small }, { "code/b.bin", 1, small } }, WiiuOpen::Damaged, "entries without data only", {}, 0x80);
     (void)listed;
@@ -705,6 +875,9 @@ static void TestNamesAndLimits()
     lim = {};
     lim.files = 3;
     tryTitle({ { "code/a.bin", 1, small }, { "code/b.bin", 1, small }, { "code/c.bin", 1, small } }, WiiuOpen::Damaged, "entry limit (table)", lim);
+    lim = {};
+    lim.contents = 1;   // (each title here has two: the file table and one more)
+    tryTitle({ { "code/a.bin", 1, small } }, WiiuOpen::Damaged, "content limit", lim);
     lim = {};
     lim.depth = 2;
     tryTitle({ { "code/a/b/c/d.bin", 1, small } }, WiiuOpen::TooBig, "depth limit", lim);
@@ -746,6 +919,9 @@ static void TestNamesAndLimits()
     tableCase("section count past the table", [](Bytes& f) { Put32(f, 8, 0x20000); }, WiiuOpen::Damaged);
     tableCase("no FST magic", [](Bytes& f) { f[2] = 'X'; }, WiiuOpen::AskKeyFile);   // (looks like a wrong key)
     tableCase("file bigger than its content", [](Bytes& f) { Put32(f, 0x60 + 32 + 8, 0x100000); }, WiiuOpen::Damaged);
+    // (the last file: no other file follows that it could overlap; just past the end, and one byte)
+    tableCase("last file bigger than its content", [](Bytes& f) { Put32(f, 0x60 + 48 + 8, 200); }, WiiuOpen::Damaged);
+    tableCase("last file one byte too long", [](Bytes& f) { Put32(f, 0x60 + 48 + 8, 11); }, WiiuOpen::Damaged);
     tableCase("files overlap", [](Bytes& f) { Put32(f, 0x60 + 48 + 4, 0); }, WiiuOpen::Damaged);
     tableCase("root not a folder", [](Bytes& f) { f[0x60] = 0; }, WiiuOpen::Damaged);
     // a "<out>.part" that isn't ours is left alone
@@ -811,6 +987,14 @@ static void TestDisc()
     const NamedKeys wrong = Keys(MadeUp("not it", 16));
     r = WiiuPlain_Install(d1 / "game.wud", g_root / "wud4-game", &wrong);
     CHECK(r.what == WiiuOpen::AskKeyFile && NothingLeft(g_root / "wud4-game"));
+    // an image over the limit (a whole disc's size, unless told otherwise)
+    WiiuLimits lim;
+    lim.image = img.size() - 1;
+    r = WiiuPlain_Install(d1 / "game.wud", g_root / "wud-big", &keys, nullptr, lim);
+    CHECK(r.what == WiiuOpen::Damaged && r.message.find("bigger than a Wii U disc") != std::string::npos && NothingLeft(g_root / "wud-big"));
+    lim.image = img.size();
+    r = WiiuPlain_Install(d1 / "game.wud", g_root / "wud-big", &keys, nullptr, lim);
+    CHECK(r.what == WiiuOpen::Plain);
     // a name no Windows code page holds as a whole, its disc key beside it, and an unrelated file with such a name
     const fs::path d4 = g_root / "wud-utf8";
     WriteFile(d4 / fs::path(u8"\u30b2\u30fc\u30e0 \u00e9\u0416.wud"), img);
@@ -848,11 +1032,14 @@ static void TestDisc()
         const WiiuOpenResult rr = WiiuPlain_Install(dir / "game.wux", g_root / (std::string(name) + "-game"), &keys);
         if (rr.what != WiiuOpen::Damaged) std::printf("  %s: %d %s\n", name, (int)rr.what, rr.message.c_str());
         CHECK(rr.what == WiiuOpen::Damaged && NothingLeft(g_root / (std::string(name) + "-game")));
+        return rr.message;
     };
     wuxCase("wux-index", [](Bytes& w) { PutLe32(w, 0x20 + 4 * 3, 0x7FFFFFFF); });
     wuxCase("wux-cut", [](Bytes& w) { w.resize(w.size() - 0x8000); });
     wuxCase("wux-sector", [](Bytes& w) { PutLe32(w, 8, 0x8001); });
     wuxCase("wux-size", [](Bytes& w) { PutLe32(w, 0x14, 0x7); });
+    // (one sector over a disc; the reason too: the sector table would be found wrong next)
+    CHECK(wuxCase("wux-big", [](Bytes& w) { PutLe32(w, 0x14, 0x5); PutLe32(w, 0x10, 0xD3A08000); }).find("disc size") != std::string::npos);
     wuxCase("wux-header", [](Bytes& w) { w.resize(0x18); });
     // damaged disc tables (re-encrypted with the disc key, so only the table is wrong)
     auto discCase = [&](const char* name, const std::function<void(Bytes&)>& spoil, WiiuOpen expect) {
@@ -890,13 +1077,92 @@ static void TestDisc()
     discCase("disc-block", [&](Bytes& im) { retoc(im, [](Bytes& p) { Put32(p, 4, 0x8001); }); }, WiiuOpen::Damaged);
     discCase("disc-place", [&](Bytes& im) { retoc(im, [](Bytes& p) { Put32(p, 0x880 + 32, 0xFFFFFFFF); }); }, WiiuOpen::Damaged);
     discCase("disc-nosi", [&](Bytes& im) { retoc(im, [](Bytes& p) { p[0x800] = 'X'; }); }, WiiuOpen::Damaged);
-    discCase("disc-nogm", [&](Bytes& im) { retoc(im, [](Bytes& p) { p[0x880 + 5] ^= 1; }); }, WiiuOpen::Damaged);
+    discCase("disc-nogm", [&](Bytes& im) { retoc(im, [](Bytes& p) { p[0x880 + 5] ^= 1; }); }, WiiuOpen::Refused);
     discCase("disc-vols", [&](Bytes& im) { retoc(im, [](Bytes& p) { p[0x800 + 31] = 9; }); }, WiiuOpen::Damaged);
     discCase("disc-vh", [&](Bytes& im) { Put32(im, 0x20000, 0); }, WiiuOpen::Damaged);
     discCase("disc-vh-fst", [&](Bytes& im) { Put32(im, 0x20000 + 20, 0x7FFFFFFF); }, WiiuOpen::Damaged);
     discCase("disc-si-fst", [&](Bytes& im) { Put32(im, 0x20000 + 20, (1u << 20) + 1); }, WiiuOpen::Damaged);   // over the SI cap
     discCase("disc-vh-h3", [&](Bytes& im) { Put32(im, kGmVolume + 16, 0x100000); }, WiiuOpen::Damaged);
     discCase("disc-content", [&](Bytes& im) { im[kGmVolume + 0x8000 * 4 + 100] ^= 1; }, WiiuOpen::Damaged);
+    // the H3 lists' size and offsets: past the header's own end, backwards, past the image
+    discCase("disc-h3-size", [&](Bytes& im) { Put32(im, kGmVolume + 12, 16u << 20); }, WiiuOpen::Damaged);
+    for (const uint32_t bad : { 0xFFFFFFFFu, 0x7FFFFFFFu, 0x1000u, 0u })
+        discCase(("disc-h3-end" + std::to_string(bad)).c_str(), [&](Bytes& im) { Put32(im, kGmVolume + 64 + 12, bad); }, WiiuOpen::Damaged);
+
+    // discs built another way: installed, or the expected answer
+    auto built = [&](const std::string& name, const std::vector<const Title*>& titles, const DiscOptions& o, WiiuOpen expect,
+                     const Title* same = nullptr, const NamedKeys* with = nullptr, uint64_t id = 0) {
+        const fs::path dir = g_root / name, out = g_root / (name + "-game");
+        WriteFile(dir / "game.wud", BuildDisc(titles, discKey, o));
+        WriteFile(dir / "game.key", discKey);
+        const WiiuOpenResult rr = WiiuPlain_Install(dir / "game.wud", out, with ? with : &keys, nullptr, {}, id);
+        if (rr.what != expect) std::printf("  %s: %d %s\n", name.c_str(), (int)rr.what, rr.message.c_str());
+        CHECK(rr.what == expect && (expect == WiiuOpen::Plain ? SameFiles(same ? *same : t, out) : NothingLeft(out)));
+        fs::remove_all(dir);
+        return rr;
+    };
+    // the H3 lists in any order: the TMD's hash finds the right one
+    DiscOptions o;
+    for (auto order : { DiscOptions::SameIndex, DiscOptions::Backwards, DiscOptions::Padded })
+    {
+        o.h3 = order;
+        built("disc-h3-order" + std::to_string(order), { &t }, o, WiiuOpen::Plain);
+    }
+    // both readings of what follows a 0x10000 edge: in the TMD, in the ticket's key, in its title ID, in the table
+    int k = 0;
+    for (const size_t tikAt : { (size_t)0, (size_t)0x10000 - 0x1C0, (size_t)0x10000 - 0x1E0 })
+        for (const bool chained : { false, true })
+        {
+            o = {};
+            o.tikAt = tikAt;
+            o.chained = chained;
+            const std::string name = "disc-edge" + std::to_string(++k);
+            built(name, { &t }, o, WiiuOpen::Plain);
+            built(name + "-wrong", { &t }, o, WiiuOpen::AskKeyFile, nullptr, &wrong);   // (still told apart from a wrong value)
+        }
+    o = {};
+    o.chainedTable = true;
+    built("disc-table", { &t }, o, WiiuOpen::Plain);
+    // a TMD over its limit in the SI partition, though the image holds that many bytes; too many titles
+    o = {};
+    o.tmdSize = (1u << 20) + 1;
+    built("disc-si-tmd", { &t }, o, WiiuOpen::Damaged);
+    o = {};
+    o.emptyTitles = 239;
+    built("disc-si-many", { &t }, o, WiiuOpen::Plain);
+    o.emptyTitles = 240;
+    built("disc-si-toomany", { &t }, o, WiiuOpen::Damaged);
+
+    // several titles on one disc: never a silent choice, never an update as the game
+    auto named = [&](const char* seed, uint64_t id, const std::string& xml) {
+        Title n = MakeTitle(seed);
+        n.common = t.common;
+        n.titleId = id;
+        for (TitleFile& f : n.files)
+            if (f.path == "meta/meta.xml") f.data = Bytes(xml.begin(), xml.end());
+        Build(n);
+        return n;
+    };
+    const Title first = named("first", 0x0005000010ABCD01ull, "<menu><longname_ja type=\"string\">\xE3\x82\xB2</longname_ja><longname_en type=\"string\">Made Up\nOne &amp; &lt;Only&gt;</longname_en></menu>");
+    const Title second = named("second", 0x0005000010ABCD02ull, "no names here");
+    const Title update = named("update", 0x0005000E10ABCD01ull, "<longname_en>Update</longname_en>");
+    const Title addOn = named("add-on", 0x0005000C10ABCD01ull, "<longname_en>Add-on</longname_en>");
+    const Title demo = named("demo", 0x0005000210ABCD01ull, "<longname_en>Demo</longname_en>");
+    o = {};
+    r = built("discs-two", { &first, &second, &update }, o, WiiuOpen::AskTitle);
+    CHECK(r.titles.size() == 2 && r.titles[0].id == first.titleId && r.titles[0].name == "Made Up One & <Only>" &&
+          r.titles[1].id == second.titleId && r.titles[1].name.empty() && r.message == "This disc image holds more than one game. Choose one.");
+    built("discs-two-1", { &first, &second, &update }, o, WiiuOpen::Plain, &first, nullptr, first.titleId);
+    built("discs-two-2", { &first, &second, &update }, o, WiiuOpen::Plain, &second, nullptr, second.titleId);
+    r = built("discs-two-other", { &first, &second, &update }, o, WiiuOpen::AskTitle, nullptr, nullptr, update.titleId);
+    CHECK(r.titles.size() == 2 && r.message.find("isn't on this disc") != std::string::npos);
+    built("discs-two-wrong", { &first, &second }, o, WiiuOpen::AskKeyFile, nullptr, &wrong);
+    built("discs-update-first", { &update, &addOn, &second }, o, WiiuOpen::Plain, &second);
+    built("discs-update-only", { &update, &addOn }, o, WiiuOpen::Refused);
+    built("discs-update-chosen", { &update }, o, WiiuOpen::Refused, nullptr, nullptr, update.titleId);
+    built("discs-demo", { &demo }, o, WiiuOpen::Plain, &demo);
+    r = built("discs-one-other", { &first }, o, WiiuOpen::AskTitle, nullptr, nullptr, second.titleId);
+    CHECK(r.titles.size() == 1);
 }
 #endif
 

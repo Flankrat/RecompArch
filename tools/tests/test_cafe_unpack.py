@@ -31,14 +31,15 @@ class UnpackTest(unittest.TestCase):
             open(path, 'wb').close()
         return path
 
-    def unpack(self, game, installer=None, key_file=None, fails=False):
+    def unpack(self, game, installer=None, key_file=None, fails=False, title=None):
         def run(command, **_):
             self.calls.append(command)
             if not fails:
                 os.makedirs(os.path.join(command[2], 'code'))
                 os.makedirs(os.path.join(command[2], 'content'))
             return subprocess.CompletedProcess(command, int(fails), 'AskKeyFile: a made-up answer\n', '')
-        options = types.SimpleNamespace(game=game, out=os.path.join(self.temp.name, 'out'), installer=installer, key_file=key_file)
+        options = types.SimpleNamespace(game=game, out=os.path.join(self.temp.name, 'out'), installer=installer, key_file=key_file,
+                                        title=title)
         with mock.patch.object(build_cafe_game.subprocess, 'run', run):
             return build_cafe_game.unpack(options)
 
@@ -56,8 +57,8 @@ class UnpackTest(unittest.TestCase):
         target = os.path.join(self.temp.name, 'out', 'game')
         expected = os.path.join(target, 'code'), os.path.join(target, 'content')
         title = os.path.dirname(self.path('title', 'TITLE.TMD'))
-        self.assertEqual(self.unpack(title, 'installer', 'my.key'), expected)
-        self.assertEqual(self.calls, [['installer', title, target, '--key-file', 'my.key']])
+        self.assertEqual(self.unpack(title, 'installer', 'my.key', title='0005000010ABCDEF'), expected)
+        self.assertEqual(self.calls, [['installer', title, target, '--key-file', 'my.key', '--title', '0005000010ABCDEF']])
         self.assertEqual(self.unpack(self.path('game.wux'), 'installer'), expected)   # (already installed there)
         self.assertEqual(len(self.calls), 1)
 
