@@ -50,6 +50,7 @@
 #include "../input/xbox_mapping.h"
 
 #include <imgui.h>
+#include <imgui_internal.h>   // (ImGui::GetFocusID: where the keyboard's cursor is)
 #include <imgui_impl_dx11.h>
 #include <atomic>
 #include <cfloat>
@@ -226,6 +227,8 @@ struct State
     GameListView view = GameListView::List;
     char filter[64] = {};                  // the list's search box
     std::string console;                   // only this console's games are listed (the list beside them); "": all
+    bool toConsoles = false;               // the cursor goes to that list (Left from the games)
+    ImGuiID leftFrom = 0;                  // the game Left was pressed on in the last frame
     int showTab = -1;                      // a tab of the chosen game to open next frame (0 Play, 1 Settings, 2 Mods)
     fs::path data;                  // the chosen one (gameDir itself while nothing is installed)
     DataStatus status = DataStatus::Missing;   // what the quick check found there
@@ -2023,6 +2026,11 @@ void DrawConsoleList(State& st, const std::map<std::string, int>& consoles)
         ImGui::PushID(label);
         const bool on = st.console == console;
         if (ImGui::Selectable("##console", on)) st.console = console;
+        if (on && st.toConsoles)
+        {
+            ImGui::SetKeyboardFocusHere(-1);
+            st.toConsoles = false;
+        }
         const bool lit = ImGui::IsItemHovered() || ImGui::IsItemFocused();   // (grey on the bright highlight can't be read)
         // the number at the right, the name cut before it
         const std::string n = std::to_string(games);
@@ -2080,15 +2088,22 @@ void DrawLibrary(State& st, bool& play)
     const std::map<std::string, int> consoles = ConsolesWithGames(st);
     const bool side = g_config.consoleList && consoles.size() >= kConsoleListFrom;
     if (!side || !consoles.count(st.console)) st.console.clear();   // (its last game is gone, or the list is hidden)
-    if (side && ImGui::GetContentRegionAvail().x < ImGui::GetFontSize() * 40)
+    const bool beside = side && ImGui::GetContentRegionAvail().x >= ImGui::GetFontSize() * 40;
+    if (side && !beside)
         DrawConsoleChoice(st, consoles);
-    else if (side)
+    else if (beside)
     {
         DrawConsoleList(st, consoles);
         ImGui::SameLine();
     }
     GameListAction act = GameList_Draw(st.list, current, st.view, st.filter, *st.filter ? "" : st.console.c_str(), 0,
                                        ImGui::GetContentRegionAvail().y);
+    // Left from the games goes to the consoles beside them, onto the one chosen. (By itself the cursor
+    // finds only what lies beside the middle part of the games, and a list of 5 to 10 consoles ends
+    // above it.) From a game only when Left has no other game to go to.
+    const bool left = beside && (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) || ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft));
+    st.toConsoles = beside && ((left && act.framed) || (st.leftFrom && act.inside && ImGui::GetFocusID() == st.leftFrom));
+    st.leftFrom = left && act.inside ? ImGui::GetFocusID() : 0;
     bool busy = st.verifying || BuildingShown(st);
     // (no switching while a check or build of the chosen game runs)
     int pick = act.selected >= 0 ? act.selected : act.activated >= 0 ? act.activated : act.properties >= 0 ? act.properties : -1;
