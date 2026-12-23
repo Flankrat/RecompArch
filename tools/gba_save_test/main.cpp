@@ -152,6 +152,22 @@ static void Alone(const fs::path& dir)
         Check(File(q) == grown, "and in the file");
     }
 
+    // A map larger than the file doesn't grow it: an 8 KB map over a 512-byte EEPROM save stays 512 bytes (rev-gb9's case)
+    const fs::path e = dir / "eeprom.sav";
+    Put(e, Bytes(512, 0x11));
+    vf = GbaSave_Open(e);
+    if (vf)
+    {
+        uint8_t* room = (uint8_t*)vf->map(vf, 0x2000, MAP_WRITE);
+        room[0] = 0x22;
+        vf->sync(vf, room, 0x2000);
+        Check(vf->size(vf) == 512, "an 8 KB map over a 512-byte save: still 512 bytes");
+        vf->close(vf);
+        Bytes small(512, 0x11);
+        small[0] = 0x22;
+        Check(File(e) == small, "and the file too, with the change in it");
+    }
+
     Put(dir / "big.sav", Bytes((1 << 20) + 1, 7));
     Check(!GbaSave_Open(dir / "big.sav") && fs::file_size(dir / "big.sav") == (1 << 20) + 1, "a file too big for a save is left alone");
     Check(!GbaSave_Open(dir), "a folder is no save");

@@ -184,9 +184,9 @@ ssize_t WriteAt(VFile* vf, const void* buffer, size_t size)
 void* Map(VFile* vf, size_t size, int flags)
 {
     if (!size || size > kRoom) return nullptr;
-    // (a map larger than the file doesn't make the file larger, as with mGBA's own files: mGBA truncates first where it wants more,
-    // and maps the 8 KB EEPROM's room over a 512-byte EEPROM file on purpose (mGBA src/gba/savedata.c: the
-    // EEPROM map without a truncate, when the file holds a small EEPROM), which must stay 512 bytes)
+    // (a map larger than the file doesn't make the file larger. Under mGBA it never comes to that: src/gba/savedata.c truncates the
+    // file to the size it wants before every larger map. And mGBA's own files don't grow from a map either (a mapped file keeps its
+    // length), so this file behaves the same; growing is Truncate's job)
     if (flags & MAP_WRITE) return Of(vf)->room.get();
     uint8_t* copy = new (std::nothrow) uint8_t[size];   // whatever is written there isn't kept
     if (copy) memcpy(copy, Of(vf)->room.get(), size);
