@@ -140,7 +140,10 @@ mesen_fetch(mesen_nes_cpp
     7d6323ced968b206cc4b0fb024a9bb58d139af398728cabdd085a26f8c0b6cec  Utilities/miniz.h
     ec7fb5d581b4cf5541b2a15f40092a78243c5d90fa318f8cddf5adf794655482  Utilities/pch.h
     bcee684e5b2180e385ed164774225d59c0d5c4525dd193846ffbdf1f292cee7d  Utilities/safe_ptr.h
+    8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903  LICENSE
 )
+# MesenCE's licence (GPL-3.0), shipped in out/licenses beside the program that has the NES in it (CMakeLists.txt)
+set(RECOMP_MESEN_LICENSE ${MESEN_DIR}/LICENSE)
 # These names lead to files of ours: what the chips ask of the rest of MesenCE
 set(mesen_nes_names ${MESEN_DIR}/ours_nes)
 foreach(name NES/NesConsole.h NES/NesCpu.h NES/NesControlManager.h NES/NesSoundMixer.h NES/Epsm.h NES/NesDefaultVideoFilter.h
@@ -153,14 +156,23 @@ foreach(name NES/HdPacks/HdNesPpu.h NES/HdPacks/HdBuilderPpu.h NES/Input/DatachB
     file(CONFIGURE OUTPUT ${mesen_nes_names}/${name} CONTENT "#include \"nes_left_out.h\"\n" @ONLY)
 endforeach()
 
+# The helpers the SNES uses too are built once, in retro_mesen_common
+include(${CMAKE_CURRENT_LIST_DIR}/mesen_common.cmake)
+list(FILTER mesen_nes_cpp EXCLUDE REGEX "${MESEN_COMMON_REGEX}")
+
 set(mesen_nes_ours ${CMAKE_SOURCE_DIR}/runtime/retro_mesen)
 add_library(retro_mesen_nes STATIC EXCLUDE_FROM_ALL ${mesen_nes_ours}/nes_machine.cpp ${mesen_nes_ours}/nes_boards.cpp
             ${mesen_nes_cpp} ${CMAKE_SOURCE_DIR}/runtime/nes/nes_file.c)
+target_link_libraries(retro_mesen_nes PRIVATE retro_mesen_common)
 add_dependencies(retro_mesen_nes recomparch_m6502_interp)
 target_include_directories(retro_mesen_nes PUBLIC ${mesen_nes_ours} ${CMAKE_SOURCE_DIR}/runtime
     PRIVATE ${mesen_nes_names} ${MESEN_DIR}/Core ${MESEN_DIR} ${MESEN_DIR}/Utilities ${M6502_GEN})
 set_target_properties(retro_mesen_nes PROPERTIES CXX_STANDARD 20)
 set_source_files_properties(${mesen_nes_ours}/nes_boards.cpp PROPERTIES COMPILE_OPTIONS "-w") # (only MesenCE's boards in it)
+include(${CMAKE_CURRENT_LIST_DIR}/retro.cmake)
+add_library(recomp_nes STATIC EXCLUDE_FROM_ALL ${mesen_nes_ours}/nes_family.cpp) # the hub's family on top of it
+target_link_libraries(recomp_nes PRIVATE retro_mesen_nes PUBLIC recomp_retro)
+recomp_retro_options(recomp_nes)
 if(MSVC_FRONTEND)
     target_compile_options(retro_mesen_nes PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/EHsc> /utf-8)
     target_compile_definitions(retro_mesen_nes PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
