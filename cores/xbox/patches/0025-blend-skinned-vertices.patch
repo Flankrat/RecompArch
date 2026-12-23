@@ -7,7 +7,7 @@ the normal are now blended by the weights into eye space first. Odd modes carry 
 matrices (the last is what is missing to 1), even modes all of them.
 Only when the host asks for it (nv2a_console_fixes, patch 0021); without it nothing changes.
 diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
-index e0f9be5..7a27fc4 100644
+index 8e8c2b2..34edaa7 100644
 --- a/src/kernel/nv2a_pb_exec.c
 +++ b/src/kernel/nv2a_pb_exec.c
 @@ -1928,7 +1928,7 @@ static int batch_is_ffp(void)

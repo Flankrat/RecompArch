@@ -149,11 +149,11 @@ int MotionService::Tick(const RaMotionTick& tick, RaMotionOut& out)
 
         // the body: posed, then eased (races) or steadied (a pointed menu hand)
         Joints pose = p.poser.Pose(tick.scene, p.race.Actions(), p.hand, i, seconds);
-        if (racing && players == 2)
-        {
-            const float dx = i == 0 ? -kPlayerSpacing : kPlayerSpacing;
-            for (Vec3& v : pose) v.x += dx;
-        }
+        // two players stand side by side, player 1 on the -x side: a game that sorts people by
+        // where they stand takes that one as its first player (Free Riders does: its body records
+        // hold x mirrored, and of two the greater is first; with both in one spot it took player 2)
+        const float dx = players < 2 ? 0.0f : i == 0 ? -kPlayerSpacing : kPlayerSpacing;
+        for (Vec3& v : pose) v.x += dx;
         if (racing) p.joints = p.smoother.Step(pose, seconds);
         else
         {
@@ -178,7 +178,7 @@ int MotionService::Tick(const RaMotionTick& tick, RaMotionOut& out)
         if (m.hand_raised)
         {
             const Vec3 h = p.joints[joint::hand_right];
-            const auto c = MenuHand::CursorForHand(h.x, h.y);
+            const auto c = MenuHand::CursorForHand(h.x - dx, h.y);   // (the law is for a body at x 0)
             m.cursor_x = c[0], m.cursor_y = c[1];
             const bool still = std::fabs(c[0] - p.lastCursor[0]) < 1.0f && std::fabs(c[1] - p.lastCursor[1]) < 1.0f;
             p.stillSeconds = still ? p.stillSeconds + seconds : 0.0f;

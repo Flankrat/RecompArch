@@ -8,7 +8,7 @@ microseconds and the batch count, for frame rates, 1 % lows and stutters.
 nv2a_pb_frame_count tells a host's test aid how many frames the game has finished, and the last one's batches.
 Without these switches the clock isn't read.
 diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
-index c0eae06..69744e5 100644
+index c0eae06..0419fd5 100644
 --- a/src/kernel/nv2a_pb_exec.c
 +++ b/src/kernel/nv2a_pb_exec.c
 @@ -42,6 +42,7 @@
@@ -405,11 +405,16 @@ index c0eae06..69744e5 100644
      s_reg[(method & 0x1FFCu) / 4] = param;
      nv2a_vsh_constant_word(param);
      return 1;
-@@ -4343,8 +4661,13 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4343,8 +4661,18 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          s_gpu.min_x = s_gpu.min_y = 1e30f;
          s_gpu.max_x = s_gpu.max_y = -1e30f;
      }
 -    if (subch == 0)                        /* the 3D class's register file */
++    /* (what a surface holds goes in before a clear: where a graphics card
++     * draws, memory still holds an older picture after it, and written at the
++     * first draw that picture would undo the clear in the replay) */
++    if (s_cap.state == 2 && subch == 0 && method == NV097_CLEAR_SURFACE)
++        cap_surface(1);
 +    /* (an END goes in after the pages its draw reads: see SET_BEGIN_END) */
 +    if (s_cap.state == 2 && !(subch == 0 && method == NV097_SET_BEGIN_END && !param))
 +        cap_word(subch, method, param);
@@ -420,7 +425,7 @@ index c0eae06..69744e5 100644
      /* Bring-up: the first parameters each surface method carries. A wrong
       * pitch or clip is indistinguishable from a method never arriving unless
       * the values are visible. Cached: this runs for every method, and an
-@@ -4530,6 +4853,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4530,6 +4858,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                      param, s_gpu.color_offset, s_gpu.clip_w, s_gpu.clip_h,
                      s_gpu.clear_color, 10);
          clear_surface(param);
@@ -429,7 +434,7 @@ index c0eae06..69744e5 100644
          if (param & 0x01)                         /* Z */
              zbuf_clear();
          if (param & 0x02)                         /* stencil */
-@@ -4552,6 +4877,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4552,6 +4882,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                  draw_inline_array();
              else
                  draw_primitive();
@@ -438,7 +443,7 @@ index c0eae06..69744e5 100644
              s_gpu.prim = 0;
              s_gpu.inline_count = 0;
              s_gpu.imm_count = 0;
-@@ -4703,6 +5030,13 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4703,6 +5035,13 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                      dump_surface_bmp();
              }
          }

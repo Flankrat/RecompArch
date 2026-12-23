@@ -106,7 +106,8 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `runtime/psp/vfpu_math.cpp` | `Core/MIPS/MIPSVFPUUtils.cpp` (`vfpu_dot`, `vfpu_sin` and the other functions with their tables, `vrnd_*`, `vfpu_h2f`, `vfpu_f2h`; by fp64 and PPSSPP's authors, from measurements on PSPs) | ported: the arithmetic and tables unchanged, on float bits instead of floats, only the portable dot product |
   | `runtime/psp/vfpu_ops.h` | `Core/MIPS/InterpreterVFPU.cpp`, `MIPSVFPUUtils.cpp` (`vfpu_mul`, `vfpu_div`, `vfpu_minmax_key`); `docs/cpu-equivalence.md` (what a PSP gives for NaNs and denormals) | adapted: one function per operation |
   | `tools/mips/vfpu.py` | `Core/MIPS/InterpreterVFPU.cpp`, `MIPSVFPUUtils.cpp` (register numbering), `MIPSTables.cpp` (encodings) | adapted: writes C at build time; which registers and prefixes each vector instruction uses |
-  | `tools/mips/allegrex.py` | `Core/MIPS/MIPSTables.cpp`, `MIPSCodeUtils.h` (`AllegrexBitOp`) | reference only: which words mean which instruction |
+  | `tools/mips/allegrex.py` | `Core/MIPS/MIPSTables.cpp`, `MIPSCodeUtils.h` (`AllegrexBitOp`), `Interpreter.cpp` | follows: which words mean which instruction, what each does in odd cases (division by zero, control registers), how many cycles it costs, after which branches the clock is looked at |
+  | `runtime/psp/fpu_ops.h`, `allegrex_ops.h` | `docs/cpu-equivalence.md`, `Core/MIPS/Interpreter.cpp` | reference only: the float unit's rules for NaNs, rounding and tiny numbers, and what a division by zero leaves behind |
   | `tools/psp/prx.py` | `Core/ELF/ElfReader.cpp` (`LoadInto`, `LoadRelocations`, `LoadRelocations2`), `Core/HLE/sceKernelModule.cpp` (the import and export tables) | ported to Python; it also writes down every relocated place |
   | `tools/psp/pbp.py` | `Core/ELF/PBPReader.h` | reference only: the order of a package's parts |
   | `tools/tests/data/psp_golden.json` | PPSSPP run on this project's own made-up instructions and programs | checksums of its results |
@@ -162,6 +163,14 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   (`runtime/family/family.h`, `runtime/motion/motion_voice.*`, `motion_depth.*`,
   `motion_service.*`); no FRR code is in `cores/`, `family.h` or `recipes/`. Nothing comes from
   the "No Kinect Patch".
+- **[melonDS](https://github.com/melonDS-emu/melonDS)** by Arisotura and the melonDS team
+  (GPL-3.0-or-later): the reference for how the Nintendo DS behaves (in preparation, not in the program
+  yet). The melonDS team has no part in RecompArch and doesn't support it.
+
+  | RecompArch | melonDS (`src/...`) | How |
+  |---|---|---|
+  | `tools/arm/v5te.py` (BKPT raises the undefined instruction exception; LDRD into its own base register keeps the loaded value) | `ARM_InstrTable.h`, `ARMInterpreter_LoadStore.cpp` (`A_LDRD`) (commit 068ef39) | follows: these two behaviours, in code of RecompArch's own |
+
 - **[Cemu](https://github.com/cemu-project/Cemu)** by the Cemu contributors (MPL-2.0): the base of the
   Wii U support in preparation (not in the program yet). Files taken from it stay under the MPL-2.0; each
   says so at its top, with the file it comes from and what was changed (commit cf79c58):
@@ -364,6 +373,17 @@ the flags of INIR and its kin while they repeat (`z80_block_again` in `runtime/z
 [MAME](https://github.com/mamedev/mame)'s `z80.cpp` by Juergen Buchmueller (BSD-3-Clause; its text is in the file). Checked
 with [SingleStepTests/z80](https://github.com/SingleStepTests/z80) (MIT), which isn't part of the repository.
 
+### NEC V810 (in development, `tools/v810/`, `runtime/v810/`)
+
+The V810 front end (the Virtual Boy's processor) is written for RecompArch; no emulator code is in it. Not in a release
+yet: only `recomparch_v810_test` uses it. What an instruction does follows the *Virtual Boy Sacred Tech Scroll* by Guy
+Perfect. Three things it leaves open were settled by reading two emulators, and the comments name the places: how a float
+result of zero sets the flags and where a bit search stops
+([Beetle VB](https://github.com/libretro/beetle-vb-libretro), that is Mednafen's Virtual Boy with David Tucker's V810,
+GPL-2.0-or-later), the same search and the time bit strings take ([MAME](https://www.mamedev.org/)'s V810 by Tomasz Slanina
+and Angelo Salese, BSD-3-Clause, which quotes NEC's tables). That an overflowing float result keeps its exponent less 192
+follows Mednafen too. The finished front end was compared with both, instruction by instruction, outside the repository.
+
 ## Game patches (recipes)
 
 - **[Slippi](https://slippi.gg)**: Melee's game options are Slippi's Gecko codes, from
@@ -407,6 +427,17 @@ documentation.
   input mapping and real Wii Remote support (planned).
 - [N64Recomp](https://github.com/N64Recomp/N64Recomp) and [RT64](https://github.com/rt64/rt64)
   (MIT): planned base of the N64 support.
+- [KallistiOS](https://github.com/KallistiOS/KallistiOS) (KOS License, BSD-like): the open-source
+  Dreamcast library. Its headers are the reference for what the hardware's registers mean
+  (runtime/dreamcast); no code is taken from it.
+- [Flycast](https://github.com/flyinghead/flycast) (GPL-2.0-or-later where its files name a version): the
+  reference emulator for the Dreamcast support in preparation. No Flycast code is in RecompArch so far.
+  Seven numbers in `runtime/dreamcast` are credited to it (commit ec8e7148): the processor's name
+  (`core/hw/sh4/modules/ccn.cpp`), the graphics chip's name and two start values of its picture timing
+  (`core/hw/pvr/pvr_regs.cpp`), and three words by which controllers and memory units describe themselves
+  (`core/hw/maple/maple_devs.cpp`).
+- [MAME](https://www.mamedev.org/) `src/mame/sega/powervr2.cpp` (Olivier Galibert, BSD-3-Clause): what the
+  forms of the Dreamcast's scan line interrupt mean; written new.
 - Delfinovin: GameCube adapter to XInput
   bridge supported without admin rights (planned).
 

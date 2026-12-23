@@ -5,7 +5,7 @@ cores/xbox/CMakeLists.txt. SET_SURFACE_FORMAT knows two
 into such a surface and laid over the scene, had green and red walls.
 Only when the host asks for it (nv2a_console_fixes, patch 0021); without it nothing changes.
 diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
-index 4d8e696..a0ffa86 100644
+index 5929978..cfb1b49 100644
 --- a/src/kernel/nv2a_pb_exec.c
 +++ b/src/kernel/nv2a_pb_exec.c
 @@ -637,6 +637,7 @@ static int fetch_attr(const VertexAttr *a, uint32_t index, float out[4])
