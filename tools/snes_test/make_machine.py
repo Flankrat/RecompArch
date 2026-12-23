@@ -13,6 +13,8 @@ nothing from a console:
   talk     lets the two processors talk without a pause and depends on every cycle of both. It uses what makes recompiling
            hard: changing register widths, jumps through tables, code in RAM, transfers that stop the processor, and a
            sound program that writes over itself
+And three without sound, run interpreted only: edge_dma, edge_hdma, edge_start move an interrupt one dot a picture past
+the cycle a memory transfer starts in (see edge()).
 """
 
 import argparse
@@ -82,8 +84,9 @@ def begin():
     return r
 
 
-def end(r, title):
-    """The interrupt (count, wait until the pads are read, keep them), the letter, the header with its sums."""
+def end(r, title, irq=None):
+    """The interrupt (count, wait until the pads are read, keep them), the letter, the header with its sums; `irq`: where the
+    native IRQ goes (else to an STP)."""
     r.to(0x8800).put(0x48, 0xE6, 0x10, "=on", 0xAD, 0x12, 0x42, 0x4A, 0x90, "~on", "=off", 0xAD, 0x12, 0x42, 0x4A, 0xB0, "~off")
     r.put(0xAD, 0x18, 0x42, 0x85, 0x12, 0xAD, 0x19, 0x42, 0x85, 0x13, 0x68, 0x40)       # LDA 4218, STA 12, ..., PLA, RTI
     r.to(0x9000).put(*[0xFF, 0x00] * 8)
@@ -93,6 +96,8 @@ def end(r, title):
     r.to(0xFFE0).put(0xDB, 0xDB, 0xDB, 0xDB)
     r.to(0x8880).put(0xE6, 0x2E, 0x40)                      # the interrupt in the old mode: INC 2E, RTI
     r.to(0xFFEA).put(0x00, 0x88)
+    if irq:
+        r.to(0xFFEE).put(irq & 255, irq >> 8)
     r.to(0xFFFA).put(0x80, 0x88)
     r.to(0xFFFC).put(0x00, 0x80)
     total = sum(r.done()) & 0xFFFF
@@ -162,6 +167,53 @@ def talk():
     return end(r, "RECOMPARCH TALK")
 
 
+def edge(kind):
+    """64 pictures, one a step: an interrupt (line 100, or line 0) comes one dot later each time, past the cycle a memory
+    transfer starts in. What was seen goes to 7E:1000 + 4 x step. A transfer hides the interrupt lines only in the cycle it
+    starts in (runtime/retro_mesen/snes_machine.cpp, SnesCpu::Sync), so an interrupt is taken one cycle or instruction later
+    there and nowhere else.
+      dma    the processor runs: asks for a transfer (MDMAEN) and goes on; the IRQ handler keeps the dot it began at and
+             where it came from (its return address)
+      hdma   the processor sleeps (WAI with I set) while the line's HDMA starts; it keeps the dot it woke at and the line
+      start  the same at the start of a picture with no HDMA channel on: that asks for a transfer that never comes, and
+             hides nothing"""
+    r = begin()
+    r.set(0x4300, 0x00), r.set(0x4301, 0x80)                # transfer 0: to the RAM port (2180), from 00:9000
+    r.set(0x2181, 0x00), r.set(0x2182, 0x40), r.set(0x2183, 0x00)   # to 7E:4000
+    if kind == "hdma":                                      # HDMA 1: every line a byte to 2132 (the colour added)
+        r.set(0x4310, 0x00), r.set(0x4311, 0x32), r.set(0x4312, 0x00), r.set(0x4313, 0x91), r.set(0x4314, 0x00), r.set(0x420C, 2)
+    r.set(0x4209, 0 if kind == "start" else 100), r.set(0x420A, 0), r.set(0x4208, 0)
+    r.set(0x4200, 0x30)                                     # IRQ at a line and dot; no NMI, no pads
+    r.put(0x64, 0x30, 0xA2, 0x00, 0x00)                     # STZ 30 (the step), LDX #0
+    r.put("=loop")
+    base = {"dma": 120, "hdma": 250, "start": 0}[kind]
+    if kind == "dma":
+        r.set(0x4207, 20)                                   # wake at dot 20 of line 100; from there all is the same each time
+        r.put(0xAD, 0x11, 0x42, 0xCB, 0xAD, 0x11, 0x42)     # LDA 4211 (line down), WAI, LDA 4211
+    r.put(0xA5, 0x30, 0x18, 0x69, base, 0x8D, 0x07, 0x42)   # LDA 30, CLC, ADC #base, STA 4207: the dot of the interrupt
+    r.put(0xA9, 0x00, 0x69, 0x00, 0x8D, 0x08, 0x42)         # LDA #0, ADC #0, STA 4208: its ninth bit
+    if kind == "dma":
+        r.set(0x4305, 4)                                    # 4 bytes
+        r.put(0x58, *[0xEA] * 21)                           # CLI, NOP ... (to dot 150 or so)
+        r.set(0x420B, 1)                                    # the transfer
+        r.put(*[0xEA] * 48, 0x78)                           # NOP ... (each at its own place), SEI
+    else:
+        r.put(0xAD, 0x11, 0x42, 0xCB)                       # LDA 4211, WAI (I is set: it wakes and goes on)
+        r.put(0xAD, 0x37, 0x21, 0xAD, 0x3F, 0x21)           # LDA 2137 (keep the counters), LDA 213F
+        r.put(0xAD, 0x3C, 0x21, 0x9D, 0x00, 0x10, 0xAD, 0x3C, 0x21, 0x29, 0x01, 0x9D, 0x01, 0x10)   # the dot to 1000,X
+        r.put(0xAD, 0x3D, 0x21, 0x9D, 0x02, 0x10, 0xAD, 0x3D, 0x21, 0x29, 0x01, 0x9D, 0x03, 0x10)   # the line to 1002,X
+    r.put(0xE6, 0x30, 0xE8, 0xE8, 0xE8, 0xE8, 0xE0, 0x00, 0x01, 0xF0, 0x03, 0x4C, "loop")      # INC 30, 4 x INX, CPX #0100, BEQ, JMP loop
+    r.put("=stop", 0x80, 0xFE)                              # BRA here
+    # The IRQ keeps A: it can come between LDA #1 and STA 420B, and with A changed (4211's 80 + open bus 42 = C2) that STA
+    # would start transfers 1, 6 and 7 with their 64 KB counts, which stops the processor for frames (as a console would).
+    r.to(0x8900).put(0x2C, 0x37, 0x21, 0x48, 0xAD, 0x3F, 0x21)  # the IRQ: BIT 2137 (keep the counters, A untouched), PHA
+    r.put(0xAD, 0x3C, 0x21, 0x9D, 0x00, 0x10, 0xAD, 0x3C, 0x21, 0x29, 0x01, 0x9D, 0x01, 0x10)       # the dot
+    r.put(0xA3, 0x03, 0x9D, 0x02, 0x10, 0xA3, 0x04, 0x9D, 0x03, 0x10)                               # where it came from (A is at 1,S)
+    r.put(0xAD, 0x11, 0x42, 0x68, 0x40)                     # LDA 4211, PLA, RTI
+    r.to(0x9100).put(0xFF, *range(127), 0xFF, *range(127), 0)       # HDMA: 127 lines a byte each, twice
+    return end(r, "RECOMPARCH EDGE", irq=0x8900)
+
+
 def voice(p, pitch=0x10):
     for reg, v in ((0x6C, 0x20), (0x5C, 0), (0x0C, 0x7F), (0x1C, 0x7F), (0x2C, 0), (0x3C, 0), (0x4D, 0), (0x3D, 0), (0x2D, 0),
                    (0x5D, 3), (0x00, 0x7F), (0x01, 0x40), (0x02, 0), (0x03, pitch), (0x04, 0), (0x05, 0), (0x07, 0x7F), (0x4C, 1)):
@@ -214,6 +266,8 @@ def main():
         images = [recompile.sound_file(bytes(0x200) + s + bytes(0x10000 - 0x200 - len(s)), [0x200]) for s in sounds]
         code, _ = recompile.recompile(rom, name, sounds=images)
         text.append(code)
+    for kind in ("dma", "hdma", "start"):                   # (interpreted only: the rule is the same for compiled code)
+        text.append(numbers("edge_%s_rom" % kind, edge(kind)))
     out.write_text("\n".join(text), encoding="utf-8", newline="\n")
 
 

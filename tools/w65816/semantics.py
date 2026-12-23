@@ -52,9 +52,6 @@ class Ctx(Lines):
     def relative(self, d, bits):   # the target of a relative jump
         raise NotImplementedError
 
-    def skip(self):                # leave out the operand byte
-        raise NotImplementedError
-
     def sleep(self, how):          # waiting or stopped
         raise NotImplementedError
 
@@ -72,6 +69,10 @@ class Ctx(Lines):
     def idle(self, n=1):
         for _ in range(n):
             self.cycle("w65816_idle(c);")
+
+    def second(self):
+        """The second and last cycle of an instruction without an operand."""
+        self.cycle("w65816_idle_or_read(c, %s);" % self.next_pc())
 
     def rd8(self, addr):
         return self.value("w65816_rd(c, %s)" % addr)
@@ -105,11 +106,16 @@ class Ctx(Lines):
             return "((c->d & 0xFF) ? (c->d + %s) & 0xFFFFu : c->d | ((%s) & 0xFFu))" % (off, off)
         return "((c->d + %s) & 0xFFFFu)" % off
 
-    def pointer(self, off, long=False):
-        """Two or three bytes out of the direct page: a data address."""
+    def pointer(self, off, long=False, one_page=False):
+        """Two or three bytes out of the direct page: a data address. one_page: in emulation the second byte comes from
+        the same 256 bytes as the first, wherever D points."""
         old = not long
-        lo = self.rd8(self.in_direct(off, old))
-        hi = self.rd8(self.in_direct("%s + 1" % off, old))
+        if one_page and self.emulation:
+            at = self.temp(self.in_direct(off), "at")
+            lo, hi = self.rd8(at), self.rd8("(%s & 0xFF00u) | ((%s + 1) & 0xFFu)" % (at, at))
+        else:
+            lo = self.rd8(self.in_direct(off, old))
+            hi = self.rd8(self.in_direct("%s + 1" % off, old))
         if long:
             bank = self.rd8(self.in_direct("%s + 2" % off, old))
             return self.temp("%s | %s << 8 | %s << 16" % (lo, hi, bank), "p")
@@ -148,7 +154,8 @@ class Ctx(Lines):
         elif way == "(d,X)":
             d = self.direct()
             self.idle()
-            ea = self.pointer("%s + c->x" % d)
+            # The 6502's way, and only here: bsnes (readDirectX) calls it a fault of the chip; MesenCE and snes-tests agree
+            ea = self.pointer("%s + c->x" % d, one_page=True)
         elif way in ("(d)", "(d),Y"):
             ea = self.pointer(self.direct())
             if way == "(d),Y":
@@ -409,17 +416,17 @@ def emit(insn, c):
         _block_move(c, name)
         return
     if name in SET_FLAG:
-        c.idle()
+        c.second()
         c.out(SET_FLAG[name])
     elif name in TRANSFER:
-        c.idle()
+        c.second()
         _transfer(c, name)
     elif name in ("INX", "INY", "DEX", "DEY"):
         r = name[2].lower()
-        c.idle()
+        c.second()
         c.set_nz(r, "c->%s %s 1u" % (r, "+" if name[0] == "I" else "-"))
     elif name in SHIFTS and way == "A":
-        c.idle()
+        c.second()
         c.set_a("w65816_%s(c, %s, %d)" % (name.lower(), c.reg("a"), c.m))
     elif name in SHIFTS:                    # read, change, write; the upper byte is written first
         at = c.address(way, write=True)
@@ -438,17 +445,18 @@ def emit(insn, c):
         c.idle()
         c.out("w65816_set_p(c, w65816_get_p(c) %s);" % ("| %s" % v if name == "SEP" else "& ~(uint32_t)%s" % v))
     elif name == "XCE":
-        c.idle()
+        c.second()
         c.out("w65816_xce(c);")
     elif name == "XBA":
         c.idle(2)
         c.out("c->a = (uint16_t)(c->a << 8 | c->a >> 8);")
         c.out("w65816_nz(c, c->a, 8);")
     elif name == "NOP":
-        c.idle()
-    elif name == "WDM":
-        c.idle()
-        c.skip()
+        c.second()
+    elif name == "WDM":                     # its second byte is read like any operand (bsnes, MesenCE)
+        v = c.imm()
+        if isinstance(v, str):
+            c.out("(void)%s;" % v)
     elif name in ("WAI", "STP"):            # w65816_asleep does the rest
         if name == "STP":
             c.idle()

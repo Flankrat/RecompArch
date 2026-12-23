@@ -75,6 +75,17 @@ static inline void w65816_poll(W65816* c)
     c->take = c->nmi_pending || (c->irq_line && !c->i);
 }
 
+/* The second and last cycle of an instruction without an operand (NOP, INX, TAX, ASL A and so on). If an interrupt was
+ * seen, the processor reads the next instruction's first byte for nothing instead of pausing, which can take longer
+ * (SNES: 8 clocks in a slow cartridge, not 6). bsnes (idleIRQ) and MesenCE (IdleOrRead) do the same. */
+static inline void w65816_idle_or_read(W65816* c, uint32_t next_pc)
+{
+    if (c->take)
+        w65816_rd(c, (uint32_t)c->pb << 16 | next_pc);
+    else
+        w65816_idle(c);
+}
+
 /* ---- the status register ---- */
 
 static inline uint32_t w65816_get_p(const W65816* c)

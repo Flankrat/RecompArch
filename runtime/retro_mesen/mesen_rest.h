@@ -229,6 +229,7 @@ private:
     SnesDmaController* _dma = nullptr;
     uint64_t _cycles = 0; // each one, whatever it takes: the multiplier counts them
     uint8_t _irq = 0, _nmi_delay = 0;
+    bool _transfer_next = false; // a transfer was asked for before the last cycle: it starts in the next one
     SnesClock _clock = {};
     uint32_t _back[8] = {}, _backs = 0; // where the last interrupts came
 };

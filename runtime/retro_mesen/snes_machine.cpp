@@ -70,7 +70,8 @@ void snes_sound_begin(Spc700* c, uint32_t at) { ((Spc*)c->user)->Begin((uint16_t
 void SnesCpu::ProcessCpuCycle()
 {
     _cycles++;
-    const bool stopped = _dma->HasPendingTransfer() && _dma->ProcessPendingTransfers();
+    const bool pending = _dma->HasPendingTransfer(), stopped = pending && _dma->ProcessPendingTransfers();
+    _transfer_next = pending && !stopped;
     if (_nmi_delay && --_nmi_delay == 0)
     {
         if (stopped)
@@ -82,9 +83,23 @@ void SnesCpu::ProcessCpuCycle()
 
 // The processor looks at the lines before an instruction's last cycle. MesenCE looks as that cycle begins, after a
 // transfer that starts there, and then not at all; so a transfer that is about to start hides the lines here too.
+// It starts in the second cycle after it was asked for: the first one is as if there were none. (With no channel on,
+// the start of a picture asks for one that never comes.)
+// Two cases MesenCE has that this doesn't model, both needing a register write within a cycle or two of another request:
+// two requests under one start delay (MDMAEN written next to an HDMA start, or next to the picture start's HDMA init with
+// channels on) run back to back in MesenCE, the second with the lines hidden; here _transfer_next is false after the cycle
+// the first ran in, so the lines stay open for the second. And the picture start with no channel on plus a DMA asked for
+// under the same delay: MesenCE does the init first, answers false and leaves the lines open; here DmaActive hides them.
+// tools/snes_test/machine_test.cpp (Edge) checks the cases that are modelled.
 void SnesCpu::Sync()
 {
-    const bool transfer = _dma->HasPendingTransfer();
+    bool transfer = _transfer_next && _dma->HasPendingTransfer();
+    if (transfer && !_dma->GetState().HdmaChannels)
+    {
+        transfer = false;
+        for (const DmaChannelConfig& c : _dma->GetState().Channel)
+            transfer |= c.DmaActive;
+    }
     Cpu.irq_line = _irq != 0 && !transfer;
     if (_nmi_delay == 1 && !transfer)
         _nmi_delay = 0, Cpu.nmi_pending = 1;
