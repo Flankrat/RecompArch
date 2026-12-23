@@ -112,7 +112,10 @@ fi
 play() {   # name kind file expected_raw
   local S="$W/ms_$1"; mkdir -p "$S"
   "$T" pack "$2" "$3" "$S/frames.bin" > /dev/null || { fail "$1 pack"; return; }
-  timeout 600 "$PLAY" "$EBOOT" "$S" "$PP/assets" 1200 > "$W/play_$1.out" 2>&1 || fail "$1: psp_play exit $?"
+  # (UBSan reports recover here and are judged below: one known report from the PSP family's file system,
+  # Common/StringUtils.h with a null pointer from sceIoDopen, has nothing to do with this library; at3play_check.sh does the same)
+  UBSAN_OPTIONS=halt_on_error=0:print_stacktrace=1 timeout 600 "$PLAY" "$EBOOT" "$S" "$PP/assets" 1200 > "$W/play_$1.out" 2>&1 \
+    || fail "$1: psp_play exit $?"
   grep -q '^done 1' "$S/acodec.txt" 2>/dev/null || { fail "$1: program didn't finish"; tail -5 "$W/play_$1.out"; return; }
   for want in "release_first 0" "checkneedmem 0" "getedram 0" "init 0" "bad 0" "release 0" "decode_after_release_negative 1"; do
     grep -qx "$want" "$S/acodec.txt" || fail "$1: '$want' missing ($(tr '\n' ' ' < "$S/acodec.txt"))"
