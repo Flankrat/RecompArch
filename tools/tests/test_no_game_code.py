@@ -23,6 +23,8 @@ MAX_GAP = 40   # characters between two words of a run (comments left out)
 # path (or folder, ending in /) -> why it may hold such words
 ALLOWED = {
     'recipes/gc/melee/options/': "Slippi's and Melee Unlocked's own patches (GPL-3.0, credited there), not the game's code",
+    'tools/ps2_test/fpu_pcsx2.inc': 'operands and results of the PlayStation 2\'s arithmetic, worked out with PCSX2\'s exact floats (GPL-3.0-or-later)',
+    'tools/ps2_test/vu_hardware.inc': 'operands and results of the vector units\' functions, recorded on a console by ps2autotests (ISC)',
     'tools/tests/arm_vectors.txt': 'random numbers in the registers of recorded ARM instructions; some rows read as PowerPC by chance',
     'tools/tests/data/psp_golden.json': 'checksums of made-up instructions run in PPSSPP (tools/tests/psp_vfpu_cases.py); some read as code by chance',
     'tools/tests/test_analysis_stamp.py': 'a small function with a jump table, written for the test',

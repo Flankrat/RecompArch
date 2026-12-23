@@ -289,6 +289,18 @@ jobs:
       - name: recomparch_gamedll_test
         run: out/recomparch_gamedll_test
 
+      - name: recomparch_gb_test
+        run: out/recomparch_gb_test --instructions 200000
+
+      - name: recomparch_gb_family_test
+        run: out/recomparch_gb_family_test
+
+      - name: recomparch_retro_test
+        run: out/recomparch_retro_test
+
+      - name: recomparch_rom_test
+        run: out/recomparch_rom_test
+
       - name: recomparch_v810_test
         run: out/recomparch_v810_test
 
@@ -307,6 +319,9 @@ jobs:
       # (Linux: Mesa's software driver, installed with the build tools)
       - name: recomparch_compositor_test
         run: out/recomparch_compositor_test
+
+      - name: recomparch_ps2_test
+        run: out/recomparch_ps2_test
 
       - name: recomparch_platform_test
         run: out/recomparch_platform_test
