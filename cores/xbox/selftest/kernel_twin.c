@@ -513,10 +513,12 @@ static void input_hmac(uint32_t *arg, unsigned i)
     if (arg[1] > 64) s_known = "340: of a longer key the first 64 bytes count";
 }
 
-static const struct { uint32_t index, bytes; } s_settings[] = {
-    { 0, 4 }, { 1, 4 }, { 2, 4 }, { 3, 4 }, { 4, 4 }, { 5, 4 }, { 6, 4 }, { 7, 4 }, { 8, 4 }, { 9, 4 }, { 10, 4 },
-    { 11, 4 }, { 12, 4 }, { 13, 4 }, { 14, 4 }, { 15, 4 }, { 16, 4 }, { 17, 4 }, { 18, 4 }, { 0xFF, 96 },
-    { 0x103, 4 }, { 0x104, 4 }, { 0x100, 12 }, { 0x101, 6 }, { 0x102, 16 }, { 0x1FF, 48 }, { 0xFFFE, 48 }, { 0xFFFF, 256 },
+static const struct { uint32_t index, bytes, place; } s_settings[] = { /* (place: in the block of 256 bytes) */
+    { 0, 4, 0x64 }, { 1, 4, 0x68 }, { 2, 4, 0x78 }, { 3, 4, 0x88 }, { 4, 4, 0x6C }, { 5, 4, 0x7C }, { 6, 4, 0x8C },
+    { 7, 4, 0x90 }, { 8, 4, 0x94 }, { 9, 4, 0x98 }, { 10, 4, 0x9C }, { 11, 4, 0xA0 }, { 12, 4, 0xA4 }, { 13, 4, 0xA8 },
+    { 14, 4, 0xAC }, { 15, 4, 0xB0 }, { 16, 4, 0xB4 }, { 17, 4, 0xB8 }, { 18, 4, 0xBC }, { 0xFF, 96, 0x60 },
+    { 0x103, 4, 0x58 }, { 0x104, 4, 0x2C }, { 0x100, 12, 0x34 }, { 0x101, 6, 0x40 }, { 0x102, 16, 0x48 },
+    { 0x1FF, 48, 0x30 }, { 0xFFFE, 48, 0 }, { 0xFFFF, 256, 0 },
 };
 #define SETTINGS (sizeof(s_settings) / sizeof(s_settings[0]))
 
@@ -609,9 +611,14 @@ static void answers(void)
     static const uint8_t jefe[20] = { 0xEF, 0xFC, 0xDF, 0x6A, 0xE5, 0xEB, 0x2F, 0xA2, 0xD2, 0x74, 0x16, 0xD5, 0xF1, 0x84, 0xDF,
                                       0x9C, 0x25, 0x9A, 0x7C, 0x79 };
     static const int first[8] = { 1601, 1, 1, 0, 0, 0, 0, 1 }, leap[8] = { 2000, 2, 29, 23, 59, 58, 999, 2 };
-    static const int none[8] = { 2001, 2, 29, 0, 0, 0, 0, 0 }, late[8] = { 24, 1, 1, 24, 0, 0, 0, 0 };
+    static const int none[8] = { 2001, 2, 29, 0, 0, 0, 0, 0 }, last[8] = { 32767, 12, 31, 23, 59, 59, 999, 0 };
+    static const int over[12][2] = { { 0, 1600 }, { 0, -1 }, { 1, 0 }, { 1, 13 }, { 2, 0 }, { 2, 32 }, { 3, 24 }, { 3, -1 },
+                                     { 4, 60 }, { 5, 60 }, { 6, 1000 }, { 6, -1 } };
+    static const uint8_t pairs[5][3] = { { 0xFF, 0x3F, 1 }, { 0xFF, 0xDF, 0 }, { 0xF7, 0xD7, 0 }, { 0xE0, 0xC0, 1 }, { 0xFE, 0xDE, 1 } };
+    static const uint32_t upper[5] = { 0, 0x40000000u, 0x80000000u, 0xC0000000u, 0xC0050000u };
     const uint32_t A = s_arena;
     uint8_t block[256];
+    uint32_t sum = 0x811C9DC5u;
     unsigned k;
     memset(host(A), 0x77, 64);
     check(ask(1, 269, A, 35, 0x77777777u, 0, 0, 0, 0) == 32 && ask(1, 269, A + 1, 32, 0x77777777u, 0, 0, 0, 0) == 0, "269: whole units");
@@ -622,8 +629,19 @@ static void answers(void)
     check(ask(1, 279, A, A + 8, 1, 0, 0, 0, 0) == 1 && ask(1, 279, A, A + 8, 0, 0, 0, 0, 0) == 0, "279: capitals");
     *host(A + 37) = 0xC5;
     check(ask(1, 279, A, A + 8, 1, 0, 0, 0, 0) == 0, "279: a difference behind a zero byte");
+    for (k = 0; k < 5; k++) { /* the capitals beyond ASCII, with 0xFF's odd one */
+        put_low(A, 1, 2); put_low(A + 8, 1, 2);
+        *host(A + 32) = pairs[k][0];
+        *host(A + 35) = pairs[k][1];
+        check(ask(1, 279, A, A + 8, 1, 0, 0, 0, 0) == pairs[k][2], "279: capitals above 127");
+    }
     for (k = 0; k < sizeof(status) / sizeof(status[0]); k++)
         check(ask(1, 301, status[k][0], 0, 0, 0, 0, 0, 0) == status[k][1], "301: known codes");
+    /* the whole table: FNV-1a over the answers, computed from the note's table and not from ours. A changed
+     * row changes it: compute it anew from the note then. */
+    for (k = 0; k < 5 * 0x400; k++)
+        sum = (sum ^ ask(1, 301, upper[k / 0x400] | (k % 0x400), 0, 0, 0, 0, 0, 0)) * 0x01000193u;
+    check(sum == 0x97CDE34Du, "301: every row of the note's table");
     memset(host(A), 0, 8);
     ask(1, 305, A, A + 32, 0, 0, 0, 0, 0);
     check(fields_are(A + 32, first), "305: time 0 is Monday, January 1, 1601");
@@ -633,8 +651,14 @@ static void answers(void)
     check(fields_are(A + 32, leap), "305: and back, a Tuesday");
     put_fields(A, none);
     check(ask(1, 304, A, A + 16, 0, 0, 0, 0, 0) == 0, "304: no February 29 in 2001");
-    put_fields(A, late);
-    check(ask(1, 304, A, A + 16, 0, 0, 0, 0, 0) == 0, "304: no year 24, no hour 24");
+    put_fields(A, last);
+    check(ask(1, 304, A, A + 16, 0, 0, 0, 0, 0) == 1, "304: each field at its highest");
+    for (k = 0; k < 12; k++) {
+        int field[8] = { 2001, 3, 4, 5, 6, 7, 8, 0 };
+        field[over[k][0]] = over[k][1];
+        put_fields(A, field);
+        check(ask(1, 304, A, A + 16, 0, 0, 0, 0, 0) == 0, "304: no field may be out of range");
+    }
     memcpy(host(A), "abcJefewhat do ya want for nothing?", 35);
     ask(1, 335, A + 256, 0, 0, 0, 0, 0, 0);
     ask(1, 336, A + 256, A, 3, 0, 0, 0, 0);
@@ -648,13 +672,14 @@ static void answers(void)
         const uint32_t n = s_settings[k].bytes;
         memset(host(A), 0xEE, 600);
         check(ask(1, 24, s_settings[k].index, A, A + 16, n, A + 8, 0, 0) == 0 && get32(A + 8) == n
-              && (get32(A) == 3 || get32(A) == 4) && *host(A + 16 + n) == 0xEE, "24: every setting, in its size");
+              && (get32(A) == 3 || get32(A) == 4) && *host(A + 16 + n) == 0xEE
+              && memcmp(host(A + 16), block + s_settings[k].place, n) == 0, "24: every setting, in its size and from its place");
         check(ask(1, 24, s_settings[k].index, A, A + 16, n - 1, A + 8, 0, 0) == 0xC0000023u && get32(A + 8) == n, "24: too short");
     }
-    check(memcmp(host(A + 16), block, 255) == 0, "24: the last one is the whole block, as nothing was written since");
     check(ask(1, 24, 0x13, A, A + 16, 4, A + 8, 0, 0) == 0xC0000034u, "24: an unknown setting");
     check(!memcmp(block + 0xB8, "\0\0\0", 4) && !memcmp(block + 0x58, "\0\0\0", 4) && !memcmp(block + 0x2C, "\0\0\0", 4)
           && block[0xBC] == 1 && block[0x90] == 1, "24: summer time counts, no region set, DVD region 1, English");
+    check(block[0x34] == '0' && block[0x3F] == '0' && block[0x40] == 2 && block[0x45] == 1, "24: a serial number of zeros, a made-up network address");
 }
 
 /* The nine data exports: today's values at our own address */
