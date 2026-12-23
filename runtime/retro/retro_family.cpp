@@ -20,6 +20,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include "platform/quiet_load.h"
 #else
 #include <dlfcn.h>
 #endif
@@ -41,7 +42,7 @@ std::string ToUtf8(const fs::path& p)
 void* LoadCode(const fs::path& file)
 {
 #ifdef _WIN32
-    return (void*)LoadLibraryW(file.c_str());
+    return (void*)Platform_LoadLibraryQuiet(file.c_str());   // (no "Bad Image" box: quiet_load.h)
 #else
     return dlopen(file.c_str(), RTLD_NOW | RTLD_LOCAL);
 #endif
@@ -379,7 +380,7 @@ RaGame* RetroFamily_Open(const RetroFamilyDef& def, const RaHost* host, const Ra
     const std::string library = info->game_code_lib ? info->game_code_lib : "";
     std::error_code ec;
     if (library.empty() || !fs::exists(FromUtf8(library), ec)) note = "the game's code isn't built";
-    else if (!(g->game.library = LoadCode(FromUtf8(library)))) note = "the game's code library can't be loaded";
+    else if (!(g->game.library = LoadCode(FromUtf8(library)))) note = "the game's code library can't be loaded; build it again";
     g->folder = g->HostPath(RA_PATH_GAME);
     if (g->folder.empty()) g->folder = file.parent_path();
     const fs::path saves = g->HostPath(RA_PATH_SAVES);
