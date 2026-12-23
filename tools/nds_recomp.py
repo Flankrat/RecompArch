@@ -59,6 +59,10 @@ class _Context(semantics.Context):
     def __init__(self, arch, thumb, leave):
         super().__init__(arch, thumb)
         self.leave = leave
+        # LDRH and LDRSH at an odd address read the aligned halfword, unturned, on both processors: melonDS's
+        # A_LDRH/A_LDRSH (src/ARMInterpreter_LoadStore.cpp, 068ef39) call DataRead16, which aligns. semantics.py turns it
+        # for ARMv4T, as an Advance's ARM7TDMI does (mGBA), so the DS's ARM7 says otherwise here.
+        self.vary.odd_half_turns = False
 
     def goto(self, value, thumb):
         return self.leave(f'({value}) | ({thumb})')

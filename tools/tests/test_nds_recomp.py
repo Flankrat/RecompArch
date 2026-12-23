@@ -23,7 +23,7 @@ RAM9, RAM7 = 0x02000000, 0x02380000
 LITERAL = 0x5EC0DE42
 # ARM9: ldr r0, [pc, #8] (the word at +0x10); mov r1, #0x02000000; str r0, [r1]; b . ; then the word itself, beside the code
 ARM9 = struct.pack('<5I', 0xE59F0008, 0xE3A01402, 0xE5810000, 0xEAFFFFFE, LITERAL)
-ARM7 = struct.pack('<I', 0xEAFFFFFE)       # b .
+ARM7 = struct.pack('<3I', 0xE1D100B0, 0xE1D120F0, 0xEAFFFFFE)       # ldrh r0, [r1]; ldrsh r2, [r1]; b .
 
 
 def fnv(data):
@@ -81,6 +81,12 @@ class HandProgram(unittest.TestCase):
         # Code in RAM can be changed by the game (a pointer the compiler can't see), so the word is never put in as a number
         self.assertNotIn(f'{LITERAL:08x}', self.r.code.lower())
         self.assertIn(f'0x{RAM9 + 0x10:08x}u', self.r.code)
+
+    def test_halfwords_at_odd_addresses_are_not_turned_on_either_processor(self):
+        # melonDS (the measure) reads the aligned halfword for LDRH and LDRSH on the ARM7 too; an Advance's ARM7TDMI turns it
+        self.assertIn('ARM_LD16(', self.r.code)
+        self.assertNotIn('arm_signed_half', self.r.code)
+        self.assertNotRegex(self.r.code, r'arm_turn\(ARM_LD16')
 
     def test_ranges_hold_only_the_code_and_the_hash_is_of_its_bytes(self):
         (nine,) = [f for f in self.r.functions() if f[1] == 9]
