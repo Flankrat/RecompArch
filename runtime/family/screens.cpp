@@ -18,9 +18,25 @@ float Fit(Size s, float w, float h, bool whole)
     return whole && scale >= 1 ? std::floor(scale) : scale;
 }
 
-void Place(ScreenRect& r, Size s, float scale, float x, float y, float w, float h, int turn)
+// (whole-number scaling is for sharp pixels: then the corner lies on a whole pixel too)
+void Place(ScreenRect& r, Size s, float scale, float x, float y, float w, float h, bool whole, int turn)
 {
     r = { x + (w - s.w * scale) / 2, y + (h - s.h * scale) / 2, s.w * scale, s.h * scale, turn };
+    if (whole && scale >= 1) r.x = std::floor(r.x), r.y = std::floor(r.y);
+}
+
+// How large the screens get in a row or a column
+Size Together(const std::vector<Size>& size, const std::vector<int>& order, bool column, float gap)
+{
+    Size all{ 0, 0 };
+    for (int i : order)
+    {
+        float& along = column ? all.h : all.w;
+        float& across = column ? all.w : all.h;
+        along += (column ? size[i].h : size[i].w) + (i == order.front() ? 0 : gap);
+        across = std::max(across, column ? size[i].w : size[i].h);
+    }
+    return all;
 }
 
 bool Shown(const ScreenDesc& s) { return s.visible && s.width > 0 && s.height > 0; }
@@ -41,21 +57,14 @@ float On(float share, float length) { return std::min(share * length, std::nexta
 void Line(const std::vector<Size>& size, const std::vector<int>& order, bool column, float gap, float w, float h,
           bool whole, int turn, std::vector<ScreenRect>& out)
 {
-    Size all{ 0, 0 };
-    for (int i : order)
-    {
-        float& along = column ? all.h : all.w;
-        float& across = column ? all.w : all.h;
-        along += (column ? size[i].h : size[i].w) + (i == order.front() ? 0 : gap);
-        across = std::max(across, column ? size[i].w : size[i].h);
-    }
+    const Size all = Together(size, order, column, gap);
     const float scale = Fit(all, w, h, whole);
     float at = column ? (h - all.h * scale) / 2 : (w - all.w * scale) / 2;
     for (int i : order)
     {
         const float len = (column ? size[i].h : size[i].w) * scale;
-        if (column) Place(out[i], size[i], scale, 0, at, w, len, turn);
-        else Place(out[i], size[i], scale, at, 0, len, h, turn);
+        if (column) Place(out[i], size[i], scale, 0, at, w, len, whole, turn);
+        else Place(out[i], size[i], scale, at, 0, len, h, whole, turn);
         at += len + gap * scale;
     }
 }
@@ -89,7 +98,12 @@ std::vector<ScreenRect> Screens_Layout(const std::vector<ScreenDesc>& screens, f
             const float b = size[i].w * size[i].h;
             return std::max(a, b) > 2 * std::min(a, b);
         });
-        layout = areaH > areaW ? ScreenLayout::Stacked : uneven ? ScreenLayout::OneLarge : ScreenLayout::SideBySide;
+        // The larger picture of the two, for the console as it is held: a quarter turn makes a row of a stack.
+        // (Even: as the console itself has them, one above the other)
+        const bool lying = turn & 1;
+        const float stacked = Fit(Together(size, shown, !lying, std::max(0.0f, o.gap)), areaW, areaH, o.whole);
+        const float beside = Fit(Together(size, shown, lying, 0), areaW, areaH, o.whole);
+        layout = uneven && areaH <= areaW ? ScreenLayout::OneLarge : stacked >= beside ? ScreenLayout::Stacked : ScreenLayout::SideBySide;
     }
     if (small.empty()) layout = ScreenLayout::OneOnly;
 
@@ -110,7 +124,7 @@ std::vector<ScreenRect> Screens_Layout(const std::vector<ScreenDesc>& screens, f
         const bool right = areaW / areaH >= size[main].w / size[main].h;
         const float strip = (right ? areaW : areaH) / 4;
         const float w = right ? areaW - strip : areaW, h = right ? areaH : areaH - strip;
-        Place(out[main], size[main], Fit(size[main], w, h, o.whole), 0, 0, w, h, turn);
+        Place(out[main], size[main], Fit(size[main], w, h, o.whole), 0, 0, w, h, o.whole, turn);
         const float each = (right ? areaH : areaW) / (float)small.size();
         const bool low = o.corner == ScreenCorner::BottomLeft || o.corner == ScreenCorner::BottomRight;
         const bool far = o.corner == ScreenCorner::TopRight || o.corner == ScreenCorner::BottomRight;
@@ -119,15 +133,16 @@ std::vector<ScreenRect> Screens_Layout(const std::vector<ScreenDesc>& screens, f
             const Size s = size[small[k]];
             const float sw = right ? strip : each, sh = right ? each : strip;
             ScreenRect& r = out[small[k]];
-            Place(r, s, Fit(s, sw, sh, o.whole), right ? w : k * each, right ? k * each : h, sw, sh, turn);
+            Place(r, s, Fit(s, sw, sh, o.whole), right ? w : k * each, right ? k * each : h, sw, sh, o.whole, turn);
             if (right) r.y = low ? k * each + sh - r.h : k * each;
             else r.x = far ? k * each + sw - r.w : k * each;
+            if (o.whole && r.w >= s.w) r.x = std::floor(r.x), r.y = std::floor(r.y);
         }
         break;
     }
     case ScreenLayout::PictureInPicture:
     {
-        Place(out[main], size[main], Fit(size[main], areaW, areaH, o.whole), 0, 0, areaW, areaH, turn);
+        Place(out[main], size[main], Fit(size[main], areaW, areaH, o.whole), 0, 0, areaW, areaH, o.whole, turn);
         const bool low = o.corner == ScreenCorner::BottomLeft || o.corner == ScreenCorner::BottomRight;
         const bool far = o.corner == ScreenCorner::TopRight || o.corner == ScreenCorner::BottomRight;
         const float boxW = areaW / 3, boxH = areaH / 3;
@@ -137,12 +152,13 @@ std::vector<ScreenRect> Screens_Layout(const std::vector<ScreenDesc>& screens, f
             const float scale = Fit(size[i], boxW, boxH, o.whole);
             const float w = size[i].w * scale, h = size[i].h * scale;
             out[i] = { far ? areaW - w : 0, low ? areaH - h - along : along, w, h, turn };
+            if (o.whole && scale >= 1) out[i].x = std::floor(out[i].x), out[i].y = std::floor(out[i].y);
             along += h;
         }
         break;
     }
     default:
-        Place(out[main], size[main], Fit(size[main], areaW, areaH, o.whole), 0, 0, areaW, areaH, turn);
+        Place(out[main], size[main], Fit(size[main], areaW, areaH, o.whole), 0, 0, areaW, areaH, o.whole, turn);
     }
     return out;
 }
@@ -150,7 +166,7 @@ std::vector<ScreenRect> Screens_Layout(const std::vector<ScreenDesc>& screens, f
 ScreenHit Screens_Hold(const std::vector<ScreenDesc>& screens, const std::vector<ScreenRect>& rects, int screen,
                        float px, float py)
 {
-    if (screen < 0 || (size_t)screen >= rects.size() || (size_t)screen >= screens.size() || !(rects[screen].w > 0)) return {};
+    if (screen < 0 || (size_t)screen >= rects.size() || (size_t)screen >= screens.size() || !(rects[screen].w > 0) || std::isnan(px) || std::isnan(py)) return {};
     const ScreenRect& r = rects[screen];
     const float u = std::clamp((px - r.x) / r.w, 0.0f, 1.0f), v = std::clamp((py - r.y) / r.h, 0.0f, 1.0f);
     float x = u, y = v;   // back from the turned picture to the screen's own directions

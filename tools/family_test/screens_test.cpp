@@ -3,9 +3,11 @@
 // hold for every console, layout, turn and area size.
 #include "family/screens.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <utility>
 
 namespace
 {
@@ -119,6 +121,10 @@ void Touch()
     Check(Screens_Hit(kDs, r, o, -5, 576).screen == -1 && Screens_Hit(kDs, r, o, 512, 576).screen == -1, "beside the screen: none");
     h = Screens_Hold(kDs, r, 1, 900, 100);
     Check(h.screen == 1 && Near(h.x, 256) && Near(h.y, 0), "a drag that leaves the screen is held at its edge");
+    Check(Screens_Hit(kDs, r, o, 0, 384).screen == 1 && Screens_Hit(kDs, r, o, 511, 767).screen == 1 && Screens_Hit(kDs, r, o, 0, 383.9f).screen == -1,
+          "the touch screen from its first pixel row to its last");
+    Check(Screens_Hold(kDs, r, 1, NAN, 5).screen == -1 && Screens_Hold(kDs, r, 1, 5, NAN).screen == -1 && Screens_Hit(kDs, r, o, NAN, 500).screen == -1,
+          "a place that is no number is nowhere");
     Check(Screens_Hold(kDs, r, 7, 0, 0).screen == -1 && Screens_Hold(kDs, r, -1, 0, 0).screen == -1, "no such screen");
     // the GamePad small over the TV, and the other way round
     ScreenOptions p = With(ScreenLayout::PictureInPicture);
@@ -142,6 +148,116 @@ void Touch()
     p.main = 0;
     q = Screens_Layout(three, 1280, 720, p);
     Check(q[0].w == 0 && q[1].w > q[2].w && Screens_Hit(three, q, p, 1200, 700).screen == 2, "the main screen is off: likewise");
+}
+
+float Shown(const std::vector<ScreenRect>& r)
+{
+    float a = 0;
+    for (const ScreenRect& s : r) a += s.w * s.h;
+    return a;
+}
+
+// Automatic: never smaller than the better of a stack and a row, however the console is held
+void AutomaticTurned()
+{
+    const float areas[][2] = { { 1920, 1080 }, { 1080, 2400 }, { 1024, 768 }, { 500, 500 }, { 768, 1024 }, { 3440, 1440 } };
+    for (auto* c : { &kDs, &k3ds })
+        for (auto& a : areas)
+            for (int turn = 0; turn < 4; turn++)
+            {
+                ScreenOptions o;
+                o.turn = turn;
+                const float got = Shown(Screens_Layout(*c, a[0], a[1], o));
+                o.layout = ScreenLayout::Stacked;
+                const float stacked = Shown(Screens_Layout(*c, a[0], a[1], o));
+                o.layout = ScreenLayout::SideBySide;
+                const float beside = Shown(Screens_Layout(*c, a[0], a[1], o));
+                Check(got >= std::max(stacked, beside) * 0.999f, "automatic, turn " + std::to_string(turn) + ", " + std::to_string((int)a[0]) + "x" +
+                          std::to_string((int)a[1]) + ": " + std::to_string(got) + " of " + std::to_string(std::max(stacked, beside)));
+            }
+    ScreenOptions o;
+    o.turn = 1;
+    const auto r = Screens_Layout(kDs, 1920, 1080, o);
+    Check(Is(r[1], 150, 0, 810, 1080, 1) && Is(r[0], 960, 0, 810, 1080, 1), "a DS held like a book on a monitor: its pages side by side, full height");
+    // where one large begins: a screen more than twice the other's area, whichever is the main one, in a wide area
+    const auto large = [](float w, float h, int main, float areaW, float areaH) {
+        const auto q = Screens_Layout({ { 200, 100, false }, { w, h, true } }, areaW, areaH, With(ScreenLayout::Automatic, main));
+        return std::fabs(q[0].w / 200 - q[1].w / w) > 0.01f;
+    };
+    Check(!large(200, 190, 0, 1920, 1080) && large(200, 210, 0, 1920, 1080), "one large from twice the size on");
+    Check(!large(150, 70, 0, 1920, 1080) && large(120, 60, 0, 1920, 1080) && large(120, 60, 1, 1920, 1080), "... and from half of it down");
+    Check(!large(120, 60, 0, 1080, 1920), "... not in a tall area");
+}
+
+// Three and four screens: the small ones share the strip or the corner
+void Several()
+{
+    const std::vector<ScreenDesc> four = { { 400, 200, false }, { 100, 100, true }, { 100, 50, true }, { 50, 100, true } };
+    auto r = Screens_Layout(four, 1600, 600, With(ScreenLayout::OneLarge));
+    Check(Is(r[0], 0, 0, 1200, 600), "one large, three small: the large one");
+    Check(Is(r[1], 1300, 0, 200, 200) && Is(r[2], 1200, 200, 400, 200) && Is(r[3], 1350, 400, 100, 200), "... the strip in three equal parts");
+    ScreenOptions o = With(ScreenLayout::OneLarge);
+    o.corner = ScreenCorner::TopLeft;
+    r = Screens_Layout(four, 600, 1600, o);
+    Check(Is(r[0], 0, 450, 600, 300) && r[1].y >= 1200 && Near(r[1].x, 0) && Near(r[2].x, 200) && Near(r[3].x, 400), "a tall area: below it, from the left");
+    o = With(ScreenLayout::PictureInPicture);
+    for (const ScreenCorner c : { ScreenCorner::TopLeft, ScreenCorner::TopRight, ScreenCorner::BottomLeft, ScreenCorner::BottomRight })
+    {
+        o.corner = c;
+        r = Screens_Layout(four, 1200, 600, o);
+        const bool low = c == ScreenCorner::BottomLeft || c == ScreenCorner::BottomRight, far = c == ScreenCorner::TopRight || c == ScreenCorner::BottomRight;
+        const float h[4] = { 0, 200, 200, 200 };
+        float at = 0;
+        for (int i = 1; i < 4; i++)
+        {
+            Check(Near(r[i].h, h[i]) && Near(r[i].x, far ? 1200 - r[i].w : 0) && Near(r[i].y, low ? 600 - at - h[i] : at), "picture in picture, corner " +
+                      std::to_string((int)c) + ", small screen " + std::to_string(i));
+            at += h[i];
+            Check(Screens_Hit(four, r, o, r[i].x + r[i].w / 2, r[i].y + r[i].h / 2).screen == i, "... and it is touched there");
+        }
+    }
+    r = Screens_Layout(four, 1300, 400, With(ScreenLayout::SideBySide));
+    Check(Is(r[0], 0, 0, 800, 400) && Is(r[1], 800, 0, 200, 200) == false && Near(r[3].x + r[3].w, 1300), "four in a row at one scale");
+    const std::vector<ScreenRect> two(r.begin(), r.begin() + 2);
+    Check(Screens_Hit(four, two, With(ScreenLayout::SideBySide), 1290, 200).screen == -1, "fewer places than screens: no further than there are");
+    // one large in an area that is wide, but narrower than the picture: the strip goes below
+    r = Screens_Layout({ { 400, 100, false }, { 100, 100, true } }, 800, 600, With(ScreenLayout::OneLarge));
+    Check(Near(r[0].w, 800) && r[1].y >= 449.9f, "a wide picture in a less wide area: the small one below");
+    // the gap belongs to a stack only, and never pulls screens over each other
+    o = With(ScreenLayout::SideBySide);
+    o.gap = 50;
+    r = Screens_Layout(kDs, 512, 192, o);
+    Check(Is(r[0], 0, 0, 256, 192) && Is(r[1], 256, 0, 256, 192), "side by side without a gap");
+    o = With(ScreenLayout::Stacked);
+    o.gap = -50;
+    r = Screens_Layout(kDs, 256, 384, o);
+    Check(Is(r[0], 0, 0, 256, 192) && Is(r[1], 0, 192, 256, 192), "a gap below zero is none");
+}
+
+// Whole-number scaling: whole scale, whole corner, in every layout and turn
+void Whole()
+{
+    int large = 0;
+    for (auto* c : { &kDs, &k3ds, &kWiiU })
+        for (auto [w, h] : { std::pair{ 1921.0f, 1081.0f }, { 1366.0f, 767.0f }, { 1079.0f, 2401.0f }, { 2561.0f, 1441.0f } })
+            for (int l = 0; l <= (int)ScreenLayout::OneOnly; l++)
+                for (int k = 0; k < 16; k++)
+                {
+                    ScreenOptions o = With((ScreenLayout)l, 0);
+                    o.whole = true;
+                    o.turn = k & 3;
+                    o.corner = (ScreenCorner)(k >> 2);
+                    const auto r = Screens_Layout(*c, w, h, o);
+                    for (size_t i = 0; i < r.size(); i++)
+                    {
+                        const float scale = r[i].w / (r[i].turn & 1 ? (*c)[i].height : (*c)[i].width);
+                        if (scale < 1) continue;
+                        large++;
+                        Check(scale == std::floor(scale) && r[i].x == std::floor(r[i].x) && r[i].y == std::floor(r[i].y),
+                              "whole numbers: layout " + std::to_string(l) + " options " + std::to_string(k) + " screen " + std::to_string(i));
+                    }
+                }
+    Check(large > 1000, "whole numbers: most fit");
 }
 
 // Whatever is chosen: inside the area, never over each other (but for picture in picture), the
@@ -202,6 +318,9 @@ int Screens_Test()
     Automatic();
     Turned();
     Touch();
+    AutomaticTurned();
+    Several();
+    Whole();
     Always();
     return s_failures;
 }

@@ -18,8 +18,8 @@ struct ScreenDesc
 
 enum class ScreenLayout
 {
-    Automatic,       // by the area's shape: stacked when it is tall, else side by side, or one large when
-                     // the screens' sizes differ a lot (a TV and a GamePad)
+    Automatic,       // stacked or side by side, whichever is larger for the area and the turn; or one large in
+                     // a wide area when the screens' sizes differ a lot (a TV and a GamePad)
     Stacked,         // one above the other
     SideBySide,
     OneLarge,        // the main one as large as leaves a strip for the others beside (or below) it
@@ -37,7 +37,7 @@ struct ScreenOptions
     ScreenCorner corner = ScreenCorner::BottomRight;   // of the small ones (OneLarge: its row only)
     float gap = 0;                 // between stacked screens, in the console's pixels (the DS's hinge)
     int turn = 0;                  // quarter turns clockwise of the whole console (DS games held like a book)
-    bool whole = false;            // only whole-number scaling, where at least 1x fits
+    bool whole = false;            // only whole-number scaling, where at least 1x fits, on whole pixels
 };
 
 struct ScreenRect
@@ -61,6 +61,6 @@ ScreenHit Screens_Hit(const std::vector<ScreenDesc>& screens, const std::vector<
                       const ScreenOptions& options, float px, float py);
 
 // The point as a place on one given screen, held at its edge when it lies outside: a drag that
-// began on the screen stays on it, as a finger stopped by the console's frame.
+// began on the screen stays on it, as a finger stopped by the console's frame. A place that is no number: none.
 ScreenHit Screens_Hold(const std::vector<ScreenDesc>& screens, const std::vector<ScreenRect>& rects, int screen,
                        float px, float py);
