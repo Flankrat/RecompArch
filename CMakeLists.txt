@@ -725,6 +725,20 @@ if(WIN32 OR LINUX)
     set_target_properties(recomparch_gamedll_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    if(WIN32)
+        # recomparch_gamedll_probe.dll: a valid library whose DllMain writes down the loading thread's
+        # error mode; the test loads it quietly and checks the mode (tools/gamedll_test/mode_probe.cpp).
+        # Only for the test: tools/package.ps1 copies named libraries, never this one.
+        add_library(recomparch_gamedll_probe SHARED tools/gamedll_test/mode_probe.cpp)
+        if(NOT MSVC_FRONTEND)
+            target_link_options(recomparch_gamedll_probe PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(recomparch_gamedll_probe PROPERTIES PREFIX ""
+                                                       RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                       RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                       RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+        add_dependencies(recomparch_gamedll_test recomparch_gamedll_probe)
+    endif()
 
     # recomparch_gb_test: recompiled Game Boy code (tools/gameboy, runtime/gameboy) against SameBoy's
     # interpreter, compared after every instruction, on programs made here (tools/gb_test)
