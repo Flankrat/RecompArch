@@ -13,6 +13,8 @@ typedef unsigned int u32; typedef unsigned short u16; typedef unsigned char u8; 
 #define I_MASK R32(0x1F801074)
 #define RESULTS ((volatile u32*)0x801F0000) /* how many, then the numbers */
 static void put(u32 v) { const u32 n = RESULTS[0] + 1; RESULTS[n] = v; RESULTS[0] = n; }
+/* the test measures the sound while this is 1, 2 or 3 and keeps the three apart */
+#define LISTEN (*(volatile u32*)0x801EFF00)
 static void end(void) { __asm__ volatile("break"); for (;;) {} }
 
 static void gpu_ready(void) { while (!(GP1 & 1u << 26)) {} }

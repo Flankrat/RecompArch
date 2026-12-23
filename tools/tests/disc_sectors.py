@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Complete CD sectors for made-up test discs: header, error detection and correction codes as ECMA-130 describes them.
 
+  xa(sound, lba, channel)  2304 bytes of compressed sound -> 2352 (mode 2, form 2; file 1)
   mode2(user, lba)   2048 bytes -> 2352 (mode 2, form 1, what PlayStation programs are stored in)
 """
 
@@ -63,9 +64,19 @@ def _bcd(v):
     return v // 10 << 4 | v % 10
 
 
-def mode2(user, lba):
+def _header(lba):
     at = lba + 150
-    header = bytes([_bcd(at // 4500), _bcd(at // 75 % 60), _bcd(at % 75), 2])
+    return bytes([_bcd(at // 4500), _bcd(at // 75 % 60), _bcd(at % 75), 2])
+
+
+def xa(sound, lba, channel):
+    sub = bytes([1, channel, 0x64, 1]) * 2      # real time, form 2, sound; stereo, 37800 a second, 4 bits
+    body = sub + sound.ljust(2324, b'\0')
+    return SYNC + _header(lba) + body + edc(body)
+
+
+def mode2(user, lba):
+    header = _header(lba)
     sub = bytes([0, 0, 8, 0]) * 2               # form 1, data
     body = sub + user.ljust(2048, b'\0')
     body += edc(body)
