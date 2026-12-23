@@ -834,6 +834,21 @@ class ArmFunctions(unittest.TestCase):
         self.assertEqual(program.functions[0x1020, False].doors, {0x1028})
         self.assertIn(0x102C, program.functions[0x1020, False].code)
 
+    def test_exception_table_names_an_arm_function(self):
+        """The list doesn't say ARM or Thumb. An ARM function that ends in a call that never returns, read as Thumb, is one instruction and
+        a jump to somewhere (11 of 85 functions built for the ARM11 were lost that way): that is no return"""
+        code = arm_words(0x1000, 0xBD00B500, 0, 0, 0,                               # 1000: (Thumb) push {lr}; pop {pc}
+                         0xE0800001, 0xEB000005, 0xFFFFFFFF, 0,                     # 1010: add r0, r0, r1; bl 1030; no instruction. As Thumb: movs r1, r0; b 1116
+                         0xBD00B500, 0, 0, 0,                                       # 1020: (Thumb) push {lr}; pop {pc}
+                         0xEAFFFFFE, 0xE12FFF1E, *(0x47704770,) * 80)               # 1030: b .; 1034: bx lr; (Thumb) bx lr ...
+        prel = lambda to, at: to - at & 0x7FFFFFFF
+        rows = [w for k, f in enumerate((0x1000, 0x1010, 0x1020, 0x1030, 0x1034, 0x1038)) for w in (prel(f, 0x2000 + 8 * k), 1)]
+        image = flow.Image([code, flow.Segment(0x2000, b''.join(w.to_bytes(4, 'little') for w in rows), constant=True)])
+        program = flow.discover(image, [(0x1000, True), (0x1020, True)], isa.V6K, pointers=False, gaps=False)
+        self.assertEqual(program.found_by.get((0x1010, False)), 'table')
+        self.assertEqual(program.functions[0x1010, False].lost, {0x1014})
+        self.assertNotIn((0x1010, True), program.functions)
+
     def test_hints(self):
         """What a relocation table points to: functions nobody calls, and places inside known ones"""
         code = arm_words(0x1000, 0xE3A00001, 0xE12FFF1E,                    # mov r0, #1; bx lr
