@@ -3,11 +3,12 @@
  *
  * Which kernel function a game's import gets, xboxrecomp's or ours, and how ours is called. See xk_seam.h.
  *
- * The three lists below (groups, defaults, sets) are the only things a new group of functions changes
+ * The lists below (groups, defaults, sets) are the only things a new group changes
  * here; cores/xbox/kernel/STATUS.md is made from them (tools/tests/test_xbox_kernel.py --write). */
 #include "xk_seam.h"
 
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,8 +26,13 @@ extern ptrdiff_t g_xbox_mem_offset;
 static const struct { const XkEntry *entries; const unsigned *count; } s_groups[] = {
     { NULL, NULL }
 };
+/* and our data exports: XK_GROUP_DATA(xk_group3). None yet. */
+#define XK_GROUP_DATA(name) { name##_data, &name##_data_count }
+static const struct { const XkData *exports; const unsigned *count; } s_data_groups[] = {
+    { NULL, NULL }
+};
 
-/* The functions that are ours unless RECOMP_XBOX_KERNEL says otherwise, ended by 0. None yet. */
+/* The functions and data exports that are ours unless RECOMP_XBOX_KERNEL says otherwise, ended by 0. None yet. */
 static const uint16_t s_default_ours[] = { 0 };
 
 /* Functions that share something and so change over only together, each set ended by 0 */
@@ -46,6 +52,11 @@ static const struct { const char *name; uint16_t numbers[40]; } s_sets[] = {
 
 static const XkNumber *s_number[XK_NUMBERS];
 static const XkEntry *s_entry[XK_NUMBERS];
+static const XkData *s_data[XK_NUMBERS];
+static uint16_t s_data_place[XK_NUMBERS]; /* where in our page of data exports */
+static uint16_t s_data_room[XK_NUMBERS];  /* and how many bytes are kept for it there; 0: none yet */
+static uint32_t s_data_used;
+static uint8_t s_filled[XK_NUMBERS];
 static uint8_t s_ours[XK_NUMBERS];
 static uint8_t s_imported[XK_NUMBERS];
 static int s_toolkit_sizes; /* RECOMP_XBOX_KERNEL=old: argument sizes as the toolkit has them */
@@ -74,6 +85,8 @@ unsigned xk_stack_bytes(const XkNumber *n)
 
 /* ---- what our functions are given (xk_call.h) ---- */
 
+/* NULL is an ordinary answer here (a function may ask piece by piece where memory ends), so nothing is
+ * logged or counted: the function that needs the memory says so itself. */
 void *xk_mem(uint32_t address, uint32_t bytes)
 {
     /* The console's memory from its second page on (nothing of a game's lies in the first), and the
@@ -97,14 +110,51 @@ uint32_t xk_cstr_len(uint32_t address, uint32_t most)
     return n;
 }
 
-void xk_note(const char *format, ...)
+/* The seam's own lines: each comes once an import or once a choice, so they need no limit */
+static void say_list(const char *format, va_list args, const char *end)
 {
     char text[400];
+    vsnprintf(text, sizeof(text), format, args);
+    fprintf(stderr, "  [KERNEL] %s%s\n", text, end); /* (in one piece: several threads write) */
+}
+
+static void say(const char *format, ...)
+{
     va_list args;
     va_start(args, format);
-    vsnprintf(text, sizeof(text), format, args);
+    say_list(format, args, "");
     va_end(args);
-    fprintf(stderr, "  [KERNEL] %s\n", text); /* (in one piece: several threads write) */
+}
+
+/* The lines of our functions. A game may make the same bad call a million times a second, so each text
+ * (known by the address of its format, which is a constant in every function) is written NOTE_TIMES times
+ * at most. Texts beyond the first NOTE_TEXTS share the last place. No lock: any thread may write. */
+#define NOTE_TEXTS 128
+#define NOTE_TIMES 16
+static struct { _Atomic(const char *) format; atomic_uint times; } s_notes[NOTE_TEXTS + 1];
+static atomic_uint s_notes_written;
+
+void xk_note(const char *format, ...)
+{
+    unsigned i, times;
+    va_list args;
+    for (i = 0; i < NOTE_TEXTS; i++) {
+        const char *there = atomic_load(&s_notes[i].format);
+        if (there == NULL && atomic_compare_exchange_strong(&s_notes[i].format, &there, format)) break;
+        if (there == format) break; /* (also when another thread took the place just now) */
+    }
+    if (atomic_load(&s_notes[i].times) >= NOTE_TIMES) return; /* (looked at first: the count can't run over) */
+    times = atomic_fetch_add(&s_notes[i].times, 1);
+    if (times >= NOTE_TIMES) return;
+    va_start(args, format);
+    say_list(format, args, times + 1 == NOTE_TIMES ? " (the last line of this kind)" : "");
+    va_end(args);
+    atomic_fetch_add(&s_notes_written, 1);
+}
+
+unsigned xk_seam_notes(void)
+{
+    return atomic_load(&s_notes_written);
 }
 
 /* ---- a call ---- */
@@ -153,7 +203,7 @@ unsigned xk_seam_add(const XkEntry *entries, unsigned count)
         const XkNumber *n = xk_number(e->number);
         if (!n || n->kind == XK_DATA || !e->function || strcmp(n->name, e->name) != 0
             || n->arg_bytes != e->arg_bytes || n->arg_bytes > 4 * XK_MAX_ARGS) {
-            xk_note("our function %u %s doesn't match the list of exports (%s, %u bytes): not used", e->number,
+            say("our function %u %s doesn't match the list of exports (%s, %u bytes): not used", e->number,
                     e->name, n ? n->name : "no such number", n ? n->arg_bytes : 0u);
             continue;
         }
@@ -163,6 +213,44 @@ unsigned xk_seam_add(const XkEntry *entries, unsigned count)
     return taken;
 }
 
+/* Data exports of ours lie in a page of their own, right behind the toolkit's page of them: both are in
+ * the piece of memory the toolkit keeps free of the game's image and of the heap, so no address the game
+ * is given moves. In the toolkit's own places ours don't fit: XeImageFileName has 16 bytes there. */
+#define DATA_PAGE (XBOX_KERNEL_DATA_BASE + XBOX_KERNEL_DATA_SIZE)
+#define DATA_ROOM 4096u
+
+unsigned xk_seam_add_data(const XkData *exports, unsigned count)
+{
+    unsigned i, taken = 0;
+    for (i = 0; i < count; i++) {
+        const XkData *e = &exports[i];
+        const XkNumber *n = xk_number(e->number);
+        uint32_t room = (e->bytes + 15u) & ~15u;
+        if (!n || n->kind != XK_DATA || !e->fill || !e->bytes || strcmp(n->name, e->name) != 0) {
+            say("our data export %u %s doesn't match the list of exports (%s): not used", e->number, e->name,
+                n ? n->name : "no such number");
+            continue;
+        }
+        if (s_data_room[e->number] < room) {
+            if (room > DATA_ROOM - s_data_used) {
+                say("no room for our data export %u %s (%u bytes): not used", e->number, e->name, e->bytes);
+                continue;
+            }
+            s_data_place[e->number] = (uint16_t)s_data_used;
+            s_data_room[e->number] = (uint16_t)room;
+            s_data_used += room;
+        }
+        s_data[e->number] = e;
+        taken++;
+    }
+    return taken;
+}
+
+uint32_t xk_seam_data_address(uint32_t number)
+{
+    return number < XK_NUMBERS && s_data[number] ? DATA_PAGE + s_data_place[number] : 0;
+}
+
 int xk_seam_is_ours(uint32_t number)
 {
     return number < XK_NUMBERS && s_ours[number];
@@ -170,11 +258,11 @@ int xk_seam_is_ours(uint32_t number)
 
 static int want(uint32_t number)
 {
-    if (number < XK_NUMBERS && s_entry[number]) {
+    if (number < XK_NUMBERS && (s_entry[number] || s_data[number])) {
         s_ours[number] = 1;
         return 1;
     }
-    xk_note("RECOMP_XBOX_KERNEL: there is no function %u of ours, xboxrecomp's stays", (unsigned)number);
+    say("RECOMP_XBOX_KERNEL: there is no export %u of ours, xboxrecomp's stays", (unsigned)number);
     return 0;
 }
 
@@ -190,7 +278,7 @@ static int want_list(const char *text)
             b = strtoul(text, &end, 10);
         }
         if (end == text || a > b || b >= XK_NUMBERS || (*end && *end != ',')) {
-            xk_note("RECOMP_XBOX_KERNEL: '%.40s' is not a list of numbers", text);
+            say("RECOMP_XBOX_KERNEL: '%.40s' is not a list of numbers", text);
             return 0;
         }
         for (; a <= b; a++) ok &= want((uint32_t)a);
@@ -205,18 +293,19 @@ int xk_seam_choose(const char *text)
     int ok = 1;
     ready();
     memset(s_ours, 0, sizeof(s_ours));
+    memset(s_filled, 0, sizeof(s_filled));
     s_toolkit_sizes = 0;
     if (text && strcmp(text, "old") == 0) {
         s_toolkit_sizes = 1;
         return 1;
     }
     if (text && strcmp(text, "ours") == 0) {
-        for (i = 0; i < XK_NUMBERS; i++) s_ours[i] = s_entry[i] != NULL;
+        for (i = 0; i < XK_NUMBERS; i++) s_ours[i] = s_entry[i] || s_data[i];
     } else if (text && strncmp(text, "ours:", 5) == 0) {
         ok = want_list(text + 5);
     } else {
         if (text && *text) {
-            xk_note("RECOMP_XBOX_KERNEL='%.40s' is not old, ours or ours:<numbers>: the defaults stay", text);
+            say("RECOMP_XBOX_KERNEL='%.40s' is not old, ours or ours:<numbers>: the defaults stay", text);
             ok = 0;
         }
         for (i = 0; s_default_ours[i]; i++) ok &= want(s_default_ours[i]);
@@ -226,7 +315,7 @@ int xk_seam_choose(const char *text)
         unsigned all = 0, ours = 0;
         for (i = 0; s_sets[k].numbers[i]; i++, all++) ours += s_ours[s_sets[k].numbers[i]];
         if (!ours || ours == all) continue;
-        xk_note("only %u of the %u functions for %s are chosen to be ours; they go together, so xboxrecomp's stay",
+        say("only %u of the %u exports for %s are chosen to be ours; they go together, so xboxrecomp's stay",
                 ours, all, s_sets[k].name);
         for (i = 0; s_sets[k].numbers[i]; i++) s_ours[s_sets[k].numbers[i]] = 0;
         ok = 0;
@@ -237,17 +326,24 @@ int xk_seam_choose(const char *text)
 void xk_seam_import(uint32_t number, uint32_t *data_va, void (**bridge)(void), int *arg_bytes)
 {
     const XkNumber *n = xk_number(number);
-    (void)data_va; /* (data exports of ours: group 3) */
     if (!n) return;
     s_imported[number] = 1;
-    if (!bridge || n->kind == XK_DATA) return;
+    if (n->kind == XK_DATA) {
+        /* (without data_va the toolkit takes the export for a function: nothing to put right here) */
+        if (!data_va || !s_ours[number]) return;
+        *data_va = xk_seam_data_address(number);
+        if (!s_filled[number]) s_data[number]->fill(*data_va); /* (before the game's first instruction) */
+        s_filled[number] = 1;
+        return;
+    }
+    if (!bridge) return;
     if (s_ours[number]) *bridge = s_calls[number];
     /* The console's functions take their arguments off the stack, so a wrong size shifts everything the
      * caller keeps there. nxdk's sizes are the ones homebrew is linked with. */
     if (!s_toolkit_sizes || s_ours[number]) {
         int right = (int)xk_stack_bytes(n);
         if (*arg_bytes != right && *arg_bytes >= 0)
-            xk_note("%u %s takes %d bytes off the stack, not %d", (unsigned)number, n->name, right, *arg_bytes);
+            say("%u %s takes %d bytes off the stack, not %d", (unsigned)number, n->name, right, *arg_bytes);
         *arg_bytes = right;
     }
 }
@@ -259,6 +355,8 @@ void xk_seam_install(void)
     unsigned i;
     for (i = 0; i < sizeof(s_groups) / sizeof(s_groups[0]); i++)
         if (s_groups[i].entries) xk_seam_add(s_groups[i].entries, *s_groups[i].count);
+    for (i = 0; i < sizeof(s_data_groups) / sizeof(s_data_groups[0]); i++)
+        if (s_data_groups[i].exports) xk_seam_add_data(s_data_groups[i].exports, *s_data_groups[i].count);
     memset(s_imported, 0, sizeof(s_imported));
     xk_seam_choose(getenv("RECOMP_XBOX_KERNEL"));
     xbox_kernel_set_own_imports(xk_seam_import);

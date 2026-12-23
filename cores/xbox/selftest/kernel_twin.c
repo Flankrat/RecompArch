@@ -3,6 +3,8 @@
  *  - the sizes: every export takes off the guest stack what nxdk's list says, and the two of toolkit
  *    patch 0051 do so in a real call;
  *  - choosing: RECOMP_XBOX_KERNEL's forms, and that half a set is refused;
+ *  - data exports of ours: a place of their own, filled before the game starts, the toolkit's untouched;
+ *  - the log: a line that comes again and again stops after sixteen;
  *  - the twin test: the same call, through the toolkit's own dispatcher, once to xboxrecomp's function
  *    and once to ours. Result, registers, stack and every byte of the console's memory must be the
  *    same. Until a group of ours is there it runs on two stand-ins, functions no group has yet, and on
@@ -319,6 +321,61 @@ static void choosing(void)
     }
 }
 
+/* ---- data exports of ours, on stand-ins ---- */
+
+static unsigned s_fills;
+static void fill_seven(uint32_t address) { s_fills++; put32(address, 7); }
+static void fill_all(uint32_t address) { s_fills++; memset(xk_mem(address, 520), 0x5B, 520); }
+
+static void data_exports(void)
+{
+    static const XkData some[] = { { 164, 4, "LaunchDataPage", fill_seven }, { 326, 520, "XeImageFileName", fill_all } };
+    static const XkData wrong[] = {
+        { 1000, 4, "Nothing", fill_seven }, { 164, 4, "LaunchDatapage", fill_seven }, { 164, 4, "LaunchDataPage", NULL },
+        { 164, 0, "LaunchDataPage", fill_seven }, { 49, 4, "HalReturnToFirmware", fill_seven },
+        { 354, 4097, "XboxAlternateSignatureKeys", fill_seven }, { 354, 3600, "XboxAlternateSignatureKeys", fill_seven },
+    };
+    static const XkEntry restart = { 49, 4, "HalReturnToFirmware", record };
+    static const uint16_t numbers[] = { 164, 326, 40, 164 };
+    static uint8_t page[4096];
+    uint32_t toolkits[4], own, i;
+    imports(numbers, 4, NULL);
+    for (i = 0; i < 4; i++) toolkits[i] = get32(s_table + 4 * i);
+    memcpy(page, host(XBOX_KERNEL_DATA_BASE), sizeof(page));
+    check(xk_seam_data_address(164) == 0, "no data export of ours yet");
+    check(xk_seam_add_data(some, 2) == 2, "data exports that match are taken");
+    check(xk_seam_add_data(wrong, 7) == 0, "one that doesn't match, or has no room, is refused");
+    own = xk_seam_data_address(164);
+    check(own && xk_seam_data_address(326) >= own + 4 && xk_seam_data_address(354) == 0, "each has a place of its own");
+    check(xk_seam_add_data(some, 2) == 2 && xk_seam_data_address(164) == own, "and keeps it");
+    for (i = 0; i < 4096; i++) if (*host(own + i)) break;
+    check(i == 4096 && own >= XBOX_KERNEL_DATA_BASE + XBOX_KERNEL_DATA_SIZE, "nothing else lies there");
+    check(!xk_seam_choose("ours:326,164") && xk_seam_is_ours(326) && !xk_seam_is_ours(164),
+          "a data export alone out of a set is refused");
+    xk_seam_add(&restart, 1);
+    check(xk_seam_choose("ours:49,164,326") && xk_seam_is_ours(49) && xk_seam_is_ours(164), "a function and its data export");
+    imports(numbers, 4, xk_seam_import);
+    check(get32(s_table) == own && get32(s_table + 12) == own && get32(s_table + 4) == xk_seam_data_address(326)
+          && get32(s_table + 8) == toolkits[2], "the game gets the address of the one chosen");
+    check(s_fills == 2 && get32(own) == 7 && *host(xk_seam_data_address(326) + 519) == 0x5B, "each is filled once");
+    for (i = 0; i < 4096; i++) /* (but for the clock, which goes on) */
+        if (page[i] != *host(XBOX_KERNEL_DATA_BASE + i) && (i < 0x20 || i > 0x23)) break;
+    check(i == 4096, "the toolkit's data exports stay as they were");
+    check(xk_seam_choose("old"), "old");
+    imports(numbers, 4, xk_seam_import);
+    check(get32(s_table) == toolkits[0] && get32(s_table + 4) == toolkits[1] && s_fills == 2, "old: the toolkit's");
+    memset(host(own), 0, 4096);
+}
+
+static void log_lines(void)
+{
+    unsigned i, before = xk_seam_notes();
+    for (i = 0; i < 1000; i++) xk_note("self-test: line %u of one that comes 1000 times", i + 1);
+    check(xk_seam_notes() == before + 16, "a line that comes again and again stops after sixteen");
+    xk_note("self-test: another line");
+    check(xk_seam_notes() == before + 17, "another line still comes");
+}
+
 /* A program without anything in it, for the toolkit to set the console's memory up around */
 static int console_memory(void)
 {
@@ -342,6 +399,8 @@ int kernel_twin_check(void)
     if (!console_memory()) { check(0, "the console's memory can be set up"); return s_failed; }
     sizes();
     choosing();
+    data_exports();
+    log_lines();
     twins();
     xk_seam_choose(NULL);
     return s_failed;
