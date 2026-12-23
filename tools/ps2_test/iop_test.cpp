@@ -128,6 +128,18 @@ void TestModules(const fs::path& at)
     Check(load("rom0:XPADMAN") > 0 && b.Bind(PAD) && b.Bind(0x80000101), "the newer one");
     Check(load("rom0:NOSUCH") == -203 && load("host:none.irx") == -203 && load("host:text.txt") == -200, "modules that aren't there, or aren't modules");
     Check(std::count(b.io.missing.begin(), b.io.missing.end(), "module rom0:NOSUCH") == 1, "a module we don't know is written down");
+    {   // review of #159, 1: a file loaded from the card is read whole and its card file closed again (a card has only five)
+        std::string why;
+        ps2::MemoryCard& card = b.io.card[0];
+        card.Insert(at / "modules.ps2", why);
+        const int32_t x = card.Open("/x.irx", ps2::MemoryCard::READ | ps2::MemoryCard::WRITE | ps2::MemoryCard::CREATE);
+        card.Write(x, "not a module", 12), card.Close(x);
+        bool all = true;
+        for (int n = 0; n < 6; n++)
+            all &= load("mc0:/x.irx") == -200;
+        const int32_t save = card.Open("/save", ps2::MemoryCard::READ | ps2::MemoryCard::WRITE | ps2::MemoryCard::CREATE);
+        Check(all && save >= 0 && card.Close(save) == 0, "six loads from the card: each one read (not a module), and a save still opens: " + std::to_string(save));
+    }
     b.Send({64, 0, 0x80000003, 0, 0, 0});
     Check(b.Bind(PAD) == 0 && b.Bind(LOADER) != 0 && b.io.to_main.empty(), "a restart forgets the modules");
 }
@@ -311,6 +323,18 @@ void TestCardCalls(const fs::path& at)
         Check(with(f(5, 0x73), {(uint32_t)a, 0, 0, 2000, 0, 0, 0x8001, 0x5000}) == 900 && !std::memcmp(&b.main[0x8001], &b.main[0x7000 + 100], 900) && !b.At(0x5000) && !b.At(0x5004), "read" + kind);
         Check(with(f(5, 0x73), {(uint32_t)a, 0, 0, 0xFFFFFFFF, 0, 0, 0x8001, 0}) == 0 && with(f(6, 0x74), {(uint32_t)a, 0, 0, 0xFFFFFFFF, 0, 0, 0x7000, 0}) == -5 && with(f(6, 0x74), {(uint32_t)a, 0, 0, 100, 0, 0, 0xFFFF0000, 0}) == -5, "sizes and places from nowhere" + kind);
         Check(with(f(0x0A, 0x7A), {(uint32_t)a}) == 0 && fs::exists(file) && with(f(3, 0x72), {(uint32_t)a}) == 0 && with(f(3, 0x72), {(uint32_t)a}) == -5 && with(f(3, 0x72), {77}) == -5, "closed" + kind);
+        {   // review of #159: a card in port 1: its files are numbered 5 to 9, and the calls by number reach that card
+            b.io.card[1].Insert(at / (newer ? "newer1.ps2" : "older1.ps2"), why);
+            const int32_t p = name(f(2, 0x71), 1, 0x203, 0, 0, "/p1");
+            Bytes w1 = Sent({(uint32_t)p, 0, 0, 0, 0, 4, 0x7000, 0}, "", 48);
+            std::memcpy(&w1[32], "port", 4);
+            const bool written = b.Call(s, f(6, 0x74), w1, 4) == 4 && with(f(3, 0x72), {(uint32_t)p}) == 0;
+            const int32_t q = name(f(2, 0x71), 1, 1, 0, 0, "/p1");
+            const bool read = with(f(5, 0x73), {(uint32_t)q, 0, 0, 4, 0, 0, 0x8100, 0}) == 4 && !std::memcmp(&b.main[0x8100], "port", 4) && with(f(3, 0x72), {(uint32_t)q}) == 0;
+            ps2::MemoryCard::Entry e;
+            Check(p == 5 && q == 5 && written && read && b.io.card[1].Info("/p1", e) == 0 && e.length == 4 && b.io.card[0].Info("/p1", e) == ps2::MemoryCard::NO_ENTRY,
+                  "a file on the card in port 1, by its number: " + std::to_string(p) + kind);
+        }
         Check(name(f(0x0D, 0x76), 0, 0, 2, 0x9000, "/GAME/*") == 2 && name(f(0x0D, 0x76), 0, 1, 9, 0x9000, "/GAME/*") == 1 && !std::strcmp((const char*)&b.main[0x9020], "a") && b.At(0x9010) == 1000 && (b.At(0x9014) & 0xFFFF) == 0x8497, "a list" + kind);
         Check(name(f(0x0C, 0x7B), 0, 0, 0, 0xA000, "GAME") == 0 && !std::strcmp((const char*)&b.main[0xA000], "/") && name(f(0x0C, 0x7B), 0, 0, 0, 0xA000, "..") == 0 && !std::strcmp((const char*)&b.main[0xA000], "/GAME"), "the current folder" + kind);
         std::fill_n(b.main.begin() + 0x9000, 64, (uint8_t)0);
@@ -323,6 +347,36 @@ void TestCardCalls(const fs::path& at)
         Check(name(f(0x0F, 0x79), 0, 0, 0, 0, "/GAME") == -6 && name(f(0x0F, 0x79), 0, 0, 0, 0, "/GAME/b") == 0 && name(f(0x0F, 0x79), 0, 0, 0, 0, "/GAME") == 0, "deleted" + kind);
         Check(with(f(0x11, 0x80), {0, 0}) == 0 && info(0) == -2 && with(f(0x10, 0x77), {0, 0}) == 0 && info(0) == -1 && info(0) == 0, "unformatted, formatted: another card" + kind);
         Check(with(0x33, {0}) == 0 && b.io.missing.back() == "memory cards, function 0x00000033", "pages: not yet" + kind);
+    }
+}
+// Review of #159: a restart closes (and so writes) the card's open files; a full card says so with -28 through the file calls.
+void TestCardEnds(const fs::path& at)
+{
+    using Card = ps2::MemoryCard;
+    std::string why;
+    {
+        Bench b;
+        const fs::path file = at / "restart.ps2";
+        b.io.card[0].Insert(file, why);
+        const uint32_t f = b.Bind(FILES);
+        const int32_t c = (int32_t)b.Call(f, 0, Sent({0x203}, "mc0:r", 260));
+        const bool written = b.Call(f, 3, Sent({(uint32_t)c, 0x2000, 5, 5}, "abcde", 32)) == 5 && !fs::exists(file);
+        b.Send({64, 0, 0x80000003, 0, 0, 0});
+        Card again;
+        Card::Entry e;
+        Check(c >= 3 && written && again.Insert(file, why) && again.Info("/r", e) == 0 && e.length == 5, "a restart closes the card's open file: it is on the disk");
+    }
+    {
+        Bench b;
+        Card& card = b.io.card[0];
+        card.Insert(at / "full.ps2", why);
+        card.Close(card.Open("/x", Card::READ | Card::WRITE | Card::CREATE));
+        const int32_t big = card.Open("/big", Card::READ | Card::WRITE | Card::CREATE);
+        const std::vector<uint8_t> all((size_t)card.Free() * 1024);
+        const bool full = card.Write(big, all.data(), (uint32_t)all.size()) == (int32_t)all.size() && card.Close(big) == 0 && card.Free() == 0;
+        const uint32_t f = b.Bind(FILES);
+        const int32_t x = (int32_t)b.Call(f, 0, Sent({2}, "mc0:x", 260));
+        Check(full && x >= 3 && b.Call(f, 3, Sent({(uint32_t)x, 0x2000, 1, 1}, "z", 32)) == Minus(28) && b.Call(f, 1, Sent({(uint32_t)x})) == 0, "a full card: -28 through the file calls");
     }
 }
 } // namespace
@@ -343,5 +397,6 @@ void TestIoSide()
     TestFiles(at);
     TestPads();
     TestCardCalls(at);
+    TestCardEnds(at);
     fs::remove_all(at, ec);
 }

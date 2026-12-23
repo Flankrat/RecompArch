@@ -1,4 +1,4 @@
-Play! (github.com/jpd002/Play-, commit fcca0c4a), License.txt: for runtime/ps2/iop.cpp, whose odd cases of the I/O processor's calls follow Play!.
+Play! (github.com/jpd002/Play-, commit fcca0c4a), License.txt: for runtime/ps2/iop.h and iop.cpp, whose odd cases of the I/O processor's calls follow Play!.
 
 Copyright (c) 2006-2026, Jean-Philip Desjardins
 All rights reserved.

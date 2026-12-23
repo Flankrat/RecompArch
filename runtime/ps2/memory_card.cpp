@@ -335,6 +335,8 @@ uint32_t MemoryCard::Take()
 }
 void MemoryCard::Release(uint32_t first)
 {
+    if (!first) // piece 0 is the root's: an entry that names it is broken, and it is never given back (the card would be lost)
+        return;
     for (const uint32_t c : Chain(first))
         SetNext(c, next_[c] & ~TAKEN), used_--;
 }
@@ -522,6 +524,8 @@ int32_t MemoryCard::Read(int32_t file, void* out, uint32_t size)
     const Raw r = EntryAt(f->in, f->index, c, o);
     const uint32_t length = At<uint32_t>(r.b, E_LENGTH);
     size = f->position < length ? std::min(size, length - f->position) : 0;
+    if (size && !At<uint32_t>(r.b, E_FIRST))
+        return DENIED; // a broken entry that names the root's piece
     const std::vector<uint32_t> chain = size ? Chain(At<uint32_t>(r.b, E_FIRST)) : std::vector<uint32_t>{};
     for (uint32_t done = 0; done < size;)
     {
@@ -544,6 +548,8 @@ int32_t MemoryCard::Write(int32_t file, const void* in, uint32_t size)
     Raw r = EntryAt(f->in, f->index, c, o);
     const uint32_t length = At<uint32_t>(r.b, E_LENGTH);
     const uint64_t end = (uint64_t)f->position + size;
+    if (!At<uint32_t>(r.b, E_FIRST))
+        return DENIED; // a broken entry that names the root's piece: writing would go into the root folder
     std::vector<uint32_t> chain = Chain(At<uint32_t>(r.b, E_FIRST));
     if (chain.size() < ((uint64_t)length + CLUSTER - 1) / CLUSTER)
         return DENIED;

@@ -534,6 +534,65 @@ void TestForeignFiles(const fs::path& at)
     PutFile(file, d);
     Check(c.Insert(file, why) && c.List("/G/*", false, 99, l) == 14 && Load(c, "/G/f11") == Some(3000, 11) && c.Eject() && FileOf(file)[journal] == 0, "a half done write is finished");
 }
+// Changes one field of every file entry with this name in a card file on the disk (as another program, or a broken disk, could).
+int Patch(const fs::path& file, const char* name, uint32_t offset, uint32_t value)
+{
+    Data d = FileOf(file);
+    int n = 0;
+    for (size_t p = 0; p + RAW <= d.size(); p += RAW) // an entry fills one page
+    {
+        uint16_t mode;
+        std::memcpy(&mode, &d[p], 2);
+        if ((mode & 0x8010) == 0x8010 && !std::strncmp((const char*)&d[p + 64], name, 32))
+            std::memcpy(&d[p + offset], &value, 4), n++;
+    }
+    PutFile(file, d);
+    return n;
+}
+// Review of #159 (rev-ps2sys): an entry that names the root's piece, and gaps that must read as zeros.
+void TestBrokenEntries(const fs::path& at)
+{
+    std::string why;
+    for (const bool truncate : {false, true}) // a file entry whose first piece is 0, the root's: deleted, or opened with TRUNCATE
+    {
+        const fs::path file = at / (truncate ? "root2.ps2" : "root1.ps2");
+        {
+            Card c;
+            c.Insert(file, why), c.Open("/G", Card::NEW_FOLDER), Save(c, "/G/f", Some(4, 1)), Save(c, "/G/keep", Some(4, 2));
+        }
+        const std::string way = truncate ? " (truncated)" : " (deleted)";
+        Card c;
+        uint8_t got[4];
+        const int32_t f = Patch(file, "f", 16, 0) == 1 && c.Insert(file, why) ? c.Open("/G/f", Card::READ | Card::WRITE) : -1;
+        Check(f >= 0 && c.Write(f, "xy", 2) == Card::DENIED && c.Read(f, got, 4) == Card::DENIED && c.Close(f) == Card::OK, "a broken entry naming the root: no write, no read" + way);
+        Check(truncate ? Save(c, "/G/f", Some(9, 3)) == Card::OK && Load(c, "/G/f") == Some(9, 3) : c.Delete("/G/f") == Card::OK, "it can be done away with" + way);
+        Save(c, "/new", Some(3000, 4)), c.Eject();
+        Card again;
+        Check(again.Insert(file, why) && Load(again, "/G/keep") == Some(4, 2) && Load(again, "/new") == Some(3000, 4), "the root stays, the card can be read again" + way + ": " + why);
+    }
+    {   // a piece given out again after a delete reads as zeros where nothing was written (Take zeroes it)
+        Card c;
+        c.Insert(at / "gap1.ps2", why), Save(c, "/a", Data(2048, 0xFF)), c.Delete("/a");
+        const int32_t f = c.Open("/b", RW_NEW);
+        c.Seek(f, 1500, 0), c.Write(f, "x", 1), c.Close(f);
+        Data want(1500, 0);
+        want.push_back('x');
+        Check(Load(c, "/b") == want, "a gap in a piece that held a deleted file reads as zeros");
+    }
+    {   // a card from elsewhere with bytes behind a file's end in its last piece: a gap written over them reads as zeros
+        const fs::path file = at / "gap2.ps2";
+        {
+            Card c;
+            c.Insert(file, why), Save(c, "/g", Data(1024, 0xAA));
+        }
+        Card c;
+        const int32_t f = Patch(file, "g", 4, 100) == 1 && c.Insert(file, why) ? c.Open("/g", Card::READ | Card::WRITE) : -1;
+        c.Seek(f, 500, 0), c.Write(f, "y", 1), c.Close(f);
+        Data want(100, 0xAA);
+        want.resize(500, 0), want.push_back('y');
+        Check(f >= 0 && Load(c, "/g") == want, "the old bytes behind the end don't come back in a gap");
+    }
+}
 } // namespace
 
 void TestCards()
@@ -544,4 +603,5 @@ void TestCards()
     TestRandom(place.at);
     TestNothingIsLost(place.at);
     TestForeignFiles(place.at);
+    TestBrokenEntries(place.at);
 }

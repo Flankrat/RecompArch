@@ -1,7 +1,8 @@
-// Copyright (c) 2006-2026, Jean-Philip Desjardins (Play!)
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Written for RecompArch; parts follow Play! (BSD-2-Clause), whose notice is kept:
+// Copyright (c) 2006-2026, Jean-Philip Desjardins (Play!)
 //
-// See iop.h. Modified for RecompArch: written new; odd cases that games rely on follow Play! (BSD, notice in data/licenses/play.txt).
+// See iop.h. Written new; only the odd cases that games rely on follow Play! (BSD-2-Clause, notice in data/licenses/play.txt).
 #include "iop.h"
 
 #include <algorithm>
@@ -369,8 +370,17 @@ bool Side::Whole(const std::string& name, std::vector<uint8_t>& out)
     if (f < 0)
         return false;
     Open& o = files_[f - 3];
-    const bool ok = o.kind != Open::CARD && o.size <= MOST;
-    if (ok && o.kind == Open::MEMORY)
+    bool ok = o.kind == Open::CARD || o.size <= MOST;
+    if (o.kind == Open::CARD) // read whole, and the card's file closed again: it has only five
+    {
+        ps2::MemoryCard& c = card[o.port];
+        const int32_t size = c.Seek(o.number, 0, 2);
+        ok = size >= 0 && (uint32_t)size <= MOST && c.Seek(o.number, 0, 0) == 0;
+        if (ok)
+            out.resize((size_t)size), ok = c.Read(o.number, out.data(), (uint32_t)size) == size;
+        c.Close(o.number);
+    }
+    else if (ok && o.kind == Open::MEMORY)
         out = o.data;
     else if (ok)
     {

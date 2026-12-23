@@ -1,5 +1,6 @@
-// Copyright (c) 2006-2026, Jean-Philip Desjardins (Play!)
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Written for RecompArch; parts follow Play! (BSD-2-Clause), whose notice is kept:
+// Copyright (c) 2006-2026, Jean-Philip Desjardins (Play!)
 //
 // The PlayStation 2's second processor, as far as a program can tell: it answers calls about files, pads and memory cards.
 //
@@ -13,7 +14,7 @@
 //
 // The numbers and buffers of the calls are the ones PS2SDK's libraries for the main processor use (libpad, libmc, fileio, loadfile; AFL-2.0,
 // facts only, no code). Modified for RecompArch: what games rely on in odd cases follows Play! (Source/iop/Iop_McServ.cpp and Iop_PadMan.cpp at
-// commit fcca0c4a, BSD, notice in data/licenses/play.txt); written new.
+// commit fcca0c4a, BSD-2-Clause, notice in data/licenses/play.txt); written new.
 #pragma once
 #include <deque>
 #include <memory>
