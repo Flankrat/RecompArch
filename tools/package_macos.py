@@ -133,7 +133,7 @@ def stage(build_out, app, version, kit):
 
     licences = os.path.join(build_out, 'licenses')
     for name in NEEDED_LICENCES:
-        if not os.path.isfile(os.path.join(licences, name)):
+        if not os.path.isfile(os.path.join(licences, name)) or os.path.islink(os.path.join(licences, name)):
             fail(f'{licences} has no {name}: no package without the licences of what is in it')
     for name in sorted(os.listdir(licences)):
         path = os.path.join(licences, name)
