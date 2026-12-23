@@ -21,7 +21,10 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include <cerrno>
 #include <dlfcn.h>
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -40,20 +43,43 @@ std::string ToUtf8(const fs::path& p)
 
 #ifndef _WIN32
 // Is all of a library there? dlopen maps a file cut short (a full disk, a copy that was stopped) without a word, and the first
-// touch of the missing part ends the program. Linkers put the list of sections last: if that lies inside, nothing is missing.
-// (Windows' loader compares the sizes itself. What isn't a 64-bit ELF file is left to dlopen.)
+// touch of the missing part ends the program (SIGBUS). So every part the loader maps (each PT_LOAD program header: its offset and
+// size in the file) must lie inside the file. The list of sections, which linkers put last, must too when there is one: a cut
+// anywhere loses it, also a cut in parts that aren't mapped. 32- and 64-bit little-endian ELF, with or without sections; anything
+// else is left to dlopen. (Windows' loader compares the sizes itself.)
 bool IsWhole(const fs::path& file)
 {
     std::error_code ec;
     const uintmax_t size = fs::file_size(file, ec);
-    uint8_t h[64] = {};
-    std::ifstream(file, std::ios::binary).read((char*)h, sizeof(h));
-    if (ec || size < sizeof(h)) return false;
-    if (std::memcmp(h, "\177ELF\2\1", 6)) return true;
-    uint64_t sections = 0;
-    for (int i = 7; i >= 0; i--) sections = sections << 8 | h[0x28 + i];
-    const uint64_t bytes = (uint64_t)(h[0x3A] | h[0x3B] << 8) * (uint64_t)(h[0x3C] | h[0x3D] << 8);
-    return sections <= size && bytes <= size - sections;
+    if (ec || size < 52) return false;   // (52: the smallest ELF header, 32-bit)
+    std::ifstream in(file, std::ios::binary);
+    const auto at = [&](uint64_t pos, int bytes) {   // a little-endian number of 2, 4 or 8 bytes from the file (0 past its end)
+        uint8_t b[8] = {};
+        in.clear();
+        in.seekg((std::streamoff)pos);
+        in.read((char*)b, bytes);
+        uint64_t v = 0;
+        for (int i = bytes - 1; i >= 0; i--) v = v << 8 | b[i];
+        return v;
+    };
+    uint8_t h[6] = {};
+    in.read((char*)h, sizeof(h));
+    if (std::memcmp(h, "\177ELF", 4) || h[5] != 1 || (h[4] != 1 && h[4] != 2)) return true;   // (not a little-endian ELF file)
+    const bool wide = h[4] == 2;   // 64-bit
+    const int word = wide ? 8 : 4;
+    if (wide && size < 64) return false;
+    const auto inside = [&](uint64_t offset, uint64_t bytes) { return offset <= size && bytes <= size - offset; };
+    const uint64_t shoff = at(wide ? 0x28 : 0x20, word), shbytes = at(wide ? 0x3A : 0x2E, 2) * at(wide ? 0x3C : 0x30, 2);
+    if (shoff && !inside(shoff, shbytes)) return false;
+    const uint64_t phoff = at(wide ? 0x20 : 0x1C, word), phsize = at(wide ? 0x36 : 0x2A, 2), phnum = at(wide ? 0x38 : 0x2C, 2);
+    if (phnum && (phsize < (wide ? 56u : 32u) || !inside(phoff, phsize * phnum))) return false;
+    for (uint64_t i = 0; i < phnum; i++)
+    {
+        const uint64_t ph = phoff + i * phsize;
+        if (at(ph, 4) != 1) continue;   // (only PT_LOAD is mapped from the file)
+        if (!inside(at(ph + (wide ? 0x08 : 0x04), word), at(ph + (wide ? 0x20 : 0x10), word))) return false;   // p_offset, p_filesz
+    }
+    return true;
 }
 #endif
 
@@ -94,30 +120,79 @@ bool ReadIfThere(const fs::path& p, std::vector<uint8_t>& data)
     return data.size() >= size;
 }
 
-// Written beside it first, so a crash or a full disk never leaves half a save. keep (may be empty): where the
-// old file goes, instead of being replaced
+// Asks the system to put a file's bytes on the disk itself, before the file replaces the old save. Without it a rename can reach the
+// disk before the data does, so after a power cut or a system crash the save could be there but empty or full of zeros (ext4, NTFS
+// and others allow that order). A file system that can't do it (EINVAL) has nothing more to give: that counts as done.
+bool SyncFile(const fs::path& p)
+{
+#ifdef _WIN32
+    const HANDLE h = CreateFileW(p.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    const bool ok = FlushFileBuffers(h) != 0;
+    return CloseHandle(h) && ok;
+#else
+    const int fd = open(p.c_str(), O_WRONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    const bool ok = fsync(fd) == 0 || errno == EINVAL;
+    return close(fd) == 0 && ok;
+#endif
+}
+// ...and the folder's list of names, so that the renames are on the disk too (POSIX; NTFS keeps a log of renames itself)
+void SyncFolder(const fs::path& folder)
+{
+#ifndef _WIN32
+    const int fd = open(folder.empty() ? "." : folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return;
+    fsync(fd);
+    close(fd);
+#else
+    (void)folder;
+#endif
+}
+
+// Written beside it first, so a crash or a full disk never leaves half a save. keep (may be empty): where the old file goes,
+// instead of being replaced. The new file is then named after it (keep + ".new"), so that FinishCutOffWrite() can tell which old
+// save belongs to a write that was cut off. Every step is checked: the close (where a full disk shows, since the stream hands over
+// its last bytes only then), the size, the sync to the disk, the renames. On any failure the new file is removed, so none is left
+// that could later be taken for the save.
 bool WriteFile(const fs::path& p, const std::vector<uint8_t>& data, const fs::path& keep = {})
 {
-    fs::path tmp = p;
+    fs::path tmp = keep.empty() ? p : keep;
     tmp += ".new";
+    const char* fault = std::getenv("RECOMP_RETRO_SAVE_FAULT");   // tests only: "close" or "rename" fail on purpose
+    const auto planted = [&](const char* step) { return fault && !std::strcmp(fault, step); };
+    const auto fail = [&] {
+        std::error_code gone;
+        fs::remove(tmp, gone);   // (no cut .new file is left beside the save)
+        return false;
+    };
+    std::error_code ec;
     {
         std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
         f.write((const char*)data.data(), (std::streamsize)data.size());
-        if (!f.flush()) return false;
+        f.flush();
+        f.close();   // (the close can still fail, on a network drive or a quota: checked, not left to the destructor)
+        if (f.fail() || planted("close") || fs::file_size(tmp, ec) != data.size() || ec) return fail();
     }
-    std::error_code ec;
+    if (!SyncFile(tmp)) return fail();
     if (!keep.empty())
     {
         fs::rename(p, keep, ec);
-        if (ec) return false;
+        if (ec) return fail();
     }
-    fs::rename(tmp, p, ec);   // (replaces the old one)
-    if (ec && !keep.empty())
+    if (planted("rename")) ec = std::make_error_code(std::errc::io_error);
+    else fs::rename(tmp, p, ec);   // (replaces the old one)
+    if (ec)
     {
-        std::error_code back;
-        fs::rename(keep, p, back);
+        if (!keep.empty())
+        {
+            std::error_code back;
+            fs::rename(keep, p, back);
+        }
+        return fail();
     }
-    return !ec;
+    SyncFolder(p.parent_path());
+    return true;
 }
 
 constexpr int kBackups = 5;            // as GameCube / Wii saves (save_backup.h)
@@ -157,22 +232,38 @@ struct RaGame
     }
 
     // ---- saves
-    // WriteFile() with keep moves the old save away and then the new one into its place. A crash between the two leaves no save,
-    // but both files under their other names: the old one comes back (the new one may not be whole on the disk)
+    // WriteFile() with keep moves the old save away (to <save>.before_<time>) and then the new one (<save>.before_<time>.new) into its
+    // place. A crash between the two leaves no save, but both files under their other names: the old one comes back (the new one may
+    // not be whole on the disk). Only that pair counts. An old save without its own .new beside it was kept on purpose (no backup could
+    // be made), and a player who deleted the save meant it. Any other .new was left by a crash before the old save was touched: it is
+    // never used, so it is removed (WriteFile() removes its own on every failure it sees)
     void FinishCutOffWrite()
     {
+        if (saveFile.empty()) return;
         std::error_code ec;
-        fs::path fresh = saveFile, old;
-        fresh += ".new";
-        if (saveFile.empty() || fs::exists(saveFile, ec) || !fs::exists(fresh, ec)) return;
-        const std::string stem = ToUtf8(saveFile.filename()) + ".before_";
+        const std::string name = ToUtf8(saveFile.filename()), stem = name + ".before_";
+        fs::path old;
+        std::vector<fs::path> leftovers;
         for (const auto& e : fs::directory_iterator(saveFile.parent_path(), ec))
-            if (const std::string name = ToUtf8(e.path().filename()); name.starts_with(stem) && name > ToUtf8(old.filename())) old = e.path();
-        if (old.empty()) return;
-        fs::rename(old, saveFile, ec);
-        if (ec) return Log(RA_LOG_ERROR, "the old save couldn't be put back: " + ToUtf8(old));
-        Log(RA_LOG_WARN, "writing the save was cut off last time: " + ToUtf8(old.filename()) + " is the save again");
-        Notice(RA_NOTICE_WARNING, "The last write of the game's save was cut off. The save from before it is used.");
+        {
+            const std::string n = ToUtf8(e.path().filename());
+            if (n.starts_with(name + ".") && n.ends_with(".new")) leftovers.push_back(e.path());
+            else if (n.starts_with(stem) && n > ToUtf8(old.filename())) old = e.path();   // (the newest old save, by its time)
+        }
+        fs::path fresh = old;
+        fresh += ".new";
+        if (!old.empty() && !fs::exists(saveFile, ec) && fs::exists(fresh, ec))
+        {
+            fs::rename(old, saveFile, ec);
+            if (ec) return Log(RA_LOG_ERROR, "the old save couldn't be put back: " + ToUtf8(old));   // (the .new stays while it isn't)
+            Log(RA_LOG_WARN, "writing the save was cut off last time: " + ToUtf8(old.filename()) + " is the save again");
+            Notice(RA_NOTICE_WARNING, "The last write of the game's save was cut off. The save from before it is used.");
+        }
+        for (const fs::path& f : leftovers)
+        {
+            fs::remove(f, ec);
+            if (f != fresh) Log(RA_LOG_INFO, "removed what a cut-off write left: " + ToUtf8(f.filename()));
+        }
     }
     void LoadSave()
     {

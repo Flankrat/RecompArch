@@ -220,6 +220,15 @@ void Fast(bool on)
     setenv("RECOMP_RETRO_FAST", on ? "1" : "0", 1);
 #endif
 }
+// a save write that fails on purpose at one step ("close" or "rename"; "" for none): retro_family.cpp WriteFile()
+void Fault(const char* step)
+{
+#ifdef _WIN32
+    _putenv_s("RECOMP_RETRO_SAVE_FAULT", step);
+#else
+    setenv("RECOMP_RETRO_SAVE_FAULT", step, 1);
+#endif
+}
 
 uint64_t Pictures()
 {
@@ -414,15 +423,47 @@ void Family()
     fs::remove_all(kept);
     const auto beside_it = [&](const char* more) { fs::path p = often; return p += more; };
     fs::rename(often, beside_it(".before_20990101_000000"));
-    Write(beside_it(".new"), { 77 });
+    Write(beside_it(".before_20990101_000000.new"), { 77 });
     s_hub.log.clear();
     play();
     Check(Read(often)[0] == 13 && s_hub.log.find("was cut off") != std::string::npos, "a write cut off between its two steps: the old save goes on");
-    Check(!fs::exists(beside_it(".before_20990101_000000")) && !fs::exists(beside_it(".new")), "and nothing of it is left");
-    // no save, and no half-done write: a new game, whatever older files lie there
+    Check(!fs::exists(beside_it(".before_20990101_000000")) && !fs::exists(beside_it(".before_20990101_000000.new")), "and nothing of it is left");
+    const auto news = [&] {   // the .new files beside the save
+        int n = 0;
+        for (const auto& e : fs::directory_iterator(often.parent_path())) n += e.path().extension() == ".new";
+        return n;
+    };
+    // a write that fails (a full disk: the close fails, or the last rename) leaves the save as it was and no .new behind; with and
+    // without a backup (without one, the old save is moved aside first and must come back)
+    for (const bool backup : { true, false })
+        for (const char* step : { "close", "rename" })
+        {
+            fs::remove_all(kept);
+            if (!backup) Write(kept, { 1 });   // (a file where the backups' folder should be)
+            const std::vector<uint8_t> before = Read(often);
+            int files = 0;
+            for (const auto& e : fs::directory_iterator(often.parent_path())) files++, (void)e;
+            Fault(step);
+            s_hub.log.clear();
+            play();
+            Fault("");
+            int now = 0;
+            for (const auto& e : fs::directory_iterator(often.parent_path())) now++, (void)e;
+            Check(Read(often) == before && news() == 0 && now == files,
+                  std::strcmp(step, "close") ? "a failed last rename: the save as it was, nothing new beside it"
+                                             : "a failed close: the save as it was, nothing new beside it");
+            Check(s_hub.log.find("couldn't be written") != std::string::npos, "and that is said");
+        }
+    fs::remove_all(kept);
+    // no save, and no half-done write: a new game, whatever older files lie there. Also a .new that a crash left beside an old
+    // save that was kept on purpose: it isn't that old save's own, so the save the player took away stays away, and it is removed
     fs::rename(often, beside_it(".before_20990101_000001"));
+    Write(beside_it(".new"), { 78 });
+    Write(beside_it(".before_20990101_000000.new"), { 79 });   // (an older old save's .new, whose old save is gone)
     play();
     Check(Read(often)[0] < 13, "a save the player took away stays away");
+    Check(!fs::exists(beside_it(".new")) && !fs::exists(beside_it(".before_20990101_000000.new")) && fs::exists(beside_it(".before_20990101_000001")),
+          "the stray .new files are removed, the old save kept on purpose stays");
 
     // a game that never leaves its kept memory alone is saved while it runs all the same
     s_hub.game = root / "Busy";
@@ -455,6 +496,21 @@ void Family()
         half.Stop();
         Check(s_hub.log.find("can't be loaded") != std::string::npos, "and it is said that the library can't be loaded");
     }
+    // the same without a list of sections (stripped that far, e_shoff and e_shnum 0): only the program headers tell what is missing
+    cut = Read(c_library.dli_fname);
+    std::fill(cut.begin() + 0x28, cut.begin() + 0x30, 0);   // e_shoff
+    cut[0x3C] = cut[0x3D] = 0;                               // e_shnum
+    cut.resize(whole / 2);
+    Write(root / "cut.so", cut);
+    s_hub.log.clear();
+    {
+        Session half;
+        Check(half.Open(s_hub.game / "game", Utf8(root / "cut.so")), "a game whose code library has no sections and is cut short opens");
+        half.Start();
+        WaitPictures(3);
+        half.Stop();
+    }
+    Check(s_hub.log.find("can't be loaded") != std::string::npos, "and that library isn't loaded either");
 #endif
 
     // files that aren't games
