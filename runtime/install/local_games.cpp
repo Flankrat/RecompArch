@@ -16,6 +16,7 @@
 #include <deque>
 #include <format>
 #include <fstream>
+#include <mutex>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -57,6 +58,10 @@ struct LocalGame
     const GameRelease* base = nullptr;   // a variant: the supported release it is another revision of
     int revision = 0;
 };
+// Held by every function here that uses what follows: the Android app looks games up on several threads while an
+// install finds the new one. (Recursive: looking for games looks up releases, which come back here.) An entry is
+// never changed again once it is there, so what the functions hand out can be read without it.
+std::recursive_mutex s_lock;
 // a deque: adding entries never moves the ones there (pointers to them are kept elsewhere)
 std::deque<LocalGame> s_games;
 bool s_scanned = false;
@@ -306,6 +311,7 @@ std::string LocalGames_RecipeName(const std::string& gameId)
 
 std::string LocalGames_FolderFor(const DiscHeader& disc)
 {
+    std::lock_guard lk(s_lock);
     // CamelCase of its words (letters and digits), as tools/new_game.py app_name
     std::string name, word;
     auto flush = [&] {
@@ -348,32 +354,41 @@ std::string LocalGames_FolderFor(const DiscHeader& disc)
 
 size_t LocalGames_Count()
 {
+    std::lock_guard lk(s_lock);
     EnsureScanned();
     return s_games.size();
 }
 
 const GameInfo* LocalGames_Game(size_t i)
 {
+    std::lock_guard lk(s_lock);
     EnsureScanned();
     return i < s_games.size() ? &s_games[i].info : nullptr;
 }
 
 const GameRelease* LocalGames_Release(size_t i)
 {
+    std::lock_guard lk(s_lock);
     EnsureScanned();
     return i < s_games.size() ? &s_games[i].release : nullptr;
 }
 
-void LocalGames_Rescan() { Scan(); }
+void LocalGames_Rescan()
+{
+    std::lock_guard lk(s_lock);
+    Scan();
+}
 
 void LocalGames_SetHubDir(const fs::path& dir)
 {
+    std::lock_guard lk(s_lock);
     s_hubDir = dir;
     s_scanned = false;   // found there the next time they're asked for
 }
 
 fs::path LocalGames_RecipeDir(const GameInfo& game)
 {
+    std::lock_guard lk(s_lock);
     return s_hubDir / "games" / std::u8string((const char8_t*)game.folder) / "recipe";
 }
 
@@ -385,6 +400,7 @@ std::string LocalGames_VariantId(const std::string& gameId, int revision)
 
 fs::path LocalGames_VariantDir(const GameRelease& base, int revision)
 {
+    std::lock_guard lk(s_lock);
     std::string id = LocalGames_VariantId(base.gameId, revision);
     if (s_hubDir.empty() || kGameCount < 2 || id.empty() || !base.gameInfo || !base.gameInfo->folder) return {};
     return s_hubDir / "games" / std::u8string((const char8_t*)(std::string(base.gameInfo->folder) + "Rev" +
@@ -404,6 +420,7 @@ bool LocalGames_MarkVariant(const fs::path& data, const std::string& gameId, int
 
 const GameRelease* LocalGames_VariantBase(const GameInfo& game, int* revision)
 {
+    std::lock_guard lk(s_lock);
     EnsureScanned();
     for (const LocalGame& g : s_games)
         if (&g.info == &game)

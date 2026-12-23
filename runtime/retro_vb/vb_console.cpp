@@ -169,13 +169,13 @@ static void RunProcessor(Console *vb)
    while(c->cycles < c->limit)
    {
       const uint64_t from = c->cycles;
-      if(c->halted && !v810_irq_ready(c))
+      if(c->halted && c->halt_wait && !v810_irq_ready(c))
       {
          v810_step(c);
          vb->counts.waiting_clocks += c->cycles - from;
          continue;
       }
-      if(vb->block_count && !c->halted && !c->fatal && !v810_irq_ready(c) && !(c->psw & V810_AE))
+      if(vb->block_count && (!c->halted || !c->halt_wait) && !c->fatal && !v810_irq_ready(c) && !(c->psw & V810_AE))
       {
          const V810Block *code = FindCode(vb, c->pc);
          if(code)
@@ -190,6 +190,9 @@ static void RunProcessor(Console *vb)
       vb->counts.interpreted++;
       vb->counts.interpreted_clocks += c->cycles - from;
    }
+   /* Beetle VB looks at its halt only here, between two runs up to the next event: a HALT within this run let the
+    * instructions behind it go on until now, and from now on the processor waits. */
+   c->halt_wait = c->halted;
 }
 
 static void ServeChips(Console *vb, int32 now, bool all)
