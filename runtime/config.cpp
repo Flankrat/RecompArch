@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -16,7 +17,14 @@
 #include <fstream>
 #include <iterator>
 #include <set>
+#include <thread>
 #include <utility>
+
+#ifdef _WIN32
+#include <process.h>   // (_getpid)
+#else
+#include <unistd.h>    // (getpid)
+#endif
 
 namespace fs = std::filesystem;
 
@@ -377,10 +385,33 @@ void ParseInto(const std::string& text, Config& c, const std::string& base)
 // whole file as text; false when it can't be opened
 bool ReadFile(const std::string& path, std::string& text)
 {
+    std::error_code ec;
+    if (fs::is_directory(fs::path(path), ec)) return false;
     std::ifstream f(fs::path(path), std::ios::binary);
     if (!f) return false;
     text.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
     return true;
+}
+
+// Settings files that were there but gave nothing when they were loaded: empty, or not to be opened. The
+// settings in memory aren't what they hold, so they aren't written over them unasked (Config_Save)
+std::set<std::string> s_unread;
+
+// A settings file is never empty: one that is, or can't be opened, is most likely being saved by another
+// program just now (older versions could leave it empty for a moment), so it is looked at again for a fifth
+// of a second. False: it still gives nothing. A file that isn't there is no such case (missing).
+bool ReadSettings(const std::string& path, std::string& text, bool& missing)
+{
+    for (int i = 0;; i++)
+    {
+        std::error_code ec;
+        missing = !fs::exists(fs::path(path), ec) && !ec;
+        if (missing) return false;
+        text.clear();
+        if (ReadFile(path, text) && !Trim(text).empty()) return true;
+        if (i == 10) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
 }
 
 bool StartsWithMarker(const std::string& text)
@@ -404,28 +435,31 @@ struct Writer
     }
 };
 
+// A settings text's lines: (section header, setting line)
+using Pair = std::pair<std::string, std::string>;
+std::vector<Pair> Lines(const std::string& text)
+{
+    std::vector<Pair> list;
+    std::string section;
+    size_t pos = 0;
+    while (pos < text.size())
+    {
+        size_t end = text.find('\n', pos);
+        if (end == std::string::npos) end = text.size();
+        std::string line = text.substr(pos, end - pos);
+        pos = end + 1;
+        if (line.empty() || line[0] == ';') continue;
+        if (line[0] == '[') section = line;
+        else list.emplace_back(section, line);
+    }
+    return list;
+}
+
 // The layered game file: the marker, then only the game's lines that differ from the global ones
 std::string LayeredText()
 {
-    using Pair = std::pair<std::string, std::string>;   // (section header, setting line)
-    auto pairs = [](const std::string& text) {
-        std::vector<Pair> list;
-        std::string section;
-        size_t pos = 0;
-        while (pos < text.size())
-        {
-            size_t end = text.find('\n', pos);
-            if (end == std::string::npos) end = text.size();
-            std::string line = text.substr(pos, end - pos);
-            pos = end + 1;
-            if (line.empty() || line[0] == ';') continue;
-            if (line[0] == '[') section = line;
-            else list.emplace_back(section, line);
-        }
-        return list;
-    };
-    const std::vector<Pair> game = pairs(Config_Text(g_config));
-    const std::vector<Pair> global = pairs(Config_Text(s_global));
+    const std::vector<Pair> game = Lines(Config_Text(g_config));
+    const std::vector<Pair> global = Lines(Config_Text(s_global));
     const std::set<Pair> globalSet(global.begin(), global.end());
 
     std::string out = std::string(kLayeredMarker) + "\n";
@@ -692,13 +726,19 @@ void Config_ParseText(const std::string& text, Config& c)
 
 const std::string& Config_Path() { return s_settingsFile; }
 
-bool Config_Save()
+static bool WriteSettings(const std::string& path, const std::string& text)
 {
-    if (s_settingsFile.empty() || g_hiddenRun) return false;
-    const std::string text = s_layered ? LayeredText() : Config_Text(g_config);
-    // The text goes to "<path>.tmp" first and is then renamed over config.ini, so if the program dies or
-    // the power fails during a save, config.ini is either the complete old file or the complete new one.
-    const std::string tmp = s_settingsFile + ".tmp";
+    // The text goes to a temporary file first and is then renamed over config.ini, so if the program dies
+    // or the power fails during a save, config.ini is either the complete old file or the complete new one.
+    // The temporary file has the process number in its name: two programs that save at once (two hubs, or
+    // the hub and its game) would otherwise write into the same one, and one of them could rename it into
+    // place while the other has just emptied it.
+#ifdef _WIN32
+    const int process = _getpid();
+#else
+    const int process = (int)getpid();
+#endif
+    const std::string tmp = path + "." + std::to_string(process) + ".tmp";
     std::ofstream f(fs::path(tmp), std::ios::binary | std::ios::trunc);
     if (!f)
     {
@@ -707,24 +747,77 @@ bool Config_Save()
     }
     f.write(text.data(), (std::streamsize)text.size());
     f.close();
-    bool ok = !f.fail() && Platform_ReplaceFile(tmp, s_settingsFile);
+    bool ok = !f.fail();
+    if (ok)
+    {
+        // (Windows refuses while another program has config.ini open, to read it or to save it as well)
+        ok = Platform_ReplaceFile(tmp, path);
+        for (int i = 0; !ok && i < 10; i++)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            ok = Platform_ReplaceFile(tmp, path);
+        }
+    }
     if (!ok)
     {
-        LOG_WARN("saving the settings to {} failed", s_settingsFile);
+        LOG_WARN("saving the settings to {} failed", path);
         std::error_code ec;
         fs::remove(fs::path(tmp), ec);
     }
     return ok;
 }
 
+// Before the first save over a file that gave nothing when it was loaded: it may give something now. Then
+// the settings are read from it, with what was changed since on top. False: it still can't be opened.
+static bool TakeUnread()
+{
+    std::string text;
+    bool missing = false;
+    if (!ReadSettings(s_settingsFile, text, missing))
+    {
+        if (!missing && !ReadFile(s_settingsFile, text))
+        {
+            LOG_WARN("settings not saved: {} is there but can't be opened, and what it holds isn't known", s_settingsFile);
+            return false;
+        }
+        s_unread.erase(s_settingsFile);   // (empty for good, or gone: nothing to lose)
+        return true;
+    }
+    const Config start = s_layered ? s_global : Config{};
+    const std::vector<Pair> before = Lines(Config_Text(start));
+    Config now = start;
+    ParseInto(text, now, s_settingsFile);
+    for (const Pair& line : Lines(Config_Text(g_config)))
+        if (line.first != "[Mods]" && std::find(before.begin(), before.end(), line) == before.end())
+            ParseInto(line.first + "\n" + line.second + "\n", now, s_settingsFile);
+    g_config = now;
+    s_unread.erase(s_settingsFile);
+    return true;
+}
+
+bool Config_Save()
+{
+    if (s_settingsFile.empty() || g_hiddenRun) return false;
+    if (s_unread.count(s_settingsFile) && !TakeUnread()) return false;
+    return WriteSettings(s_settingsFile, s_layered ? LayeredText() : Config_Text(g_config));
+}
+
 void Config_Load(const std::string& path)
 {
     s_settingsFile = path;
     std::string text;
-    if (!ReadFile(path, text))
+    bool missing = false;
+    s_unread.erase(path);
+    if (!ReadSettings(path, text, missing))
     {
-        // first start (or the file is gone): write what is in memory
-        Config_Save();
+        // first start (or the file is gone): write what is in memory. Not over a file that is there: that it
+        // gives nothing doesn't mean that the player has set nothing
+        if (missing) Config_Save();
+        else
+        {
+            LOG_WARN("the settings in {} can't be read (the file is empty or can't be opened): it is left as it is", path);
+            s_unread.insert(path);
+        }
         return;
     }
     const bool gameOnly = StartsWithMarker(text);
@@ -823,7 +916,10 @@ void Config_UseLayered(const std::string& hubFile, const std::string& gameFile)
 
     // then the game's own on top
     std::string text;
-    const bool exists = ReadFile(gameFile, text);
+    bool missing = false;
+    const bool exists = ReadSettings(gameFile, text, missing);
+    if (exists || missing) s_unread.erase(gameFile);
+    else s_unread.insert(gameFile);   // (nothing to read in it: left as it is, and looked at again before a save)
     const bool marked = exists && StartsWithMarker(text);
     if (exists)
     {

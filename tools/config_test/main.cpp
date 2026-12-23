@@ -681,6 +681,58 @@ static void FamilyRowsCases(const fs::path& tmp)
     }
 }
 
+// ---- a settings file that gives nothing when it is read (another program is saving it, or it is damaged)
+static void NothingToRead(const fs::path& tmp)
+{
+    const fs::path dir = tmp / "NothingToRead", game = dir / "game";
+    fs::create_directories(game);
+    const std::string ini = (dir / "config.ini").string(), gi = (game / "config.ini").string();
+    auto text = [](const std::string& p) {
+        std::ifstream f(p, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(f)), {});
+    };
+    auto put = [](const std::string& p, const std::string& t) { std::ofstream(p, std::ios::binary | std::ios::trunc) << t; };
+    // an empty file: starting the program, or opening a game's settings, writes no defaults over it
+    put(ini, "");
+    g_config = Config{};
+    Config_Load(ini);
+    CHECK(text(ini).empty() && g_config.volume == Config{}.volume);
+    // it is full again by the time something is changed: what it holds stays, with the change
+    put(ini, "[System]\nsettings_version = 4\nvolume = 30\n[Video]\nvsync = true\n");
+    g_config.fullscreen = true;
+    CHECK(Config_Save() && g_config.volume == 30 && g_config.vsync && g_config.fullscreen);
+    CHECK(text(ini).find("volume = 30") != std::string::npos && text(ini).find("fullscreen = true") != std::string::npos);
+    // still empty then: the change is saved
+    put(ini, " \n");
+    g_config = Config{};
+    Config_Load(ini);
+    g_config.volume = 40;
+    CHECK(text(ini) == " \n" && Config_Save() && text(ini).find("volume = 40") != std::string::npos);
+    // a game's own file
+    put(gi, "");
+    Config_UseLayered(ini, gi);
+    CHECK(text(gi).empty() && g_config.volume == 40);
+    put(gi, "; game settings: only what differs from the global settings\n[Video]\nanisotropy = 8\n");
+    g_config.vsync = true;
+    CHECK(Config_Save() && g_config.anisotropy == 8 && text(gi).find("anisotropy = 8") != std::string::npos && text(gi).find("vsync = true") != std::string::npos &&
+          text(gi).find("volume") == std::string::npos);
+    Config_Switch(ini);
+    // one that can't be opened (here a folder): never written, and saving says so
+    const std::string shut = (dir / "shut.ini").string();
+    fs::create_directories(shut);
+    g_config = Config{};
+    Config_Load(shut);
+    CHECK(!Config_Save() && fs::is_directory(shut));
+    // the temporary file is this program's own: another one's (as older versions name it) isn't touched
+    fs::create_directories(ini + ".tmp");
+    Config_Switch(ini);
+    g_config.volume = 50;
+    CHECK(Config_Save() && text(ini).find("volume = 50") != std::string::npos && fs::is_directory(ini + ".tmp"));
+    size_t left = 0;
+    for (const auto& e : fs::directory_iterator(dir)) left += e.path().extension() == ".tmp" && !e.is_directory();
+    CHECK(left == 0);
+}
+
 int main()
 {
     fs::path tmp = fs::temp_directory_path() / "recomparch_config_test";
@@ -873,6 +925,8 @@ int main()
     UnpinnedRules(tmp);
     GoldenDefaults();
     FamilyRowsCases(tmp);
+
+    NothingToRead(tmp);
 
     fs::remove_all(tmp, ec);
     printf(s_failed ? "%d FAILED\n" : "ALL PASSED (0 failed)\n", s_failed);
