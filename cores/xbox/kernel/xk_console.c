@@ -35,10 +35,19 @@ void xk_console_install(void)
 {
     ULONG type = 0, bytes = 0;
     uint8_t user[USER_BYTES];
+    int answered = xbox_ExQueryNonVolatileSetting(XC_MAX_OS, &type, user, USER_BYTES, &bytes) == 0 && bytes == USER_BYTES;
+    xk_console_install_from(answered ? user : NULL);
+}
+
+/* The settings from xboxrecomp's user part (96 bytes), or without it (NULL: xboxrecomp didn't give 96 bytes),
+ * group 3's own with "various" 0, as xboxrecomp says it. Apart from xk_console_install so that the
+ * self-test can try both. */
+void xk_console_install_from(const uint8_t *user)
+{
     xk_group3_default_settings(s_settings);
     memset(s_settings + GAME_REGION, 0, 4);
     memset(s_settings + PICTURE_STANDARD, 0, 4);
-    if (xbox_ExQueryNonVolatileSetting(XC_MAX_OS, &type, user, USER_BYTES, &bytes) == 0 && bytes == USER_BYTES)
+    if (user)
         memcpy(s_settings + USER_PART, user, USER_BYTES);
     else
         memset(s_settings + VARIOUS, 0, 4);

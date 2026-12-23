@@ -742,6 +742,24 @@ static void answers(void)
     check(!memcmp(block + 0xB8, "\0\0\0", 4) && !memcmp(block + 0x58, "\0\0\0", 4) && !memcmp(block + 0x2C, "\0\0\0", 4)
           && block[0xBC] == 1 && block[0x90] == 1, "24: summer time counts, no region set, DVD region 1, English");
     check(block[0x34] == '0' && block[0x3F] == '0' && block[0x40] == 2 && block[0x45] == 1, "24: a serial number of zeros, a made-up network address");
+    /* xk_console.c's two ways: xboxrecomp gives its 96 bytes of the user part (copied whole), or doesn't (group 3's own
+     * values, but "various" 0 as xboxrecomp says it: group 3's own 2 would shift every date in summer) */
+    {
+        uint8_t mine[256], user[96];
+        xk_group3_default_settings(mine);
+        check(mine[0xB8] != 0, "group 3's own 'various' isn't 0 (so the next check can see the change)");
+        xk_console_install_from(NULL);
+        xk_settings_read(block);
+        check(!memcmp(block + 0xB8, "\0\0\0", 4) && !memcmp(block + 0x60, mine + 0x60, 0xB8 - 0x60)
+              && !memcmp(block + 0xBC, mine + 0xBC, 4) && !memcmp(block + 0x2C, "\0\0\0", 4) && !memcmp(block + 0x58, "\0\0\0", 4),
+              "settings without xboxrecomp's user part: group 3's own, 'various', region and picture standard 0");
+        memset(user, 0x5A, sizeof(user));
+        xk_console_install_from(user);
+        xk_settings_read(block);
+        check(block[0x60] == 0x5A && block[0x60 + 95] == 0x5A && block[0xB8] == 0x5A && !memcmp(block + 0x2C, "\0\0\0", 4),
+              "settings with xboxrecomp's user part: all 96 bytes of it");
+        xk_console_install(); /* (back to what the game gets) */
+    }
 }
 
 /* The nine data exports: today's values at our own address */
