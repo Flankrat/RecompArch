@@ -579,7 +579,7 @@ void Fill(const CardDrawing& c, const Ready& r) // the shared memory
         if (t.in_pixels) pb.scale[n] = { 1 / float(t.levels[0].width), 1 / float(t.levels[0].height), 0, 0 };
     }
     pb.alpha_order = c.alpha_test ? c.alpha_order : 7, pb.alpha_limit = c.alpha_limit;
-    std::memcpy(v.bytes + r.pixel_block + sizeof(PixelBlock), r.pixel.constants.data(), r.pixel.constants.size() * sizeof(Four));
+    if (!r.pixel.constants.empty()) std::memcpy(v.bytes + r.pixel_block + sizeof(PixelBlock), r.pixel.constants.data(), r.pixel.constants.size() * sizeof(Four));
 }
 // Lists what the programs look at; textures the card doesn't have yet go over. Not between the beginning and the end of a pass
 bool Describe(const CardDrawing& c, const Ready& r, VkDescriptorSet& set)
