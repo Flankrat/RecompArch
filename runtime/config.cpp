@@ -4,9 +4,11 @@
 #include "app_info.h"
 #include "log.h"
 #include "family/family_settings.h"
+#include "platform/utf8_text.h"
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -15,10 +17,22 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <random>
 #include <set>
+#include <thread>
 #include <utility>
 
+#ifdef _WIN32
+#include <process.h>   // (_getpid)
+#else
+#include <unistd.h>    // (getpid)
+#endif
+
 namespace fs = std::filesystem;
+
+#ifdef _WIN32
+extern "C" __declspec(dllimport) unsigned int __stdcall GetACP(void);   // (all this file needs of windows.h)
+#endif
 
 bool Platform_ReplaceFile(const std::string& from, const std::string& to);   // platform/platform.h
 
@@ -372,17 +386,47 @@ void ParseInto(const std::string& text, Config& c, const std::string& base)
         }
         size_t eq = line.find('=');
         if (eq == std::string::npos || section.empty()) continue;
-        ReadSetting(section, Trim(line.substr(0, eq)), Trim(line.substr(eq + 1)), c, base);
+        std::string value = Trim(line.substr(eq + 1));
+#ifdef _WIN32
+        // The program's narrow strings are UTF-8 (data/windows/recomparch.manifest), and a path made
+        // of anything else throws. A file from before that, or one saved by an editor in the system's
+        // code page, can have such a path: without this the program would end at every start.
+        if (GetACP() == 65001) value = Utf8_FromForeign(value);
+#endif
+        ReadSetting(section, Trim(line.substr(0, eq)), value, c, base);
     }
 }
 
 // whole file as text; false when it can't be opened
 bool ReadFile(const std::string& path, std::string& text)
 {
+    std::error_code ec;
+    if (fs::is_directory(fs::path(path), ec)) return false;
     std::ifstream f(fs::path(path), std::ios::binary);
     if (!f) return false;
     text.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
     return true;
+}
+
+// Settings files that were there but gave nothing when they were loaded: empty, or not to be opened. The
+// settings in memory aren't what they hold, so they aren't written over them unasked (Config_Save)
+std::set<std::string> s_unread;
+
+// A settings file is never empty: one that is, or can't be opened, is most likely being saved by another
+// program just now (older versions could leave it empty for a moment), so it is looked at again for a fifth
+// of a second. False: it still gives nothing. A file that isn't there is no such case (missing).
+bool ReadSettings(const std::string& path, std::string& text, bool& missing)
+{
+    for (int i = 0;; i++)
+    {
+        std::error_code ec;
+        missing = !fs::exists(fs::path(path), ec) && !ec;
+        if (missing) return false;
+        text.clear();
+        if (ReadFile(path, text) && !Trim(text).empty()) return true;
+        if (i == 10) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
 }
 
 bool StartsWithMarker(const std::string& text)
@@ -539,7 +583,7 @@ bool InsideConfig(const void* p, size_t size, size_t& offset)
 std::string TextOf(const Config& c, const std::string& base, bool allFamilies)
 {
     Writer w;
-    w.Comment(std::format("{}: its settings file. Most entries can also be changed in the program itself, in the launcher before a game starts or in the overlay menu while one is running.",
+    w.Comment(std::format("{}: its settings file. Most entries can also be changed in the program itself, in the launcher before a game starts or in the hub while one is running.",
                           AppInfo::kName));
 
     w.Section("[Video]");
@@ -712,7 +756,8 @@ std::string TextOf(const Config& c, const std::string& base, bool allFamilies)
         const FamilySettingsTable& table = tables[t];
         const std::string prefix = std::string(table.id) + ".";
         const bool consoleBuilt = (std::strcmp(table.console, "x360") == 0 && AppInfo::kHasXbox360) ||
-                                  (std::strcmp(table.console, "xbox") == 0 && AppInfo::kHasXbox);
+                                  (std::strcmp(table.console, "xbox") == 0 && AppInfo::kHasXbox) ||
+                                  (std::strcmp(table.console, "gb") == 0 && AppInfo::kHasGameBoy);
         auto held = c.familySettings.lower_bound(prefix);
         const bool holds = held != c.familySettings.end() && held->first.compare(0, prefix.size(), prefix) == 0;
         if (!consoleBuilt && !holds && !allFamilies) continue;
@@ -777,11 +822,31 @@ void Config_ParseText(const std::string& text, Config& c)
 
 const std::string& Config_Path() { return s_settingsFile; }
 
+// What the temporary files of this program have in their name: the process number, and a number made up once
+// at the start. The process number alone isn't enough: in a sandbox (Flatpak) every start counts its processes
+// from the beginning, so two programs often have the same one.
+static const std::string& OwnName()
+{
+    static const std::string name = [] {
+#ifdef _WIN32
+        const int process = _getpid();
+#else
+        const int process = (int)getpid();
+#endif
+        std::random_device random;
+        return std::format("{}-{:08x}", process, (uint32_t)random());
+    }();
+    return name;
+}
+
 static bool WriteSettings(const std::string& path, const std::string& text)
 {
-    // The text goes to "<path>.tmp" first and is then renamed over config.ini, so if the program dies or
-    // the power fails during a save, config.ini is either the complete old file or the complete new one.
-    const std::string tmp = path + ".tmp";
+    // The text goes to a temporary file first and is then renamed over config.ini, so if the program dies
+    // or the power fails during a save, config.ini is either the complete old file or the complete new one.
+    // The temporary file's name is this program's own: two programs that save at once (two hubs, or the hub
+    // and its game) would otherwise write into the same one, and one of them could rename it into place while
+    // the other has just emptied it.
+    const std::string tmp = path + "." + OwnName() + ".tmp";
     std::ofstream f(fs::path(tmp), std::ios::binary | std::ios::trunc);
     if (!f)
     {
@@ -790,7 +855,22 @@ static bool WriteSettings(const std::string& path, const std::string& text)
     }
     f.write(text.data(), (std::streamsize)text.size());
     f.close();
-    bool ok = !f.fail() && Platform_ReplaceFile(tmp, path);
+    bool ok = !f.fail();
+    if (ok)
+    {
+        // Windows refuses while another program has config.ini open, to read it or to save it as well: that is
+        // over in a moment. Where it never works (the file is marked read-only), waiting is no use, and a slider
+        // saves at every step: so after one wait in vain there is none until a save has worked again.
+        static std::set<std::string> s_inVain;   // the files a wait was in vain for
+        ok = Platform_ReplaceFile(tmp, path);
+        for (int i = 0; !ok && i < 30 && !s_inVain.count(path); i++)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            ok = Platform_ReplaceFile(tmp, path);
+        }
+        if (ok) s_inVain.erase(path);
+        else s_inVain.insert(path);
+    }
     if (!ok)
     {
         LOG_WARN("saving the settings to {} failed", path);
@@ -800,9 +880,66 @@ static bool WriteSettings(const std::string& path, const std::string& text)
     return ok;
 }
 
+// In a console's settings, c: what belongs to the program or to one game, whatever the console's file says
+static void KeepGlobals(Config& c, const Config& global)
+{
+    c.settingsVersion = global.settingsVersion;
+    c.checkUpdates = global.checkUpdates;
+    c.gameCovers = global.gameCovers;
+    c.consoleList = global.consoleList;
+    c.mods = global.mods;
+    c.gameOptions = global.gameOptions;
+    c.dataDir = global.dataDir;
+    c.isoPath = global.isoPath;
+}
+
+// Before the first save over a settings file that gave nothing when it was loaded: it may give something now.
+// Then `now` is what it holds, over `start`, with what was changed in `inUse` since on top. False: it still
+// can't be opened. `text` stays empty when the file is empty for good, or gone: nothing to lose.
+static bool ReadUnread(const std::string& path, const Config& start, const Config& inUse, Config& now, std::string& text)
+{
+    bool missing = false;
+    now = inUse;
+    if (!ReadSettings(path, text, missing))
+    {
+        const bool readable = missing || ReadFile(path, text);
+        text.clear();
+        if (!readable) LOG_WARN("settings not saved: {} is there but can't be opened, and what it holds isn't known", path);
+        return readable;
+    }
+    const std::vector<Pair> before = Lines(Config_Text(start));
+    now = start;
+    ParseInto(text, now, path);
+    for (const Pair& line : Lines(Config_Text(inUse)))
+        if (line.first != "[Mods]" && std::find(before.begin(), before.end(), line) == before.end())
+            ParseInto(line.first + "\n" + line.second + "\n", now, path);
+    return true;
+}
+
+// The same for the file in use, which becomes the settings in use
+static void ProgramsOwn();
+static bool TakeUnread()
+{
+    std::string text;
+    Config now;
+    if (!ReadUnread(s_settingsFile, s_layered ? s_below : Config{}, g_config, now, text)) return false;
+    if (!text.empty())
+    {
+        if (s_layered && s_editConsole) KeepGlobals(now, s_global);
+        g_config = now;
+        if (s_layered) ProgramsOwn();
+        // (lines of its own that say the same as what lies below stay the file's own)
+        if (s_layered && (s_editConsole || StartsWithMarker(text)))
+            for (const LineKey& key : LinesOf(text, now, s_settingsFile)) s_ownLines.insert(key);
+    }
+    s_unread.erase(s_settingsFile);
+    return true;
+}
+
 bool Config_Save()
 {
     if (s_settingsFile.empty() || g_hiddenRun) return false;
+    if (s_unread.count(s_settingsFile) && !TakeUnread()) return false;
     return WriteSettings(s_settingsFile, s_layered ? LayeredText(g_config, s_below, s_ownLines, s_editConsole, s_settingsFile) : Config_Text(g_config));
 }
 
@@ -818,7 +955,15 @@ void Config_ChangeGlobal(const std::function<void(Config&)>& change)
             // (paths are written relative to the folder of the file in use: the global one's here)
             const std::string gameFile = s_settingsFile;
             s_settingsFile = s_globalPath;
-            WriteSettings(s_globalPath, Config_Text(s_global));
+            // (a global file that gave nothing when it was loaded: this one change goes into what it holds
+            // now. The settings in use stay as they are until it is loaded again)
+            Config all = s_global;
+            std::string text;
+            if (!s_unread.count(s_globalPath) || ReadUnread(s_globalPath, Config{}, s_global, all, text))
+            {
+                change(all);
+                WriteSettings(s_globalPath, Config_Text(all));
+            }
             s_settingsFile = gameFile;
         }
     }
@@ -829,10 +974,18 @@ void Config_Load(const std::string& path)
 {
     s_settingsFile = path;
     std::string text;
-    if (!ReadFile(path, text))
+    bool missing = false;
+    s_unread.erase(path);
+    if (!ReadSettings(path, text, missing))
     {
-        // first start (or the file is gone): write what is in memory
-        Config_Save();
+        // first start (or the file is gone): write what is in memory. Not over a file that is there: that it
+        // gives nothing doesn't mean that the player has set nothing
+        if (missing) Config_Save();
+        else
+        {
+            LOG_WARN("the settings in {} can't be read (the file is empty or can't be opened): it is left as it is", path);
+            s_unread.insert(path);
+        }
         return;
     }
     const bool gameOnly = StartsWithMarker(text);
@@ -933,15 +1086,7 @@ static void ProgramsOwn()
 static void ReadConsoles(const std::string& text, const std::string& file, const Config& global, Config& c)
 {
     ParseInto(text, c, file);
-    // (what belongs to the program or to one game, not to a console, whatever the file says)
-    c.settingsVersion = global.settingsVersion;
-    c.checkUpdates = global.checkUpdates;
-    c.gameCovers = global.gameCovers;
-    c.consoleList = global.consoleList;
-    c.mods = global.mods;
-    c.gameOptions = global.gameOptions;
-    c.dataDir = global.dataDir;
-    c.isoPath = global.isoPath;
+    KeepGlobals(c, global);
 }
 
 void Config_UseLayered(const std::string& hubFile, const std::string& gameFile, const std::string& consoleFile)
@@ -959,7 +1104,8 @@ void Config_UseLayered(const std::string& hubFile, const std::string& gameFile, 
 
     // then the console's, when there is a file with some
     s_consolePath = consoleFile;
-    if (std::string own; !consoleFile.empty() && ReadFile(consoleFile, own))
+    bool noConsole = false;
+    if (std::string own; !consoleFile.empty() && ReadSettings(consoleFile, own, noConsole))
     {
         ReadConsoles(own, consoleFile, s_global, g_config);
         s_consoleLines = LinesOf(own, g_config, consoleFile);
@@ -968,7 +1114,10 @@ void Config_UseLayered(const std::string& hubFile, const std::string& gameFile, 
 
     // then the game's own on top
     std::string text;
-    const bool exists = ReadFile(gameFile, text);
+    bool missing = false;
+    const bool exists = ReadSettings(gameFile, text, missing);
+    if (exists || missing) s_unread.erase(gameFile);
+    else s_unread.insert(gameFile);   // (nothing to read in it: left as it is, and looked at again before a save)
     const bool marked = exists && StartsWithMarker(text);
     if (exists)
     {
@@ -1007,11 +1156,14 @@ void Config_UseConsole(const std::string& hubFile, const std::string& consoleFil
     // (read here, not as a game's file: without its first line that one is taken for a full copy of
     // the settings from an older version and brought up to date; a console's file never was one, so an
     // empty or hand-written one is read as it stands and nothing is written)
-    if (std::string own; ReadFile(consoleFile, own))
+    bool missing = false;
+    s_unread.erase(consoleFile);
+    if (std::string own; ReadSettings(consoleFile, own, missing))
     {
         ReadConsoles(own, consoleFile, s_global, g_config);
         s_ownLines = LinesOf(own, g_config, consoleFile);
     }
+    else if (!missing) s_unread.insert(consoleFile);   // (as with a game's file)
     s_settingsFile = consoleFile;
     s_editConsole = true;
 }
@@ -1121,8 +1273,10 @@ struct ConsoleSettings
 {
     Config below, config;
     std::set<LineKey> own;
+    bool unread = false;   // its file is there but gives nothing: not to be written over
 };
-ConsoleSettings SettingsOfConsole(const std::string& hubFile, const std::string& consoleFile)
+// (toWrite: wait a moment for a file another program is saving just now; drawing a page doesn't)
+ConsoleSettings SettingsOfConsole(const std::string& hubFile, const std::string& consoleFile, bool toWrite = false)
 {
     ConsoleSettings s;
     std::string text;
@@ -1143,7 +1297,12 @@ ConsoleSettings SettingsOfConsole(const std::string& hubFile, const std::string&
         return s;
     }
     s.config = s.below;
-    if (!ReadFile(consoleFile, text)) return s;
+    bool missing = false;
+    if (toWrite ? !ReadSettings(consoleFile, text, missing) : !ReadFile(consoleFile, text))
+    {
+        s.unread = toWrite && !missing && !ReadFile(consoleFile, text);
+        return s;
+    }
     ReadConsoles(text, consoleFile, s.below, s.config);
     s.own = LinesOf(text, s.config, consoleFile);
     return s;
@@ -1226,7 +1385,13 @@ bool Config_SetConsolesLine(const std::string& hubFile, const std::string& conso
                             const std::string& key, const std::string* value)
 {
     const LineKey line = Named(section, key);
-    ConsoleSettings s = SettingsOfConsole(hubFile, consoleFile);
+    if (s_layered && s_editConsole && s_settingsFile == consoleFile && s_unread.count(consoleFile) && !TakeUnread()) return false;
+    ConsoleSettings s = SettingsOfConsole(hubFile, consoleFile, true);
+    if (s.unread)
+    {
+        LOG_WARN("settings not saved: {} is there but can't be opened, and what it holds isn't known", consoleFile);
+        return false;
+    }
     if (!value && !s.own.count(line) && Config_Line(s.config, section, key) == Config_Line(s.below, section, key)) return true;   // (it has none)
     const std::string next = value ? *value : Config_Line(s.below, section, key);
     if (!SetLineIn(s.config, section, key, next)) return false;

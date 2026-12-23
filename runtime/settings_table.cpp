@@ -14,6 +14,13 @@ const char kGcWii[] = "gc wii";
 const char kSpeeds[] = "100=100 %|25=25 %|50=50 %|75=75 %|150=150 %|200=200 %|300=300 %|500=500 %|1000=1000 %";
 const char kAutoOnOff[] = "auto=Automatic|on=On|off=Off";
 
+// The consoles a family plays: its own, and the Game Boy's also the Game Boy Color (install/rom_games.cpp)
+std::string ConsolesOf(const FamilySettingsTable& t)
+{
+    const std::string console = t.console;
+    return console == "gb" ? "gb gbc" : console;
+}
+
 std::vector<SettingRow> Made()
 {
     std::vector<SettingRow> r = {
@@ -129,7 +136,7 @@ std::vector<SettingRow> Made()
           "body camera webcam motion mirror", P::Console, "Xbox 360", false, K::Special, { { "x360", "[Input]", "body_input camera_device camera_mirror" } } },
         { "players", "Players", "Which controller each player has, and the saved profile it uses.",
           "port controller profile gamecube wii remote adapter", P::Console, "Controllers", false, K::Special,
-          { { "gc", "[Input]", "controller# gcpad_profile#" }, { "wii", "[Input]", "controller# gcpad_profile# wiimote# wiimote_profile#" }, { "x360 xbox", "[Input]", "xbox_profile#" } } },
+          { { "gc", "[Input]", "controller# gcpad_profile#" }, { "wii", "[Input]", "controller# gcpad_profile# wiimote# wiimote_profile#" }, { "x360 xbox gb gbc", "[Input]", "xbox_profile#" } } },
         { "buttons", "Buttons", "Which button of the controller does what.",
           "mapping bindings remap", P::Console, "Controllers", false, K::Special,
           { { kGcWii, "[Input]", "jump slash wii_b shake_nunchuk guard nunchuk_c plus minus button_1 button_2 thrust pull_back" } } },
@@ -204,7 +211,7 @@ std::vector<SettingRow> Made()
             if (named) continue;
             const K kind = s.type == RA_SETTING_BOOL ? K::Switch : s.type == RA_SETTING_CHOICE ? K::Choice : s.type == RA_SETTING_TEXT ? K::Text : K::Number;
             r.push_back({ std::string(tables[t].id) + "_" + s.key, s.label, s.help ? s.help : "", "", P::Console, tables[t].name, false, kind,
-                          { { tables[t].console, section, s.key, !s.live, choices, (double)s.min, (double)s.max } } });
+                          { { ConsolesOf(tables[t]), section, s.key, !s.live, choices, (double)s.min, (double)s.max } } });
         }
     return r;
 }

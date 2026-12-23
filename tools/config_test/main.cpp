@@ -16,6 +16,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -23,8 +24,16 @@
 #include <set>
 #include <sstream>
 #include <string>
+#ifdef _WIN32
+#include <process.h>   // (_getpid)
+#else
+#include <unistd.h>    // (getpid)
+#endif
 
 namespace fs = std::filesystem;
+#ifdef _WIN32
+extern "C" __declspec(dllimport) unsigned int __stdcall GetACP(void);
+#endif
 
 static int s_failed = 0;
 #define CHECK(c) do { bool ok_ = (c); printf("%s %s\n", ok_ ? "PASS" : "FAIL", #c); if (!ok_) s_failed++; } while (0)
@@ -225,11 +234,11 @@ static void OwnLinesStay(const fs::path& tmp)
 // ---- the table of consoles (runtime/consoles.h)
 static void ConsoleTable()
 {
-    const bool built[] = { AppInfo::kHasGameCube, AppInfo::kHasWii, AppInfo::kHasXbox360, AppInfo::kHasXbox };
-    const char* const ids[] = { "gc", "wii", "x360", "xbox" };
-    const char* const names[] = { "GameCube", "Wii", "Xbox 360", "Xbox" };
+    const bool built[] = { AppInfo::kHasGameCube, AppInfo::kHasWii, AppInfo::kHasXbox360, AppInfo::kHasXbox, AppInfo::kHasGameBoy, AppInfo::kHasGameBoy };
+    const char* const ids[] = { "gc", "wii", "x360", "xbox", "gb", "gbc" };
+    const char* const names[] = { "GameCube", "Wii", "Xbox 360", "Xbox", "Game Boy", "Game Boy Color" };
     size_t want = 0;
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < 6; i++)
     {
         want += built[i];
         const ConsoleInfo* c = Console_Find(ids[i]);
@@ -237,8 +246,10 @@ static void ConsoleTable()
         CHECK((c != nullptr) == built[i]);
         CHECK(c == Console_ByName(names[i]));
         CHECK(Console_Name(ids[i]) == (built[i] ? names[i] : ids[i]));
-        // a console family's row leads to its settings rows, and the other way round
-        if (c && *c->family) CHECK(FamilySettings_ForId(c->family) && FamilySettings_ForConsole(c->id) == FamilySettings_ForId(c->family));
+        // a console family's row leads to its settings rows, and the other way round (one family can have two
+        // consoles: its rows name the first)
+        const std::string first = c && !strcmp(c->id, "gbc") ? "gb" : ids[i];
+        if (c && *c->family) CHECK(FamilySettings_ForId(c->family) && FamilySettings_ForConsole(first.c_str()) == FamilySettings_ForId(c->family));
     }
     CHECK(Consoles_Count() == want);
     for (size_t i = 1; i < Consoles_Count(); i++) CHECK(std::string(Consoles_At(i - 1).name) < Consoles_At(i).name);
@@ -531,7 +542,8 @@ static void RoundTrips(const fs::path& tmp)
         }
         CHECK(shapeOk);
         CHECK(order == std::string("[Video][System][Input][Keyboard][Mods][Options][Paths][GBA]") +
-                           (AppInfo::kHasXbox360 ? "[x360]" : "") + (AppInfo::kHasXbox ? "[xbox]" : ""));
+                           (AppInfo::kHasXbox360 ? "[x360]" : "") + (AppInfo::kHasXbox ? "[xbox]" : "") +
+                           (AppInfo::kHasGameBoy ? "[gb]" : ""));
         CHECK(t.find('\r') == std::string::npos);
         CHECK(TextValue(t, "[Video]", "frame_rate") == "60");
         CHECK(TextValue(t, "[Video]", "custom_aspect_ratio") == "32:10");
@@ -886,6 +898,7 @@ static void GoldenDefaults()
         want += "[x360]\n" "graphics_api = auto\n" "anisotropy = 3\n" "antialiasing = none\n" "readback_resolve = none\n"
                 "language = 1\n";
     if (AppInfo::kHasXbox) want += "[xbox]\n" "texture_filter = nearest\n" "widescreen = false\n" "raster_threads = 0\n" "hrtf = true\n";
+    if (AppInfo::kHasGameBoy) want += "[gb]\n" "colours = grey\n" "screen_colours = true\n" "model = auto\n" "compiled = true\n";
     std::string got = SettingsLines(Config_Text(Config{}));
     CHECK(got == want);
     if (got != want) {
@@ -1029,7 +1042,7 @@ static void SettingsTable()
     CHECK(held.size() > 150);
     auto names = Setting_Keys;
     std::map<std::string, std::set<std::string>> rowsOf;   // a file's line -> the rows that name it
-    std::set<std::string> ids, consoles = { "gc", "wii", "x360", "xbox" };
+    std::set<std::string> ids, consoles = { "gc", "wii", "x360", "xbox", "gb", "gbc" };
     bool complete = true, real = true, known = true;
     for (const SettingRow& r : Settings_Rows())
     {
@@ -1121,6 +1134,19 @@ static void SettingsTable()
     CHECK(found("internal_resolution", "wii", "INTERNAL", &inName) && inName && found("internal_resolution", "wii", "sharp", &inName) && !inName);
     CHECK(found("internal_resolution", "wii", "resolution  4k") && !found("internal_resolution", "wii", "resolution penguin") && found("vsync", "", " "));
     CHECK(found("internal_resolution", "wii", "528") && !found("internal_resolution", "x360", "528") && found("slot_a", "gc", "memory card"));
+    // a family that plays several consoles: its rows are on the page of each (consoles.h has the same families)
+    for (size_t i = 0; i < Consoles_Count(); i++)
+    {
+        const ConsoleInfo& c = Consoles_At(i);
+        const FamilySettingsTable* t = *c.family ? FamilySettings_ForId(c.family) : nullptr;
+        for (uint32_t k = 0; t && k < t->count; k++)
+        {
+            const SettingRow* r = Settings_RowOfLine(std::string("[") + t->id + "]", t->rows[k].key);
+            CHECK(r && Setting_LineFor(*r, c.id));
+        }
+        CHECK(Setting_LineFor(*Settings_Find("players"), c.id));
+    }
+    for (const char* c : { "gb", "gbc" }) CHECK(Setting_LineFor(*Settings_Find("gb_model"), c) && !Setting_LineFor(*res, c));
     CHECK(!Setting_LineFor(*res, "wii")->restart && Setting_LineFor(*res, "x360")->restart && Setting_LineFor(*Settings_Find("anti_aliasing"), "gc")->restart);
     CHECK(Setting_LineFor(*Settings_Find("vsync"), "xbox") && !Settings_Find("no_such") && !Settings_RowOfLine("[Input]", "wiimote5"));
 }
@@ -1236,6 +1262,120 @@ static void ByLine(const fs::path& tmp)
     // reading without a global file makes none
     const fs::path none = tmp / "ByLineNone";
     CHECK(Config_ConsolesLine((none / "config.ini").string(), (none / "c.ini").string(), V, scale) == "3" && !fs::exists(none));
+}
+
+// ---- a settings file that gives nothing when it is read (another program is saving it, or it is damaged)
+static void NothingToRead(const fs::path& tmp)
+{
+    const fs::path dir = tmp / "NothingToRead", game = dir / "game";
+    fs::create_directories(game);
+    const std::string ini = (dir / "config.ini").string(), gi = (game / "config.ini").string();
+    auto text = [](const std::string& p) {
+        std::ifstream f(p, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(f)), {});
+    };
+    auto put = [](const std::string& p, const std::string& t) { std::ofstream(p, std::ios::binary | std::ios::trunc) << t; };
+    // an empty file: starting the program, or opening a game's settings, writes no defaults over it
+    put(ini, "");
+    g_config = Config{};
+    Config_Load(ini);
+    CHECK(text(ini).empty() && g_config.volume == Config{}.volume);
+    // it is full again by the time something is changed: what it holds stays, with the change
+    put(ini, "[System]\nsettings_version = 4\nvolume = 30\n[Video]\nvsync = true\n");
+    g_config.fullscreen = true;
+    CHECK(Config_Save() && g_config.volume == 30 && g_config.vsync && g_config.fullscreen);
+    CHECK(text(ini).find("volume = 30") != std::string::npos && text(ini).find("fullscreen = true") != std::string::npos);
+    // still empty then: the change is saved
+    put(ini, " \n");
+    g_config = Config{};
+    Config_Load(ini);
+    g_config.volume = 40;
+    CHECK(text(ini) == " \n" && Config_Save() && text(ini).find("volume = 40") != std::string::npos);
+    // a game's own file
+    put(gi, "");
+    Config_UseLayered(ini, gi);
+    CHECK(text(gi).empty() && g_config.volume == 40);
+    put(gi, "; game settings: only what differs from the global settings\n[Video]\nanisotropy = 8\n");
+    g_config.vsync = true;
+    CHECK(Config_Save() && g_config.anisotropy == 8 && text(gi).find("anisotropy = 8") != std::string::npos && text(gi).find("vsync = true") != std::string::npos &&
+          text(gi).find("volume") == std::string::npos);
+    Config_Switch(ini);
+    // a console's file: the same, and a line of its own that says what the global file says stays its own
+    const std::string ci = (dir / "console.ini").string();
+    put(ci, "");
+    Config_UseConsole(ini, ci);
+    CHECK(text(ci).empty() && Config_EditsConsole());
+    put(ci, "; game settings: only what differs from the global settings\n[System]\nvolume = 40\n[Video]\nanisotropy = 4\n");
+    g_config.vsync = true;
+    CHECK(Config_Save() && g_config.anisotropy == 4 && text(ci).find("anisotropy = 4") != std::string::npos && text(ci).find("vsync = true") != std::string::npos);
+    CHECK(text(ci).find("volume = 40") != std::string::npos);
+    // the global file changed while a game's settings are in use, after it gave nothing: only that change goes in
+    put(ini, "");
+    Config_UseLayered(ini, gi, ci);
+    CHECK(text(ini).empty() && g_config.anisotropy == 8);
+    put(ini, "[System]\nsettings_version = 4\ncheck_updates = true\nvolume = 35\n");
+    Config_ChangeGlobal([](Config& c) { c.gameCovers = true; });
+    CHECK(text(ini).find("volume = 35") != std::string::npos && text(ini).find("game_covers = true") != std::string::npos &&
+          text(ini).find("check_updates = true") != std::string::npos);
+    CHECK(text(gi).find("anisotropy = 8") != std::string::npos && text(gi).find("volume") == std::string::npos);
+    Config_Switch(ini);
+    CHECK(g_config.volume == 35 && g_config.gameCovers);
+    // one value of a console's file (Config_SetConsolesLine): not over a file that gives nothing, whether it is in
+    // use or not; the value goes in once the file can be read
+    const std::string six = "6";
+    fs::create_directories(dir / "shut-console.ini");
+    CHECK(!Config_SetConsolesLine(ini, (dir / "shut-console.ini").string(), "[Video]", "internal_scale", &six) && fs::is_directory(dir / "shut-console.ini"));
+    put(ci, "");
+    Config_UseConsole(ini, ci);
+    put(ci, "; game settings: only what differs from the global settings\n[Video]\nanisotropy = 4\n");
+    CHECK(Config_SetConsolesLine(ini, ci, "[Video]", "internal_scale", &six) && g_config.anisotropy == 4 && g_config.internalScale == 6);
+    CHECK(text(ci).find("anisotropy = 4") != std::string::npos && text(ci).find("internal_scale = 6") != std::string::npos);
+    Config_Switch(ini);
+    // one that can't be opened (here a folder): never written, and saving says so
+    const std::string shut = (dir / "shut.ini").string();
+    fs::create_directories(shut);
+    g_config = Config{};
+    Config_Load(shut);
+    CHECK(!Config_Save() && fs::is_directory(shut));
+    // the temporary file is this program's own: another one's (as older versions name it) isn't touched
+    fs::create_directories(ini + ".tmp");
+    Config_Switch(ini);
+    g_config.volume = 50;
+    CHECK(Config_Save() && text(ini).find("volume = 50") != std::string::npos && fs::is_directory(ini + ".tmp"));
+    size_t left = 0;
+    for (const auto& e : fs::directory_iterator(dir)) left += e.path().extension() == ".tmp" && !e.is_directory();
+    CHECK(left == 0);
+    // another program with the same process number (each Flatpak start counts its own) has another name for it
+#ifdef _WIN32
+    const int process = _getpid();
+#else
+    const int process = (int)getpid();
+#endif
+    fs::create_directories(ini + "." + std::to_string(process) + ".tmp");
+    g_config.volume = 60;
+    CHECK(Config_Save() && text(ini).find("volume = 60") != std::string::npos);
+    // a file that can never be replaced (here a folder that isn't empty; on Windows a read-only file is one too)
+    // costs one wait, not one at every save, and is saved again as soon as it can be
+    auto twenty = [] {
+        const auto start = std::chrono::steady_clock::now();
+        int saved = 0;
+        for (int i = 0; i < 20; i++) saved += Config_Save();
+        return std::pair(saved, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+    };
+    fs::remove(ini);
+    fs::create_directories(fs::path(ini) / "full");
+    auto [none, seconds] = twenty();
+    CHECK(none == 0 && seconds < 2);   // (20 waits would be 6 seconds)
+    fs::remove_all(ini);
+    CHECK(Config_Save() && text(ini).find("volume = 60") != std::string::npos);
+#ifdef _WIN32
+    fs::permissions(ini, fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write, fs::perm_options::remove);
+    g_config.volume = 70;
+    const auto [readOnly, waited] = twenty();
+    CHECK(readOnly == 0 && waited < 2 && text(ini).find("volume = 60") != std::string::npos);
+    fs::permissions(ini, fs::perms::owner_write, fs::perm_options::add);
+    CHECK(Config_Save() && text(ini).find("volume = 70") != std::string::npos);
+#endif
 }
 
 int main()
@@ -1459,10 +1599,33 @@ int main()
     CreditsText();
     FoundGames();
     PressModes();
+
+#ifdef _WIN32
+    // paths in the encoding of a Western European Windows (written before the program's code page was
+    // UTF-8, or by an editor): read as the letters they stand for. Making a path of them as they are throws.
+    {
+        CHECK(GetACP() == 65001);   // (the program's manifest is in this test too)
+        const fs::path dir = tmp / "Encoding";
+        fs::create_directories(dir);
+        std::ofstream(dir / "config.ini", std::ios::binary) << "[Paths]\ndata = C:\\Spiele\\Pok\xE9mon\nmods = M\xF6" "ds\n";
+        g_config = Config{};
+        Config_Load((dir / "config.ini").string());
+        CHECK(g_config.dataDir == "C:\\Spiele\\Pok\xC3\xA9mon");
+        CHECK(SamePath(g_config.modsDir, dir / fs::path(L"M\x00F6" L"ds")));
+        CHECK(Config_Save());
+        g_config = Config{};
+        Config_Load((dir / "config.ini").string());
+        CHECK(g_config.dataDir == "C:\\Spiele\\Pok\xC3\xA9mon");
+        CHECK(PathsValue(dir / "config.ini", "mods") == "M\xC3\xB6" "ds");
+    }
+#endif
+
     RoundTrips(tmp);
     UnpinnedRules(tmp);
     GoldenDefaults();
     FamilyRowsCases(tmp);
+
+    NothingToRead(tmp);
 
     fs::remove_all(tmp, ec);
     printf(s_failed ? "%d FAILED\n" : "ALL PASSED (0 failed)\n", s_failed);

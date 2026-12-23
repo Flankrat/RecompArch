@@ -261,10 +261,10 @@ bool Combo(SettingsHost host, const char* label, T& value, const T* values, cons
     return picked;
 }
 
-// a game of another core (Xbox 360, Xbox) is chosen: its console family plays it (external.h);
+// a game of another console family (Xbox 360, Xbox, Game Boy) is chosen: its family plays it;
 // its pages are the settings every console shares that apply to it, and its family's own rows.
 // Never in a build without such games (ui_console.h).
-bool ExternalGame() { return UiExternal(); }
+bool ExternalGame() { return UiOtherFamily(); }
 
 // the settings are shown for a game whose code is loaded, so what it uses can be asked (GameAddr);
 // not on a console's page or in the global settings, whatever game is chosen in the list
@@ -718,13 +718,15 @@ void PlayersRows(SettingsHost host)
         // (its console family reads four Xbox controllers from this program's mappings:
         // family/family_host.cpp RaHost.pad, input/xbox_mapping.h)
         ImGui::Spacing();
-        Note("Each player's PC controller is that player's Xbox controller, as it is. A port can have its own mapping (any controller, the keyboard) in Options > Controllers > Xbox Controllers.");
+        const RomConsole* rom = UiRom();
+        Note(rom ? "Player 1's PC controller: the D-pad or left stick moves, A or B is A, X or Y is B. Another mapping (or the keyboard): Options > Controllers > Xbox Controllers, port 1."
+                 : "Each player's PC controller is that player's Xbox controller, as it is. A port can have its own mapping (any controller, the keyboard) in Options > Controllers > Xbox Controllers.");
         if (Config_Layered() || host == SettingsHost::InGame)
         {
             ImGui::SeparatorText(g_uiConsole ? "Controller profiles for this console" : "Controller profiles for this game");
             Note(g_uiConsole ? "A profile saved in Options > Controllers that its games use instead of the port's own mapping."
                                             : "A profile saved in Options > Controllers that this game uses instead of the port's own mapping.");
-            for (int i = 0; i < 4; i++)
+            for (int i = 0, pads = rom ? rom->pads : 4; i < pads; i++)
             {
                 ImGui::PushID(300 + i);
                 ProfileCombo(host, std::format("Player {} Xbox controller", i + 1).c_str(), XboxPad_Kind(), i, c.xboxProfile[i]);

@@ -142,7 +142,8 @@ extern const char* const kEfbCopyModes[3];      // value names of efbCopies
 extern const char* const kKeyActions[21];       // [Keyboard] key names of keys[]
 
 // Makes path the file in use and reads it into g_config (on top of what g_config holds);
-// writes it with the current settings when it doesn't exist yet.
+// writes it with the current settings when it doesn't exist yet. A file that is there but empty or can't be
+// opened is left as it is; what is in memory counts until it can be read (looked at again before a save).
 void Config_Load(const std::string& path);
 // Writes g_config (or, while layered, the game's differences) to the file in use. False when
 // there is none, in a hidden run, or when writing failed.
