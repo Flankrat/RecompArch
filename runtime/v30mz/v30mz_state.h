@@ -25,6 +25,8 @@ typedef struct V30
 
     uint8_t irq;    /* the console asks for an interrupt */
     uint8_t halted; /* HLT: until it does */
+    uint8_t code_changed; /* set to 1 by the bus when a write hits memory that compiled code was made from, or a bank is
+                             switched */
     uint8_t color;  /* the chip of the Color and later: a multiplication leaves another zero flag */
 
     /* the bytes fetched ahead: how many (for the time it takes) and up to where. q_cs is the segment the program is

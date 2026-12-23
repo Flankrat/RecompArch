@@ -18,6 +18,11 @@ MOST_PREFIXES = 14  # more than anybody writes; the interpreter has no limit
 ALU = ("ADD", "OR", "ADC", "SBB", "AND", "SUB", "XOR", "CMP")
 CONDITION = ("O", "NO", "C", "NC", "Z", "NZ", "BE", "A", "S", "NS", "P", "NP", "L", "GE", "LE", "G")
 
+NAMES = {0x8D: "LEA", 0x90: "NOP", 0x9A: "CALL far", 0xC2: "RET", 0xC3: "RET", 0xCA: "RET far", 0xCB: "RET far", 0xCC: "INT 3", 0xCD: "INT",
+         0xCF: "IRET", 0xE0: "LOOPNZ", 0xE1: "LOOPZ", 0xE2: "LOOP", 0xE3: "JCXZ", 0xE8: "CALL", 0xE9: "JMP", 0xEA: "JMP far", 0xEB: "JMP",
+         0xF4: "HLT", 0xA4: "MOVS", 0xA5: "MOVS", 0xA6: "CMPS", 0xA7: "CMPS", 0xAA: "STOS", 0xAB: "STOS", 0xAC: "LODS", 0xAD: "LODS",
+         0xAE: "SCAS", 0xAF: "SCAS", 0x6C: "INS", 0x6D: "INS", 0x6E: "OUTS", 0x6F: "OUTS"}
+
 
 def has_modrm(op):
     return (op < 0x40 and op & 7 < 4) or op in (0x62, 0x69, 0x6B, 0xC0, 0xC1, 0xC4, 0xC5, 0xC6, 0xC7) or 0x80 <= op <= 0x8F or \
@@ -68,6 +73,21 @@ class Insn:
         """The number in the last bytes (or at `at` from the end)."""
         end = len(self.data) if at is None else len(self.data) - at
         return int.from_bytes(self.data[end - size:end], "little")
+
+    @property
+    def string(self):  # INS OUTS MOVS CMPS STOS LODS SCAS: what REP repeats
+        return 0x6C <= self.op <= 0x6F or 0xA4 <= self.op <= 0xA7 or 0xAA <= self.op <= 0xAF
+
+    @property
+    def moves_cs(self):
+        return self.op == 0x8E and self.field & 3 == CS
+
+    @property
+    def text(self):  # for comments and tests: prefixes, name, all bytes
+        name = ("%s" % ALU[self.op >> 3] if self.op < 0x40 and self.op & 7 < 6 else
+                "J" + CONDITION[self.op & 15] if self.op >> 4 == 7 else
+                NAMES.get(self.op, "op"))
+        return "%s%s (%s)" % ({0: "", 1: "REPNE ", 2: "REP "}[self.rep], name, self.data.hex(" "))
 
     # --- where the program goes on
     @property

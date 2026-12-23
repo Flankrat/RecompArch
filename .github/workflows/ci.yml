@@ -273,6 +273,9 @@ jobs:
       - name: recomparch_z80_test
         run: out/recomparch_z80_test
 
+      - name: recomparch_v30mz_test
+        run: out/recomparch_v30mz_test
+
       - name: recomparch_family_test
         run: out/recomparch_family_test
 

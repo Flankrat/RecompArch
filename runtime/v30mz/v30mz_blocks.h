@@ -6,7 +6,7 @@
 #include "v30mz_ops.h"
 
 /* The same bytes can be reached with several pairs of segment and offset, and the offset is in the code (calls
- * save it). So a block fits where both its 20-bit address and its offset do; the segment is free. */
+ * save it, branches add to it). So a block fits where both its 20-bit address and its offset do. */
 typedef struct V30Block
 {
     uint32_t addr;             /* where execution may enter, 20 bits                       */
@@ -15,13 +15,28 @@ typedef struct V30Block
     uint32_t first, size, crc; /* the program bytes it was made from                       */
 } V30Block;
 
-/* Before every instruction: leave when the time is up, an interrupt may have to be taken or every instruction is
- * to be followed by a trap. The interpreter outside sees to it. */
-#define V30_CHECK(at)                                                      \
-    if (c->cycles >= c->limit || (c->irq && c->intf) || c->tf)             \
-    {                                                                      \
-        c->ip = (at);                                                      \
-        return;                                                            \
+/* When the interpreter has to go on: the time is up, an interrupt may have to be taken, every instruction is to be
+ * followed by a trap, or the bus has noticed a change to compiled code (code_changed). */
+#define V30_STOP(c) ((c)->cycles >= (c)->limit || ((c)->irq && (c)->intf) || (c)->tf || (c)->code_changed)
+
+/* Before every instruction. The dispatcher outside sees to the reason; after code_changed it sets that back to 0
+ * and checks the CRCs of the functions concerned. */
+#define V30_CHECK(at)     \
+    if (V30_STOP(c))      \
+    {                     \
+        c->ip = (at);     \
+        return;           \
     }
+
+/* May recompiled code be entered now? Not between two rounds of a repeated instruction, and not while MOV CS has
+ * given CS another value than the segment the program is read from: a branch would leave that segment. */
+static inline int v30_can_enter(const V30* c)
+{
+    return !V30_STOP(c) && !c->halted && !c->repeating && c->q_cs == c->s[V30_CS];
+}
+static inline int v30_is_at(const V30* c, const V30Block* b)
+{
+    return b->ip == c->ip && b->addr == v30_code_addr(c);
+}
 
 #endif

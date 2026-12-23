@@ -16,10 +16,10 @@ import argparse
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from isa import PREFIXES  # noqa: E402
-from semantics import Ctx, emit  # noqa: E402
+from v30mz.isa import PREFIXES  # noqa: E402
+from v30mz.semantics import Ctx, emit  # noqa: E402
 
 
 class InterpCtx(Ctx):
