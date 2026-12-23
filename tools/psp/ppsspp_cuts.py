@@ -314,6 +314,12 @@ static int sceKernelSetCompiledSdkVersion(int version) { return SetSdkVersion(ve
     ('Core/HLE/sceAtrac.cpp', '#include "Core/HLE/AtracCtx2.h"', '#include', ''),
     ('Core/HLE/sceAtrac.cpp', '\t\t\t\tDoSubClass<AtracBase, Atrac2>(p, atracContexts[i]);', '\t\t\t\tDoSubClass', '\t\t\t\tp.SetError(p.ERROR_FAILURE);     // RecompArch: the newer context is not used\n\t\t\t\treturn;\n'),
     ('Core/HLE/sceAtrac.cpp', '\t\t\tif (!g_Config.bUseOldAtrac', '\t\t\t} else {', '\t\t\t{     // RecompArch: always the older context\n'),
+    #     The ATRAC decoders' bit reader (FFmpeg's, LGPL-2.1-or-later): at3_standalone never defines
+    #     CONFIG_SAFE_BITSTREAM_READER, so it ran FFmpeg's unchecked reader, and a damaged frame made it read past its
+    #     buffer (found with ASan on a damaged copy of our 66 kbit/s test file). FFmpeg's own default, the checked
+    #     reader, only stops at the end of the data: a good frame decodes the same, to the bit.
+    ('ext/at3_standalone/get_bits.h', '#define UNCHECKED_BITSTREAM_READER !CONFIG_SAFE_BITSTREAM_READER', '#define UNCHECKED_BITSTREAM_READER',
+     '#define UNCHECKED_BITSTREAM_READER 0     // RecompArch: the checked reader (FFmpeg\'s default), also for damaged frames\n'),
     #     (two remarks that name a library of the system software, put in our own words)
     ('Core/HLE/sceAtrac.cpp', '// Note: This doesn\'t seem to be part of any available', '// So we should', '// RecompArch: not in the usual list of this library\'s functions; a game may still import it.\n', '2:0'),
     ('Core/HLE/sceAtrac.cpp', '// Note: This doesn\'t seem to be part of any available', '// See note', '// RecompArch: see the note above.\n'),
