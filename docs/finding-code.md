@@ -19,7 +19,7 @@ carry their linker's map or a program with symbols:
 | Switches not read; their cases became functions, or weren't reachable at all | The table's address was made far above, or kept in a stack slot because the compiler ran out of registers (`printf`) | Follow the register's value back, through stack slots too, and accept the table only if every entry lies in the function |
 | The same, when nothing in the code tells the address | It arrives as an argument | A run of data words that all point into that function is its table |
 | A switch lost again in a later pass | The function was cut in between, away from where the address is made | A table once read stays read |
-| A list of functions taken for one switch | Both load from a list and jump | With no stack frame open and no limit on the index (a comparison, a mask of at most 32 cases) it is a call |
+| A list of functions taken for one switch | Both load from a list and jump | With no stack frame open and no limit on the index (`cmplwi`) it is a call |
 | Two functions as one | The first ends by jumping to the second, right behind it | A place after an ending that opens a stack frame is a function |
 | Callbacks and threads not known | Only the code names them (`lis`/`addi`), never the data | Addresses made in code count where a function plainly begins: a frame is opened, or it is empty |
 | One bogus number cut the N64 emulator's biggest function in Ocarina of Time into about 90 pieces | A constant like 0x80050000 also is the address of some word right after a jump | An address made in code alone is believed only where a frame opens or the function is empty |

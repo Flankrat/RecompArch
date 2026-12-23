@@ -53,8 +53,6 @@ PRIMARY_OPCODE_BRANCH = 18
 PRIMARY_OPCODE_GROUP_19 = 19
 PRIMARY_OPCODE_GROUP_31 = 31
 PRIMARY_OPCODE_CMPLI = 10
-PRIMARY_OPCODE_CMPI = 11
-PRIMARY_OPCODE_RLWINM = 21
 PRIMARY_OPCODE_ADDI = 14
 PRIMARY_OPCODE_ADDIS = 15
 PRIMARY_OPCODE_ORI = 24
@@ -194,23 +192,6 @@ GROUP_31_WRITES_A_FIELD = frozenset((24, 26, 28, 60, 124, 284, 316, 412, 444, 47
 GROUP_31_WRITES_NOTHING = frozenset((0, 4, 32, 54, 86, 144, 146, 150, 151, 183, 210, 215, 242, 246, 247, 278, 306,
                                      407, 439, 467, 470, 598, 661, 662, 663, 695, 725, 727, 759, 854, 918, 982,
                                      983, 1014, 535, 567, 599, 631))
-
-
-def limits_an_index(word_value):
-    """Whether a word looks like what keeps a switch's index inside its table: a comparison with a
-    number above 0 or with a register, or a mask of at most 32 cases (a wider one, a byte's or a
-    halfword's, only makes the index's type)."""
-    primary_opcode = word_value >> 26
-    if primary_opcode == PRIMARY_OPCODE_CMPLI:
-        return True
-    if primary_opcode == PRIMARY_OPCODE_CMPI:
-        return 0 < word_value & 0xFFFF < 0x8000
-    if primary_opcode == PRIMARY_OPCODE_GROUP_31:
-        return (word_value >> 1) & 0x3FF in (EXTENDED_OPCODE_CMP, EXTENDED_OPCODE_CMPL)
-    if primary_opcode == PRIMARY_OPCODE_RLWINM:
-        first_bit, last_bit = (word_value >> 6) & 0x1F, (word_value >> 1) & 0x1F
-        return 0 <= last_bit - first_bit < 5
-    return False
 
 
 def written_register(word_value):
@@ -710,10 +691,12 @@ class CodeFinder(BoundaryAnalysis):
     def calls_through_a_list(self, bctr_address, first_address):
         """Whether a bctr leaves the function for good: no frame is open (none was made, or its
         end was just undone) and nothing limited the index. Then the list it loads from holds
-        functions, which would otherwise all be taken for cases of one."""
+        functions, which would otherwise all be taken for cases of one. (Only cmplwi counts as a
+        limit: in 157 programs, 6 of the 7 jumps that a signed comparison, one with a register or a
+        small mask would have added were such lists.)"""
         for address in range(bctr_address - 4, max(first_address, bctr_address - SWITCH_WINDOW_BYTES) - 4, -4):
             word_value = self.words[address]
-            if limits_an_index(word_value):
+            if word_value >> 26 == PRIMARY_OPCODE_CMPLI:
                 return False
             if word_value >> 16 == 0x3821:      # addi r1,r1,N
                 return True

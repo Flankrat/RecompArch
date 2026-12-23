@@ -254,15 +254,12 @@ class SwitchTables(OneRule):
         targets = switch(a, TBL, lambda a: a.emit(lwzx(0, 9, 0)), count=False)
         return a, targets, find(image(a, dsec(TBL, targets)))
 
-    def test_every_kind_of_limit_makes_a_switch(self):
-        cmpwi, cmplw, cmpw = 0x2C030002, 0x7C032040, 0x7C032000
-        mask_3_bits = 0x5460177A                                  # rlwinm r0,r3,2,27,29
-        for limit in (cmplwi(3, 2), cmpwi, cmplw, cmpw, mask_3_bits):
-            a, targets, functions = self.limited(limit)
-            self.assertEqual(rng(functions), [(BASE, a.here)], hex(limit))
-            self.assertEqual([list(v) for v in functions[0].switch_tables.values()], [targets])
-        # no limit: an index times 4, a byte times 4, a comparison with 0 or with -1
-        for word in (0x5460103A, 0x546015BA, 0x2C030000, 0x2C03FFFF, NOP):
+    def test_what_limits_a_switch_without_a_frame(self):
+        a, targets, functions = self.limited(cmplwi(3, 2))
+        self.assertEqual(rng(functions), [(BASE, a.here)])
+        self.assertEqual([list(v) for v in functions[0].switch_tables.values()], [targets])
+        # nothing else does: an index times 4, a byte times 4, cmpwi, cmpw
+        for word in (0x5460103A, 0x546015BA, 0x2C030002, 0x7C032000, NOP):
             functions = self.limited(word)[2]
             self.assertFalse(any(f.switch_tables for f in functions), hex(word))
 
