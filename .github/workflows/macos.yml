@@ -44,7 +44,7 @@ jobs:
 
       - name: This machine
         run: |
-          sw_vers; sysctl -n machdep.cpu.brand_string hw.ncpu hw.pagesize; csrutil status || true
+          sw_vers; sysctl -n machdep.cpu.brand_string hw.ncpu hw.pagesize; csrutil status || true; ulimit -n
           xcrun --show-sdk-version; cmake --version | head -1; ninja --version || brew install --quiet ninja
           brew install --quiet make bison   # (vkd3d: Apple's are too old)
 
@@ -57,11 +57,14 @@ jobs:
           du -sh "$RUNNER_TEMP/kit"/tools/llvm "$RUNNER_TEMP/kit"/python; ls -l "$RUNNER_TEMP/kit"/tools/llvm/bin
           echo "LLVM_BIN=$(python tools/fetch_toolchain.py --print-developer-dir)/bin" >> "$GITHUB_ENV"
 
+      # From here on every step runs whatever became of the ones before (the run fails all the same): a failed
+      # tool test would otherwise leave the build untried, and a Mac run is to show all that is wrong.
       - name: Tool tests
         run: python -W ignore -m unittest discover -s tools/tests
 
       # (Rust is on GitHub's machines)
       - name: The disc reader (nod) from the fork's source
+        if: ${{ !cancelled() }}
         run: |
           git clone --quiet --depth 1 --branch "$NOD_TAG" https://github.com/Flankrat/nod "$RUNNER_TEMP/nod"
           cd "$RUNNER_TEMP/nod"
@@ -71,6 +74,7 @@ jobs:
           find install -type f | head -20
 
       - name: Configure
+        if: ${{ !cancelled() }}
         run: |
           for try in 1 2 3; do
             cmake --preset macos-clang -DRECOMP_NOD_MACOS="$RUNNER_TEMP/nod/install" && exit 0
@@ -80,6 +84,7 @@ jobs:
 
       # (-k 0: every file is tried, so one run shows all that is wrong)
       - name: Build
+        if: ${{ !cancelled() }}
         run: cmake --build --preset macos-clang -- -k 0
 
       - name: C++ tests
