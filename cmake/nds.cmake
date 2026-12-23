@@ -12,7 +12,7 @@ add_library(recomp_nds STATIC EXCLUDE_FROM_ALL ${NDS_MELONDS} ${NDS_OURS})
 target_include_directories(recomp_nds PUBLIC ${CMAKE_SOURCE_DIR}/runtime)
 # (before runtime/: that has a version.h and a platform.h of its own)
 target_include_directories(recomp_nds BEFORE PRIVATE ${CMAKE_SOURCE_DIR}/runtime/nds/include ${CMAKE_SOURCE_DIR}/runtime/nds/melonds)
-target_link_libraries(recomp_nds PUBLIC Threads::Threads)
+target_link_libraries(recomp_nds PUBLIC Threads::Threads ${CMAKE_DL_LIBS})   # (dlopen: a game's code as a library, nds_game_library.cpp)
 # melonDS's own warnings aren't ours to fix, and it is written in C++17, where UTF-8 text is plain
 # char; no multiply-add fusing, so that every PC gets the same bits
 set_source_files_properties(${NDS_MELONDS} PROPERTIES COMPILE_OPTIONS "-w;$<$<COMPILE_LANGUAGE:CXX>:$<IF:$<BOOL:${MSVC_FRONTEND}>,/clang:-fno-char8_t,-fno-char8_t>>")

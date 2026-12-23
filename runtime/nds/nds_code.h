@@ -50,6 +50,47 @@ struct NdsCode : NdsCodeHook
 // FNV-1a over the ranges' words, the same in tools/nds_recomp.py
 constexpr uint64_t kNdsCodeHashStart = 0xCBF29CE484222325ull, kNdsCodeHashFactor = 0x100000001B3ull;
 
+// ---- the only functions of the console the compiled code calls ----
+// Built into the program (tests, standalone), they are called directly. Built as a game's own library
+// (NDS_GAME_LIBRARY: nds_game_library.h), they are reached through this table, which the program hands
+// over when it loads the library; everything else the code uses is inline in melonDS's headers.
+#define NDS_HOST_CALLS(X)                                                                                  \
+    X(Read8_9, ARMv5, DataRead8, (u32 a, u32* v), (a, v)) X(Read16_9, ARMv5, DataRead16, (u32 a, u32* v), (a, v)) \
+    X(Read32_9, ARMv5, DataRead32, (u32 a, u32* v), (a, v)) X(Read32S_9, ARMv5, DataRead32S, (u32 a, u32* v), (a, v)) \
+    X(Write8_9, ARMv5, DataWrite8, (u32 a, u8 v), (a, v)) X(Write16_9, ARMv5, DataWrite16, (u32 a, u16 v), (a, v)) \
+    X(Write32_9, ARMv5, DataWrite32, (u32 a, u32 v), (a, v)) X(Write32S_9, ARMv5, DataWrite32S, (u32 a, u32 v), (a, v)) \
+    X(JumpTo_9, ARMv5, JumpTo, (u32 a), (a)) X(FillPipeline_9, ARMv5, FillPipeline, (), ())                    \
+    X(Read8_7, ARMv4, DataRead8, (u32 a, u32* v), (a, v)) X(Read16_7, ARMv4, DataRead16, (u32 a, u32* v), (a, v)) \
+    X(Read32_7, ARMv4, DataRead32, (u32 a, u32* v), (a, v)) X(Read32S_7, ARMv4, DataRead32S, (u32 a, u32* v), (a, v)) \
+    X(Write8_7, ARMv4, DataWrite8, (u32 a, u8 v), (a, v)) X(Write16_7, ARMv4, DataWrite16, (u32 a, u16 v), (a, v)) \
+    X(Write32_7, ARMv4, DataWrite32, (u32 a, u32 v), (a, v)) X(Write32S_7, ARMv4, DataWrite32S, (u32 a, u32 v), (a, v)) \
+    X(JumpTo_7, ARMv4, JumpTo, (u32 a), (a)) X(FillPipeline_7, ARMv4, FillPipeline, (), ())                    \
+    X(AddCycles_CDI_7, ARMv4, AddCycles_CDI, (), ()) X(AddCycles_CD_7, ARMv4, AddCycles_CD, (), ())
+namespace nds_host
+{
+using namespace melonDS;
+#define NDS_HOST_MORE(...) __VA_OPT__(, ) __VA_ARGS__     // (a list's further parameters, after the processor)
+struct Calls
+{
+#define X(name, cls, member, params, args) void (*name)(cls* NDS_HOST_MORE params);
+    NDS_HOST_CALLS(X)
+#undef X
+    void (*MonitorARM9Jump)(NDS*, u32);
+};
+#ifdef NDS_GAME_LIBRARY
+extern const Calls* calls;   // nds_game_library.h: set when the program loads the library
+#define X(name, cls, member, params, args) inline void name(cls* cpu NDS_HOST_MORE params) { calls->name(cpu NDS_HOST_MORE args); }
+NDS_HOST_CALLS(X)
+#undef X
+inline void MonitorARM9Jump(NDS& nds, u32 a) { calls->MonitorARM9Jump(&nds, a); }
+#else
+#define X(name, cls, member, params, args) inline void name(cls* cpu NDS_HOST_MORE params) { cpu->cls::member args; }
+NDS_HOST_CALLS(X)
+#undef X
+inline void MonitorARM9Jump(NDS& nds, u32 a) { nds.MonitorARM9Jump(a); }
+#endif
+}   // namespace nds_host
+
 namespace nds_code
 {
 using namespace melonDS;
@@ -75,8 +116,8 @@ inline s32 Data9(const ARM* cpu, s32 code)
 inline s32 Code7(const ARM* cpu, u32 kind) { return cpu->NDS.ARM7MemTimings[cpu->CodeCycles][kind]; }
 template <bool store> inline s32 Data7(ARM* cpu)
 {
-    if constexpr (store) Seven(cpu)->ARMv4::AddCycles_CD();
-    else Seven(cpu)->ARMv4::AddCycles_CDI();
+    if constexpr (store) nds_host::AddCycles_CD_7(Seven(cpu));
+    else nds_host::AddCycles_CDI_7(Seven(cpu));
     const s32 t = cpu->Cycles;
     cpu->Cycles = 0;
     return t;
@@ -96,7 +137,7 @@ template <bool thumb> inline s32 Near9(ARM* c, u32 to)
     ARMv5* cpu = Nine(c);
     if (!(cpu->PU_Map[to >> 12] & 0x04)) return -1;
     cpu->RegionCodeCycles = cpu->MemTimings[to >> 12][0];
-    cpu->NDS.MonitorARM9Jump(to);
+    nds_host::MonitorARM9Jump(cpu->NDS, to);
     if (!thumb) return Fetch9(cpu, to, true) + Fetch9(cpu, to + 4, false);
     return to & 2 ? Fetch9(cpu, to - 2, true) + Fetch9(cpu, to + 2, false) : Fetch9(cpu, to, true);
 }
@@ -107,8 +148,22 @@ template <bool thumb> inline s32 Near7(ARM* cpu, u32 to)
     return Code7(cpu, thumb ? 0 : 2) + Code7(cpu, thumb ? 1 : 3);
 }
 
-#define NDS_READ(cpuclass, bits, seq, address)                      \
-    [&] { uint32_t value; static_cast<cpuclass*>(cpu)->cpuclass::DataRead##bits##seq((address), &value); return value; }()
+#define NDS_READ(cpuclass, which, bits, seq, address)                      \
+    [&] { uint32_t value; nds_host::Read##bits##seq##_##which(static_cast<cpuclass*>(cpu), (address), &value); return value; }()
+// Where what the compiled code reads lies in melonDS's objects: a game library is only used with the same (nds_game_library.h)
+inline uint64_t Layout()
+{
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Winvalid-offsetof"
+    const uint64_t parts[] = { sizeof(ARM), sizeof(ARMv5), sizeof(ARMv4), sizeof(NDS), offsetof(ARM, R), offsetof(ARM, CPSR),
+                               offsetof(ARM, Cycles), offsetof(ARM, NextInstr), offsetof(ARMv5, ITCMSize), offsetof(ARMv5, PU_Map),
+                               offsetof(NDS, ARM9Timestamp), offsetof(NDS, ARM7Timestamp), offsetof(NDS, ARM7MemTimings), offsetof(NDS, JIT),
+                               sizeof(NdsCode), offsetof(NdsCode, counts), offsetof(NdsCode, changed) };
+#pragma clang diagnostic pop
+    uint64_t h = kNdsCodeHashStart;
+    for (const uint64_t p : parts) h = (h ^ p) * kNdsCodeHashFactor;
+    return h;
+}
 inline bool Attention(const ARM* cpu, const NdsCode& code)
 {
     return cpu->Halted || (cpu->IRQ && !(cpu->CPSR & 0x80)) || code.changed;
