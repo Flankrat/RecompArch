@@ -80,6 +80,10 @@ static void damaged_disc(void)
             SAME(OPEN("cdrom:\\A;1"), -1); SAME(OPEN("cdrom:\\B;1") , 2); file_call(0xB0, 0x36, 0, 0, 0);
             file_call(0xB0, 0x42, "cdrom:\\*", 0x80002000u, 0); while (r[2]) { r[4] = 0x80002000u; r[9] = 0x43; s.pc = 0xB0; ps1_system(&s); }
         }
+    /* the last one says that it goes on over the sector's end */
+    root(2048); for (i = 0; i < 7; i++) record(18, 254 * i, 254, "B;1", 20, 2048, 0);
+    record(18, 1778, 232, "B;1", 20, 2048, 0); record(18, 2010, 38, "C;1", 20, 2048, 0); SAME(OPEN("cdrom:\\C;1"), 2); file_call(0xB0, 0x36, 0, 0, 0);
+    image[18][2010] = 60; SAME(OPEN("cdrom:\\C;1"), -1);
     root(2048); for (i = 0; i + 40 < 2048; i += 40) record(18, i, 40, "B;1", 0xFFFFFFFFu, 0xFFFFFFFFu, 2); SAME(OPEN("cdrom:\\A;1"), -1); SAME(OPEN("cdrom:\\B\\A"), -1);
     root(2048); record(18, 0, 38, "A", 18, 2048, 2);
     strcpy(path, "cdrom:"); for (i = 0; i < 60; i++) strcat(path, "\\A"); SAME(OPEN(path), -1);

@@ -113,7 +113,7 @@ PROGRAMS = {
     'interrupts': (60, [4, 0x20, 1, 1, 1, 0, 1, 0, 1, 0x155, 1, 0, 20, 20, 10, 0x447A3, 1, 21, 0, 1, 1, 0, 0x1F24, 0x1F1C, 8], None),
     # the same program with a disc that has no region letters
     'unmarked': (60, [3, 2, 3, 2, 3, 5, 0x80], None),
-    'corners': (60, [5 * 1500 + 50, 11, 12, 13, 14, 6, 110, 210, 15, 0xFFFFFF, 510, 16, 17, 5 << 16 | 77, 0x56781234, 77, 1, 1, 1, 1, 0x345678, 0x345678, 0x5678, 0x78, 0x5678, 0x78,
+    'corners': (60, [5 * 1500 + 50, 11, 12, 13, 14, 6, 110, 210, 15, 0xFFFFFF, 510, 0, 0, 0xFFFFFF, 0, 7, 0, 16, 17, 5 << 16 | 77, 0x56781234, 77, 1, 1, 1, 1, 0x345678, 0x345678, 0x5678, 0x78, 0x5678, 0x78,
                     *[0xAABBCC12, 0x12345678, 0xAABB1234, 0x345678DD, 0xAA123456, 0x5678CCDD, 0x12345678, 0x78BBCCDD] * 2], '350x240'),
     'services': (60, [0x4321, 12, 0, 1, HI_LO, 0, 1, 1, 1, 0x41, 1, 1, 0x10002, 0x400080, 0x400080, 0x1F001F, 0x03E003E0], '350x240'),
     'system': (30, [6, 0, 1, -1234 & 0xFFFFFFFF, 1, 1, 0, 1, 12, 1, 0, 0, 0, 1, 0, 2, 123, 1, 1, 1, None, 0x41, None, 1, 1, 1], None),
@@ -155,7 +155,7 @@ def file_numbers(level):
     text = int.from_bytes
     return [2, 0x1800, 1, file_sum(), -1, 0x16, 0x1000, 0x800, 0x800, WORD.unpack_from(data, 0x800)[0], 0, -1, 0x16, 0, 2, -1, 9, -1, 2, -1, -1, 0x13,
             2, 2, -1, 1, 2, 2, 1, 14, 0x18, 1, text(b'BIG.', 'little'), len(data), FILE_AT, 0, 4, 0, FILE_AT, -1, 1, WORD.unpack(b'\1CD0')[0], -1, 1, WORD.unpack(b'\1CD0')[0], 1,
-            0, 0, 1, CHILD_BASE, 1, 1, *child(3, 4), 1, 0x600D, *child(1, 0)]
+            1, 1, 2, 7, 0, 0, 1, CHILD_BASE, 5, 1, 1, *child(3, 4), 1, 0x600D, *child(1, 0)]
 
 
 def flags_for(level):
@@ -292,7 +292,7 @@ class Core(unittest.TestCase):
             self.assertEqual([w if w is None else n for n, w in zip(numbers, want)] + numbers[len(want):], want)
         if name == 'timing':
             # compiled code takes the interpreter's time (a few cycles: a load in the slot of a return overlaps what comes next, which compiled code does not count)
-            self.assertEqual((len(numbers), info['interpreted']), (26, '0'))
+            self.assertEqual((len(numbers), numbers[-1], info['interpreted']), (28, 1, '0'))
             self.assertEqual([n for n, (a, b) in enumerate(zip(numbers, other)) if abs(a - b) > 6], [], (numbers, other))
         else:
             self.assertEqual(numbers, other)

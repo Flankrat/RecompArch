@@ -5,6 +5,11 @@
 #include "calls.h"
 __asm__(".section .start,\"ax\",@progbits\n.globl _start\n_start:\nj main\nnop\n.text\n");
 void on_interrupt(void) {}
+/* 2048 bytes with a function in the last 16; with zeros over them, it goes on to what stands behind. The other one, 4 KB on, takes
+ * its place in the instruction cache */
+extern u32 area[], victim[], pusher[]; __asm__(".text\n.p2align 4\n.set push\n.set noreorder\n.globl area\narea:\n.space 2032\n.globl victim\nvictim:\nli $2, 1\njr $31\nnop\nnop\nli $2, 7\njr $31\nnop\n.space 4068\n.globl pusher\npusher:\nli $2, 2\njr $31\nnop\n.set pop\n");
+CALL(sys_flush, 0xA0, 0x44);
+#define RUN(p) (((u32 (*)(void))(p))())
 CALL(sys_open, 0xB0, 0x32); CALL(sys_seek, 0xB0, 0x33); CALL(sys_read, 0xB0, 0x34); CALL(sys_write, 0xA0, 0x03); CALL(sys_close, 0xA0, 0x04); CALL(sys_putc, 0xB0, 0x3B);
 CALL(sys_chdir, 0xB0, 0x40); CALL(sys_first, 0xB0, 0x42); CALL(sys_next, 0xB0, 0x43); CALL(sys_error, 0xB0, 0x54); CALL(sys_file_error, 0xB0, 0x55);
 CALL(sys_header, 0xA0, 0x41); CALL(sys_load, 0xA0, 0x42); CALL(sys_exec, 0xA0, 0x43); CALL(sys_load_exec, 0xA0, 0x51); CALL(sys_lbn, 0xA0, 0xA4); CALL(sys_sectors, 0xA0, 0xA5);
@@ -50,10 +55,14 @@ int main(void)
     /* the scratchpad takes what fits; the start of main memory stays as it was */
     { const u32 entry_was = R32(0x80000080); put(sys_sectors(1, 16, 0x1F800000)); put(R32(0x1F800000)); put(R32(0x80000080) == entry_was); }
     sys_write(1, "text by its handle", 18); sys_putc('\n', 1);
+    /* a sector over compiled code */
+    put(RUN(victim)); put(sys_sectors(1, XA_AT + 250, area)); put(RUN(pusher)); put(RUN(victim));
     /* a program that isn't one; its header; the other program, whose number comes from its two arguments, and back */
     put(sys_header("cdrom:\\GAME\\BIG.DAT;1", header)); put(sys_load("cdrom:\\NONE.EXE;1", header));
     put(sys_header(CHILD, header)); put(header[2]);
-    R32(header[2]) = 0; put(sys_load(CHILD, header)); put(R32(header[2]) != 0);
+    /* (something else ran where it will start: the call that loads also empties the instruction cache) */
+    R32(header[0]) = 0x03E00008; R32(header[0] + 4) = 0x24020005; sys_flush(); put(RUN(header[0]));
+    put(sys_load(CHILD, header)); put(R32(header[0]) != 0x03E00008);
     put(sys_exec(header, 3, 4)); put(0x600D);
     sys_load_exec(CHILD, 0x80178000, 0);
     put(0xBAD); /* (never) */
