@@ -104,10 +104,18 @@ void WsCpu::Out(uint32_t port, uint32_t value, bool word)
     Later(_now - Cpu.cycles); // (a copy it has started stops the processor)
 }
 
+#ifdef WS_TRACE_OPS
+// comparisons only (built with -DWS_TRACE_OPS): called before every step that isn't asleep, to print where it is
+void (*ws_trace_op)(const V30*) = nullptr;
+#endif
 void WsCpu::Exec()
 {
     Cpu.irq = !_off && _memory->HasPendingIrq();
     Cpu.limit = Cpu.cycles + 1; // halted: a cycle at a time
+#ifdef WS_TRACE_OPS
+    if (ws_trace_op && !Cpu.halted)
+        ws_trace_op(&Cpu);
+#endif
     v30_step(&Cpu);
     if (Cpu.halted && _memory->IsPowerOffRequested())
         _off = true;
