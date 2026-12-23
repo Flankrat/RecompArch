@@ -11,6 +11,7 @@
 //     --buttons HEX   what the player holds down
 //     --calls         started by our own system calls (dc_calls.h), as programs built with a library need it
 //     --font FILE     writes the font programs get (dc_font.cpp) and ends
+//     --disc FILE     a disc in the drive: FILE is the data track from sector 45000 on, 2048 bytes a sector
 //     --keys TEXT     a keyboard in the second port types this after a second; / is Enter, ~ waits a second
 //     --card FILE     the memory unit's file (made when the program writes)
 //     --report FILE   what of the program ran compiled (DcMachine::NativeReport)
@@ -1450,7 +1451,7 @@ static void CheckCalls()
     CHECK(call(FONT, 0, 0, 0, 0, 0) == DC_FONT_AT);
     CHECK(call(SETTINGS, 0, 2, 0x8C100000, 0, 0) == 0 && Word(m, 0x8C100000) == 0x4000 && Word(m, 0x8C100004) == 0x4000);
     CHECK(call(SETTINGS, 0, 0x4000, 0x8C100000, 8, 2) == 8 && changed == 1 && Word(m, 0xA0204000) == 0x4000);
-    CHECK(call(DISC, 0, 0, 0, 0, 0) == ~0u);
+    CHECK(call(DISC, 0, 0, 0, 0, 1000) == ~0u);     // no such call
     m.Write(FONT, 0, 4), m.restore_entries();
     CHECK(call(FONT, 0, 0, 0, 0, 0) == DC_FONT_AT && !m.stopped && left == -1);
     call(LEAVE, 0, 1, 0, 0, 0);
@@ -1520,9 +1521,27 @@ static bool Bmp(const char* path, const std::vector<uint32_t>& picture, int w, i
     return std::fclose(f) == 0;
 }
 
+// --disc: three tracks as on every GD-ROM. The last is the file; the first, 300 sectors, holds made-up bytes; no music
+struct PlainDisc : DcDisc
+{
+    std::vector<uint8_t> data;
+    bool Read(uint32_t sector, uint32_t count, uint8_t* out) override
+    {
+        if (uint64_t(sector) + count <= 300)
+        {
+            for (uint32_t i = 0; i < count * 2048; i++) out[i] = uint8_t((sector * 2048 + i) * 2654435761u >> 24);
+            return true;
+        }
+        const uint64_t there = data.size() / 2048;
+        if (sector < 45000 || uint64_t(sector - 45000) + count > there) return false;
+        std::memcpy(out, &data[size_t(sector - 45000) * 2048], size_t(count) * 2048);
+        return true;
+    }
+};
+
 int main(int argc, char** argv)
 {
-    std::string file, stop = "done\n", picture_path, report_path, card_path, keys, said;
+    std::string file, stop = "done\n", picture_path, report_path, card_path, disc_path, keys, said;
     std::vector<std::pair<int, int>> pixels;
     double seconds = 10;
     unsigned buttons = 0;
@@ -1550,6 +1569,7 @@ int main(int argc, char** argv)
         else if (a == "--picture") picture_path = next();
         else if (a == "--report") report_path = next();
         else if (a == "--card") card_path = next();
+        else if (a == "--disc") disc_path = next();
         else if (a == "--keys") keys = next();
         else if (a == "--buttons") buttons = unsigned(std::strtoul(next(), nullptr, 16));
         else if (a == "--pixel")
@@ -1580,6 +1600,15 @@ int main(int argc, char** argv)
     if (!card_path.empty()) card.Load(m.vmu[0].data), m.vmu[0].changed = false;
     m.LoadRam(0x8C010000, program.data(), program.size());
     Start(m, 0x8C010000);
+    PlainDisc disc;
+    if (!disc_path.empty())
+    {
+        std::ifstream in(disc_path, std::ios::binary);
+        disc.data.assign(std::istreambuf_iterator<char>(in), {});
+        if (disc.data.size() < 2048) return std::fprintf(stderr, "can't read %s\n", disc_path.c_str()), 2;
+        disc.tracks = {{1, 1, 0, 0, 300, 0}, {2, 1, 1, 300, 600, 0}, {3, 2, 0, 45000, uint32_t(disc.data.size() / 2048), 1}};
+        m.disc = &disc;
+    }
     DcCalls system(m);
     if (calls)
     {

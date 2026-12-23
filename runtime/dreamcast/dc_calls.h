@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // dc_calls.h: our own replacements of the console's system calls (the units of runtime/dreamcast/bios/, see
-// dc_bios.h), put into a machine. The disc calls aren't there yet: they answer "not available".
+// dc_bios.h), put into a machine.
 #pragma once
 #include "dreamcast/dc_machine.h"
 
@@ -20,4 +20,5 @@ private:
     DcMachine& m_;
     DcBiosHost host_;
     DcBiosSystem* system_ = nullptr;
+    DcBiosDisc* disc_ = nullptr;
 };

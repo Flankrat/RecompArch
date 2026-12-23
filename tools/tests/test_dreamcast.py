@@ -112,7 +112,7 @@ class Dreamcast(unittest.TestCase):
 
     def test_system_calls(self):
         """The units behind the system calls, each alone with a pretended machine; and the demo started by them."""
-        for unit in ('start', 'system'):
+        for unit in ('start', 'disc', 'system'):
             exe = os.path.join(self.temp.name, 'unit_' + unit + ('.exe' if os.name == 'nt' else ''))
             self.compile([os.path.join(ROOT, 'runtime', 'dreamcast', 'bios', unit + '.cpp'), os.path.join(FOLDER, 'bios', f'test_{unit}.cpp'), '-o', exe])
             r = subprocess.run([exe], capture_output=True, text=True, timeout=300)

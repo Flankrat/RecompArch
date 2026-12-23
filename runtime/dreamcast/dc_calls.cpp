@@ -8,7 +8,8 @@ DcCalls::DcCalls(DcMachine& machine) : m_(machine), host_(machine.BiosHost())
 {
     m_.restore_entries = [this] { DcBiosStart_Entries(&host_); };
     m_.bios_call = [this](int call, DcBiosRegs& regs) {
-        if (call == DC_CALL_DISC || !system_) regs.r[0] = ~0u;
+        if (!system_ || !disc_) regs.r[0] = ~0u;    // not started yet
+        else if (call == DC_CALL_DISC) DcBiosDisc_Call(disc_, &host_, &regs);
         else DcBiosSystem_Call(system_, &host_, call, &regs);
     };
 }
@@ -16,12 +17,15 @@ DcCalls::~DcCalls()
 {
     m_.restore_entries = nullptr, m_.bios_call = nullptr;
     DcBiosSystem_Free(system_);
+    DcBiosDisc_Free(disc_);
 }
 
 int DcCalls::Start(const DcBiosProgram* program)
 {
     DcBiosSystem_Free(system_);
+    DcBiosDisc_Free(disc_);
     system_ = DcBiosSystem_New();
+    disc_ = DcBiosDisc_New();
     m_.Reset();
     std::fill(m_.ram_.begin(), m_.ram_.end(), uint8_t(0));
     DcBiosRegs regs{};
