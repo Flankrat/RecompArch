@@ -78,11 +78,12 @@ class Model:
         self.clip = c
         self.list += [8, 0x80000000, *c]
 
-    def texture(self, n, texels, width, height, kind=LINEAR, form=ABGR, line=None, u=REPEAT, v=REPEAT, linear=False, mipmaps=1, at=0):
-        """Texture n: texels as 32-bit words, `line` texels from one line to the next. kind LINEAR, STRIDED or SWIZZLED; form: SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_*"""
+    def texture(self, n, texels, width, height, kind=LINEAR, form=ABGR, line=None, u=REPEAT, v=REPEAT, linear=False, mipmaps=1, at=0, minify=None):
+        """Texture n: texels as 32-bit words, `line` texels from one line to the next. kind LINEAR, STRIDED or SWIZZLED; form: SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_*.
+        linear: the magnifying filter (the one level 0 is sampled with); minify: the minifying one if it differs (unused by the card for now, but part of the sampler)"""
         line = line or width
         last = 4 * line if kind == STRIDED else mipmaps
-        self.list += [9, n, kind, form, width, height, last, u, v, int(linear), int(linear), at, len(texels), *texels]
+        self.list += [9, n, kind, form, width, height, last, u, v, int(linear), int(linear if minify is None else minify), at, len(texels), *texels]
         self.textures[n] = (texels, width, height, line, form, u, v, linear)
 
     def texel(self, n, s, t):
@@ -433,6 +434,26 @@ class PictureTest(kernel.Programs):
         m.draw([(1, 1, 0), (15, 2, 0), (4, 11, 0)], None, shader=5, at=(F(1, 16), F(1, 2)))
         m.end()
         self.check(m, ['this many textures in one scene'])
+
+    def test_textures_shared_samplers(self):
+        """Samplers are shared by their settings: two textures in one scene alike but for v's way of addressing (repeat, then mirror) must each get
+        their own (the recheck reviewer's case; outside 0..1 on v the two differ). The same for two alike but for the magnifying filter
+        (linear with a nearest minifying filter, then nearest), sampled between texels"""
+        dice = random.Random(17)
+        m = Model(96)
+        m.scene(0)
+        m.texture(3, [dice.getrandbits(32) for _ in range(8 * 4)], 8, 4, u=CLAMP, v=REPEAT)
+        self.cells(m, [(F(5, 16), F(-3, 8)), (F(3, 16), F(11, 8))])
+        m.texture(3, [dice.getrandbits(32) for _ in range(8 * 4)], 8, 4, u=CLAMP, v=MIRROR)
+        self.cells(m, [(F(5, 16), F(-3, 8)), (F(3, 16), F(11, 8)), (F(7, 16), F(-5, 8))])
+        m.end()
+        m.scene(48)
+        m.texture(3, [dice.getrandbits(32) for _ in range(8 * 4)], 8, 4, linear=True, minify=False)
+        self.cells(m, [(F(7, 32), F(3, 16)), (F(13, 32), F(9, 16))])
+        m.texture(3, [dice.getrandbits(32) for _ in range(8 * 4)], 8, 4)
+        self.cells(m, [(F(7, 32), F(3, 16)), (F(13, 32), F(9, 16)), (F(21, 32), F(7, 16))])
+        m.end()
+        self.check(m)
 
     def test_textures_refused(self):
         """What isn't known yet about textures is said, the draw is left out, and the rest is drawn"""
