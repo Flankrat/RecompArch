@@ -26,9 +26,9 @@ WHAT THE GENERATED C USES (the console defines these; runtime/psp/vfpu_ops.h has
   MIPS_V(i)       vector register i as float bits (uint32_t), readable and writable
   MIPS_VCTRL(i)   VFPU control register i (0 S prefix, 1 T, 2 D, 3 condition bits, 8-15 random numbers)
   R32(n), W32(n, v)            general register n (only called with n != 0)
-  MIPS_LD32(addr), MIPS_ST32(addr, v)
-  MIPS_ALIGN16(addr)           a 16-byte access is about to happen there (may stop the game if it's misaligned)
-  MIPS_INTERP(word)            run this one instruction in the interpreter
+  MIPS_LD32(s, addr, left), MIPS_ST32(s, addr, v, left)     as in runtime/mips/mips_state.h
+  MIPS_ALIGN16(s, addr)        a 16-byte access is about to happen there (may stop the game if it's misaligned)
+  MIPS_INTERP(s, word)         run this one instruction in the interpreter
 """
 import struct
 
@@ -163,6 +163,11 @@ class Prefixes:
     def reset(self):
         self.known = [NO_PREFIX, NO_PREFIX, 0]
         self.in_memory = False
+
+    def copy(self):
+        other = Prefixes()
+        other.known, other.in_memory = list(self.known), self.in_memory
+        return other
 
     def is_default(self):
         return not self.in_memory and self.known == [NO_PREFIX, NO_PREFIX, 0]
@@ -662,33 +667,35 @@ def _emit_rot(o):
     o.write(o.vd, d, n, o.d & ~(3 << (2 * cosine_lane) | 1 << (8 + cosine_lane)))
 
 
-def _emit_memory(name, word):
+def _emit_memory(name, word, left, offset):
     rs, rt = (word >> 21) & 31, (word >> 16) & 31
-    offset = word & 0xFFFC
-    if offset & 0x8000:
-        offset -= 0x10000
     base = f'R32({rs})' if rs else '0u'
-    lines = [f'const uint32_t at = {base} + {hexu(offset)};' if offset else f'const uint32_t at = {base};']
+    # (the lowest two bits belong to the register number)
+    if offset:          # filled in when the program is loaded
+        lines = [f'const uint32_t at = {base} + ({offset} & ~3u);']
+    else:
+        number = ((word & 0xFFFC) ^ 0x8000) - 0x8000
+        lines = [f'const uint32_t at = {base} + {hexu(number)};' if number else f'const uint32_t at = {base};']
     load = name[0] == 'l'
 
     def move(r, where, test=''):
-        lines.append(f'{test}MIPS_V({r}) = MIPS_LD32({where});' if load else f'{test}MIPS_ST32({where}, MIPS_V({r}));')
+        lines.append(f'{test}MIPS_V({r}) = MIPS_LD32(s, {where}, {left});' if load else f'{test}MIPS_ST32(s, {where}, MIPS_V({r}), {left});')
 
     if name in ('lv_s', 'sv_s'):
         move(vector_regs(rt | (word & 3) << 5, 1)[0], 'at')
         return lines
     regs = vector_regs(rt | (word & 1) << 5, 4)
     if name in ('lv_q', 'sv_q'):
-        lines.append('MIPS_ALIGN16(at);')
+        lines.append('MIPS_ALIGN16(s, at);')
         for i, r in enumerate(regs):
             move(r, f'at + {4 * i}' if i else 'at')
         return lines
     # the left half goes down from the address to the quad's start, the right half up to its end
-    left = name[2] == 'l'
+    down = name[2] == 'l'
     lines.append('const uint32_t in = (at >> 2) & 3;')
     for i in range(4):
-        test = '' if i == 0 else (f'if (in >= {i}) ' if left else f'if (in <= {3 - i}) ')
-        move(regs[3 - i] if left else regs[i], 'at' if i == 0 else f'at {"-" if left else "+"} {4 * i}', test)
+        test = '' if i == 0 else (f'if (in >= {i}) ' if down else f'if (in <= {3 - i}) ')
+        move(regs[3 - i] if down else regs[i], 'at' if i == 0 else f'at {"-" if down else "+"} {4 * i}', test)
     return lines
 
 
@@ -741,21 +748,23 @@ def branch_condition(word):
     return (bit if word & 0x10000 else f'!{bit}'), bool(word & 0x20000)
 
 
-def emit(word, prefixes):
+def emit(word, prefixes, left=0, offset=None):
     """C statements for one vector instruction that isn't a branch, as a list of lines that want a
-    scope of their own (block() makes one). prefixes is changed to what holds after it."""
+    scope of their own (block() makes one). prefixes is changed to what holds after it; left: the cycles of
+    the block that are charged but not run yet (for the memory macros); offset: C for a memory access's offset
+    where it isn't the word's own (a program that moves)."""
     name = lookup(word)
     if name is None or name.startswith('bv'):
         raise ValueError(f'{word:08X} is not a vector instruction this can write')
     if name[1] == 'v' and name[0] in 'ls':
-        return _emit_memory(name, word)
+        return _emit_memory(name, word, left, offset)
     if name in KEEP_PREFIX:
         return _emit_moves(name, word, prefixes)
     if name == 'vflush' and word >> 16 == 0xFFFF:
         return []       # every vflush / vnop / vsync does nothing, but only this form leaves a waiting prefix alone
     if prefixes.in_memory:
         prefixes.reset()        # (the interpreter puts the default back once it has used the prefix)
-        return [f'MIPS_INTERP({hexu(word)});']
+        return [f'MIPS_INTERP(s, {hexu(word)});']
     o = _Op(word, *prefixes.known)
     prefixes.reset()
     if name != 'vflush' and not (_emit_alu(name, o) or _emit_convert(name, o) or _emit_matrix(name, o)):

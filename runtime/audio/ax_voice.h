@@ -10,7 +10,10 @@
 // - a PB update is written with memcpy (Dolphin: Common::BitCastPtr);
 // - the coefficient table a voice picks (coef_select) is masked to the table's 4 entries, so a
 //   bad value can't read past it;
-// - Dolphin's analytics calls (game quirks) do nothing.
+// - Dolphin's analytics calls (game quirks) do nothing;
+// - a voice's input samples are read in one go and resampled from an array, and the volume loops are
+//   written so that the compiler can work on several samples at once (x86-64 and ARM64): the
+//   same results, sample for sample.
 
 // This file is UGLY (full of #ifdef) so that it can be used with both GC and
 // Wii version of AX. Maybe it would be better to abstract away the parts that
@@ -24,7 +27,6 @@
 
 #include <algorithm>
 #include <cstring>
-#include <functional>
 #include <memory>
 
 #include "ax_hle_compat.h"
@@ -181,6 +183,8 @@ protected:
   u8 ReadMemory(u32 address) override { return ReadARAM(address); }
 
   void WriteMemory(u32 address, u8 value) override { WriteARAM(value, address); }
+
+  const u8* SampleBlock(u32 address) override { return SamplePointer(address); }
 };
 
 // Sets up the simulated accelerator.
@@ -225,7 +229,9 @@ u16 AcceleratorGetSample(HLEAccelerator* accelerator)
 // We start getting samples not from sample 0, but 0.<curr_pos_frac>. This
 // avoids discontinuities in the audio stream, especially with very low ratios
 // which interpolate a lot of values between two "real" samples.
-u32 ResampleAudio(std::function<s16(u32)> input_callback, s16* output, u32 count, s16* last_samples,
+// (RecompArch: a template instead of std::function, so the callback is inlined)
+template <typename InputCallback>
+u32 ResampleAudio(InputCallback&& input_callback, s16* output, u32 count, s16* last_samples,
                   u32 curr_pos, u32 ratio, int srctype, const s16* coeffs)
 {
   int read_samples_count = 0;
@@ -337,6 +343,39 @@ u32 ResampleAudio(std::function<s16(u32)> input_callback, s16* output, u32 count
   return curr_pos;
 }
 
+// RecompArch: ResampleAudio's two interpolating kinds with all the input there already: input[0] to
+// input[3] are last_samples, the samples read for this piece follow. The position is one number that
+// goes up by the ratio: its whole part is where in input the 4 samples to interpolate start.
+u32 ResampleArray(const s16* input, s16* output, u32 count, s16* last_samples, u32 curr_pos, u32 ratio,
+                  const s16* polyphase_coeffs)
+{
+  if (polyphase_coeffs)
+  {
+    for (u32 i = 0; i < count; ++i)
+    {
+      curr_pos += ratio;
+      const s16* t = &input[curr_pos >> 16];
+      const s16* c = &polyphase_coeffs[((curr_pos & 0xFFFF) >> 9) << 2];
+      const s64 samp = (s64(t[0] * c[0]) + t[1] * c[1] + t[2] * c[2] + t[3] * c[3]) >> 15;
+      output[i] = MathUtil::SaturatingCast<s16>(samp);
+    }
+  }
+  else
+  {
+    for (u32 i = 0; i < count; ++i)
+    {
+      curr_pos += ratio;
+      const s16* t = &input[curr_pos >> 16];
+      const u16 curr_frac = curr_pos & 0xFFFF;
+      const u16 inv_curr_frac = -curr_frac;
+      // (a fraction of 0 takes the first sample as it is)
+      output[i] = curr_frac ? s16((t[0] * inv_curr_frac + t[1] * curr_frac) >> 16) : t[0];
+    }
+  }
+  memcpy(last_samples, &input[curr_pos >> 16], 4 * sizeof(s16));
+  return curr_pos;
+}
+
 // Read <count> input samples from ARAM, decoding and converting rate
 // if required.
 void GetInputSamples(HLEAccelerator* accelerator, PB_TYPE& pb, s16* samples, u16 count,
@@ -347,9 +386,31 @@ void GetInputSamples(HLEAccelerator* accelerator, PB_TYPE& pb, s16* samples, u16
   // (RecompArch: masked to the table's 4 entries)
   if (coeffs)
     coeffs += (pb.coef_select & 3) * 0x200;
-  u32 curr_pos = ResampleAudio([accelerator](u32) { return AcceleratorGetSample(accelerator); },
-                               samples, count, pb.src.last_samples, pb.src.cur_addr_frac,
-                               HILO_TO_32(pb.src.ratio), pb.src_type, coeffs);
+  const u32 ratio = HILO_TO_32(pb.src.ratio);
+  const bool polyphase = coeffs && pb.src_type == SRCTYPE_POLYPHASE;
+  u32 curr_pos = pb.src.cur_addr_frac;
+  // (RecompArch: how many samples this piece reads is known before it starts. A ratio over 8,
+  // which AX doesn't allow (its limit is 4), goes the original way, one sample at a time)
+  constexpr u32 max_ratio = 8;
+  if (pb.src_type != SRCTYPE_POLYPHASE && pb.src_type != SRCTYPE_LINEAR)
+  {
+    accelerator->ReadSamples(pb.adpcm.coefs, samples, count);
+    memcpy(pb.src.last_samples, samples + count - 4, 4 * sizeof(s16));
+  }
+  else if (ratio <= max_ratio << 16)
+  {
+    s16 input[4 + MAX_SAMPLES_PER_FRAME * max_ratio + 1];
+    memcpy(input, pb.src.last_samples, 4 * sizeof(s16));
+    accelerator->ReadSamples(pb.adpcm.coefs, input + 4, (curr_pos + ratio * count) >> 16);
+    curr_pos = ResampleArray(input, samples, count, pb.src.last_samples, curr_pos, ratio,
+                             polyphase ? coeffs : nullptr);
+  }
+  else
+  {
+    curr_pos = ResampleAudio([accelerator](u32) { return AcceleratorGetSample(accelerator); },
+                             samples, count, pb.src.last_samples, curr_pos, ratio, pb.src_type,
+                             coeffs);
+  }
   pb.src.cur_addr_frac = (curr_pos & 0xFFFF);
 
   // Update current position, YN1, YN2 and pred scale in the PB.
@@ -368,7 +429,10 @@ s16 ClampS16(s64 sample)
 // Add samples to an output buffer, with optional volume ramping.
 void MixAdd(int* out, const s16* input, u32 count, VolumeData* vd, s16* dpop, bool ramp)
 {
-  u16& volume = vd->volume;
+  // (RecompArch: each sample's volume from its number instead of the one before, and the 32-bit
+  // product that holds every 16-bit sample times a 16-bit volume, so the samples don't depend
+  // on each other)
+  const u16 volume = vd->volume;
   u16 volume_delta = vd->volume_delta;
 
   // If volume ramping is disabled, set volume_delta to 0. That way, the
@@ -377,18 +441,16 @@ void MixAdd(int* out, const s16* input, u32 count, VolumeData* vd, s16* dpop, bo
   if (!ramp)
     volume_delta = 0;
 
+  if (count == 0)
+    return;
+  const auto scaled = [=](u32 i) {
+    return std::clamp<s32>((input[i] * s32(u16(volume + i * volume_delta))) >> 15, -0x8000, 0x7FFF);
+  };
+  const s16 last = s16(scaled(count - 1));
   for (u32 i = 0; i < count; ++i)
-  {
-    s64 sample = input[i];
-    sample *= volume;
-    sample >>= 15;
-    s16 sample16 = ClampS16((s32)sample);
-
-    out[i] += sample16;
-    volume += volume_delta;
-
-    *dpop = sample16;
-  }
+    out[i] += scaled(i);
+  vd->volume = u16(volume + count * volume_delta);
+  *dpop = last;
 }
 
 // Execute a low pass filter on the samples using one history value.
@@ -441,19 +503,22 @@ void ProcessVoice(HLEAccelerator* accelerator, PB_TYPE& pb, const AXBuffers& buf
   GetInputSamples(accelerator, pb, samples, count, coeffs);
 
   // Apply a global volume ramp using the volume envelope parameters.
+  // (RecompArch: each sample's volume from its number, as in MixAdd)
+  const u16 first_volume = u16(pb.vol_env.cur_volume);
+  const u16 volume_delta = u16(pb.vol_env.cur_volume_delta);
   for (u32 i = 0; i < count; ++i)
   {
 #ifdef AX_GC
     // signed on GameCube
-    const s32 volume = (s16)pb.vol_env.cur_volume;
+    const s32 volume = s16(u16(first_volume + i * volume_delta));
 #else
     // unsigned on Wii
-    const s32 volume = (u16)pb.vol_env.cur_volume;
+    const s32 volume = u16(first_volume + i * volume_delta);
 #endif
     const s32 sample = ((s32)samples[i] * volume) >> 15;
-    samples[i] = ClampS16(sample);
-    pb.vol_env.cur_volume += pb.vol_env.cur_volume_delta;
+    samples[i] = s16(std::clamp<s32>(sample, -0x8000, 0x7FFF));
   }
+  pb.vol_env.cur_volume = s16(u16(first_volume + count * volume_delta));
 
   // Optionally, execute a low-pass and/or biquad filter.
   if (pb.lpf.on != 0)
