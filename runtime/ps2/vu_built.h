@@ -16,6 +16,7 @@
 // Built code and the stepper (vu.cpp) can take over from each other between any two blocks, and both give the
 // same answer at every cycle. This header is what the two share.
 #pragma once
+#include "ee_wide.h"
 #include "vu.h"
 
 namespace vu
@@ -95,21 +96,56 @@ inline void ShowP(Machine& m)
 }
 
 // --- for built code ---
-struct NewFlags // of one pair, until they are shown
+// The numbers of a block stay widened from one instruction to the next (ee_wide.h). What only the next pairs see,
+// the accumulator and flags on their way, stays out of the machine until built code is left; the flags are kept
+// as whole vectors, and turned into bits only where somebody can read them.
+using namespace ee::wide;
+struct CalcFlags // of one calculation, only the lanes it wrote
 {
-    uint32_t mac, status_set, clip;
+    Mask zero, minus, under, over;
 };
-inline NewFlags Take(const Machine& m) { return {m.mac_new, m.status_set, m.clip_new}; }
-inline NewFlags Coming(const Machine& m, uint32_t n) { return {m.flags_coming[n].mac, m.flags_coming[n].status_set, m.flags_coming[n].clip}; }
-inline void Keep(Machine& m, uint32_t n, const NewFlags& f)
+template <unsigned LANES> inline __attribute__((always_inline)) CalcFlags FlagsOf(const Out& r)
 {
-    m.flags_coming[n].mac = f.mac;
-    m.flags_coming[n].status_set = f.status_set;
-    m.flags_coming[n].clip = f.clip;
+    return {Only<LANES>(ZeroLanes(r.v)), Only<LANES>(MinusLanes(r.v)), Only<LANES>(r.under), Only<LANES>(r.over)};
 }
-// Writes down what is on its way (the flags' values are in flags_coming[0] and on already).
-inline void Leave(Machine& m, const Moment& t, const Late* late)
+inline __attribute__((always_inline)) uint32_t MacBits(const CalcFlags& f) { return Bits(f.zero) | Bits(f.minus) << 4 | Bits(f.under) << 8 | Bits(f.over) << 12; }
+inline __attribute__((always_inline)) CalcFlags FromMac(uint32_t mac) { return {FromBits(mac & 15), FromBits(mac >> 4 & 15), FromBits(mac >> 8 & 15), FromBits(mac >> 12)}; }
+inline __attribute__((always_inline)) uint32_t StatusBits(const CalcFlags& f)
 {
+    return (uint32_t)Any(f.zero) | (uint32_t)Any(f.minus) << 1 | (uint32_t)Any(f.under) << 2 | (uint32_t)Any(f.over) << 3;
+}
+inline __attribute__((always_inline)) CalcFlags Together(const CalcFlags& a, const CalcFlags& b)
+{
+    return {Either(a.zero, b.zero), Either(a.minus, b.minus), Either(a.under, b.under), Either(a.over, b.over)};
+}
+// Several calculations' flags become visible, one after the other, with nobody looking in between: `all` of them
+// together count for what has happened, the last one for what is so now.
+inline __attribute__((always_inline)) void ShowCalcs(Machine& m, const CalcFlags& all, const CalcFlags& last)
+{
+    m.status = (m.status & 0xFF0) | StatusBits(last) | StatusBits(all) << 6;
+    m.mac = MacBits(last);
+}
+// What a run of built code has beside the machine.
+struct Beside
+{
+    Acc acc;
+    CalcFlags last;         // of the latest calculation, shown or not
+    CalcFlags calc[4];      // on their way, oldest first; which parts count says the Moment
+    uint32_t status_set[4], clip[4];
+};
+inline __attribute__((always_inline)) void Enter(const Machine& m, Beside& b)
+{
+    b.acc = WidenAcc(m.acc.v, m.acc_over);
+    b.last = FromMac(m.mac_new);
+    for (uint32_t n = 0; n < 4; n++)
+        b.calc[n] = FromMac(m.flags_coming[n].mac), b.status_set[n] = m.flags_coming[n].status_set, b.clip[n] = m.flags_coming[n].clip;
+}
+// Writes down what is on its way, and what was kept beside the machine.
+inline void Leave(Machine& m, const Moment& t, const Late* late, const Beside& b)
+{
+    const ee::Float4 acc = NarrowAcc(b.acc);
+    m.acc.v = acc.v, m.acc_over = acc.over;
+    m.mac_new = MacBits(b.last);
     if (t.pc != Moment::ANYWHERE)
         m.pc = t.pc;
     for (uint32_t n = t.late; n < t.late + t.late_count; n++)
@@ -125,7 +161,7 @@ inline void Leave(Machine& m, const Moment& t, const Late* late)
     m.flags_first = 0;
     m.flags_count = t.flags;
     for (uint32_t n = 0; n < t.flags; n++)
-        m.flags_coming[n].at = m.cycles + t.at[n], m.flags_coming[n].which = t.which[n];
+        m.flags_coming[n] = {m.cycles + t.at[n], MacBits(b.calc[n]), b.status_set[n], b.clip[n], t.which[n]};
     m.q_coming = t.q != 0;
     m.q_at = m.cycles + t.q;
     m.p_coming = t.p != 0;

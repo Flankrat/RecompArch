@@ -5,7 +5,7 @@
     and things on their way after every slice of cycles (skipped without clang++).
 
   python -m unittest discover -s tools/tests      (from the repo root)
-  RECOMP_PS2_SEEDS=50 for more programs
+  RECOMP_PS2_SEEDS=50 for more programs, RECOMP_PS2_FLAGS="-O2 -mavx2" for other ways to compile them
 """
 import os
 import random
@@ -63,7 +63,7 @@ def random_program(rng, unit, pairs=120):
             lo = LOWER | fields(special(name))
         else:
             lo = low(name, rng.randint(0, registers), rng.randint(0, registers), rng.getrandbits(11)) | rng.getrandbits(4) << 21
-        odd = rng.random() < 0.005    # a branch or an end where the translator gives up
+        was_slot, odd = slot, rng.random() < 0.005    # a branch or an end where the translator gives up
         if (not slot or odd) and rng.random() < 0.15:
             name = rng.choice(sorted(vt.BRANCHES))
             if name in ("b", "jalr") and rng.random() < 0.7:
@@ -72,8 +72,14 @@ def random_program(rng, unit, pairs=120):
             if name in ("bal", "jr") and rng.random() < 0.9:   # calls that find their way back
                 lo = low(name, 15 if name == "bal" else 0, 15, rng.randint(1, 12))
             slot = True
+            if out and not was_slot and rng.random() < 0.3:   # it often has to wait for a load
+                reg = lo >> (16 if rng.random() < 0.5 else 11) & 15   # (or still sees the old value)
+                before = low("ilw", reg, 0, rng.getrandbits(6)) | rng.getrandbits(4) << 21 if rng.random() < 0.5 else low("iaddiu", reg, 0, rng.getrandbits(3))
+                out[-1] = (out[-1][0] & ~(NUMBER | END), before)
         else:
             slot = False
+            if rng.random() < 0.02:   # both judge
+                up, lo = fields(special("clip")), low("fcset", imm=rng.getrandbits(11))
         r = rng.random()
         if r < 0.03:
             up |= NUMBER
@@ -127,7 +133,9 @@ static bool Same(const Side& a, const Side& b)
     for (uint32_t n = 0; n < x.flags_count; n++)
     {
         const auto &f = x.flags_coming[(x.flags_first + n) & 3], &g = y.flags_coming[(y.flags_first + n) & 3];
-        if (f.at != g.at || f.which != g.which || f.mac != g.mac || f.clip != g.clip || f.status_set != g.status_set) return what = "flags_coming", false;
+        if (f.at != g.at || f.which != g.which ||
+            ((f.which & (SETS_MAC | SETS_STATUS)) && f.mac != g.mac) || ((f.which & SETS_CLIP) && f.clip != g.clip) ||
+            ((f.which & SETS_STATUS) && f.status_set != g.status_set)) return what = "flags_coming", false;
     }
     const bool old = x.old_left > 1, old2 = y.old_left > 1;
     if (old != old2 || (old && (x.old_reg != y.old_reg || x.old_value != y.old_value))) return what = "old_value", false;
@@ -139,6 +147,10 @@ static bool Same(const Side& a, const Side& b)
 // t.exe SEED ROUNDS CYCLES [CHANGE]: every program of the library, built and stepped.
 int main(int argc, char** argv)
 {
+#if defined(__x86_64__)
+    if (argc == 1) return !__builtin_cpu_supports("avx2");
+#endif
+    if (argc == 1) return 1;
     std::mt19937 rng((uint32_t)atoi(argv[1]));
     const int rounds = atoi(argv[2]), longest = atoi(argv[3]);
     const bool change = argc > 4;
@@ -160,7 +172,7 @@ int main(int argc, char** argv)
         auto number = [&]() -> uint32_t { const uint32_t v = rng(); switch (rng() & 7) { case 0: return v; case 1: return v & 0xFFFF; case 2: return v | 0x7F800000; default: return (v & 0x807FFFFF) | (112 + rng() % 32) << 23; } };
         for (int round = 0; round < rounds && !bad; round++)
         {
-            if (!s[0].m.running)
+            if (!s[0].m.running || (change && rng() % 4 == 0)) // (many of them never end)
             {
                 for (int k = 0; k < 8; k++)
                 {
@@ -172,10 +184,31 @@ int main(int argc, char** argv)
                     const uint32_t word = p.code[0].words[1] ^ 1u << 21; // (a lane of the first pair)
                     for (Side& a : s) Upload(a.m, p.code[0].address + 4, &word, 4);
                 }
+                else if (change)
+                    for (Side& a : s) for (uint32_t k = 0; k < p.code_count; k++) Upload(a.m, p.code[k].address, p.code[k].words, p.code[k].bytes);
                 // Now and then there is time for everything to arrive before the next start.
                 if (rng() & 1) for (Side& a : s) a.m.cycles += 60;
                 for (Side& a : s) Start(a.m, p.start);
+                // Built code begins with nothing on its way. When something is, it must notice, and leave the start to the stepper.
+                const uint32_t kind = rng() % 16, reg = 1 + rng() % 6, value = rng(), wait = 2 + rng() % 3;
+                for (Side& a : s)
+                {
+                    Machine& m = a.m;
+                    if (kind == 0) m.vf_ready[reg][value & 3] = m.cycles + wait;
+                    if (kind == 1) m.vi_ready[reg] = m.cycles + wait;
+                    if (kind == 2 && !m.flags_count) m.flags_count = 1, m.flags_coming[m.flags_first] = {m.cycles + wait, value & 0xFFFF, 0, 0, SETS_MAC};
+                    if (kind == 3 && !m.q_coming) m.q_coming = true, m.q_at = m.cycles + wait, m.q_new = value, m.div_flags = 0x10;
+                    if (kind == 4 && !m.p_coming) m.p_coming = true, m.p_at = m.cycles + wait, m.p_new = value;
+                    if (kind == 5) m.old_left = 2, m.old_reg = reg, m.old_value = value & 0xFFFF;
+                    if (kind == 6) m.branch = 1, m.target = (value & 63) * 8;
+                }
                 if (change && round > rounds / 2 && s[0].m.piece) return std::printf("a built program ran in place of another\n"), 1;
+            }
+            else if (change && round <= rounds / 2 && rng() % 16 == 0) // the program is changed while it runs, until its next start
+            {
+                const Stretch& t = p.code[rng() % p.code_count];
+                const uint32_t at = (rng() % (t.bytes / 8)) * 8 + 4, word = t.words[at / 4] ^ 1u << 22;
+                for (Side& a : s) Upload(a.m, t.address + at, &word, 4);
             }
             const int64_t cycles = 1 + rng() % (uint32_t)longest;
             const bool hand = rng() % 4 == 0;
@@ -212,6 +245,11 @@ class ReadTest(unittest.TestCase):
         self.assertEqual(sorted(at for at, _ in p.blocks), [0, 8, 8, 0x20])
         self.assertEqual({len(s.late) for at, s in p.blocks if at == 8}, {0, 4})
 
+    def test_comes_back_from_calls(self):
+        p = vt.Program(memory([(NOP, low("bal", 5, imm=3)), (NOP, IDLE), (NOP | END, IDLE), (NOP, IDLE), (NOP, low("jr", s=5)), (NOP, IDLE)]), 1, 0)
+        self.assertEqual(p.returns, [16])
+        self.assertEqual({at for at, _ in p.blocks}, {0, 16, 32})
+
     def test_long_blocks_are_cut(self):
         """The main processor may look after a few cycles: built code must find a place to go on soon."""
         p = vt.Program(memory([(NOP, IDLE)] * 40 + [(NOP | END, IDLE), (NOP, IDLE)]), 1, 0)
@@ -245,7 +283,9 @@ class RunTest(unittest.TestCase):
         cxx = find_cxx()
         if not cxx or "g++" in os.path.basename(cxx[0]).replace("clang++", ""):
             self.skipTest("no clang++")
-        for seed in range(1, 1 + int(os.environ.get("RECOMP_PS2_SEEDS", 2))):
+        many = os.environ.get("RECOMP_PS2_SEEDS", "2")   # "8", or "9-16"
+        seeds = range(int(many.split("-")[0]) if "-" in many else 1, int(many.split("-")[-1]) + 1)
+        for seed in seeds:
             rng, programs = random.Random(seed), []
             while len(programs) < 12:
                 try:
@@ -257,10 +297,17 @@ class RunTest(unittest.TestCase):
                     with open(os.path.join(d, name), "w", encoding="utf-8") as f:
                         f.write(text)
                 exe, inc = os.path.join(d, "t.exe"), os.path.join(ROOT, "runtime")
-                extra = os.environ.get("RECOMP_PS2_FLAGS", "-O1").split()
-                r = self.start(cxx + ["-std=c++20", *extra, "-w", "-I", inc, os.path.join(d, "p.cpp"), os.path.join(d, "driver.cpp"),
-                                      os.path.join(inc, "ps2", "vu.cpp"), "-o", exe])
-                self.assertEqual(r.returncode, 0, r.stderr[-3000:])
+                def build(*extra):
+                    r = self.start(cxx + ["-std=c++20", "-O1", "-w", "-I", inc, *extra, "-c", os.path.join(d, "p.cpp"), "-o", os.path.join(d, "p.o")])
+                    self.assertEqual(r.returncode, 0, r.stderr[-3000:])
+                    r = self.start(cxx + ["-std=c++20", "-O1", "-w", "-I", inc, *flags, os.path.join(d, "p.o"), os.path.join(d, "driver.cpp"),
+                                          os.path.join(inc, "ps2", "vu.cpp"), "-o", exe])
+                    self.assertEqual(r.returncode, 0, r.stderr[-3000:])
+                flags = os.environ.get("RECOMP_PS2_FLAGS", "").split()
+                build(*flags)
+                # Every other time with the widened numbers of ee_wide.h, where the machine has what they need.
+                if seed % 2 == 0 and self.start([exe]).returncode == 0:
+                    build(*flags, "-mavx2")
                 for args in ((seed, 3000, 8), (seed, 1500, 100), (seed, 300, 3000), (seed, 300, 300, "change")):
                     r = self.start([exe, *map(str, args)])
                     self.assertEqual(r.returncode, 0, f"seed {seed}, {args}: {r.stdout}{r.stderr}")

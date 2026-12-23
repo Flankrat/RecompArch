@@ -54,6 +54,8 @@ State = namedtuple("State", "late flags q p old")
 Block = namedtuple("Block", "lines pairs cycles last keep state to kind behind hand jumps")
 NOTHING = State((), (), 0, 0, None)
 
+CALCS = re.compile(r"(madd|msub|add|sub|mul)(a?)([xyzwiq]?)")  # and opmula, opmsub: the instructions with exact numbers
+READS_FLAGS = {"fsand", "fseq", "fsor", "fmand", "fmeq", "fmor"}
 BRANCHES = {"b", "bal", "jr", "jalr", "ibeq", "ibne", "ibltz", "ibgtz", "iblez", "ibgez"}
 # Whole-number instructions after which the next branch still sees the old value, and which field names the
 # register (runtime/ps2/vu_ops.h: the ones that call SetVI).
@@ -138,13 +140,18 @@ class Flow:
     def __init__(self, state):
         self.now = 0
         self.late = dict(state.late)   # (register, lane) -> cycle; whole-number registers: (32 + n, 0)
-        self.flags = [(at, which, f"in{n}") for n, (at, which) in enumerate(state.flags)]
+        # (cycle, which, the C++ names of: the calculation's flags, FSSET's number, the clip judgements)
+        self.flags = [(at, which, f"calc{n}", f"set{n}", f"clip{n}") for n, (at, which) in enumerate(state.flags)]
+        self.unseen = []        # calculations' flags that are shown, and nobody has looked yet
+        self.last = "b.last"    # the latest calculation's flags
+        self.wide = {}          # vector register -> the C++ name of its widened numbers
+        self.names = 0
         self.q, self.p = state.q or None, state.p or None
         self.old = list(state.old) if state.old else [0, 0]
 
     def state(self):
         late = tuple(sorted((k, at - self.now) for k, at in self.late.items() if at > self.now + 1))
-        flags = tuple((at - self.now, which) for at, which, _ in self.flags)
+        flags = tuple((f[0] - self.now, f[1]) for f in self.flags)
         return State(late, flags, 0 if self.q is None else self.q - self.now, 0 if self.p is None else self.p - self.now,
                      tuple(self.old) if self.old[1] > 1 else None)
 
@@ -157,9 +164,14 @@ class Flow:
     def _show(self, everything=False):
         shown = []
         while self.flags and (everything or self.flags[0][0] <= self.now):
-            at, which, name = self.flags.pop(0)
+            at, which, calc, status, clip = self.flags.pop(0)
             self.now = max(self.now, at)
-            shown.append(f"ShowFlags(m, {name}.mac, {name}.status_set, {name}.clip, {which});")
+            if which & CLIP:
+                shown.append(f"m.clip = {clip};")
+            if which & STATUS:
+                shown += self._look() + [f"ShowFlags(m, MacBits({calc}), {status}, 0, {which & ~CLIP});"]
+            elif which & MAC:
+                self.unseen.append(calc)
         if self.q is not None and (everything or self.q <= self.now):
             self.now, self.q = max(self.now, self.q), None
             shown.append("ShowQ(m);")
@@ -168,8 +180,71 @@ class Flow:
             shown.append("ShowP(m);")
         return shown
 
-    def pair(self, p, name):
-        """The C++ lines of one pair. `name`: for its flags. Sets now to the cycle it runs in."""
+    def _look(self):
+        """Somebody can read the status and MAC flags now."""
+        if not self.unseen:
+            return []
+        every = self.unseen[0]
+        for name in self.unseen[1:]:
+            every = f"Together({every}, {name})"
+        last, self.unseen = self.unseen[-1], []
+        return [f"ShowCalcs(m, {every}, {last});"]
+
+    def _name(self, kind):
+        self.names += 1
+        return f"{kind}{self.names}"
+
+    def _numbers(self, reg, out):
+        """The name of a register's widened numbers."""
+        if reg not in self.wide:
+            self.wide[reg] = name = self._name("w")
+            out.append(f"const Num {name} = Widen({'U4{0, 0, 0, 0x3F800000}' if reg == 0 else f'm.vf[{reg}].v'});")
+        return self.wide[reg]
+
+    def _calculation(self, u, up):
+        """An instruction with exact numbers: its lines that calculate, and the ones that write its result."""
+        out, dest = [], up >> 21 & 15
+        if u.name in ("opmula", "opmsub"):  # half a cross product: fs.yzx * ft.zxy
+            dest, to_acc = 14, u.name == "opmula"
+            a, b = f"Turn<1, 2, 0>({self._numbers(FS(up), out)})", f"Turn<2, 0, 1>({self._numbers(FT(up), out)})"
+            do = f"Mul({a}, {b})" if to_acc else f"MulAdd<true>(b.acc, {a}, {b})"
+        else:
+            base, to_acc, by = CALCS.fullmatch(u.name).groups()
+            a = self._numbers(FS(up), out)
+            constant = by in tuple("xyzw") and FT(up) == 0  # vf0 is 0 0 0 1
+            if by in ("i", "q"):
+                b = f"Every(m.{by})"
+            elif by and not constant:
+                b = f"Splat<{'xyzw'.index(by)}>({self._numbers(FT(up), out)})"
+            elif not constant:
+                b = self._numbers(FT(up), out)
+            else:
+                b = f"Every({'0x3F800000' if by == 'w' else '0'})"
+            if constant and by == "w" and base in ("mul", "madd", "msub"):
+                do = f"MulByOne({a})" if base == "mul" else f"MulAddOne<{'true' if base == 'msub' else 'false'}>(b.acc, {a})"
+            elif constant and by != "w" and base in ("add", "sub"):
+                do = f"{base.capitalize()}Zero({a})"
+            else:
+                do = {"add": "Add(", "sub": "Sub(", "mul": "Mul(", "madd": "MulAdd<false>(b.acc, ", "msub": "MulAdd<true>(b.acc, "}[base] + f"{a}, {b})"
+        r, f = self._name("r"), self._name("f")
+        out += [f"const Out {r} = {do};", f"const CalcFlags {f} = FlagsOf<{dest}>({r});"]
+        self.last, write = f, []
+        if to_acc:
+            write.append(f"b.acc = BlendAcc<{dest}>(b.acc, {r});")
+        elif FD(up) and dest:
+            d = FD(up)
+            if dest == 15:
+                write.append(f"m.vf[{d}].v = Narrow({r}.v);")
+                self.after_pair[d] = f"{r}.v"
+            else:
+                w = self._name("w")
+                write.append(f"const Num {w} = Blend<{dest}>({self.wide.get(d) or f'Widen(m.vf[{d}].v)'}, {r}.v);")
+                write.append(f"m.vf[{d}].v = ee::Pick4(Lanes4({dest}u << 21), Narrow({r}.v), m.vf[{d}].v);")
+                self.after_pair[d] = w
+        return out, write
+
+    def pair(self, p):
+        """The C++ lines of one pair. Sets now to the cycle it runs in."""
         began, u, l, lo, up = self.now, p.u, p.l, p.lo, p.up
         self.now += 1
         self._wait(FS(up), _lanes(u.fs, up))
@@ -189,7 +264,14 @@ class Flow:
         out = self._show()
         self.old[1] -= min(self.now - began, self.old[1])
 
-        calc = f"op_{u.name}(m, 0x{up:08X});" if u.name != "nop" else ""
+        self.after_pair = {}
+        if u.flags & MAC:
+            first, write = self._calculation(u, up)
+            calc = ""
+        else:
+            first, write = [], []
+            calc = f"op_{u.name}(m, 0x{up:08X});" if u.name != "nop" else ""
+        out += first
         if p.number:
             out += [calc, f"m.i = 0x{lo:08X};"]
         elif not p.lower_runs:
@@ -197,6 +279,8 @@ class Flow:
         else:
             sets = SETS_VI.get(l.name)
             before = ""
+            if l.name in READS_FLAGS:
+                out += self._look()
             if sets or p.branch:
                 before = f"m.old_left = {self.old[1]};" + (f" m.old_reg = {self.old[0]};" if self.old[1] else "")
             if p.branch:
@@ -207,7 +291,7 @@ class Flow:
             if l.pipe == "KICK":
                 do += f" m.cycles -= {self.now};"
             reads = p.into and ((l.fs != "NONE" and FS(lo) == p.into) or (l.ft != "NONE" and FT(lo) == p.into))
-            if reads:  # both read before either writes
+            if reads and calc:  # both read before either writes (a calculation writes last anyway)
                 out.append(f"{{ const Vec before = m.vf[{p.into}]; {calc} const Vec result = m.vf[{p.into}]; "
                            f"m.vf[{p.into}] = before; {do} m.vf[{p.into}] = result; }}")
             else:
@@ -215,10 +299,19 @@ class Flow:
             if sets:
                 self.old = [{"ID": FD(lo), "IS": FS(lo), "IT": FT(lo)}[sets] & 15, 2]
 
+        out += write
+        for op, w in ((l, lo), (u, up)):  # what the numbers in memory's form have changed under
+            if op:
+                self.wide.pop(_written(op, w), None) if _written(op, w) else None
+        self.wide.update(self.after_pair)
+
         flags = u.flags | (l.flags if l else 0)
         if flags:
-            out.append(f"const NewFlags {name} = Take(m);")
-            self.flags.append((self.now + CALC, flags, name))
+            clip = "0"
+            if flags & CLIP:
+                clip = self._name("clip_")
+                out.append(f"const uint32_t {clip} = m.clip_new;")
+            self.flags.append((self.now + CALC, flags, self.last, f"0x{((lo >> 10 & 0x800) | (lo & 0x7FF)) & 0xFC0:X}", clip))
         self._write(p.into, up)
         if l:
             if not p.loses:
@@ -238,7 +331,7 @@ class Flow:
 
     def end(self):
         """The program is over: everything on its way arrives first."""
-        shown = self._show(everything=True)
+        shown = self._show(everything=True) + self._look()
         self.old = [0, 0]
         return shown
 
@@ -328,7 +421,7 @@ class Program:
         flow, lines, n, at = Flow(state), [], 0, head
         while True:
             p, last = self.pairs[at >> 3], flow.now
-            lines += flow.pair(p, f"f{n}")
+            lines += flow.pair(p)
             n += 1
             behind = self.after(at)
             if p.branch or p.end:
@@ -336,7 +429,7 @@ class Program:
                 if p.branch and p.branch not in ("b", "bal", "jr", "jalr"):
                     lines.append("const bool go = m.branch != 0;")
                 last = flow.now
-                lines += flow.pair(slot, f"f{n}")
+                lines += flow.pair(slot)
                 n += 1
                 if p.end:
                     lines += flow.end()
@@ -361,7 +454,14 @@ class Program:
             to, kind = [p.target(self.mask), behind], "either"
         else:
             to, kind = [behind], "go"
-        return Block(lines, n, flow.now, last, [f[2] for f in flow.flags], flow.state(), to, kind, behind, hand, bool(p.branch))
+        lines += flow._look()
+        keep = []
+        for k, (_, which, calc, status, clip) in enumerate(flow.flags):
+            keep += [f"b.calc[{k}] = {calc};"] * bool(which & (MAC | STATUS)) + [f"b.status_set[{k}] = {status};"] * bool(which & STATUS)
+            keep += [f"b.clip[{k}] = {clip};"] * bool(which & CLIP)
+        if flow.last != "b.last":
+            keep.append(f"b.last = {flow.last};")
+        return Block(lines, n, flow.now, last, keep, flow.state(), to, kind, behind, hand, bool(p.branch))
 
     def read(self):
         """The address of every pair it was built from, the slots too."""
@@ -380,9 +480,12 @@ class Program:
             body.append(f"L{number}: // 0x{at:04X}, {b.pairs} pairs, {b.cycles} cycles")
             body.append(f"    if (m.cycles + {b.last} >= until) {{ at = {number}; goto out; }}")
             body.append("    {")
-            body += [f"        const NewFlags in{n} = Coming(m, {n});" for n in range(len(state.flags))]
+            for n, (_, which) in enumerate(state.flags):
+                body += [f"        const CalcFlags calc{n} = b.calc[{n}];"] * bool(which & (MAC | STATUS))
+                body += [f"        const uint32_t set{n} = b.status_set[{n}];"] * bool(which & STATUS)
+                body += [f"        const uint32_t clip{n} = b.clip[{n}];"] * bool(which & CLIP)
             body += ["        " + line for line in b.lines]
-            body += [f"        Keep(m, {n}, {f});" for n, f in enumerate(b.keep)]
+            body += ["        " + line for line in b.keep]
             body.append(f"        m.cycles += {b.cycles}; m.pairs_built += {b.pairs};")
             def leave(to):
                 return f"{{ at = {moment(to, b.state)}; goto out; }}"
@@ -435,9 +538,9 @@ class Program:
         out.append(f"const Late {name}_late[] = {{{_wrap(rows or ['{}'])}}};")
         out += [f"const Moment {name}_moments[] = {{", *table, "};"]
         out.append(f"const uint16_t {name}_entry[] = {{{_wrap(entry_at)}}};")
-        out += [f"void {name}_run(Machine& m, uint32_t at, int64_t until, bool to_handover)", "{", "    switch (at)", "    {"]
+        out += [f"void {name}_run(Machine& __restrict m, uint32_t at, int64_t until, bool to_handover)", "{", "    Beside b;", "    Enter(m, b);", "    switch (at)", "    {"]
         out += [f"    case {n}: goto L{n};" for n in range(len(entries))]
-        out += ["    default: return;", "    }", *body, "out:", f"    Leave(m, {name}_moments[at], {name}_late);", "    (void)to_handover;", "}"]
+        out += ["    default: return;", "    }", *body, "out:", f"    Leave(m, {name}_moments[at], {name}_late, b);", "    (void)to_handover;", "}"]
         out.append(f"const Piece {name} = {{{self.unit}, 0x{self.start:04X}, {name}_code, {len(stretches)}, {name}_moments, {len(entries)}, "
                    f"{name}_entry, {first}, {len(entry_at)}, {name}_late, {name}_run}};")
         return out

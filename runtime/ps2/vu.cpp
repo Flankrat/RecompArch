@@ -197,6 +197,7 @@ void Pair(Machine& m)
         if (m.branch) // a branch in the last pair still decides where the counter ends
             m.pc = m.target, m.branch = 0;
     }
+    m.pc &= m.code_mask;
 }
 
 // --- programs that were built ahead ---
