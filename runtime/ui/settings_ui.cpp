@@ -216,7 +216,7 @@ bool Combo(SettingsHost host, const char* label, T& value, const T* values, cons
 // a game of another core (Xbox 360, Xbox) is chosen: its console family plays it (external.h);
 // its pages are the settings every console shares that apply to it, and its family's own rows.
 // Never in a build without such games (ui_console.h).
-bool ExternalGame() { return UiExternal(); }
+bool ExternalGame() { return UiOtherFamily(); }
 
 // the settings are shown for a game whose code is loaded, so what it uses can be asked (GameAddr);
 // not on a console's page or in the global settings, whatever game is chosen in the list
@@ -229,8 +229,9 @@ bool ShownGameKnown() { return !g_uiAllConsoles && !g_uiConsole && g_gameAddrs; 
 // The chosen game's family table (nullptr: a GameCube/Wii game, or none chosen)
 const FamilySettingsTable* GameFamilyTable()
 {
-    if (g_uiConsole) return FamilySettings_ForConsole(g_uiConsole);
     const GameInfo* g = UiGame();
+    if (const RomConsole* rom = UiRom()) return FamilySettings_ForId(rom->family);   // (one family, several consoles)
+    if (g_uiConsole) return FamilySettings_ForConsole(g_uiConsole);
     return g && Game_IsExternal(g) ? FamilySettings_ForConsole(g->console) : nullptr;
 }
 
@@ -921,6 +922,20 @@ void DrawDisplayPane(SettingsHost host)
             DisplayXbox(host);
             ImGui::EndTabItem();
         }
+        // a small console's family: its graphics rows (on its page or for a game of it, as the others')
+        const RomConsole* rom = UiRom();
+        size_t tables = 0;
+        const FamilySettingsTable* table = FamilySettings_Tables(tables);
+        for (size_t i = 0; i < tables; i++)
+        {
+            if (!rom || strcmp(rom->family, table[i].id)) continue;
+            if (ImGui::BeginTabItem(table[i].name, nullptr, pick(table[i].name)))
+            {
+                ImGui::SeparatorText("Picture");
+                FamilyRows(host, table[i], "graphics");
+                ImGui::EndTabItem();
+            }
+        }
         ImGui::EndTabBar();
     }
 }
@@ -1022,8 +1037,17 @@ void DrawControlsPane(SettingsHost host)
         // (its console family reads four Xbox controllers from this program's mappings:
         // family/family_host.cpp RaHost.pad, input/xbox_mapping.h)
         ImGui::Spacing();
-        ImGui::TextDisabled("Each player's PC controller is that player's Xbox controller, as it is. A port can have its");
-        ImGui::TextDisabled("own mapping (any controller, the keyboard) in Options > Controllers > Xbox Controllers.");
+        const RomConsole* rom = UiRom();
+        if (rom)
+        {
+            ImGui::TextDisabled("Player 1's PC controller: the D-pad or left stick moves, A or B is A, X or Y is B.");
+            ImGui::TextDisabled("Another mapping (or the keyboard): Options > Controllers > Xbox Controllers, port 1.");
+        }
+        else
+        {
+            ImGui::TextDisabled("Each player's PC controller is that player's Xbox controller, as it is. A port can have its");
+            ImGui::TextDisabled("own mapping (any controller, the keyboard) in Options > Controllers > Xbox Controllers.");
+        }
         // a Kinect game played without a sensor (batch 9): which Xbox control makes which body
         // action, so each can be put on any key or controller through those mappings
         const GameInfo* g = UiGame();
@@ -1110,7 +1134,7 @@ void DrawControlsPane(SettingsHost host)
             ImGui::SeparatorText(g_uiConsole ? "Controller profiles for this console" : "Controller profiles for this game");
             ImGui::TextDisabled(g_uiConsole ? "A profile saved in Options > Controllers that its games use instead of the port's own mapping."
                                             : "A profile saved in Options > Controllers that this game uses instead of the port's own mapping.");
-            for (int i = 0; i < 4; i++)
+            for (int i = 0, pads = rom ? rom->pads : 4; i < pads; i++)
             {
                 ImGui::PushID(300 + i);
                 ProfileCombo(host, std::format("Player {} Xbox controller", i + 1).c_str(), XboxPad_Kind(), i, c.xboxProfile[i]);

@@ -25,6 +25,11 @@ const Row kRows[] = {
     { AppInfo::kHasXbox,
       { "xbox", "Xbox", "xbox", { 0.30f, 0.65f, 0.30f }, false, PlayerKey::Xbox360, "",
         "ISO, or the folder of an extracted disc (its default.xbe)" } },
+    // (one family plays both; install/rom_games.cpp has the same names and colours, and how their files are told apart)
+    { AppInfo::kHasGameBoy,
+      { "gb", "Game Boy", "gb", { 0.62f, 0.70f, 0.30f }, false, PlayerKey::Wii, "", "GB, GBC" } },
+    { AppInfo::kHasGameBoy,
+      { "gbc", "Game Boy Color", "gb", { 0.80f, 0.45f, 0.75f }, false, PlayerKey::Wii, "", "GB, GBC" } },
 };
 
 const std::vector<const ConsoleInfo*>& Built()

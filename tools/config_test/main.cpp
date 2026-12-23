@@ -15,6 +15,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -230,11 +231,11 @@ static void OwnLinesStay(const fs::path& tmp)
 // ---- the table of consoles (runtime/consoles.h)
 static void ConsoleTable()
 {
-    const bool built[] = { AppInfo::kHasGameCube, AppInfo::kHasWii, AppInfo::kHasXbox360, AppInfo::kHasXbox };
-    const char* const ids[] = { "gc", "wii", "x360", "xbox" };
-    const char* const names[] = { "GameCube", "Wii", "Xbox 360", "Xbox" };
+    const bool built[] = { AppInfo::kHasGameCube, AppInfo::kHasWii, AppInfo::kHasXbox360, AppInfo::kHasXbox, AppInfo::kHasGameBoy, AppInfo::kHasGameBoy };
+    const char* const ids[] = { "gc", "wii", "x360", "xbox", "gb", "gbc" };
+    const char* const names[] = { "GameCube", "Wii", "Xbox 360", "Xbox", "Game Boy", "Game Boy Color" };
     size_t want = 0;
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < 6; i++)
     {
         want += built[i];
         const ConsoleInfo* c = Console_Find(ids[i]);
@@ -242,8 +243,10 @@ static void ConsoleTable()
         CHECK((c != nullptr) == built[i]);
         CHECK(c == Console_ByName(names[i]));
         CHECK(Console_Name(ids[i]) == (built[i] ? names[i] : ids[i]));
-        // a console family's row leads to its settings rows, and the other way round
-        if (c && *c->family) CHECK(FamilySettings_ForId(c->family) && FamilySettings_ForConsole(c->id) == FamilySettings_ForId(c->family));
+        // a console family's row leads to its settings rows, and the other way round (one family can have two
+        // consoles: its rows name the first)
+        const std::string first = c && !strcmp(c->id, "gbc") ? "gb" : ids[i];
+        if (c && *c->family) CHECK(FamilySettings_ForId(c->family) && FamilySettings_ForConsole(first.c_str()) == FamilySettings_ForId(c->family));
     }
     CHECK(Consoles_Count() == want);
     for (size_t i = 1; i < Consoles_Count(); i++) CHECK(std::string(Consoles_At(i - 1).name) < Consoles_At(i).name);
@@ -536,7 +539,8 @@ static void RoundTrips(const fs::path& tmp)
         }
         CHECK(shapeOk);
         CHECK(order == std::string("[Video][System][Input][Keyboard][Mods][Options][Paths][GBA]") +
-                           (AppInfo::kHasXbox360 ? "[x360]" : "") + (AppInfo::kHasXbox ? "[xbox]" : ""));
+                           (AppInfo::kHasXbox360 ? "[x360]" : "") + (AppInfo::kHasXbox ? "[xbox]" : "") +
+                           (AppInfo::kHasGameBoy ? "[gb]" : ""));
         CHECK(t.find('\r') == std::string::npos);
         CHECK(TextValue(t, "[Video]", "frame_rate") == "60");
         CHECK(TextValue(t, "[Video]", "custom_aspect_ratio") == "32:10");
@@ -891,6 +895,7 @@ static void GoldenDefaults()
         want += "[x360]\n" "graphics_api = auto\n" "anisotropy = 3\n" "antialiasing = none\n" "readback_resolve = none\n"
                 "language = 1\n";
     if (AppInfo::kHasXbox) want += "[xbox]\n" "texture_filter = nearest\n" "widescreen = false\n" "raster_threads = 0\n" "hrtf = true\n";
+    if (AppInfo::kHasGameBoy) want += "[gb]\n" "colours = grey\n" "screen_colours = true\n" "model = auto\n" "compiled = true\n";
     std::string got = SettingsLines(Config_Text(Config{}));
     CHECK(got == want);
     if (got != want) {

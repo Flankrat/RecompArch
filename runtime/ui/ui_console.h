@@ -9,6 +9,7 @@
 #include "app_info.h"
 #include "../consoles.h"
 #include "../game.h"
+#include "../install/rom_games.h"
 
 #include <cstring>
 
@@ -41,6 +42,15 @@ inline bool UiWii() { return UiShows(AppInfo::kHasWii, "wii"); }
 inline bool UiGameCube() { return UiShows(AppInfo::kHasGameCube, "gc"); }
 // a GameCube or Wii game (this exe runs it: Gecko codes, mods)
 inline bool UiGcWii() { return UiWii() || UiGameCube(); }
+// a small console's game (install/rom_games.h), or such a console's page: its console, else null
+inline const RomConsole* UiRom()
+{
+    if (!AppInfo::kHasGameBoy) return nullptr;
+    if (!g_uiConsole) return RomConsole_Of(UiGame());
+    for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
+        if (strcmp(c->console, g_uiConsole) == 0) return c;
+    return nullptr;
+}
 // a game of another core (Xbox 360, Xbox): its own program, settings partly from here
 inline bool UiExternal()
 {
@@ -48,9 +58,12 @@ inline bool UiExternal()
     if (g_uiConsole)
     {
         const ConsoleInfo* c = Console_Find(g_uiConsole);
-        return c && *c->family;
+        return c && *c->family && !UiRom();
     }
     return Game_IsExternal(UiGame());
 }
 inline bool UiXbox360() { return UiExternal() && UiShows(AppInfo::kHasXbox360, "x360"); }
 inline bool UiXbox() { return UiExternal() && UiShows(AppInfo::kHasXbox, "xbox"); }
+// a game of any other console family than GameCube/Wii's: the settings every console shares and
+// its family's own, no mods
+inline bool UiOtherFamily() { return UiExternal() || UiRom(); }
