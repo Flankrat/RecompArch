@@ -552,8 +552,8 @@ typedef struct RaMotionRace
     float turn_since_takeoff_degrees; /* the turn since the last take-off, including the quarter
                                          second before it (a spin started early still counts)  */
     uint32_t air_trick_window;/* 1 for a quarter second after a take-off (when tricks start)    */
-    uint32_t bike_trick_hand; /* a bike's trick needs a raised hand: 0 none, 1 or 2 (the turn's
-                                 side: 1 for a turn past +50 degrees, 2 past -50)               */
+    uint32_t bike_trick_hand; /* a bike's trick needs a raised hand: 0 none, 1 the right (a turn
+                                 past +50 degrees), 2 the left (past -50)                       */
     uint32_t steer_direct;    /* 1: lean is from a control, skip the game's own lean smoothing
                                  (made for a real body; with a pad it lags)                     */
 } RaMotionRace;
