@@ -110,9 +110,8 @@ std::string NdsViewText()
 
 fs::path NdsViewFile()
 {
-    // (this file's own place: tools/nds_test/ beside runtime/)
-    return fs::path(__FILE__).parent_path().parent_path().parent_path() / "runtime" / "nds" / "library" /
-           (std::string("nds_view_") + NdsViewTarget() + ".h");
+    // (CMake says where the repository is, as an absolute path: the test may be started from any folder)
+    return fs::path(RECOMPARCH_SOURCE_DIR) / "runtime" / "nds" / "library" / (std::string("nds_view_") + NdsViewTarget() + ".h");
 }
 
 // "" when the repository's view is this program's, else what is wrong

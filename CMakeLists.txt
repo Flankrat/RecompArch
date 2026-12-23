@@ -1222,6 +1222,8 @@ if(WIN32 OR LINUX)
     add_executable(recomparch_nds_test tools/nds_test/main.cpp tools/nds_test/save_test.cpp)
     # (view_test.cpp reads melonDS's headers: built as runtime/nds needs them)
     recomp_nds_code(recomp_nds_test_view tools/nds_test/view_test.cpp)
+    # (where runtime/nds/library is, whatever folder the test is started from: Ninja passes __FILE__ as a relative path)
+    target_compile_definitions(recomp_nds_test_view PRIVATE RECOMPARCH_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
     target_link_libraries(recomparch_nds_test PRIVATE recomp_nds recomp_nds_test_view)
     # its part "compiled code": the test programs' code compiled ahead of time by tools/nds_recomp.py
     # (tools/nds_test/make_code.py, run when the build is configured); without Python the part is left out
