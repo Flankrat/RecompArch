@@ -15,15 +15,15 @@ Properties list the ones that are.
 Controllers...**, under **Xbox Controllers**. Kinect games are played with the controller too, or with
 a webcam or a real Kinect if you choose so: see [Kinect games](../controllers.md#kinect-games).
 
-**Saves.** Choose the game, then **Game > Open save folder**. There are
-[no automatic backups yet](../saves.md), so copy them now and then.
+**Saves.** Choose the game, then **Game > Open save folder**. They are
+[backed up for you](../saves.md#automatic-backups).
 
 **Good to know**
 
-* **Internal resolution** on the **Display** tab makes the picture sharper. Lower it if the game is slow.
+* **Internal resolution** under **Picture** makes the picture sharper. Lower it if the game is slow.
 * If effects or parts of the picture are black or missing, try **Render-to-texture readback** on the same
   tab. **Full** is slow.
-* **Console language** is on the **System** tab, for games that come in several languages.
+* **Console language** is under **Console**, for games that come in several languages.
 * On Linux, building needs [a few packages from your system](../linux-and-android.md#linux-and-the-steam-deck).
 * Mods and RetroAchievements aren't available for Xbox 360 games.
 

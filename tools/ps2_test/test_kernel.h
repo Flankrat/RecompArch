@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <deque>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -23,6 +24,12 @@ public:
     // Runs the program until it ends. False when it got stuck or did something unknown (`problem`).
     // `compiled`: the program's code as tools/ps2/ee_translate.py wrote it, or nullptr.
     bool Run(const ps2::Program& program, const MipsPiece* compiled, uint64_t max_instructions);
+
+    // The vector units' programs, built by tools/ps2/vu_translate.py, or nullptr. `vu_started`: every program
+    // that was started and isn't built: the unit, where it starts and what its memory held.
+    void UseVuPrograms(const vu::Library* library) { vu_[0].library = vu_[1].library = library; }
+    std::set<std::pair<std::pair<int, uint32_t>, std::vector<uint8_t>>> vu_started;
+    int64_t VuPairs(bool built) const { return built ? vu_[0].pairs_built + vu_[1].pairs_built : vu_[0].pairs_stepped + vu_[1].pairs_stepped; }
 
     std::string output, problem;
     uint64_t interpreted = 0, instructions = 0;
@@ -55,6 +62,7 @@ private:
         bool dma;
     };
 
+    static void Unbuilt(vu::Machine& m, uint32_t start);
     static void Trapped(ee::State& s, ee::Trap what, uint32_t word);
     static void ReadHardware(void* user, uint32_t address, void* out, uint32_t size);
     static void WriteHardware(void* user, uint32_t address, const void* in, uint32_t size);

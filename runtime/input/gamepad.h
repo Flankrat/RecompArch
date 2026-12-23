@@ -58,6 +58,8 @@ PadType Gamepad_Type(int index);
 bool Gamepad_FromAdapter(int index);
 // Whether the motors may run now: no scripted input, and the game window exists and is focused.
 bool Gamepad_RumbleAllowed();
+// A motor's strength (0..65535) after the player's Rumble strength setting
+uint16_t Gamepad_RumbleStrength(int motor);
 // Turns off the motors of all four controller slots.
 void Gamepad_StopRumble();
 // Asks for g_config.bind and g_config.keys to be parsed again before the next poll.

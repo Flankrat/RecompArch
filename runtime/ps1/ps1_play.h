@@ -1,0 +1,23 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* ps1_play.h: a program (PS-X EXE) from its bytes to running, for whoever shows it: the hub's family, a test. One at a time.
+ * Pictures, sound, controllers and cards: ps1_machine.h. */
+#ifndef RECOMPARCH_PS1_PLAY_H
+#define RECOMPARCH_PS1_PLAY_H
+
+#include <stdint.h>
+
+/* What a game's library hands over (its export PS1_LIBRARY_EXPORT returns it): the pieces of compiled code */
+#define PS1_LIBRARY_EXPORT "recomp_ps1_game"
+#define PS1_LIBRARY_ABI 1u
+typedef struct Ps1Library { uint32_t abi, count; const struct MipsPiece* const* pieces; } Ps1Library;
+typedef const Ps1Library* (*Ps1GetLibrary)(uint32_t abi);
+
+int ps1_play_is_program(const uint8_t* file, uint32_t size);
+int ps1_play_is_european(const uint8_t* file, uint32_t size); /* what its header says */
+/* library: NULL runs it interpreted. NULL, or why it can't start (words for the player) */
+const char* ps1_play_open(const uint8_t* file, uint32_t size, const Ps1Library* library, int pal, void (*text)(char));
+int ps1_play_stopped(uint32_t* pc); /* 1: the program did something it can't go on from (or a break), and where */
+void ps1_play_counts(uint64_t* compiled_cycles, uint64_t* interpreted);
+void ps1_play_close(void);
+
+#endif
