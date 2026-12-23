@@ -312,6 +312,56 @@ static void damaged_states(const unsigned char* game, unsigned size)
     free(state);
 }
 
+/* BlastEm gives up in the middle of a picture. No program is known that makes it (its reasons left are all
+ * about opening and loading), so the test asks for it from inside: code that isn't recompiled is reported. */
+void blastem_fatal_error(char* format, ...);
+static int give_up;
+static void in_the_middle(void* user, int z80, uint32_t address)
+{
+    (void)user, (void)z80, (void)address;
+    if (give_up)
+        blastem_fatal_error("made up by the test");
+}
+static void console_gives_up(void)
+{
+    size_t n, pairs = 1;
+    const char* words;
+    uint8_t* state;
+    uint32_t loop, before;
+    int first, second, after;
+    new_game("JUE");
+    loop = at;
+    w(0x52B9), l(0xFF0000), w(0x41F9), l(loop), w(0x4ED0); /* addq.l #1,FF0000; again, by a jump that is reported */
+    if (!begin(0))
+        return;
+    sega_cpu_on_missed(in_the_middle, NULL);
+    run(5);
+    state = sega_save_state(&n);
+    before = ram8(2) << 8 | ram8(3);
+    give_up = 1;
+    first = sega_run(nothing);
+    give_up = 0;
+    second = sega_run(nothing);
+    sega_sound(&pairs);
+    sega_hang_count(&words);
+    check(!first && !second && !pairs && !strcmp(words, "made up by the test"),
+          "BlastEm gives up: the game stops, says why, and the program goes on");
+    after = sega_load_state(state, n) && sega_run(nothing) && (ram8(2) << 8 | ram8(3)) != before;
+    check(after, "a saved state gets it going again");
+    free(state);
+    give_up = 1;
+    sega_run(nothing);
+    give_up = 0;
+    sega_cpu_on_missed(NULL, NULL);
+    sega_close();
+    new_game("JUE");
+    if (begin(0))
+    {
+        check(sega_run(nothing), "and so does opening a game again");
+        sega_close();
+    }
+}
+
 /* own_z80 (make_code.py). The 68000 takes the bus now and then, copies its ten bytes of results, and at
  * the 100th time changes one of its instructions (ld a,n becomes ld b,n). */
 static void z80_program(void)
@@ -406,6 +456,8 @@ int sega_test_probes(const unsigned char* game, unsigned size)
     nobody_there();
     printf("damaged states\n");
     damaged_states(game, size);
+    printf("giving up\n");
+    console_gives_up();
     printf("a Z80 program of its own\n");
     z80_program();
     return failures;

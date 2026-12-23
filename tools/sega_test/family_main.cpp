@@ -307,6 +307,28 @@ void Family()
     fs::remove_all(root);
 }
 
+// BlastEm gives up in the middle of a picture (asked for from inside: probes.c says why): the player hears it once
+extern "C" void blastem_fatal_error(char* format, ...);
+void GivesUp()
+{
+    const fs::path root = fs::temp_directory_path() / "recomparch_md_family_test3";
+    fs::remove_all(root);
+    s_hub.game = root;
+    s_hub.log.clear();
+    Write(root / kRetroGameFile, CounterGame());
+    Session s;
+    Check(s.Open(root), "opens the counter game");
+    static char made_up[] = "made up by the test";
+    sega_cpu_on_missed([](void*, int, uint32_t) { blastem_fatal_error(made_up); }, nullptr);
+    s.Start();
+    Check(WaitPictures(5), "the hub goes on");
+    s.Stop();
+    size_t said = 0;
+    for (size_t p = 0; (p = s_hub.log.find("The game has stopped", p)) != std::string::npos; p++) said++;
+    Check(said == 1 && s_hub.log.find("made up by the test") != std::string::npos, "a game that stops says so, once");
+    fs::remove_all(root);
+}
+
 // The test program (genesis.s) through the family: both processors' missed code is noted
 void Notes()
 {
@@ -475,6 +497,7 @@ int main(int argc, char** argv)
     if (compare) return Compare(compare, library, pictures, (uint32_t)seed, shot, shotAt);
     Family();
     Notes();
+    GivesUp();
     std::printf("%d checks, %d failed\n", s_checks, s_failed);
     return s_failed ? 1 : 0;
 }
