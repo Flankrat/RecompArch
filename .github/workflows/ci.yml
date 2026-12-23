@@ -324,6 +324,22 @@ jobs:
       - name: recomparch_z80_test
         run: out/recomparch_z80_test
 
+      - name: recomparch_spc700_test
+        run: out/recomparch_spc700_test
+
+      - name: recomparch_w65816_test
+        run: out/recomparch_w65816_test
+
+      - name: recomparch_snes_test
+        run: out/recomparch_snes_test
+      - name: recomparch_snes_machine_test
+        run: out/recomparch_snes_machine_test
+
+      - name: recomparch_smooth4_test
+        run: out/recomparch_smooth4_test
+      - name: recomparch_snes_boot_test
+        run: out/recomparch_snes_boot_test
+
       - name: recomparch_sega_test
         run: out/recomparch_sega_test
 
