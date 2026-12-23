@@ -63,6 +63,7 @@ mesen_fetch(mesen_ws_cpp
     8afa77cc8e1ecce7c50bf59be9b60abe824c8c321007c9dd17822e6c07bc0b38  Utilities/SimpleLock.h
     bbb78d9d0de7c462728a758ac50c1a1c9885473e47f71d78d29797263f8a7dac  Utilities/StringUtilities.h
     5e02cf26a0aab601a66f5cd4940c14942153c727903c833070c1766debc2267b  Utilities/TimeUtilities.h
+    e64e69b9607edf99570b05cf17d48b65ffd506ddb5dc91d4e29c871d8685d096  Utilities/UTF8Util.cpp
     f50818d280dcee67656684052b6bac6882f2e8a7b7846966c7f13102d15ac7aa  Utilities/UTF8Util.h
 )
 # These names lead to files of ours (ws_rest.h): what the chips ask of the rest of MesenCE, and the processor
