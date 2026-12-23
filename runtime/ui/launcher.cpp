@@ -28,6 +28,7 @@
 #include "../cpu/build_queue.h"
 #include "../cpu/game_build.h"
 #include "../cpu/game_dll.h"
+#include "../cpu/rom_build.h"
 #include "../game_folder.h"
 #include "../report_send.h"
 #include "../save_import.h"
@@ -300,6 +301,7 @@ struct State
     bool sendDone = false;
     // when a sent report's "Report sent" leaves the status bar (PollReportSend)
     std::chrono::steady_clock::time_point sentNoticeUntil{};
+    std::string sentId;   // that report's short ID, for the player to name it by (report_send.h)
     std::string sendOutcome;
     fs::path sentDir;               // the report folder the send thread sends
 };
@@ -337,6 +339,16 @@ void Check(State& st)
             }
             // built with another build kit than this program's (an update changed the cores)
             st.outdated = st.unplayableReason.empty() && External_Outdated(*r->gameInfo);
+        }
+        else if (r && RomConsole_Of(r->gameInfo))
+        {
+            // a small console's game: its family loads the code itself when it plays (cpu/rom_build.h)
+            Game_SetCurrent(r->gameInfo);
+            const RomBuildState built = RomBuild_State(*r->gameInfo);
+            if (built == RomBuildState::NotBuilt) st.unplayableReason = "Its code is not built yet.";
+            st.canBuild = built == RomBuildState::NotBuilt;
+            st.outdated = built == RomBuildState::Outdated;
+            st.moduleDump = built == RomBuildState::MoreCode;
         }
         else
         {
@@ -737,6 +749,13 @@ void DrawBuild(State& st)
         ImGui::TextWrapped("The game still plays, but building its code again gives you this version's fixes "
                            "(a few minutes, from your installed disc; nothing is downloaded).");
     }
+    else if (const RomConsole* rom = rel ? RomConsole_Of(rel->gameInfo) : nullptr)
+    {
+        ImGui::TextColored(amber, "The game's code needs to be built on this PC first.");
+        ImGui::TextWrapped("It is made from your own game file, usually in under a minute; nothing is downloaded. %s "
+                           "games are new in RecompArch (experimental): if something goes wrong, the report helps us "
+                           "fix it.", rom->name);
+    }
     else if (rel && rel->gameInfo->experimental && GameList_TestedFunctional(rel->gameId))
     {
         // a disc without a recipe here that we have tested (functional): the build makes one first
@@ -821,7 +840,7 @@ void DrawBuild(State& st)
         bool start = can && autoBuild && !b.running;
         if (start) autoBuild = false;
         const char* label = st.outdated || st.moduleDump               ? "Build it again"
-                            : rel && rel->gameInfo->experimental ? "Try building it (experimental)"
+                            : rel && rel->gameInfo->experimental && !RomConsole_Of(rel->gameInfo) ? "Try building it (experimental)"
                                                                  : "Build the game's code";
         if (ImGui::Button(label, ImVec2(width * 0.6f, ImGui::GetFontSize() * 2.0f)) || start)
         {
@@ -1269,7 +1288,7 @@ void DrawSaveManager(State& st)
 // A report's sending, every frame whichever window is open: once it has been sent it is
 // dismissed by itself, taken off the list (and so off the status bar's "A report is ready to
 // send"), and the Reports window closes when no other report waits; the status bar says
-// "Report sent" for a few seconds. One that couldn't be sent stays, with why.
+// "Report sent" and its ID for half a minute. One that couldn't be sent stays, with why.
 void PollReportSend(State& st)
 {
     if (!st.sending && st.sendThread.joinable()) st.sendThread.join();
@@ -1280,8 +1299,11 @@ void PollReportSend(State& st)
     st.sentOk = false;
     std::erase_if(st.reports, [&](const PendingReport& r) { return r.dir == st.sentDir; });
     st.reportNote[0] = 0;
-    st.sendResult = "Sent. Thank you!";
-    st.sentNoticeUntil = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+    // (report_send's words: "Sent. Thank you! (report ID 1a2b3c4d)". The ID is random, made for this one
+    // report; its whole length is in the report folder's sent.txt)
+    const size_t id = st.sendOutcome.rfind("ID "), end = st.sendOutcome.rfind(')');
+    st.sentId = id != std::string::npos && end != std::string::npos && end > id ? st.sendOutcome.substr(id + 3, end - id - 3) : "";
+    st.sentNoticeUntil = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     if (st.reports.empty())
     {
         st.reportsOpen = false;
@@ -1487,7 +1509,8 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
         st.problem = st.verifyProblem;
     }
     const bool hub = kGameCount > 1;
-    const bool external = UiExternal();
+    const bool external = UiOtherFamily();
+    const RomConsole* rom = UiRom();
     const bool missing = st.status == DataStatus::Missing;
     const bool busy = st.verifying || Building(st);
     const GameRelease* rel = missing ? nullptr : Release_Find(Release_InstalledId(st.data));
@@ -1592,14 +1615,14 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
     // 10. installing, checking and rebuilding
     ImGui::SeparatorText("Game data");
     ImGui::BeginDisabled(busy);
-    if (ImGui::Button(missing ? "Install from a disc image..." : "Reinstall from a disc image...")) RunInstall(st, isoPath, missing);
+    if (ImGui::Button(missing ? "Install from a disc image..." : rom ? "Reinstall from the game file..." : "Reinstall from a disc image...")) RunInstall(st, isoPath, missing);
     ImGui::SameLine();
     ImGui::BeginDisabled(missing);
     if (ImGui::Button("Verify game files")) StartVerify(st);
     ImGui::EndDisabled();
     // (an Xbox / Xbox 360 game's library too, from the player's own build kit, but not while the
     // developer option plays its own program instead)
-    if (st.status == DataStatus::Ok && rel && rel->gameInfo && !(external && External_DevProgram(*rel->gameInfo)) &&
+    if (st.status == DataStatus::Ok && rel && rel->gameInfo && !External_DevProgram(*rel->gameInfo) &&
         !buildPrompt)
     {
         std::string why;
@@ -1644,6 +1667,7 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
                                                                   : "default.xbe") +
                        ")";
         std::string text = "Disc images it installs from: " + formats + ". The image isn't needed once the game is installed.";
+        if (rom) text = "The game file isn't needed once the game is installed: the hub keeps a copy.";
         if (!external) text += " The file checks cover only the installed game files; mods are layered over them while the game runs, so they are not checked.";
         ImGui::TextDisabled("%s", text.c_str());
     }
@@ -1654,7 +1678,10 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
     DrawReports(st, true);
     // 14. how it is played
     ImGui::SeparatorText("Controls");
-    if (external)
+    if (rom)
+        ImGui::TextDisabled("The D-pad or the left stick moves; A or B is the console's A, X or Y its B, Start is Start and "
+                            "Back is Select. Another mapping: Options > Controllers > Xbox Controllers, port 1.");
+    else if (external)
         ImGui::TextDisabled("Your controllers work as Xbox controllers in this game; a port can have its own mapping "
                             "in Options > Controllers > Xbox Controllers.");
     else if (UiWii())
@@ -1837,7 +1864,7 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
         if (ImGui::MenuItem("Open game folder", nullptr, false, st.status != DataStatus::Missing)) Shell_OpenFolder(st.data);
         // (Dolphin's game menu "Open GameCube Save Folder" / "Open Wii Save Folder"; every
         // game's saves and importing are in Tools > Save Manager)
-        if (hub && !UiExternal() && ImGui::MenuItem("Open save folder", nullptr, false, st.status == DataStatus::Ok && UiGcWii()))
+        if (hub && !UiOtherFamily() && ImGui::MenuItem("Open save folder", nullptr, false, st.status == DataStatus::Ok && UiGcWii()))
         {
             std::vector<SaveImportGame> games = SaveImport_Games(
                 { st.data }, nullptr, [](const fs::path& install) -> fs::path {
@@ -1854,7 +1881,7 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
         }
         // an Xbox or Xbox 360 game's saves: its console family keeps them in games\<Name>\saves
         // (family/family.h RA_PATH_SAVES)
-        if (hub && UiExternal() && ImGui::MenuItem("Open save folder##xbox", nullptr, false, st.status == DataStatus::Ok))
+        if (hub && UiOtherFamily() && ImGui::MenuItem("Open save folder##xbox", nullptr, false, st.status == DataStatus::Ok))
         {
             if (const GameRelease* r = Release_Find(Release_InstalledId(st.data)); r && r->gameInfo)
             {
@@ -2087,8 +2114,9 @@ void DrawWelcome(State& st, const std::string& isoPath)
                                 ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize))
         return;
     ImGui::PushTextWrapPos(ImGui::GetFontSize() * 35);
-    ImGui::TextWrapped("RecompArch runs the GameCube and Wii games you own. You provide the disc images "
-                       "(GCZ, CISO, WBFS, WIA, RVZ or ISO); no games are included.");
+    ImGui::TextWrapped("RecompArch runs the GameCube and Wii games you own, and some Xbox and Xbox 360 games. You "
+                       "provide the disc images (GameCube and Wii: GCZ, CISO, WBFS, WIA, RVZ or ISO; Xbox and Xbox 360: "
+                       "ISO); no games are included.");
     ImGui::Spacing();
     ImGui::TextWrapped("Choose the folder your disc images are in: every game in it (and in its subfolders) "
                        "shows up in the list, and you install one by picking it there. Your images are only "
@@ -2209,7 +2237,8 @@ void DrawNotInstalled(State& st, const std::string& isoPath)
     if (e->experimental)
     {
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.75f, 0.30f, 1));
-        ImGui::TextWrapped("This game isn't supported yet: installing it lets you try it (experimental).");
+        if (Rom_IsId(e->id)) ImGui::TextWrapped("%s games are new in RecompArch (experimental).", e->console.c_str());
+        else ImGui::TextWrapped("This game isn't supported yet: installing it lets you try it (experimental).");
         ImGui::PopStyleColor();
     }
     ImGui::Spacing();
@@ -2677,7 +2706,7 @@ void DrawBuildAll(State& st)
                     if (pass == 1 && notInstalled)
                     {
                         ImGui::SeparatorText("Not installed yet");
-                        ImGui::TextWrapped("In your game folders: ticked ones are installed from their disc images first "
+                        ImGui::TextWrapped("In your game folders: ticked ones are installed from their files first "
                                            "(as Install does), then built.");
                         if (ImGui::SmallButton("Tick all"))
                             for (size_t i = 0; i < st.buildAllFound.size(); i++)
@@ -2844,7 +2873,7 @@ void OpenBuildAll(State& st)
     // batch 10)
     for (const GameListEntry& e : st.list)
         if (e.data.empty() && !e.image.empty() && !e.id.empty() &&
-            (e.console == "GameCube" || e.console == "Wii" || ((e.console == "Xbox" || e.console == "Xbox 360") && e.release)))
+            (e.console == "GameCube" || e.console == "Wii" || Rom_IsId(e.id) || ((e.console == "Xbox" || e.console == "Xbox 360") && e.release)))
             found.push_back(BuildQueue_NotInstalled(e.image, e.id, e.title, GameFolder_InstallDir(e.id, st.gameDir, e.title)));
     st.buildAllFind = std::thread([&st, found]() mutable {
         BuildQueue_CheckStamps(found);
@@ -2956,7 +2985,13 @@ void DrawStatusBar(State& st)
     if (kGameCount > 1 && std::chrono::steady_clock::now() < st.sentNoticeUntil)
     {
         ImGui::SameLine();
-        ImGui::TextColored(ImVec4(0.5f, 0.9f, 0.5f, 1), "  |  Report sent. Thank you!");
+        ImGui::TextColored(ImVec4(0.5f, 0.9f, 0.5f, 1), "  |  Report sent. Thank you!%s%s", st.sentId.empty() ? "" : " Report ID ",
+                           st.sentId.c_str());
+        if (!st.sentId.empty())
+        {
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Copy ID")) ImGui::SetClipboardText(st.sentId.c_str());
+        }
     }
     // a crash report waiting for the player's answer (the one-game program says so on Play)
     if (kGameCount > 1 && st.reportsRead && !st.reports.empty() && st.reports.front().kind != "report")
@@ -3234,6 +3269,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         {
             EmbedView_End();   // (its shared textures and block)
             OfferGameReport(st, gameStarted);
+            if (UiRom()) Check(st);   // (it may have noted code to build in: cpu/rom_build.h)
             // started by --play: closed with the game, unless it wrote a crash report (the
             // hub stays open with it, for the player to send or not)
             if (s_quitWhenGameEnds && !st.reportsOpen) s_quit = true;

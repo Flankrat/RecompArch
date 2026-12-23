@@ -2,9 +2,11 @@
 // The launcher's "Build the game's code" (game_build.h).
 #include "game_build.h"
 #include "game_dll.h"
+#include "rom_build.h"
 #include "app_info.h"
 #include "../game_folder.h"
 #include "../install/releases.h"
+#include "../install/rom_games.h"
 #include "../install/xex_plain.h"
 #include "../log.h"
 #include "../platform/platform.h"
@@ -170,8 +172,21 @@ bool GameBuild_Start(const GameInfo& game, std::string& error, const std::vector
     fs::remove(s_progress, ec);
     fs::remove(s_status, ec);
     fs::remove(log, ec);   // this build's output only
-    args.insert(args.end(), { Utf8(root / "tools" / "build_game_code.py"), "--game", game.id, "--out", Utf8(out),
-                              "--progress", Utf8(s_progress), "--status", Utf8(s_status) });
+    const bool rom = RomConsole_Of(&game) != nullptr;
+    if (rom)
+    {
+        // a small console's game: from its one file, in seconds, so there is nothing to check first
+        mode = GameBuildMode::Build;
+        fs::path install;
+        for (size_t i = 0, n = Release_Count(); i < n; i++)
+            if (Release_At(i)->gameInfo == &game) install = GameFolder_Of(game) / "game" / Release_At(i)->gameId;
+        args.push_back(Utf8(root / "tools" / "build_rom_code.py"));
+        for (const std::string& s : RomBuild_Args(game, install, out, WorkDir(game))) args.push_back(s);
+        args.insert(args.end(), { "--progress", Utf8(s_progress), "--status", Utf8(s_status) });
+    }
+    else
+        args.insert(args.end(), { Utf8(root / "tools" / "build_game_code.py"), "--game", game.id, "--out", Utf8(out),
+                                  "--progress", Utf8(s_progress), "--status", Utf8(s_status) });
     for (const fs::path& m : mods) args.insert(args.end(), { "--mod", Utf8(m) });
     if (mode == GameBuildMode::Check) args.push_back("--check");
     else if (mode == GameBuildMode::IfChanged) args.push_back("--if-changed");
@@ -179,12 +194,12 @@ bool GameBuild_Start(const GameInfo& game, std::string& error, const std::vector
     // script only sees the game's own config.ini, which holds just what differs for it): the
     // build stops if code is left out, and marks the library built fully native
     // (<library>.native, which Build all looks for: build_queue.cpp). A Check only compares.
-    if (mode != GameBuildMode::Check && GameFolder_SettingsOf(game).fullyNative) args.push_back("--native");
+    if (!rom && mode != GameBuildMode::Check && GameFolder_SettingsOf(game).fullyNative) args.push_back("--native");
     // the hub: the build's own files go into the game's folder, games/<game>/build/
-    if (GameFolder_PerGame()) args.insert(args.end(), { "--work", Utf8(WorkDir(game)) });
+    if (!rom && GameFolder_PerGame()) args.insert(args.end(), { "--work", Utf8(WorkDir(game)) });
     // an experimental game: its recipe is made first, from its installed disc, into
     // games/<game>/recipe/ (tools/new_game.py --local; kept, so a rebuild reuses it)
-    if (game.experimental)
+    if (game.experimental && !rom)
     {
         for (size_t i = 0, n = Release_Count(); i < n; i++)
             if (Release_At(i)->gameInfo == &game)
