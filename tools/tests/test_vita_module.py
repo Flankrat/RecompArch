@@ -5,6 +5,7 @@ Every file is made here from scratch; no console or game file is involved.
 
   python -m unittest discover -s tools/tests      (from the repo root)
 """
+import importlib.util
 import io
 import os
 import random
@@ -18,13 +19,18 @@ import zlib
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'vita'))
+TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(TOOLS, 'vita'))
 import container   # noqa: E402
 import module   # noqa: E402
 import relocations as rel   # noqa: E402
-import survey   # noqa: E402
 from container import (ENCRYPTED, ET_SCE_EXEC, ET_SCE_RELEXEC, PT_LOAD, PT_SCE_RELA, BadFile, Refused,   # noqa: E402
                        find_games, open_package, read_program, read_sfo)
+
+# (under a name of its own: tools/ps3 has a survey.py too, and Python keeps one module per name)
+_spec = importlib.util.spec_from_file_location('vita_survey', os.path.join(TOOLS, 'vita', 'survey.py'))
+survey = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(survey)
 
 CODE, DATA = 0x81000000, 0x81010000
 

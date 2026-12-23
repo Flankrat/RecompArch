@@ -3,11 +3,13 @@
 #include "build_queue.h"
 #include "game_build.h"
 #include "game_dll.h"
+#include "rom_build.h"
 #include "../external.h"
 #include "../game_folder.h"
 #include "../install/install.h"
 #include "../install/local_games.h"
 #include "../install/releases.h"
+#include "../install/rom_games.h"
 #include "../hw/dsp.h"
 #include "../log.h"
 #include "../mods/code_mods.h"
@@ -95,6 +97,10 @@ bool StartNext()
             s_installProgress.total = 0;
             s_installProgress.cancel = false;
             s_installError.clear();
+            // its folder is chosen now, not when the list was made: a game of the same title that was
+            // installed since then may have taken the one that was free (they would share their saves)
+            if (GameFolder_PerGame() && !it.releaseId.empty())
+                it.installTo = GameFolder_InstallDir(it.releaseId, it.installTo.parent_path(), it.title);
             s_installedTo = it.installTo;
             LOG_INFO("build all: installing {} from {} ({} of {})", it.title, it.image.string(), i + 1, s_state.items.size());
             if (s_installThread.joinable()) s_installThread.join();
@@ -215,6 +221,18 @@ std::vector<BuildQueueItem> BuildQueue_Find(const std::vector<fs::path>& install
             }
             else continue;
             out.push_back(item);
+            continue;
+        }
+        if (RomConsole_Of(&game))
+        {
+            // a small console's game (rom_build.h): everything it needs to know is quickly read here
+            BuildQueueItem item;
+            item.game = &game;
+            item.releaseId = id;
+            item.title = game.title;
+            item.data = data;
+            item.reason = RomBuild_Reason(game);
+            if (!item.reason.empty()) out.push_back(item);
             continue;
         }
         // the same game installed twice (two releases share one library): once

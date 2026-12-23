@@ -1,9 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // A recompiled Vita program's files and folders: "ux0:data/x" lies below the player's folder for it, "app0:" is the game and stays as it is.
 // Written from VitaSDK's public headers (names, numbers, structures) and from what its C library and samples expect.
+//
+// What the PC can't write is told to the program: nothing is kept back (no buffer of the C library's), a write that fails says so, and so
+// do the next sceIoSyncByFd and sceIoClose, for programs that look only there. A save must not get lost without a word.
 #include <algorithm>
+#include <cerrno>
 #include <cstring>
 #include <filesystem>
+#include <utility>
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 #include "vita_system.h"
 
@@ -17,9 +27,9 @@ using C = VitaCpu;
 using File = K::System::File;
 
 // 0x80010000 + errno
-constexpr uint32_t kNoFile = 0x80010002, kBadFile = 0x80010009, kNoAccess = 0x8001000D, kExists = 0x80010011, kNoFolder = 0x80010014, kIsFolder = 0x80010015,
+constexpr uint32_t kNoFile = 0x80010002, kBroken = 0x80010005, kBadFile = 0x80010009, kFull = 0x8001001C, kNoAccess = 0x8001000D, kExists = 0x80010011, kNoFolder = 0x80010014, kIsFolder = 0x80010015,
                    kBadArgument = 0x80010016, kNotEmpty = 0x8001005A;
-constexpr uint32_t kWrite = 2, kAppend = 0x100, kCreate = 0x200, kEmpty = 0x400, kOnlyNew = 0x800;     // SCE_O_
+constexpr uint32_t kRead = 1, kWrite = 2, kAppend = 0x100, kCreate = 0x200, kEmpty = 0x400, kOnlyNew = 0x800;     // SCE_O_
 
 uint32_t Arg(K& k, const C& c, int n) { return n < 4 ? c.r[n] : k.memory.Read<uint32_t>(c.r[13] + 4 * (uint32_t)(n - 4)); }
 
@@ -37,6 +47,17 @@ bool Go(FILE* f, int64_t to, int from)
     return !_fseeki64(f, to, from);
 #else
     return !fseeko(f, (off_t)to, from);
+#endif
+}
+
+uint32_t WhatWentWrong() { return errno == ENOSPC ? kFull : kBroken; }
+// To the disk itself, not only to the PC's memory. (Some file systems can't: that is no fault)
+bool ToDisk(FILE* f)
+{
+#ifdef _WIN32
+    return !_commit(_fileno(f)) || errno == EINVAL;
+#else
+    return !fsync(fileno(f)) || errno == EINVAL || errno == ENOTSUP;
 #endif
 }
 
@@ -132,7 +153,8 @@ uint32_t Open(K& k, C& c)
     if (at.IsFile() && create && flags & kOnlyNew) return kExists;
     FILE* const f = OpenHost(at.path, !write ? "rb" : at.Nothing() || flags & kEmpty ? "w+b" : "r+b");
     if (!f) return at.Nothing() ? kNoFile : kNoAccess;
-    sys.files[sys.nextFile] = {f, false, (flags & kAppend) != 0};
+    std::setvbuf(f, nullptr, _IONBF, 0);
+    sys.files[sys.nextFile] = {f, false, (flags & kAppend) != 0, !write || flags & kRead, write};
     return (uint32_t)sys.nextFile++;
 }
 File* FileOf(K& k, uint32_t id)
@@ -144,9 +166,10 @@ uint32_t Close(K& k, C& c)
 {
     File* f = FileOf(k, c.r[0]);
     if (!f) return kBadFile;
-    if (f->host) std::fclose(f->host);
+    uint32_t error = f->error;
+    if (f->host && std::fclose(f->host) && !error) error = WhatWentWrong();
     k.Sys().files.erase((int)c.r[0]);
-    return 0;
+    return error;
 }
 uint32_t Write(K& k, C& c)
 {
@@ -159,9 +182,15 @@ uint32_t Write(K& k, C& c)
         k.Sys().Say(std::string((const char*)from, size));
         return size;
     }
-    if (!f) return kBadFile;
+    if (!f || !f->writes) return kBadFile;
+    if (!size) return 0;
     Go(f->host, 0, f->append ? SEEK_END : SEEK_CUR);        // (C wants a seek between reading and writing)
-    return (uint32_t)std::fwrite(from, 1, size, f->host);
+    errno = 0;
+    const size_t done = std::fwrite(from, 1, size, f->host);
+    if (done == size) return size;
+    f->error = WhatWentWrong();
+    std::clearerr(f->host);
+    return done ? (uint32_t)done : f->error;
 }
 uint32_t Read(K& k, C& c)
 {
@@ -172,8 +201,10 @@ uint32_t Read(K& k, C& c)
     File* f = FileOf(k, c.r[0]);
     if (!f && c.r[0] > 2) return kBadFile;
     if (!f || !f->host) return 0;
+    if (!f->reads) return kBadFile;
     Go(f->host, 0, SEEK_CUR);
-    return (uint32_t)std::fread(to, 1, size, f->host);
+    const size_t done = std::fread(to, 1, size, f->host);
+    return done || !std::ferror(f->host) ? (uint32_t)done : kBroken;
 }
 int64_t Seek(K& k, uint32_t id, int64_t to, uint32_t from)
 {
@@ -234,8 +265,8 @@ uint32_t Sync(K& k, C& c)
 {
     File* f = FileOf(k, c.r[0]);
     if (!f) return kBadFile;
-    if (f->host) std::fflush(f->host);
-    return 0;
+    if (f->host && f->writes && (std::fflush(f->host) || !ToDisk(f->host)) && !f->error) f->error = WhatWentWrong();
+    return std::exchange(f->error, 0);
 }
 uint32_t Remove(K& k, C& c)
 {

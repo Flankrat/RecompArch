@@ -28,13 +28,19 @@ std::string Format(K& k, const C& c, const std::string& format, int next)
     {
         if (format[i] != '%') { out += format[i]; continue; }
         std::string spec = "%";
-        int longs = 0;
+        int longs = 0, shorts = 0;
         for (i++; i < format.size() && std::strchr("-+ #0123456789.*hlzjt", format[i]); i++)
         {
-            if (format[i] == '*') spec += std::to_string((int)Arg(k, c, next++));
+            if (format[i] == '*')
+            {
+                const int n = (int)Arg(k, c, next++);
+                if (n >= 0 || spec.back() != '.') spec += std::to_string(n);
+                else spec.pop_back();                   // (a negative precision is none)
+            }
             else if (format[i] == 'l') longs++;
+            else if (format[i] == 'h') shorts++;
             else if (format[i] == 'j') longs = 2;
-            else if (!std::strchr("hzt", format[i])) spec += format[i];
+            else if (!std::strchr("zt", format[i])) spec += format[i];
         }
         if (i >= format.size()) break;
         const char kind = format[i];
@@ -46,7 +52,13 @@ std::string Format(K& k, const C& c, const std::string& format, int next)
             number = spec[at] >= '0' && spec[at] <= '9' ? number * 10 + (size_t)(spec[at] - '0') : 0;
             if (number > 511) return out;
         }
-        if (std::strchr("diuxXoc", kind) && longs < 2) std::snprintf(text, sizeof text, (spec + kind).c_str(), Arg(k, c, next++));
+        if (std::strchr("diuxXoc", kind) && longs < 2)
+        {
+            uint32_t v = Arg(k, c, next++);
+            const bool sign = kind == 'd' || kind == 'i';
+            if (shorts && kind != 'c') v = shorts == 1 ? sign ? (uint32_t)(int16_t)v : (uint16_t)v : sign ? (uint32_t)(int8_t)v : (uint8_t)v;
+            std::snprintf(text, sizeof text, (spec + kind).c_str(), v);
+        }
         else if (std::strchr("diuxXo", kind)) std::snprintf(text, sizeof text, (spec + "ll" + kind).c_str(), (unsigned long long)wide());
         else if (std::strchr("fFeEgGaA", kind))
         {
@@ -61,7 +73,11 @@ std::string Format(K& k, const C& c, const std::string& format, int next)
             const uint32_t at = Arg(k, c, next++);
             std::snprintf(text, sizeof text, (spec + 's').c_str(), at ? k.memory.Text(at, 500).c_str() : "(null)");
         }
-        else continue;
+        else
+        {
+            if (kind == 'n') next++;                    // (where it wants the length: not written, as most C libraries refuse it now)
+            continue;
+        }
         out += text;
     }
     return out;
@@ -287,7 +303,7 @@ uint32_t SetFrameBuffer(K& k, C& c)
     }
     if (p.base && p.base != next.base && k.Sys().gone) k.Sys().gone(p);
     p = next;
-    k.Sys().pictureBeat = k.Cycles() / K::kBeat;
+    k.Sys().pictureBeat = k.Cycles() / K::kBeat + 1;
     if (k.Sys().show) k.Sys().show(p);
     return 0;
 }

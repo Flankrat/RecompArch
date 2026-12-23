@@ -667,6 +667,24 @@ class ArmFunctions(unittest.TestCase):
         self.assertNotIn((0x1010, False), program.functions)
         self.assertEqual([f.bad for f in program.functions.values() if f.bad], [])
 
+    def test_exception_table_names_an_arm_function(self):
+        """The other way round: an ARM function that never returns. Its first word read as Thumb is an instruction and a jump a few bytes back,
+        which looks like an end, but isn't a return (11 of 85 such functions built for the 3DS's processor were taken for Thumb)"""
+        code = bytearray(b'\xFF' * 0xC0)
+        code[0:4] = bytes.fromhex('00b500bd')                                       # 1000: push {lr}; pop {pc}, Thumb
+        words = (0xE7D01001, 0xE3510000, 0x0A000000, 0xE2811001, 0xEB000002)        # 1080: ldrb r1, [r0, r1]; cmp r1, #0; beq 1f; add r1, r1, #1; 1: bl 10A0
+        code[0x80:0x94] = b''.join(w.to_bytes(4, 'little') for w in words)
+        code[0xA0:0xA4] = 0xEAFFFFFE .to_bytes(4, 'little')                         # 10A0: b 10A0
+        prel = lambda to, at: to - at & 0x7FFFFFFF
+        rows = [w for k, f in enumerate((0x1000, 0x1080, 0x10A0, 0x10C0)) for w in (prel(f, 0x2000 + 8 * k), 1)]
+        image = flow.Image([flow.Segment(0x1000, bytes(code), code=True), flow.Segment(0x2000, b''.join(w.to_bytes(4, 'little') for w in rows), constant=True)])
+        for arch in (isa.V6K, isa.V7A):
+            finder = flow.Finder(image, arch)
+            self.assertIsNotNone(finder.plausible(0x1080, True, []))             # (both ways could be code)
+            program = flow.discover(image, [(0x1000, True)], arch, pointers=False, gaps=False)
+            self.assertIn((0x1080, False), program.functions)
+            self.assertNotIn((0x1080, True), program.functions)
+
     def test_hints(self):
         """What a relocation table points to: functions nobody calls, and places inside known ones"""
         code = arm_words(0x1000, 0xE3A00001, 0xE12FFF1E,                    # mov r0, #1; bx lr

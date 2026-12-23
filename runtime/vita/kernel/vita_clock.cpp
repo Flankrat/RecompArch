@@ -94,7 +94,7 @@ int64_t Zone(K& k) { return k.Sys().zone * 60 * kSecond; }
 // ---- now ----
 uint32_t Resolution(K&, C&) { return (uint32_t)kSecond; }
 uint32_t CurrentTick(K& k, C& c) { return PutTicks(k, c.r[0], Now(k)); }
-uint32_t CurrentClock(K& k, C& c) { return PutDate(k, c.r[0], Now(k) + (int)c.r[1] * 60 * kSecond); }
+uint32_t CurrentClock(K& k, C& c) { return PutDate(k, c.r[0], Now(k) + (int64_t)(int)c.r[1] * 60 * kSecond); }
 uint32_t CurrentLocal(K& k, C& c) { return PutDate(k, c.r[0], Now(k) + Zone(k)); }
 template <int Sign> uint32_t Shift(K& k, C& c)
 {

@@ -97,6 +97,7 @@ def coroutines(a):
     a.code(m.cmpwi(14, 111))
     a.jump(m.bne, 'A lost')
     trace(3)
+    a.code(m.cmpwi(14, 5))   # (not equal, as the main routine's last one was: else the check there can't fail)
     switch('routine A', 'main routine')
     a.label('A lost')
     trace(9)

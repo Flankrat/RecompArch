@@ -22,7 +22,7 @@ struct VitaKernel::System
 {
     System();
     struct Block { std::string name; uint32_t base = 0, size = 0; };
-    struct File { FILE* host = nullptr; bool console = false, append = false; };
+    struct File { FILE* host = nullptr; bool console = false, append = false, reads = false, writes = false; uint32_t error = 0; };     // error: of a write, not told by Sync or Close yet
     struct Folder
     {
         struct Entry { std::string name; bool folder; int64_t size; };
@@ -65,8 +65,8 @@ struct VitaKernel::System
     std::map<int, File> files;
     std::map<int, Folder> folders;
     Picture picture;
-    uint64_t pictureBeat = 0;                           // when it was given
-    uint64_t padRead = 0;                               // the last beat sceCtrlRead gave
+    uint64_t pictureBeat = 0;                           // the beat it is shown from. 0: none was given yet
+    uint64_t padRead = 0, touchRead[2] = {};            // the last beat sceCtrlRead and sceTouchRead gave
     uint32_t padMode = 0;
     bool touchOn[2] = {}, touchForce[2] = {}, motionOn = false;
     uint32_t motionCount = 0, motionSettings[4] = {}, motionAngle = 0x40A00000;        // (5.0: assumed)
