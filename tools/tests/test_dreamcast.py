@@ -21,6 +21,7 @@ ROOT = os.path.dirname(TOOLS)
 sys.path.insert(0, TOOLS)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cxx_compiler import find_cxx   # noqa: E402
+from dreamcast import program   # noqa: E402
 from superh import cgen, flow, isa   # noqa: E402
 
 CXX = find_cxx()
@@ -143,6 +144,57 @@ class Dreamcast(unittest.TestCase):
         self.assertLess(int(left.split()[2]), 2000)         # (what runs once at the start, and the exception table)
         shown = lambda lines: [x.split(',')[0] if x.startswith('== picture') else x for x in lines if not x.startswith('== interpreted')]
         self.assertEqual(shown(out), shown(self.interpreted.split('\n')))
+
+    def test_build_step(self):
+        """tools/dreamcast/program.py: built, run, built again with what the run found, and nothing changes but the share."""
+        with open(DEMO, 'rb') as f:
+            data = f.read()
+        folder, report = os.path.join(self.temp.name, 'program'), os.path.join(self.temp.name, 'report.txt')
+        shown = lambda text: [x.split(',')[0] if x.startswith('== picture') else x for x in text.split('\n')]
+        # as if nothing had been found but the first function: no pointers, no calls
+        image = program.Image(data)
+        first = {a: f for a, f in flow.find(image, [BASE]).items() if a == BASE}
+        interpreted = []
+        for turn in range(3):
+            if turn == 0:
+                program.write(folder, program.emit(image, first))
+            else:
+                with open(report, encoding='utf-8') as f:
+                    entries = program.found_in(f.read())
+                if turn == 1:                       # (after that nothing may be left)
+                    self.assertGreater(len(entries), 2)
+                found, _ = program.build(data, folder, entries=entries)
+                self.assertGreater(len(found), len(first))
+            sources = sorted(glob.glob(os.path.join(folder, '*.cpp')))
+            exe = self.link(f'built{turn}', ['-DDC_PROGRAM'] + sources)
+            r = subprocess.run([exe, DEMO, '--report', report] + self.args, capture_output=True, text=True, timeout=300)
+            self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+            self.assertEqual(shown(r.stdout.replace('\r', '')), shown(self.interpreted))
+            with open(report, encoding='utf-8') as f:
+                interpreted.append(int(f.readline().split(',')[1].split()[0]))
+        self.assertGreater(interpreted[0], 10000, interpreted)
+        self.assertEqual(interpreted[1:], [0, 0], interpreted)      # and the third build hasn't forgotten what the first run found
+        self.assertEqual(program.write(folder, program.emit(image, found)), 0)      # the same again: nothing is written
+
+    def test_parts(self):
+        """Many parts and few: leftovers of a larger result go away, other files stay."""
+        with open(DEMO, 'rb') as f:
+            image = program.Image(f.read())
+        folder, size = os.path.join(self.temp.name, 'parts'), program.PART_BYTES
+        found = program.functions(image, {BASE})
+        try:
+            program.PART_BYTES = 256
+            many = program.emit(image, found)
+        finally:
+            program.PART_BYTES = size
+        few = program.emit(image, found)
+        self.assertGreater(len(many), len(few))
+        self.assertEqual(sum(t.count('\nstatic const uint32_t f_') for t in many.values()), len(found))
+        program.write(folder, many)
+        with open(os.path.join(folder, 'notes.txt'), 'w') as f:
+            f.write('mine')
+        program.write(folder, few)
+        self.assertEqual(sorted(os.listdir(folder)), sorted([*few, 'notes.txt']))
 
 
 if __name__ == '__main__':

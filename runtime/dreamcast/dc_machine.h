@@ -151,6 +151,9 @@ struct DcMachine : DcBusHead
     // at again whenever the program empties the instruction cache, as it must after it loads code.
     void AddCode(const ShCode* code, unsigned count);
     void Run(uint64_t until);                       // until the console clock reaches `until`
+    // What of the program ran compiled and what is left to the interpreter, and where. The lines "start ADDRESS
+    // times" are for the next build (tools/dreamcast/program.py --found). Counted once there is recompiled code.
+    std::string NativeReport() const;
 
     uint32_t Read(uint32_t a, int size);
     void Write(uint32_t a, uint32_t v, int size);
@@ -180,6 +183,11 @@ private:
     std::unordered_map<uint32_t, std::vector<uint32_t>> code_;      // entry address to pieces (overlays share addresses)
     uint32_t code_check_ = 1;                       // a piece looked at before this number must be looked at again
     const ShCode* Native(uint32_t pc);
+    void Interpreted(uint32_t pc, uint64_t cycles);     // one step, for the report
+    uint64_t native_time_ = 0, interpreted_time_ = 0;   // console time either way took
+    std::vector<uint32_t> interpreted_;             // steps for every 64 bytes of main memory; the last: anywhere else
+    std::unordered_map<uint32_t, uint32_t> begun_;  // where the interpreter had to begin: from compiled code, by a call, at an interrupt
+    bool begins_ = true;                            // the next step is such a place
     void Attend();
     struct Waiting { uint32_t address, r4; };
     std::vector<Waiting> waiting_;                  // functions of the program to run when the call is over

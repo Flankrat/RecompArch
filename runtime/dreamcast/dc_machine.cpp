@@ -156,6 +156,7 @@ uint8_t* DcMachine::Ptr(uint32_t a, uint32_t size)
 
 void DcMachine::AddCode(const ShCode* code, unsigned count)
 {
+    interpreted_.resize((0x1000000 >> 6) + 1);
     for (unsigned i = 0; i < count; i++)
     {
         for (uint32_t k = 0; k < code[i].entry_count; k++) code_[code[i].entries[k]].push_back(uint32_t(pieces_.size()));
@@ -179,6 +180,42 @@ const ShCode* DcMachine::Native(uint32_t pc)
         if (p.fits) return p.code;
     }
     return nullptr;
+}
+
+constexpr size_t BEGUN_LIMIT = 65536;               // a runaway program goes everywhere
+void DcMachine::Interpreted(uint32_t pc, uint64_t cycles)
+{
+    interpreted_time_ += cycles;
+    interpreted_[dc_is_ram(pc) ? (pc & DC_RAM_MASK) >> 6 : interpreted_.size() - 1]++;
+    if (begins_ && dc_is_ram(pc))
+    {
+        const uint32_t at = pc & 0x1FFFFFFF;        // (the same code through any of its mirrors)
+        if (begun_.size() < BEGUN_LIMIT || begun_.count(at)) begun_[at]++;
+    }
+    begins_ = false;
+}
+std::string DcMachine::NativeReport() const
+{
+    std::string out;
+    char line[120];
+    const uint64_t all = native_time_ + interpreted_time_;
+    std::snprintf(line, sizeof line, "compiled %.4f %% of the program's time, %llu instructions interpreted, %zu pieces\n",
+                  all ? 100.0 * double(native_time_) / double(all) : 0.0, (unsigned long long)instructions, pieces_.size());
+    out += line;
+    // the same order on every PC: the most first, then by address
+    auto list = [&](const char* format, std::vector<std::pair<uint32_t, uint32_t>> rows, size_t most) {
+        std::sort(rows.begin(), rows.end(), [](auto& a, auto& b) { return a.second != b.second ? a.second > b.second : a.first < b.first; });
+        for (size_t i = 0; i < rows.size() && i < most; i++) std::snprintf(line, sizeof line, format, rows[i].first, rows[i].second), out += line;
+    };
+    std::vector<std::pair<uint32_t, uint32_t>> rows;
+    for (const auto& [at, times] : begun_) rows.push_back({at | 0x80000000, times});
+    list("start %08X %u\n", std::move(rows), BEGUN_LIMIT);
+    rows.clear();
+    for (size_t i = 0; i + 1 < interpreted_.size(); i++)
+        if (interpreted_[i]) rows.push_back({0x8C000000 + uint32_t(i << 6), interpreted_[i]});
+    list("around %08X %u\n", std::move(rows), 200);
+    if (!interpreted_.empty() && interpreted_.back()) std::snprintf(line, sizeof line, "outside main memory %u\n", interpreted_.back()), out += line;
+    return out;
 }
 
 // ---- time
@@ -219,7 +256,7 @@ void DcMachine::Run(uint64_t until)
             Happen(int(e - std::begin(due)));
         }
         attention = false;
-        TakeInterrupt();
+        begins_ |= TakeInterrupt();
         const uint64_t t = now(), next = std::min(until, *std::min_element(std::begin(due), std::end(due)));
         if (sleeping || stopped)                    // nothing runs until the next event
         {
@@ -238,10 +275,21 @@ void DcMachine::Run(uint64_t until)
                 {
                     const uint32_t pc = cpu.pc;
                     const int32_t before = cpu.cycles;
+                    const uint64_t from = now();
                     code->run(&cpu);
                     native_entries++;
+                    native_time_ += now() - from;
+                    begins_ = true;
                     if (cpu.pc != pc || cpu.cycles != before) continue;
                 }
+                const uint32_t pc = cpu.pc;
+                const uint32_t op = dc_is_ram(pc) ? SH_FETCH(&cpu, pc) : 0;
+                const uint64_t from = now();
+                instructions += uint64_t(sh4_step(&cpu));
+                Interpreted(pc, now() - from);
+                // jsr, jmp, bsr, bsrf: what they go to is the beginning of something
+                begins_ = (op & 0xF0DF) == 0x400B || op >> 12 == 0xB || (op & 0xF0FF) == 0x0003;
+                continue;
             }
             instructions += uint64_t(sh4_step(&cpu));
         }

@@ -11,7 +11,9 @@
 //     --buttons HEX   what the player holds down
 //     --calls         the console's call entries are filled in, though nobody stands behind them yet: every call
 //                     answers "not available". Programs built with a library need the entries at least.
-// Built with -DDC_CODE="file" the recompiled code in that file is used too.
+//     --report FILE   what of the program ran compiled (DcMachine::NativeReport)
+// Built with -DDC_CODE="file" the recompiled code in that file is used too; with -DDC_PROGRAM and the files
+// of tools/dreamcast/program.py, that program.
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -19,7 +21,7 @@
 #include <memory>
 #include <string>
 
-#include "dreamcast/dc_machine.h"
+#include "dreamcast/dc_program.h"
 #ifdef DC_CODE
 #include DC_CODE
 #endif
@@ -939,7 +941,7 @@ static bool Bmp(const char* path, const std::vector<uint32_t>& picture, int w, i
 
 int main(int argc, char** argv)
 {
-    std::string file, stop = "done\n", picture_path, said;
+    std::string file, stop = "done\n", picture_path, report_path, said;
     std::vector<std::pair<int, int>> pixels;
     double seconds = 10;
     unsigned buttons = 0;
@@ -959,6 +961,7 @@ int main(int argc, char** argv)
         else if (a == "--stop") stop = next();
         else if (a == "--calls") calls = true;
         else if (a == "--picture") picture_path = next();
+        else if (a == "--report") report_path = next();
         else if (a == "--buttons") buttons = unsigned(std::strtoul(next(), nullptr, 16));
         else if (a == "--pixel")
         {
@@ -997,6 +1000,9 @@ int main(int argc, char** argv)
 #ifdef DC_CODE
     m.AddCode(code, sizeof code / sizeof *code);
 #endif
+#ifdef DC_PROGRAM
+    DcAddProgram(m);
+#endif
     const uint64_t end = uint64_t(seconds * double(DC_CLOCK));
     bool done = false;
     while (m.now() < end && !done && !m.stopped)
@@ -1012,6 +1018,8 @@ int main(int argc, char** argv)
     for (auto [x, y] : pixels) std::printf("== pixel %d,%d %06X\n", x, y, x < width && y < height ? picture[size_t(y) * width + x] & 0xFFFFFF : 0xBADBAD);
     std::fprintf(stderr, "%.3f s of console time, %llu interrupts, %llu instructions interpreted, %llu entries into recompiled code\n",
                  double(m.now()) / double(DC_CLOCK), (unsigned long long)m.interrupts, (unsigned long long)m.instructions, (unsigned long long)m.native_entries);
+    if (!report_path.empty())
+        if (std::FILE* r = std::fopen(report_path.c_str(), "wb")) std::fputs(m.NativeReport().c_str(), r), std::fclose(r);
     if (!picture_path.empty() && !picture.empty()) Bmp(picture_path.c_str(), picture, width, height);
 #ifdef DC_CODE
     CheckReplaced(program);
