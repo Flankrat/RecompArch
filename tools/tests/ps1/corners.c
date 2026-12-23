@@ -75,9 +75,14 @@ int main(void)
     lost_store(&word, 1); cache_empty(); put(word);
     /* an interrupt that a store brings nearer, and one that a store lets through, come at once and not when something else happens */
     interrupts_on(0x20);
-    R16(0x1F801118) = 2000; R16(0x1F801114) = 0x0018; put(turns() < 3000);
-    I_MASK = 0; R16(0x1F801118) = 100; R16(0x1F801114) = 0x0018; for (n = 0; n < 1000; n++) __asm__ volatile("nop");
-    ticks = 0; I_MASK = 0x20; put(turns() < 20);
+    for (n = 0, all = 0; n < 8; n++) { ticks = 0; R16(0x1F801118) = 100; R16(0x1F801114) = 0x0018; if ((t = turns()) > all) all = t; }
+    put(all < 60);
+    for (n = 0, all = 0; n < 8; n++)
+    {
+        I_MASK = 0; R16(0x1F801118) = 100; R16(0x1F801114) = 0x0018; for (t = 0; t < 200; t++) __asm__ volatile("nop");
+        ticks = 0; I_MASK = 0x20; if ((t = turns()) > all) all = t;
+    }
+    put(all < 5);
     /* the clock over four pictures: 564480 cycles each, about */
     R16(0x1F801124) = 0x0200; I_MASK = 1;
     n = blanks; while (blanks == n) {}
