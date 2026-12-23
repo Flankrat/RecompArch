@@ -138,9 +138,9 @@ constexpr RomConsole kConsoles[] = {
     { "md", "Genesis", "core_md", "md", "MD", ".md .gen .bin", 2, { 0.35f, 0.45f, 0.80f }, IsGenesis, false, GenesisStart, GenesisInstead },
     // (unfinished: hidden in the hub until it plays a game's disc; coordinator's decision on #144, point 5)
     { "ps1", "PlayStation", "core_ps1", "ps1", "PSX", ".psexe .ps-exe", 2, { 0.45f, 0.55f, 0.75f }, IsPlayStation, true },
-    // (shown: homebrew programs have run from the hub, Dec 23. Its code library: tools/build_rom_code.py core_nds;
-    // without one the family plays interpreted)
-    { "nds", "Nintendo DS", "core_nds", "nds", "NDS", ".nds", 1, { 0.80f, 0.80f, 0.85f }, IsNds, false },
+    // (unfinished: hidden in the hub until a homebrew program has run there; coordinator, Dec 23. Its code library:
+    // tools/build_rom_code.py core_nds; without one the family plays interpreted)
+    { "nds", "Nintendo DS", "core_nds", "nds", "NDS", ".nds", 1, { 0.80f, 0.80f, 0.85f }, IsNds, true },
 #endif
     {},
 };

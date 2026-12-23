@@ -42,9 +42,10 @@ const Row kRows[] = {
       { "ps1", "PlayStation", "ps1", { 0.45f, 0.55f, 0.75f }, false, PlayerKey::Wii, "", "PSEXE, PS-EXE" }, true },
     // (install/rom_games.cpp has the same name and colour. melonDS starts games without the console's BIOS and firmware:
     // its own free BIOS and firmware settings made at each start, runtime/nds. No covers: the IDs here aren't GameTDB's)
+    // (unfinished: hidden as in the hub until a homebrew program has run there; coordinator, Dec 23)
     { AppInfo::kHasNds,
       { "nds", "Nintendo DS", "nds", { 0.80f, 0.80f, 0.85f }, false, PlayerKey::Wii, "", "NDS",
-        "None needed: RecompArch brings its own" } },
+        "None needed: RecompArch brings its own" }, true },
 };
 
 // Whether unfinished consoles are shown too (read each time, as RomConsole_At does, so a test can try both ways)
