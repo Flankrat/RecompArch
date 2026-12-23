@@ -29,6 +29,15 @@ def wrap(at, size):
     return 0
 
 
+def total(rom):
+    """The sum of all bytes the console sees, repeated parts included (as wrap() repeats them)."""
+    if not rom:
+        return 0
+    large = 1 << len(rom).bit_length() - 1
+    rest = rom[large:]
+    return sum(rom[:large]) + (total(rest) * (large >> (len(rest) - 1).bit_length()) if rest else 0)
+
+
 def _word(rom, at):
     return rom[at] | rom[at + 1] << 8
 
@@ -102,8 +111,6 @@ def read(contents):
         chip = CHIPS[1 + (kind >> 4)]
     else:
         chip = {0x00: "spc7110", 0x01: "st010", 0x02: "st018", 0x10: "cx4"}.get(rom[at - 1], "other") if kind >> 4 == 15 else "other"
-    whole = 1 << (len(rom) - 1).bit_length()
-    total = sum(rom) if whole == len(rom) else sum(rom[wrap(k, len(rom))] for k in range(whole))
     stored = _word(rom, at + 0x1E)
     title = ""
     for b in rom[at:at + 21]:
@@ -112,4 +119,4 @@ def read(contents):
         title += chr(b)
     return Cartridge(rom, wiring, chip, 0 if kind & 15 == 0 or not 0 < ram < 10 else 1024 << ram, kind != 0xFF and kind & 15 in (2, 5, 6, 9),
                      rom[at + 0x15] & 0xF0 == 0x30, 2 <= region <= 12 or region == 17,
-                     total & 0xFFFF == stored and stored ^ _word(rom, at + 0x1C) == 0xFFFF, _word(rom, at + 0x3C), title.rstrip(" "), skip)
+                     total(rom) & 0xFFFF == stored and stored ^ _word(rom, at + 0x1C) == 0xFFFF, _word(rom, at + 0x3C), title.rstrip(" "), skip)

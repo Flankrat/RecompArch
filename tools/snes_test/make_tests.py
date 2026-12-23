@@ -49,8 +49,7 @@ def recipes(rng):
             f[0x15] = f[0x16] = 0xFF                 # fields left empty
         f.update({0x1C: 0xFF, 0x1D: 0xFF, 0x1E: 0, 0x1F: 0})
         rom = make(0, size, at, f.items())
-        whole = 1 << (size - 1).bit_length()
-        total = sum(rom) if whole == size else sum(rom[cartridge.wrap(k, size)] for k in range(whole))
+        total = cartridge.total(rom)
         if fault != 4:                               # (4: a wrong checksum)
             f.update({0x1C: ~total & 0xFF, 0x1D: ~total >> 8 & 0xFF, 0x1E: total & 0xFF, 0x1F: total >> 8 & 0xFF})
         yield 512 * (n % 2), size, at, sorted(f.items())
