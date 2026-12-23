@@ -121,6 +121,12 @@ public:
         PowerOn();
     }
 
+    // Is this save kept whole? (A program without save memory leaves it alone altogether)
+    bool Holds(const std::vector<uint8_t>& save) const
+    {
+        const size_t size = m_nds->GetNDSSaveLength();
+        return save.empty() || !size || size == save.size();
+    }
     const char* Stopped() const override { return m_stopped; }
     uint64_t SaveMark() const override { return m_saveMark; }
     std::vector<uint8_t> Save() const override
@@ -179,6 +185,11 @@ std::unique_ptr<NdsConsole> NdsConsole::Open(const std::vector<uint8_t>& rom, co
     if (!console->Start())
     {
         error = "This game file is damaged, or it isn't a Nintendo DS game.";
+        return nullptr;
+    }
+    if (!console->Holds(save))
+    {
+        error = "The game's save has a size no Nintendo DS cartridge has. It was left as it is, and the game wasn't started.";
         return nullptr;
     }
     return console;

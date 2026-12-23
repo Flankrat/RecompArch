@@ -266,6 +266,34 @@ static void Saves()
     CHECK(Start("cpu")->Save().empty(), "a program without save memory has a save");
 }
 
+// A save from elsewhere is kept whole, whatever its size: a cartridge's sizes play, others are refused
+static void SaveSizes()
+{
+    const auto rom = MakeRom("save");
+    for (const size_t size : { 512, 8 << 10, 64 << 10, 128 << 10, 256 << 10, 512 << 10, 1024 << 10 })
+    {
+        std::vector<uint8_t> old(size);
+        for (size_t i = 0; i < size; i++) old[i] = (uint8_t)(i * 7 + i / 251);
+        std::string error;
+        auto c = NdsConsole::Open(rom, old, {}, error);
+        CHECK(c && c->Save() == old, "%zu bytes: %s", size, error.c_str());
+        if (!c) continue;
+        for (int i = 0; i < 60; i++) c->Run({});
+        const auto now = c->Save();
+        CHECK(now.size() == size, "%zu bytes became %zu", size, now.size());
+        if (now.size() != size) continue;
+        size_t changed = 0;
+        for (size_t i = 0; i < size; i++) changed += now[i] != old[i];
+        CHECK(changed <= 256, "%zu bytes: %zu changed, the program writes 4", size, changed);   // (it speaks the 8 KB kind's language)
+    }
+    for (const size_t size : { 1, 511, 513, 8191, 8193, 8192 + 122, 32 << 10, 2048 << 10 })
+    {
+        std::string error;
+        CHECK(!NdsConsole::Open(rom, std::vector<uint8_t>(size), {}, error) && error.find("left as it is") != std::string::npos, "%zu bytes: \"%s\"", size, error.c_str());
+        CHECK(NdsConsole::Open(MakeRom("cpu"), std::vector<uint8_t>(size), {}, error), "a program without save memory cares about %zu bytes", size);
+    }
+}
+
 static void BadFiles()
 {
     const auto refused = [](std::vector<uint8_t> d, const char* words, const char* what) {
@@ -458,6 +486,29 @@ static void Family(const fs::path& folder)
         CHECK(save.size() == 8192 && save[0x40] == want && save[0x41] == 0x12, "save file: %zu bytes, %02x", save.size(), save.size() > 0x40 ? save[0x40] : 0);
     }
 
+    // a larger save stays that large, one of no known size stays untouched, and a file system that can't answer isn't "no save"
+    const auto onDisk = [&](const fs::path& p) {
+        std::ifstream in(p, std::ios::binary);
+        return std::vector<uint8_t>{ std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>() };
+    };
+    for (const size_t size : { 64 << 10, 512 << 10, 70000 })
+    {
+        std::vector<uint8_t> old(size, 0x5A);
+        std::ofstream(folder / "ZRAE.sav", std::ios::binary).write((const char*)old.data(), (std::streamsize)size);
+        g = f->open(&host.table, &info, err, sizeof(err));
+        CHECK(!!g == (size != 70000), "a save of %zu bytes: %s", size, err);
+        if (g) f->start(g);
+        const auto now = onDisk(folder / "ZRAE.sav");
+        CHECK(now.size() == size && now.back() == 0x5A && (g || now == old), "a save of %zu bytes: %zu in the file", size, now.size());
+    }
+#ifndef _WIN32
+    const std::string longId(300, 'x');   // (a name no file can have: the question itself fails)
+    RaGameInfo odd = info;
+    odd.game_id = longId.c_str();
+    CHECK(!f->open(&host.table, &odd, err, sizeof(err)) && std::strstr(err, "can't be looked for"), "a failed question: \"%s\"", err);
+#endif
+    fs::remove(folder / "ZRAE.sav");
+
     // every button of the pad, and the finger where the pointer is, reach the program
     SetEnv("RECOMP_NDS_PICTURES", "10");
     put("input");
@@ -504,7 +555,8 @@ int main(int argc, char** argv)
     for (const char* n : { "game.nds", "ZRAE.sav", "ZRAE.sav.new" }) fs::remove(folder / n, ec);
     const std::pair<const char*, std::function<void()>> parts[] = {
         { "answers", Answers }, { "pictures", Pictures }, { "buttons and touch", ButtonsAndTouch }, { "sound", SoundTone },
-        { "same every time", SameEveryTime }, { "saves", Saves }, { "bad files", BadFiles }, { "family", [&] { Family(folder); } },
+        { "same every time", SameEveryTime }, { "saves", Saves }, { "save sizes", SaveSizes }, { "bad files", BadFiles },
+        { "family", [&] { Family(folder); } },
     };
     for (const auto& [name, part] : parts)
     {

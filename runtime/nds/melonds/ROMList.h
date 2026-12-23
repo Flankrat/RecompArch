@@ -15,6 +15,7 @@
     You should have received a copy of the GNU General Public License along
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
+// Modified for RecompArch (Dec 2026): NdsSaveKind.
 
 #ifndef ROMLIST_H
 #define ROMLIST_H
@@ -37,6 +38,8 @@ extern const ROMListEntry ROMList[];
 
 /// The number of elements in \c ROMList.
 extern const size_t ROMListEntryCount;
+// RecompArch: the kind of save memory (SaveMemType) for a save of this many bytes; 0 bytes: none yet
+u32 NdsSaveKind(u32 bytes);
 
 }
 #endif // ROMLIST_H

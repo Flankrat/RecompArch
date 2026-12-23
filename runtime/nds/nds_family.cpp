@@ -282,7 +282,10 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* err, size_t errSi
     }
     std::error_code ec;
     std::vector<uint8_t> save;
-    if (!g->saveFile.empty() && fs::exists(g->saveFile, ec))
+    const bool saved = !g->saveFile.empty() && fs::exists(g->saveFile, ec);
+    // (not knowing isn't "there is none": the game would start afresh and later write over what is there)
+    if (ec) return fail("The game's save can't be looked for: " + ToUtf8(g->saveFile) + " (" + ec.message() + ")");
+    if (saved)
     {
         save = ReadFile(g->saveFile);
         // (an unreadable save would be replaced by an empty one the first time the game saves)

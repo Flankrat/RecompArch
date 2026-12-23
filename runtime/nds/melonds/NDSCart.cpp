@@ -260,7 +260,7 @@ std::unique_ptr<CartCommon> ParseROM(std::unique_ptr<u8[]>&& romdata, u32 romlen
         if (homebrew)
             romparams.SaveMemType = 0; // no saveRAM for homebrew
         else
-            romparams.SaveMemType = 2; // assume EEPROM 64k (TODO FIXME)
+            romparams.SaveMemType = NdsSaveKind(args ? args->SRAMLength : 0); // (RecompArch: by the save there is, nds_rom_list.cpp)
     }
 
     if (romparams.ROMSize != romlen)
