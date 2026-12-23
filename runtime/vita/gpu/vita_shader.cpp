@@ -3,7 +3,10 @@
 // shader/src/usse_decode_helpers.cpp, shader/src/translator/data.cpp, shader/src/translator/special.cpp, shader/include/shader/usse_types.h,
 // gxm/include/gxm/types.h; as CREDITS.md lists them). The code is ours. SPIR-V: Khronos' specification.
 //
-// Only moves: so nothing has to be computed. Going through the program, a list says for every register which value lies in it, and at the end the
+// The sampling instruction's field places: the same table (its SMP line) and usse_decode_helpers.cpp (how src0's bank is numbered); what the
+// fields mean for our own shaders is our reading (see Sample). Which register holds which texture: our own stand-in layout, vita_shader.h.
+//
+// Only moves and samplings: so nothing has to be computed. Going through the program, a list says for every register which value lies in it, and at the end the
 // output registers' values are the result.
 //
 // Assumed: a vertex program's position is in its first four output registers. A fragment program whose head says "native color" leaves its color in
@@ -68,10 +71,10 @@ struct Module
     }
 };
 enum : uint32_t { OpMemoryModel = 14, OpEntryPoint = 15, OpExecutionMode = 16, OpCapability = 17, OpTypeVoid = 19, OpTypeInt = 21, OpTypeFloat = 22, OpTypeVector = 23,
-                  OpTypeRuntimeArray = 29, OpTypeStruct = 30, OpTypePointer = 32, OpTypeFunction = 33, OpConstant = 43, OpFunction = 54, OpFunctionEnd = 56, OpVariable = 59,
+                  OpTypeImage = 25, OpTypeSampledImage = 27, OpImageSampleExplicitLod = 88, OpTypeRuntimeArray = 29, OpTypeStruct = 30, OpTypePointer = 32, OpTypeFunction = 33, OpConstant = 43, OpFunction = 54, OpFunctionEnd = 56, OpVariable = 59,
                   OpLoad = 61, OpStore = 62, OpAccessChain = 65, OpDecorate = 71, OpMemberDecorate = 72, OpCompositeConstruct = 80, OpCompositeExtract = 81, OpFAdd = 129,
                   OpFMul = 133, OpLabel = 248, OpReturn = 253 };
-enum : uint32_t { kInput = 1, kUniform = 2, kOutput = 3, kPush = 9 };                                                   // storage classes
+enum : uint32_t { kConstant = 0, kInput = 1, kUniform = 2, kOutput = 3, kPush = 9 };                                                   // storage classes
 enum : uint32_t { kBufferBlock = 3, kBlock = 2, kArrayStride = 6, kBuiltIn = 11, kNonWritable = 24, kLocation = 30, kBinding = 33, kSet = 34, kOffset = 35 };    // decorations
 
 enum Bank { Temporary, Output, Primary, Secondary, kBanks };
@@ -83,6 +86,29 @@ struct Translation
     std::map<uint32_t, uint32_t> numbers;                       // constants
     std::array<std::array<uint32_t, 128>, kBanks> holds{};      // which value lies in a register; 0: nobody wrote it
     uint32_t uniforms = 0, uniformsAt = 0;                      // how many, and from which secondary register on
+    bool fragment = false;
+    uint32_t named = 0, sampled = 0;                            // textures the file names by a sampler parameter; those it samples
+    std::array<uint32_t, kTextures> images{};                   // the variable of each texture sampled
+    uint32_t sampledImage = 0, vec2 = 0, zero = 0;
+
+    // Texture n's image with its sampler, made the first time it is sampled
+    uint32_t Image(uint32_t n)
+    {
+        if (!sampledImage)
+        {
+            const uint32_t image = m.Type(OpTypeImage, {f32, 1, 0, 0, 0, 1, 0});        // two coordinates, no depth, no layers, one sample, sampled, any form
+            sampledImage = m.Type(OpTypeSampledImage, {image}), vec2 = m.Type(OpTypeVector, {f32, 2});
+            zero = m.Made(m.types, OpConstant, f32, {0});
+        }
+        if (!images[n])
+        {
+            if (!pointers.count(~0u)) pointers[~0u] = m.Type(OpTypePointer, {kConstant, sampledImage});
+            images[n] = m.Made(m.types, OpVariable, pointers[~0u], {kConstant});
+            Module::Add(m.names, OpDecorate, {images[n], kSet, 1});
+            Module::Add(m.names, OpDecorate, {images[n], kBinding, n});
+        }
+        return images[n];
+    }
 
     Translation() { f32 = m.Type(OpTypeFloat, {32}), u32 = m.Type(OpTypeInt, {32, 0}), vec4 = m.Type(OpTypeVector, {f32, 4}); }
     uint32_t Number(uint32_t n)
@@ -118,10 +144,48 @@ std::string Hex(uint64_t v)
     return text;
 }
 
+// A sampling instruction (SMP), as OUR OWN shaders use it; where its fields lie: Vita3K's table (usse_translator_entry.cpp). What each field means
+// here is our reading of the field's name, for our own test shaders, and is refused wherever we aren't sure: two coordinates (dim 1) as floats
+// (coordinate type 0) from src0, no level of detail given (lod mode 0), four floats back (result type 0, count 0) into four registers from dest on,
+// texture by src1, a secondary register of the stand-in layout (vita_shader.h). The texel arrives as red, green, blue, alpha. Without an end bit.
+std::string Sample(Translation& t, uint64_t v)
+{
+    const auto bits = [v](int high, int low) { return (uint32_t)(v >> low & ((1ull << (high - low + 1)) - 1)); };
+    if (!t.fragment) return "a vertex program that samples a texture";
+    if (bits(58, 56)) return "a sampling under a condition";
+    if (bits(55, 55) || bits(52, 51)) return "a sampling with skipping, a start of waiting or packing";
+    if (bits(47, 46) || bits(45, 44)) return "a sampling into another form than four floats";
+    if (bits(43, 42) != 1) return "a sampling with other than two coordinates";
+    if (bits(41, 40)) return "a sampling with a level of detail";
+    if (bits(38, 37)) return "a sampling with this sb mode";
+    if (bits(36, 35)) return "a sampling with coordinates that aren't floats";
+    if (bits(49, 49) || bits(31, 30) != 3) return "a sampling whose texture isn't in a secondary register";
+    // Which texture: the stand-in layout. The file must name it, and the uniforms must end before the textures' registers
+    const uint32_t state = bits(13, 7);
+    if (state < kSamplerFirst || (state - kSamplerFirst) % 4) return "a sampling from a register that holds no texture";
+    const uint32_t n = (state - kSamplerFirst) / 4;
+    if (!(t.named >> n & 1)) return "a sampling of a texture the file doesn't name";
+    if (t.uniformsAt + t.uniforms > kSamplerFirst) return "uniforms that reach into the textures' registers";
+    static constexpr Bank kSource[4] = {Temporary, Primary, Output, Secondary};        // (without, with the bank's extension bit)
+    const Bank from = kSource[bits(50, 50) * 2 + bits(34, 34)], to = bits(39, 39) ? Primary : Temporary;
+    const uint32_t source = bits(20, 14), dest = bits(27, 21);
+    if (source + 2 > 128 || dest + 4 > (to == Temporary ? 120u : 128u)) return "a sampling behind the last register";
+    const uint32_t x = t.Held(from, source), y = t.Held(from, source + 1);
+    if (!x || !y) return "a register nobody has written";
+    Module& m = t.m;
+    const uint32_t image = t.Image(n);
+    const uint32_t loaded = m.Made(m.code, OpLoad, t.sampledImage, {image}), place = m.Made(m.code, OpCompositeConstruct, t.vec2, {x, y});
+    const uint32_t texel = m.Made(m.code, OpImageSampleExplicitLod, t.vec4, {loaded, place, 2, t.zero});         // (2: a level of detail follows; level 0)
+    for (uint32_t i = 0; i < 4; i++) t.holds[to][dest + i] = m.Made(m.code, OpCompositeExtract, t.f32, {texel, i});
+    t.sampled |= 1u << n;
+    return "";
+}
+
 // One instruction. "": done, and `last` says whether the program ends with it
 std::string Step(Translation& t, uint64_t v, bool& last)
 {
     const auto bits = [v](int high, int low) { return (uint32_t)(v >> low & ((1ull << (high - low + 1)) - 1)); };
+    if (bits(63, 59) == 0b11100) return Sample(t, v);
     if (bits(63, 59) == 0b11111 && bits(54, 52) == 0 && bits(40, 38) == 0b101) return "";       // nothing
     if (bits(63, 59) != 0b00111) return "an instruction that isn't there yet";
     if (bits(58, 56)) return "a move under a condition";
@@ -155,7 +219,7 @@ std::string Step(Translation& t, uint64_t v, bool& last)
 }
 }   // namespace
 
-bool TranslateShader(std::span<const uint8_t> program, std::span<const ShaderAttribute> attributes, std::vector<uint32_t>& spirv, std::string& why)
+bool TranslateShader(std::span<const uint8_t> program, std::span<const ShaderAttribute> attributes, std::vector<uint32_t>& spirv, std::string& why, uint32_t* textures)
 {
     const auto no = [&why](std::string text) { return why = std::move(text), false; };
     Reader file(program);
@@ -169,6 +233,21 @@ bool TranslateShader(std::span<const uint8_t> program, std::span<const ShaderAtt
     if (fragment && !(flags & kNative)) return no("a color that still has to be put into the surface's form");
 
     Translation t;
+    t.fragment = fragment;
+    // Its textures: sampler parameters (a list of 16-byte entries; category in the low half of byte 4, resource index in the word at 12; VitaSDK's gxm.h names the category)
+    const uint32_t parameters = file.At<uint32_t>(36);
+    const uint64_t entries = 40 + (uint64_t)file.At<uint32_t>(40);
+    if (parameters > 4096) return no("this many parameters");
+    for (uint32_t k = 0; k < parameters && file.fine; k++)
+    {
+        const uint64_t at = entries + 16 * (uint64_t)k;
+        if ((file.At<uint8_t>(at + 4) & 15) != 2) continue;         // (2: a sampler)
+        const uint32_t n = file.At<uint32_t>(at + 12);
+        if (file.At<uint8_t>(at + 7) >> 4 & 1) return no("a cube texture");
+        if (n >= kTextures) return no("a texture behind the sixteenth");
+        t.named |= 1u << n;
+    }
+    if (!file.fine) return no("parameters outside it");
     Module& m = t.m;
     const uint32_t nothing = m.Type(OpTypeVoid, {}), function = m.Type(OpTypeFunction, {nothing}), begin = m.next++;
     std::vector<uint32_t> interface;
@@ -232,6 +311,7 @@ bool TranslateShader(std::span<const uint8_t> program, std::span<const ShaderAtt
     const uint32_t pointer = m.Type(OpTypePointer, {kOutput, t.vec4}), out = m.Made(m.types, OpVariable, pointer, {kOutput});
     const uint32_t whole = m.Made(m.code, OpCompositeConstruct, t.vec4, {result[0], result[1], result[2], result[3]});
     Module::Add(m.code, OpStore, {out, whole});
+    if (textures) *textures = t.sampled;
     if (fragment) Module::Add(m.names, OpDecorate, {out, kLocation, 0});
     else Module::Add(m.names, OpDecorate, {out, kBuiltIn, 0});
     interface.push_back(out);

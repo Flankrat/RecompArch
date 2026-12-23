@@ -39,6 +39,14 @@ SYSTEM(0x11C, sceGxmDepthStencilSurfaceInit)
 SYSTEM(0x11D, sceGxmDepthStencilSurfaceSetBackgroundDepth, void*, float)
 SYSTEM(0x11E, sceGxmShaderPatcherReleaseVertexProgram)
 SYSTEM(0x11F, sceGxmShaderPatcherReleaseFragmentProgram)
+SYSTEM(0x120, sceGxmTextureInitLinear)
+SYSTEM(0x121, sceGxmTextureInitLinearStrided)
+SYSTEM(0x122, sceGxmTextureInitSwizzled)
+SYSTEM(0x123, sceGxmTextureSetUAddrMode)
+SYSTEM(0x124, sceGxmTextureSetVAddrMode)
+SYSTEM(0x125, sceGxmTextureSetMagFilter)
+SYSTEM(0x126, sceGxmTextureSetMinFilter)
+SYSTEM(0x127, sceGxmSetFragmentTexture)
 
 #define FAR __attribute__((noinline)) static
 static u32 block(const char* name, u32 size)
@@ -49,9 +57,23 @@ static u32 block(const char* name, u32 size)
 }
 
 /* ---- the shaders ---- */
-struct shader { u32 words[39]; u16 container[4]; u64 code[4]; };
-static struct shader g_vertex, g_fragment[5];
+struct shader { u32 words[39]; u16 container[4]; u32 sampler[4]; u64 code[4]; };
+static struct shader g_vertex, g_fragment[7];
 enum { TEMPORARY, OUTPUT, PRIMARY, SECONDARY };
+/* A sampling (SMP) as OUR OWN shaders write it (runtime/vita/gpu/vita_shader.h: the stand-in layout; field places: Vita3K's instruction table): two float
+   coordinates from secondary register s and s + 1, texture n's words in secondary registers 64 + 4n on, four floats into temporaries d to d + 3 */
+static u64 sample(u32 d, u32 s, u32 n)
+{
+    return 0x1Cull << 59 | 1ull << 50 | 1ull << 42 | 1ull << 34 | 3ull << 30 | (u64)d << 21 | (u64)s << 14 | (u64)(64 + 4 * n) << 7;
+}
+/* The file names texture n by a sampler parameter (category 2, gxm.h; resource index n) */
+static void names_texture(struct shader* s, u32 n)
+{
+    s->words[9] = 1;
+    s->words[10] = (u32)((char*)s->sampler - (char*)&s->words[10]);
+    s->sampler[1] = 2;
+    s->sampler[3] = n;
+}
 /* A move of `turns` pairs of floats: to register 2 * d of one kind, from 2 * s of another. order: 0 to 3 this component for both, 4 each its own */
 static u64 move(u32 to, u32 d, u32 from, u32 s, u32 order, u32 turns, u32 mask, u32 end)
 {
@@ -100,6 +122,16 @@ FAR void shaders(void)
     g_fragment[4].code[0] = move(OUTPUT, 0, SECONDARY, 0, 4, 1, 1, 0);
     g_fragment[4].code[1] = move(OUTPUT, 0, SECONDARY, 1, 4, 1, 2, 0);
     g_fragment[4].code[2] = move(OUTPUT, 1, SECONDARY, 1, 4, 1, 3, 1);
+    /* a texel of texture 3 at the place the first two uniforms say, as the color */
+    head(&g_fragment[5], 0x41, 2, 4, 0);
+    names_texture(&g_fragment[5], 3);
+    g_fragment[5].code[0] = sample(4, 0, 3);
+    g_fragment[5].code[1] = move(OUTPUT, 0, TEMPORARY, 2, 4, 2, 3, 1);
+    /* not to be had: it samples texture 0, but its file names only texture 3 */
+    head(&g_fragment[6], 0x41, 2, 4, 0);
+    names_texture(&g_fragment[6], 3);
+    g_fragment[6].code[0] = sample(4, 0, 0);
+    g_fragment[6].code[1] = move(OUTPUT, 0, TEMPORARY, 2, 4, 2, 3, 1);
 }
 
 /* ---- the list ---- */
@@ -116,7 +148,7 @@ static float number(void)
     union { u32 u; float f; } v = { word() };
     return v.f;
 }
-static u32 g_context, g_patcher, g_vertexId, g_fragmentId[5], g_frame, g_room, g_host[0x800 / 4], g_rings[2][64], g_color[12], g_depth[5];
+static u32 g_context, g_patcher, g_vertexId, g_fragmentId[7], g_texture[16][4], g_frame, g_room, g_host[0x800 / 4], g_rings[2][64], g_color[12], g_depth[5];
 
 FAR void draw(void)
 {
@@ -159,7 +191,7 @@ int start(void)
     sceGxmShaderPatcherCreate(patcher_is, &g_patcher);
     shaders();
     sceGxmShaderPatcherRegisterProgram(g_patcher, &g_vertex, &g_vertexId);
-    for (int i = 0; i < 5; i++) sceGxmShaderPatcherRegisterProgram(g_patcher, &g_fragment[i], &g_fragmentId[i]);
+    for (int i = 0; i < 7; i++) sceGxmShaderPatcherRegisterProgram(g_patcher, &g_fragment[i], &g_fragmentId[i]);
     for (u32 what; (what = word()) != 0;)
         if (what == 1)          /* a scene: where, form, width, height, stride, whether there is depth, with what it begins, words of the surface changed */
         {
@@ -195,6 +227,24 @@ int start(void)
             u32 v[5];
             for (int i = 0; i < 5; i++) v[i] = word();
             sceGxmSetRegionClip(g_context, v[0], v[1], v[2], v[3], v[4]);
+        }
+        else if (what == 9)     /* a texture: number, kind (0 swizzled, 3 linear, 6 strided), form, width, height, mipmaps or bytes a line, addressing u and v,
+                                   filters, where its texels are (0: the words that follow), how many words follow, the words */
+        {
+            const u32 n = word() % 16, kind = word(), form = word(), width = word(), height = word(), last = word(), u = word(), v = word(), mag = word(), min = word();
+            const u32 at = word(), words = word();
+            u32* to = (u32*)g_room;
+            for (u32 i = 0; i < words; i++) to[i] = word();
+            g_room += 4 * words;
+            const u32 data = at ? at : (u32)to;
+            const int made = kind == 3 ? sceGxmTextureInitLinear(g_texture[n], data, form, width, height, last)
+                           : kind == 6 ? sceGxmTextureInitLinearStrided(g_texture[n], data, form, width, height, last) : sceGxmTextureInitSwizzled(g_texture[n], data, form, width, height, last);
+            if (made) sceClibPrintf("texture %x\n", made);
+            sceGxmTextureSetUAddrMode(g_texture[n], u);
+            sceGxmTextureSetVAddrMode(g_texture[n], v);
+            sceGxmTextureSetMagFilter(g_texture[n], mag);
+            if (kind != 6) sceGxmTextureSetMinFilter(g_texture[n], min);     /* (a strided texture has its line length there; its magnifying filter is both) */
+            sceGxmSetFragmentTexture(g_context, n, g_texture[n]);
         }
     const u32 frame[6] = { sizeof frame, g_frame, 64, 0, 64, high };
     const int shown = sceDisplaySetFrameBuf(frame, 1);
