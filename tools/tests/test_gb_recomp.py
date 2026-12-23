@@ -4,6 +4,7 @@ grouping it into functions. What the compiled code does is checked by recomparch
 
   python -m unittest discover -s tools/tests -v
 """
+import importlib.util
 import os
 import sys
 import tempfile
@@ -11,10 +12,14 @@ import unittest
 
 TOOLS = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 sys.path.insert(0, os.path.join(TOOLS, 'gameboy'))
-sys.path.insert(0, os.path.join(TOOLS, 'gb_test'))
 import gb_recomp  # noqa: E402
-import make_tests  # noqa: E402
 import sm83  # noqa: E402
+
+# (loaded from its file under a name of its own: other processors' tests have a make_tests.py too, and
+# in one run of all tests the second "import make_tests" would get the first one's)
+_spec = importlib.util.spec_from_file_location('gb_make_tests', os.path.join(TOOLS, 'gb_test', 'make_tests.py'))
+make_tests = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(make_tests)
 
 
 def rom_with(*parts, banks=4):
