@@ -11,6 +11,7 @@
 #include "../install/file_names.h"
 #include "../log.h"
 #include "../platform/platform.h"
+#include "../platform/utf8_text.h"
 #include <archive.h>
 #include <archive_entry.h>
 #include <nlohmann/json.hpp>
@@ -606,7 +607,8 @@ std::string EntryPathText(struct archive_entry* entry)
     }
 #endif
     if (const char* utf8Path = archive_entry_pathname_utf8(entry)) return utf8Path;
-    if (const char* rawPath = archive_entry_pathname(entry)) return rawPath;
+    // (the bytes as they are in the archive, in an encoding it doesn't name: PathFromUtf8 needs UTF-8)
+    if (const char* rawPath = archive_entry_pathname(entry)) return Utf8_FromForeign(rawPath);
     return {};
 }
 

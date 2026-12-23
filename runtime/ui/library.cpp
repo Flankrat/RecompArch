@@ -40,7 +40,8 @@ std::vector<fs::path> s_crashed;   // files skipped for that, for the hub to tel
 
 // paths are kept as UTF-8 in the text files
 std::string ToUtf8(const fs::path& p) { return PathToUtf8(p); }
-fs::path FromUtf8(const std::string& s) { return PathFromUtf8(s); }
+// (the folder list may have been edited by hand and saved in another encoding)
+fs::path FromUtf8(const std::string& s) { return PathFromUtf8(Utf8_FromForeign(s)); }
 
 // The files the installer takes (install.cpp kInstallImageFilter): disc images, and an Xbox
 // game's executable in its folder

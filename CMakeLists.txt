@@ -443,7 +443,11 @@ if(WIN32 OR LINUX)
 
     # recomparch_config_test: checks that config.ini paths keep the program folder portable
     # (relative inside the folder, tools/config_test)
+    # (on Windows with the program's manifest: UTF-8 as its code page, which the paths go through)
     add_executable(recomparch_config_test tools/config_test/main.cpp runtime/config.cpp runtime/family/family_settings.cpp)
+    if(WIN32)
+        target_sources(recomparch_config_test PRIVATE data/windows/recomparch.manifest)
+    endif()
     target_include_directories(recomparch_config_test PRIVATE runtime)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_config_test PRIVATE /EHsc /utf-8 /std:c++latest)
@@ -855,6 +859,11 @@ if(WIN32 OR LINUX)
                                    runtime/mods/gamebanana.cpp runtime/mods/file_map.cpp runtime/gecko/gecko_engine.cpp
                                    runtime/gecko/gecko_list.cpp runtime/steam_shortcuts.cpp
                                    runtime/config.cpp runtime/family/family_settings.cpp)
+    if(WIN32)
+        # (the fuzz program with RecompArch's manifest, UTF-8 as the code page, as the readers run in
+        # the program; the damaged_test without, as on Windows before 1903)
+        target_sources(recomparch_fuzz PRIVATE data/windows/recomparch.manifest)
+    endif()
     # (Linux: with the sanitizers when the compiler has them, so a read past a buffer is seen)
     if(NOT WIN32)
         include(CMakePushCheckState)
