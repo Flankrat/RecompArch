@@ -791,7 +791,8 @@ if(WIN32 OR LINUX)
     # system (runtime/ps3/lv2, libs, rsx), interpreted. For tests and for trying things out; not part of a package.
     file(GLOB RECOMP_PS3_LV2_SOURCES CONFIGURE_DEPENDS runtime/ps3/lv2/*.cpp runtime/ps3/libs/*.cpp runtime/ps3/rsx/*.cpp)
     add_executable(recomparch_ps3_run tools/ps3_run/main.cpp ${RECOMP_PS3_LV2_SOURCES} runtime/ps3/loader/ps3_file.cpp
-                                      runtime/ps3/ppu/ppu_run.cpp $<IF:$<BOOL:${WIN32}>,runtime/platform/win32/fiber.cpp,runtime/platform/linux/fiber.cpp>)
+                                      runtime/ps3/ppu/ppu_run.cpp $<IF:$<BOOL:${WIN32}>,runtime/platform/win32/fiber.cpp,runtime/platform/linux/fiber.cpp>
+                                      $<$<BOOL:${WIN32}>:runtime/platform/win32/stack_reserve.cpp>)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_ps3_run PRIVATE /EHsc /utf-8 /std:c++latest)
         target_compile_definitions(recomparch_ps3_run PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
