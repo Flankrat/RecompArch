@@ -117,7 +117,7 @@ int DecryptData(unsigned int mode, unsigned char *data, int *dataLen, int *align
 }
 
 // Requires sfoData to be padded with zeroes to the next 16-byte boundary (due to BuildHash)
-int UpdateHash(u8 *sfoData, int sfoSize, int sfoDataParamsOffset, int encryptmode) {
+int UpdateHash(u8 *sfoData, int sfoSize, int sfoDataParamsOffset, int encryptmode, const u8 *own11D0) {
 	int alignedLen = align16(sfoSize);
 	memset(sfoData + sfoDataParamsOffset, 0, 128);
 	u8 filehash[16];
@@ -132,7 +132,12 @@ int UpdateHash(u8 *sfoData, int sfoSize, int sfoDataParamsOffset, int encryptmod
 	// RecompArch: PPSSPP computes it with BuildHash in mode 2, 4 or 6 (4 for encryptmode & 2, 6 for & 4). Those modes
 	// always end in KIRK command 5 (the console's own fuse key), which isn't there, and PPSSPP's BuildHash then gives
 	// 16 bytes of 0x01 ("Kirk CMD5 missing"). The same result here, without running the steps before it.
-	memset(filehash, 0x1, 0x10);
+	// RecompArch: own11D0 (only for checking a save, PspSave_CheckSfoHash): the 11D0 hash the file already carries. A save
+	// made on a console has its real one there, and its 1220 and 11C0 hashes were computed over it.
+	if (own11D0)
+		memcpy(filehash, own11D0, 0x10);
+	else
+		memset(filehash, 0x1, 0x10);
 
 	// Copy 11D0 hash to param.sfo and set flag indicating it's there
 	memcpy(sfoData + sfoDataParamsOffset + 0x20, filehash, 0x10);

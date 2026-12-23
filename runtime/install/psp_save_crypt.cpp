@@ -110,8 +110,9 @@ PspSaveCrypt PspSave_Decrypt(int mode, const PspBytes& file, const uint8_t* game
 #endif
 }
 
-PspSaveCrypt PspSave_UpdateSfoHash(PspBytes& sfo, size_t paramsOffset, int encryptMode, const NamedKeys& keys,
-                                   std::vector<std::string>& missing)
+// own11D0: null when a save is written (PPSSPP's 0x01s at 0x20); the file's own 16 bytes there when one is checked
+static PspSaveCrypt UpdateSfoHash(PspBytes& sfo, size_t paramsOffset, int encryptMode, const NamedKeys& keys,
+                                  std::vector<std::string>& missing, const uint8_t* own11D0)
 {
     missing.clear();
 #if RECOMP_PLAYER_KEYS
@@ -124,7 +125,7 @@ PspSaveCrypt PspSave_UpdateSfoHash(PspBytes& sfo, size_t paramsOffset, int encry
     {
         PspKeySession session(keys, missing);
         psp_save_begin();
-        r = psp_savedata::UpdateHash(buf.data(), (int)size, (int)paramsOffset, encryptMode);
+        r = psp_savedata::UpdateHash(buf.data(), (int)size, (int)paramsOffset, encryptMode, own11D0);
         psp_save_end();
     }
     // PPSSPP's BuildHash answers a failed MAC with 16 bytes of 0x01 and success, so a missing value only shows in the
@@ -136,9 +137,15 @@ PspSaveCrypt PspSave_UpdateSfoHash(PspBytes& sfo, size_t paramsOffset, int encry
     }
     return missing.empty() ? PspSaveCrypt::WrongValues : PspSaveCrypt::MissingValues;
 #else
-    (void)sfo; (void)paramsOffset; (void)encryptMode; (void)keys;
+    (void)sfo; (void)paramsOffset; (void)encryptMode; (void)keys; (void)own11D0;
     return PspSaveCrypt::NotSupported;
 #endif
+}
+
+PspSaveCrypt PspSave_UpdateSfoHash(PspBytes& sfo, size_t paramsOffset, int encryptMode, const NamedKeys& keys,
+                                   std::vector<std::string>& missing)
+{
+    return UpdateSfoHash(sfo, paramsOffset, encryptMode, keys, missing, nullptr);
 }
 
 static uint32_t Le(const PspBytes& b, size_t at, int n)
@@ -204,7 +211,11 @@ PspSaveCrypt PspSave_CheckSfoHash(const PspBytes& sfo, const NamedKeys& keys, st
     long at = PspSave_SfoValueOffset(sfo, "SAVEDATA_PARAMS", 128);
     if (mode <= 0 || at < 0) return PspSaveCrypt::BadInput;
     PspBytes again = sfo;
-    PspSaveCrypt r = PspSave_UpdateSfoHash(again, (size_t)at, mode, keys, missing);
+    // The file's own 11D0 hash (0x20) stays in: a console-made save has its real, console-bound one there and its 1220
+    // and 11C0 hashes cover it; a save written by PPSSPP or us has the 0x01s there (rev-pss, 194-read.md FIX 1)
+    uint8_t own11D0[16];
+    std::memcpy(own11D0, sfo.data() + at + 0x20, 16);
+    PspSaveCrypt r = UpdateSfoHash(again, (size_t)at, mode, keys, missing, own11D0);
     if (r != PspSaveCrypt::Ok) return r;
     bool same = std::memcmp(again.data() + at + 0x10, sfo.data() + at + 0x10, 16) == 0;
     if (mode != 1) same = same && std::memcmp(again.data() + at + 0x70, sfo.data() + at + 0x70, 16) == 0;

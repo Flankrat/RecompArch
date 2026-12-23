@@ -11,6 +11,8 @@
 #include <set>
 #if RECOMP_PLAYER_KEYS
 #include "psp_decrypt/psp_key_slots.h"
+#include "psp_decrypt/psp_save_chnnlsv.h"   // BuildHash, to make a console-like PARAM.SFO by hand
+#include "psp_key_session.h"
 int psp_save_test_wiped(void);   // Core/HLE/sceChnnlsv.cpp
 #endif
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
@@ -254,6 +256,45 @@ void PspSaveTests(int& fails)
         CHECK(PspSave_UpdateSfoHash(sfo, at, mode, all, missing) == PspSaveCrypt::Ok);
         CHECK(PspSave_SfoMode(sfo) == mode);                             // the flags read back as PPSSPP reads them
         CHECK(PspSave_CheckSfoHash(sfo, all, missing) == PspSaveCrypt::Ok);
+        // A save made on a console (rev-pss's case C1, 194-read.md FIX 1): its 11D0 hash (0x20) is the console's own,
+        // not PPSSPP's 0x01s, and its 1220 and 11C0 hashes were computed over it, in PPSSPP's order (flags and 11D0 in,
+        // then 1220 with 0x10/0x70 still zero, then 11C0 over the 1220). Made by hand here with BuildHash, so the check's
+        // own code doesn't make its own test file. It must check as matching; a changed 11D0 byte must not.
+        {
+            size_t cat = 0;
+            PspBytes made = MadeUpParamSfo("DATA.BIN", h, cat);
+            const size_t size = made.size();
+            PspBytes buf((size + 15) & ~(size_t)15, 0);
+            std::memcpy(buf.data(), made.data(), size);
+            uint8_t* p = buf.data() + cat;
+            std::memset(p, 0, 128);
+            for (int i = 0; i < 16; i++) p[0x20 + i] = (uint8_t)(0xC3 + i * 7);   // made up, not 0x01s
+            p[0] = (uint8_t)(0x01 | ((mode & 6) << 4));
+            std::vector<std::string> noted;
+            int r1220 = 0, r11c0 = 0;
+            {
+                PspKeySession session(all, noted);
+                psp_save_begin();
+                uint8_t hh[16];
+                if (mode != 1)
+                {
+                    r1220 = psp_savedata::BuildHash(hh, buf.data(), (unsigned)size, (unsigned)buf.size(), mode == 3 ? 3 : 5, nullptr);
+                    std::memcpy(p + 0x70, hh, 16);
+                }
+                r11c0 = psp_savedata::BuildHash(hh, buf.data(), (unsigned)size, (unsigned)buf.size(), 1, nullptr);
+                std::memcpy(p + 0x10, hh, 16);
+                psp_save_end();
+            }
+            CHECK(r1220 == 0 && r11c0 == 0 && noted.empty());
+            PspBytes console(buf.begin(), buf.begin() + size);
+            CHECK(PspSave_SfoMode(console) == mode);
+            CHECK(PspSave_CheckSfoHash(console, all, missing) == PspSaveCrypt::Ok && missing.empty());
+            PspBytes other11D0 = console; other11D0[cat + 0x25] ^= 0x10;          // 11C0 covers the 11D0
+            CHECK(PspSave_CheckSfoHash(other11D0, all, missing) == PspSaveCrypt::WrongValues);
+            NamedKeys wrongMac = all; wrongMac["psp_kirk_vault_03"][3] ^= 1;
+            CHECK(PspSave_CheckSfoHash(console, wrongMac, missing) == PspSaveCrypt::WrongValues);
+            CHECK(AllSlotsWiped());
+        }
         CHECK(PspSave_SfoFileHash(sfo, "DATA.BIN", listed) && std::memcmp(listed, h, 16) == 0);
         CHECK(!PspSave_SfoFileHash(sfo, "DATA.BI", listed) && !PspSave_SfoFileHash(sfo, "NOPE.BIN", listed));
         CHECK(PspSave_Decrypt(mode, data, key, listed, all, back, missing) == PspSaveCrypt::Ok && back == plain);
