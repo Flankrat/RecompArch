@@ -58,8 +58,11 @@ def label_of(address):
 def needs_interpreter(insn):
     """Instructions left to the console's interpreter: the ones that change the processor's mode or call the
     system, and the ones no compiler writes"""
-    if not insn.regular or insn.op in ('MSR', 'SVC', 'SWP', 'SWPB', 'COP', 'UNDEF', 'BKPT'):
+    if insn.op in ('MSR', 'SVC', 'SWP', 'SWPB', 'COP', 'UNDEF', 'BKPT'):
         return True
+    if not insn.regular:
+        # (arithmetic with PC beside a shift by a register: what it does is known, semantics.py)
+        return insn.op not in isa.DATA_OPS or insn.rd == PC or insn.rs == PC
     return bool(insn.mem and insn.mem.user) or insn.op == 'MRS' and bool(insn.imm)
 
 

@@ -37,8 +37,9 @@ OPEN = {
 # instruction) and, where the two differ, NanoBoyAdvance 55b5cf0 and jsmolka's test programs (a7113b6):
 #   PC beside a register shift, and the PC value stored: + 12, both emulators.
 #   Halfwords at odd addresses: LDRH turns the aligned halfword by 8 bits, LDRSH gives the signed byte there. Both.
-#   C after MULS and its kin: ARM calls it meaningless. mGBA leaves it alone and so does this file; the
-#     real chip leaves a bit of its multiplier's inner state, which NanoBoyAdvance works out.
+#   C after MULS and MLAS: ARM calls it meaningless. Here it stays. The real chip leaves a bit of its multiplier's
+#     inner state (NanoBoyAdvance works it out); mGBA's ARM forms leave the carry of whatever shift came last, by
+#     accident, its Thumb form leaves C alone.
 #   STM with its base in the list, not first: the chip and NanoBoyAdvance store the moved address, as here. mGBA
 #     stores the old one, so an Advance game on mGBA goes through mGBA's own function (emit_blocks.py).
 #   Empty list: PC alone is moved and the base goes on by 64 bytes; mGBA goes up even for the forms that count down.

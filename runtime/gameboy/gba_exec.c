@@ -157,8 +157,17 @@ static void interpret(struct ARMCore* cpu)
     cpu->gprs[ARM_PC] += WORD_SIZE_ARM;
     LOAD_32(cpu->prefetch[1], cpu->gprs[ARM_PC] & cpu->memory.activeMask, cpu->memory.activeRegion);
     /* (condition 15 is "never" on this processor; mGBA's ARMTestCondition says "always") */
-    if (opcode >> 28 == 0xF || !ARMTestCondition(cpu, opcode >> 28)) cpu->cycles += 1 + (int32_t)cpu->memory.activeSeqCycles32;
-    else _armTable[((opcode >> 16) & 0xFF0) | ((opcode >> 4) & 0x00F)](cpu, opcode);
+    if (opcode >> 28 == 0xF || !ARMTestCondition(cpu, opcode >> 28))
+    {
+        cpu->cycles += 1 + (int32_t)cpu->memory.activeSeqCycles32;
+        return;
+    }
+    /* MULS and MLAS leave C as it was, as compiled code does. ARM calls C meaningless there; mGBA leaves the
+     * carry of the last shift anywhere before, which compiled code would have to keep up all the time for nobody.
+     * What matters is that a game does the same whether its code was compiled or not. */
+    const unsigned carry = cpu->cpsr.c;
+    _armTable[((opcode >> 16) & 0xFF0) | ((opcode >> 4) & 0x00F)](cpu, opcode);
+    if (UNLIKELY((opcode & 0x0FD000F0) == 0x00100090)) cpu->cpsr.c = carry;
 }
 static void host_step(GbaCtx* c, uint32_t at)
 {

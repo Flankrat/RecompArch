@@ -9,7 +9,7 @@
  *           the reference has done exactly as many instructions.
  * In both, the whole console (mGBA's save state: all memory, picture and sound units, timers, cartridge)
  * must be byte-equal at every picture and every few thousand instructions, and every picture and all
- * sound must be equal. No console file is used: both run mGBA's replacement for the system calls.
+ * sound must be equal. (One exception on purpose: reference_step below.) No console file is used: both run mGBA's replacement for the system calls.
  *
  * Usage: recomparch_gba_test [--roms <folder>] [--instructions N] [--only text] [--keys]
  *            [--pictures <folder>] [--missed <folder>] [--speed] [--force-fault]
@@ -109,6 +109,23 @@ static void side_listen(Side* s)
         for (size_t i = 0; i < n * 2; i++) s->sound = (s->sound ^ (uint16_t)samples[i]) * 0x100000001B3ull;
         s->samples += n;
     }
+}
+
+/* One instruction by mGBA's own loop. The one place where compiled code differs on purpose (gba_exec.c): C after
+ * MULS and MLAS stays as it was. The interrupt that may follow at once keeps a copy of the flags. */
+static void reference_step(struct ARMCore* cpu)
+{
+    const uint32_t opcode = cpu->prefetch[0];
+    if (cpu->executionMode == MODE_ARM && (opcode & 0x0FD000F0) == 0x00100090 && opcode >> 28 != 0xF)
+    {
+        const unsigned carry = cpu->cpsr.c, mode = cpu->cpsr.priv;
+        const uint32_t next = (uint32_t)cpu->gprs[ARM_PC] + WORD_SIZE_ARM;
+        ARMRun(cpu);
+        if (cpu->cpsr.priv == mode && (uint32_t)cpu->gprs[ARM_PC] == next) cpu->cpsr.c = carry;
+        else cpu->spsr.c = carry;
+        return;
+    }
+    ARMRun(cpu);
 }
 
 static void show(const char* who, const struct ARMCore* c)
@@ -289,9 +306,10 @@ int main(int argc, char** argv)
                 }
                 /* (the clock first, as in the loop: right after the start it has something to do) */
                 if (!n) while (r.b.cpu->cycles >= r.b.cpu->nextEvent) r.b.cpu->irqh.processEvents(r.b.cpu);
-                for (uint32_t k = 0; k < n; k++) ARMRun(r.b.cpu);
+                for (uint32_t k = 0; k < n; k++) reference_step(r.b.cpu);
                 r.steps += n;
                 compare_cpu(&r);
+                if (getenv("GBA_LOST") && (uint32_t)r.b.cpu->gprs[15] >= 0x08000000u + size) { fail(&r, "LOST"); break; }
                 if (r.failed) break;
                 if (r.a.gba->video.frameCounter != picture)
                 {
