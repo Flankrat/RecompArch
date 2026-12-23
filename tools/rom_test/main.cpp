@@ -112,7 +112,7 @@ int main()
     CHECK(!PlayStationShown() && !Rom_IsFile("Star Catcher (World).psexe") && Rom_IsFile("Sky Quest.gb"));
     CHECK(!Shown("nes") && !Rom_IsFile("Own Game (World).nes"));
     CHECK(Rom_Endings() == std::vector<std::string>({ "gb", "gbc", "md", "gen", "bin" }));   // (what the file dialogs offer)
-    CHECK(!Rom_IsFile("Star Catcher (World).nds"));   // (the DS is unfinished too, until a homebrew program has run in the hub)
+    CHECK(!Rom_IsFile("Star Catcher (World).nds"));   // (the DS is unfinished too: nothing can be touched in the hub yet)
 #ifdef _WIN32
     _putenv_s("RECOMP_UNFINISHED_CONSOLES", "1");
 #else

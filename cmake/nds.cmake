@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# ---------------------------------------------------------------- Nintendo DS (in preparation)
+# ---------------------------------------------------------------- Nintendo DS
 # recomp_nds: melonDS's console part, brought over for the DS only (runtime/nds/melonds, see its
 # README.txt), and RecompArch's side of it (runtime/nds). A library of its own, so that melonDS's
-# file names, defines and warnings stay out of the rest. Nothing but recomparch_nds_test uses it yet.
+# file names, defines and warnings stay out of the rest. The hub (not the Android app) and recomparch_nds_test link it.
 file(GLOB NDS_MELONDS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/runtime/nds/melonds/*.cpp ${CMAKE_SOURCE_DIR}/runtime/nds/melonds/NDSCart/*.cpp
      ${CMAKE_SOURCE_DIR}/runtime/nds/melonds/fatfs/*.c ${CMAKE_SOURCE_DIR}/runtime/nds/melonds/blip-buf/*.c)
 file(GLOB NDS_OURS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/runtime/nds/*.cpp)
