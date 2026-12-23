@@ -63,6 +63,23 @@ def run(toolkit, args):
     print(f'  ({time.time() - t:.0f} s)', flush=True)
 
 
+def add_recipe_targets(db, seed):
+    """Adds the recipe's call targets that the game's own database (an earlier build's) doesn't have
+    yet, so that a target found later reaches a game that was already built. What the game's own
+    runs recorded stays as it is."""
+    with open(db, encoding='utf-8') as f:
+        own = json.load(f)
+    with open(seed, encoding='utf-8') as f:
+        recipe = json.load(f)
+    have = {int(e['start'], 16) for e in own}
+    new = [e for e in recipe if int(e['start'], 16) not in have]
+    if new:
+        with open(db, 'w', encoding='utf-8') as f:
+            json.dump(sorted(own + new, key=lambda e: int(e['start'], 16)), f, indent=1)
+            f.write('\n')
+    return len(new)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('game')
@@ -103,6 +120,8 @@ def main():
         seed = os.path.join(recipe['_dir'], os.path.basename(db))
         if not os.path.exists(db) and os.path.exists(seed):
             shutil.copyfile(seed, db)
+        elif db == targets_db and os.path.exists(seed):
+            add_recipe_targets(db, seed)
     # The pipeline's own files (each step's output folder; the toolkit's defaults would be
     # <toolkit>/tools/<step>/output/, which a packaged kit must not be written to, and which
     # would also mix two games' files in one place).

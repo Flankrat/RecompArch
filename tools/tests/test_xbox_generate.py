@@ -6,6 +6,7 @@ tools/*/output/ folders (a packaged build kit stays read-only). The steps themse
   python -m unittest discover -s tools/tests      (from the repo root)
 """
 import importlib.util
+import json
 import os
 import shutil
 import sys
@@ -64,6 +65,45 @@ class PipelineFoldersTest(unittest.TestCase):
         self.assertEqual(merge[0], 'tools.recomp.icall_feedback')
         self.assertEqual(merge[merge.index('--functions') + 1],
                          os.path.join(self.out_root, 'sonicriders', 'pipeline', 'disasm', 'functions.json'))
+
+    def test_new_targets_of_the_recipe_reach_a_game_built_before(self):
+        db = os.path.join(self.out_root, 'sonicriders', 'icall_targets.json')
+        os.makedirs(os.path.dirname(db))
+        with open(os.path.join(ROOT, 'recipes', 'xbox', 'sonicriders', 'icall_targets.json'), encoding='utf-8') as f:
+            recipe = json.load(f)
+        # an earlier build's database: one target of its own, and one the recipe has too, seen in another way
+        own = {'start': '0x00012340', 'flags': 1, 'seen': 'resolved', 'source': 'icall-feedback'}
+        both = dict(recipe[5], flags=3, seen='both')
+        with open(db, 'w', encoding='utf-8') as f:
+            json.dump([own, both], f)
+        self.run_generate()
+        with open(db, encoding='utf-8') as f:
+            after = json.load(f)
+        self.assertEqual({e['start'] for e in after}, {e['start'] for e in recipe} | {own['start']})
+        self.assertEqual(len(after), len(recipe) + 1)
+        self.assertIn(own, after)
+        self.assertIn(both, after)
+        with open(db, 'rb') as f:
+            first = f.read()
+        self.run_generate()
+        with open(db, 'rb') as f:
+            self.assertEqual(f.read(), first)
+
+    def test_the_title_screens_steps_are_known(self):
+        # Sonic Riders (USA): the title screen's steps in the table at 0x0007F720 (the recompiler finds the tenth,
+        # 0x0007F61F, itself). Without 0x0007F2F3 the picture stayed black when nobody pressed anything.
+        with open(os.path.join(ROOT, 'recipes', 'xbox', 'sonicriders', 'icall_targets.json'), encoding='utf-8') as f:
+            known = {int(e['start'], 16) for e in json.load(f)}
+        for step in (0x7F09A, 0x7F0DD, 0x7F116, 0x7F127, 0x7F1FC, 0x7F240, 0x7F1BB, 0x7F2A3, 0x7F2F3):
+            self.assertIn(step, known)
+
+    def test_every_tracks_program_is_known(self):
+        # The game's table at 0x00211950 names one function for each track. 0x00114340 is Green Cave's: without it
+        # only rider, rings and items showed, on blue.
+        with open(os.path.join(ROOT, 'recipes', 'xbox', 'sonicriders', 'icall_targets.json'), encoding='utf-8') as f:
+            known = {int(e['start'], 16) for e in json.load(f)}
+        self.assertIn(0x114340, known)
+        self.assertIn(0x116CF0, known)
 
 
 if __name__ == '__main__':
