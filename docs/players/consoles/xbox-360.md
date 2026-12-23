@@ -15,8 +15,8 @@ Properties list the ones that are.
 Controllers...**, under **Xbox Controllers**. Kinect games are played with the controller too, or with
 a webcam or a real Kinect if you choose so: see [Kinect games](../controllers.md#kinect-games).
 
-**Saves.** Choose the game, then **Game > Open save folder**. There are
-[no automatic backups yet](../saves.md), so copy them now and then.
+**Saves.** Choose the game, then **Game > Open save folder**. They are
+[backed up for you](../saves.md#automatic-backups).
 
 **Good to know**
 
