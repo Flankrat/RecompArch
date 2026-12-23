@@ -4,8 +4,9 @@
 // Then discs with a header, a list of files and a first program, all made here: starting them, and what is refused.
 // No game, no console file, nothing of the small programs a real disc has behind its header.
 //   recomparch_saturn_disc_test                                      the tests
-//   recomparch_saturn_disc_test --play IMAGE [FRAMES [CODE [PICTURES]]]   for developers: runs a disc without a window and says how far it comes.
+//   recomparch_saturn_disc_test --play IMAGE [FRAMES [CODE [PICTURES [PRESSES [SAVES]]]]]   for developers: runs a disc without a window and says how far it comes.
 //       CODE: its compiled code (tools/saturn_sh2.py), or - for none; PICTURES: the first part of the names of the pictures it writes
+//       PRESSES: "frame:buttons hex,..." (each held 6 frames; "" none); SAVES: a folder whose backup.bkr is read at the start and written when the console saves
 #include "saturn/disc.h"
 #include "saturn/saturn.h"
 #include "saturn/sh2_asm.h"
@@ -560,6 +561,28 @@ int PlayDisc(int argc, char** argv)
     saturn::Callbacks c = Quiet();
     static int frame;
     c.log = [](void*, bool, const char* text) { std::printf("  frame %d: %s\n", frame, text); };
+    // a folder for the console's backup memory (backup.bkr, as the hub's): read at the start, written whenever the console saves
+    static std::string saves;
+    saves = argc > 7 ? argv[7] : "";
+    if (!saves.empty())
+    {
+        c.load = [](void*, saturn::SaveKind kind, void* data, size_t size) {
+            if (kind != saturn::SaveKind::Internal) return false;
+            FILE* in = std::fopen((saves + "/backup.bkr").c_str(), "rb");
+            if (!in) return false;
+            const bool whole = std::fread(data, 1, size, in) == size;
+            std::fclose(in);
+            std::printf("  backup memory read from the folder: %s\n", whole && saturn::SaveUsable(kind, data, size) ? "usable" : "NOT usable");
+            return whole;
+        };
+        c.save = [](void*, saturn::SaveKind kind, const void* data, size_t size) {
+            if (kind != saturn::SaveKind::Internal) return;
+            FILE* out = std::fopen((saves + "/backup.bkr").c_str(), "wb");
+            const bool whole = out && std::fwrite(data, 1, size, out) == size;
+            if (out) std::fclose(out);
+            std::printf("  frame %d: backup memory written (%zu bytes)%s\n", frame, size, whole ? "" : ": FAILED");
+        };
+    }
     saturn::Open(config, c);
     saturn::InsertDisc(disc);
     if (code && !saturn::UseCode(code)) std::printf("that compiled code is for another version\n");
