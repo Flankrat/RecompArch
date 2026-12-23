@@ -776,7 +776,7 @@ constexpr uint32_t Addiu(uint32_t rt, uint32_t rs, uint32_t v) { return 0x240000
 constexpr uint32_t Sw(uint32_t rt, uint32_t offset, uint32_t rs) { return 0xAC000000 | rs << 21 | rt << 16 | offset; }
 constexpr uint32_t Lw(uint32_t rt, uint32_t offset, uint32_t rs) { return 0x8C000000 | rs << 21 | rt << 16 | offset; }
 constexpr uint32_t J(uint32_t to) { return 0x08000000 | (to >> 2 & 0x3FFFFFF); }
-constexpr uint32_t SYSCALL = 0x0000000C, JR_RA = RA << 21 | 8, LOOP = 0x100100, NOTES = 0x200000, END = 0x80000200; // (END: test_kernel.cpp's END_PC)
+constexpr uint32_t SYSCALL = 0x0000000C, JR_RA = RA << 21 | 8, LOOP = 0x100100, NOTES = 0x200000, END = 0x80000200; // (END: runtime/ps2/system.cpp's END_PC)
 void WaitInLoop(ee::State* s) // the compiled "loop": time passes until both handlers have run, then the program ends
 {
     uint32_t count;
@@ -829,6 +829,58 @@ void TestAnswersEveryInterrupt()
     const uint64_t vif = machine.Peek32(NOTES), dma = machine.Peek32(NOTES + 4);
     Check(machine.Peek32(NOTES + 8) == 2 && vif && dma && (vif > dma ? vif - dma : dma - vif) < 1000,
           "both handlers are called at once: at " + std::to_string(vif) + " and " + std::to_string(dma));
+}
+// The program runs a game picture by picture (System::RunPicture), the tests in one go: both must be the same to the cycle. A program that
+// waits ten times for a semaphore its handler of the picture's pause signals, adds up timer 0 each time, and ends; and one nobody wakes.
+void TestInSteps()
+{
+    constexpr uint32_t T2 = 10, START = 0x100000, HANDLER = 0x100200, SEMA = 0x40, COUNT = 0x44, SUM = 0x48;
+    const auto addu = [](uint32_t rd, uint32_t rs, uint32_t rt) { return rs << 21 | rt << 16 | rd << 11 | 0x21; };
+    for (const bool woken : {true, false})
+    {
+        std::vector<uint32_t> code = {
+            Lui(T0, 0x1000), Li(T1, 0x80), Sw(T1, 0x10, T0),                                                        // timer 0 counts the bus clock
+            Li(V1, 64), Lui(A0, 0x18), SYSCALL, Lui(T0, NOTES >> 16), Sw(V0, SEMA, T0),                             // CreateSema
+            Li(V1, 16), Li(A0, hw::I_VBLANK), Lui(A1, 0x10), Ori(A1, A1, 0x200), Li(A2, 0), Li(A3, 0), SYSCALL,      // AddIntcHandler
+            Li(V1, woken ? 20 : 47), Li(A0, hw::I_VBLANK), SYSCALL};                                                // EnableIntc, or something harmless
+        const size_t again = code.size();
+        for (const uint32_t w : {Li(V1, 68), Lui(T0, NOTES >> 16), Lw(A0, SEMA, T0), SYSCALL, Lui(T0, 0x1000), Lw(T1, 0, T0), Lui(T0, NOTES >> 16), // WaitSema
+                                 Lw(T2, SUM, T0), addu(T2, T2, T1), Sw(T2, SUM, T0), Lw(T2, COUNT, T0), Addiu(T2, T2, 1), Sw(T2, COUNT, T0), Li(T1, 10)})
+            code.push_back(w);
+        code.push_back(0x14000000 | T2 << 21 | T1 << 16 | ((uint32_t)(again - code.size() - 1) & 0xFFFF)); // bne t2, t1, again
+        for (const uint32_t w : {0u, Li(V1, 4), SYSCALL}) // Exit
+            code.push_back(w);
+        code.resize((HANDLER - START) / 4);
+        for (const uint32_t w : {Li(V1, 0xFFBD), Lui(T0, NOTES >> 16), Lw(A0, SEMA, T0), SYSCALL, Li(V0, 0), JR_RA, 0u}) // iSignalSema
+            code.push_back(w);
+        std::vector<uint8_t> text_bytes(code.size() * 4), sema_bytes(24, 0);
+        std::memcpy(text_bytes.data(), code.data(), text_bytes.size());
+        sema_bytes[4] = 1; // at most one, none at the start
+        ps2::Segment text, sema;
+        text.address = START, text.data = text_bytes, text.memory_size = (uint32_t)text_bytes.size(), text.executable = true;
+        sema.address = 0x180000, sema.data = sema_bytes, sema.memory_size = 24;
+        ps2::Program program;
+        program.entry = START, program.segments = {text, sema};
+        TestMachine whole, steps;
+        const bool ran = whole.Run(program, nullptr, 100000000);
+        int pictures = 0;
+        bool goes_on = steps.Load(program, nullptr, 0);
+        while (goes_on && pictures < 100)
+        {
+            const uint64_t before = steps.Hardware().pictures;
+            goes_on = steps.RunPicture();
+            pictures++;
+            Check(steps.Hardware().pictures == before + (goes_on ? 1 : 0), "one half picture at a time");
+        }
+        const std::string is = whole.problem + "/" + steps.problem + ", " + std::to_string(pictures) + " pictures, " + std::to_string(whole.instructions) + "/" + std::to_string(steps.instructions);
+        if (woken)
+            Check(ran && steps.problem.empty() && pictures == 11 && whole.Peek32(NOTES + COUNT) == 10, "ten pictures waited for, then the end: " + is);
+        else
+            Check(!ran && whole.problem == steps.problem && whole.problem.find("nothing is left that could wake one") != std::string::npos && pictures == 1,
+                  "a program nobody can wake says so: " + is);
+        Check(whole.instructions == steps.instructions && whole.Peek32(NOTES + SUM) == steps.Peek32(NOTES + SUM) && whole.Peek32(NOTES + COUNT) == steps.Peek32(NOTES + COUNT),
+              "in steps as in one go: " + is);
+    }
 }
 } // namespace two_interrupts
 
@@ -1057,6 +1109,7 @@ int main(int argc, char** argv)
     TestGraphics();
     TestHardware();
     two_interrupts::TestAnswersEveryInterrupt();
+    two_interrupts::TestInSteps();
     TestCards();
     TestIoSide();
     std::printf("%d checks, %d failed\n", g_checks, g_failed);

@@ -38,6 +38,7 @@ namespace fs = std::filesystem;
 struct RaGame
 {
     const RaHost* host = nullptr;
+    std::vector<uint8_t> file; // the program's file: `program` only points into it
     ps2::Program program;
     fs::path folder, card; // the program's own files; the memory card's file
     const Ps2Library* code = nullptr;
@@ -48,6 +49,8 @@ struct RaGame
     bool ended = false;
     int result = RA_OK;
     std::string line, told; // what the program prints, until a line is full; the last trouble with the card
+    double run_s = 0, show_s = 0; // time spent on running the console and on its pictures, for the log
+    uint64_t fields = 0;
 };
 
 namespace
@@ -180,9 +183,11 @@ void CardTrouble(RaGame* g, ps2::System& c)
 }
 void SayCompiled(RaGame* g, const ps2::System& c)
 {
-    char text[160];
-    std::snprintf(text, sizeof text, "%llu instructions, %.4f %% of them interpreted", (unsigned long long)c.instructions,
-                  c.instructions ? 100.0 * (double)c.interpreted / (double)c.instructions : 0.0);
+    const double n = (double)std::max<uint64_t>(1, g->fields);
+    char text[240];
+    std::snprintf(text, sizeof text, "%llu instructions, %.4f %% of them interpreted; a half picture took %.1f ms to run and %.1f ms to show (16.7 ms are there)",
+                  (unsigned long long)c.instructions, c.instructions ? 100.0 * (double)c.interpreted / (double)c.instructions : 0.0, g->run_s * 1000 / n,
+                  g->show_s * 1000 / n);
     Say(g, RA_LOG_INFO, text);
 }
 
@@ -215,9 +220,13 @@ void Play(RaGame* g)
             console = Begin(g);
             due = Clock::now();
         }
+        const Clock::time_point begin = Clock::now();
         runs = console->RunPicture();
+        const Clock::time_point ran = Clock::now();
         CardTrouble(g, *console);
         Show(g, *console);
+        g->run_s += std::chrono::duration<double>(ran - begin).count(), g->show_s += std::chrono::duration<double>(Clock::now() - ran).count();
+        g->fields++;
         // the console's own speed; after a long stop (the computer slept, say) it doesn't try to catch up
         due += std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(FIELD));
         const Clock::time_point now = Clock::now();
@@ -271,14 +280,14 @@ RaGame* Open(const RaHost* host, const RaGameInfo* game, char* err, size_t err_s
         return fail("the file could not be opened");
     if (size > 64u << 20)
         return fail("the file is too big for a PlayStation 2 program");
-    std::vector<uint8_t> bytes((size_t)size);
-    std::ifstream in(file, std::ios::binary);
-    if (!in.read(reinterpret_cast<char*>(bytes.data()), (std::streamsize)bytes.size()))
-        return fail("the file could not be read");
     auto g = std::make_unique<RaGame>();
     g->host = host;
+    g->file.resize((size_t)size);
+    std::ifstream in(file, std::ios::binary);
+    if (!in.read(reinterpret_cast<char*>(g->file.data()), (std::streamsize)size))
+        return fail("the file could not be read");
     std::string error;
-    if (!ps2::ReadProgram(bytes, g->program, error))
+    if (!ps2::ReadProgram(g->file, g->program, error))
         return fail(error);
     char saves[4096];
     if (host->path(host, RA_PATH_SAVES, saves, sizeof saves) != RA_OK)
