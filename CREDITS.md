@@ -353,20 +353,24 @@ xboxrecomp's MIT-licensed `templates/new-game` (its licence is in `cores/xbox/LI
 `cores/xbox/toolkit/` holds RecompArch's own reader of an Xbox program's header (MIT), which takes
 the place of xboxrecomp's and keeps its interface, and the kernel's names from nxdk (CC0-1.0).
 `cores/xbox/kernel/` holds RecompArch's own kernel functions and the seam to them (MIT) and nxdk's list of exports (CC0-1.0).
-The functions (`xk_group1.c`, `xk_group3.c`) were written in a closed folder, from a note on what the console does, by a
+The functions (`xk_group1.c` to `xk_group5.c`) were written in a closed folder, from a note on what the console does, by a
 writer who hadn't seen xboxrecomp's. The notes took facts, no code and no text, from: nxdk's headers (CC0-1.0) and
 libraries (MIT); Microsoft's public driver documentation (CC BY 4.0); Microsoft's Open Specification
 [MS-ERREF] (codes and names of status values; the error number that belongs to each was asked of a running Windows)
 and, for one of these numbers, [MS-CIFS];
-FIPS 180-4 and RFC 2104; the results in Cxbx-Reloaded's `xbox_kernel_test_suite` (GPL-3.0) and one behaviour from
-Cxbx-Reloaded (GPL-2.0-or-later); and xboxdevwiki.net with the Xbox-Linux project's description of the management chip.
+FIPS 180-4 and RFC 2104; Intel's software developer's manual (the processor's floating point state); the results in
+Cxbx-Reloaded's `xbox_kernel_test_suite` (GPL-3.0) and one behaviour from Cxbx-Reloaded (GPL-2.0-or-later); xemu's
+behaviour (facts only, no code); and xboxdevwiki.net with the Xbox-Linux project's description of the management chip.
+One piece is code, not facts: the table of the 29 display modes in `xk_group5.c` comes from nxdk under its MIT licence;
+its credit stands over the table, and nxdk's MIT text is `cores/xbox/kernel/NXDK-MIT.txt`, also in the packages' licences.
+`xk_host.c` (what these functions ask of the PC) and `xk_seam.c` are RecompArch's own, written by the fitter.
 The patches in `cores/xbox/patches/` are changes to xboxrecomp's files and carry those files'
 licences: `0001-raster-depth-plane`, `0002-self-suspend-early-resume`, `0003-raster-stencil`,
 `0006-present-hook`, `0008-kernel-log-path`, `0009-posix-get-thread-id` (the thread ID on
 Linux, batch 11), `0010-mingw-xaudio2-default-library` (the MinGW-w64 build's link),
 `0011-guest-priorities-above-the-host-s-ordinary-threads` (a title's workers get the processor on
-a busy PC), `0030-leave-out-what-no-game-uses`, `0050-ask-our-own-kernel-functions-first` and
-`0051-directory-object-argument-sizes` change xboxrecomp's own files (MIT), and so do the
+a busy PC), `0030-leave-out-what-no-game-uses`, `0050-ask-our-own-kernel-functions-first`,
+`0051-directory-object-argument-sizes` and `0052-tell-what-guest-memory-is-there` change xboxrecomp's own files (MIT), and so do the
 single comment lines in `cores/xbox/toolkit-edits.json`;
 `0004-mute-opens-no-audio-device`, `0005-meter-the-final-mix` and `0007-apu-mix-sink` change
 `src/apu/apu_core.c`, which comes from xemu, so those patches are under LGPL-2.1-or-later like

@@ -74,6 +74,8 @@ if(NOT RECOMP_CORE_PLAYER_BUILD)
     endif()
     configure_file("${CMAKE_CURRENT_SOURCE_DIR}/toolkit/LICENSES/ADPCM-XQ.txt" "${RECOMP_XBOX_OUT_DIR}/licenses/ADPCM-XQ-LICENSE.txt" COPYONLY)
     configure_file("${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" "${RECOMP_XBOX_OUT_DIR}/licenses/RecompArch-xbox-LICENSE.txt" COPYONLY)
+    # nxdk's MIT text: kernel/xk_group5.c holds nxdk's table of display modes
+    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/kernel/NXDK-MIT.txt" "${RECOMP_XBOX_OUT_DIR}/licenses/nxdk-MIT-LICENSE.txt" COPYONLY)
 endif()
 # Indirect-call feedback (xboxrecomp src/kernel/icall_feedback.c) in the toolkit's libraries
 # and every game: the program records where the game's indirect calls go (host/main.c writes
