@@ -561,6 +561,46 @@ void CardsWhole(const fs::path& root)
         s.Stop();
         Check(SaveOnDisk() == before, ("and in the file" + which).c_str());
     }
+    // the same program from a disc: its card follows the same rules
+    {
+        using namespace make_ps1_disc;
+        s_hub.two = false;
+        s_hub.game = root / "FromDisc";
+        const fs::path install = s_hub.game / "game", image = install / "image" / "saver.iso";
+        const auto put = [&](uint32_t rest) {
+            Data iso;
+            for (const Data& s : Volume({ { "SYSTEM.CNF", Text("BOOT = cdrom:\\SAVER.EXE;1") }, { "SAVER.EXE", Saver(0, rest) } })) Add(iso, s);
+            Write(image, iso);
+        };
+        put(24000000);
+        int64_t last = 0;
+        int torn = 0, none = 0;
+        for (int n = 0; n < 12; n++)
+        {
+            Fast(n % 2 != 0);
+            Session s;
+            Check(s.Open(install, "", image), "a disc with a program that saves opens");
+            s.Start();
+            WaitPictures(20 + random() % 150);
+            if (n % 4 == 2) s.family->reset(s.game);
+            s.Stop();
+            const int64_t now = Turn(SaveOnDisk(), 0);
+            torn += now < 0, none += now == 0 && last != 0, last = now;
+        }
+        Check(torn == 0 && none == 0 && last > 0, "a disc stopped 12 times while a card is written: always a whole save");
+        const std::vector<uint8_t> before = SaveOnDisk();
+        put(1000);   // (never through at Stop: the save from before stays)
+        Fast(false);
+        s_hub.log.clear();
+        {
+            Session s;
+            s.Open(install, "", image);
+            s.Start();
+            WaitPictures(100);
+            s.Stop();
+        }
+        Check(SaveOnDisk() == before && s_hub.log.find("still saving") != std::string::npos, "a disc's save that isn't through: the one from before stays");
+    }
     s_hub.two = false;
     Fast(false);
 }

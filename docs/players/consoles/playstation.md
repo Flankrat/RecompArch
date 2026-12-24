@@ -3,14 +3,20 @@
 | | |
 |---|---|
 | **Works on** | Windows and Linux. Not on Android yet |
-| **Your game as** | A homebrew program as one file, `.psexe` or `.ps-exe` |
+| **Your game as** | A disc image (`.cue` with its `.bin` files, `.chd`, `.iso`), or a program as one file (`.psexe`, `.ps-exe`) |
 | **Key or system file** | None, no BIOS either |
 | **Building** | Usually under a minute, once |
-| **New games** | Any homebrew program can be tried. Disc games don't work yet |
+| **New games** | Any disc or program can be tried, but only homebrew has been tested |
 
-**Disc games don't work yet**: RecompArch can't install a PlayStation disc. If you pick one, it tells you so.
-What works is homebrew: programs people wrote for the console themselves. This console is new in RecompArch
-and still experimental. If a program does something odd, please [send a report](../problems.md).
+**Only homebrew has been tested**, from discs and as single programs: things people wrote for the console
+themselves. Nobody has tried a bought game yet, so yours may not start, or may stop on the way. This console is
+new in RecompArch and still experimental. If a game does something odd, please [send a report](../problems.md).
+
+**Discs.** With a `.cue`, keep its `.bin` files beside it and pick the `.cue`. For a game of several discs, put them
+beside each other with the number in brackets: `Game (Disc 1).cue`, `Game (Disc 2).cue`. They are installed together,
+but **you can't change the disc while a game runs yet**, so such a game can't go past its first disc. RecompArch
+doesn't get round copy protection: a game that looks for its original disc may stop. A homebrew disc without the
+PlayStation's licence text starts, but can't read more files from the disc, just as in a real console.
 
 **Controls.** Up to two players, with PC controllers in ports 1 and 2. The four buttons lie where
 they do on the console.
@@ -26,8 +32,9 @@ they do on the console.
 To change buttons, use **Options > Controllers...**, under **Xbox Controllers**.
 
 **Saves.** The memory card is one `.sav` file in the game's save folder (**Game > Open save folder**).
-Every program has a card of its own. The second slot is empty at first. To put a card in, turn on
+Every game has a card of its own; the discs of one game share it. The second slot is empty at first. To put a card in, turn on
 **Memory card in slot 2** and start the program again. Both cards are kept in the same file.
+If you stop in the middle of a save, the game runs on unseen for up to two seconds to finish it.
 
 **Good to know**
 
