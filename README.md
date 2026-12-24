@@ -50,11 +50,8 @@ These are in the hub and can be played:
 The PlayStation can already install, build and play programs in the hub, but it stays hidden there
 until it's further along (developers can show it with `RECOMP_UNFINISHED_CONSOLES=1`).
 
-The rest are still in progress, and the hub doesn't offer them yet. Homebrew runs in our tests on
-the Nintendo DS, Saturn, Dreamcast, PSP, PS3 and Wii U. The PS2,
-PS Vita and Virtual Boy are further back: they run small test programs and draw their first
-pictures. The 3DS can read a game file and translate its code, but no game runs on it yet, and
-the WonderSwan is only a processor so far.
+Others are still in progress, and the hub doesn't offer them yet. Those that are in the program already
+are marked "hidden until finished" in the [table of cores](#one-core-per-console-family) further down.
 
 ## Platforms
 
