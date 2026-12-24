@@ -20,6 +20,7 @@
 #include "mods/code_mods.h"
 #include "mods/mods.h"
 #include "platform/platform.h"
+#include "platform/save_file.h"
 #include "platform/utf8_path.h"
 #include "ios/host_utf8.h"
 #include "region.h"
@@ -237,6 +238,31 @@ static void TestLibrary()
     WriteHostFile(Platform_UserDir() / "library_reading.txt", reading + "\n");
     CHECK(scan().empty() && s_opened == 0 && Library_Crashed() == std::vector<fs::path>{ image });
     CHECK(scan().empty() && s_opened == 0);
+
+    // The program ends, or the disk is full, while the hub's two lists are written: the old ones stay whole
+    // (looked at in that moment: the new text is written, but not yet in the old one's place)
+    static const fs::path list = Platform_UserDir() / "library.txt", cache = Platform_UserDir() / "library_cache.txt";
+    static std::string listBefore, cacheBefore;
+    static int writes, whole;
+    listBefore = ReadHostFile(list);
+    cacheBefore = ReadHostFile(cache);
+    writes = whole = 0;
+    g_saveFileFailClose = [](const fs::path&) {
+        writes++;
+        whole += ReadHostFile(list) == listBefore && ReadHostFile(cache) == cacheBefore;
+        return true;
+    };
+    Library_SetFolders({}, false);
+    CHECK(writes > 0 && whole == writes && ReadHostFile(list) == listBefore && !fs::exists(PathShown(list) + ".tmp"));
+    writes = whole = 0;
+    WriteHostFile(dir / "second.iso", "GALE01 made up");
+    CHECK(scan().size() == 1);   // (the scan itself goes on without its cache)
+    CHECK(writes > 0 && whole == writes && ReadHostFile(cache) == cacheBefore);
+    g_saveFileFailClose = nullptr;
+    CHECK(scan().size() == 1 && s_opened == 1);   // (the second file wasn't noted: opened again, then noted)
+    CHECK(scan().size() == 1 && s_opened == 0);
+    Library_SetFolders({}, false);
+    CHECK(Library_Folders().empty() && !Library_Subfolders());
     Library_Stop();
 }
 
