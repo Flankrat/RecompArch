@@ -247,18 +247,23 @@ class BlockWriter:
             back = '' if self.fw.prog.variant.skipped_slot_costs else f'MIPS_CYCLES(s, -{cost(slot)}); '
             self.lines += [f'if (!taken) {{ {back}{" ".join(self._go(b.end, True))} }}', *slot_pc]
             self._run(slot, UNKNOWN, 0, 1)
-            self.lines += self._go(b.target)
+            self.lines += self._again() + self._go(b.target)
             return self.lines
         self.lines += slot_pc
         self._run(slot, UNKNOWN, 0, 1)
         self._overlap_done()
         if b.kind == 'branch':
-            self.lines += ['if (taken) {', *self._go(b.target), '}', *self._go(b.end, True)]
+            self.lines += ['if (taken) {', *self._again(), *self._go(b.target), '}', *self._go(b.end, True)]
         elif b.kind in ('jump', 'call'):
             self.lines += self._go(b.target)
         else:
             self.lines += self._go_reg(b.table)
         return self.lines
+
+    def _again(self):
+        """Before a branch back to its own block's start: what the console wants done there."""
+        again = self.fw.prog.variant.again
+        return again(self) if again and self.block.target == self.block.start else []
 
     def _flag(self):
         return ['MIPS_TO_INTERPRETER(s);'] if self.interpret_next else []
