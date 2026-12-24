@@ -348,7 +348,9 @@ void Family(const fs::path& root)
     s_hub.game = root / "Shades";
     fs::create_directories(s_hub.game / "saves");
     Write(s_hub.game / "game" / kRetroGameFile, Whole(family_mono));
-    Write(s_hub.game / "saves" / "Shades.sav", own);
+    Bytes both(kSave, 0);
+    both.insert(both.end(), own.begin(), own.end());
+    Write(s_hub.game / "saves" / "Shades.sav", both);
     {
         Session m;
         Check(m.Open(s_hub.game / "game"), "opens a game without colours on the first WonderSwan");
@@ -360,12 +362,14 @@ void Family(const fs::path& root)
             s_hub.settings["ws.shades"] = "screen";
         }
         f->apply_settings(m.game);
-        WaitPictures(5);
+        WaitPictures(45);   // (and the save is written)
         std::lock_guard g(s_hub.lock);
         const uint32_t light = s_hub.Dot(0, 0), dark = s_hub.Dot(8, 8);
         Check(light != 0xFFFFFF && dark && (light >> 8 & 255) > (dark >> 8 & 255) + 100 && (light >> 8 & 255) > (light & 255), "or like its screen");
     }
-    Check(Read(s_hub.game / "saves" / "Shades.sav") == own, "nothing changed, so the save file is as it was");
+    now = Read(s_hub.game / "saves" / "Shades.sav");
+    Check(now.size() == kSave + 0x800 && Word(now, 0) == 1 && std::equal(own.begin(), own.end(), now.begin() + kSave),
+          "its own memory is smaller: the rest of a Color's stays in the file");
     s_hub.settings["ws.shades"] = "";
     s_hub.game = root / "Counter";
     {
@@ -514,6 +518,39 @@ void Library(const fs::path& root)
     Check(seen < 75.47 + 8, "and never faster than that");
 }
 
+// When recompiled code may run, and when it has to come back: make_family.py's rules() says what each number is
+void Rules(const fs::path& root)
+{
+    s_hub.settings.clear();
+    s_hub.pad = {};
+    s_hub.mash = false;
+    const Bytes game = Whole(family_rules);
+    const Result plain = Fast(root, game, "", 60), quick = Fast(root, game, WS_TEST_LIBRARY_RULES, 60);
+    Check(quick.notices.empty() && Share(quick.status) > 60, "the rules' game runs compiled");
+    if (Share(quick.status) <= 60) std::printf("  %s\n%s%s", quick.status.c_str(), quick.notices.c_str(), quick.log.c_str());
+    for (const Result* r : { &plain, &quick })
+    {
+        const auto is = [&](size_t at, unsigned low, unsigned high, const char* what) {
+            const unsigned v = Word(r->save, at);
+            Check(v >= low && v <= high, what);
+            if (v < low || v > high) std::printf("  %s: %04X, not %04X to %04X\n", r == &plain ? "interpreted" : "compiled", v, low, high);
+        };
+        is(0x00, 1, 1, "the rules' game comes to its end");
+        is(0x10, 0x1111, 0x1111, "the first bank's code");
+        is(0x12, 0x2222, 0x2222, "the second bank's at the same address");
+        is(0x14, 0x0203, 0x0203, "code knows its offset");
+        is(0x16, 0x0103, 0x0103, "also when the same bytes have another");
+        is(0x18, 66, 100, "the serial line's interrupt comes when the byte is sent (800 clocks, 8 to 12 a round)");
+        is(0x1A, 0, 2, "and at once when it was ready before");
+        is(0x1C, 1000, 4500, "a picture's rounds, with sound copies in between");
+        is(0x1E, 100 - 40 + 2, 100 - 40 + 2 * 18, "after a bank switch the bytes fetched before still run, then the new ones");
+        is(0x20, 0x100C, 0x100C, "a function goes on in the next bank");
+        is(0x22, 0x200C, 0x200C, "but in the small windows in whatever the other one shows");
+        is(0x24, 0x87, 0x87, "port A0");
+    }
+    Check(plain.save == quick.save && plain.seen == quick.seen && plain.heard == quick.heard, "all of it to the round as the interpreter does");
+}
+
 #ifdef __linux__
 // The disk is full: what would be the new save ends in a device that takes nothing. The old save stays, and the player hears it.
 void FullDisk(const fs::path& root)
@@ -631,7 +668,10 @@ int Play(int argc, char** argv)
             s.family->start(s.game);
             const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
             const std::string list = Text(s_hub.game / kRetroMissedFile);
-            const Bytes save = Read(s_hub.game / "saves" / "Play.sav");
+            Bytes save = Read(s_hub.game / "saves" / "Play.sav");
+            const Bytes game = Read(file);
+            if (game.size() > 3 && game[game.size() - 3] == 1 && save.size() % kSave >= 19)   // (without the clock's part: no two runs start at the same time)
+                save.erase(save.begin() + (std::ptrdiff_t)(save.size() / kSave * kSave), save.begin() + (std::ptrdiff_t)(save.size() / kSave * kSave + 19));
             uint64_t kept = 7;
             Sum(kept, save.data(), save.size());
             std::printf("%llu pictures %016llX, sound %llu %016llX loud %llu, save %zu %016llX\n%.0f a second, %zu lines in the list\n%s%s",
@@ -664,6 +704,7 @@ int main(int argc, char** argv)
 #endif
     Family(root);
     Library(root);
+    Rules(root);
 #ifdef __linux__
     FullDisk(root);
 #endif

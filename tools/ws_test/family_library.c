@@ -9,6 +9,9 @@
 #define EXPORT __attribute__((visibility("default")))
 #endif
 
+#ifdef WS_TEST_RULES /* the second game's */
+#define ws_library ws_rules
+#endif
 const WsGame* ws_library(uint32_t abi);
 EXPORT const WsGame* recomp_ws_game(uint32_t abi)
 {

@@ -270,6 +270,7 @@ static void Greys()
         0xBF, 0x00, 0x20, 0xB9, 0x08, 0x00, 0xF3, 0xAB,                                     // tile 0: colour 0
         0xC7, 0x06, 0x02, 0x10, 0x01, 0x00,                                                 // the second place: tile 1
         0xB8, 0x33, 0x0F, 0xB9, 0x08, 0x00, 0xF3, 0xAB,                                     // in which colours 0, 1, 2, 3 stand side by side
+        0xE4, 0xA0, 0xA2, 0x30, 0x04,                                                       // in al, A0h / mov [0430], al
         0xB0, 0x02, 0xE6, 0x07, 0xB0, 0x01, 0xE6, 0x00, 0xEB, 0xFE,                         // show it / for ever
     };
     Bytes rom = Program(false);
@@ -283,10 +284,25 @@ static void Greys()
         if (!m) return;
         for (int k = 0; k < 4; k++) ws_machine_frame(m, 0);
         const uint16_t* p = ws_machine_picture(m) + 224 * 3;
+        // (port A0 says which console it is)
+        CHECK(ws_machine_peek(m, 0x430) == (model == WS_COLOR ? 0x83 : 0x81), "model %d: port A0 is %02X", model, ws_machine_peek(m, 0x430));
         CHECK(!ws_machine_in_colour(m) && p[0] == 0xFFF && p[8] == p[0] && p[10] < p[8] && p[12] < p[10] && p[14] < p[12] && p[14] == 0,
               "model %d: %03X | %03X %03X %03X %03X", model, p[0], p[8], p[10], p[12], p[14]);
         ws_machine_free(m);
     }
+}
+
+// The first WonderSwan can't play a game made for the Color alone: that gets a Color whatever was asked for
+static void ColorAlone()
+{
+    const Bytes rom = Program(true);
+    const char* why = nullptr;
+    WsMachine* m = ws_machine_new(rom.data(), rom.size(), nullptr, 0, WS_MONO, &why);
+    CHECK(m != nullptr, "a Color game: %s", why ? why : "?");
+    if (!m) return;
+    for (int k = 0; k < 4; k++) ws_machine_frame(m, 0);
+    CHECK(ws_machine_in_colour(m), "a Color game without colours");
+    ws_machine_free(m);
 }
 
 // A part handed in without a name or without its bytes is left out, not read
@@ -335,6 +351,7 @@ int main(int argc, char** argv)
     SpriteCount();
     Outputs();
     Greys();
+    ColorAlone();
     BadFiles();
     printf("%d of %d checks passed\n", g_done - g_bad, g_done);
     if (g_bad) return 1;

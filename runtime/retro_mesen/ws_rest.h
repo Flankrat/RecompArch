@@ -29,13 +29,13 @@ class WsTimer;
 struct V30Block;
 // RecompArch's V30MZ on MesenCE's memory. The processor counts its own time (Cpu.cycles) and runs ahead of the other chips
 // inside an instruction; CatchUp lets them follow. Where one of them stops the processor (copies, sound samples), it gets later.
-// Recompiled code runs ahead further: up to the next cycle at which a chip could ask for an interrupt (Quiet).
+// Recompiled code runs ahead further: up to the next cycle at which a chip could ask for an interrupt or take time (Quiet).
 class WsCpu
 {
 public:
     WsCpu(Emulator* emu, WsConsole* console, WsMemoryManager* memory);
     void Exec(); // one instruction, or a stretch of recompiled code
-    void Wire(WsPpu* ppu, WsDmaController* dma, const vector<uint8_t>& rom); // once the other chips are there
+    void Wire(WsPpu* ppu, WsDmaController* dma, WsSerial* serial, const vector<uint8_t>& rom); // once the other chips are there
     uint32_t SetCode(const V30Block* blocks, uint32_t count);
     void Mapped(); // what the processor sees where may have changed
     void (*OnMissed)(void* user, uint32_t place, uint16_t ip) = nullptr;
@@ -71,6 +71,7 @@ private:
     WsConsole* _console;
     WsPpu* _ppu = nullptr;
     WsDmaController* _dma = nullptr;
+    WsSerial* _serial = nullptr;
     const uint8_t* _rom = nullptr;
     uint32_t _rom_size = 0;
     Bus _bus = {};

@@ -58,9 +58,9 @@ WsCpu::WsCpu(Emulator*, WsConsole* console, WsMemoryManager* memory) : _memory(m
     Cpu.user = &_bus;
     v30_flush(&Cpu);
 }
-void WsCpu::Wire(WsPpu* ppu, WsDmaController* dma, const vector<uint8_t>& rom)
+void WsCpu::Wire(WsPpu* ppu, WsDmaController* dma, WsSerial* serial, const vector<uint8_t>& rom)
 {
-    _ppu = ppu, _dma = dma, _rom = rom.data(), _rom_size = (uint32_t)rom.size();
+    _ppu = ppu, _dma = dma, _serial = serial, _rom = rom.data(), _rom_size = (uint32_t)rom.size();
     Mapped();
 }
 void WsCpu::Mapped()
@@ -152,15 +152,22 @@ void WsCpu::Out(uint32_t port, uint32_t value, bool word)
 // comparisons only (built with -DWS_TRACE_OPS): called before every step that isn't asleep, to print where it is
 void (*ws_trace_op)(const V30*) = nullptr;
 #endif
-// How long nothing can ask for an interrupt, in cycles from _now, at least 1. The picture chip counts lines, their timer and
-// the pictures in two of a line's 256 cycles; those are where all interrupts come from but the serial line's, which is asked for
-// at any time. Sound copies take the processor's time away whenever one is due. With one of these on, it goes step by step.
+// How long nothing can ask for an interrupt or take the processor's time, in cycles from _now, at least 1. The picture chip counts
+// lines, their timer and the pictures in two of a line's 256 cycles; those are where all interrupts come from but the serial line's,
+// which is due so many clocks after a byte was sent (WsSerial::UpdateState).
 uint64_t WsCpu::Quiet()
 {
-    if (_dma->GetState().SdmaEnabled || (_memory->GetState().EnabledIrqs & (uint8_t)WsIrqSource::UartSendReady))
-        return 1;
     const uint32_t cycle = _ppu->GetCycle();
-    return cycle <= 224 ? 225 - cycle : 256 - cycle;
+    uint64_t quiet = cycle <= 224 ? 225 - cycle : 256 - cycle;
+    if (_dma->GetState().SdmaEnabled) // a sample is copied at clock 116 of the sound chip's 128, which are a line's, or one behind
+        quiet = std::min<uint64_t>(quiet, cycle % 128 < 114 ? 114 - cycle % 128 : cycle % 128 < 118 ? 1 : 128 + 114 - cycle % 128);
+    const WsSerialState& line = _serial->GetState();
+    if (line.HasSendData && (_memory->GetState().EnabledIrqs & (uint8_t)WsIrqSource::UartSendReady))
+    {
+        const uint64_t sent = line.SendClock + (line.HighSpeed ? 800 : 3200) + 1;
+        quiet = std::min<uint64_t>(quiet, sent > _now ? sent - _now : 1);
+    }
+    return quiet;
 }
 // Where in the cartridge's file the processor is; false: not in it
 bool WsCpu::Place(uint32_t& place) const
@@ -227,6 +234,8 @@ void WsCpu::Exec()
 {
     const uint64_t from = Cpu.cycles;
     Cpu.irq = !_off && _memory->HasPendingIrq();
+    // (from here, not from behind an interrupt: that may take the console over the end of a picture, where RunFrame has to stop)
+    const uint64_t until = _now + Quiet();
     // an interrupt is taken here, not in v30_step, so that its handler's first instruction can already be recompiled code
     if (Cpu.irq && Cpu.intf && Cpu.quiet_irq != Cpu.cycles)
     {
@@ -246,9 +255,7 @@ void WsCpu::Exec()
             who = &Time.in_ram;
         else
         {
-            Cpu.limit = _now + Quiet();
-            if (_dma->GetState().SdmaEnabled) // (every instruction by itself, wherever the chips are)
-                Cpu.limit = Cpu.cycles + 1;
+            Cpu.limit = until;
             const V30Block* b = Cpu.repeating || Cpu.q_cs != Cpu.s[V30_CS] ? nullptr : Find(place);
             if (b && v30_can_enter(&Cpu) && QueueIsRight())
             {
@@ -372,7 +379,7 @@ WsConsole::WsConsole(const uint8_t* file, size_t length, const std::map<string, 
     for (uint16_t k = 0; k < 32; k++)
         _memory->InternalWritePort(0x20 + k, four[k % 2 * 2] | four[k % 2 * 2 + 1] << 4, false);
 #ifndef WS_MESEN_CPU
-    _cpu->Wire(_ppu.get(), _dma.get(), _rom);
+    _cpu->Wire(_ppu.get(), _dma.get(), _serial.get(), _rom);
 #endif
 }
 WsConsole::~WsConsole() = default;
