@@ -130,6 +130,7 @@ console's system. The first memory card is kept in the game's `saves/` folder; t
 Homebrew only: a readable program file that ends in `.elf`. No firmware, no key. Commercial games
 don't run, and packages (`.pkg`) and locked programs (`.self`, `EBOOT.BIN`) can't be installed. More in the
 [PlayStation 3 guide](consoles/playstation-3.md).
+
 ## The red and green rows in Settings
 
 You'll see key file rows in two places: the **Key files** window (first start, or **Options >
