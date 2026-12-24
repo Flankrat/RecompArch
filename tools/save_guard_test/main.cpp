@@ -471,7 +471,7 @@ int main(int argc, char** argv)
             if (Since(t) < 2200) CHECK(then == (removes ? Header(2) : "SAVED" + Header(1).substr(5)));
             (void)game;
         });
-    // 8. A log begun anew at the start and kept open, a line every 2 s; statistics written anew every 0.3 s: the saves beside
+    // 8. A log begun anew at the start and kept open, a line every 1.5 s; statistics written anew every 0.3 s: the saves beside
     // them are copied, Stop doesn't take longer than its 2 s, and nobody is told that a save was cut off
     for (const bool log : { true, false })
         in(log ? "a log" : "statistics", Header(1), [&](const fs::path& game, const fs::path& save) {
@@ -484,10 +484,10 @@ int main(int argc, char** argv)
                 {
                     if (log) f << "a line of the log\n" << std::flush;
                     else WriteText(other, std::to_string(n));
-                    for (int i = 0; i < (log ? 200 : 30) && !end; i++) SleepMs(10);
+                    for (int i = 0; i < (log ? 150 : 30) && !end; i++) SleepMs(10);
                 }
             });
-            SleepMs(12000);
+            SleepMs(16000);   // (five lines at least, also on a full PC)
             WriteText(save, Header(2));
             CHECK(copied(game, Header(2)));
             const auto t = Clock::now();
