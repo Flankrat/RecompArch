@@ -197,7 +197,7 @@ class PceControlManager
 public:
     uint8_t ReadInputPort();
     void WriteInputPort(uint8_t value);
-    void UpdateInputState();   // at the end of a picture: the buttons for the next one
+    void UpdateInputState();   // before a picture (and at its end, which changes nothing): the buttons for it
     void UpdateControlDevices() {}
     vector<ControllerData> GetPortStates() { return {}; }
     PcePads Next = {}; // for the coming picture

@@ -279,6 +279,15 @@ def width(clock, dots, second=None):
     return small(body, clock)
 
 
+def early():
+    """Reads the pad right after the start, long before the first picture ends: both lines up, then both down."""
+    def body(a):
+        for k, lines in enumerate((3, 0)):
+            a("LDA", "#", lines), a("STA", "abs", 0x1000), a("PHA"), a("PLA"), a("LDA", "abs", 0x1000), a("STA", "abs", RESULTS + k)
+        video(a), vdc(a, 5, 0x0008)
+    return small(body)
+
+
 def supergrafx():
     """Asks what only that console answers: the second picture chip's memory and 32 KB of memory."""
     def body(a):
@@ -321,7 +330,7 @@ def main():
     big = board()
     out = ["/* Made by tools/pce_test/make_tests.py. */\n", array("show_card", card)]
     out += [array(n, d) for n, d in (("wide_card", width(0, 0x1F)), ("middle_card", width(1, 0x2A)), ("narrow_card", width(2, 0x3F)),
-                                     ("mixed_card", width(0, 0x1F, 2)), ("super_card", supergrafx()), ("board_first", big[:BANK]))]
+                                     ("mixed_card", width(0, 0x1F, 2)), ("super_card", supergrafx()), ("early_card", early()), ("board_first", big[:BANK]))]
     out.append("enum { show_results = 0x%X, show_busy = 0x%X, show_code = %d, board_banks = %d };\n" % (
         RESULTS, labels["busy"] - 0xE000, len(code.insns), len(big) // BANK))
     out.append("#ifdef PCE_CODE\n%s#endif\n" % text)

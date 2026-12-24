@@ -194,6 +194,15 @@ static void Compiled()
 
 static void Outside()
 {
+    // a program that looks at the pad at once: it is there, and what was held when the console was switched on counts
+    Console early(File(early_card));
+    early.pads.held[0] = PCE_I;
+    early.Run(1);
+    Check((early.Memory(show_results) & 15) == 0 && (early.Memory(show_results + 1) & 15) == 0x0E, "the pad is there from the first moment on");
+    Console japanese(File(early_card), true);
+    japanese.Run(1);
+    Check(!(early.Memory(show_results) & 0x40) && (japanese.Memory(show_results) & 0x40), "a TurboGrafx-16 and a SuperGrafx say which they are");
+
     // pads: one alone; five on the tap; one with six buttons, whose second half comes every other time
     Console c(File(show_card));
     c.pads.held[0] = PCE_I | PCE_RUN | PCE_LEFT;

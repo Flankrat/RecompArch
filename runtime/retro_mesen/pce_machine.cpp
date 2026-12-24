@@ -273,6 +273,8 @@ void PceCdRom::Write(uint16_t addr, uint8_t value)
 PceConsole::PceConsole(const PceCard& card, bool supergrafx, const uint8_t* kept, uint32_t kept_size) : _super(supergrafx)
 {
     vector<uint8_t> bytes(card.bytes, card.bytes + card.size);
+    if (_super) // it was sold in Japan and France, never as a TurboGrafx: the pad port says so to a program that asks
+        _rest.GetSettings()->GetPcEngineConfig().ConsoleType = PceConsoleType::SuperGrafx;
     _unit.reset(new PceCdRom(&_rest, this));
     if (kept)
         memcpy(_unit->Kept, kept, std::min<uint32_t>(kept_size, PCE_KEPT_SIZE));
@@ -333,7 +335,10 @@ void pce_machine_free(PceMachine* m) { delete m; }
 size_t pce_machine_code(PceMachine* m, const Huc6280Block* blocks, size_t count) { return m->console->GetCpu()->AddCode(blocks, count); }
 void pce_machine_frame(PceMachine* m, const PcePads* pads)
 {
+    // (before the picture, not at its end as in MesenCE: the buttons count one picture earlier, and the pads are there from the
+    // first moment on, when a program may look for a tap or a pad with six buttons)
     m->console->GetControlManager()->Next = *pads;
+    m->console->GetControlManager()->UpdateInputState();
     m->console->RunFrame();
 }
 const uint16_t* pce_machine_points(const PceMachine* m) { return m->console->GetEmulator()->GetVideoDecoder()->Picture.data(); }
