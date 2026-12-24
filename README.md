@@ -423,7 +423,7 @@ default as in Dolphin. A code the build can't switch while playing is left out.
 
 ## Crash reports
 
-When a GameCube or Wii game program ends abnormally it saves a crash report in
+When the program or a game it plays ends abnormally it saves a crash report in
 `crash_reports/<program>_<date>_<time>_<kind>/` next to it, and the error box says where.
 Attach that folder to a bug report: it holds nothing from the game itself.
 
@@ -436,7 +436,8 @@ Attach that folder to a bug report: it holds nothing from the game itself.
   game's call chain, the start and end of the log), the whole log, `config.ini` and what the game
   and its console set for themselves, and for a
   crash on Windows a small `minidump.dmp` (the program's threads with their stacks and
-  registers, and the names of the loaded files; no other memory). In the text files your
+  registers, and the names of the loaded files; no other memory). A game that is a single file goes
+  by its console and ID, not by the name you gave the file. In the text files your
   user folder is written as `~`, and your user name, your computer's name and the name of
   anybody else's user folder as `<user>`. In the minidump, files are named without their folders
   (Windows' own excepted), and your user folder, user name and computer name are blanked

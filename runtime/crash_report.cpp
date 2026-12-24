@@ -6,6 +6,7 @@
 #include "game_folder.h"
 #include "log.h"
 #include "minidump_private.h"
+#include "report_names.h"
 #include "version.h"
 #include "cpu/cpu.h"
 #include "cpu/game_build.h"
@@ -19,7 +20,6 @@
 
 
 #include <algorithm>
-#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -70,11 +70,13 @@ static std::string Now(const char* fmt)
 }
 
 // The player's folder in paths becomes "~", the names of the account and the computer "<user>", so a report can
-// be shared (minidump_private.h, the same rules as for a minidump). ReportSend_Send does it once more.
+// be shared (minidump_private.h, the same rules as for a minidump). ReportSend_Send does it once more. Before that
+// the names the player gave game files go (report_names.h), which can hold those names inside a longer word.
+static std::vector<ReportRom> s_roms;   // the installed ones, read anew for each report (NewReportDir)
 static std::string Private(const std::string& s)
 {
     static const PrivateNames names = PrivateNames_Here();
-    return Text_MakePrivate(s, names);
+    return Text_MakePrivate(ReportNames_Hide(s, s_roms), names);
 }
 
 static std::string ReadFile(const fs::path& p)
@@ -157,7 +159,7 @@ static std::string ReportText(const char* kind, const std::string& what, const s
             r += std::format("Session:       started {}, ran {} s, {} frames shown\n", s_started,
                              (Platform_TickMs() - s_startMs) / 1000, g_framesPresented);
         r += std::format("Program:       {} {} ({})\n", AppInfo::kName, (const char*)g_version, AppInfo::kTitle);
-        r += std::format("Game:          {}\n", s_game);
+        r += std::format("Game:          {}\n", Private(s_game));
         if (!s_dataDir.empty()) r += std::format("Installed at:  {}\n", Private(s_dataDir));
         r += "Computer:\n" + Private(Platform_HostSummary());
         r += "Guest (game code) state:\n" + GuestBacktrace();
@@ -190,6 +192,7 @@ static std::string ReportText(const char* kind, const std::string& what, const s
 
 static fs::path NewReportDir(const char* kind)
 {
+    s_roms = ReportNames_Installed(s_userDir);
     fs::path dir = s_userDir / "crash_reports" / std::format("{}_{}_{}", AppInfo::kName, Now("%Y-%m-%d_%H-%M-%S"), kind);
     std::error_code ec;
     for (int i = 2; fs::exists(dir, ec); i++)   // two in the same second
@@ -329,14 +332,13 @@ void CrashReport_SessionStart(const fs::path& userDir)
     WriteMarker();
 }
 
-// "Super Mario Sunshine (GMSE01 USA, recipe xgmse)"; a cartridge or program file, which has no
-// recipe and often no region: "Tetris (GB758D6336)"
+// "Super Mario Sunshine (GMSE01 USA, recipe xgmse)"; a cartridge game, whose title is the player's file name:
+// "Game Boy game (GB758D6336)"
 static std::string GameLine(const GameRelease& release)
 {
-    const std::string id = release.gameId, recipe = release.gameInfo ? release.gameInfo->id : "?";
-    const bool own = std::ranges::equal(id, recipe, {}, [](unsigned char c) { return std::tolower(c); });   // (its ID in small letters)
-    return std::format("{} ({}{}{}{})", release.gameInfo ? release.gameInfo->title : "?", id, *release.name ? " " : "", release.name,
-                       own ? "" : ", recipe " + recipe);
+    if (const std::string rom = ReportNames_Game(release.gameId); !rom.empty()) return rom;
+    return std::format("{} ({}{}{}, recipe {})", release.gameInfo ? release.gameInfo->title : "?", release.gameId, *release.name ? " " : "",
+                       release.name, release.gameInfo ? release.gameInfo->id : "?");
 }
 
 void CrashReport_SetGameName(const GameRelease& release)
@@ -460,8 +462,12 @@ fs::path CrashReport_Write(const char* kind, const std::string& what, void* exce
     // the account's name and paths out of the minidump: last, so that a program in a bad way has
     // everything else written by now (sending does it again, and leaves the file out if it can't:
     // report_send.cpp)
+    PrivateNames names = PrivateNames_Here();
+    for (const ReportRom& r : s_roms)
+        for (const std::string& name : { r.title, r.folder })   // (shorter ones could be anything in there)
+            if (name.size() >= 6) names.names.push_back(fs::path(std::u8string(name.begin(), name.end())).u16string());
     if (std::error_code ec; fs::exists(dir / "minidump.dmp", ec))
-        if (std::string why; !Minidump_MakePrivateFile(dir / "minidump.dmp", PrivateNames_Here(), why))
+        if (std::string why; !Minidump_MakePrivateFile(dir / "minidump.dmp", names, why))
             LOG_WARN("crash report: paths couldn't be taken out of minidump.dmp ({}): it won't be sent", why);
     LOG_INFO("crash report saved to {}", Private(dir.string()));
     return dir;

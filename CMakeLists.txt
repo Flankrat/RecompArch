@@ -2101,6 +2101,25 @@ if(WIN32 OR LINUX OR ANDROID)
     endif()
 endif()
 
+# recomparch_crash_report_test: the texts of a crash report as the program writes them (runtime/crash_report.cpp):
+# which game, and no name the player gave a game file or is called by
+if(WIN32 OR LINUX)
+    add_executable(recomparch_crash_report_test tools/crash_report_test/main.cpp runtime/crash_report.cpp runtime/report_names.cpp
+                                                runtime/minidump_private.cpp)
+    target_include_directories(recomparch_crash_report_test PRIVATE runtime ${CMAKE_BINARY_DIR}/game)   # (app_info.h)
+    target_link_libraries(recomparch_crash_report_test PRIVATE recomp_installer)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_crash_report_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_crash_report_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+        target_link_libraries(recomparch_crash_report_test PRIVATE user32 shell32)
+    else()
+        target_link_options(recomparch_crash_report_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_crash_report_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                          RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                          RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+endif()
+
 # recomparch_report_test: what is really sent when a player sends a report (runtime/report_send.cpp), caught
 # on this computer and searched for names. The program's own address isn't compiled in: nothing goes to Sentry
 if(WIN32 OR LINUX)
