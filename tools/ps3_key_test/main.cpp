@@ -144,7 +144,7 @@ int main()
     {
         // the key names: none twice, each with a size the decryption can use, and the file check refuses a wrong length
         auto names = Ps3Plain_KeyNames();
-        CHECK(names.size() == 109);
+        CHECK(names.size() == 110);
         bool unique = true, sizes = true;
         for (size_t i = 0; i < names.size(); i++)
         {

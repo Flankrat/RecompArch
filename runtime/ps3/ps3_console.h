@@ -30,7 +30,7 @@ inline const char* Ps3Instead(const uint8_t* first, size_t size)
     if (is(0, "SCE\0\0\0\0\2", 8) && size >= 10)
         return first[8] & 0x80 ? "a PlayStation 3 program in a wrapping (.self); it can be installed when it is called .self, or EBOOT.BIN as in its game's folder"
                                : "a locked PlayStation 3 program, as commercial games have it; a game is installed from its EBOOT.BIN, homebrew from its .elf file";
-    if (is(0, "\x7FPKG", 4) && is(6, "\0\1", 2)) return "a PlayStation 3 package (.pkg), which can't be installed yet; homebrew that ends in .elf can";
+    if (is(0, "\x7FPKG", 4) && is(6, "\0\1", 2)) return "a PlayStation 3 package (.pkg), which this version can't open";
     if (is(0x800, "PlayStation3", 12)) return "a PlayStation 3 disc, which this version can't read";
     return nullptr;
 }
@@ -41,7 +41,7 @@ inline const LibraryConsole kLibraryConsole_ps3 = {
              // (ps3_family.cpp ReadPad)
              .buttons = "the D-pad and both sticks are the console's own. A is Cross, B is Circle, X is Square and Y is Triangle. The shoulder buttons "
                         "are L1 and R1, the triggers L2 and R2, the pressed sticks L3 and R3, Start is Start, and Back is Select." },
-    .files = "ELF, EBOOT.BIN in the game's folder, or a disc's ISO",
+    .files = "ELF, PKG, EBOOT.BIN in the game's folder, or a disc's ISO",
     .noSystemFiles = "None needed: RecompArch has its own version of the console's system.",
     .settings = kPs3Settings, .settingCount = uint32_t(std::size(kPs3Settings)),
     .needsKey = true, .key = PlayerKey::Ps3,

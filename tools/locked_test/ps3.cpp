@@ -3,6 +3,8 @@
 #include "locked_test.h"
 #include "install/rom_sets.h"
 #include "../ps3_key_test/make_ps3.h"
+#include "install/ps3_package.h"
+#include "platform/sha1.h"
 
 using namespace locked_test;
 
@@ -95,6 +97,80 @@ static Bytes MakeDisc(const std::vector<OnDisc>& files, bool wide, const std::st
     return iso;
 }
 
+// A package with these files. key: null for one as homebrew tools make it. place: where its header has the 16 bytes that it begins from.
+// shared: the files whose names begin so all lie where the first of them does
+static Bytes MakePackage(const std::vector<OnDisc>& files, const uint8_t* key, size_t place, const std::string& shared = "")
+{
+    std::vector<OnDisc> all = { { "USRDIR", {} } };
+    all.insert(all.end(), files.begin(), files.end());
+    Bytes in(all.size() * 0x20, 0);
+    const auto block = [&] { in.resize((in.size() + 15) / 16 * 16, 0); };
+    for (size_t i = 0; i < all.size(); i++)
+    {
+        const size_t row = i * 0x20, name = in.size();
+        in.insert(in.end(), all[i].path.begin(), all[i].path.end());
+        block();
+        ::Put(in, row, name, 4), ::Put(in, row + 4, all[i].path.size(), 4), ::Put(in, row + 0x18, 0x80000000u | (i ? 3 : 4), 4);
+    }
+    size_t first = 0;
+    for (size_t i = 0; i < all.size(); i++)
+    {
+        const bool again = !shared.empty() && all[i].path.rfind(shared, 0) == 0;
+        ::Put(in, i * 0x20 + 8, again && first ? first : in.size(), 8), ::Put(in, i * 0x20 + 16, all[i].data.size(), 8);
+        if (again && first) continue;
+        if (again) first = in.size();
+        in.insert(in.end(), all[i].data.begin(), all[i].data.end());
+        block();
+    }
+    Bytes h(0x140, 0);
+    std::memcpy(h.data(), "\x7FPKG", 4);
+    h[4] = key ? 0x80 : 0, h[7] = 1;
+    ::Put(h, 0x14, all.size(), 4), ::Put(h, 0x18, h.size() + in.size() + 0x20, 8), ::Put(h, 0x20, h.size(), 8), ::Put(h, 0x28, in.size(), 8);
+    const Bytes noise = ::MadeUp(0x60);
+    std::copy(noise.begin(), noise.end(), h.begin() + 0x60);
+    std::fill(h.begin() + 0x7F, h.begin() + 0x80, uint8_t(0xFF));   // (so that the counter carries into the byte before)
+    // our own steps, not the module's: the counter counted up one by one, the scrambler's block written out anew each time
+    Bytes counter(h.begin() + (ptrdiff_t)place, h.begin() + (ptrdiff_t)place + 16);
+    for (size_t at = 0; at < in.size(); at += 16)
+    {
+        uint8_t mask[20] = {};
+        if (key)
+        {
+#if RECOMP_PLAYER_KEYS
+            std::memcpy(mask, counter.data(), 16);
+            ps3aes::EcbEncrypt(key, mask);
+#endif
+        }
+        else
+        {
+            Bytes t(counter.begin(), counter.begin() + 8);
+            t.insert(t.end(), counter.begin(), counter.begin() + 8), t.insert(t.end(), counter.begin() + 8, counter.end()), t.insert(t.end(), counter.begin() + 8, counter.end());
+            t.resize(64, 0);
+            ::Put(t, 56, at / 16, 8);
+            Sha1_Hash(t.data(), 64, mask);
+        }
+        for (int i = 0; i < 16; i++) in[at + i] ^= mask[i];
+        if (key)
+            for (int i = 15; i >= 0 && ++counter[i] == 0; i--) {}
+    }
+    h.insert(h.end(), in.begin(), in.end());
+    h.resize(h.size() + 0x20, 0x11);
+    return h;
+}
+static Data SfoOf(const std::string& title, const std::string& category)
+{
+    // (TITLE and CATEGORY; the numbers in this file are little end first)
+    Data b(20 + 32, 0);
+    const auto put = [&](size_t at, uint32_t v) { for (int i = 0; i < 4; i++) b[at + i] = (uint8_t)(v >> 8 * i); };
+    put(0, 0x46535000), put(4, 0x101), put(8, 52), put(12, 68), put(16, 2);
+    b[20] = 0, b[36] = 6;
+    put(24, (uint32_t)title.size() + 1), put(28, 128), put(32, 0), put(40, (uint32_t)category.size() + 1), put(44, 4), put(48, 128);
+    const std::string keys("TITLE\0CATEGORY\0\0", 16);
+    b.insert(b.end(), keys.begin(), keys.end());
+    b.resize(68 + 132, 0);
+    std::copy(title.begin(), title.end(), b.begin() + 68), std::copy(category.begin(), category.end(), b.begin() + 68 + 128);
+    return b;
+}
 // The list entry of this file or folder in an image with short names (its name's place is 33 behind)
 static size_t EntryOf(const Bytes& iso, const std::string& name)
 {
@@ -165,6 +241,53 @@ void locked_test::Ps3()
         set.most = ~0ull;
         set.read = [&](const RomSet::File&, const RomSet::Write& write, std::string&) { return write(piece.data(), (size_t)1 << 62); };
         CHECK(!RomSet_Copy(set, root / "made 3", marker, nullptr, nullptr, error) && error.find("writing the game's files failed: there isn't enough room") == 0);
+    }
+    // ---- every build: a homebrew package (either place of the header that the descriptions name), an update, damaged ones
+    const std::vector<OnDisc> homebrew = { { "PARAM.SFO", SfoOf("Own Package", "HG") }, { "USRDIR/EBOOT.BIN", MakeSelf(elf, SelfSpec{}, 0x8000) }, { "USRDIR/data/a b.bin", data }, { "USRDIR/none.txt", {} } };
+    for (const size_t place : { size_t(0x60), size_t(0x80) })
+    {
+        const fs::path package = Write(root / "packages" / ("Own Package " + std::to_string(place) + ".pkg"), MakePackage(homebrew, nullptr, place));
+        CHECK(LockedGame_Is(package) && Install_GameId(package).size() == 11);
+        const Installed i = Install(package);
+        CHECK(Good(i, elf.file) && Read(i.to / "folder" / "USRDIR" / "data" / "a b.bin") == data && fs::exists(i.to / "folder" / "PARAM.SFO") && i.note.empty());
+    }
+    {
+        std::vector<OnDisc> other = homebrew;
+        other[0].data = SfoOf("Own Update", "GD");
+        CHECK(Failed(Install(Write(root / "packages" / "update.pkg", MakePackage(other, nullptr, 0x60))), "an update or an add-on"));
+        other.erase(other.begin() + 1);
+        CHECK(Failed(Install(Write(root / "packages" / "bare.pkg", MakePackage(other, nullptr, 0x60))), "an update or an add-on"));
+        other = homebrew, other[2].path = "USRDIR/../../a.bin";
+        CHECK(Failed(Install(Write(root / "packages" / "up.pkg", MakePackage(other, nullptr, 0x60))), "damaged"));
+        other[2] = homebrew[2], other.push_back({ "USRDIR/DATA/A B.BIN", Bytes(100, 5) });   // (one file for Windows)
+        CHECK(Failed(Install(Write(root / "packages" / "twice.pkg", MakePackage(other, nullptr, 0x60))), "damaged"));
+        for (const char* name : { "USRDIR/\xFF", "USRDIR/\xC3", "USRDIR/a\xED\xA0\x80" })   // (not UTF-8: no file's name here)
+        {
+            other = homebrew, other[2].path = name;
+            CHECK(Failed(Install(Write(root / "packages" / "letters.pkg", MakePackage(other, nullptr, 0x60))), "damaged"));
+        }
+        // many names for the same bytes: more than the package has
+        other = homebrew;
+        for (int n = 0; n < 30; n++) other.push_back({ "USRDIR/F" + std::to_string(n), data });
+        CHECK(Good(Install(Write(root / "packages" / "many.pkg", MakePackage(other, nullptr, 0x60))), elf.file));
+        CHECK(Failed(Install(Write(root / "packages" / "shared.pkg", MakePackage(other, nullptr, 0x60, "USRDIR/F"))), "damaged"));
+        // a licence in it: not taken along
+        const Bytes own = ::MadeUp(16);
+        Bytes activation(0x1000, 0);
+        std::copy(own.begin(), own.end(), activation.begin() + 0x800);
+        other = homebrew, other.push_back({ "own.rap", own }), other.push_back({ "USRDIR/own.RIF", own }), other.push_back({ "exdata/act.dat", activation });
+        const Installed kept = Install(Write(root / "packages" / "licence.pkg", MakePackage(other, nullptr, 0x60)));
+        CHECK(Good(kept, elf.file) && !Holds(kept.to, own) && !fs::exists(kept.to / "folder" / "exdata"));
+        const Bytes good = MakePackage(homebrew, nullptr, 0x60);
+        CHECK(Failed(Install(Write(root / "packages" / "cut.pkg", Bytes(good.begin(), good.end() - 5000))), "damaged"));
+        uint32_t seed = 5;
+        for (int n = 0; n < 200; n++)
+        {
+            Bytes bad = good;
+            for (int k = 0; k < 2; k++) seed = seed * 1103515245u + 12345u, bad[8 + (seed >> 8) % 0x300] ^= (uint8_t)(1 + (seed >> 24) % 255);
+            const Installed tried = Install(Write(root / "packages" / ("bad" + std::to_string(n) + ".pkg"), bad));
+            CHECK(tried.result == InstallResult::Ok || Failed(tried, ""));
+        }
     }
 #if RECOMP_PLAYER_KEYS
     NamedKeys keys;
@@ -243,6 +366,40 @@ void locked_test::Ps3()
     fs::remove(root / "store" / "NPUB12345" / (id + ".rap"));
     Write(root / "store" / (id + ".rap"), rap);   // beside the game: nothing is asked
     CHECK(Good(Install(bought), elf.file));
+
+    // ---- the same download as a package: the value for packages, then the console's and the licence as above
+    {
+        const std::vector<OnDisc> inside = { { "PARAM.SFO", SfoOf("Bought", "HG") }, { "USRDIR/EBOOT.BIN", MakeSelf(elf, np) }, { "USRDIR/lib/part.sprx", sprx }, { "USRDIR/data.bin", data }, { "USRDIR/more.edat", Bytes(700, 3) } };
+        const uint8_t* value = keys[kPs3PackageKey].data();
+        const fs::path alone = root / "shop" / "Own Bought (World).pkg", file = Write(alone, MakePackage(inside, value, 0x70));
+        CHECK(LockedGame_Is(file) && Install_GameTitle(file) == "Own Bought");
+        NoKeys();
+        CHECK(WantsKey(Install(file), PlayerKey::Ps3));
+        NamedKeys other = keys;
+        other.erase(kPs3PackageKey);
+        CHECK(SaveKeys(PlayerKey::Ps3, other) && Failed(Install(file), kPs3PackageKey));
+        other[kPs3PackageKey] = ::MadeUp(16);
+        CHECK(SaveKeys(PlayerKey::Ps3, other) && Failed(Install(file), "doesn't open this package") && SaveKeys(PlayerKey::Ps3, keys));
+        // without the licence nothing of the game is written, its data neither
+        CHECK(Failed(Install(file), "needs its licence file", InstallNeeds::Licence));
+        Installed got;
+        {
+            Watch watch({ rap, klic, keys[kPs3PackageKey], Hex(keys[kPs3PackageKey], true) });
+            watch.Start();
+            got = Install(file, answer);
+            CHECK(watch.Left() == 0);
+        }
+        const auto right = [&](const Installed& g) {
+            const fs::path in = g.to / "folder" / "USRDIR";
+            return Good(g, elf.file) && Read(in / "lib" / "part.sprx") == module.file && Read(in / "data.bin") == data && Read(in / "more.edat") == Bytes(700, 3) &&
+                   g.note.find("USRDIR/more.edat") != std::string::npos && !Holds(g.to, rap) && !Holds(g.to, keys[kPs3PackageKey]);
+        };
+        CHECK(right(got));
+        CHECK(Install(file, answer, true).result == InstallResult::Canceled);
+        Write(root / "shop" / (id + ".rap"), rap);
+        CHECK(right(Install(file)));
+        CHECK(right(Install(Write(root / "shop" / "other place.pkg", MakePackage(inside, value, 0x60)))));
+    }
 
     // ---- a disc's image
     const std::vector<OnDisc> files = { { "PS3_GAME/PARAM.SFO", Sfo("Disc") }, { "PS3_GAME/USRDIR/EBOOT.BIN", self }, { "PS3_GAME/USRDIR/lib/Part One.sprx", sprx },
@@ -351,6 +508,10 @@ void locked_test::Ps3()
     std::memcpy(locked.data(), "SCE\0\0\0\0\2\0\x0A", 10);
     const fs::path boot = Write(root / "Locked" / "PS3_GAME" / "USRDIR" / "EBOOT.BIN", locked);
     CHECK(!LockedGame_Is(boot) && Install_GameId(boot).empty() && Install_OpenError(boot).find("locked PlayStation 3 program") != std::string::npos);
+    Bytes package(0x200, 0);
+    std::memcpy(package.data(), "\x7FPKG\x80\0\0\1", 8);
+    const fs::path bought = Write(root / "bought.pkg", package);
+    CHECK(!LockedGame_Is(bought) && Install_OpenError(bought).find("package (.pkg)") != std::string::npos);
     const fs::path disc = Write(root / "disc.iso", MakeDisc({ { "PS3_GAME/USRDIR/EBOOT.BIN", locked } }, true));
     CHECK(!LockedGame_Is(disc) && Install_OpenError(disc).find("PlayStation 3 disc") != std::string::npos);
 #endif

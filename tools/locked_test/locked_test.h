@@ -31,13 +31,14 @@ struct Installed
     InstallResult result = InstallResult::Ok;
     std::string error;
     InstallQuestion question;
+    std::string note;
     std::filesystem::path to;   // where it went
     uint64_t done = 0, total = 0;
 };
 // Installs a file as the hub does (its ID names the folder). cancel: from the start on
 Installed Install(const std::filesystem::path& file, const InstallAnswers& answers = {}, bool cancel = false);
-// The install is there, passes the check, and its main file is this
-bool Good(const Installed& i, const Data& main);
+// The install is there, passes the check, and its main file is this. program: a disc's, installed beside its image
+bool Good(const Installed& i, const Data& main, const Data* program = nullptr);
 // It failed with these words, and nothing is left of it. asks: what the player is asked for
 bool Failed(const Installed& i, const std::string& words, InstallNeeds asks = InstallNeeds::Nothing);
 // Whether any file of the install holds these bytes (a key or a licence that was kept)

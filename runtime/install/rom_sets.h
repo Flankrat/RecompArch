@@ -51,6 +51,10 @@ std::vector<std::string> RomSet_DiscEndings();
 bool RomSet_IsDisc(const std::filesystem::path& file);
 // Reads a disc, with the game's other discs beside it. false: error says why it can't be played
 bool RomSet_ReadDisc(const std::filesystem::path& file, RomInfo& out, RomSet* set, std::string& error);
+// The same for a disc whose program the console's own function can't give because it is encrypted (locked_games.h): `what` says what it
+// holds, and what.program, encrypted as it is, goes into the ID. The caller puts the readable program into set->program
+bool RomSet_ReadOpenedDisc(const RomConsole& console, DiscSource& disc, const std::filesystem::path& file, const RomDisc& what, RomInfo& out,
+                           RomSet* set, std::string& error);
 // Reads a game folder: `file` is its main file (its CRC-32: crc) and lies `up` folders deep in it. header: the name inside the file.
 // leaveOut: says of a file (and its size) that it isn't part of the game: it isn't copied, and doesn't count for the ID
 bool RomSet_ReadFolder(const RomConsole& console, const std::filesystem::path& file, int up, uint32_t crc, const std::string& header, RomInfo& out,
