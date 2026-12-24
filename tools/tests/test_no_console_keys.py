@@ -17,10 +17,12 @@ import io
 import multiprocessing
 import os
 import re
-import subprocess
 import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from repo_files import repo_files  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -122,19 +124,10 @@ def scan_built(paths, keys=KEYS):
     return 1 if bad else 0
 
 
-def tracked():
-    """The repository's files (git's list; a tree without git has nothing to check)."""
-    r = subprocess.run(['git', '-C', ROOT, 'ls-files', '-z'], capture_output=True)
-    return [p for p in r.stdout.decode('utf-8').split('\0') if p] if r.returncode == 0 else []
-
-
 class NoConsoleKeysTest(unittest.TestCase):
     def test_repository_holds_no_key(self):
-        files = tracked()
-        if not files:
-            self.skipTest('not a git checkout')
         bad = []
-        for rel in files:
+        for rel in repo_files(ROOT):
             path = os.path.join(ROOT, *rel.split('/'))
             if os.path.isfile(path):
                 with open(path, 'rb') as f:

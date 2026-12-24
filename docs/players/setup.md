@@ -17,6 +17,7 @@ finding any of those.
 | Xbox 360 | An ISO, or an extracted disc folder (pick its `default.xex`) | The Xbox 360 executable key, only if the game's program is encrypted |
 | Game Boy, Game Boy Color | A ROM file (GB, GBC) | None |
 | Genesis | A ROM file (MD, GEN, BIN) | None |
+| NES | A ROM file (NES) | None |
 
 You only add a key file once per console. RecompArch checks it, keeps a copy, and uses it while it
 installs a game. After that, building and playing the game don't need the key at all.
@@ -32,9 +33,9 @@ There are three ways, and they all end up in the same place.
    carries on with the install.
 
 In that window, each row has a button. **Add key file...** lets you pick the file, or type the key as
-hex digits for the Wii and Xbox 360 keys. **Add from a folder...** looks through a folder you pick
-(and a few folders inside it) and adds the keys you're still missing. It goes by what's in the
-files, so the names don't matter. To swap a key you already have, use **Replace...** on its row.
+hex digits for the Wii and Xbox 360 keys. The file's name doesn't matter. To swap a key you already
+have, use **Replace...** on its row. RecompArch never searches your computer for key files; it only
+uses the ones you add.
 
 RecompArch keeps its copy in a `keys` folder inside its data folder. **Open keys folder** in the same
 window opens it for you. On Windows that is the `keys` folder next to the program. On Linux it
@@ -93,9 +94,14 @@ When it installs the game, RecompArch stores the program already decrypted, so b
 never need the key. A game that an older version of RecompArch installed may ask for the key one
 time, to store its program that way. More in the [Xbox 360 guide](consoles/xbox-360.md).
 
-### Game Boy, Game Boy Color and Genesis
+### Game Boy, Game Boy Color, NES and Genesis
 
 Just the ROM file. No BIOS, no key.
+
+NES cartridges came with many different boards inside, and RecompArch knows the common ones and a good
+number of rare ones. A game on a board it doesn't know installs, but says so when you press **Play**
+and doesn't start. Famicom Disk System games, light gun games and arcade (VS. System) versions don't
+work yet.
 
 ### Coming later
 
@@ -134,13 +140,10 @@ encrypted games of that console need it. So if you only play GameCube games, a r
 To make it green:
 
 1. Press **Add key file...** on the row and pick your file, or type the digits.
-2. Or press **Add from a folder...** and pick the folder where your key files are.
-3. If it says "That isn't a key", the file isn't a key file at all, or you typed the wrong number of
+2. If it says "That isn't a key", the file isn't a key file at all, or you typed the wrong number of
    digits. If it says "That isn't the Wii common key." (or the Xbox 360 one), it is a key, but not
    that one, or it's damaged.
-4. If it says "No key files found in that folder.", none of the files in it is a key you're still
-   missing. Check that you picked the right folder.
-5. If it says it couldn't be saved, RecompArch's folder can't be written to. Move the program to a
+3. If it says it couldn't be saved, RecompArch's folder can't be written to. Move the program to a
    folder you can write to, such as one in your Documents.
 
 The row is checked again every second, so if you copy a file into the `keys` folder by hand, it

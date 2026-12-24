@@ -4,16 +4,19 @@
 // installing, finding the installed games again, folders of their own, and the check of an install.
 #include "game.h"
 #include "install/install.h"
+#include "install/library_consoles.h"
 #include "install/local_games.h"
 #include "install/releases.h"
 #include "install/rom_games.h"
 #include "install/verify.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -89,8 +92,7 @@ static fs::path Put(const fs::path& file, const std::vector<uint8_t>& data)
     return file;
 }
 
-// Whether the hub shows a console (the PlayStation is hidden until it plays a game's disc, the NES until a game has been
-// played through the hub itself)
+// Whether the hub shows a console (the PlayStation is hidden until it plays a game's disc)
 static bool Shown(const char* console)
 {
     for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
@@ -98,6 +100,47 @@ static bool Shown(const char* console)
     return false;
 }
 static bool PlayStationShown() { return Shown("ps1"); }
+
+static std::vector<std::string> Words(const char* text)
+{
+    std::istringstream in(text);
+    std::vector<std::string> out;
+    for (std::string w; in >> w;) out.push_back(w);
+    return out;
+}
+
+// The endings of the consoles in the program, then those of the consoles whose family is a library (install/library_consoles.h)
+static std::vector<std::string> WithLibraries(std::vector<std::string> endings, bool unfinished)
+{
+    for (size_t i = 0; const LibraryConsole* c = LibraryConsole_At(i); i++)
+        for (const std::string& e : Words(c->rom.extensions))
+            if ((unfinished || !c->rom.unfinished) && std::find(endings.begin(), endings.end(), e.substr(1)) == endings.end()) endings.push_back(e.substr(1));
+    return endings;
+}
+
+// What holds for every console, whichever this program has: ids, cores and prefixes of its own, and no file that two consoles
+// both take (with an ending that two of them have, each must look at the file's first bytes)
+static void EveryConsole()
+{
+    std::vector<const RomConsole*> all;
+    for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++) all.push_back(c);
+    for (const RomConsole* a : all)
+        for (const RomConsole* b : all)
+        {
+            if (a == b) continue;
+            CHECK(std::strcmp(a->console, b->console) && std::strcmp(a->name, b->name) && std::strcmp(a->idPrefix, b->idPrefix));
+            for (const std::string& e : Words(a->extensions))
+                for (const std::string& f : Words(b->extensions))
+                    if (e == f && (*a->library || *b->library) && !(a->starts && b->starts)) printf("  %s and %s both take %s\n", a->name, b->name, e.c_str()), CHECK(false);
+        }
+    const uint8_t nothing[kRomStart] = {};
+    for (size_t i = 0; const LibraryConsole* c = LibraryConsole_At(i); i++)
+    {
+        std::string title;
+        CHECK(!c->rom.recognise(nothing, 0, title) && !c->rom.recognise(nothing, 4, title) && !c->rom.recognise(nothing, sizeof(nothing), title));
+        if (c->rom.starts) CHECK(!c->rom.starts(nothing, 0) && !c->rom.starts(nothing, 4) && !c->rom.starts(nothing, sizeof(nothing)));
+    }
+}
 
 int main()
 {
@@ -110,8 +153,8 @@ int main()
     unsetenv("RECOMP_UNFINISHED_CONSOLES");
 #endif
     CHECK(!PlayStationShown() && !Rom_IsFile("Star Catcher (World).psexe") && Rom_IsFile("Sky Quest.gb"));
-    CHECK(!Shown("nes") && !Rom_IsFile("Own Game (World).nes"));
-    CHECK(Rom_Endings() == std::vector<std::string>({ "gb", "gbc", "md", "gen", "bin" }));   // (what the file dialogs offer)
+    CHECK(Shown("nes") && Rom_IsFile("Own Game (World).nes"));
+    CHECK(Rom_Endings() == WithLibraries({ "gb", "gbc", "nes", "md", "gen", "bin" }, false));   // (what the file dialogs offer)
     CHECK(!Rom_IsFile("Star Catcher (World).nds"));   // (the DS is unfinished too: nothing can be touched in the hub yet)
 #ifdef _WIN32
     _putenv_s("RECOMP_UNFINISHED_CONSOLES", "1");
@@ -120,7 +163,8 @@ int main()
 #endif
     CHECK(PlayStationShown() && Rom_IsFile("Star Catcher (World).psexe") && Rom_IsFile("Star Catcher (World).nds"));
     CHECK(Shown("nes") && Rom_IsFile("Own Game (World).nes"));
-    CHECK(Rom_Endings() == std::vector<std::string>({ "gb", "gbc", "nes", "md", "gen", "bin", "psexe", "ps-exe", "nds" }));
+    CHECK(Rom_Endings() == WithLibraries({ "gb", "gbc", "nes", "md", "gen", "bin", "psexe", "ps-exe", "nds" }, true));
+    EveryConsole();
     fs::remove_all(hub, ec);
     fs::create_directories(hub / "files", ec);
     LocalGames_SetHubDir(hub);
