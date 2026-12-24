@@ -50,7 +50,7 @@ struct RaGame
     bool ended = false;
     int result = RA_OK;
     // On the console's thread only: the console, when it was first asked to end (`leaving`), and that it has just stood still.
-    const ps2::System* console = nullptr;
+    ps2::System* console = nullptr;
     std::chrono::steady_clock::time_point leaving_since;
     bool leaving = false, stood = false;
     std::string line, told; // what the program prints, until a line is full; the last trouble with the card
@@ -147,7 +147,7 @@ bool End(const void* user)
     if (!Leaving(g))
         return false;
     if (!g->leaving)
-        g->leaving = true, g->leaving_since = Clock::now();
+        g->leaving = true, g->leaving_since = Clock::now(), g->console->io.card[0].ending = true;
     return g->console->io.card[0].Quiet() || Clock::now() - g->leaving_since > std::chrono::seconds(2);
 }
 
@@ -181,6 +181,8 @@ std::unique_ptr<ps2::System> Begin(RaGame* g)
     std::string why;
     if (!c.io.card[0].Insert(g->card, why))
         Tell(g, "Saves", "The memory card's file (" + g->card.filename().string() + ") can't be used: " + why + ". It stays as it is; the program plays without a memory card.");
+    if (!c.io.card[0].note.empty())
+        Tell(g, "Saves", c.io.card[0].note);
     if (!c.Load(g->program, g->code ? g->code->pieces : nullptr, g->code ? g->code->count : 0))
         Say(g, RA_LOG_ERROR, c.problem);
     g->console = console.get(), g->leaving = false;
@@ -216,15 +218,19 @@ void CardTrouble(RaGame* g, ps2::System& c)
         return;
     g->told = now;
     if (!now.empty())
-        Tell(g, "Saves", "The memory card couldn't be written: " + now + ". What was saved last is not kept.");
+        Tell(g, "Saves", c.io.card[0].kept ? "The memory card's file can't be replaced at the moment: " + now + ". The new card is kept beside it and takes its place as soon as that works."
+                                           : "The memory card couldn't be written: " + now + ". What was saved last is not kept.");
 }
 // Takes the card out. `cut`: the program was ended in the middle, so what it hadn't finished saving is dropped.
 void TakeCard(RaGame* g, ps2::System& c, bool cut)
 {
     ps2::MemoryCard& card = c.io.card[0];
-    if (cut && card.Waits())
+    // (all waiting together stays within the two seconds of Leave)
+    const auto left = std::chrono::milliseconds(2000) - std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - g->leaving_since);
+    const bool ok = card.Eject(cut, g->leaving ? (int)std::clamp<int64_t>(left.count(), 100, 1000) : 500);
+    if (card.dropped)
         Tell(g, "Saves", "The program was ended while it was changing the memory card. The card is as it was before that.");
-    if (!card.Eject(cut))
+    if (!ok)
         CardTrouble(g, c);
 }
 void SayCompiled(RaGame* g, const ps2::System& c)

@@ -32,6 +32,13 @@ template <class T> T At(const uint8_t* p, uint32_t at)
     return v;
 }
 template <class T> void To(uint8_t* p, uint32_t at, T v) { std::memcpy(p + at, &v, sizeof v); }
+std::string Whole(const std::vector<std::string>& parts)
+{
+    std::string s;
+    for (const std::string& p : parts)
+        s += '/' + p;
+    return s;
+}
 
 // The check bytes of 128 bytes: which columns and which lines have an odd number of ones. One wrong bit can be found with them.
 constexpr auto COLUMNS = [] {
@@ -222,14 +229,14 @@ bool MemoryCard::Insert(const fs::path& file, std::string& why)
     const struct Still // (building or mending the card here is nothing a program did)
     {
         int& n;
-        ~Still() { n = 30; }
+        ~Still() { n = 60; }
     } still{untouched_};
     std::error_code ec;
     file_ = fs::weakly_canonical(file, ec); // (a link stays a link: what it points to is replaced)
     if (ec)
         file_ = file;
-    why.clear(), problem.clear();
-    folder_.clear(), search_ = {}, before_.clear(), waited_ = 0;
+    why.clear(), problem.clear(), note.clear(), kept = false, ending = false;
+    folder_.clear(), search_ = {}, before_.clear(), waited_ = 0, owed_.clear(), closed_ = false;
     std::fill(std::begin(files_), std::end(files_), File{});
     const auto read = [&](const fs::path& from) {
         const uintmax_t size = fs::file_size(from, ec);
@@ -246,6 +253,16 @@ bool MemoryCard::Insert(const fs::path& file, std::string& why)
             why = "it can't be read";
         return all && ReadTables(why);
     };
+    // A card that couldn't take the old one's place the last time
+    fs::path instead;
+    for (const SaveFileFound& f : SaveFile_Recover(file_))
+        if (f.state == SaveFileFound::Restored)
+            note = "The memory card's last save could not be put in its place the last time. That is done now; nothing is lost.";
+        else if (f.state == SaveFileFound::Waiting)
+            note = "Another program still has the memory card's file open. The newer card beside it is used until that ends.", instead = f.file;
+        else
+            note = "The memory card's file was changed by somebody else since the last save couldn't be put in its place. The changed one is used; the other lies beside it as " +
+                   f.file.filename().string() + ".";
     fs::path left_over = file_;
     left_over += ".new";
     const auto status = fs::status(file_, ec);
@@ -276,7 +293,7 @@ bool MemoryCard::Insert(const fs::path& file, std::string& why)
         before_.clear(); // (an empty card isn't worth a file)
         return ReadTables(why);
     }
-    if (status.type() != fs::file_type::regular || !read(file_))
+    if (status.type() != fs::file_type::regular || !read(instead.empty() ? file_ : instead))
     {
         if (why.empty())
             why = "it isn't a file";
@@ -285,14 +302,22 @@ bool MemoryCard::Insert(const fs::path& file, std::string& why)
     }
     return true;
 }
-bool MemoryCard::Eject(bool cut)
+bool MemoryCard::Eject(bool cut, int wait_ms)
 {
-    cut = cut || std::any_of(std::begin(files_), std::end(files_), [](const File& f) { return f.used && f.changed; });
-    const bool ok = !Present() || before_.empty() || cut || Commit() == OK;
-    image_.clear(), before_.clear(), count_ = 0;
+    const bool half = Unfinished() && (!owed_.empty() || untouched_ < 30);
+    const bool gone = !owed_.empty() && (cut || !closed_); // an old save was deleted, and the new one isn't there
+    dropped = Present() && !before_.empty() && (half || gone || (cut && !closed_ && !Unfinished()));
+    const bool ok = !Present() || before_.empty() || dropped || (WriteFile(wait_ms) == OK && problem.empty());
+    image_.clear(), before_.clear(), count_ = 0, owed_.clear(), closed_ = false;
     std::fill(std::begin(files_), std::end(files_), File{});
     return ok;
 }
+
+bool MemoryCard::Unfinished() const
+{
+    return std::any_of(std::begin(files_), std::end(files_), [](const File& f) { return f.used && f.changed; });
+}
+void MemoryCard::Paid(const std::string& path) { std::erase(owed_, path); }
 
 // --- pieces ---
 void MemoryCard::SetNext(uint32_t cluster, uint32_t v)
@@ -474,6 +499,7 @@ int32_t MemoryCard::Open(const std::string& path, uint32_t flags)
     if (parts.empty())
         return NO_ENTRY;
     const std::string name = parts.back();
+    const std::string full = Whole(parts);
     parts.pop_back();
     Dir d;
     if (Walk(parts, d) != OK)
@@ -502,12 +528,14 @@ int32_t MemoryCard::Open(const std::string& path, uint32_t flags)
             return DENIED;
         if ((flags & TRUNCATE) && (flags & WRITE))
         {
+            if (At<uint32_t>(r.b, E_LENGTH))
+                owed_.push_back(full);
             Release(At<uint32_t>(r.b, E_FIRST));
             To(r.b, E_FIRST, END), To(r.b, E_LENGTH, 0u);
             WriteEntry(d.first, index, r);
         }
     }
-    *slot = {true, false, !there || (flags & TRUNCATE), flags, 0, d.first, index};
+    *slot = {true, false, !there || (flags & TRUNCATE), flags, 0, d.first, index, full};
     return (int32_t)(slot - files_);
 }
 int32_t MemoryCard::Read(int32_t file, void* out, uint32_t size)
@@ -611,7 +639,8 @@ int32_t MemoryCard::Flush(int32_t file)
     To<uint16_t>(r.b, E_MODE, At<uint16_t>(r.b, E_MODE) | M_CLOSED);
     WriteEntry(f->in, f->index, r);
     f->changed = false;
-    return Commit();
+    Paid(f->path), closed_ = true;
+    return owed_.empty() ? Commit() : OK; // (another save of this program is only half replaced: HalfPicture decides)
 }
 int32_t MemoryCard::Close(int32_t file)
 {
@@ -640,6 +669,8 @@ int32_t MemoryCard::Delete(const std::string& path)
     if (!(mode & M_WRITE) || IsOpen(d.first, index))
         return DENIED;
     const uint32_t first = At<uint32_t>(r.b, E_FIRST);
+    if (!(mode & M_FOLDER) && At<uint32_t>(r.b, E_LENGTH))
+        owed_.push_back(Whole(whole));
     if (mode & M_FOLDER)
     {
         const Dir inner{first, At<uint32_t>(r.b, E_LENGTH), d.first, index};
@@ -727,6 +758,8 @@ int32_t MemoryCard::SetInfo(const std::string& path, uint32_t what, const Entry&
             return NO_ENTRY;
         if (now != name && FindIn(d, now, n, other) == OK)
             return DENIED;
+        std::vector<std::string> named = parts;
+        named.push_back(now), Paid(Whole(named)); // (written under another name first)
         std::memset(r.b + E_NAME, 0, 32);
         std::memcpy(r.b + E_NAME, now.data(), now.size());
         const size_t deep = parts.size();
@@ -815,8 +848,9 @@ MemoryCard::Time MemoryCard::Now() const
 }
 
 // --- to the disk ---
-int32_t MemoryCard::WriteFile()
+int32_t MemoryCard::WriteFile(int wait_ms)
 {
+    kept = false;
     fs::path to = file_;
     to += ".new";
     std::error_code ec;
@@ -850,11 +884,18 @@ int32_t MemoryCard::WriteFile()
         error = errno ? errno : EIO;
     if (f && std::fclose(f) != 0 && ok)
         ok = false, error = errno;
-    // In the old one's place in one step, also while another program reads that (save_file.h). If it can't: the program hears that its save failed, and
-    // the card in memory goes back to what the file says, so there is nothing to keep for the next start.
+    // In the old one's place in one step, also while another program reads that (save_file.h). If another one holds it so that this can't be done, the new card is
+    // kept beside it, whole and on the disk: nothing is lost, the program goes on, the player hears it, and it is tried again (HalfPicture; at the next start: Insert).
     std::string held;
-    if (ok && (ok = next()) && !SaveFile_Commit(to, file_, &held))
+    if (ok && (ok = next()) && !SaveFile_Commit(to, file_, &held, {.keep = true, .wait_ms = wait_ms}))
+    {
+        const auto name = file_.filename().native() + fs::path(".unsaved-").native();
+        for (fs::directory_iterator it(file_.has_parent_path() ? file_.parent_path() : fs::path("."), ec), none; !ec && it != none; it.increment(ec))
+            kept = kept || it->path().filename().native().starts_with(name);
+        if (kept)
+            return problem = held, OK;
         ok = false, error = EACCES;
+    }
     if (gone)
         return NO_CARD;
     if (!ok)
@@ -874,7 +915,7 @@ void MemoryCard::Undo()
 {
     for (const auto& [page, was] : before_)
         std::memcpy(&image_[(size_t)page * RAW_PAGE], was.data(), RAW_PAGE);
-    before_.clear();
+    before_.clear(), owed_.clear(), closed_ = false;
     std::string why;
     ReadTables(why);
     for (File& f : files_)
@@ -889,25 +930,33 @@ int32_t MemoryCard::Commit()
     waited_ = 0;
     if (before_.empty())
         return OK;
-    const int32_t v = WriteFile();
-    if (v == OK)
-        before_.clear();
-    else
+    const int32_t v = WriteFile(100);
+    if (v != OK)
         Undo();
+    else if (problem.empty())
+        before_.clear(), owed_.clear(), closed_ = false;
     return v;
 }
 void MemoryCard::HalfPicture()
 {
-    untouched_ = std::min(untouched_ + 1, 30);
-    if (before_.empty() || std::any_of(std::begin(files_), std::end(files_), [](const File& f) { return f.used && f.changed; }))
-        waited_ = 0; // (a file being written: its close decides)
-    else if (++waited_ >= 60)
+    untouched_ = std::min(untouched_ + 1, 60);
+    if (before_.empty() || ending)
     {
-        // Nobody waits for an answer to this one: if the disk refuses, it stays as it is and is tried again in ten seconds.
-        if (WriteFile() == OK)
-            before_.clear(), waited_ = 0;
-        else
-            waited_ = -540;
+        waited_ = 0;
+        return;
     }
+    // A second of quiet; five when a file is being changed; half a minute when an older save would go and nothing is there in its place.
+    constexpr int SOON = 60, OPEN = 300, OWED = 1800;
+    const bool open = Unfinished();
+    const int enough = open ? (owed_.empty() ? OPEN : OWED) : owed_.empty() || closed_ ? SOON : OWED;
+    if (++waited_ < enough || (!open && untouched_ < SOON && waited_ < OWED))
+        return;
+    // Nobody waits for an answer to this one: if the disk refuses, it stays as it is and is tried again in ten seconds; held by another program, in five.
+    if (WriteFile(0) != OK)
+        waited_ = enough - 600;
+    else if (!problem.empty())
+        waited_ = enough - 300;
+    else
+        before_.clear(), owed_.clear(), closed_ = false, waited_ = 0;
 }
 } // namespace ps2

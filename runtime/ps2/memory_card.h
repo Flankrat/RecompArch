@@ -11,9 +11,11 @@
 // one, forced to the disk, and then takes its place in one step. Only then the program hears that it worked. Whoever ends the
 // program at any moment finds the card from before or the card from after, never half of one. If the disk is full, the program gets
 // an error, the file on the disk stays, and the card in memory goes back to what the file says.
-// Deleting, renaming and new folders alone wait for the next closed file or a second of quiet: many games replace a save by deleting it
-// first, and whoever ends the program just then should still have the old one.
+// Many games replace a save by deleting it or beginning it anew, and only then write the new one. Until that is closed the old save is "owed": closed files beside
+// it wait for a second of quiet, and with nothing closed the card's file stays as it was for half a minute. So whoever ends the program meanwhile has the old save.
+// A file the program keeps open and changes in place goes to the disk every five seconds. New folders and new names wait for a second of quiet.
 // Taking the card out never writes half a save either: what a program hadn't finished is dropped, and the file stays as it was.
+// When another program holds the card's file, the new card is kept beside it (save_file.h) and tried again; it counts at the next start.
 //
 // The card's layout: Ross Ridge's "PlayStation 2 Memory Card File System" and his program mymc (both public domain). Written new.
 #pragma once
@@ -54,12 +56,13 @@ public:
     // Puts the card of this file in; a file that doesn't exist becomes a new, formatted card (and is written with the first save). False, with
     // a sentence for the log, when the file is no card or a broken one: it is never written to then, and there is no card.
     bool Insert(const std::filesystem::path& file, std::string& problem);
-    // Takes the card out. What still waits (a deletion, say) is written, unless a file is just being written or the program was `cut` short: then
-    // everything since the last closed file is dropped. False when it couldn't be written.
-    bool Eject(bool cut = false);
+    // Takes the card out. What still waits is written, unless the program is in the middle of something (`cut`: it was ended there): a file just being written, an
+    // old save deleted and no new one yet. That is dropped, and `dropped` says so. A file that is open but was at rest for half a second counts as finished, unless
+    // it is to replace an older save. wait_ms: how long it is tried while another program holds the card's file. False when it couldn't be put in its place.
+    bool Eject(bool cut = false, int wait_ms = 500);
     bool Waits() const { return !before_.empty(); } // something has changed since the file was written
-    // Nothing waits, and for half a second of the console's time nothing has changed: a good moment to take it out.
-    bool Quiet() const { return before_.empty() && untouched_ >= 30; }
+    // For half a second of the console's time nothing has changed, and no file is just being written: a good moment to take it out.
+    bool Quiet() const { return untouched_ >= 30 && (before_.empty() || !Unfinished() || owed_.empty()); }
     bool Present() const { return !image_.empty(); }
     bool Formatted() const { return Present() && count_; }
 
@@ -85,6 +88,12 @@ public:
 
     std::function<int64_t()> clock; // seconds since 1970; empty: the PC's clock
     std::string problem;            // why the file couldn't be written the last time, in words; empty when it could
+    bool kept = false;              // ... but the new card lies whole beside the old one and is tried again
+    bool dropped = false;           // Eject left out something the program hadn't finished
+    // Set by whoever ends the program: it only finishes its save, and the console runs as fast as it can, so its half minute would be over in a moment.
+    // From then on only a closed file and Eject write to the disk.
+    bool ending = false;
+    std::string note;               // after Insert: what the player should know about a card that was kept beside the old one; mostly empty
     // For the tests: called before every step of writing the file. FAIL: this step doesn't work. GONE: the program has just been ended here.
     enum Step { GO, FAIL, GONE };
     std::function<Step(int step)> before_step;
@@ -96,6 +105,7 @@ private:
     {
         bool used, broken, changed;
         uint32_t flags, position, in, index;
+        std::string path;
     };
     struct Search { Dir dir; uint32_t next; std::string pattern; bool active; };
 
@@ -120,8 +130,10 @@ private:
     bool IsOpen(uint32_t in, uint32_t index) const;
     Time Now() const;
     int32_t Commit(); // the card to the disk; on failure everything since the last time is undone
-    int32_t WriteFile();
+    int32_t WriteFile(int wait_ms); // wait_ms: how long it is tried while another program holds the old file
     void Undo();
+    bool Unfinished() const; // a file is open and changed
+    void Paid(const std::string& path); // this save is there again
 
     std::filesystem::path file_;
     std::vector<uint8_t> image_;                       // all pages with their check bytes
@@ -132,6 +144,8 @@ private:
     File files_[MAX_FILES]{};
     Search search_{};
     std::vector<std::string> folder_;
-    int waited_ = 0, untouched_ = 30; // half pictures: that a change waits; since the last change
+    int waited_ = 0, untouched_ = 60; // half pictures: that a change waits; since the last change
+    std::vector<std::string> owed_;    // saves the card's file still has, which the program has deleted or begun anew
+    bool closed_ = false;              // a file was closed since the card's file was written
 };
 } // namespace ps2
