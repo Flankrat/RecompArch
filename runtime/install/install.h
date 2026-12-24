@@ -74,6 +74,9 @@ enum class InstallResult
 // release covers gets its title ID in hexadecimal instead. A small console's game file: its
 // console's letters and its CRC-32 (rom_games.h). "" if the image can't be opened.
 std::string Install_GameId(const std::filesystem::path& image);
+// The same for a caller with a window: such a game file is read through for its ID, which takes a while when it has
+// gigabytes. done counts the bytes, cancel stops it ("" then); both may be null
+std::string Install_GameId(const std::filesystem::path& image, std::atomic<uint64_t>* done, const std::atomic<bool>* cancel);
 // Why a GameCube/Wii image can't be opened (nod's error), or "" when it can
 std::string Install_OpenError(const std::filesystem::path& image);
 // The game name in a GameCube/Wii image's disc header (UTF-8), or an empty string (an Xbox

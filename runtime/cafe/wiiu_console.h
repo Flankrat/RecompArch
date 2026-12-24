@@ -13,7 +13,12 @@ inline bool IsWiiuProgram(const uint8_t* rom, size_t size, std::string& title)
 inline const LibraryConsole kLibraryConsole_wiiu = {
     .rom = { .console = "wiiu", .name = "Wii U", .core = "core_wiiu", .family = "wiiu", .idPrefix = "WIIU", .extensions = ".rpx",
              .pads = 1, .color = { 0.25f, 0.65f, 0.85f }, .recognise = IsWiiuProgram, .unfinished = false, .starts = cafe::IsRpl, .instead = cafe::InsteadOfRpx,
-             .library = "recomparch_wiiu" },
+             .library = "recomparch_wiiu",
+             // (cafe_family.cpp ReadPad())
+             .buttons = "the D-pad and both sticks are the GamePad's. The four buttons count by where they lie, as on the GamePad: "
+                        "A is B, B is A, X is Y and Y is X. The shoulder buttons are L and R, the triggers ZL and ZR, Start is "
+                        "Plus, and Back is Minus. While the GamePad's picture is the one shown, the mouse is the finger on its "
+                        "screen: hold its left button down to touch." },
     .files = "RPX, WUD, WUX, or title.tmd in the game's folder",
     .noSystemFiles = "None needed: RecompArch has its own replacements for the console's programs.",
     .settings = kRaCafeSettings, .settingCount = RA_CAFE_SETTING_COUNT,

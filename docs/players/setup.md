@@ -21,6 +21,7 @@ finding any of those.
 | NES | A ROM file (NES) | None |
 | SNES | A ROM file (SFC, SMC) | None |
 | Virtual Boy | A ROM file (VB) | None |
+| Nintendo DS | A ROM file (NDS) that isn't encrypted | None |
 | PlayStation | A program file (PSEXE, PS-EXE), such as homebrew. Discs can't be installed yet | None, no BIOS either |
 | PlayStation 3 | A homebrew program (ELF); or a game's `EBOOT.BIN` in its folder, or a disc's ISO. Don't expect bought games to run yet | The PlayStation 3 key file, only if the game is encrypted. A download also needs its licence file, an encrypted ISO its disc key |
 | Wii U | A homebrew program (RPX); or a disc image (WUD, WUX), or `title.tmd` in a game's folder. Don't expect bought games to run yet | The Wii U key file, only if the game is encrypted. A disc image also needs its disc key |
@@ -123,6 +124,16 @@ adapters for more than two players don't work yet.
 **Virtual Boy** games show the left eye's picture in red at first. Settings has a grey picture, both eyes side by
 side, and one for red and cyan glasses. A Visual Basic file has the same ending; RecompArch leaves those out.
 
+### Nintendo DS
+
+The ROM file, as long as it isn't encrypted. No key, and no system files either: RecompArch brings free
+replacements for the console's own.
+
+The mouse is the finger: hold its left button down on the lower screen to touch it. A game that needs a
+Nintendo DSi, or a file that looks encrypted, is turned down with a message when you install it. The microphone
+hears silence, there is no wireless play, and cartridges with extra hardware inside (a motion sensor or
+Bluetooth, for example) don't work yet.
+
 ### PlayStation
 
 Only programs for now: homebrew that comes as one `.psexe` or `.ps-exe` file. RecompArch can't install a
@@ -149,8 +160,7 @@ Your own games can be installed too, but don't expect them to run yet. Pick the 
 its own disc key: if it doesn't lie beside the image under the same name (`.key`), RecompArch asks for it, and doesn't
 keep it. If the disc holds several games, you choose one. The installed copy is decrypted, so nothing is asked again.
 
-One of the console's two screens is shown at a time: Settings has which. While it is the GamePad's, a click or a finger
-on it is a touch.
+One screen is shown at a time: Settings has which. With the GamePad's, a click touches its screen.
 
 ## The red and green rows in Settings
 

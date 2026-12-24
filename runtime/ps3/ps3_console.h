@@ -37,7 +37,10 @@ inline const char* Ps3Instead(const uint8_t* first, size_t size)
 inline const LibraryConsole kLibraryConsole_ps3 = {
     .rom = { .console = "ps3", .name = "PlayStation 3", .core = "core_ps3", .family = "ps3", .idPrefix = "PS3", .extensions = ".elf",
              .pads = 4, .color = { 0.25f, 0.27f, 0.32f }, .recognise = IsPs3, .unfinished = false, .starts = Ps3Start, .instead = Ps3Instead,
-             .library = "recomparch_ps3" },
+             .library = "recomparch_ps3",
+             // (ps3_family.cpp ReadPad)
+             .buttons = "the D-pad and both sticks are the console's own. A is Cross, B is Circle, X is Square and Y is Triangle. The shoulder buttons "
+                        "are L1 and R1, the triggers L2 and R2, the pressed sticks L3 and R3, Start is Start, and Back is Select." },
     .files = "ELF, EBOOT.BIN in the game's folder, or a disc's ISO",
     .noSystemFiles = "None needed: RecompArch has its own version of the console's system.",
     .settings = kPs3Settings, .settingCount = uint32_t(std::size(kPs3Settings)),

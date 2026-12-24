@@ -60,10 +60,9 @@ const Row kRows[] = {
         "None needed: RecompArch has its own version of the console's system" } },
     // (install/rom_games.cpp has the same name and colour. melonDS starts games without the console's BIOS and firmware:
     // its own free BIOS and firmware settings made at each start, runtime/nds. No covers: the IDs here aren't GameTDB's)
-    // (unfinished: hidden as in the hub; install/rom_games.cpp says until when)
     { AppInfo::kHasNds,
       { "nds", "Nintendo DS", "nds", { 0.80f, 0.80f, 0.85f }, false, PlayerKey::Wii, "", "NDS",
-        "None needed: RecompArch brings its own" }, true },
+        "None needed: RecompArch brings its own" } },
 };
 
 // Whether unfinished consoles are shown too (read each time, as RomConsole_At does, so a test can try both ways)
@@ -73,7 +72,16 @@ bool ShowUnfinished()
     return v && v[0] == '1';
 }
 
-// The consoles whose family is a library beside the program (install/library_consoles.h). One that has a row above keeps that.
+// Whether a row above gives way to that console's library: the row is a hidden one, made for its key file, and the hub shows the library.
+// Its page then says what the library needs and takes, and the row must hide neither that nor the console
+bool GivesWay(const Row& row)
+{
+    const LibraryConsole* c = row.unfinished ? LibraryConsole_Find(row.info.id) : nullptr;
+    return c && !c->rom.unfinished;
+}
+
+// The consoles whose family is a library beside the program (install/library_consoles.h). One that has a row above keeps that,
+// unless the row gives way.
 struct LibraryRow { ConsoleInfo info; bool unfinished; };
 std::vector<LibraryRow> LibraryRows()
 {
@@ -81,7 +89,7 @@ std::vector<LibraryRow> LibraryRows()
     for (size_t i = 0; const LibraryConsole* c = LibraryConsole_At(i); i++)
     {
         const RomConsole& r = c->rom;
-        if (std::any_of(std::begin(kRows), std::end(kRows), [&](const Row& row) { return row.built && !std::strcmp(row.info.id, r.console); })) continue;
+        if (std::any_of(std::begin(kRows), std::end(kRows), [&](const Row& row) { return row.built && !GivesWay(row) && !std::strcmp(row.info.id, r.console); })) continue;
         v.push_back({ { r.console, r.name, c->settingCount ? r.family : "", { r.color[0], r.color[1], r.color[2] }, c->needsKey, c->key, c->covers, c->files,
                         *c->noSystemFiles ? c->noSystemFiles : nullptr }, r.unfinished });
     }
@@ -93,7 +101,7 @@ std::vector<const ConsoleInfo*> Made(bool unfinished)
 {
     std::vector<const ConsoleInfo*> v;
     for (const Row& r : kRows)
-        if (r.built && (unfinished || !r.unfinished)) v.push_back(&r.info);
+        if (r.built && !GivesWay(r) && (unfinished || !r.unfinished)) v.push_back(&r.info);
     static const std::vector<LibraryRow> library = LibraryRows();
     for (const LibraryRow& r : library)
         if (unfinished || !r.unfinished) v.push_back(&r.info);

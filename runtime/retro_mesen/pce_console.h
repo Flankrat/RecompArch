@@ -24,7 +24,10 @@ inline const char* PceInstead(const uint8_t* rom, size_t size)
 inline const LibraryConsole kLibraryConsole_pce = {
     .rom = { .console = "pce", .name = "TurboGrafx-16", .core = "core_pce", .family = "pce", .idPrefix = "PCE", .extensions = ".pce",
              .pads = 4, .color = { 0.95f, 0.55f, 0.15f }, .recognise = IsPce, .unfinished = true, .starts = nullptr, .instead = PceInstead,
-             .library = "recomparch_pce" },
+             .library = "recomparch_pce",
+             // (pce_family.cpp Buttons())
+             .buttons = "the D-pad or left stick moves. B is I and A is II. For games made for six buttons, X is III, Y is IV, and "
+                        "the left and right shoulder buttons are V and VI. Start is Run, and Back is Select." },
     .files = "PCE",
     .noSystemFiles = "None needed: the cards start by themselves.",
     .settings = kRaPceSettings,

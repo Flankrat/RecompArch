@@ -456,15 +456,18 @@ static void UnfinishedConsoles(const char* v)
 
 static void ConsoleTableOnce(bool unfinishedShown)
 {
-    // (the DS is unfinished: in the table only with the switch, as in the hub)
     const bool built[] = { AppInfo::kHasGameCube, AppInfo::kHasWii, AppInfo::kHasXbox360, AppInfo::kHasXbox, AppInfo::kHasGameBoy, AppInfo::kHasGameBoy,
                            AppInfo::kHasGba, AppInfo::kHasNes, AppInfo::kHasSnes, AppInfo::kHasGenesis, AppInfo::kHasVirtualBoy, AppInfo::kHasPlayStation,
-                           AppInfo::kHasNds && unfinishedShown };
+                           AppInfo::kHasNds };
     const char* const ids[] = { "gc", "wii", "x360", "xbox", "gb", "gbc", "gba", "nes", "snes", "md", "vb", "ps1", "nds" };
     const char* const names[] = { "GameCube", "Wii", "Xbox 360", "Xbox", "Game Boy", "Game Boy Color", "Game Boy Advance", "NES", "SNES", "Genesis", "Virtual Boy", "PlayStation", "Nintendo DS" };
     size_t want = 0;
+    // a hidden row gives way to the console's library once the hub shows that (consoles.cpp GivesWay): looked at below
+    // (and where the program has no such row, the library is all there is of the console)
+    const auto byLibrary = [&](int i) { const LibraryConsole* l = LibraryConsole_Find(ids[i]); return l && (!l->rom.unfinished || !built[i]); };
     for (int i = 0; i < (int)std::size(ids); i++)
     {
+        if (byLibrary(i)) continue;
         want += built[i];
         const ConsoleInfo* c = Console_Find(ids[i]);
         // only this program's consoles, found by id and by name
@@ -480,6 +483,10 @@ static void ConsoleTableOnce(bool unfinishedShown)
     for (size_t i = 0; const LibraryConsole* l = LibraryConsole_At(i); i++)
     {
         const RomConsole& r = l->rom;
+        // (hidden, with a row of its own in the table: that is the one the switch shows, looked at above)
+        bool ownRow = false;
+        for (int k = 0; k < (int)std::size(ids); k++) ownRow |= r.unfinished && built[k] && !strcmp(ids[k], r.console);
+        if (ownRow) continue;
         const bool shown = unfinishedShown || !r.unfinished;
         const ConsoleInfo* c = Console_Find(r.console);
         want += shown;

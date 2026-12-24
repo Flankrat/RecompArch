@@ -179,8 +179,14 @@ int main()
     CHECK(Shown("snes") && Rom_IsFile("Own Game (World).sfc") && Rom_IsFile("Own Game (World).SMC"));
     CHECK(Shown("nes") && Rom_IsFile("Own Game (World).nes"));
     CHECK(Shown("gba") && Rom_IsFile("Own Game (World).gba"));
-    CHECK(Rom_Endings() == WithLibraries({ "gb", "gbc", "gba", "nes", "sfc", "smc", "md", "gen", "bin", "vb", "psexe", "ps-exe" }, false));   // (what the file dialogs offer)
-    CHECK(!Rom_IsFile("Star Catcher (World).nds"));   // (the DS is unfinished too: nothing can be touched in the hub yet)
+    CHECK(Rom_Endings() == WithLibraries({ "gb", "gbc", "gba", "nes", "sfc", "smc", "md", "gen", "bin", "vb", "psexe", "ps-exe", "nds" }, false));   // (what the file dialogs offer)
+    // (the settings page says what the PC controller's buttons are on it: a whole sentence behind "The PC controller: ")
+    for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
+    {
+        const std::string b = c->buttons;
+        if (b.size() < 40 || b.back() != '.' || (b[0] >= 'A' && b[0] <= 'Z')) printf("  %s: buttons\n", c->name), CHECK(false);
+    }
+    CHECK(Shown("nds") && Rom_IsFile("Star Catcher (World).nds"));
 #ifdef _WIN32
     _putenv_s("RECOMP_UNFINISHED_CONSOLES", "1");
 #else
@@ -406,14 +412,14 @@ int main()
         }
     }
 
-    // ---- a Nintendo DS game (shown by the switch above): by its header's CRC-16, with both programs inside the file;
+    // ---- a Nintendo DS game: by its header's CRC-16, with both programs inside the file;
     // installed like the others
     {
         const fs::path game = Put(hub / "files" / "Star Catcher (Europe).nds", NdsFile("STARCATCHER", 0x6000, 7));
         RomInfo ds;
         CHECK(Rom_IsFile(game) && Rom_Read(game, ds, error) && ds.title == "Star Catcher" && ds.region == "Europe");
         CHECK(ds.console && !std::strcmp(ds.console->console, "nds") && !std::strcmp(ds.console->core, "core_nds") &&
-              !std::strcmp(ds.console->family, "nds") && ds.console->unfinished && ds.console->pads == 1);
+              !std::strcmp(ds.console->family, "nds") && !ds.console->unfinished && ds.console->pads == 1);
         CHECK(ds.id.size() == 11 && ds.id.compare(0, 3, "NDS") == 0 && RomConsole_OfId(ds.id) == ds.console);
         CHECK(Rom_Read(Put(hub / "files" / "(Japan).nds", NdsFile("INSIDE  ", 0x6000, 8)), ds, error) && ds.title == "INSIDE");
         CHECK(!Rom_IsFile(hub / "files" / "Star Catcher.ds"));
@@ -523,12 +529,36 @@ int main()
             fs::last_write_time(large, fs::last_write_time(large) + std::chrono::seconds(5));
             CHECK(!Rom_Read(large, ds, error, nullptr, nullptr, &read, &stop) && error == "canceled" && ds.id.empty());
             read = 0;
-            CHECK(Rom_Read(large, ds, error, nullptr, nullptr, &read) && ds.id != want && read == whole.size());
+            CHECK(Install_GameId(large, &read, &stop).empty() && read < whole.size());
+            read = 0;
+            CHECK(Install_GameId(large, &read, nullptr) != want && read == whole.size());
+            read = 0;
+            CHECK(Rom_Read(large, ds, error, nullptr, nullptr, &read) && ds.id != want && read == 0);
+            // changed behind its date's back: not installed under the old ID, and the next try reads it again
+            const auto kept2 = fs::last_write_time(large);
+            const std::string before = ds.id;
+            std::fstream(large, std::ios::binary | std::ios::in | std::ios::out).seekp((65 << 20) + 1).put(9);
+            fs::last_write_time(large, kept2);
+            CHECK(Install_GameId(large) == before && !Rom_Copy(large, hub / "copy.bin", before, nullptr, nullptr, error) && error.find("changed") != std::string::npos);
+            CHECK(!Install_GameId(large).empty() && Install_GameId(large) != before);
             // "Check all game files" reads the file even where the quick look knows it already (the byte changed above, with the old time)
             fs::last_write_time(to2 / kRetroGameFile, time + std::chrono::seconds(5));
             VerifyProgress verify;
             CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Ok && Install_FullCheck(to2, verify, problem2) == DataStatus::Corrupt);
             CHECK(verify.done == whole.size() && verify.total == whole.size());
+            // and from then on the quick look doesn't take it for the right one any more, after a restart neither: the marker, which
+            // knew this size with the time of the install, has forgotten it
+            CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Corrupt);
+            fs::last_write_time(to2 / kRetroGameFile, time);
+            CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Corrupt);
+            std::string marker2, line2;
+            for (std::ifstream m(to2 / kReleaseMarker, std::ios::binary); std::getline(m, line2);) marker2 += line2 + "|";
+            CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Corrupt && marker2.rfind(std::string(want) + "|console ", 0) == 0 &&
+                  marker2.find("checked") == std::string::npos);
+            // (a file whose time changed: read once, with the bar and Cancel)
+            fs::last_write_time(to2 / kRetroGameFile, time + std::chrono::seconds(9));
+            VerifyProgress once;
+            CHECK(Install_FullCheck(to2, once, problem2) == DataStatus::Corrupt && once.done == whole.size());
             VerifyProgress halted;
             halted.cancel = true;
             CHECK(Install_FullCheck(to2, halted, problem2) == DataStatus::Ok && halted.done == 0);
@@ -583,6 +613,7 @@ int main()
             error.clear();
             const std::string why = Install_OpenError(image);
             return Install_Run(image, hub / "games" / "Disc" / "game" / "x", progress, error, true) == InstallResult::OpenFailed && error == why &&
+                   Rom_Instead(image) == why &&   // (what the list of found games shows for it)
                    why.find("PlayStation or PlayStation 2 disc") != std::string::npos && why.find(".psexe") != std::string::npos;
         };
         const fs::path files = hub / "files";

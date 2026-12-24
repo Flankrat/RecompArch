@@ -465,7 +465,9 @@ InstallResult InstallXbox(const fs::path& image, const fs::path& dest, InstallPr
 }
 }   // namespace
 
-std::string Install_GameId(const fs::path& image)
+std::string Install_GameId(const fs::path& image) { return Install_GameId(image, nullptr, nullptr); }
+
+std::string Install_GameId(const fs::path& image, std::atomic<uint64_t>* done, const std::atomic<bool>* cancel)
 {
     if (LockedGame_Is(image))
     {
@@ -477,7 +479,7 @@ std::string Install_GameId(const fs::path& image)
     {
         RomInfo rom;
         std::string why;
-        return Rom_Read(image, rom, why) ? rom.id : std::string();
+        return Rom_Read(image, rom, why, nullptr, nullptr, done, cancel) ? rom.id : std::string();
     }
     std::string error;
     if (XboxDisc_Is(image))

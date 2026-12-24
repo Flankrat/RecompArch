@@ -20,7 +20,12 @@ inline const char* VitaInstead(const uint8_t* rom, size_t size)
 inline const LibraryConsole kLibraryConsole_vita = {
     .rom = { .console = "vita", .name = "PlayStation Vita", .core = "core_vita", .family = "vita", .idPrefix = "VITA", .extensions = ".vpk",
              .pads = 1, .color = { 0.20f, 0.45f, 0.85f }, .recognise = IsVita, .unfinished = true, .starts = VitaStart, .instead = VitaInstead,
-             .library = "recomparch_vita" },
+             .library = "recomparch_vita",
+             // (vita_family.cpp ReadControls())
+             .buttons = "the D-pad and both sticks are the console's own. A is Cross, B is Circle, X is Square and Y is Triangle. "
+                        "The shoulder buttons are L and R, Start is Start, and Back is Select. The mouse is the finger on the "
+                        "screen: hold its left button down to touch. The triggers touch the left and right half of the console's "
+                        "back." },
     .files = "VPK, or eboot.bin in the game's folder",
     .noSystemFiles = "None needed: RecompArch has its own replacement for the console's system.",
     .needsKey = true, .key = PlayerKey::Vita,
