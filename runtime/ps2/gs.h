@@ -9,7 +9,7 @@
 // processor and vector unit 1 send it packets: a short head ("GIF tag") that says which registers follow, then their
 // values. Writing a corner's position is what draws: with the third corner of a triangle the triangle is there.
 //
-// This one is small, exact about where things lie in memory, and slow: it is what tests compare with, and what draws
+// This one is small and exact about where things lie in memory (gs_rows.h draws the common shapes quickly): it is what tests compare with, and what draws
 // until PCSX2's renderer is in. What it doesn't do yet it counts in `left_out`, so nobody takes a wrong picture for a
 // right one. Not counted: `Shown` gives one output circuit by itself, not the two mixed with each other and the background.
 //
@@ -72,6 +72,9 @@ struct Machine // `Reset` comes first: it makes the memory
     uint32_t part_size;
     uint16_t table[512]; // the colour table that is loaded: colours of 16 bits, or the halves of 32
     uint32_t table_base[2];
+    // The table's colours as the texture that was drawn last found them, and what they were worked out for.
+    uint32_t table_changes, colors[256];
+    uint64_t colors_for[2];
     // The registers of the picture's output, which the main processor writes itself.
     uint64_t pmode, dispfb[2], display[2];
     // What the chip tells the main processor: bits 0 SIGNAL and 1 FINISH, as in CSR, and the two marks beside them. A
@@ -86,6 +89,7 @@ struct Machine // `Reset` comes first: it makes the memory
     // Once this answers true nothing is drawn any more, so that whoever waits for the end waits no longer than needed (`Reset` keeps it).
     bool (*stop)(const void* user) = nullptr;
     const void* stop_user = nullptr;
+    bool one_by_one = false; // for tests: every shape is drawn pixel by pixel, none by rows (`Reset` keeps it)
 };
 void Reset(Machine& m);
 void ResetRegisters(Machine& m); // the memory stays as it is

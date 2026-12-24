@@ -86,6 +86,7 @@ void System::ReadHardware(void* user, uint32_t address, void* out, uint32_t size
     if (p == h.seen_at && size == h.seen_size && !h.ask_anew && m.s_.cycles < h.quiet_until && !m.vu_[0].running && !m.vu_[1].running)
     {
         std::memcpy(out, &h.seen, size);
+        m.s_.steady = h.quiet_until;
         return;
     }
     CatchUp(user);
@@ -93,7 +94,11 @@ void System::ReadHardware(void* user, uint32_t address, void* out, uint32_t size
     {
         // (the transfers' registers, I_STAT and CSR: a timer's count goes on, and reading a queue takes from it)
         if ((size == 4 || size == 8) && ((p >= 0x10008000 && p <= 0x1000F000) || p == 0x12001000))
+        {
             h.seen_at = p, h.seen_size = size, std::memcpy(&h.seen, out, size);
+            if (!h.ask_anew && !m.vu_[0].running && !m.vu_[1].running)
+                m.s_.steady = h.quiet_until; // (the same condition as above, for the next time)
+        }
         return;
     }
     std::memset(out, 0, size);

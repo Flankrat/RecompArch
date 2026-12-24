@@ -1007,6 +1007,8 @@ void TestLimits()
 struct Asking
 {
     uint32_t step, times[6];
+    int64_t ended[6]; // when what it waited for was there
+    bool skip;        // rounds that would only wait are counted, not run, as in translated code (EeWait)
 } g_asking;
 void AskInLoop(ee::State* s)
 {
@@ -1015,9 +1017,11 @@ void AskInLoop(ee::State* s)
     const auto ask = [&](uint32_t address, uint32_t bits, bool there, uint32_t n) {
         for (;;)
         {
-            s->cycles += 5, g_asking.times[n]++;
+            s->cycles += 5, g_asking.times[n]++, s->steady = INT64_MAX;
             if (((ee::Load<uint32_t>(*s, address) & bits) != 0) == there)
-                return true;
+                return g_asking.ended[n] = s->cycles, true;
+            if (g_asking.skip)
+                EeWait(*s, 5);
             if (s->cycles >= s->limit)
                 return false; // (the others have their turn; it is called again)
         }
@@ -1065,12 +1069,18 @@ void TestAsksAgainCompiled()
     piece.name = "asks", piece.base = &base, piece.funcs = func, piece.ranges = range, piece.sorted = range, piece.entries = entry;
     piece.func_count = piece.range_count = piece.entry_count = 1, piece.number = &number;
     g_asking = {};
-    TestMachine machine;
+    TestMachine machine, skips;
     Check(machine.Run(program, &piece, 50000000) && g_asking.step == 10, "asking again, compiled: step " + std::to_string(g_asking.step) + " " + machine.problem);
     std::string got;
     for (const uint32_t n : g_asking.times)
         got += " " + std::to_string(n);
     Check(std::equal(ASKED, ASKED + 6, g_asking.times), "asking again, compiled: as often as without a shortcut:" + got);
+    // The same with the rounds that only wait left out: to the cycle, but with far fewer of them.
+    const Asking all = g_asking;
+    g_asking = {}, g_asking.skip = true;
+    Check(skips.Run(program, &piece, 50000000) && g_asking.step == 10 && skips.instructions == machine.instructions && std::equal(all.ended, all.ended + 6, g_asking.ended),
+          "waiting without the rounds: ends at " + std::to_string(skips.instructions) + " instead of " + std::to_string(machine.instructions) + " " + skips.problem);
+    Check(g_asking.times[0] < 20 && g_asking.times[1] < 2000 && g_asking.times[3] <= 404, "waiting without the rounds: " + std::to_string(g_asking.times[0]) + " " + std::to_string(g_asking.times[1]) + " are left");
 }
 } // namespace two_interrupts
 

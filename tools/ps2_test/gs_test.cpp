@@ -748,8 +748,70 @@ gs::Picture FirstPicture()
     s.m.pmode = 1, s.m.dispfb[0] = (W / 64) << 9, s.m.display[0] = (uint64_t)(W * 2 - 1) << 32 | (uint64_t)(H - 1) << 44 | 1 << 23;
     return gs::Shown(s.m, 0);
 }
+// Whole rows (gs_rows.h) against pixel by pixel: random shapes with random registers, all memory and the counters must be the same.
+static void TestRows()
+{
+    uint64_t pixels = 0;
+    bool same = true;
+    Machine a, b;
+    b.one_by_one = true;
+    for (uint32_t scene = 0; scene < 60 && same; scene++)
+    {
+        std::mt19937_64 r(scene);
+        const auto pick = [&](std::initializer_list<uint64_t> l) { return l.begin()[r() % l.size()]; };
+        const auto put = [&](uint32_t reg, uint64_t v) { Write(a, reg, v), Write(b, reg, v); };
+        const auto real = [](float f) { uint32_t v; std::memcpy(&v, &f, 4); return (uint64_t)v; };
+        Reset(a), Reset(b);
+        a.limit = b.limit = r() % 4 ? 1u << 24 : r() % 200000;
+        for (size_t n = 0; n < MEMORY; n += 8)
+        {
+            const uint64_t v = r();
+            std::memcpy(&a.memory[n], &v, 8);
+        }
+        b.memory = a.memory;
+        put(TEXA, r()), put(FOGCOL, r()), put(PABE, r() % 8 == 0), put(COLCLAMP, r() % 4 != 0);
+        for (int shape = 0; shape < 14; shape++)
+        {
+            if (shape % 3 == 0)
+            {
+                put(FRAME_1, pick({0, 0, r() % 512}) | pick({4, 10, 10, 1}) << 16 | pick({CT32, CT32, CT24, CT16, CT16S, Z32}) << 24 | pick({0, 0, 0xFF000000, r() & 0xFFFFFFFF}) << 32);
+                put(ZBUF_1, pick({140, 140, r() % 512}) | pick({0, 0, 1, 2}) << 24 | (uint64_t)(r() % 4 == 0) << 32);
+                put(TEST_1, (r() % 3 ? 0 : r() & 0x3FFF) | (r() % 6 ? 0 : (r() & 3) << 14) | 1 << 16 | pick({0, 1, 1, 2, 2, 2, 3}) << 17);
+                put(SCISSOR_1, (uint64_t)(r() % 100) | 639ull << 16 | (uint64_t)(r() % 100) << 32 | (uint64_t)(100 + r() % 348) << 48);
+                put(TEX0_1, (9216 + r() % 4096) | pick({1, 2, 4, 8}) << 14 | pick({CT32, CT24, CT16, CT16S, T8, T8, T4, T8H, T4HL, T4HH, Z16}) << 20 | pick({3, 5, 7, 8, 11}) << 26 |
+                                pick({3, 5, 7, 8, 11}) << 30 | (r() & 1) << 34 | (r() & 3) << 35 | (r() % 16384) << 37 | pick({CT32, CT32, CT16, CT16S}) << 51 | (r() % 3 ? 0 : r() % 32) << 56 | 1ull << 61);
+                put(CLAMP_1, r() % 2 ? 0 : r()), put(ALPHA_1, r() % 2 ? 0x44 | (r() & 0xFF) << 32 : r()), put(FBA_1, r() % 8 == 0);
+            }
+            const uint64_t kind = pick({TRIANGLE, TRIANGLE, STRIP, FAN, SPRITE, SPRITE, LINE});
+            put(PRIM, kind | (r() & 1) << 3 | (r() & 1) << 4 | (uint64_t)(r() % 4 == 0) << 5 | (uint64_t)(r() % 3 == 0) << 6 | (r() & 1) << 8);
+            const uint64_t size = pick({60, 700, 5000, 65535}), x0 = r() % 9000, y0 = r() % 6000, z = r() & 0xFFFFFFFF;
+            const bool one_z = r() & 1;
+            for (int n = 0; n < 5; n++)
+            {
+                put(RGBAQ, (r() & 0xFFFFFFFF) | real(r() % 30 ? 0.1f + (float)(r() % 1000) / 300 : 0) << 32), put(ST, real((float)(r() % 3000) / 1000 - 1) | real((float)(r() % 3000) / 1000 - 1) << 32);
+                put(UV, (r() & 0x3FFF) | (r() & 0x3FFF) << 16), put(FOG, r());
+                put(XYZ2, std::min<uint64_t>(x0 + r() % size, 65535) | std::min<uint64_t>(y0 + r() % size, 65535) << 16 | (one_z ? z : r() & 0xFFFFFFFF) << 32);
+            }
+        }
+        same = a.memory == b.memory && a.pixels == b.pixels && a.work == b.work && a.left_out == b.left_out;
+        Check(same, "rows and single pixels draw the same, scene " + std::to_string(scene));
+        pixels += a.pixels;
+    }
+    std::printf("graphics: %llu pixels drawn by rows and one by one\n", (unsigned long long)pixels);
+    // A picture that is shown from the middle of its memory, over the right edge back to the left
+    Reset(a);
+    for (uint32_t x = 0; x < 2048; x++)
+        WritePixel(a, 0, 32, CT32, x, 5, x), WritePixel(a, 0, 32, CT32, x, 6, x + 5000);
+    a.pmode = 1, a.dispfb[0] = 32 << 9 | (uint64_t)1900 << 32 | 5ull << 43, a.display[0] = (uint64_t)299 << 32 | 1ull << 44;
+    const Picture p = Shown(a, 0);
+    bool right = p.width == 300 && p.height == 2;
+    for (uint32_t n = 0; right && n < 600; n++)
+        right = p.pixels[n] == (0xFF000000 | (((1900 + n % 300) & 2047) + n / 300 * 5000));
+    Check(right, "a picture that goes round the edge");
+}
 void TestGraphics()
 {
+    TestRows();
     Memory();
     Shapes();
     PixelTests();

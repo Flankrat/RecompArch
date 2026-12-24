@@ -184,6 +184,7 @@ void LoadTable(Machine& m, uint64_t tex0)
     const bool whole = Whole(format), row = tex0 >> 55 & 1; // row: the colours lie side by side, at the place in TEXCLUT
     if (!whole && format != CT16 && format != CT16S)
         return;
+    m.table_changes++;
     const uint32_t count = (texture & 7) == 3 ? 256 : 16, first = Bits(tex0, 56, whole ? 4 : 5) * 16;
     for (uint32_t n = 0; n < count; n++)
     {
@@ -212,6 +213,13 @@ int32_t Wrap(int32_t v, uint32_t mode, uint32_t size, uint32_t low, uint32_t hig
     }
 }
 uint32_t Size(uint32_t power) { return power > 10 ? 1 : 1u << power; } // (more than 1,024 isn't there: PCSX2 takes 1)
+uint32_t TableColor(const Machine& m, uint32_t first, uint32_t colors, uint32_t p) // the table begins at `first`; p is what the texture holds
+{
+    if (!Whole(colors))
+        return FromTexture(m, m.table[(first + p) & 511], colors);
+    const uint32_t at = std::min((first & 0xF0) + (p & 0xF0), 240u) + (p & 15); // (the last 16 again and again, not the first ones)
+    return m.table[at] | (uint32_t)m.table[at + 256] << 16;
+}
 uint32_t Texel(const Machine& m, uint32_t context, int32_t u, int32_t v)
 {
     const uint64_t t = m.reg[TEX0_1 + context], c = m.reg[CLAMP_1 + context];
@@ -221,11 +229,7 @@ uint32_t Texel(const Machine& m, uint32_t context, int32_t u, int32_t v)
     const uint32_t p = ReadPixel(m, Bits(t, 0, 14), Bits(t, 14, 6), format, (uint32_t)u, (uint32_t)v);
     if (!ByTable(format))
         return FromTexture(m, p, format);
-    const uint32_t first = Bits(t, 56, 5) * 16, colors = Bits(t, 51, 4);
-    if (!Whole(colors))
-        return FromTexture(m, m.table[(first + p) & 511], colors);
-    const uint32_t at = std::min((first & 0xF0) + (p & 0xF0), 240u) + (p & 15); // (the last 16 again and again, not the first ones)
-    return m.table[at] | (uint32_t)m.table[at + 256] << 16;
+    return TableColor(m, Bits(t, 56, 5) * 16, Bits(t, 51, 4), p);
 }
 
 // --- one pixel through all the tests into the memory ---
@@ -242,6 +246,7 @@ struct Attributes // of the primitive, with the registers of its context taken a
     bool zwrite;
     bool plain; // nothing but a colour into a picture of 32 bits, and depth: what clears a picture and most shapes without texture
     bool z() const { return zwrite || ztest >= 2; }
+    bool pass_any() const { return pass || fail; }
 };
 Attributes AttributesOf(const Machine& m)
 {
@@ -447,6 +452,8 @@ Area Inside(const Attributes& a, int32_t x0, int32_t y0, int32_t x1, int32_t y1)
 {
     return {std::max(Up(x0), a.left), std::max(Up(y0), a.top), std::min(Up(x1), a.right + 1), std::min(Up(y1), a.bottom + 1)};
 }
+#include "gs_rows.h" // triangles and boxes by whole rows
+
 void Triangle(Machine& m, const Attributes& a, const Vertex& p0, const Vertex& p1, const Vertex& p2)
 {
     const Vertex* v[3] = {&p0, &p1, &p2};
@@ -462,22 +469,29 @@ void Triangle(Machine& m, const Attributes& a, const Vertex& p0, const Vertex& p
     const uint64_t row = (uint64_t)std::max(0, r.x1 - r.x0);
     // How far a pixel lies inside of the side opposite of corner n, times that side's length, is the weight of that corner. It grows by
     // the same step from pixel to pixel. From `least` on the pixel belongs to the triangle.
-    int64_t step[3], least[3];
+    int64_t step[3], least[3], first[3], down[3];
     for (int n = 0; n < 3; n++)
     {
         const Vertex &from = *v[(n + 1) % 3], &to = *v[(n + 2) % 3];
         const int64_t dx = to.x - from.x, dy = to.y - from.y;
         step[n] = -dy * 16, least[n] = dy < 0 || (dy == 0 && dx > 0) ? 0 : 1;
+        first[n] = dx * (r.y0 * 16 - from.y) - dy * (r.x0 * 16 - from.x), down[n] = dx * 16;
+    }
+    Shape s{a};
+    if (Prepare(m, s, r))
+    {
+        if (!s.nothing)
+            return TriangleRows(m, s, r, v, p2, area, first, step, down, least);
+        for (int32_t y = r.y0; y < r.y1 && Spend(m, row); y++) // (it takes its time all the same)
+            ;
+        return;
     }
     const Weights w(area);
     for (int32_t y = r.y0; y < r.y1 && Spend(m, row); y++)
     {
         int64_t by[3];
         for (int n = 0; n < 3; n++)
-        {
-            const Vertex &from = *v[(n + 1) % 3], &to = *v[(n + 2) % 3];
-            by[n] = (int64_t)(to.x - from.x) * (y * 16 - from.y) - (int64_t)(to.y - from.y) * (r.x0 * 16 - from.x);
-        }
+            by[n] = first[n] + (int64_t)(y - r.y0) * down[n];
         bool been = false;
         for (int32_t x = r.x0; x < r.x1; x++, by[0] += step[0], by[1] += step[1], by[2] += step[2])
             if (by[0] >= least[0] && by[1] >= least[1] && by[2] >= least[2])
@@ -491,15 +505,13 @@ void Sprite(Machine& m, const Attributes& a, const Vertex& p0, const Vertex& p1)
     const Area r = Inside(a, std::min(p0.x, p1.x), std::min(p0.y, p1.y), std::max(p0.x, p1.x), std::max(p0.y, p1.y));
     const int64_t w = p1.x - p0.x, h = p1.y - p0.y; // (never 0 below: there would be no pixel)
     const uint64_t row = (uint64_t)std::max(0, r.x1 - r.x0);
-    if (a.plain) // (one colour and one depth: what clears a picture)
+    Shape s{a};
+    if (Prepare(m, s, r))
     {
-        const uint32_t z = std::min(p1.z, a.zmost);
-        int32_t c[4];
-        for (int k = 0; k < 4; k++)
-            c[k] = p1.rgba[k];
+        if (!s.nothing)
+            return SpriteRows(m, s, r, p0, p1);
         for (int32_t y = r.y0; y < r.y1 && Spend(m, row); y++)
-            for (int32_t x = r.x0; x < r.x1 && a.ztest; x++)
-                Plain(m, a, x, y, z, Word(c));
+            ;
         return;
     }
     for (int32_t y = r.y0; y < r.y1 && Spend(m, row); y++)
@@ -696,8 +708,9 @@ void ResetRegisters(Machine& m)
     const uint64_t limit = m.limit;
     const auto stop = m.stop;
     const void* const user = m.stop_user;
+    const bool one_by_one = m.one_by_one;
     m = {};
-    m.memory = std::move(memory), m.limit = limit, m.stop = stop, m.stop_user = user;
+    m.memory = std::move(memory), m.limit = limit, m.stop = stop, m.stop_user = user, m.one_by_one = one_by_one;
     m.reg[PRMODECONT] = 1;
     m.moving = 3;
     m.q = 1;
@@ -831,13 +844,21 @@ Picture Shown(const Machine& m, uint32_t circuit)
     if (!Known(format) || BitsSent(format) < 16)
         return p;
     p.width = (Bits(d, 32, 12) + 1) / (Bits(d, 23, 4) + 1), p.height = (Bits(d, 44, 11) + 1) / (Bits(d, 27, 2) + 1);
-    p.pixels.reserve((size_t)p.width * p.height);
+    p.pixels.resize((size_t)p.width * p.height);
+    const bool half = BitsSent(format) == 16, rows = PAGES.format[format].kind && x0 + p.width <= 2048; // (else a row goes round to the left side)
+    Lines lines;
+    if (rows)
+        lines.Set(base, width, format);
     for (uint32_t y = 0; y < p.height; y++)
+    {
+        uint32_t* const to = &p.pixels[(size_t)y * p.width];
+        if (rows)
+            ReadRow(const_cast<Machine&>(m), lines, (int32_t)x0, (int32_t)((y0 + y) & 2047), (int)p.width, to);
+        for (uint32_t x = 0; !rows && x < p.width; x++)
+            to[x] = ReadPixel(m, base, width, format, (x0 + x) & 2047, (y0 + y) & 2047);
         for (uint32_t x = 0; x < p.width; x++)
-        {
-            const uint32_t v = ReadPixel(m, base, width, format, (x0 + x) & 2047, (y0 + y) & 2047);
-            p.pixels.push_back((BitsSent(format) == 16 ? From16(v) : v) | 0xFF000000);
-        }
+            to[x] = (half ? From16(to[x]) : to[x]) | 0xFF000000;
+    }
     return p;
 }
 } // namespace gs

@@ -360,6 +360,7 @@ class TranslateTest(unittest.TestCase):
         hardware register sees the access at its own time (stores too: a write that starts a transfer)."""
         class Ctx:
             left, slot = 3, 0
+            block = type("Block", (), {"kind": "fall"})   # (no loop)
         names = "lb lh lwl lw lbu lhu lwr lwu ld ldl ldr lq lwc1 sb sh swl sw sdl sdr swr sd sq swc1".split()
         rows = {isa.decode(value, r5900.R5900).row for _, _, value, _ in r5900.TABLE}
         self.assertEqual(sorted(r.name for r in rows if r.mem and not r.traps), sorted(names))   # (the table names the same ones)
@@ -380,6 +381,30 @@ class TranslateTest(unittest.TestCase):
                 r = self.start([os.path.join(d, "t.exe"), os.path.join(d, "p.elf"), f"{at:x}", f"{ins('nor', 14, 15, 14):x}"])
                 self.assertEqual(r.returncode, 0, f"seed {seed}, changed code: {r.stdout}{r.stderr}")
                 self.assertNotIn(", 0 of them interpreted", r.stdout)
+
+    def test_which_loops_only_wait(self):
+        """A loop whose rounds are all the same may be cut short; one that counts, stores, follows a list or keeps a part of a register may not."""
+        ld, andi, nop = ins("ld", 3, 2), ins("andi", 2, 2, imm=8), 0
+        for waits, words, branch in [
+                (True, (ld, andi), ("beq", 2, 0)), (True, (ins("lui", rt=3, imm=0x1200), ins("lw", 3, 2)), ("bgez", 2, 0)), (True, (ld, andi), ("beql", 2, 0)),
+                (False, (ld, ins("addiu", 4, 4, imm=1)), ("bne", 2, 4)),   # counts
+                (False, (ld, ins("sw", 3, 0)), ("beq", 2, 0)),             # stores
+                (False, (ins("lw", 2, 2),), ("bne", 2, 0)),                # goes from one place to the next
+                (False, (ins("movn", 2, 5, 6), ld), ("beq", 2, 0)),        # keeps what was there, or not
+                (False, (ins("lwl", 3, 2),), ("beq", 2, 0)), (False, (ld, ins("mfc0", rt=4, rd=9)), ("beq", 2, 0)),
+                (False, (ld, ins("lwc1", 3, 4)), ("beq", 2, 0)), (False, (andi, ins("xor", 2, 5, 2)), ("beq", 2, 0))]:
+            p = Program()
+            p.label("start")
+            p.add(ins("lui", rt=3, imm=0x20))
+            p.label("again")
+            p.add(*words)
+            p.branch(branch[0], "again", *branch[1:])
+            p.add(nop, ins("jr", 31), 0)
+            prog = ee_translate.find(p.elf())
+            block = next(f.blocks[p.labels["again"]] for f in prog.functions if p.labels["again"] in f.blocks)
+            self.assertEqual(r5900.waits(block), waits, [str(i) for i in block.insns])
+            text = "".join(ee_translate.translate(p.elf())[0].values())
+            self.assertEqual("EeWait(*s, " in text, waits)
 
     def run_both(self, d, elf, *args):
         """Builds DRIVER with the translated program in the folder d and runs it."""
