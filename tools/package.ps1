@@ -63,6 +63,23 @@ foreach ($lib in 'recomparch_kinect.dll', 'libusb-1.0.dll') {
     if (Test-Path $p) { Copy-Item $p $dist -Force; "  + $lib" }
     else { Write-Warning "no out\$lib`: this package has no real-Kinect support" }
 }
+# the consoles whose family is a library beside the program (cmake/library_consoles.cmake): the build's list names them; each
+# must be there, or the package would show a console it can't play. Files a library needs besides: console_files\<console>\
+$consoleList = Join-Path $outDir "library_consoles.txt"
+if ($App -eq 'RecompArch' -and (Test-Path $consoleList)) {
+    foreach ($entry in @(Get-Content $consoleList | Where-Object { $_.Trim() })) {
+        $console, $lib = $entry.Trim() -split ' ', 2
+        if ($console -eq 'madeup') { throw "out\ was built with the made-up test console (RECOMP_MADEUP_CONSOLE): not for a package" }
+        if (-not (Test-Path (Join-Path $outDir $lib))) { throw "out\$lib does not exist: build it first (out\library_consoles.txt names it)" }
+        Copy-Item (Join-Path $outDir $lib) $dist -Force
+        $files = Join-Path $outDir "console_files\$console"
+        if (Test-Path $files) {
+            New-Item -ItemType Directory -Force (Join-Path $dist "console_files") | Out-Null
+            Copy-Item $files (Join-Path $dist "console_files") -Recurse -Force
+        }
+        "  + $lib"
+    }
+}
 # the hub's updater (runtime/ui/updater.h): installs a downloaded update while the hub is closed
 $updater = Join-Path $outDir "RecompArch-Updater.exe"
 if ($App -eq 'RecompArch' -and (Test-Path $updater)) { Copy-Item $updater $dist -Force }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-// The settings rows of the console families that live in libraries (Xbox 360, original Xbox;
+// The settings rows of the console families besides GameCube/Wii's (Xbox 360, original Xbox, Game Boy, Genesis;
 // family.h "Settings"), for the hub's settings pages and config.ini (batch 8 of the Xbox cores
 // plan, Dec 2026).
 //

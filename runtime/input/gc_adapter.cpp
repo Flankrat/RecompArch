@@ -236,12 +236,35 @@ void Thread()
         Platform_SleepMs(1000);
     }
 }
-}   // namespace
 
-void GcAdapter_Start()
+// The search-and-read thread, once per process (only through GcAdapter_StartFor)
+void StartThread()
 {
     static std::once_flag once;
     std::call_once(once, [] { std::thread(Thread).detach(); });
+}
+}   // namespace
+
+bool GcAdapter_WantedFor(const char* familyId, const int controllerType[4])
+{
+    // only the GameCube/Wii family's games have GameCube ports (family/gc_wii_family.cpp)
+    if (!familyId || std::strcmp(familyId, "gc_wii") != 0 || !controllerType) return false;
+    // a port that may read it: "auto" (0: the adapter's controller when one is plugged into
+    // that port, input/pad_hle.cpp Gamepad_FromAdapter) or "gc_adapter" (5)
+    for (int p = 0; p < 4; p++)
+        if (controllerType[p] == 0 || controllerType[p] == 5) return true;
+    return false;
+}
+
+bool GcAdapter_StartFor(const char* familyId, const int controllerType[4])
+{
+    if (!GcAdapter_WantedFor(familyId, controllerType))
+    {
+        LOG_INFO("GC adapter: not used by this game ({}), not opened", familyId ? familyId : "no family");
+        return false;
+    }
+    StartThread();
+    return true;
 }
 
 bool GcAdapter_Open() { return s_open; }

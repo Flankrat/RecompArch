@@ -47,6 +47,12 @@ MAIN_RAM_END = 0x03000000
 MAX_GROWTH = 9
 # No path in a game is anywhere near this long; a damaged file can nest its folders without end
 MAX_PATH = 1024
+# ... nor do all paths together fill megabytes: long names in deep folders would make a small file huge
+MAX_PATHS = 16 << 20
+# Files have 16-bit numbers, and those from F000 on are folders
+MAX_FILES = 0xF000
+# No block a program copies at its start (with its zeroed memory) is larger than the DS's main memory
+MAX_BLOCK = 16 << 20
 
 
 class NdsError(Exception):
@@ -142,6 +148,7 @@ class Program:
     params: StartParams = None
     autoload: list = field(default_factory=list)
     dsi: bool = False
+    autoload_start: int = None    # where the autoload blocks lie in the file's program (either kind of list)
 
     @property
     def packed(self):
@@ -152,7 +159,7 @@ class Program:
         autoload blocks, then those blocks where the start-up code puts them."""
         data = self.data
         if self.autoload:
-            data = data[:self.params.autoload_start - self.address]
+            data = data[:self.autoload_start - self.address]
         return [Block(self.address, data, kind='dsi' if self.dsi else 'main')] + self.autoload
 
 
@@ -272,6 +279,8 @@ class NdsRom:
 
     def _read_fat(self):
         table = self._slice(self.fat_offset, self.fat_size, 'the file table')
+        if self.fat_size // 8 > MAX_FILES:
+            raise NdsError('the file table is damaged: it has more files than there are numbers')
         out = []
         for i in range(self.fat_size // 8):
             start, end = struct.unpack_from('<2I', table, i * 8)
@@ -306,7 +315,7 @@ class NdsRom:
             raise damaged
         # Folders that share one list of names would make a small file name millions. In a sound table
         # every name has bytes of its own, so all of them together can't take more than the table has.
-        room = len(fnt)
+        room, paths = len(fnt), MAX_PATHS
         out, seen, todo = {}, set(), [(0, '')]
         while todo:
             number, path = todo.pop()
@@ -323,7 +332,8 @@ class NdsRom:
                 length = kind & 0x7F
                 end = pos + length + (2 if kind & 0x80 else 0)
                 room -= end - pos + 1
-                if end > len(fnt) or room < 0 or len(path) + length > MAX_PATH:
+                paths -= len(path) + length
+                if end > len(fnt) or room < 0 or paths < 0 or len(path) + length > MAX_PATH:
                     raise damaged
                 name = fnt[pos:pos + length].decode('shift_jis', 'replace')
                 if name in ('', '.', '..') or any(c in name for c in '/\\:'):
@@ -392,7 +402,56 @@ class NdsRom:
         program = Program(cpu, entry, address, stored, data, params)
         if params:
             program.autoload = self._autoload(program)
+            program.autoload_start = params.autoload_start
+        else:
+            self._load_list(program)
         return program
+
+    @staticmethod
+    def _kind(cpu, address):
+        """What kind of autoload block lives at an address"""
+        if cpu == 9 and not MAIN_RAM <= address < MAIN_RAM_END:
+            # (the ARM9 sees nothing but its ITCM below main memory; the DTCM's place is
+            # the game's choice, usually above it)
+            return 'itcm' if address < MAIN_RAM else 'dtcm'
+        return 'autoload'
+
+    @staticmethod
+    def _load_list(program):
+        """Homebrew made with today's devkitPro (devkitARM's DS start-up code) has a list of its own, read
+        from the examples it builds (not from its sources). The program's entry is a jump over a small
+        header: a mark ("MOD9" or "MOD7"), a word whose low half is 1, then where the blocks to be copied
+        lie, where the list starts and where it ends (then the same three for the DSi's extra memory,
+        which a DS never loads). Each entry has three words: where the block goes, where its bytes end
+        there, where its zeroed memory ends. The blocks' bytes lie one after the other in the program,
+        from the first address to the list itself. On the ARM9 a first stub also copies the start-up
+        code to its place: three words (from, to, end) in the program's first part, whose bytes end
+        where the listed blocks begin. All of this must add up; if it doesn't, nothing is taken
+        (the code then simply stays where the file has it, as before)."""
+        d, base = program.data, program.address
+        at = (program.entry or 0) - base        # (the ARM9's starts behind the 2 KB of its secure area)
+        if not 0 <= at <= len(d) - 0x18 or at & 3 or d[at + 3] != 0xEA or d[at + 4:at + 7] != b'MOD' or d[at + 7:at + 8] != b'%d' % program.cpu:
+            return
+        version, start, lo, hi = struct.unpack_from('<4I', d, at + 8)
+        if version & 0xFFFF != 1 or not base + at + 0x18 <= start <= lo <= hi <= base + len(d) or (hi - lo) % 12 or (start | lo | hi) & 3:
+            return
+        words = struct.unpack_from(f'<{(hi - lo) // 4}I', d, lo - base)
+        entries = [words[i:i + 3] for i in range(0, len(words), 3)]
+        if any(not e[0] <= e[1] <= e[2] < e[0] + MAX_BLOCK for e in entries) or sum(e[1] - e[0] for e in entries) != lo - start:
+            return
+        out, pos, first = [], start - base, start
+        stub = struct.unpack_from(f'<{(start - base - at) // 4}I', d, at)
+        for k in range(len(stub) - 2):          # (the start-up code, copied by the stub)
+            source, to, end = stub[k:k + 3]
+            if to < end and base + 0x10 <= source and source + (end - to) == start and not base <= to < base + len(d):
+                out.append(Block(to, d[source - base:start - base], 0, NdsRom._kind(program.cpu, to)))
+                first = source
+                break
+        for e in entries:
+            if e[2] > e[0]:
+                out.append(Block(e[0], d[pos:pos + e[1] - e[0]], e[2] - e[1], NdsRom._kind(program.cpu, e[0])))
+            pos += e[1] - e[0]
+        program.autoload, program.autoload_start = out, first
 
     @staticmethod
     def _start_params(data, address):
@@ -427,12 +486,7 @@ class NdsRom:
                 continue
             out, pos = [], start
             for e in entries:
-                kind = 'autoload'
-                if program.cpu == 9 and not MAIN_RAM <= e[0] < MAIN_RAM_END:
-                    # (the ARM9 sees nothing but its ITCM below main memory; the DTCM's place is
-                    # the game's choice, usually above it)
-                    kind = 'itcm' if e[0] < MAIN_RAM else 'dtcm'
-                out.append(Block(e[0], program.data[pos:pos + e[1]], e[-1], kind))
+                out.append(Block(e[0], program.data[pos:pos + e[1]], e[-1], NdsRom._kind(program.cpu, e[0])))
                 pos += e[1]
             return out
         raise NdsError(f'the ARM{program.cpu} program\'s autoload list doesn\'t fit the blocks it describes')
@@ -531,6 +585,8 @@ def main():
     ap.add_argument('--files', action='store_true', help='list its files')
     ap.add_argument('--code', metavar='FOLDER', help='write its unpacked code there')
     args = ap.parse_args()
+    if hasattr(sys.stdout, 'reconfigure'):      # (a Western Windows console can't show a Japanese title)
+        sys.stdout.reconfigure(errors='backslashreplace')
     try:
         rom = NdsRom.open(args.rom)
         print('\n'.join(describe(rom, args.files)))

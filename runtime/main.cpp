@@ -12,6 +12,7 @@
 #include "gx/video.h"
 #include "gx/fifo_record.h"
 #include "cpu/cpu.h"
+#include "cpu/game_dll.h"
 #include "kernel/memory.h"
 #include "kernel/boot.h"
 #include "kernel/scheduler.h"
@@ -31,6 +32,7 @@
 #include "input/test_pad.h"
 #include "install/local_games.h"
 #include "install/releases.h"
+#include "install/rom_games.h"
 #include "platform/platform.h"
 #include "platform/window.h"
 #include "platform/embed.h"
@@ -84,7 +86,7 @@ void HubLink_Start();
 #ifdef __ANDROID__
 void HubLink_Init();
 #endif
-void GcAdapter_Start();
+bool GcAdapter_StartFor(const char* familyId, const int controllerType[4]);
 void DsuClient_Configure(bool enabled, const std::string& servers);
 
 // --play: the hub starts the --data game at once and closes with it (ui/launcher.cpp reads
@@ -125,11 +127,12 @@ void FifoPlayThread()
 
 // The host's own services for the game, started between the family's open and start (they
 // were started at this point before family.h too): hotkeys, the hub's pipe, the GameCube
-// adapter, DSU motion
+// adapter (only for a GameCube/Wii game: input/gc_adapter.h GcAdapter_WantedFor), DSU motion
 struct HostServicesStart
 {
     std::string gameId;
     bool hubChild = false;
+    const char* familyId = nullptr;   // the family that plays (RaFamily.id: "gc_wii", "saturn"...)
 };
 void StartHostServices(void* ctx)
 {
@@ -139,11 +142,13 @@ void StartHostServices(void* ctx)
 #ifdef __ANDROID__
     HubLink_Init();
 #endif
-    if (!g_hiddenRun) GcAdapter_Start();
+    // (a Saturn, PlayStation, Xbox... game never opens the adapter, so it can't show the
+    // adapter's driver / in-use notices either)
+    if (!g_hiddenRun) GcAdapter_StartFor(s.familyId, g_config.controllerType);
     DsuClient_Configure(g_config.dsuEnabled, g_config.dsuServers);
 }
 
-// A library family (Xbox, Xbox 360) on Linux: launched on the game thread (Platform_RunGame takes
+// A library family (Xbox, Xbox 360) or a small console's on Linux: launched on the game thread (Platform_RunGame takes
 // a plain function, so what it needs is kept here; main() below explains why)
 struct LibraryLaunch
 {
@@ -314,6 +319,7 @@ int main(int argc, char** argv)
     // ---- the command line
     bool sixtyFramesRequested = false, gfxOnCpuThread = false, skipLauncher = false, hubChild = false;
     int internalScaleArg = 0;   // 0: the setting
+    std::string devFamily, devFamilyCode;   // --family, --family-code (below)
     for (int i = 1; i < argc; i++)
     {
         const std::string a = argv[i];
@@ -321,6 +327,16 @@ int main(int argc, char** argv)
         if (a == "--log" && left >= 1) ++i;   // (used above for the log file; skip its value here)
         else if (a == "--data" && left >= 1) dataDir = argv[++i];
         else if (a == "--iso" && left >= 1) isoPath = argv[++i];
+        // for developers: a console family's library and the program file it should play, for a
+        // console no recipe uses yet; the program's folder also gets its saves
+        else if (a == "--family" && left >= 2)
+        {
+            devFamily = argv[++i];
+            isoPath = argv[++i];
+            dataDir = fs::absolute(isoPath).parent_path().string();
+        }
+        // ... and that program's compiled code, a library
+        else if (a == "--family-code" && left >= 1) devFamilyCode = fs::absolute(argv[++i]).string();
         else if (a == "--verbose") g_logLevel = 0;
         else if (a == "--60fps") sixtyFramesRequested = true;
         else if (a == "--profile" && left >= 2)
@@ -378,12 +394,10 @@ int main(int argc, char** argv)
         // (--console, --hidden, --precompile-shaders and --send-report were handled above;
         // anything unknown is skipped)
     }
-    const int scale = internalScaleArg ? internalScaleArg : g_config.internalScale;
-
     // ---- a FIFO recording instead of a game
     if (!s_fifo.file.empty())
     {
-        g_videoConfig.internalScale = scale;
+        g_videoConfig.internalScale = internalScaleArg ? internalScaleArg : g_config.internalScale;
         g_videoConfig.windowWidth = g_config.windowWidth;
         g_videoConfig.windowHeight = g_config.windowHeight;
         g_videoConfig.fullscreen = g_config.fullscreen;
@@ -414,7 +428,7 @@ int main(int argc, char** argv)
     }
 
     // the launcher, unless this run goes straight to the game
-    const bool noLauncher = skipLauncher || hubChild;
+    const bool noLauncher = skipLauncher || hubChild || !devFamily.empty();
     if (!Tas_Active() && !noLauncher)
     {
         if (!Launcher_Run(dataDir, isoPath, installDest))
@@ -442,6 +456,7 @@ int main(int argc, char** argv)
     const GameRelease* release = Release_Find(gameId);
     // the game's own settings, before any of them is used below
     if (release && release->gameInfo) GameFolder_UseSettings(*release->gameInfo);
+    const int scale = internalScaleArg ? internalScaleArg : g_config.internalScale;
 
     if (sixtyFramesRequested)
         g_cfgFrameRate = 60;
@@ -479,7 +494,24 @@ int main(int argc, char** argv)
     // like any family below. (The pad bridge and the game's own program as a player's path were
     // retired in batch 8; the program stays only as a hidden developer option.)
     const RaFamily* libraryFamily = nullptr;
-    if (release && Game_IsExternal(release->gameInfo))
+    // A small console's game (install/rom_games.h): its family is in this program, or in a library
+    // beside it, and loads the game's code library itself; the host's services are the same as a library family's
+    const RomConsole* rom = release && devFamily.empty() ? RomConsole_Of(release->gameInfo) : nullptr;
+    if (!devFamily.empty())
+    {
+        std::string why;
+        const fs::path file = fs::absolute(devFamily);
+        libraryFamily = FamilyHost_LoadLibrary(file, file.parent_path(), why, false);   // (as a console's own library is loaded)
+        if (!libraryFamily) FATAL("--family: {}", why);
+    }
+    else if (rom && *rom->library)
+    {
+        // (a console whose family is a library beside this program: install/library_consoles.h)
+        std::string why;
+        libraryFamily = FamilyHost_LoadConsole(*rom, release->gameInfo->title, why);
+        if (!libraryFamily) FATAL("{}", why);
+    }
+    else if (release && Game_IsExternal(release->gameInfo))
     {
         const GameInfo& info = *release->gameInfo;
         if (External_DevProgram(info))
@@ -499,6 +531,11 @@ int main(int argc, char** argv)
             FATAL("{} can't be played: its game library {}. Build the game again (Build in the hub's game list, or "
                   "cores/{} in docs/adding-a-game.md).",
                   info.title, why, std::strcmp(info.core, "core_x360") == 0 ? "x360" : "xbox");
+    }
+    const bool otherFamily = libraryFamily || rom;
+    if (otherFamily && devFamily.empty())   // (--family has no recipe, so no game folder: its log stays where it is)
+    {
+        const GameInfo& info = *release->gameInfo;
         // its log goes into its own game's folder (games\<Name>\RecompArch.log), so games played
         // at the same time from one hub folder never write the same log (the hub folder's log
         // ends with a line naming it)
@@ -523,11 +560,25 @@ int main(int argc, char** argv)
     game.game_id = gameId.c_str();
     game.console = info && info->console ? info->console : "";
     game.core = info && info->core ? info->core : "";
-    game.install_dir = dataDir.c_str();
-    game.disc_image = isoPath.c_str();
-    const std::string libraryPath = libraryFamily ? External_FamilyPath(*release->gameInfo).string() : std::string();
-    game.game_code_lib = libraryPath.c_str();   // (a library family holds its game's code)
-    game.family_options = libraryFamily ? nullptr : &s_gcWii;   // (read only by the GameCube/Wii family)
+    // A small console's family reads its paths as UTF-8, as family.h says. This program's narrow paths are
+    // UTF-8 as well where its manifest is understood (Windows 10 1903 and later) and on Linux; said outright here,
+    // so that a system that doesn't know the manifest's line finds a folder with an accent in its name too.
+    const auto utf8Path = [](const fs::path& p) {
+        const std::u8string u = p.u8string();
+        return std::string(u.begin(), u.end());
+    };
+    const std::string installDir = rom ? utf8Path(dataDir) : dataDir;
+    game.install_dir = installDir.c_str();
+    // (a console from a library beside the program gets the game's file by name; the small consoles in the program take it from
+    // the install themselves)
+    const std::string romFile = rom && *rom->library ? utf8Path(fs::path(dataDir) / kRetroGameFile) : isoPath;
+    game.disc_image = romFile.c_str();
+    if (!devFamily.empty()) game.console = libraryFamily->id;
+    const std::string libraryPath = !devFamily.empty() ? devFamilyCode
+                                    : rom              ? utf8Path(GameDll_Path(*release->gameInfo))
+                                    : libraryFamily    ? External_FamilyPath(*release->gameInfo).string() : std::string();
+    game.game_code_lib = libraryPath.c_str();   // (an Xbox family's library holds its game's code; a small console's game has its own)
+    game.family_options = otherFamily ? nullptr : &s_gcWii;   // (read only by the GameCube/Wii family)
 
     size_t familyCount = 0;
     const RaFamily* const* families = libraryFamily ? &libraryFamily : FamilyHost_List(familyCount);
@@ -538,11 +589,12 @@ int main(int argc, char** argv)
     if (!family) FATAL("No console family in this program plays {} ({})", gameId.empty() ? dataDir : gameId,
                        *game.console ? game.console : "unknown console");
     LOG_INFO("console family: {}", family->name);
-    if (libraryFamily)
+    if (otherFamily)
     {
         // the host's services such a family uses (family_host.h), before it opens the game; its
         // folders are the game's own (games\<Name>\)
-        if (GameFolder_PerGame()) FamilyHost_SetGameFolder(GameFolder_Of(*release->gameInfo));
+        if (!devFamily.empty()) FamilyHost_SetGameFolder(dataDir);
+        else if (GameFolder_PerGame()) FamilyHost_SetGameFolder(GameFolder_Of(*release->gameInfo));
         if (!FamilyHost_StartServices(family)) LOG_WARN("{}: its pictures can't be shown on this computer", family->name);
         // its saves as the last session left them, before this one can change them (save_backup.h)
         FamilyHost_BackUpSaves(family, dataDir, libraryPath);
@@ -552,6 +604,7 @@ int main(int argc, char** argv)
     HostServicesStart services;
     services.gameId = gameId;
     services.hubChild = hubChild;
+    services.familyId = family->id;
     std::string error;
 #if defined(__linux__) && !defined(__ANDROID__)
     // Linux: SDL keeps a window's events on the main thread (platform/linux/window.cpp), and a
@@ -560,7 +613,7 @@ int main(int argc, char** argv)
     // and the main thread keeps the compositor's window (close, resize, focus, fullscreen). (On
     // Windows the families pump this thread's window messages themselves.) main()'s locals stay
     // alive: Platform_RunGame never returns.
-    if (libraryFamily)
+    if (otherFamily)
     {
         s_libraryLaunch = { family, &game, &services };
         Platform_RunGame(LaunchLibraryFamily);

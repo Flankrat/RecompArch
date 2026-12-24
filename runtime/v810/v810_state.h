@@ -33,8 +33,14 @@ typedef struct V810
 
     uint8_t irq;    /* what the console asks for: 0 nothing, else the interrupt's level + 1  */
     uint8_t halted; /* HALT: waiting for an interrupt                                */
+    uint8_t halt_wait; /* the console says the halt has begun (V810_HALT_STOPS in v810_ops.h) */
     uint8_t fatal;  /* a third fault inside the second: only a reset helps           */
+    uint8_t code_changed; /* set to 1 by the bus when a write hits memory that compiled code was made from */
     uint8_t pipe;   /* what came before, for the time of loads and stores (v810_ops.h) */
+    /* The instruction cache, for its time only (v810_fetch_time): 128 lines of 8 bytes, each with the address it
+     * holds (bits 10-31) and which of its two words came in (bits 0 and 1 of cache_valid). */
+    uint32_t cache_tag[128];
+    uint8_t cache_valid[128];
 
     uint64_t cycles; /* time, in the processor's own clock                           */
     uint64_t limit;  /* run until here                                               */
@@ -65,7 +71,9 @@ static inline void v810_reset(V810* c)
     v810_set_psw(c, V810_NP);
     c->eipc = c->eipsw = c->fepc = c->fepsw = c->adtre = c->chcw = 0;
     c->ecr = 0xFFF0u;
-    c->halted = c->fatal = c->pipe = 0;
+    c->halted = c->halt_wait = c->fatal = c->pipe = c->code_changed = 0;
+    for (i = 0; i < 128; i++)
+        c->cache_tag[i] = 0, c->cache_valid[i] = 0;
 }
 
 #endif

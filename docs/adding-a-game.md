@@ -901,7 +901,7 @@ come from nxdk.
    through its sound output (mute and level meter included), with its controller mappings and
    its log (the program's lines appear there with `xbox:` in front). Its settings are the
    hub's: the Xbox's own rows (`cores/xbox/host/xbox_settings.h`, `[xbox]` in config.ini:
-   texture filtering, widescreen, renderer threads, 3D sound) become xboxrecomp's switches
+   renderer (software, or the graphics card with Vulkan: `cores/xbox/gpu/`), texture filtering, widescreen, renderer threads, 3D sound) become xboxrecomp's switches
    before the boot (a switch already in the environment wins). The library keeps the game's
    saves in `games\<Name>\saves\` (copied once from `%LOCALAPPDATA%\xboxrecomp`, where the
    program keeps them; copied, not moved, because that folder holds every Xbox game's saves).

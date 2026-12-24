@@ -3,6 +3,7 @@
 // executables stored decrypted (install/xex_plain.h). Every key and executable here is made up
 // by the test; it holds no console's key and no game data.
 //   recomparch_key_test     prints PASS/FAIL per check; exit code 1 if any failed
+#include "install/key_setup.h"
 #include "install/player_key.h"
 #include "install/xex_plain.h"
 #include "platform/sha1.h"
@@ -11,6 +12,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -180,6 +182,8 @@ int main()
     CHECK(!fs::exists(PlayerKey_Path(PlayerKey::Xbox360)));
     Write(PlayerKey_Path(PlayerKey::Xbox360), K(right));
     CHECK(!PlayerKey_Have(PlayerKey::Xbox360));
+    // the key screens show nothing
+    CHECK(KeySetup_Rows({ { "Xbox 360", true, PlayerKey::Xbox360 } }).empty());
     Write(dir / "game" / "default.xex", Encrypted(PlainXex(0, 0x1000), right, image));
     CHECK(!Xex_PrepareInstall(dir / "game", error) && !PlayerKey_IsMissingError(error, &which));
     Write(dir / "game" / "default.xex", PlainXex(0, 0x1000));
@@ -383,6 +387,35 @@ int main()
         // a file there that isn't the key counts as none
         Write(PlayerKey_Path(x360), K(other));
         CHECK(!PlayerKey_Have(x360) && !PlayerKey_Load(x360, k));
+        PlayerKey_SetFolder({});
+    }
+
+    // 4b. the hub's key-file screens (install/key_setup.h): rows, status words, has / missing
+    {
+        const PlayerKey x360 = PlayerKey::Xbox360;
+        // only consoles that need a key, one row per key, consoles sharing a key in one row
+        const std::vector<KeySetupConsole> consoles = { { "GameCube", false, PlayerKey::Wii }, { "Wii", true, PlayerKey::Wii },
+                                                        { "Xbox 360", true, x360 }, { "Made-up", true, x360 } };
+        const std::vector<KeySetupRow> rows = KeySetup_Rows(consoles);
+        CHECK(rows.size() == 2 && rows[0].key == PlayerKey::Wii && rows[0].consoles == "Wii");
+        CHECK(rows.size() == 2 && rows[1].key == x360 && rows[1].consoles == "Xbox 360, Made-up");
+        CHECK(KeySetup_Rows({ { "GameCube", false, PlayerKey::Wii } }).empty());
+        CHECK(std::string(KeySetup_StatusText(false)) == "Missing key file" && std::string(KeySetup_StatusText(true)) == "Has key file");
+        CHECK(std::string(KeySetup_ButtonText(false)) == "Add key file..." && std::string(KeySetup_ButtonText(true)) == "Replace...");
+        // "missing" until the key is stored, then not
+        PlayerKey_SetFolder(dir / "setup");
+        const std::vector<KeySetupRow> x360Row = { { x360, "Xbox 360" } };
+        CHECK(KeySetup_AnyMissing(x360Row));
+        // nothing searches for key files: the right key beside the keys folder, or in it under another name, stays missing
+        Write(dir / "setup" / "xbox360_executable.key", K(console));
+        Write(dir / "setup" / "keys" / "my key.key", K(console));
+        CHECK(KeySetup_AnyMissing(x360Row));
+        std::string saveError;
+        CHECK(PlayerKey_Save(x360, K(console), saveError) && !KeySetup_AnyMissing(x360Row));
+        // a key file removed after it was stored reads "missing" again (the screens look again, nothing is remembered)
+        std::error_code rm;
+        fs::remove(PlayerKey_Path(x360), rm);
+        CHECK(!rm && KeySetup_AnyMissing(x360Row));
         PlayerKey_SetFolder({});
     }
 

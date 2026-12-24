@@ -6,14 +6,27 @@
 // Saves that didn't fit on the card are followed through every order of events: room made, a save
 // of the same name made, changed and deleted, the game started again; first as written-out cases,
 // then as 60 random runs that compare the folder with what must be in it after every step.
+// A full disk while saves are written (a failing close, and on Linux a real ENOSPC from
+// /dev/full, and a real cut-off at the close from a file size limit): the old file stays whole and
+// the next Sync writes the save; saves from an old card file that couldn't be written stay on the
+// not-written list until they are; save import and export put the old file back when a write fails.
 // Usage: recomparch_gci_test   (exit code 0 when every check passes)
 #include "hw/gci_folder.h"
+#include "platform/save_file.h"
+#include "save_export.h"
+#include "save_import.h"
+
+#ifdef __linux__
+#include <csignal>
+#include <sys/resource.h>
+#endif
 
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <random>
 #include <set>
 #include <string>
@@ -158,6 +171,211 @@ static fs::path Fresh(const fs::path& parent, const char* name)
     return parent / name;
 }
 
+static int TmpFiles(const fs::path& dir)
+{
+    int n = 0;
+    std::error_code ec;
+    for (const auto& it : fs::directory_iterator(dir, ec)) n += it.path().extension() == ".tmp";
+    return n;
+}
+
+// A full disk while a save is written (platform/save_file.h): the old file must stay whole, no
+// cut .tmp file may be left, the failure must reach notWritten (the player is told, exi.cpp),
+// and the next Sync must write the save once the disk has room again.
+static void FailedWrites(const fs::path& tmp)
+{
+    const gci::File old = MakeSave("G8ME01", "full", 3, 0x61), changed = MakeSave("G8ME01", "full", 3, 0x62),
+                    fresh = MakeSave("G8ME01", "new", 2, 0x63);
+    const fs::path dir = Fresh(tmp, "full");
+    Session s(dir);
+    s.Put(old);
+    CHECK(s.Files(old, true) == 1 && s.folder.notWritten.empty());
+
+    // the close fails (the last buffered bytes don't fit on the disk): before the fix the cut file
+    // was renamed over the save
+    g_saveFileFailClose = [](const fs::path&) { return true; };
+    s.Put(changed);
+    CHECK(s.Files(old, true) == 1 && s.Files(changed, false) == 0);
+    CHECK(s.folder.notWritten.size() == 1 && TmpFiles(dir) == 0);
+    // a new save that can't be written: no file at all, and none half written
+    s.Put(fresh);
+    CHECK(s.Files(fresh, false) == 0 && s.folder.notWritten.size() == 2 && TmpFiles(dir) == 0);
+    s.notes.clear();
+    s.Sync();   // still full: tried again, still nothing lost
+    CHECK(s.Files(old, true) == 1 && s.folder.notWritten.size() == 2);
+    bool said = false;
+    for (const std::string& n : s.notes) said |= n.find("could not write") != std::string::npos;
+    CHECK(said);
+
+    // room again: the next Sync writes both (the game didn't have to write again)
+    g_saveFileFailClose = nullptr;
+    s.Sync();
+    CHECK(s.Files(changed, true) == 1 && s.Files(old, false) == 0 && s.Files(fresh, true) == 1);
+    CHECK(s.folder.notWritten.empty() && TmpFiles(dir) == 0);
+    s.Start();   // and the next start reads them
+    CHECK(s.OnCard(changed) && s.OnCard(fresh));
+
+    // the helper itself: false, the reason, the old file as it was
+    const fs::path one = dir / "one.bin";
+    const std::vector<uint8_t> a(100, 0x11), b(100, 0x22);
+    CHECK(SaveFile_Replace(one, a));
+    g_saveFileFailClose = [](const fs::path&) { return true; };
+    std::string why;
+    CHECK(!SaveFile_Replace(one, b, &why) && !why.empty());
+    g_saveFileFailClose = nullptr;
+    CHECK(ReadFile(one) == a && TmpFiles(dir) == 0);
+
+#ifdef __linux__
+    // A real full disk, from the kernel: the .tmp file is a link to /dev/full, where every write
+    // fails with ENOSPC (no root needed). A small file stays in the stream's buffer until the close,
+    // so this is the exact failure the old code missed: it renamed the link over the save.
+    std::error_code ec;
+    if (fs::exists("/dev/full", ec))
+    {
+        fs::path link = one;
+        link += ".tmp";
+        fs::create_symlink("/dev/full", link, ec);
+        CHECK(!ec);
+        CHECK(!SaveFile_Replace(one, b, &why));
+        CHECK(ReadFile(one) == a && !fs::is_symlink(fs::symlink_status(one, ec)) && TmpFiles(dir) == 0);
+        // and a whole save through the folder (large writes fail at once, or at the close)
+        const fs::path file = s.folder.paths[changed.Key()];
+        fs::path saveLink = file;
+        saveLink += ".tmp";
+        fs::create_symlink("/dev/full", saveLink, ec);
+        CHECK(!ec);
+        const gci::File third = MakeSave("G8ME01", "full", 3, 0x64);
+        s.Put(third);
+        CHECK(Holds(ReadFile(file), changed) && !fs::is_symlink(fs::symlink_status(file, ec)));
+        CHECK(s.folder.notWritten.size() == 1 && TmpFiles(dir) == 0);
+        s.Sync();   // the link is gone with the cut .tmp: this time it is written
+        CHECK(Holds(ReadFile(file), third) && s.folder.notWritten.empty());
+    }
+    else
+        printf("note: no /dev/full here; the real full-disk case was skipped\n");
+#endif
+}
+
+// The cut-off save itself, with nothing faked: on Linux a file size limit (RLIMIT_FSIZE, no root
+// needed) makes the kernel refuse bytes past 4096 in an ordinary file (EFBIG; SIGXFSZ ignored so
+// the program goes on). A 5000 B save sits whole in the stream's buffer, so the only write that
+// fails is the one at the close: the exact failure the old code missed. Unlike the /dev/full case
+// the cut .tmp is a regular file of 4096 B, so only the close check (or the size check behind it)
+// can catch it: with both removed, this fails.
+static void RealCutOff(const fs::path& tmp)
+{
+#ifdef __linux__
+    const fs::path dir = Fresh(tmp, "cutoff"), one = dir / "one.bin";
+    const std::vector<uint8_t> a(100, 0x31), b(5000, 0x32), c(3000, 0x33);
+    CHECK(SaveFile_Replace(one, a));
+    rlimit before{};
+    CHECK(getrlimit(RLIMIT_FSIZE, &before) == 0);
+    if (before.rlim_cur != RLIM_INFINITY && before.rlim_cur < 4096)
+    {
+        printf("note: file size limit already under 4096 B; the real cut-off case was skipped\n");
+        return;
+    }
+    void (*oldSignal)(int) = signal(SIGXFSZ, SIG_IGN);
+    rlimit small = before;
+    small.rlim_cur = 4096;
+    CHECK(setrlimit(RLIMIT_FSIZE, &small) == 0);
+    std::string why;
+    const bool wrote = SaveFile_Replace(one, b, &why);
+    const bool smallOk = SaveFile_Replace(dir / "small.bin", c);   // under the limit: still written
+    setrlimit(RLIMIT_FSIZE, &before);   // (put back before anything else writes)
+    signal(SIGXFSZ, oldSignal);
+    CHECK(!wrote && !why.empty());
+    CHECK(ReadFile(one) == a && TmpFiles(dir) == 0);
+    CHECK(smallOk && ReadFile(dir / "small.bin") == c);
+    // and with the limit gone the same save is written
+    CHECK(SaveFile_Replace(one, b) && ReadFile(one) == b && TmpFiles(dir) == 0);
+#else
+    (void)tmp;
+#endif
+}
+
+// A folder under the .tmp name is somebody else's: the save fails, the folder and the old file stay.
+static void TmpNameTaken(const fs::path& tmp)
+{
+    const fs::path dir = Fresh(tmp, "taken"), one = dir / "one.bin";
+    const std::vector<uint8_t> a(100, 0x41), b(100, 0x42);
+    CHECK(SaveFile_Replace(one, a));
+    fs::path t = one;
+    t += ".tmp";
+    fs::create_directory(t);   // an empty one: fs::remove would delete it
+    std::string why;
+    CHECK(!SaveFile_Replace(one, b, &why) && !why.empty());
+    CHECK(fs::is_directory(t) && ReadFile(one) == a);
+    fs::remove(t);
+}
+
+// A save from an old card file that had no room on the card and that Keep couldn't write: it must
+// stay on the not-written list (the card doesn't hold it) until a Sync writes it, so the player isn't
+// told "Saves written" too early and the card file isn't renamed while it is the save's only copy.
+static void KeepRetried(const fs::path& tmp)
+{
+    const gci::File onCard = MakeSave("G8ME01", "here", 2, 0x71), left = MakeSave("G8ME01", "big", 3, 0x72),
+                    other = MakeSave("G8ME01", "big2", 3, 0x73), game = MakeSave("G8ME01", "big2", 2, 0x74);
+    const fs::path dir = Fresh(tmp, "keep");
+    Session s(dir);
+    s.Put(onCard);
+    s.folder.leftOut.insert(left.Key());
+    s.folder.leftOut.insert(other.Key());
+    g_saveFileFailClose = [](const fs::path&) { return true; };
+    s.folder.Keep(left, s.notes);
+    s.folder.Keep(other, s.notes);
+    CHECK(s.folder.notWritten.size() == 2 && s.folder.notKept.size() == 2 && TmpFiles(dir) == 0);
+    s.Sync();   // still failing: still on the list (it used to drop off here)
+    CHECK(s.folder.notWritten.size() == 2 && s.folder.notKept.size() == 2);
+    CHECK(s.Files(left, false) == 0);
+    // the game makes a save with the second one's name (it never saw that one), and the disk has room:
+    // its own save gets the name's file, the older one a .left-out file that Load doesn't read
+    g_saveFileFailClose = nullptr;
+    s.folder.setAside.clear();
+    s.Put(game);
+    CHECK(s.folder.notWritten.empty() && s.folder.notKept.empty() && TmpFiles(dir) == 0);
+    CHECK(s.Files(left, true) == 1 && s.Files(game, true) == 1);
+    CHECK(s.Files(other, true) == 0 && s.Files(other, false) == 1 && s.folder.setAside.size() == 1);
+    s.Start();   // the next start: the kept save is read, the game's save of that name wins
+    CHECK(s.folder.leftOut.empty() && s.OnCard(left) && s.OnCard(game) && !s.OnCard(other));
+}
+
+// Import and export set the old file aside before writing: when the write fails, it must be put
+// back under its name, with nothing else left beside it (save_import.cpp, save_export.cpp).
+static void ImportExportRestore(const fs::path& tmp)
+{
+    const fs::path nand = Fresh(tmp, "nand"), src = Fresh(tmp, "src");
+    const fs::path cardDir = nand / "memcard" / "USA" / "Card A";
+    fs::create_directories(cardDir);
+    const gci::File here = MakeSave("G8ME01", "imp", 2, 0x21), in = MakeSave("G8ME01", "imp", 2, 0x22);
+    const fs::path herePath = cardDir / here.DolphinName();
+    WriteFile(herePath, here.Bytes());
+    WriteFile(src / in.DolphinName(), in.Bytes());
+    const auto count = [](const fs::path& d) {
+        int n = 0;
+        for (const auto& it : fs::directory_iterator(d)) n += !it.path().empty();
+        return n;
+    };
+    g_saveFileFailClose = [](const fs::path&) { return true; };
+    SaveImportResult r = SaveImport_GameCube(src / in.DolphinName(), "G8ME01", nand);
+    g_saveFileFailClose = nullptr;
+    CHECK(r.imported == 0 && Holds(ReadFile(herePath), here) && count(cardDir) == 1);
+    r = SaveImport_GameCube(src / in.DolphinName(), "G8ME01", nand);   // room again: imported
+    CHECK(r.imported == 1 && Holds(ReadFile(herePath), in));
+
+    const fs::path dest = Fresh(tmp, "dest");
+    const SaveImportGame g{ "G8ME01", false, "Test", nand };
+    SaveExportResult e = SaveExport_Game(g, dest);
+    CHECK(e.exported == 1);
+    const fs::path out = dest / "GC" / "USA" / "Card A" / in.DolphinName();
+    const std::vector<uint8_t> theirs(77, 0x05);
+    WriteFile(out, theirs);   // a different file at the destination
+    g_saveFileFailClose = [](const fs::path&) { return true; };
+    e = SaveExport_Game(g, dest);
+    g_saveFileFailClose = nullptr;
+    CHECK(e.exported == 0 && ReadFile(out) == theirs && count(out.parent_path()) == 1);
+}
+
 static void LeftOutSaves(const fs::path& tmp)
 {
     const gci::File other = MakeSave("G8ME01", "aaa", 150, 0x51), old = MakeSave("G8ME01", "zzz", 200, 0x52),
@@ -291,6 +509,22 @@ static void OtherFiles(const fs::path& tmp)
         s.Start();
         CHECK(s.onCard.empty());
     }
+    {   // two files of a save that didn't fit, and the game makes one of that name: both are put aside.
+        // The names sort before the new file's, so one left behind would be what the next start loads
+        const fs::path dir = Fresh(tmp, "other4");
+        const gci::File big = MakeSave("G8ME01", "big", 250, 0x65);
+        WriteFile(dir / "00a.gci", big.Bytes());
+        WriteFile(dir / "00b.gci", one.Bytes());
+        WriteFile(dir / "00c.gci", two.Bytes());
+        const gci::File made = MakeSave("G8ME01", "save", 1, 0x66);
+        Session s(dir);
+        CHECK(s.OnCard(big) && s.onCard.size() == 1);
+        s.Put(made);
+        CHECK(s.Files(one, false) == 1 && s.Files(one, true) == 0);
+        CHECK(s.Files(two, false) == 1 && s.Files(two, true) == 0);
+        s.Start();
+        CHECK(s.OnCard(big) && s.OnCard(made) && s.onCard.size() == 2);
+    }
     {   // file names outside the system's code page (Windows: turning them into text the plain way throws)
         const fs::path dir = Fresh(tmp, "other3");
         const fs::path name = dir / fs::path(u8"\u30bb\u30fc\u30d6.gci");
@@ -315,6 +549,47 @@ static void OtherFiles(const fs::path& tmp)
         s.Start();
         CHECK(s.OnCard(upper) && s.onCard.size() == 1);
     }
+}
+
+// The folder is backed up right before it changes: beforeChange is called while every file is still as
+// it was, whatever the change is, and not at all when there is none.
+static void BeforeAChange(const fs::path& tmp)
+{
+    const fs::path dir = Fresh(tmp, "backup");
+    using Files = std::map<fs::path, std::vector<uint8_t>>;
+    auto all = [&] {
+        Files files;
+        for (const auto& it : fs::directory_iterator(dir)) files[it.path().filename()] = ReadFile(it.path());
+        return files;
+    };
+    const gci::File big = MakeSave("G8ME01", "big", 200, 0x71), out = MakeSave("G8ME01", "out", 100, 0x72),
+                    made = MakeSave("G8ME01", "new", 2, 0x73), changed = MakeSave("G8ME01", "new", 2, 0x74),
+                    again = MakeSave("G8ME01", "out", 1, 0x75), kept = MakeSave("G8ME01", "kept", 100, 0x76);
+    WriteFile(dir / "a.gci", big.Bytes());
+    WriteFile(dir / "b.gci", out.Bytes());
+    Session s(dir);
+    CHECK(s.OnCard(big) && s.folder.leftOut.size() == 1);
+    int calls = 0;
+    Files backup;   // what the first call finds, as in a session of the program
+    s.folder.beforeChange = [&] { if (!calls++) backup = all(); };
+    auto backedUp = [&](auto&& change) {
+        const Files before = all();
+        calls = 0;
+        backup.clear();
+        change();
+        return calls > 0 && backup == before && all() != before;
+    };
+    CHECK(backedUp([&] { s.Put(made); }));
+    CHECK(backedUp([&] { s.Put(changed); }));
+    CHECK(backedUp([&] { s.Put(again); }));   // (the file of the one that didn't fit gets another name)
+    CHECK(backedUp([&] { s.Delete(changed); }));
+    CHECK(backedUp([&] { s.folder.Keep(kept, s.notes); }));
+    s.folder.leftOut.insert(kept.Key());   // (as the program does; else it would count as deleted)
+    const Files before = all();
+    calls = 0;
+    s.Sync();
+    s.folder.Keep(kept, s.notes);   // (it has its file)
+    CHECK(calls == 0 && all() == before);
 }
 
 // Random runs: a game that makes, changes and deletes saves and is started again, over a folder
@@ -442,6 +717,21 @@ int main()
         CHECK(notes.size() == before + 1);
     }
 
+    // a broken chain that runs into another save's blocks: they stay that save's, which is whole
+    {
+        std::vector<uint8_t> c = Card({ a, MakeSave("G8ME01", "whole", 2, 0x23) });   // blocks 5 to 7, and 8 and 9
+        for (int copy = 0; copy < 2; copy++)
+        {
+            uint8_t* bat = c.data() + gci::kBlockSize * (3 + copy);
+            bat[0x0A] = 0; bat[0x0B] = 9;   // block 5 -> block 9, the other save's last
+            gci::Checksum(bat + 4, gci::kBlockSize - 4, bat);
+        }
+        std::set<std::string> broken;
+        CHECK(gci::ReadCard(c.data(), kCard, back, notes, &broken) && back.size() == 1);
+        CHECK(back.size() == 1 && back[0].Key() == "G8ME01/whole" && back[0].data == MakeSave("G8ME01", "whole", 2, 0x23).data);
+        CHECK(broken == std::set<std::string>{ a.Key() });
+    }
+
     // 5. too many blocks: the save that does not fit is left out
     {
         std::vector<uint8_t> c(kCard, 0xFF);
@@ -565,7 +855,13 @@ int main()
     // saves that didn't fit, in every order of events; files that aren't the save's own
     LeftOutSaves(dir);
     OtherFiles(dir);
+    BeforeAChange(dir);
     RandomRuns(dir);
+    FailedWrites(dir);
+    RealCutOff(dir);
+    TmpNameTaken(dir);
+    KeepRetried(dir);
+    ImportExportRestore(dir);
 
     // no temporary files left behind
     int tmp = 0;

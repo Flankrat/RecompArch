@@ -21,7 +21,9 @@ A branch's row has `target` (and `cond`) worked out before the delay slot runs; 
 registers) runs before the slot too.
 
 Sources: Hitachi's published SH-1/SH-2 and SH-4 programming manuals (the operations and the cycle
-counts: SH-2 execution states, SH-4 issue cycles). No emulator's code is in here.
+counts: SH-2 execution states, SH-4 issue cycles), from knowledge of them: they weren't open while this
+was written. Flycast's SH-4 code had been read before, and the costs were compared with its table. No
+emulator's code is in here (CREDITS.md).
 """
 import re
 from collections import namedtuple
@@ -237,9 +239,10 @@ for _r, _f, _a, _sts, _lds in (
         ('DBR', '1111', SH4, (0, 2), (0, 1))):
     _fp = 'fpu ' if _r.startswith('FP') else ''
     _set = 'SETFPSCR(v);' if _r == 'FPSCR' else f'{_r} = v;'
+    _get = 'GETFPSCR()' if _r == 'FPSCR' else _r
     _fl = _fp + ('hold fpscr' if _r == 'FPSCR' else 'hold')
-    op(f'0000nnnn{_f}1010', f'sts {_r},Rn', f'R(N) = {_r};', arch=_a, cost=_sts, flags=_fp + 'hold')
-    op(f'0100nnnn{_f}0010', f'sts.l {_r},@-Rn', f'uint32_t a = R(N) - 4; WR32(a, {_r}); R(N) = a;', arch=_a, cost=_sts, flags=_fp + 'hold')
+    op(f'0000nnnn{_f}1010', f'sts {_r},Rn', f'R(N) = {_get};', arch=_a, cost=_sts, flags=_fp + 'hold')
+    op(f'0100nnnn{_f}0010', f'sts.l {_r},@-Rn', f'uint32_t a = R(N) - 4; WR32(a, {_get}); R(N) = a;', arch=_a, cost=_sts, flags=_fp + 'hold')
     if _lds:
         op(f'0100nnnn{_f}1010', f'lds Rn,{_r}', f'uint32_t v = R(N); {_set}', arch=_a, cost=_lds, flags=_fl)
         op(f'0100nnnn{_f}0110', f'lds.l @Rn+,{_r}', f'uint32_t v = RD32(R(N)); R(N) += 4; {_set}', arch=_a, cost=_lds, flags=_fl)
@@ -282,8 +285,8 @@ fp('1111nnn010111101', 'fcnvds DRn,FPUL', 'FPUL = sh_fcnvds(DR(N * 2));')
 fp('1111nnmm11101101', 'fipr FVm,FVn', 'FIPR(N * 4, M * 4);')
 fp('1111nn0111111101', 'ftrv XMTRX,FVn', 'FTRV(N * 4);')
 fp('1111nnn011111101', 'fsca FPUL,DRn', 'FSCA(N * 2);')
-fp('1111101111111101', 'frchg', 'SETFPSCR(FPSCR ^ SH_FPSCR_FR);', flags='fpu fpscr')
-fp('1111001111111101', 'fschg', 'SETFPSCR(FPSCR ^ SH_FPSCR_SZ);', flags='fpu fpscr')
+fp('1111101111111101', 'frchg', 'FLIPFPSCR(SH_FPSCR_FR);', flags='fpu fpscr')
+fp('1111001111111101', 'fschg', 'FLIPFPSCR(SH_FPSCR_SZ);', flags='fpu fpscr')
 
 # ---- decoding ---------------------------------------------------------------------------------
 _TABLES = {}

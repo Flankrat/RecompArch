@@ -6,6 +6,7 @@
 // (the Android app, tools/build_game_code.py) and by players' existing files: keep them as
 // they are.
 #include "mods/mods.h"
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -86,10 +87,12 @@ struct Config
     bool dumpTextures = false;           // write the game's textures to disk
     bool checkUpdates = true;            // look for program updates
     bool gameCovers = true;              // download cover pictures for the launcher
-    int settingsVersion = 4;             // the program's own record of setting migrations
+    bool consoleList = true;             // the hub: the list of consoles beside the games (from 5 consoles on)
+    int settingsVersion = 5;             // the program's own record of setting migrations
 
     // ---- [Input]
     bool rumble = true;                  // controller vibration
+    int rumbleStrength = 100;            // how strong, in percent (10..100)
     bool remoteSpeaker = true;           // sound through the Wii Remote speaker
     bool wiimoteScan = false;            // look for real Wii Remotes
     bool dsuEnabled = false;             // motion from DSU (cemuhook) servers
@@ -139,13 +142,15 @@ extern const char* const kEfbCopyModes[3];      // value names of efbCopies
 extern const char* const kKeyActions[21];       // [Keyboard] key names of keys[]
 
 // Makes path the file in use and reads it into g_config (on top of what g_config holds);
-// writes it with the current settings when it doesn't exist yet.
+// writes it with the current settings when it doesn't exist yet. A file that is there but empty or can't be
+// opened is left as it is; what is in memory counts until it can be read (looked at again before a save).
 void Config_Load(const std::string& path);
 // Writes g_config (or, while layered, the game's differences) to the file in use. False when
 // there is none, in a hidden run, or when writing failed.
 bool Config_Save();
 // Reads the file in use (over the global file when layered) into out, starting from the
-// defaults; g_config is not touched. False when no file is in use.
+// defaults; g_config is not touched. False, and out as it was, when no file is in use or one of them is there
+// but can't be opened.
 bool Config_ReadInUse(Config& out);
 // the file in use (empty before the first Config_Load)
 const std::string& Config_Path();
@@ -156,14 +161,33 @@ bool Config_SetDataIn(const std::string& path, const std::string& dataDir);
 
 // Global settings from hubFile with gameFile's differences on top; gameFile becomes the file in
 // use and keeps only the differences from then on.
-void Config_UseLayered(const std::string& hubFile, const std::string& gameFile);
+// consoleFile: the settings for every game of that console, between the two ("" or no such file:
+// none, exactly as before there was this layer). The nearest wins: game, console, global. Each file
+// holds only what differs from the ones under it.
+void Config_UseLayered(const std::string& hubFile, const std::string& gameFile, const std::string& consoleFile = {});
+// The console's own settings on top of the global ones, to change them (Options > Settings):
+// consoleFile becomes the file in use, made at the first change (its folder must be there)
+void Config_UseConsole(const std::string& hubFile, const std::string& consoleFile);
+bool Config_EditsConsole();
+// What lies under the file in use: the global settings with the console's on top (a console's file:
+// the global ones); not layered: g_config. "Differs", "back to" and "game override" below mean this.
+const Config& Config_Below();
+// Whether that value is the console's, not the global one (never while a console's file is in use)
+bool Config_BelowIsConsoles(const void* member, size_t size);
+bool Config_BelowIsConsoles(const std::string* member);
+bool Config_FamilyBelowIsConsoles(const std::string& key);
 // whether layered settings are in use
 bool Config_Layered();
+// Changes something that belongs to the hub, not to a game (the game list's look, looking for updates):
+// saved in the global file even while a game's settings are in use, and never as that game's own
+// change runs on each layer, so it must set a value, not turn one round: a layer may hold another value
+// than the one shown (a v0.1.54 game's file can hold its own box art line).
+void Config_ChangeGlobal(const std::function<void(Config&)>& change);
 // the global settings while layered, else g_config
 const Config& Config_Global();
-// While layered: whether the member of g_config at member (size bytes) differs from the global value
+// While layered: whether the member of g_config at member (size bytes) differs from the value below it (Config_Below)
 bool Config_IsGameOverride(const void* member, size_t size);
-// While layered: put that member back to the global value and save
+// While layered: put that member back to the value below and save
 void Config_ResetToGlobal(void* member, size_t size);
 // the same for a text member of g_config
 bool Config_IsGameOverride(const std::string* member);
@@ -177,6 +201,38 @@ std::string Config_Family(const Config& c, const std::string& key);
 bool Config_SetFamily(const std::string& key, const std::string& value);
 bool Config_FamilyIsGameOverride(const std::string& key);
 void Config_FamilyResetToGlobal(const std::string& key);
+
+// A setting by its line in the file ("[Video]", "internal_scale"), as runtime/settings_table.h names it: its
+// value in c as the file writes it ("": no such line). Not for paths, which are written relative to a file.
+std::string Config_Line(const Config& c, const std::string& section, const std::string& key);
+// Sets it in g_config (not saved yet). False, and nothing changed, when the setting can't hold that value.
+bool Config_SetLine(const std::string& section, const std::string& key, const std::string& value);
+// While layered, as for the members above: whether it is the own one of the file in use, whether the value
+// below is the console's, and putting that one back (saved)
+bool Config_LineIsOwn(const std::string& section, const std::string& key);
+bool Config_LineBelowIsConsoles(const std::string& section, const std::string& key);
+bool Config_ResetLine(const std::string& section, const std::string& key);   // (false: not saved)
+// The value a console's games get, whatever file is in use; own: whether the console's file has one, or
+// it is the global one. Nothing is written, and the settings in use aren't touched.
+std::string Config_ConsolesLine(const std::string& hubFile, const std::string& consoleFile, const std::string& section,
+                                const std::string& key, bool* own = nullptr);
+// Sets it in the console's file, or takes it out there (value nullptr: the global one counts again). The
+// settings in use stay the ones in use, also with changes not saved yet, and get this one value where they lie
+// on top of that file. False, and nothing changed: not a value it can hold, or not written.
+bool Config_SetConsolesLine(const std::string& hubFile, const std::string& consoleFile, const std::string& section,
+                            const std::string& key, const std::string* value);
+
+// All of them at once, for a page that shows many: by section and key in small letters, each with whether
+// it is the file's own and, where it isn't, whether it is the console's
+struct ConfigLine
+{
+    std::string value;
+    bool own = false, consoles = false;
+};
+using ConfigLines = std::map<std::pair<std::string, std::string>, ConfigLine>;
+ConfigLines Config_Lines();
+// The same for a console's file, whatever file is in use
+ConfigLines Config_ConsolesLines(const std::string& hubFile, const std::string& consoleFile);
 
 // The whole config.ini text for c
 std::string Config_Text(const Config& c);

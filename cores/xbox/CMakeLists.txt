@@ -46,6 +46,18 @@ option(RECOMP_CORE_PLAYER_BUILD "Build only the games' console family libraries 
 # No game at all (a release's own build: cmake/cores.cmake sets it when RECOMP_BUILD_GAME_CODE is off)
 option(RECOMP_CORE_NO_GAMES "Build no game, even one with recompiled code" OFF)
 
+# Vulkan's headers (vulkan/vulkan_core.h) for the graphics-card renderer, gpu/: from the main build
+# (cmake/cores.cmake), or in a player's build kit beside this file (tools/stage_build_kit.py)
+set(RECOMP_VULKAN_HEADERS "" CACHE PATH "Folder holding vulkan/vulkan_core.h (Khronos' Vulkan-Headers, include/)")
+if(NOT RECOMP_VULKAN_HEADERS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/vulkan-headers/vulkan/vulkan_core.h")
+    set(RECOMP_VULKAN_HEADERS "${CMAKE_CURRENT_SOURCE_DIR}/vulkan-headers")
+endif()
+if(RECOMP_VULKAN_HEADERS AND NOT EXISTS "${RECOMP_VULKAN_HEADERS}/vulkan/vulkan_core.h")
+    message(FATAL_ERROR "RECOMP_VULKAN_HEADERS: no vulkan/vulkan_core.h in ${RECOMP_VULKAN_HEADERS}")
+elseif(NOT RECOMP_VULKAN_HEADERS)
+    message(STATUS "cores/xbox: no Vulkan headers (RECOMP_VULKAN_HEADERS): games get the software renderer only")
+endif()
+
 add_compile_definitions(WIN32_LEAN_AND_MEAN NOMINMAX)
 # XInput's import library: the Windows SDK's xinput.lib is XInput 1.4 (xinput1_4.dll, part of
 # Windows 8 and later); MinGW-w64's libxinput.a is XInput 1.3 (xinput1_3.dll, only from the old
@@ -74,6 +86,8 @@ if(NOT RECOMP_CORE_PLAYER_BUILD)
     endif()
     configure_file("${CMAKE_CURRENT_SOURCE_DIR}/toolkit/LICENSES/ADPCM-XQ.txt" "${RECOMP_XBOX_OUT_DIR}/licenses/ADPCM-XQ-LICENSE.txt" COPYONLY)
     configure_file("${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" "${RECOMP_XBOX_OUT_DIR}/licenses/RecompArch-xbox-LICENSE.txt" COPYONLY)
+    # nxdk's MIT text: kernel/xk_group5.c holds nxdk's table of display modes
+    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/kernel/NXDK-MIT.txt" "${RECOMP_XBOX_OUT_DIR}/licenses/nxdk-MIT-LICENSE.txt" COPYONLY)
 endif()
 # Indirect-call feedback (xboxrecomp src/kernel/icall_feedback.c) in the toolkit's libraries
 # and every game: the program records where the game's indirect calls go (host/main.c writes
@@ -119,17 +133,50 @@ endforeach()
 add_library(xbox_d3d8 INTERFACE)
 add_subdirectory("${XBOXRECOMP_DIR}" xboxrecomp)
 
+# RecompArch's own kernel functions and the seam that chooses, for each import of a game, between
+# them and the toolkit's (kernel/xk_seam.h; toolkit patch 0050 asks it)
+add_library(recomparch_xbox_kernel STATIC kernel/xk_seam.c kernel/xk_numbers.c kernel/xk_console.c kernel/xk_host.c
+            kernel/xk_group1.c kernel/xk_group2.c kernel/xk_group3.c kernel/xk_group4.c
+            kernel/xk_group5.c kernel/xk_group6.c)
+target_include_directories(recomparch_xbox_kernel PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/kernel")
+target_link_libraries(recomparch_xbox_kernel PUBLIC xboxrecomp)
+
 if(NOT RECOMP_CORE_PLAYER_BUILD)
     # No game needed: the toolkit's libraries build and link with this project (a player's build
     # makes only its game's library: none of these checks)
-    add_executable(recomparch_xbox_check selftest/main.c)
+    add_executable(recomparch_xbox_check selftest/main.c selftest/kernel_twin.c)
     # (every runtime library, as a game links them, through xboxrecomp's umbrella target, so CI shows
     # they build and link here with the pinned compiler; on Linux with SDL2, OpenGL and OpenSSL: batch 11)
-    target_link_libraries(recomparch_xbox_check PRIVATE xboxrecomp)
+    target_link_libraries(recomparch_xbox_check PRIVATE recomparch_xbox_kernel xboxrecomp)
     if(WIN32)
         target_link_libraries(recomparch_xbox_check PRIVATE d3d11 dxgi dxguid d3dcompiler ${RECOMP_XINPUT_LIB} winmm)
     endif()
     target_include_directories(recomparch_xbox_check PRIVATE "${XBOXRECOMP_DIR}/src/input" "${XBOXRECOMP_DIR}/src")
+    # Group 6 (the console's memory, kernel/xk_group6.c) and its own test program, which brings stand-ins
+    # for what the program provides (xk_ram, xk_pages_show/hide/rights, the two locks, xk_mem, xk_note).
+    # Run: recomparch_xbox_group6_test [all|rules|round2|round3|round4|random|threads] [calls] [seed].
+    # (In recomparch_xbox_kernel too, but it can't be chosen yet: the program's side needs one store of RAM
+    # shown page by page, which the toolkit's layout doesn't have; kernel/xk_host.c, kernel/xk_seam.c.)
+    add_executable(recomparch_xbox_group6_test kernel/xk_group6.c kernel/xk_group6_test.c)
+    target_compile_definitions(recomparch_xbox_group6_test PRIVATE XK_GROUP6_CHECK)
+    if(MSVC)
+        # (Microsoft's C library calls some standard functions the test program uses unsafe; the library file
+        # itself needs nothing, and with llvm-mingw's C library the test needs nothing either)
+        target_compile_definitions(recomparch_xbox_group6_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
+    if(NOT WIN32)
+        find_package(Threads REQUIRED)
+        target_link_libraries(recomparch_xbox_group6_test PRIVATE Threads::Threads)
+    endif()
+    # Textures outside the console's memory through the software rasteriser alone (patch 0031)
+    set(_k "${XBOXRECOMP_DIR}/src/kernel")
+    add_executable(recomparch_xbox_texture_check selftest/faulty_textures.c
+        ${_k}/nv2a_pb_exec.c ${_k}/nv2a_vsh_interp.c ${_k}/nv2a_combiner.c ${_k}/nv2a_flip_hold.c)
+    target_include_directories(recomparch_xbox_texture_check PRIVATE "${_k}" "${XBOXRECOMP_DIR}/src")
+    if(NOT WIN32)
+        find_package(Threads REQUIRED)
+        target_link_libraries(recomparch_xbox_texture_check PRIVATE m Threads::Threads)
+    endif()
 endif()
 # The console family library's own code and the boot compiled without any game too (CI has no
 # game): a change that breaks them is caught there, not only on a PC with a game set up. (Not
@@ -140,7 +187,21 @@ if(WIN32 AND NOT RECOMP_CORE_PLAYER_BUILD)
     target_compile_definitions(recomparch_xbox_family_compile PRIVATE RX_TITLE="compile check" RX_RELEASE="none")
     target_include_directories(recomparch_xbox_family_compile PRIVATE "${RECOMPARCH_ROOT}/runtime/family"
                                "${CMAKE_CURRENT_SOURCE_DIR}/host" "${XBOXRECOMP_DIR}/include")
-    target_link_libraries(recomparch_xbox_family_compile PRIVATE xboxrecomp)
+    target_link_libraries(recomparch_xbox_family_compile PRIVATE recomparch_xbox_kernel xboxrecomp)
+endif()
+
+# The graphics-card renderer compiled without a game, on every system, and the program that plays a
+# captured frame through it (gpu/replay; make_test_capture.py makes a frame with no game data in it).
+if(RECOMP_VULKAN_HEADERS AND NOT RECOMP_CORE_PLAYER_BUILD)
+    set(_k "${XBOXRECOMP_DIR}/src/kernel")
+    add_executable(recomparch_xbox_replay gpu/replay/nv2a_replay.c gpu/nv2a_vk.c
+        ${_k}/nv2a_pb_exec.c ${_k}/nv2a_vsh_interp.c ${_k}/nv2a_combiner.c ${_k}/nv2a_flip_hold.c)
+    target_compile_definitions(recomparch_xbox_replay PRIVATE NV2A_REPLAY_GPU)
+    target_include_directories(recomparch_xbox_replay PRIVATE "${RECOMP_VULKAN_HEADERS}" "${_k}" "${XBOXRECOMP_DIR}/src")
+    if(NOT WIN32)
+        find_package(Threads REQUIRED)
+        target_link_libraries(recomparch_xbox_replay PRIVATE m Threads::Threads ${CMAKE_DL_LIBS})
+    endif()
 endif()
 
 include(game.cmake)

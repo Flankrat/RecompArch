@@ -1,0 +1,61 @@
+PSP program decryption (runtime/install/psp_decrypt/), adapted from PPSSPP commit 06d5847
+https://github.com/hrydgard/ppsspp - built only with RECOMP_PLAYER_KEYS=ON.
+No key value of PPSSPP or libkirk is included: every key table was replaced by an empty buffer that the
+player's own key file fills by name. Each file below keeps its original notice; RecompArch as a whole is
+GPL-3.0-or-later (LICENSE).
+
+ext/libkirk/kirk_engine.c, kirk_engine.h
+  KIRK-ENGINE by Draan, "with huge help from community: coyotebean, Davee, hitchhikr, kgsws, liquidzigong,
+  Mathieulh, Proxima, SilverSpring". GNU General Public License, version 3 or (at your option) any later
+  version. Modified for RecompArch (Dec 2026): key tables removed, missing-value checks added, KIRK commands
+  12, 13, 16 and 17 cut out.
+
+ext/libkirk/AES.c, AES.h
+  rijndael-alg-fst.c version 3.0 (December 2000) by Vincent Rijmen, Antoon Bosselaers and Paulo Barreto,
+  as in OpenBSD rijndael.c 1.19: "This code is hereby placed in the public domain."
+  THIS SOFTWARE IS PROVIDED BY THE AUTHORS ''AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+  IN NO EVENT SHALL THE AUTHORS OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+  EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+  SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+  LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY
+  WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+  The CBC and CMAC functions in the same file came with libkirk (GPL-3.0-or-later, as above).
+
+ext/libkirk/bn.c, ec.c
+  Copyright 2007-2022 Segher Boessenkool <segher@kernel.crashing.org>. Licensed under the terms of the GNU
+  GPL, either version 2 or version 3; used here under version 3. Updated for the Kirk engine, July 2011.
+
+Core/ELF/PrxDecrypter.cpp
+  From PPSSPP (Copyright (c) 2012- PPSSPP Project), GNU General Public License version 2.0 or later (PPSSPP's
+  README and LICENSE.TXT; the file has no header of its own), used here under GPL-3.0-or-later. Its comments
+  thank PSARDUMPER and JPCSP. Modified for RecompArch (Dec 2026): key tables removed, missing-value checks
+  added, PPSSPP's own headers replaced by psp_prx_decrypt.h.
+
+Core/HLE/sceChnnlsv.cpp, Core/Dialog/SavedataCrypt.cpp (save data)
+  From PPSSPP's Core/HLE/sceChnnlsv.cpp and Core/Dialog/SavedataParam.cpp (Copyright (c) 2012- PPSSPP Project),
+  "GNU General Public License as published by the Free Software Foundation, version 2.0 or later versions"
+  (their own headers, kept), used here under GPL-3.0-or-later. Modified for RecompArch (Dec 2026): the six key
+  tables of sceChnnlsv.cpp removed, missing-value checks added, the game-facing HLE wrappers left out, KIRK set up
+  and wiped per call with system randomness for the IV; SavedataCrypt.cpp holds SavedataParam's four crypto
+  functions (EncryptData, DecryptData, UpdateHash, BuildHash), with UpdateHash writing the fuse-key hash's
+  PPSSPP result directly (and, when a save is only checked, the 11D0 hash the file already carries).
+
+psp_save_chnnlsv.h
+  Its two context structs and six sceSd* prototypes are from PPSSPP's Core/HLE/sceChnnlsv.h (Copyright (c) 2012-
+  PPSSPP Project), "GNU General Public License as published by the Free Software Foundation, version 2.0 or later
+  versions", used here under GPL-3.0-or-later. Modified for RecompArch (Dec 2026): PPSSPP's includes and HLE
+  registration left out, our own declarations added.
+
+Written for RecompArch (GPL-3.0-or-later): psp_key_slots.h, psp_key_switch.h, psp_prx_decrypt.h,
+*.slots.inc (names and sizes only), ext/libkirk/SHA1.h and ext/libkirk/psp_sha1.cpp (in place of libkirk's
+SHA1.c, which states no licence).
+
+psp_npdrm/npdrm.cpp (PSP downloaded games)
+  Ported to C++ from JPCSP's src/jpcsp/crypto/AMCTRL.java, PGD.java and DRM.java (commit
+  00ac4d6daedd89c0492093ae83fb0d3d819af414): "This file is part of jpcsp. Jpcsp is free software: you can
+  redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free
+  Software Foundation, either version 3 of the License, or (at your option) any later version." (kept at the top of
+  the file). Modified for RecompArch (Dec 2026): every value of JPCSP's KeyVault.java and DRM.java's own table
+  removed and read by name from the player's key file; KIRK commands 4/7 done with libkirk's AES; the fuse-key
+  commands refused; logging, the memory-mapped structs and the HLE module left out.

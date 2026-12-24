@@ -3,13 +3,14 @@
 For people who want to play, not program. Start at the top if you have never used RecompArch.
 
 1. [First start and adding games](getting-started.md)
-2. [What "building" a game means](building.md)
-3. [Settings](settings.md)
-4. [Controllers, motion and Kinect](controllers.md)
-5. [Saves and backups](saves.md)
-6. [Updating](updating.md)
-7. [When something goes wrong, and sending a report](problems.md)
-8. [Linux and Android](linux-and-android.md)
+2. [Setting up: which file goes where](setup.md) (key files per console, and the red/green rows)
+3. [What "building" a game means](building.md)
+4. [Settings](settings.md)
+5. [Controllers, motion and Kinect](controllers.md)
+6. [Saves and backups](saves.md)
+7. [Updating](updating.md)
+8. [When something goes wrong, and sending a report](problems.md)
+9. [Linux and Android](linux-and-android.md)
 
 **Your console:** [GameCube](consoles/gamecube.md) | [Wii](consoles/wii.md) |
 [Xbox](consoles/xbox.md) | [Xbox 360](consoles/xbox-360.md)
