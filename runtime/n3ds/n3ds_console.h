@@ -57,7 +57,12 @@ inline const LibraryConsole kLibraryConsole_n3ds = {
     .rom = { .console = "n3ds", .name = "Nintendo 3DS", .core = "core_n3ds", .family = "n3ds", .idPrefix = "N3DS", .extensions = ".3dsx .cxi .3ds .cci",
              .pads = 1, .color = { 0.80f, 0.20f, 0.25f }, .recognise = IsN3ds, .unfinished = true, .starts = N3dsStart, .refuse = N3dsRefuse,
              .largest = 4ull << 30,     // (the largest card)
-             .library = "recomparch_n3ds" },
+             .library = "recomparch_n3ds",
+             // (n3ds_family.cpp Held())
+             .buttons = "the D-pad is the D-pad, the left stick the Circle Pad, and the right stick the C-Stick. The four buttons "
+                        "count by where they lie, as on the 3DS: A is B, B is A, X is Y and Y is X. The shoulder buttons are L and "
+                        "R, the triggers ZL and ZR, Start is Start, and Back is Select. The mouse is the finger on the lower "
+                        "screen: hold its left button down there to touch." },
     .files = "3DSX, CXI, 3DS or CCI (not encrypted)",
     .noSystemFiles = "None needed: RecompArch has its own replacements for the console's system and font.",
     .settings = kRaN3dsSettings, .settingCount = RA_N3DS_SETTING_COUNT,

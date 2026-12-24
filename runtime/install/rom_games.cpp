@@ -610,7 +610,13 @@ bool Rom_Copy(const fs::path& from, const fs::path& to, const std::string& id, s
     if (stopped) error = "canceled";
     else if (!out) error = "writing " + Utf8(to) + " failed";
     else if (!all) error = "the file can't be read";
-    else if (id.size() < 8 || crc.Text() != id.substr(id.size() - 8)) error = "the file changed while it was being installed";
+    else if (id.size() < 8 || crc.Text() != id.substr(id.size() - 8))
+    {
+        error = "the file changed while it was being installed";
+        // (it may have its old size and time: the next try reads it again)
+        std::lock_guard lock(s_knownLock);
+        if (const auto k = s_known.find(from); k != s_known.end() && k->second.crc != crc.Text()) s_known.erase(k);
+    }
     else return true;
     return false;
 }
@@ -623,18 +629,20 @@ std::string Rom_CheckedLine(const fs::path& file)
     return size || time ? std::string() : std::format("checked {} {}", bytes, (long long)written.time_since_epoch().count());
 }
 
-// Takes Rom_CheckedLine's line out of an install's marker: the file turned out not to be the right one, so its size and time
-// say nothing. (If that can't be written, the next start believes them again)
-static void ForgetChecked(const fs::path& marker)
+// The file isn't the one that was checked, though its size and time say so: the marker's line about them goes
+static void ForgetChecked(const fs::path& marker, const std::string& checked)
 {
-    std::string text, l;
-    {
-        std::ifstream in(marker, std::ios::binary);
-        while (std::getline(in, l))
-            if (l.rfind("checked ", 0) != 0) text += l + "\n";
-    }
+    std::ifstream in(marker, std::ios::binary);
+    std::string text, line;
+    bool there = false;
+    while (std::getline(in, line))
+        if (line == checked) there = true;
+        else text += line + "\n";
+    const bool all = in.eof();
+    in.close();
+    if (!there || !all) return;
     fs::path tmp = marker;
-    tmp += ".tmp";
+    tmp += ".new";
     std::error_code ec;
     std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
     out << text;
@@ -692,7 +700,7 @@ bool Rom_CheckInstall(const fs::path& data, const std::string& id, bool& missing
         std::lock_guard lock(s_lock);
         (right ? s_checked : s_damaged).insert(known);
         (right ? s_damaged : s_checked).erase(known);
-        if (!right && full) ForgetChecked(data / kReleaseMarker);
+        if (!right && full) ForgetChecked(data / kReleaseMarker, line);
     }
     return right;
 }

@@ -35,14 +35,28 @@ std::string Utf8(const fs::path& p)
 
 // Runs the install on a worker thread while a progress window shows how far it is. The
 // window's own thread keeps taking its messages meanwhile, so it never looks frozen; the
-// progress window's Cancel asks the install to stop. installedTo: where it really went.
-InstallResult InstallWithProgress(const fs::path& image, const fs::path& dest, std::string& error, fs::path& installedTo)
+// progress window's Cancel asks the install to stop. ownFolder: a known game goes to its own folder and not to dest;
+// which game it is, is asked in there too, because a file of gigabytes is read through for that. installedTo: where it
+// really went.
+InstallResult InstallWithProgress(const fs::path& image, const fs::path& dest, bool ownFolder, std::string& error, fs::path& installedTo)
 {
     InstallProgress progress;
     std::atomic_bool finished(false);
     InstallResult result = InstallResult::OpenFailed;
     std::thread worker([&] {
-        result = Install_Run(image, dest, progress, error, GameFolder_PerGame(), &installedTo);
+        fs::path target = dest;
+        if (ownFolder)
+        {
+            std::error_code ec;
+            if (const uint64_t whole = fs::file_size(image, ec); !ec) progress.total = whole;
+            if (const std::string id = Install_GameId(image, &progress.done, &progress.cancel); !id.empty())
+                target = GameFolder_InstallDir(id, dest, Install_GameTitle(image));
+            progress.done = 0;
+        }
+        installedTo = target;
+        LOG_INFO("installer: installing {} into {}", Utf8(image), Utf8(target));
+        result = progress.cancel ? InstallResult::Canceled : Install_Run(image, target, progress, error, GameFolder_PerGame(), &installedTo);
+        if (installedTo.empty()) installedTo = target;
         finished = true;
     });
     {
@@ -111,15 +125,9 @@ bool InstallUI_RunEx(const fs::path& dest, const std::string& discCandidate, con
     {
         if (image.empty() && !Dialog_PickDiscImage(image)) break;   // the player closed the dialog
         // a new install of a known game goes to that game's own folder
-        fs::path target = dest;
-        if (newInstall)
-            if (std::string id = Install_GameId(image); !id.empty())
-                target = GameFolder_InstallDir(id, dest, Install_GameTitle(image));
-        LOG_INFO("installer: installing {} into {}", Utf8(image), Utf8(target));
         std::string error;
-        fs::path wentTo = target;
-        InstallResult r = InstallWithProgress(image, target, error, wentTo);
-        if (wentTo.empty()) wentTo = target;
+        fs::path wentTo;
+        InstallResult r = InstallWithProgress(image, dest, newInstall, error, wentTo);
         if (r == InstallResult::Ok)
         {
             LOG_INFO("installer: done, game data in {}", Utf8(wentTo));

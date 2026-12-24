@@ -149,7 +149,14 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
                 std::ofstream probe(ProbeFile(), std::ios::binary | std::ios::trunc);
                 probe << key << '\n';
             }
-            e = { size, time, Install_GameId(de.path()), Install_GameTitle(de.path()) };
+            e = { size, time, Install_GameId(de.path(), nullptr, &s_stop), Install_GameTitle(de.path()) };
+            if (s_stop)
+            {
+                // (stopped, perhaps in the middle of this file: nothing is learnt about it)
+                std::error_code stopped;
+                fs::remove(ProbeFile(), stopped);
+                return;
+            }
             // (tabs and line breaks can't go in the cache's lines)
             std::replace_if(e.title.begin(), e.title.end(), [](char c) { return c == '\t' || c == '\n' || c == '\r'; }, ' ');
             if (!e.id.empty()) GameArt_FromImage(e.id, de.path());   // its banner for the list (GameCube; once)

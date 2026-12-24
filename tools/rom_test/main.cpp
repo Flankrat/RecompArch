@@ -503,12 +503,37 @@ int main()
             fs::last_write_time(large, fs::last_write_time(large) + std::chrono::seconds(5));
             CHECK(!Rom_Read(large, ds, error, nullptr, &read, &stop) && error == "canceled" && ds.id.empty());
             read = 0;
-            CHECK(Rom_Read(large, ds, error, nullptr, &read) && ds.id != want && read == whole.size());
+            CHECK(Install_GameId(large, &read, &stop).empty() && read < whole.size());
+            read = 0;
+            CHECK(Install_GameId(large, &read, nullptr) != want && read == whole.size());
+            read = 0;
+            CHECK(Rom_Read(large, ds, error, nullptr, &read) && ds.id != want && read == 0);
+            // changed behind its date's back: not installed under the old ID, and the next try reads it again
+            const auto kept2 = fs::last_write_time(large);
+            const std::string before = ds.id;
+            std::fstream(large, std::ios::binary | std::ios::in | std::ios::out).seekp((65 << 20) + 1).put(9);
+            fs::last_write_time(large, kept2);
+            CHECK(Install_GameId(large) == before && !Rom_Copy(large, hub / "copy.bin", before, nullptr, nullptr, error) && error.find("changed") != std::string::npos);
+            CHECK(!Install_GameId(large).empty() && Install_GameId(large) != before);
             // "Check all game files" reads the file even where the quick look knows it already (the byte changed above, with the old time)
             fs::last_write_time(to2 / kRetroGameFile, time + std::chrono::seconds(5));
             VerifyProgress verify;
             CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Ok && Install_FullCheck(to2, verify, problem2) == DataStatus::Corrupt);
             CHECK(verify.done == whole.size() && verify.total == whole.size());
+            // and from then on the quick look doesn't take it for the right one any more, after a restart neither: a marker that
+            // knows this size and time forgets them
+            CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Corrupt);
+            fs::last_write_time(to2 / kRetroGameFile, time + std::chrono::seconds(20));
+            std::ofstream(to2 / kReleaseMarker, std::ios::binary | std::ios::app) << Rom_CheckedLine(to2 / kRetroGameFile) << "\n";
+            CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Ok && Install_FullCheck(to2, verify, problem2) == DataStatus::Corrupt);
+            std::string marker2, line2;
+            for (std::ifstream m(to2 / kReleaseMarker, std::ios::binary); std::getline(m, line2);) marker2 += line2 + "|";
+            CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Corrupt && marker2.rfind(std::string(want) + "|console ", 0) == 0 &&
+                  marker2.find("checked") == std::string::npos);
+            // (a file whose time changed: read once, with the bar and Cancel)
+            fs::last_write_time(to2 / kRetroGameFile, time + std::chrono::seconds(9));
+            VerifyProgress once;
+            CHECK(Install_FullCheck(to2, once, problem2) == DataStatus::Corrupt && once.done == whole.size());
             VerifyProgress halted;
             halted.cancel = true;
             CHECK(Install_FullCheck(to2, halted, problem2) == DataStatus::Ok && halted.done == 0);
