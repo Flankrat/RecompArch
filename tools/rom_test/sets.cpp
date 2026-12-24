@@ -425,6 +425,9 @@ static void PlayStation(const fs::path& hub)
     // (without brackets it may be part of the title: two games)
     const fs::path t1 = Put(files / "t" / "Sampler Disc 1.iso", disc("SAME", boot, program, 21)), t2 = Put(files / "t" / "Sampler Disc 2.iso", disc("SAME", boot, program, 22));
     CHECK(!Install_GameId(t1).empty() && !Install_GameId(t2).empty() && Install_GameId(t1) != Install_GameId(t2));
+    // (nor does a number in brackets count that more words follow)
+    const fs::path w1 = Put(files / "t" / "Sampler (CD 1 Remix).iso", disc("SAME", boot, program, 23)), w2 = Put(files / "t" / "Sampler (CD 2 Remix).iso", disc("SAME", boot, program, 24));
+    CHECK(!Install_GameId(w1).empty() && !Install_GameId(w2).empty() && Install_GameId(w1) != Install_GameId(w2));
 
     // a disc without the licence text plays, but the player is told what doesn't; one that has it (ours says only what is looked for) needs no word
     {
