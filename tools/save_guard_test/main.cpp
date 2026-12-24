@@ -510,10 +510,13 @@ int main(int argc, char** argv)
     for (const bool full : { true, false })
     {
         const fs::path game = root / (full ? "full, then back" : "held, then back"), save = game / "saves" / kHeader;
+        const char* const first = "UDATA/4d410001/one/A.bin";   // (its turn comes before the one that fails)
         WriteText(save, Header(1));
+        WriteText(game / "saves" / first, "old");
         CHECK(!SaveGuard_Start(game, Game(game)));
         CHECK(SaveGuard_Stop());   // (with a hub the session is still open)
         WriteText(save, Header(2));
+        WriteText(game / "saves" / first, "newer");
         WriteText(game / "saves" / kAnew, "new");
         if (full) g_saveFileFailClose = [](const fs::path& p) { return p.filename().string().rfind("SaveMeta", 0) == 0; };
         else g_saveFileFailRename = [](const fs::path&, const fs::path& to) { return to.filename() == "SaveMeta.xbx"; };
@@ -525,6 +528,7 @@ int main(int argc, char** argv)
         CHECK(SaveGuard_Settle(game, 0));
         CHECK(header(game / "saves") == Header(1) && header(cutOff) == Header(2));
         CHECK(!fs::exists(game / "saves" / kAnew) && ReadText(cutOff / kAnew) == "new");
+        CHECK(ReadText(game / "saves" / first) == "old" && ReadText(cutOff / first) == "newer");
     }
     // 8. A TAS run has saves of its own: nothing is done
     {
