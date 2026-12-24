@@ -759,6 +759,26 @@ if(WIN32 OR LINUX)
                                                 RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                 RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
+    # recomparch_figures_test: a player's own figure files on the emulated Skylanders portal and
+    # Disney Infinity base, with made-up files (tools/figures_test)
+    add_executable(recomparch_figures_test tools/figures_test/main.cpp runtime/ios/usb/figures.cpp
+                                           runtime/ios/usb/figure_names.cpp
+                                           runtime/ios/usb/figure_file.cpp runtime/ios/usb/usb_common.cpp
+                                           runtime/ios/usb/emulated/skylander.cpp
+                                           runtime/ios/usb/emulated/skylander_figure.cpp
+                                           runtime/ios/usb/emulated/infinity.cpp)
+    target_include_directories(recomparch_figures_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_figures_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_figures_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(recomparch_figures_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(recomparch_figures_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_figures_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                  RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                  RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
     # recomparch_kernel_test: checks the guest kernel's parts that run on their own: GuestFormat
     # (the guest printf), the scheduler's event order and timer-thread decisions, the OS
     # overrides' checks and the hang watchdog's verdict, with made-up guest memory and clock
@@ -890,6 +910,20 @@ if(WIN32 OR LINUX)
     set_target_properties(recomparch_app_rename_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                        RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                        RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
+    # recomparch_rom_build_test: what the hub says about a small console's compiled game: not built, damaged, of another
+    # version, up to date (runtime/cpu/rom_build.h, tools/rom_build_test)
+    add_executable(recomparch_rom_build_test tools/rom_build_test/main.cpp runtime/cpu/rom_build.cpp)
+    target_include_directories(recomparch_rom_build_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_rom_build_test PRIVATE /EHsc /utf-8 /std:c++latest)
+    else()
+        target_link_options(recomparch_rom_build_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    target_link_libraries(recomparch_rom_build_test PRIVATE ${CMAKE_DL_LIBS})
+    set_target_properties(recomparch_rom_build_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                      RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                      RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
     # recomparch_gamedll_test: the stamp reader the load check and "Build all" read a game
     # library's variant with (fma3 or plain), on made-up files, and the program's fused
@@ -2143,6 +2177,25 @@ if(WIN32 OR LINUX OR ANDROID)
     if(MSVC AND CMAKE_C_COMPILER_ID STREQUAL "Clang")
         target_compile_options(sentry PRIVATE -Wno-error)
     endif()
+endif()
+
+# recomparch_crash_report_test: the texts of a crash report as the program writes them (runtime/crash_report.cpp):
+# which game, and nowhere the name of the player's account
+if(WIN32 OR LINUX)
+    add_executable(recomparch_crash_report_test tools/crash_report_test/main.cpp runtime/crash_report.cpp runtime/consoles.cpp
+                                                runtime/minidump_private.cpp)
+    target_include_directories(recomparch_crash_report_test PRIVATE runtime ${CMAKE_BINARY_DIR}/game)   # (app_info.h)
+    target_link_libraries(recomparch_crash_report_test PRIVATE recomp_installer)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_crash_report_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_crash_report_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+        target_link_libraries(recomparch_crash_report_test PRIVATE user32 shell32)
+    else()
+        target_link_options(recomparch_crash_report_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_crash_report_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                          RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                          RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 endif()
 
 # recomparch_report_test: what is really sent when a player sends a report (runtime/report_send.cpp), caught

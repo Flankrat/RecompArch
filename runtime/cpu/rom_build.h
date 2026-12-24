@@ -13,6 +13,7 @@ enum class RomBuildState
 {
     UpToDate,
     NotBuilt,     // the game can still be played, interpreted, but the hub asks for the build first
+    Damaged,      // it is there, but not whole (platform/library_check.h): the hub asks for a build, as for NotBuilt
     Outdated,     // another version of this program built it
     MoreCode,     // the game ran code that isn't in it yet (retro_family.h kRetroMissedFile)
 };

@@ -49,9 +49,8 @@ object NativeLibrary {
     @JvmStatic external fun gameResetInPlace(): Boolean
 
     // The emulated Skylanders portal / Infinity base (FiguresActivity, in the game's process;
-    // figures_jni.cpp): plugged in or not, what each slot holds, Dolphin's figure list, the figure
-    // files in the app's folder, and a new figure file (its path, or "!why"). Figures go on and
-    // off with gameCommand("skylander-load <slot> <path>") and the like.
+    // figures_jni.cpp): plugged in or not, what each slot holds, and the figure files in the
+    // app's folder. Figures go on and off with gameCommand("skylander-load <slot> <path>") and the like.
     // GBA (Integrated)'s files (gba_jni.cpp): the BIOS copied to the app's gba/gba_bios.bin
     // ("" done, else why not), a ROM copied to gba/roms (its path, or "!why")
     @JvmStatic external fun gbaHasBios(): Boolean
@@ -62,10 +61,8 @@ object NativeLibrary {
     @JvmStatic external fun figureEmulated(skylander: Boolean): Boolean
     @JvmStatic external fun figureSetEmulated(skylander: Boolean, on: Boolean)
     @JvmStatic external fun figureSlots(skylander: Boolean): Array<String>
-    @JvmStatic external fun figureNames(skylander: Boolean): Array<String>
     @JvmStatic external fun figureFiles(skylander: Boolean): Array<String>
     @JvmStatic external fun figureFolder(skylander: Boolean): String
-    @JvmStatic external fun figureCreate(skylander: Boolean, index: Int): String
     /** Frames the game has shown so far, or -1 while Show frame rate is off (the FPS counter). */
     @JvmStatic external fun gameFrames(): Int
     /** Show graphics statistics: the lines under the frame rate ("" while off). */

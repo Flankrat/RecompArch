@@ -896,5 +896,6 @@ void snes_machine_load_sound(SnesMachine* m, uint16_t to, const uint8_t* bytes, 
 {
     m->console.GetSpc()->Load(to, bytes, size, entry);
 }
+uint8_t* snes_machine_ram(SnesMachine* m, uint32_t* size) { return *size = SnesMemoryManager::WorkRamSize, m->console.GetMemoryManager()->DebugGetWorkRam(); }
 uint8_t snes_machine_peek(SnesMachine* m, uint32_t address) { return m->console.GetMemoryManager()->DebugGetWorkRam()[address & 0x1FFFF]; }
 uint64_t snes_machine_clock(const SnesMachine* m) { return const_cast<SnesMachine*>(m)->console.GetMasterClock(); }

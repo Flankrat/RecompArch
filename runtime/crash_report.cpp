@@ -2,6 +2,7 @@
 // Crash reports (crash_report.h): a folder per abnormal end with what helps to find out why.
 #include "crash_report.h"
 #include "app_info.h"
+#include "consoles.h"
 #include "game.h"
 #include "game_folder.h"
 #include "log.h"
@@ -19,6 +20,7 @@
 
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -68,12 +70,17 @@ static std::string Now(const char* fmt)
     return buf;
 }
 
+static const PrivateNames& Names()
+{
+    static const PrivateNames names = PrivateNames_Here();
+    return names;
+}
+
 // The player's folder in paths becomes "~", the names of the account and the computer "<user>", so a report can
 // be shared (minidump_private.h, the same rules as for a minidump). ReportSend_Send does it once more.
 static std::string Private(const std::string& s)
 {
-    static const PrivateNames names = PrivateNames_Here();
-    return Text_MakePrivate(s, names);
+    return Text_MakePrivate(s, Names());
 }
 
 static std::string ReadFile(const fs::path& p)
@@ -328,10 +335,29 @@ void CrashReport_SessionStart(const fs::path& userDir)
     WriteMarker();
 }
 
+// The title as the library shows it, the console and the ID: "Super Mario Sunshine, GameCube (GMSE01 USA, recipe
+// xgmse)"; a cartridge game, which has no recipe: "Tetris, Game Boy (GB758D6336 World)". (report_send.cpp GameIdOf
+// reads the ID after the last bracket.)
+static std::string GameLine(const GameRelease& release)
+{
+    const std::string id = release.gameId, recipe = release.gameInfo ? release.gameInfo->id : "?";
+    const std::string console = release.gameInfo && release.gameInfo->console ? Console_Name(release.gameInfo->console) : "";
+    const bool own = std::ranges::equal(id, recipe, {}, [](unsigned char c) { return std::tolower(c); });   // (its ID in small letters)
+    // (the account's name out of it, also inside a word: a file can be called "MaximusHack")
+    const std::string title = Text_MakePrivate(release.gameInfo ? release.gameInfo->title : "?", Names(), true);
+    return std::format("{}{}{} ({}{}{}{})", title, console.empty() ? "" : ", ", console, id,
+                       *release.name ? " " : "", release.name, own ? "" : ", recipe " + recipe);
+}
+
+void CrashReport_SetGameName(const GameRelease& release)
+{
+    s_game = GameLine(release);
+    WriteMarker();
+}
+
 void CrashReport_SetGame(const GameRelease& release, const std::string& dataDir)
 {
-    s_game = std::format("{} ({} {}, recipe {})", release.gameInfo ? release.gameInfo->title : "?", release.gameId, release.name,
-                         release.gameInfo ? release.gameInfo->id : "?");
+    s_game = GameLine(release);
     s_dataDir = dataDir;
     s_gameId = release.gameId;
     // an experimental game: its recipe, made on this PC, goes into its reports (it is what we

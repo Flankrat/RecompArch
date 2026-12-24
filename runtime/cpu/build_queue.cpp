@@ -14,6 +14,7 @@
 #include "../hw/dsp.h"
 #include "../log.h"
 #include "../mods/code_mods.h"
+#include "../platform/library_check.h"
 #include "../platform/platform.h"
 
 #include <algorithm>
@@ -185,6 +186,15 @@ std::string BuildNeededForSettings(const GameInfo& game, const std::string& rele
         return "Has sound code that isn't built in yet";
     return {};
 }
+
+// Why a library that is there can't be used, seen from its headers ("" when nothing is wrong)
+std::string DamagedReason(const fs::path& lib)
+{
+    const std::string problem = LibraryFile_Problem(lib);
+    if (problem.empty()) return {};
+    LOG_INFO("build all: {}: {}", lib.string(), problem);
+    return "Its library is damaged";
+}
 }   // namespace
 
 std::vector<BuildQueueItem> BuildQueue_Find(const std::vector<fs::path>& installs)
@@ -214,6 +224,8 @@ std::vector<BuildQueueItem> BuildQueue_Find(const std::vector<fs::path>& install
             item.title = game.title;
             item.data = data;
             if (!External_Built(game)) item.reason = "Not built yet";
+            // (damaged: a whole build, the mode it starts with, not one "if changed")
+            else if (std::string damaged = DamagedReason(External_BuiltPath(game)); !damaged.empty()) item.reason = damaged;
             else if (External_Outdated(game))
             {
                 // built here with another kit: first looked at for whether the update changes this
@@ -256,6 +268,9 @@ std::vector<BuildQueueItem> BuildQueue_Find(const std::vector<fs::path>& install
         item.data = data;
         if (!fs::exists(plain, ec) && !fs::exists(lib, ec)) item.reason = "Not built yet";
         else if (!mods.empty() && !fs::exists(lib, ec)) item.reason = "Not built with its code mods";
+        // damaged: a whole build, before anything below that asks for one only "if changed". Its code
+        // may well be the same, and a library cut short can still hold its stamp
+        else if (std::string damaged = DamagedReason(fs::exists(lib, ec) ? lib : plain); !damaged.empty()) item.reason = damaged;
         // an experimental game whose recipe an older SDK search made (game_build.h): its
         // build makes the recipe again first (and then sees whether the code changed)
         else if (GameBuild_RecipeOutdated(game))
