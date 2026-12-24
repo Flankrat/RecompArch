@@ -188,7 +188,11 @@ bool Ps1Disc(DiscSource& disc, RomDisc& out)
     if (!ps1_boot::IsCd(disc) || !ps1_boot::ReadBoot(disc, boot) || boot.newer) return false;
     out.title = ps1_boot::VolumeOf(disc);
     if (const int number = ps1_boot::NumberIn(out.title))
-        out.set = out.title, out.number = number, out.count = number > 2 ? number : 2;   // (how many there are it doesn't say: at least these)
+        out.set = out.title, out.number = number, out.count = 0;   // (how many there are it doesn't say)
+    out.numberInName = true;   // (few discs say it themselves; the file's name usually does)
+    // (homebrew: the drive then answers a request for data with an error, as a console's does. Its program and its music play all the same)
+    if (ps1_boot::RegionOf(disc).empty())
+        out.note = "This disc has no PlayStation licence text, so the drive won't read its files for the program, just as in a real console: a game that loads more from its disc stops there.";
     out.refuse = ps1_boot::ReadProgram(disc, boot, out.program);
     if (!out.refuse.empty()) out.program.clear();
     return true;

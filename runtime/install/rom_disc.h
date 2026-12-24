@@ -13,11 +13,15 @@ struct RomDisc
     std::string title;              // the disc's own name; "": none
     // One of several discs of a game: `set` is the same for all of them and for no other game's, number counts from 1
     std::string set;
-    int number = 1, count = 1;
+    int number = 1, count = 1;      // count 0: one of several, but the disc doesn't say of how many
+    // The disc itself can't say reliably which one of a game's discs it is: then "(Disc 2)" in the file's name, or in its folder's, goes first
+    bool numberInName = false;
     // The disc's main program, in the form the console's build step takes a file (tools/build_rom_code.py `recompile`)
     std::vector<uint8_t> program;
     // It is this console's disc, but can't be played: why, for the player, without a full stop
     std::string refuse;
+    // It can be played, but there is something the player should know: a whole sentence, shown once it is installed
+    std::string note;
 };
 
 // Code that a disc only gives an address for (Saturn, Dreamcast), as an ELF file with one part, which such a console's build step

@@ -147,6 +147,39 @@ bool Checksum(DiscSource& disc, const RomDisc& what, std::string& crc, std::stri
     return true;
 }
 
+// "Game (Disc 2) (Europe)", "Game [CD2]", "Game (Disc 2 of 3)": 2, and the name without that part. 0: the name doesn't say. Only in
+// brackets, as the usual lists of discs write it: "Demo Disc 2" may be another game than "Demo Disc 1"
+int TakeNumber(std::string& name)
+{
+    const std::string low = Lower(name);
+    for (size_t open = low.find_first_of("(["); open != std::string::npos; open = low.find_first_of("([", open + 1))
+    {
+        const size_t close = low.find_first_of(")]", open);
+        if (close == std::string::npos) break;
+        const std::string in = low.substr(open + 1, close - open - 1);
+        for (const std::string word : { "disc", "disk", "cd" })
+        {
+            size_t at = in.rfind(word, 0) == 0 ? in.find_first_not_of(" _-", word.size()) : std::string::npos;
+            int number = 0;
+            for (int digits = 0; at < in.size() && digits < 2 && in[at] >= '0' && in[at] <= '9'; digits++) number = number * 10 + in[at++] - '0';
+            if (!number || (at != in.size() && in.compare(at, 4, " of "))) continue;
+            name.erase(open, close - open + 1);
+            return number;
+        }
+    }
+    return 0;
+}
+
+// Which disc of its game an image is, by its file's name or else by its folder's
+void NumberFromName(const fs::path& file, RomDisc& disc)
+{
+    std::error_code ec;
+    std::string name = Utf8(file.stem()), folder = Utf8(fs::absolute(file, ec).parent_path().filename());
+    int number = TakeNumber(name);
+    if (!number && (number = TakeNumber(folder))) name += "/" + folder;
+    if (number) disc.set = Lower(name), disc.number = number, disc.count = 0;
+}
+
 Looked Read(const fs::path& file)
 {
     Looked out;
@@ -174,6 +207,7 @@ Looked Read(const fs::path& file)
         if (!c->disc || !c->disc(*disc, found)) continue;
         out.console = c;
         out.disc = std::move(found);
+        if (out.disc.numberInName) NumberFromName(file, out.disc);
         out.error = out.disc.refuse;
         if (out.error.empty() && out.disc.program.empty()) out.error = std::string("this ") + c->name + " disc has no program that can be read: its image is damaged or cut off";
         if (out.error.empty()) Checksum(*disc, out.disc, out.crc, out.error);
@@ -296,9 +330,15 @@ bool RomSet_ReadDisc(const fs::path& file, RomInfo& out, RomSet* set, std::strin
     }
     std::map<int, std::pair<fs::path, std::shared_ptr<const Looked>>> discs;
     discs[first->disc.number] = { file, first };
-    if (!first->disc.set.empty() && first->disc.count > 1) FindOthers(file, *first, discs);
+    if (!first->disc.set.empty() && first->disc.count != 1) FindOthers(file, *first, discs);
     // (without disc 1 nothing can start; and the game would get another ID, and other saves, once that disc is there)
-    if (!first->disc.set.empty() && !discs.count(1))
+    const bool alone = !first->disc.set.empty() && !discs.count(1);
+    if (alone && !first->disc.count)   // (only its name says so, and many such discs start by themselves)
+    {
+        discs.clear();
+        discs[first->disc.number] = { file, first };
+    }
+    else if (alone)
     {
         error = std::format("this is disc {} of {}: put disc 1 beside it, under the same name but for the number, and install that one", first->disc.number,
                             first->disc.count);
@@ -321,12 +361,18 @@ bool RomSet_ReadDisc(const fs::path& file, RomInfo& out, RomSet* set, std::strin
     }
     set->main = set->discs.front();
     std::string missing;
-    for (int n = 1; n <= first->disc.count && !first->disc.set.empty(); n++)
+    const int last = first->disc.count ? first->disc.count : std::max(2, discs.rbegin()->first);
+    for (int n = 1; n <= last && !first->disc.set.empty(); n++)
         if (!discs.count(n)) missing += (missing.empty() ? "" : ", ") + std::to_string(n);
-    if (!missing.empty())
+    if (alone)
+        set->note = std::format("This is disc {} of {}, and disc 1 isn't beside it, so it was installed by itself. If the game asks for disc 1, put that one beside it, "
+                                "under the same name but for the number, and install that; it is then a game of its own, with its own saves.",
+                                first->disc.number, out.title);
+    else if (!missing.empty())
         set->note = std::format("{} has {} discs, and only {} of them {} here (missing: {}). It can be played up to there. For the rest, put the other discs "
                                 "beside the first one, under the same name but for the number, and install the game again; its saves stay.",
-                                out.title, first->disc.count, discs.size(), discs.size() == 1 ? "is" : "are", missing);
+                                out.title, first->disc.count ? std::to_string(first->disc.count) : "several", discs.size(), discs.size() == 1 ? "is" : "are", missing);
+    if (!main->disc.note.empty()) set->note += (set->note.empty() ? "" : " ") + main->disc.note;
     return true;
 }
 

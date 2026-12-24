@@ -12,6 +12,7 @@
 #include "install/rom_sets.h"
 #include "install/verify.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -355,6 +356,56 @@ static void PlayStation(const fs::path& hub)
     const Installed both = Install(hub, f2);
     CHECK(both.result == InstallResult::Ok && Rom_MainFile(both.to) == both.to / "image" / "1" / f1.filename() && fs::exists(both.to / "image" / "2" / f2.filename()) && fs::exists(both.to / "disc" / "discs.txt"));
     fs::remove_all(both.to.parent_path().parent_path());
+
+    // discs that say nothing themselves: the number in brackets in the file's name, or in its folder's, tells which one it is
+    struct Names { const char *one, *two, *stranger; };
+    int turn = 0;
+    for (const Names& n : { Names{ "Far Road (USA) (Disc 1).iso", "Far Road (USA) (Disc 2).iso", "Far Road (USA) (Disc 3) (Demo).iso" },
+                            Names{ "Far Road 2 [CD1].iso", "Far Road 2 [CD2].iso", "Far Road 3 [CD2].iso" },
+                            Names{ "Far Road (Disk 1 of 2)/game.iso", "Far Road (Disk 2 of 2)/game.iso", "Near Road (Disk 2 of 2)/game.iso" } })
+    {
+        const fs::path at = files / ("n" + std::to_string(turn++));
+        const Data d1 = disc("SAME", boot, program, 11), d2 = disc("SAME", boot, program, 12);
+        const fs::path n2 = Put(at / n.two, d2);
+        // disc 2 without disc 1: a game of its own, and the player is told
+        const std::string own = Install_GameId(n2);
+        InstallProgress single;
+        fs::path to = hub / "games" / "Single" / "game" / own;
+        CHECK(!own.empty() && Install_Run(n2, to, single, error, true) == InstallResult::Ok && single.note.find("This is disc 2 of ") == 0 && !fs::exists(to / "disc" / "discs.txt"));
+        fs::remove_all(hub / "games" / "Single");
+        // with it: one game, disc 1's, whichever is picked; another game's disc stays out
+        const fs::path n1 = Put(at / n.one, d1);
+        Put(at / n.stranger, disc("SAME", boot, program, 13));
+        const std::string whole = Install_GameId(n1);
+        CHECK(!whole.empty() && whole != own && Install_GameId(n2) == whole && Install_GameId(at / n.stranger) != whole);
+        const Installed two = Install(hub, n2);
+        const Data list = Get(two.to / "disc" / "discs.txt");
+        CHECK(two.result == InstallResult::Ok && Get(Rom_MainFile(two.to)) == d1 && std::count(list.begin(), list.end(), '\n') == 2 && Get(two.to / "image" / "2" / n2.filename()) == d2);
+        fs::remove_all(two.to.parent_path().parent_path());
+        // disc 1 alone
+        fs::remove(n2);
+        InstallProgress first;
+        to = hub / "games" / "First" / "game" / whole;
+        CHECK(Install_Run(n1, to, first, error, true) == InstallResult::Ok && first.note.find("has several discs, and only 1 of them is here (missing: 2)") != std::string::npos);
+        fs::remove_all(hub / "games" / "First");
+    }
+    // (without brackets it may be part of the title: two games)
+    const fs::path t1 = Put(files / "t" / "Sampler Disc 1.iso", disc("SAME", boot, program, 21)), t2 = Put(files / "t" / "Sampler Disc 2.iso", disc("SAME", boot, program, 22));
+    CHECK(!Install_GameId(t1).empty() && !Install_GameId(t2).empty() && Install_GameId(t1) != Install_GameId(t2));
+
+    // a disc without the licence text plays, but the player is told what doesn't; one that has it (ours says only what is looked for) needs no word
+    {
+        Data licensed = one;
+        const std::string words = "Licensed  by          (a made-up text) Amer  ica ";
+        std::copy(words.begin(), words.end(), licensed.begin() + 4 * 2048);
+        for (const bool has : { false, true })
+        {
+            InstallProgress progress;
+            const fs::path file = Put(files / "l" / (has ? "With.iso" : "Without.iso"), has ? licensed : one), to = hub / "games" / "Text" / "game" / Install_GameId(file);
+            CHECK(Install_Run(file, to, progress, error, true) == InstallResult::Ok && (has ? progress.note.empty() : progress.note.find("no PlayStation licence text") != std::string::npos));
+            fs::remove_all(hub / "games" / "Text");
+        }
+    }
 
     // not one, or not whole: the reason, and nothing installed
     const auto says = [&](const fs::path& file, const char* what) {
