@@ -7,7 +7,8 @@
  *            d  deletes it, waits, writes it anew; again and again
  *            r  writes often_a.tmp, deletes the file, waits, gives the new one its name; again and again
  *            i  opens it without emptying it and writes over all of it; again and again
- *            k  keeps it open and writes a record of 64 bytes every 50 ms, without an end
+ *            k  keeps it open and writes a record of 64 bytes every 50 ms over what was there, without an end
+ *            e  the same, but begins it empty (as a game that hangs in the middle of a save)
  *            o  once: writes ms0:/began, then the file over about a second, and is quiet from then on
  * CHANGES  writes new instructions over a function of its own, as a game that loads code does it: first a loop that waits for another
  *          thread, then something that only counts. The screen's colour says how far it got; 0000FF00 (green): all the way. */
@@ -102,9 +103,9 @@ static void other_ways(char mode)
         write_it(SAVE, 0x0602, 1, 60000);
         for (;;) sceKernelDelayThread(1000000);
     }
-    if (mode == 'k')
+    if (mode == 'k' || mode == 'e')
     {
-        const int file = sceIoOpen(SAVE, 0x0602, 0777);
+        const int file = sceIoOpen(SAVE, mode == 'k' ? 0x0002 : 0x0602, 0777);
         for (round = 1;; round = round % 250 + 1)
         {
             for (n = 0; n < 64; n++) ((volatile uint8_t*)piece)[n] = (uint8_t)round;

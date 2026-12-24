@@ -406,6 +406,8 @@ void psp_base_stop(void)
     if (!g_running) return;
     // A file the game is writing is finished first: up to two seconds, on a console nobody sees or hears any more
     const double begin = time_now_d();
+    psp_files::hurry(2000);
+    psp_saves::hurry();
     while (psp_files::writing() && time_now_d() - begin < 2.0 && psp_base_frame())
     {
         std::lock_guard<std::mutex> guard(g_soundLock);

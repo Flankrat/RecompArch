@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 from test_psp_saves import CXX, FAMILY, HERE
@@ -86,23 +87,57 @@ class OpenFiles(unittest.TestCase):
 
     def test_a_file_that_stays_open(self):
         # every five seconds from the last time, however often it is written to
-        steps = ['open:1:a:wct', 'write:1:one', *['tick:20', 'write:1:.'] * 14, 'tick:19']
-        for more, want in (([], 'old'), (['tick:1'], 'one' + 14 * '.'), (['tick:1', 'write:1:two', 'tick:299'], 'one' + 14 * '.'),
-                           (['tick:1', 'write:1:two', 'tick:300'], 'one' + 14 * '.' + 'two')):
-            with self.subTest(more=more):
-                self.put('a', 'old')
-                self.run_it(*steps, *more, 'die', code=9)
-                self.assertEqual(self.on_disk()['a'], want)
-        # and once more when the player stops the game, right after a write
-        self.put('a', 'old, and a good deal longer than the new one')
-        self.run_it(*steps, 'tick:1', 'write:1:last', 'off')
-        self.assertEqual(self.on_disk(), {'a': 'one' + 14 * '.' + 'last'})
-        # one that was only opened, or is written to and closed at last, isn't changed by that
+        steps = ['write:1:one', *['tick:20', 'write:1:.'] * 14, 'tick:19']
+        so_far = 'one' + 14 * '.'
+        for old, begin in (('old', 'open:1:a:w'), (None, 'open:1:a:wct')):         # (changed in place, and new)
+            for more, want in (([], old), (['tick:1'], so_far), (['tick:1', 'write:1:two', 'tick:299'], so_far), (['tick:1', 'write:1:two', 'tick:300'], so_far + 'two')):
+                with self.subTest(old=old, more=more):
+                    self.setUp()
+                    if old:
+                        self.put('a', old)
+                    self.run_it(begin, *steps, *more, 'die', code=9)
+                    self.assertEqual(self.on_disk().get('a'), want)
+            # and once more when the player stops the game, right after a write
+            self.setUp()
+            if old:
+                self.put('a', old)
+            self.run_it(begin, *steps, 'tick:1', 'write:1:last', 'off')
+            self.assertEqual(self.on_disk(), {'a': so_far + 'last'})
+        # one that was only opened isn't changed by that
         self.put('a', 'old')
-        self.run_it('open:1:a:wct', 'tick:700', 'die', code=9)
+        self.run_it('open:1:a:wct', 'tick:2700', 'die', code=9)
         self.assertEqual(self.on_disk()['a'], 'old')
-        self.run_it('open:1:a:wct', 'write:1:x', 'tick:300', 'read:a', 'write:1:y', 'close:1', 'open:1:a:wct', 'write:1:z', 'off')
-        self.assertEqual(self.on_disk(), {'a': 'xy'})
+        # emptied, but longer in the PC's file until it is closed: only what counts for the program takes the place of its own older state
+        self.run_it('open:1:b:wct', 'write:1:x', 'tick:300', 'read:b', 'write:1:y', 'close:1', 'open:1:b:wct', 'write:1:z', 'off')
+        self.assertEqual(self.on_disk(), {'a': 'old', 'b': 'xy'})
+
+    def test_begun_empty_over_an_older_one(self):
+        # it may be half a save of a game that hangs: half a minute, never over a longer one, and not at Stop
+        for begin in (['open:1:a:wct'], ['remove:a', 'open:1:a:wct']):
+            for steps, want in ((['tick:1799', 'die'], 'old'), (['tick:1800', 'die'], 'newer'), (['tick:1800', 'write:1:X', 'off'], 'newerX'), (['tick:1000', 'off'], 'old'),
+                                (['tick:1800', 'write:1:X', 'tick:300', 'die'], 'newerX')):
+                with self.subTest(begin=begin, steps=steps):
+                    self.setUp()
+                    self.put('a', 'old')
+                    self.run_it(*begin, 'write:1:newer', *steps, code=9 if steps[-1] == 'die' else 0)
+                    self.assertEqual(self.on_disk()['a'], want)
+            for steps, want in ((['tick:9000', 'die'], 'old, and longer'), (['tick:9000', 'off'], 'old, and longer'), (['tick:9000', 'close:1', 'off'], 'newer'), (['tick:40', 'ended'], 'newer'),
+                                (['tick:9000', 'write:1: and longer still', 'tick:300', 'die'], 'newer and longer still')):
+                with self.subTest(begin=begin, steps=steps):
+                    self.setUp()
+                    self.put('a', 'old, and longer')
+                    self.run_it(*begin, 'write:1:newer', *steps, code=9 if steps[-1] == 'die' else 0)
+                    self.assertEqual(self.on_disk()['a'], want)
+
+    def test_time_runs_fast_at_stop(self):
+        # (two seconds of Stop can be minutes for a small program)
+        for steps in (['open:1:a:wct', 'write:1:new and longer', 'hurry:2000', 'tick:9000', 'write:1:x'], ['remove:a', 'hurry:2000', 'tick:9000'],
+                      ['open:1:a:w', 'write:1:new', 'hurry:2000', 'tick:9000', 'write:1:x']):
+            with self.subTest(steps=steps):
+                self.setUp()
+                self.put('a', 'old')
+                self.run_it(*steps, 'off')
+                self.assertEqual(self.on_disk(), {'a': 'old'})
 
     def test_deleted(self):
         self.put('a', 'old')
@@ -167,7 +202,7 @@ class OpenFiles(unittest.TestCase):
                     self.setUp()
                     if old:
                         self.put('a', old)
-                    self.run_it('open:1:a:wct', *steps)
+                    self.run_it('open:1:a:w' if old else 'open:1:a:wct', *steps)
                     self.assertEqual(self.on_disk().get('a'), want if want == 'new' else old)
 
     def test_a_full_disk_keeps_the_old_one(self):
@@ -204,6 +239,17 @@ class OpenFiles(unittest.TestCase):
                 self.assertEqual(out[1:], ['new'])
                 self.assertRegex(self.run_it('told')[0], '^info .*in its place now')
                 self.assertEqual(self.on_disk(), {'a': 'new'})
+
+    def test_waiting_at_stop_has_an_end(self):
+        names = [f'f{n}' for n in range(8)]
+        for name in names:
+            self.put(name, 'old')
+        steps = [s for n, name in enumerate(names) for s in (f'held:{name}', f'open:{n}:{name}:wct', f'write:{n}:new', f'close:{n}')]
+        began = time.monotonic()
+        self.run_it('hurry:300', *steps, 'off')
+        self.assertLess(time.monotonic() - began, 1.5)          # (eight times 200 ms without it)
+        self.run_it()
+        self.assertEqual(self.on_disk(), {name: 'new' for name in names})
 
     def test_an_older_one_never_replaces_a_newer_one(self):
         # kept, then saved again without trouble; and kept, then changed by somebody else

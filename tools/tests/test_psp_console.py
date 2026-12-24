@@ -157,10 +157,11 @@ class Console(unittest.TestCase):
             if os.path.exists(path):
                 with open(path, 'rb') as f:
                     data = f.read()
-            rounds = set(data)
+            rounds, records = set(data), data.rstrip(bytes([251]))
             if len(data) == 65536 and len(rounds) == 1:
                 found.append(data[0])
-            elif mode == 'k' and len(data) >= 64 and len(data) % 64 == 0 and data == b''.join(bytes([i % 250 + 1]) * 64 for i in range(len(data) // 64)):
+            # (longer than the old one: at Stop the console runs as fast as it can)
+            elif mode == 'k' and len(data) >= 65536 and len(records) % 64 == 0 and records == b''.join(bytes([i % 250 + 1]) * 64 for i in range(len(records) // 64)):
                 found.append('records')
             else:
                 wrong.append(f'{n}: {len(data)} bytes, {len(rounds)} rounds')
@@ -192,6 +193,12 @@ class Console(unittest.TestCase):
                               *(('k', code, 'kill', 6, first, 0.043) for first in (8, 8.3)), ('k', '', 'kill', 12, 8, 0.043))
         for name, all_of_them in found.items():
             self.assertEqual(set(all_of_them), {'records'}, name)
+
+    def test_a_save_that_never_ends(self):
+        """Begun empty over a longer one and never closed: the older one stays."""
+        found = self.all_ways(*(('e', self.code['saves'], how, 12, 1.5, 0.6) for how in ('stop', 'kill')))
+        for name, all_of_them in found.items():
+            self.assertEqual(set(all_of_them), {251}, name)
 
     def test_the_last_save_is_finished(self):
         """The game has begun to save when it is stopped: it gets the time for it, and start() waits as long."""

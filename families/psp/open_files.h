@@ -5,8 +5,11 @@
 // - What a program writes lies beside the file, as NAME.recomparch-new, until the last one who may write closes it; then it takes the
 //   file's place, which happens entirely or not at all (runtime/platform/save_file.h). It doesn't matter whether the file is written anew
 //   or changed in place, or whether somebody reads it meanwhile.
-// - A file that stays open is put in its place every few seconds, counted from the last time, and once more when the game is stopped.
-// - A deleted file is only hidden from the program at first. It goes for good when a new one takes its place, or a few seconds later.
+// - A file that stays open is put in its place every few seconds, counted from the last time, and once more when the game is stopped. But
+//   one that was begun empty over an older one may be half a save of a game that hangs: it waits half a minute, never replaces a longer one
+//   before it is closed, and at Stop the older one stays.
+// - A deleted file is only hidden from the program at first. It goes for good when a new one takes its place, or a few seconds later if
+//   none is being written.
 // - Whoever stops the console lets it run on while writing() says so (psp_base_stop). What is unfinished then is thrown away.
 // - A file that can't take its place (another program of the PC has it open) is kept beside it under save_file.h's name, the player is
 //   told, the game reads the new one, and it is tried again, also at the next start.
@@ -59,6 +62,9 @@ bool writing();
 // The console is switched off: files that are closed from now on are those the program left open. ended: the program was through by
 // itself; else a file that was still being written, or that nothing was written to yet, doesn't replace the old one
 void stopping(bool ended);
+// The player stops the game, which runs on for a moment without its usual pace: from now on nothing is put in its place or goes for good
+// because of the time, and all waiting for other programs together takes no longer than this
+void hurry(int ms);
 void stopped();                                 // (after the last one is closed)
 
 // What the player should know, oldest first. False: nothing more

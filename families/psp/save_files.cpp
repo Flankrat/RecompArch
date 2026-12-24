@@ -39,6 +39,7 @@ namespace {
 
 std::recursive_mutex g_lock;    // (a save dialog works on a thread of its own)
 fs::path g_stick;
+bool g_hurry = false;
 const char HEAD[] = "RecompArch PSP save 1\n", TAIL[] = "end\n", PLACE[] = "PSP/SAVEDATA/";
 const size_t FILES_MOST = 64, LIST_MOST = 65536;
 
@@ -128,7 +129,7 @@ void folder_to_disk(const fs::path &path)
 bool replace(const fs::path &from, const fs::path &to)
 {
 	if (!PSP_SAVES_STEP()) return false;
-	return SaveFile_Rename(from, to);       // (tried again: a virus scanner or a backup program may hold a file for a moment)
+	return SaveFile_Rename(from, to, nullptr, g_hurry ? 50 : 1000);       // (tried again: a virus scanner or a backup program may hold a file for a moment)
 }
 
 // A name Windows keeps for a device ("NUL", also "NUL.BIN" or "com1"): writing to it writes to nothing, so the save
@@ -394,6 +395,7 @@ Stick open_stick(const std::string &folder)
 {
 	std::lock_guard<std::recursive_mutex> guard(g_lock);
 	let_go();
+	g_hurry = false;
 	g_stick = from_utf8(folder);
 	if (!hold())
 	{
@@ -405,6 +407,12 @@ Stick open_stick(const std::string &folder)
 	let_go();
 	g_stick.clear();
 	return Stick::Waiting;
+}
+
+void hurry()
+{
+	std::lock_guard<std::recursive_mutex> guard(g_lock);
+	g_hurry = true;
 }
 
 void close_stick()

@@ -5,6 +5,7 @@
 //     write:H:TEXT        at the end of what was written    short:H    a write that failed
 //     close:H             the PC's file is closed, then open_files is told
 //     tick:N              N pictures go by
+//     hurry:MS            all waiting together takes no longer
 //     off / ended         the console is switched off, by the player or by the program: what is open is closed
 //     remove:NAME  rename:NAME:NEW    print 1 or 0
 //     writing  exists:NAME   print 1 or 0      list   the stick's files as the program sees them, with their sizes
@@ -95,6 +96,7 @@ int main(int argc, char **argv)
 			puts(all.c_str());
 		}
 		else if (what == "tick") for (unsigned n = 0; n < h; n++) psp_files::tick();
+		else if (what == "hurry") psp_files::hurry((int)h);
 		else if (what == "off" || what == "ended") off(what == "ended");
 		else if (what == "writing") puts(psp_files::writing() ? "1" : "0");
 		else if (what == "remove")

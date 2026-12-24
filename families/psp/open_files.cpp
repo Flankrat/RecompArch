@@ -3,6 +3,7 @@
 #include "open_files.h"
 #include "platform/save_file.h"
 
+#include <chrono>
 #include <cstdio>
 #include <deque>
 #include <filesystem>
@@ -20,11 +21,14 @@ namespace {
 const char OURS[] = ".recomparch-", NEW[] = ".recomparch-new", PUT[] = ".recomparch-put";
 const int BUSY = 30, MORE = 6;      // pictures: written to in the last half second; the next of several files may follow
 const int EVERY = 300;              // pictures, five seconds: a file that stays open is put in its place, a deleted one goes for good
+const int LONG = 1800;              // the first time for one that was begun empty over an older one
+const int PATIENCE = 200;           // ms: how long the game stands still while another program holds a file. It is tried again later
 const uintmax_t NO_SAVE = 256ull << 20;
 
 struct Change {                     // of a file's contents, which lie elsewhere
 	fs::path path, where;
 	bool counts = false;            // also if nothing is written: it is new, or was emptied
+	bool over = false;              // it was begun empty, and there is an older one
 	bool wrote = false, failed = false, dirty = false;
 	bool kept = false;              // the program keeps it open: an earlier state of it is in its place
 	bool whole = false;             // finished, but another program kept it out of its place
@@ -41,6 +45,8 @@ struct Deleted {
 	std::string which;              // (if it is another file by now, e.g. from the save dialog, it isn't deleted any more)
 	int age = 0;
 };
+std::chrono::steady_clock::time_point g_until;     // (hurry)
+bool g_hurry = false;
 std::recursive_mutex g_lock;        // (PPSSPP reads and writes some files on a thread of its own)
 std::list<Change> g_changes;
 std::map<unsigned, Open> g_open;
@@ -86,6 +92,27 @@ Change *change_of(const fs::path &path)
 		if (same(c.path, path)) return &c;
 	return nullptr;
 }
+void remove_file(const fs::path &path)      // (never a folder)
+{
+	std::error_code e;
+	if (fs::is_regular_file(fs::symlink_status(path, e))) fs::remove(path, e);
+}
+// Which file has this name now: its size and time. "": none, or no file
+std::string which(const fs::path &path)
+{
+	std::error_code e;
+	if (!fs::is_regular_file(fs::status(path, e))) return {};
+	const uintmax_t size = fs::file_size(path, e);
+	if (e) return {};
+	const auto time = fs::last_write_time(path, e);
+	return e ? std::string() : std::to_string(size) + " " + std::to_string((long long)time.time_since_epoch().count());
+}
+int patience()
+{
+	if (!g_hurry) return PATIENCE;
+	const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(g_until - std::chrono::steady_clock::now()).count();
+	return left < 0 ? 0 : left < PATIENCE ? (int)left : PATIENCE;
+}
 void drop(const Change *change)
 {
 	for (auto &[handle, o] : g_open)                    // (who reads it has the file that is in its place now)
@@ -97,7 +124,7 @@ Deleted *deleted(const fs::path &path)
 	for (auto d = g_deleted.begin(); d != g_deleted.end(); ++d)
 		if (same(d->path, path))
 		{
-			if (save_file_detail::Which(d->path) == d->which) return &*d;
+			if (which(d->path) == d->which) return &*d;
 			g_deleted.erase(d);
 			break;
 		}
@@ -106,9 +133,9 @@ Deleted *deleted(const fs::path &path)
 void not_deleted(const fs::path &path) { g_deleted.remove_if([&](const Deleted &d) { return same(d.path, path); }); }
 void gone_for_good(const Deleted &d)
 {
-	if (save_file_detail::Which(d.path) != d.which) return;
+	if (which(d.path) != d.which) return;
 	SaveFile_Forget(d.path);
-	save_file_detail::RemoveFile(d.path);
+	remove_file(d.path);
 }
 bool has_writer(const fs::path &path)
 {
@@ -126,13 +153,6 @@ uintmax_t size_now(const fs::path &path)
 	return e ? 0 : size;
 }
 
-// The name under which save_file.h keeps a file that couldn't replace the one that is there now
-fs::path kept_name(const fs::path &path)
-{
-	const fs::path real = save_file_detail::Real(path);
-	return with(real, save_file_detail::kUnsaved + save_file_detail::Which(real));
-}
-
 bool commit(const fs::path &from, const fs::path &to, int wait_ms)
 {
 	std::string why;
@@ -148,22 +168,27 @@ bool commit(const fs::path &from, const fs::path &to, int wait_ms)
 // It is finished, but couldn't take its place: until it can, the program sees it where save_file.h has put it
 void see_kept(const fs::path &path)
 {
-	std::error_code e;
-	const fs::path kept = kept_name(path);
-	if (!fs::is_regular_file(fs::symlink_status(kept, e)) || change_of(path)) return;
-	Change c;
-	c.path = path;
-	c.where = path.parent_path() / kept.filename();
-	if (!fs::exists(c.where, e)) c.where = kept;           // (the file is a link to one elsewhere)
-	c.whole = true;
-	g_changes.push_back(c);
-	not_deleted(path);
+	if (change_of(path)) return;
+	for (const SaveFileFound &f : SaveFile_Recover(path, 0))
+	{
+		if (f.state == SaveFileFound::Restored) { not_deleted(path); g_trouble.erase(path); }
+		if (f.state != SaveFileFound::Waiting) continue;
+		std::error_code e;
+		Change c;
+		c.path = path;
+		c.where = path.parent_path() / f.file.filename();
+		if (!fs::exists(c.where, e)) c.where = f.file;     // (the file is a link to one elsewhere)
+		c.whole = true;
+		g_changes.push_back(c);
+		not_deleted(path);
+		return;
+	}
 }
 void throw_away(const Change *change)
 {
 	const Change c = *change;
 	drop(change);
-	save_file_detail::RemoveFile(c.where);
+	remove_file(c.where);
 	if (c.failed) not_deleted(c.path);      // (there was no room for the new one, so the old one is all there is)
 	see_kept(c.path);
 }
@@ -172,23 +197,40 @@ void throw_away(const Change *change)
 void finish(const Change *change)
 {
 	const Change c = *change;
-	const bool cut = g_state == STOPPED && !c.kept && (c.quiet < BUSY || !c.wrote);
+	const bool cut = g_state == STOPPED && !c.kept && (c.over || c.quiet < BUSY || !c.wrote);
 	if (!(c.counts || c.wrote) || c.failed || cut) return throw_away(change);
 	drop(change);
-	if (!commit(c.where, c.path, 1000)) see_kept(c.path);
+	if (!commit(c.where, c.path, patience())) see_kept(c.path);
+}
+
+// The first `end` bytes of a file (-1: all), on the disk itself
+bool copy_file(const fs::path &from, const fs::path &to, long long end)
+{
+	FILE *in = SaveFile_Open(from, "rb"), *out = in ? SaveFile_Open(to, "wb") : nullptr;
+	std::vector<char> part(1 << 16);
+	bool good = out != nullptr;
+	for (size_t n = 1; good && n && end; end -= end < 0 ? 0 : (long long)n)
+	{
+		n = fread(part.data(), 1, end < 0 || end > (long long)part.size() ? part.size() : (size_t)end, in);
+		good = fwrite(part.data(), 1, n, out) == n;
+	}
+	good = good && !ferror(in) && SaveFile_Flush(out);
+	if (in) fclose(in);
+	if (out) good = fclose(out) == 0 && good;
+	if (!good) remove_file(to);
+	return good;
 }
 
 // It stays open: what was written so far takes its place, and the program goes on in the file beside it
 void put_so_far(Change &c)
 {
-	std::error_code e;
 	const fs::path copy = with(c.path, PUT);
-	c.age = 0;
-	if (size_now(c.where) > NO_SAVE) return;
-	if (!save_file_detail::CopyTo(c.where, copy, copy)) return;       // (no room: the old one stays)
-	if (c.end >= 0 && size_now(copy) > (uintmax_t)c.end) fs::resize_file(copy, (uintmax_t)c.end, e);
-	if (e) return save_file_detail::RemoveFile(copy);
+	const uintmax_t size = c.end >= 0 ? (uintmax_t)c.end : size_now(c.where);
+	c.age = c.over && !c.kept ? LONG - EVERY : 0;               // (the next time is in five seconds, either way)
+	if (size > NO_SAVE || (c.over && !c.kept && size < size_now(c.path))) return;
+	if (!copy_file(c.where, copy, c.end)) return;               // (no room: the old one stays)
 	if (!commit(copy, c.path, 0)) return;
+	c.age = 0;
 	c.kept = true;
 	c.dirty = false;
 }
@@ -211,6 +253,7 @@ void start(const std::string &stick)
 	g_trouble.clear();
 	g_closed = MORE;
 	g_state = PLAYING;
+	g_hurry = false;
 	std::error_code e, no;
 	std::vector<fs::path> left;
 	std::set<fs::path> folders;
@@ -220,7 +263,7 @@ void start(const std::string &stick)
 		if (to_utf8(it->path().filename()).find(OURS) != std::string::npos) left.push_back(it->path());
 		else if (SaveFile_IsHelper(it->path())) folders.insert(it->path().parent_path());
 	}
-	for (const fs::path &path : left) save_file_detail::RemoveFile(path);
+	for (const fs::path &path : left) remove_file(path);
 	for (const fs::path &folder : folders)
 		for (const SaveFileFound &f : SaveFile_RecoverFolder(folder))
 		{
@@ -262,12 +305,12 @@ Way way(const std::string &name, bool write, bool create, bool empty, bool must_
 	if (there && size_now(from) > NO_SAVE) return {};
 	if (there && !c && !may_be_written(path)) return {};    // (and is told so)
 	const fs::path fresh = with(path, NEW);
-	save_file_detail::RemoveFile(fresh);
+	remove_file(fresh);
 	// The old contents come along, also if the file is emptied: PPSSPP does that only when it is closed, because a PSP's program can
 	// still find them.
 	if (there && !fs::copy_file(from, fresh, e))
 	{
-		save_file_detail::RemoveFile(fresh);
+		remove_file(fresh);
 		Way w;
 		w.refused = true;
 		return w;
@@ -277,6 +320,7 @@ Way way(const std::string &name, bool write, bool create, bool empty, bool must_
 	n.path = path;
 	n.where = fresh;
 	n.counts = !there || empty;
+	n.over = d || (there && empty);
 	g_changes.push_back(n);
 	return named(fresh);
 }
@@ -350,14 +394,14 @@ Done remove(const std::string &name)
 		path = c->path;
 		const fs::path where = c->where;
 		drop(c);
-		save_file_detail::RemoveFile(where);
+		remove_file(where);
 		if (!fs::exists(path, e)) return Done::Yes;
 	}
 	if (deleted(path)) return Done::No;
 	if (!fs::is_regular_file(fs::symlink_status(path, e))) return Done::NotOurs;
 	Deleted d;
 	d.path = path;
-	d.which = save_file_detail::Which(path);
+	d.which = which(path);
 	if (d.which.empty()) return Done::NotOurs;
 	g_deleted.push_back(d);
 	return Done::Yes;
@@ -384,18 +428,18 @@ Done rename(const std::string &name, const std::string &new_name)
 			else ++i;
 		return Done::NotOurs;
 	}
-	const fs::path old_kept = kept_name(to), file = kept ? kept->where : from;
-	save_file_detail::FlushClosed(file, 200);
+	const fs::path file = kept ? kept->where : from;
+	SaveFile_Forget(to);                                    // (there is no such file for the program)
+	if (FILE *f = SaveFile_Open(file, "r+b")) { SaveFile_Flush(f); fclose(f); }
 	std::string why;
-	if (!SaveFile_Rename(file, to, &why))                   // (always a file: folders are PPSSPP's, above)
+	if (!SaveFile_Rename(file, to, &why, patience()))                   // (always a file: folders are PPSSPP's, above)
 	{
 		say("A file couldn't get its new name (" + to_utf8(to.filename()) + "): " + why + ".", true);
 		return Done::No;
 	}
-	save_file_detail::RemoveFile(old_kept);
 	if (kept)
 	{
-		save_file_detail::RemoveFile(kept->path);           // (the older one under the old name)
+		remove_file(kept->path);           // (the older one under the old name)
 		drop(kept);
 	}
 	not_deleted(to);
@@ -418,11 +462,18 @@ void tick()
 	for (auto &[handle, o] : g_open)
 		if (o.quiet < BUSY) o.quiet++;
 	if (g_closed < MORE) g_closed++;
+	for (Change &c : g_changes)
+		if (c.quiet < BUSY) c.quiet++;
+	if (g_hurry)
+	{
+		// At Stop the console runs as fast as it can: two seconds may be minutes for the program, and nothing is settled by them
+		for (Deleted &d : g_deleted) d.age++;
+		return;
+	}
 	std::vector<fs::path> placed;
 	for (Change &c : g_changes)
 	{
-		if (c.quiet < BUSY) c.quiet++;
-		if (++c.age < EVERY) continue;
+		if (++c.age < (c.over && !c.kept && !c.whole ? LONG : EVERY)) continue;
 		if (!c.whole)
 		{
 			if (c.dirty && !c.failed) put_so_far(c);
@@ -439,7 +490,7 @@ void tick()
 		drop(change_of(path));
 	}
 	for (auto d = g_deleted.begin(); d != g_deleted.end();)
-		if (++d->age >= EVERY) { gone_for_good(*d); d = g_deleted.erase(d); }
+		if (++d->age >= EVERY && !change_of(d->path)) { gone_for_good(*d); d = g_deleted.erase(d); }    // (while a new one is written it stays)
 		else ++d;
 }
 
@@ -454,6 +505,13 @@ void stopping(bool ended)
 {
 	std::lock_guard<std::recursive_mutex> guard(g_lock);
 	g_state = ended ? ENDED : STOPPED;
+}
+
+void hurry(int ms)
+{
+	std::lock_guard<std::recursive_mutex> guard(g_lock);
+	g_until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+	g_hurry = true;
 }
 
 void stopped()
