@@ -418,6 +418,14 @@ class GameTest(unittest.TestCase):
         build_translated("game", cls.folder)
         cls.runner = str(cls.folder / ("game" + RUN))
 
+    def test_files_on_every_system(self):
+        """SystemTest's files.c, interpreted: Windows has rules of its own for files that are open or change their name."""
+        build_program("files", self.folder / "files.elf")
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as disk:
+            r = subprocess.run([self.runner, str(self.folder / "files.elf"), "--interpret", "--folder", f"/dev_hdd0={disk}"], capture_output=True, timeout=120)
+            self.assertEqual(r.stdout.decode(), (PROGRAMS / "files.txt").read_text(), r.stderr.decode())
+            self.assertEqual(os.listdir(disk), [])
+
     def test_a_game_and_its_data(self):
         # a disc's folder as a game has it: PS3_GAME/PARAM.SFO and a file of its own; game.txt says what must come
         for how in ((), ("--interpret",)):

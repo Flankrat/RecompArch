@@ -79,6 +79,8 @@ a new one 00000000
 size 0
 takes its place 00000000
 size 0
+folder onto a file 80010014
+still there 00000000
 folder moved 00000000
 folder .
 folder ..

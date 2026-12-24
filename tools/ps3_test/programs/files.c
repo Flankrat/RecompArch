@@ -98,6 +98,11 @@ static void changed(void) // in its place, removed and made again: everybody who
     say_hex("takes its place", call(812, "/dev_hdd0/three/other", "/dev_hdd0/three/save"));
     call(808, "/dev_hdd0/three/save", &s);
     say_number("size", s.size);
+    call(801, "/dev_hdd0/four", 0101, &f, 0666, 0, 0);
+    call(804, f);
+    say_hex("folder onto a file", call(812, "/dev_hdd0/three", "/dev_hdd0/four"));
+    say_hex("still there", call(808, "/dev_hdd0/four", &s) | call(808, "/dev_hdd0/three/save", &s));
+    call(814, "/dev_hdd0/four"); // (gone a moment ago: the name is free)
     say_hex("folder moved", call(812, "/dev_hdd0/three", "/dev_hdd0/four"));
     list("/dev_hdd0/four");
     say_hex("gone", call(814, "/dev_hdd0/four/save") | call(813, "/dev_hdd0/four"));
