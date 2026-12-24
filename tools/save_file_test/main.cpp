@@ -302,6 +302,15 @@ void LeftOvers(const fs::path& root)
     for (const char* name : { "a.sav.1f3c-0.tmp", "a.sav.unsaved-new", "a.unsaved-12-ab", "a.sav.not-used-1", "a.sav.old-save-2" }) CHECK(SaveFile_IsHelper(dir / name));
     for (const char* name : { "a.sav", "a", "a.tmp", "a.sav.tmp", ".unsaved-1", "a.my.tmp", "a.sav.bak", "a.sav.unsaved-", "a.sav.unsaved-mine", "a.sav.unsaved-12",
                               "a.sav.unsaved-12-ab.1f-0.tmpx", "a.sav.not-used-", "a.sav.old-save-from-my-brother", "a.sav.old-save-2b" }) CHECK(!SaveFile_IsHelper(dir / name));
+    // the same, whatever address the linker gives the text of the ending
+    {
+        const std::string mark = save_file_detail::kUnsaved;
+        const fs::path::string_type name = fs::path("a.sav.unsaved-12-ab").native(), one = fs::path("a.sav.unsaved-new").native();
+        size_t length = 0;
+        fs::path::string_type rest;
+        CHECK(mark.c_str() != save_file_detail::kUnsaved && save_file_detail::IsKept(name, mark.c_str(), length, rest) && length == 5);
+        CHECK(save_file_detail::IsKept(one, mark.c_str(), length, rest) && length == 5);
+    }
     // what a player calls nearly the same stays, also when there is no save
     const fs::path mine = Fresh(root, "mine");
     for (const char* name : { "a.sav.old-save-from-my-brother", "a.sav.unsaved-mine", "a.sav.unsaved-12-ab.1f-0.tmp" }) std::fclose(SaveFile_Open(mine / name, "wb"));
