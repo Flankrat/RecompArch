@@ -54,9 +54,9 @@ def make_iso(address, program, title, number, files=(), room=150):
         return value.encode('ascii', 'replace')[:size].ljust(size)
     header = b'SEGA SEGASATURN ' + text('RECOMPARCH TEST', 16) + text('TEST-0001 V1.000', 16) + text('20261223CD-' + number, 16)
     header += text('JTUBKAEL', 16) + text('J', 16) + text(title, 112) + bytes(16)
-    header += struct.pack('>8I', 0x1000, 0, 0, 0, address, 0, 0, 0)[:32]
-    # (0xE0: the header's size; 0xE8, 0xEC: the stacks, 0: the usual ones; 0xF0: where the first program goes)
-    header = header[:0xE0] + struct.pack('>8I', 0x1000, 0, 0, 0, address, 0, 0, 0)
+    # (0xE0: the header's size; 0xE8, 0xEC: the stacks, 0: the usual ones, below 0x06002000 and 0x06001000; 0xF0: where the program goes)
+    stack = address if 0x06001000 < address < 0x06002000 else 0
+    header = header[:0xE0] + struct.pack('>8I', 0x1000, 0, stack, 0, address, 0, 0, 0)
     entries = [(b'0PROGRAM.BIN;1', program)] + [(name.encode() + b';1', data) for name, data in files]
     root, at = 20, 21
     listing = record(b'\0', root, SECTOR, True) + record(b'\1', root, SECTOR, True)
