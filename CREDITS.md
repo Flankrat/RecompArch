@@ -627,12 +627,15 @@ the points and the look at the title are RecompArch's own.
 
 The SNES (`runtime/retro_mesen`) runs on the picture chip, memory transfers, timers and sound chip of
 [MesenCE](https://github.com/nesdev-org/MesenCE) (b21adf2, GPL-3.0-or-later, Copyright (C) 2014-2026 Sour, 2026 contributors), and on its Super FX
-(`Core/SNES/Coprocessors/GSU/`, with `BaseCoprocessor.h`) for cartridges that have one: the build downloads the 61
-files listed in `cmake/mesen.cmake`, unchanged. With them come miniz (public domain, unlicense.org) and
+(`Core/SNES/Coprocessors/GSU/`, with `BaseCoprocessor.h`) and its SA-1 (`Core/SNES/Coprocessors/SA1/`, without its `Sa1Cpu`) for cartridges that
+have one: the build downloads the 68 files listed in `cmake/mesen.cmake`, unchanged. With them come miniz (public domain, unlicense.org) and
 magic_enum (MIT, Daniil Goncharov). `snes_machine.cpp` is derived from MesenCE's `Core/SNES/SnesConsole.cpp`, `SnesCpu.cpp`, `Spc.cpp`,
-`SnesControlManager.cpp`, `Input/SnesController.cpp` and, for the Super FX's pages and clock, `BaseCartridge.cpp`; `mesen_rest.h` gives MesenCE's
-names to parts written for RecompArch. The Super FX's wiring in `runtime/snes/snes_cartridge.c` and `tools/snes/cartridge.py` follows the mappings
-of MesenCE's `Gsu.cpp`, and its RAM size and battery rule those of `BaseCartridge.cpp`. The Super FX recompiler (`tools/gsu/emit_blocks.py`,
+`SnesControlManager.cpp`, `Input/SnesController.cpp`, for the Super FX's and SA-1's pages and clock `BaseCartridge.cpp`, and for the SA-1's
+processor (RecompArch's 65816) the accesses, their cost and the state after a reset of `Coprocessors/SA1/Sa1Cpu.cpp` and `SnesCpu.Shared.h`;
+`mesen_rest.h` gives MesenCE's names to parts written for RecompArch. The Super FX's and SA-1's wiring in `runtime/snes/snes_cartridge.c` and
+`tools/snes/cartridge.py` follows the mappings of MesenCE's `Gsu.cpp` and `Sa1.cpp`, and the RAM size and battery rule those of
+`BaseCartridge.cpp`; how the smaller chip of a 1.5 or 3 MB SA-1 program repeats follows [bsnes](https://github.com/bsnes-emu/bsnes)
+(`Bus::mirror`, GPL-3.0-or-later). The Super FX recompiler (`tools/gsu/emit_blocks.py`,
 `runtime/gsu/gsu_blocks.h`) is written for RecompArch from the chip's published description; what each instruction does to the registers, flags
 and clock follows MesenCE's `Gsu.cpp` and `Gsu.Instructions.cpp`, against which the machine test checks it instruction by instruction. MesenCE's
 65816 and SPC700 aren't used, and its two files with data out of the console (the sound chip's table and start-up program) are never downloaded. In their place stand
