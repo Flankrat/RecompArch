@@ -6,6 +6,7 @@
 // on its way), it lays them out itself and this file hands them over separately.
 #include "nds_family.h"
 #include "nds_console.h"
+#include "nds_file.h"
 #include "nds_game_library.h"
 #include "nds_platform.h"
 #include "nds_save.h"
@@ -57,6 +58,23 @@ bool ReadFile(const fs::path& p, std::vector<uint8_t>& data)
     data.resize((size_t)size);
     std::ifstream f(p, std::ios::binary);
     f.read((char*)data.data(), (std::streamsize)size);   // (read() turns an error of the system into f.bad())
+    return f.good() && (uint64_t)f.gcount() == size;
+}
+// The game's file, straight into the memory the console keeps it in. False: it can't be read, or why says what it is
+bool ReadGame(const fs::path& p, NdsFileData& data, std::string& why)
+{
+    std::error_code ec;
+    if (!fs::is_regular_file(p, ec)) return false;
+    const auto size = fs::file_size(p, ec);
+    if (ec || size == 0) return false;
+    if (size > nds_file::kLargest)
+    {
+        why = "This file is larger than any Nintendo DS game (512 MB).";
+        return false;
+    }
+    data = NdsFileData::Make((size_t)size);
+    std::ifstream f(p, std::ios::binary);
+    f.read((char*)data.bytes.get(), (std::streamsize)size);
     return f.good() && (uint64_t)f.gcount() == size;
 }
 // Written beside it first, so a crash or a full disk never leaves half a save. A link stays one: the
@@ -436,8 +454,9 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* err, size_t errSi
     std::error_code found;
     const fs::path file = info->disc_image && *info->disc_image ? FromUtf8(info->disc_image)
                           : fs::exists(installed, found) ? installed : dir / "rom.bin";
-    std::vector<uint8_t> rom;
-    if (!ReadFile(file, rom) || rom.empty()) return fail("The game file can't be read: " + ToUtf8(file));
+    NdsFileData rom;
+    std::string notPlayable;
+    if (!ReadGame(file, rom, notPlayable)) return fail(notPlayable.empty() ? "The game file can't be read: " + ToUtf8(file) : notPlayable);
 
     auto g = std::make_unique<Game>();
     g->host = host;
@@ -472,7 +491,7 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* err, size_t errSi
     const std::string library = info->game_code_lib ? info->game_code_lib : "";
     const bool built = !library.empty() && fs::exists(FromUtf8(library.c_str()), ec);
     if (built) g->code = NdsGameLibrary::Load(library, codeNote);
-    g->console = NdsConsole::Open(rom, save, Now(), error, g->startNotes, saveSize, g->code ? g->code->Module() : nullptr);
+    g->console = NdsConsole::Open(std::move(rom), save, Now(), error, g->startNotes, saveSize, g->code ? g->code->Module() : nullptr);
     if (!g->console) return fail(error);
     const NdsConsole::Notes notes = g->console->NotesTaken();
     if (notes == NdsConsole::Notes::UsedAndOwn) g->ownSave = save;

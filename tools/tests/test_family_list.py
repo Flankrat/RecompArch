@@ -38,6 +38,10 @@ def family_ids():
     for path in glob.glob(os.path.join(RUNTIME, '**', '*_family.cpp'), recursive=True):
         text = source(os.path.relpath(path, RUNTIME))
         for name in re.findall(r'const RaFamily\* (\w+_Family)\(uint32_t', text):
+            # (or the name of a text its settings' header defines: #define RA_GBA_FAMILY "advance")
+            for header in glob.glob(os.path.join(os.path.dirname(path), '*.h')):
+                for word, value in re.findall(r'(?m)^#define (\w+) ("[^"]+")', source(os.path.relpath(header, RUNTIME))):
+                    text = re.sub(rf'(RetroFamilyDef \w+ = \{{ ){word}\b', lambda m: m[1] + value, text)
             ids = set(re.findall(r'\bf\.id = "([^"]+)"|RetroFamilyDef \w+ = \{ "([^"]+)"', text))
             out[name] = {a or b for a, b in ids}
     return out
