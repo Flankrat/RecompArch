@@ -458,10 +458,10 @@ static void ConsoleTableOnce(bool unfinishedShown)
 {
     // (the PlayStation, the DS, the PlayStation 3, the PS Vita, the Nintendo 3DS and the Wii U are unfinished: in the table only with the switch, as in the hub)
     const bool built[] = { AppInfo::kHasGameCube, AppInfo::kHasWii, AppInfo::kHasXbox360, AppInfo::kHasXbox, AppInfo::kHasGameBoy, AppInfo::kHasGameBoy,
-                           AppInfo::kHasGba, AppInfo::kHasNes, AppInfo::kHasSnes, AppInfo::kHasGenesis, AppInfo::kHasPlayStation && unfinishedShown,
+                           AppInfo::kHasGba, AppInfo::kHasNes, AppInfo::kHasSnes, AppInfo::kHasGenesis, AppInfo::kHasVirtualBoy, AppInfo::kHasPlayStation && unfinishedShown,
                            AppInfo::kHasNds && unfinishedShown, AppInfo::kHasPlayStation3 && unfinishedShown, AppInfo::kHasVita && unfinishedShown, AppInfo::kHasN3ds && unfinishedShown, AppInfo::kHasWiiU && unfinishedShown };
-    const char* const ids[] = { "gc", "wii", "x360", "xbox", "gb", "gbc", "gba", "nes", "snes", "md", "ps1", "nds", "ps3", "vita", "n3ds", "wiiu" };
-    const char* const names[] = { "GameCube", "Wii", "Xbox 360", "Xbox", "Game Boy", "Game Boy Color", "Game Boy Advance", "NES", "SNES", "Genesis", "PlayStation", "Nintendo DS", "PlayStation 3", "PS Vita", "Nintendo 3DS", "Wii U" };
+    const char* const ids[] = { "gc", "wii", "x360", "xbox", "gb", "gbc", "gba", "nes", "snes", "md", "vb", "ps1", "nds", "ps3", "vita", "n3ds", "wiiu" };
+    const char* const names[] = { "GameCube", "Wii", "Xbox 360", "Xbox", "Game Boy", "Game Boy Color", "Game Boy Advance", "NES", "SNES", "Genesis", "Virtual Boy", "PlayStation", "Nintendo DS", "PlayStation 3", "PS Vita", "Nintendo 3DS", "Wii U" };
     size_t want = 0;
     for (int i = 0; i < (int)std::size(ids); i++)
     {
@@ -805,7 +805,7 @@ static void RoundTrips(const fs::path& tmp)
         CHECK(shapeOk);
         CHECK(order == std::string("[Video][System][Input][Keyboard][Mods][Options][Paths][GBA]") +
                            (AppInfo::kHasXbox360 ? "[x360]" : "") + (AppInfo::kHasXbox ? "[xbox]" : "") +
-                           (AppInfo::kHasGameBoy ? "[gb]" : "") + (AppInfo::kHasGba ? "[advance]" : "") + (AppInfo::kHasNes ? "[nes]" : "") + (AppInfo::kHasSnes ? "[snes]" : "") + (AppInfo::kHasGenesis ? "[md]" : "") +
+                           (AppInfo::kHasGameBoy ? "[gb]" : "") + (AppInfo::kHasGba ? "[advance]" : "") + (AppInfo::kHasNes ? "[nes]" : "") + (AppInfo::kHasSnes ? "[snes]" : "") + (AppInfo::kHasGenesis ? "[md]" : "") + (AppInfo::kHasVirtualBoy ? "[vb]" : "") +
                            (AppInfo::kHasPlayStation ? "[ps1]" : "") + (AppInfo::kHasNds ? "[nds]" : "") + LibrarySections(false));
         CHECK(t.find('\r') == std::string::npos);
         CHECK(TextValue(t, "[Video]", "frame_rate") == "60");
@@ -1268,6 +1268,7 @@ static void GoldenDefaults()
     if (AppInfo::kHasNes) want += "[nes]\n" "edges = false\n" "compiled = true\n";
     if (AppInfo::kHasSnes) want += "[snes]\n" "edges = false\n" "compiled = true\n";
     if (AppInfo::kHasGenesis) want += "[md]\n" "region = auto\n" "pads = six\n" "compiled = true\n";
+    if (AppInfo::kHasVirtualBoy) want += "[vb]\n" "view = left\n" "colour = red\n" "compiled = true\n";
     if (AppInfo::kHasPlayStation) want += "[ps1]\n" "region = auto\n" "compiled = true\n";
     if (AppInfo::kHasNds) want += "[nds]\n" "save_memory = 0\n";
     want += LibrarySections(true);
@@ -1434,7 +1435,7 @@ static void SettingsTable()
     CHECK(held.size() > 150);
     auto names = Setting_Keys;
     std::map<std::string, std::set<std::string>> rowsOf;   // a file's line -> the rows that name it
-    std::set<std::string> ids, consoles = { "gc", "wii", "x360", "xbox", "gb", "gbc", "gba", "nes", "snes", "md", "ps1", "nds", "ps3", "vita", "n3ds", "wiiu" };
+    std::set<std::string> ids, consoles = { "gc", "wii", "x360", "xbox", "gb", "gbc", "gba", "nes", "snes", "md", "vb", "ps1", "nds", "ps3", "vita", "n3ds", "wiiu" };
     for (size_t i = 0; const LibraryConsole* c = LibraryConsole_At(i); i++) consoles.insert(c->rom.console);
     bool complete = true, real = true, known = true;
     for (const SettingRow& r : Settings_Rows())

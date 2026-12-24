@@ -23,6 +23,7 @@ constexpr bool kHasGba = @APP_HAS_gba@;
 constexpr bool kHasNes = @APP_HAS_nes@;
 constexpr bool kHasSnes = @APP_HAS_snes@;
 constexpr bool kHasGenesis = @APP_HAS_md@;
+constexpr bool kHasVirtualBoy = @APP_HAS_vb@;
 constexpr bool kHasPlayStation = @APP_HAS_ps1@;
 // the PlayStation 3: only its key file so far (consoles.cpp: its row stays hidden while it is unfinished)
 constexpr bool kHasPlayStation3 = @APP_HAS_ps3@;
