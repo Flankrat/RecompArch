@@ -1,0 +1,103 @@
+boot info 00000000
+type 1
+folder []
+value 0
+boot check 00000000
+type 1
+attributes 0
+free KB 33554432
+size KB 4294967295
+system KB 0
+folder []
+text 00000000
+is [Made-up Disc (English)]
+text 00000000
+is [Made-up Disc]
+text 00000000
+is [Made-up Disc (English)]
+text 00000000
+is [Made-up Disc]
+text 00000000
+is [Title in Japanese]
+text 00000000
+is [TEST00001]
+text 00000000
+is [01.00]
+text 00000000
+is [03.4000]
+text 00000000
+is [01.02]
+cut to 4 00000000
+is [Mad]
+no such text 80010002
+number 00000000
+is 3
+number 00000000
+is 13
+number 00000000
+is 1
+no such number 80010002
+size 00000000
+KB 4294967295
+permit 00000000
+content [/dev_bdvd/PS3_GAME]
+usrdir [/dev_bdvd/PS3_GAME/USRDIR]
+no more texts after it 80010002
+nor a second permit 80010002
+open 00000000
+read [Made-up data on the disc.]
+data check 00000002
+free KB 33554432
+size KB 0
+system KB 0
+set text too early 80010002
+create 00000000
+content [/dev_hdd0/game/TESTDATA1]
+usrdir [/dev_hdd0/game/TESTDATA1/USRDIR]
+set text 00000000
+set text no such 80010002
+write 00000000
+permit 00000000
+content [/dev_hdd0/game/TESTDATA1]
+data check 00000000
+free KB 33554432
+size KB 1
+system KB 0
+title 00000000
+is [Renamed data]
+title id 00000000
+is [TEST00001]
+version 00000000
+is [01.00]
+parental level 00000000
+is 0
+create when there 80010002
+permit 00000000
+bad name 80010002
+empty name 80010002
+bad type 80010002
+delete a bad name 80010002
+delete a bad name 80010002
+delete a bad name 80010002
+delete a bad name 80010002
+delete a bad name 80010002
+delete another game 80010009
+open again 00000000
+delete 00000000
+nothing left of it 80010002
+delete again 80010006
+data check 00000002
+permit without data 00000000
+content []
+disc check 00000000
+error dialog 00000000
+exit value 00000000
+nickname 00000000
+is [Player]
+user name cut 00000000
+is [Pl]
+no such setting 80010002
+disc callbacks 00000000
+bad address 8001000D
+nothing written 9
+bad address 8001000D
