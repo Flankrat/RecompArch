@@ -201,8 +201,11 @@ Outcome RunProgram(const std::vector<uint8_t>& file, const Options& options)
     Files_Start();
     Pads_Start();
     Audio_Start();
+    Net_Start();
+    Keyboard_Start();
     Graphics_Start();
     Modules_Start();
+    Game_Start();
     if (!FillImports(imports, imports_end)) return Refuse("This program is damaged: its list of system functions.");
     g_ppu_system_call = SystemCall;
     g_ppu_native = NativeCall;

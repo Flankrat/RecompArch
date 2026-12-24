@@ -23,7 +23,14 @@ struct ConsoleInfo
     PlayerKey key;           // ... and which (only when needsKey)
     const char* covers;      // its folder on art.gametdb.com ("wii"; "": no covers there)
     const char* files;       // the game files it installs from, for the player
+    // for a console that needs no key, BIOS or firmware file of the player's: why not, shown in green on its page
+    // where another console shows its key file's state (nullptr: nothing said)
+    const char* noSystemFiles = nullptr;
 };
+
+// The choice of a console beside the games is only shown from this many consoles with games on (with
+// fewer, sorting by console does); the hub's and the Android app's rule
+inline constexpr size_t kConsoleListFrom = 5;
 
 // This program's consoles, sorted by name
 size_t Consoles_Count();

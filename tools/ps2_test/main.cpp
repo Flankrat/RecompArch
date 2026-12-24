@@ -20,6 +20,7 @@
 #include <iterator>
 #include <map>
 #include <random>
+#include <set>
 #include <span>
 #include <string>
 #if !defined(_WIN32)
@@ -29,6 +30,7 @@
 #include "ps2/ee_float4.h"
 #include "ps2/gs.h"
 #include "test_kernel.h"
+#include "mips/mips_code.h"
 
 using namespace ee;
 
@@ -42,6 +44,9 @@ void Check(bool ok, const std::string& what)
 void TestVectorUnits(); // vu_test.cpp
 void TestGraphics();    // gs_test.cpp
 gs::Picture FirstPicture();
+void TestHardware();    // hw_test.cpp
+void TestCards();       // card_test.cpp
+void TestIoSide();      // iop_test.cpp
 
 namespace
 {
@@ -720,8 +725,115 @@ std::vector<std::string> Lines(const std::string& text)
         v.pop_back();
     return v;
 }
+bool WritePicture(const std::string& path, const gs::Picture& p) // as PPM
+{
+    std::ofstream out(path, std::ios::binary);
+    out << "P6 " << p.width << ' ' << p.height << " 255\n";
+    for (const uint32_t v : p.pixels)
+        out.put((char)v).put((char)(v >> 8)).put((char)(v >> 16));
+    return (bool)out;
+}
+struct Outside // what hangs on the I/O processor
+{
+    std::string folder, cards[2], press, sound; // sound: a WAV file for what the sound chip puts out
+};
+// The sound as a WAV file: 48 kHz, 16 bits, stereo.
+bool WriteSound(const std::string& path, const std::vector<int16_t>& pairs)
+{
+    std::ofstream out(path, std::ios::binary);
+    auto put = [&](uint32_t v, int bytes) { out.write((const char*)&v, bytes); }; // (little-endian machines only, as everywhere here)
+    const uint32_t data = (uint32_t)(pairs.size() * 2);
+    out.write("RIFF", 4), put(36 + data, 4), out.write("WAVEfmt ", 8), put(16, 4), put(1, 2), put(2, 2), put(48000, 4), put(48000 * 4, 4), put(4, 2), put(16, 2);
+    out.write("data", 4), put(data, 4), out.write((const char*)pairs.data(), (std::streamsize)data);
+    return (bool)out;
+}
+// "30:4000,35:0,40:8000": from half picture 30 on the buttons 4000 are pressed, and so on (iop::Button, hexadecimal).
+uint16_t Pressed(const std::string& press, uint64_t now)
+{
+    uint16_t v = 0;
+    for (const char* p = press.c_str(); *p;)
+    {
+        char* end;
+        const uint64_t at = std::strtoull(p, &end, 10);
+        const uint16_t buttons = *end == ':' ? (uint16_t)std::strtoul(end + 1, &end, 16) : (uint16_t)0;
+        if (at <= now)
+            v = buttons;
+        p = *end == ',' ? end + 1 : end + std::strlen(end);
+    }
+    return v;
+}
+// review #147, 2: the test kernel answers every interrupt that waits before compiled code gets its next slice (up to 100,000 cycles).
+// A program of words put together here installs two handlers, VIF1's interrupt and the end of channel 1, which come a few cycles
+// apart, and then waits in a loop that counts as compiled code (a function of this file that only lets the time pass). Each handler
+// notes the time it was called. Before the fix the second one was called a whole slice after the first.
+namespace two_interrupts
+{
+constexpr uint32_t A0 = 4, A1 = 5, A2 = 6, A3 = 7, V0 = 2, V1 = 3, T0 = 8, T1 = 9, RA = 31;
+constexpr uint32_t Lui(uint32_t rt, uint32_t v) { return 0x3C000000 | rt << 16 | v; }
+constexpr uint32_t Ori(uint32_t rt, uint32_t rs, uint32_t v) { return 0x34000000 | rs << 21 | rt << 16 | v; }
+constexpr uint32_t Li(uint32_t rt, uint32_t v) { return 0x24000000 | rt << 16 | v; } // addiu rt, zero, v
+constexpr uint32_t Addiu(uint32_t rt, uint32_t rs, uint32_t v) { return 0x24000000 | rs << 21 | rt << 16 | v; }
+constexpr uint32_t Sw(uint32_t rt, uint32_t offset, uint32_t rs) { return 0xAC000000 | rs << 21 | rt << 16 | offset; }
+constexpr uint32_t Lw(uint32_t rt, uint32_t offset, uint32_t rs) { return 0x8C000000 | rs << 21 | rt << 16 | offset; }
+constexpr uint32_t J(uint32_t to) { return 0x08000000 | (to >> 2 & 0x3FFFFFF); }
+constexpr uint32_t SYSCALL = 0x0000000C, JR_RA = RA << 21 | 8, LOOP = 0x100100, NOTES = 0x200000, END = 0x80000200; // (END: test_kernel.cpp's END_PC)
+void WaitInLoop(ee::State* s) // the compiled "loop": time passes until both handlers have run, then the program ends
+{
+    uint32_t count;
+    std::memcpy(&count, s->bus.ram + NOTES + 8, 4);
+    if (count >= 2)
+        s->pc = END;
+    else
+        s->cycles = std::max(s->cycles, s->limit);
+}
+void TestAnswersEveryInterrupt()
+{
+    std::vector<uint32_t> code(0xC0, 0);
+    const uint32_t main_part[] = {
+        Lui(T0, 0x1000), Li(T1, 0x80), Sw(T1, 0x10, T0),                                                  // timer 0 counts the bus clock
+        Li(V1, 16), Li(A0, hw::I_VIF1), Lui(A1, 0x10), Ori(A1, A1, 0x200), Li(A2, 0), Li(A3, 0), SYSCALL, // AddIntcHandler(VIF1, at 0x100200)
+        Li(V1, 20), Li(A0, hw::I_VIF1), SYSCALL,                                                           // EnableIntc
+        Li(V1, 18), Li(A0, hw::VIF1), Lui(A1, 0x10), Ori(A1, A1, 0x280), Li(A2, 0), Li(A3, 0), SYSCALL,    // AddDmacHandler(1, at 0x100280)
+        Li(V1, 22), Li(A0, hw::VIF1), SYSCALL,                                                             // EnableDmac
+        Lui(T0, 0x1000), Ori(T0, T0, 0x9000), Lui(T1, 0x18), Sw(T1, 0x10, T0), Li(T1, 1), Sw(T1, 0x20, T0), Li(T1, 0x101), Sw(T1, 0, T0), // VIF1: 1 group at 0x180000
+        J(LOOP), 0};
+    std::copy(std::begin(main_part), std::end(main_part), code.begin());
+    code[0x40] = J(LOOP); // 0x100100
+    for (uint32_t which = 0; which < 2; which++) // 0x100200 and 0x100280: note timer 0 (the bus clock, started above) and count
+    {
+        const uint32_t handler[] = {Lui(T0, 0x1000), Lw(T1, 0, T0), Lui(T0, NOTES >> 16), Sw(T1, which * 4, T0), Lw(T1, 8, T0), Addiu(T1, T1, 1), Sw(T1, 8, T0), Li(V0, 0), JR_RA, 0};
+        std::copy(std::begin(handler), std::end(handler), code.begin() + 0x80 + which * 0x20);
+    }
+    ps2::Program program;
+    program.entry = 0x100000;
+    ps2::Segment text, stream;
+    text.address = 0x100000, text.executable = true;
+    std::vector<uint8_t> text_bytes(code.size() * 4), stream_bytes = {0x01, 0x00, 0x00, 0x87}; // MARK 1 that tells the processor
+    std::memcpy(text_bytes.data(), code.data(), text_bytes.size());
+    stream_bytes.resize(16);
+    text.data = text_bytes, text.memory_size = (uint32_t)text_bytes.size();
+    stream.address = 0x180000, stream.data = stream_bytes, stream.memory_size = 16;
+    program.segments = {text, stream};
+    // The loop as one compiled function, made from its 8 bytes.
+    static uint32_t base, number;
+    static const MipsRange range[] = {{LOOP, LOOP + 8, 0}};
+    static const MipsEntry entry[] = {{LOOP, 0}};
+    static MipsFuncInfo func[1];
+    func[0] = {WaitInLoop, mips_hash_words(2166136261u, (const uint8_t*)&code[0x40], 8), 0, 1};
+    MipsPiece piece{};
+    piece.name = "loop", piece.base = &base, piece.funcs = func, piece.ranges = range, piece.sorted = range, piece.entries = entry;
+    piece.func_count = piece.range_count = piece.entry_count = 1, piece.number = &number;
+    TestMachine machine;
+    const bool ran = machine.Run(program, &piece, 50000000);
+    Check(ran, "two interrupts and a compiled loop: " + machine.problem);
+    const uint64_t vif = machine.Peek32(NOTES), dma = machine.Peek32(NOTES + 4);
+    Check(machine.Peek32(NOTES + 8) == 2 && vif && dma && (vif > dma ? vif - dma : dma - vif) < 1000,
+          "both handlers are called at once: at " + std::to_string(vif) + " and " + std::to_string(dma));
+}
+} // namespace two_interrupts
+
 int RunProgram(const std::string& path, const std::string& expected, const std::string& library, const std::string& starts, const std::string& vu_library,
-               const std::string& vu_folder, bool show)
+               const std::string& vu_folder, bool show, int pictures, const std::string& picture_file, const Outside& outside)
 {
     std::vector<uint8_t> file, want;
     if (!ReadFile(path, file))
@@ -756,9 +868,69 @@ int RunProgram(const std::string& path, const std::string& expected, const std::
     }
     TestMachine machine;
     machine.UseVuPrograms(vu_code);
-    const bool ran = machine.Run(program, code, 200000000);
+    machine.io.folder = outside.folder;
+    for (int n = 0; n < 2; n++)
+        if (!outside.cards[n].empty() && !machine.io.card[n].Insert(outside.cards[n], error))
+            std::printf("%s: %s\n", outside.cards[n].c_str(), error.c_str());
+    for (ps2::MemoryCard& c : machine.io.card)
+        c.clock = [] { return (int64_t)1798000000; }; // (always the same, so that runs can be compared)
+    uint64_t half_pictures = 0; // the pad is asked once in each
+    machine.io.pad = [&](int port) {
+        iop::Pad p;
+        p.there = port == 0;
+        p.buttons = p.there ? Pressed(outside.press, half_pictures++) : (uint16_t)0;
+        return p;
+    };
+    machine.io.rumble = [&](int, bool small, uint8_t big) { machine.output += "(motors: " + std::to_string(small) + " " + std::to_string(big) + ")\n"; };
+    // Pictures: every one that is ready is folded into one number, so that two runs can be compared.
+    uint64_t fold = 0xCBF29CE484222325ull;
+    int seen = 0;
+    gs::Picture last;
+    machine.shown = [&](const hw::Machine& h, uint32_t which) {
+        if (!pictures)
+            return true;
+        gs::Picture p = gs::Shown(h.chip, which);
+        if (p.pixels.empty())
+            return true;
+        for (const uint32_t v : p.pixels)
+            fold = (fold ^ v) * 0x100000001B3ull;
+        last = std::move(p);
+        return ++seen < pictures;
+    };
+    // Sound: kept for the file and folded into one number, so that two runs can be compared.
+    std::vector<int16_t> sound;
+    uint64_t sound_fold = 0xCBF29CE484222325ull, loud_blocks = 0, blocks = 0;
+    machine.io.sound = [&](const int16_t* pairs, int count) {
+        bool loud = false;
+        for (int n = 0; n < count * 2; n++)
+            sound_fold = (sound_fold ^ (uint16_t)pairs[n]) * 0x100000001B3ull, loud |= pairs[n] != 0;
+        blocks++, loud_blocks += loud;
+        if (!outside.sound.empty() && sound.size() < 48000u * 2 * 600) // (at most ten minutes)
+            sound.insert(sound.end(), pairs, pairs + count * 2);
+    };
+    const bool ran = machine.Run(program, code, pictures || !outside.sound.empty() ? 4000000000 : 200000000) && seen >= pictures;
+    if (!outside.sound.empty())
+    {
+        std::printf("       sound: %llu blocks of 512, %llu not silent, %016llx\n", (unsigned long long)blocks, (unsigned long long)loud_blocks,
+                    (unsigned long long)sound_fold);
+        if (!WriteSound(outside.sound, sound))
+            return 2;
+    }
+    if (pictures)
+    {
+        const hw::Machine& h = machine.Hardware();
+        std::set<uint32_t> colors(last.pixels.begin(), last.pixels.end());
+        std::printf("       %d pictures, %016llx, the last one %u x %u with %zu colours; %llu triangles, %llu pixels; not done: %llu drawing, %llu rest\n", seen,
+                    (unsigned long long)fold, last.width, last.height, colors.size(), (unsigned long long)h.chip.triangles,
+                    (unsigned long long)h.chip.pixels, (unsigned long long)h.chip.left_out,
+                    (unsigned long long)(h.left_out + h.gif.lost + h.vif[0].left_out + h.vif[1].left_out));
+        if (!picture_file.empty() && !WritePicture(picture_file, last))
+            return 2;
+    }
     if (show)
         std::printf("%s\n", machine.output.c_str());
+    for (const std::string& m : machine.io.missing)
+        std::printf("       not there: %s\n", m.c_str());
     int wrong = 0, total = 0;
     if (!expected.empty())
     {
@@ -821,6 +993,9 @@ int ShowModule(const std::string& path)
 int main(int argc, char** argv)
 {
     std::string program, expected, library, module, starts, vu_library, vu_folder;
+    std::string last_picture;
+    Outside outside;
+    int pictures = 0;
     bool show = false;
     for (int n = 1; n < argc; n++)
     {
@@ -842,26 +1017,35 @@ int main(int argc, char** argv)
             vu_folder = argv[++n];
         else if (a == "--picture" && more) // draws the first picture into a file (PPM), to look at
         {
-            const gs::Picture p = FirstPicture();
-            std::ofstream out(argv[++n], std::ios::binary);
-            out << "P6 " << p.width << ' ' << p.height << " 255\n";
-            for (const uint32_t v : p.pixels)
-                out.put((char)v).put((char)(v >> 8)).put((char)(v >> 16));
-            return out ? 0 : 2;
+            return WritePicture(argv[++n], FirstPicture()) ? 0 : 2;
         }
+        else if (a == "--pictures" && more) // runs the program until it has shown so many
+            pictures = std::max(1, std::atoi(argv[++n]));
+        else if (a == "--last-picture" && more)
+            last_picture = argv[++n];
+        else if (a == "--folder" && more) // the program's own files: host: and cdrom0:
+            outside.folder = argv[++n];
+        else if ((a == "--card" || a == "--card2") && more) // a memory card's file
+            outside.cards[a == "--card2"] = argv[++n];
+        else if (a == "--press" && more) // buttons over time, see Pressed
+            outside.press = argv[++n];
+        else if (a == "--sound" && more) // what the sound chip puts out, as a WAV file
+            outside.sound = argv[++n];
         else if (a == "--module" && more)
             module = argv[++n];
         else
         {
             std::printf("usage: recomparch_ps2_test [--program P.elf [--expected F] [--compiled LIB] [--interpreted LIST]\n"
-                        "       [--vu-compiled LIB] [--vu-programs FOLDER] [--show] | --module M.irx | --picture OUT.ppm]\n");
+                        "       [--vu-compiled LIB] [--vu-programs FOLDER] [--show]\n"
+                        "       [--folder FILES] [--card C.ps2] [--card2 C.ps2] [--press 30:4000,35:0] [--sound OUT.wav]\n"
+                        "       [--pictures N [--last-picture OUT.ppm]] | --module M.irx | --picture OUT.ppm]\n");
             return 2;
         }
     }
     if (!module.empty())
         return ShowModule(module);
     if (!program.empty())
-        return RunProgram(program, expected, library, starts, vu_library, vu_folder, show);
+        return RunProgram(program, expected, library, starts, vu_library, vu_folder, show, pictures, last_picture, outside);
     TestTable();
     TestFloats();
     TestFloats4();
@@ -871,6 +1055,10 @@ int main(int argc, char** argv)
     TestFiles();
     TestVectorUnits();
     TestGraphics();
+    TestHardware();
+    two_interrupts::TestAnswersEveryInterrupt();
+    TestCards();
+    TestIoSide();
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }

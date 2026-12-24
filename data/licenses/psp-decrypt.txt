@@ -32,6 +32,30 @@ Core/ELF/PrxDecrypter.cpp
   thank PSARDUMPER and JPCSP. Modified for RecompArch (Dec 2026): key tables removed, missing-value checks
   added, PPSSPP's own headers replaced by psp_prx_decrypt.h.
 
+Core/HLE/sceChnnlsv.cpp, Core/Dialog/SavedataCrypt.cpp (save data)
+  From PPSSPP's Core/HLE/sceChnnlsv.cpp and Core/Dialog/SavedataParam.cpp (Copyright (c) 2012- PPSSPP Project),
+  "GNU General Public License as published by the Free Software Foundation, version 2.0 or later versions"
+  (their own headers, kept), used here under GPL-3.0-or-later. Modified for RecompArch (Dec 2026): the six key
+  tables of sceChnnlsv.cpp removed, missing-value checks added, the game-facing HLE wrappers left out, KIRK set up
+  and wiped per call with system randomness for the IV; SavedataCrypt.cpp holds SavedataParam's four crypto
+  functions (EncryptData, DecryptData, UpdateHash, BuildHash), with UpdateHash writing the fuse-key hash's
+  PPSSPP result directly (and, when a save is only checked, the 11D0 hash the file already carries).
+
+psp_save_chnnlsv.h
+  Its two context structs and six sceSd* prototypes are from PPSSPP's Core/HLE/sceChnnlsv.h (Copyright (c) 2012-
+  PPSSPP Project), "GNU General Public License as published by the Free Software Foundation, version 2.0 or later
+  versions", used here under GPL-3.0-or-later. Modified for RecompArch (Dec 2026): PPSSPP's includes and HLE
+  registration left out, our own declarations added.
+
 Written for RecompArch (GPL-3.0-or-later): psp_key_slots.h, psp_key_switch.h, psp_prx_decrypt.h,
 *.slots.inc (names and sizes only), ext/libkirk/SHA1.h and ext/libkirk/psp_sha1.cpp (in place of libkirk's
 SHA1.c, which states no licence).
+
+psp_npdrm/npdrm.cpp (PSP downloaded games)
+  Ported to C++ from JPCSP's src/jpcsp/crypto/AMCTRL.java, PGD.java and DRM.java (commit
+  00ac4d6daedd89c0492093ae83fb0d3d819af414): "This file is part of jpcsp. Jpcsp is free software: you can
+  redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free
+  Software Foundation, either version 3 of the License, or (at your option) any later version." (kept at the top of
+  the file). Modified for RecompArch (Dec 2026): every value of JPCSP's KeyVault.java and DRM.java's own table
+  removed and read by name from the player's key file; KIRK commands 4/7 done with libkirk's AES; the fuse-key
+  commands refused; logging, the memory-mapped structs and the HLE module left out.

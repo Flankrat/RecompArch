@@ -35,6 +35,7 @@
 #include <cstring>
 #include <format>
 #include <string>
+#include <vector>
 
 namespace
 {
@@ -545,31 +546,36 @@ void GbaSettings()
 // its own mapping (Configure). Shown when the build has such games.
 void XboxSection()
 {
-    // (the PlayStation only while the hub shows it: an unfinished console is left out, rom_games.h RomConsole_At)
-    static const bool playStation = [] {
+    // (the PlayStation, the NES and the DS only while the hub shows them: an unfinished console is left out, rom_games.h
+    // RomConsole_At; their pads are read through the same Xbox profiles)
+    static const auto shown = [](const char* id, bool built) {
         for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
-            if (!std::strcmp(c->console, "ps1")) return AppInfo::kHasPlayStation;
+            if (!std::strcmp(c->console, id)) return built;
         return false;
-    }();
+    };
+    static const bool playStation = shown("ps1", AppInfo::kHasPlayStation), nes = shown("nes", AppInfo::kHasNes),
+                      nds = shown("nds", AppInfo::kHasNds);
     static const bool any = [] {
         for (size_t i = 0; i < kGameCount; i++)
             if (Game_IsExternal(kGames[i])) return true;
-        return AppInfo::kHasGameBoy || AppInfo::kHasGenesis || playStation;
+        return AppInfo::kHasGameBoy || AppInfo::kHasGenesis || playStation || nes || nds;
     }();
     if (!any) return;
-    const ControllerKind& k = XboxPad_Kind();
-    ImGui::Spacing();
-    // (the small consoles of this build that the hub shows, named in the title)
-    static const std::string title = [] {
-        std::vector<std::string> games = { "Xbox 360", "Xbox" };
-        if (AppInfo::kHasGameBoy) games.push_back("Game Boy");
-        if (AppInfo::kHasGenesis) games.push_back("Genesis");
-        if (playStation) games.push_back("PlayStation");
+    // the heading names the small consoles that are shown: "Xbox 360, Xbox, Game Boy, NES, Genesis and PlayStation games"
+    static const std::string heading = [] {
+        std::vector<std::string> names = { "Xbox 360", "Xbox" };
+        if (AppInfo::kHasGameBoy) names.push_back("Game Boy");
+        if (nes) names.push_back("NES");
+        if (AppInfo::kHasGenesis) names.push_back("Genesis");
+        if (playStation) names.push_back("PlayStation");
+        if (nds) names.push_back("Nintendo DS");
         std::string s = "Xbox Controllers (";
-        for (size_t i = 0; i < games.size(); i++) s += (i == 0 ? "" : i + 1 == games.size() ? " and " : ", ") + games[i];
+        for (size_t i = 0; i < names.size(); i++) s += (i == 0 ? "" : i + 1 == names.size() ? " and " : ", ") + names[i];
         return s + " games)";
     }();
-    ImGui::SeparatorText(title.c_str());
+    const ControllerKind& k = XboxPad_Kind();
+    ImGui::Spacing();
+    ImGui::SeparatorText(heading.c_str());
     ImGui::PushID("xbox");
     for (int i = 0; i < 4; i++)
     {

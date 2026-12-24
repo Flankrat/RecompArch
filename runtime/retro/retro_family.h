@@ -53,7 +53,9 @@ struct RetroSound
 class RetroConsole
 {
 public:
-    virtual ~RetroConsole() = default;
+    // Defined in retro_family.cpp, not here: as the class's first virtual function written out of line it is its "key function",
+    // so its type information and table are made in that one file, not again in every console's library.
+    virtual ~RetroConsole();
     // Ready to run. false: error says why, in words for the player. A game whose compiled code
     // doesn't fit still opens (note: why it is interpreted).
     virtual bool Open(const RetroGame& game, std::string& error, std::string& note) = 0;

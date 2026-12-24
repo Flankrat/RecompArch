@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Starts and ends a Wii U game (cafe_loader.h RunGame): the order of the steps is coreinit's
 // (Cemu's coreinit.cpp RPLMapped and rpl_entry), the steps themselves are in coreinit/.
+#include "cafe_graphics.h"
 #include "cafe_files.h"
 #include "cafe_legacy.h"
 #include "cafe_life.h"
 #include "cafe_pad.h"
 #include "cafe_screen.h"
+#include "cafe_sound.h"
 #include "cafe_loader.h"
 #include "common/PPCCallback.h"
 #include "coreinit/coreinit_Alarm.h"
@@ -138,7 +140,7 @@ void StopGame()
     StopThreads();
 }
 
-static void PrepareCoreinit()
+static void PrepareCoreinit([[maybe_unused]] const std::string& cacheFolder)
 {
     using namespace coreinit;
     gCoreinitData.emplace(*DataItem<MEMPTR<void>>("coreinit", "MEMAllocFromDefaultHeap"), *DataItem<MEMPTR<void>>("coreinit", "MEMAllocFromDefaultHeapEx"),
@@ -173,6 +175,10 @@ static void PrepareCoreinit()
     coreinit::InitializeLife();
     proc_ui::Initialize();
     vpad::Initialize();
+#ifndef CAFE_NO_GRAPHICS
+    InitializeGraphicsLibraries(cacheFolder);
+    InitializeSoundLibraries();
+#endif
 }
 
 GameEnd RunGame(const GameSetup& setup)
@@ -186,7 +192,7 @@ GameEnd RunGame(const GameSetup& setup)
     if (LoadImageFile(setup.image, error))
     {
         AddArguments(setup.arguments);
-        PrepareCoreinit();
+        PrepareCoreinit(setup.cache);
         BindImports(setup.code);
         coreinit::InitializeAlarm();
         InitializeFiles(setup.content, setup.save, setup.card);
@@ -201,9 +207,17 @@ GameEnd RunGame(const GameSetup& setup)
             std::lock_guard lock(s_endLock);
             if (s_end.how == GameEnd::Waits) s_cutOff = true;     // (else the first reason counts)
         }
+#ifndef CAFE_NO_GRAPHICS         // (tests of the threads and the system: no Vulkan needed)
+        FinishHostWork();        // (it may be about to start the graphics)
+        EndGraphics();
+        ReleaseGraphicsLibraries();
+#endif
     }
     else s_end = { GameEnd::Failed, 0, error };
     EndThreads();
+#ifndef CAFE_NO_GRAPHICS
+    ReleaseSoundLibraries();     // (after the threads: the AX library's own thread lies in its memory)
+#endif
     proc_ui::ReleaseMemory();
     EndLife();
     ResetFiles(s_cutOff);

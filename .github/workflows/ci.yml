@@ -7,16 +7,14 @@
 # the same compiler (-DRECOMP_BUILD_CORES=ON: ReXGlue 0.15 from source and cores/x360, xboxrecomp
 # and cores/xbox, on both) and their self-tests run. A third job builds the Android
 # app's library and the Xbox 360 core for Android with the NDK (build check only).
-# Not run on every push: commits land faster than a run takes, so pushes kept cancelling each
-# other's runs. It runs on pull requests that aren't drafts (one run when a finished piece is marked
-# ready, and after changes to it; a draft can be run by hand) and by hand (Actions tab, or
-# `gh workflow run ci.yml -R Flankrat/RecompArch`): before every release, and after changes to
-# code only Linux builds (the Vulkan backend).
+# Started by hand only (Actions tab, or `gh workflow run ci.yml -R Flankrat/RecompArch --ref <branch>`):
+# before a release, and for changes the maintainers' PC can't test (this file itself, code for a system
+# they don't have), several of them together where possible. It doesn't start by itself for a pull
+# request or a push: pull requests are built and tested on Windows and Linux, merged with main,
+# before they are merged.
 name: CI
 
 on:
-  pull_request:
-    types: [opened, reopened, synchronize, ready_for_review]
   workflow_dispatch:
 
 # read-only: the build check only checks out and builds (no releases, comments or pushes)
@@ -29,8 +27,6 @@ concurrency:
 
 jobs:
   build:
-    # (a draft pull request waits until it is marked ready for review)
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     strategy:
       fail-fast: false
       matrix:
@@ -239,6 +235,8 @@ jobs:
           out/recomparch_key_test
           out/recomparch_key_test_off   # as RECOMP_PLAYER_KEYS=OFF builds it
           out/recomparch_psp_key_test   # PSP: made-up values, a full encrypt/decrypt round trip
+          out/recomparch_ps3_key_test   # PS3: made-up values and licences, programs, downloads and disc sectors
+          out/recomparch_ps3_key_test_off   # PS3 as RECOMP_PLAYER_KEYS=OFF builds it
           out/recomparch_vita_key_test      # Vita: made-up values, licences and programs, both directions
           out/recomparch_vita_key_test_off  # as RECOMP_PLAYER_KEYS=OFF builds it
 
@@ -260,6 +258,9 @@ jobs:
 
       - name: recomparch_gci_test
         run: out/recomparch_gci_test
+
+      - name: recomparch_gba_save_test
+        run: out/recomparch_gba_save_test
 
       - name: recomparch_nand_test
         run: out/recomparch_nand_test
@@ -355,9 +356,15 @@ jobs:
 
       - name: recomparch_nes_test
         run: out/recomparch_nes_test
+      - name: recomparch_nes_machine_test
+        run: out/recomparch_nes_machine_test
 
+      - name: recomparch_nes_family_test
+        run: out/recomparch_nes_family_test
       - name: recomparch_v30mz_test
         run: out/recomparch_v30mz_test
+      - name: recomparch_ws_machine_test
+        run: out/recomparch_ws_machine_test
 
       - name: recomparch_family_test
         run: out/recomparch_family_test
@@ -392,6 +399,10 @@ jobs:
       # (nothing is sent anywhere: the report is caught in the test itself)
       - name: recomparch_report_test
         run: out/recomparch_report_test
+
+      - name: recomparch_host_info_test (Linux)
+        if: runner.os == 'Linux'
+        run: out/recomparch_host_info_test
 
       - name: recomparch_cng_test (Windows)
         if: runner.os == 'Windows'
@@ -456,6 +467,10 @@ jobs:
             -o -name '*rexkernel*' -o -name '*rexcodegen*' -o -name '*excrypt*' \) -type f \( -name '*.dll' -o -name '*.exe' \
             -o -name '*.so*' -o -name '*.a' -o -name '*.lib' -o -name rexglue \))
 
+      # The original Xbox's software renderer with textures outside the console's memory: none may end the program
+      - name: recomparch_xbox_texture_check
+        run: build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_texture_check
+
       - name: recomparch_xbox_check
         run: build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_check
 
@@ -513,8 +528,6 @@ jobs:
   # console family code; cmake/cores.cmake). Build check only: nothing runs (no device), no game
   # code (no game data), no APK (tools/package_android.sh needs the release key and the kit).
   android:
-    # (a draft pull request waits until it is marked ready for review)
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-22.04
     timeout-minutes: 120
     defaults:

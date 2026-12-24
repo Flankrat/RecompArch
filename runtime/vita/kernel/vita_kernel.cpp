@@ -422,7 +422,12 @@ void VitaKernel::Wake(Wish& w, uint32_t result)
 }
 uint32_t VitaKernel::WaitUntil(Object& moment, std::function<bool()> ready)
 {
-    if (ready()) return 0;
+    return WaitFor(moment, [ready = std::move(ready)](uint32_t&) { return ready(); });
+}
+uint32_t VitaKernel::WaitFor(Object& moment, std::function<bool(uint32_t& result)> ready)
+{
+    uint32_t result = 0;
+    if (ready(result)) return result;
     if (const uint32_t refused = Wait(&moment, 0, 0, 0)) return refused;
     m_current->wait->ready = std::move(ready);
     return 0;
@@ -431,7 +436,7 @@ void VitaKernel::Look(Object& moment)
 {
     const std::vector<Wish*> all(moment.waiting.begin(), moment.waiting.end());
     for (Wish* w : all)
-        if (w->ready()) Wake(*w, 0);
+        if (uint32_t result = 0; w->ready(result)) Wake(*w, result);
 }
 void VitaKernel::Delay(uint64_t us) { SleepUntil(m_cores[m_core].clock + us * kCyclesPerUs); }
 void VitaKernel::SleepUntil(uint64_t cycles, uint32_t result, std::function<void()> then)
