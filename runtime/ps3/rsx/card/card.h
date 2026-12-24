@@ -41,6 +41,9 @@ bool Translate(const CardDrawing& drawing, PixelText& to);
 
 bool Start(std::string& what); // false: no Vulkan here. "what": the card's name, or why not
 void Stop();
+// The card has failed, or doesn't answer: called once. From then on it does nothing any more, and the processor draws
+extern void (*g_lost)();
+extern int g_fail_after; // for tests: so many lists go to the card, then it "fails"; 0: it doesn't
 bool Draw(CardDrawing& drawing); // for g_card
 const CardKeep* Keep();          // for g_keep
 } // namespace ps3::rsx::card

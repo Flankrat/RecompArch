@@ -114,7 +114,7 @@ bool ClearByCard(uint32_t what, const Area& a)
             c.colour[c.colours++].place = { at, pitch };
         }
     }
-    if (what & 3)
+    if (what & 3 && (depth != 1 || what & 1)) // (16 bits of depth have no stencil)
     {
         if (depth != 1 && depth != 2) return false;
         c.has_depth = true, c.deep = depth == 2;
@@ -378,6 +378,11 @@ void Reset()
     s_registers[0][0x314 / 4] = 0x10001, s_registers[0][0x320 / 4] = 0x80068006;
     s_registers[0][0x1D60 / 4] = 0x40;
     s_return = 0;
+    // Memory the program gives back may hold a picture that is still on the card: it comes back while it can, and is forgotten
+    lv2::g_memory_given = [](uint32_t address, uint32_t size) {
+        if (g_keep) g_keep->take(address, size);
+        g_memory_changes++;
+    };
     Draw_Reset();
 }
 

@@ -223,6 +223,11 @@ void Play(RaGame* game)
             {
                 Say(RA_LOG_INFO, "drawing with the graphics card: " + what);
                 ps3::rsx::g_keep = ps3::rsx::card::Keep(), ps3::rsx::g_card = ps3::rsx::card::Draw;
+                ps3::rsx::card::g_lost = [] {
+                    Say(RA_LOG_ERROR, "the graphics card stopped answering: the processor draws from now on");
+                    s_game->host->notice(s_game->host, RA_NOTICE_WARNING, "The graphics card stopped answering",
+                                         "The game goes on, but the PC's processor draws it, which is slow. Save, and start the game again.");
+                };
             }
             else Say(RA_LOG_WARN, "drawing with the processor, which is slow: " + what);
         }

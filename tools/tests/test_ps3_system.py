@@ -603,6 +603,38 @@ CARD_RUN = pathlib.Path(os.environ.get("RECOMP_PS3_CARD_RUN") or ROOT / "out" / 
 class CardTest(unittest.TestCase):
     """The same triangles with the PC's graphics card: against what they are meant to be, and each drawing against the processor's."""
 
+    @unittest.skipUnless(GCC, "needs powerpc64-linux-gnu-gcc")
+    def test_memory_that_changes_hands(self):
+        """A picture the card still holds must not come back into memory that belongs to somebody else by now, or to nobody."""
+        want = (PROGRAMS / "held.txt").read_text()
+        with tempfile.TemporaryDirectory() as t:
+            elf = pathlib.Path(t) / "held.elf"
+            build_program("held", elf)
+            for how in ([], ["--card-each"], ["--card"]):
+                r = subprocess.run([str(CARD_RUN), str(elf), *how], capture_output=True, timeout=120)
+                if r.returncode == 3:
+                    self.skipTest(r.stderr.decode().strip())
+                self.assertEqual((r.returncode, r.stdout.decode()), (0, want), (how, r.stderr.decode()))
+
+    @unittest.skipUnless(GCC, "needs powerpc64-linux-gnu-gcc")
+    def test_a_card_that_fails(self):
+        """The processor goes on: the pictures after the failure are its own, to the byte."""
+        with tempfile.TemporaryDirectory() as t:
+            t = pathlib.Path(t)
+            elf = t / "triangles.elf"
+            build_program("triangles", elf)
+            pictures = {}
+            for name, how in (("processor", []), ("first", ["--card-fails", "1", "--card"]), ("third", ["--card-fails", "3", "--card"]), ("each", ["--card-fails", "2", "--card-each"])):
+                (t / name).mkdir()
+                r = subprocess.run([str(CARD_RUN), str(elf), "--pictures", str(t / name), *how], capture_output=True, timeout=300)
+                if r.returncode == 3:
+                    self.skipTest(r.stderr.decode().strip())
+                self.assertEqual(r.returncode, 0, r.stderr.decode())
+                self.assertEqual(r.stderr.decode().count("the card is given up"), 1 if how else 0, r.stderr.decode())
+                pictures[name] = [(t / name / f"{n}.ppm").read_bytes() for n in range(5)]
+            for name in ("first", "third", "each"):
+                self.assertTrue(pictures[name][4] == pictures["processor"][4], name)
+
     def run_card(self, how, folder):
         elf = os.environ.get("RECOMP_PS3_TRIANGLES")
         if not elf:

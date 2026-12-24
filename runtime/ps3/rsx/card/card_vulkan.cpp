@@ -92,6 +92,8 @@ struct
     uint32_t drawings = 0;                            // in this list
 } v;
 
+// After a list that failed, or whose end never came, nothing of the card's may be touched again: it may still be using it
+bool s_lost = false;
 bool Fine(VkResult r, const char* what)
 {
     if (r == VK_SUCCESS) return true;
@@ -371,6 +373,7 @@ void Move(VkImage image, VkImageAspectFlags aspect, uint32_t levels, VkImageLayo
 }
 bool GiveUp() // in the middle of a drawing: textures noted as here may not have come over
 {
+    if (s_lost) return false;
     vkDeviceWaitIdle(v.device);
     for (auto& [k, p] : v.textures) Drop(p);
     v.textures.clear();
@@ -378,8 +381,12 @@ bool GiveUp() // in the middle of a drawing: textures noted as here may not have
 }
 } // namespace
 
+void (*g_lost)() = nullptr;
+int g_fail_after = 0;
+
 bool Start(std::string& what)
 {
+    if (s_lost) return what = "the graphics card has stopped answering", false;
     if (v.device) return true;
 #ifdef _WIN32
     const HMODULE library = LoadLibraryA("vulkan-1.dll");
@@ -499,7 +506,7 @@ VkDeviceSize Round(VkDeviceSize v_) { return (v_ + 255) & ~VkDeviceSize(255); }
 // False: this card, or this way of drawing, can't do it
 bool Prepare(CardDrawing& c, Ready& r)
 {
-    if (!v.device || !c.width || !c.height || std::max(c.width, c.height) > v.properties.limits.maxImageDimension2D) return false;
+    if (s_lost || !v.device || !c.width || !c.height || std::max(c.width, c.height) > v.properties.limits.maxImageDimension2D) return false;
     if ((c.planes & 0x333333 && !v.features.shaderClipDistance) || (c.clamp_depth && !v.features.depthClamp)) return false;
     bool same = true;
     for (int t = 1; t < c.colours; t++) same = same && c.colour[t].mask == c.colour[0].mask && c.colour[t].blend == c.colour[0].blend;
@@ -647,8 +654,10 @@ void Strokes(const CardDrawing& c, const Ready& r, VkDescriptorSet set) // insid
 }
 
 // ---------------------------------------------------------------- many commands in one list, handed over when somebody has to see what comes of them
+void Lost();
 bool Open()
 {
+    if (s_lost) return false;
     if (v.open) return true;
     vkResetCommandPool(v.device, v.commands, 0);
     vkResetDescriptorPool(v.device, v.sets, 0);
@@ -664,7 +673,7 @@ void EndPass()
 }
 bool HandOver() // and waits until it is done
 {
-    if (!v.open) return true;
+    if (!v.open) return !s_lost;
     EndPass();
     VkMemoryBarrier seen{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
     seen.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, seen.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
@@ -674,7 +683,10 @@ bool HandOver() // and waits until it is done
     vkResetFences(v.device, 1, &v.done);
     VkSubmitInfo submit{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
     submit.commandBufferCount = 1, submit.pCommandBuffers = &v.list;
-    return Fine(vkQueueSubmit(v.queue, 1, &submit, v.done), "handing over a drawing") && Fine(vkWaitForFences(v.device, 1, &v.done, VK_TRUE, 20'000'000'000), "drawing");
+    const bool planned = g_fail_after && --g_fail_after == 0;
+    if (!planned && Fine(vkQueueSubmit(v.queue, 1, &submit, v.done), "handing over a drawing") && Fine(vkWaitForFences(v.device, 1, &v.done, VK_TRUE, 20'000'000'000), "drawing")) return true;
+    Lost();
+    return false;
 }
 void DropFrames()
 {
@@ -729,6 +741,13 @@ struct Held
 };
 std::vector<std::unique_ptr<Held>> s_held;
 uint64_t s_now = 0;
+// What only the card had is gone. The console's memory has what each picture was when it last came back
+void Lost()
+{
+    s_lost = true;
+    for (const auto& h : s_held) h->here = h->newer = false;
+    if (g_lost) g_lost();
+}
 
 void Copies(const Held& h, VkDeviceSize at, VkBufferImageCopy (&copy)[2], uint32_t& count)
 {
@@ -739,7 +758,7 @@ void Copies(const Held& h, VkDeviceSize at, VkBufferImageCopy (&copy)[2], uint32
 }
 bool Need(VkDeviceSize size) // shared memory behind what this list uses already; if there is none left, the list goes first
 {
-    if (v.open && v.used + size > v.size && !HandOver()) return false;
+    if (s_lost || (v.open && v.used + size > v.size && !HandOver())) return false;
     if (!v.open && !Room(std::max<VkDeviceSize>(size, 64 << 20))) return false;
     return Open();
 }
@@ -749,7 +768,11 @@ bool Back(const std::vector<Held*>& pictures)
     VkDeviceSize size = 0;
     for (const Held* h : pictures) size += h->Room();
     if (pictures.empty()) return true;
-    if (!Need(size)) return false;
+    if (!Need(size))
+    {
+        if (!s_lost) Lost(); // (no memory left to bring them back through: it would stay so)
+        return false;
+    }
     EndPass();
     for (Held* h : pictures)
     {
@@ -766,7 +789,7 @@ bool Back(const std::vector<Held*>& pictures)
     for (Held* h : pictures)
     {
         h->newer = false;
-        if (!fine)
+        if (!fine || !lv2::Memory_Usable(h->place.at, h->Size()))
         {
             h->here = false;
             continue;
@@ -800,7 +823,7 @@ bool Back(const std::vector<Held*>& pictures)
 }
 void Forget(size_t k)
 {
-    HandOver();
+    if (!HandOver()) return;
     DropFrames();
     Drop(s_held[k]->picture);
     s_held.erase(s_held.begin() + ptrdiff_t(k));
@@ -842,6 +865,7 @@ bool Fresh(Held& h) // from memory to the card
 // The card's picture of this place, good to be drawn into. "whole": all of it is about to be overwritten
 Held* Hold(CardPlace place, uint32_t width, uint32_t height, uint32_t bytes, bool is_depth, bool whole)
 {
+    if (s_lost) return nullptr;
     Held wanted;
     wanted.place = place, wanted.width = width, wanted.height = height, wanted.bytes = bytes, wanted.is_depth = is_depth;
     Held* h = nullptr;
@@ -861,6 +885,7 @@ Held* Hold(CardPlace place, uint32_t width, uint32_t height, uint32_t bytes, boo
                 if (s_held[k]->last < s_held[oldest]->last) oldest = k;
             if (s_held[oldest]->newer && !Back({ s_held[oldest].get() })) return nullptr;
             Forget(oldest);
+            if (s_lost) return nullptr;
         }
         auto made = std::make_unique<Held>(std::move(wanted));
         made->deep = is_depth && bytes == 4;
@@ -943,8 +968,8 @@ bool Pass(VkRenderPass pass, const std::vector<Held*>& held, uint32_t width, uin
 }
 bool ClearKept(const CardDrawing& c, uint32_t colour, uint32_t depth, bool clear_depth, bool clear_stencil)
 {
-    if (!v.device || !c.width || !c.height || std::max(c.width, c.height) > v.properties.limits.maxImageDimension2D) return false;
-    const bool whole = !c.area.left && !c.area.top && c.area.right >= c.width && c.area.bottom >= c.height && (!c.has_depth || !c.deep || (clear_depth && clear_stencil));
+    if (s_lost || !v.device || !c.width || !c.height || std::max(c.width, c.height) > v.properties.limits.maxImageDimension2D) return false;
+    const bool whole = !c.area.left && !c.area.top && c.area.right >= c.width && c.area.bottom >= c.height && (!c.has_depth || (clear_depth && (clear_stencil || !c.deep)));
     std::vector<Held*> held;
     if (!HoldAll(c, whole, held) || !Need(0)) return false;
     const VkRenderPass pass = Pass(c, c.has_depth ? c.deep ? v.deep : VK_FORMAT_D16_UNORM : VK_FORMAT_UNDEFINED);
@@ -976,7 +1001,7 @@ bool DrawKept(CardDrawing& c)
     if (v.textures.size() > 512)
     {
         // (this drawing's may be among them, without their pixels: the caller tries again)
-        HandOver();
+        if (!HandOver()) return false;
         for (auto& [k, p] : v.textures) Drop(p);
         v.textures.clear();
     }
@@ -1006,7 +1031,7 @@ const CardKeep* Keep() { return &kKeep; }
 
 void Stop()
 {
-    if (!v.device) return;
+    if (!v.device || s_lost) return;
     vkDeviceWaitIdle(v.device);
     DropFrames();
     for (auto& h : s_held) Drop(h->picture);
@@ -1029,8 +1054,7 @@ bool Draw(CardDrawing& c)
 {
     c.has_depth = !c.depth.empty();
     Ready r;
-    if (!Prepare(c, r)) return false;
-    HandOver();
+    if (!Prepare(c, r) || !HandOver()) return false;
     if (v.textures.size() > 512)
     {
         for (auto& [k, p] : v.textures) Drop(p);

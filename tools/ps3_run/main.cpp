@@ -15,6 +15,7 @@
 // Built with PS3_CARD (recomparch_ps3_card_run): --card draws triangles with the graphics card, --card-each too, but
 // brings the pictures there and back for every single drawing, --card-check does that and draws with the processor as well, and says on stderr
 // how far apart they are ("card-check 3 colour: ..." for each drawing, "card-check all: ..." at the end). What programs see is the processor's then.
+// --card-fails N: the card "fails" at the Nth list it is given, for the test that the processor goes on.
 // Built with PS3_TRANSLATED and a program's translated code (tools/ps3/ppu_translate.py), it uses that.
 #include "../../runtime/platform/utf8_path.h"
 #include "../../runtime/ps3/lv2/lv2.h"
@@ -131,6 +132,11 @@ int main(int argc, char** argv)
         else if (a == "--most-work" && k + 1 < argc) rsx::g_most_work = std::strtoull(argv[++k], nullptr, 10); // for the test that a drawing is ended
         else if (a == "--until" && k + 1 < argc) o.until = std::atof(argv[++k]);
 #ifdef PS3_CARD
+        else if (a == "--card-fails" && k + 1 < argc)
+        {
+            rsx::card::g_fail_after = std::atoi(argv[++k]);
+            rsx::card::g_lost = [] { std::fprintf(stderr, "the card is given up\n"); };
+        }
         else if (a == "--card" || a == "--card-each" || a == "--card-check")
         {
             std::string what;
