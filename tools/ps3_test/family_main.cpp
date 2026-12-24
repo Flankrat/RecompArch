@@ -44,6 +44,7 @@ int s_crossings = 0;
 float s_before = 0;
 RaPad s_pad{};
 std::atomic<int> s_seen{ 0 }; // how often the program has said that its pad changed
+std::atomic<bool> s_begun{ false }; // the program has said its first word
 
 void SavePicture(const RaFrame& f, int number)
 {
@@ -109,6 +110,7 @@ RaHost Host()
         static const char* const kLevels[] = { "debug", "info", "warning", "error" };
         std::printf("[%s] %s\n", kLevels[level], text);
         std::fflush(stdout);
+        if (std::strstr(text, "[program] ")) s_begun = true;
         if (std::strstr(text, "buttons ") || std::strstr(text, "sticks ")) s_seen++;
     };
     h.notice = [](const RaHost*, RaNoticeKind, const char* title, const char* text) { std::printf("[notice] %s: %s\n", title, text), std::fflush(stdout); };
@@ -182,8 +184,10 @@ int main(int argc, char** argv)
         if (leave) std::_Exit(stopped != RA_OK);
     };
     if (early) stop();
-    const auto begun = std::chrono::steady_clock::now();
     std::thread player([&] {
+        // (all times count from the program's first word: a busy PC may need longer than them to load it; one that says nothing gets a minute)
+        for (int k = 0; k < 6000 && !s_begun && !over; k++) Wait(0.01);
+        const auto begun = std::chrono::steady_clock::now();
         const auto until = [&](double then) {
             while (!over && std::chrono::steady_clock::now() - begun < std::chrono::duration<double>(then)) Wait(0.01);
             return !over;
