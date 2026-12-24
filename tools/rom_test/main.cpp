@@ -237,7 +237,11 @@ int main()
     copied.insert(copied.end(), snes.begin(), snes.end());
     CHECK(Rom_Read(Put(hub / "files" / "copied.smc", copied), rom, error) && !std::strcmp(rom.console->console, "snes"));
     snes[0x7FD6] = 0x03;                                 // a chip nobody knows here (a DSP)
-    CHECK(!Rom_Read(Put(hub / "files" / "chip.sfc", snes), rom, error) && error.find("extra chip") != std::string::npos);
+    CHECK(!Rom_Read(Put(hub / "files" / "chip.sfc", snes), rom, error) && error.find("doesn't know yet") != std::string::npos);
+    snes[0x7FD5] = 0x23, snes[0x7FD6] = 0x35;            // a chip that is known (an SA-1), but without memory
+    CHECK(!Rom_Read(Put(hub / "files" / "chip2.sfc", snes), rom, error) && error.find("memory is unusual") != std::string::npos);
+    snes[0x7FD8] = 3;                                    // the same with 8 KB
+    CHECK(Rom_Read(Put(hub / "files" / "chip3.sfc", snes), rom, error) && !std::strcmp(rom.console->console, "snes"));
     CHECK(!Rom_Read(Put(hub / "files" / "none.sfc", std::vector<uint8_t>(0x8000, 7)), rom, error) && error.find("SNES game") != std::string::npos);
     CHECK(!Rom_Read(Put(hub / "files" / "empty.sfc", {}), rom, error));
 
