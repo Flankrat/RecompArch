@@ -34,3 +34,26 @@ closed 00000000
 gone 00000000
 folder gone 00000000
 the disk itself 80010009
+written anew 00000000
+size 0
+size 3
+size 3
+a second time 00000000
+got 3
+folder .
+folder ..
+file first
+file save
+is there 80010014
+rename 8001000A
+over it 80010014
+remove 8001000A
+size 5
+closed 00000000
+size 5
+folder .
+folder ..
+file first
+file save
+gone 00000000
+folder gone 00000000

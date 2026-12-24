@@ -25,6 +25,9 @@ const RaFamily* const* FamilyHost_List(size_t& count);
 // The hub saved settings (hub_link's reload-config): the texts setting() handed out before
 // are dropped (family.h: valid until the next apply_settings); call before Family_ApplySettings
 void FamilyHost_SettingsChanged();
+// The player ends the game from inside it (its window closed, the Stop hotkey): the family saves
+// what it must, as on the hub's Stop, then the program ends. Returns at once; asked again: nothing.
+void FamilyHost_EndGame();
 // The console families' rows as the hub saved them (config.h Config::familySettings) become the
 // ones in use, under the lock setting() reads them with
 void FamilyHost_TakeFamilySettings(const std::map<std::string, std::string>& rows);

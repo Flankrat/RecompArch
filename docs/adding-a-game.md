@@ -581,7 +581,8 @@ own log (`--log`), save folder and a TAS that presses A. Code the game loads whi
 that no module covers makes the program save a memory dump (the hub's `module_dump/<ID>/`,
 which `tools/regions.py` reads). The probe reports "changed", and the build reads and compiles
 again, which turns the dump into the module's entry. After any build, a dump turned into a
-module has its `pending.txt` renamed to `included.txt`. The launcher offers **Build it again**
+module has its `pending.txt` renamed to `included.txt`; one the build couldn't use goes to
+`unused.txt`, and isn't saved again for the same code. The launcher offers **Build it again**
 while a `pending.txt` is there, for code that only turns up later in play. In `--local` mode nothing is downloaded: the signature
 database is the build kit's `tools/data/totaldb.dsy`. The references are the SDK masters
 (below): from the reference pack `tools/data/sdk_refs.json` (`tools/ref_pack.py`; hashes, no

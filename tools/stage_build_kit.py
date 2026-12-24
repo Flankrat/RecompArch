@@ -3,12 +3,17 @@
 """Puts what a player's PC needs to build the game's code next to the program (which holds
 none; the launcher builds it from the player's own disc), so nothing has to be installed:
 
-  <app>/tools/*.py         the build scripts (tools/build_generated.py makes the C++ from the
-                           installed disc, tools/build_game_dll.py compiles it)
-  <app>/tools/data/        what they read: Dolphin's signature database, totaldb.dsy, which
+  <app>/tools/*.py         the build scripts the program starts (PROGRAM_SCRIPTS) and those they use:
+                           tools/build_generated.py makes the C++ from the installed disc,
+                           tools/build_game_dll.py compiles it
+  <app>/tools/data/        what they read (KIT_DATA): Dolphin's signature database, totaldb.dsy, which
                            names an experimental game's SDK functions (tools/new_game.py --local)
-  <app>/runtime/           the runtime's sources: the override names the code calls
-                           (PPC_OVERRIDE) and ppc_context.h / game_dll_support.cpp
+  <app>/runtime/           only what a game's code is compiled against (RUNTIME_SOURCES and the
+                           headers those include) and what the scripts read (RUNTIME_READ). The rest
+                           of the runtime is compiled into the program already: a player's PC never
+                           compiles it, so it isn't in the kit. override_names.txt lists the names of
+                           the functions the program replaces (PPC_OVERRIDE), which the scripts
+                           would otherwise look up in those sources (tools/code_stamp.py)
   <app>/recipes/           every recipe (the address names are their union, as in the program)
   <app>/tools/llvm/, <app>/python/, <app>/licenses/   clang, lld and Python with their licences
                            (tools/fetch_toolchain.py)
@@ -89,13 +94,120 @@ def tracked(*paths):
     return [p for p in out.decode('utf-8').split('\0') if p]
 
 
+# ---- What goes in: a list, not "everything but". A new file of the runtime stays out unless a game's
+# code is compiled with it.
+
+# The scripts the program starts (runtime/cpu/game_build.cpp); what they import or run comes with them
+PROGRAM_SCRIPTS = ('build_game_code', 'build_rom_code', 'hot_entry', 'mod_release')
+# (tools/build_xbox_code.py names it for a developer's checkout; the kit has what it fetches)
+NOT_SHIPPED = ('fetch_cores',)
+# the data files the scripts read (tools/data/README.md says where each is from)
+KIT_DATA = tuple('tools/data/' + n for n in ('README.md', 'dolphin_options.json', 'dolphin_patches.json',
+                                             'sdk_lib_refs.json', 'sdk_refs.json', 'totaldb.dsy'))
+# What a game's code is compiled with, and the folders an #include is looked for in:
+#   a GameCube / Wii game's library (tools/build_game_dll.py), a piece of one (tools/hot_entry.py), the
+#   processor's check, and what a code mod's hook includes
+#   recompiled DSP microcode in such a library (tools/dsp_recomp.py --freestanding)
+#   an Xbox or Xbox 360 game's library: the interface between it and the program
+RUNTIME_SOURCES = (
+    (('runtime/cpu/ppc_context.h', 'runtime/cpu/game_dll_support.cpp', 'runtime/cpu/hot_dll_support.cpp',
+      'runtime/cpu/cpu_fma3.h', 'runtime/cpu/recomp_hooks.h'), ('runtime/cpu', 'runtime')),
+    (('runtime/audio/dsp_lle/aot/dll_shim/dsp_dll_interp.h', 'runtime/audio/dsp_lle/aot/dsp_aot_view.h'),
+     ('runtime/audio/dsp_lle/aot/dll_shim', 'runtime/audio/dsp_lle', 'runtime/cpu', 'runtime')),
+    (('runtime/family/family.h',), ('runtime/family',)),
+)
+# What the scripts read as text: Dolphin's settings per game (tools/recomp.py dolphin_needs) and the DSP
+# interpreter's instruction tables (tools/dsp_recomp.py load_tables)
+RUNTIME_READ = ('runtime/dolphin_game_flags.inc', 'runtime/audio/dsp_lle/Core/DSP/DSPTables.cpp',
+                'runtime/audio/dsp_lle/Core/DSP/Interpreter/DSPIntTables.cpp')
+
+# Code that decrypts or handles keys is compiled into the program where it is needed and never into a
+# game's library, so none belongs in the kit, whatever its file is called. It is known by what the code
+# does (comments don't count): it calls or defines something that decrypts, works with the program's key
+# files, uses a processor's AES instructions, or holds a cipher's tables. A telling file name is enough by itself, too.
+KEY_CODE = re.compile(r'\w*(?:decrypt|encrypt|decipher|encipher|rijndael|npdrm)\w*|\b\w*_?AES(?![a-z])\w*|\baes\w*\s*\(|\bkirk_\w+'
+                      r'|\w*aes(?:enc|dec|imc|keygen)\w*|\bvaes\w+|\w+_aes_\w+'
+                      r'|\w*PlayerKey\w*|\bWiiKey\w*|\bKeySetup\w*|\w*(?:KEY_SLOT|KeySlot|key_slot|player_key|title_key|common_key'
+                      r'|TitleKey|CommonKey)\w*', re.A)
+KEY_CODE_ANY_CASE = re.compile(r'\b\w*(?:decrypt|encrypt|decipher|encipher|rijndael|npdrm)\w*', re.I | re.A)
+# the starts of AES's tables: the substitution, its inverse, and both combined with the column step
+CIPHER_TABLES = ((0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b), (0x52, 0x09, 0x6a, 0xd5, 0x30, 0x36), (0xc66363a5, 0xf87c7c84),
+                 (0xa56363c6, 0x847c7cf8), (0x51f4a750, 0x7e416553), (0x50a7f451, 0x5365417e))
+NUMBER = re.compile(r'\b(?:0[xX]([0-9a-fA-F]{1,8})|(\d{1,10}))[uUlL]*\b')
+# what isn't code: comments, and in a script the texts it shows
+COMMENT = {'py': re.compile(r'''"""[\s\S]*?"""|'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|#[^\n]*'''),
+           'c': re.compile(r'/\*[\s\S]*?\*/|//[^\n]*')}
+CODE = ('.h', '.hpp', '.c', '.cc', '.cpp', '.inc', '.inl', '.in', '.py')   # (the rest: lists of names, settings, texts)
+KEY_NAME = re.compile(r'crypt|npdrm|kirk|chnnlsv|(^|[/_.-])aes|rijndael|_plain\.|slots\.inc'
+                      r'|key_(names|slots|setup|session|switch)|(player|wii|console|title|common)_?keys?(\b|_)', re.I)
+
+
+def key_code(rel, text):
+    """Why a file must not be in the kit (it decrypts or handles keys), or None. text: its contents."""
+    if KEY_NAME.search(rel):
+        return 'its name'
+    if not rel.endswith(CODE):
+        return None
+    code = COMMENT['py' if rel.endswith('.py') else 'c'].sub(' ', text)
+    m = KEY_CODE.search(code) or KEY_CODE_ANY_CASE.search(code)
+    if m:
+        return f'"{m.group().strip()}" in its code'
+    numbers = ',' + ','.join(str(int(x, 16) if x else int(d)) for x, d in NUMBER.findall(code)) + ','
+    if any(',' + ','.join(map(str, table)) + ',' in numbers for table in CIPHER_TABLES):
+        return 'a table of the AES cipher'
+    return None
+
+
+def refuse_key_code(files, root=REPO):
+    """Ends the packaging when a file for the kit decrypts or handles keys."""
+    for rel in files:
+        with open(os.path.join(root, *rel.split('/')), encoding='utf-8', errors='replace') as f:
+            why = key_code(rel, f.read())
+        if why:
+            sys.exit(f'stage_build_kit: {rel} would be in the kit, but it decrypts or handles keys ({why})')
+
+
+def kit_scripts():
+    """The tools/*.py of the kit: PROGRAM_SCRIPTS and the scripts those import or run."""
+    names = {p[len('tools/'):-len('.py')] for p in tracked('tools') if p.count('/') == 1 and p.endswith('.py')} - set(NOT_SHIPPED)
+    seen, todo = set(), list(PROGRAM_SCRIPTS)
+    while todo:
+        n = todo.pop()
+        if n not in seen:
+            seen.add(n)
+            todo.extend(code_stamp._script_deps(os.path.join(TOOLS, n + '.py'), names) - seen)
+    return sorted(f'tools/{n}.py' for n in seen)
+
+
+def with_includes(sources, folders, known):
+    """sources and every project file they include, and those in turn. known: the files there are."""
+    seen, todo = set(), list(sources)
+    while todo:
+        rel = todo.pop()
+        if rel in seen:
+            continue
+        seen.add(rel)
+        with open(os.path.join(REPO, *rel.split('/')), encoding='utf-8') as f:
+            names = re.findall(r'^\s*#\s*include\s*"([^"]+)"', f.read(), re.M)
+        for name in names:
+            for folder in (os.path.dirname(rel), *folders):
+                path = os.path.normpath(os.path.join(folder, name)).replace('\\', '/')
+                if path in known:
+                    todo.append(path)
+                    break
+            else:
+                sys.exit(f'stage_build_kit: {rel} includes {name}, which is not in {", ".join(folders)} (RUNTIME_SOURCES)')
+    return seen
+
+
 def kit_files():
     """The project files the kit holds."""
-    files = [p for p in tracked('tools') if p.count('/') == 1 and p.endswith('.py')]   # tools/*.py, no tests
-    files += tracked('tools/data')   # data the scripts read: Dolphin's signature database (README.md there)
-    # (.inl: the DSP interpreter's handlers, which recompiled DSP microcode builds into a game's
-    # library, runtime/audio/dsp_lle/aot/dll_shim)
-    files += [p for p in tracked('runtime') if p.endswith(('.h', '.cpp', '.inc', '.inl'))]
+    files = kit_scripts() + list(KIT_DATA)
+    runtime = set(tracked('runtime'))
+    needed = set(RUNTIME_READ)
+    for sources, folders in RUNTIME_SOURCES:
+        needed |= with_includes(sources, folders, runtime)
+    files += sorted(needed)
     # what the small consoles' games are built with (their recompilers are in tools/<console>/)
     files += [p for p in tracked(*build_rom_code.kit_files()) if p not in files]
     files += tracked('recipes')
@@ -235,12 +347,15 @@ def stage_cores(dest, cores_build, platform='windows', ndk=None, android_toolcha
     consoles = ('x360',) if platform == 'android' else ('x360', 'xbox')   # (the original Xbox isn't on Android yet)
     n = 0
     stamp_parts = []
-    # the cores' own CMake projects as committed (their sources, templates, patches, licences)
+    # the cores' own CMake projects as committed (their sources, templates, licences)
     for rel in tracked(*(f'cores/{c}' for c in consoles)):
         if rel.startswith('cores/xbox/toolkit'):
             continue   # (tools/fetch_cores.py's: what they say is in cores/xbox/xboxrecomp/ already)
-        copy_file(os.path.join(REPO, *rel.split('/')), os.path.join(dest, *rel.split('/')))
         stamp_parts.append((rel, os.path.join(REPO, *rel.split('/'))))
+        if rel.split('/')[2] in ('patches', 'selftest'):
+            continue   # (in the toolkits already; and the checks a player's build leaves out)
+        refuse_key_code([rel])
+        copy_file(os.path.join(REPO, *rel.split('/')), os.path.join(dest, *rel.split('/')))
         n += 1
     # what they build against that the program's own files hold: the family interface (already
     # in the kit's runtime/), the Xbox recipes (already in recipes/), the pinned compiler
@@ -381,6 +496,37 @@ def stage_cores(dest, cores_build, platform='windows', ndk=None, android_toolcha
     return n
 
 
+def stage_project_files(dest):
+    """The project's own files of the kit (kit_files) into dest, with their list. Returns the list."""
+    files = kit_files()
+    refuse_key_code(files)
+    # a package folder is packaged into again (tools/package.ps1): what an earlier kit had there and
+    # this one doesn't goes, or it would be in the package still
+    gone = set()
+    for rel in (code_stamp.kit_files(dest) or set()) - set(files):
+        path = os.path.normpath(os.path.join(dest, *rel.split('/')))
+        if path.startswith(os.path.normpath(dest) + os.sep) and os.path.isfile(path):
+            os.remove(path)
+            gone.add(os.path.dirname(path))
+    for folder in sorted(gone, key=len, reverse=True):   # (and the folders that are empty now)
+        while len(folder) > len(os.path.normpath(dest)) and os.path.isdir(folder) and not os.listdir(folder):
+            os.rmdir(folder)
+            folder = os.path.dirname(folder)
+    for rel in files:
+        copy_file(os.path.join(REPO, *rel.split('/')), os.path.join(dest, *rel.split('/')))
+    names = os.path.join(dest, *code_stamp.KIT_OVERRIDES.split('/'))
+    os.makedirs(os.path.dirname(names), exist_ok=True)
+    with open(names, 'w', encoding='utf-8', newline='\n') as f:
+        f.write('\n'.join(code_stamp.scan_overrides(REPO)) + '\n')
+    files.append(code_stamp.KIT_OVERRIDES)
+    # the kit's own list: staged over an older kit (an update), files it no longer has may
+    # stay behind; tools/code_stamp.py and the override scan only count the listed ones
+    with open(os.path.join(dest, code_stamp.KIT_LIST), 'w', encoding='utf-8', newline='\n') as f:
+        f.write('\n'.join(sorted(files)) + '\n')
+    print(f'{len(files)} project files in {dest}')
+    return files
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--dest', required=True, help='the program folder (next to the exe)')
@@ -395,16 +541,7 @@ def main():
     ap.add_argument('--android-toolchain', help='Android with --cores-build: tools/build_android_toolchain.sh\'s output '
                                                 '(cmake-root/, licenses/)')
     a = ap.parse_args()
-    files = kit_files()
-    for rel in files:
-        dst = os.path.join(a.dest, *rel.split('/'))
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        shutil.copy2(os.path.join(REPO, *rel.split('/')), dst)
-    # the kit's own list: staged over an older kit (an update), files it no longer has may
-    # stay behind; tools/code_stamp.py and the override scan only count the listed ones
-    with open(os.path.join(a.dest, code_stamp.KIT_LIST), 'w', encoding='utf-8', newline='\n') as f:
-        f.write('\n'.join(sorted(files)) + '\n')
-    print(f'{len(files)} project files in {a.dest}')
+    stage_project_files(a.dest)
     if a.platform == 'android':
         # (the Xbox 360 kit only with -x: tools/package_android.sh)
         if a.cores_build:
