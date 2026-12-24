@@ -21,6 +21,7 @@ For people who want to play, not program. Start at the top if you have never use
 * [Game Boy Advance](consoles/game-boy-advance.md)
 * [NES](consoles/nes.md)
 * [SNES](consoles/snes.md)
+* [Genesis / Mega Drive](consoles/genesis.md)
 
 ## Words used in these guides
 
