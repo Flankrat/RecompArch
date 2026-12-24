@@ -6,7 +6,7 @@
 // Then the player's own names for Infinity figures (figure_names.h), and a real portal or base in place of
 // the emulated one (real_portal.h), with a made-up one plugged in.
 //
-// Usage: recomparch_figures_test (no arguments). Prints each failed check; exits non-zero if any failed.
+// Usage: recomparch_figures_test (no arguments; it starts itself with --write-until-killed). Prints each failed check; exits non-zero if any failed.
 #include "ios/usb/emulated/infinity.h"
 #include "ios/usb/emulated/skylander.h"
 #include "ios/usb/figure_names.h"
@@ -18,14 +18,20 @@
 #include "../test_harness/test_harness.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
-#ifndef _WIN32
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <csignal>
 #include <unistd.h>
 #endif
 
@@ -39,7 +45,7 @@ void Platform_ParentSend(const std::string& line) { s_sent.push_back(line); }
 static fs::path s_dir;                    // this run's own folder
 fs::path Platform_UserDir() { return s_dir; }
 void AudioOut_PushPortal(const int16_t*, uint32_t, uint32_t) {}
-static std::vector<std::string> s_notices;
+static std::vector<std::string> s_notices;   // what the player was told over the game
 void Notice_Post(NoticeKind, const std::string& title, const std::string& text) { s_notices.push_back(title + ": " + text); }
 static std::vector<UsbDeviceInfo> s_usb;  // Windows: the made-up devices, and the IDs last asked for
 static std::pair<uint16_t, uint16_t> s_usbAsked;
@@ -85,12 +91,19 @@ static fs::path Make(const fs::path& name, const Bytes& data)
     f.write((const char*)data.data(), (std::streamsize)data.size());
     return p;
 }
-// Bytes that mean nothing: neither device looks into a file beyond what the checks below set
+// Bytes that mean nothing
 static Bytes Noise(size_t size, uint32_t seed)
 {
     std::mt19937 rng(seed);
     Bytes b(size);
     for (uint8_t& x : b) x = (uint8_t)rng();
+    return b;
+}
+// A figure's bytes: meaningless too, but laid out as a tag's are, with the access bits that end each sector
+static Bytes Tag(size_t size, uint32_t seed)
+{
+    Bytes b = Noise(size, seed);
+    for (size_t at = 0x36; at < 0x400 && at + 3 <= size; at += 0x40) b[at] = 0x7F, b[at + 1] = 0x0F, b[at + 2] = 0x08;
     return b;
 }
 // What the game said since the last call, when that was one thing ("" otherwise)
@@ -107,16 +120,18 @@ constexpr size_t kSky = 0x400;
 
 static Bytes SkyFile(uint16_t id, uint16_t var, uint32_t seed, size_t size = kSky)
 {
-    Bytes b = Noise(size, seed);
+    Bytes b = Tag(size, seed);
     b[0x10] = (uint8_t)id, b[0x11] = (uint8_t)(id >> 8);   // (which Skylander: written plainly in a file)
     b[0x1C] = (uint8_t)var, b[0x1D] = (uint8_t)(var >> 8);
     return b;
 }
+// The portal tells of figures that came and went one step at a time, each time it is asked
+static void SkySettle() { for (int i = 0; i < 16; i++) Core::System::GetInstance().GetSkylanderPortal().GetStatus(); }
 // What the game reads of the figure in the portal's own slot: all 64 blocks (empty: no figure there)
 static Bytes SkyRead(uint8_t slot)
 {
     auto& portal = Core::System::GetInstance().GetSkylanderPortal();
-    for (int i = 0; i < 4; i++) portal.GetStatus();   // (a figure is "added" for a moment, then "ready")
+    SkySettle();
     Bytes all;
     for (int b = 0; b < 64; b++)
     {
@@ -129,6 +144,7 @@ static Bytes SkyRead(uint8_t slot)
 }
 static bool SkyWrite(uint8_t slot, uint8_t block, const Bytes& data)
 {
+    SkySettle();
     uint8_t reply[64] = {};
     Core::System::GetInstance().GetSkylanderPortal().WriteBlock(slot, block, data.data(), reply);
     return reply[0] == 'W' && reply[1] == (0x10 | slot);
@@ -186,7 +202,7 @@ static void SkylanderTests()
     CHECK(Said() == "@@hub figure skylander 0 !the file is too small");
     CHECK(ReadAll(cut) == small);
     CHECK(Figures_Command("skylander-load 0 " + U8(s_dir / "none.sky")));
-    CHECK(Said() == "@@hub figure skylander 0 !can't open the file (it may already be on the portal)");
+    CHECK(Said() == "@@hub figure skylander 0 !can't open the file for reading and writing");
     CHECK(!fs::exists(s_dir / "none.sky"));
 }
 
@@ -225,7 +241,7 @@ static void InfinityTests()
 {
     uint8_t n = 0xFF;
     bool went = true;
-    const Bytes data = Noise(kInf, 11);
+    const Bytes data = Tag(kInf, 11);
     const fs::path file = Make(fs::path(u8"my f\u00EFgure.bin"), data);
     CHECK(Figures_Command("infinity-load 3 " + U8(file)));
     CHECK(Said() == "@@hub figure infinity 3 my f\xC3\xAFgure.bin");   // the file's name: what is in it isn't looked at
@@ -262,7 +278,7 @@ static void InfinityTests()
     // on and off without a word from the game; also names that would read as something else in a report
     for (const std::string name : { "plain", "!odd.bin", "-" })
     {
-        const Bytes b = Noise(kInf + 50, 13);
+        const Bytes b = Tag(kInf + 50, 13);
         const fs::path p = Make(name, b);
         CHECK(Figures_Command("infinity-load 0 " + U8(p)));
         CHECK(Said() == "@@hub figure infinity 0 " + (name == "plain" ? name : "\"" + name + "\""));
@@ -277,8 +293,320 @@ static void InfinityTests()
     CHECK(Said() == "@@hub figure infinity 0 !the file is too small");
     CHECK(ReadAll(cut) == small);
     CHECK(Figures_Command("infinity-load 0 " + U8(s_dir / "none.bin")));
-    CHECK(Said() == "@@hub figure infinity 0 !can't open the file (it may already be on the base)");
+    CHECK(Said() == "@@hub figure infinity 0 !can't open the file for reading and writing");
     CHECK(!fs::exists(s_dir / "none.bin"));
+}
+
+// ---- one file, one slot; and a figure that comes off only writes what the game changed
+static void Give(const std::string& kind, int slot, const fs::path& file) { Figures_Command(kind + "-load " + std::to_string(slot) + " " + U8(file)); }
+static void Take(const std::string& kind, int slot) { Figures_Command(kind + "-clear " + std::to_string(slot)); }
+static bool SaidThat(const char* part)
+{
+    const std::string s = Said();
+    if (s.find(part) != std::string::npos) return true;
+    std::printf("said: \"%s\"\n", s.c_str());
+    return false;
+}
+
+static void InfSettle()
+{
+    uint8_t n;
+    bool went;
+    while (InfChange(n, went)) {}
+}
+
+static void OneFileOneSlotTests()
+{
+    InfSettle();
+    Bytes want = SkyFile(4, 0, 31);
+    const fs::path file = Make("twice.sky", want);
+    Give("skylander", 0, file);
+    s_sent.clear();
+    // under every name it has
+    std::vector<fs::path> names = { file, s_dir / "." / "twice.sky" };
+    std::error_code ec;
+    fs::create_hard_link(file, s_dir / "hard.sky", ec);
+    if (!ec) names.push_back(s_dir / "hard.sky");
+    fs::create_symlink(file, s_dir / "soft.sky", ec);   // (Windows: only with a right most players don't have)
+    if (!ec) names.push_back(s_dir / "soft.sky");
+    for (const fs::path& name : names)
+    {
+        Give("skylander", 1, name);
+        CHECK(SaidThat("skylander 1 !this file is already on another slot"));
+    }
+    CHECK(SkyRead(1).empty());
+    const Bytes progress = Noise(16, 32);
+    Put(want, 9, progress);
+    CHECK(SkyWrite(0, 9, progress));
+    Take("skylander", 0), Take("skylander", 1);
+    CHECK(ReadAll(file) == want);          // (the second slot's copy, without the progress, went over it before)
+    s_sent.clear();
+    // off the portal, it may go anywhere
+    Give("skylander", 1, file);
+    CHECK(SaidThat("skylander 1 Bash"));
+    Take("skylander", 1);
+    // the same figure in another file is the player's business
+    const fs::path copy = Make("copy.sky", want);
+    Give("skylander", 0, file), Give("skylander", 1, copy);
+    CHECK(s_sent.size() >= 2 && s_sent.back() == "@@hub figure skylander 1 Bash");
+    Take("skylander", 0), Take("skylander", 1);
+    s_sent.clear();
+
+    uint8_t n = 0xFF, m = 0xFF;
+    bool went = true;
+    Bytes inf = Tag(kInf, 33);
+    const fs::path figure = Make("twice.bin", inf);
+    Give("infinity", 3, figure);
+    CHECK(InfChange(n, went) && !went);
+    s_sent.clear();
+    Give("infinity", 6, figure);
+    CHECK(SaidThat("infinity 6 !this file is already on another slot"));
+    CHECK(!InfChange(m, went));
+    Put(inf, kInfBlocks[2], progress);
+    InfWrite(n, 2, progress);
+    Take("infinity", 3), Take("infinity", 6);
+    CHECK(ReadAll(figure) == inf);
+    InfSettle();
+    s_sent.clear();
+
+    // a backup put back while the figure is on, and the game writes nothing more: it stays
+    const Bytes backup = SkyFile(4, 0, 34), infBackup = Tag(kInf, 35);
+    Give("skylander", 0, file), Give("infinity", 3, figure);
+    CHECK(InfChange(n, went) && !went);
+    CHECK(SkyWrite(0, 9, Noise(16, 36)));
+    InfWrite(n, 2, Noise(16, 37));
+    Make("twice.sky", backup), Make("twice.bin", infBackup);
+    Take("skylander", 0), Take("infinity", 3);
+    CHECK(ReadAll(file) == backup && ReadAll(figure) == infBackup);
+    InfSettle();
+    s_sent.clear();
+}
+
+// ---- files that are no figure: refused, and never written
+static void NoFigureTests()
+{
+    std::string line = "This is a shopping list and no figure at all.\r\n", text;
+    while (text.size() < 40000) text += line;
+    const Bytes noise = Noise(kSky, 41);
+    const std::pair<const char*, Bytes> files[] = {
+        { "list.txt", Bytes(text.begin(), text.end()) }, { "short list.txt", Bytes(text.begin(), text.begin() + 1500) },
+        { "noise.bin", noise }, { "zeros.bin", Bytes(kSky) }, { "ones.bin", Bytes(kSky, 0xFF) }, { "big.bin", Tag(5000, 42) } };
+    for (const auto& [name, data] : files)
+        for (const char* kind : { "skylander", "infinity" })
+        {
+            const fs::path file = Make(name, data);
+            Give(kind, 0, file);
+            CHECK(SaidThat("0 !this doesn't look like a figure file"));
+            SkyWrite(0, 9, Noise(16, 43));
+            Take(kind, 0);
+            s_sent.clear();
+            CHECK(ReadAll(file) == data);
+        }
+    // a tag's dump whose sector ends weren't read (all 0 or all FF there) is one
+    for (uint8_t blank : { 0x00, 0xFF })
+    {
+        Bytes b = SkyFile(4, 0, 44);
+        for (size_t at = 0x30; at < kSky; at += 0x40) std::fill(b.begin() + at, b.begin() + at + 16, blank);
+        Give("skylander", 0, Make("unread.sky", b));
+        CHECK(SaidThat("skylander 0 Bash"));
+        Take("skylander", 0);
+        s_sent.clear();
+    }
+}
+
+// ---- a write that fails: said, the old file stays whole, and the progress isn't given up
+static bool HubTold(const char* part)
+{
+    return std::any_of(s_sent.begin(), s_sent.end(), [&](const std::string& s) { return s.find(part) != std::string::npos; });
+}
+static void FailedWriteTests()
+{
+    const Bytes data = SkyFile(4, 0, 51);
+    Bytes want = data;
+    const fs::path file = Make("full.sky", data), beside = s_dir / "full.sky.tmp";
+#ifndef _WIN32
+    fs::permissions(file, fs::perms::owner_read | fs::perms::owner_write | fs::perms::group_read);
+    const fs::perms perms = fs::status(file).permissions();
+#endif
+    Give("skylander", 2, file);
+    s_sent.clear(), s_notices.clear();
+    fs::create_directory(beside);           // (nothing can be written beside the file: as with a full disk)
+    for (uint8_t block : { 9, 10 })
+    {
+        const Bytes progress = Noise(16, 52u + block);
+        Put(want, block, progress);
+        CHECK(SkyWrite(0, block, progress));
+        CHECK(ReadAll(file) == data);       // whole, as it was
+    }
+    CHECK(s_notices.size() == 1 && s_notices[0].find("couldn't be saved") != std::string::npos);   // (once, not for each block)
+    CHECK(s_notices.size() == 1 && s_notices[0].find("full.sky") == std::string::npos);            // (a notice goes to the log)
+    CHECK(HubTold("figure skylander 2 !"));
+    CHECK(SkyRead(0) == want);              // the game goes on with it
+    s_sent.clear();
+    Take("skylander", 2);                   // not taken off without a word
+    CHECK(HubTold("figure skylander 2 !") && !HubTold("figure skylander 2 -"));
+    CHECK(Figures_Shown(true)[2] == "Bash" && SkyRead(0) == want);
+    CHECK(fs::is_directory(beside) && fs::remove(beside));   // (the folder wasn't touched)
+    s_sent.clear();
+    Take("skylander", 2);                   // room again: the progress goes into the file
+    CHECK(HubTold("figure skylander 2 -") && ReadAll(file) == want && !fs::exists(beside));
+#ifndef _WIN32
+    CHECK(fs::status(file).permissions() == perms);
+#endif
+
+    // still no room, and the player takes it off all the same: the file as it was
+    uint8_t n = 0xFF;
+    bool went = true;
+    const Bytes inf = Tag(kInf, 55);
+    const fs::path figure = Make("full.bin", inf);
+    Give("infinity", 3, figure);
+    CHECK(InfChange(n, went) && !went);
+    s_notices.clear();
+    fs::create_directory(s_dir / "full.bin.tmp");
+    InfWrite(n, 2, Noise(16, 56));
+    CHECK(s_notices.size() == 1);
+    s_sent.clear();
+    Take("infinity", 3);
+    CHECK(!InfChange(n, went) && !HubTold("infinity 3 -"));
+    Take("infinity", 3);
+    CHECK(HubTold("infinity 3 -") && InfChange(n, went) && went);
+    CHECK(ReadAll(figure) == inf);
+    fs::remove(s_dir / "full.bin.tmp");
+    CHECK(s_notices.size() == 2);          // (the failed write, and that it stays on)
+    s_sent.clear();
+
+    // a write that works again is told too, and one the game repeats changes nothing on the disk
+    const fs::path again = Make("again.sky", data);
+    Give("skylander", 0, again);
+    s_notices.clear();
+    fs::create_directory(s_dir / "again.sky.tmp");
+    CHECK(SkyWrite(0, 9, Noise(16, 59)));
+    fs::remove(s_dir / "again.sky.tmp");
+    CHECK(SkyWrite(0, 10, Noise(16, 60)));
+    CHECK(s_notices.size() == 2 && s_notices[1].find("is saved now") != std::string::npos);
+    Bytes both = data;
+    Put(both, 9, Noise(16, 59)), Put(both, 10, Noise(16, 60));
+    CHECK(ReadAll(again) == both);
+    Make("again.sky", data);
+    CHECK(SkyWrite(0, 10, Noise(16, 60)));
+    CHECK(ReadAll(again) == data);
+    Take("skylander", 0);
+    s_sent.clear();
+
+    // a figure that came off may still be read for a moment, but no late write reaches the file
+    Give("skylander", 0, again);
+    Core::System::GetInstance().GetSkylanderPortal().GetStatus();
+    Take("skylander", 0);
+    uint8_t late[64] = {};
+    int taken = 0;
+    for (int i = 0; i < 8; i++)            // (at every step the portal goes through)
+    {
+        Core::System::GetInstance().GetSkylanderPortal().GetStatus();
+        Core::System::GetInstance().GetSkylanderPortal().WriteBlock(0, 9, Noise(16, 65).data(), late);
+        taken += late[1] == 0x10;
+    }
+    CHECK(taken > 0);                      // (it still answers for the figure)
+    CHECK(ReadAll(again) == data);
+    s_sent.clear();
+
+    // on and off twice while the game doesn't ask (it is paused): the portal is empty then
+    SkySettle();
+    for (int i = 0; i < 2; i++) Give("skylander", 0, again), Take("skylander", 0);
+    CHECK(SkyRead(0).empty() && SkyRead(1).empty());
+    s_sent.clear();
+
+    // more behind the figure's bytes stays there
+    Bytes tail = SkyFile(4, 0, 57, kSky + 100);
+    const fs::path longer = Make("longer.sky", tail);
+    Give("skylander", 0, longer);
+    Put(tail, 9, Noise(16, 58));
+    CHECK(SkyWrite(0, 9, Noise(16, 58)));
+    Take("skylander", 0);
+    CHECK(ReadAll(longer) == tail);
+    s_sent.clear();
+}
+
+// ---- a game that saves all the time and is killed at any moment: the file is whole, old or new
+// The one that is killed: it writes the round's number into two blocks, one after the other, until it goes
+static int Writer(const fs::path& file, int ms)
+{
+    Give("skylander", 0, file);
+    SkySettle();
+    std::thread([ms] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+#ifdef _WIN32
+        TerminateProcess(GetCurrentProcess(), 9);
+#else
+        raise(SIGKILL);
+#endif
+    }).detach();
+    for (uint8_t round = 1;; round++)
+        for (uint8_t block : { 9, 10 })
+            if (!SkyWrite(0, block, Bytes(16, round))) return 1;
+}
+static void KillTests(const std::string& self)
+{
+    const Bytes data = SkyFile(4, 0, 71);
+    int moved = 0;
+    for (int i = 0; i < 24; i++)
+    {
+        const fs::path file = Make("killed.sky", data);
+        std::string run = "\"" + self + "\" --write-until-killed \"" + U8(file) + "\" " + std::to_string(20 + i * 7);
+#ifdef _WIN32
+        run = "\"" + run + " > nul\"";
+#else
+        run += " > /dev/null";
+#endif
+        CHECK(std::system(run.c_str()) != 0);
+        const Bytes now = ReadAll(file);
+        CHECK(now.size() == data.size());
+        if (now.size() != data.size()) continue;
+        const uint8_t a = now[9 * 16], b = now[10 * 16];
+        Bytes want = data;
+        if (now != data)
+        {
+            moved++;
+            Put(want, 9, Bytes(16, a));
+            if (now[10 * 16 + 1] == b) Put(want, 10, Bytes(16, b));
+            CHECK(now == want && (a == b || (uint8_t)(b + 1) == a || a == 1));
+        }
+        Give("skylander", 0, file);         // and it goes on the portal again
+        CHECK(SaidThat("skylander 0 Bash"));
+        Take("skylander", 0);
+        s_sent.clear();
+        fs::remove(s_dir / "killed.sky.tmp");
+    }
+    CHECK(moved >= 12);                     // (the kills came while it was writing)
+}
+
+// ---- the hub's thread puts figures on and off while the game's thread asks (the thread checker looks at this one)
+static void ThreadTests()
+{
+    const fs::path a = Make("a.bin", Tag(kInf, 61)), b = Make("b.sky", SkyFile(4, 0, 62));
+    std::thread hub([&] {
+        for (int i = 0; i < 100; i++) Give("infinity", i % 9, a), Give("skylander", i % 16, b), Take("infinity", i % 9), Take("skylander", i % 16);
+    });
+    int came = 0, gone = 0;
+    for (int i = 0; i < 20000; i++)
+    {
+        uint8_t n;
+        bool went;
+        if (InfChange(n, went)) (went ? gone : came)++;
+        std::array<uint8_t, 32> reply = {};
+        auto& base = Core::System::GetInstance().GetInfinityBase();
+        base.GetPresentFigures(1, reply);
+        uint8_t sky[64] = {};
+        auto& portal = Core::System::GetInstance().GetSkylanderPortal();
+        portal.GetStatus();
+        portal.QueryBlock(0, 8, sky);
+        if (came) base.QueryBlock(n, 1, reply, 1);
+    }
+    hub.join();
+    uint8_t n;
+    bool went;
+    while (InfChange(n, went)) (went ? gone : came)++;
+    CHECK(came == 100 && gone == 100);
+    s_sent.clear();
 }
 
 static void NameTests()
@@ -408,14 +736,24 @@ static void RealPortalTests()
     CHECK(s_notices.size() == 2 && Has(s_notices[1], "Disney Infinity base couldn't be opened. Close other programs"));
 }
 
-int main()
+int main(int argc, char** argv)
 {
+    if (argc == 4 && std::string(argv[1]) == "--write-until-killed")
+    {
+        const std::string file = argv[2];
+        return Writer(fs::path(std::u8string(file.begin(), file.end())), atoi(argv[3]));
+    }
     // (a folder of its own each run: two runs at once don't meet)
     std::random_device rd;
     s_dir = FreshTestRoot("recomparch_figures_test_" + std::to_string(rd()) + std::to_string(rd()));
     CHECK(fs::is_directory(s_dir));
     SkylanderTests();
     InfinityTests();
+    OneFileOneSlotTests();
+    NoFigureTests();
+    FailedWriteTests();
+    KillTests(argv[0]);
+    ThreadTests();
     NameTests();
     RealPortalTests();
     CHECK(!Figures_Command("skylander-create 0 x"));   // (only on and off)

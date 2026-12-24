@@ -1,19 +1,25 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Tests of tools/saturn_sh2.py that need no console: which code is found, where compiled code can be entered, what is left
-to the interpreter, and that the C++ it writes compiles. What the code does is compared with the interpreter by
+to the interpreter, and that the C it writes compiles, also the way a player's PC builds it. What the code does is compared with the interpreter by
 tools/saturn_test/compare_sh2.py, which needs the built machine test.
 
   python -m unittest discover -s tools/tests -v
 """
+import contextlib
+import ctypes
+import io
 import os
 import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.join(HERE, '..'), os.path.join(HERE, '..', 'saturn_test'), HERE]
+import build_game_dll  # noqa: E402
+import build_rom_code  # noqa: E402
 import cxx_compiler  # noqa: E402
 import random_sh2  # noqa: E402
 import saturn_sh2 as S  # noqa: E402
@@ -132,12 +138,83 @@ class CompileTest(unittest.TestCase):
             image = S.read_program(random_sh2.program(3))
             texts = S.generate(image, S.find(image))
             for i, text in enumerate(texts):
-                file = os.path.join(folder, f'{i}.cpp')
+                file = os.path.join(folder, f'{i}.c')
                 with open(file, 'w', encoding='utf-8') as f:
                     f.write(text)
-                r = subprocess.run([*cxx, '-std=c++20', '-fsyntax-only', '-w', '-I', os.path.join(S.ROOT, 'runtime'), file],
+                r = subprocess.run([*cxx, '-x', 'c', '-std=gnu11', '-fsyntax-only', '-w', '-I', os.path.join(S.ROOT, 'runtime'), file],
                                    capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, r.stderr[:2000])
+
+
+def have_kit():
+    try:
+        llvm = build_game_dll.find_llvm(None)
+    except SystemExit:
+        return False
+    return all(os.path.exists(build_game_dll.tool(llvm, t)[1]) for t in ('clang', 'lld-link' if os.name == 'nt' else 'ld.lld'))
+
+
+class SatCode(ctypes.Structure):       # (runtime/saturn/sh2_code.h)
+    _fields_ = [('start', ctypes.c_uint32), ('words', ctypes.c_uint32), ('code', ctypes.POINTER(ctypes.c_uint16)),
+                ('kind', ctypes.POINTER(ctypes.c_uint8)), ('run', ctypes.c_void_p)]
+
+
+class SatLibrary(ctypes.Structure):
+    _fields_ = [('abi', ctypes.c_uint32), ('count', ctypes.c_uint32), ('pieces', ctypes.POINTER(SatCode))]
+
+
+@unittest.skipUnless(have_kit(), 'no clang and lld here')
+class KitTest(unittest.TestCase):
+    """tools/build_rom_code.py builds the library on a player's PC: no C or C++ library, no headers but clang's own."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)   # (a loaded library stays loaded)
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+        self.addCleanup(mock.patch.stopall)
+        mock.patch.dict(build_rom_code.CORES, {'core_saturn': S.CORE}).start()
+
+    def build(self, rom, n):
+        file, out, status = (os.path.join(self.dir, x) for x in ('rom.bin', f'game{n}' + ('.dll' if os.name == 'nt' else '.so'), 'status'))
+        with open(file, 'wb') as f:
+            f.write(rom)
+        said = io.StringIO()
+        with mock.patch.object(sys, 'argv', ['x', '--core', 'core_saturn', '--rom', file, '--out', out, '--status', status, '--jobs', '2',
+                                             '--work', os.path.join(self.dir, 'work')]), contextlib.redirect_stdout(said):
+            code = build_rom_code.main()
+        with open(status, encoding='utf-8') as f:
+            return code, out, said.getvalue(), f.read()
+
+    def test_library(self):
+        rom = random_sh2.program(3)
+        image = S.read_program(rom)
+        expected = S.pieces(image, S.find(image))
+        code, out, said, status = self.build(rom, 1)
+        self.assertEqual(code, 0, said)
+        self.assertTrue(status.startswith('ok '), status)
+        library = ctypes.CDLL(out)
+        library.saturn_code.restype = ctypes.POINTER(SatLibrary)
+        found = library.saturn_code().contents
+        self.assertEqual((found.abi, [found.pieces[i].start for i in range(found.count)]), (1, [p.start for p in expected]))
+        first = expected[0]
+        self.assertEqual(found.pieces[0].words, first.words)
+        self.assertEqual(found.pieces[0].code[0], image.read(first.start, 2))
+        self.assertTrue(found.pieces[0].run)
+        with open(out, 'rb') as f:
+            self.assertIn(build_rom_code.stamp('core_saturn').encode(), f.read())
+        self.assertIn('compiling 0 of', self.build(rom, 2)[2])      # the same program again
+
+    def test_no_code_at_all(self):
+        code, out, said, _ = self.build(b'\xFF' * 64, 3)
+        self.assertEqual(code, 0, said)
+        library = ctypes.CDLL(out)
+        library.saturn_code.restype = ctypes.POINTER(SatLibrary)
+        self.assertEqual(library.saturn_code().contents.count, 0)
+
+    def test_another_consoles_file_is_said(self):
+        code, _, _, status = self.build(b'\x7fELF\1\1' + bytes(60), 4)
+        self.assertEqual(code, 1)
+        self.assertIn("isn't for the Saturn", status)
 
 
 if __name__ == '__main__':

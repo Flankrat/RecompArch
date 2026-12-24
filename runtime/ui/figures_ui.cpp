@@ -67,13 +67,14 @@ void FolderNote(const fs::path& folder)
     ImGui::PopStyleColor();
 }
 
-// centred, opaque, at this size in font heights (as the Controllers window)
+// centred, opaque, at this size in font heights (as the Controllers window), and never larger than the hub's window
 void Place(float w, float h)
 {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y * 0.5f), ImGuiCond_Appearing,
                             ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * w, ImGui::GetFontSize() * h), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), vp->WorkSize);
     ImGui::SetNextWindowBgAlpha(1.0f);
 }
 

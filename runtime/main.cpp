@@ -494,15 +494,22 @@ int main(int argc, char** argv)
     // like any family below. (The pad bridge and the game's own program as a player's path were
     // retired in batch 8; the program stays only as a hidden developer option.)
     const RaFamily* libraryFamily = nullptr;
-    // A small console's game (install/rom_games.h): its family is in this program and loads the
-    // game's code library itself; the host's services are the same as a library family's
+    // A small console's game (install/rom_games.h): its family is in this program, or in a library
+    // beside it, and loads the game's code library itself; the host's services are the same as a library family's
     const RomConsole* rom = release && devFamily.empty() ? RomConsole_Of(release->gameInfo) : nullptr;
     if (!devFamily.empty())
     {
         std::string why;
         const fs::path file = fs::absolute(devFamily);
-        libraryFamily = FamilyHost_LoadLibrary(file, file.parent_path(), why);
+        libraryFamily = FamilyHost_LoadLibrary(file, file.parent_path(), why, false);   // (as a console's own library is loaded)
         if (!libraryFamily) FATAL("--family: {}", why);
+    }
+    else if (rom && *rom->library)
+    {
+        // (a console whose family is a library beside this program: install/library_consoles.h)
+        std::string why;
+        libraryFamily = FamilyHost_LoadConsole(*rom, release->gameInfo->title, why);
+        if (!libraryFamily) FATAL("{}", why);
     }
     else if (release && Game_IsExternal(release->gameInfo))
     {
@@ -562,12 +569,15 @@ int main(int argc, char** argv)
     };
     const std::string installDir = rom ? utf8Path(dataDir) : dataDir;
     game.install_dir = installDir.c_str();
-    game.disc_image = isoPath.c_str();
+    // (a console from a library beside the program gets the game's file by name; the small consoles in the program take it from
+    // the install themselves)
+    const std::string romFile = rom && *rom->library ? utf8Path(fs::path(dataDir) / kRetroGameFile) : isoPath;
+    game.disc_image = romFile.c_str();
     if (!devFamily.empty()) game.console = libraryFamily->id;
     const std::string libraryPath = !devFamily.empty() ? devFamilyCode
-                                    : libraryFamily    ? External_FamilyPath(*release->gameInfo).string()
-                                    : rom              ? utf8Path(GameDll_Path(*release->gameInfo)) : std::string();
-    game.game_code_lib = libraryPath.c_str();   // (a library family holds its game's code; a small console's game has its own)
+                                    : rom              ? utf8Path(GameDll_Path(*release->gameInfo))
+                                    : libraryFamily    ? External_FamilyPath(*release->gameInfo).string() : std::string();
+    game.game_code_lib = libraryPath.c_str();   // (an Xbox family's library holds its game's code; a small console's game has its own)
     game.family_options = otherFamily ? nullptr : &s_gcWii;   // (read only by the GameCube/Wii family)
 
     size_t familyCount = 0;

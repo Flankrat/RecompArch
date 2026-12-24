@@ -300,11 +300,13 @@ void InfinityUSB::ScheduleTransfer(std::unique_ptr<TransferCommand> command,
 
 bool InfinityBase::HasFigureBeenAddedRemoved() const
 {
+  std::lock_guard lock(m_infinity_mutex);
   return !m_figure_added_removed_response.empty();
 }
 
 std::array<u8, 32> InfinityBase::PopAddedRemovedResponse()
 {
+  std::lock_guard lock(m_infinity_mutex);
   std::array<u8, 32> response = m_figure_added_removed_response.front();
   m_figure_added_removed_response.pop();
   return response;
@@ -330,6 +332,7 @@ void InfinityBase::GetBlankResponse(u8 sequence, std::array<u8, 32>& reply_buf)
 
 void InfinityBase::GetPresentFigures(u8 sequence, std::array<u8, 32>& reply_buf)
 {
+  std::lock_guard lock(m_infinity_mutex);
   int x = 3;
   for (u8 i = 0; i < m_figures.size(); i++)
   {
@@ -360,7 +363,7 @@ void InfinityBase::GetFigureIdentifier(u8 fig_num, u8 sequence, std::array<u8, 3
 
   if (figure.present)
   {
-    memcpy(&reply_buf[4], figure.data.data(), 7);
+    figure.file->Read(0, &reply_buf[4], 7);
   }
   reply_buf[11] = GenerateChecksum(reply_buf, 11);
 }
@@ -386,7 +389,7 @@ void InfinityBase::QueryBlock(u8 fig_num, u8 block, std::array<u8, 32>& reply_bu
   }
   if (figure.present && file_block < 20)
   {
-    memcpy(&reply_buf[4], figure.data.data() + (16 * file_block), 16);
+    figure.file->Read(16 * file_block, &reply_buf[4], 16);
   }
   reply_buf[20] = GenerateChecksum(reply_buf, 20);
 }
@@ -413,22 +416,19 @@ void InfinityBase::WriteBlock(u8 fig_num, u8 block, const u8* to_write_buf,
   }
   if (figure.present && file_block < 20)
   {
-    memcpy(figure.data.data() + (file_block * 16), to_write_buf, 16);
-    figure.Save();
+    figure.file->Write(file_block * 16, to_write_buf, 16);  // (into the file at once)
   }
   reply_buf[4] = GenerateChecksum(reply_buf, 4);
 }
 
-bool InfinityBase::LoadFigure(const std::array<u8, INFINITY_NUM_BLOCKS * INFINITY_BLOCK_SIZE>& buf,
-                              File::IOFile in_file, FigureUIPosition position)
+bool InfinityBase::LoadFigure(std::shared_ptr<FigureFile> file, FigureUIPosition position)
 {
   std::lock_guard lock(m_infinity_mutex);
   u8 order_added;
 
   InfinityFigure& figure = m_figures[static_cast<u8>(position)];
 
-  figure.inf_file = std::move(in_file);
-  memcpy(figure.data.data(), buf.data(), figure.data.size());
+  figure.file = std::move(file);
   figure.present = true;
   if (figure.order_added == 255)
   {
@@ -457,10 +457,10 @@ void InfinityBase::RemoveFigure(FigureUIPosition position)
   std::lock_guard lock(m_infinity_mutex);
   InfinityFigure& figure = m_figures[static_cast<u8>(position)];
 
-  if (figure.inf_file.IsOpen())
+  if (figure.file)
   {
-    figure.Save();
-    figure.inf_file.Close();
+    figure.file->Save();  // (RecompArch: only what the game changed and couldn't be written before)
+    figure.file.reset();
   }
 
   if (figure.present)
@@ -630,17 +630,5 @@ u32 InfinityBase::Descramble(u64 num_to_descramble)
   }
 
   return ret;
-}
-
-void InfinityFigure::Save()
-{
-  if (!inf_file)
-    return;
-
-  inf_file.Seek(0, File::SeekOrigin::Begin);
-  inf_file.WriteBytes(data.data(), 0x40 * 0x05);
-  // (RecompArch: into the file at once. The same file put on again is read from the disk, and a game that
-  // ends without taking its figures off must not lose what it saved)
-  inf_file.Flush();
 }
 }  // namespace IOS::HLE::USB
