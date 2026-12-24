@@ -160,9 +160,13 @@ NATIVE(jstring, installDisc)(JNIEnv* env, jclass, jstring imagePath, jstring nam
     LocalGames_SetHubDir(Android_AppDir());
     s_progress.done = 0;
     s_progress.total = 0;   // (not its cancel: installBegin)
-    std::string id = Install_GameId(image), error;
+    // (a file of gigabytes is read through for its ID: the bar runs once for that and once for the copy)
+    std::error_code sizeError;
+    if (const uint64_t whole = fs::file_size(image, sizeError); !sizeError) s_progress.total = whole;
+    std::string id = Install_GameId(image, &s_progress.done, &s_progress.cancel), error;
     const GameRelease* r = id.empty() ? nullptr : Release_Find(id);
-    if (id.empty())
+    if (id.empty() && s_progress.cancel) error = "canceled";
+    else if (id.empty())
     {
         // (its contents say what it is, whatever it is called)
         const GameFileKind kind = GameFile_Kind(image);
