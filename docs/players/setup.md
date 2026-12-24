@@ -146,8 +146,8 @@ don't run, and packages (`.pkg`) and locked programs (`.self`, `EBOOT.BIN`) can'
 ### Wii U
 
 Homebrew only for now, as one `.rpx` file. Programs that come with a folder of files, bundles (`.wuhb`), disc images
-and bought games can't be installed yet. One of the console's two screens is shown at a time: Settings has which.
-While it is the GamePad's, a click or a finger on it is a touch.
+and bought games can't be installed yet. One screen is shown at a time: Settings has which.
+With the GamePad's, a click touches its screen.
 
 ## The red and green rows in Settings
 
