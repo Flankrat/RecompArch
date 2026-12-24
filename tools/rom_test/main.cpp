@@ -9,6 +9,7 @@
 #include "install/releases.h"
 #include "install/rom_games.h"
 #include "install/verify.h"
+#include "../test_harness/run_folder.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -144,7 +145,7 @@ static void EveryConsole()
 
 int main()
 {
-    const fs::path hub = fs::temp_directory_path() / "recomparch_rom_test";
+    const fs::path hub = NewRunFolder("recomparch_rom_test");
     std::error_code ec;
     // ---- an unfinished console stays out of the hub: not listed, its files not taken; the switch shows it (for the rest)
 #ifdef _WIN32
