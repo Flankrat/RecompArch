@@ -75,8 +75,57 @@ Area Drawable() // the target's area, cut to the scissor
     return { left, top, right, bottom };
 }
 
+// Memory as commands name it need not lie in one piece: if it doesn't, everything is meant
+void TakeAt(uint32_t location, uint32_t offset, uint64_t size, bool only_look)
+{
+    if (!g_keep || !size) return;
+    uint32_t at = Address(location, offset, size);
+    if (!at) at = 0, size = 1ull << 32;
+    only_look ? g_keep->look(at, size) : g_keep->take(at, size);
+    if (!only_look) g_memory_changes++;
+}
+
 namespace
 {
+void Mark() // the program may wait for what is written now, and look at every picture then
+{
+    if (g_keep) g_keep->mark();
+    g_memory_changes++;
+}
+// With the graphics card. False: it can't, or only parts of a colour are meant
+bool ClearByCard(uint32_t what, const Area& a)
+{
+    const uint32_t format = Reg(0, kFormat), colour = format & 31, depth = format >> 5 & 7, targets = Reg(0, kTargets);
+    CardDrawing c;
+    c.width = std::min((Reg(0, kWidth) & 0xFFFF) + (Reg(0, kWidth) >> 16), 4096u), c.height = std::min((Reg(0, kHeight) & 0xFFFF) + (Reg(0, kHeight) >> 16), 4096u);
+    c.area = a;
+    if (what & 0xF0 && targets & 15)
+    {
+        if ((what & 0xF0) != 0xF0 || (Reg(0, kColourMask) & 0x01010101) != 0x01010101 || (colour != 3 && colour != 5 && colour != 8)) return false;
+        c.small = colour == 3;
+        const uint32_t places[4] = { kColour0Place, kColour1Place, kColour2Place, kColour3Place }, offsets[4] = { kColour0Offset, kColour1Offset, kColour2Offset, kColour2Offset + 4 };
+        const uint32_t pitches[4] = { kColour0Pitch, kColour1Pitch, kColour2Pitch, kColour2Pitch + 4 };
+        for (uint32_t t = 0; t < 4; t++)
+        {
+            if (!(targets >> t & 1)) continue;
+            const uint32_t pitch = Reg(0, pitches[t]), line = c.width * (c.small ? 2 : 4);
+            const uint32_t at = Address(Reg(0, places[t]), Reg(0, offsets[t]), uint64_t(pitch) * (c.height - 1) + line);
+            if (!at || pitch < line) return false;
+            c.colour[c.colours++].place = { at, pitch };
+        }
+    }
+    if (what & 3 && (depth != 1 || what & 1)) // (16 bits of depth have no stencil)
+    {
+        if (depth != 1 && depth != 2) return false;
+        c.has_depth = true, c.deep = depth == 2;
+        const uint32_t pitch = Reg(0, kDepthPitch), line = c.width * (c.deep ? 4 : 2);
+        const uint32_t at = Address(Reg(0, kDepthPlace), Reg(0, kDepthOffset), uint64_t(pitch) * (c.height - 1) + line);
+        if (!at || pitch < line) return false;
+        c.depth_place = { at, pitch };
+    }
+    if (!c.colours && !c.has_depth) return false;
+    return g_keep->clear(c, Reg(0, kClearColour), Reg(0, kClearDepth), what & 1, what & 2);
+}
 void Clear(uint32_t what)
 {
     const uint32_t format = Reg(0, kFormat), colour = format & 31, depth = format >> 5 & 7;
@@ -84,6 +133,7 @@ void Clear(uint32_t what)
     if ((format >> 8 & 15) != 1) return Missing("clearing a swizzled target");
     const Area a = Drawable();
     if (a.left == a.right || a.top == a.bottom || TooMuch(a.right - a.left, a.bottom - a.top)) return;
+    if (g_keep && ClearByCard(what, a)) return;
 
     if (what & 0xF0)
     {
@@ -108,6 +158,7 @@ void Clear(uint32_t what)
                 if (!(targets >> t & 1)) continue;
                 const uint32_t pitch = Reg(0, target[t].pitch), base = Address(Reg(0, target[t].place), Reg(0, target[t].offset), uint64_t(pitch) * (a.bottom - 1) + uint64_t(a.right) * size);
                 if (!base) continue;
+                if (g_keep) g_keep->take(base, uint64_t(pitch) * (a.bottom - 1) + uint64_t(a.right) * size), g_memory_changes++;
                 for (uint32_t y = a.top; y < a.bottom; y++)
                     for (uint32_t x = a.left; x < a.right; x++)
                     {
@@ -122,6 +173,7 @@ void Clear(uint32_t what)
         const uint32_t size = depth == 1 ? 2 : 4, value = Reg(0, kClearDepth), pitch = Reg(0, kDepthPitch);
         const uint32_t mask = (what & 1 ? 0xFFFFFF00 : 0) | (what & 2 ? 0xFF : 0);
         const uint32_t base = Address(Reg(0, kDepthPlace), Reg(0, kDepthOffset), uint64_t(pitch) * (a.bottom - 1) + uint64_t(a.right) * size);
+        if (base && g_keep) g_keep->take(base, uint64_t(pitch) * (a.bottom - 1) + uint64_t(a.right) * size), g_memory_changes++;
         if (base && (depth == 1 || depth == 2))
             for (uint32_t y = a.top; y < a.bottom; y++)
                 for (uint32_t x = a.left; x < a.right; x++)
@@ -139,6 +191,12 @@ void Copy()
     const uint32_t length = Reg(1, 0x31C), lines = Reg(1, 0x320), format = Reg(1, 0x324), step_in = format & 255, step_out = format >> 8 & 255;
     const int32_t pitch_in = int32_t(Reg(1, 0x314)), pitch_out = int32_t(Reg(1, 0x318));
     if (!length || !lines || !step_in || !step_out || TooMuch(length / 4 + 16, lines)) return; // (starting a line takes time too)
+    if (g_keep) // (a pitch may lead backwards: then all of it)
+    {
+        const auto whole = [&](int32_t pitch, uint32_t step) { return pitch < 0 ? uint64_t(1) << 32 : uint64_t(pitch) * (lines - 1) + uint64_t(length - 1) * step + 1; };
+        TakeAt(Reg(1, 0x184), Reg(1, 0x30C), whole(pitch_in, step_in), true);
+        TakeAt(Reg(1, 0x188), Reg(1, 0x310), whole(pitch_out, step_out));
+    }
     for (uint32_t y = 0; y < lines; y++)
     {
         const uint32_t from = Address(Reg(1, 0x184), Reg(1, 0x30C) + y * uint32_t(pitch_in), uint64_t(length - 1) * step_in + 1);
@@ -169,20 +227,55 @@ void Scale()
     // "centre": a pixel's place is its middle, so half a step is added
     const int64_t half_x = origin == 1 ? step_x / 2 : 0, half_y = origin == 1 ? step_y / 2 : 0;
     if (TooMuch(uint64_t(std::min(out_w, clip_w)), uint64_t(std::min(out_h, clip_h)))) return;
-    for (int32_t y = std::max({ out_y, clip_y, 0 }); y < std::min(out_y + out_h, clip_y + clip_h); y++)
-        for (int32_t x = std::max({ out_x, clip_x, 0 }); x < std::min(out_x + out_w, clip_x + clip_w); x++)
+    TakeAt(Reg(6, 0x184), Reg(6, 0x408), uint64_t(pitch) * uint32_t(in_h) + 1, true);
+    TakeAt(Reg(3, 0x188), Reg(3, 0x30C), uint64_t(to_pitch) * uint32_t(std::max({ std::min(out_y + out_h, clip_y + clip_h), 0 })) + 1);
+    const int32_t left = std::max({ out_x, clip_x, 0 }), right = std::min(out_x + out_w, clip_x + clip_w);
+    if (left >= right) return;
+    const uint32_t wide = uint32_t(right - left);
+    static std::vector<uint32_t> places; // for each pixel of a line, which one of the picture's it shows
+    static std::vector<uint8_t> line;    // as it goes to memory
+    places.resize(wide), line.resize(size_t(wide) * size_out);
+    for (uint32_t k = 0; k < wide; k++) places[k] = uint32_t(std::clamp(int32_t((in_x + half_x + (left - out_x + int64_t(k)) * step_x) >> 20), 0, std::max(in_w - 1, 0))) * size_in;
+    const auto pixel = [=](const uint8_t* from, uint8_t* to) {
+        uint32_t p;
+        if (size_in == 2)
         {
-            const int32_t u = std::clamp(int32_t((in_x + half_x + (x - out_x) * step_x) >> 20), 0, std::max(in_w - 1, 0));
-            const int32_t v = std::clamp(int32_t((in_y + half_y + (y - out_y) * step_y) >> 20), 0, std::max(in_h - 1, 0));
-            const uint32_t from = Address(Reg(6, 0x184), Reg(6, 0x408) + uint32_t(v) * pitch + uint32_t(u) * size_in, size_in);
-            const uint32_t to = Address(Reg(3, 0x188), Reg(3, 0x30C) + uint32_t(y) * to_pitch + uint32_t(x) * size_out, size_out);
-            if (!from || !to) return;
-            uint32_t p = size_in == 2 ? From565(Read<uint16_t>(from)) : Read<uint32_t>(from);
-            if (format == 0xC || format == 0xD) p = SwapRedBlue(p);
-            if (format == 4 || format == 0xD) p |= 0xFF000000;
-            if (size_out == 2) Write<uint16_t>(to, uint16_t(To565(p)));
-            else Write<uint32_t>(to, p);
+            uint16_t two;
+            std::memcpy(&two, from, 2);
+            p = From565(Swap(two));
         }
+        else std::memcpy(&p, from, 4), p = Swap(p);
+        if (format == 0xC || format == 0xD) p = SwapRedBlue(p);
+        if (format == 4 || format == 0xD) p |= 0xFF000000;
+        if (size_out == 2)
+        {
+            const uint16_t two = Swap(uint16_t(To565(p)));
+            std::memcpy(to, &two, 2);
+        }
+        else p = Swap(p), std::memcpy(to, &p, 4);
+    };
+    int32_t made = -1; // which of the picture's lines "line" shows
+    for (int32_t y = std::max({ out_y, clip_y, 0 }); y < std::min(out_y + out_h, clip_y + clip_h); y++)
+    {
+        const int32_t v = std::clamp(int32_t((in_y + half_y + (y - out_y) * step_y) >> 20), 0, std::max(in_h - 1, 0));
+        const uint32_t line_in = Reg(6, 0x408) + uint32_t(v) * pitch, line_out = Reg(3, 0x30C) + uint32_t(y) * to_pitch + uint32_t(left) * size_out;
+        // Usually a line lies in memory in one piece, and one look is enough for all of it
+        const uint32_t in = Address(Reg(6, 0x184), line_in, uint64_t(std::max(in_w, 1)) * size_in), out = Address(Reg(3, 0x188), line_out, uint64_t(wide) * size_out);
+        if (in && out)
+        {
+            if (v != made)
+                for (uint32_t k = 0; k < wide; k++) pixel(lv2::g_memory + in + places[k], line.data() + size_t(k) * size_out);
+            made = v;
+            std::memcpy(lv2::g_memory + out, line.data(), line.size());
+            continue;
+        }
+        for (uint32_t k = 0; k < wide; k++)
+        {
+            const uint32_t from = Address(Reg(6, 0x184), line_in + places[k], size_in), to = Address(Reg(3, 0x188), line_out + k * size_out, size_out);
+            if (!from || !to) return;
+            pixel(lv2::g_memory + from, lv2::g_memory + to);
+        }
+    }
 }
 
 // ---------------------------------------------------------------- unit 5: pixels that stand among the commands
@@ -195,14 +288,16 @@ void Inline(uint32_t place, uint32_t value)
     const uint32_t x = place % width, y = place / width;
     if (x >= (out & 0xFFFF) || y >= (out >> 16)) return;
     const uint32_t at = Address(Reg(3, 0x188), Reg(3, 0x30C) + ((point >> 16) + y) * (Reg(3, 0x304) >> 16) + ((point & 0xFFFF) + x) * 4, 4);
-    if (at) Write<uint32_t>(at, value);
+    if (!at) return;
+    if (g_keep) g_keep->take(at, 4), g_memory_changes++;
+    Write<uint32_t>(at, value);
 }
 
 // ---------------------------------------------------------------- one register gets a value. False: it has to wait and will be tried again
 bool Method(uint32_t unit, uint32_t method, uint32_t value)
 {
     if (unit == 0 && method == kLabelWait) return Read<uint32_t>(kLabels + (Reg(0, kLabelOffset) & 0xFF0)) == value;
-    if (unit == 7 && method == (kShow & 0x1FFC)) return g_show(value);
+    if (unit == 7 && method == (kShow & 0x1FFC)) return Mark(), g_show(value);
     if (unit == 7 && method == (kWaitShown & 0x1FFC)) return g_all_shown();
     s_registers[unit][method / 4] = value;
     switch (unit)
@@ -210,12 +305,13 @@ bool Method(uint32_t unit, uint32_t method, uint32_t value)
     case 0:
         switch (method)
         {
-        case kReference: Write<uint32_t>(kControl + 8, value); break;
-        case kLabelWrite: Write<uint32_t>(kLabels + (Reg(0, kLabelOffset) & 0xFF0), value); break;
-        case kBackWrite: Write<uint32_t>(kLabels + (Reg(0, kBackOffset) & 0xFF0), SwapRedBlue(value)); break; // it goes the way colours go
-        case kTextureWrite: Write<uint32_t>(kLabels + (Reg(0, kBackOffset) & 0xFF0), value); break;
+        case kReference: Mark(); Write<uint32_t>(kControl + 8, value); break;
+        case kLabelWrite: Mark(); Write<uint32_t>(kLabels + (Reg(0, kLabelOffset) & 0xFF0), value); break;
+        case kBackWrite: Mark(); Write<uint32_t>(kLabels + (Reg(0, kBackOffset) & 0xFF0), SwapRedBlue(value)); break; // it goes the way colours go
+        case kTextureWrite: Mark(); Write<uint32_t>(kLabels + (Reg(0, kBackOffset) & 0xFF0), value); break;
         case kReport:
         {
+            Mark();
             const uint32_t at = kReports + (value & 0x7FF0);
             Write<uint64_t>(at, g_clock());
             Write<uint32_t>(at + 8, 0);
@@ -282,6 +378,11 @@ void Reset()
     s_registers[0][0x314 / 4] = 0x10001, s_registers[0][0x320 / 4] = 0x80068006;
     s_registers[0][0x1D60 / 4] = 0x40;
     s_return = 0;
+    // Memory the program gives back may hold a picture that is still on the card: it comes back while it can, and is forgotten
+    lv2::g_memory_given = [](uint32_t address, uint32_t size) {
+        if (g_keep) g_keep->take(address, size);
+        g_memory_changes++;
+    };
     Draw_Reset();
 }
 
@@ -291,7 +392,13 @@ bool Run()
     for (int most = 0; most < 100000; most++) // (a list that jumps to itself is how programs let it wait)
     {
         const uint32_t get = Read<uint32_t>(kControl + 4), put = Read<uint32_t>(kControl);
-        if (get == put) return did;
+        if (get == put)
+        {
+            // (it has caught up: a program that waits for that may write into pictures and textures now)
+            if (did && g_keep) g_keep->doubt();
+            g_memory_changes += did;
+            return did;
+        }
         const uint32_t at = Address(kMainMemory, get, 4);
         if (!at) return Missing("commands from memory that isn't open to it"), did;
         const uint32_t w = Read<uint32_t>(at);
