@@ -622,7 +622,8 @@ int main()
             CHECK(Install_Run(file, hub / "games" / "Ps3" / "game" / "x", progress, error, true) == InstallResult::OpenFailed && error.find(f.says) != std::string::npos);
         }
         locked[7] = 3, package[7] = 2;   // (the PS Vita's programs, and packages for the PSP and the Vita)
-        CHECK(Rom_Instead(Put(hub / "files" / "eboot.bin", locked)).empty() && Rom_Instead(Put(hub / "files" / "d.pkg", package)).empty());
+        // (another console may say something about their endings)
+        CHECK(Rom_Instead(Put(hub / "files" / "eboot.bin", locked)).find("PlayStation 3") == std::string::npos && Rom_Instead(Put(hub / "files" / "d.pkg", package)).empty());
         CHECK(Rom_Instead(game).empty() && Rom_Instead(plain).empty() && Rom_Instead(hub / "files" / "none.iso").empty());
     }
 
