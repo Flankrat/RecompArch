@@ -103,7 +103,7 @@ set(GAME_NAMES "")
 set(EXTERNAL_GAMES "")
 # the consoles of the games in this exe (recipes/<console>/<game>): parts of the program that
 # only matter for one console are left out of a build without its games (app_info.h)
-foreach(c gc wii x360 xbox vita 3ds wiiu)
+foreach(c gc wii x360 xbox)
     set(APP_HAS_${c} false)
 endforeach()
 # (the small consoles' games need no recipe: the hub plays them, runtime/install/rom_games.h)
@@ -115,7 +115,6 @@ if(GAME_COUNT GREATER 1 AND NOT ANDROID)
     set(APP_HAS_md true)
     set(APP_HAS_vb true)
     set(APP_HAS_ps1 true)
-    set(APP_HAS_ps3 true)   # (only its key file so far: Settings' row, consoles.cpp; hidden while unfinished)
     set(APP_HAS_nds true)
 else()
     set(APP_HAS_gb false)
@@ -125,7 +124,6 @@ else()
     set(APP_HAS_md false)
     set(APP_HAS_vb false)
     set(APP_HAS_ps1 false)
-    set(APP_HAS_ps3 false)
     set(APP_HAS_nds false)
 endif()
 foreach(json ${GAME_JSONS})
@@ -385,6 +383,19 @@ if(WIN32 OR LINUX)
                               runtime/install/rom_games.cpp runtime/install/rom_sets.cpp runtime/install/library_consoles.cpp
                               runtime/install/wii_key.cpp runtime/install/player_key.cpp runtime/install/key_setup.cpp runtime/install/xex_plain.cpp
                               runtime/install/player_bios.cpp runtime/install/player_key_named.cpp runtime/install/tested_games.cpp runtime/install/game_file.cpp ${GAME_REGISTRY})
+    # encrypted games of the library consoles, made readable while they are installed (runtime/install/locked_games.h). Each console's
+    # module says what a file is in every build; the decryption itself is only in one with RECOMP_PLAYER_KEYS
+    target_sources(recomp_installer PRIVATE runtime/install/locked_games.cpp runtime/install/game_licence.cpp runtime/install/ps3_plain.cpp
+                                            runtime/install/vita_plain.cpp runtime/install/wiiu_plain.cpp runtime/install/wiiu_plain_key.cpp
+                                            runtime/install/n3ds_plain.cpp runtime/n3ds/loader/n3ds_program.cpp
+                                            runtime/install/psp_plain.cpp runtime/install/psp_npdrm/npdrm.cpp)
+    if(RECOMP_PLAYER_KEYS)
+        include(cmake/psp_decrypt.cmake)   # recomp_psp_decrypt and recomp_aes
+        target_sources(recomp_installer PRIVATE runtime/install/vita_decrypt/vita_self_decrypt.cpp runtime/install/wiiu_crypto.cpp
+                                                runtime/install/n3ds_crypto.cpp)
+        target_link_libraries(recomp_installer PRIVATE recomp_psp_decrypt recomp_aes)
+    endif()
+    target_include_directories(recomp_installer PRIVATE runtime/install)
     target_include_directories(recomp_installer PUBLIC runtime)
     target_link_libraries(recomp_installer PUBLIC nod::nod_static recomp_rcheevos recomp_snes_cartridge recomp_disc)
     # recomparch_key_test: the player's console keys and Xbox 360 executables stored decrypted
@@ -486,7 +497,7 @@ if(WIN32 OR LINUX)
     # licence file (runtime/install/game_licence.h), used once at install. The steps are Vita3K's (GPL-2.0-or-later, see
     # CREDITS.md) with every key removed: runtime/install/vita_decrypt/. recomparch_vita_key_test uses made-up values,
     # licences and programs only; its _off twin is the program as RECOMP_PLAYER_KEYS=OFF builds it (nothing decrypted,
-    # nothing asked for). The program itself doesn't use the module yet: the Vita family isn't in the hub.
+    # nothing asked for).
     foreach(t recomparch_vita_key_test recomparch_vita_key_test_off)
         set(_vita_src tools/vita_key_test/main.cpp runtime/install/vita_plain.cpp runtime/install/game_licence.cpp
                       runtime/install/player_key_named.cpp runtime/install/player_key.cpp)
@@ -576,6 +587,25 @@ if(WIN32 OR LINUX)
     set_target_properties(recomparch_rom_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                               RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                               RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
+    # recomparch_locked_test: encrypted games of the library consoles from the player's file to the installed game
+    # (runtime/install/locked_games.h), with games, keys and licences made up in the test. (It brings its own list of library consoles,
+    # so it tests all of them whichever this build makes, and the Vita module's own encrypter, which the program doesn't have.)
+    add_executable(recomparch_locked_test tools/locked_test/main.cpp tools/locked_test/ps3.cpp tools/locked_test/vita.cpp
+                                          tools/locked_test/wiiu.cpp tools/locked_test/n3ds.cpp tools/locked_test/psp.cpp)
+    target_include_directories(recomparch_locked_test PRIVATE runtime/install)
+    target_link_libraries(recomparch_locked_test PRIVATE recomp_installer)
+    if(RECOMP_PLAYER_KEYS)
+        target_sources(recomparch_locked_test PRIVATE runtime/install/vita_decrypt/vita_self_decrypt.cpp)
+        target_compile_definitions(recomparch_locked_test PRIVATE RECOMP_VITA_KEY_TEST)
+        target_link_libraries(recomparch_locked_test PRIVATE recomp_psp_decrypt recomp_aes)
+    endif()
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_locked_test PRIVATE /EHsc /utf-8 /std:c++latest)
+    endif()
+    set_target_properties(recomparch_locked_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                 RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                 RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
     include(cmake/mod_deps.cmake)   # the mod libraries: recomp_archive, recomp_json, recomp_xdelta
 
@@ -1614,7 +1644,7 @@ if(WIN32 OR LINUX)
                                  runtime/game_folder.cpp runtime/config.cpp runtime/family/family_settings.cpp
                                  runtime/mods/mod_install.cpp runtime/mods/gamebanana.cpp runtime/net/http.cpp
                                  runtime/mods/patch_apply.cpp runtime/mods/image_patch.cpp runtime/mods/file_map.cpp
-                                 runtime/install/install.cpp runtime/install/xbox_disc.cpp runtime/install/wii_key.cpp
+                                 tools/mods_test/no_locked_games.cpp runtime/install/install.cpp runtime/install/xbox_disc.cpp runtime/install/wii_key.cpp
                                  runtime/install/player_key.cpp runtime/install/xex_plain.cpp runtime/install/rom_games.cpp
                                  runtime/install/rom_sets.cpp runtime/install/game_file.cpp runtime/install/library_consoles.cpp
                                  runtime/install/player_key_named.cpp ${RECOMP_PLATFORM_DIR}/http.cpp ${RECOMP_PLATFORM_DIR}/image_decode.cpp
@@ -1701,7 +1731,7 @@ elseif(ANDROID)
                            runtime/install/title_db.cpp runtime/install/tested_games.cpp
                            runtime/install/xbox_disc.cpp runtime/install/player_key.cpp runtime/install/xex_plain.cpp
                            runtime/install/player_key_named.cpp runtime/install/rom_games.cpp runtime/install/rom_sets.cpp runtime/install/library_consoles.cpp
-                           runtime/install/game_file.cpp ${GAME_REGISTRY}
+                           runtime/install/game_file.cpp runtime/install/locked_games.cpp ${GAME_REGISTRY}
                            runtime/platform/linux/sha1.cpp)
     if(RECOMP_NOD_ANDROID)
         find_package(nod REQUIRED CONFIG PATHS ${RECOMP_NOD_ANDROID} NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
@@ -2338,7 +2368,7 @@ list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/(game|hot)_dll_support[.]cpp$")
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/family/library_build[.]cpp$")
 # the Nintendo DS: a library of its own (cmake/nds.cmake), linked further below
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/nds/")
-# the Wii U's system (in preparation): only in recomparch_cafe_test so far
+# the Wii U's system: a library of its own (cmake/cafe.cmake), and recomparch_cafe_test
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/cafe/")
 if(WIN32)
     file(GLOB PLATFORM_SOURCES CONFIGURE_DEPENDS runtime/platform/win32/*.cpp)
@@ -2773,6 +2803,8 @@ endif()
 add_custom_command(TARGET RecompArch POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory ${RECOMP_OUT_DIR}/licenses
     COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/data/licenses/nod-crates.txt ${RECOMP_OUT_DIR}/licenses/nod-crates.txt
+    COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/data/licenses/ps3-libsce.txt ${CMAKE_SOURCE_DIR}/data/licenses/vita-decrypt.txt
+            ${CMAKE_SOURCE_DIR}/data/licenses/psp-decrypt.txt ${RECOMP_OUT_DIR}/licenses/
     VERBATIM)
 # a built-in game's options under their own licence (recipes/<console>/<game>/options/LICENSE,
 # e.g. Melee's Slippi codes, GPL-3.0): shipped next to the others as <game>-options-LICENSE.txt
@@ -2843,10 +2875,6 @@ include(cmake/cores.cmake)
 include(cmake/disc.cmake)
 # PlayStation discs on that reader, and their test (runtime/ps1/ps1_image.h)
 include(cmake/ps1-discs.cmake)
-# The Wii U family's library (runtime/cafe)
-if(WIN32 OR LINUX)
-    include(cmake/cafe.cmake)
-endif()
 # The Saturn family's library (runtime/saturn): on Windows and Linux it comes with cmake/library_consoles.cmake below
 if(ANDROID)
     include(cmake/saturn.cmake)

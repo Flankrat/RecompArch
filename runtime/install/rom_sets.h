@@ -14,6 +14,7 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -24,12 +25,17 @@ struct RomSet
         std::filesystem::path from;
         std::string to;          // its place in the install, with "/", UTF-8
         uint64_t size = 0;
+        bool made = false;       // not a copy of `from`: its bytes come from `read`, and may be more or fewer than `size`
     };
+    // Gives a `made` file's bytes, in pieces, to `write`, and stops when that says false; false with error: it can't
+    using Write = std::function<bool(const uint8_t*, size_t)>;
+    std::function<bool(const File&, const Write& write, std::string& error)> read;
     std::vector<File> files;     // empty: a one-file game (rom.bin)
     std::string main;            // the one the family opens
     std::vector<std::string> discs;
     std::vector<uint8_t> program;
     std::string note;            // the player should know, though it can be installed: "disc 3 of 3 is missing ..."
+    uint64_t most = 0;           // what all files together may have once the `made` ones are written (0: kInstallMaxBytes)
     uint64_t Bytes() const
     {
         uint64_t n = program.size();
@@ -45,13 +51,17 @@ std::vector<std::string> RomSet_DiscEndings();
 bool RomSet_IsDisc(const std::filesystem::path& file);
 // Reads a disc, with the game's other discs beside it. false: error says why it can't be played
 bool RomSet_ReadDisc(const std::filesystem::path& file, RomInfo& out, RomSet* set, std::string& error);
-// Reads a game folder: `file` is its main file (its CRC-32: crc) and lies `up` folders deep in it. header: the name inside the file
+// Reads a game folder: `file` is its main file (its CRC-32: crc) and lies `up` folders deep in it. header: the name inside the file.
+// leaveOut: says of a file (and its size) that it isn't part of the game: it isn't copied, and doesn't count for the ID
 bool RomSet_ReadFolder(const RomConsole& console, const std::filesystem::path& file, int up, uint32_t crc, const std::string& header, RomInfo& out,
-                       RomSet* set, std::string& error);
+                       RomSet* set, std::string& error, const std::function<bool(const std::filesystem::path&, uint64_t)>& leaveOut = {});
 // Copies everything into the new install `to`, and adds its lines to the marker's text. done counts the bytes, cancel stops it (both may
-// be null). false: error says why ("writing ...": there)
+// be null). A `made` file is stopped before a piece that would bring the install over `most` or doesn't fit on the drive.
+// false: error says why ("writing ...": there)
 bool RomSet_Copy(const RomSet& set, const std::filesystem::path& to, std::string& marker, std::atomic<uint64_t>* done, const std::atomic<bool>* cancel,
                  std::string& error);
+// The marker's lines for a new install whose files are already in `to`/folder (`main` is one of them): each is read for its CRC-32
+bool RomSet_ListInstall(const std::filesystem::path& to, const std::string& main, std::string& marker, const std::atomic<bool>* cancel, std::string& error);
 // An install's main file by its marker, "" for a one-file game; and whether all its files are there with their sizes
 std::string RomSet_MainOf(const std::filesystem::path& install);
 bool RomSet_CheckInstall(const std::filesystem::path& install, bool& missing, std::string& problem);

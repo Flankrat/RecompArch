@@ -2,6 +2,7 @@
 #include "install.h"
 #include "game_file.h"
 #include "game.h"
+#include "locked_games.h"
 #include "releases.h"
 #include "local_games.h"
 #include "rom_games.h"
@@ -51,9 +52,16 @@ static std::string PlainGameId(const char* id)
 // in gets installed); a small console's game file, of the consoles that are shown (rom_games.h
 // Rom_Endings: a hidden one's files aren't offered). (Linux's file dialog has its own list:
 // platform/linux/ui.cpp)
+std::vector<std::string> Install_Endings()
+{
+    std::vector<std::string> all = Rom_Endings();
+    for (const std::string& e : LockedGame_Endings())
+        if (std::find(all.begin(), all.end(), e) == all.end()) all.push_back(e);
+    return all;
+}
 static const std::wstring kInstallImageFilterText = [] {
     std::wstring s = L"*.iso;*.gcm;*.rvz;*.wia;*.wbfs;*.ciso;*.gcz;*.nfs;*.tgc;*.xiso;default.xex;default.xbe";
-    for (const std::string& e : Rom_Endings()) s += L";*." + std::wstring(e.begin(), e.end());   // (the endings are plain letters)
+    for (const std::string& e : Install_Endings()) s += L";*." + std::wstring(e.begin(), e.end());   // (the endings are plain letters)
     return s;
 }();
 const wchar_t* const kInstallImageFilter = kInstallImageFilterText.c_str();
@@ -350,27 +358,55 @@ InstallResult InstallRom(const fs::path& file, fs::path& dest, InstallProgress& 
     RomInfo rom;
     std::vector<uint8_t> contents;
     RomSet set;   // (a disc's or a game folder's files)
-    if (!Rom_Read(file, rom, error, &contents, &set)) return InstallResult::OpenFailed;
-    const bool one = set.files.empty();
+    const bool locked = LockedGame_Is(file);   // (made readable while it is installed)
+    // (a file of gigabytes takes a while to read through: the bar runs once for that and once for the copy)
+    std::error_code sizeError;
+    if (const uint64_t whole = fs::file_size(file, sizeError); !locked && !sizeError) progress.total = whole;
+    progress.done = 0;
+    if (locked ? !LockedGame_Read(file, 0, rom, error) : !Rom_Read(file, rom, error, &contents, &set, &progress.done, &progress.cancel))
+        return progress.cancel ? InstallResult::Canceled : InstallResult::OpenFailed;
+    if (const InstallAnswers& chosen = progress.answers; locked && chosen.title)
+    {
+        // (a disc with several games: each is a game of its own, so the ID the folder was chosen by isn't this one's)
+        const std::string disc = rom.id;
+        if (!LockedGame_Read(file, chosen.title, rom, error)) return InstallResult::OpenFailed;
+        if (Utf8(dest.filename()) == disc) dest.replace_filename(rom.id);
+        if (!chosen.titleName.empty()) rom.title = chosen.titleName;
+    }
+    const bool one = !locked && set.files.empty();
     progress.note = set.note;
     // (a reinstall: the game there has its own saves and code, which another game's file mustn't get)
-    if (const std::string there = Utf8(dest.filename()); Rom_IsId(there) && there != rom.id)
+    if (const std::string there = Utf8(dest.filename());
+        Rom_IsId(there) && there != rom.id && (!locked || progress.answers.title || !LockedGame_FindTitle(file, there, PartialDir(dest), rom, progress, error)))
     {
+        if (progress.cancel) return InstallResult::Canceled;
+        if (locked && !progress.answers.title && !error.empty()) return InstallResult::OpenFailed;   // (a key it needs to look at the disc's games)
         error = "this file is another game, or another version of this one: install it as a new game instead";
         return InstallResult::WrongVersion;
     }
     dest = OwnRomFolder(dest, rom.id);
     std::error_code ec;
     // (a large file isn't kept in memory: it is copied in pieces, and checked again on the way)
-    const uint64_t size = !one ? set.Bytes() : contents.empty() ? fs::file_size(file, ec) : contents.size();
-    if (!one && !Install_RoomFor(dest, size, error)) return size > kInstallMaxBytes ? InstallResult::OpenFailed : InstallResult::WriteFailed;
+    const uint64_t size = locked ? 0 : !one ? set.Bytes() : contents.empty() ? fs::file_size(file, ec) : contents.size();
+    if (!one && !locked && !Install_RoomFor(dest, size, error)) return size > kInstallMaxBytes ? InstallResult::OpenFailed : InstallResult::WriteFailed;
     progress.total = size;
     progress.done = 0;
     const fs::path tmp = PartialDir(dest);
     RemoveOnExit cleanup{ tmp };
     fs::create_directories(tmp / "disc", ec);
+    if (const fs::space_info room = fs::space(tmp, ec); one && contents.empty() && !ec && room.available < size)
+    {
+        error = std::format("there isn't enough room for this game: it needs {} MB, and {} MB are free on that disk", (size >> 20) + 1, room.available >> 20);
+        return InstallResult::WriteFailed;
+    }
     std::string marker = Rom_MarkerText(rom);
-    if (one ? contents.empty() && !Rom_Copy(file, tmp / kRetroGameFile, rom.id, &progress.done, &progress.cancel, error)
+    if (locked)
+    {
+        if (!LockedGame_Unlock(file, rom, tmp, marker, progress, error))
+            return progress.cancel ? InstallResult::Canceled
+                   : error.rfind("writing", 0) == 0 || error.rfind("cannot write", 0) == 0 ? InstallResult::WriteFailed : InstallResult::OpenFailed;
+    }
+    else if (one ? contents.empty() && !Rom_Copy(file, tmp / kRetroGameFile, rom.id, &progress.done, &progress.cancel, error)
             : !RomSet_Copy(set, tmp, marker, &progress.done, &progress.cancel, error))
         return progress.cancel ? InstallResult::Canceled : error.rfind("writing", 0) == 0 ? InstallResult::WriteFailed : InstallResult::OpenFailed;
     if (one && contents.empty()) marker += Rom_CheckedLine(tmp / kRetroGameFile) + "\n";   // (Rom_Copy has just checked it)
@@ -382,7 +418,7 @@ InstallResult InstallRom(const fs::path& file, fs::path& dest, InstallProgress& 
         error = "writing into " + Utf8(tmp) + " failed";
         return InstallResult::WriteFailed;
     }
-    progress.done = size;
+    progress.done = locked ? progress.total.load() : size;
     return CommitInstall(tmp, dest, error) ? InstallResult::Ok : InstallResult::WriteFailed;
 }
 
@@ -446,13 +482,21 @@ InstallResult InstallXbox(const fs::path& image, const fs::path& dest, InstallPr
 }
 }   // namespace
 
-std::string Install_GameId(const fs::path& image)
+std::string Install_GameId(const fs::path& image) { return Install_GameId(image, nullptr, nullptr); }
+
+std::string Install_GameId(const fs::path& image, std::atomic<uint64_t>* done, const std::atomic<bool>* cancel)
 {
+    if (LockedGame_Is(image))
+    {
+        RomInfo rom;
+        std::string why;
+        return LockedGame_Read(image, 0, rom, why) ? rom.id : std::string();
+    }
     if (Rom_IsFile(image))
     {
         RomInfo rom;
         std::string why;
-        return Rom_Read(image, rom, why) ? rom.id : std::string();
+        return Rom_Read(image, rom, why, nullptr, nullptr, done, cancel) ? rom.id : std::string();
     }
     std::string error;
     if (XboxDisc_Is(image))
@@ -478,8 +522,17 @@ std::string Install_NeedsKey(const fs::path& image, std::string& id, std::string
     // title ID, is never encrypted, so its ID is always there, and the key is asked for when it is installed)
     std::string error;
     RomInfo rom;
-    if (Rom_IsFile(image) ? Rom_Look(image, rom, error) : XboxDisc_Is(image) || OpenDisc(image, error)) return {};
     PlayerKey which;
+    // (the PlayStation 3's, Vita's, Wii U's, 3DS's and PSP's encrypted games: their ID and name can be read without it)
+    if (LockedGame_Is(image))
+    {
+        if (!LockedGame_NeedsKey(image, which) || PlayerKey_Have(which)) return {};
+        if (LockedGame_Read(image, 0, rom, error)) id = rom.id, title = rom.title;
+        // (the console's name as its row has it: the lists put the game under it. The key's own is a short one, "PS3")
+        const RomConsole* row = RomConsole_OfId(id);
+        return row ? row->name : PlayerKey_Info(which).console;
+    }
+    if (Rom_IsFile(image) ? Rom_Look(image, rom, error) : XboxDisc_Is(image) || OpenDisc(image, error)) return {};
     // (with the key there, a game that still asks for one needs another that can't be given)
     if (!PlayerKey_IsMissingError(error, &which) || PlayerKey_Have(which)) return {};
     if (which != PlayerKey::Wii)
@@ -494,6 +547,12 @@ std::string Install_NeedsKey(const fs::path& image, std::string& id, std::string
 
 std::string Install_OpenError(const fs::path& image)
 {
+    if (LockedGame_Is(image))
+    {
+        RomInfo rom;
+        std::string why;
+        return LockedGame_Read(image, 0, rom, why) ? std::string() : why;
+    }
     if (Rom_IsFile(image))
     {
         RomInfo rom;
@@ -507,6 +566,12 @@ std::string Install_OpenError(const fs::path& image)
 
 std::string Install_GameTitle(const fs::path& image)
 {
+    if (LockedGame_Is(image))
+    {
+        RomInfo rom;
+        std::string why;
+        return LockedGame_Read(image, 0, rom, why) ? rom.title : std::string();
+    }
     if (Rom_IsFile(image))
     {
         RomInfo rom;
@@ -523,7 +588,7 @@ std::string Install_GameTitle(const fs::path& image)
 
 bool Install_ReadDiscFile(const fs::path& image, const std::string& name, std::vector<uint8_t>& out, size_t maxSize)
 {
-    if (XboxDisc_Is(image) || Rom_IsFile(image)) return false;
+    if (XboxDisc_Is(image) || LockedGame_Is(image) || Rom_IsFile(image)) return false;
     std::string error;
     OwnedDiscHandle disc = OpenDisc(image, error);
     if (!disc) return false;
@@ -555,7 +620,7 @@ InstallResult Install_Run(const fs::path& image, const fs::path& destIn, Install
     fs::path dest = destIn;
     if (installedTo) *installedTo = dest;
     if (XboxDisc_Is(image)) return InstallXbox(image, dest, progress, error);
-    if (Rom_IsFile(image))
+    if (LockedGame_Is(image) || Rom_IsFile(image))
     {
         const InstallResult r = InstallRom(image, dest, progress, error);
         if (installedTo) *installedTo = dest;

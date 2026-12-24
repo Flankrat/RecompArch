@@ -3,6 +3,7 @@
 // (NCCH, NCSD, CIA, ticket, TMD, seeddb.bin) and of the console's key slots; no code or value from an emulator. The
 // player's file gives every value; nothing here is a key.
 #include "n3ds_plain.h"
+#include "unbuffered.h"
 #include "../n3ds/loader/sha256.h"
 #if RECOMP_PLAYER_KEYS
 #include "n3ds_crypto.h"
@@ -96,8 +97,7 @@ bool N3dsPlain_ReadSeedDb(const fs::path& file, N3dsSeeds& seeds)
     const uintmax_t size = fs::file_size(file, ec);
     if (ec || size < 16 || size > (1u << 20)) return false;
     std::ifstream f;
-    f.rdbuf()->pubsetbuf(nullptr, 0);   // (no buffer of its own, where a copy of the seeds would stay)
-    f.open(file, std::ios::binary);
+    OpenUnbuffered(f, file);
     std::vector<uint8_t> b((size_t)size);
     if (!f.read((char*)b.data(), (std::streamsize)b.size())) return false;
     const bool ok = N3dsPlain_ParseSeedDb(b, seeds);
@@ -627,7 +627,7 @@ constexpr const char* kPartName = ".recomparch-part";
 class FileSink final : public N3dsSink
 {
 public:
-    explicit FileSink(const fs::path& p) : m_path(p) {}
+    FileSink(const fs::path& p, std::atomic<uint64_t>* done, const std::atomic<bool>* cancel) : m_path(p), m_done(done), m_cancel(cancel) {}
     ~FileSink() override
     {
         Close();
@@ -648,7 +648,12 @@ public:
         m_made = m_f.is_open();
         return m_made;
     }
-    bool Write(const void* data, size_t size) override { return (bool)m_f.write((const char*)data, (std::streamsize)size); }
+    bool Write(const void* data, size_t size) override
+    {
+        if (m_cancel && *m_cancel) return false;
+        if (m_done) *m_done += size;
+        return (bool)m_f.write((const char*)data, (std::streamsize)size);
+    }
     bool Close()
     {
         if (!m_f.is_open()) return true;
@@ -661,6 +666,8 @@ public:
 private:
     fs::path m_path;
     std::ofstream m_f;
+    std::atomic<uint64_t>* m_done;
+    const std::atomic<bool>* m_cancel;
     bool m_made = false, m_noSpace = false;
 };
 
@@ -687,7 +694,8 @@ bool LoadKeys(NamedKeys& keys)
 }
 }   // namespace
 
-N3dsOpenResult N3dsPlain_Install(const fs::path& game, const fs::path& to, const std::vector<fs::path>& seedDbs)
+N3dsOpenResult N3dsPlain_Install(const fs::path& game, const fs::path& to, const std::vector<fs::path>& seedDbs, std::atomic<uint64_t>* done,
+                                 const std::atomic<bool>* cancel)
 {
     N3dsOpenResult r;
     n3ds::FileSource file(game);
@@ -718,7 +726,7 @@ N3dsOpenResult N3dsPlain_Install(const fs::path& game, const fs::path& to, const
 
     fs::path part = to;
     part += kPartName;   // written in full beside it first
-    FileSink sink(part);
+    FileSink sink(part, done, cancel);
     std::vector<std::string> missing;
     N3dsDecrypt d = N3dsPlain_DecryptFile(file, s.keys, s.seeds, sink, missing);
     if (!sink.Close() && d == N3dsDecrypt::Ok) d = N3dsDecrypt::WriteFailed;

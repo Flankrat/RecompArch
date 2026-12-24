@@ -340,6 +340,8 @@ jobs:
 
       - name: recomparch_rom_test
         run: out/recomparch_rom_test
+      - name: recomparch_locked_test
+        run: out/recomparch_locked_test
 
       - name: recomparch_v810_test
         run: out/recomparch_v810_test

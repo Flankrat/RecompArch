@@ -18,10 +18,8 @@ struct UnsupportedConsole
     const char* endings;   // its files' endings, each between spaces; discs (.iso .bin .cue) are told by their contents
 };
 inline constexpr UnsupportedConsole kUnsupportedConsoles[] = {
-    { "Wii U", " .wud .wux .wua " },
     { "Nintendo 3DS", " .3ds .cci .cxi .cia .3dsx " },
     { "PlayStation 2", " " },
-    { "PlayStation 3", " " },
     { "PSP", " .pbp " },
     { "PSP or PlayStation 2", " .cso " },   // (both consoles' discs are packed this way, and the packing hides which)
     { "PlayStation Vita", " .vpk " },

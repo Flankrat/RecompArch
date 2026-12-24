@@ -438,6 +438,21 @@ class FamilyTest(unittest.TestCase):
         self.assertEqual(status, 0, lines)
         self.assertIn("[info] instructions interpreted: 0", lines)
 
+    def test_built_as_the_hub_builds_it(self):
+        """tools/build_rom_code.py finds the console by itself (tools/library_cores) and builds its games."""
+        out = self.saves / "code" / build_game.LIBRARY
+        r = subprocess.run([sys.executable, str(ROOT / "tools/build_rom_code.py"), "--core", "core_ps3", "--rom", str(self.program), "--out", str(out),
+                            "--progress", str(self.saves / "progress"), "--status", str(self.saves / "status"), "--jobs", "4"], capture_output=True, text=True, timeout=600)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertRegex((self.saves / "status").read_text(), "^ok ")
+        sys.path.insert(0, str(ROOT / "tools"))
+        import build_rom_code
+        self.assertIn(build_rom_code.stamp("core_ps3").encode(), out.read_bytes())
+        self.flag("ends")
+        status, lines = self.play(code=out)
+        self.assertEqual(status, 0, lines)
+        self.assertIn("[info] instructions interpreted: 0", lines)
+
     def test_code_of_another_version_is_not_used(self):
         kit = self.here / "another"
         shutil.copytree(ROOT / "runtime/ps3/ppu", kit / "runtime/ps3/ppu")
