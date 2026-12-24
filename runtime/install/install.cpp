@@ -342,22 +342,27 @@ InstallResult InstallRom(const fs::path& file, fs::path& dest, InstallProgress& 
         return InstallResult::WrongVersion;
     }
     dest = OwnRomFolder(dest, rom.id);
-    progress.total = contents.size();
+    std::error_code ec;
+    // (a large file isn't kept in memory: it is copied in pieces, and checked again on the way)
+    const uint64_t size = contents.empty() ? fs::file_size(file, ec) : contents.size();
+    progress.total = size;
     progress.done = 0;
     const fs::path tmp = PartialDir(dest);
     RemoveOnExit cleanup{ tmp };
-    std::error_code ec;
     fs::create_directories(tmp / "disc", ec);
-    const std::string marker = Rom_MarkerText(rom);
+    if (contents.empty() && !Rom_Copy(file, tmp / kRetroGameFile, rom.id, &progress.done, &progress.cancel, error))
+        return progress.cancel ? InstallResult::Canceled : error.rfind("writing", 0) == 0 ? InstallResult::WriteFailed : InstallResult::OpenFailed;
+    std::string marker = Rom_MarkerText(rom);
+    if (contents.empty()) marker += Rom_CheckedLine(tmp / kRetroGameFile) + "\n";   // (Rom_Copy has just checked it)
     const std::u8string source = fs::absolute(file, ec).u8string();
-    if (!WriteFile(tmp / kRetroGameFile, contents.data(), contents.size()) ||
+    if ((!contents.empty() && !WriteFile(tmp / kRetroGameFile, contents.data(), contents.size())) ||
         !WriteFile(tmp / kReleaseMarker, marker.data(), marker.size()) ||
         !WriteFile(tmp / "disc" / "source_image.txt", source.data(), source.size()))
     {
         error = "writing into " + Utf8(tmp) + " failed";
         return InstallResult::WriteFailed;
     }
-    progress.done = contents.size();
+    progress.done = size;
     return CommitInstall(tmp, dest, error) ? InstallResult::Ok : InstallResult::WriteFailed;
 }
 
@@ -451,7 +456,7 @@ std::string Install_OpenError(const fs::path& image)
     {
         RomInfo rom;
         std::string why;
-        return Rom_Read(image, rom, why) ? std::string() : why;
+        return Rom_Look(image, rom, why) ? std::string() : why;
     }
     std::string error;
     OwnedDiscHandle disc = OpenDisc(image, error);
@@ -464,7 +469,7 @@ std::string Install_GameTitle(const fs::path& image)
     {
         RomInfo rom;
         std::string why;
-        return Rom_Read(image, rom, why) ? rom.title : std::string();
+        return Rom_Look(image, rom, why) ? rom.title : std::string();
     }
     if (XboxDisc_Is(image)) return {};
     std::string error;

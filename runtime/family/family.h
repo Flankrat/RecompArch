@@ -724,7 +724,7 @@ struct RaHost
      * the console's polling rate; they are cheap. */
     int (*pad)(const RaHost* host, uint32_t port, RaPad* out);
     int (*rumble)(const RaHost* host, uint32_t port, uint16_t low, uint16_t high);
-    int (*pointer)(const RaHost* host, uint32_t port, RaPointer* out); /* [later]          */
+    int (*pointer)(const RaHost* host, uint32_t port, RaPointer* out); /* port 0: the mouse, a finger */
     int (*body)(const RaHost* host, RaBodyFrame* out);                 /* posed bodies of the last motion_tick (revision 2), at most 2 */
     float (*action)(const RaHost* host, const char* name);             /* [later: batch 9] */
 

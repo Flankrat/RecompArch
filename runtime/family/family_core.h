@@ -66,6 +66,11 @@ void Family_StopThenEnd(void (*end)(), uint32_t limitMs);
 void Family_ApplySettings();
 // Reset to power-on: false if the family can't (the hub then restarts the game)
 bool Family_Reset();
+// A point of the game area (u, v: 0..1 across it, v down) on the picture in it, which is the largest rectangle of the
+// shape `aspect` (width / height) that fits, centred, as the compositor draws it: x, y 0..1 across the picture, y
+// down. False: beside the picture, or there is none
+bool Family_PicturePoint(float u, float v, int areaW, int areaH, float aspect, float& x, float& y);
+
 // The crash handler is about to write its report: the playing family's on_crash (if it has
 // one) flushes its log or notes what the console was doing (family.h: no allocations, no locks)
 void Family_OnCrash();
