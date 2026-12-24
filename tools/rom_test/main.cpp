@@ -570,6 +570,8 @@ int main()
             const std::string why = Install_OpenError(image);
             return Install_Run(image, hub / "games" / "Disc" / "game" / "x", progress, error, true) == InstallResult::OpenFailed && error == why &&
                    why.find("PlayStation 2 disc") != std::string::npos;
+                   Rom_Instead(image) == why &&   // (what the list of found games shows for it)
+                   why.find("PlayStation or PlayStation 2 disc") != std::string::npos && why.find(".psexe") != std::string::npos;
         };
         const fs::path files = hub / "files";
         CHECK(told(Put(files / "Disc A.iso", disc(16 * 2048, "PLAYSTATION"))));
