@@ -32,9 +32,12 @@ const RaFamily* Family_Pick(const RaFamily* const* list, size_t count, const RaH
 // `beforeStart` (the host starts its own services there: the hub's pipe, hotkeys...), then
 // starts it. Returns only if open or start failed (error set) or start returned (a family
 // that runs the game on another thread and gives the main thread back, or whose game is over);
-// if a Family_Stop is under way then, once that is done too.
+// if a Family_Stop is under way then, once that is done too. refusal: set when the family wouldn't
+// open the game (a file it doesn't know, an encrypted one, one that isn't supported yet): the
+// sentence it gave, for the player. That is an answer, not a fault of the program; it stays empty
+// when anything else went wrong.
 bool Family_Launch(const RaFamily* family, const RaHost* host, const RaGameInfo* game,
-                   void (*beforeStart)(void* ctx), void* ctx, std::string& error);
+                   void (*beforeStart)(void* ctx), void* ctx, std::string& error, std::string* refusal = nullptr);
 
 // The family playing now and its game. Until a game is open, `fallback` (set once by the
 // program: the GameCube/Wii family, the only one there was before family.h) takes the

@@ -181,7 +181,7 @@ int Probe(const RaHost*, const RaGameInfo* game)
 
 // main.cpp's former steps between "the settings are read" and "the game thread starts".
 // Failures end the process with FATAL's message, as they did there.
-RaGame* Open(const RaHost*, const RaGameInfo* game, char*, size_t)
+RaGame* Open(const RaHost*, const RaGameInfo* game, char* err, size_t errSize)
 {
     static const GcWiiOptions kNone;
     const GcWiiOptions& o = game->family_options ? *static_cast<const GcWiiOptions*>(game->family_options) : kNone;
@@ -189,7 +189,12 @@ RaGame* Open(const RaHost*, const RaGameInfo* game, char*, size_t)
     const std::string dataDir = game->install_dir ? game->install_dir : "";
 
     std::string error;
-    if (!Region_Select(gameId, error)) FATAL("{}", error);
+    if (!Region_Select(gameId, error))
+    {
+        // (its code isn't built, or not for this program or release: an answer for the player)
+        std::snprintf(err, errSize, "%s", error.c_str());
+        return nullptr;
+    }
     CrashReport_SetGame(Region_Current(), dataDir);
 
     const auto modFolders = Mods_Roots(g_config.modsDir);
