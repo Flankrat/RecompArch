@@ -281,7 +281,10 @@ class FamilyTest(unittest.TestCase):
             self.assertFalse(any(line.startswith("notice: The game's save") for line in lines), lines)       # (another file)
             with open(self.place('once.bin'), 'rb'):
                 lines = self.play(f'pad 5 {DOWN:x}\nstop 8\n')
-            self.assertEqual(sum(line.startswith("notice: The game's save") for line in lines), 1, lines)
+                self.assertEqual(sum(line.startswith("notice: The game's save") for line in lines), 1, lines)
+                # still held at the next start: the program gets the newer one, and it stays
+                lines = self.play('stop 5\n')
+                self.assertTrue(any("still can't take its place" in line for line in lines), lines)
         old = self.saved('once.bin')
         self.assertEqual(len([n for n in os.listdir(os.path.dirname(self.place('x'))) if '.unsaved-' in n]), 1)
         self.assertIn('[vita] the save once.bin from last time is in its place now', self.play('stop 5\n'))
@@ -373,7 +376,7 @@ class FamilyTest(unittest.TestCase):
     def test_names_its_files(self):
         """Every file the build step names is there, and none is missing that it includes or imports"""
         top = os.path.join(TOOLS, '..')
-        named = set(core_vita.CORE['files'])
+        named = {*core_vita.CORE['files'], 'runtime/cpu/game_dll_stack_probe.h'}
         for name in named:
             self.assertTrue(os.path.isfile(os.path.join(top, name)), name)
         used = {os.path.relpath(m.__file__, top).replace(os.sep, '/') for m in list(sys.modules.values())

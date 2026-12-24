@@ -240,7 +240,7 @@ std::shared_ptr<Unfinished> MakeCopy(K& k, const Place& at, bool begin)
     way->target = at.path, way->copy = folder / std::to_string(sys.nextCopy++);
     way->openedAt = way->changedAt = way->placedAt = k.Cycles();
     way->grows = begin || !fs::exists(at.path, error);
-    if (begin && !fs::copy_file(at.path, way->copy, fs::copy_options::overwrite_existing, error)) return nullptr;
+    if (begin && !fs::copy_file(at.Now(), way->copy, fs::copy_options::overwrite_existing, error)) return nullptr;
     if (FILE* const f = begin ? nullptr : SaveFile_Open(way->copy, "wb")) std::fclose(f);
     else if (!begin) return nullptr;
     way->changed = !begin;
@@ -250,6 +250,12 @@ std::shared_ptr<Unfinished> MakeCopy(K& k, const Place& at, bool begin)
 void LetGo(K::System& sys, const std::shared_ptr<Unfinished>& way)
 {
     if (!way || --way->open) return;
+    if (!way->gone && way->changed && !way->failed)     // an earlier one that waits for its place is out of date now
+        std::erase_if(sys.unfinished, [&](const auto& other)
+        {
+            std::error_code error;
+            return other != way && other->tries && other->target == way->target && (fs::remove(other->copy, error), true);
+        });
     if (Settle(sys, *way)) std::erase(sys.unfinished, way);
     else way->tries = 1;            // (its copy goes on speaking for it, and KeepFiles tries again)
 }
@@ -273,12 +279,13 @@ uint32_t Open(K& k, C& c)
     if (!at.Nothing() && !at.IsFile()) return kNoAccess;                // (a pipe or a device of the PC's)
     if (at.IsFile() && create && flags & kOnlyNew) return kExists;
     const bool empty = at.Nothing() || flags & kEmpty;
-    std::shared_ptr<Unfinished> way = write ? at.way : nullptr;
+    // (one that waits for its place is whole: it isn't written to, but copied once more)
+    std::shared_ptr<Unfinished> way = write && at.way && !at.way->tries ? at.way : nullptr;
     if (write && !way)
     {
         std::error_code error;
         if (at.Nothing() ? !fs::is_directory(at.path.parent_path(), error) : false) return kNoFile;         // (as the PC itself would say)
-        if (empty || fs::file_size(at.path, error) <= kTooLongToCopy)
+        if (empty || at.way || fs::file_size(at.path, error) <= kTooLongToCopy)
             if (!(way = MakeCopy(k, at, !empty))) return at.Nothing() ? kNoFile : kNoAccess;
     }
     FILE* const f = SaveFile_Open(way ? way->copy : at.Now(), !write ? "rb" : empty ? "w+b" : "r+b");
@@ -549,7 +556,14 @@ void VitaKernel::System::RecoverFiles()
             const std::u8string name = found.save.filename().u8string(), file = found.file.filename().u8string();
             const std::string text(name.begin(), name.end());
             if (found.state == SaveFileFound::Restored) Say("[vita] the save " + text + " from last time is in its place now\n");
-            else if (found.state == SaveFileFound::Waiting) Lost(*this, "The newer " + text + " from last time still can't take its place: another program holds the old one.");
+            else if (found.state == SaveFileFound::Waiting)
+            {
+                // the program reads the newer one, and each beat tries again to put it in its place
+                auto way = std::make_shared<Unfinished>();
+                way->target = found.save, way->copy = found.file, way->changed = true, way->tries = 1;
+                unfinished.push_back(way);
+                Lost(*this, "The newer " + text + " from last time still can't take its place: another program holds the old one. The game gets the newer one.");
+            }
             else Say("[vita] a kept save isn't used, " + text + " has changed since: " + std::string(file.begin(), file.end()) + "\n");
         }
 }
@@ -590,6 +604,11 @@ void VitaKernel::System::EndFiles(bool keep)
     {
         if (!keep && !way->lasting && !way->tries) way->gone = true;
         if (Settle(*this, *way)) continue;
+        if (SaveFile_IsHelper(way->copy))       // (kept by an earlier run, under the name RecoverFiles looks for: it stays as it is)
+        {
+            if (MoveOver(way->copy, way->target, 500)) ForgetRemoved(*this, way->target);
+            continue;
+        }
         // It is whole and has no place: it stays beside the old one, and RecoverFiles puts it there at the next start
         std::string why;
         SaveFileOptions options;
