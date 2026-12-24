@@ -42,7 +42,7 @@ Which files work depends on the console; its page has the list:
 1. **Install.** Click the game, then **Install**. This usually takes a minute or two. Afterwards
    the disc image isn't needed for playing.
 2. **Build.** Open the game's **Properties** and press the build button. You do this once per
-   game. See [What "building" a game means](building.md).
+   game. See [What "building" a game means](building.md). A Nintendo DS game needs no build.
 3. **Play.** Click the game, then **Play**. Double-clicking works too.
 
 While a game plays, the buttons at the top change to **Pause**, **Stop**, **Reset** and

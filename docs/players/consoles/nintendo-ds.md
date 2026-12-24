@@ -5,7 +5,7 @@
 | **Works on** | Windows and Linux. Not on Android yet |
 | **Your game as** | One file, `.nds`, up to 512 MB |
 | **Key or system file** | None: RecompArch brings its own replacements |
-| **Building** | Under a minute for small games, longer for big ones. Once |
+| **Building** | Not needed: the game plays right after you install it |
 | **New games** | Any DS game can be tried, if its file isn't encrypted. Games only for the DSi don't work |
 
 This console is new in RecompArch and still experimental, tested mostly with free homebrew. If a game does
@@ -33,6 +33,8 @@ save. When you start a game whose save has changed, a copy goes into `save_backu
 
 * The settings named here are this console's own: right-click the game, **Properties**, **Settings**, under
   **Nintendo DS only**.
+* **Use the game's compiled code** is off. If you turn it on, the game has to be built first. That takes long for
+  a big game, up to half an hour, and it isn't faster yet. Your saves are the same either way.
 * Both screens are shown in one picture, the upper one above the lower one.
 * If a game doesn't find its save, or RecompArch says that it can't tell the kind, choose it yourself:
   **Save memory**. The save is copied first.
