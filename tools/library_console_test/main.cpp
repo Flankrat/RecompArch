@@ -68,7 +68,12 @@ int main()
     Check(fs::create_directory(folder), "a new folder of its own");
     std::ofstream(folder / file("recomparch_cut"), std::ios::binary) << "MZ no library";
     s = Sentence(folder, "recomparch_cut");
-    Check(s.find(file("recomparch_cut") + " can't be used: ") != std::string::npos && s.find("could not be loaded") != std::string::npos, "a damaged file: " + s);
+    Check(s.find(file("recomparch_cut") + " can't be used: ") != std::string::npos && s.find(" is damaged (") != std::string::npos, "a damaged file: " + s);
+    // the good library cut in half: Linux' loader alone may take one (platform/library_check.h)
+    fs::copy_file(libs / file("recomparch_test_good"), folder / file("recomparch_half"));
+    fs::resize_file(folder / file("recomparch_half"), fs::file_size(libs / file("recomparch_test_good")) / 2);
+    s = Sentence(folder, "recomparch_half");
+    Check(s.find(file("recomparch_half") + " can't be used: ") != std::string::npos && s.find("part of the file is missing") != std::string::npos, "half a library: " + s);
     std::error_code ec;
     fs::remove_all(folder, ec);
     std::printf("%d checks, %d failed\n", s_checks, s_failed);

@@ -5,6 +5,7 @@
 #include "nds/nds_console.h"
 #include "nds/nds_family.h"
 #include "nds/nds_game_library.h"
+#include "../test_harness/half_library.h"
 #include "nds/nds_save.h"
 
 #include <algorithm>
@@ -543,6 +544,16 @@ static void SetEnv(const char* name, const char* value)
 
 static void Family(const fs::path& folder)
 {
+#ifndef __APPLE__
+    {   // a game's library that was cut short: refused with a reason, and nothing of it is touched
+        std::string error;
+        const fs::path half = folder / "half.lib";
+        CHECK(HalfLibrary(half), "half a library");
+        const std::u8string name = half.u8string();
+        CHECK(!NdsGameLibrary::Load(std::string(name.begin(), name.end()), error) && error.find("damaged (part of the file is missing)") != std::string::npos,
+              "half a library: \"%s\"", error.c_str());
+    }
+#endif
     CHECK(!Nds_Family(RA_FAMILY_ABI + 1), "a newer host was accepted");
     const RaFamily* f = Nds_Family(RA_FAMILY_ABI);
     CHECK(f, "no family");

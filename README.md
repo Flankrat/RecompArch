@@ -421,9 +421,11 @@ default as in Dolphin. A code the build can't switch while playing is left out.
 
 ## Crash reports
 
-When a GameCube or Wii game program ends abnormally it saves a crash report in
+When the program or a game it plays ends abnormally it saves a crash report in
 `crash_reports/<program>_<date>_<time>_<kind>/` next to it, and the error box says where.
-Attach that folder to a bug report: it holds nothing from the game itself.
+Attach that folder to a bug report: it holds nothing from the game itself. It names the game by its title as it
+stands in your library, its console and its ID; your account's name is taken out of the title. The logs in it do
+show folders and the names of files; your own user folder is written as `~` there.
 
 * **crash**: the program itself faulted. **fatal**: an error it can't go on from (including
   the game's own panic/fatal messages). **hang**: no new frame for about 6 seconds (the game
@@ -436,7 +438,7 @@ Attach that folder to a bug report: it holds nothing from the game itself.
   crash on Windows a small `minidump.dmp` (the program's threads with their stacks and
   registers, and the names of the loaded files; no other memory). In the text files your
   user folder is written as `~`, and your user name, your computer's name and the name of
-  anybody else's user folder as `<user>`. In the minidump, files are named without their folders
+  anybody else's user folder as `<user>`; inside a longer word such a name can remain. In the minidump, files are named without their folders
   (Windows' own excepted), and your user folder, user name and computer name are blanked
   wherever they are found. The stacks are copied as they were, so a cut-off piece of a name,
   a name inside a longer word, or a very short name on its own, can remain.
