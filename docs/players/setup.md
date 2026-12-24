@@ -131,11 +131,13 @@ console's system. The first memory card is kept in the game's `saves/` folder; t
 Homebrew only: a readable program file that ends in `.elf`. No firmware, no key. Commercial games
 don't run, and packages (`.pkg`) and locked programs (`.self`, `EBOOT.BIN`) can't be installed. More in the
 [PlayStation 3 guide](consoles/playstation-3.md).
+
 ### Wii U
 
 Homebrew only for now, as one `.rpx` file. Programs that come with a folder of files, bundles (`.wuhb`), disc images
 and bought games can't be installed yet. The GamePad's touch screen doesn't work in the hub yet, and one screen is
 shown at a time: Settings has which.
+
 ## The red and green rows in Settings
 
 You'll see key file rows in two places: the **Key files** window (first start, or **Options >
