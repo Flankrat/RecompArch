@@ -27,7 +27,10 @@ inline bool IsDreamcast(const uint8_t* rom, size_t size, std::string& title)
 inline const LibraryConsole kLibraryConsole_dc = {
     .rom = { .console = "dc", .name = "Dreamcast", .core = "core_dc", .family = "dc", .idPrefix = "DC", .extensions = ".elf",
              .pads = 4, .color = { 0.90f, 0.50f, 0.20f }, .recognise = IsDreamcast, .unfinished = true, .starts = DreamcastStart,
-             .library = "recomparch_dreamcast" },
+             .library = "recomparch_dreamcast",
+             // (dc_family.cpp ReadPads())
+             .buttons = "the D-pad and left stick are the console's own. A, B, X, Y and Start are the buttons of the same names, "
+                        "and the triggers or shoulder buttons are the triggers." },
     .files = "ELF",
     .noSystemFiles = "None needed: RecompArch has its own start-up program, system calls and font.",
     .settings = kDcSettings, .settingCount = std::size(kDcSettings),
