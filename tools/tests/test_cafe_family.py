@@ -12,6 +12,7 @@ import os
 import random
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -278,6 +279,84 @@ def busy_game_file():
     a.jump(m.b, 'again')
     a.label('leave')
     a.call('ProcUIShutdown', 'proc_ui')
+    a.code(m.li(3, 5))
+    a.call('exit')
+    a.leave()
+    a.file.entry = m.TEXT + a.labels['main']
+    return a.build()
+
+
+def small_things_game_file():
+    """Says what a few small functions of the console answer, then asks for the console's menu, twice, and leaves when told to."""
+    a = game.Assembler()
+    a.data('in', b'\x01\x02\x03\x04')
+    a.data('out', b'\0' * 4)
+    a.data('setting', b'cafe.nonsense'.ljust(0x54, b'\0'))
+    a.data('language', b'cafe.language'.ljust(0x4C, b'\0') + struct.pack('>2I', 4, 0))
+    a.data('says', '%s %x\n')
+    for name in ('turned', 'nonsense', 'known', 'menu', 'left'):
+        a.data(name, name)
+
+    def say(name):                               # and r5
+        a.address(3, 'says')
+        a.address(4, name)
+        a.call('OSReport')
+    a.label('nothing to save')
+    a.code(m.BLR)
+    a.enter('main', 31)
+    a.address(3, 'nothing to save')
+    a.call('ProcUIInit', 'proc_ui')
+    a.address(3, 'out')
+    a.address(4, 'in')
+    a.code(m.li(5, 1), m.li(6, 2))               # one word, its four bytes turned round
+    a.call('DMAECopyMem', 'dmae')
+    a.address(5, 'out')
+    a.code(m.lwz(5, 0, 5))
+    say('turned')
+    for setting, name in (('setting', 'nonsense'), ('language', 'known')):
+        a.code(m.li(3, 1), m.li(4, 1))
+        a.address(5, setting)
+        a.call('UCReadSysConfig')
+        a.code(m.mr(5, 3))
+        say(name)
+    for _ in range(2):
+        a.call('SYSLaunchMenu', 'sysapp')
+        a.code(m.mr(5, 3))
+        say('menu')
+    a.label('again')
+    a.code(m.li(3, 1))
+    a.call('ProcUIProcessMessages', 'proc_ui')
+    a.code(m.cmpwi(3, EXIT))
+    a.jump(m.beq, 'leave')
+    a.code(m.cmpwi(3, RELEASING))
+    a.jump(m.bne, 'wait')
+    a.call('ProcUIDrawDoneRelease', 'proc_ui')
+    a.label('wait')
+    a.code(m.li(3, 0), m.lis(4, 15))
+    a.call('OSSleepTicks')
+    a.jump(m.b, 'again')
+    a.label('leave')
+    a.code(m.li(5, 0))
+    say('left')
+    a.call('ProcUIShutdown', 'proc_ui')
+    a.code(m.li(3, 5))
+    a.call('exit')
+    a.leave()
+    a.file.entry = m.TEXT + a.labels['main']
+    return a.build()
+
+
+def missing_function_game_file(calls):
+    """Has a function that the console doesn't have, and calls it if it is to."""
+    a = game.Assembler()
+    a.data('went on', 'went on\n')
+    a.enter('main')
+    if not calls:
+        a.jump(m.b, 'past it')
+    a.call('NoConsoleHasThis')
+    a.label('past it')
+    a.address(3, 'went on')
+    a.call('OSReport')
     a.code(m.li(3, 5))
     a.call('exit')
     a.leave()
@@ -611,6 +690,7 @@ class FamilyTest(unittest.TestCase):
             os.makedirs(os.path.join(folder, content))
             with open(os.path.join(folder, content, 'hello.txt'), 'w', encoding='ascii') as out:
                 out.write('from ' + name)
+        os.makedirs(os.path.join(folder, 'meta', 'meta.xml'))        # (no file: that must not end the program)
         library = os.path.join(folder, "the game's code" + ('.dll' if game.WINDOWS else '.so'))
         whole = os.path.basename(os.path.dirname(file)) == 'code'
         self.assertIsNone(cafe_library.build(folder if whole else file, library, os.path.join(folder, 'work'), stamp='made by a test'))
@@ -640,6 +720,10 @@ class FamilyTest(unittest.TestCase):
                     self.assertIn('the pad shook: 1', lines)
                     self.assertIn('[info] the game ended itself (5)', lines)
                     self.assertEqual(any('everything is interpreted' in line for line in lines), compiled == '0', lines)
+            # the television is shown: there is nothing to touch on it
+            status, lines = self.play(f'--code={library}', '--set=screen=tv', '--touch=1:0.5,-0.5', '--seconds=2', image=file)
+            self.assertEqual(status, 0, lines)
+            self.assertFalse([line for line in lines if '] touched ' in line and not line.endswith('touched 0 0')], lines)
 
     def test_a_program_whose_content_folder_is_missing_says_so(self):
         file, library = self.players_program('alone', 'rom.bin', None)
@@ -1048,6 +1132,32 @@ class FamilyTest(unittest.TestCase):
             status, lines = self.play('--stop-early=loading')
             self.assertEqual(status, 0, lines)
             self.assertIn('[info] the game ended itself (5)', lines)     # (it was told, and left: not ended by force)
+
+    def built(self, name, content):
+        """Builds a made-up game; its image."""
+        with open(os.path.join(self.here, name + '.rpx'), 'wb') as out:
+            out.write(content)
+        build_cafe_game.main([os.path.join(self.here, name + '.rpx'), '--out', os.path.join(self.here, name)])
+        return os.path.join(self.here, name, 'cafe_image.bin')
+
+    def test_small_functions_and_the_way_to_the_menu(self):
+        status, lines = self.play(image=self.built('small things', small_things_game_file()))
+        self.assertEqual(status, 0, lines)
+        said = [line.split('] ', 2)[-1] for line in lines if '[OSConsole]' in line]
+        self.assertEqual(said, ['turned 4030201', 'nonsense ffdffff7', 'known 0', 'menu 0', 'menu 0', 'left 0'], lines)
+
+    def test_a_function_that_is_missing(self):
+        for compiled in '10':
+            with self.subTest(compiled=compiled):
+                status, lines = self.play(f'--set=compiled={compiled}', image=self.built('calls it', missing_function_game_file(True)))
+                self.assertEqual(status, 1, lines)
+                told = [line for line in lines if line.startswith('[notice]')]
+                self.assertEqual(len(told), 1, lines)
+                self.assertIn("This game uses NoConsoleHasThis of the console's coreinit library, which RecompArch doesn't have yet.", told[0])
+                self.assertFalse(any('went on' in line for line in lines), lines)
+                status, lines = self.play(f'--set=compiled={compiled}', image=self.built("doesn't call it", missing_function_game_file(False)))
+                self.assertEqual(status, 0, lines)
+                self.assertTrue(any('went on' in line for line in lines), lines)
 
     def test_why_a_game_failed_is_said(self):
         with open(os.path.join(self.here, 'fails.rpx'), 'wb') as out:
