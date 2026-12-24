@@ -44,6 +44,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `RunCommands` in `runtime/gx/gx_fifo.cpp` | `VideoCommon/OpcodeDecoding.h` (`Callback`, `detail::RunCommand`, `RunCommand`, `Run`), `OpcodeDecoding.cpp` (`RunCallback`) (commit 44f6a70) | ported (the command decode loop with a callback class), kept close to Dolphin's text; the callback feeds RecompArch's register loads, display lists and draws, a command split across two bursts is left for the next one, and unknown opcodes end the burst. The file lists its changes |
   | `runtime/gx/ubershader.cpp` | `VideoCommon/UberShaderPixel.cpp`, `UberShaderVertex.cpp`, `UberShaderCommon.cpp`; `ShaderCache.cpp` (hybrid mode) | follows: ubershaders reading the GX state from constants, and drawing with them while specialized shaders compile (Dolphin's Hybrid / Exclusive Ubershaders) |
   | `runtime/gx/native_shader.cpp` | `VideoCommon/Spirv.cpp` (`CompileShaderToSPV`) (commit 413bd3d) | adapted: GLSL to SPIR-V with glslang for the Vulkan backend's native shaders |
+  | `runtime/ps3/rsx/card/card_vulkan.cpp` (one function, `Program`) | the same | the way glslang is called, after `native_shader.cpp`: the PlayStation 3's small programs to SPIR-V |
   | `runtime/gx/shader_language.cpp`, `.h` | `VideoBackends/Vulkan/ShaderCompiler.cpp` (`SHADER_HEADER`), `VideoBackends/OGL/ProgramShaderCache.cpp` (`CreateHeader`) (commit 413bd3d) | follows: one generator for HLSL and GLSL, with a header that defines HLSL's type and function names for GLSL |
   | `runtime/gx/gfx_opengl.cpp` (shader workers), `Window_GLCreateSharedContext` in `runtime/platform/win32/window.cpp`, `linux/window.cpp` | `VideoBackends/OGL/ProgramShaderCache.cpp` (`SharedContextAsyncShaderCompiler`, `glFinish` before a program goes back), `Common/GL/GLInterface/WGL.cpp` (`CreateSharedContext`, `CreatePBuffer`) (commit 44f6a70) | follows: OpenGL programs compiled and linked on worker threads, each with a context sharing the main one's objects; on Windows a 1x1 pbuffer as its surface |
   | `runtime/gx/fifo_record.cpp` | `Core/FifoPlayer/FifoRecorder.cpp`, `FifoPlayer.cpp` (`LoadRegisters`) | follows: recording the command stream with the GP state and the RAM it reads, and putting the registers back through the GP (but the ones that start something) before playing it; the file format is RecompArch's own |
@@ -154,6 +155,19 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
 
     Not used: PPSSPP's `PrxDecrypter.h` (its header says GPL version 2.0 without "or later"), libkirk's `SHA1.c`/`SHA1.h` (no
     licence statement of their own), `amctrl.c` (encrypted game data and downloads; it states no licence either), and every key table.
+  - **PS3 programs, downloads and locked disc images with the player's own files** (`runtime/install/ps3_plain.cpp`,
+    `ps3_plain.h`, `ps3_aes.h`; decryption only with `RECOMP_PLAYER_KEYS=ON`; owner's decision of Dec 23 2026): written in C++
+    after the SELF/SPRX, NPDRM, .rif/act.dat and .rap layouts and steps of [libsce](https://github.com/LittleBigRefresh/libsce)
+    (LittleBigRefresh, MIT, Zig, commit a21647b: `src/certified_file.zig`, `Self.zig`, `sce.zig`, `npdrm_keyset.zig`,
+    `unself.zig`). libsce keeps every key outside its code, in two JSON files; those files are not used or copied. A script
+    read them in memory for the NAMES and sizes of the values only (`ps3_key_names.inc`); the values come by those names from
+    the player's key file `keys/ps3.key`. The steps of the .rap licence's five rounds (a permutation-ordered XOR, chain and
+    128-bit subtraction with borrow) are libsce's; the code, here and in the test, is written in our own form. AES
+    written from FIPS-197 (the S-box computed from its definition in section 5.1.1: the inverse by exponentiation, then
+    equation 5.1), inflate from RFC 1950/1951 (structured like zlib's puff.c by Mark Adler, zlib licence), the disc layer's
+    sector layout from public descriptions. RPCS3's code was not read. libsce's vendored `aes/aes.c` (PolarSSL,
+    GPL-2.0-or-later) is not used.
+    Notice: `data/licenses/ps3-libsce.txt`.
 - **[JPCSP](https://github.com/jpcsp/jpcsp)** (GPL-3.0-or-later): PSP downloaded games with the player's own files
   (`runtime/install/psp_npdrm/npdrm.cpp`, `runtime/install/psp_npdrm.h`): the BB MAC and BB cipher of
   `src/jpcsp/crypto/AMCTRL.java`, `PGD.java`'s `DecryptPGD` and `DRM.java`'s licence-file / act.dat steps
@@ -214,13 +228,13 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   `motion_service.*`); no FRR code is in `cores/`, `family.h` or `recipes/`. Nothing comes from
   the "No Kinect Patch".
 - **[melonDS](https://github.com/melonDS-emu/melonDS)** by Arisotura and the melonDS team
-  (GPL-3.0-or-later): the base of the Nintendo DS support in preparation (not in the program yet).
+  (GPL-3.0-or-later): the base of the Nintendo DS support.
   Its files keep their names, copyright and licence headers; a changed one says so right below its
   header (commit 068ef39). The melonDS team has no part in RecompArch and doesn't support it.
 
   | RecompArch | melonDS (`src/...`) | How |
   |---|---|---|
-  | `runtime/nds/melonds/` (the console: both processors, memory, 2D and 3D pictures, sound, cartridge, touch, clock) | the same names in `src/`, and `freebios/` | taken as they are; in 21 files the parts for the Nintendo DSi, the encryption of cartridges, a real console's wireless calibration, the driver for an SD card, the "SNES Gaussian" sound option or an unused include are left out, or RecompArch's own save chip (`runtime/nds/nds_save.*`) answers. `README.txt` there lists what else is left out. In `ARM.cpp`, `ARMJIT.h`, `CP15.cpp` and `NDS.cpp` a small hook lets code compiled ahead of time (`runtime/nds/nds_code_hook.h`) run in place of the interpreter and hear of writes to code |
+  | `runtime/nds/melonds/` (the console: both processors, memory, 2D and 3D pictures, sound, cartridge, touch, clock) | the same names in `src/`, and `freebios/` | taken as they are; in 21 files the parts for the Nintendo DSi, the encryption of cartridges, a real console's wireless calibration, the driver for an SD card, the "SNES Gaussian" sound option or an unused include are left out, or RecompArch's own save chip (`runtime/nds/nds_save.*`) answers. `README.txt` there lists what else is left out. In `ARM.cpp`, `ARMJIT.h`, `CP15.cpp` and `NDS.cpp` a small hook lets code compiled ahead of time (`runtime/nds/nds_code_hook.h`) run in place of the interpreter and hear of writes to code. In `NDS.cpp` the lock on the lower part of the second processor's BIOS isn't applied to the free one, whose division never ended with it |
   | `tools/nds_recomp.py` (the time of each instruction; the cases in which the two processors differ) | `ARM.h`, `ARM.cpp` (`AddCycles_*`) (commit 068ef39) | follows: these times, in code of RecompArch's own |
   | `runtime/nds/nds_platform.cpp` | `Platform.h` | written new to its declarations |
   | `tools/arm/v5te.py` (BKPT raises the undefined instruction exception; LDRD into its own base register keeps the loaded value) | `ARM_InstrTable.h`, `ARMInterpreter_LoadStore.cpp` (`A_LDRD`) (commit 068ef39) | follows: these two behaviours, in code of RecompArch's own |
@@ -254,6 +268,9 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `runtime/cafe/cafe_files.cpp` | `Cafe/IOSU/fsa/iosu_fsa.cpp`, `Cafe/Filesystem` | follows: the answers a game gets, the most files open at once, the free space it is told; written new |
   | `runtime/cafe/cafe_loader.cpp`, `cafe_start.cpp` | `Cafe/OS/RPL/rpl.cpp` (the names of its functions), `Cafe/HW/MMU/MMU.cpp`, `coreinit.cpp` | follows: the console's memory areas, the order in which coreinit gets ready; written new |
 
+- **[wudd](https://github.com/wiiu-env/wudd)** by Maschell (Copyright (C) 2016-2021, GPL-3.0-or-later): the layout of
+  Wii U disc images and titles, and how a disc's encrypted tables are read, follow its source (commit f06ecbfc);
+  rewritten in `runtime/install/wiiu_plain.cpp`.
 - **[Mednafen](https://mednafen.github.io)** by the Mednafen Team (GPL-2.0-or-later): the reference
   for the Sega Saturn. Files taken from it keep its copyright and licence header, with a note of
   what was changed. So far (version 1.32.1, `src/ss`):
@@ -366,7 +383,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
 | [libfreenect](https://github.com/OpenKinect/libfreenect) by the OpenKinect contributors (0.7.5; inside `recomparch_kinect`, Windows, Linux) | a real Kinect for Xbox 360 (its cameras), when a player chooses one for a game | Apache-2.0 option of its Apache-2.0 OR GPL-2.0 licence |
 | [libfreenect2](https://github.com/OpenKinect/libfreenect2) by the OpenKinect contributors (0.2.1, CPU depth pipeline; inside `recomparch_kinect`, Windows, Linux) | a real Kinect for Xbox One (its cameras), when a player chooses one for a game | Apache-2.0 option of its Apache-2.0 OR GPL-2.0 licence |
 | [stb_image](https://github.com/nothings/stb) by Sean Barrett and contributors (inside `recomparch_kinect`) | decoding the Kinect for Xbox One's JPEG colour pictures | public domain (or MIT, its choice) |
-| [glslang](https://github.com/KhronosGroup/glslang) (vulkan-sdk-1.4.341.0; the GLSL front end only) | compiling the post-processing shaders (Dolphin's GLSL format) and Vulkan's native shaders to SPIR-V | BSD-3-Clause, BSD-2-Clause, MIT and Apache-2.0 (SPIRV-Tools' `hex_float.h` / `bitutils.h`), in its `LICENSE.txt`; its generated parser carries Bison's GPL-3.0 notice with Bison's exception, which lets it be used under any licence |
+| [glslang](https://github.com/KhronosGroup/glslang) (vulkan-sdk-1.4.341.0; the GLSL front end only) | compiling the post-processing shaders (Dolphin's GLSL format) and Vulkan's native shaders, and the PlayStation 3's small programs (`runtime/ps3/rsx/card`), to SPIR-V | BSD-3-Clause, BSD-2-Clause, MIT and Apache-2.0 (SPIRV-Tools' `hex_float.h` / `bitutils.h`), in its `LICENSE.txt`; its generated parser carries Bison's GPL-3.0 notice with Bison's exception, which lets it be used under any licence |
 | [SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) (vulkan-sdk-1.4.341.0; core, GLSL and HLSL writers) | turning those shaders into HLSL/GLSL for each backend | MIT option of its Apache-2.0 OR MIT licence |
 | [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers), [SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers) (build; Vulkan's C headers also ship in the Windows build kit, for the original Xbox's graphics-card renderer) | headers | MIT option of their dual licence; Vulkan's C headers name Apache-2.0 only, and ship with its text |
 
@@ -388,7 +405,7 @@ Their licence ships in the app's `licenses/` folder (`androidx-material-kotlin-L
 | Azahar (the continuation of the Citra emulator) | Nintendo 3DS family (`runtime/n3ds`, in the source only, not in the program yet): the reference for how the console behaves. Followed so far, in our own code: which part of a game file is the game, how its code is laid out and unpacked, how homebrew is relocated, a thread's first floating-point settings, and what the tables of a game's code modules mean (its `ncch_container.cpp`, `3dsx.cpp`, `thread.cpp`, `cro_helper.cpp`, commit 47578f8), and how a processor core is asked to run and how time is counted (`runtime/n3ds/system/compiled_cpu.cpp`, after its `src/core/arm/fastinterp/fastinterp.cpp` and `handlers/arm_misc.inc`, commit 47578f8); the graphics chip's shader programs compiled ahead (`tools/n3ds/pica_shader.py`, `runtime/n3ds/gpu`) do what its shader interpreter does (`video_core/shader/shader_interpreter.cpp`, quirks included), use its number type and are compared with it (`tools/n3ds_test/pica_shader_check`); the instruction layout is 3dbrew's, as also in nihstro (BSD-3-Clause, by Tony Wasserka, in Azahar's externals) | GPL-3.0-or-later (some files GPL-2.0-or-later) |
 | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) | original Xbox core (`cores/xbox`): x86-to-C pipeline and runtime (kernel, the graphics chip's command reader and rasteriser, input), only the files `cores/xbox/toolkit-files.txt` lists | MIT; its APU library comes from [xemu](https://github.com/xemu-project/xemu), LGPL-2.1-or-later, and holds, as xemu does, David Bryant's decoder from [ADPCM-XQ](https://github.com/dbry/adpcm-xq) (BSD-3-Clause, `licenses/xboxrecomp-ADPCM-XQ.txt`) and the state variable filter by Steve Harris and andy@vellocet from the [SWH plugins](https://github.com/swh/ladspa) (GPL) |
 | [nxdk](https://github.com/XboxDev/nxdk), its `lib/xboxkrnl/xboxkrnl.exe.def` by Stefan Schmidt | the original Xbox kernel's functions by number and name (`cores/xbox/toolkit/tools/xbe_parser/kernel_exports.py`, written from it at commit `112f0f4a5207`), and with their kinds and argument sizes (`cores/xbox/kernel/xk_numbers.c`, the same commit) | CC0-1.0 |
-| [Beetle PSX](https://github.com/libretro/beetle-psx-libretro) by the libretro team, a continuation of [Mednafen](https://mednafen.github.io)'s PlayStation module by the Mednafen Team | PlayStation core (in development, in no release): processor, picture, sound, disc drive, controllers. Fetched at a fixed commit with our patches (`tools/ps1/fetch_core.py`, which lists what is left out); 30 files that had lost their copyright notice get it back from Mednafen 1.32.1 and five of PGXP's from its author's other files; 13 files that were split off from Mednafen's get the notice of the file they come from; twelve files whose authors give no licence sentence are not used, with small files of our own in their place | GPL-2.0-or-later; its disc code has parts by Carsten Gnoerlich (from dvdisaster) and Andreas Mueller (GPL-2.0-or-later); PGXP by iCatButler (GPL-2.0-or-later); its helpers (`libretro-common`) MIT. Both texts lie next to the program: `licenses/Beetle-PSX-COPYING.txt`, `licenses/libretro-common-LICENSE.txt` |
+| [Beetle PSX](https://github.com/libretro/beetle-psx-libretro) by the libretro team, a continuation of [Mednafen](https://mednafen.github.io)'s PlayStation module by the Mednafen Team | PlayStation core: processor, picture, sound, disc drive, controllers. Fetched at a fixed commit with our patches (`tools/ps1/fetch_core.py`, which lists what is left out); 30 files that had lost their copyright notice get it back from Mednafen 1.32.1 and five of PGXP's from its author's other files; 13 files that were split off from Mednafen's get the notice of the file they come from; twelve files whose authors give no licence sentence are not used, with small files of our own in their place | GPL-2.0-or-later; its disc code has parts by Carsten Gnoerlich (from dvdisaster) and Andreas Mueller (GPL-2.0-or-later); PGXP by iCatButler (GPL-2.0-or-later); its helpers (`libretro-common`) MIT. Both texts lie next to the program: `licenses/Beetle-PSX-COPYING.txt`, `licenses/libretro-common-LICENSE.txt` |
 | [capstone](https://www.capstone-engine.org) | the disassembler xboxrecomp's pipeline reads an Xbox game's code with (in the Windows build kit's Python) | BSD-3-Clause |
 | [MinGW-w64](https://www.mingw-w64.org), from [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) | the Windows headers, start-up code and import libraries the Xbox cores' code is built against (x86_64-w64-mingw32), in the Windows build kit's `tools/mingw` | Zope Public License 2.1, with public-domain and MIT-style parts (`licenses/mingw-w64/`) |
 | LLVM's [libc++, libc++abi, libunwind and compiler-rt](https://llvm.org) (as built by llvm-mingw) | the C++ standard library and run-time support of the Xbox cores' code: libc++ (with libc++abi) and libunwind in one shared `rexcxx.dll` beside ReXGlue's DLLs that ReXGlue's DLLs, its codegen tool and each game's library use (compiler-rt's builtins linked into each) | Apache-2.0 WITH LLVM-exception (`licenses/llvm-mingw-LICENSE.txt`) |
@@ -530,7 +547,7 @@ Not used, downloaded or shipped: SameBoy's start-up programs, `Core/sgb.c` and b
 Checked with [SingleStepTests/sm83](https://github.com/SingleStepTests/sm83) (MIT) and
 [mooneye-test-suite](https://github.com/Gekkio/mooneye-test-suite) by Joonas Javanainen (MIT); neither is part of the repository.
 
-### Game Boy Advance (in development, `runtime/gameboy/gba_*`, `tools/gameboy/gba_recomp.py`)
+### Game Boy Advance (`runtime/gameboy/gba_*`, `tools/gameboy/gba_recomp.py`)
 
 [mGBA](https://mgba.io) by Vicki Pfau and contributors (commit 0b40863f, MPL-2.0; already in the program for the integrated
 GBA) is the reference for the Game Boy Advance and supplies everything but the processor's work on the game's own code. mGBA itself isn't changed;
@@ -540,6 +557,11 @@ its source at that commit is at https://github.com/mgba-emu/mgba/tree/0b40863f64
 |---|---|---|
 | `runtime/gameboy/gba_exec.c` | `src/arm/arm.c` (`ARMRunLoop`, `ARMStep`, `ThumbStep`) | takes the loop's place; its `interpret()` is adapted from the other two and stays available under the MPL-2.0 too |
 | `runtime/gameboy/gba_abi.h`, `tools/arm/emit_blocks.py` | `src/arm/isa-arm.c`, `isa-thumb.c` | what an instruction costs, and when the costs are read, follows them; the code is our own |
+| `runtime/gameboy/gba_console.c` | `src/gba/core.c` (`_GBACoreRunFrame`), and its public interfaces | how one picture is run; the rest is our own, on mGBA's library as it is |
+
+The hub plays Advance games through `runtime/gameboy/gba_family.cpp` (RecompArch's own, on the family kit of `runtime/retro/`). No file of the console is
+needed: its system calls are answered by mGBA's own replacement (`src/gba/bios.c`, `hle-bios.s`, MPL-2.0), and none is looked for. The colour
+set "like the real screen" is RecompArch's own. mGBA's licence is `licenses/mGBA-LICENSE.txt` next to the program.
 
 Where mGBA and the console differ, [NanoBoyAdvance](https://github.com/nba-emu/NanoBoyAdvance) (commit 55b5cf0, GPL-3.0-or-later) was read for
 what the console does; no code of it is used. Checked with [gba-tests](https://github.com/jsmolka/gba-tests) by Julian Smolka (MIT), which
@@ -573,6 +595,8 @@ compared with [Musashi](https://github.com/kstenerud/Musashi) by Karl Stenerud (
   | `tools/vita/system_functions.txt` | `vita3k/nids/include/nids/nids.inc`, `vita3k/modules/` | written by `tools/vita/survey.py`: names and numbers of system functions, and which ones Vita3K has its own version of |
   | seven error numbers in `runtime/vita/kernel/vita_kernel.h` | `vita3k/kernel/include/kernel/types.h` | the numbers only, no code |
   | where an instruction's fields and a shader file's head lie, what a move does, and where a sampling instruction's (SMP) fields lie and how its source banks are numbered, in `runtime/vita/gpu/vita_shader.cpp` | `vita3k/shader/src/usse_translator_entry.cpp`, `vita3k/shader/src/usse_decode_helpers.cpp`, `vita3k/shader/src/translator/data.cpp`, `vita3k/shader/src/translator/special.cpp`, `vita3k/shader/include/shader/usse_types.h`, `vita3k/gxm/include/gxm/types.h` (also the shader file's sampler entries and their cube bit), `vita3k/shader/src/translator/texture.cpp` | the layout and meaning only; the translator is our own (moves and one form of sampling only, straight to SPIR-V); which registers hold which texture is our own choice for our own test shaders (`vita_shader.h`); the one fact that the sampling instruction's second source names the register holding the texture's words comes from `vita3k/shader/src/translator/texture.cpp` (fact only, no code) |
+  | `runtime/install/vita_decrypt/vita_self_decrypt.cpp` (built only with `RECOMP_PLAYER_KEYS=ON`) | `vita3k/packages/src/sce_utils.cpp` (`get_segments`, `decrypt_fself`), `vita3k/packages/include/packages/sce_types.h` (header layouts, the key lookup) | adapted, keeps Vita3K's notice: **every key value removed** (Vita3K's `register_keys` table and `KeyStore` are gone; each value is asked for by name from the player's key file, `keys/vita.key`); only games' programs; OpenSSL replaced by libkirk's public-domain Rijndael; every offset checked; the program made plain in place instead of rebuilt; logging removed. The list of changes is at the top of the file. Vita3K's file credits [TeamMolecule's sceutils](https://github.com/TeamMolecule/sceutils) (MIT, Copyright (c) 2018 molecule) for the original work; notices in `data/licenses/vita-decrypt.txt` |
+  | where a game's licence keeps its content ID and key, in `runtime/install/vita_plain.cpp` | `vita3k/packages/include/packages/license.h` (`SceNpDrmLicense`), `vita3k/modules/module_parent.cpp` (the licence's key is the program's) | the layout only, no code |
 
 - [UVLoader](https://github.com/yifanlu/UVLoader) by Yifan Lu (Apache-2.0): two of the cases in that file (writing
   addresses into Thumb instructions) come from it by way of Vita3K. The licence's text, as UVLoader ships it:
@@ -606,10 +630,10 @@ the flags of INIR and its kin while they repeat (`z80_block_again` in `runtime/z
 [MAME](https://github.com/mamedev/mame)'s `z80.cpp` by Juergen Buchmueller (BSD-3-Clause; its text is in the file). Checked
 with [SingleStepTests/z80](https://github.com/SingleStepTests/z80) (MIT), which isn't part of the repository.
 
-### WDC 65816 and Sony SPC700 (in development, `tools/w65816/`, `runtime/w65816/`, `tools/spc700/`, `runtime/spc700/`)
+### WDC 65816 and Sony SPC700 (`tools/w65816/`, `runtime/w65816/`, `tools/spc700/`, `runtime/spc700/`)
 
-The SNES's main processor and the processor of its sound side, written for RecompArch like the two above; only
-their test programs use them yet. What the 65816 does follows WDC's data sheet. The order of the bus accesses of both was worked out
+The SNES's main processor and the processor of its sound side, written for RecompArch like the two above.
+What the 65816 does follows WDC's data sheet. The order of the bus accesses of both was worked out
 and checked with [SingleStepTests/65816](https://github.com/SingleStepTests/65816) and
 [SingleStepTests/spc700](https://github.com/SingleStepTests/spc700) (MIT), which aren't part of the repository. What the SPC700
 does beyond its manual was found out by the SNES community. One function follows a known description step by step: the
@@ -623,7 +647,7 @@ SNES game files (`runtime/snes/snes_cartridge.c`, `tools/snes/cartridge.py`): ho
 first instruction, the checksum pair and the map byte count. Which instructions are refused or liked comes from bsnes' lists. The code,
 the points and the look at the title are RecompArch's own.
 
-### The SNES as a whole (in development, `runtime/retro_mesen/`)
+### The SNES as a whole (`runtime/retro_mesen/`)
 
 The SNES (`runtime/retro_mesen`) runs on the picture chip, memory transfers, timers and sound chip of
 [MesenCE](https://github.com/nesdev-org/MesenCE) (b21adf2, GPL-3.0-or-later, Copyright (C) 2014-2026 Sour, 2026 contributors), and on its Super FX
@@ -641,6 +665,9 @@ and clock follows MesenCE's `Gsu.cpp` and `Gsu.Instructions.cpp`, against which 
 65816 and SPC700 aren't used, and its two files with data out of the console (the sound chip's table and start-up program) are never downloaded. In their place stand
 `runtime/snes/smooth4.c` and `runtime/snes/snes_boot.c`, written for RecompArch. When the 65816 goes on after WAI follows bsnes and MesenCE. So do the pointers
 of its (d,X) in emulation, and the read its two-cycle instructions make before an interrupt.
+
+The hub plays SNES games through `runtime/retro_mesen/snes_family.cpp` (RecompArch's own, on the family kit of `runtime/retro/`); a package has
+the same licence texts as for the NES below.
 
 ### The NES as a whole (`runtime/retro_mesen/`)
 
@@ -713,8 +740,7 @@ compared with MesenCE, and with [SingleStepTests/v20](https://github.com/SingleS
 
 ### NEC V810 (in development, `tools/v810/`, `runtime/v810/`)
 
-The V810 front end (the Virtual Boy's processor) is written for RecompArch; no emulator code is in it. Not in a release
-yet: only `recomparch_v810_test` uses it. What an instruction does follows the *Virtual Boy Sacred Tech Scroll* by Guy
+The V810 front end (the Virtual Boy's processor) is written for RecompArch; no emulator code is in it. What an instruction does follows the *Virtual Boy Sacred Tech Scroll* by Guy
 Perfect. Three things it leaves open were settled by reading two emulators, and the comments name the places: how a float
 result of zero sets the flags and where a bit search stops
 ([Beetle VB](https://github.com/libretro/beetle-vb-libretro), that is Mednafen's Virtual Boy with David Tucker's V810,
@@ -725,11 +751,13 @@ The clocks (instruction fetch and the instruction cache, a jump into a word's se
 came before, system registers and floats, and when HALT takes effect) follow Beetle VB 3d8052c's V810 (David Tucker, Mednafen; GPL-2.0-or-later,
 `mednafen/hw_cpu/v810/v810_oploop.inc` and `v810_cpu.cpp`): the numbers and rules only, written anew, no code taken.
 
-### Virtual Boy (in development, `runtime/retro_vb/`, `tools/vb_test/`)
+### Virtual Boy (`runtime/retro_vb/`, `tools/vb_test/`)
 
 [Beetle VB](https://github.com/libretro/beetle-vb-libretro) (commit 3d8052c), libretro's version of the Virtual Boy in
 [Mednafen](https://mednafen.github.io/) by the Mednafen Team, is the reference for the Virtual Boy, as Dolphin is for
-GameCube/Wii. Not in a release yet: only `recomparch_v810_test` uses it. The files below keep its licence header
+GameCube/Wii. The hub plays Virtual Boy games through `runtime/retro_vb/vb_family.cpp` (RecompArch's own, on the family kit of
+`runtime/retro/`); the console is hidden until it is finished (`RECOMP_UNFINISHED_CONSOLES=1` shows it). A package names both projects in
+`licenses/Beetle-VB.txt`, with the LGPL's text beside it (`blip_buf-LICENSE.txt`). The files below keep Beetle VB's licence header
 (GPL-2.0-or-later, used here under GPL-3.0-or-later), and each lists its changes.
 
 | RecompArch (`runtime/retro_vb/`) | From Beetle VB | How |

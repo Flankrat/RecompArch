@@ -16,8 +16,13 @@ finding any of those.
 | Xbox | An ISO, or an extracted disc folder (pick its `default.xbe`) | None |
 | Xbox 360 | An ISO, or an extracted disc folder (pick its `default.xex`) | The Xbox 360 executable key, only if the game's program is encrypted |
 | Game Boy, Game Boy Color | A ROM file (GB, GBC) | None |
+| Game Boy Advance | A ROM file (GBA) | None |
 | Genesis | A ROM file (MD, GEN, BIN) | None |
 | NES | A ROM file (NES) | None |
+| SNES | A ROM file (SFC, SMC) | None |
+| Virtual Boy | A ROM file (VB) | None |
+| Nintendo DS | A ROM file (NDS) that isn't encrypted | None |
+| PlayStation | A program file (PSEXE, PS-EXE), such as homebrew. Discs can't be installed yet | None, no BIOS either |
 
 You only add a key file once per console. RecompArch checks it, keeps a copy, and uses it while it
 installs a game. After that, building and playing the game don't need the key at all.
@@ -94,14 +99,42 @@ When it installs the game, RecompArch stores the program already decrypted, so b
 never need the key. A game that an older version of RecompArch installed may ask for the key one
 time, to store its program that way. More in the [Xbox 360 guide](consoles/xbox-360.md).
 
-### Game Boy, Game Boy Color, NES and Genesis
+### Game Boy, NES, Genesis and other cartridge consoles
 
 Just the ROM file. No BIOS, no key.
 
-NES cartridges came with many different boards inside, and RecompArch knows the common ones and a good
+That goes for the **Game Boy Advance** too: RecompArch brings its own stand-in for the BIOS. (The GBA BIOS
+file under [GameCube](#gamecube) is only for the Integrated GBA in a GameCube controller port.) Link cable
+play, the e-Reader, and the tilt and light sensors a few cartridges have don't work yet.
+
+**NES** cartridges came with many different boards inside, and RecompArch knows the common ones and a good
 number of rare ones. A game on a board it doesn't know installs, but says so when you press **Play**
 and doesn't start. Famicom Disk System games, light gun games and arcade (VS. System) versions don't
 work yet.
+
+Many **SNES** cartridges have an extra chip inside. RecompArch has the Super FX and the SA-1 so far. A game
+with another one (DSP, S-DD1 and so on) isn't installed, and the hub says why. The mouse, the Super Scope and
+adapters for more than two players don't work yet.
+
+**Virtual Boy** games show the left eye's picture in red at first. Settings has a grey picture, both eyes side by
+side, and one for red and cyan glasses. A Visual Basic file has the same ending; RecompArch leaves those out.
+
+### Nintendo DS
+
+The ROM file, as long as it isn't encrypted. No key, and no system files either: RecompArch brings free
+replacements for the console's own.
+
+The mouse is the finger: hold its left button down on the lower screen to touch it. A game that needs a
+Nintendo DSi, or a file that looks encrypted, is turned down with a message when you install it. The microphone
+hears silence, there is no wireless play, and cartridges with extra hardware inside (a motion sensor or
+Bluetooth, for example) don't work yet.
+
+### PlayStation
+
+Only programs for now: homebrew that comes as one `.psexe` or `.ps-exe` file. RecompArch can't install a
+PlayStation disc yet, so bought games don't work. No BIOS is needed: RecompArch has its own version of the
+console's system. The first memory card is kept in the game's `saves/` folder; the second slot is empty
+unless you turn on **Memory card in slot 2** in the PlayStation's settings. Both cards are then in the same save file.
 
 ## The red and green rows in Settings
 
