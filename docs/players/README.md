@@ -24,6 +24,7 @@ For people who want to play, not program. Start at the top if you have never use
 * [Genesis / Mega Drive](consoles/genesis.md)
 * [Virtual Boy](consoles/virtual-boy.md)
 * [PlayStation](consoles/playstation.md)
+* [Wii U](consoles/wii-u.md)
 
 ## Words used in these guides
 
