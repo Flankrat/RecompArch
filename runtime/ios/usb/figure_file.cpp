@@ -118,10 +118,20 @@ void FigureFile::Read(size_t at, void* to, size_t size) const
 void FigureFile::Write(size_t at, const void* from, size_t size)
 {
     std::lock_guard g(m_lock);
-    if (!std::memcmp(m_data.data() + at, from, size)) return;
-    std::memcpy(m_data.data() + at, from, size);
-    m_changed = true;
-    Store();
+    if (std::memcmp(m_data.data() + at, from, size))
+    {
+        std::memcpy(m_data.data() + at, from, size);
+        m_changed = true;
+        Store();
+    }
+    m_written = true;
+    m_lastWrite = std::chrono::steady_clock::now();
+}
+
+bool FigureFile::WrittenWithin(std::chrono::milliseconds time) const
+{
+    std::lock_guard g(m_lock);
+    return m_written && std::chrono::steady_clock::now() - m_lastWrite < time;
 }
 
 bool FigureFile::Save()

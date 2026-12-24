@@ -375,7 +375,7 @@ void Platform_ParentSend(const std::string& line)
     fflush(stdout);
 }
 
-bool Platform_ChildDone(PlatformChild* child, int& exitCode)
+bool Platform_ChildDone(PlatformChild* child, int& exitCode, std::vector<std::string>* rest)
 {
     int st = 0;
     pid_t r = waitpid(child->pid, &st, WNOHANG);
@@ -384,11 +384,13 @@ bool Platform_ChildDone(PlatformChild* child, int& exitCode)
     if (child->in >= 0) close(child->in);
     if (child->reader.joinable()) child->reader.join();   // (its output closed with it)
     if (child->out >= 0) close(child->out);
+    if (rest) *rest = std::move(child->lines);   // (the reader has ended: nobody else has them)
     delete child;
     return true;
 }
 
-void Platform_ChildStop(PlatformChild* child) { kill(-child->pid, SIGTERM); }
+// (SDL turns SIGTERM into a request to quit: a program that hangs doesn't hear it)
+void Platform_ChildStop(PlatformChild* child, bool atOnce) { kill(-child->pid, atOnce ? SIGKILL : SIGTERM); }
 
 fs::path Platform_FindProgram(const std::string& name)
 {

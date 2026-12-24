@@ -9,6 +9,7 @@
 #include "family/family.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 
 // Whether a family's table can be used by this host: the same RA_FAMILY_ABI, a table at least
@@ -30,9 +31,14 @@ const RaFamily* Family_Pick(const RaFamily* const* list, size_t count, const RaH
 // Opens the game with the family, makes it the one the hub's commands go to, calls
 // `beforeStart` (the host starts its own services there: the hub's pipe, hotkeys...), then
 // starts it. Returns only if open or start failed (error set) or start returned (a family
-// that runs the game on another thread and gives the main thread back).
+// that runs the game on another thread and gives the main thread back, or whose game is over);
+// if a Family_Stop is under way then, once that is done too.
+// refusal: set when the
+// family wouldn't open the game (a file it doesn't know, an encrypted one, one that isn't
+// supported yet): the sentence it gave, for the player. That is an answer, not a fault of the
+// program; it stays empty when anything else went wrong.
 bool Family_Launch(const RaFamily* family, const RaHost* host, const RaGameInfo* game,
-                   void (*beforeStart)(void* ctx), void* ctx, std::string& error);
+                   void (*beforeStart)(void* ctx), void* ctx, std::string& error, std::string* refusal = nullptr);
 
 // The family playing now and its game. Until a game is open, `fallback` (set once by the
 // program: the GameCube/Wii family, the only one there was before family.h) takes the
@@ -42,16 +48,29 @@ void Family_SetActive(const RaFamily* family, RaGame* game);
 const RaFamily* Family_Active();
 RaGame* Family_ActiveGame();
 
+// How long a family's stop() may take before the program ends without it (a console's library may
+// need 5 s: it waits for its game's thread)
+constexpr uint32_t kFamilyStopLimitMs = 6000;
+
 // The hub's lifecycle commands, for the family playing now
 void Family_Pause(bool paused);
 void Family_TogglePause();
 bool Family_Paused();
 // Stop: the family saves what it must; the caller ends the process afterwards
 void Family_Stop();
+// Stop and the end of the program for a caller that can't wait (the window's thread: the game may
+// need it to finish): Family_Stop on a thread of its own, then `end`, once. A family that hangs
+// in its stop doesn't keep the program open: `end` comes after limitMs at the latest.
+void Family_StopThenEnd(void (*end)(), uint32_t limitMs);
 // The hub saved settings: the family takes what can change while playing
 void Family_ApplySettings();
 // Reset to power-on: false if the family can't (the hub then restarts the game)
 bool Family_Reset();
+// A point of the game area (u, v: 0..1 across it, v down) on the picture in it, which is the largest rectangle of the
+// shape `aspect` (width / height) that fits, centred, as the compositor draws it: x, y 0..1 across the picture, y
+// down. False: beside the picture, or there is none
+bool Family_PicturePoint(float u, float v, int areaW, int areaH, float aspect, float& x, float& y);
+
 // The crash handler is about to write its report: the playing family's on_crash (if it has
 // one) flushes its log or notes what the console was doing (family.h: no allocations, no locks)
 void Family_OnCrash();

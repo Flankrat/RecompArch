@@ -34,6 +34,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TOOLS)
 sys.path.insert(0, TOOLS)
+from gameboy import gba_build  # noqa: E402
 
 
 def game_boy(rom, out_dir, missed):
@@ -54,10 +55,30 @@ def nes(rom, out_dir, missed):
     return files
 
 
+def snes(rom, out_dir, missed):
+    from snes import library
+    try:
+        files, found = library.library(rom, 'game', out_dir, missed)
+    except ValueError as e:
+        raise OSError(str(e))
+    print(found, flush=True)
+    return files
+
+
 def genesis(rom, out_dir, missed):
     sys.path.insert(0, os.path.join(TOOLS, 'genesis'))
     import md_recomp
     files, found = md_recomp.recompile(rom, 'game', out_dir, md_recomp.read_missed(missed) if missed else ((), ()))
+    print(found, flush=True)
+    return files
+
+
+def virtual_boy(rom, out_dir, missed):
+    from vb import recompile
+    try:
+        files, found = recompile.library(rom, 'game', out_dir, missed)
+    except ValueError as e:
+        raise OSError(str(e))
     print(found, flush=True)
     return files
 
@@ -118,6 +139,7 @@ CORES = {
         'files': ('tools/gameboy/gb_recomp.py', 'tools/gameboy/sm83.py', 'runtime/gameboy/gbr_abi.h',
                   'runtime/retro/retro_abi.h'),
     },
+    'core_gba': gba_build.CORE,
     'core_nes': {
         'recompile': nes,
         'header': 'retro_mesen/nes_game.h',
@@ -127,6 +149,17 @@ CORES = {
                   *(f'tools/nes/{n}.py' for n in ('nes_file', 'cartridge', 'recompile')),
                   *(f'runtime/m6502/m6502_{n}.h' for n in ('state', 'ops', 'blocks')),
                   *(f'runtime/retro_mesen/nes_{n}.h' for n in ('code', 'game', 'library'))),
+    },
+    'core_snes': {
+        'recompile': snes,
+        'header': 'retro_mesen/snes_game.h',
+        'export': 'const SnesGame* recomp_snes_game(uint32_t abi, const SnesCodeBus* bus) { return snes_game(abi, bus); }',
+        'declare': 'const SnesGame* snes_game(uint32_t abi, const SnesCodeBus* bus);',
+        'files': (*(f'tools/cpu8/{n}.py' for n in ('blocks', 'text')), *(f'tools/w65816/{n}.py' for n in ('isa', 'flow', 'semantics', 'emit_blocks')),
+                  *(f'tools/spc700/{n}.py' for n in ('isa', 'flow', 'semantics', 'emit_blocks')),
+                  *(f'tools/snes/{n}.py' for n in ('cartridge', 'recompile', 'library')),
+                  *(f'runtime/w65816/w65816_{n}.h' for n in ('state', 'ops', 'blocks')),
+                  *(f'runtime/retro_mesen/snes_{n}.h' for n in ('game', 'library'))),
     },
     'core_md': {
         'recompile': genesis,
@@ -138,6 +171,15 @@ CORES = {
                   *(f'runtime/{cpu}/{cpu}_{name}.h' for cpu in ('m68k', 'z80') for name in ('state', 'ops', 'blocks')),
                   *(f'runtime/retro_sega/sega_{name}.h' for name in ('cpu', 'game', 'library', 'm68k_bus', 'z80_bus'))),
     },
+    'core_vb': {
+        'recompile': virtual_boy,
+        'header': 'retro_vb/vb_game.h',
+        'export': 'const VbGame* recomp_vb_game(uint32_t abi) { return vb_game(abi); }',
+        'declare': 'const VbGame* vb_game(uint32_t abi);',
+        'files': ('tools/vb/recompile.py', *(f'tools/v810/{n}.py' for n in ('isa', 'flow', 'semantics', 'emit_blocks')),
+                  *(f'runtime/v810/v810_{n}.h' for n in ('state', 'ops', 'blocks')),
+                  *(f'runtime/retro_vb/vb_{n}.h' for n in ('bus', 'game', 'library'))),
+    },
     'core_ps1': {
         'recompile': playstation,
         'header': 'ps1/ps1_play.h',
@@ -146,7 +188,8 @@ CORES = {
                    'static const Ps1Library library = { PS1_LIBRARY_ABI, 1, pieces };',
         'flags': ('-DPS1_GAME_LIBRARY', '-I' + os.path.join(ROOT, 'runtime', 'mips')),
         'files': ('tools/ps1/exe.py', 'tools/ps1/__init__.py', 'tools/mips/__init__.py', 'tools/mips/emit.py', 'tools/mips/flow.py', 'tools/mips/isa.py',
-                  'tools/mips/semantics.py', 'runtime/ps1/ps1_play.h', 'runtime/ps1/ps1_bus.h', 'runtime/mips/mips_state.h', 'runtime/mips/mips_ops.h'),
+                  'tools/mips/semantics.py', 'runtime/ps1/ps1_play.h', 'runtime/ps1/ps1_bus.h', 'runtime/mips/mips_state.h', 'runtime/mips/mips_ops.h',
+                  'runtime/mips/r3000a_cop0.h'),
     },
     # C++ without any C++ library: melonDS's objects through runtime/nds/library/nds_view.h, which exists for the
     # targets below only (runtime/nds/nds_game_library.h). The entry file exports recomp_nds_game itself.
@@ -239,6 +282,20 @@ def kit_files():
     return sorted({OWN, *(rel for c in CORES.values() for rel in c['files'])})
 
 
+def unlisted_headers(core, depfiles):
+    """The runtime's headers a library was compiled with (clang's dependency files) that CORES doesn't
+    name for its console. In a checkout they are there; the build kit has only the named ones, and a
+    change in another one would not make a library outdated."""
+    import build_game_dll as dll
+    top, used = os.path.join(ROOT, 'runtime'), set()
+    for d in depfiles:
+        for p in dll.deps(d) or ():
+            p = os.path.abspath(p)
+            if os.path.normcase(p).startswith(os.path.normcase(top) + os.sep):
+                used.add('runtime/' + os.path.relpath(p, top).replace(os.sep, '/'))
+    return sorted(used - set(CORES[core]['files']))
+
+
 def write_if_changed(path, text):
     try:
         with open(path, encoding='utf-8') as f:
@@ -291,6 +348,7 @@ def holds_stamp(library, core):
 
 def build(a, progress):
     import build_game_dll as dll
+    import code_stamp
     problem = unusable(a.core)
     if problem:
         return problem
@@ -358,6 +416,10 @@ def build(a, progress):
                 print(f'{src}:\n{r.stderr[:3000]}', flush=True)
     if failed:
         return f'{failed} files failed to compile (see the log)'
+    # (a check for a checkout: from a player's kit the header was there and the library is good)
+    missing = () if code_stamp.kit_files(ROOT) else unlisted_headers(a.core, [obj_of(s) + '.d' for s in files])
+    if missing:
+        return f"CORES['{a.core}'] lacks {', '.join(missing)} (tools/build_rom_code.py)"
     with open(sig_file, 'w', encoding='utf-8') as f:
         f.write(signature)
 

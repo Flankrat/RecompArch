@@ -23,6 +23,7 @@
 #include <libusb.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -537,6 +538,83 @@ static void FailedWriteTests()
     s_sent.clear();
 }
 
+// ---- the game is stopped (Figures_FinishSaves): a save on its way gets through, and one that failed is tried again
+static int64_t FinishMs(uint32_t limit)
+{
+    const auto start = std::chrono::steady_clock::now();
+    Figures_FinishSaves(limit);
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+}
+static void StopTests()
+{
+    using namespace std::chrono_literals;
+    const Bytes data = SkyFile(4, 0, 81);
+    Bytes want = data;
+    const fs::path file = Make("stopped.sky", data);
+    Give("skylander", 0, file);
+    SkySettle();
+    CHECK(FinishMs(5000) < 1000);           // nothing was written: nothing to wait for
+
+    // the program ends right after it returns, so the file is looked at then: all of the save's blocks are in it
+    std::atomic<int> written = 0;
+    std::thread game([&] {
+        for (int block : { 8, 9, 10, 12, 13, 14, 16, 17, 18, 20, 21, 22 })
+        {
+            Core::System::GetInstance().GetSkylanderPortal().GetStatus();
+            uint8_t reply[64] = {};
+            Core::System::GetInstance().GetSkylanderPortal().WriteBlock(0, (uint8_t)block, Noise(16, 82u + block).data(), reply);
+            written++;
+            std::this_thread::sleep_for(20ms);
+        }
+    });
+    while (!written) std::this_thread::sleep_for(1ms);
+    Figures_FinishSaves(20000);
+    const Bytes left = ReadAll(file);
+    game.join();
+    for (int block : { 8, 9, 10, 12, 13, 14, 16, 17, 18, 20, 21, 22 }) Put(want, block, Noise(16, 82u + block));
+    CHECK(left == want);
+
+    // a game that never stops writing doesn't hold it up for longer than the limit
+    std::atomic<bool> stop = false;
+    written = 0;
+    std::thread hangs([&] {
+        const auto end = std::chrono::steady_clock::now() + 8s;
+        for (uint8_t round = 0; !stop && std::chrono::steady_clock::now() < end; round++)
+        {
+            uint8_t reply[64] = {};
+            Core::System::GetInstance().GetSkylanderPortal().WriteBlock(0, 9, Bytes(16, round).data(), reply);
+            written++;
+            std::this_thread::sleep_for(5ms);
+        }
+    });
+    while (!written) std::this_thread::sleep_for(1ms);
+    const int64_t took = FinishMs(400);
+    stop = true;
+    hangs.join();
+    CHECK(took >= 400 && took < 4000);
+    Take("skylander", 0);
+
+    // the last write failed (a full disk), there is room again, and the game writes no more
+    const Bytes inf = Tag(kInf, 83), progress = Noise(16, 84);
+    const fs::path figure = Make("stopped.bin", inf);
+    uint8_t n = 0xFF;
+    bool went = true;
+    InfSettle();
+    Give("infinity", 3, figure);
+    CHECK(InfChange(n, went) && !went);
+    fs::create_directory(s_dir / "stopped.bin.tmp");
+    InfWrite(n, 2, progress);
+    CHECK(ReadAll(figure) == inf);
+    fs::remove(s_dir / "stopped.bin.tmp");
+    Figures_FinishSaves(1500);
+    Bytes saved = inf;
+    Put(saved, kInfBlocks[2], progress);
+    CHECK(ReadAll(figure) == saved);
+    Take("infinity", 3);
+    InfSettle();
+    s_sent.clear();
+}
+
 // ---- a game that saves all the time and is killed at any moment: the file is whole, old or new
 // The one that is killed: it writes the round's number into two blocks, one after the other, until it goes
 static int Writer(const fs::path& file, int ms)
@@ -823,6 +901,7 @@ int main(int argc, char** argv)
     OneFileOneSlotTests();
     NoFigureTests();
     FailedWriteTests();
+    StopTests();
     KillTests(argv[0]);
     ThreadTests();
     NameTests();

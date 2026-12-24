@@ -138,6 +138,9 @@ void program(void) { done(0); for (;;) {} }
 #elif TEST == 8
 /* Saving: the second processor reads the cartridge's save memory, changes it and reads it again */
 void program(void) { while (SHARED[7] != 0x38) {} OUT[2] = SHARED[8]; OUT[3] = SHARED[9]; done(2); for (;;) {} }
+#elif TEST == 9
+/* Dividing: the second processor asks its system file */
+void program(void) { while (SHARED[7] != 0x39) {} OUT[2] = SHARED[8]; done(1); for (;;) {} }
 #endif
 
 #ifndef HOST

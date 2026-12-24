@@ -16,6 +16,7 @@
 #include "hw/hw.h"
 #include "ios/disc.h"
 #include "ios/ios.h"
+#include "ios/usb/figures.h"
 #include "kernel/boot.h"
 #include "kernel/memory.h"
 #include "kernel/scheduler.h"
@@ -181,7 +182,7 @@ int Probe(const RaHost*, const RaGameInfo* game)
 
 // main.cpp's former steps between "the settings are read" and "the game thread starts".
 // Failures end the process with FATAL's message, as they did there.
-RaGame* Open(const RaHost*, const RaGameInfo* game, char*, size_t)
+RaGame* Open(const RaHost*, const RaGameInfo* game, char* err, size_t errSize)
 {
     static const GcWiiOptions kNone;
     const GcWiiOptions& o = game->family_options ? *static_cast<const GcWiiOptions*>(game->family_options) : kNone;
@@ -189,7 +190,12 @@ RaGame* Open(const RaHost*, const RaGameInfo* game, char*, size_t)
     const std::string dataDir = game->install_dir ? game->install_dir : "";
 
     std::string error;
-    if (!Region_Select(gameId, error)) FATAL("{}", error);
+    if (!Region_Select(gameId, error))
+    {
+        // (its code isn't built, or not for this program or release: an answer for the player)
+        std::snprintf(err, errSize, "%s", error.c_str());
+        return nullptr;
+    }
     CrashReport_SetGame(Region_Current(), dataDir);
 
     const auto modFolders = Mods_Roots(g_config.modsDir);
@@ -230,16 +236,31 @@ RaRunState State(RaGame*) { return g_pauseRequested ? RA_STATE_PAUSED : RA_STATE
 // sound and controllers are this family's own: nothing more to do here.
 int ApplySettings(RaGame*) { return RA_OK; }
 
-// Nothing to save on Stop: the console's saves are written when the game writes them. The
-// host stops the rumble and ends the process right after.
-int Stop(RaGame*) { return RA_OK; }
+// A Wii's saves are files the moment the game closes them; a GameCube's memory card is written out
+// half a second after the game's last write to it (hw/exi.cpp FlushSoon), so a Stop right after
+// saving has to wait for that. The host ends the process right after this.
+int Stop(RaGame*)
+{
+    EXI_FinishCardSaves(1500);
+    return RA_OK;
+}
+
+// The figures on an emulated portal or base are saves too (ios/usb/figures.h). At the same time as the others, so
+// that both fit into the time there is.
+int StopWithFigures(RaGame* game)
+{
+    std::thread figures([] { Figures_FinishSaves(1500); });
+    const int result = Stop(game);
+    figures.join();
+    return result;
+}
 
 const RaFamily s_family = {
     sizeof(RaFamily), RA_FAMILY_ABI, "gc_wii", "GameCube / Wii",
     nullptr, 0,   // (settings: the hub's built-in rows)
     Probe, Open, Start, Pause, State,
     nullptr,      // reset: the hub restarts the game
-    ApplySettings, Stop,
+    ApplySettings, StopWithFigures,
     nullptr,      // status: the watchdog's status line (kernel/crash.cpp) already says it all
     nullptr,      // audio_pull: it plays through the host's output directly
     nullptr,      // on_crash: the host's crash handler is its own

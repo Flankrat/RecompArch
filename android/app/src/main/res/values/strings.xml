@@ -449,7 +449,7 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="licence_texts">Licence texts</string>
     <string name="open_page">open the project\'s page</string>
     <string name="about_title">RecompArch %1$s</string>
-    <string name="about_text">Turns console games into programs for this device. No keys and no game data are included: the games come from your own discs.</string>
+    <string name="about_text">Turns console games into programs for this device. No console keys and no game data are included: the games come from your own discs.</string>
     <!-- the settings screens (the rows' names, help and choices come from the core: runtime/settings_table.cpp) -->
     <string name="search_settings">Search the settings</string>
     <string name="search_results">Found</string>

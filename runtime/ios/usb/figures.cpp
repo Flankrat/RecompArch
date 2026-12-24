@@ -11,10 +11,13 @@
 #include "../../notices.h"
 #include "../../platform/platform.h"
 
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <format>
 #include <memory>
 #include <mutex>
+#include <thread>
 
 namespace fs = std::filesystem;
 using namespace IOS::HLE::USB;
@@ -175,6 +178,25 @@ std::string Figures_ForLog(const std::string& cmd)
     for (const char* verb : { "skylander-load ", "infinity-load " })
         if (cmd.rfind(verb, 0) == 0) return cmd.substr(0, cmd.find(' ', std::string(verb).size())) + " <file>";
     return cmd;
+}
+
+void Figures_FinishSaves(uint32_t limitMs)
+{
+    using namespace std::chrono;
+    const auto end = steady_clock::now() + milliseconds(limitMs);
+    std::vector<std::shared_ptr<FigureFile>> files;
+    {
+        std::lock_guard g(s_commands);
+        for (const auto& f : s_skyFiles) if (f) files.push_back(f);
+        for (const auto& f : s_infFiles) if (f) files.push_back(f);
+    }
+    // a save is many blocks, a few hundredths of a second apart: it is through when none has come for a while
+    constexpr milliseconds kQuiet{ 300 };
+    while (steady_clock::now() < end &&
+           std::any_of(files.begin(), files.end(), [&](const auto& f) { return f->WrittenWithin(kQuiet); }))
+        std::this_thread::sleep_for(milliseconds(10));
+    // (this also waits for a block being written right now)
+    for (const auto& f : files) f->Save();
 }
 
 std::vector<std::string> Figures_Shown(bool skylander)
