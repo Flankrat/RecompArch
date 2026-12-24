@@ -31,4 +31,7 @@ inline const LibraryConsole kLibraryConsole_dc = {
     .files = "ELF",
     .noSystemFiles = "None needed: RecompArch has its own start-up program, system calls and font.",
     .settings = kDcSettings, .settingCount = std::size(kDcSettings),
+    .otherFiles = ".cdi .gdi .bin",
+    .otherFilesSay = "RecompArch doesn't know this file. If it is Dreamcast homebrew, take the program's .elf file: "
+                     "Dreamcast discs (.cdi, .gdi) and .bin files can't be played yet",
 };

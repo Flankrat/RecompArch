@@ -548,6 +548,46 @@ int main()
         }
     }
 
+    // ---- files that no console takes, but one says which to take instead: only while it is shown
+    {
+        const fs::path disc = Put(hub / "files" / "Own Homebrew.CDI", std::vector<uint8_t>(0x4000)), bin = Put(hub / "files" / "Own Homebrew.bin", std::vector<uint8_t>(0x4000, 9));
+        CHECK(!Rom_IsFile(disc) && !Rom_IsFile(bin));
+        const std::string why = Install_OpenError(disc), why2 = Install_OpenError(bin);
+        CHECK(!why.empty() && (why.find(".elf") != std::string::npos) == Shown("dc"));
+        CHECK(!why2.empty() && (why2.find(".elf") != std::string::npos) == Shown("dc"));
+        CHECK(Install_OpenError(Put(hub / "files" / "Own Homebrew.iso", std::vector<uint8_t>(0x4000))).find(".elf") == std::string::npos);
+#ifdef _WIN32
+        _putenv_s("RECOMP_UNFINISHED_CONSOLES", "");
+#else
+        unsetenv("RECOMP_UNFINISHED_CONSOLES");
+#endif
+        CHECK((Install_OpenError(disc).find(".elf") != std::string::npos) == Shown("dc"));
+#ifdef _WIN32
+        _putenv_s("RECOMP_UNFINISHED_CONSOLES", "1");
+#else
+        setenv("RECOMP_UNFINISHED_CONSOLES", "1", 1);
+#endif
+    }
+
+    // ---- a Dreamcast program: an ELF file for the SH processor with the lower byte first, that starts where a disc's program does
+    if (Shown("dc"))
+    {
+        std::vector<uint8_t> elf(0x200);
+        const uint8_t head[52] = { 0x7F, 'E', 'L', 'F', 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 42, 0, 1, 0, 0, 0, 0, 0, 1, 0x8C, 52 };
+        std::memcpy(elf.data(), head, sizeof head);
+        RomInfo dc;
+        const fs::path game = Put(hub / "files" / "Own Program (World).elf", elf);
+        CHECK(Rom_IsFile(game) && Rom_Read(game, dc, error) && dc.title == "Own Program" && !std::strcmp(dc.console->console, "dc"));
+        CHECK(!std::strcmp(dc.console->core, "core_dc") && dc.id.size() == 10 && dc.id.compare(0, 2, "DC") == 0 && Rom_IsId(dc.id));
+        const struct { size_t at; uint8_t is; } others[] = { { 5, 2 }, { 4, 2 }, { 18, 8 }, { 26, 2 }, { 16, 3 } };    // the Saturn's byte order,
+        for (const auto& o : others)                                    // 64 bits, a MIPS processor, another start, a library
+        {
+            std::vector<uint8_t> not_it = elf;
+            not_it[o.at] = o.is;
+            CHECK(!Rom_Read(Put(hub / "files" / "Other.elf", not_it), dc, error) || std::strcmp(dc.console->console, "dc"));
+        }
+    }
+
     // ---- the check, and what a reinstall must not do
     std::string problem;
     CHECK(Install_QuickCheck(to, problem) == DataStatus::Ok);
