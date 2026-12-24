@@ -24,6 +24,7 @@
 #include "core/file_sys/file_backend.h"
 #include "core/file_sys/savedata_archive.h"
 #include "core/recomparch/saving.h"
+#include "n3ds/system/unfinished_folder.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -169,7 +170,8 @@ const char* const kFiles[] = { "sdmc/emptied.bin", "save/deleted.bin", "save/ren
 // The program. Stopped after `steps`, it writes down which save of each file was finished
 int Write(const fs::path& folder, long long steps)
 {
-    RecompArch::StartSaves((folder / "unfinished").string(), [](const std::string& text) { std::printf("%s\n", text.c_str()); });
+    const n3ds::UnfinishedFolder unfinished(folder);
+    RecompArch::StartSaves(unfinished.Path().string(), [](const std::string& text) { std::printf("%s\n", text.c_str()); });
     Console console(folder);
     u32 finished[4];
     for (int way = 0; way < 4; way++) finished[way] = NumberIn(folder / kFiles[way]);
@@ -353,6 +355,28 @@ void Views(const fs::path& root)
     Check(s_told == 0, "no message to the player");
 }
 
+// The same game twice at once: each has its own folder for unfinished files, and a killed one's is free again
+void Twice(const fs::path& root)
+{
+    const fs::path folder = Fresh(root, "twice");
+    const fs::path first = folder / "unfinished", second = folder / "unfinished-2";
+    Process program(folder, 0);
+    Check(Within(60s, [&] { return NumberIn(folder / kFiles[0]) > 0; }), "the first one saves");
+    {
+        const n3ds::UnfinishedFolder mine(folder);
+        Check(mine.Path() == second, "the second one gets another folder: " + mine.Path().string());
+        Check(n3ds::UnfinishedFolder(folder).Path() == folder / "unfinished-3", "and a third one a third");
+        RecompArch::StartSaves(mine.Path().string(), [](const std::string&) {});
+        const u32 now = NumberIn(folder / kFiles[0]);
+        Check(program.Runs() && Within(20s, [&] { return NumberIn(folder / kFiles[0]) > now; }), "the first one goes on saving");
+        RecompArch::EndSaves(true);
+    }
+    Check(fs::exists(first) && !fs::exists(second), "only the second one's folder is gone");
+    program.Kill();
+    program.Wait();
+    Check(n3ds::UnfinishedFolder(folder).Path() == first, "a killed one's folder is free");
+}
+
 // Deleted and not written again, and a stop: the old one stays. Without a stop it goes
 void Deleted(const fs::path& root)
 {
@@ -534,6 +558,7 @@ int main(int count, char** arguments)
     const fs::path root = fs::temp_directory_path() / ("n3ds-saves-" + std::to_string(number));
     std::printf("in %s\n", root.string().c_str());
     Views(root);
+    Twice(root);
     Deleted(root);
     Paused(root);
     KeptOpen(root);

@@ -63,6 +63,7 @@
 #include "n3ds/n3ds_settings.h"
 #include "n3ds/system/compiled_cpu.h"
 #include "n3ds/system/system_archives.h"
+#include "n3ds/system/unfinished_folder.h"
 
 namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
@@ -599,7 +600,9 @@ void RunConsole()
     const uint32_t scale = ChooseSettings();
     // What the program saves is written beside the old file and takes its place when it is whole (Azahar's
     // core/recomparch/saving.h). However this function ends, a save that isn't whole is thrown away then
-    RecompArch::StartSaves(game.user + "unfinished", [](const std::string& text) { Tell("Saving failed", text); });
+    const n3ds::UnfinishedFolder unfinished(PathFromUtf8(game.user));
+    if (unfinished.Path().empty()) Say(RA_LOG_WARN, "no folder for unfinished saves: they are written where they are");
+    else RecompArch::StartSaves(PathToUtf8(unfinished.Path()), [](const std::string& text) { Tell("Saving failed", text); });
     RecompArch::ConsoleTime(std::chrono::microseconds(0));
     const struct EndOfSaves { ~EndOfSaves() { RecompArch::EndSaves(true); } } end;
     PutSoundStandIn(game.user);

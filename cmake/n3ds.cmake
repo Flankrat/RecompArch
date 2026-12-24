@@ -184,6 +184,7 @@ configure_file(${n3ds_unifont_SOURCE_DIR}/OFL-1.1.txt ${RECOMP_OUT_DIR}/licenses
 add_custom_target(recomparch_n3ds_files DEPENDS ${N3DS_FONTS})
 # recomparch_n3ds_saves_test: saves through Azahar's file archives are whole after kills and stops (tools/n3ds_test/saves_test.cpp)
 add_executable(recomparch_n3ds_saves_test ${N3DS_RUNTIME}/../tools/n3ds_test/saves_test.cpp)
+target_include_directories(recomparch_n3ds_saves_test PRIVATE ${N3DS_RUNTIME})
 target_link_libraries(recomparch_n3ds_saves_test PRIVATE recomparch_azahar)
 if(MSVC)
     target_compile_options(recomparch_n3ds_saves_test PRIVATE /EHsc /utf-8)

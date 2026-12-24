@@ -278,6 +278,15 @@ jobs:
       - name: recomparch_n3ds_test
         run: out/recomparch_n3ds_test
 
+      # (built with the 3DS's library, cmake/n3ds.cmake: where Azahar's copy couldn't be fetched there is neither)
+      - name: recomparch_n3ds_saves_test
+        run: |
+          if ls out/*recomparch_n3ds.dll out/*recomparch_n3ds.so > /dev/null 2>&1 || [ -e out/recomparch_n3ds_saves_test ]; then
+            out/recomparch_n3ds_saves_test
+          else
+            echo "::warning::the 3DS's library isn't in this build, so its saves weren't tested"
+          fi
+
       - name: recomparch_steam_test
         run: out/recomparch_steam_test
 
