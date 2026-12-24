@@ -33,6 +33,11 @@ namespace fs = std::filesystem;
 
 // stand-ins for the parts of the program platform.cpp calls and no check here reaches
 void Log_Write(int, const std::string& text) { printf("log: %s\n", text.c_str()); }
+[[noreturn]] void Fatal(const std::string& text)
+{
+    printf("fatal: %s\n", text.c_str());
+    std::exit(5);
+}
 void NativeReport_Write() {}
 void CrashReport_SessionEnd() {}
 void Gamepad_StopRumble() {}
