@@ -3,7 +3,7 @@
 This page is for getting your games and files in place before you play. It goes console by console,
 then explains the red and green key file rows in Settings.
 
-RecompArch never includes keys, BIOS files, firmware or games, and never will. Everything here is
+RecompArch never includes console keys, BIOS files, firmware or games, and never will. Everything here is
 about your own copies of your own games, and files from your own console. This guide can't help with
 finding any of those.
 
@@ -103,24 +103,6 @@ number of rare ones. A game on a board it doesn't know installs, but says so whe
 and doesn't start. Famicom Disk System games, light gun games and arcade (VS. System) versions don't
 work yet.
 
-### Coming later
-
-These consoles aren't in the released program yet, or their key support is still being reviewed.
-Each will work the same way as above: a copy that's already decrypted works with no key file, and
-an encrypted one is decrypted once, while it installs, with your own file.
-
-| Console | Plan |
-|---|---|
-| PSP | Already decrypted copies work without anything. Encrypted ones take a PSP key file, `psp.key`: a text file with one `name = hex digits` line per value. Downloaded games will also need that game's own licence file |
-| PS Vita | A Vita key file, plus the game's own licence file, which RecompArch looks for next to the game |
-| PS3 | A PS3 key file, plus the game's licence for downloads, or the disc's own key for locked disc images |
-| Nintendo 3DS | Decrypted copies with no key; encrypted ones with your own key file |
-| Wii U | Decrypted dumps with no key; encrypted disc images and downloaded titles with your own key file |
-| Saturn | Being built to run without a BIOS file |
-
-When one of these arrives, its key file gets a row in the same **Key files** window, and this page
-gets its own section.
-
 ## The red and green rows in Settings
 
 You'll see key file rows in two places: the **Key files** window (first start, or **Options >
@@ -148,10 +130,6 @@ To make it green:
 
 The row is checked again every second, so if you copy a file into the `keys` folder by hand, it
 turns green on its own.
-
-For the PSP's key file (once the PSP arrives), green means the file is in place and looks right.
-Whether it opens a game is only known when you install one, because there is nothing to check it
-against before that.
 
 If you don't see any key rows at all, your version is one built without key support (for example a
 store version). It plays games that aren't encrypted and turns down encrypted ones with a short
