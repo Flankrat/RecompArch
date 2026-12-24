@@ -1,10 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // recomparch_saturn_machine_test: the whole Saturn (runtime/saturn) without a window, on programs made here with the
 // small assembler: the BIOS replacement's services, interrupts, both processors, the 68000, sound, both picture chips,
-// pads, backup memory. No console file, no game. Usage: recomparch_saturn_machine_test [program file [frames [out.ppm]]]
+// pads, backup memory. No console file, no game.
+// Usage: recomparch_saturn_machine_test [program file [frames [out.ppm]]]
+//        recomparch_saturn_machine_test --compare CODE_LIBRARY program file [frames [cartridge MB]]
+//        recomparch_saturn_machine_test --own own_program.elf [CODE_LIBRARY]
+// The second runs the program twice, in the interpreter and with its compiled code (tools/saturn_sh2.py --library), and
+// compares after every frame: registers, clocks, caches, memory, instruction counts, picture and sound. The third runs
+// own_program.c, which checks itself, and looks at what it can't see: picture, sound and the save on the outside.
 #include "family/family.h"
 #include "saturn/bios.h"
 #include "saturn/saturn.h"
+#include "saturn/sh2_code.h"
 #include "saturn/sh2_asm.h"
 
 #include <algorithm>
@@ -24,8 +31,18 @@
 #include <string>
 #include <thread>
 #include <vector>
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
 
 extern "C" const RaFamily* ra_family_get(uint32_t host_abi);
+namespace saturn_family { // (family.cpp)
+bool ShareDue(uint64_t frames); // when the log gives the compiled share
+bool IsDiscFile(const std::filesystem::path& file, uintmax_t size, const std::string& first);
+}
 
 namespace {
 
@@ -119,7 +136,7 @@ void TestMachine(bool pal)
     g_saves.clear(); g_messages.clear();
     saturn::Config config;
     config.pal = pal;
-    config.full_cache = pal;                 // (both ways Mednafen has for the cache)
+    if (pal) config.cache = saturn::Config::Cache::Full;                 // (both ways Mednafen has for the cache)
     saturn::Open(config, TestCallbacks());
 
     Code a;
@@ -515,6 +532,52 @@ void TestBackupMemory()
     saturn::Close();
 }
 
+// Both rotation layers on (BGON bit 4 RBG0, bit 5 RBG1) with the rotation parameter mode RPMD = 2 or 3, as NiGHTS' runaway copy once
+// left the registers. RBG1 takes parameter set B, so RBG0 must use set A only; the picture chip's tables for the sets have two
+// entries. Before dc027a8a every dot got set 3: a read past KTCTL and a write past a two-entry local on the render thread's
+// stack (Windows: exit 0xC0000409). Without the address checker the bad reads usually pass unseen; with it (asan_wsl.sh) this fails.
+void TestRotationModes()
+{
+    g_messages.clear();
+    for (const uint16_t rpmd : { 2, 3 })
+    {
+        saturn::Open(saturn::Config{}, TestCallbacks());
+        Code a;
+        a.Write16(0x25F800B0, rpmd);         // RPMD: rotation parameter mode 2 or 3
+        a.Write16(0x25F80020, 0x0030);       // BGON: RBG0 and RBG1 on
+        a.Write16(0x25F80000, 0x8000);       // TVMD: display on, 320 dots
+        a.PoolHere();
+        const uint32_t self = a.pc;
+        a.Bra(self); a.Nop();                // then wait for ever
+        saturn::Start(a.Done());
+        const Run run = Frames(5);           // DrawLine -> SetupRotVars on every visible line
+        Check(run.last.width >= 320 && run.last.height >= 224, "rotation layers, RPMD " + std::to_string(rpmd) + ": a picture comes"); // (320 dots + Mednafen's overscan)
+        saturn::Close();
+    }
+    Check(g_messages.empty(), "rotation layers: messages: " + g_messages);
+}
+
+// When the family's log gives the compiled share: at 600 frames and each time the count doubles, never between.
+// (Before, only at frame 600 and at the end: the hub, whose window closing ends the program, showed only a share from the logos.)
+void TestShareDue()
+{
+    for (uint64_t f : { 0ull, 1ull, 300ull, 599ull, 601ull, 1800ull, 3000ull, 3600ull, 6000ull, 9599ull })
+        Check(!saturn_family::ShareDue(f), "compiled share: not said at frame " + std::to_string(f));
+    for (uint64_t f : { 600ull, 1200ull, 2400ull, 4800ull, 9600ull, 19200ull, 600ull << 20 })
+        Check(saturn_family::ShareDue(f), "compiled share: said at frame " + std::to_string(f));
+}
+
+void TestDiscOrProgram()
+{
+    const std::string elf = "\x7F" "ELF", sync("\0\xFF\xFF\xFF", 4), code("\xAF\xFE\0\x09", 4);
+    constexpr uintmax_t kLarge = 5u << 20;
+    using saturn_family::IsDiscFile;
+    Check(!IsDiscFile("rom.bin", 4000, elf) && !IsDiscFile("rom.bin", kLarge, elf), "disc or program: an installed program, small and large");
+    Check(!IsDiscFile("rom.bin", 4000, code), "disc or program: plain code");
+    Check(IsDiscFile("game.bin", kLarge, sync) && IsDiscFile("game.IMG", kLarge, "SEGA"), "disc or program: a disc's tracks");
+    Check(IsDiscFile("game.cue", 90, "FILE") && IsDiscFile("game.chd", 90, "MCom") && IsDiscFile("game.iso", 90, "SEGA"), "disc or program: list file, packed, plain");
+}
+
 // The console family's library as the hub uses it, with a stand-in for the hub.
 std::filesystem::path g_folder;
 std::atomic<int> g_pictures{ 0 }, g_sound_frames{ 0 };
@@ -536,7 +599,7 @@ void TestFamily()
     host.setting = [](const RaHost*, const char* key) -> const char* { return std::strcmp(key, "saturn.television") ? nullptr : "50"; };
     host.present = [](const RaHost*, const RaFrame* f) { g_pictures++; g_picture_size = f->width << 16 | f->height; return RA_OK; };
     host.audio_push = [](const RaHost*, const RaAudioBlock* b) { g_sound_frames += int(b->frames); return RA_OK; };
-    host.pad = [](const RaHost*, uint32_t port, RaPad* p) { p->connected = port == 0; p->buttons = 0x1000; return RA_OK; };
+    host.pad = [](const RaHost*, uint32_t port, RaPad* p) { p->connected = port == 0; p->buttons = 0x1007; return RA_OK; }; // A, left, up and down
     host.log = [](const RaHost*, RaLogLevel, const char*, const char* text) { g_messages += std::string(text) + "\n"; };
     g_messages.clear();
 
@@ -557,8 +620,17 @@ void TestFamily()
     Code a;                                  // writes a save, then stays
     a.Const(4, 0x06025000); a.Const(5, kLibrary); a.Const(6, kConfig); a.Service(0x06000358);
     a.Set(4, 0); a.Const(5, kCode + 0x1000); a.Const(6, kCode); a.Set(7, 0); a.Bup(4);
-    const uint32_t stay = a.pc;
-    a.Bra(stay); a.Nop();
+    a.PoolHere();
+    const uint32_t stay = a.pc;              // asks for the pads over and over
+    a.WaitSmpc();
+    a.Write8(0x20100001, 0); a.Write8(0x20100003, 8); a.Write8(0x20100005, int8_t(0xF0));
+    a.Smpc(0x10); a.WaitSmpc();
+    a.Const(1, 0x20100021); a.LoadB(0, 1); a.Op(0x88F1);             // cmp/eq #-15,r0: one pad has answered
+    const uint32_t not_yet = a.BranchLater(false);
+    a.Const(1, 0x20100025); a.LoadB(0, 1); a.Const(2, kUncached | 0x06021100); a.StoreB(2, 0);
+    a.Land(not_yet);
+    a.PoolHere();
+    a.Const(0, stay); a.Jump(0);
     std::vector<uint8_t> bytes = a.Done().parts[0].data;
     bytes.resize(0x1000 + 32);
     std::memcpy(&bytes[0x1000], "FAMILYTEST", 10);
@@ -590,6 +662,7 @@ void TestFamily()
     Check(wait([&] { return g_pictures > before + 10; }), "family: goes on after a reset");
     Same(uint32_t(f->stop(g)), RA_OK, "family: stops");
     Same(uint32_t(f->state(g)), RA_STATE_STOPPING, "family: and only comes back when it has");
+    Same(saturn::Peek(0x06021100), 0xBB, "family: the pad: A and left, and not up and down at once");
     player.join();
     std::error_code ec;
     Same(uint32_t(fs::file_size(g_folder / "backup.bkr", ec)), 0x8000, "family: the save is there after stopping");
@@ -605,6 +678,8 @@ void TestFamily()
 
 std::mutex g_told_lock;
 std::string g_told;
+std::string g_family_log, g_family_code; // (what the family logged; the library of compiled code it is given)
+bool g_family_interpret = false;         // the setting: no compiled code
 std::string Told() { std::lock_guard<std::mutex> l(g_told_lock); return g_told; }
 
 std::string Bytes(const std::filesystem::path& file)
@@ -627,22 +702,23 @@ template <class F> std::string PlayFamily(const std::vector<uint8_t>& program, F
             std::memcpy(out, s.c_str(), s.size() + 1);
             return RA_OK;
         };
-        h.setting = [](const RaHost*, const char*) -> const char* { return nullptr; };
+        h.setting = [](const RaHost*, const char* key) -> const char* { return g_family_interpret && !std::strcmp(key, "saturn.compiled") ? "0" : nullptr; };
         h.present = [](const RaHost*, const RaFrame*) { g_pictures++; return RA_OK; };
         h.audio_push = [](const RaHost*, const RaAudioBlock*) { return RA_OK; };
         h.pad = [](const RaHost*, uint32_t, RaPad* p) { p->connected = 0; return RA_OK; };
-        h.log = [](const RaHost*, RaLogLevel, const char*, const char*) {};
+        h.log = [](const RaHost*, RaLogLevel, const char*, const char* text) { std::lock_guard<std::mutex> l(g_told_lock); g_family_log += std::string(text) + "\n"; };
         h.notice = [](const RaHost*, RaNoticeKind, const char*, const char* text) { std::lock_guard<std::mutex> l(g_told_lock); g_told += std::string(text) + "\n"; };
         return h;
     }();
     const std::string file = (g_folder / "program.bin").string();
     std::ofstream(file, std::ios::binary).write(reinterpret_cast<const char*>(program.data()), std::streamsize(program.size()));
-    { std::lock_guard<std::mutex> l(g_told_lock); g_told.clear(); }
+    { std::lock_guard<std::mutex> l(g_told_lock); g_told.clear(); g_family_log.clear(); }
     g_pictures = 0;
     RaGameInfo game{};
     game.struct_size = sizeof(game);
     game.console = "saturn";
     game.disc_image = file.c_str();
+    game.game_code_lib = g_family_code.c_str();
     char error[256] = "";
     const RaFamily* f = ra_family_get(RA_FAMILY_ABI);
     RaGame* g = f->open(&host, &game, error, sizeof error);
@@ -716,11 +792,12 @@ void TestFamilySaves()
     // a save that can't be written for a while: a folder stands where the new file is written
     const fs::path blocker = g_folder / "backup.bkr.new";
     fs::create_directories(blocker);
-    bool freed = false;
+    bool freed = false, while_running = false;
     PlayFamily(idle, [&] {
         if (!freed && Told().find("can't be written") != std::string::npos) { fs::remove_all(blocker, ec); freed = true; }
-        return freed && fs::exists(file);
+        return while_running = freed && fs::exists(file);
     });
+    Check(while_running, "save that can't be written: tried again while the game runs");
     Check(freed, "save that can't be written: the player is told");
     Check(Bytes(file).starts_with("BackUpRam Format"), "save that can't be written: written when it can be");
     Check(Told().find("written now") != std::string::npos, "save that can't be written: and the player hears that too: " + Told());
@@ -731,6 +808,33 @@ void TestFamilySaves()
     PlayFamily(idle, [&] { later = std::thread([&] { std::this_thread::sleep_for(std::chrono::milliseconds(700)); fs::remove_all(blocker); }); return true; });
     later.join();
     Check(Bytes(file).starts_with("BackUpRam Format"), "save that can't be written: tried again at the end");
+    // compiled code that isn't there, and a file that is no library: the game runs all the same, and the log says why
+    for (const char* name : { "nothing.so", "program.bin" })
+    {
+        g_family_code = (g_folder / name).string();
+        Same(uint32_t(PlayFamily(idle, at_once).size()), 0, std::string("compiled code that can't be used, ") + name + ": plays");
+        Check(g_family_log.find("runs interpreted") != std::string::npos, std::string("compiled code that can't be used, ") + name + ": said in the log: " + g_family_log);
+    }
+    // switched off in the settings: not even looked at
+    g_family_interpret = true;
+    Same(uint32_t(PlayFamily(idle, at_once).size()), 0, "compiled code switched off: plays");
+    Check(g_family_log.find("switched off") != std::string::npos && g_family_log.find("can't be used") == std::string::npos, "compiled code switched off: said in the log: " + g_family_log);
+    g_family_interpret = false;
+    g_family_code.clear();
+
+    // an ELF file larger than the console's memory (its symbols count too) as the hub installs it, under a disc track's name
+    {
+        std::vector<uint8_t> elf(52 + 32, 0);
+        const auto put16 = [&](size_t at, uint32_t v) { elf[at] = uint8_t(v >> 8); elf[at + 1] = uint8_t(v); };
+        const auto put32 = [&](size_t at, uint32_t v) { put16(at, v >> 16); put16(at + 2, v & 0xFFFF); };
+        std::memcpy(elf.data(), "\x7F" "ELF\x01\x02\x01", 7);
+        put16(16, 2); put16(18, 42); put32(20, 1); put32(24, 0x06004000); put32(28, 52); put16(40, 52); put16(42, 32); put16(44, 1);
+        put32(52, 1); put32(56, 84); put32(60, 0x06004000); put32(64, 0x06004000); put32(68, uint32_t(idle.size())); put32(72, uint32_t(idle.size()));
+        elf.insert(elf.end(), idle.begin(), idle.end());
+        elf.resize(3u << 20);
+        const std::string why_not = PlayFamily(elf, at_once);
+        Check(why_not.empty(), "program file of 3 MB: plays: " + why_not);
+    }
 
     // the cartridge's memory gets the same care
     const fs::path cartridge = g_folder / "cartridge.bcr";
@@ -855,17 +959,168 @@ int Play(const char* file, int frames, const char* picture)
     return 0;
 }
 
+const saturn::SatLibrary* LoadCode(const char* file)
+{
+    using Get = const saturn::SatLibrary* (*)();
+#ifdef _WIN32
+    const HMODULE module = LoadLibraryA(file);
+    const Get get = module ? reinterpret_cast<Get>(GetProcAddress(module, "saturn_code")) : nullptr;
+#else
+    void* module = dlopen(file, RTLD_NOW | RTLD_LOCAL);
+    if (!module) std::printf("%s\n", dlerror());
+    const Get get = module ? reinterpret_cast<Get>(dlsym(module, "saturn_code")) : nullptr;
+#endif
+    return get ? get() : nullptr;
+}
+
+uint64_t HashOf(const void* data, size_t size, uint64_t h = 0xCBF29CE484222325ull)
+{
+    for (const uint8_t* p = static_cast<const uint8_t*>(data); size--; p++) h = (h ^ *p) * 0x100000001B3ull;
+    return h;
+}
+
+// What a frame leaves behind.
+struct Trace { uint64_t state, first, second, picture, sound; double seconds; };
+
+std::vector<Trace> Record(const saturn::Program& p, const saturn::Config& config, const saturn::SatLibrary* code, int frames, saturn::Counts& counts, double& took)
+{
+    g_saves.clear();
+    saturn::Open(config, TestCallbacks());
+    if (!saturn::UseCode(code)) { std::printf("the compiled code is for another version\n"); std::exit(1); }
+    saturn::Start(p);
+    std::vector<Trace> out;
+    took = 0;
+    for (int i = 0; i < frames; i++)
+    {
+        saturn::SetPad(0, true, i % 120 >= 60 && i % 120 < 66 ? saturn::kA : i % 97 < 9 ? saturn::kRight : i % 89 < 7 ? saturn::kStart : 0);
+        saturn::Frame f;
+        const auto begin = std::chrono::steady_clock::now();
+        saturn::RunFrame(f);
+        took += std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
+        const saturn::Counts c = saturn::CountInstructions();
+        uint64_t picture = f.width << 16 | f.height;
+        for (uint32_t y = 0; y < f.height; y++) picture = HashOf(f.pixels + y * f.pitch, f.width * 4, picture);
+        out.push_back({ saturn::StateHash(), c.compiled[0] + c.interpreted[0], c.compiled[1] + c.interpreted[1], picture,
+                        HashOf(f.sound, f.sound_frames * 4), f.seconds });
+    }
+    counts = saturn::CountInstructions();
+    saturn::Close();
+    return out;
+}
+
+int Compare(const char* library, const char* file, int frames, int cartridge)
+{
+    std::ifstream in(file, std::ios::binary);
+    const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), {});
+    saturn::Program p;
+    std::string error;
+    if (!saturn::ReadProgram(bytes, p, error)) { std::printf("%s: %s\n", file, error.c_str()); return 1; }
+    const saturn::SatLibrary* code = LoadCode(library);
+    if (!code) { std::printf("%s: no compiled code in it\n", library); return 1; }
+    saturn::Config config;
+    config.clock = 1000000000;
+    config.cartridge_mb = cartridge;
+    saturn::Counts plain, mixed;
+    double plain_time, mixed_time;
+    const std::vector<Trace> a = Record(p, config, nullptr, frames, plain, plain_time), b = Record(p, config, code, frames, mixed, mixed_time);
+    for (int i = 0; i < frames; i++)
+    {
+        const std::pair<const char*, bool> same[] = { { "state", a[i].state == b[i].state }, { "first processor's count", a[i].first == b[i].first },
+            { "second processor's count", a[i].second == b[i].second }, { "picture", a[i].picture == b[i].picture }, { "sound", a[i].sound == b[i].sound },
+            { "time", a[i].seconds == b[i].seconds } };
+        std::string wrong;
+        for (const auto& [what, ok] : same) if (!ok) wrong += std::string(wrong.empty() ? "" : ", ") + what;
+        if (wrong.empty()) continue;
+        std::printf("DIFFERENT in frame %d: %s\n  instructions %llu / %llu and %llu / %llu\n", i, wrong.c_str(), (unsigned long long)a[i].first,
+                    (unsigned long long)b[i].first, (unsigned long long)a[i].second, (unsigned long long)b[i].second);
+        return 1;
+    }
+    std::printf("EQUAL: %d frames\n", frames);
+    for (int n = 0; n < 2; n++)
+        std::printf("  processor %d: %llu instructions, %.3f %% of them compiled\n", n + 1, (unsigned long long)(mixed.compiled[n] + mixed.interpreted[n]),
+                    100.0 * mixed.compiled[n] / std::max<uint64_t>(1, mixed.compiled[n] + mixed.interpreted[n]));
+    std::printf("  ms a frame: %.3f interpreted, %.3f compiled\n", plain_time * 1000 / frames, mixed_time * 1000 / frames);
+    return 0;
+}
+
+int Own(const char* file, const char* library)
+{
+    std::ifstream in(file, std::ios::binary);
+    const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), {});
+    saturn::Program p;
+    std::string error;
+    if (!saturn::ReadProgram(bytes, p, error)) { std::printf("%s: %s\n", file, error.c_str()); return 1; }
+    const saturn::SatLibrary* code = library ? LoadCode(library) : nullptr;
+    Check(!library || code, "own program: compiled code");
+    g_saves.clear(); g_messages.clear();
+    saturn::Open({}, TestCallbacks());
+    Check(saturn::UseCode(code), "own program: compiled code of this version");
+    saturn::Start(p);
+    constexpr uint32_t kOwn = 0x060F0000;
+    saturn::SetPad(0, true, 0);
+    int frames = 0;
+    while (frames < 1200 && saturn::Peek32(kOwn) != 0x5341544E) { Frames(1); frames++; }
+    Check(saturn::Peek32(kOwn) == 0x5341544E, "own program: gets to its end (" + std::to_string(frames) + " frames)");
+    Same(saturn::Peek32(kOwn + 8), 0, "own program: checks that failed, the first one number " + std::to_string(saturn::Peek32(kOwn + 12)));
+    Same(saturn::Peek32(kOwn + 4), 21, "own program: checks it made");
+    Frames(30);
+    Same(saturn::Peek32(kOwn + 16), 0, "own program: no button yet");
+    saturn::SetPad(0, true, saturn::kA);
+    const Run run = Frames(30);
+    Same(saturn::Peek32(kOwn + 16), 1, "own program: sees the A button");
+    const uint32_t middle = run.last.pixels[run.last.height / 2 * run.last.pitch + run.last.width / 2] & 0xFFFFFF;
+    Check(((middle >> 8) & 0xFF) >= 0xF8 && !(middle & 0xFF00FF), "own program: a green picture");
+    Check(run.peak > 1000, "own program: sound (peak " + std::to_string(run.peak) + ")");
+    int turns = 0; // of a 441 Hz wave in the last picture's sound
+    for (uint32_t i = 1; i < run.last.sound_frames; i++) turns += (run.last.sound[i * 2] < 0) != (run.last.sound[i * 2 - 2] < 0);
+    Check(turns >= 13 && turns <= 16, "own program: of 441 Hz (" + std::to_string(turns) + " changes of sign in a frame)");
+    if (code)
+    {
+        const saturn::Counts c = saturn::CountInstructions();
+        for (int n = 0; n < 2; n++)
+        {
+            const double share = 100.0 * double(c.compiled[n]) / double(std::max<uint64_t>(1, c.compiled[n] + c.interpreted[n]));
+            Check(share > 80, "own program: processor " + std::to_string(n + 1) + " runs compiled code (" + std::to_string(share) + " %)");
+        }
+    }
+    Check(g_messages.empty(), "own program: messages: " + g_messages);
+    saturn::Close();
+    Check(std::string(g_saves[0].begin(), g_saves[0].end()).find("OWNPROGRAM") != std::string::npos, "own program: its save");
+    if (code) // once more the way the hub plays it
+    {
+        g_folder = std::filesystem::temp_directory_path() / ("saturn_own_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        std::filesystem::create_directories(g_folder);
+        g_family_code = library;
+        Same(uint32_t(PlayFamily(bytes, [] { return g_pictures > 300; }).size()), 0, "own program: plays in the family");
+        const size_t at = g_family_log.find("compiled code did ");
+        Check(at != std::string::npos && std::atof(g_family_log.c_str() + at + 18) > 90, "own program: compiled in the family too: " + g_family_log);
+        const size_t after = g_family_log.rfind("after ", at); // the line names how many frames its share covers (here: up to the stop, > 300)
+        Check(after != std::string::npos && std::atoll(g_family_log.c_str() + after + 6) > 300, "own program: the share says its frames: " + g_family_log);
+        Check(Bytes(g_folder / "backup.bkr").find("OWNPROGRAM") != std::string::npos, "own program: its save in the family's file");
+        std::error_code ec;
+        std::filesystem::remove_all(g_folder, ec);
+    }
+    std::printf("%d checks, %d failed\n", g_checks, g_failed);
+    return g_failed ? 1 : 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
 {
     try
     {
+        if (argc > 3 && !std::strcmp(argv[1], "--compare"))
+            return Compare(argv[2], argv[3], argc > 4 ? std::max(1, std::atoi(argv[4])) : 300, argc > 5 ? std::atoi(argv[5]) : 0);
+        if (argc > 2 && !std::strcmp(argv[1], "--own")) return Own(argv[2], argc > 3 ? argv[3] : nullptr);
         if (argc > 1) return Play(argv[1], argc > 2 ? std::max(1, std::atoi(argv[2])) : 300, argc > 3 ? argv[3] : nullptr);
         TestReader();
         TestMachine(false);
         TestMachine(true);
         TestBackupMemory();
+        TestRotationModes();
+        TestShareDue();
+        TestDiscOrProgram();
         TestFamily();
         TestFamilySaves();
     }

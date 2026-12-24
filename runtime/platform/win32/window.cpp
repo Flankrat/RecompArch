@@ -484,6 +484,76 @@ void Window_GLSetSwapInterval(int interval)
     if (s_swapInterval) s_swapInterval(interval);
 }
 
+// A shared context's surface: WGL has no context without one, so each gets a 1x1 pbuffer, as
+// Dolphin's GLContextWGL::CreateSharedContext and CreatePBuffer (WGL_ARB_pixel_format and
+// WGL_ARB_pbuffer; constants written out as above). Not a hidden window: that would belong to the
+// thread that made it, which doesn't pump messages, and a window that doesn't answer holds up
+// other programs' broadcasts.
+namespace
+{
+constexpr int WGL_DRAW_TO_PBUFFER_ARB = 0x202D, WGL_SUPPORT_OPENGL_ARB = 0x2010, WGL_ACCELERATION_ARB = 0x2003,
+              WGL_FULL_ACCELERATION_ARB = 0x2027, WGL_COLOR_BITS_ARB = 0x2014, WGL_ALPHA_BITS_ARB = 0x201B;
+DECLARE_HANDLE(HPBUFFER_);
+using ChoosePixelFormatARB = BOOL(WINAPI*)(HDC, const int*, const FLOAT*, UINT, int*, UINT*);
+using CreatePbufferARB = HPBUFFER_(WINAPI*)(HDC, int, int, int, const int*);
+using GetPbufferDCARB = HDC(WINAPI*)(HPBUFFER_);
+using ReleasePbufferDCARB = int(WINAPI*)(HPBUFFER_, HDC);
+using DestroyPbufferARB = BOOL(WINAPI*)(HPBUFFER_);
+struct SharedGL
+{
+    HPBUFFER_ pbuffer;
+    HDC dc;
+    HGLRC context;
+};
+}   // namespace
+
+void* Window_GLCreateSharedContext()
+{
+    HGLRC main = wglGetCurrentContext();
+    if (!main || !s_dc) return nullptr;
+    // (the main context is current here, so wglGetProcAddress answers)
+    auto choose = (ChoosePixelFormatARB)(void*)wglGetProcAddress("wglChoosePixelFormatARB");
+    auto createPbuffer = (CreatePbufferARB)(void*)wglGetProcAddress("wglCreatePbufferARB");
+    auto getDc = (GetPbufferDCARB)(void*)wglGetProcAddress("wglGetPbufferDCARB");
+    auto releaseDc = (ReleasePbufferDCARB)(void*)wglGetProcAddress("wglReleasePbufferDCARB");
+    auto destroy = (DestroyPbufferARB)(void*)wglGetProcAddress("wglDestroyPbufferARB");
+    auto create = (CreateContextAttribs)(void*)wglGetProcAddress("wglCreateContextAttribsARB");
+    if (!choose || !createPbuffer || !getDc || !releaseDc || !destroy || !create)
+    {
+        LOG_WARN("OpenGL: no WGL_ARB_pbuffer: shaders are compiled on the drawing thread");
+        return nullptr;
+    }
+    const int formatAttribs[] = { WGL_DRAW_TO_PBUFFER_ARB, 1, WGL_SUPPORT_OPENGL_ARB, 1, WGL_ACCELERATION_ARB, WGL_FULL_ACCELERATION_ARB,
+                                  WGL_COLOR_BITS_ARB, 24, WGL_ALPHA_BITS_ARB, 8, 0 };
+    int format = 0;
+    UINT formats = 0;
+    if (!choose(s_dc, formatAttribs, nullptr, 1, &format, &formats) || formats == 0) return nullptr;
+    const int pbufferAttribs[] = { 0 };
+    HPBUFFER_ pbuffer = createPbuffer(s_dc, format, 1, 1, pbufferAttribs);
+    if (!pbuffer) return nullptr;
+    HDC dc = getDc(pbuffer);
+    const int attribs[] = { WGL_CONTEXT_MAJOR_VERSION_ARB, 4, WGL_CONTEXT_MINOR_VERSION_ARB, 5,
+                            WGL_CONTEXT_PROFILE_MASK_ARB, WGL_CONTEXT_CORE_PROFILE_BIT_ARB, 0 };
+    // (sharing with main: the programs a worker links are names the main context can use)
+    HGLRC c = dc ? create(dc, main, attribs) : nullptr;
+    if (!c)
+    {
+        LOG_WARN("OpenGL: no shared context for compiling shaders ({})", GetLastError());
+        if (dc) releaseDc(pbuffer, dc);
+        destroy(pbuffer);
+        return nullptr;
+    }
+    return new SharedGL{ pbuffer, dc, c };
+}
+
+bool Window_GLMakeSharedCurrent(void* shared)
+{
+    auto* s = (SharedGL*)shared;
+    if (s && wglMakeCurrent(s->dc, s->context)) return true;
+    LOG_WARN("OpenGL: a shader worker's context can't be made current ({})", GetLastError());
+    return false;
+}
+
 GLProbe Window_GLProbe()
 {
     GLProbe r;

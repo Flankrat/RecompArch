@@ -61,6 +61,11 @@ class Program(game.Assembler):
         self.address(3, name)
         self.code(m.lwz(3, offset, 3))
 
+    def word_at(self, register, name):
+        """register = a word of the game's memory."""
+        self.address(register, name)
+        self.code(m.lwz(register, 0, register))
+
     def distance(self, name, offset=0):
         """r3 = r3 - an address."""
         self.address(4, name, offset)
@@ -97,6 +102,7 @@ def coroutines(a):
     a.code(m.cmpwi(14, 111))
     a.jump(m.bne, 'A lost')
     trace(3)
+    a.code(m.cmpwi(14, 5))   # (not equal, as the main routine's last one was: else the check there can't fail)
     switch('routine A', 'main routine')
     a.label('A lost')
     trace(9)
@@ -309,6 +315,38 @@ def made_code(a):
     a.jump(m.b, 'made code done')
 
 
+def jumps(a):
+    """What longjmp and a C++ exception do: LR and r1 as they were further out, and a return. From a function that
+    was called through a pointer (a callback, a virtual function), with one and with three calls open."""
+    a.data('kept', b'\0' * 8)
+    a.enter('thrower')
+    a.address(4, 'kept')
+    a.code(m.lwz(0, 0, 4), m.mtlr(0), m.lwz(1, 4, 4), m.addi(3, 3, 1), m.BLR)
+    a.enter('by pointer')
+    a.address(12, 'thrower')
+    a.code(m.mtctr(12), m.addi(3, 3, 10), m.BCTRL, m.li(3, -1))
+    a.leave()
+    a.enter('deep')
+    a.jump(m.bl, 'by pointer')
+    a.code(m.li(3, -2))
+    a.leave()
+    a.label('jumps')
+    for value, function in ((100, 'thrower'), (200, 'by pointer'), (300, 'deep')):
+        a.address(4, 'kept')
+        a.address(5, 'landed from ' + function)
+        a.code(m.stw(5, 0, 4), m.stw(1, 4, 4))
+        a.address(12, function)
+        a.code(m.li(31, value + 7), m.mtctr(12), m.li(3, value), m.BCTRL, m.li(3, -3))
+        a.jump(m.b, 'after ' + function)
+        a.label('landed from ' + function)
+        a.code(m.addi(3, 3, 1000))
+        a.label('after ' + function)
+        a.show('a jump out of ' + function, value + 1001 + (0 if function == 'thrower' else 10))
+        a.code(m.mr(3, 31))
+        a.show('and its register', value + 7)
+    a.jump(m.b, 'jumps done')
+
+
 # names a PC might take for something else, and one that isn't UTF-8 (Shift-JIS): Windows can't have
 # them, so the game is told "not found" there; elsewhere they are names like any other
 ODD = ['nul', 'folder/nul', 'aux.sav', 'COM1', '...', ' ', 'folder/.. ', 'same.', 'same ', b'\x83\x65\x83\x58\x83\x67']
@@ -324,9 +362,13 @@ def files(a):
     a.data('file', b'\0' * 4)
     for mode in 'rw':
         a.data('mode ' + mode, mode)
-    for name in ('folder', 'empty', 'empty/...', 'same', 'full.sav', 'new.sav'):
+    for name in ('folder', 'empty', 'empty/...', 'same', 'full.sav', 'new.sav', 'cut.sav'):
         a.data('at ' + name, '/vol/save/' + name)
     a.data('content', '/vol/content/a.txt')
+    a.data('all saves', '/vol/save/.')
+    a.data('on the card', '/vol/external01/moved')
+    a.data('the card', '/vol/external01')
+    a.data('cut on the card', '/vol/external01/cut.sav')
     for k, name in enumerate(ODD):
         a.data(f'odd {k}', b'/vol/save/' + (name if isinstance(name, bytes) else name.encode()) + b'\0')
 
@@ -363,6 +405,28 @@ def files(a):
     call('FSOpenDir', 'at empty', 'file')
     a.show('the folder is still there', 0)
     call('FSCloseDir', '*file')
+    # the folders themselves can't be moved, nor put something else in their place
+    call('FSRename', 'all saves', 'on the card')
+    a.show('all saves moved to the card', -10)
+    call('FSRename', 'at empty', 'the card')
+    a.show('a folder made the card', -10)
+    # written, put on the disk, cut off behind the sixth letter; the card is another folder than the saves
+    call('FSOpenFile', 'at cut.sav', 'mode w', 'file')
+    call('FSWriteFile', 'saved', 1, len(SAVED), '*file', 0)
+    call('FSFlushFile', '*file')
+    a.show('put on the disk', 0)
+    call('FSSetPosFile', '*file', 6)
+    call('FSTruncateFile', '*file')
+    a.show('cut off', 0)
+    call('FSCloseFile', '*file')
+    call('FSOpenFile', 'at cut.sav', 'mode r', 'file')
+    call('FSReadFile', 'buffer', 1, 64, '*file', 0)
+    a.show('what is left of it', 6)
+    call('FSCloseFile', '*file')
+    call('FSOpenFile', 'cut on the card', 'mode r', 'file')
+    a.show('a save looked for on the card', -6)
+    call('FSRemove', 'at cut.sav')
+    a.show('and removed', 0)
     # every file handle in use, then a save opened for writing: refused, and left as it was
     call('FSOpenFile', 'at full.sav', 'mode w', 'file')
     call('FSWriteFile', 'saved', 1, len(SAVED), '*file', 0)
@@ -394,13 +458,15 @@ def files(a):
     a.show('with one file closed', 0)
     call('FSReadFile', 'buffer', 1, 64, '*file', 0)
     a.show('still in it', len(SAVED))
+    call('FSReadFile', 'buffer', 0x40000000, 2, '*file', 0)
+    a.show('two gigabytes at once', -0x400)
     a.give('FSDelClient', 'client', 0)
     a.jump(m.b, 'files done')
 
 
 def game_file():
     a = Program()
-    parts = ((coroutines, 'coroutines'), (tasks, 'tasks'), (fast_memory, 'fast memory'), (made_code, 'made code'), (files, 'files'))
+    parts = ((coroutines, 'coroutines'), (tasks, 'tasks'), (fast_memory, 'fast memory'), (made_code, 'made code'), (jumps, 'jumps'), (files, 'files'))
     a.enter('main', 31, 30, 29, 28)
     for _, name in parts:
         a.jump(m.b, 'tasks begin' if name == 'tasks' else name)
@@ -409,6 +475,47 @@ def game_file():
     a.leave()
     for write, _ in parts:
         write(a)
+    a.file.entry = m.TEXT + a.labels['main']
+    return a.build(), ''.join(a.expected) + 'end: the game left with 7\n'
+
+
+def few_handles_file():
+    """Opens files until the PC has no more handles, then asks for one whose name it has to look for."""
+    a = Program()
+    for name, size in (('client', 0x1700), ('block', 0xA80), ('file', 4), ('first', 4)):
+        a.data(name, b'\0' * size, 64)
+    a.data('content', '/vol/content/a.txt')
+    a.data('other capitals', '/vol/content/A.TXT')
+    a.data('mode r', 'r')
+
+    def open_file(name, handle):
+        for register, what in enumerate(('client', 'block', name, 'mode r', handle), 3):
+            a.address(register, what)
+        a.code(m.li(8, 0))
+        a.call('FSOpenFile')
+
+    a.enter('main')
+    a.call('FSInit')
+    a.give('FSAddClient', 'client', 0)
+    a.give('FSInitCmdBlock', 'block')
+    open_file('other capitals', 'first')
+    a.show('found with other capitals', 0)
+    a.label('open one more')
+    open_file('content', 'file')
+    a.code(m.cmpwi(3, 0))
+    a.jump(m.beq, 'open one more')
+    a.show('too many files', -3)
+    open_file('other capitals', 'file')
+    a.show('with other capitals', -3)
+    a.address(3, 'client')
+    a.address(4, 'block')
+    a.word_at(5, 'first')
+    a.code(m.li(6, 0))
+    a.call('FSCloseFile')
+    open_file('other capitals', 'file')
+    a.show('with one file closed', 0)
+    a.give('exit', 7)
+    a.leave()
     a.file.entry = m.TEXT + a.labels['main']
     return a.build(), ''.join(a.expected) + 'end: the game left with 7\n'
 
@@ -433,10 +540,11 @@ class CallsTest(unittest.TestCase):
                 strangers = ['half \ud800']
                 with open(os.path.join(save, strangers[0]), 'wb'):
                     pass
-            done = subprocess.run([self.program, self.image, f'--content={self.content}', f'--save={save}', *options],
+            done = subprocess.run([self.program, self.image, f'--content={self.content}', f'--save={save}',
+                                   f'--card={os.path.join(self.folder.name, "card")}', *options],
                                   capture_output=True, text=True, errors='replace', timeout=300)
             text = ''.join(line for line in done.stdout.partition('decisions: ')[0].splitlines(True)
-                           if 'was not recompiled' not in line and not line.startswith('warning: MPWait'))
+                           if 'was not recompiled' not in line and 'a jump out of open' not in line and not line.startswith(('warning: MPWait', 'warning: FS: a request was refused')))
             self.assertEqual((text, done.returncode), (self.expected, 0), done.stderr[-2000:])
             with open(os.path.join(save, 'full.sav'), 'rb') as f:
                 self.assertEqual(f.read(), SAVED)
@@ -449,6 +557,17 @@ class CallsTest(unittest.TestCase):
         for options in ((), ('--seed=5',), ('--seed=9',)):
             with self.subTest(options=options):
                 self.run_game(*options)
+
+    @unittest.skipIf(game.WINDOWS, 'Windows has no such limit for a program')
+    def test_the_pc_has_no_file_handles_left(self):
+        import resource
+        with tempfile.TemporaryDirectory(dir=self.folder.name) as folder:
+            code, expected = few_handles_file()
+            program, image = game.build_game(folder, code)
+            done = subprocess.run([program, image, f'--content={self.content}', f'--save={os.path.join(folder, "save")}'],
+                                  capture_output=True, text=True, errors='replace', timeout=120,
+                                  preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (40, 40)))
+        self.assertEqual((done.stdout.partition('decisions: ')[0], done.returncode), (expected, 0), done.stderr[-2000:])
 
     def test_side_by_side(self):
         for _ in range(3):

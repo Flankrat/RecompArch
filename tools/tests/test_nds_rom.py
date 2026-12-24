@@ -9,6 +9,7 @@ import json
 import os
 import random
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -245,6 +246,43 @@ class RomTest(unittest.TestCase):
         with self.assertRaisesRegex(NdsError, 'autoload'):
             NdsRom(m.build()).programs()
 
+    def test_devkitpro_load_list(self):
+        # ARM7: header at the entry, then code, the blocks' bytes, the list. ARM9: the same behind its 2 KB, and a stub's
+        # (from, to, end) for the start-up code, whose bytes end where the listed ones begin
+        blocks = [(0x01FF8000, pattern(0x20, 3), 0x10), (0x0B000000, b'', 0x40), (0x037F8000, pattern(0x60, 4), 0x200)]
+        for cpu in (9, 7):
+            with self.subTest(cpu=cpu):
+                base, at = (RAM9, 0x800) if cpu == 9 else (RAM7, 0)
+                crt0 = pattern(0x30, 5) if cpu == 9 else b''
+                head, code = 0x28, pattern(0x40, 6)
+                start = base + at + head + len(code) + len(crt0)
+                lo = start + sum(len(d) for _, d, _ in blocks)
+                listed = b''.join(struct.pack('<3I', a, a + len(d), a + len(d) + z) for a, d, z in blocks)
+                header = struct.pack('<I4s4I', 0xEA000008, b'MOD%d' % cpu, 0x00280001, start, lo, lo + len(listed)).ljust(head, b'\0')
+                if cpu == 9:   # (the stub's words, in the code before the start-up code)
+                    code = code[:0x10] + struct.pack('<3I', start - len(crt0), 0x02001000, 0x02001000 + len(crt0)) + code[0x1C:]
+                program = bytes(at) + header + code + crt0 + b''.join(d for _, d, _ in blocks) + listed
+                m = RomMaker()
+                if cpu == 9:
+                    m.arm9 = program
+                else:
+                    m.arm7 = program
+                p = NdsRom(m.build()).programs()[0 if cpu == 9 else 1]
+                main, *copied = p.blocks()
+                self.assertEqual(main.data[8:], program[8:start - len(crt0) - base])   # (RomMaker marks the ARM9's first 8 bytes)
+                want = ([(0x02001000, crt0, 0)] if cpu == 9 else []) + blocks
+                self.assertEqual([(b.address, b.data, b.bss) for b in copied], want)
+                self.assertEqual([b.kind for b in copied], ['autoload', 'itcm', 'dtcm', 'dtcm'] if cpu == 9 else ['autoload'] * 3)
+                # a list that doesn't add up, or another mark: nothing is moved
+                for bad in (program[:lo - base] + struct.pack('<I', blocks[0][0] + 4) + program[lo - base + 4:],
+                            program[:at + 4] + b'MOD8' + program[at + 8:]):
+                    if cpu == 9:
+                        m.arm9 = bad
+                    else:
+                        m.arm7 = bad
+                    p = NdsRom(m.build()).programs()[0 if cpu == 9 else 1]
+                    self.assertEqual(len(p.blocks()), 1)
+
     def test_overlays(self):
         code = pattern(64, 2) * 12
         packed = pack_backward(code)
@@ -366,6 +404,45 @@ class RomTest(unittest.TestCase):
             NdsRom(m.build()).files
         count = 7
         self.assertEqual(len(NdsRom(m.build()).files), 7)
+
+    def test_long_names_in_deep_folders(self):
+        # seven folders with the longest names inside each other, 4,000 files in the last: 32 KB of names, 3.6 MB of
+        # paths; with files of long names it would be far more than any game has
+        def deep(files, length):
+            def make(first):
+                table, lists, count = b'', b'', 8
+                for k in range(count):
+                    table += struct.pack('<IHH', count * 8 + len(lists), first, 0xF000 + k - 1 if k else count)
+                    lists += b'\xff' + b'd' * 127 + struct.pack('<H', 0xF001 + k) if k + 1 < count else \
+                        b''.join(bytes([length]) + b'%0*d' % (length, i) for i in range(files))
+                    lists += b'\0'
+                return table + lists
+            return make
+        m = RomMaker()
+        m.names = deep(4000, 7)
+        self.assertEqual(len(NdsRom(m.build()).files), 4000)
+        m.names = deep(20000, 100)
+        with self.assertRaisesRegex(NdsError, 'name table'):
+            NdsRom(m.build()).files
+
+    def test_more_files_than_numbers(self):
+        m = RomMaker()
+        m.files = [b''] * 0xF000
+        self.assertEqual(len(NdsRom(m.build()).fat), 0xF000)
+        m.files += [b'']
+        with self.assertRaisesRegex(NdsError, 'more files'):
+            NdsRom(m.build())
+
+    def test_a_japanese_title_on_a_western_console(self):
+        m = RomMaker()
+        m.titles = {1: '\u30b2\u30fc\u30e0'}
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'g.nds')
+            with open(path, 'wb') as f:
+                f.write(m.build())
+            r = subprocess.run([sys.executable, nds_rom.__file__, path], capture_output=True, env={**os.environ, 'PYTHONIOENCODING': 'cp1252', 'PYTHONUTF8': '0'})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(b'\\u30b2', r.stdout)
 
     def test_homebrew_with_code_where_the_secure_area_would_be(self):
         # mov, add, ldr, str, cmp, bne, bl, bx lr: as compiled code starts, no mark in front

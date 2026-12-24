@@ -12,8 +12,17 @@
 //                 the FMA3 instruction), on Windows also with the C library forced onto its
 //                 software fma (_set_FMA3_enable(0), what a PC without FMA3 gets), plus ordinary
 //                 results that must stay exactly the C library's
+//   quiet load    runtime/platform/quiet_load.h (Windows): the load runs with SEM_FAILCRITICALERRORS
+//                 on the thread (recorded by recomparch_gamedll_probe.dll's DllMain), a damaged
+//                 library is refused with ERROR_BAD_EXE_FORMAT, the thread's mode put back
+//   rebuilt       runtime/cpu/game_dll_open.h GameDll_OpenFile: a library whose file a build
+//                 replaced while it was loaded (twice, the way build_game_dll.py install does it)
+//                 gives the new build each time, and the same one while the file stays the same,
+//                 with no extra files left, not from an earlier session either;
+//                 two versions of one library, recomparch_gamedll_swap1.lib1 and swap2.lib2
 // Usage: recomparch_gamedll_test   (exit code 0 when every check passes)
 #include "cpu/host_fma.h"
+#include "cpu/game_dll_open.h"
 #include "cpu/game_dll_stamp.h"
 
 #include <chrono>
@@ -24,9 +33,12 @@
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
+#include <set>
 #include <string>
+#include <vector>
 
 #ifdef _WIN32
+#include "platform/quiet_load.h"
 extern "C" int __cdecl _set_FMA3_enable(int);
 #endif
 
@@ -114,7 +126,68 @@ static void FusedStep(const char* path)
     printf("fused step (%s): %s\n", path, s_failed == before ? "ok" : "FAILED");
 }
 
-int main()
+// the version the library at path says it is, opened as the program opens a game's (0: it didn't open)
+static std::vector<void*> s_libs;
+static int OpenedVersion(const fs::path& path)
+{
+    std::string why;
+    void* lib = GameDll_OpenFile(path, why);
+    if (lib) s_libs.push_back(lib);
+    CHECK(lib ? why.empty() : !why.empty());
+    if (!lib) return 0;
+#ifdef _WIN32
+    auto version = (int (*)())GetProcAddress((HMODULE)lib, "SwapProbe_Version");
+#else
+    auto version = (int (*)())dlsym(lib, "SwapProbe_Version");
+#endif
+    return version ? version() : 0;
+}
+
+// The hub's "build it again": the game's library is loaded, a build moves its file aside and puts
+// the new one there, the hub looks again. Before GameDll_OpenFile it got the old one (RECOMPARCH-H).
+static void Rebuilt(const fs::path& programDir)
+{
+    const int before = s_failed;
+    const fs::path one = programDir / "recomparch_gamedll_swap1.lib1", two = programDir / "recomparch_gamedll_swap2.lib2";
+    CHECK(fs::exists(one));
+    CHECK(fs::exists(two));
+    const fs::path game = s_base / "rebuilt.dll";
+    std::error_code ec;
+    auto build = [&](const fs::path& made, const char* aside) {
+        fs::rename(game, fs::path(game.string() + aside), ec);
+        CHECK(!ec);
+        fs::copy_file(made, game, ec);
+        CHECK(!ec);
+        fs::last_write_time(game, fs::file_time_type::clock::now(), ec);   // (a copy keeps the made file's on Windows)
+    };
+    auto extra = [&] {   // (files named after the game's library, besides itself)
+        int n = 0;
+        for (const auto& e : fs::directory_iterator(s_base)) n += e.path().filename().string().starts_with("rebuilt.dll.");
+        return n;
+    };
+    CHECK(OpenedVersion(game) == 0);   // (not there yet)
+    fs::copy_file(one, game, ec);
+    std::ofstream(game.string() + ".old-123") << "moved aside by a build of an earlier session";
+    std::ofstream(game.string() + ".native") << "a note that stays";
+    CHECK(OpenedVersion(game) == 1);
+    CHECK(OpenedVersion(game) == 1);
+    CHECK(extra() == 1);
+    build(two, ".old-1");
+    CHECK(OpenedVersion(game) == 2);
+    CHECK(OpenedVersion(game) == 2);
+    CHECK(extra() == 2);   // (the note, and the first build, which this test moved aside)
+    build(one, ".old-2");
+    CHECK(OpenedVersion(game) == 1);
+    CHECK(extra() == 3);
+#ifdef _WIN32
+    // (closed, so that Windows lets the test remove its files; each open of a new file counts once)
+    std::set<void*> each(s_libs.begin(), s_libs.end());
+    for (void* lib : each) FreeLibrary((HMODULE)lib);
+#endif
+    printf("a library built again while it is loaded: %s\n", s_failed == before ? "ok" : "FAILED");
+}
+
+int main(int, char** argv)
 {
     s_base = fs::temp_directory_path() /
              ("recomparch_gamedll_test_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -155,12 +228,67 @@ int main()
     // a file that can't be opened
     CHECK(GameDll_FileVariant(s_base / "missing.dll") == "");
 
+    Rebuilt(fs::absolute(argv[0]).parent_path());
+
     // the program's fused multiply-add
     FusedStep("the C library as it starts");
 #ifdef _WIN32
     const int was = _set_FMA3_enable(0);   // (Windows' C library: its software fma from now on)
     printf("_set_FMA3_enable(0) returned %d\n", was);
     FusedStep("the C library's software fma");
+
+    // the load runs with SEM_FAILCRITICALERRORS on the thread: recomparch_gamedll_probe.dll (beside
+    // this program) writes down the loading thread's mode in its DllMain. A valid library never
+    // raises a box, so this works whatever error mode this process inherited. The thread's own mode
+    // is set to 0 around it so a quiet_load.h without its SetThreadErrorMode shows as 0 here, and
+    // the mode must be 0 again afterwards.
+    {
+        wchar_t self[MAX_PATH] = {};
+        GetModuleFileNameW(nullptr, self, MAX_PATH);
+        const fs::path probe = fs::path(self).parent_path() / "recomparch_gamedll_probe.dll";
+        CHECK(fs::exists(probe));
+        DWORD saved = 0;
+        SetThreadErrorMode(0, &saved);
+        HMODULE lib = Platform_LoadLibraryQuiet(probe.wstring().c_str());
+        CHECK(GetThreadErrorMode() == 0);   // (put back)
+        SetThreadErrorMode(saved, nullptr);
+        CHECK(lib != nullptr);
+        if (lib)
+        {
+            const DWORD* mode = reinterpret_cast<const DWORD*>(GetProcAddress(lib, "recomparch_probe_mode"));
+            CHECK(mode != nullptr);
+            if (mode)
+            {
+                printf("thread error mode during the quiet load: 0x%lx\n", (unsigned long)*mode);
+                CHECK(*mode != ~0u);                            // (DllMain ran)
+                CHECK((*mode & SEM_FAILCRITICALERRORS) != 0);   // (no box)
+            }
+            FreeLibrary(lib);
+        }
+    }
+
+    // a damaged library (seven loose bytes, and 4 KB of filler with "MZ" in front) is refused with
+    // ERROR_BAD_EXE_FORMAT, and the thread's earlier mode is back afterwards. (Processes started
+    // from PowerShell, as the queue's and GitHub's tests are, inherit a process error mode that
+    // already keeps the "Bad Image" box away, so this part alone can't tell whether quiet_load.h
+    // set the thread mode: the probe above does.)
+    {
+        const DWORD before = GetThreadErrorMode();
+        fs::path seven = s_base / "seven.dll";
+        std::ofstream(seven, std::ios::binary).write("MZ\x90\x00\x03\x00\x00", 7);
+        fs::path filler = Lib(4096, { { 0, "MZ" } });
+        for (const fs::path& f : { seven, filler })
+        {
+            SetLastError(0);
+            HMODULE lib = Platform_LoadLibraryQuiet(f.wstring().c_str());
+            const DWORD error = GetLastError();
+            CHECK(lib == nullptr);
+            CHECK(error == ERROR_BAD_EXE_FORMAT);
+            CHECK(GetThreadErrorMode() == before);
+            if (lib) FreeLibrary(lib);
+        }
+        printf("damaged libraries refused without a box\n");
+    }
 #endif
 
     std::error_code ec;

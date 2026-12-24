@@ -16,7 +16,7 @@ import sys
 import tempfile
 
 FIVE = [(r, g, b) for r in range(28, 37) for g in range(195, 210) for b in range(60, 70)]   # (32, 200, 64) in five bits a colour
-OFF = {470: (0, 0, 0), 430: (0, 0, 0), 390: (74, 148, 65), 310: (32, 64, 96), 350: (255, 255, 255)}   # x of squares only the fixes draw right: their colours without them
+OFF = {470: (0, 0, 0), 430: (0, 0, 0), 390: (74, 148, 65), 350: (255, 255, 255)}   # x of squares only the fixes draw right: their colours without them
 BONES = (200, 0, 200)
 HERE = os.path.dirname(os.path.abspath(__file__))
 failed = []
@@ -72,6 +72,12 @@ def main():
         subprocess.run(make + [code, '--code'], check=True)
         two = os.path.join(t, 'two.nvcap')
         subprocess.run(make + [two, '--two-buffers'], check=True)
+        reshape = os.path.join(t, 'reshape.nvcap')
+        subprocess.run(make + [reshape, '--reshape'], check=True)
+
+        def kept(r):
+            m = re.search(r'(\d+) kept their picture as they grew', r.stdout)
+            return (m.group(1) if m else 'no count') + ' kept'
 
         def play(name, scene, *more, **env):
             out = os.path.join(t, name + '.bmp')
@@ -107,6 +113,7 @@ def main():
         r, off = play('off', plain, '--word', '80CBBCB0')
         check('word at 80CBBCB0: 0\n' in r.stdout, 'software without the switch: no 2D copy is made')   # (a pixel of the copy)
         check(off is not None and [pixel(off, x, 30) for x in OFF] == list(OFF.values()), 'software without the switch: draws as it did before')
+        check(off is not None and pixel(off, 310, 30) == BONES, 'software without the switch: a square moved by two bones lies between them all the same (0025)')
         check(off is not None and pixel(off, 306, 48) == (32, 64, 96), "software without the switch: RAM's mirrors hold no vertices, as before")
         r, gpu = play('gpu', plain, '--gpu', NV2A_VK_NO_MIPS='1')
         if r.returncode == 3:
@@ -124,6 +131,14 @@ def main():
         # (colours aren't equal: the rasteriser interpolates them linearly on the screen, the console doesn't)
         near = within(gpu, soft, 32)
         check(near >= 99.8, 'graphics card, level 0 only: %.3f %% of pixels within 32 of the software picture (at least 99.8)' % near)
+        # the picture's surface grows in the middle of a frame (one pass, so no earlier pass hides a loss): its new image keeps
+        # what was drawn before, instead of being filled from memory that holds an older picture or none
+        r, grown = play('grown', reshape, '--gpu', '--loops', '1', NV2A_VK_NO_MIPS='1')
+        check(grown is not None and pixel(grown, 4, 4) == (32, 64, 96), 'graphics card: a surface that grows mid-frame keeps its clear (exit %d)' % r.returncode)
+        near = within(grown, soft, 32) if grown else 0
+        check(near >= 99.8, 'and its picture: %.3f %% of pixels within 32 of the software picture (at least 99.8)' % near)
+        check(' 1 kept their picture as they grew' in r.stdout,
+              'and only that surface keeps its picture, not the one whose width changed (%s)' % kept(r))
         r, wild = play('wild', odd, '--gpu', NV2A_VK_NO_MIPS='1')
         check(r.returncode == 0 and 'SOMETHING FAILED' not in r.stdout, 'graphics card: batches with impossible addresses and sizes do no harm (exit %d)' % r.returncode)
         check(wild is not None and wild[2] == gpu[2], 'and leave the picture as it is')

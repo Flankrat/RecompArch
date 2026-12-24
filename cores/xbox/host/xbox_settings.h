@@ -23,18 +23,20 @@
 #endif
 
 /* key              xboxrecomp switch
- * renderer         RECOMP_XBOX_GPU=1 (gpu): RecompArch's own renderer (cores/xbox/gpu); the software one
- *                  takes over by itself when that can't be used (family.c)
+ * renderer         RECOMP_XBOX_GPU=1 (gpu, the default): RecompArch's own renderer (cores/xbox/gpu); the
+ *                  software one takes over by itself when that can't be used (xbox_renderer.h, family.c);
+ *                  RECOMP_XBOX_GPU=0 (software): xboxrecomp's software rasteriser
  * texture_filter   RECOMP_TEX_BILINEAR=1 (bilinear), RECOMP_TEX_ANISO=8|16 (anisotropic)
  * widescreen       RECOMP_VIDEO_WIDESCREEN=1
  * raster_threads   RECOMP_RASTER_THREADS=<n> (0: not set, xboxrecomp chooses)
  * hrtf             RECOMP_APU_HRTF=0 when off */
 static const RaSetting kRaXboxSettings[] = {
     { "renderer", "Renderer",
-      "What draws the game. Software: the processor, exact but slow in busy scenes. Graphics card: much faster, new "
-      "and tested with few games so far; it needs Vulkan 1.3. If it can't be used, the software renderer takes over.",
-      "graphics", RA_SETTING_CHOICE, "software",
-      "software=Software|gpu=Graphics card (new)", 0, 0, 0 },
+      "What draws the game. Graphics card: the default, much faster; it needs Vulkan 1.3, and where it can't be used "
+      "(or its driver fails during a game) the software renderer takes over by itself. Software: the processor, "
+      "slow in busy scenes.",
+      "graphics", RA_SETTING_CHOICE, "gpu",   /* (= XBOX_RENDERER_DEFAULT, xbox_renderer.h) */
+      "gpu=Graphics card|software=Software", 0, 0, 0 },
     { "texture_filter", "Texture filtering",
       "How textures are sampled where the game leaves it open. Nearest is the sharp, blocky look the game gets without "
       "filtering; bilinear smooths; anisotropic also keeps slanted surfaces sharp and is slower.",

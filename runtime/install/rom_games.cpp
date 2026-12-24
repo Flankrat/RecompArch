@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Games that are one file (rom_games.h): the consoles, and reading and checking their files.
 #include "rom_games.h"
+#include "library_consoles.h"
 #include "releases.h"
 #include "../game.h"
 
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstdlib>
 #include <cstring>
 #include <format>
 #include <fstream>
@@ -42,10 +44,116 @@ bool IsGameBoyColor(const uint8_t* rom, size_t size, std::string& title)
     return GameBoyHeader(rom, size, title) && (rom[0x143] & 0x80);
 }
 
+// ---- NES: the file's mark, and a file as long as its header says it is (runtime/nes/nes_file.c reads the rest when the game
+// is opened and says what doesn't fit). No name in it.
+bool IsNes(const uint8_t* rom, size_t size, std::string& title)
+{
+    title.clear();
+    if (size < 16 || std::memcmp(rom, "NES\x1A", 4) != 0) return false;
+    const bool two = (rom[7] & 0x0C) == 8;   // (NES 2.0: bigger sizes; an E in front of one is a power of two, read elsewhere)
+    const size_t trainer = rom[6] & 4 ? 512 : 0, high = two ? rom[9] & 15 : 0;
+    return high == 15 || size >= 16 + trainer + (high << 8 | rom[4]) * 0x4000;
+}
+
+// ---- Genesis / Mega Drive: the console's name at 0x100 (a few files have a space before it), which
+// later consoles look for before they start a game. The 32X and the Pico write their own there; the
+// interleaved .smd copies don't have it in this place.
+//
+// Two kinds of file carry that name and are no cartridge game. A Mega-CD (Sega CD) disc's image begins with
+// "SEGA", where a cartridge has the address of its stack. The consoles' own start-up programs say so in their
+// name ("BOOT ROM", "GENESIS OS") and have the type "BR" or "OS" at 0x180, where a game has "GM" or "AI": they are
+// Sega's system files, which nobody needs here. (From descriptions of these headers; no such file was looked at.)
+const char* GenesisInstead(const uint8_t* rom, size_t size)
+{
+    if (size < kRomStart) return nullptr;
+    const std::string start((const char*)rom, kRomStart);
+    if (start.compare(0, 4, "SEGA") == 0 || start.compare(16, 4, "SEGA") == 0) return "a Mega-CD (Sega CD) disc, which can't be played yet";
+    // (the whole name, not a part of it: "XX-CD BOOT ROM" ends with it, "GENESIS OS" is all of it; a game called
+    // "BOOT ROM RACER" is still a game)
+    const std::string type = start.substr(0x180, 3);
+    bool named = false;
+    for (const size_t at : { (size_t)0x120, (size_t)0x150 })
+    {
+        std::string title = start.substr(at, 48);
+        title.erase(title.find_last_not_of(' ') + 1);   // (npos + 1 = 0: all spaces leaves nothing)
+        title.erase(0, title.find_first_not_of(' ') == std::string::npos ? title.size() : title.find_first_not_of(' '));
+        const bool boot = title.size() >= 8 && title.compare(title.size() - 8, 8, "BOOT ROM") == 0;
+        named = named || boot || title == "GENESIS OS";
+    }
+    if (named || type == "BR " || type == "OS ")
+        return "a console's own start-up program, not a game; no game here needs it";
+    return nullptr;
+}
+bool GenesisStart(const uint8_t* rom, size_t size)
+{
+    if (size < kRomStart || GenesisInstead(rom, size)) return false;
+    const std::string name((const char*)rom + 0x100, 16);
+    if (name.compare(0, 4, "SEGA") != 0 && name.compare(0, 5, " SEGA") != 0) return false;
+    return name.find("32X") == std::string::npos && name.find("PICO") == std::string::npos;
+}
+bool IsGenesis(const uint8_t* rom, size_t size, std::string& title)
+{
+    if (!GenesisStart(rom, size)) return false;
+    title.clear();
+    // the name outside Japan, else the one there; padded with spaces, also between words
+    for (const size_t at : { (size_t)0x150, (size_t)0x120 })
+    {
+        for (size_t i = at; i < at + 48; i++)
+        {
+            const char c = rom[i] >= 0x20 && rom[i] < 0x7F ? (char)rom[i] : ' ';
+            if (c != ' ' || (!title.empty() && title.back() != ' ')) title += c;
+        }
+        while (!title.empty() && title.back() == ' ') title.pop_back();
+        if (!title.empty()) break;
+    }
+    return true;
+}
+
+// ---- PlayStation programs by themselves ("PS-X EXE": homebrew, not yet a game's disc). The header is 2 KB; at 0x1C stands how
+// many bytes follow it. It holds no title.
+bool IsPlayStation(const uint8_t* rom, size_t size, std::string& title)
+{
+    title.clear();
+    if (size <= 0x800 || std::memcmp(rom, "PS-X EXE", 8) != 0) return false;
+    const uint32_t bytes = (uint32_t)rom[0x1C] | (uint32_t)rom[0x1D] << 8 | (uint32_t)rom[0x1E] << 16 | (uint32_t)rom[0x1F] << 24;
+    return bytes != 0 && bytes <= size - 0x800;
+}
+
+// ---- Nintendo DS: the header (the first 0x200 bytes) ends with a CRC-16 of itself (0x15E, over 0x000-0x15D; the
+// reflected polynomial 0xA001 from 0xFFFF), which the console checks before it starts a game, and devkitPro's ndstool
+// writes for homebrew too. Behind it: where both processors' programs are in the file (0x20/0x2C for the ARM9,
+// 0x30/0x3C for the ARM7); a file cut short before their end can't be played. The title is 12 letters at 0.
+uint32_t Le32(const uint8_t* p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+bool IsNds(const uint8_t* rom, size_t size, std::string& title)
+{
+    if (size < kRomStart) return false;
+    uint16_t crc = 0xFFFF;
+    for (size_t i = 0; i < 0x15E; i++)
+    {
+        crc ^= rom[i];
+        for (int b = 0; b < 8; b++) crc = (crc & 1) ? (uint16_t)((crc >> 1) ^ 0xA001) : (uint16_t)(crc >> 1);
+    }
+    if (crc != (uint16_t)(rom[0x15E] | rom[0x15F] << 8)) return false;
+    // (both programs inside the file; 64-bit sums, so that no offset near 4 GB wraps around)
+    for (const size_t at : { (size_t)0x20, (size_t)0x30 })
+        if (Le32(rom + at + 0xC) == 0 || (uint64_t)Le32(rom + at) + Le32(rom + at + 0xC) > size) return false;
+    title.clear();
+    for (int i = 0; i < 12 && rom[i] >= 0x20 && rom[i] < 0x7F; i++) title += (char)rom[i];
+    while (!title.empty() && title.back() == ' ') title.pop_back();
+    return true;
+}
+
 constexpr RomConsole kConsoles[] = {
 #ifndef __ANDROID__   // (the app can't play them yet)
-    { "gb", "Game Boy", "core_gb", "gb", "GB", ".gb .gbc", 1, { 0.62f, 0.70f, 0.30f }, IsGameBoy },
-    { "gbc", "Game Boy Color", "core_gb", "gb", "GBC", ".gb .gbc", 1, { 0.80f, 0.45f, 0.75f }, IsGameBoyColor },
+    { "gb", "Game Boy", "core_gb", "gb", "GB", ".gb .gbc", 1, { 0.62f, 0.70f, 0.30f }, IsGameBoy, false },
+    { "gbc", "Game Boy Color", "core_gb", "gb", "GBC", ".gb .gbc", 1, { 0.80f, 0.45f, 0.75f }, IsGameBoyColor, false },
+    { "nes", "NES", "core_nes", "nes", "NES", ".nes", 2, { 0.75f, 0.25f, 0.25f }, IsNes, false },
+    { "md", "Genesis", "core_md", "md", "MD", ".md .gen .bin", 2, { 0.35f, 0.45f, 0.80f }, IsGenesis, false, GenesisStart, GenesisInstead },
+    // (unfinished: hidden in the hub until it plays a game's disc; coordinator's decision on #144, point 5)
+    { "ps1", "PlayStation", "core_ps1", "ps1", "PSX", ".psexe .ps-exe", 2, { 0.45f, 0.55f, 0.75f }, IsPlayStation, true },
+    // (unfinished: hidden in the hub until its games can be touched there: family_host.cpp Pointer(). Its code library:
+    // tools/build_rom_code.py core_nds)
+    { "nds", "Nintendo DS", "core_nds", "nds", "NDS", ".nds", 1, { 0.80f, 0.80f, 0.85f }, IsNds, true },
 #endif
     {},
 };
@@ -64,6 +172,17 @@ bool HasExtension(const RomConsole& c, const fs::path& file)
     for (std::string e; list >> e;)
         if (e == ext) return true;
     return false;
+}
+
+// Whether a file is named like this console's games, and starts like one where that isn't enough
+bool IsNamed(const RomConsole& c, const fs::path& file)
+{
+    if (!HasExtension(c, file)) return false;
+    if (!c.starts) return true;
+    uint8_t first[kRomStart];
+    std::ifstream f(file, std::ios::binary);
+    f.read((char*)first, sizeof(first));
+    return c.starts(first, (size_t)f.gcount());
 }
 
 uint32_t Crc32(const std::vector<uint8_t>& data)
@@ -130,7 +249,26 @@ void FromFileName(const fs::path& file, RomInfo& out)
 
 const RomConsole* RomConsole_At(size_t i)
 {
-    return i < std::size(kConsoles) && kConsoles[i].console ? &kConsoles[i] : nullptr;
+    // (whether unfinished consoles are shown too)
+    const char* v = std::getenv("RECOMP_UNFINISHED_CONSOLES");
+    const bool all = v && v[0] == '1';
+    for (const RomConsole& c : kConsoles)
+        if (c.console && (all || !c.unfinished) && i-- == 0) return &c;   // (the i-th one that is shown)
+    for (size_t k = 0; const LibraryConsole* c = LibraryConsole_At(k); k++)
+        if ((all || !c->rom.unfinished) && i-- == 0) return &c->rom;
+    return nullptr;
+}
+
+std::vector<std::string> Rom_Endings()
+{
+    std::vector<std::string> out;
+    for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
+    {
+        std::istringstream list(c->extensions);
+        for (std::string e; list >> e;)
+            if (e.size() > 1 && std::find(out.begin(), out.end(), e.substr(1)) == out.end()) out.push_back(e.substr(1));   // (".gb": "gb")
+    }
+    return out;
 }
 
 const RomConsole* RomConsole_Of(const GameInfo* game)
@@ -144,7 +282,7 @@ const RomConsole* RomConsole_Of(const GameInfo* game)
 bool Rom_IsFile(const fs::path& file)
 {
     for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
-        if (HasExtension(*c, file)) return true;
+        if (IsNamed(*c, file)) return true;
     return false;
 }
 
@@ -158,12 +296,17 @@ bool Rom_Read(const fs::path& file, RomInfo& out, std::string& error, std::vecto
         return false;
     }
     std::string named;
+    const char* instead = nullptr;
     for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
     {
         if (!HasExtension(*c, file)) continue;
         if (named.empty()) named = c->name;
         std::string header;
-        if (!c->recognise(rom.data(), rom.size(), header)) continue;
+        if (!c->recognise(rom.data(), rom.size(), header))
+        {
+            if (c->instead && !instead) instead = c->instead(rom.data(), rom.size());
+            continue;
+        }
         out.console = c;
         out.id = IdOf(*c, rom);
         FromFileName(file, out);
@@ -171,7 +314,8 @@ bool Rom_Read(const fs::path& file, RomInfo& out, std::string& error, std::vecto
         if (contents) *contents = std::move(rom);
         return true;
     }
-    error = "this isn't a " + (named.empty() ? std::string("game") : named + " game") + " file, or it is damaged";
+    if (instead) error = "this isn't a " + named + " game: it is " + instead;
+    else error = "this isn't a " + (named.empty() ? std::string("game") : named + " game") + " file, or it is damaged";
     return false;
 }
 

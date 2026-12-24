@@ -86,6 +86,8 @@ if(NOT RECOMP_CORE_PLAYER_BUILD)
     endif()
     configure_file("${CMAKE_CURRENT_SOURCE_DIR}/toolkit/LICENSES/ADPCM-XQ.txt" "${RECOMP_XBOX_OUT_DIR}/licenses/ADPCM-XQ-LICENSE.txt" COPYONLY)
     configure_file("${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" "${RECOMP_XBOX_OUT_DIR}/licenses/RecompArch-xbox-LICENSE.txt" COPYONLY)
+    # nxdk's MIT text: kernel/xk_group5.c holds nxdk's table of display modes
+    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/kernel/NXDK-MIT.txt" "${RECOMP_XBOX_OUT_DIR}/licenses/nxdk-MIT-LICENSE.txt" COPYONLY)
 endif()
 # Indirect-call feedback (xboxrecomp src/kernel/icall_feedback.c) in the toolkit's libraries
 # and every game: the program records where the game's indirect calls go (host/main.c writes
@@ -131,13 +133,21 @@ endforeach()
 add_library(xbox_d3d8 INTERFACE)
 add_subdirectory("${XBOXRECOMP_DIR}" xboxrecomp)
 
+# RecompArch's own kernel functions and the seam that chooses, for each import of a game, between
+# them and the toolkit's (kernel/xk_seam.h; toolkit patch 0050 asks it)
+add_library(recomparch_xbox_kernel STATIC kernel/xk_seam.c kernel/xk_numbers.c kernel/xk_console.c kernel/xk_host.c
+            kernel/xk_group1.c kernel/xk_group2.c kernel/xk_group3.c kernel/xk_group4.c
+            kernel/xk_group5.c kernel/xk_group6.c)
+target_include_directories(recomparch_xbox_kernel PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/kernel")
+target_link_libraries(recomparch_xbox_kernel PUBLIC xboxrecomp)
+
 if(NOT RECOMP_CORE_PLAYER_BUILD)
     # No game needed: the toolkit's libraries build and link with this project (a player's build
     # makes only its game's library: none of these checks)
-    add_executable(recomparch_xbox_check selftest/main.c)
+    add_executable(recomparch_xbox_check selftest/main.c selftest/kernel_twin.c)
     # (every runtime library, as a game links them, through xboxrecomp's umbrella target, so CI shows
     # they build and link here with the pinned compiler; on Linux with SDL2, OpenGL and OpenSSL: batch 11)
-    target_link_libraries(recomparch_xbox_check PRIVATE xboxrecomp)
+    target_link_libraries(recomparch_xbox_check PRIVATE recomparch_xbox_kernel xboxrecomp)
     if(WIN32)
         target_link_libraries(recomparch_xbox_check PRIVATE d3d11 dxgi dxguid d3dcompiler ${RECOMP_XINPUT_LIB} winmm)
     endif()
@@ -149,6 +159,31 @@ if(NOT RECOMP_CORE_PLAYER_BUILD)
     if(NOT WIN32)
         target_link_libraries(recomparch_xbox_fixes_check PRIVATE m)
     endif()
+    # Group 6 (the console's memory, kernel/xk_group6.c) and its own test program, which brings stand-ins
+    # for what the program provides (xk_ram, xk_pages_show/hide/rights, the two locks, xk_mem, xk_note).
+    # Run: recomparch_xbox_group6_test [all|rules|round2|round3|round4|random|threads] [calls] [seed].
+    # (In recomparch_xbox_kernel too, but it can't be chosen yet: the program's side needs one store of RAM
+    # shown page by page, which the toolkit's layout doesn't have; kernel/xk_host.c, kernel/xk_seam.c.)
+    add_executable(recomparch_xbox_group6_test kernel/xk_group6.c kernel/xk_group6_test.c)
+    target_compile_definitions(recomparch_xbox_group6_test PRIVATE XK_GROUP6_CHECK)
+    if(MSVC)
+        # (Microsoft's C library calls some standard functions the test program uses unsafe; the library file
+        # itself needs nothing, and with llvm-mingw's C library the test needs nothing either)
+        target_compile_definitions(recomparch_xbox_group6_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
+    if(NOT WIN32)
+        find_package(Threads REQUIRED)
+        target_link_libraries(recomparch_xbox_group6_test PRIVATE Threads::Threads)
+    endif()
+    # Textures outside the console's memory through the software rasteriser alone (patch 0031)
+    set(_k "${XBOXRECOMP_DIR}/src/kernel")
+    add_executable(recomparch_xbox_texture_check selftest/faulty_textures.c
+        ${_k}/nv2a_pb_exec.c ${_k}/nv2a_vsh_interp.c ${_k}/nv2a_combiner.c ${_k}/nv2a_flip_hold.c)
+    target_include_directories(recomparch_xbox_texture_check PRIVATE "${_k}" "${XBOXRECOMP_DIR}/src")
+    if(NOT WIN32)
+        find_package(Threads REQUIRED)
+        target_link_libraries(recomparch_xbox_texture_check PRIVATE m Threads::Threads)
+    endif()
 endif()
 # The console family library's own code and the boot compiled without any game too (CI has no
 # game): a change that breaks them is caught there, not only on a PC with a game set up. (Not
@@ -159,7 +194,7 @@ if(WIN32 AND NOT RECOMP_CORE_PLAYER_BUILD)
     target_compile_definitions(recomparch_xbox_family_compile PRIVATE RX_TITLE="compile check" RX_RELEASE="none")
     target_include_directories(recomparch_xbox_family_compile PRIVATE "${RECOMPARCH_ROOT}/runtime/family"
                                "${CMAKE_CURRENT_SOURCE_DIR}/host" "${XBOXRECOMP_DIR}/include")
-    target_link_libraries(recomparch_xbox_family_compile PRIVATE xboxrecomp)
+    target_link_libraries(recomparch_xbox_family_compile PRIVATE recomparch_xbox_kernel xboxrecomp)
 endif()
 
 # The graphics-card renderer compiled without a game, on every system, and the program that plays a

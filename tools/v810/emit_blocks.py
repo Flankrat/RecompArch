@@ -9,7 +9,8 @@ address and returns; the interpreter or another function takes over from exactly
 
 The result is one function per group of instructions that lie together, and a table (address,
 function, first byte, how many bytes, CRC-32 of them) by which the program finds it. A function
-is only used while memory still holds the bytes it was made from, so code in RAM is safe.
+is only entered while memory still holds the bytes it was made from. While it runs, the bus notices writes to such
+bytes and sets cpu->code_changed; V810_CHECK then makes it leave before the next instruction.
 """
 
 import re
@@ -106,6 +107,7 @@ def emit_code(read_half, entries, prefix="v810", max_insns=400):
                 out.append("L_%X:;" % addr)
             out.append("    { /* %08X %s */" % (addr, insn.text))
             out.append("        V810_CHECK(0x%Xu);" % addr)
+            out.append("        v810_fetch_insn(c, 0x%Xu, %d);" % (addr, insn.size))
             out.extend("        " + line for line in ctx.lines)
             out.append("    }")
         # falling off the end: the next instruction is somewhere else (or not found)

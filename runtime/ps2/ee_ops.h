@@ -69,6 +69,7 @@ struct Bus
     void* user = nullptr;
     void (*read)(void* user, uint32_t address, void* out, uint32_t size) = nullptr;
     void (*write)(void* user, uint32_t address, const void* in, uint32_t size) = nullptr;
+    void (*catch_up)(void* user) = nullptr; // the rest of the machine does what it has to until the processor's time
 };
 inline constexpr uint32_t RAM_SIZE = 32u << 20, SCRATCH_SIZE = 16u << 10;
 
@@ -96,31 +97,31 @@ struct State
 };
 
 // --- fields of an instruction word ---
-constexpr uint32_t RS(uint32_t i) { return (i >> 21) & 31; }
-constexpr uint32_t RT(uint32_t i) { return (i >> 16) & 31; }
-constexpr uint32_t RD(uint32_t i) { return (i >> 11) & 31; }
-constexpr uint32_t SA(uint32_t i) { return (i >> 6) & 31; }
-constexpr uint32_t UIMM(uint32_t i) { return i & 0xFFFF; }
-constexpr int32_t SIMM(uint32_t i) { return (int16_t)(i & 0xFFFF); }
-constexpr uint64_t Sext(uint32_t v) { return (uint64_t)(int64_t)(int32_t)v; }
+static constexpr uint32_t RS(uint32_t i) { return (i >> 21) & 31; }
+static constexpr uint32_t RT(uint32_t i) { return (i >> 16) & 31; }
+static constexpr uint32_t RD(uint32_t i) { return (i >> 11) & 31; }
+static constexpr uint32_t SA(uint32_t i) { return (i >> 6) & 31; }
+static constexpr uint32_t UIMM(uint32_t i) { return i & 0xFFFF; }
+static constexpr int32_t SIMM(uint32_t i) { return (int16_t)(i & 0xFFFF); }
+static constexpr uint64_t Sext(uint32_t v) { return (uint64_t)(int64_t)(int32_t)v; }
 
-inline void Set64(State& s, uint32_t n, uint64_t v)
+static inline void Set64(State& s, uint32_t n, uint64_t v)
 {
     if (n)
         s.r[n].d[0] = v;
 }
-inline void Set32(State& s, uint32_t n, uint32_t v) { Set64(s, n, Sext(v)); }
-inline void Set128(State& s, uint32_t n, const Reg& v)
+static inline void Set32(State& s, uint32_t n, uint32_t v) { Set64(s, n, Sext(v)); }
+static inline void Set128(State& s, uint32_t n, const Reg& v)
 {
     if (n)
         s.r[n] = v;
 }
-inline void Link(State& s, uint32_t n, uint32_t pc) { Set64(s, n, Sext(pc + 8)); }
+static inline void Link(State& s, uint32_t n, uint32_t pc) { Set64(s, n, Sext(pc + 8)); }
 
 // --- memory ---
 // The first two gigabytes are the program's (0x0..., and 0x2... / 0x3... past the cache), 0x7... is the
 // scratchpad, 0x8... and 0xA... the kernel's view of the same memory.
-inline uint8_t* Direct(State& s, uint32_t address)
+static inline uint8_t* Direct(State& s, uint32_t address)
 {
     if ((address >> 28) == 7)
         return s.bus.scratch + (address & (SCRATCH_SIZE - 1));
@@ -128,19 +129,19 @@ inline uint8_t* Direct(State& s, uint32_t address)
     return p < RAM_SIZE ? s.bus.ram + p : nullptr;
 }
 // The same with the rare third view (0x3...), which compiled loads and stores leave to the slow way.
-inline uint8_t* Plain(State& s, uint32_t address)
+static inline uint8_t* Plain(State& s, uint32_t address)
 {
     return address >> 28 == 3 && (address & 0x0FFFFFFF) < RAM_SIZE ? s.bus.ram + (address & 0x0FFFFFFF) : Direct(s, address);
 }
 // The rare way out, kept apart so that every load and store stays small in compiled code.
-[[gnu::noinline, gnu::cold]] inline void ReadElsewhere(State& s, uint32_t address, void* out, uint32_t size)
+[[gnu::noinline, gnu::cold]] static inline void ReadElsewhere(State& s, uint32_t address, void* out, uint32_t size)
 {
     if (const uint8_t* p = Plain(s, address))
         std::memcpy(out, p, size);
     else
         s.bus.read(s.bus.user, address, out, size);
 }
-[[gnu::noinline, gnu::cold]] inline void WriteElsewhere(State& s, uint32_t address, const void* in, uint32_t size)
+[[gnu::noinline, gnu::cold]] static inline void WriteElsewhere(State& s, uint32_t address, const void* in, uint32_t size)
 {
     if (uint8_t* p = Plain(s, address))
         std::memcpy(p, in, size);
@@ -149,7 +150,7 @@ inline uint8_t* Plain(State& s, uint32_t address)
 }
 // An address that isn't a multiple of the size is an error on the console. That error isn't raised here;
 // the low bits are dropped, so an access never reaches past the end of a memory.
-template <typename T> inline T Load(State& s, uint32_t address)
+template <typename T> static inline T Load(State& s, uint32_t address)
 {
     T v;
     address &= ~(uint32_t)(sizeof(T) - 1);
@@ -159,7 +160,7 @@ template <typename T> inline T Load(State& s, uint32_t address)
         ReadElsewhere(s, address, &v, sizeof(T));
     return v;
 }
-template <typename T> inline void Store(State& s, uint32_t address, const T& v)
+template <typename T> static inline void Store(State& s, uint32_t address, const T& v)
 {
     address &= ~(uint32_t)(sizeof(T) - 1);
     if (uint8_t* p = Direct(s, address))
@@ -167,12 +168,12 @@ template <typename T> inline void Store(State& s, uint32_t address, const T& v)
     else
         WriteElsewhere(s, address, &v, sizeof(T));
 }
-inline uint32_t Address(const State& s, uint32_t i) { return s.r[RS(i)].w[0] + (uint32_t)SIMM(i); }
+static inline uint32_t Address(const State& s, uint32_t i) { return s.r[RS(i)].w[0] + (uint32_t)SIMM(i); }
 
 // Shorthand for the many instructions of the same shape. RS_/RT_: the low 64 bits of the sources.
-#define EE_FN(name) inline void op_##name(State& s, uint32_t i)
+#define EE_FN(name) static inline void op_##name(State& s, uint32_t i)
 #define EE_COND(name, cond) \
-    inline bool op_##name(State& s, uint32_t i) \
+    static inline bool op_##name(State& s, uint32_t i) \
     { \
         const int64_t a = s.r[RS(i)].sd[0], b = s.r[RT(i)].sd[0]; \
         (void)b; \
@@ -211,8 +212,8 @@ EE_COND(bltzal, a < 0)
 EE_COND(bgezal, a >= 0)
 EE_COND(bltzall, a < 0)
 EE_COND(bgezall, a >= 0)
-inline uint32_t op_jr(State& s, uint32_t i) { return s.r[RS(i)].w[0]; }
-inline uint32_t op_jalr(State& s, uint32_t i) { return s.r[RS(i)].w[0]; }
+static inline uint32_t op_jr(State& s, uint32_t i) { return s.r[RS(i)].w[0]; }
+static inline uint32_t op_jalr(State& s, uint32_t i) { return s.r[RS(i)].w[0]; }
 
 // --- whole numbers ---
 EE_FN(addiu) { Set32(s, RT(i), s.r[RS(i)].w[0] + (uint32_t)SIMM(i)); }
@@ -260,7 +261,7 @@ EE_FN(movn)
 }
 
 // Additions that trap when the result doesn't fit; the register is then left as it was.
-template <typename T> inline void Checked(State& s, uint32_t i, uint32_t n, T a, T b, bool subtract)
+template <typename T> static inline void Checked(State& s, uint32_t i, uint32_t n, T a, T b, bool subtract)
 {
     T v;
     if (subtract ? __builtin_sub_overflow(a, b, &v) : __builtin_add_overflow(a, b, &v))
@@ -277,12 +278,12 @@ EE_FN(dsub) { Checked<int64_t>(s, i, RD(i), s.r[RS(i)].sd[0], s.r[RT(i)].sd[0], 
 
 // --- multiplier and divider. `half`: 0 the first one, 1 the second (mult1...), in the upper half of
 // HI and LO. Results are 32 bits, sign-extended, also those of the unsigned forms. ---
-inline void SetHiLo(State& s, uint32_t half, uint32_t hi, uint32_t lo)
+static inline void SetHiLo(State& s, uint32_t half, uint32_t hi, uint32_t lo)
 {
     s.lo.d[half] = Sext(lo);
     s.hi.d[half] = Sext(hi);
 }
-inline void Multiply(State& s, uint32_t i, uint32_t half, bool is_signed, bool accumulate)
+static inline void Multiply(State& s, uint32_t i, uint32_t half, bool is_signed, bool accumulate)
 {
     const Reg &a = s.r[RS(i)], &b = s.r[RT(i)];
     uint64_t v = is_signed ? (uint64_t)((int64_t)a.sw[0] * b.sw[0]) : (uint64_t)a.w[0] * b.w[0];
@@ -292,7 +293,7 @@ inline void Multiply(State& s, uint32_t i, uint32_t half, bool is_signed, bool a
     Set64(s, RD(i), s.lo.d[half]);
 }
 // Dividing by zero gives -1 (or 1 for a negative number) and the dividend as the rest.
-inline void DivideWords(int32_t a, int32_t b, uint32_t& quotient, uint32_t& rest)
+static inline void DivideWords(int32_t a, int32_t b, uint32_t& quotient, uint32_t& rest)
 {
     if (b == 0)
         quotient = a < 0 ? 1u : ~0u, rest = (uint32_t)a;
@@ -301,7 +302,7 @@ inline void DivideWords(int32_t a, int32_t b, uint32_t& quotient, uint32_t& rest
     else
         quotient = (uint32_t)(a / b), rest = (uint32_t)(a % b);
 }
-inline void Divide(State& s, uint32_t i, uint32_t half, uint32_t lane, bool is_signed)
+static inline void Divide(State& s, uint32_t i, uint32_t half, uint32_t lane, bool is_signed)
 {
     const Reg &a = s.r[RS(i)], &b = s.r[RT(i)];
     uint32_t q, r;
@@ -418,13 +419,13 @@ EE_FN(sync) { (void)s, (void)i; }
             d.lane[n] = (expr); \
         Set128(s, RD(i), d); \
     }
-template <typename T> constexpr T Clamp(int64_t v, int64_t low, int64_t high)
+template <typename T> static constexpr T Clamp(int64_t v, int64_t low, int64_t high)
 {
     return (T)(v < low ? low : v > high ? high : v);
 }
-constexpr int8_t ClampB(int64_t v) { return Clamp<int8_t>(v, -0x80, 0x7F); }
-constexpr int16_t ClampH(int64_t v) { return Clamp<int16_t>(v, -0x8000, 0x7FFF); }
-constexpr int32_t ClampW(int64_t v) { return Clamp<int32_t>(v, INT32_MIN, INT32_MAX); }
+static constexpr int8_t ClampB(int64_t v) { return Clamp<int8_t>(v, -0x80, 0x7F); }
+static constexpr int16_t ClampH(int64_t v) { return Clamp<int16_t>(v, -0x8000, 0x7FFF); }
+static constexpr int32_t ClampW(int64_t v) { return Clamp<int32_t>(v, INT32_MIN, INT32_MAX); }
 EE_LANES(paddb, b, 16, (uint8_t)(a.b[n] + b.b[n]))
 EE_LANES(paddh, h, 8, (uint16_t)(a.h[n] + b.h[n]))
 EE_LANES(paddw, w, 4, a.w[n] + b.w[n])
@@ -552,7 +553,7 @@ EE_FN(pmthl)
     s.lo.w[0] = a.w[0], s.hi.w[0] = a.w[1], s.lo.w[2] = a.w[2], s.hi.w[2] = a.w[3];
 }
 // rd after the parallel multiplications: the words LO0 HI0 LO2 HI2.
-inline void SetFromHiLo(State& s, uint32_t i)
+static inline void SetFromHiLo(State& s, uint32_t i)
 {
     const Reg d = {.w = {s.lo.w[0], s.hi.w[0], s.lo.w[2], s.hi.w[2]}};
     Set128(s, RD(i), d);
@@ -615,7 +616,7 @@ EE_FN(pmsubw)
     SetFromHiLo(s, i);
 }
 // Eight halfword products; numbers 0 1 4 5 go to LO, 2 3 6 7 to HI.
-inline uint32_t& Product(State& s, int n) { return (n & 2 ? s.hi : s.lo).w[(n & 4) / 2 + (n & 1)]; }
+static inline uint32_t& Product(State& s, int n) { return (n & 2 ? s.hi : s.lo).w[(n & 4) / 2 + (n & 1)]; }
 EE_FN(pmulth)
 {
     const Reg a = s.r[RS(i)], b = s.r[RT(i)];
@@ -723,7 +724,7 @@ EE_COND(bc1f, ((void)a, !(s.fcr31 & FCR_C)))
 EE_COND(bc1t, ((void)a, (s.fcr31 & FCR_C) != 0))
 EE_COND(bc1fl, ((void)a, !(s.fcr31 & FCR_C)))
 EE_COND(bc1tl, ((void)a, (s.fcr31 & FCR_C) != 0))
-inline uint32_t FlagOU(State& s, FloatResult r) // add, sub, mul and their relatives
+static inline uint32_t FlagOU(State& s, FloatResult r) // add, sub, mul and their relatives
 {
     s.fcr31 &= ~(FCR_O | FCR_U);
     if (r.flags & F_OVER)
@@ -732,7 +733,7 @@ inline uint32_t FlagOU(State& s, FloatResult r) // add, sub, mul and their relat
         s.fcr31 |= FCR_U | FCR_SU;
     return r.v;
 }
-inline uint32_t FlagID(State& s, FloatResult r) // div, sqrt, rsqrt
+static inline uint32_t FlagID(State& s, FloatResult r) // div, sqrt, rsqrt
 {
     s.fcr31 &= ~(FCR_I | FCR_D);
     if (r.flags & F_INVALID)
@@ -741,7 +742,7 @@ inline uint32_t FlagID(State& s, FloatResult r) // div, sqrt, rsqrt
         s.fcr31 |= FCR_D | FCR_SD;
     return r.v;
 }
-inline void SetAcc(State& s, FloatResult r)
+static inline void SetAcc(State& s, FloatResult r)
 {
     s.acc = FlagOU(s, r);
     s.acc_over = (r.flags & F_OVER) != 0;
@@ -776,7 +777,7 @@ EE_FN(mov_s) { FD_ = FS_; }
 EE_FN(abs_s) { FD_ = FlagOU(s, {FS_ & 0x7FFFFFFF, F_OK}); }
 EE_FN(neg_s) { FD_ = FlagOU(s, {FS_ ^ FSIGN, F_OK}); }
 // Bigger and smaller compare the bits as signed whole numbers, so denormals keep their order.
-inline uint32_t FBigger(uint32_t a, uint32_t b)
+static inline uint32_t FBigger(uint32_t a, uint32_t b)
 {
     const int32_t x = (int32_t)a, y = (int32_t)b;
     return (x < 0 && y < 0) == (x > y) ? b : a;
@@ -785,7 +786,7 @@ EE_FN(max_s) { FD_ = FlagOU(s, {FBigger(FS_, FT_), F_OK}); }
 EE_FN(min_s) { FD_ = FlagOU(s, {FBigger(FS_, FT_) == FS_ ? FT_ : FS_, F_OK}); }
 EE_FN(cvt_w_s) { FD_ = FToInt(FS_); }
 EE_FN(cvt_s_w) { FD_ = FFromInt(FS_); }
-inline void SetC(State& s, bool c) { s.fcr31 = c ? s.fcr31 | FCR_C : s.fcr31 & ~FCR_C; }
+static inline void SetC(State& s, bool c) { s.fcr31 = c ? s.fcr31 | FCR_C : s.fcr31 & ~FCR_C; }
 EE_FN(c_f_s) { (void)i, SetC(s, false); }
 EE_FN(c_eq_s) { SetC(s, FOrder(FS_) == FOrder(FT_)); }
 EE_FN(c_lt_s) { SetC(s, FOrder(FS_) < FOrder(FT_)); }
@@ -800,12 +801,19 @@ void op_lqc2(State& s, uint32_t i);
 void op_sqc2(State& s, uint32_t i);
 void op_vu0_macro(State& s, uint32_t i);
 bool Vu1Runs(State& s);
-// Coprocessor 0's condition is "all DMA channels asked about are done" (without that unit: yes);
-// coprocessor 2's is "VU1 runs".
-EE_COND(bc0f, ((void)a, false))
-EE_COND(bc0t, ((void)a, true))
-EE_COND(bc0fl, ((void)a, false))
-EE_COND(bc0tl, ((void)a, true))
+// Coprocessor 0's condition is "all DMA channels asked about are done": of the ones that D_PCR names, D_STAT has
+// every bit (none named, or no such unit: yes). Coprocessor 2's is "VU1 runs".
+static inline bool TransfersDone(State& s)
+{
+    if (!s.bus.read)
+        return true;
+    const uint32_t done = Load<uint32_t>(s, 0x1000E010), asked = Load<uint32_t>(s, 0x1000E020);
+    return !(asked & ~done & 0x3FF);
+}
+EE_COND(bc0f, ((void)a, !TransfersDone(s)))
+EE_COND(bc0t, ((void)a, TransfersDone(s)))
+EE_COND(bc0fl, ((void)a, !TransfersDone(s)))
+EE_COND(bc0tl, ((void)a, TransfersDone(s)))
 EE_COND(bc2f, ((void)a, !Vu1Runs(s)))
 EE_COND(bc2t, ((void)a, Vu1Runs(s)))
 EE_COND(bc2fl, ((void)a, !Vu1Runs(s)))

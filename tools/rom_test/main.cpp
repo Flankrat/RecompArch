@@ -4,15 +4,19 @@
 // installing, finding the installed games again, folders of their own, and the check of an install.
 #include "game.h"
 #include "install/install.h"
+#include "install/library_consoles.h"
 #include "install/local_games.h"
 #include "install/releases.h"
 #include "install/rom_games.h"
 #include "install/verify.h"
 
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -34,16 +38,133 @@ static std::vector<uint8_t> GameFile(const char* name, bool color, uint8_t seed)
     return rom;
 }
 
+// A Genesis cartridge's header, with nothing behind it; type: "GM" for a game
+static std::vector<uint8_t> GenesisFile(const char* name, const char* type)
+{
+    std::vector<uint8_t> rom(0x8000);
+    rom[1] = 0xFF, rom[6] = 0x02;   // (the stack, the start)
+    std::memset(&rom[0x100], ' ', 0xF0);
+    std::memcpy(&rom[0x100], "SEGA MEGA DRIVE", 15);
+    std::memcpy(&rom[0x120], name, std::strlen(name));
+    std::memcpy(&rom[0x150], name, std::strlen(name));
+    std::memcpy(&rom[0x180], type, std::strlen(type));
+    return rom;
+}
+
+// A PlayStation program ("PS-X EXE"): a header of 2 KB that promises `promised` bytes, and `bytes` of them
+static std::vector<uint8_t> Program(uint32_t promised, uint32_t bytes, uint8_t seed)
+{
+    std::vector<uint8_t> file(0x800 + bytes);
+    std::memcpy(file.data(), "PS-X EXE", 8);
+    for (int i = 0; i < 4; i++) file[0x1C + i] = (uint8_t)(promised >> 8 * i);
+    if (bytes) file[0x800] = seed;
+    return file;
+}
+
+// A Nintendo DS header's CRC-16, written at 0x15E (over 0x000-0x15D; the reflected polynomial 0xA001 from 0xFFFF)
+static void NdsCrc(std::vector<uint8_t>& rom)
+{
+    uint16_t crc = 0xFFFF;
+    for (size_t i = 0; i < 0x15E; i++)
+    {
+        crc ^= rom[i];
+        for (int b = 0; b < 8; b++) crc = (crc & 1) ? (uint16_t)((crc >> 1) ^ 0xA001) : (uint16_t)(crc >> 1);
+    }
+    rom[0x15E] = (uint8_t)crc, rom[0x15F] = (uint8_t)(crc >> 8);
+}
+
+// A Nintendo DS file: a header with its CRC-16, the ARM9's program at 0x4000 and the ARM7's behind it (offset
+// 0x20/0x30, size 0x2C/0x3C), `bytes` long in all; seed: what tells it from another
+static std::vector<uint8_t> NdsFile(const char* title, size_t bytes, uint8_t seed)
+{
+    std::vector<uint8_t> rom(bytes);
+    std::memcpy(rom.data(), title, std::strlen(title));
+    const auto put32 = [&](size_t at, uint32_t v) { for (int i = 0; i < 4; i++) rom[at + i] = (uint8_t)(v >> 8 * i); };
+    put32(0x20, 0x4000), put32(0x2C, 0x1000), put32(0x30, 0x5000), put32(0x3C, 0x1000);
+    rom[0x200] = seed;
+    NdsCrc(rom);
+    return rom;
+}
+
 static fs::path Put(const fs::path& file, const std::vector<uint8_t>& data)
 {
     std::ofstream(file, std::ios::binary).write((const char*)data.data(), (std::streamsize)data.size());
     return file;
 }
 
+// Whether the hub shows a console (the PlayStation is hidden until it plays a game's disc)
+static bool Shown(const char* console)
+{
+    for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
+        if (!std::strcmp(c->console, console)) return true;
+    return false;
+}
+static bool PlayStationShown() { return Shown("ps1"); }
+
+static std::vector<std::string> Words(const char* text)
+{
+    std::istringstream in(text);
+    std::vector<std::string> out;
+    for (std::string w; in >> w;) out.push_back(w);
+    return out;
+}
+
+// The endings of the consoles in the program, then those of the consoles whose family is a library (install/library_consoles.h)
+static std::vector<std::string> WithLibraries(std::vector<std::string> endings, bool unfinished)
+{
+    for (size_t i = 0; const LibraryConsole* c = LibraryConsole_At(i); i++)
+        for (const std::string& e : Words(c->rom.extensions))
+            if ((unfinished || !c->rom.unfinished) && std::find(endings.begin(), endings.end(), e.substr(1)) == endings.end()) endings.push_back(e.substr(1));
+    return endings;
+}
+
+// What holds for every console, whichever this program has: ids, cores and prefixes of its own, and no file that two consoles
+// both take (with an ending that two of them have, each must look at the file's first bytes)
+static void EveryConsole()
+{
+    std::vector<const RomConsole*> all;
+    for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++) all.push_back(c);
+    for (const RomConsole* a : all)
+        for (const RomConsole* b : all)
+        {
+            if (a == b) continue;
+            CHECK(std::strcmp(a->console, b->console) && std::strcmp(a->name, b->name) && std::strcmp(a->idPrefix, b->idPrefix));
+            for (const std::string& e : Words(a->extensions))
+                for (const std::string& f : Words(b->extensions))
+                    if (e == f && (*a->library || *b->library) && !(a->starts && b->starts)) printf("  %s and %s both take %s\n", a->name, b->name, e.c_str()), CHECK(false);
+        }
+    const uint8_t nothing[kRomStart] = {};
+    for (size_t i = 0; const LibraryConsole* c = LibraryConsole_At(i); i++)
+    {
+        std::string title;
+        CHECK(!c->rom.recognise(nothing, 0, title) && !c->rom.recognise(nothing, 4, title) && !c->rom.recognise(nothing, sizeof(nothing), title));
+        if (c->rom.starts) CHECK(!c->rom.starts(nothing, 0) && !c->rom.starts(nothing, 4) && !c->rom.starts(nothing, sizeof(nothing)));
+    }
+}
+
 int main()
 {
     const fs::path hub = fs::temp_directory_path() / "recomparch_rom_test";
     std::error_code ec;
+    // ---- an unfinished console stays out of the hub: not listed, its files not taken; the switch shows it (for the rest)
+#ifdef _WIN32
+    _putenv_s("RECOMP_UNFINISHED_CONSOLES", "");
+#else
+    unsetenv("RECOMP_UNFINISHED_CONSOLES");
+#endif
+    CHECK(!PlayStationShown() && !Rom_IsFile("Star Catcher (World).psexe") && Rom_IsFile("Sky Quest.gb"));
+    CHECK(Shown("nes") && Rom_IsFile("Own Game (World).nes"));
+    CHECK(Rom_Endings() == WithLibraries({ "gb", "gbc", "nes", "md", "gen", "bin" }, false));   // (what the file dialogs offer)
+    CHECK(!Rom_IsFile("Star Catcher (World).nds"));   // (the DS is unfinished too: nothing can be touched in the hub yet)
+#ifdef _WIN32
+    _putenv_s("RECOMP_UNFINISHED_CONSOLES", "1");
+#else
+    setenv("RECOMP_UNFINISHED_CONSOLES", "1", 1);
+#endif
+    CHECK(PlayStationShown() && Rom_IsFile("Star Catcher (World).psexe") && Rom_IsFile("Star Catcher (World).nds"));
+    CHECK(Shown("nes") && Rom_IsFile("Own Game (World).nes"));
+    CHECK(Rom_Endings() == WithLibraries({ "gb", "gbc", "nes", "md", "gen", "bin", "psexe", "ps-exe", "nds" }, true));
+    EveryConsole();
     fs::remove_all(hub, ec);
     fs::create_directories(hub / "files", ec);
     LocalGames_SetHubDir(hub);
@@ -75,6 +196,40 @@ int main()
     CHECK(!Rom_IsId("GBAE01") && !Rom_IsId("GB1234567") && !Rom_IsId("GB1234567g") && !Rom_IsId(""));
     CHECK(Install_GameId(plain) == id && Install_GameTitle(plain) == "The Sky Quest - Part 2");
     CHECK(Install_GameId(bad).empty() && !Install_OpenError(bad).empty() && Install_OpenError(plain).empty());
+
+    // ---- the NES: a file with its mark, as long as its header says
+    std::vector<uint8_t> nes(16 + 0x8000, 1);
+    std::memcpy(&nes[0], "NES\x1A\x02\0\0\0\0\0\0\0\0\0\0", 16);
+    CHECK(Rom_IsFile(Put(hub / "files" / "Own Game (World).nes", nes)));
+    CHECK(Rom_Read(hub / "files" / "Own Game (World).nes", rom, error) && rom.title == "Own Game" && !std::strcmp(rom.console->console, "nes"));
+    CHECK(rom.id.size() == 11 && rom.id.compare(0, 3, "NES") == 0 && Rom_IsId(rom.id));
+    nes.resize(0x8000);
+    CHECK(!Rom_Read(Put(hub / "files" / "cut.nes", nes), rom, error) && error.find("NES game") != std::string::npos);
+
+    // ---- the Genesis: files with other files' endings, and what has the console's name but is no game
+    CHECK(Rom_IsFile(Put(hub / "files" / "Own Game (World).bin", GenesisFile("OWN GAME", "GM 00000000-00"))));
+    CHECK(Rom_Read(hub / "files" / "Own Game (World).bin", rom, error) && rom.title == "Own Game" && !std::strcmp(rom.console->console, "md"));
+    CHECK(!Rom_IsFile(Put(hub / "files" / "readme.md", std::vector<uint8_t>(0x8000, '#'))));
+    // a game whose name only holds the words of a start-up program is still a game
+    CHECK(Rom_IsFile(Put(hub / "files" / "Boot Rom Racer.md", GenesisFile("BOOT ROM RACER", "GM 00000000-00"))));
+    CHECK(Rom_IsFile(Put(hub / "files" / "Genesis Ostrich.md", GenesisFile("GENESIS OSTRICH", "GM 00000000-00"))));
+    std::vector<uint8_t> disc = GenesisFile("OWN DISC", "GM 00000000-00"), sectors(16);
+    std::memcpy(&disc[0], "SEGADISCSYSTEM", 14);
+    sectors.insert(sectors.end(), disc.begin(), disc.end());   // (with what a drive reads before a sector)
+    std::memcpy(&sectors[0x100], "SEGA MEGA DRIVE ", 16);
+    const struct { const char* file; std::vector<uint8_t> data; const char* says; } others[] = {
+        { "Own Disc.bin", disc, "Mega-CD" },
+        { "Own Disc, whole sectors.bin", sectors, "Mega-CD" },
+        { "Start-up 1.bin", GenesisFile("OWN-CD BOOT ROM", "GM 00000000-00"), "start-up program" },
+        { "Start-up 2.bin", GenesisFile("OWN", "BR 000000-0.00"), "start-up program" },
+        { "Start-up 3.md", GenesisFile("GENESIS OS", "OS 00000000-00"), "start-up program" },
+    };
+    for (const auto& o : others)
+    {
+        const fs::path file = Put(hub / "files" / o.file, o.data);
+        CHECK(!Rom_IsFile(file) && !Rom_Read(file, rom, error) && error.find(o.says) != std::string::npos);
+        CHECK(Install_GameId(file).empty());
+    }
 
     // ---- installing
     CHECK(LocalGames_FolderFor({ id, "", "The Sky Quest - Part 2" }) == "TheSkyQuestPart2");
@@ -132,6 +287,78 @@ int main()
             CHECK(LocalGames_FolderFor({ ids[i], "", "The Own Program" }) == (i == first ? "TheOwnProgram" : "TheOwnProgram_" + ids[i]));
         }
         fs::remove_all(went[!first].parent_path().parent_path(), ec);
+    }
+
+    // ---- a PlayStation program: by its header, never by ".exe", and only with all the bytes the header promises
+    {
+        const fs::path game = Put(hub / "files" / "Star Catcher (World).psexe", Program(0x1000, 0x1000, 5));
+        RomInfo ps;
+        CHECK(Rom_IsFile(game) && Rom_Read(game, ps, error) && ps.title == "Star Catcher" && ps.region == "World");
+        CHECK(ps.console && !std::strcmp(ps.console->console, "ps1") && !std::strcmp(ps.console->core, "core_ps1"));
+        CHECK(ps.id.size() == 11 && ps.id.compare(0, 3, "PSX") == 0 && RomConsole_OfId(ps.id) == ps.console);
+        CHECK(Rom_Read(Put(hub / "files" / "stars.PS-EXE", Program(0x1000, 0x1800, 6)), ps, error));   // (more than it needs)
+        CHECK(!Rom_IsFile(hub / "files" / "Setup.exe"));
+        const std::vector<uint8_t> wrong[] = {
+            Program(0x1000, 0xFFF, 5), Program(0, 0x1000, 5), Program(0x1000, 0, 5), Program(0xFFFFFFFF, 0x1000, 5), GameFile("SKYQUEST", false, 1),
+            std::vector<uint8_t>(8), {},
+        };
+        for (const auto& file : wrong)
+        {
+            error.clear();
+            const fs::path damaged = Put(hub / "files" / "Damaged.psexe", file);
+            CHECK(!Rom_Read(damaged, ps, error) && error.find("PlayStation") != std::string::npos);
+            CHECK(Install_GameId(damaged).empty());
+        }
+        const std::string own = Install_GameId(game);
+        const fs::path there = hub / "games" / LocalGames_FolderFor({ own, "", "Star Catcher" }) / "game" / own;
+        CHECK(Install_Run(game, there, progress, error, true) == InstallResult::Ok);
+        CHECK(fs::file_size(there / kRetroGameFile, ec) == 0x1800 && Release_InstalledId(there) == own);
+        LocalGames_Rescan();
+        if (kGameCount > 1)
+        {
+            const GameRelease* r = Release_Find(own);
+            CHECK(r && r->gameInfo && !std::strcmp(r->gameInfo->core, "core_ps1") && RomConsole_Of(r->gameInfo) == RomConsole_OfId(own));
+        }
+    }
+
+    // ---- a Nintendo DS game (shown by the switch above): by its header's CRC-16, with both programs inside the file;
+    // installed like the others
+    {
+        const fs::path game = Put(hub / "files" / "Star Catcher (Europe).nds", NdsFile("STARCATCHER", 0x6000, 7));
+        RomInfo ds;
+        CHECK(Rom_IsFile(game) && Rom_Read(game, ds, error) && ds.title == "Star Catcher" && ds.region == "Europe");
+        CHECK(ds.console && !std::strcmp(ds.console->console, "nds") && !std::strcmp(ds.console->core, "core_nds") &&
+              !std::strcmp(ds.console->family, "nds") && ds.console->unfinished && ds.console->pads == 1);
+        CHECK(ds.id.size() == 11 && ds.id.compare(0, 3, "NDS") == 0 && RomConsole_OfId(ds.id) == ds.console);
+        CHECK(Rom_Read(Put(hub / "files" / "(Japan).nds", NdsFile("INSIDE  ", 0x6000, 8)), ds, error) && ds.title == "INSIDE");
+        CHECK(!Rom_IsFile(hub / "files" / "Star Catcher.ds"));
+        std::vector<uint8_t> crc = NdsFile("STARCATCHER", 0x6000, 7), cut = crc, arm7 = crc, noArm9 = NdsFile("STARCATCHER", 0x6000, 7), wrap = crc;
+        crc[0x15E] ^= 1;                    // (the header's CRC-16 doesn't fit it)
+        cut.resize(0x5FFF);                 // (the ARM7's program ends one byte past the file)
+        arm7[0x3C] = 0x01, arm7[0x3D] = 0x10;   // (the ARM7's size, 0x1001: too long)
+        noArm9[0x2C] = noArm9[0x2D] = 0;    // (no ARM9 program)
+        // (the ARM9's offset 0xFFFFF000: with its size 0x1000 the end wraps around to 0 in 32 bits)
+        wrap[0x20] = 0x00, wrap[0x21] = 0xF0, wrap[0x22] = 0xFF, wrap[0x23] = 0xFF;
+        for (auto* f : { &arm7, &noArm9, &wrap }) NdsCrc(*f);   // (their CRC-16 made again: only what is named above is wrong)
+        const std::vector<uint8_t> wrong[] = { crc, cut, arm7, noArm9, wrap, GameFile("SKYQUEST", false, 1), std::vector<uint8_t>(0x1FF), {} };
+        for (const auto& file : wrong)
+        {
+            error.clear();
+            const fs::path damaged = Put(hub / "files" / "Damaged.nds", file);
+            CHECK(!Rom_Read(damaged, ds, error) && error.find("Nintendo DS") != std::string::npos);
+            CHECK(Install_GameId(damaged).empty());
+        }
+        const std::string own = Install_GameId(game);
+        const fs::path there = hub / "games" / LocalGames_FolderFor({ own, "", "Star Catcher" }) / "game" / own;
+        CHECK(Install_Run(game, there, progress, error, true) == InstallResult::Ok);
+        CHECK(fs::file_size(there / kRetroGameFile, ec) == 0x6000 && Release_InstalledId(there) == own);
+        LocalGames_Rescan();
+        if (kGameCount > 1)
+        {
+            const GameRelease* r = Release_Find(own);
+            CHECK(r && r->gameInfo && !std::strcmp(r->gameInfo->core, "core_nds") && !std::strcmp(r->gameInfo->console, "nds") &&
+                  RomConsole_Of(r->gameInfo) == RomConsole_OfId(own));
+        }
     }
 
     // ---- the check, and what a reinstall must not do
