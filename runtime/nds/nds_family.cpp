@@ -169,6 +169,7 @@ struct Game
     std::unique_ptr<NdsGameLibrary> code;   // the game's compiled code, if it is built (before the console, which runs it)
     std::unique_ptr<NdsConsole> console;
     fs::path saveFile, notesFile;       // ZRAE.sav, and ZRAE.sav.notes: what nds_save.h's Notes() is about
+    fs::path backups;                   // the game's save_backups folder: for a save that isn't through at the end
     std::vector<uint8_t> loadedSave;    // what saveFile held when it was last read or written
     std::vector<uint8_t> ownSave;       // what RecompArch last wrote to saveFile; empty: what is there isn't known to be its own
     std::vector<uint8_t> startNotes;    // notesFile at the start, until it has been copied
@@ -306,7 +307,9 @@ struct Game
             Log(RA_LOG_INFO, "the save belongs to another kind of save memory than it seemed: console switched off and on");
             Notice("The game's save is of another kind than it seemed. The game starts again, so that it can read it.");
         }
-        if (watch.Due(console->SaveMark())) WriteSave();
+        const uint64_t mark = console->SaveMark();
+        watch.Look(mark, [&] { return console->Save(); });
+        if (watch.Due(mark)) WriteSave();
         else if (saveUnknown && watch.Quiet() > SaveWatch::kQuiet && console->SaveKnown()) WriteSave();   // (the game has only read since)
         // (what it reads at its start is mostly enough to know; if it isn't, the player hears it)
         if (saveUnknown && !console->SaveKnown() && ++waited == kUnclearPictures) SayUnknown();
@@ -317,7 +320,7 @@ struct Game
     {
         if (saveFile.empty()) return true;
         patience.Ending();
-        const SaveWatch::End end = watch.Rest([&] { return console->SaveMark(); }, [&] {
+        const SaveWatch::End end = watch.Rest([&] { return console->SaveMark(); }, [&] { return console->Save(); }, [&] {
             size_t pairs = 0;
             console->Run({});
             console->Sound(pairs);   // (taken, so that it doesn't pile up)
@@ -325,7 +328,10 @@ struct Game
         if (end == SaveWatch::End::Unfinished)
         {
             Log(RA_LOG_WARN, "the game was still changing its save after two seconds: the last whole one stays");
-            Notice(kSaveUnfinished);
+            // (while the kind of save memory isn't known, the notes hold what the game wrote)
+            const std::vector<uint8_t> data = console->Save();
+            Notice(data.empty() ? SaveUnfinished_Keep(backups, notesFile, console->SaveNotes(loadedSave, !loadedSave.empty() && loadedSave == ownSave))
+                                : SaveUnfinished_Keep(backups, saveFile, data));
             return false;
         }
         if (end == SaveWatch::End::Write || (saveUnknown && console->SaveKnown())) WriteSave();
@@ -492,6 +498,8 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* err, size_t errSi
         const std::string id = info->game_id && *info->game_id ? info->game_id : "game";
         g->saveFile = FromUtf8(folder) / FromUtf8((id + ".sav").c_str());
         g->notesFile = FromUtf8(folder) / FromUtf8((id + ".sav.notes").c_str());
+        const bool own = host->path(host, RA_PATH_GAME, folder, sizeof(folder)) == RA_OK && *folder;
+        g->backups = (own ? FromUtf8(folder) : dir) / "save_backups";
     }
     std::error_code ec;
     std::vector<uint8_t> save;

@@ -364,14 +364,14 @@ struct RaGame
         patience.Ending();
         RaPad none[kRetroMaxPads] = {};
         for (RaPad& p : none) p.struct_size = sizeof(RaPad), p.connected = 1;
-        const SaveWatch::End end = watch.Rest([&] { return console->SaveMark(); }, [&] {
+        const SaveWatch::End end = watch.Rest([&] { return console->SaveMark(); }, [&] { return console->SaveRead(); }, [&] {
             console->Run(none, std::min(console->Pads(), kRetroMaxPads));
             console->Sound();   // (taken, so that it doesn't pile up)
         }, patience.Left());
         if (end == SaveWatch::End::Write) WriteSave();
         if (end != SaveWatch::End::Unfinished) return true;
         Log(RA_LOG_WARN, "the game was still changing its save after two seconds: the last whole one stays");
-        Notice(RA_NOTICE_WARNING, kSaveUnfinished);
+        Notice(RA_NOTICE_WARNING, SaveUnfinished_Keep(backups, saveFile, console->SaveRead()));
         return false;
     }
 
@@ -469,7 +469,9 @@ struct RaGame
                 f.pixels = pic.pixels;
                 f.pitch = (pic.pitch ? pic.pitch : pic.width) * 4;
                 host->present(host, &f);
-                if (watch.Due(console->SaveMark())) WriteSave();
+                const uint64_t mark = console->SaveMark();
+                watch.Look(mark, [&] { return console->SaveRead(); });
+                if (watch.Due(mark)) WriteSave();
             }
             for (uint32_t p = 0; p < count; p++)
             {

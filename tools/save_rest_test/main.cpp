@@ -5,7 +5,9 @@
 // - stopped at 24 random moments, also while paused and right after a reset: the file is always one whole save, and the last one
 // - ended by force at 24 random moments: always a whole save, never an older one than before
 // - a save that takes longer than two seconds: the file from before stays, and the player hears it; after a reset too
+//   What there was of the new one is kept in save_backups, the newest five
 // - a memory that never rests: written every five seconds and once more at the end
+// - a counter that never rests in the same memory: a save made normally beside it is kept, half of one never replaces the good one
 // - a full disk, and another program that has the save open: the old save stays; what was blocked comes back at the next start
 // Usage: recomparch_save_rest_test                    exit code 0 when every check passes
 //        recomparch_save_rest_test --play <folder>    (its own helper: plays and saves until it is ended)
@@ -48,6 +50,7 @@ struct Plan
     std::atomic<int> length{ 20 }, pause{ 40 };   // pictures: a save takes this long, then the game leaves the memory alone for so long
     std::atomic<int> slow{ 0 };                   // milliseconds a picture takes to make
     std::atomic<int> gap{ 0 };                    // pictures it pauses in the middle of a save
+    std::atomic<int> counter{ 0 };                // every so many pictures a counter in the middle of the memory goes on; 0: there is none
     std::atomic<bool> shorter{ false };           // from the next reset on: a save in one picture, then a hundred without
     void Set(int l, int p, int s) { length = l, pause = p, slow = s; }
 } s_plan;
@@ -55,13 +58,14 @@ std::atomic<uint32_t> s_begun{ 0 }, s_done{ 0 };   // the last number a save beg
 std::atomic<int> s_runs{ 0 }, s_held{ 0 };         // pictures made; those with a button held
 Bytes s_memory;                                    // a copy of the console's, after each picture (looked at only while it stands still)
 
+constexpr size_t kCounter = 4096;   // where the counter is (4 bytes)
 uint32_t Number(const Bytes& b)   // 0: not one whole save
 {
     uint32_t n = 0;
     if (b.size() != kSize) return 0;
     std::memcpy(&n, b.data(), 4);
     for (size_t i = 0; i < b.size(); i += 4)
-        if (std::memcmp(&b[i], &n, 4)) return 0;
+        if (std::memcmp(&b[i], &n, 4) && !(s_plan.counter && i == kCounter)) return 0;
     return n;
 }
 
@@ -71,7 +75,7 @@ struct Console : RetroConsole
     uint64_t mark = 0;
     int at = 0;   // the picture within one round of save and pause
     int gap_left = -1;
-    uint32_t number = 0, pixel = 0;
+    uint32_t number = 0, pixel = 0, picture = 0, count = 250;   // (count: soon in its next byte)
     int16_t sound[2 * 800] = {};
 
     bool Open(const RetroGame&, std::string&, std::string&) override { return true; }
@@ -92,11 +96,13 @@ struct Console : RetroConsole
                 s_begun = ++number;   // (one more than the memory held: a game that goes on from an old state is noticed)
             }
             const size_t words = kSize / 4, from = words * (size_t)at / (size_t)length, to = words * (size_t)(at + 1) / (size_t)length;
-            for (size_t i = from; i < to; i++) std::memcpy(&memory[i * 4], &number, 4);
+            for (size_t i = from; i < to; i++)
+                if (!s_plan.counter || i * 4 != kCounter) std::memcpy(&memory[i * 4], &number, 4);
             mark++;
             if (at + 1 == length) s_done = number;
         }
         if (!pausing && ++at >= length + s_plan.pause) at = 0;
+        if (s_plan.counter && ++picture % (uint32_t)s_plan.counter == 0) count++, std::memcpy(&memory[kCounter], &count, 4), mark++;
         s_memory = memory;
         s_runs++;
     }
@@ -158,6 +164,14 @@ uint32_t OnDisk()
 {
     Bytes b;
     return SaveFile_Read(SaveFile(), b) ? Number(b) : 0;
+}
+std::vector<fs::path> Unfinished()   // the saves that weren't through
+{
+    std::vector<fs::path> all;
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(s_folder / "save_backups", ec))
+        if (Utf8(e.path().filename()).starts_with("unfinished_")) all.push_back(e.path());
+    return all;
 }
 int Files()   // the save, and what lies beside it
 {
@@ -227,6 +241,7 @@ struct Session
 // ---- the watch by itself
 void Watch()
 {
+    const auto none = [] { return Bytes(); };   // (the memory itself isn't shown: only the number counts)
     SaveWatch w(1200, 300);
     w.Begin(5);
     int written = 0, first = 0, second = 0;
@@ -248,7 +263,7 @@ void Watch()
         if (w.Due(++mark)) (first ? second : first) = i, w.Written(mark);
     CHECK(first == 1200 && second == 1500);
     int runs = 0;
-    CHECK(w.Rest([&] { return mark; }, [&] { runs++, mark++; }, 2000) == SaveWatch::End::Write && runs == 0);
+    CHECK(w.Rest([&] { return mark; }, none, [&] { runs++, mark++; }, 2000) == SaveWatch::End::Write && runs == 0);
     // one that saves again and again, twenty pictures long with pauses of two in it, and leaves ten between two saves: written in those
     // ten, while it runs and at the end
     {
@@ -264,7 +279,7 @@ void Watch()
         }
         CHECK(writes >= 12 && in_pause == writes);
         while (at != 5) picture(), often.Due(m);
-        CHECK(often.Rest([&] { return m; }, picture, 2000) == SaveWatch::End::Write && at >= 20);
+        CHECK(often.Rest([&] { return m; }, none, picture, 2000) == SaveWatch::End::Write && at >= 20);
     }
     // it did rest: from now on 20 seconds again
     w.Written(mark);
@@ -275,24 +290,221 @@ void Watch()
     // the end in the middle of a save: it runs on until 30 pictures after the last change
     w.Begin(mark);
     runs = 0;
-    CHECK(w.Rest([&] { return mark; }, [&] { runs++; }, 2000) == SaveWatch::End::Nothing && runs == 0);
+    CHECK(w.Rest([&] { return mark; }, none, [&] { runs++; }, 2000) == SaveWatch::End::Nothing && runs == 0);
     int left = 10;
     w.Due(++mark);
-    CHECK(w.Rest([&] { return mark; }, [&] { runs++, mark += left-- > 0; }, 2000) == SaveWatch::End::Write && runs == 40);
+    CHECK(w.Rest([&] { return mark; }, none, [&] { runs++, mark += left-- > 0; }, 2000) == SaveWatch::End::Write && runs == 40);
     w.Written(mark);
     // one that takes longer than there is time
     w.Due(++mark);
     const auto t0 = std::chrono::steady_clock::now();
-    CHECK(w.Rest([&] { return mark; }, [&] { Rest(20), mark++; }, 300) == SaveWatch::End::Unfinished);
+    CHECK(w.Rest([&] { return mark; }, none, [&] { Rest(20), mark++; }, 300) == SaveWatch::End::Unfinished);
     CHECK(std::chrono::steady_clock::now() - t0 >= std::chrono::milliseconds(300));
     // however many pictures there is time for: it isn't one that never rests because of that
     w.Begin(mark);
     w.Due(++mark);
-    CHECK(w.Rest([&] { return mark; }, [&] { mark++; }, 200) == SaveWatch::End::Unfinished);
+    CHECK(w.Rest([&] { return mark; }, none, [&] { mark++; }, 200) == SaveWatch::End::Unfinished);
     // written although nothing changed (a save that still has to get to its place)
     w.Begin(9);
     w.Want();
-    CHECK(w.Changed(9) && w.Rest([] { return 9; }, [] {}, 2000) == SaveWatch::End::Write);
+    CHECK(w.Changed(9) && w.Rest([] { return 9; }, none, [] {}, 2000) == SaveWatch::End::Write);
+}
+
+// A game with a counter in the memory that holds its save: what the file gets when it is stopped at any moment
+struct World
+{
+    SaveWatch watch{ 1200, 300 };
+    Bytes memory, file;
+    uint64_t mark = 1;
+    int picture = 0, period = 1, save = -1, length = 60, step = 1;   // save: the picture its save begins with. step: places apart it writes
+    bool bigEndian = false, erases = false;
+    uint32_t count = 0;
+    size_t counter = 0;
+    int restFrom = 0, restTo = 0;
+
+    World(size_t size, int every, uint32_t from, size_t at) : memory(size, 1), period(every), count(from), counter(at)
+    {
+        file = memory;
+        watch.Begin(mark);
+    }
+    void Run()
+    {
+        picture++;
+        if (picture % period == 0 && !(picture >= restFrom && picture < restTo))
+        {
+            count++, mark++;
+            for (int k = 0; k < 4; k++) memory[counter + (size_t)(bigEndian ? 3 - k : k)] = (uint8_t)(count >> 8 * k);
+        }
+        const int at = picture - save;
+        if (save < 0 || at < 0 || at >= length) return;
+        if (erases && !at) Fill(0, memory.size(), 0xFF);
+        Fill(memory.size() * (size_t)at / (size_t)length, memory.size() * (size_t)(at + 1) / (size_t)length, 2);
+        mark++;
+    }
+    void Fill(size_t from, size_t to, uint8_t v)
+    {
+        for (size_t i = from; i < to; i++)
+            if (i < counter || i >= counter + 4) memory[i] = v;
+    }
+    void Play(int until)
+    {
+        while (picture < until)
+        {
+            Run();
+            watch.Look(mark, [&] { return memory; });
+            if (watch.Due(mark)) file = memory, watch.Written(mark);
+        }
+    }
+    int Whole() const   // 1: the save from before, 2: the new one, 0: a mixture
+    {
+        const uint8_t v = file[counter ? 0 : 4];
+        for (size_t i = 0; i < file.size(); i++)
+            if (file[i] != v && (i < counter || i >= counter + 4)) return 0;
+        return v;
+    }
+    SaveWatch::End Stop(int ms = 60000, int slow = 0)
+    {
+        const auto end = watch.Rest([&] { return mark; }, [&] { return memory; }, [&] { Run(); if (slow) Rest(slow); }, ms);
+        if (end == SaveWatch::End::Write) file = memory;
+        return end;
+    }
+};
+void Counters()
+{
+    int lost = 0, torn = 0, slowest = 0, stops = 0;
+    // a save of a second beside a counter in every, every 3rd, 10th and 25th picture: in the first seconds of play, after five minutes, and
+    // after five minutes with a rest of a second shortly before. Stopped in every picture of it and up to 15 seconds later
+    for (const int period : { 1, 3, 10, 25 })
+        for (const int kind : { 0, 1, 2 })
+            for (const int shape : { 0, 1, 2 })   // 1: the counter's highest byte first; 2: the chip is erased first, a longer save
+            {
+                World w(8192, period, 0xFE00, shape == 1 ? 0 : 4096);
+                w.bigEndian = shape == 1, w.erases = shape == 2, w.length = shape == 2 ? 100 : 60;
+                const int begin = kind ? 18000 : 600;
+                if (kind == 2) w.restFrom = begin - 360, w.restTo = begin - 300;
+                w.save = begin;
+                w.Play(begin);
+                for (int after = 0; after < 960; after += after < 130 ? 1 : 37)
+                {
+                    w.Play(begin + after);
+                    World s = w;
+                    const int from = s.picture;
+                    s.Stop();
+                    stops++;
+                    slowest = std::max(slowest, s.picture - from - std::max(0, w.length - after));
+                    lost += s.Whole() == 1;
+                    torn += !s.Whole();
+                    if (s.Whole() != 2) std::printf("  period %d kind %d shape %d, stopped %d after its beginning: %d\n", period, kind, shape, after, s.Whole());
+                }
+            }
+    CHECK(!lost && !torn);
+    CHECK(slowest <= 60);   // (pictures after the save's end: a second)
+    std::printf("a counter beside a save: stopped %d times, %d lost, %d torn, at most %d pictures after its end\n", stops, lost, torn, slowest);
+    // the counter reaches its next bytes just then (a place that has never changed)
+    for (const uint32_t from : { 0xFFu, 0xFFFFu, 0xFFFFFFu })
+        for (int back = 0; back < 60; back++)
+        {
+            World w(8192, 1, from - 700 - (uint32_t)back, 4096);
+            w.save = 600;
+            w.Play(690);
+            CHECK(w.Stop() == SaveWatch::End::Write && w.Whole() == 2 && w.picture <= 700);
+        }
+    // a save that isn't through in time, beside a counter: the one from before stays. Also after minutes in which the memory never rested
+    for (const int begin : { 600, 6000 })
+    {
+        World w(8192, 1, 0, 4096);
+        w.save = begin, w.length = 400;
+        w.Play(begin + 100);
+        const Bytes before = w.file;
+        CHECK(w.Stop(200, 5) == SaveWatch::End::Unfinished && w.Whole() == 1 && w.file == before);
+    }
+    // eight bytes in a picture, from right beside the counter on: that isn't the counter's next byte
+    for (int after = 1; after < 200; after += 7)
+    {
+        World w(2048, 1, 0, 0);
+        w.save = 600, w.length = 256;
+        w.Play(600 + after);
+        w.Stop();
+        CHECK(w.Whole() == 2);
+    }
+    // work data all over the memory: not through at first; once it is known that this never ends, written as it is
+    for (const int played : { 300, 3000 })
+    {
+        std::mt19937 random(7);
+        Bytes memory(8192, 0);
+        uint64_t mark = 0;
+        SaveWatch w(1200, 300);
+        w.Begin(mark);
+        const auto run = [&] { for (int i = 0; i < 40; i++) memory[random() % memory.size()]++; mark++; };
+        const auto read = [&] { return memory; };
+        for (int i = 0; i < played; i++)
+        {
+            run(), w.Look(mark, read);
+            if (w.Due(mark)) w.Written(mark);
+        }
+        run();
+        CHECK(w.Rest([&] { return mark; }, read, [&] { run(), Rest(1); }, 300) == (played == 300 ? SaveWatch::End::Unfinished : SaveWatch::End::Write));
+    }
+    // a small save made again and again every 30 pictures, each time the same places: only whole ones, though it looks like a counter
+    for (int stop = 0; stop < 60; stop++)
+    {
+        Bytes memory(8192, 0), file = memory;
+        uint64_t mark = 0;
+        int at = 0;
+        SaveWatch w(1200, 300);
+        w.Begin(mark);
+        const auto run = [&] { if (at % 30 < 20) memory[(size_t)(at % 30)] = (uint8_t)(at / 30 + 1), mark++; at++; };
+        const auto read = [&] { return memory; };
+        for (int i = 0; i < 200 + stop; i++)
+        {
+            run(), w.Look(mark, read);
+            if (w.Due(mark)) w.Written(mark);
+        }
+        const auto end = w.Rest([&] { return mark; }, read, [&] { run(), Rest(1); }, 500);
+        CHECK(end == SaveWatch::End::Nothing || (end == SaveWatch::End::Write && std::count(memory.begin(), memory.begin() + 20, memory[0]) == 20));
+    }
+    // the largest DS chip, 8 MB: looked at only at the end
+    {
+        World w(8 << 20, 1, 0, 4 << 20);
+        w.save = 20;
+        w.Play(40);
+        const auto t0 = std::chrono::steady_clock::now();
+        CHECK(w.Stop() == SaveWatch::End::Write && w.Whole() == 2 && w.picture < 160);
+        std::printf("8 MB: %d pictures at the end, %.1f ms each\n", w.picture - 40, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / (w.picture - 40));
+    }
+}
+
+// The same through the family: a save, then Stop at once or a little later, with a counter that never rests
+void Counted(const fs::path& root)
+{
+    std::mt19937 random(std::random_device{}());
+    for (const int period : { 1, 10 })
+    {
+        NewFolder(root, period == 1 ? "counted" : "counted10");
+        s_plan.Set(60, 1 << 20, 0);
+        s_plan.counter = period;
+        Fast(true);
+        uint32_t before = 0;
+        int wrong = 0;
+        for (int i = 0; i < 12; i++)
+        {
+            Session s;
+            CHECK(Wait([&] { return s_begun > before && (i % 3 == 0 || s_done == s_begun); }));
+            std::this_thread::sleep_for(std::chrono::microseconds(random() % 5000));
+            const uint32_t n = s.Stop();
+            wrong += !n || n != s_begun || n != s_done;
+            before = std::max(before, n);
+        }
+        CHECK(!wrong && Silent() && Unfinished().empty());
+        // half a save that isn't through
+        s_plan.Set(400, 1 << 20, 10);
+        Session s;
+        CHECK(Wait([] { return s_runs > 100; }));
+        CHECK(s.Stop() == before && Said("still saving") && Unfinished().size() == 1);
+        s_plan.counter = 0;
+    }
+    s_plan.Set(20, 40, 0);
+    Fast(false);
 }
 
 void Stopped(const fs::path& root)
@@ -345,8 +557,8 @@ void Unusual(const fs::path& root)
             CHECK(Wait([&] { return s_begun > before; }));
             for (const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(random() % 30000); std::chrono::steady_clock::now() < until;)
             {
-                std::error_code ec;
-                wrong += fs::exists(SaveFile(), ec) && !OnDisk();
+                Bytes b;   // (one that can't be opened at this moment isn't a torn one)
+                wrong += SaveFile_Read(SaveFile(), b) && !Number(b);
             }
             const uint32_t n = s.Stop();
             wrong += !n || n != s_done || n != s_begun;
@@ -376,7 +588,21 @@ void TooLong(const fs::path& root)
         const auto t0 = std::chrono::steady_clock::now();
         CHECK(s.Stop() == good && s_begun == good + 1 && s_done == 0);
         CHECK(std::chrono::steady_clock::now() - t0 >= std::chrono::seconds(2) && Said("still saving"));
+        // what there was of it is kept, and he is told where
+        const auto kept = Unfinished();
+        Bytes data;
+        CHECK(kept.size() == 1 && Said(Utf8(kept[0]).c_str()) && SaveFile_Read(kept[0], data) && data == s_memory && !Number(data));
+        CHECK(kept.size() == 1 && kept[0].extension() == ".sav");
     }
+    for (int i = 0; i < 6; i++) SaveUnfinished_Keep(s_folder / "save_backups", SaveFile(), Bytes(8, (uint8_t)i));
+    {   // the newest five
+        const auto kept = Unfinished();
+        Bytes data;
+        int left = 0;
+        for (const fs::path& p : kept) left += SaveFile_Read(p, data) && data.size() == 8 && data[0] >= 1;
+        CHECK(kept.size() == 5 && left == 5);
+    }
+    CHECK(Files() == 1);
     Forget();
     {   // a reset in the middle of it: the game finds the last whole save, and goes on from there
         Session s;
@@ -441,7 +667,7 @@ void Refused(const fs::path& root)
     Forget();
     // blocked, and stopped in the middle of a save: running on and waiting for the other program take two seconds together. The first
     // save takes six seconds and isn't through; the second one is after a second and a half, then half a second is left to wait
-    for (const int length : { 200, 50 })
+    for (const int length : { 200, 25 })
     {
         s_plan.Set(length, 1000, 30);
         Session s;
@@ -563,6 +789,8 @@ int main(int argc, char** argv)
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     const fs::path root = NewRunFolder(u8"recomparch_save_rest_test_\u00e9");
     Watch();
+    Counters();
+    Counted(root);
     Stopped(root);
     Unusual(root);
     TooLong(root);

@@ -496,6 +496,10 @@ void CardsWhole(const fs::path& root)
             s.Stop();
         }
         Check(Turn(file, slot) == good && SaveOnDisk() == file && s_hub.log.find("still saving") != std::string::npos, ("a save that isn't through: the one from before stays" + which).c_str());
+        int kept = 0;
+        std::error_code none_there;
+        for (const auto& e : fs::directory_iterator(s_hub.game / "save_backups", none_there)) kept += e.path().filename().string().starts_with("unfinished_");
+        Check(kept == 1, ("and what there was of it is kept too" + which).c_str());
         // after a reset the game finds the save from before, not the half one; without a card in the file the second slot's is empty again
         if (slot)
         {

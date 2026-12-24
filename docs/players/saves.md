@@ -20,6 +20,12 @@ copies. When it does so depends on the console:
 
 * **GameCube and Wii:** right before the game first changes its saves in a session.
 * **Xbox and Xbox 360:** when you start the game, if its saves have changed since the newest copy.
+* **Game Boy, Game Boy Advance, NES, SNES, Genesis, Virtual Boy and PlayStation:** right before the game's
+  save file is first changed in a session. Here the copies are files, not folders.
+
+If you stop one of these games, or a Nintendo DS game, in the middle of a save, RecompArch lets it finish first, for
+up to two seconds. If that isn't enough, the save from before stays, and what there was of the new one is
+kept in `save_backups` as a file whose name begins with `unfinished_`.
 
 To go back to one:
 
