@@ -96,7 +96,10 @@ bool Rom_IsFile(const std::filesystem::path& file);
 // Reads a game file; false with why it isn't one. Only its first kRomWhole bytes are ever in memory: the rest is read
 // through for the ID and forgotten. contents (may be null): the file, or nothing when it is larger than that (Rom_Copy).
 // set (may be null): the files of a disc or a game folder (then contents stays empty), or none
-bool Rom_Read(const std::filesystem::path& file, RomInfo& out, std::string& error, std::vector<uint8_t>* contents = nullptr, RomSet* set = nullptr);
+// The ID of such a larger one is kept while the program runs, so that a file of gigabytes is read through once. done and
+// cancel as with Rom_Copy
+bool Rom_Read(const std::filesystem::path& file, RomInfo& out, std::string& error, std::vector<uint8_t>* contents = nullptr,
+              RomSet* set = nullptr, std::atomic<uint64_t>* done = nullptr, const std::atomic<bool>* cancel = nullptr);
 // For a file that nothing here could open: what it is, or which file to take instead, as a sentence without its full stop, if
 // one of the consoles that are shown knows (RomConsole::instead by its first 2 KB, LibraryConsole::otherFiles by its ending), or if
 // it is a PlayStation's disc; else "". Only the start is read, so the file may be a disc's image of any size. For a file that is

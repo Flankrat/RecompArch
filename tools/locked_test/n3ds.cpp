@@ -9,9 +9,10 @@ void locked_test::N3ds()
 {
     const fs::path root = Root() / "n3ds";
     const Bytes plain = MakePlain({});
-    // ---- every build: a card image and a package that are readable; a readable program is the row's own
+    // ---- every build: a readable package; a readable program or card image is the row's own
     CHECK(!LockedGame_Is(Write(root / "Plain.cxi", plain)) && Rom_IsFile(root / "Plain.cxi"));
-    CHECK(Good(Install(Write(root / "Card (World).3ds", MakeCard(plain))), MakeCard(plain)));
+    CHECK(!LockedGame_Is(Write(root / "Card (World).3ds", MakeCard(plain))) && Rom_IsFile(root / "Card (World).3ds"));
+    CHECK(Good(Install(root / "Card (World).3ds"), MakeCard(plain)));
     const Installed unpacked = Install(Write(root / "Package.cia", MakeCia(plain, MadeUpKeys(), 0, false)));
     CHECK(Good(unpacked, plain));
 #if RECOMP_PLAYER_KEYS

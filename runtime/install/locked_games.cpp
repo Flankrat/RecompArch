@@ -761,7 +761,7 @@ bool N3dsMine(const fs::path& file)
     if (!Starts(start, 0x100, program ? "NCCH" : "NCSD", 4) && !(ending == ".cia" && Starts(start, 0, "\x20\x20\0\0", 4))) return false;
     n3ds::FileSource source(file);
     const bool locked = source.IsOpen() && N3dsPlain_IsEncrypted(source);
-    return locked ? PlayerKey_Supported() : !program;   // (a readable program is the row's own)
+    return locked ? PlayerKey_Supported() : ending == ".cia";   // (a readable program or card image is the row's own)
 }
 bool N3dsUnlock(const Job& job)
 {
@@ -776,14 +776,7 @@ bool N3dsUnlock(const Job& job)
     const N3dsOpenResult r = N3dsPlain_Install(job.file, job.to / "folder" / "game.cxi", seeds, &job.progress.done, &job.progress.cancel);
     if (r.what == N3dsOpen::AskSeed)
         return job.Ask(InstallNeeds::Seeds, (given.empty() ? "" : "That file doesn't hold this game's seed. ") + r.message + " Choose the seeddb.bin file that holds it.");
-    if (r.what == N3dsOpen::AlreadyPlain)
-    {
-        RomSet set;
-        set.main = "folder/game" + EndingOf(job.file);
-        set.files = { { job.file, set.main, size } };
-        return job.Copy(set);
-    }
-    if (r.what != N3dsOpen::Plain) return job.Fail(r.message);
+    if (r.what != N3dsOpen::Plain) return job.Fail(r.what == N3dsOpen::AlreadyPlain ? "the file changed while it was being installed" : r.message);
     return RomSet_ListInstall(job.to, "folder/game.cxi", job.marker, &job.progress.cancel, job.error);
 }
 
@@ -843,7 +836,7 @@ const Console kConsoles[] = {
     { "ps3", "bin self iso", Ps3Mine, Ps3Read, Ps3Unlock },
     { "vita", "bin", VitaMine, VitaRead, VitaUnlock },
     { "wiiu", "wud wux tmd", WiiuMine, WiiuRead, WiiuUnlock },
-    { "n3ds", "cia 3ds cci", N3dsMine, ReadFile, N3dsUnlock },
+    { "n3ds", "cia", N3dsMine, ReadFile, N3dsUnlock },
     { "psp", "bin prx pbp", PspMine, ReadFile, PspUnlock },
 };
 

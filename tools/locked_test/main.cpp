@@ -9,6 +9,7 @@
 #include "install/library_consoles.h"
 #include "install/releases.h"
 #include "install/verify.h"
+#include "n3ds/n3ds_console.h"
 #include "ps3/ps3_console.h"
 #include "vita/vita_console.h"
 
@@ -23,28 +24,18 @@ namespace fs = std::filesystem;
 int g_checks = 0, g_failed = 0;
 
 // ---- this program's library consoles, in place of library_consoles.cpp's: the same in every build, whichever libraries it makes.
-// The 3DS's and the PSP's rows are stand-ins with what the installer needs of them
-static bool IsN3ds(const uint8_t* rom, size_t size, std::string& title)
-{
-    title.clear();
-    return size >= 0x104 && (!std::memcmp(rom + 0x100, "NCCH", 4) || !std::memcmp(rom + 0x100, "NCSD", 4));
-}
+// The PSP's row is a stand-in with what the installer needs of it
 static bool IsPsp(const uint8_t* rom, size_t size, std::string& title)
 {
     title.clear();
     return size >= 4 && !std::memcmp(rom, "\x7F" "ELF", 4);
 }
-static const LibraryConsole kN3ds = {
-    .rom = { .console = "n3ds", .name = "Nintendo 3DS", .core = "core_n3ds", .family = "n3ds", .idPrefix = "N3DS", .extensions = ".cxi",
-             .pads = 1, .color = {}, .recognise = IsN3ds, .unfinished = true, .library = "recomparch_n3ds" },
-    .files = "CXI",
-};
 static const LibraryConsole kPsp = {
     .rom = { .console = "psp", .name = "PSP", .core = "core_psp", .family = "psp", .idPrefix = "PSP", .extensions = ".pbp",
              .pads = 1, .color = {}, .recognise = IsPsp, .unfinished = true, .library = "recomparch_psp" },
     .files = "PBP",
 };
-static const LibraryConsole* const kAll[] = { &kLibraryConsole_ps3, &kLibraryConsole_vita, &kLibraryConsole_wiiu, &kN3ds, &kPsp };
+static const LibraryConsole* const kAll[] = { &kLibraryConsole_ps3, &kLibraryConsole_vita, &kLibraryConsole_wiiu, &kLibraryConsole_n3ds, &kPsp };
 const LibraryConsole* LibraryConsole_At(size_t i) { return i < std::size(kAll) ? kAll[i] : nullptr; }
 const LibraryConsole* LibraryConsole_Find(const char* console)
 {
@@ -187,6 +178,7 @@ int main()
     // the consoles in the hub that offer a key file (consoles.cpp takes it from the row)
     CHECK(kLibraryConsole_ps3.needsKey && kLibraryConsole_ps3.key == PlayerKey::Ps3 && kLibraryConsole_vita.needsKey && kLibraryConsole_vita.key == PlayerKey::Vita);
     CHECK(kLibraryConsole_wiiu.needsKey && kLibraryConsole_wiiu.key == PlayerKey::WiiU);
+    CHECK(kLibraryConsole_n3ds.needsKey && kLibraryConsole_n3ds.key == PlayerKey::N3ds);
     // files with such names that are nothing of the kind
     for (const char* name : { "EBOOT.BIN", "title.tmd", "a.wud", "a.wux", "a.cia", "a.3ds", "a.cci", "a.cxi", "a.self", "a.iso", "a.vpk", "a.pbp", "a.prx" })
     {

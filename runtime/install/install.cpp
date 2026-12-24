@@ -345,7 +345,12 @@ InstallResult InstallRom(const fs::path& file, fs::path& dest, InstallProgress& 
     std::vector<uint8_t> contents;
     RomSet set;   // (a disc's or a game folder's files)
     const bool locked = LockedGame_Is(file);   // (made readable while it is installed)
-    if (locked ? !LockedGame_Read(file, 0, rom, error) : !Rom_Read(file, rom, error, &contents, &set)) return InstallResult::OpenFailed;
+    // (a file of gigabytes takes a while to read through: the bar runs once for that and once for the copy)
+    std::error_code sizeError;
+    if (const uint64_t whole = fs::file_size(file, sizeError); !locked && !sizeError) progress.total = whole;
+    progress.done = 0;
+    if (locked ? !LockedGame_Read(file, 0, rom, error) : !Rom_Read(file, rom, error, &contents, &set, &progress.done, &progress.cancel))
+        return progress.cancel ? InstallResult::Canceled : InstallResult::OpenFailed;
     if (const InstallAnswers& chosen = progress.answers; locked && chosen.title)
     {
         // (a disc with several games: each is a game of its own, so the ID the folder was chosen by isn't this one's)
@@ -372,6 +377,11 @@ InstallResult InstallRom(const fs::path& file, fs::path& dest, InstallProgress& 
     const fs::path tmp = PartialDir(dest);
     RemoveOnExit cleanup{ tmp };
     fs::create_directories(tmp / "disc", ec);
+    if (const fs::space_info room = fs::space(tmp, ec); one && contents.empty() && !ec && room.available < size)
+    {
+        error = std::format("there isn't enough room for this game: it needs {} MB, and {} MB are free on that disk", (size >> 20) + 1, room.available >> 20);
+        return InstallResult::WriteFailed;
+    }
     std::string marker = Rom_MarkerText(rom);
     if (locked)
     {

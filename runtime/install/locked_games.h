@@ -13,7 +13,7 @@
 //   PlayStation 3  EBOOT.BIN in its game's folder (USRDIR), a single .self, or the disc's .iso
 //   Vita           an encrypted .vpk, or eboot.bin in the game's folder (beside sce_sys)
 //   Wii U          .wud, .wux, or title.tmd in a title's folder
-//   3DS            .cia, .3ds, .cci, or an encrypted .cxi
+//   3DS            .cia, or an encrypted .3ds, .cci or .cxi
 //   PSP            EBOOT.BIN, .prx or .pbp with an encrypted program. A game from the PlayStation Store (NPUMDIMG) is refused:
 //                  it holds a disc, which the PSP's row takes from nobody yet. Whoever adds that: only with the player's own
 //                  licence, after PspDrm_RifMatchesGame and PspDrm_KeyFromRif both succeed (psp_npdrm.h).
