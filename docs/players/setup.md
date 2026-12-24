@@ -17,6 +17,7 @@ finding any of those.
 | Xbox 360 | An ISO, or an extracted disc folder (pick its `default.xex`) | The Xbox 360 executable key, only if the game's program is encrypted |
 | Game Boy, Game Boy Color | A ROM file (GB, GBC) | None |
 | Genesis | A ROM file (MD, GEN, BIN) | None |
+| NES | A ROM file (NES) | None |
 
 You only add a key file once per console. RecompArch checks it, keeps a copy, and uses it while it
 installs a game. After that, building and playing the game don't need the key at all.
@@ -93,9 +94,14 @@ When it installs the game, RecompArch stores the program already decrypted, so b
 never need the key. A game that an older version of RecompArch installed may ask for the key one
 time, to store its program that way. More in the [Xbox 360 guide](consoles/xbox-360.md).
 
-### Game Boy, Game Boy Color and Genesis
+### Game Boy, Game Boy Color, NES and Genesis
 
 Just the ROM file. No BIOS, no key.
+
+NES cartridges came with many different boards inside, and RecompArch knows the common ones and a good
+number of rare ones. A game on a board it doesn't know installs, but says so when you press **Play**
+and doesn't start. Famicom Disk System games, light gun games and arcade (VS. System) versions don't
+work yet.
 
 ## The red and green rows in Settings
 
