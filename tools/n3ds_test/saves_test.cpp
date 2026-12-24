@@ -24,6 +24,7 @@
 #include "core/file_sys/file_backend.h"
 #include "core/file_sys/savedata_archive.h"
 #include "core/recomparch/saving.h"
+#include "n3ds/system/console_end.h"
 #include "n3ds/system/unfinished_folder.h"
 
 #ifdef _WIN32
@@ -348,6 +349,18 @@ void Views(const fs::path& root)
     Check(!c.card.DeleteDirectory(Path("/a")).IsSuccess(), "a folder with a new file in it isn't empty");
     Check(c.card.RenameDirectory(Path("/a"), Path("/b")).IsSuccess() && c.card.OpenFile(Path("/b/x"), kRead, 0).Succeeded(), "a file goes along with its folder");
     Check(c.card.DeleteFile(Path("/b/x")).IsSuccess() && c.card.DeleteDirectory(Path("/b")).IsSuccess(), "a folder whose files are deleted is empty");
+    // a folder never takes a file's place, whether the file is in its own already or not; a deleted file's name is free
+    Check(c.card.CreateDirectory(Path("/f"), 0).IsSuccess() && c.card.CreateFile(Path("/f/x"), 4, 0).IsSuccess(), "a folder");
+    for (const bool onDisk : { false, true })
+    {
+        Save(c, 3, 9);
+        if (onDisk) Check(Within(20s, [&] { return NumberIn(folder / kFiles[3]) == 9; }), "saved");
+        Check(!c.card.RenameDirectory(Path("/f"), Path("/over.bin")).IsSuccess(), "a folder isn't renamed onto a file");
+        Check(fs::exists(folder / "sdmc/f/x") && Listed(c, "over.bin") == kWords * 4 && NumberIn(folder / kFiles[3]) == 9, "both stay");
+        Check(c.card.DeleteFile(Path("/over.bin")).IsSuccess() && c.card.CreateDirectory(Path("/over.bin"), 0).IsSuccess() && c.card.DeleteDirectory(Path("/over.bin")).IsSuccess(),
+              "a folder of a deleted file's name");
+    }
+    Check(c.card.DeleteDirectoryRecursively(Path("/f")).IsSuccess(), "deleted");
     RecompArch::EndSaves(false);
     Check(NumberIn(folder / "sdmc/old.bin") == 3 && NumberIn(folder / kFiles[0]) == 4, "a program that ended by itself has everything as it left it");
     // what comes after the end doesn't count
@@ -460,6 +473,109 @@ void KeptOpen(const fs::path& root)
     Check(NumberIn(folder / kFiles[3]) == number, "and once more at the end");
 }
 
+// A program that crashes in the middle of a save: the old one stays. One that ends by itself has it as it left it
+void Crashed(const fs::path& root)
+{
+    using enum Core::System::ResultStatus;
+    Check(n3ds::OldSavesStay(true, Success) && n3ds::OldSavesStay(false, ErrorUnknown) && n3ds::OldSavesStay(false, ErrorSystemFiles), "stopped or crashed: old saves stay");
+    Check(!n3ds::OldSavesStay(false, Success) && !n3ds::OldSavesStay(false, ShutdownRequested), "ended by itself: as it left them");
+    const fs::path folder = Fresh(root, "crashed");
+    Console c(folder);
+    const auto all = Contents(8);
+    for (const bool crash : { true, false })
+    {
+        Begin(folder);
+        for (int way = 0; way < 4; way++) Save(c, way, 7);
+        Check(Within(20s, [&] { return NumberIn(folder / kFiles[0]) == 7 && NumberIn(folder / kFiles[1]) == 7 && NumberIn(folder / kFiles[2]) == 7 && NumberIn(folder / kFiles[3]) == 7; }), "saved");
+        const auto fresh = Open(c.card, "/emptied.bin", kCreate), over = Open(c.card, "/over.bin", kWrite);
+        fresh->SetSize(0);
+        Check(WriteAt(*fresh, 0, all.data(), 1000) && WriteAt(*over, 0, all.data(), 1000), "written");
+        c.save.DeleteFile(Path("/deleted.bin"));
+        RecompArch::EndSaves(n3ds::OldSavesStay(false, crash ? ErrorUnknown : Success));
+        if (crash)
+            for (int way = 0; way < 4; way++) Check(NumberIn(folder / kFiles[way]) == 7, std::string("after a crash the old save is whole: ") + kFiles[way]);
+        else
+            Check(fs::file_size(folder / kFiles[0]) == 1000 && !fs::exists(folder / kFiles[1]) && NumberIn(folder / kFiles[2]) == 7, "ended by itself: as it left them");
+    }
+}
+
+// A program that hangs in the middle of a save, and one whose save takes long: the old one stays while the file is open
+void Hanging(const fs::path& root)
+{
+    const fs::path folder = Fresh(root, "hanging");
+    Begin(folder);
+    Console c(folder);
+    Save(c, 0, 1);
+    Save(c, 3, 1);
+    Check(Within(20s, [&] { return NumberIn(folder / kFiles[0]) == 1 && NumberIn(folder / kFiles[3]) == 1; }), "saved");
+    auto time = std::chrono::microseconds(0);
+    const auto runs = [&](std::chrono::milliseconds more) { RecompArch::ConsoleTime(time += more); };
+    runs(0ms);
+    const auto all = Contents(2);
+    const auto fresh = Open(c.card, "/emptied.bin", kCreate), over = Open(c.card, "/over.bin", kWrite), log = Open(c.card, "/log.txt", kCreate);
+    fresh->SetSize(0);
+    Check(WriteAt(*fresh, 0, all.data(), kPiece * 4) && WriteAt(*over, 0, all.data(), kPiece * 4) && WriteAt(*log, 0, all.data(), 1000), "written");
+    // (3 s of ours too: the layer puts a file that stays open in its place no more often than that)
+    const auto stays = [&](const char* what) {
+        const bool gone = Within(4s, [&] { return NumberIn(folder / kFiles[0]) != 1 || NumberIn(folder / kFiles[3]) != 1; });
+        Check(!gone, what);
+    };
+    runs(20000ms);
+    stays("a hanging program's half files don't go over the old ones");
+    // one that goes on, slowly
+    Check(WriteAt(*fresh, kPiece * 4, &all[kPiece], kPiece * 4) && WriteAt(*log, 1000, all.data(), 1000), "written");
+    Check(Within(20s, [&] { std::error_code e; return fs::file_size(folder / "sdmc/log.txt", e) == 2000; }), "a new file that stays open and grows gets its place");
+    Check(NumberIn(folder / kFiles[0]) == 1, "a slow save doesn't go over a longer old one while it is open");
+    Check(WriteAt(*fresh, 2 * kPiece * 4, &all[2 * kPiece], (kWords - 2 * kPiece) * 4), "written");
+    fresh->Close();
+    Check(Within(20s, [&] { return NumberIn(folder / kFiles[0]) == 2; }), "when it is finished it does");
+    fresh->Close();
+    const auto again = Open(c.card, "/emptied.bin", kCreate);
+    again->SetSize(0);
+    Check(WriteAt(*again, 0, all.data(), 1000), "written");
+    runs(20000ms);
+    RecompArch::EndSaves(true);
+    Check(NumberIn(folder / kFiles[0]) == 2 && NumberIn(folder / kFiles[3]) == 1, "stopped while it hangs: the old ones are whole");
+}
+
+// Renamed: into a folder that isn't there, and while the new name can't be written
+void Renamed(const fs::path& root)
+{
+    const fs::path folder = Fresh(root, "renamed"), old = folder / "sdmc/emptied.bin", place = folder / "sdmc/a/new.bin";
+    Begin(folder);
+    Console c(folder);
+    Save(c, 0, 1);
+    Check(!c.card.RenameFile(Path("/emptied.bin"), Path("/none/new.bin")).IsSuccess(), "into a folder that isn't there: refused, before it is in its place");
+    Check(Within(20s, [&] { return NumberIn(old) == 1; }), "saved");
+    Check(!c.card.RenameFile(Path("/emptied.bin"), Path("/none/new.bin")).IsSuccess() && Listed(c, "emptied.bin") == kWords * 4, "and after");
+    c.card.CreateDirectory(Path("/a"), 0);
+#ifdef _WIN32
+    std::ofstream(place) << "held";
+    HANDLE other = CreateFileW(place.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    const auto free = [&] { CloseHandle(other); };
+#else
+    if (geteuid() == 0) return RecompArch::EndSaves(true);
+    fs::permissions(folder / "sdmc/a", fs::perms::owner_read | fs::perms::owner_exec);
+    const auto free = [&] { fs::permissions(folder / "sdmc/a", fs::perms::owner_all); };
+#endif
+    s_told = 0;
+    Check(c.card.RenameFile(Path("/emptied.bin"), Path("/a/new.bin")).IsSuccess() && Listed(c, "emptied.bin") == -1, "renamed");
+    // (the player hears after two seconds; the old name would be gone after one)
+    Check(Within(20s, [&] { return s_told == 1; }) && NumberIn(old) == 1, "the old name stays on the disk while the new one can't be written");
+    free();
+    Check(Within(20s, [&] { return NumberIn(place) == 1 && !fs::exists(old); }), "then it has the new one only");
+    // two files trade their names
+    Save(c, 0, 5);
+    Save(c, 3, 6);
+    Check(Within(20s, [&] { return NumberIn(old) == 5 && NumberIn(folder / kFiles[3]) == 6; }), "saved");
+    c.card.RenameFile(Path("/emptied.bin"), Path("/t"));
+    c.card.RenameFile(Path("/over.bin"), Path("/emptied.bin"));
+    c.card.RenameFile(Path("/t"), Path("/over.bin"));
+    Check(Within(20s, [&] { return NumberIn(old) == 6 && NumberIn(folder / kFiles[3]) == 5; }), "two files have traded their names");
+    RecompArch::EndSaves(true);
+    Check(!fs::exists(folder / "sdmc/t") && s_told == 1, "nothing is left over");
+}
+
 // A disk that takes no more, and a file that another program holds
 void Trouble(const fs::path& root)
 {
@@ -493,7 +609,7 @@ void Trouble(const fs::path& root)
         Check(failed > 0, "the program hears that writing failed");
     }
 #endif
-    Check(s_told == 1, "so does the player");
+    Check(s_told == 1, "so does the player, once for all of them");
     u32 number = 0;
     (void)Open(c.card, "/emptied.bin", kRead)->Read(0, 4, (u8*)&number);
     Check(number == 1, "the program finds the old save");
@@ -562,6 +678,9 @@ int main(int count, char** arguments)
     Deleted(root);
     Paused(root);
     KeptOpen(root);
+    Crashed(root);
+    Hanging(root);
+    Renamed(root);
     Trouble(root);
     Stops(root, 2 * times, random);
     Kills(root, times, random);

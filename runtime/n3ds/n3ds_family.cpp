@@ -62,6 +62,7 @@
 #include "n3ds/n3ds_library.h"
 #include "n3ds/n3ds_settings.h"
 #include "n3ds/system/compiled_cpu.h"
+#include "n3ds/system/console_end.h"
 #include "n3ds/system/system_archives.h"
 #include "n3ds/system/unfinished_folder.h"
 
@@ -82,6 +83,7 @@ struct RaGame
     ArmCode code;
     bool compiled = false;                  // `code` holds this program
     std::atomic<bool> paused{ false }, running{ false }, stopping{ false }, over{ false };
+    std::atomic<bool> atOnce{ false };      // (with stopping:) not even a save is waited for
     std::atomic<uint32_t> percent{ 0 };     // of the console's speed, over the last second
     std::mutex lock;
     std::condition_variable changed;
@@ -608,8 +610,13 @@ void RunConsole()
     PutSoundStandIn(game.user);
     Core::System& system = Core::System::GetInstance();
     // (whoever ends the process with exit(), as the X library does when its server is gone: the console stops before
-    // its parts are destroyed. Registered after the console was made, so it runs first)
-    std::atexit([] { if (!s_game->over && !s_game->here()) Stop(s_game); });
+    // its parts are destroyed. Registered after the console was made, so it runs first. At once: what was made after
+    // this line is destroyed already. A save that is only begun is thrown away, and the old one stays)
+    std::atexit([] {
+        if (s_game->over || s_game->here()) return;
+        s_game->atOnce = true;
+        Stop(s_game);
+    });
     std::vector<std::shared_ptr<n3ds::CompiledCpu>> cores;
     // The console can start again, with this program or with another one, which must not run this one's code
     if (game.compiled)
@@ -648,6 +655,7 @@ void RunConsole()
     const auto stop = [&]
     {
         if (!game.stopping) return false;
+        if (game.atOnce) return true;
         if (told == Clock::time_point{}) told = Clock::now();
         return RecompArch::MayStop(Clock::now() - told);
     };
@@ -672,7 +680,7 @@ void RunConsole()
     }
     if (status != Core::System::ResultStatus::Success && status != Core::System::ResultStatus::ShutdownRequested)
         Tell("The game stopped", Sentence(status, system.GetStatusDetails()));
-    RecompArch::EndSaves(game.stopping);
+    RecompArch::EndSaves(n3ds::OldSavesStay(game.stopping, status));
     system.Shutdown();
 }
 
