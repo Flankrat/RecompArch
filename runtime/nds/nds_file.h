@@ -44,6 +44,8 @@ inline const char* WhyNot(const uint8_t* rom, uint64_t fileSize)
 {
     if (fileSize < 0x1000 || fileSize > kLargest) return "This isn't a Nintendo DS game file.";
     if (rom[0x12] == 3) return "This game needs a Nintendo DSi, which RecompArch can't play yet.";
+    // (0x80: how much of the cartridge the game uses. A file may be shorter than the cartridge, not than this)
+    if (const uint32_t used = Word(rom + 0x80); used > fileSize && used <= kLargest) return "This game file is cut off: part of the game is missing.";
     if (!ProgramFits(rom, fileSize, 0x20, false) || !ProgramFits(rom, fileSize, 0x30, true)) return "This game file is damaged, or it isn't a Nintendo DS game.";
     return LooksEncrypted(rom) ? "This game file looks encrypted and can't be used." : nullptr;
 }
