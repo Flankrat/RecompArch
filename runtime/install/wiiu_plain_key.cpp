@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Joins wiiu_plain.h to player_key.h: the stored Wii U key file, the check before one is saved, and the "key file is
+// needed" words the hub knows. (wiiu_plain.cpp itself knows no PlayerKey, so recomparch_wiiu_install works without it.)
+#include "wiiu_plain.h"
+#include "player_key.h"
+
+WiiuOpenResult WiiuPlain_InstallWithKeyFile(const std::filesystem::path& picked, const std::filesystem::path& out,
+                                           const uint8_t* discKey, const WiiuLimits& limits, uint64_t titleId)
+{
+    struct Keys
+    {
+        KeyBytes stored;
+        std::string text;
+        NamedKeys values;
+        ~Keys()   // (wiped however the install ends)
+        {
+            PlayerKey_Wipe(stored.data(), stored.size());
+            PlayerKey_Wipe(text.data(), text.size());
+            PlayerKey_WipeNamed(values);
+        }
+    } k;
+    bool have = false;
+    // a decrypted game never needs the key file: it isn't even read then
+    if (WiiuPlain_Detect(picked) != WiiuSource::Plain && PlayerKey_Load(PlayerKey::WiiU, k.stored))
+    {
+        std::string error;
+        k.text.assign(k.stored.begin(), k.stored.end());
+        have = PlayerKey_ParseNamed(k.text, k.values, error);   // (always: PlayerKey_Load took its form)
+    }
+    WiiuOpenResult r = WiiuPlain_Install(picked, out, have ? &k.values : nullptr, discKey, limits, titleId);
+    if (r.what == WiiuOpen::AskKeyFile && !have)
+        r.message = PlayerKey_NeededError(PlayerKey::WiiU, "This Wii U game");   // (PlayerKey_IsMissingError knows it)
+    return r;
+}
+
+// Set wherever this file is linked in, as psp_plain.cpp does for the PSP
+[[maybe_unused]] static const bool g_wiiuValueCheckSet = (PlayerKey_SetValueCheck(PlayerKey::WiiU, WiiuPlain_CheckValues), true);
