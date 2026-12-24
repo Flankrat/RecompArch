@@ -158,6 +158,7 @@ void Platform_Terminate(int code)
     void NativeReport_Write();
     NativeReport_Write();   // (the session's last native_report.txt, native_report.h)
     CrashReport_SessionEnd();
+    if (auto* last = g_platformAtEnd.exchange(nullptr)) last();
     fflush(stdout);
     _exit(code);
 }
@@ -738,6 +739,7 @@ void Platform_ChildClose(PlatformChild* child) { kill(-child->pid, SIGTERM); }
 // no devices.
 #include "../usb.h"
 std::vector<UsbDeviceInfo> Usb_Enumerate(uint16_t, uint16_t) { return {}; }
+bool Usb_HasUsbDk() { return false; }
 UsbDevice* Usb_Open(const std::string&) { return nullptr; }
 void Usb_Close(UsbDevice*) {}
 bool Usb_Write(UsbDevice*, const uint8_t*, size_t) { return false; }
