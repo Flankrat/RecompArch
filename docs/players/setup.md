@@ -21,6 +21,7 @@ finding any of those.
 | NES | A ROM file (NES) | None |
 | SNES | A ROM file (SFC, SMC) | None |
 | Virtual Boy | A ROM file (VB) | None |
+| Nintendo DS | A ROM file (NDS) that isn't encrypted | None |
 | PlayStation | A disc image (CUE with its BIN files, CHD, ISO), or a program file (PSEXE, PS-EXE) | None, no BIOS either |
 
 You only add a key file once per console. RecompArch checks it, keeps a copy, and uses it while it
@@ -118,11 +119,22 @@ adapters for more than two players don't work yet.
 **Virtual Boy** games show the left eye's picture in red at first. Settings has a grey picture, both eyes side by
 side, and one for red and cyan glasses. A Visual Basic file has the same ending; RecompArch leaves those out.
 
+### Nintendo DS
+
+The ROM file, as long as it isn't encrypted. No key, and no system files either: RecompArch brings free
+replacements for the console's own.
+
+The mouse is the finger: hold its left button down on the lower screen to touch it. A game that needs a
+Nintendo DSi, or a file that looks encrypted, is turned down with a message when you install it. The microphone
+hears silence, there is no wireless play, and cartridges with extra hardware inside (a motion sensor or
+Bluetooth, for example) don't work yet.
+
 ### PlayStation
 
 Discs and programs that come as one `.psexe` or `.ps-exe` file. So far RecompArch has only been tested with
 homebrew here, so a bought game may not start or may stop. No BIOS is needed: RecompArch has its own version of the
-console's system. The first memory card is kept in the game's `saves/` folder; the second slot is empty.
+console's system. The first memory card is kept in the game's `saves/` folder; the second slot is empty
+unless you turn on **Memory card in slot 2** in the PlayStation's settings. Both cards are then in the same save file.
 
 For a game of several discs, put them beside each other with the number in brackets in their names: `Game (Disc 1).cue`,
 `Game (Disc 2).cue`. They are installed together. Changing the disc while a game runs isn't possible yet.

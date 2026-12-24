@@ -5,7 +5,9 @@ Its licence text is MesenCE-LICENSE.txt beside this file.
 Where the source is (GPL-3.0 section 6):
 - RecompArch's own source, with the code that uses MesenCE's files (runtime/retro_mesen/), is at
   https://github.com/Flankrat/RecompArch, at the commit this program was built from.
-- MesenCE's files are used unchanged, from commit b21adf2fa0f4ad3169b134634dfb8ee5719c3c4c:
+- MesenCE's files are from commit b21adf2fa0f4ad3169b134634dfb8ee5719c3c4c. All but three are used unchanged;
+  the changes to those three (Core/NES/NesPpu.cpp, NesPpu.h and APU/DeltaModulationChannel.cpp) are the files in
+  runtime/retro_mesen/patches in RecompArch's source, under the same licence:
   https://github.com/nesdev-org/MesenCE/tree/b21adf2fa0f4ad3169b134634dfb8ee5719c3c4c
   The exact lists of files, each with its SHA-256, are cmake/mesen_nes.cmake and cmake/mesen.cmake (the SNES)
   in RecompArch's source; the build fetches exactly these and refuses any file that differs.

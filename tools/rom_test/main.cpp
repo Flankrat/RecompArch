@@ -178,8 +178,14 @@ int main()
     CHECK(Shown("snes") && Rom_IsFile("Own Game (World).sfc") && Rom_IsFile("Own Game (World).SMC"));
     CHECK(Shown("nes") && Rom_IsFile("Own Game (World).nes"));
     CHECK(Shown("gba") && Rom_IsFile("Own Game (World).gba"));
-    CHECK(Rom_Endings() == WithLibraries({ "gb", "gbc", "gba", "nes", "sfc", "smc", "md", "gen", "bin", "vb", "psexe", "ps-exe" }, false));   // (what the file dialogs offer)
-    CHECK(!Rom_IsFile("Star Catcher (World).nds"));   // (the DS is unfinished too: nothing can be touched in the hub yet)
+    CHECK(Rom_Endings() == WithLibraries({ "gb", "gbc", "gba", "nes", "sfc", "smc", "md", "gen", "bin", "vb", "psexe", "ps-exe", "nds" }, false));   // (what the file dialogs offer)
+    // (the settings page says what the PC controller's buttons are on it: a whole sentence behind "The PC controller: ")
+    for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
+    {
+        const std::string b = c->buttons;
+        if (b.size() < 40 || b.back() != '.' || (b[0] >= 'A' && b[0] <= 'Z')) printf("  %s: buttons\n", c->name), CHECK(false);
+    }
+    CHECK(Shown("nds") && Rom_IsFile("Star Catcher (World).nds"));
 #ifdef _WIN32
     _putenv_s("RECOMP_UNFINISHED_CONSOLES", "1");
 #else
@@ -405,14 +411,14 @@ int main()
         }
     }
 
-    // ---- a Nintendo DS game (shown by the switch above): by its header's CRC-16, with both programs inside the file;
+    // ---- a Nintendo DS game: by its header's CRC-16, with both programs inside the file;
     // installed like the others
     {
         const fs::path game = Put(hub / "files" / "Star Catcher (Europe).nds", NdsFile("STARCATCHER", 0x6000, 7));
         RomInfo ds;
         CHECK(Rom_IsFile(game) && Rom_Read(game, ds, error) && ds.title == "Star Catcher" && ds.region == "Europe");
         CHECK(ds.console && !std::strcmp(ds.console->console, "nds") && !std::strcmp(ds.console->core, "core_nds") &&
-              !std::strcmp(ds.console->family, "nds") && ds.console->unfinished && ds.console->pads == 1);
+              !std::strcmp(ds.console->family, "nds") && !ds.console->unfinished && ds.console->pads == 1);
         CHECK(ds.id.size() == 11 && ds.id.compare(0, 3, "NDS") == 0 && RomConsole_OfId(ds.id) == ds.console);
         CHECK(Rom_Read(Put(hub / "files" / "(Japan).nds", NdsFile("INSIDE  ", 0x6000, 8)), ds, error) && ds.title == "INSIDE");
         CHECK(!Rom_IsFile(hub / "files" / "Star Catcher.ds"));
@@ -492,12 +498,19 @@ int main()
             check.cancel = false;
             CHECK(Install_FullCheck(to2, check, problem2) == DataStatus::Corrupt && problem2.find("changed") != std::string::npos);
             CHECK(check.done == whole.size() && check.total == whole.size());
+            const RomFullCheck again{ check.done, check.cancel };
             // and what it found stays: at the next click, and at the next start (the marker no longer vouches for the file)
             problem2.clear();
             CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Corrupt && !problem2.empty());
             std::ifstream marker(to2 / kReleaseMarker, std::ios::binary);
             const std::string said{ std::istreambuf_iterator<char>(marker), {} };
             marker.close();
+            // (a marker that doesn't begin with this game's ID, as when it can't be read just then, is left alone)
+            const std::string odd = "\nchecked 1 2\n";
+            bool gone = false;
+            Put(to2 / kReleaseMarker, { odd.begin(), odd.end() });
+            CHECK(!Rom_CheckInstall(to2, want, gone, problem2, &again) && !gone && fs::file_size(to2 / kReleaseMarker) == odd.size());
+            Put(to2 / kReleaseMarker, { said.begin(), said.end() });
             RomInfo still;
             CHECK(said.find("checked") == std::string::npos && Rom_ReadInstall(to2, still) && still.id == want && still.title == "Large Game");
             fs::last_write_time(to2 / kRetroGameFile, time + std::chrono::seconds(3));

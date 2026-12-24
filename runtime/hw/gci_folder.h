@@ -123,8 +123,13 @@ struct Folder
     // saves Keep could not write (key -> the save): the card doesn't hold them, so only this list
     // does. Every Sync tries them again and puts them back in notWritten while they still fail.
     std::map<std::string, File> notKept;
+    // saves an earlier session couldn't put in their place because another program had them open: what
+    // Load made of them (platform/save_file.h). The memory card tells the player. recovered: the files whose
+    // newer save is on the card now; notUsed: newer saves under their new names, because the file was changed since
+    std::vector<std::filesystem::path> recovered, notUsed;
 
 private:
+    std::map<std::string, std::filesystem::path> failed;   // save key -> the file Sync couldn't write it to
     // Renames a file so that Load doesn't read it (see Sync). False: it couldn't, and is as it was.
     bool SetAside(const std::filesystem::path& file, std::vector<std::string>& notes);
     // The file for a save that has none yet. Never one that exists: a file there is set aside, or,

@@ -65,6 +65,10 @@ struct RomConsole
     // "": its family is in this program. Else the library beside the program that holds it, without its ending
     // ("recomparch_saturn"; library_consoles.h)
     const char* library = "";
+    // for the player, on its settings page: what the PC controller's parts are on this console, as its family reads them
+    // (its Buttons() or ReadPad()): whole sentences, starting small, as they come behind "The PC controller: ". Every console
+    // the hub shows has one (tools/rom_test)
+    const char* buttons = "";
     // For a console with discs: whether this is one of its discs, by what is on it, and then what it holds (rom_disc.h).
     // nullptr: it takes none
     bool (*disc)(DiscSource& disc, RomDisc& out) = nullptr;
