@@ -127,18 +127,6 @@ int64_t Tell(std::FILE* f)
     return int64_t(ftello(f));
 #endif
 }
-// A whole file takes another one's place, or goes on lying where it was (false; if even that isn't so, the disk was full)
-bool PutOver(const fs::path& from, const fs::path& to, int patience_ms, std::string& why)
-{
-    if (SaveFile_Commit(from, to, &why, { .keep = true, .wait_ms = patience_ms })) return true;
-    for (const SaveFileFound& f : SaveFile_Recover(to, 0)) // (kept under a name for the next start. Not yet: this game still runs)
-    {
-        if (f.state == SaveFileFound::Restored) return true;
-        std::error_code e;
-        if (f.state == SaveFileFound::Waiting) fs::rename(f.file, from, e);
-    }
-    return false;
-}
 // All of the program's streams of a file are closed, something is done with it, and they go on where they were. So nothing of
 // ours is ever open on a file that is renamed, which Windows wouldn't have.
 template <typename Work> void WhileClosed(const fs::path& p, Work work)
@@ -187,19 +175,17 @@ void ThrowAway(const fs::path& p)
         RemoveBeside(p);
     });
 }
-// The new contents take the old ones' place. false: they couldn't. They still lie beside it, but for a full disk: then they are lost
+// The new contents take the old ones' place. false: they couldn't, and still lie beside it
 bool PutInPlace(const fs::path& p, int patience_ms)
 {
     bool done = false;
     WhileClosed(p, [&] {
         if (s_changes[p].failed) return;
         std::string why;
-        std::error_code e;
-        done = PutOver(Beside(p), p, patience_ms, why);
+        done = SaveFile_TakePlace(Beside(p), p, &why, patience_ms);
         if (done) s_changes.erase(p), s_removed.erase(p);
         if (done && s_kept.erase(p)) SaveFile_Forget(p); // (an older one)
         if (!done) Log("a file couldn't be put in its place, " + PathShown(p) + ": " + why);
-        if (!done && !fs::exists(Beside(p), e)) s_changes.erase(p);
     });
     return done;
 }
@@ -419,10 +405,7 @@ uint32_t Close(uint32_t number)
         {
             if (failed) ThrowAway(was.path); // (the old one stays)
             else if (!PutInPlace(was.path, 200))
-            {
-                if (const auto left = s_changes.find(was.path); left != s_changes.end()) left->second.whole = true; // (the program sees it, and it is tried again)
-                else ok = false;
-            }
+                s_changes[was.path].whole = true; // (the program sees it, and it is tried again)
         }
     }
     if (was.writable && Threads_Stopping()) Sleep(Now()); // (a change of turns: it ends here, before it begins with the next file)
@@ -601,10 +584,10 @@ uint32_t Rename(uint32_t from, uint32_t to)
     {
         // (whole folders: what was removed in them and in the new place goes first)
         if (!Settle(a) || !Settle(b)) return kBusy;
-        fs::rename(a, b, e);
-        return e ? ErrorOf(e) : kOk;
+        std::string why;
+        return SaveFile_Rename(a, b, &why, 200) ? kOk : (Log("a folder couldn't get its new name, " + PathShown(b) + ": " + why), kBusy);
     }
-    if (std::string why; !PutOver(a, b, 200, why)) return Log("a file couldn't get its new name, " + PathShown(b) + ": " + why), kBusy;
+    if (std::string why; !SaveFile_TakePlace(a, b, &why, 200)) return Log("a file couldn't get its new name, " + PathShown(b) + ": " + why), kBusy;
     s_removed.erase(b); // (if it was there until a moment ago, the new one took its place in one step)
     return kOk;
 }
