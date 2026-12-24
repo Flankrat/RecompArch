@@ -7,6 +7,7 @@
 // WHEN THE TIME IS LOOKED AT decides at which instruction a game's threads change places. So it must not depend on
 // who runs an instruction. The rule: before every instruction, but not inside a compiled block. The tables of the
 // loaded modules say where blocks are (marks below), also while the interpreter runs everything (Use::Interpret).
+// Where a program has written other instructions over a compiled function there are no blocks: each instruction counts.
 #include "compiled.h"
 
 #include <algorithm>
@@ -66,6 +67,8 @@ uint8_t *g_marks;       // per instruction word of RAM: 0, or
 enum { BLOCK = 1 /* a compiled block starts here */, INSIDE = 2 };
 psp_compiled::Counts g_counts;
 int g_from;             // `down` when compiled code went on
+uint32_t g_age;         // counts up whenever code has changed
+struct { uint32_t from, to, age; bool same; } g_seen;       // the piece of a function as_built() looked at last
 std::vector<Place> g_places;
 std::set<std::pair<std::string, uint32_t>> g_missed;
 }
@@ -155,10 +158,29 @@ static void note_missed(uint32_t pc)
         }
 }
 
+// Whether the function this address lies in is still what its code was made from
+static bool as_built(MipsState *s, uint32_t pc)
+{
+    if (pc >= g_seen.from && pc < g_seen.to && g_seen.age == g_age) return g_seen.same;
+    for (uint32_t k = 0; k < g_code->pieces; k++)
+    {
+        const MipsPiece *p = g_code->piece[k];
+        const uint32_t built = pc - g_code->move[k];
+        const MipsRange *const end = p->sorted + p->range_count;
+        const MipsRange *r = std::partition_point(p->sorted, end, [&](const MipsRange &x) { return x.hi <= built; });
+        if (r == end || r->lo > built) continue;
+        const uint8_t state = g_code->ok[g_code->base[k] + r->func];
+        g_seen = { r->lo + g_code->move[k], r->hi + g_code->move[k], g_age, state == 1 || (state == 0 && mips_code_verify(s, k, r->func)) };
+        return g_seen.same;
+    }
+    return false;
+}
+
 // Until the time slice is over or the console stops
 static void slice(MIPSState *mips, MipsState *s)
 {
     bool jumped = false;
+    int unseen = 0;         // instructions since the time was looked at
     for (;;)
     {
         const uint32_t pc = mips->pc;
@@ -169,19 +191,21 @@ static void slice(MIPSState *mips, MipsState *s)
         }
         const uint32_t at = in_ram(pc);
         const uint8_t mark = at < RAM_MOST ? g_marks[at >> 2] : 0;
-        if (mark != INSIDE)
+        const MipsFn code = mark == BLOCK ? mips_code_find(s, pc) : nullptr;
+        // (no block is longer than 256 instructions: a program that changed its code and told nobody can't hold the console either)
+        if (mark != INSIDE || ++unseen > 300 || !as_built(s, pc))
         {
+            unseen = 0;
             if (mips->downcount < s->floor) return;
-            if (mark == BLOCK && g_use == psp_compiled::Use::Compiled && !MIPS_MUST_INTERPRET(s))
-                if (const MipsFn code = mips_code_find(s, pc))
-                {
-                    g_from = mips->downcount;
-                    code(s);
-                    g_counts.compiled_cycles += (uint64_t)(int64_t)(g_from - mips->downcount);
-                    if (coreState != CORE_RUNNING_CPU) return;
-                    jumped = true;
-                    continue;
-                }
+            if (code && g_use == psp_compiled::Use::Compiled && !MIPS_MUST_INTERPRET(s))
+            {
+                g_from = mips->downcount;
+                code(s);
+                g_counts.compiled_cycles += (uint64_t)(int64_t)(g_from - mips->downcount);
+                if (coreState != CORE_RUNNING_CPU) return;
+                jumped = true;
+                continue;
+            }
         }
         if (mark == 0 && jumped && g_library) note_missed(pc);
 
@@ -245,6 +269,7 @@ void recomp_psp_code_changed(uint32_t address, uint32_t size)
 {
     if (!g_on || !size) return;
     MipsState *s = state();
+    g_age++;
     const uint32_t first = in_ram(address);
     if (size >= RAM_MOST / 4 || first >= RAM_MOST || size > RAM_MOST - first)
     {
@@ -261,6 +286,7 @@ void recomp_psp_module_loaded(const char *name, uint32_t info, uint32_t block, u
     MipsState *s = state();
     const uint32_t from = in_ram(block);
     if (from >= RAM_MOST || block_size > RAM_MOST - from) return;
+    g_age++;
     memset(g_marks + (from >> 2), 0, (block_size + 3) >> 2);
     g_places.erase(std::remove_if(g_places.begin(), g_places.end(), [&](const Place &p) {
         const uint32_t start = p.base + p.distance;
@@ -296,6 +322,7 @@ void begin(const PspLibrary *library, Use use)
     g_library = library && library->abi == PSP_LIBRARY_ABI ? library : nullptr;
     g_use = use;
     g_first = true;
+    g_seen = {};
     g_counts = {};
     g_missed.clear();
     g_places.clear();
