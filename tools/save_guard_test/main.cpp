@@ -6,6 +6,7 @@
 // temporary folder of its own.
 // Usage: recomparch_save_guard_test [rounds, default 24]     (exit code 0 when every check passes)
 #include "save_backup.h"
+#include "platform/save_file.h"
 #include "save_guard.h"
 
 #include <atomic>
@@ -183,6 +184,16 @@ static SaveGuardGame Game(const fs::path& game)
 // file "stop" appears, and is paused when "pause" does
 static int Child(const fs::path& game, const std::string& mode)
 {
+    if (mode == "holds")   // (another program that lets nobody else at a save)
+    {
+#ifdef _WIN32
+        CreateFileW((game / "saves" / kHeader).c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+#else
+        std::fopen((game / "saves" / kHeader).c_str(), "r+b");
+#endif
+        WriteText(game / "up", "1");
+        for (;;) SleepMs(1000);
+    }
     SaveGuard_Start(game, Game(game));
     WriteText(game / "log", s_log);
     s_hangs = mode == "hangs" || mode == "crashes";
@@ -355,7 +366,7 @@ int main(int argc, char** argv)
     }
     // 3. Paused in the middle of a save, for longer than a save has to rest: no copy is made of that. Stopped then, the
     // game runs on until the save is whole; killed, the one before it comes back (here: none)
-    for (const bool kill : { false, true })
+    for (const auto& [kill, pause] : { std::pair{ false, 1800 }, { true, 1800 }, { true, 11500 } })   // (the last: longer than any other limit)
     {
         const fs::path game = root / (kill ? "paused and killed" : "paused");
         bool torn = false;
@@ -365,7 +376,7 @@ int main(int argc, char** argv)
             const Process p = Begin(game, "saves");
             UntilInSave(game);
             WriteText(game / "pause", "");
-            SleepMs(1800);
+            SleepMs(pause);
             torn = Number(game) < 0;
             fs::remove(game / "pause", ec);
             if (!kill) WriteText(game / "stop", "");
@@ -388,7 +399,7 @@ int main(int argc, char** argv)
         int ms = 0;
         CHECK(!Stopped(game, ms));
         printf("a game that never rests: Stop took %d ms\n", ms);
-        CHECK(ms >= 1900);
+        CHECK(ms >= 1600);
         SaveGuard_Settle(game, 0);
         CHECK(Number(game) == 0);
     }
@@ -446,6 +457,74 @@ int main(int argc, char** argv)
         CHECK(!SaveGuard_Settle(game, 0));
         CHECK(header(game / "saves") == Header(2));
         g_saveGuardFailCopy = nullptr;
+    }
+    // 7b. The game removes its save to write it anew: gone at Stop, it comes back; gone for longer, that is what the game wants
+    for (const bool soon : { true, false })
+    {
+        const fs::path game = root / (soon ? "removed" : "removed for good"), save = game / "saves" / kHeader;
+        WriteText(save, Header(1));
+        CHECK(!SaveGuard_Start(game, Game(game)));
+        fs::remove(save);
+        if (!soon) SleepMs(5000);
+        const auto t = Clock::now();
+        CHECK(SaveGuard_Stop() == !soon);
+        CHECK(Clock::now() - t < std::chrono::seconds(4));
+        CHECK(SaveGuard_Settle(game, 0) == soon);
+        CHECK(header(game / "saves") == (soon ? Header(1) : ""));
+    }
+    // 7c. A save begun anew and never closed, longer than the old one in the end: the old one stays in the copy, until the
+    // game has gone on like that for long
+    {
+        const fs::path game = root / "never closed", save = game / "saves" / kHeader;
+        WriteText(save, Header(1));
+        g_saveGuardAnewMs = 8000;
+        CHECK(!SaveGuard_Start(game, Game(game)));
+        std::ofstream f(save, std::ios::binary | std::ios::trunc);
+        SleepMs(600);
+        f << Header(2) << Header(2) << std::flush;
+        SleepMs(3000);
+        CHECK(CopyHeader(game) == Header(1));
+        for (int i = 0; i < 6000 && CopyHeader(game) == Header(1); i++) SleepMs(5);
+        CHECK(CopyHeader(game) == Header(2) + Header(2));
+        CHECK(SaveGuard_Stop());
+        CHECK(!SaveGuard_Settle(game, 0));
+        g_saveGuardAnewMs = 30000;
+    }
+    // 7d. Another program holds the save at Stop, which is shorter than before: it is the save all the same, and Stop is quick
+    {
+        const fs::path game = root / "held", save = game / "saves" / kHeader;
+        WriteText(save, Header(1) + Header(1));
+        CHECK(!SaveGuard_Start(game, Game(game)));
+        WriteText(save, Header(2));
+        const Process p = Begin(game, "holds");
+        const auto t = Clock::now();
+        CHECK(SaveGuard_Stop());
+        CHECK(Clock::now() - t < std::chrono::seconds(4));
+        const bool back = SaveGuard_Settle(game, 0);
+        End(p, true);
+        CHECK(!back && !SaveGuard_Settle(game, 0));
+        CHECK(header(game / "saves") == Header(2));
+    }
+    // 7e. The disk is full, or another program holds the save, when the save before is to come back: what is there stays
+    // whole under its name, and the next try does it. What was there is kept
+    for (const bool full : { true, false })
+    {
+        const fs::path game = root / (full ? "full, then back" : "held, then back"), save = game / "saves" / kHeader;
+        WriteText(save, Header(1));
+        CHECK(!SaveGuard_Start(game, Game(game)));
+        CHECK(SaveGuard_Stop());   // (with a hub the session is still open)
+        WriteText(save, Header(2));
+        WriteText(game / "saves" / kAnew, "new");
+        if (full) g_saveFileFailClose = [](const fs::path& p) { return p.filename().string().rfind("SaveMeta", 0) == 0; };
+        else g_saveFileFailRename = [](const fs::path&, const fs::path& to) { return to.filename() == "SaveMeta.xbx"; };
+        CHECK(!SaveGuard_Settle(game, 0));
+        g_saveFileFailClose = nullptr, g_saveFileFailRename = nullptr;
+        const fs::path cutOff = game / "save_backups/guard/cut_off";
+        CHECK(header(game / "saves") == Header(2) || (!full && header(cutOff) == Header(2)));
+        CHECK(ReadText(game / "saves" / kAnew) == "new");
+        CHECK(SaveGuard_Settle(game, 0));
+        CHECK(header(game / "saves") == Header(1) && header(cutOff) == Header(2));
+        CHECK(!fs::exists(game / "saves" / kAnew) && ReadText(cutOff / kAnew) == "new");
     }
     // 8. A TAS run has saves of its own: nothing is done
     {

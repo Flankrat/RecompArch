@@ -28,6 +28,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <restartmanager.h>
+#pragma comment(lib, "rstrtmgr")
 #endif
 
 namespace fs = std::filesystem;
@@ -39,7 +41,9 @@ namespace
 constexpr int kLookMs = 100;
 constexpr int kRestMs = 1000;          // a save is whole after this long without a change, while the game runs
 constexpr int kStopRestMs = 500;       // the same once the player has asked to stop
-constexpr int kStopMs = 2000;          // the game runs on for this long after Stop
+constexpr int kStopMs = 1700;          // the game runs on for this long after Stop (the last look and copy fit into the 2 s too)
+constexpr int kGoneMs = 3000;          // a save that is gone may be written again for this long
+constexpr int kHeldMs = 100;           // another program lets nobody read or replace a save: tried again for this long
 constexpr int kAlwaysMs = 10000;       // changed all the time for this long: the game works in these files
 constexpr uintmax_t kLargest = 256u << 20;   // more than this isn't copied over and over
 
@@ -106,6 +110,21 @@ bool WriteNew(const fs::path& p, const std::vector<uint8_t>& bytes)
     return std::fclose(f) == 0 && ok;
 }
 
+// (SaveFile_Read alone waits a second for a file that is held)
+bool ReadSoon(const fs::path& p, std::vector<uint8_t>& bytes)
+{
+    for (int waited = 0;; waited += 20)
+    {
+        if (std::FILE* f = SaveFile_Open(p, "rb"))
+        {
+            std::fclose(f);
+            return SaveFile_Read(p, bytes);
+        }
+        if (waited >= kHeldMs) return false;
+        std::this_thread::sleep_for(milliseconds(20));
+    }
+}
+
 // Copies the tree into `to` (emptied first), flushed and read back. (The game's files are only held for the reading, and
 // so that the game can still write, rename and remove them: SaveFile_Open.) blocked: a file couldn't be read, because the
 // game holds it for itself alone
@@ -120,7 +139,7 @@ bool Copy(const Tree& t, const fs::path& to, bool& blocked)
     std::vector<uint8_t> bytes, back;
     for (const auto& [as, from] : t.files)
     {
-        if (!SaveFile_Read(from, bytes))
+        if (!ReadSoon(from, bytes))
         {
             blocked = true;
             return false;
@@ -139,7 +158,7 @@ bool Same(const Tree& a, const Tree& b)
     for (const auto& [as, from] : a.files)
     {
         const auto it = b.files.find(as);
-        if (it == b.files.end() || !SaveFile_Read(from, x) || !SaveFile_Read(it->second, y) || x != y) return false;
+        if (it == b.files.end() || !ReadSoon(from, x) || !ReadSoon(it->second, y) || x != y) return false;
     }
     return true;
 }
@@ -156,9 +175,10 @@ struct Guard
     Look last;
     bool inWork = false, warned = false;
     bool noCopy = false;        // Stop: at rest, but not in a copy
+    std::set<fs::path> anew;    // begun anew in this save (seen shorter than before, or back again)
     int rested = 0;             // ms of the game running since the last change
-    Clock::time_point since;    // when this save began, when the last look was
-    Clock::time_point looked;
+    int ran = 0;                // the same since this save began
+    Clock::time_point looked;   // when the last look was
 };
 Guard* s_guard = nullptr;
 std::mutex s_lock;
@@ -169,10 +189,10 @@ bool Skipped()   // (as save_backup.cpp: a TAS run has saves of its own)
     return Tas_Active() && !(test && *test == '1');
 }
 
-bool WriteSession(const Guard& g, const char* state)
+bool WriteSession(const fs::path& dir, const SaveGuardGame& g, const char* state)
 {
-    return WriteText(g.dir / "session", std::string(state) + "\n" + g.game.family + "\n" + Utf8(g.game.saves) + "\n" +
-                                            Utf8(g.game.install) + "\n" + Utf8(g.game.old) + "\n");
+    return WriteText(dir / "session", std::string(state) + "\n" + g.family + "\n" + Utf8(g.saves) + "\n" + Utf8(g.install) + "\n" +
+                                          Utf8(g.old) + "\n");
 }
 
 void EndSession(const fs::path& dir)
@@ -197,13 +217,32 @@ Copied TakeCopy(Guard& g)
     return WriteText(g.dir / "current", use + "\n") ? Copied::Yes : Copied::Failed;
 }
 
+#ifdef _WIN32
+// Is this program among those that have the file open? (True as well when it can't be told)
+bool OpenHere(const fs::path& p)
+{
+    DWORD session = 0, reason = 0;
+    WCHAR key[CCH_RM_SESSION_KEY + 1] = {};
+    if (RmStartSession(&session, 0, key)) return true;
+    const std::wstring name = fs::absolute(p).wstring();
+    LPCWSTR files[] = { name.c_str() };
+    std::vector<RM_PROCESS_INFO> who(16);
+    UINT needed = 0, n = (UINT)who.size();
+    DWORD error = RmRegisterResources(session, 1, files, 0, nullptr, 0, nullptr);
+    if (!error) error = RmGetList(session, &needed, &n, who.data(), &reason);
+    RmEndSession(session);
+    if (error) return true;
+    return std::any_of(who.begin(), who.begin() + n, [](const RM_PROCESS_INFO& i) { return i.Process.dwProcessId == GetCurrentProcessId(); });
+}
+#endif
+
 // This program (the game's library runs in it) has the file open to write
 bool OpenToWrite(const fs::path& p)
 {
 #ifdef _WIN32
     // (refused while somebody may write it; ours is closed again at once)
     const HANDLE h = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_SHARING_VIOLATION;
+    if (h == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_SHARING_VIOLATION && OpenHere(p);
     CloseHandle(h);
     return false;
 #else
@@ -214,47 +253,66 @@ bool OpenToWrite(const fs::path& p)
         if (!fs::equivalent(it->path(), p, e) || e) continue;
         std::ifstream info("/proc/self/fdinfo/" + it->path().filename().string());
         for (std::string word; info >> word;)
-            if (word == "flags:" && info >> word) return (std::strtol(word.c_str(), nullptr, 8) & 3) != 0;
+            if (word == "flags:" && info >> word && (std::strtol(word.c_str(), nullptr, 8) & 3) != 0) return true;
     }
     return false;
 #endif
 }
 
-// A save the game has emptied and not filled again: it may rest because the game hangs
-bool HalfFilled(const Guard& g)
+// What says that a save isn't whole though nothing changes. Open: a file begun anew over an older one was never closed (the
+// game may hang). Gone: one of the last copy isn't there
+enum class Missing { Nothing, Open, Gone };
+Missing Unfinished(Guard& g)
 {
     Look now;
     Tree t;
-    if (!LookAt(g.game, now, &t)) return true;
+    if (!LookAt(g.game, now, &t)) return Missing::Open;   // (it changes)
+    std::error_code ec;
     const fs::path copy = g.dir / ReadText(g.dir / "current").substr(0, 1);
     for (const auto& [as, what] : now)
     {
-        std::error_code ec;
         const uintmax_t before = fs::file_size(copy / as, ec);
-        if (!ec && what.first < before && OpenToWrite(t.files[as])) return true;
+        if (ec || (what.first >= before && !g.anew.contains(as))) continue;
+        if (OpenToWrite(t.files[as])) return Missing::Open;
+        g.anew.erase(as);
     }
-    return false;
+    Tree old;
+    uintmax_t bytes = 0;
+    if (Read({ { copy, {} } }, old, bytes))
+        for (const auto& [as, from] : old.files)
+            if (!now.contains(as)) return Missing::Gone;
+    return Missing::Nothing;
 }
 
 // One look at the saves: is a save in work, and for how long has it rested?
 void Step(Guard& g)
 {
     const auto now = Clock::now();
-    // (a PC that slept, or gave this thread no time, says nothing about the game)
-    const int passed = std::min((int)std::chrono::duration_cast<milliseconds>(now - g.looked).count(), 2 * kLookMs);
+    // (a PC that slept, or gave this thread no time, says nothing about the game; nor does a pause)
+    const int passed = g.game.paused && g.game.paused()
+                           ? 0 : std::min((int)std::chrono::duration_cast<milliseconds>(now - g.looked).count(), 2 * kLookMs);
     g.looked = now;
+    g.ran += passed;
     Look look;
-    if (!LookAt(g.game, look) || look != g.last)
+    const bool seen = LookAt(g.game, look);
+    if (seen && look == g.last)
     {
-        if (!g.inWork) g.since = now;
-        g.inWork = true;
-        g.rested = 0;
-        g.last = std::move(look);
+        g.rested += passed;
+        return;
     }
-    else if (!(g.game.paused && g.game.paused())) g.rested += passed;
+    if (!g.inWork) g.ran = 0;
+    g.inWork = true;
+    g.rested = 0;
+    if (!seen) return;
+    for (const auto& [as, what] : look)
+    {
+        const auto before = g.last.find(as);
+        if (before == g.last.end() || what.first < before->second.first) g.anew.insert(as);
+    }
+    g.last = std::move(look);
 }
 
-bool Always(const Guard& g) { return Clock::now() - g.since >= milliseconds(kAlwaysMs); }
+bool Always(const Guard& g) { return g.ran >= kAlwaysMs; }
 
 void Watch(Guard* g)
 {
@@ -264,15 +322,17 @@ void Watch(Guard* g)
         std::this_thread::sleep_for(milliseconds(kLookMs));
         Step(*g);
         if ((wait -= kLookMs) > 0 || !g->inWork || (g->rested < kRestMs && !Always(*g))) continue;
-        if (HalfFilled(*g))
+        const Missing m = Unfinished(*g);
+        if ((m == Missing::Open && g->ran < g_saveGuardAnewMs) || (m == Missing::Gone && g->rested < kGoneMs && !Always(*g)))
         {
-            wait = kRestMs;
+            wait = 3 * kLookMs;
             continue;
         }
         switch (TakeCopy(*g))
         {
         case Copied::Yes:
             g->inWork = false;
+            g->anew.clear();
             break;
         case Copied::Changed: break;
         case Copied::Blocked: wait = kRestMs; break;
@@ -285,8 +345,19 @@ void Watch(Guard* g)
     }
 }
 
-// The last whole copy over saves that a session left half done
-bool PutBack(const fs::path& dir, const SaveGuardGame& game)
+// A file of the cut-off session goes to cut_off, without needing room on the disk (its only copy may be a save that is
+// whole). moved: its name is free now; else a copy was made (another drive)
+bool PutAside(const fs::path& from, const fs::path& to, bool& moved)
+{
+    std::error_code ec;
+    fs::create_directories(to.parent_path(), ec);
+    moved = SaveFile_Rename(from, to, nullptr, kHeldMs);
+    std::vector<uint8_t> bytes, back;
+    return moved || (ReadSoon(from, bytes) && WriteNew(to, bytes) && SaveFile_Read(to, back) && back == bytes);
+}
+
+// The last whole copy over saves that a session left half done. again: an earlier try was cut off itself
+bool PutBack(const fs::path& dir, const SaveGuardGame& game, bool again)
 {
     const std::string use = ReadText(dir / "current").substr(0, 1);
     Tree good, now;
@@ -303,33 +374,48 @@ bool PutBack(const fs::path& dir, const SaveGuardGame& game)
         EndSession(dir);
         return false;
     }
-    bool blocked = false;
-    if (!Copy(now, dir / "cut_off", blocked)) LOG_WARN("saves: what the cut-off session left could not be kept in {}", Utf8(dir / "cut_off"));
+    // (when something fails from here on, the session stays open and the next start tries again)
+    const fs::path cutOff = dir / "cut_off";
+    if (!again)
+    {
+        fs::remove_all(cutOff, ec);
+        fs::create_directories(cutOff, ec);
+        if (!WriteSession(dir, game, "putting back"))
+        {
+            LOG_ERROR("saves: the last session was cut off, and nothing can be written in {} (is the disk full?)", Utf8(dir));
+            return false;
+        }
+    }
     // where a file lies now (an older version's place, save_backup.h), else in the saves folder
     const auto place = [&](const fs::path& as) {
         const auto it = now.files.find(as);
         return it != now.files.end() ? it->second : game.saves / as;
     };
     for (const fs::path& f : good.folders) fs::create_directories(game.saves / f, ec);
-    std::vector<uint8_t> data;
+    std::vector<uint8_t> data, there;
     for (const auto& [as, from] : good.files)
     {
         const fs::path to = place(as);
-        std::string error = "it can't be read";
+        std::string error = "the copy can't be read";
+        bool moved = false, ok = ReadSoon(from, data);
+        const bool isThere = now.files.contains(as);
+        if (ok && isThere && ReadSoon(to, there) && there == data) continue;
+        if (ok && isThere && !PutAside(to, cutOff / as, moved)) ok = false, error = "another program has it open, or the disk is full";
         fs::create_directories(to.parent_path(), ec);
-        if (!SaveFile_Read(from, data) || !SaveFile_Replace(to, data, &error))
-        {
-            // (the session stays open: the next start tries again)
-            LOG_ERROR("saves: {} could not be put back: {}", Utf8(to), error);
-            return false;
-        }
+        if (ok && SaveFile_Replace(to, data, &error, { .wait_ms = kHeldMs })) continue;
+        if (moved) SaveFile_Rename(cutOff / as, to);
+        LOG_ERROR("saves: {} could not be put back: {}", Utf8(to), error);
+        return false;
     }
     // what the whole copy doesn't have was begun in the save that was cut off
     for (const auto& [as, from] : now.files)
-        if (!good.files.contains(as)) fs::remove(from, ec);
+    {
+        bool moved = false;
+        if (!good.files.contains(as) && PutAside(from, cutOff / as, moved) && !moved) fs::remove(from, ec);
+    }
     for (auto it = now.folders.rbegin(); it != now.folders.rend(); ++it)   // (the inner ones first)
         if (!good.folders.contains(*it)) fs::remove(game.saves / *it, ec);   // (only an empty one goes)
-    LOG_WARN("saves: the last session ended in the middle of a save. The save before it is back; what was there is in {}", Utf8(dir / "cut_off"));
+    LOG_WARN("saves: the last session ended in the middle of a save. The save before it is back; what was there is in {}", Utf8(cutOff));
     EndSession(dir);
     return true;
 }
@@ -355,7 +441,7 @@ bool SaveGuard_Settle(const fs::path& gameFolder, int exitCode)
     }
     SaveGuardGame g;
     g.family = family, g.saves = FromUtf8(saves), g.install = FromUtf8(install), g.old = FromUtf8(old);
-    return PutBack(dir, g);
+    return PutBack(dir, g, state == "putting back");
 }
 
 bool SaveGuard_Start(const fs::path& gameFolder, const SaveGuardGame& game)
@@ -376,7 +462,7 @@ bool SaveGuard_Start(const fs::path& gameFolder, const SaveGuardGame& game)
         return back;
     }
     // (a session is only open once there is a whole copy of what was there before it)
-    if (fs::exists(g->dir / "session", ec) || !LookAt(game, g->last) || TakeCopy(*g) != Copied::Yes || !WriteSession(*g, "playing"))
+    if (fs::exists(g->dir / "session", ec) || !LookAt(game, g->last) || TakeCopy(*g) != Copied::Yes || !WriteSession(g->dir, game, "playing"))
     {
         LOG_WARN("saves: no copy of them could be made in {}; a save cut off halfway stays as it is", Utf8(g->dir));
         return back;
@@ -393,11 +479,11 @@ bool SaveGuard_Stop()
     Guard* g = s_guard;
     if (!g) return true;
     s_guard = nullptr;
-    WriteSession(*g, "stopping");
-    g->end = true;
-    g->watcher.join();
     const auto asked = Clock::now();
     const auto until = asked + milliseconds(kStopMs);
+    WriteSession(g->dir, g->game, "stopping");
+    g->end = true;
+    g->watcher.join();
     // two looks at least: a save may have begun since the last one
     for (int looks = 0;; looks++)
     {
@@ -405,7 +491,7 @@ bool SaveGuard_Stop()
         if (g->inWork && looks == 0 && g->game.paused && g->game.paused() && g->game.resume) g->game.resume();
         if (!g->inWork && looks >= 1) break;
         const bool late = Clock::now() >= until;
-        if (g->inWork && (g->rested >= kStopRestMs || (late && Always(*g))) && !HalfFilled(*g))
+        if (g->inWork && (g->rested >= kStopRestMs || (late && Always(*g))) && Unfinished(*g) == Missing::Nothing)
         {
             const Copied c = TakeCopy(*g);
             // (at rest, but held by the game for itself alone, or no room for a copy: the saves are whole all the same)
