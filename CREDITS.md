@@ -267,6 +267,9 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `runtime/cafe/cafe_files.cpp` | `Cafe/IOSU/fsa/iosu_fsa.cpp`, `Cafe/Filesystem` | follows: the answers a game gets, the most files open at once, the free space it is told; written new |
   | `runtime/cafe/cafe_loader.cpp`, `cafe_start.cpp` | `Cafe/OS/RPL/rpl.cpp` (the names of its functions), `Cafe/HW/MMU/MMU.cpp`, `coreinit.cpp` | follows: the console's memory areas, the order in which coreinit gets ready; written new |
 
+- **[wudd](https://github.com/wiiu-env/wudd)** by Maschell (Copyright (C) 2016-2021, GPL-3.0-or-later): the layout of
+  Wii U disc images and titles, and how a disc's encrypted tables are read, follow its source (commit f06ecbfc);
+  rewritten in `runtime/install/wiiu_plain.cpp`.
 - **[Mednafen](https://mednafen.github.io)** by the Mednafen Team (GPL-2.0-or-later): the reference
   for the Sega Saturn. Files taken from it keep its copyright and licence header, with a note of
   what was changed. So far (version 1.32.1, `src/ss`):

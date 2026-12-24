@@ -64,6 +64,10 @@ const Row kRows[] = {
     // install/n3ds_plain.h stores an encrypted game as a plain .cxi; a decrypted game file needs none)
     { AppInfo::kHasN3ds,
       { "n3ds", "Nintendo 3DS", "", { 0.85f, 0.25f, 0.30f }, true, PlayerKey::N3ds, "3ds", "3DS, CCI, CXI, CIA, 3DSX" }, true },
+    // (unfinished: hidden until it plays a game, as in the hub. install/wiiu_plain.h stores an encrypted game decrypted; a
+    // disc's own key is found beside the image or asked for once, and is not a key-file row)
+    { AppInfo::kHasWiiU,
+      { "wiiu", "Wii U", "wiiu", { 0.25f, 0.65f, 0.85f }, true, PlayerKey::WiiU, "", "WUD, WUX, or a game's folder" }, true },
 };
 
 // Whether unfinished consoles are shown too (read each time, as RomConsole_At does, so a test can try both ways)
