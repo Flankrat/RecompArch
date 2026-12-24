@@ -21,7 +21,11 @@ inline bool IsPs2(const uint8_t* rom, size_t size, std::string& title)
 inline const LibraryConsole kLibraryConsole_ps2 = {
     .rom = { .console = "ps2", .name = "PlayStation 2", .core = "core_ps2", .family = "ps2", .idPrefix = "PS2", .extensions = ".elf",
              .pads = 2, .color = { 0.20f, 0.30f, 0.80f }, .recognise = IsPs2, .unfinished = true, .starts = Ps2Start,
-             .library = "recomparch_ps2" },
+             .library = "recomparch_ps2",
+             // (ps2_family.cpp)
+             .buttons = "the D-pad and both sticks are the console's own. A is Cross, B is Circle, X is Square and Y is Triangle. "
+                        "The shoulder buttons are L1 and R1, the triggers L2 and R2, the pressed sticks L3 and R3, Start is Start, "
+                        "and Back is Select." },
     .files = "ELF",
     .noSystemFiles = "None needed: RecompArch has its own stand-in for the console's system software.",
 };
