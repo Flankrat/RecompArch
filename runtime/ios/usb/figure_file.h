@@ -8,6 +8,7 @@
 // figure keeps the progress: it is tried again at the game's next write and when the figure comes off.
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -37,6 +38,8 @@ public:
     void Write(size_t at, const void* from, size_t size);
     // Writes what isn't in the file yet. False: it still isn't
     bool Save();
+    // Whether the game wrote to it less than this long ago (a save is many writes, one after the other)
+    bool WrittenWithin(std::chrono::milliseconds time) const;
     // Gives up what couldn't be written
     void Forget();
     bool Is(const std::filesystem::path& other) const;   // the same file, whatever name leads to it
@@ -48,5 +51,6 @@ private:
     std::filesystem::path m_path;
     std::vector<uint8_t> m_data;   // the whole file, with what may be behind the figure
     Told m_told;
-    bool m_changed = false, m_failed = false;
+    bool m_changed = false, m_failed = false, m_written = false;
+    std::chrono::steady_clock::time_point m_lastWrite;   // (once m_written)
 };

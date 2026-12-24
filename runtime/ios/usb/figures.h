@@ -12,11 +12,13 @@
 //   (<name>: which Skylander it is; for Infinity the file's name)
 //
 // The figures are files the player has. The game reads them and writes its progress back into them
-// (figure_file.h); nothing here makes a figure file or changes what is in one. A file goes on one slot only. The Android app has no pipe: its
+// (figure_file.h); nothing here makes a figure file or changes what is in one. A file goes on one slot only.
+// The Android app has no pipe: its
 // Skylanders / Infinity screen (FiguresActivity) runs in the game's process, sends the same commands
 // (NativeLibrary.gameCommand) and reads what each slot holds from Figures_Shown.
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -25,6 +27,10 @@
 bool Figures_Command(const std::string& cmd);
 // A hub command as the log may have it: without the name and folder of the player's figure file
 std::string Figures_ForLog(const std::string& cmd);
+
+// Before the program ends: waits until the game is done with a save it is writing to a figure (this long at most),
+// then tries again to write what isn't in a figure's file yet
+void Figures_FinishSaves(uint32_t limitMs);
 
 // What the game last said each slot holds (the "@@hub figure" text: "" nothing yet, "-" taken
 // off, a name, or "!why it failed"): the portal's 16 slots, or the base's 9 positions
