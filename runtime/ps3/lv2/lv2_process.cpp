@@ -226,6 +226,7 @@ Outcome RunProgram(const std::vector<uint8_t>& file, const Options& options)
     main->c.r[3] = count;
     main->c.r[4] = arguments;
     Outcome o = Threads_Run();
+    Files_End(o.end == End::Exited && !o.stopped, uint64_t(o.guest_seconds * double(kUnitsPerSecond)));
     o.missing.assign(s_missing.begin(), s_missing.end());
     return o;
 }
