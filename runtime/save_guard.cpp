@@ -208,9 +208,12 @@ enum class Copied { Yes, Changed, Blocked, Failed };
 // The saves as they are into the copy that isn't in use, which then is the one in use. Changed: they changed meanwhile
 Copied TakeCopy(Guard& g)
 {
+    if (g_saveGuardBeforeCopy) g_saveGuardBeforeCopy();
     Look before, after;
     Tree t;
     if (!LookAt(g.game, before, &t)) return Copied::Changed;
+    // (what was found whole, not a save that has begun since: that one may stand still right now)
+    if (before != g.last && g.ran < kAlwaysMs) return Copied::Changed;
     const std::string use = ReadText(g.dir / "current").substr(0, 1) == "a" ? "b" : "a";
     bool blocked = false;
     if (!Copy(t, g.dir / use, blocked)) return blocked ? Copied::Blocked : Copied::Failed;

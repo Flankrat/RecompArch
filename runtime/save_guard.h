@@ -47,5 +47,7 @@ bool SaveGuard_Settle(const std::filesystem::path& gameFolder, int exitCode);
 
 // Test aid: when set and it returns true, a copy fails there as if the disk were full
 inline bool (*g_saveGuardFailCopy)() = nullptr;
+// and, when set, is called right before the saves are copied
+inline void (*g_saveGuardBeforeCopy)() = nullptr;
 // and for how long a file begun anew and never closed isn't taken for whole (ms of the game running)
 inline int g_saveGuardAnewMs = 30000;

@@ -463,6 +463,33 @@ int main(int argc, char** argv)
         CHECK(header(game / "saves") == Header(2));
         g_saveGuardFailCopy = nullptr;
     }
+    // 7a. A save begins right before the last one is copied, and stands still: it isn't taken for that one
+    {
+        const fs::path game = root / "just begun";
+        static fs::path save;
+        static std::atomic<bool> begun;
+        save = game / "saves" / kHeader, begun = false;
+        WriteText(save, Header(1));
+        CHECK(!SaveGuard_Start(game, Game(game)));
+        g_saveGuardBeforeCopy = [] {
+            if (!begun) WriteText(save, "half");
+            begun = true;
+        };
+        WriteText(save, Header(2));
+        for (int i = 0; i < 12000 && !begun; i++) SleepMs(5);
+        const auto t = Clock::now();
+        bool taken = false;
+        while (Clock::now() - t < std::chrono::milliseconds(700))   // (at rest for a second it is whole)
+        {
+            const bool half = CopyHeader(game) == "half";
+            taken |= half && Clock::now() - t < std::chrono::milliseconds(900);
+            SleepMs(20);
+        }
+        CHECK(begun && !taken);
+        CHECK(SaveGuard_Stop());
+        g_saveGuardBeforeCopy = nullptr;
+        SaveGuard_Settle(game, 0);
+    }
     // 7b. The game removes its save to write it anew: gone at Stop, it comes back; gone for longer, that is what the game wants
     for (const bool soon : { true, false })
     {
