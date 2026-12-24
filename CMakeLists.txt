@@ -730,6 +730,7 @@ if(WIN32 OR LINUX)
     else()
         target_compile_options(recomparch_hw_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
         target_link_options(recomparch_hw_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_libraries(recomparch_hw_test PRIVATE pthread)
     endif()
     set_target_properties(recomparch_hw_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -1234,6 +1235,7 @@ if(WIN32 OR LINUX)
         target_compile_options(recomparch_family_test PRIVATE /EHsc /utf-8 /std:c++latest)
     else()
         target_link_options(recomparch_family_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_libraries(recomparch_family_test PRIVATE pthread)
     endif()
     set_target_properties(recomparch_family_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
