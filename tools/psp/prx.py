@@ -52,7 +52,7 @@ class ProgramError(Exception):
     """The file can't be used; the text is for the player."""
 
 
-class EncryptedProgram(ProgramError):
+class LockedProgram(ProgramError):
     """The file is an encrypted PSP program."""
 
 
@@ -147,7 +147,7 @@ def plain_elf(data):
         # Homebrew tools use this header around programs that aren't encrypted at all
         if data[0x150:0x154] == b'\x7fELF':
             return data[0x150:]
-        raise EncryptedProgram('This PSP program is encrypted. RecompArch can only use games whose program is not encrypted.')
+        raise LockedProgram('This PSP program is encrypted. RecompArch can only use games whose program is not encrypted.')
     if data[:4] == b'\x7fELF':
         return data
     if data[:4] == b'\0PBP':
