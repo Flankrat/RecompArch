@@ -102,6 +102,7 @@ int main()
                             "[I] build all: installing My Other Hack from E:\\Roms\\Of Quimbert\\My Other Hack (World).GB (1 of 2)\n"
                             "[W] build all: My Other Hack: damaged\n"
                             "[I] build all: installing QuimbertsX Third Hack from E:\\Roms\\QuimbertsX_Third_Hack_(World).gb (2 of 2)\n"
+                            "[W] QuimbertsX_Third_Hack: left out\n"
                             "[I] build all: installing The QuimbertsX Fourth from E:\\Roms\\QuimbertsX Fourth, The (World).nes (2 of 2)\n"
                             "[I] RecompArch: data x, disc image " + base + "/isos/QuimbertsOwnHack.iso, 30 fps\n[W] library: E:\\QuimbertsDisc [x].WBFS crashed the program\n"
                             "[I] the disc game.rvz of the game; " + base + "/x/rom.bin\n[I] QuimbertsX.bin\n"
