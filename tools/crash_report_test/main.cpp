@@ -84,6 +84,7 @@ int main()
     struct Rom { std::string id, title, folder, line, shown; };
     const Rom roms[] = { { "GB758D6336", "My Secret Hack", "MySecretHack", "My Secret Hack, Game Boy (GB758D6336 World)", "My Secret Hack" },
                          { "GB12345678", "Quimbert Secret Hack", "QuimbertSecretHack", "<user> Secret Hack, Game Boy (GB12345678 World)", "<user> Secret Hack" } };
+    // (a third, whose title has no spaces, is below: there the log may keep the name inside the word)
     const std::string base = s_userDir.string();
     for (const Rom& rom : roms)
     {
@@ -127,13 +128,20 @@ int main()
         CrashReport_SessionEnd();
     }
 
-    // ---- a disc's game
+    // ---- a title without spaces: the line that names the game
     GameInfo info{};
-    info.title = "Super Something", info.id = "xgtst", info.console = "gc", info.folder = "SuperSomething";
+    info.title = "QuimbertSecretHack", info.id = "gb87654321", info.console = "gb", info.folder = "QuimbertSecretHack";
     GameRelease release{};
-    release.gameId = "GTST01", release.name = "USA", release.gameInfo = &info;
-    CrashReport_SetGameName(release);
+    release.gameId = "GB87654321", release.name = "World", release.gameInfo = &info;
     std::string report;
+    CrashReport_SetGameName(release);
+    TakeReport(CrashReport_Write("fatal", "x"), report);
+    CHECK(report.find("Game:          <user>SecretHack, Game Boy (GB87654321 World)\n") != std::string::npos);
+
+    // ---- a disc's game
+    info.title = "Super Something", info.id = "xgtst", info.console = "gc", info.folder = "SuperSomething";
+    release.gameId = "GTST01", release.name = "USA";
+    CrashReport_SetGameName(release);
     TakeReport(CrashReport_Write("fatal", "x"), report);
     CHECK(report.find("Game:          Super Something, GameCube (GTST01 USA, recipe xgtst)\n") != std::string::npos);
 

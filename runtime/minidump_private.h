@@ -29,7 +29,8 @@
 // \Device\HarddiskVolume3\, \\PC\, /c/, /mnt/c/, /run/) and also as an address writes it (C%3A%5CUsers%5C).
 // What stays: names that name nobody and are ordinary words in a log ("user", "deck"), a
 // name of one or two letters outside its folder, one of three standing alone in another case (Max, "max 8
-// threads"), and a name inside a longer word (but not in a game's folder, games/<title>/).
+// threads"), and a name inside a longer word (but not in a game's folder, games/<title>/,
+// nor anywhere with insideWords: for a text that is a title).
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -49,6 +50,6 @@ bool Minidump_MakePrivate(std::vector<uint8_t>& dump, const PrivateNames& names,
 bool Minidump_MakePrivateFile(const std::filesystem::path& file, const PrivateNames& names, std::string& error);
 
 // The same for text (UTF-8, or the system's code pages); doing it again changes nothing
-std::string Text_MakePrivate(const std::string& text, const PrivateNames& names);
+std::string Text_MakePrivate(const std::string& text, const PrivateNames& names, bool insideWords = false);
 // False (and why) when the file can't be read or replaced: then it must not be sent
 bool Text_MakePrivateFile(const std::filesystem::path& file, const PrivateNames& names, std::string& error);
