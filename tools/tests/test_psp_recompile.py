@@ -7,13 +7,14 @@ import os
 import struct
 import subprocess
 import tempfile
+import types
 import unittest
 import zipfile
 
 from test_psp_vfpu import CXX, HERE, RUNTIME     # (first: it also puts tools/ on the path)
 from test_psp_blocks import compile_c, write
 from test_psp_programs import KEPT, SOURCE
-from psp import prx, recompile
+from psp import program, prx, recompile
 
 
 def package(program, title='Ein Test'):
@@ -69,6 +70,15 @@ class Files(unittest.TestCase):
         for data, words in ((b'', 'program'), (b'~PSP' + bytes(400), 'encrypted'), (b'\0PBP' + bytes(20), 'cut off'), (package(b''), 'holds no program')):
             with self.subTest(data=data[:8]), self.assertRaisesRegex(OSError, words):
                 recompile.write([data])
+
+    def test_memory_for_variables_is_not_code(self):
+        # (pspchess has 13 MB of it behind its data: they were one function of 3.2 million instructions)
+        code = struct.pack('<2I', 0x27BDFFF0, 0x24020001)       # addiu sp, sp, -16; li v0, 1; and on into the zeros
+        module = types.SimpleNamespace(start=0x08900000, entry=0x08900000, image=bytearray(code + bytes(4 << 20)), name='x',
+                                       relocatable=False, relocs={}, exports=[], imports=[])
+        ranges = [r for f in program.find(module).functions for r in f.ranges()]
+        self.assertEqual(ranges[0][0], module.start)
+        self.assertLessEqual(ranges[-1][1], module.start + len(code) + 8)
 
     def test_missed_places(self):
         self.assertEqual(recompile.missed_places('tester 08804010\r\na b 08804020\ntester 08804030\nrubbish\n 0\n'),
