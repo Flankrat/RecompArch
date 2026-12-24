@@ -46,9 +46,7 @@ These are in the hub and can be played:
 | Genesis / Mega Drive | New and experimental. | Windows, Linux |
 | NES | New and experimental, tested mostly with homebrew. Any `.nes` file whose cartridge board is known, no recipe needed. | Windows, Linux |
 | SNES | New and experimental, tested mostly with homebrew. Any `.sfc` or `.smc` file of a plain cartridge or one with the Super FX chip, no recipe needed. | Windows, Linux |
-
-The PlayStation can already install, build and play programs in the hub, but it stays hidden there
-until it's further along (developers can show it with `RECOMP_UNFINISHED_CONSOLES=1`).
+| PlayStation | New and experimental, and programs only so far: homebrew in `.psexe` or `.ps-exe` files, no recipe needed. Discs can't be installed yet. | Windows, Linux |
 
 The rest are still in progress, and the hub doesn't offer them yet. Homebrew runs in our tests on
 the Nintendo DS, Saturn, Dreamcast, PSP, PS3 and Wii U. The PS2,
@@ -681,6 +679,7 @@ Details for every core, and how to add a game, are in
 | `core_nes` | NES (6502) | RecompArch's own recompiler, on the picture chip, sound chip and cartridge boards of [MesenCE](https://github.com/nesdev-org/MesenCE) | `tools/nes/`, `tools/m6502/`, `runtime/retro_mesen/` |
 | `core_snes` | SNES (65816) | RecompArch's own recompiler, on the picture chip, sound chip and Super FX of [MesenCE](https://github.com/nesdev-org/MesenCE) | `tools/snes/`, `tools/w65816/`, `runtime/retro_mesen/` |
 | `core_vb` (new, hidden until finished) | Virtual Boy (V810) | RecompArch's own recompiler, on the picture, sound and timer chips of [Beetle VB](https://github.com/libretro/beetle-vb-libretro) (Mednafen) | `tools/vb/`, `tools/v810/`, `runtime/retro_vb/` |
+| `core_ps1` | PlayStation (R3000A), programs only so far | RecompArch's own recompiler, on the hardware of [Beetle PSX](https://github.com/libretro/beetle-psx-libretro) | `tools/ps1/`, `tools/mips/`, `runtime/ps1/` |
 
 Every core talks to the hub through one small plain-C interface, `runtime/family/family.h`. The
 consoles that are still in progress have their own folders under `runtime/` and `tools/`, and the

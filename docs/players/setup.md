@@ -20,6 +20,7 @@ finding any of those.
 | Genesis | A ROM file (MD, GEN, BIN) | None |
 | NES | A ROM file (NES) | None |
 | SNES | A ROM file (SFC, SMC) | None |
+| PlayStation | A program file (PSEXE, PS-EXE), such as homebrew. Discs can't be installed yet | None, no BIOS either |
 
 You only add a key file once per console. RecompArch checks it, keeps a copy, and uses it while it
 installs a game. After that, building and playing the game don't need the key at all.
@@ -112,6 +113,12 @@ work yet.
 Many **SNES** cartridges have an extra chip inside. RecompArch has the Super FX so far. A game with another one
 (SA-1, DSP and so on) isn't installed, and the hub says why. The mouse, the Super Scope and adapters for more
 than two players don't work yet.
+
+### PlayStation
+
+Only programs for now: homebrew that comes as one `.psexe` or `.ps-exe` file. RecompArch can't install a
+PlayStation disc yet, so bought games don't work. No BIOS is needed: RecompArch has its own version of the
+console's system. The first memory card is kept in the game's `saves/` folder; the second slot is empty.
 
 ## The red and green rows in Settings
 

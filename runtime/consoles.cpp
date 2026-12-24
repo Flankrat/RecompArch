@@ -54,9 +54,9 @@ const Row kRows[] = {
     { AppInfo::kHasVirtualBoy,
       { "vb", "Virtual Boy", "vb", { 0.80f, 0.15f, 0.15f }, false, PlayerKey::Wii, "", "VB",
         "None: the console itself has none" }, true },
-    // (unfinished: hidden until it plays a game's disc, as in the hub; coordinator's decision on #144, point 5)
+    // (install/rom_games.cpp has the same name and colour; no key, and programs only: discs can't be installed yet)
     { AppInfo::kHasPlayStation,
-      { "ps1", "PlayStation", "ps1", { 0.45f, 0.55f, 0.75f }, false, PlayerKey::Wii, "", "PSEXE, PS-EXE" }, true },
+      { "ps1", "PlayStation", "ps1", { 0.45f, 0.55f, 0.75f }, false, PlayerKey::Wii, "", "PSEXE, PS-EXE" } },
     // (install/rom_games.cpp has the same name and colour. melonDS starts games without the console's BIOS and firmware:
     // its own free BIOS and firmware settings made at each start, runtime/nds. No covers: the IDs here aren't GameTDB's)
     // (unfinished: hidden as in the hub until its games can be touched there; install/rom_games.cpp)

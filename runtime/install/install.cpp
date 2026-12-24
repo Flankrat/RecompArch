@@ -534,7 +534,7 @@ InstallResult Install_Run(const fs::path& image, const fs::path& destIn, Install
     NodDiscHeader header;
     if (nod_disc_header(disc.get(), &header) != NOD_RESULT_OK)
     {
-        error = LastDiscLibraryMessage();
+        error = WhyNotOpened(image);
         return InstallResult::OpenFailed;
     }
     const std::string gameId = PlainGameId(header.game_id);
