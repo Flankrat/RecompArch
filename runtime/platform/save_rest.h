@@ -157,8 +157,8 @@ private:
     // A counter's next byte, which changes only now and then
     bool Beside(uint32_t p) const
     {
-        const uint32_t near = (uint32_t)std::max<size_t>(1, 4 / m_block);
-        for (uint32_t q = p < near ? 0 : p - near; q <= p + near && q < m_places.size(); q++)
+        const uint32_t reach = (uint32_t)std::max<size_t>(1, 4 / m_block);
+        for (uint32_t q = p < reach ? 0 : p - reach; q <= p + reach && q < m_places.size(); q++)
             if (q != p && Counter(q)) return true;
         return false;
     }
