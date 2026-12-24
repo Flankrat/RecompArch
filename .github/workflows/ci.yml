@@ -262,6 +262,9 @@ jobs:
       - name: recomparch_wiimote_test
         run: out/recomparch_wiimote_test
 
+      - name: recomparch_save_file_test
+        run: out/recomparch_save_file_test
+
       - name: recomparch_gci_test
         run: out/recomparch_gci_test
 
