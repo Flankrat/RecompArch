@@ -7,7 +7,7 @@
 //            [--stop-early]    asks it to stop before it is started
 //            [--stop-paused]   pauses it before that
 //            [--pause=n]       after n seconds it is paused for a while: neither picture nor sound may come then
-//            [--pads=n:pad;pad...] after n seconds one after the other, each let go in between; a pad is buttons,lx,ly,rx,ry,lt,rt
+//            [--pads=n:pad;pad...] after n seconds one after the other, each let go in between, both once the program has said so; a pad is buttons,lx,ly,rx,ry,lt,rt
 //            [--interpreted]   the setting
 //            [--pictures=FOLDER] writes every picture shown as 0.ppm, 1.ppm...
 // Exit status: 0 when the game ended or stopped as asked, 1 for anything else.
@@ -42,6 +42,7 @@ float s_loudest[2] = {};
 int s_crossings = 0;
 float s_before = 0;
 RaPad s_pad{};
+std::atomic<int> s_seen{ 0 }; // how often the program has said that its pad changed
 
 void SavePicture(const RaFrame& f, int number)
 {
@@ -107,6 +108,7 @@ RaHost Host()
         static const char* const kLevels[] = { "debug", "info", "warning", "error" };
         std::printf("[%s] %s\n", kLevels[level], text);
         std::fflush(stdout);
+        if (std::strstr(text, "buttons ") || std::strstr(text, "sticks ")) s_seen++;
     };
     h.notice = [](const RaHost*, RaNoticeKind, const char* title, const char* text) { std::printf("[notice] %s: %s\n", title, text); };
     h.crash_note = [](const RaHost*, const char*, const char*) {};
@@ -184,12 +186,14 @@ int main(int argc, char** argv)
         };
         if (press && until(press))
             for (const RaPad& pad : pads)
-            {
-                { std::lock_guard lock(s_lock); s_pad = pad; }
-                Wait(0.25);
-                { std::lock_guard lock(s_lock); s_pad = {}; }
-                Wait(0.25);
-            }
+                for (const RaPad& now : { pad, RaPad{} })
+                {
+                    // (held until the program has seen it, however slow the PC is; a program that never does gets a minute)
+                    const int before = s_seen;
+                    { std::lock_guard lock(s_lock); s_pad = now; }
+                    for (int k = 0; k < 6000 && s_seen == before && !over; k++) Wait(0.01);
+                    Wait(0.05);
+                }
         if (pause && until(pause))
         {
             family->pause(game, 1);
