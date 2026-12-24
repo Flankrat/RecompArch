@@ -16,6 +16,7 @@
 #include "library.h"
 #include "game_art.h"
 #include "covers.h"
+#include "found_games.h"
 #include "../config.h"
 
 #include <imgui.h>
@@ -237,7 +238,7 @@ std::vector<GameListEntry> GameList_Build(const std::vector<fs::path>& installs,
     // the game folders' images of games not installed (one line per game ID: the first image)
     for (const LibraryImage& img : images)
     {
-        bool have = std::any_of(out.begin(), out.end(), [&](const GameListEntry& o) { return o.id == img.id; });
+        bool have = std::any_of(out.begin(), out.end(), [&](const GameListEntry& o) { return img.id.empty() ? o.image == img.path : o.id == img.id; });
         if (have) continue;
         GameListEntry e;
         e.image = img.path;
@@ -256,6 +257,12 @@ std::vector<GameListEntry> GameList_Build(const std::vector<fs::path>& installs,
         if (!g && rom) e.console = rom->name;
         else if (const std::string console = GameStatus_Console(g, e.id); !console.empty()) e.console = Console_Name(console.c_str());
         TakeStatus(e, GameStatus_NotInstalled(g, e.id));
+        if (img.needsWiiKey)
+        {
+            e.needsWiiKey = true;
+            e.console = Console_Name("wii");   // (its ID may be missing: GCZ)
+            e.status = FoundGame_StateText(FoundGame::State::NeedsWiiKey);
+        }
         e.icon = GameArt_Url(e.id);   // (the scan made it from the image: library.cpp)
         e.coverId = e.id;             // (read from the image's header: Install_GameId)
         e.customCover = CustomCoverOf(img.path);
@@ -328,7 +335,8 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
         // In a narrow window the title would be left with next to nothing, so columns are left out until
         // it has room for a name: what a player misses least goes first (all of it is in Properties too)
         const char* const kNames[] = { "Console", "Region", "ID", "Status", "Compatibility" };
-        const float widths[] = { consoleW, fixed("Project+ "), idW, fixed("Unsupported version "), fixed("Compatibility ") };
+        const bool waits = std::any_of(entries.begin(), entries.end(), [](const GameListEntry& e) { return e.needsWiiKey; });
+        const float widths[] = { consoleW, fixed("Project+ "), idW, fixed(waits ? "Needs your Wii key file " : "Unsupported version "), fixed("Compatibility ") };
         const float gap = ImGui::GetStyle().CellPadding.x * 2;
         float titleRoom = room - ImGui::GetStyle().ScrollbarSize - iconW - 2 * gap;
         for (float w : widths) titleRoom -= w + gap;

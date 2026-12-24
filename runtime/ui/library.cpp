@@ -83,7 +83,9 @@ std::map<std::string, CacheEntry> LoadCache()
         std::vector<std::string> col;
         std::stringstream ss(line);
         for (std::string c; std::getline(ss, c, '\t');) col.push_back(c);
-        if (col.size() < 4) continue;
+        // (no ID: the file couldn't be read then, which says nothing about now. Older versions wrote such
+        // lines, and a Wii game looked at before its key file was there stayed "Not recognized")
+        if (col.size() < 4 || col[3].empty()) continue;
         cache[CacheKey(FromUtf8(col[0]))] = { std::strtoull(col[1].c_str(), nullptr, 10), std::strtoll(col[2].c_str(), nullptr, 10), col[3],
                           col.size() > 4 ? col[4] : "" };
     }
@@ -136,6 +138,7 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
         uint64_t size = de.file_size(ec);
         int64_t time = (int64_t)de.last_write_time(ec).time_since_epoch().count();
         CacheEntry e;
+        bool needsWiiKey = false;
         auto it = cache.find(key);
         if (it != cache.end() && it->second.size == size && it->second.time == time)
             e = it->second;
@@ -147,18 +150,29 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
                 std::ofstream probe(ProbeFile(), std::ios::binary | std::ios::trunc);
                 probe << key << '\n';
             }
-            e = { size, time, Install_GameId(de.path()), Install_GameTitle(de.path()) };
+            e = { size, time, Install_GameId(de.path()), "" };
+            if (!e.id.empty()) e.title = Install_GameTitle(de.path());
+            else needsWiiKey = Install_NeedsWiiKey(de.path(), e.id, e.title);
             // (tabs and line breaks can't go in the cache's lines)
             std::replace_if(e.title.begin(), e.title.end(), [](char c) { return c == '\t' || c == '\n' || c == '\r'; }, ' ');
-            if (!e.id.empty()) GameArt_FromImage(e.id, de.path());   // its banner for the list (GameCube; once)
+            if (!e.id.empty() && !needsWiiKey) GameArt_FromImage(e.id, de.path());   // its banner for the list (GameCube; once)
             std::error_code rec;
             fs::remove(ProbeFile(), rec);
-            // what was learnt so far is kept: a crash on a later file doesn't lose it
-            seen[key] = e;
-            cache[key] = e;
-            SaveCache(cache);
+            // what was learnt so far is kept: a crash on a later file doesn't lose it. Of a file that
+            // couldn't be read nothing was learnt: it is looked at again at the next scan, and the
+            // cache isn't written for it (a folder can hold thousands)
+            if (!e.id.empty() && !needsWiiKey)
+            {
+                cache[key] = e;
+                SaveCache(cache);
+            }
         }
-        seen[key] = e;
+        if (needsWiiKey)
+        {
+            found.push_back({ de.path(), e.id, e.title, true });
+            return;
+        }
+        if (!e.id.empty()) seen[key] = e;
         if (e.id == kCrashed)
         {
             crashed.push_back(de.path());
@@ -171,11 +185,7 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
                 unknown.push_back(de.path());
                 return;
             }
-            // nothing was learnt about it, so nothing is remembered: with the file unchanged, the
-            // next scan would otherwise take it for no game, also once it can be opened
             locked.push_back(de.path());
-            seen.erase(key);
-            cache.erase(key);
             return;
         }
         found.push_back({ de.path(), e.id, e.title });

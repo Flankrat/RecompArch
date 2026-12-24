@@ -145,6 +145,17 @@ static void FoundGames()
     std::vector<FoundImage> twice = images;
     twice.insert(twice.end(), images.begin(), images.end());
     CHECK(FoundGames_List({ a, a / "sub" }, twice, { a / "linux.iso", a / "linux.iso" }, { a / "bad.iso", a / "bad.iso" }, { a / "shut.iso", a / "shut.iso" }, games).size() == f.size());
+    // Wii discs that wait for the key file: the console and why, also without an ID or a recipe, not once installed
+    std::vector<KnownGame> wii = games;
+    wii.push_back({ "SMAE01", "Wren", "Wii", {}, true, false });
+    wii.push_back({ "", "packed", "Wii", a / "packed.gcz", false, false });
+    const std::vector<FoundGame> k = FoundGames_List({ a }, { { a / "moth.rvz", "RBBE01", true }, { a / "new.wbfs", "RZZE01", true },
+                                                              { a / "packed.gcz", "", true }, { a / "wren.iso", "SMAE01", true } }, {}, {}, {}, wii);
+    CHECK(k.size() == 4);
+    for (size_t i = 0; i < k.size(); i++) CHECK(k[i].console == "Wii" && k[i].state == (i < 3 ? S::NeedsWiiKey : S::Installed));
+    CHECK(k.size() == 4 && k[0].file == a / "new.wbfs" && k[1].title == "Moth" && k[2].title == "packed");
+    CHECK(std::string(FoundGame_StateText(S::NeedsWiiKey)) == "Needs your Wii key file" &&
+          std::string(FoundGame_Why(S::NeedsWiiKey)).find("Key files...") != std::string::npos);
     CHECK(!*FoundGame_Why(S::Ready) && *FoundGame_Why(S::Copy) && *FoundGame_Why(S::Locked) && *FoundGame_Why(S::Unknown));
     // the Android app's folders and files are addresses, not paths: the same rules hold
     const std::string games1 = "content://documents/tree/primary%3AGames", games2 = games1 + "2";

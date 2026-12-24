@@ -1100,6 +1100,12 @@ void DrawKeyPrompt(State& st, bool& play, const std::string& isoPath)
         st.keyImage.clear();
         if (!image.empty()) RunInstall(st, isoPath, st.keyNewInstall, image);
         else if (st.keyThenPlay && !st.keyNoGame) play = true;
+        // the game folders' games that waited for it: looked at again, also in an open "Games found"
+        if (kGameCount > 1)
+        {
+            Library_StartScan();
+            st.foundReady = false;
+        }
     }
     else if (cancel)
         st.keyImage.clear();
@@ -2671,6 +2677,12 @@ void DrawNotInstalled(State& st, const std::string& isoPath)
         (void)isoPath;
         return;
     }
+    if (e->needsWiiKey)
+    {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.75f, 0.30f, 1));
+        ImGui::TextWrapped("%s", FoundGame_Why(FoundGame::State::NeedsWiiKey));
+        ImGui::PopStyleColor();
+    }
     if (e->experimental)
     {
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.75f, 0.30f, 1));
@@ -3685,7 +3697,7 @@ void OpenBuildAll(State& st, const std::string& console, const std::vector<fs::p
     // batch 10)
     for (const GameListEntry& e : st.list)
         if (const ConsoleInfo* c = Console_ByName(e.console);
-            c && e.data.empty() && !e.image.empty() && !e.id.empty() && (!*c->family || Rom_IsId(e.id) || e.release))
+            c && e.data.empty() && !e.image.empty() && !e.id.empty() && !e.needsWiiKey && (!*c->family || Rom_IsId(e.id) || e.release))
             found.push_back(BuildQueue_NotInstalled(e.image, e.id, e.title, GameFolder_InstallDir(e.id, st.gameDir, e.title)));
     std::map<fs::path, std::string> consoles;   // by install folder or disc image
     for (const GameListEntry& e : st.list) consoles[e.data.empty() ? e.image : e.data] = e.console;
@@ -4320,7 +4332,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         if (scanned && !st.foundFolders.empty() && !st.foundReady)
         {
             std::vector<FoundImage> images;
-            for (const LibraryImage& i : st.images) images.push_back({ i.path, i.id });
+            for (const LibraryImage& i : st.images) images.push_back({ i.path, i.id, i.needsWiiKey });
             std::vector<KnownGame> games;
             for (const GameListEntry& e : st.list) games.push_back({ e.id, e.title, e.console, e.image, !e.data.empty(), e.unplayable });
             st.found = FoundGames_List(st.foundFolders, images, Library_Unknown(), Library_Crashed(), Library_Locked(), games);

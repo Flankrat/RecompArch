@@ -14,6 +14,8 @@ struct LibraryImage
     std::filesystem::path path;   // the disc image (or an Xbox game's default.xex / default.xbe)
     std::string id;               // its game ID (install.h Install_GameId)
     std::string title;            // the name in its disc header ("" for Xbox games)
+    bool needsWiiKey = false;     // a Wii disc that can't be read before the player adds the Wii key file (its ID
+                                  // can be "": install.h Install_NeedsWiiKey)
 };
 
 // The folders, and whether their subfolders are searched too (library.txt in the hub's folder)
@@ -22,7 +24,8 @@ bool Library_Subfolders();
 void Library_SetFolders(const std::vector<std::filesystem::path>& folders, bool subfolders);
 
 // Starts a scan of the folders on a worker thread (a running one is restarted). Images seen
-// before (same path, size and time) are taken from library_cache.txt without opening them.
+// before (same path, size and time) are taken from library_cache.txt without opening them;
+// files that weren't recognized are looked at again each time (a key file may have been added since).
 void Library_StartScan();
 // True while a scan runs
 bool Library_Scanning();

@@ -196,6 +196,7 @@ NATIVE(jobjectArray, foundGames)(JNIEnv* env, jclass, jobjectArray folders, jobj
         case FoundGame::State::NoRecipe: state = "norecipe"; break;
         case FoundGame::State::Unreadable: state = "unreadable"; break;
         case FoundGame::State::Locked: state = "locked"; break;
+        case FoundGame::State::NeedsWiiKey:   // (the app's own scan doesn't tell these yet)
         case FoundGame::State::Unknown: break;
         }
         rows.push_back(std::format("{}\t{}\t{}\t{}\t{}\t{}", state, FoundGame_StateText(g.state), FoundGame_Why(g.state), U8(g.file),

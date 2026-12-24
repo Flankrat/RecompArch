@@ -12,7 +12,7 @@
 struct FoundGame
 {
     // in the order the window lists them
-    enum class State { Ready, Installed, Copy, NoRecipe, Locked, Unreadable, Unknown } state = State::Unknown;
+    enum class State { Ready, NeedsWiiKey, Installed, Copy, NoRecipe, Locked, Unreadable, Unknown } state = State::Unknown;
     std::filesystem::path file;
     std::string id;        // "" when the file isn't a game we know
     std::string title;     // "": the window shows the file's name
@@ -32,7 +32,8 @@ struct KnownGame
 // images: a file and its game's ID; unknown: files of a disc image's kind that aren't a game we
 // know; crashed: files that are skipped because reading them ended the program; locked: files the
 // system didn't let us open. Only what is in these folders is listed.
-struct FoundImage { std::filesystem::path file; std::string id; };
+// needsWiiKey: a Wii disc that can't be read before the player adds the Wii key file; its ID can be "".
+struct FoundImage { std::filesystem::path file; std::string id; bool needsWiiKey = false; };
 std::vector<FoundGame> FoundGames_List(const std::vector<std::filesystem::path>& folders, const std::vector<FoundImage>& images,
                                        const std::vector<std::filesystem::path>& unknown,
                                        const std::vector<std::filesystem::path>& crashed,
