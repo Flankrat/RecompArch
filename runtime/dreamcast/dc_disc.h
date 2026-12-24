@@ -96,10 +96,11 @@ inline bool DcDisc_Area(DiscSource& disc, DcGameArea& out, uint8_t header[2048])
     return true;
 }
 
-// On an ordinary CD the program's file is stored out of order, and the console puts it in order while it loads it: in blocks of 2 MB,
-// then of half that, and so on, as many of each as fit, each block's pieces of 32 bytes dealt out by a small random number generator
-// that starts with the file's size. What is left behind the last piece is in order. (The facts are those of KallistiOS'
-// utils/scramble, by Marcus Comstedt, which every homebrew disc is made with; the code is our own.)
+// What the console does when it loads a program from an ordinary CD: the file is stored out of order there, and is put in order on its
+// way to memory. In blocks of 2 MB, then of half that, and so on, as many of each as fit, each block's pieces of 32 bytes dealt out by a
+// small random number generator that starts with the file's size. What is left behind the last piece is in order. There is no key: the
+// order is fixed and public, and homebrew CDs are made with it (KallistiOS' utils/scramble, by Marcus Comstedt; only the facts are from
+// there, the code is our own).
 inline std::vector<uint8_t> DcDisc_InOrder(const std::vector<uint8_t>& file)
 {
     std::vector<uint8_t> out(file);
