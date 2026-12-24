@@ -108,6 +108,7 @@ object NativeLibrary {
     const val KEY_WII = 0
     const val KEY_XBOX360 = 1
     const val KEY_PSP = 2   // a named key file: only as a file, never typed (PlayerKey_FileOnly)
+    const val KEY_PS3 = 3   // a named key file too (ps3_plain.h); a download's licence and a disc key are asked per game
     /** Saves one from the player's own key file: "" when done, else why not. */
     @JvmStatic external fun setKeyFile(which: Int, path: String): String
     /** Copies a game's code library built elsewhere to where the game loads it from (testing). */

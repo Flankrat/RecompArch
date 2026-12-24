@@ -51,6 +51,8 @@ constexpr PlayerKeyInfo kKeys[] = {
     { "Xbox 360 executable key", "xbox360_executable.key", "Xbox 360", "Xbox 360 executable key is needed", kXbox360, std::size(kXbox360) },
     // named values, no hash: the game is the check (psp_plain.h); the names are psp_plain's (PspPlain_KeyNames)
     { "PSP key file", "psp.key", "PSP", "PSP key file is needed", nullptr, 0, "psp_", true },
+    // named values, no hash: the game is the check (ps3_plain.h); the names are ps3_plain's (Ps3Plain_KeyNames)
+    { "PS3 key file", "ps3.key", "PS3", "PS3 key file is needed", nullptr, 0, "ps3_", true },
 };
 static_assert(std::size(kKeys) == std::size(kPlayerKeys), "a row for every PlayerKey");
 

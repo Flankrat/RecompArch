@@ -112,12 +112,14 @@ if(GAME_COUNT GREATER 1 AND NOT ANDROID)
     set(APP_HAS_nes true)
     set(APP_HAS_md true)
     set(APP_HAS_ps1 true)
+    set(APP_HAS_ps3 true)   # (only its key file so far: Settings' row, consoles.cpp; hidden while unfinished)
     set(APP_HAS_nds true)
 else()
     set(APP_HAS_gb false)
     set(APP_HAS_nes false)
     set(APP_HAS_md false)
     set(APP_HAS_ps1 false)
+    set(APP_HAS_ps3 false)
     set(APP_HAS_nds false)
 endif()
 foreach(json ${GAME_JSONS})
@@ -433,6 +435,26 @@ if(WIN32 OR LINUX)
     set_target_properties(recomparch_psp_key_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                              RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                              RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    # PS3 programs, downloads and locked disc images (runtime/install/ps3_plain.h, PS3-DESIGN.md section 8): a plain
+    # ELF and a fake SELF work in every build; all decryption in ps3_plain.cpp/ps3_aes.h stands inside
+    # RECOMP_PLAYER_KEYS. recomparch_ps3_key_test (made-up values only) and its _off twin (as a build with
+    # RECOMP_PLAYER_KEYS=OFF has it: nothing decrypts) are built and run everywhere.
+    foreach(t recomparch_ps3_key_test recomparch_ps3_key_test_off)
+        add_executable(${t} tools/ps3_key_test/main.cpp runtime/install/ps3_plain.cpp runtime/install/player_key_named.cpp
+                            runtime/install/player_key.cpp ${_key_test_sha1})
+        target_include_directories(${t} PRIVATE runtime/install runtime)
+        if(WIN32)
+            target_link_libraries(${t} PRIVATE bcrypt)
+            target_compile_definitions(${t} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+        endif()
+        if(MSVC_FRONTEND)
+            target_compile_options(${t} PRIVATE /EHsc /std:c++latest /utf-8)
+        endif()
+        set_target_properties(${t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                              RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                              RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    endforeach()
+    target_compile_definitions(recomparch_ps3_key_test_off PRIVATE RECOMP_PLAYER_KEYS=0)
     # recomparch_psp_save_check KEYFILE SAVEFOLDER [GAMEKEY]: checks a real PSP save against the save code with the
     # player's own key file (tools/psp_save_check/main.cpp; prints results only). Built, not run, by CI: it needs real files.
     if(RECOMP_PLAYER_KEYS)
