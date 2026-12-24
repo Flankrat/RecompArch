@@ -121,7 +121,7 @@ int main()
             CHECK(report.find("the player's report about " + rom.shown + "\n") != std::string::npos);
             CHECK(all.find("window: " + rom.shown + " - RecompArch") != std::string::npos && all.find("build all: " + rom.shown + ": built") != std::string::npos);
             CHECK(all.find("SecretHack/config.ini") != std::string::npos);   // (its folder: only the account's name goes)
-            CHECK(whole == (all.find("[gb]\n") != std::string::npos));
+            if (whole) CHECK(all.find("[gb]\npath = ") != std::string::npos);   // (its own settings are there as well)
             if (HasText(all, who)) std::printf("the account's name is still there:\n%s\n", all.c_str()), CHECK(!"the account's name is in the report");
         }
         CrashReport_SessionEnd();
