@@ -9,7 +9,7 @@
 #include "../../log.h"
 #include "app_info.h"
 #include "file_picker.h"
-#include "../../install/rom_games.h"
+#include "../../install/install.h"
 
 #include "imgui.h"
 #include "imgui_impl_sdl3.h"

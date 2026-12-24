@@ -42,7 +42,8 @@ void locked_test::WiiU()
     CHECK(SaveKeys(PlayerKey::WiiU, Keys(common)));
     Installed i = Install(title);
     CHECK(check(i, one) && !Holds(i.to, common) && !Holds(i.to, one.titleKey));
-    CHECK(Install(title, {}, true).result == InstallResult::Canceled);
+    i = Install(title, {}, true);
+    CHECK(i.result == InstallResult::Canceled && i.done == 0);   // (stopped before the first file, not only behind the last)
     fs::remove(title.parent_path() / "title.tik");
     CHECK(Failed(Install(title), "title.tik"));
     // ---- a disc: its own key, asked for, or beside it
