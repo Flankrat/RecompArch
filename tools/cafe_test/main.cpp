@@ -15,6 +15,8 @@
 #include "cafe/cafe_base.h"
 #include "cafe/coreinit/coreinit_Alarm.h"
 #include "cafe/coreinit/coreinit_MessageQueue.h"
+#include "cafe/coreinit/coreinit_OSScreen.h"
+#include "cafe/cafe_screen.h"
 #include "cafe/coreinit/coreinit_Spinlock.h"
 #include "cafe/coreinit/coreinit_Thread.h"
 #include "cafe/coreinit/coreinit_Time.h"
@@ -549,6 +551,41 @@ static void Time()
     End();
 }
 
+// ---- a screen shows sixty pictures a second, however often a program flips, and always the last one
+static constexpr uint32 kFlips = 500, kLastColour = 0x12345600;
+GUEST(Hurried)
+{
+    (void)ctx;
+    uint8* buffers = Make<uint8>(OSScreenGetBufferSizeEx(OSSCREEN_TV));
+    OSScreenSetBufferEx(OSSCREEN_TV, Address(buffers));
+    OSScreenEnableEx(OSSCREEN_TV, 1);
+    const uint64 before = OSGetTime();
+    for (uint32 i = 0; i < kFlips; i++)
+    {
+        OSScreenFlipBuffersEx(OSSCREEN_TV);
+        OSSleepTicks(Espresso::TIMER_CLOCK / 1000);
+    }
+    st32n(base, kShared, (uint32)((OSGetTime() - before) * 1000 / Espresso::TIMER_CLOCK));
+    OSScreenClearBufferEx(OSSCREEN_TV, kLastColour);
+    OSScreenFlipBuffersEx(OSSCREEN_TV);
+    OSSleepTicks(Espresso::TIMER_CLOCK / 50);
+}
+static void ScreenPace()
+{
+    Begin();
+    cafe::ForgetPictures();
+    InitializeOSScreen();
+    MakeThread(2, 16, Hurried);
+    Run();
+    const uint32 most = Word(0) * 60 / 1000 + 3;                  // (Word(0): milliseconds; the first, the last, and one begun)
+    cafe::Picture picture;
+    CHECK(cafe::TakePicture(cafe::Screen::Television, picture));
+    CHECK(Word(0) >= kFlips * 97 / 100);
+    CHECK(picture.number <= most && picture.number + 6 >= most);
+    CHECK(picture.pixels[0] == 0x12 && picture.pixels[1] == 0x34 && picture.pixels[2] == 0x56);
+    End();
+}
+
 // ---- many threads that wander over all cores, all the time (a fiber goes on on other host threads)
 GUEST(Wanderer)
 {
@@ -759,6 +796,7 @@ int main(int argc, char** argv)
         { "lost-updates", LostUpdates }, { "lost-wake-ups", LostWakeUps }, { "starvation", Starvation },
         { "close-together", CloseTogether }, { "starters-race", StartersRace }, { "who-runs", WhoRuns }, { "time", Time }, { "wander", Wander },
         { "same-every-time", SameEveryTime }, { "real-time", RealTime }, { "exports", Exports },
+        { "screen-pace", ScreenPace },
     };
     Pace();
     for (int loaded = !quiet; loaded <= (int)busy; loaded++)
