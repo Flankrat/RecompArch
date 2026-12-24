@@ -620,6 +620,9 @@ N3dsDecrypt N3dsPlain_DecryptFile(n3ds::ByteSource& in, const NamedKeys& keys, c
 
 namespace
 {
+// The end of the half-written file's name: one only this program uses, so a player's own "game.cxi.part" is never touched
+constexpr const char* kPartName = ".recomparch-part";
+
 // The file is only made when there is something to write, and taken away again unless Keep is called (after an error too)
 class FileSink final : public N3dsSink
 {
@@ -638,6 +641,9 @@ public:
         const fs::space_info space = fs::space(m_path.parent_path(), ec);
         m_noSpace = !ec && space.available < size;
         if (m_noSpace) return false;
+        // (what lies at our own name is left from an install that was cut off; a link is taken away, not followed)
+        if (fs::is_directory(fs::symlink_status(m_path, ec))) return false;
+        fs::remove(m_path, ec);
         m_f.open(m_path, std::ios::binary | std::ios::trunc);
         m_made = m_f.is_open();
         return m_made;
@@ -711,7 +717,7 @@ N3dsOpenResult N3dsPlain_Install(const fs::path& game, const fs::path& to, const
         for (const fs::path& p : seedDbs) N3dsPlain_ReadSeedDb(p, s.seeds);
 
     fs::path part = to;
-    part += ".part";   // written in full beside it first
+    part += kPartName;   // written in full beside it first
     FileSink sink(part);
     std::vector<std::string> missing;
     N3dsDecrypt d = N3dsPlain_DecryptFile(file, s.keys, s.seeds, sink, missing);
