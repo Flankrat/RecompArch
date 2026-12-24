@@ -338,6 +338,7 @@ InstallResult InstallRom(const fs::path& file, fs::path& dest, InstallProgress& 
     RomSet set;   // (a disc's or a game folder's files)
     if (!Rom_Read(file, rom, error, &contents, &set)) return InstallResult::OpenFailed;
     const bool one = set.files.empty();
+    progress.note = set.note;
     // (a reinstall: the game there has its own saves and code, which another game's file mustn't get)
     if (const std::string there = Utf8(dest.filename()); Rom_IsId(there) && there != rom.id)
     {

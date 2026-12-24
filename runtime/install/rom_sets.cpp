@@ -186,26 +186,38 @@ Looked Read(const fs::path& file)
 // The last few images that were looked at: the game list asks about the same file several times in a row
 std::shared_ptr<const Looked> Look(const fs::path& file)
 {
-    struct Entry { fs::path file; uint64_t size; int64_t time; std::string consoles; std::shared_ptr<const Looked> what; };
+    // (state: the size and time of every file of the image, because a track file can be replaced under the same list)
+    struct Entry { fs::path file; std::string state, consoles; std::shared_ptr<const Looked> what; };
     static std::mutex s_lock;
     static std::vector<Entry> s_last;
-    std::error_code ec;
-    const uint64_t size = fs::file_size(file, ec);
-    const int64_t time = ec ? 0 : (int64_t)fs::last_write_time(file, ec).time_since_epoch().count();
+    const auto stateOf = [](const std::vector<fs::path>& files) {
+        std::string out;
+        for (const fs::path& f : files)
+        {
+            std::error_code size, time;
+            const uint64_t bytes = fs::file_size(f, size);
+            const auto written = fs::last_write_time(f, time);
+            if (size || time) return std::string();
+            out += std::format("{} {}\n", bytes, (long long)written.time_since_epoch().count());
+        }
+        return out;
+    };
     std::string consoles;   // (which ones are shown can change: tests)
     for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
         if (c->disc) consoles += std::string(c->console) + " ";
     {
         std::lock_guard lk(s_lock);
         for (const Entry& e : s_last)
-            if (e.file == file && e.size == size && e.time == time && e.consoles == consoles) return e.what;
+            if (e.file == file && e.consoles == consoles && stateOf(e.what->files) == e.state) return e.what;
     }
     auto what = std::make_shared<const Looked>(Read(file));
     // (one that couldn't be read is looked at again: a sheet's track file may have come meanwhile)
-    if (!what->error.empty() || ec) return what;
+    const std::string state = stateOf(what->files);
+    if (!what->error.empty() || state.empty()) return what;
     std::lock_guard lk(s_lock);
+    std::erase_if(s_last, [&](const Entry& e) { return e.file == file; });
     if (s_last.size() >= 8) s_last.erase(s_last.begin());
-    s_last.push_back({ file, size, time, consoles, what });
+    s_last.push_back({ file, state, consoles, what });
     return what;
 }
 
@@ -285,6 +297,13 @@ bool RomSet_ReadDisc(const fs::path& file, RomInfo& out, RomSet* set, std::strin
     std::map<int, std::pair<fs::path, std::shared_ptr<const Looked>>> discs;
     discs[first->disc.number] = { file, first };
     if (!first->disc.set.empty() && first->disc.count > 1) FindOthers(file, *first, discs);
+    // (without disc 1 nothing can start; and the game would get another ID, and other saves, once that disc is there)
+    if (!first->disc.set.empty() && !discs.count(1))
+    {
+        error = std::format("this is disc {} of {}: put disc 1 beside it, under the same name but for the number, and install that one", first->disc.number,
+                            first->disc.count);
+        return false;
+    }
     const auto& [start, main] = discs.begin()->second;   // (disc 1, whichever was picked, so that the game has one ID)
     out.console = first->console;
     out.id = out.console->idPrefix + main->crc;
@@ -301,8 +320,13 @@ bool RomSet_ReadDisc(const fs::path& file, RomInfo& out, RomSet* set, std::strin
         set->discs.push_back(place + Utf8(one.second->files.front().filename()));
     }
     set->main = set->discs.front();
-    if (first->disc.count > (int)discs.size())
-        fprintf(stderr, "note: %s has %d discs, and %d of them are here\n", out.title.c_str(), first->disc.count, (int)discs.size());
+    std::string missing;
+    for (int n = 1; n <= first->disc.count && !first->disc.set.empty(); n++)
+        if (!discs.count(n)) missing += (missing.empty() ? "" : ", ") + std::to_string(n);
+    if (!missing.empty())
+        set->note = std::format("{} has {} discs, and only {} of them {} here (missing: {}). It can be played up to there. For the rest, put the other discs "
+                                "beside the first one, under the same name but for the number, and install the game again; its saves stay.",
+                                out.title, first->disc.count, discs.size(), discs.size() == 1 ? "is" : "are", missing);
     return true;
 }
 
@@ -328,7 +352,16 @@ bool RomSet_ReadFolder(const RomConsole& console, const fs::path& file, int up, 
     std::map<std::string, std::pair<fs::path, uint64_t>> files;   // (in an order that doesn't depend on the drive)
     for (fs::recursive_directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec))
     {
-        if (it->is_symlink(ec) || !it->is_regular_file(ec)) continue;
+        // (as it is itself, not where a link leads. A link's file would be missing in the install, or come from anywhere)
+        const fs::file_type kind = it->symlink_status(ec).type();
+        if (kind == fs::file_type::directory) continue;
+        if (kind != fs::file_type::regular)
+        {
+            error = "this game's folder holds a link to another place (" + Utf8(it->path().filename()) + "): copy the files themselves into it";
+            return false;
+        }
+        // (what the system itself leaves in folders is no part of the game)
+        if (const std::string own = Lower(Utf8(it->path().filename())); own == "thumbs.db" || own == "desktop.ini" || own == ".ds_store") continue;
         files[Utf8(it->path().lexically_relative(root).generic_u8string())] = { it->path(), it->file_size(ec) };
         if (files.size() > kMostFiles) break;
     }

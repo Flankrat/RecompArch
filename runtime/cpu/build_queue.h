@@ -27,6 +27,7 @@ struct BuildQueueItem
     std::filesystem::path image, installTo;
     enum class State { Waiting, Installing, Building, Built, Failed, Cancelled } state = State::Waiting;
     std::string message;                  // how its build went
+    std::string note;                     // what installing it left to say (InstallProgress::note), or ""
     // BuildQueue_Find: a library to look for this program's stamp in (BuildQueue_CheckStamps)
     std::filesystem::path stampFile;
     std::string stamp;

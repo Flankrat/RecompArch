@@ -596,7 +596,7 @@ int main(int argc, char** argv)
     // (a console from a library beside the program gets the game's file by name; the small consoles in the program take it from
     // the install themselves)
     const fs::path romMain = rom ? Rom_MainFile(dataDir) : fs::path();
-    const std::string romFile = rom && (*rom->library || romMain.filename() != kRetroGameFile) ? utf8Path(romMain) : isoPath;
+    const std::string romFile = rom && (*rom->library || romMain != fs::path(dataDir) / kRetroGameFile) ? utf8Path(romMain) : isoPath;
     game.disc_image = romFile.c_str();
     if (!devFamily.empty()) game.console = libraryFamily->id;
     const std::string libraryPath = !devFamily.empty() ? devFamilyCode

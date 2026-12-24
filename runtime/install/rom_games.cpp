@@ -108,7 +108,14 @@ const char* GenesisInstead(const uint8_t* rom, size_t size)
 {
     if (size < kRomStart) return nullptr;
     const std::string start((const char*)rom, kRomStart);
-    if (start.compare(0, 4, "SEGA") == 0 || start.compare(16, 4, "SEGA") == 0) return "a Mega-CD (Sega CD) disc, which can't be played yet";
+    // (discs of three consoles begin with the maker's name, as they are or behind the 16 bytes that a drive reads before a sector)
+    for (const size_t at : { (size_t)0, (size_t)16 })
+    {
+        if (start.compare(at, 15, "SEGA SEGASATURN") == 0) return "a Saturn disc, which can't be played yet";
+        if (start.compare(at, 15, "SEGA SEGAKATANA") == 0) return "a Dreamcast disc, which can't be played yet";
+        for (const char* own : { "SEGADISC", "SEGABOOTDISC", "SEGADATADISC" })   // ("SEGADISCSYSTEM" too)
+            if (start.compare(at, std::strlen(own), own) == 0) return "a Mega-CD (Sega CD) disc, which can't be played yet";
+    }
     // (the whole name, not a part of it: "XX-CD BOOT ROM" ends with it, "GENESIS OS" is all of it; a game called
     // "BOOT ROM RACER" is still a game)
     const std::string type = start.substr(0x180, 3);
@@ -398,6 +405,9 @@ static bool ReadRom(const fs::path& file, RomInfo& out, std::string& error, std:
 static bool IsPlayStationDisc(const fs::path& image)
 {
     const auto named = [](const fs::path& file) {
+        // (a list can name anything: a pipe would keep the program waiting)
+        std::error_code ec;
+        if (GameFile_Descriptor(file) < 0 && !fs::is_regular_file(file, ec)) return false;
         for (uint64_t at : { 16 * 2048, 16 * 2352 + 24, 16 * 2352 + 16 })
         {
             char d[40];   // (type 1, "CD001", version 1, a zero, then the name in 32 places)
