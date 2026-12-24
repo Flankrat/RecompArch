@@ -6,11 +6,13 @@
 // Then the player's own names for Infinity figures (figure_names.h).
 //
 // Usage: recomparch_figures_test (no arguments; it starts itself with --write-until-killed). Prints each failed check; exits non-zero if any failed.
+#include "cpu/cpu.h"
 #include "ios/usb/emulated/infinity.h"
 #include "ios/usb/emulated/skylander.h"
 #include "ios/usb/figure_names.h"
 #include "ios/usb/figures.h"
 #include "ios/usb/usb_compat.h"
+#include "kernel/pause_gate.h"
 #include "notices.h"
 #include "../test_harness/test_harness.h"
 
@@ -44,6 +46,10 @@ fs::path Platform_UserDir() { return s_dir; }
 void AudioOut_PushPortal(const int16_t*, uint32_t, uint32_t) {}
 static std::vector<std::string> s_notices;   // what the player was told over the game
 void Notice_Post(NoticeKind, const std::string& title, const std::string& text) { s_notices.push_back(title + ": " + text); }
+std::atomic<bool> g_pauseRequested{ false };
+static std::atomic<uint32_t> s_speed{ 100 };   // the game's speed in percent
+uint32_t Timebase_Speed() { return s_speed; }
+void Timebase_SetSpeed(uint32_t percent) { s_speed = percent; }
 uint8_t* g_base = nullptr;                // (guest memory: only the USB transfers use it)
 void IOS::HLE::EmulationKernel::EnqueueIPCReply(const Request&, s32, s64, CoreTiming::FromThread) {}
 u32 SystemTimers::SystemTimersManager::GetTicksPerSecond() const { return 1; }
@@ -392,6 +398,18 @@ static void NoFigureTests()
             s_sent.clear();
             CHECK(ReadAll(file) == data);
         }
+    // other access bits than Tag's, three different groups of them: also a figure. One bit wrong: none
+    for (uint8_t last : { 0x42, 0x43 })
+    {
+        Bytes b = SkyFile(4, 0, 45);
+        for (size_t at = 0x36; at < kSky; at += 0x40) b[at] = 0xDE, b[at + 1] = 0x1B, b[at + 2] = last;
+        const fs::path file = Make("access.sky", b);
+        Give("skylander", 0, file);
+        CHECK(SaidThat(last == 0x42 ? "skylander 0 Bash" : "0 !this doesn't look like a figure file"));
+        Take("skylander", 0);
+        s_sent.clear();
+        CHECK(ReadAll(file) == b);
+    }
     // a tag's dump whose sector ends weren't read (all 0 or all FF there) is one
     for (uint8_t blank : { 0x00, 0xFF })
     {
@@ -474,6 +492,7 @@ static void FailedWriteTests()
     fs::remove(s_dir / "again.sky.tmp");
     CHECK(SkyWrite(0, 10, Noise(16, 60)));
     CHECK(s_notices.size() == 2 && s_notices[1].find("is saved now") != std::string::npos);
+    CHECK(!s_sent.empty() && s_sent.back() == "@@hub figure skylander 0 !");   // (the hub's window takes the problem away)
     Bytes both = data;
     Put(both, 9, Noise(16, 59)), Put(both, 10, Noise(16, 60));
     CHECK(ReadAll(again) == both);
@@ -590,6 +609,67 @@ static void StopTests()
     CHECK(ReadAll(figure) == saved);
     Take("infinity", 3);
     InfSettle();
+    s_sent.clear();
+}
+
+// ---- the same, with the game paused in the middle of a save, or slowed down so far that a block takes 0.4 s
+static void StopHeldTests()
+{
+    using namespace std::chrono_literals;
+    using Clock = std::chrono::steady_clock;
+    const int blocks[] = { 8, 9, 10, 12, 13, 14, 16, 17, 18, 20, 21, 22 };
+    for (const bool paused : { true, false })
+    {
+        const Bytes data = SkyFile(4, 0, 91);
+        const fs::path file = Make("held.sky", data);
+        Give("skylander", 0, file);
+        SkySettle();
+        g_pauseLifted = false;
+        s_speed = paused ? 100 : 5;
+        std::atomic<int> written = 0;
+        std::atomic<bool> stop = false;
+        std::thread game([&] {
+            // a block every 20 ms of the game's time, which stands still or goes slowly as it is told
+            double time = 0;
+            auto last = Clock::now();
+            while (!stop && written < 12)
+            {
+                if (time >= written * 20.0)
+                {
+                    const int block = blocks[written];
+                    uint8_t reply[64] = {};
+                    Core::System::GetInstance().GetSkylanderPortal().WriteBlock(0, (uint8_t)block, Noise(16, 92u + block).data(), reply);
+                    written++;
+                }
+                std::this_thread::sleep_for(2ms);
+                const auto now = Clock::now();
+                if (!Pause_Holds()) time += std::chrono::duration<double, std::milli>(now - last).count() * s_speed / 100;
+                last = now;
+            }
+        });
+        while (written < (paused ? 5 : 2)) std::this_thread::sleep_for(1ms);
+        g_pauseRequested = paused;
+        if (paused) std::this_thread::sleep_for(500ms);   // (longer than a game is quiet within a save)
+        Figures_FinishSaves(20000);
+        const Bytes left = ReadAll(file);
+        stop = true;
+        game.join();
+        Bytes want = data;
+        for (int block : blocks) Put(want, block, Noise(16, 92u + block));
+        CHECK(left == want);
+        Take("skylander", 0);
+        s_sent.clear();
+    }
+    // a game that has written to no figure stays paused, and slow
+    g_pauseLifted = false;
+    g_pauseRequested = true;
+    s_speed = 5;
+    Give("skylander", 0, Make("held.sky", SkyFile(4, 0, 91)));
+    Figures_FinishSaves(1500);
+    CHECK(Pause_Holds() && s_speed == 5);
+    Take("skylander", 0);
+    g_pauseRequested = false;
+    s_speed = 100;
     s_sent.clear();
 }
 
@@ -733,6 +813,7 @@ int main(int argc, char** argv)
     NoFigureTests();
     FailedWriteTests();
     StopTests();
+    StopHeldTests();
     KillTests(argv[0]);
     ThreadTests();
     NameTests();

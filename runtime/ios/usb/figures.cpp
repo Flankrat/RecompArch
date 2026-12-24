@@ -8,6 +8,8 @@
 #include "emulated/skylander.h"
 #include "emulated/skylander_figure.h"
 #include "emulated/infinity.h"
+#include "../../cpu/cpu.h"
+#include "../../kernel/pause_gate.h"
 #include "../../notices.h"
 #include "../../platform/platform.h"
 
@@ -88,7 +90,7 @@ std::shared_ptr<FigureFile> Open(bool sky, int slot, const fs::path& path, std::
         const char* text = saved ? "The game's progress on the figure is saved now." :
                                    "The game's progress on the figure couldn't be saved. Is the disk full, or the file's folder "
                                    "gone or write-protected? The figure's file is as it was, and it is tried again.";
-        if (!saved) Send(sky, slot, std::string("!") + text);
+        Send(sky, slot, std::string("!") + (saved ? "" : text));   // (the hub's window stops showing it once it is saved)
         Notice_Post(saved ? NoticeKind::Info : NoticeKind::Warning, sky ? "Skylanders portal" : "Infinity base", text);
     };
     return FigureFile::Open(path, sky ? FIGURE_SIZE : INFINITY_NUM_BLOCKS * INFINITY_BLOCK_SIZE, told, why);
@@ -192,6 +194,15 @@ void Figures_FinishSaves(uint32_t limitMs)
     }
     // a save is many blocks, a few hundredths of a second apart: it is through when none has come for a while
     constexpr milliseconds kQuiet{ 300 };
+    // Paused, or slowed down so far that its next block takes longer than that, the game may be in the middle of one
+    // without a sign of it. So whenever it has written to a figure it gets that while at full speed to go on. (Not
+    // only if it is paused now: the memory cards' wait, on another thread, may have lifted the pause already.)
+    if (std::any_of(files.begin(), files.end(), [](const auto& f) { return f->Written(); }))
+    {
+        if (Timebase_Speed() < 100) Timebase_SetSpeed(100);
+        g_pauseLifted = true;
+        std::this_thread::sleep_for(std::min(kQuiet, milliseconds(limitMs)));
+    }
     while (steady_clock::now() < end &&
            std::any_of(files.begin(), files.end(), [&](const auto& f) { return f->WrittenWithin(kQuiet); }))
         std::this_thread::sleep_for(milliseconds(10));
