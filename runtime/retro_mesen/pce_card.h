@@ -22,7 +22,7 @@ enum
 
 typedef struct PceCard
 {
-    uint8_t* bytes;    /* without header, turned back, filled up with zeros to a power of two */
+    uint8_t* bytes;    /* without header, turned back, filled up with zeros to a power of two (or 384 or 768 KB) */
     uint32_t size;     /* with them */
     uint32_t used;     /* without them: what the file holds */
     uint32_t crc;      /* of the file without its header, turned back */
@@ -99,8 +99,13 @@ static inline int pce_card_read(const uint8_t* file, size_t size, PceCard* card,
     if (card->header)
         file += PCE_HEADER, size -= PCE_HEADER;
     card->used = (uint32_t)size;
-    for (card->size = PCE_BANK; card->size < size;)
-        card->size *= 2;
+    /* Cards of 384 and 768 KB were made of two chips, and the smaller one is seen again and again: MesenCE's memory map knows
+     * both sizes, so they stay as they are (its own reader fills them up, and those banks show nothing). */
+    if (size == 0x30 * PCE_BANK || size == 0x60 * PCE_BANK)
+        card->size = card->used;
+    else
+        for (card->size = PCE_BANK; card->size < size;)
+            card->size *= 2;
     card->bytes = (uint8_t*)calloc(card->size, 1);
     if (!card->bytes)
     {

@@ -40,6 +40,7 @@ public:
             error = why;
             return false;
         }
+        m_host = game.host;
         const std::string console = game.Setting("console");
         m_super = console == "supergrafx" || (console != "turbografx" && m_card.supergrafx);
         m_code = retro_code_new("pce", nullptr, 0, nullptr, 0);
@@ -63,7 +64,11 @@ public:
         held.connected |= 1;
         held.six = m_six ? 0x1F : 0;
         held.tap = m_tap == "tap" || (m_tap != "one" && (connected > 1 || held.connected > 1));
+        const bool before = pce_machine_stuck(m_pce) != 0;
         pce_machine_frame(m_pce, &held);
+        if (!before && pce_machine_stuck(m_pce) && m_host && m_host->notice)
+            m_host->notice(m_host, RA_NOTICE_WARNING, "TurboGrafx-16",
+                           "The game has stopped by itself: it waits for the picture chip, which never lets it go on. Reset starts it again; its save is kept.");
         m_picture = pce_machine_picture(m_pce, m_edges, m_pixels.data());
         uint32_t pairs = 0;
         const int16_t* s = pce_machine_sound(m_pce, &pairs);
@@ -176,6 +181,7 @@ private:
         return (uint16_t)b;
     }
 
+    const RaHost* m_host = nullptr;
     PceMachine* m_pce = nullptr;
     PceCard m_card = {};
     const PceGame* m_game = nullptr;

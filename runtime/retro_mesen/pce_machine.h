@@ -49,6 +49,11 @@ typedef struct PcePads
 /* Runs until the next picture is finished. */
 void pce_machine_frame(PceMachine* m, const PcePads* pads);
 
+/* 1: the program wrote to the picture chip while its settings never give the processor a turn, and has waited for about a
+ * second. Nothing goes on from here: pce_machine_frame comes back at once, with the last picture and without sound; what the
+ * battery keeps stays as it was. */
+int pce_machine_stuck(const PceMachine* m);
+
 /* The picture as the chip gives it: PCE_LINES lines of PCE_POINTS 9-bit colours (bit 9: without colour), then one line that
  * holds each line's width of a point in clocks: 4, 3 or 2. */
 const uint16_t* pce_machine_points(const PceMachine* m);

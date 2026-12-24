@@ -2,9 +2,11 @@
 // recomparch_pce_machine_test: a whole TurboGrafx-16 (runtime/retro_mesen/pce_machine.h) with programs of our own
 // (make_tests.py): what instructions leave behind against numbers worked out by hand, interpreted against recompiled code access by
 // access, pads and the tap, the backup memory and its lock, the picture's widths, the sound's pitch, the timer's rate, the
-// SuperGrafx, the board for large cards, and reading .pce files.
+// SuperGrafx, the board for large cards, the cards of two chips and those known by their checksum, a program that waits for its
+// picture chip for ever, and reading .pce files.
 // Usage: recomparch_pce_machine_test [--show <file.ppm>]   (writes the first program's picture)
 #define PCE_CODE
+#include "made_for.h"
 #include "pce_code.h"
 #include "pce_machine.h"
 #include "pce_test_programs.inc"
@@ -183,6 +185,7 @@ static void Compiled()
         if (way == 0)
         {
             Check(t.compiled == 0 && t.all > 0, "interpreted without the table");
+            Check(!pce_machine_stuck(c.m), "and never taken for one that waits for ever");
             Check(c.Memory(0x2034) > 100 && c.Memory(0x2035) > 100, "both halves of the code that maps itself away ran");
             Check(c.Memory(0x2020) > 0 && c.Memory(0x2023) > 0 && c.Memory(0x2028) > 0 && c.Memory(0x2029) > 0 && c.Memory(0x202A) > 0,
                   "jumps through tables, and code in memory");
@@ -233,6 +236,13 @@ static void Outside()
     Console again(File(show_card), false, kept);
     again.Run(3);
     Check(pce_machine_kept(again.m)[0x10] == 2 && again.Memory(0x2007) == 2, "it is there again after the next start");
+    Console lock(File(lock_card));
+    lock.Run(3);
+    static const uint8_t seen[] = {0x11, 0xFF, 0x11, 0x44, 0xFF, 0x44, 0x37, 0xFF};
+    bool same = true;
+    for (uint32_t k = 0; k < std::size(seen); k++)
+        same &= lock.Memory(show_results + k) == seen[k];
+    Check(same, "the backup memory's lock: read as FF and not written, closed by reading 1803 and by 1807; its end");
 
     // the console's own time: 262 lines of 1365 clocks, 21.477 MHz; the timer every 7 x 1024 of the processor's cycles
     Console t(File(show_card));
@@ -321,6 +331,97 @@ static void Others()
         right &= word(board, show_results + choice * 8) == 1 && word(board, show_results + choice * 8 + 2) == 0x40 + choice * 0x40 &&
                  word(board, show_results + choice * 8 + 4) == 0x7F + choice * 0x40;
     Check(right, "the board for large cards");
+
+    // cards of two chips: 384 KB are 256 KB twice and then 128 KB four times, 768 KB are 512 KB and then 256 KB twice
+    const auto shows = [](uint32_t banks, const auto& bank_at) {
+        Bytes file = File(banks_card);
+        for (uint32_t b = 1; b < banks; b++)
+            file.resize(file.size() + PCE_BANK, (uint8_t)b);
+        Console c(file);
+        c.Run(3);
+        for (uint32_t b = 0; b < 0x80; b++)
+            if (const uint32_t want = bank_at(b); c.Memory(show_results + b) != (want ? want : 0xFF))
+                return false;
+        return c.card.size == banks * PCE_BANK && c.card.used == c.card.size;
+    };
+    Check(shows(0x30, [](uint32_t b) { return b < 0x20 ? b : b < 0x40 ? b - 0x20 : 0x20 + b % 0x10; }), "what a card of 384 KB shows in every bank");
+    Check(shows(0x60, [](uint32_t b) { return b < 0x60 ? b : b - 0x20; }), "and one of 768 KB");
+    Check(shows(0x40, [](uint32_t b) { return b < 0x40 ? b : 0x20 + b % 0x20; }) && shows(0x80, [](uint32_t b) { return b; }), "and of 512 KB and 1 MB");
+
+    // compiled code that chooses another bank for itself through that board
+    Bytes away = File(away_first);
+    away.resize((size_t)board_banks * PCE_BANK, 0xEA);
+    for (size_t k = 0; k < 4; k++)
+        std::copy_n(away_banks + k * PCE_BANK, PCE_BANK, away.begin() + (std::ptrdiff_t)((0x40 + 0x40 * k) * PCE_BANK));
+    Console by_hand(away), compiled(away);
+    pce_machine_code(compiled.m, away_blocks, std::size(away_blocks));
+    for (Console* c : {&by_hand, &compiled})
+        pce_machine_watch(c->m, Console::Note, c), c->Run(20);
+    PceMachineTime t;
+    pce_machine_time(compiled.m, &t);
+    Check(t.own_bank > 1000 && t.compiled * 2 > t.all, "compiled code that the board takes its bank away from");
+    Check(by_hand.accesses == compiled.accesses && !std::memcmp(pce_machine_memory(by_hand.m, &size1), pce_machine_memory(compiled.m, &size2), 0x2000),
+          "it goes on in the bank it chose, as interpreted");
+
+    Console long_copy(File(lengths_card));
+    long_copy.Run(40);
+    Check(long_copy.Memory(show_results) == 0xE0 && long_copy.Memory(show_results + 1) == 0x00 && long_copy.Memory(show_results + 2) == 0xE0, "a copy of length 0 is 65,536 bytes");
+
+    Console timer(File(answered_card));
+    timer.Run(200);
+    Check(timer.Memory(0x2020) > 20 && timer.Memory(0x2021) == 0, "no timer interrupt when it has just been answered");
+}
+
+// The six cards known by their checksums: ours with the same ones
+static void Known()
+{
+    bool super = true;
+    for (uint32_t crc : {0xB486A8EDu, 0x1F041166u, 0x3B13AF61u, 0x4C2126B0u, 0x8C4588E2u})
+    {
+        const Card c(MadeFor(File(early_card), crc));
+        super &= c.good && c.crc == crc && c.supergrafx && !c.memory;
+    }
+    Check(super, "the five SuperGrafx cards");
+    const auto reads = [](const Bytes& file) {
+        Console c(file);
+        c.Run(3);
+        return std::vector<int>{c.Memory(show_results), c.Memory(show_results + 1), c.Memory(show_results + 2), c.Memory(show_results + 3)};
+    };
+    const int own = memory_card[0x100];
+    Check(reads(MadeFor(File(memory_card), 0x083C956A)) == std::vector<int>{0x71, 0x72, 0x71, own}, "the card with 32 KB of its own (Populous)");
+    Check(reads(File(memory_card)) == std::vector<int>{own, own, own, own}, "any other has none");
+}
+
+// A program that waits for its picture chip for ever: the call for a picture comes back all the same, interpreted and recompiled,
+// also when it is the SuperGrafx's second chip, and what the battery keeps is as the program left it
+static void Stuck()
+{
+    uint8_t counted[2] = {};
+    for (int way = 0; way < 3; way++)
+    {
+        Console c(way == 2 ? File(stuck2_card) : File(stuck_card), way == 2);
+        if (way == 1)
+            pce_machine_code(c.m, stuck_blocks, std::size(stuck_blocks));
+        int k = 0;
+        for (; k < 30 && !pce_machine_stuck(c.m); k++)
+            c.Run(1);
+        Check(k < 30, "a picture that would never end ends");
+        PceMachineTime t;
+        pce_machine_time(c.m, &t);
+        Check((t.compiled > 0) == (way == 1), "recompiled where it should be");
+        const Bytes kept(pce_machine_kept(c.m), pce_machine_kept(c.m) + PCE_KEPT_SIZE);
+        const uint64_t cycles = pce_machine_processor(c.m)->cycles;
+        uint32_t pairs;
+        pce_machine_sound(c.m, &pairs);
+        Check(pairs == 0, "without a second's sound at once");
+        const std::vector<uint16_t> points(pce_machine_points(c.m), pce_machine_points(c.m) + PCE_POINTS * PCE_LINES);
+        c.Run(5);
+        Check(std::equal(points.begin(), points.end(), pce_machine_points(c.m)) && cycles == pce_machine_processor(c.m)->cycles, "nothing goes on, the picture stays");
+        Check(kept[0x20] == 0x5A && !std::memcmp(kept.data(), pce_machine_kept(c.m), PCE_KEPT_SIZE), "and the backup memory");
+        if (way < 2)
+            counted[way] = kept[0x21];
+    }
+    Check(counted[0] == counted[1], "compiled code stops at the same write");
 }
 
 static void Files()
@@ -383,6 +484,8 @@ int main(int argc, char** argv)
     Outside();
     Pictures();
     Others();
+    Known();
+    Stuck();
     if (s_failed)
         std::printf("%d of %d checks FAILED\n", s_failed, s_checks);
     else
