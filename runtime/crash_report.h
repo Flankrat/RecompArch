@@ -28,6 +28,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <string>
 
 // First thing at startup, before the log is opened (the previous session's log is copied
@@ -49,7 +50,27 @@ void CrashReport_SessionEnd();
 // pc is where it happened, frames the return addresses its stack walk found (frames before
 // pc, the handler's own, are left out when pc is among them).
 void CrashReport_SetHostFrames(uintptr_t pc, void* const* frames, int count);
+// The console's state as a report shows it (the running thread's registers and its callers): lines
+std::string CrashReport_GuestState();
 // Writes a report and returns its folder (empty if it could not be written). what: one
 // line (the error); exceptionInfo: the platform's exception record for a minidump
 // (Windows EXCEPTION_POINTERS*), or null.
 std::filesystem::path CrashReport_Write(const char* kind, const std::string& what, void* exceptionInfo = nullptr);
+
+// ---- The report of another process, by the one that watches it (platform/win32/crash_watch.h)
+// What the crashed program itself knows, as far as it could still say it
+struct CrashReportOutside
+{
+    uint32_t framesShown = 0;
+    std::string guest;                        // the console's state: lines
+    std::map<uintptr_t, std::string> names;   // code addresses: the game's functions there
+};
+// Takes over that process' session (the text Platform_CrashState was given there)
+void CrashReport_TakeState(const std::string& state);
+// Whether that session had ended by itself: the program crashed on its way out
+bool CrashReport_Closing();
+// Makes the report's folder with report.txt and stack.txt (the frames: CrashReport_SetHostFrames)
+std::filesystem::path CrashReport_Begin(const char* kind, const std::string& what, const CrashReportOutside& about);
+// All of it: report.txt again, the logs and settings; dumped: minidump.dmp is there, names are taken out
+void CrashReport_Finish(const std::filesystem::path& dir, const char* kind, const std::string& what, const CrashReportOutside& about,
+                        bool dumped);

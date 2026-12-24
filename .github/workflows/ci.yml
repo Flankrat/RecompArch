@@ -418,6 +418,10 @@ jobs:
         if: runner.os == 'Windows'
         run: out/recomparch_stack_test
 
+      - name: recomparch_crash_test (Windows)
+        if: runner.os == 'Windows'
+        run: out/recomparch_crash_test
+
       - name: recomparch_renderer_test
         run: out/recomparch_renderer_test
 

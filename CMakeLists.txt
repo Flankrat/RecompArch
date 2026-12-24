@@ -1836,6 +1836,21 @@ if(WIN32)
                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 endif()
 
+# recomparch_crash_test (Windows only): a program that crashes leaves its report, whatever it held at that
+# moment, written by the process that watches it (runtime/platform/win32/crash_watch.h); starts itself
+if(WIN32)
+    add_executable(recomparch_crash_test tools/crash_test/main.cpp runtime/crash_report.cpp runtime/minidump_private.cpp runtime/app_rename.cpp
+                                         runtime/platform/win32/crash.cpp runtime/platform/win32/crash_watch.cpp runtime/platform/win32/host_info.cpp
+                                         runtime/platform/win32/platform.cpp runtime/platform/win32/stack_reserve.cpp)
+    target_include_directories(recomparch_crash_test PRIVATE runtime ${CMAKE_BINARY_DIR}/game)   # (app_info.h)
+    target_compile_options(recomparch_crash_test PRIVATE /EHsc /utf-8 /std:c++latest)
+    target_compile_definitions(recomparch_crash_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    target_link_libraries(recomparch_crash_test PRIVATE winmm user32 gdi32 shell32 ole32 advapi32 dbghelp)
+    set_target_properties(recomparch_crash_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                  RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                  RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+endif()
+
 # recomparch_minidump_test: the player's folder and name taken out of a minidump and of a report's texts
 # (runtime/minidump_private.cpp), on made-up ones and, on Windows, a real one of a copy of itself in a made-up user folder
 if(WIN32 OR LINUX)
