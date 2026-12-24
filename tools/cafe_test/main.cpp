@@ -13,10 +13,10 @@
 #include "../test_harness/test_harness.h"
 
 #include "cafe/cafe_base.h"
-#include "cafe/cafe_screen.h"
 #include "cafe/coreinit/coreinit_Alarm.h"
 #include "cafe/coreinit/coreinit_MessageQueue.h"
 #include "cafe/coreinit/coreinit_OSScreen.h"
+#include "cafe/cafe_screen.h"
 #include "cafe/coreinit/coreinit_Spinlock.h"
 #include "cafe/coreinit/coreinit_Thread.h"
 #include "cafe/coreinit/coreinit_Time.h"
@@ -794,8 +794,9 @@ int main(int argc, char** argv)
     }
     static constexpr struct { const char* name; void (*run)(); } kScenarios[] = {
         { "lost-updates", LostUpdates }, { "lost-wake-ups", LostWakeUps }, { "starvation", Starvation },
-        { "close-together", CloseTogether }, { "starters-race", StartersRace }, { "who-runs", WhoRuns }, { "time", Time }, { "screen-pace", ScreenPace }, { "wander", Wander },
+        { "close-together", CloseTogether }, { "starters-race", StartersRace }, { "who-runs", WhoRuns }, { "time", Time }, { "wander", Wander },
         { "same-every-time", SameEveryTime }, { "real-time", RealTime }, { "exports", Exports },
+        { "screen-pace", ScreenPace },
     };
     Pace();
     for (int loaded = !quiet; loaded <= (int)busy; loaded++)
