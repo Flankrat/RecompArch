@@ -5,6 +5,7 @@
 #include <fstream>
 #include <iterator>
 
+#include "../platform/library_check.h"
 #include "../platform/utf8_path.h"
 #ifdef _WIN32
 #include <windows.h>
@@ -52,6 +53,12 @@ bool WantsFma3(const std::filesystem::path& library)
 
 bool LoadCode(const std::filesystem::path& library, GameCode& code, std::string& error)
 {
+    // (Linux' loader takes a library cut short without a word: library_check.h)
+    if (const std::string problem = LibraryFile_Problem(library); !problem.empty())
+    {
+        error = std::format("The game's code ({}) is damaged: {}. Build the game again.", PathToUtf8(library), problem);
+        return false;
+    }
 #if defined(__x86_64__) || defined(_M_X64)
     if (WantsFma3(library) && !GameDll_CpuHasFma3())
     {

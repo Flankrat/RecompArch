@@ -911,6 +911,20 @@ if(WIN32 OR LINUX)
                                                        RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                        RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
+    # recomparch_rom_build_test: what the hub says about a small console's compiled game: not built, damaged, of another
+    # version, up to date (runtime/cpu/rom_build.h, tools/rom_build_test)
+    add_executable(recomparch_rom_build_test tools/rom_build_test/main.cpp runtime/cpu/rom_build.cpp)
+    target_include_directories(recomparch_rom_build_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_rom_build_test PRIVATE /EHsc /utf-8 /std:c++latest)
+    else()
+        target_link_options(recomparch_rom_build_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    target_link_libraries(recomparch_rom_build_test PRIVATE ${CMAKE_DL_LIBS})
+    set_target_properties(recomparch_rom_build_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                      RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                      RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
     # recomparch_gamedll_test: the stamp reader the load check and "Build all" read a game
     # library's variant with (fma3 or plain), on made-up files, and the program's fused
     # multiply-add (on Windows also with the C library's software fma forced) (tools/gamedll_test)
