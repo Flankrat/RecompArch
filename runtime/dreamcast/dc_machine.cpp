@@ -7,6 +7,7 @@
 #include "dreamcast/dc_machine.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 
@@ -207,6 +208,15 @@ const ShCode* DcMachine::Native(uint32_t pc)
         if (p.fits) return p.code;
     }
     return nullptr;
+}
+
+// The interpreter's own ways in, as a table for a game's library: so compiled and interpreted code can't differ in them
+const DcHostCalls& DcMachine_HostCalls()
+{
+    static_assert(offsetof(DcBusHead, ram) == 0 && offsetof(DcBusHead, time_up) == sizeof(void*));
+    static const DcHostCalls calls = {sizeof(DcHostCalls), sizeof(ShCpu), DcRead, DcWrite, DcPref, DcSleep, DcTrapa, DcIllegal, DcFpuOff, DcSrWritten,
+                                      [](float x, float y, float add) { return fmaf(x, y, add); }};
+    return calls;
 }
 
 constexpr size_t BEGUN_LIMIT = 65536;               // a runaway program goes everywhere
