@@ -24,6 +24,7 @@
 #include "audio/audio_out.h"
 #include "config.h"
 #include "game_folder.h"
+#include "hub_link.h"
 #include "log.h"
 #include "notices.h"
 #include "input/gamepad.h"
@@ -638,6 +639,7 @@ void FamilyHost_EndGame()
     Family_StopThenEnd([] {
         LOG_INFO("hub: stop: the game is ready to end ({} ms)", Platform_TickMs() - s_endAsked);
         Gamepad_StopRumble();
+        HubLink_Ended();   // (Windows can take seconds to clear the process away)
         Platform_Terminate(0);
     }, kFamilyStopLimitMs);
 }
