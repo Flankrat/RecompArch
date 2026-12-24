@@ -31,11 +31,36 @@ inline bool IsN3ds(const uint8_t* rom, size_t size, std::string& title)
     }
     return true;
 }
+// The game's header (NCCH) in what is at hand of a file (its first kRomWhole bytes): at the start, or where a card image has its first partition
+inline const uint8_t* N3dsProgram(const uint8_t* rom, size_t size)
+{
+    const uint64_t have = size < kRomWhole ? size : kRomWhole;
+    if (have < 0xA00) return nullptr;
+    if (!std::memcmp(rom + 0x100, "NCCH", 4)) return rom;
+    if (std::memcmp(rom + 0x100, "NCSD", 4) || rom[0x18E] > 8) return nullptr;
+    const uint64_t at = (uint64_t)((uint32_t)rom[0x120] | (uint32_t)rom[0x121] << 8 | (uint32_t)rom[0x122] << 16 | (uint32_t)rom[0x123] << 24) * (0x200ull << rom[0x18E]);
+    return at + 0xA00 <= have && !std::memcmp(rom + at + 0x100, "NCCH", 4) ? rom + at : nullptr;
+}
+// Why one of its games can't be played (tools/n3ds/unpack.py says the same when it takes the file apart, and checks more)
+inline const char* N3dsRefuse(const uint8_t* rom, size_t size)
+{
+    if (size >= 4 && !std::memcmp(rom, "3DSX", 4)) return nullptr;
+    const uint8_t* program = N3dsProgram(rom, size);
+    if (!program) return "This 3DS file has no game in it that can be read.";
+    if (!(program[0x18D] & 2)) return "This 3DS file holds no game that can be run, only data (a manual or an add-on).";
+    // not marked as readable: it is all the same if the program's number is there a second time, in the part that would be encrypted
+    if (!(program[0x18F] & 4) && std::memcmp(program + 0x118, program + 0x200 + 0x200, 8))
+        return "This 3DS game file is encrypted, and RecompArch can't read encrypted files. It takes decrypted files made from games you own.";
+    return nullptr;
+}
 inline const LibraryConsole kLibraryConsole_n3ds = {
-    .rom = { .console = "n3ds", .name = "Nintendo 3DS", .core = "core_n3ds", .family = "n3ds", .idPrefix = "N3DS", .extensions = ".3dsx .cxi",
-             .pads = 1, .color = { 0.80f, 0.20f, 0.25f }, .recognise = IsN3ds, .unfinished = true, .starts = N3dsStart,
+    .rom = { .console = "n3ds", .name = "Nintendo 3DS", .core = "core_n3ds", .family = "n3ds", .idPrefix = "N3DS", .extensions = ".3dsx .cxi .3ds .cci",
+             .pads = 1, .color = { 0.80f, 0.20f, 0.25f }, .recognise = IsN3ds, .unfinished = false, .starts = N3dsStart, .refuse = N3dsRefuse,
+             .largest = 4ull << 30,     // (the largest card)
              .library = "recomparch_n3ds" },
-    .files = "3DSX or CXI (not encrypted)",
+    .files = "3DSX, CXI, 3DS or CCI (not encrypted)",
     .noSystemFiles = "None needed: RecompArch has its own replacements for the console's system and font.",
     .settings = kRaN3dsSettings, .settingCount = RA_N3DS_SETTING_COUNT,
+    .otherFiles = ".cia",
+    .otherFilesSay = "this is a package for installing on a Nintendo 3DS (CIA), which RecompArch can't open: take the game as a decrypted .3ds, .cci or .cxi file",
 };

@@ -646,6 +646,64 @@ int main()
         CHECK(!Rom_IsFile(Put(hub / "files" / "elf.rpx", rpx)) && !Rom_Read(hub / "files" / "elf.rpx", wiiu, error));
     }
 
+    // ---- the Nintendo 3DS (where this program has the console): homebrew, a program, a card image; up to 4 GB
+    if (LibraryConsole_Find("n3ds"))
+    {
+        RomInfo n3ds;
+        std::vector<uint8_t> homebrew(0x40), program(0x1000), card(0x6000);
+        std::memcpy(&homebrew[0], "3DSX\x20", 5);
+        std::memcpy(&program[0x100], "NCCH", 4), std::memcpy(&program[0x118], "OWNGAME1", 8);
+        program[0x18D] = 2, program[0x18F] = 4;     // (can be run; not encrypted)
+        std::memcpy(&card[0x100], "NCSD", 4), card[0x120] = 0x20;
+        std::copy(program.begin(), program.end(), card.begin() + 0x4000);
+        const struct { const char* name; const std::vector<uint8_t>& file; } games[] = { { "Own Sky (World).3dsx", homebrew }, { "Own Sky (World).cxi", program },
+                                                                                          { "Own Sky (World).3ds", card }, { "Own Sky (World).cci", card } };
+        for (const auto& g : games)
+        {
+            const fs::path file = Put(hub / "files" / g.name, g.file);
+            CHECK(Rom_IsFile(file) && Rom_Read(file, n3ds, error) && n3ds.title == "Own Sky");
+            CHECK(n3ds.console && !std::strcmp(n3ds.console->console, "n3ds") && n3ds.id.size() == 12 && RomConsole_OfId(n3ds.id) == n3ds.console);
+        }
+        const auto refused = [&](std::vector<uint8_t> file, size_t at, uint8_t is, const char* says) {
+            file[at] = is;
+            return !Rom_Read(Put(hub / "files" / "Own Night.3ds", file), n3ds, error) && error.find(says) != std::string::npos;
+        };
+        CHECK(refused(card, 0x418F, 0, "encrypted") && refused(card, 0x418D, 0, "only data") && refused(card, 0x120, 0x28, "no game in it") && refused(card, 0x121, 0xFF, "no game in it"));
+        CHECK(refused(card, 0x18E, 60, "no game in it") && refused(card, 0x100, 'X', "3DS"));
+        std::memcpy(&card[0x4000 + 0x400], "OWNGAME1", 8);      // (not marked, but it can be read)
+        card[0x418F] = 0;
+        CHECK(Rom_Read(Put(hub / "files" / "Own Night.3ds", card), n3ds, error));
+        CHECK(Install_OpenError(Put(hub / "files" / "Own Night.cia", std::vector<uint8_t>(0x3000))).find(".cci") != std::string::npos);
+        // the largest there is: every size and count takes 4 GB (the file is mostly a hole; Windows would have to fill it, so there it is only looked at)
+        const fs::path most = hub / "files" / "Own Most (World).3ds";
+        Put(most, card);
+        fs::resize_file(most, 4ull << 30, ec);
+        CHECK(!ec && Rom_IsFile(most) && Rom_Look(most, n3ds, error) && n3ds.title == "Own Most");
+#ifndef _WIN32
+        std::atomic<uint64_t> read{ 0 };
+        CHECK(Rom_Read(most, n3ds, error, nullptr, &read) && read == 4ull << 30);
+        // installed: a file that was checked isn't read again at every look, the full check reads all of it
+        const fs::path data = hub / "games" / "Own_Most" / "game" / n3ds.id;
+        fs::create_directories(data);
+        fs::rename(most, data / kRetroGameFile, ec);
+        std::ofstream(data / kReleaseMarker, std::ios::binary) << Rom_MarkerText(n3ds) << Rom_CheckedLine(data / kRetroGameFile) << "\n";
+        const auto time = fs::last_write_time(data / kRetroGameFile);
+        std::string what;
+        CHECK(Install_QuickCheck(data, what) == DataStatus::Ok);
+        std::fstream(data / kRetroGameFile, std::ios::binary | std::ios::in | std::ios::out).seekp(3ull << 30).put(1);
+        fs::last_write_time(data / kRetroGameFile, time);
+        CHECK(Install_QuickCheck(data, what) == DataStatus::Ok);
+        VerifyProgress verify;
+        CHECK(Install_FullCheck(data, verify, what) == DataStatus::Corrupt && verify.done == 4ull << 30 && verify.total == 4ull << 30);
+        fs::resize_file(data / kRetroGameFile, (4ull << 30) - 1, ec);
+        CHECK(Install_QuickCheck(data, what) == DataStatus::Corrupt);
+        fs::rename(data / kRetroGameFile, most, ec), fs::remove_all(hub / "games" / "Own_Most", ec);
+#endif
+        fs::resize_file(most, (4ull << 30) + 1, ec);
+        CHECK(!ec && !Rom_Look(most, n3ds, error) && error == "this file has 4097 MB, and no Nintendo 3DS game is larger than 4096 MB");
+        fs::remove(most, ec);
+    }
+
     // ---- a PlayStation 3 program (where this program has the console): ELF, 64 bits, big end first, an executable for PowerPC
     if (LibraryConsole_Find("ps3"))
     {
