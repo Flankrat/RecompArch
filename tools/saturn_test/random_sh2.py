@@ -10,6 +10,7 @@ instructions of other functions. FILE is plain code for 0x06004000.
 """
 import os
 import random
+import struct
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
@@ -280,6 +281,13 @@ def program(seed):
         a.fixes.append((len(a.words), None, 'handler' if k >= 64 else 'fault'))
         a.words += [0, 0]
     return a.data()
+
+
+def program_file(seed):
+    """The same as an ELF file, as the hub takes programs: one part, at 06004000, where it starts"""
+    code = program(seed)
+    head = b'\x7fELF\x01\x02\x01' + bytes(9) + struct.pack('>HHIIIIIHHHHHH', 2, 42, 1, 0x06004000, 52, 0, 0, 52, 32, 1, 0, 0, 0)
+    return head + struct.pack('>8I', 1, 84, 0x06004000, 0x06004000, len(code), len(code), 7, 4) + code
 
 
 if __name__ == '__main__':

@@ -149,8 +149,8 @@ Your own games can be installed too, but don't expect them to run yet. Pick the 
 its own disc key: if it doesn't lie beside the image under the same name (`.key`), RecompArch asks for it, and doesn't
 keep it. If the disc holds several games, you choose one. The installed copy is decrypted, so nothing is asked again.
 
-The GamePad's touch screen doesn't work in the hub yet, and one screen is
-shown at a time: Settings has which.
+One of the console's two screens is shown at a time: Settings has which. While it is the GamePad's, a click or a finger
+on it is a touch.
 
 ## The red and green rows in Settings
 

@@ -23,7 +23,7 @@ void locked_test::N3ds()
     for (const fs::path& file : { program, card, package }) CHECK(WantsKey(Install(file), PlayerKey::N3ds));
     NamedKeys other = keys;
     other["slot0x2CKeyX"][0] ^= 1;
-    CHECK(SaveKeys(PlayerKey::N3ds, other) && Failed(Install(program), N3dsPlain_DecryptMessage(N3dsDecrypt::WrongValues, {})));
+    CHECK(SaveKeys(PlayerKey::N3ds, other) && Failed(Install(program), "These values don't open this game"));
     other.erase("generator");
     CHECK(SaveKeys(PlayerKey::N3ds, other) && Failed(Install(program), "generator"));
     CHECK(SaveKeys(PlayerKey::N3ds, keys));
@@ -55,7 +55,7 @@ void locked_test::N3ds()
     CHECK(Install(game).result == InstallResult::Ok);
     Bytes hurt = locked;
     hurt[hurt.size() - 0x3000 + 5] ^= 1;
-    CHECK(Failed(Install(Write(root / "Hurt.cxi", hurt)), N3dsPlain_DecryptMessage(N3dsDecrypt::WrongValues, {})));
+    CHECK(Failed(Install(Write(root / "Hurt.cxi", hurt)), "These values don't open this game"));
     NoKeys();
 #else
     Bytes marked = plain;

@@ -30,7 +30,7 @@ void locked_test::Psp()
     CHECK(LockedGame_Is(boot) && LockedGame_Is(pbp) && Install_GameTitle(pbp) == "Own Kite" && !LockedGame_Is(Write(root / "open.pbp", Pbp(elf, {}))));
     CHECK(WantsKey(Install(boot), PlayerKey::Psp) && WantsKey(Install(pbp), PlayerKey::Psp));
     NamedKeys other = keys;
-    other["psp_prx_drmkeys_6XX_1"][0] ^= 1;
+    other["psp_prx_drmkeys_6XX_1"][3] ^= 1;
     CHECK(SaveKeys(PlayerKey::Psp, other) && Failed(Install(boot), PspPlain_DecryptMessage(PspDecrypt::WrongValues, {})));
     CHECK(SaveKeys(PlayerKey::Psp, keys) && Good(Install(boot), elf) && Good(Install(pbp), elf));
     // a store game holds a disc: refused before the key file or a licence is even looked at
