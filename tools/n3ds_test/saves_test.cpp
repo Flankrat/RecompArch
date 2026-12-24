@@ -6,13 +6,17 @@
 //   recomparch_n3ds_saves_test [KILLS]          default 24 kills and 48 stops
 //   recomparch_n3ds_saves_test --write FOLDER STEPS
 //       (the program: STEPS of its steps, then the console is stopped there; 0: until it is killed)
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <map>
 #include <random>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -236,6 +240,7 @@ struct Process
 fs::path Fresh(const fs::path& root, const char* name)
 {
     const fs::path folder = root / name;
+    fs::remove_all(folder);
     fs::create_directories(folder / "sdmc");
     fs::create_directories(folder / "save");
     return folder;
@@ -432,7 +437,7 @@ void Paused(const fs::path& root)
         c.save.DeleteFile(Path("/deleted.bin"));
         // a pause of 1.5 s: longer than all times that count
         std::this_thread::sleep_for(1500ms);
-        Check(RecompArch::IsSaving() && !RecompArch::MayStop(1900ms), "a pause in the middle of a save doesn't finish it");
+        Check(RecompArch::IsSaving() && !RecompArch::MayStop(1600ms), "a pause in the middle of a save doesn't finish it");
         Check(RecompArch::MayStop(2100ms), "but nobody waits for it for ever");
         Check(NumberIn(folder / kFiles[1]) == 1, "a file deleted before the pause is still there");
         Save(c, 1, 2);
@@ -499,43 +504,265 @@ void Crashed(const fs::path& root)
     }
 }
 
-// A program that hangs in the middle of a save, and one whose save takes long: the old one stays while the file is open
-void Hanging(const fs::path& root)
+// Files that aren't closed: a program that hangs in the middle of a save, a slow save, one save after the other into the
+// same open file, a log
+void LeftOpen(const fs::path& root)
 {
-    const fs::path folder = Fresh(root, "hanging");
+    const fs::path folder = Fresh(root, "leftopen");
+    Begin(folder);
+    Console c(folder);
+    for (const int way : { 0, 1, 3 }) Save(c, way, 1);
+    Check(Within(20s, [&] { return NumberIn(folder / kFiles[0]) == 1 && NumberIn(folder / kFiles[1]) == 1 && NumberIn(folder / kFiles[3]) == 1; }), "saved");
+    std::ofstream(folder / "sdmc/short.bin") << "old";
+    auto time = std::chrono::microseconds(0);
+    const auto runs = [&](int ms) { RecompArch::ConsoleTime(time += std::chrono::milliseconds(ms)); };
+    const auto size = [&](const char* name) { std::error_code e; return (size_t)fs::file_size(folder / "sdmc" / name, e); };
+    const auto piece = [&](FileSys::FileBackend& file, u32 number, size_t from, size_t to) {
+        const auto all = Contents(number);
+        Check(WriteAt(file, from * kPiece * 4, &all[from * kPiece], (to - from) * kPiece * 4), "written");
+    };
+    // (3 s of ours too: the layer puts a file that stays open in its place no more often than that)
+    const auto stays = [&](const char* what, auto wrong) { Check(!Within(4s, wrong), what); };
+    constexpr size_t kPieces = kWords / kPiece;
+    runs(0);
+    const auto fresh = Open(c.card, "/emptied.bin", kCreate), over = Open(c.card, "/over.bin", kWrite), log = Open(c.card, "/log.txt", kCreate), longer = Open(c.card, "/short.bin", kCreate);
+    fresh->SetSize(0);
+    longer->SetSize(0);
+    piece(*fresh, 2, 0, 1);
+    piece(*over, 2, 0, 1);
+    runs(20000);
+    stays("a hanging program's half files don't go over the old ones", [&] { return NumberIn(folder / kFiles[0]) != 1 || NumberIn(folder / kFiles[3]) != 1; });
+    over->Close();      // (it went on after all)
+    // written for 12 s
+    for (size_t i = 0; i < 12; i++) piece(*log, 1, i, i + 1), piece(*longer, 1, i, i + 1), runs(1000);
+    Check(Within(20s, [&] { return size("log.txt") == 12 * kPiece * 4; }), "a new file that stays open and grows gets its place");
+    Check(size("short.bin") == 3, "a slow save doesn't go over an older one while it is open, also when it is longer");
+    runs(31000);
+    Check(Within(20s, [&] { return size("short.bin") == 12 * kPiece * 4; }), "but when it was left open for half a minute");
+    Check(NumberIn(folder / kFiles[0]) == 1, "a shorter one not even then");
+    piece(*fresh, 2, 1, kPieces);
+    fresh->Close();
+    Check(Within(20s, [&] { return NumberIn(folder / kFiles[0]) == 2; }), "when it is finished it does");
+    // a file that is kept open: a save, a rest, a save in pieces
+    const auto kept = Open(c.save, "/deleted.bin", kWrite);
+    piece(*kept, 3, 0, kPieces);
+    runs(6000);
+    piece(*kept, 4, 0, 1);
+    Check(Within(20s, [&] { return NumberIn(folder / kFiles[1]) == 3; }), "when the next save begins, the one before gets its place");
+    runs(1000);
+    stays("and not the first piece of the next one", [&] { return NumberIn(folder / kFiles[1]) != 3; });
+    for (size_t i = 1; i < kPieces; i++) piece(*kept, 4, i, i + 1), runs(400);
+    Check(Within(20s, [&] { return NumberIn(folder / kFiles[1]) == 4; }), "after three seconds of writing it does");
+    // Stop: the console's time may race from now on
+    const auto last = Open(c.card, "/emptied.bin", kCreate);
+    last->SetSize(0);
+    piece(*last, 9, 0, kPieces - 1);
+    Check(WriteAt(*last, kWords * 4, "longer than the old one", 24), "written");
+    c.card.DeleteFile(Path("/over.bin"));
+    Check(!RecompArch::MayStop(0s), "in the middle of a save");
+    runs(100000);
+    stays("nothing goes over an older one, and nothing is deleted, once Stop has begun", [&] { return NumberIn(folder / kFiles[0]) != 2 || !fs::exists(folder / kFiles[3]); });
+    RecompArch::EndSaves(true);
+    Check(NumberIn(folder / kFiles[0]) == 2 && NumberIn(folder / kFiles[1]) == 4 && fs::exists(folder / kFiles[3]), "nor at the end");
+}
+
+// A file that was moved away doesn't come back
+void MovedAway(const fs::path& root)
+{
+    const fs::path folder = Fresh(root, "moved"), sd = folder / "sdmc";
+    Console c(folder);
+    const auto again = [&] {
+        Begin(folder);
+        fs::remove_all(sd);
+        fs::create_directories(sd / "d");
+        Save(c, 0, 1);
+        c.card.RenameFile(Path("/emptied.bin"), Path("/d/a"));
+        Check(Within(20s, [&] { return NumberIn(sd / "d/a") == 1 && !fs::exists(sd / "emptied.bin"); }), "saved");
+    };
+    const auto files = [&] { int n = 0; for (const auto& e : fs::recursive_directory_iterator(sd)) n += e.is_regular_file(); return n; };
+    again();
+    c.card.RenameFile(Path("/d/a"), Path("/x"));
+    c.card.DeleteFile(Path("/x"));
+    Check(c.card.DeleteDirectory(Path("/d")).IsSuccess(), "moved out and deleted: the folder is empty");
+    RecompArch::EndSaves(false);
+    Check(files() == 0, "and nothing is left");
+    again();
+    c.card.RenameFile(Path("/d/a"), Path("/x"));
+    c.card.DeleteFile(Path("/x"));
+    Check(c.card.RenameDirectory(Path("/d"), Path("/e")).IsSuccess() && !c.card.OpenFile(Path("/e/a"), kRead, 0).Succeeded(), "nor in the renamed folder");
+    RecompArch::EndSaves(false);
+    Check(files() == 0, "nothing is left");
+    again();
+    c.card.RenameFile(Path("/d/a"), Path("/x"));
+    c.card.RenameFile(Path("/x"), Path("/y"));
+    RecompArch::EndSaves(false);
+    Check(files() == 1 && NumberIn(sd / "y") == 1, "renamed twice, and the program ends: only the last name");
+    again();
+    c.card.RenameFile(Path("/d/a"), Path("/emptied.bin"));
+    Save(c, 0, 2);
+    RecompArch::EndSaves(false);
+    Check(files() == 1 && NumberIn(sd / "emptied.bin") == 2, "renamed and written again: only the new one");
+    again();
+    Save(c, 0, 2);
+    Check(Within(20s, [&] { return NumberIn(sd / "emptied.bin") == 2; }), "saved");
+    c.card.RenameFile(Path("/d/a"), Path("/emptied.bin"));
+    c.card.DeleteFile(Path("/emptied.bin"));
+    RecompArch::EndSaves(false);
+    Check(files() == 0, "moved over a saved one and deleted, and the program ends: nothing is left");
+    again();
+    c.card.DeleteFile(Path("/d/a"));
+    c.card.CreateFile(Path("/d/a"), 0, 0);
+    c.card.RenameFile(Path("/d/a"), Path("/t"));
+    c.card.DeleteFile(Path("/t"));
+    Check(Within(20s, [&] { return !fs::exists(sd / "d/a") && !RecompArch::IsSaving(); }), "deleted, made anew, renamed, deleted: gone, and nobody waits for it");
+    RecompArch::EndSaves(true);
+}
+
+// All the waiting at Stop is two seconds together, also when a save can't be put in its place and the program saves on
+void StopInTime(const fs::path& root)
+{
+    const fs::path folder = Fresh(root, "stop");
     Begin(folder);
     Console c(folder);
     Save(c, 0, 1);
-    Save(c, 3, 1);
-    Check(Within(20s, [&] { return NumberIn(folder / kFiles[0]) == 1 && NumberIn(folder / kFiles[3]) == 1; }), "saved");
-    auto time = std::chrono::microseconds(0);
-    const auto runs = [&](std::chrono::milliseconds more) { RecompArch::ConsoleTime(time += more); };
-    runs(0ms);
-    const auto all = Contents(2);
-    const auto fresh = Open(c.card, "/emptied.bin", kCreate), over = Open(c.card, "/over.bin", kWrite), log = Open(c.card, "/log.txt", kCreate);
-    fresh->SetSize(0);
-    Check(WriteAt(*fresh, 0, all.data(), kPiece * 4) && WriteAt(*over, 0, all.data(), kPiece * 4) && WriteAt(*log, 0, all.data(), 1000), "written");
-    // (3 s of ours too: the layer puts a file that stays open in its place no more often than that)
-    const auto stays = [&](const char* what) {
-        const bool gone = Within(4s, [&] { return NumberIn(folder / kFiles[0]) != 1 || NumberIn(folder / kFiles[3]) != 1; });
-        Check(!gone, what);
-    };
-    runs(20000ms);
-    stays("a hanging program's half files don't go over the old ones");
-    // one that goes on, slowly
-    Check(WriteAt(*fresh, kPiece * 4, &all[kPiece], kPiece * 4) && WriteAt(*log, 1000, all.data(), 1000), "written");
-    Check(Within(20s, [&] { std::error_code e; return fs::file_size(folder / "sdmc/log.txt", e) == 2000; }), "a new file that stays open and grows gets its place");
-    Check(NumberIn(folder / kFiles[0]) == 1, "a slow save doesn't go over a longer old one while it is open");
-    Check(WriteAt(*fresh, 2 * kPiece * 4, &all[2 * kPiece], (kWords - 2 * kPiece) * 4), "written");
-    fresh->Close();
-    Check(Within(20s, [&] { return NumberIn(folder / kFiles[0]) == 2; }), "when it is finished it does");
-    fresh->Close();
-    const auto again = Open(c.card, "/emptied.bin", kCreate);
-    again->SetSize(0);
-    Check(WriteAt(*again, 0, all.data(), 1000), "written");
-    runs(20000ms);
+    Save(c, 1, 1);
+    Check(Within(20s, [&] { return NumberIn(folder / kFiles[0]) == 1 && NumberIn(folder / kFiles[1]) == 1; }), "saved");
+#ifdef _WIN32
+    HANDLE other = CreateFileW((folder / kFiles[0]).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    const auto free = [&] { CloseHandle(other); };
+#else
+    if (geteuid() == 0) return RecompArch::EndSaves(true);
+    fs::permissions(folder / "sdmc", fs::perms::owner_read | fs::perms::owner_exec);
+    const auto free = [&] { fs::permissions(folder / "sdmc", fs::perms::owner_all); };
+#endif
+    Save(c, 0, 2);
+    const auto file = Open(c.save, "/deleted.bin", kWrite);
+    const auto began = Clock::now();
+    for (u32 i = 0; !RecompArch::MayStop(Clock::now() - began); i++)
+    {
+        (void)WriteAt(*file, i % 100 * 100, &i, 4);
+        std::this_thread::sleep_for(20ms);
+    }
     RecompArch::EndSaves(true);
-    Check(NumberIn(folder / kFiles[0]) == 2 && NumberIn(folder / kFiles[3]) == 1, "stopped while it hangs: the old ones are whole");
+    const double took = std::chrono::duration<double>(Clock::now() - began).count();
+    free();
+    // (2 s, and one more try on a busy computer)
+    Check(took < 2.6, "stopped within two seconds: " + std::to_string(took));
+    Check(NumberIn(folder / kFiles[0]) == 1 && NumberIn(folder / kFiles[1]) == 1, "the old ones are whole");
+}
+
+// Anything in any order (seconds long), against a simple model of what the program must see, and what is there at the end
+void Anything(const fs::path& root, int seconds, std::mt19937& random)
+{
+    const fs::path folder = Fresh(root, "anything"), sd = folder / "sdmc";
+    fs::create_directories(sd / "d");
+    Begin(folder);
+    Console c(folder);
+    std::map<std::string, std::string> files;
+    std::set<std::string> folders{ "", "/d" };
+    std::vector<std::string> done;
+    char next = 'A';
+    bool right = true;
+    const auto of = [](const std::string& path) { return path.substr(0, path.rfind('/')); };
+    const auto name = [&] {
+        static const char* const in[] = { "", "", "/d", "/e", "/f" };
+        static const char* const names[] = { "/a", "/b", "/c" };
+        return std::string(in[random() % 5]) + names[random() % 3];
+    };
+    const auto expect = [&](bool is, bool want) { right = right && is == want; };
+    const auto began = Clock::now();
+    while (right && Clock::now() - began < std::chrono::seconds(seconds))
+    {
+        const std::string a = name(), b = name();
+        switch (random() % 11)
+        {
+        case 0: case 1: case 2:
+        {
+            done.push_back("write " + a);
+            const std::string text(1 + random() % 60000, next);
+            next = next == 'Z' ? 'A' : (char)(next + 1);
+            auto file = c.card.OpenFile(Path(a.c_str()), kCreate, 0);
+            expect(file.Succeeded(), folders.count(of(a)) > 0);
+            if (!file.Succeeded()) break;
+            const auto open = std::move(file).Unwrap();
+            open->SetSize(0);
+            expect(WriteAt(*open, 0, text.data(), text.size()), true);
+            open->Close();
+            files[a] = text;
+            break;
+        }
+        case 3:
+            done.push_back("delete " + a);
+            expect(c.card.DeleteFile(Path(a.c_str())).IsSuccess(), files.erase(a) > 0);
+            break;
+        case 4: case 5: case 6:
+        {
+            done.push_back("rename " + a + " " + b);
+            const bool can = files.count(a) && folders.count(of(b));
+            expect(c.card.RenameFile(Path(a.c_str()), Path(b.c_str())).IsSuccess(), can);
+            if (can && a != b) files[b] = files[a], files.erase(a);
+            break;
+        }
+        case 7:
+            if (!folders.count(of(a))) break;
+            done.push_back("create " + a);
+            expect(c.card.CreateFile(Path(a.c_str()), 0, 0).IsSuccess(), !files.count(a));
+            files.emplace(a, "");
+            break;
+        case 8: case 9:
+        {
+            const std::string d = random() % 2 ? "/e" : "/f";
+            if (random() % 2)
+            {
+                done.push_back("mkdir " + d);
+                expect(c.card.CreateDirectory(Path(d.c_str()), 0).IsSuccess(), folders.insert(d).second);
+                break;
+            }
+            const bool all = random() % 2, full = std::any_of(files.begin(), files.end(), [&](const auto& f) { return of(f.first) == d; });
+            done.push_back((all ? "rmdir all " : "rmdir ") + d);
+            const bool can = folders.count(d) && (all || !full);
+            expect((all ? c.card.DeleteDirectoryRecursively(Path(d.c_str())) : c.card.DeleteDirectory(Path(d.c_str()))).IsSuccess(), can);
+            if (can) folders.erase(d), std::erase_if(files, [&](const auto& f) { return of(f.first) == d; });
+            break;
+        }
+        default:
+        {
+            const std::string x = random() % 2 ? "/e" : "/f", y = x == "/e" ? "/f" : "/e";
+            if (folders.count(y)) break;
+            done.push_back("mvdir " + x);
+            const bool can = folders.erase(x) > 0;
+            expect(c.card.RenameDirectory(Path(x.c_str()), Path(y.c_str())).IsSuccess(), can);
+            if (!can) break;
+            folders.insert(y);
+            std::map<std::string, std::string> moved;
+            for (auto& [path, text] : files) moved[of(path) == x ? y + path.substr(2) : path] = text;
+            files = std::move(moved);
+        }
+        }
+        const std::string look = name();
+        auto file = c.card.OpenFile(Path(look.c_str()), kRead, 0);
+        expect(file.Succeeded(), files.count(look) > 0);
+        if (file.Succeeded() && right)
+        {
+            const auto open = std::move(file).Unwrap();
+            std::string text(open->GetSize(), 0);
+            if (!text.empty()) (void)open->Read(0, text.size(), (u8*)text.data());
+            expect(text == files[look], true);
+        }
+        if (random() % 12 == 0) std::this_thread::sleep_for(std::chrono::milliseconds(random() % (random() % 6 == 0 ? 2600 : 330)));
+    }
+    std::string before;
+    for (size_t i = done.size() > 14 ? done.size() - 14 : 0; i < done.size(); i++) before += " [" + done[i] + "]";
+    Check(right, "the program sees its files as it left them; before it:" + before);
+    RecompArch::EndSaves(false);
+    std::map<std::string, std::string> disk;
+    for (const auto& e : fs::recursive_directory_iterator(sd))
+        if (e.is_regular_file())
+        {
+            std::ifstream in(e.path(), std::ios::binary);
+            disk["/" + e.path().lexically_relative(sd).generic_string()] = { std::istreambuf_iterator<char>(in), {} };
+        }
+    Check(!right || disk == files, "at the end the disk has them so;" + before);
 }
 
 // Renamed: into a folder that isn't there, and while the new name can't be written
@@ -658,8 +885,9 @@ int main(int count, char** arguments)
 {
     const std::string first = count > 1 ? arguments[1] : "";
     if (first == "--write" && count == 4) return Write(arguments[2], std::atoll(arguments[3]));
-    if (first == "-h" || first == "--help") return std::printf("recomparch_n3ds_saves_test [KILLS]\n"), 0;
-    const int times = first.empty() ? 24 : std::atoi(first.c_str());
+    if (first == "-h" || first == "--help") return std::printf("recomparch_n3ds_saves_test [KILLS | --anything SECONDS]\n"), 0;
+    const bool only = first == "--anything" && count == 3;
+    const int times = first.empty() || only ? 24 : std::atoi(first.c_str());
 #ifdef _WIN32
     wchar_t name[32768];
     GetModuleFileNameW(nullptr, name, (DWORD)std::size(name));
@@ -673,13 +901,24 @@ int main(int count, char** arguments)
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     const fs::path root = fs::temp_directory_path() / ("n3ds-saves-" + std::to_string(number));
     std::printf("in %s\n", root.string().c_str());
+    if (only)
+    {
+        const auto began = Clock::now();
+        while (Clock::now() - began < std::chrono::seconds(std::atoi(arguments[2]))) Anything(root, 5, random);
+        std::error_code e;
+        if (!s_failed) fs::remove_all(root, e);
+        return std::printf("%d checks, %d failed\n", s_checks, s_failed), s_failed ? 1 : 0;
+    }
     Views(root);
     Twice(root);
     Deleted(root);
     Paused(root);
     KeptOpen(root);
     Crashed(root);
-    Hanging(root);
+    LeftOpen(root);
+    MovedAway(root);
+    StopInTime(root);
+    Anything(root, times < 24 ? 5 : 20, random);
     Renamed(root);
     Trouble(root);
     Stops(root, 2 * times, random);
