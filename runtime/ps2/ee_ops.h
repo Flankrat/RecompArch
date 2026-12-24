@@ -774,16 +774,16 @@ EE_FN(div_s) { FD_ = FlagID(s, FDiv(FS_, FT_)); }
 EE_FN(sqrt_s) { FD_ = FlagID(s, FSqrt(FT_)); }
 EE_FN(rsqrt_s) { FD_ = FlagID(s, FRsqrt(FS_, FT_)); }
 EE_FN(mov_s) { FD_ = FS_; }
-EE_FN(abs_s) { FD_ = FlagOU(s, {FS_ & 0x7FFFFFFF, F_OK}); }
-EE_FN(neg_s) { FD_ = FlagOU(s, {FS_ ^ FSIGN, F_OK}); }
+EE_FN(abs_s) { FD_ = FlagOU(s, {FS_ & 0x7FFFFFFF, F_GOOD}); }
+EE_FN(neg_s) { FD_ = FlagOU(s, {FS_ ^ FSIGN, F_GOOD}); }
 // Bigger and smaller compare the bits as signed whole numbers, so denormals keep their order.
 static inline uint32_t FBigger(uint32_t a, uint32_t b)
 {
     const int32_t x = (int32_t)a, y = (int32_t)b;
     return (x < 0 && y < 0) == (x > y) ? b : a;
 }
-EE_FN(max_s) { FD_ = FlagOU(s, {FBigger(FS_, FT_), F_OK}); }
-EE_FN(min_s) { FD_ = FlagOU(s, {FBigger(FS_, FT_) == FS_ ? FT_ : FS_, F_OK}); }
+EE_FN(max_s) { FD_ = FlagOU(s, {FBigger(FS_, FT_), F_GOOD}); }
+EE_FN(min_s) { FD_ = FlagOU(s, {FBigger(FS_, FT_) == FS_ ? FT_ : FS_, F_GOOD}); }
 EE_FN(cvt_w_s) { FD_ = FToInt(FS_); }
 EE_FN(cvt_s_w) { FD_ = FFromInt(FS_); }
 static inline void SetC(State& s, bool c) { s.fcr31 = c ? s.fcr31 | FCR_C : s.fcr31 & ~FCR_C; }
