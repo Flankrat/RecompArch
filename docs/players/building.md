@@ -12,6 +12,7 @@ You build a game once. After that you only press **Play**.
 | Games | On a PC | On an Android phone |
 |---|---|---|
 | GameCube, Wii | a few minutes | a few minutes |
+| Game Boy, NES and other small consoles | often under a minute | not possible yet |
 | Xbox | a few minutes | not possible yet |
 | Xbox 360 | 10 to 30 minutes | about 15 minutes to more than an hour |
 

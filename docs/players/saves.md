@@ -19,6 +19,7 @@ RecompArch copies a game's saves to `save_backups` in the game's folder and keep
 copies. When it does so depends on the console:
 
 * **GameCube and Wii:** right before the game first changes its saves in a session.
+* **Game Boy, NES and the other cartridge consoles, PlayStation:** the same.
 * **Xbox and Xbox 360:** when you start the game, if its saves have changed since the newest copy.
 
 To go back to one:
