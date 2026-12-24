@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// For a program's code library only, which has no C++ library (../ppu_library.h): what ppu_ops.h and ppu_run.h use of <cstddef>.
+#pragma once
+
+#include <stddef.h>
+namespace std
+{
+using size_t = ::size_t;
+}

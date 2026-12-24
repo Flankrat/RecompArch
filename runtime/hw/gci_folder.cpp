@@ -58,8 +58,9 @@ const uint8_t* Newest(const uint8_t* a, bool aValid, const uint8_t* b, bool bVal
 
 std::vector<uint8_t> ReadAll(const fs::path& p)
 {
-    std::ifstream f(p, std::ios::binary);
-    return std::vector<uint8_t>((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    std::vector<uint8_t> bytes;
+    SaveFile_Read(p, bytes);
+    return bytes;
 }
 
 // Two .gci files hold the same save. The first-block field (entry 0x36) only says where the
@@ -71,11 +72,12 @@ bool SameSave(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b)
     return memcmp(a.data(), b.data(), 0x36) == 0 && memcmp(a.data() + 0x38, b.data() + 0x38, a.size() - 0x38) == 0;
 }
 
-// writes a whole file safely: to <name>.tmp, closed and checked, then renamed over the old one
-// (platform/save_file.h; on failure the old file stays and why goes to error)
+// writes a whole file safely: to a new file beside it, closed and checked, then renamed over the old one
+// (platform/save_file.h; on failure the old file stays and why goes to error. When another program has
+// the old file open for too long, the new one stays beside it and Load puts it in its place)
 bool WriteAll(const fs::path& p, const std::vector<uint8_t>& bytes, std::string& error)
 {
-    return SaveFile_Replace(p, bytes, &error);
+    return SaveFile_Replace(p, bytes, &error, { .keep = true });
 }
 }   // namespace
 
@@ -315,6 +317,16 @@ std::vector<File> Folder::Load(std::vector<std::string>& notes)
     std::vector<File> files;
     std::error_code ec;
     if (!fs::is_directory(dir, ec)) return files;
+    std::map<fs::path, fs::path> newer;   // a save another program still has open -> its newer state
+    for (const SaveFileFound& s : SaveFile_RecoverFolder(dir))
+    {
+        if (s.state == SaveFileFound::NotUsed) notUsed.push_back(s.file);
+        else recovered.push_back(s.save);
+        if (s.state == SaveFileFound::Waiting) newer[s.save] = s.file;
+        notes.push_back(PathToUtf8(s.save.filename()) + (s.state == SaveFileFound::Restored  ? ": the save that couldn't be put here last time is in its place now"
+                                                         : s.state == SaveFileFound::Waiting ? ": another program still has it open; its newer state is read from " + PathToUtf8(s.file.filename())
+                                                                                             : ": was changed since; the save that couldn't be put here is " + PathToUtf8(s.file.filename())));
+    }
     std::vector<fs::path> list;
     for (const auto& it : fs::directory_iterator(dir, ec))
     {
@@ -328,7 +340,9 @@ std::vector<File> Folder::Load(std::vector<std::string>& notes)
         std::vector<uint8_t> bytes = ReadAll(p);
         File f;
         std::string why;
-        if (!ParseGci(bytes, f, why))
+        // (contents stays what the file holds, so the next Sync writes the newer state)
+        const auto kept = newer.find(p);
+        if (!ParseGci(kept == newer.end() ? bytes : ReadAll(kept->second), f, why))
         {
             notes.push_back(PathToUtf8(p.filename()) + ": " + why);
             continue;
@@ -460,8 +474,10 @@ void Folder::Sync(const uint8_t* card, size_t size, std::vector<std::string>& no
         {
             notes.push_back("could not write " + PathToUtf8(path) + ": " + why);
             notWritten.push_back(path);
+            failed[key] = path;
             continue;
         }
+        failed.erase(key);
         notes.push_back("saved " + PathToUtf8(path.filename()));
         paths[key] = path;
         contents[key] = std::move(bytes);
@@ -469,11 +485,18 @@ void Folder::Sync(const uint8_t* card, size_t size, std::vector<std::string>& no
     // a save that didn't fit on the card (WriteCard) was never the game's to delete: its file stays.
     // (It used to be removed at the first write, though the note said "left in the folder untouched")
     for (const std::string& key : leftOut) present.insert(key);
+    // a save that couldn't be written and that the game has deleted since doesn't come back at the next start
+    std::erase_if(failed, [&](const auto& f) {
+        if (present.count(f.first)) return false;
+        SaveFile_Forget(f.second);
+        return true;
+    });
     // saves the game deleted (or renamed): remove their files, as Dolphin does
     for (auto it = paths.begin(); it != paths.end();)
     {
         if (present.count(it->first)) { ++it; continue; }
         if (beforeChange) beforeChange();
+        SaveFile_Forget(it->second);
         fs::remove(it->second, ec);
         // (further files that say they are this save would bring it back at the next start)
         auto [from, to] = ignored.equal_range(it->first);
