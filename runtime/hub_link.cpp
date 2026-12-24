@@ -252,8 +252,15 @@ void Thread()
 }
 }   // namespace
 
+static std::atomic<bool> s_started{ false };
+void HubLink_Ended()
+{
+    if (s_started) Platform_ParentSend("@@hub state ended");
+}
+
 void HubLink_Start()
 {
+    s_started = true;
     HubLink_Init();
     LOG_INFO("hub: playing for the hub (commands on the input)");
     std::thread(Thread).detach();

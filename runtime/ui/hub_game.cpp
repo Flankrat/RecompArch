@@ -21,17 +21,20 @@ std::filesystem::path s_data;
 bool s_paused = false;
 // The game's end. Asked by the hub (s_stopping) or begun by the game itself (its Stop hotkey, its
 // window closed); s_ending: it said so ("@@hub state ending", every half second while it saves).
-// It is only ended by force when it has said nothing for a while or takes far too long. Both times
+// It is only ended by force when it has said nothing for a while or takes far too long. That while
+// is long, as a save may still be under way in a process that a full computer doesn't let run; a
+// game that merely hangs is still heard, from another thread, and ends itself after 6 s. s_ended:
+// "@@hub state ended", the end is through and only the process is still there. All these times
 // count what HubGame_Poll sees pass, a quarter second a call at most: a hub that was held up
 // itself, or a computer that slept, doesn't count against the game.
-bool s_stopping = false, s_ending = false;
+bool s_stopping = false, s_ending = false, s_ended = false;
 std::filesystem::path s_playNext;   // Play pressed while the last game ends (HubGame_Play); empty: none
 bool s_again = false;         // Reset or a restart pressed: the same game once more when this one is gone
 uint64_t s_lastPollMs = 0;
 uint32_t s_quietMs = 0, s_endingMs = 0, s_forcedMs = 0;   // since its last word; since the end was asked; since the force (0: none)
 // A console's stop may take 6 s (family/family_core.h kFamilyStopLimitMs), and on a full computer
 // the process itself takes seconds to go after that
-constexpr uint32_t kQuietLimitMs = 5000, kEndingLimitMs = 20000, kGoneLimitMs = 5000;
+constexpr uint32_t kQuietLimitMs = 15000, kEndingLimitMs = 30000, kEndedLimitMs = 5000, kGoneLimitMs = 5000;
 
 void EndBegins()
 {
@@ -65,6 +68,12 @@ void Handle(const std::string& line)
             s_quietMs = 0;
         }
         else if (rest.rfind("refused ", 0) == 0) s_refused = rest.substr(8);
+        else if (rest == "state ended")
+        {
+            EndBegins();
+            s_ending = s_ended = true;
+            s_quietMs = 0;
+        }
         else if (rest.rfind("scan ", 0) == 0) s_scan = rest.substr(5);
         else if (rest == "fullscreen 1" || rest == "fullscreen 0") s_fullscreenRequest = rest.back() == '1';
         else if (rest == "ontop 1" || rest == "ontop 0") s_onTop = rest.back() == '1';
@@ -135,7 +144,7 @@ bool HubGame_Start(const std::filesystem::path& data, std::string& error, const 
         return false;
     }
     s_data = data;
-    s_paused = s_stopping = s_ending = s_again = false;
+    s_paused = s_stopping = s_ending = s_ended = s_again = false;
     s_lastPollMs = Platform_TickMs();
     s_status.clear();
     s_lastEnd.clear();
@@ -197,8 +206,9 @@ void HubGame_Poll()
         s_forcedMs += passed;
         return;
     }
-    if (s_quietMs < kQuietLimitMs && s_endingMs < kEndingLimitMs) return;
-    LOG_WARN("hub: the game didn't end ({:.1f} s, nothing heard for {:.1f} s); ending it", s_endingMs / 1000.0, s_quietMs / 1000.0);
+    if (s_quietMs < (s_ended ? kEndedLimitMs : kQuietLimitMs) && s_endingMs < kEndingLimitMs) return;
+    if (s_ended) LOG_INFO("hub: the game has saved and ended, but its process is still there after {:.1f} s; ending that", s_quietMs / 1000.0);
+    else LOG_WARN("hub: the game didn't end ({:.1f} s, nothing heard for {:.1f} s); ending it", s_endingMs / 1000.0, s_quietMs / 1000.0);
     s_forcedMs = 1;
     Platform_ChildStop(s_child, true);
 }
