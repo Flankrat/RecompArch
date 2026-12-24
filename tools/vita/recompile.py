@@ -92,6 +92,33 @@ def link(modules):
     return calls
 
 
+def pairs(data):
+    """The addresses a program without a relocation list makes with a MOVW and a MOVT (the lower and the upper half of a register, close behind
+    each other, other instructions between them). Bytes that are something else can look so: the finder judges what lies there"""
+    out = set()
+    lows = {}                       # Thumb: register -> (where, value)
+    halves = struct.unpack(f'<{len(data) // 2}H', data[:len(data) & ~1])
+    for at in range(len(halves) - 1):
+        first, second = halves[at], halves[at + 1]
+        if first & 0xFB70 != 0xF240 or second & 0x8000:
+            continue
+        value, to = (first & 15) << 12 | (first >> 10 & 1) << 11 | (second >> 12 & 7) << 8 | second & 255, second >> 8 & 15
+        if not first & 0x80:
+            lows[to] = at, value
+        elif to in lows and at - lows[to][0] <= 32:
+            out.add(value << 16 | lows[to][1])
+    lows = {}
+    for at, (word,) in enumerate(struct.iter_unpack('<I', data[:len(data) & ~3])):
+        if word >> 28 == 15 or word & 0x0FB00000 != 0x03000000:
+            continue
+        value, to = (word >> 16 & 15) << 12 | word & 0xFFF, word >> 12 & 15
+        if not word & 0x00400000:
+            lows[to] = at, value
+        elif to in lows and at - lows[to][0] <= 16:
+            out.add(value << 16 | lows[to][1])
+    return out
+
+
 def find_code(modules, missed=()):
     """-> flow.Program of all of them together"""
     segments, entries, hints, fixed = [], [], set(), False
@@ -102,14 +129,27 @@ def find_code(modules, missed=()):
             if data:
                 segments.append(flow.Segment(base, data, code=part.executable, constant=not part.flags & 2))
         entries += [e.address for e in m.exports] + ([m.start] if m.start else [])
-        fixed |= not m.movable
+        if not m.movable:
+            fixed = True
+            for part, image in zip(parts, m.images):
+                if part.executable:
+                    hints |= pairs(bytes(image[:len(part.data)]))
         # Every address the program holds is in its relocation list. Which of them are functions, the finder sees for itself
         for r in m.relocations:
             if r.kind in _POINTERS and r.to_segment < len(m.bases) and m.executable[r.to_segment]:
                 hints.add(m.bases[r.to_segment] + r.to_offset)
     image = flow.Image(segments)
     certain = [(v & ~1, bool(v & 1)) for v in [*entries, *missed]]
-    return flow.discover(image, [e for e in dict.fromkeys(certain) if image.is_code(e[0])], isa.V7A, pointers=fixed, hints=sorted(hints))
+    entries = [e for e in dict.fromkeys(certain) if image.is_code(e[0])]
+    program = flow.discover(image, entries, isa.V7A, pointers=fixed, hints=sorted(hints))
+    # A thread's function often goes round for ever, and then a compiler needn't save where it would return to. The finder leaves out what only
+    # a pointer says and looks like that: it might be data. Here the program itself names the place as an address of code, so it is believed
+    finder, endless = flow.Finder(image, isa.V7A), []
+    for value in sorted(hints):
+        key = value & ~1, bool(value & 1)
+        if key in program.refused and finder.plausible(*key) is None and finder.endless:
+            endless.append(key)
+    return flow.discover(image, entries + endless, isa.V7A, pointers=fixed, hints=sorted(hints)) if endless else program
 
 
 def recompile(package, out, missed=(), header=HEADER, embed=False):
