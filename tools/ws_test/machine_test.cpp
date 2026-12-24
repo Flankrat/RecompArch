@@ -261,6 +261,34 @@ static void Outputs()
     }
 }
 
+// A program without colours that sets no greys shows something all the same: the four of a palette, from light to dark
+static void Greys()
+{
+    static const uint8_t code[] = {
+        0xFA, 0xFC, 0xB8, 0x00, 0x00, 0x8E, 0xD8, 0x8E, 0xC0,                               // cli / cld / DS = ES = 0
+        0xBF, 0x00, 0x10, 0xB9, 0x00, 0x04, 0xF3, 0xAB,                                     // an empty map at 1000
+        0xBF, 0x00, 0x20, 0xB9, 0x08, 0x00, 0xF3, 0xAB,                                     // tile 0: colour 0
+        0xC7, 0x06, 0x02, 0x10, 0x01, 0x00,                                                 // the second place: tile 1
+        0xB8, 0x33, 0x0F, 0xB9, 0x08, 0x00, 0xF3, 0xAB,                                     // in which colours 0, 1, 2, 3 stand side by side
+        0xB0, 0x02, 0xE6, 0x07, 0xB0, 0x01, 0xE6, 0x00, 0xEB, 0xFE,                         // show it / for ever
+    };
+    Bytes rom = Program(false);
+    std::fill(rom.begin() + 0x30000, rom.begin() + 0x30100, 0xFF);
+    memcpy(&rom[0x30000], code, sizeof code);
+    for (const int model : {WS_COLOR, WS_MONO})
+    {
+        const char* why = nullptr;
+        WsMachine* m = ws_machine_new(rom.data(), rom.size(), nullptr, 0, model, &why);
+        CHECK(m != nullptr, "greys: %s", why ? why : "?");
+        if (!m) return;
+        for (int k = 0; k < 4; k++) ws_machine_frame(m, 0);
+        const uint16_t* p = ws_machine_picture(m) + 224 * 3;
+        CHECK(!ws_machine_in_colour(m) && p[0] == 0xFFF && p[8] == p[0] && p[10] < p[8] && p[12] < p[10] && p[14] < p[12] && p[14] == 0,
+              "model %d: %03X | %03X %03X %03X %03X", model, p[0], p[8], p[10], p[12], p[14]);
+        ws_machine_free(m);
+    }
+}
+
 // A part handed in without a name or without its bytes is left out, not read
 static void OddParts()
 {
@@ -306,6 +334,7 @@ int main(int argc, char** argv)
     StiShadow();
     SpriteCount();
     Outputs();
+    Greys();
     BadFiles();
     printf("%d of %d checks passed\n", g_done - g_bad, g_done);
     if (g_bad) return 1;

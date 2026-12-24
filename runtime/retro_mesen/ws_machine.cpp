@@ -364,6 +364,13 @@ WsConsole::WsConsole(const uint8_t* file, size_t length, const std::map<string, 
         _memory->InternalWritePort(0x60, 0x80, false);
     _memory->InternalWritePort(0xA0, (uint8_t)(1 | (head[12] & 0x0C)), false);
     _memory->InternalWritePort(0x14, 1, false);
+    // Greys for a program that sets none of its own, or it would show an empty screen. Not the start-up program's numbers, which
+    // nobody here has looked at: ours are the plainest ones, 8 of the 16 shades and 4 of these in every palette, evenly apart.
+    static const uint8_t shades[8] = {0, 2, 4, 6, 9, 11, 13, 15}, four[4] = {0, 2, 5, 7};
+    for (uint16_t k = 0; k < 4; k++)
+        _memory->InternalWritePort(0x1C + k, shades[k * 2] | shades[k * 2 + 1] << 4, false);
+    for (uint16_t k = 0; k < 32; k++)
+        _memory->InternalWritePort(0x20 + k, four[k % 2 * 2] | four[k % 2 * 2 + 1] << 4, false);
 #ifndef WS_MESEN_CPU
     _cpu->Wire(_ppu.get(), _dma.get(), _rom);
 #endif
