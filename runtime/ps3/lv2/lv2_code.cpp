@@ -2,6 +2,7 @@
 // Loading a program's compiled code from its library (../ppu/ppu_library.h).
 #include "lv2.h"
 
+#include "../../platform/library_check.h"
 #include "../../platform/utf8_path.h"
 #include "../ppu/ppu_library.h"
 
@@ -48,6 +49,12 @@ uint32_t Crc32(const std::vector<uint8_t>& bytes) // as zip files have it
 bool LoadCode(const std::filesystem::path& library, const std::vector<uint8_t>& program, std::string& why)
 {
     const std::filesystem::path file = std::filesystem::absolute(library);
+    // (Linux' loader takes a library cut short without a word: library_check.h)
+    if (const std::string problem = LibraryFile_Problem(file); !problem.empty())
+    {
+        why = "The game's code (" + PathShown(file) + ") is damaged: " + problem + ". Build the game again.";
+        return false;
+    }
 #ifdef _WIN32
     const HMODULE loaded = LoadLibraryW(file.c_str());
     const auto get = loaded ? reinterpret_cast<PpuLibraryGet>(reinterpret_cast<void*>(GetProcAddress(loaded, PPU_LIBRARY_GET))) : nullptr;
