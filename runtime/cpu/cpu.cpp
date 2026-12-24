@@ -7,6 +7,7 @@
 #include "../config.h"
 #include "../log.h"
 #include "../kernel/memory.h"
+#include "../kernel/pause_gate.h"
 #include "../kernel/threads.h"
 #include "../region.h"
 #include "../platform/platform.h"
@@ -1974,7 +1975,7 @@ std::atomic<bool> g_pauseRequested{ false };
 
 void Cpu_PauseIfRequested()
 {
-    const bool pauseAsked = g_pauseRequested.load();
+    const bool pauseAsked = Pause_Holds();
     if (pauseAsked)
     {
         // the guest clock stands still for the whole wait: note it now, put it back afterwards
@@ -1982,7 +1983,7 @@ void Cpu_PauseIfRequested()
         LOG_INFO("pause requested: the game thread waits");
         for (;;)
         {
-            if (!g_pauseRequested.load()) break;
+            if (!Pause_Holds()) break;
             Platform_SleepMs(20);
         }
         Timebase_Set(timeBaseAtPause);
