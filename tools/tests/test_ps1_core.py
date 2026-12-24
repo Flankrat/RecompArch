@@ -88,8 +88,8 @@ HI_LO = (PRODUCT >> 32 ^ PRODUCT) & 0xFFFFFFFF
 # program: (frames to run, what it leaves, picture size). None: only "the same both ways"
 PROGRAMS = {
     # two pixels each: the background, a rectangle, the triangle's middle, the see-through rectangle on it, the texture's
-    # first two texels (a hole and 0x8061), background again, the copied rectangle, texture below; the DMA is done, its last shape; the stopped list's channel, its place
-    'picture': (30, [0x20802080, 0x7FFF7FFF, None, None, None, 0x20802080, None, None, 0, 0x7C1F7C1F, 4, 1], '350x240'),
+    # first two texels (a hole and 0x8061), background again, the copied rectangle, texture below; the DMA is done, its last shape; 24 shapes in blocks of 1, 4, 5, 8, 16 words; the stopped list's channel, its place
+    'picture': (200, [0x20802080, 0x7FFF7FFF, None, None, None, 0x20802080, None, None, 0, 0x7C1F7C1F, 24, 24, 24, 24, 24, 4, 1], '350x240'),
     # RTPS by hand: 110, 220, 2000; depth; 160 + 110 * 256 / 2000 and 120 + 220 * 256 / 2000; no flags; NCLIP; two words; zeros
     'geometry': (5, [110, 220, 2000, 2000, 148 << 16 | 174, 0, 5000, 200 << 16 | 100, 1000, 15], None),
     # the pad's answers (nothing, nothing, then frame * 111h pressed), five blanks, timer ticks, undisturbed; the second pad (frame * 1003h)
