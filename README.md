@@ -52,9 +52,8 @@ These are in the hub and can be played:
 | PlayStation 3 | New and experimental, **homebrew only**: readable program files (`.elf`). Commercial games don't run. [What works and what doesn't](docs/players/consoles/playstation-3.md) | Windows, Linux |
 | PS Vita | New and experimental, **homebrew only**: `.vpk` files, no recipe and no system files needed. Bought games don't run. | Windows, Linux |
 
-The rest are still in progress, and the hub doesn't offer them yet. Homebrew runs in our tests on
-the Nintendo DS, WonderSwan, TurboGrafx-16, Saturn, PSP and Wii U. The PS2 is further back: it runs
-small test programs. The 3DS can read a game file and translate its code, but isn't in the program yet.
+Others are still in progress, and the hub doesn't offer them yet. Those that are in the program already
+are marked "hidden until finished" in the [table of cores](#one-core-per-console-family) further down.
 
 ## Platforms
 
