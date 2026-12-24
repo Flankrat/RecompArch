@@ -267,6 +267,9 @@ CUTS = [
     ('Core/MIPS/InterpreterVFPU.cpp', '\t\tint seed = VI(vd);', '\t\tint seed', '\t\tint seed = VI(_VS);     // RecompArch\n'),
     ('Core/MIPS/InterpreterVFPU.cpp', '\t\t\t\t\tmips->vfpuCtrl[imm - 128] = R(rt) & mask;', '\t\t\t\t\tmips->vfpuCtrl[imm', '\t\t\t\t\tmips->vfpuCtrl[imm - 128] = imm - 128 >= VFPU_CTRL_RCX0 ? (R(rt) & 0xFFFFF) | 0x3F800000 : R(rt) & mask;     // RecompArch\n'),
     ('Core/MIPS/InterpreterVFPU.cpp', '\t\t\t\tmips->vfpuCtrl[imm] = VI(vs) & mask;', '\t\t\t\tmips->vfpuCtrl[imm', '\t\t\t\tmips->vfpuCtrl[imm] = imm >= VFPU_CTRL_RCX0 ? (VI(vs) & 0xFFFFF) | 0x3F800000 : VI(vs) & mask;     // RecompArch\n'),
+    #     vrot looked for its angle among four places of the result, also those a pair or triple doesn't have; they are 0,
+    #     which is register S000: an angle from there gave a cosine of 1 (a free ray tracer's picture showed it)
+    ('Core/MIPS/InterpreterVFPU.cpp', '\t\t\tbool written = false;', '\t\t\tfor (int i = 0;', '\t\t\tbool written = false;\n\t\t\tfor (int i = 0; i < GetNumVectorElements(sz); i++) {     // RecompArch\n'),
     # --- the game's recompiled code (families/psp/compiled.cpp): our loop in place of the interpreter's, and it hears of every
     #     module that is loaded and of all new code
     ('Core/MIPS/MIPS.cpp', '#include "Core/MIPS/Interpreter.h"', '#include', '#include "Core/MIPS/Interpreter.h"\n#include "compiled.h"\n'),
