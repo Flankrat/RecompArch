@@ -989,7 +989,10 @@ if(WIN32 OR LINUX)
         # recomparch_retro_test: the kit the small consoles share (runtime/retro), by itself
         add_executable(recomparch_retro_test tools/retro_test/main.cpp runtime/retro/retro_code.c)
         target_link_libraries(recomparch_gb_family_test PRIVATE recomp_gameboy recomp_sameboy_core)
-        foreach(t recomparch_gb_family_test recomparch_retro_test)
+        # recomparch_save_rest_test: the same kit on a made-up console that is stopped, reset or ended in the middle of a save
+        add_executable(recomparch_save_rest_test tools/save_rest_test/main.cpp)
+        target_link_libraries(recomparch_save_rest_test PRIVATE recomp_retro)
+        foreach(t recomparch_gb_family_test recomparch_retro_test recomparch_save_rest_test)
             target_include_directories(${t} PRIVATE runtime)
             if(MSVC_FRONTEND)
                 target_compile_options(${t} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/EHsc /utf-8 /std:c++latest>)
@@ -998,7 +1001,7 @@ if(WIN32 OR LINUX)
                 target_link_libraries(${t} PRIVATE pthread dl)
             endif()
         endforeach()
-        set_target_properties(recomparch_gb_test recomparch_gb_family_test recomparch_retro_test PROPERTIES
+        set_target_properties(recomparch_gb_test recomparch_gb_family_test recomparch_retro_test recomparch_save_rest_test PROPERTIES
                               RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                               RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                               RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})

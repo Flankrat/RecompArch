@@ -126,6 +126,8 @@ public:
         m_card[1].assign(data.begin() + PS1_CARD_SIZE, data.end());
         m_mark++;
         PutCards();
+        // (a file of one card: what the game has in the second slot now isn't in it)
+        if (m_open && m_card[1].empty() && !m_fresh.empty()) ps1_machine_card_put(1, m_fresh.data());
     }
 
 private:
@@ -135,7 +137,12 @@ private:
         m_open = !why;
         m_seconds = m_pal ? 1 / 50.0 : 1 / 60.0;
         if (why) error = std::string("The game can't be started: ") + why + ".";
-        else PutCards();
+        else
+        {
+            m_fresh.assign(ps1_machine_card_here(1) ? PS1_CARD_SIZE : 0, 0);
+            for (uint32_t n = 0; n < m_fresh.size() / 128; n++) ps1_machine_card_sector(1, n, m_fresh.data() + n * 128, false);
+            PutCards();
+        }
         return m_open;
     }
     void Close()
@@ -190,6 +197,7 @@ private:
     static Ps1Console* s_running;
     const RaHost* m_host = nullptr;
     std::vector<uint8_t> m_file, m_card[2];   // (the cards: empty until the game or a save writes one)
+    std::vector<uint8_t> m_fresh;             // the second slot's card as the console makes it, formatted and empty (no slot: nothing)
     const Ps1Library* m_code = nullptr;
     std::vector<uint32_t> m_pixels;
     RetroPicture m_picture;
