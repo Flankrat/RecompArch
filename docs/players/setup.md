@@ -16,6 +16,7 @@ finding any of those.
 | Xbox | An ISO, or an extracted disc folder (pick its `default.xbe`) | None |
 | Xbox 360 | An ISO, or an extracted disc folder (pick its `default.xex`) | The Xbox 360 executable key, only if the game's program is encrypted |
 | Game Boy, Game Boy Color | A ROM file (GB, GBC) | None |
+| Game Boy Advance | A ROM file (GBA) | None |
 | Genesis | A ROM file (MD, GEN, BIN) | None |
 | NES | A ROM file (NES) | None |
 
@@ -97,6 +98,10 @@ time, to store its program that way. More in the [Xbox 360 guide](consoles/xbox-
 ### Game Boy, NES, Genesis and other cartridge consoles
 
 Just the ROM file. No BIOS, no key.
+
+That goes for the **Game Boy Advance** too: RecompArch brings its own stand-in for the BIOS. (The GBA BIOS
+file under [GameCube](#gamecube) is only for the Integrated GBA in a GameCube controller port.) Link cable
+play, the e-Reader, and the tilt and light sensors a few cartridges have don't work yet.
 
 **NES** cartridges came with many different boards inside, and RecompArch knows the common ones and a good
 number of rare ones. A game on a board it doesn't know installs, but says so when you press **Play**

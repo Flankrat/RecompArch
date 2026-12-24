@@ -565,13 +565,14 @@ void XboxSection()
     static const bool any = [] {
         for (size_t i = 0; i < kGameCount; i++)
             if (Game_IsExternal(kGames[i])) return true;
-        return AppInfo::kHasGameBoy || AppInfo::kHasGenesis || playStation || nes || nds || !library.empty();
+        return AppInfo::kHasGameBoy || AppInfo::kHasGba || AppInfo::kHasGenesis || playStation || nes || nds || !library.empty();
     }();
     if (!any) return;
     // the heading names the small consoles that are shown: "Xbox 360, Xbox, Game Boy, NES, Genesis and PlayStation games"
     static const std::string heading = [] {
         std::vector<std::string> names = { "Xbox 360", "Xbox" };
         if (AppInfo::kHasGameBoy) names.push_back("Game Boy");
+        if (AppInfo::kHasGba) names.push_back("Game Boy Advance");
         if (nes) names.push_back("NES");
         if (AppInfo::kHasGenesis) names.push_back("Genesis");
         if (playStation) names.push_back("PlayStation");

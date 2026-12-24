@@ -155,7 +155,8 @@ int main()
 #endif
     CHECK(!PlayStationShown() && !Rom_IsFile("Star Catcher (World).psexe") && Rom_IsFile("Sky Quest.gb"));
     CHECK(Shown("nes") && Rom_IsFile("Own Game (World).nes"));
-    CHECK(Rom_Endings() == WithLibraries({ "gb", "gbc", "nes", "md", "gen", "bin" }, false));   // (what the file dialogs offer)
+    CHECK(Shown("gba") && Rom_IsFile("Own Game (World).gba"));
+    CHECK(Rom_Endings() == WithLibraries({ "gb", "gbc", "gba", "nes", "md", "gen", "bin" }, false));   // (what the file dialogs offer)
     CHECK(!Rom_IsFile("Star Catcher (World).nds"));   // (the DS is unfinished too: nothing can be touched in the hub yet)
 #ifdef _WIN32
     _putenv_s("RECOMP_UNFINISHED_CONSOLES", "1");
@@ -164,7 +165,7 @@ int main()
 #endif
     CHECK(PlayStationShown() && Rom_IsFile("Star Catcher (World).psexe") && Rom_IsFile("Star Catcher (World).nds"));
     CHECK(Shown("nes") && Rom_IsFile("Own Game (World).nes"));
-    CHECK(Rom_Endings() == WithLibraries({ "gb", "gbc", "nes", "md", "gen", "bin", "psexe", "ps-exe", "nds" }, true));
+    CHECK(Rom_Endings() == WithLibraries({ "gb", "gbc", "gba", "nes", "md", "gen", "bin", "psexe", "ps-exe", "nds" }, true));
     EveryConsole();
     fs::remove_all(hub, ec);
     fs::create_directories(hub / "files", ec);
@@ -197,6 +198,21 @@ int main()
     CHECK(!Rom_IsId("GBAE01") && !Rom_IsId("GB1234567") && !Rom_IsId("GB1234567g") && !Rom_IsId(""));
     CHECK(Install_GameId(plain) == id && Install_GameTitle(plain) == "The Sky Quest - Part 2");
     CHECK(Install_GameId(bad).empty() && !Install_OpenError(bad).empty() && Install_OpenError(plain).empty());
+
+    // ---- the Game Boy Advance: the fixed byte and the checksum; an empty picture area is no fault
+    std::vector<uint8_t> gba(0x400);
+    std::memcpy(&gba[0xA0], "OWN GAME", 8);
+    gba[0xB2] = 0x96;
+    for (int i = 0xA0; i < 0xBD; i++) gba[0xBD] = (uint8_t)(gba[0xBD] - gba[i]);
+    gba[0xBD] = (uint8_t)(gba[0xBD] - 0x19);
+    CHECK(Rom_IsFile(Put(hub / "files" / "Own Advance Game (World).gba", gba)));
+    CHECK(Rom_Read(hub / "files" / "Own Advance Game (World).gba", rom, error) && rom.title == "Own Advance Game" && !std::strcmp(rom.console->console, "gba"));
+    CHECK(rom.id.size() == 11 && rom.id.compare(0, 3, "GBA") == 0 && Rom_IsId(rom.id) && !std::strcmp(rom.console->family, "advance"));
+    CHECK(!rom.console->unfinished && rom.console->pads == 1);
+    gba[0xA3] ^= 1;
+    CHECK(!Rom_Read(Put(hub / "files" / "changed.gba", gba), rom, error) && error.find("Game Boy Advance game") != std::string::npos);
+    gba.resize(0xBF);
+    CHECK(!Rom_Read(Put(hub / "files" / "cut.gba", gba), rom, error));
 
     // ---- the NES: a file with its mark, as long as its header says
     std::vector<uint8_t> nes(16 + 0x8000, 1);

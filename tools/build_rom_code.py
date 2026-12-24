@@ -34,6 +34,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TOOLS)
 sys.path.insert(0, TOOLS)
+from gameboy import gba_build  # noqa: E402
 
 
 def game_boy(rom, out_dir, missed):
@@ -118,6 +119,7 @@ CORES = {
         'files': ('tools/gameboy/gb_recomp.py', 'tools/gameboy/sm83.py', 'runtime/gameboy/gbr_abi.h',
                   'runtime/retro/retro_abi.h'),
     },
+    'core_gba': gba_build.CORE,
     'core_nes': {
         'recompile': nes,
         'header': 'retro_mesen/nes_game.h',
