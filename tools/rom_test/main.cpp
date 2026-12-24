@@ -116,9 +116,13 @@ static std::vector<std::string> Words(const char* text)
 // The endings of the consoles in the program, then those of the consoles whose family is a library (install/library_consoles.h)
 static std::vector<std::string> WithLibraries(std::vector<std::string> endings, bool unfinished)
 {
+    bool discs = false;   // (one that takes discs brings the images' endings, behind all others)
+    for (size_t i = 0; const LibraryConsole* c = LibraryConsole_At(i); i++) discs = discs || (c->rom.disc && (unfinished || !c->rom.unfinished));
     for (size_t i = 0; const LibraryConsole* c = LibraryConsole_At(i); i++)
         for (const std::string& e : Words(c->rom.extensions))
             if ((unfinished || !c->rom.unfinished) && std::find(endings.begin(), endings.end(), e.substr(1)) == endings.end()) endings.push_back(e.substr(1));
+    for (const char* e : { "cue", "gdi", "chd", "cso", "zso", "iso", "bin", "img" })
+        if (discs && std::find(endings.begin(), endings.end(), e) == endings.end()) endings.push_back(e);
     return endings;
 }
 
@@ -145,6 +149,8 @@ static void EveryConsole()
         if (c->rom.starts) CHECK(!c->rom.starts(nothing, 0) && !c->rom.starts(nothing, 4) && !c->rom.starts(nothing, sizeof(nothing)));
     }
 }
+
+void DiscsAndFolders(const fs::path& hub, int& checks, int& failed);   // sets.cpp
 
 int main()
 {
@@ -623,6 +629,8 @@ int main()
             CHECK(!Rom_Read(Put(hub / "files" / "Other.elf", not_it), dc, error) || std::strcmp(dc.console->console, "dc"));
         }
     }
+
+    DiscsAndFolders(hub, s_checks, s_failed);
 
     // ---- the check, and what a reinstall must not do
     std::string problem;

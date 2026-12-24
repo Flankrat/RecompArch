@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-// Games that are one file: the small consoles' cartridges (Game Boy...), where GameCube, Wii and
-// Xbox games are discs. A console is one row of the table in rom_games.cpp: its names, its file
+// The small consoles' games: most are one file, a cartridge (Game Boy...) or a program; some consoles
+// have discs or game folders (rom_sets.h). A console is one row of the table in rom_games.cpp: its names, its file
 // endings and how its games are told from other files; a console whose family is a library beside
 // the program has its row in library_consoles.h. Installing, checking, listing, building and
 // starting such games work the same for all of them, from that row.
@@ -15,6 +15,7 @@
 //   rom.bin                  the game file, unchanged (kRetroGameFile)
 //   recomparch_release.txt   the ID, then "console", "title" and "region" lines
 //   disc/source_image.txt    where the file was
+// A disc or a folder has its files there instead of rom.bin (rom_sets.h); its ID is made from them.
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -23,9 +24,14 @@
 #include <vector>
 
 struct GameInfo;
+struct DiscSource;   // disc/disc_image.h
+struct RomDisc;      // rom_disc.h
+struct RomSet;       // rom_sets.h
 
 // The game file's name in an install, whatever the console (retro_family.cpp opens it)
 inline constexpr const char* kRetroGameFile = "rom.bin";
+// A disc's main program there, for the build step
+inline constexpr const char* kRomProgramFile = "program.bin";
 
 inline constexpr size_t kRomStart = 0x200;
 // The largest file of most of these consoles, and as much of a larger one as `recognise` gets to see
@@ -59,6 +65,13 @@ struct RomConsole
     // "": its family is in this program. Else the library beside the program that holds it, without its ending
     // ("recomparch_saturn"; library_consoles.h)
     const char* library = "";
+    // For a console with discs: whether this is one of its discs, by what is on it, and then what it holds (rom_disc.h).
+    // nullptr: it takes none
+    bool (*disc)(DiscSource& disc, RomDisc& out) = nullptr;
+    // For a console whose games can be folders of files: how many folders up from this file, which is one of its games' main
+    // files, the game's own folder is: 1 the one it lies in. 0: the file is the whole game. Everything in that folder is
+    // installed, so more than 0 only if it surely belongs to the game
+    int (*folder)(const std::filesystem::path& file) = nullptr;
 };
 // The consoles this program plays (null past the last one). Unfinished ones are left out, so the hub neither offers nor
 // lists them, unless RECOMP_UNFINISHED_CONSOLES=1 is set (for tests and the lanes' own runs)
@@ -78,11 +91,12 @@ struct RomInfo
     const RomConsole* console = nullptr;
 };
 // Whether the file is named like one of these consoles' games. Only where other files have that ending
-// too are its first bytes looked at.
+// too are its first bytes looked at. Discs: rom_sets.h RomSet_IsDisc.
 bool Rom_IsFile(const std::filesystem::path& file);
 // Reads a game file; false with why it isn't one. Only its first kRomWhole bytes are ever in memory: the rest is read
 // through for the ID and forgotten. contents (may be null): the file, or nothing when it is larger than that (Rom_Copy).
-bool Rom_Read(const std::filesystem::path& file, RomInfo& out, std::string& error, std::vector<uint8_t>* contents = nullptr);
+// set (may be null): the files of a disc or a game folder (then contents stays empty), or none
+bool Rom_Read(const std::filesystem::path& file, RomInfo& out, std::string& error, std::vector<uint8_t>* contents = nullptr, RomSet* set = nullptr);
 // For a file that nothing here could open: what it is, or which file to take instead, as a sentence without its full stop, if
 // one of the consoles that are shown knows (RomConsole::instead by its first 2 KB, LibraryConsole::otherFiles by its ending), or if it is a PlayStation's disc;
 // else "". Only the start is read, so the file may be a disc's image of any size.
@@ -117,3 +131,7 @@ struct RomFullCheck
 };
 bool Rom_CheckInstall(const std::filesystem::path& data, const std::string& id, bool& missing, std::string& problem,
                       const RomFullCheck* full = nullptr);
+// The file of an install that the console's family opens: rom.bin, or a disc's image or a folder's main file; and the one its
+// build step gets, which for a disc is its main program
+std::filesystem::path Rom_MainFile(const std::filesystem::path& data);
+std::filesystem::path Rom_ProgramFile(const std::filesystem::path& data);

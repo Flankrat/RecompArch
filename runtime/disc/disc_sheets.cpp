@@ -22,6 +22,11 @@ std::string Upper(std::string s)
     return s;
 }
 
+void AddOnce(std::vector<fs::path>& files, const fs::path& file)
+{
+    if (std::find(files.begin(), files.end(), file) == files.end()) files.push_back(file);
+}
+
 // Text out of the sheet for a message: short, and always UTF-8
 std::string Shown(const std::string& s)
 {
@@ -239,8 +244,16 @@ Layout OpenCue(const fs::path& path)
     }
     if (tracks.empty()) throw Error("The CUE sheet has no tracks.");
     std::vector<std::shared_ptr<Bytes>> files;
-    for (const std::string& name : names) files.push_back(OpenFile(Beside(path, name)));
-    return LayOut(tracks, files, names);
+    std::vector<fs::path> found;
+    for (const std::string& name : names)
+    {
+        const fs::path file = Beside(path, name);
+        files.push_back(OpenFile(file));
+        AddOnce(found, file);
+    }
+    Layout out = LayOut(tracks, files, names);
+    out.files = std::move(found);
+    return out;
 }
 
 // One line for each track: number, first sector, 0 (sound) or 4 (data), bytes of a sector, file, where it begins in the file
@@ -263,7 +276,9 @@ Layout OpenGdi(const fs::path& path)
             throw Error("The GDI file has a line this program does not understand (track " + std::to_string(k) + ").");
         if (number != k) throw Error("The GDI file's tracks are not in order.");
         Extent e;
-        e.bytes = OpenFile(Beside(path, w[4]));
+        const fs::path file = Beside(path, w[4]);
+        e.bytes = OpenFile(file);
+        AddOnce(out.files, file);
         e.first = start;
         e.count = offset < e.bytes->size() ? (e.bytes->size() - offset) / size : 0;
         e.offset = offset;
