@@ -235,9 +235,7 @@ constexpr RomConsole kConsoles[] = {
     // (programs only, .psexe and .ps-exe: the hub can't install a disc yet)
     { "ps1", "PlayStation", "core_ps1", "ps1", "PSX", ".psexe .ps-exe", 2, { 0.45f, 0.55f, 0.75f }, IsPlayStation, false,
       nullptr, nullptr, nullptr, kRomWhole, "", kPlayStationButtons },
-    // (unfinished: hidden in the hub until its games have run there at full speed, and its saves are written when the hub
-    // is closed. Its code library: tools/build_rom_code.py core_nds)
-    { "nds", "Nintendo DS", "core_nds", "nds", "NDS", ".nds", 1, { 0.80f, 0.80f, 0.85f }, IsNds, true, nullptr, nullptr, NdsRefuse,
+    { "nds", "Nintendo DS", "core_nds", "nds", "NDS", ".nds", 1, { 0.80f, 0.80f, 0.85f }, IsNds, false, nullptr, nullptr, NdsRefuse,
       nds_file::kLargest, "", kDsButtons },
 #endif
     {},
