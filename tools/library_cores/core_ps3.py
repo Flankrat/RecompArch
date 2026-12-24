@@ -25,8 +25,10 @@ def build(job):
 
 
 def files():
-    """Everything the result depends on."""
-    ours = [ROOT / "tools" / "build_game_dll.py", ROOT / "runtime" / "cpu" / "game_dll_stack_probe.h", *(ROOT / "tools" / "ps3" / f"{n}.py" for n in TOOLS),
+    """Everything the result depends on, but for runtime/cpu/game_dll_stack_probe.h (__chkstk): that one is the GameCube and
+    Wii games' and in every kit for them (stage_build_kit.py; test_build_kit.py counts it there). If it ever changes what
+    it does, kPpuLibraryVersion goes up, so that games are built again."""
+    ours = [ROOT / "tools" / "build_game_dll.py", *(ROOT / "tools" / "ps3" / f"{n}.py" for n in TOOLS),
             *(p for p in (ROOT / "runtime" / "ps3" / "ppu").rglob("*") if p.is_file() and p.name != "ppu_run.cpp")]
     return sorted(p.relative_to(ROOT).as_posix() for p in ours)
 
