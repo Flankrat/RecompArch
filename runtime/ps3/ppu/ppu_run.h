@@ -66,6 +66,7 @@ constexpr uint32_t kPpuNativeFirst = 0xFFF80000, kPpuNativeLast = 0xFFFEFFFF;
 extern void (*g_ppu_native)(Ppu& c);
 
 extern std::atomic<uint64_t> g_ppu_interpreted; // instructions interpreted so far
+extern void (*g_ppu_missed)(uint32_t address);  // if set: told each time interpreting begins, and where
 
 inline bool TrapStrikesHere(const Ppu& c, uint32_t i) // tw, td, twi, tdi
 {

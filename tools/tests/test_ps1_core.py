@@ -88,8 +88,8 @@ HI_LO = (PRODUCT >> 32 ^ PRODUCT) & 0xFFFFFFFF
 # program: (frames to run, what it leaves, picture size). None: only "the same both ways"
 PROGRAMS = {
     # two pixels each: the background, a rectangle, the triangle's middle, the see-through rectangle on it, the texture's
-    # first two texels (a hole and 0x8061), background again, the copied rectangle, texture below
-    'picture': (30, [0x20802080, 0x7FFF7FFF, None, None, None, 0x20802080, None, None], '350x240'),
+    # first two texels (a hole and 0x8061), background again, the copied rectangle, texture below; the DMA is done, its last shape; the stopped list's channel, its place
+    'picture': (30, [0x20802080, 0x7FFF7FFF, None, None, None, 0x20802080, None, None, 0, 0x7C1F7C1F, 4, 1], '350x240'),
     # RTPS by hand: 110, 220, 2000; depth; 160 + 110 * 256 / 2000 and 120 + 220 * 256 / 2000; no flags; NCLIP; two words; zeros
     'geometry': (5, [110, 220, 2000, 2000, 148 << 16 | 174, 0, 5000, 200 << 16 | 100, 1000, 15], None),
     # the pad's answers (nothing, nothing, then frame * 111h pressed), five blanks, timer ticks, undisturbed; the second pad (frame * 1003h)
@@ -110,7 +110,7 @@ PROGRAMS = {
     # opened, written, a sector, its time, right; the end; a cut chain; a size that can't be; a worn out sector; blocks apart; code; the scratchpad
     'badcards': (200, [2, 1024, 1, 1, 1, 128, -1, 0x16, -1, 0x10, 0, -1, 0x10, -1, 128, -1, 0x10, -1, 0x16, 256, 1, 1, 1, 1, 1, 1, 256, 1, 1, 1, 1, 2,
                        1, 0x434D, 0x1000FFFF, 0x1000FFFF, 1, 0x1000FFFF, 1, 1, 1, 0x1000FFFF, 0], None),
-    'interrupts': (60, [4, 0x20, 1, 1, 1, 0, 1, 0, 1, 0x155, 1, 0, 20, 20, 10, 0x447A3, 1, 21, 0, 1, 1, 0, 0x1F24, 0x1F1C, 8], None),
+    'interrupts': (60, [4, 0x20, 1, 1, 1, 0, 1, 0, 1, 0x155, 1, 0, 20, 20, 10, 0x447A3, 1, 21, 0, 1, 1, 0, 0x1F24, 0x1F1C, 8, 1, 1, 0, 2, 1, 0, 3], None),
     # the same program with a disc that has no region letters
     'unmarked': (60, [3, 2, 3, 2, 3, 5, 0x80], None),
     'corners': (60, [5 * 1500 + 50, 11, 12, 13, 14, 6, 110, 210, 15, 0xFFFFFF, 510, 0, 0, 0xFFFFFF, 0, 7, 0, 16, 17, 5 << 16 | 77, 0x56781234, 77, 1, 1, 1, 1, 0x345678, 0x345678, 0x5678, 0x78, 0x5678, 0x78,
@@ -310,8 +310,8 @@ class Core(unittest.TestCase):
             want = [w if w is None else w & 0xFFFFFFFF for w in want]
             self.assertEqual([w if w is None else n for n, w in zip(numbers, want)] + numbers[len(want):], want)
         if name == 'timing':
-            # compiled code takes the interpreter's time (a few cycles: a load in the slot of a return overlaps what comes next, which compiled code does not count)
-            self.assertEqual((len(numbers), numbers[-1], info['interpreted']), (28, 1, '0'))
+            # compiled code takes the interpreter's time, but for a few cycles
+            self.assertEqual((len(numbers), numbers[-1], info['interpreted']), (41, 1, '0'))
             self.assertEqual([n for n, (a, b) in enumerate(zip(numbers, other)) if abs(a - b) > 6], [], (numbers, other))
         else:
             self.assertEqual(numbers, other)

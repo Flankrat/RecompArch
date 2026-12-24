@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "build_notes.h"
 #include "hot_code.h"
 #include "ppc_context.h"
 #include "cpu.h"
@@ -10,6 +11,7 @@
 #include "../kernel/pause_gate.h"
 #include "../kernel/threads.h"
 #include "../region.h"
+#include "../version.h"
 #include "../platform/platform.h"
 
 #include "../install/releases.h"
@@ -1556,6 +1558,14 @@ static void SaveModuleDump(uint8_t* base, uint32_t addr)
     done = true;
     namespace fs = std::filesystem;
     fs::path dir = Platform_UserDir() / "module_dump" / Region_Current().gameId;
+    const std::string made = BuildNotes_DumpMade(addr, g_version);
+    if (BuildNotes_DumpUnused(dir, made))
+    {
+        // (saving it again would only make the hub ask for that build again)
+        LOG_INFO("code loaded at run time ({:08x}) stays interpreted: a build couldn't use the memory dump saved for it "
+                 "(module_dump/{}/unused.txt)", addr, Region_Current().gameId);
+        return;
+    }
     std::error_code ec;
     fs::create_directories(dir, ec);
     bool mem2 = addr >= 0x90000000;
@@ -1571,7 +1581,8 @@ static void SaveModuleDump(uint8_t* base, uint32_t addr)
         fprintf(f, "Code this release loads while running (at %08x) isn't recompiled in this build, so it\n"
                    "runs in the slower interpreter. This folder holds what the build needs to fix that:\n"
                    "build the game's code again (the launcher's \"Build it again\"; tools/build_game_code.py)\n"
-                   "and it is picked up automatically (this file then becomes included.txt).\n", addr);
+                   "and it is picked up automatically (this file then becomes included.txt, or unused.txt\n"
+                   "if the build can't use it).\n%s\n", addr, made.c_str());
         fclose(f);
     }
     LOG_WARN("code loaded at run time ({:08x}) isn't recompiled for this release; saved {} for the next build "
