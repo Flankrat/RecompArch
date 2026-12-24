@@ -679,6 +679,27 @@ The processor starts with MesenCE's power-on register values; the ports are set 
 (it holds the grey palette the start-up program leaves) is never downloaded; facts about the start state were looked up in it. Its
 start-up programs are never downloaded or used.
 
+### The TurboGrafx-16 / PC Engine as a whole (in development, `runtime/retro_mesen/pce_*`, `runtime/huc6280/`, `tools/huc6280/`, `tools/pce/`)
+
+The TurboGrafx-16 and the SuperGrafx (`pce_machine.h`; games on cards, no CD unit) run on the picture chips, sound chip, timer and
+memory map of [MesenCE](https://github.com/nesdev-org/MesenCE) (b21adf2, GPL-3.0-or-later, Copyright (C) 2014-2026 Sour, 2026
+contributors): the build downloads the files listed in `cmake/pce.cmake`, unchanged, each checked against its SHA-256. With them come
+blip_buf (Shay Green, LGPL-2.1-or-later), miniz (public domain, unlicense.org) and magic_enum (MIT, Daniil Goncharov).
+
+The HuC6280 processor is written for RecompArch from one description (`tools/huc6280/semantics.py`) that makes both the interpreter and
+the recompiled code. What each instruction does and in which cycle follows MesenCE's `Core/PCE/PceCpu.cpp` and `PceCpu.Instructions.cpp`,
+and `pce_machine.cpp` follows its `PceConsole.cpp`, `PceControlManager.cpp`, `Input/` and `PceDefaultVideoFilter.h`; `pce_rest.h` gives
+MesenCE's names to parts written for RecompArch. The CD unit, MesenCE's processor and anything that reads a console's system program
+are never downloaded, and none is needed. The family (`pce_family.cpp`) is RecompArch's own, a library beside the program. In
+`licenses/` are the same texts as for the NES.
+
+Compared with, never copied: MesenCE's whole console, instruction by instruction and picture by picture, and the instruction tests of
+[SingleStepTests/huc6280](https://github.com/SingleStepTests/huc6280) (MIT). The test cards were written for RecompArch. Free programs
+that were played while it was made: the examples of [HuDK](https://github.com/BlockoS/HuDK) (MooZ, MIT) and of
+[HuCC](https://github.com/pce-devel/huc) (John Brandwood, Boost 1.0), the
+[240p Test Suite](https://github.com/ArtemioUrbina/240pTestSuite) (Artemio Urbina, GPL-2.0-or-later) and the samples of
+[P.C.Engine](https://github.com/yhzmr442/P.C.Engine) (yhzmr442, GPL-3.0). None of them is in this repository or in a package.
+
 ### Sega Genesis / Mega Drive (in development, `runtime/retro_sega/`, `tools/genesis/`, `tools/sega_test/`)
 
 The console is **[BlastEm](https://www.retrodev.com/blastem/)** by Michael Pavone and contributors (GPL-3.0-or-later): its

@@ -240,6 +240,11 @@ jobs:
         run: out/recomparch_gecko_test
       - name: recomparch_library_console_test
         run: out/recomparch_library_console_test
+      - name: recomparch_pce_machine_test and recomparch_pce_family_test
+        run: |
+          cmake --build --preset ${{ matrix.preset }} --target recomparch_pce_machine_test recomparch_pce_family_test
+          out/recomparch_pce_machine_test
+          out/recomparch_pce_family_test
       - name: recomparch_saturn_test
         run: out/recomparch_saturn_test
       - name: recomparch_saturn_machine_test
