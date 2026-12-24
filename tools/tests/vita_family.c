@@ -93,6 +93,26 @@ static void save_slowly(const char* name, u32 number, int first_gone, int rest)
     sceIoClose(f);
 }
 
+/* Saves that never come to their end: after what is written it only sleeps, a picture's time at once. Each piece holds a one */
+static void never_done(u32 which)
+{
+    for (int i = 0; i < 2048; i++) mark[i] = 1;
+    if (which & 0x40) sceIoRemove("ux0:data/gone.bin");                             /* down: the old one removed, the new one not begun */
+    else
+    {
+        const int f = sceIoOpen(which & 0x10 ? "ux0:data/rests.bin" : "ux0:data/later.bin", 0x203, 0777);
+        if (which & 0x20)                                                           /* right: once all of it, a rest of seven seconds, then the next save */
+        {
+            sceIoWrite(f, mark, 8192), wait(420);
+            for (int i = 0; i < 2048; i++) mark[i] = 2;
+            sceIoLseek32(f, 0, 0);
+        }
+        sceIoWrite(f, mark, 4096);                                                  /* up: only its first half */
+    }
+    sceClibPrintf("begun\n");
+    for (;;) wait(1);
+}
+
 __attribute__((used)) void start(void)
 {
     u32 *picture, block = sceKernelAllocMemBlock("picture", 0x09408060, 0x200000, 0);
@@ -115,6 +135,7 @@ __attribute__((used)) void start(void)
         sceCtrlPeekBufferPositive(0, pad, 1);
         const u32 buttons = *(u32*)(pad + 8), fresh = buttons & ~before;
         before = buttons;
+        if (buttons & 0x2000 && fresh & 0xF0) never_done(fresh);                                              /* circle with one of the four directions */
         if (fresh & 0x4000)             /* cross */
         {
             presses++;

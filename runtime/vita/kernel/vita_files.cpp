@@ -176,17 +176,19 @@ Place Find(K& k, const std::string& path)
     return out;
 }
 Place Find(K& k, uint32_t address) { return Find(k, k.memory.Text(address, 1024)); }
-// How long a file is open before it counts as one that stays open. Of one that is written over an older one what is there may be the half of a save, so that takes longer
+// How long a file is written to before it counts as one that stays open. Of one that is written over an older one what is there may be the half of a save, so that takes longer
 uint64_t LongOpen(const Unfinished& way) { return (way.anew ? 30 : way.grows ? 1 : 5) * 1000000ull * K::kCyclesPerUs; }
 
+constexpr uint64_t kRest = 1000000ull * K::kCyclesPerUs;        // nothing was written for so long: what comes next is something new
 // changed: at the end of the file (adds: every byte that was there still is)
 void Changed(K& k, Unfinished* way, bool adds = false)
 {
     const uint64_t now = k.Cycles();
     if (!way) return (void)(k.Sys().filesChanged = now);
     if (!adds) way->grows = false;
+    if (now > way->changedAt + kRest) way->since = now, way->lasting = false;       // (after a rest a save may begin, in a file that has been open for long)
     way->changed = true, way->changedAt = now;
-    way->lasting = way->lasting || now > way->openedAt + LongOpen(*way);
+    way->lasting = way->lasting || (!k.Sys().stopping && now > way->since + LongOpen(*way));
     if (!way->lasting) k.Sys().filesChanged = now;
 }
 // `from` takes the place of `to`, at once: whoever looks finds the one or the other. Whoever has the old one open goes on reading that (save_file.h: every
@@ -239,7 +241,7 @@ std::shared_ptr<Unfinished> MakeCopy(K& k, const Place& at, bool begin)
     fs::create_directories(folder, error);
     auto way = std::make_shared<Unfinished>();
     way->target = at.path, way->copy = folder / std::to_string(sys.nextCopy++);
-    way->openedAt = way->changedAt = way->placedAt = k.Cycles();
+    way->since = way->changedAt = way->placedAt = k.Cycles();
     way->grows = begin || !fs::exists(at.path, error);
     if (begin && !fs::copy_file(at.Now(), way->copy, fs::copy_options::overwrite_existing, error)) return nullptr;
     way->changed = !begin, way->anew = !way->grows;
@@ -578,7 +580,7 @@ void VitaKernel::System::RecoverFiles()
 }
 bool VitaKernel::System::Saving() const
 {
-    return !removed.empty() || std::any_of(unfinished.begin(), unfinished.end(), [](const auto& way) { return !way->lasting && !way->gone; });
+    return !removed.empty() || std::any_of(unfinished.begin(), unfinished.end(), [](const auto& way) { return way->changed && way->open && !way->lasting && !way->gone; });
 }
 void VitaKernel::System::KeepFiles(uint64_t clock)
 {
@@ -597,7 +599,7 @@ void VitaKernel::System::KeepFiles(uint64_t clock)
         const uint64_t size = way->changed ? fs::file_size(way->copy, error) : 0, slower = error ? 0 : size / (4 << 20) * kSecond;
         // (nor when it is still shorter than the older one)
         if (way->anew && fs::file_size(way->copy, error) < fs::file_size(way->target, error) && !error) continue;
-        if (way->changed && ((clock > way->changedAt + kSecond && clock > way->openedAt + LongOpen(*way)) || clock > way->placedAt + LongOpen(*way) + slower)) SettleOpen(*this, *way, clock);
+        if (way->changed && ((clock > way->changedAt + kRest && clock > way->since + LongOpen(*way)) || clock > std::max(way->since, way->placedAt) + LongOpen(*way) + slower)) SettleOpen(*this, *way, clock);
     }
     std::erase_if(removed, [&](const Removed& r)
     {

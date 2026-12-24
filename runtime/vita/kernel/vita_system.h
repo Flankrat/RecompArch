@@ -31,8 +31,8 @@ struct VitaKernel::System
         int open = 0;                                   // handles on it
         bool changed = false, failed = false, gone = false;     // since it took its place last; a write failed; the program removed the file
         bool grows = false;                             // nothing lay there before, or the program only added to it so far: what is there of it is whole at any time
-        uint64_t openedAt = 0, changedAt = 0, placedAt = 0;     // on the core's clock; placedAt: when it last took its place, else openedAt
-        // It has been open for so long (LongOpen) that it isn't a save being written, but a file that stays open: a log, a journal
+        uint64_t since = 0, changedAt = 0, placedAt = 0;        // on the core's clock. since: the first change after a rest; placedAt: when it last took its place
+        // It has been written to for so long without a rest (LongOpen) that it isn't a save, but a file that stays open: a log, a journal
         bool lasting = false;
         // Begun empty over an older one that is whole, and hasn't taken its place yet: until it is closed it may be the beginning of a save
         bool anew = false;
@@ -101,6 +101,7 @@ struct VitaKernel::System
     // thrown away, and what the program had removed for it stays
     void EndFiles(bool keep, bool exited = false);
     void RecoverFiles();                                // before the program starts: what an earlier run kept beside a save that somebody held
+    bool stopping = false;                              // the program's clock runs without a pace then: no file becomes a lasting one
     bool Saving() const;                                // is a file being written, or one gone that may be written anew?
     std::function<void(const std::string&)> lost;       // for the player: a save couldn't be written
     bool lostTold = false;

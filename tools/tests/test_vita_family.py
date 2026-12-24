@@ -281,6 +281,18 @@ class FamilyTest(unittest.TestCase):
         self.assertEqual(struct.unpack(f'<{len(data) // 4}I', data), tuple(range(1, len(data) // 4 + 1)))
         self.assertGreater(len(data) // 4, 900)
 
+    def test_saves_that_never_end(self):
+        """Stopped while the program sleeps in the middle of a save, picture by picture: changed in place, removed and not written anew, and one that
+        follows a long rest in a file that stays open. What was whole stays"""
+        os.makedirs(os.path.dirname(self.place('x')))
+        for button, name, stop, wanted in ((UP, 'rests.bin', 60, 7), (UP, 'rests.bin', 200, 7), (DOWN, 'gone.bin', 40, 7), (RIGHT, 'later.bin', 480, 1), (RIGHT, 'later.bin', 600, 1)):
+            with open(self.place(name), 'wb') as f:
+                f.write(struct.pack('<I', 7) * 2048)
+            lines = self.play(f'pad 5 {B | button:x}\nstop {stop}\n')
+            self.assertIn('begun', lines)
+            self.assertLess(int(next(re.search(r'\d+', line)[0] for line in lines if line.startswith('stopped in'))), 2500)
+            self.assertEqual(self.saved(name), struct.pack('<I', wanted) * 2048, (name, stop))
+
     def test_saved_while_it_is_read(self):
         """The program has its old save open for reading, and looks at the new one while it writes it: the new one is there all the same"""
         os.makedirs(os.path.dirname(self.place('x')))

@@ -261,7 +261,9 @@ bool Pace(RaGame& g, uint64_t clock)
     {
         const Clock::time_point now = Clock::now();
         if (g.askedToStop == Clock::time_point{}) g.askedToStop = now;
-        g.quiet = !sys.filesChanged || clock > sys.filesChanged + kQuiet;
+        sys.stopping = true;
+        // (what is open and only half written keeps it waiting however long the program rests: its clock races now)
+        g.quiet = (!sys.filesChanged || clock > sys.filesChanged + kQuiet) && !sys.Saving();
         const auto waited = now - g.askedToStop;
         return !(g.quiet || (waited > std::chrono::seconds(1) && !sys.Saving()) || waited > std::chrono::milliseconds(1600));     // (with EndFiles two seconds at most)
     }
