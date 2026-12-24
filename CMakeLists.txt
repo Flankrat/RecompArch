@@ -532,7 +532,7 @@ if(WIN32 OR LINUX)
     # processor's and the vector units' instructions and floating point, the readers of its program files
     add_executable(recomparch_ps2_test tools/ps2_test/main.cpp tools/ps2_test/test_kernel.cpp tools/ps2_test/vu_test.cpp
                                        tools/ps2_test/gs_test.cpp tools/ps2_test/hw_test.cpp tools/ps2_test/card_test.cpp
-                                       tools/ps2_test/iop_test.cpp runtime/ps2/iop.cpp runtime/ps2/memory_card.cpp runtime/ps2/gs.cpp runtime/ps2/gif.cpp
+                                       tools/ps2_test/iop_test.cpp runtime/ps2/iop.cpp runtime/ps2/sound.cpp runtime/ps2/memory_card.cpp runtime/ps2/gs.cpp runtime/ps2/gif.cpp
                                        runtime/ps2/vif.cpp runtime/ps2/hardware.cpp runtime/ps2/ee_interp.cpp runtime/ps2/ee_vu.cpp runtime/ps2/vu.cpp
                                        runtime/ps2/ps2_elf.cpp)
     target_include_directories(recomparch_ps2_test PRIVATE runtime tools/ps2_test)
@@ -700,7 +700,7 @@ if(WIN32 OR LINUX)
     # runtime/kernel/core_pace.h) on a quiet and on a busy PC, with threads and guest memory of its
     # own (tools/cafe_test). CAFE_CHECKS: Cemu's debug assertions in the files that come from it
     file(GLOB_RECURSE RECOMP_CAFE_SOURCES CONFIGURE_DEPENDS runtime/cafe/*.cpp)
-    list(FILTER RECOMP_CAFE_SOURCES EXCLUDE REGEX "/runtime/cafe/(cemu/|cafe_(family|library|graphics|vk_picture|shader_cache|surfaces|tiles)[.]cpp$)")
+    list(FILTER RECOMP_CAFE_SOURCES EXCLUDE REGEX "/runtime/cafe/(cemu/|cafe_(family|library|graphics|vk_picture|shader_cache|surfaces|tiles|sound_libs)[.]cpp$)")
     if(WIN32)
         set(RECOMP_CAFE_FIBER runtime/platform/win32/fiber.cpp runtime/platform/win32/stack_reserve.cpp)
     else()
@@ -1210,6 +1210,19 @@ if(WIN32 OR LINUX)
         set_target_properties(recomparch_v30mz_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                      RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                      RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+        # recomparch_ws_machine_test: a whole WonderSwan (runtime/retro_mesen, cmake/mesen_ws.cmake) with a program of our own
+        include(cmake/mesen_ws.cmake)
+        add_executable(recomparch_ws_machine_test tools/ws_test/machine_test.cpp)
+        target_link_libraries(recomparch_ws_machine_test PRIVATE retro_mesen_ws)
+        if(MSVC_FRONTEND)
+            target_compile_options(recomparch_ws_machine_test PRIVATE /EHsc /utf-8 /std:c++latest)
+            target_compile_definitions(recomparch_ws_machine_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        else()
+            target_link_options(recomparch_ws_machine_test PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(recomparch_ws_machine_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
     endif()
 
     # recomparch_family_test: the console-family plumbing (runtime/family/family_core.cpp) driven
@@ -1309,7 +1322,7 @@ if(WIN32 OR LINUX)
     # files, on files made up in the test, and the main processor's instructions, compared with recorded
     # results from QEMU (tools/ps3_test). Only this test uses them so far; the hub doesn't.
     add_executable(recomparch_ps3_test tools/ps3_test/ppu_cases.cpp tools/ps3_test/file_test.cpp
-                                       runtime/ps3/loader/ps3_file.cpp runtime/ps3/ppu/ppu_run.cpp)
+                                       runtime/ps3/loader/ps3_file.cpp runtime/ps3/loader/sfo.cpp runtime/ps3/ppu/ppu_run.cpp)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_ps3_test PRIVATE /EHsc /utf-8 /std:c++latest)
     else()
@@ -1322,7 +1335,7 @@ if(WIN32 OR LINUX)
     # recomparch_ps3_run: runs a PlayStation 3 program without a window on our version of the console's
     # system (runtime/ps3/lv2, libs, rsx), interpreted. For tests and for trying things out; not part of a package.
     file(GLOB RECOMP_PS3_LV2_SOURCES CONFIGURE_DEPENDS runtime/ps3/lv2/*.cpp runtime/ps3/libs/*.cpp runtime/ps3/rsx/*.cpp)
-    add_executable(recomparch_ps3_run tools/ps3_run/main.cpp ${RECOMP_PS3_LV2_SOURCES} runtime/ps3/loader/ps3_file.cpp
+    add_executable(recomparch_ps3_run tools/ps3_run/main.cpp ${RECOMP_PS3_LV2_SOURCES} runtime/ps3/loader/ps3_file.cpp runtime/ps3/loader/sfo.cpp
                                       runtime/ps3/ppu/ppu_run.cpp $<IF:$<BOOL:${WIN32}>,runtime/platform/win32/fiber.cpp,runtime/platform/linux/fiber.cpp>
                                       $<$<BOOL:${WIN32}>:runtime/platform/win32/stack_reserve.cpp>)
     if(MSVC_FRONTEND)

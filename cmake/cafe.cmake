@@ -13,7 +13,7 @@ target_include_directories(recomparch_wiiu PRIVATE runtime)
 # The graphics: Cemu's files (runtime/cafe/cemu) and what connects them. They find each other, and our
 # stand-ins for the rest of Cemu (runtime/cafe/cemu_names), under Cemu's own paths.
 set(CAFE_GRAPHICS ${CAFE_SOURCES})
-list(FILTER CAFE_GRAPHICS INCLUDE REGEX "/runtime/cafe/(cemu/|cafe_(graphics|vk_picture|shader_cache)[.]cpp$)")
+list(FILTER CAFE_GRAPHICS INCLUDE REGEX "/runtime/cafe/(cemu/|cafe_(graphics|vk_picture|shader_cache|sound_libs)[.]cpp$)")
 set(CAFE_PRELUDE ${CMAKE_SOURCE_DIR}/runtime/cafe/cemu_names/prelude.h)
 if(MSVC_FRONTEND)
     set_source_files_properties(${CAFE_GRAPHICS} PROPERTIES COMPILE_OPTIONS "/FI${CAFE_PRELUDE}")
