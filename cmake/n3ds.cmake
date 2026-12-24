@@ -58,9 +58,29 @@ endforeach()
 add_custom_command(OUTPUT ${N3DS_FONTS}
     COMMAND ${Python3_EXECUTABLE} -B ${N3DS_TOOLS}/system_font.py ${N3DS_FILES} --unifont ${n3ds_unifont_hex_SOURCE_DIR}/unifont-18.0.02.hex.gz
             --first ${n3ds_unifont_SOURCE_DIR}/font/plane00/izmg16-plane00.hex
-    COMMAND ${CMAKE_COMMAND} -E make_directory ${RECOMP_OUT_DIR}/licenses/unifont
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${n3ds_unifont_SOURCE_DIR}/COPYING ${n3ds_unifont_SOURCE_DIR}/OFL-1.1.txt ${RECOMP_OUT_DIR}/licenses/unifont
     DEPENDS ${N3DS_TOOLS}/system_font.py ${N3DS_TOOLS}/console_symbols.py COMMENT "Making the Nintendo 3DS's fonts" VERBATIM)
+# The licences of what is in the library and the fonts, for the packages: plain files in out/licenses (a folder there would stop
+# tools/package_linux_hub.sh)
+file(GLOB n3ds_licences ${n3ds_azahar}/externals/*/LICENSE* ${n3ds_azahar}/externals/*/license.txt ${n3ds_azahar}/externals/*/COPY*)
+foreach(licence ${n3ds_licences} ${n3ds_azahar}/LICENSE.txt)
+    if(IS_DIRECTORY ${licence})
+        continue()
+    endif()
+    get_filename_component(library ${licence} DIRECTORY)
+    get_filename_component(library ${library} NAME)
+    if(licence STREQUAL "${n3ds_azahar}/LICENSE.txt")
+        set(library azahar)
+    endif()
+    get_filename_component(name ${licence} NAME_WE)
+    configure_file(${licence} ${RECOMP_OUT_DIR}/licenses/3ds-${library}-${name}.txt COPYONLY)
+endforeach()
+file(GLOB n3ds_licences ${n3ds_azahar}/misc/licenses/*.txt)
+foreach(licence ${n3ds_licences})
+    get_filename_component(name ${licence} NAME)
+    configure_file(${licence} ${RECOMP_OUT_DIR}/licenses/3ds-${name} COPYONLY)
+endforeach()
+configure_file(${n3ds_unifont_SOURCE_DIR}/COPYING ${RECOMP_OUT_DIR}/licenses/unifont-COPYING.txt COPYONLY)
+configure_file(${n3ds_unifont_SOURCE_DIR}/OFL-1.1.txt ${RECOMP_OUT_DIR}/licenses/unifont-OFL-1.1.txt COPYONLY)
 add_custom_target(recomparch_n3ds_files DEPENDS ${N3DS_FONTS})
 add_dependencies(recomparch_n3ds recomparch_n3ds_files)
 set_target_properties(recomparch_n3ds PROPERTIES CXX_STANDARD 20 CXX_VISIBILITY_PRESET hidden
