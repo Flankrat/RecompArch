@@ -44,6 +44,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `RunCommands` in `runtime/gx/gx_fifo.cpp` | `VideoCommon/OpcodeDecoding.h` (`Callback`, `detail::RunCommand`, `RunCommand`, `Run`), `OpcodeDecoding.cpp` (`RunCallback`) (commit 44f6a70) | ported (the command decode loop with a callback class), kept close to Dolphin's text; the callback feeds RecompArch's register loads, display lists and draws, a command split across two bursts is left for the next one, and unknown opcodes end the burst. The file lists its changes |
   | `runtime/gx/ubershader.cpp` | `VideoCommon/UberShaderPixel.cpp`, `UberShaderVertex.cpp`, `UberShaderCommon.cpp`; `ShaderCache.cpp` (hybrid mode) | follows: ubershaders reading the GX state from constants, and drawing with them while specialized shaders compile (Dolphin's Hybrid / Exclusive Ubershaders) |
   | `runtime/gx/native_shader.cpp` | `VideoCommon/Spirv.cpp` (`CompileShaderToSPV`) (commit 413bd3d) | adapted: GLSL to SPIR-V with glslang for the Vulkan backend's native shaders |
+  | `runtime/ps3/rsx/card/card_vulkan.cpp` (one function, `Program`) | the same | the way glslang is called, after `native_shader.cpp`: the PlayStation 3's small programs to SPIR-V |
   | `runtime/gx/shader_language.cpp`, `.h` | `VideoBackends/Vulkan/ShaderCompiler.cpp` (`SHADER_HEADER`), `VideoBackends/OGL/ProgramShaderCache.cpp` (`CreateHeader`) (commit 413bd3d) | follows: one generator for HLSL and GLSL, with a header that defines HLSL's type and function names for GLSL |
   | `runtime/gx/gfx_opengl.cpp` (shader workers), `Window_GLCreateSharedContext` in `runtime/platform/win32/window.cpp`, `linux/window.cpp` | `VideoBackends/OGL/ProgramShaderCache.cpp` (`SharedContextAsyncShaderCompiler`, `glFinish` before a program goes back), `Common/GL/GLInterface/WGL.cpp` (`CreateSharedContext`, `CreatePBuffer`) (commit 44f6a70) | follows: OpenGL programs compiled and linked on worker threads, each with a context sharing the main one's objects; on Windows a 1x1 pbuffer as its surface |
   | `runtime/gx/fifo_record.cpp` | `Core/FifoPlayer/FifoRecorder.cpp`, `FifoPlayer.cpp` (`LoadRegisters`) | follows: recording the command stream with the GP state and the RAM it reads, and putting the registers back through the GP (but the ones that start something) before playing it; the file format is RecompArch's own |
@@ -154,6 +155,19 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
 
     Not used: PPSSPP's `PrxDecrypter.h` (its header says GPL version 2.0 without "or later"), libkirk's `SHA1.c`/`SHA1.h` (no
     licence statement of their own), `amctrl.c` (encrypted game data and downloads; it states no licence either), and every key table.
+  - **PS3 programs, downloads and locked disc images with the player's own files** (`runtime/install/ps3_plain.cpp`,
+    `ps3_plain.h`, `ps3_aes.h`; decryption only with `RECOMP_PLAYER_KEYS=ON`; owner's decision of Dec 23 2026): written in C++
+    after the SELF/SPRX, NPDRM, .rif/act.dat and .rap layouts and steps of [libsce](https://github.com/LittleBigRefresh/libsce)
+    (LittleBigRefresh, MIT, Zig, commit a21647b: `src/certified_file.zig`, `Self.zig`, `sce.zig`, `npdrm_keyset.zig`,
+    `unself.zig`). libsce keeps every key outside its code, in two JSON files; those files are not used or copied. A script
+    read them in memory for the NAMES and sizes of the values only (`ps3_key_names.inc`); the values come by those names from
+    the player's key file `keys/ps3.key`. The steps of the .rap licence's five rounds (a permutation-ordered XOR, chain and
+    128-bit subtraction with borrow) are libsce's; the code, here and in the test, is written in our own form. AES
+    written from FIPS-197 (the S-box computed from its definition in section 5.1.1: the inverse by exponentiation, then
+    equation 5.1), inflate from RFC 1950/1951 (structured like zlib's puff.c by Mark Adler, zlib licence), the disc layer's
+    sector layout from public descriptions. RPCS3's code was not read. libsce's vendored `aes/aes.c` (PolarSSL,
+    GPL-2.0-or-later) is not used.
+    Notice: `data/licenses/ps3-libsce.txt`.
 - **[JPCSP](https://github.com/jpcsp/jpcsp)** (GPL-3.0-or-later): PSP downloaded games with the player's own files
   (`runtime/install/psp_npdrm/npdrm.cpp`, `runtime/install/psp_npdrm.h`): the BB MAC and BB cipher of
   `src/jpcsp/crypto/AMCTRL.java`, `PGD.java`'s `DecryptPGD` and `DRM.java`'s licence-file / act.dat steps
@@ -214,7 +228,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   `motion_service.*`); no FRR code is in `cores/`, `family.h` or `recipes/`. Nothing comes from
   the "No Kinect Patch".
 - **[melonDS](https://github.com/melonDS-emu/melonDS)** by Arisotura and the melonDS team
-  (GPL-3.0-or-later): the base of the Nintendo DS support in preparation (not in the program yet).
+  (GPL-3.0-or-later): the base of the Nintendo DS support.
   Its files keep their names, copyright and licence headers; a changed one says so right below its
   header (commit 068ef39). The melonDS team has no part in RecompArch and doesn't support it.
 
@@ -254,6 +268,9 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `runtime/cafe/cafe_files.cpp` | `Cafe/IOSU/fsa/iosu_fsa.cpp`, `Cafe/Filesystem` | follows: the answers a game gets, the most files open at once, the free space it is told; written new |
   | `runtime/cafe/cafe_loader.cpp`, `cafe_start.cpp` | `Cafe/OS/RPL/rpl.cpp` (the names of its functions), `Cafe/HW/MMU/MMU.cpp`, `coreinit.cpp` | follows: the console's memory areas, the order in which coreinit gets ready; written new |
 
+- **[wudd](https://github.com/wiiu-env/wudd)** by Maschell (Copyright (C) 2016-2021, GPL-3.0-or-later): the layout of
+  Wii U disc images and titles, and how a disc's encrypted tables are read, follow its source (commit f06ecbfc);
+  rewritten in `runtime/install/wiiu_plain.cpp`.
 - **[Mednafen](https://mednafen.github.io)** by the Mednafen Team (GPL-2.0-or-later): the reference
   for the Sega Saturn. Files taken from it keep its copyright and licence header, with a note of
   what was changed. So far (version 1.32.1, `src/ss`):
@@ -366,7 +383,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
 | [libfreenect](https://github.com/OpenKinect/libfreenect) by the OpenKinect contributors (0.7.5; inside `recomparch_kinect`, Windows, Linux) | a real Kinect for Xbox 360 (its cameras), when a player chooses one for a game | Apache-2.0 option of its Apache-2.0 OR GPL-2.0 licence |
 | [libfreenect2](https://github.com/OpenKinect/libfreenect2) by the OpenKinect contributors (0.2.1, CPU depth pipeline; inside `recomparch_kinect`, Windows, Linux) | a real Kinect for Xbox One (its cameras), when a player chooses one for a game | Apache-2.0 option of its Apache-2.0 OR GPL-2.0 licence |
 | [stb_image](https://github.com/nothings/stb) by Sean Barrett and contributors (inside `recomparch_kinect`) | decoding the Kinect for Xbox One's JPEG colour pictures | public domain (or MIT, its choice) |
-| [glslang](https://github.com/KhronosGroup/glslang) (vulkan-sdk-1.4.341.0; the GLSL front end only) | compiling the post-processing shaders (Dolphin's GLSL format) and Vulkan's native shaders to SPIR-V | BSD-3-Clause, BSD-2-Clause, MIT and Apache-2.0 (SPIRV-Tools' `hex_float.h` / `bitutils.h`), in its `LICENSE.txt`; its generated parser carries Bison's GPL-3.0 notice with Bison's exception, which lets it be used under any licence |
+| [glslang](https://github.com/KhronosGroup/glslang) (vulkan-sdk-1.4.341.0; the GLSL front end only) | compiling the post-processing shaders (Dolphin's GLSL format) and Vulkan's native shaders, and the PlayStation 3's small programs (`runtime/ps3/rsx/card`), to SPIR-V | BSD-3-Clause, BSD-2-Clause, MIT and Apache-2.0 (SPIRV-Tools' `hex_float.h` / `bitutils.h`), in its `LICENSE.txt`; its generated parser carries Bison's GPL-3.0 notice with Bison's exception, which lets it be used under any licence |
 | [SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) (vulkan-sdk-1.4.341.0; core, GLSL and HLSL writers) | turning those shaders into HLSL/GLSL for each backend | MIT option of its Apache-2.0 OR MIT licence |
 | [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers), [SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers) (build; Vulkan's C headers also ship in the Windows build kit, for the original Xbox's graphics-card renderer) | headers | MIT option of their dual licence; Vulkan's C headers name Apache-2.0 only, and ship with its text |
 
@@ -578,6 +595,8 @@ compared with [Musashi](https://github.com/kstenerud/Musashi) by Karl Stenerud (
   | `tools/vita/system_functions.txt` | `vita3k/nids/include/nids/nids.inc`, `vita3k/modules/` | written by `tools/vita/survey.py`: names and numbers of system functions, and which ones Vita3K has its own version of |
   | seven error numbers in `runtime/vita/kernel/vita_kernel.h` | `vita3k/kernel/include/kernel/types.h` | the numbers only, no code |
   | where an instruction's fields and a shader file's head lie, what a move does, and where a sampling instruction's (SMP) fields lie and how its source banks are numbered, in `runtime/vita/gpu/vita_shader.cpp` | `vita3k/shader/src/usse_translator_entry.cpp`, `vita3k/shader/src/usse_decode_helpers.cpp`, `vita3k/shader/src/translator/data.cpp`, `vita3k/shader/src/translator/special.cpp`, `vita3k/shader/include/shader/usse_types.h`, `vita3k/gxm/include/gxm/types.h` (also the shader file's sampler entries and their cube bit), `vita3k/shader/src/translator/texture.cpp` | the layout and meaning only; the translator is our own (moves and one form of sampling only, straight to SPIR-V); which registers hold which texture is our own choice for our own test shaders (`vita_shader.h`); the one fact that the sampling instruction's second source names the register holding the texture's words comes from `vita3k/shader/src/translator/texture.cpp` (fact only, no code) |
+  | `runtime/install/vita_decrypt/vita_self_decrypt.cpp` (built only with `RECOMP_PLAYER_KEYS=ON`) | `vita3k/packages/src/sce_utils.cpp` (`get_segments`, `decrypt_fself`), `vita3k/packages/include/packages/sce_types.h` (header layouts, the key lookup) | adapted, keeps Vita3K's notice: **every key value removed** (Vita3K's `register_keys` table and `KeyStore` are gone; each value is asked for by name from the player's key file, `keys/vita.key`); only games' programs; OpenSSL replaced by libkirk's public-domain Rijndael; every offset checked; the program made plain in place instead of rebuilt; logging removed. The list of changes is at the top of the file. Vita3K's file credits [TeamMolecule's sceutils](https://github.com/TeamMolecule/sceutils) (MIT, Copyright (c) 2018 molecule) for the original work; notices in `data/licenses/vita-decrypt.txt` |
+  | where a game's licence keeps its content ID and key, in `runtime/install/vita_plain.cpp` | `vita3k/packages/include/packages/license.h` (`SceNpDrmLicense`), `vita3k/modules/module_parent.cpp` (the licence's key is the program's) | the layout only, no code |
 
 - [UVLoader](https://github.com/yifanlu/UVLoader) by Yifan Lu (Apache-2.0): two of the cases in that file (writing
   addresses into Thumb instructions) come from it by way of Vita3K. The licence's text, as UVLoader ships it:
