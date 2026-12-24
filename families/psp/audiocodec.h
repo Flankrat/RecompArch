@@ -56,6 +56,8 @@ struct AcodecSaved {
 	int32_t stage = 0;
 	uint32_t setup = 0;
 	int32_t atrac3Frame = 0;
+	int32_t atrac3Coding = 0;    // 0 = not decided, 1 = channels apart, 2 = joint (0 in states from before it was saved)
+	int32_t atrac3Sure384 = 0;   // 1 = a frame with two different halves was seen, so 384 is certain (same)
 };
 
 class Audiocodec {
@@ -79,6 +81,10 @@ public:
 	static bool HasDecoder(int codec);              // whether this build decodes that codec
 	size_t StreamCount() const { return streams_.size(); }
 	int Atrac3FrameSize(uint32_t block) const;      // for tests: ATRAC3 frame size last decided for the block (0 = none)
+	// for tests: ATRAC3 stereo coding in use for the block (0 = none yet, 1 = channels apart, 2 = joint) and whether it was
+	// taken because the other coding, tried or used before it, was refused
+	int Atrac3CodingForTest(uint32_t block) const;
+	bool Atrac3CodingRetriedForTest(uint32_t block) const;
 
 	static constexpr size_t kMaxStreams = 64;       // blocks remembered at once; the least recently used goes first
 
@@ -109,18 +115,26 @@ private:
 // ATRAC3+ codec information (word 10) -> frame size and channels. Public facts (FFmpeg's OMA reader): read as a
 // big-endian 16-bit value with the file's first byte high, the low 10 bits are frame size / 8 - 1 and bits 10-12 a
 // channel layout number (1 = mono, 2 = stereo, higher = more channels). Word 10 holds the file's first byte LOW (note).
+// Bits 13-15 are a sample-rate number (FFmpeg's OMA reader, public): 0-4 = 32000, 44100, 48000, 88200, 96000 Hz; 5-7 are
+// not rates (B18: Init refuses them, as it refuses channel layout 0).
 struct Atrac3PlusInfo {
 	int frameSize = 0;
 	int channels = 0;
+	int channelId = 0;   // bits 10-12 as they are (0 = invalid, 1 = mono, 2 = stereo, 3-7 = more channels)
+	int rateIndex = 0;   // bits 13-15 as they are
+	int rate = 0;        // Hz, 0 for rate numbers 5-7
 };
 constexpr Atrac3PlusInfo DecodeAtrac3PlusInfo(uint32_t word10) {
 	const uint32_t fileOrder = ((word10 & 0xFF) << 8) | ((word10 >> 8) & 0xFF);
 	const int layout = (int)((fileOrder >> 10) & 7);
+	const int rateIndex = (int)((fileOrder >> 13) & 7);
 	constexpr int kChannels[8] = {0, 1, 2, 3, 4, 6, 7, 8};
-	return Atrac3PlusInfo{(int)((fileOrder & 0x3FF) + 1) * 8, kChannels[layout]};
+	constexpr int kRates[8] = {32000, 44100, 48000, 88200, 96000, 0, 0, 0};
+	return Atrac3PlusInfo{(int)((fileOrder & 0x3FF) + 1) * 8, kChannels[layout], layout, rateIndex, kRates[rateIndex]};
 }
 // 2048-byte stereo frames at 44.1 kHz are the file bytes 0x28 0xFF (0x28FF: rate number 1, layout 2, 255), so word 10 = 0xFF28
 static_assert(DecodeAtrac3PlusInfo(0xFF28).frameSize == 2048 && DecodeAtrac3PlusInfo(0xFF28).channels == 2, "ATRAC3+ info");
+static_assert(DecodeAtrac3PlusInfo(0xFF28).rate == 44100 && DecodeAtrac3PlusInfo(0xFFE8).rate == 0, "rate number 1 = 44.1 kHz, 7 = none");
 static_assert(DecodeAtrac3PlusInfo(0x0000).channels == 0 && DecodeAtrac3PlusInfo(0xFF24).channels == 1, "layout 0 = none, 1 = mono");
 
 }  // namespace recomp_psp

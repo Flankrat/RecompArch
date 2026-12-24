@@ -735,8 +735,18 @@ bool WritePicture(const std::string& path, const gs::Picture& p) // as PPM
 }
 struct Outside // what hangs on the I/O processor
 {
-    std::string folder, cards[2], press;
+    std::string folder, cards[2], press, sound; // sound: a WAV file for what the sound chip puts out
 };
+// The sound as a WAV file: 48 kHz, 16 bits, stereo.
+bool WriteSound(const std::string& path, const std::vector<int16_t>& pairs)
+{
+    std::ofstream out(path, std::ios::binary);
+    auto put = [&](uint32_t v, int bytes) { out.write((const char*)&v, bytes); }; // (little-endian machines only, as everywhere here)
+    const uint32_t data = (uint32_t)(pairs.size() * 2);
+    out.write("RIFF", 4), put(36 + data, 4), out.write("WAVEfmt ", 8), put(16, 4), put(1, 2), put(2, 2), put(48000, 4), put(48000 * 4, 4), put(4, 2), put(16, 2);
+    out.write("data", 4), put(data, 4), out.write((const char*)pairs.data(), (std::streamsize)data);
+    return (bool)out;
+}
 // "30:4000,35:0,40:8000": from half picture 30 on the buttons 4000 are pressed, and so on (iop::Button, hexadecimal).
 uint16_t Pressed(const std::string& press, uint64_t now)
 {
@@ -780,6 +790,7 @@ void TestAnswersEveryInterrupt()
 {
     std::vector<uint32_t> code(0xC0, 0);
     const uint32_t main_part[] = {
+        Lui(T0, 0x1000), Li(T1, 0x80), Sw(T1, 0x10, T0),                                                  // timer 0 counts the bus clock
         Li(V1, 16), Li(A0, hw::I_VIF1), Lui(A1, 0x10), Ori(A1, A1, 0x200), Li(A2, 0), Li(A3, 0), SYSCALL, // AddIntcHandler(VIF1, at 0x100200)
         Li(V1, 20), Li(A0, hw::I_VIF1), SYSCALL,                                                           // EnableIntc
         Li(V1, 18), Li(A0, hw::VIF1), Lui(A1, 0x10), Ori(A1, A1, 0x280), Li(A2, 0), Li(A3, 0), SYSCALL,    // AddDmacHandler(1, at 0x100280)
@@ -788,7 +799,7 @@ void TestAnswersEveryInterrupt()
         J(LOOP), 0};
     std::copy(std::begin(main_part), std::end(main_part), code.begin());
     code[0x40] = J(LOOP); // 0x100100
-    for (uint32_t which = 0; which < 2; which++) // 0x100200 and 0x100280: note timer 0 (the processor's cycles) and count
+    for (uint32_t which = 0; which < 2; which++) // 0x100200 and 0x100280: note timer 0 (the bus clock, started above) and count
     {
         const uint32_t handler[] = {Lui(T0, 0x1000), Lw(T1, 0, T0), Lui(T0, NOTES >> 16), Sw(T1, which * 4, T0), Lw(T1, 8, T0), Addiu(T1, T1, 1), Sw(T1, 8, T0), Li(V0, 0), JR_RA, 0};
         std::copy(std::begin(handler), std::end(handler), code.begin() + 0x80 + which * 0x20);
@@ -886,7 +897,25 @@ int RunProgram(const std::string& path, const std::string& expected, const std::
         last = std::move(p);
         return ++seen < pictures;
     };
-    const bool ran = machine.Run(program, code, pictures ? 4000000000 : 200000000) && seen >= pictures;
+    // Sound: kept for the file and folded into one number, so that two runs can be compared.
+    std::vector<int16_t> sound;
+    uint64_t sound_fold = 0xCBF29CE484222325ull, loud_blocks = 0, blocks = 0;
+    machine.io.sound = [&](const int16_t* pairs, int count) {
+        bool loud = false;
+        for (int n = 0; n < count * 2; n++)
+            sound_fold = (sound_fold ^ (uint16_t)pairs[n]) * 0x100000001B3ull, loud |= pairs[n] != 0;
+        blocks++, loud_blocks += loud;
+        if (!outside.sound.empty() && sound.size() < 48000u * 2 * 600) // (at most ten minutes)
+            sound.insert(sound.end(), pairs, pairs + count * 2);
+    };
+    const bool ran = machine.Run(program, code, pictures || !outside.sound.empty() ? 4000000000 : 200000000) && seen >= pictures;
+    if (!outside.sound.empty())
+    {
+        std::printf("       sound: %llu blocks of 512, %llu not silent, %016llx\n", (unsigned long long)blocks, (unsigned long long)loud_blocks,
+                    (unsigned long long)sound_fold);
+        if (!WriteSound(outside.sound, sound))
+            return 2;
+    }
     if (pictures)
     {
         const hw::Machine& h = machine.Hardware();
@@ -1000,13 +1029,15 @@ int main(int argc, char** argv)
             outside.cards[a == "--card2"] = argv[++n];
         else if (a == "--press" && more) // buttons over time, see Pressed
             outside.press = argv[++n];
+        else if (a == "--sound" && more) // what the sound chip puts out, as a WAV file
+            outside.sound = argv[++n];
         else if (a == "--module" && more)
             module = argv[++n];
         else
         {
             std::printf("usage: recomparch_ps2_test [--program P.elf [--expected F] [--compiled LIB] [--interpreted LIST]\n"
                         "       [--vu-compiled LIB] [--vu-programs FOLDER] [--show]\n"
-                        "       [--folder FILES] [--card C.ps2] [--card2 C.ps2] [--press 30:4000,35:0]\n"
+                        "       [--folder FILES] [--card C.ps2] [--card2 C.ps2] [--press 30:4000,35:0] [--sound OUT.wav]\n"
                         "       [--pictures N [--last-picture OUT.ppm]] | --module M.irx | --picture OUT.ppm]\n");
             return 2;
         }
