@@ -411,23 +411,11 @@ if(WIN32 OR LINUX)
     # It is built only with RECOMP_PLAYER_KEYS=ON. recomparch_psp_key_test (made-up values only) runs in both
     # builds: with OFF it checks that decryption is reported as not supported.
     if(RECOMP_PLAYER_KEYS)
-        set(_psp_dec runtime/install/psp_decrypt)
-        add_library(recomp_psp_decrypt STATIC ${_psp_dec}/ext/libkirk/kirk_engine.c ${_psp_dec}/ext/libkirk/AES.c
-                    ${_psp_dec}/ext/libkirk/bn.c ${_psp_dec}/ext/libkirk/ec.c ${_psp_dec}/ext/libkirk/psp_sha1.cpp
-                    ${_psp_dec}/Core/ELF/PrxDecrypter.cpp
-                    # save data (runtime/install/psp_save_crypt.h): PPSSPP's sceChnnlsv.cpp and SavedataParam's crypto
-                    ${_psp_dec}/Core/HLE/sceChnnlsv.cpp ${_psp_dec}/Core/Dialog/SavedataCrypt.cpp)
-        target_include_directories(recomp_psp_decrypt PRIVATE ${_psp_dec})
-        if(MSVC_FRONTEND)
-            target_compile_options(recomp_psp_decrypt PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/EHsc> $<$<COMPILE_LANGUAGE:CXX>:/std:c++latest>
-                                   /utf-8 /W0)
-            target_compile_definitions(recomp_psp_decrypt PRIVATE _CRT_SECURE_NO_WARNINGS)
-        else()
-            target_compile_options(recomp_psp_decrypt PRIVATE -w)   # PPSSPP's and libkirk's code as it came
-        endif()
+        include(cmake/psp_decrypt.cmake)   # recomp_psp_decrypt (families/psp uses the same file)
     endif()
     # (psp_npdrm: PSP downloaded games, JPCSP's steps with the keys removed; see runtime/install/psp_npdrm.h)
     add_executable(recomparch_psp_key_test tools/psp_key_test/main.cpp tools/psp_key_test/save_test.cpp
+                   tools/psp_key_test/save_keys_test.cpp families/psp/save_keys.cpp
                    runtime/install/psp_plain.cpp runtime/install/psp_save_crypt.cpp
                    tools/psp_key_test/npdrm_test.cpp runtime/install/psp_npdrm/npdrm.cpp
                    runtime/install/player_key_named.cpp runtime/install/player_key.cpp ${_key_test_sha1})
@@ -831,6 +819,19 @@ if(WIN32 OR LINUX)
                                                        RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
         add_dependencies(recomparch_gamedll_test recomparch_gamedll_probe)
     endif()
+    # recomparch_gamedll_swap1 and 2: one library built as two versions, for the test's rebuild (the
+    # second takes the first one's place while that is loaded; tools/gamedll_test/swap_probe.cpp)
+    foreach(version 1 2)
+        set(probe recomparch_gamedll_swap${version})
+        add_library(${probe} SHARED tools/gamedll_test/swap_probe.cpp)
+        target_compile_definitions(${probe} PRIVATE SWAP_VERSION=${version})
+        set_target_properties(${probe} PROPERTIES PREFIX "" SUFFIX ".lib${version}"
+                              RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR} LIBRARY_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                              RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                              RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+        add_dependencies(recomparch_gamedll_test ${probe})
+    endforeach()
+    target_link_libraries(recomparch_gamedll_test PRIVATE ${CMAKE_DL_LIBS})
 
     # recomparch_gb_test: recompiled Game Boy code (tools/gameboy, runtime/gameboy) against SameBoy's
     # interpreter, compared after every instruction, on programs made here (tools/gb_test)

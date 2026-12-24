@@ -30,7 +30,7 @@
 #include "dreamcast/dc_aica.h"
 #include "dreamcast/dc_arm7.h"
 #include "dreamcast/dc_bios.h"
-#include "dreamcast/dc_bus.h"
+#include "dreamcast/dc_program.h"
 #include "dreamcast/dc_ta.h"
 
 constexpr uint64_t DC_CLOCK = 200'000'000;          // main processor cycles per second
@@ -178,6 +178,7 @@ struct DcMachine : DcBusHead
     // at again whenever the program empties the instruction cache, as it must after it loads code.
     // They have to be made with cgen's cost='exact': then a program does the same at the same time either way.
     void AddCode(const ShCode* code, unsigned count);
+    void AddParts(const DcProgramPart* const* parts, unsigned count) { for (unsigned i = 0; i < count; i++) AddCode(parts[i]->code, parts[i]->count); }
     void Run(uint64_t until);                       // until the console clock reaches `until`
     // What of the program ran compiled and what is left to the interpreter, and where. The lines "start ADDRESS
     // times" are for the next build (tools/dreamcast/program.py --found). Counted once there is recompiled code.
@@ -262,6 +263,8 @@ private:
     friend void DcPref(ShCpu*, uint32_t);
     friend void DcSrWritten(ShCpu*);
 };
+
+const DcHostCalls& DcMachine_HostCalls();         // what a game's own library gets (dc_bus.h)
 
 // Video memory has two address layouts: across both chips (64 bits wide, how textures lie; the array
 // is kept that way) and one chip after the other (32 bits wide, how pictures and lists lie).
