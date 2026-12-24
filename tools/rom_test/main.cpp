@@ -516,6 +516,38 @@ int main()
         CHECK(!fs::exists(hub / "games" / "Disc" / "game" / "x"));
     }
 
+    // ---- a Saturn program: an ELF file for a SuperH processor, higher byte first
+    if (Shown("saturn"))
+    {
+        const auto elf = [](int bits, int order, int type, int machine) {
+            std::vector<uint8_t> f(100);
+            std::memcpy(f.data(), "\x7F" "ELF", 4);
+            f[4] = (uint8_t)bits, f[5] = (uint8_t)order, f[6] = 1;
+            f[order == 2 ? 17 : 16] = (uint8_t)type, f[order == 2 ? 19 : 18] = (uint8_t)machine;
+            return f;
+        };
+        RomInfo sat;
+        const fs::path game = Put(hub / "files" / "Ring Race (World).elf", elf(1, 2, 2, 42));
+        CHECK(Rom_IsFile(game) && Rom_Read(game, sat, error) && sat.title == "Ring Race" && !std::strcmp(sat.console->console, "saturn"));
+        CHECK(sat.id.size() == 11 && sat.id.compare(0, 3, "SAT") == 0 && RomConsole_OfId(sat.id) == sat.console);
+        // (a Dreamcast's, an object file, a PowerPC's, a 64-bit one, one that is cut off: not the Saturn's)
+        std::vector<uint8_t> cut = elf(1, 2, 2, 42);
+        cut.resize(51);
+        for (const auto& other_file : { elf(1, 1, 2, 42), elf(1, 2, 1, 42), elf(1, 2, 2, 20), elf(2, 2, 2, 42), cut })
+        {
+            const fs::path file = Put(hub / "files" / "Other.elf", other_file);
+            CHECK(!Rom_Read(file, sat, error) || std::strcmp(sat.console->console, "saturn"));
+        }
+        // (nothing in it, zeros, code without a header, only the first bytes of a header: a sentence, and nothing is installed)
+        const std::vector<uint8_t> none, zeros(3 << 20), code(4096, 0xE0), start = { 0x7F, 'E', 'L', 'F', 1, 2 };
+        for (const auto& no_program : { none, zeros, code, start })
+        {
+            const fs::path file = Put(hub / "files" / "Nothing.elf", no_program);
+            error.clear();
+            CHECK(!Rom_IsFile(file) && !Rom_Read(file, sat, error) && error.find("or it is damaged") != std::string::npos);
+        }
+    }
+
     // ---- the check, and what a reinstall must not do
     std::string problem;
     CHECK(Install_QuickCheck(to, problem) == DataStatus::Ok);
