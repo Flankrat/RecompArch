@@ -84,27 +84,21 @@ std::error_code Copy(const fs::path& from, const fs::path& to)
     if (e) fs::remove(to, ignored);
     return e;
 }
-// Its new content, whole, takes the file's place. keep: `work` stays
-std::error_code Place(const Entry& entry, bool keep)
+// Its new content, whole, takes the file's place. keep: `work` stays. "": it did, else why not (`work` is still there then)
+std::string Place(const Entry& entry, bool keep)
 {
-    std::error_code e, ignored;
     fs::path whole = entry.work;
     if (keep)
     {
         whole = Root() / "part";
-        if ((e = Copy(entry.work, whole))) return e;
+        if (const std::error_code e = Copy(entry.work, whole)) return e.message();
     }
-    const fs::path to = save_file_detail::Real(entry.file);
-    e = save_file_detail::FlushClosed(whole, kWait);
-    if (!e) e = save_file_detail::Rename(whole, to, kWait);
-    if (e == std::errc::cross_device_link && save_file_detail::CopyTo(whole, to))       // (the folder of saves leads to another disk)
-    {
-        e.clear();
-        if (!keep) fs::remove(whole, ignored);
-    }
-    if (!e) save_file_detail::FlushFolder(to.parent_path());
+    std::string why;
+    if (SaveFile_TakePlace(whole, entry.file, &why, kWait)) why.clear();
+    else if (why.empty()) why = "unknown";
+    std::error_code ignored;
     if (keep) fs::remove(whole, ignored);
-    return e;
+    return why;
 }
 Entry* Find(const fs::path& file)
 {
@@ -240,9 +234,9 @@ bool Finish(const fs::path& file, bool stillOpen)
     Entry* entry = Find(file);
     if (!entry || entry->work.empty()) return true;
     entry->placed = Now();
-    if (const std::error_code e = Place(*entry, stillOpen))
+    if (const std::string why = Place(*entry, stillOpen); !why.empty())
     {
-        LOG_WARN("A new save can't take the old one's place yet: {}", e.message());
+        LOG_WARN("A new save can't take the old one's place yet: {}", why);
         entry->whole = !stillOpen;       // (Settle tries again; one that is still open comes back here anyway)
         return false;
     }
@@ -309,6 +303,16 @@ std::error_code Remove(const fs::path& path)
 std::error_code Rename(const fs::path& from, const fs::path& to)
 {
     std::error_code e;
+    if (!fs::is_directory(to.parent_path(), e) || IsGone(to.parent_path())) return std::make_error_code(std::errc::no_such_file_or_directory);
+    // (a folder never takes a file's place, nor a file a folder's: Windows would delete the file)
+    const bool folder = fs::is_directory(from, e);
+    if (IsBeingMade(to) && folder) return std::make_error_code(std::errc::file_exists);
+    if (IsThere(to) && Fold(from) != Fold(to) && folder != fs::is_directory(to, e))
+    {
+        if (!IsGone(to)) return std::make_error_code(std::errc::file_exists);
+        DeleteHiddenWithin(to);                  // (the game removed that one before)
+        if (IsThere(to)) return std::make_error_code(std::errc::permission_denied);
+    }
     if (const Entry* entry = Find(from); entry && !entry->work.empty())
     {
         Finish(from, false);
@@ -328,8 +332,11 @@ std::error_code Rename(const fs::path& from, const fs::path& to)
             s_files.erase(to);
         }
     }
-    e = save_file_detail::Rename(from, to, kWait);
-    if (e) return e;
+    if (std::string why; !SaveFile_Rename(from, to, &why, kWait))
+    {
+        LOG_WARN("A save can't be renamed: {}", why);
+        return std::make_error_code(std::errc::permission_denied);
+    }
     // what is hidden within a renamed folder goes along
     std::vector<Entry> moved;
     for (const auto& [key, entry] : s_files)

@@ -462,7 +462,7 @@ def steps_game_file(steps):
     """A game that does the given file steps in order, on /vol/save, with one client:
     ('mkdir', d) ('open', f) for 'w' ('edit', f) for 'r+' ('write', 'whole'|'longer'|'part') ('close',) ('remove', f) ('rename', f, g)
     ('say', words): says them and the last answer; ('sleep', seconds); ('exit',): ends itself;
-    ('stuck',): its only thread waits for good; ('for ever',): never listens to being told to leave."""
+    ('fail',): ends with an error of its own; ('stuck',): its only thread waits for good; ('for ever',): never listens to being told to leave."""
     a = game.Assembler()
     a.data('client a', b'\0' * 0x1700, 64)
     a.data('block a', b'\0' * 0xA80, 64)
@@ -514,6 +514,9 @@ def steps_game_file(steps):
         elif kind == 'exit':
             a.code(m.li(3, 5))
             a.call('exit')
+        elif kind == 'fail':
+            a.address(3, text('no way to go on'))
+            a.call('OSFatal')
         elif kind == 'stuck':
             a.call('OSGetCurrentThread')
             a.call('OSSuspendThread')
@@ -998,6 +1001,36 @@ class FamilyTest(unittest.TestCase):
         status, lines = self.play(image=image)
         self.assertTrue(any('half saved' in line for line in lines), lines)
         self.assertEqual(self.saved(saves), WHOLE, lines)
+
+    def test_a_game_that_fails_in_the_middle_of_a_save_counts_as_cut_off(self):
+        saves = self.start_with()
+        image = self.steps_game('fails', [('open', 'save.sav'), ('write', 'longer'), ('open', 'new.sav'), ('write', 'part'), ('say', 'half saved'), ('fail',)])
+        status, lines = self.play(image=image)
+        self.assertTrue(any('half saved' in line for line in lines), lines)
+        self.assertTrue(any('no way to go on' in line for line in lines), lines)
+        self.assertEqual(self.saved(saves), WHOLE, lines)
+        self.assertEqual(os.listdir(saves), ['save.sav'])
+
+    def test_a_rename_into_a_folder_that_is_not_there(self):
+        saves = self.start_with()
+        image = self.steps_game('wanderer', [('rename', 'save.sav', 'nowhere/save.sav'), ('say', 'renamed'), ('exit',)])
+        status, lines = self.play(image=image)
+        self.assertTrue(any(re.search(r'renamed -\d+$', line) for line in lines), lines)
+        self.assertEqual(self.saved(saves), WHOLE)
+        self.assertEqual(os.listdir(saves), ['save.sav'])
+
+    def test_a_folder_does_not_take_a_files_place(self):
+        saves = self.start_with([('open', 'save.sav'), ('write', 'whole'), ('close',), ('mkdir', 'd'), ('open', 'd/a'), ('write', 'part'), ('close',), ('exit',)])
+        image = self.steps_game('mixes up', [('rename', 'd', 'save.sav'), ('say', 'folder'), ('rename', 'save.sav', 'd'), ('say', 'file'), ('exit',)])
+        status, lines = self.play(image=image)
+        for words in ('folder', 'file'):
+            self.assertTrue(any(re.search(rf'\] {words} -\d+$', line) for line in lines), (words, lines))
+        self.assertEqual((self.saved(saves), self.saved(saves, 'd/a')), (WHOLE, PART))
+        # but it does when the game has removed that one before
+        status, lines = self.play(image=self.steps_game('tidies up', [('remove', 'save.sav'), ('rename', 'd', 'save.sav'), ('say', 'folder'), ('exit',)]))
+        self.assertTrue(any(line.endswith('folder 0') for line in lines), lines)
+        self.assertEqual(self.saved(saves, 'save.sav/a'), PART)
+        self.assertEqual(os.listdir(saves), ['save.sav'])
 
     def test_a_pause_does_not_count_as_quiet_time(self):
         # 0.9 s played between removing and writing anew, half a second paused in it; quiet time 1.5 s: without the
