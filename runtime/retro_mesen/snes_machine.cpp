@@ -3,11 +3,15 @@
 // MesenCE: Copyright (C) 2014-2026 Sour, 2026 contributors, GPL-3.0-or-later (CREDITS.md).
 // Derived from MesenCE b21adf2: what Core/SNES/SnesConsole.cpp does to start a console and to run a picture,
 // SnesCpu.cpp's accesses and its look at the interrupt lines, Spc.cpp's registers, ports and time, and the pads'
-// shift registers of SnesControlManager.cpp and SnesController.cpp, and how BaseCartridge.cpp gives a Super FX its pages
-// and runs it. Modified for RecompArch: MesenCE's 65816 and SPC700 are
-// not in it (its Super FX is, unchanged), and neither is the 64-byte program that Spc.h holds: snes/snes_boot.c speaks in its place.
+// shift registers of SnesControlManager.cpp and SnesController.cpp, how BaseCartridge.cpp gives a Super FX or an SA-1 its
+// pages and runs it, and Sa1Cpu.cpp's accesses and their cost. Modified for RecompArch: MesenCE's 65816 and SPC700 are
+// not in it (its Super FX and SA-1 are, unchanged, the SA-1 with RecompArch's 65816 as its processor), and neither is the
+// 64-byte program that Spc.h holds: snes/snes_boot.c speaks in its place.
 #include "mesen_rest.h"
 #include "SNES/Coprocessors/GSU/Gsu.h"
+#include "SNES/Coprocessors/SA1/Sa1.h"
+#include "SNES/Coprocessors/SA1/Sa1Types.h"
+#include "SNES/RamHandler.h"
 #include "SNES/DSP/Dsp.h"
 #include "SNES/InternalRegisters.h"
 #include "SNES/MemoryMappings.h"
@@ -20,6 +24,7 @@
 #include "SNES/SpcTimer.h"
 #include "Utilities/miniz.h"
 #include "snes_machine.h"
+#include <bit>
 
 // ---- main processor ----
 static inline SnesCpu* side(W65816* c) { return ((SnesClock*)c->user)->cpu; }
@@ -33,32 +38,55 @@ static inline uint32_t cpu_read(W65816* c, uint32_t a, MemoryOperationType type)
     took(c);
     return v;
 }
+static inline Sa1Cpu* sa1(W65816* c) { return ((SnesClock*)c->user)->sa1; } // set: the SA-1's processor
 extern "C"
 {
-uint32_t snes_cpu_rd(W65816* c, uint32_t a) { return cpu_read(c, a, MemoryOperationType::Read); }
-void snes_cpu_rd_known(W65816* c, uint32_t a) { (void)cpu_read(c, a, MemoryOperationType::ExecOperand); }
+uint32_t snes_cpu_rd(W65816* c, uint32_t a)
+{
+    if (Sa1Cpu* s = sa1(c))
+        return s->Read(a);
+    return cpu_read(c, a, MemoryOperationType::Read);
+}
+void snes_cpu_rd_known(W65816* c, uint32_t a)
+{
+    if (Sa1Cpu* s = sa1(c))
+        return (void)s->Read(a);
+    (void)cpu_read(c, a, MemoryOperationType::ExecOperand);
+}
 void snes_cpu_wr(W65816* c, uint32_t a, uint32_t v)
 {
+    if (Sa1Cpu* s = sa1(c))
+        return s->Write(a, (uint8_t)v);
     SnesMemoryManager* m = side(c)->Memory;
     m->SetCpuSpeed(m->GetCpuSpeed(a));
     side(c)->ProcessCpuCycle();
     m->Write(a, (uint8_t)v, MemoryOperationType::Write);
     took(c);
-    // A write that started the Super FX with RON set (R15, or SCMR while it runs) takes the program from the 65816: from
-    // the next instruction on it fetches 0s and 1s there, as the interpreter does through GsuRomHandler. Compiled code made
-    // from the real bytes stops before that instruction (W65816_CHECK), and Run() interprets until the chip lets go.
-    if (side(c)->RomHeld())
+    if ((a & 0x40FFFC) == 0x2220) // an SA-1's Super MMC (00-3F and 80-BF)
+        side(c)->Cartridge()->BanksWritten();
+    // The write may have moved the program (2220-2223), or started the Super FX with RON set (R15, or SCMR while it runs):
+    // from the next instruction on the 65816 fetches other bytes, 0s and 1s through GsuRomHandler in the Super FX's case. It
+    // may also have asked for a transfer that does so. Compiled code made from the real bytes stops before that instruction
+    // (W65816_CHECK), and Run() interprets for as long as MustInterpret() says so.
+    if (side(c)->MustInterpret())
         c->code_changed = 1;
 }
 void snes_cpu_idle(W65816* c)
 {
+    if (Sa1Cpu* s = sa1(c))
+        return s->Idle();
     SnesMemoryManager* m = side(c)->Memory;
     m->SetCpuSpeed(6);
     side(c)->ProcessCpuCycle();
     m->IncMasterClock6();
     took(c);
 }
-void snes_cpu_sync(W65816* c) { side(c)->Sync(); }
+void snes_cpu_sync(W65816* c)
+{
+    if (Sa1Cpu* s = sa1(c))
+        return s->Sync();
+    side(c)->Sync();
+}
 
 uint32_t snes_sound_rd(Spc700* c, uint32_t a) { return ((Spc*)c->user)->Read((uint16_t)a); }
 void snes_sound_wr(Spc700* c, uint32_t a, uint32_t v) { ((Spc*)c->user)->Write((uint16_t)a, (uint8_t)v); }
@@ -74,11 +102,88 @@ void snes_sound_begin(Spc700* c, uint32_t at) { ((Spc*)c->user)->Begin((uint16_t
 #include "spc700_interp.inc"
 #include "w65816_interp.inc"
 
+BaseCartridge* SnesCpu::Cartridge() { return _console->GetCartridge(); }
+
+// ---- the SA-1's processor (see mesen_rest.h). From MesenCE's Sa1Cpu.cpp and SnesCpu.Shared.h (b21adf2): the state after
+// power-on and after a reset, the cost of each access (ProcessCpuCycle), the NMI's delay (DetectNmiSignalEdge), the
+// interrupt addresses from the SA-1's registers (Sa1::ReadVector) ----
+void Sa1Cpu::PowerOn()
+{
+    Cpu = {};
+    _clock = {0, nullptr, this};
+    Cpu.user = &_clock;
+    Cpu.e = Cpu.i = Cpu.m8 = Cpu.x8 = 1;
+    Cpu.s = 0x1FF;
+    Cpu.pc = _sa1->ReadVector((uint16_t)ResetVector);
+}
+
+// MesenCE's SnesCpu::Reset: its time starts again at 0 (Sa1 adds the console's at once), the interrupt lines are cleared
+void Sa1Cpu::Reset()
+{
+    Cpu.i = Cpu.m8 = Cpu.x8 = Cpu.e = 1;
+    Cpu.dec = 0;
+    Cpu.db = Cpu.pb = 0;
+    Cpu.d = 0;
+    Cpu.x &= 0xFF, Cpu.y &= 0xFF;
+    Cpu.s = (uint16_t)(0x100 | (Cpu.s & 0xFF));
+    Cpu.waiting = Cpu.stopped = Cpu.nmi_pending = Cpu.take = Cpu.irq_line = 0;
+    _clock.now = 0;
+    _irq = _nmi_delay = 0;
+    Cpu.pc = _sa1->ReadVector((uint16_t)ResetVector);
+}
+
+void Sa1Cpu::Exec()
+{
+    Cpu.cycles = _clock.now;
+    // An interrupt about to be taken (w65816_step takes it first) gets its address from the SA-1's registers for the native
+    // NMI and IRQ, from the cartridge for the others, and both in no time: MesenCE's Sa1Cpu::ReadVector reads them through
+    // Sa1::ReadVector, outside the bus.
+    _vector = Cpu.take && !(Cpu.waiting | Cpu.stopped) ? (Cpu.nmi_pending ? (Cpu.e ? 0xFFFAu : 0xFFEAu) : (Cpu.e ? 0xFFFEu : 0xFFEEu)) : 0;
+    w65816_step(&Cpu);
+    _vector = 0;
+}
+
+// One access (MesenCE's Sa1Cpu::ProcessCpuCycle, before the access, so it sees where the access before went): 1 cycle; BW-RAM
+// 2; when the main processor is on the same memory (not the registers) 1 more, BW-RAM 2 more, I-RAM while the main processor
+// runs at the fast speed 2 more.
+void Sa1Cpu::Cycle()
+{
+    const MemoryType mine = _sa1->GetSa1MemoryType();
+    const bool both = _sa1->GetSnesCpuMemoryType() == mine && mine != MemoryType::SnesRegister;
+    _clock.now++;
+    if (mine == MemoryType::SnesSaveRam)
+        _clock.now += both ? 3 : 1;
+    else if (both)
+        _clock.now += mine == MemoryType::Sa1InternalRam && _sa1->IsSnesCpuFastRomSpeed() ? 2 : 1;
+    if (_nmi_delay && --_nmi_delay == 0)
+        Cpu.nmi_pending = 1;
+}
+uint32_t Sa1Cpu::Read(uint32_t addr)
+{
+    if (_vector && (addr == _vector || addr == _vector + 1))
+        return (uint8_t)(_sa1->ReadVector((uint16_t)_vector) >> (addr == _vector ? 0 : 8));
+    Cycle();
+    return _sa1->ReadSa1(addr, MemoryOperationType::Read);
+}
+void Sa1Cpu::Write(uint32_t addr, uint8_t value)
+{
+    Cycle();
+    _sa1->WriteSa1(addr, value, MemoryOperationType::Write);
+}
+void Sa1Cpu::Idle() // "internal SA-1 cycles are still 10.74 MHz" (MesenCE)
+{
+    _clock.now++;
+    if (_nmi_delay && --_nmi_delay == 0)
+        Cpu.nmi_pending = 1;
+}
+
 void SnesCpu::ProcessCpuCycle()
 {
     _cycles++;
     const bool pending = _dma->HasPendingTransfer(), stopped = pending && _dma->ProcessPendingTransfers();
     _transfer_next = pending && !stopped;
+    if (stopped) // a transfer can write the SA-1's 2220-2223 too (no compiled code runs meanwhile: MustInterpret)
+        Cartridge()->BanksWritten();
     if (_nmi_delay && --_nmi_delay == 0)
     {
         if (stopped)
@@ -136,9 +241,10 @@ void SnesCpu::Run()
         if (!(Cpu.take | Cpu.waiting | Cpu.stopped))
         {
             const uint32_t key = W65816_KEY(&Cpu);
-            // While a Super FX owns the program the bytes compiled code was made from aren't what the 65816 would fetch:
-            // the interpreter goes on (through GsuRomHandler) until the chip stops or gives the program back.
-            const bool held = RomHeld();
+            // While a Super FX owns the program, or an SA-1's parts are switched, the bytes compiled code was made from (the
+            // program as it is after a reset) aren't what the 65816 would fetch: the interpreter goes on until the chip stops
+            // or gives the program back, or the parts are back in place. Places seen meanwhile aren't noted.
+            const bool held = MustInterpret();
             Cpu.code_changed = 0;
             if (const W65816Block* b = held ? nullptr : Code.Find(key))
             {
@@ -512,6 +618,24 @@ void BaseCartridge::Init(MemoryMappings& map)
         _gsu.reset(new Gsu(Console, Header.ram_size, false));
         return;
     }
+    if (Header.chip == SNES_CHIP_SA1)
+    {
+        // As MesenCE's BaseCartridge: the program and BW-RAM in 4 KB pages, the plain LoROM wiring (without RAM: the SA-1
+        // places that itself), then the SA-1, which maps its registers, I-RAM, BW-RAM and its four program parts over it for
+        // both processors (Sa1's constructor). snes_cartridge_place() describes the result after a reset; known() took only
+        // whole pages. A program of 1.5 or 3 MB is a large chip and a smaller one: the smaller one repeats until its part is
+        // as long as the large one, as wrap() in snes_cartridge.c has it and bsnes does. (MesenCE means to do the same, says
+        // its comment, but its loop repeats only the smaller chip's first 4 KB.)
+        const uint32_t size = (uint32_t)Program.size(), large = std::bit_floor(size), whole = size == large ? size : 2 * large;
+        for (uint32_t at = 0; at < whole; at += 0x1000)
+            _rom.emplace_back(new RomHandler(Program.data(), at < size ? at : large + (at - large) % (size - large), size, MemoryType::SnesPrgRom));
+        for (uint32_t at = 0; at < SaveRam.size(); at += 0x1000)
+            _ram.emplace_back(new RamHandler(SaveRam.data(), at, (uint32_t)SaveRam.size(), MemoryType::SnesSaveRam));
+        map.RegisterHandler(0x00, 0x7D, 0x8000, 0xFFFF, _rom);
+        map.RegisterHandler(0x80, 0xFF, 0x8000, 0xFFFF, _rom);
+        _sa1.reset(new Sa1(Console));
+        return;
+    }
     for (uint32_t page = 0; page < 0x1000; page++)
     {
         uint32_t offset;
@@ -528,6 +652,17 @@ void BaseCartridge::Init(MemoryMappings& map)
     }
 }
 
+void BaseCartridge::RunSa1() { _sa1->Run(); }
+void BaseCartridge::BanksWritten()
+{
+    if (!_sa1)
+        return;
+    // after a reset part i is i (Sa1::Reset); bit 7 only chooses between that and the same number for 00-3F/80-BF
+    const Sa1State& s = _sa1->GetState();
+    Banked = false;
+    for (uint8_t i = 0; i < 4; i++)
+        Banked |= (s.Banks[i] & 7) != i;
+}
 static void TellGsu(BaseCartridge* c, const GsuState& s)
 {
     SnesGsuSeen v = {s.CycleCount, {}, s.SFR.Zero, s.SFR.Carry, s.SFR.Sign, s.SFR.Overflow, s.SFR.Alt1, s.SFR.Alt2, s.SFR.Prefix,
@@ -544,7 +679,24 @@ void BaseCartridge::RunGsu()
     if (tell)
         TellGsu(this, _gsu->GetState());
 }
-bool SnesCpu::RomHeld() const { return _console->GetCartridge()->GsuHoldsRom(); }
+// Transfers from the B bus to the A bus reach the cartridge's registers as well: they can start a Super FX or switch an SA-1's
+// parts, in any cycle, so also between an instruction's bytes, where compiled code can't stop. So while one is asked for or
+// runs, or HDMA of that kind is on, a cartridge with a chip is interpreted, which fetches each byte when its cycle comes. Only
+// the 65816 itself can set up a transfer, so snes_cpu_wr sees each of them begin. (No game is known to do this; those from
+// the A bus to the B bus, the usual ones, can't touch the cartridge.)
+bool SnesCpu::MustInterpret() const
+{
+    const BaseCartridge* cart = _console->GetCartridge();
+    if (cart->Header.chip == SNES_CHIP_NONE)
+        return false;
+    if (cart->Banked || cart->GsuHoldsRom())
+        return true;
+    const SnesDmaControllerState& s = _dma->GetState();
+    for (int i = 0; i < 8; i++)
+        if (s.Channel[i].InvertDirection && (s.Channel[i].DmaActive || s.HdmaChannels >> i & 1))
+            return true;
+    return false;
+}
 bool BaseCartridge::GsuHoldsRom() const
 {
     if (!_gsu)
@@ -648,7 +800,11 @@ SnesMachine* snes_machine_new(const uint8_t* file, size_t length, const char** w
     if (!snes_cartridge_read(file, length, &cart->Header))
         return *why = "This doesn't look like a Super Nintendo game.", nullptr;
     if (!snes_cartridge_known(&cart->Header))
-        return *why = "This game's cartridge has an extra chip that RecompArch doesn't know yet.", nullptr;
+        return *why = cart->Header.chip == SNES_CHIP_SA1 || cart->Header.chip == SNES_CHIP_SUPERFX
+                          ? "RecompArch knows the extra chip in this game's cartridge, but not a cartridge like this one: the game's size or "
+                            "the chip's memory is unusual."
+                          : "This game's cartridge has an extra chip that RecompArch doesn't know yet.",
+               nullptr;
     cart->Program.assign(file + cart->Header.skip, file + cart->Header.skip + cart->Header.size);
     // (a Super FX's RAM is the chip's own, made by it: snes_machine_save() gives that one)
     cart->SaveRam.assign(cart->Header.chip == SNES_CHIP_SUPERFX ? 0 : cart->Header.ram_size, 0xFF);
@@ -661,7 +817,8 @@ uint32_t snes_machine_use_code(SnesMachine* m, const W65816Block* code, uint32_t
 {
     const BaseCartridge* cart = m->console.GetCartridge();
     m->console.GetSpc()->UseCode(sound, sound_count);
-    // The cartridge can't be written to and has no banks to switch, so one look at the beginning is enough
+    // The program can't be written to. An SA-1 can switch its parts, and a Super FX can take it away, but no compiled code runs
+    // then (BaseCartridge::Banked, SnesCpu::MustInterpret). So one look, at the program as it is after a reset, is enough
     const uint32_t* checked = nullptr;
     bool fits = false;
     return m->console.GetCpu()->Code.Use(code, count, [&](const W65816Block& b) {

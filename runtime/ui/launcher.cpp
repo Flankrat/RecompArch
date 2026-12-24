@@ -220,7 +220,6 @@ struct State
     // Settings > Program > "Key files..."
     bool keyFilesOpen = false;             // ... is to be opened
     bool keyFilesFirst = false;            // ... as the first start's step 1 (Skip/Next, then the welcome window)
-    std::string keyFilesMsg;               // what the last folder scan found
     bool updateOpen = false;               // the update window is to be opened (Help > Check for updates)
     bool updateManual = false;             // ... because the player asked (it then also says "up to date")
     std::string updateError;               // RecompArch-Updater couldn't be started
@@ -272,6 +271,7 @@ struct State
     std::string problem;            // what is wrong with it, when something is
     std::string release;            // the installed release, e.g. "USA (RENE8P)"
     std::string unplayableReason;       // why that release can't be played (yet), if so
+    std::map<fs::path, std::string> refused;   // games that didn't start when played, and why (HubGame_Refused)
     bool promptInstall = false;   // true when nothing usable is installed: the disc image picker opens once the window shows
     // a console key the player has to supply, asked for when a game needs it (DrawKeyPrompt)
     PlayerKey keyWhich = PlayerKey::Wii;   // which one
@@ -430,6 +430,7 @@ void Check(State& st)
 void Rescan(State& st)
 {
     st.installs = GameFolder_FindInstalls(st.gameDir);
+    st.refused.clear();   // (installed, built or looked at again: Play tells)
     st.installIds.clear();
     for (const fs::path& p : st.installs) st.installIds.push_back(Release_InstalledId(p));
     st.list = GameList_Build(st.installs, st.images);
@@ -554,6 +555,22 @@ void OfferGameReport(State& st, std::chrono::system_clock::time_point started)
         st.sendResult.clear();
         st.reportsOpen = true;
     }
+}
+
+// The game that was just played didn't start, and said why (HubGame_Refused): nothing is wrong with
+// the program, so there is no report to offer. The game's page opens with the sentence.
+void ShowRefused(State& st)
+{
+    st.refused[HubGame_Data()] = HubGame_Refused();
+    // (no switching while a check or build of the chosen game runs, as in the list: its result would
+    // land on this one. The status bar says it didn't start.)
+    if (st.data != HubGame_Data() && (st.verifying || BuildingShown(st))) return;
+    st.data = HubGame_Data();
+    st.chosenImage.clear();
+    st.configOpen = st.consolesOpen = false;   // (one set of settings is edited at a time)
+    Check(st);   // (also for the same game: with one of those open, every game's settings were in use)
+    st.propsOpen = true;
+    st.showTab = 0;
 }
 
 // A path as UTF-8 (Steam's files are UTF-8; path::string() is the ANSI code page on Windows)
@@ -1605,6 +1622,12 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
         break;
     }
     }
+    // (played, and its console wouldn't: what it said, until it is played, built or installed again)
+    if (const auto it = st.refused.find(st.data); it != st.refused.end())
+    {
+        ImGui::TextColored(amber, "The game didn't start:");
+        ImGui::TextWrapped("%s", it->second.c_str());
+    }
     // 4. building the game's code, when it can or has to be done; else why it can't play
     const bool codeBuildShown = BuildingShown(st) && st.build.kind == GameBuildState::Kind::Code;
     const bool buildPrompt = st.canBuild || st.outdated || st.moduleDump || codeBuildShown;
@@ -2378,7 +2401,7 @@ std::vector<KeySetupRow> KeyFileRows()
 // "Set up RecompArch - key files" (the first start's step 1, before the welcome window) and Settings >
 // Program > "Key files..." (KEYS-UI.md): every key file this program's consoles need, red "Missing key
 // file" / green "Has key file", a button per row that opens the one key prompt (DrawKeyPrompt, which
-// checks and keeps the file), and a folder scan that finds key files by what they hold, not by name.
+// checks and keeps the file). The player picks every file; nothing here looks for key files.
 // Never shows anything of a key; only its name and has / missing.
 void DrawKeyFiles(State& st, bool& play, const std::string& isoPath)
 {
@@ -2387,7 +2410,6 @@ void DrawKeyFiles(State& st, bool& play, const std::string& isoPath)
     {
         ImGui::OpenPopup("###keyfiles");
         st.keyFilesOpen = false;
-        st.keyFilesMsg.clear();
     }
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     // (as wide as the text wants, never wider than the main window)
@@ -2420,7 +2442,6 @@ void DrawKeyFiles(State& st, bool& play, const std::string& isoPath)
     if (st.keyFilesFirst)
         ImGui::TextWrapped("You can skip this and add them later in Settings, or when a game asks for one.");
     ImGui::Spacing();
-    bool added = false;
     if (ImGui::BeginTable("keyrows", 3, ImGuiTableFlags_SizingStretchProp))
     {
         for (size_t i = 0; i < rows.size(); i++)
@@ -2451,37 +2472,6 @@ void DrawKeyFiles(State& st, bool& play, const std::string& isoPath)
         ImGui::EndTable();
     }
     ImGui::Spacing();
-    if (ImGui::Button("Add from a folder..."))
-    {
-        fs::path dir;
-        if (Dialog_PickFolder(dir, "Pick a folder with your key files"))
-        {
-            // every key still missing, tried against every file in the folder by its content
-            std::vector<PlayerKey> keys;
-            for (size_t i = 0; i < rows.size(); i++)
-                if (!have[i]) keys.push_back(rows[i].key);
-            std::vector<KeyBytes> found;
-            KeySetup_ScanFolder(dir, keys, found);
-            std::string error;   // (every failed save's message, one after another: two failures show both)
-            for (size_t i = 0; i < keys.size(); i++)
-            {
-                if (found[i].empty()) continue;
-                std::string one;
-                if (!(keys[i] == PlayerKey::Wii ? WiiKey_Save(found[i], one) : PlayerKey_Save(keys[i], found[i], one)))
-                {
-                    PlayerKey_Wipe(found[i].data(), found[i].size());
-                    found[i].clear();   // (not kept: not reported as found)
-                    error += (error.empty() ? "" : " ") + one;
-                }
-                else added = true;
-            }
-            st.keyFilesMsg = keys.empty() ? "Every key file is in place already." : KeySetup_ScanText(keys, found);
-            if (!error.empty()) st.keyFilesMsg += " " + error;
-            for (KeyBytes& k : found) PlayerKey_Wipe(k.data(), k.size());
-            lookedAt = -1;
-        }
-    }
-    ImGui::SameLine();
     if (ImGui::Button("Open keys folder") && !rows.empty())
     {
         const fs::path dir = PlayerKey_Path(rows[0].key).parent_path();
@@ -2489,11 +2479,10 @@ void DrawKeyFiles(State& st, bool& play, const std::string& isoPath)
         fs::create_directories(dir, ec);   // (it may not be there before the first key)
         Shell_OpenFolder(dir);
     }
-    if (!st.keyFilesMsg.empty()) ImGui::TextWrapped("%s", st.keyFilesMsg.c_str());
     ImGui::PopTextWrapPos();
     ImGui::EndChild();
     ImGui::Separator();
-    bool anyAdded = added;
+    bool anyAdded = false;
     for (char h : have) anyAdded |= h != 0;
     bool close;
     if (st.keyFilesFirst)
@@ -2507,7 +2496,6 @@ void DrawKeyFiles(State& st, bool& play, const std::string& isoPath)
     if (close)
     {
         ImGui::CloseCurrentPopup();
-        st.keyFilesMsg.clear();
         if (st.keyFilesFirst) st.welcomeOpen = true;   // (step 2: the games folder)
         st.keyFilesFirst = false;
         rows.clear();
@@ -4095,10 +4083,13 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         {
             EmbedView_End();   // (its shared textures and block)
             OfferGameReport(st, gameStarted);
+            const bool refused = !HubGame_Refused().empty();
+            if (refused) ShowRefused(st);
             if (UiRom()) Check(st);   // (it may have noted code to build in: cpu/rom_build.h)
             // started by --play: closed with the game, unless it wrote a crash report (the
-            // hub stays open with it, for the player to send or not) or Play waits already
-            if (HubGame_ClosesHub(s_quitWhenGameEnds, st.reportsOpen, play)) s_quit = true;
+            // hub stays open with it, for the player to send or not) or didn't start (its page says
+            // why), or Play waits already
+            if (HubGame_ClosesHub(s_quitWhenGameEnds, st.reportsOpen || refused, play)) s_quit = true;
             s_quitWhenGameEnds = false;
         }
         // --play: the game chosen by --data, once the hub has read it (Rescan, before the loop)
@@ -4439,6 +4430,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             }
 #endif
             s_gameKeys = true;
+            st.refused.erase(st.data);
             if (!HubGame_Start(st.data, error, embed))
             {
                 EmbedView_End();

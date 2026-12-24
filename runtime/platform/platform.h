@@ -48,8 +48,9 @@ struct PlatformChild;
 PlatformChild* Platform_StartChild(const std::filesystem::path& exe, const std::vector<std::string>& args,
                                    const std::filesystem::path& workDir, const std::filesystem::path& log,
                                    std::string& error);
-// True once the child has ended (exit code stored); the handle is freed at that point.
-bool Platform_ChildDone(PlatformChild* child, int& exitCode);
+// True once the child has ended (exit code stored); the handle is freed at that point. rest: a piped
+// child's lines nobody has read yet (what it said last, just before it ended).
+bool Platform_ChildDone(PlatformChild* child, int& exitCode, std::vector<std::string>* rest = nullptr);
 // Stops the child and its descendants; the handle stays valid until ChildDone reports the end.
 // atOnce: without asking them (Linux: SIGKILL instead of SIGTERM; Windows always does).
 void Platform_ChildStop(PlatformChild* child, bool atOnce = false);

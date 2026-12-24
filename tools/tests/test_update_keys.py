@@ -14,6 +14,9 @@ import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from repo_files import repo_files  # noqa: E402
+
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 KEYS = os.path.join(ROOT, 'runtime', 'update', 'update_keys.inc')
 
@@ -41,9 +44,8 @@ class UpdateKeys(unittest.TestCase):
     def test_no_private_key(self):
         # the first line of a key file, put together here so this file doesn't hold it
         mark = b'recomparch-update-' + b'key 1\nkind '
-        names = subprocess.run(['git', 'ls-files', '-z'], cwd=ROOT, capture_output=True, check=True).stdout.split(b'\0')
-        for name in filter(None, names):
-            path = os.path.join(ROOT, os.fsdecode(name))
+        for name in repo_files(ROOT):
+            path = os.path.join(ROOT, name)
             if os.path.isfile(path) and os.path.getsize(path) < 1 << 20:
                 with open(path, 'rb') as f:
                     self.assertNotIn(mark, f.read().replace(b'\r\n', b'\n'), f'{path} is a private update key file')

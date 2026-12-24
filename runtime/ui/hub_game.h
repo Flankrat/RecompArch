@@ -42,6 +42,9 @@ const std::string& HubGame_ScanMessage();
 // How the last game ended ("" while one plays or before the first): e.g. "stopped", "ended
 // with code 3"
 const std::string& HubGame_LastEnd();
+// Why the last game (HubGame_Data) couldn't be played, in its console's own words ("@@hub refused
+// <sentence>", main.cpp RefuseGame); "" when it played, or ended any other way
+const std::string& HubGame_Refused();
 // Play, asked once per hub frame while it is pressed or waits (after HubGame_Poll). Pressed while the last game still saves and
 // ends, it waits until that is gone; a Reset pressed before is dropped when it is for another game. chosen: the game it is for. ready:
 // whether that can be started; asked again at the end of the wait, as a build or a file check may have begun meanwhile

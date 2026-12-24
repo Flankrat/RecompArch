@@ -25,6 +25,7 @@ static bool s_startFails = false, s_diesByForce = true;
 static bool s_gone = false;            // the process is over
 static int s_code = 0;
 static std::vector<std::string> s_said, s_heard;
+static std::vector<std::string> s_lastWords;   // what it said after the hub had read s_said
 static std::string s_data, s_embedArg;
 
 uint64_t Platform_TickMs() { return s_now; }
@@ -51,10 +52,11 @@ bool Platform_ChildSend(PlatformChild*, const std::string& line)
     return true;
 }
 std::vector<std::string> Platform_ChildLines(PlatformChild*) { return std::exchange(s_said, {}); }
-bool Platform_ChildDone(PlatformChild* child, int& code)
+bool Platform_ChildDone(PlatformChild* child, int& code, std::vector<std::string>* rest)
 {
     if (!s_gone) return false;
     code = s_code;
+    if (rest) *rest = std::exchange(s_lastWords, {});
     delete child;
     return true;
 }
@@ -279,11 +281,22 @@ int main()
     s_said.push_back("@@hub state ending");
     HubGame_Poll();
     End(5);
-    CHECK(HubGame_LastEnd() == "stopped" && LogContains("the game stopped (code 5)"));
+    CHECK(HubGame_LastEnd() == "stopped" && LogContains("the game stopped (exit code 5)"));
 
     std::printf("a crash is still told\n");
     Start();
     End(3);
     CHECK(HubGame_LastEnd() == "ended with code 3");
+
+    std::printf("a game its console refuses: at once, and in its last moment\n");
+    Start();
+    s_said.push_back("@@hub refused made-up reason");
+    End(1);
+    CHECK(HubGame_LastEnd() == "didn't start" && HubGame_Refused() == "made-up reason");
+    Start();
+    CHECK(HubGame_Refused().empty());
+    s_lastWords.push_back("@@hub refused at the last moment");
+    End(1);
+    CHECK(HubGame_LastEnd() == "didn't start" && HubGame_Refused() == "at the last moment");
     return TestSummary();
 }
