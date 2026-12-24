@@ -5,7 +5,8 @@
 // Usage: <program> <recomparch_wiiu library> <folder>/cafe_image.bin <folder for saves>
 //            [--seconds=n]         asks the game to stop after n seconds (else: until it ends by itself)
 //            [--stop-early=when]   asks it to stop before it is started (before) or while it is being loaded (loading)
-//            [--pause=n]           after n seconds it is paused for half a second; no picture may come then
+//            [--pause=n]           after n seconds it is paused for half a second; no picture may come then, and a button
+//                                  pressed and let go in it must not reach the game
 //            [--stop-paused=n]     pauses it after n seconds and asks it to stop then
 //            [--press=n:buttons]   presses these pad buttons (RaPad's bits) after n seconds, as --each does
 //            [--each=n:pad;pad...] after n seconds one after the other, each held until the game has written
@@ -41,7 +42,7 @@ std::string s_saves;
 std::mutex s_lock;
 std::vector<unsigned char> s_picture;
 unsigned s_width, s_height;
-std::atomic<int> s_pictures{ 0 }, s_notices{ 0 }, s_pressed{ 0 }, s_released{ 0 };
+std::atomic<int> s_pictures{ 0 }, s_notices{ 0 }, s_pressed{ 0 }, s_released{ 0 }, s_looks{ 0 };
 std::atomic<uint64_t> s_soundFrames{ 0 };    // the sound the family pushed, as a host's status line counts it
 std::atomic<int> s_soundPeak{ 0 }, s_soundChannels{ 0 }, s_soundRate{ 0 };
 RaPad s_pad{};                       // under s_lock
@@ -86,6 +87,7 @@ RaHost Host()
     h.pad = [](const RaHost*, uint32_t port, RaPad* pad) {
         const uint32_t size = pad->struct_size;
         {
+            s_looks++;
             std::lock_guard lock(s_lock);
             *pad = s_pad;
         }
@@ -225,6 +227,15 @@ int main(int argc, char** argv)
             const bool still = s_pictures == before && family->state(game) == RA_STATE_PAUSED;
             std::printf("paused: %s\n", still ? "stood still" : "WENT ON");
             bad += !still;
+            // a button pressed and let go in the pause is not the game's (the library goes on looking at the pad meanwhile)
+            RaPad start{};
+            start.buttons = 0x10;
+            for (const RaPad& pad : { start, RaPad{} })
+            {
+                int looks;
+                { std::lock_guard lock(s_lock); s_pad = pad; looks = s_looks; }
+                for (int tries = 0; tries < 400 && s_looks < looks + 2; tries++) Wait(0.005);
+            }
             family->pause(game, 0);
             Wait(1);
             std::printf("resumed: %s\n", s_pictures > before ? "goes on" : "STAYED");
