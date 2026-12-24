@@ -20,6 +20,7 @@
 
 #include "../test_harness/test_harness.h"
 
+#include <array>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -251,6 +252,18 @@ int main()
     CHECK(event.find("\"user\":") == std::string::npos && event.find("\"server_name\":") == std::string::npos);
     CHECK(event.find(kPlayersNote) != std::string::npos && Of(sent, "note.txt") == kPlayersNote + "\n");
     CHECK(fs::exists(dir / "sent.txt"));
+
+    CHECK(event.find("\"game_id\":\"GTST01\"") != std::string::npos);
+
+    // a cartridge's ID is longer than a disc's and goes along whole; the launcher's own reports keep their group
+    for (const auto& [name, game, id] : { std::array<std::string, 3>{ "crash_3", "Made (Up) Game, Game Boy (GB758D6336 World)", "GB758D6336" },
+                                          { "crash_4", "Xbox Game (4D530064 USA, recipe xb)", "4D530064" },
+                                          { "crash_5", "(none yet: launcher)", "none y" } })
+    {
+        dir = Report(name, Dump());
+        WriteHostFile(dir / "report.txt", "RecompArch crash report (crash)\nWhat happened: x\nGame:          " + game + "\n");
+        CHECK(EventOf(Send(dir)).find("\"game_id\":\"" + id + "\"") != std::string::npos);
+    }
 
     // a minidump and texts that can't be cleaned: what the event quotes from those is
     dir = Report("crash_2", "MDMP" + Dump().substr(4, 30) + kName);

@@ -417,6 +417,9 @@ jobs:
       - name: recomparch_minidump_test
         run: out/recomparch_minidump_test
 
+      - name: recomparch_crash_report_test
+        run: out/recomparch_crash_report_test
+
       # (nothing is sent anywhere: the report is caught in the test itself)
       - name: recomparch_report_test
         run: out/recomparch_report_test
