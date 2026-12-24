@@ -18,7 +18,9 @@
 //   rebuilt       runtime/cpu/game_dll_open.h GameDll_OpenFile: a library whose file a build
 //                 replaced while it was loaded (twice, the way build_game_dll.py install does it)
 //                 gives the new build each time, and the same one while the file stays the same,
-//                 with no extra files left, not from an earlier session either;
+//                 with no extra files left, not from an earlier session either; the older builds
+//                 stay usable; a new file of the same time but another size, two libraries by turns,
+//                 and names other files already have;
 //                 two versions of one library, recomparch_gamedll_swap1.lib1 and swap2.lib2
 //   build notes   runtime/cpu/build_notes.h: a memory dump a build couldn't use isn't saved again
 //                 for the same code and program version; a library whose code was checked since it
@@ -132,19 +134,21 @@ static void FusedStep(const char* path)
 
 // the version the library at path says it is, opened as the program opens a game's (0: it didn't open)
 static std::vector<void*> s_libs;
+static int (*s_version)() = nullptr;   // the function of the library opened last
 static int OpenedVersion(const fs::path& path)
 {
+    s_version = nullptr;
     std::string why;
     void* lib = GameDll_OpenFile(path, why);
     if (lib) s_libs.push_back(lib);
     CHECK(lib ? why.empty() : !why.empty());
     if (!lib) return 0;
 #ifdef _WIN32
-    auto version = (int (*)())GetProcAddress((HMODULE)lib, "SwapProbe_Version");
+    s_version = (int (*)())GetProcAddress((HMODULE)lib, "SwapProbe_Version");
 #else
-    auto version = (int (*)())dlsym(lib, "SwapProbe_Version");
+    s_version = (int (*)())dlsym(lib, "SwapProbe_Version");
 #endif
-    return version ? version() : 0;
+    return s_version ? s_version() : 0;
 }
 
 // The hub's "build it again": the game's library is loaded, a build moves its file aside and puts
@@ -176,13 +180,49 @@ static void Rebuilt(const fs::path& programDir)
     CHECK(OpenedVersion(game) == 1);
     CHECK(OpenedVersion(game) == 1);
     CHECK(extra() == 1);
+    int (*const first)() = s_version;
     build(two, ".old-1");
     CHECK(OpenedVersion(game) == 2);
     CHECK(OpenedVersion(game) == 2);
     CHECK(extra() == 2);   // (the note, and the first build, which this test moved aside)
+    int (*const second)() = s_version;
     build(one, ".old-2");
     CHECK(OpenedVersion(game) == 1);
     CHECK(extra() == 3);
+    // the older builds are still loaded: the runtime may hold pointers into them
+    CHECK(first && first() == 1);
+    CHECK(second && second() == 2);
+
+    // a new file with the very time of the one before, but another size
+    const fs::file_time_type same = fs::last_write_time(game);
+    build(two, ".old-3");
+    std::ofstream(game, std::ios::binary | std::ios::app) << "a few bytes more";
+    fs::last_write_time(game, same);
+    CHECK(OpenedVersion(game) == 2);
+
+    // another game's library in between: each path has its own file
+    const fs::path other = s_base / "other.dll";
+    fs::copy_file(one, other, ec);
+    CHECK(OpenedVersion(other) == 1);
+    CHECK(OpenedVersion(game) == 2);
+    fs::rename(other, s_base / "other.dll.old-1", ec);
+    fs::copy_file(two, other, ec);
+    fs::last_write_time(other, fs::file_time_type::clock::now(), ec);
+    CHECK(OpenedVersion(other) == 2);
+    CHECK(OpenedVersion(game) == 2);
+
+    // the next names are taken (another copy of the program): they are passed over, not touched
+    auto taken = [&](int n) { return fs::path(game.string() + ".old-loaded" + std::to_string(n)); };
+    for (int n = 1; n <= 40; n++) std::ofstream(taken(n)) << "not ours";
+    build(one, ".old-4");
+    CHECK(OpenedVersion(game) == 1);
+    for (int n = 1; n <= 40; n++)
+    {
+        std::string text;
+        std::getline(std::ifstream(taken(n)), text);
+        CHECK(text == "not ours");
+    }
+    CHECK(!fs::exists(taken(41)));   // (used and removed again)
 #ifdef _WIN32
     // (closed, so that Windows lets the test remove its files; each open of a new file counts once)
     std::set<void*> each(s_libs.begin(), s_libs.end());
