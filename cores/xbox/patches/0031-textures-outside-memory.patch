@@ -1,0 +1,62 @@
+RecompArch patch to xboxrecomp 0.18.0 (github.com/sp00nznet/xboxrecomp, MIT), applied by
+cores/xbox/CMakeLists.txt. The rasteriser checked a vertex's and a surface's address before it used
+them, but not a texture's: a texture whose address or size reaches outside the console's memory (a
+command stream out of step, a texture unloaded too early) ended the program, and with it an unsaved
+game. Such a texture now counts as not set, like one without an address: it reads white. Everything
+the runtime maps still counts: memory with its mirrors, the contiguous window and the tiled aperture.
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+index c0eae06..a77d355 100644
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -408,10 +408,50 @@ static int tex_size_from_format(uint32_t fmt)
+     return d3d8_format_is_swizzled(fmt) || d3d8_format_dxt_block_bytes(fmt);
+ }
+ 
++/* Does the runtime map all of that? RAM and its mirrors, the contiguous window
++ * and the tiled aperture; nothing lies between them. (RecompArch patch) */
++static int tex_span_mapped(uint64_t addr, uint64_t bytes)
++{
++    uint64_t end = addr + bytes;
++
++    return end <= (uint64_t)XBOX_CONTIG_SIZE * (1 + XBOX_NUM_MIRRORS)
++        || (addr >= XBOX_CONTIG_BASE
++            && end <= (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE)
++        || (addr >= XBOX_TILED_BASE
++            && end <= (uint64_t)XBOX_TILED_BASE + XBOX_CONTIG_SIZE);
++}
++
++/* Can every texel the samplers may ask for be read? They stay inside the
++ * image (wrap_coord) and read level 0 of each face. (RecompArch patch) */
++static uint32_t tex_texel_bytes(uint32_t fmt);
++static uint32_t tex_face_stride(const Texture *t);
++static int tex_in_memory(const Texture *t)
++{
++    uint32_t block = d3d8_format_dxt_block_bytes(t->color);
++    uint64_t w = t->width, h = t->height, bytes;
++
++    if (block)
++        bytes = ((w + 3) / 4) * ((h + 3) / 4) * block;
++    else if (d3d8_format_is_swizzled(t->color))
++        /* (the last texel is the furthest. Not w * h: SET_TEXTURE_IMAGE_RECT
++         * after the format can leave a size that is no power of two) */
++        bytes = ((uint64_t)swizzle_offset(t->width - 1, t->height - 1,
++                                          t->width, t->height) + 1)
++              * tex_texel_bytes(t->color);
++    else
++        bytes = (h - 1) * t->pitch + w * tex_texel_bytes(t->color);
++    if (t->cube)
++        bytes += 5ull * tex_face_stride(t);
++    return tex_span_mapped(t->offset, bytes)
++        && (t->color != 0x0B || !t->palette
++            || tex_span_mapped(t->palette, 256 * 4));
++}
++
+ static void tex_update_valid(Texture *t)
+ {
+     t->valid = t->offset && t->width && t->height
+-            && (tex_size_from_format(t->color) || t->pitch);
++            && (tex_size_from_format(t->color) || t->pitch)
++            && tex_in_memory(t);
+ }
+ 
+ static void record_tex_reg(uint32_t method, uint32_t param)

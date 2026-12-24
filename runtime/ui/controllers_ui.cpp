@@ -546,18 +546,26 @@ void GbaSettings()
 // its own mapping (Configure). Shown when the build has such games.
 void XboxSection()
 {
-    // (the PlayStation only while the hub shows it: an unfinished console is left out, rom_games.h RomConsole_At)
-    // (the NES likewise: its pads are read through the same Xbox profiles, retro_mesen/nes_family.cpp)
+    // (the PlayStation, the NES and the DS only while the hub shows them: an unfinished console is left out, rom_games.h
+    // RomConsole_At; their pads are read through the same Xbox profiles)
     static const auto shown = [](const char* id, bool built) {
         for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
             if (!std::strcmp(c->console, id)) return built;
         return false;
     };
-    static const bool playStation = shown("ps1", AppInfo::kHasPlayStation), nes = shown("nes", AppInfo::kHasNes);
+    static const bool playStation = shown("ps1", AppInfo::kHasPlayStation), nes = shown("nes", AppInfo::kHasNes),
+                      nds = shown("nds", AppInfo::kHasNds);
+    // (and the consoles whose family is a library beside the program: install/library_consoles.h)
+    static const std::vector<std::string> library = [] {
+        std::vector<std::string> v;
+        for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
+            if (*c->library) v.push_back(c->name);
+        return v;
+    }();
     static const bool any = [] {
         for (size_t i = 0; i < kGameCount; i++)
             if (Game_IsExternal(kGames[i])) return true;
-        return AppInfo::kHasGameBoy || AppInfo::kHasGenesis || playStation || nes;
+        return AppInfo::kHasGameBoy || AppInfo::kHasGenesis || playStation || nes || nds || !library.empty();
     }();
     if (!any) return;
     // the heading names the small consoles that are shown: "Xbox 360, Xbox, Game Boy, NES, Genesis and PlayStation games"
@@ -567,6 +575,8 @@ void XboxSection()
         if (nes) names.push_back("NES");
         if (AppInfo::kHasGenesis) names.push_back("Genesis");
         if (playStation) names.push_back("PlayStation");
+        if (nds) names.push_back("Nintendo DS");
+        names.insert(names.end(), library.begin(), library.end());
         std::string s = "Xbox Controllers (";
         for (size_t i = 0; i < names.size(); i++) s += (i == 0 ? "" : i + 1 == names.size() ? " and " : ", ") + names[i];
         return s + " games)";

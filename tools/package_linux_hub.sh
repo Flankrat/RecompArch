@@ -111,6 +111,21 @@ for lib in librecomparch_kinect.so libusb-1.0.so; do
     if [ -f "$out/$lib" ]; then cp -L "$out/$lib" "$dist/" && strip --strip-debug "$dist/$lib"
     else echo "Warning: no $out/$lib: this package has no real-Kinect support" >&2; fi
 done
+# the consoles whose family is a library beside the program (cmake/library_consoles.cmake): the build's list names them; each
+# must be there, or the package would show a console it can't play. Files a library needs besides: console_files/<console>/
+if [ -f "$out/library_consoles.txt" ]; then
+    while read -r console lib; do
+        [ -n "$console" ] || continue
+        [ "$console" != madeup ] || { echo "built with the made-up test console (RECOMP_MADEUP_CONSOLE): not for a package"; exit 1; }
+        [ -f "$out/$lib" ] || { echo "$out/$lib is missing: build it first (library_consoles.txt names it)"; exit 1; }
+        cp -L "$out/$lib" "$dist/"
+        strip --strip-debug "$dist/$lib"
+        if [ -d "$out/console_files/$console" ]; then
+            mkdir -p "$dist/console_files"
+            cp -r "$out/console_files/$console" "$dist/console_files/"
+        fi
+    done < "$out/library_consoles.txt"
+fi
 cp "$root/README.md" "$root/LICENSE" "$root/CREDITS.md" "$dist/"   # (README.md links to CREDITS.md)
 cp "$root/data/icons/recomparch.png" "$dist/"               # the window's icon (platform/linux/app_icon.cpp)
 cp "$root/data/linux/recomparch.desktop" "$dist/"           # for a menu entry, if the player wants one
@@ -165,4 +180,7 @@ archive=$outdir/RecompArch-$version-linux-x86_64.tar.xz
 command -v xz > /dev/null || { echo "needs xz (package xz-utils)"; exit 1; }
 rm -f "$archive"
 XZ_OPT="-9 -T0" tar -C "$outdir" -cJf "$archive" RecompArch
+# the finished files, read whole: no known console key in them (README.md says so)
+"$python" "$root/tools/check_packages.py" "$archive" "$outdir/RecompArch-$version-linux-x86_64-update.zip" ||
+    { echo "the package check failed"; exit 1; }
 echo "packaged to $archive"

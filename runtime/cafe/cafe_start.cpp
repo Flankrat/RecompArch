@@ -7,6 +7,7 @@
 #include "cafe_life.h"
 #include "cafe_pad.h"
 #include "cafe_screen.h"
+#include "cafe_sound.h"
 #include "cafe_loader.h"
 #include "common/PPCCallback.h"
 #include "coreinit/coreinit_Alarm.h"
@@ -176,6 +177,7 @@ static void PrepareCoreinit([[maybe_unused]] const std::string& cacheFolder)
     vpad::Initialize();
 #ifndef CAFE_NO_GRAPHICS
     InitializeGraphicsLibraries(cacheFolder);
+    InitializeSoundLibraries();
 #endif
 }
 
@@ -213,6 +215,9 @@ GameEnd RunGame(const GameSetup& setup)
     }
     else s_end = { GameEnd::Failed, 0, error };
     EndThreads();
+#ifndef CAFE_NO_GRAPHICS
+    ReleaseSoundLibraries();     // (after the threads: the AX library's own thread lies in its memory)
+#endif
     proc_ui::ReleaseMemory();
     EndLife();
     ResetFiles(s_cutOff);
