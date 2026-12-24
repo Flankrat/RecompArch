@@ -25,17 +25,22 @@
 #include "ios/device.h"
 #include "ios/di_backend.h"
 #include "ios/disc.h"
+#include "ios/fs_filesystem.h"
 #include "ios/ios.h"
 #include "ios/version_info.h"
 
 #include "hw/hw.h"
+#include "cpu/cpu.h"
 #include "kernel/memory.h"
+#include "kernel/pause_gate.h"
 #include "kernel/scheduler.h"
 #include "kernel/threads.h"
+#include "notices.h"
 #include "region.h"
 #include "../test_harness/test_harness.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -69,6 +74,7 @@ GuestThread* g_curThread = nullptr;
 static volatile uint32_t s_irqPending = 0;
 extern "C" PPCGuestVars g_ppcGuest{&s_irqPending};   // (only its first pointer is used here)
 void SaveBackup_Before(const fs::path&) {}
+void Notice_Post(NoticeKind, const std::string&, const std::string&) {}
 static GameRelease s_release{};
 const GameRelease& Region_Current() { return s_release; }
 bool Region_Selected() { return true; }
@@ -167,6 +173,9 @@ bool Disc_ReadRaw(uint64_t, uint32_t len, uint8_t* out)
 // ---- a made-up timebase and scheduler: events run in time order when the test advances time
 static uint64_t s_now = 1'000'000;
 uint64_t Timebase_Now() { return s_now; }
+static std::atomic<uint32_t> s_speed{ 100 };
+uint32_t Timebase_Speed() { return s_speed; }
+void Timebase_SetSpeed(uint32_t percent) { s_speed = percent; }
 struct SchedEvent
 {
     const char* name;
@@ -716,6 +725,47 @@ static void RequestFrameworkTests()
     CheckGoldenLines("request framework", kRequestGolden, s_probeOut);   // (one line per request, 32 in all)
 }
 
+// ---- the program ends while a game saves (ios.cpp IOS_FinishNandSaves, the family's Stop): this
+// thread is the game's, which is paused and slowed down; another one ends the program
+static void FinishSavesTests(const fs::path& nand)
+{
+    using namespace IOS::HLE;
+    const FS::Modes rw{ FS::Mode::ReadWrite, FS::Mode::ReadWrite, FS::Mode::ReadWrite };
+    const std::shared_ptr<FS::FileSystem> game = EmulationKernel::Get().GetFS();
+    const auto pass = [](uint64_t ms) {
+        s_now += ms * (TB_FREQ / 1000);
+        RunPollHooks();
+    };
+    pass(2000);
+    // nothing to finish: at once, and the game stays paused
+    s_speed = 25;
+    CHECK(IOS_FinishNandSaves(60'000));
+    CHECK(!g_pauseLifted && s_speed == 25);
+
+    CHECK(game->CreateDirectory(0, 0, "/shared2/stop", 0, rw) == FS::ResultCode::Success);
+    CHECK(game->CreateFile(0, 0, "/shared2/stop/save", 0, rw) == FS::ResultCode::Success);
+    const FS::Fd fd = game->OpenFile(0, 0, "/shared2/stop/save", FS::Mode::Write)->Release();
+    CHECK(game->WriteBytesToFile(fd, (const u8*)"half", 4).has_value());
+    std::atomic<int> finished{ -1 };
+    std::thread stop([&] { finished = IOS_FinishNandSaves(60'000); });
+    while (!g_pauseLifted) std::this_thread::sleep_for(std::chrono::milliseconds(1));   // (now the game runs on)
+    CHECK(s_speed == 100);
+    pass(100);
+    CHECK(finished == -1 && !fs::exists(nand / "shared2" / "stop" / "save"));
+    CHECK(game->WriteBytesToFile(fd, (const u8*)" whole", 6).has_value() && game->Close(fd) == FS::ResultCode::Success);
+    pass(299);
+    CHECK(finished == -1);
+    pass(1);
+    stop.join();
+    CHECK(finished == 1 && ReadHostFile(nand / "shared2" / "stop" / "save") == "half whole");
+
+    // a game that hangs in the middle: given up after the limit, the old file stays
+    CHECK(game->Delete(0, 0, "/shared2/stop/save") == FS::ResultCode::Success);
+    CHECK(!IOS_FinishNandSaves(20));
+    CHECK(ReadHostFile(nand / "shared2" / "stop" / "save") == "half whole");
+    CHECK(LogContains("still saving after 20 ms"));
+}
+
 int main()
 {
 #ifndef _WIN32
@@ -748,6 +798,7 @@ int main()
     ESTests(base / "nand");
     ReloadTests(base / "nand");
     DIBackendTests();
+    FinishSavesTests(base / "nand");   // (last: it ends the program for the NAND)
 
     IOS::HLE::EmulationKernel::Get().SetFS(nullptr);
     fs::remove_all(base, ec);

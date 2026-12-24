@@ -230,13 +230,14 @@ RaRunState State(RaGame*) { return g_pauseRequested ? RA_STATE_PAUSED : RA_STATE
 // sound and controllers are this family's own: nothing more to do here.
 int ApplySettings(RaGame*) { return RA_OK; }
 
-// A Wii's saves are files the moment the game closes them; a GameCube's memory card is written out
-// half a second after the game's last write to it (hw/exi.cpp FlushSoon), so a Stop right after
-// saving has to wait for that. The host ends the process right after this, and the hub does it
+// A game that is saving when it is stopped finishes first: a GameCube's memory card is written out
+// half a second after the game's last write to it (hw/exi.cpp FlushSoon), a Wii's files when the
+// game has closed them (ios/nand_host.h). The host ends the process right after this, and the hub does it
 // by force 2 s after it asked (ui/hub_game.cpp): the limit stays below that.
 int Stop(RaGame*)
 {
-    EXI_FinishCardSaves(1500);
+    EXI_FinishCardSaves(1500);   // (a GameCube game's; a Wii game has no cards here)
+    IOS_FinishNandSaves(1500);
     return RA_OK;
 }
 

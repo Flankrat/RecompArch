@@ -5,16 +5,32 @@
 // folder from any earlier version opens unchanged and nothing is written next to the game's
 // files. Every entry has the same owner, group and permissions (read and write for all).
 //
-// Files are read whole into memory when opened; a changed file is written back when it is
-// closed, through <name>.tmp and a rename, so a save cut off halfway never leaves a short file.
+// Files are read whole into memory when opened; all handles on a file share its contents, as on
+// the console and in Dolphin (The Beatles: Rock Band saves through two at once).
+//
+// Whatever moment the program ends at, a file on the PC is the old one or the new one, whole. The
+// game sees its own changes at once, but the PC's folder gets them only when they are complete:
+//  - a changed file when the game closes it (written beside the old one and put in its place,
+//    platform/save_file.h), and one the game keeps open and goes on writing to every few seconds
+//    (Settle);
+//  - a deleted file stays on the PC until the game has made it anew and closed it, or has left the
+//    NAND alone for a second. Many games save by deleting their file and writing it again;
+//  - an empty file the game has just made, likewise.
+// A file that can't be written (a full disk, another program has it open) is kept here, the game
+// reads it back from here, and it is tried again; the player is told. One that was only kept from
+// its place also lies beside it on the PC until the next start (Recover).
+// /tmp is the exception: nothing there outlives the game, so it changes on the PC directly.
+//
 // Before the first change to a title's save folder (/title/<hi>/<lo>/data) in a session, the
 // folder is backed up (save_backup.h).
 #pragma once
 
 #include "fs_filesystem.h"
 
+#include <atomic>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -23,8 +39,9 @@ namespace IOS::HLE::FS
 class NandHostFileSystem final : public FileSystem
 {
 public:
-    // root: the NAND folder, as UTF-8 text
-    explicit NandHostFileSystem(const std::string& root);
+    // root: the NAND folder, as UTF-8 text. clockMs: the game's time in milliseconds, which stands
+    // still while the game is paused (without one, time never passes)
+    explicit NandHostFileSystem(const std::string& root, u64 (*clockMs)() = nullptr);
     ~NandHostFileSystem() override;
 
     ResultCode Format(Uid uid) override;
@@ -50,6 +67,18 @@ public:
     Result<DirectoryStats> GetDirectoryStats(const std::string& path) override;
     Result<ExtendedDirectoryStats> GetExtendedDirectoryStats(const std::string& path) override;
 
+    // ---- when changes reach the PC's folder
+    // Writes what has become complete meanwhile. Called all the time on the game's thread, like
+    // everything above; costs nothing while nothing is outstanding.
+    void Settle();
+    // Everything as the game left it, now (game's thread): the game itself ends or restarts.
+    void WriteAll();
+    // For the thread that ends the program: from now on Settle doesn't wait longer than it must, and
+    // Unfinished tells whether the game is in the middle of something that isn't on the PC yet.
+    // (The program may end once it is false; ending it earlier leaves the old files.)
+    void BeginEnding() { m_ending = true; }
+    bool Unfinished() const { return m_unfinished; }
+
     // Where a NAND path is on the PC (the path must be valid: IsValidNandPath)
     std::filesystem::path HostPath(const std::string& nandPath) const;
     // A NAND path the game may use: absolute, UTF-8, every part a plain name ("/" is the root)
@@ -60,24 +89,75 @@ public:
     static constexpr Gid kGroup = 0x3031;
 
 private:
-    struct OpenFileState
+    // the contents of an open file, shared by its handles
+    struct Content
     {
         std::string nandPath;
-        std::filesystem::path host;
-        std::vector<u8> data;   // the whole file, this handle's own copy
+        std::vector<u8> data;
+        int handles = 0;
+        bool changed = false;     // the PC's file doesn't have these contents
+        u64 changedAt = 0;        // the first change since it was last written
+        bool writtenOpen = false; // written at least once while the game kept it open
+        bool lastWritten = false; // ... and once more because the program ends
+    };
+    struct Handle
+    {
+        std::shared_ptr<Content> file;
         u32 pos = 0;
         Mode mode = Mode::None;
-        bool changed = false;
+        bool wrote = false;
+    };
+    // An entry the game sees differently from the PC's folder: deleted there but not here yet, or a
+    // file with contents (`data`) that the PC hasn't
+    struct Pending
+    {
+        std::string nandPath;
+        bool exists = false;
+        std::vector<u8> data;
+        u64 since = 0;
+        u64 retryWait = 0;        // writing it failed: the next try's wait (0: it hasn't failed)
+        u64 retryAt = 0;
+        bool triedAtEnd = false;
+    };
+    enum class Kind
+    {
+        None,
+        File,
+        Folder
     };
 
     // the save folder a path is in or below (/title/<8 hex>/<8 hex>/data), else empty
     static std::string SaveFolderOf(const std::string& nandPath);
     // (SaveBackup_Before for the save folder of a path about to change)
     void BeforeChange(const std::string& nandPath) const;
-    bool WriteBack(OpenFileState& f) const;
+    // what the last session couldn't put in its place (platform/save_file.h SaveFile_RecoverFolder)
+    void Recover(const std::string& folder);
+
+    u64 Now() const { return m_clockMs ? m_clockMs() : 0; }
+    void Touched();                                    // the game changed something just now
+    Kind KindOf(const std::string& nandPath) const;    // as the game sees it
+    u64 SizeOf(const std::string& nandPath) const;     // of a file the game sees
+    std::vector<std::string> NamesIn(const std::string& nandPath) const;
+    void CountTree(const std::string& nandPath, u64& clusters, u64& inodes) const;
+    bool InUse(const std::string& nandPath) const;     // it, or a file below it, is open
+    void MarkDeleted(const std::string& nandPath);     // it and everything below it
+    bool WriteFile(const std::string& nandPath, const std::vector<u8>& data);
+    bool WriteOpenFile(Content& f);
+    bool Commit(const std::string& key);               // one pending entry onto the PC
+    bool CommitBelow(const std::string& nandPath);     // it and everything below it, now
+    void UpdateState();
+    void TellPlayer();
 
     std::filesystem::path m_root;
-    std::map<Fd, OpenFileState> m_files;
+    u64 (*m_clockMs)();
+    std::map<Fd, Handle> m_handles;
+    std::map<std::string, std::shared_ptr<Content>> m_open;   // by Key
+    std::map<std::string, Pending> m_pending;                 // by Key
     Fd m_nextFd = 1;
+    u64 m_lastChange = 0;
+    u64 m_endingSince = 0;
+    bool m_busy = false;           // Settle has something to look at
+    bool m_told = false;           // the player knows that a file can't be written
+    std::atomic<bool> m_unfinished{ false }, m_ending{ false };
 };
 }   // namespace IOS::HLE::FS
