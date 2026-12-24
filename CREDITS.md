@@ -799,6 +799,10 @@ documentation.
   Dreamcast library. Its headers are the reference for what the hardware's registers mean
   (runtime/dreamcast) and for what the console's system calls do (runtime/dreamcast/bios); no code is taken from it.
   The order of the letters in the font programs ask the console for (tools/dreamcast/font.py) is taken from its `biosfont.h`.
+  How a program's file is ordered on an ordinary CD (runtime/dreamcast/dc_disc.h) is what its `utils/scramble` by Marcus Comstedt does,
+  and what a disc's header holds is described by its `utils/makeip`.
+- [cdirip](https://github.com/jozip/cdirip) by DeXT/Lawrence Williams (GPL-2.0): what the fields of a .cdi disc image's list are
+  (runtime/disc/disc_sheets.cpp); no code is taken from it.
 - [DejaVu fonts](https://dejavu-fonts.github.io/) (Bitstream Vera and Arev licences; Arev glyphs (c) 2006 Tavmjong Bah) and
   [Noto Sans CJK JP](https://github.com/notofonts/noto-cjk) (SIL Open Font License 1.1): the letters of the font Dreamcast
   programs get, drawn as small bitmaps by tools/dreamcast/font.py (`runtime/dreamcast/dc_font_*.inc`, licences in

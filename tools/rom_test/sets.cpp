@@ -12,6 +12,7 @@
 #include "install/rom_sets.h"
 #include "install/verify.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -55,24 +56,24 @@ static void Record(Data& to, const std::string& name, uint32_t sector, uint32_t 
     r[0] = (uint8_t)r.size();
     make_discs::Add(to, r);
 }
-// folder "": the files lie in the root
-static Data Iso(const Data& first, const std::string& system, const std::string& folder, const std::vector<Listed>& files, uint32_t sectors = 200)
+// folder "": the files lie in the root. base: the disc's sector it begins at, which is what its lists count from
+static Data Iso(const Data& first, const std::string& system, const std::string& folder, const std::vector<Listed>& files, uint32_t sectors = 200, uint32_t base = 0)
 {
     Data iso(sectors * 2048);
     std::copy(first.begin(), first.end(), iso.begin());
     uint32_t at = folder.empty() ? 21 : 22;
     Data list, root;
-    for (Data* l : { &list, &root }) Record(*l, std::string(1, '\0'), 20, 2048, true), Record(*l, "\1", 20, 2048, true);
+    for (Data* l : { &list, &root }) Record(*l, std::string(1, '\0'), base + 20, 2048, true), Record(*l, "\1", base + 20, 2048, true);
     for (const Listed& f : files)
     {
-        Record(list, f.name, at, (uint32_t)f.data.size(), false);
+        Record(list, f.name, base + at, (uint32_t)f.data.size(), false);
         std::copy(f.data.begin(), f.data.end(), iso.begin() + at * 2048);
         at += (uint32_t)(f.data.size() + 2047) / 2048;
     }
     if (folder.empty()) root = list;
     else
     {
-        Record(root, folder, 21, 2048, true);
+        Record(root, folder, base + 21, 2048, true);
         std::copy(list.begin(), list.end(), iso.begin() + 21 * 2048);
     }
     std::copy(root.begin(), root.end(), iso.begin() + 20 * 2048);
@@ -82,7 +83,7 @@ static Data Iso(const Data& first, const std::string& system, const std::string&
     std::memcpy(v + 8, system.data(), system.size());
     for (int i = 0; i < 4; i++) v[80 + i] = v[87 - i] = (uint8_t)(sectors >> 8 * i);
     Data r;
-    Record(r, std::string(1, '\0'), 20, 2048, true);
+    Record(r, std::string(1, '\0'), base + 20, 2048, true);
     std::copy(r.begin(), r.end(), v + 156);
     return iso;
 }
@@ -278,6 +279,76 @@ static void Saturn(const fs::path& hub)
     fs::remove_all(files);
 }
 
+static void Dreamcast(const fs::path& hub)
+{
+    const fs::path files = hub / "dreamcast";
+    const auto header = [](const char* title, const char* number, const char* program) {
+        Data h(2048);
+        std::memset(h.data(), ' ', 0x100);
+        std::memcpy(&h[0], "SEGA SEGAKATANA ", 16);
+        std::memcpy(&h[0x20], "0000 GD-ROM", 11);
+        std::memcpy(&h[0x2B], number, 3);
+        std::memcpy(&h[0x40], "TEST-0001", 9);
+        std::memcpy(&h[0x60], program, std::strlen(program));
+        std::memcpy(&h[0x80], title, std::strlen(title));
+        return h;
+    };
+    Data code;                                      // (more than one of the pieces it is stored in on a CD)
+    for (uint64_t n = 0; n < 40; n++) make_discs::Add(code, make_discs::User(3 + n));
+    RomInfo rom;
+    std::string error, title;
+    // a GD-ROM: the game is in the second area, and what the first one holds is no reason for anything
+    const auto gdi = [&](const std::string& name, const Data& game) {
+        Put(files / (name + "1.bin"), Whole(Iso(header("NOT THIS", "1/1", "NOT.BIN"), "", "", {})));
+        Put(files / (name + "3.bin"), Whole(game));
+        return Put(files / (name + ".gdi"), "2\n1 0 4 2352 " + name + "1.bin 0\n2 45000 4 2352 " + name + "3.bin 0\n");
+    };
+    const Data one = Iso(header("NIGHT DRIVE", "1/1", "1ST_READ.BIN"), "", "", { { "1ST_READ.BIN;1", code }, { "DATA.BIN;1", make_discs::User(9) } }, 200, 45000);
+    const fs::path disc = gdi("own", one);
+    CHECK(Rom_IsFile(disc) && Rom_Read(disc, rom, error) && rom.title == "own" && !std::strcmp(rom.console->console, "dc") && rom.id.compare(0, 2, "DC") == 0);
+    const Installed in = Install(hub, disc);
+    CHECK(in.result == InstallResult::Ok && Rom_MainFile(in.to) == in.to / "image" / "own.gdi" && Get(in.to / "image" / "own3.bin") == Whole(one));
+    const Data program = Get(in.to / kRomProgramFile);
+    CHECK(rom.console->recognise(program.data(), program.size(), title) && program.size() == 84 + code.size() && Data(program.begin() + 84, program.end()) == code);
+    // an image of its game's area alone is the same program; on an ordinary CD the program is stored in another order
+    const auto stored = [&](const fs::path& file) {
+        const Installed at = Install(hub, file);
+        const Data p = at.result == InstallResult::Ok ? Get(at.to / kRomProgramFile) : Data(84);
+        return Data(p.begin() + 84, p.end());
+    };
+    CHECK(stored(Put(files / "Area.iso", one)) == code);
+    const Data cd = Iso(header("NIGHT DRIVE", "1/1", "1ST_READ.BIN"), "", "", { { "1ST_READ.BIN;1", code } }, 200, 11702);
+    const Data other = stored(Put(files / "Second.iso", cd));
+    Data a = other, b = code;
+    std::sort(a.begin(), a.end()), std::sort(b.begin(), b.end());
+    CHECK(other.size() == code.size() && other != code && a == b);
+    CHECK(stored(Put(files / "Second.cdi", make_discs::Cdi({ { 1, 0, 2, 150, 0, Data(452 * 2352) }, { 2, 1, 0, 150, 11702, [&] { Data d(150 * 2048); make_discs::Add(d, cd); return d; }() } }, 0x80000006))) == other);
+    // two discs of one game
+    const auto two = [&](const char* number, uint64_t what) {
+        return Iso(header("FAR ROAD", number, "1ST_READ.BIN"), "", "", { { "1ST_READ.BIN;1", make_discs::User(what) } }, 200, 45000);
+    };
+    const fs::path d1 = gdi("Far Road (Disc 1)", two("1/2", 1)), d2 = gdi("Far Road (Disc 2)", two("2/2", 2));
+    CHECK(!Install_GameId(d1).empty() && Install_GameId(d1) == Install_GameId(d2));
+    // what can't be played
+    const auto says = [&](const fs::path& file, const char* what) {
+        const Installed no = Install(hub, file);
+        const bool ok = no.result == InstallResult::OpenFailed && no.error.find(what) != std::string::npos && no.error.back() != '.';
+        if (!ok) printf("  %s: %s\n", file.filename().string().c_str(), no.error.c_str());
+        return ok;
+    };
+    Data saturn(2048);
+    std::memcpy(saturn.data(), "SEGA SEGASATURN ", 16);
+    const fs::path not_ours = gdi("saturn", Iso(saturn, "", "", {}, 200, 45000));
+    CHECK(says(not_ours, "") && Install_OpenError(not_ours).find("Dreamcast disc") == std::string::npos);
+    CHECK(says(gdi("cut", Data(one.begin(), one.begin() + 30 * 2048)), "(1ST_READ.BIN) can't be read"));
+    CHECK(says(gdi("start", Data(one.begin(), one.begin() + 10 * 2048)), "list of files can't be read"));
+    CHECK(says(gdi("gone", Iso(header("X", "1/1", "OTHER.BIN"), "", "", { { "1ST_READ.BIN;1", code } }, 200, 45000)), "(OTHER.BIN) isn't there"));
+    CHECK(says(gdi("empty", Iso(header("X", "1/1", "1ST_READ.BIN"), "", "", { { "1ST_READ.BIN;1", Data{} } }, 200, 45000)), "doesn't fit"));
+    CHECK(says(gdi("windows", Iso(header("X", "1/1", "0WINCEOS.BIN"), "", "", { { "0WINCEOS.BIN;1", code } }, 200, 45000)), "Windows CE"));
+    CHECK(says(Put(files / "none.cdi", Data(5000)), "a kind of CDI file"));
+    fs::remove_all(files);
+}
+
 static void MadeUp(const fs::path& hub)
 {
     const fs::path files = hub / "madeup";
@@ -325,5 +396,6 @@ void DiscsAndFolders(const fs::path& hub, int& checks, int& failed)
 {
     s_checks = &checks, s_failed = &failed;
     if (LibraryConsole_Find("saturn")) Saturn(hub);
+    if (LibraryConsole_Find("dc")) Dreamcast(hub);
     if (LibraryConsole_Find("madeup")) MadeUp(hub);
 }

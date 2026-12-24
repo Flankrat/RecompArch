@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // dc_family.cpp: the Dreamcast as a console family (runtime/family/family.h): a library beside the program, which gives
-// the host finished pictures and takes pads and settings from it. It plays program files (dc_file.h) on dc_machine.h,
-// started by our own system calls; no file from a console is needed. Discs come later.
+// the host finished pictures and takes pads and settings from it. It plays discs (dc_disc.h) and program files (dc_file.h) on
+// dc_machine.h, started by our own system calls; no file from a console is needed.
 //
-// Sound: what the sound chip's voices give (dc_voice.cpp), at its own 44,100 samples a second. No effects program yet.
+// Sound: what the sound chip's voices and the disc's music give (dc_voice.cpp), at the chip's own 44,100 samples a second. No
+// effects program yet.
 //
 // Saves: each controller has a memory unit in it. Its contents are vmu_a1.bin to vmu_d1.bin in the game's saves folder
 // (dc_saves.h keeps them whole), the console's settings memory is settings.bin.
@@ -40,6 +41,7 @@
 #include "dreamcast/dc_calls.h"
 #include "dreamcast/dc_code.h"
 #include "dreamcast/dc_file.h"
+#include "dreamcast/dc_image.h"
 #include "dreamcast/dc_saves.h"
 #include "dreamcast/dc_settings.h"
 #include "family/family.h"
@@ -50,7 +52,8 @@ using Clock = std::chrono::steady_clock;
 struct RaGame
 {
     const RaHost* host = nullptr;
-    std::vector<uint8_t> program;
+    std::vector<uint8_t> program, boot;             // boot: a disc's first 16 sectors, which a console leaves in memory
+    std::unique_ptr<DcImage> disc;                  // none: a program file
     fs::path missed_file;                           // what had to be interpreted, for the next build
     bool compiled = false;
 
@@ -77,6 +80,7 @@ struct RaGame
 
 namespace
 {
+constexpr uint32_t kBootAt = 0x8C008000;            // where a console loads a disc's first 16 sectors to (bios/start.cpp)
 constexpr unsigned kLinesLogged = 2000;             // of what a program says; one that writes for ever mustn't fill the disk
 constexpr uint64_t kStep = DC_CLOCK / 1000, kLongest = DC_CLOCK / 50;   // looked for a new picture this often; without one: 50 rounds a second
 
@@ -187,7 +191,9 @@ bool SwitchOn(RaGame* g)
     g->samples = 0;
     g->said.clear();
     const DcBiosProgram program{g->program.data(), uint32_t(g->program.size())};
+    // (a disc's program too: dc_disc.h has found it, and it is the one the build step got)
     const int why = g->calls->Start(&program);
+    if (why == DC_START_OK && !g->boot.empty()) g->machine->LoadRam(kBootAt, g->boot.data(), g->boot.size());
     if (why == DC_START_OK) return true;
     Say(g, RA_LOG_ERROR, "the program can't be started (" + std::to_string(why) + ")");
     Tell(g, "Dreamcast", "This program can't be started. The log says more.");
@@ -302,17 +308,49 @@ bool ReadFile(const fs::path& file, std::vector<uint8_t>& data)
     return in.good() || (in.eof() && uint64_t(in.gcount()) == size);
 }
 
+// Whether the file is a disc's image and not a program: the hub keeps an image's own name, but .bin can be both
+bool IsDisc(const fs::path& file)
+{
+    std::string ending = file.extension().string();
+    for (char& c : ending) if (c >= 'A' && c <= 'Z') c = char(c + 32);
+    char first[16] = {};
+    std::ifstream(file, std::ios::binary).read(first, sizeof first);
+    if (!std::memcmp(first, "\x7F" "ELF", 4)) return false;
+    for (const char* e : {".cue", ".gdi", ".cdi", ".chd", ".iso", ".cso", ".zso"})
+        if (ending == e) return true;
+    // the beginning of a whole CD sector, and the header of a disc that is kept without that
+    return !std::memcmp(first, "\0\xFF\xFF\xFF", 4) || !std::memcmp(first, "SEGA SEGAKATANA", 15) || !std::memcmp(first, "MComprHD", 8);
+}
+// A disc: its image opened, its program (the file the build step gets, too) into `file`. False: `why` is a sentence for the player
+bool OpenDisc(RaGame* g, const fs::path& path, std::vector<uint8_t>& file, std::string& why)
+{
+    g->disc = std::make_unique<DcImage>();
+    if (!g->disc->Open(path, &why)) return false;
+    RomDisc found;
+    if (!DreamcastDisc(*g->disc->file, found)) return why = "This is not a Dreamcast disc.", false;
+    if (found.refuse.empty()) g->boot.resize(size_t(DC_DISC_BOOT_SECTORS) * 2048);
+    if (found.refuse.empty() && !g->disc->Read(uint32_t(g->disc->area.first), DC_DISC_BOOT_SECTORS, g->boot.data()))
+        found.refuse = "this Dreamcast disc's start can't be read: its image is damaged or cut off";
+    if (!found.refuse.empty()) return why = 'T' + found.refuse.substr(1) + '.', false;
+    file = std::move(found.program);
+    return true;
+}
+
 RaGame* Open(const RaHost* host, const RaGameInfo* game, char* error, size_t error_size)
 {
     const auto fail = [&](const std::string& why) -> RaGame* {
         if (error && error_size) std::snprintf(error, error_size, "%s", why.c_str());
         return nullptr;
     };
-    if (!game->disc_image || !*game->disc_image) return fail("There is no program file to play.");
-    std::vector<uint8_t> file;
-    if (!ReadFile(Utf8(game->disc_image), file)) return fail("The program file can't be read.");
+    if (!game->disc_image || !*game->disc_image) return fail("There is no game file to play.");
     auto g = std::make_unique<RaGame>();
     g->host = host;
+    std::vector<uint8_t> file;
+    if (const fs::path path = Utf8(game->disc_image); IsDisc(path))
+    {
+        if (std::string why; !OpenDisc(g.get(), path, file, why)) return fail(why);
+    }
+    else if (!ReadFile(path, file)) return fail("The program file can't be read.");
     if (std::string why; !DcFile_Image(file, g->program, why)) return fail(why);
     char folder[4096];
     if (host->path(host, RA_PATH_SAVES, folder, sizeof folder) != RA_OK) return fail("There is no folder for saves.");
@@ -323,6 +361,7 @@ RaGame* Open(const RaHost* host, const RaGameInfo* game, char* error, size_t err
     RaGame* const it = g.get();                     // (what the machine calls back with; it lives as long as the machine)
     g->machine = std::make_unique<DcMachine>();
     DcMachine& m = *g->machine;
+    m.disc = g->disc.get();
     if (const char* v = std::getenv("RECOMP_DC_CLOCK"); !v || std::strcmp(v, "fixed")) m.clock_base = DateNow();        // (fixed: tests)
     m.log = [it](const std::string& line) { Say(it, RA_LOG_INFO, line); };
     m.serial = [it](uint8_t c) {

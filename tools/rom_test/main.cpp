@@ -579,7 +579,7 @@ int main()
 
     // ---- files that no console takes, but one says which to take instead: only while it is shown
     {
-        const fs::path disc = Put(hub / "files" / "Own Homebrew.CDI", std::vector<uint8_t>(0x4000)), bin = Put(hub / "files" / "Own Homebrew.bin", std::vector<uint8_t>(0x4000, 9));
+        const fs::path disc = Put(hub / "files" / "Own Homebrew.NRG", std::vector<uint8_t>(0x4000)), bin = Put(hub / "files" / "Own Homebrew.bin", std::vector<uint8_t>(0x4000, 9));
         CHECK(!Rom_IsFile(disc) && !Rom_IsFile(bin));
         const std::string why = Install_OpenError(disc), why2 = Install_OpenError(bin);
         CHECK(!why.empty() && (why.find(".elf") != std::string::npos) == Shown("dc"));

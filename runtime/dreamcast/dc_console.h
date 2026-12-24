@@ -7,10 +7,11 @@
 #include <iterator>
 #include <string>
 
+#include "dreamcast/dc_disc.h"
 #include "dreamcast/dc_settings.h"
 #include "install/library_consoles.h"
 
-// Programs by themselves (homebrew as an ELF file; discs come later): for the SH processor, lower byte first (the Saturn's
+// Programs by themselves (homebrew as an ELF file; discs: dc_disc.h): for the SH processor, lower byte first (the Saturn's
 // are the other way round), starting where the console puts a disc's program. dc_file.cpp looks at the rest.
 // KallistiOS also makes plain .bin files: they have no header to know them by, so the hub can't take them.
 inline bool DreamcastStart(const uint8_t* first, size_t size)
@@ -27,11 +28,11 @@ inline bool IsDreamcast(const uint8_t* rom, size_t size, std::string& title)
 inline const LibraryConsole kLibraryConsole_dc = {
     .rom = { .console = "dc", .name = "Dreamcast", .core = "core_dc", .family = "dc", .idPrefix = "DC", .extensions = ".elf",
              .pads = 4, .color = { 0.90f, 0.50f, 0.20f }, .recognise = IsDreamcast, .unfinished = false, .starts = DreamcastStart,
-             .library = "recomparch_dreamcast" },
-    .files = "ELF",
+             .library = "recomparch_dreamcast", .disc = DreamcastDisc },
+    .files = "GDI, CDI, CHD, CUE, ISO, ELF",
     .noSystemFiles = "None needed: RecompArch has its own start-up program, system calls and font.",
     .settings = kDcSettings, .settingCount = std::size(kDcSettings),
-    .otherFiles = ".cdi .gdi .bin",
-    .otherFilesSay = "RecompArch doesn't know this file. If it is Dreamcast homebrew, take the program's .elf file: "
-                     "Dreamcast discs (.cdi, .gdi) and .bin files can't be played yet",
+    .otherFiles = ".bin .nrg .mds .ccd",
+    .otherFilesSay = "RecompArch doesn't know this file. If it is Dreamcast homebrew, take the program's .elf file, or its disc as a "
+                     ".gdi, .cdi, .chd, .cue or .iso file",
 };

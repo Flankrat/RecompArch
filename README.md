@@ -48,7 +48,7 @@ These are in the hub and can be played:
 | SNES | New and experimental, tested mostly with homebrew. Any `.sfc` or `.smc` file of a plain cartridge or one with the Super FX or SA-1 chip, no recipe needed. | Windows, Linux |
 | Virtual Boy | New and experimental, tested mostly with homebrew. Any `.vb` file, no recipe needed. In red or grey, for one eye, side by side, or for red and cyan glasses. | Windows, Linux |
 | PlayStation | New and experimental, and programs only so far: homebrew in `.psexe` or `.ps-exe` files, no recipe needed. Discs can't be installed yet. | Windows, Linux |
-| Dreamcast | New and experimental, **homebrew only**: a program's `.elf` file, no recipe and no BIOS file needed. No shadows yet, and 3D runs below full speed. Discs can't be installed yet. | Windows, Linux |
+| Dreamcast | New and experimental, **homebrew only**: a disc image (`.gdi`, `.cdi`, `.chd`, `.cue`, `.iso`) or a program's `.elf` file, no recipe and no BIOS file needed. No shadows yet, and 3D runs below full speed. | Windows, Linux |
 
 Others are still in progress, and the hub doesn't offer them yet. Those that are in the program already
 are marked "hidden until finished" in the [table of cores](#one-core-per-console-family) further down.
