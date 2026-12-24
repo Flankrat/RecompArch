@@ -85,6 +85,9 @@ using SharedDevicePointer = std::shared_ptr<IOSDevice>;
 // partition open.
 void IOS_Init(const std::string& storageRoot);
 const std::string& IOS_NandRoot();
+// The program is about to end (any thread but the game's): waits until what the game is saving is
+// in the NAND folder, at most limitMs. False: it isn't, and the files there are the old ones.
+bool IOS_FinishNandSaves(uint32_t limitMs);
 // The game rang the doorbell for the block at this address (hw/hollywood.cpp)
 void IOS_EnqueueRequest(uint32_t requestBlockAddress);
 // Puts the result in the block and lets the game know after delayTicks
