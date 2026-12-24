@@ -84,6 +84,7 @@ struct State
     uint32_t pc;
     int64_t cycles;
     int64_t limit;    // compiled code comes back to the caller at this cycle at the latest (0: at once)
+    int64_t steady;   // for loops that wait (EeWait in ee_mips.h): until when what their round has read stays as it is
     // Compiled code's part (runtime/mips/mips_state.h, mips_code.h):
     uint8_t* code_ok;     // which functions still match what is in memory
     uint32_t* code_move;  // how far each piece lies from where it was built for
@@ -139,7 +140,12 @@ static inline uint8_t* Plain(State& s, uint32_t address)
     if (const uint8_t* p = Plain(s, address))
         std::memcpy(out, p, size);
     else
+    {
+        const int64_t before = s.steady;
+        s.steady = 0; // (a register: whoever answers knows better)
         s.bus.read(s.bus.user, address, out, size);
+        s.steady = before < s.steady ? before : s.steady;
+    }
 }
 [[gnu::noinline, gnu::cold]] static inline void WriteElsewhere(State& s, uint32_t address, const void* in, uint32_t size)
 {

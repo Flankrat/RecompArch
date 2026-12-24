@@ -10,6 +10,7 @@ import glob
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.dirname(HERE), HERE]
 import build_cafe_game                                  # noqa: E402
+import cafe_library                                     # noqa: E402
 import make_rpx as m                                    # noqa: E402
 import test_cafe_game as game                           # noqa: E402
 
@@ -50,8 +52,8 @@ OLD, NEW = b'the save from before', b'half of'
 PIECES = 10
 
 
-def game_file(slow=False):
-    """slow: when it is asked to save, it takes three seconds."""
+def game_file(slow=False, restless=False):
+    """slow: when it is asked to save, it takes three seconds. restless: it draws one picture after the other, without a pause."""
     a = game.Assembler()
     if slow:
         a.data('client a', b'\0' * 0x1700, 64)
@@ -143,8 +145,9 @@ def game_file(slow=False):
     a.code(m.li(3, TELEVISION), m.li(4, 0), m.li(5, 0))
     a.call('OSScreenPutFontEx')
     screens('OSScreenFlipBuffersEx')
-    a.code(m.li(3, 0), m.lis(4, 15), m.ori(4, 4, 0xCE61))        # a sixtieth of a second
-    a.call('OSSleepTicks')
+    if not restless:
+        a.code(m.li(3, 0), m.lis(4, 15), m.ori(4, 4, 0xCE61))    # a sixtieth of a second
+        a.call('OSSleepTicks')
     a.jump(m.b, 'again')
     a.label('leave')
     a.address(3, 'left')
@@ -158,6 +161,265 @@ def game_file(slow=False):
     a.call('OSReport')
     a.jump(m.b, 'time looked at')
     a.file.entry = m.TEXT + a.labels['main']
+    return a.build()
+
+
+def touched_game_file():
+    """Lets the GamePad shake for half a second, says how it starts what lies in its content folder, and says where its
+    screen is touched (the raw place: x in the upper half of the first number, y in that of the second)."""
+    a = game.Assembler()
+    a.data('status', b'\0' * 0xAC, 4)
+    a.data('error', b'\0' * 4)
+    a.data('pattern', b'\xFF' * 15)
+    a.data('touched', 'touched %x %x\n')
+    a.data('calibrated', 'at %x\n')
+    a.data('point', b'\0' * 8, 4)
+    a.data('client a', b'\0' * 0x1700, 64)
+    a.data('block a', b'\0' * 0xA80, 64)
+    a.data('file a', b'\0' * 4)
+    a.data('read', b'\0' * 64, 64)
+    a.data('at content', '/vol/content/hello.txt')
+    a.data('mode', 'r')
+    a.data('reads', 'content: %s\n')
+    a.data('argument', 'called %s\n')
+    a.label('nothing to save')
+    a.code(m.BLR)
+    a.enter('main', 31)
+    a.code(m.lwz(4, 0, 4))
+    a.address(3, 'argument')
+    a.call('OSReport')
+    a.address(3, 'nothing to save')
+    a.call('ProcUIInit', 'proc_ui')
+    a.call('VPADInit', 'vpad')
+    a.call('OSScreenInit')
+    for screen, buffer in ((TELEVISION, 0xF400), (GAMEPAD, 0xF480)):
+        a.code(m.li(3, screen), m.lis(4, buffer))
+        a.call('OSScreenSetBufferEx')
+        a.code(m.li(3, screen), m.li(4, 1))
+        a.call('OSScreenEnableEx')
+    a.call('FSInit')
+    a.address(3, 'client a')
+    a.code(m.li(4, 0))
+    a.call('FSAddClient')
+    a.address(3, 'block a')
+    a.call('FSInitCmdBlock')
+    file_call(a, 'FSOpenFile', 'a', 'at content', 'mode', 'file a')
+    file_call(a, 'FSReadFile', 'a', 'read', 1, 32, '*', 0)
+    a.address(3, 'reads')
+    a.address(4, 'read')
+    a.call('OSReport')
+    a.code(m.li(3, 0), m.li(5, 60))
+    a.address(4, 'pattern')
+    a.call('VPADControlMotor', 'vpad')
+    a.code(m.li(31, 0))
+    a.label('again')
+    a.code(m.li(3, 1))
+    a.call('ProcUIProcessMessages', 'proc_ui')
+    a.code(m.cmpwi(3, EXIT))
+    a.jump(m.beq, 'leave')
+    a.code(m.cmpwi(3, RELEASING))
+    a.jump(m.bne, 'look')
+    a.call('ProcUIDrawDoneRelease', 'proc_ui')
+    a.jump(m.b, 'again')
+    a.label('look')
+    a.address(4, 'status')
+    a.address(6, 'error')
+    a.code(m.li(3, 0), m.li(5, 1))
+    a.call('VPADRead', 'vpad')
+    a.address(6, 'status')
+    a.code(m.lwz(4, 0x50, 6), m.slwi(4, 4, 16), m.lwz(5, 0x54, 6), m.subf(7, 31, 5), m.cmpwi(7, 0), m.mr(31, 5))
+    a.jump(m.beq, 'the same')
+    a.address(3, 'touched')
+    a.call('OSReport')
+    for size in 0, 1, 2:                                 # the same point on pictures of three sizes
+        a.address(5, 'point')
+        a.address(6, 'status', 0x52)
+        a.code(m.li(3, 0), m.li(4, size))
+        a.call('VPADGetTPCalibratedPointEx', 'vpad')
+        a.address(4, 'point')
+        a.code(m.lwz(4, 0, 4))
+        a.address(3, 'calibrated')
+        a.call('OSReport')
+    a.label('the same')
+    for screen in (TELEVISION, GAMEPAD):
+        a.code(m.li(3, screen), m.lis(4, RED >> 16))
+        a.call('OSScreenClearBufferEx')
+        a.code(m.li(3, screen))
+        a.call('OSScreenFlipBuffersEx')
+    a.code(m.li(3, 0), m.lis(4, 15))
+    a.call('OSSleepTicks')
+    a.jump(m.b, 'again')
+    a.label('leave')
+    a.call('ProcUIShutdown', 'proc_ui')
+    a.code(m.li(3, 5))
+    a.call('exit')
+    a.leave()
+    a.file.entry = m.TEXT + a.labels['main']
+    return a.build()
+
+
+def busy_game_file():
+    """Counts without a pause and only now and then looks whether it is to leave."""
+    a = game.Assembler()
+    a.label('nothing to save')
+    a.code(m.BLR)
+    a.enter('main', 31)
+    a.address(3, 'nothing to save')
+    a.call('ProcUIInit', 'proc_ui')
+    a.label('again')
+    a.code(m.lis(4, 0x20), m.mtctr(4), m.bdnz(0), m.li(3, 1))
+    a.call('ProcUIProcessMessages', 'proc_ui')
+    a.code(m.cmpwi(3, EXIT))
+    a.jump(m.beq, 'leave')
+    a.code(m.cmpwi(3, RELEASING))
+    a.jump(m.bne, 'again')
+    a.call('ProcUIDrawDoneRelease', 'proc_ui')
+    a.jump(m.b, 'again')
+    a.label('leave')
+    a.call('ProcUIShutdown', 'proc_ui')
+    a.code(m.li(3, 5))
+    a.call('exit')
+    a.leave()
+    a.file.entry = m.TEXT + a.labels['main']
+    return a.build()
+
+
+def small_things_game_file():
+    """Says what a few small functions of the console answer, then asks for the console's menu, twice, and leaves when told to."""
+    a = game.Assembler()
+    a.data('in', b'\x01\x02\x03\x04')
+    a.data('out', b'\0' * 4)
+    a.data('setting', b'cafe.nonsense'.ljust(0x54, b'\0'))
+    a.data('language', b'cafe.language'.ljust(0x4C, b'\0') + struct.pack('>2I', 4, 0))
+    a.data('says', '%s %x\n')
+    for name in ('turned', 'nonsense', 'known', 'menu', 'left'):
+        a.data(name, name)
+
+    def say(name):                               # and r5
+        a.address(3, 'says')
+        a.address(4, name)
+        a.call('OSReport')
+    a.label('nothing to save')
+    a.code(m.BLR)
+    a.enter('main', 31)
+    a.address(3, 'nothing to save')
+    a.call('ProcUIInit', 'proc_ui')
+    a.address(3, 'out')
+    a.address(4, 'in')
+    a.code(m.li(5, 1), m.li(6, 2))               # one word, its four bytes turned round
+    a.call('DMAECopyMem', 'dmae')
+    a.address(5, 'out')
+    a.code(m.lwz(5, 0, 5))
+    say('turned')
+    for setting, name in (('setting', 'nonsense'), ('language', 'known')):
+        a.code(m.li(3, 1), m.li(4, 1))
+        a.address(5, setting)
+        a.call('UCReadSysConfig')
+        a.code(m.mr(5, 3))
+        say(name)
+    for _ in range(2):
+        a.call('SYSLaunchMenu', 'sysapp')
+        a.code(m.mr(5, 3))
+        say('menu')
+    a.label('again')
+    a.code(m.li(3, 1))
+    a.call('ProcUIProcessMessages', 'proc_ui')
+    a.code(m.cmpwi(3, EXIT))
+    a.jump(m.beq, 'leave')
+    a.code(m.cmpwi(3, RELEASING))
+    a.jump(m.bne, 'wait')
+    a.call('ProcUIDrawDoneRelease', 'proc_ui')
+    a.label('wait')
+    a.code(m.li(3, 0), m.lis(4, 15))
+    a.call('OSSleepTicks')
+    a.jump(m.b, 'again')
+    a.label('leave')
+    a.code(m.li(5, 0))
+    say('left')
+    a.call('ProcUIShutdown', 'proc_ui')
+    a.code(m.li(3, 5))
+    a.call('exit')
+    a.leave()
+    a.file.entry = m.TEXT + a.labels['main']
+    return a.build()
+
+
+def missing_function_game_file(calls):
+    """Has a function that the console doesn't have, and calls it if it is to."""
+    a = game.Assembler()
+    a.data('went on', 'went on\n')
+    a.enter('main')
+    if not calls:
+        a.jump(m.b, 'past it')
+    a.call('NoConsoleHasThis')
+    a.label('past it')
+    a.address(3, 'went on')
+    a.call('OSReport')
+    a.code(m.li(3, 5))
+    a.call('exit')
+    a.leave()
+    a.file.entry = m.TEXT + a.labels['main']
+    return a.build()
+
+
+def small_data_game_file():
+    """Says what registers 13 and 2 hold when a thread begins that was there before the program: the cores' first threads,
+    and those that run the program's deallocators (of a thread that is joined: core 1's; of a detached one: its own core's)."""
+    a = game.Assembler()
+    a.data('made', b'\0' * 0x6A0, 8)
+    a.data('stack', b'\0' * 0x1000, 8)
+    texts = ('main', 'thread', 'freed')
+    for name in texts:
+        a.data('says ' + name, name + ' %d: %x %x\n')
+
+    def say(name):
+        a.code(m.mr(30, 13), m.mr(31, 2))
+        a.call('OSGetCoreId')
+        a.code(m.mr(4, 3), m.mr(5, 30), m.mr(6, 31))
+        a.address(3, 'says ' + name)
+        a.call('OSReport')
+    for name in texts[1:]:
+        a.enter(name, 30, 31)
+        say(name)
+        a.code(m.li(3, 0))
+        a.leave()
+    a.enter('main', 30, 31)
+    say('main')
+    # a thread of its own on core 1, joined
+    a.address(3, 'made')
+    a.address(4, 'thread')
+    a.code(m.li(5, 0), m.li(6, 0))
+    a.address(7, 'stack', 0x1000)
+    a.code(m.li(8, 0x1000), m.li(9, 16), m.li(10, 2))
+    a.call('OSCreateThread')
+    a.address(3, 'made')
+    a.address(4, 'freed')
+    a.call('OSSetThreadDeallocator')
+    a.address(3, 'made')
+    a.call('OSResumeThread')
+    a.address(3, 'made')
+    a.code(m.li(4, 0))
+    a.call('OSJoinThread')
+    # the other cores' first threads, detached
+    for core in (0, 2):
+        a.code(m.li(3, core))
+        a.call('OSGetDefaultThread')
+        a.code(m.mr(30, 3))
+        a.address(4, 'freed')
+        a.call('OSSetThreadDeallocator')
+        a.code(m.mr(3, 30))
+        a.call('OSDetachThread')
+        a.code(m.mr(3, 30))
+        a.address(4, 'thread')
+        a.code(m.li(5, 0), m.li(6, 0))
+        a.call('OSRunThread')
+    a.code(m.li(3, 0), m.lis(4, 0x200))          # (half a second)
+    a.call('OSSleepTicks')
+    a.code(m.li(3, 5))
+    a.call('exit')
+    a.leave()
+    a.file.entry = m.TEXT + a.labels['main']
+    a.file.sda, a.file.sda2 = m.DATA + 0x8000, m.DATA + 0x9000
     return a.build()
 
 
@@ -381,6 +643,81 @@ class FamilyTest(unittest.TestCase):
         status, lines = self.play('--seconds=1', '--set=screen=gamepad')
         self.assertEqual(status, 0, lines)
         self.assertTrue(lines[-1].endswith('854 x 480'), lines[-1])
+
+    def players_program(self, name, picked, content):
+        """A program as a player has it, and the one library made of it; (what is picked, the library)."""
+        folder = os.path.join(self.here, name)
+        file = os.path.join(folder, *picked.split('/'))
+        os.makedirs(os.path.dirname(file))
+        with open(file, 'wb') as out:
+            out.write(touched_game_file())
+        if content:
+            os.makedirs(os.path.join(folder, content))
+            with open(os.path.join(folder, content, 'hello.txt'), 'w', encoding='ascii') as out:
+                out.write('from ' + name)
+        os.makedirs(os.path.join(folder, 'meta', 'meta.xml'))        # (no file: that must not end the program)
+        library = os.path.join(folder, "the game's code" + ('.dll' if game.WINDOWS else '.so'))
+        whole = os.path.basename(os.path.dirname(file)) == 'code'
+        self.assertIsNone(cafe_library.build(folder if whole else file, library, os.path.join(folder, 'work'), stamp='made by a test'))
+        with open(library, 'rb') as f:
+            self.assertIn(b'made by a test\0', f.read())
+        return folder if whole else file, library
+
+    def test_a_players_program_with_one_library(self):
+        # as the hub keeps a .rpx (rom.bin), and a decrypted program's folder, its folders spelled in another way
+        for name, picked, content in (("the player's file", 'rom.bin', 'content'), ('a whole program', 'code/game.rpx', 'Content')):
+            file, library = self.players_program(name, picked, content)
+            for compiled in '10':
+                with self.subTest(name=name, compiled=compiled):
+                    status, lines = self.play(f'--code={library}', f'--set=compiled={compiled}', '--set=screen=gamepad',
+                                              '--touch=1:0.5,-0.5;-1,1', '--seconds=2', image=file)
+                    self.assertEqual(status, 0, lines)
+                    said = [line.split('] ', 2)[-1] for line in lines if '[OSConsole]' in line]
+                    self.assertEqual(said[0], 'called program.rpx' if picked == 'rom.bin' else 'called game.rpx')
+                    places = [line for line in said if not line.startswith('at ')]
+                    self.assertEqual(places[1:], [f'content: from {name}', 'touched bbc0000 4990001', 'touched 0 0', 'touched 5c0000 f6c0001', 'touched 0 0'], lines)
+                    # three quarters to the right and down: 1439, 810; 959, 540; 640, 360 (the raw point is a whole number, so one less)
+                    at = [divmod(int(line[3:], 16), 0x10000) for line in said if line.startswith('at ')]
+                    for (x, y), (width, height) in zip(at, ((1920, 1080), (1280, 720), (854, 480))):
+                        self.assertAlmostEqual(x, width * 0.75, delta=1.5)
+                        self.assertAlmostEqual(y, height * 0.75, delta=1.5)
+                    self.assertEqual(at[6:9], [(0, 0)] * 3)      # (the upper left corner)
+                    self.assertIn('the pad shook: 1', lines)
+                    self.assertIn('[info] the game ended itself (5)', lines)
+                    self.assertEqual(any('everything is interpreted' in line for line in lines), compiled == '0', lines)
+            # the television is shown: there is nothing to touch on it
+            status, lines = self.play(f'--code={library}', '--set=screen=tv', '--touch=1:0.5,-0.5', '--seconds=2', image=file)
+            self.assertEqual(status, 0, lines)
+            self.assertFalse([line for line in lines if '] touched ' in line and not line.endswith('touched 0 0')], lines)
+
+    def test_a_program_whose_content_folder_is_missing_says_so(self):
+        file, library = self.players_program('alone', 'rom.bin', None)
+        status, lines = self.play(f'--code={library}', '--seconds=1', image=file)
+        self.assertEqual(status, 1, lines)                       # (the hub counts what the player is told)
+        self.assertEqual([line.split(':')[0] for line in lines if line.startswith('[notice]')], ['[notice] Files of this program are missing'], lines)
+        self.assertIn('[info] the game ended itself (5)', lines)
+
+    def test_a_game_slower_than_the_console_leaves_too(self):
+        # interpreted, it falls behind the console's time on any PC: seconds, after four of them
+        with open(os.path.join(self.here, 'busy.rpx'), 'wb') as out:
+            out.write(busy_game_file())
+        build_cafe_game.main([os.path.join(self.here, 'busy.rpx'), '--out', os.path.join(self.here, 'busy')])
+        status, lines = self.play('--set=compiled=0', '--seconds=4', image=os.path.join(self.here, 'busy', 'cafe_image.bin'))
+        self.assertEqual(status, 0, lines)
+        self.assertIn('[info] the game ended itself (5)', lines)
+
+    def test_the_other_screen_while_it_plays(self):
+        status, lines = self.play('--then-set=1:screen=gamepad', '--seconds=2')
+        self.assertEqual(status, 0, lines)
+        self.assertTrue(lines[-1].endswith('854 x 480'), lines[-1])
+
+    def test_a_program_without_its_library_is_refused(self):
+        file = os.path.join(self.here, 'game.rpx')
+        for code in ((), (f'--code={self.library} gone',)):
+            status, lines = self.play(*code, image=file)
+            self.assertEqual((status, lines[-1]), (1, "not opened: The game's code hasn't been built yet. Build the game first."))
+        status, lines = self.play(f'--code={self.library}', image=file + ' gone')
+        self.assertEqual((status, lines[-1]), (1, "not opened: The game's file or folder isn't there any more."))
 
     def test_side_by_side(self):
         status, lines = self.play('--seconds=1', '--set=cores=side')
@@ -651,6 +988,15 @@ class FamilyTest(unittest.TestCase):
         said = [line.split('] ', 2)[-1] for line in lines if '[OSConsole] pressed' in line or '[OSConsole] released' in line]
         self.assertEqual(said, [f'{what} {pad:x}' for _, pad in pads for what in ('pressed', 'released')])
 
+    def test_a_game_that_never_waits_sees_each_press(self):
+        with open(os.path.join(self.here, 'restless.rpx'), 'wb') as out:
+            out.write(game_file(restless=True))
+        build_cafe_game.main([os.path.join(self.here, 'restless.rpx'), '--out', os.path.join(self.here, 'restless')])
+        status, lines = self.play('--each=1:0x1000;0x2000;0x4000;0x8000;0x0001;0x0002', '--seconds=1', image=os.path.join(self.here, 'restless', 'cafe_image.bin'))
+        self.assertEqual(status, 0, lines)
+        said = [line.split('] ', 2)[-1] for line in lines if '[OSConsole] pressed' in line]
+        self.assertEqual(said, ['pressed 4000', 'pressed 8000', 'pressed 1000', 'pressed 2000', 'pressed 200', 'pressed 100'], lines)
+
     def test_stopped_before_it_began(self):
         status, lines = self.play('--stop-early=before')
         self.assertEqual(status, 0, lines)
@@ -661,6 +1007,44 @@ class FamilyTest(unittest.TestCase):
             status, lines = self.play('--stop-early=loading')
             self.assertEqual(status, 0, lines)
             self.assertIn('[info] the game ended itself (5)', lines)     # (it was told, and left: not ended by force)
+
+    def built(self, name, content):
+        """Builds a made-up game; its image."""
+        with open(os.path.join(self.here, name + '.rpx'), 'wb') as out:
+            out.write(content)
+        build_cafe_game.main([os.path.join(self.here, name + '.rpx'), '--out', os.path.join(self.here, name)])
+        return os.path.join(self.here, name, 'cafe_image.bin')
+
+    def test_small_functions_and_the_way_to_the_menu(self):
+        status, lines = self.play(image=self.built('small things', small_things_game_file()))
+        self.assertEqual(status, 0, lines)
+        said = [line.split('] ', 2)[-1] for line in lines if '[OSConsole]' in line]
+        self.assertEqual(said, ['turned 4030201', 'nonsense ffdffff7', 'known 0', 'menu 0', 'menu 0', 'left 0'], lines)
+
+    def test_a_function_that_is_missing(self):
+        for compiled in '10':
+            with self.subTest(compiled=compiled):
+                status, lines = self.play(f'--set=compiled={compiled}', image=self.built('calls it', missing_function_game_file(True)))
+                self.assertEqual(status, 1, lines)
+                told = [line for line in lines if line.startswith('[notice]')]
+                self.assertEqual(len(told), 1, lines)
+                self.assertIn("This game uses NoConsoleHasThis of the console's coreinit library, which RecompArch doesn't have yet.", told[0])
+                self.assertFalse(any('went on' in line for line in lines), lines)
+                status, lines = self.play(f'--set=compiled={compiled}', image=self.built("doesn't call it", missing_function_game_file(False)))
+                self.assertEqual(status, 0, lines)
+                self.assertTrue(any('went on' in line for line in lines), lines)
+
+    def test_the_first_threads_find_the_small_data(self):
+        with open(os.path.join(self.here, 'small.rpx'), 'wb') as out:
+            out.write(small_data_game_file())
+        build_cafe_game.main([os.path.join(self.here, 'small.rpx'), '--out', os.path.join(self.here, 'small')])
+        for options in ((), ('--set=cores=side',), ('--set=compiled=0',)):
+            with self.subTest(options=options):
+                status, lines = self.play(*options, image=os.path.join(self.here, 'small', 'cafe_image.bin'))
+                self.assertEqual(status, 0, lines)
+                # (the program's data is linked to 0x10000000, tools/rpx.py)
+                self.assertEqual(sorted(line.split('] ', 2)[-1] for line in lines if '[OSConsole]' in line),
+                                 sorted(f'{who}: 10008000 10009000' for who in ('main 1', 'thread 0', 'thread 1', 'thread 2', 'freed 0', 'freed 1', 'freed 2')), lines)
 
     def test_why_a_game_failed_is_said(self):
         with open(os.path.join(self.here, 'fails.rpx'), 'wb') as out:

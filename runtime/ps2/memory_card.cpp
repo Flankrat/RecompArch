@@ -102,6 +102,7 @@ void MemoryCard::PutPage(uint32_t page, uint32_t offset, const void* in, uint32_
 {
     uint8_t* p = &image_[(size_t)page * RAW_PAGE];
     before_.try_emplace(page, p, p + RAW_PAGE);
+    untouched_ = 0;
     std::memcpy(p + offset, in, size);
     std::memset(p + PAGE, 0, RAW_PAGE - PAGE);
     for (uint32_t k = 0; k < 4; k++)
@@ -224,6 +225,11 @@ void MemoryCard::Build(uint32_t clusters)
 bool MemoryCard::Insert(const fs::path& file, std::string& why)
 {
     Eject();
+    const struct Still // (building or mending the card here is nothing a program did)
+    {
+        int& n;
+        ~Still() { n = 30; }
+    } still{untouched_};
     std::error_code ec;
     file_ = fs::weakly_canonical(file, ec); // (a link stays a link: what it points to is replaced)
     if (ec)
@@ -293,9 +299,10 @@ bool MemoryCard::Insert(const fs::path& file, std::string& why)
     }
     return true;
 }
-bool MemoryCard::Eject()
+bool MemoryCard::Eject(bool cut)
 {
-    const bool ok = !Present() || before_.empty() || Commit() == OK;
+    cut = cut || std::any_of(std::begin(files_), std::end(files_), [](const File& f) { return f.used && f.changed; });
+    const bool ok = !Present() || before_.empty() || cut || Commit() == OK;
     image_.clear(), before_.clear(), count_ = 0;
     std::fill(std::begin(files_), std::end(files_), File{});
     return ok;
@@ -882,7 +889,7 @@ int32_t MemoryCard::WriteFile()
     if (!ok)
     {
         fs::remove(to, ec);
-        problem = "the memory card couldn't be written: " + (error == EACCES ? std::string("the file can't be replaced") : std::string(std::strerror(error)));
+        problem = (error == EACCES ? std::string("the file can't be replaced") : std::string(std::strerror(error)));
         return error == ENOSPC || error == EFBIG
 #if defined(EDQUOT)
                        || error == EDQUOT
@@ -893,6 +900,7 @@ int32_t MemoryCard::WriteFile()
     if (const int d = ::open(file_.parent_path().empty() ? "." : file_.parent_path().c_str(), O_RDONLY | O_DIRECTORY); d >= 0)
         fsync(d), ::close(d); // the new name too
 #endif
+    problem.clear();
     return OK;
 }
 void MemoryCard::Undo()
@@ -923,6 +931,7 @@ int32_t MemoryCard::Commit()
 }
 void MemoryCard::HalfPicture()
 {
+    untouched_ = std::min(untouched_ + 1, 30);
     if (before_.empty() || std::any_of(std::begin(files_), std::end(files_), [](const File& f) { return f.used && f.changed; }))
         waited_ = 0; // (a file being written: its close decides)
     else if (++waited_ >= 60)

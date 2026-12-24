@@ -25,6 +25,10 @@ class PlayerKeys(private val activity: AppCompatActivity, private val changed: (
 
     fun name(which: Int): String = activity.getString(if (which == NativeLibrary.KEY_XBOX360) R.string.xbox360_key else R.string.wii_key)
 
+    /** Why a game of this console can't be read yet, and where the app takes its key (its name in the main screen's menu). */
+    fun why(console: String): String =
+        activity.getString(R.string.needs_key_why, console, name(if (console == "Xbox 360") NativeLibrary.KEY_XBOX360 else NativeLibrary.KEY_WII))
+
     fun ask(which: Int) {
         val pad = (24 * activity.resources.displayMetrics.density).toInt()
         val field = TextInputEditText(activity).apply {

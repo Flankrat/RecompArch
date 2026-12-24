@@ -11,7 +11,7 @@ Needs Linux with clang, ld.lld, llvm-objcopy and qemu-arm.
 """
 import argparse, os, struct, subprocess, tempfile
 
-TESTS = {1: 'cpu', 2: 'pic2d', 3: 'input', 4: 'pic3d', 5: 'turns', 6: 'moves', 7: 'tone', 8: 'save', 9: 'divide'}
+TESTS = {1: 'cpu', 2: 'pic2d', 3: 'input', 4: 'pic3d', 5: 'turns', 6: 'moves', 7: 'tone', 8: 'save', 9: 'divide', 10: 'busy'}
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -46,8 +46,8 @@ def crc16(data):
 
 
 def rom(name, arm9, arm7):
-    """As main.cpp's MakeRom: a homebrew file, or for 'save' the layout of a cartridge game."""
-    game = name == 'save'
+    """As main.cpp's MakeRom: a homebrew file, or for 'save' and 'busy' the layout of a cartridge game."""
+    game = name in ('save', 'busy')
     at9, start = (0x4000, 0x800) if game else (0x200, 0)
     arm9 = bytes(start) + arm9
     at7 = (at9 + len(arm9) + 511) & ~511
@@ -70,7 +70,7 @@ def main():
     code = {}
     with tempfile.TemporaryDirectory() as d:
         for t, name in TESTS.items():
-            code[name] = compile_(arm9, 'armv5te', 0x02000800 if name == 'save' else 0x02000000, t, d), compile_(arm7, 'armv4t', 0x02380000, t, d)
+            code[name] = compile_(arm9, 'armv5te', 0x02000800 if name in ('save', 'busy') else 0x02000000, t, d), compile_(arm7, 'armv4t', 0x02380000, t, d)
         e = os.path.join(d, 'host.elf')
         run('clang', '--target=armv5te-none-linux-gnueabi', '-ffreestanding', '-fno-builtin', '-nostdlib', '-static', '-fuse-ld=lld', '-O2', '-marm',
             '-DTEST=1', '-DHOST', arm9, '-o', e)

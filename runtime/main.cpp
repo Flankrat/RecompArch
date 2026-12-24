@@ -37,6 +37,7 @@
 #include "platform/window.h"
 #include "platform/embed.h"
 #include "report_send.h"
+#include "save_guard.h"
 #include "install/title_db.h"
 #include "install/player_key.h"
 #include "install/xex_plain.h"
@@ -189,6 +190,7 @@ struct LibraryLaunch
         FATAL("{}", error);
     }
     // (its start returned: the game ran to its end; Platform_RunGame's thread ends the program)
+    SaveGuard_Ended();
     CrashReport_SessionEnd();
 }
 
@@ -478,6 +480,7 @@ int main(int argc, char** argv)
 
     const std::string gameId = Release_InstalledId(dataDir);
     const GameRelease* release = Release_Find(gameId);
+    if (release) CrashReport_SetGameName(*release);
     // the game's own settings, before any of them is used below
     if (release && release->gameInfo) GameFolder_UseSettings(*release->gameInfo);
     const int scale = internalScaleArg ? internalScaleArg : g_config.internalScale;
@@ -651,6 +654,7 @@ int main(int argc, char** argv)
         FATAL("{}", error);
     }
     // (a family whose start returns has run its game to the end)
+    SaveGuard_Ended();
     CrashReport_SessionEnd();
     Platform_ExitProcess(0);
 }

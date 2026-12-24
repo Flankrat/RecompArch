@@ -44,7 +44,7 @@ size_t FormatOffset(const uint8_t* d, size_t size)
 
 #if RECOMP_PLAYER_KEYS
 // ---- AES-128 decryption (FIPS-197), with one table for InvSubBytes + InvMixColumns: an
-// executable is tens of MB, which byte by byte (ios/usb/usb_crypto.cpp, for 1 KB figures) is slow
+// executable is tens of MB, which byte by byte is slow
 uint8_t Times2(uint8_t x) { return (uint8_t)((x << 1) ^ ((x & 0x80) ? 0x1b : 0)); }
 uint8_t Mul(uint8_t x, uint8_t y)
 {

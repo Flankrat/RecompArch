@@ -40,7 +40,9 @@ struct GameEnd
 };
 struct GameSetup
 {
-    std::string image;               // path of cafe_image.bin
+    std::string image;               // path of cafe_image.bin, or empty:
+    const uint8* imageBytes = nullptr;    // ... it lies in the game's code library
+    uint64 imageSize = 0;
     GameCode code;
     std::vector<std::string> arguments;   // after the program's name
     std::string content, save;       // the game's folders on the PC (UTF-8): read-only, and its own saves
@@ -73,6 +75,7 @@ MPTR ProgramEntry();
 MPTR ProgramExport(const char* name);  // a function the program itself offers (0: it has none)
 const std::vector<std::string>& ProgramArguments();   // its file name first
 bool LoadImageFile(const std::string& path, std::string& error);
+bool LoadImageBytes(std::vector<uint8> bytes, std::string& error);
 void BindImports(const GameCode& code);
 }
 

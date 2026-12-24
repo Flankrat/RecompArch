@@ -5,6 +5,7 @@
 #include "game.h"
 #include "../consoles.h"
 #include "../cpu/game_dll.h"
+#include "../cpu/rom_build.h"
 #include "../external.h"
 #include "../install/releases.h"
 #include "../install/install.h"
@@ -15,6 +16,7 @@
 #include "library.h"
 #include "game_art.h"
 #include "covers.h"
+#include "found_games.h"
 #include "../config.h"
 
 #include <imgui.h>
@@ -212,7 +214,7 @@ std::vector<GameListEntry> GameList_Build(const std::vector<fs::path>& installs,
         // its code is (whether for this program version shows once it is chosen: launcher.cpp Check
         // loads it and updates the entry)
         const bool external = g && Game_IsExternal(g);
-        const bool built = external ? External_Built(*g) : g && fs::exists(GameDll_Path(*g), ec);
+        const bool built = external ? External_Built(*g) : g && (fs::exists(GameDll_Path(*g), ec) || !RomBuild_Wanted(*g));
         TakeStatus(e, GameStatus_Installed(g, e.id, built, external && built && External_Outdated(*g)));
         // its picture: the disc banner / channel icon / title image tools/game_icon.py made
         // when its code or program was built (next to the library, as the window icon uses)
@@ -236,7 +238,7 @@ std::vector<GameListEntry> GameList_Build(const std::vector<fs::path>& installs,
     // the game folders' images of games not installed (one line per game ID: the first image)
     for (const LibraryImage& img : images)
     {
-        bool have = std::any_of(out.begin(), out.end(), [&](const GameListEntry& o) { return o.id == img.id; });
+        bool have = std::any_of(out.begin(), out.end(), [&](const GameListEntry& o) { return img.id.empty() ? o.image == img.path : o.id == img.id; });
         if (have) continue;
         GameListEntry e;
         e.image = img.path;
@@ -255,6 +257,11 @@ std::vector<GameListEntry> GameList_Build(const std::vector<fs::path>& installs,
         if (!g && rom) e.console = rom->name;
         else if (const std::string console = GameStatus_Console(g, e.id); !console.empty()) e.console = Console_Name(console.c_str());
         TakeStatus(e, GameStatus_NotInstalled(g, e.id));
+        if (!img.needsKey.empty())
+        {
+            e.needsKey = e.console = img.needsKey;   // (its ID, which tells the console, may be missing)
+            e.status = FoundGame_KeyText(img.needsKey);
+        }
         e.icon = GameArt_Url(e.id);   // (the scan made it from the image: library.cpp)
         e.coverId = e.id;             // (read from the image's header: Install_GameId)
         e.customCover = CustomCoverOf(img.path);
@@ -327,7 +334,10 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
         // In a narrow window the title would be left with next to nothing, so columns are left out until
         // it has room for a name: what a player misses least goes first (all of it is in Properties too)
         const char* const kNames[] = { "Console", "Region", "ID", "Status", "Compatibility" };
-        const float widths[] = { consoleW, fixed("Project+ "), idW, fixed("Unsupported version "), fixed("Compatibility ") };
+        float statusW = fixed("Unsupported version ");
+        for (const GameListEntry& e : entries)
+            if (!e.needsKey.empty()) statusW = std::max(statusW, fixed((e.status + " ").c_str()));
+        const float widths[] = { consoleW, fixed("Project+ "), idW, statusW, fixed("Compatibility ") };
         const float gap = ImGui::GetStyle().CellPadding.x * 2;
         float titleRoom = room - ImGui::GetStyle().ScrollbarSize - iconW - 2 * gap;
         for (float w : widths) titleRoom -= w + gap;

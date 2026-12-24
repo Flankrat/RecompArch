@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The Wii U as a console family (../family/family.h): a library beside the program, which shows the
-// pictures it makes and gives it the player's pad and settings. A game is a folder, made by
-// tools/build_cafe_game.py:
-//   cafe_image.bin        the game's memory at its start
-//   cafe_code.dll / .so   its recompiled functions
-//   content               its files
+// pictures it makes and gives it the player's pad and settings. A game comes in one of two ways:
+//   - as the player has it: disc_image is a .rpx (the hub's rom.bin) or the folder of a decrypted program (code, content,
+//     meta), and game_code_lib the one library tools/cafe_library.py made of it. Its files are read from content beside code.
+//   - as a folder made by tools/build_cafe_game.py (tests): disc_image is its cafe_image.bin (the game's memory at its start),
+//     beside it cafe_code.dll / .so (its recompiled functions) and content
 // Saves go where the program says.
 #include <algorithm>
 #include <atomic>
@@ -30,7 +30,9 @@
 #include "cafe_life.h"
 #include "cafe_loader.h"
 #include "cafe_pad.h"
+#include "cafe_program_file.h"
 #include "cafe_screen.h"
+#include "cafe_settings.h"
 #include "cafe_sound.h"
 #include "cafe_unfinished.h"
 
@@ -42,6 +44,7 @@ struct RaGame
     cafe::GameSetup setup;
     std::atomic<bool> paused{ false }, over{ false }, stopping{ false };
     std::atomic<bool> running{ false };
+    std::atomic<cafe::Screen> screen{ cafe::Screen::Television };    // the picture shown
     std::mutex lock;
     std::condition_variable changed;
 };
@@ -61,7 +64,10 @@ std::string Setting(const char* key)
     return value ? value : "";
 }
 
-void ReadPad(const RaHost* host)
+cafe::Screen ChosenScreen() { return Setting("wiiu.screen") == "gamepad" ? cafe::Screen::GamePad : cafe::Screen::Television; }
+
+// touches: the GamePad's picture is the one shown, so what points at the picture points at its screen
+void ReadPad(const RaHost* host, bool touches)
 {
     static const struct { uint16_t host; uint32 pad; } kButtons[] = {
         // (by where they lie: the GamePad's A is on the right, where the host's pad has B)
@@ -86,19 +92,33 @@ void ReadPad(const RaHost* host)
         state.rightX = stick(pad.rx);
         state.rightY = stick(pad.ry);
     }
+    RaPointer pointer{};
+    pointer.struct_size = sizeof pointer;
+    if (touches && host->pointer && host->pointer(host, 0, &pointer) == RA_OK && pointer.valid && (pointer.buttons & 1))
+    {
+        state.touched = true;
+        state.touchX = std::clamp((pointer.x + 1) / 2, 0.0f, 1.0f);
+        state.touchY = std::clamp((1 - pointer.y) / 2, 0.0f, 1.0f);      // (counted from the top)
+    }
     cafe::SetPad(state);
+    static bool s_shaking = false;            // (only this thread reads the pad)
+    if (const bool shakes = cafe::MotorRuns(); host->rumble && shakes != s_shaking)
+    {
+        s_shaking = shakes;
+        host->rumble(host, 0, shakes ? 0xC000 : 0, shakes ? 0xC000 : 0);
+    }
 }
 
 // The host shows one picture for now: the one the setting names (several at once: family.h revision 6).
 void ShowPictures(RaGame* game)
 {
     const RaHost* host = game->host;
-    const cafe::Screen screen = Setting("wiiu.screen") == "gamepad" ? cafe::Screen::GamePad : cafe::Screen::Television;
     cafe::Picture picture;
     std::vector<uint8_t> turned;
     while (!game->over)
     {
-        ReadPad(host);
+        const cafe::Screen screen = game->screen;      // (it can change while playing: ApplySettings)
+        ReadPad(host, screen == cafe::Screen::GamePad);
         if (!cafe::WaitForPicture(screen, picture, 4)) continue;
         turned.resize(picture.pixels.size());
         for (size_t i = 0; i < turned.size(); i += 4)       // red, green, blue -> blue, green, red
@@ -119,6 +139,7 @@ void ShowPictures(RaGame* game)
         frame.done_us = (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
         host->present(host, &frame);
     }
+    if (host->rumble) host->rumble(host, 0, 0, 0);
 }
 
 void Play(RaGame* game)
@@ -161,25 +182,51 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* error, size_t err
         return nullptr;
     };
     if (s_game) return fail("a Wii U game is open already");
-    const fs::path image = info->disc_image && *info->disc_image ? PathFromUtf8(info->disc_image)
-                                                                 : PathFromUtf8(info->install_dir ? info->install_dir : "") / "cafe_image.bin";
+    const auto given = [](const char* path) { return PathFromUtf8(path ? path : ""); };
+    const fs::path picked = info->disc_image && *info->disc_image ? given(info->disc_image) : given(info->install_dir) / "cafe_image.bin";
+    const fs::path library = given(info->game_code_lib);
     std::error_code e;
-    if (!fs::is_regular_file(image, e)) return fail("cafe_image.bin is missing: build the game again");
+    const bool prepared = picked.filename() == "cafe_image.bin";
+    if (prepared && !fs::is_regular_file(picked, e)) return fail("cafe_image.bin is missing: build the game again");
+    if (!prepared && !fs::exists(picked, e)) return fail("The game's file or folder isn't there any more.");
+    if (!prepared && (library.empty() || !fs::is_regular_file(library, e))) return fail("The game's code hasn't been built yet. Build the game first.");
     char saves[4096];
     if (host->path(host, RA_PATH_SAVES, saves, sizeof saves) != RA_OK) return fail("there is no folder for its saves");
     auto game = std::make_unique<RaGame>();
     game->host = host;
-    game->setup.image = PathToUtf8(image);
     std::string why;
-    if (!cafe::LoadCode(image.parent_path() / cafe::kCodeLibrary, game->setup.code, why)) return fail(why.c_str());
-    game->setup.content = PathToUtf8(image.parent_path() / "content");
+    cafe::GameImage image;
+    if (!cafe::LoadCode(prepared ? picked.parent_path() / cafe::kCodeLibrary : library, game->setup.code, why, &image)) return fail(why.c_str());
+    if (prepared)
+    {
+        game->setup.image = PathToUtf8(picked);
+        game->setup.content = PathToUtf8(picked.parent_path() / "content");
+    }
+    else
+    {
+        if (!image.bytes) return fail("The game's code was built for another version of RecompArch. Build the game again.");
+        game->setup.imageBytes = image.bytes;
+        game->setup.imageSize = image.size;
+        const cafe::ProgramFolder parts = cafe::FindParts(picked);
+        game->setup.title = parts.title;
+        game->setup.content = PathToUtf8(parts.content);
+        Say(RA_LOG_INFO, std::format("the program {}{}, its files {}", PathToUtf8(picked.filename()), parts.name.empty() ? "" : " (" + parts.name + ")",
+                                     parts.content.empty() ? std::string("none") : game->setup.content));
+    }
     game->setup.save = PathToUtf8(PathFromUtf8(saves) / "wiiu" / "save");
     game->setup.card = PathToUtf8(PathFromUtf8(saves) / "wiiu" / "sdcard");
     char cache[4096];
     if (host->path(host, RA_PATH_CACHE, cache, sizeof cache) == RA_OK) game->setup.cache = PathToUtf8(PathFromUtf8(cache) / "wiiu" / "graphics");
-    else game->setup.cache = PathToUtf8(image.parent_path() / "cache");
+    else game->setup.cache = PathToUtf8((prepared ? picked : library).parent_path() / "cache");
     game->setup.tell = [host](const std::string& title, const std::string& text) { host->notice(host, RA_NOTICE_WARNING, title.c_str(), text.c_str()); };
     s_game = game.get();
+    game->screen = ChosenScreen();
+    // (nothing recompiled is found then, so everything goes through the interpreter; the console's own functions stay ours)
+    if (const std::string compiled = Setting("wiiu.compiled"); compiled == "0" || compiled == "false")
+    {
+        game->setup.code.functionCount = 0;
+        Say(RA_LOG_INFO, "the compiled code is off: everything is interpreted");
+    }
     // The television's sound goes to the host, which measures it and plays it (muted in tests). The GamePad's
     // speaker is left out until the host has a second output (family.h; it comes with several screens).
     cafe::SetSoundSink([host](int device, const int16_t* samples, uint32_t frames, uint32_t channels) {
@@ -223,6 +270,12 @@ int Pause(RaGame* game, int paused)
     cafe::HoldThreads(paused != 0);
     return RA_OK;
 }
+// (the hub saved settings while the game plays: which picture is shown can change then, the rest at the next start)
+int ApplySettings(RaGame* game)
+{
+    game->screen = ChosenScreen();
+    return RA_OK;
+}
 RaRunState State(RaGame* game)
 {
     if (game->over || game->stopping) return RA_STATE_STOPPING;
@@ -254,12 +307,6 @@ int Stop(RaGame* game)
     lock.lock();
     return game->changed.wait_for(lock, kPatience, over) ? RA_OK : RA_ERR_FAILED;
 }
-
-const RaSetting kSettings[] = {
-    { "screen", "Picture", "Which of the console's two pictures is shown.", "graphics", RA_SETTING_CHOICE, "tv", "tv=Television|gamepad=GamePad", 0, 0, 0 },
-    { "cores", "Processor cores", "How the console's three cores run. One after the other is the safe choice and always goes the same way; at the same time is "
-      "faster on a PC with several free cores.", "system", RA_SETTING_CHOICE, "turns", "turns=One after the other|side=At the same time", 0, 0, 0 },
-};
 }
 
 // what the shared code needs of a program
@@ -281,13 +328,14 @@ extern "C" RA_FAMILY_EXPORT const RaFamily* ra_family_get(uint32_t abi)
         f.abi = RA_FAMILY_ABI;
         f.id = "wiiu";
         f.name = "Wii U";
-        f.settings = kSettings;
-        f.setting_count = (uint32_t)std::size(kSettings);
+        f.settings = kRaCafeSettings;
+        f.setting_count = (uint32_t)RA_CAFE_SETTING_COUNT;
         f.probe = Probe;
         f.open = Open;
         f.start = Start;
         f.pause = Pause;
         f.state = State;
+        f.apply_settings = ApplySettings;
         f.stop = Stop;
         return f;
     }();

@@ -62,7 +62,8 @@ Because your key ends up in the RecompArch folder, don't share that folder with 
 On Android there's no first-start window for keys yet. The app asks for the key when you install a
 game that needs it, with the same two choices: pick the file or type the digits. A console's page
 in the app's settings shows its key as **In place** or **Not given**; tap it to add or replace the key.
-The app's menu also has **Wii common key** and **Xbox 360 executable key**, which is quicker.
+The app's menu also has **Wii common key**, which is quicker. It lists the **Xbox 360 executable key** as well,
+but you don't need that one there: the Xbox 360 isn't in the Android app yet.
 
 ## Console by console
 
@@ -122,7 +123,7 @@ side, and one for red and cyan glasses. A Visual Basic file has the same ending;
 ### Nintendo DS
 
 The ROM file, as long as it isn't encrypted. No key, and no system files either: RecompArch brings free
-replacements for the console's own.
+replacements for the console's own. The game plays right after you install it: there is nothing to build.
 
 The mouse is the finger: hold its left button down on the lower screen to touch it. A game that needs a
 Nintendo DSi, or a file that looks encrypted, is turned down with a message when you install it. The microphone
@@ -131,10 +132,11 @@ Bluetooth, for example) don't work yet.
 
 ### PlayStation
 
-Discs and programs that come as one `.psexe` or `.ps-exe` file. So far RecompArch has only been tested with
-homebrew here, so a bought game may not start or may stop. No BIOS is needed: RecompArch has its own version of the
-console's system. The first memory card is kept in the game's `saves/` folder; the second slot is empty
-unless you turn on **Memory card in slot 2** in the PlayStation's settings. Both cards are then in the same save file.
+**Discs work, but only homebrew has been tested**, so a bought game may not start or may stop. RecompArch takes disc
+images (`.cue` with its `.bin` files, `.chd`, `.iso`) and programs that come as one `.psexe` or `.ps-exe` file. No BIOS
+is needed: RecompArch has its own version of the console's system. The memory card is kept in the game's `saves/`
+folder. For a second one, turn on **Memory card in slot 2** in the PlayStation's settings; both cards are then in one
+save file. More in the [PlayStation guide](consoles/playstation.md).
 
 For a game of several discs, put them beside each other with the number in brackets in their names: `Game (Disc 1).cue`,
 `Game (Disc 2).cue`. They are installed together. Changing the disc while a game runs isn't possible yet.
@@ -167,6 +169,10 @@ To make it green:
 
 The row is checked again every second, so if you copy a file into the `keys` folder by hand, it
 turns green on its own.
+
+Wii games in your game folders are listed before you have the key too, with **Needs your Wii key file**.
+Once you add it, RecompArch looks through the folders again by itself. After copying the file in by
+hand, press **Refresh**.
 
 If you don't see any key rows at all, your version is one built without key support (for example a
 store version). It plays games that aren't encrypted and turns down encrypted ones with a short

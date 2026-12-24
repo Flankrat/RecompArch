@@ -76,6 +76,9 @@ struct RomConsole
     // files, the game's own folder is: 1 the one it lies in. 0: the file is the whole game. Everything in that folder is
     // installed, so more than 0 only if it surely belongs to the game
     int (*folder)(const std::filesystem::path& file) = nullptr;
+    // "": a game's code is built before it is played. Else a yes-or-no setting of its family ("nds.compiled"): while it is off,
+    // its games play right after they are installed, interpreted, and nothing asks for a build (cpu/rom_build.h RomBuild_Wanted)
+    const char* compiledSetting = "";
 };
 // The consoles this program plays (null past the last one). Unfinished ones are left out, so the hub neither offers nor
 // lists them, unless RECOMP_UNFINISHED_CONSOLES=1 is set (for tests and the lanes' own runs)

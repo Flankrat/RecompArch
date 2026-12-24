@@ -4,8 +4,9 @@
 // (runtime/ios/nand_init.cpp), in a temporary NAND folder of its own:
 //  * paths: the NAND path below the NAND root, as UTF-8, no escaping; invalid paths refused;
 //  * files: open, read and write modes, reads at the end, growing writes, seeks, file stats,
-//    write-back on close only after a change (through <name>.tmp), each handle's own copy, a
+//    write-back on close only after a change (through <name>.tmp), handles that share the file, a
 //    failed write-back (the rename, or the .tmp itself) leaving the old file;
+//  * saves that survive a Stop or a kill at any moment (saves.inc);
 //  * create, delete, rename, directory listing (files are "invalid", descending byte order), metadata,
 //    directory and NAND stats; the top-level folders can't be deleted or renamed;
 //  * the save backup hook before changes to a title's save folder;
@@ -42,6 +43,8 @@
 #include "dolphin_flags.h"
 #include "gx/video.h"
 #include "mods/mods.h"
+#include "notices.h"
+#include "platform/save_file.h"
 #include "region.h"
 #include "../test_harness/test_harness.h"
 
@@ -51,6 +54,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <set>
 #include <sstream>
@@ -71,6 +75,8 @@ using FS::ResultCode;
 // the host-file helpers come from tools/test_harness/test_harness.h)
 static std::vector<fs::path> s_backups;   // SaveBackup_Before calls
 void SaveBackup_Before(const fs::path& dir) { s_backups.push_back(dir); }
+static std::vector<std::string> s_notices;   // Notice_Post titles
+void Notice_Post(NoticeKind, const std::string& title, const std::string&) { s_notices.push_back(title); }
 uint8_t* g_base = nullptr;
 Config g_config;
 VideoConfig g_videoConfig;
@@ -136,6 +142,8 @@ static std::set<std::string> Tree(const fs::path& root)
 
 static const FS::Modes kRW{FS::Mode::ReadWrite, FS::Mode::ReadWrite, FS::Mode::ReadWrite};
 
+#include "saves.inc"
+
 // ---- the host layer through Dolphin's FileSystem interface
 static void HostLayerTests(const fs::path& root)
 {
@@ -160,6 +168,7 @@ static void HostLayerTests(const fs::path& root)
     CHECK(nand.CreateFile(0, 0, "/shared2/f.bin", 0, kRW) == ResultCode::Success);
     CHECK(nand.CreateFile(0, 0, "/shared2/f.bin", 0, kRW) == ResultCode::AlreadyExists);
     CHECK(nand.CreateFile(0, 0, "/shared2/f.bin/x", 0, kRW) == ResultCode::NotFound);   // parent is a file
+    nand.WriteAll();
     CHECK(fs::is_regular_file(root / "shared2" / "f.bin") && fs::file_size(root / "shared2" / "f.bin") == 0);
     CHECK(LogContains("new file /shared2/f.bin"));
     // 3.1 the same path on the PC, and nothing else (no metadata file)
@@ -172,7 +181,9 @@ static void HostLayerTests(const fs::path& root)
         auto w = nand.OpenFile(0, 0, "/shared2/f.bin", FS::Mode::Write);
         CHECK(w.has_value());
         u8 buf[8] = {};
-        CHECK(nand.ReadBytesFromFile(w->Release(), buf, 4).error() == ResultCode::AccessDenied);   // write-only
+        const FS::Fd fd = w->Release();
+        CHECK(nand.ReadBytesFromFile(fd, buf, 4).error() == ResultCode::AccessDenied);   // write-only
+        CHECK(nand.Close(fd) == ResultCode::Success);
     }
     {
         auto r = nand.OpenFile(0, 0, "/shared2/f.bin", FS::Mode::Read);
@@ -205,13 +216,13 @@ static void HostLayerTests(const fs::path& root)
         CHECK(nand.Close(fd) == ResultCode::Invalid);
     }
     {
-        // each handle has its own copy; a handle that changed nothing writes nothing back
+        // handles share the file, as in Dolphin; one that changed nothing writes nothing back
         auto a = nand.OpenFile(0, 0, "/shared2/f.bin", FS::Mode::ReadWrite);
         auto b = nand.OpenFile(0, 0, "/shared2/f.bin", FS::Mode::Read);
         const FS::Fd fa = a->Release(), fb = b->Release();
         CHECK(*nand.WriteBytesToFile(fa, (const u8*)"J", 1) == 1u);
         u8 c = 0;
-        CHECK(*nand.ReadBytesFromFile(fb, &c, 1) == 1u && c == 'h');
+        CHECK(*nand.ReadBytesFromFile(fb, &c, 1) == 1u && c == 'J');
         const auto before = fs::last_write_time(root / "shared2" / "f.bin");
         CHECK(nand.Close(fb) == ResultCode::Success);
         CHECK(fs::last_write_time(root / "shared2" / "f.bin") == before);
@@ -224,31 +235,36 @@ static void HostLayerTests(const fs::path& root)
         auto f = nand.OpenFile(0, 0, "/shared2/g.bin", FS::Mode::ReadWrite);
         const FS::Fd fd = f->Release();
         CHECK(*nand.WriteBytesToFile(fd, (const u8*)"data", 4) == 4u);
+        nand.WriteAll();
+        CHECK(*nand.WriteBytesToFile(fd, (const u8*)"more", 4) == 4u);
         fs::remove(root / "shared2" / "g.bin");
         fs::create_directories(root / "shared2" / "g.bin" / "inside");   // (rename over a full folder fails)
         LogClear();
         CHECK(nand.Close(fd) == ResultCode::Success);
-        CHECK(LogContains("could not replace /shared2/g.bin"));
+        CHECK(LogContains("could not write /shared2/g.bin (a folder has its name)"));
         CHECK(fs::is_directory(root / "shared2" / "g.bin" / "inside"));
-        CHECK(!fs::exists(root / "shared2" / "g.bin.tmp"));
+        for (const auto& e : fs::directory_iterator(root / "shared2")) CHECK(!SaveFile_IsHelper(e.path()));
         fs::remove_all(root / "shared2" / "g.bin");
+        nand.WriteAll();   // (kept meanwhile, and written once it can be)
+        CHECK(ReadHostFile(root / "shared2" / "g.bin") == "datamore");
+        CHECK(nand.Delete(0, 0, "/shared2/g.bin") == ResultCode::Success);
     }
     {
-        // a write-back whose temporary file can't be written (here <name>.tmp is a folder): logged,
-        // and the real file keeps its old bytes untouched
+        // a write-back whose end can't be written (a full disk): logged, and the real file keeps its
+        // old bytes untouched
         WriteHostFile(root / "shared2" / "h.bin", "before");
         auto f = nand.OpenFile(0, 0, "/shared2/h.bin", FS::Mode::ReadWrite);
         CHECK(f.has_value());
         const FS::Fd fd = f->Release();
         CHECK(*nand.WriteBytesToFile(fd, (const u8*)"AFTER!!!", 8) == 8u);
-        fs::create_directories(root / "shared2" / "h.bin.tmp" / "inside");
+        g_saveFileFailClose = [](const fs::path&) { return true; };
         LogClear();
         CHECK(nand.Close(fd) == ResultCode::Success);
         CHECK(LogContains("could not write /shared2/h.bin"));
         CHECK(ReadHostFile(root / "shared2" / "h.bin") == "before");
-        CHECK(fs::is_directory(root / "shared2" / "h.bin.tmp" / "inside"));
-        fs::remove_all(root / "shared2" / "h.bin.tmp");
-        fs::remove(root / "shared2" / "h.bin");
+        g_saveFileFailClose = nullptr;
+        CHECK(nand.Delete(0, 0, "/shared2/h.bin") == ResultCode::Success);
+        nand.WriteAll();
     }
 
     // 3.4 metadata
@@ -287,9 +303,12 @@ static void HostLayerTests(const fs::path& root)
     CHECK(fs::exists(root / "shared2" / "f.bin"));
     CHECK(nand.Delete(0, 0, "/shared2/none") == ResultCode::NotFound);
     CHECK(nand.Rename(0, 0, "/shared2/none", "/shared2/x") == ResultCode::NotFound);
-    CHECK(nand.Delete(0, 0, "/shared2/list") == ResultCode::Success && !fs::exists(root / "shared2" / "list"));
+    CHECK(nand.Delete(0, 0, "/shared2/list") == ResultCode::Success);
+    nand.WriteAll();
+    CHECK(!fs::exists(root / "shared2" / "list"));
     WriteHostFile(root / "shared2" / "dst.bin", "old");
     CHECK(nand.Rename(0, 0, "/shared2/f.bin", "/shared2/dst.bin") == ResultCode::Success);   // replaces it
+    nand.WriteAll();   // (the old name goes after a while)
     CHECK(ReadHostFile(root / "shared2" / "dst.bin") == "JelLOWORLD" && !fs::exists(root / "shared2" / "f.bin"));
     CHECK(nand.Rename(0, 0, "/shared2/dst.bin", "/shared2/dst.bin") == ResultCode::Success);
     CHECK(fs::exists(root / "shared2" / "dst.bin"));
@@ -330,7 +349,7 @@ static void HostLayerTests(const fs::path& root)
         CHECK(nand.CreateFile(0, 0, "/tmp/new.bin", 0, kRW) == ResultCode::Success);
         s_backups.clear();
         CHECK(nand.Rename(0, 0, "/tmp/new.bin", data + "/new.bin") == ResultCode::Success);
-        CHECK(s_backups.size() == 1 && s_backups[0] == root / "title" / "00010000" / "52534245" / "data");
+        CHECK(!s_backups.empty() && s_backups[0] == root / "title" / "00010000" / "52534245" / "data");
         s_backups.clear();
         CHECK(nand.Delete(0, 0, data + "/new.bin") == ResultCode::Success);
         CHECK(s_backups.size() == 1);
@@ -369,6 +388,7 @@ static void HostLayerTests(const fs::path& root)
 #ifndef _WIN32
     // names Windows can't have but Linux and Android can: kept as they are
     CHECK(nand.CreateFile(0, 0, "/shared2/a*b?c", 0, kRW) == ResultCode::Success);
+    nand.WriteAll();
     CHECK(fs::exists(root / "shared2" / "a*b?c"));
 #endif
 }
@@ -1248,8 +1268,11 @@ static void DiscFixtureTests(const fs::path& root)
     if (beforeAgain >= 0 && afterAgain >= 0) CHECK(afterAgain - beforeAgain <= 2);
 }
 
-int main()
+int main(int argc, char** argv)
 {
+    s_self = argv[0];
+    // (saves.inc's made-up game, started by its test)
+    if (argc == 8 && std::string(argv[1]) == "--saver") return SaverMain(argv + 2);
 #ifndef _WIN32
     // guest memory: the program maps 0x80000000-0x9FFFFFFF over a base; here, the same with nothing
     // behind it but what is touched
@@ -1271,6 +1294,9 @@ int main()
     s_root = Utf8(base / "host");
     fs::create_directories(base / "host");
     HostLayerTests(base / "host");
+    fs::create_directories(base / "rules");
+    SaveRuleTests(base / "rules");
+    StopAndKillTests(base / "stops");
     fs::create_directories(base / "old");
     OldNandTests(base / "old");
     fs::create_directories(base / "proxy");

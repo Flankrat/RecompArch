@@ -37,6 +37,7 @@ struct BuildQueueItem
     GameBuildMode mode = GameBuildMode::Build;
     bool unchanged = false;               // its check found the code the same (nothing built)
     int changedFiles = -1;                // a Check: how many of its code files changed
+    bool installedOnly = false;           // Built, but there was nothing to build: it plays without (rom_build.h RomBuild_Wanted)
 };
 
 // The installed games (these install folders) whose code may need building, with why. Reads

@@ -195,6 +195,33 @@ def _call(insn):
     return f"ee::op_{insn.op}(*s, 0x{insn.word:08X}u)"
 
 
+# What a loop that only waits is made of: loads, and sums that can't trap, all on the general registers. (movz, movn, lwl and friends keep a part of
+# what was there, so they aren't in the list.)
+_WAITING = frozenset("""lb lbu lh lhu lw lwu ld lq lui addiu daddiu slti sltiu andi ori xori addu subu daddu dsubu and or xor nor slt sltu
+    sll srl sra dsll dsrl dsra dsll32 dsrl32 dsra32 beq bne blez bgtz bltz bgez beql bnel blezl bgtzl bltzl bgezl""".split())
+
+
+def waits(block):
+    """Whether a block that jumps back to its own start only waits: it stores nothing, and nothing it works out goes from one round into the next. Then
+    every round does exactly the same as the last one, as long as its loads bring the same."""
+    if block.kind != "branch" or block.target != block.start or any(i.op not in _WAITING for i in block.insns):
+        return False
+    written = 0
+    for i in block.insns:
+        written |= i.writes | i.delayed   # (delayed: what a load brings)
+    done = 1   # (register 0 is always 0)
+    for i in block.insns:
+        if i.reads & written & ~done:
+            return False
+        done |= i.writes | i.delayed
+    return any(i.row.mem for i in block.insns)
+
+
+def _again(ctx):
+    """The plug for a block's way back to its own start: rounds that would only wait are counted, not run (ee_mips.h)."""
+    return [f"EeWait(*s, {len(ctx.block.insns)});"] if waits(ctx.block) else []
+
+
 def _goes_on(insn, ctx):
     """C text of the address the program goes on at after `insn`."""
     if not ctx.slot:
@@ -218,7 +245,8 @@ def emit(insn, ctx):
     # happen at their own time, as in the interpreter, not at the end of the block (gsKit's vsync example drew other pictures).
     # Which ones: every row of the table that accesses memory and can't trap (lqc2 and sqc2 can, and get the time with the traps).
     if insn.op == "mfc0" or (insn.row.mem and not insn.row.traps):
-        return [before + call + after]
+        first = insn.row.mem and waits(ctx.block) and insn is next(i for i in ctx.block.insns if i.row.mem)
+        return [("s->steady = INT64_MAX; " if first else "") + before + call + after]
     if insn.flow not in ("trap", "eret") and not insn.row.traps:
         return [call]
     if insn.flow in ("trap", "eret"):   # (the writer has set where a trap goes on)
@@ -237,7 +265,7 @@ def _condition(insn, ctx):
 
 
 R5900 = isa.Variant("R5900", ["R5900"], [_row(*_r) for _r in TABLE], bits=64, emit=emit,
-                    condition=_condition, headers=())
+                    condition=_condition, headers=(), again=_again)
 
 
 def lookup(word):

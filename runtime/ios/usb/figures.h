@@ -8,12 +8,14 @@
 //   hub -> game: skylander-load <slot 0-15> <path> | skylander-clear <slot>
 //                infinity-load <position 0-8> <path> | infinity-clear <position>
 //   game -> hub: @@hub figure skylander|infinity <slot> <name>   (put on; "-": taken off)
-//                @@hub figure skylander|infinity <slot> !<why it failed>
+//                @@hub figure skylander|infinity <slot> !<why it failed>   ("!" alone: that is over)
+//   (<name>: which Skylander it is; for Infinity the file's name)
 //
-// The figure lists and making new figure files work in any process (the hub makes them). The
-// Android app has no pipe: its Skylanders / Infinity screen (FiguresActivity) runs in the
-// game's process, sends the same commands (NativeLibrary.gameCommand) and reads what each slot
-// holds from Figures_Shown.
+// The figures are files the player has. The game reads them and writes its progress back into them
+// (figure_file.h); nothing here makes a figure file or changes what is in one. A file goes on one slot only.
+// The Android app has no pipe: its
+// Skylanders / Infinity screen (FiguresActivity) runs in the game's process, sends the same commands
+// (NativeLibrary.gameCommand) and reads what each slot holds from Figures_Shown.
 #pragma once
 
 #include <cstdint>
@@ -23,30 +25,19 @@
 
 // The game's side: a hub command above, if it is one (true: it was)
 bool Figures_Command(const std::string& cmd);
+// A hub command as the log may have it: without the name and folder of the player's figure file
+std::string Figures_ForLog(const std::string& cmd);
+
+// Before the program ends: waits until the game is done with a save it is writing to a figure (this long at most),
+// then tries again to write what isn't in a figure's file yet. A paused or slowed-down game that has written to a
+// figure runs on at full speed for that moment (as for a memory card, hw/exi.cpp EXI_FinishCardSaves)
+void Figures_FinishSaves(uint32_t limitMs);
 
 // What the game last said each slot holds (the "@@hub figure" text: "" nothing yet, "-" taken
 // off, a name, or "!why it failed"): the portal's 16 slots, or the base's 9 positions
 std::vector<std::string> Figures_Shown(bool skylander);
 
-// Every Skylander Dolphin knows, by name (with its figure ID and variant)
-struct SkylanderInfo
-{
-    std::string name;
-    uint16_t id, var;
-};
-const std::vector<SkylanderInfo>& Figures_Skylanders();
-// Every Disney Infinity figure / disc Dolphin knows, by name, with its number
-struct InfinityInfo
-{
-    std::string name;
-    uint32_t number;
-};
-const std::vector<InfinityInfo>& Figures_Infinity();
-
-// Where new figure files go: <user>/skylanders, <user>/infinity (Dolphin's Load/Skylanders and
-// its default Infinity folder)
+// The folders for figure files: <user>/skylanders, <user>/infinity (the Android app copies a picked file
+// there; the hub takes a file from anywhere)
 std::filesystem::path Figures_SkylanderFolder();
 std::filesystem::path Figures_InfinityFolder();
-// Makes a new, empty figure file (false: couldn't; why)
-bool Figures_CreateSkylander(const std::filesystem::path& file, uint16_t id, uint16_t var, std::string& why);
-bool Figures_CreateInfinity(const std::filesystem::path& file, uint32_t number, std::string& why);
