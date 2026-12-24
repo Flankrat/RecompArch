@@ -17,6 +17,7 @@ struct ActiveSettings
     static bool FlushGPUCacheOnSwap() { return false; }
     static bool ForceSamplerRoundToPrecision() { return false; }
     static bool AlphaTestBias() { return false; }
+    static bool AudioOutputOnlyAux() { return false; }     // (snd_core: a debugging switch of Cemu's)
     static float GetTVGamma();       // 2.2 and what the game adds (cafe_graphics.cpp)
     static float GetDRCGamma();
     static uint32 GetPersistentId() { return 0x80000001; }
