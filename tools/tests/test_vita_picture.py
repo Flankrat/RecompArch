@@ -246,6 +246,21 @@ class PictureTest(kernel.Programs):
         self.assertEqual(wrong[:8], [], f'{len(wrong)} pixels, {r.stderr}')
         self.assertLess(sum(w is None for w in model.memory), len(words) / 10, 'too little is compared')
 
+    def test_known_shaders(self):
+        """The files of vita2d and SDL we know (their lengths and sums written down here once more, from the two libraries' public repositories: vita_known.cpp
+        says where), and a picture with our own version of each"""
+        exe = os.path.join(self.dir, 'known.exe')
+        source = os.path.join(kernel.HERE, '..', 'vita_test', 'vita_known.cpp')
+        kernel.run([*self.cxx, *kernel.FLAGS, *self.more_flags, source, *(o for o in self.shared if not o.endswith('vita_run.cpp.o')), '-o', exe, *self.more_libraries], 'vita_known')
+        r = subprocess.run([exe], capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.stdout.splitlines()[:15], [
+            '266 0b6da9c61c3b3dbf', '266 bcbc77a5879d425b', '208 18a5ec36f3cadd30', '244 936901d352922544', '341 7ae2855d23e551a5', '216 d81b81f160ce1dca',
+            '344 6094b45c555e588f', '228 6bbb983fffcc99fe', '295 be9c5c3a18358864', '250 0a1276757eb50054', '232 a98ac36fad28bddf', '365 7d01255bb74d77b8',
+            '212 a2c2455f555d1e15', '399 c517dce9dc10ee91', '288 d86c531a91f8b8d2'], r.stderr)
+        if r.returncode == 4:
+            self.skipTest(r.stderr)
+        self.assertEqual((r.stdout.splitlines()[15:], r.returncode), (['all right'], 0), r.stderr)
+
     def test_first_triangle(self):
         """One triangle in one color, over a picture that stays where nothing is drawn"""
         m = Model(48)

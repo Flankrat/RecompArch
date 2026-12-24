@@ -30,8 +30,14 @@ struct VitaKernel::System
         std::filesystem::path target, copy;
         int open = 0;                                   // handles on it
         bool changed = false, failed = false, gone = false;     // since it took its place last; a write failed; the program removed the file
-        uint64_t changedAt = 0;                         // on the core's clock
+        bool grows = false;                             // nothing lay there before, or the program only added to it so far: what is there of it is whole at any time
+        uint64_t openedAt = 0, changedAt = 0, placedAt = 0;     // on the core's clock; placedAt: when it last took its place, else openedAt
+        // It has been open for so long (LongOpen) that it isn't a save being written, but a file that stays open: a log, a journal
+        bool lasting = false;
+        int tries = 0;                                  // closed, but the PC didn't let it take its place: tried again at each beat
     };
+    // The program removed it. It goes from the disk a little later: most programs write it anew at once, and if they are ended before that, the old one stays
+    struct Removed { std::filesystem::path path; uint64_t at = 0; };
     struct File { FILE* host = nullptr; bool console = false, append = false, reads = false, writes = false; uint32_t error = 0; std::shared_ptr<Unfinished> way; };     // error: of a write, not told by Sync or Close yet
     struct Folder
     {
@@ -84,9 +90,17 @@ struct VitaKernel::System
     std::map<int, File> files;
     std::vector<std::shared_ptr<Unfinished>> unfinished;        // those of the files being written
     int nextCopy = 1;
-    uint64_t filesChanged = 0;                          // when the program last wrote, closed, removed or renamed anything. 0: never
-    void KeepFiles(uint64_t olderThan);                 // files still open that nobody has written to since then take their place as they are now
-    void EndFiles(bool keep);                           // at the program's end. keep: what is open takes its place, as when the console closes it
+    std::vector<Removed> removed;
+    uint64_t filesChanged = 0;                          // when the program last wrote, closed, removed or renamed anything but a lasting file. 0: never
+    // At each beat: files that stay open take their place now and then, removed ones go, and what couldn't take its place is tried again
+    void KeepFiles(uint64_t clock);
+    // At the program's end. keep: what is open takes its place, as when the console closes it. Else only the lasting ones: a save that isn't through is
+    // thrown away, and what the program had removed for it stays
+    void EndFiles(bool keep);
+    bool Saving() const;                                // is a file being written, or one gone that may be written anew?
+    std::function<void(const std::string&)> lost;       // for the player: a save couldn't be written
+    bool lostTold = false;
+    std::function<void()> lacking;                      // for the player: the program called a function that isn't there
     std::map<int, Folder> folders;
     Picture picture;
     uint64_t pictureBeat = 0;                           // the beat it is shown from. 0: none was given yet

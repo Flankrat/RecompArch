@@ -58,7 +58,6 @@ namespace
 constexpr uint64_t kHz = VitaKernel::kCyclesPerUs * 1000000;
 constexpr uint32_t kSoundRate = 48000;
 constexpr auto kQuiet = 300 * 1000 * VitaKernel::kCyclesPerUs;      // no file touched for so long: nobody is saving
-constexpr auto kLongOpen = 1000 * 1000 * VitaKernel::kCyclesPerUs;  // a file that stays open is brought up to date after this
 
 fs::path Utf8(const char* text) { return fs::path(reinterpret_cast<const char8_t*>(text)); }
 std::string Text(const fs::path& p)
@@ -165,6 +164,7 @@ struct RaGame
     Clock::time_point origin, askedToStop, measured;        // origin: when the console's clock stood at 0
     uint64_t measuredAt = 0;
     bool begun = false, quiet = true;       // quiet: at the end nobody was writing a file
+    bool lackTold = false;
 };
 
 namespace
@@ -177,6 +177,12 @@ void Tell(const char* title, const std::string& text)
 {
     Say(RA_LOG_WARN, std::string(title) + ": " + text);
     s_game->host->notice(s_game->host, RA_NOTICE_WARNING, title, text.c_str());
+}
+
+// Once in a run; what it is, the log says
+void Lacking(RaGame& g)
+{
+    if (!std::exchange(g.lackTold, true)) Tell("Not everything is there", "This game uses something RecompArch doesn't have for the Vita yet, so parts may be missing.");
 }
 
 // ------------------------------------------------------------------ the player's controls
@@ -257,10 +263,9 @@ bool Pace(RaGame& g, uint64_t clock)
         if (g.askedToStop == Clock::time_point{}) g.askedToStop = now;
         g.quiet = !sys.filesChanged || clock > sys.filesChanged + kQuiet;
         const auto waited = now - g.askedToStop;
-        if (g.quiet || (waited > std::chrono::seconds(1) && sys.unfinished.empty()) || waited > std::chrono::seconds(3)) return false;
-        return true;
+        return !(g.quiet || (waited > std::chrono::seconds(1) && !sys.Saving()) || waited > std::chrono::seconds(2));
     }
-    if (clock > kLongOpen) sys.KeepFiles(clock - kLongOpen);
+    sys.KeepFiles(clock);
     Present(g);
     g.mixer.Push(g.host, clock);
     if (g.paused)
@@ -336,6 +341,8 @@ void RunConsole()
         }
     };
     sys.tell = [](const std::string& text) { Tell("The game says", text); };
+    sys.lost = [](const std::string& text) { Tell("The game's save", text); };
+    sys.lacking = [&g] { Lacking(g); };
     sys.pad = [&g](uint64_t) { return g.pad; };
     sys.touch = [&g](int surface, uint64_t) { return g.touch[surface & 1]; };
     sys.play = [&g](int, const System::Sound& s, const int16_t* samples) { g.mixer.Add(s, samples); };
@@ -346,7 +353,11 @@ void RunConsole()
         if (!std::exchange(tried, true))
         {
             g.card = std::make_unique<vita::VitaCard>();
-            g.card->missing = [](const std::string& what) { Say(RA_LOG_WARN, "graphics, not there yet: " + what); };
+            g.card->missing = [&g](const std::string& what)
+            {
+                Say(RA_LOG_WARN, "graphics, not there yet: " + what);
+                if (what.find("(drawn ") == std::string::npos) Lacking(g);          // (those are drawn, only not quite so)
+            };
             std::string what;
             const bool there = g.card->Start(what);
             Say(there ? RA_LOG_INFO : RA_LOG_WARN, "graphics card: " + what);
@@ -359,7 +370,8 @@ void RunConsole()
     g.measured = Clock::now();
     const VitaKernel::End end = g.kernel->Run();
     if (!g.line.empty()) Say(RA_LOG_INFO, g.line);
-    sys.EndFiles(end != VitaKernel::End::HostStop || g.quiet);
+    // (a program that stops by a fault may have been in the middle of a save: that isn't put over the good one)
+    sys.EndFiles(end == VitaKernel::End::Exited || (end == VitaKernel::End::HostStop && g.quiet));
     if (end == VitaKernel::End::HostStop) return Say(RA_LOG_INFO, g.quiet ? "stopped" : "stopped while the program was writing files: those it had not finished are as they were before");
     if (end == VitaKernel::End::Exited) return Say(RA_LOG_INFO, "the program ended with code " + std::to_string(g.kernel->ExitCode()));
     if (end == VitaKernel::End::NoCode && WriteDown(g, g.kernel->MissedCode()))
@@ -520,7 +532,12 @@ int Start(RaGame* game)
         MsgWaitForMultipleObjects(0, nullptr, FALSE, 10, QS_ALLINPUT);
         for (MSG message; PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE);)
         {
-            if (message.message == WM_QUIT) game->stopping = true, game->changed.notify_all();
+            if (message.message == WM_QUIT)
+            {
+                const std::lock_guard lock(game->lock);
+                game->stopping = true;
+                game->changed.notify_all();
+            }
             TranslateMessage(&message);
             DispatchMessageW(&message);
         }

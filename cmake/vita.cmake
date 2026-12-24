@@ -26,3 +26,8 @@ endif()
 set_target_properties(recomparch_vita PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON
     RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR} RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR} LIBRARY_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR})
+# whose work is in it: the known shaders (vita2d, SDL), and tools/vita/relocations.py in the build kit (UVLoader)
+add_custom_command(TARGET recomparch_vita POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${RECOMP_OUT_DIR}/licenses
+    COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_LIST_DIR}/../data/licenses/vita2d-MIT.txt ${CMAKE_CURRENT_LIST_DIR}/../data/licenses/SDL-zlib.txt
+            ${CMAKE_CURRENT_LIST_DIR}/../data/licenses/UVLoader-Apache-2.0.txt ${RECOMP_OUT_DIR}/licenses/ VERBATIM)

@@ -6,16 +6,22 @@
 #include "install/library_consoles.h"
 #include "vita/vita_package.h"
 
+inline constexpr size_t kVitaInMemory = 64u << 20;
 // (every zip begins so; whether there is a Vita program inside, IsVita says)
 inline bool VitaStart(const uint8_t* first, size_t size) { return size >= 4 && first[0] == 'P' && first[1] == 'K' && first[2] == 3 && first[3] == 4; }
+// (of a file over 64 MB only so much is in memory)
+inline vita::PackageKind VitaKind(const uint8_t* rom, size_t size, std::string* title = nullptr)
+{
+    return vita::LookAtPackage({rom, size < kVitaInMemory ? size : kVitaInMemory}, title, size);
+}
 inline bool IsVita(const uint8_t* rom, size_t size, std::string& title)
 {
     title.clear();
-    return vita::LookAtPackage({rom, size}, &title) == vita::PackageKind::Fine;
+    return VitaKind(rom, size, &title) == vita::PackageKind::Fine;
 }
 inline const char* VitaInstead(const uint8_t* rom, size_t size)
 {
-    return vita::LookAtPackage({rom, size}) == vita::PackageKind::Encrypted ? "an encrypted PlayStation Vita game: RecompArch plays PlayStation Vita homebrew that is not encrypted" : nullptr;
+    return VitaKind(rom, size) == vita::PackageKind::Encrypted ? "an encrypted PlayStation Vita game: RecompArch plays PlayStation Vita homebrew that is not encrypted" : nullptr;
 }
 inline const LibraryConsole kLibraryConsole_vita = {
     .rom = { .console = "vita", .name = "PlayStation Vita", .core = "core_vita", .family = "vita", .idPrefix = "VITA", .extensions = ".vpk",

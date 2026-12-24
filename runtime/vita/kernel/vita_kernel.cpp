@@ -134,7 +134,7 @@ VitaKernel::End VitaKernel::Run()
             // (with a player before the screen that is no end: the last picture stays until he stops the program)
             if (m_system->pace)
             {
-                if (!m_told.empty() && !std::exchange(m_asleep, true)) m_system->Say("[vita] every thread waits for another one\n");
+                if (!std::exchange(m_asleep, true)) m_system->Say("[vita] every thread waits for another one\n");
                 if (PaceTo(m_nextBeat)) continue;
                 break;
             }
@@ -272,6 +272,7 @@ void VitaKernel::SystemFunction(VitaCpu& cpu, uint32_t number)
         m_told[n] = true;
         const VitaImport& i = m_game.imports[n];
         m_system->Say("[vita] not there yet: " + (*i.name ? std::string(i.name) : i.library + std::string(" ") + Hex(i.nid)) + "\n");
+        if (m_system->lacking) m_system->lacking();
     }
     // Still running: that is the answer. If it waits, whoever wakes it answers (Wake sets r0 in its registers, which
     // Dispatch has put away by then: nobody else runs before that)

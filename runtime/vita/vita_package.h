@@ -178,10 +178,9 @@ inline std::string SfoText(Bytes sfo, const std::string& key)
 }
 
 enum class PackageKind { Other, Encrypted, Fine };
-inline PackageKind LookAtPackage(Bytes file, std::string* title = nullptr)
+// The main program, by its first 4096 bytes
+inline PackageKind LookAtProgram(const std::vector<uint8_t>& program)
 {
-    std::vector<uint8_t> program;
-    if (file.At(0, 4) != 0x04034B50 || !FromZip(file, "eboot.bin", 0x1000, program)) return PackageKind::Other;
     const Bytes p{program.data(), program.size()};
     // a program file ("SCE"): how many pieces it has says the ELF inside, and a table says of each whether it is encrypted (2: no)
     if (p.At(0, 4) != 0x00454353 && p.At(0, 4) != 0x464C457F) return PackageKind::Other;
@@ -191,13 +190,56 @@ inline PackageKind LookAtPackage(Bytes file, std::string* title = nullptr)
         for (uint32_t n = 0; n < pieces && (size_t)table + 32 * n + 32 <= p.size; n++)
             if (p.At((size_t)table + 32 * n + 24, 4) != 2) return PackageKind::Encrypted;
     }
-    std::vector<uint8_t> sfo;
-    if (title && FromZip(file, "sce_sys/param.sfo", 65536, sfo))
-    {
-        *title = SfoText({sfo.data(), sfo.size()}, "TITLE");
-        for (const char c : *title)
-            if ((unsigned char)c < 32) { title->clear(); break; }       // (then the hub names it after its file)
-    }
     return PackageKind::Fine;
+}
+// Only the start of a large zip is here, and its list of files is at its end. But before each file its name and size stand once more: so one after the other,
+// as far as that goes. False: nothing of a Vita program was among them
+inline bool FromStart(Bytes start, std::vector<uint8_t>& program, std::vector<uint8_t>& sfo)
+{
+    bool theirs = false;
+    for (size_t at = 0; at + 30 <= start.size && start.At(at, 4) == 0x04034B50;)
+    {
+        const uint32_t how = start.At(at + 8, 2), packed = start.At(at + 18, 4), length = start.At(at + 26, 2);
+        const bool sizeBehind = start.At(at + 6, 2) & 8;                     // its size may only stand behind it
+        const size_t body = at + 30 + length + start.At(at + 28, 2);
+        std::string name;
+        for (size_t i = 0; i < length && at + 30 + i < start.size; i++)
+        {
+            const char c = (char)start.data[at + 30 + i];
+            name += c == '\\' ? '/' : c >= 'A' && c <= 'Z' ? (char)(c + 32) : c;
+        }
+        const bool main = name == "eboot.bin", about = name == "sce_sys/param.sfo";
+        theirs |= main || name.rfind("sce_sys/", 0) == 0;
+        if (body > start.size) break;
+        if (main || about)
+        {
+            const size_t there = start.size - body;
+            const Bytes in{start.data + body, packed ? std::min<size_t>(packed, there) : sizeBehind ? there : 0};
+            const size_t most = main ? 0x1000 : 65536;
+            (main ? program : sfo) = how == 8 ? Unpack(in, most) : how == 0 ? std::vector<uint8_t>(in.data, in.data + std::min(most, in.size)) : std::vector<uint8_t>{};
+        }
+        if (sizeBehind && !packed) break;
+        at = body + packed;
+        if (sizeBehind) at += start.At(at, 4) == 0x08074B50 ? 16 : 12;
+    }
+    return theirs;
+}
+// file: all of it, or the first bytes of one that is `whole` bytes long. (Of such a one it may stay open whether it is encrypted: then building it says so)
+inline PackageKind LookAtPackage(Bytes file, std::string* title = nullptr, uint64_t whole = 0)
+{
+    std::vector<uint8_t> program, sfo;
+    if (file.At(0, 4) != 0x04034B50) return PackageKind::Other;
+    if (whole > file.size)
+    {
+        if (!FromStart(file, program, sfo)) return PackageKind::Other;
+    }
+    else if (!FromZip(file, "eboot.bin", 0x1000, program)) return PackageKind::Other;
+    else if (title) FromZip(file, "sce_sys/param.sfo", 65536, sfo);
+    const PackageKind kind = program.empty() ? PackageKind::Fine : LookAtProgram(program);
+    if (kind != PackageKind::Fine || !title) return kind;
+    *title = SfoText({sfo.data(), sfo.size()}, "TITLE");
+    for (const char c : *title)
+        if ((unsigned char)c < 32) { title->clear(); break; }           // (then the hub names it after its file)
+    return kind;
 }
 }   // namespace vita

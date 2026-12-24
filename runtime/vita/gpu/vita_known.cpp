@@ -38,8 +38,13 @@ const KnownShader kKnown[] = {
 };
 }   // namespace
 
+std::span<const KnownShader> KnownShaders() { return kKnown; }
+const KnownShader* (*KnownForTest)(std::span<const uint8_t> file) = nullptr;
+
 const KnownShader* FindKnownShader(std::span<const uint8_t> file)
 {
+    if (KnownForTest)
+        if (const KnownShader* const k = KnownForTest(file)) return k;
     uint64_t sum = 0;
     for (const KnownShader& k : kKnown)
     {

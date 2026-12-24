@@ -3,16 +3,20 @@
 (vita_package.h), built by the hub's build step (tools/library_cores/core_vita.py) and played by the family's library (runtime/vita/vita_family.cpp)
 in tools/vita_test/vita_play.cpp: picture, sound, buttons, touch, its own file, saves, pause, stop at any moment, and what is said when it fails.
 
+    RECOMP_VITA_FAMILY=<file>  the family's library, built already (else it is built here, which takes a while)
     RECOMP_VITA_STOPS=<n>   how many different moments the program that saves without a pause is stopped at (default 24)
 """
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
 import tempfile
 import types
 import unittest
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.dirname(HERE)
@@ -26,10 +30,13 @@ from cxx_compiler import find_cxx  # noqa: E402
 LIBRARY = ('vita/vita_family.cpp', 'vita/cpu/vita_code.cpp', 'arm/arm_functions.cpp', 'arm/arm_vfp.cpp',
            *(f'vita/kernel/vita_{n}.cpp' for n in ('clock', 'devices', 'files', 'functions', 'guard', 'gxm', 'gxm_drawing', 'kernel', 'memory', 'more', 'sync')),
            *(f'vita/gpu/vita_{n}.cpp' for n in ('card', 'known', 'shader')))
-A, B, X, Y, UP, START, SELECT = 0x1000, 0x2000, 0x4000, 0x8000, 1, 0x10, 0x20         # XInput's
+A, B, X, Y, UP, DOWN, LEFT, RIGHT, START, SELECT, LB, RB = 0x1000, 0x2000, 0x4000, 0x8000, 1, 2, 4, 8, 0x10, 0x20, 0x100, 0x200         # XInput's
+MISSING = "notice: Not everything is there: This game uses something RecompArch doesn't have for the Vita yet, so parts may be missing."
 
 LOOK = '''
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include "vita/vita_package.h"
@@ -38,7 +45,9 @@ int main(int, char** v)
     std::ifstream in(v[1], std::ios::binary);
     const std::vector<uint8_t> file((std::istreambuf_iterator<char>(in)), {});
     std::string title;
-    const vita::PackageKind kind = vita::LookAtPackage({file.data(), file.size()}, &title);
+    // (v[2]: only so many bytes of it are at hand; a copy of just these, so that a checker sees who reads on)
+    const std::vector<uint8_t> there(file.begin(), v[2] ? file.begin() + std::min<ptrdiff_t>(std::atoi(v[2]), (ptrdiff_t)file.size()) : file.end());
+    const vita::PackageKind kind = vita::LookAtPackage({there.data(), there.size()}, &title, file.size());
     std::printf("%d [%s]\\n", (int)kind, title.c_str());
 }
 '''
@@ -71,12 +80,13 @@ class FamilyTest(unittest.TestCase):
             raise AssertionError(said)
         flags = [*cls.cxx, '-std=c++20', '-O2', '-w', '-I', RUNTIME]
         windows = os.name == 'nt'
-        cls.family = path('family.dll')
-        objects = []
-        for name in LIBRARY:
-            objects.append(path(os.path.basename(name) + '.o'))
-            run([*flags, *([] if windows else ['-fPIC']), '-frounding-math', '-ffp-contract=off', '-DNOMINMAX', '-c', os.path.join(RUNTIME, *name.split('/')), '-o', objects[-1]], name)
-        run([*cls.cxx, '-shared', *objects, '-o', cls.family, *(['-luser32'] if windows else ['-ldl', '-lpthread'])], 'the family')
+        cls.family = os.environ.get('RECOMP_VITA_FAMILY') or path('family.dll')
+        if not os.path.exists(cls.family):
+            objects = [path(os.path.basename(name) + '.o') for name in LIBRARY]
+            with ThreadPoolExecutor(4) as pool:
+                list(pool.map(lambda name, made: run([*flags, *([] if windows else ['-fPIC']), '-frounding-math', '-ffp-contract=off', '-DNOMINMAX', '-c',
+                                                      os.path.join(RUNTIME, *name.split('/')), '-o', made], name), LIBRARY, objects))
+            run([*cls.cxx, '-shared', *objects, '-o', cls.family, *(['-luser32'] if windows else ['-ldl', '-lpthread'])], 'the family')
         cls.play_exe, cls.look_exe = path('vita_play.exe'), path('look.exe')
         run([*flags, os.path.join(TOOLS, 'vita_test', 'vita_play.cpp'), '-o', cls.play_exe, *([] if windows else ['-ldl', '-lpthread'])], 'vita_play')
         with open(path('look.cpp'), 'w', encoding='utf-8') as f:
@@ -94,18 +104,45 @@ class FamilyTest(unittest.TestCase):
         self.folder = os.path.join(self.dir, self._testMethodName)
         os.mkdir(self.folder)
 
-    def play(self, script, game=None, library=None, code=0):
+    def play(self, script, game=None, library=None, code=0, **more):
         """-> what was said, line by line"""
         path = os.path.join(self.folder, 'script.txt')
         with open(path, 'w', encoding='utf-8') as f:
             f.write(script)
-        r = subprocess.run([self.play_exe, self.family, game or self.game, library or self.library, self.folder, path], capture_output=True, text=True, errors='replace', timeout=300)
+        r = subprocess.run([self.play_exe, self.family, game or self.game, library or self.library, self.folder, path], capture_output=True, text=True, errors='replace', timeout=300, **more)
         self.assertEqual(r.returncode, code, r.stdout[-3000:] + r.stderr[-1000:])
         return r.stdout.splitlines()
 
+    def place(self, name):
+        return os.path.join(self.folder, 'saves', 'vita', 'ux0', 'data', name)
+
     def saved(self, name):
-        with open(os.path.join(self.folder, 'saves', 'vita', 'ux0', 'data', name), 'rb') as f:
+        with open(self.place(name), 'rb') as f:
             return f.read()
+
+    def kill(self, script, seconds):
+        """Plays, and ends the whole process from outside so long after the program began"""
+        path = os.path.join(self.folder, 'script.txt')
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(script)
+        p = subprocess.Popen([self.play_exe, self.family, self.game, self.library, self.folder, path], stdout=subprocess.PIPE, text=True)
+        for line in p.stdout:
+            if line.startswith('presses'):
+                break
+        try:
+            p.wait(seconds)
+        except subprocess.TimeoutExpired:
+            pass
+        p.kill()
+        p.stdout.close()
+        p.wait()
+
+    def whole(self, size, *names):
+        """Each of these files, if it is there, has this size and holds one number"""
+        for name in names:
+            if os.path.exists(self.place(name)):
+                data = self.saved(name)
+                self.assertEqual((name, len(data), len(set(struct.unpack(f'<{len(data) // 4}I', data)))), (name, size, 1))
 
     def pixels(self, name):
         with open(os.path.join(self.folder, name), 'rb') as f:
@@ -134,6 +171,14 @@ class FamilyTest(unittest.TestCase):
         self.assertIn('stopped', self.play(f'pad 5 {UP:x}\nstop 20\n'))
         lines = self.play(f'pad 5 {Y:x}\n')
         self.assertIn("The game stopped: it used memory it doesn't have, at 12345678 (thread main).", lines)
+        self.assertIn("notice: The game stopped: it used memory it doesn't have, at 12345678 (thread main).", lines)
+
+    def test_says_what_is_missing(self):
+        """A function we haven't got, after which the program waits for ever: the player hears of it, once. One that only waits says nothing"""
+        lines = self.play(f'pad 5 {RB:x}\nstop 40\n')
+        self.assertEqual(lines.count(MISSING), 1, lines)
+        self.assertIn('[vita] not there yet: sceFontClose', lines)
+        self.assertNotIn(MISSING, self.play(f'pad 5 {UP:x}\nstop 20\n'))
 
     def test_missed_code(self):
         """A place that wasn't found when the game was built is written down once, and the next build has it"""
@@ -148,42 +193,93 @@ class FamilyTest(unittest.TestCase):
             self.assertEqual(f.read().split(), places)
         library = os.path.join(self.folder, 'again.dll')
         self.assertIsNone(self.build(self.game, library, missed, work='again'))
-        lines = self.play(f'pad 5 {X:x}\nstop 15\n', library=library)
+        lines = self.play(f'pad 5 {X:x}\npad 8 {LB:x}\n', library=library)
         self.assertIn('far away: 42', lines)
+        # and one in Thumb code, which the list says with the lowest bit
+        with open(missed, encoding='utf-8') as f:
+            both = f.read().split()
+        self.assertEqual((both[:1], len(both), int(both[-1], 16) & 1), (places, 2, 1))
+        self.assertIsNone(self.build(self.game, library, missed, work='again'))
+        lines = self.play(f'pad 5 {X:x}\npad 8 {LB:x}\nstop 15\n', library=library)
+        self.assertIn('far away: 42', lines)
+        self.assertIn('far away in Thumb: 43', lines)
 
     def test_stopped_while_saving(self):
-        """A program that saves without a pause, stopped at many different moments: each file is whole, the old one or the new one"""
+        """Programs that save without a pause, stopped at many different moments: each file is whole, the old one or the new one. One saves at once,
+        one takes a picture's time for each piece, and removes the old file first or not"""
         times = int(os.environ.get('RECOMP_VITA_STOPS', '24'))
         for n in range(times):
-            lines = self.play(f'pad 2 {SELECT:x}\nstop {6 + n % 5} {n * 977 % 16667}\n')
+            slow = n % 2
+            lines = self.play(f'pad 2 {SELECT | (DOWN if slow else 0):x}\nstop {(20 if slow else 6) + n % 17} {n * 977 % 16667}\n')
             self.assertTrue(any(line.startswith('stopped in') for line in lines), lines)
-            whole, place = self.saved('whole.bin'), self.saved('place.bin')
-            self.assertEqual((len(whole), len(place)), (65536, 8192), n)
-            self.assertEqual((len(set(struct.unpack('<16384I', whole))), len(set(struct.unpack('<2048I', place)))), (1, 1), n)
+            self.whole(65536, 'whole.bin'), self.whole(8192, 'place.bin'), self.whole(6144, 'slow.bin', 'anew.bin')
+            for name in ('slow.bin', 'anew.bin') if slow and n > 2 else () if slow else ('whole.bin', 'place.bin'):
+                self.assertTrue(os.path.exists(self.place(name)), (n, name, lines))
             self.assertFalse(os.path.exists(os.path.join(self.folder, 'saves', 'vita', '.unfinished')))
 
     def test_killed_while_saving(self):
         """The same when the whole process is ended from outside, as when the PC goes off"""
+        there = set()
+        for n in range(int(os.environ.get('RECOMP_VITA_STOPS', '24'))):
+            self.kill(f'pad 2 {SELECT | (DOWN if n % 2 else 0):x}\n', 0.4 + n * 0.0371)
+            self.whole(65536, 'whole.bin'), self.whole(8192, 'place.bin'), self.whole(6144, 'slow.bin', 'anew.bin')
+            now = {name for name in ('whole.bin', 'place.bin', 'slow.bin', 'anew.bin') if os.path.exists(self.place(name))}
+            self.assertEqual(there - now, set(), n)             # (what was there once doesn't go away)
+            there = now
+        self.assertEqual(len(there), 4)
+
+    def test_stop_lets_a_save_through(self):
+        """Stopped in the middle of a save that takes its time: the program runs on until it is done"""
         for n in range(8):
-            script = os.path.join(self.folder, 'script.txt')
-            with open(script, 'w', encoding='utf-8') as f:
-                f.write(f'pad 2 {SELECT:x}\n')
-            p = subprocess.Popen([self.play_exe, self.family, self.game, self.library, self.folder, script], stdout=subprocess.PIPE, text=True)
-            for line in p.stdout:
-                if line.startswith('presses'):
-                    break
-            try:
-                p.wait(0.4 + n * 0.0371)
-            except subprocess.TimeoutExpired:
-                pass
-            p.kill()
-            p.stdout.close()
-            p.wait()
-            for name, size in (('whole.bin', 16384), ('place.bin', 2048)):
-                if os.path.exists(os.path.join(self.folder, 'saves', 'vita', 'ux0', 'data', name)):
-                    data = self.saved(name)
-                    self.assertEqual(len(data), 4 * size, n)
-                    self.assertEqual(len(set(struct.unpack(f'<{size}I', data))), 1, n)
+            if os.path.exists(self.place('once.bin')):
+                os.remove(self.place('once.bin'))
+            lines = self.play(f'pad 5 {DOWN:x}\nstop {6 + n % 5} {n * 2003 % 16667}\n')
+            self.assertTrue(any(line.startswith('saved') for line in lines), lines)
+            self.assertEqual(len(self.saved('once.bin')), 6144)
+            self.whole(6144, 'once.bin')
+        # one that rests for three seconds in the middle, over an older one: ended there, the older one stays
+        old = self.saved('once.bin')
+        self.kill(f'pad 7 {A | DOWN:x}\n', 2.4)
+        self.assertEqual(self.saved('once.bin'), old)
+
+    def test_a_file_that_stays_open(self):
+        """A log that is written at each picture and never closed: all of it is there after a stop, nearly all when the process is ended"""
+        lines = self.play(f'pad 5 {LEFT:x}\nstop 200\n')
+        self.assertLess(int(next(re.search(r'\d+', line)[0] for line in lines if line.startswith('stopped in'))), 1000)
+        data = self.saved('log.bin')
+        there = struct.unpack(f'<{len(data) // 4}I', data)
+        self.assertEqual(there, tuple(range(1, len(there) + 1)))
+        self.assertGreater(len(there), 190)
+        os.remove(self.place('log.bin'))
+        self.kill(f'pad 5 {LEFT:x}\n', 4)
+        data = self.saved('log.bin')
+        there = struct.unpack(f'<{len(data) // 4}I', data)
+        self.assertEqual(there, tuple(range(1, len(there) + 1)))
+        self.assertGreater(len(there), 40)
+
+    def test_saved_while_it_is_read(self):
+        """The program has its old save open for reading, and looks at the new one while it writes it: the new one is there all the same"""
+        os.makedirs(os.path.dirname(self.place('x')))
+        for how in ('stop', 'kill'):
+            with open(self.place('held.bin'), 'wb') as f:
+                f.write(b'the old one')
+            if how == 'stop':
+                self.assertTrue(any(line.startswith('held 1 ') for line in self.play(f'pad 5 {RIGHT:x}\nstop 30\n')))
+            else:
+                self.kill(f'pad 5 {RIGHT:x}\n', 2)
+            self.assertEqual(len(self.saved('held.bin')), 4, how)
+        self.assertFalse(os.path.exists(os.path.join(self.folder, 'saves', 'vita', '.kept')))
+
+    @unittest.skipIf(os.name == 'nt', 'Windows has no such limit')
+    def test_full_disk(self):
+        """No file may grow over 40,000 bytes: the save of 65,536 fails, and the one from before stays"""
+        import resource
+        self.play(f'pad 2 {SELECT:x}\nstop 8\n')
+        old = self.saved('whole.bin')
+        # (Python ignores the signal such a write sends, and hands that on)
+        lines = self.play(f'pad 2 {SELECT:x}\nstop 8\n', restore_signals=False, preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (40000, 40000)))
+        self.assertEqual(self.saved('whole.bin'), old)
+        self.assertEqual(sum(line.startswith("notice: The game's save") for line in lines), 1, lines)
 
     def test_refused(self):
         """What the player is told when the game's library isn't there, is another game's, or is no library at all"""
@@ -210,8 +306,19 @@ class FamilyTest(unittest.TestCase):
         with open(nothing, 'wb') as f:
             f.write(b'PK\3\4 no zip')
         self.assertIn("This file can't be used", self.build(nothing, out, work='nothing'))
-        look = lambda path: subprocess.run([self.look_exe, path], capture_output=True, text=True).stdout.strip()
+        look = lambda path, *most: subprocess.run([self.look_exe, path, *map(str, most)], capture_output=True, text=True).stdout.strip()
         self.assertEqual([look(p) for p in (self.game, locked, nothing)], ['2 [A Test]', '1 []', '0 []'])
+        # only the first part of a large file: its list of files, at its end, isn't there
+        for path, encrypted in ((self.game, 0), (locked, 1)):
+            big = os.path.join(self.folder, 'big.vpk')
+            shutil.copy(path, big)
+            with zipfile.ZipFile(big, 'a') as z:
+                z.writestr('data/big', bytes(200000))
+            self.assertEqual(look(big, 100000), '1 []' if encrypted else '2 [A Test]')
+        self.assertEqual(look(self.game, 40), '2 []')           # (its first name only)
+        with zipfile.ZipFile(big, 'w') as z:
+            z.writestr('readme.txt', bytes(200000))
+        self.assertEqual(look(big, 100000), '0 []')
         # cut off anywhere, or with a byte changed: an answer, never a crash
         with open(self.game, 'rb') as f:
             data = f.read()
@@ -222,6 +329,28 @@ class FamilyTest(unittest.TestCase):
             with open(nothing, 'wb') as f:
                 f.write(hurt)
             self.assertRegex(look(nothing), r'^[012] \[.*\]$')
+            self.assertRegex(look(nothing, n * 997 % (len(hurt) + 1)), r'^[012] \[.*\]$')
+
+    def test_the_games_own_files(self):
+        """Names that would leave the folder or that a PC can't have are left out; too much, or names that clash, get a sentence, and nothing stays"""
+        game, out = os.path.join(self.folder, 'g.vpk'), os.path.join(self.folder, 'g.dll')
+        files = {'../out.txt': b'1', 'a/../../out.txt': b'2', 'a/NUL': b'3', 'com1.txt': b'4', 'a/b.txt': b'5', 'x' * 300: b'6', 'a/c:d': b'7'}
+        vita_program.package(self.cxx, os.path.join(HERE, 'vita_family.c'), game, files)
+        self.assertIsNone(self.build(game, out, work='own'))
+        found = sorted(os.path.relpath(os.path.join(d, n), out + '.files').replace(os.sep, '/') for d, _, names in os.walk(out + '.files') for n in names)
+        self.assertEqual(found, ['a/b.txt', 'sce_sys/param.sfo'])
+        self.assertFalse(os.path.exists(os.path.join(self.folder, 'out.txt')) or os.path.exists(os.path.join(self.dir, 'out.txt')))
+        most, core_vita.build_vita_game.MOST_FILES = core_vita.build_vita_game.MOST_FILES, 1000
+        try:
+            vita_program.package(self.cxx, os.path.join(HERE, 'vita_family.c'), game, {'big': bytes(1001)})
+            self.assertEqual(self.build(game, out, work='own'), "The game's files are too large.")
+        finally:
+            core_vita.build_vita_game.MOST_FILES = most
+        self.assertEqual(most, 4 << 30)
+        vita_program.package(self.cxx, os.path.join(HERE, 'vita_family.c'), game, {'a': b'1', 'a/b': b'2'})
+        self.assertIn("The game's own files can't be put on this computer", self.build(game, out, work='own') or '')
+        self.assertFalse(os.path.exists(out + '.files.new'))
+        self.assertTrue(os.path.exists(os.path.join(out + '.files', 'a', 'b.txt')))         # (the ones from before)
 
     def test_names_its_files(self):
         """Every file the build step names is there, and none is missing that it includes or imports"""

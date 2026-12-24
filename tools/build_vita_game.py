@@ -15,6 +15,7 @@ import filecmp
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -43,6 +44,8 @@ container = sys.modules[recompile.open_package.__module__]
 # processor refuses is left with an exception thrown by the family, through this code
 FLAGS = ['-ffreestanding', '-nostdlibinc', '-nostdinc++', '-fno-math-errno', '-frounding-math', '-ffp-contract=off', '-fno-strict-aliasing',
          '-fasynchronous-unwind-tables', '-fno-stack-protector', '-fno-exceptions', '-fno-rtti', '-fno-threadsafe-statics', '-O2', '-std=c++20', '-w']
+# (names Windows takes for devices, whatever stands behind a dot: as IsDevice in runtime/vita/kernel/vita_files.cpp)
+DEVICE = re.compile('(con|prn|aux|nul|conin[$]|conout[$]|(com|lpt)[0-9\u00b9\u00b2\u00b3]) *([.]|$)', re.I)
 MOST_FILES = 4 << 30        # bytes: more than any memory card's program of this kind
 
 
@@ -55,13 +58,12 @@ def source_of(path):
     if os.path.isdir(path):
         return 'folder'
     size, h = 0, 0xCBF29CE484222325
-    with open(path, 'rb') as f:
-        data = f.read()
-    size = len(data)
     # (by whole words of 8 bytes, the last one filled up with zeros: Python is slow at single bytes)
-    data += bytes(-size % 8)
-    for (word,) in _words(data):
-        h = (h ^ word) * 0x100000001B3 & 0xFFFFFFFFFFFFFFFF
+    with open(path, 'rb') as f:
+        while data := f.read(1 << 20):
+            size += len(data)
+            for (word,) in _words(data + bytes(-len(data) % 8)):
+                h = (h ^ word) * 0x100000001B3 & 0xFFFFFFFFFFFFFFFF
     return f'{size}-{h:016x}'
 
 
@@ -85,7 +87,17 @@ def put(new, out):
 
 def put_files(game, out):
     """The game's own files but its programs, below the folder out, all or nothing. Names a PC can't have are left out"""
-    new, old, total = out + '.new', out + '.old', 0
+    new = out + '.new'
+    try:
+        _put_files(game, out, new, out + '.old')
+    except OSError as e:
+        raise BuildError(f"The game's own files can't be put on this computer: {e.strerror or e}") from None
+    finally:
+        shutil.rmtree(new, ignore_errors=True)
+
+
+def _put_files(game, out, new, old):
+    total = 0
     for folder in (new, old):
         if os.path.isdir(folder):
             shutil.rmtree(folder)
@@ -94,7 +106,7 @@ def put_files(game, out):
     for name in sorted(game.names):
         path = game.path_of(name)
         parts = path.split('/')
-        if name in programs or any(p in ('', '.', '..') or p[-1] in '. ' or any(ord(c) < 32 or c in '\\:*?"<>|' for c in p) for p in parts):
+        if name in programs or any(p in ('', '.', '..') or p[-1] in '. ' or DEVICE.match(p) or len(p.encode('utf-8', 'replace')) > 255 or any(ord(c) < 32 or c in '\\:*?"<>|' for c in p) for p in parts):
             continue
         data = game.read(name)
         total += len(data)

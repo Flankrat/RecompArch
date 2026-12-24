@@ -327,7 +327,8 @@ struct VitaCard::Inside
     Target* TargetFor(VkFormat format, uint32_t width, uint32_t height);
     Translated Shader(const VitaMemory& memory, uint32_t at, const std::vector<ShaderAttribute>& attributes);
     std::span<const uint8_t> FileOf(const VitaMemory& memory, uint32_t at);
-    bool MoreRoom();
+    static constexpr uint64_t kMostBytes = 512ull << 20;            // of the card's memory for textures
+    bool MoreRoom(uint64_t bytes);
     VkPipeline Pipeline(const Fixed& f, VkRenderPass pass);
     void Move(VkImage image, VkImageAspectFlags aspect, VkImageLayout from, VkImageLayout to);
     bool Prepare(const VitaMemory& memory, const G& g, const G::Draw& d, VkRenderPass pass, uint32_t width, uint32_t height, std::vector<uint8_t>& data, Ready& ready);
@@ -498,7 +499,7 @@ int32_t VitaCard::Inside::Texture(const VitaMemory& memory, const uint32_t* word
         sampled.push_back(&it->second);
         return sampledBy[key] = (int32_t)sampled.size() - 1;
     }
-    if (!MoreRoom()) return Missing("this many textures in one scene"), -1;
+    if (!MoreRoom(4ull * t.width * t.height)) return Missing("this many textures in one scene"), -1;
     Sampled s;
     s.used = scene;
     s.width = t.width, s.height = t.height, s.line = t.asItIs ? t.line : t.width;
@@ -525,14 +526,19 @@ int32_t VitaCard::Inside::Texture(const VitaMemory& memory, const uint32_t* word
     sampled.push_back(&(kept[whole] = s));
     return sampledBy[key] = (int32_t)sampled.size() - 1;
 }
-// A place for one more texture among those kept: the one that wasn't used for the longest time goes. False: this scene uses them all
-bool VitaCard::Inside::MoreRoom()
+// A place for one more texture among those kept: those that weren't used for the longest time go, until it fits. False: this scene uses them all, and there are
+// too many. (Too many bytes are no reason to refuse one: the card says itself when it has no more)
+bool VitaCard::Inside::MoreRoom(uint64_t bytes)
 {
-    if (kept.size() < TexturesInScene()) return true;
-    const auto oldest = std::min_element(kept.begin(), kept.end(), [](const auto& a, const auto& b) { return a.second.used < b.second.used; });
-    if (oldest->second.used == scene) return false;
-    Drop(oldest->second.picture);
-    kept.erase(oldest);
+    for (const auto& [key, s] : kept) bytes += 4ull * s.width * s.height;
+    while (kept.size() >= TexturesInScene() || bytes > kMostBytes)
+    {
+        const auto oldest = std::min_element(kept.begin(), kept.end(), [](const auto& a, const auto& b) { return a.second.used < b.second.used; });
+        if (oldest == kept.end() || oldest->second.used == scene) return kept.size() < TexturesInScene();
+        bytes -= 4ull * oldest->second.width * oldest->second.height;
+        Drop(oldest->second.picture);
+        kept.erase(oldest);
+    }
     return true;
 }
 void VitaCard::Inside::DropTextures()

@@ -560,7 +560,7 @@ routine (Copyright (c) 2005, GPL-2.0-or-later, used under GPL-3.0-or-later; comp
 [Moira](https://github.com/dirkwhoffmann/Moira) 990e3d57, `Tests/ThirdParty/UAE/src/newcpu_common.cpp`). The count of legal opcodes was
 compared with [Musashi](https://github.com/kstenerud/Musashi) by Karl Stenerud (MIT). The tests and Musashi aren't part of the repository.
 
-### PlayStation Vita (first stages: simple homebrew runs in our tests; not in the program yet)
+### PlayStation Vita (`runtime/vita/`, `tools/vita/`: homebrew runs)
 
 - **[Vita3K](https://github.com/Vita3K/Vita3K)** by the Vita3K team (GPL-2.0-or-later, used here under
   GPL-3.0-or-later): the reference for the PlayStation Vita. Ported files keep its header.
@@ -582,6 +582,12 @@ compared with [Musashi](https://github.com/kstenerud/Musashi) by Karl Stenerud (
   Vita's program files (`src/self.h`, `src/sce-elf-defs.h`), read as documentation; no code from it is used.
 - [VitaSDK's headers](https://github.com/vitasdk/vita-headers) by the VitaSDK contributors (MIT): names, numbers and structures of the
   system functions in `runtime/vita/kernel/`, read as documentation; nothing is copied from them.
+- [vita2d](https://github.com/xerpi/libvita2d) by Sergi Granell (MIT, `data/licenses/vita2d-MIT.txt`): our own versions of its small shaders,
+  written from their sources (`libvita2d/shader/*.cg`, commits a4707de, 3635d60, 3927e29), in `runtime/vita/gpu/known_shaders.glsl` (compiled:
+  `known_shaders.inc`); and how it counts a texture's line, in `runtime/vita/gpu/vita_card.cpp` (`vita2d_texture.c`, the fact only).
+- [SDL](https://github.com/libsdl-org/SDL) by Sam Lantinga and contributors (zlib, `data/licenses/SDL-zlib.txt`): the same for the shaders of
+  its Vita renderer (`src/render/vitagxm/shader_src/*.cg`, SDL2 at e6b2d02, changed: known_shaders.glsl says how); and that a priority of 0 for a new
+  thread means its maker's, in `runtime/vita/kernel/` (`src/thread/vita/SDL_systhread.c`, the fact only).
 - [PPSSPP](https://github.com/hrydgard/ppsspp) (GPL-2.0-or-later): one behaviour, that clearing an event flag keeps the bits it is given
   (`Core/HLE/sceKernelEventFlag.cpp`, commit 161d8cf; the PSP's, taken over for the Vita). No code.
 

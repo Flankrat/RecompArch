@@ -101,7 +101,7 @@ int Body(const RaHost*, RaBodyFrame*) { return RA_ERR_UNSUPPORTED; }
 float Action(const RaHost*, const char*) { return 0; }
 void Log(const RaHost*, RaLogLevel, const char*, const char* text) { std::printf("%s\n", text); std::fflush(stdout); }
 void Note(const RaHost*, const char*, const char*) {}
-void Notice(const RaHost*, RaNoticeKind, const char*, const char*) {}
+void Notice(const RaHost*, RaNoticeKind, const char* title, const char* text) { std::printf("notice: %s: %s\n", title, text); std::fflush(stdout); }
 }   // namespace
 
 int main(int argc, char** argv)
@@ -131,7 +131,9 @@ int main(int argc, char** argv)
     if (!game) return std::printf("refused: %s\n", error), 1;
 
     std::atomic<bool> over{false};
-    int code = 0;
+    static std::atomic<int> code{0};
+    static std::atomic<int64_t> asked{0};           // when stop() was called
+    static const auto now = [] { return (int64_t)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
     std::ifstream script(argc > 5 ? argv[5] : "");
     std::string all((std::istreambuf_iterator<char>(script)), {});
     {
@@ -190,17 +192,18 @@ int main(int argc, char** argv)
                 int us = 0;
                 words >> us;
                 std::this_thread::sleep_for(std::chrono::microseconds(us));
-                const auto before = std::chrono::steady_clock::now();
+                asked = now();
                 if (family->stop(game) != RA_OK) code = 4;
-                std::printf("stopped in %d ms\n", (int)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - before).count());
                 return;
             }
         }
     });
     const int result = family->start(game);
+    // (from here on as runtime/main.cpp: the process ends right after start(), whatever stop() is still doing)
     over = true;
-    player.join();
+    player.detach();
+    if (asked) std::printf("stopped in %d ms\n", (int)(now() - asked));
     std::printf("[end: %d, %u pictures, sound %.1f s, %llu loud, %08x]\n", result, s_pictures.load(), (double)s_frames / 48000, (unsigned long long)s_loud, s_sum);
     std::fflush(stdout);
-    std::_Exit(result != RA_OK ? 3 : s_wrong ? 4 : code);
+    std::_Exit(result != RA_OK ? 3 : s_wrong ? 4 : code.load());
 }

@@ -30,6 +30,7 @@ SYSTEM(sceIoRemove, const char*)
 SYSTEM(sceIoRename, const char*, const char*)
 SYSTEM(sceKernelWaitSema, int, int, void*)
 SYSTEM(sceKernelCreateSema, const char*, int, int, int, void*)
+SYSTEM(sceFontClose, int)
 
 __attribute__((used, aligned(16))) const char module_space[0x800] = "MODULESPACE";
 
@@ -40,6 +41,12 @@ void* memcpy(void* to, const void* from, size_t n) { volatile u8* p = to; for (c
 __attribute__((naked, target("arm"), noinline)) int far_away(void)
 {
     __asm__("adr r0, 1f\n ldr r1, 1f\n rbit r1, r1\n add r0, r0, r1\n bx r0\n 1: .word 0x30000000\n .word 0xE7F000F0\n mov r0, #7\n mov r0, #42\n bx lr");
+}
+
+/* The same in Thumb code: 13 bytes on (the lowest bit says Thumb) */
+__attribute__((naked, target("thumb"), noinline)) int far_thumb(void)
+{
+    __asm__(".balign 4\n adr r0, 1f\n ldr r1, 1f\n rbit r1, r1\n add r0, r0, r1\n bx r0\n .balign 4\n 1: .word 0xB0000000\n .word 0xDEDEDEDE\n movs r0, #7\n nop\n movs r0, #43\n bx lr");
 }
 
 static u32 save[16384], mark[2048];
@@ -74,11 +81,24 @@ static void save_in_place(u32 number)
     sceIoClose(f);
 }
 
+static void wait(int pictures) { while (pictures--) sceDisplayWaitVblankStart(); }
+/* As a program that writes a piece at each picture. first_gone: it removes the old one before it begins. rest: so many pictures in the middle of it */
+static void save_slowly(const char* name, u32 number, int first_gone, int rest)
+{
+    for (int i = 0; i < 256; i++) mark[i] = number;
+    if (first_gone) sceIoRemove(name), wait(2);
+    const int f = sceIoOpen(name, 0x602, 0777);
+    for (int i = 0; i < 6; i++) wait(i == 3 ? 1 + rest : 1), sceIoWrite(f, mark, 1024);
+    wait(1);
+    sceIoClose(f);
+}
+
 __attribute__((used)) void start(void)
 {
     u32 *picture, block = sceKernelAllocMemBlock("picture", 0x09408060, 0x200000, 0);
     static u8 pad[32], touch[144], text[32];
     u32 before = 0, presses = 0;
+    int log = 0, lines = 0;
     sceKernelGetMemBlockBase(block, &picture);
     sceCtrlSetSamplingMode(1);
     sceTouchSetSamplingState(0, 1), sceTouchSetSamplingState(1, 1);
@@ -108,9 +128,28 @@ __attribute__((used)) void start(void)
         if (fresh & 0x2000) sceClibPrintf("sticks %d %d %d %d\n", pad[12], pad[13], pad[14], pad[15]);        /* circle */
         if (fresh & 0x1000) *(volatile u32*)0x12345678 = 1;                                                   /* triangle */
         if (fresh & 0x8000) sceClibPrintf("far away: %d\n", far_away());                                      /* square */
+        if (fresh & 0x100) sceClibPrintf("far away in Thumb: %d\n", far_thumb());                             /* L */
+        if (fresh & 0x200) sceFontClose(1), sceKernelWaitSema(sceKernelCreateSema("nobody", 0, 0, 1, 0), 1, 0);   /* R: a function we haven't got */
+        if (fresh & 0x80) log = sceIoOpen("ux0:data/log.bin", 0x602, 0777);                                   /* left: never closed, written at each picture */
+        if (log) lines++, sceIoWrite(log, &lines, 4);
+        if (fresh & 0x20)                                                                                     /* right: read and left open, then saved anew */
+        {
+            sceIoOpen("ux0:data/held.bin", 1, 0);
+            f = sceIoOpen("ux0:data/held.bin", 0x602, 0777);
+            sceIoWrite(f, &n, 4);
+            const int look = sceIoOpen("ux0:data/held.bin", 1, 0);
+            sceIoClose(f);
+            sceClibPrintf("held %d %u\n", look > 0, n);
+        }
+        if (fresh & 0x40 && !(buttons & 1)) save_slowly("ux0:data/once.bin", n, 0, fresh & 0x4000 ? 180 : 0), sceClibPrintf("saved %u\n", n);             /* down: one save that takes its time (with cross: three seconds) */
+        if ((buttons & 0x41) == 0x41)                                                                         /* with select: those without a pause */
+        {
+            save_slowly("ux0:data/slow.bin", n, 0, 0);
+            save_slowly("ux0:data/anew.bin", n, 1, 0);
+        }
         if (fresh & 0x10) sceKernelWaitSema(sceKernelCreateSema("nobody", 0, 0, 1, 0), 1, 0);                 /* up: waits for ever */
         if (fresh & 8) sceKernelExitProcess(7);                                                               /* start */
-        if (buttons & 1)                                                                                      /* select: saves without a pause */
+        if ((buttons & 0x41) == 1)                                                                                 /* select: saves without a pause */
         {
             save_whole(n);
             save_in_place(n);
