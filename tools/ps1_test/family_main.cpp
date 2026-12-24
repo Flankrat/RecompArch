@@ -320,6 +320,22 @@ void Family()
         s_hub.two = false;
         fs::remove(save);
     }
+    // a program that has put its own handler where interrupts and faults go: they are its business, none of them ends it
+    {
+        const fs::path own = s_hub.game / "game" / "HANDLER";
+        Write(own / kRetroGameFile, Read(PS1_TEST_HANDLER));
+        {
+            std::lock_guard g(s_hub.lock);
+            s_hub.log.clear();
+        }
+        Session s;
+        Check(s.Open(own), "opens a program with its own handler");
+        s.Start();
+        Check(WaitPictures(60), "pictures come");
+        s.Stop();
+        std::lock_guard g(s_hub.lock);
+        Check(s_hub.log.find("the program stopped") == std::string::npos, "and its interrupts don't stop it");
+    }
     // files that aren't programs, or only the start of one: a sentence for the player, no crash
     for (const size_t cut : { (size_t)0, (size_t)100, (size_t)0x800, program.size() / 2 })
     {

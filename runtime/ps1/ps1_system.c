@@ -633,6 +633,7 @@ static void system_call(MipsState* s)
     s->cop0[STATUS] = (s->cop0[STATUS] & ~0xFu) | (s->cop0[STATUS] >> 2 & 0xFu);
 }
 
+int ps1_system_has_handler(MipsState* s) { return get32(s, 0x80) == STAY; }
 int ps1_system(MipsState* s)
 {
     uint32_t n, table;
@@ -658,7 +659,7 @@ int ps1_system(MipsState* s)
         s->cycles += 2000; /* nothing is left to run; interrupts go on */
         return 1;
     case 0x80:
-        if (get32(s, 0x80) != STAY) return 0; /* the program has put a handler of its own there */
+        if (!ps1_system_has_handler(s)) return 0; /* the program has put a handler of its own there */
         n = s->cop0[CAUSE] >> 2 & 31;
         if (n == 0) interrupt(s);
         else if (n == 8) system_call(s);
