@@ -52,11 +52,17 @@ public:
     // the pause between two (it wrote CSR, but answered neither SIGNAL nor FINISH). These are places in the program, not times, so two runs can be compared. False ends the run.
     std::function<bool(const hw::Machine&, uint32_t which)> shown;
     const hw::Machine& Hardware() const { return hw_; }
-    void StopDrawing(bool (*when)(const void*), const void* user) { hw_.chip.stop = when, hw_.chip.stop_user = user; } // gs.h, `stop`; the program's pictures are wrong from then on
     uint32_t Peek32(uint32_t address) { return U32(address); } // a word of the program's memory, for tests
 
     iop::Side io; // set its folder, cards and pads before Run
     std::string output, problem;
+    // Asked again and again, wherever the program is, also inside an interrupt handler or a long drawing: true ends the program there (`Stopped`).
+    void Ask(bool (*end)(const void* user), const void* user) { ask_ = end, ask_user_ = user, hw_.chip.stop = end, hw_.chip.stop_user = user; }
+    bool Stopped() const { return stopped_; }
+    // For tests. AskAnew: registers that are read again and again are worked out every time (the result must be the same). `collect`: `missed` and
+    // `vu_started` are filled; they grow with the program, so whoever only plays one switches it off.
+    void AskAnew(bool on) { hw_.ask_anew = on; }
+    bool collect = true;
     uint64_t interpreted = 0, instructions = 0;
     std::map<uint32_t, uint64_t> missed; // where the interpreter had to start, and how often
 
@@ -122,8 +128,11 @@ private:
     std::vector<uint8_t> ram_, scratch_, hardware_, vu_memory_;
     vu::Machine vu_[2];
     hw::Machine hw_;
+    bool (*ask_)(const void* user) = nullptr;
+    const void* ask_user_ = nullptr;
     int64_t max_ = INT64_MAX, idle_from_ = 0;
-    bool done_ = false, in_interrupt_ = false;
+    int calls_ = 0; // of the program's code from here that are under way, one inside the other
+    bool done_ = false, stopped_ = false, in_interrupt_ = false;
     std::vector<Thread> threads_; // by id; 0 unused
     std::vector<Semaphore> semas_;
     std::map<int32_t, std::deque<uint32_t>> ready_;

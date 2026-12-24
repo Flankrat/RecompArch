@@ -65,6 +65,7 @@ struct Machine
     // again. Whoever changes a register sets it to 0.
     uint32_t seen_at = 0, seen_size = 0;
     uint64_t seen = 0;
+    bool ask_anew = false; // for tests: neither this nor `quiet_until` is used
 };
 void Reset(Machine& h, uint8_t* ram, uint8_t* scratch, vu::Machine* vu0, vu::Machine* vu1);
 void Run(Machine& h, int64_t now);

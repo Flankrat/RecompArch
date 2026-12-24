@@ -1,0 +1,349 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// recomparch_ps2_family_test without a program: small PlayStation 2 programs put together here, played through the family's library as the hub
+// does it, and ended, paused and reset at bad moments. What must hold: a save is never lost and never half, Stop always ends the program, and
+// a broken program gets a sentence and no crash.
+#include "own_test.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "ps2/memory_card.h"
+
+namespace fs = std::filesystem;
+namespace
+{
+using Clock = std::chrono::steady_clock;
+std::mutex g_lock;
+int g_checks = 0, g_failed = 0;
+void Check(bool ok, const std::string& what)
+{
+    std::lock_guard<std::mutex> l(g_lock);
+    g_checks++;
+    if (!ok)
+        g_failed++, std::printf("FAILED: %s\n", what.c_str()), std::fflush(stdout);
+}
+
+// --- the programs ---
+class Writer
+{
+public:
+    static constexpr uint32_t CODE = 0x100000, PACKET = 0x200000, LIST = 0x200080, ARGS = 0x200100, ANSWER = 0x200300, BLOCK = 0x210000, FILL = 0x280000;
+    void Add(uint32_t w) { code_.push_back(w); }
+    void Load(uint32_t r, uint32_t v) { Add(Imm(0x0F, 0, r, v >> 16)), Add(Imm(0x0D, r, r, v)); }
+    void Move(uint32_t to, uint32_t from) { Add(from << 21 | to << 11 | 0x25); }
+    void Call(uint32_t number) { Add(Imm(9, 0, 3, number)), Add(0x0C); }
+    void Put(uint32_t address, uint32_t v) { Load(8, address), Load(9, v), Add(Imm(0x2B, 8, 9, 0)); }
+    void PutReg(uint32_t address, uint32_t r) { Load(8, address), Add(Imm(0x2B, 8, r, 0)); }
+    uint32_t Here() const { return CODE + (uint32_t)code_.size() * 4; }
+    void Jump(uint32_t to) { Add(0x08000000 | (to >> 2 & 0x3FFFFFF)), Add(0); }
+    void Until(uint32_t address) // nothing up to there
+    {
+        while (Here() < address)
+            Add(0);
+    }
+    void Wait(uint32_t rounds) { Load(9, rounds), Add(Imm(9, 9, 9, 0xFFFF)), Add(Imm(5, 9, 0, 0xFFFE)), Add(0); } // 3 cycles each
+    static uint32_t Imm(uint32_t op, uint32_t rs, uint32_t rt, uint32_t v) { return op << 26 | rs << 21 | rt << 16 | (v & 0xFFFF); }
+    // A call of the I/O side's file service (the first of its servers); its answer lies at ANSWER at once.
+    void Files(uint32_t function)
+    {
+        const uint32_t packet[][2] = {{8, 0x8000000A}, {20, 0x200400}, {32, function}, {36, 0x200}, {40, ANSWER}, {44, 16}, {48, 0}, {52, 0x8000}};
+        for (const auto& [at, v] : packet)
+            Put(PACKET + at, v);
+        const uint32_t list[] = {ARGS, 0x2000, 0x200, 0, PACKET, 0x1000, 64, 4};
+        for (uint32_t k = 0; k < 8; k++)
+            Put(LIST + k * 4, list[k]);
+        Load(4, LIST), Load(5, 2), Call(119);
+    }
+    void Name(uint32_t at) { Put(at, 0x3A30636D), Put(at + 4, 0x5641532F), Put(at + 8, 0x45); } // "mc0:/SAVE"
+    // Writes the save, 20 pieces of 8 KB; every byte is the round's number (r22). Files: 0 open, 1 close, 3 write, 6 remove.
+    void Save(uint32_t rounds_between)
+    {
+        Put(ARGS, 0x603), Name(ARGS + 4), Files(0), Load(8, ANSWER), Add(Imm(0x23, 8, 20, 0)); // r20: the file
+        Add(Imm(0x0C, 22, 10, 0xFF)), Add(10u << 16 | 11u << 11 | 8 << 6), Add(10u << 21 | 11u << 16 | 10u << 11 | 0x25), Add(10u << 16 | 11u << 11 | 16 << 6),
+            Add(10u << 21 | 11u << 16 | 10u << 11 | 0x25);
+        Load(8, FILL), Load(9, 2048), Add(Imm(0x2B, 8, 10, 0)), Add(Imm(9, 8, 8, 4)), Add(Imm(9, 9, 9, 0xFFFF)), Add(Imm(5, 9, 0, 0xFFFC)), Add(0);
+        Add(Imm(9, 0, 21, PIECES));
+        const uint32_t piece = Here();
+        PutReg(ARGS, 20), Put(ARGS + 4, FILL), Put(ARGS + 8, 8192), Put(ARGS + 12, 0), Files(3);
+        Wait(rounds_between), Add(Imm(9, 21, 21, 0xFFFF)), Add(Imm(4, 21, 0, 3)), Add(0), Jump(piece);
+        PutReg(ARGS, 20), Files(1);
+    }
+    static constexpr uint32_t PIECES = 20;
+    void Write(const fs::path& file) const
+    {
+        std::vector<uint8_t> f(0x1000);
+        const auto word = [&](size_t at, uint32_t v) { std::memcpy(&f[at], &v, 4); };
+        const uint32_t size = (uint32_t)code_.size() * 4;
+        std::memcpy(&f[0], "\x7F" "ELF\1\1\1", 7);
+        word(16, 2 | 8 << 16), word(20, 1), word(24, CODE), word(28, 52), word(36, 0x20924001), word(40, 52 | 32 << 16), word(44, 2 | 40 << 16);
+        const uint32_t parts[2][4] = {{0x1000, CODE, size, 5}, {0x1000 + size, PACKET, 0x20000, 6}};
+        for (uint32_t k = 0; k < 2; k++)
+        {
+            const uint32_t head[] = {1, parts[k][0], parts[k][1], parts[k][1], parts[k][2], parts[k][2], parts[k][3], 16};
+            std::memcpy(&f[52 + k * 32], head, 32);
+        }
+        f.insert(f.end(), (const uint8_t*)code_.data(), (const uint8_t*)code_.data() + size);
+        std::vector<uint8_t> data(0x20000);
+        data[BLOCK - PACKET + 4] = 1; // (a semaphore that counts to one)
+        f.insert(f.end(), data.begin(), data.end());
+        std::ofstream(file, std::ios::binary).write((const char*)f.data(), (std::streamsize)f.size());
+    }
+
+private:
+    std::vector<uint32_t> code_;
+};
+
+// --- a host for one game; several can play side by side ---
+struct Host
+{
+    RaHost host{};
+    std::string saves;
+    std::atomic<uint64_t> pictures{0};
+    std::mutex lock;
+    std::string said; // everything logged and told
+    int notices = 0;
+};
+Host& Of(const RaHost* h) { return *reinterpret_cast<Host*>(const_cast<RaHost*>(h)); }
+class Game
+{
+public:
+    Game(const RaFamily* family, const fs::path& program, const fs::path& saves) : family_(family)
+    {
+        fs::create_directories(saves);
+        h_.saves = saves.string();
+        RaHost& r = h_.host;
+        r.struct_size = sizeof r, r.abi = RA_FAMILY_ABI;
+        r.path = [](const RaHost* h, RaPathKind, char* out, size_t size) { return std::snprintf(out, size, "%s", Of(h).saves.c_str()) < (int)size ? RA_OK : RA_ERR_ARGS; };
+        r.setting = [](const RaHost*, const char*) -> const char* { return nullptr; };
+        r.present = [](const RaHost* h, const RaFrame*) { return Of(h).pictures++, RA_OK; };
+        r.frame_target = [](const RaHost*, RaFrameTarget* t) { return t->width = 640, t->height = 480, RA_OK; };
+        r.audio_push = [](const RaHost*, const RaAudioBlock*) { return RA_OK; };
+        r.pad = [](const RaHost*, uint32_t port, RaPad* out) { return out->connected = port == 0, RA_OK; };
+        r.rumble = [](const RaHost*, uint32_t, uint16_t, uint16_t) { return RA_OK; };
+        r.log = [](const RaHost* h, RaLogLevel, const char*, const char* text) { std::lock_guard<std::mutex> l(Of(h).lock); Of(h).said += std::string(text) + "\n"; };
+        r.notice = [](const RaHost* h, RaNoticeKind, const char*, const char* text) { std::lock_guard<std::mutex> l(Of(h).lock); Of(h).said += std::string("NOTICE ") + text + "\n", Of(h).notices++; };
+        RaGameInfo info{};
+        const std::string file = program.string();
+        info.struct_size = sizeof info, info.game_id = "", info.console = "ps2", info.core = "", info.install_dir = "", info.disc_image = file.c_str(), info.game_code_lib = "";
+        char why[500] = "";
+        game_ = family->open(&r, &info, why, sizeof why);
+        if (!game_)
+        {
+            ended_ = true;
+            Check(false, program.string() + " isn't opened: " + why);
+            return;
+        }
+        thread_ = std::thread([this] {
+            result = family_->start(game_);
+            std::lock_guard<std::mutex> l(h_.lock);
+            ended_ = true, changed_.notify_all();
+        });
+    }
+    ~Game()
+    {
+        if (game_ && !WaitForEnd(0))
+            Stop("at the end");
+        if (thread_.joinable())
+            thread_.join();
+    }
+    bool WaitForPictures(uint64_t n)
+    {
+        for (const auto until = Clock::now() + std::chrono::seconds(60); h_.pictures < n && Clock::now() < until && !WaitForEnd(0);)
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        return h_.pictures >= n;
+    }
+    bool WaitForEnd(double seconds)
+    {
+        std::unique_lock<std::mutex> l(h_.lock);
+        return changed_.wait_for(l, std::chrono::duration<double>(seconds), [&] { return ended_; });
+    }
+    double Stop(const std::string& what) // how long it took
+    {
+        const auto begin = Clock::now();
+        const int answer = family_->stop(game_);
+        const double took = std::chrono::duration<double>(Clock::now() - begin).count();
+        Check(answer == RA_OK, what + ": Stop works (after " + std::to_string(took) + " s)");
+        if (!WaitForEnd(20)) // the thread can't be ended from here, so neither can this test
+            std::printf("FAILED: %s: the program goes on after Stop\n%s", what.c_str(), h_.said.c_str()), std::fflush(stdout), std::_Exit(1);
+        return took;
+    }
+    bool Pause(bool on)
+    {
+        bool is = family_->pause(game_, on) == RA_OK;
+        for (int n = 0; n < 1000 && (family_->state(game_) == RA_STATE_PAUSED) != on; n++) // (going on takes a moment)
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        return is && (family_->state(game_) == RA_STATE_PAUSED) == on;
+    }
+    bool WaitForWords(const char* words)
+    {
+        for (int n = 0; n < 5000 && Said().find(words) == std::string::npos; n++)
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        return Said().find(words) != std::string::npos;
+    }
+    void Reset() { family_->reset(game_); }
+    uint64_t Pictures() const { return h_.pictures; }
+    std::string Said()
+    {
+        std::lock_guard<std::mutex> l(h_.lock);
+        return h_.said;
+    }
+    int Notices() const { return h_.notices; }
+    int result = 99;
+
+private:
+    const RaFamily* family_;
+    Host h_;
+    RaGame* game_ = nullptr;
+    std::condition_variable changed_;
+    bool ended_ = false;
+    std::thread thread_;
+};
+
+// What the save on a card is: its round, -1 no save, -2 not whole.
+int RoundOf(const fs::path& saves)
+{
+    ps2::MemoryCard card;
+    std::string why;
+    const fs::path copy = saves / "looked_at.ps2"; // (never the program's own file)
+    std::error_code ec;
+    if (!fs::exists(saves / "memory_card_1.ps2"))
+        return -1;
+    fs::copy_file(saves / "memory_card_1.ps2", copy, fs::copy_options::overwrite_existing, ec);
+    if (ec || !card.Insert(copy, why))
+        return -2;
+    ps2::MemoryCard::Entry e;
+    if (card.Info("/SAVE", e) != 0)
+        return -1;
+    std::vector<uint8_t> d(e.length);
+    const int32_t f = card.Open("/SAVE", ps2::MemoryCard::READ), n = card.Read(f, d.data(), e.length);
+    if (e.length != Writer::PIECES * 8192 || n != (int32_t)e.length || std::any_of(d.begin(), d.end(), [&](uint8_t b) { return b != d[0]; }))
+        return -2;
+    return d[0];
+}
+} // namespace
+
+int OwnTests(const RaFamily* family)
+{
+    const fs::path at = fs::temp_directory_path() / ("recomparch_ps2_family_" + std::to_string(Clock::now().time_since_epoch().count()));
+    fs::create_directories(at);
+    const auto program = [&](const std::string& name, const auto& write) {
+        Writer w;
+        write(w);
+        w.Write(at / (name + ".elf"));
+        return at / (name + ".elf");
+    };
+    // --- saving, and the player ends, resets or pauses it at any moment ---
+    // `always`: one save after the other. `replaces`: deletes the old save, waits a third of a second, writes the new one, rests.
+    const fs::path always = program("always", [](Writer& w) {
+        w.Add(Writer::Imm(9, 0, 22, 1));
+        const uint32_t top = w.Here();
+        w.Save(20000), w.Add(Writer::Imm(9, 22, 22, 1)), w.Jump(top);
+    });
+    const fs::path replaces = program("replaces", [](Writer& w) {
+        w.Add(Writer::Imm(9, 0, 22, 1)), w.Save(1);
+        const uint32_t top = w.Here();
+        w.Add(Writer::Imm(9, 22, 22, 1)), w.Name(Writer::ARGS), w.Files(6), w.Wait(1600000), w.Save(20000), w.Wait(3000000), w.Jump(top);
+    });
+    std::vector<std::thread> side;
+    for (int lane = 0; lane < 6; lane++)
+        side.emplace_back([&, lane] {
+            const fs::path saves = at / ("saves" + std::to_string(lane));
+            const bool replace = lane & 1;
+            int before = -1, whole = 0;
+            for (int n = 0; n < 5; n++)
+            {
+                const std::string what = std::string(replace ? "replaces" : "always") + ", lane " + std::to_string(lane) + ", time " + std::to_string(n);
+                {
+                    Game g(family, replace ? replaces : always, saves);
+                    g.WaitForPictures(2 + lane + n * 3);
+                    if (lane >= 4) // a reset first
+                        g.Reset(), g.WaitForPictures(g.Pictures() + 2 + n);
+                    const double took = g.Stop(what);
+                    Check(took < 4.5, what + ": Stop took " + std::to_string(took) + " s");
+                }
+                const int now = RoundOf(saves);
+                Check(now != -2 && (now > 0 || before < 0), what + ": the save is " + (now == -2 ? "not whole" : now == -1 ? "gone" : "round " + std::to_string(now)));
+                before = now, whole += now > 0;
+            }
+            Check(whole >= 3, "lane " + std::to_string(lane) + ": there were saves: " + std::to_string(whole));
+        });
+    for (std::thread& t : side)
+        t.join();
+    {   // Paused between the deletion and the new save, and then the computer goes off: the card's file still has the old one.
+        const fs::path saves = at / "paused";
+        Game g(family, replaces, saves);
+        bool in_the_gap = false;
+        for (int n = 0; n < 40 && !in_the_gap; n++)
+        {
+            g.WaitForPictures(g.Pictures() + 1);
+            Check(g.Pause(true), "paused");
+            const uint64_t was = g.Pictures();
+            const int now = RoundOf(saves);
+            Check(now != -2 && (now > 0 || n < 20), "paused: the card's file is whole: " + std::to_string(now));
+            in_the_gap = n >= 20;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            Check(g.Pictures() == was, "paused: it stands still");
+            Check(g.Pause(false), "and goes on");
+        }
+        g.Pause(true), g.Stop("while it is paused");
+        Check(RoundOf(saves) > 0, "ended while it was paused: the save is whole");
+    }
+    // --- programs that hang where nobody else has a turn ---
+    for (const bool handler : {true, false})
+    {
+        const std::string what = handler ? "a hanging interrupt handler" : "a hanging system call of its own";
+        const fs::path p = program(handler ? "handler" : "own", [&](Writer& w) {
+            w.Jump(Writer::CODE + 32), w.Until(Writer::CODE + 16), w.Jump(Writer::CODE + 16), w.Until(Writer::CODE + 32);
+            w.Load(4, handler ? 2 : 80), w.Load(5, Writer::CODE + 16), w.Load(6, 0), w.Load(7, 0), w.Call(handler ? 16 : 116);
+            w.Load(4, 2), w.Call(handler ? 20 : 80), w.Jump(w.Here());
+        });
+        Game g(family, p, at / "hangs");
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        Check(g.Pause(true), what + ": can be paused"), Check(g.Pause(false), what + ": and goes on");
+        g.Reset();
+        Check(g.WaitForWords("started again"), what + ": can be reset");
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        Check(g.Stop(what) < 4.5, what + ": ends in time");
+    }
+    // --- programs that want too much ---
+    {
+        const fs::path p = program("recursion", [](Writer& w) {
+            w.Jump(Writer::CODE + 32), w.Until(Writer::CODE + 16), w.Call(80), w.Add(0x03E00008), w.Add(0), w.Until(Writer::CODE + 32);
+            w.Load(4, 80), w.Load(5, Writer::CODE + 16), w.Call(116), w.Call(80), w.Jump(w.Here());
+        });
+        Game g(family, p, at / "wants");
+        Check(g.WaitForEnd(20) && g.result != RA_OK && g.Notices() == 1 && g.Said().find("without end") != std::string::npos, "calls inside calls end with a sentence: " + g.Said());
+    }
+    for (const uint32_t call : {32u, 64u, 16u}) // threads, semaphores, handlers, until one is refused: then the program ends by itself
+    {
+        const fs::path p = program("many", [&](Writer& w) {
+            const uint32_t top = w.Here();
+            w.Load(4, Writer::BLOCK), w.Load(5, Writer::CODE), w.Load(6, 0), w.Load(7, 0), w.Call(call), w.Add(0x04400000 | 2u << 21 | 3), w.Add(0), w.Jump(top), w.Call(4);
+        });
+        Game g(family, p, at / "wants");
+        Check(g.WaitForEnd(20) && g.result == RA_OK && !g.Notices(), "call " + std::to_string(call) + " without end is refused in the end: " + g.Said());
+    }
+    {   // a transfer list as long as a number goes
+        const fs::path p = program("list", [](Writer& w) { w.Load(4, 0x1800000), w.Load(5, 0xFFFFFFFF), w.Call(119), w.Jump(w.Here()); });
+        Game g(family, p, at / "wants");
+        g.WaitForPictures(3);
+        Check(g.Stop("a list without end") < 1.5, "a list without end doesn't hold Stop up");
+    }
+    std::error_code ec;
+    fs::remove_all(at, ec);
+    std::printf("%d checks, %d failed\n", g_checks, g_failed);
+    return g_failed ? 1 : 0;
+}

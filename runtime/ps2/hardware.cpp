@@ -409,7 +409,7 @@ void Run(Machine& h, int64_t now)
 {
     if (now < h.now)
         return;
-    if (now < h.quiet_until && !h.vu[0]->running && !h.vu[1]->running)
+    if (now < h.quiet_until && !h.ask_anew && !h.vu[0]->running && !h.vu[1]->running)
     {
         h.now = now;
         return;
@@ -673,17 +673,17 @@ void WriteStore(Machine& h, uint32_t which, const void* in) // 16 bytes straight
 {
     uint32_t w[4];
     std::memcpy(w, in, 16);
-    // The processor waits until there is room.
-    for (int64_t wait = h.now; (which == 2 ? h.stored + 16 > sizeof h.store : vif::Room(h.vif[which]) < 4); wait += 64)
+    // The processor waits until there is room, and its time goes on (`now` afterwards).
+    for (int64_t from = h.now, wait = from; (which == 2 ? h.stored + 16 > sizeof h.store : vif::Room(h.vif[which]) < 4); wait += 64)
     {
-        if (wait > h.now + 1000000) // the console would hang
+        if (wait > from + 1000000) // the console would hang
         {
             h.left_out++;
             return;
         }
-        const int64_t now = h.now;
-        Run(h, wait), h.now = now;
+        Run(h, wait);
     }
+    h.quiet_until = 0; // (Run has worked it out without what comes now)
     if (which == 2)
         std::memcpy(h.store + h.stored, w, 16), h.stored += 16, h.channel[GIF].at = std::max(h.channel[GIF].at, h.now);
     else

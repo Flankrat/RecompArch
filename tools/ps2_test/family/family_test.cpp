@@ -4,6 +4,7 @@
 // its own instead of a window: pictures and sound are folded into one number each and can be written to files, buttons follow a list. Two
 // runs with the same list must give the same numbers: interpreted or compiled, on Windows or Linux, paused in between or not.
 //
+//   recomparch_ps2_family_test [LIBRARY]     its own checks (own_test.cpp), with the library beside this program or the one given
 //   recomparch_ps2_family_test LIBRARY PROGRAM.ELF [--code LIB] [--saves FOLDER] [--press 90:1000,95:0] [--pictures N] [--pause-at N]
 //       [--reset-at N] [--wav OUT.wav] [--picture OUT.ppm] [--log] [--ends]
 //
@@ -23,6 +24,7 @@
 #include <vector>
 
 #include "family/family.h"
+#include "own_test.h"
 #if defined(_WIN32)
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -138,6 +140,18 @@ void ReadPresses(const char* p)
 
 int main(int argc, char** argv)
 {
+    if (argc < 3 && (argc < 2 || argv[1][0] != '-'))
+    {
+#if defined(_WIN32)
+        const char* const name = "recomparch_ps2.dll";
+#else
+        const char* const name = "librecomparch_ps2.so";
+#endif
+        const std::string library = argc == 2 ? argv[1] : std::filesystem::absolute(std::filesystem::path(argv[0]).parent_path() / name).string();
+        const RaFamilyGetFn own = Load(library.c_str());
+        const RaFamily* const family = own ? own(RA_FAMILY_ABI) : nullptr;
+        return family ? OwnTests(family) : (std::printf("%s can't be loaded\n", library.c_str()), 2);
+    }
     std::string code;
     uint64_t pause_at = 0, reset_at = 0;
     bool ends = false, wrong = argc < 3;
@@ -158,7 +172,7 @@ int main(int argc, char** argv)
         else wrong = true;
     }
     if (wrong)
-        return std::printf("usage: recomparch_ps2_family_test LIBRARY PROGRAM.ELF [--code LIB] [--saves FOLDER] [--press 90:1000,95:0]\n"
+        return std::printf("usage: recomparch_ps2_family_test [LIBRARY]   (its own checks)\n       recomparch_ps2_family_test LIBRARY PROGRAM.ELF [--code LIB] [--saves FOLDER] [--press 90:1000,95:0]\n"
                            "       [--pictures N] [--pause-at N] [--reset-at N] [--wav OUT.wav] [--picture OUT.ppm] [--log] [--ends]\n"), 2;
     const RaFamilyGetFn get = Load(argv[1]);
     const RaFamily* const family = get ? get(RA_FAMILY_ABI) : nullptr;
