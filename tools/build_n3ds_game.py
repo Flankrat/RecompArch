@@ -118,7 +118,7 @@ def link(objects, objs, out, target, llvm):
 
 
 def build(rom, out, work, llvm, jobs, missed=None, say=print, progress=None, stamp=''):
-    """rom: the program's file, as bytes. progress(step, done, total): "recompile", "compile" or "link". stamp: for the
+    """rom: the program's file, as bytes or from unpack.opened. progress(step, done, total): "recompile", "compile" or "link". stamp: for the
     hub, which asks a library what it was built from and by which version (its recomp_rom_stamp)"""
     progress = progress or (lambda step, done, total: None)
     pieces, code, fresh = (os.path.join(work, n) for n in ('pieces', 'code', 'fresh'))
@@ -171,10 +171,9 @@ def main():
     a = ap.parse_args()
     start = time.time()
     try:
-        with open(a.game, 'rb') as f:
-            rom = f.read()
-        build(rom, a.out, a.work or a.out + '.work', dll.find_llvm(a.llvm), a.jobs,
-              recompile.read_missed(a.missed) if a.missed else None, lambda text: print(text, flush=True))
+        with unpack.opened(a.game) as rom:
+            build(rom, a.out, a.work or a.out + '.work', dll.find_llvm(a.llvm), a.jobs,
+                  recompile.read_missed(a.missed) if a.missed else None, lambda text: print(text, flush=True))
     except (BuildError, OSError) as e:
         sys.exit(f'build_n3ds_game: {e}')
     print(f'built {a.out} in {time.time() - start:.0f} s')

@@ -9,8 +9,10 @@ an encrypted file is refused with a sentence. FOLDER gets text.bin, readonly.bin
 program.json (recompile.py reads them).
 """
 import argparse
+import contextlib
 import hashlib
 import json
+import mmap
 import os
 import struct
 import sys
@@ -219,6 +221,17 @@ def _card(data, base):
     return {'name': _names(icon or b''), 'parts': parts, 'modules': _modules(data, base + romfs + PAGE, base + romfs + romfs_size) if has_files else []}
 
 
+@contextlib.contextmanager
+def opened(path):
+    """The file's bytes for take_apart, not read into memory: a game may have 4 GB, and most of it is never looked at"""
+    with open(path, 'rb') as f:
+        if not os.fstat(f.fileno()).st_size:
+            yield b''
+            return
+        with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            yield data
+
+
 def take_apart(data):
     """The file's bytes -> {'name', 'parts': [(address, size in memory, bytes)] of code, read-only data and data, 'modules': [(name, bytes)]}"""
     if data[:4] == b'3DSX' and len(data) >= 0x20:
@@ -260,8 +273,8 @@ def main():
     ap.add_argument('folder')
     args = ap.parse_args()
     try:
-        with open(args.game, 'rb') as f:
-            info = write(take_apart(f.read()), args.folder)
+        with opened(args.game) as data:
+            info = write(take_apart(data), args.folder)
     except Unreadable as e:
         sys.exit(str(e))
     print(f'{info["name"]}: {len(info["modules"])} modules')

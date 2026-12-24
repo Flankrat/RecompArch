@@ -10,6 +10,7 @@ import os
 import struct
 import sys
 import tempfile
+import tracemalloc
 import types
 import unittest
 
@@ -186,6 +187,23 @@ class BuildGame(unittest.TestCase):
         self.assertEqual(got.program.contents.name, b'n3ds_main')
         self.assertGreaterEqual(got.program.contents.count, 1)
         self.assertEqual((got.layout.slot, got.layout.slots_at), (16, 0))       # (two addresses and a function; the list comes first)
+
+    def test_a_file_of_gigabytes(self):
+        """From a path, as the hub gives it: only what is needed is read"""
+        path = os.path.join(self.dir.name, 'rom.bin')
+        with open(path, 'wb') as f:
+            f.write(homebrew())
+            f.truncate(3 << 30)      # (mostly a hole; Windows gives the room without writing it)
+        tracemalloc.start()
+        try:
+            self.build('large.dll', path)
+            self.assertLess(tracemalloc.get_traced_memory()[1], 200 << 20)
+        finally:
+            tracemalloc.stop()
+        with open(path, 'wb'):
+            pass
+        with build_n3ds_game.unpack.opened(path) as data:
+            self.assertRaises(build_n3ds_game.unpack.Unreadable, build_n3ds_game.unpack.take_apart, data)
 
     def test_only_what_changed(self):
         self.build('one.dll', homebrew())

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The hub's build step for Nintendo 3DS programs (tools/build_rom_code.py finds it by its name): tools/build_n3ds_game.py
 does the work."""
+import contextlib
 import os
 import sys
 
@@ -12,14 +13,11 @@ STEPS = {'recompile': (1, "Reading the game's code"), 'compile': (2, 'Compiling'
 
 def build(job):
     """-> None, or a sentence for the player"""
-    rom = job.rom
-    if not isinstance(rom, (bytes, bytearray)):
-        with open(rom, 'rb') as f:
-            rom = f.read()
     missed = build_n3ds_game.recompile.read_missed(job.missed) if job.missed else None
     try:
-        build_n3ds_game.build(bytes(rom), job.out, job.work, job.llvm, job.jobs, missed, stamp=job.stamp,
-                              progress=lambda step, done, total: job.progress(STEPS[step][0], total if step == 'link' else done, total, STEPS[step][1]))
+        with contextlib.nullcontext(job.rom) if isinstance(job.rom, bytes) else build_n3ds_game.unpack.opened(job.rom) as rom:
+            build_n3ds_game.build(rom, job.out, job.work, job.llvm, job.jobs, missed, stamp=job.stamp,
+                                  progress=lambda step, done, total: job.progress(STEPS[step][0], total if step == 'link' else done, total, STEPS[step][1]))
     except (build_n3ds_game.BuildError, OSError) as e:
         return str(e)
     return None
