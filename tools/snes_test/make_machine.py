@@ -336,7 +336,7 @@ def superfx(chip=None, title="RECOMPARCH SUPER FX"):
     return end(r, title, kind=0x15, chip_ram=5)
 
 
-def fxrom(start="write"):
+def fxrom(start="write", number=0):
     """Super FX cartridge 2: the 65816 starts the chip from the cartridge's program and runs on there. Once the chip runs with
     RON set the 65816 fetches 0s and 1s from the program (an odd address gives 01, an even one 00, 04, 08 or 0C), so the bytes
     after STA 301F are a sled that means the same either way: pairs 01 20, ORA (20,X) at odd addresses; the held program
@@ -348,7 +348,7 @@ def fxrom(start="write"):
     to the A bus. It starts in the second cycle after 420B is written, so between the two bytes of the next instruction: INC 46
     in the program, INC 04 (a pointer: 0301 holds 11 too) as the chip shows it. So 7E:0046 stays 0 only if that byte was fetched
     when its cycle came. "hdma": the same by HDMA in the first line of a picture: about 12 lines, 360 ORAs, after 420C is written
-    (from_b_bus leaves 37, and 25 pass in a loop before)."""
+    (from_b_bus leaves 37, and 25 pass in a loop before). `number`: which of the eight transfers."""
     r = begin()
     here = r.at
     r.to(0xA000).put(0xA0, 0x00, 0xA1, 0x00, 0xFC, 100, 0x00, 0xFD, 0x0A, 0xA0)   # as superfx(): IBT R0/R1 #0; IWT R12 #100, R13 #A00A
@@ -360,14 +360,14 @@ def fxrom(start="write"):
     r.set(0x0300, 0x11), r.set(0x0302, 0x22), r.set(0x0301, 0x11), r.set(0x46, 0x00)
     r.set(0x3037, 0x00), r.set(0x3039, 0x00), r.set(0x3034, 0x00), r.set(0x303A, 0x18), r.set(0x301E, 0x00)
     if start != "write":
-        from_b_bus(r, 0xA0, 0x301F, hdma=start == "hdma")
+        from_b_bus(r, 0xA0, 0x301F, number, hdma=start == "hdma")
     if start == "hdma":
         r.put(0xA0, 950 & 255, 950 >> 8, "=late", 0x88, 0xD0, "~late")         # LDY #950, DEY, BNE: 36 ticks a turn
     r.put(0xA2, 0x00, 0x00, 0x4C, 0x00, 0xB0)               # LDX #0, JMP B000
     if start == "write":
         r.to(0xB000).put(0xA9, 0xA0, 0x8D, 0x1F, 0x30)      # LDA #A0, STA 301F: the chip starts; the next fetch is at B005, odd
-    else:                                                   # LDA #1, STA 420B or 420C (A begins with 01 then: 33 or 23)
-        r.to(0xB000).put(0xA9, 0x01, 0x8D, 0x0C if start == "hdma" else 0x0B, 0x42)
+    else:                                                   # LDA #its bit, STA 420B or 420C (A begins with that bit then)
+        r.to(0xB000).put(0xA9, 1 << number, 0x8D, 0x0C if start == "hdma" else 0x0B, 0x42)
     if start == "dma":
         r.put(0xE6, 0x46)                                   # INC 46
     for _ in range(0x600 if start == "write" else 0x200):
@@ -382,20 +382,21 @@ def fxrom(start="write"):
     return end(r, "RECOMPARCH FX ROM", kind=0x15, chip_ram=5)
 
 
-def from_b_bus(r, value, to, hdma=False):
-    """Sets up transfer 0 so that it writes `value` to `to` in bank 00, from the B bus to the A bus: from 2134, the lower byte of
-    the picture chip's product `value` x 1. DMA: writing 1 to 420B starts it. HDMA: 1 to 420C, and it comes in the first line of
+def from_b_bus(r, value, to, number=0, hdma=False):
+    """Sets up transfer `number` (0 to 7) so that it writes `value` to `to` in bank 00, from the B bus to the A bus: from 2134, the lower byte of
+    the picture chip's product `value` x 1. DMA: writing its bit to 420B starts it. HDMA: to 420C, and it comes in the first line of
     the next picture (its table: one line, that address, the end); this then waits for the beginning of the pause between two
     pictures, so that there are about 37 lines until then."""
     r.set(0x211B, value, 0), r.set(0x211C, 1)
-    r.set(0x4300, 0xC0 if hdma else 0x80), r.set(0x4301, 0x34)
+    regs = 0x4300 + 16 * number
+    r.set(regs, 0xC0 if hdma else 0x80), r.set(regs + 1, 0x34)
     if hdma:
         for k, b in enumerate((0x01, to & 255, to >> 8, 0x00, 0x00, 0x00)):
             r.set(0x0380 + k, b)
-        r.set(0x4302, 0x80), r.set(0x4303, 0x03), r.set(0x4304, 0x7E), r.set(0x4307, 0x00)
+        r.set(regs + 2, 0x80), r.set(regs + 3, 0x03), r.set(regs + 4, 0x7E), r.set(regs + 7, 0x00)
         r.put("=shown", 0xAD, 0x12, 0x42, 0x30, "~shown", "=pause", 0xAD, 0x12, 0x42, 0x10, "~pause")    # LDA 4212, BMI; LDA 4212, BPL
     else:
-        r.set(0x4302, to & 255), r.set(0x4303, to >> 8), r.set(0x4304, 0x00), r.set(0x4305, 1), r.set(0x4306, 0)
+        r.set(regs + 2, to & 255), r.set(regs + 3, to >> 8), r.set(regs + 4, 0x00), r.set(regs + 5, 1), r.set(regs + 6, 0)
 
 
 def sa1_start(r, **vectors):
@@ -541,6 +542,8 @@ def sa1move():
             written: the next instruction's first byte (A9, LDA #) still comes from the first part, its second byte from the
             other: 75 = BB. 76: what 9000 says afterwards, BB
       9300  runs in a loop until HDMA has switched; only the other part's loop has an end: 77 = BB; then 78 = BB
+      9400  as 9100, but through the registers' other place, 80:2220: 7A = BB
+    The DMA is transfer 7, the HDMA transfer 0: whoever looks for them must look at all eight.
     7E:0079 is AA again when all is back in place, and from then on compiled code may run again."""
     r = begin()
 
@@ -548,7 +551,8 @@ def sa1move():
         r.put(0x22, 0x00, 0x90, 0xC0, 0xA5, 0x70, 0x85, to)                    # JSL C0:9000, LDA 70, STA to
     part(0x71), r.set(0x2220, 0x01), part(0x72), r.set(0x2220, 0x00), part(0x73)
     r.put(0x22, 0x00, 0x91, 0xC0), r.set(0x2220, 0x00)
-    from_b_bus(r, 0x01, 0x2220)
+    r.put(0x22, 0x00, 0x94, 0xC0), r.set(0x2220, 0x00)
+    from_b_bus(r, 0x01, 0x2220, 7)
     r.put(0x22, 0x00, 0x92, 0xC0), part(0x76), r.set(0x2220, 0x00)
     from_b_bus(r, 0x01, 0x2220, hdma=True)
     r.set(0x420C, 0x01)
@@ -560,10 +564,32 @@ def sa1move():
 MOVED = [(0x100000 * k + at, code) for k, v in enumerate((0xAA, 0xBB)) for at, code in (
     (0x9000, [0xA9, v, 0x85, 0x70, 0x6B]),                                     # LDA #v, STA 70, RTL
     (0x9100, [0xA9, 0x01, 0x8D, 0x20, 0x22, 0xA9, v, 0x85, 0x74, 0x6B]),       # LDA #1, STA 2220, LDA #v, STA 74, RTL
-    (0x9200, [0xA9, 0x01, 0x8D, 0x0B, 0x42, (0xA9, 0xA2)[k], v, 0x85, 0x75, 0x6B]),     # LDA #1, STA 420B, LDA #v (or LDX #), STA 75, RTL
+    (0x9400, [0xA9, 0x01, 0x8F, 0x20, 0x22, 0x80, 0xA9, v, 0x85, 0x7A, 0x6B]), # LDA #1, STA 80:2220, LDA #v, STA 7A, RTL
+    (0x9200, [0xA9, 0x80, 0x8D, 0x0B, 0x42, (0xA9, 0xA2)[k], v, 0x85, 0x75, 0x6B]),     # LDA #80, STA 420B, LDA #v (or LDX #), STA 75, RTL
     (0x9300, [0xEA, 0xEA, 0x80, (0xFC, 0x02)[k], 0xDB, 0xDB, 0xA9, v, 0x85, 0x77, 0x6B]))]        # NOP, NOP, BRA back (or on)
 
 SIZE_BANKS = (0xC0, 0xC8, 0xD0, 0xD8, 0xE0, 0xE8, 0xF0, 0xF8, 0x01, 0x11, 0x21, 0x31, 0x81, 0x91, 0xA1, 0xB1, 0x51, 0x61, 0x71)
+
+
+def usual(title, **chip):
+    """What games with a chip do all the time, and what must not keep compiled code out: transfers from the A bus to the B bus.
+    HDMA (transfer 1) gives the picture chip a colour in every line of every picture, and in each turn of the loop transfer 0
+    copies 16 bytes of the program (at 9040) to 7E:1800. BothWays() asks for compiled functions while they run."""
+    r = begin()
+    here = r.at
+    r.to(0x9040).put(*(0x51 + 7 * k for k in range(16)))
+    r.to(0x9100).put(0x7F, 0x21, 0x7F, 0x22, 0x00)          # HDMA's table: 127 lines, 127 lines, the end
+    r.to(here)
+    for k, b in enumerate((0x00, 0x32, 0x00, 0x91, 0x00)):
+        r.set(0x4310 + k, b)
+    for k, b in enumerate((0x00, 0x80, 0x40, 0x90, 0x00)):
+        r.set(0x4300 + k, b)
+    r.put("=blank", 0xAD, 0x12, 0x42, 0x30, "~blank")
+    r.set(0x420C, 0x02), r.set(0x2100, 0x0F), r.set(0x4200, 0x81)
+    r.put("=loop")
+    r.set(0x4302, 0x40), r.set(0x4305, 16), r.set(0x4306, 0), r.set(0x2181, 0x00), r.set(0x2182, 0x18), r.set(0x2183, 0), r.set(0x420B, 1)
+    r.put(0xCB, 0xE6, 0x16, 0x80, "~loop")                  # WAI, INC 16, BRA loop
+    return end(r, title, **chip)
 
 
 def sa1size():
@@ -691,8 +717,10 @@ def main():
     for name, rom, sounds in (("picture", picture([tone()]), [tone()]), ("silent", picture([]), []), ("talk", talk(), [answer()]),
                               ("twice", picture([tone(0x20), tone()]), [tone(0x20), tone()]),
                               ("lost", picture([bytes([0x5F, 0xC5, 0xFF])]), []), ("superfx", superfx(), []), ("fxrom", fxrom(), []),
-                              ("fxromdma", fxrom("dma"), []), ("fxromhdma", fxrom("hdma"), []), ("sa1", sa1(), []),
-                              ("sa1irq", sa1irq(), []), ("sa1dma", sa1dma(), []), ("sa1speed", sa1speed(), [])):
+                              ("fxromdma", fxrom("dma"), []), ("fxromhdma", fxrom("hdma", 5), []), ("sa1", sa1(), []),
+                              ("sa1irq", sa1irq(), []), ("sa1dma", sa1dma(), []), ("sa1speed", sa1speed(), []),
+                              ("usualsa1", usual("RECOMPARCH SA-1 USUAL", kind=0x35, wiring=0x23), []),
+                              ("usualfx", usual("RECOMPARCH FX USUAL", kind=0x15, chip_ram=5), [])):
         text.append(numbers(name + "_rom", rom))
         if sounds:
             text.append(numbers(name + "_sound", sounds[-1]))
