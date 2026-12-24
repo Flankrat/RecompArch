@@ -6,8 +6,8 @@
 
 The game: SRAM word 0 + 1 at every start; then in every picture (it sleeps in between) SRAM 4 = the buttons, 8 = a routine only an
 address in memory leads to (hidden from the recompiler); it counts how often a loop runs until the next picture's interrupt and shows
-that number as dots of tile 2 (so whoever is late or early by one round shows another picture); and, if the byte `busy` of the file is not 0, SRAM 10h to 7FFFh = the
-low byte of a counter. The picture: green, with the tile in the upper left corner red; without colours, black with a white one.
+that number as dots of tile 2 (so whoever is late or early by one round shows another picture); and, if SRAM 2 (which the test writes into the save) is 1, SRAM 10h to 7FFFh = the
+low byte of a counter; if 2, it saves as games do: 10h to 7FFFh over 8 pictures, then 56 without a change. With A and B held it hangs, without interrupts. The picture: green, with the tile in the upper left corner red; without colours, black with a white one.
 Channel 1 makes a tone. The cartridge has 32 KB of memory."""
 import sys
 from pathlib import Path
@@ -60,8 +60,8 @@ class Program:
 
 
 def cartridge(colour=True, upright=False, save_type=1, second=False):
-    """(the file, where its `busy` byte is, the hidden routine's line in the list of missed code)"""
-    p, hidden, busy = Program(), 0x4321, 0x2F000
+    """(the file, the hidden routine's line in the list of missed code)"""
+    p, hidden = Program(), 0x4321
     p.b(0xFA, 0xFC, 0xB8, word(0), 0x8E, 0xD8, 0x8E, 0xC0, 0x8E, 0xD0, 0xBC, word(0x2000))   # cli, cld, DS = ES = SS = 0, SP
     if colour:
         p.out8(0x60, 0x80)
@@ -93,6 +93,7 @@ def cartridge(colour=True, upright=False, save_type=1, second=False):
             p.b(0xC1, 0xE0, shift)
         p.b(0x0B, 0xD0)     # or dx, ax
     p.b(0x26, 0x89, 0x16, word(4))
+    p.b(0x81, 0xFA, word(0xC00), 0x75, 3, 0xFA, 0xEB, 0xFE)   # A and B and nothing else: cli, and round and round for ever
     p.b(0xFF, 0x1E, word(0x0500))   # call far [0500]
     p.b(0x26, 0xA3, word(8))
     p.b(0xB9, word(1000), 0xE2, 0xFE)   # some work: 1000 rounds of LOOP
@@ -100,9 +101,15 @@ def cartridge(colour=True, upright=False, save_type=1, second=False):
     p.label("count")
     p.b(0xFF, 0x06, word(0x0520), 0x80, 0x3E, word(0x0522), 0), p.jump(0x74, "count")   # inc word [0520] until the handler says so
     p.b(0xA1, word(0x0520), 0xA3, word(0x2020))
-    p.b(0x2E, 0x80, 0x3E, word(0xF000), 0), p.jump(0x74, "loop")
+    p.b(0x26, 0x80, 0x3E, word(2), 1, 0x74, 45)   # es:[2] is 1: below; 2: an eighth of the memory in a picture, 8 times, then 56 at rest
+    slot = len(p.code)
+    p.b(0x26, 0x80, 0x3E, word(2), 2, 0x75, 34, 0xFF, 0x06, word(0x0510), 0xA1, word(0x0510), 0x8B, 0xC8, 0x83, 0xE1, 0x3F, 0x83, 0xF9, 8, 0x73, 17)   # cx = the picture's place in 64
+    p.b(0xC1, 0xE8, 6, 0x8A, 0xE0, 0x69, 0xF9, word(4094), 0x83, 0xC7, 0x10, 0xB9, word(2047), 0xF3, 0xAB)   # ax = the round's number twice; di
+    p.b(0xE9, word(p.labels["loop"] - len(p.code) - 3))
+    assert len(p.code) - slot == 45
     p.b(0xFF, 0x06, word(0x0510), 0xA0, word(0x0510), 0x8A, 0xE0)   # ax = the counter's low byte twice
-    p.b(0xBF, word(0x10), 0xB9, word((0x8000 - 0x10) // 2), 0xF3, 0xAB), p.jump(0xEB, "loop")
+    p.b(0xBF, word(0x10), 0xB9, word((0x8000 - 0x10) // 2), 0xF3, 0xAB)
+    p.b(0xE9, word(p.labels["loop"] - len(p.code) - 3))
     rom = bytearray(b"\xFF" * 0x40000)
     base = 0x20000
     code = p.done()
@@ -112,10 +119,9 @@ def cartridge(colour=True, upright=False, save_type=1, second=False):
     rom[base + 0x400:base + 0x400 + len(handler)] = handler
     routine = bytes([0xB8, 0x34, 0x12, 0x05, 0x11, 0x11, 0xCB])   # ax = 1234h + 1111h; ret far
     rom[base + hidden:base + hidden + len(routine)] = routine
-    rom[busy] = 0
     rom[-16:] = b"\xEA" + word(0) + word(SEGMENT) + bytes([0, 1, int(colour), 1, 0, 1, save_type, 4 | int(upright), int(second), 0, 0])
     line = "v30mz rom %x %x" % (base + hidden | hidden >> 12 << 24, hidden >> 4 & 255)
-    return bytes(rom), busy, line
+    return bytes(rom), line
 
 
 def rules():
@@ -175,7 +181,7 @@ def rules():
 def main():
     if len(sys.argv) != 3 or sys.argv[1] in ("-h", "--help"):
         sys.exit(__doc__)
-    rom, busy, line = cartridge()
+    rom, line = cartridge()
     files, found = recompile.library(rom, "library", sys.argv[2])
     assert [Path(f).name for f in files] == ["library_008.c", "library_00F.c", "library_index.c"], files   # (cmake/ws.cmake names them)
     ruled, places = rules()
@@ -190,7 +196,6 @@ def main():
         rows = [i for i in range(0, len(data), 16) if data[i:i + 16] != b"\xFF" * 16]
         text.append("static const struct { uint32_t at; uint8_t b[16]; } %s[] = {" % name)
         text += ["    {0x%X, {%s}}," % (i, ",".join(map(str, data[i:i + 16]))) for i in rows] + ["};"]
-    text.append("static const uint32_t family_game_busy = 0x%X;" % busy)
     text.append('static const char family_game_hidden[] = "%s";' % line)
     Path(sys.argv[1]).write_text("\n".join(text) + "\n", encoding="utf-8", newline="\n")
     print("WonderSwan family test: " + found)
