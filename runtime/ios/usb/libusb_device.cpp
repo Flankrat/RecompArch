@@ -21,6 +21,7 @@
 
 #include <libusb.h>
 
+#include "real_portal.h"
 #include "usb_compat.h"
 
 namespace IOS::HLE::USB
@@ -151,11 +152,15 @@ bool LibusbDevice::Attach()
       ERROR_LOG_FMT(IOS_USB, "[{:04x}:{:04x}] Failed to open: {}", m_vid, m_pid,
                     LibusbUtils::ErrorWrap(ret));
       m_handle = nullptr;
+      RealPortal::OpenFailed(m_vid, m_pid);  // (tells the player what to do)
       return false;
     }
   }
   if (ClaimAllInterfaces(DEFAULT_CONFIG_NUM) < LIBUSB_SUCCESS)
+  {
+    RealPortal::OpenFailed(m_vid, m_pid);
     return false;
+  }
   m_device_attached = true;
   return true;
 }

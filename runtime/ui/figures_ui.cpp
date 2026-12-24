@@ -12,9 +12,13 @@
 #include <imgui.h>
 
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <format>
+#include <mutex>
+#include <thread>
 
 namespace fs = std::filesystem;
 
@@ -34,12 +38,20 @@ std::string s_skyError, s_infError;
 // position, of the figure that is on it, and the player's name for that one ("": none, its file's name shows)
 std::array<std::string, 9> s_infChosen, s_infId, s_infName;
 
-void EmulateSwitch(const char* label, bool& value, const char* help)
+void Save()
 {
-    if (ImGui::Checkbox(label, &value))
+    Config_Save();
+    HubGame_SettingsChanged();   // (the game plugs it in or out: ios/usb/usb_scanner.h)
+}
+
+void EmulateSwitch(const char* label, RealPortal::Toy toy, bool& value, const char* help)
+{
+    if (FiguresUI_RealRow(toy)) Save();
+    bool on = value;
+    if (ImGui::Checkbox(label, &on))
     {
-        Config_Save();
-        HubGame_SettingsChanged();   // (the game plugs it in or out: ios/usb/usb_scanner.h)
+        RealPortal::SetEmulated(toy, on, g_config.usbPassthroughDevices, value);
+        Save();
     }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", help);
 }
@@ -73,7 +85,7 @@ void DrawSkylanders(bool* open)
         ImGui::End();
         return;
     }
-    EmulateSwitch("Emulate Skylander Portal", g_config.usbSkylanderPortal,
+    EmulateSwitch("Emulate Skylander Portal", RealPortal::Toy::Skylanders, g_config.usbSkylanderPortal,
                   "A Skylanders Portal of Power plugged into the Wii (Dolphin's). A game that's playing takes it at once.");
     const bool running = HubGame_Running();
     ImGui::BeginDisabled(!g_config.usbSkylanderPortal || !running);
@@ -147,7 +159,7 @@ void DrawInfinity(bool* open)
         ImGui::End();
         return;
     }
-    EmulateSwitch("Emulate Infinity Base", g_config.usbInfinityBase,
+    EmulateSwitch("Emulate Infinity Base", RealPortal::Toy::Infinity, g_config.usbInfinityBase,
                   "A Disney Infinity Base plugged into the Wii (Dolphin's). A game that's playing takes it at once.");
     const bool running = HubGame_Running();
     ImGui::BeginDisabled(!g_config.usbInfinityBase || !running);
@@ -185,6 +197,63 @@ void DrawInfinity(bool* open)
     ImGui::End();
 }
 }   // namespace
+
+bool FiguresUI_RealRow(RealPortal::Toy toy)
+{
+    const bool sky = toy == RealPortal::Toy::Skylanders;
+    // looked for on a thread, every few seconds while a window shows this
+    static std::mutex lock;
+    static RealPortal::Found found[2];
+    static std::atomic<bool> looking[2];
+    static std::chrono::steady_clock::time_point next[2];
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= next[(int)toy] && !looking[(int)toy].exchange(true))
+    {
+        next[(int)toy] = now + std::chrono::seconds(3);
+        std::thread([toy] {
+            const RealPortal::Found f = RealPortal::Look(toy);
+            {
+                std::lock_guard g(lock);
+                found[(int)toy] = f;
+            }
+            looking[(int)toy] = false;
+        }).detach();
+    }
+    RealPortal::Found f;
+    {
+        std::lock_guard g(lock);
+        f = found[(int)toy];
+    }
+    std::string& devices = g_config.usbPassthroughDevices;
+    bool& emulated = sky ? g_config.usbSkylanderPortal : g_config.usbInfinityBase;
+    const bool used = RealPortal::InUse(toy, devices);
+    if (!used && !f.plugged) return false;
+
+    const char* what = sky ? "portal" : "base";
+    bool changed = false;
+    ImGui::PushID(RealPortal::Name(toy));
+    if (used)
+    {
+        ImGui::TextWrapped(emulated ? "Your real %s and the emulated one are both on. A game may mix them up: turn one of them off."
+                                    : "Wii games use your real %s, so the emulated one is off. While a game runs, other programs can't use it.",
+                           what);
+        if (!f.plugged) ImGui::TextDisabled("It isn't plugged in now.");
+    }
+    else ImGui::TextWrapped("A real %s is plugged in. If a Wii game uses it, the emulated one is turned off.", RealPortal::Name(toy));
+    if (ImGui::Button(std::format("{} the real {}", used ? "Stop using" : "Use", what).c_str()))
+    {
+        RealPortal::SetReal(toy, !used, devices, emulated);
+        changed = true;
+    }
+    const std::string advice = RealPortal::Advice(toy, f);
+    if (!advice.empty()) ImGui::TextWrapped("%s", advice.c_str());
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("RecompArch hasn't been tested with a real %s yet. See docs/portals.md.", what);
+    ImGui::PopStyleColor();
+    ImGui::Separator();
+    ImGui::PopID();
+    return changed;
+}
 
 void FiguresUI_Draw(bool* skylandersOpen, bool* infinityOpen)
 {

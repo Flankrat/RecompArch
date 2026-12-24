@@ -21,6 +21,7 @@
 #include "../input/wii_mapping.h"
 #include "mods_ui.h"
 #include "controllers_ui.h"
+#include "figures_ui.h"
 #include "camera_ui.h"
 #include "hub_game.h"
 #include "ui_console.h"
@@ -1053,8 +1054,17 @@ void UsbDeviceRows(SettingsHost host)
     auto whitelist = DolphinConfig::LoadUSBWhitelistFromString(c.usbPassthroughDevices);
     auto save = [&] {
         c.usbPassthroughDevices = DolphinConfig::SaveUSBWhitelistToString(whitelist);
+        // (a real portal or base takes the emulated one's place)
+        if (RealPortal::InUse(RealPortal::Toy::Skylanders, c.usbPassthroughDevices)) c.usbSkylanderPortal = false;
+        if (RealPortal::InUse(RealPortal::Toy::Infinity, c.usbPassthroughDevices)) c.usbInfinityBase = false;
         Changed(host, false);
     };
+    for (const auto toy : { RealPortal::Toy::Skylanders, RealPortal::Toy::Infinity })
+        if (FiguresUI_RealRow(toy))
+        {
+            Changed(host, false);
+            whitelist = DolphinConfig::LoadUSBWhitelistFromString(c.usbPassthroughDevices);
+        }
     if (whitelist.empty()) ImGui::TextDisabled("No devices.");
     for (const USBUtils::DeviceInfo& d : whitelist)
     {
@@ -1177,8 +1187,14 @@ void UsbMicRows(SettingsHost host)
 // (Dolphin's Tools > Emulated USB Devices: the figures themselves are in figures_ui.cpp)
 void ToyRows(SettingsHost host)
 {
-    Check(host, "Skylanders Portal", g_config.usbSkylanderPortal, false, "A Skylanders Portal is plugged in. The figures are placed on it in Tools > Skylanders Portal.");
-    Check(host, "Infinity Base", g_config.usbInfinityBase, false, "A Disney Infinity Base is plugged in. The figures are placed on it in Tools > Infinity Base.");
+    // (the emulated one takes a real one's place: ios/usb/real_portal.h)
+    auto toy = [&](RealPortal::Toy t, const char* label, bool& on, const char* help) {
+        if (!Check(host, label, on, false, help) || !on || !RealPortal::InUse(t, g_config.usbPassthroughDevices)) return;
+        RealPortal::SetEmulated(t, true, g_config.usbPassthroughDevices, on);
+        Changed(host, false);
+    };
+    toy(RealPortal::Toy::Skylanders, "Skylanders Portal", g_config.usbSkylanderPortal, "A Skylanders Portal is plugged in. The figures are placed on it in Tools > Skylanders Portal.");
+    toy(RealPortal::Toy::Infinity, "Infinity Base", g_config.usbInfinityBase, "A Disney Infinity Base is plugged in. The figures are placed on it in Tools > Infinity Base.");
 }
 
 void GbaRow(SettingsHost)

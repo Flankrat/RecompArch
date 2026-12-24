@@ -672,8 +672,10 @@ if(WIN32 OR LINUX)
                                                 RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
     # recomparch_figures_test: a player's own figure files on the emulated Skylanders portal and
-    # Disney Infinity base, with made-up files (tools/figures_test)
+    # Disney Infinity base, with made-up files, and the choice of a real one (tools/figures_test)
     add_executable(recomparch_figures_test tools/figures_test/main.cpp runtime/ios/usb/figures.cpp
+                                           runtime/ios/usb/real_portal.cpp
+                                           runtime/ios/usb/usb_utils.cpp
                                            runtime/ios/usb/figure_names.cpp
                                            runtime/ios/usb/usb_files.cpp runtime/ios/usb/usb_common.cpp
                                            runtime/ios/usb/emulated/skylander.cpp
@@ -686,6 +688,9 @@ if(WIN32 OR LINUX)
     else()
         target_compile_options(recomparch_figures_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
         target_link_options(recomparch_figures_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    if(WIN32)
+        target_link_libraries(recomparch_figures_test PRIVATE cfgmgr32)   # (USB device names: usb_utils.cpp)
     endif()
     set_target_properties(recomparch_figures_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
