@@ -25,6 +25,7 @@ fs::path GameFolder_Of(const GameInfo&) { return s_folder; }
 static RomConsole s_console{};
 static std::string s_setting;    // what the player's settings say for the console's compiledSetting
 const RomConsole* RomConsole_Of(const GameInfo*) { return &s_console; }
+fs::path Rom_ProgramFile(const fs::path& data) { return data / kRetroGameFile; }   // (a one-file game's; the others: rom_test)
 Config GameFolder_SettingsOf(const GameInfo&) { return {}; }
 std::string Config_Family(const Config&, const std::string& key) { return key == "test.compiled" ? s_setting : ""; }
 
