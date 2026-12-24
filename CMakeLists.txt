@@ -502,8 +502,8 @@ if(WIN32 OR LINUX)
                                               RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
     endforeach()
     # 3DS games (runtime/install/n3ds_plain.h, N3DS-KEYS-DESIGN.md): an encrypted .cxi, card image or package is stored
-    # as a plain .cxi at install with the player's 3DS key file. n3ds_crypto.cpp (AES and the key scrambler, ours) is built
-    # only with RECOMP_PLAYER_KEYS=ON. recomparch_n3ds_key_test (made-up values only) and its _off twin (as a build with
+    # as a plain .cxi at install with the player's 3DS key file. n3ds_crypto.cpp (AES modes over recomp_aes, and the key
+    # scrambler) is built only with RECOMP_PLAYER_KEYS=ON. recomparch_n3ds_key_test (made-up values only) and its _off twin (as a build with
     # RECOMP_PLAYER_KEYS=OFF has it: nothing decrypted, the neutral refusal) are built and run everywhere.
     foreach(t recomparch_n3ds_key_test recomparch_n3ds_key_test_off)
         add_executable(${t} tools/n3ds_key_test/main.cpp runtime/install/n3ds_plain.cpp runtime/n3ds/loader/n3ds_program.cpp
@@ -522,6 +522,7 @@ if(WIN32 OR LINUX)
     endforeach()
     if(RECOMP_PLAYER_KEYS)
         target_sources(recomparch_n3ds_key_test PRIVATE runtime/install/n3ds_crypto.cpp)
+        target_link_libraries(recomparch_n3ds_key_test PRIVATE recomp_aes)
         target_compile_definitions(recomparch_n3ds_key_test_off PRIVATE RECOMP_PLAYER_KEYS=0)
     endif()
     if(WIN32)

@@ -1,148 +1,30 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// AES-128 from FIPS-197 (byte by byte, clear rather than fast), CTR/CBC from NIST SP 800-38A, and the 3DS key
-// scrambler's formula (n3ds_crypto.h). Written by us; the S-box is computed from its definition, not copied.
+// CTR and CBC (NIST SP 800-38A) and the 3DS key scrambler's formula (n3ds_crypto.h), written by us. The AES block itself is
+// libkirk's public-domain Rijndael, the one copy the PSP's and the Vita's decryption use too (CMake: recomp_aes).
 #include "n3ds_crypto.h"
 
 #include <cstring>
+#include <new>
+
+extern "C" {
+#include "psp_decrypt/ext/libkirk/AES.h"
+}
 
 namespace n3ds_crypto
 {
-namespace
-{
-uint8_t Rotl8(uint8_t x, int n) { return (uint8_t)((x << n) | (x >> (8 - n))); }
-uint8_t XTime(uint8_t x) { return (uint8_t)((x << 1) ^ ((x & 0x80) ? 0x1B : 0)); }
-uint8_t Mul(uint8_t a, uint8_t b)
-{
-    uint8_t r = 0;
-    while (b)
-    {
-        if (b & 1) r ^= a;
-        a = XTime(a);
-        b >>= 1;
-    }
-    return r;
-}
-
-// The S-box and its inverse, from the definition (multiplicative inverse in GF(2^8), then the affine map)
-struct Boxes
-{
-    uint8_t s[256], inv[256];
-    uint8_t m9[256], m11[256], m13[256], m14[256];   // products for InvMixColumns, worked out once
-    Boxes()
-    {
-        for (int i = 0; i < 256; i++)
-        {
-            m9[i] = Mul((uint8_t)i, 9);
-            m11[i] = Mul((uint8_t)i, 11);
-            m13[i] = Mul((uint8_t)i, 13);
-            m14[i] = Mul((uint8_t)i, 14);
-        }
-        uint8_t p = 1, q = 1;
-        do
-        {
-            p = (uint8_t)(p ^ (p << 1) ^ ((p & 0x80) ? 0x1B : 0));   // p * 3
-            q ^= (uint8_t)(q << 1);                                   // q / 3
-            q ^= (uint8_t)(q << 2);
-            q ^= (uint8_t)(q << 4);
-            if (q & 0x80) q ^= 0x09;
-            s[p] = (uint8_t)(q ^ Rotl8(q, 1) ^ Rotl8(q, 2) ^ Rotl8(q, 3) ^ Rotl8(q, 4) ^ 0x63);
-        } while (p != 1);
-        s[0] = 0x63;
-        for (int i = 0; i < 256; i++) inv[s[i]] = (uint8_t)i;
-    }
-};
-const Boxes& Box()
-{
-    static const Boxes b;
-    return b;
-}
-}   // namespace
-
 void Wipe(void* p, size_t size)
 {
     volatile uint8_t* b = (volatile uint8_t*)p;
     while (size--) *b++ = 0;
 }
 
-Aes128::Aes128(const uint8_t key[16])
-{
-    const uint8_t* s = Box().s;
-    std::memcpy(m_round, key, 16);
-    uint8_t rcon = 1;
-    for (int i = 16; i < 176; i += 4)
-    {
-        uint8_t t[4] = { m_round[i - 4], m_round[i - 3], m_round[i - 2], m_round[i - 1] };
-        if (i % 16 == 0)
-        {
-            const uint8_t first = t[0];   // RotWord, SubWord, Rcon
-            t[0] = (uint8_t)(s[t[1]] ^ rcon);
-            t[1] = s[t[2]];
-            t[2] = s[t[3]];
-            t[3] = s[first];
-            rcon = XTime(rcon);
-        }
-        for (int j = 0; j < 4; j++) m_round[i + j] = (uint8_t)(m_round[i - 16 + j] ^ t[j]);
-    }
-}
+static_assert(sizeof(rijndael_ctx) <= Aes128::kContextSize && alignof(rijndael_ctx) <= 8, "room for the key schedule");
+static rijndael_ctx* Context(unsigned char* at) { return std::launder(reinterpret_cast<rijndael_ctx*>(at)); }
 
-Aes128::~Aes128() { Wipe(m_round, sizeof(m_round)); }
-
-void Aes128::Encrypt(const uint8_t in[16], uint8_t out[16]) const
-{
-    const uint8_t* s = Box().s;
-    uint8_t st[16], t[16];
-    for (int i = 0; i < 16; i++) st[i] = (uint8_t)(in[i] ^ m_round[i]);
-    for (int round = 1; round <= 10; round++)
-    {
-        // SubBytes and ShiftRows together: row r of column c comes from column c + r (state: st[r + 4c])
-        for (int c = 0; c < 4; c++)
-            for (int r = 0; r < 4; r++) t[r + 4 * c] = s[st[r + 4 * ((c + r) & 3)]];
-        if (round < 10)
-            for (int c = 0; c < 4; c++)   // MixColumns
-            {
-                const uint8_t a0 = t[4 * c], a1 = t[4 * c + 1], a2 = t[4 * c + 2], a3 = t[4 * c + 3];
-                st[4 * c] = (uint8_t)(XTime(a0) ^ XTime(a1) ^ a1 ^ a2 ^ a3);
-                st[4 * c + 1] = (uint8_t)(a0 ^ XTime(a1) ^ XTime(a2) ^ a2 ^ a3);
-                st[4 * c + 2] = (uint8_t)(a0 ^ a1 ^ XTime(a2) ^ XTime(a3) ^ a3);
-                st[4 * c + 3] = (uint8_t)(XTime(a0) ^ a0 ^ a1 ^ a2 ^ XTime(a3));
-            }
-        else
-            std::memcpy(st, t, 16);
-        for (int i = 0; i < 16; i++) st[i] ^= m_round[16 * round + i];
-    }
-    std::memcpy(out, st, 16);
-    Wipe(st, 16);
-    Wipe(t, 16);
-}
-
-void Aes128::Decrypt(const uint8_t in[16], uint8_t out[16]) const
-{
-    const Boxes& bx = Box();
-    const uint8_t* inv = bx.inv;
-    uint8_t st[16], t[16];
-    for (int i = 0; i < 16; i++) st[i] = (uint8_t)(in[i] ^ m_round[160 + i]);
-    for (int round = 9; round >= 0; round--)
-    {
-        // InvShiftRows and InvSubBytes: row r of column c goes back to column c + r
-        for (int c = 0; c < 4; c++)
-            for (int r = 0; r < 4; r++) t[r + 4 * ((c + r) & 3)] = inv[st[r + 4 * c]];
-        for (int i = 0; i < 16; i++) t[i] ^= m_round[16 * round + i];
-        if (round > 0)
-            for (int c = 0; c < 4; c++)   // InvMixColumns
-            {
-                const uint8_t a0 = t[4 * c], a1 = t[4 * c + 1], a2 = t[4 * c + 2], a3 = t[4 * c + 3];
-                st[4 * c] = (uint8_t)(bx.m14[a0] ^ bx.m11[a1] ^ bx.m13[a2] ^ bx.m9[a3]);
-                st[4 * c + 1] = (uint8_t)(bx.m9[a0] ^ bx.m14[a1] ^ bx.m11[a2] ^ bx.m13[a3]);
-                st[4 * c + 2] = (uint8_t)(bx.m13[a0] ^ bx.m9[a1] ^ bx.m14[a2] ^ bx.m11[a3]);
-                st[4 * c + 3] = (uint8_t)(bx.m11[a0] ^ bx.m13[a1] ^ bx.m9[a2] ^ bx.m14[a3]);
-            }
-        else
-            std::memcpy(st, t, 16);
-    }
-    std::memcpy(out, st, 16);
-    Wipe(st, 16);
-    Wipe(t, 16);
-}
+Aes128::Aes128(const uint8_t key[16]) { rijndael_set_key(new (m_context) rijndael_ctx, key, 128); }
+Aes128::~Aes128() { Wipe(m_context, sizeof(m_context)); }
+void Aes128::Encrypt(const uint8_t in[16], uint8_t out[16]) const { rijndael_encrypt(Context(m_context), in, out); }
+void Aes128::Decrypt(const uint8_t in[16], uint8_t out[16]) const { rijndael_decrypt(Context(m_context), in, out); }
 
 // ctr + n as 128-bit big-endian numbers
 static void AddCounter(const uint8_t ctr[16], uint64_t n, uint8_t out[16])
@@ -160,18 +42,27 @@ static void AddCounter(const uint8_t ctr[16], uint64_t n, uint8_t out[16])
 void CtrXor(const Aes128& aes, const uint8_t ctr[16], uint64_t offset, uint8_t* data, size_t size)
 {
     uint8_t c[16], stream[16];
-    uint64_t block = offset / 16;
+    AddCounter(ctr, offset / 16, c);
     size_t skip = (size_t)(offset % 16);
     while (size)
     {
-        AddCounter(ctr, block, c);
         aes.Encrypt(c, stream);
         const size_t take = size < 16 - skip ? size : 16 - skip;
-        for (size_t i = 0; i < take; i++) data[i] ^= stream[skip + i];
+        if (take == 16)   // (nearly all of a game: two 8-byte steps)
+        {
+            uint64_t d[2], s[2];
+            std::memcpy(d, data, 16);
+            std::memcpy(s, stream, 16);
+            d[0] ^= s[0];
+            d[1] ^= s[1];
+            std::memcpy(data, d, 16);
+        }
+        else
+            for (size_t i = 0; i < take; i++) data[i] ^= stream[skip + i];
         data += take;
         size -= take;
         skip = 0;
-        block++;
+        for (int i = 15; i >= 0 && ++c[i] == 0; i--) {}   // the next counter
     }
     Wipe(stream, 16);
 }

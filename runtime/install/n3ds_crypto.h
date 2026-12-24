@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-// The building blocks of the 3DS key module (n3ds_plain.h), written by us from public standards and holding no value:
-//   AES-128 (FIPS-197), its CTR and CBC modes (NIST SP 800-38A),
+// The building blocks of the 3DS key module (n3ds_plain.h), holding no value:
+//   AES-128 (libkirk's public-domain Rijndael, shared with the PSP and the Vita), its CTR and CBC modes (NIST SP 800-38A),
 //   the 3DS's key scrambler: normal key = ((key X <<< 2) ^ key Y) + C, then <<< 87, all three 128-bit big-endian
 //   numbers (the formula as public pages describe the console's key slots; X, Y and C come from the player's file).
 // Only built with RECOMP_PLAYER_KEYS (CMake leaves the file out otherwise).
@@ -16,6 +16,7 @@ void Wipe(void* p, size_t size);
 class Aes128
 {
 public:
+    static constexpr size_t kContextSize = 512;
     explicit Aes128(const uint8_t key[16]);
     ~Aes128();   // wipes the round keys
     Aes128(const Aes128&) = delete;
@@ -24,7 +25,7 @@ public:
     void Decrypt(const uint8_t in[16], uint8_t out[16]) const;
 
 private:
-    uint8_t m_round[176];   // the 11 round keys, one after another
+    alignas(8) mutable unsigned char m_context[kContextSize];   // a rijndael_ctx (that header stays in the .cpp; it only reads it)
 };
 
 // CTR: XORs data with the key stream that starts at byte `offset` of the stream whose first counter is ctr (a 128-bit
