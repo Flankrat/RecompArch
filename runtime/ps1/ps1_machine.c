@@ -215,7 +215,7 @@ static uint32_t bus_read(int32_t* ts, uint32_t A, unsigned size)
         *ts += 3;
         return ram_read(MainRAM, A & psx_main_ram_mask, size);
     }
-    if (A >= 0x1FC00000 && A <= 0x1FC7FFFF) return ram_read(BIOSROM, A & 0x7FFFF, size); /* (empty) */
+    if (A >= 0x1FC00000 && A <= 0x1FC7FFFF) return ram_read(BIOSROM, A & 0x7FFFF, size); /* (empty without a player's BIOS) */
     catch_up(*ts);
     if (A >= 0x1F801C00 && A <= 0x1F801FFF)
     {
@@ -341,6 +341,8 @@ int ps1_machine_open(bool pal)
     power();
     return 1;
 }
+void ps1_machine_bios(const uint8_t* bios) { memcpy(BIOSROM->data8, bios, 0x80000); }
+uint32_t ps1_machine_interrupts(void) { return IRQ_Read(0x1F801070) << 16 | (IRQ_Read(0x1F801074) & 0xFFFF); }
 struct CDAccess* ps1_machine_own_disc(void)
 {
     struct CDAccess* d = own_disc;
@@ -364,6 +366,11 @@ int ps1_machine_disc(const char* path, const char* region)
     if (region) memcpy(disc_region, region, 4);
     PS_CDC_SetDisc(PSX_CDC, false, disc, region ? (const char*)disc_region : NULL);
     return 1;
+}
+void ps1_machine_disc_was_in(bool ready)
+{
+    PSX_CDC->DiscChanged = false;
+    if (ready) PSX_CDC->DiscStartupDelay = 0;
 }
 int ps1_machine_disc_ready(void) { return !disc || PSX_CDC->DiscStartupDelay <= 0; }
 int ps1_machine_disc_sector(uint32_t sector, uint8_t* data) { return disc && CDIF_ReadSector(disc, data, sector, 1) != 0; }

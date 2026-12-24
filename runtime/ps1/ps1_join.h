@@ -148,6 +148,8 @@ void ps1_join_start(uint32_t pc)
     BDBT = 0;
 }
 
+uint32_t ps1_join_pc(void) { return BACKED_PC; }
+
 /* Compiled code left with a load on its way: one in the slot of `jr`, or of a call to a function nobody has looked at yet.
  * Where compiled code goes on and its first instruction doesn't name the register, the value can land at once. Without this
  * the interpreter would take over, and keep the rest of the block; and a function that is only ever called with a load in the

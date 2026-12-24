@@ -47,6 +47,19 @@ enum { STATUS = 12, CAUSE = 13, EPC = 14 };
 #define INTERRUPT_STACK 0x8000FF00u
 /* What lies at the system's entries: a branch to itself. The interpreter hands over after every instruction, so nothing
  * there runs while the system is asked first (ps1_join.h); and where it isn't, nobody runs past an entry. */
+/* The lists of the system's functions, for programs that look into them (nocash's document, "BIOS Patches": B(56h) and B(57h) give the
+ * addresses of two; the one for A lies at 200h on every console). Each entry leads to three instructions that make the call. What a
+ * program puts into a list itself is called in our function's place. Games also write over the console's own code, counted from
+ * C(06h) and B(5Bh): those two have room behind them, where nothing runs and nothing of ours lies. Bit 8 of a call's number: it comes
+ * from our entry, so the list isn't asked again (a program's own function may go on to the one it replaced). */
+#define TABLE_A 0x80000200u
+#define TABLE_B 0x80000600u
+#define TABLE_C 0x80000800u
+#define ENTRIES_AT 0x80002000u
+#define EXCEPTION_HANDLER 0x80003800u /* C(06h) */
+#define EARLY_CARD 0x80003900u        /* what its instructions at +70h name: a handler that games write to at +28h */
+#define PAD_FUNCTION 0x80004000u      /* B(5Bh): written to up to +1988h */
+enum { CALLS_A = 0xC0, CALLS_B = 0x5E, CALLS_C = 0x1D, FROM_ENTRY = 0x100 };
 #define STAY 0x1000FFFFu
 #define NOT_SAID 2u
 
@@ -481,9 +494,35 @@ static int call_b(MipsState* s, uint32_t n)
     case 0x3B: return call_a(s, 0x09);
     case 0x3D: return call_a(s, 0x3C);
     case 0x3F: return call_a(s, 0x3E);
+    case 0x56: REG(V0) = TABLE_C; return 1;
+    case 0x57: REG(V0) = TABLE_B; return 1;
     case 0x5B: REG(V0) = sys.clear_pad; sys.clear_pad = a != 0; return 1;
     }
     return 0;
+}
+static const uint32_t TABLES[3] = { TABLE_A, TABLE_B, TABLE_C }, CALLS[3] = { CALLS_A, CALLS_B, CALLS_C };
+static uint32_t entry_of(uint32_t table, uint32_t n)
+{
+    if (table == 1 && n == 0x5B) return PAD_FUNCTION;
+    if (table == 2 && n == 0x06) return EXCEPTION_HANDLER;
+    return ENTRIES_AT + 16 * (n + (table > 0 ? CALLS_A : 0) + (table > 1 ? CALLS_B : 0));
+}
+static void make_tables(MipsState* s)
+{
+    static const uint32_t CALLED[] = { 0x7A0, 0x884, 0x894 }; /* (SetPadOutput and the two for the pads' flag: games call them there) */
+    uint32_t table, n, at;
+    for (table = 0; table < 3; table++)
+        for (n = 0; n < CALLS[table]; n++)
+        {
+            at = entry_of(table, n);
+            put32(s, TABLES[table] + 4 * n, at);
+            put32(s, at, 0x240A0000u | (0xA0 + 0x10 * table)); /* li t2,A0h; jr t2; li t1,n */
+            put32(s, at + 4, 0x01400008u);
+            put32(s, at + 8, 0x24090000u | FROM_ENTRY | n);
+        }
+    for (n = 0; n < 3; n++) put32(s, PAD_FUNCTION + CALLED[n], 0x03E00008u); /* jr ra */
+    put32(s, EXCEPTION_HANDLER + 0x70, 0x3C020000u | (EARLY_CARD >> 16)); /* lui v0; addiu v0: the address in their lower halves */
+    put32(s, EXCEPTION_HANDLER + 0x74, 0x24420000u | (EARLY_CARD & 0xFFFF));
 }
 static int call_c(MipsState* s, uint32_t n)
 {
@@ -669,6 +708,12 @@ int ps1_system(MipsState* s)
     default: return 0;
     }
     n = REG(9) & 0xFF;
+    if (!(REG(9) & FROM_ENTRY) && n < CALLS[table])
+    {
+        const uint32_t to = get32(s, TABLES[table] + 4 * n);
+        /* the program's own (a list that it has only written over leads nowhere: then it's ours) */
+        if (to != entry_of(table, n) && to && !(to & 3) && PS1_IS_RAM(to)) { s->pc = to; s->cycles += 10; return 1; }
+    }
     done = table == 0 ? call_a(s, n) : table == 1 ? call_b(s, n) : call_c(s, n);
     if (!done) done = ps1_disc_call(s, table, n);
     if (!done) done = ps1_cards_call(s, table, n);
@@ -686,6 +731,7 @@ void ps1_system_start(MipsState* s, void (*text)(char))
     ps1_cards_start();
     ps1_disc_start();
     for (i = 0; i < 8; i++) { put32(s, ENTRIES[i], STAY); put32(s, ENTRIES[i] + 4, 0); }
+    make_tables(s);
     sys.threads[0].status = 2;
     sys.random = 1;
     sys.irq.stage = 6;
@@ -695,5 +741,8 @@ void ps1_system_start(MipsState* s, void (*text)(char))
     s->cop0[STATUS] = 0x40000000u;
     io_write(s, 0xFFFE0130u, 0x1E988u, 4); /* instruction cache on */
     io_write(s, 0x1F801060, 0x0B88, 4);
+    /* the three timers count from the start: the system sets their mode to 0 (free, by the clock). Until something is written there the
+     * core's stand still, and programs that measure with timer 2 without setting it wait for ever */
+    for (i = 0; i < 3; i++) { io_write(s, 0x1F801104 + 16 * i, 0, 2); io_write(s, 0x1F801108 + 16 * i, 0, 2); io_write(s, 0x1F801100 + 16 * i, 0, 2); }
 }
 int ps1_system_unknown(unsigned table, unsigned n) { return unknown_calls[table][n >> 5 & 7] >> (n & 31) & 1; }

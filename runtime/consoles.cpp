@@ -57,7 +57,7 @@ const Row kRows[] = {
     // (install/rom_games.cpp has the same name and colour; no key)
     { AppInfo::kHasPlayStation,
       { "ps1", "PlayStation", "ps1", { 0.45f, 0.55f, 0.75f }, false, PlayerKey::Wii, "", "CUE, CHD, ISO, BIN, PSEXE, PS-EXE",
-        "None needed: RecompArch has its own version of the console's system" } },
+        "None for homebrew. Most bought games need a BIOS file" } },
     // (unfinished like the PlayStation above: its page, with the PS3 key file's row, shows with RECOMP_UNFINISHED_CONSOLES=1
     // until it plays a game's disc; no family settings yet, no GameTDB covers)
     { AppInfo::kHasPlayStation3,

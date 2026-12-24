@@ -39,7 +39,9 @@
 #include "report_send.h"
 #include "save_guard.h"
 #include "install/title_db.h"
+#include "install/player_bios.h"
 #include "install/player_key.h"
+#include "ps1/ps1_family.h"
 #include "install/xex_plain.h"
 #include <algorithm>
 #include <clocale>
@@ -309,6 +311,9 @@ int main(int argc, char** argv)
     // the player's key files (keys/): the same folder as before, except where the program's own is
     // read-only (an AppImage), where a key couldn't be kept
     PlayerKey_SetFolder(Platform_UserDir());
+#endif
+#ifndef __ANDROID__
+    Ps1Family_SetBiosSource(PlayerBios_Load);   // (the player's own PlayStation BIOS, if there is one; it lies with the keys)
 #endif
 
     // --send-report <folder> [note]: send a crash report and quit

@@ -21,6 +21,9 @@
 #include "../install/local_games.h"
 #include "../install/verify.h"
 #include "../install/key_setup.h"
+#include "../install/player_bios.h"
+#include "../disc/disc_image.h"
+#include "../ps1/ps1_boot.h"
 #include "../install/wii_key.h"
 #include "../install/xex_plain.h"
 #include "../log.h"
@@ -284,6 +287,12 @@ struct State
     // the key as typed (its own memory, not this struct's: a crash report's minidump holds the stacks)
     std::vector<char> keyText = std::vector<char>(96);
     std::string keyMsg;             // why the last key given wasn't taken
+    // Play on a PlayStation disc without a BIOS file (DrawBiosPrompt)
+    bool biosOpen = false;          // the question is to be opened
+    bool biosAsked = false;         // it was answered: the Play that follows doesn't ask again
+    bool biosNoMore = false;        // its tick
+    std::string biosMsg;            // why the last file wasn't taken
+    std::string biosTest;           // the scripted hub's answer ("skip", "never" or a file)
     // Tools > Save Manager (DrawSaveManager, save_import.h): whether it's open, the installed
     // games with how many saves each has, Dolphin's saves of them (GameCube, Wii), and what
     // the last import did. Looked up as it opens and after each import.
@@ -1109,6 +1118,75 @@ void DrawKeyPrompt(State& st, bool& play, const std::string& isoPath)
     }
     else if (cancel)
         st.keyImage.clear();
+}
+
+// The letters of the chosen game's disc, if it is a PlayStation one with the console maker's licence text (ps1/ps1_boot.h); ""
+// for everything else, homebrew too
+std::string BoughtPs1Disc(const State& st)
+{
+    const RomConsole* rom = UiRom();
+    if (!rom || std::strcmp(rom->console, "ps1")) return {};
+    const fs::path image = Rom_MainFile(st.data);
+    if (image.lexically_normal() == (st.data / kRetroGameFile).lexically_normal()) return {};   // (a program by itself)
+    std::string why;
+    const std::shared_ptr<DiscSource> disc = DiscImage_Open(image, &why);
+    return disc ? ps1_boot::RegionOf(*disc) : std::string();
+}
+// Whether Play has to wait for the question about a BIOS file; it is opened then
+bool AskForBios(State& st)
+{
+    if (std::exchange(st.biosAsked, false)) return false;
+    const GameRelease* rel = Release_Find(Release_InstalledId(st.data));
+    const Config c = rel && rel->gameInfo ? GameFolder_SettingsOf(*rel->gameInfo) : g_config;
+    if (!UiRom() || std::strcmp(UiRom()->console, "ps1") ||
+        !PlayerBios_Ask(BoughtPs1Disc(st), !PlayerBios_Have().empty(), Config_Family(c, "ps1.bios"), Config_Family(c, "ps1.ask_bios"))) return false;
+    LOG_INFO("launcher: this disc needs a PlayStation BIOS file more likely than not, and there is none: asking for one");
+    st.biosOpen = true;
+    st.biosNoMore = false;
+    st.biosMsg.clear();
+    return true;
+}
+// Play on a PlayStation disc and no BIOS file is there (install/player_bios.h): asks for one, then the game starts. The file is
+// checked and kept as from the key files' window; a wrong one says why, and the question stays
+void DrawBiosPrompt(State& st, bool& play)
+{
+    if (st.biosOpen)
+    {
+        ImGui::OpenPopup("PlayStation BIOS file###ps1biosask");
+        st.biosOpen = false;
+    }
+    ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 34, 0));
+    if (!ImGui::BeginPopupModal("PlayStation BIOS file###ps1biosask", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 33);
+    ImGui::TextWrapped("Most PlayStation games don't start without a PlayStation BIOS file, and you haven't added one yet. Choose the file (512 KB); it is only "
+                       "asked for once.");
+    if (!st.biosMsg.empty()) ImGui::TextColored(ImVec4(0.90f, 0.40f, 0.30f, 1), "%s", st.biosMsg.c_str());
+    bool go = false;
+    const std::string test = std::exchange(st.biosTest, {});
+    const bool testSkips = test == "skip" || test == "never";
+    st.biosNoMore |= test == "never";
+    if (ImGui::Button("Choose BIOS file...") || (!test.empty() && !testSkips))
+    {
+        st.biosMsg.clear();
+        fs::path file = fs::path(std::u8string(test.begin(), test.end()));
+        if (!test.empty() || Dialog_PickKeyFile(file, "Select your PlayStation BIOS file")) go = PlayerBios_Add(file, st.biosMsg);
+        LOG_INFO("launcher: BIOS file: {}", st.biosMsg);
+    }
+    ImGui::SetItemDefaultFocus();
+    ImGui::SameLine();
+    if (ImGui::Button("Play without it") || testSkips)
+    {
+        go = true;
+        // (a row of the PlayStation's settings, so it can be turned on again there; the chosen game's settings are in use)
+        if (st.biosNoMore && Config_SetFamily("ps1.ask_bios", "0")) Config_Save();
+    }
+    ImGui::SameLine();
+    const bool cancel = ImGui::Button("Cancel");
+    ImGui::Checkbox("Don't ask again for this game", &st.biosNoMore);
+    ImGui::PopTextWrapPos();
+    if (go || cancel) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+    if (go) st.biosAsked = play = true;
 }
 
 // Asks for the key an installed game's build or start said is missing (an Xbox 360 game that an
@@ -2431,6 +2509,43 @@ std::vector<KeySetupRow> KeyFileRows()
     return KeySetup_Rows(consoles);
 }
 
+// The row of the player's own PlayStation BIOS file (install/player_bios.h), in the key files' window and on the PlayStation's
+// page: it says what needs one. The player picks the file; nothing here looks for one
+void DrawBiosRow()
+{
+    static std::vector<PlayerBiosInfo> have;
+    static double lookedAt = -10;
+    static std::string said;
+    if (ImGui::GetTime() - lookedAt > 2)
+    {
+        have = PlayerBios_Have();
+        lookedAt = ImGui::GetTime();
+    }
+    ImGui::PushID("ps1bios");
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("PlayStation BIOS");
+    ImGui::SameLine();
+    ImGui::TextColored(have.empty() ? ImVec4(0.92f, 0.36f, 0.30f, 1) : ImVec4(0.45f, 0.80f, 0.40f, 1), "%s", have.empty() ? "No BIOS file" : "Has BIOS file");
+    if (!have.empty() && ImGui::IsItemHovered())
+    {
+        std::string names;
+        for (const PlayerBiosInfo& b : have) names += (names.empty() ? "" : "\n") + b.name;
+        ImGui::SetTooltip("%s", names.c_str());
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Add BIOS file..."))
+    {
+        said.clear();
+        if (fs::path file; Dialog_PickKeyFile(file, "Select your PlayStation BIOS file")) PlayerBios_Add(file, said);
+        lookedAt = -10;
+    }
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("%s", said.empty() ? "Not strictly required, but most bought PlayStation games need a PlayStation BIOS file to start. One for each region can be "
+                                            "added. Homebrew doesn't use it." : said.c_str());
+    ImGui::PopStyleColor();
+    ImGui::PopID();
+}
+
 // "Set up RecompArch - key files" (the first start's step 1, before the welcome window) and Settings >
 // Program > "Key files..." (KEYS-UI.md): every key file this program's consoles need, red "Missing key
 // file" / green "Has key file", a button per row that opens the one key prompt (DrawKeyPrompt, which
@@ -2504,6 +2619,7 @@ void DrawKeyFiles(State& st, bool& play, const std::string& isoPath)
         }
         ImGui::EndTable();
     }
+    if (AppInfo::kHasPlayStation) DrawBiosRow();
     ImGui::Spacing();
     if (ImGui::Button("Open keys folder") && !rows.empty())
     {
@@ -2946,6 +3062,7 @@ void DrawConsolePage(State& st, const ConsoleInfo& c, bool& toControllers)
         ImGui::TextUnformatted("BIOS, firmware and keys");
         ImGui::SameLine();
         ImGui::TextColored(ImVec4(0.45f, 0.80f, 0.40f, 1), "%s", c.noSystemFiles);
+        if (!std::strcmp(c.id, "ps1")) DrawBiosRow();
     }
     if (ImGui::Button("Controllers...")) toControllers = true;
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
@@ -4433,6 +4550,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         if (hub)
         {
             DrawProperties(st, play, isoPath, screenshotTabName, frames);
+            DrawBiosPrompt(st, play);
             DrawReportsWindow(st);
             DrawCredits(st);
             DrawFoundGames(st);
@@ -4499,6 +4617,9 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         }
         // Play while the last game still saves and ends: this one starts as soon as that is gone, if
         // it is still the chosen one then. (Play while a game plays: nothing, as before)
+        // (a PlayStation disc without a BIOS file: the question first, then Play again. A scripted hub, RECOMP_UI_HUBTEST, never waits
+        // for an answer, unless RECOMP_UI_BIOSASK=1 tests the question itself)
+        if (static const bool ask = !getenv("RECOMP_UI_HUBTEST") || getenv("RECOMP_UI_BIOSASK"); play && ask && hub && !HubGame_Running() && AskForBios(st)) play = false;
         if (!play) HubGame_DropPlay();
         else play = HubGame_Play(st.data, st.status == DataStatus::Ok && st.unplayableReason.empty() && !st.verifying && !Building(st)) != HubPlay::Drop;
         // (an Xbox 360 game an older version installed: its program is stored decrypted first,
@@ -4550,6 +4671,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             LOG_INFO("hub test: {}", w);
             if (w == "play") play = true;
             else if (w == "stop") HubGame_Stop();
+            else if (w.rfind("bios:", 0) == 0) st.biosTest = w.substr(5);   // (with RECOMP_UI_BIOSASK: the answer to its question)
             else if (w == "reset") HubGame_Reset();
             else if (w == "quit") s_quit = true;
             else if (w == "shot") hubShotNow = true;

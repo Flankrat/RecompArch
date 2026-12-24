@@ -19,7 +19,8 @@ frontend. The commit id is a checksum of the whole tree, so what arrives is what
                                 ended also where its link leads out of memory, 0006 lets the DMA wait
                                 within a block while that FIFO is full, 0007 lets the disc drive take a
                                 disc that RecompArch's own reader has open, and mends the checksums of
-                                the sectors it makes whole
+                                the sectors it makes whole, 0008 lets the controllers' port take in a
+                                byte with the first one that goes out
 
 Twelve files are not fetched because nobody wrote "or any later version" for them (NOT_TAKEN below): libretro's people made
 them new, without a notice, and the repository only holds the text of GPL 2. Where the core includes one, 0002 has a file of

@@ -48,5 +48,7 @@ struct Ps1Image
 bool Ps1Image_Recognise(DiscSource& disc);
 // Opens an image of one. Never throws.
 std::unique_ptr<Ps1Image> Ps1Image_Open(const std::filesystem::path& path, std::string& error);
+// How many sectors consoles have read off discs since the program started, for the log
+uint64_t Ps1Image_SectorsRead();
 // The same with an image that is open already
 std::unique_ptr<Ps1Image> Ps1Image_Of(std::shared_ptr<DiscSource> disc, std::string& error);

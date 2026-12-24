@@ -10,6 +10,7 @@
 #include "ps1/ps1_family.h"
 #include "retro/retro_family.h"
 #include "../test_harness/run_folder.h"
+#include "make_ps1_bios.h"
 #include "make_ps1_disc.h"
 
 extern "C"
@@ -49,6 +50,8 @@ struct Hub
     fs::path game;
     uint32_t buttons = 0;
     bool two = false;   // (the setting for a second memory card)
+    bool never = false; // (the setting "Use my BIOS file")
+    std::vector<uint8_t> bios;   // the player's file; empty: none
     uint64_t pictures = 0, sound = 0, loud = 0;
     uint32_t rate = 0, w = 0, h = 0;
     std::vector<uint32_t> last;
@@ -68,7 +71,7 @@ int Path(const RaHost*, RaPathKind kind, char* out, size_t n)
     std::snprintf(out, n, "%s", Utf8(p).c_str());
     return RA_OK;
 }
-const char* Setting(const RaHost*, const char* key) { return !std::strcmp(key, "ps1.card2") ? (s_hub.two ? "1" : "0") : nullptr; }
+const char* Setting(const RaHost*, const char* key) { return !std::strcmp(key, "ps1.bios") ? (s_hub.never ? "never" : "auto") : !std::strcmp(key, "ps1.card2") ? (s_hub.two ? "1" : "0") : nullptr; }
 int Present(const RaHost*, const RaFrame* f)
 {
     std::lock_guard g(s_hub.lock);
@@ -460,6 +463,82 @@ void Fast(bool on)
 #endif
 }
 
+// The player's own BIOS file, with a made-up one (make_ps1_bios.h): which way a disc starts, and what the log says
+void WithBios(const fs::path& root)
+{
+    using namespace make_ps1_disc;
+    const std::string licence = "          Licensed  by          Sony Computer Entertainment Amer  ica ";
+    s_hub.two = false;
+    s_hub.game = root;
+    const fs::path install = root / "game", image = install / "image" / "painter.iso", program = install / "image" / "free.iso";
+    const auto put = [&](const fs::path& to, const std::string& text) {
+        Data iso;
+        for (const Data& s : Volume({ { "SYSTEM.CNF", Text("BOOT = cdrom:\\PAINT.EXE;1") }, { "PAINT.EXE", make_ps1_bios::Painter(0x2040F8) } }, text)) Add(iso, s);
+        Write(to, iso);
+    };
+    put(image, licence);
+    put(program, "");
+    Ps1Family_SetBiosSource([](const std::string& letters, std::vector<uint8_t>& bios, std::string& said) {
+        if (s_hub.bios.empty()) return false;
+        bios = s_hub.bios;
+        said = "the test's file for " + letters;
+        return true;
+    });
+    // (the program is the disc's second file: its header in sector 21, the rest in 22)
+    const std::vector<uint8_t> good = make_ps1_bios::Bios(22, 1), stuck = make_ps1_bios::Bios(22, 1, true);
+    const auto play = [&](const fs::path& disc, bool reset) {
+        s_hub.log.clear();
+        s_hub.last.clear();
+        Session s;
+        if (!s.Open(install, "", disc)) return false;
+        s.Start();
+        bool ok = WaitPictures(650);
+        if (reset) ok = ok && s.family->reset(s.game) == RA_OK && WaitPictures(650);
+        s.Stop();
+        return ok;
+    };
+    // (the picture is 350 wide, 320 of them the program's; the rest is black)
+    const auto painted = [] {
+        size_t points = 0;
+        uint32_t colour = 0;
+        for (const uint32_t v : s_hub.last)
+            if (v & 0xFFFFFF) points += !points || v == colour, colour = v;
+        return points == 320 * 240;
+    };
+    const auto said = [](const char* text) { return s_hub.log.find(text) != std::string::npos; };
+    Fast(true);
+    s_hub.bios = good;
+    Check(play(image, false) && painted() && said("starts with the test's file for SCEA") && said("the player's BIOS, the processor is in the program, the picture is there"), "a disc starts through the player's BIOS");
+    Check(play(image, true) && painted(), "and again after a reset");
+    s_hub.bios = stuck;
+    Check(play(image, false) && !painted() && said("the player's BIOS, the processor is in the BIOS, the picture is black, 0 sectors read"), "one that hangs: the log says where");
+    s_hub.never = true;
+    Check(play(image, false) && painted() && !said("test's file") && said("RecompArch's own system"), "Never: our own system starts the disc");
+    s_hub.never = false;
+    // (our own system's lists of its functions)
+    s_hub.bios.clear();
+    {
+        const fs::path lists = install / "image" / "lists.iso";
+        Data iso;
+        for (const Data& s : Volume({ { "SYSTEM.CNF", Text("BOOT = cdrom:\\LISTS.EXE;1") }, { "LISTS.EXE", make_ps1_bios::Lists() } }, licence)) Add(iso, s);
+        Write(lists, iso);
+        Check(play(lists, false) && painted(), "a program can read, call, replace and write over the system's functions through their lists");
+    }
+    s_hub.bios = stuck;
+    Check(play(program, false) && painted() && said("no licence text") && said("RecompArch's own system"), "homebrew's discs never use it");
+    s_hub.bios.resize(1000);
+    Check(play(image, false) && painted() && said("RecompArch's own system"), "a file of a wrong size isn't used");
+    s_hub.bios = std::vector<uint8_t>(512 * 1024, 0xFF);
+    Check(play(image, false) && !painted(), "one with nothing but FFh doesn't end the program");
+    std::mt19937 random(7);
+    for (auto& b : s_hub.bios) b = (uint8_t)random();
+    Check(play(image, false), "nor does one of random bytes");
+    s_hub.bios.clear();
+    Check(play(image, false) && painted() && said("RecompArch's own system"), "without a file our own system starts the disc");
+    Ps1Family_SetBiosSource(nullptr);
+    Fast(false);
+}
+
 // This program a second time: plays what lies in the current folder until it is ended. The folder's name says which slot it is about
 int PlayOn()
 {
@@ -609,6 +688,12 @@ void CardsWhole(const fs::path& root)
 int main(int argc, char** argv)
 {
     if (argc == 2 && !std::strcmp(argv[1], "--saves")) return PlayOn();
+    if (argc == 2 && !std::strcmp(argv[1], "--bios"))   // (only the part about the player's BIOS file)
+    {
+        WithBios(NewRunFolder("recomparch_ps1_bios") / "Painter");
+        std::printf("%d checks, %d failed\n", s_checks, s_failed);
+        return s_failed ? 1 : 0;
+    }
     const char *play = nullptr, *library = "", *shot = nullptr;
     int pictures = 600;
     for (int i = 1; i + 1 < argc; i += 2)
@@ -627,6 +712,7 @@ int main(int argc, char** argv)
     if (play) return Play(play, library, pictures, shot);
     Family();
     CardsWhole(NewRunFolder("recomparch_ps1_cards"));
+    WithBios(NewRunFolder("recomparch_ps1_bios") / "Painter");
     std::printf("%d checks, %d failed\n", s_checks, s_failed);
     return s_failed ? 1 : 0;
 }
