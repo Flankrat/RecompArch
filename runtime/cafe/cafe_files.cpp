@@ -572,6 +572,17 @@ void AnswerThread(PPCContext& __restrict, uint8_t* __restrict)
 }
 
 bool HasCard() { return !s_card.empty(); }
+void MakeSaveFolder(const char* name)
+{
+    if (s_save.empty()) return;
+    // (by the thread that does all work with files: the game may have removed that folder a moment ago)
+    HostWork(Espresso::CORE_CLOCK / 1000, [name] {
+        const fs::path folder = PathFromUtf8(s_save) / name;
+        std::error_code e;
+        fs::create_directories(folder, e);
+        if (!e) unfinished::MadeFolder(folder);
+    });
+}
 void InitializeFiles(const std::string& contentFolder, const std::string& saveFolder, const std::string& cardFolder)
 {
     s_content = contentFolder;

@@ -1281,6 +1281,51 @@ class FamilyTest(unittest.TestCase):
         self.assertNotEqual(by_name['WPADGetStatus'], '0')           # (there is no such controller)
         self.assertGreaterEqual(int(by_name['Connect__Q2_2nn2acFv'], 16), 1 << 31)      # (a failure: there is no network)
 
+    def test_the_player_and_the_players_saves(self):
+        shutil.rmtree(os.path.join(self.here, 'saves'), ignore_errors=True)
+        here = ('client a', 'block a')
+
+        def write(slot, path, content, size):
+            return [('nn_save', 'SAVEOpenFile', *here, slot, path, 'mode', 'file a', 0), ('coreinit', 'FSWriteFile', *here, content, 1, size, '*', 0, 0),
+                    ('coreinit', 'FSCloseFile', *here, '*', 0)]
+        calls = [('nn_save', 'SAVEInit'), ('nn_save', 'SAVEInitSaveDir', 1), ('nn_save', 'SAVEInitSaveDir', 255), ('nn_save', 'SAVEInitSaveDir', 5),
+                 ('nn_act', 'GetMii__Q2_2nn3actFP12FFLStoreData', 'mii'), *write(1, 'one', 'mii', 96), *write(255, 'one', 'mii', 4), *write(255, 'two', 'mii', 8),
+                 ('nn_save', 'SAVERename', *here, 1, 'one', 'two', 0), ('nn_save', 'SAVERemove', *here, 255, 'one', 0),
+                 ('nn_save', 'SAVEOpenFile', *here, 5, 'one', 'mode', 'file a', 0),
+                 ('nn_save', 'SAVEOpenFile', *here, 1, 'long', 'mode', 'file a', 0),
+                 ('nn_act', 'GetSlotNo__Q2_2nn3actFv'), ('nn_act', 'GetPersistentId__Q2_2nn3actFv'), ('nn_act', 'IsSlotOccupied__Q2_2nn3actFUc', 2),
+                 ('nn_act', 'IsNetworkAccount__Q2_2nn3actFv'), ('nn_act', 'AcquireNexServiceToken__Q2_2nn3actFP26ACTNexAuthenticationResultUi', 'out', 0),
+                 ('nn_act', 'GetMiiName__Q2_2nn3actFPw', 'out'), ('hex', 'out'), ('nn_aoc', 'AOC_ListTitle', 'out'), ('hex', 'out'),
+                 ('nn_save', 'SAVEGetSharedDataTitlePath', 0x0005001B, 0x10056000, 'one', 'out', 64), ('say', 'out'),
+                 ('nn_save', 'SAVEGetSharedDataTitlePath', 0x0005001B, 0x10056000, 'one', 'out', 20)]
+        said, told, lines = self.answers('player', calls, one='one.sav', two='two.sav', long='x' * 700, mode='w', mii=b'\0' * 96, out=b'\xFF' * 64)
+        self.assertEqual(told, [], lines)
+
+        def each(name):
+            return [line.split()[-1] for line in said if line.startswith(name)]
+        self.assertEqual(each('SAVEInitSaveDir'), ['0', '0', 'fffffffa'])                                # (not found)
+        self.assertEqual(each('SAVEOpenFile'), ['0', '0', '0', 'fffffffa', 'fffffc00'], lines)
+        self.assertEqual(each('FSWriteFile'), ['60', '4', '8'])
+        self.assertEqual(each('SAVERe'), ['0', '0'])
+        self.assertEqual([each(name)[0] for name in ('GetSlotNo', 'GetPersistentId', 'IsSlotOccupied', 'IsNetworkAccount', 'AcquireNex')],
+                         ['1', '80000001', '0', '0', 'a0700001'])
+        self.assertEqual(each('out '), ['50006c', '0'])                                                  # ("Pl")
+        self.assertIn('/vol/storage_mlc01/sys/title/0005001b/10056000/content/one.sav', said)
+        self.assertEqual(each('SAVEGetShared')[0], '0')
+        self.assertNotEqual(each('SAVEGetShared')[1], '0')                                               # (no room for it)
+        saves = os.path.join(self.here, 'saves', 'wiiu', 'save')
+        self.assertEqual(sorted(os.listdir(saves)), ['80000001', 'common'])
+        self.assertEqual([os.listdir(os.path.join(saves, player)) for player in ('80000001', 'common')], [['two.sav'], ['two.sav']])
+        # The Mii: its checksum is right when the whole of it, as one polynomial over two, leaves nothing by x^16 + x^12 + x^5 + 1
+        mii = self.saved(saves, '80000001/two.sav')
+        rest = int.from_bytes(mii, 'big')
+        for bit in range(8 * len(mii) - 1, 15, -1):
+            if rest >> bit & 1:
+                rest ^= 0x11021 << (bit - 16)
+        self.assertEqual((len(mii), rest), (96, 0))
+        self.assertTrue(any(mii))
+        self.assertEqual(mii[0x1A:0x2E].decode('utf-16-le').rstrip('\0'), 'Player')
+
     def test_why_a_game_failed_is_said(self):
         with open(os.path.join(self.here, 'fails.rpx'), 'wb') as out:
             out.write(failing_game_file())
