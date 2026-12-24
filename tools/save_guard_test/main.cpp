@@ -251,6 +251,11 @@ static void UntilInSave(const fs::path& game)
 {
     for (int i = 0; i < 20000 && Number(game) >= 0; i++) SleepMs(2);
 }
+static std::string CopyHeader(const fs::path& game)   // what the whole copy has
+{
+    const fs::path guard = game / "save_backups/guard";
+    return ReadText(guard / ReadText(guard / "current").substr(0, 1) / kHeader);
+}
 static bool Stopped(const fs::path& game, int& ms)   // what SaveGuard_Stop said, and how long it took
 {
     int whole = -1;
@@ -313,6 +318,8 @@ int main(int argc, char** argv)
         {
             const Process p = Begin(game, "saves");
             CHECK(ReadText(game / "log").empty());
+            // (the first one plays until a save is in the copy, so that there is one to come back)
+            for (int k = 0; !i && k < 12000 && CopyHeader(game).empty(); k++) SleepMs(5);
             SleepMs(200 + (int)(dice() % 4000));
             End(p, true);
             const bool torn = Number(game) < 0;
@@ -407,8 +414,7 @@ int main(int argc, char** argv)
         g_saveGuardFailCopy = [] { return true; };
         WriteText(game / "saves" / kHeader, Header(2));
         SleepMs(1800);
-        const fs::path guard = game / "save_backups/guard";
-        CHECK(header(guard / ReadText(guard / "current").substr(0, 1)) == Header(1));
+        CHECK(CopyHeader(game) == Header(1));
         CHECK(SaveGuard_Stop());
         CHECK(!SaveGuard_Settle(game, 0));
         CHECK(header(game / "saves") == Header(2));
