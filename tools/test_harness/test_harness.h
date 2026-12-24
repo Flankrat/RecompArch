@@ -7,15 +7,17 @@
 //   LogContains("text") / LogClear()   search / forget what the runtime logged
 //   WriteHostFile(path, bytes)         make a file (and its folders) holding exactly `bytes`
 //   ReadHostFile(path)                 a file's bytes, "" when unreadable
-//   FreshTestRoot("name")              an emptied folder under the temp folder
+//   FreshTestRoot("name")              a new folder of this run's own under the temp folder
 //   CheckGoldenLines("what", want, got)  compare recorded text with produced text, line by line
 //   return TestSummary();              print totals; 0 when nothing failed, else 1
 #pragma once
+#include "run_folder.h"
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -24,6 +26,7 @@
 namespace test_harness_detail
 {
 inline std::vector<std::string> g_logLines;   // every line the runtime logged since the last clear
+inline std::mutex g_logLock;                  // (a test may run the runtime on more than one thread)
 inline int g_checks = 0;                      // CHECKs run
 inline int g_failures = 0;                    // CHECKs that were false
 
@@ -42,6 +45,7 @@ void Log_Write(int level, const std::string& line)
 {
     static const char* const names[] = {"debug", "info", "warning"};
     const char* word = (level >= 0 && level <= 2) ? names[level] : "error";
+    std::lock_guard<std::mutex> lock(test_harness_detail::g_logLock);
     test_harness_detail::g_logLines.push_back(line);
     std::printf("    [%s] %s\n", word, line.c_str());
 }
@@ -49,13 +53,18 @@ void Log_Write(int level, const std::string& line)
 // Whether any kept log line contains `text`
 inline bool LogContains(std::string_view text)
 {
+    std::lock_guard<std::mutex> lock(test_harness_detail::g_logLock);
     for (const std::string& l : test_harness_detail::g_logLines)
         if (l.find(text) != std::string::npos) return true;
     return false;
 }
 
 // Forget the kept log lines
-inline void LogClear() { test_harness_detail::g_logLines.clear(); }
+inline void LogClear()
+{
+    std::lock_guard<std::mutex> lock(test_harness_detail::g_logLock);
+    test_harness_detail::g_logLines.clear();
+}
 
 // A statement: counts one check, reports a false condition with its line and text
 #define CHECK(cond) test_harness_detail::Check(static_cast<bool>(cond), __LINE__, #cond)
@@ -112,12 +121,8 @@ inline std::string ReadHostFile(const std::filesystem::path& where)
     return f.bad() ? std::string() : bytes;
 }
 
-// A folder `name` under the system temp folder, emptied and (re)created
+// A new, empty folder of this run's own under the system temp folder: `name` and a random tail (run_folder.h)
 inline std::filesystem::path FreshTestRoot(std::string_view name)
 {
-    std::error_code ec;
-    const std::filesystem::path root = std::filesystem::temp_directory_path(ec) / std::filesystem::path(name);
-    std::filesystem::remove_all(root, ec);   // (whatever an earlier run left there)
-    std::filesystem::create_directories(root, ec);
-    return root;
+    return NewRunFolder(std::filesystem::path(name));
 }

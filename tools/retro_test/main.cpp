@@ -3,6 +3,7 @@
 // made-up processor: finding compiled code by place and state, RAM code by its bytes, the list of
 // missed code. No console and no emulator core in it.
 #include "retro/retro_code.h"
+#include "../test_harness/run_folder.h"
 
 #include <cstdio>
 #include <cstring>
@@ -98,9 +99,7 @@ void Ram()
 void Missed()
 {
     // (a name with letters no single Windows code page has: the path is UTF-8)
-    const fs::path dir = fs::temp_directory_path() / u8"recomparch_retro_test_é_ñ_ポ";
-    fs::remove_all(dir);
-    fs::create_directories(dir);
+    const fs::path dir = NewRunFolder(u8"recomparch_retro_test_é_ñ_ポ");
     const std::u8string name = (dir / "missed.txt").u8string();
     const std::string file(name.begin(), name.end());
     RetroCode* c = retro_code_new("test", nullptr, 0, nullptr, 0);

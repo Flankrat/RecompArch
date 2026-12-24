@@ -7,7 +7,8 @@
 // Modified for RecompArch: only the console's side of threads is here: OSThread_t, run queues, priorities, affinity, suspending,
 // joining. Host threads, fibers, time slices and the choice of who runs next are RecompArch's own
 // (cafe_threads.cpp), and __OSAddReadyThreadToRunQueue tells it who became ready. A thread made anew while
-// still in use is taken out of every list first.
+// still in use is taken out of every list first. The threads made before the program is read get its small data's
+// addresses afterwards.
 #include "../cafe_base.h"
 #include "../common/PPCCallback.h"
 #include "../cafe_threads.h"
@@ -1114,5 +1115,17 @@ namespace coreinit
 		}
 		__OSInitDefaultThreads();
 		__OSInitTerminatorThreads();
+	}
+
+	// The threads above are made before the program is read: where its small data is, by registers 2 and 13, isn't known
+	// then. All of them run the program's code, the terminator threads its deallocators.
+	void GiveFirstThreadsSmallData()
+	{
+		for (sint32 i = 0; i < PPC_CORE_COUNT; i++)
+			for (OSThread_t* thread : { OSGetDefaultThread(i), s_terminatorThreads[i].terminatorThread.GetPtr() })
+			{
+				thread->context.gpr[2] = _swapEndianU32(cafe::g_sda2Base);
+				thread->context.gpr[13] = _swapEndianU32(cafe::g_sda1Base);
+			}
 	}
 }

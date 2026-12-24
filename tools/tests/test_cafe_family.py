@@ -362,6 +362,67 @@ def missing_function_game_file(calls):
     return a.build()
 
 
+def small_data_game_file():
+    """Says what registers 13 and 2 hold when a thread begins that was there before the program: the cores' first threads,
+    and those that run the program's deallocators (of a thread that is joined: core 1's; of a detached one: its own core's)."""
+    a = game.Assembler()
+    a.data('made', b'\0' * 0x6A0, 8)
+    a.data('stack', b'\0' * 0x1000, 8)
+    texts = ('main', 'thread', 'freed')
+    for name in texts:
+        a.data('says ' + name, name + ' %d: %x %x\n')
+
+    def say(name):
+        a.code(m.mr(30, 13), m.mr(31, 2))
+        a.call('OSGetCoreId')
+        a.code(m.mr(4, 3), m.mr(5, 30), m.mr(6, 31))
+        a.address(3, 'says ' + name)
+        a.call('OSReport')
+    for name in texts[1:]:
+        a.enter(name, 30, 31)
+        say(name)
+        a.code(m.li(3, 0))
+        a.leave()
+    a.enter('main', 30, 31)
+    say('main')
+    # a thread of its own on core 1, joined
+    a.address(3, 'made')
+    a.address(4, 'thread')
+    a.code(m.li(5, 0), m.li(6, 0))
+    a.address(7, 'stack', 0x1000)
+    a.code(m.li(8, 0x1000), m.li(9, 16), m.li(10, 2))
+    a.call('OSCreateThread')
+    a.address(3, 'made')
+    a.address(4, 'freed')
+    a.call('OSSetThreadDeallocator')
+    a.address(3, 'made')
+    a.call('OSResumeThread')
+    a.address(3, 'made')
+    a.code(m.li(4, 0))
+    a.call('OSJoinThread')
+    # the other cores' first threads, detached
+    for core in (0, 2):
+        a.code(m.li(3, core))
+        a.call('OSGetDefaultThread')
+        a.code(m.mr(30, 3))
+        a.address(4, 'freed')
+        a.call('OSSetThreadDeallocator')
+        a.code(m.mr(3, 30))
+        a.call('OSDetachThread')
+        a.code(m.mr(3, 30))
+        a.address(4, 'thread')
+        a.code(m.li(5, 0), m.li(6, 0))
+        a.call('OSRunThread')
+    a.code(m.li(3, 0), m.lis(4, 0x200))          # (half a second)
+    a.call('OSSleepTicks')
+    a.code(m.li(3, 5))
+    a.call('exit')
+    a.leave()
+    a.file.entry = m.TEXT + a.labels['main']
+    a.file.sda, a.file.sda2 = m.DATA + 0x8000, m.DATA + 0x9000
+    return a.build()
+
+
 def failing_game_file():
     a = game.Assembler()
     a.data('last words', 'no way to go on')
@@ -972,6 +1033,18 @@ class FamilyTest(unittest.TestCase):
                 status, lines = self.play(f'--set=compiled={compiled}', image=self.built("doesn't call it", missing_function_game_file(False)))
                 self.assertEqual(status, 0, lines)
                 self.assertTrue(any('went on' in line for line in lines), lines)
+
+    def test_the_first_threads_find_the_small_data(self):
+        with open(os.path.join(self.here, 'small.rpx'), 'wb') as out:
+            out.write(small_data_game_file())
+        build_cafe_game.main([os.path.join(self.here, 'small.rpx'), '--out', os.path.join(self.here, 'small')])
+        for options in ((), ('--set=cores=side',), ('--set=compiled=0',)):
+            with self.subTest(options=options):
+                status, lines = self.play(*options, image=os.path.join(self.here, 'small', 'cafe_image.bin'))
+                self.assertEqual(status, 0, lines)
+                # (the program's data is linked to 0x10000000, tools/rpx.py)
+                self.assertEqual(sorted(line.split('] ', 2)[-1] for line in lines if '[OSConsole]' in line),
+                                 sorted(f'{who}: 10008000 10009000' for who in ('main 1', 'thread 0', 'thread 1', 'thread 2', 'freed 0', 'freed 1', 'freed 2')), lines)
 
     def test_why_a_game_failed_is_said(self):
         with open(os.path.join(self.here, 'fails.rpx'), 'wb') as out:

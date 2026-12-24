@@ -6,11 +6,13 @@
 #include "../../platform/fiber.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <ctime>
 #include <map>
 #include <memory>
-#include <thread>
+#include <mutex>
 
 namespace ps3::lv2
 {
@@ -88,12 +90,43 @@ void DeadlinesDue(uint64_t now)
         }
 }
 
-void KeepPace(uint64_t guest)
+// ---- what comes from outside: standing still, ending. s_outside says that there is something to look at
+std::atomic<bool> s_outside{ false };
+std::mutex s_lock;
+std::condition_variable s_told;
+bool s_hold = false, s_stop = false; // under s_lock
+constexpr std::chrono::milliseconds kToFinishSaving{ 1000 };
+
+using PcClock = std::chrono::steady_clock;
+PcClock::time_point s_stopped; // when StopProgram came; under s_lock
+PcClock::time_point s_pc_start; // when guest time 0 was, or would have been; moved on by every halt
+bool s_pc_started = false;
+
+// Before guest time `at` goes on: waits while the program is held and, in real time, until the PC's clock is there.
+// false: the program is to end.
+bool GoOn(uint64_t at)
 {
-    using Clock = std::chrono::steady_clock;
-    static const Clock::time_point start = Clock::now();
-    const auto due = start + std::chrono::nanoseconds(uint64_t(double(guest) * 1e9 / double(kUnitsPerSecond)));
-    if (due - Clock::now() > std::chrono::milliseconds(1)) std::this_thread::sleep_until(due);
+    if (!g_options.real_time && !s_outside.load(std::memory_order_relaxed)) return true;
+    PcClock::time_point now = PcClock::now();
+    if (!s_pc_started) s_pc_start = now, s_pc_started = true;
+    const auto passed = std::chrono::nanoseconds(uint64_t(double(at) * 1e9 / double(kUnitsPerSecond)));
+    if (g_options.real_time && now - (s_pc_start + passed) > std::chrono::milliseconds(100)) s_pc_start = now - passed; // too slow: no hurry to make up for it
+    const bool wait = g_options.real_time && s_pc_start + passed - now > std::chrono::milliseconds(1);
+    if (!wait && !s_outside.load(std::memory_order_relaxed)) return true;
+    std::unique_lock lock(s_lock);
+    for (;;)
+    {
+        if (s_stop) return Files_BeingSaved(at) && PcClock::now() < s_stopped + kToFinishSaving;
+        if (s_hold)
+        {
+            const PcClock::time_point since = PcClock::now();
+            s_told.wait(lock, [] { return s_stop || !s_hold; });
+            s_pc_start += PcClock::now() - since;
+            continue;
+        }
+        if (!g_options.real_time || PcClock::now() >= s_pc_start + passed) return true;
+        s_told.wait_until(lock, s_pc_start + passed);
+    }
 }
 
 // Which ready thread each idle core takes next. The one that can start first; of those that can start at the
@@ -135,11 +168,22 @@ void HandOutTurns()
         const CorePace::Turn turn = s_pace.Next();
         if (turn.what == CorePace::What::Nothing)
         {
+            if (!GoOn(0)) // (a program that got stuck because it was told to stop has only been stopped)
+            {
+                s_outcome.end = End::Exited;
+                s_outcome.stopped = true;
+                return;
+            }
             s_outcome.end = End::Stuck;
             s_outcome.message = "Every thread of the program waits for something that will never come.";
             return;
         }
-        if (g_options.real_time) KeepPace(turn.at);
+        if ((g_options.until > 0 && double(turn.at) >= g_options.until * double(kUnitsPerSecond)) || !GoOn(turn.at))
+        {
+            s_outcome.end = End::Exited;
+            s_outcome.stopped = true;
+            return;
+        }
         if (turn.what == CorePace::What::Event)
         {
             s_event_time = turn.at;
@@ -484,6 +528,27 @@ void Threads_SetTls(uint32_t address, uint32_t file_size, uint32_t size)
     s_tls_size = size;
 }
 void Threads_AfterCall() { SystemCallDone(); }
+
+void HoldProgram(bool hold)
+{
+    std::lock_guard lock(s_lock);
+    s_hold = hold;
+    s_outside = s_hold || s_stop;
+    s_told.notify_all();
+}
+bool Threads_Stopping()
+{
+    if (!s_outside.load(std::memory_order_relaxed)) return false;
+    std::lock_guard lock(s_lock);
+    return s_stop;
+}
+void StopProgram()
+{
+    std::lock_guard lock(s_lock);
+    if (!s_stop) s_stopped = PcClock::now();
+    s_stop = s_outside = true;
+    s_told.notify_all();
+}
 
 Outcome Threads_Run()
 {
