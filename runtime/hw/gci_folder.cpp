@@ -14,6 +14,7 @@
 #include "../platform/utf8_path.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -317,6 +318,12 @@ std::vector<File> Folder::Load(std::vector<std::string>& notes)
     std::vector<File> files;
     std::error_code ec;
     if (!fs::is_directory(dir, ec)) return files;
+    // (what versions before platform/save_file.h left when they were ended in the middle of a write)
+    std::vector<fs::path> old;
+    for (const auto& it : fs::directory_iterator(dir, ec))
+        if (it.path().extension() == ".tmp" && it.path().stem().extension() == ".gci" && it.is_regular_file(ec)) old.push_back(it.path());
+    for (const fs::path& p : old)
+        if (std::error_code e; fs::last_write_time(p, e) < fs::file_time_type::clock::now() - std::chrono::minutes(10) && !e) fs::remove(p, e);
     std::map<fs::path, fs::path> newer;   // a save another program still has open -> its newer state
     for (const SaveFileFound& s : SaveFile_RecoverFolder(dir))
     {
