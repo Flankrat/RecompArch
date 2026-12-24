@@ -22,9 +22,7 @@ finding any of those.
 | SNES | A ROM file (SFC, SMC) | None |
 | Virtual Boy | A ROM file (VB) | None |
 | PlayStation | A program file (PSEXE, PS-EXE), such as homebrew. Discs can't be installed yet | None, no BIOS either |
-| Dreamcast | A homebrew program (ELF). Discs can't be installed yet | None, no BIOS either |
 | PlayStation 3 | A homebrew program (ELF). Commercial games don't run | None |
-| PS Vita | A homebrew program (VPK). Bought games don't run | None |
 | Wii U | A homebrew program (RPX), decrypted. Bought games can't be installed yet | None |
 | Nintendo 3DS | A homebrew program (3DSX), or a CXI, 3DS or CCI file that isn't encrypted. Tested only with homebrew | None |
 
@@ -129,29 +127,16 @@ Only programs for now: homebrew that comes as one `.psexe` or `.ps-exe` file. Re
 PlayStation disc yet, so bought games don't work. No BIOS is needed: RecompArch has its own version of the
 console's system. The first memory card is kept in the game's `saves/` folder; the second slot is empty.
 
-### Dreamcast
-
-Homebrew only for now, as the program's `.elf` file. Discs (`.cdi`, `.gdi`) and `.bin` files can't be installed yet, so
-bought games don't work. No BIOS is needed: RecompArch has its own start-up program, system calls and font. Shadows
-aren't drawn yet, and 3D programs run below full speed.
-
 ### PlayStation 3
 
 Homebrew only: a readable program file that ends in `.elf`. No firmware, no key. Commercial games
 don't run, and packages (`.pkg`) and locked programs (`.self`, `EBOOT.BIN`) can't be installed. More in the
 [PlayStation 3 guide](consoles/playstation-3.md).
-
-### PS Vita
-
-Homebrew only, as a `.vpk` file. Bought games are encrypted and don't run. No firmware and no key is needed. The
-system's own fonts, the network, the cameras and video aren't there yet: a program that needs one says so, and may end.
-
 ### Wii U
 
 Homebrew only for now, as one `.rpx` file. Programs that come with a folder of files, bundles (`.wuhb`), disc images
 and bought games can't be installed yet. The GamePad's touch screen doesn't work in the hub yet, and one screen is
 shown at a time: Settings has which.
-
 ### Nintendo 3DS
 
 Tested only with homebrew, which mostly comes as a `.3dsx` file. A `.cxi`, `.3ds` or `.cci` file works too if it isn't
@@ -160,7 +145,6 @@ font and its own answers for the rest. The console's touch screen is the lower p
 
 What doesn't work yet: typing text (a program that asks gets a fixed answer), the network, the cameras, the 3D effect. It
 draws with Vulkan; without a graphics card that can do that it still runs, but slowly.
-
 ## The red and green rows in Settings
 
 You'll see key file rows in two places: the **Key files** window (first start, or **Options >
