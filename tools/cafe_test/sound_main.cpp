@@ -11,11 +11,13 @@
 //   storm   one core fills all voices with a low priority, two take them away from it at the same time
 //   ends    the thread ends inside its callback; after AXQuit and AXInit every voice has to be there again
 //   quit    the callback itself calls AXQuit and AXInit
+//   mixer   a voice through the mixer (snd_user): left, right, in the middle, half as loud, silent; an effect gives back silence
 //   wild    something that is no voice is given back: nothing happens
 // Each taking turns (several seeds) and side by side. If nothing moves for a while the program says FROZEN and ends with 2.
 // Usage: sound_main [--rounds=n] [--limit=seconds] [scenario]. Exit status 0: everything holds.
 // Built and run by tools/tests/test_cafe_sound.py.
 #include "cafe/cafe_base.h"
+#include "cafe/cafe_loader.h"
 #include "cafe/cafe_sound.h"
 #include "cafe/coreinit/coreinit_Alarm.h"
 #include "cafe/coreinit/coreinit_MessageQueue.h"
@@ -23,6 +25,7 @@
 #include "cafe/coreinit/coreinit_Thread.h"
 #include "Cafe/OS/libs/snd_core/ax.h"
 #include "Cafe/OS/libs/snd_core/ax_internal.h"
+#include "Cafe/OS/libs/snd_user/snd_user.h"
 
 #include <atomic>
 #include <chrono>
@@ -330,6 +333,69 @@ GUEST(Wild)
     cafe::StopThreads();
 }
 
+// ---- the mixer above AX (snd_user): where a voice is heard, and how loud
+static int s_peak[2];
+static int Loudest(int side) { return s_peak[side]; }
+GUEST(Mixer)
+{
+    snd_core::sndcore1_AXInit();
+    snd_user::MIXInit();
+    // a sound that never changes, played round and round
+    constexpr uint32 kSamples = 4800, kLevel = 0x2000;
+    const uint32 at = kObjects + 0x40000u;
+    for (uint32 i = 0; i < kSamples; i++) *(uint16be*)(s_memory + at + 0x100 + 2 * i) = kLevel;
+    snd_core::AXPBOFFSET_t* const where = (snd_core::AXPBOFFSET_t*)(s_memory + at);
+    where->format = _swapEndianU16(snd_core::AX_FORMAT_PCM16);
+    where->loopFlag = _swapEndianU16(1);
+    where->loopOffset = 0;
+    where->endOffset = _swapEndianU32(kSamples - 1);
+    where->currentOffset = 0;
+    where->samples = _swapEndianU32(at + 0x100);
+    AXVPB* const voice = snd_core::AXAcquireVoiceEx(16, 0, 0);
+    CHECK(voice != nullptr);
+    if (voice)
+    {
+        snd_core::AXSetVoiceOffsets(voice, where);
+        snd_core::AXSetVoiceSrcType(voice, snd_core::AX_SRC_TYPE_NONE);
+        snd_core::AXSetVoiceState(voice, 1);
+        const auto heard = [&](sint16 pan, sint16 input) {
+            snd_user::MIXInitChannel(voice, 0, input, -960, -960, -960, pan, 127, 0);
+            for (int frame = 0; frame < 20; frame++)
+            {
+                snd_user::MIXUpdateSettings();
+                WORK(Espresso::CORE_CLOCK / 1000 * 3);
+                if (frame == 10) s_peak[0] = s_peak[1] = 0;       // (what was on its way before is over)
+            }
+            s_steps++;
+        };
+        heard(64, 0);
+        const int middle = Loudest(0);
+        CHECK(middle > (int)kLevel / 4 && std::abs(Loudest(0) - Loudest(1)) <= middle / 20);
+        heard(0, 0);
+        CHECK(Loudest(0) >= middle && Loudest(1) == 0);
+        heard(127, 0);
+        CHECK(Loudest(1) >= middle && Loudest(0) == 0);
+        heard(64, -60);                                          // (tenths of a decibel: half as loud)
+        CHECK(std::abs(2 * Loudest(0) - middle) <= middle / 20);
+        heard(64, -904);
+        CHECK(Loudest(0) == 0 && Loudest(1) == 0);
+        snd_user::MIXReleaseChannel(voice);
+        snd_core::AXFreeVoice(voice);
+    }
+    // an effect gives back silence: the sound itself is mixed in without it
+    uint32be* const channels = (uint32be*)(s_memory + at);
+    for (uint32 c = 0; c < 3; c++) { channels[c] = at + 0x1000 + 0x400 * c; std::memset(s_memory + at + 0x1000 + 0x400 * c, 0x11, 0x400); }
+    ctx.r[3] = at;
+    ctx.r[4] = 0;
+    cafe::FindExport("snd_user", "AXFXReverbHiCallback")(ctx, base);
+    bool quiet = true;
+    for (uint32 c = 0; c < 3; c++) for (uint32 i = 0; i < 96 * 4; i++) quiet &= !s_memory[at + 0x1000 + 0x400 * c + i];
+    CHECK(quiet);
+    CHECK(s_memory[at + 0x1000 + 96 * 4] == 0x11);               // (and no more than it was given)
+    snd_core::AXQuit();
+    cafe::StopThreads();
+}
+
 // One game from its start to its end, with one thread
 static void Game(PPCFunc function, bool sideBySide, uint64_t seed)
 {
@@ -340,7 +406,12 @@ static void Game(PPCFunc function, bool sideBySide, uint64_t seed)
     s_heard = 0;
     s_dropped = 0;
     const auto before = std::chrono::steady_clock::now();
-    cafe::SetSoundSink([](int device, const int16_t*, uint32_t frames, uint32_t) { if (device == cafe::kTelevision) s_heard += frames; });
+    cafe::SetSoundSink([](int device, const int16_t* samples, uint32_t frames, uint32_t channels) {
+        if (device != cafe::kTelevision) return;
+        s_heard += frames;
+        for (uint32_t i = 0; i < frames; i++)
+            for (uint32_t side = 0; side < 2 && side < channels; side++) s_peak[side] = std::max(s_peak[side], std::abs((int)samples[i * channels + side]));
+    });
     cafe::StartThreads(s_memory, settings);
     InitializeSpinlock();
     InitializeMessageQueue();
@@ -412,7 +483,7 @@ int main(int argc, char** argv)
                 if (scenario != "twice") CHECK(s_dropped == s_rounds);
             }
     }
-    const struct { const char* name; PPCFunc function; } cases[] = { { "nested", Nested }, { "other", Other }, { "storm", Storm }, { "ends", Ends }, { "quit", Quit }, { "wild", Wild } };
+    const struct { const char* name; PPCFunc function; } cases[] = { { "nested", Nested }, { "other", Other }, { "storm", Storm }, { "ends", Ends }, { "quit", Quit }, { "wild", Wild }, { "mixer", Mixer } };
     for (const auto& one : cases)
     {
         if (!only.empty() && only != one.name) continue;

@@ -204,7 +204,7 @@ void InitializeLittleLibs()
     cafeExportRegisterFunc(LcdMode, "vpad", "VPADGetLcdMode", 0);
     cafeExportRegisterFunc(KPADFine, "vpad", "VPADGetAccPlayMode", 0);
     cafeExportRegister("vpad", VPADGetTPCalibrationParam, 0);
-    for (const char* library : { "snd_core", "sndcore2" }) cafeExportRegister(library, AXGetDRCVSMode, 0);
+    for (const char* library : { "snd_core", "sndcore2" }) cafeExportRegister(library, AXGetDRCVSMode, 0);        // (the others: cafe_sound_effects.cpp)
     for (const char* name : { "KBDGetChannelStatus", "KBDGetModState" }) cafeExportRegisterFunc(NoKeyboard, "nsyskbd", name, 0);
 
     for (const char* name : { "KBDInit", "KBDSetup", "KBDTeardown", "KBDSetCountry" }) cafeExportRegisterFunc(KBDFine, "nsyskbd", name, 0);

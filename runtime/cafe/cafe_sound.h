@@ -19,7 +19,8 @@ void SoundOut(int device, const int16_t* samples, uint32_t frames, uint32_t chan
 uint64_t SoundFrames(int device);          // frames handed out since the sink was set (tools/cafe_test/sound_main.cpp)
 
 // cafe_sound_libs.cpp (with the graphics' files: they share Cemu's names, so tests of the system leave both out)
-void InitializeSoundLibraries();           // snd_core and sndcore2 name their functions
+void InitializeSoundLibraries();           // snd_core, sndcore2, snd_user and snduser2 name their functions
+void InitializeSoundEffects();             // (part of it: AXFX, cafe_sound_effects.cpp)
 void StartSound();                         // AXInit: the 3 ms frames begin; under no lock, on a guest thread
 void ReleaseSoundLibraries();
 }
