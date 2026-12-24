@@ -179,6 +179,7 @@ static void PrepareCoreinit([[maybe_unused]] const std::string& cacheFolder)
 #ifndef CAFE_NO_GRAPHICS
     InitializeGraphicsLibraries(cacheFolder);
     InitializeSoundLibraries();
+    cafe::InitializeZlib();
 #endif
 }
 
@@ -217,6 +218,7 @@ GameEnd RunGame(const GameSetup& setup)
     else s_end = { GameEnd::Failed, 0, error };
     EndThreads();
 #ifndef CAFE_NO_GRAPHICS
+    ForgetZlib();
     ReleaseSoundLibraries();     // (after the threads: the AX library's own thread lies in its memory)
 #endif
     proc_ui::ReleaseMemory();
