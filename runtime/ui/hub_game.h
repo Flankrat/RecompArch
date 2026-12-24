@@ -17,11 +17,20 @@ bool HubGame_Running();
 // Once per hub frame: reads what the game said, notices when it has ended
 void HubGame_Poll();
 void HubGame_Send(const std::string& command);
+// Asks the game to end and returns at once. It saves first, which may take a few seconds
+// (HubGame_Ending); HubGame_Poll notices when it is gone, and ends it by force when it says nothing
+// any more or never gets done.
 void HubGame_Stop();
+// Asked to end, or ending by itself, but still there (HubGame_Running is true too)
+bool HubGame_Ending();
+// ... and Reset or a restart was pressed: the same game starts again once it is gone (Stop takes that back)
+bool HubGame_StartsAgain();
+// It didn't even end by force: a hub that wants to close needn't wait any longer
+bool HubGame_WontEnd();
 // Reset: back to the console's power-on. In place when the game's console family can (the
 // Xbox 360's: batch 8; it announces it with "@@hub reset-in-place 1"), else as HubGame_Restart.
 void HubGame_Reset();
-// Stop and start the same game again (a setting that needs a restart; a reset that failed)
+// Stop and start the same game again, once it is gone (a setting that needs a restart; a reset that failed)
 void HubGame_Restart();
 bool HubGame_Paused();
 // Which install is playing
@@ -33,6 +42,18 @@ const std::string& HubGame_ScanMessage();
 // How the last game ended ("" while one plays or before the first): e.g. "stopped", "ended
 // with code 3"
 const std::string& HubGame_LastEnd();
+// Why the last game (HubGame_Data) couldn't be played, in its console's own words ("@@hub refused
+// <sentence>", main.cpp RefuseGame); "" when it played, or ended any other way
+const std::string& HubGame_Refused();
+// Play, asked once per hub frame while it is pressed or waits (after HubGame_Poll). Pressed while the last game still saves and
+// ends, it waits until that is gone; a Reset pressed before is dropped when it is for another game. chosen: the game it is for. ready:
+// whether that can be started; asked again at the end of the wait, as a build or a file check may have begun meanwhile
+enum class HubPlay { Drop, Wait, Start };
+HubPlay HubGame_Play(const std::filesystem::path& chosen, bool ready);
+void HubGame_DropPlay();   // no Play waits any more (called in each frame without one)
+// Whether the hub closes with the game that just ended: it was started for that game (--play), has no crash report to show, and
+// no Play waits
+bool HubGame_ClosesHub(bool startedForGame, bool showsReport, bool playWaits);
 // A game plays inside the hub's window (drawn through shared textures)
 bool HubGame_Embedded();
 // The game was started inside the hub's window but plays in its own after all (its backend,
