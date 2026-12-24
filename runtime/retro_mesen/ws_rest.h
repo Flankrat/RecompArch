@@ -117,7 +117,10 @@ public:
     bool IsPowerOff() { return _cpu->IsPowerOff(); }
     bool HasBootRom() { return false; }
     bool IsVertical() { return _vertical; }
-    WsAudioMode GetAudioMode() { return WsAudioMode::Headphones; }
+    // Headphones are plugged in, for their full sound. But a program that feeds the speaker alone would be silent with them, and on
+    // a console without them it isn't: the player hears the speaker then. The program itself (AsksPort) always sees headphones.
+    WsAudioMode GetAudioMode();
+    bool AsksPort = false;
     WsModel GetModel() { return _color ? WsModel::Color : WsModel::Monochrome; }
     uint64_t GetMasterClock() { return _cpu->GetCycleCount(); }
     uint64_t GetCartridgeClock() { return _cpu->GetCycleCount() / 8; } // 384 kHz
