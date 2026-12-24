@@ -288,6 +288,19 @@ static void TextFiles()
     is(max, "C:\\Users\\Max", "~");
     is(max, "'C:\\Users\\Max' (C:\\Users\\Max), \"C:\\Users\\Max\"", "'~' (~), \"~\"");
     is(max, "\\\\?\\C:\\Users\\Max\\x", "\\\\?\\~\\x");
+    // a game's folder: a name inside a longer word too, also one of two words written together; every other rule holds
+    // under any folder called games
+    PrivateNames john;
+    john.folders = { u"C:\\Users\\John Smith" };
+    john.names = { u"John Smith", u"QUIMPC" };
+    is(john, "~\\games\\JohnSmithSecretHack\\game\\x", "~\\games\\<user>SecretHack\\game\\x");
+    is(john, "/x/games/MyJohnsmithHack/saves/Johnsmithson", "/x/games/My<user>Hack/saves/Johnsmithson");
+    is(john, "D:\\games\\games\\JohnSmithHack by John Smith", "D:\\games\\games\\<user>Hack by <user>");
+    is(john, "D:\\Games\\Users\\Quimbertson\\x", "D:\\Games\\Users\\<user>\\x");
+    is(john, "/games/home/Roberta/x E:\\Games\\OneDrive - Contoso Ltd\\x", "/games/home/<user>/x E:\\Games\\OneDrive - <org>\\x");
+    is(max, "~\\games\\MaximumMaxHack\\x ~\\games\\Max\\x", "~\\games\\MaximumMaxHack\\x ~\\games\\<user>\\x");   // (three letters: only alone)
+    // a title
+    CHECK(Text_MakePrivate("JohnSmithSecretHack", john, true) == "<user>SecretHack" && Text_MakePrivate("JohnSmithSecretHack", john) == "JohnSmithSecretHack");
     // somebody whose name only starts the same, and anybody else
     is(max, "C:\\Users\\Maxine\\x", "C:\\Users\\<user>\\x");
     is(max, "C:\\Users\\Max Q. Public\\x", "C:\\Users\\<user>\\x");

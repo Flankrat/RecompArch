@@ -74,12 +74,17 @@ static std::string Now(const char* fmt)
     return buf;
 }
 
+static const PrivateNames& Names()
+{
+    static const PrivateNames names = PrivateNames_Here();
+    return names;
+}
+
 // The player's folder in paths becomes "~", the names of the account and the computer "<user>", so a report can
 // be shared (minidump_private.h, the same rules as for a minidump). ReportSend_Send does it once more.
 static std::string Private(const std::string& s)
 {
-    static const PrivateNames names = PrivateNames_Here();
-    return Text_MakePrivate(s, names);
+    return Text_MakePrivate(s, Names());
 }
 
 static std::string ReadFile(const fs::path& p)
@@ -164,7 +169,7 @@ static std::string ReportText(const char* kind, const std::string& what, const s
             r += std::format("Session:       started {}, ran {} s, {} frames shown\n", s_started,
                              (Platform_TickMs() - s_startMs) / 1000, s_outside ? s_outside->framesShown : g_framesPresented);
         r += std::format("Program:       {} {} ({})\n", AppInfo::kName, (const char*)g_version, AppInfo::kTitle);
-        r += std::format("Game:          {}\n", Private(s_game));
+        r += std::format("Game:          {}\n", s_game);
         if (!s_dataDir.empty()) r += std::format("Installed at:  {}\n", Private(s_dataDir));
         r += "Computer:\n" + Private(Platform_HostSummary());
         r += "Guest (game code) state:\n" + (s_outside ? s_outside->guest : GuestBacktrace());
@@ -383,7 +388,9 @@ static std::string GameLine(const GameRelease& release)
     const std::string id = release.gameId, recipe = release.gameInfo ? release.gameInfo->id : "?";
     const std::string console = release.gameInfo && release.gameInfo->console ? Console_Name(release.gameInfo->console) : "";
     const bool own = std::ranges::equal(id, recipe, {}, [](unsigned char c) { return std::tolower(c); });   // (its ID in small letters)
-    return std::format("{}{}{} ({}{}{}{})", release.gameInfo ? release.gameInfo->title : "?", console.empty() ? "" : ", ", console, id,
+    // (the account's name out of it, also inside a word: a file can be called "MaximusHack")
+    const std::string title = Text_MakePrivate(release.gameInfo ? release.gameInfo->title : "?", Names(), true);
+    return std::format("{}{}{} ({}{}{}{})", title, console.empty() ? "" : ", ", console, id,
                        *release.name ? " " : "", release.name, own ? "" : ", recipe " + recipe);
 }
 
