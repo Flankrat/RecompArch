@@ -110,6 +110,7 @@ static void Turn(int ms)
 
 // Saves for ever: about 0.3 s for a save, then `rest` ms without one. The file "done" (not one of the saves) says the
 // number of the last whole one
+static std::atomic<bool> s_hangs{ false };   // one whole save, then it stands still in the next, its file open
 static void SaveAllTheTime(const fs::path& game, int rest)
 {
     const fs::path s = game / "saves";
@@ -129,6 +130,11 @@ static void SaveAllTheTime(const fs::path& game, int rest)
             {
                 f << Block(n, i) << std::flush;
                 if (i % 6 == 5) Turn(25);
+                if (s_hangs && n > 1 && i == 9)
+                {
+                    WriteText(game / "hangs", "1");
+                    for (;;) SleepMs(1000);
+                }
             }
         }
         {
@@ -173,12 +179,13 @@ static SaveGuardGame Game(const fs::path& game)
     return g;
 }
 
-// The game's program: "saves", "always" (it never rests) or "quits" (one save, then it ends by itself). It stops when the
+// The game's program: "saves", "always" (it never rests), "hangs" (in its second save), "crashes" (there too) or "quits" (one save, then it ends by itself). It stops when the
 // file "stop" appears, and is paused when "pause" does
 static int Child(const fs::path& game, const std::string& mode)
 {
     SaveGuard_Start(game, Game(game));
     WriteText(game / "log", s_log);
+    s_hangs = mode == "hangs" || mode == "crashes";
     WriteText(game / "up", "1");
     std::thread([&] { SaveAllTheTime(game, mode == "always" ? 0 : mode == "quits" ? 60000 : 1500); }).detach();
     std::error_code ec;
@@ -186,6 +193,7 @@ static int Child(const fs::path& game, const std::string& mode)
     {
         SleepMs(5);
         if (mode == "quits" && Done(game) == 1) EndNow(0);
+        if (mode == "crashes" && fs::exists(game / "hangs", ec)) EndNow(3);
         if (fs::exists(game / "stop", ec))
         {
             const auto t = Clock::now();
@@ -210,7 +218,7 @@ static Process Begin(const fs::path& game, const char* mode)
 {
     std::error_code ec;
     fs::create_directories(game);
-    for (const char* f : { "up", "stop", "stopped", "pause", "done", "log" }) fs::remove(game / f, ec);
+    for (const char* f : { "up", "stop", "stopped", "pause", "done", "log", "hangs" }) fs::remove(game / f, ec);
     Process p{};
 #ifdef _WIN32
     std::wstring line = L"\"" + s_self.wstring() + L"\" --game \"" + game.wstring() + L"\" " + fs::path(mode).wstring();
@@ -390,6 +398,25 @@ int main(int argc, char** argv)
         const int code = End(Begin(game, "quits"), false);
         CHECK(code == 0);
         CHECK(!SaveGuard_Settle(game, code));
+        CHECK(Number(game) == 1);
+    }
+    // 5b. It crashes in the middle of a save, or hangs there for longer than a save has to rest, and is stopped or killed
+    // then: the save before comes back
+    for (const char* how : { "crashes", "stopped", "killed" })
+    {
+        const fs::path game = root / std::format("half, {}", how);
+        const bool crash = !std::strcmp(how, "crashes"), stop = !std::strcmp(how, "stopped");
+        const Process p = Begin(game, crash ? "crashes" : "hangs");
+        for (int i = 0; i < 12000 && !fs::exists(game / "hangs", ec); i++) SleepMs(5);
+        CHECK(fs::exists(game / "hangs"));
+        if (!crash) SleepMs(3000);
+        if (stop) WriteText(game / "stop", "");
+        const int code = End(p, !crash && !stop);
+        CHECK(Number(game) == -1);
+        int ms = 0;
+        if (stop) CHECK(!Stopped(game, ms) && ms < 5000);
+        CHECK((code == 0) == stop);
+        CHECK(SaveGuard_Settle(game, code));
         CHECK(Number(game) == 1);
     }
     // 6. The first copy can't be made (a full disk): no session is opened, the saves are left alone

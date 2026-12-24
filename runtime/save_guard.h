@@ -9,12 +9,14 @@
 // is whole) and `session` (a game is using these saves):
 //  - While the game runs, the save files' sizes and times are looked at ten times a second. Changed:
 //    a save is in work. Unchanged for a second of the game running: it is whole, and is copied.
+//    Not whole, however long it rests: a file that is shorter than in the last copy and that the game
+//    still has open to write (it emptied the save and hangs).
 //  - Stop (also closing the window or the hub): the game runs on until its save is whole, 2 s at most.
 //  - A session cut off (a kill, a crash, no power, a save not whole after those 2 s): the last whole
 //    copy is put back, by the hub right away or when the game starts next. What was there instead is
 //    kept in guard/cut_off/.
-// What it can't know: a game that rests for longer than a second in the middle of a save and is cut
-// off in that very save. (save_backup.h's copies, one a session, are separate from these.)
+// What it can't know: a game that rests for longer than a second in the middle of a save, other than
+// above, and is cut off in that very save. (save_backup.h's copies, one a session, are separate from these.)
 #include <filesystem>
 #include <string>
 

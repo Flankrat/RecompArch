@@ -20,6 +20,16 @@
 #include <thread>
 #include <vector>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
 using std::chrono::milliseconds;
@@ -187,6 +197,45 @@ Copied TakeCopy(Guard& g)
     return WriteText(g.dir / "current", use + "\n") ? Copied::Yes : Copied::Failed;
 }
 
+// This program (the game's library runs in it) has the file open to write
+bool OpenToWrite(const fs::path& p)
+{
+#ifdef _WIN32
+    // (refused while somebody may write it; ours is closed again at once)
+    const HANDLE h = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_SHARING_VIOLATION;
+    CloseHandle(h);
+    return false;
+#else
+    std::error_code ec;
+    for (fs::directory_iterator it("/proc/self/fd", ec), none; !ec && it != none; it.increment(ec))
+    {
+        std::error_code e;
+        if (!fs::equivalent(it->path(), p, e) || e) continue;
+        std::ifstream info("/proc/self/fdinfo/" + it->path().filename().string());
+        for (std::string word; info >> word;)
+            if (word == "flags:" && info >> word) return (std::strtol(word.c_str(), nullptr, 8) & 3) != 0;
+    }
+    return false;
+#endif
+}
+
+// A save the game has emptied and not filled again: it may rest because the game hangs
+bool HalfFilled(const Guard& g)
+{
+    Look now;
+    Tree t;
+    if (!LookAt(g.game, now, &t)) return true;
+    const fs::path copy = g.dir / ReadText(g.dir / "current").substr(0, 1);
+    for (const auto& [as, what] : now)
+    {
+        std::error_code ec;
+        const uintmax_t before = fs::file_size(copy / as, ec);
+        if (!ec && what.first < before && OpenToWrite(t.files[as])) return true;
+    }
+    return false;
+}
+
 // One look at the saves: is a save in work, and for how long has it rested?
 void Step(Guard& g)
 {
@@ -215,6 +264,11 @@ void Watch(Guard* g)
         std::this_thread::sleep_for(milliseconds(kLookMs));
         Step(*g);
         if ((wait -= kLookMs) > 0 || !g->inWork || (g->rested < kRestMs && !Always(*g))) continue;
+        if (HalfFilled(*g))
+        {
+            wait = kRestMs;
+            continue;
+        }
         switch (TakeCopy(*g))
         {
         case Copied::Yes:
@@ -351,7 +405,7 @@ bool SaveGuard_Stop()
         if (g->inWork && looks == 0 && g->game.paused && g->game.paused() && g->game.resume) g->game.resume();
         if (!g->inWork && looks >= 1) break;
         const bool late = Clock::now() >= until;
-        if (g->inWork && (g->rested >= kStopRestMs || (late && Always(*g))))
+        if (g->inWork && (g->rested >= kStopRestMs || (late && Always(*g))) && !HalfFilled(*g))
         {
             const Copied c = TakeCopy(*g);
             // (at rest, but held by the game for itself alone, or no room for a copy: the saves are whole all the same)
