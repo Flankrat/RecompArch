@@ -101,12 +101,14 @@ std::string Dsn()
     return RECOMP_SENTRY_DSN;
 }
 
-// The game ID inside report.txt's "Game: Title (GGTE01 USA, recipe xggte)"
+// The game ID inside report.txt's "Game: Title (GGTE01 USA, recipe xggte)" or "Title (GB758D6336)"
 std::string GameIdOf(const std::string& game)
 {
     size_t open = game.rfind('(');
     if (open == std::string::npos || game.size() < open + 7) return {};
-    return game.substr(open + 1, 6);
+    // (at least six characters: the launcher's "(none yet: launcher)" keeps the group its reports have)
+    const size_t end = game.find_first_of(" ,)", open + 1);
+    return game.substr(open + 1, end == std::string::npos ? 6 : std::max<size_t>(end - open - 1, 6));
 }
 
 // ---------------------------------------------------------------- the stack trace

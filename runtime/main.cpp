@@ -454,6 +454,7 @@ int main(int argc, char** argv)
 
     const std::string gameId = Release_InstalledId(dataDir);
     const GameRelease* release = Release_Find(gameId);
+    if (release) CrashReport_SetGameName(*release);
     // the game's own settings, before any of them is used below
     if (release && release->gameInfo) GameFolder_UseSettings(*release->gameInfo);
     const int scale = internalScaleArg ? internalScaleArg : g_config.internalScale;

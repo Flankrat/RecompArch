@@ -328,10 +328,24 @@ void CrashReport_SessionStart(const fs::path& userDir)
     WriteMarker();
 }
 
+// "Super Mario Sunshine (GMSE01 USA, recipe xgmse)"; a cartridge or program file, which has no
+// recipe and often no region: "Tetris (GB758D6336)"
+static std::string GameLine(const GameRelease& release)
+{
+    const std::string id = release.gameId, recipe = release.gameInfo ? release.gameInfo->id : "?";
+    return std::format("{} ({}{}{}{})", release.gameInfo ? release.gameInfo->title : "?", id, *release.name ? " " : "", release.name,
+                       recipe != id ? ", recipe " + recipe : "");
+}
+
+void CrashReport_SetGameName(const GameRelease& release)
+{
+    s_game = GameLine(release);
+    WriteMarker();
+}
+
 void CrashReport_SetGame(const GameRelease& release, const std::string& dataDir)
 {
-    s_game = std::format("{} ({} {}, recipe {})", release.gameInfo ? release.gameInfo->title : "?", release.gameId, release.name,
-                         release.gameInfo ? release.gameInfo->id : "?");
+    s_game = GameLine(release);
     s_dataDir = dataDir;
     s_gameId = release.gameId;
     // an experimental game: its recipe, made on this PC, goes into its reports (it is what we
