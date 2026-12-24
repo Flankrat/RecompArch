@@ -143,6 +143,17 @@ void TestBlocks()
     n3ds_crypto::CtrXor(a2, all, 16, s1, 16);   // block 1 after all-ones = 0
     n3ds_crypto::CtrXor(a2, one, 0, s2, 16);
     CHECK(std::memcmp(s1, s2, 16) == 0);
+    // the same inside one run, with every length of the carry: the last n bytes FF, from the first block and from the second
+    for (int n = 1; n <= 16; n++)
+        for (const uint64_t from : { 0, 16 })
+        {
+            uint8_t c0[16], got[40] = {}, want[40] = {};
+            std::memcpy(c0, MadeUp("counter").data(), 16);
+            std::memset(c0 + 16 - n, 0xFF, (size_t)n);
+            n3ds_crypto::CtrXor(a2, c0, from, got, sizeof got);
+            TestCtr(k2, c0, from, want, sizeof want);
+            CHECK(std::memcmp(got, want, sizeof got) == 0);
+        }
     // the key scrambler: a known answer with made-up counting inputs (worked out apart, in Python), and against the
     // test's own arithmetic for many made-up inputs
     uint8_t x[16], y[16], c[16], o[16], t[16];
@@ -426,6 +437,9 @@ void WriteText(const fs::path& p, const std::string& s) { WriteFile(p, Bytes(s.b
     return Bytes(std::istreambuf_iterator<char>(f), {});
 }
 
+// Where an install writes before it is done (n3ds_plain.cpp kPartName)
+[[maybe_unused]] fs::path Part(fs::path to) { return to += ".recomparch-part"; }
+
 // The key file's row: the names players' files already use, any letter case, nothing else kept
 void TestKeyFile()
 {
@@ -515,7 +529,7 @@ void TestInstall()
         WriteFile(game, package);
         fs::remove(to, ec);
         const N3dsOpenResult got = N3dsPlain_Install(game, to, {});
-        return !encrypted() && got.what == N3dsOpen::Plain && got.message.empty() && ReadFile(to) == want && !fs::exists(fs::path(to) += ".part");
+        return !encrypted() && got.what == N3dsOpen::Plain && got.message.empty() && ReadFile(to) == want && !fs::exists(Part(to));
     };
     CHECK(!PlayerKey_Have(PlayerKey::N3ds));
     CHECK(installs(MakeCia(plain, MadeUpKeys(), 0, false), plain));
@@ -589,16 +603,37 @@ void TestInstall()
     CHECK(PlayerKey_Parse(PlayerKey::N3ds, KeyText(less), kb) && PlayerKey_Save(PlayerKey::N3ds, kb, error));
     r = N3dsPlain_Install(game, to, {});
     CHECK(r.what == N3dsOpen::AskKeyFile && r.missing == std::vector<std::string>{ "slot0x25KeyX" } && !PlayerKey_IsMissingError(r.message));
-    CHECK(!fs::exists(to) && !fs::exists(fs::path(to) += ".part"));
+    CHECK(!fs::exists(to) && !fs::exists(Part(to)));
     // the whole key file: the plain .cxi, the same bytes, nothing beside it
     CHECK(PlayerKey_Parse(PlayerKey::N3ds, KeyText(k), kb) && PlayerKey_Save(PlayerKey::N3ds, kb, error));
-    // (something of the player's that has the .part name already isn't taken away)
-    fs::create_directories(fs::path(to) += ".part");
-    CHECK(N3dsPlain_Install(game, to, {}).what == N3dsOpen::Refused && fs::is_directory(fs::path(to) += ".part"));
-    fs::remove(fs::path(to) += ".part", ec);
+    // a file of the player's called game.cxi.part stays as it is, through a good install and a refused one
+    const fs::path own = fs::path(to) += ".part";
+    WriteText(own, "the player's own");
+    CHECK(N3dsPlain_Install(game, to, {}).what == N3dsOpen::Plain && ReadFile(to) == plain && !fs::exists(Part(to)));
+    fs::remove(to, ec);
+    WriteFile(game, Bytes(enc.begin(), enc.begin() + (ptrdiff_t)enc.size() / 2));
+    CHECK(N3dsPlain_Install(game, to, {}).what != N3dsOpen::Plain && !fs::exists(to) && !fs::exists(Part(to)));
+    WriteFile(game, enc);
+    CHECK(fs::file_size(own) == 16);
+    fs::remove(own, ec);
+    // what an install that was cut off left at our own name is replaced; a folder there is left alone
+    WriteFile(Part(to), Bytes(plain.size() * 2, 0x11));
+    CHECK(N3dsPlain_Install(game, to, {}).what == N3dsOpen::Plain && ReadFile(to) == plain && !fs::exists(Part(to)));
+    fs::remove(to, ec);
+    fs::create_directories(Part(to));
+    CHECK(N3dsPlain_Install(game, to, {}).what == N3dsOpen::Refused && fs::is_directory(Part(to)));
+    fs::remove(Part(to), ec);
+#ifndef _WIN32
+    // a link there is taken away, and what it points to stays
+    const fs::path target = TestFolder() / "target.txt";
+    WriteText(target, "not ours");
+    fs::create_symlink(target, Part(to), ec);
+    CHECK(!ec && N3dsPlain_Install(game, to, {}).what == N3dsOpen::Plain && ReadFile(to) == plain && fs::file_size(target) == 8);
+    fs::remove(to, ec);
+#endif
     r = N3dsPlain_Install(game, to, {});
     CHECK(r.what == N3dsOpen::Plain && r.message.empty());
-    CHECK(ReadFile(to) == plain && !fs::exists(fs::path(to) += ".part"));
+    CHECK(ReadFile(to) == plain && !fs::exists(Part(to)));
     // every hash right and still no program the loader takes (an address off its page): written, read back, taken away again
     Bytes odd = plain;
     Put32(odd, 0x200 + 0x10, 0x00100001);
@@ -606,7 +641,7 @@ void TestInstall()
     WriteFile(game, EncryptNcch(odd, how, k));
     fs::remove(to, ec);
     r = N3dsPlain_Install(game, to, {});
-    CHECK(r.what == N3dsOpen::Damaged && !fs::exists(to) && !fs::exists(fs::path(to) += ".part"));
+    CHECK(r.what == N3dsOpen::Damaged && !fs::exists(to) && !fs::exists(Part(to)));
     // a package and a card image the same way
     WriteFile(game, MakeCia(enc, k, 0, true));
     fs::remove(to, ec);
