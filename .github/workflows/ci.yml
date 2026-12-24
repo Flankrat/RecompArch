@@ -389,6 +389,8 @@ jobs:
         run: out/recomparch_v30mz_test
       - name: recomparch_ws_machine_test
         run: out/recomparch_ws_machine_test
+      - name: recomparch_ws_family_test
+        run: out/recomparch_ws_family_test
 
       - name: recomparch_family_test
         run: out/recomparch_family_test

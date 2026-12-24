@@ -687,7 +687,7 @@ The hub plays NES games through `runtime/retro_mesen/nes_family.cpp` (RecompArch
 blip_buf's (`blip_buf-LICENSE.txt`, LGPL-2.1: the same library and text as melonDS's `blip-buf/license.txt`) and magic_enum's notice
 (`magic_enum-LICENSE.txt`, kept in `data/licenses/`). miniz is public domain and needs none.
 
-### The WonderSwan as a whole (in development, `runtime/retro_mesen/`)
+### The WonderSwan as a whole (`runtime/retro_mesen/`)
 
 The WonderSwan and WonderSwan Color (`ws_machine.h`) run on the picture chip, sound chip, timers, memory copies, serial line, EEPROMs,
 cartridge chips and clock chip of [MesenCE](https://github.com/nesdev-org/MesenCE) (b21adf2, GPL-3.0-or-later, Copyright (C) 2014-2026
@@ -699,6 +699,11 @@ The processor starts with MesenCE's power-on register values; the ports are set 
 [WSdev wiki](https://ws.nesdev.org/wiki/) (what a cartridge's last bytes mean, how the ports are left). MesenCE's `Core/WS/WsConsole.cpp`
 (it holds the grey palette the start-up program leaves) is never downloaded; facts about the start state were looked up in it. Its
 start-up programs are never downloaded or used.
+
+The hub plays WonderSwan games through `runtime/retro_mesen/ws_family.cpp` (RecompArch's own, on the family kit of `runtime/retro/`), which
+is built with the above into a library beside the program (`recomparch_ws`, `cmake/ws.cmake`). `licenses/MesenCE-WonderSwan.txt` in a
+package says whose files it is made of and where their source is; MesenCE's licence and magic_enum's notice lie beside it. The library of
+a player's own game holds nothing of MesenCE's console: RecompArch's V30MZ (below) and that game's code.
 
 ### Sega Genesis / Mega Drive (in development, `runtime/retro_sega/`, `tools/genesis/`, `tools/sega_test/`)
 
@@ -732,12 +737,12 @@ What SHA, SHX, SHY and TAS store when the console has just stopped the processor
 GPL-3.0-or-later); so was its other way with an NMI at a branch, a build switch for comparisons with it. Checked with
 [SingleStepTests/65x02](https://github.com/SingleStepTests/65x02) (MIT), which isn't part of the repository.
 
-### NEC V30MZ (in development, `tools/v30mz/`, `runtime/v30mz/`)
+### NEC V30MZ (`tools/v30mz/`, `runtime/v30mz/`)
 
 The WonderSwan's processor follows [MesenCE](https://github.com/nesdev-org/MesenCE) (Copyright (C) 2014-2026 Sour, 2026
 contributors, GPL-3.0-or-later), commit b21adf2: `Core/WS/WsCpu.cpp` for what each instruction does, the flags the manual
 leaves open, the order of accesses and the clocks, `Core/WS/WsCpuPrefetch.cpp` for the bytes fetched ahead. It is written
-anew as a description that both an interpreter and a recompiler are made from. Nothing in a release uses it yet. It is
+anew as a description that both an interpreter and a recompiler are made from. It is
 compared with MesenCE, and with [SingleStepTests/v20](https://github.com/SingleStepTests/v20) (MIT), outside the repository.
 
 ### NEC V810 (in development, `tools/v810/`, `runtime/v810/`)
