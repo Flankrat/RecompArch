@@ -17,8 +17,9 @@ constexpr uint8_t kSync[12] = { 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xF
 class Image final : public DiscSource
 {
 public:
-    explicit Image(Layout layout) : m_layout(std::move(layout))
+    Image(Layout layout, const std::filesystem::path& opened) : m_layout(std::move(layout))
     {
+        m_layout.files.insert(m_layout.files.begin(), opened);
         for (const Extent& e : m_layout.extents) m_sectors = std::max(m_sectors, e.first + e.count);
         for (const DiscTrack& t : m_layout.tracks)
         {
@@ -34,6 +35,7 @@ public:
     const std::vector<DiscTrack>& tracks() const override { return m_layout.tracks; }
     const std::vector<DiscSession>& sessions() const override { return m_sessions; }
     uint64_t sectors() const override { return m_sectors; }
+    std::vector<std::filesystem::path> files() const override { return m_layout.files; }
 
     bool read_raw(uint64_t sector, uint8_t out[2352]) override
     {
@@ -303,7 +305,7 @@ std::unique_ptr<DiscSource> DiscImage_Open(const std::filesystem::path& path, st
     std::string why;
     try
     {
-        return std::make_unique<Image>(OpenAny(path));
+        return std::make_unique<Image>(OpenAny(path), path);
     }
     catch (const Error& e)
     {

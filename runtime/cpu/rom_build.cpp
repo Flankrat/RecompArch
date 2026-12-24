@@ -63,6 +63,6 @@ std::string RomBuild_Reason(const GameInfo& game)
 
 std::vector<std::string> RomBuild_Args(const GameInfo& game, const fs::path& install, const fs::path& out, const fs::path& work)
 {
-    return { "--core", game.core, "--rom", Utf8(install / kRetroGameFile), "--missed", Utf8(MissedList(game)),
+    return { "--core", game.core, "--rom", Utf8(Rom_ProgramFile(install)), "--missed", Utf8(MissedList(game)),
              "--out", Utf8(out), "--work", Utf8(work) };
 }

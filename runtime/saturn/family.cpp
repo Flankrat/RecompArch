@@ -75,6 +75,7 @@ bool IsDiscFile(const fs::path& file, uintmax_t size, const std::string& first);
 bool IsDiscFile(const fs::path& file, uintmax_t size, const std::string& first)
 {
     if (first == "\x7F" "ELF") return false;
+    if (first == std::string("\0\xFF\xFF\xFF", 4)) return true;   // (a CD's whole sectors begin with this, however small the disc)
     std::string ext = file.extension().string();
     for (char& c : ext) if (c >= 'A' && c <= 'Z') c += 32;
     return ext == ".cue" || ext == ".chd" || ext == ".iso" || ((ext == ".bin" || ext == ".img") && size > (2u << 20) + 0x10000);
