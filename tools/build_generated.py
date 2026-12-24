@@ -75,14 +75,38 @@ def run(*args):
     subprocess.check_call([sys.executable, *args], cwd=ROOT)
 
 
-def run_dump_tool(*args):
+def run_dump_tool(script, region):
     """Runs a tool on a memory dump the program saved by itself. One it can't make a module from (no
     code section, sections apart, the module isn't in it) only leaves that code to the interpreter,
-    as before the dump. It used to stop the build, and so every later build of that game too."""
+    as before the dump. It used to stop the build, and so every later build of that game too.
+
+    The module of an earlier dump stays, but only whole: a tool that stopped between its files (a full
+    drive), now or in a build that was cancelled, leaves the new dump's code beside the old one's
+    rso_info.json, whose hash the program would then take that code for. Without rso_info.json
+    (which the tools write last) no module is built in, and the next build tries again."""
+    files = [region.out('rso_' + n) for n in ('info.json', 'image.bin', 'functions.json')]
+    info, image, _ = files
+
+    def state():
+        return [(os.stat(p).st_mtime_ns, os.stat(p).st_size) if os.path.exists(p) else None for p in files]
+
+    def whole():
+        from rso import fnv1a64
+        try:
+            with open(info, encoding='utf-8') as fp, open(image, 'rb') as code:
+                return json.load(fp)['hash'] == fnv1a64(code.read())
+        except (OSError, ValueError, KeyError):   # (no image, or an info file cut short)
+            return False
+    before = state()
     try:
-        run(*args)
+        run(script, region.game_id)
+        if state()[0] != before[0]:
+            return   # a new module, complete
     except subprocess.CalledProcessError:
         print('the memory dump gave no module (why is above): that code stays interpreted, the build goes on', flush=True)
+    if os.path.exists(info) and (state() != before or not whole()):
+        os.remove(info)
+        print("the earlier module's files don't belong together any more: left out of this build", flush=True)
 
 
 def find_dsy():
@@ -524,7 +548,7 @@ def main():
             for name, script in (('mem2_dump.bin', 'rso.py'), ('mem1_dump.bin', 'rel_dump.py')):
                 dump = r.dump(name)
                 if dump and (not os.path.exists(info) or os.path.getmtime(info) < os.path.getmtime(dump)):
-                    run_dump_tool(tool(script), r.game_id)
+                    run_dump_tool(tool(script), r)
             if not os.path.exists(info) and any(x.module() for x in REGIONS):
                 print(f'warning: {r.game_id} has no "module" entry in recipe.json, so the code it links '
                       'while running will be interpreted (slow); see docs/adding-a-game.md, "Code modules"')

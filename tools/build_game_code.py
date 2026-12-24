@@ -210,13 +210,14 @@ def main():
             return 1
         if unchanged(plan):
             write_verified(a.out, plan)
+            read_until(a.out + '.verified', b.read_from)
             if not a.check:   # (a check only compares: the library stays as it was built)
                 mark_native(a.out, native)
                 # (the disc's apploader pieces of a library built before there were any: the
                 # ones already there aren't compiled again)
                 b.disc_loader_code()
             # (what the game left was read for this comparison too)
-            said = ''.join('. ' + s for s in ([] if a.check else mark_dumps_used(env, work_root)))
+            said = ''.join('. ' + s for s in ([] if a.check else mark_dumps_used(env, work_root, b.read_from)))
             replace_text(a.status, "ok unchanged The game's code is the same as in its current build: nothing to "
                                    f"compile{said}\n")
             print(f'build_game_code: the code is the same ({plan["files"]} files): {a.out} stands for these sources '
@@ -238,7 +239,8 @@ def main():
             b.steps += 2
             if not b.generate() or not b.compile():
                 return 1
-    said = ''.join('. ' + s for s in mark_dumps_used(env, work_root))
+    read_until(a.out, b.read_from)
+    said = ''.join('. ' + s for s in mark_dumps_used(env, work_root, b.read_from))
     mark_native(a.out, native)
     b.carry_loaded_code()
     b.disc_loader_code()
@@ -300,6 +302,17 @@ def write_verified(out, plan):
     replace_text(out + '.verified', f'{plan["library_stamp"]}\n{plan["stamp"]}\n')
 
 
+def read_until(path, read_from):
+    """Gives the library, or its .verified note, the time its game's code began to be read. "Build
+    all" asks for a build when the game saved something after that time (runtime/cpu/build_queue.cpp
+    BuildNeededForSettings: sound programs, code it ran), and what it saves while a build runs may
+    come too late for the reading; by the time of the build's end it counted as looked at."""
+    try:
+        os.utime(path, (read_from, read_from))
+    except OSError as e:   # (the build is done and good: at worst such a game isn't listed)
+        print(f'build_game_code: the time of {os.path.basename(path)} stays: {e}', flush=True)
+
+
 def layout_path(a):
     """<library folder>/<game>-layout.txt: next to <game>-build.log (runtime/cpu/game_build.cpp)."""
     return os.path.join(os.path.dirname(os.path.abspath(a.out)), f'{a.game}-layout.txt')
@@ -328,6 +341,7 @@ class Build:
     def __init__(self, a, env):
         self.a, self.env = a, env
         self.step, self.steps = 0, 0
+        self.read_from = time.time()   # when the last reading of the game's code began (generate)
 
     def progress(self, done, total, text):
         replace_text(self.a.progress, f'{self.step} {self.steps} {done} {total} {text}\n')
@@ -354,6 +368,7 @@ class Build:
     def generate(self):
         """The C++ from the disc (no count to show: it reads and analyses the game first)."""
         self.step += 1
+        self.read_from = time.time()
         self.progress(0, 0, "Reading the game's code")
         args = [sys.executable, os.path.join(TOOLS, 'build_generated.py')]
         for m in self.a.mod:
@@ -599,7 +614,7 @@ class Build:
             return f.readline().strip() == 'changed'
 
 
-def mark_dumps_used(env, work_root):
+def mark_dumps_used(env, work_root, read_from):
     """The memory dumps the program saved of code a game loads while running (the hub's
     module_dump/<ID>/, runtime/cpu/cpu.cpp), after a build read them. One that this build turned
     into a module (out/<ID>/rso_info.json newer than the dump): its pending.txt becomes
@@ -608,7 +623,9 @@ def mark_dumps_used(env, work_root):
     linked, or none the recipe names): its text goes to unused.txt, since another build would find
     the same; the program doesn't save it again for the same code (runtime/cpu/build_notes.h).
     Before, the launcher asked for a build after every build of such a game. Dumps of releases
-    this build didn't read, or saved since, stay pending. Returns a sentence for each unused one."""
+    this build didn't read, or saved since the reading began (read_from: Build.generate), stay
+    pending. A note that can't be moved stays too: the library is built all the same. Returns a
+    sentence for each unused one."""
     hub_games = env.get('RECOMP_HUB_GAMES') or (os.path.dirname(os.path.dirname(work_root))
                                                   if work_root != ROOT else os.path.join(ROOT, 'games'))
     dumps = os.path.join(os.path.dirname(hub_games), 'module_dump')
@@ -622,21 +639,26 @@ def mark_dumps_used(env, work_root):
         read = os.path.join(work_root, 'out', gid, 'overrides.txt')
         if not os.path.exists(pending):
             continue
-        made = [os.path.getmtime(os.path.join(dumps, gid, n)) for n in ('mem1_dump.bin', 'mem2_dump.bin')
-                if os.path.exists(os.path.join(dumps, gid, n))]
-        if made and os.path.exists(info) and os.path.getmtime(info) >= max(made):
-            os.replace(pending, os.path.join(dumps, gid, 'included.txt'))
-            print(f'build_game_code: the code {gid} loads while running is in this build now', flush=True)
-        elif os.path.exists(read) and os.path.getmtime(read) >= max([*made, os.path.getmtime(pending)]):
-            why = (f"Some code {gid} loads while it runs can't be built in: the memory saved for it holds no module "
-                   'the build knows, so that code stays in the slower interpreter')
-            with open(pending, encoding='utf-8', errors='replace') as f:
-                text = f.read()
-            with open(os.path.join(dumps, gid, 'unused.txt'), 'a', encoding='utf-8', newline='\n') as f:
-                f.write(f'{why}.\nThe note saved with it:\n{text.rstrip()}\n\n')
-            os.remove(pending)
-            print(f'build_game_code: {why}', flush=True)
-            said.append(why)
+        try:
+            made = [os.path.getmtime(os.path.join(dumps, gid, n)) for n in ('mem1_dump.bin', 'mem2_dump.bin')
+                    if os.path.exists(os.path.join(dumps, gid, n))]
+            if made and os.path.exists(info) and os.path.getmtime(info) >= max(made):
+                os.replace(pending, os.path.join(dumps, gid, 'included.txt'))
+                print(f'build_game_code: the code {gid} loads while running is in this build now', flush=True)
+            elif (os.path.exists(read) and os.path.getmtime(read) >= read_from
+                  and max([*made, os.path.getmtime(pending)]) < read_from):
+                why = (f"Some code {gid} loads while it runs can't be built in: the memory saved for it holds no "
+                       'module the build knows, so that code stays in the slower interpreter')
+                print(f'build_game_code: {why}', flush=True)
+                said.append(why)
+                with open(pending, encoding='utf-8', errors='replace') as f:
+                    text = f.read()
+                with open(os.path.join(dumps, gid, 'unused.txt'), 'a', encoding='utf-8', newline='\n') as f:
+                    f.write(f'{why}.\nThe note saved with it:\n{text.rstrip()}\n\n')
+                os.remove(pending)
+        except OSError as e:
+            print(f"build_game_code: the note of {gid}'s memory dump couldn't be moved, so the hub asks again: {e}",
+                  flush=True)
     return said
 
 

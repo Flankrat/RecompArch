@@ -32,8 +32,9 @@ inline bool BuildNotes_DumpUnused(const std::filesystem::path& dumpDir, const st
 
 // When this library's code was last made or compared with what a build would make now: the time of
 // the library, or of its note <library>.verified when that is newer (tools/build_game_code.py
-// write_verified: the code came out the same, so the library stayed as it was). What a game left
-// for its next build before that moment has been looked at.
+// write_verified: the code came out the same, so the library stayed as it was). The build gives both
+// the time it began to read the game's code (read_until), so what a game left for its next build
+// before that moment has been looked at, and what it saved while the build ran has not.
 inline std::filesystem::file_time_type BuildNotes_LibraryTime(const std::filesystem::path& lib, std::error_code& ec)
 {
     const auto built = std::filesystem::last_write_time(lib, ec);
