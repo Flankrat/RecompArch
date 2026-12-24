@@ -17,6 +17,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <map>
 #include <mutex>
 #include <set>
 #include <sstream>
@@ -249,18 +250,27 @@ struct Crc32
     uint32_t value = ~0u;
     void Add(const uint8_t* data, size_t size)
     {
+        // (eight bytes a step: table[k][b] is what byte b does k bytes further on. One byte a step takes ten seconds for 4 GB)
         static const auto table = [] {
-            std::array<uint32_t, 256> t{};
+            std::array<std::array<uint32_t, 256>, 8> t{};
             for (uint32_t i = 0; i < 256; i++)
             {
                 uint32_t v = i;
                 for (int bit = 0; bit < 8; bit++) v = v & 1 ? 0xEDB88320u ^ v >> 1 : v >> 1;
-                t[i] = v;
+                t[0][i] = v;
             }
+            for (int k = 1; k < 8; k++)
+                for (uint32_t i = 0; i < 256; i++) t[k][i] = t[0][t[k - 1][i] & 0xFF] ^ t[k - 1][i] >> 8;
             return t;
         }();
         uint32_t crc = value;
-        for (size_t i = 0; i < size; i++) crc = table[(crc ^ data[i]) & 0xFF] ^ crc >> 8;
+        for (; size >= 8; size -= 8, data += 8)
+        {
+            const uint32_t v = crc ^ (data[0] | (uint32_t)data[1] << 8 | (uint32_t)data[2] << 16 | (uint32_t)data[3] << 24);
+            crc = table[7][v & 0xFF] ^ table[6][v >> 8 & 0xFF] ^ table[5][v >> 16 & 0xFF] ^ table[4][v >> 24] ^
+                  table[3][data[4]] ^ table[2][data[5]] ^ table[1][data[6]] ^ table[0][data[7]];
+        }
+        for (size_t i = 0; i < size; i++) crc = table[0][(crc ^ data[i]) & 0xFF] ^ crc >> 8;
         value = crc;
     }
     std::string Text() const { return std::format("{:08X}", ~value); }
@@ -351,10 +361,18 @@ bool Rom_IsFile(const fs::path& file)
     return false;
 }
 
-static bool ReadRom(const fs::path& file, RomInfo& out, std::string& error, std::vector<uint8_t>* contents, bool wantId)
+// The CRCs of the large files read through so far, by path: the library, the folder's name and the install each ask for one.
+// (Rom_Copy makes its own from what it copies, so a file changed behind its date's back isn't installed under this one)
+struct KnownCrc { uint64_t size; fs::file_time_type time; std::string crc; };
+static std::mutex s_knownLock;
+static std::map<fs::path, KnownCrc> s_known;
+
+static bool ReadRom(const fs::path& file, RomInfo& out, std::string& error, std::vector<uint8_t>* contents, bool wantId,
+                    std::atomic<uint64_t>* done = nullptr, const std::atomic<bool>* cancel = nullptr)
 {
     out = {};
-    std::error_code ec;
+    std::error_code ec, noTime;
+    const fs::file_time_type time = fs::last_write_time(file, noTime);
     const uint64_t size = fs::file_size(file, ec);
     std::ifstream f(file, std::ios::binary);
     if (ec || !f)
@@ -400,15 +418,31 @@ static bool ReadRom(const fs::path& file, RomInfo& out, std::string& error, std:
         FromFileName(file, out);
         if (wantId || (out.title.empty() && header.empty()))
         {
-            Crc32 crc;
-            crc.Add(rom.data(), rom.size());
-            if (!ReadPieces(f, size - rom.size(), [&](const uint8_t* p, size_t n) { return crc.Add(p, n), true; }))
+            const bool large = size > rom.size() && !noTime;
+            std::string text;
+            if (std::lock_guard lock(s_knownLock); large)
+                if (const auto k = s_known.find(file); k != s_known.end() && k->second.size == size && k->second.time == time) text = k->second.crc;
+            if (text.empty())
             {
-                out = {};
-                error = "the file can't be read";
-                return false;
+                Crc32 crc;
+                crc.Add(rom.data(), rom.size());
+                if (done) *done += rom.size();
+                bool stopped = false;
+                if (!ReadPieces(f, size - rom.size(), [&](const uint8_t* p, size_t n) {
+                        if (cancel && *cancel) return stopped = true, false;
+                        crc.Add(p, n);
+                        if (done) *done += n;
+                        return true;
+                    }))
+                {
+                    out = {};
+                    error = stopped ? "canceled" : "the file can't be read";
+                    return false;
+                }
+                text = crc.Text();
+                if (std::lock_guard lock(s_knownLock); large) s_known[file] = { size, time, text };
             }
-            out.id = c->idPrefix + crc.Text();
+            out.id = c->idPrefix + text;
         }
         if (out.title.empty()) out.title = header.empty() ? out.id : header;
         if (contents && size == rom.size()) *contents = std::move(rom);
@@ -482,9 +516,9 @@ bool Rom_ReadInstall(const fs::path& data, RomInfo& out)
     return out.console != nullptr;
 }
 
-bool Rom_Read(const fs::path& file, RomInfo& out, std::string& error, std::vector<uint8_t>* contents)
+bool Rom_Read(const fs::path& file, RomInfo& out, std::string& error, std::vector<uint8_t>* contents, std::atomic<uint64_t>* done, const std::atomic<bool>* cancel)
 {
-    return ReadRom(file, out, error, contents, true);
+    return ReadRom(file, out, error, contents, true, done, cancel);
 }
 bool Rom_Look(const fs::path& file, RomInfo& out, std::string& error) { return ReadRom(file, out, error, nullptr, false); }
 
@@ -520,7 +554,8 @@ std::string Rom_CheckedLine(const fs::path& file)
     return size || time ? std::string() : std::format("checked {} {}", bytes, (long long)written.time_since_epoch().count());
 }
 
-bool Rom_CheckInstall(const fs::path& data, const std::string& id, bool& missing, std::string& problem)
+bool Rom_CheckInstall(const fs::path& data, const std::string& id, bool& missing, std::string& problem, bool full, std::atomic<uint64_t>* done,
+                      const std::atomic<bool>* cancel)
 {
     std::error_code ec;
     missing = !fs::exists(data / kRetroGameFile, ec);
@@ -542,13 +577,21 @@ bool Rom_CheckInstall(const fs::path& data, const std::string& id, bool& missing
         std::getline(marker, first);
         if (first == id)
             while (std::getline(marker, l))
-                if (l == line) return true;
+                if (l == line && !full) return true;
         std::lock_guard lock(s_lock);
-        if (s_checked.count(known)) return true;
+        if (s_checked.count(known) && !full) return true;
     }
     std::ifstream f(data / kRetroGameFile, std::ios::binary);
     Crc32 crc;
-    if (ec || !f || !ReadPieces(f, size, [&](const uint8_t* p, size_t n) { return crc.Add(p, n), true; }))
+    bool stopped = false;
+    const bool all = !ec && f && ReadPieces(f, size, [&](const uint8_t* p, size_t n) {
+        if (cancel && *cancel) return stopped = true, false;
+        crc.Add(p, n);
+        if (done) *done += n;
+        return true;
+    });
+    if (stopped) return true;
+    if (!all)
         problem = std::string(kRetroGameFile) + " can't be read";
     else if (id.size() < 8 || crc.Text() != id.substr(id.size() - 8))
         problem = std::string(kRetroGameFile) + " has changed since the game was installed";

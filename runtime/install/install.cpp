@@ -334,7 +334,12 @@ InstallResult InstallRom(const fs::path& file, fs::path& dest, InstallProgress& 
 {
     RomInfo rom;
     std::vector<uint8_t> contents;
-    if (!Rom_Read(file, rom, error, &contents)) return InstallResult::OpenFailed;
+    // (a file of gigabytes takes a while to read through: the bar runs once for that and once for the copy)
+    std::error_code sizeError;
+    if (const uint64_t whole = fs::file_size(file, sizeError); !sizeError) progress.total = whole;
+    progress.done = 0;
+    if (!Rom_Read(file, rom, error, &contents, &progress.done, &progress.cancel))
+        return progress.cancel ? InstallResult::Canceled : InstallResult::OpenFailed;
     // (a reinstall: the game there has its own saves and code, which another game's file mustn't get)
     if (const std::string there = Utf8(dest.filename()); Rom_IsId(there) && there != rom.id)
     {
@@ -350,6 +355,11 @@ InstallResult InstallRom(const fs::path& file, fs::path& dest, InstallProgress& 
     const fs::path tmp = PartialDir(dest);
     RemoveOnExit cleanup{ tmp };
     fs::create_directories(tmp / "disc", ec);
+    if (const fs::space_info room = fs::space(tmp, ec); contents.empty() && !ec && room.available < size)
+    {
+        error = std::format("there isn't enough room for this game: it needs {} MB, and {} MB are free on that disk", (size >> 20) + 1, room.available >> 20);
+        return InstallResult::WriteFailed;
+    }
     if (contents.empty() && !Rom_Copy(file, tmp / kRetroGameFile, rom.id, &progress.done, &progress.cancel, error))
         return progress.cancel ? InstallResult::Canceled : error.rfind("writing", 0) == 0 ? InstallResult::WriteFailed : InstallResult::OpenFailed;
     std::string marker = Rom_MarkerText(rom);
