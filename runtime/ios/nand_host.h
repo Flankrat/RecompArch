@@ -15,7 +15,9 @@
 //    (Settle);
 //  - a deleted file stays on the PC until the game has made it anew and closed it, or has left the
 //    NAND alone for a second. Many games save by deleting their file and writing it again;
-//  - an empty file the game has just made, likewise.
+//  - a file the game has made anew over an older one stays off the PC until the game closes it, or
+//    has kept it open for half a minute. When the program ends before that, the older one stays;
+//  - a renamed file is renamed on the PC as well, so that takes no space on a full disk.
 // A file that can't be written (a full disk, another program has it open) is kept here, the game
 // reads it back from here, and it is tried again; the player is told. One that was only kept from
 // its place also lies beside it on the PC until the next start (Recover).
@@ -71,7 +73,7 @@ public:
     // Writes what has become complete meanwhile. Called all the time on the game's thread, like
     // everything above; costs nothing while nothing is outstanding.
     void Settle();
-    // Everything as the game left it, now (game's thread): the game itself ends or restarts.
+    // Everything the game has completed, now (game's thread): the game itself ends or restarts.
     void WriteAll();
     // For the thread that ends the program: from now on Settle doesn't wait longer than it must, and
     // Unfinished tells whether the game is in the middle of something that isn't on the PC yet.
@@ -99,6 +101,7 @@ private:
         u64 changedAt = 0;        // the first change since it was last written
         bool writtenOpen = false; // written at least once while the game kept it open
         bool lastWritten = false; // ... and once more because the program ends
+        bool replaced = false;    // another file has its name now: what is still written goes nowhere
     };
     struct Handle
     {
@@ -118,6 +121,10 @@ private:
         u64 retryWait = 0;        // writing it failed: the next try's wait (0: it hasn't failed)
         u64 retryAt = 0;
         bool triedAtEnd = false;
+        bool over = false;        // made anew by the game while an older file is still on the PC
+        // Renamed to this name (a Key), which couldn't be written yet: the PC's file under the old
+        // name may be the only one with these contents, so it stays until that is done
+        std::string after;
     };
     enum class Kind
     {
@@ -141,6 +148,10 @@ private:
     void CountTree(const std::string& nandPath, u64& clusters, u64& inodes) const;
     bool InUse(const std::string& nandPath) const;     // it, or a file below it, is open
     void MarkDeleted(const std::string& nandPath);     // it and everything below it
+    // the entry that has to be written before the PC's file at `key` may be changed (Pending::after)
+    const Pending* WaitsFor(const std::string& key) const;
+    // what is open at this name or below it keeps its contents, but isn't that file any more
+    void Detach(const std::string& nandPath);
     bool WriteFile(const std::string& nandPath, const std::vector<u8>& data);
     bool WriteOpenFile(Content& f);
     bool Commit(const std::string& key);               // one pending entry onto the PC

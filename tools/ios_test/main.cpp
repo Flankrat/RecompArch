@@ -79,13 +79,17 @@ static GameRelease s_release{};
 const GameRelease& Region_Current() { return s_release; }
 bool Region_Selected() { return true; }
 void Gamepad_StopRumble() {}
+struct ProgramEnds { bool restarts; };
+static bool s_mayEnd = false;
 [[noreturn]] void Platform_ExitProcess(int code)
 {
+    if (s_mayEnd) throw ProgramEnds{ false };
     printf("FAILED: the program would end here (%d)\n", code);
     std::exit(1);
 }
 [[noreturn]] void Platform_Restart(bool, bool)
 {
+    if (s_mayEnd) throw ProgramEnds{ true };
     printf("FAILED: the program would restart here\n");
     std::exit(1);
 }
@@ -759,10 +763,36 @@ static void FinishSavesTests(const fs::path& nand)
     stop.join();
     CHECK(finished == 1 && ReadHostFile(nand / "shared2" / "stop" / "save") == "half whole");
 
+    // a file it keeps open is written once more, sooner than while it plays (nand_host.h BeginEnding)
+    const FS::Fd open = game->OpenFile(0, 0, "/shared2/stop/save", FS::Mode::Write)->Release();
+    CHECK(game->WriteBytesToFile(open, (const u8*)"HALF", 4).has_value());
+    pass(1000);
+    CHECK(ReadHostFile(nand / "shared2" / "stop" / "save") == "HALF whole");
+
+    // the game itself exits, or resets: what it has done is on the PC first
+    s_mayEnd = true;
+    int ends = 0;
+    for (const bool restarts : { false, true })
+    {
+        CHECK(game->WriteBytesToFile(open, restarts ? (const u8*)"?" : (const u8*)"!", 1).has_value());
+        try
+        {
+            if (restarts) IOS_HotReset();
+            else IOS_LeaveGame("a test");
+        }
+        catch (const ProgramEnds& e)
+        {
+            ends += e.restarts == restarts;
+        }
+        CHECK(ReadHostFile(nand / "shared2" / "stop" / "save") == (restarts ? "HALF!?hole" : "HALF!whole"));
+    }
+    s_mayEnd = false;
+    CHECK(ends == 2 && game->Close(open) == FS::ResultCode::Success);
+
     // a game that hangs in the middle: given up after the limit, the old file stays
     CHECK(game->Delete(0, 0, "/shared2/stop/save") == FS::ResultCode::Success);
     CHECK(!IOS_FinishNandSaves(20));
-    CHECK(ReadHostFile(nand / "shared2" / "stop" / "save") == "half whole");
+    CHECK(ReadHostFile(nand / "shared2" / "stop" / "save") == "HALF!?hole");
     CHECK(LogContains("still saving after 20 ms"));
 }
 

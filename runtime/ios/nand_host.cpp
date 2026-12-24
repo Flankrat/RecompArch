@@ -74,8 +74,10 @@ constexpr u64 kDeletedRest = 1000;    // ... and won't make a deleted file anew 
 constexpr u64 kDeletedLongest = 10000;
 constexpr u64 kOpenEvery = 3000;      // a file kept open: written this often, at a rest
 constexpr u64 kOpenLongest = 5000;    // ... or this often without one
+constexpr u64 kAnewLongest = 30000;   // a file begun anew over an older one and not closed: the older one stays this long
 constexpr u64 kEndingLongest = 1000;  // ... and once more this long after the program began to end
-constexpr u64 kRetryFirst = 5000, kRetryLongest = 60000;
+constexpr u64 kRetryFirst = 1000, kRetryLongest = 60000;
+constexpr int kBusyWait = 100;        // of the PC's time: how long a write waits for another program that has the file
 
 // One text for each entry of the PC's folder: the same for names that differ only in letter case
 // where the PC doesn't tell those apart
@@ -123,8 +125,8 @@ void NandHostFileSystem::Recover(const std::string& folder)
     for (fs::directory_iterator it(HostPath(folder), ec), end; !ec && it != end; it.increment(ec))
     {
         const std::string name = ToUtf8(it->path().filename());
-        if (it->is_directory(e)) folders.push_back(Child(folder, name));
-        else kept = kept || SaveFile_IsHelper(it->path());
+        if (SaveFile_IsHelper(it->path())) kept = true;
+        else if (it->is_directory(e)) folders.push_back(Child(folder, name));
     }
     if (kept)
     {
@@ -151,6 +153,12 @@ void NandHostFileSystem::Recover(const std::string& folder)
             m_pending[Key(path)] = std::move(p);
             m_busy = true;
         }
+        // a folder that Rename put aside: it has its name again now if nothing else has that, else it
+        // is done with
+        std::vector<fs::path> aside;
+        for (fs::directory_iterator it(HostPath(folder), ec), end; !ec && it != end; it.increment(ec))
+            if (it->is_directory(e) && SaveFile_IsHelper(it->path())) aside.push_back(it->path());
+        for (const fs::path& p : aside) fs::remove_all(p, e);
     }
     for (const std::string& f : folders) Recover(f);
 }
@@ -268,8 +276,9 @@ bool NandHostFileSystem::WriteFile(const std::string& nandPath, const std::vecto
 {
     BeforeChange(nandPath);
     std::string why = "a folder has its name";
-    if (!IsDir(HostPath(nandPath)) &&
-        SaveFile_Replace(HostPath(nandPath), data, &why, { .keep = !IsTemporary(nandPath) })) return true;
+    if (const Pending* first = WaitsFor(Key(nandPath))) why = "what was renamed to " + first->nandPath + " has to be written first";
+    else if (!IsDir(HostPath(nandPath)) &&
+        SaveFile_Replace(HostPath(nandPath), data, &why, { .keep = !IsTemporary(nandPath), .wait_ms = kBusyWait })) return true;
     LOG_WARN("NAND: could not write {} ({}); the file on the PC keeps its old contents", nandPath, why);
     return false;
 }
@@ -286,7 +295,7 @@ bool NandHostFileSystem::WriteOpenFile(Content& f)
     // kept here, tried again (Commit), and read from here if the game opens it again
     Pending& p = m_pending[key];
     const u64 wait = p.retryWait ? std::min(p.retryWait * 2, kRetryLongest) : kRetryFirst;
-    p = { f.nandPath, true, f.data, Now(), wait, Now() + wait, m_ending };
+    p = { f.nandPath, true, f.data, Now(), wait, Now() + wait, m_ending, false, p.after };
     TellPlayer();
     return false;
 }
@@ -300,6 +309,9 @@ bool NandHostFileSystem::Commit(const std::string& key)
     if (p.exists) ok = WriteFile(p.nandPath, p.data);
     else
     {
+        // (it, or a file in it, is still needed)
+        for (const auto& [k, other] : m_pending)
+            if ((k == key || IsBelow(k, key)) && WaitsFor(k)) return false;
         BeforeChange(p.nandPath);
         SaveFile_Forget(HostPath(p.nandPath));   // (what was kept for it doesn't come back)
         std::error_code ec;
@@ -331,11 +343,26 @@ bool NandHostFileSystem::CommitBelow(const std::string& nandPath)
     return ok;
 }
 
-// A save that isn't on the PC: the player is told once, and again when it is
+const NandHostFileSystem::Pending* NandHostFileSystem::WaitsFor(const std::string& key) const
+{
+    auto p = m_pending.find(key);
+    for (size_t n = 0; n < m_pending.size() && p != m_pending.end() && !p->second.after.empty(); n++)
+    {
+        p = m_pending.find(p->second.after);
+        if (p != m_pending.end() && p->second.exists) return p->second.retryWait && p->first != key ? &p->second : nullptr;
+    }
+    return nullptr;
+}
+
+// A save that isn't on the PC: the player is told once, and again when it is. Only when it failed a
+// second time (or there is no second time): a virus scanner has a file for a moment only
 void NandHostFileSystem::TellPlayer()
 {
-    const auto failed = std::find_if(m_pending.begin(), m_pending.end(),
-                                     [](const auto& p) { return p.second.exists && p.second.retryWait; });
+    const auto find = [&](u64 longerThan) {
+        return std::find_if(m_pending.begin(), m_pending.end(),
+                            [&](const auto& p) { return p.second.exists && p.second.retryWait > longerThan; });
+    };
+    const auto failed = find(m_told || m_ending ? 0 : kRetryFirst);
     if ((failed != m_pending.end()) == m_told) return;
     m_told = !m_told;
     if (m_told)
@@ -358,9 +385,13 @@ void NandHostFileSystem::Settle()
     {
         if (!f->changed) continue;
         const u64 since = now - f->changedAt;
+        // begun from nothing and not closed: half a save, for all we know. The end of the program is
+        // no reason to write it, and an older one stays for long
+        const auto made = m_pending.find(key);
+        const bool anew = made != m_pending.end() && !made->second.retryWait;
+        if (anew && (m_ending || (made->second.over && since < kAnewLongest))) continue;
         const bool lastTime = m_ending && f->writtenOpen && !f->lastWritten && endingLong;
-        // (the first time at the end only after a longer rest: the game may be loading the next part
-        // of a new save, and the old one is still whole)
+        // (the first time at the end only after a longer rest: the game may be loading the next part)
         const bool ended = m_ending && rest >= (f->writtenOpen ? kRest : kDeletedRest);
         if (ended || (since >= kOpenEvery && rest >= kRest) || since >= kOpenLongest || lastTime)
         {
@@ -379,6 +410,12 @@ void NandHostFileSystem::Settle()
         }
         // (a file that is open is written when it is closed, or above)
         if (p.exists && m_open.contains(key)) continue;
+        if (!p.exists && WaitsFor(key)) continue;
+        if (p.over)   // (empty so far: the game is about to write it)
+        {
+            if (!m_ending && now - p.since >= kAnewLongest) due.push_back(key);
+            continue;
+        }
         if (rest >= kDeletedRest || now - p.since >= kDeletedLongest) due.push_back(key);
     }
     for (auto k = due.rbegin(); k != due.rend(); ++k) Commit(*k);
@@ -389,7 +426,8 @@ void NandHostFileSystem::UpdateState()
 {
     // (what can't be written doesn't hold up the end of the program, once it was tried there)
     bool unfinished = Now() - m_lastChange < kRest;
-    for (const auto& [key, p] : m_pending) unfinished |= !p.retryWait || (m_ending && !p.triedAtEnd);
+    for (const auto& [key, p] : m_pending)
+        if (p.exists || !WaitsFor(key)) unfinished |= !p.retryWait || (m_ending && !p.triedAtEnd);
     for (const auto& [key, f] : m_open) unfinished |= f->changed && !f->lastWritten;
     const bool changed = std::any_of(m_open.begin(), m_open.end(), [](const auto& f) { return f.second->changed; });
     m_busy = unfinished || changed || !m_pending.empty();
@@ -398,11 +436,21 @@ void NandHostFileSystem::UpdateState()
 
 void NandHostFileSystem::WriteAll()
 {
+    // (what is only begun doesn't replace an older file: see Settle)
+    const auto begun = [&](const std::string& key) {
+        const auto p = m_pending.find(key);
+        return p != m_pending.end() && p->second.over;
+    };
     for (auto& [key, f] : m_open)
-        if (f->changed) WriteOpenFile(*f);
+        if (f->changed && !begun(key)) WriteOpenFile(*f);
     std::vector<std::string> keys;
-    for (const auto& [key, p] : m_pending) keys.push_back(key);
-    for (auto k = keys.rbegin(); k != keys.rend(); ++k) Commit(*k);
+    for (const bool files : { true, false })   // (deletions may wait for a file: Pending::after)
+    {
+        keys.clear();
+        for (const auto& [key, p] : m_pending)
+            if (p.exists == files && !p.over) keys.push_back(key);
+        for (auto k = keys.rbegin(); k != keys.rend(); ++k) Commit(*k);
+    }
     UpdateState();
 }
 
@@ -447,6 +495,7 @@ ResultCode NandHostFileSystem::Close(Fd fd)
     const bool wrote = it->second.wrote;
     m_handles.erase(it);
     f->handles--;
+    if (f->replaced) return ResultCode::Success;
     if (f->changed && (wrote || !f->handles)) WriteOpenFile(*f);
     if (!f->handles) m_open.erase(Key(f->nandPath));
     if (wrote) Touched();
@@ -533,9 +582,12 @@ ResultCode NandHostFileSystem::CreateFile(Uid, Gid, const std::string& path, Fil
         }
     }
     else
+    {
         // it reaches the PC with its contents, or empty after a while; until then an older file
         // that the game has deleted stays there
-        m_pending[Key(path)] = { path, true, {}, Now() };
+        Pending& p = m_pending[Key(path)];
+        p = { path, true, {}, Now(), 0, 0, false, IsFile(HostPath(path)), p.after };
+    }
     Touched();   // (in /tmp too: many games save there first)
     LOG_INFO("NAND: new file {}", path);
     return ResultCode::Success;
@@ -574,8 +626,23 @@ void NandHostFileSystem::MarkDeleted(const std::string& nandPath)
 {
     if (KindOf(nandPath) == Kind::Folder)
         for (const std::string& name : NamesIn(nandPath)) MarkDeleted(Child(nandPath, name));
-    if (Exists(HostPath(nandPath))) m_pending[Key(nandPath)] = { nandPath, false, {}, Now() };
+    if (Exists(HostPath(nandPath)))
+    {
+        Pending& p = m_pending[Key(nandPath)];
+        p = { nandPath, false, {}, Now(), 0, 0, false, false, p.after };
+    }
     else m_pending.erase(Key(nandPath));   // (made and deleted before it ever reached the PC)
+}
+
+void NandHostFileSystem::Detach(const std::string& nandPath)
+{
+    const std::string key = Key(nandPath);
+    std::erase_if(m_open, [&](const auto& f) {
+        if (f.first != key && !IsBelow(f.first, key)) return false;
+        LOG_WARN("NAND: {} is replaced while the game still has it open", f.second->nandPath);
+        f.second->replaced = true;
+        return true;
+    });
 }
 
 ResultCode NandHostFileSystem::Delete(Uid caller_uid, Gid, const std::string& path)
@@ -608,7 +675,7 @@ ResultCode NandHostFileSystem::Rename(Uid caller_uid, Gid, const std::string& ol
     const Kind kind = KindOf(old_path);
     if (kind == Kind::None) return ResultCode::NotFound;
     if (old_path == new_path) return ResultCode::Success;
-    if (InUse(old_path) || InUse(new_path)) return ResultCode::InUse;
+    if (InUse(old_path)) return ResultCode::InUse;   // (as Dolphin: the new name may be open)
     if (KindOf(ParentOf(new_path)) != Kind::Folder) return ResultCode::NotFound;
     // (games write to /tmp and rename into their save folder: both names count)
     BeforeChange(old_path);
@@ -617,17 +684,30 @@ ResultCode NandHostFileSystem::Rename(Uid caller_uid, Gid, const std::string& ol
     const std::string oldKey = Key(old_path), newKey = Key(new_path);
     Touched();
 
-    // a file: its contents replace what is at the new name in one step, and are kept and tried again
-    // if they can't. Then the old name goes
+    // a file: it replaces what is at the new name in one step. If it is whole on the PC it only gets
+    // the new name there, which needs no space
     if (kind == Kind::File && oldKey != newKey && !IsDir(to))
     {
+        const auto it = m_pending.find(oldKey);
+        std::string why;
+        if (it == m_pending.end() && !WaitsFor(newKey) && SaveFile_TakePlace(from, to, &why, kBusyWait))
+        {
+            Detach(new_path);
+            m_pending.erase(newKey);
+            TellPlayer();
+            return ResultCode::Success;
+        }
+        // else its contents are written there, kept and tried again if they can't. The old name goes
+        // only after that
         Content f;
         f.nandPath = new_path;
-        if (const auto it = m_pending.find(oldKey); it != m_pending.end()) f.data = it->second.data;
+        if (it != m_pending.end()) f.data = it->second.data;
         else if (!SaveFile_Read(from, f.data)) return ResultCode::AccessDenied;
-        WriteOpenFile(f);
+        Detach(new_path);
+        const bool written = WriteOpenFile(f);
         MarkDeleted(old_path);
-        if (IsTemporary(old_path)) Commit(oldKey);
+        if (IsTemporary(old_path)) Commit(oldKey);   // (nothing there outlives the game)
+        else if (const auto old = m_pending.find(oldKey); !written && old != m_pending.end()) old->second.after = newKey;
         return ResultCode::Success;
     }
     // everything else on the PC's folder itself
@@ -641,9 +721,8 @@ ResultCode NandHostFileSystem::Rename(Uid caller_uid, Gid, const std::string& ol
     {
         // a folder can't be replaced in one step: the old one is put aside, not deleted, until the
         // new one has its name
-        aside = to;
-        aside += ".old";
-        fs::remove_all(aside, ec);
+        // (a name of ours that Recover knows, should the program end just now)
+        for (int n = 1; aside.empty() || Exists(aside); n++) aside = FromUtf8(ToUtf8(to) + ".old-save-" + std::to_string(n));
         fs::rename(to, aside, ec);
     }
     ec.clear();
@@ -655,6 +734,7 @@ ResultCode NandHostFileSystem::Rename(Uid caller_uid, Gid, const std::string& ol
         return ResultCode::Invalid;
     }
     if (!aside.empty()) fs::remove_all(aside, ec);
+    if (oldKey != newKey) Detach(new_path);
     // (deleted or new entries the game had at the new name are gone with it)
     std::erase_if(m_pending, [&](const auto& p) { return p.first == newKey || IsBelow(p.first, newKey); });
     TellPlayer();

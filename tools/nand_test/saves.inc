@@ -58,6 +58,22 @@ static void Wait(FS::NandHostFileSystem& nand, u64 ms)
 
 static bool s_diskFull = false, s_held = false;
 
+// another program has the file and lets nobody read it, as long as this lives
+struct Unreadable
+{
+#ifdef _WIN32
+    HANDLE h;
+    explicit Unreadable(const fs::path& p) : h(CreateFileW(p.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr)) {}
+    ~Unreadable() { CloseHandle(h); }
+    bool Works() const { return h != INVALID_HANDLE_VALUE; }
+#else
+    fs::path p;
+    explicit Unreadable(const fs::path& path) : p(path) { fs::permissions(p, fs::perms::none); }
+    ~Unreadable() { fs::permissions(p, fs::perms::owner_read | fs::perms::owner_write); }
+    bool Works() const { return geteuid() != 0; }   // (root may read everything)
+#endif
+};
+
 static void SaveRuleTests(const fs::path& root)
 {
     s_clock = 1'000'000;
@@ -169,7 +185,7 @@ static void SaveRuleTests(const fs::path& root)
         CHECK(*nand.ReadBytesFromFile(b, four, 4) == 4u && std::memcmp(four, "AAAA", 4) == 0);
         CHECK(*nand.WriteBytesToFile(b, (const u8*)"BBBB", 4) == 4u);
         CHECK(nand.Delete(0, 0, file) == ResultCode::InUse && nand.Delete(0, 0, kSaveFolder) == ResultCode::InUse);
-        CHECK(nand.Rename(0, 0, file, other) == ResultCode::InUse && nand.Rename(0, 0, slot, file) == ResultCode::InUse);
+        CHECK(nand.Rename(0, 0, file, other) == ResultCode::InUse);
         CHECK(nand.Close(b) == ResultCode::Success && ReadHostFile(host) == "AAAABBBB");
         CHECK(nand.Close(a) == ResultCode::Success && ReadHostFile(host) == "AAAABBBB");
     }
@@ -199,8 +215,39 @@ static void SaveRuleTests(const fs::path& root)
         CHECK(nand.Close(fd) == ResultCode::Success);
     }
 
-    // a full disk: the old file stays, the game goes on with the new contents, the player is told
-    // once, and it is tried again
+    // a new file over a save that is still open (Dolphin asks this only of the old name): the new one
+    // is the save, and what the old handle still writes goes nowhere
+    {
+        CHECK(Save(nand, file, "forgotten open"));
+        const FS::Fd fd = nand.OpenFile(0, 0, file, FS::Mode::ReadWrite)->Release();
+        nand.WriteBytesToFile(fd, (const u8*)"FORG", 4);
+        CHECK(Save(nand, other, "the new one"));
+        CHECK(nand.Rename(0, 0, other, file) == ResultCode::Success);
+        CHECK(ReadHostFile(host) == "the new one" && Load(nand, file) == "the new one" && Load(nand, other) == "(none)");
+        CHECK(nand.WriteBytesToFile(fd, (const u8*)"OTTEN", 5).has_value());
+        Wait(nand, 6000);
+        CHECK(nand.Close(fd) == ResultCode::Success);
+        Wait(nand, 6000);
+        CHECK(ReadHostFile(host) == "the new one" && Load(nand, file) == "the new one" && !nand.Unfinished());
+    }
+
+    // a save that is there but can't be read is not "not found": the game would make a new one over it
+    {
+        CHECK(Save(nand, file, "a whole save"));
+        {
+            const Unreadable held(host);
+            if (held.Works())
+            {
+                CHECK(nand.OpenFile(0, 0, file, FS::Mode::Read).error() == ResultCode::AccessDenied);
+                CHECK(nand.CreateFile(0, 0, file, 0, kRW) == ResultCode::AlreadyExists);
+            }
+            else printf("(not tested: a save that can't be read)\n");
+        }
+        CHECK(Load(nand, file) == "a whole save" && nand.Delete(0, 0, file) == ResultCode::Success);
+    }
+
+    // a full disk: the old file stays, the game goes on with the new contents, it is tried again, and
+    // the player is told once, when the second try fails
     {
         Save(nand, file, "the old ");
         g_saveFileFailClose = [](const fs::path&) { return s_diskFull; };
@@ -208,20 +255,128 @@ static void SaveRuleTests(const fs::path& root)
         s_notices.clear();
         CHECK(Save(nand, file, "the NEW "));
         CHECK(ReadHostFile(host) == "the old " && Load(nand, file) == "the NEW " && nand.GetMetadata(0, 0, file)->size == 8);
-        CHECK(s_notices == std::vector<std::string>{"Save not written"});
-        Wait(nand, 4999);
+        CHECK(s_notices.empty());
         s_diskFull = false;
+        Wait(nand, 999);
         CHECK(ReadHostFile(host) == "the old ");
         s_diskFull = true;
-        Wait(nand, 1);       // (the second try, in vain; the next one after 10 s)
+        Wait(nand, 1);       // (the second try, in vain; the next one after 2 s)
+        CHECK(s_notices == std::vector<std::string>{"Save not written"});
         s_diskFull = false;
-        Wait(nand, 9999);
+        Wait(nand, 1999);
         CHECK(ReadHostFile(host) == "the old " && !nand.Unfinished());
         CHECK(s_notices.size() == 1);
         Wait(nand, 1);
         CHECK(ReadHostFile(host) == "the NEW ");
         CHECK((s_notices == std::vector<std::string>{"Save not written", "Save written"}));
         g_saveFileFailClose = nullptr;
+    }
+
+    // a rename on a full disk: it takes no space
+    {
+        CHECK(Save(nand, file, "old one") && Save(nand, other, "new save"));
+        g_saveFileFailClose = [](const fs::path&) { return s_diskFull; };
+        g_saveFileFailRename = [](const fs::path&, const fs::path& to) { return s_held && to.filename() == "save.bin"; };
+        s_diskFull = true;
+        CHECK(nand.Rename(0, 0, other, file) == ResultCode::Success);
+        CHECK(ReadHostFile(host) == "new save" && !fs::exists(hostOther) && Load(nand, other) == "(none)");
+        // another program has the save, too: the game goes on, and the new contents stay on the PC under
+        // their old name, whatever happens to that name, until they are in their place
+        s_diskFull = false;
+        CHECK(Save(nand, other, "newer"));
+        s_diskFull = s_held = true;
+        CHECK(nand.Rename(0, 0, other, file) == ResultCode::Success);
+        CHECK(Load(nand, file) == "newer" && Load(nand, other) == "(none)" && nand.ReadDirectory(0, 0, kSaveFolder)->size() == 2);
+        Wait(nand, 20'000);
+        nand.WriteAll();
+        CHECK(ReadHostFile(host) == "new save" && ReadHostFile(hostOther) == "newer");
+        s_diskFull = false;   // (there is room for this one, but not on top of "newer")
+        CHECK(Save(nand, other, "next"));
+        CHECK(ReadHostFile(host) == "new save" && ReadHostFile(hostOther) == "newer" && Load(nand, other) == "next");
+        CHECK(nand.Delete(0, 0, other) == ResultCode::Success);
+        Wait(nand, 20'000);
+        CHECK(ReadHostFile(hostOther) == "newer" && Load(nand, other) == "(none)");
+        s_held = false;
+        Wait(nand, 60'000);
+        CHECK(ReadHostFile(host) == "newer");
+        Wait(nand, 60'000);
+        CHECK(!fs::exists(hostOther) && !nand.Unfinished());
+        g_saveFileFailClose = nullptr;
+        g_saveFileFailRename = nullptr;
+    }
+
+    // a save begun anew over an older one and never closed: the older one stays for half a minute, and
+    // the end of the program is no reason to put half a save over it
+    const auto begin = [&](FS::NandHostFileSystem& game) {
+        CHECK(Save(game, file, "whole old save") && game.Delete(0, 0, file) == ResultCode::Success);
+        CHECK(game.CreateFile(0, 0, file, 0, kRW) == ResultCode::Success);
+    };
+    const auto write = [&](FS::NandHostFileSystem& game, const char* text) {
+        const FS::Fd fd = game.OpenFile(0, 0, file, FS::Mode::Write)->Release();
+        game.WriteBytesToFile(fd, (const u8*)text, (u32)std::strlen(text));
+        return fd;
+    };
+    {
+        FS::NandHostFileSystem stopped(Utf8(root), MadeUpClock);
+        begin(stopped);
+        const FS::Fd fd = write(stopped, "half");
+        stopped.BeginEnding();
+        for (int i = 0; i < 400; i++) Wait(stopped, 100);
+        CHECK(ReadHostFile(host) == "whole old save" && stopped.Unfinished());
+        stopped.WriteAll();   // (the game itself ends, or crashes)
+        CHECK(ReadHostFile(host) == "whole old save");
+        CHECK(stopped.Close(fd) == ResultCode::Success);   // (it did come to its end)
+        CHECK(ReadHostFile(host) == "half");
+    }
+    {
+        FS::NandHostFileSystem stopped(Utf8(root), MadeUpClock);
+        begin(stopped);       // (made, and nothing written yet)
+        stopped.BeginEnding();
+        for (int i = 0; i < 400; i++) Wait(stopped, 100);
+        stopped.WriteAll();
+        CHECK(ReadHostFile(host) == "whole old save" && stopped.Unfinished());
+    }
+    {
+        begin(nand);
+        const FS::Fd fd = write(nand, "half");
+        Wait(nand, 29'999);
+        CHECK(ReadHostFile(host) == "whole old save");
+        Wait(nand, 1);
+        CHECK(ReadHostFile(host) == "half");
+        nand.WriteBytesToFile(fd, (const u8*)" more", 5);
+        Wait(nand, 3000);     // (one kept open like any other from now on)
+        CHECK(ReadHostFile(host) == "half more");
+        CHECK(nand.Close(fd) == ResultCode::Success);
+        begin(nand);
+        Wait(nand, 29'999);
+        CHECK(ReadHostFile(host) == "whole old save");
+        Wait(nand, 1);
+        CHECK(fs::exists(host) && ReadHostFile(host).empty());
+    }
+
+    // a folder over another one: the program was ended while the old one was put aside. It has its name
+    // again at the next start, or goes if the new one is there. A folder of the game's called .old stays
+    {
+        const fs::path hostSlot = nand.HostPath(slot), aside = hostSlot.string() + ".old-save-1";
+        CHECK(nand.Delete(0, 0, slot) == ResultCode::Success);
+        nand.WriteAll();
+        fs::create_directories(aside);
+        WriteHostFile(aside / "a", "aside");
+        {
+            FS::NandHostFileSystem next(Utf8(root), MadeUpClock);
+            CHECK(!fs::exists(aside) && Load(next, slot + "/a") == "aside");
+        }
+        fs::create_directories(aside);
+        WriteHostFile(aside / "a", "older");
+        {
+            FS::NandHostFileSystem next(Utf8(root), MadeUpClock);
+            CHECK(!fs::exists(aside) && Load(next, slot + "/a") == "aside");
+            CHECK(next.CreateDirectory(0, 0, slot + ".old", 0, kRW) == ResultCode::Success && Save(next, slot + ".old/x", "the game's"));
+            CHECK(next.CreateDirectory(0, 0, slot + "2", 0, kRW) == ResultCode::Success && Save(next, slot + "2/a", "new folder"));
+            CHECK(next.Rename(0, 0, slot + "2", slot) == ResultCode::Success);
+            CHECK(Load(next, slot + "/a") == "new folder" && Load(next, slot + ".old/x") == "the game's" && !fs::exists(aside));
+            CHECK(next.Delete(0, 0, slot + ".old") == ResultCode::Success);
+        }
     }
 
     // another program holds the save until the game has ended: the new one lies beside it, the game never
@@ -239,7 +394,7 @@ static void SaveRuleTests(const fs::path& root)
             FS::NandHostFileSystem one(Utf8(root), MadeUpClock);
             CHECK(Save(one, file, "held NEW"));
             CHECK(ReadHostFile(host) == "held old" && Load(one, file) == "held NEW" && kept() == 1);
-            CHECK(one.ReadDirectory(0, 0, kSaveFolder)->size() == nand.ReadDirectory(0, 0, kSaveFolder)->size());
+            CHECK(*one.ReadDirectory(0, 0, kSaveFolder) == (std::vector<std::string>{ "slot", "save.bin" }));
         }
         {
             FS::NandHostFileSystem two(Utf8(root), MadeUpClock);
