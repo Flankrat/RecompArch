@@ -32,12 +32,15 @@ struct KnownGame
 // images: a file and its game's ID; unknown: files of a disc image's kind that aren't a game we
 // know; crashed: files that are skipped because reading them ended the program; locked: files the
 // system didn't let us open. Only what is in these folders is listed.
+// unsupported: those of the unknown files whose console is known, but can't be played yet (Rom_Unsupported): listed as NoRecipe.
 // needsKey: the console ("Wii") whose key file the player has to add before the file can be read; its ID can be "".
 struct FoundImage { std::filesystem::path file; std::string id; std::string needsKey = {}; };
+struct FoundUnsupported { std::filesystem::path file; std::string console, why; };
 std::vector<FoundGame> FoundGames_List(const std::vector<std::filesystem::path>& folders, const std::vector<FoundImage>& images,
                                        const std::vector<std::filesystem::path>& unknown,
                                        const std::vector<std::filesystem::path>& crashed,
-                                       const std::vector<std::filesystem::path>& locked, const std::vector<KnownGame>& games);
+                                       const std::vector<std::filesystem::path>& locked, const std::vector<KnownGame>& games,
+                                       const std::vector<FoundUnsupported>& unsupported = {});
 
 // "Ready to install", ..., and why when there is nothing to do ("": it says enough)
 std::string FoundGame_StateText(const FoundGame& game);
