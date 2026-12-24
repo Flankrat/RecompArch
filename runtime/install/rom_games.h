@@ -121,8 +121,16 @@ bool Rom_ReadInstall(const std::filesystem::path& data, RomInfo& out);
 std::string Rom_CheckedLine(const std::filesystem::path& file);
 // Whether the installed file is there and is the one its ID names; false with the problem
 // (missing: it isn't there at all). The hub asks at every click on a game, so a file over kRomWhole is only read through
-// when its size or time isn't the one it was checked with
-bool Rom_CheckInstall(const std::filesystem::path& data, const std::string& id, bool& missing, std::string& problem);
+// when its size or time isn't the one it was checked with. full: the player asked for a check, so the file is always read,
+// whatever is known about it (not on the hub's own thread: it takes seconds). done counts the bytes; a cancel ends it, and
+// the result says nothing then
+struct RomFullCheck
+{
+    std::atomic<uint64_t>& done;
+    const std::atomic<bool>& cancel;
+};
+bool Rom_CheckInstall(const std::filesystem::path& data, const std::string& id, bool& missing, std::string& problem,
+                      const RomFullCheck* full = nullptr);
 // The file of an install that the console's family opens: rom.bin, or a disc's image or a folder's main file; and the one its
 // build step gets, which for a disc is its main program
 std::filesystem::path Rom_MainFile(const std::filesystem::path& data);

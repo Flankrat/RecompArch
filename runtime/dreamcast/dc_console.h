@@ -27,7 +27,7 @@ inline bool IsDreamcast(const uint8_t* rom, size_t size, std::string& title)
 
 inline const LibraryConsole kLibraryConsole_dc = {
     .rom = { .console = "dc", .name = "Dreamcast", .core = "core_dc", .family = "dc", .idPrefix = "DC", .extensions = ".elf",
-             .pads = 4, .color = { 0.90f, 0.50f, 0.20f }, .recognise = IsDreamcast, .unfinished = false, .starts = DreamcastStart,
+             .pads = 4, .color = { 0.90f, 0.50f, 0.20f }, .recognise = IsDreamcast, .unfinished = true, .starts = DreamcastStart,
              .library = "recomparch_dreamcast", .disc = DreamcastDisc },
     .files = "GDI, CDI, CHD, CUE, ISO, ELF",
     .noSystemFiles = "None needed: RecompArch has its own start-up program, system calls and font.",
