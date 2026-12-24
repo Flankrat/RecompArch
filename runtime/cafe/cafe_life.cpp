@@ -104,6 +104,7 @@ void InitializeLife()
     cafeExportRegisterFunc(cafe::SYSRelaunchTitle, "sysapp", "SYSRelaunchTitle", 0);
     cafe::InitializeOffline();
     cafe::InitializeSaves();
+    cafe::InitializeWindows();
     cafe::InitializeLittleLibs();
 }
 }

@@ -12,6 +12,7 @@ void AskToLeave();
 void EndLife();                      // after it has ended
 void InitializeOffline();            // the functions for going online: there is no network (cafe_offline.cpp)
 void InitializeSaves();              // who plays, and that player's saves (cafe_saves.cpp)
+void InitializeWindows();            // the console's own windows: messages, a keyboard (cafe_windows.cpp)
 void InitializeLittleLibs();         // other controllers, a keyboard, the console's settings (cafe_little_libs.cpp)
 }
 

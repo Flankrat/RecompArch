@@ -700,7 +700,7 @@ class FamilyTest(unittest.TestCase):
 
     def play(self, *options, image=None, **environment):
         done = subprocess.run([self.hub, self.library, image or self.image, os.path.join(self.here, 'saves'), *options],
-                              capture_output=True, text=True, timeout=120, env={**os.environ, **environment})
+                              capture_output=True, encoding='utf-8', timeout=120, env={**os.environ, **environment})
         lines = [line for line in done.stdout.splitlines() if not line.startswith('[debug]')]
         return done.returncode, lines
 
@@ -1325,6 +1325,21 @@ class FamilyTest(unittest.TestCase):
         self.assertEqual((len(mii), rest), (96, 0))
         self.assertTrue(any(mii))
         self.assertEqual(mii[0x1A:0x2E].decode('utf-16-le').rstrip('\0'), 'Player')
+
+    def test_the_consoles_message_and_keyboard(self):
+        state, answered = 'ErrEulaGetStateErrorViewer__3RplFv', 'ErrEulaIsDecideSelectButtonError__3RplFv'
+        appear, disappear = 'ErrEulaAppearError__3RplFRCQ3_2nn7erreula9AppearArg', 'ErrEulaDisappearError__3RplFv'
+        wide = {name: text.encode('utf-16-be') + b'\0\0' for name, text in {'text': 'Saved \u00e4 \U0001F600. Go on?', 'title': 'My game'}.items()}
+        said, told, lines = self.answers('asks', [
+            ('put', 'message', 0x18, 'text'), ('put', 'message', 0x24, 'title'), ('erreula', state), ('erreula', answered), ('erreula', appear, 'message'), ('erreula', state),
+            ('erreula', answered), ('erreula', disappear), ('erreula', state), ('erreula', appear, 'error'), ('erreula', disappear),
+            ('swkbd', 'SwkbdIsDecideOkButton__3RplFPb', 0), ('swkbd', 'SwkbdAppearInputForm__3RplFRCQ3_2nn5swkbd9AppearArg', 0), ('swkbd', 'SwkbdIsDecideOkButton__3RplFPb', 0),
+            ('swkbd', '*SwkbdGetInputFormString__3RplFv'), ('swkbd', 'SwkbdDisappearInputForm__3RplFv'), ('swkbd', 'SwkbdGetStateInputForm__3RplFv')],
+            message=struct.pack('>10I', 1, *[0] * 9), error=struct.pack('>10I', 0, 0, 0, 0, 1603203, *[0] * 5), **wide)
+        self.assertEqual(told, ['[notice] My game: Saved \u00e4 \U0001F600. Go on?', '[notice] The game says: Error 160-3203'], lines)
+        for name, answers in ((state, ['0', '2', '0']), (answered, ['0', '1']), ('SwkbdIsDecideOkButton__3RplFPb', ['0', '1']),
+                              ('SwkbdGetInputFormString__3RplFv', ['50006c']), ('SwkbdGetStateInputForm__3RplFv', ['0'])):
+            self.assertEqual([line.split()[-1] for line in said if line.startswith(name)], answers, name)
 
     def test_why_a_game_failed_is_said(self):
         with open(os.path.join(self.here, 'fails.rpx'), 'wb') as out:
