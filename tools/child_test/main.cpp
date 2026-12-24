@@ -13,6 +13,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -98,10 +99,12 @@ int main(int argc, char** argv)
         const std::string name = argv[3];
         std::ofstream(dir / name) << Priority() << "\n";
         if (name.back() == '2') return 0;
-        std::string error;
-        PlatformChild* c = Platform_StartChild(self, { "--child", dir.string(), name + "2" }, dir, dir / "log.txt", error);
-        int code = 1;
-        return c && Wait(c, code) ? 0 : 3;
+        // (as a build script starts a compiler: nothing asked for, in the same session. cmd takes the outer quotes away)
+        std::string command = "\"" + self.string() + "\" --child \"" + dir.string() + "\" " + name + "2";
+#ifdef _WIN32
+        command = "\"" + command + "\"";
+#endif
+        return std::system(command.c_str()) == 0 ? 0 : 3;
     }
     // the piped child: says it, and stays until it gets a line
     if (argc == 2 && !std::strcmp(argv[1], "--piped"))
