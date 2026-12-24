@@ -23,6 +23,7 @@ For people who want to play, not program. Start at the top if you have never use
 * [SNES](consoles/snes.md)
 * [Genesis / Mega Drive](consoles/genesis.md)
 * [Virtual Boy](consoles/virtual-boy.md)
+* [PlayStation](consoles/playstation.md)
 
 ## Words used in these guides
 
