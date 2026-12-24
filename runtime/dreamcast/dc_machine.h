@@ -27,6 +27,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "dreamcast/dc_aica.h"
+#include "dreamcast/dc_arm7.h"
 #include "dreamcast/dc_bios.h"
 #include "dreamcast/dc_bus.h"
 #include "dreamcast/dc_ta.h"
@@ -48,7 +50,11 @@ constexpr size_t DC_FRAGMENT_LIMIT = 2u << 20;      // see-through dots kept at 
 
 // What can be due. Two things at the same cycle happen in this order.
 enum DcEvent { DC_EV_LINE, DC_EV_TMU0, DC_EV_TMU1, DC_EV_TMU2, DC_EV_TA, DC_EV_RENDER, DC_EV_CH2, DC_EV_PVR_DMA,
-               DC_EV_MAPLE, DC_EV_G2_0, DC_EV_G2_1, DC_EV_G2_2, DC_EV_G2_3, DC_EV_DMAC, DC_EV_WATCHDOG, DC_EV_COUNT };
+               DC_EV_MAPLE, DC_EV_G2_0, DC_EV_G2_1, DC_EV_G2_2, DC_EV_G2_3, DC_EV_DMAC, DC_EV_WATCHDOG, DC_EV_SOUND, DC_EV_COUNT };
+
+// The sound processor's clock: 2.8224 MHz, 64 cycles a sample of 44,100 a second (MAME dccons.cpp a9ce991f, a fact).
+// Its cycle k comes at main processor cycle k * 31250 / 441, sample n at n * 2,000,000 / 441: nothing adds up.
+constexpr uint64_t DC_ARM_NUM = 441, DC_ARM_DEN = 31250, DC_ARM_PER_SAMPLE = 64;
 
 // The system chip's interrupt sources: number = 32 * register (0 normal, 1 external, 2 error) + bit
 enum DcIrq { DC_IRQ_RENDER_VIDEO = 0, DC_IRQ_RENDER_ISP = 1, DC_IRQ_RENDER_TSP = 2, DC_IRQ_VBLANK_IN = 3, DC_IRQ_VBLANK_OUT = 4,
@@ -144,6 +150,14 @@ struct DcMachine : DcBusHead
     uint64_t next_show = 0;                         // no picture goes to `frame` before this
     int next_line = 0;
     DcTa ta;
+    // sound chip and its processor. The processor runs behind the main one and catches up to the main processor's
+    // time whenever that one touches sound memory or a sound register, and at DC_EV_SOUND: both always see each
+    // other's writes in the order of console time, compiled or not.
+    DcArm7 arm;
+    DcAica aica;
+    uint64_t arm_time = 0;                          // the sound processor's cycles since Reset (held in reset: they pass too)
+    uint64_t sound_samples = 0;                     // samples the chip has counted
+    void SoundSync();                               // both brought up to now()
     // controllers
     DcPad pad[4];
     DcKeys keyboard[4];                             // where one is connected, the port has no controller
@@ -220,6 +234,12 @@ private:
     void TimerSchedule(int i);
     void WatchdogSync();
     void WatchdogSchedule();
+    void SoundSchedule();
+    void SoundLines();                              // the chip's interrupt lines to both processors
+    void SoundWrite(uint32_t offset, uint32_t v, int size, bool from_sound_cpu);
+    bool sound_syncing_ = false;
+    static uint32_t ArmRead(void* m, uint32_t a, int size);
+    static void ArmWrite(void* m, uint32_t a, uint32_t v, int size);
     void DmaTry(int channel);
     bool dma_moving_ = false;                       // one of the processor's transfers is moving bytes right now
     bool Running(DcEvent end) const { return due[end] != DC_NEVER; }        // a transfer whose end is still to come

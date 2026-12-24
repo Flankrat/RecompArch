@@ -13,11 +13,17 @@ namespace cafe
 {
 static std::mutex s_lock;
 static PadState s_state;
+static uint32 s_pressed;             // since the last look
+static bool s_touched;               // the same; where: in s_state, the last place
 
 void SetPad(const PadState& state)
 {
     std::lock_guard lock(s_lock);
+    const PadState before = s_state;
     s_state = state;
+    if (!state.touched) s_state.touchX = before.touchX, s_state.touchY = before.touchY;
+    s_pressed |= state.buttons;
+    s_touched |= state.touched;
 }
 // What VPADControlMotor queued: bit after bit, 120 a second (wut's vpad/input.h says so)
 static struct { std::array<uint8, 15> pattern; uint32 bits = 0; std::chrono::steady_clock::time_point since; } s_motor;
@@ -34,10 +40,21 @@ bool MotorRuns()
     const uint64 bit = (uint64)(std::chrono::duration<double>(std::chrono::steady_clock::now() - s_motor.since).count() * 120);
     return bit < s_motor.bits && (s_motor.pattern[bit / 8] >> (7 - bit % 8) & 1);
 }
-static PadState Pad()
+PadState TakePad()
 {
     std::lock_guard lock(s_lock);
-    return s_state;
+    PadState seen = s_state;
+    seen.buttons |= s_pressed;
+    seen.touched |= s_touched;
+    s_pressed = 0;
+    s_touched = false;
+    return seen;
+}
+void ForgetPad()
+{
+    std::lock_guard lock(s_lock);
+    s_pressed = 0;
+    s_touched = false;
 }
 }
 
@@ -111,7 +128,7 @@ uint32 VPADRead(uint32 channel, Status* status, uint32 count, uint32be* error)
     }
     s_lastSample = now;
     s_lastRead = real;
-    const cafe::PadState pad = cafe::Pad();
+    const cafe::PadState pad = cafe::TakePad();
     const uint32 buttons = Buttons(pad);
     status->hold = buttons;
     status->pressed = buttons & ~s_lastButtons;
@@ -177,6 +194,7 @@ void Initialize()
     s_lastRead = {};
     s_lastButtons = 0;
     cafe::SetMotor(nullptr, 0);
+    cafe::ForgetPad();
     for (float& a : s_angle) a = 0;
     cafeExportRegister("vpad", VPADInit, 0);
     cafeExportRegister("vpad", VPADShutdown, 0);

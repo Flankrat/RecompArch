@@ -13,6 +13,7 @@
 #include "../test_harness/test_harness.h"
 
 #include "cafe/cafe_base.h"
+#include "cafe/cafe_pad.h"
 #include "cafe/coreinit/coreinit_Alarm.h"
 #include "cafe/coreinit/coreinit_MessageQueue.h"
 #include "cafe/coreinit/coreinit_Spinlock.h"
@@ -786,6 +787,38 @@ static void Pace()
 }
 
 // Side by side the dangerous moments are a few instructions long and seldom hit; this makes them longer.
+// A press that is over before the game looks is still told, once; one that is held stays
+static void ShortPresses()
+{
+    cafe::ForgetPad();
+    cafe::PadState pressed, touched;
+    pressed.buttons = cafe::kPadMinus;
+    pressed.leftX = 0.5f;
+    touched.buttons = cafe::kPadA;
+    touched.touched = true;
+    touched.touchX = 0.25f;
+    touched.touchY = 0.75f;
+    cafe::SetPad(pressed);
+    cafe::SetPad({});
+    cafe::PadState seen = cafe::TakePad();
+    CHECK(seen.buttons == cafe::kPadMinus && !seen.touched && seen.leftX == 0);      // (a stick is where it is now)
+    CHECK(cafe::TakePad().buttons == 0);
+    cafe::SetPad(touched);
+    cafe::SetPad({});
+    seen = cafe::TakePad();
+    CHECK(seen.buttons == cafe::kPadA && seen.touched && seen.touchX == 0.25f && seen.touchY == 0.75f);
+    seen = cafe::TakePad();
+    CHECK(seen.buttons == 0 && !seen.touched);
+    cafe::SetPad(pressed);
+    CHECK(cafe::TakePad().buttons == cafe::kPadMinus && cafe::TakePad().buttons == cafe::kPadMinus);
+    cafe::SetPad({});
+    CHECK(cafe::TakePad().buttons == 0);
+    cafe::SetPad(pressed);
+    cafe::ForgetPad();
+    cafe::SetPad({});
+    CHECK(cafe::TakePad().buttons == 0);
+}
+
 static void PauseNow()
 {
     thread_local uint32 random = (uint32)std::hash<std::thread::id>()(std::this_thread::get_id()) | 1;
@@ -826,6 +859,7 @@ int main(int argc, char** argv)
         { "same-every-time", SameEveryTime }, { "real-time", RealTime }, { "exports", Exports },
     };
     Pace();
+    ShortPresses();
     for (int loaded = !quiet; loaded <= (int)busy; loaded++)
     {
         std::atomic<bool> stop{false};
