@@ -332,6 +332,15 @@ std::vector<SavePart> SaveBackup_X360Parts(const fs::path& saves, const fs::path
     return parts;
 }
 
+bool SaveBackup_Read(const std::vector<SavePart>& parts, std::map<fs::path, fs::path>& files, std::set<fs::path>& folders,
+                     uintmax_t& bytes, std::string& error)
+{
+    Tree t;
+    const bool ok = ReadParts(parts, t, error);
+    files = std::move(t.files), folders = std::move(t.folders), bytes = t.bytes;
+    return ok;
+}
+
 bool SaveBackup_BeforeSession(const std::vector<SavePart>& parts, const fs::path& base)
 {
     std::lock_guard lk(s_lock);

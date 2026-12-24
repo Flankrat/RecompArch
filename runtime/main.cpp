@@ -597,7 +597,7 @@ int main(int argc, char** argv)
         else if (GameFolder_PerGame()) FamilyHost_SetGameFolder(GameFolder_Of(*release->gameInfo));
         if (!FamilyHost_StartServices(family)) LOG_WARN("{}: its pictures can't be shown on this computer", family->name);
         // its saves as the last session left them, before this one can change them (save_backup.h)
-        FamilyHost_BackUpSaves(family, dataDir, libraryPath);
+        FamilyHost_BackUpSaves(family, dataDir, libraryPath, hubChild);
         TestPad_Start();   // (a test script's timeline starts now: input/test_pad.h)
     }
 

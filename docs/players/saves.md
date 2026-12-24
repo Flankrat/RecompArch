@@ -21,7 +21,11 @@ copies. When it does so depends on the console:
 * **GameCube and Wii:** right before the game first changes its saves in a session.
 * **Xbox and Xbox 360:** when you start the game, if its saves have changed since the newest copy.
 
-To go back to one:
+If an Xbox or Xbox 360 game ends in the middle of saving (you pressed **Stop**, it crashed, the power went
+off), RecompArch first gives it up to 2 seconds to finish. If that isn't enough, you get the save from
+before it back. What was there instead is in `save_backups/guard/cut_off`.
+
+To go back to one of the five copies:
 
 1. Stop the game.
 2. Choose **Game > Open game folder**, then go up two folders. You see `save_backups` there.

@@ -1,0 +1,430 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// recomparch_save_guard_test: no save of an Xbox or Xbox 360 game is left half written (runtime/save_guard.cpp).
+// The "game" is this program again, in a process of its own that saves all the time, straight into its files as those
+// games do: a file made anew, one changed in place, one kept open, and a small one that is removed and made again. It
+// is stopped and killed at random moments. Afterwards every file is whole and all are of one save. All in a new
+// temporary folder of its own.
+// Usage: recomparch_save_guard_test [rounds, default 24]     (exit code 0 when every check passes)
+#include "save_backup.h"
+#include "save_guard.h"
+
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <iterator>
+#include <random>
+#include <string>
+#include <thread>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <csignal>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
+namespace fs = std::filesystem;
+using Clock = std::chrono::steady_clock;
+
+// ---- what save_guard.cpp and save_backup.cpp need of the program
+static std::string s_log;
+static bool s_tas = false;
+const std::string& IOS_NandRoot()
+{
+    static const std::string none;
+    return none;
+}
+bool Tas_Active() { return s_tas; }
+void Log_Write(int level, const std::string& text) { s_log += std::format("{} {}\n", level, text); }
+
+static int s_failed = 0, s_checks = 0;
+#define CHECK(cond)                                                                   \
+    do {                                                                              \
+        s_checks++;                                                                   \
+        if (!(cond)) { s_failed++; printf("FAILED line %d: %s\n", __LINE__, #cond); } \
+        fflush(stdout);                                                               \
+    } while (0)
+
+static void SleepMs(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
+static std::string ReadText(const fs::path& p)
+{
+    std::ifstream f(p, std::ios::binary);
+    return { std::istreambuf_iterator<char>(f), {} };
+}
+static void WriteText(const fs::path& p, const std::string& s)
+{
+    fs::create_directories(p.parent_path());
+    std::ofstream(p, std::ios::binary) << s;
+}
+
+// ---- a save: every block says its number, so that a mixture of two shows
+constexpr int kBlocks = 24, kBlock = 4096;
+static std::string Block(int n, int i)
+{
+    std::string s = std::format("save {:08} block {:03} ", n, i);
+    s.resize(kBlock, (char)('a' + n % 26));
+    return s;
+}
+static std::string Whole(int n)
+{
+    std::string s;
+    for (int i = 0; i < kBlocks; i++) s += Block(n, i);
+    return s;
+}
+static std::string Header(int n) { return std::format("header of save {:08}\n", n); }
+
+static const char* const kAnew = "UDATA/4d410001/one/data.bin";
+static const char* const kHeader = "UDATA/4d410001/one/SaveMeta.xbx";
+static const char* const kInPlace = "UDATA/4d410001/two/slots.bin";
+static const char* const kOpen = "UDATA/4d410001/two/kept.bin";
+
+// Which save the files hold: 0 none at all, -1 not whole or not all of one save
+static int Number(const fs::path& game)
+{
+    const fs::path s = game / "saves";
+    int there = 0, n = 0;
+    std::error_code ec;
+    for (const char* f : { kAnew, kHeader, kInPlace, kOpen }) there += fs::exists(s / f, ec);
+    if (!there) return 0;
+    const std::string header = ReadText(s / kHeader);
+    if (there != 4 || std::sscanf(header.c_str(), "header of save %d", &n) != 1 || n < 1 || header != Header(n)) return -1;
+    for (const char* f : { kAnew, kInPlace, kOpen })
+        if (ReadText(s / f) != Whole(n)) return -1;
+    return n;
+}
+static int Done(const fs::path& game) { return std::atoi(ReadText(game / "done").c_str()); }
+
+// ---- the game
+static std::atomic<bool> s_still{ false };   // paused
+static void Turn(int ms)
+{
+    do SleepMs(ms);
+    while (s_still);
+}
+
+// Saves for ever: about 0.3 s for a save, then `rest` ms without one. The file "done" (not one of the saves) says the
+// number of the last whole one
+static void SaveAllTheTime(const fs::path& game, int rest)
+{
+    const fs::path s = game / "saves";
+    std::error_code ec;
+    int n = std::max(0, Number(game));
+    fs::create_directories((s / kAnew).parent_path());
+    fs::create_directories((s / kInPlace).parent_path());
+    for (const char* f : { kInPlace, kOpen })
+        if (!fs::exists(s / f)) WriteText(s / f, "");
+    std::fstream kept(s / kOpen, std::ios::binary | std::ios::in | std::ios::out);
+    for (;;)
+    {
+        n++;
+        {
+            std::ofstream f(s / kAnew, std::ios::binary | std::ios::trunc);
+            for (int i = 0; i < kBlocks; i++)
+            {
+                f << Block(n, i) << std::flush;
+                if (i % 6 == 5) Turn(25);
+            }
+        }
+        {
+            std::fstream f(s / kInPlace, std::ios::binary | std::ios::in | std::ios::out);
+            for (int i = kBlocks - 1; i >= 0; i--)
+            {
+                f.seekp(i * kBlock);
+                f << Block(n, i) << std::flush;
+                if (i % 6 == 0) Turn(25);
+            }
+        }
+        kept.seekp(0);
+        for (int i = 0; i < kBlocks; i++)
+        {
+            kept << Block(n, i) << std::flush;
+            if (i % 6 == 5) Turn(25);
+        }
+        fs::remove(s / kHeader, ec);
+        Turn(25);
+        WriteText(s / kHeader, Header(n));
+        WriteText(game / "done", std::to_string(n));
+        Turn(rest);
+    }
+}
+
+[[noreturn]] static void EndNow(int code)   // (as Platform_Terminate: nothing is cleaned up)
+{
+#ifdef _WIN32
+    TerminateProcess(GetCurrentProcess(), (UINT)code);
+#endif
+    _exit(code);
+}
+
+static SaveGuardGame Game(const fs::path& game)
+{
+    SaveGuardGame g;
+    g.family = "xbox";
+    g.saves = game / "saves";
+    g.paused = [] { return s_still.load(); };
+    g.resume = [] { s_still = false; };
+    g.hub = true;
+    return g;
+}
+
+// The game's program: "saves", "always" (it never rests) or "quits" (one save, then it ends by itself). It stops when the
+// file "stop" appears, and is paused when "pause" does
+static int Child(const fs::path& game, const std::string& mode)
+{
+    SaveGuard_Start(game, Game(game));
+    WriteText(game / "log", s_log);
+    WriteText(game / "up", "1");
+    std::thread([&] { SaveAllTheTime(game, mode == "always" ? 0 : mode == "quits" ? 60000 : 1500); }).detach();
+    std::error_code ec;
+    for (;;)
+    {
+        SleepMs(5);
+        if (mode == "quits" && Done(game) == 1) EndNow(0);
+        if (fs::exists(game / "stop", ec))
+        {
+            const auto t = Clock::now();
+            const bool whole = SaveGuard_Stop();
+            const int ms = (int)std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t).count();
+            WriteText(game / "stopped", std::format("{} {}", whole ? 1 : 0, ms));
+            SleepMs(30);   // (the family's own stop; the game still runs)
+            EndNow(0);
+        }
+        if (fs::exists(game / "pause", ec) && !s_still) s_still = true;
+    }
+}
+
+// ---- this side
+static fs::path s_self;
+#ifdef _WIN32
+using Process = HANDLE;
+#else
+using Process = pid_t;
+#endif
+static Process Begin(const fs::path& game, const char* mode)
+{
+    std::error_code ec;
+    fs::create_directories(game);
+    for (const char* f : { "up", "stop", "stopped", "pause", "done", "log" }) fs::remove(game / f, ec);
+    Process p{};
+#ifdef _WIN32
+    std::wstring line = L"\"" + s_self.wstring() + L"\" --game \"" + game.wstring() + L"\" " + fs::path(mode).wstring();
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) CloseHandle(pi.hThread);
+    p = pi.hProcess;
+#else
+    p = fork();
+    if (p == 0)
+    {
+        execl(s_self.c_str(), s_self.c_str(), "--game", game.c_str(), mode, (char*)nullptr);
+        _exit(99);
+    }
+#endif
+    for (int i = 0; i < 12000 && !fs::exists(game / "up", ec); i++) SleepMs(5);
+    CHECK(fs::exists(game / "up"));
+    return p;
+}
+static int End(Process p, bool kill)   // waits for its end; its exit code
+{
+#ifdef _WIN32
+    if (kill) TerminateProcess(p, 9);
+    WaitForSingleObject(p, 60000);
+    DWORD code = 77;
+    GetExitCodeProcess(p, &code);
+    CloseHandle(p);
+    return (int)code;
+#else
+    if (kill) ::kill(p, SIGKILL);
+    int st = 0;
+    waitpid(p, &st, 0);
+    return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+#endif
+}
+static void UntilInSave(const fs::path& game)
+{
+    for (int i = 0; i < 20000 && Number(game) >= 0; i++) SleepMs(2);
+}
+static bool Stopped(const fs::path& game, int& ms)   // what SaveGuard_Stop said, and how long it took
+{
+    int whole = -1;
+    std::sscanf(ReadText(game / "stopped").c_str(), "%d %d", &whole, &ms);
+    CHECK(whole >= 0);
+    return whole == 1;
+}
+
+int main(int argc, char** argv)
+{
+    if (argc == 4 && !std::strcmp(argv[1], "--game")) return Child(argv[2], argv[3]);
+    const int rounds = argc > 1 ? std::atoi(argv[1]) : 24;
+    if (rounds < 1)
+    {
+        printf("usage: recomparch_save_guard_test [rounds, default 24]\n");
+        return 0;
+    }
+    std::error_code ec;
+#ifdef _WIN32
+    wchar_t me[4096] = {};
+    GetModuleFileNameW(nullptr, me, 4095);
+    s_self = me;
+#else
+    s_self = fs::read_symlink("/proc/self/exe", ec);
+#endif
+    std::random_device seed;
+    const fs::path root = fs::temp_directory_path() / std::format("recomparch save guard {}", seed());
+    if (!fs::create_directory(root)) { printf("FAILED: no new folder in the temporary one\n"); return 1; }
+    std::mt19937 dice(seed());
+
+    // 1. Stop at any moment: the save in work is ended and stays
+    {
+        const fs::path game = root / "stopped";
+        int longest = 0, inSave = 0, thrownAway = 0;
+        for (int i = 0; i < rounds; i++)
+        {
+            const Process p = Begin(game, "saves");
+            SleepMs(200 + (int)(dice() % 2500));
+            const int before = Done(game);
+            const bool torn = Number(game) < 0;
+            WriteText(game / "stop", "");
+            CHECK(End(p, false) == 0);
+            int ms = 0;
+            const bool whole = Stopped(game, ms);
+            SaveGuard_Settle(game, 0);
+            const int n = Number(game);
+            CHECK(n >= 0);
+            // (a full PC can need more than the 2 s for the save: then the one before it is right)
+            CHECK(!whole || n >= before);
+            CHECK(!fs::exists(game / "save_backups/guard/session"));
+            inSave += torn, longest = std::max(longest, ms), thrownAway += !whole;
+        }
+        printf("%d stops, %d in the middle of a save; Stop took %d ms at most, %d saves were not through by then\n", rounds, inSave, longest, thrownAway);
+    }
+    // 2. Killed at any moment
+    {
+        const fs::path game = root / "killed";
+        int cut = 0, last = 0;
+        for (int i = 0; i < rounds; i++)
+        {
+            const Process p = Begin(game, "saves");
+            CHECK(ReadText(game / "log").empty());
+            SleepMs(200 + (int)(dice() % 4000));
+            End(p, true);
+            const bool torn = Number(game) < 0;
+            const bool back = SaveGuard_Settle(game, 9);
+            const int n = Number(game);
+            CHECK(n >= last);   // (whole, and never further back than where this session began)
+            CHECK(!torn || (back && fs::exists(game / "save_backups/guard/cut_off")));
+            CHECK(!SaveGuard_Settle(game, 9));   // (once)
+            cut += torn, last = std::max(last, n);
+        }
+        CHECK(last > 0);
+        printf("%d kills, %d in the middle of a save; %d saves made\n", rounds, cut, last);
+        // the hub is gone as well: the next start puts the save back, before the game sees it
+        const Process p = Begin(game, "saves");
+        UntilInSave(game);
+        End(p, true);
+        if (Number(game) < 0)
+        {
+            const Process q = Begin(game, "saves");
+            CHECK(ReadText(game / "log").find("in the middle of a save") != std::string::npos);
+            End(q, true);
+            SaveGuard_Settle(game, 9);
+            CHECK(Number(game) >= last);
+        }
+    }
+    // 3. Paused in the middle of a save, for longer than a save has to rest: no copy is made of that. Stopped then, the
+    // game runs on until the save is whole; killed, the one before it comes back (here: none)
+    for (const bool kill : { false, true })
+    {
+        const fs::path game = root / (kill ? "paused and killed" : "paused");
+        bool torn = false;
+        for (int i = 0; i < 20 && !torn; i++)
+        {
+            fs::remove_all(game, ec);
+            const Process p = Begin(game, "saves");
+            UntilInSave(game);
+            WriteText(game / "pause", "");
+            SleepMs(1800);
+            torn = Number(game) < 0;
+            fs::remove(game / "pause", ec);
+            if (!kill) WriteText(game / "stop", "");
+            End(p, kill);
+            SaveGuard_Settle(game, kill ? 9 : 0);
+            if (!torn) continue;
+            int ms = 0;
+            const bool whole = !kill && Stopped(game, ms);
+            CHECK(Number(game) == (whole ? 1 : 0));
+        }
+        CHECK(torn);
+    }
+    // 4. A game that never rests: Stop ends all the same, and the save it was at is thrown away
+    {
+        const fs::path game = root / "always";
+        const Process p = Begin(game, "always");
+        SleepMs(1500);
+        WriteText(game / "stop", "");
+        CHECK(End(p, false) == 0);
+        int ms = 0;
+        CHECK(!Stopped(game, ms));
+        printf("a game that never rests: Stop took %d ms\n", ms);
+        CHECK(ms >= 1900);
+        SaveGuard_Settle(game, 0);
+        CHECK(Number(game) == 0);
+    }
+    // 5. The game ends by itself right after a save: that save stays
+    {
+        const fs::path game = root / "quits";
+        const int code = End(Begin(game, "quits"), false);
+        CHECK(code == 0);
+        CHECK(!SaveGuard_Settle(game, code));
+        CHECK(Number(game) == 1);
+    }
+    // 6. The first copy can't be made (a full disk): no session is opened, the saves are left alone
+    const auto header = [](const fs::path& in) { return ReadText(in / kHeader); };
+    {
+        const fs::path game = root / "full";
+        WriteText(game / "saves" / kHeader, Header(1));
+        g_saveGuardFailCopy = [] { return true; };
+        CHECK(!SaveGuard_Start(game, Game(game)));
+        CHECK(s_log.find("no copy of them could be made") != std::string::npos);
+        CHECK(!fs::exists(game / "save_backups/guard/session"));
+        CHECK(SaveGuard_Stop());
+        CHECK(header(game / "saves") == Header(1));
+        g_saveGuardFailCopy = nullptr;
+    }
+    // 7. The disk gets full while the game runs: the copy from before stays the whole one. At rest at Stop, the saves count
+    // as they are
+    {
+        const fs::path game = root / "full later";
+        WriteText(game / "saves" / kHeader, Header(1));
+        CHECK(!SaveGuard_Start(game, Game(game)));
+        g_saveGuardFailCopy = [] { return true; };
+        WriteText(game / "saves" / kHeader, Header(2));
+        SleepMs(1800);
+        const fs::path guard = game / "save_backups/guard";
+        CHECK(header(guard / ReadText(guard / "current").substr(0, 1)) == Header(1));
+        CHECK(SaveGuard_Stop());
+        CHECK(!SaveGuard_Settle(game, 0));
+        CHECK(header(game / "saves") == Header(2));
+        g_saveGuardFailCopy = nullptr;
+    }
+    // 8. A TAS run has saves of its own: nothing is done
+    {
+        const fs::path game = root / "tas";
+        WriteText(game / "saves" / kHeader, Header(1));
+        s_tas = true;
+        CHECK(!SaveGuard_Start(game, Game(game)));
+        CHECK(!fs::exists(game / "save_backups"));
+        s_tas = false;
+    }
+    fs::remove_all(root, ec);
+    CHECK(!fs::exists(root));
+    printf("%d checks, %d failed\n", s_checks, s_failed);
+    return s_failed ? 1 : 0;
+}

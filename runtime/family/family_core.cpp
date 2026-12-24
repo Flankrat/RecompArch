@@ -15,6 +15,7 @@ namespace
 std::atomic<const RaFamily*> s_fallback{ nullptr };
 std::atomic<const RaFamily*> s_active{ nullptr };
 std::atomic<RaGame*> s_game{ nullptr };
+std::atomic<void (*)()> s_beforeStop{ nullptr };
 std::atomic<int> s_stopsRunning{ 0 };   // calls of Family_Stop that haven't come back
 
 // The family the commands go to: the one playing, else the fallback (or none)
@@ -182,9 +183,12 @@ bool Family_Paused()
 
 void Family_TogglePause() { Family_Pause(!Family_Paused()); }
 
+void Family_SetBeforeStop(void (*call)()) { s_beforeStop = call; }
+
 void Family_Stop()
 {
     s_stopsRunning++;
+    if (void (*call)() = s_beforeStop) call();
     if (const RaFamily* f = Target()) f->stop(s_game);
     s_stopsRunning--;
 }

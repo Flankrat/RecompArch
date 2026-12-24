@@ -609,7 +609,7 @@ if(WIN32 OR LINUX)
     # recomparch_gci_test: checks the .gci memory card folder on made-up saves (tools/gci_test)
     # (with save import and export, whose restore of the old file on a failed write it checks too)
     add_executable(recomparch_gci_test tools/gci_test/main.cpp tools/gci_test/stubs.cpp runtime/hw/gci_folder.cpp
-                                       runtime/save_import.cpp runtime/save_export.cpp)
+                                       runtime/save_import.cpp runtime/save_export.cpp runtime/save_guard.cpp)
     target_include_directories(recomparch_gci_test PRIVATE runtime)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_gci_test PRIVATE /EHsc /utf-8 /std:c++latest)
@@ -1362,6 +1362,20 @@ if(WIN32 OR LINUX)
         target_link_options(recomparch_save_backup_test PRIVATE -static-libstdc++ -static-libgcc)
     endif()
     set_target_properties(recomparch_save_backup_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
+    # recomparch_save_guard_test: no save of an Xbox or Xbox 360 game is left half written (runtime/save_guard.cpp): a
+    # program of its own that saves all the time is stopped and killed again and again (tools/save_guard_test)
+    add_executable(recomparch_save_guard_test tools/save_guard_test/main.cpp runtime/save_guard.cpp runtime/save_backup.cpp)
+    target_include_directories(recomparch_save_guard_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_save_guard_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_save_guard_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_link_options(recomparch_save_guard_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_save_guard_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 

@@ -26,6 +26,7 @@
 #include "input/gamepad.h"
 #include "input/hotkeys.h"
 #include "save_backup.h"
+#include "save_guard.h"
 #include "input/mapping.h"
 #include "input/test_pad.h"
 #include "input/xbox_mapping.h"
@@ -611,14 +612,33 @@ void FamilyHost_TakeFamilySettings(const std::map<std::string, std::string>& row
 void FamilyHost_SetGameFolder(const fs::path& folder) { s_gameFolder = folder; }
 fs::path FamilyHost_GameFolder() { return GameDir(); }
 
-void FamilyHost_BackUpSaves(const RaFamily* family, const fs::path& install, const fs::path& library)
+void FamilyHost_BackUpSaves(const RaFamily* family, const fs::path& install, const fs::path& library, bool hub)
 {
     const fs::path saves = GameDir() / "saves";   // (RA_PATH_SAVES)
     const std::string id = family->id;
+    const fs::path old = library.parent_path().parent_path() / "user";
+    if (id == "xbox" || id == "x360")
+    {
+        SaveGuardGame g;
+        g.family = id, g.saves = saves, g.install = install, g.old = old;
+        g.paused = Family_Paused;
+        g.resume = [] { Family_Pause(false); };
+        g.hub = hub;
+        // (first: what a session that was cut off left half done must not go into a backup)
+        if (SaveGuard_Start(GameDir(), g))
+            Notice_Post(NoticeKind::Warning, "Your save was put back",
+                        "The last session ended in the middle of a save. The save before it is back.");
+        if (hub)
+        {
+            const std::u8string folder = GameDir().u8string();
+            Platform_ParentSend("@@hub guard " + std::string(folder.begin(), folder.end()));
+        }
+        Family_SetBeforeStop([] { SaveGuard_Stop(); });
+    }
     std::vector<SavePart> parts;
     if (id == "xbox") parts = SaveBackup_XboxParts(saves, install);
     // (<app root>/user, the app root being the folder above the library's: x360_family.cpp MoveOldSaves)
-    else if (id == "x360") parts = SaveBackup_X360Parts(saves, library.parent_path().parent_path() / "user");
+    else if (id == "x360") parts = SaveBackup_X360Parts(saves, old);
     else parts = { { saves, {} } };
     SaveBackup_BeforeSession(parts, GameDir() / "save_backups" / "saves");
 }
