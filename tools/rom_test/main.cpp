@@ -681,6 +681,7 @@ int main()
     // ---- a console that can't be played yet is named (Rom_Unsupported), from made-up files with nothing but the marks. Each one
     // is then tried with a mistake in its mark, and must not be given a console any more
     {
+        ShowUnfinished(false);   // (as a player has it: with the switch, the console's own row takes its files)
         const fs::path files = hub / "files" / "unsupported";
         fs::create_directories(files);
         using Bytes = std::vector<uint8_t>;
@@ -768,6 +769,7 @@ int main()
         CHECK(console(Put(files / "Own Game.bin", GenesisFile("OWN GAME", "GM 00000000-00"))).empty());
         CHECK(console(Put(files / "Own Game.gb", GameFile("OWN", false, 1))).empty());
         fs::remove_all(files);
+        ShowUnfinished(true);
     }
 
     // ---- a Wii disc without the player's key: told from a damaged file, with the ID and name from its header, which

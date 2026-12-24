@@ -261,7 +261,7 @@ VitaOpenResult VitaPlain_Open(std::vector<VitaProgramFile>& programs, const std:
     }
     NamedKeys& keys = secret.keys;
     std::string error, &s = secret.s;
-    s.assign(text.begin(), text.end());
+    s.assign((const char*)text.data(), text.size());   // (by address: see PlayerKey_ParseFile's ReadKeyText)
     const bool parsed = PlayerKey_ParseNamed(s, keys, error);   // (PlayerKey_Load checked its form already)
     PlayerKey_Wipe(s.data(), s.size());
     PlayerKey_Wipe(text.data(), text.size());

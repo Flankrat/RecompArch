@@ -158,7 +158,8 @@ struct Keys
         KeyBytes stored;
         std::string text, why;
         have = PlayerKey_Load(which, stored);
-        text.assign(stored.begin(), stored.end());
+        // (by address: from two iterators over bytes, Microsoft's library makes a string beside it first, which nobody overwrites)
+        text.assign((const char*)stored.data(), stored.size());
         PlayerKey_Wipe(stored.data(), stored.size());
         have = have && PlayerKey_ParseNamed(text, values, why);
         PlayerKey_Wipe(text.data(), text.size());
