@@ -2,6 +2,7 @@
 // The table of settings (settings_table.h).
 #include "settings_table.h"
 #include "family/family_settings.h"
+#include "install/library_consoles.h"
 
 #include <algorithm>
 #include <sstream>
@@ -19,6 +20,14 @@ std::string ConsolesOf(const FamilySettingsTable& t)
 {
     const std::string console = t.console;
     return console == "gb" ? "gb gbc" : console;
+}
+
+// The consoles whose players use the Xbox controllers' profiles
+std::string XboxPadConsoles()
+{
+    std::string s = "x360 xbox gb gbc nes md ps1 nds ps3 vita n3ds wiiu";
+    for (size_t i = 0; const LibraryConsole* c = LibraryConsole_At(i); i++) s += std::string(" ") + c->rom.console;
+    return s;
 }
 
 std::vector<SettingRow> Made()
@@ -136,7 +145,7 @@ std::vector<SettingRow> Made()
           "body camera webcam motion mirror", P::Console, "Xbox 360", false, K::Special, { { "x360", "[Input]", "body_input camera_device camera_mirror" } } },
         { "players", "Players", "Which controller each player has, and the saved profile it uses.",
           "port controller profile gamecube wii remote adapter", P::Console, "Controllers", false, K::Special,
-          { { "gc", "[Input]", "controller# gcpad_profile#" }, { "wii", "[Input]", "controller# gcpad_profile# wiimote# wiimote_profile#" }, { "x360 xbox gb gbc nes md ps1 ps3 nds vita n3ds wiiu", "[Input]", "xbox_profile#" } } },
+          { { "gc", "[Input]", "controller# gcpad_profile#" }, { "wii", "[Input]", "controller# gcpad_profile# wiimote# wiimote_profile#" }, { XboxPadConsoles(), "[Input]", "xbox_profile#" } } },
         { "buttons", "Buttons", "Which button of the controller does what.",
           "mapping bindings remap", P::Console, "Controllers", false, K::Special,
           { { kGcWii, "[Input]", "jump slash wii_b shake_nunchuk guard nunchuk_c plus minus button_1 button_2 thrust pull_back" } } },
