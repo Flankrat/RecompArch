@@ -327,8 +327,18 @@ void locked_test::Ps3()
 #ifndef _WIN32
         // folders whose lists lie over each other, and are longer than all of a disc's
         std::error_code ec;
+        // (both lists behind everything else, one sector apart, with nothing but empty sectors after them)
         Bytes vast = fine;
-        PutLe(vast, lib + 10, 40u << 20), PutLe(vast, usrdir + 10, 40u << 20);
+        const uint32_t end = (uint32_t)(vast.size() / 2048);
+        vast.resize((end + 2) * 2048ull, 0);
+        const auto move = [&](size_t entry, uint32_t to) {
+            const size_t from = (vast[entry + 2] | vast[entry + 3] << 8) * 2048ull;
+            PutLe(vast, entry + 2, to), PutLe(vast, entry + 10, 40u << 20);
+            return from;
+        };
+        const size_t inner = move(lib, end + 1), outer = move(usrdir, end);   // (the inner one's entry lies in the outer list)
+        std::copy_n(vast.begin() + (ptrdiff_t)inner, 2048, vast.begin() + (ptrdiff_t)((end + 1) * 2048ull));
+        std::copy_n(vast.begin() + (ptrdiff_t)outer, 2048, vast.begin() + (ptrdiff_t)(end * 2048ull));
         const fs::path sparse = Write(root / "lists" / "vast.iso", vast);
         fs::resize_file(sparse, 60ull << 20, ec);
         CHECK(!ec && Failed(Install(sparse), says));
