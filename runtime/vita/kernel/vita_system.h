@@ -34,7 +34,9 @@ struct VitaKernel::System
         uint64_t openedAt = 0, changedAt = 0, placedAt = 0;     // on the core's clock; placedAt: when it last took its place, else openedAt
         // It has been open for so long (LongOpen) that it isn't a save being written, but a file that stays open: a log, a journal
         bool lasting = false;
-        bool flushed = false;                           // all of it is on the disk itself, not only in the PC's memory
+        // Begun empty over an older one that is whole, and hasn't taken its place yet: until it is closed it may be the beginning of a save
+        bool anew = false;
+        std::string why;                                // the PC's reason, when it didn't let it take its place
         int tries = 0;                                  // closed, but the PC didn't let it take its place: tried again at each beat
     };
     // The program removed it. It goes from the disk a little later: most programs write it anew at once, and if they are ended before that, the old one stays
@@ -97,7 +99,7 @@ struct VitaKernel::System
     void KeepFiles(uint64_t clock);
     // At the program's end. keep: what is open takes its place, as when the console closes it. Else only the lasting ones: a save that isn't through is
     // thrown away, and what the program had removed for it stays
-    void EndFiles(bool keep);
+    void EndFiles(bool keep, bool exited = false);
     void RecoverFiles();                                // before the program starts: what an earlier run kept beside a save that somebody held
     bool Saving() const;                                // is a file being written, or one gone that may be written anew?
     std::function<void(const std::string&)> lost;       // for the player: a save couldn't be written

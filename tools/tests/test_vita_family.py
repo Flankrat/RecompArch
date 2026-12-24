@@ -264,6 +264,23 @@ class FamilyTest(unittest.TestCase):
         self.assertEqual(there, tuple(range(1, len(there) + 1)))
         self.assertGreater(len(there), 40)
 
+    def test_a_log_begun_anew_over_an_older_one(self):
+        """Begun empty over an older file and never closed: it may be half a save, so the older one stays, after a stop and after a kill"""
+        os.makedirs(os.path.dirname(self.place('x')))
+        old = b'the old one, whole' * 1000
+        for how in ('stop', 'kill'):
+            with open(self.place('log.bin'), 'wb') as f:
+                f.write(old)
+            self.play(f'pad 5 {LEFT:x}\nstop 420\n') if how == 'stop' else self.kill(f'pad 5 {LEFT:x}\n', 8)
+            self.assertEqual(self.saved('log.bin'), old, how)
+        # after half a minute it is no save any more, if it isn't the shorter one
+        with open(self.place('log.bin'), 'wb') as f:
+            f.write(b'old!')
+        self.kill(f'pad 5 {LEFT:x}\n', 40)
+        data = self.saved('log.bin')
+        self.assertEqual(struct.unpack(f'<{len(data) // 4}I', data), tuple(range(1, len(data) // 4 + 1)))
+        self.assertGreater(len(data) // 4, 900)
+
     def test_saved_while_it_is_read(self):
         """The program has its old save open for reading, and looks at the new one while it writes it: the new one is there all the same"""
         os.makedirs(os.path.dirname(self.place('x')))

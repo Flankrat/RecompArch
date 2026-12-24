@@ -265,7 +265,7 @@ int main(int argc, char** argv)
     if (argc > 3) sys.dataFolder = argv[3];
     const auto end = kernel.Load(argv[1]) ? kernel.Run() : vita::VitaKernel::End::NoMemory;
     look(sys.picture);
-    sys.EndFiles(end == vita::VitaKernel::End::Exited);
+    sys.EndFiles(end == vita::VitaKernel::End::Exited, end == vita::VitaKernel::End::Exited);
     if (FILE* f = pictureFile ? std::fopen(pictureFile, "wb") : nullptr)
     {
         if (!words) std::fprintf(f, "P6 %u %u 255\n", last.width, last.height);

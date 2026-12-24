@@ -263,7 +263,7 @@ bool Pace(RaGame& g, uint64_t clock)
         if (g.askedToStop == Clock::time_point{}) g.askedToStop = now;
         g.quiet = !sys.filesChanged || clock > sys.filesChanged + kQuiet;
         const auto waited = now - g.askedToStop;
-        return !(g.quiet || (waited > std::chrono::seconds(1) && !sys.Saving()) || waited > std::chrono::seconds(2));
+        return !(g.quiet || (waited > std::chrono::seconds(1) && !sys.Saving()) || waited > std::chrono::milliseconds(1600));     // (with EndFiles two seconds at most)
     }
     sys.KeepFiles(clock);
     Present(g);
@@ -372,7 +372,7 @@ void RunConsole()
     const VitaKernel::End end = g.kernel->Run();
     if (!g.line.empty()) Say(RA_LOG_INFO, g.line);
     // (a program that stops by a fault may have been in the middle of a save: that isn't put over the good one)
-    sys.EndFiles(end == VitaKernel::End::Exited || (end == VitaKernel::End::HostStop && g.quiet));
+    sys.EndFiles(end == VitaKernel::End::Exited || (end == VitaKernel::End::HostStop && g.quiet), end == VitaKernel::End::Exited);
     if (end == VitaKernel::End::HostStop) return Say(RA_LOG_INFO, g.quiet ? "stopped" : "stopped while the program was writing files: those it had not finished are as they were before");
     if (end == VitaKernel::End::Exited) return Say(RA_LOG_INFO, "the program ended with code " + std::to_string(g.kernel->ExitCode()));
     if (end == VitaKernel::End::NoCode && WriteDown(g, g.kernel->MissedCode()))
