@@ -97,7 +97,7 @@ static void Runs(bool color)
 {
     const Bytes rom = Program(color);
     const char* why = nullptr;
-    WsMachine* m = ws_machine_new(rom.data(), rom.size(), nullptr, 0, &why);
+    WsMachine* m = ws_machine_new(rom.data(), rom.size(), nullptr, 0, WS_COLOR, &why);
     CHECK(m != nullptr, "color %d: %s", (int)color, why ? why : "?");
     if (!m) return;
     ws_machine_frame(m, 0);
@@ -124,8 +124,8 @@ static void Runs(bool color)
 
     // the same file twice: the same pictures, sound and memory
     uint64_t p1 = 0, p2 = 0;
-    WsMachine* x = ws_machine_new(rom.data(), rom.size(), nullptr, 0, &why);
-    WsMachine* y = ws_machine_new(rom.data(), rom.size(), nullptr, 0, &why);
+    WsMachine* x = ws_machine_new(rom.data(), rom.size(), nullptr, 0, WS_COLOR, &why);
+    WsMachine* y = ws_machine_new(rom.data(), rom.size(), nullptr, 0, WS_COLOR, &why);
     CHECK(x && y, "color %d: second start", (int)color);
     if (x && y)
     {
@@ -149,7 +149,7 @@ static void KeptSize(uint8_t type, uint32_t want)
 {
     const Bytes rom = Program(true, type);
     const char* why = nullptr;
-    WsMachine* m = ws_machine_new(rom.data(), rom.size(), nullptr, 0, &why);
+    WsMachine* m = ws_machine_new(rom.data(), rom.size(), nullptr, 0, WS_COLOR, &why);
     CHECK(m != nullptr, "save type %02X: %s", type, why ? why : "?");
     if (!m) return;
     ws_machine_frame(m, 0);
@@ -190,7 +190,7 @@ static void StiShadow()
     std::fill(rom.begin() + 0x30000, rom.begin() + 0x30100, 0xFF);
     memcpy(&rom[0x30000], code, sizeof code);
     const char* why = nullptr;
-    WsMachine* m = ws_machine_new(rom.data(), rom.size(), nullptr, 0, &why);
+    WsMachine* m = ws_machine_new(rom.data(), rom.size(), nullptr, 0, WS_COLOR, &why);
     CHECK(m != nullptr, "STI shadow: %s", why ? why : "?");
     if (!m) return;
     for (int k = 0; k < 20; k++) ws_machine_frame(m, 0);
@@ -217,7 +217,7 @@ static void SpriteCount()
     std::fill(rom.begin() + 0x30000, rom.begin() + 0x30100, 0xFF);
     memcpy(&rom[0x30000], code, sizeof code);
     const char* why = nullptr;
-    WsMachine* m = ws_machine_new(rom.data(), rom.size(), nullptr, 0, &why);
+    WsMachine* m = ws_machine_new(rom.data(), rom.size(), nullptr, 0, WS_COLOR, &why);
     CHECK(m != nullptr, "sprite count: %s", why ? why : "?");
     if (!m) return;
     ws_machine_frame(m, 0);
@@ -233,7 +233,7 @@ static void OddParts()
     const uint8_t bytes[4] = {1, 2, 3, 4};
     const WsKept parts[2] = {{nullptr, bytes, 4}, {"x", nullptr, 4}};
     const char* why = nullptr;
-    WsMachine* m = ws_machine_new(rom.data(), rom.size(), parts, 2, &why);
+    WsMachine* m = ws_machine_new(rom.data(), rom.size(), parts, 2, WS_COLOR, &why);
     CHECK(m != nullptr, "parts without a name or bytes: %s", why ? why : "?");
     ws_machine_free(m);
 }
@@ -241,7 +241,7 @@ static void OddParts()
 static void Refused(const Bytes& file, const char* what)
 {
     const char* why = nullptr;
-    WsMachine* m = ws_machine_new(file.empty() ? nullptr : file.data(), file.size(), nullptr, 0, &why);
+    WsMachine* m = ws_machine_new(file.empty() ? nullptr : file.data(), file.size(), nullptr, 0, WS_COLOR, &why);
     CHECK(m == nullptr && why != nullptr, "%s was taken", what);
     ws_machine_free(m);
 }
