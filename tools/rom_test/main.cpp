@@ -636,6 +636,98 @@ int main()
 
     DiscsAndFolders(hub, s_checks, s_failed);
 
+    // ---- a console that can't be played yet is named (Rom_Unsupported), from made-up files with nothing but the marks. Each one
+    // is then tried with a mistake in its mark, and must not be given a console any more
+    {
+        const fs::path files = hub / "files" / "unsupported";
+        fs::create_directories(files);
+        using Bytes = std::vector<uint8_t>;
+        const auto put = [](Bytes& v, size_t at, const std::string& s) { std::copy(s.begin(), s.end(), v.begin() + (ptrdiff_t)at); };
+        const auto marked = [&](size_t size, size_t at, const std::string& mark) {
+            Bytes v(size);
+            put(v, at, mark);
+            return v;
+        };
+        const auto console = [](const fs::path& f) { return Rom_Unsupported(f).console; };
+        // a PlayStation disc's image: the volume descriptor, the main folder (sector 20) and SYSTEM.CNF (sector 21)
+        const auto playstation = [&](size_t sector, size_t data, const std::string& cnf) {
+            Bytes v(22 * sector);
+            const auto at = [&](size_t s) { return s * sector + data; };
+            put(v, at(16), "\1CD001\1");
+            put(v, at(16) + 8, "PLAYSTATION                     ");
+            v[at(16) + 158] = 20;
+            const size_t e = at(20);
+            v[e] = 34, v[e + 32] = 1;   // (the folder itself comes first)
+            v[e + 34] = 46, v[e + 34 + 2] = 21, v[e + 34 + 10] = (uint8_t)cnf.size(), v[e + 34 + 32] = 12;
+            put(v, e + 34 + 33, "SYSTEM.CNF;1");
+            put(v, at(21), cnf);
+            return v;
+        };
+        const std::string psp = "\1CD001\1" + std::string(1, '\0') + "PSP GAME                        ";
+        const struct { const char *file, *console; Bytes good; size_t mistake; } kFiles[] = {   // mistake: the byte that is changed
+            { "a.3ds", "Nintendo 3DS", marked(0x200, 0x100, "NCSD"), 0x100 },
+            { "a.CCI", "Nintendo 3DS", marked(0x200, 0x100, "NCSD"), 0x103 },
+            { "a.cxi", "Nintendo 3DS", marked(0x200, 0x100, "NCCH"), 0x101 },
+            { "a.cia", "Nintendo 3DS", marked(0x200, 0, "\x20\x20"), 0 },
+            { "a.3dsx", "Nintendo 3DS", marked(0x200, 0, "3DSX"), 3 },
+            { "a.pbp", "PSP", marked(0x200, 1, "PBP"), 1 },
+            { "a.cso", "PSP or PlayStation 2", marked(0x200, 0, "CISO"), 0 },
+            { "a.vpk", "PlayStation Vita", marked(0x200, 0, "PK\3\4"), 2 },
+            { "a.gdi", "Dreamcast", marked(0x40, 0, "3\n1 0 4 2352 track01.bin 0\n"), 0 },
+            { "a.cdi", "Dreamcast", marked(0x200, 0x1F8, "\6"), 0x1F8 },   // (0x80 is set below)
+            { "a.ws", "WonderSwan", marked(0x10000, 0xFFF0, "\xEA"), 0xFFF0 },
+            { "a.wsc", "WonderSwan", marked(0x20000, 0x1FFF0, "\xEA"), 0x1FFF0 },
+            { "psp.iso", "PSP", marked(17 * 2048, 16 * 2048, psp), 16 * 2048 + 8 },
+            { "ps3.iso", "PlayStation 3", marked(17 * 2048, 2048, "PlayStation3"), 2048 + 11 },
+            { "wiiu.iso", "Wii U", marked(0x200, 0, "WUP-P-ZZZZ"), 0 },
+            { "saturn.iso", "Sega Saturn", marked(0x200, 0, "SEGA SEGASATURN "), 8 },
+            { "saturn.bin", "Sega Saturn", marked(0x200, 16, "SEGA SEGASATURN "), 24 },
+            { "dc.bin", "Dreamcast", marked(0x200, 16, "SEGA SEGAKATANA "), 24 },
+            { "pce.bin", "TurboGrafx-16", marked(2 * 2352, 2352 + 16 + 0x20, "PC Engine CD-ROM SYSTEM"), 2352 + 16 + 0x20 },
+            { "ps2.iso", "PlayStation 2", playstation(2048, 0, "BOOT2 = cdrom0:\\OWN.ELF;1"), 21 * 2048 },
+            { "ps2cd.bin", "PlayStation 2", playstation(2352, 24, "BOOT2 = cdrom0:\\OWN.ELF;1"), 16 * 2352 + 24 + 8 },
+        };
+        for (const auto& k : kFiles)
+        {
+            Bytes data = k.good;
+            if (!std::strcmp(k.file, "a.cdi")) data[0x1FB] = 0x80;
+            const RomUnsupported u = Rom_Unsupported(Put(files / k.file, data));
+            if (u.console != k.console) printf("%s: \"%s\"\n", k.file, u.console.c_str());
+            CHECK(u.console == k.console && u.why.find(k.console) != std::string::npos && u.why.back() == '.');
+            data[k.mistake] ^= 0x40;
+            const std::string wrong = console(Put(files / k.file, data));
+            if (!wrong.empty()) printf("%s with a mistake: \"%s\"\n", k.file, wrong.c_str());
+            CHECK(wrong.empty());
+        }
+        for (const char* name : { "a.wud", "a.wux", "a.wua" }) CHECK(console(Put(files / name, Bytes(16))) == "Wii U" && console(Put(files / name, {})).empty());
+        // a cartridge without a mark: by its size, with or without 512 bytes in front
+        CHECK(console(Put(files / "a.pce", Bytes(0x2000))) == "TurboGrafx-16" && console(Put(files / "a.pce", Bytes(0x4200))) == "TurboGrafx-16");
+        CHECK(console(Put(files / "a.pce", Bytes(0x2001))).empty() && console(Put(files / "a.pce", Bytes(0x200))).empty());
+        CHECK(console(Put(files / "a.ws", marked(0x10001, 0xFFF1, "\xEA"))).empty());
+        // through the .cue: a PlayStation 2 disc. A PlayStation's can be played (sets.cpp), so it isn't named here, not even one
+        // without its program
+        const auto sheet = [&](const char* name, const std::string& s) { return Put(files / name, Bytes(s.begin(), s.end())); };
+        for (const bool two : { true, false })
+        {
+            const Bytes track = playstation(2352, 24, two ? "BOOT2 = cdrom0:\\OWN.ELF;1" : "BOOT = cdrom:\\OWN.EXE;1");
+            const fs::path bin = Put(files / "ps.bin", track), cue = sheet("ps.cue", "FILE \"ps.bin\" BINARY\r\n  TRACK 01 MODE2/2352\r\n");
+            const std::string want = two ? "PlayStation 2" : "";
+            CHECK(console(bin) == want && console(cue) == want);
+            CHECK((Rom_Unsupported(cue).why == "RecompArch can't play PlayStation 2 games yet.") == two);
+        }
+        CHECK(console(sheet("gone.cue", "FILE \"gone.bin\" BINARY\r\n")).empty() && console(sheet("cut.cue", "FILE \"ps.b")).empty());
+        // a damaged folder that points outside the file, or at itself, ends the search
+        Bytes lost = playstation(2048, 0, "BOOT2 = x");
+        lost[16 * 2048 + 161] = 0xFF;
+        CHECK(console(Put(files / "lost.iso", lost)).empty());
+        // what can't be told, or is a game here, stays as it was
+        CHECK(console(Put(files / "none.iso", Bytes(17 * 2048))).empty() && console(Put(files / "none.chd", marked(0x200, 0, "MComprHD"))).empty());
+        CHECK(console(Put(files / "none.xyz", marked(0x200, 0x100, "NCSD"))).empty() && console(files / "Not there.3ds").empty());
+        CHECK(console(Put(files / "Own Game.bin", GenesisFile("OWN GAME", "GM 00000000-00"))).empty());
+        CHECK(console(Put(files / "Own Game.gb", GameFile("OWN", false, 1))).empty());
+        fs::remove_all(files);
+    }
+
     // ---- a Wii disc without the player's key: told from a damaged file, with the ID and name from its header, which
     // isn't encrypted. Made up here: a header, a table with one partition and that partition's ticket, with no title key in it
     {

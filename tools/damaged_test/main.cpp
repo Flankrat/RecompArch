@@ -298,6 +298,15 @@ static void TestLibrary()
     CHECK(found.size() == 2 && s_opened == 3 && of(wii).needsKey.empty() && of(wii).id == "RZZE01" && of(packed).needsKey.empty());
     CHECK(Library_Unknown() == std::vector<fs::path>{ other } && ReadHostFile(cache).find("c.iso") == std::string::npos);
     CHECK(scan().size() == 2 && s_opened == 1 && Library_Crashed() == std::vector<fs::path>{ image });
+    // a game of a console that can't be played yet is listed, without the disc reader; a 3D model with the same ending isn't
+    const fs::path n3ds = dir / "d.3ds", model = dir / "e.3ds", plain = dir / "f.bin";
+    WriteHostFile(n3ds, std::string(0x100, '\0') + "NCSD" + std::string(0x100, '\0'));
+    WriteHostFile(model, "MM" + std::string(0x200, '\0'));
+    WriteHostFile(plain, std::string(0x9000, 'x'));
+    CHECK(scan().size() == 2 && s_opened == 1);
+    std::vector<fs::path> listed = Library_Unknown();
+    std::sort(listed.begin(), listed.end());
+    CHECK(listed == std::vector<fs::path>({ other, n3ds }));
     // thousands of files that aren't games stay cheap to look at each time
     for (int i = 0; i < 3000; i++) WriteHostFile(dir / "many" / (std::to_string(i) + ".iso"), "NOGAME");
     Seconds time;

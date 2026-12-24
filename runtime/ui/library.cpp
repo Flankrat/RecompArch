@@ -133,7 +133,13 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
     std::vector<fs::path> crashed, unknown, locked;
     std::error_code ec;
     auto visit = [&](const fs::directory_entry& de) {
-        if (!de.is_regular_file(ec) || !IsGameFile(de.path())) return;
+        if (!de.is_regular_file(ec)) return;
+        if (!IsGameFile(de.path()))
+        {
+            // (a game of a console RecompArch can't play yet: nothing here opens it, but the list of found games names it)
+            if (!Rom_Unsupported(de.path()).console.empty()) unknown.push_back(de.path());
+            return;
+        }
         std::string key = CacheKey(de.path());
         uint64_t size = de.file_size(ec);
         int64_t time = (int64_t)de.last_write_time(ec).time_since_epoch().count();
