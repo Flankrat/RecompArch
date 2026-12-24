@@ -5,6 +5,7 @@
 #include "psp_base.h"
 #include "compiled.h"
 #include "save_files.h"
+#include "save_keys.h"
 
 #include <cstdio>
 #include <cstring>
@@ -96,7 +97,9 @@ static void settings(const PspBaseGame *game, const std::string &stick)
     g_Config.iReverbVolume = VOLUMEHI_FULL;
     g_Config.bSoftwareRendering = true;
     g_Config.iInternalResolution = 1;
-    g_Config.bEncryptSave = false;          // (there is no other way here)
+    // Secure saves are encrypted as on a PSP only with the player's key file (save_keys.h); without one they stay plain
+    psp_save_keys::set_file(game->key_file ? game->key_file : "");
+    g_Config.bEncryptSave = psp_save_keys::on();
     g_Config.sReportHost.clear();
     g_Config.bAutoSaveSymbolMap = false;
     g_Config.iDumpFileTypes = 0;

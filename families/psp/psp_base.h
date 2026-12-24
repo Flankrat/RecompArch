@@ -30,6 +30,8 @@ typedef struct PspBaseGame
                              Games draw their random numbers from it: a test that compares two runs sets it */
     const void* code;     /* PspLibrary (runtime/psp/psp_cpu.h) from the game's library, or NULL: everything is interpreted */
     int interpret;        /* 1: compiled code isn't used, but the time is looked at in the same places, so that both can be compared */
+    const char* key_file; /* the player's PSP key file (keys/psp.key), or NULL / "": saves stay plain. Read again at
+                             every encrypted save and load (families/psp/save_keys.h), never kept */
 } PspBaseGame;
 
 /* 1: running. 0: `error` says why not, in words for the player */

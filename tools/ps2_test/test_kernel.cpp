@@ -81,8 +81,6 @@ void TestMachine::ReadHardware(void* user, uint32_t address, void* out, uint32_t
         std::memcpy(out, &m.hardware_[p - 0x10000000], size);
     if (p >= 0x11000000 && p < 0x11010000)
         std::memcpy(out, &m.vu_memory_[VuAt(p)], size);
-    if (p == 0x10000000) // timer 0 counts
-        std::memcpy(out, &m.s_.cycles, std::min(size, 4u));
 }
 void TestMachine::WriteHardware(void* user, uint32_t address, const void* in, uint32_t size)
 {
@@ -256,9 +254,10 @@ void TestMachine::Schedule()
             Interrupts();
             continue;
         }
-        if (std::none_of(handlers_.begin(), handlers_.end(), [this](const Handler& h) { return (h.dma ? hw_.d_stat >> 16 : hw_.i_mask) >> h.cause & 1; }))
+        if (!io.Waits() && std::none_of(handlers_.begin(), handlers_.end(), [this](const Handler& h) { return (h.dma ? hw_.d_stat >> 16 : hw_.i_mask) >> h.cause & 1; }))
             return Fail("every thread waits and nothing is left that could wake one");
-        for (const int64_t from = s_.cycles; !done_ && !current_ && !Answer();) // the processor idles until an interrupt
+        // The processor idles until an interrupt, or until the I/O side answers a call that had to wait (the sound's room).
+        for (const int64_t from = s_.cycles; !done_ && !current_ && io.to_main.empty() && !Answer();)
         {
             s_.cycles = std::max(s_.cycles, hw::Next(hw_));
             hw::Run(hw_, s_.cycles);

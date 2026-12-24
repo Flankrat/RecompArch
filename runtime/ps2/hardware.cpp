@@ -285,6 +285,110 @@ void Start(Machine& h, uint32_t n, uint32_t v)
     if ((h.d_ctrl & 0xC) || ((h.d_ctrl & 0x30) && (h.d_ctrl & 0xC0)) || (n >= FROM_IPU && n <= SIF2))
         h.left_out++; // the ring in memory, waiting for one another, the film decoder
 }
+
+// --- the four timers ---
+// Mode bits: 0-1 the clock (the bus clock, half the processor's; it by 16; by 256; lines), 2-5 gates (not here: counted as left out),
+// 6 back to 0 at the compare value, 7 counting on, 8 interrupt at the compare value, 9 interrupt when it runs over, 10 and 11 the two flags
+// (a written one clears a flag). A flag is set only while its interrupt is on (as PCSX2 does), and the interrupt comes only when the flag
+// goes from 0 to 1, so a program has to clear the flag to get the next.
+constexpr uint32_t T_ZERO = 0x40, T_ON = 0x80, T_AT_COMP = 0x100, T_AT_OVER = 0x200, T_COMP = 0x400, T_OVER = 0x800;
+int64_t TimerTick(const Machine::Timer& t) // processor cycles per count
+{
+    switch (t.mode & 3)
+    {
+    case 0: return 2;
+    case 1: return 32;
+    case 2: return 512;
+    default: return LINE_CYCLES;
+    }
+}
+int64_t ToCompare(const Machine::Timer& t) { const uint32_t d = (t.comp - t.count) & 0xFFFF; return d ? d : 0x10000; }
+void Flag(Machine& h, int n, uint32_t flag, uint32_t wanted)
+{
+    Machine::Timer& t = h.timer[n];
+    if (!(t.mode & wanted))
+        return;
+    if (!(t.mode & flag))
+        h.i_stat |= 1u << (I_TIMER0 + n);
+    t.mode |= flag;
+}
+// Brings timer n's count up to `now`, with the flags and interrupts of the way.
+void Count(Machine& h, int n, int64_t now)
+{
+    Machine::Timer& t = h.timer[n];
+    if (!(t.mode & T_ON) || now <= t.since)
+    {
+        t.since = std::max(t.since, now);
+        return;
+    }
+    const int64_t tick = TimerTick(t);
+    int64_t ticks = (now - t.since) / tick;
+    t.since += ticks * tick;
+    while (ticks > 0)
+    {
+        const int64_t to_comp = ToCompare(t), step = std::min({ticks, to_comp, (int64_t)(0x10000 - t.count)});
+        ticks -= step, t.count += (uint32_t)step;
+        if (t.count == 0x10000)
+            t.count = 0, Flag(h, n, T_OVER, T_AT_OVER);
+        if (step == to_comp)
+        {
+            Flag(h, n, T_COMP, T_AT_COMP);
+            if (t.mode & T_ZERO)
+                t.count = 0;
+        }
+    }
+}
+// When timer n next asks for an interrupt (NEVER: it won't by itself).
+int64_t TimerDue(const Machine& h, int n)
+{
+    const Machine::Timer& t = h.timer[n];
+    if (!(t.mode & T_ON))
+        return NEVER;
+    int64_t ticks = NEVER;
+    if ((t.mode & T_AT_COMP) && !(t.mode & T_COMP))
+        ticks = ToCompare(t);
+    if ((t.mode & T_AT_OVER) && !(t.mode & T_OVER))
+        ticks = std::min<int64_t>(ticks, 0x10000 - t.count);
+    return ticks == NEVER ? NEVER : t.since + ticks * TimerTick(t);
+}
+bool IsTimer(uint32_t address) { return address >= 0x10000000 && address < 0x10002000 && !(address & 0x7C0); }
+uint32_t ReadTimer(Machine& h, uint32_t address)
+{
+    const int n = address >> 11 & 3;
+    Count(h, n, h.now);
+    const Machine::Timer& t = h.timer[n];
+    switch (address & 0x30)
+    {
+    case 0x00: return t.count;
+    case 0x10: return t.mode;
+    case 0x20: return t.comp;
+    default: return n < 2 ? t.hold : 0; // (T2 and T3 have no hold register)
+    }
+}
+void WriteTimer(Machine& h, uint32_t address, uint32_t v)
+{
+    const int n = address >> 11 & 3;
+    Count(h, n, h.now);
+    Machine::Timer& t = h.timer[n];
+    switch (address & 0x30)
+    {
+    case 0x00: t.count = v & 0xFFFF; break;
+    case 0x10:
+    {
+        const uint32_t was = t.mode;
+        t.mode = (v & 0x3FF) | (was & ~v & (T_COMP | T_OVER));
+        if ((t.mode ^ was) & 3 || !(was & T_ON)) // another clock, or it starts: counting begins now
+            t.since = h.now;
+        if (t.mode & 4)
+            h.left_out++; // gates (counting only while the picture is in its pause, and so on)
+        break;
+    }
+    case 0x20: t.comp = v & 0xFFFF; break;
+    default:
+        if (n < 2)
+            t.hold = v & 0xFFFF;
+    }
+}
 } // namespace
 
 void Reset(Machine& h, uint8_t* ram, uint8_t* scratch, vu::Machine* vu0, vu::Machine* vu1)
@@ -325,6 +429,8 @@ void Run(Machine& h, int64_t now)
             break;
         Act(h, who);
     }
+    for (int n = 0; n < 4; n++)
+        Count(h, n, now);
     h.now = now;
     for (; h.blank_at <= now; h.blank = !h.blank)
     {
@@ -343,6 +449,8 @@ int64_t Next(const Machine& h)
     int64_t first = h.blank_at;
     for (int a = 0; a < ACTORS; a++)
         first = std::min(first, Due(const_cast<Machine&>(h), a));
+    for (int n = 0; n < 4; n++) // a timer's interrupt
+        first = std::min(first, TimerDue(h, n));
     for (const vif::Unit& u : h.vif) // when a program ends nobody knows before
         if (u.inside && u.wait != vif::Wait::NOTHING && u.vu->running)
             first = std::min(first, h.now + 256);
@@ -389,6 +497,8 @@ uint32_t ChannelAt(uint32_t address)
 }
 uint32_t ReadWord(Machine& h, uint32_t address)
 {
+    if (IsTimer(address))
+        return ReadTimer(h, address);
     if (const uint32_t n = ChannelAt(address); n < CHANNELS)
     {
         const Channel& c = h.channel[n];
@@ -440,7 +550,7 @@ uint32_t ReadWord(Machine& h, uint32_t address)
 }
 bool Mine(uint32_t address)
 {
-    return (address >= 0x10003000 && address < 0x10007000) || ChannelAt(address) < CHANNELS || (address >= 0x1000E000 && address < 0x1000E070) ||
+    return IsTimer(address) || (address >= 0x10003000 && address < 0x10007000) || ChannelAt(address) < CHANNELS || (address >= 0x1000E000 && address < 0x1000E070) ||
            (address & ~0x1Fu) == 0x1000F000 || (address & ~15u) == 0x1000F520 || (address & ~15u) == 0x1000F590 || address >> 16 == 0x1200;
 }
 void GoOn(Machine& h) // transfers that were held up don't make up for lost time
@@ -452,6 +562,8 @@ void GoOn(Machine& h) // transfers that were held up don't make up for lost time
 }
 void WriteWord(Machine& h, uint32_t address, uint32_t v)
 {
+    if (IsTimer(address))
+        return WriteTimer(h, address, v);
     if (const uint32_t n = ChannelAt(address); n < CHANNELS)
     {
         Channel& c = h.channel[n];
@@ -600,6 +712,8 @@ bool Write(Machine& h, uint32_t address, const void* in, uint32_t size)
         return true;
     }
     // Registers where a one means "do it" or "clear" take only the bytes that were written; the others keep the rest.
+    // (A timer's mode is not one of them, though ones clear its flags: a narrow store merges with what it holds, flags read as ones included,
+    // as PCSX2 does it (af289635, HwWrite.cpp _hwWrite8/_hwWrite16: read the word, put the bytes in, write the word).)
     const bool chip = address >> 16 == 0x1200, acts = line == 0x1000E010 || line == 0x1000F000 || line == 0x1000F010 || line == 0x12001000;
     uint8_t bytes[16] = {};
     if (chip && line == 0x12001080)
