@@ -251,6 +251,8 @@ CUTS = [
     ('Core/FileSystems/DirectoryFileSystem.cpp', '\tPath fullName = GetLocalPath(filename);', '\tPath fullName', '\tPath fullName(psp_files::real(GetLocalPath(filename).ToString()));     // RecompArch\n'),
     ('Core/FileSystems/DirectoryFileSystem.cpp', '\tbool retValue = File::Delete(localPath);', '\tbool retValue', '\tif (psp_files::busy(localPath.ToString())) return false;     // RecompArch: as on Windows, which can\'t while it is open\n\tbool retValue = File::Delete(localPath);\n'),
     ('Core/FileSystems/DirectoryFileSystem.cpp', '\tbool hideISOFiles = PSP_CoreParameter()', '\tbool hideISOFiles', '\tpsp_files::listing(localPath.ToString(), files);     // RecompArch\n\tbool hideISOFiles = PSP_CoreParameter().compat.flags().HideISOFiles;\n'),
+    # --- a plain program (PRX, ELF) is one whatever its name: an installed game is rom.bin
+    ('Core/Loaders.cpp', '\t\tif (extension == ".plf" ||', '\t\tif (extension', '\t\tif (extension == ".bin" || extension == ".plf" || strstr(filename.GetFilename().c_str(), "BOOT.BIN") ||     // RecompArch\n'),
     # --- damaged files found by trying: a disc without a readable directory, a program whose lists lie outside it
     ('Core/FileSystems/ISOFileSystem.cpp', '\tTreeEntry *entry = treeroot;', '\tTreeEntry', '\tif (!treeroot)\n\t\treturn nullptr;\n\tTreeEntry *entry = treeroot;\n'),
     ('Core/HLE/sceKernelModule.cpp', '\tmodule->libstub = modinfo->libstub;', '\tmodule->libstub =', """\tfor (const auto &list : { std::pair<u32, u32>(modinfo->libent, modinfo->libentend), std::pair<u32, u32>(modinfo->libstub, modinfo->libstubend) }) {
