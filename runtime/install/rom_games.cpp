@@ -207,8 +207,8 @@ constexpr RomConsole kConsoles[] = {
     { "snes", "SNES", "core_snes", "snes", "SNES", ".sfc .smc", 2, { 0.55f, 0.45f, 0.75f }, IsSnes, false, nullptr, nullptr, SnesRefuse },
     { "md", "Genesis", "core_md", "md", "MD", ".md .gen .bin", 2, { 0.35f, 0.45f, 0.80f }, IsGenesis, false, GenesisStart, GenesisInstead },
     { "vb", "Virtual Boy", "core_vb", "vb", "VB", ".vb", 1, { 0.80f, 0.15f, 0.15f }, IsVirtualBoy, false, VirtualBoyStart },
-    // (unfinished: hidden in the hub until it plays a game's disc; coordinator's decision on #144, point 5)
-    { "ps1", "PlayStation", "core_ps1", "ps1", "PSX", ".psexe .ps-exe", 2, { 0.45f, 0.55f, 0.75f }, IsPlayStation, true },
+    // (programs only, .psexe and .ps-exe: the hub can't install a disc yet)
+    { "ps1", "PlayStation", "core_ps1", "ps1", "PSX", ".psexe .ps-exe", 2, { 0.45f, 0.55f, 0.75f }, IsPlayStation, false },
     // (unfinished: hidden in the hub until its games have run there at full speed, and its saves are written when the hub
     // is closed. Its code library: tools/build_rom_code.py core_nds)
     { "nds", "Nintendo DS", "core_nds", "nds", "NDS", ".nds", 1, { 0.80f, 0.80f, 0.85f }, IsNds, true, nullptr, nullptr, NdsRefuse,
@@ -420,6 +420,35 @@ static bool ReadRom(const fs::path& file, RomInfo& out, std::string& error, std:
     return false;
 }
 
+// Whether a file is the image of a PlayStation disc, by the system's name in its volume descriptor (ISO 9660, sector 16):
+// sectors of 2048 bytes, or whole ones of 2352 with their data at 24 (mode 2) or 16 (mode 1). PlayStation 2 discs have the
+// same name there. A .cue sheet: whether the first file that it names, looked for beside it, is one
+static bool IsPlayStationDisc(const fs::path& image)
+{
+    const auto named = [](const fs::path& file) {
+        for (uint64_t at : { 16 * 2048, 16 * 2352 + 24, 16 * 2352 + 16 })
+        {
+            char d[40];   // (type 1, "CD001", version 1, a zero, then the name in 32 places)
+            if (GameFile_Read(file, at, d, sizeof(d)) == sizeof(d) && !std::memcmp(d, "\1CD001\1", 7) && !std::memcmp(d + 8, "PLAYSTATION ", 12)) return true;
+        }
+        return false;
+    };
+    if (named(image)) return true;
+    std::string ending = Utf8(GameFile_Name(image).extension());
+    std::transform(ending.begin(), ending.end(), ending.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+    if (ending != ".cue") return false;
+    char text[1024];
+    const std::string sheet(text, GameFile_Read(image, 0, text, sizeof(text)));
+    const size_t from = sheet.find('"'), to = from == std::string::npos ? from : sheet.find('"', from + 1);
+    if (to == std::string::npos) return false;
+    try
+    {
+        const std::string track = sheet.substr(from + 1, to - from - 1);
+        return named(image.parent_path() / fs::path(std::u8string(track.begin(), track.end())).filename());
+    }
+    catch (const std::exception&) { return false; }   // (a name that isn't UTF-8)
+}
+
 std::string Rom_Instead(const fs::path& file)
 {
     // (named like a game: its console knows best, and may need more of the file than its start)
@@ -435,6 +464,14 @@ std::string Rom_Instead(const fs::path& file)
     for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
         if (c->instead && (HasExtension(*c, file) || (row(c) && row(c)->insteadAnywhere)))
             if (const char* what = c->instead(first, size)) return std::string("this is ") + what;
+    // (asked before the endings: other consoles' discs are .bin files too. No console here opens these yet)
+    if (IsPlayStationDisc(file))
+    {
+        std::string say = "this is a PlayStation or PlayStation 2 disc, and RecompArch can't play these discs yet";
+        for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
+            if (!std::strcmp(c->console, "ps1")) say += ", only PlayStation programs (.psexe, .ps-exe)";
+        return say;
+    }
     std::string ending = Utf8(GameFile_Name(file).extension());
     for (char& c : ending) c = (char)std::tolower((unsigned char)c);
     for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)

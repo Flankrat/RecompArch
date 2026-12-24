@@ -456,9 +456,9 @@ static void UnfinishedConsoles(const char* v)
 
 static void ConsoleTableOnce(bool unfinishedShown)
 {
-    // (the PlayStation, the DS, the PlayStation 3, the PS Vita, the Nintendo 3DS and the Wii U are unfinished: in the table only with the switch, as in the hub)
+    // (the DS, the PlayStation 3, the PS Vita, the Nintendo 3DS and the Wii U are unfinished: in the table only with the switch, as in the hub)
     const bool built[] = { AppInfo::kHasGameCube, AppInfo::kHasWii, AppInfo::kHasXbox360, AppInfo::kHasXbox, AppInfo::kHasGameBoy, AppInfo::kHasGameBoy,
-                           AppInfo::kHasGba, AppInfo::kHasNes, AppInfo::kHasSnes, AppInfo::kHasGenesis, AppInfo::kHasVirtualBoy, AppInfo::kHasPlayStation && unfinishedShown,
+                           AppInfo::kHasGba, AppInfo::kHasNes, AppInfo::kHasSnes, AppInfo::kHasGenesis, AppInfo::kHasVirtualBoy, AppInfo::kHasPlayStation,
                            AppInfo::kHasNds && unfinishedShown, AppInfo::kHasPlayStation3 && unfinishedShown, AppInfo::kHasVita && unfinishedShown, AppInfo::kHasN3ds && unfinishedShown, AppInfo::kHasWiiU && unfinishedShown };
     const char* const ids[] = { "gc", "wii", "x360", "xbox", "gb", "gbc", "gba", "nes", "snes", "md", "vb", "ps1", "nds", "ps3", "vita", "n3ds", "wiiu" };
     const char* const names[] = { "GameCube", "Wii", "Xbox 360", "Xbox", "Game Boy", "Game Boy Color", "Game Boy Advance", "NES", "SNES", "Genesis", "Virtual Boy", "PlayStation", "Nintendo DS", "PlayStation 3", "PS Vita", "Nintendo 3DS", "Wii U" };

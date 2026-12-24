@@ -84,9 +84,9 @@ bool Rom_IsFile(const std::filesystem::path& file);
 // through for the ID and forgotten. contents (may be null): the file, or nothing when it is larger than that (Rom_Copy).
 bool Rom_Read(const std::filesystem::path& file, RomInfo& out, std::string& error, std::vector<uint8_t>* contents = nullptr);
 // For a file that nothing here could open: what it is, or which file to take instead, as a sentence without its full stop, if
-// one of the consoles that are shown knows (RomConsole::instead by its first 2 KB, LibraryConsole::otherFiles by its ending);
-// else "". Only the start is read, so the file may be a disc's image of any size. For a file that is named like a game here
-// (Rom_IsFile) but can't be played: Rom_Read's reason.
+// one of the consoles that are shown knows (RomConsole::instead by its first 2 KB, LibraryConsole::otherFiles by its ending), or if
+// it is a PlayStation's disc; else "". Only the start is read, so the file may be a disc's image of any size. For a file that is
+// named like a game here (Rom_IsFile) but can't be played: Rom_Read's reason.
 std::string Rom_Instead(const std::filesystem::path& file);
 // The same without the ID (empty, unless it has to serve as the title), for which the whole file must be read
 bool Rom_Look(const std::filesystem::path& file, RomInfo& out, std::string& error);

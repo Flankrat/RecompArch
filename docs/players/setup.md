@@ -21,6 +21,7 @@ finding any of those.
 | NES | A ROM file (NES) | None |
 | SNES | A ROM file (SFC, SMC) | None |
 | Virtual Boy | A ROM file (VB) | None |
+| PlayStation | A program file (PSEXE, PS-EXE), such as homebrew. Discs can't be installed yet | None, no BIOS either |
 
 You only add a key file once per console. RecompArch checks it, keeps a copy, and uses it while it
 installs a game. After that, building and playing the game don't need the key at all.
@@ -116,6 +117,12 @@ adapters for more than two players don't work yet.
 
 **Virtual Boy** games show the left eye's picture in red at first. Settings has a grey picture, both eyes side by
 side, and one for red and cyan glasses. A Visual Basic file has the same ending; RecompArch leaves those out.
+
+### PlayStation
+
+Only programs for now: homebrew that comes as one `.psexe` or `.ps-exe` file. RecompArch can't install a
+PlayStation disc yet, so bought games don't work. No BIOS is needed: RecompArch has its own version of the
+console's system. The first memory card is kept in the game's `saves/` folder; the second slot is empty.
 
 ## The red and green rows in Settings
 

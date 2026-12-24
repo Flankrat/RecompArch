@@ -96,7 +96,7 @@ static fs::path Put(const fs::path& file, const std::vector<uint8_t>& data)
     return file;
 }
 
-// Whether the hub shows a console (the PlayStation is hidden until it plays a game's disc)
+// Whether the hub shows a console
 static bool Shown(const char* console)
 {
     for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
@@ -157,11 +157,11 @@ int main()
     unsetenv("RECOMP_UNFINISHED_CONSOLES");
 #endif
     CHECK(Shown("vb"));
-    CHECK(!PlayStationShown() && !Rom_IsFile("Star Catcher (World).psexe") && Rom_IsFile("Sky Quest.gb"));
+    CHECK(PlayStationShown() && Rom_IsFile("Star Catcher (World).psexe") && Rom_IsFile("Sky Quest.gb"));
     CHECK(Shown("snes") && Rom_IsFile("Own Game (World).sfc") && Rom_IsFile("Own Game (World).SMC"));
     CHECK(Shown("nes") && Rom_IsFile("Own Game (World).nes"));
     CHECK(Shown("gba") && Rom_IsFile("Own Game (World).gba"));
-    CHECK(Rom_Endings() == WithLibraries({ "gb", "gbc", "gba", "nes", "sfc", "smc", "md", "gen", "bin", "vb" }, false));   // (what the file dialogs offer)
+    CHECK(Rom_Endings() == WithLibraries({ "gb", "gbc", "gba", "nes", "sfc", "smc", "md", "gen", "bin", "vb", "psexe", "ps-exe" }, false));   // (what the file dialogs offer)
     CHECK(!Rom_IsFile("Star Catcher (World).nds"));   // (the DS is unfinished too: nothing can be touched in the hub yet)
 #ifdef _WIN32
     _putenv_s("RECOMP_UNFINISHED_CONSOLES", "1");
@@ -524,6 +524,35 @@ int main()
         CHECK((Rom_Instead(locked) == "this is a locked made-up game, which can't be played") == madeup);
         CHECK((Rom_Instead(other).find("take its .madeup file") != std::string::npos) == madeup);
         CHECK((Install_OpenError(locked) == Rom_Instead(locked)) == madeup && (Install_OpenError(other) == Rom_Instead(other)) == madeup);
+    }
+
+    // ---- a PlayStation disc can't be installed yet: said so, in each layout of a disc image (made up here: a volume
+    // descriptor and nothing else) and through its .cue; another system's disc isn't called one
+    {
+        const auto disc = [](size_t at, const char* system) {
+            std::vector<uint8_t> image(at + 2048);
+            std::memcpy(&image[at], "\1CD001\1", 7);
+            std::memset(&image[at + 8], ' ', 32);
+            std::memcpy(&image[at + 8], system, std::strlen(system));
+            return image;
+        };
+        const auto told = [&](const fs::path& image) {
+            error.clear();
+            const std::string why = Install_OpenError(image);
+            return Install_Run(image, hub / "games" / "Disc" / "game" / "x", progress, error, true) == InstallResult::OpenFailed && error == why &&
+                   Rom_Instead(image) == why &&   // (what the list of found games shows for it)
+                   why.find("PlayStation or PlayStation 2 disc") != std::string::npos && why.find(".psexe") != std::string::npos;
+        };
+        const fs::path files = hub / "files";
+        CHECK(told(Put(files / "Disc A.iso", disc(16 * 2048, "PLAYSTATION"))));
+        CHECK(told(Put(files / "Disc B.bin", disc(16 * 2352 + 24, "PLAYSTATION"))));
+        CHECK(told(Put(files / "Disc C.img", disc(16 * 2352 + 16, "PLAYSTATION"))));
+        const auto sheet = [&](const char* name, const std::string& text) { return Put(files / name, std::vector<uint8_t>(text.begin(), text.end())); };
+        CHECK(told(sheet("Disc B.CUE", "FILE \"Disc B.bin\" BINARY\r\n  TRACK 01 MODE2/2352\r\n")));
+        CHECK(!told(sheet("Gone.cue", "FILE \"Gone.bin\" BINARY\r\n")) && !told(sheet("Cut.cue", "FILE \"Disc B")) && !told(sheet("Bad.cue", "FILE \"\xFF\xFE.bin\" BINARY\r\n")));
+        CHECK(!told(Put(files / "Disc D.iso", disc(16 * 2048, "PLAYSTATIONS"))) && !told(Put(files / "Disc E.iso", disc(16 * 2048, "LINUX"))));
+        CHECK(!told(Put(files / "Short.iso", std::vector<uint8_t>(16 * 2048 + 39))) && !told(files / "Not there.iso"));
+        CHECK(!fs::exists(hub / "games" / "Disc" / "game" / "x"));
     }
 
     // ---- the check, and what a reinstall must not do
