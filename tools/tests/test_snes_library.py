@@ -118,13 +118,13 @@ class LibraryTest(unittest.TestCase):
 
 class NamesTest(unittest.TestCase):
     def test_classes_the_nes_has_too_are_renamed(self):
-        """MesenCE's helper classes, written for the SNES (mesen_rest.h) and for the NES (mesen_shared.h, nes_rest.h), have the same
-        names and other contents. The linker would keep one of each for both consoles and say nothing."""
+        """MesenCE's helper classes, written for the SNES (mesen_rest.h) and for the NES and the WonderSwan (mesen_shared.h), have the same
+        names and other contents. The linker would keep one of each for all of them and say nothing."""
         root = os.path.join(TOOLS, '..')
 
         def classes(name):
             return set(re.findall(r'^(?:class|struct) (\w+)[^;]*$', read(os.path.join(root, 'runtime', 'retro_mesen', name)), re.M))
-        both = classes('mesen_rest.h') & (classes('mesen_shared.h') | classes('nes_rest.h') | classes('nes_left_out.h'))
+        both = classes('mesen_rest.h') & (classes('mesen_shared.h') | classes('nes_rest.h') | classes('nes_left_out.h') | classes('ws_rest.h'))
         cmake = read(os.path.join(root, 'cmake', 'snes_family.cmake'))
         self.assertLessEqual(both, set(re.search(r'set\(SNES_OWN_NAMES ([^)]*)\)', cmake).group(1).split()))
         self.assertIn('target_compile_definitions(retro_mesen PRIVATE ${name}=Snes${name})', cmake)
