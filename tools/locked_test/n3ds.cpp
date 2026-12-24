@@ -30,8 +30,11 @@ void locked_test::N3ds()
     CHECK(SaveKeys(PlayerKey::N3ds, keys));
     for (const fs::path& file : { program, card, package })
     {
+        const Bytes& key = keys.at("slot0x2CKeyX");
+        Watch watch({ key, Hex(key, true) });
+        watch.Start();
         const Installed i = Install(file);
-        CHECK(Good(i, plain) && !Holds(i.to, keys.at("slot0x2CKeyX")));
+        CHECK(watch.Left() == 0 && Good(i, plain) && !Holds(i.to, keys.at("slot0x2CKeyX")));
         CHECK(Install(file, {}, true).result == InstallResult::Canceled);
     }
     // ---- a game with a seed: asked for once, and the file checked against the game

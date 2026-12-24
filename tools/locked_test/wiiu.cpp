@@ -59,7 +59,12 @@ void locked_test::WiiU()
     std::string list = "# made up\n00112233445566778899AABBCCDDEEFF\n";   // (a list: the second one fits)
     for (uint8_t b : disc_key) list += HexDigit(b >> 4), list += HexDigit(b);
     answer.discKey = Write(root / "keys" / "list.txt", Bytes(list.begin(), list.end()));
-    i = Install(wud, answer);
+    {
+        Watch watch({ common, disc_key, one.titleKey, Hex(common, true), Hex(disc_key, true), Hex(disc_key, false) });
+        watch.Start();
+        i = Install(wud, answer);
+        CHECK(watch.Left() == 0);
+    }
     CHECK(check(i, one) && !Holds(i.to, disc_key));
     Write(root / "packed" / "Own Disc.key", disc_key);
     CHECK(check(Install(wux), one));
@@ -76,6 +81,25 @@ void locked_test::WiiU()
         const Installed a = Install(both, first), b = Install(both, second);
         RomInfo info;
         CHECK(check(a, one) && check(b, two) && a.to.filename() != b.to.filename() && Rom_ReadInstall(b.to, info) && info.title == "Own Two");
+        // installed again into its own folder, as the hub does for a damaged game: the disc's right game is taken, and nothing is asked
+        const auto again = [&](const fs::path& image, const fs::path& to) {
+            Installed got;
+            InstallProgress progress;
+            got.result = Install_Run(image, to, progress, got.error, true, &got.to);
+            got.question = progress.question, got.done = progress.done, got.total = progress.total;
+            return got;
+        };
+        Write(b.to / "folder" / "code" / "own.rpx", Bytes(10, 1));
+        const Installed c = again(both, b.to);
+        CHECK(check(c, two) && c.to == b.to && Rom_ReadInstall(c.to, info) && info.title == "Own Two");
+        CHECK(check(again(both, a.to), one));
+        // another disc into that folder: refused, and the game there stays; without the disc's key that is asked for first
+        const Installed d = again(root / "packed" / "Own Disc.wux", b.to);
+        CHECK(d.result == InstallResult::WrongVersion && d.error.find("another game") != std::string::npos && check(again(both, b.to), two));
+        fs::rename(root / "both" / "Both.key", root / "both" / "Both.away");
+        const Installed e = again(both, b.to);
+        CHECK(e.result != InstallResult::Ok && e.question.what == InstallNeeds::DiscKey && Read(Rom_MainFile(b.to)) == two.files[1].data);
+        fs::rename(root / "both" / "Both.away", root / "both" / "Both.key");
     }
     // ---- an update's folder is no game
     WriteNus(make("update", 0x0005000E10ABCD01ull, "Update"), root / "Update");

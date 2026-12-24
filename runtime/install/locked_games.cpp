@@ -6,6 +6,7 @@
 bool LockedGame_Is(const std::filesystem::path&) { return false; }
 std::vector<std::string> LockedGame_Endings() { return {}; }
 bool LockedGame_Read(const std::filesystem::path&, uint64_t, RomInfo&, std::string& error) { return error = "this app can't install such games yet", false; }
+bool LockedGame_FindTitle(const std::filesystem::path&, const std::string&, const std::filesystem::path&, RomInfo&, InstallProgress&, std::string&) { return false; }
 bool LockedGame_Unlock(const std::filesystem::path&, const RomInfo&, const std::filesystem::path&, std::string&, InstallProgress&, std::string& error)
 {
     return error = "this app can't install such games yet", false;
@@ -14,6 +15,7 @@ bool LockedGame_Unlock(const std::filesystem::path&, const RomInfo&, const std::
 
 #include "../disc/disc_files.h"
 #include "../disc/disc_image.h"
+#include "../platform/utf8_text.h"
 #include "../vita/vita_package.h"
 #include "file_names.h"
 #include "game_licence.h"
@@ -28,10 +30,12 @@ bool LockedGame_Unlock(const std::filesystem::path&, const RomInfo&, const std::
 #include "rom_parts.h"
 #include "rom_sets.h"
 #include "room.h"
+#include "unbuffered.h"
 #include "vita_plain.h"
 #include "wiiu_plain.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstring>
 #include <format>
@@ -80,13 +84,14 @@ Bytes StartOf(const fs::path& file, size_t size)
     b.resize(f.bad() || f.gcount() < 0 ? 0 : (size_t)f.gcount());
     return b;
 }
-// The whole file, if it has no more than `most` bytes
+// The whole file, if it has no more than `most` bytes. (Some are a key or a licence, so no buffer that nobody wipes is between)
 bool Whole(const fs::path& file, uint64_t most, Bytes& out)
 {
     out.clear();
     std::error_code ec;
     const uint64_t size = fs::file_size(file, ec);
-    std::ifstream f(file, std::ios::binary);
+    std::ifstream f;
+    OpenUnbuffered(f, file);
     if (ec || !f || size > most) return false;
     out.resize((size_t)size);
     return size == 0 || (bool)f.read((char*)out.data(), (std::streamsize)size);
@@ -182,8 +187,9 @@ struct Job
         progress.question = { what, text, {} };
         return Fail(text);
     }
-    bool Copy(const RomSet& set, uint64_t most = kInstallMaxBytes) const
+    bool Copy(RomSet& set, uint64_t most = kInstallMaxBytes) const
     {
+        set.most = most;   // (asked here by the sizes that are known, and again for each file that is made)
         if (!Install_RoomFor(to, set.Bytes(), error, most)) return false;
         progress.done = 0;
         progress.total = set.Bytes();
@@ -209,6 +215,14 @@ bool Ps3Mine(const fs::path& file)
     if (!IsPs3Self(start)) return false;
     Bytes all;
     return PlayerKey_Supported() || (Whole(file, kProgramMost, all) && Ps3Plain_Kind(all) == Ps3FileKind::FakeSelf);
+}
+
+// The player's licence or disc key, if one lies among the game's own files. It is used from there, but never goes into the install
+// (game_licence.h, rule 5), and doesn't count for the game's ID: the game is the same one before and after it is put there
+bool IsPs3Licence(const std::string& path, uint64_t size)
+{
+    const std::string name = Lower(path.substr(path.rfind('/') + 1));
+    return name.ends_with(".rap") || name.ends_with(".rif") || name.ends_with(".dkey") || (name == "act.dat" && size >= 0x810 && size <= 0x4000);
 }
 
 // set: the game's files. A program in USRDIR brings its game's folder along, any other is a game of one file
@@ -239,7 +253,7 @@ bool Ps3ReadSet(const RomConsole& row, const fs::path& file, uint64_t title, Rom
         Rom_NameOf(game.parent_path().filename() += ".x", folder);
         name = folder.title;
     }
-    if (!RomSet_ReadFolder(row, full, 2, ~crc.value, name, out, set, error)) return false;
+    if (!RomSet_ReadFolder(row, full, 2, ~crc.value, name, out, set, error, [](const fs::path& f, uint64_t size) { return IsPs3Licence(Utf8(f.filename()), size); })) return false;
     if (set && disc)   // (the console has a disc's files as PS3_GAME/...)
     {
         const std::string from = "folder/", to = "folder/PS3_GAME/";
@@ -342,7 +356,7 @@ std::string WideName(const uint8_t* p, size_t size)
     return out;
 }
 // The files in the disc's PS3_GAME folder (ECMA-119; the long names where the disc has them). Everything in the lists is checked
-bool ListPs3Game(DiscSource& disc, std::vector<DiscEntry>& out, std::string& error)
+bool ListPs3Game(DiscSource& disc, std::vector<DiscEntry>& out, const std::atomic<bool>& cancel, std::string& error)
 {
     const auto le32 = [](const uint8_t* p) { return p[0] | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24; };
     const auto damaged = [&] { return error = "this disc's list of files can't be read: its image is damaged or cut off", false; };
@@ -360,14 +374,16 @@ bool ListPs3Game(DiscSource& disc, std::vector<DiscEntry>& out, std::string& err
     if (todo.empty()) return damaged();
     std::set<uint64_t> been;
     std::set<std::string> names;   // (upper and lower case count as one, as they do for Windows)
+    uint64_t lists = 0, files = 0;   // bytes of all folders' lists, and of all files
     while (!todo.empty())
     {
         const Folder at = todo.back();
         todo.pop_back();
-        if (at.depth > 16 || at.size > (64u << 20) || !been.insert(at.sector).second) return damaged();
+        if (at.depth > 16 || (lists += at.size) > (64u << 20) || !been.insert(at.sector).second) return damaged();   // (lists may overlap)
         bool more = false;   // the last file goes on in the next entry
         for (uint32_t n = 0; n < (at.size + 2047ull) / 2048; n++)
         {
+            if (cancel) return error = "canceled", false;
             if (!disc.read_data(at.sector + n, 1, s)) return damaged();
             for (size_t i = 0; i + 33 < 2048 && s[i];)
             {
@@ -383,7 +399,10 @@ bool ListPs3Game(DiscSource& disc, std::vector<DiscEntry>& out, std::string& err
                 const uint64_t sector = uint64_t(le32(r + 2)) + r[1];
                 const uint32_t size = le32(r + 10);
                 if (at.depth == 0 && (!folder || Lower(name) != "ps3_game")) continue;
-                if (!FileName_IsPlain(name) || r[26] || r[27] || sector + (size + 2047ull) / 2048 > disc.sectors()) return damaged();
+                // (without the long names they are plain bytes, and one that isn't UTF-8 can't be a file's name here)
+                if (!FileName_IsPlain(name) || !Utf8_IsValid(name) || r[26] || r[27] || sector + (size + 2047ull) / 2048 > disc.sectors()) return damaged();
+                // (several names may stand for the same bytes: together they can't have more than the disc)
+                if (!folder && (files += size) > disc.sectors() * 2048) return damaged();
                 const std::string path = at.depth == 0 ? "PS3_GAME" : at.path + "/" + name;
                 if (more)
                 {
@@ -426,11 +445,12 @@ bool Ps3UnlockDisc(const Job& job)
     disc.in = DiscImage_Open(job.file, &why);
     if (!disc.in) return job.Fail(why);
     std::vector<DiscEntry> list;
-    if (!ListPs3Game(disc, list, job.error)) return false;
+    if (!ListPs3Game(disc, list, job.progress.cancel, job.error)) return false;
     RomSet set;
     std::map<std::string, const DiscEntry*> entries;
     for (const DiscEntry& e : list)
     {
+        if (IsPs3Licence(e.path, e.size)) continue;
         const std::string to = "folder/" + e.path;
         set.files.push_back({ job.file, to, e.size, true });
         entries[to] = &e;
@@ -556,7 +576,8 @@ bool Ps3Unlock(const Job& job)
     if (!Ps3ReadSet(*job.rom.console, job.file, 0, info, &set, job.error)) return false;
     std::error_code ec;
     const fs::path full = fs::absolute(job.file, ec);
-    Ps3Programs programs(job, set.files.size() > 1 ? full.parent_path().parent_path() : full);
+    // (a game in a folder has its licence there, even if that is all there is beside the program)
+    Ps3Programs programs(job, NameOf(full) == "eboot.bin" && NameOf(full.parent_path()) == "usrdir" ? full.parent_path().parent_path() : full);
     Bytes file, plain;
     if (!Whole(job.file, kProgramMost, file)) return job.Fail("the file can't be read");
     if (!programs.Open(file, Utf8(job.file.filename()), true, plain)) return false;
@@ -637,12 +658,18 @@ bool ReadZip(const fs::path& file, std::vector<ZipFile>& out)
 // The first `most` bytes of a file in it, unpacked (empty: it can't be read)
 Bytes FromZip(const ZipFile& f, uint64_t most)
 {
-    std::ifstream in(f.from, std::ios::binary);
+    std::ifstream in;
+    OpenUnbuffered(in, f.from);   // (it may be a licence)
     Bytes b;
     // (of a packed one enough to unpack that much: packing makes nothing longer than its own size and a little)
     const uint64_t need = std::min<uint64_t>(f.packed, most + most / 100 + 65536);
     if (!in || !ReadAt(in, f.at, (size_t)need, b)) return {};
-    if (f.how) return vita::Unpack({ b.data(), b.size() }, (size_t)std::min(most, f.size));
+    if (f.how)
+    {
+        Bytes out = vita::Unpack({ b.data(), b.size() }, (size_t)std::min(most, f.size));
+        if (f.size <= kVitaLicence.size_max) PlayerKey_Wipe(b.data(), b.size());
+        return out;
+    }
     b.resize((size_t)std::min<uint64_t>(b.size(), most));
     return b;
 }
@@ -705,6 +732,19 @@ bool VitaMine(const fs::path& file)
     if (NameOf(file) != "eboot.bin" || !Starts(StartOf(file, 8), 0, "SCE\0\3\0\0\0", 8) || !fs::is_directory(fs::absolute(file, ec).parent_path() / "sce_sys", ec)) return false;
     return PlayerKey_Supported() || (Whole(file, kProgramMost, b) && !VitaPlain_IsEncrypted(b));
 }
+// The same as IsPs3Licence, by what is in the file: the console calls a licence work.bin, and it lies in the game's own folder
+bool IsVitaLicence(const Bytes& b)
+{
+    const std::string id = kVitaLicence.content_id(b);   // "XX0000-TEST00001_00-0000000000000001"
+    return b.size() >= kVitaLicence.size_min && b.size() <= kVitaLicence.size_max && id.size() == 36 && id[6] == '-' && id[16] == '_' && id[19] == '-';
+}
+bool IsVitaLicenceFile(const fs::path& file, uint64_t size)
+{
+    Bytes b;
+    const bool is = size >= kVitaLicence.size_min && size <= kVitaLicence.size_max && Whole(file, kVitaLicence.size_max, b) && IsVitaLicence(b);
+    PlayerKey_Wipe(b.data(), b.size());
+    return is;
+}
 bool VitaReadSet(const RomConsole& row, const fs::path& file, uint64_t title, RomInfo& out, RomSet* set, std::string& error)
 {
     if (EndingOf(file) == ".vpk") return ReadFile(row, file, title, out, error);
@@ -713,7 +753,7 @@ bool VitaReadSet(const RomConsole& row, const fs::path& file, uint64_t title, Ro
     if (!Whole(file, kProgramMost, program)) return error = "the file can't be read", false;
     RomCrc32 crc;
     crc.Add(program.data(), program.size());
-    return RomSet_ReadFolder(row, file, 1, ~crc.value, SfoTitle(fs::absolute(file, ec).parent_path() / "sce_sys" / "param.sfo"), out, set, error);
+    return RomSet_ReadFolder(row, file, 1, ~crc.value, SfoTitle(fs::absolute(file, ec).parent_path() / "sce_sys" / "param.sfo"), out, set, error, IsVitaLicenceFile);
 }
 bool VitaRead(const RomConsole& row, const fs::path& file, uint64_t title, RomInfo& out, std::string& error) { return VitaReadSet(row, file, title, out, nullptr, error); }
 
@@ -732,6 +772,14 @@ bool VitaUnlock(const Job& job)
     {
         if (too_large(fs::file_size(job.file, ec))) return false;
         if (!ReadZip(job.file, files)) return job.Fail("Damaged or incomplete: the game's package.");
+        for (size_t i = files.size(); i-- > 0;)
+        {
+            if (files[i].size < kVitaLicence.size_min || files[i].size > kVitaLicence.size_max) continue;
+            Bytes b = FromZip(files[i], files[i].size);
+            const bool licence = IsVitaLicence(b);
+            PlayerKey_Wipe(b.data(), b.size());
+            if (licence) files.erase(files.begin() + (ptrdiff_t)i);
+        }
     }
     else
     {
@@ -854,7 +902,8 @@ std::string WiiuProgram(const fs::path& game)
     }
     return found.size() == 1 ? found[0] : std::string();
 }
-bool WiiuUnlock(const Job& job)
+// Opens what the player picked and writes this game (0: the only one) to `out`; asks for the disc's key if it is needed
+WiiuOpenResult WiiuOpenTitle(const Job& job, const fs::path& out, uint64_t title)
 {
     const InstallAnswers& given = job.progress.answers;
     WiiuLimits limits;
@@ -862,9 +911,8 @@ bool WiiuUnlock(const Job& job)
     limits.done = &job.progress.done;
     limits.expected = &job.progress.total;
     limits.cancel = &job.progress.cancel;
-    const fs::path out = job.to / "folder";
     WiiuOpenResult r;
-    if (given.discKey.empty()) r = WiiuPlain_InstallWithKeyFile(WiiuPicked(job.file), out, nullptr, limits, given.title);
+    if (given.discKey.empty()) r = WiiuPlain_InstallWithKeyFile(WiiuPicked(job.file), out, nullptr, limits, title);
     else
     {
         std::vector<std::array<uint8_t, 16>> keys;
@@ -873,12 +921,19 @@ bool WiiuUnlock(const Job& job)
         WiiuPlain_ReadDiscKeys(given.discKey, keys);
         for (const auto& key : keys)   // (a list of several discs' keys: the one that opens this disc)
         {
-            r = WiiuPlain_InstallWithKeyFile(WiiuPicked(job.file), out, key.data(), limits, given.title);
+            r = WiiuPlain_InstallWithKeyFile(WiiuPicked(job.file), out, key.data(), limits, title);
             if (r.what != WiiuOpen::AskDiscKey) break;
         }
         if (!keys.empty()) WiiuPlain_Wipe(keys.data(), keys.size() * sizeof(keys[0]));
     }
-    if (r.what == WiiuOpen::AskDiscKey) return job.Ask(InstallNeeds::DiscKey, r.message);
+    if (r.what == WiiuOpen::AskDiscKey) job.Ask(InstallNeeds::DiscKey, r.message);
+    return r;
+}
+bool WiiuUnlock(const Job& job)
+{
+    const fs::path out = job.to / "folder";
+    const WiiuOpenResult r = WiiuOpenTitle(job, out, job.progress.answers.title);
+    if (r.what == WiiuOpen::AskDiscKey) return false;
     if (r.what == WiiuOpen::AskTitle)
     {
         job.Ask(InstallNeeds::Title, r.message);
@@ -889,6 +944,23 @@ bool WiiuUnlock(const Job& job)
     const std::string program = WiiuProgram(out);
     if (program.empty()) return job.Fail("this Wii U title has no program to start: it is an update or an add-on, not a game");
     return RomSet_ListInstall(job.to, "folder/code/" + program, job.marker, &job.progress.cancel, job.error);
+}
+bool WiiuFindTitle(const Job& job, const std::string& id, RomInfo& rom)
+{
+    if (EndingOf(job.file) == ".tmd") return false;   // (one game)
+    // (no game has the number 1: asked for that one, the disc's list comes back, and nothing is installed)
+    const WiiuOpenResult r = WiiuOpenTitle(job, job.to / "folder", 1);
+    if (r.what == WiiuOpen::AskDiscKey) return false;
+    if (r.what != WiiuOpen::AskTitle) return job.Fail(r.message);
+    for (const WiiuDiscTitle& t : r.titles)
+    {
+        if (!ReadFile(*job.rom.console, job.file, t.id, rom, job.error)) return false;
+        if (rom.id != id) continue;
+        job.progress.answers.title = t.id;
+        if (!t.name.empty()) rom.title = t.name;
+        return true;
+    }
+    return false;
 }
 
 // ---- Nintendo 3DS -------------------------------------------------------------------------------------------------------
@@ -1087,9 +1159,26 @@ const Console* Find(const fs::path& file)
     if (!ec) s_last = known, s_what = what;
     return what;
 }
+
+// The files come from anywhere, and the callers' threads catch nothing: whatever goes wrong becomes a sentence
+template <class Step> bool Guarded(std::string& error, const Step& step)
+{
+    try
+    {
+        return step();
+    }
+    catch (const std::bad_alloc&) { error = "there isn't enough memory to install this game"; }
+    catch (const fs::filesystem_error&) { error = "writing the game's files failed"; }
+    catch (const std::exception&) { error = "this game can't be installed: its files are damaged"; }
+    return false;
+}
 }   // namespace
 
-bool LockedGame_Is(const fs::path& file) { return Find(file) != nullptr; }
+bool LockedGame_Is(const fs::path& file)
+{
+    std::string error;
+    return Guarded(error, [&] { return Find(file) != nullptr; });
+}
 
 std::vector<std::string> LockedGame_Endings()
 {
@@ -1106,23 +1195,35 @@ std::vector<std::string> LockedGame_Endings()
 
 bool LockedGame_Read(const fs::path& file, uint64_t title, RomInfo& out, std::string& error)
 {
-    const Console* c = Find(file);
-    const RomConsole* row = c ? Row(c->id) : nullptr;
-    if (!row) return error = "the file can't be read", false;
-    return c->read(*row, file, title, out, error);
+    return Guarded(error, [&] {
+        const Console* c = Find(file);
+        const RomConsole* row = c ? Row(c->id) : nullptr;
+        if (!row) return error = "the file can't be read", false;
+        return c->read(*row, file, title, out, error);
+    });
+}
+
+bool LockedGame_FindTitle(const fs::path& file, const std::string& id, const fs::path& scratch, RomInfo& rom, InstallProgress& progress, std::string& error)
+{
+    progress.question = {};
+    error.clear();
+    return Guarded(error, [&] {
+        const Console* c = Find(file);
+        RomInfo first;
+        std::string marker;
+        if (!c || std::strcmp(c->id, "wiiu") || !LockedGame_Read(file, 0, first, error)) return false;
+        return WiiuFindTitle({ file, first, scratch, marker, progress, error }, id, rom);
+    });
 }
 
 bool LockedGame_Unlock(const fs::path& file, const RomInfo& rom, const fs::path& to, std::string& marker, InstallProgress& progress, std::string& error)
 {
     progress.question = {};
-    const Console* c = Find(file);
-    if (!c) return error = "the file can't be read", false;
-    try
-    {
-        if (c->unlock({ file, rom, to, marker, progress, error })) return true;
-    }
-    catch (const std::bad_alloc&) { error = "there isn't enough memory to install this game"; }
-    catch (const fs::filesystem_error&) { error = "writing the game's files failed"; }
+    if (Guarded(error, [&] {
+            const Console* c = Find(file);
+            if (!c) return error = "the file can't be read", false;
+            return c->unlock({ file, rom, to, marker, progress, error });
+        })) return true;
     if (progress.cancel) error = "canceled", progress.question = {};
     return false;
 }

@@ -362,8 +362,11 @@ InstallResult InstallRom(const fs::path& file, fs::path& dest, InstallProgress& 
     const bool one = !locked && set.files.empty();
     progress.note = set.note;
     // (a reinstall: the game there has its own saves and code, which another game's file mustn't get)
-    if (const std::string there = Utf8(dest.filename()); Rom_IsId(there) && there != rom.id)
+    if (const std::string there = Utf8(dest.filename());
+        Rom_IsId(there) && there != rom.id && (!locked || progress.answers.title || !LockedGame_FindTitle(file, there, PartialDir(dest), rom, progress, error)))
     {
+        if (progress.cancel) return InstallResult::Canceled;
+        if (locked && !progress.answers.title && !error.empty()) return InstallResult::OpenFailed;   // (a key it needs to look at the disc's games)
         error = "this file is another game, or another version of this one: install it as a new game instead";
         return InstallResult::WrongVersion;
     }
@@ -465,7 +468,9 @@ InstallResult InstallXbox(const fs::path& image, const fs::path& dest, InstallPr
 }
 }   // namespace
 
-std::string Install_GameId(const fs::path& image)
+std::string Install_GameId(const fs::path& image) { return Install_GameId(image, nullptr, nullptr); }
+
+std::string Install_GameId(const fs::path& image, std::atomic<uint64_t>* done, const std::atomic<bool>* cancel)
 {
     if (LockedGame_Is(image))
     {
@@ -477,7 +482,7 @@ std::string Install_GameId(const fs::path& image)
     {
         RomInfo rom;
         std::string why;
-        return Rom_Read(image, rom, why) ? rom.id : std::string();
+        return Rom_Read(image, rom, why, nullptr, nullptr, done, cancel) ? rom.id : std::string();
     }
     std::string error;
     if (XboxDisc_Is(image))

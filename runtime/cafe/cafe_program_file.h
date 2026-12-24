@@ -56,6 +56,8 @@ inline std::filesystem::path Within(const std::filesystem::path& folder, const c
 // The text of an element of the console's small XML files (code/app.xml, code/cos.xml, meta/meta.xml); "" if it isn't there
 inline std::string XmlText(const std::filesystem::path& file, const std::string& element)
 {
+    std::error_code e;
+    if (!std::filesystem::is_regular_file(file, e)) return {};       // (reading a folder of that name throws)
     std::ifstream in(file, std::ios::binary);
     std::string text((std::istreambuf_iterator<char>(in)), {});
     size_t at = 0;

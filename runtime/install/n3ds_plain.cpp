@@ -3,6 +3,7 @@
 // (NCCH, NCSD, CIA, ticket, TMD, seeddb.bin) and of the console's key slots; no code or value from an emulator. The
 // player's file gives every value; nothing here is a key.
 #include "n3ds_plain.h"
+#include "unbuffered.h"
 #include "../n3ds/loader/sha256.h"
 #if RECOMP_PLAYER_KEYS
 #include "n3ds_crypto.h"
@@ -96,8 +97,7 @@ bool N3dsPlain_ReadSeedDb(const fs::path& file, N3dsSeeds& seeds)
     const uintmax_t size = fs::file_size(file, ec);
     if (ec || size < 16 || size > (1u << 20)) return false;
     std::ifstream f;
-    f.rdbuf()->pubsetbuf(nullptr, 0);   // (no buffer of its own, where a copy of the seeds would stay)
-    f.open(file, std::ios::binary);
+    OpenUnbuffered(f, file);
     std::vector<uint8_t> b((size_t)size);
     if (!f.read((char*)b.data(), (std::streamsize)b.size())) return false;
     const bool ok = N3dsPlain_ParseSeedDb(b, seeds);

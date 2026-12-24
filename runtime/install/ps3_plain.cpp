@@ -5,6 +5,7 @@
 #include "ps3_plain.h"
 #include "player_key.h"
 #include "ps3_package.h"
+#include "unbuffered.h"
 #include "../platform/utf8_path.h"
 #include <algorithm>
 #include <cctype>
@@ -695,7 +696,8 @@ bool Ps3Plain_FindLicence(const std::string& picked, const std::string& contentI
         std::error_code ec;
         const uintmax_t n = fs::file_size(p, ec);
         if (ec || n == 0 || n > max) return false;
-        std::ifstream f(p, std::ios::binary);
+        std::ifstream f;
+        OpenUnbuffered(f, p);
         b.resize((size_t)n);
         return (bool)f.read((char*)b.data(), (std::streamsize)n);
     };
@@ -799,22 +801,34 @@ bool Ps3Disc_KeyFromFile(const Ps3Bytes& file, std::vector<uint8_t>& key)
         return true;
     }
     if (file.size() > 256) return false;   // no text form of 32 hex digits is that long
-    return Ps3Disc_ParseKey(std::string(file.begin(), file.end()), key);
+    std::string text(file.begin(), file.end());
+    const bool good = Ps3Disc_ParseKey(text, key);
+    WipeBytes(text.data(), text.size());
+    return good;
 }
 
 bool Ps3Disc_ParseKey(const std::string& text, std::vector<uint8_t>& key)
 {
     key.clear();
     // typed or text: always 32 hex digits (spaces and '-' between them allowed); 16 typed characters are never raw bytes
-    std::string hex;
+    // (the digits go straight into the key, so that no copy of them stays behind)
+    uint8_t bytes[16] = {};
+    size_t digits = 0;
+    bool good = true;
     for (char c : text)
     {
-        if (std::isxdigit((unsigned char)c)) hex += c;
-        else if (!std::isspace((unsigned char)c) && c != '-') return false;
+        if (std::isxdigit((unsigned char)c))
+        {
+            const int v = std::isdigit((unsigned char)c) ? c - '0' : std::tolower((unsigned char)c) - 'a' + 10;
+            if (digits < 32) bytes[digits / 2] = (uint8_t)(bytes[digits / 2] << 4 | v);
+            digits++;
+        }
+        else if (!std::isspace((unsigned char)c) && c != '-') good = false;
     }
-    if (hex.size() != 32) return false;
-    for (size_t i = 0; i < 32; i += 2) key.push_back((uint8_t)std::stoi(hex.substr(i, 2), nullptr, 16));
-    return true;
+    good = good && digits == 32;
+    if (good) key.assign(bytes, bytes + 16);
+    WipeBytes(bytes, sizeof(bytes));
+    return good;
 }
 
 bool Ps3Disc_DecryptSector(const std::vector<uint8_t>& discKey, uint32_t lba, uint8_t* sector)

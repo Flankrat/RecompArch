@@ -198,7 +198,15 @@ static void TestNames()
 
 // ---- the hub's game folders (ui/library.cpp), with an old encoding's letter in the names
 static int s_opened = 0;   // how many images the scan opened
+static std::atomic<bool> s_long{ false }, s_reading{ false };   // a file of gigabytes: read until it is canceled
 std::string Install_GameId(const fs::path& image) { s_opened++; return ReadHostFile(image).substr(0, 6); }
+std::string Install_GameId(const fs::path& image, std::atomic<uint64_t>*, const std::atomic<bool>* cancel)
+{
+    if (!s_long) return Install_GameId(image);
+    s_reading = true;
+    for (int i = 0; i < 2000 && !(cancel && *cancel); i++) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    return {};
+}
 std::string Install_GameTitle(const fs::path&) { return "T"; }
 bool LockedGame_Is(const fs::path&) { return false; }
 fs::path CrashReport_Write(const char*, const std::string&, void*) { return {}; }
@@ -239,6 +247,16 @@ static void TestLibrary()
         fs::remove(unknown);
         CHECK(scan().size() == 1 && s_opened == 0);
     }
+    // stopped while it reads a large file: at once, and the file isn't noted as no game
+    WriteHostFile(image, "GZZE01 made up, larger now");
+    s_long = true;
+    Library_StartScan();
+    while (!s_reading) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const auto asked = std::chrono::steady_clock::now();
+    Library_Stop();
+    CHECK(std::chrono::steady_clock::now() - asked < std::chrono::seconds(5) && !fs::exists(Platform_UserDir() / "library_reading.txt"));
+    s_long = false;
+    CHECK(scan().size() == 1 && s_opened == 1);
     // an image that ended the program while it was read stays closed
     std::string reading = PathShown(image);
 #ifdef _WIN32

@@ -33,6 +33,11 @@ bool LockedGame_Is(const std::filesystem::path& file);
 std::vector<std::string> LockedGame_Endings();
 // Its ID and name. No key is needed or asked for. title: the game chosen on a disc with several (InstallAnswers), 0: none yet
 bool LockedGame_Read(const std::filesystem::path& file, uint64_t title, RomInfo& out, std::string& error);
+// Installing again a game that came from a disc with several: whether one of the disc's games has this ID. true: `rom` is that game,
+// and progress.answers names it. false: none has it; or error (and progress.question) say what the player has to give first. Nothing is
+// written; `scratch` is a folder that may be made for it
+bool LockedGame_FindTitle(const std::filesystem::path& file, const std::string& id, const std::filesystem::path& scratch, RomInfo& rom,
+                          InstallProgress& progress, std::string& error);
 // Writes the readable game into the new install `to` and adds its lines to the marker's text. progress.answers: what the player
 // was asked for before. false: error says why; if the player can help, progress.question says what to ask (its text is the error
 // too). A console's key file that is missing is told as everywhere, by PlayerKey_IsMissingError(error)

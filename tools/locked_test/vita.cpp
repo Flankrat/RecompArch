@@ -7,7 +7,8 @@
 using namespace locked_test;
 
 // A zip with these files as they are, with the right checksums
-struct InZip { std::string name; VitaBytes data; };
+// (size: what it says it has unpacked, for data that is packed; like: its bytes are the ones of this file before it)
+struct InZip { std::string name; VitaBytes data; uint32_t size = 0; int like = -1; };
 static uint32_t Crc(const uint8_t* p, size_t n)
 {
     static const auto table = [] {
@@ -26,16 +27,22 @@ static uint32_t Crc(const uint8_t* p, size_t n)
 static VitaBytes Zip(const std::vector<InZip>& files)
 {
     VitaBytes out, list;
+    std::vector<uint32_t> places;
     const auto put = [](VitaBytes& b, uint32_t v, int n) { for (int i = 0; i < n; i++) b.push_back((uint8_t)(i < 4 ? v >> 8 * i : 0)); };
-    for (const InZip& f : files)
+    for (const InZip& file : files)
     {
+        const InZip f{ file.name, file.like < 0 ? file.data : files[file.like].data, file.size };
         const uint32_t crc = Crc(f.data.data(), f.data.size());
-        const uint32_t at = (uint32_t)out.size(), size = (uint32_t)f.data.size();
+        const uint32_t at = file.like < 0 ? (uint32_t)out.size() : places[file.like], size = (uint32_t)f.data.size();
+        places.push_back(at);
         const auto facts = [&](VitaBytes& b) {
-            put(b, 20, 2), put(b, 0, 2), put(b, 0, 2), put(b, 0, 4), put(b, crc, 4), put(b, size, 4), put(b, size, 4), put(b, (uint32_t)f.name.size(), 2), put(b, 0, 2);
+            put(b, 20, 2), put(b, 0, 2), put(b, f.size ? 8 : 0, 2), put(b, 0, 4), put(b, crc, 4), put(b, size, 4), put(b, f.size ? f.size : size, 4), put(b, (uint32_t)f.name.size(), 2), put(b, 0, 2);
         };
-        put(out, 0x04034B50, 4), facts(out);
-        out.insert(out.end(), f.name.begin(), f.name.end()), out.insert(out.end(), f.data.begin(), f.data.end());
+        if (file.like < 0)
+        {
+            put(out, 0x04034B50, 4), facts(out);
+            out.insert(out.end(), f.name.begin(), f.name.end()), out.insert(out.end(), f.data.begin(), f.data.end());
+        }
         put(list, 0x02014B50, 4), put(list, 20, 2), facts(list), put(list, 0, 10), put(list, at, 4);
         list.insert(list.end(), f.name.begin(), f.name.end());
     }
@@ -83,6 +90,15 @@ void locked_test::Vita()
         CHECK(LockedGame_Is(boot) && Install_GameTitle(boot) == "Own Home");
         const Installed i = Install(boot);
         CHECK(FinePackage(i) && FromPackage(i, "data/a.bin") == data && FromPackage(i, "eboot.bin") == readable);
+        // the player's licence where the console keeps it, in the game's own folder: no part of the game, and not in the install
+        const VitaBytes own = Licence(kId), key(own.begin() + 0x50, own.begin() + 0x60), text(512, 'a');
+        const std::string before = Install_GameId(boot);
+        Write(root / "Homebrew" / "sce_sys" / "package" / "work.bin", own);
+        CHECK(Install_GameId(boot) == before);
+        const Installed kept = Install(boot);
+        CHECK(FinePackage(kept) && FromPackage(kept, "sce_sys/package/work.bin").empty() && !Holds(kept.to, key));
+        Write(root / "Homebrew" / "data" / "b.txt", text);   // (a game's own file of the same size, all letters)
+        CHECK(FromPackage(Install(boot), "data/b.txt") == text);
         // a readable package is the row's own: one file, unchanged
         const fs::path package = Write(root / "Own.vpk", Zip({ { "eboot.bin", readable } }));
         CHECK(!LockedGame_Is(package) && Rom_IsFile(package) && Good(Install(package), Read(package)));
@@ -107,7 +123,21 @@ void locked_test::Vita()
     const auto check = [&](const Installed& i) {
         return FinePackage(i) && FromPackage(i, "eboot.bin") == plain && FromPackage(i, "sce_module/own.suprx") == plain && FromPackage(i, "data/a.bin") == data && !Holds(i.to, secret);
     };
-    CHECK(check(Install(package, answer)));
+    {
+        Watch watch({ secret, keys.at("vita_app_key_3"), Hex(keys.at("vita_app_key_3"), true) });
+        watch.Start();
+        const Installed i = Install(package, answer);
+        CHECK(watch.Left() == 0 && check(i));
+    }
+    // the licence in the package itself, as it is and packed: left out
+    {
+        std::vector<InZip> with = files;
+        VitaBytes packed = { 1, 0, 2, 0xFF, 0xFD };   // (one stored block of 512 bytes)
+        packed.insert(packed.end(), licence.begin(), licence.end());
+        with.push_back({ "sce_sys/package/work.bin", licence }), with.push_back({ "sce_sys/package/again.bin", packed, 512 });
+        const Installed i = Install(Write(root / "with" / "Own Garden.vpk", Zip(with)), answer);
+        CHECK(check(i) && FromPackage(i, "sce_sys/package/work.bin").empty() && FromPackage(i, "sce_sys/package/again.bin").empty());
+    }
     Write(root / "package" / "own.rif", licence);   // beside the package: nothing is asked
     CHECK(check(Install(package)));
     CHECK(Install(package, {}, true).result == InstallResult::Canceled);
@@ -126,6 +156,14 @@ void locked_test::Vita()
     std::vector<InZip> hurt = files;
     hurt[2].data.resize(hurt[2].data.size() - 10);
     CHECK(Failed(Install(Write(root / "package" / "hurt.vpk", Zip(hurt))), "Damaged or incomplete: sce_module/own.suprx."));
+    // files that share their bytes: together more than the package has. And a program that says it is larger than any
+    std::vector<InZip> same = files;
+    same[3].data.resize(200000, 1);
+    for (int n = 0; n < 3; n++) same.push_back({ "data/" + std::to_string(n) + ".bin", {}, 0, 3 });
+    CHECK(Failed(Install(Write(root / "package" / "same.vpk", Zip(same))), "Damaged or incomplete: the game's package."));
+    std::vector<InZip> large = files;
+    large.push_back({ "sce_module/large.suprx", { 1, 8, 0, 0xF7, 0xFF, 'S', 'C', 'E', 0, 3, 0, 0, 0 }, (512u << 20) + 1 });
+    CHECK(Failed(Install(Write(root / "package" / "large.vpk", Zip(large))), "a file of this game has 513 MB (sce_module/large.suprx)"));
     VitaBytes bit = Zip(files);
     const auto at = std::search(bit.begin(), bit.end(), locked.end() - 40, locked.end());
     CHECK(at != bit.end());

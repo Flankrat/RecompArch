@@ -43,6 +43,16 @@ bool Good(const Installed& i, const Data& main, const Data* program = nullptr);
 bool Failed(const Installed& i, const std::string& words, InstallNeeds asks = InstallNeeds::Nothing);
 // Whether any file of the install holds these bytes (a key or a licence that was kept)
 bool Holds(const std::filesystem::path& folder, const Data& secret);
+// From Start() on every block of memory that is given back is searched for these bytes. Left(): how many had one of them
+struct Watch
+{
+    explicit Watch(std::vector<Data> secrets);
+    ~Watch();
+    void Start();   // (a step of its own: the lists that the secrets came in are given back before it)
+    int Left() const;
+};
+// The digits of a value, as a key file has them
+Data Hex(const Data& value, bool upper);
 // It failed because this console's key file isn't there yet
 bool WantsKey(const Installed& i, PlayerKey which);
 // A param.sfo with this TITLE

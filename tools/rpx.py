@@ -144,7 +144,7 @@ class Module:
 
     def __init__(self, data, name):
         self.name, self.problems = module_name(name), []
-        self.size = 0              # of all its sections, unpacked
+        self.size = 0              # of all its sections, unpacked, and the names read from them
         self._raw = memoryview(bytes(data))
         self._read_header()
         self._read_sections()
@@ -202,7 +202,13 @@ class Module:
         if self._name_section < self._section_count and self.sections[self._name_section].data:
             names = self.sections[self._name_section].data
             for section, offset in zip(self.sections, name_offsets):
-                section.name = c_string(names, offset)
+                section.name = self.read_name(section.index, names, offset)
+
+    def read_name(self, index, names, offset):
+        """The name at offset, for section index. It counts as memory: any number of entries can point at one long name."""
+        name = c_string(names, offset)
+        self._count_size(index, len(name))
+        return name
 
     def _count_size(self, index, size):
         """Refuses a file before memory is made for it: a few hundred bytes can ask for gigabytes."""
@@ -264,7 +270,7 @@ class Module:
                 raise RpxError(f'{self.name}: a symbol table without names')
             names = self.sections[table.link].data
             self.symbols[table.index] = [
-                Symbol(c_string(names, name) if name else '', value, size, info & 15, section)
+                Symbol(self.read_name(table.index, names, name) if name else '', value, size, info & 15, section)
                 for name, value, size, info, _, section in struct.iter_unpack('>3I2BH', table.data[:len(table.data) & ~15])]
 
     def _read_relocations(self):
@@ -581,7 +587,7 @@ class Linked:
                 address, name = struct.unpack_from('>2I', table, offset)
                 if offset not in relocated:
                     address = placed.address_of(address)
-                wanted[c_string(table, name)] = address
+                wanted[placed.module.read_name(section.index, table, name)] = address
 
     # -- the result --
 

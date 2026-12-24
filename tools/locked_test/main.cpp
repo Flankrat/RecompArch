@@ -14,14 +14,73 @@
 #include "vita/vita_console.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#ifndef __APPLE__
+#include <malloc.h>
+#endif
+#include <new>
 #include <random>
 
 namespace fs = std::filesystem;
 int g_checks = 0, g_failed = 0;
+
+// ---- this program's own new and delete, for locked_test::Watch: a key that wasn't overwritten is still in the memory that is given back.
+// (New blocks are emptied while it watches, so that nothing older is found in them)
+static std::vector<locked_test::Data>* s_secrets = nullptr;
+static std::atomic<bool> s_watch{ false };
+static std::atomic<int> s_left{ 0 };
+static size_t BlockSize(void* p)
+{
+#ifdef _WIN32
+    return _msize(p);
+#elif defined(__APPLE__)
+    return 0;
+#else
+    return malloc_usable_size(p);
+#endif
+}
+void* operator new(size_t n)
+{
+    void* p = std::malloc(n ? n : 1);
+    if (!p) throw std::bad_alloc();
+    if (s_watch) std::memset(p, 0, BlockSize(p));
+    return p;
+}
+void* operator new[](size_t n) { return operator new(n); }
+// (the library asks this way for the room that it sorts in)
+void* operator new(size_t n, const std::nothrow_t&) noexcept
+{
+    void* p = std::malloc(n ? n : 1);
+    if (p && s_watch) std::memset(p, 0, BlockSize(p));
+    return p;
+}
+void* operator new[](size_t n, const std::nothrow_t& t) noexcept { return operator new(n, t); }
+void operator delete(void* p) noexcept
+{
+    if (p && s_watch)
+    {
+        const uint8_t* b = (const uint8_t*)p;
+        const size_t size = BlockSize(p);
+        for (const locked_test::Data& s : *s_secrets)
+            for (const uint8_t* at = b; size >= s.size() && (at = (const uint8_t*)std::memchr(at, s[0], size - s.size() + 1 - (size_t)(at - b))) != nullptr; at++)
+            {
+                if (!std::memcmp(at, s.data(), s.size()))
+                {
+                    s_left++;
+                    break;
+                }
+                if (at == b + (size - s.size())) break;
+            }
+    }
+    std::free(p);
+}
+void operator delete[](void* p) noexcept { operator delete(p); }
+void operator delete(void* p, size_t) noexcept { operator delete(p); }
+void operator delete[](void* p, size_t) noexcept { operator delete(p); }
 
 // ---- this program's library consoles, in place of library_consoles.cpp's: the same in every build, whichever libraries it makes.
 // The PSP's row is a stand-in with what the installer needs of it
@@ -61,6 +120,26 @@ static void ShowAll(bool on)
 
 namespace locked_test
 {
+Watch::Watch(std::vector<Data> secrets)
+{
+    s_secrets = new std::vector<Data>(std::move(secrets));
+    s_left = 0;
+}
+void Watch::Start() { s_watch = true; }
+Watch::~Watch()
+{
+    s_watch = false;
+    delete s_secrets;
+    s_secrets = nullptr;
+}
+int Watch::Left() const { return s_left; }
+Data Hex(const Data& value, bool upper)
+{
+    Data out;
+    for (const uint8_t b : value)
+        for (const int half : { b >> 4, b & 15 }) out.push_back((uint8_t)(upper ? "0123456789ABCDEF" : "0123456789abcdef")[half]);
+    return out;
+}
 static fs::path s_root;
 fs::path Root() { return s_root; }
 fs::path Write(const fs::path& file, const Data& data)
@@ -180,6 +259,18 @@ int main()
     CHECK(!LockedGame_Is(hidden) && Install_GameId(hidden).empty());
     const std::vector<std::string> few = LockedGame_Endings();
     CHECK(std::find(few.begin(), few.end(), "wud") != few.end() && std::find(few.begin(), few.end(), "cia") == few.end());
+    // the watch itself: it sees a block that still has the bytes, and none that was overwritten
+    {
+        const Data secret(20, 0xA7);
+        Watch watch({ secret });
+        watch.Start();
+        { Data copy = secret; std::memset(copy.data(), 0, copy.size()); volatile uint8_t keep = copy[3]; (void)keep; }
+#ifndef __APPLE__
+        const int before = watch.Left();
+        { std::vector<uint8_t>* copy = new std::vector<uint8_t>(secret); volatile uint8_t keep = (*copy)[3]; (void)keep; delete copy; }
+        CHECK(before == 0 && watch.Left() == 1);
+#endif
+    }
     ShowAll(true);
     CHECK(LockedGame_Is(hidden) == PlayerKey_Supported());   // (the same file, once the console is shown)
     CHECK(LockedGame_Endings().size() > few.size());
