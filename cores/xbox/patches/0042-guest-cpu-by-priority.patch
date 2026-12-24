@@ -88,7 +88,7 @@ index 0355d17..39b8e58 100644
      kernel_io.c
 diff --git a/src/kernel/guest_sched.h b/src/kernel/guest_sched.h
 new file mode 100644
-index 0000000..534482d
+index 0000000..6485b0a
 --- /dev/null
 +++ b/src/kernel/guest_sched.h
 @@ -0,0 +1,102 @@
@@ -133,8 +133,8 @@ index 0000000..534482d
 +DWORD xbox_SchedSleep(DWORD ms, BOOL alertable);
 +/* A signal, then this for it, between Begin and End: they are one step for the other threads */
 +void  xbox_SchedSignalled(HANDLE h, int boost);
-+void  xbox_SchedSignalBegin(void);
-+void  xbox_SchedSignalEnd(void);
++int   xbox_SchedSignalBegin(void);
++void  xbox_SchedSignalEnd(int begun);     /* what Begin returned */
 +/* The caller waits for a transfer that is done already: on the console the
 + * disc is still at it, so the threads that are ready get their turn. */
 +void  xbox_SchedDiscWait(void);
@@ -147,37 +147,37 @@ index 0000000..534482d
 +static inline BOOL sched_set_event(HANDLE h)
 +{
 +    BOOL ok;
-+    xbox_SchedSignalBegin();
++    int begun = xbox_SchedSignalBegin();
 +    ok = SetEvent(h);
 +    xbox_SchedSignalled(h, 1);
-+    xbox_SchedSignalEnd();
++    xbox_SchedSignalEnd(begun);
 +    return ok;
 +}
 +static inline BOOL sched_pulse_event(HANDLE h)
 +{
 +    BOOL ok;
-+    xbox_SchedSignalBegin();
++    int begun = xbox_SchedSignalBegin();
 +    ok = PulseEvent(h);
 +    xbox_SchedSignalled(h, 1);
-+    xbox_SchedSignalEnd();
++    xbox_SchedSignalEnd(begun);
 +    return ok;
 +}
 +static inline BOOL sched_release_semaphore(HANDLE h, LONG n, LPLONG prev, int boost)
 +{
 +    BOOL ok;
-+    xbox_SchedSignalBegin();
++    int begun = xbox_SchedSignalBegin();
 +    ok = ReleaseSemaphore(h, n, prev);
 +    xbox_SchedSignalled(h, boost);
-+    xbox_SchedSignalEnd();
++    xbox_SchedSignalEnd(begun);
 +    return ok;
 +}
 +static inline BOOL sched_release_mutex(HANDLE h)
 +{
 +    BOOL ok;
-+    xbox_SchedSignalBegin();
++    int begun = xbox_SchedSignalBegin();
 +    ok = ReleaseMutex(h);
 +    xbox_SchedSignalled(h, 1);
-+    xbox_SchedSignalEnd();
++    xbox_SchedSignalEnd(begun);
 +    return ok;
 +}
 +#define WaitForSingleObject(h, ms)              xbox_SchedWait((h), (ms), FALSE, 1)
@@ -416,10 +416,10 @@ index 5253fd9..be7105a 100644
          return;
 diff --git a/src/kernel/kernel_guest_sched.c b/src/kernel/kernel_guest_sched.c
 new file mode 100644
-index 0000000..99403d5
+index 0000000..4c8020c
 --- /dev/null
 +++ b/src/kernel/kernel_guest_sched.c
-@@ -0,0 +1,756 @@
+@@ -0,0 +1,764 @@
 +/*
 + * kernel_guest_sched.c - the guest CPU given out by priority
 + * (RECOMP_GUEST_LOCK=priority).
@@ -495,7 +495,10 @@ index 0000000..99403d5
 +    int taken_back;                     /* the CPU was taken from it before it had woken up (look) */
 +    long long seq;                      /* order among equals: lowest first */
 +    uint64_t since;                     /* when it got the CPU */
-+    uint64_t due;                       /* and when it was last seen that it will wake */
++    /* While it hasn't woken up with the CPU it was given (0: it has): since when, and when it was last
++     * seen that it will wake. A higher thread that takes the CPU in between doesn't start them anew:
++     * one that runs every few ms would keep them from ever running out. */
++    uint64_t first, due;
 +    HANDLE wait[WAITS];                 /* what it waits for; any one wakes it */
 +    int waits;                          /* (kept until its next wait: a wrong mark puts it back to it) */
 +    CONDITION_VARIABLE cv;
@@ -612,7 +615,8 @@ index 0000000..99403d5
 +    if (s_paused || !(b = best_ready()))
 +        return;
 +    b->state = GS_RUN;
-+    b->since = b->due = xbox_HostNowNs();
++    b->since = xbox_HostNowNs();
++    if (!b->awake && !b->first) b->first = b->due = b->since;
 +    s_run = b;
 +    unask();
 +    InterlockedIncrement(&s_switches);
@@ -645,9 +649,10 @@ index 0000000..99403d5
 +    if (!s_run->awake) {
 +        if (will_wake(s_run)) s_run->due = now;
 +        /* (from when its signal was last there: once it has taken that, it still has to get here) */
-+        if (now - s_run->due < WRONG_MARK_NS && now - s_run->since < LOST_MARK_NS) return;
++        if (now - s_run->due < WRONG_MARK_NS && now - s_run->first < LOST_MARK_NS) return;
 +        InterlockedIncrement(&s_wrong_marks);
 +        s_run->taken_back = 1;
++        s_run->first = 0;
 +        s_run->state = GS_BLOCKED;      /* it still waits after all */
 +        s_run = NULL;
 +        settle();
@@ -714,11 +719,12 @@ index 0000000..99403d5
 +static void came_back(gthread *me, int meant)
 +{
 +    if (me->taken_back && meant) InterlockedIncrement(&s_slow_marks);
-+    if (s_run == me && !me->awake && xbox_HostNowNs() - me->since >= WRONG_MARK_NS)
++    if (s_run == me && me->first && xbox_HostNowNs() - me->first >= WRONG_MARK_NS)
 +        InterlockedIncrement(&s_kept_marks);
 +    me->taken_back = 0;
 +    me->starting = 0;
 +    me->mark = NULL;
++    me->first = 0;
 +}
 +
 +/* The calling thread is about to wait on the host. */
@@ -1004,14 +1010,16 @@ index 0000000..99403d5
 +
 +/* Around a signal and xbox_SchedSignalled for it, which are one step: a waker held up between the two
 + * would mark a thread that has woken, run and begun to wait for the same object again. */
-+void xbox_SchedSignalBegin(void)
++int xbox_SchedSignalBegin(void)
 +{
-+    if (s_ready) EnterCriticalSection(&s_lock);
++    if (!s_ready) return 0;
++    EnterCriticalSection(&s_lock);
++    return 1;
 +}
 +
-+void xbox_SchedSignalEnd(void)
++void xbox_SchedSignalEnd(int begun)
 +{
-+    if (s_ready) LeaveCriticalSection(&s_lock);
++    if (begun) LeaveCriticalSection(&s_lock);
 +}
 +
 +/* h was signalled: the one guest thread that waits for it is ready, and runs
@@ -1301,7 +1309,7 @@ index 9e102ec..a83772c 100644
  
  void xbox_GuestThreadResumesDue(void)
 diff --git a/src/platform/win32_compat.c b/src/platform/win32_compat.c
-index da4a002..68d2478 100644
+index da4a002..4d0ca4a 100644
 --- a/src/platform/win32_compat.c
 +++ b/src/platform/win32_compat.c
 @@ -271,6 +271,8 @@ typedef struct w32_object {
@@ -1353,7 +1361,7 @@ index da4a002..68d2478 100644
          case K_WAITABLE_TIMER:
              if (!o->waitable_manual_reset && o->waitable_period_ms > 0) {
                  /* Periodic synchronization timer: the next expiry is one
-@@ -805,10 +818,31 @@ static DWORD wait_single(w32_object *o, DWORD ms)
+@@ -805,10 +818,40 @@ static DWORD wait_single(w32_object *o, DWORD ms)
          default: break;
          }
      }
@@ -1367,25 +1375,34 @@ index da4a002..68d2478 100644
  
 +int Win32CompatIsSignalled(HANDLE h)
 +{
-+    w32_object *o = obj_from_handle(h);
++    uint32_t v = (uint32_t)(uintptr_t)h, slot = (v & HTAB_MASK) / HTAB_STRIDE - 1;
++    w32_object *o;
 +    int set = 0;
-+    if (!o) return 0;
-+    pthread_mutex_lock(&o->lock);
-+    switch (o->kind) {
-+    case K_EVENT:  set = o->signaled || o->pulses > 0; break;
-+    case K_THREAD: set = o->exited; break;
-+    case K_SEM:    set = o->sem_count > 0; break;
-+    case K_MUTEX:  set = o->mtx_owner == 0; break;
-+    default: break;
++    if ((uintptr_t)h != v || (v & ~HTAB_MASK) != HTAB_TAG || !(v & HTAB_MASK) || v % HTAB_STRIDE) return 0;
++    /* (the table's lock is kept: an object is only freed once it is out of the table, so it is there
++     * for the length of this look, also when another thread is closing it) */
++    pthread_mutex_lock(&s_htab_lock);
++    o = slot < s_htab_len ? s_htab[slot] : NULL;
++    if (o && pthread_mutex_trylock(&o->lock) == 0) {
++        switch (o->kind) {
++        case K_EVENT:  set = o->signaled || o->pulses > 0; break;
++        case K_THREAD: set = o->exited; break;
++        case K_SEM:    set = o->sem_count > 0; break;
++        case K_MUTEX:  set = o->mtx_owner == 0; break;
++        default: break;
++        }
++        pthread_mutex_unlock(&o->lock);
++    } else if (o) {
++        set = 1;    /* somebody is at it right now: not settled yet, the caller looks again */
 +    }
-+    pthread_mutex_unlock(&o->lock);
++    pthread_mutex_unlock(&s_htab_lock);
 +    return set;
 +}
 +
  DWORD WaitForSingleObject(HANDLE h, DWORD ms)
  {
      if (!h || h == PSEUDO_CURRENT_THREAD || h == PSEUDO_CURRENT_PROCESS)
-@@ -846,10 +880,37 @@ static int wait_handle_ok(HANDLE h)
+@@ -846,10 +889,37 @@ static int wait_handle_ok(HANDLE h)
      return obj_from_handle(h) != NULL;
  }
  
@@ -1423,7 +1440,7 @@ index da4a002..68d2478 100644
      int timed = (ms != INFINITE);
      DWORD k;
  
-@@ -866,10 +927,14 @@ DWORD WaitForMultipleObjectsEx(DWORD count, const HANDLE *handles, BOOL waitAll,
+@@ -866,10 +936,14 @@ DWORD WaitForMultipleObjectsEx(DWORD count, const HANDLE *handles, BOOL waitAll,
              { SetLastError(ERROR_INVALID_HANDLE); return WAIT_FAILED; }
  
      if (timed) deadline_from_ms(ms, &ts);
@@ -1440,7 +1457,7 @@ index da4a002..68d2478 100644
  
          if (waitAll) {
              DWORD got = 0;
-@@ -877,20 +942,30 @@ DWORD WaitForMultipleObjectsEx(DWORD count, const HANDLE *handles, BOOL waitAll,
+@@ -877,20 +951,30 @@ DWORD WaitForMultipleObjectsEx(DWORD count, const HANDLE *handles, BOOL waitAll,
                  if (WaitForSingleObject(handles[i], 0) == WAIT_OBJECT_0) got++;
              if (got == count) return WAIT_OBJECT_0;
          } else {
@@ -1476,7 +1493,7 @@ index da4a002..68d2478 100644
  }
  
  /* ===================================================================== */
-@@ -937,9 +1012,15 @@ BOOL PulseEvent(HANDLE h)
+@@ -937,9 +1021,15 @@ BOOL PulseEvent(HANDLE h)
      w32_object *o = obj_from_handle(h);
      if (!o || o->kind != K_EVENT) return FALSE;
      pthread_mutex_lock(&o->lock);
@@ -1495,14 +1512,14 @@ index da4a002..68d2478 100644
      return TRUE;
  }
 diff --git a/src/platform/win32_compat.h b/src/platform/win32_compat.h
-index 73d8e2d..cc519a8 100644
+index 73d8e2d..5d31ec5 100644
 --- a/src/platform/win32_compat.h
 +++ b/src/platform/win32_compat.h
 @@ -155,6 +155,8 @@ BOOL   ReleaseMutex(HANDLE h);
  DWORD WaitForSingleObject(HANDLE h, DWORD ms);
  DWORD WaitForSingleObjectEx(HANDLE h, DWORD ms, BOOL alertable);
  DWORD WaitForMultipleObjects(DWORD count, const HANDLE *handles, BOOL waitAll, DWORD ms);
-+/* Not Win32: 1 when a wait for h would end at once, for any thread. Takes nothing. */
++/* Not Win32: 1 when a wait for h would end at once, for any thread, or that isn't settled yet. Takes nothing. */
 +int   Win32CompatIsSignalled(HANDLE h);
  DWORD WaitForMultipleObjectsEx(DWORD count, const HANDLE *handles, BOOL waitAll,
                                 DWORD ms, BOOL alertable);
