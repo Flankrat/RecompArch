@@ -790,6 +790,7 @@ void TestAnswersEveryInterrupt()
 {
     std::vector<uint32_t> code(0xC0, 0);
     const uint32_t main_part[] = {
+        Lui(T0, 0x1000), Li(T1, 0x80), Sw(T1, 0x10, T0),                                                  // timer 0 counts the bus clock
         Li(V1, 16), Li(A0, hw::I_VIF1), Lui(A1, 0x10), Ori(A1, A1, 0x200), Li(A2, 0), Li(A3, 0), SYSCALL, // AddIntcHandler(VIF1, at 0x100200)
         Li(V1, 20), Li(A0, hw::I_VIF1), SYSCALL,                                                           // EnableIntc
         Li(V1, 18), Li(A0, hw::VIF1), Lui(A1, 0x10), Ori(A1, A1, 0x280), Li(A2, 0), Li(A3, 0), SYSCALL,    // AddDmacHandler(1, at 0x100280)
@@ -798,7 +799,7 @@ void TestAnswersEveryInterrupt()
         J(LOOP), 0};
     std::copy(std::begin(main_part), std::end(main_part), code.begin());
     code[0x40] = J(LOOP); // 0x100100
-    for (uint32_t which = 0; which < 2; which++) // 0x100200 and 0x100280: note timer 0 (the processor's cycles) and count
+    for (uint32_t which = 0; which < 2; which++) // 0x100200 and 0x100280: note timer 0 (the bus clock, started above) and count
     {
         const uint32_t handler[] = {Lui(T0, 0x1000), Lw(T1, 0, T0), Lui(T0, NOTES >> 16), Sw(T1, which * 4, T0), Lw(T1, 8, T0), Addiu(T1, T1, 1), Sw(T1, 8, T0), Li(V0, 0), JR_RA, 0};
         std::copy(std::begin(handler), std::end(handler), code.begin() + 0x80 + which * 0x20);
