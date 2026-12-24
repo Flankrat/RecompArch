@@ -364,11 +364,12 @@ def missing_function_game_file(calls):
     return a.build()
 
 
-def calls_game_file(calls, **data):
+def calls_game_file(calls, before=None, **data):
     """Calls the given functions in turn and says what each answers: (library, name, argument...); an argument is a number,
     the name of a data item or '*', the file that is open. Also ('put', item, offset, other item): the other's address is
     written there; ('hex', item): says its first word; ('say', item): says its text; name with a '*' before it: says the
-    word that the answer points at. data: item=its bytes or text."""
+    word that the answer points at. data: item=its bytes or text; before(program): writes functions of the game's own, whose
+    labels can be arguments too."""
     a = game.Assembler()
     for name, content in {'client a': b'\0' * 0x1700, 'block a': b'\0' * 0xA80, 'file a': b'\0' * 4, **data}.items():
         a.data(name, content, 64)
@@ -381,6 +382,8 @@ def calls_game_file(calls, **data):
         a.address(3, 'says')
         a.address(4, 'name ' + name)
         a.call('OSReport')
+    if before:
+        before(a)
     a.enter('main')
     a.call('FSInit')
     a.address(3, 'client a')
@@ -1340,6 +1343,31 @@ class FamilyTest(unittest.TestCase):
         for name, answers in ((state, ['0', '2', '0']), (answered, ['0', '1']), ('SwkbdIsDecideOkButton__3RplFPb', ['0', '1']),
                               ('SwkbdGetInputFormString__3RplFv', ['50006c']), ('SwkbdGetStateInputForm__3RplFv', ['0'])):
             self.assertEqual([line.split()[-1] for line in said if line.startswith(name)], answers, name)
+
+    def test_a_film_is_skipped_with_a_notice(self):
+        # A made-up stream (no picture is in it): what a game asks before a film, and a black picture for each piece of it
+        def shown(a):                                            # the game's function for a picture: says its size and first points
+            a.enter('shown', 31)
+            a.code(m.lwz(31, 4, 3), m.lwz(31, 0, 31), m.lwz(4, 0x10, 31), m.lwz(5, 0x14, 31), m.lwz(6, 0x18, 31), m.lwz(7, 0x44, 31), m.lwz(8, 256 * 48, 7), m.lwz(7, 0, 7))
+            a.address(3, 'picture')
+            a.call('OSReport')
+            a.leave()
+        head, first, second = b'\0\0\0\1\x67' + b'\x42' * 11, b'\0\0\0\1\x65\x80' + b'\x55' * 10, b'\0\0\0\1\x41\x80' + b'\x55' * 10
+        stream = b'\x99' * 4 + head + first + second
+        said, told, lines = self.answers('films', [
+            ('h264', 'H264DECMemoryRequirement', 100, 30, 64, 40, 'out'), ('hex', 'out'), ('h264', 'H264DECMemoryRequirement', 100, 30, 16, 40, 'out'),
+            ('h264', 'H264DECFindDecstartpoint', 'stream', len(stream), 'out'), ('hex', 'out'), ('h264', 'H264DECFindIdrpoint', 'stream', 4, 'out'),
+            ('h264', 'H264DECCheckDecunitLength', 'film', 'stream', len(stream), 4, 'out'), ('hex', 'out'),
+            ('h264', 'H264DECGetImageSize', 'stream', len(stream), 4, 'out', 'high'), ('hex', 'out'), ('hex', 'high'),
+            ('h264', 'H264DECInitParam', 0x1000, 'film'), ('h264', 'H264DECSetParam_FPTR_OUTPUT', 'film', 'shown'), ('h264', 'H264DECSetParam_OUTPUT_PER_FRAME', 'film', 1),
+            ('h264', 'H264DECOpen', 'film'), ('h264', 'H264DECBegin', 'film'), ('h264', 'H264DECSetBitstream', 'film', 'stream', len(stream)), ('h264', 'H264DECExecute', 'film', 'image'),
+            ('h264', 'H264DECExecute', 'film', 'image'), ('h264', 'H264DECEnd', 'film'), ('h264', 'H264DECClose', 'film'), ('h264', 'H264DECExecute', 'film', 'image')],
+            before=shown, picture='picture %d x %d, %d, %x %x\n', stream=stream, film=b'\0' * 0x100, out=b'\xFF' * 4, high=b'\xFF' * 4, image=b'\xFF' * (256 * 72))
+        self.assertEqual(told, ["[notice] The game plays a film: RecompArch can't show the films of Wii U games yet. The picture stays black until this one is over; the game goes on after it."], lines)
+        self.assertEqual([line for line in said if line.startswith('picture')], ['picture 64 x 48, 256, 10101010 80808080'] * 2, lines)
+        self.assertEqual([line.split()[-1] for line in said if line.startswith(('out', 'high'))], [f'{0x1FA4 * 1024 + 0x447:x}', '4', f'{len(head + first):x}', '40', '30'], lines)
+        self.assertEqual([line.split()[-1] for line in said if line.startswith('H264DECMemory')], ['0', '1010000'])
+        self.assertEqual([line.split()[-1] for line in said if line.startswith('H264DECExecute')], ['e4', 'e4', '1010000'])
 
     def test_why_a_game_failed_is_said(self):
         with open(os.path.join(self.here, 'fails.rpx'), 'wb') as out:

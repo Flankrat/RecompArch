@@ -221,6 +221,7 @@ GameEnd RunGame(const GameSetup& setup)
     ForgetZlib();
     ReleaseSoundLibraries();     // (after the threads: the AX library's own thread lies in its memory)
 #endif
+    ForgetFilms();
     proc_ui::ReleaseMemory();
     EndLife();
     ResetFiles(s_cutOff);

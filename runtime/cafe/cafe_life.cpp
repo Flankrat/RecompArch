@@ -105,6 +105,7 @@ void InitializeLife()
     cafe::InitializeOffline();
     cafe::InitializeSaves();
     cafe::InitializeWindows();
+    cafe::InitializeFilms();
     cafe::InitializeLittleLibs();
 }
 }
