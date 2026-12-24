@@ -218,6 +218,7 @@ bool ReadModule(Bytes file, Module& out, std::string& error)
     if (h.type != 0xFF80 && h.type != 0xFF81)
         return error = "not a module for the I/O processor (ELF type " + std::to_string(h.type) + ")", false;
     bool loaded = false, described = false;
+    uint32_t info = ~0u; // where the module's name and version lie (its header's first word)
     for (uint32_t n = 0; n < h.phnum; n++)
     {
         const uint64_t p = (uint64_t)h.phoff + n * 32;
@@ -238,6 +239,7 @@ bool ReadModule(Bytes file, Module& out, std::string& error)
         {
             if (!r.Has(offset, 26))
                 return error = "the module's own header is cut off", false;
+            info = r.U32(offset);
             out.entry = r.U32((uint64_t)offset + 4);
             out.gp = r.U32((uint64_t)offset + 8);
             out.text_size = r.U32((uint64_t)offset + 12);
@@ -250,6 +252,10 @@ bool ReadModule(Bytes file, Module& out, std::string& error)
     }
     if (!loaded || !described)
         return error = "the module lacks its code or its header", false;
+    // PS2SDK's modules leave the header's name empty: their first header word points at a pair (address of the name, version) in the code.
+    if (const Reader image(out.image); out.name.empty() && image.Has(info, 8))
+        if (const uint32_t at = image.U32(info); image.Has(at, 1))
+            out.name = Name(image.Part(at, std::min<uint64_t>(64, out.image.size() - at)));
     uint64_t lists = 0; // bytes of relocation lists: many sections may name the same one
     for (uint32_t n = 0; n < h.shnum; n++)
     {

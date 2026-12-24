@@ -48,6 +48,12 @@ const Row kRows[] = {
     { AppInfo::kHasPlayStation3,
       { "ps3", "PlayStation 3", "", { 0.40f, 0.45f, 0.85f }, true, PlayerKey::Ps3, "",
         "the folder of a disc or a game (PS3_GAME, USRDIR\\EBOOT.BIN), or a disc image" }, true },
+    // (install/rom_games.cpp has the same name and colour. melonDS starts games without the console's BIOS and firmware:
+    // its own free BIOS and firmware settings made at each start, runtime/nds. No covers: the IDs here aren't GameTDB's)
+    // (unfinished: hidden as in the hub until its games can be touched there; install/rom_games.cpp)
+    { AppInfo::kHasNds,
+      { "nds", "Nintendo DS", "nds", { 0.80f, 0.80f, 0.85f }, false, PlayerKey::Wii, "", "NDS",
+        "None needed: RecompArch brings its own" }, true },
 };
 
 // Whether unfinished consoles are shown too (read each time, as RomConsole_At does, so a test can try both ways)

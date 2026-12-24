@@ -24,6 +24,7 @@ constexpr bool kHasGenesis = @APP_HAS_md@;
 constexpr bool kHasPlayStation = @APP_HAS_ps1@;
 // the PlayStation 3: only its key file so far (consoles.cpp: its row stays hidden while it is unfinished)
 constexpr bool kHasPlayStation3 = @APP_HAS_ps3@;
+constexpr bool kHasNds = @APP_HAS_nds@;
 // the source folder this program was built from: a development build (no build kit next to
 // it) builds the game's code with the scripts there (runtime/cpu/game_build.cpp)
 constexpr const char* kSourceDir = "@CMAKE_SOURCE_DIR@";
