@@ -256,6 +256,12 @@ class KitFilesTest(unittest.TestCase):
             nds = make_programs.rom('pic3d', *make_code.programs(f.read())['pic3d'])
         roms = {'core_gb': rom_test.program(), 'core_ps1': rom_test.playstation_program(), 'core_md': test_md_recomp.game(),
                 'core_nes': make_machine.game(), 'core_nds': nds}
+        # (made in a process of their own: some of these files have the same names as those above)
+        for core, folder, program in (('core_gba', 'gba_test', 'family_programs.plain()'), ('core_snes', 'snes_test', 'make_family.family_game()[0]'),
+                                      ('core_vb', 'vb_test', 'make_family.family_game()[0]'), ('core_saturn', 'saturn_test', 'random_sh2.program_file(3)')):
+            r = subprocess.run([sys.executable, '-c', f'import sys; sys.path[:0] = sys.argv[1:]; import {program.split(".")[0]}; sys.stdout.buffer.write({program})',
+                                os.path.join(TOOLS, folder), TOOLS], stdout=subprocess.PIPE, check=True)
+            roms[core] = r.stdout
         # (a console that isn't here: its own test builds in the checkout, where build_rom_code.py stops when
         # its list, which is what the kit gets, lacks a header)
         for core, data in roms.items():
