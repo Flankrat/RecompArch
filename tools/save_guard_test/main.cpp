@@ -342,6 +342,7 @@ int main(int argc, char** argv)
     {
         const fs::path game = root / "killed";
         int cut = 0, said = 0, needless = 0;
+        bool missed = false;   // killed before the guard had looked at the save that had just begun: the half one is copied
         for (int i = 0; i < rounds; i++)
         {
             const Process p = Begin(game, "saves");
@@ -350,7 +351,8 @@ int main(int argc, char** argv)
             End(p, true);
             const bool torn = Number(game / "saves") < 0;
             const fs::path told = NextStart(game);
-            if (!told.empty()) CHECK(told == Copies(game) / "before_cut_off" && Number(told) > 0);
+            if (!told.empty()) CHECK(told == Copies(game) / "before_cut_off" && (missed || Number(told) > 0));
+            missed = (torn && told.empty()) || (missed && Number(Copies(game) / "newest") < 1);
             CHECK(NextStart(game).empty());   // (once)
             cut += torn, said += torn && !told.empty(), needless += !torn && !told.empty();
         }
@@ -364,7 +366,9 @@ int main(int argc, char** argv)
         CHECK(Number(game / "saves") == -1);
         const fs::path told = NextStart(game);
         CHECK(!told.empty() && Number(told) >= 1);
-        CHECK(!fs::exists(Copies(game) / "newest"));   // (the half one isn't copied)
+        // (the half one isn't copied, also not when the game is started again and again)
+        CHECK(NextStart(game).empty() && NextStart(game).empty());
+        CHECK(Number(Copies(game) / "newest") == Number(told));
         CHECK(All(game / "saves") == left);
         // the copy stays while the game is played on
         const Process p = Begin(game, "saves");

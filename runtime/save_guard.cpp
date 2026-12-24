@@ -272,7 +272,7 @@ fs::path SaveGuard_Start(const fs::path& gameFolder, const SaveGuardGame& game)
     std::error_code ec;
     fs::path tell;
     fs::create_directories(g->dir, ec);
-    Tree now, copy;
+    Tree now, copy, cutOff;
     const bool seen = LookAt(game, g->last, now);
     g->copies = g->lock.Take(g->dir / "lock") && seen && now.bytes <= kLargest;
     if (!g->copies) LOG_INFO("saves: no copies of the last whole save are made (the game runs already, or its saves are too large or can't be read)");
@@ -281,15 +281,18 @@ fs::path SaveGuard_Start(const fs::path& gameFolder, const SaveGuardGame& game)
         std::string state;
         std::ifstream(g->dir / "session", std::ios::binary) >> state;
         const fs::path newest = g->dir / "newest", older = g->dir / "older", kept = g->dir / "before_cut_off";
-        const fs::path last = fs::exists(newest, ec) ? newest : older;   // (ended between two renames)
-        if (state == "saving" && fs::exists(last, ec))
+        if (!fs::exists(newest, ec)) fs::rename(older, newest, ec);   // (ended between two renames)
+        if (state == "saving" && fs::exists(newest, ec))
         {
             fs::remove_all(kept, ec);
-            fs::rename(last, kept, ec);
-            tell = ec ? last : kept;
+            fs::copy(newest, kept, fs::copy_options::recursive, ec);
+            tell = ec ? newest : kept;
             LOG_WARN("saves: the last session ended in the middle of a save. The saves are as it left them; the last whole copy is in {}", tell.string());
         }
-        else if (g->nextCopy = {}; !Read({ { newest, {} } }, copy) || !Same(now, copy)) Copy(*g);
+        // (nothing was saved since the cut-off, `newest` is still the copy the player was told of: the half save doesn't take its place)
+        else if (!Read({ { newest, {} } }, copy) || !Read({ { kept, {} } }, cutOff) ||
+                 (!Same(now, copy) && (copy.files.empty() || !Same(copy, cutOff))))
+            Copy(*g);
         for (const auto& [as, what] : g->last) g->copied.insert(as);
         Mark(*g, false);
     }
