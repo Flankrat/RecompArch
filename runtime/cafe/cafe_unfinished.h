@@ -49,7 +49,7 @@ void Settle();                                        // forgets removed files a
                                                       // place; before every request, and each second the works' thread has nothing to do
 bool Within(const std::filesystem::path& file, const std::filesystem::path& folder);   // the same, or inside it
 
-enum class Ended { Whole, NewOnesGone, OldOnesKept, NotSaved };     // (NotSaved: whole new ones wait beside the old ones)
+enum class Ended { Whole, NewOnesGone, OldOnesKept, EarlierKept /* what it was when it last took its place, open */, NotSaved };     // (NotSaved: whole new ones wait beside the old ones)
 Ended End(bool cutOff, std::string& why);             // cutOff: what isn't done is thrown away; else it counts as done. why: for NotSaved, what to tell the player
 std::string Trouble();                                // once: what to tell the player about a save that can't take its place for some seconds now; "": nothing
 
@@ -59,7 +59,7 @@ uint64_t LargestFile();                               // that the disk has room 
 // The game's time: it stands still while the game is paused, and goes on from there. From any thread
 std::chrono::steady_clock::time_point Now();
 void Paused(bool held);
-void Stopping();                                      // the player ends the game: what is only begun stays so, however long it rests; until Begin; from any thread
+void Stopping();                                      // the player ends the game: from now on no waiting time runs out (nothing goes for good or into its place by one); until Begin; from any thread
 bool IsStopping();
 void Changed();                                       // the game is saving at this moment
 std::chrono::steady_clock::time_point LastChange();   // when it last did, in that time; from any thread

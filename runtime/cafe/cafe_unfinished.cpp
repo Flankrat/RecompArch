@@ -44,6 +44,7 @@ struct Entry
     fs::path work;                       // its new content, not finished yet; empty: it isn't being written
     fs::path hidden;                     // the game removed it: as it is spelt on the PC, where it still is
     bool whole = false;                  // the new content is, but it could not take its place yet
+    bool placedOpen = false;             // it took its place already, but the game went on with it
     Clock::time_point placed{};          // when it last took its place, or tried to, or was begun
     Clock::time_point failing{};         // since when it can't take its place; 0: it can
     Clock::rep removedAt = 0;            // (oldest first, when there are too many)
@@ -258,7 +259,7 @@ std::error_code Write(const fs::path& file, bool anew)
     entry->placed = Now();
     return {};
 }
-bool Finish(const fs::path& file, bool stillOpen) { return FinishIn(file, stillOpen, kWait); }
+bool Finish(const fs::path& file, bool stillOpen) { return FinishIn(file, stillOpen, s_stopping ? 0 : kWait); }
 namespace
 {
 bool FinishIn(const fs::path& file, bool stillOpen, int wait)
@@ -286,6 +287,7 @@ bool FinishIn(const fs::path& file, bool stillOpen, int wait)
     }
     entry->hidden.clear();
     entry->failing = {};
+    entry->placedOpen = true;
     if (!stillOpen) s_files.erase(file);
     return true;
 }
@@ -399,11 +401,13 @@ void MadeFolder(const fs::path& folder)
 
 void Settle()
 {
-    if (s_files.empty()) return;
+    if (s_files.empty() || s_stopping) return;       // (End does the rest, all together)
     std::vector<fs::path> again;
     for (const auto& [key, entry] : s_files)
         if (entry.whole && Now() - entry.placed >= std::chrono::seconds(1)) again.push_back(entry.file);
-    for (const fs::path& file : again) Finish(file, false);
+    int wait = kWait;
+    for (const fs::path& file : again)
+        if (!FinishIn(file, false, wait)) wait = 0;      // (many held at once don't hold up the game's files for long)
     std::chrono::milliseconds quiet = kQuiet;
 #ifdef CAFE_CHECKS
     if (const char* given = std::getenv("RECOMP_TEST_QUIET")) quiet = std::chrono::milliseconds(std::atoi(given));
@@ -436,7 +440,7 @@ Ended End(bool cutOff, std::string& why)
     std::vector<fs::path> written;
     for (const auto& [key, entry] : s_files)
         if (!entry.work.empty() && (entry.whole || !cutOff)) written.push_back(entry.file);
-        else if (!entry.work.empty()) how = std::max(how, IsThere(entry.file) || !entry.hidden.empty() ? Ended::OldOnesKept : Ended::NewOnesGone);
+        else if (!entry.work.empty()) how = std::max(how, entry.placedOpen ? Ended::EarlierKept : IsThere(entry.file) || !entry.hidden.empty() ? Ended::OldOnesKept : Ended::NewOnesGone);
         else if (cutOff) how = std::max(how, Ended::OldOnesKept);
     const auto until = Clock::now() + std::chrono::milliseconds(kWaitAtEnd);
     const auto left = [&] { return (int)std::max<long long>(0, std::chrono::duration_cast<std::chrono::milliseconds>(until - Clock::now()).count()); };

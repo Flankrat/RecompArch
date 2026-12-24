@@ -1006,6 +1006,62 @@ class FamilyTest(unittest.TestCase):
                 self.assertTrue(any('removed' in line for line in lines), lines)
                 self.assertEqual((self.saved(saves), self.saved(saves, 'other.sav')), (WHOLE, PART), lines)
 
+    def test_no_waiting_time_runs_out_during_stop(self):
+        # a file begun anew and never closed, and a removed one: their times would be over while Stop still waits for the game
+        for name, steps, environment in (('unclosed', [('open', 'save.sav'), ('write', 'longer')], {'RECOMP_TEST_REST_OVER_OLD': '2800'}),
+                                         ('gone', [('remove', 'save.sav')], {'RECOMP_TEST_QUIET': '2800'})):
+            with self.subTest(name=name):
+                saves = self.start_with()
+                image = self.steps_game('stopped ' + name, [*steps, ('say', 'begun'), ('for ever',)])
+                status, lines = self.play('--seconds=2.5', image=image, **environment)
+                self.assertTrue(any('begun' in line for line in lines), lines)
+                self.assertEqual(self.saved(saves), WHOLE, lines)
+                self.assertRegex(''.join(self.notices(lines)), 'The save from before that was kept')
+
+    def notices(self, lines):
+        return [line for line in lines if line.startswith('[notice]')]
+
+    def test_a_long_save_over_an_older_one(self):
+        # written without a rest for longer than the time after which an unclosed file counts: it goes in when it is closed, not before
+        saves = self.start_with()
+        image = self.steps_game('long save', [('open', 'save.sav'), ('write', 'longer'), *[('sleep', 0.1), ('write', 'part')] * 25, ('close',), ('say', 'all of it'), ('for ever',)])
+
+        def until(lines, seen, look):
+            end = time.monotonic() + 60
+            while time.monotonic() < end and not any('all of it' in line for line in lines):
+                look()
+                time.sleep(0.002)
+            look()
+        seen, lines = self.watched(saves, image, until, RECOMP_TEST_REST_OVER_OLD='1500')
+        self.assertEqual(seen, [WHOLE, LONGER + PART * 25], lines)
+
+    def test_many_saves_that_cannot_take_their_places(self):
+        names = [f's{n}.sav' for n in range(14)]
+        saves = self.start_with([*[step for name in names for step in (('open', name), ('write', 'whole'), ('close',))], ('exit',)])
+        held = os.path.join(self.here, 'held too')
+        with open(held, 'w', encoding='ascii'):
+            pass
+        image = self.steps_game('many', [*[step for name in names for step in (('open', name), ('write', 'longer'), ('close',))], ('say', 'closed'), ('for ever',)])
+        status, lines = self.play('--seconds=4', image=image, RECOMP_TEST_HELD=held)
+        self.assertTrue(any('closed' in line for line in lines), lines)
+        self.assertIn('stop: 0', lines)
+        took = [float(line.split()[2]) for line in lines if line.startswith('it took ')]
+        self.assertLess(took[0], 3.5 if game.WINDOWS else 3.0, lines)
+        self.assertEqual(self.notices(lines)[-1].count('used at the next start'), len(names), lines)
+        os.remove(held)
+        self.next_start()
+        self.assertEqual([self.saved(saves, name) for name in names], [LONGER] * len(names))
+
+    def test_a_slow_save_in_place_is_not_called_the_old_one(self):
+        # (what lies there is accepted: it can't be told from a file at rest. But the player must not be told that it is the save from before)
+        saves = self.start_with()
+        image = self.steps_game('slow in place', [('edit', 'save.sav'), ('write', 'part'), ('sleep', 2.5), ('write', 'part'), ('say', 'more'), *[('sleep', 0.3), ('write', 'part')] * 30, ('for ever',)])
+        status, lines = self.play('--seconds=4', image=image)
+        told = ''.join(self.notices(lines))
+        self.assertNotIn('from before that was kept', told, lines)
+        self.assertRegex(told, 'as it was a moment before', lines)
+        self.assertTrue(self.saved(saves).startswith(PART), lines)
+
     def test_a_pause_is_no_rest(self):
         saves = self.start_with()
         image = self.steps_game('paused in a save', [('sleep', 1), ('edit', 'save.sav'), ('write', 'part'), ('sleep', 0.8), ('write', 'part'), ('sleep', 0.8), ('write', 'part'), ('close',), ('say', 'closed'), ('for ever',)])

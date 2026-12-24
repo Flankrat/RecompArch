@@ -204,8 +204,15 @@ void PutInPlace(const fs::path& path)
 // A file that a game changes and keeps open takes its place too, but not in the middle of a save: when it has rested for a
 // moment, or, if it never rests, some seconds after the first write. One that is written anew is half until it is closed;
 // but a game may never close it. So it counts as one that stays open after a much longer time, above all when there is an
-// older one, and never while it is shorter than that.
-constexpr std::chrono::seconds kRest{ 1 }, kNoRest{ 5 }, kRestAnew{ 8 }, kRestOverOld{ 30 };
+// older one; and never while it is shorter than that, as long as it is written to, or once the player ends the game.
+constexpr std::chrono::milliseconds kRest{ 1000 }, kNoRest{ 5000 }, kRestAnew{ 8000 }, kNoRestAnew{ 30000 };
+std::chrono::milliseconds RestOverOld()
+{
+#ifdef CAFE_CHECKS
+    if (const char* given = std::getenv("RECOMP_TEST_REST_OVER_OLD")) return std::chrono::milliseconds(std::atoi(given));
+#endif
+    return std::chrono::seconds(30);
+}
 void PlaceOpenOnes()
 {
     const auto now = unfinished::Now();
@@ -223,8 +230,12 @@ void PlaceOpenOnes()
                 }
             std::error_code e;
             const bool overOld = anew && fs::exists(open.path, e) && !unfinished::IsGone(open.path);
-            if (now - last < (overOld ? kRestOverOld : anew ? kRestAnew : kRest) && now - first < (anew ? kRestOverOld : kNoRest)) continue;
-            if (!overOld || (!unfinished::IsStopping() && SizeOf(open.content) >= SizeOf(open.path))) PutInPlace(open.path);
+            if (overOld)
+            {
+                if (now - last < RestOverOld() || unfinished::IsStopping() || SizeOf(open.content) < SizeOf(open.path)) continue;
+            }
+            else if (now - last < (anew ? kRestAnew : kRest) && now - first < (anew ? kNoRestAnew : kNoRest)) continue;
+            PutInPlace(open.path);
         }
 }
 void Wrote(OpenFile& open)
@@ -644,7 +655,8 @@ void ResetFiles(bool cutOff)
     if (const unfinished::Ended how = unfinished::End(cutOff, why); how == NotSaved) TellPlayer("A new save could not take the old one's place", why);
     else if (how != Whole)
         TellPlayer("The last save does not count", std::string("The game was ended while it was still saving. ") +
-                   (how == OldOnesKept ? "The save from before that was kept." : "What it had begun to write is removed; there was no save of that name before."));
+                   (how == EarlierKept ? "What it wrote last does not count. The file is as it was a moment before that, which may be in the middle of a save." :
+                    how == OldOnesKept ? "The save from before that was kept." : "What it had begun to write is removed; there was no save of that name before."));
     s_toldFailure = false;
     s_nextCheck = 1;
     for (Client& client : s_clients) client = {};
