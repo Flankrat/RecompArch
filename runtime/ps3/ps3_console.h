@@ -21,9 +21,22 @@ inline bool IsPs3(const uint8_t* rom, size_t size, std::string& title)
     title.clear(); // (the file has no name of its own: the hub takes the file's)
     return Ps3Start(rom, size);
 }
+// What a player may try instead, for the hub's sentence ("this is ..."). By the first bytes: a program file for discs and the store begins
+// with "SCE" and the version 2 (the Vita's have 3), and says at 8 with which key it is locked (from 0x8000 on: with none, as
+// homebrew tools make them); a package with 7F "PKG" and the kind 1 (2: PSP and Vita); a disc's second sector with "PlayStation3".
+inline const char* Ps3Instead(const uint8_t* first, size_t size)
+{
+    const auto is = [&](size_t at, const char* text, size_t length) { return size >= at + length && !std::memcmp(first + at, text, length); };
+    if (is(0, "SCE\0\0\0\0\2", 8) && size >= 10)
+        return first[8] & 0x80 ? "a PlayStation 3 program in a wrapping (.self) that can't be opened yet; the same program as a plain .elf file can be played"
+                               : "a locked PlayStation 3 program, as commercial games have it, which can't be played yet; homebrew that ends in .elf can";
+    if (is(0, "\x7FPKG", 4) && is(6, "\0\1", 2)) return "a PlayStation 3 package (.pkg), which can't be installed yet; homebrew that ends in .elf can";
+    if (is(0x800, "PlayStation3", 12)) return "a PlayStation 3 disc; commercial PlayStation 3 games can't be played yet, only homebrew that ends in .elf";
+    return nullptr;
+}
 inline const LibraryConsole kLibraryConsole_ps3 = {
     .rom = { .console = "ps3", .name = "PlayStation 3", .core = "core_ps3", .family = "ps3", .idPrefix = "PS3", .extensions = ".elf",
-             .pads = 4, .color = { 0.25f, 0.27f, 0.32f }, .recognise = IsPs3, .unfinished = true, .starts = Ps3Start,
+             .pads = 4, .color = { 0.25f, 0.27f, 0.32f }, .recognise = IsPs3, .unfinished = true, .starts = Ps3Start, .instead = Ps3Instead,
              .library = "recomparch_ps3" },
     .files = "ELF",
     .noSystemFiles = "None needed: RecompArch has its own version of the console's system.",
