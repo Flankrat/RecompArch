@@ -667,8 +667,11 @@ void System::Syscall(int32_t number)
             sif_regs_[a0] = a1;
         break;
     case 122: // SifGetReg: 2 the I/O side's command buffer, 4 its status ("commands ready, started up")
-        v = (int32_t)(a0 == 2 ? iop::Side::PACKETS : a0 == 4 ? 0x60000 : sif_regs_[a0]);
+    {
+        const auto r = sif_regs_.find(a0); // (asking for one doesn't make it)
+        v = (int32_t)(a0 == 2 ? iop::Side::PACKETS : a0 == 4 ? 0x60000 : r == sif_regs_.end() ? 0 : r->second);
         break;
+    }
     case 127:
         v = (int32_t)RAM_SIZE;
         break;
@@ -721,6 +724,8 @@ void System::SifTransfer(uint32_t list, uint32_t count)
         const uint8_t* from = Place(src, size);
         if (!from || !io.Receive(U32(list + k * 16 + 4), from, size, U32(list + k * 16 + 12) & 4))
             return Fail("a transfer to the I/O processor leaves memory");
+        if (io.flooded)
+            return Fail("it calls the I/O processor without end and never takes an answer");
     }
 }
 void System::Interrupts()
