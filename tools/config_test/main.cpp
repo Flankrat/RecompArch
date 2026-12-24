@@ -463,8 +463,11 @@ static void ConsoleTableOnce(bool unfinishedShown)
     const char* const ids[] = { "gc", "wii", "x360", "xbox", "gb", "gbc", "gba", "nes", "snes", "md", "vb", "ps1", "nds", "ps3", "vita", "n3ds", "wiiu" };
     const char* const names[] = { "GameCube", "Wii", "Xbox 360", "Xbox", "Game Boy", "Game Boy Color", "Game Boy Advance", "NES", "SNES", "Genesis", "Virtual Boy", "PlayStation", "Nintendo DS", "PlayStation 3", "PS Vita", "Nintendo 3DS", "Wii U" };
     size_t want = 0;
+    // a hidden row gives way to the console's library once the hub shows that (consoles.cpp GivesWay): looked at below
+    const auto libraryShown = [](const char* id) { const LibraryConsole* l = LibraryConsole_Find(id); return l && !l->rom.unfinished; };
     for (int i = 0; i < (int)std::size(ids); i++)
     {
+        if (libraryShown(ids[i])) continue;
         want += built[i];
         const ConsoleInfo* c = Console_Find(ids[i]);
         // only this program's consoles, found by id and by name
@@ -483,6 +486,10 @@ static void ConsoleTableOnce(bool unfinishedShown)
     for (size_t i = 0; const LibraryConsole* l = LibraryConsole_At(i); i++)
     {
         const RomConsole& r = l->rom;
+        // (hidden, with a row of its own in the table: that is the one the switch shows, looked at above)
+        bool ownRow = false;
+        for (int k = 0; k < (int)std::size(ids); k++) ownRow |= r.unfinished && built[k] && !strcmp(ids[k], r.console);
+        if (ownRow) continue;
         const bool shown = unfinishedShown || !r.unfinished;
         const ConsoleInfo* c = Console_Find(r.console);
         want += shown;
