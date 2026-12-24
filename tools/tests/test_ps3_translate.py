@@ -304,6 +304,13 @@ class ReaderTest(unittest.TestCase):
         data = struct.pack(">2I4x4x", CODE, CODE) + b"".join(struct.pack(">3Q", a, toc, a << 32 | toc) for a in functions)
         p = ps3_program.read_program(make_elf([NOP, BLR] * 3, data))
         self.assertEqual((p.entry, p.toc, p.functions), (CODE, toc, dict.fromkeys(functions, toc)))
+        # its section table marks the descriptors as code as well, though they lie among the data
+        elf = bytearray(make_elf([NOP, BLR] * 3, data))
+        struct.pack_into(">Q", elf, 40, len(elf))
+        struct.pack_into(">HH", elf, 58, 64, 2)
+        sections = b"".join(struct.pack(">IIQQQQ24x", 0, 1, 7, at, offset, size) for at, offset, size in ((CODE, 0x1000, 24), (DATA + 16, 0x3010, 72)))
+        p = ps3_program.read_program(bytes(elf) + sections)
+        self.assertEqual((p.code, p.toc, p.functions), ([(CODE, CODE + 24)], toc, dict.fromkeys(functions, toc)))
 
 
 class SurveyTest(unittest.TestCase):
