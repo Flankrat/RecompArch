@@ -7,6 +7,7 @@
 #include "../config.h"
 #include "../game_folder.h"
 #include "../cpu/cpu.h"
+#include "../family/family_host.h"
 #include "../gx/fifo_record.h"
 #include "../gx/freelook.h"
 #include "../gx/hires.h"
@@ -84,11 +85,9 @@ void Thread()
             }
             else if (key == "stop")
             {
-                // as the hub's Emulation > Stop: the game's window closes (saves are written
-                // as the game makes them)
+                // as the hub's Stop: the family saves what it must, then the program ends
                 LOG_INFO("hotkey: stop");
-                Gamepad_StopRumble();
-                Platform_Terminate(0);
+                FamilyHost_EndGame();
             }
             else if (key == "pause")
             {

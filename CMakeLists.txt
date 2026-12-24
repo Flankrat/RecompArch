@@ -103,7 +103,7 @@ set(GAME_NAMES "")
 set(EXTERNAL_GAMES "")
 # the consoles of the games in this exe (recipes/<console>/<game>): parts of the program that
 # only matter for one console are left out of a build without its games (app_info.h)
-foreach(c gc wii x360 xbox)
+foreach(c gc wii x360 xbox vita 3ds wiiu)
     set(APP_HAS_${c} false)
 endforeach()
 # (the small consoles' games need no recipe: the hub plays them, runtime/install/rom_games.h)
@@ -112,12 +112,14 @@ if(GAME_COUNT GREATER 1 AND NOT ANDROID)
     set(APP_HAS_nes true)
     set(APP_HAS_md true)
     set(APP_HAS_ps1 true)
+    set(APP_HAS_ps3 true)   # (only its key file so far: Settings' row, consoles.cpp; hidden while unfinished)
     set(APP_HAS_nds true)
 else()
     set(APP_HAS_gb false)
     set(APP_HAS_nes false)
     set(APP_HAS_md false)
     set(APP_HAS_ps1 false)
+    set(APP_HAS_ps3 false)
     set(APP_HAS_nds false)
 endif()
 foreach(json ${GAME_JSONS})
@@ -364,13 +366,15 @@ endif()
 include(cmake/titles.cmake)
 include(cmake/pose.cmake)   # webcam body tracking: ONNX Runtime and the pose models (batch 14)
 set_source_files_properties(runtime/install/title_db.cpp PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_BINARY_DIR}/install)
+# (the list of the consoles whose family is a library: written by cmake/library_consoles.cmake, included at the end)
+set_source_files_properties(runtime/install/library_consoles.cpp PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_BINARY_DIR}/library_consoles)
 if(WIN32 OR LINUX)
     FetchContent_MakeAvailable(nod_prebuilt)
     find_package(nod REQUIRED CONFIG PATHS ${nod_prebuilt_SOURCE_DIR} NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
 
     add_library(recomp_installer STATIC runtime/install/install.cpp runtime/install/verify.cpp runtime/install/releases.cpp
                               runtime/install/local_games.cpp runtime/install/title_db.cpp runtime/install/xbox_disc.cpp
-                              runtime/install/rom_games.cpp
+                              runtime/install/rom_games.cpp runtime/install/library_consoles.cpp
                               runtime/install/wii_key.cpp runtime/install/player_key.cpp runtime/install/key_setup.cpp runtime/install/xex_plain.cpp
                               runtime/install/player_key_named.cpp runtime/install/tested_games.cpp runtime/install/game_file.cpp ${GAME_REGISTRY})
     target_include_directories(recomp_installer PUBLIC runtime)
@@ -409,23 +413,11 @@ if(WIN32 OR LINUX)
     # It is built only with RECOMP_PLAYER_KEYS=ON. recomparch_psp_key_test (made-up values only) runs in both
     # builds: with OFF it checks that decryption is reported as not supported.
     if(RECOMP_PLAYER_KEYS)
-        set(_psp_dec runtime/install/psp_decrypt)
-        add_library(recomp_psp_decrypt STATIC ${_psp_dec}/ext/libkirk/kirk_engine.c ${_psp_dec}/ext/libkirk/AES.c
-                    ${_psp_dec}/ext/libkirk/bn.c ${_psp_dec}/ext/libkirk/ec.c ${_psp_dec}/ext/libkirk/psp_sha1.cpp
-                    ${_psp_dec}/Core/ELF/PrxDecrypter.cpp
-                    # save data (runtime/install/psp_save_crypt.h): PPSSPP's sceChnnlsv.cpp and SavedataParam's crypto
-                    ${_psp_dec}/Core/HLE/sceChnnlsv.cpp ${_psp_dec}/Core/Dialog/SavedataCrypt.cpp)
-        target_include_directories(recomp_psp_decrypt PRIVATE ${_psp_dec})
-        if(MSVC_FRONTEND)
-            target_compile_options(recomp_psp_decrypt PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/EHsc> $<$<COMPILE_LANGUAGE:CXX>:/std:c++latest>
-                                   /utf-8 /W0)
-            target_compile_definitions(recomp_psp_decrypt PRIVATE _CRT_SECURE_NO_WARNINGS)
-        else()
-            target_compile_options(recomp_psp_decrypt PRIVATE -w)   # PPSSPP's and libkirk's code as it came
-        endif()
+        include(cmake/psp_decrypt.cmake)   # recomp_psp_decrypt (families/psp uses the same file) and recomp_aes
     endif()
     # (psp_npdrm: PSP downloaded games, JPCSP's steps with the keys removed; see runtime/install/psp_npdrm.h)
     add_executable(recomparch_psp_key_test tools/psp_key_test/main.cpp tools/psp_key_test/save_test.cpp
+                   tools/psp_key_test/save_keys_test.cpp families/psp/save_keys.cpp
                    runtime/install/psp_plain.cpp runtime/install/psp_save_crypt.cpp
                    tools/psp_key_test/npdrm_test.cpp runtime/install/psp_npdrm/npdrm.cpp
                    runtime/install/player_key_named.cpp runtime/install/player_key.cpp ${_key_test_sha1})
@@ -443,6 +435,26 @@ if(WIN32 OR LINUX)
     set_target_properties(recomparch_psp_key_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                              RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                              RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    # PS3 programs, downloads and locked disc images (runtime/install/ps3_plain.h, PS3-DESIGN.md section 8): a plain
+    # ELF and a fake SELF work in every build; all decryption in ps3_plain.cpp/ps3_aes.h stands inside
+    # RECOMP_PLAYER_KEYS. recomparch_ps3_key_test (made-up values only) and its _off twin (as a build with
+    # RECOMP_PLAYER_KEYS=OFF has it: nothing decrypts) are built and run everywhere.
+    foreach(t recomparch_ps3_key_test recomparch_ps3_key_test_off)
+        add_executable(${t} tools/ps3_key_test/main.cpp runtime/install/ps3_plain.cpp runtime/install/player_key_named.cpp
+                            runtime/install/player_key.cpp ${_key_test_sha1})
+        target_include_directories(${t} PRIVATE runtime/install runtime)
+        if(WIN32)
+            target_link_libraries(${t} PRIVATE bcrypt)
+            target_compile_definitions(${t} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+        endif()
+        if(MSVC_FRONTEND)
+            target_compile_options(${t} PRIVATE /EHsc /std:c++latest /utf-8)
+        endif()
+        set_target_properties(${t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                              RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                              RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    endforeach()
+    target_compile_definitions(recomparch_ps3_key_test_off PRIVATE RECOMP_PLAYER_KEYS=0)
     # recomparch_psp_save_check KEYFILE SAVEFOLDER [GAMEKEY]: checks a real PSP save against the save code with the
     # player's own key file (tools/psp_save_check/main.cpp; prints results only). Built, not run, by CI: it needs real files.
     if(RECOMP_PLAYER_KEYS)
@@ -462,6 +474,60 @@ if(WIN32 OR LINUX)
                                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
     endif()
+    # PS Vita games (runtime/install/vita_plain.h, VITA-DESIGN.md 11a): the player's Vita key file plus each game's own
+    # licence file (runtime/install/game_licence.h), used once at install. The steps are Vita3K's (GPL-2.0-or-later, see
+    # CREDITS.md) with every key removed: runtime/install/vita_decrypt/. recomparch_vita_key_test uses made-up values,
+    # licences and programs only; its _off twin is the program as RECOMP_PLAYER_KEYS=OFF builds it (nothing decrypted,
+    # nothing asked for). The program itself doesn't use the module yet: the Vita family isn't in the hub.
+    foreach(t recomparch_vita_key_test recomparch_vita_key_test_off)
+        set(_vita_src tools/vita_key_test/main.cpp runtime/install/vita_plain.cpp runtime/install/game_licence.cpp
+                      runtime/install/player_key_named.cpp runtime/install/player_key.cpp)
+        if(RECOMP_PLAYER_KEYS AND t STREQUAL "recomparch_vita_key_test")
+            list(APPEND _vita_src runtime/install/vita_decrypt/vita_self_decrypt.cpp)
+        endif()
+        add_executable(${t} ${_vita_src})
+        target_include_directories(${t} PRIVATE runtime/install runtime)
+        target_compile_definitions(${t} PRIVATE RECOMP_VITA_KEY_TEST)   # (the test's own encrypter, never in the program)
+        if(RECOMP_PLAYER_KEYS AND t STREQUAL "recomparch_vita_key_test")
+            target_link_libraries(${t} PRIVATE recomp_aes)
+        else()
+            target_compile_definitions(${t} PRIVATE RECOMP_PLAYER_KEYS=0)
+        endif()
+        if(WIN32)
+            target_compile_definitions(${t} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+        endif()
+        if(MSVC_FRONTEND)
+            target_compile_options(${t} PRIVATE /EHsc /std:c++latest /utf-8)
+        endif()
+        set_target_properties(${t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                              RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                              RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    endforeach()
+    # 3DS games (runtime/install/n3ds_plain.h, N3DS-KEYS-DESIGN.md): an encrypted .cxi, card image or package is stored
+    # as a plain .cxi at install with the player's 3DS key file. n3ds_crypto.cpp (AES modes over recomp_aes, and the key
+    # scrambler) is built only with RECOMP_PLAYER_KEYS=ON. recomparch_n3ds_key_test (made-up values only) and its _off twin (as a build with
+    # RECOMP_PLAYER_KEYS=OFF has it: nothing decrypted, the neutral refusal) are built and run everywhere.
+    foreach(t recomparch_n3ds_key_test recomparch_n3ds_key_test_off)
+        add_executable(${t} tools/n3ds_key_test/main.cpp runtime/install/n3ds_plain.cpp runtime/n3ds/loader/n3ds_program.cpp
+                            runtime/install/player_key_named.cpp runtime/install/player_key.cpp ${_key_test_sha1})
+        target_include_directories(${t} PRIVATE runtime/install runtime)
+        if(WIN32)
+            target_link_libraries(${t} PRIVATE bcrypt)
+            target_compile_definitions(${t} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+        endif()
+        if(MSVC_FRONTEND)
+            target_compile_options(${t} PRIVATE /EHsc /std:c++latest /utf-8)
+        endif()
+        set_target_properties(${t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                              RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                              RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    endforeach()
+    if(RECOMP_PLAYER_KEYS)
+        target_sources(recomparch_n3ds_key_test PRIVATE runtime/install/n3ds_crypto.cpp)
+        target_link_libraries(recomparch_n3ds_key_test PRIVATE recomp_aes)
+        target_compile_definitions(recomparch_n3ds_key_test_off PRIVATE RECOMP_PLAYER_KEYS=0)
+    endif()
+    include(cmake/wiiu_keys.cmake)   # Wii U games (runtime/install/wiiu_plain.h): two tests and recomparch_wiiu_install
     if(WIN32)
         target_compile_definitions(recomp_installer PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
         target_sources(recomp_installer PRIVATE runtime/platform/win32/sha1.cpp)
@@ -554,7 +620,7 @@ if(WIN32 OR LINUX)
     add_executable(recomparch_config_test tools/config_test/main.cpp runtime/config.cpp runtime/family/family_settings.cpp
                                           runtime/consoles.cpp runtime/credits.cpp runtime/settings_table.cpp runtime/ui/found_games.cpp
                                           runtime/ui/game_status.cpp runtime/install/tested_games.cpp
-                                          runtime/install/game_file.cpp)
+                                          runtime/install/game_file.cpp runtime/install/library_consoles.cpp)
     target_compile_definitions(recomparch_config_test PRIVATE TEST_CREDITS_FILE="${CMAKE_SOURCE_DIR}/CREDITS.md")
     if(WIN32)
         target_sources(recomparch_config_test PRIVATE data/windows/recomparch.manifest)
@@ -615,6 +681,20 @@ if(WIN32 OR LINUX)
     set_target_properties(recomparch_saturn_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
+    # recomparch_save_file_test: putting a new save in the old one's place (runtime/platform/save_file.h) while the program itself or
+    # another one has it open, on a full disk, and ended at any moment (tools/save_file_test)
+    add_executable(recomparch_save_file_test tools/save_file_test/main.cpp)
+    target_include_directories(recomparch_save_file_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_save_file_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_save_file_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_link_options(recomparch_save_file_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_save_file_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
     # recomparch_gci_test: checks the .gci memory card folder on made-up saves (tools/gci_test)
     # (with save import and export, whose restore of the old file on a failed write it checks too)
@@ -740,6 +820,7 @@ if(WIN32 OR LINUX)
     else()
         target_compile_options(recomparch_hw_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
         target_link_options(recomparch_hw_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_libraries(recomparch_hw_test PRIVATE pthread)
     endif()
     set_target_properties(recomparch_hw_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -829,6 +910,19 @@ if(WIN32 OR LINUX)
                                                        RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
         add_dependencies(recomparch_gamedll_test recomparch_gamedll_probe)
     endif()
+    # recomparch_gamedll_swap1 and 2: one library built as two versions, for the test's rebuild (the
+    # second takes the first one's place while that is loaded; tools/gamedll_test/swap_probe.cpp)
+    foreach(version 1 2)
+        set(probe recomparch_gamedll_swap${version})
+        add_library(${probe} SHARED tools/gamedll_test/swap_probe.cpp)
+        target_compile_definitions(${probe} PRIVATE SWAP_VERSION=${version})
+        set_target_properties(${probe} PROPERTIES PREFIX "" SUFFIX ".lib${version}"
+                              RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR} LIBRARY_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                              RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                              RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+        add_dependencies(recomparch_gamedll_test ${probe})
+    endforeach()
+    target_link_libraries(recomparch_gamedll_test PRIVATE ${CMAKE_DL_LIBS})
 
     # recomparch_gb_test: recompiled Game Boy code (tools/gameboy, runtime/gameboy) against SameBoy's
     # interpreter, compared after every instruction, on programs made here (tools/gb_test)
@@ -1231,8 +1325,39 @@ if(WIN32 OR LINUX)
         target_compile_options(recomparch_family_test PRIVATE /EHsc /utf-8 /std:c++latest)
     else()
         target_link_options(recomparch_family_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_libraries(recomparch_family_test PRIVATE pthread)
     endif()
     set_target_properties(recomparch_family_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
+    # recomparch_library_console_test: loading a console family from a library, with made-up libraries, and what the player is
+    # told of one that is missing, of another version or broken (runtime/family/family_library.h, tools/library_console_test)
+    set(_library_test ${CMAKE_BINARY_DIR}/library_console_test)
+    add_executable(recomparch_library_console_test tools/library_console_test/main.cpp runtime/family/family_library.cpp
+                                                   runtime/family/family_core.cpp)
+    target_compile_definitions(recomparch_library_console_test PRIVATE TEST_LIBRARIES="${_library_test}")
+    foreach(kind good old table empty broken)
+        add_library(recomparch_test_${kind} SHARED tools/library_console_test/library.cpp)
+        target_compile_definitions(recomparch_test_${kind} PRIVATE TEST_${kind}=1)
+        set_target_properties(recomparch_test_${kind} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${_library_test}
+            RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${_library_test} RUNTIME_OUTPUT_DIRECTORY_RELEASE ${_library_test}
+            LIBRARY_OUTPUT_DIRECTORY ${_library_test})
+        add_dependencies(recomparch_library_console_test recomparch_test_${kind})
+    endforeach()
+    foreach(t recomparch_library_console_test recomparch_test_good recomparch_test_old recomparch_test_table recomparch_test_empty
+              recomparch_test_broken)
+        target_include_directories(${t} PRIVATE runtime)
+        if(MSVC_FRONTEND)
+            target_compile_options(${t} PRIVATE /EHsc /utf-8 /std:c++latest)
+        else()
+            target_link_options(${t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+    endforeach()
+    if(NOT WIN32)
+        target_link_libraries(recomparch_library_console_test PRIVATE ${CMAKE_DL_LIBS})
+    endif()
+    set_target_properties(recomparch_library_console_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
@@ -1411,7 +1536,7 @@ if(WIN32 OR LINUX)
                                  runtime/mods/patch_apply.cpp runtime/mods/image_patch.cpp runtime/mods/file_map.cpp
                                  runtime/install/install.cpp runtime/install/xbox_disc.cpp runtime/install/wii_key.cpp
                                  runtime/install/player_key.cpp runtime/install/xex_plain.cpp runtime/install/rom_games.cpp
-                                 runtime/install/game_file.cpp
+                                 runtime/install/game_file.cpp runtime/install/library_consoles.cpp
                                  runtime/install/player_key_named.cpp ${RECOMP_PLATFORM_DIR}/http.cpp ${RECOMP_PLATFORM_DIR}/image_decode.cpp
                                  ${RECOMP_PLATFORM_DIR}/sha1.cpp)
     # nod: --install --image applies a whole-image patch for real
@@ -1443,12 +1568,12 @@ if(WIN32 OR LINUX)
                               runtime/mods/patch_apply.cpp runtime/ios/disc.cpp ${RECOMP_PLATFORM_DIR}/sha1.cpp)
     # (library.cpp asks rom_games.cpp whether a file is a small console's game)
     add_executable(recomparch_damaged_test tools/damaged_test/main.cpp runtime/ui/library.cpp
-                                           runtime/install/rom_games.cpp ${RECOMP_READER_SOURCES})
+                                           runtime/install/rom_games.cpp runtime/install/library_consoles.cpp ${RECOMP_READER_SOURCES})
     add_executable(recomparch_fuzz tools/fuzz/fuzz.cpp tools/fuzz/archive.cpp tools/fuzz/disc_image.cpp ${RECOMP_READER_SOURCES}
                                    runtime/gx/hires.cpp runtime/mods/mods.cpp runtime/mods/mod_install.cpp
                                    runtime/mods/gamebanana.cpp runtime/mods/file_map.cpp runtime/gecko/gecko_engine.cpp
                                    runtime/gecko/gecko_list.cpp runtime/steam_shortcuts.cpp
-                                   runtime/config.cpp runtime/family/family_settings.cpp)
+                                   runtime/config.cpp runtime/family/family_settings.cpp runtime/install/library_consoles.cpp)
     if(WIN32)
         # (the fuzz program with RecompArch's manifest, UTF-8 as the code page, as the readers run in
         # the program; the damaged_test without, as on Windows before 1903)
@@ -1494,7 +1619,8 @@ elseif(ANDROID)
     set(RECOMP_INSTALL_COMMON runtime/install/verify.cpp runtime/install/releases.cpp runtime/install/local_games.cpp
                            runtime/install/title_db.cpp runtime/install/tested_games.cpp
                            runtime/install/xbox_disc.cpp runtime/install/player_key.cpp runtime/install/xex_plain.cpp
-                           runtime/install/player_key_named.cpp runtime/install/rom_games.cpp runtime/install/game_file.cpp ${GAME_REGISTRY}
+                           runtime/install/player_key_named.cpp runtime/install/rom_games.cpp runtime/install/library_consoles.cpp
+                           runtime/install/game_file.cpp ${GAME_REGISTRY}
                            runtime/platform/linux/sha1.cpp)
     if(RECOMP_NOD_ANDROID)
         find_package(nod REQUIRED CONFIG PATHS ${RECOMP_NOD_ANDROID} NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
@@ -1565,6 +1691,26 @@ if(WIN32 OR LINUX OR ANDROID)
         DOWNLOAD_EXTRACT_TIMESTAMP FALSE
         SOURCE_SUBDIR none)   # (no such folder: headers only, nothing to add as a subproject)
     FetchContent_MakeAvailable(vulkan_headers)
+endif()
+if(TARGET recomparch_ps3_run)
+    # recomparch_ps3_card_run: the same with the part that draws triangles with the graphics card (runtime/ps3/rsx/card: the
+    # RSX's small programs through GLSL and glslang to SPIR-V, Vulkan loaded while running). --card-check draws each with both and compares.
+    get_target_property(RECOMP_PS3_RUN_SOURCES recomparch_ps3_run SOURCES)
+    file(GLOB RECOMP_PS3_CARD_SOURCES CONFIGURE_DEPENDS runtime/ps3/rsx/card/*.cpp)
+    add_executable(recomparch_ps3_card_run ${RECOMP_PS3_RUN_SOURCES} ${RECOMP_PS3_CARD_SOURCES})
+    target_compile_definitions(recomparch_ps3_card_run PRIVATE PS3_CARD)
+    target_include_directories(recomparch_ps3_card_run SYSTEM PRIVATE ${vulkan_headers_SOURCE_DIR}/include)
+    target_link_libraries(recomparch_ps3_card_run PRIVATE glslang::glslang glslang::glslang-default-resource-limits)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_ps3_card_run PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_ps3_card_run PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_link_libraries(recomparch_ps3_card_run PRIVATE ${CMAKE_DL_LIBS})
+        target_link_options(recomparch_ps3_card_run PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_ps3_card_run PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 endif()
 if(LINUX OR ANDROID)
     if(LINUX)
@@ -2088,6 +2234,8 @@ list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/saturn/")
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/disc/")
 # compiled into each game's library, not into the program (tools/build_game_dll.py)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/(game|hot)_dll_support[.]cpp$")
+# (built into each console's library: cmake/library_consoles.cmake)
+list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/family/library_build[.]cpp$")
 # the Nintendo DS: a library of its own (cmake/nds.cmake), linked further below
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/nds/")
 # the Wii U's system (in preparation): only in recomparch_cafe_test so far
@@ -2592,3 +2740,5 @@ option(RECOMP_BUILD_PSP "Also build the PSP family's base (families/psp)" OFF)
 if(RECOMP_BUILD_PSP)
     add_subdirectory(families/psp)
 endif()
+# The consoles whose family is a library beside the program, and their list for the program and the packages
+include(cmake/library_consoles.cmake)

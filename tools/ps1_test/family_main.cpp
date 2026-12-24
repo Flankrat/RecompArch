@@ -6,6 +6,7 @@
 //   --play: runs one program as fast as it goes and says what it did (for looking at a program)
 #include "ps1/ps1_family.h"
 #include "retro/retro_family.h"
+#include "../test_harness/run_folder.h"
 
 #include <algorithm>
 #include <chrono>
@@ -172,8 +173,7 @@ bool WaitPictures(uint64_t more)
 
 int Play(const fs::path& file, const std::string& library, int pictures, const char* shot)
 {
-    const fs::path root = fs::temp_directory_path() / "recomparch_ps1_family_play";
-    fs::remove_all(root);
+    const fs::path root = NewRunFolder("recomparch_ps1_family_play");
     s_hub.game = root;
     Write(root / "game" / kRetroGameFile, Read(file));
     Session s;
@@ -207,8 +207,7 @@ int Play(const fs::path& file, const std::string& library, int pictures, const c
 
 void Family()
 {
-    const fs::path root = fs::temp_directory_path() / u8"recomparch_ps1_family_test_\u0141\u03a9";   // (letters no single code page has)
-    fs::remove_all(root);
+    const fs::path root = NewRunFolder(u8"recomparch_ps1_family_test_\u0141\u03a9");   // (letters no single code page has)
     s_hub.game = root / "Stars";
     const fs::path install = s_hub.game / "game" / "PSX00000000";
     const std::vector<uint8_t> program = Read(PS1_TEST_PROGRAM);

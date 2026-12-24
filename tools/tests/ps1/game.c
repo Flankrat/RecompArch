@@ -59,7 +59,7 @@ static void sound_start(void)
     SPU(0x180) = 0x3FFF; SPU(0x182) = 0x3FFF;
 }
 /* caught: left and high; missed: right and low. When let go it dies away */
-static void tone(u32 voice) { SPU(16 * voice + 4) = voice ? 0x0600 : 0x1400; R32(0x1F801D88) = 1u << voice; }
+static void pitch(u32 voice) { SPU(16 * voice + 4) = voice ? 0x0600 : 0x1400; }
 
 static u32 sum_of(const Save* s) { const u32* w = (const u32*)s; u32 n, x = 0x5A5A; for (n = 0; n < 31; n++) x = x * 31 + w[n]; return x; }
 static u32 save(void)
@@ -104,7 +104,7 @@ int main(void)
     {
         const u32 keys = ~(u32)((pads[0][2] | pads[0][3] << 8) & (pads[1][2] | pads[1][3] << 8)) & 0xFFFF; /* (either player) */
         const s32 before = basket;
-        u32 tones = 0;
+        u32 tones = 0, end = 0;
         if (keys & LEFT_KEY) basket -= 5;
         if (keys & RIGHT_KEY) basket += 5;
         if (basket < 0) basket = 0;
@@ -127,9 +127,12 @@ int main(void)
         box(0x00FFFF, 4, 4, 1 + now.caught % 300, 3); box(0x0000FF, 4, 10, 1 + now.missed % 300, 3);
         for (n = 0; n < 2; n++)
         {
-            if (tones >> n & 1) { tone(n); playing[n] = 6; }
-            else if (playing[n] && !--playing[n]) R32(0x1F801D8C) = 1u << n;
+            if (tones >> n & 1) { pitch(n); playing[n] = 6; }
+            else if (playing[n] && !--playing[n]) end |= 1u << n;
         }
+        /* one write for both voices: of two within a sample's time (768 cycles) only the second counts */
+        if (tones) R32(0x1F801D88) = tones;
+        if (end) R32(0x1F801D8C) = end;
         now.sum = now.sum * 33 + (u32)basket + now.caught * 7 + now.missed;
         while (R32(0x1F8010A8) & 1u << 24) {}
         gpu_ready();

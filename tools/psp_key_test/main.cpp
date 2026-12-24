@@ -18,6 +18,7 @@
 #endif
 static int fails = 0;
 void PspSaveTests(int& fails);   // save_test.cpp
+void PspSaveKeysTests(int& fails);   // save_keys_test.cpp
 void PspNpdrmTests(int& fails);   // npdrm_test.cpp
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
 
@@ -730,6 +731,7 @@ int main()
     CHECK(PspPlain_Decrypt(enc, NamedKeys{}, plain, missing) == PspDecrypt::NotSupported);
 #endif
     PspSaveTests(fails);   // save data (save_test.cpp), both builds
+    PspSaveKeysTests(fails);   // the PSP family's glue, key file read at each call (save_keys_test.cpp), both builds
     // keys/psp.key and the three ways together (both builds)
     KeyFileRow();
     OpenWays();

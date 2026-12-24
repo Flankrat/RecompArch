@@ -104,6 +104,50 @@ static void TestKnownPlaces()
         c.map = k.map, c.chip = SNES_CHIP_SUPERFX, c.size = k.size, c.ram_size = k.ram;
         Check(snes_cartridge_known(&c) == k.taken, "a Super FX cartridge taken or refused", n++);
     }
+    // SA-1 after a reset, from MesenCE's Sa1 (constructor, UpdatePrgRomMappings, UpdateSaveRamMappings) over BaseCartridge's
+    // LoROM wiring, written down by hand: 4 MB with 32 KB of BW-RAM; 1 MB (the four 1 MB parts wrap) with 8 KB
+    struct { uint32_t size, ram, address; SnesPlace kind; uint32_t offset; } sa1[] = {
+        {0x400000, 0x8000, 0x008000, SNES_PLACE_ROM, 0},        {0x400000, 0x8000, 0x1FFFFF, SNES_PLACE_ROM, 0x0FFFFF},
+        {0x400000, 0x8000, 0x208000, SNES_PLACE_ROM, 0x100000}, {0x400000, 0x8000, 0x808000, SNES_PLACE_ROM, 0x200000},
+        {0x400000, 0x8000, 0xA08000, SNES_PLACE_ROM, 0x300000}, {0x400000, 0x8000, 0xBFFFFF, SNES_PLACE_ROM, 0x3FFFFF},
+        {0x400000, 0x8000, 0xC00000, SNES_PLACE_ROM, 0},        {0x400000, 0x8000, 0xD01234, SNES_PLACE_ROM, 0x101234},
+        {0x400000, 0x8000, 0xFFFFFF, SNES_PLACE_ROM, 0x3FFFFF}, {0x400000, 0x8000, 0x003000, SNES_PLACE_NONE, 0},
+        {0x400000, 0x8000, 0x002200, SNES_PLACE_NONE, 0},       {0x400000, 0x8000, 0x006000, SNES_PLACE_RAM, 0},
+        {0x400000, 0x8000, 0xBF7FFF, SNES_PLACE_RAM, 0x1FFF},   {0x400000, 0x8000, 0x400000, SNES_PLACE_RAM, 0},
+        {0x400000, 0x8000, 0x4F9ABC, SNES_PLACE_RAM, 0x1ABC},   {0x400000, 0x8000, 0x500000, SNES_PLACE_NONE, 0},
+        {0x400000, 0x8000, 0x508000, SNES_PLACE_ROM, 0x280000}, {0x400000, 0x8000, 0x7D8000, SNES_PLACE_ROM, 0x3E8000},
+        {0x400000, 0x8000, 0x700000, SNES_PLACE_NONE, 0},       {0x400000, 0x8000, 0x7E8000, SNES_PLACE_NONE, 0},
+        {0x100000, 0x2000, 0x208000, SNES_PLACE_ROM, 0},        {0x100000, 0x2000, 0x80FFFF, SNES_PLACE_ROM, 0x7FFF},
+        {0x100000, 0x2000, 0xF00000, SNES_PLACE_ROM, 0},        {0x100000, 0x2000, 0x427FFF, SNES_PLACE_RAM, 0x1FFF},
+        // 1.5 MB is 1 MB and 512 KB, 3 MB is 2 MB and 1 MB: the smaller chip repeats (bsnes: SA1::ROM::read, Bus::mirror)
+        {0x180000, 0x2000, 0xD7FFFF, SNES_PLACE_ROM, 0x17FFFF}, {0x180000, 0x2000, 0xD81234, SNES_PLACE_ROM, 0x101234},
+        {0x180000, 0x2000, 0xE00000, SNES_PLACE_ROM, 0},        {0x180000, 0x2000, 0xF81234, SNES_PLACE_ROM, 0x101234},
+        {0x180000, 0x2000, 0x31FFFF, SNES_PLACE_ROM, 0x10FFFF}, {0x180000, 0x2000, 0x808000, SNES_PLACE_ROM, 0},
+        {0x300000, 0x2000, 0xE01234, SNES_PLACE_ROM, 0x201234}, {0x300000, 0x2000, 0xF01234, SNES_PLACE_ROM, 0x201234},
+        {0x300000, 0x2000, 0xFFFFFF, SNES_PLACE_ROM, 0x2FFFFF}, {0x300000, 0x2000, 0xA08000, SNES_PLACE_ROM, 0x200000},
+        {0x300000, 0x2000, 0x618000, SNES_PLACE_ROM, 0x208000}, {0x300000, 0x2000, 0x3FFFFF, SNES_PLACE_ROM, 0x1FFFFF},
+    };
+    for (const auto& k : sa1)
+    {
+        SnesCartridge c = {};
+        c.map = SNES_MAP_LOROM, c.chip = SNES_CHIP_SA1, c.size = k.size, c.ram_size = k.ram;
+        uint32_t offset;
+        const SnesPlace kind = snes_cartridge_place(&c, k.address, &offset);
+        Check(kind == k.kind && offset == k.offset, "a known SA-1 place", n++);
+    }
+    // Which SA-1 cartridges the machine takes: a program of 32 KB or more in one chip or two, 4 KB or more of BW-RAM, LoROM wiring
+    struct { uint32_t size, ram; SnesMap map; int taken; } take_sa1[] = {
+        {0x400000, 0x8000, SNES_MAP_LOROM, 1}, {0x8000, 0x1000, SNES_MAP_LOROM, 1},  {0x300000, 0x8000, SNES_MAP_LOROM, 1},
+        {0x180000, 0x8000, SNES_MAP_LOROM, 1}, {0x380000, 0x8000, SNES_MAP_LOROM, 0}, {0x101000, 0x8000, SNES_MAP_LOROM, 0},
+        {0x400000, 0x800, SNES_MAP_LOROM, 0},  {0x400000, 0, SNES_MAP_LOROM, 0},     {0x400000, 0x8000, SNES_MAP_HIROM, 0},
+        {0x4000, 0x2000, SNES_MAP_LOROM, 0},
+    };
+    for (const auto& k : take_sa1)
+    {
+        SnesCartridge c = {};
+        c.map = k.map, c.chip = SNES_CHIP_SA1, c.size = k.size, c.ram_size = k.ram;
+        Check(snes_cartridge_known(&c) == k.taken, "an SA-1 cartridge taken or refused", n++);
+    }
 }
 
 static void TestSmooth()
