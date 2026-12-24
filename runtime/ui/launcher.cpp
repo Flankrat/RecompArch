@@ -24,6 +24,7 @@
 #include "../install/wii_key.h"
 #include "../install/xex_plain.h"
 #include "../log.h"
+#include "../platform/library_check.h"
 #include "../platform/platform.h"
 #include "../platform/ui.h"
 #include "../region.h"
@@ -305,7 +306,9 @@ struct State
     // the program holds no game code: it builds the game's code from the installed disc
     // (runtime/cpu/game_build.cpp) when it is missing, outdated or lacks this release
     bool canBuild = false;
+    bool interpreted = false;       // a small console's game that plays without a build (cpu/rom_build.h RomBuild_Wanted)
     bool outdated = false;          // it plays, but was made from older scripts (GameDll_Outdated)
+    bool damaged = false;           // an Xbox / Xbox 360 or a small console's game: its library is there, but not whole
     bool moduleDump = false;        // it plays, but ran code it loads while running in the interpreter
     GameBuildState build;
     std::string buildResult;        // why the last build failed
@@ -342,7 +345,9 @@ void Check(State& st)
     st.release.clear();
     st.unplayableReason.clear();
     st.canBuild = false;
+    st.interpreted = false;
     st.outdated = false;
+    st.damaged = false;
     st.moduleDump = false;
     st.cacheGame = nullptr;
     st.cacheBytes = 0;
@@ -365,6 +370,14 @@ void Check(State& st)
                 st.unplayableReason = "Its game library is not built yet: " + External_BuiltPath(*r->gameInfo).string() + " is missing.";
                 st.canBuild = !External_DevProgram(*r->gameInfo);
             }
+            // there, but not whole: said here, with the button that helps. (The hub never loads
+            // these games' libraries, so only the game itself would find out.)
+            else if (!External_DevProgram(*r->gameInfo))
+                if (const std::string problem = LibraryFile_Problem(External_BuiltPath(*r->gameInfo)); !problem.empty())
+                {
+                    st.unplayableReason = "Its game library is damaged: " + problem + " (" + External_BuiltPath(*r->gameInfo).string() + ").";
+                    st.canBuild = st.damaged = true;
+                }
             // built with another build kit than this program's (an update changed the cores)
             st.outdated = st.unplayableReason.empty() && External_Outdated(*r->gameInfo);
         }
@@ -374,7 +387,10 @@ void Check(State& st)
             Game_SetCurrent(r->gameInfo);
             const RomBuildState built = RomBuild_State(*r->gameInfo);
             if (built == RomBuildState::NotBuilt) st.unplayableReason = "Its code is not built yet.";
-            st.canBuild = built == RomBuildState::NotBuilt;
+            st.damaged = built == RomBuildState::Damaged;
+            if (st.damaged) st.unplayableReason = "Its code is damaged: " + LibraryFile_Problem(GameDll_Path(*r->gameInfo)) + ".";
+            st.canBuild = built == RomBuildState::NotBuilt || st.damaged;
+            st.interpreted = !RomBuild_Wanted(*r->gameInfo);     // (then its code is neither NotBuilt nor Damaged: RomBuild_State)
             st.outdated = built == RomBuildState::Outdated;
             st.moduleDump = built == RomBuildState::MoreCode;
         }
@@ -406,7 +422,7 @@ void Check(State& st)
         {
             if (st.status == DataStatus::Corrupt) { e.status = "Damaged"; e.ready = false; }
             else if (st.status == DataStatus::OtherVersion) { e.status = "Unsupported version"; e.ready = false; }
-            else if (st.canBuild) { e.status = e.ready ? "Rebuild needed" : "Not built yet"; e.ready = false; }
+            else if (st.canBuild) { e.status = e.ready && !UiRom() ? "Rebuild needed" : "Not built yet"; e.ready = false; }
             else if (!st.unplayableReason.empty()) { e.status = "Can't play"; e.ready = false; }
             else if (st.outdated) e.status = "Update available";
             else if (st.status == DataStatus::Ok && Release_Find(Release_InstalledId(st.data)) &&
@@ -562,6 +578,8 @@ void OfferGameReport(State& st, std::chrono::system_clock::time_point started)
 void ShowRefused(State& st)
 {
     st.refused[HubGame_Data()] = HubGame_Refused();
+    // (Stop, another game, Play while this one was still opening: that game starts now, and this one's page keeps the reason)
+    if (st.data != HubGame_Data() && HubGame_PlayWaits()) return;
     // (no switching while a check or build of the chosen game runs, as in the list: its result would
     // land on this one. The status bar says it didn't start.)
     if (st.data != HubGame_Data() && (st.verifying || BuildingShown(st))) return;
@@ -792,10 +810,15 @@ void DrawBuild(State& st)
     }
     else if (const RomConsole* rom = rel ? RomConsole_Of(rel->gameInfo) : nullptr)
     {
-        ImGui::TextColored(amber, "The game's code needs to be built on this PC first.");
-        ImGui::TextWrapped("It is made from your own game file, usually in under a minute; nothing is downloaded. %s "
+        ImGui::TextColored(amber, st.damaged ? "The game's code is damaged and has to be built again."
+                                             : "The game's code needs to be built on this PC first.");
+        if (*rom->compiledSetting)
+            ImGui::TextWrapped("You have chosen this game's compiled code. For a big game building it takes long, up to half an "
+                               "hour, and it isn't faster yet. To play right away instead, switch off \"Use the game's compiled "
+                               "code\" in its settings.");
+        ImGui::TextWrapped("It is made from your own game file%s; nothing is downloaded. %s "
                            "games are new in RecompArch (experimental): if something goes wrong, the report helps us "
-                           "fix it.", rom->name);
+                           "fix it.", *rom->compiledSetting ? "" : ", usually in under a minute", rom->name);
     }
     else if (rel && rel->gameInfo->experimental && GameList_TestedFunctional(rel->gameId))
     {
@@ -847,7 +870,8 @@ void DrawBuild(State& st)
     {
         // an Xbox / Xbox 360 game: its console family's library, built from the installed disc by
         // the build kit (tools/build_game_code.py -> tools/build_xbox_code.py; batch 10)
-        ImGui::TextColored(amber, st.outdated ? "This program's update changed how the game's library is built."
+        ImGui::TextColored(amber, st.damaged  ? "The game's library is damaged and has to be built again."
+                                  : st.outdated ? "This program's update changed how the game's library is built."
                                               : "The game's library needs to be built on this PC first.");
 #ifdef _WIN32
         // (everything the build needs comes with this program: tools/build_xbox_code.py builds for
@@ -880,7 +904,7 @@ void DrawBuild(State& st)
         static bool autoBuild = getenv("RECOMP_UI_BUILD") != nullptr;
         bool start = can && autoBuild && !b.running;
         if (start) autoBuild = false;
-        const char* label = st.outdated || st.moduleDump               ? "Build it again"
+        const char* label = st.outdated || st.moduleDump || st.damaged ? "Build it again"
                             : rel && rel->gameInfo->experimental && !RomConsole_Of(rel->gameInfo) ? "Try building it (experimental)"
                                                                  : "Build the game's code";
         if (ImGui::Button(label, ImVec2(width * 0.6f, ImGui::GetFontSize() * 2.0f)) || start)
@@ -1076,6 +1100,12 @@ void DrawKeyPrompt(State& st, bool& play, const std::string& isoPath)
         st.keyImage.clear();
         if (!image.empty()) RunInstall(st, isoPath, st.keyNewInstall, image);
         else if (st.keyThenPlay && !st.keyNoGame) play = true;
+        // the game folders' games that waited for it: looked at again, also in an open "Games found"
+        if (kGameCount > 1)
+        {
+            Library_StartScan();
+            st.foundReady = false;
+        }
     }
     else if (cancel)
         st.keyImage.clear();
@@ -1633,6 +1663,9 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
     const bool buildPrompt = st.canBuild || st.outdated || st.moduleDump || codeBuildShown;
     if (buildPrompt) DrawBuild(st);
     else if (!st.unplayableReason.empty()) ImGui::TextColored(red, "%s", st.unplayableReason.c_str());
+    else if (st.interpreted && st.status == DataStatus::Ok)
+        ImGui::TextWrapped("This game plays as it is: there is nothing to build. (\"Use the game's compiled code\" in its settings "
+                           "builds its code first. For a big game that takes long, and it isn't faster yet.)");
     // 5. files a build kept for quicker rebuilds, when they take a lot of room
     static std::string cacheError;
     if (st.cacheGame && st.cacheBytes >= (256ull << 20) && !st.build.running)
@@ -1690,7 +1723,7 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
     // (an Xbox / Xbox 360 game's library too, from the player's own build kit, but not while the
     // developer option plays its own program instead)
     if (st.status == DataStatus::Ok && rel && rel->gameInfo && !External_DevProgram(*rel->gameInfo) &&
-        !buildPrompt)
+        !buildPrompt && !st.interpreted)
     {
         std::string why;
         const bool available = GameBuild_Available(why);
@@ -2362,11 +2395,11 @@ void DrawFoundGames(State& st)
                     ImGui::TextUnformatted(f.console.c_str());
                     ImGui::TableNextColumn();
                     if (f.state == FoundGame::State::Ready)
-                        ImGui::TextColored(ImVec4(0.45f, 0.80f, 0.40f, 1), "%s", FoundGame_StateText(f.state));
+                        ImGui::TextColored(ImVec4(0.45f, 0.80f, 0.40f, 1), "%s", FoundGame_StateText(f).c_str());
                     else if (lit)
-                        ImGui::TextUnformatted(FoundGame_StateText(f.state));   // (grey on the highlight can't be read)
+                        ImGui::TextUnformatted(FoundGame_StateText(f).c_str());   // (grey on the highlight can't be read)
                     else
-                        ImGui::TextDisabled("%s", FoundGame_StateText(f.state));
+                        ImGui::TextDisabled("%s", FoundGame_StateText(f).c_str());
                 }
             ImGui::EndTable();
         }
@@ -2643,6 +2676,12 @@ void DrawNotInstalled(State& st, const std::string& isoPath)
         if (!xbox.empty()) ImGui::TextDisabled("The Xbox games it plays: %s", xbox.c_str());
         (void)isoPath;
         return;
+    }
+    if (!e->needsKey.empty())
+    {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.75f, 0.30f, 1));
+        ImGui::TextWrapped("%s", FoundGame_KeyWhy(e->needsKey).c_str());
+        ImGui::PopStyleColor();
     }
     if (e->experimental)
     {
@@ -3475,7 +3514,7 @@ void DrawBuildAll(State& st)
                     {
                         ImGui::SeparatorText("Not installed yet");
                         ImGui::TextWrapped("In your game folders: ticked ones are installed from their files first "
-                                           "(as Install does), then built.");
+                                           "(as Install does), then built if they need it.");
                         if (ImGui::SmallButton("Tick all"))
                             for (size_t i = 0; i < st.buildAllFound.size(); i++)
                                 if (shown(i) && !st.buildAllFound[i].image.empty()) st.buildAllPick[i] = 1;
@@ -3566,7 +3605,8 @@ void DrawBuildAll(State& st)
                     }
                     case BuildQueueItem::State::Cancelled: ImGui::TextDisabled("cancelled"); break;
                     case BuildQueueItem::State::Built:
-                        if (it.unchanged) ImGui::TextColored(green, "up to date: its code didn't change");
+                        if (it.installedOnly) ImGui::TextColored(green, "installed: it plays without a build");
+                        else if (it.unchanged) ImGui::TextColored(green, "up to date: its code didn't change");
                         else if (it.mode == GameBuildMode::Check)
                             ImGui::TextColored(amber, "%d code files changed", it.changedFiles);
                         else ImGui::TextColored(green, "built");
@@ -3657,7 +3697,7 @@ void OpenBuildAll(State& st, const std::string& console, const std::vector<fs::p
     // batch 10)
     for (const GameListEntry& e : st.list)
         if (const ConsoleInfo* c = Console_ByName(e.console);
-            c && e.data.empty() && !e.image.empty() && !e.id.empty() && (!*c->family || Rom_IsId(e.id) || e.release))
+            c && e.data.empty() && !e.image.empty() && !e.id.empty() && e.needsKey.empty() && (!*c->family || Rom_IsId(e.id) || e.release))
             found.push_back(BuildQueue_NotInstalled(e.image, e.id, e.title, GameFolder_InstallDir(e.id, st.gameDir, e.title)));
     std::map<fs::path, std::string> consoles;   // by install folder or disc image
     for (const GameListEntry& e : st.list) consoles[e.data.empty() ? e.image : e.data] = e.console;
@@ -3700,6 +3740,19 @@ void DrawStatusBar(State& st)
     else if (!HubGame_LastEnd().empty() && HubGame_LastEnd() != "stopped")
     {
         ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.30f, 1), "The game %s.", HubGame_LastEnd().c_str());
+        ImGui::SameLine();
+        ImGui::TextDisabled("  |");
+        ImGui::SameLine();
+    }
+    // the last game hung and was ended by force: said until the player has seen it, also while the next one plays
+    if (!HubGame_Forced().empty())
+    {
+        std::string title = HubGame_Forced().filename().string();
+        for (const GameListEntry& e : st.list)
+            if (!e.data.empty() && e.data == HubGame_Forced()) title = e.title;
+        ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.30f, 1), "%s didn't answer, so it was ended. What it hadn't saved is lost.", title.c_str());
+        ImGui::SameLine();
+        if (ImGui::SmallButton("OK##forced")) HubGame_ForcedSeen();
         ImGui::SameLine();
         ImGui::TextDisabled("  |");
         ImGui::SameLine();
@@ -3824,6 +3877,40 @@ void DrawStatusBar(State& st)
     SettingsUI_DrawVersion();   // (on the same line, at the right)
 }
 }   // namespace
+
+// The hub closes and waits for its game to save: one picture that says so, in place of the last one of the hub, which no longer takes
+// a click. Drawn once and then left there, so that nothing more waits for the desktop. False: not now, ask again
+bool DrawClosing()
+{
+    if (!s_backBufferRTV || !s_windowSwapChain) return true;
+#ifdef _WIN32
+    if (s_frameWait && !UiWait(s_frameWait, 20)) return false;   // (Present would wait for the desktop to take a picture)
+#endif
+    ImGui_ImplDX11_NewFrame();
+    UiBackend_NewFrame();
+    ImGui::NewFrame();
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->Pos);
+    ImGui::SetNextWindowSize(vp->Size);
+    ImGui::SetNextWindowViewport(vp->ID);
+    ImGui::Begin("closing", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+    const char* text = "The game saves and ends. This window closes by itself after that.";
+    const ImVec2 size = ImGui::CalcTextSize(text), room = ImGui::GetWindowSize();
+    ImGui::SetCursorPos(ImVec2(std::max(0.0f, (room.x - size.x) / 2), std::max(0.0f, (room.y - size.y) / 2)));
+    ImGui::TextUnformatted(text);
+    ImGui::End();
+    ImGui::Render();
+    const float clear[4] = { 0.035f, 0.04f, 0.05f, 1.0f };
+    s_deviceContext->OMSetRenderTargets(1, &s_backBufferRTV, nullptr);
+    s_deviceContext->ClearRenderTargetView(s_backBufferRTV, clear);
+    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+    if (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable) ImGui::UpdatePlatformWindows();   // (the hub's other windows close)
+    // (test aid, as in the loop: what the player sees)
+    if (const char* base = getenv("RECOMP_UI_HUBTEST_SHOT")) UI_SaveBoundTarget(s_graphicsDevice, s_deviceContext, (std::string(base) + "closing.bmp").c_str());
+    s_windowSwapChain->Present(0, 0);
+    LOG_INFO("launcher: closing; the window says that the game saves");
+    return true;
+}
 
 // Launcher_Run (main.cpp) shows the launcher until the player leaves it. True means: start the
 // game now, from the install dataDir names; false: the player quit.
@@ -4088,8 +4175,8 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             if (UiRom()) Check(st);   // (it may have noted code to build in: cpu/rom_build.h)
             // started by --play: closed with the game, unless it wrote a crash report (the
             // hub stays open with it, for the player to send or not) or didn't start (its page says
-            // why), or Play waits already
-            if (HubGame_ClosesHub(s_quitWhenGameEnds, st.reportsOpen || refused, play)) s_quit = true;
+            // why) or was ended by force (the status bar says so), or Play waits already
+            if (HubGame_ClosesHub(s_quitWhenGameEnds, st.reportsOpen || refused || !HubGame_Forced().empty(), play)) s_quit = true;
             s_quitWhenGameEnds = false;
         }
         // --play: the game chosen by --data, once the hub has read it (Rescan, before the loop)
@@ -4245,7 +4332,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         if (scanned && !st.foundFolders.empty() && !st.foundReady)
         {
             std::vector<FoundImage> images;
-            for (const LibraryImage& i : st.images) images.push_back({ i.path, i.id });
+            for (const LibraryImage& i : st.images) images.push_back({ i.path, i.id, i.needsKey });
             std::vector<KnownGame> games;
             for (const GameListEntry& e : st.list) games.push_back({ e.id, e.title, e.console, e.image, !e.data.empty(), e.unplayable });
             st.found = FoundGames_List(st.foundFolders, images, Library_Unknown(), Library_Crashed(), Library_Locked(), games);
@@ -4505,10 +4592,13 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     }
     HubGame_Stop();   // (closing the hub stops the game it plays, as Dolphin's does)
     // (it saves first; the window goes on answering Windows meanwhile, or it would count as hung)
-    while (HubGame_Running() && !HubGame_WontEnd())
+    bool told = false;
+    for (const uint64_t from = Platform_TickMs(); HubGame_Running() && !HubGame_WontEnd();)
     {
         UiWindow_KeepResponding();
         HubGame_Poll();
+        // (only when it takes a moment: a game that ends at once needs no words)
+        if (!told && HubGame_Running() && Platform_TickMs() - from > 400) told = DrawClosing();
         Platform_SleepMs(20);
     }
 

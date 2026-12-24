@@ -57,6 +57,20 @@ static const std::wstring kInstallImageFilterText = [] {
 }();
 const wchar_t* const kInstallImageFilter = kInstallImageFilterText.c_str();
 
+// The name in a disc header as UTF-8. It is stored in Latin-1; Japanese discs use Shift JIS instead, and of those
+// only the ASCII characters survive
+static std::string PlainGameTitle(const char* id, const char* title, size_t size)
+{
+    std::string s;
+    for (size_t i = 0; i < size && title[i]; i++)
+    {
+        unsigned char c = (unsigned char)title[i];
+        if (c < 0x80) s += (char)c;
+        else if (id[3] != 'J') { s += (char)(0xC0 | c >> 6); s += (char)(0x80 | (c & 0x3F)); }
+    }
+    return s;
+}
+
 namespace
 {
 // The start of a disc that is never encrypted (header, partition table, region info); it is
@@ -450,6 +464,28 @@ std::string Install_GameId(const fs::path& image)
     return PlainGameId(h.game_id);
 }
 
+std::string Install_NeedsKey(const fs::path& image, std::string& id, std::string& title)
+{
+    id.clear();
+    title.clear();
+    // each reader says itself when a key is what is missing. (Not an Xbox 360 disc: its program's header, with the
+    // title ID, is never encrypted, so its ID is always there, and the key is asked for when it is installed)
+    std::string error;
+    RomInfo rom;
+    if (Rom_IsFile(image) ? Rom_Look(image, rom, error) : XboxDisc_Is(image) || OpenDisc(image, error)) return {};
+    PlayerKey which;
+    // (with the key there, a game that still asks for one needs another that can't be given)
+    if (!PlayerKey_IsMissingError(error, &which) || PlayerKey_Have(which)) return {};
+    if (which != PlayerKey::Wii)
+        title = rom.title;
+    else if (uint8_t h[kWiiHeaderBytes]; GameFile_WiiHeader(image, h))
+    {
+        id = PlainGameId((const char*)h);
+        title = PlainGameTitle((const char*)h, (const char*)h + 0x20, 0x40);
+    }
+    return PlayerKey_Info(which).console;
+}
+
 std::string Install_OpenError(const fs::path& image)
 {
     if (Rom_IsFile(image))
@@ -476,16 +512,7 @@ std::string Install_GameTitle(const fs::path& image)
     OwnedDiscHandle disc = OpenDisc(image, error);
     NodDiscHeader h;
     if (!disc || nod_disc_header(disc.get(), &h) != NOD_RESULT_OK) return {};
-    // the header stores the name in Latin-1, turned into UTF-8 here; Japanese discs use Shift JIS
-    // instead, and of those only the ASCII characters survive
-    std::string s;
-    for (size_t i = 0; i < sizeof(h.game_title) && h.game_title[i]; i++)
-    {
-        unsigned char c = (unsigned char)h.game_title[i];
-        if (c < 0x80) s += (char)c;
-        else if (h.game_id[3] != 'J') { s += (char)(0xC0 | c >> 6); s += (char)(0x80 | (c & 0x3F)); }
-    }
-    return s;
+    return PlainGameTitle(h.game_id, h.game_title, sizeof(h.game_title));
 }
 
 bool Install_ReadDiscFile(const fs::path& image, const std::string& name, std::vector<uint8_t>& out, size_t maxSize)

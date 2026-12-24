@@ -30,6 +30,7 @@
 #include "input/gamepad.h"
 #include "input/hotkeys.h"
 #include "save_backup.h"
+#include "save_guard.h"
 #include "input/mapping.h"
 #include "input/test_pad.h"
 #include "input/xbox_mapping.h"
@@ -658,10 +659,27 @@ void FamilyHost_BackUpSaves(const RaFamily* family, const fs::path& install, con
 {
     const fs::path saves = GameDir() / "saves";   // (RA_PATH_SAVES)
     const std::string id = family->id;
+    const fs::path old = library.parent_path().parent_path() / "user";
+    if (id == "xbox" || id == "x360")
+    {
+        SaveGuardGame g;
+        g.family = id, g.saves = saves, g.install = install, g.old = old;
+        g.paused = Family_Paused;
+        g.resume = [] { Family_Pause(false); };
+        if (const fs::path copy = SaveGuard_Start(GameDir(), g); !copy.empty())
+        {
+            const std::u8string where = copy.lexically_relative(GameDir()).generic_u8string();
+            Notice_Post(NoticeKind::Warning, "Check your save",
+                        "The last session ended in the middle of a save. If it is damaged: the last whole copy is in " +
+                            std::string(where.begin(), where.end()) + ".");
+        }
+        Family_SetBeforeStop([] { SaveGuard_Wait(); });
+        Family_SetBeforeReset(SaveGuard_Wait);
+    }
     std::vector<SavePart> parts;
     if (id == "xbox") parts = SaveBackup_XboxParts(saves, install);
     // (<app root>/user, the app root being the folder above the library's: x360_family.cpp MoveOldSaves)
-    else if (id == "x360") parts = SaveBackup_X360Parts(saves, library.parent_path().parent_path() / "user");
+    else if (id == "x360") parts = SaveBackup_X360Parts(saves, old);
     else parts = { { saves, {} } };
     SaveBackup_BeforeSession(parts, GameDir() / "save_backups" / "saves");
 }

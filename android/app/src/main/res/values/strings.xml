@@ -5,6 +5,8 @@
     <string name="install_disc">Install a game from a disc image</string>
     <string name="wii_key">Wii common key</string>
     <string name="xbox360_key">Xbox 360 executable key</string>
+    <string name="needs_key">Needs your %1$s key file</string>
+    <string name="needs_key_why">This %1$s game is encrypted. Add your key file with \u201c%2$s\u201d in this app\u2019s menu, and it can be installed.</string>
     <string name="import_code">Import game code…</string>
     <!-- a GameCube save (.gci, .gcs, .sav) or memory card file into the game's saves (runtime/save_import.h) -->
     <string name="save_manager">Save Manager</string>
@@ -372,9 +374,7 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="figure_empty">Empty</string>
     <string name="figure_load">Load</string>
     <string name="figure_clear">Clear</string>
-    <string name="figure_new">New figure...</string>
     <string name="figure_other">Other file...</string>
-    <string name="figure_search">Search</string>
     <string name="figures_off_note">Turn this on to plug it into the game; then load figures onto its slots. It stays on for this game.</string>
     <string name="figures_where">Figure files are kept in %1$s. A file picked from elsewhere is copied there, because the game writes the figure\'s progress back into it.</string>
     <string-array name="infinity_positions">

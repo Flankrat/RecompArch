@@ -5,7 +5,9 @@
 #include "game.h"
 #include "install/install.h"
 #include "install/library_consoles.h"
+#include "install/game_file.h"
 #include "install/local_games.h"
+#include "install/player_key.h"
 #include "install/releases.h"
 #include "install/rom_games.h"
 #include "install/verify.h"
@@ -169,6 +171,8 @@ int main()
         if (b.size() < 40 || b.back() != '.' || (b[0] >= 'A' && b[0] <= 'Z')) printf("  %s: buttons\n", c->name), CHECK(false);
     }
     CHECK(Shown("nds") && Rom_IsFile("Star Catcher (World).nds"));
+    // (only a DS game plays without its code being built, unless the player's settings say otherwise)
+    for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++) CHECK(std::string(c->compiledSetting) == (!std::strcmp(c->console, "nds") ? "nds.compiled" : ""));
 #ifdef _WIN32
     _putenv_s("RECOMP_UNFINISHED_CONSOLES", "1");
 #else
@@ -566,6 +570,54 @@ int main()
         CHECK(!told(Put(files / "Disc D.iso", disc(16 * 2048, "PLAYSTATIONS"))) && !told(Put(files / "Disc E.iso", disc(16 * 2048, "LINUX"))));
         CHECK(!told(Put(files / "Short.iso", std::vector<uint8_t>(16 * 2048 + 39))) && !told(files / "Not there.iso"));
         CHECK(!fs::exists(hub / "games" / "Disc" / "game" / "x"));
+    }
+
+    // ---- a Wii disc without the player's key: told from a damaged file, with the ID and name from its header, which
+    // isn't encrypted. Made up here: a header, a table with one partition and that partition's ticket, with no title key in it
+    {
+        PlayerKey_SetFolder(hub / "no keys");
+        std::vector<uint8_t> disc(0x100000);
+        const auto be32 = [](std::vector<uint8_t>& v, size_t at, uint32_t x) { for (int i = 0; i < 4; i++) v[at + i] = (uint8_t)(x >> (24 - 8 * i)); };
+        std::memcpy(&disc[0], "RZZP01", 6);
+        be32(disc, 0x18, 0x5D1C9EA3);
+        std::memcpy(&disc[0x20], "Caf\xE9 Wren", 9);
+        be32(disc, 0x40000, 1), be32(disc, 0x40004, 0x40020 >> 2), be32(disc, 0x40020, 0x50000 >> 2);
+        be32(disc, 0x50000, 0x00010001);
+        const char issuer[] = "Root-CA00000001-XS00000003";   // (the name of who issued it, which says what kind of key it asks for)
+        std::memcpy(&disc[0x50140], issuer, sizeof(issuer));
+        be32(disc, 0x502B8, 0x20000 >> 2), be32(disc, 0x502BC, 0x40000 >> 2);
+        // the same disc in the formats that keep the header as it is
+        std::vector<uint8_t> ciso(0x8000), wbfs(0x200000), rvz(0x200);
+        std::memcpy(&ciso[0], "CISO\0\0\x10\0", 8);   // (blocks of 1 MB, the first one there)
+        ciso[8] = 1;
+        ciso.insert(ciso.end(), disc.begin(), disc.end());
+        std::memcpy(&wbfs[0], "WBFS", 4);
+        be32(wbfs, 4, 0x400000 / 0x200);
+        wbfs[8] = 9, wbfs[9] = 21, wbfs[12] = 1;
+        std::memcpy(&wbfs[0x200], &disc[0], 0x100);
+        wbfs[0x301] = 1;   // (the disc's first 2 MB: the file's second)
+        wbfs.insert(wbfs.end(), disc.begin(), disc.end());
+        wbfs.resize(0x400000);
+        std::memcpy(&rvz[0], "RVZ\1", 4);
+        std::memcpy(&rvz[0x58], &disc[0], 0x80);
+        const fs::path files = hub / "files";
+        std::string id, name;
+        for (const auto& [file, image] : { std::pair{ "Wren.iso", &disc }, { "Wren.nkit.iso", &disc }, { "Wren.ciso", &ciso }, { "Wren.wbfs", &wbfs } })
+        {
+            const fs::path p = Put(files / file, *image);
+            printf("%s: %s\n", file, Install_OpenError(p).c_str());
+            CHECK(Install_GameId(p).empty());
+            CHECK(Install_NeedsKey(p, id, name) == (PlayerKey_Supported() ? "Wii" : ""));
+            if (PlayerKey_Supported()) CHECK(id == "RZZP01" && name == "Caf\xC3\xA9 Wren");
+        }
+        uint8_t h[kWiiHeaderBytes];
+        CHECK(GameFile_WiiHeader(Put(files / "Wren.rvz", rvz), h) && !std::memcmp(h, "RZZP01", 6));
+        // damaged, no disc at all, a GameCube disc's number: none of them is said to need the key
+        CHECK(Install_NeedsKey(files / "Wren.rvz", id, name).empty() && Install_NeedsKey(files / "Not there.iso", id, name).empty());
+        CHECK(Install_NeedsKey(Put(files / "Text.iso", std::vector<uint8_t>(0x60000, 'x')), id, name).empty() && id.empty() && name.empty());
+        be32(disc, 0x18, 0), be32(disc, 0x1C, 0xC2339F3D);
+        CHECK(Install_NeedsKey(Put(files / "Cube.iso", disc), id, name).empty() && !GameFile_WiiHeader(files / "Cube.iso", h));
+        PlayerKey_SetFolder({});
     }
 
     // ---- the check, and what a reinstall must not do

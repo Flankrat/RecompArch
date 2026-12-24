@@ -32,6 +32,8 @@ sint32 set_multicast_state(uint32) { return 0; }
 sint32 socketlasterr() { return s_error; }
 sint32 socket(sint32, sint32, sint32) { s_error = kNoSuchNetwork; return -1; }
 sint32 WithoutSocket() { s_error = kNoSocket; return -1; }
+sint32 getaddrinfo(const char*, const char*, const void*, uint32be* found) { if (found) *found = 0; return 4; }      // (EAI_FAIL)
+void freeaddrinfo(void*) {}
 // the console's byte order is the network's
 uint32 SameLong(uint32 value) { return value; }
 uint32 SameShort(uint32 value) { return value & 0xFFFF; }
@@ -51,8 +53,10 @@ void InitializeOffline()
     cafeExportRegister("nsysnet", set_multicast_state, 0);
     cafeExportRegister("nsysnet", socketlasterr, 0);
     cafeExportRegister("nsysnet", socket, 0);
+    cafeExportRegister("nsysnet", getaddrinfo, 0);
+    cafeExportRegister("nsysnet", freeaddrinfo, 0);
     for (const char* name : { "accept", "bind", "connect", "getpeername", "getsockname", "getsockopt", "listen", "recv", "recvfrom",
-                              "send", "sendto", "setsockopt", "shutdown", "socketclose" })
+                              "send", "sendto", "setsockopt", "shutdown", "socketclose", "select" })
         cafeExportRegisterFunc(WithoutSocket, "nsysnet", name, 0);
     for (const char* name : { "htonl", "ntohl" }) cafeExportRegisterFunc(SameLong, "nsysnet", name, 0);
     for (const char* name : { "htons", "ntohs" }) cafeExportRegisterFunc(SameShort, "nsysnet", name, 0);

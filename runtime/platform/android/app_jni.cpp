@@ -185,9 +185,10 @@ NATIVE(jstring, installDisc)(JNIEnv* env, jclass, jstring imagePath, jstring nam
             LocalGames_Rescan();   // (an experimental game is found from its install)
         }
         else if (error.empty()) error = "The installation failed (" + std::to_string((int)res) + ").";
-        if (PlayerKey which; !error.empty() && PlayerKey_IsMissingError(error, &which))
-            error = std::format("key-{}: {}", (int)which, error);
     }
+    // (also of a file whose ID can't be read without the key: a Wii disc)
+    if (PlayerKey which; !error.empty() && PlayerKey_IsMissingError(error, &which))
+        error = std::format("key-{}: {}", (int)which, id.empty() ? Install_OpenError(image) : error);
     if (!error.empty()) LOG_WARN("Android: install: {}", error);
     return Android_NewString(env, error.c_str());
 }
@@ -786,24 +787,28 @@ NATIVE(jstring, gameArt)(JNIEnv* env, jclass, jstring releaseId, jstring dataDir
 
 // A game file in one of the player's game folders (a path the app can open: /proc/self/fd/<n>; name:
 // what Android calls it): "<game ID>\t<title>\t<1 if the hub knows the game (a recipe), 0:
-// experimental>\t<its picture, as gameArt>", or "" when it isn't a game we know
+// experimental>\t<its picture, as gameArt>\t<the console whose key file is needed to read it, or \"\">", or "" when it
+// isn't a game we know (a file that needs a key can have no ID)
 NATIVE(jstring, discInfo)(JNIEnv* env, jclass, jstring imagePath, jstring name)
 {
     fs::path image = P(Str(env, imagePath));
     GameFile_Named named(image, Android_Utf8(env, name));
     std::string id = Install_GameId(image);
-    if (id.empty()) return Android_NewString(env, "");
+    std::string headerTitle, needsKey;
+    if (id.empty()) needsKey = Install_NeedsKey(image, id, headerTitle);
+    else headerTitle = Install_GameTitle(image);
+    if (id.empty() && needsKey.empty()) return Android_NewString(env, "");
     const GameRelease* r = Release_Find(id);
-    std::string title = r && r->gameInfo ? r->gameInfo->title : Install_GameTitle(image);
+    std::string title = r && r->gameInfo ? r->gameInfo->title : headerTitle;
     for (char& c : title)
         if (c == '\t' || c == '\n') c = ' ';
     std::string art;
-    if (GameArt_FromImage(id, image))
+    if (needsKey.empty() && GameArt_FromImage(id, image))
     {
         std::string url = GameArt_Url(id);
         if (url.rfind("file:", 0) == 0) art = "rgba:" + url.substr(5);
     }
-    return Android_NewString(env, std::format("{}\t{}\t{}\t{}", id, title, r ? 1 : 0, art).c_str());
+    return Android_NewString(env, std::format("{}\t{}\t{}\t{}\t{}", id, title, r ? 1 : 0, art, needsKey).c_str());
 }
 
 // What the list says about a game file that isn't installed, by its ID (discInfo; not kept with it: a

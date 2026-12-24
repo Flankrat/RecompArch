@@ -624,6 +624,9 @@ uint64 CyclesFromOutside()
     uint64 latest = 0;
     for (const Core& core : s_cores) latest = std::max(latest, s_pace.Clock(core.index));
     if (!s_settings.realTime || !s_started) return latest;
+    // A thread runs: guest time is where it is, which lies behind the PC's when the game is too much for this PC
+    for (const Core& core : s_cores)
+        if (core.current) return latest;
     // (when all cores wait, their clocks stand still. An event far in the past would look like a PC that
     // is much too slow, and guest time would be held back by as much: EventAllowed)
     const std::chrono::nanoseconds passed = HostClock::now() - s_hostStart;

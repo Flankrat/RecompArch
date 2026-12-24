@@ -20,6 +20,8 @@ import build_game_dll  # noqa: E402
 import build_rom_code  # noqa: E402
 import make_family  # noqa: E402
 import make_machine  # noqa: E402
+# (the NES's test programs have a file of the same name: a later test in the same process must get that one)
+del sys.modules['make_machine']
 from snes import cartridge, library  # noqa: E402
 from w65816 import emit_blocks  # noqa: E402
 

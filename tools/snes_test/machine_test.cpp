@@ -470,7 +470,7 @@ template <uint32_t N, uint32_t M> static void BothWays(const char* name, const s
 #define WANT(a, v) CHECK(snes_machine_peek(m, (a)) == (v), "%s: 7E:%04X is %02X, not %02X (%s)", name, (uint32_t)(a), snes_machine_peek(m, (a)), (uint32_t)(v), how)
 static uint32_t Word(SnesMachine* m, uint32_t a) { return snes_machine_peek(m, a) | snes_machine_peek(m, a + 1) << 8; }
 
-// fxrom() started by a transfer: 01 | 11 | 22, or 23 without the held part; 46 stays 0 because the byte behind the transfer is
+// fxrom() started by a transfer: 01 (or 20) | 11 | 22, or 23 (22) without the held part; 46 stays 0 because the byte behind the transfer is
 // the one the chip shows, not the program's
 static void LookFxRom(SnesMachine* m, const char* name, const char* how)
 {
@@ -538,6 +538,11 @@ static void LookMove(SnesMachine* m, const char* name, const char* how)
     WANT(0x75, 0xBB), WANT(0x76, 0xBB);                   // switched by DMA
     WANT(0x77, 0xBB), WANT(0x78, 0xBB);                   // switched by HDMA
     WANT(0x79, 0xAA);
+    WANT(0x7A, 0xBB);                                     // switched through 80:2220
+}
+static void LookUsual(SnesMachine* m, const char* name, const char* how)
+{
+    WANT(0x1800, 0x51), WANT(0x180F, 0xBA); // the loop's transfer
 }
 // The 512 KB piece that shows in each of SIZE_BANKS; the first 16 banks go twice through the four 1 MB parts
 template <int Large, int Small> static void LookSize(SnesMachine* m, const char* name, const char* how)
@@ -568,6 +573,8 @@ static void MoreChips()
     BothWays("sa1irq", ALL(sa1irq), LookIrq);
     BothWays("sa1dma", ALL(sa1dma), LookDma);
     BothWays("sa1speed", ALL(sa1speed), LookSpeed);
+    BothWays("usualsa1", ALL(usualsa1), LookUsual);
+    BothWays("usualfx", ALL(usualfx), LookUsual);
     BothWays("sa1move", Larger(sa1move_rom, 0x200000, sa1move_pieces), sa1move_blocks, sa1move_sound_blocks, LookMove);
     BothWays("sa1size15", Larger(sa1size15_rom, 0x180000, sa1size15_pieces), sa1size15_blocks, sa1size15_sound_blocks, LookSize<2, 1>);
     BothWays("sa1size30", Larger(sa1size30_rom, 0x300000, sa1size30_pieces), sa1size30_blocks, sa1size30_sound_blocks, LookSize<4, 2>);

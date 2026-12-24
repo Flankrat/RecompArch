@@ -189,7 +189,7 @@ GameEnd RunGame(const GameSetup& setup)
     s_tell = setup.tell;
     ForgetPictures();
     StartThreads(memory, setup.threads);
-    if (LoadImageFile(setup.image, error))
+    if (setup.imageBytes ? LoadImageBytes({ setup.imageBytes, setup.imageBytes + setup.imageSize }, error) : LoadImageFile(setup.image, error))
     {
         AddArguments(setup.arguments);
         PrepareCoreinit(setup.cache);
@@ -197,6 +197,7 @@ GameEnd RunGame(const GameSetup& setup)
         coreinit::InitializeAlarm();
         InitializeFiles(setup.content, setup.save, setup.card);
         InitializeLife(setup);
+        coreinit::GiveFirstThreadsSmallData();
         OSThread_t* first = coreinit::OSGetDefaultThread(1);
         coreinit::OSSetThreadPriority(first, 16);
         coreinit::OSRunThread(first, MakeCallable(cafeOldExport<coreinit_start>), 0, nullptr);

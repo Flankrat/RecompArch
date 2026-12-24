@@ -523,6 +523,7 @@ namespace coreinit
 {
 	void MapThreadExports();
 	void InitializeThread();
+	void GiveFirstThreadsSmallData();		// once the program is read
 
 	void InitializeConcurrency();
 

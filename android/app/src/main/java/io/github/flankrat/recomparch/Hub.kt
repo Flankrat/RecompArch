@@ -78,6 +78,24 @@ data class FileStanding(val standing: Standing, val testedText: String, val unpl
     }
 }
 
+/** What a game file is (NativeLibrary.discInfo). */
+data class DiscInfo(val id: String, val title: String, val known: Boolean, val art: String,
+                    /** The console ("Wii") whose key file has to be added before the file can be read, else "". Its ID can be "" then. */
+                    val needsKey: String) {
+    /** Whether a search may remember it. Not a file that couldn't be read: a key added later changes the answer, the file stays the same. */
+    val lasting get() = id.isNotEmpty() && needsKey.isEmpty()
+
+    companion object {
+        fun parse(row: String): DiscInfo {
+            val f = row.split('\t')
+            return DiscInfo(f.at(0), f.at(1), f.at(2) == "1", f.at(3), f.at(4))
+        }
+
+        /** Whether what an earlier search remembered still counts: a game; a file that crashed the app only for the version it did. */
+        fun trusted(id: String, crashed: Boolean, sameVersion: Boolean) = if (crashed) sameVersion else id.isNotEmpty()
+    }
+}
+
 /** One file of a folder the player added (NativeLibrary.foundGames). */
 data class FoundRow(val state: String, val stateText: String, val why: String, val file: String, val title: String, val console: String) {
     val ready get() = state == "ready"

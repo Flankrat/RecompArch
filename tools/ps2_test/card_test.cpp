@@ -439,6 +439,47 @@ void TestNothingIsLost(const fs::path& at)
             c.HalfPicture();
         Check(w >= 0 && steps == 0 && FileOf(file) == before, "a file being written: no quiet writing");
     }
+    // The card is taken out at the same moments (the player ends the program): never half a save.
+    for (const bool cut : {false, true})
+        for (const char* const what : {"half written", "deleted, half written", "deleted"})
+        {
+            PutFile(file, before);
+            Card c;
+            c.Insert(file, why);
+            const bool half = *what == 'h' || std::string(what).size() > 7;
+            if (*what == 'd')
+                c.Delete("/G/save");
+            if (half)
+                c.Write(c.Open("/G/save", RW_NEW | Card::TRUNCATE), fresh.data(), 5000);
+            Check(c.Waits() && !c.Quiet() && c.Eject(cut), std::string(what) + ": there is something unfinished");
+            if (half || cut)
+                Check(FileOf(file) == before, std::string(what) + ", taken out: the old save is there");
+            else
+                Check(TreeOf(file, what).size() == 2, std::string(what) + ", taken out at the program's own end: it is done");
+        }
+    PutFile(file, before);
+    {   // Quiet: half a second after the last change, not before
+        Card c;
+        c.Insert(file, why);
+        for (int n = 0; n < 40; n++)
+            c.HalfPicture();
+        const bool quiet = c.Quiet();
+        Save(c, "/G/save", fresh);
+        int n = 0;
+        while (!c.Quiet() && n < 100)
+            c.HalfPicture(), n++;
+        Check(quiet && !c.Waits() && n == 30, "quiet again after " + std::to_string(n));
+    }
+    PutFile(file, before);
+    {   // The reason of a failure is forgotten once a write works, so that the next failure can be told again.
+        Card c;
+        c.Insert(file, why);
+        bool full = true;
+        c.before_step = [&](int) { return full ? Card::FAIL : Card::GO; };
+        const bool first = Save(c, "/G/save", fresh) != 0 && !c.problem.empty();
+        full = false;
+        Check(first && Save(c, "/G/save", fresh) == 0 && c.problem.empty(), "a write that works: no problem any more");
+    }
     PutFile(file, before);
     Check(TreeOf(file, "as before") == was, "as before");
     // A deletion that the disk refuses stays wanted.

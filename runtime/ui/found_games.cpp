@@ -31,7 +31,7 @@ std::vector<FoundGame> FoundGames_List(const std::vector<fs::path>& folders, con
         FoundGame f;
         f.file = img.file;
         f.id = img.id;
-        auto g = std::find_if(games.begin(), games.end(), [&](const KnownGame& k) { return k.id == img.id; });
+        auto g = std::find_if(games.begin(), games.end(), [&](const KnownGame& k) { return img.id.empty() ? k.image == img.file : k.id == img.id; });
         if (g != games.end())
         {
             f.title = g->title;
@@ -40,6 +40,12 @@ std::vector<FoundGame> FoundGames_List(const std::vector<fs::path>& folders, con
                       : g->noRecipe          ? FoundGame::State::NoRecipe
                       : g->image == img.file ? FoundGame::State::Ready
                                              : FoundGame::State::Copy;
+        }
+        if (!img.needsKey.empty() && f.state != FoundGame::State::Installed)
+        {
+            f.console = img.needsKey;
+            f.state = FoundGame::State::NeedsKey;
+            f.why = FoundGame_KeyWhy(img.needsKey);
         }
         out.push_back(std::move(f));
     }
@@ -55,11 +61,20 @@ std::vector<FoundGame> FoundGames_List(const std::vector<fs::path>& folders, con
     return out;
 }
 
-const char* FoundGame_StateText(FoundGame::State state)
+std::string FoundGame_KeyText(const std::string& console) { return "Needs your " + console + " key file"; }
+
+std::string FoundGame_KeyWhy(const std::string& console)
 {
-    switch (state)
+    return "This " + console + " game is encrypted. Add your " + console +
+           " key file in Options > Settings..., Program, \"Key files...\", and it can be installed.";
+}
+
+std::string FoundGame_StateText(const FoundGame& game)
+{
+    switch (game.state)
     {
     case FoundGame::State::Ready: return "Ready to install";
+    case FoundGame::State::NeedsKey: return FoundGame_KeyText(game.console);
     case FoundGame::State::Installed: return "Already installed";
     case FoundGame::State::Copy: return "Another copy";
     case FoundGame::State::NoRecipe: return "Not supported yet";

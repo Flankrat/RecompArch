@@ -145,6 +145,20 @@ static void FoundGames()
     std::vector<FoundImage> twice = images;
     twice.insert(twice.end(), images.begin(), images.end());
     CHECK(FoundGames_List({ a, a / "sub" }, twice, { a / "linux.iso", a / "linux.iso" }, { a / "bad.iso", a / "bad.iso" }, { a / "shut.iso", a / "shut.iso" }, games).size() == f.size());
+    // Wii discs that wait for the key file: the console and why, also without an ID or a recipe, not once installed
+    std::vector<KnownGame> wii = games;
+    wii.push_back({ "SMAE01", "Wren", "Wii", {}, true, false });
+    wii.push_back({ "", "packed", "Wii", a / "packed.gcz", false, false });
+    const std::vector<FoundGame> k = FoundGames_List({ a }, { { a / "moth.rvz", "RBBE01", "Wii" }, { a / "new.wbfs", "RZZE01", "Wii" },
+                                                              { a / "packed.gcz", "", "Wii" }, { a / "wren.iso", "SMAE01", "Wii" } }, {}, {}, {}, wii);
+    CHECK(k.size() == 4);
+    for (size_t i = 0; i < k.size(); i++) CHECK(k[i].console == "Wii" && k[i].state == (i < 3 ? S::NeedsKey : S::Installed));
+    CHECK(k.size() == 4 && k[0].file == a / "new.wbfs" && k[1].title == "Moth" && k[2].title == "packed");
+    CHECK(k.size() == 4 && FoundGame_StateText(k[0]) == "Needs your Wii key file" && k[0].why.find("Key files...") != std::string::npos &&
+          k[3].why.empty() && FoundGame_StateText(k[3]) == "Already installed");
+    // another console's key: its own name
+    const std::vector<FoundGame> v = FoundGames_List({ a }, { { a / "swift.bin", "", "Vita" } }, {}, {}, {}, {});
+    CHECK(v.size() == 1 && v[0].console == "Vita" && FoundGame_StateText(v[0]) == "Needs your Vita key file" && v[0].why.find("Vita key file") != std::string::npos);
     CHECK(!*FoundGame_Why(S::Ready) && *FoundGame_Why(S::Copy) && *FoundGame_Why(S::Locked) && *FoundGame_Why(S::Unknown));
     // the Android app's folders and files are addresses, not paths: the same rules hold
     const std::string games1 = "content://documents/tree/primary%3AGames", games2 = games1 + "2";
@@ -499,6 +513,10 @@ static void ConsoleTableOnce(bool unfinishedShown)
     const FamilySettingsTable* t = FamilySettings_Tables(tables);
     for (size_t i = 0; i < tables; i++)
         if (const ConsoleInfo* c = Console_Find(t[i].console)) CHECK(std::string(c->name) == t[i].name);
+    // the DS alone plays interpreted unless the player asks for more; the others' code is built
+    for (size_t i = 0; i < tables; i++)
+        if (const RaSetting* row = FamilySettings_Row(std::string(t[i].id) + ".compiled"))
+            CHECK(std::string(row->def) == (!strcmp(t[i].id, "nds") ? "0" : "1"));
     CHECK(Console_Name(nullptr).empty() && Console_Name("other") == "other" && !Console_Find("other") && !Console_ByName(""));
     // the DS needs none of the player's system files, and its page says so in green; a console with a key file says
     // nothing of the kind (its page shows the key's state instead)
@@ -1270,7 +1288,7 @@ static void GoldenDefaults()
     if (AppInfo::kHasGenesis) want += "[md]\n" "region = auto\n" "pads = six\n" "compiled = true\n";
     if (AppInfo::kHasVirtualBoy) want += "[vb]\n" "view = left\n" "colour = red\n" "compiled = true\n";
     if (AppInfo::kHasPlayStation) want += "[ps1]\n" "region = auto\n" "card2 = false\n" "compiled = true\n";
-    if (AppInfo::kHasNds) want += "[nds]\n" "save_memory = 0\n";
+    if (AppInfo::kHasNds) want += "[nds]\n" "compiled = false\n" "save_memory = 0\n";
     want += LibrarySections(true);
     std::string got = SettingsLines(Config_Text(Config{}));
     CHECK(got == want);

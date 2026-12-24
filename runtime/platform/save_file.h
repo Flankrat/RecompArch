@@ -188,7 +188,7 @@ bool IsKept(const String& name, const char* mark, size_t& save, String& rest)
     save = name.rfind(m);
     if (save == String::npos || !save) return false;
     rest = name.substr(save + m.size());
-    const bool hex = mark == kUnsaved;
+    const bool hex = !std::strcmp(mark, kUnsaved);   // (the text: the same one can lie at two addresses in a program)
     if (hex && rest == fs::path("new").native()) return true;
     size_t digits = 0;
     int numbers = 1;

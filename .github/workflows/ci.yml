@@ -277,6 +277,9 @@ jobs:
       - name: recomparch_ios_test
         run: out/recomparch_ios_test
 
+      - name: recomparch_figures_test
+        run: out/recomparch_figures_test
+
       - name: recomparch_kernel_test
         run: out/recomparch_kernel_test
 
@@ -314,6 +317,9 @@ jobs:
       - name: recomparch_gamedll_test
         run: out/recomparch_gamedll_test
 
+      - name: recomparch_rom_build_test
+        run: out/recomparch_rom_build_test
+
       - name: recomparch_gb_test
         run: out/recomparch_gb_test --instructions 200000
 
@@ -328,6 +334,9 @@ jobs:
 
       - name: recomparch_retro_test
         run: out/recomparch_retro_test
+
+      - name: recomparch_save_rest_test
+        run: out/recomparch_save_rest_test
 
       - name: recomparch_rom_test
         run: out/recomparch_rom_test
@@ -398,6 +407,9 @@ jobs:
       - name: recomparch_save_backup_test
         run: out/recomparch_save_backup_test
 
+      - name: recomparch_save_guard_test
+        run: out/recomparch_save_guard_test
+
       # (Linux: Mesa's software driver, installed with the build tools)
       - name: recomparch_compositor_test
         run: out/recomparch_compositor_test
@@ -413,6 +425,9 @@ jobs:
 
       - name: recomparch_minidump_test
         run: out/recomparch_minidump_test
+
+      - name: recomparch_crash_report_test
+        run: out/recomparch_crash_report_test
 
       # (nothing is sent anywhere: the report is caught in the test itself)
       - name: recomparch_report_test
