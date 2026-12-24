@@ -144,7 +144,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
     | RecompArch | From PPSSPP 06d5847 | Licence | How |
     |---|---|---|---|
     | `psp_decrypt/ext/libkirk/kirk_engine.c`, `kirk_engine.h` | `ext/libkirk/` (KIRK engine by Draan and the PSP scene names in its header) | GPL-3.0-or-later | adapted: keys removed, missing-value checks, commands 12-17 cut; KIRK 1/10 refuse a block whose data size and offset don't fit the buffer (a cut-short file read past its end), decrypted keys and AES key schedules wiped before returning |
-    | `psp_decrypt/ext/libkirk/AES.c`, `AES.h` | `ext/libkirk/AES.c` (rijndael-alg-fst by Rijmen, Bosselaers, Barreto, public domain, via OpenBSD; CBC and CMAC parts of libkirk) | public domain / GPL-3.0-or-later | unchanged |
+    | `psp_decrypt/ext/libkirk/AES.c`, `AES.h` | `ext/libkirk/AES.c` (rijndael-alg-fst by Rijmen, Bosselaers, Barreto, public domain, via OpenBSD; CBC and CMAC parts of libkirk) | public domain / GPL-3.0-or-later | unchanged; the one AES block (`recomp_aes`) of the PSP's, the PS Vita's and the Nintendo 3DS's decryption |
     | `psp_decrypt/ext/libkirk/bn.c`, `ec.c` | `ext/libkirk/` (Segher Boessenkool) | GPL-2.0 or GPL-3.0, used under GPL-3.0 | unchanged |
     | `psp_decrypt/ext/libkirk/kirk_common.h` | `ext/libkirk/kirk_common.h` | as libkirk | unchanged |
     | `psp_decrypt/Core/ELF/PrxDecrypter.cpp` | `Core/ELF/PrxDecrypter.cpp` (no header of its own; PPSSPP: GPL-2.0-or-later) | GPL-2.0-or-later, used under GPL-3.0-or-later | adapted: keys removed, missing-value checks, our own header in place of PPSSPP's `Common/`; `pspDecryptPRX` takes the output buffer's size and gives it to KIRK as the output bound (KIRK's input stays the file's own bytes, as in PPSSPP) and wipes KIRK's state before returning |
@@ -241,7 +241,8 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `tools/arm/semantics.py` (LDM with writeback and its base register in the list, on ARMv5TE: the moved address stays if the base is the only register or not the last one) | `ARMInterpreter_LoadStore.cpp` (`A_LDM`) (commit 068ef39) | follows: this one behaviour, in code of RecompArch's own |
 
   In that folder with licences of their own: **FreeBIOS** by Gilead Kutnick (BSD-2-Clause,
-  `freebios/drastic_bios_readme.txt`), the free replacement of the console's system calls;
+  `freebios/drastic_bios_readme.txt`), the free replacement of the console's system calls, with its
+  division changed by RecompArch (`freebios/src/bios_common.s`: the rest's sign, and -2147483648);
   **[FatFs](http://elm-chan.org/fsw/ff/)** by ChaN (`fatfs/LICENSE.txt`);
   **[blip-buf](https://code.google.com/archive/p/blip-buf/)** by Shay Green (LGPL-2.1-or-later,
   `blip-buf/license.txt`).

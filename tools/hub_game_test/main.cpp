@@ -115,28 +115,43 @@ int main()
     End();
     CHECK(HubGame_LastEnd() == "stopped");
 
-    std::printf("saved, and the process is slow to go: silent for less than 5 s\n");
+    std::printf("saving, and a full computer doesn't let the process run: silent for less than 15 s\n");
     Start();
     HubGame_Stop();
-    Hub(6000, SaysEnding);
-    Hub(4500);
+    Hub(3000, SaysEnding);
+    Hub(14000);
     CHECK(s_forced == 0);
+    Hub(3000, SaysEnding);   // (it is heard again)
+    Hub(9000);
+    CHECK(s_forced == 0 && HubGame_Ending());
     End();
+
+    std::printf("saved and ended, and the process is slow to go: no fault of the game\n");
+    LogClear();
+    Start();
+    HubGame_Stop();
+    Hub(5000, SaysEnding);
+    s_said.push_back("@@hub state ended");
+    Hub(4900);
+    CHECK(s_forced == 0);
+    Hub(200);
+    CHECK(s_forced == 1 && !HubGame_Running() && HubGame_LastEnd() == "stopped");
+    CHECK(LogContains("has saved and ended") && !LogContains("didn't end"));
 
     std::printf("one that hangs and says nothing\n");
     Start();
     HubGame_Stop();
-    Hub(4900);
+    Hub(14900);
     CHECK(s_forced == 0);
     Hub(200);
-    CHECK(s_forced == 1);
+    CHECK(s_forced == 1 && LogContains("didn't end"));
     CHECK(!HubGame_Running() && HubGame_LastEnd() == "stopped" && !HubGame_WontEnd());
 
     std::printf("one that says it is ending for ever, and doesn't even end by force\n");
     Start();
     s_diesByForce = false;
     HubGame_Stop();
-    Hub(19900, SaysEnding);
+    Hub(29900, SaysEnding);
     CHECK(s_forced == 0);
     Hub(200, SaysEnding);
     CHECK(s_forced == 1 && HubGame_Running() && !HubGame_WontEnd());

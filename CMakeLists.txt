@@ -690,6 +690,20 @@ if(WIN32 OR LINUX)
                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
+    # recomparch_save_file_test: putting a new save in the old one's place (runtime/platform/save_file.h) while the program itself or
+    # another one has it open, on a full disk, and ended at any moment (tools/save_file_test)
+    add_executable(recomparch_save_file_test tools/save_file_test/main.cpp)
+    target_include_directories(recomparch_save_file_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_save_file_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_save_file_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_link_options(recomparch_save_file_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_save_file_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
     # recomparch_gci_test: checks the .gci memory card folder on made-up saves (tools/gci_test)
     # (with save import and export, whose restore of the old file on a failed write it checks too)
     add_executable(recomparch_gci_test tools/gci_test/main.cpp tools/gci_test/stubs.cpp runtime/hw/gci_folder.cpp
@@ -961,10 +975,10 @@ if(WIN32 OR LINUX)
     include(cmake/beetle-psx.cmake)
     set(PS1_TEST_DIR ${CMAKE_BINARY_DIR}/ps1_test)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS tools/tests/ps1/programs.zip)
-    file(ARCHIVE_EXTRACT INPUT ${CMAKE_SOURCE_DIR}/tools/tests/ps1/programs.zip DESTINATION ${PS1_TEST_DIR} PATTERNS "game-O2")
+    file(ARCHIVE_EXTRACT INPUT ${CMAKE_SOURCE_DIR}/tools/tests/ps1/programs.zip DESTINATION ${PS1_TEST_DIR} PATTERNS "game-O2" "irqpad-O2")
     add_executable(recomparch_ps1_family_test tools/ps1_test/family_main.cpp)
     target_include_directories(recomparch_ps1_family_test PRIVATE runtime)
-    target_compile_definitions(recomparch_ps1_family_test PRIVATE PS1_TEST_PROGRAM="${PS1_TEST_DIR}/game-O2")
+    target_compile_definitions(recomparch_ps1_family_test PRIVATE PS1_TEST_PROGRAM="${PS1_TEST_DIR}/game-O2" PS1_TEST_HANDLER="${PS1_TEST_DIR}/irqpad-O2")
     target_link_libraries(recomparch_ps1_family_test PRIVATE recomp_ps1)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_ps1_family_test PRIVATE /EHsc /utf-8 /std:c++latest)

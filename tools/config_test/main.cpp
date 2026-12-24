@@ -1269,7 +1269,7 @@ static void GoldenDefaults()
     if (AppInfo::kHasSnes) want += "[snes]\n" "edges = false\n" "compiled = true\n";
     if (AppInfo::kHasGenesis) want += "[md]\n" "region = auto\n" "pads = six\n" "compiled = true\n";
     if (AppInfo::kHasVirtualBoy) want += "[vb]\n" "view = left\n" "colour = red\n" "compiled = true\n";
-    if (AppInfo::kHasPlayStation) want += "[ps1]\n" "region = auto\n" "compiled = true\n";
+    if (AppInfo::kHasPlayStation) want += "[ps1]\n" "region = auto\n" "card2 = false\n" "compiled = true\n";
     if (AppInfo::kHasNds) want += "[nds]\n" "save_memory = 0\n";
     want += LibrarySections(true);
     std::string got = SettingsLines(Config_Text(Config{}));
