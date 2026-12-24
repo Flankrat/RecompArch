@@ -347,7 +347,11 @@ void TestLaunchAndCommands()
     Check(Family_Paused(), "toggle-pause holds it");
     Family_Pause(false);
     Family_ApplySettings();
+    Family_SetBeforeReset([] { return false; });
+    Check(!Family_Reset() && s_calls.back() != "reset", "a save that isn't through: no reset (the hub restarts the game)");
+    Family_SetBeforeReset([] { return true; });
     Check(Family_Reset(), "a family with reset is reset");
+    Family_SetBeforeReset(nullptr);
     Family_Stop();
     const std::vector<std::string> want = { "pause 1", "pause 0", "apply", "reset", "stop" };
     Check(s_calls == want, "pause, resume, reload-config, reset and stop reach the playing family in order");
