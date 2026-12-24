@@ -13,6 +13,7 @@
 #include "../android/android.h"
 #include <sys/system_properties.h>
 #else
+#include "child_watch.h"
 #include <SDL3/SDL.h>
 #endif
 
@@ -267,6 +268,7 @@ PlatformChild* Platform_StartChild(const fs::path& exe, const std::vector<std::s
     std::vector<char*> argv;
     for (auto& a : all) argv.push_back(a.data());
     argv.push_back(nullptr);
+    [[maybe_unused]] const pid_t self = getpid();
     pid_t pid = fork();
     if (pid < 0)
     {
@@ -285,6 +287,9 @@ PlatformChild* Platform_StartChild(const fs::path& exe, const std::vector<std::s
             dup2(fd, 2);
         }
         if (chdir(dir.c_str()) != 0) _exit(127);
+#ifndef __ANDROID__   // (Android ends what an app started with the app)
+        ChildWatch_Run(path.c_str(), argv.data(), self);   // (it ends with this program, also when this one crashes)
+#endif
         execv(path.c_str(), argv.data());
         _exit(127);
     }
