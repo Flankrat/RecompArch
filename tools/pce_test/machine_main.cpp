@@ -393,13 +393,13 @@ static void Known()
 }
 
 // A program that waits for its picture chip for ever: the call for a picture comes back all the same, interpreted and recompiled,
-// also when it is the SuperGrafx's second chip, and what the battery keeps is as the program left it
+// also when it is the SuperGrafx's second chip or in the middle of a block copy, and what the battery keeps is as the program left it
 static void Stuck()
 {
     uint8_t counted[2] = {};
-    for (int way = 0; way < 3; way++)
+    for (int way = 0; way < 4; way++)
     {
-        Console c(way == 2 ? File(stuck2_card) : File(stuck_card), way == 2);
+        Console c(way == 2 ? File(stuck2_card) : way == 3 ? File(stuck_copy_card) : File(stuck_card), way == 2);
         if (way == 1)
             pce_machine_code(c.m, stuck_blocks, std::size(stuck_blocks));
         int k = 0;

@@ -324,9 +324,10 @@ def open_kept(a):
     a("LDA", "#", 0x80), a("STA", "abs", 0x1807), a("LDA", "#", 0xF7), a("TAM", "#", 0x04)
 
 
-def stuck(chip):
+def stuck(chip, copy=False):
     """Writes to a picture chip whose settings never give the processor a turn: the background is fetched in every line without
-    a gap, and the table of sprites is copied in the few lines that are left. It marks the backup memory first and counts its writes there. chip: 0, or 0x10 for the SuperGrafx's second."""
+    a gap, and the table of sprites is copied in the few lines that are left. It marks the backup memory first and counts its writes there. chip: 0, or 0x10 for the SuperGrafx's second.
+    copy: instead of single writes one long block copy, which begins at the chip and would end behind the mark."""
     def body(a):
         def put(reg, v):
             a("LDA", "#", reg), a("STA", "abs", chip), a("LDA", "#", v & 0xFF), a("STA", "abs", chip + 2), a("LDA", "#", v >> 8), a("STA", "abs", chip + 3)
@@ -336,6 +337,13 @@ def stuck(chip):
         for reg, v in ((5, 0), (6, 0), (7, 0), (8, 0), (9, 3), (0x0A, 0x0202), (0x0B, 0x041F), (0x0C, 0), (0x0D, 0x1FF), (0x0E, 0x0C), (0x0F, 0x10), (0x13, 0x7F00)):
             put(reg, v)
         a("STZ", "abs", 0x0400), put(5, 0x00C0)
+        if copy:
+            a.label("later")  # (the settings count from the next picture on: more than three pictures pass here)
+            a("DEY"), a("BNE", "rel", "later"), a("DEX"), a("BNE", "rel", "later")
+            a("ST0", "#", 2), a("TII", "block", "bytes", 2, 0x4040)
+            a.label("bytes")  # never reached: a word, the choice of register 2 again, and more for it, which has to wait
+            a.out += bytes((0x34, 0x12, 0x02, 0x00, 0x78, 0x56))
+            return
         a.label("write")
         put(2, 0x1234), a("INC", "abs", 0x4021), a("BRA", "rel", "write")
     return small(body)
@@ -471,7 +479,7 @@ def main():
     out = ["/* Made by tools/pce_test/make_tests.py. */\n", array("show_card", card)]
     out += [array(n, d) for n, d in (("wide_card", width(0, 0x1F)), ("middle_card", width(1, 0x2A)), ("narrow_card", width(2, 0x3F)),
                                      ("mixed_card", width(0, 0x1F, 2)), ("super_card", supergrafx()), ("early_card", early()), ("board_first", big[:BANK]),
-                                     ("stuck_card", hangs), ("stuck2_card", stuck(0x10)), ("banks_card", banks()), ("away_first", first), ("away_banks", b"".join(choices)),
+                                     ("stuck_card", hangs), ("stuck2_card", stuck(0x10)), ("stuck_copy_card", stuck(0, copy=True)), ("banks_card", banks()), ("away_first", first), ("away_banks", b"".join(choices)),
                                      ("lengths_card", lengths()), ("lock_card", lock()), ("answered_card", answered()), ("memory_card", memory()),
                                      ("which_card", which()))]
     out.append("enum { show_results = 0x%X, show_busy = 0x%X, show_code = %d, board_banks = %d };\n" % (
