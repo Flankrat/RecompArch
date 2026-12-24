@@ -15,20 +15,7 @@
 #include <filesystem>
 #include <thread>
 #include <utility>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#include <fcntl.h>
-#include <io.h>
-#else
-#include <unistd.h>
-#endif
-
+#include "platform/save_file.h"     // (windows.h, on Windows)
 #include "vita_system.h"
 
 namespace vita
@@ -67,16 +54,6 @@ bool Go(FILE* f, int64_t to, int from)
 }
 
 uint32_t WhatWentWrong() { return errno == ENOSPC ? kFull : kBroken; }
-// To the disk itself, not only to the PC's memory. (Some file systems can't: that is no fault)
-bool ToDisk(FILE* f)
-{
-#ifdef _WIN32
-    return !_commit(_fileno(f)) || errno == EINVAL;
-#else
-    return !fsync(fileno(f)) || errno == EINVAL || errno == ENOTSUP;
-#endif
-}
-
 // Names Windows takes for devices, whatever stands behind a dot: a save called NUL would be gone. Refused everywhere, so that saves can move
 bool IsDevice(const std::string& name)
 {
@@ -127,6 +104,12 @@ bool IsRemoved(const K::System& sys, const fs::path& path)
 {
     return std::any_of(sys.removed.begin(), sys.removed.end(), [&](const auto& r) { return r.path == path; });
 }
+void Delete(const fs::path& path)
+{
+    std::error_code error;
+    SaveFile_Forget(path);          // (nor may one that was kept for it come back)
+    fs::remove(path, error);
+}
 void ForgetRemoved(K::System& sys, const fs::path& path) { std::erase_if(sys.removed, [&](const auto& r) { return r.path == path; }); }
 // Those below this folder (or itself) go from the disk now
 void FinishRemoved(K::System& sys, const fs::path& folder)
@@ -134,8 +117,7 @@ void FinishRemoved(K::System& sys, const fs::path& folder)
     std::erase_if(sys.removed, [&](const auto& r)
     {
         const fs::path below = r.path.lexically_relative(folder);
-        std::error_code error;
-        return !below.empty() && *below.begin() != ".." && (fs::remove(r.path, error), true);
+        return !below.empty() && *below.begin() != ".." && (Delete(r.path), true);
     });
 }
 
@@ -193,24 +175,6 @@ Place Find(K& k, const std::string& path)
     return out;
 }
 Place Find(K& k, uint32_t address) { return Find(k, k.memory.Text(address, 1024)); }
-// (on Windows a file somebody has open can only be renamed, replaced or removed if he allowed it when he opened it: we always do)
-FILE* OpenHost(const fs::path& path, const char* mode)
-{
-#ifdef _WIN32
-    const bool write = std::strpbrk(mode, "w+"), empty = mode[0] == 'w';
-    const HANDLE h = CreateFileW(path.c_str(), write ? GENERIC_READ | GENERIC_WRITE : GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                                 empty ? CREATE_ALWAYS : OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return nullptr;
-    const int number = _open_osfhandle((intptr_t)h, _O_BINARY | (write ? _O_RDWR : _O_RDONLY));
-    if (number < 0) return CloseHandle(h), nullptr;
-    FILE* const f = _fdopen(number, write ? "r+b" : "rb");
-    if (!f) _close(number);
-    return f;
-#else
-    return std::fopen(path.c_str(), mode);
-#endif
-}
-
 // How long a file is open before it counts as one that stays open. Of one that is written over an older one what is there may be the half of a save, so that takes longer
 uint64_t LongOpen(const Unfinished& way) { return (way.grows ? 1 : 5) * 1000000ull * K::kCyclesPerUs; }
 
@@ -224,34 +188,14 @@ void Changed(K& k, Unfinished* way, bool adds = false)
     way->lasting = way->lasting || now > way->openedAt + LongOpen(*way);
     if (!way->lasting) k.Sys().filesChanged = now;
 }
-// `from` takes the place of `to`, at once: whoever looks finds the one or the other. Whoever has the old one open goes on reading that
-bool MoveOver(const fs::path& from, const fs::path& to)
-{
-    std::error_code error;
-#ifdef _WIN32
-    // FileRenameInfoEx with REPLACE_IF_EXISTS and POSIX_SEMANTICS (Windows 10 1709, NTFS): the usual way doesn't replace a file that is open
-    struct Rename { DWORD flags; HANDLE folder; DWORD length; wchar_t name[1]; };
-    const std::wstring name = fs::absolute(to, error).wstring();
-    std::vector<uint64_t> room((sizeof(Rename) + name.size() * sizeof(wchar_t)) / 8 + 1);
-    Rename* const r = reinterpret_cast<Rename*>(room.data());
-    r->flags = 1 | 2, r->folder = nullptr, r->length = (DWORD)(name.size() * sizeof(wchar_t));
-    std::memcpy(r->name, name.c_str(), (name.size() + 1) * sizeof(wchar_t));
-    const HANDLE h = CreateFileW(from.c_str(), DELETE | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h != INVALID_HANDLE_VALUE)
-    {
-        const bool fine = SetFileInformationByHandle(h, (FILE_INFO_BY_HANDLE_CLASS)22, r, (DWORD)(room.size() * 8));
-        CloseHandle(h);
-        if (fine) return true;
-    }
-#endif
-    fs::rename(from, to, error);
-    return !error;
-}
+// `from` takes the place of `to`, at once: whoever looks finds the one or the other. Whoever has the old one open goes on reading that (save_file.h: every
+// file is opened with SaveFile_Open for that)
+bool MoveOver(const fs::path& from, const fs::path& to, int wait = 0) { return !save_file_detail::Rename(save_file_detail::Long(from), save_file_detail::Long(to), wait); }
 bool BringToDisk(const fs::path& path)
 {
-    FILE* const f = OpenHost(path, "r+b");
+    FILE* const f = SaveFile_Open(path, "r+b");
     if (!f) return false;
-    const bool fine = ToDisk(f);
+    const bool fine = SaveFile_Flush(f);
     return !std::fclose(f) && fine;
 }
 void Lost(K::System& sys, const std::string& why)
@@ -297,7 +241,7 @@ std::shared_ptr<Unfinished> MakeCopy(K& k, const Place& at, bool begin)
     way->openedAt = way->changedAt = way->placedAt = k.Cycles();
     way->grows = begin || !fs::exists(at.path, error);
     if (begin && !fs::copy_file(at.path, way->copy, fs::copy_options::overwrite_existing, error)) return nullptr;
-    if (FILE* const f = begin ? nullptr : OpenHost(way->copy, "wb")) std::fclose(f);
+    if (FILE* const f = begin ? nullptr : SaveFile_Open(way->copy, "wb")) std::fclose(f);
     else if (!begin) return nullptr;
     way->changed = !begin;
     sys.unfinished.push_back(way);
@@ -337,7 +281,7 @@ uint32_t Open(K& k, C& c)
         if (empty || fs::file_size(at.path, error) <= kTooLongToCopy)
             if (!(way = MakeCopy(k, at, !empty))) return at.Nothing() ? kNoFile : kNoAccess;
     }
-    FILE* const f = OpenHost(way ? way->copy : at.Now(), !write ? "rb" : empty ? "w+b" : "r+b");
+    FILE* const f = SaveFile_Open(way ? way->copy : at.Now(), !write ? "rb" : empty ? "w+b" : "r+b");
     if (way) way->open++, way->tries = 0;
     if (!f) return LetGo(sys, way), at.Nothing() ? kNoFile : kNoAccess;
     if (write && empty) Changed(k, way.get(), way && way->grows && way->open == 1);
@@ -460,7 +404,7 @@ uint32_t Sync(K& k, C& c)
 {
     File* f = FileOf(k, c.r[0]);
     if (!f) return kBadFile;
-    if (f->host && f->writes && (std::fflush(f->host) || !ToDisk(f->host)) && !f->error) f->error = WhatWentWrong();
+    if (f->host && f->writes && !SaveFile_Flush(f->host) && !f->error) f->error = WhatWentWrong();
     if (f->way && !SettleOpen(k.Sys(), *f->way, k.Cycles()) && !f->error) f->error = kBroken;
     return std::exchange(f->error, 0);
 }
@@ -498,7 +442,7 @@ uint32_t Rename(K& k, C& c)
     {
         if (fs::exists(from.path, error) && !IsRemoved(k.Sys(), from.path))
         {
-            if (!MoveOver(from.path, to.path)) return kNoAccess;
+            if (!MoveOver(from.path, to.path, 200)) return kNoAccess;
             ForgetRemoved(k.Sys(), to.path);
         }
         from.way->target = to.path;
@@ -506,7 +450,7 @@ uint32_t Rename(K& k, C& c)
     }
     // (a folder can't take the place of a file, and takes along what lies in it)
     if (from.IsFolder()) FinishRemoved(k.Sys(), from.path), FinishRemoved(k.Sys(), to.path);
-    if (!MoveOver(from.path, to.path)) return kNoAccess;
+    if (!MoveOver(from.path, to.path, 200)) return kNoAccess;
     return ForgetRemoved(k.Sys(), to.path), 0;
 }
 uint32_t MakeFolder(K& k, C& c)
@@ -543,7 +487,7 @@ uint32_t OpenFolder(K& k, C& c)
     for (fs::directory_iterator it(at.path, error), end; !error && it != end; it.increment(error))
     {
         std::error_code none;
-        if (IsRemoved(k.Sys(), it->path())) continue;
+        if (IsRemoved(k.Sys(), it->path()) || SaveFile_IsHelper(it->path())) continue;
         const std::u8string name = it->path().filename().u8string();
         if (it->is_regular_file(none)) list.names.push_back({std::string(name.begin(), name.end()), false, SizeOf(it->path())});
         else if (it->is_directory(none)) list.names.push_back({std::string(name.begin(), name.end()), true, 0});
@@ -592,6 +536,23 @@ constexpr VitaNamed kFiles[] = {
 };
 }   // namespace
 
+void VitaKernel::System::RecoverFiles()
+{
+    std::error_code error;
+    const fs::path top(std::u8string(dataFolder.begin(), dataFolder.end()));
+    std::vector<fs::path> folders{top};
+    for (fs::recursive_directory_iterator it(top, error), end; !error && it != end; it.increment(error))
+        if (std::error_code none; it->is_directory(none) && it->path() != CopiesFolder(*this)) folders.push_back(it->path());
+    for (const fs::path& folder : folders)
+        for (const SaveFileFound& found : SaveFile_RecoverFolder(folder, {}, 200))
+        {
+            const std::u8string name = found.save.filename().u8string(), file = found.file.filename().u8string();
+            const std::string text(name.begin(), name.end());
+            if (found.state == SaveFileFound::Restored) Say("[vita] the save " + text + " from last time is in its place now\n");
+            else if (found.state == SaveFileFound::Waiting) Lost(*this, "The newer " + text + " from last time still can't take its place: another program holds the old one.");
+            else Say("[vita] a kept save isn't used, " + text + " has changed since: " + std::string(file.begin(), file.end()) + "\n");
+        }
+}
 bool VitaKernel::System::Saving() const
 {
     return !removed.empty() || std::any_of(unfinished.begin(), unfinished.end(), [](const auto& way) { return !way->lasting && !way->gone; });
@@ -616,8 +577,7 @@ void VitaKernel::System::KeepFiles(uint64_t clock)
     std::erase_if(removed, [&](const Removed& r)
     {
         const bool anew = std::any_of(unfinished.begin(), unfinished.end(), [&](const auto& way) { return !way->gone && way->target == r.path; });
-        std::error_code error;
-        return !anew && clock > r.at + kSecond && (fs::remove(r.path, error), true);
+        return !anew && clock > r.at + kSecond && (Delete(r.path), true);
     });
 }
 void VitaKernel::System::EndFiles(bool keep)
@@ -629,21 +589,17 @@ void VitaKernel::System::EndFiles(bool keep)
     for (const auto& way : unfinished)
     {
         if (!keep && !way->lasting && !way->tries) way->gone = true;
-        bool there = Settle(*this, *way);
-        for (int i = 0; !there && i < 50; i++) std::this_thread::sleep_for(std::chrono::milliseconds(10)), there = Settle(*this, *way);
-        if (there) continue;
-        // It is whole and has no place: it stays where the next run doesn't throw it away
-        const fs::path kept = CopiesFolder(*this).parent_path() / ".kept";
-        fs::create_directories(kept, error);
-        const fs::path to = kept / way->target.filename();
-        const std::u8string name = to.u8string();
-        lostTold = false;
-        if (MoveOver(way->copy, to)) Lost(*this, "Another program holds the old one. The new one is here: " + std::string(name.begin(), name.end()));
-        else Lost(*this, "Another program holds the old one.");
+        if (Settle(*this, *way)) continue;
+        // It is whole and has no place: it stays beside the old one, and RecoverFiles puts it there at the next start
+        std::string why;
+        SaveFileOptions options;
+        options.keep = true;
+        if (SaveFile_Commit(way->copy, way->target, &why, options)) ForgetRemoved(*this, way->target);
+        else lostTold = false, Lost(*this, "It isn't in its place: " + why + ".");
     }
     unfinished.clear();
     if (keep)
-        for (const Removed& r : removed) fs::remove(r.path, error);
+        for (const Removed& r : removed) Delete(r.path);
     removed.clear();
     if (nextCopy > 1) fs::remove(CopiesFolder(*this), error);        // (only when it is empty)
 }

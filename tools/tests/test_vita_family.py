@@ -268,7 +268,25 @@ class FamilyTest(unittest.TestCase):
             else:
                 self.kill(f'pad 5 {RIGHT:x}\n', 2)
             self.assertEqual(len(self.saved('held.bin')), 4, how)
-        self.assertFalse(os.path.exists(os.path.join(self.folder, 'saves', 'vita', '.kept')))
+        self.assertEqual(os.listdir(os.path.dirname(self.place('x'))), ['held.bin'])
+
+    @unittest.skipIf(os.name != 'nt', 'nobody can hold a file so on Linux')
+    def test_saved_while_another_program_holds_it(self):
+        """Another program lets nobody replace the old save: the player hears of it, the new one is kept, and in its place at the next start"""
+        os.makedirs(os.path.dirname(self.place('x')))
+        with open(self.place('presses.txt'), 'wb') as f:
+            f.write(struct.pack('<I', 5))
+        with open(self.place('presses.txt'), 'rb'):         # (Python doesn't allow it)
+            lines = self.play(f'pad 5 {DOWN:x}\nstop 8\n')
+            self.assertFalse(any(line.startswith("notice: The game's save") for line in lines), lines)       # (another file)
+            with open(self.place('once.bin'), 'rb'):
+                lines = self.play(f'pad 5 {DOWN:x}\nstop 8\n')
+            self.assertEqual(sum(line.startswith("notice: The game's save") for line in lines), 1, lines)
+        old = self.saved('once.bin')
+        self.assertEqual(len([n for n in os.listdir(os.path.dirname(self.place('x'))) if '.unsaved-' in n]), 1)
+        self.assertIn('[vita] the save once.bin from last time is in its place now', self.play('stop 5\n'))
+        self.assertEqual(sorted(os.listdir(os.path.dirname(self.place('x')))), ['once.bin', 'presses.txt'])
+        self.assertEqual((len(old), len(self.saved('once.bin'))), (6144, 6144))
 
     @unittest.skipIf(os.name == 'nt', 'Windows has no such limit')
     def test_full_disk(self):

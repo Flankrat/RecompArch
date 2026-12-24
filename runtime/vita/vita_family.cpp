@@ -365,6 +365,7 @@ void RunConsole()
         }
         if (g.card) g.card->Draw(g.kernel->memory, *g.kernel->Sys().graphics, scene);
     };
+    sys.RecoverFiles();
     if (!g.kernel->Load("")) return Tell("The game can't start", g.kernel->Problem());
     g.running = true;
     g.measured = Clock::now();

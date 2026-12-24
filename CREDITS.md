@@ -577,7 +577,7 @@ routine (Copyright (c) 2005, GPL-2.0-or-later, used under GPL-3.0-or-later; comp
 [Moira](https://github.com/dirkwhoffmann/Moira) 990e3d57, `Tests/ThirdParty/UAE/src/newcpu_common.cpp`). The count of legal opcodes was
 compared with [Musashi](https://github.com/kstenerud/Musashi) by Karl Stenerud (MIT). The tests and Musashi aren't part of the repository.
 
-### PlayStation Vita (`runtime/vita/`, `tools/vita/`: homebrew runs)
+### PlayStation Vita (in development, `runtime/vita/`, `tools/vita/`: homebrew runs)
 
 - **[Vita3K](https://github.com/Vita3K/Vita3K)** by the Vita3K team (GPL-2.0-or-later, used here under
   GPL-3.0-or-later): the reference for the PlayStation Vita. Ported files keep its header.

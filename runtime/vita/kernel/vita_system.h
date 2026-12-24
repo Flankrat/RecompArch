@@ -97,6 +97,7 @@ struct VitaKernel::System
     // At the program's end. keep: what is open takes its place, as when the console closes it. Else only the lasting ones: a save that isn't through is
     // thrown away, and what the program had removed for it stays
     void EndFiles(bool keep);
+    void RecoverFiles();                                // before the program starts: what an earlier run kept beside a save that somebody held
     bool Saving() const;                                // is a file being written, or one gone that may be written anew?
     std::function<void(const std::string&)> lost;       // for the player: a save couldn't be written
     bool lostTold = false;
