@@ -336,7 +336,7 @@ def superfx(chip=None, title="RECOMPARCH SUPER FX"):
     return end(r, title, kind=0x15, chip_ram=5)
 
 
-def fxrom(start="write", number=0):
+def fxrom(start="write", number=0, keep=False):
     """Super FX cartridge 2: the 65816 starts the chip from the cartridge's program and runs on there. Once the chip runs with
     RON set the 65816 fetches 0s and 1s from the program (an odd address gives 01, an even one 00, 04, 08 or 0C), so the bytes
     after STA 301F are a sled that means the same either way: pairs 01 20, ORA (20,X) at odd addresses; the held program
@@ -348,7 +348,8 @@ def fxrom(start="write", number=0):
     to the A bus. It starts in the second cycle after 420B is written, so between the two bytes of the next instruction: INC 46
     in the program, INC 04 (a pointer: 0301 holds 11 too) as the chip shows it. So 7E:0046 stays 0 only if that byte was fetched
     when its cycle came. "hdma": the same by HDMA in the first line of a picture: about 12 lines, 360 ORAs, after 420C is written
-    (from_b_bus leaves 37, and 25 pass in a loop before). `number`: which of the eight transfers."""
+    (from_b_bus leaves 37, and 25 pass in a loop before). `number`: which of the eight transfers.
+    `keep`: 7E:0044 is written to the chip's RAM as well (70:0200), so that a save shows it."""
     r = begin()
     here = r.at
     r.to(0xA000).put(0xA0, 0x00, 0xA1, 0x00, 0xFC, 100, 0x00, 0xFD, 0x0A, 0xA0)   # as superfx(): IBT R0/R1 #0; IWT R12 #100, R13 #A00A
@@ -376,6 +377,8 @@ def fxrom(start="write", number=0):
     r.set(0x420C, 0)
     r.put(0xAD, 0x31, 0x30, 0x85, 0x42)                     # LDA 3031 (clears the chip's interrupt), STA 42
     r.put(0xAF, 0x00, 0x01, 0x70, 0x85, 0x40, 0xAF, 0x01, 0x01, 0x70, 0x85, 0x41)       # the sum, as superfx()
+    if keep:
+        r.put(0xA5, 0x44, 0x8F, 0x00, 0x02, 0x70)           # LDA 44, STA 70:0200
     r.put("=blank", 0xAD, 0x12, 0x42, 0x30, "~blank")
     r.set(0x2100, 0x0F), r.set(0x4200, 0x81)
     r.put("=loop", 0xCB, 0xE6, 0x16, 0x80, "~loop")
