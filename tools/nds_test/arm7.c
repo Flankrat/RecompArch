@@ -18,8 +18,15 @@ static void save_write(u32 v)
 }
 #endif
 #if TEST == 9
-static u32 divide(int a, int b)                                               /* the system file's division: quotient, and rest (of a negative number the free file gives it without its sign: left out) */
-{ register int q asm("r0") = a; register int r asm("r1") = b; asm volatile("swi 0x090000" : "+r"(q), "+r"(r) :: "r2", "r3", "r12", "lr", "cc", "memory"); return q * 31 + (a < 0 ? 0 : r); }
+static u32 divide(int a, int b)                                               /* the system file's division: quotient and rest */
+{ register int q asm("r0") = a; register int r asm("r1") = b; asm volatile("swi 0x090000" : "+r"(q), "+r"(r) :: "r2", "r3", "r12", "lr", "cc", "memory"); return q * 31 + r; }
+static u32 divisions(void)
+{
+    u32 s = 0;
+    for (int i = 0; i < 400; i++) s = (s << 5 | s >> 27) ^ divide((i & 1 ? -1 : 1) * (0x1F400000 >> i % 23) + i, (i & 2 ? -1 : 1) * (0xA000 >> i % 13));
+    for (int i = 0; i < 32; i++) s = (s << 5 | s >> 27) ^ divide(-0x7FFFFFFF - 1, (int)(1u << i)) ^ divide(-0x7FFFFFFF - 1, -(int)(1u << i % 31));   /* (the last: by itself) */
+    return s;
+}
 #endif
 void program(void)
 {
@@ -35,9 +42,7 @@ void program(void)
     save_write(v == 0xFFFFFFFF ? 0x1234 : v + 1); SHARED[9] = save_read(); SHARED[7] = 0x38;
 #endif
 #if TEST == 9
-    u32 s = 0;
-    for (int i = 0; i < 400; i++) s = (s << 5 | s >> 27) ^ divide((i & 1 ? -1 : 1) * (0x1F400000 >> i % 23) + i, (i & 2 ? -1 : 1) * (0xA000 >> i % 13));
-    SHARED[8] = s; SHARED[7] = 0x39;
+    SHARED[8] = divisions(); SHARED[7] = 0x39;
 #endif
     u32 last = 0, bad = 0, n = 0;
     SHARED[4] = 0; SHARED[6] = 0; SHARED[0] = 0x37;

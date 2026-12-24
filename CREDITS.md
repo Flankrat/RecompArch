@@ -241,7 +241,8 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `tools/arm/semantics.py` (LDM with writeback and its base register in the list, on ARMv5TE: the moved address stays if the base is the only register or not the last one) | `ARMInterpreter_LoadStore.cpp` (`A_LDM`) (commit 068ef39) | follows: this one behaviour, in code of RecompArch's own |
 
   In that folder with licences of their own: **FreeBIOS** by Gilead Kutnick (BSD-2-Clause,
-  `freebios/drastic_bios_readme.txt`), the free replacement of the console's system calls;
+  `freebios/drastic_bios_readme.txt`), the free replacement of the console's system calls, with its
+  division changed by RecompArch (`freebios/src/bios_common.s`: the rest's sign, and -2147483648);
   **[FatFs](http://elm-chan.org/fsw/ff/)** by ChaN (`fatfs/LICENSE.txt`);
   **[blip-buf](https://code.google.com/archive/p/blip-buf/)** by Shay Green (LGPL-2.1-or-later,
   `blip-buf/license.txt`).
