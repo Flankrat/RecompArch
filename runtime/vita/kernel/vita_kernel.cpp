@@ -258,6 +258,9 @@ void VitaKernel::Undefined(VitaCpu&, uint32_t instruction, uint32_t address)
 void VitaKernel::SystemFunction(VitaCpu& cpu, uint32_t number)
 {
     const GuardPause ours;
+    // A call takes the console time, too. Without this a program that asks for the buttons over and over until one is pressed would have to be
+    // played at many more calls a second than the console manages. (Our own guess of a microsecond; only where somebody plays)
+    if (m_system->pace) cpu.ticks -= (int32_t)kCyclesPerUs;
     PayTime();
     const size_t n = number - m_game.imports[0].number;
     if (!m_game.importCount || n >= m_functions.size()) return Undefined(cpu, number, cpu.r[15]);
