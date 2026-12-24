@@ -5,7 +5,8 @@
 // for its output. The case crashes; then the report's folder, the pipe and the exit code are looked at.
 //   open         a fault on the main thread
 //   thread       a fault on another thread
-//   memory       no memory left (a limit on the process), and nobody catches std::bad_alloc
+//   memory       no memory left at all (a limit on the process): even throwing std::bad_alloc fails then
+//   uncaught     nobody catches a std::bad_alloc, but there is memory left: std::terminate
 //   overflow     calls nested until the stack is used up
 //   loader       another thread holds the loader's lock
 //   loader-own   the crashing thread holds it itself
@@ -129,7 +130,7 @@ static int Crash(const fs::path& dir)
     static GameRelease release{};
     release.gameId = "GTST01", release.name = "USA", release.gameInfo = &info;
     CrashReport_SetGameName(release);   // (after the watcher's start: it learns of it)
-    if (s_case != "closing" && s_case != "memory") Crash_Init();   // (those two: the hub's way, nothing but unhandled faults)
+    if (s_case != "closing" && s_case != "memory" && s_case != "uncaught") Crash_Init();   // (those: the hub's way, nothing but unhandled faults)
     Log_Write(1, "ready");
     if (s_case == "open" || s_case == "details") Fault();
     if (s_case == "thread")
@@ -154,6 +155,7 @@ static int Crash(const fs::path& dir)
             while (void* p = ::operator new(size, std::nothrow)) std::memset(p, 1, size);
         for (;;) *new char[64] = 1;
     }
+    if (s_case == "uncaught") return (new char[(size_t)1 << 62])[0];
     if (s_case == "loader") Elsewhere(HoldLoaderLock), Fault();
     if (s_case == "loader-own") HoldLoaderLock(), Fault();
     if (s_case == "heap") Elsewhere([] { HeapLock(GetProcessHeap()); }), Fault();
@@ -201,30 +203,31 @@ static void Look(const fs::path& root, const char* name, int wanted)
     std::vector<fs::path> reports, others;
     for (auto& e : fs::directory_iterator(dir / "crash_reports")) (e.is_directory() ? reports : others).push_back(e.path());
     std::printf("== %s: %.1f s, code %x, %zu report(s)\n", name, seconds, (unsigned)code, reports.size());
-    CHECK(code == wanted);
+    CHECK(code == wanted || (s_case == "memory" && code == 3));
     CHECK(others.empty());   // (no marker left: the next start says nothing of this session)
     const bool crash = wanted != 0 && wanted != 1;
     CHECK(reports.size() == (crash ? 1u : 0u));
     if (reports.empty()) return;
     const std::string report = ReadAll(reports[0] / "report.txt"), stack = ReadAll(reports[0] / "stack.txt"), dump = ReadAll(reports[0] / "minidump.dmp");
-    const bool ended = s_case == "failfast", memory = s_case == "memory";
+    const bool ended = s_case == "failfast", stopped = s_case == "uncaught", memory = s_case == "memory";
     // (the program could add nothing: a lock its new thread or its memory needs is held for ever, or it crashed again)
     const bool silent = s_case == "heap" || s_case == "loader" || s_case == "loader-own" || s_case == "details";
     std::printf("%s", report.substr(0, report.find("Computer:")).c_str());
-    CHECK(report.find(ended ? "ended with code C0000409" : memory ? "the program stopped: " : s_case == "overflow" ? "exception C00000FD in " : "exception C0000005 in ") != std::string::npos);
+    CHECK(report.find(ended ? "ended with code C0000409" : stopped ? "the program stopped: an unhandled C++ exception: " : memory ? "What happened: " : s_case == "overflow" ? "exception C00000FD in " : "exception C0000005 in ") != std::string::npos);
     CHECK(report.find("the made-up game starts") != std::string::npos);
     CHECK(report.find("Game:          Made-up Game (GTST01 USA, recipe xgtst)") != std::string::npos);
     CHECK(report.find("4711 frames shown") != std::string::npos || ended);
     CHECK(fs::exists(reports[0] / "RecompArch.log") && !fs::exists(reports[0] / "report.part"));
     CHECK(stack.empty() == ended);
     CHECK(ended || stack.find("recomparch_crash_test.exe+") != std::string::npos);
-    CHECK(dump.empty() == (ended || memory));
+    CHECK(memory || dump.empty() == (ended || stopped));
     CHECK(dump.empty() || dump.compare(0, 4, "MDMP") == 0);
     CHECK((report.find("minidump.dmp") != std::string::npos) == !dump.empty());
     if (silent) CHECK(report.find("did not answer any more") != std::string::npos);
-    if (!silent && !ended) CHECK(stack.find("= fn_80012340 made_up") != std::string::npos);
+    // (without memory the program may be able to add its part or not: both are right)
+    if (!silent && !ended && !memory) CHECK(stack.find("= fn_80012340 made_up") != std::string::npos);
     // its own log has the crash as well, when the program could still write
-    if (!silent && !ended) CHECK(ReadAll(reports[0] / "RecompArch.log").find(memory ? "ending abnormally" : "=== crash") != std::string::npos);
+    if (!silent && !ended && !memory) CHECK(ReadAll(reports[0] / "RecompArch.log").find(stopped ? "ending abnormally" : "=== crash") != std::string::npos);
 }
 
 int main(int argc, char** argv)
@@ -236,7 +239,7 @@ int main(int argc, char** argv)
         return Crash(argv[2]);
     }
     const fs::path root = fs::temp_directory_path() / ("recomparch_crash_test_" + std::to_string(GetCurrentProcessId()) + "_" + std::to_string(GetTickCount64()));
-    for (const auto& [name, code] : { std::pair{ "open", 2 }, { "thread", 2 }, { "memory", 3 }, { "overflow", 2 }, { "loader", 2 }, { "loader-own", 2 }, { "heap", 2 },
+    for (const auto& [name, code] : { std::pair{ "open", 2 }, { "thread", 2 }, { "memory", 2 }, { "uncaught", 3 }, { "overflow", 2 }, { "loader", 2 }, { "loader-own", 2 }, { "heap", 2 },
                                       { "details", 2 }, { "closing", 2 }, { "failfast", (int)0xC0000409 }, { "unwatched", 2 }, { "clean", 0 }, { "code1", 1 } })
         if (argc < 2 || std::strcmp(argv[1], name) == 0) Look(root, name, code);
     std::error_code ec;
