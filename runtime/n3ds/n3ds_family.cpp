@@ -525,7 +525,7 @@ void PutSoundStandIn(const std::string& user)
     const auto hash = n3ds::Sha256::Of(&bytes[kHead], kBody);
     std::copy(hash.begin(), hash.end(), &bytes[0x130]);
     fs::create_directories(file.parent_path(), e);
-    std::ofstream(file, std::ios::binary).write((const char*)bytes.data(), (std::streamsize)bytes.size());
+    RecompArch::WriteWhole(PathToUtf8(file), bytes.data(), bytes.size());
 }
 
 // The player's choice; tests can make it with an environment variable
@@ -597,6 +597,11 @@ void RunConsole()
     game.thread = std::this_thread::get_id();
     StartLog();
     const uint32_t scale = ChooseSettings();
+    // What the program saves is written beside the old file and takes its place when it is whole (Azahar's
+    // core/recomparch/saving.h). However this function ends, a save that isn't whole is thrown away then
+    RecompArch::StartSaves(game.user + "unfinished", [](const std::string& text) { Tell("Saving failed", text); });
+    RecompArch::ConsoleTime(std::chrono::microseconds(0));
+    const struct EndOfSaves { ~EndOfSaves() { RecompArch::EndSaves(true); } } end;
     PutSoundStandIn(game.user);
     Core::System& system = Core::System::GetInstance();
     // (whoever ends the process with exit(), as the X library does when its server is gone: the console stops before
@@ -634,18 +639,21 @@ void RunConsole()
         const auto process = system.Kernel().GetCurrentProcess();
         return process && process->status == Kernel::ProcessStatus::Exited;
     };
-    // (told to stop in the middle of a save: the program finishes it first, for two seconds at most)
+    // (told to stop in the middle of a save: the program finishes it first, for two seconds at most. What
+    // counts as finished goes by the console's time: a pause between two halves of a save doesn't make it whole)
     Clock::time_point told{};
     const auto stop = [&]
     {
         if (!game.stopping) return false;
         if (told == Clock::time_point{}) told = Clock::now();
-        return !RecompArch::IsSaving() || Clock::now() - told > std::chrono::seconds(2);
+        return RecompArch::MayStop(Clock::now() - told);
     };
     while (status == Core::System::ResultStatus::Success && !stop() && !ended())
     {
         status = system.RunLoop();
-        if (system.IsPoweredOn()) ticks = system.CoreTiming().GetGlobalTicks();
+        if (!system.IsPoweredOn()) continue;
+        ticks = system.CoreTiming().GetGlobalTicks();
+        RecompArch::ConsoleTime(system.CoreTiming().GetGlobalTimeUs());
     }
     const double seconds = std::chrono::duration<double>(Clock::now() - began).count();
     Say(RA_LOG_INFO, std::format("{} after {:.2f} s of the console's time, {:.2f} s here", game.stopping ? "stopped" : "the program ended",
@@ -661,6 +669,7 @@ void RunConsole()
     }
     if (status != Core::System::ResultStatus::Success && status != Core::System::ResultStatus::ShutdownRequested)
         Tell("The game stopped", Sentence(status, system.GetStatusDetails()));
+    RecompArch::EndSaves(game.stopping);
     system.Shutdown();
 }
 
@@ -791,7 +800,12 @@ int Start(RaGame* game)
         MsgWaitForMultipleObjects(0, nullptr, FALSE, 10, QS_ALLINPUT);
         for (MSG message; PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE);)
         {
-            if (message.message == WM_QUIT) game->stopping = true, game->changed.notify_all();
+            if (message.message == WM_QUIT)
+            {
+                std::lock_guard lock(game->lock);   // (else the console may just be going to sleep, and miss it)
+                game->stopping = true;
+                game->changed.notify_all();
+            }
             TranslateMessage(&message);
             DispatchMessageW(&message);
         }
@@ -816,9 +830,8 @@ RaRunState State(RaGame* game)
     if (!game->running) return RA_STATE_STARTING;
     return game->paused ? RA_STATE_PAUSED : RA_STATE_RUNNING;
 }
-// A program's saves are written when it writes them, so nothing is asked of it: the console is switched off
-// between two of its steps, and not in the middle of a save (RunConsole). (The host ends the process 5 seconds
-// after its own request.)
+// Nothing is asked of the program: the console is switched off between two of its steps, and not in the middle of a
+// save, if that ends soon (RunConsole). (The host ends the process 5 seconds after its own request.)
 int Stop(RaGame* game)
 {
     std::unique_lock lock(game->lock);
