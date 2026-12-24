@@ -54,6 +54,12 @@ class VecSink final : public N3dsSink
 public:
     Bytes b;
     size_t limit = SIZE_MAX;   // fails a write that would go past it (a full disk)
+    uint64_t room = UINT64_MAX, told = 0;   // Begin: how much there is room for, and what it was told
+    bool Begin(uint64_t size) override
+    {
+        told = size;
+        return size <= room;
+    }
     bool Write(const void* data, size_t size) override
     {
         if (b.size() + size > limit) return false;
@@ -307,17 +313,16 @@ Bytes EncryptNcch(const Bytes& plain, const How& how, const NamedKeys& k)
     Counter(e, 1, 0x200, c);
     TestCtr(k1, c, 0, e.data() + 0x200, 0x800);
     Counter(e, 2, exefsAt, c);
-    // the code's place, from the plain ExeFS header
-    uint32_t codeAt = 0, codeSize = 0;
+    // icon and banner with the first key, every other file with the second
+    TestCtr(k1, c, 0, e.data() + exefsAt, exefsSize);
     for (int i = 0; i < 10; i++)
-        if (std::memcmp(plain.data() + exefsAt + 0x10 * i, ".code", 6) == 0)
-        {
-            codeAt = 0x200 + (uint32_t)(plain[exefsAt + 0x10 * i + 8] | plain[exefsAt + 0x10 * i + 9] << 8);
-            codeSize = (uint32_t)(plain[exefsAt + 0x10 * i + 12] | plain[exefsAt + 0x10 * i + 13] << 8);
-        }
-    TestCtr(k1, c, 0, e.data() + exefsAt, codeAt);
-    TestCtr(k2, c, codeAt, e.data() + exefsAt + codeAt, codeSize);
-    TestCtr(k1, c, codeAt + codeSize, e.data() + exefsAt + codeAt + codeSize, exefsSize - codeAt - codeSize);
+    {
+        const uint8_t* entry = plain.data() + exefsAt + 0x10 * i;
+        if (!entry[0] || std::strcmp((const char*)entry, "icon") == 0 || std::strcmp((const char*)entry, "banner") == 0) continue;
+        const uint32_t at = 0x200 + (uint32_t)(entry[8] | entry[9] << 8), size = (uint32_t)(entry[12] | entry[13] << 8);
+        TestCtr(k1, c, at, e.data() + exefsAt + at, size);   // (the first key taken off again)
+        TestCtr(k2, c, at, e.data() + exefsAt + at, size);
+    }
     if (how.romFs)
     {
         const uint32_t at = (uint32_t)(e[0x1B0] | e[0x1B1] << 8) * 0x200, size = (uint32_t)(e[0x1B4] | e[0x1B5] << 8) * 0x200;
@@ -326,6 +331,7 @@ Bytes EncryptNcch(const Bytes& plain, const How& how, const NamedKeys& k)
     }
     return e;
 }
+#endif   // RECOMP_PLAYER_KEYS
 
 Bytes MakeCard(const Bytes& program)
 {
@@ -341,25 +347,28 @@ Bytes MakeCard(const Bytes& program)
 
 // A package: certificates (made-up bytes), a ticket and a TMD with RSA-2048 signature parts, content 0 (the NCCH) and a
 // content 1 (made-up bytes), the title key encrypted with the common key of `commonIndex`
-Bytes MakeCia(const Bytes& ncch, const NamedKeys& k, unsigned commonIndex, bool encrypted, bool contentOnePresent = true)
+// (without player keys only a package that isn't encrypted)
+Bytes MakeCia(const Bytes& ncch, [[maybe_unused]] const NamedKeys& k, unsigned commonIndex, bool encrypted, bool contentOnePresent = true)
 {
     const auto align = [](size_t x) { return (x + 63) & ~(size_t)63; };
     const size_t sig = 4 + 0x100 + 0x3C;
     Bytes certs(0xA00, 0xC3);
     Bytes ticket(sig + 0x164);
     PutBE32(ticket, 0, 0x10004);
+    PutBE64(ticket, sig + 0x9C, kProgramId);
+#if RECOMP_PLAYER_KEYS
     const std::array<uint8_t, 16> titleKey = MadeUp("title key");
     uint8_t enc[16];
     std::memcpy(enc, titleKey.data(), 16);
     uint8_t common[16], iv[16] = {};
     TestScramble(k.at("slot0x3DKeyX").data(), k.at("common" + std::to_string(commonIndex)).data(), k.at("generator").data(), common);
-    PutBE64(ticket, sig + 0x9C, kProgramId);
     std::memcpy(iv, ticket.data() + sig + 0x9C, 8);
     {
         n3ds_crypto::Aes128 aes(common);
         n3ds_crypto::CbcEncrypt(aes, iv, enc, 16);
     }
     std::memcpy(ticket.data() + sig + 0x7F, enc, 16);
+#endif
     ticket[sig + 0xB1] = (uint8_t)commonIndex;
 
     Bytes content1(0x400);
@@ -380,6 +389,7 @@ Bytes MakeCia(const Bytes& ncch, const NamedKeys& k, unsigned commonIndex, bool 
         PutHash(tmd, r + 0x10, contents[i]->data(), contents[i]->size());
         if (i == 1 && !contentOnePresent) continue;
         Bytes c = *contents[i];
+#if RECOMP_PLAYER_KEYS
         if (encrypted)
         {
             uint8_t civ[16] = {};
@@ -387,6 +397,7 @@ Bytes MakeCia(const Bytes& ncch, const NamedKeys& k, unsigned commonIndex, bool 
             n3ds_crypto::Aes128 aes(titleKey.data());
             n3ds_crypto::CbcEncrypt(aes, civ, c.data(), c.size());
         }
+#endif
         data.insert(data.end(), c.begin(), c.end());
     }
     Bytes out(0x2020);
@@ -406,7 +417,15 @@ Bytes MakeCia(const Bytes& ncch, const NamedKeys& k, unsigned commonIndex, bool 
     PutBytes(out, out.size(), data);
     return out;
 }
+// Where the TMD's record of content 0 lies in a package (from its head, as the module finds it)
+size_t CiaRecord(const Bytes& cia)
+{
+    const auto al = [](size_t x) { return (x + 63) & ~(size_t)63; };
+    const auto get32 = [&](size_t at) { return (size_t)cia[at] | (size_t)cia[at + 1] << 8 | (size_t)cia[at + 2] << 16; };
+    return al(0x2020) + al(get32(8)) + al(get32(0xC)) + 4 + 0x100 + 0x3C + 0xC4 + 0x900;
+}
 
+#if RECOMP_PLAYER_KEYS
 N3dsDecrypt Run(const Bytes& file, const NamedKeys& k, const N3dsSeeds& seeds, Bytes* out = nullptr,
                 std::vector<std::string>* names = nullptr)
 {
@@ -541,7 +560,7 @@ void TestNcch()
     less.erase("slot0x25KeyX");   // (not needed by this file: not named)
     CHECK(Run(enc, less, {}, nullptr, &names) == N3dsDecrypt::MissingValues);
     CHECK(names == std::vector<std::string>{ "slot0x1BKeyX" });
-    CHECK(N3dsPlain_DecryptMessage(N3dsDecrypt::MissingValues, names) == "This game needs a value that isn't in your key file: slot0x1BKeyX.");
+    CHECK(N3dsPlain_DecryptMessage(N3dsDecrypt::MissingValues, names) == "Your 3DS key file lacks a value this game needs: slot0x1BKeyX. A decrypted copy of the game works too.");
     less.erase("generator");
     CHECK(Run(enc, less, {}, nullptr, &names) == N3dsDecrypt::MissingValues);
     CHECK(names == (std::vector<std::string>{ "generator", "slot0x1BKeyX" }));
@@ -594,6 +613,38 @@ void TestNcch()
     bad[0x1B4]++;                  // the RomFS one unit longer
     bad.resize(bad.size() + 0x200, 0);
     CHECK(Run(bad, k, {}) == N3dsDecrypt::Damaged);
+    // a part over another: the RomFS moved into the ExeFS
+    bad = enc;
+    Put32(bad, 0x1B0, 0xA00 / 0x200 + 1);
+    CHECK(Run(bad, k, {}) == N3dsDecrypt::Damaged);
+    // an ExeFS file over another one, every hash right: the icon made long enough to reach into the code
+    {
+        How noSeed = how;
+        noSeed.seeded = false;
+        Bytes over = plain;
+        const uint32_t codeOff = (uint32_t)(over[0xA00 + 0x18] | over[0xA00 + 0x19] << 8);   // (.code is the second entry)
+        Put32(over, 0xA00 + 0xC, codeOff + 0x10);
+        PutHash(over, 0xA00 + 0x1E0, over.data() + 0xA00 + 0x200, codeOff + 0x10);
+        PutHash(over, 0x1C0, over.data() + 0xA00, 0x200);
+        CHECK(Run(EncryptNcch(over, noSeed, k), k, {}) == N3dsDecrypt::Damaged);
+        // (one byte short of it: fine, so it is the overlap that is refused)
+        Put32(over, 0xA00 + 0xC, codeOff);
+        PutHash(over, 0xA00 + 0x1E0, over.data() + 0xA00 + 0x200, codeOff);
+        PutHash(over, 0x1C0, over.data() + 0xA00, 0x200);
+        CHECK(Run(EncryptNcch(over, noSeed, k), k, {}) == N3dsDecrypt::Ok);
+    }
+    // the file that gets it is told the size first, once everything was checked; no room: nothing is written
+    {
+        MemSource in(enc);
+        VecSink sink;
+        std::vector<std::string> m;
+        CHECK(N3dsPlain_DecryptFile(in, k, {}, sink, m) == N3dsDecrypt::Ok && sink.told == plain.size());
+        VecSink small;
+        small.room = plain.size() - 1;
+        CHECK(N3dsPlain_DecryptFile(in, k, {}, small, m) == N3dsDecrypt::WriteFailed && small.b.empty() && small.told == plain.size());
+        VecSink unasked;
+        CHECK(N3dsPlain_DecryptFile(in, NamedKeys(), {}, unasked, m) == N3dsDecrypt::MissingValues && unasked.told == 0);
+    }
     // a full disk: WriteFailed, never Ok
     {
         MemSource in(enc);
@@ -740,11 +791,20 @@ void TestKeyFile()
     CHECK(std::string(kb.begin(), kb.end()) == "generator = FF\nslot0x25KeyX = 0A0B\n");
     CHECK(PlayerKey_Check(PlayerKey::N3ds, kb));
     CHECK(!PlayerKey_Parse(PlayerKey::N3ds, "otherKeyY = 0102\n", kb));
+    // other lines may be anything: a heading, a note, an empty value, a name that only starts like one on the list
+    CHECK(PlayerKey_Parse(PlayerKey::N3ds, "\xEF\xBB\xBFslot0x18KeyX=01\r\n[AES]\nnote=text\nempty=\nslot0x25KeyXold=0A\nslot0x25Key=0B\n", kb));
+    CHECK(std::string(kb.begin(), kb.end()) == "slot0x18KeyX = 01\n");
+    // ... but a listed name's value must be one
+    CHECK(!PlayerKey_Parse(PlayerKey::N3ds, "slot0x18KeyX = 01\nslot0x25KeyX = text\n", kb));
     CHECK(!PlayerKey_Parse(PlayerKey::N3ds, "slot0x2CKeyX = 01\nSLOT0X2CKEYX = 02\n", kb));   // twice, different
     CHECK(PlayerKey_Parse(PlayerKey::N3ds, "slot0x2CKeyX = 01\nSLOT0X2CKEYX = 01\n", kb));    // twice, the same
     const fs::path pick = TestFolder() / "pick" / "aes_keys.txt";
     WriteText(pick, "slot0x2CKeyX = 01\nSLOT0X2CKEYX = 02\n");
     CHECK(PlayerKey_ParseMessage(PlayerKey::N3ds, pick).find("slot0x2CKeyX is in the file twice") != std::string::npos);
+    WriteText(pick, "[AES]\nnote=text\nslot0x25KeyX = text\n");
+    CHECK(PlayerKey_ParseMessage(PlayerKey::N3ds, pick) == "Line 3 of the key file isn't \"name = hex digits\".");
+    // (the PSP's own form stays strict)
+    CHECK(!PlayerKey_Parse(PlayerKey::Psp, "[AES]\npsp_a = ff\n", kb));
     WriteText(pick, "dlpKeyY = 01\n");
     CHECK(PlayerKey_ParseMessage(PlayerKey::N3ds, pick) == "That file doesn't hold 3DS keys. It needs a line for each: name = hex digits.");
     // the PSP's row is unchanged by the list (prefix rows keep what starts with the prefix)
@@ -789,8 +849,36 @@ void TestInstall()
     WriteFile(game, plain);
     N3dsOpenResult r = N3dsPlain_Install(game, to, {});
     CHECK(r.what == N3dsOpen::AlreadyPlain && !fs::exists(to));
+    WriteFile(game, MakeCard(plain));
+    CHECK(N3dsPlain_Install(game, to, {}).what == N3dsOpen::AlreadyPlain && !fs::exists(to));
     WriteText(game, "not a game");
     CHECK(N3dsPlain_Install(game, to, {}).what == N3dsOpen::Refused);
+    // a package whose game is readable: unpacked without a key file, in every build, whatever its marks say
+    const auto encrypted = [&] {
+        n3ds::FileSource f(game);
+        return N3dsPlain_IsEncrypted(f);
+    };
+    const auto installs = [&](const Bytes& package, const Bytes& want) {
+        WriteFile(game, package);
+        fs::remove(to, ec);
+        const N3dsOpenResult got = N3dsPlain_Install(game, to, {});
+        return !encrypted() && got.what == N3dsOpen::Plain && got.message.empty() && ReadFile(to) == want && !fs::exists(fs::path(to) += ".part");
+    };
+    CHECK(!PlayerKey_Have(PlayerKey::N3ds));
+    CHECK(installs(MakeCia(plain, MadeUpKeys(), 0, false), plain));
+    Bytes unmarked = plain;   // (a tool that decrypted it and left the header's mark alone)
+    unmarked[0x188 + 7] &= (uint8_t)~4;
+    CHECK(installs(MakeCia(unmarked, MadeUpKeys(), 0, false), unmarked));
+    Bytes marked = MakeCia(plain, MadeUpKeys(), 0, false);   // (... or the package's)
+    PutBE16(marked, CiaRecord(marked) + 6, 1);
+    CHECK(installs(marked, plain));
+    Bytes data = plain;       // (only data, no program: said so, not "damaged")
+    data[0x188 + 5] = 1;
+    WriteFile(game, MakeCia(data, MadeUpKeys(), 0, false));
+    fs::remove(to, ec);
+    r = N3dsPlain_Install(game, to, {});
+    CHECK(r.what == N3dsOpen::Refused && r.message == "This 3DS file holds no game that can be run, only data (a manual or an add-on).");
+    CHECK(!fs::exists(to));
 #if RECOMP_PLAYER_KEYS
     const NamedKeys k = MadeUpKeys();
     const Bytes enc = EncryptNcch(plain, how, k);
@@ -799,9 +887,47 @@ void TestInstall()
         n3ds::FileSource f(game);
         CHECK(N3dsPlain_IsEncrypted(f));
     }
-    // no key file: the prompt
-    r = N3dsPlain_Install(game, to, {});
-    CHECK(r.what == N3dsOpen::AskKeyFile && PlayerKey_IsMissingError(r.message) && !fs::exists(to));
+    // no key file: the prompt, and nothing is made on the disk, not even the folder
+    const fs::path fresh = TestFolder() / "fresh" / "game.cxi";
+    r = N3dsPlain_Install(game, fresh, {});
+    CHECK(r.what == N3dsOpen::AskKeyFile && PlayerKey_IsMissingError(r.message) && r.missing.empty() && !fs::exists(fresh.parent_path()));
+    CHECK(r.message == "This 3DS game is encrypted: the 3DS key file is needed. A decrypted copy of the game works too.");
+    for (bool contentEncrypted : { false, true })
+    {
+        WriteFile(game, MakeCia(enc, k, 0, contentEncrypted));
+        CHECK(encrypted() && PlayerKey_IsMissingError(N3dsPlain_Install(game, fresh, {}).message) && !fs::exists(fresh.parent_path()));
+    }
+    // a game with the all-zero key needs no value, so no key file either
+    {
+        How zero;
+        zero.fixed = true;
+        const Bytes zeroPlain = MakePlain(zero);
+        WriteFile(game, EncryptNcch(zeroPlain, zero, k));
+        CHECK(N3dsPlain_Install(game, to, {}).what == N3dsOpen::Plain && ReadFile(to) == zeroPlain);
+        fs::remove(to, ec);
+    }
+    // the key file as public pages describe it has no generator (names only here, the values made up): it is saved, the
+    // game says by name what is missing, and a decrypted copy still installs
+    {
+        std::string documented;
+        for (const char* name : { "slot0x0DKeyX", "slot0x0DKeyY", "slot0x0DKeyN", "slot0x18KeyX", "slot0x1BKeyX", "slot0x25KeyX", "slot0x2CKeyX", "slot0x2DKeyX",
+                                  "slot0x2DKeyY", "slot0x2DKeyN", "slot0x31KeyX", "slot0x31KeyY", "slot0x31KeyN", "slot0x3DKeyX", "common0", "common1" })
+            documented += std::string(name) + "=" + Hex(MadeUp(name).data(), 16) + "\n";
+        std::string why;
+        KeyBytes some;
+        CHECK(PlayerKey_Parse(PlayerKey::N3ds, documented, some) && PlayerKey_Save(PlayerKey::N3ds, some, why));
+        for (const Bytes& f : { enc, MakeCia(enc, k, 0, true) })
+        {
+            WriteFile(game, f);
+            r = N3dsPlain_Install(game, fresh, {});
+            CHECK(r.what == N3dsOpen::AskKeyFile && r.missing == std::vector<std::string>{ "generator" } && !PlayerKey_IsMissingError(r.message));
+            CHECK(r.message == "Your 3DS key file lacks a value this game needs: generator. A decrypted copy of the game works too.");
+            CHECK(!fs::exists(fresh.parent_path()));
+        }
+        CHECK(installs(MakeCia(plain, k, 0, false), plain));
+        fs::remove(to, ec);
+        WriteFile(game, enc);
+    }
     // a key file without the value this game needs: named, not the "key file is needed" prompt
     NamedKeys less = k;
     less.erase("slot0x25KeyX");
@@ -813,9 +939,21 @@ void TestInstall()
     CHECK(!fs::exists(to) && !fs::exists(fs::path(to) += ".part"));
     // the whole key file: the plain .cxi, the same bytes, nothing beside it
     CHECK(PlayerKey_Parse(PlayerKey::N3ds, KeyText(k), kb) && PlayerKey_Save(PlayerKey::N3ds, kb, error));
+    // (something of the player's that has the .part name already isn't taken away)
+    fs::create_directories(fs::path(to) += ".part");
+    CHECK(N3dsPlain_Install(game, to, {}).what == N3dsOpen::Refused && fs::is_directory(fs::path(to) += ".part"));
+    fs::remove(fs::path(to) += ".part", ec);
     r = N3dsPlain_Install(game, to, {});
     CHECK(r.what == N3dsOpen::Plain && r.message.empty());
     CHECK(ReadFile(to) == plain && !fs::exists(fs::path(to) += ".part"));
+    // every hash right and still no program the loader takes (an address off its page): written, read back, taken away again
+    Bytes odd = plain;
+    Put32(odd, 0x200 + 0x10, 0x00100001);
+    PutHash(odd, 0x160, odd.data() + 0x200, 0x400);
+    WriteFile(game, EncryptNcch(odd, how, k));
+    fs::remove(to, ec);
+    r = N3dsPlain_Install(game, to, {});
+    CHECK(r.what == N3dsOpen::Damaged && !fs::exists(to) && !fs::exists(fs::path(to) += ".part"));
     // a package and a card image the same way
     WriteFile(game, MakeCia(enc, k, 0, true));
     fs::remove(to, ec);
@@ -846,8 +984,8 @@ void TestInstall()
     r = N3dsPlain_Install(game, to, { db });
     CHECK(r.what == N3dsOpen::AskKeyFile && r.missing.size() == 3 && !fs::exists(to));
 #else
-    // without player keys: refused with the neutral sentence, nothing asked for, nothing written
-    WriteFile(game, plain);
+    // without player keys: an encrypted game is refused with the neutral sentence, nothing asked for, nothing written
+    fs::remove(to, ec);
     Bytes enc = plain;
     enc[0x188 + 7] &= (uint8_t)~4;
     enc[0x200 + 0x10] ^= 1;   // (a hash no longer fits: the loader calls it encrypted)
@@ -856,6 +994,17 @@ void TestInstall()
     CHECK(r.what == N3dsOpen::Refused && !PlayerKey_IsMissingError(r.message) && !fs::exists(to));
     CHECK(r.message == "This 3DS game is encrypted, which this version of the program doesn't read.");
     CHECK(!PlayerKey_Supported());
+    WriteFile(game, MakeCia(enc, MadeUpKeys(), 0, false));   // the same in a package, and a package encrypted itself
+    CHECK(encrypted());
+    r = N3dsPlain_Install(game, to, {});
+    CHECK(r.what == N3dsOpen::Refused && !fs::exists(to) && r.message == "This 3DS game is encrypted, which this version of the program doesn't read.");
+    Bytes locked = MakeCia(plain, MadeUpKeys(), 0, false);
+    PutBE16(locked, CiaRecord(locked) + 6, 1);
+    for (size_t i = locked.size() - 0x400 - plain.size(); i < locked.size(); i++) locked[i] ^= 0x5C;   // (stands for the encryption)
+    WriteFile(game, locked);
+    CHECK(encrypted());
+    r = N3dsPlain_Install(game, to, {});
+    CHECK(r.what == N3dsOpen::Refused && !fs::exists(to) && r.message == "This 3DS game is encrypted, which this version of the program doesn't read.");
     MemSource in(enc);
     VecSink sink;
     std::vector<std::string> m;

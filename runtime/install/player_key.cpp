@@ -182,6 +182,28 @@ static std::string KeptName(const PlayerKeyInfo& info, const std::string& name)
     return info.prefix && name.compare(0, length, info.prefix) == 0 ? name : std::string();
 }
 
+// A names row's text with every other line left empty (so the line numbers stay), before any value is judged: the files
+// players have for these hold more than such values ("[AES]", "note=text"), and none of that is a mistake.
+static std::string ListedLines(const PlayerKeyInfo& info, const std::string& text)
+{
+    std::string out;
+    out.reserve(text.size() + 1);   // (no copies left behind by growing)
+    for (size_t at = 0; at < text.size();)
+    {
+        const size_t end = std::min(text.find('\n', at), text.size()), eq = text.find('=', at);
+        if (eq < end)
+        {
+            size_t a = at == 0 && text.compare(0, 3, "\xEF\xBB\xBF") == 0 ? 3 : at, b = eq;
+            while (a < b && std::isspace((unsigned char)text[a])) a++;
+            while (b > a && std::isspace((unsigned char)text[b - 1])) b--;
+            if (!KeptName(info, text.substr(a, b - a)).empty()) out.append(text, at, end - at);
+        }
+        out += '\n';
+        at = end + 1;
+    }
+    return out;
+}
+
 // A named key file's text -> its fixed form in out: only the lines KeptName keeps, sorted by that name, "<name> = <HEX>\n"
 // each (the hex in capitals, nothing else). False with a sentence for the player when the text isn't "name = hex" lines,
 // none of them is kept, or one name is there twice (in two letter cases) with different digits. Every copy of a value
@@ -190,7 +212,14 @@ static bool ParseNamedRow(const PlayerKeyInfo& info, const std::string& text, Ke
 {
     out.clear();
     NamedKeys keys;
-    if (!PlayerKey_ParseNamed(text, keys, error)) return false;
+    if (info.names)
+    {
+        std::string listed = ListedLines(info, text);
+        const bool ok = listed.find('=') == std::string::npos || PlayerKey_ParseNamed(listed, keys, error);   // (none: below)
+        PlayerKey_Wipe(listed.data(), listed.size());
+        if (!ok) return false;
+    }
+    else if (!PlayerKey_ParseNamed(text, keys, error)) return false;
     std::map<std::string, const std::vector<uint8_t>*> kept;   // (pointers into keys: no copy of a value)
     size_t length = 0;
     for (auto& [name, value] : keys)

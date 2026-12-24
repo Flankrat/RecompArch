@@ -13,8 +13,11 @@
 // The game is the check: the file's own SHA-256 hashes of its extended header, ExeFS, code and RomFS must match after
 // decrypting (wrong values or a damaged file: "These values don't open this game"). Nothing here is stored but the plain
 // .cxi; values are read, used and wiped.
-// "Is it encrypted" works in every build; the decryption only with RECOMP_PLAYER_KEYS (n3ds_crypto.cpp isn't built and
-// N3dsPlain_Install refuses with the neutral sentence).
+// A decrypted game never needs the key file: a readable .cxi or card image is taken as it is, and a package whose game is
+// readable is unpacked, in every build. "Is it encrypted" works in every build too; the decryption only with
+// RECOMP_PLAYER_KEYS (without it n3ds_crypto.cpp isn't built and N3dsPlain_Install refuses with the neutral sentence).
+// The key file must hold every value a game needs. The scrambler's constant (generator) is missing from many 3DS key files:
+// it is asked for by name like any other, never worked out and never built in.
 #pragma once
 #ifndef RECOMP_PLAYER_KEYS
 #define RECOMP_PLAYER_KEYS 1   // CMake sets it; on by default as in player_key.h
@@ -46,10 +49,12 @@ class N3dsSink
 {
 public:
     virtual ~N3dsSink() = default;
+    // Once before the first Write, when everything has been checked: how many bytes will come (false: no room for them)
+    virtual bool Begin(uint64_t size) { (void)size; return true; }
     virtual bool Write(const void* data, size_t size) = 0;
 };
 
-// Whether the file's game is encrypted (from its headers: the loader's own answer, LoadStatus::Encrypted or Package)
+// Whether the file's game is encrypted (the loader's own answer, LoadStatus::Encrypted; for a package its content's)
 bool N3dsPlain_IsEncrypted(n3ds::ByteSource& file);
 
 enum class N3dsDecrypt
@@ -61,6 +66,8 @@ enum class N3dsDecrypt
     WrongValues,     // the values don't open it (or the file is damaged: the two can't be told apart)
     Damaged,         // its headers contradict themselves or lie outside the file
     NotSupported,    // a program without player keys; or a system title's fixed key
+    NotAGame,        // a package that holds only data (a manual, an add-on)
+    ReadFailed,      // the game's file couldn't be read to its end
     WriteFailed,
 };
 // One NCCH (a .cxi, a card image's partition, a package's content) at [offset, offset + size) of in.
@@ -69,7 +76,7 @@ N3dsDecrypt N3dsPlain_DecryptNcch(n3ds::ByteSource& in, uint64_t offset, uint64_
 // A whole file: .cxi, .cci/.3ds (first partition) or .cia (main content); the sink gets the plain .cxi
 N3dsDecrypt N3dsPlain_DecryptFile(n3ds::ByteSource& in, const NamedKeys& keys, const N3dsSeeds& seeds, N3dsSink& out,
                                   std::vector<std::string>& missing);
-// "This game needs values that aren't in your key file: a, b." / "These values don't open this game: ..." (no value)
+// "Your 3DS key file lacks values this game needs: a, b. A decrypted copy ..." / "These values don't open this game: ..." (no value)
 std::string N3dsPlain_DecryptMessage(N3dsDecrypt result, const std::vector<std::string>& missing);
 // Every name the decryption knows, with its size (all 16 bytes), for the setup screen and the tests (no values)
 std::vector<std::pair<std::string, size_t>> N3dsPlain_KeyNames();
@@ -81,7 +88,8 @@ enum class N3dsOpen
 {
     Plain,         // `to` holds the plain .cxi (checked again by the loader)
     AlreadyPlain,  // nothing written: the loader takes the game file itself
-    AskKeyFile,    // encrypted and not opened: the key prompt for the 3DS key file; message says why (missing names)
+    AskKeyFile,    // encrypted and not opened: the key prompt for the 3DS key file; message says why (missing names, or
+                   // that there is no key file yet). Never for a game that is readable already
     AskSeed,       // the game needs its seed: message says so (a seeddb.bin holding it)
     Refused,       // not a 3DS file, a program without player keys, or a system title
     Damaged,

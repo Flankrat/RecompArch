@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <memory>
 
 namespace fs = std::filesystem;
@@ -94,7 +95,9 @@ bool N3dsPlain_ReadSeedDb(const fs::path& file, N3dsSeeds& seeds)
     if (!fs::is_regular_file(file, ec) || fs::is_symlink(file, ec)) return false;
     const uintmax_t size = fs::file_size(file, ec);
     if (ec || size < 16 || size > (1u << 20)) return false;
-    std::ifstream f(file, std::ios::binary);
+    std::ifstream f;
+    f.rdbuf()->pubsetbuf(nullptr, 0);   // (no buffer of its own, where a copy of the seeds would stay)
+    f.open(file, std::ios::binary);
     std::vector<uint8_t> b((size_t)size);
     if (!f.read((char*)b.data(), (std::streamsize)b.size())) return false;
     const bool ok = N3dsPlain_ParseSeedDb(b, seeds);
@@ -108,12 +111,8 @@ void N3dsPlain_WipeSeeds(N3dsSeeds& seeds)
     seeds.clear();
 }
 
-bool N3dsPlain_IsEncrypted(n3ds::ByteSource& file)
-{
-    n3ds::Program p;
-    const n3ds::LoadStatus s = n3ds::Load(file, p).status;
-    return s == n3ds::LoadStatus::Encrypted || s == n3ds::LoadStatus::Package;
-}
+// (a decrypted game file, or a package of one, never needs the key file)
+static constexpr const char* kDecryptedCopy = " A decrypted copy of the game works too.";
 
 std::string N3dsPlain_DecryptMessage(N3dsDecrypt result, const std::vector<std::string>& missing)
 {
@@ -122,17 +121,137 @@ std::string N3dsPlain_DecryptMessage(N3dsDecrypt result, const std::vector<std::
     switch (result)
     {
     case N3dsDecrypt::MissingValues:
-        return (missing.size() == 1 ? "This game needs a value that isn't in your key file: "
-                                    : "This game needs values that aren't in your key file: ") + names + ".";
+        return (missing.size() == 1 ? "Your 3DS key file lacks a value this game needs: "
+                                    : "Your 3DS key file lacks values this game needs: ") + names + "." + kDecryptedCopy;
     case N3dsDecrypt::WrongValues:
         return "These values don't open this game: " + names + ". One of them is wrong, or the game's file is damaged.";
     case N3dsDecrypt::NeedsSeed:
         return "This 3DS game also needs its seed: a seeddb.bin that holds it, in the keys folder or beside the game.";
     case N3dsDecrypt::Damaged: return "This 3DS game file is damaged.";
     case N3dsDecrypt::NotSupported: return "This 3DS file is encrypted, which this version of the program doesn't read.";
+    case N3dsDecrypt::NotAGame: return "This 3DS file holds no game that can be run, only data (a manual or an add-on).";
+    case N3dsDecrypt::ReadFailed: return "The game's file couldn't be read to its end.";
     case N3dsDecrypt::WriteFailed: return "The readable copy of the game couldn't be written.";
     default: return "";
     }
+}
+
+namespace
+{
+// The NCCH's bytes [0, size) to out, the first 0x200 from header (if given), the rest through decrypt (if given: it gets
+// each piece with its place in the NCCH)
+N3dsDecrypt WriteAll(n3ds::ByteSource& in, const uint8_t* header, uint64_t size, N3dsSink& out,
+                     const std::function<void(uint64_t, uint8_t*, size_t)>& decrypt = {})
+{
+    if (!out.Begin(size)) return N3dsDecrypt::WriteFailed;
+    if (header && !out.Write(header, 0x200)) return N3dsDecrypt::WriteFailed;
+    std::vector<uint8_t> b;
+    for (uint64_t pos = header ? 0x200 : 0; pos < size;)
+    {
+        const size_t take = (size_t)std::min<uint64_t>(size - pos, kChunk);
+        b.resize(take);
+        if (!in.Read(pos, b.data(), take)) return N3dsDecrypt::ReadFailed;
+        if (decrypt) decrypt(pos, b.data(), take);
+        if (!out.Write(b.data(), take)) return N3dsDecrypt::WriteFailed;
+        pos += take;
+    }
+    return N3dsDecrypt::Ok;
+}
+
+// The size of a ticket's or TMD's signature part (type, signature, padding), 0 for an unknown type
+uint64_t SignatureSize(uint32_t type)
+{
+    switch (type)
+    {
+    case 0x10000: case 0x10003: return 4 + 0x200 + 0x3C;   // RSA-4096
+    case 0x10001: case 0x10004: return 4 + 0x100 + 0x3C;   // RSA-2048
+    case 0x10002: case 0x10005: return 4 + 0x3C + 0x40;    // ECDSA
+    default: return 0;
+    }
+}
+uint64_t Align64(uint64_t x) { return (x + 63) & ~(uint64_t)63; }
+
+bool ReadPart(n3ds::ByteSource& in, uint64_t at, uint64_t size, uint64_t limit, std::vector<uint8_t>& out)
+{
+    if (size > limit || at > in.Size() || size > in.Size() - at) return false;
+    out.resize((size_t)size);
+    return in.Read(at, out.data(), out.size());
+}
+
+// A package's main content (index 0), and what its ticket says about the key it is encrypted with
+struct CiaContent
+{
+    uint64_t at = 0, size = 0;   // in the package's file
+    bool encrypted = false;
+    unsigned commonIndex = 0;
+    uint8_t titleKey[16] = {}, titleId[8] = {};   // (the title key as the ticket holds it: encrypted)
+};
+bool FindCiaContent(n3ds::ByteSource& in, CiaContent& c)
+{
+    std::vector<uint8_t> head, ticket, tmd;
+    if (!ReadPart(in, 0, 0x2020, 0x2020, head) || U32(head.data()) != 0x2020) return false;
+    const uint64_t certs = Align64(0x2020), tik = certs + Align64(U32(&head[8])), tmdAt = tik + Align64(U32(&head[0xC]));
+    const uint64_t contentsAt = tmdAt + Align64(U32(&head[0x10])), contents = U64(&head[0x18]);
+    if (contentsAt > in.Size() || contents > in.Size() - contentsAt) return false;
+    if (!ReadPart(in, tmdAt, U32(&head[0x10]), 4 << 20, tmd)) return false;
+
+    // The TMD: the contents, in their order in the package (only those its index bitmap says are there)
+    if (tmd.size() < 4) return false;
+    const uint64_t ms = SignatureSize(BE32(tmd.data()));
+    if (!ms || tmd.size() < ms + 0xC4 + 0x900) return false;
+    const uint32_t count = BE16(tmd.data() + ms + 0x9E);
+    const uint64_t records = ms + 0xC4 + 0x900;
+    if (count == 0 || (tmd.size() - records) / 0x30 < count) return false;
+    uint64_t pos = 0;
+    bool found = false;
+    uint16_t type = 0;
+    for (uint32_t i = 0; i < count; i++)
+    {
+        const uint8_t* r = tmd.data() + records + 0x30 * (size_t)i;
+        const uint16_t index = BE16(r + 4);
+        const uint64_t sz = BE64(r + 8);
+        if (!(head[0x20 + index / 8] & (0x80 >> (index % 8)))) continue;   // not in this package
+        if (sz > contents - pos) return false;
+        if (index == 0 && !found)
+        {
+            found = true;
+            c.at = contentsAt + pos;
+            c.size = sz;
+            type = BE16(r + 6);
+        }
+        pos += sz;
+    }
+    if (!found) return false;   // no main content
+
+    // A content that starts as an NCCH does is readable, whatever its record says (a decrypted copy may keep the mark)
+    uint8_t magic[4];
+    const bool readable = c.size >= 0x200 && in.Read(c.at + 0x100, magic, 4) && std::memcmp(magic, "NCCH", 4) == 0;
+    c.encrypted = (type & 1) && !readable;
+    if (!c.encrypted) return true;   // (its ticket doesn't matter)
+
+    // The ticket: title key (encrypted), title ID, which common key
+    if (!ReadPart(in, tik, U32(&head[0xC]), 1 << 20, ticket) || ticket.size() < 4) return false;
+    const uint64_t ts = SignatureSize(BE32(ticket.data()));
+    if (!ts || ticket.size() < ts + 0xB2) return false;
+    const uint8_t* td = ticket.data() + ts;
+    c.commonIndex = td[0xB1];
+    if (c.commonIndex >= 6) return false;
+    std::memcpy(c.titleKey, td + 0x7F, 16);
+    std::memcpy(c.titleId, td + 0x9C, 8);
+    return true;
+}
+}   // namespace
+
+bool N3dsPlain_IsEncrypted(n3ds::ByteSource& file)
+{
+    n3ds::Program p, inside;
+    const n3ds::LoadStatus s = n3ds::Load(file, p).status;
+    if (s != n3ds::LoadStatus::Package) return s == n3ds::LoadStatus::Encrypted;
+    CiaContent c;
+    if (!FindCiaContent(file, c)) return false;   // (damaged)
+    if (c.encrypted) return true;
+    SubSource content(file, c.at, c.size);
+    return n3ds::Load(content, inside).status == n3ds::LoadStatus::Encrypted;
 }
 
 #if RECOMP_PLAYER_KEYS
@@ -226,24 +345,6 @@ bool RangeMatches(n3ds::ByteSource& in, const std::vector<Region>& regions, uint
     return std::memcmp(d.data(), want, 32) == 0;
 }
 
-// The NCCH's bytes [0, size) to out, the first 0x200 from header, the rest decrypted by regions
-bool WriteAll(n3ds::ByteSource& in, const std::vector<Region>& regions, const uint8_t* header, uint64_t size, N3dsSink& out)
-{
-    if (header && !out.Write(header, 0x200)) return false;
-    std::vector<uint8_t> b;
-    for (uint64_t pos = header ? 0x200 : 0; pos < size;)
-    {
-        const size_t take = (size_t)std::min<uint64_t>(size - pos, kChunk);
-        b.resize(take);
-        if (!in.Read(pos, b.data(), take)) return false;
-        Apply(regions, pos, b.data(), take);
-        if (!out.Write(b.data(), take)) return false;
-        pos += take;
-    }
-    n3ds_crypto::Wipe(b.data(), b.size());
-    return true;
-}
-
 struct Range
 {
     uint64_t off, size;
@@ -279,19 +380,20 @@ N3dsDecrypt N3dsPlain_DecryptNcch(n3ds::ByteSource& src, uint64_t offset, uint64
     if ((exefs.size && exefs.size < 0x200) || exefsHashed > exefs.size || romfsHashed > romfs.size) return N3dsDecrypt::Damaged;
     const uint16_t version = U16(h + 0x112);
     if (version > 2) return N3dsDecrypt::Damaged;
-    const char* second;
+    const char* secondName;
     switch (flags[3])
     {
-    case 0x00: second = kSlot2C; break;
-    case 0x01: second = kSlot25; break;
-    case 0x0A: second = kSlot18; break;
-    case 0x0B: second = kSlot1B; break;
+    case 0x00: secondName = kSlot2C; break;
+    case 0x01: secondName = kSlot25; break;
+    case 0x0A: secondName = kSlot18; break;
+    case 0x0B: secondName = kSlot1B; break;
     default: return N3dsDecrypt::Damaged;
     }
     const bool fixed = flags[7] & 1, seeded = flags[7] & 0x20;
     const uint64_t programId = U64(h + 0x118);
 
-    // The two normal keys: the first for the extended header and the ExeFS header, the second for the code and RomFS
+    // The two normal keys: the first for the extended header, the ExeFS header, icon and banner, the second for the ExeFS's
+    // other files (the code first of all) and the RomFS
     uint8_t key1[16] = {}, key2[16] = {};
     std::vector<std::string> names;   // what the keys were made of, to name if they don't open it
     if (fixed)
@@ -303,7 +405,7 @@ N3dsDecrypt N3dsPlain_DecryptNcch(n3ds::ByteSource& src, uint64_t offset, uint64
     {
         const uint8_t* c = Value(keys, kGenerator, missing);
         const uint8_t* x1 = Value(keys, kSlot2C, missing);
-        const uint8_t* x2 = Value(keys, second, missing);
+        const uint8_t* x2 = Value(keys, secondName, missing);
         if (!missing.empty()) return N3dsDecrypt::MissingValues;
         uint8_t y2[16];
         std::memcpy(y2, h, 16);   // key Y: the first 16 bytes of the header's signature
@@ -321,15 +423,16 @@ N3dsDecrypt N3dsPlain_DecryptNcch(n3ds::ByteSource& src, uint64_t offset, uint64
             uint8_t both[32];
             std::memcpy(both, h, 16);
             std::memcpy(both + 16, it->second.data(), 16);
-            const n3ds::Sha256::Digest y = n3ds::Sha256::Of(both, sizeof both);
+            n3ds::Sha256::Digest y = n3ds::Sha256::Of(both, sizeof both);
             n3ds_crypto::Wipe(both, sizeof both);
             std::memcpy(y2, y.data(), 16);
+            n3ds_crypto::Wipe(y.data(), y.size());
         }
         n3ds_crypto::Scramble(x1, h, c, key1);
         n3ds_crypto::Scramble(x2, y2, c, key2);
         n3ds_crypto::Wipe(y2, sizeof y2);
         names = { kGenerator, kSlot2C };
-        if (second != kSlot2C) names.push_back(second);
+        if (secondName != kSlot2C) names.push_back(secondName);
     }
     Aes128 aes1(key1), aes2(key2);
     n3ds_crypto::Wipe(key1, sizeof key1);
@@ -368,13 +471,13 @@ N3dsDecrypt N3dsPlain_DecryptNcch(n3ds::ByteSource& src, uint64_t offset, uint64
     add(exheader.off, exheader.end(), aes1, 1, exheader.off);
     if (exheader.size && !RangeMatches(in, regions, 0x200, 0x400, h + 0x160)) return wrong(first);   // (first: the cheapest check)
 
-    // The ExeFS header first (its own key), then its files: the code with the second key, the others with the first
+    // The ExeFS header first (the first key), then its files: icon and banner with the first key, the others with the second
     std::vector<uint8_t> exefsHeader(0x200);
     struct File
     {
         Range at;
         const uint8_t* hash;
-        bool code;
+        bool second;   // which key
     };
     std::vector<File> files;
     if (exefs.size)
@@ -394,19 +497,20 @@ N3dsDecrypt N3dsPlain_DecryptNcch(n3ds::ByteSource& src, uint64_t offset, uint64
             const uint32_t off = U32(e + 8), sz = U32(e + 12);
             if (sz == 0) continue;
             if (0x200ull + off + sz > exefs.size) return wrong(first);   // (the first key didn't open it, or it is damaged)
-            files.push_back({ { exefs.off + 0x200 + off, sz }, exefsHeader.data() + 0x1E0 - 0x20 * i, std::memcmp(e, ".code\0\0", 8) == 0 });
+            const bool firstKey = std::memcmp(e, "icon\0\0\0", 8) == 0 || std::memcmp(e, "banner\0", 8) == 0;
+            files.push_back({ { exefs.off + 0x200 + off, sz }, exefsHeader.data() + 0x1E0 - 0x20 * i, !firstKey });
         }
-        // the code's stretch with the second key, around it the first
+        // the stretches of the second key's files, around them the first key
         uint64_t pos = exefs.off;
-        std::vector<File> code;
+        std::vector<File> second;
         for (const File& f : files)
-            if (f.code) code.push_back(f);
-        std::sort(code.begin(), code.end(), [](const File& a, const File& b) { return a.at.off < b.at.off; });
-        for (const File& f : code)
+            if (f.second) second.push_back(f);
+        std::sort(second.begin(), second.end(), [](const File& a, const File& b) { return a.at.off < b.at.off; });
+        for (const File& f : second)
         {
             for (const File& g : files)
-                if (!g.code && Overlap(f.at, g.at)) return N3dsDecrypt::Damaged;   // a file both ways: no file is
-            if (f.at.off < pos) return N3dsDecrypt::Damaged;                          // (two code entries over each other)
+                if (!g.second && Overlap(f.at, g.at)) return N3dsDecrypt::Damaged;   // a file both ways: no file is
+            if (f.at.off < pos) return N3dsDecrypt::Damaged;                          // (two of them over each other)
             add(pos, f.at.off, aes1, 2, exefs.off);
             add(f.at.off, f.at.end(), aes2, 2, exefs.off);
             pos = f.at.end();
@@ -419,124 +523,80 @@ N3dsDecrypt N3dsPlain_DecryptNcch(n3ds::ByteSource& src, uint64_t offset, uint64
     if (exheader.size && !RangeMatches(in, regions, 0x200, 0x400, h + 0x160)) return wrong(first);
     if (exefs.size && exefsHashed && !RangeMatches(in, regions, exefs.off, exefsHashed, h + 0x1C0)) return wrong(first);
     for (const File& f : files)
-        if (!RangeMatches(in, regions, f.at.off, f.at.size, f.hash)) return wrong(f.code ? names : first);
+        if (!RangeMatches(in, regions, f.at.off, f.at.size, f.hash)) return wrong(f.second ? names : first);
     if (romfs.size && romfsHashed && !RangeMatches(in, regions, romfs.off, romfsHashed, h + 0x1E0)) return wrong(names);
 
     // Readable: marked so (no crypto method, no fixed key, no seed), then written out
     flags[3] = 0;
     flags[7] = (uint8_t)((flags[7] & ~0x21) | 0x04);
-    return WriteAll(in, regions, h, ncch, out) ? N3dsDecrypt::Ok : N3dsDecrypt::WriteFailed;
+    return WriteAll(in, h, ncch, out, [&](uint64_t pos, uint8_t* b, size_t n) { Apply(regions, pos, b, n); });
 }
+
+#else   // a program without player keys: nothing is decrypted
+
+N3dsDecrypt N3dsPlain_DecryptNcch(n3ds::ByteSource&, uint64_t, uint64_t, const NamedKeys&, const N3dsSeeds&, N3dsSink&,
+                                  std::vector<std::string>& missing)
+{
+    missing.clear();
+    return N3dsDecrypt::NotSupported;
+}
+#endif
 
 namespace
 {
-// The size of a ticket's or TMD's signature part (type, signature, padding), 0 for an unknown type
-uint64_t SignatureSize(uint32_t type)
-{
-    switch (type)
-    {
-    case 0x10000: case 0x10003: return 4 + 0x200 + 0x3C;   // RSA-4096
-    case 0x10001: case 0x10004: return 4 + 0x100 + 0x3C;   // RSA-2048
-    case 0x10002: case 0x10005: return 4 + 0x3C + 0x40;    // ECDSA
-    default: return 0;
-    }
-}
-uint64_t Align64(uint64_t x) { return (x + 63) & ~(uint64_t)63; }
-
-bool ReadPart(n3ds::ByteSource& in, uint64_t at, uint64_t size, uint64_t limit, std::vector<uint8_t>& out)
-{
-    if (size > limit || at > in.Size() || size > in.Size() - at) return false;
-    out.resize((size_t)size);
-    return in.Read(at, out.data(), out.size());
-}
-
+// (in every build: a package whose game is readable already needs no key)
 N3dsDecrypt DecryptCia(n3ds::ByteSource& in, const NamedKeys& keys, const N3dsSeeds& seeds, N3dsSink& out,
                        std::vector<std::string>& missing)
 {
-    std::vector<uint8_t> head, ticket, tmd;
-    if (!ReadPart(in, 0, 0x2020, 0x2020, head) || U32(head.data()) != 0x2020) return N3dsDecrypt::Damaged;
-    const uint64_t certs = Align64(0x2020), tik = certs + Align64(U32(&head[8])), tmdAt = tik + Align64(U32(&head[0xC]));
-    const uint64_t contentsAt = tmdAt + Align64(U32(&head[0x10])), contents = U64(&head[0x18]);
-    if (contentsAt > in.Size() || contents > in.Size() - contentsAt) return N3dsDecrypt::Damaged;
-    if (!ReadPart(in, tik, U32(&head[0xC]), 1 << 20, ticket) || !ReadPart(in, tmdAt, U32(&head[0x10]), 4 << 20, tmd))
-        return N3dsDecrypt::Damaged;
-
-    // The ticket: title key (encrypted), title ID, which common key
-    if (ticket.size() < 4) return N3dsDecrypt::Damaged;
-    const uint64_t ts = SignatureSize(BE32(ticket.data()));
-    if (!ts || ticket.size() < ts + 0xB2) return N3dsDecrypt::Damaged;
-    const uint8_t* td = ticket.data() + ts;
-    const unsigned commonIndex = td[0xB1];
-    if (commonIndex >= 6) return N3dsDecrypt::Damaged;
-
-    // The TMD: the contents, in their order in the package (only those its index bitmap says are there)
-    if (tmd.size() < 4) return N3dsDecrypt::Damaged;
-    const uint64_t ms = SignatureSize(BE32(tmd.data()));
-    if (!ms || tmd.size() < ms + 0xC4 + 0x900) return N3dsDecrypt::Damaged;
-    const uint32_t count = BE16(tmd.data() + ms + 0x9E);
-    const uint64_t records = ms + 0xC4 + 0x900;
-    if (count == 0 || (tmd.size() - records) / 0x30 < count) return N3dsDecrypt::Damaged;
-    uint64_t pos = 0, at = 0, csize = 0;
-    int found = -1;
-    uint16_t type = 0;
-    for (uint32_t i = 0; i < count; i++)
-    {
-        const uint8_t* r = tmd.data() + records + 0x30 * (size_t)i;
-        const uint16_t index = BE16(r + 4);
-        const uint64_t sz = BE64(r + 8);
-        if (!(head[0x20 + index / 8] & (0x80 >> (index % 8)))) continue;   // not in this package
-        if (sz > contents - pos) return N3dsDecrypt::Damaged;
-        if (index == 0 && found < 0)
-        {
-            found = (int)i;
-            at = pos;
-            csize = sz;
-            type = BE16(r + 6);
-        }
-        pos += sz;
-    }
-    if (found < 0) return N3dsDecrypt::Damaged;   // no main content
-
+    CiaContent c;
+    if (!FindCiaContent(in, c)) return N3dsDecrypt::Damaged;
     std::unique_ptr<n3ds::ByteSource> content;
-    std::vector<std::string> names;
-    if (type & 1)
+    if (!c.encrypted)
+        content = std::make_unique<SubSource>(in, c.at, c.size);
+    else
     {
+#if RECOMP_PLAYER_KEYS
         // the title key: with the common key (slot 0x3D's key X, this index's key Y), CBC with the title ID as IV
-        const uint8_t* c = Value(keys, kGenerator, missing);
+        const uint8_t* g = Value(keys, kGenerator, missing);
         const uint8_t* x = Value(keys, kSlot3D, missing);
-        const uint8_t* y = Value(keys, kCommon[commonIndex], missing);
+        const uint8_t* y = Value(keys, kCommon[c.commonIndex], missing);
         if (!missing.empty()) return N3dsDecrypt::MissingValues;
-        if (csize % 16) return N3dsDecrypt::Damaged;
-        uint8_t common[16], titleKey[16], iv[16] = {};
-        n3ds_crypto::Scramble(x, y, c, common);
-        std::memcpy(titleKey, td + 0x7F, 16);
-        std::memcpy(iv, td + 0x9C, 8);
+        if (c.size % 16) return N3dsDecrypt::Damaged;
+        uint8_t common[16], iv[16] = {};
+        n3ds_crypto::Scramble(x, y, g, common);
+        std::memcpy(iv, c.titleId, 8);
         {
             Aes128 aes(common);
-            n3ds_crypto::CbcDecrypt(aes, iv, titleKey, 16);
+            n3ds_crypto::CbcDecrypt(aes, iv, c.titleKey, 16);
         }
-        uint8_t civ[16] = {};
-        civ[0] = 0, civ[1] = 0;   // the content's index (0) as the IV
-        content = std::make_unique<CbcSource>(in, contentsAt + at, csize, titleKey, civ);
+        const uint8_t civ[16] = {};   // the content's index (0) as the IV
+        content = std::make_unique<CbcSource>(in, c.at, c.size, c.titleKey, civ);
         n3ds_crypto::Wipe(common, sizeof common);
-        n3ds_crypto::Wipe(titleKey, sizeof titleKey);
-        names = { kGenerator, kSlot3D, kCommon[commonIndex] };
+        n3ds_crypto::Wipe(c.titleKey, sizeof c.titleKey);
         uint8_t magic[0x104];
-        if (csize < 0x200 || !content->Read(0, magic, sizeof magic) || std::memcmp(magic + 0x100, "NCCH", 4) != 0)
+        if (c.size < 0x200 || !content->Read(0, magic, sizeof magic) || std::memcmp(magic + 0x100, "NCCH", 4) != 0)
         {
-            missing = names;
+            missing = { kGenerator, kSlot3D, kCommon[c.commonIndex] };
             return N3dsDecrypt::WrongValues;
         }
+#else
+        return N3dsDecrypt::NotSupported;
+#endif
     }
-    else
-        content = std::make_unique<SubSource>(in, contentsAt + at, csize);
-    const N3dsDecrypt r = N3dsPlain_DecryptNcch(*content, 0, csize, keys, seeds, out, missing);
-    if (r != N3dsDecrypt::AlreadyPlain) return r;
-    // the NCCH inside is plain already: it is written as it is (the loader doesn't take packages)
-    uint8_t h[0x200];
-    if (!content->Read(0, h, sizeof h) || h[0x188 + 6] > 8) return N3dsDecrypt::Damaged;
-    const uint64_t ncch = U32(h + 0x104) * (0x200ull << h[0x188 + 6]);
-    return WriteAll(*content, {}, nullptr, std::min(ncch, csize), out) ? N3dsDecrypt::Ok : N3dsDecrypt::WriteFailed;
+    // A game the loader reads is written as it is (the loader doesn't take packages); only one it calls encrypted needs values
+    n3ds::Program program;
+    const n3ds::LoadResult loaded = n3ds::Load(*content, program);
+    if (loaded)
+    {
+        uint8_t h[0x200];
+        if (!content->Read(0, h, sizeof h) || h[0x188 + 6] > 8) return N3dsDecrypt::Damaged;
+        const uint64_t ncch = U32(h + 0x104) * (0x200ull << h[0x188 + 6]);
+        if (ncch < 0x200 || ncch > c.size) return N3dsDecrypt::Damaged;
+        return WriteAll(*content, nullptr, ncch, out);
+    }
+    if (loaded.status == n3ds::LoadStatus::NoProgram) return N3dsDecrypt::NotAGame;
+    if (loaded.status != n3ds::LoadStatus::Encrypted) return N3dsDecrypt::Damaged;
+    return N3dsPlain_DecryptNcch(*content, 0, c.size, keys, seeds, out, missing);
 }
 }   // namespace
 
@@ -558,38 +618,67 @@ N3dsDecrypt N3dsPlain_DecryptFile(n3ds::ByteSource& in, const NamedKeys& keys, c
     return N3dsDecrypt::Damaged;
 }
 
-#else   // a program without player keys: nothing is decrypted
-
-N3dsDecrypt N3dsPlain_DecryptNcch(n3ds::ByteSource&, uint64_t, uint64_t, const NamedKeys&, const N3dsSeeds&, N3dsSink&,
-                                  std::vector<std::string>& missing)
-{
-    missing.clear();
-    return N3dsDecrypt::NotSupported;
-}
-N3dsDecrypt N3dsPlain_DecryptFile(n3ds::ByteSource&, const NamedKeys&, const N3dsSeeds&, N3dsSink&, std::vector<std::string>& missing)
-{
-    missing.clear();
-    return N3dsDecrypt::NotSupported;
-}
-#endif
-
 namespace
 {
+// The file is only made when there is something to write, and taken away again unless Keep is called (after an error too)
 class FileSink final : public N3dsSink
 {
 public:
-    explicit FileSink(const fs::path& p) : m_f(p, std::ios::binary | std::ios::trunc) {}
+    explicit FileSink(const fs::path& p) : m_path(p) {}
+    ~FileSink() override
+    {
+        Close();
+        std::error_code ec;
+        if (m_made) fs::remove(m_path, ec);
+    }
+    bool Begin(uint64_t size) override
+    {
+        std::error_code ec;
+        fs::create_directories(m_path.parent_path(), ec);
+        const fs::space_info space = fs::space(m_path.parent_path(), ec);
+        m_noSpace = !ec && space.available < size;
+        if (m_noSpace) return false;
+        m_f.open(m_path, std::ios::binary | std::ios::trunc);
+        m_made = m_f.is_open();
+        return m_made;
+    }
     bool Write(const void* data, size_t size) override { return (bool)m_f.write((const char*)data, (std::streamsize)size); }
     bool Close()
     {
+        if (!m_f.is_open()) return true;
         m_f.close();
         return !m_f.fail();
     }
-    bool IsOpen() const { return m_f.is_open(); }
+    void Keep() { m_made = false; }
+    bool NoSpace() const { return m_noSpace; }
 
 private:
+    fs::path m_path;
     std::ofstream m_f;
+    bool m_made = false, m_noSpace = false;
 };
+
+// The stored key file's values and the seeds, wiped however the install ends
+struct Secrets
+{
+    NamedKeys keys;
+    N3dsSeeds seeds;
+    ~Secrets()
+    {
+        PlayerKey_WipeNamed(keys);
+        N3dsPlain_WipeSeeds(seeds);
+    }
+};
+bool LoadKeys(NamedKeys& keys)
+{
+    KeyBytes stored;
+    const bool have = PlayerKey_Load(PlayerKey::N3ds, stored);
+    std::string text(stored.begin(), stored.end()), error;
+    PlayerKey_Wipe(stored.data(), stored.size());
+    const bool parsed = have && PlayerKey_ParseNamed(text, keys, error);
+    PlayerKey_Wipe(text.data(), text.size());
+    return parsed;
+}
 }   // namespace
 
 N3dsOpenResult N3dsPlain_Install(const fs::path& game, const fs::path& to, const std::vector<fs::path>& seedDbs)
@@ -614,46 +703,19 @@ N3dsOpenResult N3dsPlain_Install(const fs::path& game, const fs::path& to, const
         r.message = loaded.message;
         return r;
     }
-    if (!PlayerKey_Supported())
-    {
-        r.message = PlayerKey_NeededError(PlayerKey::N3ds, "This 3DS game");   // the neutral "... which this version ... doesn't read"
-        return r;
-    }
-    KeyBytes stored;
-    if (!PlayerKey_Load(PlayerKey::N3ds, stored))
-    {
-        PlayerKey_Wipe(stored.data(), stored.size());
-        r.what = N3dsOpen::AskKeyFile;
-        r.message = PlayerKey_NeededError(PlayerKey::N3ds, "This 3DS game");
-        return r;
-    }
-    NamedKeys keys;
-    std::string text(stored.begin(), stored.end()), error;
-    PlayerKey_Wipe(stored.data(), stored.size());
-    const bool parsed = PlayerKey_ParseNamed(text, keys, error);
-    PlayerKey_Wipe(text.data(), text.size());
-    if (!parsed)
-    {
-        r.what = N3dsOpen::AskKeyFile;
-        r.message = PlayerKey_NeededError(PlayerKey::N3ds, "This 3DS game");
-        return r;
-    }
-    N3dsSeeds seeds;
-    for (const fs::path& p : seedDbs) N3dsPlain_ReadSeedDb(p, seeds);
+    // Tried before anything is asked for, in every build: a package's game may be readable already, and a game with the
+    // all-zero key needs no value. Only MissingValues asks.
+    Secrets s;
+    const bool haveKeys = LoadKeys(s.keys);
+    if (haveKeys)
+        for (const fs::path& p : seedDbs) N3dsPlain_ReadSeedDb(p, s.seeds);
 
     fs::path part = to;
     part += ".part";   // written in full beside it first
-    std::error_code ec;
-    fs::create_directories(to.parent_path(), ec);
-    N3dsDecrypt d;
+    FileSink sink(part);
     std::vector<std::string> missing;
-    {
-        FileSink sink(part);
-        d = sink.IsOpen() ? N3dsPlain_DecryptFile(file, keys, seeds, sink, missing) : N3dsDecrypt::WriteFailed;
-        if (!sink.Close() && d == N3dsDecrypt::Ok) d = N3dsDecrypt::WriteFailed;
-    }
-    PlayerKey_WipeNamed(keys);
-    N3dsPlain_WipeSeeds(seeds);
+    N3dsDecrypt d = N3dsPlain_DecryptFile(file, s.keys, s.seeds, sink, missing);
+    if (!sink.Close() && d == N3dsDecrypt::Ok) d = N3dsDecrypt::WriteFailed;
     if (d == N3dsDecrypt::Ok)
     {
         // the loader must take what was written (it checks every hash again)
@@ -663,16 +725,23 @@ N3dsOpenResult N3dsPlain_Install(const fs::path& game, const fs::path& to, const
     }
     if (d == N3dsDecrypt::Ok)
     {
+        std::error_code ec;
         fs::rename(part, to, ec);
         if (!ec)
         {
+            sink.Keep();
             r.what = N3dsOpen::Plain;
             return r;
         }
         d = N3dsDecrypt::WriteFailed;
     }
-    fs::remove(part, ec);
-    r.message = N3dsPlain_DecryptMessage(d, missing);
+    if (d == N3dsDecrypt::MissingValues && !haveKeys)
+    {
+        r.what = N3dsOpen::AskKeyFile;
+        r.message = PlayerKey_NeededError(PlayerKey::N3ds, "This 3DS game") + kDecryptedCopy;
+        return r;
+    }
+    r.message = sink.NoSpace() ? "There isn't enough free space for the readable copy of the game." : N3dsPlain_DecryptMessage(d, missing);
     r.missing = missing;
     switch (d)
     {
@@ -686,7 +755,8 @@ N3dsOpenResult N3dsPlain_Install(const fs::path& game, const fs::path& to, const
         break;
     case N3dsDecrypt::NotSupported:
         r.what = N3dsOpen::Refused;
-        r.message = "This 3DS file is a system title, which RecompArch doesn't open.";
+        r.message = PlayerKey_Supported() ? "This 3DS file is a system title, which RecompArch doesn't open."
+                                          : PlayerKey_NeededError(PlayerKey::N3ds, "This 3DS game");   // (the neutral sentence)
         break;
     default: r.what = N3dsOpen::Refused; break;
     }
