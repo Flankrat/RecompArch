@@ -238,6 +238,8 @@ jobs:
 
       - name: recomparch_gecko_test
         run: out/recomparch_gecko_test
+      - name: recomparch_library_console_test
+        run: out/recomparch_library_console_test
       - name: recomparch_saturn_test
         run: out/recomparch_saturn_test
       - name: recomparch_saturn_machine_test
@@ -254,6 +256,9 @@ jobs:
 
       - name: recomparch_gci_test
         run: out/recomparch_gci_test
+
+      - name: recomparch_gba_save_test
+        run: out/recomparch_gba_save_test
 
       - name: recomparch_nand_test
         run: out/recomparch_nand_test
@@ -356,6 +361,8 @@ jobs:
         run: out/recomparch_nes_family_test
       - name: recomparch_v30mz_test
         run: out/recomparch_v30mz_test
+      - name: recomparch_ws_machine_test
+        run: out/recomparch_ws_machine_test
 
       - name: recomparch_family_test
         run: out/recomparch_family_test
@@ -457,6 +464,10 @@ jobs:
           python tools/tests/test_no_console_keys.py --built $(find $kit \( -name '*rexglue*' -o -name '*rexfilesystem*' \
             -o -name '*rexkernel*' -o -name '*rexcodegen*' -o -name '*excrypt*' \) -type f \( -name '*.dll' -o -name '*.exe' \
             -o -name '*.so*' -o -name '*.a' -o -name '*.lib' -o -name rexglue \))
+
+      # The original Xbox's software renderer with textures outside the console's memory: none may end the program
+      - name: recomparch_xbox_texture_check
+        run: build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_texture_check
 
       - name: recomparch_xbox_check
         run: build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_check

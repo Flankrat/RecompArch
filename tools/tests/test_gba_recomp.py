@@ -39,6 +39,48 @@ def read(rom, address, size):
     return int.from_bytes(rom[at:at + size], 'little') if 0 <= at <= len(rom) - size else None
 
 
+class LargeCartridgeTest(unittest.TestCase):
+    """find_code reads every place as code only near code (a large cartridge is mostly pictures and sound)"""
+    PUSH_POP = thumb(0xB510, 0x2001, 0xBC10, 0xBC02, 0x4708)     # push {r4, lr}; movs r0, #1; pop {r4}; pop {r1}; bx r1
+
+    def rom(self):
+        rom = bytearray(0x200000)
+        rom[0:12] = arm(0xEB00003E, 0xEAFFFFFE, 0)               # bl 0x100; b .
+        rom[0x100:0x108] = arm(0xE3A00001, 0xE12FFF1E)           # mov r0, #1; bx lr
+        return rom
+
+    def found(self, rom):
+        code = gba_recomp.find_code(bytes(rom))
+        return {a - ROM for a in code.insns[False]}, {a - ROM for a in code.insns[True]}
+
+    def test_a_function_only_a_table_names(self):
+        rom = self.rom()
+        rom[0x150000:0x15000A] = self.PUSH_POP
+        rom[0x160000:0x160008] = arm(0xE92D4010, 0xE8BD8010)     # stmdb sp!, {r4, lr}; ldmia sp!, {r4, pc}
+        rom[0x1F0000:0x1F0008] = struct.pack('<II', ROM + 0x150001, ROM + 0x160000)
+        a, t = self.found(rom)
+        self.assertLessEqual({0, 0x100, 0x104, 0x160000, 0x160004}, a)
+        self.assertLessEqual(set(range(0x150000, 0x15000A, 2)), t)
+
+    def test_neighbours_of_such_a_function_and_nothing_far_away(self):
+        rom = self.rom()
+        rom[0x150000:0x15000A] = rom[0x15000C:0x150016] = self.PUSH_POP      # (nobody names the second)
+        rom[0x1F0000:0x1F0004] = struct.pack('<I', ROM + 0x150001)
+        rom[0x1A0000:0x1A000A] = self.PUSH_POP                               # (nor this one, among the pictures)
+        _, t = self.found(rom)
+        self.assertIn(0x15000C, t)
+        self.assertNotIn(0x1A0000, t)
+
+    def test_words_that_are_no_functions(self):
+        rom = self.rom()
+        # into the middle of nothing, behind the end, before the start, odd but no PUSH, a PUSH without LR
+        rom[0x1B0000:0x1B0002] = thumb(0xB410)
+        rom[0x1F0000:0x1F0018] = struct.pack('<6I', ROM + 0x180001, ROM + 0x200001, ROM - 3, ROM + 0x1FFFFF, ROM + 0x1B0001, ROM + 0x1FFFFC)
+        self.assertEqual(gba_recomp._pointed_to(bytes(rom)), set())
+        a, t = self.found(rom)
+        self.assertEqual((a, t), ({0, 4, 0x100, 0x104}, set()))
+
+
 class CodeTest(unittest.TestCase):
     def test_follows_branches_and_calls(self):
         # b +8 (over a word that is never run); bl to the last instruction; bx lr

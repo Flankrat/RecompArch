@@ -37,6 +37,7 @@
 #include <jni.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <filesystem>
 #include <format>
@@ -511,6 +512,10 @@ NATIVE(jobjectArray, bindActions)(JNIEnv* env, jclass, jstring releaseId)
 // ---- a game's options (its build's Gecko patches, gecko.h) and versions (presets). They
 // come from its code library, so it is loaded here (Region_Select) as the desktop hub does.
 
+// a build ended since gameSelect last looked: its library is read again, not the one from before
+// the build (as the desktop hub does, launcher.cpp AfterBuilds)
+static std::atomic<bool> s_builtSinceSelect{ false };
+
 // "" when the release's options can be read (its code is there), else why not
 NATIVE(jstring, gameSelect)(JNIEnv* env, jclass, jstring releaseId)
 {
@@ -520,7 +525,10 @@ NATIVE(jstring, gameSelect)(JNIEnv* env, jclass, jstring releaseId)
     else
     {
         GameFolder_UseSettings(*game);
-        if (!Region_Selected() || Region_Current().gameId != id) Region_Select(id, error);
+        const bool built = s_builtSinceSelect.exchange(false);
+        if (built) GameDll_ForgetLoaded();
+        if (built || !Region_Selected() || Region_Current().gameId != id) Region_Select(id, error);
+        if (built && !error.empty()) s_builtSinceSelect = true;   // (looked at again next time)
     }
     return Android_NewString(env, error.c_str());
 }
@@ -646,6 +654,7 @@ NATIVE(jobjectArray, buildPoll)(JNIEnv* env, jclass, jstring releaseId)
     {
         GameBuildState s;
         BuildQueueState q = BuildQueue_Poll(&s);
+        if (s.finished) s_builtSinceSelect = true;
         std::string title = q.current >= 0 ? q.items[q.current].title : "";
         std::string failed;
         for (auto& it : q.items)
@@ -657,6 +666,7 @@ NATIVE(jobjectArray, buildPoll)(JNIEnv* env, jclass, jstring releaseId)
                               std::to_string(q.built), std::to_string(q.failed) });
     }
     GameBuildState s = GameBuild_Poll();
+    if (s.finished) s_builtSinceSelect = true;
     const GameInfo* game = GameOf(Str(env, releaseId));
     return Strings(env, { s.running ? "1" : "0", std::to_string(s.step), std::to_string(s.steps), std::to_string(s.done),
                           std::to_string(s.total), s.text, s.finished ? "1" : "0", s.ok ? "1" : "0", s.message,

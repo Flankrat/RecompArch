@@ -18,8 +18,14 @@
 //   whole file    runtime/platform/library_check.h LibraryFile_Problem: this program's own file (the
 //                 same format as a library) is whole; copies of it that are cut short, empty, end in
 //                 zeros (Linux), are something else or another processor's, or hold wrong numbers aren't
+//   rebuilt       runtime/cpu/game_dll_open.h GameDll_OpenFile: a library whose file a build
+//                 replaced while it was loaded (twice, the way build_game_dll.py install does it)
+//                 gives the new build each time, and the same one while the file stays the same,
+//                 with no extra files left, not from an earlier session either;
+//                 two versions of one library, recomparch_gamedll_swap1.lib1 and swap2.lib2
 // Usage: recomparch_gamedll_test   (exit code 0 when every check passes)
 #include "cpu/host_fma.h"
+#include "cpu/game_dll_open.h"
 #include "cpu/game_dll_stamp.h"
 #include "platform/library_check.h"
 
@@ -33,7 +39,9 @@
 #include <initializer_list>
 #include <iterator>
 #include <random>
+#include <set>
 #include <string>
+#include <vector>
 
 #ifdef _WIN32
 #include "platform/quiet_load.h"
@@ -183,7 +191,68 @@ static void WholeFile()
     printf("whole and damaged library files: %s\n", s_failed == before ? "ok" : "FAILED");
 }
 
-int main()
+// the version the library at path says it is, opened as the program opens a game's (0: it didn't open)
+static std::vector<void*> s_libs;
+static int OpenedVersion(const fs::path& path)
+{
+    std::string why;
+    void* lib = GameDll_OpenFile(path, why);
+    if (lib) s_libs.push_back(lib);
+    CHECK(lib ? why.empty() : !why.empty());
+    if (!lib) return 0;
+#ifdef _WIN32
+    auto version = (int (*)())GetProcAddress((HMODULE)lib, "SwapProbe_Version");
+#else
+    auto version = (int (*)())dlsym(lib, "SwapProbe_Version");
+#endif
+    return version ? version() : 0;
+}
+
+// The hub's "build it again": the game's library is loaded, a build moves its file aside and puts
+// the new one there, the hub looks again. Before GameDll_OpenFile it got the old one (RECOMPARCH-H).
+static void Rebuilt(const fs::path& programDir)
+{
+    const int before = s_failed;
+    const fs::path one = programDir / "recomparch_gamedll_swap1.lib1", two = programDir / "recomparch_gamedll_swap2.lib2";
+    CHECK(fs::exists(one));
+    CHECK(fs::exists(two));
+    const fs::path game = s_base / "rebuilt.dll";
+    std::error_code ec;
+    auto build = [&](const fs::path& made, const char* aside) {
+        fs::rename(game, fs::path(game.string() + aside), ec);
+        CHECK(!ec);
+        fs::copy_file(made, game, ec);
+        CHECK(!ec);
+        fs::last_write_time(game, fs::file_time_type::clock::now(), ec);   // (a copy keeps the made file's on Windows)
+    };
+    auto extra = [&] {   // (files named after the game's library, besides itself)
+        int n = 0;
+        for (const auto& e : fs::directory_iterator(s_base)) n += e.path().filename().string().starts_with("rebuilt.dll.");
+        return n;
+    };
+    CHECK(OpenedVersion(game) == 0);   // (not there yet)
+    fs::copy_file(one, game, ec);
+    std::ofstream(game.string() + ".old-123") << "moved aside by a build of an earlier session";
+    std::ofstream(game.string() + ".native") << "a note that stays";
+    CHECK(OpenedVersion(game) == 1);
+    CHECK(OpenedVersion(game) == 1);
+    CHECK(extra() == 1);
+    build(two, ".old-1");
+    CHECK(OpenedVersion(game) == 2);
+    CHECK(OpenedVersion(game) == 2);
+    CHECK(extra() == 2);   // (the note, and the first build, which this test moved aside)
+    build(one, ".old-2");
+    CHECK(OpenedVersion(game) == 1);
+    CHECK(extra() == 3);
+#ifdef _WIN32
+    // (closed, so that Windows lets the test remove its files; each open of a new file counts once)
+    std::set<void*> each(s_libs.begin(), s_libs.end());
+    for (void* lib : each) FreeLibrary((HMODULE)lib);
+#endif
+    printf("a library built again while it is loaded: %s\n", s_failed == before ? "ok" : "FAILED");
+}
+
+int main(int, char** argv)
 {
     s_base = fs::temp_directory_path() /
              ("recomparch_gamedll_test_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -224,6 +293,8 @@ int main()
     CHECK(GameDll_FileVariant(Lib(4096, { { 1000, Stamp("fma3.1 cpu:plain.0") } })) == "fma3");
     // a file that can't be opened
     CHECK(GameDll_FileVariant(s_base / "missing.dll") == "");
+
+    Rebuilt(fs::absolute(argv[0]).parent_path());
 
     // the program's fused multiply-add
     FusedStep("the C library as it starts");

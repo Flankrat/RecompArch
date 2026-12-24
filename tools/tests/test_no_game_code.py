@@ -12,9 +12,11 @@ helpers, or from a random number generator. ALLOWED lists what may stay, with th
 import bisect
 import os
 import re
-import subprocess
 import sys
 import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from repo_files import repo_files  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 MIN_RUN = 8
@@ -119,8 +121,7 @@ def runs(path, text, least=MIN_RUN):
 
 
 def tracked_files():
-    names = subprocess.run(['git', '-C', ROOT, 'ls-files', '-z'], capture_output=True, check=True).stdout.decode()
-    return [n for n in names.split('\0') if n and not n.lower().endswith(SKIP_TYPES)]
+    return [n for n in repo_files(ROOT) if not n.lower().endswith(SKIP_TYPES)]
 
 
 def scan(least=MIN_RUN):
@@ -140,12 +141,8 @@ def scan(least=MIN_RUN):
 
 class NoGameCodeTest(unittest.TestCase):
     def test_repository(self):
-        try:
-            found = scan()
-        except (OSError, subprocess.CalledProcessError):
-            self.skipTest('not a git checkout')
-        self.assertEqual(found, [], 'PowerPC code in the sources: describe it with a CodeShape instead, or use made-up '
-                                    'code (see the top of this file)')
+        self.assertEqual(scan(), [], 'PowerPC code in the sources: describe it with a CodeShape instead, or use made-up '
+                                     'code (see the top of this file)')
 
     def test_allowed_files_exist(self):
         for name in ALLOWED:

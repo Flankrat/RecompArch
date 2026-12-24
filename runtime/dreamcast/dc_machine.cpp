@@ -7,6 +7,7 @@
 #include "dreamcast/dc_machine.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 
@@ -113,6 +114,7 @@ DcMachine::DcMachine()
     ram = ram_.data();
     time_up = false;
     cpu.user = static_cast<DcBusHead*>(this);
+    arm.ram = sound_ram.data(), arm.bus = this, arm.io_read = ArmRead, arm.io_write = ArmWrite;
     Reset();
 }
 
@@ -157,6 +159,14 @@ void DcMachine::Reset()
     ta = DcTa();
     unknown.clear();
     unknown_more = 0;
+    {                                               // the sound processor starts held in reset; its memory stays
+        DcArm7 fresh;
+        fresh.ram = arm.ram, fresh.bus = arm.bus, fresh.io_read = arm.io_read, fresh.io_write = arm.io_write;
+        arm = fresh;
+    }
+    aica.Reset();
+    arm_time = sound_samples = 0;
+    sound_syncing_ = false;
     ScheduleLine();
 }
 
@@ -198,6 +208,15 @@ const ShCode* DcMachine::Native(uint32_t pc)
         if (p.fits) return p.code;
     }
     return nullptr;
+}
+
+// The interpreter's own ways in, as a table for a game's library: so compiled and interpreted code can't differ in them
+const DcHostCalls& DcMachine_HostCalls()
+{
+    static_assert(offsetof(DcBusHead, ram) == 0 && offsetof(DcBusHead, time_up) == sizeof(void*));
+    static const DcHostCalls calls = {sizeof(DcHostCalls), sizeof(ShCpu), DcRead, DcWrite, DcPref, DcSleep, DcTrapa, DcIllegal, DcFpuOff, DcSrWritten,
+                                      [](float x, float y, float add) { return fmaf(x, y, add); }};
+    return calls;
 }
 
 constexpr size_t BEGUN_LIMIT = 65536;               // a runaway program goes everywhere
@@ -354,6 +373,7 @@ void DcMachine::Happen(int event)
         for (int i = 0; i < 4; i++) DmaTry(i);      // one that was asked for while another one moved starts now
         break;
     case DC_EV_WATCHDOG: WatchdogSync(); WatchdogSchedule(); break;
+    case DC_EV_SOUND: SoundSync(); SoundSchedule(); break;
     default: break;
     }
 }
@@ -419,7 +439,7 @@ uint32_t DcMachine::Read(uint32_t a, int size)
         // The console's boot memory: nothing is there and we need nothing from it. KallistiOS reads all 2 MB once, which a real
         // drive waits for before it answers. Counted as one address, so that it doesn't push out what is worth knowing
         if (p < 0x00200000) { Unknown(0, false, 0); return 0; }
-        if (p >= 0x00800000 && p < 0x01000000) return from(sound_ram, p & 0x1FFFFF);
+        if (p >= 0x00800000 && p < 0x01000000) { SoundSync(); return from(sound_ram, p & 0x1FFFFF); }
         if (p >= 0x00200000 && p < 0x00240000) return from(flash, p & 0x1FFFF);
         if (p >= (DC_FONT_AT & 0x1FFFFFFF) && p < (DC_FONT_AT & 0x1FFFFFFF) + DC_FONT_SIZE) return from(font, p - (DC_FONT_AT & 0x1FFFFFFF));
         if (p >= 0x005F6000 && p < 0x005F8000) return SystemRead(p & 0x1FFC) >> (p & 3) * 8;
@@ -429,7 +449,8 @@ uint32_t DcMachine::Read(uint32_t a, int size)
             const uint32_t seconds = clock_base + uint32_t(now() / DC_CLOCK);
             return p & 4 ? seconds & 0xFFFF : seconds >> 16;
         }
-        if (p >= 0x00700000 && p < 0x00710000) return Plain(p & ~3u) >> (p & 3) * 8;     // the sound chip: only remembers, so far
+        if (p >= 0x00700000 && p < 0x00708000) { SoundSync(); return aica.Read(p & 0x7FFF, size); }     // the sound chip
+        if (p >= 0x00700000 && p < 0x00710000) return Plain(p & ~3u) >> (p & 3) * 8;
         break;
     case 1:
         if (!(p & 0x01000000)) return from(vram, p & 0x7FFFFF);
@@ -460,9 +481,10 @@ void DcMachine::Write(uint32_t a, uint32_t v, int size)
     switch (p >> 26)
     {
     case 0:
-        if (p >= 0x00800000 && p < 0x01000000) return to(sound_ram, p & 0x1FFFFF);
+        if (p >= 0x00800000 && p < 0x01000000) { SoundSync(); return to(sound_ram, p & 0x1FFFFF); }
         if (p >= 0x005F6000 && p < 0x005F8000) return SystemWrite(p & 0x1FFC, v);
         if (p >= 0x005F8000 && p < 0x005FA000) return PvrWrite(p & 0x1FFC, v);
+        if (p >= 0x00700000 && p < 0x00708000) { SoundSync(); return SoundWrite(p & 0x7FFF, v, size, false); }
         if (p >= 0x00700000 && p < 0x00710000) { plain[p & ~3u] = v; return; }
         break;
     case 1:
@@ -552,6 +574,74 @@ void DcMachine::WatchdogSync()
 void DcMachine::WatchdogSchedule()
 {
     Schedule(DC_EV_WATCHDOG, watch_control & 0x80 ? watch_since + (256ull - watch_count) * (32ull << (watch_control & 7)) : DC_NEVER);
+}
+
+// ---- the sound chip and its processor (dc_aica.h, dc_arm7.h)
+// Both are brought up to now(): sample n is counted before the processor's first instruction at or after its cycle
+// 64 * n, and the processor runs while its cycles are behind now(). How often this is called changes nothing of
+// what happens when: only now() decides, so compiled and interpreted code see the same.
+void DcMachine::SoundSync()
+{
+    if (sound_syncing_) return;                     // (a write of the sound processor's that raises an interrupt comes back here)
+    sound_syncing_ = true;
+    const uint64_t want = now() * DC_ARM_NUM / DC_ARM_DEN;
+    for (;;)
+    {
+        const uint64_t sample_at = sound_samples * DC_ARM_PER_SAMPLE;
+        if (arm_time >= sample_at)
+        {
+            aica.Sample();
+            sound_samples++;
+            SoundLines();
+            continue;
+        }
+        if (arm_time >= want) break;
+        const uint64_t stop = std::min(want, sample_at);
+        if (aica.held) arm_time = stop;
+        else
+            while (arm_time < stop) arm_time += arm.Step();
+    }
+    sound_syncing_ = false;
+}
+
+// When the chip must be looked at although nobody touches it: every sample while the main processor takes one of its
+// interrupts (so that it comes in the sample it belongs to), every 32 while only the sound processor runs, else never.
+void DcMachine::SoundSchedule()
+{
+    const uint64_t step = aica.Reg(0x28B4) & 0x7FF ? 1 : !aica.held ? 32 : 0;
+    if (!step) return Schedule(DC_EV_SOUND, DC_NEVER);
+    const uint64_t sample = sound_samples + step - 1;
+    Schedule(DC_EV_SOUND, std::max(now() + 1, (sample * 2'000'000 + 440) / 441));
+}
+
+void DcMachine::SoundLines()
+{
+    arm.fiq = aica.fiq;
+    const uint32_t bit = 1u << (DC_IRQ_AICA & 31);
+    if (!aica.MainLine()) irq_state[1] &= ~bit;
+    else if (!(irq_state[1] & bit)) Raise(DC_IRQ_AICA);
+}
+
+void DcMachine::SoundWrite(uint32_t offset, uint32_t v, int size, bool from_sound_cpu)
+{
+    aica.Write(offset, v, size, from_sound_cpu);
+    if (aica.released) aica.released = false, arm.Reset();     // let go: it starts again from address 0
+    SoundLines();
+    SoundSchedule();        // also for the sound processor's own writes: one of 28B4 changes how often the chip is looked at
+}
+
+uint32_t DcMachine::ArmRead(void* m, uint32_t a, int size)
+{
+    DcMachine& d = *static_cast<DcMachine*>(m);
+    if ((a & 0xFFFF8000u) == 0x00800000) return d.aica.Read(a & 0x7FFF, size);
+    d.arm.strays++;
+    return 0;               // our choice (MAME's map answers all ones); KallistiOS's idle loop runs through here either way
+}
+void DcMachine::ArmWrite(void* m, uint32_t a, uint32_t v, int size)
+{
+    DcMachine& d = *static_cast<DcMachine*>(m);
+    if ((a & 0xFFFF8000u) == 0x00800000) return d.SoundWrite(a & 0x7FFF, v, size, true);
+    d.arm.strays++;
 }
 
 // ---- the processor's own registers (addresses with the top three bits off)

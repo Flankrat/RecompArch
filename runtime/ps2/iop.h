@@ -11,6 +11,8 @@
 //
 // Nothing is made up: what a program asks for and isn't here is written down in `missing` and gets the console's answer for
 // "there is no such thing". Modules a program brings along would have to run; they are named there too (the next stage runs them).
+// Exception: a few free modules whose calls are public, recognised by the name inside them, are answered here too until then
+// (audsrv, PS2SDK's sound module: sound.h). A call that has to wait (for room in the sound's ring) is answered later, at a half picture.
 //
 // The numbers and buffers of the calls are the ones PS2SDK's libraries for the main processor use (libpad, libmc, fileio, loadfile; AFL-2.0,
 // facts only, no code). Modified for RecompArch: what games rely on in odd cases follows Play! (Source/iop/Iop_McServ.cpp and Iop_PadMan.cpp at
@@ -21,6 +23,9 @@
 #include <string_view>
 
 #include "memory_card.h"
+#include "sound.h"
+
+namespace ps2 { struct Module; }
 
 namespace iop
 {
@@ -57,9 +62,15 @@ public:
     uint32_t main_packets = 0;                                // where it wants them (0: it doesn't listen yet)
     static constexpr uint32_t PACKETS = 0x1000;               // where it sends its own
 
-    void HalfPicture(); // 60 times a second of the console's time: the pads' state goes to the program
+    void HalfPicture(); // 60 times a second of the console's time: the pads' state goes to the program, the sound that is due comes out
     void Restart();     // of this processor: loaded modules, open files and pads are gone
     std::vector<std::string> missing; // what was asked for and isn't here, each once
+
+    // Sound (sound.h): 48 kHz, pairs of samples (left, right), a block of 512 at a time, at the console's time.
+    std::function<void(const int16_t* pairs, int count)> sound;
+    int64_t field_cycles = 294912000ll * 1001 / 60000;        // the main processor's cycles between two HalfPicture calls
+    const Audsrv& audsrv() const { return audsrv_; }
+    bool Waits() const { return !waiting_.empty(); }          // a call is answered later (the time it waits for will come)
 
 private:
     struct Open
@@ -90,6 +101,9 @@ private:
     void Pads(Args& a);
     void Cards(uint32_t function, Args& a);
     int32_t LoadModule(const std::string& name);
+    int32_t Brought(const ps2::Module& m, const std::string& from);
+    void Finish(const uint32_t* w, Args& a); // a call's answer goes back (w: its packet)
+    void Sound();
     int32_t OpenFile(const std::string& name, uint32_t flags, bool folder);
     int32_t ReadFile(int32_t file, uint32_t to, uint32_t size);
     int32_t WriteFile(int32_t file, const std::vector<uint8_t>& data);
@@ -109,5 +123,10 @@ private:
     uint32_t pad_lines_ = 0, pad_frame_ = 0;     // the buffer that says which ports are open
     int32_t card_answer_ = 0;                    // the card service's last one: a call it doesn't know repeats it
     bool card_seen_[2]{};
+    Audsrv audsrv_;
+    struct Waiting { uint32_t w[16]; uint32_t service; Args a; }; // a call that can't be answered yet, or is behind one
+    std::deque<Waiting> waiting_;
+    bool wait_ = false;                          // set by a service: this call waits
+    int64_t fields_ = 0, blocks_ = 0;            // half pictures and sound blocks so far
 };
 } // namespace iop
