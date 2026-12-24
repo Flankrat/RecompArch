@@ -39,7 +39,7 @@ These are in the hub and can be played:
 | Console | How far | Runs on |
 |---|---|---|
 | GameCube, Wii | The furthest along. Sonic and the Black Knight plays from start to end, many other games start and run, and any GameCube or Wii disc can be tried. | Windows, Linux, Android (experimental) |
-| Xbox 360 | Early. One game so far, Sonic Free Riders, which plays with controllers. | Windows, Linux, Android (early and slow) |
+| Xbox 360 | Early. One game so far, Sonic Free Riders, which plays with controllers. | Windows, Linux. The Xbox 360 isn't in the Android app yet |
 | Xbox (the original) | Early. Only games that have been added, Sonic Riders so far. | Windows |
 | Game Boy, Game Boy Color | Experimental. Any `.gb` or `.gbc` file, no recipe needed. | Windows, Linux |
 | Game Boy Advance | New and experimental, tested mostly with homebrew. Any `.gba` file, no recipe and no BIOS file needed. | Windows, Linux |
@@ -61,8 +61,8 @@ table but the original Xbox, whose games don't build on Linux yet. The Windows b
 under Proton or Wine. Details in [docs/linux.md](docs/linux.md).
 
 Android 13 or newer, on a 64-bit ARM phone with Vulkan, has the hub as an app. It's experimental:
-GameCube and Wii games work, and Xbox 360 support there is early and may be slow on today's
-phones. See [Android](#android-experimental).
+GameCube and Wii games work. The Xbox 360 isn't in the Android app yet, and neither are the other
+consoles. See [Android](#android-experimental).
 
 macOS on Apple silicon is being worked on but isn't in the releases yet.
 

@@ -23,9 +23,10 @@ down on the lower screen to touch it.
 
 To change buttons, use **Options > Controllers...**, under **Xbox Controllers**.
 
-**Saves.** Save inside the game. Choose the game, then **Game > Open save folder**: the save is one `.sav`
-file. DS cartridges have different kinds of save memory, and RecompArch works out which one while you
-play. When you start a game whose save has changed, a copy goes into `save_backups` first: see
+**Saves.** Save inside the game. Choose the game, then **Game > Open save folder**: the save is a `.sav`
+file. Beside it lies a file ending in `.sav.notes`, and sometimes older copies. The notes help RecompArch to tell
+which kind of save memory the game's cartridge has. Leave them there, and take them along when you copy the
+save. When you start a game whose save has changed, a copy goes into `save_backups` first: see
 [Automatic backups](../saves.md#automatic-backups).
 
 **Good to know**
