@@ -88,7 +88,8 @@ class LibraryTest(unittest.TestCase):
     def test_the_hubs_step_with_the_build_kits_files_alone(self):
         # (as on a player's PC: only the files the list names)
         kit = os.path.join(self.here, "the player's kit")
-        for name in core_wiiu.CORE['files']:
+        # (and recipes/, which every kit has)
+        for name in (*core_wiiu.CORE['files'], *(f for f in cafe_library.FILES if f.startswith('recipes/'))):
             os.makedirs(os.path.dirname(os.path.join(kit, name)), exist_ok=True)
             shutil.copy(os.path.join(game.ROOT, name), os.path.join(kit, name))
         rom, library = self.put('install/rom.bin', program()), os.path.join(self.here, "the game's code")

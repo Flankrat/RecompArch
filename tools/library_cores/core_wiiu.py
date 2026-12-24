@@ -14,4 +14,5 @@ def build(job):
     return cafe_library.build(job.rom, job.out, job.work, stamp=job.stamp, llvm=job.llvm, jobs=job.jobs, target=job.target, progress=job.progress)
 
 
-CORE = {'build': build, 'files': ['tools/library_cores/core_wiiu.py', *cafe_library.FILES]}
+# (recipes/ is in every build kit: named here too, a file would be in it twice)
+CORE = {'build': build, 'files': ['tools/library_cores/core_wiiu.py', *(f for f in cafe_library.FILES if not f.startswith('recipes/'))]}
