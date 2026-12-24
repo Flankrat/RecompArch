@@ -162,10 +162,11 @@ private:
             if (q != p && Counter(q)) return true;
         return false;
     }
-    // (much of the memory again and again isn't a counter)
+    // (many places again and again aren't a counter: a program that writes one block of a card over and over changes all of it within
+    // half a second too, and that would be torn)
     bool Few() const
     {
-        const size_t most = std::max<size_t>(16, m_places.size() / 8);
+        const size_t most = std::clamp<size_t>(m_places.size() / 8, 16, 256);
         size_t n = 0;
         for (uint32_t p = 0; p < m_places.size() && n <= most; p++) n += Counter(p);
         return n <= most;

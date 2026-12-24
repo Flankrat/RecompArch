@@ -400,11 +400,11 @@ void Counters()
     CHECK(!lost && !torn);
     CHECK(slowest <= 60);   // (pictures after the save's end: a second)
     std::printf("a counter beside a save: stopped %d times, %d lost, %d torn, at most %d pictures after its end\n", stops, lost, torn, slowest);
-    // the counter reaches its next bytes just then (a place that has never changed)
+    // the counter reaches its next bytes in the half second after the save (a place that has never changed)
     for (const uint32_t from : { 0xFFu, 0xFFFFu, 0xFFFFFFu })
-        for (int back = 0; back < 60; back++)
+        for (int back = 0; back < 28; back++)
         {
-            World w(8192, 1, from - 700 - (uint32_t)back, 4096);
+            World w(8192, 1, from - 660 - (uint32_t)back, 4096);
             w.save = 600;
             w.Play(690);
             CHECK(w.Stop() == SaveWatch::End::Write && w.Whole() == 2 && w.picture <= 700);
@@ -462,6 +462,22 @@ void Counters()
         }
         const auto end = w.Rest([&] { return mark; }, read, [&] { run(), Rest(1); }, 500);
         CHECK(end == SaveWatch::End::Nothing || (end == SaveWatch::End::Write && std::count(memory.begin(), memory.begin() + 20, memory[0]) == 20));
+    }
+    // a block of 2 KB written over and over without a rest, all of it every 16 pictures: never through, and not a counter
+    {
+        Bytes memory(1 << 17, 0);
+        uint64_t mark = 0;
+        int at = 0;
+        SaveWatch w(1200, 300);
+        w.Begin(mark);
+        const auto run = [&] { std::fill_n(memory.begin() + 8192 + at % 16 * 128, 128, (uint8_t)(at / 16 + 1)), at++, mark++; };
+        const auto read = [&] { return memory; };
+        for (int i = 0; i < 200; i++)
+        {
+            run(), w.Look(mark, read);
+            CHECK(!w.Due(mark));
+        }
+        CHECK(w.Rest([&] { return mark; }, read, [&] { run(), Rest(1); }, 400) == SaveWatch::End::Unfinished);
     }
     // the largest DS chip, 8 MB: looked at only at the end
     {
@@ -675,7 +691,7 @@ void Refused(const fs::path& root)
         const auto t0 = std::chrono::steady_clock::now();
         CHECK(RetroFamily_Stop(s.game) == RA_OK);
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-        CHECK(ms >= 1500 && ms < 2800);
+        CHECK(ms >= 1500 && ms < (length == 25 ? 2450 : 2800));   // (with a second of its own the wait would end after 2.5)
         if (s_done) blocked = s_done;
     }
     s_plan.Set(20, 40, 0);
