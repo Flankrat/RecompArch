@@ -4,6 +4,7 @@
 // at once, saves, damaged files, and the console family driven by a made-up host. No game is used.
 #include "nds/nds_console.h"
 #include "nds/nds_family.h"
+#include "nds/nds_game_library.h"
 #include "nds/nds_save.h"
 
 #include <algorithm>
@@ -309,6 +310,31 @@ static void CompiledCode()
         const int differs = FirstDifference(*a, *b, 60);
         CHECK(!differs, "pic2d with cpu's code differs after picture %d", differs);
     }
+}
+
+// A game's code as the player's PC builds it (tools/build_rom_code.py --core core_nds: no C++ library, melonDS's
+// objects through runtime/nds/library/nds_view.h), loaded as the family loads it: only when one is named,
+// RECOMP_NDS_TEST_LIBRARY=<library> RECOMP_NDS_TEST_ROM=<the .nds it was built from>
+static void GameLibrary()
+{
+    const char* library = std::getenv("RECOMP_NDS_TEST_LIBRARY");
+    const char* file = std::getenv("RECOMP_NDS_TEST_ROM");
+    if (!library || !file) return;
+    std::ifstream in(file, std::ios::binary);
+    const std::vector<uint8_t> rom{ std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>() };
+    std::string error;
+    const auto lib = NdsGameLibrary::Load(library, error);
+    CHECK(lib && !rom.empty(), "%s (%s)", error.c_str(), file);
+    if (!lib || rom.empty()) return;
+    auto a = NdsConsole::Open(rom, {}, {}, error), b = NdsConsole::Open(rom, {}, {}, error, {}, 0, lib->Module());
+    CHECK(a && b, "%s", error.c_str());
+    if (!a || !b) return;
+    const int differs = FirstDifference(*a, *b, 120);
+    const auto counts = b->Counts();
+    std::printf("  game library: 120 pictures, %s; ARM9 %llu, ARM7 %llu instructions compiled\n", differs ? "DIFFERENT" : "the same",
+                (unsigned long long)counts.compiled[0], (unsigned long long)counts.compiled[1]);
+    CHECK(!differs, "the library's code and the interpreter differ after picture %d", differs);
+    CHECK(counts.compiled[0] + counts.compiled[1] > 0, "nothing of the library's code ran");
 }
 #endif
 
@@ -813,6 +839,17 @@ static void Family(const fs::path& folder)
     s_host = nullptr;   // (the games are left as they are: a family has no close, the program ends)
 }
 
+// view_test.cpp: melonDS's objects as a game's library sees them
+std::string NdsViewCheck();
+bool NdsViewWrite(const fs::path& file);
+fs::path NdsViewFile();
+
+static void LibraryView()
+{
+    const std::string wrong = NdsViewCheck();
+    CHECK(wrong.empty(), "%s", wrong.c_str());
+}
+
 // A folder of this run's own under `base`: a new name each time, made with create_directory, which
 // fails when the name is taken, so two runs at once (two test jobs, two checkouts) never share one.
 // Empty when none could be made. `name` gives the name to try at each attempt (the test hands in its own).
@@ -869,6 +906,14 @@ static void RunFolders(const fs::path& base)
 
 int main(int argc, char** argv)
 {
+    // --write-view [file]: the view of this target, into the repository unless a file is named
+    if (argc > 1 && !std::strcmp(argv[1], "--write-view"))
+    {
+        const fs::path file = argc > 2 ? fs::path(argv[2]) : NdsViewFile();
+        const bool ok = NdsViewWrite(file);
+        std::printf("%s %s\n", ok ? "written:" : "can't write", file.string().c_str());
+        return ok ? 0 : 1;
+    }
     const fs::path base = argc > 1 ? fs::path(argv[1]) : fs::temp_directory_path();
     const fs::path folder = NewRunFolder(base);
     if (folder.empty())
@@ -881,13 +926,14 @@ int main(int argc, char** argv)
         { "run folders", [&] { RunFolders(base); } },
         { "answers", Answers }, { "pictures", Pictures }, { "buttons and touch", ButtonsAndTouch }, { "sound", SoundTone },
         { "same every time", SameEveryTime }, { "saves", Saves }, { "save chip", SaveChip }, { "save sizes", SaveSizes }, { "bad files", BadFiles },
-        { "family", [&] { Family(folder); } },
+        { "family", [&] { Family(folder); } }, { "library view", LibraryView },
 #ifdef RECOMPARCH_NDS_TEST_CODE
-        { "compiled code", CompiledCode },
+        { "compiled code", CompiledCode }, { "game library", GameLibrary },
 #endif
     };
     for (const auto& [name, part] : parts)
     {
+        if (argc > 2 && std::strcmp(argv[2], name)) continue;   // (recomparch_nds_test <folder> "<part>": that part alone)
         const int before = s_failed;
         const auto t = std::chrono::steady_clock::now();
         part();

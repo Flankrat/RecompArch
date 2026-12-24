@@ -25,6 +25,7 @@
 
 #ifdef __linux__
 #include <csignal>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -256,16 +257,21 @@ void Family(const fs::path& root)
 }
 
 #ifdef __linux__
-// The disk is full: what would be the new save ends in a device that takes nothing. The old save stays, and the player hears it.
+// The disk is full: the system takes no more than 4 KB a file, so the new save (8 KB) is cut off, whatever the kit calls it while
+// it is being written. The old save stays, and the player hears it.
 void FullDisk(const fs::path& root)
 {
     s_hub.game = root / "Full";
-    const fs::path save = s_hub.game / "saves" / "Full.sav", next = s_hub.game / "saves" / "Full.sav.new";
+    const fs::path save = s_hub.game / "saves" / "Full.sav";
     Write(s_hub.game / "game" / kRetroGameFile, Game());
     Bytes old(0x2000, 0x55);
     old[0] = 9;
     Write(save, old);
-    fs::create_symlink("/dev/full", next);
+    signal(SIGXFSZ, SIG_IGN);   // (a write past the limit fails, as on a full disk, instead of ending the test)
+    rlimit room{};
+    getrlimit(RLIMIT_FSIZE, &room);
+    const rlimit full{ 0x1000, room.rlim_max };
+    Check(setrlimit(RLIMIT_FSIZE, &full) == 0, "the limit is set");
     s_hub.log.clear();
     Session s;
     Check(s.Open(s_hub.game / "game"), "a game opens");
@@ -273,8 +279,8 @@ void FullDisk(const fs::path& root)
     WaitPictures(40);
     const Bytes held = Read(save);
     Check(held == old, "a full disk: the old save stays whole");
-    Check(s_hub.log.find("couldn't be written") != std::string::npos, "and that is said");
-    fs::remove(next); // room again
+    Check(s_hub.log.find("the save couldn't be written to") != std::string::npos, "and that is said");
+    setrlimit(RLIMIT_FSIZE, &room); // room again
     s.Stop();
     const Bytes now = Read(save);
     Check(now.size() == old.size() && now[0] == 10 && now[0x1FFF] == 0x55, "with room again it is written after all");

@@ -2201,7 +2201,7 @@ int main(int argc, char** argv)
     m.AddCode(code, sizeof code / sizeof *code);
 #endif
 #ifdef DC_PROGRAM
-    DcAddProgram(m);
+    m.AddParts(dc_program, dc_program_parts);
 #endif
     const uint64_t end = uint64_t(seconds * double(DC_CLOCK));
     bool done = false;
