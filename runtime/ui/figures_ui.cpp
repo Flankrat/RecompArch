@@ -205,7 +205,7 @@ void FiguresUI_Reported(const std::string& rest)
     std::string& err = sky ? s_skyError : s_infError;
     if (!text.empty() && text[0] == '!')
     {
-        err = std::format("Slot {}: {}", slot + 1, text.substr(1));
+        err = text == "!" ? "" : std::format("Slot {}: {}", slot + 1, text.substr(1));   // ("!" alone: it is saved now)
         return;
     }
     err.clear();

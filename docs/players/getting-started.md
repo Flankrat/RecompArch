@@ -32,14 +32,17 @@ Your disc images are only read, never changed.
 
 Which files work depends on the console; its page has the list:
 [GameCube](consoles/gamecube.md), [Wii](consoles/wii.md), [Xbox](consoles/xbox.md),
-[Xbox 360](consoles/xbox-360.md).
+[Xbox 360](consoles/xbox-360.md), [Game Boy and Game Boy Color](consoles/game-boy.md),
+[Game Boy Advance](consoles/game-boy-advance.md), [NES](consoles/nes.md), [SNES](consoles/snes.md),
+[Genesis / Mega Drive](consoles/genesis.md), [Virtual Boy](consoles/virtual-boy.md),
+[Nintendo DS](consoles/nintendo-ds.md), [PlayStation](consoles/playstation.md).
 
 ## From the list to playing
 
 1. **Install.** Click the game, then **Install**. This usually takes a minute or two. Afterwards
    the disc image isn't needed for playing.
 2. **Build.** Open the game's **Properties** and press the build button. You do this once per
-   game. See [What "building" a game means](building.md).
+   game. See [What "building" a game means](building.md). A Nintendo DS game needs no build.
 3. **Play.** Click the game, then **Play**. Double-clicking works too.
 
 While a game plays, the buttons at the top change to **Pause**, **Stop**, **Reset** and

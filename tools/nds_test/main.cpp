@@ -5,6 +5,7 @@
 #include "nds/nds_console.h"
 #include "nds/nds_family.h"
 #include "nds/nds_game_library.h"
+#include "../test_harness/half_library.h"
 #include "nds/nds_save.h"
 #include "platform/save_file.h"
 #include "../test_harness/second_self.h"
@@ -489,7 +490,9 @@ struct Host
     std::atomic<uint32_t> buttons{ 0 };
     std::atomic<bool> finger{ false }, hover{ false };   // (hover: the mouse is there without a pressed button)
     float x = 0, y = 0;
-    std::string saveMemory = "0";    // the setting
+    std::string saveMemory = "0";    // the settings
+    const char* compiled = nullptr;
+    std::string processors;          // what the log says about how the game's code runs
     std::function<void()> atPicture5;
 };
 static Host* s_host = nullptr;
@@ -531,8 +534,12 @@ static void HostLog(const RaHost*, RaLogLevel level, const char*, const char* te
 {
     std::lock_guard g(s_host->lock);
     if (level >= RA_LOG_ERROR) std::printf("  log: %s\n", text);
+    if (!std::strncmp(text, "processors: ", 12)) s_host->processors = text + 12;
 }
-static const char* HostSetting(const RaHost*, const char* key) { return std::strcmp(key, "nds.save_memory") ? nullptr : s_host->saveMemory.c_str(); }
+static const char* HostSetting(const RaHost*, const char* key)
+{
+    return !std::strcmp(key, "nds.save_memory") ? s_host->saveMemory.c_str() : !std::strcmp(key, "nds.compiled") ? s_host->compiled : nullptr;
+}
 static void HostNotice(const RaHost*, RaNoticeKind kind, const char*, const char*) { (kind == RA_NOTICE_INFO ? s_host->infos : s_host->warnings)++; }
 
 static void SetEnv(const char* name, const char* value)
@@ -585,6 +592,16 @@ static int PlayOn()
 
 static void Family(const fs::path& folder)
 {
+#ifndef __APPLE__
+    {   // a game's library that was cut short: refused with a reason, and nothing of it is touched
+        std::string error;
+        const fs::path half = folder / "half.lib";
+        CHECK(HalfLibrary(half), "half a library");
+        const std::u8string name = half.u8string();
+        CHECK(!NdsGameLibrary::Load(std::string(name.begin(), name.end()), error) && error.find("damaged (part of the file is missing)") != std::string::npos,
+              "half a library: \"%s\"", error.c_str());
+    }
+#endif
     CHECK(!Nds_Family(RA_FAMILY_ABI + 1), "a newer host was accepted");
     const RaFamily* f = Nds_Family(RA_FAMILY_ABI);
     CHECK(f, "no family");
@@ -643,6 +660,28 @@ static void Family(const fs::path& folder)
 
     SetEnv("RECOMP_NDS_FAST", "1");
     put("save");
+    {
+        // The game's code, a library that is there (here one that can't be loaded): it isn't looked at unless the player
+        // has asked for compiled code, and then the game plays all the same
+        const fs::path code = folder / "code.bin";
+        std::ofstream(code) << "no library";
+        const std::u8string name = code.u8string();
+        info.game_code_lib = (const char*)name.c_str();
+        SetEnv("RECOMP_NDS_PICTURES", "2");
+        const std::pair<const char*, const char*> cases[] = { { nullptr, "interpreted (as its settings say)" }, { "0", "interpreted (as its settings say)" }, { "1", "interpreted: The game's code " } };
+        for (const auto& [setting, says] : cases)
+        {
+            host.compiled = setting, host.processors.clear();
+            RaGame* one = f->open(&host.table, &info, err, sizeof(err));
+            CHECK(one && host.processors.rfind(says, 0) == 0, "compiled = %s: \"%s\" %s", setting ? setting : "(none)", host.processors.c_str(), err);
+            if (one) f->start(one);
+        }
+        info.game_code_lib = "";
+        CHECK((g = f->open(&host.table, &info, err, sizeof(err))) && host.processors == "interpreted (the game's code isn't built)", "not built: \"%s\"", host.processors.c_str());
+        if (g) f->start(g);
+        host.compiled = nullptr;
+        fs::remove(code);
+    }
     const auto onDisk = [&](const fs::path& p) {
         std::ifstream in(p, std::ios::binary);
         return std::vector<uint8_t>{ std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>() };

@@ -39,7 +39,7 @@ These are in the hub and can be played:
 | Console | How far | Runs on |
 |---|---|---|
 | GameCube, Wii | The furthest along. Sonic and the Black Knight plays from start to end, many other games start and run, and any GameCube or Wii disc can be tried. | Windows, Linux, Android (experimental) |
-| Xbox 360 | Early. One game so far, Sonic Free Riders, which plays with controllers. | Windows, Linux, Android (early and slow) |
+| Xbox 360 | Early. One game so far, Sonic Free Riders, which plays with controllers. | Windows, Linux. The Xbox 360 isn't in the Android app yet |
 | Xbox (the original) | Early. Only games that have been added, Sonic Riders so far. | Windows |
 | Game Boy, Game Boy Color | Experimental. Any `.gb` or `.gbc` file, no recipe needed. | Windows, Linux |
 | Game Boy Advance | New and experimental, tested mostly with homebrew. Any `.gba` file, no recipe and no BIOS file needed. | Windows, Linux |
@@ -50,8 +50,7 @@ These are in the hub and can be played:
 | Nintendo DS | New and experimental, tested mostly with homebrew. Any `.nds` file that isn't encrypted, no recipe needed. The mouse is the finger on the lower screen. | Windows, Linux |
 | PlayStation | New and experimental, and programs only so far: homebrew in `.psexe` or `.ps-exe` files, no recipe needed. Discs can't be installed yet. | Windows, Linux |
 
-Others are still in progress, and the hub doesn't offer them yet. Those that are in the program already
-are marked "hidden until finished" in the [table of cores](#one-core-per-console-family) further down.
+Other consoles are still being worked on. The hub doesn't show them, and their games can't be installed.
 
 ## Platforms
 
@@ -62,8 +61,8 @@ table but the original Xbox, whose games don't build on Linux yet. The Windows b
 under Proton or Wine. Details in [docs/linux.md](docs/linux.md).
 
 Android 13 or newer, on a 64-bit ARM phone with Vulkan, has the hub as an app. It's experimental:
-GameCube and Wii games work, and Xbox 360 support there is early and may be slow on today's
-phones. See [Android](#android-experimental).
+GameCube and Wii games work. The Xbox 360 isn't in the Android app yet, and neither are the other
+consoles. See [Android](#android-experimental).
 
 macOS on Apple silicon is being worked on but isn't in the releases yet.
 
@@ -84,7 +83,8 @@ console. The short version:
    folder of them, click a game in the list and press **Install**.
 5. Open the game's **Properties** and press **Build the game's code** (for a GameCube or Wii game
    nobody has added, **Try building it**). Your PC turns the game into a program it can run. That
-   takes from under a minute (Game Boy) to half an hour (Xbox 360), once per game. On Windows
+   takes from under a minute (Game Boy) to half an hour (Xbox 360), once per game. (A Nintendo DS
+   game needs no build: go on with **Play**.) On Windows
    everything it needs comes with RecompArch; on Linux, Xbox 360 games also want three packages
    from your system, and the hub tells you which.
 6. Press **Play**.
@@ -123,7 +123,9 @@ game can be added properly. Every game you've built helps it find what the next 
 
 Games of the other consoles (all in the table above but GameCube, Wii and the two Xboxes) need no
 recipe at all. Pick the file, install it and build its
-code (usually under a minute; longer for a large DS game; a big Game Boy Advance game can take a quarter of an hour). Code the build didn't find is interpreted and noted while you
+code (usually under a minute; a big Game Boy Advance game can take a quarter of an hour). A Nintendo DS game plays right after
+you install it, interpreted. **Use the game's compiled code** in its settings builds its code first, but for a big game that
+takes long, up to half an hour, and it isn't faster yet. Code the build didn't find is interpreted and noted while you
 play, and the hub then offers to build it in. Saves are ordinary `.sav` files in the game's
 `saves/` folder, with backups in `save_backups/`.
 

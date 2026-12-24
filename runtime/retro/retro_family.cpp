@@ -2,6 +2,7 @@
 // retro_family.cpp: see retro_family.h. Uses only the host's table and the C++ library, so the
 // same code runs in the hub, in a game's own program and in the tests (a made-up host).
 #include "retro/retro_family.h"
+#include "platform/library_check.h"
 
 #include "platform/save_file.h"
 #include "platform/save_rest.h"
@@ -48,54 +49,12 @@ std::string ToUtf8(const fs::path& p)
     return { u.begin(), u.end() };
 }
 
-#ifndef _WIN32
-// Is all of a library there? dlopen maps a file cut short (a full disk, a copy that was stopped) without a word, and the first
-// touch of the missing part ends the program (SIGBUS). So every part the loader maps (each PT_LOAD program header: its offset and
-// size in the file) must lie inside the file. The list of sections, which linkers put last, must too when there is one: a cut
-// anywhere loses it, also a cut in parts that aren't mapped. 32- and 64-bit little-endian ELF, with or without sections; anything
-// else is left to dlopen. (Windows' loader compares the sizes itself.)
-bool IsWhole(const fs::path& file)
-{
-    std::error_code ec;
-    const uintmax_t size = fs::file_size(file, ec);
-    if (ec || size < 52) return false;   // (52: the smallest ELF header, 32-bit)
-    std::ifstream in(file, std::ios::binary);
-    const auto at = [&](uint64_t pos, int bytes) {   // a little-endian number of 2, 4 or 8 bytes from the file (0 past its end)
-        uint8_t b[8] = {};
-        in.clear();
-        in.seekg((std::streamoff)pos);
-        in.read((char*)b, bytes);
-        uint64_t v = 0;
-        for (int i = bytes - 1; i >= 0; i--) v = v << 8 | b[i];
-        return v;
-    };
-    uint8_t h[6] = {};
-    in.read((char*)h, sizeof(h));
-    if (std::memcmp(h, "\177ELF", 4) || h[5] != 1 || (h[4] != 1 && h[4] != 2)) return true;   // (not a little-endian ELF file)
-    const bool wide = h[4] == 2;   // 64-bit
-    const int word = wide ? 8 : 4;
-    if (wide && size < 64) return false;
-    const auto inside = [&](uint64_t offset, uint64_t bytes) { return offset <= size && bytes <= size - offset; };
-    const uint64_t shoff = at(wide ? 0x28 : 0x20, word), shbytes = at(wide ? 0x3A : 0x2E, 2) * at(wide ? 0x3C : 0x30, 2);
-    if (shoff && !inside(shoff, shbytes)) return false;
-    const uint64_t phoff = at(wide ? 0x20 : 0x1C, word), phsize = at(wide ? 0x36 : 0x2A, 2), phnum = at(wide ? 0x38 : 0x2C, 2);
-    if (phnum && (phsize < (wide ? 56u : 32u) || !inside(phoff, phsize * phnum))) return false;
-    for (uint64_t i = 0; i < phnum; i++)
-    {
-        const uint64_t ph = phoff + i * phsize;
-        if (at(ph, 4) != 1) continue;   // (only PT_LOAD is mapped from the file)
-        if (!inside(at(ph + (wide ? 0x08 : 0x04), word), at(ph + (wide ? 0x20 : 0x10), word))) return false;   // p_offset, p_filesz
-    }
-    return true;
-}
-#endif
-
 void* LoadCode(const fs::path& file)
 {
+    if (!LibraryFile_Problem(file).empty()) return nullptr;   // (Linux' loader takes one cut short without a word: library_check.h)
 #ifdef _WIN32
     return (void*)Platform_LoadLibraryQuiet(file.c_str());   // (no "Bad Image" box: quiet_load.h)
 #else
-    if (!IsWhole(file)) return nullptr;
     return dlopen(file.c_str(), RTLD_NOW | RTLD_LOCAL);
 #endif
 }

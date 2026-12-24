@@ -527,11 +527,11 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* err, size_t errSi
     s_logHost = host;
     logging = true;
     NdsPlatform_SetLog(HardwareLog);
-    // The game's code compiled ahead of time, when the hub has built it (tools/build_rom_code.py --core core_nds).
-    // Without it, or when it is for another version of this program, the game is played interpreted, all the same
+    // The game's code compiled ahead of time, when the player has asked for it and the hub has built it (tools/build_rom_code.py
+    // --core core_nds). Else, or when it is for another version of this program, the game is played interpreted, all the same
     std::string error, codeNote;
     const std::string library = info->game_code_lib ? info->game_code_lib : "";
-    const bool built = !library.empty() && fs::exists(FromUtf8(library.c_str()), ec);
+    const bool wanted = NdsSetting_Compiled(host), built = wanted && !library.empty() && fs::exists(FromUtf8(library.c_str()), ec);
     if (built) g->code = NdsGameLibrary::Load(library, codeNote);
     g->console = NdsConsole::Open(std::move(rom), save, Now(), error, g->startNotes, saveSize, g->code ? g->code->Module() : nullptr);
     if (!g->console) return fail(error);
@@ -555,7 +555,7 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* err, size_t errSi
     if (g->saveUnknown && !g->laterStart) g->SayUnknown();
     if (!save.empty()) g->Log(RA_LOG_INFO, "save loaded: " + ToUtf8(g->saveFile.filename()) + " (" + std::to_string(save.size()) + " bytes)");
     if (g->code) g->Log(RA_LOG_INFO, "processors: the game's compiled code, where it is the game's code now; interpreted elsewhere");
-    else if (!built) g->Log(RA_LOG_INFO, "processors: interpreted (the game's code isn't built)");
+    else if (!built) g->Log(RA_LOG_INFO, wanted ? "processors: interpreted (the game's code isn't built)" : "processors: interpreted (as its settings say)");
     else g->Log(RA_LOG_WARN, "processors: interpreted: " + codeNote);   // (a library that is there and can't be used: build it again)
     if (const char* v = std::getenv("RECOMP_NDS_PICTURES")) g->stopAfter = std::strtoull(v, nullptr, 10);   // tests
     if (const char* v = std::getenv("RECOMP_NDS_FAST")) g->fast = v[0] == '1';                               // tests

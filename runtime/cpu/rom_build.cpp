@@ -4,6 +4,7 @@
 #include "game_dll.h"
 #include "../game_folder.h"
 #include "../install/rom_games.h"
+#include "../platform/library_check.h"
 
 #include <cstring>
 #include <fstream>
@@ -38,11 +39,19 @@ bool HasStamp(const fs::path& lib, const char* core)
 }
 }   // namespace
 
+bool RomBuild_Wanted(const GameInfo& game)
+{
+    const RomConsole* c = RomConsole_Of(&game);
+    return !c || !*c->compiledSetting || Config_Family(GameFolder_SettingsOf(game), c->compiledSetting) == "1";
+}
+
 RomBuildState RomBuild_State(const GameInfo& game)
 {
+    if (!RomBuild_Wanted(game)) return RomBuildState::UpToDate;
     const fs::path lib = GameDll_Path(game);
     std::error_code ec;
     if (!fs::is_regular_file(lib, ec)) return RomBuildState::NotBuilt;
+    if (!LibraryFile_Problem(lib).empty()) return RomBuildState::Damaged;   // (before the stamp: half a library can still hold it)
     if (!HasStamp(lib, game.core)) return RomBuildState::Outdated;
     const fs::file_time_type built = fs::last_write_time(lib, ec);
     const fs::file_time_type noted = fs::last_write_time(MissedList(game), ec);   // (rewritten only when it grows)
@@ -54,6 +63,7 @@ std::string RomBuild_Reason(const GameInfo& game)
     switch (RomBuild_State(game))
     {
     case RomBuildState::NotBuilt: return "Not built yet";
+    case RomBuildState::Damaged: return "Its library is damaged";
     case RomBuildState::Outdated: return "Built by an older version";
     case RomBuildState::MoreCode: return "Ran code that isn't built in yet";
     case RomBuildState::UpToDate: break;
