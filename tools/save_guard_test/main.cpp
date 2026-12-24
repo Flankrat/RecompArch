@@ -115,6 +115,7 @@ static int Done(const fs::path& game) { return std::atoi(ReadText(game / "done")
 
 // ---- the game
 static std::atomic<bool> s_still{ false };   // paused
+static std::atomic<Clock::time_point> s_begun{};   // when its last save began
 static void Turn(int ms)
 {
     do SleepMs(ms);
@@ -136,6 +137,7 @@ static void SaveAllTheTime(const fs::path& game, int rest)
     for (;;)
     {
         n++;
+        s_begun = Clock::now();
         {
             std::ofstream f(s / kAnew, std::ios::binary | std::ios::trunc);
             for (int i = 0; i < kBlocks; i++)
@@ -191,6 +193,7 @@ static int Child(const fs::path& game, const std::string& mode)
 {
     WriteText(game / "told", SaveGuard_Start(game, Game(game)).string());
     WriteText(game / "up", "1");
+    const int first = Done(game);
     std::error_code ec;
     if (mode == "start only") EndNow(9);
     std::thread([&] { SaveAllTheTime(game, mode == "always" ? 0 : mode == "quits" ? 60000 : 3000); }).detach();
@@ -202,7 +205,7 @@ static int Child(const fs::path& game, const std::string& mode)
             SleepMs(200);   // (two looks)
             EndNow(3);
         }
-        if (mode == "quits" && Done(game) >= 1)
+        if (mode == "quits" && Done(game) > first)
         {
             SleepMs(150);   // (a look has seen the save)
             SaveGuard_Ended();
@@ -212,8 +215,13 @@ static int Child(const fs::path& game, const std::string& mode)
         {
             const auto t = Clock::now();
             const bool whole = SaveGuard_Wait();
-            WriteText(game / "stopped", std::format("{} {}", whole ? 1 : 0, Since(t)));
+            const auto answer = Clock::now();
+            const int ms = Since(t);
             SleepMs(30);   // (the family's own stop; the game still runs)
+            s_still = true;
+            // (a save that began with the answer or after it: nobody can wait for that one)
+            const bool late = s_begun.load() > answer - std::chrono::milliseconds(150);
+            WriteText(game / "stopped", std::format("{} {}", whole && !late ? 1 : 0, ms));
             EndNow(0);
         }
         if (fs::exists(game / "pause", ec) && !s_still) s_still = true;
@@ -404,9 +412,12 @@ int main(int argc, char** argv)
     // 6. The game ends by itself right after a save: nothing to tell
     {
         const fs::path game = root / "quits";
-        CHECK(End(Begin(game, "quits"), false) == 0);
-        CHECK(Number(game / "saves") == 1);
-        CHECK(NextStart(game).empty());
+        for (const int n : { 1, 2 })
+        {
+            CHECK(End(Begin(game, "quits"), false) == 0);
+            CHECK(Number(game / "saves") == n);
+            CHECK(NextStart(game).empty());
+        }
     }
 
     // ---- in this process: what games do with their files. `play` runs with the guard; afterwards the saves are exactly as it
