@@ -15,7 +15,8 @@
     You should have received a copy of the GNU General Public License along
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
-// Modified for RecompArch (Dec 2026): the DSi and encryption parts are left out; a change of the shared memory's mapping is told to the compiled code's hook (nds_code_hook.h).
+// Modified for RecompArch (Dec 2026): the DSi and encryption parts are left out; a change of the shared memory's mapping is told to the compiled code's hook (nds_code_hook.h);
+// the lock on the second processor's system file is not applied to the free one (ARM7BIOSLocked).
 
 #include <assert.h>
 #include <stdio.h>
@@ -2333,6 +2334,15 @@ bool NDS::ARM9GetMemRegion(u32 addr, bool write, MemRegion* region)
 
 
 
+// RecompArch: the console keeps the lower part of the second processor's system file from being read by code outside it. In the
+// free file the division's loop lies across that border (0x1200 to 0x120C, the border is 0x1204), and a jump back to its first
+// instruction, fetched with the program counter already behind the border, read FFFFFFFF: the loop never ended, and programs
+// that divide there (every one with devkitPro's music library) stood still without a sound. The free file has nothing to hide.
+static bool ARM7BIOSLocked(const NDS& nds, u32 addr)
+{
+    return nds.IsLoadedARM7BIOSKnownNative() && addr < nds.ARM7BIOSProt && nds.ARM7.R[15] >= nds.ARM7BIOSProt;
+}
+
 u8 NDS::ARM7Read8(u32 addr)
 {
     if (addr < 0x00004000)
@@ -2340,7 +2350,7 @@ u8 NDS::ARM7Read8(u32 addr)
         // TODO: check the boundary? is it 4000 or higher on regular DS?
         if (ARM7.R[15] >= 0x00004000)
             return 0xFF;
-        if (addr < ARM7BIOSProt && ARM7.R[15] >= ARM7BIOSProt)
+        if (ARM7BIOSLocked(*this, addr))
             return 0xFF;
 
         return *(u8*)&ARM7BIOS[addr];
@@ -2407,7 +2417,7 @@ u16 NDS::ARM7Read16(u32 addr)
     {
         if (ARM7.R[15] >= 0x00004000)
             return 0xFFFF;
-        if (addr < ARM7BIOSProt && ARM7.R[15] >= ARM7BIOSProt)
+        if (ARM7BIOSLocked(*this, addr))
             return 0xFFFF;
 
         return *(u16*)&ARM7BIOS[addr];
@@ -2473,7 +2483,7 @@ u32 NDS::ARM7Read32(u32 addr)
     {
         if (ARM7.R[15] >= 0x00004000)
             return 0xFFFFFFFF;
-        if (addr < ARM7BIOSProt && ARM7.R[15] >= ARM7BIOSProt)
+        if (ARM7BIOSLocked(*this, addr))
             return 0xFFFFFFFF;
 
         return *(u32*)&ARM7BIOS[addr];
@@ -2768,7 +2778,7 @@ bool NDS::ARM7GetMemRegion(u32 addr, bool write, MemRegion* region)
     // BIOS. ARM7 PC has to be within range.
     if (addr < 0x00004000 && !write)
     {
-        if (ARM7.R[15] < 0x4000 && (addr >= ARM7BIOSProt || ARM7.R[15] < ARM7BIOSProt))
+        if (ARM7.R[15] < 0x4000 && !ARM7BIOSLocked(*this, addr))
         {
             region->Mem = &ARM7BIOS[0];
             region->Mask = 0x3FFF;

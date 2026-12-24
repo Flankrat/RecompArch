@@ -13,8 +13,11 @@
 #include "family/gc_wii_family.h"
 #ifndef __ANDROID__
 #include "gameboy/gb_family.h"
+#include "gameboy/gba_family.h"
 #include "retro_mesen/nes_family.h"
+#include "retro_mesen/snes_family.h"
 #include "retro_sega/md_family.h"
+#include "retro_vb/vb_family.h"
 #include "ps1/ps1_family.h"
 #include "nds/nds_family.h"
 #endif
@@ -196,7 +199,13 @@ const char* Setting(const RaHost*, const char* key)
 
 // (the compositor, family/compositor.h: CPU and Direct3D 11 frames now; the other GPU kinds in
 // batches 7 / 7b)
-int Present(const RaHost*, const RaFrame* frame) { return Compositor_Present(frame); }
+std::atomic<float> s_pictureShape{ 0 };   // the last frame's width / height on the screen, for Pointer(); 0: none shown yet
+int Present(const RaHost*, const RaFrame* frame)
+{
+    const int result = Compositor_Present(frame);
+    if (result == RA_OK && frame->height) s_pictureShape = frame->aspect > 0 ? frame->aspect : (float)frame->width / (float)frame->height;
+    return result;
+}
 
 // (revision 4: the compositor makes a family's frame images; Android only, compositor.h)
 int FrameTargets(const RaHost*, const RaFrameTargetRequest* request, RaFrameTargets* out)
@@ -298,7 +307,43 @@ int Rumble(const RaHost*, uint32_t port, uint16_t low, uint16_t high)
     return RA_OK;
 }
 
-int Pointer(const RaHost*, uint32_t, RaPointer*) { return RA_ERR_UNSUPPORTED; }   // [later]
+// The mouse over the game (Windows, Linux: the cursor in the game area; its buttons count while the game has the
+// keyboard) or a finger on it (Android: there only while it is down) on a picture of this shape: x, y 0..1 across
+// it, y down. False: not on the picture
+bool PicturePointer(float aspect, float& x, float& y, uint32_t& buttons)
+{
+    int sx = 0, sy = 0, aw = 0, ah = 0;
+    float u = 0, v = 0;
+    buttons = 0;
+    if (!Window_Cursor(sx, sy) || !Window_CursorInClient(sx, sy, u, v)) return false;
+    Window_ClientSize(aw, ah);
+    // (the cursor is a whole pixel: its middle, not its corner, or half of them would point one dot too far up or left)
+    if (aw > 0 && ah > 0) u += 0.5f / (float)aw, v += 0.5f / (float)ah;
+#if defined(__ANDROID__)
+    buttons = 1;
+#else
+    if (Window_Focused()) buttons = (Key_Down(VK_LBUTTON) ? 1 : 0) | (Key_Down(VK_RBUTTON) ? 2 : 0) | (Key_Down(VK_MBUTTON) ? 4 : 0);
+#endif
+    return Family_PicturePoint(u, v, aw, ah, aspect, x, y);
+}
+
+// Player 1's only: there is one mouse
+int Pointer(const RaHost*, uint32_t port, RaPointer* out)
+{
+    if (port >= 4 || !out || out->struct_size < sizeof(RaPointer)) return RA_ERR_ARGS;
+    const uint32_t size = out->struct_size;
+    *out = {};
+    out->struct_size = size;
+    float x = 0, y = 0;
+    uint32_t buttons = 0;
+    // (test runs: a scripted pointer instead of the mouse, input/test_pad.h)
+    if (port != 0 || !(TestPointer_Scripted() ? TestPointer_Read(x, y, buttons) : PicturePointer(s_pictureShape, x, y, buttons))) return RA_OK;
+    out->valid = 1;
+    out->x = x * 2 - 1;
+    out->y = 1 - y * 2;
+    out->buttons = buttons;
+    return RA_OK;
+}
 float Action(const RaHost*, const char*) { return 0.0f; }                         // [later: batch 9]
 
 // ---- motion (revision 2): Kinect input made from the controls (runtime/motion) ----
@@ -475,31 +520,19 @@ motion::MotionService& MotionStart()
     return *s_motion;
 }
 
-// The mouse over the game (Windows, Linux: the hub window's cursor in the game area, the left
-// button a click) or a finger on it (Android) points the first player's menu cursor (batch 9).
-// The game's picture is 1280x720 shown letterboxed in the game area (the compositor keeps its
-// shape); a pointer outside the picture is no pointer. Read once a sensor frame, before it.
+// The mouse or a finger on the game's picture points the first player's menu cursor (batch 9). A Kinect game's picture
+// is 1280x720; a pointer beside it is no pointer. Read once a sensor frame, before it.
 void PollPointer()
 {
-    int sx = 0, sy = 0, aw = 0, ah = 0;
-    float u = 0, v = 0;
-    const bool over = Window_Cursor(sx, sy) && Window_CursorInClient(sx, sy, u, v);
-    Window_ClientSize(aw, ah);
 #if defined(__ANDROID__)
-    const bool touch = true, down = over;   // (Android_Pointer: only while a finger is down)
+    const bool touch = true;
 #else
-    const bool touch = false, down = over && Window_Focused() && Key_Down(VK_LBUTTON);
+    const bool touch = false;
 #endif
-    float px = -1, py = -1;
-    if (over && aw > 0 && ah > 0)
-    {
-        float pw = (float)aw, ph = pw * 9.0f / 16.0f;
-        if (ph > (float)ah) ph = (float)ah, pw = ph * 16.0f / 9.0f;
-        px = (u * aw - (aw - pw) / 2) / pw;
-        py = (v * ah - (ah - ph) / 2) / ph;
-    }
-    const bool valid = px >= 0 && px <= 1 && py >= 0 && py <= 1;
-    FamilyHost_MotionPointer(0, valid, touch, valid && down, valid ? px * 1280.0f : 0, valid ? py * 720.0f : 0);
+    float x = 0, y = 0;
+    uint32_t buttons = 0;
+    const bool valid = PicturePointer(16.0f / 9.0f, x, y, buttons);
+    FamilyHost_MotionPointer(0, valid, touch, valid && (buttons & 1), valid ? x * 1280.0f : 0, valid ? y * 720.0f : 0);
 }
 
 int MotionTick(const RaHost*, const RaMotionTick* tick, RaMotionOut* out)
@@ -571,8 +604,11 @@ const RaFamily* const* FamilyHost_List(size_t& count)
         GcWii_Family(RA_FAMILY_ABI),
 #ifndef __ANDROID__   // (the app can't play these yet: install/rom_games.cpp)
         Gb_Family(RA_FAMILY_ABI),
+        Gba_Family(RA_FAMILY_ABI),
         Nes_Family(RA_FAMILY_ABI),
+        Snes_Family(RA_FAMILY_ABI),
         Md_Family(RA_FAMILY_ABI),
+        Vb_Family(RA_FAMILY_ABI),
         Ps1_Family(RA_FAMILY_ABI),
         Nds_Family(RA_FAMILY_ABI),
 #endif
@@ -591,11 +627,16 @@ void FamilyHost_SettingsChanged()
     if (motion::MotionService* m = MotionStarted()) StartBodySource(*m);
 }
 
+static std::atomic<uint64_t> s_endAsked{ 0 };   // when the player ended the game (Platform_TickMs; 0: not yet)
+
+bool FamilyHost_Ending() { return s_endAsked != 0; }
+
 void FamilyHost_EndGame()
 {
-    static std::atomic<bool> asked{ false };
-    if (asked.exchange(true)) return;
+    uint64_t none = 0;
+    if (!s_endAsked.compare_exchange_strong(none, std::max<uint64_t>(Platform_TickMs(), 1))) return;
     Family_StopThenEnd([] {
+        LOG_INFO("hub: stop: the game is ready to end ({} ms)", Platform_TickMs() - s_endAsked);
         Gamepad_StopRumble();
         Platform_Terminate(0);
     }, kFamilyStopLimitMs);
