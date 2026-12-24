@@ -11,6 +11,7 @@
 #include <string>
 #include <windows.h>
 #include <dbghelp.h>
+#include <psapi.h>
 #pragma comment(lib, "dbghelp.lib")
 
 extern std::string g_gpuDescription;   // renderer: the graphics card (crash_report.cpp)
@@ -178,7 +179,7 @@ bool Platform_ModuleOf(uintptr_t addr, PlatformModule& out)
     out.size = nt.OptionalHeader.SizeOfImage;
     out.type = "pe";
     wchar_t path[MAX_PATH * 2] = {};   // (\Device\HarddiskVolume3\...: only the name is used)
-    K32GetMappedFileNameW(process, m.AllocationBase, path, MAX_PATH * 2);
+    GetMappedFileNameW(process, m.AllocationBase, path, MAX_PATH * 2);
     out.name = std::filesystem::path(path).filename().string();
     char id[32];
     snprintf(id, sizeof(id), "%08X%x", (unsigned)nt.FileHeader.TimeDateStamp, (unsigned)nt.OptionalHeader.SizeOfImage);
