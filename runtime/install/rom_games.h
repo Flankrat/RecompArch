@@ -103,6 +103,9 @@ std::string Rom_RegionOf(const std::filesystem::path& file);
 // game's (or of a console this program doesn't play)
 std::string Rom_MarkerText(const RomInfo& rom);
 bool Rom_ReadInstall(const std::filesystem::path& data, RomInfo& out);
+// The line an install's marker has besides for a file over kRomWhole, once that file has been checked: its size and time
+std::string Rom_CheckedLine(const std::filesystem::path& file);
 // Whether the installed file is there and is the one its ID names; false with the problem
-// (missing: it isn't there at all)
+// (missing: it isn't there at all). The hub asks at every click on a game, so a file over kRomWhole is only read through
+// when its size or time isn't the one it was checked with
 bool Rom_CheckInstall(const std::filesystem::path& data, const std::string& id, bool& missing, std::string& problem);
