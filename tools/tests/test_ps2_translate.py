@@ -172,6 +172,7 @@ def sample(seed):
 DRIVER = r"""
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 #include "ps2/ee_mips.h"
 #include "ps2/vu.h"
@@ -179,6 +180,16 @@ DRIVER = r"""
 #include "main_functions.h"
 static bool g_done;
 static void Trap(ee::State& s, ee::Trap what, uint32_t) { g_done = true; s.limit = 0; if (what != ee::Trap::Syscall) std::printf("trap %d at %x\n", (int)what, s.pc); }
+// "clock": hardware that changes with the time. D_PCR asks for channel 0; D_STAT says it is done on some cycles and not on
+// others, by a hash of the cycle (no period a loop could fall in step with, so a read one or more cycles off shows).
+static void Clock(void* user, uint32_t address, void* out, uint32_t size)
+{
+    uint32_t h = (uint32_t)((ee::State*)user)->cycles * 0x9E3779B1u; // (mixed further: cycles a loop's length apart differ too)
+    h = (h ^ h >> 15) * 0x85EBCA77u;
+    const uint32_t v = (address & 0xFFFF) == 0xE020 ? 1u : (h ^ h >> 13) >> 31;
+    std::memset(out, 0, size);
+    std::memcpy(out, &v, size < 4 ? size : 4);
+}
 int main(int argc, char** argv)
 {
     std::vector<uint8_t> ram[2]; ee::State s[2]{}; std::vector<uint8_t> scratch(ee::SCRATCH_SIZE);
@@ -191,6 +202,7 @@ int main(int argc, char** argv)
         ram[k].resize(ee::RAM_SIZE);
         FILE* f = std::fopen(argv[1], "rb"); std::fseek(f, 0x80, SEEK_SET); (void)!std::fread(&ram[k][0x100000], 1, 1 << 20, f); std::fclose(f);
         s[k].bus = {ram[k].data(), scratch.data(), nullptr, nullptr, nullptr}; s[k].trap = Trap; s[k].pc = 0x100000; g_done = false;
+        if (argc == 3 && std::strcmp(argv[2], "clock") == 0) s[k].bus.user = &s[k], s[k].bus.read = Clock;
         if (argc != 3) vu::Reset(unit[k], 0, memory.data(), code.data()), vu::Start(unit[k], 0), s[k].vu[0] = &unit[k];
         if (argc > 3) // memory holds other code than what was compiled
             ee::Store<uint32_t>(s[k], (uint32_t)std::strtoul(argv[2], nullptr, 16), (uint32_t)std::strtoul(argv[3], nullptr, 16));
@@ -205,6 +217,8 @@ int main(int argc, char** argv)
     const bool same = !std::memcmp(s[0].r, s[1].r, sizeof s[0].r) && !std::memcmp(&s[0].hi, &s[1].hi, 32) && !std::memcmp(s[0].f, s[1].f, sizeof s[0].f)
         && s[0].acc == s[1].acc && s[0].fcr31 == s[1].fcr31 && s[0].pc == s[1].pc && s[0].cycles == s[1].cycles && ram[0] == ram[1];
     std::printf("%s after %llu instructions, %llu of them interpreted\n", same ? "same" : "DIFFERENT", (unsigned long long)s[1].cycles, left);
+    for (int k = 0; k < 2; k++) // the counts the "clock" tests keep in r8, r9, r13, r15
+        std::printf("counts %u %u %u %u\n", s[k].r[8].w[0], s[k].r[9].w[0], s[k].r[13].w[0], s[k].r[15].w[0]);
     return same && (s[1].cycles > 5000 || argc > 2) ? 0 : 1;
 }
 """
@@ -296,6 +310,63 @@ class TranslateTest(unittest.TestCase):
             r = self.run_both(d, p.elf(), "short")
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertEqual(r.stdout.count(f"trap 5 at {BASE + 8:x}\n"), 2, r.stdout)
+
+    def test_hardware_seen_at_its_own_time(self):
+        """Compiled code charges a block's cycles at its start. A read of a hardware register early in a long block (lw
+        and ld of D_STAT) must still see the time the interpreter sees there, which charges one cycle before each
+        instruction. The driver's "clock" hardware says done on some cycles only (a hash of the cycle)."""
+        p = Program()
+        p.label("start")
+        p.add(ins("lui", rt=10, imm=0x1001), ins("addiu", 0, 12, imm=60))
+        p.label("loop")
+        p.add(ins("lw", 10, 11, imm=-0x1FF0), ins("addu", 13, 11, rd=13))   # r13: how often lw saw done
+        p.add(ins("ld", 10, 14, imm=-0x1FF0), ins("addu", 15, 14, rd=15))   # r15: how often ld saw done
+        p.add(*[0] * 8)                                                       # (the block goes on long after both)
+        p.add(ins("addiu", 12, 12, imm=-1))
+        p.branch("bne", "loop", rs=12)
+        p.add(0, ins("addiu", 0, 3, imm=0x23), ins("syscall"))
+        counts = self.clock_counts(p)
+        self.assertTrue(all(0 < c < 60 for c in (counts[2], counts[3])), counts)   # the clock really changed what each saw
+
+    def test_condition_seen_at_its_own_time(self):
+        """bc0t and bc0fl ask whether the transfers D_PCR names are done (D_STAT): at the branch's own time, as the
+        interpreter does, not after the slot is charged too. gsKit's vsync example waits for its transfers with bc0t."""
+        p = Program()
+        p.label("start")
+        p.add(ins("addiu", 0, 12, imm=60))
+        p.label("loop")
+        p.branch("bc0t", "yes")
+        p.add(0, ins("addiu", 8, 8, imm=1))       # r8: how often bc0t said not done
+        p.label("yes")
+        p.branch("bc0fl", "no")
+        p.add(ins("addiu", 9, 9, imm=1))          # r9: bc0fl taken (its slot runs only then)
+        p.label("no")
+        p.add(ins("addiu", 12, 12, imm=-1))
+        p.branch("bne", "loop", rs=12)
+        p.add(0, ins("addiu", 0, 3, imm=0x23), ins("syscall"))
+        counts = self.clock_counts(p)
+        self.assertTrue(all(0 < c < 60 for c in (counts[0], counts[1])), counts)
+
+    def clock_counts(self, p):
+        """Runs p both ways with the driver's "clock" hardware: they must end the same. The counts in r8, r9, r13, r15."""
+        with tempfile.TemporaryDirectory() as d:
+            r = self.run_both(d, p.elf(), "clock")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("same after", r.stdout)
+            return [int(v) for v in r.stdout.split("counts ")[1].split()[:4]]
+
+    def test_every_memory_access_at_its_own_time(self):
+        """Every load and store that can't trap gives back the cycles its block has charged but not run yet, so that a
+        hardware register sees the access at its own time (stores too: a write that starts a transfer)."""
+        class Ctx:
+            left, slot = 3, 0
+        names = "lb lh lwl lw lbu lhu lwr lwu ld ldl ldr lq lwc1 sb sh swl sw sdl sdr swr sd sq swc1".split()
+        rows = {isa.decode(value, r5900.R5900).row for _, _, value, _ in r5900.TABLE}
+        self.assertEqual(sorted(r.name for r in rows if r.mem and not r.traps), sorted(names))   # (the table names the same ones)
+        for op in names:
+            insn = isa.decode(VALUE[op], r5900.R5900, BASE)
+            text = " ".join(r5900.emit(insn, Ctx()))
+            self.assertTrue(text.startswith("MIPS_CYCLES(s, -3); ") and text.endswith(" MIPS_CYCLES(s, 3);"), f"{op}: {text}")
 
     def test_compiled_equals_interpreted(self):
         for seed in range(1, 1 + int(os.environ.get("RECOMP_PS2_SEEDS", 4))):

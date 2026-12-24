@@ -1607,6 +1607,50 @@ static void CheckBios()
     CHECK(h.disc_kind(h.m) == DC_DISC_CD && h.disc_has_whole(h.m) && h.disc_read_whole(h.m, 7, 1, data.data()) && data[2351] == 7);
 }
 
+// The disc unit's disc_dma_seen: it clears the disc's DMA-end bit and nothing else, the same as a program's write of a 1 to it,
+// and the interrupt isn't offered afterwards (a wrong bit here brings back the interrupt storm of round 8)
+static void CheckDmaSeen()
+{
+    const uint32_t b14 = 1u << (DC_IRQ_DISC_DMA & 31);
+    CHECK((DC_IRQ_DISC_DMA >> 5) == 0 && b14 == 1u << 14);
+    auto p = std::make_unique<DcMachine>(), q = std::make_unique<DcMachine>();
+    DcMachine& m = *p;
+    DcMachine& n = *q;
+    const DcBiosHost h = m.BiosHost();
+    CHECK(h.disc_dma_seen != nullptr && h.disc_dma_done != nullptr);
+    if (!h.disc_dma_seen || !h.disc_dma_done) return;              // the checks below would call nothing
+    // only that bit of the normal state goes; external and error states stay; twice is the same as once
+    m.irq_state[0] = 0xFFFFFFFF, m.irq_state[1] = 0x12345678, m.irq_state[2] = 0x9ABCDEF0;
+    h.disc_dma_seen(h.m);
+    CHECK(m.irq_state[0] == ~b14 && m.irq_state[1] == 0x12345678 && m.irq_state[2] == 0x9ABCDEF0);
+    h.disc_dma_seen(h.m);
+    CHECK(m.irq_state[0] == ~b14 && m.irq_state[1] == 0x12345678 && m.irq_state[2] == 0x9ABCDEF0);
+    // the same as a program writing 1 << 14 to the normal state register (SB_IRQ)
+    m.irq_state[0] = n.irq_state[0] = 0x0000C0FF, m.irq_state[1] = n.irq_state[1] = 0, m.irq_state[2] = n.irq_state[2] = 0;
+    h.disc_dma_seen(h.m);
+    n.Write(0xA05F6900, b14, 4);
+    CHECK(m.irq_state[0] == 0x000080FF && n.irq_state[0] == m.irq_state[0] && n.irq_state[1] == 0 && n.irq_state[2] == 0);
+    // offered while set; not offered once seen; offered again when the next end is raised
+    m.irq_state[0] = m.irq_state[1] = m.irq_state[2] = 0;
+    Put(m, 0x8C010000, {0x001B, 0xAFFD, 0x0009});   // sleep; bra back; nop
+    Put(m, 0x8C000600, {0x002B, 0x0009});           // rte; nop (never clears the source)
+    Start(m, 0x8C010000);
+    m.Write(0xA05F6920, b14, 4);                    // the disc's DMA end at level 4, nothing else unmasked
+    m.Run(m.now() + 1000);
+    CHECK(m.interrupts == 0);
+    h.disc_dma_done(h.m);
+    m.Run(m.now() + 1000);
+    CHECK(m.interrupts > 0 && m.intevt == 0x360);
+    h.disc_dma_seen(h.m);
+    m.Run(m.now() + 200);                           // ends a handler that may be running
+    const uint64_t before = m.interrupts;
+    m.Run(m.now() + 2000);
+    CHECK(m.interrupts == before && !(m.irq_state[0] & b14));
+    h.disc_dma_done(h.m);
+    m.Run(m.now() + 1000);
+    CHECK(m.interrupts > before && m.intevt == 0x360);
+}
+
 // Our system calls in the machine: a start, each group once, leaving, and a program from a disc
 static void CheckCalls()
 {
@@ -1737,6 +1781,266 @@ struct PlainDisc : DcDisc
     }
 };
 
+// The sound chip and its processor: sound_arm.s beside this file, assembled (how: its first lines)
+static const uint32_t SOUND_ARM[] = {
+    0xEA000015, 0xEA00003C, 0xEA000037, 0xEAFFFFFE, 0xEAFFFFFE, 0xEAFFFFFE,
+    0xEAFFFFFE, 0xE599B500, 0xE58AB014, 0xE599C0A0, 0xE59AB028, 0xE18BB00C,
+    0xE58AB028, 0xE589C0A4, 0xE3A0C001, 0xE589C504, 0xE59AC018, 0xE28CC001,
+    0xE58AC018, 0xE3A0C020, 0xE589C0B8, 0xE58A801C, 0xE25EF004, 0xE3A0D801,
+    0xE321F0D1, 0xE3A0DA0F, 0xE3A08011, 0xE59F9090, 0xE3A0AA01, 0xE321F0D3,
+    0xE3A08022, 0xE59F9080, 0xE3A0AA01, 0xE3A00005, 0xEF000042, 0xE58A0000,
+    0xE0810392, 0xE58A0004, 0xE58A8008, 0xE3A01040, 0xE58910A8, 0xE3A01000,
+    0xE58910AC, 0xE3A01040, 0xE58910B0, 0xE3A01E1F, 0xE5891090, 0xE599109C,
+    0xE3811040, 0xE589109C, 0xE321F093, 0xE3A03000, 0xE3A04000, 0xE2833001,
+    0xE2844001, 0xE1530004, 0x158A302C, 0xE58A3010, 0xEAFFFFF9, 0xE2800001,
+    0xE14FC000, 0xE58AC00C, 0xE1B0F00E, 0xE3A00055, 0xE1B0F00E, 0x00802800,
+};
+
+static void CheckSound()
+{
+    constexpr uint32_t REGS = 0xA0700000, MEM = 0xA0800000, OUT = MEM + 0x1000;
+    constexpr uint64_t MS = DC_CLOCK / 1000;
+    // the timers alone, seen by the main processor: a step every 1 << n samples, from where they were set
+    {
+        auto p = std::make_unique<DcMachine>();
+        DcMachine& m = *p;
+        Put(m, 0x8C010000, {0xAFFE, 0x0009});
+        Start(m, 0x8C010000);
+        m.Run(MS);
+        m.Write(REGS + 0x2890, 0x0200 | 0xFE, 4);      // timer A: every 4 samples, from FE
+        m.Write(REGS + 0x2894, 0x0000 | 0x10, 4);      // timer B: every sample, from 10
+        const uint64_t from = m.sound_samples;
+        m.Run(m.now() + 3 * MS);
+        const uint32_t a = m.Read(REGS + 0x2890, 4), b = m.Read(REGS + 0x2894, 4);
+        const uint64_t n = m.sound_samples - from;
+        CHECK(n == 132 || n == 133);                    // 3 ms of 44,100 samples a second
+        CHECK(a == (0x0200 | ((0xFE + n / 4) & 0xFF)));
+        CHECK(b == ((0x10 + n) & 0xFF));
+        CHECK((m.Read(REGS + 0x28B8, 4) & 0x1C0) == 0x40);      // only A went over FF
+        CHECK(m.Read(REGS + 0x28A0, 4) == 0x40);
+        CHECK(!(m.irq_state[1] & 2));                   // not enabled for the main processor
+        m.Write(REGS + 0x28B4, 0x40, 4);                // enabled: the system chip sees it at once
+        CHECK(m.irq_state[1] & 2);
+        m.Write(REGS + 0x28BC, 0x40, 4);                // cleared
+        CHECK(!(m.irq_state[1] & 2) && m.Read(REGS + 0x28B8, 4) == 0);
+        CHECK(m.Read(REGS + 0x2C00, 4) == 1 && m.arm.cycles == 0);      // the processor was held all the time
+    }
+    // our program on the sound processor
+    auto p = std::make_unique<DcMachine>();
+    DcMachine& m = *p;
+    Put(m, 0x8C010000, {0xAFFE, 0x0009});
+    Start(m, 0x8C010000);
+    for (size_t i = 0; i < std::size(SOUND_ARM); i++) m.Write(MEM + uint32_t(i) * 4, SOUND_ARM[i], 4);
+    m.Write(REGS + 0x28B4, 0x20, 4);                    // the sound processor may interrupt the main one
+    m.Run(MS);
+    CHECK(Word(m, OUT + 0x10) == 0 && m.arm.cycles == 0);   // held in reset: nothing runs
+    m.Write(REGS + 0x2C00, 0, 4);                       // let go
+    m.Run(m.now() + 10 * MS);
+    CHECK(Word(m, OUT) == 6);                           // the SWI came back with r0 + 1
+    CHECK(Word(m, OUT + 0x04) == 0x55 && m.arm.undefined == 1);
+    CHECK(Word(m, OUT + 0x08) == 0x22);                 // supervisor's r8, not FIQ mode's
+    CHECK(Word(m, OUT + 0x0C) == 0xD3);                 // what SWI saved: supervisor mode, both interrupts off
+    CHECK(Word(m, OUT + 0x14) == 5);                    // the level of timer A
+    CHECK(Word(m, OUT + 0x18) == 1);                    // 441 samples: once at about 34
+    CHECK(Word(m, OUT + 0x1C) == 0x11);                 // FIQ mode's own r8
+    CHECK(Word(m, OUT + 0x28) == 0x40);
+    CHECK(m.irq_state[1] & 2);                          // and the main processor was asked
+    m.Write(REGS + 0x28BC, 0x20, 4);
+    CHECK(!(m.irq_state[1] & 2));
+    const uint32_t beat = Word(m, OUT + 0x10);
+    m.Run(m.now() + MS);
+    CHECK(beat > 1000 && Word(m, OUT + 0x10) > beat);   // the main processor sees it going on
+    m.Run(m.now() + 89 * MS);                           // 100 ms in all: 4,410 samples, 1 + (4,410 - 34) / 512
+    CHECK(Word(m, OUT + 0x18) == 9);
+    CHECK(Word(m, OUT + 0x2C) == 0);                    // each fast interrupt came back to the instruction it stopped before
+    // the main processor asks (SCIPD bit 5); the program clears whatever it saw
+    m.Write(REGS + 0x289C, 0x60, 4);
+    m.Write(REGS + 0x28A0, 0x20, 4);
+    m.Run(m.now() + MS / 10);
+    // (timers B and C count too, from 0 every sample, so they are pending as well: not enabled, they ask nothing)
+    CHECK(Word(m, OUT + 0x18) == 10 && Word(m, OUT + 0x28) == 0x1E0 && (m.Read(REGS + 0x28A0, 4) & 0x60) == 0);
+    // held again: it stops; let go: it starts from 0 again
+    m.Write(REGS + 0x2C00, 1, 4);
+    const uint32_t stopped = Word(m, OUT + 0x10);
+    const uint64_t cycles = m.arm.cycles;
+    m.Run(m.now() + MS);
+    CHECK(Word(m, OUT + 0x10) == stopped && m.arm.cycles == cycles);
+    m.Write(OUT, 0, 4);
+    m.Write(REGS + 0x2C00, 0, 4);
+    m.Run(m.now() + MS);
+    CHECK(Word(m, OUT) == 6 && m.arm.strays == 0);
+    // the same program twice gives the same at every moment, however often the main processor looks
+    auto q = std::make_unique<DcMachine>();
+    DcMachine& n = *q;
+    Put(n, 0x8C010000, {0xAFFE, 0x0009});
+    Start(n, 0x8C010000);
+    for (size_t i = 0; i < std::size(SOUND_ARM); i++) n.Write(MEM + uint32_t(i) * 4, SOUND_ARM[i], 4);
+    auto r = std::make_unique<DcMachine>();
+    DcMachine& o = *r;
+    Put(o, 0x8C010000, {0xAFFE, 0x0009});
+    Start(o, 0x8C010000);
+    for (size_t i = 0; i < std::size(SOUND_ARM); i++) o.Write(MEM + uint32_t(i) * 4, SOUND_ARM[i], 4);
+    n.Write(REGS + 0x2C00, 0, 4), o.Write(REGS + 0x2C00, 0, 4);
+    bool same = true;
+    for (int i = 1; i <= 200; i++)
+    {
+        n.Run(n.now() + 9973);                          // n looks often, o only every tenth time
+        if (i % 10 == 0)
+        {
+            o.Run(n.now());
+            same &= Word(n, OUT + 0x10) == Word(o, OUT + 0x10) && n.arm.cycles == o.arm.cycles && Word(n, OUT + 0x18) == Word(o, OUT + 0x18);
+        }
+        else (void)Word(n, OUT + 0x10);
+    }
+    CHECK(same);
+    // a read of sound memory brings the sound processor up to the main processor's time first
+    n.Run(n.now() + 12345);
+    (void)Word(n, OUT + 0x10);
+    const uint64_t due = n.now() * DC_ARM_NUM / DC_ARM_DEN;
+    CHECK(n.arm_time >= due && n.arm_time < due + 8);
+}
+
+// sound_arm2.s beside this file, assembled as sound_arm.s says
+static const uint32_t SOUND_ARM2[] = {
+    0xEA000006, 0xEAFFFFFE, 0xEA000013, 0xEAFFFFFE, 0xEAFFFFFE, 0xEAFFFFFE,
+    0xEAFFFFFE, 0xEAFFFFFE, 0xE3A0AA01, 0xE321F0D1, 0xE3A080F8, 0xE3A090F9,
+    0xE3A0D0FD, 0xE3A0E0FE, 0xE3A0AA01, 0xE321F0D0, 0xE3A08018, 0xE3A09019,
+    0xE3A0D01D, 0xE3A0E01E, 0xEF000001, 0xEF000002, 0xEAFFFFFE, 0xE14F0000,
+    0xE51E1004, 0xE20110FF, 0xE3510001, 0x058A0000, 0x01B0F00E, 0xE3510003,
+    0x058A0020, 0x0A00000C, 0xE321F0D1, 0xE3A00C11, 0xE8C06300, 0xE58A8004,
+    0xE3A010A8, 0xE3A020A9, 0xE28A3E12, 0xE8830006, 0xE8D30300, 0xE28A3E11,
+    0xE8C30300, 0xE58A8118, 0xEF000003, 0xE321F0D2, 0xE3A010D3, 0xE169F001,
+    0xE3A0DC12, 0xE28F200C, 0xE58D2004, 0xE3A01077, 0xE58D1000, 0xE8DD8001,
+    0xE10F3000, 0xE58A3008, 0xE58A000C, 0xE59F4034, 0xE5945000, 0xE58A5010,
+    0xE3A04602, 0xE5945000, 0xE58A5014, 0xE59F6020, 0xE3A07001, 0xE5867000,
+    0xE5967000, 0xE2077001, 0xE58A7018, 0xE3A07099, 0xE58A701C, 0xEAFFFFFE,
+    0x007FFFFC, 0x00802C00,
+};
+
+// The sound processor's other modes: STM/LDM with ^ (with and without pc), the saved status word when the mode
+// changes, sound memory seen again above 2 MB, and the reset word, which the processor can't write itself
+static void CheckSoundModes()
+{
+    constexpr uint32_t REGS = 0xA0700000, MEM = 0xA0800000, OUT = MEM + 0x1000;
+    auto p = std::make_unique<DcMachine>();
+    DcMachine& m = *p;
+    Put(m, 0x8C010000, {0xAFFE, 0x0009});
+    Start(m, 0x8C010000);
+    for (size_t i = 0; i < std::size(SOUND_ARM2); i++) m.Write(MEM + uint32_t(i) * 4, SOUND_ARM2[i], 4);
+    m.Write(MEM + 0x1FFFFC, 0xCAFEF00D, 4);            // the last word of the 2 MB
+    m.Write(REGS + 0x2C00, 0, 4);                       // let go
+    m.Run(m.now() + DC_CLOCK / 1000);
+    CHECK(Word(m, OUT + 0x1C) == 0x99);                 // the end was reached
+    CHECK((Word(m, OUT + 0x00) & 0xFF) == 0xD0);        // SWI from user mode saved user mode, not supervisor's
+    CHECK((Word(m, OUT + 0x20) & 0xFF) == 0xD1);        // SWI from FIQ mode saved FIQ mode
+    CHECK(Word(m, OUT + 0x100) == 0x18 && Word(m, OUT + 0x104) == 0x19 && Word(m, OUT + 0x108) == 0x1D && Word(m, OUT + 0x10C) == 0x1E);
+    CHECK(Word(m, OUT + 0x04) == 0xF8);                 // STM ^ in FIQ mode left FIQ's own r8 alone
+    CHECK(Word(m, OUT + 0x110) == 0xA8 && Word(m, OUT + 0x114) == 0xA9);    // LDM ^ without pc loaded the user's r8, r9
+    CHECK(Word(m, OUT + 0x118) == 0xF8);                // and not FIQ mode's
+    CHECK((Word(m, OUT + 0x08) & 0xFF) == 0xD3 && Word(m, OUT + 0x0C) == 0x77);     // LDM ^ with pc: SPSR back, r0 loaded
+    CHECK(Word(m, OUT + 0x10) == 0xCAFEF00D);           // 7FFFFC is 1FFFFC
+    CHECK(Word(m, OUT + 0x14) == SOUND_ARM2[0]);        // 200000 is 000000
+    CHECK(Word(m, OUT + 0x18) == 0 && (m.Read(REGS + 0x2C00, 4) & 1) == 0);         // its own write of 1 to 2C00 held nothing
+    CHECK(m.arm.strays == 0 && m.arm.undefined == 0);
+}
+
+// When the sound chip's interrupts come: to the main processor in the cycle its sample belongs to (with 28B4 set
+// the chip is looked at every sample), and the samples counted exactly every 64 cycles of the sound processor's
+static void CheckSoundTiming()
+{
+    constexpr uint32_t REGS = 0xA0700000, MEM = 0xA0800000;
+    constexpr uint64_t MS = DC_CLOCK / 1000;
+    {
+        auto p = std::make_unique<DcMachine>();
+        DcMachine& m = *p;
+        Put(m, 0x8C010000, {0xAFFE, 0x0009});
+        Start(m, 0x8C010000);
+        m.Run(MS);
+        m.Write(REGS + 0x28B4, 0x40, 4);                // timer A to the main processor
+        m.Write(REGS + 0x2890, 0x0000 | 0xF0, 4);       // a step every sample from F0: over FF at the 16th
+        const uint64_t over = m.sound_samples + 15;     // the sample that brings it over (counted from 0)
+        const uint64_t at = (over * 2'000'000 + 440) / 441;     // the main processor's first cycle in that sample
+        uint64_t last_clear = m.now();
+        for (int i = 0; i < 200000 && !(m.irq_state[1] & 2); i++) last_clear = m.now(), m.Run(m.now() + 1);
+        // (seen at the end of the instruction that reaches that cycle: a few cycles of slack, far below a sample's 4,535)
+        CHECK((m.irq_state[1] & 2) && last_clear < at + 4 && m.now() >= at && m.now() < at + 8);
+        CHECK(m.sound_samples == over + 1);
+    }
+    {   // the sound processor running (sound_arm.s): after any look, the samples counted are exactly those whose
+        // first cycle (64 n) the processor has reached
+        auto p = std::make_unique<DcMachine>();
+        DcMachine& m = *p;
+        Put(m, 0x8C010000, {0xAFFE, 0x0009});
+        Start(m, 0x8C010000);
+        for (size_t i = 0; i < std::size(SOUND_ARM); i++) m.Write(MEM + uint32_t(i) * 4, SOUND_ARM[i], 4);
+        m.Write(REGS + 0x2C00, 0, 4);
+        bool exact = true;
+        for (int i = 0; i < 3000; i++)
+        {
+            m.Run(m.now() + 997 + uint64_t(i % 13) * 7);
+            (void)m.Read(REGS + 0x2890, 4);             // a look brings the chip up to now
+            exact &= m.sound_samples >= 1 && (m.sound_samples - 1) * 64 <= m.arm_time && m.arm_time < m.sound_samples * 64;
+        }
+        CHECK(exact && m.arm.cycles > 0);
+    }
+}
+
+// sound_l1.s and sound_l2.s beside this file, assembled as sound_arm.s says
+static const uint32_t SOUND_L1[] = {
+    0xE59F0020, 0xE3A02A01, 0xE5921000, 0xE3510000, 0x0AFFFFFC, 0xE3A01040,
+    0xE58010B4, 0xE3A01001, 0xE5821004, 0xEAFFFFFE, 0x00802800,
+};
+static const uint32_t SOUND_L2[] = {
+    0xEA000016, 0xEAFFFFFE, 0xEAFFFFFE, 0xEAFFFFFE, 0xEAFFFFFE, 0xEAFFFFFE,
+    0xEAFFFFFE, 0xE59F8080, 0xE5989000, 0xE2099007, 0xE3A0AA01, 0xE59AB000,
+    0xE08AC10B, 0xE58C9004, 0xE28BB001, 0xE58AB000, 0xE3590001, 0x03A0B040,
+    0x13A0B080, 0xE59FC054, 0xE58CB000, 0xE3A0B001, 0xE588B004, 0xE25EF004,
+    0xE59F0044, 0xE3A01040, 0xE58010A8, 0xE3A01080, 0xE58010AC, 0xE3A01000,
+    0xE58010B0, 0xE59F102C, 0xE58010A4, 0xE3A010C0, 0xE580109C, 0xE3A010F0,
+    0xE3A020F0, 0xE2803090, 0xE8830006, 0xE321F093, 0xEAFFFFFE, 0x00802D00,
+    0x008028A4, 0x00802800, 0x000007FF,
+};
+
+// When the sound processor itself enables an interrupt to the main processor (28B4) during a look of the main
+// processor's, the chip is looked at every sample from then on: the interrupt comes in the main cycle of the sample
+// that brings timer A over FF, not at the next look of the every-32-samples rate set when the processor was let go
+static void CheckSoundL1()
+{
+    constexpr uint32_t REGS = 0xA0700000, MEM = 0xA0800000;
+    auto p = std::make_unique<DcMachine>();
+    DcMachine& m = *p;
+    Put(m, 0x8C010000, {0xAFFE, 0x0009});
+    Start(m, 0x8C010000);
+    for (size_t i = 0; i < std::size(SOUND_L1); i++) m.Write(MEM + uint32_t(i) * 4, SOUND_L1[i], 4);
+    m.Write(REGS + 0x2C00, 0, 4);
+    m.Run(m.now() + DC_CLOCK / 1000);
+    m.Write(REGS + 0x2890, 0xF0, 4);                    // timer A every sample from F0: over FF 16 samples on
+    m.Write(MEM + 0x1000, 1, 4);                        // now the sound processor enables it for us, inside a look of ours
+    for (int i = 0; i < 100000 && !m.Read(MEM + 0x1004, 4); i++) m.Run(m.now() + 50);
+    for (int i = 0; i < 400000 && !(m.irq_state[1] & 2); i++) m.Run(m.now() + 1);
+    const uint64_t seen = m.now();
+    const uint32_t count = m.Read(REGS + 0x2890, 4) & 0xFF;    // steps since the overflow (a look: brings it up to now)
+    const uint64_t over = m.sound_samples - 1 - count, at = (over * 2'000'000 + 440) / 441;
+    CHECK((m.irq_state[1] & 2) && seen >= at && seen < at + 8);
+}
+
+// Two fast-interrupt sources pending at once (timers A and B over FF in the same sample, levels 1 and 2). The handler
+// clears its own source and then says done (2D04); the second source is still pending and enabled, so its fast
+// interrupt follows at once (dc_aica.h: 2D04 looks again)
+static void CheckSoundSecondSource()
+{
+    constexpr uint32_t REGS = 0xA0700000, MEM = 0xA0800000, OUT = MEM + 0x1000;
+    auto p = std::make_unique<DcMachine>();
+    DcMachine& m = *p;
+    Put(m, 0x8C010000, {0xAFFE, 0x0009});
+    Start(m, 0x8C010000);
+    for (size_t i = 0; i < std::size(SOUND_L2); i++) m.Write(MEM + uint32_t(i) * 4, SOUND_L2[i], 4);
+    m.Write(REGS + 0x2C00, 0, 4);
+    m.Run(m.now() + DC_CLOCK / 1000);                   // 44 samples: both timers went over FF after 16
+    (void)m.Read(REGS + 0x2890, 4);
+    CHECK(Word(m, OUT) == 2 && Word(m, OUT + 4) == 1 && Word(m, OUT + 8) == 2);
+    CHECK(m.arm.strays == 0 && m.arm.undefined == 0);
+}
 #ifdef DC_IMAGE
 // --image: the player's own disc through the shared reader (runtime/disc). Both count sectors from 0 behind the
 // lead-in, and both put a GD-ROM's high density area at 45000, so the numbers pass through unchanged.
@@ -1787,7 +2091,7 @@ int main(int argc, char** argv)
         if (a == "--check")
         {
             CheckMemory(), CheckLimits(), CheckTransfers(), CheckScanLines(), CheckTimers(), CheckWatchdog(), CheckInterrupts(), CheckTwo(), CheckBeam(), CheckDrawing(), CheckFlags(), CheckVmu(), CheckDisc();
-            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckKeyboard(), CheckLists(), CheckMoreDrawing(), CheckManyLayers(), CheckParts(), CheckSorted(), CheckSmallerCopies(), CheckOverwrittenCode(), CheckBios(), CheckCalls(), CheckSaves();
+            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckKeyboard(), CheckLists(), CheckMoreDrawing(), CheckManyLayers(), CheckParts(), CheckSorted(), CheckSmallerCopies(), CheckOverwrittenCode(), CheckBios(), CheckDmaSeen(), CheckCalls(), CheckSaves(), CheckSound(), CheckSoundModes(), CheckSoundTiming(), CheckSoundL1(), CheckSoundSecondSource();
             std::printf("%s\n", bad ? "FAILED" : "all right");
             return bad != 0;
         }

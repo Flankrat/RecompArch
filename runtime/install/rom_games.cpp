@@ -43,6 +43,17 @@ bool IsGameBoyColor(const uint8_t* rom, size_t size, std::string& title)
     return GameBoyHeader(rom, size, title) && (rom[0x143] & 0x80);
 }
 
+// ---- NES: the file's mark, and a file as long as its header says it is (runtime/nes/nes_file.c reads the rest when the game
+// is opened and says what doesn't fit). No name in it.
+bool IsNes(const uint8_t* rom, size_t size, std::string& title)
+{
+    title.clear();
+    if (size < 16 || std::memcmp(rom, "NES\x1A", 4) != 0) return false;
+    const bool two = (rom[7] & 0x0C) == 8;   // (NES 2.0: bigger sizes; an E in front of one is a power of two, read elsewhere)
+    const size_t trainer = rom[6] & 4 ? 512 : 0, high = two ? rom[9] & 15 : 0;
+    return high == 15 || size >= 16 + trainer + (high << 8 | rom[4]) * 0x4000;
+}
+
 // ---- Genesis / Mega Drive: the console's name at 0x100 (a few files have a space before it), which
 // later consoles look for before they start a game. The 32X and the Pico write their own there; the
 // interleaved .smd copies don't have it in this place.
@@ -107,13 +118,43 @@ bool IsPlayStation(const uint8_t* rom, size_t size, std::string& title)
     return bytes != 0 && bytes <= size - 0x800;
 }
 
+// ---- Nintendo DS: the header (the first 0x200 bytes) ends with a CRC-16 of itself (0x15E, over 0x000-0x15D; the
+// reflected polynomial 0xA001 from 0xFFFF), which the console checks before it starts a game, and devkitPro's ndstool
+// writes for homebrew too. Behind it: where both processors' programs are in the file (0x20/0x2C for the ARM9,
+// 0x30/0x3C for the ARM7); a file cut short before their end can't be played. The title is 12 letters at 0.
+uint32_t Le32(const uint8_t* p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+bool IsNds(const uint8_t* rom, size_t size, std::string& title)
+{
+    if (size < kRomStart) return false;
+    uint16_t crc = 0xFFFF;
+    for (size_t i = 0; i < 0x15E; i++)
+    {
+        crc ^= rom[i];
+        for (int b = 0; b < 8; b++) crc = (crc & 1) ? (uint16_t)((crc >> 1) ^ 0xA001) : (uint16_t)(crc >> 1);
+    }
+    if (crc != (uint16_t)(rom[0x15E] | rom[0x15F] << 8)) return false;
+    // (both programs inside the file; 64-bit sums, so that no offset near 4 GB wraps around)
+    for (const size_t at : { (size_t)0x20, (size_t)0x30 })
+        if (Le32(rom + at + 0xC) == 0 || (uint64_t)Le32(rom + at) + Le32(rom + at + 0xC) > size) return false;
+    title.clear();
+    for (int i = 0; i < 12 && rom[i] >= 0x20 && rom[i] < 0x7F; i++) title += (char)rom[i];
+    while (!title.empty() && title.back() == ' ') title.pop_back();
+    return true;
+}
+
 constexpr RomConsole kConsoles[] = {
 #ifndef __ANDROID__   // (the app can't play them yet)
     { "gb", "Game Boy", "core_gb", "gb", "GB", ".gb .gbc", 1, { 0.62f, 0.70f, 0.30f }, IsGameBoy, false },
     { "gbc", "Game Boy Color", "core_gb", "gb", "GBC", ".gb .gbc", 1, { 0.80f, 0.45f, 0.75f }, IsGameBoyColor, false },
+    // (unfinished: hidden in the hub until a game has been played through the hub itself on Windows and Linux; the machine
+    // plays games already, see #145; RECOMP_UNFINISHED_CONSOLES=1 shows it)
+    { "nes", "NES", "core_nes", "nes", "NES", ".nes", 2, { 0.75f, 0.25f, 0.25f }, IsNes, true },
     { "md", "Genesis", "core_md", "md", "MD", ".md .gen .bin", 2, { 0.35f, 0.45f, 0.80f }, IsGenesis, false, GenesisStart, GenesisInstead },
     // (unfinished: hidden in the hub until it plays a game's disc; coordinator's decision on #144, point 5)
     { "ps1", "PlayStation", "core_ps1", "ps1", "PSX", ".psexe .ps-exe", 2, { 0.45f, 0.55f, 0.75f }, IsPlayStation, true },
+    // (unfinished: hidden in the hub until its games can be touched there: family_host.cpp Pointer(). Its code library:
+    // tools/build_rom_code.py core_nds)
+    { "nds", "Nintendo DS", "core_nds", "nds", "NDS", ".nds", 1, { 0.80f, 0.80f, 0.85f }, IsNds, true },
 #endif
     {},
 };

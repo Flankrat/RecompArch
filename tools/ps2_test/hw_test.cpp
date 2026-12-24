@@ -910,6 +910,36 @@ void TestPlantedFaults()
         b.Put(GIF_CTRL, 1), b.Wait();
         Check(b.Get(GIF_STAT) >> 24 == 0 && label(b) == 0, "gone after the reset");
     }
+    {   // a group of DIRECT that comes in pieces of under four words, and way 3 opens a packet between the pieces: the group's
+        // words wait (the last one in the store) and go whole and in order once the packet has ended
+        Bench b;
+        const auto fifo = [&](Words q) { Run(b.h, b.now), Write(b.h, 0x10005000, q.data(), 16), b.Wait(1000); }; // processor to VIF1
+        const Words direct = Label(0x46), three = Rows({{0, 0, 0x7F}, {0x45, ~0u, 0x62}});
+        fifo({0, 0x50000002, direct[0], direct[1]}); // NOP, DIRECT of two groups, half of the first
+        b.Packet(Words(three.begin(), three.begin() + 8)), b.Wait();
+        fifo({direct[2], direct[3], direct[4], direct[5]}); // the first group is whole now, but way 3's packet is open
+        fifo({direct[6], direct[7], 0, 0});
+        Check(label(b) == 0 && b.h.vif[1].inside, "DIRECT's group waits for way 3's packet");
+        b.Packet(Words(three.begin() + 8, three.end())), b.Wait();
+        Check(label(b) == 0x46 && !b.h.vif[1].inside && !b.h.chip.path[1].inside, "then both its groups go, the first one whole: label " + std::to_string(label(b)));
+    }
+    {   // lists that wait for the chip have a limit: a program of unit 1 kicks a list of 16 KB 70 times while the ways are stopped
+        // (PSE); 1 MB waits, the six kicks above that are dropped and counted, and what waits goes once the ways go again
+        Bench b;
+        Words list = {1023 | 0x8000, 1u << 28, 0xE, 0};
+        for (int n = 0; n < 1022; n++)
+            list.insert(list.end(), {0, 0, 0x7F, 0});
+        list.insert(list.end(), {0x47, ~0u, 0x62, 0});
+        std::memcpy(b.vu[1].mem, list.data(), 0x4000);
+        b.Put(GIF_CTRL, 8);
+        Words lower = {Ori(1, 0, 0)};
+        lower.insert(lower.end(), 70, Kick(1));
+        b.Send(1, Together({Program(lower), {Mscal(0), FLUSHE, MARK | 1}}));
+        Check(marked(b, 1) == 1 && b.h.gif.lost == 6 && b.h.gif.kicked.size() == (1u << 20),
+              "70 kicks, 1 MB waits: " + std::to_string(b.h.gif.kicked.size()) + " bytes, " + std::to_string(b.h.gif.lost) + " dropped");
+        b.Put(GIF_CTRL, 0), b.Wait(2000000);
+        Check(label(b) == 0x47 && b.h.gif.kicked.empty(), "and goes when the ways go again");
+    }
     // --- transfers ---
     {   // a register read inside its 16 bytes gives the bytes at that place
         Bench b;
@@ -980,6 +1010,85 @@ void TestPlantedFaults()
         Check(b.h.chip.memory.size() == gs::MEMORY && b.h.chip.memory[0x1234] == 0x5A, "the picture stays after a reset");
     }
 }
+
+// The four timers: count, mode, compare value, hold (T0 and T1) at 0x10000000 + n * 0x800.
+void TestTimers()
+{
+    constexpr uint32_t ON = 0x80, ZERO = 0x40, AT_COMP = 0x100, AT_OVER = 0x200, COMP = 0x400, OVER = 0x800, I_STAT = 0x1000F000;
+    const auto T = [](int n, uint32_t reg) { return 0x10000000u + n * 0x800u + reg * 0x10u; };
+    Bench b;
+    b.Wait(1000);
+    Check(b.Get(T(0, 0)) == 0 && b.Get(T(3, 1)) == 0, "the timers stand still until a program starts them");
+    b.Put(T(1, 1), ON), b.Put(T(2, 1), ON | 1), b.Put(T(3, 1), ON | 2);
+    b.Wait(5120);
+    Check(b.Get(T(1, 0)) == 2560 && b.Get(T(2, 0)) == 160 && b.Get(T(3, 0)) == 10, "the bus clock (half the processor's), by 16, by 256");
+    b.Wait(1);          // half a count
+    b.Put(T(1, 1), ON); // the same mode again: the count goes on, the half count isn't lost
+    b.Wait(1);
+    Check(b.Get(T(1, 0)) == 2561, "writing the same mode keeps the count and its half step");
+    // Running over, with its interrupt: once, until the program clears the flag.
+    b.Put(T(2, 1), 0), b.Put(T(2, 0), 0xFFF0), b.Put(T(2, 1), ON | AT_OVER);
+    Check(hw::Next(b.h) == b.now + 32, "the interrupt's time is known ahead: " + std::to_string(hw::Next(b.h) - b.now));
+    b.Wait(31);
+    Check(!(b.Get(I_STAT) >> 11 & 1) && b.Get(T(2, 0)) == 0xFFFF, "not yet");
+    b.Wait(1);
+    Check((b.Get(I_STAT) >> 11 & 1) && b.Get(T(2, 0)) == 0 && (b.Get(T(2, 1)) & OVER), "it runs over: interrupt 11, flag, count 0");
+    b.Put(I_STAT, 1u << 11);
+    b.Wait(0x20000);
+    Check(!(b.Get(I_STAT) >> 11 & 1), "no second interrupt while the flag is set");
+    b.Put(T(2, 1), ON | AT_OVER | OVER);
+    Check(!(b.Get(T(2, 1)) & OVER), "a written one clears the flag");
+    b.Wait(0x20000);
+    Check((b.Get(I_STAT) >> 11 & 1), "after that, the next one comes");
+    // The compare value: back to 0 with ZERO, on counting without it; a written 0 leaves a flag alone.
+    b.Put(T(0, 2), 100), b.Put(T(0, 1), ON | ZERO | AT_COMP);
+    b.Wait(200);
+    Check((b.Get(I_STAT) >> 9 & 1) && b.Get(T(0, 0)) == 0 && (b.Get(T(0, 1)) & COMP), "timer 0 at its compare value: interrupt 9, back to 0");
+    b.Wait(20);
+    Check(b.Get(T(0, 0)) == 10, "and counts on from there");
+    b.Put(T(1, 1), 0), b.Put(T(1, 0), 0), b.Put(T(1, 2), 5), b.Put(T(1, 1), ON);
+    b.Wait(20);
+    Check(b.Get(T(1, 0)) == 10 && !(b.Get(T(1, 1)) & COMP) && !(b.Get(I_STAT) >> 10 & 1), "without ZERO it counts past; without AT_COMP neither interrupt nor flag");
+    b.Put(T(1, 1), 0), b.Put(T(1, 0), 0), b.Put(T(1, 1), ON | AT_COMP);
+    b.Wait(20);
+    b.Put(T(1, 1), ON | AT_COMP);
+    Check((b.Get(T(1, 1)) & COMP) && (b.Get(I_STAT) >> 10 & 1), "a written 0 leaves the flag");
+    // Running over with the interrupt off leaves no flag behind: switched on afterwards, the next time brings the interrupt.
+    b.Put(T(2, 1), OVER), b.Put(I_STAT, 1u << 11), b.Put(T(2, 0), 0xFFF0), b.Put(T(2, 1), ON);
+    b.Wait(2 * 0x20);
+    Check(b.Get(T(2, 1)) == ON && !(b.Get(I_STAT) >> 11 & 1), "run over with the interrupt off: no flag");
+    b.Put(T(2, 1), ON | AT_OVER);
+    b.Wait(2 * 0x10000);
+    Check((b.Get(T(2, 1)) & OVER) && (b.Get(I_STAT) >> 11 & 1), "switched on afterwards, the interrupt comes the next time");
+    b.Put(T(2, 1), OVER);
+    // Hold registers: only T0 and T1. A gate isn't done: counted as left out.
+    b.Put(T(0, 3), 0x1234), b.Put(T(2, 3), 0x1234);
+    Check(b.Get(T(0, 3)) == 0x1234 && b.Get(T(2, 3)) == 0, "hold: T0 has one, T2 not");
+    const uint64_t left = b.h.left_out;
+    b.Put(T(3, 1), ON | 4);
+    Check(b.h.left_out == left + 1, "a gate is written down as left out");
+    // A timer by lines.
+    b.Put(T(3, 1), 0), b.Put(T(3, 0), 0), b.Put(T(3, 1), ON | 3);
+    b.Wait(hw::LINE_CYCLES * 7 + 1);
+    Check(b.Get(T(3, 0)) == 7, "counting lines");
+    // Count and compare are 16 bits: a wider value keeps its low half (else the count would run past 0xFFFF and never wrap).
+    b.Put(T(1, 1), 0), b.Put(T(1, 0), 0x12345), b.Put(T(1, 2), 0x1FFFF);
+    Check(b.Get(T(1, 0)) == 0x2345 && b.Get(T(1, 2)) == 0xFFFF, "count and compare keep 16 bits");
+    b.Put(T(1, 1), ON | AT_OVER);
+    b.Wait(2 * (0x10000 - 0x2345));
+    Check(b.Get(T(1, 0)) == 0 && (b.Get(T(1, 1)) & OVER), "and run over at 0xFFFF");
+    // A byte or halfword store to a mode merges with what the register holds (as PCSX2: read, merge, write the word); flags read as ones
+    // are written back as ones and so cleared.
+    b.Put(T(1, 1), ON | OVER), b.Put(T(1, 1), ON | AT_COMP | AT_OVER);
+    b.Put(T(1, 1) + 1, (AT_COMP | AT_OVER) >> 8, 1);
+    Check((b.Get(T(1, 1)) & 0x3FF) == (ON | AT_COMP | AT_OVER), "a byte store to the mode's second byte keeps the first");
+    b.Wait(2 * 0x10000);
+    Check(b.Get(T(1, 1)) & OVER, "the flag is set again");
+    b.Put(T(1, 1) + 2, 0, 2); // (the upper half: the lower one, flags included, is read and written back)
+    Check((b.Get(T(1, 1)) & (OVER | COMP | 0x3FF)) == (ON | AT_COMP | AT_OVER), "a halfword store: the flags read back as ones are cleared, the rest stays");
+    b.Put(T(1, 1), 0x80, 1);
+    Check((b.Get(T(1, 1)) & 0x3FF) == (ON | AT_COMP | AT_OVER), "a byte store to the first byte keeps the second");
+}
 } // namespace
 
 void TestHardware()
@@ -993,4 +1102,5 @@ void TestHardware()
     TestListsMore();
     TestRandomLists();
     TestPlantedFaults();
+    TestTimers();
 }

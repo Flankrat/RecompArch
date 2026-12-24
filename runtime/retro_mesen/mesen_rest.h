@@ -85,6 +85,12 @@ public:
     uint8_t CpuRegisterRead(uint32_t) { return 0; }
     void CpuRegisterWrite(uint32_t, uint8_t) {}
 };
+class BatteryManager // the Super FX's RAM is saved through snes_machine_save() instead
+{
+public:
+    void LoadBattery(const std::string&, uint8_t*, uint32_t) {}
+    void SaveBattery(const std::string&, uint8_t*, uint32_t) {}
+};
 class Msu1
 {
 public:
@@ -140,15 +146,24 @@ public:
     RomInfo& GetRomInfo() { return _rom; }
     bool IsDebugging() { return false; }
     void BreakIfDebugging(CpuType, BreakSource) {}
+    BatteryManager* GetBatteryManager() { return &_battery; }
     void ProcessEvent(EventType, std::optional<CpuType> = std::nullopt) {}
-    void RegisterMemory(MemoryType, void*, uint32_t) {}
+    void RegisterMemory(MemoryType type, void* data, uint32_t size) // the Super FX tells where its RAM is: that is the save
+    {
+        if (type == MemoryType::GsuWorkRam)
+            ChipRam = (uint8_t*)data, ChipRamSize = size;
+    }
+    template <CpuType> void ProcessInstruction() {}
     template <CpuType> void ProcessPpuCycle() {}
     template <CpuType> void ProcessMemoryRead(uint32_t, uint8_t&, MemoryOperationType) {}
     template <CpuType> bool ProcessMemoryWrite(uint32_t, uint8_t&, MemoryOperationType) { return true; }
     template <CpuType, typename T> void ProcessPpuWrite(uint32_t, T&, MemoryType) {}
     template <CpuType, typename T> void ProcessPpuRead(uint32_t, T&, MemoryType) {}
+    uint8_t* ChipRam = nullptr; // a cartridge chip's own RAM (Super FX), if there is one
+    uint32_t ChipRamSize = 0;
 
 private:
+    BatteryManager _battery;
     EmuSettings _settings;
     CheatManager _cheats;
     NotificationManager _notes;
@@ -214,6 +229,7 @@ public:
     void Stop() { Cpu.limit = 0; } // after this instruction
     void ProcessCpuCycle();
     void Sync();
+    bool RomHeld() const; // a Super FX runs and owns the cartridge's program: the 65816 reads 0s and 1s there
     uint64_t GetCycleCount() { return _cycles; }
     void SetNmiFlag(uint8_t delay) { _nmi_delay = delay; }
     void SetIrqSource(SnesIrqSource s) { _irq |= (uint8_t)s; }
@@ -300,20 +316,34 @@ private:
 };
 
 // ---- the cartridge: snes_cartridge.c says what lies where ----
+class Gsu;
+struct SnesGsuSeen;
 class BaseCartridge
 {
 public:
     ~BaseCartridge();
     void Init(MemoryMappings& map);
     int ProgramByte(uint32_t address) const; // -1: no program there
+    bool GsuHoldsRom() const;                // the Super FX runs with RON set (GsuRomHandler hands the 65816 0s and 1s)
     Sa1* GetSa1() { return nullptr; }
-    void SyncCoprocessors() {}
+    // The memory manager calls this every two of the master clock's ticks (SnesMemoryManager::Exec): a Super FX catches up
+    void SyncCoprocessors()
+    {
+        if (_gsu)
+            RunGsu();
+    }
     void RunCoprocessors() {}
+    vector<unique_ptr<IMemoryHandler>>& GetPrgRomHandlers() { return _rom; } // the program in 4 KB pages, for the Super FX
+    SnesConsole* Console = nullptr; // set by SnesConsole before Init
+    void (*GsuWatch)(void*, const struct SnesGsuSeen*) = nullptr; // snes_machine_gsu_watch (tests)
+    void* GsuWatchUser = nullptr;
     SnesCartridge Header = {};
     vector<uint8_t> Program, SaveRam;
 
 private:
-    vector<unique_ptr<IMemoryHandler>> _pages;
+    void RunGsu();
+    vector<unique_ptr<IMemoryHandler>> _pages, _rom;
+    unique_ptr<Gsu> _gsu;
 };
 
 // ---- the pads: two ordinary ones ----

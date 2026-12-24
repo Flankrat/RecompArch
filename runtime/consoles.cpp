@@ -34,12 +34,30 @@ const Row kRows[] = {
       { "gb", "Game Boy", "gb", { 0.62f, 0.70f, 0.30f }, false, PlayerKey::Wii, "", "GB, GBC" } },
     { AppInfo::kHasGameBoy,
       { "gbc", "Game Boy Color", "gb", { 0.80f, 0.45f, 0.75f }, false, PlayerKey::Wii, "", "GB, GBC" } },
+    // (unfinished: hidden as in the hub until a game has been played through the hub itself; install/rom_games.cpp)
+    { AppInfo::kHasNes,
+      { "nes", "NES", "nes", { 0.75f, 0.25f, 0.25f }, false, PlayerKey::Wii, "", "NES" }, true },
     // (install/rom_games.cpp has the same name and colour; no key, and art.gametdb.com has no Genesis covers)
     { AppInfo::kHasGenesis,
       { "md", "Genesis", "md", { 0.35f, 0.45f, 0.80f }, false, PlayerKey::Wii, "", "MD, GEN, BIN" } },
     // (unfinished: hidden until it plays a game's disc, as in the hub; coordinator's decision on #144, point 5)
     { AppInfo::kHasPlayStation,
       { "ps1", "PlayStation", "ps1", { 0.45f, 0.55f, 0.75f }, false, PlayerKey::Wii, "", "PSEXE, PS-EXE" }, true },
+    // (unfinished like the PlayStation above: its page, with the PS3 key file's row, shows with RECOMP_UNFINISHED_CONSOLES=1
+    // until it plays a game's disc; no family settings yet, no GameTDB covers)
+    { AppInfo::kHasPlayStation3,
+      { "ps3", "PlayStation 3", "", { 0.40f, 0.45f, 0.85f }, true, PlayerKey::Ps3, "",
+        "the folder of a disc or a game (PS3_GAME, USRDIR\\EBOOT.BIN), or a disc image" }, true },
+    // (install/rom_games.cpp has the same name and colour. melonDS starts games without the console's BIOS and firmware:
+    // its own free BIOS and firmware settings made at each start, runtime/nds. No covers: the IDs here aren't GameTDB's)
+    // (unfinished: hidden as in the hub until its games can be touched there; install/rom_games.cpp)
+    { AppInfo::kHasNds,
+      { "nds", "Nintendo DS", "nds", { 0.80f, 0.80f, 0.85f }, false, PlayerKey::Wii, "", "NDS",
+        "None needed: RecompArch brings its own" }, true },
+    // (unfinished: hidden until it plays a game, as in the hub. Its key file is the Vita key file; each game's own
+    // licence is found by the installer, install/vita_plain.h, and is not a key-file row)
+    { AppInfo::kHasVita,
+      { "vita", "PS Vita", "vita", { 0.30f, 0.50f, 0.85f }, true, PlayerKey::Vita, "", "VPK, or a game's folder" }, true },
     // (unfinished: hidden until it plays a game, as in the hub. Its key file is the 3DS key file, which the key screens list;
     // install/n3ds_plain.h stores an encrypted game as a plain .cxi; a decrypted game file needs none)
     { AppInfo::kHasN3ds,

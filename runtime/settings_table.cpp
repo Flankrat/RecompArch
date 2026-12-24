@@ -136,7 +136,7 @@ std::vector<SettingRow> Made()
           "body camera webcam motion mirror", P::Console, "Xbox 360", false, K::Special, { { "x360", "[Input]", "body_input camera_device camera_mirror" } } },
         { "players", "Players", "Which controller each player has, and the saved profile it uses.",
           "port controller profile gamecube wii remote adapter", P::Console, "Controllers", false, K::Special,
-          { { "gc", "[Input]", "controller# gcpad_profile#" }, { "wii", "[Input]", "controller# gcpad_profile# wiimote# wiimote_profile#" }, { "x360 xbox gb gbc md ps1 n3ds", "[Input]", "xbox_profile#" } } },
+          { { "gc", "[Input]", "controller# gcpad_profile#" }, { "wii", "[Input]", "controller# gcpad_profile# wiimote# wiimote_profile#" }, { "x360 xbox gb gbc nes md ps1 ps3 nds vita n3ds", "[Input]", "xbox_profile#" } } },
         { "buttons", "Buttons", "Which button of the controller does what.",
           "mapping bindings remap", P::Console, "Controllers", false, K::Special,
           { { kGcWii, "[Input]", "jump slash wii_b shake_nunchuk guard nunchuk_c plus minus button_1 button_2 thrust pull_back" } } },

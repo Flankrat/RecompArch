@@ -10,6 +10,13 @@
 //   PSP programs         the PSP key file              (psp_plain.h: the program is stored decrypted
 //                        when the game is installed; a plain BOOT.BIN on the disc or the
 //                        player's own decrypted copy need no key file at all)
+//   PS3 programs         the PS3 key file              (ps3_plain.h: programs and modules are stored decrypted when
+//                        the game is installed; a download also needs its own licence and a locked disc image its
+//                        disc key, both used once and never kept; plain programs and open disc copies need nothing)
+//   Vita games           the Vita key file             (vita_plain.h: the game's programs are stored plain when it
+//                        is installed; each game also needs its own licence file, found inside or beside what the
+//                        player picked by content ID (game_licence.h), asked for once only if none is found, and
+//                        never kept. A game whose programs are already plain needs neither)
 //   3DS games            the 3DS key file              (n3ds_plain.h: an encrypted .cxi, card image or package is
 //                        stored as a plain .cxi when the game is installed; a game that uses a seed also needs a
 //                        seeddb.bin holding it. A decrypted game file needs nothing)
@@ -48,9 +55,9 @@ enum class PlayerKey
     Wii,
     Xbox360,
     Psp,
-    Ps3,    // (the numbers are fixed, PLAYER-KEYS.md: Ps3 = 3 (#210), Vita = 4 (#213), N3ds = 5, WiiU = 6; the Android app
-    Vita,   // uses them, NativeLibrary.kt KEY_*. Ps3 and Vita are here with the same rows as in their own pull requests, so
-    N3ds,   // that the three merge cleanly in that order; their modules come with those)
+    Ps3,
+    Vita,
+    N3ds,   // (new ones at the end, WiiU = 6 next: the Android app uses the numbers, NativeLibrary.kt KEY_*)
 };
 // Every PlayerKey, in its order (for the screens and messages that go through them all)
 inline constexpr PlayerKey kPlayerKeys[] = { PlayerKey::Wii, PlayerKey::Xbox360, PlayerKey::Psp, PlayerKey::Ps3, PlayerKey::Vita, PlayerKey::N3ds };

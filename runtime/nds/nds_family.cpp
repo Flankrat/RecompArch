@@ -6,6 +6,7 @@
 // on its way), it lays them out itself and this file hands them over separately.
 #include "nds_family.h"
 #include "nds_console.h"
+#include "nds_game_library.h"
 #include "nds_platform.h"
 #include "nds_save.h"
 #include "nds_settings.h"
@@ -153,10 +154,15 @@ uint32_t Buttons(const RaPad& p)
     return b;
 }
 
+// melonDS's log lines go to the host of the game that is open (HardwareLog below). Once that game is over
+// they mustn't: the host may have let its table go (a test's host, a hub that opens the next game anew)
+void DetachLog(const RaHost* host);
+
 // (its own type, not a second "struct RaGame": the gc_wii family and others define theirs)
 struct Game
 {
     const RaHost* host = nullptr;
+    std::unique_ptr<NdsGameLibrary> code;   // the game's compiled code, if it is built (before the console, which runs it)
     std::unique_ptr<NdsConsole> console;
     fs::path saveFile, notesFile;       // ZRAE.sav, and ZRAE.sav.notes: what nds_save.h's Notes() is about
     std::vector<uint8_t> loadedSave;    // what saveFile held when it was last read or written
@@ -395,6 +401,7 @@ struct Game
         std::lock_guard g(lock);
         Finish();
         running = false;
+        DetachLog(host);
     }
 };
 
@@ -406,6 +413,10 @@ void HardwareLog(int level, const char* text)
     const RaHost* host = s_logHost;
     if (host && host->log) host->log(host, level >= 3 ? RA_LOG_ERROR : level == 2 ? RA_LOG_WARN : RA_LOG_INFO, "nds", text);
 }
+void DetachLog(const RaHost* host)
+{
+    s_logHost.compare_exchange_strong(host, nullptr);   // (only if it is still that game's host)
+}
 
 int Probe(const RaHost*, const RaGameInfo* info)
 {
@@ -414,11 +425,17 @@ int Probe(const RaHost*, const RaGameInfo* info)
 
 RaGame* Open(const RaHost* host, const RaGameInfo* info, char* err, size_t errSize)
 {
+    bool logging = false;   // (melonDS's lines go to this host from the console's start on)
     const auto fail = [&](const std::string& why) -> RaGame* {
         if (err && errSize) std::snprintf(err, errSize, "%s", why.c_str());
+        if (logging) DetachLog(host);
         return nullptr;
     };
-    const fs::path file = info->disc_image && *info->disc_image ? FromUtf8(info->disc_image) : FromUtf8(info->install_dir) / kGameFile;
+    // (the hub's installer keeps a small console's game as rom.bin: runtime/install/rom_games.h kRetroGameFile)
+    const fs::path dir = FromUtf8(info->install_dir), installed = dir / kGameFile;
+    std::error_code found;
+    const fs::path file = info->disc_image && *info->disc_image ? FromUtf8(info->disc_image)
+                          : fs::exists(installed, found) ? installed : dir / "rom.bin";
     std::vector<uint8_t> rom;
     if (!ReadFile(file, rom) || rom.empty()) return fail("The game file can't be read: " + ToUtf8(file));
 
@@ -447,9 +464,15 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* err, size_t errSi
     if (!g->notesFile.empty() && fs::exists(g->notesFile, ec) && !ReadFile(g->notesFile, g->startNotes)) g->startNotes.clear();
     const size_t saveSize = NdsSetting_SaveSize(host);
     s_logHost = host;
+    logging = true;
     NdsPlatform_SetLog(HardwareLog);
-    std::string error;
-    g->console = NdsConsole::Open(rom, save, Now(), error, g->startNotes, saveSize);
+    // The game's code compiled ahead of time, when the hub has built it (tools/build_rom_code.py --core core_nds).
+    // Without it, or when it is for another version of this program, the game is played interpreted, all the same
+    std::string error, codeNote;
+    const std::string library = info->game_code_lib ? info->game_code_lib : "";
+    const bool built = !library.empty() && fs::exists(FromUtf8(library.c_str()), ec);
+    if (built) g->code = NdsGameLibrary::Load(library, codeNote);
+    g->console = NdsConsole::Open(rom, save, Now(), error, g->startNotes, saveSize, g->code ? g->code->Module() : nullptr);
     if (!g->console) return fail(error);
     const NdsConsole::Notes notes = g->console->NotesTaken();
     if (notes == NdsConsole::Notes::UsedAndOwn) g->ownSave = save;
@@ -469,7 +492,9 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* err, size_t errSi
     g->laterStart = g->saveUnknown && save.empty();
     if (g->saveUnknown && !g->laterStart) g->SayUnknown();
     if (!save.empty()) g->Log(RA_LOG_INFO, "save loaded: " + ToUtf8(g->saveFile.filename()) + " (" + std::to_string(save.size()) + " bytes)");
-    g->Log(RA_LOG_INFO, "processors: interpreted");
+    if (g->code) g->Log(RA_LOG_INFO, "processors: the game's compiled code, where it is the game's code now; interpreted elsewhere");
+    else if (!built) g->Log(RA_LOG_INFO, "processors: interpreted (the game's code isn't built)");
+    else g->Log(RA_LOG_WARN, "processors: interpreted: " + codeNote);   // (a library that is there and can't be used: build it again)
     if (const char* v = std::getenv("RECOMP_NDS_PICTURES")) g->stopAfter = std::strtoull(v, nullptr, 10);   // tests
     if (const char* v = std::getenv("RECOMP_NDS_FAST")) g->fast = v[0] == '1';                               // tests
     return reinterpret_cast<RaGame*>(g.release());

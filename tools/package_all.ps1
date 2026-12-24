@@ -84,6 +84,20 @@ if ($Release -and -not $UnsignedUpdates -and
     -not (Select-String -Path (Join-Path $root 'runtime\update\update_keys.inc') -Pattern '^\s*\{ "[0-9a-f]{64}"' -Quiet)) {
     throw "runtime\update\update_keys.inc has no public update key: the project's owner makes them (docs\signed-updates.md), or -UnsignedUpdates"
 }
+# A release's program must call itself by the release's version. Without this the build took
+# its version from git describe (tools\version.cmake), and a release is packaged before its tag
+# exists: v0.1.52 was built from the commit its tag later named, but called itself
+# v0.1.51-10-gb56f84e. The updater counts such a development build as v0.1.51, so every
+# v0.1.52 player was offered v0.1.52 again after updating to it (Sentry RECOMPARCH-B: an update
+# offer that came back after every update); v0.1.50 was v0.1.49-86-ga26f34c the same way.
+# Set only in the cmd that builds the hub (below), not in this session's environment: run as
+# .\tools\package_all.ps1 in a developer's own window, it would otherwise stay set there and
+# every later build in that window would call itself the release (tools\tests\test_release_version.py).
+$versionEnv = ''
+if ($Release) {
+    if ($Release -notmatch '^v\d+\.\d+\.\d+$') { throw "-Release: '$Release' is not a version like v0.1.1" }
+    $versionEnv = "set `"RECOMP_VERSION=$Release`" && "
+}
 # "a,b" arrives as one string through powershell -File: split it
 $Games = @($Games | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 $publishDir = if ($OutDir) { [IO.Path]::GetFullPath($OutDir) } else { Join-Path $root 'dist\publish' }
@@ -155,7 +169,7 @@ foreach ($json in Get-ChildItem (Join-Path $root 'recipes\*\*\recipe.json') | So
     New-Item -ItemType Directory -Force $bin | Out-Null
     $log = Join-Path $bin 'package.log'
     # cmd does the redirection: the log gets the tools' own bytes, and stderr isn't an error
-    cmd /d /c "cmake -S `"$root`" -B `"$bin`" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo $compiler $gameCode -DRECOMP_GAMES=$game -DRECOMP_APP_NAME= -DRECOMP_APP_TITLE= `"-DRECOMP_OUT_DIR=$bin\out`" $vkd3dArg > `"$log`" 2>&1 && cmake --build `"$bin`" >> `"$log`" 2>&1"
+    cmd /d /c "$versionEnv cmake -S `"$root`" -B `"$bin`" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo $compiler $gameCode -DRECOMP_GAMES=$game -DRECOMP_APP_NAME= -DRECOMP_APP_TITLE= `"-DRECOMP_OUT_DIR=$bin\out`" $vkd3dArg > `"$log`" 2>&1 && cmake --build `"$bin`" >> `"$log`" 2>&1"
     if ($LASTEXITCODE -ne 0) { "   build FAILED (log: $log)"; $failed += $game; continue }
     $pkg = Join-Path $PSScriptRoot 'package.ps1'
     if ($Publish) {
@@ -198,7 +212,8 @@ if ($Publish -and $Hub) {
     # the windows-clang preset's toolchain file: the same compilers as $compiler names)
     $toolchain = "`"-DCMAKE_TOOLCHAIN_FILE=$((Join-Path $root 'cmake\llvm-toolchain.cmake') -replace '\\', '/')`""
     if ($failed -notcontains 'hub') {
-        cmd /d /c "cmake -S `"$root`" -B `"$bin`" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo $toolchain $compiler -DRECOMP_BUILD_GAME_CODE=OFF -DRECOMP_BUILD_CORES=ON `"-DRECOMP_GAMES=$($hubGames -join ';')`" -DRECOMP_APP_NAME=RecompArch -DRECOMP_APP_TITLE= `"-DRECOMP_OUT_DIR=$bin\out`" $vkd3dArg >> `"$log`" 2>&1 && cmake --build `"$bin`" >> `"$log`" 2>&1"
+        # ($versionEnv: with -Release, the release's version for both cmake calls; tools\version.cmake reads it)
+        cmd /d /c "$versionEnv cmake -S `"$root`" -B `"$bin`" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo $toolchain $compiler -DRECOMP_BUILD_GAME_CODE=OFF -DRECOMP_BUILD_CORES=ON `"-DRECOMP_GAMES=$($hubGames -join ';')`" -DRECOMP_APP_NAME=RecompArch -DRECOMP_APP_TITLE= `"-DRECOMP_OUT_DIR=$bin\out`" $vkd3dArg >> `"$log`" 2>&1 && cmake --build `"$bin`" >> `"$log`" 2>&1"
         if ($LASTEXITCODE -ne 0) { "   build FAILED (log: $log)"; $failed += 'hub' }
     }
     if ($failed -notcontains 'hub') {

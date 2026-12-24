@@ -3,9 +3,11 @@
 // MesenCE: Copyright (C) 2014-2026 Sour, 2026 contributors, GPL-3.0-or-later (CREDITS.md).
 // Derived from MesenCE b21adf2: what Core/SNES/SnesConsole.cpp does to start a console and to run a picture,
 // SnesCpu.cpp's accesses and its look at the interrupt lines, Spc.cpp's registers, ports and time, and the pads'
-// shift registers of SnesControlManager.cpp and SnesController.cpp. Modified for RecompArch: MesenCE's processors are
-// not in it, and neither is the 64-byte program that Spc.h holds: snes/snes_boot.c speaks in its place.
+// shift registers of SnesControlManager.cpp and SnesController.cpp, and how BaseCartridge.cpp gives a Super FX its pages
+// and runs it. Modified for RecompArch: MesenCE's 65816 and SPC700 are
+// not in it (its Super FX is, unchanged), and neither is the 64-byte program that Spc.h holds: snes/snes_boot.c speaks in its place.
 #include "mesen_rest.h"
+#include "SNES/Coprocessors/GSU/Gsu.h"
 #include "SNES/DSP/Dsp.h"
 #include "SNES/InternalRegisters.h"
 #include "SNES/MemoryMappings.h"
@@ -42,6 +44,11 @@ void snes_cpu_wr(W65816* c, uint32_t a, uint32_t v)
     side(c)->ProcessCpuCycle();
     m->Write(a, (uint8_t)v, MemoryOperationType::Write);
     took(c);
+    // A write that started the Super FX with RON set (R15, or SCMR while it runs) takes the program from the 65816: from
+    // the next instruction on it fetches 0s and 1s there, as the interpreter does through GsuRomHandler. Compiled code made
+    // from the real bytes stops before that instruction (W65816_CHECK), and Run() interprets until the chip lets go.
+    if (side(c)->RomHeld())
+        c->code_changed = 1;
 }
 void snes_cpu_idle(W65816* c)
 {
@@ -129,7 +136,11 @@ void SnesCpu::Run()
         if (!(Cpu.take | Cpu.waiting | Cpu.stopped))
         {
             const uint32_t key = W65816_KEY(&Cpu);
-            if (const W65816Block* b = Code.Find(key))
+            // While a Super FX owns the program the bytes compiled code was made from aren't what the 65816 would fetch:
+            // the interpreter goes on (through GsuRomHandler) until the chip stops or gives the program back.
+            const bool held = RomHeld();
+            Cpu.code_changed = 0;
+            if (const W65816Block* b = held ? nullptr : Code.Find(key))
             {
                 Counts->cpu_functions++;
                 b->run(&Cpu);
@@ -138,7 +149,7 @@ void SnesCpu::Run()
             }
             // Somebody came here from elsewhere: a place the next build should know. (Not the way back from an interrupt,
             // which can be anywhere, and not code in the console's RAM, which stays with the interpreter.)
-            if (key - last - 1 > 3 && Missed.size() < 65536 && std::find(back, back + 8, key) == back + 8 && _console->GetCartridge()->ProgramByte(key & 0xFFFFFF) >= 0)
+            if (!held && key - last - 1 > 3 && Missed.size() < 65536 && std::find(back, back + 8, key) == back + 8 && _console->GetCartridge()->ProgramByte(key & 0xFFFFFF) >= 0)
                 Missed.insert(key);
             last = key;
             Counts->cpu_interpreted++;
@@ -491,6 +502,16 @@ void Spc::ProcessEndFrame()
 BaseCartridge::~BaseCartridge() = default;
 void BaseCartridge::Init(MemoryMappings& map)
 {
+    if (Header.chip == SNES_CHIP_SUPERFX)
+    {
+        // As MesenCE's BaseCartridge: the program in 4 KB pages, and the Super FX maps them, its RAM and its registers
+        // itself (Gsu's constructor); snes_cartridge_place() describes the same wiring for the code finder. known() took
+        // only whole pages, so no page is short.
+        for (uint32_t at = 0; at < Program.size(); at += 0x1000)
+            _rom.emplace_back(new RomHandler(Program.data(), at, (uint32_t)Program.size(), MemoryType::SnesPrgRom));
+        _gsu.reset(new Gsu(Console, Header.ram_size, false));
+        return;
+    }
     for (uint32_t page = 0; page < 0x1000; page++)
     {
         uint32_t offset;
@@ -505,6 +526,31 @@ void BaseCartridge::Init(MemoryMappings& map)
         const uint16_t start = (uint16_t)(page << 12);
         map.RegisterHandler(bank, bank, start, start | 0xFFF, _pages.back().get());
     }
+}
+
+static void TellGsu(BaseCartridge* c, const GsuState& s)
+{
+    SnesGsuSeen v = {s.CycleCount, {}, s.SFR.Zero, s.SFR.Carry, s.SFR.Sign, s.SFR.Overflow, s.SFR.Alt1, s.SFR.Alt2, s.SFR.Prefix,
+                     s.SrcReg, s.DestReg, s.ProgramReadBuffer, s.SFR.Running};
+    memcpy(v.r, s.R, sizeof v.r);
+    c->GsuWatch(c->GsuWatchUser, &v);
+}
+void BaseCartridge::RunGsu()
+{
+    const bool tell = GsuWatch && _gsu->GetState().SFR.Running;
+    if (tell)
+        TellGsu(this, _gsu->GetState());
+    _gsu->Run();
+    if (tell)
+        TellGsu(this, _gsu->GetState());
+}
+bool SnesCpu::RomHeld() const { return _console->GetCartridge()->GsuHoldsRom(); }
+bool BaseCartridge::GsuHoldsRom() const
+{
+    if (!_gsu)
+        return false;
+    const GsuState& s = _gsu->GetState();
+    return s.SFR.Running && s.GsuRomAccess; // GsuRomHandler::Read's own test
 }
 
 int BaseCartridge::ProgramByte(uint32_t address) const
@@ -554,7 +600,9 @@ void SnesControlManager::SetAutoReadStrobe(bool strobe)
 // ---- console ----
 SnesConsole::SnesConsole(BaseCartridge* cart) : _cart(cart)
 {
-    // the order matters: each part asks the console for the ones before it
+    // the order matters: each part asks the console for the ones before it (a Super FX, made in the cartridge's Init
+    // during _memory->Initialize, asks for the memory manager and the processor)
+    _cart->Console = this;
     _regs.reset(new InternalRegisters());
     _memory.reset(new SnesMemoryManager());
     _ppu.reset(new SnesPpu(&_rest, this));
@@ -602,7 +650,8 @@ SnesMachine* snes_machine_new(const uint8_t* file, size_t length, const char** w
     if (!snes_cartridge_known(&cart->Header))
         return *why = "This game's cartridge has an extra chip that RecompArch doesn't know yet.", nullptr;
     cart->Program.assign(file + cart->Header.skip, file + cart->Header.skip + cart->Header.size);
-    cart->SaveRam.assign(cart->Header.ram_size, 0xFF);
+    // (a Super FX's RAM is the chip's own, made by it: snes_machine_save() gives that one)
+    cart->SaveRam.assign(cart->Header.chip == SNES_CHIP_SUPERFX ? 0 : cart->Header.ram_size, 0xFF);
     *why = nullptr;
     SnesMachine* m = new SnesMachine(cart.release());
     m->console.GetCpu()->Counts = m->console.GetSpc()->Counts = &m->counts;
@@ -631,6 +680,11 @@ uint32_t snes_machine_use_code(SnesMachine* m, const W65816Block* code, uint32_t
     });
 }
 SnesCounts snes_machine_counts(const SnesMachine* m) { return m->counts; }
+void snes_machine_gsu_watch(SnesMachine* m, void (*seen)(void* user, const SnesGsuSeen* state), void* user)
+{
+    m->console.GetCartridge()->GsuWatch = seen;
+    m->console.GetCartridge()->GsuWatchUser = user;
+}
 uint32_t snes_machine_missed(const SnesMachine* m, uint32_t* places, uint32_t most)
 {
     uint32_t n = 0;
@@ -675,6 +729,8 @@ const int16_t* snes_machine_sound(const SnesMachine* m, uint32_t* frames)
 }
 uint8_t* snes_machine_save(SnesMachine* m, uint32_t* size)
 {
+    if (Emulator* e = m->console.GetEmulator(); e->ChipRam) // a Super FX's RAM
+        return *size = e->ChipRamSize, e->ChipRam;
     vector<uint8_t>& s = m->console.GetCartridge()->SaveRam;
     *size = (uint32_t)s.size();
     return s.data();

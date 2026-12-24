@@ -448,7 +448,7 @@ bool CreateDevice()
     dci.ppEnabledExtensionNames = dexts.data();
     if (vkCreateDevice(s_gpu, &dci, nullptr, &s_dev) != VK_SUCCESS)
     {
-        LOG_ERROR("compositor: no Vulkan device on {}", props.deviceName);
+        LOG_ERROR("compositor: no Vulkan device on {}", std::string_view(props.deviceName));
         return false;
     }
 #define RA_VK_LOAD_DEVICE(name) name = (PFN_##name)vkGetDeviceProcAddr(s_dev, #name);
@@ -490,7 +490,7 @@ bool CreateDevice()
         LOG_ERROR("compositor: could not make its Vulkan objects");
         return false;
     }
-    LOG_INFO("compositor: Vulkan on {} ({}); frames from another Vulkan device {}", props.deviceName,
+    LOG_INFO("compositor: Vulkan on {} ({}); frames from another Vulkan device {}", std::string_view(props.deviceName),
              props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU ? "software" : "hardware",
              s_canImport ? "are imported (file descriptors)" : "can't be imported here (only pictures in memory)");
 #ifdef __ANDROID__

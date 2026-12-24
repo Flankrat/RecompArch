@@ -17,6 +17,9 @@
 #include <algorithm>
 #endif
 static int fails = 0;
+void PspSaveTests(int& fails);   // save_test.cpp
+void PspSaveKeysTests(int& fails);   // save_keys_test.cpp
+void PspNpdrmTests(int& fails);   // npdrm_test.cpp
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
 
 static PspBytes Header(uint32_t tag, const char* name, uint32_t plain_size, size_t total)
@@ -681,7 +684,8 @@ int main()
 #if RECOMP_PLAYER_KEYS
     auto names = PspPlain_KeyNames();
     std::set<std::string> uniq; for (auto& n : names) uniq.insert(n.first);
-    CHECK(names.size() == 301 && uniq.size() == names.size());   // 306 tables minus the 5 of the cut KIRK commands 12-17
+    // 306 tables minus the 5 of the cut KIRK commands 12-17, plus the 6 of the save cipher (sceChnnlsv.cpp)
+    CHECK(names.size() == 307 && uniq.size() == names.size());
     for (const char* cut : {"psp_kirk_kirk16_key", "psp_kirk_ec_b2", "psp_kirk_ec_N2", "psp_kirk_Gx2", "psp_kirk_Gy2"}) CHECK(!uniq.count(cut));
     {   // libkirk's SHA-1 calls (psp_sha1.cpp) give the program's own SHA-1, also when fed in pieces
         u8 msg[200], a[20], b[20]; for (int i = 0; i < 200; i++) msg[i] = (u8)(i * 31);
@@ -726,11 +730,14 @@ int main()
     CHECK(PspPlain_KeyNames().empty());
     CHECK(PspPlain_Decrypt(enc, NamedKeys{}, plain, missing) == PspDecrypt::NotSupported);
 #endif
+    PspSaveTests(fails);   // save data (save_test.cpp), both builds
+    PspSaveKeysTests(fails);   // the PSP family's glue, key file read at each call (save_keys_test.cpp), both builds
     // keys/psp.key and the three ways together (both builds)
     KeyFileRow();
     OpenWays();
     std::error_code ec;
     std::filesystem::remove_all(TestFolder(), ec);
+    PspNpdrmTests(fails);   // downloaded games: BB MAC/cipher, PGD, licence + act.dat (npdrm_test.cpp), both builds
     std::printf("%s (%d failed)\n", fails ? "FAILED" : "OK", fails);
     return fails ? 1 : 0;
 }
