@@ -55,7 +55,7 @@ def image_of(data):
         raise BadFile('this ELF file is damaged')
     if entry & 0x1FFFFFFF != BASE & 0x1FFFFFFF:
         raise BadFile(f'this program starts at {entry:08X}, not at {BASE:08X} as programs from a disc do')
-    image = bytearray()
+    image, all_of_them = bytearray(), 0         # (parts that lie over each other could take for ever)
     for i in range(count):
         kind, offset, address, _, length = struct.unpack_from('<IIIII', data, at + size * i)
         if kind != 1 or not length:
@@ -67,7 +67,8 @@ def image_of(data):
         to, piece = to + skip, data[offset + skip:offset + length]
         if not piece:
             continue
-        if to + len(piece) > RAM_END - BASE:
+        all_of_them += length
+        if to + len(piece) > RAM_END - BASE or all_of_them > RAM_END - BASE:
             raise BadFile('this program does not fit into the console\'s memory')
         image.extend(bytes(max(0, to + len(piece) - len(image))))
         image[to:to + len(piece)] = piece

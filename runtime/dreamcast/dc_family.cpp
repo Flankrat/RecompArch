@@ -64,7 +64,7 @@ struct RaGame
     bool fresh = false;
     int left = -1;                                  // DC_LEAVE_..., once the program has given up the console
     std::string said;                               // the program's own line on the serial port, not finished yet
-    unsigned lines = 0;
+    unsigned lines = 0, told = 0;                   // of the log: what the program said, and what the console said of it (kLinesLogged)
     uint64_t samples = 0;                           // of the console's sound that went to the host
 
     bool fast = false;                              // tests: as fast as it goes
@@ -77,11 +77,18 @@ struct RaGame
 
 namespace
 {
-constexpr unsigned kLinesLogged = 2000;             // of what a program says; one that writes for ever mustn't fill the disk
+constexpr unsigned kLinesLogged = 2000;             // of each kind; a program that talks or starts again for ever mustn't fill the disk
 constexpr uint64_t kStep = DC_CLOCK / 1000, kLongest = DC_CLOCK / 50;   // looked for a new picture this often; without one: 50 rounds a second
 
 fs::path Utf8(const char* text) { return fs::path(reinterpret_cast<const char8_t*>(text)); }
 void Say(const RaGame* g, RaLogLevel level, const std::string& text) { g->host->log(g->host, level, "dc", text.c_str()); }
+// What the console says of the program as often as the program makes it (it starts again, a watchdog, ...)
+void SayOften(RaGame* g, const std::string& text)
+{
+    if (g->told < kLinesLogged) Say(g, RA_LOG_INFO, text);
+    else if (g->told == kLinesLogged) Say(g, RA_LOG_INFO, "(it goes on; no more of it is logged)");
+    g->told++;
+}
 void Tell(const RaGame* g, const char* title, const std::string& text)
 {
     if (g->host->notice) g->host->notice(g->host, RA_NOTICE_WARNING, title, text.c_str());
@@ -229,7 +236,7 @@ bool GoesOn(RaGame* g)
 {
     if (g->left == DC_LEAVE_RESTART)
     {
-        Say(g, RA_LOG_INFO, "the program starts the console again");
+        SayOften(g, "the program starts the console again");
         SaveChanges(g, true);
         return SwitchOn(g);
     }
@@ -324,7 +331,7 @@ RaGame* Open(const RaHost* host, const RaGameInfo* game, char* error, size_t err
     g->machine = std::make_unique<DcMachine>();
     DcMachine& m = *g->machine;
     if (const char* v = std::getenv("RECOMP_DC_CLOCK"); !v || std::strcmp(v, "fixed")) m.clock_base = DateNow();        // (fixed: tests)
-    m.log = [it](const std::string& line) { Say(it, RA_LOG_INFO, line); };
+    m.log = [it](const std::string& line) { SayOften(it, line); };
     m.serial = [it](uint8_t c) {
         if (c != '\n' && it->said.size() < 400) { if (c >= ' ' && c < 127) it->said += char(c); return; }
         if (it->lines < kLinesLogged) Say(it, RA_LOG_INFO, "program: " + it->said);

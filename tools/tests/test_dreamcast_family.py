@@ -6,6 +6,8 @@ controller holds, shows it as a colour, plays a tone, saves in the memory unit, 
 
   python -m unittest discover -s tools/tests -p test_dreamcast_family.py -v
 """
+import array
+import ctypes
 import glob
 import os
 import re
@@ -14,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import wave
 
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(TOOLS)
@@ -31,7 +34,7 @@ FLAGS = ['-std=c++20', '-O1', '-Wall', '-Wextra', '-Wno-unused-function', '-Wno-
          '-D_CRT_SECURE_NO_WARNINGS', '-I', os.path.join(ROOT, 'runtime')] + ([] if WIN else ['-fPIC', '-fvisibility=hidden'])
 if CXX and 'clang' in os.path.basename(CXX[0]):
     FLAGS += ['-fno-rounding-math', '-fsigned-char']
-A, B, X, Y, START, UP = 0x1000, 0x2000, 0x4000, 0x8000, 0x10, 1
+A, B, X, Y, START, UP, DOWN, LEFT, RIGHT = 0x1000, 0x2000, 0x4000, 0x8000, 0x10, 1, 2, 4, 8
 
 
 def setUpModule():
@@ -114,7 +117,7 @@ class Family(unittest.TestCase):
         text = self.play('compiled', *keys)
         self.assertEqual(self.program_said(text), [
             'RecompArch Dreamcast family test', 'pad 00000000 80808080', 'pad 00000004 80808080', 'saved 00000001',
-            'pad 09FA0010 8080CECE', 'pad 00000000 80800000', 'pad 00000400 80808080', 'hidden B6D41DB9',
+            'pad 09FA0010 8080CECE', 'pad 00000000 80800000', 'pad 00000400 80808080', 'hidden B6D41DB9', 'fmac 33800000',
             'pad 0000000C 80808080', 'saved 00000002', 'bye'])
         self.assertIn('the program has ended', text)
         share = float(re.search(r'compiled ([0-9.]+) %', text)[1])
@@ -165,6 +168,35 @@ class Family(unittest.TestCase):
         text = self.play('ended', pad(3, A), pad(6), '--at=100:die')
         self.assertIn('the process ends', text)
         self.assertTrue(os.path.exists(os.path.join(self.folder('ended'), 'saves', 'vmu_a1.bin')))
+        # stop and pause return only when what was just written is on the disk: the hub ends the process right then
+        for what in ('stop', 'pause'):
+            text = self.play(what + ' ends', pad(3, A), f'--at=4:{what}-die')
+            self.assertIn('the process ends', text)
+            with open(os.path.join(self.folder(what + ' ends'), 'saves', 'vmu_a1.bin'), 'rb') as f:
+                self.assertEqual(struct.unpack_from('<I', f.read(), 100 * 512)[0], 1)
+
+    def test_four_units(self):
+        """Each port's controller has a memory unit, and a file, of its own."""
+        folder = os.path.join(self.folder('four'), 'saves')
+        for port, key in enumerate((0, RIGHT, LEFT, DOWN)):
+            text = self.play('four', '--pads=4', pad(3, key), pad(5, key | A), pad(8, START))
+            self.assertEqual([x for x in self.program_said(text) if x.startswith('saved')], ['saved 00000001'])
+            self.assertEqual(sorted(x for x in os.listdir(folder) if x.startswith('vmu')), [f'vmu_{c}1.bin' for c in 'abcd'[:port + 1]])
+        self.assertIn('saved 00000002', self.play('four', '--pads=4', pad(3, LEFT), pad(5, LEFT | A), pad(8, START)))
+
+    def test_sound(self):
+        """The tone as it reaches the host: 50 samples up and 50 down without a gap, also after a reset."""
+        path = os.path.join(self.temp.name, 'tone.wav')
+        self.assertIn('the loudest 16384)', self.play('tone', '--at=5:reset', pad(12, A), pad(40, START), f'--sound={path}'))
+        with wave.open(path, 'rb') as f:
+            heard = array.array('h', f.readframes(f.getnframes()))
+        left, right = heard[::2], heard[1::2]
+        self.assertEqual(left, right)
+        first = next(i for i, v in enumerate(left) if v)
+        self.assertGreater(len(left) - first, 10000)
+        for i, v in enumerate(left[first:]):
+            if v != (16384 if i % 100 < 50 else -16384):
+                self.fail(f'sample {i} of the tone is {v}')
 
     def test_pause_stop_and_speed(self):
         """Pause stands still and goes on, a stop saves what was just written, and the console keeps its own speed."""
@@ -188,7 +220,14 @@ class Family(unittest.TestCase):
         first = self.play('missed', pad(4, X), pad(8, START))
         self.assertIn('1 more places of the program can be compiled', first)
         with open(listed, encoding='ascii') as f:
-            self.assertRegex(f.read(), r'\Astart 8C01[0-9A-F]{4}\n\Z')
+            found = f.read()
+        self.assertRegex(found, r'\Astart 8C01[0-9A-F]{4}\n\Z')
+        # what an earlier session found stays in the list
+        with open(os.path.join(self.folder('missed before'), 'missed_code.txt'), 'w', encoding='ascii', newline='\n') as f:
+            f.write('start 8C010002\n')
+        self.play('missed before', pad(4, X), pad(8, START))
+        with open(os.path.join(self.folder('missed before'), 'missed_code.txt'), encoding='ascii') as f:
+            self.assertEqual(f.read(), 'start 8C010002\n' + found)
         code = self.build('again', GAME, '--missed', listed)
         self.assertIn('4 functions', self.said)
         before = os.stat(listed).st_mtime_ns
@@ -206,6 +245,10 @@ class Family(unittest.TestCase):
         # a program that never stops talking doesn't fill the log
         text = self.play('talker', pad(4, Y), '--at=6:stop')
         self.assertLess(text.count('on and on'), 2002)
+        # nor does one that starts the console again for ever
+        text = self.play('again', pad(1, DOWN | Y), '--at=4000:stop')
+        self.assertIn('starts the console again', text)
+        self.assertLess(text.count('[dc info]'), 4100)
 
     def test_code_that_does_not_fit(self):
         """A library that isn't one, one of another version, and one of another program: said once, and everything is interpreted."""
@@ -216,6 +259,25 @@ class Family(unittest.TestCase):
         text = self.play('hub as code', *end, code=self.library)
         self.assertIn('it holds no Dreamcast code', text)
         self.assertIn('bye', text)
+        # libraries of another version: another number, another ShCpu, and one that refuses this program itself
+        llvm = build_game_dll.find_llvm(None)
+        cc, clang = build_game_dll.tool(llvm, 'clang')
+        for name, answer in (('number', '{DC_GAME_ABI + 1, sizeof(ShCpu), 0, 0}'), ('cpu', '{DC_GAME_ABI, sizeof(ShCpu) + 8, 0, 0}'), ('refuses', None)):
+            source = os.path.join(self.temp.name, name + '.c')
+            with open(source, 'w', encoding='ascii') as f:
+                f.write('#include "dreamcast/dc_program.h"\n' + ('__declspec(dllexport) ' if WIN else '') + 'const DcGame* recomp_dc_game(uint32_t abi, const DcHostCalls* host) { '
+                        + (f'static const DcGame g = {answer}; return &g;' if answer else 'return 0;') + ' }\n')
+            old = os.path.join(self.temp.name, name + ('.dll' if WIN else '.so'))
+            subprocess.run([*cc, '-shared', *([] if WIN else ['-fPIC']), '-I', os.path.join(ROOT, 'runtime'), source, '-o', old], executable=clang, check=True)
+            text = self.play('old ' + name, *end, code=old)
+            self.assertIn('it was built for another version of RecompArch', text)
+            self.assertIn('bye', text)
+        # and a game's library takes only the table it was built for
+        get = ctypes.CDLL(self.code).recomp_dc_game
+        get.restype, get.argtypes = ctypes.c_void_p, [ctypes.c_uint32, ctypes.c_void_p]
+        for abi, size, cpu in ((2, 0, 0), (1, 8, 0), (1, 0, 8)):
+            self.assertIsNone(get(abi, (ctypes.c_uint32 * 64)(size, cpu)))
+        self.assertIsNone(get(1, None))
         text = self.play('other program', *end, code=self.build('other', os.path.join(FOLDER, 'demo.bin')))
         self.assertIn('compiled 0.0000 %', text)
         self.assertIn('bye', text)
@@ -232,6 +294,7 @@ class Family(unittest.TestCase):
         cases = {'empty': (b'', 'is empty'), 'short': (elf[:40], 'not a program for the SH-4'), 'arm': (change(18, '<H', 40), 'not a program for the SH-4'),
                  'big': (change(5, 'B', 2), 'not a program for the SH-4'), 'cut': (elf[:600], 'damaged'), 'headers': (change(28, '<I', 0xFFFFFFF0), 'damaged'),
                  'elsewhere': (change(24, '<I', 0x8C020000), 'starts at 8C020000'), 'none': (change(52, '<I', 6), 'no program'),
+                 'over each other': (change(44, '<H', 700)[:52] + 700 * struct.pack('<8I', 1, 0, 0x8C010000, 0, 0x8000, 0x8000, 7, 4) + bytes(0x8000), 'fit into the console'),
                  'too far': (change(60, '<I', 0x8CFFFF00), 'fit into the console'), 'large': (bytes(0xFF0001), 'larger than the memory')}
         for name, (data, why) in cases.items():
             with self.subTest(name):

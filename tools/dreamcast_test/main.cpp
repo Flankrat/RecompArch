@@ -2189,6 +2189,9 @@ static void CheckVoices()
     play(26, {BITS8, 0x115000, 0, 4});
     run(8);
     CHECK(left(0) == 16384 && left(3) == 16384 && left(4) == 0);
+    play(26, {0, 0x115000, 0, 2});                      // (the same bytes as 16 bits)
+    run(8);
+    CHECK(left(0) == 0x4040 && left(1) == 0x4040 && left(2) == 0);
     // the triangle on the volume: at a quarter of its turn 129 of 255 steps down
     play(27, {LOOP | BITS8, FULL, 0, 0x400, 0, 0xF00, 0, 31 << 10 | 2 << 3 | 7});
     run(100);
