@@ -48,7 +48,7 @@ typedef struct SnesCartridge
 /* Reads a game file. 0: it isn't one that this can tell (nothing in it looks like a SNES program's start). */
 int snes_cartridge_read(const uint8_t* file, size_t length, SnesCartridge* out);
 
-/* 1: the wiring and the chip are ones the machine can run: none, or a Super FX (1 or 2) on LoROM wiring. Other chips later. */
+/* 1: the wiring and the chip are ones the machine can run: none, a Super FX (1 or 2) or an SA-1 on LoROM wiring. Other chips later. */
 int snes_cartridge_known(const SnesCartridge* cart);
 
 typedef enum SnesPlace { SNES_PLACE_NONE, SNES_PLACE_ROM, SNES_PLACE_RAM } SnesPlace;

@@ -9,6 +9,7 @@
 #include "app_info.h"
 #include "../consoles.h"
 #include "../game.h"
+#include "install/library_consoles.h"
 #include "../install/rom_games.h"
 
 #include <cstring>
@@ -49,7 +50,7 @@ inline bool UiGcWii() { return UiWii() || UiGameCube(); }
 // a small console's game (install/rom_games.h), or such a console's page: its console, else null
 inline const RomConsole* UiRom()
 {
-    if (!AppInfo::kHasGameBoy && !AppInfo::kHasNes && !AppInfo::kHasGenesis && !AppInfo::kHasNds) return nullptr;
+    if (!AppInfo::kHasGameBoy && !AppInfo::kHasNes && !AppInfo::kHasGenesis && !AppInfo::kHasNds && !LibraryConsole_At(0)) return nullptr;
     const char* console = g_uiConsole ? g_uiConsole : UiGame() ? nullptr : g_uiGameConsole;
     if (!console || !*console) return RomConsole_Of(UiGame());
     for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
