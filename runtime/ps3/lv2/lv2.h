@@ -48,6 +48,10 @@ struct Options
     std::function<void(const uint8_t* pixels, int width, int height, int pitch)> picture; // four bytes a pixel: unused, red, green, blue
     uint64_t seed = 0;       // other than 0: slices of varying length, to hunt for faults in the order of threads
     bool real_time = false;  // guest time doesn't run ahead of the PC's clock
+    // The game the program belongs to (cellGame, libs/game.cpp): 0 a bare program; 1 a disc, whose PS3_GAME
+    // folder must be in folders as /dev_bdvd/PS3_GAME; 2 a game on the console's disk, /dev_hdd0/game/<game_folder>
+    int game_type = 0;
+    std::string game_folder;
 };
 enum class End
 {
@@ -205,6 +209,8 @@ uint32_t QueueWithKey(uint64_t key);       // 0: none
 void Threads_Start();
 void Sync_Start();
 void Files_Start();
+std::filesystem::path Files_OnThePc(const std::string& console_path); // empty: it leads nowhere
+void Game_Start(); // ../libs
 void Memory_AddCalls();
 void Pads_Start(); // ../libs
 void Audio_Start();

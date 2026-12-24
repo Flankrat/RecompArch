@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""tools/build_rom_code.py with made-up Game Boy and PlayStation programs: the library it builds, the stamp in it,
+"""tools/build_rom_code.py with made-up Game Boy, PlayStation and DS programs: the library it builds, the stamp in it,
 what a second build compiles, and the note of missing code. Needs clang and lld (skipped without).
 
   python -m unittest discover -s tools/tests -v
@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 
 TOOLS = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 sys.path.insert(0, TOOLS)
@@ -113,6 +114,46 @@ class BuildTest(unittest.TestCase):
         self.assertNotIn('compiling 0', log)
         self.assertGreater(self.functions(out)[3], count)
 
+    def build_nes(self, rom, n):
+        with open(self.rom, 'wb') as f:
+            f.write(rom)
+        out = os.path.join(self.dir, f'nes{n}' + ('.dll' if os.name == 'nt' else '.so'))
+        r = subprocess.run([sys.executable, os.path.join(TOOLS, 'build_rom_code.py'), '--core', 'core_nes', '--rom', self.rom,
+                            '--out', out, '--work', os.path.join(self.dir, 'nes'),
+                            '--missed', os.path.join(self.dir, 'missed_code.txt')], capture_output=True, text=True)
+        return out, r
+
+    def test_an_nes_library(self):
+        sys.path.insert(0, os.path.join(TOOLS, 'nes_test'))
+        import make_machine
+
+        class Game(ctypes.Structure):
+            _fields_ = [(n, ctypes.c_uint32) for n in ('abi', 'size', 'crc', 'count')] + [('blocks', ctypes.c_void_p)]
+
+        def ask(out, abi):
+            get = ctypes.CDLL(out).recomp_nes_game
+            get.restype = ctypes.POINTER(Game)
+            found = get(ctypes.c_uint32(abi))
+            return found.contents if found else None
+        rom = make_machine.game()
+        out, r = self.build_nes(rom, 1)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        game = ask(out, 1)
+        self.assertEqual((game.abi, game.size, game.crc), (1, len(rom), zlib.crc32(rom)))
+        self.assertGreater(game.count, 10)
+        self.assertIsNone(ask(out, 2))   # another version's program gets nothing
+        # the two banks at 8000 are only known from a session's list; lines nobody can read are left out
+        with open(os.path.join(self.dir, 'missed_code.txt'), 'w') as f:
+            f.write('nes rom 0 20\nnes rom 2000 20\nnes rom x 20\nnes rom 0\nsm83 rom 0 20\nnes rom 0 40\nnes rom fffffff 3f\n')
+        out, r = self.build_nes(rom, 2)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(ask(out, 1).count, game.count + 2)
+        # a board nobody knows still gives a library; a file that isn't one says so
+        out, r = self.build_nes(b'NES\x1a' + bytes([2, 0, 0xF0, 0xF0]) + bytes(8) + rom[16:], 3)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        out, r = self.build_nes(rom[:5000], 4)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('cut off', r.stdout)
     def test_a_playstation_program(self):
         with open(self.rom, 'wb') as f:
             f.write(playstation_program())
@@ -130,6 +171,24 @@ class BuildTest(unittest.TestCase):
         with open(out, 'rb') as f:
             self.assertIn(build_rom_code.stamp('core_ps1').encode(), f.read())
         self.assertIn('compiling 0 of', self.build(2, 'core_ps1')[1])
+
+    def test_a_ds_program(self):
+        # (one of recomparch_nds_test's own programs: C++ built without any C++ library, melonDS's objects through
+        # runtime/nds/library/nds_view.h; what it does with a console is that test's part "game library")
+        sys.path.insert(0, os.path.join(TOOLS, 'nds_test'))
+        import make_code
+        import make_programs
+        words = make_code.OWN_CODE['smc_call']
+        with open(self.rom, 'wb') as f:
+            f.write(make_programs.rom('smc_call', struct.pack(f'<{len(words)}I', *words), struct.pack('<I', make_code.LOOP)))
+        out, log = self.build(1, 'core_nds')
+        self.assertIn('functions', log)
+        entry = ctypes.CDLL(out).recomp_nds_game
+        entry.restype, entry.argtypes = ctypes.c_void_p, [ctypes.c_uint32, ctypes.c_uint64, ctypes.c_void_p]
+        self.assertIsNone(entry(1, 0, None))   # (another layout and no table: refused before anything is used)
+        with open(out, 'rb') as f:
+            self.assertIn(build_rom_code.stamp('core_nds').encode(), f.read())
+        self.assertIn('compiling 0 of', self.build(2, 'core_nds')[1])
 
     def test_a_damaged_playstation_program_is_said(self):
         whole = playstation_program()

@@ -44,6 +44,7 @@
 
 #include "family.h"
 #include "boot.h"
+#include "xk_host.h"
 #include "xbox_settings.h"
 #include "xbox_renderer.h"   /* which renderer draws (the graphics card by default) */
 
@@ -639,6 +640,13 @@ static RaGame *family_open(const RaHost *host, const RaGameInfo *game, char *err
     return &s_game;
 }
 
+/* The game ends itself through a kernel function of our own: the process goes right after this */
+static void last_words(void)
+{
+    ra_xbox_boot_icall_dump();
+    log_drain();
+}
+
 /* Who draws (xbox_renderer.h): RecompArch's renderer on the graphics card, the default, unless the
  * player chose software (RECOMP_XBOX_GPU=0); xboxrecomp's software rasteriser also when the graphics
  * card can't be used here. Its finished pictures go into the game's framebuffer in guest memory, so
@@ -683,6 +691,7 @@ static int family_start(RaGame *game)
     const char *crash = getenv("RECOMP_XBOX_TEST_CRASH_AFTER");
     (void)game;
     s_main_tid = GetCurrentThreadId();
+    xk_host_on_end(last_words);
     /* every frame to the host's compositor, the window hidden; the final mix to its output */
     xbox_FramebufferSetPresentHook(present_hook, 1);
     choose_renderer();
@@ -714,6 +723,7 @@ static int family_start(RaGame *game)
 static int family_stop(RaGame *game)
 {
     (void)game;
+    xk_host_finish();   /* (a line or two, and only with kernel functions of our own) */
     log_drain();
     return RA_OK;
 }

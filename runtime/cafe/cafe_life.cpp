@@ -102,5 +102,6 @@ void InitializeLife()
     cafeExportRegister("coreinit", OSSavesDone_ReadyToRelease, 0);
     cafeExportRegister("coreinit", OSSetThreadRunQuantum, 0);
     cafeExportRegisterFunc(cafe::SYSRelaunchTitle, "sysapp", "SYSRelaunchTitle", 0);
+    cafe::InitializeOffline();
 }
 }
