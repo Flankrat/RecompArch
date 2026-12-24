@@ -19,6 +19,7 @@
 
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -333,8 +334,9 @@ void CrashReport_SessionStart(const fs::path& userDir)
 static std::string GameLine(const GameRelease& release)
 {
     const std::string id = release.gameId, recipe = release.gameInfo ? release.gameInfo->id : "?";
+    const bool own = std::ranges::equal(id, recipe, {}, [](unsigned char c) { return std::tolower(c); });   // (its ID in small letters)
     return std::format("{} ({}{}{}{})", release.gameInfo ? release.gameInfo->title : "?", id, *release.name ? " " : "", release.name,
-                       recipe != id ? ", recipe " + recipe : "");
+                       own ? "" : ", recipe " + recipe);
 }
 
 void CrashReport_SetGameName(const GameRelease& release)
