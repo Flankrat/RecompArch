@@ -54,9 +54,9 @@ tested.
 
 Wii discs, and some Xbox 360 games, are encrypted. RecompArch can ask for their key files on the first
 start, before the welcome window, or you can skip that and it asks the first time you install such a
-game. It asks once per console and keeps the key in its `keys` folder. RecompArch comes with no keys.
-[Setting up](setup.md) has the file names, where they go, and what the red and green rows in Settings
-mean.
+game. It asks once per console and keeps the key in its `keys` folder. RecompArch comes with no
+console keys. [Setting up](setup.md) has the file names, where they go, and what the red and green rows
+in Settings mean.
 
 Your RecompArch folder then holds your key and files from your games, so don't share the
 folder with anyone.

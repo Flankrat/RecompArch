@@ -29,12 +29,15 @@
 #include "../platform/utf8_path.h"
 #include "../cpu/cpu.h"
 #include "../kernel/memory.h"
+#include "../kernel/pause_gate.h"
 #include "../kernel/scheduler.h"
 #include "../log.h"
 #include "../notices.h"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cstring>
 #include <cstdio>
 #include <ctime>
@@ -42,6 +45,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 // Gives the clock as seconds elapsed in local time, counted from the start of the year 2000,
@@ -300,7 +304,16 @@ struct MemoryCard : EXIDevice
     // the card back in the middle would see a save that is half there.
     uint64_t lastWrite = 0;   // timebase of the last write not written out yet (0: none)
 
-    void Save(uint32_t, uint32_t) { lastWrite = Timebase_Now() | 1; }
+    void Save(uint32_t, uint32_t)
+    {
+        lastWrite = Timebase_Now() | 1;
+        unwritten = true;
+    }
+
+    // For the thread that ends the program (EXI_FinishCardSaves); everything else here belongs to
+    // the game's thread. unwritten: the game wrote to the card and FlushSoon hasn't written that
+    // out. failed: the last try to write couldn't. tryAgain: asked for one more try now.
+    std::atomic<bool> unwritten{ false }, failed{ false }, tryAgain{ false };
 
     // RECOMP_CARD_LOG=1 (or =N for the first N lines; 1 means 400): logs the card's erases,
     // page writes and reads (their addresses), for a save that never seems to finish. One
@@ -356,7 +369,8 @@ struct MemoryCard : EXIDevice
 
     void TellNotWritten()
     {
-        if (folder.notWritten.empty() && folder.notKept.empty())
+        failed = !folder.notWritten.empty() || !folder.notKept.empty();
+        if (!failed)
         {
             if (toldNotWritten)
                 Notice_Post(NoticeKind::Info, "Saves written",
@@ -383,7 +397,7 @@ struct MemoryCard : EXIDevice
     // every scheduler pass, kernel/scheduler.h)
     void FlushSoon()
     {
-        if (!lastWrite && retryAt && Timebase_Now() >= retryAt) lastWrite = 1;   // (try the failed writes again)
+        if (!lastWrite && ((retryAt && Timebase_Now() >= retryAt) || tryAgain)) lastWrite = 1;   // (try the failed writes again)
         if (lastWrite && Timebase_Now() - lastWrite > TB_FREQ / 2)
         {
             lastWrite = 0;
@@ -399,6 +413,8 @@ struct MemoryCard : EXIDevice
                 Notice_Post(NoticeKind::Warning, "Older save kept",
                             "The game made a new save with the name of one that is in the folder but not on the card. The older one is now " +
                                 PathToUtf8(p));
+            unwritten = false;   // (last: the program may end the moment it reads this)
+            tryAgain = false;
         }
     }
 
@@ -939,6 +955,41 @@ void EXI_Write32(uint32_t off, uint32_t v)
     case 0x10: c.data = v; break;
     default: break;
     }
+}
+
+// The write itself stays the game's thread's, in FlushSoon: only that thread may touch the card,
+// and its half second without a write is the only sign that a save is complete. (The card's
+// directory names a new save before the game has written its contents, so a card in the middle
+// of a save looks whole.) So this only waits, and lets a paused game run for that moment: its
+// clock stands still while it is held, and the half second would never pass. A slowed-down game
+// (Game speed) goes on at its full speed: at 25 % the half second would take two real ones.
+bool EXI_FinishCardSaves(uint32_t limitMs)
+{
+    using Clock = std::chrono::steady_clock;
+    MemoryCard* const cards[] = { &s_cardA, &s_cardB };
+    bool open = false;
+    for (MemoryCard* c : cards)
+    {
+        if (c->failed) c->tryAgain = true;
+        open |= c->unwritten || c->tryAgain;
+    }
+    if (!open) return true;   // (the usual case: no waiting, and a paused game stays paused)
+    LOG_INFO("memory card: the game has just saved; writing that before the program ends");
+    if (Timebase_Speed() < 100) Timebase_SetSpeed(100);
+    g_pauseLifted = true;
+    const Clock::time_point until = Clock::now() + std::chrono::milliseconds(limitMs);
+    for (MemoryCard* c : cards)
+        while (c->unwritten || c->tryAgain)
+        {
+            if (Clock::now() >= until)
+            {
+                LOG_WARN("memory card: slot {}: not written after {} ms (is the game still saving?); its last changes are not "
+                         "in the files, which stay as they were", c->slotName, limitMs);
+                return false;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    return !s_cardA.failed && !s_cardB.failed;
 }
 
 void EXI_Init()
