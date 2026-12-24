@@ -615,6 +615,7 @@ inline bool SaveFile_Commit(const std::filesystem::path& written, const std::fil
 {
     using namespace save_file_detail;
     const fs::path from = Long(written);
+    RemoveLeftOvers(Real(path), from);
     const std::error_code ec = FlushClosed(from, options.wait_ms);
     if (ec && !Busy(ec))
     {
@@ -631,6 +632,7 @@ inline bool SaveFile_TakePlace(const std::filesystem::path& written, const std::
 {
     using namespace save_file_detail;
     const fs::path from = Long(written), to = Real(path);
+    RemoveLeftOvers(to, from);
     std::error_code ec = FlushClosed(from, wait_ms);
     if (ec && !Busy(ec))
     {
@@ -649,12 +651,19 @@ inline bool SaveFile_TakePlace(const std::filesystem::path& written, const std::
     return true;
 }
 
-// A file or a folder gets another name, on the same drive; a file that has it already is replaced. A link is renamed itself. Tried again
+// A file or a folder gets another name, on the same drive; a file that has it already is replaced by a file, never by a folder. A link is renamed itself. Tried again
 // while another program is in the way. False: both are as they were
 inline bool SaveFile_Rename(const std::filesystem::path& from, const std::filesystem::path& to, std::string* error = nullptr, int wait_ms = 1000)
 {
     using namespace save_file_detail;
     const fs::path a = Long(from), b = Long(to);
+    std::error_code any;
+    const fs::file_status there = fs::symlink_status(b, any);
+    if (fs::is_directory(fs::symlink_status(a, any)) && fs::exists(there) && !fs::is_directory(there))   // (Windows would do it)
+    {
+        if (error) *error = "a file has that name";
+        return false;
+    }
     if (const std::error_code ec = Rename(a, b, wait_ms))
     {
         if (error) *error = WriteProtected(b) ? "the file there is write-protected" : Busy(ec) ? "another program has it open" : ec.message();
@@ -730,10 +739,10 @@ inline std::vector<SaveFileFound> SaveFile_RecoverFolder(const std::filesystem::
         else if (IsKept(name, kOldSave, save, rest)) aside.push_back(name.substr(0, save));
     }
     for (const fs::path::string_type& save : aside)
-        if (only.empty() || save == only.filename().native()) BringBack(real / save);
+        if (only.empty() || save == only.filename().native()) BringBack(Long(real / save));
     for (const Kept& k : kept)
     {
-        const fs::path file = real / k.name, save = real / k.save;
+        const fs::path file = Long(real / k.name), save = Long(real / k.save);   // (each may be too long, though the folder isn't)
         if ((!only.empty() && k.save != only.filename().native()) || !fs::is_regular_file(file, ec)) continue;
         if (k.which == fs::path(Which(save)).native())
         {

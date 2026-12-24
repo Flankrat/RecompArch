@@ -243,6 +243,24 @@ void OwnReader(const fs::path& root)
     g_saveFileFailRename = nullptr;
     const auto found = SaveFile_RecoverFolder(deep);
     CHECK(found.size() == 1 && found[0].save == deep / "a.sav" && found[0].file.parent_path() == deep && Number(deep / "a.sav") == 3);
+    // a folder that is just short enough, with a save whose name makes it too long
+    fs::path shorter = dir;
+    for (size_t left = fs::absolute(dir).native().size(); left < 165;)
+    {
+        const size_t n = std::min<size_t>(100, std::max<size_t>(1, 164 - left));
+        shorter /= std::string(n, 's');
+        left += n + 1;
+    }
+    std::error_code any;
+    fs::create_directories(shorter, any);
+    const fs::path named = shorter / (std::string(80, 'n') + ".sav");
+    CHECK(SaveFile_Replace(named, Save(1), &why));
+    g_saveFileFailRename = [](const fs::path&, const fs::path& to) { return to.extension() == ".sav"; };
+    CHECK(!SaveFile_Replace(named, Save(2), &why, { .keep = true, .wait_ms = 0 }));
+    g_saveFileFailRename = nullptr;
+    const auto near_limit = SaveFile_RecoverFolder(shorter);
+    CHECK(near_limit.size() == 1 && near_limit[0].state == SaveFileFound::Restored && near_limit[0].save == named && Number(named) == 2);
+    CHECK(SaveFile_Rename(named, save_file_detail::With(named, ".old-save-1")) && SaveFile_RecoverFolder(shorter).empty() && Number(named) == 2);
     // a relative name
     const fs::path was = fs::current_path();
     fs::current_path(dir);
@@ -316,6 +334,40 @@ void TwoPrograms(const fs::path& root)
     CHECK(looks > 0 && wrong == 0 && Files(dir) == 1);
 }
 
+// The file a write makes for itself: never one that is there already, and never the same for two threads
+fs::path s_seen;
+void OwnNames(const fs::path& root)
+{
+    const fs::path dir = Fresh(root, "names"), save = dir / "a.sav";
+    g_saveFileFailClose = [](const fs::path& tmp) { return s_seen = tmp, false; };
+    CHECK(SaveFile_Replace(save, Save(1)));
+    // <save>.<process>-<count>.tmp: the next one is somebody else's file already
+    const std::string name = s_seen.filename().string();
+    const size_t line = name.rfind('-');
+    char next[32];
+    std::snprintf(next, sizeof next, "-%lx.tmp", std::strtoul(name.c_str() + line + 1, nullptr, 16) + 1);
+    const fs::path taken = dir / (name.substr(0, line) + next);
+    std::FILE* f = SaveFile_Open(taken, "wb");
+    CHECK(f && std::fputs("mine", f) >= 0 && !std::fclose(f));
+    CHECK(SaveFile_Replace(save, Save(2)) && Number(save) == 2 && s_seen != taken && fs::file_size(taken) == 4);
+    g_saveFileFailClose = nullptr;
+    fs::remove(taken);
+    std::atomic<int> wrong{ 0 }, running{ 2 };
+    std::thread threads[2];
+    for (uint32_t t = 0; t < 2; t++)
+        threads[t] = std::thread([&, t] {
+            for (int i = 0; i < 100; i++) wrong += !SaveFile_Replace(save, Own(t + 1), nullptr, { .wait_ms = 60000 });
+            running--;
+        });
+    while (running)
+    {
+        Bytes b;
+        wrong += !SaveFile_Read(save, b) || (b != Own(1) && b != Own(2) && b != Save(2));
+    }
+    for (std::thread& t : threads) t.join();
+    CHECK(wrong == 0 && Files(dir) == 1);
+}
+
 // The new file stays when it can't take the save's place, and a game renames its own saves
 void TakePlace(const fs::path& root)
 {
@@ -339,6 +391,22 @@ void TakePlace(const fs::path& root)
     fs::create_directory(dir / "slot");
     CHECK(SaveFile_Replace(dir / "slot" / "c.sav", Save(4)) && SaveFile_Rename(dir / "slot", dir / "slot2", &why, 0));
     CHECK(Number(dir / "slot2" / "c.sav") == 4 && !fs::exists(dir / "slot") && !SaveFile_Rename(dir / "slot", dir / "slot3", &why, 0) && !why.empty());
+    // a folder never takes a file's place, nor a file a folder's
+    CHECK(!SaveFile_Rename(dir / "slot2", dir / "b.sav", &why, 0) && Number(dir / "b.sav") == 2 && Number(dir / "slot2" / "c.sav") == 4);
+    g_saveFileNoPosixRename = 87;
+    CHECK(!SaveFile_Rename(dir / "slot2", dir / "b.sav", &why, 0) && Number(dir / "b.sav") == 2 && Number(dir / "slot2" / "c.sav") == 4);
+    g_saveFileNoPosixRename = 0;
+    CHECK(!SaveFile_Rename(dir / "b.sav", dir / "slot2", &why, 0) && Number(dir / "b.sav") == 2 && Number(dir / "slot2" / "c.sav") == 4);
+    // what an ended program left is removed by these too
+    for (int i = 0; i < 2; i++)
+    {
+        CHECK(SaveFile_Replace(save, Save(1)) && SaveFile_Replace(written, Save(2)));
+        const fs::path left = dir / "a.sav.12-3.tmp";
+        std::fclose(SaveFile_Open(left, "wb"));
+        fs::last_write_time(left, fs::last_write_time(written) - std::chrono::hours(1));
+        CHECK((i ? SaveFile_TakePlace(written, save) : SaveFile_Commit(written, save)) && !fs::exists(left) && Number(save) == 2);
+    }
+    fs::remove(save);
 #ifndef _WIN32
     // a link that leads to another drive (memory, where the system has that)
     const fs::path away = fs::path("/dev/shm") / dir.parent_path().filename();
@@ -686,6 +754,7 @@ int main(int argc, char** argv)
     OwnReader(root);
     LeftOvers(root);
     TwoPrograms(root);
+    OwnNames(root);
     TakePlace(root);
     Order(root);
     OtherProgram(root);
