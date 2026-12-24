@@ -117,6 +117,7 @@ static std::vector<std::string> Words(const char* text)
 static std::vector<std::string> WithLibraries(std::vector<std::string> endings, bool unfinished)
 {
     bool discs = false;   // (one that takes discs brings the images' endings, behind all others)
+    for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++) discs = discs || c->disc;   // (takes that one too: one in the program)
     for (size_t i = 0; const LibraryConsole* c = LibraryConsole_At(i); i++) discs = discs || (c->rom.disc && (unfinished || !c->rom.unfinished));
     for (size_t i = 0; const LibraryConsole* c = LibraryConsole_At(i); i++)
         for (const std::string& e : Words(c->rom.extensions))
@@ -515,11 +516,14 @@ int main()
         CHECK((Install_OpenError(locked) == Rom_Instead(locked)) == madeup && (Install_OpenError(other) == Rom_Instead(other)) == madeup);
     }
 
-    // ---- a PlayStation disc can't be installed yet: said so, in each layout of a disc image (made up here: a volume
-    // descriptor and nothing else) and through its .cue; another system's disc isn't called one
+    // ---- a disc with the PlayStation's system name and nothing to start (a PlayStation 2 disc, or a damaged one): said so, in
+    // each layout of a disc image (made up here: a volume descriptor and nothing else) and through its .cue; another system's disc
+    // isn't called one. Whole PlayStation discs: sets.cpp
     {
         const auto disc = [](size_t at, const char* system) {
-            std::vector<uint8_t> image(at + 2048);
+            std::vector<uint8_t> image(at == 16 * 2048 ? 17 * 2048 : 17 * 2352);
+            if (at != 16 * 2048)   // (a whole sector: its sync, and its mode behind the time)
+                std::memset(&image[16 * 2352 + 1], 0xFF, 10), image[16 * 2352 + 15] = at % 2352 == 24 ? 2 : 1;
             std::memcpy(&image[at], "\1CD001\1", 7);
             std::memset(&image[at + 8], ' ', 32);
             std::memcpy(&image[at + 8], system, std::strlen(system));
@@ -529,14 +533,14 @@ int main()
             error.clear();
             const std::string why = Install_OpenError(image);
             return Install_Run(image, hub / "games" / "Disc" / "game" / "x", progress, error, true) == InstallResult::OpenFailed && error == why &&
-                   why.find("PlayStation or PlayStation 2 disc") != std::string::npos && why.find(".psexe") != std::string::npos;
+                   why.find("PlayStation 2 disc") != std::string::npos;
         };
         const fs::path files = hub / "files";
         CHECK(told(Put(files / "Disc A.iso", disc(16 * 2048, "PLAYSTATION"))));
         CHECK(told(Put(files / "Disc B.bin", disc(16 * 2352 + 24, "PLAYSTATION"))));
         CHECK(told(Put(files / "Disc C.img", disc(16 * 2352 + 16, "PLAYSTATION"))));
         const auto sheet = [&](const char* name, const std::string& text) { return Put(files / name, std::vector<uint8_t>(text.begin(), text.end())); };
-        CHECK(told(sheet("Disc B.CUE", "FILE \"Disc B.bin\" BINARY\r\n  TRACK 01 MODE2/2352\r\n")));
+        CHECK(told(sheet("Disc B.CUE", "FILE \"Disc B.bin\" BINARY\r\n  TRACK 01 MODE2/2352\r\n    INDEX 01 00:00:00\r\n")));
         CHECK(!told(sheet("Gone.cue", "FILE \"Gone.bin\" BINARY\r\n")) && !told(sheet("Cut.cue", "FILE \"Disc B")) && !told(sheet("Bad.cue", "FILE \"\xFF\xFE.bin\" BINARY\r\n")));
         CHECK(!told(Put(files / "Disc D.iso", disc(16 * 2048, "PLAYSTATIONS"))) && !told(Put(files / "Disc E.iso", disc(16 * 2048, "LINUX"))));
         CHECK(!told(Put(files / "Short.iso", std::vector<uint8_t>(16 * 2048 + 39))) && !told(files / "Not there.iso"));

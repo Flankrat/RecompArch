@@ -21,7 +21,7 @@ finding any of those.
 | NES | A ROM file (NES) | None |
 | SNES | A ROM file (SFC, SMC) | None |
 | Virtual Boy | A ROM file (VB) | None |
-| PlayStation | A program file (PSEXE, PS-EXE), such as homebrew. Discs can't be installed yet | None, no BIOS either |
+| PlayStation | A disc image (CUE with its BIN files, CHD, ISO), or a program file (PSEXE, PS-EXE) | None, no BIOS either |
 
 You only add a key file once per console. RecompArch checks it, keeps a copy, and uses it while it
 installs a game. After that, building and playing the game don't need the key at all.
@@ -120,8 +120,8 @@ side, and one for red and cyan glasses. A Visual Basic file has the same ending;
 
 ### PlayStation
 
-Only programs for now: homebrew that comes as one `.psexe` or `.ps-exe` file. RecompArch can't install a
-PlayStation disc yet, so bought games don't work. No BIOS is needed: RecompArch has its own version of the
+Discs and programs that come as one `.psexe` or `.ps-exe` file. So far RecompArch has only been tested with
+homebrew here, so a bought game may not start or may stop. No BIOS is needed: RecompArch has its own version of the
 console's system. The first memory card is kept in the game's `saves/` folder; the second slot is empty.
 
 ## The red and green rows in Settings

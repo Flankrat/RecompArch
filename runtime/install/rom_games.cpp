@@ -4,11 +4,13 @@
 #include "game_file.h"
 #include "library_consoles.h"
 #include "releases.h"
+#include "rom_disc.h"
 #include "rom_parts.h"
 #include "rom_sets.h"
 #include "../game.h"
 #include "retro_vb/vb_cartridge.h"
 #include "../nds/nds_file.h"
+#include "../ps1/ps1_boot.h"
 
 #include <algorithm>
 #include <cctype>
@@ -206,8 +208,9 @@ constexpr RomConsole kConsoles[] = {
     { "snes", "SNES", "core_snes", "snes", "SNES", ".sfc .smc", 2, { 0.55f, 0.45f, 0.75f }, IsSnes, false, nullptr, SnesInstead },
     { "md", "Genesis", "core_md", "md", "MD", ".md .gen .bin", 2, { 0.35f, 0.45f, 0.80f }, IsGenesis, false, GenesisStart, GenesisInstead },
     { "vb", "Virtual Boy", "core_vb", "vb", "VB", ".vb", 1, { 0.80f, 0.15f, 0.15f }, IsVirtualBoy, false, VirtualBoyStart },
-    // (programs only, .psexe and .ps-exe: the hub can't install a disc yet)
-    { "ps1", "PlayStation", "core_ps1", "ps1", "PSX", ".psexe .ps-exe", 2, { 0.45f, 0.55f, 0.75f }, IsPlayStation, false },
+    // (programs by themselves, and discs: ps1/ps1_boot.h)
+    { "ps1", "PlayStation", "core_ps1", "ps1", "PSX", ".psexe .ps-exe", 2, { 0.45f, 0.55f, 0.75f }, IsPlayStation, false, nullptr, nullptr, nullptr, kRomWhole, "",
+      Ps1Disc<RomDisc> },
     // (unfinished: hidden in the hub until its games have run there at full speed, and its saves are written when the hub
     // is closed. Its code library: tools/build_rom_code.py core_nds)
     { "nds", "Nintendo DS", "core_nds", "nds", "NDS", ".nds", 1, { 0.80f, 0.80f, 0.85f }, IsNds, true, nullptr, nullptr, NdsRefuse,
@@ -429,10 +432,10 @@ bool Rom_IsPlayStationDisc(const fs::path& file)
 
 std::string Rom_PlayStationDiscSays()
 {
-    std::string say = "this is a PlayStation or PlayStation 2 disc, and RecompArch can't play these discs yet";
+    // (a whole PlayStation disc is known by its row where discs can be opened)
     for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
-        if (!std::strcmp(c->console, "ps1") && !c->disc) say += ", only PlayStation programs (.psexe, .ps-exe)";
-    return say;
+        if (!std::strcmp(c->console, "ps1") && c->disc) return "this is a PlayStation 2 disc, which RecompArch can't play yet, or a damaged PlayStation one";
+    return "this is a PlayStation or PlayStation 2 disc, and RecompArch can't play these discs yet, only PlayStation programs (.psexe, .ps-exe)";
 }
 
 const char* Rom_InsteadOfDisc(const uint8_t* first, size_t size)
@@ -458,8 +461,8 @@ std::string Rom_Instead(const fs::path& file)
     for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
         if (c->instead && (HasExtension(*c, file) || (row(c) && row(c)->insteadAnywhere)))
             if (const char* what = c->instead(first, size)) return std::string("this is ") + what;
-    // (asked before the endings: other consoles' discs are .bin files too. No console here opens these yet)
-    if (Rom_IsPlayStationDisc(file)) return Rom_PlayStationDiscSays();
+    // (asked before the endings: other consoles' discs are .bin files too. One that a console here plays has been known above)
+    if (IsPlayStationDisc(file)) return Rom_PlayStationDiscSays();
     std::string ending = Utf8(GameFile_Name(file).extension());
     for (char& c : ending) c = (char)std::tolower((unsigned char)c);
     for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)

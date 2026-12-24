@@ -278,6 +278,68 @@ static void Saturn(const fs::path& hub)
     fs::remove_all(files);
 }
 
+// The PlayStation's discs: SYSTEM.CNF names the program (runtime/ps1/ps1_boot.h; its own test is recomparch_ps1_disc_test)
+static void PlayStation(const fs::path& hub)
+{
+    const fs::path files = hub / "discs";
+    const auto text = [](const std::string& s) { return Data(s.begin(), s.end()); };
+    Data program(0x1000);   // "PS-X EXE": a header of 2 KB, then 2 KB of the program
+    std::memcpy(program.data(), "PS-X EXE", 8);
+    program[0x1D] = 8, program[0x800] = 1;
+    const auto disc = [&](const std::string& name, const std::string& cnf, const Data& exe, uint8_t seed) {
+        Data d = Iso(Data(2048), "PLAYSTATION", "", { { "SYSTEM.CNF;1", text(cnf) }, { "SLUS_987.65;1", exe }, { "DATA.BIN;1", make_discs::User(seed) } });
+        std::copy(name.begin(), name.end(), d.begin() + 16 * 2048 + 40);
+        return d;
+    };
+    const std::string boot = "BOOT = cdrom:\\SLUS_987.65;1\r\nSTACK = 801FFFF0\r\n";
+    const Data one = disc("STAR FIELD", boot, program, 9);
+    Data music;
+    for (uint64_t n = 0; n < 20; n++) make_discs::Add(music, make_discs::Music(n));
+    std::string error, problem;
+    RomInfo rom;
+
+    // one game, however it is packed; a track file isn't one of its own
+    const fs::path cue = Put(files / "a" / "Star Field (USA).cue", Sheet("Star Field (Track 1).bin", "Star Field (Track 2).bin"));
+    Put(files / "a" / "Star Field (Track 1).bin", Whole(one, 2));
+    Put(files / "a" / "Star Field (Track 2).bin", music);
+    CHECK(Rom_IsFile(cue) && Rom_Read(cue, rom, error) && rom.title == "Star Field" && rom.region == "USA" && !std::strcmp(rom.console->console, "ps1"));
+    const std::string id = rom.id;
+    CHECK(id.compare(0, 3, "PSX") == 0 && !Rom_IsFile(files / "a" / "Star Field (Track 1).bin"));
+    for (const fs::path& f : { Put(files / "b" / "S.iso", one), Put(files / "b" / "S2.bin", Whole(one, 2)), Put(files / "b" / "S3.chd", Packed(Whole(one, 2))) })
+        CHECK(Rom_IsFile(f) && Install_GameId(f) == id && Install_OpenError(f).empty());
+    CHECK(Install_GameId(Put(files / "b" / "Other.iso", disc("STAR FIELD", boot, program, 8))) != id);
+
+    // installed: its files, and the program for the build step as the PlayStation's build step takes any
+    const Installed in = Install(hub, cue);
+    CHECK(in.result == InstallResult::Ok && Rom_MainFile(in.to) == in.to / "image" / "Star Field (USA).cue" && Get(Rom_ProgramFile(in.to)) == program);
+    CHECK(Get(in.to / "image" / "Star Field (Track 1).bin") == Whole(one, 2) && Get(in.to / "image" / "Star Field (Track 2).bin") == music && Install_QuickCheck(in.to, problem) == DataStatus::Ok);
+    fs::remove_all(in.to.parent_path().parent_path());
+
+    // two discs of a game whose own names say so
+    const fs::path f1 = Put(files / "c" / "Long Way (Disc 1).iso", disc("LONG_WAY_DISC1", boot, program, 1)), f2 = Put(files / "c" / "Long Way (Disc 2).iso", disc("LONG_WAY_DISC2", boot, program, 2));
+    CHECK(!Install_GameId(f1).empty() && Install_GameId(f1) == Install_GameId(f2));
+    const Installed both = Install(hub, f2);
+    CHECK(both.result == InstallResult::Ok && Rom_MainFile(both.to) == both.to / "image" / "1" / f1.filename() && fs::exists(both.to / "image" / "2" / f2.filename()) && fs::exists(both.to / "disc" / "discs.txt"));
+    fs::remove_all(both.to.parent_path().parent_path());
+
+    // not one, or not whole: the reason, and nothing installed
+    const auto says = [&](const fs::path& file, const char* what) {
+        const Installed no = Install(hub, file);
+        const bool ok = no.result == InstallResult::OpenFailed && no.error.find(what) != std::string::npos && Install_OpenError(file) == no.error && Install_GameId(file).empty();
+        if (!ok) printf("  %s: %s\n", file.filename().string().c_str(), no.error.c_str());
+        return ok;
+    };
+    CHECK(says(Put(files / "d" / "Newer.iso", disc("NEWER", "BOOT2 = cdrom0:\\SLUS_987.65;1\r\n", program, 1)), "PlayStation 2 disc"));
+    CHECK(says(Put(files / "d" / "Gone.iso", disc("GONE", "BOOT = cdrom:\\GONE.EXE;1\r\n", program, 1)), "isn't on it"));
+    CHECK(says(Put(files / "d" / "Wrong.iso", disc("WRONG", boot, make_discs::User(3), 1)), "can't be read"));
+    Data cut = Whole(one, 2);
+    cut.resize(120 * 2352);
+    Put(files / "d" / "Cut.bin", cut);
+    CHECK(says(Put(files / "d" / "Cut.cue", Sheet("Cut.bin")), "cut off"));
+    CHECK(says(Put(files / "d" / "None.cue", Sheet("None.bin")), "needs the file None.bin"));
+    fs::remove_all(files);
+}
+
 static void MadeUp(const fs::path& hub)
 {
     const fs::path files = hub / "madeup";
@@ -325,5 +387,7 @@ void DiscsAndFolders(const fs::path& hub, int& checks, int& failed)
 {
     s_checks = &checks, s_failed = &failed;
     if (LibraryConsole_Find("saturn")) Saturn(hub);
+    for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
+        if (!std::strcmp(c->console, "ps1")) PlayStation(hub);
     if (LibraryConsole_Find("madeup")) MadeUp(hub);
 }
