@@ -10,11 +10,13 @@ import array
 import ctypes
 import glob
 import os
+import random
 import re
 import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import wave
 
@@ -28,6 +30,7 @@ from dreamcast import program           # noqa: E402
 
 CXX = find_cxx()
 FOLDER = os.path.join(TOOLS, 'dreamcast_test')
+SAVER = os.path.join(FOLDER, 'saver.elf')
 GAME, PLAIN = (os.path.join(FOLDER, 'family' + e) for e in ('.elf', '.bin'))
 WIN = os.name == 'nt'
 FLAGS = ['-std=c++20', '-O1', '-Wall', '-Wextra', '-Wno-unused-function', '-Wno-unused-parameter', '-ffp-contract=off',
@@ -153,7 +156,7 @@ class Family(unittest.TestCase):
         with open(file, 'rb') as f:
             data = f.read()
         self.assertEqual((len(data), struct.unpack_from('<3I', data, 100 * 512)), (128 * 1024, (1, 2, 3)))
-        said = self.program_said(self.play('saves test', pad(3, A), pad(6), '--at=8:reset', pad(20, A), pad(30, START)))
+        said = self.program_said(self.play('saves test', pad(3, A), pad(6), '--at=8:reset', pad(100, A), pad(110, START)))     # (the reset waits half a second for the save)
         self.assertEqual([x for x in said if x.startswith('saved')], ['saved 00000002', 'saved 00000003'])
         self.assertEqual(said.count('RecompArch Dreamcast family test'), 2)
         # a file that can't be a memory unit: kept, told, and the game starts with an empty one
@@ -174,6 +177,117 @@ class Family(unittest.TestCase):
             self.assertIn('the process ends', text)
             with open(os.path.join(self.folder(what + ' ends'), 'saves', 'vmu_a1.bin'), 'rb') as f:
                 self.assertEqual(struct.unpack_from('<I', f.read(), 100 * 512)[0], 1)
+
+    def saved(self, folder):
+        """The number in the memory unit's file, which must be a whole save (saver.c); 0 when there is no file yet"""
+        try:
+            with open(os.path.join(self.folder(folder), 'saves', 'vmu_a1.bin'), 'rb') as f:
+                data = f.read()
+        except FileNotFoundError:
+            return 0
+        self.assertEqual(len(data), 128 * 1024)
+        words = struct.unpack_from('<128I', data, 100 * 512)
+        self.assertEqual(words, tuple(range(words[0], words[0] + 128)))
+        return words[0]
+
+    @staticmethod
+    def said_saved(text):
+        """The last save the program was through with, and the one it found at its start"""
+        found = lambda what: [int(x, 16) for x in re.findall(what + r' ([0-9A-F]{8})$', text, re.M)]
+        return (found('program: saved') or found('program: found'))[-1], found('program: found')[0]
+
+    def check_last(self, folder, text, last):
+        """The file holds the last save that the program was through with; or, if it saved on for as long as the console waits (which can
+        be short on a busy computer), perhaps the one before"""
+        self.assertIn(last - self.saved(folder), (0, 1) if 'its last whole save counts' in text else (0,))
+
+    def test_stop_in_the_middle(self):
+        """A program that saves all the time, stopped at 24 moments, by a hub that ends its process as soon as the stop has returned: the
+        file holds the last save the program was through with, whole. A pause does the same, and so does a stop right after a reset."""
+        code = self.build('saver', SAVER)
+        luck = random.Random(8)
+        for turn in range(24):
+            key, options = (A, B)[turn % 2], ['--set=compiled=0'] if turn % 4 > 1 else []
+            folder = f'stopped {turn % 4}'
+            at = luck.randrange(3, 500)
+            with self.subTest(turn=turn, at=at):
+                before = self.saved(folder)
+                text = self.play(folder, pad(0, key), f'--at={at}:{"pause" if turn % 6 == 5 else "stop"}-die', *options, game=SAVER, code=code)
+                self.assertIn('the process ends', text)
+                last, found = self.said_saved(text)
+                self.assertEqual(found, before)
+                self.check_last(folder, text, last)
+        for turn in range(8):
+            key, folder, at = (A, B)[turn % 2], f'reset {turn % 2}', luck.randrange(3, 400)
+            with self.subTest(reset=turn, at=at):
+                text = self.play(folder, pad(0, key), f'--at={at}:reset', f'--at={at + luck.randrange(1, 4)}:stop-die', game=SAVER, code=code)
+                self.check_last(folder, text, self.said_saved(text)[0])
+
+    def test_kill(self):
+        """The same programs, ended from outside at 24 moments: the file is always a whole save, and never an older one than before."""
+        code = self.build('saver', SAVER)
+        luck = random.Random(9)
+        for turn in range(24):
+            key, options = (A, B)[turn % 2], ['--set=compiled=0'] if turn % 4 > 1 else []
+            folder = f'killed {turn % 4}'
+            before = self.saved(folder)
+            env = dict(os.environ, RECOMP_DC_CLOCK='fixed', RECOMP_DC_FAST='1')
+            p = subprocess.Popen([self.hub, self.library, SAVER, self.folder(folder), f'--code={code}', pad(0, key), *options], stdout=subprocess.DEVNULL, env=env)
+            # (the first ones at any moment; the later ones while it saves, however busy the computer is)
+            end = time.monotonic() + (60 if turn >= 8 else 0)
+            while time.monotonic() < end and self.saved(folder) == before:
+                time.sleep(0.005)
+            time.sleep(luck.uniform(0.05, 1.5) if turn < 8 else luck.uniform(0, 0.3))
+            p.kill()
+            self.assertNotEqual(p.wait(), 0)
+            with self.subTest(turn=turn):
+                self.assertGreaterEqual(self.saved(folder), before)
+        self.assertGreater(min(self.saved(f'killed {i}') for i in range(4)), 0)
+
+    def test_a_full_disk(self):
+        """A save that doesn't fit on the disk: the one from before stays, whole, and the player is told."""
+        code = self.build('saver', SAVER)
+        self.play('full', pad(0, A), '--at=200:stop', game=SAVER, code=code)
+        before = self.saved('full')
+        self.assertGreater(before, 0)
+        if WIN:
+            self.skipTest('needs a limit for the size of files')
+        import resource
+        import signal
+
+        def limit():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (100000, 100000))
+        r = subprocess.run([self.hub, self.library, SAVER, self.folder('full'), f'--code={code}', pad(0, A), '--at=300:stop'], capture_output=True, preexec_fn=limit,
+                           env=dict(os.environ, RECOMP_DC_CLOCK='fixed', RECOMP_DC_FAST='1'), timeout=300)
+        text = r.stdout.decode('utf-8', 'replace')
+        self.assertEqual(r.returncode, 0, text)
+        self.assertIn('[notice] Saves: ', text)
+        self.assertEqual(self.saved('full'), before)
+
+    def test_a_save_that_is_open(self):
+        """Another program has the save open the way Windows' programs do: at the latest the next start has the new one."""
+        code = self.build('saver', SAVER)
+        self.play('open', pad(0, A), '--at=200:stop', game=SAVER, code=code)
+        with open(os.path.join(self.folder('open'), 'saves', 'vmu_a1.bin'), 'rb'):
+            text = self.play('open', pad(0, A), '--at=400:stop', game=SAVER, code=code)
+        last = self.said_saved(text)[0]
+        self.assertEqual('[notice] Saves: ' in text, WIN)
+        self.assertEqual(self.said_saved(self.play('open', pad(0, A), '--at=5:stop', game=SAVER, code=code))[1], last)
+
+    def test_programs_that_hang(self):
+        """A stop ends a program that doesn't listen to anything any more."""
+        code = self.build('saver', SAVER)
+        for name, key in {'no interrupts': X, 'exceptions': Y, 'its own code': UP, 'system calls': DOWN}.items():
+            for options in ([], ['--set=compiled=0']):
+                with self.subTest(name, options=options):
+                    start = time.time()
+                    text = self.play('hang', pad(0, key), '--after=300:stop', *options, game=SAVER, code=code)
+                    self.assertLess(time.time() - start, 20)
+                    self.assertIn('program: held', text)
+                    self.assertNotIn('BAD', text)
+                    self.assertNotIn('has ended', text)
+                    self.assertNotIn('has crashed', text)
 
     def test_four_units(self):
         """Each port's controller has a memory unit, and a file, of its own."""

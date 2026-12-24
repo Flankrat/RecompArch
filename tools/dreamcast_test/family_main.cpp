@@ -9,6 +9,7 @@
 //   --pad=N:b,lx,ly,lt,rt  from picture N on the first controller holds this (b: RaPad's bits; "-": it isn't there)
 //   --at=N:what            what: stop, reset, pause (it stands still for half a second, then goes on), die (the process ends there and
 //                          then, nobody calls stop), or stop-die, pause-die (it ends as soon as that has returned)
+//   --after=MS:what        the same, so many milliseconds after the start (for a program that shows no pictures any more)
 //   --pads=N               this many controllers, all held the same (default 1)
 //   --stop=before          the stop comes before the start
 //   --count=N              only the first N pictures count for the sum over all of them (a stop comes a little later than asked)
@@ -87,7 +88,7 @@ int Present(const RaHost*, const RaFrame* f)
         if (it->second == "die") std::puts("the process ends"), std::fflush(stdout), std::_Exit(0);
         hub.wanted = n;
     }
-    if (n == 20000) std::puts("it doesn't come to an end"), std::fflush(stdout), std::_Exit(1);
+    if (n == 200000) std::puts("it doesn't come to an end"), std::fflush(stdout), std::_Exit(1);
     return RA_OK;
 }
 int Sound(const RaHost*, const RaAudioBlock* b)
@@ -126,6 +127,7 @@ int main(int argc, char** argv)
     if (argc < 4) return std::puts("usage: family_main LIBRARY PROGRAM FOLDER [options]; see the start of its source"), 1;
     std::string code, picture, sound;
     bool stop_first = false;
+    int after = -1;
     hub.folder = argv[3];
     for (int i = 4; i < argc; i++)
     {
@@ -135,6 +137,7 @@ int main(int argc, char** argv)
         else if (const char* v = value("--picture=")) picture = v;
         else if (const char* v = value("--sound=")) sound = v, hub.keep = true;
         else if (const char* v = value("--at=")) hub.events[std::atoi(v)] = std::strchr(v, ':') + 1;
+        else if (const char* v = value("--after=")) after = std::atoi(v), hub.events[-1] = std::strchr(v, ':') + 1;
         else if (a == "--stop=before") stop_first = true;
         else if (const char* v = value("--pads=")) hub.ports = std::atoi(v);
         else if (const char* v = value("--count=")) hub.count = std::atoi(v);
@@ -184,8 +187,10 @@ int main(int argc, char** argv)
     // (another thread than the console's, as in the program: a pause and a stop wait for the console)
     std::thread player([&] {
         const auto wait = [](int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); };
+        const auto begin = std::chrono::steady_clock::now();
         while (!over)
         {
+            if (after >= 0 && std::chrono::steady_clock::now() - begin >= std::chrono::milliseconds(after)) after = -1, hub.wanted = -1;
             const int n = hub.wanted.exchange(0);
             if (!n) { wait(1); continue; }
             const std::string what = hub.events[n];
