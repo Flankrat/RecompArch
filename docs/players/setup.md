@@ -23,7 +23,6 @@ finding any of those.
 | Virtual Boy | A ROM file (VB) | None |
 | PlayStation | A program file (PSEXE, PS-EXE), such as homebrew. Discs can't be installed yet | None, no BIOS either |
 | PlayStation 3 | A homebrew program (ELF). Commercial games don't run | None |
-| PS Vita | A homebrew program (VPK). Bought games don't run | None |
 
 You only add a key file once per console. RecompArch checks it, keeps a copy, and uses it while it
 installs a game. After that, building and playing the game don't need the key at all.
@@ -131,10 +130,6 @@ console's system. The first memory card is kept in the game's `saves/` folder; t
 Homebrew only: a readable program file that ends in `.elf`. No firmware, no key. Commercial games
 don't run, and packages (`.pkg`) and locked programs (`.self`, `EBOOT.BIN`) can't be installed. More in the
 [PlayStation 3 guide](consoles/playstation-3.md).
-### PS Vita
-
-Homebrew only, as a `.vpk` file. Bought games are encrypted and don't run. No firmware and no key is needed. The
-system's own fonts, the network, the cameras and video aren't there yet: a program that needs one says so, and may end.
 ## The red and green rows in Settings
 
 You'll see key file rows in two places: the **Key files** window (first start, or **Options >
