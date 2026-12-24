@@ -483,7 +483,7 @@ struct Host
     bool shapeOk = true;
     uint32_t upper = 0, lower = 0;   // the last picture's first pixel on each screen
     std::atomic<uint32_t> buttons{ 0 };
-    std::atomic<bool> finger{ false };
+    std::atomic<bool> finger{ false }, hover{ false };   // (hover: the mouse is there without a pressed button)
     float x = 0, y = 0;
     std::string saveMemory = "0";    // the setting
     std::function<void()> atPicture5;
@@ -520,7 +520,7 @@ static int HostPointer(const RaHost*, uint32_t, RaPointer* p)
 {
     p->valid = 1;
     p->x = s_host->x, p->y = s_host->y;
-    p->buttons = s_host->finger ? 1 : 0;
+    p->buttons = s_host->hover ? 2 | 4 : s_host->finger ? 1 : 0;   // (and the other two buttons aren't a finger)
     return RA_OK;
 }
 static void HostLog(const RaHost*, RaLogLevel level, const char*, const char* text)
@@ -843,6 +843,14 @@ static void Family(const fs::path& folder)
         f->start(g);
         CHECK(Shown(host.lower) == Shown(direct->Picture()[256 * 192]) && (Shown(host.lower) != 0) == lowerHalf, "the finger shows %04x", Shown(host.lower));
     }
+    host.hover = true;
+    host.y = -0.25f;
+    g = f->open(&host.table, &info, err, sizeof(err));
+    CHECK(g, "%s", err);
+    if (!g) return;
+    f->start(g);
+    CHECK(Shown(host.lower) == 0, "the mouse without its left button shows %04x", Shown(host.lower));
+    host.hover = false;
     CHECK(host.warnings == 0, "%d notices", host.warnings);
     // Once its games are over, melonDS's lines don't go to the host any more: it may have let its table go.
     // (They did: the next part's consoles called this host's log after Family() had returned, which jumped
