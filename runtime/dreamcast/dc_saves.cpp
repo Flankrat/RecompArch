@@ -119,7 +119,8 @@ bool DcSaveFile::Put(const fs::path& to, const std::vector<uint8_t>& data, std::
     std::error_code e;
     if (to.has_parent_path()) fs::create_directories(to.parent_path(), e);
     // (only the save itself waits beside the old one: Load looks for that one alone)
-    return SaveFile_Replace(to, data, why, {.keep = to == path_});
+    // (a short wait: this is the thread that plays, and at a stop five files may be in somebody's hands. It is tried again anyway)
+    return SaveFile_Replace(to, data, why, {.keep = to == path_, .wait_ms = 100});
 }
 bool DcSaveFile::Copy(const fs::path& to)
 {

@@ -1359,6 +1359,37 @@ static void CheckSaves()
         s.Tick(d, v.changed, 19000 * ms);
         CHECK(read(file) == done);
     }
+    {   // a long rest, then a save in several pieces: the time counts from the last piece, so none of them goes in alone
+        DcSaveFile s = make();
+        std::vector<uint8_t> d;
+        CHECK(s.Load(d));
+        const uint64_t ms = DC_CLOCK / 1000;
+        d[10 * 512]++, v.changed = true;
+        for (uint64_t t = 0; t < 8000; t += 10) s.Tick(d, v.changed, 1000 * ms + t * ms);
+        const std::vector<uint8_t> old = read(file);
+        CHECK(old == d);
+        std::vector<uint8_t> pass = old;            // (what the unit held before the first piece)
+        for (uint64_t t = 0; t < 2600; t += 10)     // six pieces, 0.4 s apart
+        {
+            if (t % 400 == 0 && t <= 2000) d[11 * 512 + t]++, v.changed = true;
+            s.Tick(d, v.changed, 9000 * ms + t * ms, &pass);
+            CHECK(read(file) == (t < 2500 ? old : d));
+        }
+    }
+    {   // another program holds the save: a stop doesn't wait long for it
+        DcSaveFile s = make();
+        std::vector<uint8_t> d;
+        CHECK(s.Load(d));
+        g_saveFileFailRename = [](const fs::path&, const fs::path& to) { return to.filename() == "unit.vmu"; };
+        std::vector<uint8_t> pass = d;
+        pass[10 * 512]++, d[10 * 512] += 2, v.changed = true;
+        const auto from = std::chrono::steady_clock::now();
+        s.Tick(d, v.changed, 1000 * DC_CLOCK / 1000), s.Tick(d, v.changed, 2 * DC_CLOCK, &pass), s.Abandon(d, v.changed, &pass);
+        CHECK(std::chrono::steady_clock::now() - from < std::chrono::milliseconds(700));        // (a second for each try, unless told otherwise)
+        g_saveFileFailRename = nullptr;
+        DcSaveFile again = make();
+        CHECK(again.Load(d) && read(file) == d && d[10 * 512] == pass[10 * 512]);
+    }
     {   // a program that saves all the time: its last whole contents are stored every five seconds and at a stop, and what it wrote since then goes
         DcSaveFile s = make();
         std::vector<uint8_t> d, pass;
