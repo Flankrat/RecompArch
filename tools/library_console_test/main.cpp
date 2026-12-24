@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // recomparch_library_console_test: a console family from a library beside the program (runtime/family/family_library.h), with
 // libraries made for it (library.cpp): which are taken, and the sentence the player gets about the others.
+#include "family/family_core.h"
 #include "family/family_library.h"
 
 #include <chrono>
@@ -33,6 +34,16 @@ int main()
     std::string s;
     const FamilyLibrary good = FamilyLibrary_LoadConsole(libs, "recomparch_test_good", "good", "Good Console", "Own Game", s);
     Check(good.family && good.problem == FamilyLibraryProblem::None && s.empty() && good.build == "1.2.3 test", "a good library, and which version built it: " + s);
+    // a file this console refuses: its own sentence comes through as the refusal the hub shows, not as a fault
+    RaHost host{};
+    host.struct_size = sizeof(host);
+    host.abi = RA_FAMILY_ABI;
+    RaGameInfo game{};
+    game.struct_size = sizeof(game);
+    game.disc_image = "own.rom";
+    std::string error, refusal;
+    Check(good.family && !Family_Launch(good.family, &host, &game, nullptr, nullptr, error, &refusal) && refusal == "own.rom is no good game",
+          "a file the library's console refuses: " + refusal);
 #ifndef _WIN32
     // (kept to itself: a library loaded later doesn't find this one's functions)
     Check(!dlsym(RTLD_DEFAULT, "ra_family_get"), "a console's library stays out of the global scope");
