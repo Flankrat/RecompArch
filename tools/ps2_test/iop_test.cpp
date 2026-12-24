@@ -236,6 +236,7 @@ void TestDisc(const fs::path& at)
     const auto open = [&](const std::string& name, uint32_t flags = 1) { return (int32_t)b.Call(f, 0, Sent({flags}, name, 260)); };
     const int32_t x = open("cdrom0:\\DATA\\BIG.BIN;1");
     Check(x >= 3 && open("cdrom0:/data/big.bin") > x && open("DATA/BIG.BIN") > x && open("cdrom0:\\EMPTY.;1") > x && open("cdrom0:\\\\DATA\\\\NOTE.TXT;1") > x, "disc: files by name");
+    Check(b.Call(f, 4, Sent({b.Call(f, 0, Sent({1}, "DATA/BIG.BIN", 260)), 0, 2})) == big.size(), "disc: a name without a device is the disc's");
     for (const auto& [from, size] : {std::pair{0u, 100u}, {100u, 2000u}, {2047u, 2u}, {2048u, 2048u}, {5001u, 150000u}, {209990u, 100u}, {210000u, 5u}, {300000u, 5u}})
     {
         const uint32_t want = from < big.size() ? std::min<uint32_t>(size, (uint32_t)big.size() - from) : 0;
@@ -278,6 +279,7 @@ void TestDisc(const fs::path& at)
     Check(read(1, BIG + 1, 1, 1) == 0 && !std::memcmp(&b.main[0x10000], &big[2048], 2048) && b.At(0x3080) == 2328, "drive: film sectors");
     Check(read(1, 399, 2, 0) == 0x30 && b.At(0x3080) == 0 && read(1, 0xFFFFFFFF, 2, 0) == 0x30 && read(1, 0, 0xFFFFFFFF, 0) == 0x22 && read(1, 0, 1, 0, 0xFFFFF) == 0x22 && read(1, 0, 1, 0) == 0, "drive: wrong places");
     Check(read(2, 0, 0, 0) == 0 && ends() && read(2, 0, 1, 1) == 0x10, "drive: no music at all, and music with subchannels");
+    Check(read(2, 0, 0, 1) == 0, "drive: no music at all is no error, whatever is asked beside it");
     b.main[0x20000] = 1;
     Check(b.Call(n, 0x0D, Sent({BIG, 1, 0x9000, 0, 0, 0}), 0) == b.At(0x80000), "drive: into the other side's memory");
     b.Send({64, 0, 0x8000000C, 0, 0x1234, 0x5678, 9, 0xC2, 0x9000, 0x20000, 2048}), b.Answer();
@@ -287,9 +289,29 @@ void TestDisc(const fs::path& at)
     std::memcpy(&chain[65 * 12], way, 8);
     b.Call(n, 0x0F, chain, 0);
     Check(b.Call(s, 4, {}) == 0 && !std::memcmp(&b.main[0x10000], big.data(), 2048) && !std::memcmp(&b.main[0x12000], &big[5 * 2048], 4096) && b.At(0x3080) == 3 * 2048, "drive: a list of reads");
+    // The list goes on until something fails; a place with its lowest bit set is on the other side; the form counts for all of them.
+    const auto list = [&](std::initializer_list<uint32_t> w, uint32_t form) {
+        Bytes l = Sent(w, "", 66 * 12);
+        const uint32_t how[2] = {form << 16, 0x3080};
+        std::memcpy(&l[65 * 12], how, 8);
+        b.Call(n, 0x0F, l, 0);
+        return b.Call(s, 4, {});
+    };
+    std::memset(&b.main[0x10000], 0xEE, 0x3000);
+    Check(list({BIG, 1, 0x10000, 399, 2, 0x11000, BIG, 1, 0x12000, ~0u, ~0u, ~0u}, 0) == 0x30 && b.At(0x3080) == 2048 && b.main[0x10000] == big[0] && b.main[0x12000] == 0xEE && b.main[0x12001] == 0xEE,
+          "drive: a list ends at the first failure");
+    Check(list({BIG + 2, 1, 0xA001, ~0u, ~0u, ~0u}, 0) == 0 && b.main[0xA001] != big[4096 + 1], "drive: a list for the other side");
+    b.Send({64, 0, 0x8000000C, 0, 0x1234, 0x5678, 9, 0xC2, 0xA000, 0x20000, 2048}), b.Answer();
+    Check(!std::memcmp(&b.main[0x20000], &big[4096], 2048), "drive: and it is there, from the even place on");
+    Check(list({BIG + 1, 1, 0x10000, ~0u, ~0u, ~0u}, 2) == 0 && b.At(0x3080) == 2340 && !std::memcmp(&b.main[0x10000 + 12], &big[2048], 2048), "drive: a list of sectors with their heads");
     const auto stream = [&](uint32_t order, uint32_t sector = 0, uint32_t count = 0) { return b.Call(n, 9, Sent({sector, count, 0x10000, order, 0})); };
     Check(stream(2, 0, 4) == 0 && stream(5, 64, 4) == 1 && stream(1, BIG) == 1 && stream(6) == 64 && stream(2, 0, 4) == 4 && stream(2, 0, 4) == 4 && !std::memcmp(&b.main[0x10000], &big[4 * 2048], 4 * 2048), "drive: a stream");
     Check(stream(4, 398) == 1 && stream(2, 0, 4) == 0x300000 && stream(3) == 1 && stream(2, 0, 4) == 0, "drive: a stream's end");
+    Check(stream(4, BIG) == 1 && stream(2, 0, 1) == 0 && stream(1, BIG) == 1 && stream(2, 0, 0x8000) == 0, "drive: going somewhere begins no stream, and too much at once is refused");
+    Check(b.Call(n, 9, Sent({BIG, 4, 0x10000, 1, 2 << 16})) == 1 && stream(7) == 1 && stream(2, 0, 2) == 2 && !std::memcmp(&b.main[0x10000 + 12], big.data(), 2048) &&
+              !std::memcmp(&b.main[0x10000 + 2340 + 12], &big[2048], 2048) && stream(3) == 1 && stream(1, BIG) == 1 && stream(2, 0, 1) == 1 && !std::memcmp(&b.main[0x10000], big.data(), 2048),
+          "drive: a stream of sectors with their heads, until the next one begins");
+    stream(3);
     for (const uint32_t head : {32u, 36u})
     {
         const uint32_t se = b.Bind(0x80000597);
@@ -298,10 +320,12 @@ void TestDisc(const fs::path& at)
         const uint32_t to = 0x7000;
         std::memcpy(&ask[head + 256], &to, 4), std::memset(&b.main[0x7000], 0xEE, 64);
         Check(b.Call(se, 0, ask) == 1 && b.At(0x7000) == BIG && b.At(0x7004) == big.size() && !std::strcmp((const char*)&b.main[0x7008], "BIG.BIN;1") && b.main[0x7000 + head] == 0xEE, "drive: a file's place, form " + std::to_string(head));
-        ask[head + 1] = 'X';
+        std::memcpy(&ask[head], "cdrom0:\\DATA;1", 15);
+        Check(b.Call(se, 0, ask) == 1 && !std::strcmp((const char*)&b.main[0x7008], "DATA") && b.main[0x7000 + 24] == 2, "drive: a folder's place, with the device before its name");
+        ask[head + 8] = 'X';
         Check(b.Call(se, 0, ask) == 0, "drive: a file that isn't there");
     }
-    Check(b.Call(s, 3, {}) == 0x12 && b.Call(s, 0x0C, {}) == 0x0A && (b.Call(n, 7, {}, 0), b.Call(s, 0x0C, {}) == 0) && b.Call(s, 5, Sent({2})) == 1 && b.Word(1) == 0, "drive: kind of disc, and what it does");
+    Check(b.Call(s, 3, {}) == 0x12 && b.Call(s, 0x0C, {}) == 0x0A && (b.Call(n, 7, {}, 0), b.Call(s, 0x0C, {}) == 0) && (b.Call(n, 6, {}, 0), b.Call(s, 0x0C, {}) == 0x0A) && b.Call(s, 5, Sent({2})) == 1 && b.Word(1) == 0 && b.Call(s, 0x16, {}) == 1 && b.Call(s, 0x22, {}) == 1, "drive: kind of disc, and what it does");
     b.io.clock = [] { return std::array<uint8_t, 6>{26, 12, 31, 23, 59, 8}; };
     Check(b.Call(s, 1, {}) == 1 && !std::memcmp(&b.main[0x80004], "\x00\x08\x59\x23\x00\x31\x12\x26", 8), "drive: the clock");
     b.Call(n, 4, Sent({0}));
@@ -316,7 +340,7 @@ void TestDisc(const fs::path& at)
     b.Send({64, 0, 0x80000003, 0, 13, 0, 0x4F493A30, 0x50525F, 0});
     Check(!b.io.foreign.empty() && b.Bind(NCMD) != 0 && b.Call(b.Bind(SCMD), 4, {}) == 0, "drive: there after a restart, and the set of modules is remembered: " + b.io.foreign);
     b.io.disc = nullptr;
-    Check(b.Call(b.Bind(SCMD), 3, {}) == 0 && b.Call(b.Bind(0x8000059A), 0, Sent({1})) == 6 && (b.Call(b.Bind(NCMD), 1, Sent({0, 1, 0x10000, 0, 0, 0}), 0), b.Call(b.Bind(SCMD), 4, {}) == 0x12), "drive: without a disc");
+    Check(b.Call(b.Bind(SCMD), 3, {}) == 0 && b.Call(b.Bind(0x8000059A), 0, Sent({1})) == 6 && b.Call(b.Bind(NCMD), 0x0E, {}) == 6 && (b.Call(b.Bind(NCMD), 1, Sent({0, 1, 0x10000, 0, 0, 0}), 0), b.Call(b.Bind(SCMD), 4, {}) == 0x12), "drive: without a disc");
 }
 
 void TestPads()
