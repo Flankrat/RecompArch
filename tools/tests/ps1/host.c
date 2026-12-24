@@ -125,5 +125,6 @@ int main(int argc, char** argv)
     }
     ps1_join_free();
     ps1_machine_close();
+    ps1_machine_close(); /* (closed once more does nothing: ps1_play.c does it when opening fails) */
     return 0;
 }

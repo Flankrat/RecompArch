@@ -114,6 +114,7 @@ DcMachine::DcMachine()
     ram = ram_.data();
     time_up = false;
     cpu.user = static_cast<DcBusHead*>(this);
+    aica.ram = sound_ram.data();
     arm.ram = sound_ram.data(), arm.bus = this, arm.io_read = ArmRead, arm.io_write = ArmWrite;
     Reset();
 }

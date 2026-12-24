@@ -12,7 +12,9 @@
 //   --stop=before          the stop comes before the start
 //   --count=N              only the first N pictures count for the sum over all of them (a stop comes a little later than asked)
 //   --picture=FILE.ppm     the last picture
+//   --sound=FILE.wav       all of the sound
 // Exit status: 0 when the program ended or stopped as asked, 1 for anything else.
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -26,6 +28,9 @@
 #include <vector>
 
 #ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #else
 #include <dlfcn.h>
@@ -44,7 +49,10 @@ struct Hub
     std::vector<uint8_t> picture;
     uint32_t width = 0, height = 0;
     std::atomic<int> pictures{0}, wanted{0};        // wanted: the event the main thread has to do (its picture)
-    uint64_t sound = 0, hash = 0xCBF29CE484222325ull;
+    uint64_t sound = 0, hash = 0xCBF29CE484222325ull, sound_hash = 0xCBF29CE484222325ull;       // (sound: up to picture `count` too)
+    int loudest = 0;
+    std::vector<int16_t> heard;                     // for --sound
+    bool keep = false;
     int notices = 0, count = 1 << 30;
     float aspect = 0;
 } hub;
@@ -84,7 +92,12 @@ int Present(const RaHost*, const RaFrame* f)
 int Sound(const RaHost*, const RaAudioBlock* b)
 {
     if (b->format != RA_SAMPLES_S16 || b->channels != 2 || b->rate != 44100) return RA_ERR_ARGS;
-    return hub.sound += b->frames, RA_OK;
+    hub.sound += b->frames;
+    const int16_t* s = static_cast<const int16_t*>(b->samples);
+    if (hub.keep) hub.heard.insert(hub.heard.end(), s, s + size_t(b->frames) * 2);
+    for (uint32_t i = 0; i < b->frames * 2 && hub.pictures < hub.count; i++)
+        hub.sound_hash = (hub.sound_hash ^ uint16_t(s[i])) * 0x100000001B3ull, hub.loudest = std::max(hub.loudest, std::abs(int(s[i])));
+    return RA_OK;
 }
 int Pad(const RaHost*, uint32_t port, RaPad* out)
 {
@@ -110,7 +123,7 @@ void Notice(const RaHost*, RaNoticeKind, const char* title, const char* text)
 int main(int argc, char** argv)
 {
     if (argc < 4) return std::puts("usage: family_main LIBRARY PROGRAM FOLDER [options]; see the start of its source"), 1;
-    std::string code, picture;
+    std::string code, picture, sound;
     bool stop_first = false;
     hub.folder = argv[3];
     for (int i = 4; i < argc; i++)
@@ -119,6 +132,7 @@ int main(int argc, char** argv)
         const auto value = [&](const char* name) { return a.rfind(name, 0) == 0 ? argv[i] + std::strlen(name) : nullptr; };
         if (const char* v = value("--code=")) code = v;
         else if (const char* v = value("--picture=")) picture = v;
+        else if (const char* v = value("--sound=")) sound = v, hub.keep = true;
         else if (const char* v = value("--at=")) hub.events[std::atoi(v)] = std::strchr(v, ':') + 1;
         else if (a == "--stop=before") stop_first = true;
         else if (const char* v = value("--count=")) hub.count = std::atoi(v);
@@ -179,8 +193,10 @@ int main(int argc, char** argv)
             {
                 family->pause(game, 1);
                 const int before = hub.pictures;
-                wait(500);
-                const bool still = before == hub.pictures && family->state(game) == RA_STATE_PAUSED;
+                bool still = true;                  // (looked at all the time: a console that only turns in a circle says "running" in between)
+                for (const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(500); std::chrono::steady_clock::now() < end;)
+                    still = still && family->state(game) == RA_STATE_PAUSED;
+                still = still && before == hub.pictures;
                 family->pause(game, 0);
                 for (int i = 0; i < 200 && hub.pictures == before && !over; i++) wait(10);
                 const bool on = hub.pictures > before;
@@ -193,11 +209,18 @@ int main(int argc, char** argv)
     over = true;
     player.join();
     if (family->state(game) != RA_STATE_STOPPING) bad++, std::puts("BAD: it has ended and doesn't say so");
-    std::printf("== %d pictures, the last %u x %u in %.3f, all of them %016llx, %llu samples of sound, %d notices\n", int(hub.pictures), hub.width, hub.height, hub.aspect,
-                static_cast<unsigned long long>(hub.hash), static_cast<unsigned long long>(hub.sound), hub.notices);
+    std::printf("== %d pictures, the last %u x %u in %.3f, all of them %016llx, %llu samples of sound (%016llx, the loudest %d), %d notices\n", int(hub.pictures), hub.width, hub.height, hub.aspect,
+                static_cast<unsigned long long>(hub.hash), static_cast<unsigned long long>(hub.sound),
+                static_cast<unsigned long long>(hub.sound_hash), hub.loudest, hub.notices);
     if (!picture.empty() && !hub.picture.empty())
         if (std::FILE* f = std::fopen(picture.c_str(), "wb"))
             std::fprintf(f, "P6 %u %u 255\n", hub.width, hub.height), std::fwrite(hub.picture.data(), 1, hub.picture.size(), f), std::fclose(f);
+    if (!sound.empty())
+        if (std::FILE* f = std::fopen(sound.c_str(), "wb"))
+        {
+            const uint32_t size = uint32_t(hub.heard.size() * 2), head[] = {0x46464952, size + 36, 0x45564157, 0x20746D66, 16, 2 << 16 | 1, 44100, 176400, 16 << 16 | 4, 0x61746164, size};
+            std::fwrite(head, 1, sizeof head, f), std::fwrite(hub.heard.data(), 2, hub.heard.size(), f), std::fclose(f);
+        }
     std::fflush(stdout);
     std::_Exit(result != RA_OK || bad ? 1 : 0);     // (the program ends its process with the game too)
 }
