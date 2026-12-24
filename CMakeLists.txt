@@ -1243,6 +1243,22 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
+    # recomparch_hub_game_test: how the hub ends the game it plays (runtime/ui/hub_game.cpp), with a
+    # made-up process and clock: the time to save, the end by force, Play and Reset meanwhile
+    # (tools/hub_game_test)
+    add_executable(recomparch_hub_game_test tools/hub_game_test/main.cpp runtime/ui/hub_game.cpp)
+    target_include_directories(recomparch_hub_game_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_hub_game_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_hub_game_test PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(recomparch_hub_game_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(recomparch_hub_game_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_hub_game_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
     # recomparch_library_console_test: loading a console family from a library, with made-up libraries, and what the player is
     # told of one that is missing, of another version or broken (runtime/family/family_library.h, tools/library_console_test)
     set(_library_test ${CMAKE_BINARY_DIR}/library_console_test)
