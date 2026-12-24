@@ -522,7 +522,8 @@ std::string Rom_Instead(const fs::path& file)
 
 RomUnsupported Rom_Unsupported(const fs::path& file)
 {
-    if (Rom_IsFile(file)) return {};   // (a game of a console that is here, even one that can't be played: Rom_Instead)
+    // (a disc ending alone says nothing yet: only the files that no console here has taken are asked about)
+    if (IsOneFile(file)) return {};   // (a game of a console that is here, even one that can't be played: Rom_Instead)
     const std::string ending = Ending(file);
     const UnsupportedConsole* u = unsupported_consoles::Find(file, ending, ending == ".cue" ? CueTrack(file) : file);
     if (!u) return {};
