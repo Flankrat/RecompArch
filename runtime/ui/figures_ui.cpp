@@ -67,7 +67,7 @@ void Place(float w, float h)
 
 void DrawSkylanders(bool* open)
 {
-    Place(34, 20);
+    Place(34, 29);
     if (!ImGui::Begin("Skylanders Portal", open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings))
     {
         ImGui::End();
@@ -89,7 +89,7 @@ void DrawSkylanders(bool* open)
                 ImGui::TableNextColumn();
                 ImGui::PushID(i);
                 if (ImGui::RadioButton(std::format("Slot {}", i + 1).c_str(), slot == i)) slot = i;
-                ImGui::SameLine(ImGui::GetFontSize() * 5.5f);
+                ImGui::SameLine(ImGui::GetFontSize() * 6.5f);
                 ImGui::TextDisabled("%s", s_sky[i].empty() ? "None" : s_sky[i].c_str());
                 ImGui::PopID();
             }
@@ -141,7 +141,7 @@ void InfinityName(int pos)
 
 void DrawInfinity(bool* open)
 {
-    Place(34, 23);
+    Place(34, 33);
     if (!ImGui::Begin("Infinity Base", open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings))
     {
         ImGui::End();
@@ -160,7 +160,7 @@ void DrawInfinity(bool* open)
     {
         ImGui::PushID(i);
         if (ImGui::RadioButton(kNames[i], pos == i)) pos = i;
-        ImGui::SameLine(ImGui::GetFontSize() * 11);
+        ImGui::SameLine(ImGui::GetFontSize() * 13);
         ImGui::TextDisabled("%s", s_inf[i].empty() ? "None" : s_infName[i].empty() ? s_inf[i].c_str() : s_infName[i].c_str());
         if (!s_infName[i].empty() && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", s_inf[i].c_str());
         ImGui::PopID();
