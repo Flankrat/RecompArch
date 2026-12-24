@@ -665,7 +665,8 @@ of its (d,X) in emulation, and the read its two-cycle instructions make before a
 
 The NES (`nes_machine.h`) runs on the picture chip, sound chip and cartridge boards of [MesenCE](https://github.com/nesdev-org/MesenCE)
 (b21adf2, GPL-3.0-or-later, Copyright (C) 2014-2026 Sour, 2026 contributors): the build downloads the files listed in
-`cmake/mesen_nes.cmake`, unchanged. With them come blip_buf (Shay Green, LGPL-2.1-or-later), miniz (public domain, unlicense.org)
+`cmake/mesen_nes.cmake`, unchanged but for three files that get RecompArch's `runtime/retro_mesen/patches` (sample timer, sprite memory, background
+reads, as [AccuracyCoin](https://github.com/100thCoin/AccuracyCoin) by Chris Siebert, MIT, describes them; none of its code is here). With them come blip_buf (Shay Green, LGPL-2.1-or-later), miniz (public domain, unlicense.org)
 and magic_enum (MIT, Daniil Goncharov). `nes_machine.cpp` and `nes_boards.cpp` are derived from MesenCE's `Core/NES/NesConsole.cpp`,
 `NesCpu.cpp`, `NesSoundMixer.cpp`, `NesControlManager.cpp`, `Input/NesController.h` and `MapperFactory.cpp`; `mesen_shared.h`, `nes_rest.h`
 and `nes_left_out.h` give MesenCE's names to parts written for RecompArch. The colours are calculated from the signal's measured
