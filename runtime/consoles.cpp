@@ -50,10 +50,10 @@ const Row kRows[] = {
     // (install/rom_games.cpp has the same name and colour; no key, and art.gametdb.com has no Genesis covers)
     { AppInfo::kHasGenesis,
       { "md", "Genesis", "md", { 0.35f, 0.45f, 0.80f }, false, PlayerKey::Wii, "", "MD, GEN, BIN" } },
-    // (unfinished: hidden as in the hub; install/rom_games.cpp)
+    // (install/rom_games.cpp has the same name and colour; no key)
     { AppInfo::kHasVirtualBoy,
       { "vb", "Virtual Boy", "vb", { 0.80f, 0.15f, 0.15f }, false, PlayerKey::Wii, "", "VB",
-        "None: the console itself has none" }, true },
+        "None: the console itself has none" } },
     // (unfinished: hidden until it plays a game's disc, as in the hub; coordinator's decision on #144, point 5)
     { AppInfo::kHasPlayStation,
       { "ps1", "PlayStation", "ps1", { 0.45f, 0.55f, 0.75f }, false, PlayerKey::Wii, "", "PSEXE, PS-EXE" }, true },

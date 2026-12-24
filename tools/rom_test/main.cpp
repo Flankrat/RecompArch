@@ -153,12 +153,12 @@ int main()
 #else
     unsetenv("RECOMP_UNFINISHED_CONSOLES");
 #endif
-    CHECK(!Shown("vb") && !Rom_IsFile("Own Game (World).vb"));
+    CHECK(Shown("vb"));
     CHECK(!PlayStationShown() && !Rom_IsFile("Star Catcher (World).psexe") && Rom_IsFile("Sky Quest.gb"));
     CHECK(Shown("snes") && Rom_IsFile("Own Game (World).sfc") && Rom_IsFile("Own Game (World).SMC"));
     CHECK(Shown("nes") && Rom_IsFile("Own Game (World).nes"));
     CHECK(Shown("gba") && Rom_IsFile("Own Game (World).gba"));
-    CHECK(Rom_Endings() == WithLibraries({ "gb", "gbc", "gba", "nes", "sfc", "smc", "md", "gen", "bin" }, false));   // (what the file dialogs offer)
+    CHECK(Rom_Endings() == WithLibraries({ "gb", "gbc", "gba", "nes", "sfc", "smc", "md", "gen", "bin", "vb" }, false));   // (what the file dialogs offer)
     CHECK(!Rom_IsFile("Star Catcher (World).nds"));   // (the DS is unfinished too: nothing can be touched in the hub yet)
 #ifdef _WIN32
     _putenv_s("RECOMP_UNFINISHED_CONSOLES", "1");
