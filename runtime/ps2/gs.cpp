@@ -884,7 +884,7 @@ Picture Shown(const Machine& m, uint32_t circuit)
         lines.Set(base, width, format);
     for (uint32_t y = 0; y < p.height; y++)
     {
-        uint32_t* const to = &p.pixels[(size_t)y * p.width];
+        uint32_t* const to = p.pixels.data() + (size_t)y * p.width; // (a program can ask for a width of 0: there are no pixels then)
         if (rows)
             ReadRow(const_cast<Machine&>(m), lines, (int32_t)x0, (int32_t)((y0 + y) & 2047), (int)p.width, to);
         for (uint32_t x = 0; !rows && x < p.width; x++)

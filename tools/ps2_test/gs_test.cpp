@@ -755,7 +755,8 @@ static void TestRows()
     bool same = true;
     Machine a, b;
     b.one_by_one = true;
-    for (uint32_t scene = 0; scene < 100 && same; scene++)
+    constexpr uint32_t ANYWHERE = 100, NEAR = 60; // (NEAR: picture, depth and texture lie 0 to 8 pages apart, and boxes fill their pages up to the edge)
+    for (uint32_t scene = 0; scene < ANYWHERE + NEAR && same; scene++)
     {
         std::mt19937_64 r(scene);
         const auto pick = [&](std::initializer_list<uint64_t> l) { return l.begin()[r() % l.size()]; };
@@ -770,7 +771,31 @@ static void TestRows()
         }
         b.memory = a.memory;
         put(TEXA, r()), put(FOGCOL, r()), put(PABE, r() % 8 == 0), put(COLCLAMP, r() % 4 != 0);
-        for (int shape = 0; shape < 14; shape++)
+        const uint64_t home = r() % 512;
+        for (int shape = 0; scene >= ANYWHERE && shape < 40 && same; shape++)
+        {
+            const uint64_t f = (home + r() % 3) & 511, y = r() % 3 * 32, w = 1 + r() % 2;
+            const auto beside = [&] { return (f + r() % 17 + 504) & 511; };
+            put(FRAME_1, f | w << 16 | pick({CT32, CT32, CT24, CT16, CT16S, Z32, Z24, Z16}) << 24), put(ZBUF_1, beside() | pick({0, 1, 2, 10}) << 24 | (uint64_t)(r() % 3 == 0) << 32);
+            put(TEST_1, 1 << 16 | pick({1, 1, 2, 3}) << 17), put(SCISSOR_1, (w * 64 - 1) << 16 | y << 32 | (y + 32 + r() % 64) << 48), put(XYOFFSET_1, 0), put(FBA_1, 0);
+            put(TEX0_1, ((beside() * 32 + (r() % 2 ? 0 : r() % 32)) & 16383) | (1 + r() % 2) << 14 | pick({CT32, CT24, CT16, CT16S, T8, T4, T8H, T4HL, T4HH, Z32, Z24, Z16, Z16S}) << 20 | (5 + r() % 3) << 26 |
+                            (5 + r() % 3) << 30 | 1ull << 34 | (r() & 1) << 35 | 1ull << 61);
+            put(CLAMP_1, r() % 2 ? 0 : r() % 4 | r() % 4 << 2 | r() % 128 << 4 | r() % 128 << 14 | r() % 128 << 24 | r() % 128 << 34);
+            put(PRIM, SPRITE | TEXTURE | BY_UV);
+            for (int k = 0; k < 3; k++)
+            {
+                const uint64_t u = r() % 40 * 16, v = r() % 40 * 16;
+                put(RGBAQ, 0x80808080), put(UV, u | v << 16), put(XYZ2, y * 16 << 16 | r() % 3 << 32), put(UV, (u + 1024) | (v + 1024) << 16), put(XYZ2, w * 1024 | (y + 128) * 16 << 16 | r() % 3 << 32);
+            }
+            put(PRIM, SPRITE), put(TEST_1, 1 << 16 | 1 << 17); // plain boxes from any pixel on
+            for (int k = 0; k < 2; k++)
+            {
+                const uint64_t x = r() % 60;
+                put(RGBAQ, r() & 0xFFFFFFFF), put(XYZ2, x * 16 | (y + k * 5) * 16 << 16 | (r() & 0xFFFFFFFF) << 32), put(XYZ2, (x + 1 + r() % 60) * 16 | (y + k * 5 + 4) * 16 << 16 | (r() & 0xFFFFFFFF) << 32);
+            }
+            same = a.memory == b.memory;
+        }
+        for (int shape = 0; scene < ANYWHERE && shape < 14; shape++)
         {
             if (shape % 3 == 0)
             {
@@ -840,6 +865,29 @@ static void TestRows()
     Check(a.memory == b.memory && ReadPixel(a, 0, 4, CT32, 200, 2) == ReadPixel(a, 0, 4, CT32, 0, 2), "a box that reads what it draws");
     const uint32_t before = ReadPixel(a, 0, 4, CT32, 5, 40) >> 24, after = ReadPixel(a, 0, 4, CT32, 5, 41) >> 24;
     Check((before == 0x20 || before == 0x40) && after == (before == 0x20 ? 0x11u : 0x7Fu), "the table's colours follow TEXA");
+    // A shape of which no pixel can pass takes its time all the same.
+    for (const bool box : {false, true})
+    {
+        int64_t took[2];
+        for (const uint32_t passes : {0u, 1u})
+        {
+            Screen s;
+            const uint64_t work = s.m.work, drawn = s.m.pixels;
+            s.Set(TEST_1, 1 << 16 | passes << 17);
+            if (box)
+                s.Box(RED, 0, 0, 64, 64);
+            else
+                s.Set(PRIM, TRIANGLE), s.Color(RED), s.At(0, 0), s.At(64, 0), s.At(0, 64), s.Send();
+            took[passes] = (int64_t)(s.m.work - work);
+            Check((s.m.pixels > drawn) == (passes == 1), "a shape that passes, or doesn't");
+        }
+        Check(took[0] == took[1] && took[0] >= 64 * 64, std::string(box ? "a box" : "a triangle") + " that never passes costs its time: " + std::to_string(took[0]) + ", " + std::to_string(took[1]));
+    }
+    // A picture that is shown with a width of nothing: one unit wide, four of them make a pixel
+    Reset(a);
+    a.pmode = 1, a.dispfb[0] = 10 << 9, a.display[0] = 3ull << 23 | 99ull << 44;
+    const Picture none = Shown(a, 0);
+    Check(!none.width && none.height == 100 && none.pixels.empty(), "a picture without a width");
     // A picture that is shown from the middle of its memory, over the right edge back to the left
     Reset(a);
     for (uint32_t x = 0; x < 2048; x++)

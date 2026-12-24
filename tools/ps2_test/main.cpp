@@ -1050,6 +1050,43 @@ void AskInLoop(ee::State* s)
         default: s->pc = END; return;
         }
 }
+// Loops that wait for a timer's count, alone and beside a register that stays as it is: the one that changes first decides how many rounds are left out.
+struct Timing
+{
+    uint32_t step, rounds;
+    int64_t ended[3];
+    bool skip;
+} g_timing;
+void WaitForTimer(ee::State* s)
+{
+    constexpr uint32_t COUNT = 0x10000000, MODE = 0x10000010, D_STAT = 0x1000E010;
+    for (; g_timing.step < 6; g_timing.step++)
+    {
+        const uint32_t order = g_timing.step / 2;
+        if (g_timing.step % 2 == 0)
+        {
+            ee::Store<uint32_t>(*s, MODE, 0x80), ee::Store<uint32_t>(*s, COUNT, 0);
+            continue;
+        }
+        for (;;)
+        {
+            s->cycles += 6, g_timing.rounds++, s->steady = INT64_MAX;
+            if (order == 2)
+                (void)ee::Load<uint32_t>(*s, D_STAT);
+            const uint32_t count = ee::Load<uint32_t>(*s, COUNT);
+            if (order == 1)
+                (void)ee::Load<uint32_t>(*s, D_STAT);
+            if (count & 0x1000)
+                break;
+            if (g_timing.skip)
+                EeWait(*s, 6);
+            if (s->cycles >= s->limit)
+                return; // (the others have their turn; it is called again)
+        }
+        g_timing.ended[order] = s->cycles;
+    }
+    s->pc = END;
+}
 void TestAsksAgainCompiled()
 {
     constexpr uint32_t ASKED[6] = {3749, 897647, 2, 404, 2, 82}; // what it took when every read went to the hardware
@@ -1080,6 +1117,19 @@ void TestAsksAgainCompiled()
     g_asking = {}, g_asking.skip = true;
     Check(skips.Run(program, &piece, 50000000) && g_asking.step == 10 && skips.instructions == machine.instructions && std::equal(all.ended, all.ended + 6, g_asking.ended),
           "waiting without the rounds: ends at " + std::to_string(skips.instructions) + " instead of " + std::to_string(machine.instructions) + " " + skips.problem);
+    // (another function in the first one's place)
+    static MipsFuncInfo timer[1];
+    timer[0] = {WaitForTimer, func[0].hash, 0, 1}, piece.funcs = timer;
+    Timing times[2];
+    for (const bool skip : {false, true})
+    {
+        g_timing = {}, g_timing.skip = skip;
+        TestMachine m;
+        Check(m.Run(program, &piece, 50000000) && g_timing.step == 6, "waiting for a timer: step " + std::to_string(g_timing.step) + " " + m.problem);
+        times[skip] = g_timing;
+    }
+    Check(std::equal(times[0].ended, times[0].ended + 3, times[1].ended), "waiting for a timer, alone, before and behind another register: ends at " + std::to_string(times[1].ended[0]) + " " +
+          std::to_string(times[1].ended[1]) + " " + std::to_string(times[1].ended[2]) + " instead of " + std::to_string(times[0].ended[0]) + " " + std::to_string(times[0].ended[1]) + " " + std::to_string(times[0].ended[2]));
     Check(g_asking.times[0] < 20 && g_asking.times[1] < 2000 && g_asking.times[3] <= 404, "waiting without the rounds: " + std::to_string(g_asking.times[0]) + " " + std::to_string(g_asking.times[1]) + " are left");
 }
 } // namespace two_interrupts
