@@ -16,7 +16,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..'))
-from n3ds import system_font  # noqa: E402
+from n3ds import console_symbols, system_font  # noqa: E402
 
 # made-up glyphs: 'A' a frame (8 wide), U+3042 a cross (16 wide), U+4E00 a bar (16 wide), '?' a dot, U+FFFD all set
 FRAME = 'FF' + '81' * 14 + 'FF'
@@ -265,14 +265,96 @@ class SystemFont(unittest.TestCase):
         self.assertNotIn(0x9FFF, codes)
 
     def test_main_writes_every_region(self):
-        out = os.path.join(self.dir.name, 'out')
-        with contextlib.redirect_stdout(io.StringIO()):         # (main's report line stays out of the test output)
-            self.assertEqual(system_font.main([out, '--unifont', self.hex]), 0)
-        names = sorted(os.listdir(out))
-        self.assertEqual(names, [f'{t:016x}.romfs' for t in system_font.FONT_TITLES])
-        with open(os.path.join(out, names[0]), 'rb') as f:
-            font = Font(lz11_decode(romfs_file(f.read(), 'cbf_std.bcfnt.lz')))
-        self.assertEqual(font.glyph(0x41), rows_of(FRAME, 8))
+        """Each region's archive has the font under the name programs ask for, with its own letters and the symbols; the
+        glyphs of --first are the Japanese font's alone"""
+        out, first = os.path.join(self.dir.name, 'out'), os.path.join(self.dir.name, 'first.hex')
+        with open(self.hex, 'a') as f:
+            f.write(f'AC00:{CROSS}\n3131:{BAR}\n3105:{BAR}\n')      # Hangul: a syllable, a letter; Bopomofo
+        with open(first, 'w') as f:
+            f.write(f'4E00:{CROSS}\n')
+        with contextlib.redirect_stdout(io.StringIO()):         # (main's report lines stay out of the test output)
+            self.assertEqual(system_font.main([out, '--unifont', self.hex, '--first', first]), 0)
+        archives = (('0004009b00014002.romfs', 'cbf_std.bcfnt.lz', '', CROSS),
+                    ('0004009b00014102.romfs', 'cbf_zh-Hans-CN.bcfnt.lz', '\u3105', BAR),
+                    ('0004009b00014202.romfs', 'cbf_ko-Hang-KR.bcfnt.lz', '\uac00\u3131', BAR),
+                    ('0004009b00014302.romfs', 'cbf_zh-Hant-TW.bcfnt.lz', '\u3105', BAR))
+        self.assertEqual(sorted(os.listdir(out)), [a[0] for a in archives])
+        for archive, name, own, one in archives:
+            with self.subTest(name):
+                with open(os.path.join(out, archive), 'rb') as f:
+                    font = Font(lz11_decode(romfs_file(f.read(), name)))
+                self.assertEqual(font.glyph(0x41), rows_of(FRAME, 8))
+                self.assertEqual(font.glyph(0x4E00), rows_of(one, 16))
+                self.assertEqual({c for c in '\u3105\uac00\u3131' if font.index(ord(c)) != font.alter}, set(own))
+                for cp, (width, rows) in console_symbols.symbols().items():
+                    self.assertEqual(font.glyph(cp), [''.join('#' if row >> (15 - x) & 1 else '.' for x in range(16)) for row in rows])
+                    self.assertEqual(font.widths(font.index(cp)), (0, width, width))
+
+    def test_regions_fit_with_their_own_letters(self):
+        """With every glyph there is, each region's font fits and has all it is meant to have"""
+        glyphs = dict.fromkeys(range(0x20, 0xFFFE), (16, [1] * 16))
+        for _, name, more, codec in system_font.REGIONS:
+            first = system_font.characters_of(codec) if codec else range(0x4E00, 0x4E00 + 9000)
+            with self.subTest(name):
+                codes = set(system_font.choose(glyphs, first, more))
+                self.assertLessEqual(system_font.font_size(sorted(codes)), 0x332000 - 0x80)
+                self.assertTrue(set(first) <= codes)
+                for lo, hi in system_font.FIRST + tuple(more):
+                    self.assertTrue(set(range(lo, hi + 1)) <= codes, hex(lo))
+
+    def test_regions_have_their_character_sets(self):
+        """The fonts against the character sets themselves, by names, numbers and code points written down here, not the
+        tool's: every two-byte code of the set that means a character. KS X 1001: 8,224 characters as first published;
+        GB 2312: 7,445; Big5 as code page 950 has it: 13,503 with the seven ideographs and the lines of its
+        own"""
+        glyphs = dict.fromkeys((cp for cp in range(0x20, 0xFFFE) if not 0xD800 <= cp < 0xE000), (16, [1] * 16))
+        fonts = {name: set(system_font.choose(glyphs, system_font.characters_of(codec) if codec else (), more))
+                 for _, name, more, codec in system_font.REGIONS}
+        for name, codec, count in (('cbf_zh-Hans-CN.bcfnt.lz', 'gb2312', 7445), ('cbf_ko-Hang-KR.bcfnt.lz', 'euc_kr', 8224),
+                                   ('cbf_zh-Hant-TW.bcfnt.lz', 'cp950', 13503), ('cbf_zh-Hant-TW.bcfnt.lz', 'big5', 13051)):
+            meant = set()
+            for high in range(0x81, 0xFF):
+                for low in range(0x40, 0xFF):
+                    try:
+                        text = bytes((high, low)).decode(codec)
+                    except UnicodeDecodeError:
+                        continue
+                    if len(text) == 1 and not 0xE000 <= ord(text) < 0xF900:
+                        meant.add(ord(text))
+            with self.subTest(name + ' ' + codec):
+                self.assertGreaterEqual(len(meant), count)
+                self.assertEqual([hex(cp) for cp in sorted(meant - fonts[name])], [])
+        korea, taiwan = fonts['cbf_ko-Hang-KR.bcfnt.lz'], fonts['cbf_zh-Hant-TW.bcfnt.lz']
+        self.assertTrue(set(range(0xAC00, 0xD7A4)) <= korea)                    # every Hangul syllable, to the last one
+        self.assertTrue(set(range(0xF900, 0xFA0C)) <= korea)                    # the Hanja with a second reading
+        self.assertTrue({0x7CA7, 0x88CF, 0x92B9, 0xFA0C, 0xFA0D, 0xFE50, 0xFE6B} <= taiwan)
+
+    def test_console_symbols(self):
+        """Every code point of the public list but the logo and the empty ones; pictures inside their width, none empty,
+        and different things look different"""
+        symbols = console_symbols.symbols()
+        self.assertEqual(set(symbols), set(range(0xE000, 0xE07F)) - {0xE067, 0xE06C, 0xE06D, 0xE06E, 0xE06F})
+        for cp, (width, rows) in symbols.items():
+            self.assertEqual(len(rows), 16)
+            self.assertTrue(any(rows) and not any(row & (0xFFFF >> width) or row >> 16 for row in rows), hex(cp))
+        meant = [set(range(0xE036, 0xE03E)) | {0xE01F, 0xE02F}, {0xE000, 0xE042}, {0xE001, 0xE043}, {0xE004, 0xE052}, {0xE005, 0xE053},
+                 {0xE006, 0xE041}, {0xE011, 0xE06B}, {0xE03F, 0xE071}, {0xE040, 0xE078}, {0xE044, 0xE073}, {0xE049, 0xE077}]    # the same thing
+        looks = {}
+        for cp, (_, rows) in symbols.items():
+            looks.setdefault(tuple(rows), set()).add(cp)
+        self.assertEqual(sorted(map(sorted, (s for s in looks.values() if len(s) > 1))), sorted(map(sorted, meant)))
+        for cp, (across, down) in zip(range(0xE019, 0xE01D), ((14, None), (1, None), (None, 1), (None, 14))):   # right, left, up, down
+            rows = symbols[cp][1]
+            columns = [sum((row >> (15 - x) & 1) << (15 - y) for y, row in enumerate(rows)) for x in range(16)]
+            tip, end = (columns[across], columns[15 - across]) if across else (rows[down], rows[15 - down])
+            self.assertEqual((tip, end), (0x0180, 0x03C0), hex(cp))     # two pixels at the tip, four at the shaft's end
+        for cp in range(0xE058, 0xE062):                                # a pointer: its tip at the upper left, and a tail
+            rows = symbols[cp][1]
+            self.assertEqual((rows[0], rows[1]), (0x8000, 0xC000), hex(cp))
+            self.assertTrue(rows[13] >> 8 & 7 and not rows[13] >> 13, hex(cp))
+        lit = lambda cp, x, y: symbols[cp][1][y] >> (15 - x) & 1        # the filled arms of the D-pad: up, down, left, right
+        self.assertEqual([[lit(cp, 7, 2), lit(cp, 7, 13), lit(cp, 2, 7), lit(cp, 13, 7)] for cp in range(0xE079, 0xE07F)],
+                         [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1], [1, 1, 0, 0], [0, 0, 1, 1]])
 
 
 if __name__ == '__main__':

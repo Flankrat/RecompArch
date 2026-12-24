@@ -63,7 +63,8 @@ void __AudioCodecShutdown() {
 void __sceAudiocodecDoState(PointerWrap &p) {
 	// (minimum version 0: a state saved before this library existed has no such section and must still load; it held
 	// no streams, so they are all forgotten. rev-204 F2)
-	auto s = p.Section("RecompArchAudiocodec", 0, 1);
+	// (version 2 added the ATRAC3 stereo coding; version 1 states still load, their next frame chooses it)
+	auto s = p.Section("RecompArchAudiocodec", 0, 2);
 	if (!s) {
 		if (p.mode == PointerWrap::MODE_READ)
 			Unit().Clear();
@@ -87,6 +88,10 @@ void __sceAudiocodecDoState(PointerWrap &p) {
 		Do(p, e.stage);
 		Do(p, e.setup);
 		Do(p, e.atrac3Frame);
+		if (s >= 2) {
+			Do(p, e.atrac3Coding);
+			Do(p, e.atrac3Sure384);
+		}
 	}
 	if (p.mode == PointerWrap::MODE_READ)
 		Unit().Restore(saved);

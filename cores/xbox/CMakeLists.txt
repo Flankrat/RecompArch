@@ -195,6 +195,15 @@ if(NOT RECOMP_CORE_PLAYER_BUILD)
         find_package(Threads REQUIRED)
         target_link_libraries(recomparch_xbox_group6_test PRIVATE Threads::Threads)
     endif()
+    # Textures outside the console's memory through the software rasteriser alone (patch 0031)
+    set(_k "${XBOXRECOMP_DIR}/src/kernel")
+    add_executable(recomparch_xbox_texture_check selftest/faulty_textures.c
+        ${_k}/nv2a_pb_exec.c ${_k}/nv2a_vsh_interp.c ${_k}/nv2a_combiner.c ${_k}/nv2a_flip_hold.c)
+    target_include_directories(recomparch_xbox_texture_check PRIVATE "${_k}" "${XBOXRECOMP_DIR}/src")
+    if(NOT WIN32)
+        find_package(Threads REQUIRED)
+        target_link_libraries(recomparch_xbox_texture_check PRIVATE m Threads::Threads)
+    endif()
 endif()
 # The console family library's own code and the boot compiled without any game too (CI has no
 # game): a change that breaks them is caught there, not only on a PC with a game set up. (Not

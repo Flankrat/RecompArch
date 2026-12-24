@@ -2900,6 +2900,14 @@ void DrawConsolePage(State& st, const ConsoleInfo& c, bool& toControllers)
         const float width = ImGui::CalcTextSize("Controllers...").x + ImGui::GetStyle().FramePadding.x * 2 + ImGui::GetStyle().ItemSpacing.x;
         if (ImGui::GetItemRectMax().x + width <= ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x) ImGui::SameLine();
     }
+    else if (c.noSystemFiles)
+    {
+        // (a console that needs none of the player's system files says so in green, in the place and form of the key row above)
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("BIOS, firmware and keys");
+        ImGui::SameLine();
+        ImGui::TextColored(ImVec4(0.45f, 0.80f, 0.40f, 1), "%s", c.noSystemFiles);
+    }
     if (ImGui::Button("Controllers...")) toControllers = true;
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
     ImGui::TextWrapped("For every %s game, unless its own Properties > Settings say something else.", c.name);
