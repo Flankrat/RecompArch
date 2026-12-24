@@ -1543,6 +1543,7 @@ static std::atomic_int s_gameThreadWaiters{};     // how many CPU waits on the G
 static PlatformEvent *s_renderThreadWakeEvent{}, *s_gameThreadWakeEvent{};   // wakes the GX thread; wakes a CPU wait
 static std::mutex s_renderThreadBusyLock{};           // the GX thread owns it while commands run
 static bool s_renderThreadLaunched{};
+static std::atomic_bool s_contextAsked{};   // the CPU thread holds the GP and needs OpenGL's context (GX_SyncGPUFor)
 static std::atomic_bool s_gpKick{};     // set when a breakpoint lets the GP read further
 
 // Bytes that skip the ring: straight into the GP's buffer, both stream counters moved on
@@ -1565,11 +1566,31 @@ static void GX_KickGPU()
     s_renderThreadWakeEvent->Set();
 }
 
-// the GP for the GX thread (timed: the CPU thread holds it while it reads GP state)
+// OpenGL's context to a thread that waits for it, or to the CPU thread in GX_SyncGPUFor
+static void LetContextGo()
+{
+    const bool asked = s_contextAsked.load();
+    Gfx_ThreadDone(!asked);
+    if (!asked) return;
+    s_contextAsked = false;
+    s_gameThreadWakeEvent->Set();
+}
+
+// the GP for the GX thread (timed: the CPU thread holds it while it reads GP state or shows a
+// picture). With OpenGL, the CPU thread showing a picture waits for the context, which this
+// thread may still have from its last draw: it lets it go while it waits, else both would wait
+// for ever (a breakpoint let the GP read on, and the VI showed a picture before this thread
+// had looked)
 static std::unique_lock<std::mutex> LockGP()
 {
     GxTimer lockStepTimer(GxStep::Lock);   // charged while this thread waits for the lock
-    std::unique_lock<std::mutex> graphicsProcessorLock(s_renderThreadBusyLock);
+    std::unique_lock<std::mutex> graphicsProcessorLock(s_renderThreadBusyLock, std::defer_lock);
+    if (Gfx_CallsRecorded()) graphicsProcessorLock.lock();   // (no context to let go)
+    while (!graphicsProcessorLock.owns_lock() && !graphicsProcessorLock.try_lock())
+    {
+        LetContextGo();
+        std::this_thread::yield();   // (mostly it is held for a moment only: no sleep)
+    }
     return graphicsProcessorLock;
 }
 
@@ -1611,7 +1632,7 @@ static void RenderThreadLoop()
                 // the lock: the thread holding it may be the one that waits for the context
                 std::unique_lock<std::mutex> recording(s_renderThreadBusyLock, std::defer_lock);
                 if (Gfx_CallsRecorded()) recording.lock();
-                Gfx_ThreadDone(true);
+                LetContextGo();
             }
             // Hold off sleep until 2000 yields pass (batch just done)
             if (justWorked)
@@ -1703,6 +1724,17 @@ std::unique_lock<std::mutex> GX_SyncGPUFor(GameWait why)
         // (taken once the GX thread has finished running what it took last; inside the
         // timer, so the time spent getting it is the game's wait, counted as `why`)
         lk = std::unique_lock<std::mutex>(s_renderThreadBusyLock);
+    }
+    // OpenGL: the caller will use the graphics API (all but the status reads), and the GX thread
+    // may be asleep with the context. It is woken and has let it go when this returns: left to
+    // OpenGL's Acquire, every picture shown at the VI waited for the GX thread's sleep to run out
+    // (50 ms) and then for Acquire's own (up to 15 ms on Windows), and 60 fps games ran at 8 to 20
+    if (why != GameWait::GfxStatus && !Gfx_CallsRecorded())
+    {
+        GameWaitTimer waiting(why);
+        s_contextAsked = true;
+        s_renderThreadWakeEvent->Set();
+        while (s_contextAsked.load()) s_gameThreadWakeEvent->Wait(1);
     }
     return lk;
 }

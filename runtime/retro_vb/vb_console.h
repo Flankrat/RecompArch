@@ -44,6 +44,9 @@ struct Counts // instructions the interpreter ran, and how often recompiled code
 {
     uint64_t interpreted = 0, entered = 0;
     uint64_t compiled_clocks = 0, interpreted_clocks = 0, waiting_clocks = 0; // waiting: HALT
+    // of interpreted_clocks: code in the cartridge that no block holds, and code outside it (the rest is code that is in
+    // a block but can't be entered where the processor stood, mostly after an interrupt, and taking interrupts)
+    uint64_t missed_clocks = 0, outside_clocks = 0;
 };
 
 struct Console;
@@ -56,6 +59,10 @@ void Reset(Console* c); // as switching off and on; what the cartridge saved sta
 // Code made by tools/v810/emit_blocks.py for this cartridge; `blocks` sorted by address, kept by the caller.
 // Blocks whose bytes aren't in the cartridge, or that start outside them, are refused: returns how many were taken.
 uint32_t SetCode(Console* c, const V810Block* blocks, uint32_t count);
+
+// Called with every address in the cartridge where the interpreter entered code that no block holds (again and again: the
+// caller keeps them). nullptr: nobody wants to know.
+void OnMissed(Console* c, void (*missed)(void* user, uint32_t addr), void* user);
 
 void RunPicture(Console* c, uint16_t buttons);
 const uint8_t* Eye(const Console* c, int eye);         // 0 left, 1 right: kLines rows of kColumns brightnesses

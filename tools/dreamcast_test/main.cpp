@@ -2295,6 +2295,174 @@ static void CheckSoundSecondSource()
     CHECK(Word(m, OUT) == 2 && Word(m, OUT + 4) == 1 && Word(m, OUT + 8) == 2);
     CHECK(m.arm.strays == 0 && m.arm.undefined == 0);
 }
+// The voices (dc_voice.cpp), from the main processor's side, the sound processor held: waves of our own, every number worked out by
+// hand from the registers' meaning. Gains: 6 dB down is 16423 / 32768, so 16384 becomes 8211
+static void CheckVoices()
+{
+    constexpr uint32_t REGS = 0xA0700000, MEM = 0xA0800000;
+    auto p = std::make_unique<DcMachine>();
+    DcMachine& m = *p;
+    Put(m, 0x8C010000, {0xAFFE, 0x0009});
+    Start(m, 0x8C010000);
+    uint64_t from = 0;
+    const auto reg = [&](uint32_t voice, uint32_t at, uint32_t v) { m.Write(REGS + voice * 0x80 + at, v, 4); };
+    const auto monitor = [&](uint32_t voice, uint32_t at = 0x2810) { m.Write(REGS + 0x280C, voice << 8, 4); return m.Read(REGS + at, 4); };
+    const auto run = [&](uint64_t samples) { m.Run(m.now() + samples * DC_CLOCK / 44100 + 1), (void)m.Read(REGS + 0x2890, 4); };
+    const auto left = [&](uint64_t i) { return int(m.aica.sound[(from + i) % DcAica::SOUND_KEPT * 2]); };
+    const auto right = [&](uint64_t i) { return int(m.aica.sound[(from + i) % DcAica::SOUND_KEPT * 2 + 1]); };
+    struct Key { uint32_t flags, start, loop, end, pitch = 0, volume = 0xF00, quieter = 0, lfo = 0, release = 0x1F, envelope = 0x1F; };
+    const auto play = [&](uint32_t voice, const Key& k) {
+        reg(voice, 4, k.start & 0xFFFF), reg(voice, 8, k.loop), reg(voice, 0xC, k.end), reg(voice, 0x10, k.envelope), reg(voice, 0x14, k.release);
+        reg(voice, 0x18, k.pitch), reg(voice, 0x1C, k.lfo), reg(voice, 0x24, k.volume), reg(voice, 0x28, k.quieter << 8);
+        reg(voice, 0, 0xC000 | k.flags | k.start >> 16);
+        from = m.aica.made;
+    };
+    const auto off = [&](uint32_t voice) { reg(voice, 0, 0x8000 | (m.Read(REGS + voice * 0x80, 4) & 0x3FFF)), from = m.aica.made; };
+    const auto word = [&](uint32_t at, std::initializer_list<int> v) { for (int x : v) m.Write(MEM + at, uint32_t(x) & 0xFFFF, 2), at += 2; };
+    constexpr uint32_t LOOP = 0x200, BITS8 = 0x80, ADPCM = 0x100, STREAM = 0x180, FULL = 0x20000;
+    word(0x10000, {1000, -2000, 3000, -4000});
+    for (uint32_t i = 0; i < 0x400; i += 4) m.Write(MEM + FULL + i, 0x40404040, 4);      // 8 bits: 16384 all along
+    word(0x11000, {0x0F07});                            // ADPCM: 7, 0, 15, 0
+    word(0x12000, {0x7FFF, 0x7FFF});
+    CHECK(monitor(5) == 0x7FF8);                        // never played: released, silent, no end
+    m.Write(REGS + 0x2800, 15, 4);
+
+    // 16 bits, once: each sample, then nothing; the end is told once and the key is up
+    play(5, {0, 0x10000, 0, 4});
+    run(8);
+    CHECK(left(0) == 1000 && left(1) == -2000 && left(2) == 3000 && left(3) == -4000 && left(4) == 0 && right(3) == -4000 && right(5) == 0);
+    CHECK(monitor(5) == 0xFFF8 && monitor(5) == 0x7FF8 && monitor(5, 0x2814) == 4);
+    CHECK(!(m.Read(REGS + 5 * 0x80, 4) & 0xC000));
+    reg(6, 0, 0x8000), from = m.aica.made;              // "now" for another voice doesn't start it again
+    run(4);
+    CHECK(left(0) == 0 && left(3) == 0);
+    // an octave lower, from sample 1 to 3 round and round: halfway between two samples lies their mean, also over the loop
+    play(5, {LOOP, 0x10000, 1, 3, 0xF << 11, 0xF00, 0, 0, 1 << 10 | 0x1F});
+    run(12);
+    const int half[] = {1000, -500, -2000, 500, 3000, 500, -2000, 500, 3000, 500};
+    for (uint32_t i = 0; i < std::size(half); i++) CHECK(left(i) == half[i]);
+    CHECK((monitor(5) & 0xE000) == (0x8000 | 2 << 13) && !(monitor(5) & 0x1FFF));       // round the loop; second decay, not one step down
+    off(5);
+    run(400);
+    // volume, pan, attenuation, everything's volume, one loudspeaker
+    play(7, {LOOP | BITS8, FULL, 0, 0x400, 0, 0xD00 | 0x1F});
+    run(40);
+    CHECK(left(3) == 8211 && right(3) == 0);
+    reg(7, 0x24, 0xF02), from = m.aica.made, run(4);
+    CHECK(left(2) == 8211 && right(2) == 16384);
+    reg(7, 0x24, 0xF12), from = m.aica.made, run(4);
+    CHECK(left(2) == 16384 && right(2) == 8211);
+    reg(7, 0x24, 0xF00), reg(7, 0x28, 0x10 << 8), from = m.aica.made, run(4);
+    CHECK(left(2) == 8211 && right(2) == 8211);
+    reg(7, 0x24, 0), from = m.aica.made, run(4);
+    CHECK(left(2) == 0 && right(2) == 0);
+    reg(7, 0x28, 0), reg(7, 0x24, 0xF1F), m.Write(REGS + 0x2800, 0x800D, 4), from = m.aica.made, run(4);
+    CHECK(left(2) == 8211 && right(2) == 8211);
+    m.Write(REGS + 0x2800, 0, 4), from = m.aica.made, run(4);
+    CHECK(left(2) == 0 && right(2) == 0);
+    m.Write(REGS + 0x2800, 15, 4), reg(7, 0x24, 0xF00);
+    // released: the shortest time is 3.6 ms from the loudest to nothing, a straight line in dB (6.4 steps of 3/32 dB a sample)
+    off(7);
+    run(300);
+    CHECK(left(9) == 8211 && left(100) > 0 && left(100) < 20 && left(200) == 0);
+    CHECK((monitor(7) & 0x7FFF) == 0x7FF8);
+    // ADPCM: 7 is up 15/8 of a step of 127; the loop goes on from the state it had there, or (streams) from the one it has
+    play(8, {LOOP | ADPCM, 0x11000, 2, 4});
+    run(8);
+    CHECK(left(0) == 238 && left(1) == 276 && left(2) == -235 && left(3) == -154 && left(4) == -235 && left(5) == -154 && left(6) == -235);
+    off(8), run(300);
+    play(8, {LOOP | STREAM, 0x11000, 2, 4});
+    run(8);
+    CHECK(left(3) == -154 && left(4) == -1254);
+    off(8), run(300);
+    // the oscillator, square, at its fastest (256 samples a turn): on the volume 255 steps down for the first half, on the pitch up
+    play(9, {LOOP | BITS8, FULL, 0, 0x400, 0, 0xF00, 0, 31 << 10 | 1 << 3 | 7});
+    run(200);
+    CHECK(left(0) == 1045 && left(126) == 1045 && left(127) == 16384);
+    off(9), run(300);
+    play(10, {BITS8, FULL, 0, 0x400, 0, 0xF00, 0, 31 << 10 | 1 << 8 | 7 << 5});     // 494 cents
+    run(90);
+    CHECK(monitor(10, 0x2814) == uint32_t(double(m.aica.made - from) * 1.32727));
+    off(10), run(300);
+    play(14, {BITS8, FULL, 0, 0x400, 0, 0xF00, 0, 31 << 10 | 1 << 8 | 5 << 5});     // 112 cents
+    run(90);
+    CHECK(monitor(14, 0x2814) == uint32_t(double(m.aica.made - from) * 1.0663));
+    off(14), run(300);
+    // 8 bits have a sign too
+    word(0x13000, {0xC040, 0x1080});
+    play(15, {BITS8, 0x13000, 0, 4});
+    run(6);
+    CHECK(left(0) == 16384 && left(1) == -16384 && left(2) == -32768 && left(3) == 4096 && left(4) == 0);
+    off(10), run(300);
+    // an end of 0 is the whole 65,536 samples
+    play(13, {LOOP | BITS8, FULL, 0, 0});
+    run(90);
+    CHECK(monitor(13, 0x2814) == uint32_t(m.aica.made - from));
+    reg(6, 0, 0x8000);                                  // "now" for another voice: a held one plays on, it doesn't start again
+    run(20);
+    CHECK(monitor(13, 0x2814) == uint32_t(m.aica.made - from));
+    off(13), run(300);
+    // more than 16 bits hold
+    play(11, {LOOP, 0x12000, 0, 2});
+    play(12, {LOOP, 0x12000, 0, 2});
+    run(6);
+    CHECK(left(3) == 32767 && right(3) == 32767);
+    off(11);
+    off(12), run(300);
+    // ---- the envelope, 15 at 14's bits 10-13: not sped up, whatever the pitch. Rate 32 up is 47 ms from 0 to 3FF: 0.4935 a sample
+    constexpr uint32_t PLAIN = 15 << 10 | 0x1F;
+    play(20, {LOOP | BITS8, FULL, 0, 0x400, 1 << 11 | 0x200, 0xF00, 0, 0, PLAIN, 16});
+    run(1500);
+    CHECK(left(599) == 16384 * 679 / 1024 && left(1400) == 16384);      // 17F + 600 steps = 679.1, a straight line of the loudness
+    off(20), run(300);
+    // sped up by 2 * 2 and the pitch's top bit: 14 * 2 + 5 = 33, 38 ms, 0.6104 a sample
+    play(21, {LOOP | BITS8, FULL, 0, 0x400, 0x200, 0xF00, 0, 0, 2 << 10 | 0x1F, 14});
+    run(600);
+    CHECK(left(499) == 16384 * 688 / 1024);
+    off(21), run(300);
+    // first decay at rate 48 (43 ms) until it is 31 steps down (level 1), then the second at rate 32 (690 ms)
+    constexpr uint32_t DECAYS = 0x1F | 24 << 6 | 16 << 11;
+    play(22, {LOOP | BITS8, FULL, 0, 0x400, 0, 0xF00, 0, 0, PLAIN | 1 << 5, DECAYS});
+    run(1100);
+    CHECK(left(0) == 16384 && left(40) == 13061 && left(1058) == 8211);         // 21 and 64 steps down
+    off(22), run(300);
+    // the same, but the first decay waits for the loop start
+    play(23, {LOOP | BITS8, FULL, 1000, 0x400, 0, 0xF00, 0, 0, PLAIN | 1 << 5 | 0x4000, DECAYS});
+    run(1100);
+    CHECK(left(500) == 16384 && left(1000) == 16384 && left(1040) == 13061);
+    off(23), run(300);
+    // a stream's end is a multiple of four; noise isn't made, and not the memory either; the second megabyte
+    play(24, {STREAM, 0x11000, 0, 2});
+    run(8);
+    CHECK(left(0) == 238 && left(1) == 276 && left(2) == -235 && left(3) == -154 && left(4) == 0);
+    play(25, {0x400 | LOOP | BITS8, FULL, 0, 0x400});
+    run(8);
+    CHECK(left(3) == 0 && right(3) == 0);
+    off(25), run(300);
+    m.Write(MEM + 0x115000, 0x40404040, 4);
+    play(26, {BITS8, 0x115000, 0, 4});
+    run(8);
+    CHECK(left(0) == 16384 && left(3) == 16384 && left(4) == 0);
+    // the triangle on the volume: at a quarter of its turn 129 of 255 steps down
+    play(27, {LOOP | BITS8, FULL, 0, 0x400, 0, 0xF00, 0, 31 << 10 | 2 << 3 | 7});
+    run(100);
+    CHECK(std::abs(left(62) - 4071) <= 1);
+    off(27), run(300);
+    // every speed of the oscillator, on the upper half of the voices: the square lets go after half a turn, 22050 / Hz samples
+    // (within 8 of them: a step is a whole number)
+    const double hz[32] = {0.17, 0.19, 0.23, 0.27, 0.34, 0.39, 0.45, 0.55, 0.68, 0.78, 0.92, 1.10, 1.39, 1.60, 1.87, 2.27, 2.87, 3.31, 3.92, 4.79, 6.15, 7.18, 8.60,
+                           10.8, 14.4, 17.2, 21.5, 28.7, 43.1, 57.4, 86.1, 172.3};
+    for (uint32_t s = 0; s < 32; s++)
+    {
+        play(32 + s, {LOOP | BITS8, FULL, 0, 0x400, 0, 0xF00, 0, s << 10 | 1 << 3 | 7});
+        const uint64_t half_turn = uint64_t(22050 / hz[s]);
+        run(half_turn + 20);
+        CHECK(left(half_turn - 8) == 1045 && left(half_turn + 8) == 16384);
+        CHECK((monitor(32 + s) & 0x6000) == 2 << 13 && monitor(32 + s, 0x2814) == (m.aica.made - from) % 0x400);
+        off(32 + s), run(300);
+    }
+}
+
 #ifdef DC_IMAGE
 // --image: the player's own disc through the shared reader (runtime/disc). Both count sectors from 0 behind the
 // lead-in, and both put a GD-ROM's high density area at 45000, so the numbers pass through unchanged.
@@ -2345,7 +2513,7 @@ int main(int argc, char** argv)
         if (a == "--check")
         {
             CheckMemory(), CheckLimits(), CheckTransfers(), CheckScanLines(), CheckTimers(), CheckWatchdog(), CheckInterrupts(), CheckTwo(), CheckBeam(), CheckDrawing(), CheckFlags(), CheckVmu(), CheckDisc();
-            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckKeyboard(), CheckLists(), CheckMoreDrawing(), CheckDepths(), CheckShadows(), CheckManyLayers(), CheckParts(), CheckSorted(), CheckSmallerCopies(), CheckOverwrittenCode(), CheckBios(), CheckDmaSeen(), CheckCalls(), CheckSaves(), CheckSound(), CheckSoundModes(), CheckSoundTiming(), CheckSoundL1(), CheckSoundSecondSource();
+            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckKeyboard(), CheckLists(), CheckMoreDrawing(), CheckDepths(), CheckShadows(), CheckManyLayers(), CheckParts(), CheckSorted(), CheckSmallerCopies(), CheckOverwrittenCode(), CheckBios(), CheckDmaSeen(), CheckCalls(), CheckSaves(), CheckSound(), CheckSoundModes(), CheckSoundTiming(), CheckSoundL1(), CheckSoundSecondSource(), CheckVoices();
             std::printf("%s\n", bad ? "FAILED" : "all right");
             return bad != 0;
         }

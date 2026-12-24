@@ -5,6 +5,7 @@
 #define NES_CODE
 #include "nes_machine.h"
 #include "nes_machine_test.inc"
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -131,6 +132,80 @@ static Stopped Stops(uint8_t timing)
     return s;
 }
 
+// What the picture chip does between two dots (make_machine.py timing_game; runtime/retro_mesen/patches 0002 and 0003): in how many
+// of 96 pictures, each with the program's step at another cycle, the full tile shows up
+static int Shown(int game)
+{
+    const char* why;
+    NesMachine* m = nes_machine_new(timing_games[game], sizeof timing_games[game], nullptr, 0, &why);
+    if (!m)
+        return -1;
+    const uint8_t pads[2] = {};
+    int shown = 0;
+    for (int k = 0; k < 100; k++)
+    {
+        nes_machine_frame(m, pads);
+        const uint16_t* p = nes_machine_picture(m);
+        shown += k >= 4 && std::count(p, p + 256 * 240, (uint16_t)0x30) >= 8; // (a line of the tile; single points come from turning drawing off and on)
+    }
+    nes_machine_free(m);
+    return shown;
+}
+
+// The sample channel's timer (patch 0001). Between two sample bytes lie eight bits. Those whose timer started before the slow rate was
+// written take 54 cycles, the others 428. How long after a start may the write come so that this start still counts it?
+struct Rates
+{
+    uint64_t before = 0, fetch = 0, written = 0;
+    int64_t last = -1000; // the latest write after a start, in cycles after the fetch and the fast bits before it, that still counted
+    int seen = 0, odd = 0;
+    static void Access(void* s, uint64_t cycle, uint16_t addr, uint8_t value, int write)
+    {
+        Rates& t = *(Rates*)s;
+        if (write && addr == 0x4010)
+            t.written = value == 0x40 ? cycle : 0;
+        const uint64_t from = t.before + 1; // (the processor stands still for the fetch: cycles are missing before this read)
+        const bool stopped = t.before && cycle > from;
+        t.before = cycle;
+        if (!stopped)
+            return;
+        cycle = from;
+        if (t.written > t.fetch && t.fetch)
+        {
+            const int64_t took = (int64_t)(cycle - t.fetch), fast = (8 * 428 - took + 187) / 374;
+            t.seen++;
+            t.odd += std::llabs(took - (fast * 54 + (8 - fast) * 428)) > 2;
+            if (fast < 8)
+                t.last = std::max(t.last, (int64_t)(t.written - t.fetch) - fast * 54);
+        }
+        t.fetch = cycle;
+    }
+};
+
+static void Timing()
+{
+    static const char* const what[] = {"$2006 written between the two dots of a read", "$2007 read in the first dot of a read", "drawing off over the end of a line"};
+    for (int i = 0; i < 3; i++)
+    {
+        const int shown = Shown(i);
+        CHECK(shown > 0 && shown < 96, "%s: seen in %d of 96 pictures", what[i], shown);
+        printf("%s: seen in %d of 96 pictures\n", what[i], shown);
+    }
+    const char* why;
+    NesMachine* m = nes_machine_new(timing_games[3], sizeof timing_games[3], nullptr, 0, &why);
+    Rates r;
+    const uint8_t pads[2] = {};
+    nes_machine_watch(m, Rates::Access, &r);
+    for (int k = 0; k < 120; k++)
+        nes_machine_frame(m, pads);
+    nes_machine_free(m);
+    // (the processor stops kFetch cycles after the first bit's timer started; a write in the very cycle of a start counts for it,
+    // as AccuracyCoin's "DMC Reload Timing" measured on consoles, one cycle later is too late)
+    constexpr int kFetch = 1;
+    printf("sample rate: %d changes, the latest that still counted %d cycles after a start\n", r.seen, (int)r.last + kFetch);
+    CHECK(r.seen > 400 && r.odd == 0 && r.last == -kFetch, "%d changes, %d odd ones, latest %d", r.seen, r.odd, (int)r.last);
+}
+
 int main()
 {
     const char* why = "";
@@ -206,6 +281,8 @@ int main()
     // sound samples stop the processor: a European one only at an instruction's first byte, an American one at any read
     CHECK(Stops(1).elsewhere == 0 && Stops(1).at_opcode > 500, "%d at an opcode, %d elsewhere", Stops(1).at_opcode, Stops(1).elsewhere);
     CHECK(Stops(0).elsewhere > 500 && Stops(0).at_opcode > 100, "%d at an opcode, %d elsewhere", Stops(0).at_opcode, Stops(0).elsewhere);
+
+    Timing();
 
     // files that aren't games, boards nobody knows, and any bytes as a program
     Bytes bad = Game();

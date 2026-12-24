@@ -8,7 +8,7 @@
 
 /* What a game's library hands over (its export PS1_LIBRARY_EXPORT returns it): the pieces of compiled code */
 #define PS1_LIBRARY_EXPORT "recomp_ps1_game"
-#define PS1_LIBRARY_ABI 1u
+#define PS1_LIBRARY_ABI 2u /* (2: MipsState grew by `over`) */
 typedef struct Ps1Library { uint32_t abi, count; const struct MipsPiece* const* pieces; } Ps1Library;
 typedef const Ps1Library* (*Ps1GetLibrary)(uint32_t abi);
 
