@@ -5,6 +5,9 @@
 //   SaveFile_Replace(path, bytes, &why)     the whole save is in memory: written to a new file beside the old one, flushed to the
 //                                           disk, renamed over the old one
 //   SaveFile_Commit(written, path, &why)    the console wrote the new file itself, beside the old one, and has closed it
+//   SaveFile_TakePlace(written, path, &why) the same, but if it fails `written` stays where it is: for a game that goes on with it and
+//                                           a console that tries again later
+//   SaveFile_Rename(from, to, &why)         the game itself renames a save or a folder of saves
 //   SaveFile_Open(path, "rb")               a FILE* that is in nobody's way: the save can be replaced while it is open.
 //                                           Every handle on a save must be opened like this, readers too (see below)
 //   SaveFile_Flush(file)                    what was written through a FILE* is on the disk itself afterwards
@@ -80,6 +83,8 @@ inline bool (*g_saveFileFailClose)(const std::filesystem::path& tmp) = nullptr;
 inline bool (*g_saveFileFailRename)(const std::filesystem::path& from, const std::filesystem::path& to) = nullptr;
 // Not 0: the rename with POSIX semantics answers this Windows error, as on a drive that doesn't know it
 inline int g_saveFileNoPosixRename = 0;
+// Counted, for a test of the order: files whose data was flushed to the disk, and folders whose names were (none on Windows)
+inline std::atomic<int> g_saveFileFlushes{ 0 }, g_saveFileFolderFlushes{ 0 };
 
 namespace save_file_detail
 {
@@ -154,7 +159,7 @@ inline HANDLE OpenHandle(const fs::path& p, DWORD access, DWORD how, DWORD flags
 // (some network and made-up drives can't flush: they have nothing more to give)
 inline bool FlushHandle(HANDLE h)
 {
-    if (FlushFileBuffers(h)) return true;
+    if (FlushFileBuffers(h)) return ++g_saveFileFlushes, true;
     const DWORD e = GetLastError();
     return e == ERROR_INVALID_FUNCTION || e == ERROR_NOT_SUPPORTED;
 }
@@ -166,6 +171,7 @@ inline bool FlushHandle(int fd)
 {
     while (fsync(fd))
         if (errno != EINTR) return errno == EINVAL || errno == ENOTSUP;   // (a file system that can't has nothing more to give)
+    ++g_saveFileFlushes;
     return true;
 }
 #endif
@@ -299,7 +305,7 @@ inline void FlushFolder(const fs::path& folder)
 #ifndef _WIN32
     const int fd = ::open(folder.empty() ? "." : folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) return;
-    fsync(fd);
+    if (!fsync(fd)) ++g_saveFileFolderFlushes;
     ::close(fd);
 #else
     (void)folder;
@@ -473,21 +479,40 @@ inline bool CopyTo(const fs::path& from, const fs::path& to, const fs::path& sav
     return good;
 }
 
+// Rename; and when `to` is on another drive than `from` (a link leads there), a copy beside it and then the rename
+inline std::error_code Move(const fs::path& from, const fs::path& to, int wait_ms, bool aside)
+{
+    const std::error_code ec = Rename(from, to, wait_ms, aside);
+#ifdef _WIN32
+    const bool elsewhere = ec.value() == ERROR_NOT_SAME_DEVICE;
+#else
+    const bool elsewhere = ec.value() == EXDEV;
+#endif
+    if (!elsewhere || !CopyTo(from, to, to)) return ec;
+    RemoveFile(from);
+    return {};
+}
+// Why the save at `to` couldn't be replaced, for the player
+inline std::string Why(const fs::path& to, const std::error_code& ec)
+{
+    return WriteProtected(to) ? "the old save is write-protected"
+           : Busy(ec)         ? "another program has the save open, so the new one could not take its place"
+                              : "the new save could not take the old one's place (" + ec.message() + ")";
+}
+
 // `written` is whole and closed, and flushed unless ec says why not: puts it in the save's place, or keeps or removes it
 inline bool Put(const fs::path& written, const fs::path& to, std::string* error, const SaveFileOptions& options, std::error_code ec = {})
 {
     const std::string which = Which(to);
     const bool flushed = !ec;
-    if (!ec) ec = Rename(written, to, options.wait_ms, options.keep);
+    if (!ec) ec = Move(written, to, options.wait_ms, options.keep);
     if (!ec)
     {
         FlushFolder(to.parent_path());
         if (!which.empty()) RemoveFile(With(to, kUnsaved + which));   // (an earlier one that was kept: this one is newer)
         return true;
     }
-    std::string why = WriteProtected(to) ? "the old save is write-protected"
-                      : Busy(ec)         ? "another program has the save open, so the new one could not take its place"
-                                         : "the new save could not take the old one's place (" + ec.message() + ")";
+    std::string why = Why(to, ec);
     // Under a name of its own a kept file is always whole: a .tmp file may have been cut off. (Not when the save's name is taken by
     // something that isn't a file)
     if (options.keep && !which.empty())
@@ -598,6 +623,46 @@ inline bool SaveFile_Commit(const std::filesystem::path& written, const std::fil
         return false;
     }
     return Put(from, Real(path), error, options, ec);
+}
+
+// As SaveFile_Commit, but when it fails `written` stays as it is, under its name: the console goes on with it and tries again, or
+// calls SaveFile_Commit in the end. True: it is the save now
+inline bool SaveFile_TakePlace(const std::filesystem::path& written, const std::filesystem::path& path, std::string* error = nullptr, int wait_ms = 1000)
+{
+    using namespace save_file_detail;
+    const fs::path from = Long(written), to = Real(path);
+    std::error_code ec = FlushClosed(from, wait_ms);
+    if (ec && !Busy(ec))
+    {
+        if (error) *error = "the save could not be written to the disk itself (" + ec.message() + ")";
+        return false;
+    }
+    const std::string which = Which(to);
+    if (!ec) ec = Move(from, to, wait_ms, false);
+    if (ec)
+    {
+        if (error) *error = Why(to, ec);
+        return false;
+    }
+    FlushFolder(to.parent_path());
+    if (!which.empty()) RemoveFile(With(to, kUnsaved + which));   // (an earlier one that was kept: this one is newer)
+    return true;
+}
+
+// A file or a folder gets another name, on the same drive; a file that has it already is replaced. A link is renamed itself. Tried again
+// while another program is in the way. False: both are as they were
+inline bool SaveFile_Rename(const std::filesystem::path& from, const std::filesystem::path& to, std::string* error = nullptr, int wait_ms = 1000)
+{
+    using namespace save_file_detail;
+    const fs::path a = Long(from), b = Long(to);
+    if (const std::error_code ec = Rename(a, b, wait_ms))
+    {
+        if (error) *error = WriteProtected(b) ? "the file there is write-protected" : Busy(ec) ? "another program has it open" : ec.message();
+        return false;
+    }
+    FlushFolder(b.parent_path());
+    if (a.parent_path() != b.parent_path()) FlushFolder(a.parent_path());
+    return true;
 }
 
 // The whole save: written to a new file beside the old one, then put in its place as SaveFile_Commit does

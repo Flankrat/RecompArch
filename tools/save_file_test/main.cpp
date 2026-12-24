@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <functional>
 #include <random>
 
 #ifndef _WIN32
@@ -315,6 +316,84 @@ void TwoPrograms(const fs::path& root)
     CHECK(looks > 0 && wrong == 0 && Files(dir) == 1);
 }
 
+// The new file stays when it can't take the save's place, and a game renames its own saves
+void TakePlace(const fs::path& root)
+{
+    const fs::path dir = Fresh(root, "place"), save = dir / "a.sav", written = dir / "a.new";
+    std::string why;
+    CHECK(SaveFile_Replace(save, Save(1)) && SaveFile_Replace(written, Save(2)));
+    g_saveFileFailRename = [](const fs::path&, const fs::path& to) { return to.extension() == ".sav"; };
+    CHECK(!SaveFile_TakePlace(written, save, &why, 60) && why.find("another program") != std::string::npos);
+    CHECK(Number(save) == 1 && Number(written) == 2 && Files(dir) == 2);
+    CHECK(!SaveFile_Rename(written, dir / "b.sav", &why, 60) && Number(written) == 2 && !fs::exists(dir / "b.sav"));
+    g_saveFileFailRename = nullptr;
+    std::FILE* reader = SaveFile_Open(save, "rb");
+    CHECK(SaveFile_TakePlace(written, save, &why, 0) && Number(save) == 2 && Files(dir) == 1);
+    std::fclose(reader);
+    CHECK(!SaveFile_TakePlace(written, save, &why, 0) && Number(save) == 2);   // there is no such file
+    // names: a file, over another one that is open, and a folder
+    CHECK(SaveFile_Replace(dir / "b.sav", Save(3)));
+    reader = SaveFile_Open(dir / "b.sav", "rb");
+    CHECK(SaveFile_Rename(save, dir / "b.sav", &why, 0) && !fs::exists(save) && Number(dir / "b.sav") == 2);
+    std::fclose(reader);
+    fs::create_directory(dir / "slot");
+    CHECK(SaveFile_Replace(dir / "slot" / "c.sav", Save(4)) && SaveFile_Rename(dir / "slot", dir / "slot2", &why, 0));
+    CHECK(Number(dir / "slot2" / "c.sav") == 4 && !fs::exists(dir / "slot") && !SaveFile_Rename(dir / "slot", dir / "slot3", &why, 0) && !why.empty());
+#ifndef _WIN32
+    // a link that leads to another drive (memory, where the system has that)
+    const fs::path away = fs::path("/dev/shm") / dir.parent_path().filename();
+    std::error_code ec;
+    struct stat here{}, there{};
+    if (fs::create_directory(away, ec) && !::stat(dir.c_str(), &here) && !::stat(away.c_str(), &there) && here.st_dev != there.st_dev)
+    {
+        CHECK(SaveFile_Replace(away / "a.sav", Save(5)));
+        fs::create_symlink(away / "a.sav", save);
+        CHECK(SaveFile_Replace(written, Save(6)) && SaveFile_TakePlace(written, save, &why, 0) && Number(away / "a.sav") == 6 && !fs::exists(written));
+        CHECK(SaveFile_Replace(written, Save(7)) && SaveFile_Commit(written, save, &why) && Number(away / "a.sav") == 7 && !fs::exists(written));
+        CHECK(fs::is_symlink(fs::symlink_status(save)) && Files(away) == 1);
+    }
+    else std::printf("note: no second drive here; that case was skipped\n");
+    fs::remove_all(away, ec);
+#endif
+}
+
+// The order that protects against a power cut: the data is on the disk before any rename that could put it in a save's place, and the
+// folder's names after it. (g_saveFileFailRename is asked before every rename)
+int s_unflushed = 0, s_renames = 0, s_folders = 0;
+void Order(const fs::path& root)
+{
+    const fs::path dir = Fresh(root, "order"), save = dir / "a.sav", written = dir / "a.new";
+    const auto counted = [&](const std::function<bool()>& write, bool good, int renames) {
+        g_saveFileFlushes = 0, g_saveFileFolderFlushes = 0, s_unflushed = s_renames = s_folders = 0;
+        g_saveFileFailRename = [](const fs::path&, const fs::path&) {
+            s_renames++, s_unflushed += g_saveFileFlushes == 0, s_folders += g_saveFileFolderFlushes;
+            return false;
+        };
+        const bool done = write();
+        g_saveFileFailRename = nullptr;
+#ifdef _WIN32
+        const int folders = 0;
+#else
+        const int folders = good ? 1 : 0;
+#endif
+        return done == good && s_renames == renames && !s_unflushed && !s_folders && g_saveFileFolderFlushes == folders;
+    };
+    const auto beside = [&](uint32_t n) {   // as a console writes it itself: not flushed
+        const Bytes b = Save(n);
+        std::FILE* f = SaveFile_Open(written, "wb");
+        CHECK(f && std::fwrite(b.data(), 1, b.size(), f) == b.size() && !std::fclose(f));
+    };
+    CHECK(counted([&] { return SaveFile_Replace(save, Save(1)); }, true, 1));
+    CHECK(counted([&] { return SaveFile_Replace(save, Save(2)); }, true, 1));
+    beside(3);
+    CHECK(counted([&] { return SaveFile_Commit(written, save); }, true, 1) && Number(save) == 3);
+    beside(4);
+    CHECK(counted([&] { return SaveFile_TakePlace(written, save); }, true, 1) && Number(save) == 4);
+    g_saveFileFailClose = [](const fs::path&) { return true; };
+    CHECK(counted([&] { return SaveFile_Replace(save, Save(5)); }, false, 0) && Number(save) == 4);
+    g_saveFileFailClose = nullptr;
+}
+
 int Kept(const fs::path& dir)
 {
     int n = 0;
@@ -473,7 +552,8 @@ void OtherProgram(const fs::path& root)
     };
     const uint64_t as_it_is = file_number(beside);
     p = Holder(beside, 5, 600000);
-    CHECK(!SaveFile_Commit(beside, save, nullptr, { .keep = true, .wait_ms = 60 }) && Number(save) == 2 && Kept(dir) == 1);
+    g_saveFileFlushes = 0;
+    CHECK(g_saveFileFlushes == 0 && !SaveFile_Commit(beside, save, nullptr, { .keep = true, .wait_ms = 60 }) && Number(save) == 2 && Kept(dir) == 1 && g_saveFileFlushes == 1);
     for (const auto& e : fs::directory_iterator(dir))
         if (e.path().filename().string().find(".unsaved-") != std::string::npos) CHECK(file_number(e.path()) != as_it_is && Number(e.path()) == 5);
     End(p);
@@ -606,6 +686,8 @@ int main(int argc, char** argv)
     OwnReader(root);
     LeftOvers(root);
     TwoPrograms(root);
+    TakePlace(root);
+    Order(root);
     OtherProgram(root);
     OtherDrives(root);
     FullDisk(root);
