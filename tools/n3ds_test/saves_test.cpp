@@ -566,6 +566,14 @@ void LeftOpen(const fs::path& root)
     Check(NumberIn(folder / kFiles[0]) == 2 && NumberIn(folder / kFiles[1]) == 4 && fs::exists(folder / kFiles[3]), "nor at the end");
 }
 
+// As RecompArch stops a program that does nothing more
+void Stop()
+{
+    const auto began = Clock::now();
+    while (!RecompArch::MayStop(Clock::now() - began)) std::this_thread::sleep_for(5ms);
+    RecompArch::EndSaves(true);
+}
+
 // A file that was moved away doesn't come back
 void MovedAway(const fs::path& root)
 {
@@ -616,6 +624,26 @@ void MovedAway(const fs::path& root)
     c.card.DeleteFile(Path("/t"));
     Check(Within(20s, [&] { return !fs::exists(sd / "d/a") && !RecompArch::IsSaving(); }), "deleted, made anew, renamed, deleted: gone, and nobody waits for it");
     RecompArch::EndSaves(true);
+    // (the usual "write save.tmp, rename it" ends with a rename)
+    for (const int ms : { 0, 300, 600, 900, 1300 })
+    {
+        again();
+        c.card.RenameFile(Path("/d/a"), Path("/x"));
+        std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+        Stop();
+        Check(files() == 1 && NumberIn(sd / "x") == 1, "stopped " + std::to_string(ms) + " ms after a rename: only the new name");
+    }
+    again();
+    c.card.RenameFile(Path("/d/a"), Path("/x"));
+    c.card.CreateFile(Path("/d/a"), 0, 0);
+    c.card.DeleteFile(Path("/d/a"));
+    Stop();
+    Check(files() == 1 && NumberIn(sd / "x") == 1, "nor when the old name was made anew and deleted");
+    again();
+    c.card.RenameFile(Path("/d/a"), Path("/x"));
+    c.card.CreateFile(Path("/d/a"), 0, 0);
+    Stop();
+    Check(NumberIn(sd / "x") == 1 && NumberIn(sd / "d/a") == 1, "moved to a second copy, and the new one only begun: both are the old one");
 }
 
 // All the waiting at Stop is two seconds together, also when a save can't be put in its place and the program saves on
@@ -651,7 +679,9 @@ void StopInTime(const fs::path& root)
     Check(NumberIn(folder / kFiles[0]) == 1 && NumberIn(folder / kFiles[1]) == 1, "the old ones are whole");
 }
 
-// Anything in any order (seconds long), against a simple model of what the program must see, and what is there at the end
+// Anything in any order (seconds long), against a simple model of what the program must see, and what is there at the end:
+// the program ends by itself, or the player stops it. After a stop a file that was deleted or only made may be there as it
+// was before, and nothing else
 void Anything(const fs::path& root, int seconds, std::mt19937& random)
 {
     const fs::path folder = Fresh(root, "anything"), sd = folder / "sdmc";
@@ -659,7 +689,7 @@ void Anything(const fs::path& root, int seconds, std::mt19937& random)
     Begin(folder);
     Console c(folder);
     std::map<std::string, std::string> files;
-    std::set<std::string> folders{ "", "/d" };
+    std::set<std::string> folders{ "", "/d" }, half; // half: deleted, or made and nothing written into it
     std::vector<std::string> done;
     char next = 'A';
     bool right = true;
@@ -689,10 +719,12 @@ void Anything(const fs::path& root, int seconds, std::mt19937& random)
             expect(WriteAt(*open, 0, text.data(), text.size()), true);
             open->Close();
             files[a] = text;
+            half.erase(a);
             break;
         }
         case 3:
             done.push_back("delete " + a);
+            if (files.count(a)) half.insert(a);
             expect(c.card.DeleteFile(Path(a.c_str())).IsSuccess(), files.erase(a) > 0);
             break;
         case 4: case 5: case 6:
@@ -700,14 +732,18 @@ void Anything(const fs::path& root, int seconds, std::mt19937& random)
             done.push_back("rename " + a + " " + b);
             const bool can = files.count(a) && folders.count(of(b));
             expect(c.card.RenameFile(Path(a.c_str()), Path(b.c_str())).IsSuccess(), can);
-            if (can && a != b) files[b] = files[a], files.erase(a);
+            if (can && a != b)
+            {
+                files[b] = files[a], files.erase(a);
+                if (half.count(a)) half.insert(b); else half.erase(b);
+            }
             break;
         }
         case 7:
             if (!folders.count(of(a))) break;
             done.push_back("create " + a);
             expect(c.card.CreateFile(Path(a.c_str()), 0, 0).IsSuccess(), !files.count(a));
-            files.emplace(a, "");
+            if (files.emplace(a, "").second) half.insert(a);
             break;
         case 8: case 9:
         {
@@ -737,6 +773,7 @@ void Anything(const fs::path& root, int seconds, std::mt19937& random)
             std::map<std::string, std::string> moved;
             for (auto& [path, text] : files) moved[of(path) == x ? y + path.substr(2) : path] = text;
             files = std::move(moved);
+            for (const auto& path : std::set<std::string>(half)) if (of(path) == x) half.insert(y + path.substr(2));
         }
         }
         const std::string look = name();
@@ -754,7 +791,8 @@ void Anything(const fs::path& root, int seconds, std::mt19937& random)
     std::string before;
     for (size_t i = done.size() > 14 ? done.size() - 14 : 0; i < done.size(); i++) before += " [" + done[i] + "]";
     Check(right, "the program sees its files as it left them; before it:" + before);
-    RecompArch::EndSaves(false);
+    const bool stopped = random() % 2;
+    if (stopped) Stop(); else RecompArch::EndSaves(false);
     std::map<std::string, std::string> disk;
     for (const auto& e : fs::recursive_directory_iterator(sd))
         if (e.is_regular_file())
@@ -762,7 +800,11 @@ void Anything(const fs::path& root, int seconds, std::mt19937& random)
             std::ifstream in(e.path(), std::ios::binary);
             disk["/" + e.path().lexically_relative(sd).generic_string()] = { std::istreambuf_iterator<char>(in), {} };
         }
-    Check(!right || disk == files, "at the end the disk has them so;" + before);
+    std::string wrong;
+    if (stopped) for (const auto& path : half) disk.erase(path), files.erase(path);
+    for (const auto& [path, text] : files) if (!disk.count(path) || disk[path] != text) wrong += " " + path + (disk.count(path) ? " differs" : " is missing");
+    for (const auto& [path, text] : disk) if (!files.count(path)) wrong += " " + path + " is too much";
+    Check(!right || wrong.empty(), (stopped ? "stopped:" : "ended:") + wrong + ";" + before);
 }
 
 // Renamed: into a folder that isn't there, and while the new name can't be written

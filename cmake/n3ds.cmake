@@ -13,7 +13,7 @@ option(RECOMP_N3DS "Build the Nintendo 3DS family's library" ON)
 option(RECOMP_REQUIRE_N3DS "Stop when the Nintendo 3DS family's library can't be built" OFF)
 option(RECOMP_AZAHAR_ANY "For work on recomparch-azahar itself: take RECOMP_AZAHAR_DIR in whatever state it is" OFF)
 set(RECOMP_AZAHAR_DIR "$ENV{RECOMP_AZAHAR_DIR}" CACHE PATH "A clone of recomparch-azahar with its submodules")
-set(N3DS_AZAHAR_COMMIT 2ff55e1b85fa2e6001a0665ad9e391ccb32bb840)
+set(N3DS_AZAHAR_COMMIT 8eaa75236541a593b2584aa7f6ffcacab02ddd61)
 set(N3DS_AZAHAR_URL https://github.com/Flankrat/recomparch-azahar.git)
 
 # why ("" if nothing): what is wrong with this folder as a clone of that commit
