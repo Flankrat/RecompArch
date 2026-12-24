@@ -356,6 +356,14 @@ void Family()
             s.Stop();
             Check(s_hub.w == 350 && s_hub.h == 240 && std::any_of(s_hub.last.begin(), s_hub.last.end(), [](uint32_t v) { return (v & 0xFFFFFF) != 0; }), "and draws");
         }
+        {
+            const fs::path named = empty / "image" / kRetroGameFile;   // (the player's image may have the name of a one-file game's file)
+            Write(named, bin);
+            Session s;
+            Check(s.Open(empty, "", named), "opens an image called rom.bin");
+            s.Close();
+            fs::remove(named);
+        }
         Session s;
         Check(!s.Open(empty) && s.error[0], "an install without a file or an image is refused");
         bin.resize(bin.size() / 40);
