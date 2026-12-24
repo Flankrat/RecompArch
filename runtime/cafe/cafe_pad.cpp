@@ -11,16 +11,34 @@ namespace cafe
 {
 static std::mutex s_lock;
 static PadState s_state;
+static uint32 s_pressed;             // since the last look
+static bool s_touched;               // the same; where: in s_state, the last place
 
 void SetPad(const PadState& state)
 {
     std::lock_guard lock(s_lock);
+    const PadState before = s_state;
     s_state = state;
+    if (!state.touched) s_state.touchX = before.touchX, s_state.touchY = before.touchY;
+    // (only what is new: what is held is in s_state, and would be told once more after it was let go)
+    s_pressed |= state.buttons & ~before.buttons;
+    s_touched |= state.touched && !before.touched;
 }
-static PadState Pad()
+PadState TakePad()
 {
     std::lock_guard lock(s_lock);
-    return s_state;
+    PadState seen = s_state;
+    seen.buttons |= s_pressed;
+    seen.touched |= s_touched;
+    s_pressed = 0;
+    s_touched = false;
+    return seen;
+}
+void ForgetPad()
+{
+    std::lock_guard lock(s_lock);
+    s_pressed = 0;
+    s_touched = false;
 }
 }
 
@@ -89,7 +107,7 @@ uint32 VPADRead(uint32 channel, Status* status, uint32 count, uint32be* error)
         return 0;
     }
     s_lastSample = now;
-    const cafe::PadState pad = cafe::Pad();
+    const cafe::PadState pad = cafe::TakePad();
     const uint32 buttons = Buttons(pad);
     status->hold = buttons;
     status->pressed = buttons & ~s_lastButtons;
@@ -146,6 +164,7 @@ void Initialize()
 {
     s_lastSample = 0;
     s_lastButtons = 0;
+    cafe::ForgetPad();
     for (float& a : s_angle) a = 0;
     cafeExportRegister("vpad", VPADInit, 0);
     cafeExportRegister("vpad", VPADShutdown, 0);
