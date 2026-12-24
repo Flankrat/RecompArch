@@ -33,6 +33,9 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN   // (the network's header has a macro called s_host)
+#endif
 #include <windows.h>
 #else
 #include <csignal>
