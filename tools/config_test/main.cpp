@@ -1224,7 +1224,7 @@ static void GoldenDefaults()
     if (AppInfo::kHasGameBoy) want += "[gb]\n" "colours = grey\n" "screen_colours = true\n" "model = auto\n" "compiled = true\n";
     if (AppInfo::kHasNes) want += "[nes]\n" "edges = false\n" "compiled = true\n";
     if (AppInfo::kHasGenesis) want += "[md]\n" "region = auto\n" "pads = six\n" "compiled = true\n";
-    if (AppInfo::kHasPlayStation) want += "[ps1]\n" "region = auto\n" "compiled = true\n";
+    if (AppInfo::kHasPlayStation) want += "[ps1]\n" "region = auto\n" "card2 = false\n" "compiled = true\n";
     std::string got = SettingsLines(Config_Text(Config{}));
     CHECK(got == want);
     if (got != want) {

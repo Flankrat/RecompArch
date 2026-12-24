@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // recomparch_ps1_family_test: the PlayStation family as the hub drives it, with a made-up hub and our own small game
-// (tools/tests/ps1/game.c): opening, pictures and sound coming out, buttons going in, the memory card, reset and stop,
+// (tools/tests/ps1/game.c): opening, pictures and sound coming out, buttons going in, the memory cards, reset and stop,
 // files that aren't programs.
 // Usage: recomparch_ps1_family_test [--play <game.psexe> [--library <file>] [--pictures N] [--shot <file.ppm>]]
 //   --play: runs one program as fast as it goes and says what it did (for looking at a program)
 #include "ps1/ps1_family.h"
 #include "retro/retro_family.h"
+
+extern "C"
+{
+#include "ps1/ps1_machine.h"
+}
 
 #include <algorithm>
 #include <chrono>
@@ -37,6 +42,7 @@ struct Hub
     std::mutex lock;
     fs::path game;
     uint32_t buttons = 0;
+    bool two = false;   // (the setting for a second memory card)
     uint64_t pictures = 0, sound = 0, loud = 0;
     uint32_t rate = 0, w = 0, h = 0;
     std::vector<uint32_t> last;
@@ -56,7 +62,7 @@ int Path(const RaHost*, RaPathKind kind, char* out, size_t n)
     std::snprintf(out, n, "%s", Utf8(p).c_str());
     return RA_OK;
 }
-const char* Setting(const RaHost*, const char*) { return nullptr; }
+const char* Setting(const RaHost*, const char* key) { return !std::strcmp(key, "ps1.card2") ? (s_hub.two ? "1" : "0") : nullptr; }
 int Present(const RaHost*, const RaFrame* f)
 {
     std::lock_guard g(s_hub.lock);
@@ -261,6 +267,58 @@ void Family()
         Check(s_hub.log.find("save loaded") != std::string::npos, "the second start loads the first one's memory card");
         const std::vector<uint8_t> again = Read(save);
         Check(card.size() == 0x20000 && again.size() == 0x20000 && std::equal(card.begin(), card.begin() + 0x800, again.begin()), "and keeps its files");
+    }
+    // the second slot: empty without the setting; with it a card that is kept behind the first in the same file, survives a reset and
+    // a session without it, and comes back
+    {
+        std::vector<uint8_t> note(128, 0x5A), read(128);
+        const auto sector = [&](unsigned slot, uint32_t n, bool write) { return ps1_machine_card_sector(slot, n, write ? note.data() : read.data(), write) != 0; };
+        s_hub.two = false;
+        {
+            Session s;
+            Check(s.Open(install) && !ps1_machine_card_here(1) && !sector(1, 100, true), "the second slot is empty");
+        }
+        Check(Read(save).size() == 0x20000, "and the file holds one card");
+        s_hub.two = true;
+        const std::vector<uint8_t> one = Read(save);
+        {
+            Session s;
+            Check(s.Open(install) && ps1_machine_card_here(1) && ps1_machine_card_here(0), "the setting puts a second card in");
+            Check(sector(1, 0, false) && read[0] == 'M' && read[1] == 'C', "a formatted one");
+            Check(sector(1, 100, true), "that can be written to");
+            s.Start();
+            Check(WaitPictures(20) && f->reset(s.game) == RA_OK && WaitPictures(20), "and stays through a reset");
+            s.Stop();
+        }
+        std::vector<uint8_t> both = Read(save);
+        Check(both.size() == 0x40000 && std::equal(one.begin(), one.begin() + 0x800, both.begin()) && std::equal(note.begin(), note.end(), both.begin() + 0x20000 + 100 * 128),
+              "the file holds both cards, the first one first");
+        s_hub.two = false;
+        {
+            Session s;
+            Check(s.Open(install) && !ps1_machine_card_here(1), "without the setting the slot is empty again");
+            Check(sector(0, 200, true), "(the first card changes)");
+            s.Start();
+            Check(WaitPictures(20), "pictures come");
+            s.Stop();
+        }
+        both = Read(save);
+        Check(both.size() == 0x40000 && std::equal(note.begin(), note.end(), both.begin() + 200 * 128) && std::equal(note.begin(), note.end(), both.begin() + 0x20000 + 100 * 128),
+              "but its card isn't lost");
+        s_hub.two = true;
+        {
+            Session s;
+            Check(s.Open(install) && sector(1, 100, false) && read == note, "and is there with the setting");
+        }
+        // a file of another size is no memory card: not used, and the player is told
+        for (const size_t size : { (size_t)0x1FFFF, (size_t)0x30000, (size_t)0x40001 })
+        {
+            Write(save, std::vector<uint8_t>(size, 0x5A));
+            Session s;
+            Check(s.Open(install) && sector(1, 100, false) && read != note && sector(0, 0, false) && read[0] == 'M', "a file of another size isn't used");
+        }
+        s_hub.two = false;
+        fs::remove(save);
     }
     // files that aren't programs, or only the start of one: a sentence for the player, no crash
     for (const size_t cut : { (size_t)0, (size_t)100, (size_t)0x800, program.size() / 2 })
