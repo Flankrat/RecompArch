@@ -520,12 +520,11 @@ int main()
             VerifyProgress verify;
             CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Ok && Install_FullCheck(to2, verify, problem2) == DataStatus::Corrupt);
             CHECK(verify.done == whole.size() && verify.total == whole.size());
-            // and from then on the quick look doesn't take it for the right one any more, after a restart neither: a marker that
-            // knows this size and time forgets them
+            // and from then on the quick look doesn't take it for the right one any more, after a restart neither: the marker, which
+            // knew this size with the time of the install, has forgotten it
             CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Corrupt);
-            fs::last_write_time(to2 / kRetroGameFile, time + std::chrono::seconds(20));
-            std::ofstream(to2 / kReleaseMarker, std::ios::binary | std::ios::app) << Rom_CheckedLine(to2 / kRetroGameFile) << "\n";
-            CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Ok && Install_FullCheck(to2, verify, problem2) == DataStatus::Corrupt);
+            fs::last_write_time(to2 / kRetroGameFile, time);
+            CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Corrupt);
             std::string marker2, line2;
             for (std::ifstream m(to2 / kReleaseMarker, std::ios::binary); std::getline(m, line2);) marker2 += line2 + "|";
             CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Corrupt && marker2.rfind(std::string(want) + "|console ", 0) == 0 &&
