@@ -11,6 +11,7 @@ void InitializeLife(const GameSetup& setup);
 void AskToLeave();
 void EndLife();                      // after it has ended
 void InitializeOffline();            // the functions for going online: there is no network (cafe_offline.cpp)
+void InitializeLittleLibs();         // other controllers, a keyboard, the console's settings (cafe_little_libs.cpp)
 }
 
 namespace coreinit

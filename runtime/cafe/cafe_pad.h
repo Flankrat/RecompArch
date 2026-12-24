@@ -22,6 +22,12 @@ struct PadState
 };
 // What the player does now. From any thread of the PC.
 void SetPad(const PadState& state);
+// Whether the GamePad's motor runs at this moment of the PC's time (a game gives it up to a second of on and off, 120 a second)
+bool MotorRuns();
+// What the game is told when it looks: that, and what was pressed or touched since it last looked, even if it is let go again
+// already (a game that is slow on this PC looks seldom, and would not see a short press at all). Told once.
+PadState TakePad();
+void ForgetPad();          // nothing was pressed (a game starts)
 }
 
 namespace vpad { void Initialize(); }

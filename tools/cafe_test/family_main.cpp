@@ -3,15 +3,23 @@
 // tools/build_cafe_game.py, and says what the program would have seen. No window, no sound.
 //
 // Usage: <program> <recomparch_wiiu library> <folder>/cafe_image.bin <folder for saves>
+//        (or, with --code, a .rpx file or a program's folder in place of cafe_image.bin)
+//            [--code=<library>]    what tools/cafe_library.py made of it
 //            [--seconds=n]         asks the game to stop after n seconds (else: until it ends by itself)
 //            [--stop-early=when]   asks it to stop before it is started (before) or while it is being loaded (loading)
 //            [--pause=n]           after n seconds it is paused for half a second; no picture may come then
 //            [--stop-paused=n]     pauses it after n seconds and asks it to stop then
-//            [--press=n:buttons]   presses these pad buttons (RaPad's bits) after n seconds
-//            [--each=n:pad;pad...] after n seconds one after the other, each let go in between; a pad is
+//            [--press=n:buttons]   presses these pad buttons (RaPad's bits) after n seconds, as --each does
+//            [--each=n:pad;pad...] after n seconds one after the other, each held until the game has written
+//                                  "pressed ..." and let go until it has written "released ..."; a pad is
 //                                  buttons,lx,ly,rx,ry,lt,rt
+//            [--play=n:pad;pad...]  the same for a real game, which says nothing: each held for 0.3 s, then half a second of nothing
+//            [--touch=n:x,y;x,y..] after n seconds touches these places of the picture one after the other (RaPointer's x, y)
+//            [--then-set=n:key=value] after n seconds the hub saves this setting while the game plays
 //            [--set=key=value]...  a setting, e.g. screen=gamepad
 //            [--picture=<file.ppm>] writes the last picture
+//            [--seen=<file>]       writes a number for each different picture (p) and block of sound (s) that came: two runs of one
+//                                  program, compiled and interpreted, can be compared that way although their timing differs
 // Exit status: 0 when the game ended or stopped as asked, 1 for anything else.
 #include <algorithm>
 #include <atomic>
@@ -21,6 +29,7 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -40,11 +49,27 @@ std::string s_saves;
 std::mutex s_lock;
 std::vector<unsigned char> s_picture;
 unsigned s_width, s_height;
-std::atomic<int> s_pictures{ 0 }, s_notices{ 0 };
+std::atomic<int> s_pictures{ 0 }, s_notices{ 0 }, s_pressed{ 0 }, s_released{ 0 };
 std::atomic<uint64_t> s_soundFrames{ 0 };    // the sound the family pushed, as a host's status line counts it
 std::atomic<int> s_soundPeak{ 0 }, s_soundChannels{ 0 }, s_soundRate{ 0 };
 RaPad s_pad{};                       // under s_lock
+RaPointer s_pointer{};               // under s_lock
+bool s_lists = false;                // --seen
+std::set<uint64_t> s_seenPictures, s_seenSound;     // under s_lock
+std::atomic<int> s_shakes{ 0 };      // how often the pad began to shake
 
+uint64_t NumberOf(const void* bytes, size_t size)        // (FNV-1a over words of 8 bytes)
+{
+    uint64_t h = 14695981039346656037ull;
+    for (size_t i = 0; i + 8 <= size; i += 8)
+    {
+        uint64_t word;
+        std::memcpy(&word, (const char*)bytes + i, 8);
+        h = (h ^ word) * 1099511628211ull;
+        h ^= h >> 29;
+    }
+    return h;
+}
 RaHost Host()
 {
     RaHost h{};
@@ -54,6 +79,7 @@ RaHost Host()
         return std::snprintf(out, size, "%s", s_saves.c_str()) < (int)size ? RA_OK : RA_ERR_ARGS;
     };
     h.setting = [](const RaHost*, const char* key) -> const char* {
+        std::lock_guard lock(s_lock);        // (its text stays where it is: entries are only added)
         const auto it = s_settings.find(key);
         return it == s_settings.end() ? nullptr : it->second.c_str();
     };
@@ -68,6 +94,7 @@ RaHost Host()
                 for (int c = 0; c < 3; c++)
                     s_picture[((size_t)y * s_width + x) * 3 + c] = ((const unsigned char*)f->pixels)[(size_t)y * f->pitch + x * 4 + 2 - c];
         s_pictures++;
+        if (s_lists) s_seenPictures.insert(NumberOf(s_picture.data(), s_picture.size()));
         return RA_OK;
     };
     h.frame_target = [](const RaHost*, RaFrameTarget*) { return RA_ERR_UNSUPPORTED; };
@@ -77,6 +104,7 @@ RaHost Host()
         int peak = s_soundPeak;
         for (uint32_t k = 0; k < b->frames * b->channels; k++) peak = (std::max)(peak, s[k] < 0 ? -(int)s[k] : (int)s[k]);
         s_soundPeak = peak;
+        if (s_lists && peak) { std::lock_guard lock(s_lock); s_seenSound.insert(NumberOf(s, (size_t)b->frames * b->channels * 2)); }
         s_soundFrames += b->frames;
         s_soundChannels = (int)b->channels;
         s_soundRate = (int)b->rate;
@@ -92,11 +120,20 @@ RaHost Host()
         pad->connected = port == 0;
         return RA_OK;
     };
-    h.rumble = [](const RaHost*, uint32_t, uint16_t, uint16_t) { return RA_OK; };
+    h.rumble = [](const RaHost*, uint32_t port, uint16_t low, uint16_t high) { s_shakes += port == 0 && (low || high); return RA_OK; };
+    h.pointer = [](const RaHost*, uint32_t, RaPointer* pointer) {
+        const uint32_t size = pointer->struct_size;
+        std::lock_guard lock(s_lock);
+        *pointer = s_pointer;
+        pointer->struct_size = size;
+        return RA_OK;
+    };
     h.log = [](const RaHost*, RaLogLevel level, const char*, const char* text) {
         static const char* const kLevels[] = { "debug", "info", "warning", "error" };
         std::printf("[%s] %s\n", kLevels[level], text);
         std::fflush(stdout);
+        s_pressed += std::strstr(text, "] pressed ") != nullptr;
+        s_released += std::strstr(text, "] released ") != nullptr;
     };
     h.notice = [](const RaHost*, RaNoticeKind, const char* title, const char* text) {
         s_notices++;
@@ -114,6 +151,18 @@ void Press(const RaPad& pad, double seconds)
 }
 }
 
+// Gives the pad and waits for the game's answer, one more in `count`. (A game looks at the pad as often as it gets
+// to it: with a fixed time a busy PC can let go and press the next button between two looks.)
+bool Answered(const RaPad& pad, const std::atomic<int>& count, const std::atomic<bool>& over)
+{
+    const int before = count;
+    { std::lock_guard lock(s_lock); s_pad = pad; }
+    for (int tries = 0; tries < 6000 && !over; tries++, Wait(0.005))
+        if (count > before) return true;
+    std::puts("the game did not answer to the pad");
+    return false;
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 4)
@@ -124,7 +173,10 @@ int main(int argc, char** argv)
     double seconds = 0, pause = 0, press = 0, each = 0, stopPaused = 0;
     RaPad button{};
     std::vector<RaPad> pads;
-    std::string picture, early;
+    std::string picture, early, code, laterKey, laterValue, seen;
+    double touch = 0, later = 0, play = 0;
+    std::vector<RaPad> played;
+    std::vector<RaPointer> places;
     s_saves = argv[3];
     for (int i = 4; i < argc; i++)
     {
@@ -134,9 +186,9 @@ int main(int argc, char** argv)
         else if (a.starts_with("--pause=")) pause = std::atof(a.c_str() + 8);
         else if (a.starts_with("--press=")) { press = std::atof(a.c_str() + 8); button.buttons = (uint16_t)std::strtoul(a.c_str() + a.find(':') + 1, nullptr, 0); }
         else if (a.starts_with("--stop-paused=")) stopPaused = std::atof(a.c_str() + 14);
-        else if (a.starts_with("--each="))
+        else if (a.starts_with("--each=") || a.starts_with("--play="))
         {
-            each = std::atof(a.c_str() + 7);
+            (a[2] == 'e' ? each : play) = std::atof(a.c_str() + 7);
             for (size_t at = a.find(':'); at != std::string::npos; at = a.find(';', at + 1))
             {
                 int v[7] = {};
@@ -145,10 +197,31 @@ int main(int argc, char** argv)
                 pad.buttons = (uint16_t)v[0];
                 pad.lx = (int16_t)v[1]; pad.ly = (int16_t)v[2]; pad.rx = (int16_t)v[3]; pad.ry = (int16_t)v[4];
                 pad.lt = (uint8_t)v[5]; pad.rt = (uint8_t)v[6];
-                pads.push_back(pad);
+                (a[2] == 'e' ? pads : played).push_back(pad);
             }
         }
+        else if (a.starts_with("--touch="))
+        {
+            touch = std::atof(a.c_str() + 8);
+            for (size_t at = a.find(':'); at != std::string::npos; at = a.find(';', at + 1))
+            {
+                RaPointer place{};
+                std::sscanf(a.c_str() + at + 1, "%f,%f", &place.x, &place.y);
+                place.valid = 1;
+                place.buttons = 1;
+                places.push_back(place);
+            }
+        }
+        else if (a.starts_with("--then-set="))
+        {
+            later = std::atof(a.c_str() + 11);
+            const size_t colon = a.find(':'), equals = a.find('=', colon);
+            laterKey = "wiiu." + a.substr(colon + 1, equals - colon - 1);
+            laterValue = a.substr(equals + 1);
+        }
+        else if (a.starts_with("--code=")) code = a.substr(7);
         else if (a.starts_with("--picture=")) picture = a.substr(10);
+        else if (a.starts_with("--seen=")) { seen = a.substr(7); s_lists = true; }
         else if (a.starts_with("--set=")) { const size_t at = a.find('=', 6); s_settings["wiiu." + a.substr(6, at - 6)] = a.substr(at + 1); }
         else { std::printf("unknown option %s\n", argv[i]); return 1; }
     }
@@ -170,7 +243,7 @@ int main(int argc, char** argv)
     info.core = "";
     info.install_dir = "";
     info.disc_image = argv[2];
-    info.game_code_lib = argv[1];
+    info.game_code_lib = code.c_str();
     char error[512] = "";
     if (family->probe(&host, &info) != 1) { std::puts("it does not want the game"); return 1; }
     RaGame* game = family->open(&host, &info, error, sizeof error);
@@ -191,11 +264,34 @@ int main(int argc, char** argv)
             while (family->state(game) == RA_STATE_STARTING) std::this_thread::yield();
             stop();
         }
-        double now = 0;
-        const auto until = [&](double then) { while (now < then && !over) { Wait(0.02); now += 0.02; } return !over; };
-        if (press && until(press)) Press(button, 0.2);
+        // By the clock, not by counting the waits: a busy PC (seen on Macs) can make each of them several times as long
+        const auto seconds_since = [](std::chrono::steady_clock::time_point then) { return std::chrono::duration<double>(std::chrono::steady_clock::now() - then).count(); };
+        const auto began = std::chrono::steady_clock::now();
+        double now = 0;                       // (what happens between two of these isn't counted)
+        const auto until = [&](double then) {
+            const double before = now;
+            for (const auto from = std::chrono::steady_clock::now(); now < then && !over; now = before + seconds_since(from)) Wait(0.02);
+            return !over;
+        };
+        if (press && until(press)) bad += !Answered(button, s_pressed, over) || !Answered({}, s_released, over);
         if (each && until(each))
-            for (const RaPad& pad : pads) { Press(pad, 0.12); Wait(0.12); }
+            for (const RaPad& pad : pads)
+                if (!Answered(pad, s_pressed, over) || !Answered({}, s_released, over)) { bad++; break; }
+        if (play && until(play))
+            for (const RaPad& pad : played) { Press(pad, 0.3); Wait(0.5); }
+        if (touch && until(touch))
+            for (const RaPointer& place : places)
+            {
+                { std::lock_guard lock(s_lock); s_pointer = place; }
+                Wait(0.3);
+                { std::lock_guard lock(s_lock); s_pointer = {}; }
+                Wait(0.5);
+            }
+        if (later && until(later))
+        {
+            { std::lock_guard lock(s_lock); s_settings[laterKey] = laterValue; }
+            family->apply_settings(game);
+        }
         if (stopPaused && until(stopPaused)) { family->pause(game, 1); Wait(0.3); stop(); }
         if (pause && until(pause))
         {
@@ -213,12 +309,17 @@ int main(int argc, char** argv)
             std::printf("resumed: %s\n", s_pictures > before ? "goes on" : "STAYED");
             bad += s_pictures <= before;
         }
-        if (seconds && until(seconds)) stop();
+        if (seconds && until(seconds))
+        {
+            std::printf("asked to stop after %.1f s\n", seconds_since(began));
+            stop();
+        }
     });
     const int started = family->start(game);
     over = true;
     player.join();
     // (before the pictures' line, which tests expect last)
+    if (s_shakes) std::printf("the pad shook: %d\n", (int)s_shakes);
     std::printf("sound: %llu frames, %d channels at %d, peak %d\n", (unsigned long long)s_soundFrames, (int)s_soundChannels, (int)s_soundRate, (int)s_soundPeak);
     std::printf("pictures: %d, last %u x %u\n", (int)s_pictures, s_width, s_height);
     if (!picture.empty() && !s_picture.empty())
@@ -228,6 +329,13 @@ int main(int argc, char** argv)
             std::fwrite(s_picture.data(), 1, s_picture.size(), file);
             std::fclose(file);
         }
+    if (FILE* file = seen.empty() ? nullptr : std::fopen(seen.c_str(), "w"))
+    {
+        std::lock_guard lock(s_lock);
+        for (const uint64_t n : s_seenPictures) std::fprintf(file, "p %016llx\n", (unsigned long long)n);
+        for (const uint64_t n : s_seenSound) std::fprintf(file, "s %016llx\n", (unsigned long long)n);
+        std::fclose(file);
+    }
     std::fflush(stdout);
     std::_Exit(started != RA_OK || bad || s_notices ? 1 : 0);     // (the program ends its process with the game too)
 }
