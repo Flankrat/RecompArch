@@ -80,7 +80,8 @@ bool LoadCode(const std::filesystem::path& library, const std::vector<uint8_t>& 
 void RequestExit();
 bool ExitWaits(); // asked for, and the program has not listened since
 // From any thread, before RunProgram too. Hold: the program stands still, its clock with it, until it is let go.
-// StopProgram: it ends at its next change of turns, whether it listens or not (Outcome::stopped).
+// StopProgram: it ends at its next change of turns, whether it listens or not (Outcome::stopped). Only a file it is writing it may
+// finish first, for a second of the PC's time at most.
 void HoldProgram(bool hold);
 void StopProgram();
 
@@ -148,10 +149,16 @@ bool Memory_Start();
 // Makes a part of the console's memory usable (whole 64 KiB pages; zeroed when new). Usable parts stay so until Give is called.
 bool Memory_Take(uint32_t address, uint32_t size);
 void Memory_Give(uint32_t address, uint32_t size);
+extern void (*g_memory_given)(uint32_t address, uint32_t size); // if set: told before that, while it is still there
+
+// -- files (lv2_files.cpp) --
+bool Files_BeingSaved(uint64_t now);           // the program has written to a file it still has open, not long ago
+void Files_End(bool by_itself, uint64_t now);  // the program is over: closes what it left open
 uint32_t Memory_NewStack(uint32_t size); // its lowest address; 0: none left
 void Memory_FreeStack(uint32_t address);
 
 // -- threads (lv2_threads.cpp) --
+bool Threads_Stopping(); // StopProgram has come
 struct Thread
 {
     uint32_t id = 0;

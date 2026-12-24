@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // A small "game" for tools/tests/test_ps3_family.py: it shows a picture (blue; red while the cross is held), plays a
 // tone, says which buttons it is given, keeps a save, and leaves when it is asked to. Files in /app_home that the
-// test puts there make it behave badly: stubborn (never listens), fault (uses memory that isn't there), ends (leaves by itself).
+// test puts there make it behave badly: saver (writes a save again and again and never
+// listens), saver_inside (the same into the file that is there), stubborn (never listens), fault (uses memory that isn't there), ends (leaves by itself).
 #include "commands.h"
 
 typedef struct { u64 channels, blocks, attributes; float level; } PortWish;
@@ -46,6 +47,22 @@ static void save(u32 count)
     call(804, f);
 }
 
+static void save_for_ever(s32 flags) // 64 pieces of 1 KiB, all with the number of the save
+{
+    static u32 piece[256];
+    call(811, "/dev_hdd0/game/FAMILY001", 0777);
+    for (u32 n = 1;; n++)
+    {
+        s32 f;
+        u64 done;
+        for (u32 k = 0; k < 256; k++) piece[k] = n;
+        if (call(801, "/dev_hdd0/game/FAMILY001/big", flags, &f, 0666, 0, 0)) continue;
+        for (u32 k = 0; k < 64; k++) call(803, f, piece, 1024, &done);
+        call(804, f);
+        if (n == 1) say("the first is written\n");
+    }
+}
+
 static int test(int argc, char** argv)
 {
     (void)argc;
@@ -61,6 +78,8 @@ static int test(int argc, char** argv)
     }
     say_number("played before", count);
     const u32 stubborn = there("/app_home/stubborn"), fault = there("/app_home/fault"), ends = there("/app_home/ends");
+    if (there("/app_home/saver")) save_for_ever(01102);
+    if (there("/app_home/saver_inside")) save_for_ever(0102);
 
     u32 io;
     call(348, 0x100000, 0x400, &io);

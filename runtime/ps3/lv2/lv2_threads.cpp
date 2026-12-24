@@ -95,8 +95,10 @@ std::atomic<bool> s_outside{ false };
 std::mutex s_lock;
 std::condition_variable s_told;
 bool s_hold = false, s_stop = false; // under s_lock
+constexpr std::chrono::milliseconds kToFinishSaving{ 1000 };
 
 using PcClock = std::chrono::steady_clock;
+PcClock::time_point s_stopped; // when StopProgram came; under s_lock
 PcClock::time_point s_pc_start; // when guest time 0 was, or would have been; moved on by every halt
 bool s_pc_started = false;
 
@@ -114,7 +116,7 @@ bool GoOn(uint64_t at)
     std::unique_lock lock(s_lock);
     for (;;)
     {
-        if (s_stop) return false;
+        if (s_stop) return Files_BeingSaved(at) && PcClock::now() < s_stopped + kToFinishSaving;
         if (s_hold)
         {
             const PcClock::time_point since = PcClock::now();
@@ -534,9 +536,16 @@ void HoldProgram(bool hold)
     s_outside = s_hold || s_stop;
     s_told.notify_all();
 }
+bool Threads_Stopping()
+{
+    if (!s_outside.load(std::memory_order_relaxed)) return false;
+    std::lock_guard lock(s_lock);
+    return s_stop;
+}
 void StopProgram()
 {
     std::lock_guard lock(s_lock);
+    if (!s_stop) s_stopped = PcClock::now();
     s_stop = s_outside = true;
     s_told.notify_all();
 }

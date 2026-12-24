@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -120,6 +121,41 @@ class FamilyTest(unittest.TestCase):
             self.assertEqual(status, 0, lines)
             self.assertIn("[info] the program was ended: it did not leave by itself", lines)
             self.assertNotIn("asked to leave", self.said(lines))
+
+    def whole(self):
+        """The number of the save that is there: all of its 64 KiB have to be of the same one."""
+        folder = self.saves / "ps3" / "dev_hdd0" / "game" / "FAMILY001"
+        data = (folder / "big").read_bytes()
+        self.assertEqual(len(data), 65536)
+        self.assertEqual(data, data[:4] * 16384)
+        return int.from_bytes(data[:4], "big")
+
+    def test_a_save_is_never_cut_short(self):
+        for how in ("saver", "saver_inside"):
+            self.saves = pathlib.Path(tempfile.mkdtemp(dir=self.here))
+            self.flag(how)
+            for k in range(12):
+                status, lines = self.play(f"--seconds={0.6 + 0.0137 * k}")
+                self.assertEqual(status, 0, lines)
+                self.assertIn("[info] the program was ended: it did not leave by itself", lines)
+                self.assertGreater(self.whole(), 0)
+            self.assertEqual([p.name for p in (self.saves / "ps3/dev_hdd0/game/FAMILY001").iterdir()], ["big"])
+
+    def test_killed_while_it_saves_the_old_one_stays(self):
+        self.flag("saver")
+        for k in range(8):
+            p = subprocess.Popen([self.hub, self.library, str(self.program), str(self.code), str(self.saves)], stdout=subprocess.PIPE)
+            for line in p.stdout:
+                if b"the first is written" in line:
+                    break
+            time.sleep(0.05 + 0.0113 * k)
+            p.kill()
+            p.wait()
+            p.stdout.close()
+            self.assertGreater(self.whole(), 0)
+        # what a killed one left beside it is gone with the next save
+        self.assertEqual(self.play("--seconds=0.6")[0], 0)
+        self.assertEqual([p.name for p in (self.saves / "ps3/dev_hdd0/game/FAMILY001").iterdir()], ["big"])
 
     def test_stopped_while_paused_it_still_saves(self):
         status, lines = self.play("--seconds=1", "--stop-paused")
