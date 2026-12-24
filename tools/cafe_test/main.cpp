@@ -13,6 +13,7 @@
 #include "../test_harness/test_harness.h"
 
 #include "cafe/cafe_base.h"
+#include "cafe/cafe_pad.h"
 #include "cafe/coreinit/coreinit_Alarm.h"
 #include "cafe/coreinit/coreinit_MessageQueue.h"
 #include "cafe/coreinit/coreinit_OSScreen.h"
@@ -345,12 +346,16 @@ static void CloseTogether()
 
 // ---- the starter's race: a thread starts a helper on another core and only then, a few hundred
 // instructions on, writes what the helper needs. On the console the helper always comes too late to
-// see it missing (GitHub issue 41's shape).
+// see it missing (GitHub issue 41's shape). The helper has to be asleep for that: one that is awake and finds
+// the semaphore signalled goes on at once, on the console too. So it starts the starter itself: that begins
+// a wakeDelay later at the earliest, when the helper waits.
 static OSThread_t* s_helper;
+static OSThread_t* s_starter;
 static uint32 s_tooEarly;
 static uint64 s_starts;
 GUEST(Helper)
 {
+    OSResumeThread(s_starter);
     for (;;)
     {
         OSWaitSemaphore(s_semaphore);
@@ -379,12 +384,67 @@ static void StartersRace()
     s_starts = 0;
     OSInitSemaphore(s_semaphore = Make<OSSemaphore>(), 0);
     OSInitEvent(s_answer = Make<OSEvent>(), OSEvent::EVENT_STATE::STATE_NOT_SIGNALED, OSEvent::EVENT_MODE::MODE_AUTO);
+    s_starter = MakeThread(2, 16, Starter, 0, false);
     s_helper = MakeThread(4, 10, Helper);
-    MakeThread(2, 16, Starter);
     MakeThread(1, 16, Heater);          // (the third core is busy too: it must not matter)
     Run();
     CHECK_EQ(s_starts, (uint64)3000);
     CHECK_EQ(s_tooEarly, 0u);
+    End();
+}
+
+// ---- no overtaking: a boss wakes a first helper, does something else, and wakes a second one on another
+// core, which uses what the first one writes at its very beginning. 5000 cycles lie between them; a PC that
+// wakes the second one's host thread sooner must not turn them round.
+static OSSemaphore* s_two[2];
+static OSThread_t* s_after[2];          // whom each of the two starts, when it is about to wait itself
+static uint32 s_overtaken;
+GUEST(FirstHelper)
+{
+    OSResumeThread(s_after[0]);
+    for (;;)
+    {
+        OSWaitSemaphore(s_two[0]);
+        st32n(base, kShared + 4, ld32n(base, kShared));
+        OSSignalEvent(s_ask);
+    }
+}
+GUEST(SecondHelper)
+{
+    OSResumeThread(s_after[1]);
+    for (;;)
+    {
+        OSWaitSemaphore(s_two[1]);
+        if (ld32n(base, kShared + 4) != ld32n(base, kShared)) s_overtaken++;
+        s_starts++;
+        OSSignalEvent(s_answer);
+    }
+}
+GUEST(HelpersBoss)
+{
+    for (uint32 round = 1; round <= 1000; round++)
+    {
+        st32n(base, kShared, round);
+        OSSignalSemaphore(s_two[0]);
+        WORK(5000);
+        OSSignalSemaphore(s_two[1]);
+        OSWaitEvent(s_ask);
+        OSWaitEvent(s_answer);
+    }
+}
+static void NoOvertaking()
+{
+    Begin();
+    s_overtaken = 0;
+    s_starts = 0;
+    for (OSSemaphore*& semaphore : s_two) OSInitSemaphore(semaphore = Make<OSSemaphore>(), 0);
+    for (OSEvent** event : { &s_ask, &s_answer }) OSInitEvent(*event = Make<OSEvent>(), OSEvent::EVENT_STATE::STATE_NOT_SIGNALED, OSEvent::EVENT_MODE::MODE_AUTO);
+    s_after[1] = MakeThread(1, 16, HelpersBoss, 0, false);
+    s_after[0] = MakeThread(4, 16, SecondHelper, 0, false);
+    MakeThread(2, 16, FirstHelper);
+    Run();
+    CHECK_EQ(s_starts, (uint64)1000);
+    CHECK_EQ(s_overtaken, 0u);
     End();
 }
 
@@ -727,6 +787,12 @@ static void Pace()
     CHECK(pace.MayGoOn(0));              // to 100 after core 1's start, which has not happened yet
     pace.Spend(0, 1);
     CHECK(!pace.MayGoOn(0) && pace.MayStart(1));
+    pace.StartAt(2, 39);
+    CHECK(!pace.MayStart(1) && pace.MayStart(2));        // core 2, idle as well, comes first
+    pace.Begin(2, 39);
+    CHECK(!pace.MayStart(1));
+    pace.Spend(2, 1);
+    CHECK(pace.MayStart(1));
     pace.Reset(pace.Get());
     pace.StartAt(1, 40);
     pace.StartAt(2, 40);
@@ -758,6 +824,48 @@ static void Pace()
 }
 
 // Side by side the dangerous moments are a few instructions long and seldom hit; this makes them longer.
+// A press that is over before the game looks is still told, once; one that is held stays
+static void ShortPresses()
+{
+    cafe::ForgetPad();
+    cafe::PadState pressed, touched;
+    pressed.buttons = cafe::kPadMinus;
+    pressed.leftX = 0.5f;
+    touched.buttons = cafe::kPadA;
+    touched.touched = true;
+    touched.touchX = 0.25f;
+    touched.touchY = 0.75f;
+    cafe::SetPad(pressed);
+    cafe::SetPad({});
+    cafe::PadState seen = cafe::TakePad();
+    CHECK(seen.buttons == cafe::kPadMinus && !seen.touched && seen.leftX == 0);      // (a stick is where it is now)
+    CHECK(cafe::TakePad().buttons == 0);
+    cafe::SetPad(touched);
+    cafe::SetPad({});
+    seen = cafe::TakePad();
+    CHECK(seen.buttons == cafe::kPadA && seen.touched && seen.touchX == 0.25f && seen.touchY == 0.75f);
+    seen = cafe::TakePad();
+    CHECK(seen.buttons == 0 && !seen.touched);
+    cafe::SetPad(pressed);
+    CHECK(cafe::TakePad().buttons == cafe::kPadMinus && cafe::TakePad().buttons == cafe::kPadMinus);
+    cafe::SetPad({});
+    CHECK(cafe::TakePad().buttons == 0);
+    // (held over several of the PC's looks, one of them after the game's: once let go, it is not told again)
+    for (const cafe::PadState& held : { pressed, touched })
+    {
+        cafe::SetPad(held);
+        CHECK(cafe::TakePad().buttons == held.buttons);
+        cafe::SetPad(held);
+        cafe::SetPad({});
+        seen = cafe::TakePad();
+        CHECK(seen.buttons == 0 && !seen.touched);
+    }
+    cafe::SetPad(pressed);
+    cafe::ForgetPad();
+    cafe::SetPad({});
+    CHECK(cafe::TakePad().buttons == 0);
+}
+
 static void PauseNow()
 {
     thread_local uint32 random = (uint32)std::hash<std::thread::id>()(std::this_thread::get_id()) | 1;
@@ -794,11 +902,12 @@ int main(int argc, char** argv)
     }
     static constexpr struct { const char* name; void (*run)(); } kScenarios[] = {
         { "lost-updates", LostUpdates }, { "lost-wake-ups", LostWakeUps }, { "starvation", Starvation },
-        { "close-together", CloseTogether }, { "starters-race", StartersRace }, { "who-runs", WhoRuns }, { "time", Time }, { "wander", Wander },
+        { "close-together", CloseTogether }, { "starters-race", StartersRace }, { "no-overtaking", NoOvertaking }, { "who-runs", WhoRuns }, { "time", Time }, { "wander", Wander },
         { "same-every-time", SameEveryTime }, { "real-time", RealTime }, { "exports", Exports },
         { "screen-pace", ScreenPace },
     };
     Pace();
+    ShortPresses();
     for (int loaded = !quiet; loaded <= (int)busy; loaded++)
     {
         std::atomic<bool> stop{false};
