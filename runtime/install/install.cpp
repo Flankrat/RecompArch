@@ -362,8 +362,11 @@ InstallResult InstallRom(const fs::path& file, fs::path& dest, InstallProgress& 
     const bool one = !locked && set.files.empty();
     progress.note = set.note;
     // (a reinstall: the game there has its own saves and code, which another game's file mustn't get)
-    if (const std::string there = Utf8(dest.filename()); Rom_IsId(there) && there != rom.id)
+    if (const std::string there = Utf8(dest.filename());
+        Rom_IsId(there) && there != rom.id && (!locked || progress.answers.title || !LockedGame_FindTitle(file, there, PartialDir(dest), rom, progress, error)))
     {
+        if (progress.cancel) return InstallResult::Canceled;
+        if (locked && !progress.answers.title && !error.empty()) return InstallResult::OpenFailed;   // (a key it needs to look at the disc's games)
         error = "this file is another game, or another version of this one: install it as a new game instead";
         return InstallResult::WrongVersion;
     }

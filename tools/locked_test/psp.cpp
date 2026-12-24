@@ -32,7 +32,14 @@ void locked_test::Psp()
     NamedKeys other = keys;
     other["psp_prx_drmkeys_6XX_1"][3] ^= 1;
     CHECK(SaveKeys(PlayerKey::Psp, other) && Failed(Install(boot), PspPlain_DecryptMessage(PspDecrypt::WrongValues, {})));
-    CHECK(SaveKeys(PlayerKey::Psp, keys) && Good(Install(boot), elf) && Good(Install(pbp), elf));
+    CHECK(SaveKeys(PlayerKey::Psp, keys));
+    {
+        const Data& key = keys.at("psp_prx_drmkeys_6XX_1");
+        Watch watch({ key, Hex(key, true) });
+        watch.Start();
+        const Installed one = Install(boot), two = Install(pbp);
+        CHECK(watch.Left() == 0 && Good(one, elf) && Good(two, elf));
+    }
     // a store game holds a disc: refused before the key file or a licence is even looked at
     Data store(0x200, 0);
     std::memcpy(store.data(), "NPUMDIMG", 8), std::memcpy(store.data() + 0x10, "UP0000-NPUZ00000_00-OWNGAMEOWNGAME00", 36);

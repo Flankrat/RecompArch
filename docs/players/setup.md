@@ -157,8 +157,8 @@ Homebrew, as one `.rpx` file. Bundles (`.wuhb`) and archives (`.wua`) can't be i
 
 Your own games can be installed too, but don't expect them to run yet. Pick the disc image (`.wud`, `.wux`), or
 `title.tmd` in the folder of a downloaded game. RecompArch asks for your Wii U key file once. A disc image also needs
-its own disc key: if it doesn't lie beside the image under the same name (`.key`), RecompArch asks for it, and doesn't
-keep it. If the disc holds several games, you choose one. The installed copy is decrypted, so nothing is asked again.
+its own disc key: RecompArch looks beside the image (the image's name with `.key`, or `game.key`, `disc.key` or
+`keys.txt`), otherwise it asks, and it doesn't keep it. If the disc holds several games, you choose one. The installed copy is decrypted, so nothing is asked again.
 
 One screen is shown at a time: Settings has which. With the GamePad's, a click touches its screen.
 

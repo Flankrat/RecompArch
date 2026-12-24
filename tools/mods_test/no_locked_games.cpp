@@ -7,3 +7,4 @@ bool LockedGame_Is(const std::filesystem::path&) { return false; }
 std::vector<std::string> LockedGame_Endings() { return {}; }
 bool LockedGame_Read(const std::filesystem::path&, uint64_t, RomInfo&, std::string&) { return false; }
 bool LockedGame_Unlock(const std::filesystem::path&, const RomInfo&, const std::filesystem::path&, std::string&, InstallProgress&, std::string&) { return false; }
+bool LockedGame_FindTitle(const std::filesystem::path&, const std::string&, const std::filesystem::path&, RomInfo&, InstallProgress&, std::string&) { return false; }

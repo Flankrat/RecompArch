@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // recomparch_locked_test, the PlayStation 3: a game's folder, a download with a licence, and a disc's image. All made up.
 #include "locked_test.h"
+#include "install/rom_sets.h"
 #include "../ps3_key_test/make_ps3.h"
 
 using namespace locked_test;
 
-// A disc image with these files: ISO 9660 with short names, and with the long ones besides (wide). big: this file is listed in two pieces
+// A disc image with these files: ISO 9660 with short names, and with the long ones besides (wide). big: this file is listed in two pieces.
+// shared: the files whose names begin so all lie where the first of them does
 struct OnDisc { std::string path; Bytes data; };
-static Bytes MakeDisc(const std::vector<OnDisc>& files, bool wide, const std::string& big = "")
+static Bytes MakeDisc(const std::vector<OnDisc>& files, bool wide, const std::string& big = "", const std::string& shared = "")
 {
     struct Node { std::map<std::string, Node> in; const Bytes* data = nullptr; uint32_t sector[2] = {}, at = 0; };
     Node root;
@@ -28,11 +30,15 @@ static Bytes MakeDisc(const std::vector<OnDisc>& files, bool wide, const std::st
     for (int names = 0; names < 2; names++)
         for (Node* f : folders) f->sector[names] = next++;
     Bytes iso(next * 2048ull, 0);
+    uint32_t first = 0;
     for (Node* f : folders)
         for (auto& [name, n] : f->in)
         {
             if (!n.data) continue;
-            n.at = (uint32_t)(iso.size() / 2048);
+            const bool again = !shared.empty() && name.rfind(shared, 0) == 0;
+            n.at = again && first ? first : (uint32_t)(iso.size() / 2048);
+            if (again && first) continue;
+            if (again) first = n.at;
             iso.insert(iso.end(), n.data->begin(), n.data->end());
             iso.resize((iso.size() + 2047) / 2048 * 2048, 0);
         }
@@ -89,6 +95,15 @@ static Bytes MakeDisc(const std::vector<OnDisc>& files, bool wide, const std::st
     return iso;
 }
 
+// The list entry of this file or folder in an image with short names (its name's place is 33 behind)
+static size_t EntryOf(const Bytes& iso, const std::string& name)
+{
+    const auto at = std::search(iso.begin() + 24 * 2048, iso.end(), name.begin(), name.end());
+    CHECK(at != iso.end());
+    return at == iso.end() ? 24 * 2048 : (size_t)(at - iso.begin()) - 33;
+}
+static void PutLe(Bytes& b, size_t at, uint32_t v) { for (int i = 0; i < 4; i++) b[at + i] = (uint8_t)(v >> 8 * i); }
+
 void locked_test::Ps3()
 {
     const Elf elf = MakeElf(DynamicText(), Bytes(0x234, 0x5A)), module = MakeElf(DynamicText(), Bytes(0x300, 0x33));
@@ -105,8 +120,51 @@ void locked_test::Ps3()
         const Installed i = Install(boot);
         CHECK(Good(i, elf.file) && Rom_MainFile(i.to).filename() == "EBOOT.BIN");
         CHECK(Read(i.to / "folder" / "PS3_GAME" / "USRDIR" / "data" / "level 1.bin") == data && !fs::exists(i.to / "folder" / "PS3_DISC.SFB"));
+        // the player's licence among the game's files: not a part of the game, so the ID stays, and it isn't in the install
+        const std::string before = Install_GameId(boot);
+        const Bytes own = ::MadeUp(16);
+        Bytes activation(0x1000, 0);
+        std::copy(own.begin(), own.end(), activation.begin() + 0x800);
+        Write(game / "OWN.RAP", own), Write(game / "USRDIR" / "own.rif", own), Write(game / "exdata" / "act.dat", activation), Write(game / "own.dkey", own);
+        CHECK(Install_GameId(boot) == before);
+        const Installed kept = Install(boot);
+        CHECK(Good(kept, elf.file) && !Holds(kept.to, own) && kept.to.filename() == i.to.filename());
+        Write(game / "USRDIR" / "act.dat", Bytes(100, 1));   // (a game's own file that only has the name)
+        const Installed act = Install(boot);
+        CHECK(Good(act, elf.file) && fs::exists(act.to / "folder" / "PS3_GAME" / "USRDIR" / "act.dat") && Install_GameId(boot) != before);
         CHECK(Good(Install(Write(root / "Readable" / "USRDIR" / "EBOOT.BIN", elf.file)), elf.file));
         CHECK(Good(Install(Write(root / "single" / "game.self", MakeSelf(elf, SelfSpec{}, 0x8000))), elf.file));
+#ifndef _WIN32   // (files without contents take no room here; more than any disc has, by the sizes alone)
+        std::error_code ec;
+        const fs::path vast = Write(root / "Vast" / "USRDIR" / "EBOOT.BIN", elf.file);
+        Write(root / "Vast" / "USRDIR" / "a.bin", {});
+        fs::resize_file(root / "Vast" / "USRDIR" / "a.bin", 65ull << 30, ec);
+        CHECK(!ec && Failed(Install(vast), "add up to 65"));
+        fs::remove(root / "Vast" / "USRDIR" / "a.bin", ec);
+#endif
+    }
+    // ---- every build: files that are made while they are written, and are larger than was said
+    {
+        RomSet set;
+        std::string error, marker;
+        size_t pieces = 0;
+        const Bytes piece(1000, 3);
+        set.main = "folder/a";
+        set.files = { { {}, "folder/a", 10, true }, { {}, "folder/b", 10, true } };
+        set.read = [&](const RomSet::File&, const RomSet::Write& write, std::string&) {
+            for (int n = 0; n < 5; n++, pieces++)
+                if (!write(piece.data(), piece.size())) return false;
+            return true;
+        };
+        set.most = 10000;
+        CHECK(RomSet_Copy(set, root / "made 1", marker, nullptr, nullptr, error) && pieces == 10 && fs::file_size(root / "made 1" / "folder" / "b") == 5000);
+        set.most = 9999, pieces = 0;
+        CHECK(!RomSet_Copy(set, root / "made 2", marker, nullptr, nullptr, error) && pieces == 9 && error.find("more bytes than a disc holds") != std::string::npos);
+        CHECK(fs::file_size(root / "made 2" / "folder" / "b") == 4000);   // (stopped before the piece that is too much)
+        // more than any drive has: known before a byte of it is written (or read)
+        set.most = ~0ull;
+        set.read = [&](const RomSet::File&, const RomSet::Write& write, std::string&) { return write(piece.data(), (size_t)1 << 62); };
+        CHECK(!RomSet_Copy(set, root / "made 3", marker, nullptr, nullptr, error) && error.find("writing the game's files failed: there isn't enough room") == 0);
     }
 #if RECOMP_PLAYER_KEYS
     NamedKeys keys;
@@ -165,8 +223,24 @@ void locked_test::Ps3()
     answer.licence = Write(root / "licences 2" / (id + ".rap"), ::MadeUp(16));   // its name, but another key
     CHECK(Failed(Install(bought, answer), Ps3Plain_DecryptMessage(Ps3Decrypt::WrongValues, {})));
     answer.licence = Write(root / "licences 3" / (id + ".rap"), rap);
-    i = Install(bought, answer);
+    {
+        Watch watch({ rap, klic, keys["ps3_npd_15_erk"], Hex(keys["ps3_npd_15_erk"], true) });
+        watch.Start();
+        i = Install(bought, answer);
+        CHECK(watch.Left() == 0);
+    }
     CHECK(Good(i, elf.file) && !Holds(i.to, rap) && !Holds(i.to, klic));
+    // in the game's own folder: found there, nothing is asked, and it isn't copied
+    const std::string bought_id = Install_GameId(bought);
+    Write(root / "store" / "NPUB12345" / (id + ".rap"), rap);
+    CHECK(Install_GameId(bought) == bought_id);
+    i = Install(bought);
+    CHECK(Good(i, elf.file) && !Holds(i.to, rap));
+    fs::remove(root / "store" / "NPUB12345" / "PARAM.SFO");   // (also when it is all there is beside the program)
+    i = Install(bought);
+    CHECK(Good(i, elf.file) && !Holds(i.to, rap));
+    Write(root / "store" / "NPUB12345" / "PARAM.SFO", Sfo("Bought"));
+    fs::remove(root / "store" / "NPUB12345" / (id + ".rap"));
     Write(root / "store" / (id + ".rap"), rap);   // beside the game: nothing is asked
     CHECK(Good(Install(bought), elf.file));
 
@@ -205,15 +279,14 @@ void locked_test::Ps3()
         given.discKey = Write(root / "disc keys" / "b.dkey", disc_key);
         const Installed got = Install(closed, given);
         CHECK(check(got) && !Holds(got.to, disc_key));
-        std::string hex;
-        for (uint8_t b : disc_key)
+        const Bytes hex = Hex(disc_key, false);
+        Write(folder / "Own Disc.dkey", hex);   // beside the image, under its name: nothing is asked
         {
-            char t[3];
-            std::snprintf(t, sizeof(t), "%02x", b);
-            hex += t;
+            Watch watch({ disc_key, hex });
+            watch.Start();
+            const Installed asked = Install(closed);
+            CHECK(watch.Left() == 0 && check(asked));
         }
-        Write(folder / "Own Disc.dkey", Bytes(hex.begin(), hex.end()));   // beside the image, under its name: nothing is asked
-        CHECK(check(Install(closed)));
         // an image that is cut off, and lists of files with bytes changed: refused or installed, never read past the end
         CHECK(Failed(Install(Write(root / name / "cut.iso", Bytes(open.begin(), open.begin() + 40 * 2048))), "damaged"));
         uint32_t seed = 99;
@@ -224,6 +297,42 @@ void locked_test::Ps3()
             const Installed tried = Install(Write(root / name / ("bad" + std::to_string(n) + ".iso"), bad));
             CHECK(tried.result == InstallResult::Ok || Failed(tried, ""));
         }
+    }
+    // ---- lists that no disc has, each refused as such, before anything is written
+    {
+        const std::string says = "this disc's list of files can't be read";
+        const std::vector<OnDisc> some = { { "PS3_GAME/USRDIR/EBOOT.BIN", self }, { "PS3_GAME/USRDIR/XX", Bytes(5000, 1) }, { "PS3_GAME/USRDIR/XY", Bytes(5000, 2) },
+                                           { "PS3_GAME/USRDIR/LIB/A.BIN", Bytes(100, 3) }, { "PS3_GAME/USRDIR/LIC.RAP", rap } };
+        const Bytes fine = MakeDisc(some, false);
+        const size_t x = EntryOf(fine, "XX;1"), y = EntryOf(fine, "XY;1"), lib = EntryOf(fine, "LIB"), usrdir = EntryOf(fine, "USRDIR");
+        const auto with = [&](const std::string& name, const std::function<void(Bytes&)>& change) {
+            Bytes b = fine;
+            change(b);
+            return Install(Write(root / "lists" / (name + ".iso"), b));
+        };
+        i = with("fine", [](Bytes&) {});
+        CHECK(Good(i, elf.file) && fs::exists(i.to / "folder" / "PS3_GAME" / "USRDIR" / "XX") && !Holds(i.to, rap));   // (a licence isn't taken from here either)
+        CHECK(Failed(with("up", [&](Bytes& b) { b[x + 33] = '.', b[x + 34] = '.'; }), says));
+        CHECK(Failed(with("letters", [&](Bytes& b) { b[x + 33] = 0xFF; }), says));                         // (not UTF-8)
+        CHECK(Failed(with("letters 2", [&](Bytes& b) { b[x + 33] = 0xC3; }), says));
+        CHECK(Failed(with("twice", [&](Bytes& b) { b[y + 34] = 'X'; }), says));
+        CHECK(Failed(with("case", [&](Bytes& b) { b[y + 33] = 'x', b[y + 34] = 'x'; }), says));            // (one file for Windows)
+        CHECK(Failed(with("behind the end", [&](Bytes& b) { PutLe(b, x + 2, (uint32_t)(b.size() / 2048) - 1); }), says));
+        CHECK(Failed(with("in a circle", [&](Bytes& b) { std::copy(&b[usrdir + 2], &b[usrdir + 10], &b[lib + 2]); }), says));
+        // many names for the same bytes: more than the image has
+        std::vector<OnDisc> many = { { "PS3_GAME/USRDIR/EBOOT.BIN", self } };
+        const Bytes one(300000, 5);
+        for (int n = 0; n < 30; n++) many.push_back({ "PS3_GAME/USRDIR/F" + std::to_string(n), one });
+        CHECK(Failed(Install(Write(root / "lists" / "many.iso", MakeDisc(many, false, "", "F"))), says));
+#ifndef _WIN32
+        // folders whose lists lie over each other, and are longer than all of a disc's
+        std::error_code ec;
+        Bytes vast = fine;
+        PutLe(vast, lib + 10, 40u << 20), PutLe(vast, usrdir + 10, 40u << 20);
+        const fs::path sparse = Write(root / "lists" / "vast.iso", vast);
+        fs::resize_file(sparse, 60ull << 20, ec);
+        CHECK(!ec && Failed(Install(sparse), says));
+#endif
     }
     NoKeys();
 #else
