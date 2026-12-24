@@ -124,6 +124,10 @@ Discs and programs that come as one `.psexe` or `.ps-exe` file. So far RecompArc
 homebrew here, so a bought game may not start or may stop. No BIOS is needed: RecompArch has its own version of the
 console's system. The first memory card is kept in the game's `saves/` folder; the second slot is empty.
 
+For a game of several discs, put them beside each other with the number in brackets in their names: `Game (Disc 1).cue`,
+`Game (Disc 2).cue`. They are installed together. Changing the disc while a game runs isn't possible yet.
+A homebrew disc without the PlayStation's licence text starts, but can't read more files from the disc, just as in a real console.
+
 ## The red and green rows in Settings
 
 You'll see key file rows in two places: the **Key files** window (first start, or **Options >
