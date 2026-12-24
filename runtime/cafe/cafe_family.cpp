@@ -31,6 +31,7 @@
 #include "cafe_loader.h"
 #include "cafe_pad.h"
 #include "cafe_screen.h"
+#include "cafe_sound.h"
 #include "cafe_unfinished.h"
 
 namespace fs = std::filesystem;
@@ -174,8 +175,18 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* error, size_t err
     game->setup.content = PathToUtf8(image.parent_path() / "content");
     game->setup.save = PathToUtf8(PathFromUtf8(saves) / "wiiu" / "save");
     game->setup.card = PathToUtf8(PathFromUtf8(saves) / "wiiu" / "sdcard");
+    char cache[4096];
+    if (host->path(host, RA_PATH_CACHE, cache, sizeof cache) == RA_OK) game->setup.cache = PathToUtf8(PathFromUtf8(cache) / "wiiu" / "graphics");
+    else game->setup.cache = PathToUtf8(image.parent_path() / "cache");
     game->setup.tell = [host](const std::string& title, const std::string& text) { host->notice(host, RA_NOTICE_WARNING, title.c_str(), text.c_str()); };
     s_game = game.get();
+    // The television's sound goes to the host, which measures it and plays it (muted in tests). The GamePad's
+    // speaker is left out until the host has a second output (family.h; it comes with several screens).
+    cafe::SetSoundSink([host](int device, const int16_t* samples, uint32_t frames, uint32_t channels) {
+        if (device != cafe::kTelevision || !host->audio_push) return;
+        const RaAudioBlock block{ sizeof(RaAudioBlock), RA_SAMPLES_S16, samples, frames, channels, 48000 };
+        host->audio_push(host, &block);
+    });
     game->setup.threads.sideBySide = Setting("wiiu.cores") == "side";
     game->setup.threads = cafe::SettingsFromEnvironment(game->setup.threads);
     return game.release();

@@ -9,6 +9,7 @@
 #include "retro_mesen/nes_settings.h"
 #include "retro_sega/md_settings.h"
 #include "ps1/ps1_family_settings.h"
+#include "nds/nds_settings.h"
 
 #include <algorithm>
 #include <cctype>
@@ -26,6 +27,7 @@ const FamilySettingsTable kTables[] = {
     { "nes", "nes", "NES", kRaNesSettings, RA_NES_SETTING_COUNT },
     { "md", "md", "Genesis", kRaMdSettings, RA_MD_SETTING_COUNT },
     { "ps1", "ps1", "PlayStation", kRaPs1Settings, RA_PS1_SETTING_COUNT },
+    { "nds", "nds", "Nintendo DS", kNdsSettings, (uint32_t)(sizeof(kNdsSettings) / sizeof(kNdsSettings[0])) },
 };
 
 std::string Lower(std::string s)

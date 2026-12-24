@@ -1,0 +1,139 @@
+RecompArch patch to xboxrecomp 0.18.0 (github.com/sp00nznet/xboxrecomp, MIT), applied by
+cores/xbox/CMakeLists.txt. Lets the host's own kernel functions (patch 0050) know which guest
+addresses they may touch. xbox_GuestViewLeft says how far the mapping goes that shows memory at an
+address: RAM, a mirror of it, the contiguous window or the tiled aperture. The three places that
+change a page's protection for the title (MmSetAddressProtect, NtProtectVirtualMemory, and the
+contiguous allocator, which makes its pages writable) go through xbox_GuestProtect, which calls
+VirtualProtect as before and tells the host, so that it doesn't read a page the title has forbidden.
+Nothing changes in what the title sees.
+
+diff --git a/src/kernel/kernel_bridge.c b/src/kernel/kernel_bridge.c
+index 89349dd..b81457c 100644
+--- a/src/kernel/kernel_bridge.c
++++ b/src/kernel/kernel_bridge.c
+@@ -8972,9 +8972,9 @@ static void bridge_NtProtectVirtualMemory(void)
+     uint32_t old_ptr  = STACK_ARG(3);
+     uint32_t base_va = base_ptr ? BRIDGE_MEM32(base_ptr) : 0;
+     uint32_t size    = size_ptr ? BRIDGE_MEM32(size_ptr) : 0;
+-    DWORD old = 0;
++    unsigned long old = 0;
+ 
+-    if (VirtualProtect(XBOX_TO_NATIVE(base_va), size, (DWORD)new_prot, &old)) {
++    if (xbox_GuestProtect(XBOX_TO_NATIVE(base_va), size, new_prot, &old)) {
+         if (old_ptr)
+             BRIDGE_MEM32(old_ptr) = (uint32_t)old;
+         g_eax = 0;  /* STATUS_SUCCESS */
+diff --git a/src/kernel/kernel_memory.c b/src/kernel/kernel_memory.c
+index 61f352c..ea535b9 100644
+--- a/src/kernel/kernel_memory.c
++++ b/src/kernel/kernel_memory.c
+@@ -208,8 +208,7 @@ ULONG __stdcall xbox_MmQueryAddressProtect(PVOID VirtualAddress)
+ 
+ VOID __stdcall xbox_MmSetAddressProtect(PVOID BaseAddress, ULONG NumberOfBytes, ULONG NewProtect)
+ {
+-    DWORD old_protect;
+-    VirtualProtect(BaseAddress, NumberOfBytes, xbox_protect_to_win32(NewProtect), &old_protect);
++    xbox_GuestProtect(BaseAddress, NumberOfBytes, xbox_protect_to_win32(NewProtect), NULL);
+     XBOX_TRACE(XBOX_LOG_MEM, "MmSetAddressProtect(%p, %u, 0x%X)", BaseAddress, NumberOfBytes, NewProtect);
+ }
+ 
+diff --git a/src/kernel/xbox_memory_layout.c b/src/kernel/xbox_memory_layout.c
+index 2bf9751..2fe296d 100644
+--- a/src/kernel/xbox_memory_layout.c
++++ b/src/kernel/xbox_memory_layout.c
+@@ -411,6 +411,55 @@ static size_t xbox_TiledApertureSize(void)
+     return g_memory_size < max ? g_memory_size : max;
+ }
+ 
++/* For the host's own kernel functions; see xbox_memory_layout.h. */
++uint32_t xbox_GuestViewLeft(uint32_t xbox_va)
++{
++    uint64_t end = 0;
++    size_t view;
++
++    if (!g_memory_size)
++        return 0;
++    if (xbox_va >= XBOX_TILED_BASE) {
++        size_t tiled = xbox_TiledApertureSize();
++        if (tiled > XBOX_CONTIG_SIZE)
++            tiled = XBOX_CONTIG_SIZE;
++        if (g_tiled_view)
++            end = (uint64_t)XBOX_TILED_BASE + tiled;
++    } else if (xbox_va >= XBOX_CONTIG_BASE && xbox_va - XBOX_CONTIG_BASE < XBOX_CONTIG_SIZE) {
++        if (g_contig_memory == (void *)(uintptr_t)(XBOX_CONTIG_BASE + g_memory_offset))
++            end = (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE;
++    } else {
++        view = xbox_va / g_memory_size;   /* 0: RAM itself; m: mirror m - 1 */
++        if (view == 0 || (view <= XBOX_NUM_MIRRORS && g_mirror_views[view - 1]))
++            end = (uint64_t)(view + 1) * g_memory_size;
++    }
++    return end > xbox_va ? (uint32_t)(end - xbox_va) : 0;
++}
++
++static xbox_protect_watch_t g_protect_watch = NULL;
++
++void xbox_SetProtectWatch(xbox_protect_watch_t watch)
++{
++    g_protect_watch = watch;
++}
++
++int xbox_GuestProtect(void *native, size_t size, unsigned long protect, unsigned long *old_protect)
++{
++    uint64_t va = (uint64_t)((intptr_t)native - g_memory_offset);
++    DWORD old = 0;
++    int told = g_protect_watch && native && size && va + size <= 0x100000000ULL;
++    int ok;
++
++    if (told)
++        g_protect_watch((uint32_t)va, (uint32_t)size, protect, 0);
++    ok = VirtualProtect(native, size, (DWORD)protect, &old) != 0;
++    if (told)
++        g_protect_watch((uint32_t)va, (uint32_t)size, protect, ok ? 1 : -1);
++    if (old_protect)
++        *old_protect = old;
++    return ok;
++}
++
+ static HANDLE g_nv2a_ack_thread = NULL;
+ static volatile LONG g_nv2a_ack_stop = 0;
+ 
+@@ -4254,9 +4303,8 @@ uint32_t xbox_ContiguousAllocEx(uint32_t size, uint32_t alignment,
+     /* Freed pages keep any protection the title gave them (MmSetAddressProtect):
+      * make them writable before zeroing. Callers then apply what they asked for. */
+     if (result) {
+-        DWORD old;
+-        VirtualProtect((void *)((uintptr_t)result + g_memory_offset),
+-                       (size_t)n * CONTIG_PAGE, PAGE_READWRITE, &old);
++        xbox_GuestProtect((void *)((uintptr_t)result + g_memory_offset),
++                          (size_t)n * CONTIG_PAGE, PAGE_READWRITE, NULL);
+         memset((void *)((uintptr_t)result + g_memory_offset), 0,
+                (size_t)n * CONTIG_PAGE);
+     }
+diff --git a/src/kernel/xbox_memory_layout.h b/src/kernel/xbox_memory_layout.h
+index ff15de8..9317d58 100644
+--- a/src/kernel/xbox_memory_layout.h
++++ b/src/kernel/xbox_memory_layout.h
+@@ -533,6 +533,23 @@ extern RECOMP_TLS uint32_t g_fs_base;
+  */
+ uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment);
+ 
++/**
++ * For the host's own kernel functions, which turn a guest address into a host pointer. How many bytes
++ * from xbox_va to the end of the mapping that shows memory there: RAM, one of its mirrors, the
++ * contiguous window or the tiled aperture; 0 where none is. Only numbers are compared: no lock, no
++ * system call. Protection isn't looked at, see xbox_GuestProtect.
++ */
++uint32_t xbox_GuestViewLeft(uint32_t xbox_va);
++
++/**
++ * VirtualProtect on guest memory: the one way the kernel functions change a page's protection.
++ * `watch` (xbox_SetProtectWatch) is told what happens to it: done 0 before the change, then 1, or -1
++ * if the system refused it.
++ */
++int  xbox_GuestProtect(void *native, size_t size, unsigned long protect, unsigned long *old_protect);
++typedef void (*xbox_protect_watch_t)(uint32_t xbox_va, uint32_t bytes, unsigned long protect, int done);
++void xbox_SetProtectWatch(xbox_protect_watch_t watch);
++
+ /**
+  * Free a block from the Xbox heap. Currently a no-op (bump allocator).
+  */

@@ -4,6 +4,7 @@
 // at once, saves, damaged files, and the console family driven by a made-up host. No game is used.
 #include "nds/nds_console.h"
 #include "nds/nds_family.h"
+#include "nds/nds_game_library.h"
 #include "nds/nds_save.h"
 
 #include <algorithm>
@@ -48,10 +49,9 @@ static void Put(std::vector<uint8_t>& d, size_t at, uint32_t v)
 }
 
 // A game file around a program, as make_programs.py's rom()
-static std::vector<uint8_t> MakeRom(const char* name, uint32_t place = 0, uint32_t leastSize = 0)
+static std::vector<uint8_t> MakeRom(const Program& p, uint32_t place = 0, uint32_t leastSize = 0)
 {
-    const Program& p = *std::find_if(std::begin(kPrograms), std::end(kPrograms), [&](const Program& q) { return !std::strcmp(q.name, name); });
-    const bool game = !std::strcmp(name, "save");   // (only a cartridge game has save memory)
+    const bool game = !std::strcmp(p.name, "save");   // (only a cartridge game has save memory)
     const uint32_t at9 = place ? place : game ? 0x4000 : 0x200, start = game ? 0x800 : 0;
     const uint32_t size9 = std::max(leastSize, start + (uint32_t)p.words9 * 4), size7 = (uint32_t)p.words7 * 4, at7 = (at9 + size9 + 511) & ~511u;
     std::vector<uint8_t> d(0x20000);
@@ -64,6 +64,10 @@ static std::vector<uint8_t> MakeRom(const char* name, uint32_t place = 0, uint32
     for (size_t i = 0; i < p.words9; i++) Put(d, at9 + start + i * 4, p.arm9[i]);
     for (size_t i = 0; i < p.words7; i++) Put(d, at7 + i * 4, p.arm7[i]);
     return d;
+}
+static std::vector<uint8_t> MakeRom(const char* name, uint32_t place = 0, uint32_t leastSize = 0)
+{
+    return MakeRom(*std::find_if(std::begin(kPrograms), std::end(kPrograms), [&](const Program& q) { return !std::strcmp(q.name, name); }), place, leastSize);
 }
 
 static std::unique_ptr<NdsConsole> Start(const char* name, const std::vector<uint8_t>& save = {})
@@ -254,6 +258,86 @@ static void SameEveryTime()
     CHECK(RunUntilDone(*c) && Result(*c, 0) == kCpuAnswers[0], "after a reset");
 }
 
+#ifdef RECOMPARCH_NDS_TEST_CODE
+#include "nds_test_code.inc"
+// Each program's code compiled ahead of time (make_code.py, tools/nds_recomp.py) beside the same program interpreted:
+// memory, both pictures and the sound must be equal after every picture, and nearly all of it must really run compiled
+static int FirstDifference(NdsConsole& a, NdsConsole& b, int pictures)   // 0: none
+{
+    for (int i = 1; i <= pictures; i++)
+    {
+        NdsConsole::Input in;
+        in.buttons = (i / 7) & 0xF;
+        in.touching = i % 5 == 0;
+        in.touchX = i, in.touchY = i / 2;
+        a.Run(in);
+        b.Run(in);
+        size_t n, m;
+        const int16_t *x = a.Sound(n), *y = b.Sound(m);
+        if (a.MemoryHash() != b.MemoryHash() || n != m || std::memcmp(x, y, n * 4) ||
+            std::memcmp(a.Picture(), b.Picture(), NdsConsole::kWidth * NdsConsole::kHeight * 4))
+            return i;
+    }
+    return 0;
+}
+
+static void CompiledCode()
+{
+    std::string error;
+    for (const TestCode& t : kTestCode)
+    {
+        const auto rom = t.own ? MakeRom(*t.own) : MakeRom(t.name);
+        auto a = NdsConsole::Open(rom, {}, {}, error), b = NdsConsole::Open(rom, {}, {}, error, {}, 0, t.module);
+        CHECK(a && b, "%s: %s", t.name, error.c_str());
+        if (!a || !b) continue;
+        const int differs = FirstDifference(*a, *b, 90);
+        CHECK(!differs, "%s: compiled and interpreted differ after picture %d", t.name, differs);
+        if (!std::strcmp(t.name, "moves")) CHECK(RunUntilDone(*b) && Result(*b, 0) == kMovesAnswer, "moves, compiled: %08x", Result(*b, 0));
+        const auto counts = b->Counts();
+        for (int p = 0; p < 2; p++)
+        {
+            const double all = (double)(counts.compiled[p] + counts.interpreted[p]);
+            CHECK(all > 0 && counts.compiled[p] >= t.most * all, "%s: ARM%d ran %.1f%% compiled", t.name, p ? 7 : 9, all ? 100 * counts.compiled[p] / all : 0.0);
+        }
+        CHECK(a->Counts().compiled[0] + a->Counts().compiled[1] == 0, "%s: compiled code without any", t.name);
+    }
+    // Another program's code: functions at the same addresses, made from other bytes. They may never run
+    const auto rom = MakeRom("pic2d");
+    auto a = NdsConsole::Open(rom, {}, {}, error), b = NdsConsole::Open(rom, {}, {}, error, {}, 0, kTestCode[0].module);
+    CHECK(a && b && !std::strcmp(kTestCode[0].name, "cpu"), "pic2d with cpu's code: %s", error.c_str());
+    if (a && b)
+    {
+        const int differs = FirstDifference(*a, *b, 60);
+        CHECK(!differs, "pic2d with cpu's code differs after picture %d", differs);
+    }
+}
+
+// A game's code as the player's PC builds it (tools/build_rom_code.py --core core_nds: no C++ library, melonDS's
+// objects through runtime/nds/library/nds_view.h), loaded as the family loads it: only when one is named,
+// RECOMP_NDS_TEST_LIBRARY=<library> RECOMP_NDS_TEST_ROM=<the .nds it was built from>
+static void GameLibrary()
+{
+    const char* library = std::getenv("RECOMP_NDS_TEST_LIBRARY");
+    const char* file = std::getenv("RECOMP_NDS_TEST_ROM");
+    if (!library || !file) return;
+    std::ifstream in(file, std::ios::binary);
+    const std::vector<uint8_t> rom{ std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>() };
+    std::string error;
+    const auto lib = NdsGameLibrary::Load(library, error);
+    CHECK(lib && !rom.empty(), "%s (%s)", error.c_str(), file);
+    if (!lib || rom.empty()) return;
+    auto a = NdsConsole::Open(rom, {}, {}, error), b = NdsConsole::Open(rom, {}, {}, error, {}, 0, lib->Module());
+    CHECK(a && b, "%s", error.c_str());
+    if (!a || !b) return;
+    const int differs = FirstDifference(*a, *b, 120);
+    const auto counts = b->Counts();
+    std::printf("  game library: 120 pictures, %s; ARM9 %llu, ARM7 %llu instructions compiled\n", differs ? "DIFFERENT" : "the same",
+                (unsigned long long)counts.compiled[0], (unsigned long long)counts.compiled[1]);
+    CHECK(!differs, "the library's code and the interpreter differ after picture %d", differs);
+    CHECK(counts.compiled[0] + counts.compiled[1] > 0, "nothing of the library's code ran");
+}
+#endif
+
 static void Saves()
 {
     auto c = Start("save");
@@ -379,6 +463,7 @@ struct Host
     std::mutex lock;
     fs::path folder;
     int pictures = 0, soundFrames = 0, warnings = 0, infos = 0;
+    std::atomic<int> lateLines{ 0 };  // melonDS's lines after the games were over
     bool shapeOk = true;
     uint32_t upper = 0, lower = 0;   // the last picture's first pixel on each screen
     std::atomic<uint32_t> buttons{ 0 };
@@ -743,7 +828,26 @@ static void Family(const fs::path& folder)
         CHECK(Shown(host.lower) == Shown(direct->Picture()[256 * 192]) && (Shown(host.lower) != 0) == lowerHalf, "the finger shows %04x", Shown(host.lower));
     }
     CHECK(host.warnings == 0, "%d notices", host.warnings);
+    // Once its games are over, melonDS's lines don't go to the host any more: it may have let its table go.
+    // (They did: the next part's consoles called this host's log after Family() had returned, which jumped
+    // into the old stack on Windows.)
+    host.table.log = [](const RaHost*, RaLogLevel, const char*, const char*) { s_host->lateLines++; };
+    {
+        auto late = Start("input");
+        CHECK(late && host.lateLines == 0, "%d lines of melonDS reached the host after its games were over", host.lateLines.load());
+    }
     s_host = nullptr;   // (the games are left as they are: a family has no close, the program ends)
+}
+
+// view_test.cpp: melonDS's objects as a game's library sees them
+std::string NdsViewCheck();
+bool NdsViewWrite(const fs::path& file);
+fs::path NdsViewFile();
+
+static void LibraryView()
+{
+    const std::string wrong = NdsViewCheck();
+    CHECK(wrong.empty(), "%s", wrong.c_str());
 }
 
 // A folder of this run's own under `base`: a new name each time, made with create_directory, which
@@ -802,6 +906,14 @@ static void RunFolders(const fs::path& base)
 
 int main(int argc, char** argv)
 {
+    // --write-view [file]: the view of this target, into the repository unless a file is named
+    if (argc > 1 && !std::strcmp(argv[1], "--write-view"))
+    {
+        const fs::path file = argc > 2 ? fs::path(argv[2]) : NdsViewFile();
+        const bool ok = NdsViewWrite(file);
+        std::printf("%s %s\n", ok ? "written:" : "can't write", file.string().c_str());
+        return ok ? 0 : 1;
+    }
     const fs::path base = argc > 1 ? fs::path(argv[1]) : fs::temp_directory_path();
     const fs::path folder = NewRunFolder(base);
     if (folder.empty())
@@ -814,10 +926,14 @@ int main(int argc, char** argv)
         { "run folders", [&] { RunFolders(base); } },
         { "answers", Answers }, { "pictures", Pictures }, { "buttons and touch", ButtonsAndTouch }, { "sound", SoundTone },
         { "same every time", SameEveryTime }, { "saves", Saves }, { "save chip", SaveChip }, { "save sizes", SaveSizes }, { "bad files", BadFiles },
-        { "family", [&] { Family(folder); } },
+        { "family", [&] { Family(folder); } }, { "library view", LibraryView },
+#ifdef RECOMPARCH_NDS_TEST_CODE
+        { "compiled code", CompiledCode }, { "game library", GameLibrary },
+#endif
     };
     for (const auto& [name, part] : parts)
     {
+        if (argc > 2 && std::strcmp(argv[2], name)) continue;   // (recomparch_nds_test <folder> "<part>": that part alone)
         const int before = s_failed;
         const auto t = std::chrono::steady_clock::now();
         part();

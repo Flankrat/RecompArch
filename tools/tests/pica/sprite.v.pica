@@ -1,0 +1,22 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; Test shader for tools/n3ds/pica_shader.py, written from scratch for RecompArch: a flat rectangle. v0.xy says
+; which corner (0 or 1 each way), rect holds left, top, width and height, v1.x blends between two tints, and
+; the picture is turned upside down. No branches: one straight run to the end.
+.fvec rect, tint[2]
+.constf depth(0.5, 1.0, 3.0, 7.0)
+.out place position
+.out shade color
+.out picture texcoord0
+
+.proc main
+	mul r3.xy, rect.zwzw, v0.xyxy
+	add r3.xy, rect.xyxy, r3.xyxy
+	mov r3.zw, depth.xyxy
+	mov place, r3
+	mov r4, tint[0]
+	add r4, tint[1], -r4
+	mad shade, r4, v1.xxxx, tint[0]
+	mov picture.x, v0.xxxx
+	add picture.y, depth.yyyy, -v0.yyyy
+	end
+.end

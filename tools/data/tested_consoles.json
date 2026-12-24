@@ -1,0 +1,18 @@
+{
+    "_comment": "Written by tools/tested_games.py --consoles: do not edit. What our tests say of each console as a whole (plays / runs / problem), which its next results are compared with.",
+    "consoles": {
+        "dc": "runs",
+        "gb": "runs",
+        "gba": "runs",
+        "gbc": "runs",
+        "md": "runs",
+        "n3ds": "runs",
+        "nds": "runs",
+        "nes": "runs",
+        "ps3": "runs",
+        "psp": "runs",
+        "saturn": "runs",
+        "snes": "runs",
+        "wiiu": "runs"
+    }
+}

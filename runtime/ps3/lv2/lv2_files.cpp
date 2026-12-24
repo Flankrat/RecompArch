@@ -83,6 +83,16 @@ fs::path Path(uint32_t address, bool* folder_itself = nullptr)
     return p;
 }
 
+} // namespace
+
+fs::path Files_OnThePc(const std::string& console_path)
+{
+    bool itself;
+    return OnThePc(console_path, itself);
+}
+
+namespace
+{
 uint32_t ErrorOf(const std::error_code& e)
 {
     if (e == std::errc::no_such_file_or_directory) return kNoSuchFile;

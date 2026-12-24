@@ -214,7 +214,10 @@ def emit(insn, ctx):
     # What looks at the clock, or at vector unit 0 (which is brought up to it), needs the exact time: the
     # block has charged instructions that haven't run yet. They are given back meanwhile.
     before, after = (f"MIPS_CYCLES(s, -{ctx.left}); ", f" MIPS_CYCLES(s, {ctx.left});") if ctx.left else ("", "")
-    if insn.op == "mfc0":
+    # Loads and stores may reach a hardware register (a program that waits for the picture's pause reads CSR in a loop): they too
+    # happen at their own time, as in the interpreter, not at the end of the block (gsKit's vsync example drew other pictures).
+    # Which ones: every row of the table that accesses memory and can't trap (lqc2 and sqc2 can, and get the time with the traps).
+    if insn.op == "mfc0" or (insn.row.mem and not insn.row.traps):
         return [before + call + after]
     if insn.flow not in ("trap", "eret") and not insn.row.traps:
         return [call]
@@ -225,7 +228,10 @@ def emit(insn, ctx):
 
 
 def _condition(insn, ctx):
-    if insn.word >> 26 == 0x12:   # (bc2f and friends ask whether vector unit 1 runs)
+    # Conditions that look at the rest of the machine are asked at the branch's own time, as the interpreter does, not
+    # after its slot is charged: bc2f and friends ask whether vector unit 1 runs, bc0f and friends whether the transfers
+    # named in D_PCR are done (D_STAT). gsKit's vsync example waits for its transfers with bc0t and saw them one cycle late.
+    if insn.word >> 26 in (0x10, 0x12):
         return f"EeOnTime<ee::op_{insn.op}>(*s, 0x{insn.word:08X}u, {ctx.left})"
     return _call(insn)
 
