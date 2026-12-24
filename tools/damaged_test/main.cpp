@@ -229,6 +229,15 @@ static void TestLibrary()
     Library_SetFolders({ dir }, true);
     CHECK(Library_Folders() == std::vector<fs::path>{ dir });
     CHECK(scan().size() == 1 && s_opened == 0);   // (known from the first scan)
+    // what was no game is asked about again, and a list of tracks always: a version that plays more, a track file that came meanwhile
+    {
+        const fs::path unknown = dir / "Unknown.iso";
+        WriteHostFile(unknown, "");   // (Install_GameId above: the first six letters)
+        CHECK(scan().size() == 1 && s_opened == 1 && Library_Unknown() == std::vector<fs::path>{ unknown });
+        CHECK(scan().size() == 1 && s_opened == 1);
+        fs::remove(unknown);
+        CHECK(scan().size() == 1 && s_opened == 0);
+    }
     // an image that ended the program while it was read stays closed
     std::string reading = PathShown(image);
 #ifdef _WIN32

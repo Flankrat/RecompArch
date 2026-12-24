@@ -29,6 +29,7 @@ struct RomSet
     std::string main;            // the one the family opens
     std::vector<std::string> discs;
     std::vector<uint8_t> program;
+    std::string note;            // the player should know, though it can be installed: "disc 3 of 3 is missing ..."
     uint64_t Bytes() const
     {
         uint64_t n = program.size();
