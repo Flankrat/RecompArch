@@ -562,6 +562,8 @@ void OfferGameReport(State& st, std::chrono::system_clock::time_point started)
 void ShowRefused(State& st)
 {
     st.refused[HubGame_Data()] = HubGame_Refused();
+    // (Stop, another game, Play while this one was still opening: that game starts now, and this one's page keeps the reason)
+    if (st.data != HubGame_Data() && HubGame_PlayWaits()) return;
     // (no switching while a check or build of the chosen game runs, as in the list: its result would
     // land on this one. The status bar says it didn't start.)
     if (st.data != HubGame_Data() && (st.verifying || BuildingShown(st))) return;
@@ -3704,6 +3706,19 @@ void DrawStatusBar(State& st)
         ImGui::TextDisabled("  |");
         ImGui::SameLine();
     }
+    // the last game hung and was ended by force: said until the player has seen it, also while the next one plays
+    if (!HubGame_Forced().empty())
+    {
+        std::string title = HubGame_Forced().filename().string();
+        for (const GameListEntry& e : st.list)
+            if (!e.data.empty() && e.data == HubGame_Forced()) title = e.title;
+        ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.30f, 1), "%s didn't answer, so it was ended. What it hadn't saved is lost.", title.c_str());
+        ImGui::SameLine();
+        if (ImGui::SmallButton("OK##forced")) HubGame_ForcedSeen();
+        ImGui::SameLine();
+        ImGui::TextDisabled("  |");
+        ImGui::SameLine();
+    }
     if (kGameCount > 1)
     {
         int installed = 0, ready = 0;
@@ -3824,6 +3839,40 @@ void DrawStatusBar(State& st)
     SettingsUI_DrawVersion();   // (on the same line, at the right)
 }
 }   // namespace
+
+// The hub closes and waits for its game to save: one picture that says so, in place of the last one of the hub, which no longer takes
+// a click. Drawn once and then left there, so that nothing more waits for the desktop. False: not now, ask again
+bool DrawClosing()
+{
+    if (!s_backBufferRTV || !s_windowSwapChain) return true;
+#ifdef _WIN32
+    if (s_frameWait && !UiWait(s_frameWait, 20)) return false;   // (Present would wait for the desktop to take a picture)
+#endif
+    ImGui_ImplDX11_NewFrame();
+    UiBackend_NewFrame();
+    ImGui::NewFrame();
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->Pos);
+    ImGui::SetNextWindowSize(vp->Size);
+    ImGui::SetNextWindowViewport(vp->ID);
+    ImGui::Begin("closing", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+    const char* text = "The game saves and ends. This window closes by itself after that.";
+    const ImVec2 size = ImGui::CalcTextSize(text), room = ImGui::GetWindowSize();
+    ImGui::SetCursorPos(ImVec2(std::max(0.0f, (room.x - size.x) / 2), std::max(0.0f, (room.y - size.y) / 2)));
+    ImGui::TextUnformatted(text);
+    ImGui::End();
+    ImGui::Render();
+    const float clear[4] = { 0.035f, 0.04f, 0.05f, 1.0f };
+    s_deviceContext->OMSetRenderTargets(1, &s_backBufferRTV, nullptr);
+    s_deviceContext->ClearRenderTargetView(s_backBufferRTV, clear);
+    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+    if (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable) ImGui::UpdatePlatformWindows();   // (the hub's other windows close)
+    // (test aid, as in the loop: what the player sees)
+    if (const char* base = getenv("RECOMP_UI_HUBTEST_SHOT")) UI_SaveBoundTarget(s_graphicsDevice, s_deviceContext, (std::string(base) + "closing.bmp").c_str());
+    s_windowSwapChain->Present(0, 0);
+    LOG_INFO("launcher: closing; the window says that the game saves");
+    return true;
+}
 
 // Launcher_Run (main.cpp) shows the launcher until the player leaves it. True means: start the
 // game now, from the install dataDir names; false: the player quit.
@@ -4088,8 +4137,8 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             if (UiRom()) Check(st);   // (it may have noted code to build in: cpu/rom_build.h)
             // started by --play: closed with the game, unless it wrote a crash report (the
             // hub stays open with it, for the player to send or not) or didn't start (its page says
-            // why), or Play waits already
-            if (HubGame_ClosesHub(s_quitWhenGameEnds, st.reportsOpen || refused, play)) s_quit = true;
+            // why) or was ended by force (the status bar says so), or Play waits already
+            if (HubGame_ClosesHub(s_quitWhenGameEnds, st.reportsOpen || refused || !HubGame_Forced().empty(), play)) s_quit = true;
             s_quitWhenGameEnds = false;
         }
         // --play: the game chosen by --data, once the hub has read it (Rescan, before the loop)
@@ -4505,10 +4554,13 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     }
     HubGame_Stop();   // (closing the hub stops the game it plays, as Dolphin's does)
     // (it saves first; the window goes on answering Windows meanwhile, or it would count as hung)
-    while (HubGame_Running() && !HubGame_WontEnd())
+    bool told = false;
+    for (const uint64_t from = Platform_TickMs(); HubGame_Running() && !HubGame_WontEnd();)
     {
         UiWindow_KeepResponding();
         HubGame_Poll();
+        // (only when it takes a moment: a game that ends at once needs no words)
+        if (!told && HubGame_Running() && Platform_TickMs() - from > 400) told = DrawClosing();
         Platform_SleepMs(20);
     }
 
