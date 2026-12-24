@@ -386,6 +386,7 @@ if(WIN32 OR LINUX)
     # encrypted games of the library consoles, made readable while they are installed (runtime/install/locked_games.h). Each console's
     # module says what a file is in every build; the decryption itself is only in one with RECOMP_PLAYER_KEYS
     target_sources(recomp_installer PRIVATE runtime/install/locked_games.cpp runtime/install/game_licence.cpp runtime/install/ps3_plain.cpp
+                                            runtime/install/ps3_package.cpp
                                             runtime/install/vita_plain.cpp runtime/install/wiiu_plain.cpp runtime/install/wiiu_plain_key.cpp
                                             runtime/install/n3ds_plain.cpp runtime/n3ds/loader/n3ds_program.cpp
                                             runtime/install/psp_plain.cpp runtime/install/psp_npdrm/npdrm.cpp)

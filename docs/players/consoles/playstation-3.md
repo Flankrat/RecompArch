@@ -5,8 +5,8 @@ means free programs that people wrote for the console themselves.
 
 ## What you need
 
-- A homebrew program as a readable program file that ends in `.elf`, or one in a `.self` that isn't encrypted. Many are
-  only offered as `.pkg`; those can't be installed.
+- A homebrew program as a readable program file that ends in `.elf`, or one in a `.self` that isn't encrypted, or in a
+  package (`.pkg`). Some packages are encrypted as the store's are; those need your key file.
 - Nothing from a console: no firmware, and for homebrew no key file. RecompArch has its own version of the console's system.
 - A graphics card with Vulkan. Without one the PC's processor draws, which is very slow.
 

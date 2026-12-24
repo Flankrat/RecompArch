@@ -6,6 +6,10 @@
 std::vector<std::string> RomSet_DiscEndings() { return {}; }
 bool RomSet_IsDisc(const std::filesystem::path&) { return false; }
 bool RomSet_ReadDisc(const std::filesystem::path&, RomInfo&, RomSet*, std::string& error) { return error = "this app can't read such discs yet", false; }
+bool RomSet_ReadOpenedDisc(const RomConsole&, DiscSource&, const std::filesystem::path&, const RomDisc&, RomInfo&, RomSet*, std::string& error)
+{
+    return error = "this app can't read such discs yet", false;
+}
 bool RomSet_ReadFolder(const RomConsole&, const std::filesystem::path&, int, uint32_t, const std::string&, RomInfo&, RomSet*, std::string& error)
 {
     return error = "this app can't install game folders yet", false;
@@ -328,6 +332,27 @@ bool RomSet_ReadDisc(const fs::path& file, RomInfo& out, RomSet* set, std::strin
         set->note = std::format("{} has {} discs, and only {} of them {} here (missing: {}). It can be played up to there. For the rest, put the other discs "
                                 "beside the first one, under the same name but for the number, and install the game again; its saves stay.",
                                 out.title, first->disc.count, discs.size(), discs.size() == 1 ? "is" : "are", missing);
+    return true;
+}
+
+bool RomSet_ReadOpenedDisc(const RomConsole& console, DiscSource& disc, const fs::path& file, const RomDisc& what, RomInfo& out, RomSet* set, std::string& error)
+{
+    out = {};
+    if (set) *set = {};
+    std::string crc;
+    if (!Checksum(disc, what, crc, error)) return false;
+    out.console = &console;
+    out.id = console.idPrefix + crc;
+    Rom_NameOf(file, out);
+    if (out.title.empty()) out.title = what.title.empty() ? out.id : what.title;
+    if (!set) return true;
+    std::vector<fs::path> files = disc.files();
+    if (files.empty()) files = { file };
+    std::error_code ec;
+    for (const fs::path& f : files) set->files.push_back({ f, "image/" + Utf8(f.filename()), fs::file_size(f, ec) });
+    set->main = set->files.front().to;
+    set->discs = { set->main };
+    set->program = what.program;
     return true;
 }
 

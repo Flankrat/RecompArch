@@ -10,12 +10,14 @@
 // key file here either (a decrypted 3DS package, a PS3 folder with a resigned program), also with RECOMP_PLAYER_KEYS=OFF;
 // encrypted ones are none of ours then, and the console's own sentence says what they are (Rom_Instead).
 //
-//   PlayStation 3  EBOOT.BIN in its game's folder (USRDIR), a single .self, or the disc's .iso
+//   PlayStation 3  EBOOT.BIN in its game's folder (USRDIR), a single .self, the disc's .iso, or a package (.pkg)
 //   Vita           an encrypted .vpk, or eboot.bin in the game's folder (beside sce_sys)
 //   Wii U          .wud, .wux, or title.tmd in a title's folder
 //   3DS            .cia, or an encrypted .3ds, .cci or .cxi
-//   PSP            EBOOT.BIN, .prx or .pbp with an encrypted program. A game from the PlayStation Store (NPUMDIMG) is refused:
-//                  it holds a disc, which the PSP's row takes from nobody yet. Whoever adds that: only with the player's own
+//   PSP            EBOOT.BIN, .prx or .pbp with an encrypted program, or a disc (.iso, .cso, .chd) with one: the image is installed
+//                  unchanged and the readable program beside it, as for a readable disc (rom_sets.h). Other encrypted programs on the
+//                  disc stay as they are, and the player is told which. A game from the PlayStation Store (NPUMDIMG) is refused:
+//                  the disc in it is encrypted as a whole, which nothing here opens. Whoever adds that: only with the player's own
 //                  licence, after PspDrm_RifMatchesGame and PspDrm_KeyFromRif both succeed (psp_npdrm.h).
 #include "install.h"
 #include "rom_games.h"

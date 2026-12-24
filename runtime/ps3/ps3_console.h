@@ -30,7 +30,7 @@ inline const char* Ps3Instead(const uint8_t* first, size_t size)
     if (is(0, "SCE\0\0\0\0\2", 8) && size >= 10)
         return first[8] & 0x80 ? "a PlayStation 3 program in a wrapping (.self); it can be installed when it is called .self, or EBOOT.BIN as in its game's folder"
                                : "a locked PlayStation 3 program, as commercial games have it; a game is installed from its EBOOT.BIN, homebrew from its .elf file";
-    if (is(0, "\x7FPKG", 4) && is(6, "\0\1", 2)) return "a PlayStation 3 package (.pkg), which can't be installed yet; homebrew that ends in .elf can";
+    if (is(0, "\x7FPKG", 4) && is(6, "\0\1", 2)) return "a PlayStation 3 package (.pkg), which this version can't open";
     if (is(0x800, "PlayStation3", 12)) return "a PlayStation 3 disc, which this version can't read";
     return nullptr;
 }
@@ -38,7 +38,7 @@ inline const LibraryConsole kLibraryConsole_ps3 = {
     .rom = { .console = "ps3", .name = "PlayStation 3", .core = "core_ps3", .family = "ps3", .idPrefix = "PS3", .extensions = ".elf",
              .pads = 4, .color = { 0.25f, 0.27f, 0.32f }, .recognise = IsPs3, .unfinished = false, .starts = Ps3Start, .instead = Ps3Instead,
              .library = "recomparch_ps3" },
-    .files = "ELF, EBOOT.BIN in the game's folder, or a disc's ISO",
+    .files = "ELF, PKG, EBOOT.BIN in the game's folder, or a disc's ISO",
     .noSystemFiles = "None needed: RecompArch has its own version of the console's system.",
     .settings = kPs3Settings, .settingCount = uint32_t(std::size(kPs3Settings)),
     .needsKey = true, .key = PlayerKey::Ps3,

@@ -30,12 +30,18 @@ static bool IsPsp(const uint8_t* rom, size_t size, std::string& title)
     title.clear();
     return size >= 4 && !std::memcmp(rom, "\x7F" "ELF", 4);
 }
+// The Vita's own row with room for large games (vita_console.h gets that from its lane)
+static const LibraryConsole kVita = [] {
+    LibraryConsole c = kLibraryConsole_vita;
+    c.rom.largest = 0xFFFFFFFFull;
+    return c;
+}();
 static const LibraryConsole kPsp = {
     .rom = { .console = "psp", .name = "PSP", .core = "core_psp", .family = "psp", .idPrefix = "PSP", .extensions = ".pbp",
              .pads = 1, .color = {}, .recognise = IsPsp, .unfinished = true, .library = "recomparch_psp" },
     .files = "PBP",
 };
-static const LibraryConsole* const kAll[] = { &kLibraryConsole_ps3, &kLibraryConsole_vita, &kLibraryConsole_wiiu, &kLibraryConsole_n3ds, &kPsp };
+static const LibraryConsole* const kAll[] = { &kLibraryConsole_ps3, &kVita, &kLibraryConsole_wiiu, &kLibraryConsole_n3ds, &kPsp };
 const LibraryConsole* LibraryConsole_At(size_t i) { return i < std::size(kAll) ? kAll[i] : nullptr; }
 const LibraryConsole* LibraryConsole_Find(const char* console)
 {
@@ -99,10 +105,11 @@ Installed Install(const fs::path& file, const InstallAnswers& answers, bool canc
     const fs::path dest = s_root / "games" / std::to_string(++s_count) / "game" / id;
     out.result = Install_Run(file, dest, progress, out.error, true, &out.to);
     out.question = progress.question;
+    out.note = progress.note;
     out.done = progress.done, out.total = progress.total;
     return out;
 }
-bool Good(const Installed& i, const Data& main)
+bool Good(const Installed& i, const Data& main, const Data* program)
 {
     std::string problem;
     if (i.result != InstallResult::Ok) return printf("  not installed: %s\n", i.error.c_str()), false;
@@ -113,7 +120,8 @@ bool Good(const Installed& i, const Data& main)
     RomInfo info;
     if (!Rom_ReadInstall(i.to, info) || info.title.empty()) return printf("  the marker can't be read\n"), false;
     if (i.question.what != InstallNeeds::Nothing || !i.done || i.done > i.total) return printf("  %llu of %llu bytes\n", (unsigned long long)i.done, (unsigned long long)i.total), false;
-    if (Read(Rom_MainFile(i.to)) != main || Rom_ProgramFile(i.to) != Rom_MainFile(i.to)) return printf("  the main file is another\n"), false;
+    if (program ? Read(Rom_ProgramFile(i.to)) != *program : Rom_ProgramFile(i.to) != Rom_MainFile(i.to)) return printf("  the program is another\n"), false;
+    if (Read(Rom_MainFile(i.to)) != main) return printf("  the main file is another\n"), false;
     return true;
 }
 bool Failed(const Installed& i, const std::string& words, InstallNeeds asks)
@@ -180,7 +188,7 @@ int main()
     CHECK(kLibraryConsole_wiiu.needsKey && kLibraryConsole_wiiu.key == PlayerKey::WiiU);
     CHECK(kLibraryConsole_n3ds.needsKey && kLibraryConsole_n3ds.key == PlayerKey::N3ds);
     // files with such names that are nothing of the kind
-    for (const char* name : { "EBOOT.BIN", "title.tmd", "a.wud", "a.wux", "a.cia", "a.3ds", "a.cci", "a.cxi", "a.self", "a.iso", "a.vpk", "a.pbp", "a.prx" })
+    for (const char* name : { "EBOOT.BIN", "title.tmd", "a.wud", "a.wux", "a.cia", "a.3ds", "a.cci", "a.cxi", "a.self", "a.iso", "a.vpk", "a.pbp", "a.prx", "a.pkg", "a.cso", "a.chd" })
     {
         CHECK(!LockedGame_Is(Write(s_root / "other" / name, Data(0x20000, 0x41))));
         CHECK(!LockedGame_Is(Write(s_root / "empty" / name, {})) && !LockedGame_Is(s_root / "none" / name));

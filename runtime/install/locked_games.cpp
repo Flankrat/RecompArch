@@ -12,6 +12,7 @@ bool LockedGame_Unlock(const std::filesystem::path&, const RomInfo&, const std::
 }
 #else
 
+#include "../disc/disc_files.h"
 #include "../disc/disc_image.h"
 #include "../vita/vita_package.h"
 #include "file_names.h"
@@ -19,9 +20,11 @@ bool LockedGame_Unlock(const std::filesystem::path&, const RomInfo&, const std::
 #include "n3ds_plain.h"
 #include "player_key.h"
 #include "player_key_named.h"
+#include "ps3_package.h"
 #include "ps3_plain.h"
 #include "psp_npdrm.h"
 #include "psp_plain.h"
+#include "rom_disc.h"
 #include "rom_parts.h"
 #include "rom_sets.h"
 #include "room.h"
@@ -195,6 +198,11 @@ bool Ps3Mine(const fs::path& file)
     const std::string name = NameOf(file), ending = EndingOf(file);
     if (ending == ".iso")   // (a disc's programs are encrypted, whether the image is or not)
         return PlayerKey_Supported() && Starts(StartOf(file, 0x80C), 0x800, "PlayStation3", 12);
+    if (ending == ".pkg")
+    {
+        const Bytes start = StartOf(file, 0x80);
+        return Ps3Package::Is(start) && (PlayerKey_Supported() || !Ps3Package::NeedsKey(start));
+    }
     if (name != "eboot.bin" && ending != ".self") return false;
     const Bytes start = StartOf(file, 64);
     if (IsPs3Elf(start)) return true;
@@ -206,7 +214,7 @@ bool Ps3Mine(const fs::path& file)
 // set: the game's files. A program in USRDIR brings its game's folder along, any other is a game of one file
 bool Ps3ReadSet(const RomConsole& row, const fs::path& file, uint64_t title, RomInfo& out, RomSet* set, std::string& error)
 {
-    if (EndingOf(file) == ".iso") return ReadFile(row, file, title, out, error);
+    if (EndingOf(file) == ".iso" || EndingOf(file) == ".pkg") return ReadFile(row, file, title, out, error);
     std::error_code ec;
     const fs::path full = fs::absolute(file, ec), game = full.parent_path().parent_path();
     if (NameOf(full.parent_path()) != "usrdir" || NameOf(file) != "eboot.bin")
@@ -480,9 +488,69 @@ bool Ps3UnlockDisc(const Job& job)
     return job.Copy(set, kBluRayMost);
 }
 
+// A package: what lies in it is a game's folder on the console's disk (PARAM.SFO, USRDIR/...). Its main program is opened before anything
+// is written, so a game whose licence isn't there leaves nothing readable behind, not even its data
+bool Ps3UnlockPackage(const Job& job)
+{
+    Ps3Programs programs(job, job.file);
+    if (Ps3Package::NeedsKey(StartOf(job.file, 0x80)) && !programs.keys.Load(PlayerKey::Ps3)) return job.Fail(PlayerKey_NeededError(PlayerKey::Ps3, "This PS3 game"));
+    Ps3Package package;
+    switch (package.Open(job.file, programs.keys.values))
+    {
+    case Ps3PackageOpen::Ok: break;
+    case Ps3PackageOpen::MissingValue: return job.Fail(Ps3Plain_DecryptMessage(Ps3Decrypt::MissingValues, { kPs3PackageKey }));
+    case Ps3PackageOpen::WrongValue: return job.Fail("The value " + std::string(kPs3PackageKey) + " in your key file doesn't open this package: it is wrong, or the package is damaged.");
+    case Ps3PackageOpen::NotSupported: return job.Fail(Ps3Plain_DecryptMessage(Ps3Decrypt::NotSupported, {}));
+    case Ps3PackageOpen::Damaged: return job.Fail("this package is damaged or cut off");
+    }
+    RomSet set;
+    std::map<std::string, const Ps3PackageFile*> entries;
+    const Ps3PackageFile *main = nullptr, *about = nullptr;
+    std::string locked;   // data files that stay as they are
+    for (const Ps3PackageFile& f : package.Files())
+    {
+        const std::string to = "folder/" + f.path, low = Lower(f.path);
+        set.files.push_back({ job.file, to, f.size, true });
+        entries[to] = &f;
+        if (low == "usrdir/eboot.bin") set.main = to, main = &f;
+        if (low == "param.sfo") about = &f;
+        if ((low.ends_with(".edat") || low.ends_with(".sdat")) && locked.size() < 200) locked += (locked.empty() ? "" : ", ") + f.path;
+    }
+    const auto whole = [&](const Ps3PackageFile& f, Bytes& b) {
+        b.clear();
+        b.reserve((size_t)f.size);
+        return package.Read(f, [&](const uint8_t* p, size_t n) { return b.insert(b.end(), p, p + n), true; });
+    };
+    Bytes sfo;
+    const bool update = about && about->size <= (1u << 20) && whole(*about, sfo) && vita::SfoText({ sfo.data(), sfo.size() }, "CATEGORY") == "GD";
+    if (!main || update) return job.Fail("this package is an update or an add-on, not a whole game: it can't be installed yet");
+    Bytes file, plain;
+    if (main->size > kProgramMost || !whole(*main, file)) return job.Fail("this package is damaged or cut off");
+    if (!programs.Open(file, main->path, true, plain)) return false;
+    set.read = [&](const RomSet::File& f, const RomSet::Write& write, std::string& error) {
+        const Ps3PackageFile& e = *entries[f.to];
+        if (&e == main) return write(plain.data(), plain.size());
+        bool program = false, first = true, stopped = false;
+        Bytes b, p;
+        const bool read = package.Read(e, [&](const uint8_t* data, size_t n) {
+            // (what kind of file it is, its first bytes say; a program is opened whole)
+            if (first) program = e.size >= 64 && e.size <= kProgramMost && !std::memcmp(data, "SCE\0\0\0\0\2", 8);
+            first = false;
+            if (program) return b.insert(b.end(), data, data + n), true;
+            return write(data, n) || (stopped = true, false);
+        });
+        if (!read) return stopped ? false : (error = "this package is damaged: " + e.path + " can't be read", false);
+        return !program || (programs.Open(b, e.path, false, p) && write(p.data(), p.size()));
+    };
+    if (!job.Copy(set, kBluRayMost)) return false;
+    if (!locked.empty()) job.progress.note = "These data files stay encrypted: " + locked + ". The game may stop where it needs them.";
+    return true;
+}
+
 bool Ps3Unlock(const Job& job)
 {
     if (EndingOf(job.file) == ".iso") return Ps3UnlockDisc(job);
+    if (EndingOf(job.file) == ".pkg") return Ps3UnlockPackage(job);
     RomSet set;
     RomInfo info;
     if (!Ps3ReadSet(*job.rom.console, job.file, 0, info, &set, job.error)) return false;
@@ -504,14 +572,136 @@ bool Ps3Unlock(const Job& job)
 }
 
 // ---- Vita: the family takes one .vpk, a zip; the game becomes one with readable programs ------------------------------------
+// The package may have up to 4 GB and is never in memory: its list of files is read from its end, a program is unpacked and opened in
+// memory, and everything else goes from the player's file to the new one in pieces, packed as it is.
+
+constexpr uint64_t kVitaPrograms = 512ull << 20;   // all of a game's programs together, and any one file: more the build step takes from nobody
+constexpr uint64_t kZipMost = 0xFFFFFFFEull;       // what the plain form of a zip can say
+
+struct ZipFile
+{
+    std::string name;
+    uint32_t flags = 0, how = 0, crc = 0;   // how: 0 as it is, 8 packed
+    uint64_t packed = 0, size = 0;
+    fs::path from;                          // where its bytes lie, as they go into the zip ...
+    uint64_t at = 0;
+    Bytes data;                             // ... or, for a program that was opened, the bytes themselves
+    bool made = false;
+};
+// Reads `size` bytes of f from `at` on
+bool ReadAt(std::ifstream& f, uint64_t at, size_t size, Bytes& out)
+{
+    out.resize(size);
+    f.clear();
+    return size == 0 || (f.seekg((std::streamoff)at) && f.read((char*)out.data(), (std::streamsize)size));
+}
+// The files in a zip. false: it isn't one, is damaged, or needs more than the plain form (over 4 GB, or 65535 files)
+bool ReadZip(const fs::path& file, std::vector<ZipFile>& out)
+{
+    std::error_code ec;
+    const uint64_t whole = fs::file_size(file, ec);
+    std::ifstream in(file, std::ios::binary);
+    Bytes b;
+    if (ec || !in || whole < 22 || whole > kZipMost) return false;
+    const uint64_t tail = std::min<uint64_t>(whole, 22 + 65535);   // (a comment may stand behind the list's own entry)
+    if (!ReadAt(in, whole - tail, (size_t)tail, b)) return false;
+    size_t end = (size_t)tail - 22;
+    const auto at = [&b](size_t from, int bytes) { return vita::Bytes{ b.data(), b.size() }.At(from, bytes); };
+    while (at(end, 4) != 0x06054B50)
+        if (end-- == 0) return false;
+    const uint32_t count = at(end + 10, 2), listed = at(end + 12, 4), list = at(end + 16, 4);
+    if (list > whole || listed > whole - list || !ReadAt(in, list, listed, b)) return false;
+    uint64_t all = 0;
+    size_t row = 0;
+    for (uint32_t n = 0; n < count; n++)
+    {
+        if (row + 46 > b.size() || at(row, 4) != 0x02014B50) return false;
+        ZipFile f;
+        f.flags = at(row + 8, 2), f.how = at(row + 10, 2), f.crc = at(row + 16, 4), f.packed = at(row + 20, 4), f.size = at(row + 24, 4);
+        const size_t length = at(row + 28, 2);
+        const uint64_t local = at(row + 42, 4);
+        if (length > b.size() - row - 46) return false;
+        f.name.assign((const char*)b.data() + row + 46, length);
+        Bytes head;
+        // (several entries may name the same bytes: together they can't be more than the zip itself has)
+        if ((f.flags & 1) || (f.how != 0 && f.how != 8) || local + 30 > whole || !ReadAt(in, local, 30, head) || (all += f.packed) > whole) return false;
+        const vita::Bytes h{ head.data(), head.size() };
+        f.at = local + 30 + h.At(26, 2) + h.At(28, 2);
+        if (h.At(0, 4) != 0x04034B50 || f.at > whole || f.packed > whole - f.at || (!f.how && f.packed != f.size)) return false;
+        f.from = file;
+        row += 46 + length + at(row + 30, 2) + at(row + 32, 2);
+        out.push_back(std::move(f));
+    }
+    return true;
+}
+// The first `most` bytes of a file in it, unpacked (empty: it can't be read)
+Bytes FromZip(const ZipFile& f, uint64_t most)
+{
+    std::ifstream in(f.from, std::ios::binary);
+    Bytes b;
+    // (of a packed one enough to unpack that much: packing makes nothing longer than its own size and a little)
+    const uint64_t need = std::min<uint64_t>(f.packed, most + most / 100 + 65536);
+    if (!in || !ReadAt(in, f.at, (size_t)need, b)) return {};
+    if (f.how) return vita::Unpack({ b.data(), b.size() }, (size_t)std::min(most, f.size));
+    b.resize((size_t)std::min<uint64_t>(b.size(), most));
+    return b;
+}
+// Where a zip begins that has these files, and the list at its end: everything of it but their bytes
+void ZipHead(const ZipFile& f, Bytes& out)
+{
+    const auto put = [&out](uint32_t v, int bytes) { for (int i = 0; i < bytes; i++) out.push_back((uint8_t)(v >> 8 * i)); };
+    put(20, 2), put(f.flags & 0x800, 2), put(f.how, 2), put(0, 2), put(0x21, 2);   // (no time; 1 January 1980)
+    put(f.crc, 4), put((uint32_t)f.packed, 4), put((uint32_t)f.size, 4), put((uint32_t)f.name.size(), 2), put(0, 2);
+}
+uint64_t ZipSize(const std::vector<ZipFile>& files)
+{
+    uint64_t n = 22;
+    for (const ZipFile& f : files) n += 30 + 46 + 2 * f.name.size() + f.packed;
+    return n;
+}
+bool WriteZip(const std::vector<ZipFile>& files, const RomSet::Write& write, std::string& error)
+{
+    Bytes list, head;
+    uint64_t at = 0;
+    const auto put = [](Bytes& b, uint32_t v, int bytes) { for (int i = 0; i < bytes; i++) b.push_back((uint8_t)(v >> 8 * i)); };
+    for (const ZipFile& f : files)
+    {
+        head.clear();
+        put(head, 0x04034B50, 4), ZipHead(f, head);
+        head.insert(head.end(), f.name.begin(), f.name.end());
+        put(list, 0x02014B50, 4), put(list, 20, 2), ZipHead(f, list), put(list, 0, 2), put(list, 0, 2), put(list, 0, 2), put(list, 0, 4), put(list, (uint32_t)at, 4);
+        list.insert(list.end(), f.name.begin(), f.name.end());
+        at += head.size() + f.packed;
+        if (!write(head.data(), head.size())) return false;
+        if (f.made)
+        {
+            if (!write(f.data.data(), f.data.size())) return false;
+            continue;
+        }
+        std::ifstream in(f.from, std::ios::binary);
+        bool stopped = false;
+        if (!in || !in.seekg((std::streamoff)f.at) || !RomReadPieces(in, f.packed, [&](const uint8_t* p, size_t n) { return write(p, n) || (stopped = true, false); }))
+            return stopped ? false : (error = "the file " + Utf8(f.from.filename()) + " can't be read", false);
+    }
+    const uint32_t size = (uint32_t)list.size();
+    put(list, 0x06054B50, 4), put(list, 0, 4), put(list, (uint32_t)files.size(), 2), put(list, (uint32_t)files.size(), 2);
+    put(list, size, 4), put(list, (uint32_t)at, 4), put(list, 0, 2);
+    return write(list.data(), list.size());
+}
 
 bool VitaMine(const fs::path& file)
 {
     const RomConsole* row = Row("vita");
-    Bytes b;
     std::error_code ec;
     if (EndingOf(file) == ".vpk")
-        return PlayerKey_Supported() && Whole(file, row->largest, b) && vita::LookAtPackage({ b.data(), b.size() }) == vita::PackageKind::Encrypted;
+    {
+        std::vector<ZipFile> files;
+        if (!PlayerKey_Supported() || !Starts(StartOf(file, 4), 0, "PK\3\4", 4) || fs::file_size(file, ec) > row->largest || !ReadZip(file, files)) return false;
+        for (const ZipFile& f : files)
+            if (Lower(f.name) == "eboot.bin") return VitaPlain_IsEncrypted(FromZip(f, 0x10000));
+        return false;
+    }
+    Bytes b;
     if (NameOf(file) != "eboot.bin" || !Starts(StartOf(file, 8), 0, "SCE\0\3\0\0\0", 8) || !fs::is_directory(fs::absolute(file, ec).parent_path() / "sce_sys", ec)) return false;
     return PlayerKey_Supported() || (Whole(file, kProgramMost, b) && !VitaPlain_IsEncrypted(b));
 }
@@ -527,77 +717,21 @@ bool VitaReadSet(const RomConsole& row, const fs::path& file, uint64_t title, Ro
 }
 bool VitaRead(const RomConsole& row, const fs::path& file, uint64_t title, RomInfo& out, std::string& error) { return VitaReadSet(row, file, title, out, nullptr, error); }
 
-struct ZipFile
-{
-    std::string name;
-    uint32_t flags = 0, how = 0, crc = 0, size = 0;   // how: 0 as it is, 8 packed
-    Bytes data;                                       // as it lies in the zip
-};
-bool ReadZip(vita::Bytes zip, std::vector<ZipFile>& out)
-{
-    size_t end = zip.size < 22 ? 0 : zip.size - 22;
-    const size_t lowest = end > 65535 ? end - 65535 : 0;
-    while (zip.At(end, 4) != 0x06054B50)
-        if (end-- <= lowest) return false;
-    size_t at = zip.At(end + 16, 4);
-    uint64_t all = 0;
-    for (uint32_t n = zip.At(end + 10, 2); n--;)
-    {
-        if (zip.At(at, 4) != 0x02014B50) return false;
-        ZipFile f;
-        f.flags = zip.At(at + 8, 2), f.how = zip.At(at + 10, 2), f.crc = zip.At(at + 16, 4), f.size = zip.At(at + 24, 4);
-        const uint32_t packed = zip.At(at + 20, 4), length = zip.At(at + 28, 2), local = zip.At(at + 42, 4);
-        const vita::Bytes text = zip.From(at + 46, length);
-        const vita::Bytes body = zip.From((size_t)local + 30 + zip.At((size_t)local + 26, 2) + zip.At((size_t)local + 28, 2), packed);
-        // (several entries may name the same bytes: together they can't be more than the zip itself has)
-        if (!text.data || (packed && !body.data) || (f.flags & 1) || (f.how != 0 && f.how != 8) || zip.At(local, 4) != 0x04034B50 || (all += packed) > zip.size) return false;
-        f.name.assign((const char*)text.data, length);
-        if (packed) f.data.assign(body.data, body.data + body.size);
-        out.push_back(std::move(f));
-        at += 46 + (size_t)length + zip.At(at + 30, 2) + zip.At(at + 32, 2);
-    }
-    return true;
-}
-Bytes WriteZip(const std::vector<ZipFile>& files)
-{
-    Bytes out, list;
-    const auto put = [](Bytes& b, uint32_t v, int bytes) { for (int i = 0; i < bytes; i++) b.push_back((uint8_t)(v >> 8 * i)); };
-    for (const ZipFile& f : files)
-    {
-        const uint32_t at = (uint32_t)out.size();
-        const auto facts = [&](Bytes& b) {   // the part both headers have
-            put(b, 20, 2), put(b, f.flags & 0x800, 2), put(b, f.how, 2), put(b, 0, 2), put(b, 0x21, 2);   // (no time; 1 January 1980)
-            put(b, f.crc, 4), put(b, (uint32_t)f.data.size(), 4), put(b, f.size, 4), put(b, (uint32_t)f.name.size(), 2), put(b, 0, 2);
-        };
-        put(out, 0x04034B50, 4), facts(out);
-        out.insert(out.end(), f.name.begin(), f.name.end());
-        out.insert(out.end(), f.data.begin(), f.data.end());
-        put(list, 0x02014B50, 4), put(list, 20, 2), facts(list), put(list, 0, 2), put(list, 0, 2), put(list, 0, 2), put(list, 0, 4), put(list, at, 4);
-        list.insert(list.end(), f.name.begin(), f.name.end());
-    }
-    const uint32_t at = (uint32_t)out.size();
-    out.insert(out.end(), list.begin(), list.end());
-    put(out, 0x06054B50, 4), put(out, 0, 4), put(out, (uint32_t)files.size(), 2), put(out, (uint32_t)files.size(), 2);
-    put(out, (uint32_t)list.size(), 4), put(out, at, 4), put(out, 0, 2);
-    return out;
-}
-
 bool VitaUnlock(const Job& job)
 {
     const RomConsole& row = *job.rom.console;
+    const uint64_t most = std::min(row.largest, kZipMost);
+    const auto megabytes = [](uint64_t n) { return (n + (1u << 20) - 1) >> 20; };
     const auto too_large = [&](uint64_t size) {
-        return size > row.largest && !job.Fail(std::format("this game has {} MB, and RecompArch can't install a {} game over {} MB yet", (size + (1u << 20) - 1) >> 20, row.name, row.largest >> 20));
+        return size > most && !job.Fail(std::format("this game has {} MB, and RecompArch can't install a {} game over {} MB yet", megabytes(size), row.name, most >> 20));
     };
-    const std::string broken = "Damaged or incomplete: the game's package.";
     std::vector<ZipFile> files;
     std::error_code ec;
     fs::path picked = fs::absolute(job.file, ec);
     if (EndingOf(job.file) == ".vpk")
     {
-        Bytes zip;
         if (too_large(fs::file_size(job.file, ec))) return false;
-        if (!Whole(job.file, row.largest, zip)) return job.Fail("the file can't be read");
-        if (!ReadZip({ zip.data(), zip.size() }, files)) return job.Fail(broken);
+        if (!ReadZip(job.file, files)) return job.Fail("Damaged or incomplete: the game's package.");
     }
     else
     {
@@ -611,13 +745,12 @@ bool VitaUnlock(const Job& job)
             ZipFile z;
             z.name = f.to.substr(std::strlen("folder/"));
             z.flags = 0x800;   // (its name is UTF-8)
-            if (!Whole(f.from, row.largest, z.data)) return job.Fail("the file " + Utf8(f.from.filename()) + " can't be read");
-            RomCrc32 crc;
-            crc.Add(z.data.data(), z.data.size());
-            z.crc = ~crc.value, z.size = (uint32_t)z.data.size();
+            z.from = f.from, z.packed = z.size = f.size;
             files.push_back(std::move(z));
         }
     }
+    for (const ZipFile& f : files)
+        if (f.size > kVitaPrograms) return job.Fail(std::format("a file of this game has {} MB ({}), and {} MB is the most that can be built yet", megabytes(f.size), f.name, kVitaPrograms >> 20));
     // the game's programs, unpacked
     std::vector<VitaProgramFile> programs;
     std::vector<size_t> which;
@@ -625,14 +758,13 @@ bool VitaUnlock(const Job& job)
     for (size_t i = 0; i < files.size(); i++)
     {
         const ZipFile& f = files[i];
-        const vita::Bytes data{ f.data.data(), f.data.size() };
-        const Bytes start = f.how ? vita::Unpack(data, 8) : Bytes(f.data.begin(), f.data.begin() + (ptrdiff_t)std::min<size_t>(8, f.data.size()));
-        if (!Starts(start, 0, "SCE\0", 4)) continue;
-        if (too_large(unpacked += f.size)) return false;
-        Bytes all = f.how ? vita::Unpack(data, f.size) : f.data;
+        if (job.progress.cancel) return false;
+        if (!Starts(FromZip(f, 8), 0, "SCE\0", 4)) continue;
+        if ((unpacked += f.size) > kVitaPrograms) return job.Fail("this game's programs are larger than any Vita game's");
+        Bytes all = FromZip(f, f.size);
         RomCrc32 crc;
         crc.Add(all.data(), all.size());
-        if (all.size() != f.size || ~crc.value != f.crc) return job.Fail("Damaged or incomplete: " + f.name + ".");
+        if (all.size() != f.size || (EndingOf(job.file) == ".vpk" && ~crc.value != f.crc)) return job.Fail("Damaged or incomplete: " + f.name + ".");
         programs.push_back({ f.name, std::move(all) });
         which.push_back(i);
     }
@@ -645,16 +777,25 @@ bool VitaUnlock(const Job& job)
         ZipFile& f = files[which[n]];
         RomCrc32 crc;
         crc.Add(programs[n].bytes.data(), programs[n].bytes.size());
-        f.how = 0, f.crc = ~crc.value, f.size = (uint32_t)programs[n].bytes.size();
+        f.how = 0, f.crc = ~crc.value, f.packed = f.size = programs[n].bytes.size();
         f.data = std::move(programs[n].bytes);
+        f.made = true;
     }
-    const Bytes zip = WriteZip(files);
-    if (too_large(zip.size())) return false;
-    if (vita::LookAtPackage({ zip.data(), zip.size() }) != vita::PackageKind::Fine) return job.Fail(broken);
+    if (too_large(ZipSize(files)) || !Install_RoomFor(job.to, ZipSize(files), job.error)) return false;
+    // (a zip says each file's checksum before its bytes: a folder's files are read once for that)
+    if (EndingOf(job.file) != ".vpk")
+        for (ZipFile& f : files)
+        {
+            if (f.made) continue;
+            std::ifstream in(f.from, std::ios::binary);
+            RomCrc32 crc;
+            if (!in || !RomReadPieces(in, f.size, [&](const uint8_t* p, size_t n) { return crc.Add(p, n), !job.progress.cancel; })) return job.Fail("the file " + Utf8(f.from.filename()) + " can't be read");
+            f.crc = ~crc.value;
+        }
     RomSet set;
     set.main = "folder/game.vpk";
-    set.files = { { job.file, set.main, zip.size(), true } };
-    set.read = [&](const RomSet::File&, const std::function<bool(const uint8_t*, size_t)>& write, std::string&) { return write(zip.data(), zip.size()); };
+    set.files = { { job.file, set.main, ZipSize(files), true } };
+    set.read = [&](const RomSet::File&, const RomSet::Write& write, std::string& error) { return WriteZip(files, write, error); };
     return job.Copy(set);
 }
 
@@ -796,9 +937,91 @@ bool PspProgram(const fs::path& file, Bytes& program, bool& store)
     program.assign(all.begin() + from, all.begin() + to);
     return true;
 }
+// A disc whose program is encrypted. (One with a readable program is the row's own: RomConsole::disc)
+struct PspDiscParts
+{
+    std::unique_ptr<DiscSource> in;
+    RomDisc what;    // its program as it is on the disc
+    Bytes boot;      // a BOOT.BIN that is a readable program: the same program a second time, which some discs have
+};
+bool PspIsImage(const fs::path& file)
+{
+    const std::string ending = EndingOf(file);
+    return ending == ".iso" || ending == ".cso" || ending == ".chd";
+}
+bool PspOpenDisc(const fs::path& file, PspDiscParts& out)
+{
+    // (an .iso is many consoles' ending: the system's name in its volume descriptor first, before anything is opened)
+    if (EndingOf(file) == ".iso")
+    {
+        uint8_t name[16] = {};
+        std::ifstream f(file, std::ios::binary);
+        if (!f.seekg(16 * 2048) || !f.read((char*)name, sizeof(name)) || std::memcmp(name, "\1CD001\1\0PSP GAME", 16)) return false;
+    }
+    std::string why;
+    DiscVolume volume;
+    DiscFile f;
+    out.in = DiscImage_Open(file, &why);
+    if (!out.in || !DiscFiles_Volume(*out.in, volume) || volume.system != "PSP GAME") return false;
+    if (!DiscFiles_Find(*out.in, "PSP_GAME/SYSDIR/EBOOT.BIN", f) || !DiscFiles_Read(*out.in, f, out.what.program) || !PspPlain_IsEncrypted(out.what.program)) return false;
+    if (DiscFiles_Find(*out.in, "PSP_GAME/SYSDIR/BOOT.BIN", f) && DiscFiles_Read(*out.in, f, out.boot) && !PspPlain_UsableBootBin(out.boot)) out.boot.clear();
+    Bytes sfo;
+    if (DiscFiles_Find(*out.in, "PSP_GAME/PARAM.SFO", f) && DiscFiles_Read(*out.in, f, sfo, 1u << 20)) out.what.title = OneLine(vita::SfoText({ sfo.data(), sfo.size() }, "TITLE"));
+    return true;
+}
+bool PspRead(const RomConsole& row, const fs::path& file, uint64_t title, RomInfo& out, std::string& error)
+{
+    if (!PspIsImage(file)) return ReadFile(row, file, title, out, error);
+    PspDiscParts disc;
+    if (!PspOpenDisc(file, disc)) return error = "this PSP disc can't be read: its image is damaged or cut off", false;
+    return RomSet_ReadOpenedDisc(row, *disc.in, file, disc.what, out, nullptr, error);
+}
+// The game's other programs on the disc that are encrypted too: they stay so. (Not the system's update, which isn't the game's)
+std::string PspLockedModules(DiscSource& disc)
+{
+    std::string names;
+    DiscFile start;
+    if (!DiscFiles_Find(disc, "PSP_GAME/USRDIR", start)) return names;
+    std::vector<std::pair<DiscFile, std::string>> todo{ { start, "" } };
+    std::set<uint64_t> been;
+    for (size_t files = 0; !todo.empty() && files < 20000;)
+    {
+        const std::pair<DiscFile, std::string> at = todo.back();
+        todo.pop_back();
+        std::vector<DiscFile> list;
+        if (!been.insert(at.first.sector).second || !DiscFiles_List(disc, at.first, list)) continue;
+        for (const DiscFile& f : list)
+        {
+            files++;
+            if (f.folder) todo.push_back({ f, at.second + f.name + "/" });
+            uint8_t first[2048];
+            if (f.folder || !Lower(f.name).ends_with(".prx") || f.size < 4 || !disc.read_data(f.sector, 1, first) || std::memcmp(first, "~PSP", 4)) continue;
+            if (names.size() > 200) return names + ", ...";
+            names += (names.empty() ? "" : ", ") + at.second + f.name;
+        }
+    }
+    return names;
+}
+bool PspUnlockDisc(const Job& job)
+{
+    PspDiscParts disc;
+    if (!PspOpenDisc(job.file, disc)) return job.Fail("this PSP disc can't be read: its image is damaged or cut off");
+    RomInfo info;
+    RomSet set;
+    if (!RomSet_ReadOpenedDisc(*job.rom.console, *disc.in, job.file, disc.what, info, &set, job.error)) return false;
+    set.program.clear();
+    const PspOpenResult r = PspPlain_Open(disc.what.program, disc.boot.empty() ? nullptr : &disc.boot, nullptr, false, set.program);
+    if (r.what != PspOpen::Plain) return job.Fail(r.message);
+    if (!job.Copy(set)) return false;
+    if (const std::string left = PspLockedModules(*disc.in); !left.empty())
+        job.progress.note = "These parts of the game stay encrypted: " + left + ". The game may stop where it needs them.";
+    return true;
+}
+
 bool PspMine(const fs::path& file)
 {
     const std::string name = NameOf(file), ending = EndingOf(file);
+    if (PspDiscParts disc; PspIsImage(file)) return PspOpenDisc(file, disc) && (PlayerKey_Supported() || !disc.boot.empty());
     if ((name != "eboot.bin" && ending != ".prx" && ending != ".pbp") || !PlayerKey_Supported()) return false;
     Bytes start = StartOf(file, 0x28);
     if (Starts(start, 0, "~PSP", 4)) return true;
@@ -808,6 +1031,7 @@ bool PspMine(const fs::path& file)
 }
 bool PspUnlock(const Job& job)
 {
+    if (PspIsImage(job.file)) return PspUnlockDisc(job);
     Bytes program, boot, plain;
     bool store = false;
     if (!PspProgram(job.file, program, store)) return job.Fail("the file is damaged or cut off");
@@ -833,11 +1057,11 @@ struct Console
     bool (*unlock)(const Job&);
 };
 const Console kConsoles[] = {
-    { "ps3", "bin self iso", Ps3Mine, Ps3Read, Ps3Unlock },
+    { "ps3", "bin self iso pkg", Ps3Mine, Ps3Read, Ps3Unlock },
     { "vita", "bin", VitaMine, VitaRead, VitaUnlock },
     { "wiiu", "wud wux tmd", WiiuMine, WiiuRead, WiiuUnlock },
     { "n3ds", "cia", N3dsMine, ReadFile, N3dsUnlock },
-    { "psp", "bin prx pbp", PspMine, ReadFile, PspUnlock },
+    { "psp", "bin prx pbp iso cso chd", PspMine, PspRead, PspUnlock },
 };
 
 // Whose the file is, nullptr: nobody's. The hub asks several times in a row about the same file, and some are read whole for it

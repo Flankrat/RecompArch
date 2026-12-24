@@ -22,7 +22,7 @@ finding any of those.
 | SNES | A ROM file (SFC, SMC) | None |
 | Virtual Boy | A ROM file (VB) | None |
 | PlayStation | A program file (PSEXE, PS-EXE), such as homebrew. Discs can't be installed yet | None, no BIOS either |
-| PlayStation 3 | A homebrew program (ELF); or a game's `EBOOT.BIN` in its folder, or a disc's ISO. Don't expect bought games to run yet | The PlayStation 3 key file, only if the game is encrypted. A download also needs its licence file, an encrypted ISO its disc key |
+| PlayStation 3 | A homebrew program (ELF); or a game's `EBOOT.BIN` in its folder, a package (PKG), or a disc's ISO. Don't expect bought games to run yet | The PlayStation 3 key file, only if the game is encrypted. A download also needs its licence file, an encrypted ISO its disc key |
 | Wii U | A homebrew program (RPX); or a disc image (WUD, WUX), or `title.tmd` in a game's folder. Don't expect bought games to run yet | The Wii U key file, only if the game is encrypted. A disc image also needs its disc key |
 
 You only add a key file once per console. RecompArch checks it, keeps a copy, and uses it while it
@@ -134,10 +134,12 @@ console's system. The first memory card is kept in the game's `saves/` folder; t
 Homebrew: a readable program file that ends in `.elf`. No firmware, no key.
 
 Your own games can be installed too, but don't expect them to run yet. Pick the `EBOOT.BIN` in the game's
-`USRDIR` folder, or the disc's ISO. If it is encrypted, RecompArch asks for your PlayStation 3 key file once. A
+`USRDIR` folder, a download's package (`.pkg`), or the disc's ISO. If it is encrypted, RecompArch asks for your PlayStation 3 key file once. A
 download also needs its own licence file (`.rap`, or `.rif` with `act.dat`), and an encrypted ISO its own disc key
 (`.dkey`): RecompArch looks for them with the game, otherwise it asks, and it keeps neither. The installed copy is
-decrypted, so nothing is asked again. Packages (`.pkg`) can't be installed. More in the
+decrypted, so nothing is asked again.
+Updates and add-ons can't be installed yet, and data files that end in `.edat` or `.sdat` stay encrypted. Homebrew packages
+need no key file. More in the
 [PlayStation 3 guide](consoles/playstation-3.md).
 
 ### Wii U

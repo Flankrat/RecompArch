@@ -4,6 +4,7 @@
 // inflate from RFC 1950/1951. Every value comes from the player's key file by name; none is written here.
 #include "ps3_plain.h"
 #include "player_key.h"
+#include "ps3_package.h"
 #include "../platform/utf8_path.h"
 #include <algorithm>
 #include <cctype>
@@ -411,6 +412,7 @@ std::vector<std::pair<std::string, size_t>> Ps3Plain_KeyNames()
 {
     static const std::pair<const char*, size_t> kNames[] = {
 #include "ps3_key_names.inc"
+        { kPs3PackageKey, 16 },   // packages (ps3_package.h)
     };
     std::vector<std::pair<std::string, size_t>> v;
     for (auto& [n, s] : kNames) v.emplace_back(n, s);

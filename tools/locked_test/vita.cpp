@@ -8,21 +8,31 @@ using namespace locked_test;
 
 // A zip with these files as they are, with the right checksums
 struct InZip { std::string name; VitaBytes data; };
+static uint32_t Crc(const uint8_t* p, size_t n)
+{
+    static const auto table = [] {
+        std::array<uint32_t, 256> t{};
+        for (uint32_t i = 0; i < 256; i++)
+        {
+            t[i] = i;
+            for (int k = 0; k < 8; k++) t[i] = t[i] & 1 ? 0xEDB88320u ^ t[i] >> 1 : t[i] >> 1;
+        }
+        return t;
+    }();
+    uint32_t crc = ~0u;
+    while (n--) crc = table[(crc ^ *p++) & 0xFF] ^ crc >> 8;
+    return ~crc;
+}
 static VitaBytes Zip(const std::vector<InZip>& files)
 {
     VitaBytes out, list;
     const auto put = [](VitaBytes& b, uint32_t v, int n) { for (int i = 0; i < n; i++) b.push_back((uint8_t)(i < 4 ? v >> 8 * i : 0)); };
     for (const InZip& f : files)
     {
-        uint32_t crc = ~0u;
-        for (uint8_t b : f.data)
-        {
-            crc ^= b;
-            for (int i = 0; i < 8; i++) crc = crc & 1 ? 0xEDB88320u ^ crc >> 1 : crc >> 1;
-        }
+        const uint32_t crc = Crc(f.data.data(), f.data.size());
         const uint32_t at = (uint32_t)out.size(), size = (uint32_t)f.data.size();
         const auto facts = [&](VitaBytes& b) {
-            put(b, 20, 2), put(b, 0, 2), put(b, 0, 2), put(b, 0, 4), put(b, ~crc, 4), put(b, size, 4), put(b, size, 4), put(b, (uint32_t)f.name.size(), 2), put(b, 0, 2);
+            put(b, 20, 2), put(b, 0, 2), put(b, 0, 2), put(b, 0, 4), put(b, crc, 4), put(b, size, 4), put(b, size, 4), put(b, (uint32_t)f.name.size(), 2), put(b, 0, 2);
         };
         put(out, 0x04034B50, 4), facts(out);
         out.insert(out.end(), f.name.begin(), f.name.end()), out.insert(out.end(), f.data.begin(), f.data.end());
@@ -35,16 +45,27 @@ static VitaBytes Zip(const std::vector<InZip>& files)
     return out;
 }
 // A file in the installed package
-static VitaBytes FromPackage(const Installed& i, const std::string& name)
+static VitaBytes FromPackage(const Installed& i, const std::string& name, size_t most = 64u << 20)
 {
     const VitaBytes zip = Read(Rom_MainFile(i.to));
     VitaBytes out;
-    vita::FromZip({ zip.data(), zip.size() }, name, 64u << 20, out);
+    vita::FromZip({ zip.data(), zip.size() }, name, most, out);
     return out;
 }
 static bool FinePackage(const Installed& i)
 {
     const VitaBytes zip = Read(Rom_MainFile(i.to));
+    // every file in it is where both lists say, unpacked, with the right size and checksum
+    const vita::Bytes z{ zip.data(), zip.size() };
+    size_t row = zip.size() < 22 ? 0 : z.At(zip.size() - 6, 4);
+    for (uint32_t n = zip.size() < 22 ? 0 : z.At(zip.size() - 12, 2); n--;)
+    {
+        const size_t local = z.At(row + 42, 4), size = z.At(row + 24, 4), length = z.At(row + 28, 2);
+        if (z.At(row, 4) != 0x02014B50 || z.At(local, 4) != 0x04034B50 || z.At(row + 10, 2) || z.At(local + 14, 4) != z.At(row + 16, 4) || z.At(local + 22, 4) != size) return false;
+        const vita::Bytes data = z.From(local + 30 + z.At(local + 26, 2), size);
+        if (size && (!data.data || Crc(data.data, size) != z.At(row + 16, 4))) return printf("  a wrong checksum in the package\n"), false;
+        row += 46 + length;
+    }
     return Good(i, zip) && vita::LookAtPackage({ zip.data(), zip.size() }) == vita::PackageKind::Fine;
 }
 
@@ -118,9 +139,33 @@ void locked_test::Vita()
         const Installed i = Install(Write(root / "package" / ("bad" + std::to_string(n) + ".vpk"), bad));
         CHECK(i.result == InstallResult::Ok || i.result == InstallResult::OpenFailed);
     }
-    // ---- a game larger than the console's row allows: said before anything is asked
-    Write(game / "data" / "large.bin", VitaBytes((64u << 20) + 1, 1));
-    CHECK(Failed(Install(game / "eboot.bin"), "over 64 MB"));
+    // ---- large games: over 64 MB, with the programs behind the data, as a package and as a folder
+    {
+        VitaBytes much(70u << 20);
+        for (size_t i = 0; i < much.size(); i += 512) much[i] = (uint8_t)(i >> 9), much[i + 1] = (uint8_t)(i >> 17);
+        std::vector<InZip> large = { { "data/much.bin", much } };
+        large.insert(large.end(), files.begin(), files.end());
+        const fs::path big = Write(root / "package" / "Own Large.vpk", Zip(large));
+        CHECK(LockedGame_Is(big));
+        Installed i = Install(big);
+        CHECK(check(i) && FromPackage(i, "data/much.bin", 80u << 20) == much);
+        Write(game / "data" / "much.bin", much);
+        i = Install(game / "eboot.bin");
+        CHECK(check(i) && FromPackage(i, "data/much.bin", 80u << 20) == much);
+        CHECK(Install(big, {}, true).result == InstallResult::Canceled);
+        std::error_code ec;
+        fs::remove(game / "data" / "much.bin", ec);
+        // (cut off inside the data: the list at its end is gone)
+        fs::resize_file(big, 60u << 20, ec);
+        CHECK(!ec && !LockedGame_Is(big));
+        // files and games over what the build step and a zip can take: said before anything is asked or written
+        std::ofstream(game / "data" / "large.bin", std::ios::binary).put('x');
+        fs::resize_file(game / "data" / "large.bin", (512ull << 20) + 1, ec);
+        CHECK(!ec && Failed(Install(game / "eboot.bin"), "a file of this game has 513 MB (data/large.bin)"));
+        fs::resize_file(game / "data" / "large.bin", 4ull << 30, ec);
+        CHECK(!ec && Failed(Install(game / "eboot.bin"), "over 4095 MB"));
+        fs::remove(game / "data" / "large.bin", ec);
+    }
     NoKeys();
 #else
     const VitaBytes marked = MakeSelf(1, 0x03600000000ull, kId).plain;   // (says that it is encrypted)

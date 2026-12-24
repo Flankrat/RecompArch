@@ -779,7 +779,7 @@ int main()
             const fs::path file = Put(hub / "files" / f.name, f.file);
             CHECK(Rom_Instead(file).find(f.says) != std::string::npos);
             // (with player keys the installer takes these by another step: tools/locked_test)
-            if (PlayerKey_Supported() && std::strcmp(f.name, "b.pkg")) { CHECK(LockedGame_Is(file) && !Rom_IsFile(file)); continue; }
+            if (PlayerKey_Supported()) { CHECK(LockedGame_Is(file) && !Rom_IsFile(file)); continue; }
             CHECK(!Rom_IsFile(file) && Install_GameId(file).empty());
             CHECK(Install_OpenError(file).find(f.says) != std::string::npos);
             CHECK(Install_Run(file, hub / "games" / "Ps3" / "game" / "x", progress, error, true) == InstallResult::OpenFailed && error.find(f.says) != std::string::npos);
