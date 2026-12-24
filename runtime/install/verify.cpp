@@ -172,7 +172,7 @@ DataStatus Install_QuickCheck(const fs::path& data, std::string& problem)
 DataStatus Install_FullCheck(const fs::path& data, VerifyProgress& progress, std::string& problem)
 {
     // a small console's game: its one file, read through whatever the quick check knows about it
-    if (const std::string id = Release_InstalledId(data); Rom_IsId(id))
+    if (const std::string id = Release_InstalledId(data); Rom_IsId(id) && RomSet_MainOf(data).empty())
     {
         std::error_code ec;
         const uint64_t size = fs::file_size(data / kRetroGameFile, ec);

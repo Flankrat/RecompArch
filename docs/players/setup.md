@@ -22,8 +22,8 @@ finding any of those.
 | SNES | A ROM file (SFC, SMC) | None |
 | Virtual Boy | A ROM file (VB) | None |
 | PlayStation | A program file (PSEXE, PS-EXE), such as homebrew. Discs can't be installed yet | None, no BIOS either |
-| PlayStation 3 | A homebrew program (ELF). Commercial games don't run | None |
-| Wii U | A homebrew program (RPX), decrypted. Bought games can't be installed yet | None |
+| PlayStation 3 | A homebrew program (ELF); or a game's `EBOOT.BIN` in its folder, or a disc's ISO. Don't expect bought games to run yet | The PlayStation 3 key file, only if the game is encrypted. A download also needs its licence file, an encrypted ISO its disc key |
+| Wii U | A homebrew program (RPX); or a disc image (WUD, WUX), or `title.tmd` in a game's folder. Don't expect bought games to run yet | The Wii U key file, only if the game is encrypted. A disc image also needs its disc key |
 
 You only add a key file once per console. RecompArch checks it, keeps a copy, and uses it while it
 installs a game. After that, building and playing the game don't need the key at all.
@@ -54,8 +54,11 @@ If you'd rather copy the file in by hand, these are the names it looks for:
 |---|---|
 | Wii common key | `wii_common.key` |
 | Xbox 360 executable key | `xbox360_executable.key` |
+| PlayStation 3 key file | `ps3.key` |
+| Wii U key file | `wiiu.key` |
 
-Each is either the 16-byte key file or a text file with the 32 hex digits. Using the window is
+The first two are either the 16-byte key file or a text file with the 32 hex digits. The others are text files with
+several values, a line `name = hex digits` for each; if a game needs a value yours doesn't have, RecompArch names it. Using the window is
 easier, because it tells you straight away if the file is wrong.
 
 Because your key ends up in the RecompArch folder, don't share that folder with anyone.
@@ -128,14 +131,25 @@ console's system. The first memory card is kept in the game's `saves/` folder; t
 
 ### PlayStation 3
 
-Homebrew only: a readable program file that ends in `.elf`. No firmware, no key. Commercial games
-don't run, and packages (`.pkg`) and locked programs (`.self`, `EBOOT.BIN`) can't be installed. More in the
+Homebrew: a readable program file that ends in `.elf`. No firmware, no key.
+
+Your own games can be installed too, but don't expect them to run yet. Pick the `EBOOT.BIN` in the game's
+`USRDIR` folder, or the disc's ISO. If it is encrypted, RecompArch asks for your PlayStation 3 key file once. A
+download also needs its own licence file (`.rap`, or `.rif` with `act.dat`), and an encrypted ISO its own disc key
+(`.dkey`): RecompArch looks for them with the game, otherwise it asks, and it keeps neither. The installed copy is
+decrypted, so nothing is asked again. Packages (`.pkg`) can't be installed. More in the
 [PlayStation 3 guide](consoles/playstation-3.md).
 
 ### Wii U
 
-Homebrew only for now, as one `.rpx` file. Programs that come with a folder of files, bundles (`.wuhb`), disc images
-and bought games can't be installed yet. The GamePad's touch screen doesn't work in the hub yet, and one screen is
+Homebrew, as one `.rpx` file. Bundles (`.wuhb`) and archives (`.wua`) can't be installed yet.
+
+Your own games can be installed too, but don't expect them to run yet. Pick the disc image (`.wud`, `.wux`), or
+`title.tmd` in the folder of a downloaded game. RecompArch asks for your Wii U key file once. A disc image also needs
+its own disc key: if it doesn't lie beside the image under the same name (`.key`), RecompArch asks for it, and doesn't
+keep it. If the disc holds several games, you choose one. The installed copy is decrypted, so nothing is asked again.
+
+The GamePad's touch screen doesn't work in the hub yet, and one screen is
 shown at a time: Settings has which.
 
 ## The red and green rows in Settings

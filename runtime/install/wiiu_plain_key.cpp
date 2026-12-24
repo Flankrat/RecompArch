@@ -21,7 +21,11 @@ WiiuOpenResult WiiuPlain_InstallWithKeyFile(const std::filesystem::path& picked,
     } k;
     bool have = false;
     // a decrypted game never needs the key file: it isn't even read then
-    if (WiiuPlain_Detect(picked) != WiiuSource::Plain && PlayerKey_Load(PlayerKey::WiiU, k.stored))
+    const bool encrypted = WiiuPlain_Detect(picked) != WiiuSource::Plain;
+#if RECOMP_PLAYER_KEYS && defined(RECOMP_WIIU_KEY_TEST)
+    if (encrypted && wiiu_test::g_step) wiiu_test::g_step("keys", {});   // (the test sees whether the key file is read)
+#endif
+    if (encrypted && PlayerKey_Load(PlayerKey::WiiU, k.stored))
     {
         std::string error;
         k.text.assign(k.stored.begin(), k.stored.end());

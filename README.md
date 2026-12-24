@@ -48,8 +48,8 @@ These are in the hub and can be played:
 | SNES | New and experimental, tested mostly with homebrew. Any `.sfc` or `.smc` file of a plain cartridge or one with the Super FX or SA-1 chip, no recipe needed. | Windows, Linux |
 | Virtual Boy | New and experimental, tested mostly with homebrew. Any `.vb` file, no recipe needed. In red or grey, for one eye, side by side, or for red and cyan glasses. | Windows, Linux |
 | PlayStation | New and experimental, and programs only so far: homebrew in `.psexe` or `.ps-exe` files, no recipe needed. Discs can't be installed yet. | Windows, Linux |
-| PlayStation 3 | New and experimental, **homebrew only**: readable program files (`.elf`). Commercial games don't run. [What works and what doesn't](docs/players/consoles/playstation-3.md) | Windows, Linux |
-| Wii U | New and experimental, **homebrew only**: programs that are one decrypted `.rpx` file. No recipe needed. Bought games can't be installed yet. | Windows, Linux |
+| PlayStation 3 | New and experimental, **homebrew only**: readable program files (`.elf`). Your own discs and downloads can be installed with your key file, but don't expect them to run yet. [What works and what doesn't](docs/players/consoles/playstation-3.md) | Windows, Linux |
+| Wii U | New and experimental, **homebrew only**: programs that are one decrypted `.rpx` file. No recipe needed. Your own games can be installed with your key file, but don't expect them to run yet. | Windows, Linux |
 
 Others are still in progress, and the hub doesn't offer them yet. Those that are in the program already
 are marked "hidden until finished" in the [table of cores](#one-core-per-console-family) further down.
@@ -95,9 +95,9 @@ checked is in [docs/signed-updates.md](docs/signed-updates.md).
 
 ## Key files
 
-Some consoles encrypt their games. Of the ones in the hub today that's the Wii and the Xbox 360;
-games for the others need no key, and neither does an Xbox 360 game whose program isn't
-encrypted. For the two that need one, RecompArch asks for your own key file by name, checks it and keeps it in its `keys` folder. Which file each console needs, where it goes and how
+Some consoles encrypt their games. Of the ones in the hub today that's the Wii, the Xbox 360, the
+PlayStation 3 and the Wii U; games for the others need no key, and neither does a game that is already
+decrypted. For those that need one, RecompArch asks for your own key file by name, checks it and keeps it in its `keys` folder. Which file each console needs, where it goes and how
 the first-start page and Settings > Program > **Key files...** work is in the
 [setup guide](docs/players/setup.md).
 

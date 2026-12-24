@@ -11,6 +11,7 @@ bool RomSet_ReadFolder(const RomConsole&, const std::filesystem::path&, int, uin
     return error = "this app can't install game folders yet", false;
 }
 bool RomSet_Copy(const RomSet&, const std::filesystem::path&, std::string&, std::atomic<uint64_t>*, const std::atomic<bool>*, std::string&) { return false; }
+bool RomSet_ListInstall(const std::filesystem::path&, const std::string&, std::string&, const std::atomic<bool>*, std::string&) { return false; }
 std::string RomSet_MainOf(const std::filesystem::path&) { return {}; }
 bool RomSet_CheckInstall(const std::filesystem::path&, bool&, std::string&) { return false; }
 bool RomSet_FullCheck(const std::filesystem::path&, std::atomic<uint64_t>&, std::atomic<uint64_t>&, const std::atomic<bool>&, std::string&) { return false; }
@@ -369,10 +370,31 @@ bool RomSet_Copy(const RomSet& set, const fs::path& to, std::string& marker, std
         if (!there.insert(f.to).second) continue;   // (one file that a list names for several tracks)
         const fs::path target = to / FromUtf8(f.to).make_preferred();
         fs::create_directories(target.parent_path(), ec);
-        std::ifstream in(f.from, std::ios::binary);
         std::ofstream out(target, std::ios::binary | std::ios::trunc);
         RomCrc32 crc;
         bool stopped = false;
+        if (f.made)
+        {
+            uint64_t bytes = 0;
+            const bool all = set.read(f, [&](const uint8_t* p, size_t n) {
+                if (cancel && *cancel) return stopped = true, false;
+                crc.Add(p, n);
+                out.write((const char*)p, (std::streamsize)n);
+                if (done) *done += n;
+                bytes += n;
+                return (bool)out;
+            }, error);
+            out.close();
+            if (stopped) error = "canceled";
+            else if (!out) error = "writing " + Utf8(target) + " failed (the drive may be out of space)";
+            else if (all)
+            {
+                line(f.to, bytes, crc);
+                continue;
+            }
+            return false;
+        }
+        std::ifstream in(f.from, std::ios::binary);
         const uint64_t size = fs::file_size(f.from, ec);
         const bool all = !ec && in && size == f.size && RomReadPieces(in, size, [&](const uint8_t* p, size_t n) {
             if (cancel && *cancel) return stopped = true, false;
@@ -413,6 +435,33 @@ bool RomSet_Copy(const RomSet& set, const fs::path& to, std::string& marker, std
         std::string list;
         for (const std::string& d : set.discs) list += d + "\n";
         if (!write("disc/discs.txt", list.data(), list.size())) return false;
+    }
+    marker += lines;
+    return true;
+}
+
+bool RomSet_ListInstall(const fs::path& to, const std::string& main, std::string& marker, const std::atomic<bool>* cancel, std::string& error)
+{
+    std::error_code ec;
+    std::map<std::string, std::pair<fs::path, uint64_t>> files;
+    for (fs::recursive_directory_iterator it(to / "folder", ec), end; !ec && it != end; it.increment(ec))
+        if (it->is_regular_file(ec)) files[Utf8(it->path().lexically_relative(to).generic_u8string())] = { it->path(), it->file_size(ec) };
+    if (ec || !files.count(main))
+    {
+        error = "writing the game's files failed: they can't be read back";
+        return false;
+    }
+    std::string lines = "main " + main + "\n";
+    for (const auto& [name, file] : files)
+    {
+        std::ifstream in(file.first, std::ios::binary);
+        RomCrc32 crc;
+        if (!in || !RomReadPieces(in, file.second, [&](const uint8_t* p, size_t n) { return crc.Add(p, n), !(cancel && *cancel); }))
+        {
+            error = cancel && *cancel ? "canceled" : "writing the game's files failed: " + name + " can't be read back";
+            return false;
+        }
+        lines += std::format("file {} {} {}\n", file.second, crc.Text(), name);
     }
     marker += lines;
     return true;

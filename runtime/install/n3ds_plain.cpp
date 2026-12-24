@@ -624,7 +624,7 @@ namespace
 class FileSink final : public N3dsSink
 {
 public:
-    explicit FileSink(const fs::path& p) : m_path(p) {}
+    FileSink(const fs::path& p, std::atomic<uint64_t>* done, const std::atomic<bool>* cancel) : m_path(p), m_done(done), m_cancel(cancel) {}
     ~FileSink() override
     {
         Close();
@@ -642,7 +642,12 @@ public:
         m_made = m_f.is_open();
         return m_made;
     }
-    bool Write(const void* data, size_t size) override { return (bool)m_f.write((const char*)data, (std::streamsize)size); }
+    bool Write(const void* data, size_t size) override
+    {
+        if (m_cancel && *m_cancel) return false;
+        if (m_done) *m_done += size;
+        return (bool)m_f.write((const char*)data, (std::streamsize)size);
+    }
     bool Close()
     {
         if (!m_f.is_open()) return true;
@@ -655,6 +660,8 @@ public:
 private:
     fs::path m_path;
     std::ofstream m_f;
+    std::atomic<uint64_t>* m_done;
+    const std::atomic<bool>* m_cancel;
     bool m_made = false, m_noSpace = false;
 };
 
@@ -681,7 +688,8 @@ bool LoadKeys(NamedKeys& keys)
 }
 }   // namespace
 
-N3dsOpenResult N3dsPlain_Install(const fs::path& game, const fs::path& to, const std::vector<fs::path>& seedDbs)
+N3dsOpenResult N3dsPlain_Install(const fs::path& game, const fs::path& to, const std::vector<fs::path>& seedDbs, std::atomic<uint64_t>* done,
+                                 const std::atomic<bool>* cancel)
 {
     N3dsOpenResult r;
     n3ds::FileSource file(game);
@@ -712,7 +720,7 @@ N3dsOpenResult N3dsPlain_Install(const fs::path& game, const fs::path& to, const
 
     fs::path part = to;
     part += ".part";   // written in full beside it first
-    FileSink sink(part);
+    FileSink sink(part, done, cancel);
     std::vector<std::string> missing;
     N3dsDecrypt d = N3dsPlain_DecryptFile(file, s.keys, s.seeds, sink, missing);
     if (!sink.Close() && d == N3dsDecrypt::Ok) d = N3dsDecrypt::WriteFailed;

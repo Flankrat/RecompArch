@@ -14,10 +14,11 @@ inline const LibraryConsole kLibraryConsole_wiiu = {
     .rom = { .console = "wiiu", .name = "Wii U", .core = "core_wiiu", .family = "wiiu", .idPrefix = "WIIU", .extensions = ".rpx",
              .pads = 1, .color = { 0.25f, 0.65f, 0.85f }, .recognise = IsWiiuProgram, .unfinished = false, .starts = cafe::IsRpl, .instead = cafe::InsteadOfRpx,
              .library = "recomparch_wiiu" },
-    .files = "RPX",
-    .noSystemFiles = "None needed: RecompArch has its own replacements for the console's programs. Programs have to be decrypted already.",
+    .files = "RPX, WUD, WUX, or title.tmd in the game's folder",
+    .noSystemFiles = "None needed: RecompArch has its own replacements for the console's programs.",
     .settings = kRaCafeSettings, .settingCount = RA_CAFE_SETTING_COUNT,
+    .needsKey = true, .key = PlayerKey::WiiU,
     .otherFiles = ".rpl .wuhb .wua .wud .wux",
-    .otherFilesSay = "a Wii U program has to be a decrypted .rpx file: bundles (.wuhb), disc images and archives (.wud, .wux, .wua) and "
-                     "libraries (.rpl) can't be played yet",
+    .otherFilesSay = "this Wii U file can't be installed: take the game's decrypted .rpx file, or a whole disc image (.wud, .wux) if this version "
+                     "reads encrypted games. Bundles (.wuhb), archives (.wua) and libraries (.rpl) can't be played yet",
 };

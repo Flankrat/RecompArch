@@ -200,6 +200,7 @@ static void TestNames()
 static int s_opened = 0;   // how many images the scan opened
 std::string Install_GameId(const fs::path& image) { s_opened++; return ReadHostFile(image).substr(0, 6); }
 std::string Install_GameTitle(const fs::path&) { return "T"; }
+bool LockedGame_Is(const fs::path&) { return false; }
 fs::path CrashReport_Write(const char*, const std::string&, void*) { return {}; }
 static void TestLibrary()
 {

@@ -337,7 +337,8 @@ VitaSelfResult VitaSelf_Decrypt(std::vector<uint8_t>& f, const uint8_t klic[16],
 // The steps backwards with made-up values (tools/vita_key_test). The SELF given must already carry the metadata in
 // its plain form at [meta_at, header_length): key block (segment-table key and IV + zeros), head, sections, pool.
 bool VitaSelf_TestEncrypt(std::vector<uint8_t>& f, const uint8_t klic[16], const VitaKeyGet& keys,
-                          const uint8_t segment_key[16], const uint8_t segment_iv[16], const uint8_t meta_key[16], const uint8_t meta_iv[16])
+                          const uint8_t segment_key[16], const uint8_t segment_iv[16], const uint8_t meta_key[16], const uint8_t meta_iv[16],
+                          int spoil)
 {
     Layout l;
     if (ReadLayout(f, l) != VitaSelfResult::Ok) return false;
@@ -363,6 +364,7 @@ bool VitaSelf_TestEncrypt(std::vector<uint8_t>& f, const uint8_t klic[16], const
     std::memset(m, 0, kMetaInfoSize);
     std::memcpy(m, meta_key, 16);
     std::memcpy(m + 32, meta_iv, 16);
+    if (spoil >= 0) m[spoil] = 1;
     { Aes a(meta_key, 128); a.CbcEncrypt(meta_iv, m + kMetaInfoSize, m + kMetaInfoSize, rest); }
     { Aes a(app_key.b, 256); a.CbcEncrypt(app_iv.b, m, m, kMetaInfoSize); }
     uint8_t predec[16];

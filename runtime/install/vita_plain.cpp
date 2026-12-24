@@ -218,8 +218,25 @@ VitaOpenResult VitaPlain_Open(std::vector<VitaProgramFile>& programs, const std:
         r.message = kGameLicenceRefused;
         return r;
     }
+    // Everything secret or decrypted in here is overwritten however this ends (an exception for want of memory too)
+    struct Secrets
+    {
+        KeyBytes text;
+        std::string s;
+        VitaBytes licence;
+        NamedKeys keys;
+        std::vector<VitaBytes> plain;
+        ~Secrets()
+        {
+            PlayerKey_Wipe(text.data(), text.size());
+            PlayerKey_Wipe(s.data(), s.size());
+            GameLicence_Wipe(licence);
+            PlayerKey_WipeNamed(keys);
+            for (VitaBytes& p : plain) PlayerKey_Wipe(p.data(), p.size());
+        }
+    } secret;
     // The console key file first (one file for every game), then this game's licence
-    KeyBytes text;
+    KeyBytes& text = secret.text;
     if (!PlayerKey_Load(PlayerKey::Vita, text))
     {
         PlayerKey_Wipe(text.data(), text.size());
@@ -227,7 +244,7 @@ VitaOpenResult VitaPlain_Open(std::vector<VitaProgramFile>& programs, const std:
         r.message = PlayerKey_NeededError(PlayerKey::Vita, what);   // "... the Vita key file is needed." (PlayerKey_IsMissingError)
         return r;
     }
-    VitaBytes licence;
+    VitaBytes& licence = secret.licence;
     const LicenceFind found = chosen_licence ? GameLicence_Check(kVitaLicence, *chosen_licence, id, licence)
                                              : GameLicence_Find(kVitaLicence, picked, id, licence);
     if (found != LicenceFind::Found)
@@ -242,8 +259,9 @@ VitaOpenResult VitaPlain_Open(std::vector<VitaProgramFile>& programs, const std:
         }
         return r;
     }
-    NamedKeys keys;
-    std::string error, s(text.begin(), text.end());
+    NamedKeys& keys = secret.keys;
+    std::string error, &s = secret.s;
+    s.assign(text.begin(), text.end());
     const bool parsed = PlayerKey_ParseNamed(s, keys, error);   // (PlayerKey_Load checked its form already)
     PlayerKey_Wipe(s.data(), s.size());
     PlayerKey_Wipe(text.data(), text.size());
@@ -255,7 +273,8 @@ VitaOpenResult VitaPlain_Open(std::vector<VitaProgramFile>& programs, const std:
         return r;
     }
     // Every encrypted program, each into a buffer of its own; the game's files change only when all opened
-    std::vector<VitaBytes> plain(locked.size());
+    std::vector<VitaBytes>& plain = secret.plain;
+    plain.resize(locked.size());
     VitaDecrypt d = VitaDecrypt::Ok;
     size_t bad = 0;
     for (size_t n = 0; n < locked.size() && d == VitaDecrypt::Ok; n++)

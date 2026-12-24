@@ -501,7 +501,9 @@ static void ConsoleTableOnce(bool unfinishedShown)
     // nothing of the kind (its page shows the key's state instead)
     if (const ConsoleInfo* ds = Console_Find("nds"))
         CHECK(!ds->needsKey && ds->noSystemFiles && std::string(ds->noSystemFiles).find("None needed") == 0 && !*ds->covers);
-    for (size_t i = 0; i < Consoles_Count(); i++) CHECK(!(Consoles_At(i).needsKey && Consoles_At(i).noSystemFiles));
+    // (a library console may have both: no system file, and a key file for its encrypted games, install/locked_games.h)
+    for (size_t i = 0; i < Consoles_Count(); i++)
+        CHECK(!(Consoles_At(i).needsKey && Consoles_At(i).noSystemFiles) || LibraryConsole_Find(Consoles_At(i).id));
 }
 
 static void ConsoleTable()

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <utility>
 #include <vector>
 
 // Installing a game from its disc. For GameCube and Wii, the image (in any format nod can
@@ -25,11 +26,36 @@
 // dest's place (a previous install is first renamed out of the way, then deleted), so an
 // install that fails or is cancelled can never leave a partly written game in dest.
 
+// What an install may need from the player besides the game and its console's key file (locked_games.h): asked for once, used for that
+// install and never kept
+enum class InstallNeeds
+{
+    Nothing,
+    Licence,   // the game's own licence file
+    DiscKey,   // a disc image's own key file
+    Seeds,     // a 3DS seeddb.bin with the game's seed
+    Title,     // which of a disc's games: one of `titles`
+};
+struct InstallQuestion
+{
+    InstallNeeds what = InstallNeeds::Nothing;
+    std::string text;                                       // for the player, whole sentences
+    std::vector<std::pair<uint64_t, std::string>> titles;
+};
+struct InstallAnswers
+{
+    std::filesystem::path licence, discKey, seeds;
+    uint64_t title = 0;
+    std::string titleName;
+};
+
 struct InstallProgress
 {
     std::atomic<uint64_t> done{ 0 };      // bytes written so far
     std::atomic<uint64_t> total{ 0 };     // bytes to write, set once the file table was read
     std::atomic<bool> cancel{ false };    // set by the caller to stop the install
+    InstallAnswers answers;               // set by the caller before the install
+    InstallQuestion question;             // after an install that failed: what the player can add (then install again with the answer)
 };
 
 enum class InstallResult
@@ -72,6 +98,8 @@ InstallResult Install_Run(const std::filesystem::path& image, const std::filesys
 // The file patterns the installer accepts, separated by ';' (the Windows file dialog's filter,
 // and the hub's library scan): the disc image formats, and an Xbox game's executable
 extern const wchar_t* const kInstallImageFilter;
+// The endings in it that come from the small consoles (Rom_Endings) and their encrypted games (LockedGame_Endings), without a dot
+std::vector<std::string> Install_Endings();
 
 // The image a GameCube/Wii game was installed from (Install_Run writes its path to
 // <install>/disc/source_image.txt; the Mods tab can set it), or empty when unknown or gone.

@@ -5,9 +5,9 @@ means free programs that people wrote for the console themselves.
 
 ## What you need
 
-- A homebrew program as a readable program file that ends in `.elf`. Many are only offered as `.pkg` or
-  `.self`; those can't be installed.
-- Nothing from a console: no firmware, no key file. RecompArch has its own version of the console's system.
+- A homebrew program as a readable program file that ends in `.elf`, or one in a `.self` that isn't encrypted. Many are
+  only offered as `.pkg`; those can't be installed.
+- Nothing from a console: no firmware, and for homebrew no key file. RecompArch has its own version of the console's system.
 - A graphics card with Vulkan. Without one the PC's processor draws, which is very slow.
 
 Install the file like any other game, press **Build the game's code**, then **Play**. Building takes less
@@ -22,13 +22,12 @@ than a minute for most programs.
 
 ## What doesn't
 
-- **Commercial games.** None has been tried, and none is expected to run.
-  Copies of your own discs and downloads don't start either, also when they are unpacked into a folder: their
-  program (`EBOOT.BIN`) is still locked. RecompArch tells you so when you add one.
+- **Commercial games.** None has been tried, and none is expected to run yet. With your own key file you can
+  install copies of your discs and downloads ([how](../setup.md#playstation-3)), but that only decrypts them.
 - Programs that need the console's seven helper processors (SPUs). Many use them for sound, so those stay
   silent, or don't start.
 - Some ways of drawing: lines and points, smoothed edges, and mixing two pictures in 2D.
-- The network, and discs.
+- The network.
 - Android.
 
 ## Speed

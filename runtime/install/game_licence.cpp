@@ -48,7 +48,9 @@ bool ReadCandidate(const GameLicenceKind& kind, const fs::path& p, std::vector<u
     if (fs::is_symlink(p, ec) || !fs::is_regular_file(p, ec)) return false;
     const uintmax_t size = fs::file_size(p, ec);
     if (ec || size < kind.size_min || size > kind.size_max) return false;
-    std::ifstream f(p, std::ios::binary);
+    std::ifstream f;
+    f.rdbuf()->pubsetbuf(nullptr, 0);   // (before it is opened: the licence goes straight into `out`, not through a buffer nobody wipes)
+    f.open(p, std::ios::binary);
     if (!f) return false;
     out.assign((size_t)size, 0);
     f.read((char*)out.data(), (std::streamsize)size);
