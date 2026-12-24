@@ -161,10 +161,11 @@ class FamilyTest(unittest.TestCase):
             def stop(k, when, options):
                 saves, folder = self.saves_of("saver_" + way)
                 r = subprocess.run(self.command(saves, f"--seconds={0.5 + 0.7 * when}", "--leave", *options), capture_output=True, timeout=300)
+                number = self.whole(folder)  # (first: whatever Stop answers, this has to be right)
                 self.assertEqual(r.returncode, 0, r.stdout.decode())
                 names = {p.name for p in folder.iterdir()}
                 self.assertIn(names, ({"big"}, {"big", "new"}) if way == "moves" else ({"big"},))
-                return self.whole(folder)
+                return number
             with self.subTest(way):
                 self.assertTrue(any(n != self.OLD for n in self.many(stop)), "not one new save")
 

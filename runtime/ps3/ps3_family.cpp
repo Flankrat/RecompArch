@@ -372,7 +372,8 @@ RaRunState State(RaGame* game)
 // taken the message after kNobody, or the program is still there after kPatience, it is ended. The host waits 5 seconds.
 int Stop(RaGame* game)
 {
-    constexpr std::chrono::milliseconds kNobody{ 500 }, kPatience{ 2500 }, kEnd{ 2400 }; // (kEnd: it may finish a file first, lv2::StopProgram)
+    constexpr std::chrono::milliseconds kNobody{ 500 }, kPatience{ 2500 }, kAll{ 4900 }; // (after StopProgram it may finish a file first; a busy PC needs all the time there is)
+    const auto end = std::chrono::steady_clock::now() + kAll;
     std::unique_lock lock(game->lock);
     game->stopping = true;
     if (!game->running || game->over) return RA_OK;
@@ -382,7 +383,7 @@ int Stop(RaGame* game)
     if (game->changed.wait_for(lock, kNobody, over)) return RA_OK;
     if (!ps3::lv2::ExitWaits() && game->changed.wait_for(lock, kPatience - kNobody, over)) return RA_OK;
     ps3::lv2::StopProgram();
-    return game->changed.wait_for(lock, kEnd, over) ? RA_OK : RA_ERR_FAILED;
+    return game->changed.wait_until(lock, end, over) ? RA_OK : RA_ERR_FAILED;
 }
 } // namespace
 
