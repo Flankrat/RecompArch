@@ -240,22 +240,26 @@ static void Outputs()
         0xE4, 0x91, 0xA2, 0x20, 0x04, 0xEB, 0xFE,                   // in al, 91h / mov [0420], al / for ever
     };
     const size_t kOutput = sizeof code - 10;
-    static const struct { uint8_t out; bool heard; } ways[] = {{0x08, true}, {0x01, true}, {0x09, true}, {0x00, false}};
+    const size_t kVolume = sizeof code - 18;
+    static const struct { uint8_t out, volume; bool left, right; } ways[] = {{0x08, 0xFF, true, true}, {0x01, 0xFF, true, true},
+        {0x09, 0xFF, true, true}, {0x00, 0xFF, false, false}, {0x08, 0xF0, true, false}, {0x08, 0x0F, false, true}};
     for (const auto& w : ways)
     {
         Bytes rom = Program(true);
         std::fill(rom.begin() + 0x30000, rom.begin() + 0x30100, 0xFF);
         memcpy(&rom[0x30000], code, sizeof code);
         rom[0x30000 + kOutput] = w.out;
+        rom[0x30000 + kVolume] = w.volume;
         const char* why = nullptr;
         WsMachine* m = ws_machine_new(rom.data(), rom.size(), nullptr, 0, WS_COLOR, &why);
         CHECK(m != nullptr, "outputs: %s", why ? why : "?");
         if (!m) return;
         for (int k = 0; k < 20; k++) ws_machine_frame(m, 0);
-        uint32_t pairs = 0, loud = 0;
+        uint32_t pairs = 0, loud[2] = {};
         const int16_t* s = ws_machine_sound(m, &pairs);
-        for (uint32_t k = 0; k < pairs * 2; k++) loud += s[k] > 500 || s[k] < -500;
-        CHECK(w.heard ? loud > pairs : !loud, "output %02X: %u of %u samples are loud", w.out, loud, pairs * 2);
+        for (uint32_t k = 0; k < pairs * 2; k++) loud[k & 1] += s[k] > 500 || s[k] < -500;
+        CHECK((w.left ? loud[0] > pairs / 2 : !loud[0]) && (w.right ? loud[1] > pairs / 2 : !loud[1]),
+              "output %02X, volume %02X: %u left and %u right of %u samples are loud", w.out, w.volume, loud[0], loud[1], pairs);
         CHECK(ws_machine_peek(m, 0x420) == (0x80 | w.out), "output %02X: the program reads %02X", w.out, ws_machine_peek(m, 0x420));
         ws_machine_free(m);
     }
@@ -317,6 +321,33 @@ static void OddParts()
     ws_machine_free(m);
 }
 
+// A write to an EEPROM is kept also when the program never looks at its ports again (MesenCE carries it out at their next use)
+static void LastWord(bool own)
+{
+    const uint8_t data = own ? 0xBA : 0xC4, command = own ? 0xBC : 0xC6, control = own ? 0xBE : 0xC8;
+    const uint8_t code[] = {
+        0xFA,
+        0xB8, 0x30, 0x01, 0xE7, command, 0xB0, 0x40, 0xE6, control, // writes allowed
+        0xB8, 0x34, 0x12, 0xE7, data,                               // 1234h
+        0xB8, 0x45, 0x01, 0xE7, command, 0xB0, 0x20, 0xE6, control, // to word 5
+        0xEB, 0xFE,                                                 // for ever
+    };
+    Bytes rom = Program(!own, own ? 0 : 0x10); // (with colours on, the console's own takes longer commands)
+    std::fill(rom.begin() + 0x30000, rom.begin() + 0x30100, 0xFF);
+    memcpy(&rom[0x30000], code, sizeof code);
+    const char* why = nullptr;
+    WsMachine* m = ws_machine_new(rom.data(), rom.size(), nullptr, 0, WS_COLOR, &why);
+    CHECK(m != nullptr, "last word: %s", why ? why : "?");
+    if (!m) return;
+    ws_machine_frame(m, 0);
+    int found = 0;
+    WsKept k;
+    for (uint32_t part = 0; ws_machine_kept(m, part, &k); part++)
+        if (!strcmp(k.name, own ? ".ieeprom" : ".eeprom")) found = k.size > 11 && k.bytes[10] == 0x34 && k.bytes[11] == 0x12;
+    CHECK(found, "the last word written to the %s EEPROM isn't kept", own ? "console's" : "cartridge's");
+    ws_machine_free(m);
+}
+
 static void Refused(const Bytes& file, const char* what)
 {
     const char* why = nullptr;
@@ -347,6 +378,8 @@ int main(int argc, char** argv)
     KeptSize(2, 0x8000);
     KeptSize(3, 0x20000);
     OddParts();
+    LastWord(false);
+    LastWord(true);
     StiShadow();
     SpriteCount();
     Outputs();

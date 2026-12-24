@@ -130,7 +130,7 @@ def rules():
     banks; 14h, 16h the same bytes under two offsets; 18h, 1Ah rounds until the serial line's interrupt, while it sends and when it
     is ready already; 1Ch rounds in a picture while sound samples are copied; 1Eh what runs after a bank was switched under the
     code's feet: the bytes fetched before, then the new ones; 20h, 22h a function that goes on in the next bank, and in the other
-    window; 24h port A0; 0 = 1 at the end."""
+    window; 24h port A0; 26h where 16 pictures' interrupts met a row of NOPs while samples are copied; 0 = 1 at the end."""
     p, rom = Program(), bytearray(b"\xFF" * 0x40000)
 
     def keep(at):   # mov es:[at], ax
@@ -157,7 +157,11 @@ def rules():
     for port, v in ((0x4A, 0), (0x4B, 0), (0x4C, 0), (0x4E, 0xFF), (0x4F, 0xFF), (0x50, 0), (0x52, 0x8B)):
         p.out8(port, v)
     p.b(0x33, 0xC9), p.out8(0xB6, 0xFF), p.out8(0xB2, 0x40), p.b(0xFB)
-    rounds("copying"), keep(0x1C), p.out8(0x52, 0)
+    rounds("copying"), keep(0x1C)
+    p.store(0x46 * 4, 0x0900), p.store(0x0604, 0), p.store(0x0606, 0), p.out8(0xB2, 0x40), p.b(0xFB)
+    p.label("nops")   # 60 times one clock, until the handler below has come 16 times
+    p.b(b"\x90" * 60, 0x80, 0x3E, word(0x0606), 16), p.jump(0x72, "nops")
+    p.b(0xFA, 0xA1, word(0x0604)), keep(0x26), p.out8(0x52, 0)
     p.out8(0xC2, 0), p.b(0xBB, word(100)), call(0x2000, 0x300), p.b(0x8B, 0xC3), keep(0x1E)
     call(0xD800, 0x7FF8), keep(0x20)
     p.out8(0xC2, 1), p.out8(0xC3, 0), call(0x2800, 0x7FF8), keep(0x22)
@@ -168,14 +172,32 @@ def rules():
     code = p.done()
     assert len(code) < 0x800
     handler = bytes([0x89, 0x0E, 0x00, 0x06, 0xC6, 0x06, 0x02, 0x06, 0x01, 0x50, 0xB0, 0, 0xE6, 0xB2, 0xB0, 0xFF, 0xE6, 0xB6, 0x58, 0xCF])
+    where = bytes([0x50, 0x53, 0x8B, 0xDC, 0x36, 0x8B, 0x47, 4, 0x01, 0x06, 4, 6, 0xC1, 0x06, 4, 6, 3,   # [0604] = ([0604] + the interrupted offset) rol 3
+                   0xFE, 0x06, 6, 6, 0xB0, 0xFF, 0xE6, 0xB6, 0x5B, 0x58, 0xCF])   # [0606] + 1; acknowledge
     switch = bytes([0xB0, 1, 0xE6, 0xC2])   # the bank under this code's feet
-    for at, data in ((0x30000, code), (0x30800, handler), (0x00100, b"\xB8\x11\x11\xCB"), (0x10100, b"\xB8\x22\x22\xCB"),
+    for at, data in ((0x30000, code), (0x30800, handler), (0x30900, where), (0x00100, b"\xB8\x11\x11\xCB"), (0x10100, b"\xB8\x22\x22\xCB"),
                      (0x00200, b"\xE8\x00\x00\x58\xCB"),   # call the next instruction; pop ax: its own offset
                      (0x00300, switch + b"\x43" * 40 + b"\xCB"), (0x10300, switch + b"\x4B" * 40 + b"\xCB"),   # inc bx; dec bx
                      (0x1FFF8, b"\xB8\x07\x00" + b"\x40" * 5), (0x20000, b"\x05\x00\x10\xCB"), (0x00000, b"\x05\x00\x20\xCB")):
         rom[at:at + len(data)] = data
     rom[-16:] = b"\xEA" + word(0) + word(0xF000) + bytes([0, 1, 1, 1, 0, 1, 1, 4, 0, 0, 0])
     return bytes(rom), [(0x100, 0x100), (0x10100, 0x100), (0x300, 0x300), (0x10300, 0x300), (0x1FFF8, 0x7FF8)]
+
+
+def eeprom():
+    """a cartridge that keeps 128 bytes in an EEPROM: word 5 + 1 at every start. It never looks whether the last write is done."""
+    p, rom = Program(), bytearray(b"\xFF" * 0x40000)
+    p.b(0xFA), p.out16(0xC6, 0x0130), p.out8(0xC8, 0x40)    # writes allowed
+    p.out16(0xC6, 0x0180 | 5), p.out8(0xC8, 0x10)           # read word 5
+    p.label("wait")
+    p.b(0xE4, 0xC8, 0xA8, 2), p.jump(0x74, "wait")
+    p.b(0xE5, 0xC4, 0x40, 0xE7, 0xC4), p.out16(0xC6, 0x0140 | 5), p.out8(0xC8, 0x20)   # + 1, write it
+    p.label("end")
+    p.jump(0xEB, "end")
+    code = p.done()
+    rom[0x30000:0x30000 + len(code)] = code
+    rom[-16:] = b"\xEA" + word(0) + word(0xF000) + bytes([0, 1, 1, 1, 0, 1, 0x10, 4, 0, 0, 0])
+    return bytes(rom)
 
 
 def main():
@@ -191,7 +213,7 @@ def main():
     assert [Path(f).name for f in files] == ["rules_%s.c" % n for n in RULES_FILES], files
     text = ["// Made by tools/ws_test/make_family.py"]
     for name, data in (("family_game", rom), ("family_mono", cartridge(colour=False)[0]), ("family_rules", ruled),
-                       ("family_upright", cartridge(upright=True, save_type=0x10)[0]), ("family_clock", cartridge(second=True)[0])):
+                       ("family_upright", cartridge(upright=True, save_type=0x10)[0]), ("family_clock", cartridge(second=True)[0]), ("family_eeprom", eeprom())):
         # (256 KB nearly full of FF: only what differs is written down)
         rows = [i for i in range(0, len(data), 16) if data[i:i + 16] != b"\xFF" * 16]
         text.append("static const struct { uint32_t at; uint8_t b[16]; } %s[] = {" % name)

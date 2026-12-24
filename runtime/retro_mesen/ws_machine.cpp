@@ -408,6 +408,9 @@ void WsConsole::RunFrame(uint16_t held)
 }
 void WsConsole::SaveBattery()
 {
+    // (an EEPROM carries out a write only when one of its ports is used again: the last word isn't lost if the game never does)
+    _own_keeper->ReadPort(4);
+    if (_keeper) _keeper->ReadPort(4);
     _own_keeper->SaveBattery();
     _cart->SaveBattery();
 }

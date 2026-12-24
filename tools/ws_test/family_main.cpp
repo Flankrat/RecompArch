@@ -408,6 +408,14 @@ void Family(const fs::path& root)
     Check(s_hub.w == 144 && s_hub.h == 224 && s_hub.Dot(0, 223) == 0xFF0000, "it is, without being told");
     Check(!fs::exists(s_hub.game / "saves" / "Upright.sav"), "a game that keeps nothing leaves no save file");
 
+    // a cartridge that keeps an EEPROM. The program's write is the last thing it does with it, and it must be in the file all the same
+    s_hub.game = root / "Eeprom";
+    Write(s_hub.game / "game" / kRetroGameFile, Whole(family_eeprom));
+    Check(play(s_hub.game / "game") && (now = Read(s_hub.game / "saves" / "Eeprom.sav")).size() == 128, "a cartridge's EEPROM is the save file");
+    const unsigned first = Word(now, 10);
+    Check(play(s_hub.game / "game") && Word(now = Read(s_hub.game / "saves" / "Eeprom.sav"), 10) == ((first + 1) & 0xFFFF) && now.size() == 128,
+          "it is loaded, and the last word written is in it");
+
     // files that aren't games
     Session bad;
     const auto refused = [&](const char* name, const Bytes& file) {
@@ -555,6 +563,7 @@ void Rules(const fs::path& root)
         is(0x20, 0x100C, 0x100C, "a function goes on in the next bank");
         is(0x22, 0x200C, 0x200C, "but in the small windows in whatever the other one shows");
         is(0x24, 0x87, 0x87, "port A0");
+        Check(Word(r->save, 0x26) == Word(plain.save, 0x26) && Word(plain.save, 0x26), "an interrupt meets the program at the same instruction");
     }
     Check(plain.save == quick.save && plain.seen == quick.seen && plain.heard == quick.heard, "all of it to the round as the interpreter does");
 }
