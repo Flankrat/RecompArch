@@ -56,6 +56,10 @@ const Row kRows[] = {
     { AppInfo::kHasNds,
       { "nds", "Nintendo DS", "nds", { 0.80f, 0.80f, 0.85f }, false, PlayerKey::Wii, "", "NDS",
         "None needed: RecompArch brings its own" }, true },
+    // (unfinished: hidden until it plays a game, as in the hub. Its key file is the Vita key file; each game's own
+    // licence is found by the installer, install/vita_plain.h, and is not a key-file row)
+    { AppInfo::kHasVita,
+      { "vita", "PS Vita", "vita", { 0.30f, 0.50f, 0.85f }, true, PlayerKey::Vita, "", "VPK, or a game's folder" }, true },
 };
 
 // Whether unfinished consoles are shown too (read each time, as RomConsole_At does, so a test can try both ways)

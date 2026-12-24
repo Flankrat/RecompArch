@@ -103,7 +103,7 @@ set(GAME_NAMES "")
 set(EXTERNAL_GAMES "")
 # the consoles of the games in this exe (recipes/<console>/<game>): parts of the program that
 # only matter for one console are left out of a build without its games (app_info.h)
-foreach(c gc wii x360 xbox)
+foreach(c gc wii x360 xbox vita)
     set(APP_HAS_${c} false)
 endforeach()
 # (the small consoles' games need no recipe: the hub plays them, runtime/install/rom_games.h)
@@ -413,7 +413,7 @@ if(WIN32 OR LINUX)
     # It is built only with RECOMP_PLAYER_KEYS=ON. recomparch_psp_key_test (made-up values only) runs in both
     # builds: with OFF it checks that decryption is reported as not supported.
     if(RECOMP_PLAYER_KEYS)
-        include(cmake/psp_decrypt.cmake)   # recomp_psp_decrypt (families/psp uses the same file)
+        include(cmake/psp_decrypt.cmake)   # recomp_psp_decrypt (families/psp uses the same file) and recomp_aes
     endif()
     # (psp_npdrm: PSP downloaded games, JPCSP's steps with the keys removed; see runtime/install/psp_npdrm.h)
     add_executable(recomparch_psp_key_test tools/psp_key_test/main.cpp tools/psp_key_test/save_test.cpp
@@ -474,6 +474,35 @@ if(WIN32 OR LINUX)
                                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
     endif()
+    # PS Vita games (runtime/install/vita_plain.h, VITA-DESIGN.md 11a): the player's Vita key file plus each game's own
+    # licence file (runtime/install/game_licence.h), used once at install. The steps are Vita3K's (GPL-2.0-or-later, see
+    # CREDITS.md) with every key removed: runtime/install/vita_decrypt/. recomparch_vita_key_test uses made-up values,
+    # licences and programs only; its _off twin is the program as RECOMP_PLAYER_KEYS=OFF builds it (nothing decrypted,
+    # nothing asked for). The program itself doesn't use the module yet: the Vita family isn't in the hub.
+    foreach(t recomparch_vita_key_test recomparch_vita_key_test_off)
+        set(_vita_src tools/vita_key_test/main.cpp runtime/install/vita_plain.cpp runtime/install/game_licence.cpp
+                      runtime/install/player_key_named.cpp runtime/install/player_key.cpp)
+        if(RECOMP_PLAYER_KEYS AND t STREQUAL "recomparch_vita_key_test")
+            list(APPEND _vita_src runtime/install/vita_decrypt/vita_self_decrypt.cpp)
+        endif()
+        add_executable(${t} ${_vita_src})
+        target_include_directories(${t} PRIVATE runtime/install runtime)
+        target_compile_definitions(${t} PRIVATE RECOMP_VITA_KEY_TEST)   # (the test's own encrypter, never in the program)
+        if(RECOMP_PLAYER_KEYS AND t STREQUAL "recomparch_vita_key_test")
+            target_link_libraries(${t} PRIVATE recomp_aes)
+        else()
+            target_compile_definitions(${t} PRIVATE RECOMP_PLAYER_KEYS=0)
+        endif()
+        if(WIN32)
+            target_compile_definitions(${t} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+        endif()
+        if(MSVC_FRONTEND)
+            target_compile_options(${t} PRIVATE /EHsc /std:c++latest /utf-8)
+        endif()
+        set_target_properties(${t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                              RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                              RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    endforeach()
     if(WIN32)
         target_compile_definitions(recomp_installer PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
         target_sources(recomp_installer PRIVATE runtime/platform/win32/sha1.cpp)

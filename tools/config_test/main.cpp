@@ -456,12 +456,12 @@ static void UnfinishedConsoles(const char* v)
 
 static void ConsoleTableOnce(bool unfinishedShown)
 {
-    // (the PlayStation, the DS and the PlayStation 3 are unfinished: in the table only with the switch, as in the hub)
+    // (the PlayStation, the DS, the PlayStation 3 and the PS Vita are unfinished: in the table only with the switch, as in the hub)
     const bool built[] = { AppInfo::kHasGameCube, AppInfo::kHasWii, AppInfo::kHasXbox360, AppInfo::kHasXbox, AppInfo::kHasGameBoy, AppInfo::kHasGameBoy,
                            AppInfo::kHasNes, AppInfo::kHasGenesis, AppInfo::kHasPlayStation && unfinishedShown,
-                           AppInfo::kHasNds && unfinishedShown, AppInfo::kHasPlayStation3 && unfinishedShown };
-    const char* const ids[] = { "gc", "wii", "x360", "xbox", "gb", "gbc", "nes", "md", "ps1", "nds", "ps3" };
-    const char* const names[] = { "GameCube", "Wii", "Xbox 360", "Xbox", "Game Boy", "Game Boy Color", "NES", "Genesis", "PlayStation", "Nintendo DS", "PlayStation 3" };
+                           AppInfo::kHasNds && unfinishedShown, AppInfo::kHasPlayStation3 && unfinishedShown, AppInfo::kHasVita && unfinishedShown };
+    const char* const ids[] = { "gc", "wii", "x360", "xbox", "gb", "gbc", "nes", "md", "ps1", "nds", "ps3", "vita" };
+    const char* const names[] = { "GameCube", "Wii", "Xbox 360", "Xbox", "Game Boy", "Game Boy Color", "NES", "Genesis", "PlayStation", "Nintendo DS", "PlayStation 3", "PS Vita" };
     size_t want = 0;
     for (int i = 0; i < (int)std::size(ids); i++)
     {
@@ -474,7 +474,10 @@ static void ConsoleTableOnce(bool unfinishedShown)
         // a console family's row leads to its settings rows, and the other way round (one family can have two
         // consoles: its rows name the first)
         const std::string first = c && !strcmp(c->id, "gbc") ? "gb" : ids[i];
-        if (c && *c->family) CHECK(FamilySettings_ForId(c->family) && FamilySettings_ForConsole(first.c_str()) == FamilySettings_ForId(c->family));
+        // (the PS Vita's family has no settings table yet: its row names the family for later, and the settings
+        // window simply shows no family rows for it; drop this exception when families/vita gets its table)
+        const bool noTableYet = c && !strcmp(c->id, "vita");
+        if (c && *c->family && !noTableYet) CHECK(FamilySettings_ForId(c->family) && FamilySettings_ForConsole(first.c_str()) == FamilySettings_ForId(c->family));
     }
     // the consoles whose family is a library beside the program (install/library_consoles.h): from their own rows
     for (size_t i = 0; const LibraryConsole* l = LibraryConsole_At(i); i++)
@@ -1409,7 +1412,7 @@ static void SettingsTable()
     CHECK(held.size() > 150);
     auto names = Setting_Keys;
     std::map<std::string, std::set<std::string>> rowsOf;   // a file's line -> the rows that name it
-    std::set<std::string> ids, consoles = { "gc", "wii", "x360", "xbox", "gb", "gbc", "nes", "md", "ps1", "nds", "ps3" };
+    std::set<std::string> ids, consoles = { "gc", "wii", "x360", "xbox", "gb", "gbc", "nes", "md", "ps1", "nds", "ps3", "vita" };
     for (size_t i = 0; const LibraryConsole* c = LibraryConsole_At(i); i++) consoles.insert(c->rom.console);
     bool complete = true, real = true, known = true;
     for (const SettingRow& r : Settings_Rows())
