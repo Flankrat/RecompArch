@@ -3,9 +3,23 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
+#include <cstdio>
 #include <cstdlib>
-#include <fstream>
+#include <cstring>
 #include <map>
+#include <string_view>
+#include <thread>
+
+#ifdef _WIN32
+#include <windows.h>
+
+#include <fcntl.h>
+#include <io.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #include "../log.h"
 
@@ -17,7 +31,8 @@ namespace cafe::unfinished
 namespace
 {
 constexpr std::chrono::milliseconds kQuiet{ 10000 };
-constexpr size_t kMostRemoved = 64;      // removed files kept aside at once: a game that removes ever new names can't fill the disk
+constexpr size_t kMostRemoved = 64;      // removed files kept at once: a game that removes ever new names can't fill the disk
+[[maybe_unused]] constexpr int kTries = 15;               // to take a file's place while another program holds it: 20 ms apart
 
 // The console's names are the same in any case (cafe_files.cpp's Locate): "SAVE.sav" and "save.sav" are one file,
 // also where the PC tells them apart. So the list goes by names in small letters.
@@ -35,39 +50,33 @@ struct FoldLess
 struct Entry
 {
     fs::path file;                       // as the game last spelt it
-    fs::path copy;                       // what it was before; empty: it is new
-    bool restore = false;                // what is there is broken (putting back failed): the copy comes back unless the game makes it whole
+    fs::path work;                       // its new content, not finished yet; empty: it isn't being written
+    fs::path hidden;                     // the game removed it: as it is spelt on the PC, where it still is
+    bool whole = false;                  // the new content is, but it could not take its place yet
+    Clock::time_point placed{};          // when it last took its place, or was begun
     Clock::rep removedAt = 0;            // (oldest first, when there are too many)
 };
 using Files = std::map<fs::path, Entry, FoldLess>;
 
 std::vector<fs::path> s_folders;
-// A file with a copy that isn't there itself was removed.
-Files s_files;
-// Copies of saves that are whole, but that could not be removed (another program holds them): each has a mark,
-// so that the next start doesn't put it back over the new save. Tried again before every request.
-std::vector<fs::path> s_stale;
+Files s_files;                           // being written, or removed; folders only as removed
 std::atomic<Clock::duration::rep> s_lastChange{ 0 };
 std::atomic<Clock::duration::rep> s_heldSince{ 0 };     // 0: not paused
 
-fs::path CopiesOf(const fs::path& folder) { return folder.parent_path() / "unfinished" / folder.filename(); }
-fs::path Root() { return CopiesOf(s_folders.front()).parent_path(); }
-// Where the mark of a stale copy lies: the same path, in a folder of marks
-fs::path MarkOf(const fs::path& copy) { return Root() / "done~" / copy.lexically_relative(Root()); }
+constexpr const char* kBeside = ".unfinished~";       // (only where the folder of saves is on another disk than the one beside it)
+fs::path Root() { return s_folders.front().parent_path() / "unfinished"; }
 bool IsWithin(const fs::path& file, const fs::path& folder)
 {
     const fs::path::string_type name = Fold(file), top = Fold(folder);
     return name == top || (name.size() > top.size() && name.compare(0, top.size(), top) == 0 && name[top.size()] == fs::path::preferred_separator);
 }
-
-// Where the copy of a file belongs: the same path within its folder's copies, so that it can be put back
-// without a list. Empty: the file is in none of the folders.
-fs::path CopyOf(const fs::path& file)
+// The same path within `top`, which keeps the folders apart; empty: the file is in none of them
+fs::path Mirrored(const fs::path& file, const fs::path& top)
 {
     for (const fs::path& folder : s_folders)
     {
         const fs::path inside = file.lexically_relative(folder);
-        if (!inside.empty() && *inside.begin() != ".." && *inside.begin() != ".") return CopiesOf(folder) / inside;
+        if (!inside.empty() && *inside.begin() != ".." && *inside.begin() != ".") return top / folder.filename() / inside;
     }
     return {};
 }
@@ -78,107 +87,140 @@ Clock::time_point Now()
     const Clock::rep since = s_heldSince.load();
     return since ? Clock::time_point(Clock::duration(since)) : Clock::now();
 }
-bool IsStale(const fs::path& copy)
+
+// Its content is on the disk, not only on its way there
+bool Sync(const fs::path& file)
 {
-    return std::any_of(s_stale.begin(), s_stale.end(), [&](const fs::path& stale) { return Fold(stale) == Fold(copy); });
+#ifdef _WIN32
+    const HANDLE h = CreateFileW(file.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    const bool good = FlushFileBuffers(h);
+    CloseHandle(h);
+    return good;
+#else
+    const int f = open(file.c_str(), O_RDONLY);
+    if (f < 0) return false;
+    const bool good = !fsync(f) || errno == EINVAL;      // (EINVAL: a file system that can't)
+    close(f);
+    return good;
+#endif
 }
-// A copy that is wanted again: no mark, not stale
-void Unstale(const fs::path& copy)
+// In one step, also while the old one is open (OpenFile lets that be)
+std::error_code TakePlace(const fs::path& from, const fs::path& to)
 {
-    std::erase_if(s_stale, [&](const fs::path& stale) { return Fold(stale) == Fold(copy); });
-    std::error_code ignored;
-    fs::remove(MarkOf(copy), ignored);
-}
-// The save is whole: its copy goes. If it can't, it is marked, and tried again later.
-void DropCopy(const fs::path& copy)
-{
+#ifdef _WIN32
     std::error_code e;
-    fs::remove(copy, e);
-    if (!IsThere(copy)) { Unstale(copy); return; }
-    LOG_WARN("The copy of a finished save could not be removed yet ({}): RecompArch tries again", e.message());
-    const fs::path mark = MarkOf(copy);
-    fs::create_directories(mark.parent_path(), e);
-    std::ofstream{ mark };
-    if (!IsThere(mark)) LOG_ERROR("A copy of a finished save could not be marked as such: the next start may put the older save back");
-    if (!IsStale(copy)) s_stale.push_back(copy);
-}
-void RetryStale()
-{
-    std::erase_if(s_stale, [](const fs::path& copy) {
-        std::error_code e;
-        fs::remove(copy, e);
-        if (IsThere(copy)) return false;
-        fs::remove(MarkOf(copy), e);
-        return true;
-    });
-}
-// In two steps, so that a copy that is there is always a whole one
-std::error_code MakeCopy(const fs::path& file, const fs::path& copy)
-{
-    const fs::path part = Root() / "part";
-    std::error_code e, ignored;
-    fs::create_directories(copy.parent_path(), e);
-    if (!e && fs::file_size(file, ignored) > LargestFile() && !ignored) e = std::make_error_code(std::errc::no_space_on_device);
-    if (!e) fs::copy_file(file, part, fs::copy_options::overwrite_existing, e);
-    if (!e) fs::rename(part, copy, e);
-    if (e)
+    for (int tries = 0; tries < kTries; tries++)
     {
-        LOG_WARN("A save could not be copied, so the game may not change it: {}", e.message());
-        fs::remove(part, ignored);
+        const HANDLE h = CreateFileW(from.c_str(), DELETE | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS /* folders too */, nullptr);
+        if (h == INVALID_HANDLE_VALUE) e = std::error_code((int)GetLastError(), std::system_category());
+        else
+        {
+            const std::wstring name = fs::absolute(to).native();
+            std::vector<char> room(sizeof(FILE_RENAME_INFO) + name.size() * sizeof(wchar_t));
+            auto* info = (FILE_RENAME_INFO*)room.data();
+            info->Flags = 0x1 | 0x2;     // FILE_RENAME_FLAG_REPLACE_IF_EXISTS, _POSIX_SEMANTICS (Windows 10 1709 and later)
+            info->FileNameLength = (DWORD)(name.size() * sizeof(wchar_t));
+            memcpy(info->FileName, name.data(), info->FileNameLength);
+            const bool good = SetFileInformationByHandle(h, (FILE_INFO_BY_HANDLE_CLASS)22 /* FileRenameInfoEx */, info, (DWORD)room.size());
+            CloseHandle(h);
+            // (a file system that doesn't know that way: exFAT, a network drive)
+            if (good || MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return {};
+            e = std::error_code((int)GetLastError(), std::system_category());
+        }
+        if (e.value() != ERROR_ACCESS_DENIED && e.value() != ERROR_SHARING_VIOLATION) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));      // (a virus scanner or a backup lets go soon)
     }
-    else Unstale(copy);
+    return e;
+#else
+    std::error_code e;
+    fs::rename(from, to, e);
+    if (!e)
+        if (const int folder = open(to.parent_path().c_str(), O_RDONLY | O_DIRECTORY); folder >= 0)
+        {
+            fsync(folder);
+            close(folder);
+        }
+    return e;
+#endif
+}
+std::error_code Copy(const fs::path& from, const fs::path& to)
+{
+    std::error_code e, ignored;
+    fs::create_directories(to.parent_path(), e);
+    if (!e && fs::file_size(from, ignored) > LargestFile() && !ignored) e = std::make_error_code(std::errc::no_space_on_device);
+    if (!e) fs::copy_file(from, to, fs::copy_options::overwrite_existing, e);
+    if (e) fs::remove(to, ignored);
     return e;
 }
-bool PutBack(const fs::path& copy, const fs::path& file)
+// Its new content, whole, takes the file's place. keep: `work` stays
+std::error_code Place(const Entry& entry, bool keep)
 {
-    std::error_code e;
-    fs::create_directories(file.parent_path(), e);
-    fs::rename(copy, file, e);        // (takes the place of what is there)
-    if (e == std::errc::cross_device_link)        // (the folder of saves leads to another disk)
+    std::error_code e, ignored;
+    fs::path whole = entry.work;
+    if (keep)
     {
-        fs::copy_file(copy, file, fs::copy_options::overwrite_existing, e);
-        std::error_code ignored;
-        if (!e) fs::remove(copy, ignored);
+        whole = Root() / "part";
+        if ((e = Copy(entry.work, whole))) return e;
     }
-    if (e) LOG_ERROR("A save that was not finished could not be put back: {}", e.message());
-    return !e;
+    if (!Sync(whole)) e = std::make_error_code(std::errc::io_error);
+    if (!e) e = TakePlace(whole, entry.file);
+    if (e == std::errc::cross_device_link)       // (the folder of saves leads to another disk: a file beside the save first)
+    {
+        fs::path beside = entry.file;
+        beside += kBeside;
+        e = Copy(whole, beside);
+        if (!e && !Sync(beside)) e = std::make_error_code(std::errc::io_error);
+        if (!e) e = TakePlace(beside, entry.file);
+        if (e) fs::remove(beside, ignored);
+        else if (!keep) fs::remove(whole, ignored);
+    }
+    if (keep) fs::remove(whole, ignored);
+    return e;
 }
-void RemoveEmptyFolders(const fs::path& top)
+Entry* Find(const fs::path& file)
+{
+    const auto it = s_files.find(file);
+    return it == s_files.end() ? nullptr : &it->second;
+}
+// Deletes what the game removed; a folder only when nothing is in it any more
+void DeleteHidden(Entry& entry)
 {
     std::error_code e;
-    std::vector<fs::path> inside;
-    for (const auto& entry : fs::recursive_directory_iterator(top, e))
-        if (entry.is_directory(e)) inside.push_back(entry.path());
-    for (auto k = inside.rbegin(); k != inside.rend(); ++k) fs::remove(*k, e);
-    fs::remove(top, e);
+    fs::remove(entry.hidden, e);
+    if (e && IsThere(entry.hidden)) LOG_WARN("A removed file can't be deleted yet: {}", e.message());
+    else entry.hidden.clear();
 }
-void RemoveFolders()
+void DeleteHiddenWithin(const fs::path& folder)
 {
-    if (s_folders.empty()) return;
-    // (only empty ones: a copy that could not be put back or removed stays)
-    for (const fs::path& folder : s_folders) RemoveEmptyFolders(CopiesOf(folder));
-    RemoveEmptyFolders(Root() / "done~");
-    std::error_code e;
-    fs::remove(Root(), e);
+    // (from the deepest up: a folder comes before what is in it)
+    for (auto it = s_files.rbegin(); it != s_files.rend(); ++it)
+        if (!it->second.hidden.empty() && IsWithin(it->first, folder)) DeleteHidden(it->second);
+    std::erase_if(s_files, [](const auto& one) { return one.second.hidden.empty() && one.second.work.empty(); });
 }
-bool IsRemoved(const Entry& entry) { return !entry.copy.empty() && !entry.restore && !IsThere(entry.file); }
-// Too many removed files kept aside: the oldest are gone for good
 void Limit()
 {
     for (;;)
     {
-        auto oldest = s_files.end();
+        Entry* oldest = nullptr;
         size_t removed = 0;
-        for (auto it = s_files.begin(); it != s_files.end(); ++it)
-            if (IsRemoved(it->second))
+        for (auto& [key, entry] : s_files)
+            if (!entry.hidden.empty() && entry.work.empty())
             {
                 removed++;
-                if (oldest == s_files.end() || it->second.removedAt < oldest->second.removedAt) oldest = it;
+                if (!oldest || entry.removedAt < oldest->removedAt) oldest = &entry;
             }
         if (removed <= kMostRemoved) return;
-        DropCopy(oldest->second.copy);
-        s_files.erase(oldest);
+        const fs::path file = oldest->file;
+        DeleteHiddenWithin(file);
+        if (Find(file)) return;          // (it can't be deleted now)
     }
+}
+void RemoveAll(const fs::path& top)
+{
+    std::error_code e;
+    fs::remove_all(top, e);
+    if (e) LOG_WARN("Unfinished saves can't be removed yet: {}", e.message());
 }
 }
 
@@ -188,171 +230,263 @@ void Begin(const std::vector<fs::path>& folders)
     for (const fs::path& folder : folders)
         if (!folder.empty()) s_folders.push_back(folder.has_filename() ? folder : folder.parent_path());
     s_files.clear();
-    s_stale.clear();
     s_lastChange = 0;
     s_heldSince = 0;
-    if (s_folders.empty()) return;
-    std::error_code e;
+    if (!s_folders.empty()) RemoveAll(Root());
     for (const fs::path& folder : s_folders)
     {
-        std::vector<fs::path> copies;
-        for (const auto& entry : fs::recursive_directory_iterator(CopiesOf(folder), e))
-            if (entry.is_regular_file(e)) copies.push_back(entry.path());
-        for (const fs::path& copy : copies)
-        {
-            const fs::path file = folder / copy.lexically_relative(CopiesOf(folder));
-            if (IsThere(MarkOf(copy)))        // (the save after it was whole: this one only couldn't be removed then)
-            {
-                DropCopy(copy);
-                continue;
-            }
-            if (PutBack(copy, file)) LOG_WARN("The game was ended while it was saving: the save before that is back");
-            // (else what is there must never be copied over the good copy: it comes back at the end, or at the next start)
-            else s_files[file] = Entry{ file, copy, true };
-        }
+        std::vector<fs::path> left;
+        std::error_code e;
+        for (fs::recursive_directory_iterator it(folder, fs::directory_options::skip_permission_denied, e), end; !e && it != end; it.increment(e))
+            if (it->path().extension() == kBeside) left.push_back(it->path());
+        for (const fs::path& file : left) fs::remove(file, e);
     }
-    // (marks whose copy is gone)
-    std::vector<fs::path> marks;
-    for (const auto& entry : fs::recursive_directory_iterator(Root() / "done~", e))
-        if (entry.is_regular_file(e)) marks.push_back(entry.path());
-    for (const fs::path& mark : marks)
-        if (!IsThere(Root() / mark.lexically_relative(Root() / "done~"))) fs::remove(mark, e);
-    fs::remove(Root() / "part", e);
-    RemoveFolders();
 }
 
-std::error_code Changes(const fs::path& file)
+bool IsGone(const fs::path& path)
 {
-    if (const auto it = s_files.find(file); it != s_files.end())
+    if (s_files.empty()) return false;
+    for (fs::path one = path; ; one = one.parent_path())
     {
-        it->second.file = file;
+        if (const Entry* entry = Find(one); entry && !entry->hidden.empty() && entry->work.empty()) return true;
+        if (one == one.parent_path() || std::any_of(s_folders.begin(), s_folders.end(), [&](const fs::path& top) { return Fold(top) == Fold(one); })) return false;
+    }
+}
+bool IsBeingMade(const fs::path& file) { const Entry* entry = Find(file); return entry && !entry->work.empty(); }
+fs::path Content(const fs::path& file) { const Entry* entry = Find(file); return entry && !entry->work.empty() ? entry->work : file; }
+void AddNew(const fs::path& folder, std::vector<fs::path>& files)
+{
+    for (const auto& [key, entry] : s_files)
+        if (!entry.work.empty() && Fold(entry.file.parent_path()) == Fold(folder) && !IsThere(entry.file)) files.push_back(entry.file);
+}
+
+std::error_code Write(const fs::path& file, bool anew)
+{
+    Entry* entry = Find(file);
+    if (entry && !entry->work.empty())
+    {
+        entry->whole = false;
         return {};
     }
+    const fs::path work = Mirrored(file, Root());
+    if (work.empty()) return std::make_error_code(std::errc::permission_denied);
     std::error_code e;
-    if (!fs::exists(file, e))
+    if (anew)
     {
-        if (!e) s_files.emplace(file, Entry{ file });       // (an error: nobody knows whether there is one)
+        // (its folder has to be there: that the game makes itself)
+        if (!fs::is_directory(file.parent_path(), e)) return std::make_error_code(std::errc::no_such_file_or_directory);
+        fs::create_directories(work.parent_path(), e);
+        if (!e)
+        {
+            if (std::FILE* f = OpenFile(work, "w+b")) fclose(f);
+            else e = std::make_error_code(std::errc::no_space_on_device);
+        }
+    }
+    else e = Copy(file, work);
+    if (e)
+    {
+        LOG_WARN("There is no place for a new save beside the old one, so the game may not write it: {}", e.message());
         return e;
     }
-    const fs::path copy = CopyOf(file);
-    if (copy.empty()) return {};
-    e = MakeCopy(file, copy);
-    if (!e) s_files[file] = Entry{ file, copy };
-    return e;
+    if (!entry) entry = &(s_files[file] = Entry{});
+    entry->file = file;
+    entry->work = work;
+    entry->whole = false;
+    entry->placed = Now();
+    return {};
+}
+bool Finish(const fs::path& file, bool stillOpen)
+{
+    Entry* entry = Find(file);
+    if (!entry || entry->work.empty()) return true;
+    entry->placed = Now();
+    if (const std::error_code e = Place(*entry, stillOpen))
+    {
+        LOG_WARN("A new save can't take the old one's place yet: {}", e.message());
+        entry->whole = !stillOpen;       // (Settle tries again; one that is still open comes back here anyway)
+        return false;
+    }
+    // (removed under another spelling: the PC may still have that one)
+    if (!entry->hidden.empty() && entry->hidden.native() != entry->file.native())
+    {
+        std::error_code e;
+        if (!fs::equivalent(entry->hidden, entry->file, e)) fs::remove(entry->hidden, e);
+    }
+    entry->hidden.clear();
+    if (!stillOpen) s_files.erase(file);
+    return true;
+}
+void Drop(const fs::path& file)
+{
+    Entry* entry = Find(file);
+    if (!entry || entry->work.empty()) return;
+    std::error_code e;
+    fs::remove(entry->work, e);
+    entry->work.clear();
+    entry->hidden.clear();               // (removed only to be written anew, which failed: the old one is there again)
+    s_files.erase(file);
+}
+bool Due(const fs::path& file, std::chrono::milliseconds each)
+{
+    const Entry* entry = Find(file);
+    return entry && !entry->work.empty() && Now() - entry->placed >= each;
 }
 
-std::error_code Remove(const fs::path& file)
+std::error_code Remove(const fs::path& path)
 {
     std::error_code e;
-    const auto it = s_files.find(file);
-    const fs::path copy = CopyOf(file);
-    if (it != s_files.end() || copy.empty() || fs::is_directory(file, e))
+    if (fs::is_directory(path, e))
     {
-        fs::remove(file, e);
-        if (e || it == s_files.end()) return e;
-        if (it->second.copy.empty()) s_files.erase(it);     // (new, and gone again)
-        else
+        bool hides = false;
+        for (const auto& one : fs::directory_iterator(path, e))
         {
-            // (what was there before stays aside, as if the game had removed that)
-            it->second.file = file;
-            it->second.restore = false;
-            it->second.removedAt = Clock::now().time_since_epoch().count();
-            Limit();
+            if (!IsGone(one.path())) return std::make_error_code(std::errc::directory_not_empty);
+            hides = true;
         }
+        std::vector<fs::path> inside;
+        AddNew(path, inside);
+        if (!inside.empty()) return std::make_error_code(std::errc::directory_not_empty);
+        if (!hides)
+        {
+            fs::remove(path, e);
+            return e;
+        }
+    }
+    if (e) return e;
+    if (const fs::path within = Mirrored(path, Root()); within.empty())
+    {
+        fs::remove(path, e);
         return e;
     }
-    fs::create_directories(copy.parent_path(), e);
-    if (!e) fs::rename(file, copy, e);
-    if (e == std::errc::cross_device_link)
+    Entry& entry = s_files[path];
+    if (!entry.work.empty()) { fs::remove(entry.work, e); entry.work.clear(); }        // (whole, but it couldn't take its place)
+    if (!IsThere(path)) { s_files.erase(path); return {}; }
+    entry.file = entry.hidden = path;
+    entry.removedAt = Clock::now().time_since_epoch().count();
+    Limit();
+    return {};
+}
+std::error_code Rename(const fs::path& from, const fs::path& to)
+{
+    std::error_code e;
+    if (const Entry* entry = Find(from); entry && !entry->work.empty())
     {
-        e = MakeCopy(file, copy);
-        if (!e) fs::remove(file, e);
-        std::error_code ignored;
-        if (e) fs::remove(copy, ignored);
+        Finish(from, false);
+        if (Find(from)) return std::make_error_code(std::errc::permission_denied);
     }
-    if (!e)
+    if (Fold(from) != Fold(to))
     {
-        Unstale(copy);
-        s_files[file] = Entry{ file, copy, false, Clock::now().time_since_epoch().count() };
-        Limit();
+        if (fs::is_directory(to, e))
+        {
+            // (put in the place of one the game removed: what that still holds goes now. One with something in it stays)
+            if (IsGone(to)) DeleteHiddenWithin(to);
+        }
+        else if (Entry* old = Find(to))
+        {
+            if (!old->work.empty()) fs::remove(old->work, e);
+            if (!old->hidden.empty() && old->hidden.native() != to.native() && !fs::equivalent(old->hidden, to, e)) fs::remove(old->hidden, e);
+            s_files.erase(to);
+        }
     }
-    return e;
+    e = TakePlace(from, to);
+    if (e) return e;
+    // what is hidden within a renamed folder goes along
+    std::vector<Entry> moved;
+    for (const auto& [key, entry] : s_files)
+        if (IsWithin(key, from)) moved.push_back(entry);
+    for (Entry& entry : moved)
+    {
+        s_files.erase(entry.file);
+        const fs::path inside = entry.file.lexically_relative(from);
+        if (!entry.hidden.empty()) entry.hidden = to / entry.hidden.lexically_relative(from);
+        entry.file = to / inside;
+        s_files[entry.file] = entry;
+    }
+    return {};
+}
+void MadeFolder(const fs::path& folder)
+{
+    if (Entry* entry = Find(folder)) { entry->hidden.clear(); s_files.erase(folder); }
 }
 
 void Settle()
 {
-    RetryStale();
+    if (s_files.empty()) return;
+    std::vector<fs::path> again;
+    for (const auto& [key, entry] : s_files)
+        if (entry.whole && Now() - entry.placed >= std::chrono::seconds(1)) again.push_back(entry.file);
+    for (const fs::path& file : again) Finish(file, false);
     std::chrono::milliseconds quiet = kQuiet;
 #ifdef CAFE_CHECKS
     if (const char* given = std::getenv("RECOMP_TEST_QUIET")) quiet = std::chrono::milliseconds(std::atoi(given));
 #endif
-    if (s_files.empty() || Now() - LastChange() < quiet) return;
+    if (Now() - LastChange() < quiet) return;
     // Each removed file by itself: it is kept while a file in the same folder is still being written (the game
     // isn't done saving there, however long it takes); a log left open in another folder keeps nothing.
     std::vector<fs::path::string_type> busy;
     for (const auto& [key, entry] : s_files)
-        if (IsThere(entry.file)) busy.push_back(Fold(entry.file.parent_path()));
-    for (auto it = s_files.begin(); it != s_files.end();)
-    {
-        const Entry& entry = it->second;
-        const bool gone = !entry.restore && !IsThere(entry.file);
-        if (gone && std::find(busy.begin(), busy.end(), Fold(entry.file.parent_path())) == busy.end())
-        {
-            if (!entry.copy.empty()) DropCopy(entry.copy);
-            it = s_files.erase(it);
-        }
-        else ++it;
-    }
-}
-
-void Done(const fs::path& file)
-{
-    const auto it = s_files.find(file);
-    if (it == s_files.end()) return;
-    if (!it->second.copy.empty() && !IsThere(file)) return;       // (removed; the new one could not even be begun)
-    if (!it->second.copy.empty()) DropCopy(it->second.copy);
-    s_files.erase(it);
-}
-
-void Renamed(const fs::path& from, const fs::path& to)
-{
-    Done(from);
-    // (a folder put in the place of another: what was removed from the old one is replaced by what is there now)
-    std::vector<fs::path> within;
+        if (!entry.work.empty()) busy.push_back(Fold(entry.file.parent_path()));
+    std::vector<fs::path> gone;
     for (const auto& [key, entry] : s_files)
-        if (IsWithin(entry.file, to)) within.push_back(entry.file);
-    for (const fs::path& file : within) Done(file);
+        if (!entry.hidden.empty() && entry.work.empty() && std::find(busy.begin(), busy.end(), Fold(entry.file.parent_path())) == busy.end()) gone.push_back(entry.file);
+    for (auto it = gone.rbegin(); it != gone.rend(); ++it)
+        if (Entry* entry = Find(*it))
+        {
+            DeleteHidden(*entry);
+            if (entry->hidden.empty()) s_files.erase(*it);
+        }
 }
 
 bool Within(const fs::path& file, const fs::path& folder) { return IsWithin(file, folder); }
-
-void Undo(const fs::path& file)
-{
-    const auto it = s_files.find(file);
-    if (it == s_files.end()) return;
-    // (a new one stays as it is; an old one that can't be put back now comes back later, and isn't copied over meanwhile)
-    if (it->second.copy.empty() || PutBack(it->second.copy, it->second.file)) s_files.erase(it);
-    else it->second.restore = true;
-}
+fs::path NotSavedFolder() { return s_folders.empty() ? fs::path() : s_folders.front().parent_path() / "not saved"; }
 
 Ended End(bool cutOff)
 {
+    if (s_folders.empty()) return Ended::Whole;
     if (cutOff) Settle();
     std::error_code e;
     Ended how = Ended::Whole;
+    std::vector<fs::path> written;
     for (const auto& [key, entry] : s_files)
+        if (!entry.work.empty() && (entry.whole || !cutOff)) written.push_back(entry.file);
+        else if (!entry.work.empty()) how = std::max(how, IsThere(entry.file) || !entry.hidden.empty() ? Ended::OldOnesKept : Ended::NewOnesGone);
+        else if (cutOff) how = std::max(how, Ended::OldOnesKept);
+    for (const fs::path& file : written)
     {
-        if (!cutOff && !entry.restore) { if (!entry.copy.empty()) DropCopy(entry.copy); }
-        else if (entry.copy.empty()) { fs::remove(entry.file, e); how = std::max(how, Ended::NewOnesGone); }
-        else if (PutBack(entry.copy, entry.file)) { if (cutOff) how = std::max(how, Ended::OldOnesBack); }
-        else how = std::max(how, Ended::OldOnesMissing);
+        Finish(file, false);
+        const Entry* entry = Find(file);
+        if (!entry) continue;
+        // (whole, but the old one can't be replaced: the player gets to keep both)
+        const fs::path kept = Mirrored(file, NotSavedFolder());
+        if (!Copy(entry->work, kept)) how = Ended::NotSaved;
     }
+    if (!cutOff)
+        for (const fs::path& folder : s_folders) DeleteHiddenWithin(folder);
     s_files.clear();
-    RetryStale();
-    RemoveFolders();
+    RemoveAll(Root());
     return how;
 }
 
+std::FILE* OpenFile(const fs::path& path, const char* mode)
+{
+#ifdef _WIN32
+    const bool writes = mode[0] == 'w' || std::string_view(mode).find('+') != std::string_view::npos;
+    const HANDLE h = CreateFileW(path.c_str(), GENERIC_READ | (writes ? GENERIC_WRITE : 0), FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                 mode[0] == 'w' ? CREATE_ALWAYS : OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE)
+    {
+        errno = GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND ? ENOENT : GetLastError() == ERROR_TOO_MANY_OPEN_FILES ? EMFILE : EACCES;
+        return nullptr;
+    }
+    const int number = _open_osfhandle((intptr_t)h, writes ? _O_RDWR | _O_BINARY : _O_RDONLY | _O_BINARY);
+    if (number < 0) { CloseHandle(h); errno = EMFILE; return nullptr; }
+    std::FILE* file = _fdopen(number, writes ? "r+b" : "rb");
+    if (!file) { _close(number); errno = EMFILE; }
+    return file;
+#else
+    return fopen(path.c_str(), mode);
+#endif
+}
 uint64_t LargestFile()
 {
 #ifdef CAFE_CHECKS

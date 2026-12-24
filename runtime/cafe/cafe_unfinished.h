@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-// Saves that are being written. From a file's first change until the game closes it, a copy of what it was
-// before lies beside the folder of saves (<folder>/../unfinished). If the game is cut off in between (the
-// player stops it and it doesn't leave by itself, it fails, the program is ended), the file gets its old
-// content back: at once, or at the next start. So a save is the new one or the old one, never half of each.
-// No copy, no change: when the disk has no room for the copy, the game is told so and the file stays.
-// A file the game removes is moved to where its copy would be: many games remove the old save and then write
-// the new one. It is gone for good when a new file of that name is whole, when the game ends by itself, or
-// after kQuiet without saving (or a save the player deleted would come back hours later): each removed file by
-// itself, kept longer only while a file in its own folder is being written; at most kMostRemoved of them.
-// Names are compared in any case, as the console does. A copy of a finished save that can't be removed (another
-// program holds it) is marked, so the next start doesn't put it back.
+// Saves that are being written. A file a game writes to is never changed under its own name: its new content goes to a
+// file beside the folder of saves (<folder>/../unfinished) and takes the old one's place in one step when the game closes
+// it. So whatever ends the game, and at any moment, the save is the old one or the new one, whole; what lies in
+// "unfinished" is thrown away at the next start.
+// - A file the game removes is only hidden from it at first: many games remove the old save and then write the new one. It
+//   goes for good when a new file takes its place, when the game ends by itself, or after kQuiet without saving (or a save
+//   the player deleted would come back hours later); kept longer only while a file in its own folder is being written; at
+//   most kMostRemoved of them. A folder that holds such files is hidden with them.
+// - A file that is changed and stays open takes its place every few seconds too (Due; cafe_files.cpp's PlaceOpenOnes).
+// - When a new save can't take its place (another program holds the old one), it is tried again; at the end it is kept in
+//   <folder>/../not saved, and the player is told.
+// Names are compared in any case, as the console does.
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <system_error>
 #include <vector>
@@ -20,22 +22,35 @@
 namespace cafe::unfinished
 {
 // All but LastChange: only on the thread that does the work with files, or while there is none.
-// folders: those a game may write to. Puts back what an earlier run of the program left unfinished.
+// folders: those a game may write to. Throws away what an earlier run of the program left unfinished.
 void Begin(const std::vector<std::filesystem::path>& folders);
-// Before a file changes for the first time, or is made. An error: there is no copy, so it must not change.
-[[nodiscard]] std::error_code Changes(const std::filesystem::path& file);
-[[nodiscard]] std::error_code Remove(const std::filesystem::path& file);    // removes it: a file, or an empty folder
-void Done(const std::filesystem::path& file);         // it is as the game wants it
-void Renamed(const std::filesystem::path& from, const std::filesystem::path& to);   // also all that lies within "to" now
-void Undo(const std::filesystem::path& file);         // it could not be written: back to what it was (a new one stays as it is;
-                                                      // an old one that can't be put back now comes back later, and isn't copied over)
-void Settle();                                        // forgets removed files after kQuiet of play; before every request,
-                                                      // and each second the works' thread has nothing to do
-bool Within(const std::filesystem::path& file, const std::filesystem::path& folder);   // the same, or inside it (names in any case)
 
-enum class Ended { Whole, NewOnesGone, OldOnesBack, OldOnesMissing };       // OldOnesMissing: the next start tries again
-Ended End(bool cutOff);                               // true: what isn't done becomes what it was; false: it stays
+// -- what the game sees
+bool IsGone(const std::filesystem::path& path);       // the game removed it, or a folder it is in
+bool IsBeingMade(const std::filesystem::path& file);  // it is being written (so it is there for the game, also when it is new)
+std::filesystem::path Content(const std::filesystem::path& file);           // where its content is now: the unfinished one, or itself
+void AddNew(const std::filesystem::path& folder, std::vector<std::filesystem::path>& files);   // files in it that so far exist only unfinished
 
+// -- what the game does
+// Before a file changes for the first time, or is made: Content is a file of its own from now on, a copy of it (anew: an
+// empty one). An error: there is none, so the game may not write.
+[[nodiscard]] std::error_code Write(const std::filesystem::path& file, bool anew);
+// It is as the game wants it: it takes the old one's place. stillOpen: Content stays in use, so a copy of it does
+bool Finish(const std::filesystem::path& file, bool stillOpen);       // (false: it couldn't yet)
+void Drop(const std::filesystem::path& file);         // it could not be written: the old one stays
+bool Due(const std::filesystem::path& file, std::chrono::milliseconds each);   // being written, and that long since it last took its place
+[[nodiscard]] std::error_code Remove(const std::filesystem::path& path);        // a file, or a folder with nothing in it for the game
+[[nodiscard]] std::error_code Rename(const std::filesystem::path& from, const std::filesystem::path& to);
+void MadeFolder(const std::filesystem::path& folder);  // (one that was removed is there again; what was in it isn't)
+void Settle();                                        // forgets removed files after kQuiet of play, tries again what could not take its
+                                                      // place; before every request, and each second the works' thread has nothing to do
+bool Within(const std::filesystem::path& file, const std::filesystem::path& folder);   // the same, or inside it
+
+enum class Ended { Whole, NewOnesGone, OldOnesKept, NotSaved };     // (NotSaved: whole new ones lie in NotSavedFolder)
+Ended End(bool cutOff);                               // true: what isn't done is thrown away; false: it counts as done
+std::filesystem::path NotSavedFolder();
+
+std::FILE* OpenFile(const std::filesystem::path& path, const char* mode);      // so that it can be replaced while it is open, on Windows too
 uint64_t LargestFile();                               // that the disk has room for: any, but in tests of a full one
 
 void Changed();                                       // the game is saving at this moment

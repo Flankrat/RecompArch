@@ -17,6 +17,7 @@
 //            [--play=n:pad;pad...]  the same for a real game, which says nothing: each held for 0.3 s, then half a second of nothing
 //            [--touch=n:x,y;x,y..] after n seconds touches these places of the picture one after the other (RaPointer's x, y)
 //            [--then-set=n:key=value] after n seconds the hub saves this setting while the game plays
+//            [--ends-like-main]    ends the process as soon as start() returns, as runtime/main.cpp does
 //            [--set=key=value]...  a setting, e.g. screen=gamepad
 //            [--picture=<file.ppm>] writes the last picture
 //            [--seen=<file>]       writes a number for each different picture (p) and block of sound (s) that came: two runs of one
@@ -172,6 +173,7 @@ int main(int argc, char** argv)
         std::puts("usage: <library> <cafe_image.bin> <folder for saves> [options]");
         return 1;
     }
+    bool endsLikeMain = false;
     double seconds = 0, pause = 0, press = 0, each = 0, stopPaused = 0;
     RaPad button{};
     std::vector<RaPad> pads;
@@ -221,6 +223,7 @@ int main(int argc, char** argv)
             laterKey = "wiiu." + a.substr(colon + 1, equals - colon - 1);
             laterValue = a.substr(equals + 1);
         }
+        else if (a == "--ends-like-main") endsLikeMain = true;
         else if (a.starts_with("--code=")) code = a.substr(7);
         else if (a.starts_with("--picture=")) picture = a.substr(10);
         else if (a.starts_with("--seen=")) { seen = a.substr(7); s_lists = true; }
@@ -327,6 +330,7 @@ int main(int argc, char** argv)
         }
     });
     const int started = family->start(game);
+    if (endsLikeMain) std::_Exit(started != RA_OK ? 1 : 0);
     over = true;
     player.join();
     // (before the pictures' line, which tests expect last)

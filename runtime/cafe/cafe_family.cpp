@@ -45,6 +45,7 @@ struct RaGame
     std::atomic<bool> paused{ false }, over{ false }, stopping{ false };
     std::atomic<bool> running{ false };
     std::atomic<cafe::Screen> screen{ cafe::Screen::Television };    // the picture shown
+    int stops = 0;                   // how many calls of Stop are at work
     std::mutex lock;
     std::condition_variable changed;
 };
@@ -260,6 +261,9 @@ int Start(RaGame* game)
     }
     play.join();
     show.join();
+    // (the program ends its process right after this: a Stop that is still at work has to be through)
+    std::unique_lock lock(game->lock);
+    game->changed.wait_for(lock, std::chrono::seconds(5), [&] { return !game->stops; });
     return RA_OK;
 }
 int Pause(RaGame* game, int paused)
@@ -285,7 +289,17 @@ RaRunState State(RaGame* game)
 // The game is asked to leave, as the HOME menu does it, so that it can save. If it doesn't, it is ended after
 // kPatience, counted from its last change to a save; at the latest after kLongest, because the host ends the
 // process 5 seconds after its own request. A save cut off by that goes back to the one before (cafe_unfinished.h).
+int StopNow(RaGame* game);
 int Stop(RaGame* game)
+{
+    { std::lock_guard lock(game->lock); game->stops++; }
+    const int result = StopNow(game);
+    std::lock_guard lock(game->lock);
+    game->stops--;
+    game->changed.notify_all();
+    return result;
+}
+int StopNow(RaGame* game)
 {
     using Clock = std::chrono::steady_clock;
     constexpr std::chrono::milliseconds kPatience{ 2000 }, kLongest{ 4000 }, kStep{ 20 };
