@@ -61,6 +61,13 @@ def have_tools():
 
 
 class StampTest(unittest.TestCase):
+    def test_every_console_can_be_used(self):
+        # (on a player's PC a broken one stops only itself; here it must be seen)
+        self.assertEqual(build_rom_code.BROKEN, {})
+        with mock.patch.dict(build_rom_code.BROKEN, {'core_x': 'core_x.py: ImportError: no y'}):
+            for f in (build_rom_code.stamps_cpp, build_rom_code.kit_files):
+                self.assertRaisesRegex(RuntimeError, 'no y', f)
+
     def test_every_file_is_there_and_in_the_build_kit(self):
         root = os.path.join(TOOLS, '..')
         kit = stage_build_kit.kit_files()
@@ -269,6 +276,51 @@ class BuildTest(unittest.TestCase):
         with open(out, 'w') as f:
             f.write('rom:core_madeup:0123456789abcdef')
         self.assertIn('was not built', self.made_up(b'x', 4, build=lambda job: None)[2])
+
+    def test_a_broken_console_stops_only_itself(self):
+        # a build kit as on a player's PC, with consoles whose own files are damaged in it or missing
+        kit = os.path.join(self.dir, 'kit')
+        scripts = [f'tools/{n}' for n in os.listdir(TOOLS) if n.endswith('.py')]
+        for rel in {*scripts, *build_rom_code.kit_files()}:
+            os.makedirs(os.path.dirname(os.path.join(kit, *rel.split('/'))), exist_ok=True)
+            shutil.copy(os.path.join(TOOLS, '..', *rel.split('/')), os.path.join(kit, *rel.split('/')))
+        cores = os.path.join(kit, 'tools', 'library_cores')
+        os.makedirs(cores, exist_ok=True)
+        entry = "CORE = {'recompile': recompile, 'header': 'x.h', 'export': '', 'declare': '', 'files': ()}\n"
+        broken = {'core_module': ('from no_such_recompiler import CORE\n', 'no_such_recompiler'),
+                  'core_error': ("raise ValueError('its table is damaged')\n", 'its table is damaged'),
+                  'core_exit': ("raise SystemExit('it gave up')\n", 'it gave up'),
+                  'core_syntax': ('CORE = {\n', 'core_syntax.py'),
+                  'core_empty': ('', 'CORE'),
+                  'core_nolist': ("CORE = {'header': 'x.h'}\n", 'files'),
+                  'core_later': ('def recompile(rom, out_dir, missed):\n    import no_such_part\n' + entry, 'no_such_part')}
+        for core, (text, _) in broken.items():
+            with open(os.path.join(cores, core + '.py'), 'w') as f:
+                f.write(text)
+        shutil.copy(os.path.join(TOOLS, 'library_console_test', 'core_madeup.py'), cores)
+        broken['core_madeup'] = (None, 'tools/library_console_test/madeup_game.h is missing')
+        broken['core_gone'] = (None, 'tools/library_cores/core_gone.py is missing')
+
+        def run(*args):
+            return subprocess.run([sys.executable, os.path.join(kit, 'tools', 'build_rom_code.py'), *args], capture_output=True, text=True)
+        out, status = os.path.join(self.dir, 'kit_game' + ('.dll' if os.name == 'nt' else '.so')), os.path.join(self.dir, 'status')
+        llvm = build_game_dll.find_llvm(None)
+        r = run('--core', 'core_gb', '--rom', self.rom, '--out', out, '--status', status, '--llvm', llvm)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(build_rom_code.holds_stamp(out, 'core_gb'))
+        for core, (_, why) in broken.items():
+            with self.subTest(core=core):
+                r = run('--core', core, '--rom', self.rom, '--out', out + 'x', '--status', status, '--llvm', llvm)
+                self.assertEqual((r.returncode, r.stderr), (1, ''), r.stdout)
+                with open(status, encoding='utf-8') as f:
+                    said = f.read()
+                self.assertTrue(said.startswith("failed the part of RecompArch that builds this console's games can't be used. "), said)
+                self.assertIn(why, said)
+                self.assertEqual(said.count('\n'), 1, said)
+                self.assertFalse(os.path.exists(out + 'x'))
+        # the program's own build, in a checkout, stops there
+        self.assertNotEqual(run('--stamps-cpp', out + '.cpp').returncode, 0)
+        self.assertFalse(os.path.exists(out + '.cpp'))
 
     def test_a_file_that_is_not_there_is_said(self):
         status = os.path.join(self.dir, 'status')
