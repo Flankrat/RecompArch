@@ -5,6 +5,7 @@
 #include "game.h"
 #include "../consoles.h"
 #include "../cpu/game_dll.h"
+#include "../cpu/rom_build.h"
 #include "../external.h"
 #include "../install/releases.h"
 #include "../install/install.h"
@@ -212,7 +213,7 @@ std::vector<GameListEntry> GameList_Build(const std::vector<fs::path>& installs,
         // its code is (whether for this program version shows once it is chosen: launcher.cpp Check
         // loads it and updates the entry)
         const bool external = g && Game_IsExternal(g);
-        const bool built = external ? External_Built(*g) : g && fs::exists(GameDll_Path(*g), ec);
+        const bool built = external ? External_Built(*g) : g && (fs::exists(GameDll_Path(*g), ec) || !RomBuild_Wanted(*g));
         TakeStatus(e, GameStatus_Installed(g, e.id, built, external && built && External_Outdated(*g)));
         // its picture: the disc banner / channel icon / title image tools/game_icon.py made
         // when its code or program was built (next to the library, as the window icon uses)

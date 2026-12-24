@@ -62,7 +62,8 @@ Because your key ends up in the RecompArch folder, don't share that folder with 
 On Android there's no first-start window for keys yet. The app asks for the key when you install a
 game that needs it, with the same two choices: pick the file or type the digits. A console's page
 in the app's settings shows its key as **In place** or **Not given**; tap it to add or replace the key.
-The app's menu also has **Wii common key** and **Xbox 360 executable key**, which is quicker.
+The app's menu also has **Wii common key**, which is quicker. It lists the **Xbox 360 executable key** as well,
+but you don't need that one there: the Xbox 360 isn't in the Android app yet.
 
 ## Console by console
 
@@ -122,7 +123,7 @@ side, and one for red and cyan glasses. A Visual Basic file has the same ending;
 ### Nintendo DS
 
 The ROM file, as long as it isn't encrypted. No key, and no system files either: RecompArch brings free
-replacements for the console's own.
+replacements for the console's own. The game plays right after you install it: there is nothing to build.
 
 The mouse is the finger: hold its left button down on the lower screen to touch it. A game that needs a
 Nintendo DSi, or a file that looks encrypted, is turned down with a message when you install it. The microphone
@@ -131,10 +132,11 @@ Bluetooth, for example) don't work yet.
 
 ### PlayStation
 
-Only programs for now: homebrew that comes as one `.psexe` or `.ps-exe` file. RecompArch can't install a
-PlayStation disc yet, so bought games don't work. No BIOS is needed: RecompArch has its own version of the
-console's system. The first memory card is kept in the game's `saves/` folder; the second slot is empty
-unless you turn on **Memory card in slot 2** in the PlayStation's settings. Both cards are then in the same save file.
+**Homebrew programs work, disc games don't yet.** A program is one `.psexe` or `.ps-exe` file. RecompArch can't
+install a PlayStation disc, so the games you own on disc can't be played. No BIOS is needed: RecompArch has its
+own version of the console's system. The memory card is kept in the game's `saves/` folder. For a second one, turn
+on **Memory card in slot 2** in the PlayStation's settings; both cards are then in one save file. More in the
+[PlayStation guide](consoles/playstation.md).
 
 ## The red and green rows in Settings
 

@@ -18,6 +18,10 @@ enum class RomBuildState
     MoreCode,     // the game ran code that isn't in it yet (retro_family.h kRetroMissedFile)
 };
 RomBuildState RomBuild_State(const GameInfo& game);
+// Whether this game plays with compiled code, so that it has to be built: yes, unless its console's games play interpreted
+// and the player hasn't chosen otherwise (install/rom_games.h compiledSetting; the global, its console's or its own settings).
+// If not, RomBuild_State is UpToDate: there is nothing to do, whether an old build is there or not. True for every other game
+bool RomBuild_Wanted(const GameInfo& game);
 // The same in a few words, for the build list; "" when up to date
 std::string RomBuild_Reason(const GameInfo& game);
 
