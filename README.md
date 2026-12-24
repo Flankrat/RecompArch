@@ -51,11 +51,8 @@ These are in the hub and can be played:
 | Dreamcast | New and experimental, **homebrew only**: a program's `.elf` file, no recipe and no BIOS file needed. No shadows yet, and 3D runs below full speed. Discs can't be installed yet. | Windows, Linux |
 | PlayStation 3 | New and experimental, **homebrew only**: readable program files (`.elf`). Commercial games don't run. [What works and what doesn't](docs/players/consoles/playstation-3.md) | Windows, Linux |
 
-The rest are still in progress, and the hub doesn't offer them yet. Homebrew runs in our tests on
-the Nintendo DS, Saturn, PSP and Wii U. The PS2
-and PS Vita are further back: they run small test programs and draw their first
-pictures. The 3DS can read a game file and translate its code, but no game runs on it yet, and
-the WonderSwan is only a processor so far.
+Others are still in progress, and the hub doesn't offer them yet. Those that are in the program already
+are marked "hidden until finished" in the [table of cores](#one-core-per-console-family) further down.
 
 ## Platforms
 
