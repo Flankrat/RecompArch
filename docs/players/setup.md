@@ -22,7 +22,7 @@ finding any of those.
 | SNES | A ROM file (SFC, SMC) | None |
 | Virtual Boy | A ROM file (VB) | None |
 | Nintendo DS | A ROM file (NDS) that isn't encrypted | None |
-| PlayStation | A program file (PSEXE, PS-EXE), such as homebrew. Discs can't be installed yet | None, no BIOS either |
+| PlayStation | A disc image (CUE with its BIN files, CHD, ISO), or a program file (PSEXE, PS-EXE) | None, no BIOS either |
 
 You only add a key file once per console. RecompArch checks it, keeps a copy, and uses it while it
 installs a game. After that, building and playing the game don't need the key at all.
@@ -133,11 +133,16 @@ Bluetooth, for example) don't work yet.
 
 ### PlayStation
 
-**Homebrew programs work, disc games don't yet.** A program is one `.psexe` or `.ps-exe` file. RecompArch can't
-install a PlayStation disc, so the games you own on disc can't be played. No BIOS is needed: RecompArch has its
-own version of the console's system. The memory card is kept in the game's `saves/` folder. For a second one, turn
-on **Memory card in slot 2** in the PlayStation's settings; both cards are then in one save file. More in the
-[PlayStation guide](consoles/playstation.md).
+**Homebrew discs work. Bought games may not start yet**: the one tried so far installs, but its screen stays black.
+RecompArch takes disc
+images (`.cue` with its `.bin` files, `.chd`, `.iso`) and programs that come as one `.psexe` or `.ps-exe` file. No BIOS
+is needed: RecompArch has its own version of the console's system. The memory card is kept in the game's `saves/`
+folder. For a second one, turn on **Memory card in slot 2** in the PlayStation's settings; both cards are then in one
+save file. More in the [PlayStation guide](consoles/playstation.md).
+
+For a game of several discs, put them beside each other with the number in brackets in their names: `Game (Disc 1).cue`,
+`Game (Disc 2).cue`. They are installed together. Changing the disc while a game runs isn't possible yet.
+A homebrew disc without the PlayStation's licence text starts, but can't read more files from the disc, just as in a real console.
 
 ## The red and green rows in Settings
 

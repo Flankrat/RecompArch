@@ -24,7 +24,7 @@ For people who want to play, not program. Start at the top if you have never use
 * [Genesis / Mega Drive](consoles/genesis.md)
 * [Virtual Boy](consoles/virtual-boy.md)
 * [Nintendo DS](consoles/nintendo-ds.md)
-* [PlayStation](consoles/playstation.md) (homebrew programs, no discs)
+* [PlayStation](consoles/playstation.md) (homebrew discs and programs; bought games may not start yet)
 
 ## Words used in these guides
 

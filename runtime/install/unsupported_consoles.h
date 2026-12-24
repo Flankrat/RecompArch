@@ -20,7 +20,6 @@ struct UnsupportedConsole
 inline constexpr UnsupportedConsole kUnsupportedConsoles[] = {
     { "Wii U", " .wud .wux .wua " },
     { "Nintendo 3DS", " .3ds .cci .cxi .cia .3dsx " },
-    { "PlayStation", " " },   // (discs only: its homebrew programs can be played)
     { "PlayStation 2", " " },
     { "PlayStation 3", " " },
     { "PSP", " .pbp " },

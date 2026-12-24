@@ -106,6 +106,15 @@ static bool Shown(const char* console)
     return false;
 }
 static bool PlayStationShown() { return Shown("ps1"); }
+static void ShowUnfinished(bool on)
+{
+#ifdef _WIN32
+    _putenv_s("RECOMP_UNFINISHED_CONSOLES", on ? "1" : "");
+#else
+    if (on) setenv("RECOMP_UNFINISHED_CONSOLES", "1", 1);
+    else unsetenv("RECOMP_UNFINISHED_CONSOLES");
+#endif
+}
 
 static std::vector<std::string> Words(const char* text)
 {
@@ -118,9 +127,14 @@ static std::vector<std::string> Words(const char* text)
 // The endings of the consoles in the program, then those of the consoles whose family is a library (install/library_consoles.h)
 static std::vector<std::string> WithLibraries(std::vector<std::string> endings, bool unfinished)
 {
+    bool discs = false;   // (one that takes discs brings the images' endings, behind all others)
+    for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++) discs = discs || c->disc;   // (takes that one too: one in the program)
+    for (size_t i = 0; const LibraryConsole* c = LibraryConsole_At(i); i++) discs = discs || (c->rom.disc && (unfinished || !c->rom.unfinished));
     for (size_t i = 0; const LibraryConsole* c = LibraryConsole_At(i); i++)
         for (const std::string& e : Words(c->rom.extensions))
             if ((unfinished || !c->rom.unfinished) && std::find(endings.begin(), endings.end(), e.substr(1)) == endings.end()) endings.push_back(e.substr(1));
+    for (const char* e : { "cue", "gdi", "chd", "cso", "zso", "iso", "bin", "img" })
+        if (discs && std::find(endings.begin(), endings.end(), e) == endings.end()) endings.push_back(e);
     return endings;
 }
 
@@ -148,6 +162,8 @@ static void EveryConsole()
     }
 }
 
+void DiscsAndFolders(const fs::path& hub, int& checks, int& failed);   // sets.cpp
+
 int main()
 {
     const fs::path hub = NewRunFolder("recomparch_rom_test");
@@ -159,6 +175,7 @@ int main()
     unsetenv("RECOMP_UNFINISHED_CONSOLES");
 #endif
     CHECK(Shown("vb"));
+    CHECK(!Shown("saturn"));   // (hidden without the switch, until its discs can be installed)
     CHECK(PlayStationShown() && Rom_IsFile("Star Catcher (World).psexe") && Rom_IsFile("Sky Quest.gb"));
     CHECK(Shown("snes") && Rom_IsFile("Own Game (World).sfc") && Rom_IsFile("Own Game (World).SMC"));
     CHECK(Shown("nes") && Rom_IsFile("Own Game (World).nes"));
@@ -285,18 +302,27 @@ int main()
     std::memcpy(&disc[0], "SEGADISCSYSTEM", 14);
     sectors.insert(sectors.end(), disc.begin(), disc.end());   // (with what a drive reads before a sector)
     std::memcpy(&sectors[0x100], "SEGA MEGA DRIVE ", 16);
+    std::vector<uint8_t> saturnDisc = disc, dreamcastDisc = disc;
+    std::memcpy(&saturnDisc[0], "SEGA SEGASATURN ", 16);
+    std::memcpy(&dreamcastDisc[0], "SEGA SEGAKATANA ", 16);
     const struct { const char* file; std::vector<uint8_t> data; const char* says; } others[] = {
         { "Own Disc.bin", disc, "Mega-CD" },
         { "Own Disc, whole sectors.bin", sectors, "Mega-CD" },
+        { "Other Disc 1.bin", saturnDisc, "a Saturn disc" },
+        { "Other Disc 2.bin", dreamcastDisc, "a Dreamcast disc" },
         { "Start-up 1.bin", GenesisFile("OWN-CD BOOT ROM", "GM 00000000-00"), "start-up program" },
         { "Start-up 2.bin", GenesisFile("OWN", "BR 000000-0.00"), "start-up program" },
         { "Start-up 3.md", GenesisFile("GENESIS OS", "OS 00000000-00"), "start-up program" },
     };
     for (const auto& o : others)
     {
+        // (a console that takes discs knows its own better, sets.cpp; so these two are asked while it is hidden, as players have it)
+        const bool hidden = o.data == saturnDisc || o.data == dreamcastDisc;
+        if (hidden) ShowUnfinished(false);
         const fs::path file = Put(hub / "files" / o.file, o.data);
         CHECK(!Rom_IsFile(file) && !Rom_Read(file, rom, error) && error.find(o.says) != std::string::npos);
         CHECK(Install_GameId(file).empty());
+        if (hidden) ShowUnfinished(true);
     }
 
     // ---- installing
@@ -543,11 +569,14 @@ int main()
         CHECK((Install_OpenError(locked) == Rom_Instead(locked)) == madeup && (Install_OpenError(other) == Rom_Instead(other)) == madeup);
     }
 
-    // ---- a PlayStation disc can't be installed yet: said so, in each layout of a disc image (made up here: a volume
-    // descriptor and nothing else) and through its .cue; another system's disc isn't called one
+    // ---- a disc with the PlayStation's system name and nothing to start (a PlayStation 2 disc, or a damaged one): said so, in
+    // each layout of a disc image (made up here: a volume descriptor and nothing else) and through its .cue; another system's disc
+    // isn't called one. Whole PlayStation discs: sets.cpp
     {
         const auto disc = [](size_t at, const char* system) {
-            std::vector<uint8_t> image(at + 2048);
+            std::vector<uint8_t> image(at == 16 * 2048 ? 17 * 2048 : 17 * 2352);
+            if (at != 16 * 2048)   // (a whole sector: its sync, and its mode behind the time)
+                std::memset(&image[16 * 2352 + 1], 0xFF, 10), image[16 * 2352 + 15] = at % 2352 == 24 ? 2 : 1;
             std::memcpy(&image[at], "\1CD001\1", 7);
             std::memset(&image[at + 8], ' ', 32);
             std::memcpy(&image[at + 8], system, std::strlen(system));
@@ -557,6 +586,7 @@ int main()
             error.clear();
             const std::string why = Install_OpenError(image);
             return Install_Run(image, hub / "games" / "Disc" / "game" / "x", progress, error, true) == InstallResult::OpenFailed && error == why &&
+                   why.find("PlayStation 2 disc") != std::string::npos;
                    Rom_Instead(image) == why &&   // (what the list of found games shows for it)
                    why.find("PlayStation or PlayStation 2 disc") != std::string::npos && why.find(".psexe") != std::string::npos;
         };
@@ -565,12 +595,46 @@ int main()
         CHECK(told(Put(files / "Disc B.bin", disc(16 * 2352 + 24, "PLAYSTATION"))));
         CHECK(told(Put(files / "Disc C.img", disc(16 * 2352 + 16, "PLAYSTATION"))));
         const auto sheet = [&](const char* name, const std::string& text) { return Put(files / name, std::vector<uint8_t>(text.begin(), text.end())); };
-        CHECK(told(sheet("Disc B.CUE", "FILE \"Disc B.bin\" BINARY\r\n  TRACK 01 MODE2/2352\r\n")));
+        CHECK(told(sheet("Disc B.CUE", "FILE \"Disc B.bin\" BINARY\r\n  TRACK 01 MODE2/2352\r\n    INDEX 01 00:00:00\r\n")));
         CHECK(!told(sheet("Gone.cue", "FILE \"Gone.bin\" BINARY\r\n")) && !told(sheet("Cut.cue", "FILE \"Disc B")) && !told(sheet("Bad.cue", "FILE \"\xFF\xFE.bin\" BINARY\r\n")));
         CHECK(!told(Put(files / "Disc D.iso", disc(16 * 2048, "PLAYSTATIONS"))) && !told(Put(files / "Disc E.iso", disc(16 * 2048, "LINUX"))));
         CHECK(!told(Put(files / "Short.iso", std::vector<uint8_t>(16 * 2048 + 39))) && !told(files / "Not there.iso"));
         CHECK(!fs::exists(hub / "games" / "Disc" / "game" / "x"));
     }
+
+    // ---- a Saturn program: an ELF file for a SuperH processor, higher byte first
+    if (Shown("saturn"))
+    {
+        const auto elf = [](int bits, int order, int type, int machine) {
+            std::vector<uint8_t> f(100);
+            std::memcpy(f.data(), "\x7F" "ELF", 4);
+            f[4] = (uint8_t)bits, f[5] = (uint8_t)order, f[6] = 1;
+            f[order == 2 ? 17 : 16] = (uint8_t)type, f[order == 2 ? 19 : 18] = (uint8_t)machine;
+            return f;
+        };
+        RomInfo sat;
+        const fs::path game = Put(hub / "files" / "Ring Race (World).elf", elf(1, 2, 2, 42));
+        CHECK(Rom_IsFile(game) && Rom_Read(game, sat, error) && sat.title == "Ring Race" && !std::strcmp(sat.console->console, "saturn"));
+        CHECK(sat.id.size() == 11 && sat.id.compare(0, 3, "SAT") == 0 && RomConsole_OfId(sat.id) == sat.console);
+        // (a Dreamcast's, an object file, a PowerPC's, a 64-bit one, one that is cut off: not the Saturn's)
+        std::vector<uint8_t> cut = elf(1, 2, 2, 42);
+        cut.resize(51);
+        for (const auto& other_file : { elf(1, 1, 2, 42), elf(1, 2, 1, 42), elf(1, 2, 2, 20), elf(2, 2, 2, 42), cut })
+        {
+            const fs::path file = Put(hub / "files" / "Other.elf", other_file);
+            CHECK(!Rom_Read(file, sat, error) || std::strcmp(sat.console->console, "saturn"));
+        }
+        // (nothing in it, zeros, code without a header, only the first bytes of a header: a sentence, and nothing is installed)
+        const std::vector<uint8_t> none, zeros(3 << 20), code(4096, 0xE0), start = { 0x7F, 'E', 'L', 'F', 1, 2 };
+        for (const auto& no_program : { none, zeros, code, start })
+        {
+            const fs::path file = Put(hub / "files" / "Nothing.elf", no_program);
+            error.clear();
+            CHECK(!Rom_IsFile(file) && !Rom_Read(file, sat, error) && error.find("or it is damaged") != std::string::npos);
+        }
+    }
+
+    DiscsAndFolders(hub, s_checks, s_failed);
 
     // ---- a console that can't be played yet is named (Rom_Unsupported), from made-up files with nothing but the marks. Each one
     // is then tried with a mistake in its mark, and must not be given a console any more
@@ -622,7 +686,6 @@ int main()
             { "pce.bin", "TurboGrafx-16", marked(2 * 2352, 2352 + 16 + 0x20, "PC Engine CD-ROM SYSTEM"), 2352 + 16 + 0x20 },
             { "ps2.iso", "PlayStation 2", playstation(2048, 0, "BOOT2 = cdrom0:\\OWN.ELF;1"), 21 * 2048 },
             { "ps2cd.bin", "PlayStation 2", playstation(2352, 24, "BOOT2 = cdrom0:\\OWN.ELF;1"), 16 * 2352 + 24 + 8 },
-            { "ps1.bin", "PlayStation", playstation(2352, 24, "BOOT = cdrom:\\OWN.EXE;1"), 20 * 2352 + 24 + 34 + 33 },
         };
         for (const auto& k : kFiles)
         {
@@ -641,12 +704,18 @@ int main()
         CHECK(console(Put(files / "a.pce", Bytes(0x2000))) == "TurboGrafx-16" && console(Put(files / "a.pce", Bytes(0x4200))) == "TurboGrafx-16");
         CHECK(console(Put(files / "a.pce", Bytes(0x2001))).empty() && console(Put(files / "a.pce", Bytes(0x200))).empty());
         CHECK(console(Put(files / "a.ws", marked(0x10001, 0xFFF1, "\xEA"))).empty());
-        // through the .cue; the reason for a PlayStation disc says what can be played
+        // through the .cue: a PlayStation 2 disc. A PlayStation's can be played (sets.cpp), so it isn't named here, not even one
+        // without its program
         const auto sheet = [&](const char* name, const std::string& s) { return Put(files / name, Bytes(s.begin(), s.end())); };
-        Put(files / "ps1.bin", playstation(2352, 24, "BOOT = cdrom:\\OWN.EXE;1"));
-        const RomUnsupported cue = Rom_Unsupported(sheet("ps1.cue", "FILE \"ps1.bin\" BINARY\r\n  TRACK 01 MODE2/2352\r\n"));
-        CHECK(cue.console == "PlayStation" && cue.why.find("not PlayStation discs") != std::string::npos);
-        CHECK(console(sheet("gone.cue", "FILE \"gone.bin\" BINARY\r\n")).empty() && console(sheet("cut.cue", "FILE \"ps1.b")).empty());
+        for (const bool two : { true, false })
+        {
+            const Bytes track = playstation(2352, 24, two ? "BOOT2 = cdrom0:\\OWN.ELF;1" : "BOOT = cdrom:\\OWN.EXE;1");
+            const fs::path bin = Put(files / "ps.bin", track), cue = sheet("ps.cue", "FILE \"ps.bin\" BINARY\r\n  TRACK 01 MODE2/2352\r\n");
+            const std::string want = two ? "PlayStation 2" : "";
+            CHECK(console(bin) == want && console(cue) == want);
+            CHECK((Rom_Unsupported(cue).why == "RecompArch can't play PlayStation 2 games yet.") == two);
+        }
+        CHECK(console(sheet("gone.cue", "FILE \"gone.bin\" BINARY\r\n")).empty() && console(sheet("cut.cue", "FILE \"ps.b")).empty());
         // a damaged folder that points outside the file, or at itself, ends the search
         Bytes lost = playstation(2048, 0, "BOOT2 = x");
         lost[16 * 2048 + 161] = 0xFF;

@@ -28,7 +28,7 @@ set(PS1_SOURCES "")
 foreach(name ${names})
     list(APPEND PS1_SOURCES ${PS1_CORE}/${name})
 endforeach()
-set(PS1_OWN ps1_machine.c ps1_settings.c ps1_system.c ps1_cards.c ps1_disc.c ps1_play.c)   # (as build_core.py's OWN)
+set(PS1_OWN ps1_machine.c ps1_settings.c ps1_system.c ps1_cards.c ps1_disc.c ps1_reader.c ps1_play.c)   # (as build_core.py's OWN)
 list(TRANSFORM PS1_OWN PREPEND ${PS1_DIR}/)
 
 add_library(recomp_ps1_core STATIC EXCLUDE_FROM_ALL ${PS1_SOURCES} ${PS1_OWN})

@@ -48,6 +48,7 @@
 
 #include "ps1_join_api.h"
 #include "ps1_machine.h"
+#include "ps1_reader.h"
 
 MultiAccessSizeMem *MainRAM, *BIOSROM, *ScratchRAM, *PatchMem;
 uint32_t psx_main_ram_mask;
@@ -284,6 +285,7 @@ int32_t PSX_ReadCost(uint32_t A, unsigned bytes) { (void)A; (void)bytes; return 
 static MDFN_Surface* picture;
 static int32_t line_widths[576];
 static CDIF* disc;
+static struct CDAccess* own_disc; /* on its way to CDIF_Open */
 static uint8_t disc_region[4];
 static uint8_t pads[2][64];
 static bool card_in[2] = { true, true }, card_new[2];
@@ -338,6 +340,21 @@ int ps1_machine_open(bool pal)
     CPU_SetFastMap(PSX_CPU, BIOSROM->data8, 0xBFC00000, 0x80000);
     power();
     return 1;
+}
+struct CDAccess* ps1_machine_own_disc(void)
+{
+    struct CDAccess* d = own_disc;
+    own_disc = NULL;
+    return d;
+}
+int ps1_machine_disc_put(const Ps1DiscReader* reader, const char* region)
+{
+    PS_CDC_SetDisc(PSX_CDC, true, NULL, NULL); /* (the lid opens) */
+    if (disc) CDIF_Close(disc);                /* (its reading thread has ended then) */
+    disc = NULL;
+    if (!reader) return 1;
+    own_disc = ps1_reader_new(reader);
+    return own_disc && ps1_machine_disc("", region);
 }
 int ps1_machine_disc(const char* path, const char* region)
 {

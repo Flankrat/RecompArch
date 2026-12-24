@@ -19,7 +19,8 @@
 // Xbox and Xbox 360 discs (cores/xbox, cores/x360) go through xbox_disc.cpp: their files are
 // copied unchanged (default.xex or default.xbe in the top folder) and a kReleaseMarker file
 // (releases.h) records the release ID and the disc's title ID.
-// A small console's game is one file (rom_games.h): copied unchanged, with a kReleaseMarker file.
+// A small console's game (rom_games.h) is copied unchanged, with a kReleaseMarker file: one file, or a disc
+// image's or a game folder's files (rom_sets.h).
 // Either way the output goes to "<dest>.partial" beside dest first. Only a finished copy takes
 // dest's place (a previous install is first renamed out of the way, then deleted), so an
 // install that fails or is cancelled can never leave a partly written game in dest.
@@ -29,6 +30,7 @@ struct InstallProgress
     std::atomic<uint64_t> done{ 0 };      // bytes written so far
     std::atomic<uint64_t> total{ 0 };     // bytes to write, set once the file table was read
     std::atomic<bool> cancel{ false };    // set by the caller to stop the install
+    std::string note;                     // once it ended with Ok: what the player should know all the same (whole sentences), or ""
 };
 
 enum class InstallResult

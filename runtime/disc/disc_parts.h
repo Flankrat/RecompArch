@@ -56,6 +56,7 @@ struct Layout
     DiscMedium medium = DiscMedium::Data;
     std::vector<DiscTrack> tracks;
     std::vector<Extent> extents;      // in order, not overlapping
+    std::vector<std::filesystem::path> files;   // beside the opened one: a list's track files, each once
 };
 
 Layout OpenCue(const std::filesystem::path& path);

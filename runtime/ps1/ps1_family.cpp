@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ps1_family.cpp: the PlayStation as a console family of the hub: ps1_play.h and ps1_machine.h behind runtime/retro's
-// RetroConsole. So far for programs (PS-X EXE) without a disc, such as tools/tests/ps1/game.c. The save is the first memory
+// RetroConsole: programs (PS-X EXE) without a disc, such as tools/tests/ps1/game.c, and discs, when the hub hands over an image
+// (it installs programs only so far). The save is the first memory
 // card, 128 KB, in the form other programs use too. The second slot is empty unless a setting puts a card in; once a game has
 // written to that one, it lies behind the first in the same file (256 KB), so both are kept, backed up and loaded together.
 #include "ps1/ps1_family.h"
 #include "ps1/ps1_family_settings.h"
+#include "ps1/ps1_image.h"
 #include "retro/retro_family.h"
 
 extern "C"
@@ -43,11 +45,13 @@ public:
         s_running = this;
         m_host = game.host;
         m_told = false;
+        m_disc.reset();
+        if (!game.image.empty() && !(m_disc = Ps1Image_Open(game.image, error))) return false;
+        m_file = m_disc ? m_disc->program : game.file;
         const std::string region = game.Setting("region");
-        m_pal = region == "pal" || (region != "ntsc" && ps1_play_is_european(game.file.data(), (uint32_t)game.file.size()));
+        m_pal = region == "pal" || (region != "ntsc" && (m_disc ? m_disc->european : ps1_play_is_european(m_file.data(), (uint32_t)m_file.size()) != 0));
         ps1_machine_card_slot(0, true);
         ps1_machine_card_slot(1, game.Setting("card2") == "1");
-        m_file = game.file;
         m_code = code;
         return Start(error);
     }
@@ -133,7 +137,8 @@ public:
 private:
     bool Start(std::string& error)
     {
-        const char* why = ps1_play_open(m_file.data(), (uint32_t)m_file.size(), m_code, m_pal, nullptr);
+        const char* why = m_disc ? ps1_play_open_disc(&m_disc->reader, m_disc->Region(), m_disc->stack, m_file.data(), (uint32_t)m_file.size(), m_code, m_pal, nullptr)
+                                 : ps1_play_open(m_file.data(), (uint32_t)m_file.size(), m_code, m_pal, nullptr);
         m_open = !why;
         m_seconds = m_pal ? 1 / 50.0 : 1 / 60.0;
         if (why) error = std::string("The game can't be started: ") + why + ".";
@@ -196,6 +201,7 @@ private:
 
     static Ps1Console* s_running;
     const RaHost* m_host = nullptr;
+    std::unique_ptr<Ps1Image> m_disc;        // (the drive reads it until ps1_play_close)
     std::vector<uint8_t> m_file, m_card[2];   // (the cards: empty until the game or a save writes one)
     std::vector<uint8_t> m_fresh;             // the second slot's card as the console makes it, formatted and empty (no slot: nothing)
     const Ps1Library* m_code = nullptr;
@@ -210,7 +216,7 @@ private:
 Ps1Console* Ps1Console::s_running = nullptr;
 
 std::unique_ptr<RetroConsole> Make() { return std::make_unique<Ps1Console>(); }
-constexpr RetroFamilyDef kPlayStation = { "ps1", "PlayStation", "core_ps1", kRaPs1Settings, RA_PS1_SETTING_COUNT, Make };
+constexpr RetroFamilyDef kPlayStation = { "ps1", "PlayStation", "core_ps1", kRaPs1Settings, RA_PS1_SETTING_COUNT, Make, true };
 }   // namespace
 
 const RaFamily* Ps1_Family(uint32_t hostAbi) { return RetroFamily<kPlayStation>(hostAbi); }

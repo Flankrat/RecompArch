@@ -111,6 +111,9 @@ PROGRAMS = {
     'badcards': (200, [2, 1024, 1, 1, 1, 128, -1, 0x16, -1, 0x10, 0, -1, 0x10, -1, 128, -1, 0x10, -1, 0x16, 256, 1, 1, 1, 1, 1, 1, 256, 1, 1, 1, 1, 2,
                        1, 0x434D, 0x1000FFFF, 0x1000FFFF, 1, 0x1000FFFF, 1, 1, 1, 0x1000FFFF, 0], None),
     'interrupts': (60, [4, 0x20, 1, 1, 1, 0, 1, 0, 1, 0x155, 1, 0, 20, 20, 10, 0x447A3, 1, 21, 0, 1, 1, 0, 0x1F24, 0x1F1C, 8, 1, 1, 0, 2, 1, 0, 3], None),
+    # the same discs through our own reader (ps1_reader.c), from images that keep all of a sector, all but sync and header, its data only
+    # (a sound sector's data alone is no sound: discsound only with the first two)
+    **{f'{name}_own{kept}': name for name in ('disc', 'files', 'discsound') for kept in (2352, 2336, 2048) if (name, kept) != ('discsound', 2048)},
     # the same program with a disc that has no region letters
     'unmarked': (60, [3, 2, 3, 2, 3, 5, 0x80], None),
     'corners': (60, [5 * 1500 + 50, 11, 12, 13, 14, 6, 110, 210, 15, 0xFFFFFF, 510, 0, 0, 0xFFFFFF, 0, 7, 0, 16, 17, 5 << 16 | 77, 0x56781234, 77, 1, 1, 1, 1, 0x345678, 0x345678, 0x5678, 0x78, 0x5678, 0x78,
@@ -119,8 +122,10 @@ PROGRAMS = {
     'system': (30, [6, 0, 1, -1234 & 0xFFFFFFFF, 1, 1, 0, 1, 12, 1, 0, 0, 0, 1, 0, 2, 123, 1, 1, 1, None, 0x41, None, 1, 1, 1], None),
 }
 
-SOURCE = {'unmarked': 'disc'}
-DISC_LETTERS = {'disc': 'SCEA', 'files': 'SCEA', 'discsound': 'SCEA', 'overlay': 'SCEA', 'unmarked': '-'}
+OWN = {name: like for name, like in PROGRAMS.items() if isinstance(like, str)}
+PROGRAMS.update({name: PROGRAMS[like] for name, like in OWN.items()})
+SOURCE = {'unmarked': 'disc', **OWN}
+DISC_LETTERS = {**{name: 'SCEA' for name in OWN}, 'disc': 'SCEA', 'files': 'SCEA', 'discsound': 'SCEA', 'overlay': 'SCEA', 'unmarked': '-'}
 # (loudest left, waves in ten frames left, the same right) while the program had LISTEN at 1, 2, 3; None: anything
 # Ten frames are 0.1672 s; the core gives out three quarters of full level.
 #   sound: 7 * 4096, a quarter of it on the left, an eighth on the right; 44100 / 28 and 22050 / 28 waves a second
@@ -209,7 +214,7 @@ class Core(unittest.TestCase):
             data = self.programs[f'overlay_part{k}{level}']
             entries = [w for w in struct.unpack_from('<3I', data, 4) if w]
             pieces.append((f'part{k}', flow.Program(isa.R3000A, [flow.Piece(PART_BASE, data)], entries).find()))
-        if name == 'files':
+        if SOURCE.get(name, name) == 'files':
             child = exe.PsxExe.read(self.programs['files_child' + level])
             pieces.append(('child', flow.Program(isa.R3000A, [flow.Piece(child.base, child.data)], [child.entry]).find()))
         for piece, prog in pieces:
@@ -223,6 +228,8 @@ class Core(unittest.TestCase):
         subprocess.run([*CXX, '-x', 'c', '-O1', '-Wall', '-Werror', '-Wno-unused', '-D_CRT_SECURE_NO_WARNINGS', *includes,
                         '-DPIECES=' + ' '.join(f'PIECE({p})' for p, _ in pieces[1:]), os.path.join(HERE, 'ps1', 'host.c'), *[os.path.join(tmp, n) for n in os.listdir(tmp) if n.endswith('.c')],
                         '-x', 'none', *self.objects, *([] if os.name == 'nt' else ['-lm', '-lpthread', '-ldl']), '-o', host], check=True)
+        if name in OWN:
+            disc = f'{name.rsplit("_", 1)[1]}:{os.path.dirname(disc)}'
         out = []
         for how in ('compiled', 'interpreted'):
             r = subprocess.run([host, os.path.join(tmp, 'program'), str(PROGRAMS[name][0]), how, *([disc, DISC_LETTERS[name]] if name in DISC_LETTERS else [])],
@@ -315,7 +322,7 @@ class Core(unittest.TestCase):
             self.assertEqual([n for n, (a, b) in enumerate(zip(numbers, other)) if abs(a - b) > 6], [], (numbers, other))
         else:
             self.assertEqual(numbers, other)
-        for k, expected in HEARD.get(name, {}).items():
+        for k, expected in HEARD.get(SOURCE.get(name, name), {}).items():
             for got in (info, other_info):
                 values = [int(v) for v in got[f'sound{k}'].split('/')]
                 for v, (low, high) in zip(values, expected):
@@ -341,7 +348,7 @@ class Core(unittest.TestCase):
                         self.assertEqual(other_info['compiled'], '0')
                         if name == 'system':
                             self.assertEqual(text, 'text -5 00042 beef ok z%\n')
-                        if name == 'files':
+                        if SOURCE.get(name, name) == 'files':
                             self.assertEqual(text, 'text by its handle\n')
                         if name == 'interrupts':
                             self.assertEqual(text, '[   ab|cd   |ef|    i|  kl|7  ]\n')

@@ -54,9 +54,9 @@ const Row kRows[] = {
     { AppInfo::kHasVirtualBoy,
       { "vb", "Virtual Boy", "vb", { 0.80f, 0.15f, 0.15f }, false, PlayerKey::Wii, "", "VB",
         "None: the console itself has none" } },
-    // (install/rom_games.cpp has the same name and colour; no key, and programs only: discs can't be installed yet)
+    // (install/rom_games.cpp has the same name and colour; no key)
     { AppInfo::kHasPlayStation,
-      { "ps1", "PlayStation", "ps1", { 0.45f, 0.55f, 0.75f }, false, PlayerKey::Wii, "", "PSEXE, PS-EXE",
+      { "ps1", "PlayStation", "ps1", { 0.45f, 0.55f, 0.75f }, false, PlayerKey::Wii, "", "CUE, CHD, ISO, BIN, PSEXE, PS-EXE",
         "None needed: RecompArch has its own version of the console's system" } },
     // (unfinished like the PlayStation above: its page, with the PS3 key file's row, shows with RECOMP_UNFINISHED_CONSOLES=1
     // until it plays a game's disc; no family settings yet, no GameTDB covers)

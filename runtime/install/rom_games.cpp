@@ -4,19 +4,21 @@
 #include "game_file.h"
 #include "library_consoles.h"
 #include "releases.h"
+#include "rom_disc.h"
+#include "rom_parts.h"
+#include "rom_sets.h"
 #include "unsupported_consoles.h"
 #include "../game.h"
 #include "retro_vb/vb_cartridge.h"
 #include "../nds/nds_file.h"
+#include "../ps1/ps1_boot.h"
 
 #include <algorithm>
-#include <array>
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
 #include <format>
 #include <fstream>
-#include <functional>
 #include <iterator>
 #include <mutex>
 #include <set>
@@ -109,7 +111,14 @@ const char* GenesisInstead(const uint8_t* rom, size_t size)
 {
     if (size < kRomStart) return nullptr;
     const std::string start((const char*)rom, kRomStart);
-    if (start.compare(0, 4, "SEGA") == 0 || start.compare(16, 4, "SEGA") == 0) return "a Mega-CD (Sega CD) disc, which can't be played yet";
+    // (discs of three consoles begin with the maker's name, as they are or behind the 16 bytes that a drive reads before a sector)
+    for (const size_t at : { (size_t)0, (size_t)16 })
+    {
+        if (start.compare(at, 15, "SEGA SEGASATURN") == 0) return "a Saturn disc, which can't be played yet";
+        if (start.compare(at, 15, "SEGA SEGAKATANA") == 0) return "a Dreamcast disc, which can't be played yet";
+        for (const char* own : { "SEGADISC", "SEGABOOTDISC", "SEGADATADISC" })   // ("SEGADISCSYSTEM" too)
+            if (start.compare(at, std::strlen(own), own) == 0) return "a Mega-CD (Sega CD) disc, which can't be played yet";
+    }
     // (the whole name, not a part of it: "XX-CD BOOT ROM" ends with it, "GENESIS OS" is all of it; a game called
     // "BOOT ROM RACER" is still a game)
     const std::string type = start.substr(0x180, 3);
@@ -233,11 +242,11 @@ constexpr RomConsole kConsoles[] = {
       nullptr, kRomWhole, "", kGenesisButtons },
     { "vb", "Virtual Boy", "core_vb", "vb", "VB", ".vb", 1, { 0.80f, 0.15f, 0.15f }, IsVirtualBoy, false, VirtualBoyStart,
       nullptr, nullptr, kRomWhole, "", kVirtualBoyButtons },
-    // (programs only, .psexe and .ps-exe: the hub can't install a disc yet)
+    // (programs by themselves, and discs: ps1/ps1_boot.h)
     { "ps1", "PlayStation", "core_ps1", "ps1", "PSX", ".psexe .ps-exe", 2, { 0.45f, 0.55f, 0.75f }, IsPlayStation, false,
-      nullptr, nullptr, nullptr, kRomWhole, "", kPlayStationButtons },
+      nullptr, nullptr, nullptr, kRomWhole, "", kPlayStationButtons, Ps1Disc<RomDisc> },
     { "nds", "Nintendo DS", "core_nds", "nds", "NDS", ".nds", 1, { 0.80f, 0.80f, 0.85f }, IsNds, false, nullptr, nullptr, NdsRefuse,
-      nds_file::kLargest, "", kDsButtons, "nds.compiled" },
+      nds_file::kLargest, "", kDsButtons, nullptr, nullptr, "nds.compiled" },
 #endif
     {},
 };
@@ -267,42 +276,6 @@ bool IsNamed(const RomConsole& c, const fs::path& file)
     std::ifstream f(file, std::ios::binary);
     f.read((char*)first, sizeof(first));
     return c.starts(first, (size_t)f.gcount());
-}
-
-// A file's CRC-32, one piece after another
-struct Crc32
-{
-    uint32_t value = ~0u;
-    void Add(const uint8_t* data, size_t size)
-    {
-        static const auto table = [] {
-            std::array<uint32_t, 256> t{};
-            for (uint32_t i = 0; i < 256; i++)
-            {
-                uint32_t v = i;
-                for (int bit = 0; bit < 8; bit++) v = v & 1 ? 0xEDB88320u ^ v >> 1 : v >> 1;
-                t[i] = v;
-            }
-            return t;
-        }();
-        uint32_t crc = value;
-        for (size_t i = 0; i < size; i++) crc = table[(crc ^ data[i]) & 0xFF] ^ crc >> 8;
-        value = crc;
-    }
-    std::string Text() const { return std::format("{:08X}", ~value); }
-};
-
-// Reads a file from where f stands to `size` more bytes, a piece at a time; false: it can't be read that far, or `piece` said stop
-bool ReadPieces(std::ifstream& f, uint64_t size, const std::function<bool(const uint8_t*, size_t)>& piece)
-{
-    std::vector<uint8_t> buffer((size_t)std::min<uint64_t>(size, 1u << 20));
-    for (uint64_t left = size; left;)
-    {
-        const size_t n = (size_t)std::min<uint64_t>(left, buffer.size());
-        if (!f.read((char*)buffer.data(), (std::streamsize)n) || !piece(buffer.data(), n)) return false;
-        left -= n;
-    }
-    return true;
 }
 
 // "Legend of the Sky, The - Second Part (USA, Europe) (Rev 1)" as these files are usually named:
@@ -359,6 +332,8 @@ std::vector<std::string> Rom_Endings()
         for (std::string e; list >> e;)
             if (e.size() > 1 && std::find(out.begin(), out.end(), e.substr(1)) == out.end()) out.push_back(e.substr(1));   // (".gb": "gb")
     }
+    for (const std::string& e : RomSet_DiscEndings())
+        if (std::find(out.begin(), out.end(), e) == out.end()) out.push_back(e);
     return out;
 }
 
@@ -370,16 +345,20 @@ const RomConsole* RomConsole_Of(const GameInfo* game)
     return nullptr;
 }
 
-bool Rom_IsFile(const fs::path& file)
+static bool IsOneFile(const fs::path& file)
 {
     for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
         if (IsNamed(*c, file)) return true;
     return false;
 }
+bool Rom_IsFile(const fs::path& file) { return IsOneFile(file) || RomSet_IsDisc(file); }
 
-static bool ReadRom(const fs::path& file, RomInfo& out, std::string& error, std::vector<uint8_t>* contents, bool wantId)
+static bool ReadRom(const fs::path& file, RomInfo& out, std::string& error, std::vector<uint8_t>* contents, bool wantId, RomSet* set)
 {
     out = {};
+    if (contents) contents->clear();
+    if (set) *set = {};
+    if (!IsOneFile(file) && RomSet_IsDisc(file)) return RomSet_ReadDisc(file, out, set, error);
     std::error_code ec;
     const uint64_t size = fs::file_size(file, ec);
     std::ifstream f(file, std::ios::binary);
@@ -424,16 +403,18 @@ static bool ReadRom(const fs::path& file, RomInfo& out, std::string& error, std:
         }
         out.console = c;
         FromFileName(file, out);
-        if (wantId || (out.title.empty() && header.empty()))
+        const int up = c->folder ? c->folder(file) : 0;
+        if (wantId || up > 0 || (out.title.empty() && header.empty()))
         {
-            Crc32 crc;
+            RomCrc32 crc;
             crc.Add(rom.data(), rom.size());
-            if (!ReadPieces(f, size - rom.size(), [&](const uint8_t* p, size_t n) { return crc.Add(p, n), true; }))
+            if (!RomReadPieces(f, size - rom.size(), [&](const uint8_t* p, size_t n) { return crc.Add(p, n), true; }))
             {
                 out = {};
                 error = "the file can't be read";
                 return false;
             }
+            if (up > 0) return RomSet_ReadFolder(*c, file, up, ~crc.value, header, out, set, error);
             out.id = c->idPrefix + crc.Text();
         }
         if (out.title.empty()) out.title = header.empty() ? out.id : header;
@@ -474,6 +455,9 @@ static fs::path CueTrack(const fs::path& cue)
 static bool IsPlayStationDisc(const fs::path& image)
 {
     const auto named = [](const fs::path& file) {
+        // (a list can name anything: a pipe would keep the program waiting)
+        std::error_code ec;
+        if (GameFile_Descriptor(file) < 0 && !fs::is_regular_file(file, ec)) return false;
         for (uint64_t at : { 16 * 2048, 16 * 2352 + 24, 16 * 2352 + 16 })
         {
             char d[40];   // (type 1, "CD001", version 1, a zero, then the name in 32 places)
@@ -483,6 +467,30 @@ static bool IsPlayStationDisc(const fs::path& image)
     };
     return named(image) || (Ending(image) == ".cue" && named(CueTrack(image)));
 }
+
+bool Rom_IsPlayStationDisc(const fs::path& file)
+{
+    for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
+        if (!std::strcmp(c->console, "ps1") && c->disc) return false;
+    return IsPlayStationDisc(file);
+}
+
+std::string Rom_PlayStationDiscSays()
+{
+    // (a whole PlayStation disc is known by its row where discs can be opened)
+    for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
+        if (!std::strcmp(c->console, "ps1") && c->disc) return "this is a PlayStation 2 disc, which RecompArch can't play yet, or a damaged PlayStation one";
+    return "this is a PlayStation or PlayStation 2 disc, and RecompArch can't play these discs yet, only PlayStation programs (.psexe, .ps-exe)";
+}
+
+const char* Rom_InsteadOfDisc(const uint8_t* first, size_t size)
+{
+    for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
+        if (const char* what = c->instead ? c->instead(first, size) : nullptr) return what;
+    return nullptr;
+}
+
+void Rom_NameOf(const fs::path& file, RomInfo& out) { FromFileName(file, out); }
 
 std::string Rom_Instead(const fs::path& file)
 {
@@ -499,14 +507,8 @@ std::string Rom_Instead(const fs::path& file)
     for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
         if (c->instead && (HasExtension(*c, file) || (row(c) && row(c)->insteadAnywhere)))
             if (const char* what = c->instead(first, size)) return std::string("this is ") + what;
-    // (asked before the endings: other consoles' discs are .bin files too. No console here opens these yet)
-    if (IsPlayStationDisc(file))
-    {
-        std::string say = "this is a PlayStation or PlayStation 2 disc, and RecompArch can't play these discs yet";
-        for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
-            if (!std::strcmp(c->console, "ps1")) say += ", only PlayStation programs (.psexe, .ps-exe)";
-        return say;
-    }
+    // (asked before the endings: other consoles' discs are .bin files too. One that a console here plays has been known above)
+    if (IsPlayStationDisc(file)) return Rom_PlayStationDiscSays();
     const std::string ending = Ending(file);
     for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
     {
@@ -520,14 +522,11 @@ std::string Rom_Instead(const fs::path& file)
 
 RomUnsupported Rom_Unsupported(const fs::path& file)
 {
-    if (Rom_IsFile(file)) return {};   // (a game of a console that is here, even one that can't be played: Rom_Instead)
+    // (a disc ending alone says nothing yet: only the files that no console here has taken are asked about)
+    if (IsOneFile(file)) return {};   // (a game of a console that is here, even one that can't be played: Rom_Instead)
     const std::string ending = Ending(file);
     const UnsupportedConsole* u = unsupported_consoles::Find(file, ending, ending == ".cue" ? CueTrack(file) : file);
     if (!u) return {};
-    // (a PlayStation's programs can be played where that console is shown, only its discs can't)
-    for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
-        if (!std::strcmp(u->name, "PlayStation") && !std::strcmp(c->console, "ps1"))
-            return { u->name, "RecompArch plays PlayStation homebrew programs (.psexe, .ps-exe), but not PlayStation discs yet." };
     return { u->name, std::string("RecompArch can't play ") + u->name + " games yet." };
 }
 
@@ -574,11 +573,11 @@ bool Rom_ReadInstall(const fs::path& data, RomInfo& out)
     return out.console != nullptr;
 }
 
-bool Rom_Read(const fs::path& file, RomInfo& out, std::string& error, std::vector<uint8_t>* contents)
+bool Rom_Read(const fs::path& file, RomInfo& out, std::string& error, std::vector<uint8_t>* contents, RomSet* set)
 {
-    return ReadRom(file, out, error, contents, true);
+    return ReadRom(file, out, error, contents, true, set);
 }
-bool Rom_Look(const fs::path& file, RomInfo& out, std::string& error) { return ReadRom(file, out, error, nullptr, false); }
+bool Rom_Look(const fs::path& file, RomInfo& out, std::string& error) { return ReadRom(file, out, error, nullptr, false, nullptr); }
 
 bool Rom_Copy(const fs::path& from, const fs::path& to, const std::string& id, std::atomic<uint64_t>* done, const std::atomic<bool>* cancel, std::string& error)
 {
@@ -586,9 +585,9 @@ bool Rom_Copy(const fs::path& from, const fs::path& to, const std::string& id, s
     const uint64_t size = fs::file_size(from, ec);
     std::ifstream in(from, std::ios::binary);
     std::ofstream out(to, std::ios::binary | std::ios::trunc);
-    Crc32 crc;
+    RomCrc32 crc;
     bool stopped = false;
-    const bool all = !ec && in && ReadPieces(in, size, [&](const uint8_t* p, size_t n) {
+    const bool all = !ec && in && RomReadPieces(in, size, [&](const uint8_t* p, size_t n) {
         if (cancel && *cancel) return stopped = true, false;
         crc.Add(p, n);
         out.write((const char*)p, (std::streamsize)n);
@@ -637,6 +636,7 @@ static void ForgetChecked(const fs::path& marker, const std::string& id)
 bool Rom_CheckInstall(const fs::path& data, const std::string& id, bool& missing, std::string& problem, const RomFullCheck* full)
 {
     std::error_code ec;
+    if (!RomSet_MainOf(data).empty()) return RomSet_CheckInstall(data, missing, problem);
     missing = !fs::exists(data / kRetroGameFile, ec);
     if (missing)
     {
@@ -665,8 +665,8 @@ bool Rom_CheckInstall(const fs::path& data, const std::string& id, bool& missing
                 if (l == line) return true;
     }
     std::ifstream f(data / kRetroGameFile, std::ios::binary);
-    Crc32 crc;
-    if (ec || !f || !ReadPieces(f, size, [&](const uint8_t* p, size_t n) {
+    RomCrc32 crc;
+    if (ec || !f || !RomReadPieces(f, size, [&](const uint8_t* p, size_t n) {
             if (full && full->cancel) return false;
             crc.Add(p, n);
             if (full) full->done += n;
@@ -686,4 +686,16 @@ bool Rom_CheckInstall(const fs::path& data, const std::string& id, bool& missing
         if (!right && full) ForgetChecked(data / kReleaseMarker, id);
     }
     return right;
+}
+
+fs::path Rom_MainFile(const fs::path& data)
+{
+    const std::string main = RomSet_MainOf(data);
+    return data / (main.empty() ? fs::path(kRetroGameFile) : fs::path(std::u8string(main.begin(), main.end())).make_preferred());
+}
+
+fs::path Rom_ProgramFile(const fs::path& data)
+{
+    std::error_code ec;
+    return fs::exists(data / kRomProgramFile, ec) ? data / kRomProgramFile : Rom_MainFile(data);
 }

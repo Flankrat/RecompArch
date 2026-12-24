@@ -3633,6 +3633,12 @@ void DrawBuildAll(State& st)
                         break;
                     }
                     }
+                    if (!it.note.empty())   // (what installing it left to say: a disc that is missing)
+                    {
+                        ImGui::PushTextWrapPos(0.0f);
+                        ImGui::TextWrapped("%s", it.note.c_str());
+                        ImGui::PopTextWrapPos();
+                    }
                 }
                 ImGui::EndTable();
             }
