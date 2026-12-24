@@ -587,6 +587,7 @@ void StartLog()
     Common::Log::SetColorConsoleBackendEnabled(false);
     Common::Log::Filter filter;
     filter.ParseFilterString("*:Warning Debug.Emulated:Debug");
+    if (const char* more = std::getenv("RECOMP_N3DS_LOG")) filter.ParseFilterString(more);     // (for developers: "Service.LDR:Info")
     Common::Log::SetGlobalFilter(filter);
 }
 
