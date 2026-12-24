@@ -112,8 +112,8 @@ def find_code(modules, missed=()):
     return flow.discover(image, [e for e in dict.fromkeys(certain) if image.is_code(e[0])], isa.V7A, pointers=fixed, hints=sorted(hints))
 
 
-def recompile(package, out, missed=(), header=HEADER):
-    """-> what report.json says"""
+def recompile(package, out, missed=(), header=HEADER, embed=False):
+    """-> what report.json says. embed: the programs' bytes will be linked to the code (tools/build_vita_game.py)"""
     modules = place(package)
     calls = link(modules)
     program = find_code(modules, missed)
@@ -126,7 +126,7 @@ def recompile(package, out, missed=(), header=HEADER):
             name = f'{number}_{k}.bin'
             with open(os.path.join(out, 'memory', name), 'wb') as f:
                 f.write(image[:len(part.data)])
-            parts.append({'address': base, 'size': len(image), 'file': name, 'writable': bool(part.flags & 2)})
+            parts.append({'address': base, 'size': len(image), 'file': name, 'stored': len(part.data), 'writable': bool(part.flags & 2)})
         listed.append({'path': path, 'name': m.name, 'start': m.start, 'segments': parts, 'variablesMissing': m.variables})
     result = {'title': package.info.get('TITLE', ''), 'titleId': package.title_id, 'modules': listed,
               'systemFunctions': [{'number': FIRST_CALL + n, 'library': i.library, 'nid': i.nid, 'name': table[i.nid].name if i.nid in table else ''}
@@ -134,22 +134,26 @@ def recompile(package, out, missed=(), header=HEADER):
               'files': [*report.files, 'game.cpp'], 'functions': report.functions, 'instructions': report.instructions,
               'computedJumpsLeftOpen': len(report.unknown), 'pathsWithoutCode': len(report.bad), 'placesNotCompiled': len(report.missing),
               'decidedByLooks': len(report.guesses), 'leftOut': sum(thumb for _, thumb in program.refused), 'codeBytes': sum(len(s.data) for s in program.image.segments if s.code), 'reachedBytes': program.bytes_of_code()}
-    write_game(os.path.join(out, 'code', 'game.cpp'), result)
+    write_game(os.path.join(out, 'code', 'game.cpp'), result, embed)
     with open(os.path.join(out, 'report.json'), 'w', encoding='utf-8', newline='\n') as f:
         json.dump(result, f, indent=1)
         f.write('\n')
     return result
 
 
-def write_game(path, result):
-    """game.cpp: result as a VitaGame. Names come from the game's file, so only their harmless characters are taken"""
+def write_game(path, result, embed=False):
+    """game.cpp: result as a VitaGame. Names come from the game's file, so only their harmless characters are taken.
+    embed: segment n's bytes are at vita_segment_<n>"""
     plain = lambda text: ''.join(c for c in text if c.isascii() and (c.isalnum() or c == '_'))
     modules = result['modules']
-    segments = [f'    {{0x{s["address"]:08x}u, 0x{s["size"]:x}u, "{s["file"]}", {str(s["writable"]).lower()}}},' for m in modules for s in m['segments']]
+    listed = [s for m in modules for s in m['segments']]
+    segments = [f'    {{0x{s["address"]:08x}u, 0x{s["size"]:x}u, "{s["file"]}", {str(s["writable"]).lower()}'
+                + (f', vita_segment_{n}, 0x{s["stored"]:x}u' if embed else '') + '},' for n, s in enumerate(listed)]
+    outside = [f'extern "C" const uint8_t vita_segment_{n}[];' for n in range(len(listed))] if embed else []
     starts = [f'0x{m["start"]:08x}u' for m in [*modules[1:], modules[0]] if m['start']]
     imports = [f'    {{0x{f["number"]:x}u, 0x{f["nid"]:08x}u, "{plain(f["library"])}", "{plain(f["name"])}"}},' for f in result['systemFunctions']]
     with open(path, 'w', encoding='utf-8', newline='\n') as f:
-        f.write('\n'.join(['// Written by tools/vita/recompile.py. Do not edit', '#include "vita/vita_game.h"', '',
+        f.write('\n'.join(['// Written by tools/vita/recompile.py. Do not edit', '#include "vita/vita_game.h"', '', *outside,
                            'static const VitaSegment segments[] = {', *segments, '};', f'static const uint32_t starts[] = {{{", ".join(starts) or "0"}}};',
                            'static const VitaImport imports[] = {', *(imports or ['    {0, 0, "", ""},']), '};', 'extern const VitaGame vita_game;',
                            f'const VitaGame vita_game = {{segments, {len(segments)}, starts, {len(starts)}, imports, {len(imports)}}};', '']))
