@@ -34,6 +34,7 @@
 #include "mips/mips_code.h"
 #if __has_include("install/library_consoles.h") // (there once the hub knows consoles whose family is a library)
 #include "ps2/ps2_console.h"
+#include "ps2_disc.h"
 #define HUB_ROW
 #endif
 
@@ -1237,6 +1238,33 @@ void TestShortCuts()
     Check(calls > 1000, "short cuts: the programs' interrupts are answered: " + std::to_string(calls));
     std::printf("hardware: %llu cycles of random programs, twice, %u interrupts\n", (unsigned long long)cycles, calls);
 }
+// How a program hears what it was started as: SetupThread fills in what its first lines hand to `main`.
+void TestName()
+{
+    using namespace two_interrupts;
+    for (const std::string& name : {std::string("cdrom0:\\MAIN.ELF;1"), std::string(), std::string(300, 'x')})
+    {
+        const uint32_t code[] = {Li(V1, 60), Li(A0, 0), Lui(A1, 0x30), Li(A2, 0x4000), Lui(A3, NOTES >> 16), SYSCALL, Li(V1, 4), SYSCALL};
+        std::vector<uint8_t> bytes(sizeof code), block(400, 0xEE);
+        std::memcpy(bytes.data(), code, sizeof code);
+        ps2::Segment text, notes;
+        text.address = 0x100000, text.data = bytes, text.memory_size = sizeof code, text.executable = true;
+        notes.address = NOTES, notes.data = block, notes.memory_size = 400;
+        ps2::Program program;
+        program.entry = 0x100000, program.segments = {text, notes};
+        TestMachine m;
+        m.name = name;
+        const bool ran = m.Run(program, nullptr, 1000);
+        std::string got;
+        for (uint32_t k = 0; k < 256; k++)
+            if (const char c = (char)(m.Peek32(NOTES + 68 + (k & ~3u)) >> 8 * (k & 3)); c && c != '\xEE')
+                got += c;
+            else
+                break;
+        const bool given = !name.empty() && name.size() < 256;
+        Check(ran && m.Peek32(NOTES) == given && m.Peek32(NOTES + 4) == (given ? NOTES + 68 : 0) && m.Peek32(NOTES + 8) == 0 && got == (given ? name : ""), "the program's name: " + got + " " + m.problem);
+    }
+}
 // Which files the hub takes for this console's: several consoles' programs are .elf files.
 void TestHubRow()
 {
@@ -1255,6 +1283,33 @@ void TestHubRow()
     Check(!file(1, 2, 2, 8, 0x20924001) && !file(2, 1, 2, 8, 0x20924001), "hub row: another order of bytes, 64 bits");
     Check(!file(1, 1, 2, 42, 0) && !file(1, 1, 2, 40, 0x05000000) && !file(1, 1, 1, 8, 0x20924001), "hub row: SuperH, ARM, a part of a program");
     Check(!file(1, 1, 2, 8, 0x20924001, 51) && !file(1, 1, 2, 8, 0x20924001, 0), "hub row: cut short");
+    // Discs: the row and the player's side read SYSTEM.CNF each by themselves, and must find the same program.
+    for (const char* const text : {"BOOT2 = cdrom0:\\ABCD_123.45;1\r\nVER = 1.01\r\n", "VER = 1\nboot2=cdrom0:\\DIR\\main.elf;1 args\n", "BOOT2=cdrom0:MAIN.ELF", "BOOT2 = \\\\MAIN.ELF;1", " BOOT2\t=\tcdrom0:\\A.ELF;1\t\n",
+                                  "BOOT=cdrom:\\DIR\\ABCD_123.45;1\nTCB = 4\n", "BOOT = cdrom:\\A;1\r\nBOOT2 = cdrom0:\\B;1\r\n", "", "=\n", "BOOT2", "BOOT2=", "BOOT2 = cdrom0:\\;1", "VMODE = PAL\n"})
+    {
+        const ps2::BootInfo info = ps2::ReadSystemCnf(text);
+        std::string row = Ps2BootFile(ps2_disc::Text(text));
+        for (char& c : row)
+            c = c == '\\' ? '/' : (char)std::toupper((unsigned char)c);
+        Check(row == (info.kind == ps2::DiscKind::Ps2 ? info.path : ""), std::string("hub row: the disc's program in \"") + text + "\": " + row + " and " + info.path);
+    }
+    std::vector<uint8_t> elf(3000);
+    const uint8_t head[] = {0x7F, 'E', 'L', 'F', 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 8};
+    std::memcpy(elf.data(), head, sizeof head), elf[36] = 1, elf[37] = 0x40, elf[38] = 0x92, elf[39] = 0x20;
+    using ps2_disc::Iso;
+    const auto look = [&](std::vector<uint8_t> iso, RomDisc& out) {
+        ps2_disc::Disc d(std::move(iso));
+        return kLibraryConsole_ps2.rom.disc(d, out);
+    };
+    RomDisc good, in_folder, ps1, none, gone, locked, cut;
+    Check(look(Iso({{"SYSTEM.CNF;1", ps2_disc::SystemCnf()}, {"MAIN.ELF;1", elf}}), good) && good.refuse.empty() && good.program == elf && good.title.empty() && good.count == 1, "hub row: a disc");
+    Check(look(Iso({{"SYSTEM.CNF;1", ps2_disc::SystemCnf("BIN\\MAIN.ELF")}, {"BIN/MAIN.ELF;1", elf}}), in_folder) && in_folder.program == elf, "hub row: its program in a folder");
+    Check(!look(Iso({{"SYSTEM.CNF;1", ps2_disc::Text("BOOT = cdrom:\\MAIN.EXE;1\r\n")}, {"MAIN.EXE;1", elf}}), ps1) && !look(Iso({{"MAIN.ELF;1", elf}}), none) && !look(std::vector<uint8_t>(40 * 2048), none), "hub row: other discs aren't ours");
+    Check(look(Iso({{"SYSTEM.CNF;1", ps2_disc::SystemCnf()}}), gone) && gone.refuse.find("can't be read") != std::string::npos, "hub row: a disc without its program: " + gone.refuse);
+    Check(look(Iso({{"SYSTEM.CNF;1", ps2_disc::SystemCnf()}, {"MAIN.ELF;1", std::vector<uint8_t>(3000, 7)}}), locked) && locked.refuse.find("encrypted or damaged") != std::string::npos, "hub row: a program in another form");
+    std::vector<uint8_t> half = Iso({{"SYSTEM.CNF;1", ps2_disc::SystemCnf()}, {"MAIN.ELF;1", elf}});
+    half.resize(28 * 2048);
+    Check(look(half, cut) && !cut.refuse.empty(), "hub row: a disc that is cut off");
 #endif
 }
 int ShowModule(const std::string& path)
@@ -1335,6 +1390,7 @@ int main(int argc, char** argv)
         return RunProgram(program, expected, library, starts, vu_library, vu_folder, show, pictures, last_picture, outside);
     TestTable();
     TestHubRow();
+    TestName();
     TestShortCuts();
     TestFloats();
     TestFloats4();

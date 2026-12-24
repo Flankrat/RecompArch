@@ -31,7 +31,7 @@ const Known KNOWN[] = {
 };
 // Free modules a program brings along whose calls are answered here until modules run (PS2-DESIGN.md 21), by the name inside them.
 struct Answered { const char* name; uint32_t service; };
-const Answered ANSWERED[] = {{"audsrv", Audsrv::SERVICE}, {"cdfs", 0}}; // (cdfs has no calls, only a device)
+const Answered ANSWERED[] = {{"audsrv", Audsrv::SERVICE}, {"cdfs_driver", 0}}; // (cdfs has no calls, only a device)
 // Errors: the C library's numbers, negative; the loader has its own.
 constexpr int32_t E_NO_ENTRY = -2, E_IO = -5, E_BAD_FILE = -9, E_ACCESS = -13, E_NO_DEVICE = -19, E_INVALID = -22, E_TOO_MANY = -24, E_NO_SPACE = -28, E_READ_ONLY = -30,
                   E_NO_FORMAT = -47, E_NOT_EMPTY = -90, L_LINK = -200, L_NO_FILE = -203;

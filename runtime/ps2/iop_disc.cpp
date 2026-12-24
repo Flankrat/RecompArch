@@ -24,7 +24,7 @@ constexpr uint32_t STOPPED = 0, PAUSED = 0x0A;  // sceCdStatus's: a drive that h
 
 bool Side::OnDisc(const std::string& device) const
 {
-    return disc && (device.empty() || device == "cdrom" || (device == "cdfs" && std::find(loaded_.begin(), loaded_.end(), "cdfs") != loaded_.end()));
+    return disc && (device.empty() || device == "cdrom" || (device == "cdfs" && std::find(loaded_.begin(), loaded_.end(), "cdfs_driver") != loaded_.end()));
 }
 int32_t Side::FindOnDisc(const std::string& path, DiscFile& out) { return DiscFiles_Find(*disc, path, out) ? 0 : E_NO_ENTRY; }
 

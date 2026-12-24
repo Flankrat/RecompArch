@@ -2,6 +2,7 @@
 //
 // The I/O processor's side (runtime/ps2/iop.h): packets put together here, as the libraries for the main processor send them.
 #include "ps2/iop.h"
+#include "ps2_disc.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -94,7 +95,7 @@ void TestWire()
     b.Send({16, 0, 0x80000002, 1});
     const Words w = b.Answer();
     Check(b.io.main_packets == 0xA000 && w[0] == 24 && w[2] == 0x80000001 && w[4] == 0 && w[5] == 1, "calls are ready");
-    Check(b.Bind(0x80000592) == 0 && b.io.missing == std::vector<std::string>{"service 0x80000592"}, "a service nobody has");
+    Check(b.Bind(0x80000777) == 0 && b.io.missing == std::vector<std::string>{"service 0x80000777"}, "a service nobody has");
     Check(b.Bind(PAD) == 0 && b.Bind(OLD_PAD) == 0 && b.Bind(CARD) == 0, "pads and cards need their module");
     // Memory of this side, and getting it back.
     const uint32_t m = b.Bind(MEMORY);
@@ -217,6 +218,105 @@ void TestFiles(const fs::path& at)
     for (int n = 0; n < 40; n++)
         last = open("a.txt");
     Check(last == -24, "not without end");
+}
+
+// A disc in the drive: its files through the file service, and the drive's own calls (runtime/ps2/iop_disc.cpp).
+void TestDisc(const fs::path& at)
+{
+    Bytes big(70000 * 3);
+    for (size_t n = 0; n < big.size(); n++)
+        big[n] = (uint8_t)(n * 7 + n / 2048);
+    const Bytes iso = ps2_disc::Iso({{"SYSTEM.CNF;1", ps2_disc::SystemCnf()}, {"DATA/BIG.BIN;1", big}, {"DATA/NOTE.TXT;1", ps2_disc::Text("no module")},
+                                     {"PIECES.BIN;1", Bytes(2048), 0x80}, {"EMPTY.;1", {}}}, 400);
+    constexpr uint32_t BIG = 27, NCMD = 0x80000595, SCMD = 0x80000593; // (BIG: the sector behind SYSTEM.CNF's)
+    Bench b;
+    const auto disc = std::make_shared<ps2_disc::Disc>(iso);
+    b.io.disc = disc, b.io.folder = at / "game"; // (the folder has other files under cdrom0: when there is no disc)
+    const uint32_t f = b.Bind(FILES);
+    const auto open = [&](const std::string& name, uint32_t flags = 1) { return (int32_t)b.Call(f, 0, Sent({flags}, name, 260)); };
+    const int32_t x = open("cdrom0:\\DATA\\BIG.BIN;1");
+    Check(x >= 3 && open("cdrom0:/data/big.bin") > x && open("DATA/BIG.BIN") > x && open("cdrom0:\\EMPTY.;1") > x && open("cdrom0:\\\\DATA\\\\NOTE.TXT;1") > x, "disc: files by name");
+    for (const auto& [from, size] : {std::pair{0u, 100u}, {100u, 2000u}, {2047u, 2u}, {2048u, 2048u}, {5001u, 150000u}, {209990u, 100u}, {210000u, 5u}, {300000u, 5u}})
+    {
+        const uint32_t want = from < big.size() ? std::min<uint32_t>(size, (uint32_t)big.size() - from) : 0;
+        Check(b.Call(f, 4, Sent({(uint32_t)x, from, 0})) == from && b.Call(f, 2, Sent({(uint32_t)x, 0x1001, size, 0})) == want && !std::memcmp(&b.main[0x1001], big.data() + (want ? from : 0), want),
+              "disc: " + std::to_string(size) + " bytes from " + std::to_string(from));
+    }
+    Check(b.Call(f, 4, Sent({(uint32_t)x, 0, 2})) == big.size() && b.Call(f, 1, Sent({(uint32_t)x})) == 0 && b.Call(f, 2, Sent({(uint32_t)x, 0x1000, 1, 0})) == Minus(9), "disc: the end, and a closed file");
+    Check(open("cdrom0:\\NONE.BIN;1") == -2 && open("cdrom0:\\..\\SYSTEM.CNF;1") == -2 && open("cdrom0:\\DATA") == -21 && open("cdrom0:\\SYSTEM.CNF;1", 0x202) == -30 && open("cdfs:/SYSTEM.CNF") == -19,
+          "disc: what can't be opened");
+    Check(open("cdrom0:\\PIECES.BIN;1") == -5 && b.io.missing.back().find("several pieces") != std::string::npos, "disc: a file in pieces is refused in words");
+    Check(b.Call(f, 12, Sent({0x5000}, "cdrom0:\\DATA\\BIG.BIN;1", 260)) == 0 && b.At(0x5000) == 0x15 && b.At(0x5008) == big.size() && b.Call(f, 12, Sent({0x5000}, "cdrom0:\\DATA", 260)) == 0 && b.At(0x5000) == 0x25,
+          "disc: what is there about a name");
+    const auto names = [&](const std::string& folder) {
+        const uint32_t d = b.Call(f, 9, Sent({}, folder, 256));
+        std::string all;
+        while ((int32_t)d >= 0 && b.Call(f, 11, Sent({d, 0x6000})) == 1)
+            all += std::string((const char*)&b.main[0x6000 + 40]) + (b.At(0x6000) & 0x20 ? "/ " : " ");
+        return b.Call(f, 10, Sent({d})), all;
+    };
+    Check(names("cdrom0:\\DATA") == "BIG.BIN NOTE.TXT " && names("cdrom0:\\") == "DATA/ SYSTEM.CNF PIECES.BIN EMPTY " && names("cdrom0:\\SYSTEM.CNF;1").empty(), "disc: lists: " + names("cdrom0:\\"));
+    disc->bad = BIG + 3;
+    const int32_t y = open("cdrom0:\\DATA\\BIG.BIN;1");
+    Check(b.Call(f, 2, Sent({(uint32_t)y, 0x1000, 2048 * 3, 0})) == 2048 * 3 && b.Call(f, 2, Sent({(uint32_t)y, 0x1000, 10, 0})) == Minus(5) && b.io.missing.back().find("sectors from 30") == 0, "disc: a damaged place");
+    disc->bad = ~0ull;
+    const uint32_t l = b.Bind(LOADER);
+    Check((int32_t)b.Call(l, 0, Sent({0, 0}, "cdrom0:\\DATA\\NOTE.TXT;1", 512)) == -200 && (int32_t)b.Call(l, 0, Sent({0, 0}, "cdrom0:\\DATA\\NONE.IRX;1", 512)) == -203 && b.io.foreign.empty(), "disc: modules");
+
+    // --- the drive ---
+    const uint32_t n = b.Bind(NCMD), s = b.Bind(SCMD);
+    Check(n && s && b.Bind(0x80000592) && b.Call(b.Bind(0x80000592), 0, Sent({0})) == 0 && b.Word(1) == 0 && b.Word(2) == 0, "drive: it begins");
+    Check(b.Call(b.Bind(0x8000059A), 0, Sent({0})) == 2 && b.Call(b.Bind(0x8000059C), 0, Sent({1})) == 2 && b.Call(n, 0x0E, {}) == 2, "drive: ready");
+    const auto read = [&](uint32_t function, uint32_t sector, uint32_t count, uint32_t pattern, uint32_t to = 0x10000) {
+        std::memset(&b.main[0x3000], 0xEE, 256);
+        b.Call(n, function, Sent({sector, count, to, pattern << 16 | 5, 0x3000, 0x3080}), 0);
+        return b.Call(s, 4, {});
+    };
+    const auto ends = [&] { return std::all_of(&b.main[0x3000], &b.main[0x3030], [](uint8_t v) { return !v; }) && b.main[0x3030] == 0xEE; }; // 48 bytes and no more
+    Check(read(1, BIG, 80, 0) == 0 && !std::memcmp(&b.main[0x10000], big.data(), 80 * 2048) && b.At(0x3080) == 80 * 2048 && ends(), "drive: sectors");
+    Check(read(1, BIG + 1, 2, 2) == 0 && b.main[0x10003] == 2 && !std::memcmp(&b.main[0x10000 + 12], &big[2048], 2048) && !std::memcmp(&b.main[0x10000 + 2340 + 12], &big[4096], 2048) && b.At(0x3080) == 4680, "drive: with their heads");
+    Check(read(1, BIG + 1, 1, 1) == 0 && !std::memcmp(&b.main[0x10000], &big[2048], 2048) && b.At(0x3080) == 2328, "drive: film sectors");
+    Check(read(1, 399, 2, 0) == 0x30 && b.At(0x3080) == 0 && read(1, 0xFFFFFFFF, 2, 0) == 0x30 && read(1, 0, 0xFFFFFFFF, 0) == 0x22 && read(1, 0, 1, 0, 0xFFFFF) == 0x22 && read(1, 0, 1, 0) == 0, "drive: wrong places");
+    Check(read(2, 0, 0, 0) == 0 && ends() && read(2, 0, 1, 1) == 0x10, "drive: no music at all, and music with subchannels");
+    b.main[0x20000] = 1;
+    Check(b.Call(n, 0x0D, Sent({BIG, 1, 0x9000, 0, 0, 0}), 0) == b.At(0x80000), "drive: into the other side's memory");
+    b.Send({64, 0, 0x8000000C, 0, 0x1234, 0x5678, 9, 0xC2, 0x9000, 0x20000, 2048}), b.Answer();
+    Check(!std::memcmp(&b.main[0x20000], big.data(), 2048), "drive: and it is there");
+    Bytes chain = Sent({BIG, 1, 0x10000, BIG + 5, 2, 0x12000, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF}, "", 66 * 12);
+    const uint32_t way[2] = {0, 0x3080};
+    std::memcpy(&chain[65 * 12], way, 8);
+    b.Call(n, 0x0F, chain, 0);
+    Check(b.Call(s, 4, {}) == 0 && !std::memcmp(&b.main[0x10000], big.data(), 2048) && !std::memcmp(&b.main[0x12000], &big[5 * 2048], 4096) && b.At(0x3080) == 3 * 2048, "drive: a list of reads");
+    const auto stream = [&](uint32_t order, uint32_t sector = 0, uint32_t count = 0) { return b.Call(n, 9, Sent({sector, count, 0x10000, order, 0})); };
+    Check(stream(2, 0, 4) == 0 && stream(5, 64, 4) == 1 && stream(1, BIG) == 1 && stream(6) == 64 && stream(2, 0, 4) == 4 && stream(2, 0, 4) == 4 && !std::memcmp(&b.main[0x10000], &big[4 * 2048], 4 * 2048), "drive: a stream");
+    Check(stream(4, 398) == 1 && stream(2, 0, 4) == 0x300000 && stream(3) == 1 && stream(2, 0, 4) == 0, "drive: a stream's end");
+    for (const uint32_t head : {32u, 36u})
+    {
+        const uint32_t se = b.Bind(0x80000597);
+        Bytes ask(head == 32 ? 0x124 : 0x12C);
+        std::memcpy(&ask[head], "\\DATA\\BIG.BIN;1", 16);
+        const uint32_t to = 0x7000;
+        std::memcpy(&ask[head + 256], &to, 4), std::memset(&b.main[0x7000], 0xEE, 64);
+        Check(b.Call(se, 0, ask) == 1 && b.At(0x7000) == BIG && b.At(0x7004) == big.size() && !std::strcmp((const char*)&b.main[0x7008], "BIG.BIN;1") && b.main[0x7000 + head] == 0xEE, "drive: a file's place, form " + std::to_string(head));
+        ask[head + 1] = 'X';
+        Check(b.Call(se, 0, ask) == 0, "drive: a file that isn't there");
+    }
+    Check(b.Call(s, 3, {}) == 0x12 && b.Call(s, 0x0C, {}) == 0x0A && (b.Call(n, 7, {}, 0), b.Call(s, 0x0C, {}) == 0) && b.Call(s, 5, Sent({2})) == 1 && b.Word(1) == 0, "drive: kind of disc, and what it does");
+    b.io.clock = [] { return std::array<uint8_t, 6>{26, 12, 31, 23, 59, 8}; };
+    Check(b.Call(s, 1, {}) == 1 && !std::memcmp(&b.main[0x80004], "\x00\x08\x59\x23\x00\x31\x12\x26", 8), "drive: the clock");
+    b.Call(n, 4, Sent({0}));
+    Check(b.io.missing.back() == "function 0x00000004 of service 0x80000595", "drive: what it can't do is written down");
+    disc->medium_ = DiscMedium::Dvd;
+    Check(b.Call(s, 3, {}) == 0x14, "drive: a DVD");
+    disc->medium_ = DiscMedium::Data, disc->length = 500000;
+    Check(b.Call(s, 3, {}) == 0x14, "drive: too long for a CD");
+    b.io.disc = std::make_shared<ps2_disc::Disc>(iso, 20);
+    Check(b.Call(s, 3, {}) == 0x13 && read(2, 401, 2, 0) == 0 && b.main[0x10000] == (uint8_t)(401 * 3) && b.main[0x10000 + 2352] == (uint8_t)(402 * 3), "drive: music");
+    read(1, 0xFFFFFF, 1, 0);
+    b.Send({64, 0, 0x80000003, 0, 13, 0, 0x4F493A30, 0x50525F, 0});
+    Check(!b.io.foreign.empty() && b.Bind(NCMD) != 0 && b.Call(b.Bind(SCMD), 4, {}) == 0, "drive: there after a restart, and the set of modules is remembered: " + b.io.foreign);
+    b.io.disc = nullptr;
+    Check(b.Call(b.Bind(SCMD), 3, {}) == 0 && b.Call(b.Bind(0x8000059A), 0, Sent({1})) == 6 && (b.Call(b.Bind(NCMD), 1, Sent({0, 1, 0x10000, 0, 0, 0}), 0), b.Call(b.Bind(SCMD), 4, {}) == 0x12), "drive: without a disc");
 }
 
 void TestPads()
@@ -455,6 +555,17 @@ void TestSound(const fs::path& at)
           "audsrv can't start without LIBSD: " + std::to_string(without) + " " + (b.io.missing.empty() ? "" : b.io.missing.front()));
     Check(load("rom0:LIBSD") > 0 && load("host:audsrv.irx") > 0 && load("host:audsrv2.irx") > 0 && load("host:other.irx") == -200,
           "with LIBSD it starts (its name in the code or in the header); another sound module would have to run");
+    {   // PS2SDK's file driver for discs, from the disc: the device "cdfs" is there once it is loaded, and gone with a restart
+        Bench d;
+        d.io.disc = std::make_shared<ps2_disc::Disc>(ps2_disc::Iso({{"CDFS.IRX;1", Module("cdfs_driver", "")}, {"OTHER.IRX;1", Module("othersnd", "")}, {"A/B.TXT;1", ps2_disc::Text("over cdfs")}}));
+        const auto open = [&] { return (int32_t)d.Call(d.Bind(FILES), 0, Sent({1}, "cdfs:/A/B.TXT", 260)); };
+        const auto from_disc = [&](const char* name) { return (int32_t)d.Call(d.Bind(LOADER), 0, Sent({0, 0}, name, 512)); };
+        const int32_t before = open(), driver = from_disc("cdrom0:\\CDFS.IRX;1"), f = open();
+        Check(before == -19 && driver > 0 && f >= 3 && d.Call(d.Bind(FILES), 2, Sent({(uint32_t)f, 0x1000, 99, 0})) == 9 && !std::memcmp(&d.main[0x1000], "over cdfs", 9) && d.io.foreign.empty(), "cdfs: " + std::to_string(driver));
+        Check(from_disc("cdrom0:\\OTHER.IRX;1") == -200 && d.io.foreign == "othersnd", "a module that would have to run is remembered: " + d.io.foreign);
+        d.Send({64, 0, 0x80000003, 0, 0, 0});
+        Check(open() == -19, "cdfs: gone with a restart");
+    }
     const uint32_t s = b.Bind(AUDSRV);
     Check(s != 0, "audsrv's service is there");
     const iop::Audsrv& a = b.io.audsrv();
@@ -588,6 +699,7 @@ void TestIoSide()
     TestWire();
     TestModules(at);
     TestFiles(at);
+    TestDisc(at);
     TestPads();
     TestCardCalls(at);
     TestCardEnds(at);

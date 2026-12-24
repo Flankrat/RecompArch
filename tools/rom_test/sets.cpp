@@ -312,6 +312,52 @@ static void Saturn(const fs::path& hub)
     fs::remove_all(files);
 }
 
+// The PlayStation 2's: SYSTEM.CNF names the program. A PlayStation's disc has the same system name and the same file.
+static void Ps2(const fs::path& hub)
+{
+    const fs::path files = hub / "ps2";
+    const auto text = [](const std::string& s) { return Data(s.begin(), s.end()); };
+    const Listed cnf = { "SYSTEM.CNF;1", text("BOOT2 = cdrom0:\\MAIN.ELF;1\r\nVER = 1.00\r\n") };
+    Data elf(5000);
+    const uint8_t head[20] = { 0x7F, 'E', 'L', 'F', 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 8, 0 };
+    std::memcpy(elf.data(), head, sizeof(head));
+    elf[36] = 1, elf[37] = 0x40, elf[38] = 0x92, elf[39] = 0x20;
+    const Data one = Iso(Data(2048), "PLAYSTATION", "", { cnf, { "MAIN.ELF;1", elf }, { "DATA.BIN;1", make_discs::User(9) } });
+    RomInfo rom;
+    std::string error, problem;
+    // as .iso, .cue with .bin, and .chd the same game
+    const fs::path iso = Put(files / "Own Game (Europe).iso", one), cue = Put(files / "Own.cue", Sheet("Own.bin")), chd = Put(files / "Own.chd", Packed(Whole(one)));
+    Put(files / "Own.bin", Whole(one));
+    CHECK(Rom_IsFile(iso) && Rom_Read(iso, rom, error) && rom.title == "Own Game" && rom.region == "Europe" && !std::strcmp(rom.console->console, "ps2"));
+    const std::string id = rom.id;
+    CHECK(id.compare(0, 3, "PS2") == 0 && Install_GameId(cue) == id && Install_GameId(chd) == id && !Rom_IsFile(files / "Own.bin"));
+    const Installed in = Install(hub, cue);
+    CHECK(in.result == InstallResult::Ok && Rom_MainFile(in.to) == in.to / "image" / "Own.cue" && Get(in.to / kRomProgramFile) == elf && Install_QuickCheck(in.to, problem) == DataStatus::Ok);
+    std::string title;
+    CHECK(rom.console->recognise(elf.data(), elf.size(), title));   // (what the build step gets is one of its programs)
+    // what can't be played
+    const auto says = [&](const char* name, const Data& data, const char* what) {
+        const fs::path file = Put(files / name, data);
+        const Installed no = Install(hub, file);
+        const bool ok = no.result == InstallResult::OpenFailed && no.error.find(what) != std::string::npos && Install_GameId(file).empty();
+        if (!ok) printf("  %s: %s\n", name, no.error.c_str());
+        return ok;
+    };
+    CHECK(says("Gone.iso", Iso(Data(2048), "PLAYSTATION", "", { cnf }), "can't be read"));
+    CHECK(says("Locked.iso", Iso(Data(2048), "PLAYSTATION", "", { cnf, { "MAIN.ELF;1", make_discs::User(3) } }), "encrypted or damaged"));
+    Data cut = one;
+    cut.resize(22 * 2048);
+    CHECK(says("Short.iso", cut, "cut off"));
+    cut = one;
+    cut.resize(120 * 2048);
+    CHECK(says("Cut.iso", cut, "cut off"));
+    // a PlayStation's disc isn't one of these
+    const fs::path ps1 = Put(files / "PS1.cue", Sheet("PS1.bin"));
+    Put(files / "PS1.bin", Whole(Iso(Data(2048), "PLAYSTATION", "", { { "SYSTEM.CNF;1", text("BOOT = cdrom:\\MAIN.EXE;1\r\n") }, { "MAIN.EXE;1", elf } }), 2));
+    CHECK(!Rom_Read(ps1, rom, error) || std::strcmp(rom.console->console, "ps2"));
+    fs::remove_all(files);
+}
+
 static void MadeUp(const fs::path& hub)
 {
     const fs::path files = hub / "madeup";
@@ -375,5 +421,6 @@ void DiscsAndFolders(const fs::path& hub, int& checks, int& failed)
 {
     s_checks = &checks, s_failed = &failed;
     if (LibraryConsole_Find("saturn")) Saturn(hub);
+    if (LibraryConsole_Find("ps2")) Ps2(hub);
     if (LibraryConsole_Find("madeup")) MadeUp(hub);
 }
