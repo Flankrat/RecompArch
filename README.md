@@ -682,6 +682,7 @@ Details for every core, and how to add a game, are in
 | `core_ps1` | PlayStation (R3000A), programs only so far | RecompArch's own recompiler, on the hardware of [Beetle PSX](https://github.com/libretro/beetle-psx-libretro) | `tools/ps1/`, `tools/mips/`, `runtime/ps1/` |
 | `core_saturn` (new, hidden until finished) | Saturn (two SH-2) | RecompArch's own recompiler, runtime library `recomparch_saturn` beside the program | `tools/saturn_sh2.py`, `runtime/saturn/` |
 | `core_dc` (new, hidden until finished) | Dreamcast (SH-4) | RecompArch's own recompiler, runtime library `recomparch_dreamcast` beside the program | `tools/dreamcast/`, `runtime/dreamcast/` |
+| `core_ps2` (new, hidden until finished) | PS2 (Emotion Engine, vector units) | RecompArch's own recompiler, runtime library `recomparch_ps2` beside the program | `tools/ps2/`, `runtime/ps2/` |
 
 Every core talks to the hub through one small plain-C interface, `runtime/family/family.h`. The
 consoles that are still in progress have their own folders under `runtime/` and `tools/`, and the

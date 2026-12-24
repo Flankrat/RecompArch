@@ -41,6 +41,7 @@ endfunction()
 # ---- the consoles
 recomp_library_console(saturn saturn.cmake recomparch_saturn runtime/saturn/saturn_console.h)
 recomp_library_console(dc dreamcast.cmake recomparch_dreamcast runtime/dreamcast/dc_console.h)
+recomp_library_console(ps2 ps2.cmake recomparch_ps2 runtime/ps2/ps2_console.h)
 
 # (a made-up one, for tests: tools/library_console_test. Never in a package)
 option(RECOMP_MADEUP_CONSOLE "Also build a made-up console, to test consoles whose family is a library" OFF)
