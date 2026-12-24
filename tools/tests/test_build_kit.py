@@ -88,7 +88,8 @@ class NoKeyCodeTest(unittest.TestCase):
         self.assertIsNotNone(kit.key_code('runtime/x/reader.cpp', 'return Xex_Decrypt (data);'))
         for text in ('static const uint8_t s_box[256] = { 0x63, 0x7C, 0x77, 0x7B, 0xF2, 0x6B, 0x6F };', 'x = [82, 9, 106, 213, 48, 54, 165]',
                      'T0[] = { 0xc66363a5U, 0xf87c7c84U, 0xee777799U };', 'KEY_SLOT("made_up", k, 16)', 'if (PlayerKey_Have(k)) return;',
-                     'int v = PspDecryptedSize;'):
+                     'int v = PspDecryptedSize;', 'x = _mm_aesdec_si128(x, k);', 'k = _mm_aeskeygenassist_si128(k, 1);',
+                     'x = vaesdq_u8(x, k);', 'mbedtls_aes_crypt_cbc(&c, 0, n, iv, a, b);', 'aesdec xmm0, xmm1'):
             self.assertIsNotNone(kit.key_code('runtime/x/reader.cpp', text), text)
         self.assertIsNotNone(kit.key_code('tools/x.py', "import aes\ndata = aes.decrypt(key, data)"))
         self.assertIsNone(kit.key_code('tools/x.py', "print('the game is encrypted')  # decrypts nothing"))

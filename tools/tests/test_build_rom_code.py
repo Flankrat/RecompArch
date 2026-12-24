@@ -128,6 +128,13 @@ class BuildTest(unittest.TestCase):
             self.assertEqual(build_rom_code.main(), 1)
         self.assertIn("CORES['core_gb'] lacks runtime/retro/retro_abi.h", said.getvalue())
         self.assertFalse(os.path.exists(out))
+        # a player's build, from a kit that has the header through another console, goes on
+        import code_stamp
+        with mock.patch.dict(build_rom_code.CORES['core_gb'], files=short), contextlib.redirect_stdout(io.StringIO()) as said, \
+                mock.patch.object(code_stamp, 'kit_files', return_value={'runtime/retro/retro_abi.h'}), \
+                mock.patch.object(sys, 'argv', ['build_rom_code.py', '--core', 'core_gb', '--rom', self.rom, '--out', out]):
+            self.assertFalse(build_rom_code.main(), said.getvalue())
+        self.assertTrue(os.path.exists(out))
 
     def build_nes(self, rom, n):
         with open(self.rom, 'wb') as f:

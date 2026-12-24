@@ -124,8 +124,9 @@ RUNTIME_READ = ('runtime/dolphin_game_flags.inc', 'runtime/audio/dsp_lle/Core/DS
 # Code that decrypts or handles keys is compiled into the program where it is needed and never into a
 # game's library, so none belongs in the kit, whatever its file is called. It is known by what the code
 # does (comments don't count): it calls or defines something that decrypts, works with the program's key
-# files, or holds a cipher's tables. A telling file name is enough by itself, too.
+# files, uses a processor's AES instructions, or holds a cipher's tables. A telling file name is enough by itself, too.
 KEY_CODE = re.compile(r'\w*(?:decrypt|encrypt|decipher|encipher|rijndael|npdrm)\w*|\b\w*_?AES(?![a-z])\w*|\baes\w*\s*\(|\bkirk_\w+'
+                      r'|\w*aes(?:enc|dec|imc|keygen)\w*|\bvaes\w+|\w+_aes_\w+'
                       r'|\w*PlayerKey\w*|\bWiiKey\w*|\bKeySetup\w*|\w*(?:KEY_SLOT|KeySlot|key_slot|player_key|title_key|common_key'
                       r'|TitleKey|CommonKey)\w*', re.A)
 KEY_CODE_ANY_CASE = re.compile(r'\b\w*(?:decrypt|encrypt|decipher|encipher|rijndael|npdrm)\w*', re.I | re.A)

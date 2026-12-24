@@ -235,6 +235,7 @@ class Progress:
 
 def build(a, progress):
     import build_game_dll as dll
+    import code_stamp
     core = CORES[a.core]
     if a.target not in core.get('targets', (a.target,)):
         return f"the {a.core} games' code can't be built for {a.target} yet"
@@ -290,7 +291,8 @@ def build(a, progress):
                 print(f'{src}:\n{r.stderr[:3000]}', flush=True)
     if failed:
         return f'{failed} files failed to compile (see the log)'
-    missing = unlisted_headers(a.core, [obj_of(s) + '.d' for s in files])
+    # (a check for a checkout: from a player's kit the header was there and the library is good)
+    missing = () if code_stamp.kit_files(ROOT) else unlisted_headers(a.core, [obj_of(s) + '.d' for s in files])
     if missing:
         return f"CORES['{a.core}'] lacks {', '.join(missing)} (tools/build_rom_code.py)"
     with open(sig_file, 'w', encoding='utf-8') as f:

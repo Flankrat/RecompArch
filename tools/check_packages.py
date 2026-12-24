@@ -47,6 +47,7 @@ import stage_build_kit  # noqa: E402
 import test_no_console_keys as known  # noqa: E402
 
 DEPTH = 8   # archives inside archives
+ARCHIVES = ('.zip', '.apk', '.jar', '.xz', '.gz', '.tar', '.tgz', '.bz2', '.zst', '.7z', '.lzma', '.rar')
 # how a key's 16 bytes may stand in a file: name, and the size of the words that are swapped
 FORMS = (('bytes', 1), ('2-byte words swapped', 2), ('4-byte words swapped', 4), ('8-byte words swapped', 8), ('reversed', 16))
 LONGER = (20, 24, 32)
@@ -65,36 +66,42 @@ def swap(data, size):
 
 
 def packed_files(data):
-    """(name, bytes) of every file in an archive, or None when data isn't one."""
+    """(name, bytes) of every file in an archive, or None when data isn't one. Raises when it is one that
+    can't be read (damaged, with a password, of a kind this doesn't know)."""
     if data[:4] in (b'PK\3\4', b'PK\5\6'):
         with zipfile.ZipFile(io.BytesIO(data)) as z:
             return [(i.filename, z.read(i)) for i in z.infolist() if not i.is_dir()]
-    single = {b'\x1f\x8b': gzip, b'\xfd7': lzma, b'BZ': bz2}.get(data[:2])
+    if data[:6] == b'7z\xbc\xaf\x27\x1c' or data[:3] == b']\0\0' and data[5:13] == b'\xff' * 8:
+        raise ValueError('a 7z or lzma archive, which this check cannot open')
     whole = data
-    if single and (single is gzip or data[:6] == b'\xfd7zXZ\0' or data[:3] == b'BZh'):
-        whole = single.decompress(data)
-    elif data[:4] == b'\x28\xb5\x2f\xfd':
+    for start, kind in ((b'\x1f\x8b\x08', gzip), (b'\xfd7zXZ\0', lzma), (b'BZh', bz2)):
+        if data.startswith(start) and (kind is not bz2 or data[4:10] in (b'1AY&SY', b'\x17rE8P\x90')):
+            whole = kind.decompress(data)
+    if data[:4] == b'\x28\xb5\x2f\xfd':
         from compression import zstd   # (Python 3.14)
         whole = zstd.decompress(data)
     if whole[257:262] == b'ustar':
         with tarfile.open(fileobj=io.BytesIO(whole)) as t:
             return [(i.name, t.extractfile(i).read()) for i in t if i.isfile()]
+    if whole is not data and not whole.strip(b'\0'):
+        return []   # (a tar without files is only zeros)
     return None if whole is data else [('(unpacked)', whole)]
 
 
-def unpack(name, data, out, listing, depth=0):
+def unpack(name, data, out, listing, depth=0, package=False):
     """Writes data and everything packed in it to the folder out as numbered files. listing gets each
-    one's name: package!file in it!file in that."""
+    one's name: package!file in it!file in that. package: data has to be an archive."""
     with open(os.path.join(out, str(len(listing))), 'wb') as f:
         f.write(data)
     listing.append(name)
     try:
         inside = packed_files(data)
-    except Exception as e:   # (whatever a damaged archive raises)
-        # a file that only starts like an archive is read as it stands; one named so must open
-        if depth == 0 or name.lower().endswith(('.zip', '.apk', '.jar', '.xz', '.gz', '.tar', '.bz2', '.zst')):
-            raise NotRead(f'{name} could not be unpacked: {e}') from e
-        inside = None
+    except Exception as e:   # (whatever a damaged archive or one with a password raises)
+        raise NotRead(f'{name} could not be unpacked: {e}') from e
+    if inside is None and (package or name.lower().endswith(ARCHIVES)):
+        raise NotRead(f'{name} is not an archive this check can open')
+    if inside is not None and not inside:
+        raise NotRead(f'{name} is an archive without any files')
     if inside and depth >= DEPTH:
         raise NotRead(f'{name}: archives nested deeper than {DEPTH}')
     for n, d in inside or ():
@@ -154,13 +161,13 @@ def look_text(job):
     return path, sorted({keys[h] for h in (hashlib.sha256(c).digest() for c in set(known.candidates(data))) if h in keys})
 
 
-def check(sources, keys, exe, jobs):
-    """sources: (name, bytes) pairs. Returns (what was found, number of files, number of bytes)."""
+def check(sources, keys, exe, jobs, package=False):
+    """sources: (name, bytes) pairs, each one an archive when package is set. Returns (what was found, number of files, number of bytes)."""
     with tempfile.TemporaryDirectory(prefix='check-packages-') as work:
         out, listing = os.path.join(work, 'files'), []
         os.makedirs(out)
         for name, data in sources:
-            unpack(name, data, out, listing)
+            unpack(name, data, out, listing, package=package)
         paths = [os.path.join(out, str(i)) for i in range(len(listing))]
         name_of = dict(zip(paths, listing))
         sizes = {p: os.path.getsize(p) for p in paths}
@@ -282,7 +289,7 @@ def main(argv=None):
                 for f in files:
                     with open(f, 'rb') as h:
                         sources.append((os.path.basename(p) if f == p else os.path.relpath(f, p).replace('\\', '/'), h.read()))
-                found, n, size = check(sources, known.KEYS, exe, a.jobs)
+                found, n, size = check(sources, known.KEYS, exe, a.jobs, files == [p])
                 print(f'{os.path.basename(p)}: {n} files, {size / 1e6:.0f} MB read: ' + (f'{len(found)} FOUND' if found else 'no console key, no key code'))
                 for f in found:
                     print('  ' + f)

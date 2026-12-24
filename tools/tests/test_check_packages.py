@@ -67,6 +67,23 @@ class CheckPackagesTest(unittest.TestCase):
             code, said = self.main(path)
             self.assertEqual(code, 2, said)
             self.assertIn('NOT CHECKED', said)
+        # under any name inside a package: damaged, with a password, without files, of a kind it can't open
+        locked = bytearray(whole)
+        locked[6] |= 1                               # (the "encrypted" flag, in both of a zip's lists)
+        locked[locked.index(b'PK\1\2') + 8] |= 1
+        inside = {'cut': whole[:-30], 'locked': bytes(locked), 'no files': cp.zipped({}), 'tar': cp.tarred({}), 'gz': b'\x1f\x8b\x08' + b'x' * 50,
+                  '7z': b'7z\xbc\xaf\x27\x1c' + b'x' * 50, 'lzma': b']\0\0\x80\0' + b'\xff' * 8 + b'x' * 50, 'a.lzma': b'x', 'b.zip': b''}
+        for name, data in inside.items():
+            code, said = self.main(self.package('p.zip', cp.zipped({'a.txt': b'nothing', name: data})))
+            self.assertEqual(code, 2, f'{name}: {said}')
+            self.assertIn(f'NOT CHECKED: p.zip!{name}', said)
+        for name, data in (('text.zip', b'no archive'), ('text', b'no archive'), ('bz', b'BZhello'), ('nothing.zip', b''), ('no files.zip', cp.zipped({}))):
+            code, said = self.main(self.package(name, data))
+            self.assertEqual(code, 2, f'{name}: {said}')
+            self.assertIn('NOT CHECKED', said)
+        # (a file inside that is empty, or only starts a little like an archive, is an ordinary file)
+        code, said = self.main(self.package('fine.zip', cp.zipped({'__init__.py': b'', 'a': b'BZ', 'b': b'BZhello', 'c': b'\x1f\x8b', 'd': b']\0\0'})))
+        self.assertEqual(code, 0, said)
         os.mkdir(os.path.join(self.dir, 'empty'))
         self.assertEqual(self.main(os.path.join(self.dir, 'empty'))[0], 2)
 
