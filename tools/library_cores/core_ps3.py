@@ -18,7 +18,7 @@ def build(job):
         job.progress(1 if not total else 2, done, total, text)
 
     try:
-        build_game.build(job.rom, job.out, job.work, job.llvm, job.jobs, job.target, stamp=job.stamp, progress=progress)
+        build_game.build(job.rom, job.out, job.work, job.llvm, job.jobs, job.target, stamp=job.stamp, progress=progress, missed=job.missed)
     except (build_game.Failed, ps3_program.NotReadable) as e:
         return str(e)
     return None

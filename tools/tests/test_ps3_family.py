@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "ps3"))
@@ -195,6 +196,41 @@ class FamilyTest(unittest.TestCase):
         locked = here / "locked.self"
         locked.write_bytes(b"SCE\0" + bytes(1020))
         self.assertRegex(core_ps3.CORE["build"](job(locked)), "^[A-Z].*\\.$")
+
+    def test_what_ran_interpreted_is_in_the_next_build(self):
+        def build(out, missed=None):  # as if nothing but the program's start had been found
+            read = build_game.ps3_program.read_program
+            translate = build_game.ppu_translate.translate
+
+            def only_the_start(data):
+                p = read(data)
+                p.functions.clear()
+                return p
+            with mock.patch.object(build_game.ps3_program, "read_program", only_the_start), \
+                    mock.patch.object(build_game.ppu_translate, "translate", lambda *a, **k: translate(*a, **{**k, "gaps": False})):
+                build_game.build(self.program, out, missed=missed)
+        self.flag("ends")
+        little, more = (self.saves / name / build_game.LIBRARY for name in ("little", "more"))
+        build(little)
+        status, lines = self.play(code=little)
+        self.assertEqual(status, 0, lines)
+        self.assertNotIn("[info] instructions interpreted: 0", lines)
+        said = [line for line in lines if "places ran that weren't compiled" in line]
+        self.assertEqual(len(said), 1, lines)
+        missed = self.saves / "missed_code.txt"
+        found = missed.read_text().split()
+        self.assertEqual(found, sorted(set(found)))
+        self.assertIn(f"[info] {len(found)} places", said[0])
+        # the same again finds nothing new and leaves the list alone; one more in it stays there
+        missed.write_text("00000004\n" + "".join(f"{w}\n" for w in found) + "no address\n")
+        before = missed.read_bytes()
+        status, lines = self.play(code=little)
+        self.assertFalse([line for line in lines if "places ran" in line], lines)
+        self.assertEqual(missed.read_bytes(), before)
+        build(more, missed)
+        status, lines = self.play(code=more)
+        self.assertEqual(status, 0, lines)
+        self.assertIn("[info] instructions interpreted: 0", lines)
 
     def test_code_of_another_version_is_not_used(self):
         kit = self.here / "another"

@@ -27,6 +27,7 @@
 #include <iterator>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <thread>
 
 #ifdef _WIN32
@@ -48,6 +49,9 @@ struct RaGame
     std::vector<uint32_t> picture;
     int width = 0, height = 0;
     bool fresh = false;
+    std::set<uint32_t> missed; // where interpreting began although there is compiled code; only the console's thread uses it
+    size_t missed_before = 0;  // of these, already in the list
+    fs::path missed_list;      // empty: no compiled code, so nothing is missing from it
     std::string text; // what the program writes, up to the end of a line; only the console's thread uses it
 };
 
@@ -142,6 +146,41 @@ void Print(int, const char* text, size_t size)
         else if (text[k] != '\r') line += text[k];
 }
 
+// The hub offers to build a game again when this list has grown, and the build starts at these places too (tools/library_cores/core_ps3.py)
+void ReadMissed(RaGame& game)
+{
+    std::ifstream f(game.missed_list);
+    for (std::string line; std::getline(f, line);)
+        if (const uint32_t at = uint32_t(std::strtoul(line.c_str(), nullptr, 16))) game.missed.insert(at);
+    game.missed_before = game.missed.size();
+}
+void WriteMissed(const RaGame& game)
+{
+    if (game.missed_list.empty() || game.missed.size() == game.missed_before) return;
+    std::string text;
+    for (const uint32_t at : game.missed)
+    {
+        char line[16];
+        std::snprintf(line, sizeof line, "%08X\n", unsigned(at));
+        text += line;
+    }
+    // (a new file first: a list cut short would lose what is known)
+    fs::path fresh = game.missed_list;
+    fresh += ".new";
+    std::ofstream f(fresh, std::ios::binary);
+    f << text;
+    f.close();
+    std::error_code e;
+    if (f) fs::rename(fresh, game.missed_list, e);
+    if (!f || e)
+    {
+        std::error_code unimportant;
+        fs::remove(fresh, unimportant);
+        return Say(RA_LOG_WARN, "the list of code that wasn't compiled couldn't be written to " + PathShown(game.missed_list));
+    }
+    Say(RA_LOG_INFO, std::to_string(game.missed.size() - game.missed_before) + " places ran that weren't compiled: the next build has them");
+}
+
 void ShowPictures(RaGame* game)
 {
     std::vector<uint32_t> picture;
@@ -188,7 +227,9 @@ void Play(RaGame* game)
             else Say(RA_LOG_WARN, "drawing with the processor, which is slow: " + what);
         }
 #endif
+        ps3::g_ppu_missed = game->missed_list.empty() ? nullptr : [](uint32_t at) { s_game->missed.insert(at); };
         const ps3::lv2::Outcome r = ps3::lv2::RunProgram(game->program, game->options);
+        ps3::g_ppu_missed = nullptr;
         if (!game->text.empty()) Print(0, "\n", 1);
 #ifdef PS3_CARD
         ps3::rsx::g_keep = nullptr, ps3::rsx::g_card = nullptr;
@@ -203,6 +244,7 @@ void Play(RaGame* game)
         }
         for (const std::string& m : r.missing) Say(RA_LOG_WARN, "it asked for something that isn't there yet: " + m);
         Say(RA_LOG_INFO, "instructions interpreted: " + std::to_string(ps3::g_ppu_interpreted.load()));
+        WriteMissed(*game);
     }
     {
         std::lock_guard lock(game->lock);
@@ -245,6 +287,11 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* error, size_t err
             // (it plays all the same, only slowly)
             Say(host, RA_LOG_WARN, why + " It is interpreted.");
             host->notice(host, RA_NOTICE_WARNING, "The game runs slowly", why.c_str());
+        }
+        else if (char folder[4096]; host->path(host, RA_PATH_GAME, folder, sizeof folder) == RA_OK)
+        {
+            game->missed_list = PathFromUtf8(folder) / "missed_code.txt";
+            ReadMissed(*game);
         }
     }
 

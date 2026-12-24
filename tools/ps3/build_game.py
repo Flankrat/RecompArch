@@ -7,6 +7,7 @@
       [--llvm FOLDER]   with clang and lld (default: as tools/build_game_dll.py finds it)
       [--jobs N]        compiles at the same time
       [--target windows|linux]
+      [--missed FILE]   places that ran interpreted (missed_code.txt in the game's folder): they are compiled too
 
 The program must be readable as it is (no locked .self). The compiler is the one all games' code is built with; it
 needs no C or C++ library, only the headers in runtime/ps3/ppu. The library holds the program's code: it is for the
@@ -17,6 +18,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import time
@@ -40,9 +42,19 @@ class Failed(Exception):
     pass
 
 
-def build(program_file, out, work=None, llvm=None, jobs=None, target=None, stamp=None, progress=lambda done, total, text: None):
+def read_missed(file):
+    """The addresses in the list; no list, or a line that isn't one: nothing."""
+    try:
+        lines = pathlib.Path(file).read_text(encoding="ascii", errors="replace").split() if file else []
+    except OSError:
+        return []
+    return sorted({int(w, 16) for w in lines if re.fullmatch(r"[0-9A-Fa-f]{1,8}", w)})
+
+
+def build(program_file, out, work=None, llvm=None, jobs=None, target=None, stamp=None, progress=lambda done, total, text: None, missed=None):
     """Raises Failed or ps3_program.NotReadable. Returns ppu_translate.summary's numbers.
-    stamp: a text the library exports as recomp_rom_stamp, by which the hub knows whether it is out of date."""
+    stamp: a text the library exports as recomp_rom_stamp, by which the hub knows whether it is out of date.
+    missed: a file with places that ran interpreted, a hexadecimal address on each line (ps3_family.cpp writes it)."""
     progress(0, 0, "Reading the game's code")
     out = pathlib.Path(out).resolve()
     work = pathlib.Path(work or str(out) + ".build").resolve()
@@ -51,7 +63,7 @@ def build(program_file, out, work=None, llvm=None, jobs=None, target=None, stamp
     objects.mkdir(parents=True, exist_ok=True)
     data = pathlib.Path(program_file).read_bytes()
     fresh = work / "fresh"
-    found, files = ppu_translate.translate(ps3_program.read_program(data), fresh)
+    found, files = ppu_translate.translate(ps3_program.read_program(data), fresh, more=read_missed(missed))
     (fresh / "ppu_program.cpp").write_text(f"#include <stdint.h>\n#include \"ppu_export.h\"\nextern const uint32_t g_program_size = {len(data)}u, g_program_crc = {zlib.crc32(data)}u;\n"
                                           + (f"PPU_EXPORT extern const char recomp_rom_stamp[];\nconst char recomp_rom_stamp[] = {json.dumps(stamp)};\n" if stamp else ""))
     # only what changed gets a new date, so only that is compiled again
@@ -119,10 +131,11 @@ def main(arguments=None):
     a.add_argument("--llvm")
     a.add_argument("--jobs", type=int)
     a.add_argument("--target", choices=("windows", "linux"))
+    a.add_argument("--missed")
     o = a.parse_args(arguments)
     start = time.time()
     try:
-        numbers = build(o.program, o.out, o.work, o.llvm, o.jobs, o.target)
+        numbers = build(o.program, o.out, o.work, o.llvm, o.jobs, o.target, missed=o.missed)
     except (Failed, ps3_program.NotReadable, OSError) as e:
         sys.exit(f"build_game: {e}")
     print(f"built {o.out} in {time.time() - start:.0f} s: {numbers}")
