@@ -46,10 +46,13 @@ class NoKeyCodeTest(unittest.TestCase):
         files = kit.kit_files()
         self.assertEqual([(rel, kit.key_code(rel, read(rel))) for rel in files if kit.key_code(rel, read(rel))], [])
         # said once more without key_code: the folder that has all of it, and the consoles that aren't in the program
+        # (of a console's folder only what its entry in build_rom_code.CORES names, which its games are compiled with)
+        listed = {f for c in build_rom_code.CORES.values() for f in c['files']}
         for rel in files:
-            self.assertFalse(rel.startswith(('runtime/install/', 'runtime/update/', 'runtime/ios/', 'runtime/psp/', 'runtime/ps2/',
-                                             'runtime/ps3/', 'runtime/vita/', 'runtime/cafe/', 'runtime/n3ds/', 'runtime/nds/',
-                                             'runtime/saturn/', 'runtime/dreamcast/')), rel)
+            self.assertFalse(rel.startswith(('runtime/install/', 'runtime/update/', 'runtime/ios/')), rel)
+            self.assertFalse(rel not in listed and rel.startswith((
+                'runtime/psp/', 'runtime/ps2/', 'runtime/ps3/', 'runtime/vita/', 'runtime/cafe/', 'runtime/n3ds/', 'runtime/nds/',
+                'runtime/saturn/', 'runtime/dreamcast/')), rel)
 
     def test_the_known_key_code_is_recognised(self):
         # the program's own decryption and key code, by what it does: under a name that says nothing, as a
@@ -241,12 +244,17 @@ class KitFilesTest(unittest.TestCase):
     @unittest.skipUnless(LLVM, 'no clang and lld here')
     def test_the_small_consoles(self):
         sys.path.insert(0, os.path.join(TOOLS, 'tests'))
-        sys.path.insert(0, os.path.join(TOOLS, 'nes_test'))
+        for folder in ('nes_test', 'nds_test'):
+            sys.path.insert(0, os.path.join(TOOLS, folder))
+        import make_code
         import make_machine
+        import make_programs
         import test_build_rom_code as rom_test
         import test_md_recomp
+        with open(os.path.join(TOOLS, 'nds_test', 'programs.inc'), encoding='utf-8') as f:
+            nds = make_programs.rom('pic3d', *make_code.programs(f.read())['pic3d'])
         roms = {'core_gb': rom_test.program(), 'core_ps1': rom_test.playstation_program(), 'core_md': test_md_recomp.game(),
-                'core_nes': make_machine.game()}
+                'core_nes': make_machine.game(), 'core_nds': nds}
         # (a console that isn't here: its own test builds in the checkout, where build_rom_code.py stops when
         # its list, which is what the kit gets, lacks a header)
         for core, data in roms.items():

@@ -14,13 +14,16 @@
 //
 // Modified for RecompArch: follows PCSX2 (pcsx2/Dmac.cpp, Hw.cpp, SPR.cpp, Vif1_Dma.cpp, Gif.cpp and GS.cpp at commit af2896354507,
 // GPL-3.0+); written new. Checked against results recorded on a real PlayStation 2 (ps2autotests dma, gs).
+// The four timers (T0..T3) are the registers as the console has them, with the behaviour PCSX2 shows (pcsx2/Counters.cpp: a written one
+// clears a flag, a flag is set only while its interrupt is on, an interrupt only when its flag rises); written new, no code taken. Gates
+// (counting only in the picture's pause) are not done.
 #pragma once
 #include "vif.h"
 
 namespace hw
 {
 enum : uint32_t { VIF0, VIF1, GIF, FROM_IPU, TO_IPU, SIF0, SIF1, SIF2, FROM_SPR, TO_SPR, CHANNELS };
-enum : uint32_t { I_GS, I_SBUS, I_VBLANK, I_VBLANK_END, I_VIF0, I_VIF1 }; // causes in I_STAT
+enum : uint32_t { I_GS, I_SBUS, I_VBLANK, I_VBLANK_END, I_VIF0, I_VIF1, I_TIMER0 = 9 }; // causes in I_STAT (timer n: I_TIMER0 + n)
 constexpr int64_t FIELD_CYCLES = 294912000 * 1001ll / 60000, BLANK_CYCLES = FIELD_CYCLES * 22 / 262, LINE_CYCLES = FIELD_CYCLES * 2 / 525;
 // How many pixels the graphics chip may look at in the time of a half picture. The console itself fills about 40 million then; what
 // asks for much more is a broken list, and could hold the program up for minutes.
@@ -52,6 +55,9 @@ struct Machine
     std::vector<uint8_t> back; // pixels on their way to the main processor
     size_t back_at;
     uint64_t left_out;     // what a program asked for and this can't do yet
+    // The four timers T0..T3: a 16-bit count, its mode (clock, zero return, count on, which interrupts, the two flags), compare value, hold;
+    // `since`: the processor cycle the count belongs to (counted on when somebody looks, see Count in hardware.cpp).
+    struct Timer { uint32_t count, mode, comp, hold; int64_t since; } timer[4];
 };
 void Reset(Machine& h, uint8_t* ram, uint8_t* scratch, vu::Machine* vu0, vu::Machine* vu1);
 void Run(Machine& h, int64_t now);

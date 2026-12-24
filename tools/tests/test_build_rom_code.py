@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""tools/build_rom_code.py with made-up Game Boy and PlayStation programs: the library it builds, the stamp in it,
+"""tools/build_rom_code.py with made-up Game Boy, PlayStation and DS programs: the library it builds, the stamp in it,
 what a second build compiles, and the note of missing code. Needs clang and lld (skipped without).
 
   python -m unittest discover -s tools/tests -v
@@ -186,6 +186,24 @@ class BuildTest(unittest.TestCase):
         with open(out, 'rb') as f:
             self.assertIn(build_rom_code.stamp('core_ps1').encode(), f.read())
         self.assertIn('compiling 0 of', self.build(2, 'core_ps1')[1])
+
+    def test_a_ds_program(self):
+        # (one of recomparch_nds_test's own programs: C++ built without any C++ library, melonDS's objects through
+        # runtime/nds/library/nds_view.h; what it does with a console is that test's part "game library")
+        sys.path.insert(0, os.path.join(TOOLS, 'nds_test'))
+        import make_code
+        import make_programs
+        words = make_code.OWN_CODE['smc_call']
+        with open(self.rom, 'wb') as f:
+            f.write(make_programs.rom('smc_call', struct.pack(f'<{len(words)}I', *words), struct.pack('<I', make_code.LOOP)))
+        out, log = self.build(1, 'core_nds')
+        self.assertIn('functions', log)
+        entry = ctypes.CDLL(out).recomp_nds_game
+        entry.restype, entry.argtypes = ctypes.c_void_p, [ctypes.c_uint32, ctypes.c_uint64, ctypes.c_void_p]
+        self.assertIsNone(entry(1, 0, None))   # (another layout and no table: refused before anything is used)
+        with open(out, 'rb') as f:
+            self.assertIn(build_rom_code.stamp('core_nds').encode(), f.read())
+        self.assertIn('compiling 0 of', self.build(2, 'core_nds')[1])
 
     def test_a_damaged_playstation_program_is_said(self):
         whole = playstation_program()
