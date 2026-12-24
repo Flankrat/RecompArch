@@ -53,6 +53,9 @@
             android:name=".ConsolesActivity"
             android:exported="false" />
         <activity
+            android:name=".KeyFilesActivity"
+            android:exported="false" />
+        <activity
             android:name=".FoundGamesActivity"
             android:exported="false" />
         <activity

@@ -4,6 +4,11 @@
     <style name="Theme.RecompArch" parent="Theme.Material3.DynamicColors.DayNight.NoActionBar">
         <!-- every progress bar in the app: without Material 3's end-of-track dot -->
         <item name="linearProgressIndicatorStyle">@style/Widget.RecompArch.LinearProgressIndicator</item>
+        <!-- the system's bars: the screen's own colour, with dark icons in the light theme and light ones in the dark -->
+        <item name="android:statusBarColor">?android:attr/colorBackground</item>
+        <item name="android:navigationBarColor">?android:attr/colorBackground</item>
+        <item name="android:windowLightStatusBar">?attr/isLightTheme</item>
+        <item name="android:windowLightNavigationBar">?attr/isLightTheme</item>
     </style>
     <!-- Material 3 draws a "stop indicator" dot at the right end of the track (where the bar
          finishes); it read as part of the progress, so it is off (size 0) -->

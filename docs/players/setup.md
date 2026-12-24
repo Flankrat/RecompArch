@@ -60,10 +60,11 @@ easier, because it tells you straight away if the file is wrong.
 Because your key ends up in the RecompArch folder, don't share that folder with anyone.
 
 On Android there's no first-start window for keys yet. The app asks for the key when you install a
-game that needs it, with the same two choices: pick the file or type the digits. A console's page
-in the app's settings shows its key as **In place** or **Not given**; tap it to add or replace the key.
-The app's menu also has **Wii common key**, which is quicker. It lists the **Xbox 360 executable key** as well,
-but you don't need that one there: the Xbox 360 isn't in the Android app yet.
+game that needs it, with the same two choices: pick the file or type the digits. To add one yourself, open
+the menu, **Settings**, then **Key files** under **Program**. Each key has a row that says **Has key file** or
+**Missing key file**; tap it to add or replace the key. A console's page in the app's settings has the same row.
+The **Xbox 360 executable key** is listed too, but you don't need that one there: the Xbox 360 isn't in the
+Android app yet.
 
 ## Console by console
 

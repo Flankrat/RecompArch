@@ -78,20 +78,17 @@ class MainActivity : AppCompatActivity() {
             menu.add(R.string.settings).setOnMenuItemClickListener { startActivity(SettingsActivity.intent(this@MainActivity)); true }
             menu.add(R.string.game_folders).setOnMenuItemClickListener { foldersDialog(); true }
             menu.add(R.string.build_all).setOnMenuItemClickListener { buildAll(); true }
-            // (as the desktop hub's Options > Consoles: a page for each, with its own settings)
-            menu.add(R.string.consoles).setOnMenuItemClickListener { startActivity(ConsolesActivity.intent(this@MainActivity)); true }
             menu.add(R.string.controllers).setOnMenuItemClickListener { startActivity(ControllersActivity.intent(this@MainActivity)); true }
             // (as the desktop hub's Tools > Save Manager: every installed game's saves, importing them)
             menu.add(R.string.save_manager).setOnMenuItemClickListener { startActivity(SaveManagerActivity.intent(this@MainActivity)); true }
-            if (NativeLibrary.takesKeys()) {
-                menu.add(R.string.wii_key).setOnMenuItemClickListener { keys.ask(NativeLibrary.KEY_WII); true }
-                menu.add(R.string.xbox360_key).setOnMenuItemClickListener { keys.ask(NativeLibrary.KEY_XBOX360); true }
-            }
-            menu.add(R.string.share_log).setOnMenuItemClickListener { shareLog(); true }
-            menu.add(R.string.share_fifo).setOnMenuItemClickListener { shareFifo(); true }
             menu.add(R.string.update_check).setOnMenuItemClickListener { Updater.checkNow(this@MainActivity); true }
-            menu.add(R.string.credits_title).setOnMenuItemClickListener { startActivity(CreditsActivity.intent(this@MainActivity)); true }
-            menu.add(R.string.about).setOnMenuItemClickListener { about(); true }
+            // (the consoles and the key files are in Settings, as on the desktop)
+            menu.addSubMenu(R.string.help).apply {
+                add(R.string.share_log).setOnMenuItemClickListener { shareLog(); true }
+                add(R.string.share_fifo).setOnMenuItemClickListener { shareFifo(); true }
+                add(R.string.credits_title).setOnMenuItemClickListener { startActivity(CreditsActivity.intent(this@MainActivity)); true }
+                add(R.string.about).setOnMenuItemClickListener { about(); true }
+            }
         }
         root.addView(toolbar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         root.addView(consoleChoice(), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))

@@ -17,15 +17,20 @@ import com.google.android.material.textfield.TextInputLayout
  * activity is made (it registers a file picker). changed: called when a key was saved.
  */
 class PlayerKeys(private val activity: AppCompatActivity, private val changed: () -> Unit = {}) {
+    companion object {
+        /** The keys this app can take. */
+        val all = listOf(NativeLibrary.KEY_WII, NativeLibrary.KEY_XBOX360)
+    }
+
     // a file picker for each key: Android gives the file to the same one again, also when it ended the app meanwhile,
     // so a file picked for one key is never checked as the other
-    private val pickKey = listOf(NativeLibrary.KEY_WII, NativeLibrary.KEY_XBOX360).associateWith { which ->
+    private val pickKey = all.associateWith { which ->
         activity.registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { fromFile(which, it) } }
     }
 
     fun name(which: Int): String = activity.getString(if (which == NativeLibrary.KEY_XBOX360) R.string.xbox360_key else R.string.wii_key)
 
-    /** Why a game of this console can't be read yet, and where the app takes its key (its name in the main screen's menu). */
+    /** Why a game of this console can't be read yet, and where the app takes its key (Settings, Key files). */
     fun why(console: String): String =
         activity.getString(R.string.needs_key_why, console, name(if (console == "Xbox 360") NativeLibrary.KEY_XBOX360 else NativeLibrary.KEY_WII))
 

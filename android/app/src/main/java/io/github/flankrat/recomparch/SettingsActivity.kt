@@ -267,19 +267,35 @@ class SettingsActivity : AppCompatActivity() {
 
         private fun rows() = SettingsPlan.rows(HubData.settings, page, console)
 
-        /** What belongs to the program and not to a console, each once, with the ways to the rest. */
+        /** What belongs to the program and not to a console, each once, with the ways to the rest: the pages of the
+         *  desktop's Settings window in its order, then the consoles. A page with nothing for a phone is left out (build). */
         private fun generalPage(screen: PreferenceScreen) {
-            screen.addPreference(link(sharedName(), getString(R.string.shared_about)) { startActivity(SettingsActivity.shared(requireContext())) })
-            screen.addPreference(link(getString(R.string.consoles), getString(R.string.consoles_about, HubData.consoles.joinToString(", ") { it.name })) {
-                startActivity(ConsolesActivity.intent(requireContext()))
-            })
-            for ((name, rows) in rows().groupBy { it.row.pageName }) {
+            val rows = rows().groupBy { it.row.page }
+            for ((page, name) in HubData.settings.filter { it.pageName.isNotEmpty() }.map { it.page to it.pageName }.distinct()) {
                 val cat = category(screen, name)
-                if (rows.first().row.page == "controllers") { touchControls(cat); controllers(cat) }
-                rows.forEach { draw(cat, it) }
+                if (page == "shared") cat.addPreference(link(getString(R.string.shared_open), getString(R.string.shared_about)) {
+                    startActivity(SettingsActivity.shared(requireContext()))
+                })
+                if (page == "controllers") { touchControls(cat); controllers(cat) }
+                rows[page]?.forEach { draw(cat, it) }
+                if (page == "playing") {
+                    achievements(cat)
+                    cat.addPreference(link(getString(R.string.save_manager), getString(R.string.save_manager_about)) { startActivity(SaveManagerActivity.intent(requireContext())) })
+                }
+                if (page == "program") {
+                    if (NativeLibrary.takesKeys()) keyFiles(cat)
+                    cat.addPreference(link(getString(R.string.credits_title), null) { startActivity(CreditsActivity.intent(requireContext())) })
+                }
             }
-            achievements(screen)
+            val consoles = category(screen, getString(R.string.consoles))
+            for (c in HubData.consoles) consoles.addPreference(link(c.name, HubData.gamesText(requireContext(), c)) {
+                startActivity(SettingsActivity.console(requireContext(), c))
+            })
+            load()   // (counting the games put their settings in use)
         }
+
+        private fun keyFiles(cat: PreferenceCategory) = cat.addPreference(link(getString(R.string.key_files),
+            getString(R.string.key_files_about)) { startActivity(KeyFilesActivity.intent(requireContext())) })
 
         /** A console's page or a game's settings: what only that console has first, then what it shares. */
         private fun layeredPage(screen: PreferenceScreen) {
@@ -311,6 +327,7 @@ class SettingsActivity : AppCompatActivity() {
             val cat = category(screen, getString(R.string.search_results))
             rows().filter { it.row.matches(query) }.forEach { draw(cat, it) }
             if (page == SettingsPlan.Screen.GENERAL) {
+                if (NativeLibrary.takesKeys() && getString(R.string.key_files).contains(query, ignoreCase = true)) keyFiles(cat)
                 SettingsPlan.rows(HubData.settings, SettingsPlan.Screen.SHARED).filter { it.row.matches(query) }.forEach { draw(cat, it) }
                 for ((row, id) in SettingsPlan.elsewhere(HubData.settings, HubData.consoles.map { it.id })) {
                     val c = HubData.console(id) ?: continue
@@ -602,9 +619,8 @@ class SettingsActivity : AppCompatActivity() {
         // ---- RetroAchievements: the account games log in with (not config.ini: the core keeps it,
         // runtime/achievements/achievements.h)
 
-        private fun achievements(screen: PreferenceScreen) {
+        private fun achievements(cat: PreferenceCategory) {
             val ctx = preferenceManager.context
-            val cat = category(screen, getString(R.string.cat_achievements))
             val account = NativeLibrary.raAccount()
             val enabled = account[0] == "true"
             val loggedIn = account[2] == "true"
