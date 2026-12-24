@@ -48,7 +48,7 @@ These are in the hub and can be played:
 | SNES | New and experimental, tested mostly with homebrew. Any `.sfc` or `.smc` file of a plain cartridge or one with the Super FX or SA-1 chip, no recipe needed. | Windows, Linux |
 | Virtual Boy | New and experimental, tested mostly with homebrew. Any `.vb` file, no recipe needed. In red or grey, for one eye, side by side, or for red and cyan glasses. | Windows, Linux |
 | Nintendo DS | New and experimental, tested mostly with homebrew. Any `.nds` file that isn't encrypted, no recipe needed. The mouse is the finger on the lower screen. | Windows, Linux |
-| PlayStation | New and experimental, tested only with homebrew so far: discs (`.cue`/`.bin`, `.chd`, `.iso`) and programs (`.psexe`, `.ps-exe`), no recipe needed. | Windows, Linux |
+| PlayStation | New and experimental: homebrew works, from discs (`.cue`/`.bin`, `.chd`, `.iso`) and as programs (`.psexe`, `.ps-exe`), no recipe needed. The one bought game tried so far doesn't start yet. | Windows, Linux |
 
 Other consoles are still being worked on. The hub doesn't show them, and their games can't be installed.
 

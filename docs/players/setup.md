@@ -132,7 +132,8 @@ Bluetooth, for example) don't work yet.
 
 ### PlayStation
 
-**Discs work, but only homebrew has been tested**, so a bought game may not start or may stop. RecompArch takes disc
+**Homebrew discs work. Bought games may not start yet**: the one tried so far installs, but its screen stays black.
+RecompArch takes disc
 images (`.cue` with its `.bin` files, `.chd`, `.iso`) and programs that come as one `.psexe` or `.ps-exe` file. No BIOS
 is needed: RecompArch has its own version of the console's system. The memory card is kept in the game's `saves/`
 folder. For a second one, turn on **Memory card in slot 2** in the PlayStation's settings; both cards are then in one

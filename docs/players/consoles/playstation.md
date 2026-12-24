@@ -6,11 +6,12 @@
 | **Your game as** | A disc image (`.cue` with its `.bin` files, `.chd`, `.iso`), or a program as one file (`.psexe`, `.ps-exe`) |
 | **Key or system file** | None, no BIOS either |
 | **Building** | Usually under a minute, once |
-| **New games** | Any disc or program can be tried, but only homebrew has been tested |
+| **New games** | Any disc or program can be tried. Homebrew works, bought games may not start yet |
 
-**Only homebrew has been tested**, from discs and as single programs: things people wrote for the console
-themselves. Nobody has tried a bought game yet, so yours may not start, or may stop on the way. This console is
-new in RecompArch and still experimental. If a game does something odd, please [send a report](../problems.md).
+**Homebrew works**, from discs and as single programs: things people wrote for the console themselves.
+**Bought games may not start yet.** One has been tried so far, on Windows: it installs and is built, but its
+screen stays black. This console is new in RecompArch and still experimental. If a game does something odd,
+please [send a report](../problems.md).
 
 **Discs.** With a `.cue`, keep its `.bin` files beside it and pick the `.cue`. For a game of several discs, put them
 beside each other with the number in brackets: `Game (Disc 1).cue`, `Game (Disc 2).cue`. They are installed together,
