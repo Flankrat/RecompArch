@@ -161,6 +161,22 @@ def game_file(slow=False):
     return a.build()
 
 
+def small_data_game_file():
+    """Says what registers 13 and 2 hold when its first thread begins: where its small data lies, 0x8000 past its data's start."""
+    a = game.Assembler()
+    a.data('bases', 'bases %x %x\n')
+    a.enter('main')
+    a.address(3, 'bases')
+    a.code(m.mr(4, 13), m.mr(5, 2))
+    a.call('OSReport')
+    a.code(m.li(3, 5))
+    a.call('exit')
+    a.leave()
+    a.file.entry = m.TEXT + a.labels['main']
+    a.file.sda = a.file.sda2 = m.DATA + 0x8000
+    return a.build()
+
+
 def failing_game_file():
     a = game.Assembler()
     a.data('last words', 'no way to go on')
@@ -659,6 +675,15 @@ class FamilyTest(unittest.TestCase):
             status, lines = self.play('--stop-early=loading')
             self.assertEqual(status, 0, lines)
             self.assertIn('[info] the game ended itself (5)', lines)     # (it was told, and left: not ended by force)
+
+    def test_the_first_thread_finds_the_small_data(self):
+        with open(os.path.join(self.here, 'small.rpx'), 'wb') as out:
+            out.write(small_data_game_file())
+        build_cafe_game.main([os.path.join(self.here, 'small.rpx'), '--out', os.path.join(self.here, 'small')])
+        status, lines = self.play(image=os.path.join(self.here, 'small', 'cafe_image.bin'))
+        self.assertEqual(status, 0, lines)
+        # (the program's data is linked to 0x10000000, tools/rpx.py)
+        self.assertEqual([line.split('] ', 2)[-1] for line in lines if '[OSConsole]' in line], ['bases 10008000 10008000'], lines)
 
     def test_why_a_game_failed_is_said(self):
         with open(os.path.join(self.here, 'fails.rpx'), 'wb') as out:

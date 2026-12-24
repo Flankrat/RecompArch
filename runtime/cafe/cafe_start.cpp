@@ -197,6 +197,13 @@ GameEnd RunGame(const GameSetup& setup)
         coreinit::InitializeAlarm();
         InitializeFiles(setup.content, setup.save, setup.card);
         InitializeLife(setup);
+        // (the cores' first threads were made before the game was read: its small data, by registers 2 and 13, wasn't known yet)
+        for (sint32 core = 0; core < Espresso::CORE_COUNT; core++)
+        {
+            OSContext_t& context = coreinit::OSGetDefaultThread(core)->context;
+            context.gpr[2] = _swapEndianU32(g_sda2Base);
+            context.gpr[13] = _swapEndianU32(g_sda1Base);
+        }
         OSThread_t* first = coreinit::OSGetDefaultThread(1);
         coreinit::OSSetThreadPriority(first, 16);
         coreinit::OSRunThread(first, MakeCallable(cafeOldExport<coreinit_start>), 0, nullptr);
