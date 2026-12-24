@@ -54,9 +54,8 @@ These are in the hub and can be played:
 | Wii U | New and experimental, **homebrew only**: programs that are one decrypted `.rpx` file. No recipe needed. Bought games can't be installed yet. | Windows, Linux |
 
 The rest are still in progress, and the hub doesn't offer them yet. Homebrew runs in our tests on
-the Nintendo DS, WonderSwan, TurboGrafx-16, Saturn, PSP and PS Vita. The PS2 is further
-back: it runs small test programs. The 3DS can read a game file and translate its code, but isn't in
-the program yet.
+the Nintendo DS, WonderSwan, TurboGrafx-16, Saturn and PSP. The PS2 is further back: it runs small
+test programs. The 3DS can read a game file and translate its code, but isn't in the program yet.
 
 ## Platforms
 
