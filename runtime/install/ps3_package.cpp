@@ -5,6 +5,7 @@
 #include "player_key.h"
 #include "ps3_aes.h"
 #include "../platform/sha1.h"
+#include "../platform/utf8_text.h"
 
 #include <algorithm>
 #include <cstring>
@@ -85,7 +86,7 @@ bool Ps3Package::List(uint32_t count)
     std::vector<uint8_t> rows((size_t)count * kRow);
     if (!ReadAt(0, rows.data(), rows.size())) return false;
     std::set<std::string> names;   // (upper and lower case count as one, as they do for Windows)
-    uint64_t text = 0;
+    uint64_t text = 0, all = 0;
     for (uint32_t i = 0; i < count; i++)
     {
         const uint8_t* r = &rows[(size_t)i * kRow];
@@ -93,11 +94,14 @@ bool Ps3Package::List(uint32_t count)
         Ps3PackageFile f;
         f.at = Be64(r + 8), f.size = Be64(r + 0x10), f.kind = flags & 0xFF;
         if (!length || length > 1024 || (text += length) > (32u << 20) || !Within(name, length, m_size) || !Within(f.at, f.size, m_size)) return false;
+        // (several entries may name the same bytes: together they can't be more than the package has)
+        if ((all += f.size) > m_size) return false;
         f.path.resize(length);
         if (!ReadAt(name, (uint8_t*)f.path.data(), length)) return false;
         while (!f.path.empty() && f.path.back() == '\0') f.path.pop_back();
         if (!f.path.empty() && f.path.back() == '/') f.path.pop_back();
         // every part of the path has to be an ordinary name: a wrong value gives noise here
+        if (!Utf8_IsValid(f.path)) return false;
         for (size_t from = 0; from <= f.path.size();)
         {
             const size_t to = std::min(f.path.find('/', from), f.path.size());

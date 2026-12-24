@@ -97,8 +97,9 @@ static Bytes MakeDisc(const std::vector<OnDisc>& files, bool wide, const std::st
     return iso;
 }
 
-// A package with these files. key: null for one as homebrew tools make it. place: where its header has the 16 bytes that it begins from
-static Bytes MakePackage(const std::vector<OnDisc>& files, const uint8_t* key, size_t place)
+// A package with these files. key: null for one as homebrew tools make it. place: where its header has the 16 bytes that it begins from.
+// shared: the files whose names begin so all lie where the first of them does
+static Bytes MakePackage(const std::vector<OnDisc>& files, const uint8_t* key, size_t place, const std::string& shared = "")
 {
     std::vector<OnDisc> all = { { "USRDIR", {} } };
     all.insert(all.end(), files.begin(), files.end());
@@ -111,9 +112,13 @@ static Bytes MakePackage(const std::vector<OnDisc>& files, const uint8_t* key, s
         block();
         ::Put(in, row, name, 4), ::Put(in, row + 4, all[i].path.size(), 4), ::Put(in, row + 0x18, 0x80000000u | (i ? 3 : 4), 4);
     }
+    size_t first = 0;
     for (size_t i = 0; i < all.size(); i++)
     {
-        ::Put(in, i * 0x20 + 8, in.size(), 8), ::Put(in, i * 0x20 + 16, all[i].data.size(), 8);
+        const bool again = !shared.empty() && all[i].path.rfind(shared, 0) == 0;
+        ::Put(in, i * 0x20 + 8, again && first ? first : in.size(), 8), ::Put(in, i * 0x20 + 16, all[i].data.size(), 8);
+        if (again && first) continue;
+        if (again) first = in.size();
         in.insert(in.end(), all[i].data.begin(), all[i].data.end());
         block();
     }
@@ -256,6 +261,23 @@ void locked_test::Ps3()
         CHECK(Failed(Install(Write(root / "packages" / "up.pkg", MakePackage(other, nullptr, 0x60))), "damaged"));
         other[2] = homebrew[2], other.push_back({ "USRDIR/DATA/A B.BIN", Bytes(100, 5) });   // (one file for Windows)
         CHECK(Failed(Install(Write(root / "packages" / "twice.pkg", MakePackage(other, nullptr, 0x60))), "damaged"));
+        for (const char* name : { "USRDIR/\xFF", "USRDIR/\xC3", "USRDIR/a\xED\xA0\x80" })   // (not UTF-8: no file's name here)
+        {
+            other = homebrew, other[2].path = name;
+            CHECK(Failed(Install(Write(root / "packages" / "letters.pkg", MakePackage(other, nullptr, 0x60))), "damaged"));
+        }
+        // many names for the same bytes: more than the package has
+        other = homebrew;
+        for (int n = 0; n < 30; n++) other.push_back({ "USRDIR/F" + std::to_string(n), data });
+        CHECK(Good(Install(Write(root / "packages" / "many.pkg", MakePackage(other, nullptr, 0x60))), elf.file));
+        CHECK(Failed(Install(Write(root / "packages" / "shared.pkg", MakePackage(other, nullptr, 0x60, "USRDIR/F"))), "damaged"));
+        // a licence in it: not taken along
+        const Bytes own = ::MadeUp(16);
+        Bytes activation(0x1000, 0);
+        std::copy(own.begin(), own.end(), activation.begin() + 0x800);
+        other = homebrew, other.push_back({ "own.rap", own }), other.push_back({ "USRDIR/own.RIF", own }), other.push_back({ "exdata/act.dat", activation });
+        const Installed kept = Install(Write(root / "packages" / "licence.pkg", MakePackage(other, nullptr, 0x60)));
+        CHECK(Good(kept, elf.file) && !Holds(kept.to, own) && !fs::exists(kept.to / "folder" / "exdata"));
         const Bytes good = MakePackage(homebrew, nullptr, 0x60);
         CHECK(Failed(Install(Write(root / "packages" / "cut.pkg", Bytes(good.begin(), good.end() - 5000))), "damaged"));
         uint32_t seed = 5;
@@ -360,7 +382,13 @@ void locked_test::Ps3()
         CHECK(SaveKeys(PlayerKey::Ps3, other) && Failed(Install(file), "doesn't open this package") && SaveKeys(PlayerKey::Ps3, keys));
         // without the licence nothing of the game is written, its data neither
         CHECK(Failed(Install(file), "needs its licence file", InstallNeeds::Licence));
-        Installed got = Install(file, answer);
+        Installed got;
+        {
+            Watch watch({ rap, klic, keys[kPs3PackageKey], Hex(keys[kPs3PackageKey], true) });
+            watch.Start();
+            got = Install(file, answer);
+            CHECK(watch.Left() == 0);
+        }
         const auto right = [&](const Installed& g) {
             const fs::path in = g.to / "folder" / "USRDIR";
             return Good(g, elf.file) && Read(in / "lib" / "part.sprx") == module.file && Read(in / "data.bin") == data && Read(in / "more.edat") == Bytes(700, 3) &&

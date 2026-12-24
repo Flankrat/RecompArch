@@ -529,6 +529,7 @@ bool Ps3UnlockPackage(const Job& job)
     std::string locked;   // data files that stay as they are
     for (const Ps3PackageFile& f : package.Files())
     {
+        if (IsPs3Licence(f.path, f.size)) continue;
         const std::string to = "folder/" + f.path, low = Lower(f.path);
         set.files.push_back({ job.file, to, f.size, true });
         entries[to] = &f;
@@ -632,7 +633,6 @@ bool ReadZip(const fs::path& file, std::vector<ZipFile>& out)
         if (end-- == 0) return false;
     const uint32_t count = at(end + 10, 2), listed = at(end + 12, 4), list = at(end + 16, 4);
     if (list > whole || listed > whole - list || !ReadAt(in, list, listed, b)) return false;
-    uint64_t all = 0;
     size_t row = 0;
     for (uint32_t n = 0; n < count; n++)
     {
@@ -644,8 +644,7 @@ bool ReadZip(const fs::path& file, std::vector<ZipFile>& out)
         if (length > b.size() - row - 46) return false;
         f.name.assign((const char*)b.data() + row + 46, length);
         Bytes head;
-        // (several entries may name the same bytes: together they can't be more than the zip itself has)
-        if ((f.flags & 1) || (f.how != 0 && f.how != 8) || local + 30 > whole || !ReadAt(in, local, 30, head) || (all += f.packed) > whole) return false;
+        if ((f.flags & 1) || (f.how != 0 && f.how != 8) || local + 30 > whole || !ReadAt(in, local, 30, head)) return false;
         const vita::Bytes h{ head.data(), head.size() };
         f.at = local + 30 + h.At(26, 2) + h.At(28, 2);
         if (h.At(0, 4) != 0x04034B50 || f.at > whole || f.packed > whole - f.at || (!f.how && f.packed != f.size)) return false;
@@ -771,7 +770,11 @@ bool VitaUnlock(const Job& job)
     if (EndingOf(job.file) == ".vpk")
     {
         if (too_large(fs::file_size(job.file, ec))) return false;
-        if (!ReadZip(job.file, files)) return job.Fail("Damaged or incomplete: the game's package.");
+        // (several entries may name the same bytes: together they can't be more than the zip itself has)
+        uint64_t all = 0;
+        const bool read = ReadZip(job.file, files);
+        for (const ZipFile& f : files) all += f.packed;
+        if (!read || all > fs::file_size(job.file, ec)) return job.Fail("Damaged or incomplete: the game's package.");
         for (size_t i = files.size(); i-- > 0;)
         {
             if (files[i].size < kVitaLicence.size_min || files[i].size > kVitaLicence.size_max) continue;
@@ -1049,14 +1052,14 @@ bool PspRead(const RomConsole& row, const fs::path& file, uint64_t title, RomInf
     return RomSet_ReadOpenedDisc(row, *disc.in, file, disc.what, out, nullptr, error);
 }
 // The game's other programs on the disc that are encrypted too: they stay so. (Not the system's update, which isn't the game's)
-std::string PspLockedModules(DiscSource& disc)
+std::string PspLockedModules(DiscSource& disc, const std::atomic<bool>& cancel)
 {
     std::string names;
     DiscFile start;
     if (!DiscFiles_Find(disc, "PSP_GAME/USRDIR", start)) return names;
     std::vector<std::pair<DiscFile, std::string>> todo{ { start, "" } };
     std::set<uint64_t> been;
-    for (size_t files = 0; !todo.empty() && files < 20000;)
+    for (size_t files = 0; !todo.empty() && files < 20000 && !cancel;)
     {
         const std::pair<DiscFile, std::string> at = todo.back();
         todo.pop_back();
@@ -1085,7 +1088,7 @@ bool PspUnlockDisc(const Job& job)
     const PspOpenResult r = PspPlain_Open(disc.what.program, disc.boot.empty() ? nullptr : &disc.boot, nullptr, false, set.program);
     if (r.what != PspOpen::Plain) return job.Fail(r.message);
     if (!job.Copy(set)) return false;
-    if (const std::string left = PspLockedModules(*disc.in); !left.empty())
+    if (const std::string left = PspLockedModules(*disc.in, job.progress.cancel); !left.empty())
         job.progress.note = "These parts of the game stay encrypted: " + left + ". The game may stop where it needs them.";
     return true;
 }

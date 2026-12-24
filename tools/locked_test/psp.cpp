@@ -105,7 +105,14 @@ void locked_test::Psp()
     CHECK(LockedGame_Is(disc) && Install_GameTitle(disc) == "Own Disc" && Install_GameId(disc).size() == 11);
     CHECK(WantsKey(Install(disc), PlayerKey::Psp));
     CHECK(SaveKeys(PlayerKey::Psp, other) && Failed(Install(disc), PspPlain_DecryptMessage(PspDecrypt::WrongValues, {})) && SaveKeys(PlayerKey::Psp, keys));
-    const Installed whole = Install(disc);
+    Installed whole;
+    {
+        const Data& key = keys.at("psp_prx_drmkeys_6XX_1");
+        Watch watch({ key, Hex(key, true) });
+        watch.Start();
+        whole = Install(disc);
+        CHECK(watch.Left() == 0);
+    }
     CHECK(Good(whole, image, &elf) && whole.note.find("MODULE/SOUND.PRX") != std::string::npos && whole.note.find("OPEN.PRX") == std::string::npos && whole.note.find("EBOOT") == std::string::npos);
     CHECK(Rom_MainFile(whole.to) == whole.to / "image" / "Own Disc (World).iso" && !Holds(whole.to, keys.at("psp_kirk_kirk1_key")));
     CHECK(Install(disc, {}, true).result == InstallResult::Canceled);
