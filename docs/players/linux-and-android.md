@@ -50,6 +50,9 @@ game, but it can't build it.
 before you change phones, open the menu and choose **Save Manager**. It exports your saves to a
 folder you pick.
 
+**Settings.** Open the menu and choose **Settings**. It has the same groups as on a PC: what all consoles share,
+your key files (under **Program**) and, at the end, a page for each console.
+
 **Problems.** After a crash the app asks whether to send a report. For anything else, open the game's
 **Settings** and choose **Report a problem with this game** from the menu there. See
-[what is in a report](problems.md#what-is-in-a-report).
+[what is in a report](problems.md#what-is-in-a-report). The log is in the main menu, under **Help**, **Share log**.

@@ -16,6 +16,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
 import com.google.android.material.appbar.MaterialToolbar
+import com.google.android.material.card.MaterialCardView
 import com.google.android.material.color.MaterialColors
 import kotlin.math.max
 
@@ -54,6 +55,24 @@ internal fun Context.text(value: CharSequence, appearance: Int = com.google.andr
         text = value
         setTextAppearance(appearance)
     }
+
+/** A row that leads somewhere: a card with a title and the lines under it, read out as one. */
+internal fun Context.cardRow(title: String, lines: List<View>, click: () -> Unit): MaterialCardView {
+    val box = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(16), dp(12), dp(16), dp(12))
+        minimumHeight = dp(56)
+        addView(text(title, com.google.android.material.R.style.TextAppearance_Material3_TitleMedium))
+        lines.forEach { addView(it) }
+    }
+    return MaterialCardView(this).apply {
+        isClickable = true
+        isFocusable = true
+        addView(box)
+        ViewCompat.setScreenReaderFocusable(this, true)
+        setOnClickListener { click() }
+    }
+}
 
 /** A section's title: a heading for a screen reader, which can go from one to the next. */
 internal fun Context.heading(value: CharSequence) =
