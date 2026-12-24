@@ -318,6 +318,7 @@ bool Gfx_Init()
     return true;
 }
 const GfxCaps& Gfx_Caps() { return s_gfx->caps(); }
+bool Gfx_CallsRecorded() { return gw::s_on; }
 void Gfx_ThreadDone(bool onlyIfWanted)
 {
     if (!s_gfx) return;
