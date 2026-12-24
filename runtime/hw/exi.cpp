@@ -961,7 +961,8 @@ void EXI_Write32(uint32_t off, uint32_t v)
 // and its half second without a write is the only sign that a save is complete. (The card's
 // directory names a new save before the game has written its contents, so a card in the middle
 // of a save looks whole.) So this only waits, and lets a paused game run for that moment: its
-// clock stands still while it is held, and the half second would never pass.
+// clock stands still while it is held, and the half second would never pass. A slowed-down game
+// (Game speed) goes on at its full speed: at 25 % the half second would take two real ones.
 bool EXI_FinishCardSaves(uint32_t limitMs)
 {
     using Clock = std::chrono::steady_clock;
@@ -974,6 +975,7 @@ bool EXI_FinishCardSaves(uint32_t limitMs)
     }
     if (!open) return true;   // (the usual case: no waiting, and a paused game stays paused)
     LOG_INFO("memory card: the game has just saved; writing that before the program ends");
+    if (Timebase_Speed() < 100) Timebase_SetSpeed(100);
     g_pauseLifted = true;
     const Clock::time_point until = Clock::now() + std::chrono::milliseconds(limitMs);
     for (MemoryCard* c : cards)

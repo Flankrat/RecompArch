@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -24,6 +25,7 @@
 namespace test_harness_detail
 {
 inline std::vector<std::string> g_logLines;   // every line the runtime logged since the last clear
+inline std::mutex g_logLock;                  // (a test may run the runtime on more than one thread)
 inline int g_checks = 0;                      // CHECKs run
 inline int g_failures = 0;                    // CHECKs that were false
 
@@ -42,6 +44,7 @@ void Log_Write(int level, const std::string& line)
 {
     static const char* const names[] = {"debug", "info", "warning"};
     const char* word = (level >= 0 && level <= 2) ? names[level] : "error";
+    std::lock_guard<std::mutex> lock(test_harness_detail::g_logLock);
     test_harness_detail::g_logLines.push_back(line);
     std::printf("    [%s] %s\n", word, line.c_str());
 }
@@ -49,13 +52,18 @@ void Log_Write(int level, const std::string& line)
 // Whether any kept log line contains `text`
 inline bool LogContains(std::string_view text)
 {
+    std::lock_guard<std::mutex> lock(test_harness_detail::g_logLock);
     for (const std::string& l : test_harness_detail::g_logLines)
         if (l.find(text) != std::string::npos) return true;
     return false;
 }
 
 // Forget the kept log lines
-inline void LogClear() { test_harness_detail::g_logLines.clear(); }
+inline void LogClear()
+{
+    std::lock_guard<std::mutex> lock(test_harness_detail::g_logLock);
+    test_harness_detail::g_logLines.clear();
+}
 
 // A statement: counts one check, reports a false condition with its line and text
 #define CHECK(cond) test_harness_detail::Check(static_cast<bool>(cond), __LINE__, #cond)
