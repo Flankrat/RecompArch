@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
@@ -18,19 +19,6 @@
 #include <sstream>
 #include <thread>
 #include <vector>
-
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
-#include <fcntl.h>
-#include <unistd.h>
-#endif
 
 namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
@@ -88,50 +76,6 @@ bool LookAt(const SaveGuardGame& g, Look& out, Tree* tree = nullptr)
     return true;
 }
 
-// The file's bytes are on the disk, not only in the system's memory
-bool Flush(const fs::path& p)
-{
-#ifdef _WIN32
-    const HANDLE h = CreateFileW(p.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                                 OPEN_EXISTING, 0, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
-    const bool ok = FlushFileBuffers(h) != 0;
-    CloseHandle(h);
-    return ok;
-#else
-    const int f = open(p.c_str(), O_RDONLY | O_CLOEXEC);
-    if (f < 0) return false;
-    const bool ok = fsync(f) == 0;
-    close(f);
-    return ok;
-#endif
-}
-
-// A whole file at once. The game may want the same file in that moment: it is held only for the reading, and
-// (Windows) opened so that the game can still write, rename and remove it
-bool ReadWhole(const fs::path& p, std::vector<uint8_t>& out)
-{
-    out.clear();
-#ifdef _WIN32
-    const HANDLE h = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                                 OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
-    LARGE_INTEGER size{};
-    DWORD got = 0;
-    bool ok = GetFileSizeEx(h, &size) && size.QuadPart <= (LONGLONG)kLargest;
-    if (ok) out.resize((size_t)size.QuadPart);
-    if (ok && !out.empty()) ok = ReadFile(h, out.data(), (DWORD)out.size(), &got, nullptr) && got == out.size();
-    CloseHandle(h);
-    return ok;
-#else
-    std::ifstream f(p, std::ios::binary);
-    if (!f) return false;
-    out.assign(std::istreambuf_iterator<char>(f), {});
-    std::error_code ec;
-    return !f.bad() && fs::file_size(p, ec) == out.size() && !ec;
-#endif
-}
-
 std::string ReadText(const fs::path& p)
 {
     std::ifstream f(p, std::ios::binary);
@@ -143,7 +87,17 @@ bool WriteText(const fs::path& p, const std::string& text)
     return SaveFile_Replace(p, text.data(), text.size());
 }
 
-// Copies the tree into `to` (emptied first), flushed and read back. blocked: a file couldn't be read, because the
+// A new file with these bytes, on the disk itself
+bool WriteNew(const fs::path& p, const std::vector<uint8_t>& bytes)
+{
+    std::FILE* f = SaveFile_Open(p, "wb");
+    if (!f) return false;
+    const bool ok = (bytes.empty() || std::fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size()) && SaveFile_Flush(f);
+    return std::fclose(f) == 0 && ok;
+}
+
+// Copies the tree into `to` (emptied first), flushed and read back. (The game's files are only held for the reading, and
+// so that the game can still write, rename and remove them: SaveFile_Open.) blocked: a file couldn't be read, because the
 // game holds it for itself alone
 bool Copy(const Tree& t, const fs::path& to, bool& blocked)
 {
@@ -156,20 +110,14 @@ bool Copy(const Tree& t, const fs::path& to, bool& blocked)
     std::vector<uint8_t> bytes, back;
     for (const auto& [as, from] : t.files)
     {
-        if (!ReadWhole(from, bytes))
+        if (!SaveFile_Read(from, bytes))
         {
             blocked = true;
             return false;
         }
         if (g_saveGuardFailCopy && g_saveGuardFailCopy()) return false;
         fs::create_directories((to / as).parent_path(), ec);
-        {
-            std::ofstream f(to / as, std::ios::binary | std::ios::trunc);
-            f.write(reinterpret_cast<const char*>(bytes.data()), (std::streamsize)bytes.size());
-            f.close();
-            if (f.fail()) return false;
-        }
-        if (!Flush(to / as) || !ReadWhole(to / as, back) || back != bytes) return false;
+        if (!WriteNew(to / as, bytes) || !SaveFile_Read(to / as, back) || back != bytes) return false;
     }
     return true;
 }
@@ -181,7 +129,7 @@ bool Same(const Tree& a, const Tree& b)
     for (const auto& [as, from] : a.files)
     {
         const auto it = b.files.find(as);
-        if (it == b.files.end() || !ReadWhole(from, x) || !ReadWhole(it->second, y) || x != y) return false;
+        if (it == b.files.end() || !SaveFile_Read(from, x) || !SaveFile_Read(it->second, y) || x != y) return false;
     }
     return true;
 }
@@ -236,7 +184,7 @@ Copied TakeCopy(Guard& g)
     bool blocked = false;
     if (!Copy(t, g.dir / use, blocked)) return blocked ? Copied::Blocked : Copied::Failed;
     if (!LookAt(g.game, after) || after != before) return Copied::Changed;
-    return WriteText(g.dir / "current", use + "\n") && Flush(g.dir / "current") ? Copied::Yes : Copied::Failed;
+    return WriteText(g.dir / "current", use + "\n") ? Copied::Yes : Copied::Failed;
 }
 
 // One look at the saves: is a save in work, and for how long has it rested?
@@ -315,13 +263,12 @@ bool PutBack(const fs::path& dir, const SaveGuardGame& game)
         const fs::path to = place(as);
         std::string error = "it can't be read";
         fs::create_directories(to.parent_path(), ec);
-        if (!ReadWhole(from, data) || !SaveFile_Replace(to, data, &error))
+        if (!SaveFile_Read(from, data) || !SaveFile_Replace(to, data, &error))
         {
             // (the session stays open: the next start tries again)
             LOG_ERROR("saves: {} could not be put back: {}", Utf8(to), error);
             return false;
         }
-        Flush(to);
     }
     // what the whole copy doesn't have was begun in the save that was cut off
     for (const auto& [as, from] : now.files)
