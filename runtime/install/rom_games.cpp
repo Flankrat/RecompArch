@@ -557,7 +557,27 @@ std::string Rom_CheckedLine(const fs::path& file)
     return size || time ? std::string() : std::format("checked {} {}", bytes, (long long)written.time_since_epoch().count());
 }
 
-bool Rom_CheckInstall(const fs::path& data, const std::string& id, bool& missing, std::string& problem)
+// Takes Rom_CheckedLine's line out of an install's marker: the file turned out not to be the right one, so its size and time
+// say nothing. (If that can't be written, the next start believes them again)
+static void ForgetChecked(const fs::path& marker)
+{
+    std::string text, l;
+    {
+        std::ifstream in(marker, std::ios::binary);
+        while (std::getline(in, l))
+            if (l.rfind("checked ", 0) != 0) text += l + "\n";
+    }
+    fs::path tmp = marker;
+    tmp += ".tmp";
+    std::error_code ec;
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    out << text;
+    out.close();
+    if (out) fs::rename(tmp, marker, ec);
+    if (!out || ec) fs::remove(tmp, ec);
+}
+
+bool Rom_CheckInstall(const fs::path& data, const std::string& id, bool& missing, std::string& problem, const RomFullCheck* full)
 {
     std::error_code ec;
     missing = !fs::exists(data / kRetroGameFile, ec);
@@ -567,33 +587,46 @@ bool Rom_CheckInstall(const fs::path& data, const std::string& id, bool& missing
         return false;
     }
     const uint64_t size = fs::file_size(data / kRetroGameFile, ec);
-    // (checked already: when it was installed, as its marker says, or since this program started)
+    // (checked already: when it was installed, as its marker says, or since this program started; and what was found wrong)
     static std::mutex s_lock;
-    static std::set<std::string> s_checked;
+    static std::set<std::string> s_checked, s_damaged;
+    const std::string changed = std::string(kRetroGameFile) + " has changed since the game was installed";
     const std::string line = !ec && size > kRomWhole ? Rom_CheckedLine(data / kRetroGameFile) : std::string();
     const std::string known = Utf8(data) + "\n" + id + "\n" + line;
-    if (!line.empty())
+    if (!line.empty() && !full)
     {
+        {
+            std::lock_guard lock(s_lock);
+            if (s_damaged.count(known)) return problem = changed, false;
+            if (s_checked.count(known)) return true;
+        }
         std::ifstream marker(data / kReleaseMarker, std::ios::binary);
         std::string first, l;
         std::getline(marker, first);
         if (first == id)
             while (std::getline(marker, l))
                 if (l == line) return true;
-        std::lock_guard lock(s_lock);
-        if (s_checked.count(known)) return true;
     }
     std::ifstream f(data / kRetroGameFile, std::ios::binary);
     Crc32 crc;
-    if (ec || !f || !ReadPieces(f, size, [&](const uint8_t* p, size_t n) { return crc.Add(p, n), true; }))
+    if (ec || !f || !ReadPieces(f, size, [&](const uint8_t* p, size_t n) {
+            if (full && full->cancel) return false;
+            crc.Add(p, n);
+            if (full) full->done += n;
+            return true;
+        }))
+    {
         problem = std::string(kRetroGameFile) + " can't be read";
-    else if (id.size() < 8 || crc.Text() != id.substr(id.size() - 8))
-        problem = std::string(kRetroGameFile) + " has changed since the game was installed";
-    else
+        return false;
+    }
+    const bool right = id.size() >= 8 && crc.Text() == id.substr(id.size() - 8);
+    if (!right) problem = changed;
+    if (!line.empty())
     {
         std::lock_guard lock(s_lock);
-        if (!line.empty()) s_checked.insert(known);
-        return true;
+        (right ? s_checked : s_damaged).insert(known);
+        (right ? s_damaged : s_checked).erase(known);
+        if (!right && full) ForgetChecked(data / kReleaseMarker);
     }
-    return false;
+    return right;
 }
