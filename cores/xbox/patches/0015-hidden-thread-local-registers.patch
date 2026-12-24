@@ -1,0 +1,39 @@
+RecompArch patch to xboxrecomp 0.18.0 (github.com/sp00nznet/xboxrecomp, MIT), applied by
+cores/xbox/CMakeLists.txt after 0014. The guest's registers (RECOMP_TLS variables) are declared
+hidden on POSIX. Generated code only sees their extern declarations, and in a shared library the
+compiler must then assume that another library may define them: each register was looked up with a
+call of its own in every function, 64,060 of the 125,594 calls in Sonic Riders' library. Hidden, one
+lookup a function gives them all. Windows and programs are unchanged.
+
+diff --git a/src/kernel/xbox_memory_layout.h b/src/kernel/xbox_memory_layout.h
+index dc7cd4b..bbacc2c 100644
+--- a/src/kernel/xbox_memory_layout.h
++++ b/src/kernel/xbox_memory_layout.h
+@@ -352,7 +352,10 @@ void xbox_WatchInit(void);
+ #if defined(_MSC_VER)
+ #  define RECOMP_TLS __declspec(thread)
+ #elif defined(__GNUC__) || defined(__clang__)
+-#  define RECOMP_TLS __thread
++/* Hidden: only code linked with the runtime reads them, and that has to be said
++ * at the declaration: else each register is looked up by a call of its own
++ * in every function when the title is a shared library (a program is unchanged). */
++#  define RECOMP_TLS __thread __attribute__((visibility("hidden")))
+ #else
+ #  define RECOMP_TLS _Thread_local
+ #endif
+diff --git a/templates/runtime/recomp_types.h b/templates/runtime/recomp_types.h
+index 2a8437c..85d07ff 100644
+--- a/templates/runtime/recomp_types.h
++++ b/templates/runtime/recomp_types.h
+@@ -188,7 +188,10 @@ extern uint32_t g_xbox_code_hi;
+ #if defined(_MSC_VER)
+ #  define RECOMP_TLS __declspec(thread)
+ #elif defined(__GNUC__) || defined(__clang__)
+-#  define RECOMP_TLS __thread
++/* Hidden: only code linked with the runtime reads them, and that has to be said
++ * at the declaration: else each register is looked up by a call of its own
++ * in every function when the title is a shared library (a program is unchanged). */
++#  define RECOMP_TLS __thread __attribute__((visibility("hidden")))
+ #else
+ #  define RECOMP_TLS _Thread_local
+ #endif

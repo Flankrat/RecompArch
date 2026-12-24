@@ -8,7 +8,7 @@ The other guides apply here too. This page has only what is different.
 |---|---|---|---|
 | GameCube, Wii | yes | yes | yes, experimental |
 | Xbox 360 | yes | yes | early; may be slow on today's phones |
-| Xbox | yes | not yet | not yet |
+| Xbox | yes | yes, early | not yet |
 
 "Yes" means that the console works, not that every game does.
 
@@ -18,7 +18,7 @@ The other guides apply here too. This page has only what is different.
 * You need a 64-bit PC with a Vulkan graphics driver. [The Linux page](../linux.md#playing) lists the
   exact requirements.
 * Games play in a window of their own, and the hub stays open beside it.
-* Building **Xbox 360** games needs three packages from your system. The hub shows the command for Debian
+* Building **Xbox** and **Xbox 360** games needs three packages from your system. The hub shows the command for Debian
   and Ubuntu.
 * Games, saves and settings are in the program's folder. If that folder can't be written to, they are in
   `~/.local/share/RecompArch`.

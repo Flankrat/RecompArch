@@ -18,6 +18,9 @@ struct FamilyLibrary
 // global (Linux): into the global scope, which ReXGlue's libraries need (family_library.cpp says why). A console's own library
 // (install/library_consoles.h) is kept to itself, so that nothing it brings along can take the place of another library's.
 FamilyLibrary FamilyLibrary_Load(const std::filesystem::path& file, const std::filesystem::path& coreDir, bool global);
+// Which of the games' own libraries that is, by the recipe's core: the Xbox 360's (core_x360, built on ReXGlue). The original
+// Xbox's is plain C with nothing but the C library behind it, and its names include Win32 ones: kept to itself.
+bool FamilyLibrary_Global(const std::string& core);
 
 // The file of a console's library: "recomparch_saturn" is recomparch_saturn.dll, on Linux librecomparch_saturn.so
 std::string FamilyLibrary_FileName(const char* library);

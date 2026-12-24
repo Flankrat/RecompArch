@@ -8,7 +8,7 @@
 # clang, lld and Python the folder carries (tools/stage_build_kit.py --platform linux).
 # The Xbox 360 core is in it too (cores/x360 with ReXGlue's SDK, built here from source): Free
 # Riders' library is built the same way, with that kit plus the player's own CMake, Ninja and C++
-# library (g++); the original Xbox core isn't on Linux yet.
+# library (g++). So is the original Xbox core (cores/xbox with the xboxrecomp toolkit's source).
 #
 # Why a folder and not an AppImage: the hub writes next to itself (games/<game>/ with each
 # install, its built code and saves; generated/; game_code/), as the Windows folder does,
@@ -46,19 +46,18 @@ export RECOMP_VERSION=$version
 # the hub: every GameCube / Wii recipe in one program, no game code (as package_all.ps1 -Hub)
 bin=$root/build/pub-hub-linux
 if [ $skipBuild = 0 ]; then
-    # (the Xbox 360 games too, batch 11 + this follow-up: the hub plays their library, which the
-    # player's PC builds from their own disc with the kit's cores/x360 and ReXGlue SDK. Not the
-    # original Xbox's: its games' libraries are not built on Linux yet)
+    # (the Xbox and Xbox 360 games too: the hub plays their library, which the player's PC builds
+    # from their own disc with the kit's cores/)
     games=$("$python" - "$root" <<'EOF'
 import json, pathlib, sys
 root = pathlib.Path(sys.argv[1])
 print(';'.join(sorted(p.parent.name for p in root.glob('recipes/*/*/recipe.json')
-                      if json.loads(p.read_text(encoding='utf-8')).get('core') in ('core_gc_wii', 'core_x360'))))
+                      if json.loads(p.read_text(encoding='utf-8')).get('core') in ('core_gc_wii', 'core_x360', 'core_xbox'))))
 EOF
 )
     # ReXGlue at its pinned commit with RecompArch's patches (tools/fetch_cores.py; once, then from
     # the toolchain cache)
-    "$python" "$root/tools/fetch_cores.py" rexglue
+    "$python" "$root/tools/fetch_cores.py" rexglue xboxrecomp
     # the compiler: the LLVM release pinned in tools/fetch_toolchain.py (the one players' game
     # code is built with), fetched once into the toolchain cache. Named by full path: a build
     # folder made with another compiler before is set up again by CMake on its own.
@@ -73,12 +72,12 @@ EOF
         rm -rf "$bin"
     fi
     # -DRECOMP_BUILD_CORES=ON: the program is built with the Xbox 360 core (ReXGlue's SDK from
-    # source, which the kit carries; no game of it is built, cmake/cores.cmake), RECOMP_CORE_XBOX=OFF
-    # without the original Xbox core
+    # source, which the kit carries) and the original Xbox core (its runtime builds as a check: the
+    # kit carries its source); no game of either is built (cmake/cores.cmake)
     cmake -S "$root" -B "$bin" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
         "-DCMAKE_TOOLCHAIN_FILE=$root/cmake/llvm-toolchain.cmake" "-DRECOMP_LLVM_DIR=${llvm%/bin}" "-DCMAKE_C_COMPILER=$llvm/clang" \
         "-DCMAKE_CXX_COMPILER=$llvm/clang++" "-DCMAKE_AR=$llvm/llvm-ar" "-DCMAKE_RANLIB=$llvm/llvm-ranlib" \
-        -DRECOMP_REQUIRE_PINNED_LLVM=ON -DRECOMP_BUILD_GAME_CODE=OFF -DRECOMP_BUILD_CORES=ON -DRECOMP_CORE_XBOX=OFF "-DRECOMP_GAMES=$games" \
+        -DRECOMP_REQUIRE_PINNED_LLVM=ON -DRECOMP_BUILD_GAME_CODE=OFF -DRECOMP_BUILD_CORES=ON "-DRECOMP_GAMES=$games" \
         -DRECOMP_APP_NAME=RecompArch -DRECOMP_APP_TITLE= "-DRECOMP_OUT_DIR=$bin/out" > "$bin.log" 2>&1
     cmake --build "$bin" >> "$bin.log" 2>&1 || { echo "build failed (log: $bin.log)"; exit 1; }
 fi

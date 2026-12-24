@@ -38,7 +38,7 @@ void FamilyHost_TakeFamilySettings(const std::map<std::string, std::string>& row
 // libraries it needs itself (Windows: kept as the DLL folder for the process; external.h
 // External_CoreDir)
 const RaFamily* FamilyHost_LoadLibrary(const std::filesystem::path& file, const std::filesystem::path& coreDir,
-                                       std::string& error, bool global = true);   // (global: family_library.h)
+                                       std::string& error, bool global);   // (global: family_library.h, FamilyLibrary_Global)
 // The family of a console whose family is a library beside the program (install/library_consoles.h). nullptr: error is a
 // whole sentence for the player ("<game> can't be played: ...").
 const RaFamily* FamilyHost_LoadConsole(const RomConsole& console, const std::string& game, std::string& error);

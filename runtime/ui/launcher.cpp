@@ -838,9 +838,9 @@ void DrawBuild(State& st)
                            "Xbox 360 game, a few for an Xbox one; nothing is downloaded or installed: the tools come "
                            "with this program).");
 #else
-        // (Linux: only Xbox 360 games; they use the system's C++ library, CMake and Ninja)
+        // (Linux: they use the system's C++ library, CMake and Ninja)
         ImGui::TextWrapped("Build step on this machine turns your own disc data into PC code (10 to 30 minutes for an "
-                           "Xbox 360 game; nothing is downloaded). It uses your system's C++ library, CMake and Ninja: on "
+                           "Xbox 360 game, a few for an Xbox one; nothing is downloaded). It uses your system's C++ library, CMake and Ninja: on "
                            "Debian or Ubuntu, sudo apt install g++ cmake ninja-build.");
 #endif
         if (!st.unplayableReason.empty()) ImGui::TextDisabled("(%s)", st.unplayableReason.c_str());

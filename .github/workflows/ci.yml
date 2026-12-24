@@ -456,8 +456,8 @@ jobs:
       # The Xbox cores' self-tests (built above with the pinned LLVM): the Xbox 360 core's
       # prints the ReXGlue SDK version and checks that RecompArch's driver modules (audio meter,
       # headless UI) build against it and offer their drivers; the original Xbox
-      # core's links xboxrecomp's libraries (on Linux its POSIX runtime with the kernel: batch
-      # 11; the games' libraries there are still to come)
+      # core's links xboxrecomp's libraries (on Linux its POSIX runtime with the kernel), and
+      # recomparch_xbox_order_check holds the order of a title's threads against a busy machine
       - name: recomparch_x360_check
         run: |
           out=$(build/${{ matrix.preset }}/cores/x360-build/recomparch_x360_check)
@@ -478,7 +478,9 @@ jobs:
         run: build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_texture_check
 
       - name: recomparch_xbox_check
-        run: build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_check
+        run: |
+          build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_check
+          build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_order_check
 
       # The original Xbox's two renderers on a scene of our own (cores/xbox/gpu/replay): the graphics-card
       # one with Mesa's software Vulkan on Linux; the Windows runner has no Vulkan, so only the software one

@@ -955,42 +955,27 @@ library; xboxrecomp's switches are all opt-in, and a value already in the enviro
 
 ### Original Xbox on Linux
 
-So far (batch 11 of the Xbox cores plan) xboxrecomp's POSIX runtime builds on Linux with the
-pinned clang (`cmake --preset linux-clang -DRECOMP_BUILD_CORES=ON`; packages: SDL2, OpenGL with
-libepoxy, OpenSSL, as `.github/workflows/ci.yml` installs them), with RecompArch's
-patches (0009 gives the POSIX platform layer `GetThreadId`, which 0002 uses), and
-`recomparch_xbox_check` links it, kernel included; CI runs it. A game's console family library
-is not built there yet (`cores/xbox/game.cmake` skips the games). What it still needs:
+A game's console family library, `<app_name>_family/recomparch_xbox.so`, builds and plays as on
+Windows (`cmake --preset linux-clang -DRECOMP_BUILD_CORES=ON`, after `cores/xbox/generate.py
+<game>`); there is no program of the game's own. `host/family_posix.c` is the Linux half of
+`host/family.c`, `host/boot.c` serves both. What is different:
 
-- `host/boot.c` on POSIX: xboxrecomp's platform layer instead of `<windows.h>` / dbghelp; a
-  SIGSEGV/SIGBUS handler (SA_SIGINFO) in place of the vectored handler that hands trapped
-  hardware-register accesses to `xbox_PosixMmioFault(ucontext, si_addr)` (APU, AC'97, USB)
-  and passes every other fault on to the handler installed before it (RecompArch's crash
-  handler); `setenv` for `_putenv_s`, `sysconf` for the processor count.
-- `host/family.c` on POSIX (today all Win32): no stdout redirect (one C library for the
-  host and the core: xboxrecomp's printed lines stay on standard output, or a line hook in
-  xboxrecomp); pictures through `xbox_FramebufferSetPresentHook`, which the SDL window
-  (`src/video/fb_present_sdl.c`) ignores today (patch 0006 is Win32 only there): the hook
-  belongs in its `present_copy`, with the guest running on the calling thread instead of
-  `xbox_HostWindowMain`'s window; controllers: POSIX `XInputGetState` / `XInputSetState`
-  live in xboxrecomp's `win32_compat.c` (SDL game controllers), so the family can't define
-  them as it does over `xinput.lib` on Windows: a pad hook there (a patch); pause: POSIX
-  `SuspendThread` only counts (another thread can't be stopped at an arbitrary point), so
-  a cooperative pause (a gate the guest threads pass at kernel calls / vertical blanks);
-  saves: xboxrecomp's POSIX default folder copied once into `games/<Name>/saves`.
-- One process with two SDLs: xboxrecomp uses SDL2, the hub SDL3, and both export
-  `SDL_Init`, `SDL_PushEvent`... with different meanings. The Xbox 360 family is loaded
-  into the global symbol scope (its C++ allocator); the Xbox family must not be, or its
-  SDL2 calls bind to the hub's SDL3: load it `RTLD_LOCAL | RTLD_DEEPBIND`, or make sure the
-  family never calls SDL2 (no window, no SDL audio, no SDL pads: the hooks above).
-- `game.cmake`: the code object library position-independent, the library
-  `<app_name>_family/recomparch_xbox.so` (the program is `<app_name>` there) linked with
-  xboxrecomp's umbrella target; the guest registers stay thread-local in the one library
-  (general-dynamic TLS in a dlopen'ed library: slower than in a program); the program itself
-  needs a POSIX `main.c` (or is left out on Linux, as on Android for the Xbox 360).
-- Generated code: `cores/xbox/generate.py` runs on Linux too (Python + capstone); the C it
-  writes uses SSE intrinsics, fine on x86-64.
-
+- **Nothing but the C library behind it.** xboxrecomp is built with `XBOXRECOMP_HOSTED` (toolkit
+  patch 0012): pictures, sound and controllers go through RecompArch, as on Windows, and SDL2,
+  OpenGL and OpenSSL are left out. The hub has an SDL3 in the same process, whose functions have
+  the same names as SDL2's. The library exports only `ra_family_get` and is loaded `RTLD_LOCAL`.
+- **The order of the game's threads is kept by the runtime** (`RECOMP_GUEST_LOCK=priority`, patch
+  0042, `kernel_guest_sched.c`): one of them runs at a time, always the one with the highest
+  priority that is ready, as on the console's one CPU. On Windows the system's thread priorities
+  do this (patch 0011); a Linux program has none. A running thread notices a more important one at
+  its next kernel call or loop (`generate.py` passes `--back-edge-yield` on Linux).
+  `recomparch_xbox_order_check` holds this against a busy PC.
+- **Trapped hardware registers** (sound, USB) arrive as SIGSEGV; `boot.c` hands them to the
+  emulated chip and passes every other fault on to RecompArch's crash handler.
+- **Pause** gives the processor to none of the game's threads and stops the emulated devices
+  between two pieces of work, instead of suspending threads.
+- **Log**: the linker sends this library's own `printf` / `fprintf` to RecompArch's log
+  (`-Wl,--wrap`, `game.cmake`).
 
 ## Still Black Knight-specific (not yet per-game)
 

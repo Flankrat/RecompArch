@@ -82,6 +82,8 @@ FamilyLibrary FamilyLibrary_Load(const fs::path& file, const fs::path& coreDir, 
     return out;
 }
 
+bool FamilyLibrary_Global(const std::string& core) { return core == "core_x360"; }
+
 std::string FamilyLibrary_FileName(const char* library)
 {
 #ifdef _WIN32

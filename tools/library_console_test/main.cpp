@@ -37,6 +37,15 @@ int main()
     // (kept to itself: a library loaded later doesn't find this one's functions)
     Check(!dlsym(RTLD_DEFAULT, "ra_family_get"), "a console's library stays out of the global scope");
 #endif
+    // The games' own libraries: only the Xbox 360's goes into the global scope
+    Check(FamilyLibrary_Global("core_x360") && !FamilyLibrary_Global("core_xbox") && !FamilyLibrary_Global(""), "which core's library is global");
+#if defined(__linux__) && !defined(__ANDROID__)
+    const fs::path one = libs / FamilyLibrary_FileName("recomparch_test_good");
+    Check(FamilyLibrary_Load(one, libs, FamilyLibrary_Global("core_xbox")).family && !dlsym(RTLD_DEFAULT, "ra_family_get"),
+          "an original Xbox game's library stays out of the global scope");
+    Check(FamilyLibrary_Load(one, libs, FamilyLibrary_Global("core_x360")).family && dlsym(RTLD_DEFAULT, "ra_family_get"),
+          "an Xbox 360 game's library is in it");
+#endif
     const auto file = [](const char* name) { return FamilyLibrary_FileName(name); };
     Check(Sentence(libs, "recomparch_nothing") == "Own Game can't be played: " + file("recomparch_nothing") +
               ", the part of RecompArch that plays Good Console games, is missing. Install RecompArch again.", "a missing library");
