@@ -53,6 +53,58 @@ static void written_anew(void) // everybody sees the new contents of a file that
     say_hex("folder gone", call(813, "/dev_hdd0/two"));
 }
 
+static void changed(void) // in its place, removed and made again: everybody who has the file open sees it, and what is removed is gone
+{
+    u32 f, g;
+    u64 n;
+    Stat s;
+    call(811, "/dev_hdd0/three", 0777);
+    call(801, "/dev_hdd0/three/save", 01102, &f, 0666, 0, 0);
+    call(803, f, "abcdefgh", 8, &n);
+    call(804, f);
+    call(801, "/dev_hdd0/three/save", 0, &g, 0, 0, 0);
+    call(802, g, back, 2, &n);
+    call(801, "/dev_hdd0/three/save", 02, &f, 0, 0, 0);
+    call(818, f, 4, 0, &n);
+    say_hex("changed", call(803, f, "XY", 2, &n));
+    call(802, g, back, 100, &n);
+    back[n] = 0;
+    say("read on: "), say((char*)back), say("\n");
+    list("/dev_hdd0/three");
+    call(804, f);
+    call(818, g, 0, 0, &n);
+    call(802, g, back, 100, &n);
+    back[n] = 0;
+    say("all of it: "), say((char*)back), say("\n");
+    say_hex("open", call(814, "/dev_hdd0/three/save"));
+    call(804, g);
+    say_hex("removed", call(814, "/dev_hdd0/three/save"));
+    say_hex("twice", call(814, "/dev_hdd0/three/save"));
+    say_hex("described", call(808, "/dev_hdd0/three/save", &s));
+    say_hex("opened", call(801, "/dev_hdd0/three/save", 0, &f, 0, 0, 0));
+    list("/dev_hdd0/three");
+    say_hex("its folder", call(813, "/dev_hdd0/three"));
+    say_hex("a file in it", call(801, "/dev_hdd0/three/save", 01102, &f, 0666, 0, 0));
+    say_hex("made again", call(811, "/dev_hdd0/three", 0777));
+    list("/dev_hdd0/three");
+    say_hex("a new one", call(801, "/dev_hdd0/three/save", 0302, &f, 0666, 0, 0));
+    call(809, f, &s);
+    say_number("size", s.size);
+    call(803, f, "new", 3, &n);
+    call(804, f);
+    call(801, "/dev_hdd0/three/other", 0101, &f, 0666, 0, 0);
+    call(804, f);
+    call(814, "/dev_hdd0/three/save");
+    say_hex("takes its place", call(812, "/dev_hdd0/three/other", "/dev_hdd0/three/save"));
+    call(808, "/dev_hdd0/three/save", &s);
+    say_number("size", s.size);
+    say_hex("folder moved", call(812, "/dev_hdd0/three", "/dev_hdd0/four"));
+    list("/dev_hdd0/four");
+    say_hex("gone", call(814, "/dev_hdd0/four/save") | call(813, "/dev_hdd0/four"));
+    say_hex("a file of that name", call(801, "/dev_hdd0/four", 0101, &f, 0666, 0, 0) | call(804, f));
+    say_hex("gone", call(814, "/dev_hdd0/four"));
+}
+
 static int test(int argc, char** argv)
 {
     (void)argc;
@@ -107,5 +159,6 @@ static int test(int argc, char** argv)
     say_hex("folder gone", call(813, "/dev_hdd0/new"));
     say_hex("the disk itself", call(813, "/dev_hdd0"));
     written_anew();
+    changed();
     return 0;
 }

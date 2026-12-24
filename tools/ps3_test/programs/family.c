@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // A small "game" for tools/tests/test_ps3_family.py: it shows a picture (blue; red while the cross is held), plays a
 // tone, says which buttons it is given, keeps a save, and leaves when it is asked to. Files in /app_home that the
-// test puts there make it behave badly: saver (writes a save again and again and never
-// listens), saver_inside (the same into the file that is there), stubborn (never listens), fault (uses memory that isn't there), ends (leaves by itself).
+// test puts there make it behave badly: saver_... (writes a save again and again in one of six ways and never listens),
+// keeper (adds numbers to a file it never closes), piece (a new file that is never finished), stubborn (never listens),
+// hangs (a loop without a system call), hangs_in_handler (the same when it is asked to leave), fault (uses memory that isn't there), ends (leaves by itself).
 #include "commands.h"
 
 typedef struct { u64 channels, blocks, attributes; float level; } PortWish;
@@ -23,12 +24,13 @@ static void player(u64 unused)
         for (u32 k = 0; k < 256; k++, n++) to[2 * k] = n % 96 < 48 ? 0.5f : -0.5f, to[2 * k + 1] = 0.25f; // 500 Hz on the left
     }
 }
-static volatile u32 leave, nowhere = 0x40;
+static volatile u32 leave, endless, nowhere = 0x40;
 static void from_system(u64 what, u64 more, u64 argument)
 {
     (void)more;
     (void)argument;
     if (what == 0x101) leave = 1;
+    while (leave && endless) ;
 }
 static u32 there(const char* path)
 {
@@ -47,20 +49,40 @@ static void save(u32 count)
     call(804, f);
 }
 
-static void save_for_ever(s32 flags) // 64 pieces of 1 KiB, all with the number of the save
+#define SAVES "/dev_hdd0/game/FAMILY001"
+static void save_for_ever(const char* how) // 64 pieces of 1 KiB, all with the number of the save
 {
     static u32 piece[256];
-    call(811, "/dev_hdd0/game/FAMILY001", 0777);
+    const char way = how[6]; // "saver_..."
+    s32 reader;
+    call(811, SAVES, 0777);
+    if (way == 'r') call(801, SAVES "/big", 0, &reader, 0, 0, 0); // saver_reads: it is open for reading all the time
     for (u32 n = 1;; n++)
     {
         s32 f;
         u64 done;
+        s32 flags = 01102; // saver_anew
+        const char* file = SAVES "/big";
         for (u32 k = 0; k < 256; k++) piece[k] = n;
-        if (call(801, "/dev_hdd0/game/FAMILY001/big", flags, &f, 0666, 0, 0)) continue;
+        if (way == 'i') flags = 0102; // saver_inside: into the file that is there
+        if (way == 'd') call(814, file), flags = 0301; // saver_deletes
+        if (way == 'f') call(814, file), call(813, SAVES), call(811, SAVES, 0777), flags = 0301; // saver_folder: the folder too
+        if (way == 'm') file = SAVES "/new"; // saver_moves
+        if (call(801, file, flags, &f, 0666, 0, 0)) continue;
         for (u32 k = 0; k < 64; k++) call(803, f, piece, 1024, &done);
         call(804, f);
+        if (way == 'm') call(814, SAVES "/big"), call(812, file, SAVES "/big");
         if (n == 1) say("the first is written\n");
     }
+}
+static void write_for_ever(const char* file, u32 pause)
+{
+    s32 f;
+    u64 done;
+    call(811, SAVES, 0777);
+    call(801, file, 02102, &f, 0666, 0, 0);
+    say("it writes\n");
+    for (u32 n = 1;; n++) call(803, f, &n, 4, &done), call(141, pause);
 }
 
 static int test(int argc, char** argv)
@@ -78,8 +100,14 @@ static int test(int argc, char** argv)
     }
     say_number("played before", count);
     const u32 stubborn = there("/app_home/stubborn"), fault = there("/app_home/fault"), ends = there("/app_home/ends");
-    if (there("/app_home/saver")) save_for_ever(01102);
-    if (there("/app_home/saver_inside")) save_for_ever(0102);
+    static const char* const kWays[] = { "/app_home/saver_anew", "/app_home/saver_inside", "/app_home/saver_deletes", "/app_home/saver_folder", "/app_home/saver_moves", "/app_home/saver_reads" };
+    for (u32 k = 0; k < 6; k++)
+        if (there(kWays[k])) save_for_ever(kWays[k] + 10);
+    if (there("/app_home/keeper")) write_for_ever(SAVES "/log", 1000);
+    if (there("/app_home/piece")) write_for_ever(SAVES "/piece", 20000);
+    endless = there("/app_home/hangs_in_handler");
+    if (there("/app_home/hangs"))
+        for (;;) __asm__ volatile("");
 
     u32 io;
     call(348, 0x100000, 0x400, &io);

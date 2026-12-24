@@ -57,3 +57,32 @@ file first
 file save
 gone 00000000
 folder gone 00000000
+changed 00000000
+read on: cdXYgh
+folder .
+folder ..
+file save
+all of it: abcdXYgh
+open 8001000A
+removed 00000000
+twice 80010006
+described 80010006
+opened 80010006
+folder .
+folder ..
+its folder 00000000
+a file in it 80010006
+made again 00000000
+folder .
+folder ..
+a new one 00000000
+size 0
+takes its place 00000000
+size 0
+folder moved 00000000
+folder .
+folder ..
+file save
+gone 00000000
+a file of that name 00000000
+gone 00000000

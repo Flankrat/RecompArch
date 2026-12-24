@@ -9,6 +9,7 @@
 //            [--pause=n]       after n seconds it is paused for a while: neither picture nor sound may come then
 //            [--pads=n:pad;pad...] after n seconds one after the other, each let go in between, both once the program has said so; a pad is buttons,lx,ly,rx,ry,lt,rt
 //            [--interpreted]   the setting
+//            [--leave]         ends the process as soon as start() has returned, as the program does, whatever stop() is doing
 //            [--pictures=FOLDER] writes every picture shown as 0.ppm, 1.ppm...
 // Exit status: 0 when the game ended or stopped as asked, 1 for anything else.
 #include <atomic>
@@ -121,7 +122,7 @@ int main(int argc, char** argv)
 {
     if (argc < 5) return std::puts("usage: <library> <program.elf> <code library or -> <folder for saves> [options]"), 1;
     double seconds = 0, pause = 0, press = 0;
-    bool early = false, paused = false;
+    bool early = false, paused = false, leave = false;
     std::vector<RaPad> pads;
     s_saves = argv[4];
     for (int i = 5; i < argc; i++)
@@ -132,6 +133,7 @@ int main(int argc, char** argv)
         else if (a == "--stop-paused") paused = true;
         else if (a.starts_with("--pause=")) pause = std::atof(a.c_str() + 8);
         else if (a == "--interpreted") s_interpreted = true;
+        else if (a == "--leave") leave = true;
         else if (a.starts_with("--pictures=")) s_folder = a.substr(11);
         else if (a.starts_with("--pads="))
         {
@@ -218,6 +220,7 @@ int main(int argc, char** argv)
         }
     });
     const int started = family->start(game);
+    if (leave) std::_Exit(started != RA_OK);
     over = true;
     player.join();
     std::lock_guard lock(s_lock);

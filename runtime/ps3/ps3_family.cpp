@@ -320,6 +320,11 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* error, size_t err
     o.picture = Picture;
     o.print = Print;
     o.log = [](const std::string& text) { Say(RA_LOG_WARN, text); };
+    o.unsaved = [](const fs::path& file, const std::string& why) {
+        const std::string what = PathShown(file.filename()) + ": " + why;
+        Say(RA_LOG_ERROR, "the last save couldn't be put in its place, " + PathShown(file) + ": " + why);
+        s_game->host->notice(s_game->host, RA_NOTICE_WARNING, "The last save couldn't be put in its place", what.c_str());
+    };
     s_game = game.get();
     return game.release();
 }
@@ -367,7 +372,7 @@ RaRunState State(RaGame* game)
 // taken the message after kNobody, or the program is still there after kPatience, it is ended. The host waits 5 seconds.
 int Stop(RaGame* game)
 {
-    constexpr std::chrono::milliseconds kNobody{ 500 }, kPatience{ 3000 }, kEnd{ 1500 }; // (kEnd: it may finish a file first, lv2::StopProgram)
+    constexpr std::chrono::milliseconds kNobody{ 500 }, kPatience{ 2500 }, kEnd{ 2400 }; // (kEnd: it may finish a file first, lv2::StopProgram)
     std::unique_lock lock(game->lock);
     game->stopping = true;
     if (!game->running || game->over) return RA_OK;

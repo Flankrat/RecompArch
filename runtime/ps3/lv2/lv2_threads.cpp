@@ -95,7 +95,7 @@ std::atomic<bool> s_outside{ false };
 std::mutex s_lock;
 std::condition_variable s_told;
 bool s_hold = false, s_stop = false; // under s_lock
-constexpr std::chrono::milliseconds kToFinishSaving{ 1000 };
+constexpr std::chrono::milliseconds kToFinishSaving{ 2000 };
 
 using PcClock = std::chrono::steady_clock;
 PcClock::time_point s_stopped; // when StopProgram came; under s_lock
@@ -178,6 +178,7 @@ void HandOutTurns()
             s_outcome.message = "Every thread of the program waits for something that will never come.";
             return;
         }
+        Files_Tick(turn.at);
         if ((g_options.until > 0 && double(turn.at) >= g_options.until * double(kUnitsPerSecond)) || !GoOn(turn.at))
         {
             s_outcome.end = End::Exited;
