@@ -371,6 +371,9 @@ jobs:
       - name: recomparch_family_test
         run: out/recomparch_family_test
 
+      - name: recomparch_hub_game_test
+        run: out/recomparch_hub_game_test
+
       - name: recomparch_gc_adapter_test
         run: out/recomparch_gc_adapter_test
 
