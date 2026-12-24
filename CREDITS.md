@@ -811,7 +811,8 @@ documentation.
   Seven numbers in `runtime/dreamcast` are credited to it (commit ec8e7148): the processor's name
   (`core/hw/sh4/modules/ccn.cpp`), the graphics chip's name and two start values of its picture timing
   (`core/hw/pvr/pvr_regs.cpp`), and three words by which controllers and memory units describe themselves
-  (`core/hw/maple/maple_devs.cpp`).
+  (`core/hw/maple/maple_devs.cpp`). How several shadow volumes add up (`runtime/dreamcast/dc_draw.cpp`) is what its
+  `core/rend/gles/gldraw.cpp` does.
 - [MAME](https://www.mamedev.org/) `src/mame/sega/powervr2.cpp` (Olivier Galibert, BSD-3-Clause): what the
   forms of the Dreamcast's scan line interrupt mean; written new.
 - [MAME](https://github.com/mamedev/mame) commit a9ce991f, `src/devices/sound/aica.cpp` (ElSemi, Deunan Knute, R. Belmont,

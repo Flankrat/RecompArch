@@ -1034,6 +1034,184 @@ static void CheckMoreDrawing()
     }
 }
 
+// Shadow volumes. Every colour here is worked out by hand from what is sent
+static void CheckShadows()
+{
+    constexpr uint32_t SHADOWED = 0x80, TWO = 0x40, SEE_THROUGH = 4u << 29 | 5u << 26 | 2 << 22 | 1 << 20, HALF = 0x100 | 0x80, AT = 0x300000;
+    const auto end = [](Scene& s) { Send(s.m, {0, 0, 0, 0, 0, 0, 0, 0}); };
+    const auto dot = [](Scene& s, int x) { return s.Dot(x, 4) & 0xFFFFFF; };
+    // a surface over the whole picture
+    const auto surface = [](Scene& s, uint32_t header, uint32_t tsp, float depth, uint32_t colour, uint32_t second = 0, uint32_t tsp2 = 0) {
+        Send(s.m, {0x80000000 | header, 6u << 29, tsp, 0, tsp2, 0, 0, 0});
+        for (int i = 0; i < 3; i++)
+            Send(s.m, {i == 2 ? 0xF0000000u : 0xE0000000u, F(i == 2 ? 64.f : 0), F(i == 1 ? 64.f : 0), F(depth), header & TWO ? colour : 0, header & TWO ? second : 0, header & TWO ? 0 : colour, 0});
+    };
+    // one triangle of a volume, over the dots left of `wide`; `kind` 1 or 2: the volume ends with it
+    const auto side = [](Scene& s, uint32_t list, uint32_t kind, float depth, float wide, bool last = true, uint32_t cull = 0) {
+        Send(s.m, {0x80000000 | list << 24 | (kind && last ? TWO : 0), kind << 29 | cull << 27, 0, 0, 0, 0, 0, 0});
+        Send(s.m, {0xF0000000, F(wide), F(-1000), F(depth), F(wide), F(1000), F(depth), F(-1000)});
+        Send(s.m, {F(0), F(depth), 0, 0, 0, 0, 0, 0});
+    };
+    const auto volume = [&](Scene& s, uint32_t list, uint32_t kind, float near_side, float far_side, float wide) {
+        side(s, list, 0, near_side, wide), side(s, list, kind, far_side, wide);
+    };
+    // darker inside: a surface behind the volume, in it and in front of it; one that volumes don't matter to; the register off
+    for (const uint32_t header : {SHADOWED, 0u})
+        for (const uint32_t shadow : {HALF, 0x80u, 0x1FFu})
+            for (const float depth : {0.25f, 1.0f, 3.0f})
+            {
+                Scene s;
+                s.m.Write(0xA05F8074, shadow, 4);
+                surface(s, header, SOLID, depth, 0xFF8040C0), end(s);
+                volume(s, DC_LIST_OPAQUE_VOLUME, 1, 2, 0.5f, 16);
+                s.Draw();
+                const uint32_t in = depth != 1 || !header || shadow == 0x80 ? 0x8040C0 : shadow == HALF ? 0x402060 : 0x8040BF;     // (255 / 256)
+                CHECK(dot(s, 15) == in && dot(s, 16) == 0x8040C0);
+            }
+    {   // the surface that is seen counts, not one behind it; and what a farther one looks like in shadow is gone
+        for (const bool near_one : {false, true})
+        {
+            Scene s;
+            s.m.Write(0xA05F8074, HALF, 4);
+            surface(s, near_one ? 0 : SHADOWED, SOLID, 1, 0xFF808080), surface(s, near_one ? SHADOWED : 0, SOLID, 1.5f, 0xFF4040F0), end(s);
+            volume(s, DC_LIST_OPAQUE_VOLUME, 1, 2, 0.5f, 16);
+            s.Draw();
+            CHECK(dot(s, 3) == (near_one ? 0x202078u : 0x4040F0u) && dot(s, 20) == 0x4040F0);
+        }
+    }
+    {   // several volumes: two that overlap are both shadow, one of the second kind is a hole in what came before it, not in what comes after
+        Scene s;
+        s.m.Write(0xA05F8074, HALF, 4);
+        surface(s, SHADOWED, SOLID, 1, 0xFF808080), end(s);
+        volume(s, 1, 1, 2, 0.5f, 28), volume(s, 1, 1, 3, 0.75f, 20), volume(s, 1, 2, 2, 0.5f, 12), volume(s, 1, 1, 2, 0.5f, 4);
+        s.Draw();
+        CHECK(dot(s, 2) == 0x404040 && dot(s, 8) == 0x808080 && dot(s, 16) == 0x404040 && dot(s, 24) == 0x404040 && dot(s, 30) == 0x808080);
+    }
+    {   // one open surface: what is behind it is in shadow, also with a second one in front, when the volume doesn't say that it is closed
+        for (const bool closed : {false, true})
+        {
+            Scene s;
+            s.m.Write(0xA05F8074, HALF, 4);
+            surface(s, SHADOWED, SOLID, 1, 0xFF808080), end(s);
+            side(s, 1, 0, 3, 8), side(s, 1, 1, 2, 16, closed);
+            s.Draw();
+            CHECK(dot(s, 2) == (closed ? 0x808080u : 0x404040u) && dot(s, 12) == 0x404040 && dot(s, 20) == 0x808080);
+        }
+    }
+    {   // a triangle of a volume that is turned away can be left out
+        for (const uint32_t cull : {2u, 3u})
+        {
+            Scene s;
+            s.m.Write(0xA05F8074, HALF, 4);
+            surface(s, SHADOWED, SOLID, 1, 0xFF808080), end(s);
+            side(s, 1, 1, 2, 16, true, cull);
+            s.Draw();
+            CHECK(dot(s, 3) == (cull == 2 ? 0x404040u : 0x808080u));      // (its corners go round with the clock)
+        }
+    }
+    {   // the second set of colours; with the darkening switched on instead, that
+        for (const uint32_t shadow : {0u, HALF})
+        {
+            Scene s;
+            s.m.Write(0xA05F8074, shadow, 4);
+            surface(s, SHADOWED | TWO, SOLID, 1, 0xFF808080, 0xFF00FF20, SOLID), end(s);
+            volume(s, 1, 1, 2, 0.5f, 16);
+            s.Draw();
+            CHECK(dot(s, 3) == (shadow ? 0x404040u : 0x00FF20u) && dot(s, 20) == 0x808080);
+        }
+    }
+    {   // two brightnesses of two colours from the header, and a strip of two triangles with one colour each
+        Scene s;
+        Send(s.m, {0x800000E0, 6u << 29, SOLID, 0, SOLID, 0, 0, 0});        // (brightness form, two sets, no smooth colours)
+        Send(s.m, {F(1), F(1), F(0), F(0), F(1), F(0), F(0), F(1)});
+        const float x[4] = {0, 0, 64, 64}, y[4] = {0, 32, 0, 32}, bright[4][2] = {{0, 0}, {0, 0}, {1, 0.5f}, {0.5f, 1}};
+        for (int i = 0; i < 4; i++) Send(s.m, {i == 3 ? 0xF0000000u : 0xE0000000u, F(x[i]), F(y[i]), F(1), F(bright[i][0]), F(bright[i][1]), 0, 0});
+        end(s);
+        volume(s, 1, 1, 2, 0.5f, 16);
+        s.Draw();
+        CHECK((s.Dot(3, 4) & 0xFFFFFF) == 0x000080 && (s.Dot(20, 4) & 0xFFFFFF) == 0xFF0000);
+        CHECK((s.Dot(15, 30) & 0xFFFFFF) == 0x0000FF && (s.Dot(20, 30) & 0xFFFFFF) == 0x800000);
+    }
+    {   // smooth colours in a strip's second triangle, whose corners are turned round: only its left lower one is red
+        Scene s;
+        Send(s.m, {0x800000C2, 6u << 29, SOLID, 0, SOLID, 0, 0, 0});
+        const float x[4] = {0, 0, 32, 32}, y[4] = {0, 32, 0, 32};
+        for (int i = 0; i < 4; i++) Send(s.m, {i == 3 ? 0xF0000000u : 0xE0000000u, F(x[i]), F(y[i]), F(1), 0xFF0000FF, i == 1 ? 0xFFFF0000 : 0xFF000000, 0, 0});
+        end(s);
+        volume(s, 1, 1, 2, 0.5f, 100);
+        s.Draw();
+        CHECK((s.Dot(15, 30) & 0xFFFFFF) == 0x830000 && (s.Dot(23, 30) & 0xFFFFFF) == 0x440000);     // 255 * (1 - 15.5 / 32), (1 - 23.5 / 32)
+    }
+    for (const bool small : {false, true})          // two textures, each with its own place; places in whole words and in halves
+    {
+        Scene s;
+        for (uint32_t i = 0; i < 64; i++) s.m.Write(0xA4000000 + AT + i * 2, 0xF800, 2), s.m.Write(0xA4000080 + AT + i * 2, i % 8 < 4 ? 0x001F : 0x07E0, 2);
+        const uint32_t texture = 1u << 27 | 1u << 26 | AT >> 3;
+        Send(s.m, {0x800000C8 | (small ? 1u : 0u), 6u << 29, SOLID, texture, SOLID, texture + 16, 0, 0});
+        for (int i = 0; i < 3; i++)
+        {
+            const float u = i == 2 ? 8.f : 0, v = i == 1 ? 8.f : 0;                 // (the second picture lies half a picture to the right)
+            const uint32_t both = F(u + 0.5f) & 0xFFFF0000u, half = both | F(v) >> 16;
+            Send(s.m, {i == 2 ? 0xF0000000u : 0xE0000000u, F(i == 2 ? 64.f : 0), F(i == 1 ? 64.f : 0), F(1), small ? F(u) & 0xFFFF0000u : F(u), small ? 0 : F(v), ~0u, 0});
+            Send(s.m, {small ? half : F(u + 0.5f), small ? 0 : F(v), ~0u, 0, 0, 0, 0, 0});
+        }
+        end(s);
+        volume(s, 1, 1, 2, 0.5f, 16);
+        s.Draw();
+        CHECK(dot(s, 1) == 0x00FF00 && dot(s, 5) == 0x0000FF && dot(s, 9) == 0x00FF00 && dot(s, 20) == 0xFF0000);
+    }
+    for (const uint32_t sorted_already : {0u, 1u})  // see-through surfaces: each is in the volume or not, by its own depth, sorted by the chip or not
+    {
+        Scene s;
+        s.m.Write(0xA05F8074, HALF, 4), s.m.Write(0xA05F8098, sorted_already, 4);
+        surface(s, SHADOWED, SOLID, 0.5f, 0xFF0000FF), end(s);
+        volume(s, DC_LIST_OPAQUE_VOLUME, 1, 0.6f, 0.4f, 8), end(s);
+        surface(s, 0x02000000 | SHADOWED, SEE_THROUGH, 1, 0x80FF0000), surface(s, 0x02000000 | SHADOWED, SEE_THROUGH, 3, 0x8000FF00), end(s);
+        volume(s, DC_LIST_TRANSLUCENT_VOLUME, 1, 2, 0.75f, 16);
+        s.Draw();
+        // 80 is 128 / 255. blue 1 or 1/2; over it red 1 or 1/2; over that green, which is in front of the volume
+        const auto over = [](float back, float s) { return s * 128 / 255 + back * 127 / 255; };
+        const auto want = [&](float blue, float red) {
+            const auto byte = [](float f) { return uint32_t(f * 255 + 0.5f); };
+            return byte(over(over(0, red), 0)) << 16 | byte(over(0, 1)) << 8 | byte(over(over(blue, 0), 0));
+        };
+        CHECK(dot(s, 4) == want(0.5f, 0.5f) && dot(s, 12) == want(1, 0.5f) && dot(s, 20) == want(1, 1));
+    }
+    for (const uint32_t sorted_already : {0u, 1u})  // the second set says how it is blended, too: see-through outside, solid inside
+    {
+        Scene s;
+        s.m.Write(0xA05F8098, sorted_already, 4);
+        surface(s, 0, SOLID, 0.5f, 0xFF0000FF), end(s);
+        surface(s, 0x02000000 | SHADOWED | TWO, SEE_THROUGH, 1, 0x80FF0000, 0x8000FF00, SOLID | 1 << 20), end(s);
+        volume(s, DC_LIST_TRANSLUCENT_VOLUME, 1, 2, 0.75f, 16);
+        s.Draw();
+        CHECK(dot(s, 4) == 0x00FF00 && dot(s, 20) == 0x80007F);
+    }
+    {   // surfaces with holes belong to the solid ones' volumes
+        Scene s;
+        s.m.Write(0xA05F8074, HALF, 4), s.m.Write(0xA05F811C, 0x80, 4);
+        surface(s, 0, SOLID, 0.6f, 0xFF0000FF), end(s);
+        volume(s, 1, 1, 2, 0.5f, 16), end(s);
+        surface(s, 0x04000000 | SHADOWED, SOLID | 1 << 20, 1, 0xFFFF0000);
+        s.Draw();
+        CHECK(dot(s, 3) == 0x800000 && dot(s, 20) == 0xFF0000);
+    }
+    for (const uint32_t list : {0u, 2u})            // more triangles over each other than are kept at a time: the picture is done in parts
+    {
+        constexpr int SIDES = 2501;                 // (an odd number in front: inside)
+        static_assert(SIDES * 1024 > int(DC_FRAGMENT_LIMIT));
+        Scene s;
+        s.m.Write(0xA05F8074, HALF, 4);
+        surface(s, list << 24 | SHADOWED, SOLID, 1, 0xFF808080), end(s);
+        for (int i = 0; i < SIDES; i++) side(s, list + 1, i == SIDES - 1, 2, 100);
+        s.Draw();
+        int wrong = 0;
+        for (int y = 0; y < 32; y++)
+            for (int x = 0; x < 32; x++) wrong += (s.Dot(x, y) & 0xFFFFFF) != 0x404040;
+        CHECK(wrong == 0);
+    }
+}
+
 // More see-through surfaces over each other than are kept at a time: the picture is done in parts, and is the same
 static void CheckManyLayers()
 {
@@ -2106,7 +2284,7 @@ int main(int argc, char** argv)
         if (a == "--check")
         {
             CheckMemory(), CheckLimits(), CheckTransfers(), CheckScanLines(), CheckTimers(), CheckWatchdog(), CheckInterrupts(), CheckTwo(), CheckBeam(), CheckDrawing(), CheckFlags(), CheckVmu(), CheckDisc();
-            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckKeyboard(), CheckLists(), CheckMoreDrawing(), CheckManyLayers(), CheckParts(), CheckSorted(), CheckSmallerCopies(), CheckOverwrittenCode(), CheckBios(), CheckDmaSeen(), CheckCalls(), CheckSaves(), CheckSound(), CheckSoundModes(), CheckSoundTiming(), CheckSoundL1(), CheckSoundSecondSource();
+            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckKeyboard(), CheckLists(), CheckMoreDrawing(), CheckShadows(), CheckManyLayers(), CheckParts(), CheckSorted(), CheckSmallerCopies(), CheckOverwrittenCode(), CheckBios(), CheckDmaSeen(), CheckCalls(), CheckSaves(), CheckSound(), CheckSoundModes(), CheckSoundTiming(), CheckSoundL1(), CheckSoundSecondSource();
             std::printf("%s\n", bad ? "FAILED" : "all right");
             return bad != 0;
         }
