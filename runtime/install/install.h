@@ -30,6 +30,7 @@ struct InstallProgress
     std::atomic<uint64_t> done{ 0 };      // bytes written so far
     std::atomic<uint64_t> total{ 0 };     // bytes to write, set once the file table was read
     std::atomic<bool> cancel{ false };    // set by the caller to stop the install
+    std::string note;                     // once it ended with Ok: what the player should know all the same (whole sentences), or ""
 };
 
 enum class InstallResult

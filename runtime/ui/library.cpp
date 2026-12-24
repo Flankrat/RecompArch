@@ -137,7 +137,13 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
         int64_t time = (int64_t)de.last_write_time(ec).time_since_epoch().count();
         CacheEntry e;
         auto it = cache.find(key);
-        if (it != cache.end() && it->second.size == size && it->second.time == time)
+        // Two answers of an earlier search don't count, only the mark of a file that crashed the program does. "Not a game":
+        // this version may play more consoles than that one did. And a disc's list of tracks (.cue, .gdi): what it says depends
+        // on the files beside it, which its own size and time don't show
+        std::string ending = ToUtf8(de.path().extension());
+        std::transform(ending.begin(), ending.end(), ending.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+        const bool again = it != cache.end() && it->second.id != kCrashed && (it->second.id.empty() || ending == ".cue" || ending == ".gdi");
+        if (it != cache.end() && !again && it->second.size == size && it->second.time == time)
             e = it->second;
         else
         {

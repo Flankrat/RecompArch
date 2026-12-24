@@ -104,6 +104,15 @@ static bool Shown(const char* console)
     return false;
 }
 static bool PlayStationShown() { return Shown("ps1"); }
+static void ShowUnfinished(bool on)
+{
+#ifdef _WIN32
+    _putenv_s("RECOMP_UNFINISHED_CONSOLES", on ? "1" : "");
+#else
+    if (on) setenv("RECOMP_UNFINISHED_CONSOLES", "1", 1);
+    else unsetenv("RECOMP_UNFINISHED_CONSOLES");
+#endif
+}
 
 static std::vector<std::string> Words(const char* text)
 {
@@ -163,6 +172,7 @@ int main()
     unsetenv("RECOMP_UNFINISHED_CONSOLES");
 #endif
     CHECK(Shown("vb"));
+    CHECK(!Shown("saturn"));   // (hidden without the switch, until its discs can be installed)
     CHECK(PlayStationShown() && Rom_IsFile("Star Catcher (World).psexe") && Rom_IsFile("Sky Quest.gb"));
     CHECK(Shown("snes") && Rom_IsFile("Own Game (World).sfc") && Rom_IsFile("Own Game (World).SMC"));
     CHECK(Shown("nes") && Rom_IsFile("Own Game (World).nes"));
@@ -246,11 +256,13 @@ int main()
     copied.insert(copied.end(), snes.begin(), snes.end());
     CHECK(Rom_Read(Put(hub / "files" / "copied.smc", copied), rom, error) && !std::strcmp(rom.console->console, "snes"));
     snes[0x7FD6] = 0x03;                                 // a chip nobody knows here (a DSP)
-    CHECK(!Rom_Read(Put(hub / "files" / "chip.sfc", snes), rom, error) && error.find("doesn't know yet") != std::string::npos);
+    CHECK(!Rom_Read(Put(hub / "files" / "chip.sfc", snes), rom, error) && error == "This SNES game's cartridge has an extra chip that RecompArch doesn't know yet.");
+    CHECK(Rom_Instead(hub / "files" / "chip.sfc") == error && Install_OpenError(hub / "files" / "chip.sfc") == error);   // (the list of found games says the same)
     snes[0x7FD5] = 0x23, snes[0x7FD6] = 0x35;            // a chip that is known (an SA-1), but without memory
-    CHECK(!Rom_Read(Put(hub / "files" / "chip2.sfc", snes), rom, error) && error.find("memory is unusual") != std::string::npos);
+    CHECK(!Rom_Read(Put(hub / "files" / "chip2.sfc", snes), rom, error) && error == "RecompArch knows the extra chip in this SNES game's cartridge, but not a cartridge "
+                                                                                     "like this one: the game's size or the chip's memory is unusual.");
     snes[0x7FD8] = 3;                                    // the same with 8 KB
-    CHECK(Rom_Read(Put(hub / "files" / "chip3.sfc", snes), rom, error) && !std::strcmp(rom.console->console, "snes"));
+    CHECK(Rom_Read(Put(hub / "files" / "chip3.sfc", snes), rom, error) && !std::strcmp(rom.console->console, "snes") && Rom_Instead(hub / "files" / "chip3.sfc").empty());
     CHECK(!Rom_Read(Put(hub / "files" / "none.sfc", std::vector<uint8_t>(0x8000, 7)), rom, error) && error.find("SNES game") != std::string::npos);
     CHECK(!Rom_Read(Put(hub / "files" / "empty.sfc", {}), rom, error));
 
@@ -279,18 +291,27 @@ int main()
     std::memcpy(&disc[0], "SEGADISCSYSTEM", 14);
     sectors.insert(sectors.end(), disc.begin(), disc.end());   // (with what a drive reads before a sector)
     std::memcpy(&sectors[0x100], "SEGA MEGA DRIVE ", 16);
+    std::vector<uint8_t> saturnDisc = disc, dreamcastDisc = disc;
+    std::memcpy(&saturnDisc[0], "SEGA SEGASATURN ", 16);
+    std::memcpy(&dreamcastDisc[0], "SEGA SEGAKATANA ", 16);
     const struct { const char* file; std::vector<uint8_t> data; const char* says; } others[] = {
         { "Own Disc.bin", disc, "Mega-CD" },
         { "Own Disc, whole sectors.bin", sectors, "Mega-CD" },
+        { "Other Disc 1.bin", saturnDisc, "a Saturn disc" },
+        { "Other Disc 2.bin", dreamcastDisc, "a Dreamcast disc" },
         { "Start-up 1.bin", GenesisFile("OWN-CD BOOT ROM", "GM 00000000-00"), "start-up program" },
         { "Start-up 2.bin", GenesisFile("OWN", "BR 000000-0.00"), "start-up program" },
         { "Start-up 3.md", GenesisFile("GENESIS OS", "OS 00000000-00"), "start-up program" },
     };
     for (const auto& o : others)
     {
+        // (a console that takes discs knows its own better, sets.cpp; so these two are asked while it is hidden, as players have it)
+        const bool hidden = o.data == saturnDisc || o.data == dreamcastDisc;
+        if (hidden) ShowUnfinished(false);
         const fs::path file = Put(hub / "files" / o.file, o.data);
         CHECK(!Rom_IsFile(file) && !Rom_Read(file, rom, error) && error.find(o.says) != std::string::npos);
         CHECK(Install_GameId(file).empty());
+        if (hidden) ShowUnfinished(true);
     }
 
     // ---- installing
