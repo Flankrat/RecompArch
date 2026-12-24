@@ -886,6 +886,133 @@ void TestInSteps()
               "in steps as in one go: " + is);
     }
 }
+// A program that waits asks the same register over and over, and System::ReadHardware answers it from memory while nothing can have changed. A
+// program here asks around everything that does change one: time, a write, a system call, an interrupt that is answered, a transfer, vector
+// unit 1. How often it had to ask is what the same program counted when every read still went to the hardware.
+void TestAsksAgain()
+{
+    constexpr uint32_t ASKED[4] = {901395, 1, 404, 9}; // for the picture's pause, the answered interrupt, the transfer, FINISH
+    constexpr uint32_t S0 = 16, S1 = 17, S2 = 18, S3 = 19, S4 = 20, T2 = 10, START = 0x100000;
+    const auto andi = [](uint32_t rt, uint32_t rs, uint32_t v) { return 0x30000000 | rs << 21 | rt << 16 | v; };
+    std::vector<uint32_t> code;
+    const auto add = [&](std::initializer_list<uint32_t> words) { code.insert(code.end(), words); };
+    const auto call = [&](uint32_t number, uint32_t a0) { add({Li(V1, number), Li(A0, a0), SYSCALL}); };
+    // Asks until the bits are there (or gone), and notes how often.
+    const auto ask = [&](uint32_t offset, uint32_t base, uint32_t bits, bool there, uint32_t note) {
+        add({Li(T2, 0), Lw(T1, offset, base), Addiu(T2, T2, 1), andi(T1, T1, bits), (there ? 0x10000000u : 0x14000000u) | T1 << 21 | 0xFFFC, 0, Sw(T2, note * 4, S0)});
+    };
+    add({Lui(S0, NOTES >> 16), Lui(S1, 0x1200), Ori(S1, S1, 0x1000), Lui(S2, 0x1000), Ori(S2, S2, 0xE000), Ori(S3, S2, 0x1000), Lui(S4, 0x1000), Ori(S4, S4, 0xD400)});
+    ask(0, S1, 8, true, 0);                                                                                              // CSR: the picture's pause
+    add({Lw(T1, 0, S1), andi(T1, T1, 8), Sw(T1, 4, S0), Li(T1, 8), Sw(T1, 0, S1), Lw(T1, 0, S1), andi(T1, T1, 8), Sw(T1, 8, S0)}); // a one clears it
+    add({Lw(T1, 0x10, S2), Sw(T1, 12, S0), Lui(T1, 0x20), Sw(T1, 0x10, S2), Lw(T1, 0x10, S2), Sw(T1, 16, S0)});          // D_STAT: a mask is turned round
+    call(22, 4), add({Lw(T1, 0x10, S2), Sw(T1, 20, S0)});                                                                // EnableDmac
+    call(23, 4), add({Lw(T1, 0x10, S2), Sw(T1, 24, S0)});                                                                // DisableDmac
+    add({Lw(T1, 0, S3), andi(T1, T1, 4), Sw(T1, 28, S0)}), call(20, 2), ask(0, S3, 4, false, 8);                         // I_STAT: EnableIntc, and it is answered
+    add({Lui(T1, 0x18), Sw(T1, 0x10, S4), Li(T1, 0x400), Sw(T1, 0x20, S4), Sw(0, 0x80, S4), Li(T1, 0x100), Sw(T1, 0, S4)}); // 16 KB into the fast memory
+    ask(0, S4, 0x100, false, 9);
+    add({Lw(T1, 0, S1), 0xDC000000 | S1 << 21 | T2 << 16, 0x3E | T2 << 16 | A1 << 11, Sw(T1, 40, S0), Sw(T2, 44, S0), Sw(A1, 48, S0)}); // CSR in 4 bytes, then in 8 (ld)
+    add({Lui(T0, 0x1100), Ori(T0, T0, 0x8000)}); // vector unit 1: 40 steps of nothing, then it sends a list that ends with FINISH
+    for (uint32_t n = 0; n < 42; n++)
+    {
+        const uint32_t lower = n == 40 ? 0x800006FC : 0x8000033C, upper = 0x2FF | (n == 40 ? 0x40000000 : 0);
+        for (const auto& [at, w] : {std::pair{n * 8, lower}, std::pair{n * 8 + 4, upper}})
+            add({Lui(T1, w >> 16), Ori(T1, T1, w & 0xFFFF), Sw(T1, at, T0)});
+    }
+    add({Ori(T0, T0, 0x4000), Li(T1, 0), Ori(T1, T1, 0x8001), Sw(T1, 0, T0), Lui(T1, 0x1000), Sw(T1, 4, T0), Li(T1, 0xE), Sw(T1, 8, T0), Sw(0, 12, T0), Sw(0, 16, T0),
+         Sw(0, 20, T0), Li(T1, 0x61), Sw(T1, 24, T0), Sw(0, 28, T0)});
+    add({Li(T1, 2), Sw(T1, 0, S1), Lw(T1, 0, S1), andi(T1, T1, 2), Sw(T1, 52, S0), 0x48C00000 | 31 << 11}); // ctc2 zero, CMSAR1: from its first step on
+    ask(0, S1, 2, true, 14);
+    add({Lui(T0, 0x1000), Li(T1, 0x80), Sw(T1, 0x810, T0), Lw(T1, 0x800, T0), 0, 0, 0, 0, Lw(T2, 0x800, T0), Sw(T1, 60, S0), Sw(T2, 64, S0)}); // timer 1 goes on
+    add({Li(V1, 4), SYSCALL}); // Exit
+    std::vector<uint8_t> bytes(code.size() * 4);
+    std::memcpy(bytes.data(), code.data(), bytes.size());
+    ps2::Segment text;
+    text.address = START, text.data = bytes, text.memory_size = (uint32_t)bytes.size(), text.executable = true;
+    ps2::Program program;
+    program.entry = START, program.segments = {text};
+    TestMachine machine;
+    Check(machine.Run(program, nullptr, 100000000), "asking again: " + machine.problem);
+    std::string got;
+    uint32_t note[17];
+    for (uint32_t n = 0; n < 17; n++)
+        note[n] = machine.Peek32(NOTES + n * 4), got += " " + std::to_string(note[n]);
+    Check(note[1] == 8 && note[2] == 0, "asking again: what a write cleared is gone:" + got);
+    Check((note[3] ^ note[4]) == 0x200000 && note[5] == (note[4] | 0x100000) && note[6] == note[4], "asking again: D_STAT after a write and two system calls:" + got);
+    Check(note[7] == 4, "asking again: an interrupt waits:" + got);
+    Check(note[10] == note[11] && note[12] == 0, "asking again: the same register in 4 and in 8 bytes:" + got);
+    Check(note[13] == 0 && note[16] > note[15], "asking again: FINISH wasn't there before, a timer goes on:" + got);
+    Check(note[0] == ASKED[0] && note[8] == ASKED[1] && note[9] == ASKED[2] && note[14] == ASKED[3], "asking again: as often as without a shortcut:" + got);
+}
+// The same from compiled code, which goes on for up to 100,000 cycles before anybody else has a turn: a function of this file that asks as
+// translated loops do. What it waits for comes in the middle of such a stretch, or is answered between two of them.
+struct Asking
+{
+    uint32_t step, times[6];
+} g_asking;
+void AskInLoop(ee::State* s)
+{
+    constexpr uint32_t CSR = 0x12001000, I_STAT = 0x1000F000, I_MASK = 0x1000F010, D_STAT = 0x1000E010, TO_FAST = 0x1000D400, VU1_CODE = 0x11008000, VU1_DATA = 0x1100C000;
+    const auto put = [&](uint32_t address, uint32_t v) { ee::Store<uint32_t>(*s, address, v); };
+    const auto ask = [&](uint32_t address, uint32_t bits, bool there, uint32_t n) {
+        for (;;)
+        {
+            s->cycles += 5, g_asking.times[n]++;
+            if (((ee::Load<uint32_t>(*s, address) & bits) != 0) == there)
+                return true;
+            if (s->cycles >= s->limit)
+                return false; // (the others have their turn; it is called again)
+        }
+    };
+    for (;; g_asking.step++)
+        switch (g_asking.step)
+        {
+        case 0: put(CSR, 4); break;
+        case 1: if (!ask(CSR, 4, true, 0)) return; break; // the next line of the picture: nobody ends a stretch for it
+        case 2: put(I_STAT, 4), put(I_MASK, 4); break;
+        case 3: if (!ask(I_STAT, 4, true, 1)) return; break; // the picture's pause, with its interrupt on
+        case 4: if (!ask(I_STAT, 4, false, 2)) return; break; // the kernel answers it
+        case 5: put(D_STAT, 1u << 25), put(TO_FAST + 0x10, 0x180000), put(TO_FAST + 0x20, 0x400), put(TO_FAST + 0x80, 0), put(TO_FAST, 0x100); break;
+        case 6: if (!ask(D_STAT, 1u << 9, true, 3)) return; break; // the end of a transfer, with its interrupt on
+        case 7: if (!ask(D_STAT, 1u << 9, false, 4)) return; break;
+        case 8: // vector unit 1: 400 steps of nothing, then it sends a list that ends with FINISH
+            for (uint32_t n = 0; n < 402; n++)
+                put(VU1_CODE + n * 8, n == 400 ? 0x800006FC : 0x8000033C), put(VU1_CODE + n * 8 + 4, 0x2FF | (n == 400 ? 0x40000000 : 0));
+            for (uint32_t n = 0; const uint32_t w : {0x8001u, 0x10000000u, 0xEu, 0u, 0u, 0u, 0x61u, 0u})
+                put(VU1_DATA + n++ * 4, w);
+            put(CSR, 2);
+            ask(CSR, 2, false, 5);
+            ee::op_ctc2(*s, 0x48C00000 | 31 << 11); // CMSAR1: from its first step on
+            break;
+        case 9: if (!ask(CSR, 2, true, 5)) return; break;
+        default: s->pc = END; return;
+        }
+}
+void TestAsksAgainCompiled()
+{
+    constexpr uint32_t ASKED[6] = {3749, 897647, 2, 404, 2, 82}; // what it took when every read went to the hardware
+    const uint32_t code[2] = {J(LOOP), 0};
+    std::vector<uint8_t> bytes(8);
+    std::memcpy(bytes.data(), code, 8);
+    ps2::Segment text;
+    text.address = LOOP, text.data = bytes, text.memory_size = 8, text.executable = true;
+    ps2::Program program;
+    program.entry = LOOP, program.segments = {text};
+    static uint32_t base, number;
+    static const MipsRange range[] = {{LOOP, LOOP + 8, 0}};
+    static const MipsEntry entry[] = {{LOOP, 0}};
+    static MipsFuncInfo func[1];
+    func[0] = {AskInLoop, mips_hash_words(2166136261u, bytes.data(), 8), 0, 1};
+    MipsPiece piece{};
+    piece.name = "asks", piece.base = &base, piece.funcs = func, piece.ranges = range, piece.sorted = range, piece.entries = entry;
+    piece.func_count = piece.range_count = piece.entry_count = 1, piece.number = &number;
+    g_asking = {};
+    TestMachine machine;
+    Check(machine.Run(program, &piece, 50000000) && g_asking.step == 10, "asking again, compiled: step " + std::to_string(g_asking.step) + " " + machine.problem);
+    std::string got;
+    for (const uint32_t n : g_asking.times)
+        got += " " + std::to_string(n);
+    Check(std::equal(ASKED, ASKED + 6, g_asking.times), "asking again, compiled: as often as without a shortcut:" + got);
+}
 } // namespace two_interrupts
 
 int RunProgram(const std::string& path, const std::string& expected, const std::string& library, const std::string& starts, const std::string& vu_library,
@@ -1135,6 +1262,8 @@ int main(int argc, char** argv)
     TestHardware();
     two_interrupts::TestAnswersEveryInterrupt();
     two_interrupts::TestInSteps();
+    two_interrupts::TestAsksAgain();
+    two_interrupts::TestAsksAgainCompiled();
     TestCards();
     TestIoSide();
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
