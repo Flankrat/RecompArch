@@ -300,6 +300,11 @@ static void KeptForNextTime(const fs::path& tmp)
     CHECK(s.folder.recovered.empty() && s.folder.notUsed.size() == 1);
     s.Start();
     CHECK(s.folder.recovered.empty() && s.folder.notUsed.empty());   // (said once)
+    // what an earlier version left when it was ended in the middle of a write goes after ten minutes; a file being written now doesn't
+    for (const char* name : { "old.gci.tmp", "new.gci.tmp", "mine.tmp" }) WriteFile(dir / name, { 1, 2, 3 });
+    for (const char* name : { "old.gci.tmp", "mine.tmp" }) fs::last_write_time(dir / name, fs::file_time_type::clock::now() - std::chrono::hours(1));
+    s.Start();
+    CHECK(!fs::exists(dir / "old.gci.tmp") && fs::exists(dir / "new.gci.tmp") && fs::exists(dir / "mine.tmp"));
 }
 
 // The cut-off save itself, with nothing faked: on Linux a file size limit (RLIMIT_FSIZE, no root

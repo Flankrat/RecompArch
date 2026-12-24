@@ -185,7 +185,7 @@ void put_so_far(Change &c)
 	const fs::path copy = with(c.path, PUT);
 	c.age = 0;
 	if (size_now(c.where) > NO_SAVE) return;
-	if (!save_file_detail::CopyTo(c.where, copy)) return;       // (no room: the old one stays)
+	if (!save_file_detail::CopyTo(c.where, copy, copy)) return;       // (no room: the old one stays)
 	if (c.end >= 0 && size_now(copy) > (uintmax_t)c.end) fs::resize_file(copy, (uintmax_t)c.end, e);
 	if (e) return save_file_detail::RemoveFile(copy);
 	if (!commit(copy, c.path, 0)) return;
@@ -386,12 +386,12 @@ Done rename(const std::string &name, const std::string &new_name)
 	}
 	const fs::path old_kept = kept_name(to), file = kept ? kept->where : from;
 	save_file_detail::FlushClosed(file, 200);
-	if (const std::error_code why = save_file_detail::Rename(file, to, 1000, true))
+	std::string why;
+	if (!SaveFile_Rename(file, to, &why))                   // (always a file: folders are PPSSPP's, above)
 	{
-		say("A file couldn't get its new name (" + to_utf8(to.filename()) + "): " + why.message() + ".", true);
+		say("A file couldn't get its new name (" + to_utf8(to.filename()) + "): " + why + ".", true);
 		return Done::No;
 	}
-	save_file_detail::FlushFolder(to.parent_path());
 	save_file_detail::RemoveFile(old_kept);
 	if (kept)
 	{

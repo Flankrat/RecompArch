@@ -128,7 +128,7 @@ void folder_to_disk(const fs::path &path)
 bool replace(const fs::path &from, const fs::path &to)
 {
 	if (!PSP_SAVES_STEP()) return false;
-	return !save_file_detail::Rename(from, to, 1000);       // (tried again: a virus scanner or a backup program may hold a file for a moment)
+	return SaveFile_Rename(from, to);       // (tried again: a virus scanner or a backup program may hold a file for a moment)
 }
 
 // A name Windows keeps for a device ("NUL", also "NUL.BIN" or "com1"): writing to it writes to nothing, so the save
