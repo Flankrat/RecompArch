@@ -139,7 +139,8 @@ void HubGame_Poll()
         s_cameraOn = false, s_cameraName.clear();   // (its camera closed with it)
         s_lastEnd = !s_refused.empty() ? "didn't start" : s_stopping || code == 0 ? "stopped" : std::format("ended with code {}", code);
         FiguresUI_GameEnded();   // (the portal and base went with the game)
-        LOG_INFO("hub: the game {}{}", s_lastEnd, s_refused.empty() ? "" : ": " + s_refused);
+        LOG_INFO("hub: the game {}{}{}", s_lastEnd, s_refused.empty() ? "" : ": " + s_refused,
+                 s_refused.empty() || code == 1 ? "" : std::format(" (exit code {})", code));   // (1: RefuseGame's)
         for (int c = 0; c < 4; c++) WiimoteReal_SetReported(c, -1, 0);
         WiimoteReal_HubRelease(false);   // (the hub holds the remotes again)
     }

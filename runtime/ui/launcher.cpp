@@ -562,13 +562,13 @@ void OfferGameReport(State& st, std::chrono::system_clock::time_point started)
 void ShowRefused(State& st)
 {
     st.refused[HubGame_Data()] = HubGame_Refused();
-    if (st.data != HubGame_Data())
-    {
-        st.data = HubGame_Data();
-        Check(st);
-    }
+    // (no switching while a check or build of the chosen game runs, as in the list: its result would
+    // land on this one. The status bar says it didn't start.)
+    if (st.data != HubGame_Data() && (st.verifying || BuildingShown(st))) return;
+    st.data = HubGame_Data();
     st.chosenImage.clear();
     st.configOpen = st.consolesOpen = false;   // (one set of settings is edited at a time)
+    Check(st);   // (also for the same game: with one of those open, every game's settings were in use)
     st.propsOpen = true;
     st.showTab = 0;
 }
