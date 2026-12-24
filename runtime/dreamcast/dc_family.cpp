@@ -3,8 +3,7 @@
 // the host finished pictures and takes pads and settings from it. It plays program files (dc_file.h) on dc_machine.h,
 // started by our own system calls; no file from a console is needed. Discs come later.
 //
-// Sound: the console's sound processor and its timers run, but no voice is made yet (dc_aica.h), so what goes to the
-// host is silence of the right length.
+// Sound: what the sound chip's voices give (dc_voice.cpp), at its own 44,100 samples a second. No effects program yet.
 //
 // Saves: each controller has a memory unit in it. Its contents are vmu_a1.bin to vmu_d1.bin in the game's saves folder
 // (dc_saves.h keeps them whole), the console's settings memory is settings.bin.
@@ -210,17 +209,18 @@ void Show(RaGame* g)
 }
 void Sound(RaGame* g)
 {
-    static const int16_t kSilence[2 * 2048] = {};
-    for (uint64_t due = g->machine->sound_samples - g->samples; due;)
+    const DcAica& chip = g->machine->aica;          // (a round is 20 ms at most: the chip keeps nine times as much)
+    while (g->samples < chip.made)
     {
-        const uint32_t some = uint32_t(std::min<uint64_t>(due, 2048));
+        const uint32_t from = uint32_t(g->samples % DcAica::SOUND_KEPT);
+        const uint32_t some = uint32_t(std::min<uint64_t>(chip.made - g->samples, DcAica::SOUND_KEPT - from));
         RaAudioBlock b{};
         b.struct_size = sizeof b;
         b.format = RA_SAMPLES_S16;
-        b.samples = kSilence;
+        b.samples = chip.sound + from * 2;
         b.frames = some, b.channels = 2, b.rate = 44100;
         g->host->audio_push(g->host, &b);
-        due -= some, g->samples += some;
+        g->samples += some;
     }
 }
 

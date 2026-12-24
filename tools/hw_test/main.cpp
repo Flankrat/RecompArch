@@ -18,6 +18,7 @@
 //  * the native layers' check of a game's function by its hash (cpu/code_shape.h).
 // Usage: run recomparch_hw_test with no arguments. Every check that fails is printed, and the
 // exit status is zero only when there were no failures.
+#include "platform/save_file.h"
 #include "notices.h"
 #include "hw/hw.h"
 #include "hw/dsp.h"
@@ -43,7 +44,9 @@
 #include "dolphin_flags.h"
 #include "gx/video.h"
 #include "gx/xfb_yuyv.h"
+#include "hw/gci_folder.h"
 #include "kernel/memory.h"
+#include "kernel/pause_gate.h"
 #include "kernel/scheduler.h"
 #include "kernel/threads.h"
 #include "../test_harness/test_harness.h"
@@ -53,8 +56,12 @@
 #include <cstdlib>
 #include <cstring>
 #include <format>
+#include <filesystem>
+#include <functional>
 #include <map>
+#include <random>
 #include <string>
+#include <thread>
 #include <vector>
 #ifdef _WIN32
 #include <windows.h>
@@ -73,6 +80,7 @@ Config g_config;
 VideoConfig g_videoConfig;
 int g_audioRepeats = 0;
 uint32_t g_framesPresented = 0;
+std::atomic<bool> g_pauseRequested{ false };
 volatile uint32_t g_interpPC = 0;
 std::atomic<uint32_t> g_efbPokeStaged{ 0 };
 // the shared variables the recompiled code and the runtime both see (cpu/ppc_context.h)
@@ -90,6 +98,9 @@ void IPC_ClearX1();
 // ---- a made-up timebase and scheduler: events run in time order as the test moves time on
 static uint64_t s_now = 1'000'000;
 uint64_t Timebase_Now() { return s_now; }
+static std::atomic<uint32_t> s_speed{ 100 };   // the player's Game speed in percent
+uint32_t Timebase_Speed() { return s_speed; }
+void Timebase_SetSpeed(uint32_t percent) { s_speed = percent; }
 struct SchedEvent
 {
     const char* name;
@@ -127,7 +138,8 @@ void Sched_Cancel(int event)
                   s_queue.end());
 }
 void Sched_WakeIdle() {}
-void Sched_AddPollHook(void (*)()) {}
+static void (*s_pollHook)() = nullptr;
+void Sched_AddPollHook(void (*hook)()) { s_pollHook = hook; }
 // A late run: the next run of the event with this name happens s_lateBy ticks after its time
 // (once; then on time again). A host that falls behind runs scheduler events late, and the
 // code must not drift with it
@@ -252,7 +264,7 @@ uint64_t Platform_PerfFrequency() { return 1; }
 void Platform_SleepMs(uint32_t) {}
 
 // ---- the disc, IOS's NAND folder, save backups, settings (exi.cpp's memory cards)
-static const uint8_t s_discHeader[0x440] = {};
+static const uint8_t s_discHeader[0x440] = { 'Z', 'H', 'B', 'E', '0', '1' };   // (a made-up game: its memory card folder is USA/Card A)
 const uint8_t* Disc_Header() { return s_discHeader; }
 const std::string& Disc_DataDir()
 {
@@ -261,7 +273,7 @@ const std::string& Disc_DataDir()
 }
 const std::string& IOS_NandRoot()
 {
-    static const std::string root = (std::filesystem::temp_directory_path() / "recomparch_hw_test").string();
+    static const std::string root = NewRunFolder("recomparch_hw_test").string();
     return root;
 }
 void SaveBackup_Before(const std::filesystem::path&) {}
@@ -1087,6 +1099,192 @@ static int64_t DaysFromCivil(int64_t y, unsigned m, unsigned d)
     return era * 146097 + (int64_t)doe - 719468;
 }
 
+// ---- the memory card when the program ends right after a save (hw/exi.cpp EXI_FinishCardSaves)
+// One 512-byte page of the card written as the game's library does: selected, the command with
+// the address, the page by DMA, deselected
+static uint32_t s_testSlot = 0;   // 0 slot A, 1 slot B: an EXI channel each
+static void CardPage(uint32_t at, const uint8_t* bytes)
+{
+    const uint32_t ch = 0x14 * s_testSlot;
+    const auto send = [&](uint32_t data, uint32_t n) {
+        EXI_Write32(ch + 0x10, data);
+        EXI_Write32(ch + 0x0C, 1 | (1 << 2) | ((n - 1) << 4));
+    };
+    EXI_Write32(ch, 0);
+    EXI_Write32(ch, 1u << 7);
+    send(0xF2000000u | (at >> 17 & 0xFF) << 16 | (at >> 9 & 0xFF) << 8 | (at >> 7 & 3), 4);
+    send(0, 1);   // (the address' last 7 bits)
+    std::memcpy(PhysPtr(0x7000), bytes, 512);
+    EXI_Write32(ch + 0x04, 0x7000);
+    EXI_Write32(ch + 0x08, 512);
+    EXI_Write32(ch + 0x0C, 1 | (1 << 2) | 2);
+    EXI_Write32(ch, 0);
+}
+constexpr uint32_t kTestCard = 0x200000;   // 16 Mbit
+static gci::File TestSave(uint8_t fill)
+{
+    gci::File f;
+    std::memcpy(f.entry.data(), "ZHBE01", 6);
+    std::memcpy(f.entry.data() + 8, "stop", 4);
+    f.entry[0x39] = 2;   // two blocks
+    f.data.assign(2 * gci::kBlockSize, fill);
+    return f;
+}
+static std::vector<uint8_t> TestCard(uint8_t fill)
+{
+    std::vector<uint8_t> card(kTestCard, 0xFF);
+    const uint8_t flash[12] = {};
+    gci::FormatCard(card.data(), kTestCard, 16, flash);
+    std::vector<std::string> notes;
+    gci::WriteCard(card.data(), kTestCard, { TestSave(fill) }, notes);
+    return card;
+}
+// the fill bytes of the save's two blocks in the .gci file as it is on the disk ("" none, "??" not a whole one)
+static std::string OnDisk()
+{
+    std::error_code ec;
+    for (const auto& e : std::filesystem::recursive_directory_iterator(IOS_NandRoot(), ec))
+    {
+        if (e.path().extension() != ".gci" || e.path().parent_path().filename() != (s_testSlot ? "Card B" : "Card A")) continue;
+        const std::string b = ReadHostFile(e.path());
+        if (b.size() != gci::kEntrySize + 2 * gci::kBlockSize) return "??";
+        return { b[gci::kEntrySize], b[gci::kEntrySize + gci::kBlockSize] };
+    }
+    return "";
+}
+// The game's thread for as long as `stop` runs on this one: it holds while a pause does, as
+// Cpu_PauseIfRequested, else 1 ms passes at a time (of the console's, at the game's speed) and the
+// poll hook runs. `work`
+// is what the game itself does at the start of each of these, `look` comes at the end.
+static bool StopWhileGameRuns(uint32_t limitMs, const std::function<void(int)>& work = {}, const std::function<void(int)>& look = {})
+{
+    std::atomic<bool> over{ false };
+    std::thread game([&] {
+        for (int i = 0; !over; )
+        {
+            if (!Pause_Holds())
+            {
+                if (work) work(i);
+                s_now += TB_FREQ / 1000 * s_speed / 100;
+                s_pollHook();
+                if (look) look(i);
+                i++;
+            }
+            std::this_thread::sleep_for(std::chrono::microseconds(200));
+        }
+    });
+    const bool written = EXI_FinishCardSaves(limitMs);
+    over = true;
+    game.join();
+    return written;
+}
+static void TestCardStop()
+{
+    std::printf("EXI: the memory card's last save when the program ends\n");
+    constexpr uint32_t kLong = 30'000;   // (a limit a busy computer doesn't reach either)
+    g_config.gcSlotA = g_config.gcSlotB = 1;
+    EXI_Write32(0x00, 1u << 7);   // (the card is opened by its first use)
+    EXI_Write32(0x00, 0);
+    CHECK(s_pollHook != nullptr);
+    if (!s_pollHook) return;
+    const auto write = [](const std::vector<uint8_t>& card, uint32_t from, uint32_t to) {
+        for (uint32_t at = from; at < to; at += 512) CardPage(at, card.data() + at);
+    };
+    constexpr uint32_t kTables = 5 * gci::kBlockSize, kFirst = kTables + gci::kBlockSize, kEnd = kFirst + gci::kBlockSize;
+
+    // nothing written: no waiting (nobody runs the game here), and a pause stays one
+    g_pauseRequested = true;
+    CHECK(EXI_FinishCardSaves(kLong));
+    CHECK(Pause_Holds());
+    g_pauseRequested = false;
+
+    // a save, then Stop at once
+    write(TestCard('a'), 0, kEnd);
+    CHECK(OnDisk() == "");
+    CHECK(StopWhileGameRuns(kLong));
+    CHECK(OnDisk() == "aa");
+
+    // a save, a pause within the half second, then Stop
+    write(TestCard('b'), 0, kEnd);
+    g_pauseLifted = false;
+    g_pauseRequested = true;
+    CHECK(StopWhileGameRuns(kLong));
+    CHECK(OnDisk() == "bb");
+
+    // Stop (and a pause) in the middle of a save, whose tables and first block are on the card:
+    // the game writes the rest, and only the whole save goes to the disk
+    write(TestCard('c'), 0, kFirst);
+    g_pauseLifted = false;
+    std::string between;
+    const std::vector<uint8_t> c = TestCard('c');
+    CHECK(StopWhileGameRuns(kLong, [&](int i) {
+        if (i == 400) between = OnDisk();
+        if (i == 400) write(c, kFirst, kEnd);
+    }));
+    CHECK(between == "bb");
+    CHECK(OnDisk() == "cc");
+    g_pauseRequested = false;
+
+    // a game that never gets done: given up at the limit, and the file is the last whole save
+    const std::vector<uint8_t> d = TestCard('d');
+    write(d, 0, kFirst);
+    CHECK(!StopWhileGameRuns(300, [&](int) { CardPage(kTables, d.data() + kTables); }));
+    CHECK(OnDisk() == "cc");
+    write(d, kFirst, kEnd);
+    CHECK(StopWhileGameRuns(kLong));
+    CHECK(OnDisk() == "dd");
+
+    // a save that couldn't be written (platform/save_file.h: as on a full disk) is tried once more:
+    // still not possible, then possible (long before the next try that would come by itself, 5 s or more)
+    g_saveFileFailClose = [](const std::filesystem::path&) { return true; };
+    write(TestCard('e'), 0, kEnd);
+    CHECK(!StopWhileGameRuns(kLong));
+    CHECK(OnDisk() == "dd");
+    CHECK(!StopWhileGameRuns(kLong));
+    g_saveFileFailClose = nullptr;
+    int whole = -1;
+    CHECK(StopWhileGameRuns(kLong, {}, [&](int i) {
+        if (whole < 0 && OnDisk() == "ee") whole = i;
+    }));
+    CHECK(whole >= 0 && whole < 1000);
+
+    // a slowed-down game: the half second is the console's, so it would take 2 and 5 real ones
+    g_pauseLifted = false;
+    char fill = 'f';
+    for (const uint32_t speed : { 25u, 10u })
+    {
+        const std::string want(2, fill);
+        write(TestCard((uint8_t)fill++), 0, kEnd);
+        s_speed = speed;
+        whole = -1;
+        CHECK(StopWhileGameRuns(kLong, {}, [&](int i) {
+            if (whole < 0 && OnDisk() == want) whole = i;
+        }));
+        CHECK(whole >= 0 && whole < 1000);
+    }
+    // a faster one stays as it is, and with nothing to write so does a slow one
+    write(TestCard('h'), 0, kEnd);
+    s_speed = 200;
+    CHECK(StopWhileGameRuns(kLong));
+    CHECK(OnDisk() == "hh" && s_speed == 200);
+    s_speed = 25;
+    CHECK(EXI_FinishCardSaves(kLong));
+    CHECK(s_speed == 25);
+    s_speed = 100;
+
+    // the card in slot B
+    s_testSlot = 1;
+    write(TestCard('i'), 0, kEnd);
+    CHECK(OnDisk() == "");
+    CHECK(StopWhileGameRuns(kLong));
+    CHECK(OnDisk() == "ii");
+    s_testSlot = 0;
+    CHECK(OnDisk() == "hh");
+
+    g_pauseLifted = false;
+    g_config.gcSlotA = g_config.gcSlotB = 0;
+}
+
 static void TestExi()
 {
     std::printf("EXI: the IPL device and the channels\n");
@@ -1641,6 +1839,7 @@ int main()
     g_config.gcSlotB = 0;
 
     HW_Init();
+    TestCardStop();   // (first: the cards are opened once, as the settings are then)
     TestViInit();
     TestDspMail();
     TestDspBoot();
@@ -1659,5 +1858,7 @@ int main()
     TestSi();
     TestXfbYuyv();
     TestCodeShape();
+    std::error_code ec;
+    std::filesystem::remove_all(IOS_NandRoot(), ec);
     return TestSummary();
 }
