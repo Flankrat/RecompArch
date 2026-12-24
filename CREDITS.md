@@ -593,7 +593,7 @@ compared with [Musashi](https://github.com/kstenerud/Musashi) by Karl Stenerud (
 ### Hitachi SuperH: SH-4 and SH-2 (in development, `tools/superh/`, `runtime/superh/`)
 
 The SuperH front end (for the Dreamcast's SH-4 and the Saturn's SH-2) is written for RecompArch; no emulator code is in it.
-Not in a release yet: only the Dreamcast machine in preparation (`runtime/dreamcast`) and the tests use it.
+The Dreamcast (`runtime/dreamcast`), the Saturn and the tests use it.
 What an instruction does and how many cycles it takes follow Hitachi's
 published SH-1/SH-2 and SH-4 programming manuals, from knowledge of them: they weren't open while it was written.
 [Flycast](https://github.com/flyinghead/flycast)'s SH-4 code (its floating-point file, opcode list and interpreter loop) had
@@ -816,7 +816,7 @@ documentation.
 - Marcus Comstedt's [Dreamcast programming pages](https://mc.pp.se/dc/): facts about the start of a program, the
   system calls and the GD-ROM (runtime/dreamcast/bios); no code is taken from them.
 - [Flycast](https://github.com/flyinghead/flycast) (GPL-2.0-or-later where its files name a version): the
-  reference emulator for the Dreamcast support in preparation. No Flycast code is in RecompArch so far.
+  reference emulator for the Dreamcast support. No Flycast code is in RecompArch so far.
   Seven numbers in `runtime/dreamcast` are credited to it (commit ec8e7148): the processor's name
   (`core/hw/sh4/modules/ccn.cpp`), the graphics chip's name and two start values of its picture timing
   (`core/hw/pvr/pvr_regs.cpp`), and three words by which controllers and memory units describe themselves
