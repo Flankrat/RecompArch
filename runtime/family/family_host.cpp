@@ -595,7 +595,7 @@ void FamilyHost_EndGame()
     Family_StopThenEnd([] {
         Gamepad_StopRumble();
         Platform_Terminate(0);
-    }, 5000);
+    }, kFamilyStopLimitMs);
 }
 
 void FamilyHost_TakeFamilySettings(const std::map<std::string, std::string>& rows)

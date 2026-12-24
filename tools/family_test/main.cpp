@@ -249,6 +249,42 @@ void TestStopThenEnd()
     Family_SetActive(nullptr, nullptr);
 }
 
+// A family whose start() comes back as soon as its stop() is called, and which saves after that
+// (a console's library that lets its game's thread end first): the program ends when the launch is
+// over, so the launch has to wait for the save
+void TestStopWhileStartReturns()
+{
+    static std::atomic<bool> playing{ false }, over{ false }, saved{ false };
+    RaFamily late = Fake();
+    late.start = [](RaGame*) {
+        playing = true;
+        while (!over) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return RA_OK;
+    };
+    late.stop = [](RaGame*) {
+        over = true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        saved = true;
+        return RA_OK;
+    };
+    std::thread hub([] {
+        while (!playing) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        Family_Stop();
+    });
+    RaGameInfo game = {};
+    game.struct_size = sizeof(game);
+    game.game_id = "FAKE01";
+    game.install_dir = "C:/games/fake";
+    RaHost host = {};
+    host.struct_size = sizeof(host);
+    host.abi = RA_FAMILY_ABI;
+    std::string error;
+    Check(Family_Launch(&late, &host, &game, nullptr, nullptr, error), "the launch succeeds");
+    Check(saved, "the launch isn't over before the family's stop has saved");
+    hub.join();
+    Family_SetActive(nullptr, nullptr);
+}
+
 void TestLaunchAndCommands()
 {
     RaFamily fallback = Fake();
@@ -375,6 +411,7 @@ int main()
     TestChecks();
     TestPick();
     TestStopThenEnd();
+    TestStopWhileStartReturns();
     TestLaunchAndCommands();
     TestHeader();
     if (s_failures)

@@ -31,7 +31,8 @@ const RaFamily* Family_Pick(const RaFamily* const* list, size_t count, const RaH
 // Opens the game with the family, makes it the one the hub's commands go to, calls
 // `beforeStart` (the host starts its own services there: the hub's pipe, hotkeys...), then
 // starts it. Returns only if open or start failed (error set) or start returned (a family
-// that runs the game on another thread and gives the main thread back).
+// that runs the game on another thread and gives the main thread back, or whose game is over);
+// if a Family_Stop is under way then, once that is done too.
 bool Family_Launch(const RaFamily* family, const RaHost* host, const RaGameInfo* game,
                    void (*beforeStart)(void* ctx), void* ctx, std::string& error);
 
@@ -42,6 +43,10 @@ void Family_SetFallback(const RaFamily* family);
 void Family_SetActive(const RaFamily* family, RaGame* game);
 const RaFamily* Family_Active();
 RaGame* Family_ActiveGame();
+
+// How long a family's stop() may take before the program ends without it (a console's library may
+// need 5 s: it waits for its game's thread)
+constexpr uint32_t kFamilyStopLimitMs = 6000;
 
 // The hub's lifecycle commands, for the family playing now
 void Family_Pause(bool paused);
