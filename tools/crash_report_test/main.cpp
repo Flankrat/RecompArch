@@ -113,6 +113,7 @@ int main()
         release.gameId = rom.id.c_str(), release.name = "World", release.gameInfo = &info;
         for (const bool whole : { false, true })
         {
+            if (!whole && rom.id != roms[0].id) continue;   // (the program writes five reports at most: a crash loop's limit)
             if (whole) CrashReport_SetGame(release, data);
             else CrashReport_SetGameName(release);
             const fs::path dir = CrashReport_Write("report", "the player's report about " + rom.title);
