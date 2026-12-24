@@ -256,9 +256,10 @@ void TestMachine::Schedule()
             Interrupts();
             continue;
         }
-        if (std::none_of(handlers_.begin(), handlers_.end(), [this](const Handler& h) { return (h.dma ? hw_.d_stat >> 16 : hw_.i_mask) >> h.cause & 1; }))
+        if (!io.Waits() && std::none_of(handlers_.begin(), handlers_.end(), [this](const Handler& h) { return (h.dma ? hw_.d_stat >> 16 : hw_.i_mask) >> h.cause & 1; }))
             return Fail("every thread waits and nothing is left that could wake one");
-        for (const int64_t from = s_.cycles; !done_ && !current_ && !Answer();) // the processor idles until an interrupt
+        // The processor idles until an interrupt, or until the I/O side answers a call that had to wait (the sound's room).
+        for (const int64_t from = s_.cycles; !done_ && !current_ && io.to_main.empty() && !Answer();)
         {
             s_.cycles = std::max(s_.cycles, hw::Next(hw_));
             hw::Run(hw_, s_.cycles);
