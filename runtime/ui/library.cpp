@@ -7,11 +7,13 @@
 #include "../crash_report.h"
 #include "../log.h"
 #include "../platform/platform.h"
+#include "../platform/save_file.h"
 #include "../platform/utf8_path.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <fstream>
 #include <map>
 #include <mutex>
@@ -92,8 +94,13 @@ std::map<std::string, CacheEntry> LoadCache()
 
 void SaveCache(const std::map<std::string, CacheEntry>& cache)
 {
-    std::ofstream f(CacheFile(), std::ios::binary | std::ios::trunc);
-    for (auto& [path, e] : cache) f << path << '\t' << e.size << '\t' << e.time << '\t' << e.id << '\t' << e.title << '\n';
+    std::ostringstream text;
+    for (auto& [path, e] : cache) text << path << '\t' << e.size << '\t' << e.time << '\t' << e.id << '\t' << e.title << '\n';
+    // (whole or not at all: a line cut in the middle would give its game half an ID at the next start. When
+    // it can't be written, the files are only opened again)
+    const std::string s = std::move(text).str();
+    std::string error;
+    if (!SaveFile_Replace(CacheFile(), s.data(), s.size(), &error)) LOG_DEBUG("library: what the scan learnt is not kept: {}", error);
 }
 
 // A file the last run crashed on while reading it (ProbeFile): marked in the cache so it is
@@ -248,9 +255,18 @@ bool Library_Subfolders()
 
 void Library_SetFolders(const std::vector<fs::path>& folders, bool subfolders)
 {
-    std::ofstream f(ListFile(), std::ios::binary | std::ios::trunc);
-    f << "subfolders=" << (subfolders ? "true" : "false") << '\n';
-    for (const fs::path& p : folders) f << ToUtf8(p) << '\n';
+    std::string s = std::string("subfolders=") + (subfolders ? "true" : "false") + '\n';
+    for (const fs::path& p : folders) s += ToUtf8(p) + '\n';
+    // Whole or not at all: if the program dies or the disk is full, the old list stays. Windows refuses while
+    // another program has the file open, which is over in a moment: a few tries
+    std::string error;
+    bool ok = SaveFile_Replace(ListFile(), s.data(), s.size(), &error);
+    for (int i = 0; !ok && i < 10; i++)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        ok = SaveFile_Replace(ListFile(), s.data(), s.size(), &error);
+    }
+    if (!ok) LOG_WARN("library: the list of game folders is not saved: {}", error);
 }
 
 void Library_StartScan()
