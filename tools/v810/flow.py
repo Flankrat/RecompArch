@@ -17,7 +17,10 @@ is missed runs in the interpreter until a later build is told of it.
 
 from dataclasses import dataclass, field
 
-from isa import decode, is_long
+if __package__:
+    from .isa import decode, is_long
+else:
+    from isa import decode, is_long
 
 NEAR = 0x10000      # how far from the jump a switch's targets may lie
 MOST_CASES = 1024
@@ -34,6 +37,7 @@ class Code:
     tables: dict = field(default_factory=dict)     # address of a switch's table -> its targets
     computed: list = field(default_factory=list)   # addresses of jumps whose target isn't known
     returns: list = field(default_factory=list)    # jumps through r31: the way back from a call
+    constants: set = field(default_factory=set)    # addresses of the program that the code puts together (functions, data)
 
 
 ENDS = frozenset(("JR", "JAL", "JMP", "RETI", "ILLEGAL", "HALT", "TRAP"))
@@ -114,7 +118,7 @@ def find_code(read_half, entries) -> Code:
         while addr not in code.insns:
             h0 = read_half(addr)
             h1 = read_half(addr + 2) if h0 is not None and is_long(h0) else 0
-            if h0 is None or h1 is None:
+            if h0 is None or h1 is None or h0 == h1 == 0xFFFF:  # (FFFF FFFF: empty cartridge memory behind the code)
                 break
             insn = decode(h0, h1)
             after = (addr + insn.size) & 0xFFFFFFFF
@@ -154,5 +158,8 @@ def find_code(read_half, entries) -> Code:
             if insn.name in ENDS:
                 break
             _step(insn, known)
+            made = known.get(insn.reg2) if insn.name in ("MOVEA", "ADDI") else None
+            if made and made[0] == "is" and not made[1] & 1 and read_half(made[1]) is not None:
+                code.constants.add(made[1])
             addr = after
     return code

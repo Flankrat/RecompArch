@@ -1602,7 +1602,17 @@ static void RenderThreadLoop()
             GxTimer idle(GxStep::Spin);
             gxstats::Count(GxCount::Idles);
             if (s_gameThreadWaiters.load()) s_gameThreadWakeEvent->Set();   // a CPU wait sees it caught up
-            Gfx_ThreadDone(true);   // (idle: OpenGL's context to a thread that waits for it)
+            {
+                // idle: what it recorded goes to the graphics API thread, or OpenGL's context to a
+                // thread that waits for it. Recorded calls only with the GP's lock: the game's
+                // thread records too while it holds that (a frame shown at the VI or from RAM), and
+                // its half-written call was handed over and run with garbage (crashes in Paper
+                // Mario: The Thousand-Year Door and Super Paper Mario, Dec 23 2026). OpenGL without
+                // the lock: the thread holding it may be the one that waits for the context
+                std::unique_lock<std::mutex> recording(s_renderThreadBusyLock, std::defer_lock);
+                if (Gfx_CallsRecorded()) recording.lock();
+                Gfx_ThreadDone(true);
+            }
             // Hold off sleep until 2000 yields pass (batch just done)
             if (justWorked)
                 for (int i = 0; i < 2000 && s_consumableLimit.load(std::memory_order_acquire) == r && !s_gpKick.load(); i++)

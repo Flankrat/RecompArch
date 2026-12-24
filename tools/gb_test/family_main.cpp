@@ -7,6 +7,7 @@
 #include "gameboy/gb_console.h"
 #include "gameboy/gb_family.h"
 #include "retro/retro_family.h"
+#include "../test_harness/run_folder.h"
 
 #include <algorithm>
 #include <chrono>
@@ -255,8 +256,7 @@ bool WaitPictures(uint64_t more)
 void Family()
 {
     // (a folder with letters no single Windows code page has, as in a player's name)
-    const fs::path root = fs::temp_directory_path() / u8"recomparch_gb_family_test_é_ñ_ポ";
-    fs::remove_all(root);
+    const fs::path root = NewRunFolder(u8"recomparch_gb_family_test_é_ñ_ポ");
     s_hub.game = root / "Counter";
     const fs::path install = s_hub.game / "game" / "GB00000000", save = s_hub.game / "saves" / "Counter.sav";
     Write(install / kRetroGameFile, CounterGame());
@@ -671,8 +671,7 @@ void BlankHeader()
 
 int Play(const char* file, const char* library, int pictures, const char* shot)
 {
-    const fs::path dir = fs::temp_directory_path() / "recomparch_gb_play";
-    fs::remove_all(dir);
+    const fs::path dir = NewRunFolder("recomparch_gb_play");
     s_hub.game = dir;
     Write(dir / kRetroGameFile, Read(file));
     Fast(true);

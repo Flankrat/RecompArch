@@ -103,7 +103,7 @@ set(GAME_NAMES "")
 set(EXTERNAL_GAMES "")
 # the consoles of the games in this exe (recipes/<console>/<game>): parts of the program that
 # only matter for one console are left out of a build without its games (app_info.h)
-foreach(c gc wii x360 xbox vita 3ds)
+foreach(c gc wii x360 xbox vita 3ds wiiu)
     set(APP_HAS_${c} false)
 endforeach()
 # (the small consoles' games need no recipe: the hub plays them, runtime/install/rom_games.h)
@@ -527,6 +527,7 @@ if(WIN32 OR LINUX)
         target_link_libraries(recomparch_n3ds_key_test PRIVATE recomp_aes)
         target_compile_definitions(recomparch_n3ds_key_test_off PRIVATE RECOMP_PLAYER_KEYS=0)
     endif()
+    include(cmake/wiiu_keys.cmake)   # Wii U games (runtime/install/wiiu_plain.h): two tests and recomparch_wiiu_install
     if(WIN32)
         target_compile_definitions(recomp_installer PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
         target_sources(recomp_installer PRIVATE runtime/platform/win32/sha1.cpp)
@@ -805,6 +806,7 @@ if(WIN32 OR LINUX)
     else()
         target_compile_options(recomparch_hw_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
         target_link_options(recomparch_hw_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_libraries(recomparch_hw_test PRIVATE pthread)
     endif()
     set_target_properties(recomparch_hw_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -894,6 +896,19 @@ if(WIN32 OR LINUX)
                                                        RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
         add_dependencies(recomparch_gamedll_test recomparch_gamedll_probe)
     endif()
+    # recomparch_gamedll_swap1 and 2: one library built as two versions, for the test's rebuild (the
+    # second takes the first one's place while that is loaded; tools/gamedll_test/swap_probe.cpp)
+    foreach(version 1 2)
+        set(probe recomparch_gamedll_swap${version})
+        add_library(${probe} SHARED tools/gamedll_test/swap_probe.cpp)
+        target_compile_definitions(${probe} PRIVATE SWAP_VERSION=${version})
+        set_target_properties(${probe} PROPERTIES PREFIX "" SUFFIX ".lib${version}"
+                              RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR} LIBRARY_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                              RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                              RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+        add_dependencies(recomparch_gamedll_test ${probe})
+    endforeach()
+    target_link_libraries(recomparch_gamedll_test PRIVATE ${CMAKE_DL_LIBS})
 
     # recomparch_gb_test: recompiled Game Boy code (tools/gameboy, runtime/gameboy) against SameBoy's
     # interpreter, compared after every instruction, on programs made here (tools/gb_test)
@@ -1296,6 +1311,7 @@ if(WIN32 OR LINUX)
         target_compile_options(recomparch_family_test PRIVATE /EHsc /utf-8 /std:c++latest)
     else()
         target_link_options(recomparch_family_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_libraries(recomparch_family_test PRIVATE pthread)
     endif()
     set_target_properties(recomparch_family_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -1661,6 +1677,26 @@ if(WIN32 OR LINUX OR ANDROID)
         DOWNLOAD_EXTRACT_TIMESTAMP FALSE
         SOURCE_SUBDIR none)   # (no such folder: headers only, nothing to add as a subproject)
     FetchContent_MakeAvailable(vulkan_headers)
+endif()
+if(TARGET recomparch_ps3_run)
+    # recomparch_ps3_card_run: the same with the part that draws triangles with the graphics card (runtime/ps3/rsx/card: the
+    # RSX's small programs through GLSL and glslang to SPIR-V, Vulkan loaded while running). --card-check draws each with both and compares.
+    get_target_property(RECOMP_PS3_RUN_SOURCES recomparch_ps3_run SOURCES)
+    file(GLOB RECOMP_PS3_CARD_SOURCES CONFIGURE_DEPENDS runtime/ps3/rsx/card/*.cpp)
+    add_executable(recomparch_ps3_card_run ${RECOMP_PS3_RUN_SOURCES} ${RECOMP_PS3_CARD_SOURCES})
+    target_compile_definitions(recomparch_ps3_card_run PRIVATE PS3_CARD)
+    target_include_directories(recomparch_ps3_card_run SYSTEM PRIVATE ${vulkan_headers_SOURCE_DIR}/include)
+    target_link_libraries(recomparch_ps3_card_run PRIVATE glslang::glslang glslang::glslang-default-resource-limits)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_ps3_card_run PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_ps3_card_run PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_link_libraries(recomparch_ps3_card_run PRIVATE ${CMAKE_DL_LIBS})
+        target_link_options(recomparch_ps3_card_run PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_ps3_card_run PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 endif()
 if(LINUX OR ANDROID)
     if(LINUX)

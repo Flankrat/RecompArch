@@ -30,7 +30,7 @@ build\pkg-<game>\package.log. Exit code 1 if any game failed.
   -Publish  the folders to publish instead, in dist\publish\<program>\ (GameCube / Wii games):
             the program (which holds no game code; in build\pub-<game>\, with
             RECOMP_BUILD_GAME_CODE=OFF so no game library is built there) and the kit the player's PC builds the game's code with from
-            their own disc (tools\stage_build_kit.py: build scripts, runtime sources,
+            their own disc (tools\stage_build_kit.py: build scripts, a few runtime headers,
             recipes, clang, lld, Python, their licences). No game data, saves or generated
             code go in, and generated\<game>\ isn't needed. Needs Python 3.14+ (py -3).
   -OutDir   with -Publish: the folder the program folders go into instead of
@@ -242,7 +242,12 @@ if ($Publish -and $Hub) {
         $base = Join-Path $publishDir "RecompArch-$Release-windows-x64"
         & py -3 (Join-Path $PSScriptRoot 'make_update_files.py') --dir (Join-Path $publishDir 'RecompArch') --version $Release --zip "$base.zip" --manifest "$base-files.json"
         if ($LASTEXITCODE -ne 0) { "   release files FAILED"; $failed += 'hub' }
-        else { "   next: the owner signs the release's files (tools\sign_release.ps1), then they can be uploaded" }
+        else {
+            # the finished zip, read whole: no known console key in it (README.md says so)
+            & py -3 (Join-Path $PSScriptRoot 'check_packages.py') "$base.zip"
+            if ($LASTEXITCODE -ne 0) { "   the package check FAILED"; $failed += 'hub' }
+        }
+        if ($failed -notcontains 'hub') { "   next: the owner signs the release's files (tools\sign_release.ps1), then they can be uploaded" }
     }
 }
 if ($failed.Count) { "failed: $($failed -join ', ')"; exit 1 }

@@ -65,6 +65,8 @@ constexpr PlayerKeyInfo kKeys[] = {
     // named values, no hash: the game is the check (n3ds_plain.h). The names 3DS key files already use (players have such a
     // file, "name=hex" lines); every other line of it is left out. Each is 16 bytes (N3dsPlain_KeyNames).
     { "3DS key file", "3ds.key", "3DS", "3DS key file is needed", nullptr, 0, nullptr, false, kN3dsNames },
+    // named values, no hash: the game is the check (wiiu_plain.h; names: WiiuPlain_KeyNames)
+    { "Wii U key file", "wiiu.key", "Wii U", "Wii U key file is needed", nullptr, 0, "wiiu_", false },
 };
 static_assert(std::size(kKeys) == std::size(kPlayerKeys), "a row for every PlayerKey");
 

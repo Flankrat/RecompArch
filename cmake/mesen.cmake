@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # retro_mesen: the SNES, MesenCE's picture chip, memory transfers, timers and sound chip with RecompArch's 65816
-# and SPC700 (see runtime/retro_mesen/snes_machine.h), and MesenCE's Super FX for cartridges with one. The Super FX has no
-# program of its own inside (its program is the cartridge's), so its files hold no data out of a console. MesenCE's sources (GPL-3.0-or-later, Copyright (C) 2014-2026
+# and SPC700 (see runtime/retro_mesen/snes_machine.h), and MesenCE's Super FX and SA-1 for cartridges with one. Neither chip
+# has a program of its own inside (both run the cartridge's), so their files hold no data out of a console. Of the SA-1,
+# MesenCE's Sa1 (registers, memory wiring, its DMA, arithmetic and character conversion) is taken; its processor (Sa1Cpu,
+# which is MesenCE's 65816 again) is not: RecompArch's 65816 runs in its place (runtime/retro_mesen/mesen_rest.h). MesenCE's sources (GPL-3.0-or-later, Copyright (C) 2014-2026
 # Sour, 2026 contributors) aren't in this repository: only the files listed below are downloaded, unchanged, from one commit,
 # and each has to have the checksum it had when it was looked through.
 #
@@ -24,6 +26,13 @@ set(MESEN_FILES
     b398160f7d53b1d280ebd180ca8095338c012398ce2a1605017720e69ae90805  Core/SNES/Coprocessors/GSU/GsuRamHandler.h
     0f95a030de50bbac9c479a4123597b914465b420f7d1f7f6c03d74574b89de42  Core/SNES/Coprocessors/GSU/GsuRomHandler.h
     7da6daa9b0d51c3c585fb41a833b2eb4dc2458b61643fb2bfa0b6bd0c6ed4fe0  Core/SNES/Coprocessors/GSU/GsuTypes.h
+    c180dc6dedf263461dad06d6cb0f522691a80256885e3588c39ece27632683f2  Core/SNES/Coprocessors/SA1/CpuBwRamHandler.h
+    38c42f58d09f8d925021e988ffc8ab0d34de023b557469cc70d961928d93b8b0  Core/SNES/Coprocessors/SA1/Sa1.cpp
+    6053eee4c396f9262059342909a465a7dd34d292870dd4b407a5cf28ac49be3f  Core/SNES/Coprocessors/SA1/Sa1.h
+    b987273284fa1212231485b297255959e269886fb5cc89c75a9fd86b1f3409ec  Core/SNES/Coprocessors/SA1/Sa1BwRamHandler.h
+    3753b59e29abd206bd2b8c10835c52e9bf6337d58a57c937f77cdaec927605eb  Core/SNES/Coprocessors/SA1/Sa1IRamHandler.h
+    68ebef89afddcefc7512123ceeba2f2c635b651f4e043db4be53d74f10ec7821  Core/SNES/Coprocessors/SA1/Sa1Types.h
+    c52ca4746c4abfa4e72d2686ac7985b96ae5703a8b464249dbaddf274a45db0a  Core/SNES/Coprocessors/SA1/Sa1VectorHandler.h
     ea8279b713183704f9ba724c980d2c30274b57b217ebf87aca2bdba30c4392ed  Core/SNES/DSP/Dsp.cpp
     80c7bff7368f78a68f54d69db2b6ba1711771869fd7427cca4970805149d219c  Core/SNES/DSP/Dsp.h
     95ec4fe1402ba9f1bfb2c171e701e9c67ea358420284217eec085806a32602c8  Core/SNES/DSP/DspTypes.h
@@ -79,7 +88,7 @@ set(MESEN_FILES
 # These names lead to runtime/retro_mesen/mesen_rest.h: what the chips ask of the rest of MesenCE
 set(MESEN_OURS
     Debugger/Debugger.h Debugger/DebugTypes.h SNES/SnesConsole.h SNES/BaseCartridge.h SNES/SnesCpu.h SNES/Spc.h
-    SNES/SnesControlManager.h SNES/Debugger/SnesPpuTools.h SNES/Coprocessors/SA1/Sa1.h SNES/Coprocessors/MSU1/Msu1.h
+    SNES/SnesControlManager.h SNES/Debugger/SnesPpuTools.h SNES/Coprocessors/SA1/Sa1Cpu.h SNES/Coprocessors/MSU1/Msu1.h
     Shared/Emulator.h Shared/EmuSettings.h Shared/CheatManager.h Shared/NotificationManager.h Shared/RewindManager.h
     Shared/MessageManager.h Shared/BatteryManager.h Shared/Video/VideoDecoder.h Shared/Video/VideoRenderer.h)
 
@@ -135,6 +144,8 @@ endforeach()
 foreach(name IN LISTS MESEN_OURS)
     file(CONFIGURE OUTPUT ${MESEN_DIR}/ours/${name} CONTENT "#include \"mesen_rest.h\"\n" @ONLY)
 endforeach()
+# Sa1.h led here too before MesenCE's own Sa1 was taken: a build folder from then still has that header, which would hide the real one
+file(REMOVE ${MESEN_DIR}/ours/SNES/Coprocessors/SA1/Sa1.h)
 file(CONFIGURE OUTPUT ${MESEN_DIR}/ours/SNES/DSP/DspInterpolation.h CONTENT "#include \"snes_interpolation.h\"\n" @ONLY)
 # The helpers the NES uses too are built once, in retro_mesen_common
 include(${CMAKE_CURRENT_LIST_DIR}/mesen_common.cmake)
