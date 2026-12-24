@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// For a program's code library only, which has no C++ library (../ppu_library.h): what ppu_ops.h and ppu_run.h use of <cmath>.
+#pragma once
+
+extern "C"
+{
+double fma(double, double, double); // these are the program's: ppu_library.cpp
+float fmaf(float, float, float);
+double fmod(double, double);
+double floor(double);
+double ceil(double);
+double trunc(double);
+double exp2(double);
+double log2(double);
+}
+namespace std
+{
+using ::fma, ::fmaf, ::fmod, ::floor, ::ceil, ::trunc, ::exp2, ::log2;
+inline __attribute__((always_inline)) double sqrt(double v) { return __builtin_sqrt(v); } // (one instruction: -fno-math-errno)
+inline __attribute__((always_inline)) float sqrt(float v) { return __builtin_sqrtf(v); }
+inline __attribute__((always_inline)) bool signbit(float v) { return __builtin_signbit(v) != 0; }
+inline __attribute__((always_inline)) float copysign(float v, float sign) { return __builtin_copysignf(v, sign); }
+}
