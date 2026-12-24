@@ -47,6 +47,9 @@ struct RomConsole
     bool (*starts)(const uint8_t* first, size_t size) = nullptr;
     // what a file that isn't one of its games is instead, for the player ("a Mega-CD disc"); nullptr: not known
     const char* (*instead)(const uint8_t* rom, size_t size) = nullptr;
+    // one of its games that can't be played all the same: why, a whole sentence for the player; nullptr: it can. Asked
+    // before anything is installed, so that he doesn't hear it only when he starts the game
+    const char* (*refuse)(const uint8_t* rom, size_t size) = nullptr;
     // "": its family is in this program. Else the library beside the program that holds it, without its ending
     // ("recomparch_saturn"; library_consoles.h)
     const char* library = "";
@@ -75,7 +78,8 @@ bool Rom_IsFile(const std::filesystem::path& file);
 bool Rom_Read(const std::filesystem::path& file, RomInfo& out, std::string& error, std::vector<uint8_t>* contents = nullptr);
 // For a file that nothing here could open: what it is, or which file to take instead, as a sentence without its full stop, if
 // one of the consoles that are shown knows (RomConsole::instead by its first 2 KB, LibraryConsole::otherFiles by its ending);
-// else "". Only the start is read, so the file may be a disc's image of any size.
+// else "". Only the start is read, so the file may be a disc's image of any size. For a file that is named like a game here
+// (Rom_IsFile) but can't be played: Rom_Read's reason.
 std::string Rom_Instead(const std::filesystem::path& file);
 // Whether this is the ID of such a game, and of which console (null: none)
 bool Rom_IsId(const std::string& id);

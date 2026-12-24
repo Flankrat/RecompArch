@@ -79,18 +79,19 @@ bool IsSnes(const uint8_t* rom, size_t size, std::string& title)
 {
     SnesCartridge cart;
     title.clear();
-    if (!snes_cartridge_read(rom, size, &cart) || !snes_cartridge_known(&cart)) return false;
+    if (!snes_cartridge_read(rom, size, &cart)) return false;
     title = cart.title;
     return true;
 }
-const char* SnesInstead(const uint8_t* rom, size_t size)
+const char* SnesRefuse(const uint8_t* rom, size_t size)
 {
     SnesCartridge cart;
     if (!snes_cartridge_read(rom, size, &cart) || snes_cartridge_known(&cart)) return nullptr;
     // (as retro_mesen/snes_machine.cpp says it)
     return cart.chip == SNES_CHIP_SUPERFX || cart.chip == SNES_CHIP_SA1
-               ? "one with an extra chip RecompArch knows, but not in a cartridge like this: the game's size or the chip's memory is unusual"
-               : "one whose cartridge has an extra chip that RecompArch doesn't know yet";
+               ? "RecompArch knows the extra chip in this SNES game's cartridge, but not a cartridge like this one: the game's size or "
+                 "the chip's memory is unusual."
+               : "This SNES game's cartridge has an extra chip that RecompArch doesn't know yet.";
 }
 #endif
 
@@ -200,7 +201,7 @@ constexpr RomConsole kConsoles[] = {
     // (its settings are in [advance]: [GBA] is the GameCube link's section)
     { "gba", "Game Boy Advance", "core_gba", "advance", "GBA", ".gba", 1, { 0.42f, 0.36f, 0.72f }, IsAdvance, false },
     { "nes", "NES", "core_nes", "nes", "NES", ".nes", 2, { 0.75f, 0.25f, 0.25f }, IsNes, false },
-    { "snes", "SNES", "core_snes", "snes", "SNES", ".sfc .smc", 2, { 0.55f, 0.45f, 0.75f }, IsSnes, false, nullptr, SnesInstead },
+    { "snes", "SNES", "core_snes", "snes", "SNES", ".sfc .smc", 2, { 0.55f, 0.45f, 0.75f }, IsSnes, false, nullptr, nullptr, SnesRefuse },
     { "md", "Genesis", "core_md", "md", "MD", ".md .gen .bin", 2, { 0.35f, 0.45f, 0.80f }, IsGenesis, false, GenesisStart, GenesisInstead },
     { "vb", "Virtual Boy", "core_vb", "vb", "VB", ".vb", 1, { 0.80f, 0.15f, 0.15f }, IsVirtualBoy, false, VirtualBoyStart },
     // (unfinished: hidden in the hub until it plays a game's disc; coordinator's decision on #144, point 5)
@@ -361,6 +362,11 @@ bool Rom_Read(const fs::path& file, RomInfo& out, std::string& error, std::vecto
             if (c->instead && !instead) instead = c->instead(rom.data(), rom.size());
             continue;
         }
+        if (const char* why = c->refuse ? c->refuse(rom.data(), rom.size()) : nullptr)
+        {
+            error = why;
+            return false;
+        }
         out.console = c;
         out.id = IdOf(*c, rom);
         FromFileName(file, out);
@@ -375,6 +381,13 @@ bool Rom_Read(const fs::path& file, RomInfo& out, std::string& error, std::vecto
 
 std::string Rom_Instead(const fs::path& file)
 {
+    // (named like a game: its console knows best, and may need more of the file than its start)
+    if (Rom_IsFile(file))
+    {
+        RomInfo rom;
+        std::string why;
+        return Rom_Read(file, rom, why) ? std::string() : why;
+    }
     uint8_t first[0x810] = {};
     const size_t size = GameFile_Read(file, 0, first, sizeof(first));
     const auto row = [](const RomConsole* c) { return *c->library ? LibraryConsole_Find(c->console) : nullptr; };
