@@ -121,7 +121,7 @@ static std::vector<std::string> WithLibraries(std::vector<std::string> endings, 
     for (size_t i = 0; const LibraryConsole* c = LibraryConsole_At(i); i++)
         for (const std::string& e : Words(c->rom.extensions))
             if ((unfinished || !c->rom.unfinished) && std::find(endings.begin(), endings.end(), e.substr(1)) == endings.end()) endings.push_back(e.substr(1));
-    for (const char* e : { "cue", "gdi", "chd", "cso", "zso", "iso", "bin", "img" })
+    for (const char* e : { "cue", "gdi", "cdi", "chd", "cso", "zso", "iso", "bin", "img" })
         if (discs && std::find(endings.begin(), endings.end(), e) == endings.end()) endings.push_back(e);
     return endings;
 }
@@ -163,6 +163,7 @@ int main()
     unsetenv("RECOMP_UNFINISHED_CONSOLES");
 #endif
     CHECK(Shown("vb"));
+    CHECK(!Shown("saturn"));   // (hidden without the switch, until its discs can be installed)
     CHECK(PlayStationShown() && Rom_IsFile("Star Catcher (World).psexe") && Rom_IsFile("Sky Quest.gb"));
     CHECK(Shown("snes") && Rom_IsFile("Own Game (World).sfc") && Rom_IsFile("Own Game (World).SMC"));
     CHECK(Shown("nes") && Rom_IsFile("Own Game (World).nes"));
@@ -246,11 +247,13 @@ int main()
     copied.insert(copied.end(), snes.begin(), snes.end());
     CHECK(Rom_Read(Put(hub / "files" / "copied.smc", copied), rom, error) && !std::strcmp(rom.console->console, "snes"));
     snes[0x7FD6] = 0x03;                                 // a chip nobody knows here (a DSP)
-    CHECK(!Rom_Read(Put(hub / "files" / "chip.sfc", snes), rom, error) && error.find("doesn't know yet") != std::string::npos);
+    CHECK(!Rom_Read(Put(hub / "files" / "chip.sfc", snes), rom, error) && error == "This SNES game's cartridge has an extra chip that RecompArch doesn't know yet.");
+    CHECK(Rom_Instead(hub / "files" / "chip.sfc") == error && Install_OpenError(hub / "files" / "chip.sfc") == error);   // (the list of found games says the same)
     snes[0x7FD5] = 0x23, snes[0x7FD6] = 0x35;            // a chip that is known (an SA-1), but without memory
-    CHECK(!Rom_Read(Put(hub / "files" / "chip2.sfc", snes), rom, error) && error.find("memory is unusual") != std::string::npos);
+    CHECK(!Rom_Read(Put(hub / "files" / "chip2.sfc", snes), rom, error) && error == "RecompArch knows the extra chip in this SNES game's cartridge, but not a cartridge "
+                                                                                     "like this one: the game's size or the chip's memory is unusual.");
     snes[0x7FD8] = 3;                                    // the same with 8 KB
-    CHECK(Rom_Read(Put(hub / "files" / "chip3.sfc", snes), rom, error) && !std::strcmp(rom.console->console, "snes"));
+    CHECK(Rom_Read(Put(hub / "files" / "chip3.sfc", snes), rom, error) && !std::strcmp(rom.console->console, "snes") && Rom_Instead(hub / "files" / "chip3.sfc").empty());
     CHECK(!Rom_Read(Put(hub / "files" / "none.sfc", std::vector<uint8_t>(0x8000, 7)), rom, error) && error.find("SNES game") != std::string::npos);
     CHECK(!Rom_Read(Put(hub / "files" / "empty.sfc", {}), rom, error));
 

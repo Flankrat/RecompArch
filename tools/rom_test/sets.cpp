@@ -301,7 +301,7 @@ static void Dreamcast(const fs::path& hub)
     const auto gdi = [&](const std::string& name, const Data& game) {
         Put(files / (name + "1.bin"), Whole(Iso(header("NOT THIS", "1/1", "NOT.BIN"), "", "", {})));
         Put(files / (name + "3.bin"), Whole(game));
-        return Put(files / (name + ".gdi"), "2\n1 0 4 2352 " + name + "1.bin 0\n2 45000 4 2352 " + name + "3.bin 0\n");
+        return Put(files / (name + ".gdi"), "2\n1 0 4 2352 \"" + name + "1.bin\" 0\n2 45000 4 2352 \"" + name + "3.bin\" 0\n");
     };
     const Data one = Iso(header("NIGHT DRIVE", "1/1", "1ST_READ.BIN"), "", "", { { "1ST_READ.BIN;1", code }, { "DATA.BIN;1", make_discs::User(9) } }, 200, 45000);
     const fs::path disc = gdi("own", one);
