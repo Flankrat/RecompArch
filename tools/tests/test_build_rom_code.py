@@ -205,7 +205,7 @@ class BuildTest(unittest.TestCase):
         lib.recomp_ps1_game.restype = ctypes.POINTER(Library)
         lib.recomp_ps1_game.argtypes = [ctypes.c_uint32]
         library = lib.recomp_ps1_game(1).contents
-        self.assertEqual((library.abi, library.count), (1, 1))
+        self.assertEqual((library.abi, library.count), (2, 1))
         piece = library.pieces[0].contents
         self.assertEqual((piece.name, piece.func_count), (b'main', 2))
         entries = {piece.entries[i][0] & 0x1FFFFFFF for i in range(piece.entry_count)}
