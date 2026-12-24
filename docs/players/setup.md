@@ -22,9 +22,7 @@ finding any of those.
 | SNES | A ROM file (SFC, SMC) | None |
 | Virtual Boy | A ROM file (VB) | None |
 | PlayStation | A program file (PSEXE, PS-EXE), such as homebrew. Discs can't be installed yet | None, no BIOS either |
-| Dreamcast | A homebrew program (ELF). Discs can't be installed yet | None, no BIOS either |
 | PlayStation 3 | A homebrew program (ELF). Commercial games don't run | None |
-| PS Vita | A homebrew program (VPK). Bought games don't run | None |
 | Wii U | A homebrew program (RPX), decrypted. Bought games can't be installed yet | None |
 
 You only add a key file once per console. RecompArch checks it, keeps a copy, and uses it while it
@@ -128,29 +126,16 @@ Only programs for now: homebrew that comes as one `.psexe` or `.ps-exe` file. Re
 PlayStation disc yet, so bought games don't work. No BIOS is needed: RecompArch has its own version of the
 console's system. The first memory card is kept in the game's `saves/` folder; the second slot is empty.
 
-### Dreamcast
-
-Homebrew only for now, as the program's `.elf` file. Discs (`.cdi`, `.gdi`) and `.bin` files can't be installed yet, so
-bought games don't work. No BIOS is needed: RecompArch has its own start-up program, system calls and font. Shadows
-aren't drawn yet, and 3D programs run below full speed.
-
 ### PlayStation 3
 
 Homebrew only: a readable program file that ends in `.elf`. No firmware, no key. Commercial games
 don't run, and packages (`.pkg`) and locked programs (`.self`, `EBOOT.BIN`) can't be installed. More in the
 [PlayStation 3 guide](consoles/playstation-3.md).
-
-### PS Vita
-
-Homebrew only, as a `.vpk` file. Bought games are encrypted and don't run. No firmware and no key is needed. The
-system's own fonts, the network, the cameras and video aren't there yet: a program that needs one says so, and may end.
-
 ### Wii U
 
 Homebrew only for now, as one `.rpx` file. Programs that come with a folder of files, bundles (`.wuhb`), disc images
 and bought games can't be installed yet. The GamePad's touch screen doesn't work in the hub yet, and one screen is
 shown at a time: Settings has which.
-
 ## The red and green rows in Settings
 
 You'll see key file rows in two places: the **Key files** window (first start, or **Options >
