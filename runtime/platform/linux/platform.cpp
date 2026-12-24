@@ -257,8 +257,25 @@ static void ReadLines(int fd, std::mutex& m, std::vector<std::string>& lines)
     }
 }
 
+// Platform_StartChild's Low, in the child between fork and exec (system calls only); what it starts
+// inherits both
+static void LowerOwnPriority()
+{
+#ifndef __ANDROID__
+    setpriority(PRIO_PROCESS, 0, std::min(getpriority(PRIO_PROCESS, 0) + 10, 19));   // (below this program's own)
+    // Most desktop kernels first share the processor between sessions (autogroup, sched(7)), and
+    // setsid just gave this child one of its own: there nice only counts within that session, so the
+    // session's own value is set too. (No such file: a kernel without autogroup, where nice is enough.)
+    if (int fd = open("/proc/self/autogroup", O_WRONLY); fd >= 0)
+    {
+        [[maybe_unused]] ssize_t n = write(fd, "10", 2);
+        close(fd);
+    }
+#endif
+}
+
 PlatformChild* Platform_StartChild(const fs::path& exe, const std::vector<std::string>& args, const fs::path& workDir,
-                                   const fs::path& log, std::string& error)
+                                   const fs::path& log, std::string& error, ChildPriority priority)
 {
     // everything the child needs, made before fork (only async-signal-safe calls after it)
     std::string path = exe.string(), dir = workDir.string(), logPath = log.string();
@@ -276,6 +293,7 @@ PlatformChild* Platform_StartChild(const fs::path& exe, const std::vector<std::s
     if (pid == 0)
     {
         setsid();   // its own process group, so Platform_ChildStop reaches its children too
+        if (priority == ChildPriority::Low) LowerOwnPriority();
         int fd = open(logPath.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
         int null = open("/dev/null", O_RDONLY);
         if (null >= 0) dup2(null, 0);

@@ -188,7 +188,7 @@ static void ReadLines(HANDLE h, std::mutex& m, std::vector<std::string>& lines)
 }
 
 PlatformChild* Platform_StartChild(const fs::path& exe, const std::vector<std::string>& args, const fs::path& workDir,
-                                   const fs::path& log, std::string& error)
+                                   const fs::path& log, std::string& error, ChildPriority priority)
 {
     std::wstring cmd = QuoteArg(exe.wstring());
     for (auto& a : args)   // in quotes only when needed (some programs read their command line themselves: the py launcher takes "-3" in quotes for a script name)
@@ -212,8 +212,9 @@ PlatformChild* Platform_StartChild(const fs::path& exe, const std::vector<std::s
     si.hStdError = out;
     PROCESS_INFORMATION pi{};
     // no window; suspended until it is in the job, so nothing it starts escapes the job
-    BOOL ok = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr,
-                             workDir.c_str(), &si, &pi);
+    // (Low: what a process of this class starts gets it too, as long as it doesn't ask for another)
+    const DWORD flags = CREATE_NO_WINDOW | CREATE_SUSPENDED | (priority == ChildPriority::Low ? BELOW_NORMAL_PRIORITY_CLASS : 0);
+    BOOL ok = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE, flags, nullptr, workDir.c_str(), &si, &pi);
     DWORD err = GetLastError();
     CloseHandle(out);
     if (!ok)

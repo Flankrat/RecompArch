@@ -298,6 +298,9 @@ jobs:
       - name: recomparch_update_test
         run: out/recomparch_update_test out/RecompArch-Updater
 
+      - name: recomparch_child_test
+        run: out/recomparch_child_test
+
       - name: recomparch_gamedll_test
         run: out/recomparch_gamedll_test
 
