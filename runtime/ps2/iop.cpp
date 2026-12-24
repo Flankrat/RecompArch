@@ -31,7 +31,9 @@ struct Answered { const char* name; uint32_t service; };
 const Answered ANSWERED[] = {{"audsrv", Audsrv::SERVICE}};
 // Errors: the C library's numbers, negative; the loader has its own.
 constexpr int32_t E_NO_ENTRY = -2, E_BAD_FILE = -9, E_ACCESS = -13, E_NO_DEVICE = -19, E_INVALID = -22, E_TOO_MANY = -24, E_NO_SPACE = -28, E_READ_ONLY = -30,
-                  E_NO_FORMAT = -47, E_NOT_EMPTY = -90, L_LINK = -200, L_NO_FILE = -203;
+                  E_NO_FORMAT = -47, E_NOT_EMPTY = -90, L_LINK = -200, L_NO_FILE = -203, L_NO_MEMORY = -400;
+// What is kept for a program at most, so that a broken one can't fill the PC's memory: packets it hasn't taken, calls that wait (16 KB each), modules.
+constexpr size_t MOST_PACKETS = 1024, MOST_WAITING = 256, MOST_MODULES = 500;
 constexpr uint32_t O_FOLDER = 8;
 
 uint32_t U(const std::vector<uint8_t>& a, uint32_t word)
@@ -106,7 +108,7 @@ Side::Side() : ram_(RAM) { Restart(); }
 void Side::Restart()
 {
     heap_.clear(), servers_.clear(), loaded_.clear(), to_main.clear(), files_.clear();
-    main_packets = 0, pad_lines_ = 0;
+    main_packets = 0, pad_lines_ = 0, flooded = false;
     for (PadPort& p : pads_)
         p = {};
     for (ps2::MemoryCard& c : card)
@@ -148,7 +150,9 @@ void Side::Send(uint32_t what, const std::vector<uint32_t>& words)
 {
     std::vector<uint32_t> packet = {(uint32_t)(16 + words.size() * 4), 0, what, 0};
     packet.insert(packet.end(), words.begin(), words.end());
-    to_main.push_back(std::move(packet));
+    flooded = flooded || to_main.size() >= MOST_PACKETS;
+    if (!flooded)
+        to_main.push_back(std::move(packet));
 }
 void Side::Packet(uint32_t at)
 {
@@ -188,6 +192,9 @@ void Side::Packet(uint32_t at)
         const auto s = std::find_if(servers_.begin(), servers_.end(), [&](const auto& x) { return x.second == w[13]; });
         if (s != servers_.end() && std::any_of(waiting_.begin(), waiting_.end(), [&](const Waiting& c) { return c.service == s->first; }))
         { // a call that waits holds up the later ones to the same service, as its one server thread would
+            flooded = flooded || waiting_.size() >= MOST_WAITING;
+            if (flooded)
+                break;
             waiting_.push_back({{}, s->first, std::move(a)});
             std::memcpy(waiting_.back().w, w, sizeof w);
             break;
@@ -262,6 +269,13 @@ void Side::Memory(uint32_t function, Args& a)
     else
         Miss("memory service, function " + std::to_string(function));
 }
+bool Side::TooManyModules()
+{
+    if (loaded_.size() < MOST_MODULES)
+        return false;
+    Miss("more than " + std::to_string(MOST_MODULES) + " modules");
+    return true;
+}
 int32_t Side::LoadModule(const std::string& name)
 {
     const Name n = Split(name);
@@ -271,6 +285,8 @@ int32_t Side::LoadModule(const std::string& name)
         for (const Known& k : KNOWN)
             if (wanted == k.name)
             {
+                if (TooManyModules())
+                    return L_NO_MEMORY;
                 for (const uint32_t s : k.services)
                     if (!servers_.contains(s))
                         servers_[s] = SERVERS + (uint32_t)servers_.size() * 64;
@@ -302,6 +318,8 @@ int32_t Side::Brought(const ps2::Module& m, const std::string& from)
                     Miss("a module that wants " + want + ", which isn't loaded: " + m.name);
                     return L_LINK;
                 }
+            if (TooManyModules())
+                return L_NO_MEMORY;
             if (!servers_.contains(k.service))
                 servers_[k.service] = SERVERS + (uint32_t)servers_.size() * 64;
             loaded_.push_back(m.name);
