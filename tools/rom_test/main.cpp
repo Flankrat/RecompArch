@@ -592,6 +592,27 @@ int main()
         }
     }
 
+    // ---- a Wii U program: a big-endian PowerPC ELF file of Nintendo's own kind, whose last section says that it is the program
+    if (Shown("wiiu"))
+    {
+        std::vector<uint8_t> rpx(0x100);
+        std::memcpy(&rpx[0], "\x7F" "ELF\x01\x02\x01\xCA\xFE", 9);
+        rpx[0x10] = 0xFE, rpx[0x11] = 1, rpx[0x13] = 0x14;
+        rpx[0x23] = 0x40, rpx[0x2F] = 0x28, rpx[0x31] = 1;           // one section, listed at 40
+        rpx[0x44] = 0x80, rpx[0x47] = 4, rpx[0x53] = 0x80;           // the file's own facts, at 80
+        rpx[0x80 + 0x37] = 2;                                        // a program
+        RomInfo wiiu;
+        const fs::path game = Put(hub / "files" / "Own Garden (World).rpx", rpx);
+        CHECK(Rom_IsFile(game) && Rom_Read(game, wiiu, error) && wiiu.title == "Own Garden" && !std::strcmp(wiiu.console->console, "wiiu"));
+        CHECK(wiiu.id.size() == 12 && wiiu.id.compare(0, 4, "WIIU") == 0 && RomConsole_OfId(wiiu.id) == wiiu.console);
+        rpx[0x80 + 0x37] = 0;                                        // one of a program's libraries
+        CHECK(!Rom_Read(Put(hub / "files" / "part.rpx", rpx), wiiu, error) && error.find("library of a program") != std::string::npos);
+        CHECK(Install_OpenError(Put(hub / "files" / "part.rpl", rpx)).find("decrypted .rpx") != std::string::npos);
+        CHECK(Install_OpenError(Put(hub / "files" / "Disc.wux", std::vector<uint8_t>(0x1000))).find("decrypted .rpx") != std::string::npos);
+        rpx[0x11] = 0, rpx[0x10] = 0;                                // another console's program
+        CHECK(!Rom_IsFile(Put(hub / "files" / "elf.rpx", rpx)) && !Rom_Read(hub / "files" / "elf.rpx", wiiu, error));
+    }
+
     // ---- a PlayStation 3 program (where this program has the console): ELF, 64 bits, big end first, an executable for PowerPC
     if (LibraryConsole_Find("ps3"))
     {

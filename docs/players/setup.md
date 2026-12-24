@@ -23,6 +23,7 @@ finding any of those.
 | Virtual Boy | A ROM file (VB) | None |
 | PlayStation | A program file (PSEXE, PS-EXE), such as homebrew. Discs can't be installed yet | None, no BIOS either |
 | PlayStation 3 | A homebrew program (ELF). Commercial games don't run | None |
+| Wii U | A homebrew program (RPX), decrypted. Bought games can't be installed yet | None |
 
 You only add a key file once per console. RecompArch checks it, keeps a copy, and uses it while it
 installs a game. After that, building and playing the game don't need the key at all.
@@ -130,6 +131,12 @@ console's system. The first memory card is kept in the game's `saves/` folder; t
 Homebrew only: a readable program file that ends in `.elf`. No firmware, no key. Commercial games
 don't run, and packages (`.pkg`) and locked programs (`.self`, `EBOOT.BIN`) can't be installed. More in the
 [PlayStation 3 guide](consoles/playstation-3.md).
+
+### Wii U
+
+Homebrew only for now, as one `.rpx` file. Programs that come with a folder of files, bundles (`.wuhb`), disc images
+and bought games can't be installed yet. The GamePad's touch screen doesn't work in the hub yet, and one screen is
+shown at a time: Settings has which.
 
 ## The red and green rows in Settings
 

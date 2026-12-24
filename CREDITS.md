@@ -234,7 +234,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   `blip-buf/license.txt`).
 
 - **[Cemu](https://github.com/cemu-project/Cemu)** by the Cemu contributors (MPL-2.0): the base of the
-  Wii U support in preparation (not in the program yet). Files taken from it stay under the MPL-2.0; each
+  Wii U support (a library beside the program, `recomparch_wiiu`; its licence: `licenses/Cemu-LICENSE.txt`). Files taken from it stay under the MPL-2.0; each
   says so at its top, with the file it comes from and what was changed (commit cf79c58):
 
   | RecompArch | Cemu (`src/...`) | How |
@@ -252,6 +252,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `runtime/cafe/cemu/util/` | `util/ChunkedHeap`, `VirtualHeap`, `containers` (`IntervalBucketContainer.h`, `LookupTableL3.h`), `helpers` (`ClassWrapper.h`, `ConcurrentQueue.h`, `MemoryPool.h`, `Serializer`, `StateHasher.h`, `StringBuf.h`, `fspinlock.h`), `math` | ported: small helpers of the files above |
   | `runtime/cafe/cafe_shader_cache.cpp`, `runtime/cafe/cemu_names/` | the names in `Cemu/FileCache/FileCache.h`, `Common/precompiled.h`, `config/`, `Cafe/CafeSystem.h` (with three title numbers) | written new: what the ported files expect around them |
   | `runtime/cafe/cafe_pad.cpp`, `cafe_life.cpp` | `Cafe/OS/libs/vpad`, `Cafe/OS/libs/coreinit/coreinit_Misc.cpp` | follows: the layout of what the GamePad reports, what a program is told about itself; written new |
+  | `runtime/cafe/cafe_little_libs.cpp` | `Cafe/OS/libs/dmae/dmae.cpp`, `Cafe/OS/libs/coreinit/coreinit_MCP.cpp` | follows: what copies and the console's settings answer; written new |
   | `runtime/cafe/cafe_files.cpp` | `Cafe/IOSU/fsa/iosu_fsa.cpp`, `Cafe/Filesystem` | follows: the answers a game gets, the most files open at once, the free space it is told; written new |
   | `runtime/cafe/cafe_loader.cpp`, `cafe_start.cpp` | `Cafe/OS/RPL/rpl.cpp` (the names of its functions), `Cafe/HW/MMU/MMU.cpp`, `coreinit.cpp` | follows: the console's memory areas, the order in which coreinit gets ready; written new |
 

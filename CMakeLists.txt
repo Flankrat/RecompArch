@@ -2162,7 +2162,7 @@ list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/(game|hot)_dll_support[.]cpp$")
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/family/library_build[.]cpp$")
 # the Nintendo DS: a library of its own (cmake/nds.cmake), linked further below
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/nds/")
-# the Wii U's system (in preparation): only in recomparch_cafe_test so far
+# the Wii U's system: a library of its own (cmake/cafe.cmake), and recomparch_cafe_test
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/cafe/")
 if(WIN32)
     file(GLOB PLATFORM_SOURCES CONFIGURE_DEPENDS runtime/platform/win32/*.cpp)
@@ -2664,10 +2664,6 @@ endif()
 include(cmake/cores.cmake)
 # The disc image reader the CD, GD-ROM and DVD consoles share (runtime/disc), its test, and its part of recomparch_fuzz
 include(cmake/disc.cmake)
-# The Wii U family's library (runtime/cafe)
-if(WIN32 OR LINUX)
-    include(cmake/cafe.cmake)
-endif()
 # The Saturn family's library (runtime/saturn): on Windows and Linux it comes with cmake/library_consoles.cmake below
 if(ANDROID)
     include(cmake/saturn.cmake)
