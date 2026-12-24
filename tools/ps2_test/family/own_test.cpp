@@ -21,6 +21,17 @@
 #include <vector>
 
 #include "ps2/memory_card.h"
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <signal.h>
+#include <spawn.h>
+#include <sys/wait.h>
+extern char** environ;
+#endif
 
 namespace fs = std::filesystem;
 namespace
@@ -28,6 +39,18 @@ namespace
 using Clock = std::chrono::steady_clock;
 std::mutex g_lock;
 int g_checks = 0, g_failed = 0;
+fs::path g_code; // where the programs' translated code lies; "": they are interpreted
+std::string CodeOf(const fs::path& program)
+{
+#if defined(_WIN32)
+    const char* const ending = ".dll";
+#else
+    const char* const ending = ".so";
+#endif
+    const fs::path code = g_code / (program.stem().string() + ending);
+    std::error_code ec;
+    return !g_code.empty() && fs::exists(code, ec) ? code.string() : "";
+}
 void Check(bool ok, const std::string& what)
 {
     std::lock_guard<std::mutex> l(g_lock);
@@ -137,7 +160,9 @@ public:
         r.notice = [](const RaHost* h, RaNoticeKind, const char*, const char* text) { std::lock_guard<std::mutex> l(Of(h).lock); Of(h).said += std::string("NOTICE ") + text + "\n", Of(h).notices++; };
         RaGameInfo info{};
         const std::string file = program.string();
-        info.struct_size = sizeof info, info.game_id = "", info.console = "ps2", info.core = "", info.install_dir = "", info.disc_image = file.c_str(), info.game_code_lib = "";
+        info.struct_size = sizeof info, info.game_id = "", info.console = "ps2", info.core = "", info.install_dir = "", info.disc_image = file.c_str();
+        const std::string code = CodeOf(program);
+        info.game_code_lib = code.c_str();
         char why[500] = "";
         game_ = family->open(&r, &info, why, sizeof why);
         if (!game_)
@@ -233,10 +258,63 @@ int RoundOf(const fs::path& saves)
         return -2;
     return d[0];
 }
+// A program played in a process of its own, which can be ended at any moment without a word, as by a crash or a power cut.
+class Process
+{
+public:
+    explicit Process(const std::vector<std::string>& command)
+    {
+#if defined(_WIN32)
+        std::string line;
+        for (const std::string& a : command)
+            line += (line.empty() ? "\"" : " \"") + a + "\"";
+        STARTUPINFOA start{};
+        start.cb = sizeof start;
+        started_ = CreateProcessA(nullptr, line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &start, &process_);
+#else
+        std::vector<char*> args;
+        for (const std::string& a : command)
+            args.push_back(const_cast<char*>(a.c_str()));
+        args.push_back(nullptr);
+        posix_spawn_file_actions_t quiet;
+        posix_spawn_file_actions_init(&quiet), posix_spawn_file_actions_addopen(&quiet, 1, "/dev/null", 1 /* O_WRONLY */, 0);
+        started_ = posix_spawn(&process_, args[0], &quiet, nullptr, args.data(), environ) == 0;
+        posix_spawn_file_actions_destroy(&quiet);
+#endif
+    }
+    bool Kill() // false: it wasn't running any more
+    {
+        if (!started_)
+            return false;
+        started_ = false;
+#if defined(_WIN32)
+        const bool ran = WaitForSingleObject(process_.hProcess, 0) == WAIT_TIMEOUT && TerminateProcess(process_.hProcess, 9);
+        WaitForSingleObject(process_.hProcess, INFINITE);
+        CloseHandle(process_.hThread), CloseHandle(process_.hProcess);
+        return ran;
+#else
+        kill(process_, SIGKILL);
+        int how = 0;
+        waitpid(process_, &how, 0);
+        return WIFSIGNALED(how) && WTERMSIG(how) == SIGKILL;
+#endif
+    }
+    ~Process() { Kill(); }
+
+private:
+    bool started_ = false;
+#if defined(_WIN32)
+    PROCESS_INFORMATION process_{};
+#else
+    pid_t process_ = 0;
+#endif
+};
 } // namespace
 
-int OwnTests(const RaFamily* family)
+int OwnTests(const RaFamily* family, const std::string& self, const std::string& library, const std::string& code, bool only_write)
 {
+    if (!only_write)
+        g_code = code;
     const fs::path at = fs::temp_directory_path() / ("recomparch_ps2_family_" + std::to_string(Clock::now().time_since_epoch().count()));
     fs::create_directories(at);
     const auto program = [&](const std::string& name, const auto& write) {
@@ -257,6 +335,14 @@ int OwnTests(const RaFamily* family)
         const uint32_t top = w.Here();
         w.Add(Writer::Imm(9, 22, 22, 1)), w.Name(Writer::ARGS), w.Files(6), w.Wait(1600000), w.Save(20000), w.Wait(3000000), w.Jump(top);
     });
+    if (only_write)
+    {
+        fs::create_directories(code);
+        for (const fs::path& p : {always, replaces})
+            fs::copy_file(p, fs::path(code) / p.filename(), fs::copy_options::overwrite_existing);
+        fs::remove_all(at);
+        return std::printf("always.elf and replaces.elf are in %s\n", code.c_str()), 0;
+    }
     std::vector<std::thread> side;
     for (int lane = 0; lane < 6; lane++)
         side.emplace_back([&, lane] {
@@ -269,8 +355,10 @@ int OwnTests(const RaFamily* family)
                 {
                     Game g(family, replace ? replaces : always, saves);
                     g.WaitForPictures(2 + lane + n * 3);
-                    if (lane >= 4) // a reset first
-                        g.Reset(), g.WaitForPictures(g.Pictures() + 2 + n);
+                    if (lane >= 4) // a reset first; the last lane stops right behind it
+                        g.Reset();
+                    if (lane == 4)
+                        g.WaitForPictures(g.Pictures() + 2 + n);
                     const double took = g.Stop(what);
                     Check(took < 4.5, what + ": Stop took " + std::to_string(took) + " s");
                 }
@@ -279,6 +367,30 @@ int OwnTests(const RaFamily* family)
                 before = now, whole += now > 0;
             }
             Check(whole >= 3, "lane " + std::to_string(lane) + ": there were saves: " + std::to_string(whole));
+        });
+    for (std::thread& t : side)
+        t.join();
+    // --- the same, but nobody says stop: the process is gone from one moment to the next, four times six times ---
+    side.clear();
+    for (int lane = 0; lane < 4; lane++)
+        side.emplace_back([&, lane] {
+            const fs::path program_file = lane & 1 ? replaces : always, saves = at / ("killed" + std::to_string(lane));
+            uint32_t random = 12345u + (uint32_t)lane * 777;
+            for (int n = 0; n < 6; n++)
+            {
+                const std::string what = "killed, lane " + std::to_string(lane) + ", time " + std::to_string(n);
+                std::vector<std::string> command = {self, library, program_file.string(), "--saves", saves.string()};
+                if (const std::string c = CodeOf(program_file); !c.empty())
+                    command.push_back("--code"), command.push_back(c);
+                Process p(command);
+                for (int k = 0; k < 6000 && !fs::exists(saves / "memory_card_1.ps2"); k++) // (the first save has to be there once)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                random = random * 1103515245u + 12345u;
+                std::this_thread::sleep_for(std::chrono::milliseconds(200 + random / 65536 % 900));
+                Check(p.Kill(), what + ": it was running");
+                const int now = RoundOf(saves);
+                Check(now > 0, what + ": the save is " + (now == -2 ? "not whole" : "gone"));
+            }
         });
     for (std::thread& t : side)
         t.join();

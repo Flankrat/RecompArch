@@ -2,6 +2,7 @@
 //
 // See memory_card.h. The card's layout follows Ross Ridge's description and his program mymc (public domain).
 #include "memory_card.h"
+#include "platform/save_file.h"
 
 #include <algorithm>
 #include <bit>
@@ -10,13 +11,6 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
-#include <thread>
-#if defined(_WIN32)
-#include <io.h>
-#else
-#include <fcntl.h>
-#include <unistd.h>
-#endif
 
 namespace fs = std::filesystem;
 namespace ps2
@@ -247,15 +241,7 @@ bool MemoryCard::Insert(const fs::path& file, std::string& why)
                 clusters_ = c;
         if (!clusters_)
             return why = "it hasn't the size of a memory card with check bytes", false;
-        image_.resize((size_t)size);
-#if defined(_WIN32)
-        FILE* f = _wfopen(from.c_str(), L"rb");
-#else
-        FILE* f = std::fopen(from.c_str(), "rb");
-#endif
-        const bool all = f && std::fread(image_.data(), 1, image_.size(), f) == image_.size();
-        if (f)
-            std::fclose(f);
+        const bool all = SaveFile_Read(from, image_) && image_.size() == size; // (tried again for a second while somebody holds it)
         if (!all)
             why = "it can't be read";
         return all && ReadTables(why);
@@ -849,11 +835,7 @@ int32_t MemoryCard::WriteFile()
     errno = 0;
     if (next())
     {
-#if defined(_WIN32)
-        f = _wfopen(to.c_str(), L"wb");
-#else
-        f = std::fopen(to.c_str(), "wb");
-#endif
+        f = SaveFile_Open(to, "wb");
     }
     bool ok = f != nullptr;
     constexpr size_t PART = 1u << 20;
@@ -863,43 +845,28 @@ int32_t MemoryCard::WriteFile()
         ok = next() && std::fwrite(&image_[at], 1, n, f) == n;
     }
     // Forced to the disk before it takes the old one's place: otherwise a power cut could leave the new name with nothing in it.
-#if defined(_WIN32)
-    ok = ok && next() && std::fflush(f) == 0 && _commit(_fileno(f)) == 0;
-#else
-    ok = ok && next() && std::fflush(f) == 0 && fsync(fileno(f)) == 0;
-#endif
+    ok = ok && next() && SaveFile_Flush(f);
     if (!ok && !error)
         error = errno ? errno : EIO;
     if (f && std::fclose(f) != 0 && ok)
         ok = false, error = errno;
-    if (ok && (ok = next()))
-    {
-        for (int tries = 0;; tries++) // (a virus scanner may hold a new file for a moment)
-        {
-            fs::rename(to, file_, ec);
-            if (!ec || tries == 5)
-                break;
-            std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        }
-        if (ec)
-            ok = false, error = EACCES;
-    }
+    // In the old one's place in one step, also while another program reads that (save_file.h). If it can't: the program hears that its save failed, and
+    // the card in memory goes back to what the file says, so there is nothing to keep for the next start.
+    std::string held;
+    if (ok && (ok = next()) && !SaveFile_Commit(to, file_, &held))
+        ok = false, error = EACCES;
     if (gone)
         return NO_CARD;
     if (!ok)
     {
         fs::remove(to, ec);
-        problem = (error == EACCES ? std::string("the file can't be replaced") : std::string(std::strerror(error)));
+        problem = !held.empty() ? held : std::string(std::strerror(error));
         return error == ENOSPC || error == EFBIG
 #if defined(EDQUOT)
                        || error == EDQUOT
 #endif
                    ? FULL : DENIED;
     }
-#if !defined(_WIN32)
-    if (const int d = ::open(file_.parent_path().empty() ? "." : file_.parent_path().c_str(), O_RDONLY | O_DIRECTORY); d >= 0)
-        fsync(d), ::close(d); // the new name too
-#endif
     problem.clear();
     return OK;
 }
