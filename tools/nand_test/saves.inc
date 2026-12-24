@@ -113,13 +113,39 @@ static void SaveRuleTests(const fs::path& root)
     Wait(nand, 1);
     CHECK(!nand.Unfinished());
 
-    // a file that stays deleted goes after a second without a change, an empty one comes then
+    // an empty file comes after a second without a change, one that stays deleted goes five seconds after that
     CHECK(nand.Delete(0, 0, file) == ResultCode::Success);
     CHECK(nand.CreateFile(0, 0, other, 0, kRW) == ResultCode::Success);
     Wait(nand, 999);
     CHECK(fs::exists(host) && !fs::exists(hostOther) && nand.Unfinished());
     Wait(nand, 1);
-    CHECK(!fs::exists(host) && fs::exists(hostOther) && !nand.Unfinished());
+    CHECK(fs::exists(host) && fs::exists(hostOther));
+    Wait(nand, 4999);
+    CHECK(fs::exists(host));
+    Wait(nand, 1);
+    CHECK(!fs::exists(host) && !nand.Unfinished());
+    // ... and not while its successor is half written under another name
+    CHECK(Save(nand, file, "whole") && nand.Delete(0, 0, other) == ResultCode::Success);
+    Wait(nand, 5000);
+    CHECK(!fs::exists(hostOther) && nand.CreateFile(0, 0, other, 0, kRW) == ResultCode::Success);
+    {
+        const FS::Fd fd = nand.OpenFile(0, 0, other, FS::Mode::Write)->Release();
+        CHECK(nand.Delete(0, 0, file) == ResultCode::Success);
+        for (int i = 0; i < 28; i++)
+        {
+            nand.WriteBytesToFile(fd, (const u8*)"piece", 5);
+            Wait(nand, 100);
+        }
+        Wait(nand, 7400);   // (longer than kDeletedLongest since it was deleted, all at once)
+        CHECK(fs::exists(host));
+        CHECK(nand.Close(fd) == ResultCode::Success);
+        Wait(nand, 5000);
+        CHECK(!fs::exists(host));
+        CHECK(nand.Delete(0, 0, other) == ResultCode::Success);
+        Wait(nand, 5000);
+        Save(nand, other, "");
+        Wait(nand, 1000);
+    }
     // ... and when the game goes on changing other things, after ten
     CHECK(nand.Delete(0, 0, other) == ResultCode::Success);
     for (int i = 0; i < 99; i++)
@@ -162,10 +188,10 @@ static void SaveRuleTests(const fs::path& root)
     CHECK(Save(nand, slot + "/a", "a2"));
     CHECK(ReadHostFile(nand.HostPath(slot + "/a")) == "a2" && ReadHostFile(nand.HostPath(slot + "/b")) == "b1");
     CHECK(*nand.ReadDirectory(0, 0, slot) == std::vector<std::string>{"a"});
-    Wait(nand, 1000);
+    Wait(nand, 5000);
     CHECK(!fs::exists(nand.HostPath(slot + "/b")) && ReadHostFile(nand.HostPath(slot + "/a")) == "a2");
     CHECK(nand.Delete(0, 0, slot) == ResultCode::Success);
-    Wait(nand, 1000);
+    Wait(nand, 5000);
     CHECK(!fs::exists(nand.HostPath(slot)));
     // a file where a deleted folder was, and a folder where a deleted file was
     CHECK(nand.CreateDirectory(0, 0, slot, 0, kRW) == ResultCode::Success && Save(nand, slot + "/a", "a"));
@@ -338,20 +364,72 @@ static void SaveRuleTests(const fs::path& root)
     }
     {
         begin(nand);
-        const FS::Fd fd = write(nand, "half");
+        const FS::Fd fd = write(nand, "half and more.");
         Wait(nand, 29'999);
         CHECK(ReadHostFile(host) == "whole old save");
         Wait(nand, 1);
-        CHECK(ReadHostFile(host) == "half");
-        nand.WriteBytesToFile(fd, (const u8*)" more", 5);
+        CHECK(ReadHostFile(host) == "half and more.");
+        nand.WriteBytesToFile(fd, (const u8*)" And more", 9);
         Wait(nand, 3000);     // (one kept open like any other from now on)
-        CHECK(ReadHostFile(host) == "half more");
+        CHECK(ReadHostFile(host) == "half and more. And more");
         CHECK(nand.Close(fd) == ResultCode::Success);
+    }
+    // ... and longer, as long as it is shorter than the older one
+    {
+        CHECK(nand.Delete(0, 0, file) == ResultCode::Success);
+        Wait(nand, 5000);
         begin(nand);
-        Wait(nand, 29'999);
+        Wait(nand, 100'000);
         CHECK(ReadHostFile(host) == "whole old save");
+        const FS::Fd fd = write(nand, "one byte less");
+        Wait(nand, 100'000);
+        CHECK(ReadHostFile(host) == "whole old save");
+        nand.WriteBytesToFile(fd, (const u8*)"!", 1);
         Wait(nand, 1);
-        CHECK(fs::exists(host) && ReadHostFile(host).empty());
+        CHECK(ReadHostFile(host) == "one byte less!");
+        CHECK(nand.Close(fd) == ResultCode::Success);
+    }
+
+    // deleted, and the program ends before the new one is there: the old one stays, and nothing waits
+    for (const u64 before : { 0, 500, 1100, 4900 })
+    {
+        FS::NandHostFileSystem stopped(Utf8(root), MadeUpClock);
+        CHECK(Save(stopped, file, "whole old save") && stopped.Delete(0, 0, file) == ResultCode::Success);
+        Wait(stopped, before);
+        stopped.BeginEnding();
+        Wait(stopped, 300);
+        CHECK(!stopped.Unfinished());
+        for (int i = 0; i < 400; i++) Wait(stopped, 100);
+        stopped.WriteAll();
+        CHECK(ReadHostFile(host) == "whole old save");
+    }
+    {
+        FS::NandHostFileSystem ended(Utf8(root), MadeUpClock);
+        CHECK(ended.Delete(0, 0, file) == ResultCode::Success);
+        ended.WriteAll();     // (but the game itself has ended: what it deleted is gone)
+        CHECK(!fs::exists(host));
+    }
+    // deleted, and its successor can't be written: the old one stays until it can
+    {
+        CHECK(Save(nand, file, "the old one"));
+        g_saveFileFailClose = [](const fs::path&) { return s_diskFull; };
+        s_diskFull = true;
+        CHECK(Save(nand, other, "the new one") && nand.Delete(0, 0, file) == ResultCode::Success);
+        Wait(nand, 60'000);
+        nand.WriteAll();
+        CHECK(ReadHostFile(host) == "the old one");
+        s_diskFull = false;
+        nand.WriteAll();
+        CHECK(!fs::exists(host) && ReadHostFile(hostOther) == "the new one");
+        // in /tmp, too, a file that couldn't be written is gone when the game deletes it
+        s_diskFull = true;
+        CHECK(Save(nand, "/tmp/full", "x") && nand.Delete(0, 0, "/tmp/full") == ResultCode::Success);
+        CHECK(Load(nand, "/tmp/full") == "(none)" && nand.CreateFile(0, 0, "/tmp/full", 0, kRW) == ResultCode::Success);
+        s_diskFull = false;
+        CHECK(nand.Delete(0, 0, "/tmp/full") == ResultCode::Success && nand.Delete(0, 0, other) == ResultCode::Success);
+        nand.WriteAll();
+        g_saveFileFailClose = nullptr;
+        CHECK(Save(nand, file, "x"));
     }
 
     // a folder over another one: the program was ended while the old one was put aside. It has its name
@@ -362,6 +440,13 @@ static void SaveRuleTests(const fs::path& root)
         nand.WriteAll();
         fs::create_directories(aside);
         WriteHostFile(aside / "a", "aside");
+        // (another program is in the way of its name: it stays for the next time)
+        g_saveFileFailRename = [](const fs::path&, const fs::path& to) { return to.filename() == "slot"; };
+        {
+            FS::NandHostFileSystem next(Utf8(root), MadeUpClock);
+            CHECK(!fs::exists(hostSlot) && ReadHostFile(aside / "a") == "aside");
+        }
+        g_saveFileFailRename = nullptr;
         {
             FS::NandHostFileSystem next(Utf8(root), MadeUpClock);
             CHECK(!fs::exists(aside) && Load(next, slot + "/a") == "aside");
@@ -411,8 +496,13 @@ static void SaveRuleTests(const fs::path& root)
             CHECK(Save(three, file, "held 3rd") && kept() == 1);
             CHECK(three.Delete(0, 0, file) == ResultCode::Success);
             s_held = false;
-            Wait(three, 1000);
+            Wait(three, 5000);
             CHECK(!fs::exists(host) && kept() == 0);
+            // nor for one that never had its place
+            s_held = true;
+            CHECK(Save(three, file, "held 4th") && kept() == 1 && !fs::exists(host));
+            CHECK(three.Delete(0, 0, file) == ResultCode::Success && kept() == 0);
+            s_held = false;
         }
         FS::NandHostFileSystem four(Utf8(root), MadeUpClock);
         CHECK(Load(four, file) == "(none)");
@@ -434,7 +524,7 @@ static void SaveRuleTests(const fs::path& root)
         Wait(nand, 299);
         CHECK(ReadHostFile(hostOther) == "KEPT open");
         Wait(nand, 1);
-        CHECK(ReadHostFile(hostOther) == "KEPT OPEN" && ReadHostFile(host) == "complete" && nand.Unfinished());
+        CHECK(ReadHostFile(hostOther) == "KEPT OPEN" && ReadHostFile(host) == "complete" && !nand.Unfinished());
         CHECK(Save(nand, file, "written anew"));                // (it was in the middle of this)
         CHECK(ReadHostFile(host) == "written anew");
         // one that never rests is written once more all the same, and then holds nothing up

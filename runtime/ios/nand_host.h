@@ -14,9 +14,11 @@
 //    platform/save_file.h), and one the game keeps open and goes on writing to every few seconds
 //    (Settle);
 //  - a deleted file stays on the PC until the game has made it anew and closed it, or has left the
-//    NAND alone for a second. Many games save by deleting their file and writing it again;
+//    NAND alone for five seconds and isn't in the middle of another new file. Many games save by
+//    deleting their file and writing it again. When the program ends before that, the file stays;
 //  - a file the game has made anew over an older one stays off the PC until the game closes it, or
-//    has kept it open for half a minute. When the program ends before that, the older one stays;
+//    has kept it open for half a minute and it is no shorter. When the program ends before that, the
+//    older one stays;
 //  - a renamed file is renamed on the PC as well, so that takes no space on a full disk.
 // A file that can't be written (a full disk, another program has it open) is kept here, the game
 // reads it back from here, and it is tried again; the player is told. One that was only kept from
@@ -101,6 +103,7 @@ private:
         u64 changedAt = 0;        // the first change since it was last written
         bool writtenOpen = false; // written at least once while the game kept it open
         bool lastWritten = false; // ... and once more because the program ends
+        u64 begunAt = 0;          // a new file that was put on the PC before the game had closed it: when
         bool replaced = false;    // another file has its name now: what is still written goes nowhere
     };
     struct Handle
@@ -121,7 +124,8 @@ private:
         u64 retryWait = 0;        // writing it failed: the next try's wait (0: it hasn't failed)
         u64 retryAt = 0;
         bool triedAtEnd = false;
-        bool over = false;        // made anew by the game while an older file is still on the PC
+        bool over = false;        // made anew by the game while an older file is still on the PC,
+        u64 overSize = 0;         // which has this size
         // Renamed to this name (a Key), which couldn't be written yet: the PC's file under the old
         // name may be the only one with these contents, so it stays until that is done
         std::string after;
@@ -147,7 +151,8 @@ private:
     std::vector<std::string> NamesIn(const std::string& nandPath) const;
     void CountTree(const std::string& nandPath, u64& clusters, u64& inodes) const;
     bool InUse(const std::string& nandPath) const;     // it, or a file below it, is open
-    void MarkDeleted(const std::string& nandPath);     // it and everything below it
+    // it and everything below it. forget: also what was kept beside a file that isn't on the PC
+    void MarkDeleted(const std::string& nandPath, bool forget = true);
     // the entry that has to be written before the PC's file at `key` may be changed (Pending::after)
     const Pending* WaitsFor(const std::string& key) const;
     // what is open at this name or below it keeps its contents, but isn't that file any more
