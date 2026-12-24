@@ -136,8 +136,18 @@ int main(int argc, char** argv)
         printf("%s: %s; what it started: %s\n", name, ReadLine(dir / name).c_str(), ReadLine(dir / (std::string(name) + "2")).c_str());
     };
     run("low", ChildPriority::Low);
-    CHECK(Lower(mine, ReadLine(dir / "low")));
-    CHECK(Lower(mine, ReadLine(dir / "low2")));
+    // (Windows: a test queue may hold everything it runs below normal, this program too: a job object's limit, which
+    // SetPriorityClass above can't lift. Then low and normal look the same, and only the rest can be checked.)
+    bool held = false;
+#ifdef _WIN32
+    held = mine != "normal";
+#endif
+    if (held) printf("NOT CHECKED: this program is held at \"%s\", so whether a build is lower can't be seen here\n", mine.c_str());
+    else
+    {
+        CHECK(Lower(mine, ReadLine(dir / "low")));
+        CHECK(Lower(mine, ReadLine(dir / "low2")));
+    }
     CHECK(Priority() == mine);
     run("normal", ChildPriority::Normal);
     CHECK(ReadLine(dir / "normal") == mine);
