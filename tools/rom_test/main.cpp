@@ -472,6 +472,22 @@ int main()
             CHECK(!Rom_Copy(large, hub / "copy.bin", "NDS00000000", nullptr, nullptr, error) && error.find("changed") != std::string::npos);
             std::atomic<bool> stop{ true };
             CHECK(!Rom_Copy(large, hub / "copy.bin", want, nullptr, &stop, error) && error == "canceled");
+            // read through once: asked again it answers without reading (nothing is counted), and a changed file is read again
+            std::atomic<uint64_t> read{ 0 };
+            CHECK(Rom_Read(large, ds, error, nullptr, &read) && ds.id == want && read == 0);
+            std::fstream(large, std::ios::binary | std::ios::in | std::ios::out).seekp(65 << 20).put(1);
+            fs::last_write_time(large, fs::last_write_time(large) + std::chrono::seconds(5));
+            CHECK(!Rom_Read(large, ds, error, nullptr, &read, &stop) && error == "canceled" && ds.id.empty());
+            read = 0;
+            CHECK(Rom_Read(large, ds, error, nullptr, &read) && ds.id != want && read == whole.size());
+            // "Check all game files" reads the file even where the quick look knows it already (the byte changed above, with the old time)
+            fs::last_write_time(to2 / kRetroGameFile, time + std::chrono::seconds(5));
+            VerifyProgress verify;
+            CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Ok && Install_FullCheck(to2, verify, problem2) == DataStatus::Corrupt);
+            CHECK(verify.done == whole.size() && verify.total == whole.size());
+            VerifyProgress halted;
+            halted.cancel = true;
+            CHECK(Install_FullCheck(to2, halted, problem2) == DataStatus::Ok && halted.done == 0);
             // the real limit, and another console's, said as such (and nothing of the file is read)
             fs::resize_file(large, (512ull << 20) + 1, ec);
             CHECK(!ec && !Rom_Read(large, ds, error) && error == "this file has 513 MB, and no Nintendo DS game is larger than 512 MB");
