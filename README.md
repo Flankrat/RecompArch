@@ -685,6 +685,7 @@ Details for every core, and how to add a game, are in
 | `core_ps2` (new, hidden until finished) | PS2 (Emotion Engine, vector units) | RecompArch's own recompiler, runtime library `recomparch_ps2` beside the program | `tools/ps2/`, `runtime/ps2/` |
 | `core_ws` (new, hidden until finished) | WonderSwan, WonderSwan Color (V30MZ) | RecompArch's own recompiler, on the picture and sound chips of [MesenCE](https://github.com/nesdev-org/MesenCE), runtime library `recomparch_ws` | `tools/ws/`, `tools/v30mz/`, `runtime/retro_mesen/ws_*` |
 | `core_pce` (new, hidden until finished) | TurboGrafx-16 / PC Engine, SuperGrafx (HuC6280) | RecompArch's own recompiler, on the picture chips and sound chip of [MesenCE](https://github.com/nesdev-org/MesenCE), runtime library `recomparch_pce` | `tools/pce/`, `tools/huc6280/`, `runtime/retro_mesen/pce_*` |
+| `core_ps3` (new, hidden until finished) | PS3 (the main processor; no SPUs yet) | RecompArch's own recompiler and its own version of the console's system, runtime library `recomparch_ps3` | `tools/ps3/`, `runtime/ps3/` |
 
 Every core talks to the hub through one small plain-C interface, `runtime/family/family.h`. The
 consoles that are still in progress have their own folders under `runtime/` and `tools/`, and the

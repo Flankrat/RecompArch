@@ -66,7 +66,9 @@ bool IsGameFile(const fs::path& p)
     if (Rom_IsFile(p)) return true;   // (a small console's game)
     std::string name = ToUtf8(p.filename());
     std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return (char)std::tolower(c); });
-    return name == "default.xex" || name == "default.xbe";
+    if (name == "default.xex" || name == "default.xbe") return true;
+    // a commercial PlayStation 3 game's program or package: listed, so that the player reads why it can't be played (Rom_Instead)
+    return (name == "eboot.bin" || ext == ".pkg") && !Rom_Instead(p).empty();
 }
 
 // What a file was found to be, by path, with the size and time it had then

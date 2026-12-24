@@ -41,4 +41,5 @@ inline const LibraryConsole kLibraryConsole_ps3 = {
     .files = "ELF",
     .noSystemFiles = "None needed: RecompArch has its own version of the console's system.",
     .settings = kPs3Settings, .settingCount = uint32_t(std::size(kPs3Settings)),
+    .insteadAnywhere = true, // (a disc or a program is known by its first bytes, whatever the file is called)
 };

@@ -44,6 +44,7 @@ recomp_library_console(dc dreamcast.cmake recomparch_dreamcast runtime/dreamcast
 recomp_library_console(ps2 ps2.cmake recomparch_ps2 runtime/ps2/ps2_console.h)
 recomp_library_console(ws ws.cmake recomparch_ws runtime/retro_mesen/ws_console.h)
 recomp_library_console(pce pce.cmake recomparch_pce runtime/retro_mesen/pce_console.h)
+recomp_library_console(ps3 ps3.cmake recomparch_ps3 runtime/ps3/ps3_console.h)
 
 # (a made-up one, for tests: tools/library_console_test. Never in a package)
 option(RECOMP_MADEUP_CONSOLE "Also build a made-up console, to test consoles whose family is a library" OFF)

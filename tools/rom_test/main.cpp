@@ -588,6 +588,44 @@ int main()
         }
     }
 
+    // ---- a PlayStation 3 program (where this program has the console): ELF, 64 bits, big end first, an executable for PowerPC
+    if (LibraryConsole_Find("ps3"))
+    {
+        std::vector<uint8_t> elf(0x200);
+        std::memcpy(&elf[0], "\x7F" "ELF\x02\x02\x01", 7);
+        elf[17] = 2, elf[19] = 21;
+        RomInfo ps3;
+        const fs::path game = Put(hub / "files" / "Own Stars (World).elf", elf);
+        CHECK(Rom_IsFile(game) && Rom_Read(game, ps3, error) && ps3.title == "Own Stars");
+        CHECK(ps3.console && !std::strcmp(ps3.console->console, "ps3") && !std::strcmp(ps3.console->core, "core_ps3") && !std::strcmp(ps3.console->library, "recomparch_ps3"));
+        CHECK(ps3.id.size() == 11 && ps3.id.compare(0, 3, "PS3") == 0 && RomConsole_OfId(ps3.id) == ps3.console);
+        const struct { int at; uint8_t value; } others_elf[] = { { 4, 1 }, { 5, 1 }, { 17, 1 }, { 19, 20 }, { 19, 62 }, { 18, 1 }, { 0, 'S' } }; // 32 bits; little end first; a library; other processors
+        for (const auto& o : others_elf)
+        {
+            std::vector<uint8_t> file = elf;
+            file[size_t(o.at)] = o.value;
+            CHECK(!Rom_Read(Put(hub / "files" / "other.elf", file), ps3, error) || std::strcmp(ps3.console->console, "ps3"));
+        }
+        CHECK(!Rom_Read(Put(hub / "files" / "cut.elf", std::vector<uint8_t>(elf.begin(), elf.begin() + 40)), ps3, error));
+        // what can't be played says what it is, whatever it is called
+        std::vector<uint8_t> locked(0x300), wrapped, package(0x300), disc(0x1000);
+        std::memcpy(&locked[0], "SCE\0\0\0\0\x02\0\x1C", 10);
+        wrapped = locked, wrapped[8] = 0x80;
+        std::memcpy(&package[0], "\x7FPKG\x80\0\0\x01", 8), std::memcpy(&disc[0x800], "PlayStation3", 12);
+        const struct { const char* name; const std::vector<uint8_t>& file; const char* says; } forms[] = {
+            { "EBOOT.BIN", locked, "locked PlayStation 3 program" }, { "a.self", wrapped, "wrapping" }, { "b.pkg", package, "package" }, { "c.iso", disc, "PlayStation 3 disc" } };
+        for (const auto& f : forms)
+        {
+            const fs::path file = Put(hub / "files" / f.name, f.file);
+            CHECK(!Rom_IsFile(file) && Install_GameId(file).empty());
+            CHECK(Install_OpenError(file).find(f.says) != std::string::npos);
+            CHECK(Install_Run(file, hub / "games" / "Ps3" / "game" / "x", progress, error, true) == InstallResult::OpenFailed && error.find(f.says) != std::string::npos);
+        }
+        locked[7] = 3, package[7] = 2;   // (the PS Vita's programs, and packages for the PSP and the Vita)
+        CHECK(Rom_Instead(Put(hub / "files" / "eboot.bin", locked)).empty() && Rom_Instead(Put(hub / "files" / "d.pkg", package)).empty());
+        CHECK(Rom_Instead(game).empty() && Rom_Instead(plain).empty() && Rom_Instead(hub / "files" / "none.iso").empty());
+    }
+
     // ---- the check, and what a reinstall must not do
     std::string problem;
     CHECK(Install_QuickCheck(to, problem) == DataStatus::Ok);
