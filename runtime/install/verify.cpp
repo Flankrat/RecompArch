@@ -171,8 +171,15 @@ DataStatus Install_QuickCheck(const fs::path& data, std::string& problem)
 
 DataStatus Install_FullCheck(const fs::path& data, VerifyProgress& progress, std::string& problem)
 {
-    // a small console's game: its one file, read through whatever the quick check knows about it
-    if (const std::string id = Release_InstalledId(data); Rom_IsId(id) && RomSet_MainOf(data).empty())
+    // a small console's disc or game folder: its own list of files
+    if (!RomSet_MainOf(data).empty())
+    {
+        const DataStatus there = Install_QuickCheck(data, problem);
+        if (there != DataStatus::Ok) return there;
+        return RomSet_FullCheck(data, progress.done, progress.total, progress.cancel, problem) ? DataStatus::Ok : DataStatus::Corrupt;
+    }
+    // its one-file games: that file, read through whatever the quick check knows about it
+    if (const std::string id = Release_InstalledId(data); Rom_IsId(id))
     {
         std::error_code ec;
         const uint64_t size = fs::file_size(data / kRetroGameFile, ec);
@@ -187,9 +194,6 @@ DataStatus Install_FullCheck(const fs::path& data, VerifyProgress& progress, std
     // the quick check first: nothing to hash if it already failed
     DataStatus quick = Install_QuickCheck(data, problem);
     if (quick != DataStatus::Ok) return quick;
-    // (a small console's disc or game folder: its own list of files. A one-file game was read whole just now)
-    if (!RomSet_MainOf(data).empty())
-        return RomSet_FullCheck(data, progress.done, progress.total, progress.cancel, problem) ? DataStatus::Ok : DataStatus::Corrupt;
     const GameRelease* rel = InstalledRelease(data, problem);
     if (!rel) return DataStatus::Corrupt;
     std::span<const KnownFile> files(rel->files, rel->fileCount);

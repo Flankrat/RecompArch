@@ -56,6 +56,7 @@ struct InstallProgress
     std::atomic<bool> cancel{ false };    // set by the caller to stop the install
     InstallAnswers answers;               // set by the caller before the install
     InstallQuestion question;             // after an install that failed: what the player can add (then install again with the answer)
+    std::string note;                     // once it ended with Ok: what the player should know all the same (whole sentences), or ""
 };
 
 enum class InstallResult

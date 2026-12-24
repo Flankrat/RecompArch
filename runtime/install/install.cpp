@@ -355,6 +355,7 @@ InstallResult InstallRom(const fs::path& file, fs::path& dest, InstallProgress& 
         if (!chosen.titleName.empty()) rom.title = chosen.titleName;
     }
     const bool one = !locked && set.files.empty();
+    progress.note = set.note;
     // (a reinstall: the game there has its own saves and code, which another game's file mustn't get)
     if (const std::string there = Utf8(dest.filename()); Rom_IsId(there) && there != rom.id)
     {

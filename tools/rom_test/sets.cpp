@@ -212,6 +212,30 @@ static void Saturn(const fs::path& hub)
         CHECK(Install_Run(cue, to, progress, error, true) == InstallResult::Canceled && !fs::exists(to) && !fs::exists(to.string() + ".partial"));
     }
 
+    // another disc under the same list: read again, not taken from memory
+    {
+        const Data other = Iso(header("RING RACE", "CD-1/1", 0x06004000), "SEGA SEGASATURN", "", { { "0RACE.BIN;1", make_discs::User(77) } }, 210);
+        const fs::path list = Put(files / "s" / "Swap.cue", Sheet("Swap.bin")), track = Put(files / "s" / "Swap.bin", Whole(one));
+        CHECK(Install_GameId(list) == id);
+        Put(track, Whole(other));
+        CHECK(!Install_GameId(list).empty() && Install_GameId(list) != id);
+        const Installed swapped = Install(hub, list);
+        CHECK(swapped.result == InstallResult::Ok && Release_InstalledId(swapped.to) != id && Get(swapped.to / kRomProgramFile) != program);
+        // the marker's main file is only followed inside the install
+        const Data marker = Get(swapped.to / kReleaseMarker);
+        std::string text(marker.begin(), marker.end());
+        const size_t at = text.find("main image/");
+        CHECK(at != std::string::npos && !RomSet_MainOf(swapped.to).empty());
+        for (const char* away : { "main ../../../outside.bin", "main image/../../x.bin", "main /outside.bin" })
+        {
+            std::string changed_marker = text;
+            changed_marker.replace(at, changed_marker.find('\n', at) - at, away);
+            Put(swapped.to / kReleaseMarker, changed_marker);
+            CHECK(RomSet_MainOf(swapped.to).empty() && Install_QuickCheck(swapped.to, problem) != DataStatus::Ok);
+        }
+        fs::remove_all(swapped.to.parent_path().parent_path());
+    }
+
     // two discs of one game, beside each other or in folders of their own: one game, whichever is picked
     for (const bool apart : { false, true })
     {
@@ -220,16 +244,22 @@ static void Saturn(const fs::path& hub)
         const Data d2 = Iso(header("LONG WAY", "CD-2/2", 0x06004000), "SEGA SEGASATURN", "", { { "1.BIN;1", make_discs::User(2) } });
         const fs::path f1 = at / (apart ? "Long Way (Disc 1)/disc.iso" : "Long Way (Disc 1).iso"), f2 = at / (apart ? "Long Way (Disc 2)/disc.iso" : "Long Way (Disc 2).iso");
         Put(f2, d2);
-        const std::string alone = Install_GameId(f2);
+        CHECK(Install_GameId(f2).empty() && Install_OpenError(f2).find("this is disc 2 of 2: put disc 1 beside it") != std::string::npos);
         Put(f1, d1);
-        Put(at / "Long Way (Disc 3).iso", one);   // (another game under such a name stays out)
-        CHECK(!Install_GameId(f1).empty() && Install_GameId(f1) == Install_GameId(f2) && Install_GameId(f1) != alone);
+        Put(at / "Long Way (Disc 3).iso", one);   // (other games under such a name stay out: a single disc, and another set's disc 2)
+        Put(at / "Long Way (Disc 22).iso", Iso(header("SHORT WAY", "CD-2/2", 0x06004000), "SEGA SEGASATURN", "", { { "1.BIN;1", make_discs::User(3) } }));
+        CHECK(!Install_GameId(f1).empty() && Install_GameId(f1) == Install_GameId(f2));
         const Installed both = Install(hub, f2);
         CHECK(both.result == InstallResult::Ok && Get(both.to / "image" / "1" / f1.filename()) == d1 && Get(both.to / "image" / "2" / f2.filename()) == d2);
         CHECK(Rom_MainFile(both.to) == both.to / "image" / "1" / f1.filename());
         const Data list = Get(both.to / "disc" / "discs.txt");
         CHECK(std::string(list.begin(), list.end()) == "image/1/" + f1.filename().string() + "\nimage/2/" + f2.filename().string() + "\n");
         CHECK(Install_QuickCheck(both.to, problem) == DataStatus::Ok);
+        fs::remove_all(both.to.parent_path().parent_path());
+        // disc 2 isn't there: installed, and the player is told
+        fs::remove(f2);
+        InstallProgress alone;
+        CHECK(Install_Run(f1, both.to, alone, error, true) == InstallResult::Ok && alone.note.find("(missing: 2)") != std::string::npos);
         fs::remove_all(both.to.parent_path().parent_path());
     }
 
@@ -268,6 +298,10 @@ static void Saturn(const fs::path& hub)
     std::memcpy(mega.data(), "SEGADISCSYSTEM", 14);
     Put(files / "e" / "Mega.bin", Whole(Iso(mega, "MEGA_CD", "", { { "A.BIN;1", code } })));
     CHECK(says(Put(files / "e" / "Mega.cue", Sheet("Mega.bin")), "Mega-CD"));
+    std::memcpy(mega.data(), "SEGA SEGAKATANA SEGA ENTERPRISES", 32);
+    Put(files / "e" / "Dream.bin", Whole(Iso(mega, "", "", { { "A.BIN;1", code } })));
+    CHECK(!LibraryConsole_Find("dreamcast") ? says(Put(files / "e" / "Dream.cue", Sheet("Dream.bin")), "a Dreamcast disc") : true);
+    CHECK(Rom_Instead(Put(files / "e" / "track03.bin", mega)).find("Mega-CD") == std::string::npos);
     Put(files / "e" / "Films.bin", Whole(Iso(Data(2048), "LINUX", "", { { "A.BIN;1", code } })));
     CHECK(says(Put(files / "e" / "Films.cue", Sheet("Films.bin")), "not a game of a console"));
     Data broken = Packed(Whole(one));
@@ -311,7 +345,23 @@ static void MadeUp(const fs::path& hub)
     CHECK(Install_QuickCheck(folder.to, problem) == DataStatus::Ok);
     fs::remove(folder.to / "folder" / "DATA" / "one.dat");
     CHECK(Install_QuickCheck(folder.to, problem) == DataStatus::Corrupt && problem.find("one.dat is missing") != std::string::npos);
+    // (what the system leaves in folders changes nothing; a link is refused, because its file would be missing in the install)
     const std::string before = rom.id;
+    Put(main.parent_path() / "DATA" / "Thumbs.db", make_discs::User(4));
+    Put(main.parent_path() / ".DS_Store", make_discs::User(4));
+    CHECK(Rom_Read(main, rom, error) && rom.id == before);
+    std::error_code link;
+    fs::create_symlink(fs::absolute(iso), main.parent_path() / "DATA" / "linked.dat", link);
+    if (!link)   // (Windows lets few users make one)
+    {
+        CHECK(!Rom_Read(main, rom, error) && error.find("a link to another place (linked.dat)") != std::string::npos);
+        fs::remove(main.parent_path() / "DATA" / "linked.dat");
+        fs::rename(main, files / "real.madeup");
+        fs::create_symlink(fs::absolute(files / "real.madeup"), main, link);
+        CHECK(!Rom_Read(main, rom, error) && error.find("a link to another place (MAIN.madeup)") != std::string::npos);
+        fs::remove(main);
+        fs::rename(files / "real.madeup", main);
+    }
     Put(main.parent_path() / "DATA" / "one.dat", Data(5));
     CHECK(Rom_Read(main, rom, error) && rom.id != before);
     // not from a folder that holds other things too
