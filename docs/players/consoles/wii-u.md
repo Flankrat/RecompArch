@@ -30,15 +30,15 @@ console's SD card is a folder in there too.
 
 **Good to know**
 
-* The console shows two pictures. **Picture** under **Picture** chooses between the television and the
+* The settings named here are this console's own: right-click the game, **Properties**, **Settings**, under
+  **Wii U only**.
+* The console shows two pictures. **Picture** chooses between the television and the
   GamePad. With the GamePad's, a click on it touches its screen.
 * You need a graphics card with Vulkan.
-* If a program is slow and your processor has many cores, try **Processor cores** under **Console** set to
+* If a program is slow and your processor has many cores, try **Processor cores** set to
   **At the same time**. Set it back if something goes wrong.
 * Encrypted titles, disc images, `.wuhb` and `.wua` files aren't installed. The hub says why.
-* If RecompArch offers **Build it again** after you have played, it found more of the game's code. The
-  game plays without it too.
-* If something looks wrong, turn off **Use the compiled code** under **Console** and try the same place
+* If something looks wrong, turn off **Use the compiled code** and try the same place
   again. Tell us in your report whether that helped.
 * Mods and RetroAchievements aren't available for Wii U games.
 

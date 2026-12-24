@@ -30,14 +30,16 @@ into `save_backups` in the game's folder and keeps the newest five.
 
 **Good to know**
 
+* The settings named here are this console's own: right-click the game, **Properties**, **Settings**, under
+  **SNES only**.
 * Many SNES cartridges have an extra chip inside. RecompArch has the Super FX and the SA-1 so
-  far. A game with another one isn't installed, and the hub names the chip.
+  far. A game with another one isn't installed, and the hub says why.
 * The mouse, the Super Scope and adapters for more than two players don't work yet.
-* **Show the picture's edges** under **Picture** shows all 239 lines the console can draw. Most games
+* **Show the picture's edges** shows all 239 lines the console can draw. Most games
   only fill 224, so you get black bars. It is off at first.
 * If RecompArch offers **Build it again** after you have played, it found more of the game's code. The
   game plays without it too.
-* If something looks wrong, turn off **Use the compiled code** under **Console** and try the same place
+* If something looks wrong, turn off **Use the compiled code** and try the same place
   again. Tell us in your report whether that helped.
 * Mods and RetroAchievements aren't available for SNES games.
 

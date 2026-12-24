@@ -29,14 +29,16 @@ into `save_backups` in the game's folder and keeps the newest five.
 
 **Good to know**
 
-* **Colours like the real screen** under **Picture** gives the softer, darker colours of the real
+* The settings named here are this console's own: right-click the game, **Properties**, **Settings**, under
+  **Game Boy Advance only**.
+* **Colours like the real screen** gives the softer, darker colours of the real
   console. It is off at first.
 * The link cable, the e-Reader and games with a tilt or light sensor don't work yet.
 * This page is about playing Game Boy Advance games by themselves. A Game Boy Advance linked to a
   GameCube game is in the [GameCube guide](gamecube.md), and that one does need a BIOS file.
 * If RecompArch offers **Build it again** after you have played, it found more of the game's code. The
   game plays without it too.
-* If something looks wrong, turn off **Use the compiled code** under **Console** and try the same place
+* If something looks wrong, turn off **Use the compiled code** and try the same place
   again. Tell us in your report whether that helped.
 * Mods and RetroAchievements aren't available for Game Boy Advance games.
 

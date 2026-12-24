@@ -29,14 +29,16 @@ into `save_backups` in the game's folder and keeps the newest five.
 
 **Good to know**
 
-* You see one eye's picture at first, which looks right on any screen. **3D picture** under **Picture**
+* The settings named here are this console's own: right-click the game, **Properties**, **Settings**, under
+  **Virtual Boy only**.
+* You see one eye's picture at first, which looks right on any screen. **3D picture**
   can also show both side by side, for 3D televisions and headsets, or in red and cyan for paper
   glasses (red on the left).
 * The real console only shows red. **Colour** changes it to grey, which is easier on the eyes.
 * Files of the programming language Visual Basic also end in `.vb`. RecompArch leaves those alone.
 * If RecompArch offers **Build it again** after you have played, it found more of the game's code. The
   game plays without it too.
-* If something looks wrong, turn off **Use the compiled code** under **Console** and try the same place
+* If something looks wrong, turn off **Use the compiled code** and try the same place
   again. Tell us in your report whether that helped.
 * Mods and RetroAchievements aren't available for Virtual Boy games.
 

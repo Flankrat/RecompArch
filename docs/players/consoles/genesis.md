@@ -27,14 +27,16 @@ into `save_backups` in the game's folder and keeps the newest five.
 
 **Good to know**
 
+* The settings named here are this console's own: right-click the game, **Properties**, **Settings**, under
+  **Genesis only**.
 * A few early games get confused by the six-button controller. If the buttons act strangely, set
-  **Controllers** under **Console** to **Three buttons**.
-* **Console** on the same tab chooses between Genesis, Japanese and European Mega Drive. European
+  **Controllers** to **Three buttons**.
+* **Console** chooses between Genesis, Japanese and European Mega Drive. European
   consoles are slower, and many games change their language or name with it.
 * Sega CD, 32X and Pico games can't be played. Copies in the old `.smd` form aren't recognised.
 * If RecompArch offers **Build it again** after you have played, it found more of the game's code. The
   game plays without it too.
-* If something looks wrong, turn off **Use the compiled code** under **Console** and try the same place
+* If something looks wrong, turn off **Use the compiled code** and try the same place
   again. Tell us in your report whether that helped.
 * Mods and RetroAchievements aren't available for Genesis games.
 

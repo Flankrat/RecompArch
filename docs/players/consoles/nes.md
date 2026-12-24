@@ -28,14 +28,16 @@ into `save_backups` in the game's folder and keeps the newest five.
 
 **Good to know**
 
+* The settings named here are this console's own: right-click the game, **Properties**, **Settings**, under
+  **NES only**.
 * NES cartridges had many different boards inside. RecompArch knows the common ones and a good number of
   rare ones. A game on another board installs, but says so when you press **Play** and doesn't start.
-* **Show the picture's edges** under **Picture** shows the first and last lines, which televisions hid.
+* **Show the picture's edges** shows the first and last lines, which televisions hid.
   Many games leave flicker there, so it is off.
 * Famicom Disk System games, light gun games and arcade (VS. System) versions don't work yet.
 * If RecompArch offers **Build it again** after you have played, it found more of the game's code. The
   game plays without it too.
-* If something looks wrong, turn off **Use the compiled code** under **Console** and try the same place
+* If something looks wrong, turn off **Use the compiled code** and try the same place
   again. Tell us in your report whether that helped.
 * Mods and RetroAchievements aren't available for NES games.
 

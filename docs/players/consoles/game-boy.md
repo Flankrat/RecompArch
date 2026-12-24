@@ -27,14 +27,16 @@ into `save_backups` in the game's folder and keeps the newest five.
 
 **Good to know**
 
-* **Colours of original Game Boy games** under **Picture** picks the four shades: grey, a green screen
+* The settings named here are this console's own: right-click the game, **Properties**, **Settings**, under
+  **Game Boy only**.
+* **Colours of original Game Boy games** picks the four shades: grey, a green screen
   and a few more.
 * **Colours like the real screen** gives Game Boy Color games the softer colours of the real console.
   Turn it off for stronger ones.
-* **Console** under **Console** chooses which Game Boy runs the game. Automatic is right for nearly all.
+* **Console** chooses which Game Boy runs the game. Automatic is right for nearly all.
 * If RecompArch offers **Build it again** after you have played, it found more of the game's code. The
   game plays without it too.
-* If something looks wrong, turn off **Use the compiled code** under **Console** and try the same place
+* If something looks wrong, turn off **Use the compiled code** and try the same place
   again. Tell us in your report whether that helped.
 * The link cable doesn't work yet.
 * Mods and RetroAchievements aren't available for Game Boy games.

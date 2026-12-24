@@ -30,11 +30,13 @@ folder**). Every program has a card of its own. The second slot is empty.
 
 **Good to know**
 
-* **Console** under **Console** chooses between American/Japanese and European timing. Automatic follows
+* The settings named here are this console's own: right-click the game, **Properties**, **Settings**, under
+  **PlayStation only**.
+* **Console** chooses between American/Japanese and European timing. Automatic follows
   the program. European consoles are slower.
 * If RecompArch offers **Build it again** after you have played, it found more of the game's code. The
   game plays without it too.
-* If something looks wrong, turn off **Use the compiled code** under **Console** and try the same place
+* If something looks wrong, turn off **Use the compiled code** and try the same place
   again. Tell us in your report whether that helped.
 * Mods and RetroAchievements aren't available for PlayStation games.
 
