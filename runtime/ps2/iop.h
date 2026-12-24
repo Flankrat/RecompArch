@@ -60,6 +60,7 @@ public:
     bool Receive(uint32_t address, const void* data, uint32_t size, bool call);
     std::deque<std::vector<uint32_t>> to_main;                // packets for the main processor, in order
     uint32_t main_packets = 0;                                // where it wants them (0: it doesn't listen yet)
+    bool flooded = false;                                     // more calls came than can be kept: the program calls without end and never takes an answer
     static constexpr uint32_t PACKETS = 0x1000;               // where it sends its own
 
     void HalfPicture(); // 60 times a second of the console's time: the pads' state goes to the program, the sound that is due comes out
@@ -101,6 +102,7 @@ private:
     void Pads(Args& a);
     void Cards(uint32_t function, Args& a);
     int32_t LoadModule(const std::string& name);
+    bool TooManyModules();
     int32_t Brought(const ps2::Module& m, const std::string& from);
     void Finish(const uint32_t* w, Args& a); // a call's answer goes back (w: its packet)
     void Sound();
