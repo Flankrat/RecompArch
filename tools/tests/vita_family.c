@@ -141,7 +141,7 @@ __attribute__((used)) void start(void)
             sceIoClose(f);
             sceClibPrintf("held %d %u\n", look > 0, n);
         }
-        if (fresh & 0x40 && !(buttons & 1)) save_slowly("ux0:data/once.bin", n, 0, fresh & 0x4000 ? 180 : 0), sceClibPrintf("saved %u\n", n);             /* down: one save that takes its time (with cross: three seconds) */
+        if (fresh & 0x40 && !(buttons & 1)) sceClibPrintf("begins %u\n", n), save_slowly("ux0:data/once.bin", n, 0, fresh & 0x4000 ? 180 : 0), sceClibPrintf("saved %u\n", n);             /* down: one save that takes its time (with cross: three seconds) */
         if ((buttons & 0x41) == 0x41)                                                                         /* with select: those without a pause */
         {
             save_slowly("ux0:data/slow.bin", n, 0, 0);

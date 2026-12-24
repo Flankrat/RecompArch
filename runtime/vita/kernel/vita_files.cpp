@@ -184,7 +184,7 @@ void Changed(K& k, Unfinished* way, bool adds = false)
     const uint64_t now = k.Cycles();
     if (!way) return (void)(k.Sys().filesChanged = now);
     if (!adds) way->grows = false;
-    way->changed = true, way->changedAt = now;
+    way->changed = true, way->changedAt = now, way->flushed = false;
     way->lasting = way->lasting || now > way->openedAt + LongOpen(*way);
     if (!way->lasting) k.Sys().filesChanged = now;
 }
@@ -202,11 +202,25 @@ void Lost(K::System& sys, const std::string& why)
 {
     if (!std::exchange(sys.lostTold, true) && sys.lost) sys.lost(why);
 }
-// A closed copy goes where it belongs. False: the PC doesn't let it now
-bool Settle(K::System& sys, const Unfinished& way)
+// The program's own handle on a copy is closed. What it wrote is brought to the disk before that: afterwards somebody else (a virus scanner) may have the copy
+// open and let nobody write
+bool CloseHost(FILE* f, bool writes, Unfinished* way)
+{
+    const bool flushed = !writes || SaveFile_Flush(f), closed = !std::fclose(f);
+    if (way && writes) way->flushed = flushed && closed, way->failed = way->failed || !way->flushed;
+    return flushed && closed;
+}
+// A closed copy goes where it belongs. False: the PC doesn't let it now. Then it stays, and is tried again
+bool Settle(K::System& sys, Unfinished& way)
 {
     std::error_code error;
-    const bool whole = !way.failed && (way.gone || !way.changed || way.tries || BringToDisk(way.copy));
+    if (!way.gone && way.changed && !way.failed && !way.flushed)
+    {
+        const std::error_code why = save_file_detail::FlushClosed(save_file_detail::Long(way.copy), 0);
+        if (save_file_detail::Busy(why)) return false;          // (somebody reads it: that says nothing about the disk)
+        way.flushed = !why, way.failed = (bool)why;
+    }
+    const bool whole = !way.failed;
     if (!way.gone && !whole) Lost(sys, "It couldn't be written completely (is the disk full?). The one from before stays.");
     if (way.gone || !way.changed || (!whole && fs::exists(way.target, error)))       // (what couldn't be written whole doesn't replace an older whole one)
     {
@@ -241,8 +255,6 @@ std::shared_ptr<Unfinished> MakeCopy(K& k, const Place& at, bool begin)
     way->openedAt = way->changedAt = way->placedAt = k.Cycles();
     way->grows = begin || !fs::exists(at.path, error);
     if (begin && !fs::copy_file(at.Now(), way->copy, fs::copy_options::overwrite_existing, error)) return nullptr;
-    if (FILE* const f = begin ? nullptr : SaveFile_Open(way->copy, "wb")) std::fclose(f);
-    else if (!begin) return nullptr;
     way->changed = !begin;
     sys.unfinished.push_back(way);
     return way;
@@ -288,9 +300,17 @@ uint32_t Open(K& k, C& c)
         if (empty || at.way || fs::file_size(at.path, error) <= kTooLongToCopy)
             if (!(way = MakeCopy(k, at, !empty))) return at.Nothing() ? kNoFile : kNoAccess;
     }
-    FILE* const f = SaveFile_Open(way ? way->copy : at.Now(), !write ? "rb" : empty ? "w+b" : "r+b");
+    FILE* f = SaveFile_Open(way ? way->copy : at.Now(), !write ? "rb" : empty ? "w+b" : "r+b");
+#ifdef _WIN32
+    for (int i = 0; !f && errno == EACCES && !at.Nothing() && i < 50; i++)      // (somebody looks at it and lets nobody write, or read, for a moment)
+        Sleep(20), f = SaveFile_Open(way ? way->copy : at.Now(), !write ? "rb" : empty ? "w+b" : "r+b");
+#endif
     if (way) way->open++, way->tries = 0;
-    if (!f) return LetGo(sys, way), at.Nothing() ? kNoFile : kNoAccess;
+    if (!f)
+    {
+        if (way && way->open == 1) way->gone = true;        // (made just now, for nothing)
+        return LetGo(sys, way), at.Nothing() ? kNoFile : kNoAccess;
+    }
     if (write && empty) Changed(k, way.get(), way && way->grows && way->open == 1);
     std::setvbuf(f, nullptr, _IONBF, 0);
     sys.files[sys.nextFile] = {f, false, (flags & kAppend) != 0, !write || flags & kRead, write, 0, way};
@@ -306,7 +326,8 @@ uint32_t Close(K& k, C& c)
     File* f = FileOf(k, c.r[0]);
     if (!f) return kBadFile;
     uint32_t error = f->error;
-    if (f->host && std::fclose(f->host) && !error) error = WhatWentWrong();
+    errno = 0;
+    if (f->host && !CloseHost(f->host, f->writes, f->way.get()) && !error) error = WhatWentWrong();
     if (f->writes) k.Sys().filesChanged = k.Cycles();
     LetGo(k.Sys(), f->way);
     k.Sys().files.erase((int)c.r[0]);
@@ -560,7 +581,7 @@ void VitaKernel::System::RecoverFiles()
             {
                 // the program reads the newer one, and each beat tries again to put it in its place
                 auto way = std::make_shared<Unfinished>();
-                way->target = found.save, way->copy = found.file, way->changed = true, way->tries = 1;
+                way->target = found.save, way->copy = found.file, way->changed = way->flushed = true, way->tries = 1;
                 unfinished.push_back(way);
                 Lost(*this, "The newer " + text + " from last time still can't take its place: another program holds the old one. The game gets the newer one.");
             }
@@ -597,7 +618,7 @@ void VitaKernel::System::KeepFiles(uint64_t clock)
 void VitaKernel::System::EndFiles(bool keep)
 {
     for (auto& [id, f] : files)         // (all of them first: on some disks a file can't be replaced while somebody reads it)
-        if (f.host && std::fclose(f.host) && f.way) f.way->failed = true;
+        if (f.host) CloseHost(f.host, f.writes, f.way.get());
     files.clear();
     std::error_code error;
     for (const auto& way : unfinished)

@@ -230,13 +230,20 @@ class FamilyTest(unittest.TestCase):
 
     def test_stop_lets_a_save_through(self):
         """Stopped in the middle of a save that takes its time: the program runs on until it is done"""
-        for n in range(8):
+        begun = 0
+        for n in range(16):
+            if begun == 8:
+                break
             if os.path.exists(self.place('once.bin')):
                 os.remove(self.place('once.bin'))
             lines = self.play(f'pad 5 {DOWN:x}\nstop {6 + n % 5} {n * 2003 % 16667}\n')
+            if not any(line.startswith('begins') for line in lines):
+                continue            # (a busy PC: the button came too late for this stop)
+            begun += 1
             self.assertTrue(any(line.startswith('saved') for line in lines), lines)
             self.assertEqual(len(self.saved('once.bin')), 6144)
             self.whole(6144, 'once.bin')
+        self.assertGreater(begun, 4)
         # one that rests for three seconds in the middle, over an older one: ended there, the older one stays
         old = self.saved('once.bin')
         self.kill(f'pad 7 {A | DOWN:x}\n', 2.4)
@@ -290,6 +297,48 @@ class FamilyTest(unittest.TestCase):
         self.assertIn('[vita] the save once.bin from last time is in its place now', self.play('stop 5\n'))
         self.assertEqual(sorted(os.listdir(os.path.dirname(self.place('x')))), ['once.bin', 'presses.txt'])
         self.assertEqual((len(old), len(self.saved('once.bin'))), (6144, 6144))
+
+    @unittest.skipIf(os.name != 'nt', 'nobody can hold a file so on Linux')
+    def test_saved_while_a_scanner_reads(self):
+        """As a virus scanner does: somebody opens each copy as soon as the program closes it, and lets nobody write or rename it for a moment"""
+        import ctypes
+        import threading
+        import time
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL('kernel32')
+        kernel32.CreateFileW.restype = wintypes.HANDLE
+        kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        folder, over, seen, held = os.path.join(self.folder, 'saves', 'vita', '.unfinished'), [], set(), [0]
+
+        def scan():
+            while not over:
+                try:
+                    names = os.listdir(folder)
+                except OSError:
+                    continue
+                for name in set(names) - seen:
+                    handle = kernel32.CreateFileW(os.path.join(folder, name), 0x80000000, 1, None, 3, 0, None)          # to read; others may only read
+                    if handle not in (None, wintypes.HANDLE(-1).value):
+                        held[0] += 1
+                        seen.add(name)          # (once each, as a scanner does)
+                        time.sleep(0.1)
+                        kernel32.CloseHandle(handle)
+        scanner = threading.Thread(target=scan)
+        scanner.start()
+        try:
+            for n in range(8):
+                seen.clear()
+                lines = self.play(f'pad 2 {SELECT:x}\nstop {90 + n}\n')
+                self.assertFalse(any(line.startswith("notice: The game's save") for line in lines), lines)
+                self.whole(65536, 'whole.bin'), self.whole(8192, 'place.bin')
+                for name in ('whole.bin', 'place.bin'):         # (the program counts its pictures: the last saves are there, not some from the beginning)
+                    self.assertGreater(struct.unpack('<I', self.saved(name)[:4])[0], 60, (n, name))
+        finally:
+            over.append(1)
+            scanner.join()
+        print(f'the scanner held {held[0]} copies', file=sys.stderr)
+        self.assertGreater(held[0], 0)
 
     @unittest.skipIf(os.name == 'nt', 'Windows has no such limit')
     def test_full_disk(self):

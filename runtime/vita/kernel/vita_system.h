@@ -34,6 +34,7 @@ struct VitaKernel::System
         uint64_t openedAt = 0, changedAt = 0, placedAt = 0;     // on the core's clock; placedAt: when it last took its place, else openedAt
         // It has been open for so long (LongOpen) that it isn't a save being written, but a file that stays open: a log, a journal
         bool lasting = false;
+        bool flushed = false;                           // all of it is on the disk itself, not only in the PC's memory
         int tries = 0;                                  // closed, but the PC didn't let it take its place: tried again at each beat
     };
     // The program removed it. It goes from the disk a little later: most programs write it anew at once, and if they are ended before that, the old one stays
