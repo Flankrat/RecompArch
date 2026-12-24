@@ -15,11 +15,13 @@ extern "C"
 #include "ps1/ps1_play.h"
 }
 
+#include <cstdio>
 #include <cstring>
 
 namespace
 {
 constexpr double kClock = 33868800.0;
+Ps1BiosSource s_biosSource = nullptr;
 
 class Ps1Console final : public RetroConsole
 {
@@ -50,6 +52,15 @@ public:
         m_file = m_disc ? m_disc->program : game.file;
         const std::string region = game.Setting("region");
         m_pal = region == "pal" || (region != "ntsc" && (m_disc ? m_disc->european : ps1_play_is_european(m_file.data(), (uint32_t)m_file.size()) != 0));
+        // (the player's own BIOS: for a disc with the console maker's licence text only. A console starts no other, and homebrew
+        // plays with our own version of the system)
+        m_bios.clear();
+        if (std::string said; m_disc && s_biosSource && game.Setting("bios") != "never")
+        {
+            if (m_disc->region.empty()) said = "this disc has no licence text: a BIOS file isn't used for it";
+            else if (!s_biosSource(m_disc->region, m_bios, said) || m_bios.size() != 512 * 1024) m_bios.clear();
+            if (!said.empty()) Tell(RA_LOG_INFO, m_bios.empty() ? said : "starts with " + said);
+        }
         ps1_machine_card_slot(0, true);
         ps1_machine_card_slot(1, game.Setting("card2") == "1");
         m_code = code;
@@ -74,7 +85,8 @@ public:
             if (m_host->log) m_host->log(m_host, RA_LOG_ERROR, "ps1", text);
             if (m_host->notice) m_host->notice(m_host, RA_NOTICE_WARNING, "PlayStation", "The game has stopped: it did something this console can't do.");
         }
-        if (f.width <= 0 || f.height <= 0) return;   // (before the first one)
+        m_pictures++;
+        if (f.width <= 0 || f.height <= 0) return Look(true);   // (before the first one)
         // The console draws narrow and wide pictures over the same width of the screen, so the shape is always 4 : 3.
         const uint32_t width = (uint32_t)f.width, height = (uint32_t)f.height;
         m_pixels.resize((size_t)width * height);
@@ -84,6 +96,7 @@ public:
             for (uint32_t x = 0; x < width; x++) m_pixels[(size_t)y * width + x] = 0xFF000000u | from[x];
         }
         m_picture = { m_pixels.data(), width, height, width, 4.0f / 3.0f };
+        Look(false);
     }
 
     RetroPicture Picture() const override { return m_picture; }
@@ -135,9 +148,36 @@ public:
     }
 
 private:
+    void Tell(RaLogLevel level, const std::string& text)
+    {
+        if (m_host && m_host->log) m_host->log(m_host, level, "ps1", text.c_str());
+    }
+    // How a start went, for the log: 10 seconds, 30 seconds and 2 minutes after it. A game that stays black shows here whether it is
+    // still in the system, whether it reads its disc, and what it waits with. Addresses and numbers only, nothing of a game or a BIOS
+    void Look(bool nothing)
+    {
+        if (m_pictures != 600 && m_pictures != 1800 && m_pictures != 7200) return;
+        uint32_t pc = 0, status = 0, interrupts = 0;
+        uint64_t compiled = 0, interpreted = 0;
+        ps1_play_where(&pc, &status, &interrupts);
+        ps1_play_counts(&compiled, &interpreted);
+        for (size_t i = 0; !nothing && i < m_pixels.size(); i++)
+            if (m_pixels[i] & 0xFFFFFF) break;
+            else nothing = i + 1 == m_pixels.size();
+        const uint32_t at = pc & 0x1FFFFFFF;
+        char text[320];
+        std::snprintf(text, sizeof(text), "after %u pictures: %s, %s, the picture is %s, %llu sectors read, %.0f %% of the time in compiled code; at %08X, status %08X, interrupts %04X of %04X",
+                      m_pictures, m_bios.empty() ? "RecompArch's own system" : "the player's BIOS", at >= 0x1FC00000 ? "the processor is in the BIOS" : at < 0x10000 ? "the processor is in the system's memory" : "the processor is in the program",
+                      nothing ? "black" : "there", (unsigned long long)(Ps1Image_SectorsRead() - m_readBefore), 100.0 * (double)compiled / ((double)m_pictures * m_seconds * kClock), (unsigned)pc, (unsigned)status,
+                      (unsigned)(interrupts >> 16), (unsigned)(interrupts & 0xFFFF));
+        Tell(RA_LOG_INFO, text);
+    }
     bool Start(std::string& error)
     {
-        const char* why = m_disc ? ps1_play_open_disc(&m_disc->reader, m_disc->Region(), m_disc->stack, m_file.data(), (uint32_t)m_file.size(), m_code, m_pal, nullptr)
+        m_pictures = 0;
+        m_readBefore = Ps1Image_SectorsRead();
+        const char* why = !m_bios.empty() ? ps1_play_open_bios(&m_disc->reader, m_disc->Region(), m_bios.data(), m_code, m_pal)
+                        : m_disc ? ps1_play_open_disc(&m_disc->reader, m_disc->Region(), m_disc->stack, m_file.data(), (uint32_t)m_file.size(), m_code, m_pal, nullptr)
                                  : ps1_play_open(m_file.data(), (uint32_t)m_file.size(), m_code, m_pal, nullptr);
         m_open = !why;
         m_seconds = m_pal ? 1 / 50.0 : 1 / 60.0;
@@ -210,6 +250,9 @@ private:
     RetroSound m_sound;
     uint64_t m_mark = 0;
     double m_seconds = 1 / 60.0;
+    std::vector<uint8_t> m_bios;             // the player's own, for this disc; empty: our system
+    uint32_t m_pictures = 0;                 // since the start or the last reset
+    uint64_t m_readBefore = 0;
     bool m_open = false, m_pal = false, m_told = false;
 };
 
@@ -219,4 +262,5 @@ std::unique_ptr<RetroConsole> Make() { return std::make_unique<Ps1Console>(); }
 constexpr RetroFamilyDef kPlayStation = { "ps1", "PlayStation", "core_ps1", kRaPs1Settings, RA_PS1_SETTING_COUNT, Make, true };
 }   // namespace
 
+void Ps1Family_SetBiosSource(Ps1BiosSource source) { s_biosSource = source; }
 const RaFamily* Ps1_Family(uint32_t hostAbi) { return RetroFamily<kPlayStation>(hostAbi); }

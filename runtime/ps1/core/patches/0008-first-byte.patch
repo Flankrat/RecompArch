@@ -1,0 +1,17 @@
+diff --git a/mednafen/psx/frontio.c b/mednafen/psx/frontio.c
+index ab17567..cbe56cc 100644
+--- a/mednafen/psx/frontio.c
++++ b/mednafen/psx/frontio.c
+@@ -789,6 +789,12 @@ static void FrontIO_CheckStartStopPending(FrontIO *self_, int32_t timestamp, boo
+    /* const bool prior_TransmitInProgress = TransmitInProgress; */
+    bool trigger_condition = false;
+ 
++   /* (RecompArch: while a controller or card is selected, a byte comes in with every byte that goes out, whether or not the
++    * receiver is switched on. It only began once the program had read the port, so one that waits for its first byte did so for
++    * ever. A byte that lies there unread stays, as before) */
++   if(self->TransmitPending && (self->Control & 0x3) == 0x3 && !self->ReceiveBufferAvail && !self->ReceiveInProgress)
++      self->ReceivePending = true;
++
+    trigger_condition = (self->ReceivePending && (self->Control & 0x4)) || (self->TransmitPending && (self->Control & 0x1));
+ 
+    if(trigger_condition)

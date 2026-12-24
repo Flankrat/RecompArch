@@ -22,7 +22,7 @@ finding any of those.
 | SNES | A ROM file (SFC, SMC) | None |
 | Virtual Boy | A ROM file (VB) | None |
 | Nintendo DS | A ROM file (NDS) that isn't encrypted | None |
-| PlayStation | A disc image (CUE with its BIN files, CHD, ISO), or a program file (PSEXE, PS-EXE) | None, no BIOS either |
+| PlayStation | A disc image (CUE with its BIN files, CHD, ISO), or a program file (PSEXE, PS-EXE) | A PlayStation BIOS file: most bought games need it. Homebrew needs none |
 
 You only add a key file once per console. RecompArch checks it, keeps a copy, and uses it while it
 installs a game. After that, building and playing the game don't need the key at all.
@@ -133,12 +133,19 @@ Bluetooth, for example) don't work yet.
 
 ### PlayStation
 
-**Homebrew discs work. Bought games may not start yet**: the one tried so far installs, but its screen stays black.
-RecompArch takes disc
-images (`.cue` with its `.bin` files, `.chd`, `.iso`) and programs that come as one `.psexe` or `.ps-exe` file. No BIOS
-is needed: RecompArch has its own version of the console's system. The memory card is kept in the game's `saves/`
+**Homebrew works. Of bought games only one has been tried so far**, for a few minutes, and it can be played; others
+may not start, or may stop on the way. RecompArch takes disc images (`.cue` with its `.bin` files, `.chd`, `.iso`) and programs that come as one `.psexe` or `.ps-exe` file.
+Homebrew needs no BIOS: RecompArch has its own version of the console's system. The memory card is kept in the game's `saves/`
 folder. For a second one, turn on **Memory card in slot 2** in the PlayStation's settings; both cards are then in one
 save file. More in the [PlayStation guide](consoles/playstation.md).
+
+**BIOS file.** Not strictly required, but most bought games don't start without a PlayStation BIOS file (one file of exactly
+512 KB). When you press **Play** on a disc and there is none yet, RecompArch asks for it: **Choose BIOS file...** checks and
+keeps it and then starts the game, **Play without it** tries anyway, and **Don't ask again for this game** turns the
+question off for that game. You can also add it in the **Key files...** window or on the PlayStation's page in Settings. One
+for each region can be added. If the file isn't taken, the message says why: usually it doesn't have the right size.
+RecompArch keeps its copy in the `keys` folder. **Use my BIOS file** in the PlayStation's settings, or in one game's,
+turns it off (**Never**). Homebrew never uses it. This is new and still experimental.
 
 For a game of several discs, put them beside each other with the number in brackets in their names: `Game (Disc 1).cue`,
 `Game (Disc 2).cue`. They are installed together. Changing the disc while a game runs isn't possible yet.

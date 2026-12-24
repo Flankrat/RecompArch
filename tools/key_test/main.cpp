@@ -24,6 +24,7 @@ using Key = std::array<uint8_t, 16>;
 static KeyBytes K(const Key& k) { return KeyBytes(k.begin(), k.end()); }
 
 static int s_failed = 0;
+int PlayerBios_Test(const std::filesystem::path& dir);
 #define CHECK(c) do { bool ok_ = (c); printf("%s %s\n", ok_ ? "PASS" : "FAIL", #c); if (!ok_) s_failed++; } while (0)
 
 // ---- AES-128 encryption (FIPS-197), written plainly: the opposite of what is tested
@@ -418,6 +419,8 @@ int main()
         CHECK(!rm && KeySetup_AnyMissing(x360Row));
         PlayerKey_SetFolder({});
     }
+
+    s_failed += PlayerBios_Test(dir / "bios");   // (bios.cpp)
 
     // 5. speed: a program of a usual size
     {

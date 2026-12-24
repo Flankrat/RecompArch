@@ -3,6 +3,7 @@
 #include "ps1/ps1_image.h"
 #include "ps1/ps1_boot.h"
 
+#include <atomic>
 #include <new>
 
 using namespace ps1_boot;
@@ -10,13 +11,16 @@ using namespace ps1_boot;
 namespace
 {
 // ---- for the core (C)
+std::atomic<uint64_t> s_read{ 0 };   // (the drive reads in a thread of its own)
 DiscSource& Source(void* disc) { return *(DiscSource*)disc; }
-int Raw(void* disc, uint32_t sector, uint8_t* out) { return Source(disc).read_raw(sector, out); }
+int Raw(void* disc, uint32_t sector, uint8_t* out) { return s_read++, Source(disc).read_raw(sector, out); }
 int Mode2(void* disc, uint32_t sector, uint8_t* out) { return Source(disc).read_mode2(sector, out); }
 int UserData(void* disc, uint32_t sector, uint8_t* out) { return Source(disc).read_data(sector, 1, out); }
 int Subcode(void* disc, uint32_t sector, uint8_t* out) { return Source(disc).subcode(sector, out); }
 
 }   // namespace
+
+uint64_t Ps1Image_SectorsRead() { return s_read; }
 
 bool Ps1Image_Recognise(DiscSource& disc)
 {

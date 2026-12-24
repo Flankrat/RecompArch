@@ -37,10 +37,17 @@ typedef struct Ps1DiscReader
 /* Puts it in, between two frames, also while a program runs; NULL opens the lid with nothing in. What was in before is not
  * read any more when this returns. Everything `disc` points to stays until then. 0: it can't be a CD, nothing is in */
 int ps1_machine_disc_put(const Ps1DiscReader* disc, const char* region);
+/* Before a start: the disc lay in the drive when the console was switched on, so the drive doesn't tell the program that its lid was
+ * open (it says that once after a disc was put in, and a program then takes it for a new disc, or for none). ready: it has come up
+ * to speed, too, as the BIOS expects when it asks for the disc */
+void ps1_machine_disc_was_in(bool ready);
 /* 0 while a disc is still coming up to speed (the drive answers a program only after that; a console shows its logo
  * meanwhile, so programs expect a drive that is ready). Run frames until it is, then start the program */
 int ps1_machine_disc_ready(void);
 int ps1_machine_disc_sector(uint32_t sector, uint8_t* data); /* for the console's system: 2048 bytes, read directly. 0: no disc, no such sector, no data */
+/* The player's own BIOS, 512 KB (install/player_bios.h), between ps1_machine_open and the first frame. Without it that memory is empty */
+void ps1_machine_bios(const uint8_t* bios);
+uint32_t ps1_machine_interrupts(void); /* asked for << 16 | wanted, for the log */
 void ps1_machine_close(void);
 void ps1_machine_frame(Ps1Frame* out);
 uint8_t* ps1_machine_ram(void);

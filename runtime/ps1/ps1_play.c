@@ -72,10 +72,33 @@ const char* ps1_play_open_disc(const Ps1DiscReader* disc, const char* region, ui
     MipsState* s = ps1_join_state();
     if (why) return why;
     if (!ps1_machine_disc_put(disc, region)) { ps1_play_close(); return "its disc can't be read"; }
+    ps1_machine_disc_was_in(false);
     if (stack) s->r[29] = s->r[30] = stack;
     begins = word(file + 0x10);
     ps1_join_start(WAIT);
     return NULL;
+}
+const char* ps1_play_open_bios(const Ps1DiscReader* disc, const char* region, const uint8_t* bios, const Ps1Library* library, int pal)
+{
+    uint32_t i;
+    if (!ps1_machine_open(pal != 0)) { ps1_machine_close(); return "there is not enough memory"; }
+    ps1_machine_bios(bios);
+    if (!ps1_join_init(NULL)) { ps1_play_close(); return "there is not enough memory"; }
+    for (i = 0; library && i < library->count; i++)
+        if (!ps1_join_add(library->pieces[i])) { ps1_play_close(); return "there is not enough memory"; }
+    stopped = 0;
+    begins = 0;
+    if (!ps1_machine_disc_put(disc, region)) { ps1_play_close(); return "its disc can't be read"; }
+    ps1_machine_disc_was_in(true);
+    ps1_join_state()->compiled = ps1_join_state()->interpreted = 0;
+    ps1_join_start(0xBFC00000u); /* (where a console's processor starts) */
+    return NULL;
+}
+void ps1_play_where(uint32_t* pc, uint32_t* status, uint32_t* interrupts)
+{
+    *pc = ps1_join_pc();
+    *status = ps1_join_state()->cop0[12];
+    *interrupts = ps1_machine_interrupts();
 }
 int ps1_play_stopped(uint32_t* pc) { *pc = stopped_at; return (int)stopped; }
 void ps1_play_counts(uint64_t* compiled_cycles, uint64_t* interpreted)

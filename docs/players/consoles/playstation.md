@@ -4,13 +4,13 @@
 |---|---|
 | **Works on** | Windows and Linux. Not on Android yet |
 | **Your game as** | A disc image (`.cue` with its `.bin` files, `.chd`, `.iso`), or a program as one file (`.psexe`, `.ps-exe`) |
-| **Key or system file** | None, no BIOS either |
+| **Key or system file** | Homebrew: none. Most bought games need a PlayStation BIOS file |
 | **Building** | Usually under a minute, once |
-| **New games** | Any disc or program can be tried. Homebrew works, bought games may not start yet |
+| **New games** | Any disc or program can be tried. Homebrew works, bought games are hardly tested |
 
 **Homebrew works**, from discs and as single programs: things people wrote for the console themselves.
-**Bought games may not start yet.** One has been tried so far, on Windows: it installs and is built, but its
-screen stays black. This console is new in RecompArch and still experimental. If a game does something odd,
+**Bought games are hardly tested.** One has been tried so far, for a few minutes on Windows, and it can be
+played. Others may not start, or may stop on the way. This console is new in RecompArch and still experimental. If a game does something odd,
 please [send a report](../problems.md).
 
 **Discs.** With a `.cue`, keep its `.bin` files beside it and pick the `.cue`. For a game of several discs, put them
@@ -18,6 +18,9 @@ beside each other with the number in brackets: `Game (Disc 1).cue`, `Game (Disc 
 but **you can't change the disc while a game runs yet**, so such a game can't go past its first disc. RecompArch
 doesn't get round copy protection: a game that looks for its original disc may stop. A homebrew disc without the
 PlayStation's licence text starts, but can't read more files from the disc, just as in a real console.
+
+**BIOS file.** Not strictly required, but most bought games need a PlayStation BIOS file to start. RecompArch asks for it when
+you press **Play** on a disc and there is none yet. [More about it](../setup.md#playstation).
 
 **Controls.** Up to two players, with PC controllers in ports 1 and 2. The four buttons lie where
 they do on the console.
