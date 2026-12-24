@@ -228,7 +228,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   `motion_service.*`); no FRR code is in `cores/`, `family.h` or `recipes/`. Nothing comes from
   the "No Kinect Patch".
 - **[melonDS](https://github.com/melonDS-emu/melonDS)** by Arisotura and the melonDS team
-  (GPL-3.0-or-later): the base of the Nintendo DS support in preparation (not in the program yet).
+  (GPL-3.0-or-later): the base of the Nintendo DS support.
   Its files keep their names, copyright and licence headers; a changed one says so right below its
   header (commit 068ef39). The melonDS team has no part in RecompArch and doesn't support it.
 
