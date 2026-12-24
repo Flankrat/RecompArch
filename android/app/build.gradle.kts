@@ -49,8 +49,9 @@ android {
     // key: its alias in -PrecompKeyAlias, its password in the environment
     // (RECOMP_KEYSTORE_PASSWORD, and RECOMP_KEY_PASSWORD if the key's own differs), never in a
     // file in the repository (tools/package_android.sh reads them from a file next to the
-    // keystore). Without an alias: the old test key (debug-style, password "android"), up to
-    // 0.1.5. Without a keystore: this machine's debug key.
+    // keystore). Without an alias: a keystore with a debug key's usual alias and password. Without a
+    // keystore: this machine's debug key. Every release from 0.1.0 on has the same certificate, however
+    // it was signed, so a new APK installs over any of them.
     val keystore = project.findProperty("recompKeystore") as String?
     val keyAliasName = project.findProperty("recompKeyAlias") as String?
     signingConfigs {
