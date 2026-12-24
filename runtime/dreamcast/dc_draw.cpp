@@ -265,6 +265,9 @@ void Triangle(Canvas& c, const DcBatch& b, const DcVertex* v, const Texture* tex
     };
     const uint32_t mode = b.isp >> 29;
     const bool write_depth = !(b.isp >> 26 & 1);
+    // a surface with one depth has exactly that everywhere: the three weights below don't add up to 1 in the last digit, and
+    // surfaces at the same depth (every 2D picture) would show through each other dot by dot
+    const bool one_depth = v[0].z == v[1].z && v[1].z == v[2].z;
     for (int y = y0; y < y1; y++)
         for (int x = x0; x < x1; x++)
         {
@@ -272,7 +275,7 @@ void Triangle(Canvas& c, const DcBatch& b, const DcVertex* v, const Texture* tex
             if (!everywhere && !(inside(v[0], v[1], px, py) && inside(v[1], v[2], px, py) && inside(v[2], v[0], px, py))) continue;
             const float dx = px - v[0].x, dy = py - v[0].y;
             const float k1 = (dx * by - bx * dy) / area, k2 = (ax * dy - dx * ay) / area, k0 = 1 - k1 - k2;
-            const float z = v[0].z * k0 + v[1].z * k1 + v[2].z * k2;
+            const float z = one_depth ? v[0].z : v[0].z * k0 + v[1].z * k1 + v[2].z * k2;
             float& depth = c.depth[size_t(y) * c.w + x];
             // (see-through surfaces only need to be in front of the solid ones when the chip sorts them)
             if (!everywhere && !(pass == Sorted ? z >= depth : pass == Punch ? Nearer(6, z, depth) : Nearer(mode, z, depth))) continue;
