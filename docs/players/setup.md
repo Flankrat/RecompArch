@@ -133,7 +133,8 @@ Bluetooth, for example) don't work yet.
 
 Only programs for now: homebrew that comes as one `.psexe` or `.ps-exe` file. RecompArch can't install a
 PlayStation disc yet, so bought games don't work. No BIOS is needed: RecompArch has its own version of the
-console's system. The first memory card is kept in the game's `saves/` folder; the second slot is empty.
+console's system. The first memory card is kept in the game's `saves/` folder; the second slot is empty
+unless you turn on **Memory card in slot 2** in the PlayStation's settings. Both cards are then in the same save file.
 
 ## The red and green rows in Settings
 
