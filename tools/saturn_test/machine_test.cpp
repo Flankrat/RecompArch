@@ -39,7 +39,10 @@
 #endif
 
 extern "C" const RaFamily* ra_family_get(uint32_t host_abi);
-namespace saturn_family { bool ShareDue(uint64_t frames); } // (family.cpp: when the log gives the compiled share)
+namespace saturn_family { // (family.cpp)
+bool ShareDue(uint64_t frames); // when the log gives the compiled share
+bool IsDiscFile(const std::filesystem::path& file, uintmax_t size, const std::string& first);
+}
 
 namespace {
 
@@ -564,6 +567,17 @@ void TestShareDue()
         Check(saturn_family::ShareDue(f), "compiled share: said at frame " + std::to_string(f));
 }
 
+void TestDiscOrProgram()
+{
+    const std::string elf = "\x7F" "ELF", sync("\0\xFF\xFF\xFF", 4), code("\xAF\xFE\0\x09", 4);
+    constexpr uintmax_t kLarge = 5u << 20;
+    using saturn_family::IsDiscFile;
+    Check(!IsDiscFile("rom.bin", 4000, elf) && !IsDiscFile("rom.bin", kLarge, elf), "disc or program: an installed program, small and large");
+    Check(!IsDiscFile("rom.bin", 4000, code), "disc or program: plain code");
+    Check(IsDiscFile("game.bin", kLarge, sync) && IsDiscFile("game.IMG", kLarge, "SEGA"), "disc or program: a disc's tracks");
+    Check(IsDiscFile("game.cue", 90, "FILE") && IsDiscFile("game.chd", 90, "MCom") && IsDiscFile("game.iso", 90, "SEGA"), "disc or program: list file, packed, plain");
+}
+
 // The console family's library as the hub uses it, with a stand-in for the hub.
 std::filesystem::path g_folder;
 std::atomic<int> g_pictures{ 0 }, g_sound_frames{ 0 };
@@ -665,6 +679,7 @@ void TestFamily()
 std::mutex g_told_lock;
 std::string g_told;
 std::string g_family_log, g_family_code; // (what the family logged; the library of compiled code it is given)
+bool g_family_interpret = false;         // the setting: no compiled code
 std::string Told() { std::lock_guard<std::mutex> l(g_told_lock); return g_told; }
 
 std::string Bytes(const std::filesystem::path& file)
@@ -687,7 +702,7 @@ template <class F> std::string PlayFamily(const std::vector<uint8_t>& program, F
             std::memcpy(out, s.c_str(), s.size() + 1);
             return RA_OK;
         };
-        h.setting = [](const RaHost*, const char*) -> const char* { return nullptr; };
+        h.setting = [](const RaHost*, const char* key) -> const char* { return g_family_interpret && !std::strcmp(key, "saturn.compiled") ? "0" : nullptr; };
         h.present = [](const RaHost*, const RaFrame*) { g_pictures++; return RA_OK; };
         h.audio_push = [](const RaHost*, const RaAudioBlock*) { return RA_OK; };
         h.pad = [](const RaHost*, uint32_t, RaPad* p) { p->connected = 0; return RA_OK; };
@@ -800,7 +815,26 @@ void TestFamilySaves()
         Same(uint32_t(PlayFamily(idle, at_once).size()), 0, std::string("compiled code that can't be used, ") + name + ": plays");
         Check(g_family_log.find("runs interpreted") != std::string::npos, std::string("compiled code that can't be used, ") + name + ": said in the log: " + g_family_log);
     }
+    // switched off in the settings: not even looked at
+    g_family_interpret = true;
+    Same(uint32_t(PlayFamily(idle, at_once).size()), 0, "compiled code switched off: plays");
+    Check(g_family_log.find("switched off") != std::string::npos && g_family_log.find("can't be used") == std::string::npos, "compiled code switched off: said in the log: " + g_family_log);
+    g_family_interpret = false;
     g_family_code.clear();
+
+    // an ELF file larger than the console's memory (its symbols count too) as the hub installs it, under a disc track's name
+    {
+        std::vector<uint8_t> elf(52 + 32, 0);
+        const auto put16 = [&](size_t at, uint32_t v) { elf[at] = uint8_t(v >> 8); elf[at + 1] = uint8_t(v); };
+        const auto put32 = [&](size_t at, uint32_t v) { put16(at, v >> 16); put16(at + 2, v & 0xFFFF); };
+        std::memcpy(elf.data(), "\x7F" "ELF\x01\x02\x01", 7);
+        put16(16, 2); put16(18, 42); put32(20, 1); put32(24, 0x06004000); put32(28, 52); put16(40, 52); put16(42, 32); put16(44, 1);
+        put32(52, 1); put32(56, 84); put32(60, 0x06004000); put32(64, 0x06004000); put32(68, uint32_t(idle.size())); put32(72, uint32_t(idle.size()));
+        elf.insert(elf.end(), idle.begin(), idle.end());
+        elf.resize(3u << 20);
+        const std::string why_not = PlayFamily(elf, at_once);
+        Check(why_not.empty(), "program file of 3 MB: plays: " + why_not);
+    }
 
     // the cartridge's memory gets the same care
     const fs::path cartridge = g_folder / "cartridge.bcr";
@@ -1086,6 +1120,7 @@ int main(int argc, char** argv)
         TestBackupMemory();
         TestRotationModes();
         TestShareDue();
+        TestDiscOrProgram();
         TestFamily();
         TestFamilySaves();
     }

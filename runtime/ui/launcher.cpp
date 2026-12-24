@@ -220,7 +220,6 @@ struct State
     // Settings > Program > "Key files..."
     bool keyFilesOpen = false;             // ... is to be opened
     bool keyFilesFirst = false;            // ... as the first start's step 1 (Skip/Next, then the welcome window)
-    std::string keyFilesMsg;               // what the last folder scan found
     bool updateOpen = false;               // the update window is to be opened (Help > Check for updates)
     bool updateManual = false;             // ... because the player asked (it then also says "up to date")
     std::string updateError;               // RecompArch-Updater couldn't be started
@@ -2366,7 +2365,7 @@ std::vector<KeySetupRow> KeyFileRows()
 // "Set up RecompArch - key files" (the first start's step 1, before the welcome window) and Settings >
 // Program > "Key files..." (KEYS-UI.md): every key file this program's consoles need, red "Missing key
 // file" / green "Has key file", a button per row that opens the one key prompt (DrawKeyPrompt, which
-// checks and keeps the file), and a folder scan that finds key files by what they hold, not by name.
+// checks and keeps the file). The player picks every file; nothing here looks for key files.
 // Never shows anything of a key; only its name and has / missing.
 void DrawKeyFiles(State& st, bool& play, const std::string& isoPath)
 {
@@ -2375,7 +2374,6 @@ void DrawKeyFiles(State& st, bool& play, const std::string& isoPath)
     {
         ImGui::OpenPopup("###keyfiles");
         st.keyFilesOpen = false;
-        st.keyFilesMsg.clear();
     }
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     // (as wide as the text wants, never wider than the main window)
@@ -2408,7 +2406,6 @@ void DrawKeyFiles(State& st, bool& play, const std::string& isoPath)
     if (st.keyFilesFirst)
         ImGui::TextWrapped("You can skip this and add them later in Settings, or when a game asks for one.");
     ImGui::Spacing();
-    bool added = false;
     if (ImGui::BeginTable("keyrows", 3, ImGuiTableFlags_SizingStretchProp))
     {
         for (size_t i = 0; i < rows.size(); i++)
@@ -2439,37 +2436,6 @@ void DrawKeyFiles(State& st, bool& play, const std::string& isoPath)
         ImGui::EndTable();
     }
     ImGui::Spacing();
-    if (ImGui::Button("Add from a folder..."))
-    {
-        fs::path dir;
-        if (Dialog_PickFolder(dir, "Pick a folder with your key files"))
-        {
-            // every key still missing, tried against every file in the folder by its content
-            std::vector<PlayerKey> keys;
-            for (size_t i = 0; i < rows.size(); i++)
-                if (!have[i]) keys.push_back(rows[i].key);
-            std::vector<KeyBytes> found;
-            KeySetup_ScanFolder(dir, keys, found);
-            std::string error;   // (every failed save's message, one after another: two failures show both)
-            for (size_t i = 0; i < keys.size(); i++)
-            {
-                if (found[i].empty()) continue;
-                std::string one;
-                if (!(keys[i] == PlayerKey::Wii ? WiiKey_Save(found[i], one) : PlayerKey_Save(keys[i], found[i], one)))
-                {
-                    PlayerKey_Wipe(found[i].data(), found[i].size());
-                    found[i].clear();   // (not kept: not reported as found)
-                    error += (error.empty() ? "" : " ") + one;
-                }
-                else added = true;
-            }
-            st.keyFilesMsg = keys.empty() ? "Every key file is in place already." : KeySetup_ScanText(keys, found);
-            if (!error.empty()) st.keyFilesMsg += " " + error;
-            for (KeyBytes& k : found) PlayerKey_Wipe(k.data(), k.size());
-            lookedAt = -1;
-        }
-    }
-    ImGui::SameLine();
     if (ImGui::Button("Open keys folder") && !rows.empty())
     {
         const fs::path dir = PlayerKey_Path(rows[0].key).parent_path();
@@ -2477,11 +2443,10 @@ void DrawKeyFiles(State& st, bool& play, const std::string& isoPath)
         fs::create_directories(dir, ec);   // (it may not be there before the first key)
         Shell_OpenFolder(dir);
     }
-    if (!st.keyFilesMsg.empty()) ImGui::TextWrapped("%s", st.keyFilesMsg.c_str());
     ImGui::PopTextWrapPos();
     ImGui::EndChild();
     ImGui::Separator();
-    bool anyAdded = added;
+    bool anyAdded = false;
     for (char h : have) anyAdded |= h != 0;
     bool close;
     if (st.keyFilesFirst)
@@ -2495,7 +2460,6 @@ void DrawKeyFiles(State& st, bool& play, const std::string& isoPath)
     if (close)
     {
         ImGui::CloseCurrentPopup();
-        st.keyFilesMsg.clear();
         if (st.keyFilesFirst) st.welcomeOpen = true;   // (step 2: the games folder)
         st.keyFilesFirst = false;
         rows.clear();

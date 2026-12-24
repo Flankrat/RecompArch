@@ -50,7 +50,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `Render_FifoPlayField` in `runtime/gx/renderer.cpp` | `VideoCommon/BPStructs.cpp` (display copy with immediate XFB off in the FIFO player), `Core/HW/VideoInterface.cpp` (`FakeVIUpdate`) (commit 44f6a70) | follows: with no VI running in playback, each frame shows the XFB the newest display copy went to, at that copy's size |
   | `tools/regress.py` | [FifoCI](https://github.com/dolphin-emu/fifoci) | idea only: replaying recordings with each build and showing the frames that changed (run locally here; no code from it) |
   | `runtime/gx/renderer.cpp` (texture coordinate scale) | `VideoCommon/PixelShaderManager.cpp` (`SetTexCoordChanged`), `BPMemory.h` (`TCInfo`) | follows: the SU_SSIZE/SU_TSIZE scale per texture coordinate |
-  | `runtime/hw/vi.cpp` | `Core/HW/VideoInterface.cpp` (`Preset`, the register write semantics, `UpdateInterrupts`, `GetXFBAddressTop`, the field half-line counts, `GetTicksPerSample`, `Update`'s interrupt matching) (commit 44f6a70) | ported onto RecompArch's beam worked out from guest time; the file header lists what was adapted |
+  | `runtime/hw/vi.cpp` | `Core/HW/VideoInterface.cpp` (`Preset`, the register write semantics, `UpdateInterrupts`, `GetXFBAddressTop`, `GetXFBAddressBottom`, the field half-line counts, `GetTicksPerSample`, `Update`'s interrupt matching) (commit 44f6a70) | ported onto RecompArch's beam worked out from guest time; the file header lists what was adapted |
   | `runtime/hw/exi.cpp` (IPL device, SRAM) | `Core/HW/EXI/EXI_DeviceIPL.cpp` (byte transfer, chip select, the RTC update), `Core/HW/Sram.cpp` (`sram_dump`, `FixSRAMChecksums`) (commit 44f6a70) | ported; the channel registers around it are RecompArch's own (`EXI_Channel.cpp` as a reference only) |
   | `runtime/hw/hollywood.cpp` | `Core/HW/WII_IPC.cpp` (commit 44f6a70) | ported (IPC control register, Broadway/Starlet flags, GPIO); the file header lists what was adapted |
   | `runtime/hw/mmio.cpp` (PI), `runtime/hw/si.cpp` (registers), `runtime/hw/exi.cpp` (channels) | `Core/HW/ProcessorInterface.cpp`, `Core/HW/SI/SI.cpp`, `Core/HW/EXI/EXI_Channel.cpp` | reference only: register layouts and behaviour, RecompArch's own code |
@@ -627,19 +627,22 @@ the points and the look at the title are RecompArch's own.
 
 The SNES (`runtime/retro_mesen`) runs on the picture chip, memory transfers, timers and sound chip of
 [MesenCE](https://github.com/nesdev-org/MesenCE) (b21adf2, GPL-3.0-or-later, Copyright (C) 2014-2026 Sour, 2026 contributors), and on its Super FX
-(`Core/SNES/Coprocessors/GSU/`, with `BaseCoprocessor.h`) for cartridges that have one: the build downloads the 61
-files listed in `cmake/mesen.cmake`, unchanged. With them come miniz (public domain, unlicense.org) and
+(`Core/SNES/Coprocessors/GSU/`, with `BaseCoprocessor.h`) and its SA-1 (`Core/SNES/Coprocessors/SA1/`, without its `Sa1Cpu`) for cartridges that
+have one: the build downloads the 68 files listed in `cmake/mesen.cmake`, unchanged. With them come miniz (public domain, unlicense.org) and
 magic_enum (MIT, Daniil Goncharov). `snes_machine.cpp` is derived from MesenCE's `Core/SNES/SnesConsole.cpp`, `SnesCpu.cpp`, `Spc.cpp`,
-`SnesControlManager.cpp`, `Input/SnesController.cpp` and, for the Super FX's pages and clock, `BaseCartridge.cpp`; `mesen_rest.h` gives MesenCE's
-names to parts written for RecompArch. The Super FX's wiring in `runtime/snes/snes_cartridge.c` and `tools/snes/cartridge.py` follows the mappings
-of MesenCE's `Gsu.cpp`, and its RAM size and battery rule those of `BaseCartridge.cpp`. The Super FX recompiler (`tools/gsu/emit_blocks.py`,
+`SnesControlManager.cpp`, `Input/SnesController.cpp`, for the Super FX's and SA-1's pages and clock `BaseCartridge.cpp`, and for the SA-1's
+processor (RecompArch's 65816) the accesses, their cost and the state after a reset of `Coprocessors/SA1/Sa1Cpu.cpp` and `SnesCpu.Shared.h`;
+`mesen_rest.h` gives MesenCE's names to parts written for RecompArch. The Super FX's and SA-1's wiring in `runtime/snes/snes_cartridge.c` and
+`tools/snes/cartridge.py` follows the mappings of MesenCE's `Gsu.cpp` and `Sa1.cpp`, and the RAM size and battery rule those of
+`BaseCartridge.cpp`; how the smaller chip of a 1.5 or 3 MB SA-1 program repeats follows [bsnes](https://github.com/bsnes-emu/bsnes)
+(`Bus::mirror`, GPL-3.0-or-later). The Super FX recompiler (`tools/gsu/emit_blocks.py`,
 `runtime/gsu/gsu_blocks.h`) is written for RecompArch from the chip's published description; what each instruction does to the registers, flags
 and clock follows MesenCE's `Gsu.cpp` and `Gsu.Instructions.cpp`, against which the machine test checks it instruction by instruction. MesenCE's
 65816 and SPC700 aren't used, and its two files with data out of the console (the sound chip's table and start-up program) are never downloaded. In their place stand
 `runtime/snes/smooth4.c` and `runtime/snes/snes_boot.c`, written for RecompArch. When the 65816 goes on after WAI follows bsnes and MesenCE. So do the pointers
 of its (d,X) in emulation, and the read its two-cycle instructions make before an interrupt.
 
-### The NES as a whole (in development, `runtime/retro_mesen/`)
+### The NES as a whole (`runtime/retro_mesen/`)
 
 The NES (`nes_machine.h`) runs on the picture chip, sound chip and cartridge boards of [MesenCE](https://github.com/nesdev-org/MesenCE)
 (b21adf2, GPL-3.0-or-later, Copyright (C) 2014-2026 Sour, 2026 contributors): the build downloads the files listed in
@@ -650,8 +653,7 @@ and `nes_left_out.h` give MesenCE's names to parts written for RecompArch. The c
 heights ([NESdev wiki](https://www.nesdev.org/wiki/NTSC_video)). MesenCE's processor and palettes aren't used, and its files with data out of a
 console or a cartridge's chip are never downloaded.
 
-The hub plays NES games through `runtime/retro_mesen/nes_family.cpp` (RecompArch's own, on the family kit of `runtime/retro/`); it
-is hidden until a game has been played through the hub itself (`RECOMP_UNFINISHED_CONSOLES=1` shows it). Next to the program,
+The hub plays NES games through `runtime/retro_mesen/nes_family.cpp` (RecompArch's own, on the family kit of `runtime/retro/`). Next to the program,
 `licenses/` holds MesenCE's licence (`MesenCE-LICENSE.txt`, fetched with its files) and where its source is (`MesenCE-SOURCE.txt`),
 blip_buf's (`blip_buf-LICENSE.txt`, LGPL-2.1: the same library and text as melonDS's `blip-buf/license.txt`) and magic_enum's notice
 (`magic_enum-LICENSE.txt`, kept in `data/licenses/`). miniz is public domain and needs none.
@@ -687,7 +689,7 @@ text comes with the program in `licenses/`. The test programs were written for R
 | `runtime/retro_sega/sega_left_out.c`, `left_out/` | the headers of its Sega CD, 32X, Pico, Copera and other parts | empty stand-ins for functions this build leaves out |
 | `tools/sega_test/expected.inc` | run, not copied | the numbers the test program gets on BlastEm with its own processors |
 
-### MOS 6502 and NES cartridges (in development, `tools/m6502/`, `runtime/m6502/`, `tools/nes/`, `runtime/nes/`)
+### MOS 6502 and NES cartridges (`tools/m6502/`, `runtime/m6502/`, `tools/nes/`, `runtime/nes/`)
 
 Written for RecompArch like the 68000 and the Z80, without code from an emulator; only `recomparch_m6502_test` and
 `recomparch_nes_test` use it yet. What the instructions do follows MOS's programming manual; the order of the bus accesses,

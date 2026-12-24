@@ -2,7 +2,8 @@
 #pragma once
 // Games that are one file: the small consoles' cartridges (Game Boy...), where GameCube, Wii and
 // Xbox games are discs. A console is one row of the table in rom_games.cpp: its names, its file
-// endings and how its games are told from other files. Installing, checking, listing, building and
+// endings and how its games are told from other files; a console whose family is a library beside
+// the program has its row in library_consoles.h. Installing, checking, listing, building and
 // starting such games work the same for all of them, from that row.
 //
 // There is no list of known games: each file the player has is a game of its own, named by its
@@ -55,6 +56,9 @@ struct RomConsole
     // no game of it is larger. Over kRomWhole, `recognise` and the others get the file's own size, but only its first
     // kRomWhole bytes
     uint64_t largest = kRomWhole;
+    // "": its family is in this program. Else the library beside the program that holds it, without its ending
+    // ("recomparch_saturn"; library_consoles.h)
+    const char* library = "";
 };
 // The consoles this program plays (null past the last one). Unfinished ones are left out, so the hub neither offers nor
 // lists them, unless RECOMP_UNFINISHED_CONSOLES=1 is set (for tests and the lanes' own runs)
