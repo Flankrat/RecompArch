@@ -49,6 +49,7 @@ int s_adapterPorts = -1;      // the GameCube adapter's ports with a controller 
 bool s_resetInPlace = false;  // the game can go back to power-on without a new process ("@@hub reset-in-place 1")
 bool s_restartAsked = false;  // the game said its reset failed ("@@hub reset-failed"): HubGame_Poll restarts it
 std::string s_status, s_scan, s_lastEnd, s_refused;
+std::filesystem::path s_forced;   // HubGame_Forced
 bool s_cameraOn = false;      // the game has a webcam open ("@@hub camera 1 <name>"; motion/camera_gate.h)
 std::string s_cameraName;
 
@@ -145,6 +146,7 @@ bool HubGame_Start(const std::filesystem::path& data, std::string& error, const 
     }
     s_data = data;
     s_paused = s_stopping = s_ending = s_ended = s_again = false;
+    s_forcedMs = 0;
     s_lastPollMs = Platform_TickMs();
     s_status.clear();
     s_lastEnd.clear();
@@ -180,6 +182,8 @@ void HubGame_Poll()
         s_cameraOn = false, s_cameraName.clear();   // (its camera closed with it)
         // (a game that was ending may have been ended by force, or have said so and gone: no error)
         s_lastEnd = !s_refused.empty() ? "didn't start" : s_stopping || s_ending || code == 0 ? "stopped" : std::format("ended with code {}", code);
+        // (one that had said "ended" lost nothing: only its process was slow to go)
+        s_forced = s_forcedMs && !s_ended ? s_data : std::filesystem::path();
         FiguresUI_GameEnded();   // (the portal and base went with the game)
         LOG_INFO("hub: the game {}{}{}", s_lastEnd, s_refused.empty() ? "" : ": " + s_refused,
                  code != 0 && (s_refused.empty() ? s_lastEnd == "stopped" : code != 1) ? std::format(" (exit code {})", code) : "");   // (1: RefuseGame's)
@@ -260,8 +264,9 @@ HubPlay HubGame_Play(const std::filesystem::path& chosen, bool ready)
 {
     if (!s_child)
     {
-        const bool waited = !s_playNext.empty();
+        const bool waited = !s_playNext.empty(), other = waited && s_playNext != chosen;
         s_playNext.clear();
+        if (other) return HubPlay::Drop;   // (what the player chose isn't what would start)
         if (!waited || ready) return HubPlay::Start;
         LOG_WARN("hub: Play: {} can't be started any more (it is being built or checked); press Play again then", chosen.string());
         return HubPlay::Drop;
@@ -279,7 +284,8 @@ HubPlay HubGame_Play(const std::filesystem::path& chosen, bool ready)
     return HubPlay::Drop;
 }
 void HubGame_DropPlay() { s_playNext.clear(); }
-bool HubGame_ClosesHub(bool startedForGame, bool showsReport, bool playWaits) { return startedForGame && !showsReport && !playWaits; }
+bool HubGame_PlayWaits() { return !s_playNext.empty(); }
+bool HubGame_ClosesHub(bool startedForGame, bool shows, bool playWaits) { return startedForGame && !shows && !playWaits; }
 
 bool HubGame_Paused() { return s_paused; }
 const std::filesystem::path& HubGame_Data() { return s_data; }
@@ -287,6 +293,8 @@ const std::string& HubGame_StatusLine() { return s_status; }
 const std::string& HubGame_ScanMessage() { return s_scan; }
 const std::string& HubGame_LastEnd() { return s_lastEnd; }
 const std::string& HubGame_Refused() { return s_refused; }
+const std::filesystem::path& HubGame_Forced() { return s_forced; }
+void HubGame_ForcedSeen() { s_forced.clear(); }
 
 bool HubGame_Embedded() { return s_child && !s_embed.empty(); }
 bool HubGame_TakeLeftEmbed() { return std::exchange(s_leftEmbed, false); }
