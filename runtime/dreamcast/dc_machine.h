@@ -23,6 +23,7 @@
 #pragma once
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -166,6 +167,8 @@ struct DcMachine : DcBusHead
     uint64_t interrupts = 0, instructions = 0, native_entries = 0;     // counters for reports
     uint64_t trail = 0;                             // a hash of when, where and why each interrupt came: two runs with the same one did the same
     uint32_t illegal = 0, drawings = 0;             // illegal instructions met, scenes drawn
+    int draw_threads = 0;                           // that draw a picture together; 0: as many as suit this PC. The dots are the same
+    std::shared_ptr<class DcWorkers> workers;       // dc_workers.h; from the first picture on
     size_t most_fragments = 0;                      // see-through dots kept at once, at most
     std::unordered_map<uint32_t, uint32_t> unknown;      // accesses nothing answers, by address
     uint64_t unknown_more = 0;                      // ... and those to further addresses, together

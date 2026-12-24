@@ -25,6 +25,7 @@
 // Built with -DDC_CODE="file" the recompiled code in that file is used too; with -DDC_PROGRAM and the files
 // of tools/dreamcast/program.py, that program. With -DDC_IMAGE (and runtime/disc linked in) --image works.
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <cstdio>
@@ -35,11 +36,13 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <string>
 
 #include "dreamcast/dc_calls.h"
 #include "dreamcast/dc_program.h"
 #include "dreamcast/dc_saves.h"
+#include "dreamcast/dc_workers.h"
 #ifdef DC_CODE
 #include DC_CODE
 #endif
@@ -1281,6 +1284,7 @@ static void CheckManyLayers()
     for (const bool nearest_last : {false, true})
     {
         Scene s;
+        s.m.draw_threads = 1;
         Send(s.m, {0x82000000, 7u << 29, 4u << 29 | 5u << 26 | 2 << 22 | 1 << 20, 0, 0, 0, 0, 0});
         for (uint32_t k = 0; k < LAYERS; k++)
         {
@@ -1301,12 +1305,14 @@ static void CheckManyLayers()
 // column cut across. (CheckManyLayers shows one colour everywhere, so a part in the wrong place goes unseen.)
 static void CheckParts()
 {
+    for (const int threads : {1, 4})
     for (const bool column : {false, true})
     {
         const int size = column ? 1024 : 1280;      // the most the chip draws each way
         const uint32_t layers = DC_FRAGMENT_LIMIT / uint32_t(size) + 60;
         constexpr int WIDE = 20;                    // dots in a stripe of one colour
         Scene s;
+        s.m.draw_threads = threads;
         s.m.Write(0xA05F8068, uint32_t(column ? 0 : size - 1) << 16, 4), s.m.Write(0xA05F806C, uint32_t(column ? size - 1 : 0) << 16, 4);
         s.m.Write(0xA05F804C, column ? 1 : 0x1FF, 4);               // a column: 8 bytes from line to line
         // (along the picture, across it)
@@ -1330,8 +1336,138 @@ static void CheckParts()
         int wrong = 0;
         for (int i = 0; i < size; i++) wrong += Word(s.m, 0xA5200000 + uint32_t(i) * (column ? 8 : 4)) != colour(i / WIDE);
         CHECK(wrong == 0);
-        CHECK(s.m.most_fragments == DC_FRAGMENT_LIMIT);             // it was cut
+        // it was cut. (Four threads share the column's lines, and each has room for its own.)
+        CHECK(threads > 1 && column ? s.m.most_fragments < DC_FRAGMENT_LIMIT / 4 : s.m.most_fragments == DC_FRAGMENT_LIMIT / size_t(threads));
     }
+    {   // one dot with more surfaces than one thread's share: it may have all of the room
+        constexpr uint32_t LAYERS = DC_FRAGMENT_LIMIT / 8 + 1000;
+        Scene s;
+        s.m.draw_threads = 8;
+        s.m.Write(0xA05F8068, 0, 4), s.m.Write(0xA05F806C, 0, 4);
+        Send(s.m, {0x82000000, 7u << 29, 4u << 29 | 5u << 26 | 2 << 22 | 1 << 20, 0, 0, 0, 0, 0});
+        // (a strip that goes round the same three corners)
+        for (uint32_t k = 0; k < LAYERS + 2; k++)
+            Send(s.m, {k == LAYERS + 1 ? 0xF0000000u : 0xE0000000u, F(k % 3 == 2 ? 64.f : 0), F(k % 3 == 1 ? 64.f : 0), F(1), 0, 0, k == LAYERS + 1 ? 0xFF123456 : 0xFFFFFFFF, 0});
+        s.Draw();
+        CHECK(s.m.most_fragments == LAYERS && (s.Dot(0, 0) & 0xFFFFFF) == 0x123456);
+    }
+}
+
+// Which dots a triangle has, against the plain rule asked for each dot: inside all three edges, and of a shared edge the top or the
+// left one. Long thin triangles, corners far away, on dots and between them. And: any number of threads draws the same
+static void CheckDots()
+{
+    uint32_t seed = 12345;
+    const auto random = [&] { return seed = seed * 1664525 + 1013904223, seed >> 8; };
+    const auto place = [&]() -> float {
+        const float r = float(random() & 0xFFFF) / 65536;
+        switch (random() % 8)
+        {
+        case 0: return float(random() % 33);
+        case 1: return float(random() % 33) + 0.5f;
+        case 2: return (r - 0.5f) * 1.9e6f;
+        case 3: return (r - 0.5f) * 1000;
+        case 4: return 16 + r / 1024;
+        default: return r * 40 - 4;
+        }
+    };
+    const auto inside = [](const float* p, const float* q, float turn, float x, float y) {
+        const float ex = (q[0] - p[0]) * turn, ey = (q[1] - p[1]) * turn, side = ex * (y - p[1]) - ey * (x - p[0]);
+        return side > 0 || (side == 0 && (ey < 0 || (ey == 0 && ex > 0)));
+    };
+    const std::unique_ptr<Scene> s[3] = {std::make_unique<Scene>(), std::make_unique<Scene>(), std::make_unique<Scene>()};
+    for (int i = 0; i < 3; i++) s[i]->m.draw_threads = i * 3 + 1, Put(s[i]->m, 0x8C010000, {0xAFFE, 0x0009}), Start(s[i]->m, 0x8C010000);
+    const auto through = [](DcMachine& m) { m.Run(m.now() + DC_CLOCK / 20); };        // (while a picture is drawn, the chip starts no other)
+    int wrong = 0, other = 0, drawn = 0;
+    for (int picture = 0; picture < 300; picture++)
+    {
+        std::vector<uint32_t> want(1024, 0);
+        for (const auto& a : s) a->m.Write(0xA05F8144, 0x80000000, 4);
+        for (uint32_t k = 1; k <= 12; k++)
+        {
+            float v[3][2];
+            for (auto& c : v) c[0] = place(), c[1] = place();
+            for (const auto& a : s)
+            {
+                Send(a->m, {0x80000000, 7u << 29, SOLID, 0, 0, 0, 0, 0});
+                for (int i = 0; i < 3; i++) Send(a->m, {i == 2 ? 0xF0000000u : 0xE0000000u, F(v[i][0]), F(v[i][1]), F(1), 0, 0, 0xFF000000 | k, 0});
+            }
+            const float area = (v[1][0] - v[0][0]) * (v[2][1] - v[0][1]) - (v[2][0] - v[0][0]) * (v[1][1] - v[0][1]), turn = area > 0 ? 1.f : -1.f;
+            for (int i = 0; i < 1024 && (area > 0 || area < 0); i++)
+            {
+                const float x = float(i % 32) + 0.5f, y = float(i / 32) + 0.5f;
+                if (inside(v[0], v[1], turn, x, y) && inside(v[1], v[2], turn, x, y) && inside(v[2], v[0], turn, x, y)) want[size_t(i)] = k, drawn++;
+            }
+        }
+        for (const auto& a : s) a->Draw(), through(a->m);
+        for (int i = 0; i < 1024; i++) wrong += (s[0]->Dot(i % 32, i / 32) & 0xFFFFFF) != want[size_t(i)];
+        for (int i = 1; i < 3; i++) other += s[i]->m.vram != s[0]->m.vram;
+    }
+    CHECK(wrong == 0 && other == 0 && drawn > 100'000);
+
+    // everything at once: textures, see-through surfaces, volumes; and rows that lie over each other in memory
+    for (int picture = 0; picture < 60; picture++)
+    {
+        const uint32_t start = seed;
+        for (const auto& a : s)
+        {
+            seed = start;
+            DcMachine& m = a->m;
+            m.Write(0xA05F8144, 0x80000000, 4), m.Write(0xA05F804C, picture % 5 ? 16 : 5, 4), m.Write(0xA05F8074, picture % 2 ? 0x180 : 0x80, 4);
+            m.Write(0xA05F8098, picture % 7 == 0, 4);
+            for (uint32_t i = 0; i < 4096; i += 4) m.Write(0xA4300000 + i, random() * 257, 4);
+            for (const uint32_t list : {0u, 1u, 2u, 3u, 4u})
+            {
+                for (int k = 0; k < 20; k++)
+                {
+                    float x[3], y[3], z[3];
+                    for (int i = 0; i < 3; i++) x[i] = place(), y[i] = place(), z[i] = 0.1f + float(random() & 255) / 64;
+                    const uint32_t two = random() & 1 ? 0x80 : 0, r = random(), mode = list == 2 ? (r & 7) << 29 | (r >> 3 & 7) << 26 : 1u << 29;
+                    if (list & 1)
+                    {
+                        Send(m, {0x80000000 | list << 24 | (k % 4 == 3 ? 0x40u : 0u), k % 4 == 3 ? (random() % 2 + 1) << 29 : 0u, 0, 0, 0, 0, 0, 0});
+                        Send(m, {0xF0000000, F(x[0]), F(y[0]), F(z[0]), F(x[1]), F(y[1]), F(z[1]), F(x[2])}), Send(m, {F(y[2]), F(z[2]), 0, 0, 0, 0, 0, 0});
+                        continue;
+                    }
+                    Send(m, {0x80000008 | list << 24 | two, 6u << 29, mode | 2 << 22 | (r >> 6 & 3) << 6 | (r >> 8 & 1) << 13 | (r >> 9 & 1) << 20, (r >> 10 & 1) << 26 | (r >> 11 & 3) << 27 | 0x300000 >> 3, 0, 0, 0, 0});
+                    for (int i = 0; i < 3; i++) Send(m, {i == 2 ? 0xF0000000u : 0xE0000000u, F(x[i]), F(y[i]), F(z[i]), F(x[i] / 16), F(y[i] / 16), random() * 257, 0});
+                }
+                Send(m, {0, 0, 0, 0, 0, 0, 0, 0});
+            }
+            m.Write(0xA05F8014, 1, 4), through(m);
+        }
+        for (int i = 1; i < 3; i++) other += s[i]->m.vram != s[0]->m.vram;
+    }
+    CHECK(other == 0 && s[2]->m.drawings == 360);
+    if (std::getenv("DC_DRAW_HASH"))                // (to compare a changed drawing with the one before it)
+    {
+        uint64_t hash = 0xCBF29CE484222325;
+        for (const uint8_t b : s[0]->m.vram) hash = (hash ^ b) * 0x100000001B3;
+        printf("everything at once: %016llx\n", static_cast<unsigned long long>(hash));
+    }
+}
+
+// The threads that draw together: each piece once, whatever their number, and what one of them throws comes out
+static void CheckWorkers()
+{
+    for (const int helpers : {0, 1, 5})
+    {
+        DcWorkers w(helpers);
+        CHECK(w.Threads() == helpers + 1);
+        for (int count = 0; count < 200; count++)
+        {
+            std::vector<std::atomic<int>> done(size_t(count) + 1);
+            w.Run(count, [&](int i) { done[size_t(i)]++; });
+            CHECK(std::count_if(done.begin(), done.end(), [](const std::atomic<int>& n) { return n == 1; }) == count && done[size_t(count)] == 0);
+        }
+        std::atomic<int> ran = 0;
+        std::string said;
+        try { w.Run(20, [&](int i) { ran++; if (i == 7) throw std::runtime_error("seven"); }); }
+        catch (const std::exception& e) { said = e.what(); }
+        CHECK(said == "seven" && ran == 20);
+    }
+    const int own = DcWorkers::Helpers();
+    CHECK(own >= 0 && own <= 7);
 }
 
 // See-through surfaces the chip sorts: at the same depth the one sent later lies on top, and solid ones hide what is behind them
@@ -2345,7 +2481,7 @@ int main(int argc, char** argv)
         if (a == "--check")
         {
             CheckMemory(), CheckLimits(), CheckTransfers(), CheckScanLines(), CheckTimers(), CheckWatchdog(), CheckInterrupts(), CheckTwo(), CheckBeam(), CheckDrawing(), CheckFlags(), CheckVmu(), CheckDisc();
-            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckKeyboard(), CheckLists(), CheckMoreDrawing(), CheckDepths(), CheckShadows(), CheckManyLayers(), CheckParts(), CheckSorted(), CheckSmallerCopies(), CheckOverwrittenCode(), CheckBios(), CheckDmaSeen(), CheckCalls(), CheckSaves(), CheckSound(), CheckSoundModes(), CheckSoundTiming(), CheckSoundL1(), CheckSoundSecondSource();
+            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckKeyboard(), CheckLists(), CheckMoreDrawing(), CheckDepths(), CheckShadows(), CheckManyLayers(), CheckParts(), CheckDots(), CheckWorkers(), CheckSorted(), CheckSmallerCopies(), CheckOverwrittenCode(), CheckBios(), CheckDmaSeen(), CheckCalls(), CheckSaves(), CheckSound(), CheckSoundModes(), CheckSoundTiming(), CheckSoundL1(), CheckSoundSecondSource();
             std::printf("%s\n", bad ? "FAILED" : "all right");
             return bad != 0;
         }

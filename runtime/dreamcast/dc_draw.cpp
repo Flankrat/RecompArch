@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // dc_draw.cpp: draws a scene pixel by pixel into the console's video memory, and shows video memory
-// as a picture. Plain and slow on purpose: it is the reference for faster renderers and gives the same
-// pixels on every machine (nothing but +, -, *, / and comparisons on floats, rounded to nearest).
+// as a picture. It is the reference for renderers on a graphics card and gives the same pixels on every machine (nothing but +, -,
+// *, / and comparisons on floats, rounded to nearest), however many threads share the work: each draws some rows of the picture, and
+// no dot depends on another one.
 //
 // What the chip does per pixel: the nearest opaque or punch-through surface wins; see-through surfaces
 // are then blended over it from back to front, sorted for every pixel (unless the program says it has
@@ -12,9 +13,11 @@
 #pragma STDC FENV_ACCESS ON         // DcDraw switches the PC's rounding and back: no sum may slip out in between
 #endif
 #include <algorithm>
+#include <array>
 #include <cstring>
 
 #include "dreamcast/dc_machine.h"
+#include "dreamcast/dc_workers.h"
 
 namespace
 {
@@ -29,35 +32,57 @@ struct Colour { float a, r, g, b; };
 float Clamp1(float f) { return f > 0 ? (f < 1 ? f : 1) : 0; }
 int ToByte(float f) { return int(Clamp1(f) * 255.0f + 0.5f); }
 
-struct Canvas
+// The picture, for all threads. Each only touches its own rows.
+struct Picture
 {
-    const DcMachine& m;
     int w, h;
     std::vector<Colour> colour;
     std::vector<float> depth;
+    std::vector<int> head, crossed;                 // where a dot's list of Fragment or Crossing begins; -1: it has none
+    std::vector<Colour> inside;                     // solid surfaces: how the dot would look inside a volume, where one crosses it
+};
+struct Area { int x0, y0, x1, y1; };
+// What one thread needs to draw its rows
+struct Canvas
+{
+    const DcMachine& m;
+    const int w;
+    std::vector<Colour>& colour;
+    std::vector<float>& depth;
     struct Fragment { float z; uint32_t order; uint32_t tsp; Colour c; int next; };
     std::vector<Fragment> fragments;
-    std::vector<int> head;
+    std::vector<int>& head;
     // Where the volumes' triangles lie in front of or behind a dot: for each dot a list, the last one sent first
     struct Crossing { float z; uint32_t volume; int next; };
     std::vector<Crossing> crossings;
-    std::vector<int> crossed;                       // empty: this list has no volumes
+    std::vector<int>& crossed;
+    bool volumes = false;                           // this list has some: `crossed` counts
     std::vector<uint8_t> kinds;                     // of each volume: 1 or 2 (dc_ta.h), and 4 when any triangle in front is enough
-    std::vector<Colour> inside;                     // solid surfaces: how the dot would look inside a volume, where one crosses it
-    struct Area { int x0, y0, x1, y1; } area;        // where triangles may draw right now
-    bool full = false;                              // DC_FRAGMENT_LIMIT reached: this area must be done in smaller parts
-    Canvas(const DcMachine& machine, int width, int height)
-        : m(machine), w(width), h(height), colour(size_t(w) * h, Colour{0, 0, 0, 0}), depth(size_t(w) * h, 0.0f), head(size_t(w) * h, -1), area{0, 0, width, height} {}
+    std::vector<Colour>& inside;
+    Area area;                                      // where triangles may draw right now
+    const size_t share;                             // of DC_FRAGMENT_LIMIT, for this thread
+    bool full = false;                              // it is used up: this area must be done in smaller parts
+    Canvas(const DcMachine& machine, Picture& p, const Area& rows, size_t share_)
+        : m(machine), w(p.w), colour(p.colour), depth(p.depth), head(p.head), crossed(p.crossed), inside(p.inside), area(rows), share(share_) {}
+    // (one dot alone may use all of it: then it always fits)
+    size_t limit() const { return (area.x1 - area.x0) * (area.y1 - area.y0) > 1 ? share : DC_FRAGMENT_LIMIT; }
     uint32_t reg(uint32_t at) const { return m.pvr[at / 4]; }
 };
 
 // ---- textures
-uint32_t Spread(uint32_t v)         // bits 0123 to positions 0 2 4 6
-{
-    uint32_t out = 0;
-    for (int i = 0; i < 10; i++) out |= (v >> i & 1) << (2 * i);
+constexpr std::array<uint32_t, 1024> SPREAD = [] {      // bits 0123 to positions 0 2 4 6
+    std::array<uint32_t, 1024> out{};
+    for (uint32_t v = 0; v < 1024; v++)
+        for (int i = 0; i < 10; i++) out[v] |= (v >> i & 1) << (2 * i);
     return out;
-}
+}();
+uint32_t Spread(uint32_t v) { return SPREAD[v & 1023]; }
+// 0 to TOP as 0 to 1
+template <uint32_t TOP> constexpr std::array<float, TOP + 1> PART = [] {
+    std::array<float, TOP + 1> out{};
+    for (uint32_t i = 0; i <= TOP; i++) out[i] = float(i) / float(TOP);
+    return out;
+}();
 // Where a texel lies in a "twiddled" texture: the bits of v and u take turns, v first; what one side
 // has more than the other goes on top
 uint32_t Twiddle(uint32_t u, uint32_t v, uint32_t w, uint32_t h)
@@ -68,17 +93,16 @@ uint32_t Twiddle(uint32_t u, uint32_t v, uint32_t w, uint32_t h)
 }
 Colour From16(uint32_t v, int form)
 {
-    auto f = [](uint32_t x, uint32_t top) { return float(x) / float(top); };
     switch (form)
     {
-    case 0: return {float(v >> 15 & 1), f(v >> 10 & 31, 31), f(v >> 5 & 31, 31), f(v & 31, 31)};
-    case 1: return {1, f(v >> 11 & 31, 31), f(v >> 5 & 63, 63), f(v & 31, 31)};
-    default: return {f(v >> 12 & 15, 15), f(v >> 8 & 15, 15), f(v >> 4 & 15, 15), f(v & 15, 15)};
+    case 0: return {float(v >> 15 & 1), PART<31>[v >> 10 & 31], PART<31>[v >> 5 & 31], PART<31>[v & 31]};
+    case 1: return {1, PART<31>[v >> 11 & 31], PART<63>[v >> 5 & 63], PART<31>[v & 31]};
+    default: return {PART<15>[v >> 12 & 15], PART<15>[v >> 8 & 15], PART<15>[v >> 4 & 15], PART<15>[v & 15]};
     }
 }
 Colour From32(uint32_t v)
 {
-    return {float(v >> 24) / 255.0f, float(v >> 16 & 255) / 255.0f, float(v >> 8 & 255) / 255.0f, float(v & 255) / 255.0f};
+    return {PART<255>[v >> 24], PART<255>[v >> 16 & 255], PART<255>[v >> 8 & 255], PART<255>[v & 255]};
 }
 
 struct Texture
@@ -213,6 +237,10 @@ Colour Shade(const Canvas& c, const DcBatch& b, uint32_t tsp, const Texture* tex
 
 Colour Blend(uint32_t tsp, Colour s, Colour d)
 {
+    // the two that nearly every surface uses, without the choices below: replace, and see-through by the surface's alpha
+    if (tsp >> 26 == (1 << 3 | 0)) return {Clamp1(s.a), Clamp1(s.r), Clamp1(s.g), Clamp1(s.b)};
+    if (const float k = 1 - s.a; tsp >> 26 == (4 << 3 | 5))
+        return {Clamp1(s.a * s.a + d.a * k), Clamp1(s.r * s.a + d.r * k), Clamp1(s.g * s.a + d.g * k), Clamp1(s.b * s.a + d.b * k)};
     auto factor = [&](uint32_t mode, Colour other) -> Colour {
         switch (mode)
         {
@@ -252,7 +280,7 @@ enum Pass { Opaque, Punch, Sorted, InOrder };
 // SetMVS_Mode, core/rend/gles/gldraw.cpp; facts only, no code of it is here.)
 bool Inside(const Canvas& c, size_t dot, float z)
 {
-    int i = c.crossed.empty() ? -1 : c.crossed[dot];
+    int i = c.volumes ? c.crossed[dot] : -1;
     // From the last volume to the first: the first of them, going back, that this depth is inside of decides
     while (i >= 0)
     {
@@ -281,33 +309,68 @@ template <class At> void Dots(const Canvas& c, uint32_t cull, const DcVertex* v,
     }
     const float turn = area > 0 ? 1.0f : -1.0f;
     // a pixel on an edge two triangles share belongs to exactly one of them: the one it is the top or left edge of
-    auto inside = [&](const DcVertex& p, const DcVertex& q, float x, float y) {
+    struct Edge
+    {
+        float x, y, ex, ey, slope;                  // slope: how far the edge goes sideways in one row
+        bool inside(float px, float py) const
+        {
+            const float side = ex * (py - y) - ey * (px - x);
+            return side > 0 || (side == 0 && (ey < 0 || (ey == 0 && ex > 0)));
+        }
+    } edge[3];
+    for (int i = 0; i < 3; i++)
+    {
+        const DcVertex &p = v[i], &q = v[(i + 1) % 3];
         const float ex = (q.x - p.x) * turn, ey = (q.y - p.y) * turn;
-        const float side = ex * (y - p.y) - ey * (x - p.x);
-        return side > 0 || (side == 0 && (ey < 0 || (ey == 0 && ex > 0)));
+        edge[i] = {p.x, p.y, ex, ey, ey < 0 || ey > 0 ? ex / ey : 0};
+    }
+    // Along a row each edge has the triangle on one side of one place, and that stays so when inside() rounds (each of its steps goes
+    // up with x or stays, or goes down or stays). So the place is guessed, and inside() itself moves the guess to the exact dot.
+    auto narrow = [&](const Edge& e, float py, int& from, int& to) {
+        if (from >= to) return;
+        if (!(e.ey < 0 || e.ey > 0)) return void(e.inside(float(from) + 0.5f, py) || (to = from));
+        const float guess = e.x + (py - e.y) * e.slope;
+        int x = guess > float(from) ? guess < float(to) ? int(guess) : to : from;
+        if (e.ey > 0)                               // inside: up to somewhere
+        {
+            while (x > from && !e.inside(float(x - 1) + 0.5f, py)) x--;
+            while (x < to && e.inside(float(x) + 0.5f, py)) x++;
+            to = x;
+        }
+        else                                        // inside: from somewhere on
+        {
+            while (x < to && !e.inside(float(x) + 0.5f, py)) x++;
+            while (x > from && e.inside(float(x - 1) + 0.5f, py)) x--;
+            from = x;
+        }
     };
     // a surface with one depth has exactly that everywhere: the three weights below don't add up to 1 in the last digit, and
     // surfaces at the same depth (every 2D picture) would show through each other dot by dot
     const bool one_depth = v[0].z == v[1].z && v[1].z == v[2].z;
     for (int y = y0; y < y1; y++)
-        for (int x = x0; x < x1; x++)
+    {
+        const float py = float(y) + 0.5f, dy = py - v[0].y;
+        int from = x0, to = x1;
+        for (int i = 0; i < 3 && !everywhere; i++) narrow(edge[i], py, from, to);
+        for (int x = from; x < to; x++)
         {
-            const float px = float(x) + 0.5f, py = float(y) + 0.5f;
-            if (!everywhere && !(inside(v[0], v[1], px, py) && inside(v[1], v[2], px, py) && inside(v[2], v[0], px, py))) continue;
-            const float dx = px - v[0].x, dy = py - v[0].y;
+            const float px = float(x) + 0.5f, dx = px - v[0].x;
             const float k1 = (dx * by - bx * dy) / area, k2 = (ax * dy - dx * ay) / area, k0 = 1 - k1 - k2;
             const float z = one_depth ? v[0].z : v[0].z * k0 + v[1].z * k1 + v[2].z * k2;
             if (!at(size_t(y) * c.w + x, k0, k1, k2, z)) return;
         }
+    }
 }
 
 // The volumes of a list, for c.area: c.crossings
 void Volumes(Canvas& c, const DcScene& scene, int which)
 {
-    c.crossings.clear(), c.kinds.clear(), c.crossed.clear();
-    if (scene.lists[which].empty()) return;
-    c.crossed.assign(size_t(c.w) * c.h, -1);
+    c.crossings.clear(), c.kinds.clear();
+    c.volumes = !scene.lists[which].empty();
+    if (!c.volumes) return;
+    for (int y = c.area.y0; y < c.area.y1; y++) std::fill_n(c.crossed.begin() + ptrdiff_t(y) * c.w + c.area.x0, c.area.x1 - c.area.x0, -1);
     c.kinds.push_back(0);
+    const size_t limit = c.limit();
     for (const DcBatch& b : scene.lists[which])
     {
         const uint32_t kind = b.isp >> 29 & 3;
@@ -316,7 +379,7 @@ void Volumes(Canvas& c, const DcScene& scene, int which)
         const uint32_t volume = uint32_t(c.kinds.size()) - 1;
         for (uint32_t i = 0; i < b.count && !c.full; i += 3)
             Dots(c, b.isp >> 27 & 3, &scene.vertices[b.first + i], false, [&](size_t dot, float, float, float, float z) {
-                if (c.crossings.size() >= DC_FRAGMENT_LIMIT) return c.full = true, false;
+                if (c.crossings.size() >= limit) return c.full = true, false;
                 c.crossings.push_back({z, volume, c.crossed[dot]});
                 c.crossed[dot] = int(c.crossings.size()) - 1;
                 return true;
@@ -330,7 +393,8 @@ void Triangle(Canvas& c, const DcBatch& b, const DcVertex* v, const DcInside* v2
 {
     const uint32_t mode = b.isp >> 29, shadow = c.reg(PVR_SHADOW);
     const bool write_depth = !(b.isp >> 26 & 1), darker = shadow >> 8 & 1;
-    const bool changes = b.shadowed() && !c.crossed.empty() && (darker || b.two_sets());        // can look different inside a volume
+    const bool changes = b.shadowed() && c.volumes && (darker || b.two_sets());        // can look different inside a volume
+    const size_t limit = c.limit();
     Dots(c, b.isp >> 27 & 3, v, everywhere, [&](size_t dot, float k0, float k1, float k2, float z) {
         float& depth = c.depth[dot];
         // (see-through surfaces only need to be in front of the solid ones when the chip sorts them)
@@ -340,13 +404,11 @@ void Triangle(Canvas& c, const DcBatch& b, const DcVertex* v, const DcInside* v2
         const bool flat = !(sum > 0 || sum < 0);
         const float m0 = flat ? k0 : w0 / sum, m1 = flat ? k1 : w1 / sum, m2 = flat ? k2 : w2 / sum;
         const auto shade = [&](const auto* p, uint32_t tsp, const Texture* t) {
-            float base[4], offset[4];
-            for (int i = 0; i < 4; i++)
-            {
-                base[i] = Clamp1(p[0].base[i] * m0 + p[1].base[i] * m1 + p[2].base[i] * m2);
-                offset[i] = Clamp1(p[0].offset[i] * m0 + p[1].offset[i] * m1 + p[2].offset[i] * m2);
-            }
-            return Shade(c, b, tsp, t, base, offset, p[0].u * m0 + p[1].u * m1 + p[2].u * m2, p[0].v * m0 + p[1].v * m1 + p[2].v * m2, z);
+            float base[4], offset[4] = {}, tu = 0, tv = 0;
+            for (int i = 0; i < 4; i++) base[i] = Clamp1(p[0].base[i] * m0 + p[1].base[i] * m1 + p[2].base[i] * m2);
+            for (int i = 0; i < 4 && b.has_offset(); i++) offset[i] = Clamp1(p[0].offset[i] * m0 + p[1].offset[i] * m1 + p[2].offset[i] * m2);
+            if (t) tu = p[0].u * m0 + p[1].u * m1 + p[2].u * m2, tv = p[0].v * m0 + p[1].v * m1 + p[2].v * m2;
+            return Shade(c, b, tsp, t, base, offset, tu, tv, z);
         };
         const auto shade_inside = [&](Colour s) {
             if (!darker) return shade(v2, b.tsp2, tex[1]);
@@ -364,7 +426,7 @@ void Triangle(Canvas& c, const DcBatch& b, const DcVertex* v, const DcInside* v2
         {
             if (changes && Inside(c, dot, z)) s = shade_inside(s), tsp = tsp2;
         }
-        else if (!c.crossed.empty() && c.crossed[dot] >= 0)
+        else if (c.volumes && c.crossed[dot] >= 0)
         {
             Colour& other = c.inside[dot];
             const Colour o = changes ? shade_inside(s) : s;
@@ -372,7 +434,7 @@ void Triangle(Canvas& c, const DcBatch& b, const DcVertex* v, const DcInside* v2
         }
         if (pass == Sorted)
         {
-            if (c.fragments.size() >= DC_FRAGMENT_LIMIT) return c.full = true, false;
+            if (c.fragments.size() >= limit) return c.full = true, false;
             int& first = c.head[dot];
             c.fragments.push_back({z, uint32_t(c.fragments.size()), tsp, s, first});
             first = int(c.fragments.size()) - 1;
@@ -395,17 +457,13 @@ uint32_t To16(const Colour& c, int form, uint32_t k)
     default: return (a >= (k >> 8 & 0xFF) ? 0x8000u : 0) | (r >> 3) << 10 | (g >> 3) << 5 | b >> 3;
     }
 }
-} // namespace
 
-void DcDraw(DcMachine& m)
+// Some rows of the picture: `whole`. Returns the most see-through dots that were kept at once
+size_t DrawRows(const DcMachine& m, const DcScene& scene, Picture& picture, const Area& whole, size_t share)
 {
-    const uint64_t host = sh4_host_fpu_enter(0);    // the PC may be in the program's rounding mode
     auto reg = [&](uint32_t at) { return m.pvr[at / 4]; };
-    DcScene scene;
-    m.ta.Take(reg(PVR_PARAM_BASE) & 0xF00000, scene);
-    const int x1 = int(reg(PVR_CLIP_X) >> 16 & 0x7FF), y1 = int(reg(PVR_CLIP_Y) >> 16 & 0x3FF);
-    const int x0 = int(reg(PVR_CLIP_X) & 0x7FF), y0 = int(reg(PVR_CLIP_Y) & 0x3FF);
-    Canvas c(m, std::min(x1, 1279) + 1, std::min(y1, 1023) + 1);
+    Canvas c(m, picture, whole, share);
+    size_t most_fragments = 0;
 
     // the background: three corners somewhere in the list memory
     const auto background = [&] {
@@ -457,19 +515,18 @@ void DcDraw(DcMachine& m)
     // picture is done in one go when its dots fit, else in halves, and those in halves again. Nothing is left out: the dots don't
     // depend on each other, and one dot alone always fits (a list has room for a million triangles).
     static_assert(DC_FRAGMENT_LIMIT > (32u << 20) / 32);
-    const Canvas::Area whole = c.area;
     const auto in_parts = [&](auto collect, auto finish) {      // collect: may find that the area is too large (c.full)
-        std::vector<Canvas::Area> todo{whole};
+        std::vector<Area> todo{whole};
         while (!todo.empty())
         {
-            const Canvas::Area a = c.area = todo.back();
+            const Area a = c.area = todo.back();
             todo.pop_back();
             c.full = false;
             collect();
             const int wide = a.x1 - a.x0, high = a.y1 - a.y0;
             if (c.full && wide * high > 1)
             {
-                Canvas::Area p = a, q = a;
+                Area p = a, q = a;
                 if (high > 1) p.y1 = q.y0 = a.y0 + high / 2;
                 else p.x1 = q.x0 = a.x0 + wide / 2;
                 todo.push_back(p), todo.push_back(q);
@@ -480,8 +537,7 @@ void DcDraw(DcMachine& m)
         }
         c.area = whole;
     };
-    in_parts([&] { Volumes(c, scene, DC_LIST_OPAQUE_VOLUME); }, [&](const Canvas::Area& a) {
-        if (!c.crossed.empty()) c.inside.resize(c.colour.size());
+    in_parts([&] { Volumes(c, scene, DC_LIST_OPAQUE_VOLUME); }, [&](const Area& a) {
         background();
         list(DC_LIST_OPAQUE, Opaque);
         list(DC_LIST_PUNCH, Punch);
@@ -496,8 +552,8 @@ void DcDraw(DcMachine& m)
         c.fragments.clear();
         for (int y = c.area.y0; y < c.area.y1; y++) std::fill_n(c.head.begin() + ptrdiff_t(y) * c.w + c.area.x0, c.area.x1 - c.area.x0, -1);
         list(DC_LIST_TRANSLUCENT, Sorted);
-        m.most_fragments = std::max(m.most_fragments, c.fragments.size());
-    }, [&](const Canvas::Area& a) {
+        most_fragments = std::max(most_fragments, c.fragments.size());
+    }, [&](const Area& a) {
         if (sorted_already) return list(DC_LIST_TRANSLUCENT, InOrder);
         for (int y = a.y0; y < a.y1; y++)
             for (int x = a.x0; x < a.x1; x++)
@@ -514,6 +570,35 @@ void DcDraw(DcMachine& m)
             }
     });
 
+    return most_fragments;
+}
+} // namespace
+
+void DcDraw(DcMachine& m)
+{
+    const uint64_t host = sh4_host_fpu_enter(0);    // the PC may be in the program's rounding mode
+    auto reg = [&](uint32_t at) { return m.pvr[at / 4]; };
+    DcScene scene;
+    m.ta.Take(reg(PVR_PARAM_BASE) & 0xF00000, scene);
+    const int x1 = int(reg(PVR_CLIP_X) >> 16 & 0x7FF), y1 = int(reg(PVR_CLIP_Y) >> 16 & 0x3FF);
+    const int x0 = int(reg(PVR_CLIP_X) & 0x7FF), y0 = int(reg(PVR_CLIP_Y) & 0x3FF);
+    const int w = std::min(x1, 1279) + 1, h = std::min(y1, 1023) + 1;
+    const size_t dots = size_t(w) * h;
+    const bool dark = !scene.lists[DC_LIST_OPAQUE_VOLUME].empty(), volumes = dark || !scene.lists[DC_LIST_TRANSLUCENT_VOLUME].empty();
+    Picture c{w, h, std::vector<Colour>(dots), std::vector<float>(dots), std::vector<int>(dots, -1), std::vector<int>(volumes ? dots : 0, -1), std::vector<Colour>(dark ? dots : 0)};
+
+    if (const int helpers = m.draw_threads > 0 ? m.draw_threads - 1 : DcWorkers::Helpers(); !m.workers || (m.draw_threads > 0 && m.workers->Threads() != helpers + 1))
+        m.workers = std::make_shared<DcWorkers>(helpers);
+    // twice as many pieces as threads: a crowded one doesn't keep all others waiting
+    const int threads = m.workers->Threads(), pieces = threads > 1 ? std::min(threads * 2, h) : 1;
+    std::vector<size_t> most(size_t(pieces), 0);
+    m.workers->Run(pieces, [&](int i) {
+        const uint64_t mode = sh4_host_fpu_enter(0);
+        most[size_t(i)] = DrawRows(m, scene, c, Area{0, h * i / pieces, w, h * (i + 1) / pieces}, DC_FRAGMENT_LIMIT / size_t(threads));
+        sh4_host_fpu_leave(mode);
+    });
+    for (const size_t n : most) m.most_fragments = std::max(m.most_fragments, n);
+
     // into video memory, in the form the program asked for
     const uint32_t control = reg(PVR_FB_W_CTRL), start = reg(PVR_FB_W_START), stride = (reg(PVR_FB_W_STRIDE) & 0x1FF) * 8;
     const int form = int(control & 7);
@@ -521,15 +606,25 @@ void DcDraw(DcMachine& m)
     auto put = [&](uint32_t at, uint32_t v, uint32_t bytes) {
         for (uint32_t i = 0; i < bytes; i++) m.vram[to_texture ? (at + i) & 0x7FFFFF : DcVram32(at + i)] = uint8_t(v >> i * 8);
     };
-    for (int y = y0; y < c.h; y++)
-        for (int x = x0; x < c.w; x++)
-        {
-            const Colour& p = c.colour[size_t(y) * c.w + x];
-            const uint32_t bytes = form < 4 ? 2 : form == 4 ? 3 : 4;
-            const uint32_t at = (start & 0xFFFFFC) + uint32_t(y) * stride + uint32_t(x) * bytes;
-            if (form < 4) put(at, To16(p, form, control >> 8 & 0xFFFF), 2);
-            else put(at, uint32_t(ToByte(p.a)) << 24 | uint32_t(ToByte(p.r)) << 16 | uint32_t(ToByte(p.g)) << 8 | uint32_t(ToByte(p.b)), bytes);
-        }
+    const uint32_t bytes = form < 4 ? 2 : form == 4 ? 3 : 4;
+    const auto rows = [&](int from, int to) {
+        for (int y = std::max(from, y0); y < to; y++)
+            for (int x = x0; x < c.w; x++)
+            {
+                const Colour& p = c.colour[size_t(y) * c.w + x];
+                const uint32_t at = (start & 0xFFFFFC) + uint32_t(y) * stride + uint32_t(x) * bytes;
+                if (form < 4) put(at, To16(p, form, control >> 8 & 0xFFFF), 2);
+                else put(at, uint32_t(ToByte(p.a)) << 24 | uint32_t(ToByte(p.r)) << 16 | uint32_t(ToByte(p.g)) << 8 | uint32_t(ToByte(p.b)), bytes);
+            }
+    };
+    // (rows that lie over each other in memory go one after the other: the last one stays)
+    if (uint64_t(w) * bytes <= stride && uint64_t(h) * stride <= 8u << 20)
+        m.workers->Run(pieces, [&](int i) {
+            const uint64_t mode = sh4_host_fpu_enter(0);
+            rows(h * i / pieces, h * (i + 1) / pieces);
+            sh4_host_fpu_leave(mode);
+        });
+    else rows(0, h);
     sh4_host_fpu_leave(host);
 }
 
