@@ -9,7 +9,6 @@
 #include <cstring>
 #include <filesystem>
 #include <mutex>
-#include <set>
 #include <system_error>
 #include <thread>
 
@@ -404,45 +403,9 @@ static bool hold()
 #endif
 }
 
-static std::set<unsigned> g_open;       // files open for writing
-static int g_quiet = 1000;              // pictures since one was opened, written or closed
-
-void file_opened(unsigned handle)
-{
-	std::lock_guard<std::recursive_mutex> guard(g_lock);
-	g_open.insert(handle);
-	g_quiet = 0;
-}
-
-void file_written(unsigned handle)
-{
-	std::lock_guard<std::recursive_mutex> guard(g_lock);
-	if (g_open.count(handle)) g_quiet = 0;
-}
-
-void file_closed(unsigned handle)
-{
-	std::lock_guard<std::recursive_mutex> guard(g_lock);
-	if (g_open.erase(handle)) g_quiet = 0;
-}
-
-void tick()
-{
-	std::lock_guard<std::recursive_mutex> guard(g_lock);
-	if (g_quiet < 1000) g_quiet++;
-}
-
-bool writing()
-{
-	std::lock_guard<std::recursive_mutex> guard(g_lock);
-	return g_quiet < (g_open.empty() ? 6 : 30);
-}
-
 Stick open_stick(const std::string &folder)
 {
 	std::lock_guard<std::recursive_mutex> guard(g_lock);
-	g_open.clear();
-	g_quiet = 1000;
 	let_go();
 	g_stick = from_utf8(folder);
 	if (!hold())

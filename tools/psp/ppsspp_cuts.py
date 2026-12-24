@@ -224,18 +224,33 @@ CUTS = [
 \tif (folder.exists && pspFileSystem.RmDir(dirname))
 """),
     ('Core/FileSystems/DirectoryFileSystem.cpp', '\tbool retValue = File::Rename(fullFrom, fullToPath);', '\tbool', """\t// RecompArch: a file that is there already isn't replaced
-\tif (File::Exists(fullToPath))
+\tif (File::Exists(fullToPath) || psp_files::busy(fullToPath.ToString()) || psp_files::busy(fullFrom.ToString()))
 \t\treturn SCE_KERNEL_ERROR_ERRNO_FILE_ALREADY_EXISTS;
 \tbool retValue = File::Rename(fullFrom, fullToPath);
 """),
     # --- what a program is told about a file is the same on every PC (families/psp/file_facts.h)
-    ('Core/FileSystems/DirectoryFileSystem.cpp', '#include "Core/FileSystems/DirectoryFileSystem.h"', '#include', '#include "Core/FileSystems/DirectoryFileSystem.h"\n#include "file_facts.h"\n#include "save_files.h"\n'),
+    ('Core/FileSystems/DirectoryFileSystem.cpp', '#include "Core/FileSystems/DirectoryFileSystem.h"', '#include', '#include "Core/FileSystems/DirectoryFileSystem.h"\n#include "file_facts.h"\n#include "open_files.h"\n'),
     ('Core/FileSystems/DirectoryFileSystem.cpp', '\tx.type = info.isDirectory ?', '\tx.type =', '\tsame_on_every_pc(info);\n\tx.type = info.isDirectory ? FILETYPE_DIRECTORY : FILETYPE_NORMAL;\n'),
     ('Core/FileSystems/DirectoryFileSystem.cpp', '\t\tPSPFileInfo entry;', '\t\tPSPFileInfo', '\t\tsame_on_every_pc(file);\n\t\tPSPFileInfo entry;\n'),
-    # --- a file the game is writing when the player stops is finished first (families/psp/save_files.h)
-    ('Core/FileSystems/DirectoryFileSystem.cpp', '\t\tentries[newHandle] = entry;', '\t\tentries[newHandle]', '\t\tentries[newHandle] = entry;\n\t\tif (access & FILEACCESS_WRITE) psp_saves::file_opened(newHandle);     // RecompArch\n'),
-    ('Core/FileSystems/DirectoryFileSystem.cpp', '\t\tsize_t bytesWritten = iter->second.hFile.Write(pointer,size);', '\t\tsize_t bytesWritten', '\t\tpsp_saves::file_written(handle);     // RecompArch\n\t\tsize_t bytesWritten = iter->second.hFile.Write(pointer,size);\n'),
-    ('Core/FileSystems/DirectoryFileSystem.cpp', '\t\thAlloc->FreeHandle(handle);', '\t\thAlloc->FreeHandle', '\t\tpsp_saves::file_closed(handle);     // RecompArch\n\t\thAlloc->FreeHandle(handle);\n'),
+    # --- a file that a game writes anew lies beside the old one until it is closed (families/psp/open_files.h)
+    ('Core/FileSystems/DirectoryFileSystem.cpp', '\tbool success = entry.hFile.Open(basePath, filename,', '\tbool success', """\t// RecompArch: families/psp/open_files.h
+\tif ((flags & FileSystemFlags::CASE_SENSITIVE) && (access & FILEACCESS_WRITE))
+\t\tFixPathCase(basePath, filename, FPC_PATH_MUST_EXIST);
+\tconst std::string itself = GetLocalPath(filename).ToString();
+\tconst psp_files::Way way = psp_files::way(itself, (access & FILEACCESS_WRITE) != 0, (access & FILEACCESS_CREATE) != 0, (access & FILEACCESS_TRUNCATE) != 0, (access & FILEACCESS_EXCL) != 0);
+\tstd::string there = filename + way.ending;
+\tbool success = !way.refused && entry.hFile.Open(basePath, there, (FileAccess)(access & FILEACCESS_PSP_FLAGS), err);
+\tif (way.refused) err = SCE_KERNEL_ERROR_ERRNO_NO_PERM;
+\tif (!success) psp_files::failed(itself, way);
+\tfilename = there.substr(0, there.size() - strlen(way.ending));
+"""),
+    ('Core/FileSystems/DirectoryFileSystem.cpp', '\t\tentries[newHandle] = entry;', '\t\tentries[newHandle]', '\t\tentries[newHandle] = entry;\n\t\tpsp_files::opened(newHandle, GetLocalPath(filename).ToString(), (access & FILEACCESS_WRITE) != 0, way);     // RecompArch\n'),
+    ('Core/FileSystems/DirectoryFileSystem.cpp', '\t\tsize_t bytesWritten = iter->second.hFile.Write(pointer,size);', '\t\tsize_t bytesWritten', '\t\tsize_t bytesWritten = iter->second.hFile.Write(pointer,size);\n\t\tpsp_files::written(handle, bytesWritten == (size_t)size);     // RecompArch\n'),
+    ('Core/FileSystems/DirectoryFileSystem.cpp', '\t\thAlloc->FreeHandle(handle);', '\t\tentries.erase(iter);', '\t\thAlloc->FreeHandle(handle);\n\t\titer->second.hFile.Close();\n\t\tentries.erase(iter);\n\t\tpsp_files::closed(handle);     // RecompArch\n'),
+    ('Core/FileSystems/DirectoryFileSystem.cpp', '\t\tINFO_LOG(Log::FileSystem, "DirectoryFileSystem::CloseAll(): Force closing', '\t\titer->second.hFile.Close();', '\t\titer->second.hFile.Close();\n\t\tpsp_files::closed(iter->first);     // RecompArch\n'),
+    ('Core/FileSystems/DirectoryFileSystem.cpp', '\tPath fullName = GetLocalPath(filename);', '\tPath fullName', '\tPath fullName(psp_files::real(GetLocalPath(filename).ToString()));     // RecompArch\n'),
+    ('Core/FileSystems/DirectoryFileSystem.cpp', '\tbool retValue = File::Delete(localPath);', '\tbool retValue', '\tif (psp_files::busy(localPath.ToString())) return false;     // RecompArch: as on Windows, which can\'t while it is open\n\tbool retValue = File::Delete(localPath);\n'),
+    ('Core/FileSystems/DirectoryFileSystem.cpp', '\tbool hideISOFiles = PSP_CoreParameter()', '\tbool hideISOFiles', '\tpsp_files::listing(localPath.ToString(), files);     // RecompArch\n\tbool hideISOFiles = PSP_CoreParameter().compat.flags().HideISOFiles;\n'),
     # --- damaged files found by trying: a disc without a readable directory, a program whose lists lie outside it
     ('Core/FileSystems/ISOFileSystem.cpp', '\tTreeEntry *entry = treeroot;', '\tTreeEntry', '\tif (!treeroot)\n\t\treturn nullptr;\n\tTreeEntry *entry = treeroot;\n'),
     ('Core/HLE/sceKernelModule.cpp', '\tmodule->libstub = modinfo->libstub;', '\tmodule->libstub =', """\tfor (const auto &list : { std::pair<u32, u32>(modinfo->libent, modinfo->libentend), std::pair<u32, u32>(modinfo->libstub, modinfo->libstubend) }) {

@@ -11,8 +11,6 @@
 //   save_run STICK reopen                     opens it, closes it, opens it again: prints both
 //   save_run STICK padded HAVE                what copy_padded makes of HAVE bytes for 100
 //   save_run STICK make                       the stick's full name, or "no" when it can't be used
-//   save_run STICK writes LETTERS             a game's own files: o and O open one, w and W write, c and C close it, . is one
-//                                             picture's time. Prints for each letter whether one is being written (1 or 0)
 //   save_run STICK start                      what the next start does. Prints "ready", "in use", "waiting" or "aside"
 #include <cstdio>
 #include <cstdlib>
@@ -77,20 +75,6 @@ int main(int argc, char **argv)
 	if (!strcmp(argv[2], "hold")) { puts(how); fflush(stdout); while (getchar() != EOF) {} return 0; }
 	if (!strcmp(argv[2], "reopen")) { psp_saves::close_stick(); printf("%s %s\n", how, opened(argv[1])); return 0; }
 	if (argc < 4) return 2;
-	if (!strcmp(argv[2], "writes"))
-	{
-		for (const char *p = argv[3]; *p; p++)
-		{
-			const unsigned file = *p < 'a' ? 2 : 1;
-			if (*p == '.') psp_saves::tick();
-			else if ((*p | 32) == 'o') psp_saves::file_opened(file);
-			else if ((*p | 32) == 'w') psp_saves::file_written(file);
-			else psp_saves::file_closed(file);
-			putchar(psp_saves::writing() ? '1' : '0');
-		}
-		puts("");
-		return 0;
-	}
 	if (!strcmp(argv[2], "name") || !strcmp(argv[2], "many"))
 	{
 		const bool many = argv[2][0] == 'm';

@@ -74,7 +74,7 @@ else()
     list(FILTER PSP_LIBRARIES EXCLUDE REGEX "win32")
 endif()
 
-add_library(recomp_psp_base STATIC ${PSP_SOURCES} ${PSP_LIBRARIES} absent.cpp gpu_choice.cpp psp_base.cpp save_files.cpp compiled.cpp
+add_library(recomp_psp_base STATIC ${PSP_SOURCES} ${PSP_LIBRARIES} absent.cpp gpu_choice.cpp psp_base.cpp save_files.cpp open_files.cpp compiled.cpp
     vector_math.cpp ../../runtime/psp/vfpu_math.cpp audiocodec.cpp audiocodec_hle.cpp)
 # sceAudiocodec's AAC frames (our audiocodec.cpp) need a decoder this family doesn't carry: with this option the system's
 # libavcodec (FFmpeg, LGPL) is used if found. Off by default, so packages don't change; AAC is then refused politely.

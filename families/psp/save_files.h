@@ -31,16 +31,6 @@ void close_stick();
 // The same again for the current stick: before anything is read or written. Quick when nothing waits
 bool finish();
 
-// Files a game writes by itself, piece by piece and without the system's dialog: stopped in the middle, such a file
-// would stay short. PPSSPP's file system tells of each one (tools/psp/ppsspp_cuts.py); tick() is one picture's time.
-// writing(): one is open and was written to in the last half second, or one was closed a moment ago (games often
-// write several). Whoever stops the console lets it run on for as long, within a limit (psp_base_stop)
-void file_opened(unsigned handle);
-void file_written(unsigned handle);
-void file_closed(unsigned handle);
-void tick();
-bool writing();
-
 // Exactly `size` bytes to `to`: what `from` has, then zeros. (The list of files in a save's PARAM.SFO: a damaged or
 // foreign one may be shorter or longer than it should be)
 void copy_padded(void *to, size_t size, const void *from, size_t have);

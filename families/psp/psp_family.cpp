@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <mutex>
 #include <string>
 
 #ifdef _WIN32
@@ -185,14 +186,28 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* error, size_t siz
     if (host->path && host->path(host, RA_PATH_GAME, path, sizeof path) == RA_OK && path[0]) s_missed = Utf8(FromUtf8(path) / kRetroMissedFile);
     return RetroFamily_Open(kPsp, host, info, error, size);
 }
-// The list of code that ran without being compiled is written, and the console is switched off: its threads must have ended before the
-// process does, or Windows ends it with an error (std::thread's destructor). No picture is being made any more once RetroFamily_Stop
-// is back, and none is begun.
+// The list of code that ran without being compiled is written, and the console is switched off: a file the game is writing is finished,
+// and its threads must have ended before the process does, or Windows ends it with an error (std::thread's destructor). The process ends
+// as soon as start returns (runtime/main.cpp) or stop does (the hub's link), so both do this, and the second waits for the first. No
+// picture is being made any more by then, and none is begun.
+std::mutex s_off;
+void SwitchOff()
+{
+    std::lock_guard g(s_off);
+    if (!s_missed.empty()) psp_base_missed(s_missed.c_str());
+    s_missed.clear();
+    psp_base_stop();
+}
+int Start(RaGame* game)
+{
+    const int result = RetroFamily_Start(game);
+    SwitchOff();
+    return result;
+}
 int Stop(RaGame* game)
 {
     const int result = RetroFamily_Stop(game);
-    if (!s_missed.empty()) psp_base_missed(s_missed.c_str());
-    psp_base_stop();
+    SwitchOff();
     return result;
 }
 }   // namespace
@@ -207,6 +222,7 @@ extern "C" RA_FAMILY_EXPORT const RaFamily* ra_family_get(uint32_t host_abi)
         return g && ((g->console && !std::strcmp(g->console, "psp")) || (g->core && !std::strcmp(g->core, "core_psp"))) ? 1 : 0;
     };
     table.open = Open;
+    table.start = Start;
     table.stop = Stop;
     return &table;
 }

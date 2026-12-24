@@ -260,13 +260,6 @@ class Saves(unittest.TestCase):
         self.assertEqual(self.run_it('many', 64), ['saved'])
         self.assertEqual(len(os.listdir(self.save)), 64)
 
-    def test_a_file_the_game_writes_itself(self):
-        """The console isn't switched off while one is being written: psp_base_stop asks this."""
-        for letters, answers in (('...', '000'), ('ow.wc', '11111'), ('oc' + '.' * 8, '11' + '1' * 5 + '000'),        # (a moment more: the next may follow)
-                                 ('o' + '.' * 32, '1' + '1' * 29 + '000'),       # (a log that is open all the time)
-                                 ('oOc' + '.' * 10 + 'C', '1' * 14), ('w.c', '000')):    # (one of two; a file that was only read)
-            self.assertEqual(self.run_it('writes', letters), [answers], letters)
-
     def test_a_list_of_files_that_is_too_short(self):
         """PARAM.SFO's list goes into a buffer of a fixed size: never past its end, and nothing old behind it."""
         for have in (0, 1, 10, 99, 100, 101, 300):

@@ -135,12 +135,13 @@ int main(int argc, char** argv)
         char status[200] = "";
         if (family->status(game, status, sizeof status) == RA_OK) std::printf("status: %s\n", status);
         family->stop(game);
+        std::_Exit(0);      // (the hub ends the process when stop is through...
     });
+    stopper.detach();
     family->start(game);
     const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - s_began).count();
-    stopper.join();
     std::printf("pictures %u in %.2f s (%.2f a second), changed %u, last %016llx, sound %llu pairs, loudest %llu\n", (unsigned)s_pictures, took, s_pictures / took, (unsigned)s_changes,
                 (unsigned long long)s_last, (unsigned long long)s_pairs, (unsigned long long)s_loud);
     std::fflush(stdout);
-    std::_Exit(0);      // (as the hub: the process ends after stop)
+    std::_Exit(0);      // ...and runtime/main.cpp when start returns, whichever comes first: neither waits for the other)
 }

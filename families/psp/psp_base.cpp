@@ -4,6 +4,7 @@
 // main; GPL-2.0-or-later, commit 06d5847da382336dc93a73b5e5adcd23de2f305d).
 #include "psp_base.h"
 #include "compiled.h"
+#include "open_files.h"
 #include "save_files.h"
 #include "save_keys.h"
 
@@ -200,6 +201,7 @@ int psp_base_start(const PspBaseGame *game, char *error, int error_size)
     if (opened == psp_saves::Stick::Waiting)
         return fail("A save of the last session is still waiting: its files couldn't be put in their place. If another program holds them, close it and start the game again. "
                     "If it can't be finished at the next start either, its files are put aside in PSP/SYSTEM/RECOMPARCH_UNFINISHED and the game starts.");
+    psp_files::start(stick);
     if (opened == psp_saves::Stick::PutAside)       // (the player has been told at the last start; this goes to the console window)
         fprintf(stderr, "PSP: a save of an earlier session couldn't be finished; its files are in %s/PSP/SYSTEM/RECOMPARCH_UNFINISHED. That save may be part new, part old.\n", stick.c_str());
     static bool once;
@@ -299,7 +301,7 @@ int psp_base_frame(void)
             return 0;
         }
     }
-    psp_saves::tick();
+    psp_files::tick();
     return 1;
 }
 
@@ -395,11 +397,12 @@ void psp_base_stop(void)
     if (!g_running) return;
     // A file the game is writing is finished first: up to three seconds, on a console nobody sees or hears any more
     const double begin = time_now_d();
-    while (psp_saves::writing() && time_now_d() - begin < 3.0 && psp_base_frame())
+    while (psp_files::writing() && time_now_d() - begin < 3.0 && psp_base_frame())
     {
         std::lock_guard<std::mutex> guard(g_soundLock);
         g_sound.clear();
     }
+    psp_files::stopping(g_end == PSP_BASE_ENDED);       // (what is still open is closed now)
     if (gpu) gpu->EndHostFrame();
     PSP_Shutdown(true);
     psp_compiled::end();
