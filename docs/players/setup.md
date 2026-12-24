@@ -94,11 +94,11 @@ When it installs the game, RecompArch stores the program already decrypted, so b
 never need the key. A game that an older version of RecompArch installed may ask for the key one
 time, to store its program that way. More in the [Xbox 360 guide](consoles/xbox-360.md).
 
-### Game Boy, Game Boy Color, NES and Genesis
+### Game Boy, NES, Genesis and other cartridge consoles
 
 Just the ROM file. No BIOS, no key.
 
-NES cartridges came with many different boards inside, and RecompArch knows the common ones and a good
+**NES** cartridges came with many different boards inside, and RecompArch knows the common ones and a good
 number of rare ones. A game on a board it doesn't know installs, but says so when you press **Play**
 and doesn't start. Famicom Disk System games, light gun games and arcade (VS. System) versions don't
 work yet.

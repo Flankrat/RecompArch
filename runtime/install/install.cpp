@@ -84,6 +84,14 @@ std::string Utf8(const fs::path& p)
     return std::string(u.begin(), u.end());
 }
 
+// Why an image can't be opened, for the player: what it is, if one of the small consoles knows, else
+// the disc reader's own reason (asked for first: it is the last call's)
+std::string WhyNotOpened(const fs::path& image)
+{
+    const std::string reason = LastDiscLibraryMessage(), what = Rom_Instead(image);
+    return what.empty() ? reason : what;
+}
+
 // Opens a GameCube/Wii disc image with nod; null with error set if it can't be read
 OwnedDiscHandle OpenDisc(const fs::path& image, std::string& error)
 {
@@ -118,7 +126,7 @@ OwnedDiscHandle OpenDisc(const fs::path& image, std::string& error)
         st.close = [](void* u) { close((int)(intptr_t)u); };
         if (nod_disc_open_stream(&st, &options, &h) != NOD_RESULT_OK)
         {
-            error = LastDiscLibraryMessage();
+            error = WhyNotOpened(image);
             return nullptr;
         }
         return OwnedDiscHandle(h);
@@ -128,7 +136,7 @@ OwnedDiscHandle OpenDisc(const fs::path& image, std::string& error)
     std::u8string u = image.u8string();
     if (nod_disc_open(std::string(u.begin(), u.end()).c_str(), &options, &h) != NOD_RESULT_OK)
     {
-        error = LastDiscLibraryMessage();
+        error = WhyNotOpened(image);
         return nullptr;
     }
     return OwnedDiscHandle(h);

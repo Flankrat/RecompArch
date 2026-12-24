@@ -73,6 +73,10 @@ struct RomInfo
 bool Rom_IsFile(const std::filesystem::path& file);
 // Reads a game file; false with why it isn't one. contents (may be null): the file.
 bool Rom_Read(const std::filesystem::path& file, RomInfo& out, std::string& error, std::vector<uint8_t>* contents = nullptr);
+// For a file that nothing here could open: what it is, or which file to take instead, as a sentence without its full stop, if
+// one of the consoles that are shown knows (RomConsole::instead by its first 2 KB, LibraryConsole::otherFiles by its ending);
+// else "". Only the start is read, so the file may be a disc's image of any size.
+std::string Rom_Instead(const std::filesystem::path& file);
 // Whether this is the ID of such a game, and of which console (null: none)
 bool Rom_IsId(const std::string& id);
 const RomConsole* RomConsole_OfId(const std::string& id);

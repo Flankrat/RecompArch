@@ -48,11 +48,8 @@ These are in the hub and can be played:
 The PlayStation can already install, build and play programs in the hub, but it stays hidden there
 until it's further along (developers can show it with `RECOMP_UNFINISHED_CONSOLES=1`).
 
-The rest are still in progress, and the hub doesn't offer them yet. Homebrew runs in our tests on
-the SNES, Game Boy Advance, Nintendo DS, Saturn, Dreamcast, PSP, PS3 and Wii U. The PS2,
-PS Vita and Virtual Boy are further back: they run small test programs and draw their first
-pictures. The 3DS can read a game file and translate its code, but no game runs on it yet, and
-the WonderSwan is only a processor so far.
+Others are still in progress, and the hub doesn't offer them yet. Those that are in the program already
+are marked "hidden until finished" in the [table of cores](#one-core-per-console-family) further down.
 
 ## Platforms
 
@@ -96,9 +93,8 @@ checked is in [docs/signed-updates.md](docs/signed-updates.md).
 ## Key files
 
 Some consoles encrypt their games. Of the ones in the hub today that's the Wii and the Xbox 360;
-GameCube, original Xbox, Game Boy, NES and Genesis games need no key, and neither does an Xbox 360
-game whose program isn't encrypted. For the two that need one, RecompArch asks for your own key file by
-name, checks it and keeps it in its `keys` folder. Which file each console needs, where it goes and how
+games for the others need no key, and neither does an Xbox 360 game whose program isn't
+encrypted. For the two that need one, RecompArch asks for your own key file by name, checks it and keeps it in its `keys` folder. Which file each console needs, where it goes and how
 the first-start page and Settings > Program > **Key files...** work is in the
 [setup guide](docs/players/setup.md).
 
@@ -123,7 +119,8 @@ does, the hub offers to send the [crash report](#crash-reports), with the recipe
 game can be added properly. Every game you've built helps it find what the next one needs.
 [docs/tested-games.md](docs/tested-games.md) lists every disc we've tried and what we saw.
 
-Game Boy, Game Boy Color, NES and Genesis games need no recipe at all. Pick the file, install it and build its
+Games of the other consoles (all in the table above but GameCube, Wii and the two Xboxes) need no
+recipe at all. Pick the file, install it and build its
 code (usually under a minute). Code the build didn't find is interpreted and noted while you
 play, and the hub then offers to build it in. Saves are ordinary `.sav` files in the game's
 `saves/` folder, with backups in `save_backups/`.
@@ -198,8 +195,8 @@ cut short.
      `default.xex` of an already extracted game folder. The program on an Xbox 360 disc is
      encrypted, so installing it needs the Xbox 360 executable key, asked for once in the same
      way. A game whose `default.xex` isn't encrypted, and Xbox games, need no key.
-   * Game Boy, Game Boy Color, NES and Genesis: the game file itself (`.gb`, `.gbc`, `.nes`,
-     `.md`, `.gen`, `.bin`).
+   * Every other console: the game file itself. The [setup guide](docs/players/setup.md) lists
+     which files each one takes.
 2. The launcher installs the game into its folder, `games/<game>/game/<game ID>/` (a minute
    or two, a few GB). The image isn't needed afterwards.
 3. GameCube and Wii games: press **Build the game's code**. The launcher makes the game's

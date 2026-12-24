@@ -362,6 +362,20 @@ int main()
         }
     }
 
+    // ---- a file that nothing opens: what the consoles that are shown know about it (Rom_Instead), else the disc reader's reason
+    {
+        const fs::path files = hub / "files";
+        const auto text = [&](const char* name, const std::string& s) { return Put(files / name, std::vector<uint8_t>(s.begin(), s.end())); };
+        const fs::path none = text("Own Stars.xyz", std::string(0x4000, 'x')), locked = text("Own Stars.whatever", "MADELOCK" + std::string(100, 'x')),
+                       other = text("Own Stars.MADEDISC", std::string(0x4000, 'x'));
+        CHECK(Rom_Instead(none).empty() && Rom_Instead(files / "Not there.iso").empty() && Rom_Instead(text("Empty.iso", "")).empty());
+        CHECK(!Install_OpenError(none).empty());
+        const bool madeup = LibraryConsole_Find("madeup") != nullptr;   // (tools/library_console_test, only in builds for tests)
+        CHECK((Rom_Instead(locked) == "this is a locked made-up game, which can't be played") == madeup);
+        CHECK((Rom_Instead(other).find("take its .madeup file") != std::string::npos) == madeup);
+        CHECK((Install_OpenError(locked) == Rom_Instead(locked)) == madeup && (Install_OpenError(other) == Rom_Instead(other)) == madeup);
+    }
+
     // ---- the check, and what a reinstall must not do
     std::string problem;
     CHECK(Install_QuickCheck(to, problem) == DataStatus::Ok);

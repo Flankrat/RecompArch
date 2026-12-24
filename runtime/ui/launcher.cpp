@@ -2341,7 +2341,7 @@ void DrawFoundGames(State& st)
                 {
                     const FoundGame& f = st.found[i];
                     const std::string file = PathUtf8(f.file);
-                    const char* why = FoundGame_Why(f.state);
+                    const char* why = f.why.empty() ? FoundGame_Why(f.state) : f.why.c_str();
                     ImGui::TableNextRow();
                     ImGui::TableNextColumn();
                     // (the row can be picked only so that the keyboard and a controller get to it: that
@@ -4249,6 +4249,13 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             std::vector<KnownGame> games;
             for (const GameListEntry& e : st.list) games.push_back({ e.id, e.title, e.console, e.image, !e.data.empty(), e.unplayable });
             st.found = FoundGames_List(st.foundFolders, images, Library_Unknown(), Library_Crashed(), Library_Locked(), games);
+            for (FoundGame& f : st.found)
+                if (f.state == FoundGame::State::Unknown)
+                    if (f.why = Rom_Instead(f.file); !f.why.empty())
+                    {
+                        f.why[0] = (char)std::toupper((unsigned char)f.why[0]);
+                        if (f.why.back() != '.') f.why += '.';
+                    }
             st.foundReady = st.foundCursor = true;
         }
         // the game inside this window: its fullscreen requests (the game is part of this window's

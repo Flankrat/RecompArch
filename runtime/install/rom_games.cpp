@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Games that are one file (rom_games.h): the consoles, and reading and checking their files.
 #include "rom_games.h"
+#include "game_file.h"
 #include "library_consoles.h"
 #include "releases.h"
 #include "../game.h"
@@ -317,6 +318,26 @@ bool Rom_Read(const fs::path& file, RomInfo& out, std::string& error, std::vecto
     if (instead) error = "this isn't a " + named + " game: it is " + instead;
     else error = "this isn't a " + (named.empty() ? std::string("game") : named + " game") + " file, or it is damaged";
     return false;
+}
+
+std::string Rom_Instead(const fs::path& file)
+{
+    uint8_t first[0x810] = {};
+    const size_t size = GameFile_Read(file, 0, first, sizeof(first));
+    const auto row = [](const RomConsole* c) { return *c->library ? LibraryConsole_Find(c->console) : nullptr; };
+    for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
+        if (c->instead && (HasExtension(*c, file) || (row(c) && row(c)->insteadAnywhere)))
+            if (const char* what = c->instead(first, size)) return std::string("this is ") + what;
+    std::string ending = Utf8(GameFile_Name(file).extension());
+    for (char& c : ending) c = (char)std::tolower((unsigned char)c);
+    for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
+    {
+        const LibraryConsole* l = row(c);
+        std::istringstream list(l ? l->otherFiles : "");
+        for (std::string e; list >> e;)
+            if (e == ending) return l->otherFilesSay;
+    }
+    return {};
 }
 
 std::string Rom_RegionOf(const fs::path& file)
