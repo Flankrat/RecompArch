@@ -261,7 +261,7 @@ const std::string& Disc_DataDir()
 }
 const std::string& IOS_NandRoot()
 {
-    static const std::string root = (std::filesystem::temp_directory_path() / "recomparch_hw_test").string();
+    static const std::string root = NewRunFolder("recomparch_hw_test").string();
     return root;
 }
 void SaveBackup_Before(const std::filesystem::path&) {}
