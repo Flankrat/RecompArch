@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Games that are one file (rom_games.h): the consoles, and reading and checking their files.
 #include "rom_games.h"
+#include "library_consoles.h"
 #include "releases.h"
 #include "../game.h"
 
@@ -146,9 +147,7 @@ constexpr RomConsole kConsoles[] = {
 #ifndef __ANDROID__   // (the app can't play them yet)
     { "gb", "Game Boy", "core_gb", "gb", "GB", ".gb .gbc", 1, { 0.62f, 0.70f, 0.30f }, IsGameBoy, false },
     { "gbc", "Game Boy Color", "core_gb", "gb", "GBC", ".gb .gbc", 1, { 0.80f, 0.45f, 0.75f }, IsGameBoyColor, false },
-    // (unfinished: hidden in the hub until a game has been played through the hub itself on Windows and Linux; the machine
-    // plays games already, see #145; RECOMP_UNFINISHED_CONSOLES=1 shows it)
-    { "nes", "NES", "core_nes", "nes", "NES", ".nes", 2, { 0.75f, 0.25f, 0.25f }, IsNes, true },
+    { "nes", "NES", "core_nes", "nes", "NES", ".nes", 2, { 0.75f, 0.25f, 0.25f }, IsNes, false },
     { "md", "Genesis", "core_md", "md", "MD", ".md .gen .bin", 2, { 0.35f, 0.45f, 0.80f }, IsGenesis, false, GenesisStart, GenesisInstead },
     // (unfinished: hidden in the hub until it plays a game's disc; coordinator's decision on #144, point 5)
     { "ps1", "PlayStation", "core_ps1", "ps1", "PSX", ".psexe .ps-exe", 2, { 0.45f, 0.55f, 0.75f }, IsPlayStation, true },
@@ -255,6 +254,8 @@ const RomConsole* RomConsole_At(size_t i)
     const bool all = v && v[0] == '1';
     for (const RomConsole& c : kConsoles)
         if (c.console && (all || !c.unfinished) && i-- == 0) return &c;   // (the i-th one that is shown)
+    for (size_t k = 0; const LibraryConsole* c = LibraryConsole_At(k); k++)
+        if ((all || !c->rom.unfinished) && i-- == 0) return &c->rom;
     return nullptr;
 }
 

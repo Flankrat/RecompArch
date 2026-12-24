@@ -2,10 +2,12 @@
 // The table of consoles (consoles.h).
 #include "consoles.h"
 #include "app_info.h"
+#include "install/library_consoles.h"
 
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <vector>
 
 namespace
@@ -34,9 +36,9 @@ const Row kRows[] = {
       { "gb", "Game Boy", "gb", { 0.62f, 0.70f, 0.30f }, false, PlayerKey::Wii, "", "GB, GBC" } },
     { AppInfo::kHasGameBoy,
       { "gbc", "Game Boy Color", "gb", { 0.80f, 0.45f, 0.75f }, false, PlayerKey::Wii, "", "GB, GBC" } },
-    // (unfinished: hidden as in the hub until a game has been played through the hub itself; install/rom_games.cpp)
+    // (install/rom_games.cpp has the same name and colour; no key)
     { AppInfo::kHasNes,
-      { "nes", "NES", "nes", { 0.75f, 0.25f, 0.25f }, false, PlayerKey::Wii, "", "NES" }, true },
+      { "nes", "NES", "nes", { 0.75f, 0.25f, 0.25f }, false, PlayerKey::Wii, "", "NES" } },
     // (install/rom_games.cpp has the same name and colour; no key, and art.gametdb.com has no Genesis covers)
     { AppInfo::kHasGenesis,
       { "md", "Genesis", "md", { 0.35f, 0.45f, 0.80f }, false, PlayerKey::Wii, "", "MD, GEN, BIN" } },
@@ -58,12 +60,30 @@ bool ShowUnfinished()
     return v && v[0] == '1';
 }
 
+// The consoles whose family is a library beside the program (install/library_consoles.h). One that has a row above keeps that.
+struct LibraryRow { ConsoleInfo info; bool unfinished; };
+std::vector<LibraryRow> LibraryRows()
+{
+    std::vector<LibraryRow> v;
+    for (size_t i = 0; const LibraryConsole* c = LibraryConsole_At(i); i++)
+    {
+        const RomConsole& r = c->rom;
+        if (std::any_of(std::begin(kRows), std::end(kRows), [&](const Row& row) { return row.built && !std::strcmp(row.info.id, r.console); })) continue;
+        v.push_back({ { r.console, r.name, c->settingCount ? r.family : "", { r.color[0], r.color[1], r.color[2] }, c->needsKey, c->key, c->covers, c->files,
+                        *c->noSystemFiles ? c->noSystemFiles : nullptr }, r.unfinished });
+    }
+    return v;
+}
+
 // The rows this program has, sorted by name; with unfinished ones or without
 std::vector<const ConsoleInfo*> Made(bool unfinished)
 {
     std::vector<const ConsoleInfo*> v;
     for (const Row& r : kRows)
         if (r.built && (unfinished || !r.unfinished)) v.push_back(&r.info);
+    static const std::vector<LibraryRow> library = LibraryRows();
+    for (const LibraryRow& r : library)
+        if (unfinished || !r.unfinished) v.push_back(&r.info);
     std::sort(v.begin(), v.end(), [](const ConsoleInfo* a, const ConsoleInfo* b) { return std::strcmp(a->name, b->name) < 0; });
     return v;
 }
