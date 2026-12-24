@@ -58,6 +58,8 @@ struct DiscSource
     virtual const std::vector<DiscTrack>& tracks() const = 0;      // in order; at least one
     virtual const std::vector<DiscSession>& sessions() const = 0;  // in order; at least one
     virtual uint64_t sectors() const = 0;                          // the end of the last track
+    // The files the image is made of, the opened one first; a list of tracks (.cue, .gdi) has its track files behind it
+    virtual std::vector<std::filesystem::path> files() const { return {}; }
 
     // All of these: false = the image doesn't have it (not on the disc, not stored in this kind of image, or the file is damaged
     // or was cut off meanwhile), and the output is zeros. A gap that a CUE sheet or CHD only describes reads as silence or zeros.

@@ -1,0 +1,329 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// recomparch_rom_test's part for discs and game folders (runtime/install/rom_sets.h), with images made here: the Saturn's (where the
+// program has that console) and the made-up console's (tools/library_console_test, in builds for tests).
+#include "../disc_test/make_discs.h"
+#include "game.h"
+#include "install/install.h"
+#include "install/library_consoles.h"
+#include "install/local_games.h"
+#include "install/releases.h"
+#include "install/rom_disc.h"
+#include "install/rom_games.h"
+#include "install/rom_sets.h"
+#include "install/verify.h"
+
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <vector>
+
+namespace fs = std::filesystem;
+using make_discs::Data;
+
+static int* s_checks;
+static int* s_failed;
+#define CHECK(x) (++*s_checks, (x) ? 0 : (++*s_failed, printf("sets, line %d: %s\n", __LINE__, #x)))
+
+static fs::path Put(const fs::path& file, const Data& data)
+{
+    std::error_code ec;
+    fs::create_directories(file.parent_path(), ec);
+    std::ofstream(file, std::ios::binary).write((const char*)data.data(), (std::streamsize)data.size());
+    return file;
+}
+static fs::path Put(const fs::path& file, const std::string& text) { return Put(file, Data(text.begin(), text.end())); }
+static Data Get(const fs::path& file)
+{
+    std::ifstream in(file, std::ios::binary);
+    return Data(std::istreambuf_iterator<char>(in), {});
+}
+
+// ---- a small disc's data track: `first` in sector 0, a file system from 16 on with the files, and empty sectors behind it
+struct Listed { std::string name; Data data; };
+static void Record(Data& to, const std::string& name, uint32_t sector, uint32_t size, bool folder)
+{
+    Data r(33);
+    const auto both = [&](size_t at, uint32_t v) { for (int i = 0; i < 4; i++) r[at + i] = (uint8_t)(v >> 8 * i), r[at + 7 - i] = (uint8_t)(v >> 8 * i); };
+    both(2, sector), both(10, size);
+    r[25] = folder ? 2 : 0;
+    r[32] = (uint8_t)name.size();
+    r.insert(r.end(), name.begin(), name.end());
+    if (r.size() & 1) r.push_back(0);
+    r[0] = (uint8_t)r.size();
+    make_discs::Add(to, r);
+}
+// folder "": the files lie in the root
+static Data Iso(const Data& first, const std::string& system, const std::string& folder, const std::vector<Listed>& files, uint32_t sectors = 200)
+{
+    Data iso(sectors * 2048);
+    std::copy(first.begin(), first.end(), iso.begin());
+    uint32_t at = folder.empty() ? 21 : 22;
+    Data list, root;
+    for (Data* l : { &list, &root }) Record(*l, std::string(1, '\0'), 20, 2048, true), Record(*l, "\1", 20, 2048, true);
+    for (const Listed& f : files)
+    {
+        Record(list, f.name, at, (uint32_t)f.data.size(), false);
+        std::copy(f.data.begin(), f.data.end(), iso.begin() + at * 2048);
+        at += (uint32_t)(f.data.size() + 2047) / 2048;
+    }
+    if (folder.empty()) root = list;
+    else
+    {
+        Record(root, folder, 21, 2048, true);
+        std::copy(list.begin(), list.end(), iso.begin() + 21 * 2048);
+    }
+    std::copy(root.begin(), root.end(), iso.begin() + 20 * 2048);
+    uint8_t* v = &iso[16 * 2048];
+    std::memcpy(v, "\1CD001\1", 7);
+    std::memset(v + 8, ' ', 64);
+    std::memcpy(v + 8, system.data(), system.size());
+    for (int i = 0; i < 4; i++) v[80 + i] = v[87 - i] = (uint8_t)(sectors >> 8 * i);
+    Data r;
+    Record(r, std::string(1, '\0'), 20, 2048, true);
+    std::copy(r.begin(), r.end(), v + 156);
+    return iso;
+}
+// The same as whole sectors
+static Data Whole(const Data& iso, int mode = 1)
+{
+    Data out;
+    for (size_t n = 0; n < iso.size() / 2048; n++)
+    {
+        Data s = make_discs::Raw(n, mode);
+        std::copy(iso.begin() + (ptrdiff_t)n * 2048, iso.begin() + (ptrdiff_t)(n + 1) * 2048, s.begin() + (mode == 2 ? 24 : 16));
+        make_discs::Add(out, s);
+    }
+    return out;
+}
+static Data Packed(const Data& whole)
+{
+    Data frames;
+    for (size_t n = 0; n < whole.size() / 2352; n++)
+        make_discs::Add(frames, make_discs::Frame(Data(whole.begin() + (ptrdiff_t)n * 2352, whole.begin() + (ptrdiff_t)(n + 1) * 2352), false));
+    return make_discs::Chd(frames, 2448, 2448 * 8, { { make_discs::Tag("CHT2"), "TRACK:1 TYPE:MODE1_RAW SUBTYPE:NONE FRAMES:" + std::to_string(whole.size() / 2352) +
+                                                       " PREGAP:0 PGTYPE:MODE1 PGSUB:RW POSTGAP:0" } }, true);
+}
+static std::string Sheet(const std::string& track1, const std::string& track2 = "")
+{
+    std::string s = "FILE \"" + track1 + "\" BINARY\r\n  TRACK 01 MODE1/2352\r\n    INDEX 01 00:00:00\r\n";
+    if (!track2.empty()) s += "FILE \"" + track2 + "\" BINARY\r\n  TRACK 02 AUDIO\r\n    INDEX 01 00:00:00\r\n";
+    return s;
+}
+
+struct Installed { InstallResult result; fs::path to; std::string error; };
+static Installed Install(const fs::path& hub, const fs::path& file)
+{
+    Installed out;
+    InstallProgress progress;
+    const std::string id = Install_GameId(file);
+    const fs::path to = hub / "games" / LocalGames_FolderFor({ id.empty() ? "x" : id, "", Install_GameTitle(file) }) / "game" / (id.empty() ? "x" : id);
+    out.result = Install_Run(file, to, progress, out.error, true, &out.to);
+    if (out.result == InstallResult::Ok) CHECK(progress.done == progress.total && progress.total > 0);
+    else CHECK(!fs::exists(out.to) && !fs::exists(out.to.string() + ".partial"));
+    return out;
+}
+
+static void Saturn(const fs::path& hub)
+{
+    const fs::path files = hub / "discs";
+    // the console's header with our own values: title at 0x60, "CD-1/1" at 0x38, where the program goes at 0xF0
+    const auto header = [](const char* title, const char* number, uint32_t address) {
+        Data h(2048);
+        std::memset(h.data(), ' ', 0xE0);
+        std::memcpy(&h[0], "SEGA SEGASATURN ", 16);
+        std::memcpy(&h[0x10], "OWN TEST", 8);
+        std::memcpy(&h[0x38], number, std::strlen(number));
+        std::memcpy(&h[0x60], title, std::strlen(title));
+        for (int i = 0; i < 4; i++) h[0xF0 + i] = (uint8_t)(address >> 8 * (3 - i));
+        return h;
+    };
+    const Data code = make_discs::User(5);
+    const Data one = Iso(header("RING RACE", "CD-1/1", 0x06004000), "SEGA SEGASATURN", "", { { "0RACE.BIN;1", code }, { "DATA.BIN;1", make_discs::User(9) } });
+    RomInfo rom;
+    std::string error;
+
+    // the same disc packed in four ways is the same game; a track file isn't one of its own
+    const fs::path cue = Put(files / "a" / "Ring Race (Europe).cue", Sheet("Ring Race (Track 1).bin", "Ring Race (Track 2).bin"));
+    Put(files / "a" / "Ring Race (Track 1).bin", Whole(one));
+    Data music;
+    for (uint64_t n = 0; n < 20; n++) make_discs::Add(music, make_discs::Music(n));
+    Put(files / "a" / "Ring Race (Track 2).bin", music);
+    CHECK(Rom_IsFile(cue) && Rom_Read(cue, rom, error) && rom.title == "Ring Race" && rom.region == "Europe" && !std::strcmp(rom.console->console, "saturn"));
+    const std::string id = rom.id;
+    CHECK(id.size() == 11 && id.compare(0, 3, "SAT") == 0 && Install_GameId(cue) == id && Install_OpenError(cue).empty() && Install_GameTitle(cue) == "Ring Race");
+    CHECK(!Rom_IsFile(files / "a" / "Ring Race (Track 1).bin") && !Rom_IsFile(files / "a" / "Ring Race (Track 2).bin"));
+    const fs::path iso = Put(files / "b" / "Ring Race.iso", one), bin = Put(files / "b" / "ring_race.bin", Whole(one)), chd = Put(files / "b" / "RR.chd", Packed(Whole(one)));
+    for (const fs::path& f : { iso, bin, chd, Put(files / "b" / "Two.img", Whole(one, 2)) }) CHECK(Rom_IsFile(f) && Install_GameId(f) == id);
+    Data changed = one;
+    changed[100 * 2048] ^= 1;   // (one byte somewhere in the empty part, which no spread sector has to hit: only what is looked at counts)
+    changed[21 * 2048 + 7] ^= 1;
+    CHECK(Install_GameId(Put(files / "b" / "Other.iso", changed)) != id && !Install_GameId(files / "b" / "Other.iso").empty());
+
+    // installed: the files under their own names, the program for the build step, and what the family opens
+    const Installed in = Install(hub, cue);
+    CHECK(in.result == InstallResult::Ok && Release_InstalledId(in.to) == id && Install_SourceImage(in.to) == cue);
+    CHECK(Rom_MainFile(in.to) == (in.to / "image" / "Ring Race (Europe).cue") && Get(Rom_MainFile(in.to)) == Get(cue));
+    CHECK(Get(in.to / "image" / "Ring Race (Track 1).bin") == Whole(one) && Get(in.to / "image" / "Ring Race (Track 2).bin") == music);
+    CHECK(Rom_ProgramFile(in.to) == in.to / kRomProgramFile && !fs::exists(in.to / kRetroGameFile) && !fs::exists(in.to / "disc" / "discs.txt"));
+    const Data program = Get(in.to / kRomProgramFile);
+    CHECK(program.size() == 84 + code.size() && !std::memcmp(program.data(), "\x7F" "ELF\1\2\1", 7) && program[19] == 42 && Data(program.begin() + 84, program.end()) == code);
+    std::string title;
+    CHECK(rom.console->recognise(program.data(), program.size(), title));   // (what the console takes for one of its programs)
+    CHECK(program[24] == 6 && program[25] == 0 && program[26] == 0x40 && program[27] == 0);
+    std::string problem;
+    CHECK(Install_QuickCheck(in.to, problem) == DataStatus::Ok);
+    // "Check all game files" reads all of it, the last byte too
+    {
+        VerifyProgress check;
+        CHECK(Install_FullCheck(in.to, check, problem) == DataStatus::Ok && check.done == check.total && check.total > Whole(one).size() + music.size());
+        const fs::path track = in.to / "image" / "Ring Race (Track 1).bin";
+        const auto flip = [&] {
+            std::fstream f(track, std::ios::binary | std::ios::in | std::ios::out);
+            f.seekg(-1, std::ios::end);
+            const char last = (char)f.get();
+            f.seekp(-1, std::ios::end);
+            f.put((char)(last ^ 1));
+        };
+        flip();
+        CHECK(Install_QuickCheck(in.to, problem) == DataStatus::Ok && Install_FullCheck(in.to, check, problem) == DataStatus::Corrupt &&
+              problem.find("Ring Race (Track 1).bin has changed") != std::string::npos);
+        flip();
+        CHECK(Install_FullCheck(in.to, check, problem) == DataStatus::Ok);
+    }
+    RomInfo again;
+    CHECK(Rom_ReadInstall(in.to, again) && again.id == id && again.title == "Ring Race" && again.region == "Europe");
+    LocalGames_Rescan();
+    if (kGameCount > 1) CHECK(Release_Find(id) && RomConsole_Of(Release_Find(id)->gameInfo) == rom.console);
+    InstallProgress anew;
+    CHECK(Install_Run(chd, in.to, anew, error, true) == InstallResult::Ok && Rom_MainFile(in.to).filename() == "RR.chd" && !fs::exists(in.to / "image" / "Ring Race (Track 1).bin"));   // (again, from the .chd)
+    // damaged afterwards
+    fs::resize_file(Rom_MainFile(in.to), 100);
+    CHECK(Install_QuickCheck(in.to, problem) == DataStatus::Corrupt && problem.find("RR.chd") != std::string::npos);
+    fs::remove(Rom_MainFile(in.to));
+    CHECK(Install_QuickCheck(in.to, problem) == DataStatus::Missing);
+    // stopped on the way
+    {
+        InstallProgress progress;
+        progress.cancel = true;
+        const fs::path to = hub / "games" / "Stopped" / "game" / id;
+        CHECK(Install_Run(cue, to, progress, error, true) == InstallResult::Canceled && !fs::exists(to) && !fs::exists(to.string() + ".partial"));
+    }
+
+    // two discs of one game, beside each other or in folders of their own: one game, whichever is picked
+    for (const bool apart : { false, true })
+    {
+        const fs::path at = files / (apart ? "d" : "c");
+        const Data d1 = Iso(header("LONG WAY", "CD-1/2", 0x06004000), "SEGA SEGASATURN", "", { { "1.BIN;1", make_discs::User(1) } });
+        const Data d2 = Iso(header("LONG WAY", "CD-2/2", 0x06004000), "SEGA SEGASATURN", "", { { "1.BIN;1", make_discs::User(2) } });
+        const fs::path f1 = at / (apart ? "Long Way (Disc 1)/disc.iso" : "Long Way (Disc 1).iso"), f2 = at / (apart ? "Long Way (Disc 2)/disc.iso" : "Long Way (Disc 2).iso");
+        Put(f2, d2);
+        const std::string alone = Install_GameId(f2);
+        Put(f1, d1);
+        Put(at / "Long Way (Disc 3).iso", one);   // (another game under such a name stays out)
+        CHECK(!Install_GameId(f1).empty() && Install_GameId(f1) == Install_GameId(f2) && Install_GameId(f1) != alone);
+        const Installed both = Install(hub, f2);
+        CHECK(both.result == InstallResult::Ok && Get(both.to / "image" / "1" / f1.filename()) == d1 && Get(both.to / "image" / "2" / f2.filename()) == d2);
+        CHECK(Rom_MainFile(both.to) == both.to / "image" / "1" / f1.filename());
+        const Data list = Get(both.to / "disc" / "discs.txt");
+        CHECK(std::string(list.begin(), list.end()) == "image/1/" + f1.filename().string() + "\nimage/2/" + f2.filename().string() + "\n");
+        CHECK(Install_QuickCheck(both.to, problem) == DataStatus::Ok);
+        fs::remove_all(both.to.parent_path().parent_path());
+    }
+
+    // what can't be played, each with its reason, and nothing installed
+    const auto says = [&](const fs::path& file, const char* what) {
+        const Installed no = Install(hub, file);
+        const bool ok = no.result == InstallResult::OpenFailed && no.error.find(what) != std::string::npos && Install_OpenError(file) == no.error &&
+                        Rom_Instead(file) == no.error && Install_GameId(file).empty();
+        if (!ok) printf("  %s: %s\n", file.filename().string().c_str(), no.error.c_str());
+        return ok;
+    };
+    CHECK(says(Put(files / "e" / "Gone.cue", Sheet("Gone.bin")), "needs the file Gone.bin"));
+    // (a list never leads out of its own folder: only the name behind the last / or \\ counts, and it has to lie beside the list)
+    Put(files / "Outside.bin", Whole(one));
+    for (const char* name : { "../Outside.bin", "..\\Outside.bin", "/Outside.bin", "C:\\Outside.bin" })
+        CHECK(says(Put(files / "e" / "Way.cue", Sheet(name)), "needs the file Outside.bin"));
+    CHECK(says(Put(files / "e" / "Way.cue", Sheet((fs::absolute(files) / "Outside.bin").string())), "needs the file Outside.bin"));
+    std::error_code link;
+    fs::create_symlink(fs::absolute(files) / "Outside.bin", files / "e" / "Linked.bin", link);
+    if (!link) CHECK(says(Put(files / "e" / "Linked.cue", Sheet("Linked.bin")), "a link to another folder"));   // (Windows lets few users make one)
+    CHECK(says(Put(files / "e" / "Text.cue", std::string("no tracks at all")), "no tracks"));
+    Data cut = Whole(one);
+    cut.resize(120 * 2352);
+    Put(files / "e" / "Cut.bin", cut);
+    CHECK(says(Put(files / "e" / "Cut.cue", Sheet("Cut.bin")), "cut off"));
+    cut.resize(21 * 2352);
+    Put(files / "e" / "Short.bin", cut);
+    CHECK(says(Put(files / "e" / "Short.cue", Sheet("Short.bin")), "can't be read"));
+    Put(files / "e" / "Away.bin", Whole(Iso(header("AWAY", "CD-1/1", 0x01000000), "SEGA SEGASATURN", "", { { "A.BIN;1", code } })));
+    CHECK(says(Put(files / "e" / "Away.cue", Sheet("Away.bin")), "doesn't fit"));
+    Put(files / "e" / "Empty.bin", Whole(Iso(header("EMPTY", "CD-1/1", 0x06004000), "SEGA SEGASATURN", "", {})));
+    CHECK(says(Put(files / "e" / "Empty.cue", Sheet("Empty.bin")), "no program"));
+    Put(files / "e" / "Song.bin", music);
+    CHECK(says(Put(files / "e" / "Song.cue", std::string("FILE \"Song.bin\" BINARY\n TRACK 01 AUDIO\n INDEX 01 00:00:00\n")), "music CD"));
+    Data mega(2048);
+    std::memcpy(mega.data(), "SEGADISCSYSTEM", 14);
+    Put(files / "e" / "Mega.bin", Whole(Iso(mega, "MEGA_CD", "", { { "A.BIN;1", code } })));
+    CHECK(says(Put(files / "e" / "Mega.cue", Sheet("Mega.bin")), "Mega-CD"));
+    Put(files / "e" / "Films.bin", Whole(Iso(Data(2048), "LINUX", "", { { "A.BIN;1", code } })));
+    CHECK(says(Put(files / "e" / "Films.cue", Sheet("Films.bin")), "not a game of a console"));
+    Data broken = Packed(Whole(one));
+    for (size_t i = broken.size() / 3; i < broken.size() / 3 + 400; i++) broken[i] ^= 0x5A;
+    CHECK(says(Put(files / "e" / "Broken.chd", broken), "damaged") || says(files / "e" / "Broken.chd", "can't be read"));
+    // and an image that is nobody's here stays with the other readers
+    CHECK(!Rom_IsFile(Put(files / "e" / "Plain.iso", Data(40 * 2048, 1))) && !Rom_IsFile(files / "e" / "Films.bin"));
+    fs::remove_all(files);
+}
+
+static void MadeUp(const fs::path& hub)
+{
+    const fs::path files = hub / "madeup";
+    RomInfo rom;
+    std::string error, problem;
+    Data game = { 'M', 'A', 'D', 'E', '-', 'U', 'P', 0, 1, 2, 3, 4 };
+    Data first(2048);
+    std::memcpy(first.data(), "MADE-UP DISC", 12);
+    std::memcpy(&first[32], "FAR AWAY", 8);
+    // the program is a file in a folder of the disc
+    const fs::path iso = Put(files / "(Japan).iso", Iso(first, "MADE", "DATA", { { "OTHER.BIN;1", make_discs::User(3) }, { "GAME.BIN;1", game } }));
+    CHECK(Rom_IsFile(iso) && Rom_Read(iso, rom, error) && rom.title == "FAR AWAY" && rom.region == "Japan" && !std::strcmp(rom.console->console, "madeup"));
+    const Installed in = Install(hub, iso);
+    CHECK(in.result == InstallResult::Ok && Get(in.to / kRomProgramFile) == game);
+    first[14] = 1;
+    const fs::path locked = Put(files / "Locked.iso", Iso(first, "MADE", "DATA", { { "GAME.BIN;1", game } }));
+    CHECK(Rom_IsFile(locked) && Install_OpenError(locked) == "this made-up disc is locked" && Install(hub, locked).result == InstallResult::OpenFailed);
+    first[14] = 0;
+    CHECK(Install_OpenError(Put(files / "None.iso", Iso(first, "MADE", "DATA", {}))).find("no program") != std::string::npos);
+
+    // a game that is a folder: everything in it, under its own names; the name comes from the folder
+    const fs::path main = Put(files / "Far Island (World)" / "MAIN.madeup", game);
+    CHECK(Rom_Read(main, rom, error) && rom.title == "MAIN");   // (nothing beside it: the file is the game)
+    const std::string alone = rom.id;
+    Put(main.parent_path() / "DATA" / "one.dat", make_discs::User(1));
+    Put(main.parent_path() / "DATA" / "more" / "two.dat", Data{});
+    CHECK(Rom_Read(main, rom, error) && rom.title == "Far Island" && rom.region == "World" && rom.id != alone && Install_GameTitle(main) == "Far Island");
+    const Installed folder = Install(hub, main);
+    CHECK(folder.result == InstallResult::Ok && Rom_MainFile(folder.to) == folder.to / "folder" / "MAIN.madeup" && Rom_ProgramFile(folder.to) == Rom_MainFile(folder.to));
+    CHECK(Get(folder.to / "folder" / "DATA" / "one.dat") == make_discs::User(1) && fs::exists(folder.to / "folder" / "DATA" / "more" / "two.dat"));
+    CHECK(Install_QuickCheck(folder.to, problem) == DataStatus::Ok);
+    fs::remove(folder.to / "folder" / "DATA" / "one.dat");
+    CHECK(Install_QuickCheck(folder.to, problem) == DataStatus::Corrupt && problem.find("one.dat is missing") != std::string::npos);
+    const std::string before = rom.id;
+    Put(main.parent_path() / "DATA" / "one.dat", Data(5));
+    CHECK(Rom_Read(main, rom, error) && rom.id != before);
+    // not from a folder that holds other things too
+    const fs::path loose = Put(files / "Downloads" / "MAIN.madeup", game);
+    fs::create_directories(files / "Downloads" / "DATA");
+    CHECK(!Rom_Read(loose, rom, error) && error.find("folder of their own") != std::string::npos);
+    fs::remove_all(files);
+}
+
+void DiscsAndFolders(const fs::path& hub, int& checks, int& failed)
+{
+    s_checks = &checks, s_failed = &failed;
+    if (LibraryConsole_Find("saturn")) Saturn(hub);
+    if (LibraryConsole_Find("madeup")) MadeUp(hub);
+}
