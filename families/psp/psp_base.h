@@ -28,6 +28,8 @@ typedef struct PspBaseGame
     int log;              /* 1: PPSSPP's log on standard output */
     int64_t clock;        /* what the console's clock shows at the start, in seconds since 1970 (UTC); 0: the PC's time.
                              Games draw their random numbers from it: a test that compares two runs sets it */
+    const void* code;     /* PspLibrary (runtime/psp/psp_cpu.h) from the game's library, or NULL: everything is interpreted */
+    int interpret;        /* 1: compiled code isn't used, but the time is looked at in the same places, so that both can be compared */
     const char* key_file; /* the player's PSP key file (keys/psp.key), or NULL / "": saves stay plain. Read again at
                              every encrypted save and load (families/psp/save_keys.h), never kept */
 } PspBaseGame;
@@ -44,6 +46,18 @@ int psp_base_picture(uint32_t pixels[480 * 272]);
 /* Sound since the last call: pairs of left and right, 44100 a second; how many pairs */
 int psp_base_sound(int16_t* pairs, int most);
 void psp_base_buttons(uint32_t down, float stick_x, float stick_y);
+/* Who ran the game so far */
+typedef struct PspBaseCounts
+{
+    uint64_t compiled_cycles, interpreted_cycles; /* processor cycles of the game's own instructions */
+    uint64_t interpreted;                         /* instructions the interpreter ran */
+    uint64_t replaced;                            /* calls of functions the base does itself (memcpy and the like) */
+    uint64_t system_calls;
+    uint32_t modules, modules_compiled;           /* loaded so far, and how many of them have compiled code */
+} PspBaseCounts;
+void psp_base_counts(PspBaseCounts* counts);
+/* Adds the places that weren't compiled to a file ("module address" a line), for the next build. How many there are in it now */
+int psp_base_missed(const char* file);
 /* console time since the start in microseconds */
 uint64_t psp_base_time(void);
 void psp_base_stop(void);

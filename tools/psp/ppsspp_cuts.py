@@ -224,14 +224,35 @@ CUTS = [
 \tif (folder.exists && pspFileSystem.RmDir(dirname))
 """),
     ('Core/FileSystems/DirectoryFileSystem.cpp', '\tbool retValue = File::Rename(fullFrom, fullToPath);', '\tbool', """\t// RecompArch: a file that is there already isn't replaced
-\tif (File::Exists(fullToPath))
+\tif (File::Exists(fullToPath) || psp_files::busy(fullToPath.ToString()) || psp_files::busy(fullFrom.ToString()))
 \t\treturn SCE_KERNEL_ERROR_ERRNO_FILE_ALREADY_EXISTS;
 \tbool retValue = File::Rename(fullFrom, fullToPath);
 """),
     # --- what a program is told about a file is the same on every PC (families/psp/file_facts.h)
-    ('Core/FileSystems/DirectoryFileSystem.cpp', '#include "Core/FileSystems/DirectoryFileSystem.h"', '#include', '#include "Core/FileSystems/DirectoryFileSystem.h"\n#include "file_facts.h"\n'),
+    ('Core/FileSystems/DirectoryFileSystem.cpp', '#include "Core/FileSystems/DirectoryFileSystem.h"', '#include', '#include "Core/FileSystems/DirectoryFileSystem.h"\n#include "file_facts.h"\n#include "open_files.h"\n'),
     ('Core/FileSystems/DirectoryFileSystem.cpp', '\tx.type = info.isDirectory ?', '\tx.type =', '\tsame_on_every_pc(info);\n\tx.type = info.isDirectory ? FILETYPE_DIRECTORY : FILETYPE_NORMAL;\n'),
     ('Core/FileSystems/DirectoryFileSystem.cpp', '\t\tPSPFileInfo entry;', '\t\tPSPFileInfo', '\t\tsame_on_every_pc(file);\n\t\tPSPFileInfo entry;\n'),
+    # --- a file that a game writes anew lies beside the old one until it is closed (families/psp/open_files.h)
+    ('Core/FileSystems/DirectoryFileSystem.cpp', '\tbool success = entry.hFile.Open(basePath, filename,', '\tbool success', """\t// RecompArch: families/psp/open_files.h
+\tif ((flags & FileSystemFlags::CASE_SENSITIVE) && (access & FILEACCESS_WRITE))
+\t\tFixPathCase(basePath, filename, FPC_PATH_MUST_EXIST);
+\tconst std::string itself = GetLocalPath(filename).ToString();
+\tconst psp_files::Way way = psp_files::way(itself, (access & FILEACCESS_WRITE) != 0, (access & FILEACCESS_CREATE) != 0, (access & FILEACCESS_TRUNCATE) != 0, (access & FILEACCESS_EXCL) != 0);
+\tstd::string there = filename + way.ending;
+\tbool success = !way.refused && entry.hFile.Open(basePath, there, (FileAccess)(access & FILEACCESS_PSP_FLAGS), err);
+\tif (way.refused) err = SCE_KERNEL_ERROR_ERRNO_NO_PERM;
+\tif (!success) psp_files::failed(itself, way);
+\tfilename = there.substr(0, there.size() - strlen(way.ending));
+"""),
+    ('Core/FileSystems/DirectoryFileSystem.cpp', '\t\tentries[newHandle] = entry;', '\t\tentries[newHandle]', '\t\tentries[newHandle] = entry;\n\t\tpsp_files::opened(newHandle, GetLocalPath(filename).ToString(), (access & FILEACCESS_WRITE) != 0, way);     // RecompArch\n'),
+    ('Core/FileSystems/DirectoryFileSystem.cpp', '\t\tsize_t bytesWritten = iter->second.hFile.Write(pointer,size);', '\t\tsize_t bytesWritten', '\t\tsize_t bytesWritten = iter->second.hFile.Write(pointer,size);\n\t\tpsp_files::written(handle, bytesWritten == (size_t)size);     // RecompArch\n'),
+    ('Core/FileSystems/DirectoryFileSystem.cpp', '\t\thAlloc->FreeHandle(handle);', '\t\tentries.erase(iter);', '\t\thAlloc->FreeHandle(handle);\n\t\titer->second.hFile.Close();\n\t\tentries.erase(iter);\n\t\tpsp_files::closed(handle);     // RecompArch\n'),
+    ('Core/FileSystems/DirectoryFileSystem.cpp', '\t\tINFO_LOG(Log::FileSystem, "DirectoryFileSystem::CloseAll(): Force closing', '\t\titer->second.hFile.Close();', '\t\titer->second.hFile.Close();\n\t\tpsp_files::closed(iter->first);     // RecompArch\n'),
+    ('Core/FileSystems/DirectoryFileSystem.cpp', '\tPath fullName = GetLocalPath(filename);', '\tPath fullName', '\tPath fullName(psp_files::real(GetLocalPath(filename).ToString()));     // RecompArch\n'),
+    ('Core/FileSystems/DirectoryFileSystem.cpp', '\tbool retValue = File::Delete(localPath);', '\tbool retValue', '\tif (psp_files::busy(localPath.ToString())) return false;     // RecompArch: as on Windows, which can\'t while it is open\n\tbool retValue = File::Delete(localPath);\n'),
+    ('Core/FileSystems/DirectoryFileSystem.cpp', '\tbool hideISOFiles = PSP_CoreParameter()', '\tbool hideISOFiles', '\tpsp_files::listing(localPath.ToString(), files);     // RecompArch\n\tbool hideISOFiles = PSP_CoreParameter().compat.flags().HideISOFiles;\n'),
+    # --- a plain program (PRX, ELF) is one whatever its name: an installed game is rom.bin
+    ('Core/Loaders.cpp', '\t\tif (extension == ".plf" ||', '\t\tif (extension', '\t\tif (extension == ".bin" || extension == ".plf" || strstr(filename.GetFilename().c_str(), "BOOT.BIN") ||     // RecompArch\n'),
     # --- damaged files found by trying: a disc without a readable directory, a program whose lists lie outside it
     ('Core/FileSystems/ISOFileSystem.cpp', '\tTreeEntry *entry = treeroot;', '\tTreeEntry', '\tif (!treeroot)\n\t\treturn nullptr;\n\tTreeEntry *entry = treeroot;\n'),
     ('Core/HLE/sceKernelModule.cpp', '\tmodule->libstub = modinfo->libstub;', '\tmodule->libstub =', """\tfor (const auto &list : { std::pair<u32, u32>(modinfo->libent, modinfo->libentend), std::pair<u32, u32>(modinfo->libstub, modinfo->libstubend) }) {
@@ -262,6 +283,36 @@ CUTS = [
     #     not the same on Windows and Linux
     ('Core/MIPS/MIPSVFPUUtils.cpp', '// Lookup tables.', 'void InitVFPU() {', '// (RecompArch: families/psp/vector_math.cpp)\nvoid InitVFPU() {\n'),
     ('Core/MIPS/InterpreterVFPU.cpp', 'static const bool USE_VFPU_SQRT', 'static const bool', 'static const bool USE_VFPU_SQRT = true;     // RecompArch\n'),
+    #     Its dot product (also in matrix products, averages and so on) is there and exact, as measured on PSPs, but
+    #     switched off for speed. Recompiled code has the exact one, and both must give the same bits
+    ('Core/MIPS/InterpreterVFPU.cpp', 'static const bool USE_VFPU_DOT', 'static const bool', 'static const bool USE_VFPU_DOT = true;     // RecompArch\n'),
+    #     Half floats too, and where the random numbers start: the seed is in the instruction's source field (PPSSPP's later
+    #     repair), and the generator's registers keep only their low 20 bits (runtime/psp/vfpu_math.h, as measured on PSPs)
+    ('Core/MIPS/InterpreterVFPU.cpp', 'union FloatBits {', 'union FloatBits {', '// RecompArch: families/psp/vector_math.cpp\nfloat recomp_psp_from_half(uint16_t half);\nuint16_t recomp_psp_to_half(float full);\n'
+     '#define ExpandHalf recomp_psp_from_half\n#define Float16ToFloat32 recomp_psp_from_half\n#define ShrinkToHalf recomp_psp_to_half\n\nunion FloatBits {\n'),
+    ('Core/MIPS/InterpreterVFPU.cpp', '\t\tint seed = VI(vd);', '\t\tint seed', '\t\tint seed = VI(_VS);     // RecompArch\n'),
+    ('Core/MIPS/InterpreterVFPU.cpp', '\t\t\t\t\tmips->vfpuCtrl[imm - 128] = R(rt) & mask;', '\t\t\t\t\tmips->vfpuCtrl[imm', '\t\t\t\t\tmips->vfpuCtrl[imm - 128] = imm - 128 >= VFPU_CTRL_RCX0 ? (R(rt) & 0xFFFFF) | 0x3F800000 : R(rt) & mask;     // RecompArch\n'),
+    ('Core/MIPS/InterpreterVFPU.cpp', '\t\t\t\tmips->vfpuCtrl[imm] = VI(vs) & mask;', '\t\t\t\tmips->vfpuCtrl[imm', '\t\t\t\tmips->vfpuCtrl[imm] = imm >= VFPU_CTRL_RCX0 ? (VI(vs) & 0xFFFFF) | 0x3F800000 : VI(vs) & mask;     // RecompArch\n'),
+    #     vrot looked for its angle among four places of the result, also those a pair or triple doesn't have; they are 0,
+    #     which is register S000: an angle from there gave a cosine of 1 (a free ray tracer's picture showed it)
+    ('Core/MIPS/InterpreterVFPU.cpp', '\t\t\tbool written = false;', '\t\t\tfor (int i = 0;', '\t\t\tbool written = false;\n\t\t\tfor (int i = 0; i < GetNumVectorElements(sz); i++) {     // RecompArch\n'),
+    # --- the game's recompiled code (families/psp/compiled.cpp): our loop in place of the interpreter's, and it hears of every
+    #     module that is loaded and of all new code
+    ('Core/MIPS/MIPS.cpp', '#include "Core/MIPS/Interpreter.h"', '#include', '#include "Core/MIPS/Interpreter.h"\n#include "compiled.h"\n'),
+    ('Core/MIPS/MIPS.cpp', '\t\treturn MIPSInterpret_RunUntil(this, globalTicks);', '\t\treturn MIPSInterpret', '\t\treturn recomp_psp_run(this, globalTicks);     // RecompArch\n'),
+    ('Core/MIPS/MIPS.cpp', 'void MIPSState::InvalidateICache(', 'void MIPSState::Inv', 'void MIPSState::InvalidateICache(u32 address, int length) {\n\trecomp_psp_code_changed(address, (u32)length);     // RecompArch\n'),
+    ('Core/MIPS/Interpreter.cpp', '\t\t\tif (MIPSComp::jit) {', '\t\t\tif (MIPSComp', '\t\t\trecomp_psp_code_changed(addr & ~0x3F, 0x40 + (addr & 0x3F));     // RecompArch\n\t\t\tif (MIPSComp::jit) {\n'),
+    ('Core/HLE/sceKernelModule.cpp', '\tINFO_LOG(Log::Loader, "Module %s: %08x %08x %08x", modinfo->name', '\tINFO_LOG', '\trecomp_psp_module_loaded(modinfo->name, modinfoaddr, module->memoryBlockAddr, module->memoryBlockSize);     // RecompArch\n'),
+    ('Core/HLE/sceKernelModule.cpp', '#include "Core/HLE/sceKernelModule.h"', '#include', '#include "Core/HLE/sceKernelModule.h"\n#include "compiled.h"\n'),
+    #     The float unit is the one recompiled code has (runtime/psp/fpu_ops.h): it follows the rounding a game sets, and a
+    #     number too large for an integer becomes the largest one. A branch that skips its slot pays what the slot costs
+    ('Core/MIPS/Interpreter.cpp', '#include "Core/MIPS/Interpreter.h"', '#include', '#include "Core/MIPS/Interpreter.h"\n#include "compiled.h"\n#include "float_unit.h"\n'),
+    ('Core/MIPS/Interpreter.cpp', '\tvoid Int_FPU2op(', '\t}', '\tvoid Int_FPU2op(MIPSState *mips, MIPSOpcode op) { recomp_psp_float_one(mips, op.encoding); PC += 4; }     // RecompArch\n'),
+    ('Core/MIPS/Interpreter.cpp', '\tvoid Int_FPUComp(', '\t}', '\tvoid Int_FPUComp(MIPSState *mips, MIPSOpcode op) { recomp_psp_float_compare(mips, op.encoding); PC += 4; }     // RecompArch\n'),
+    ('Core/MIPS/Interpreter.cpp', '\tvoid Int_FPU3op(', '\t}', '\tvoid Int_FPU3op(MIPSState *mips, MIPSOpcode op) { recomp_psp_float_two(mips, op.encoding); PC += 4; }     // RecompArch\n'),
+    ('Core/MIPS/Interpreter.cpp', '\t\t--mips->downcount;', '\t\t--mips', '\t\tmips->downcount -= MIPSGetInstructionCycleEstimate(Memory::Read_Instruction(PC - 4, true));     // RecompArch\n'),
+    #     (the remainder of the one signed division that doesn't fit is 0 on a PSP: PPSSPP's later repair names its test program, cpu_div)
+    ('Core/MIPS/Interpreter.cpp', '\t\t\t\t\tHI = -1;', '\t\t\t\t\tHI', '\t\t\t\t\tHI = 0;     // RecompArch\n'),
     # --- PPSSPP's own tools, and the microphone through its Windows program
     ('Core/HLE/sceUsbMic.cpp', '#define HAVE_WIN32_MICROPHONE', '#define', ''),
     ('Core/System.cpp', '#include "ext/lua', '#include', ''),
