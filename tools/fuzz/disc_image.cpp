@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The CD, GD-ROM and DVD image reader (runtime/disc) on damaged sheets, CSO, ZSO and CHD files.
+// The CD, GD-ROM and DVD image reader (runtime/disc) on damaged sheets, CDI, CSO, ZSO and CHD files.
 // An input's first byte picks the kind. A sheet comes with the file it names, which is always whole:
 // two bytes say how long the text is, the rest is that file.
 #include "fuzz.h"
@@ -16,7 +16,7 @@ using namespace make_discs;
 
 namespace
 {
-enum : uint8_t { Cue, Gdi, Other };
+enum : uint8_t { Cue, Gdi, Other, Juggler };
 
 void Write(const fs::path& path, const uint8_t* d, size_t n)
 {
@@ -34,9 +34,10 @@ void Run(const uint8_t* data, size_t size)
     const fs::path dir = FuzzDir() / "image";
     std::error_code ec;
     fs::create_directories(dir, ec);
-    const uint8_t kind = data[0] % 3;
+    const uint8_t kind = data[0] % 4;
     fs::path path = dir / "x.iso";
-    if (kind == Other) Write(path, data + 1, size - 1);
+    if (kind == Juggler) path = dir / "x.cdi";
+    if (kind == Other || kind == Juggler) Write(path, data + 1, size - 1);
     else
     {
         const size_t text = std::min<size_t>(data[1] | data[2] << 8, size - 3);
@@ -87,9 +88,9 @@ FuzzBytes Sheet(uint8_t kind, const std::string& text, const Data& file)
     Add(b, file);
     return b;
 }
-FuzzBytes File(const Data& file)
+FuzzBytes File(const Data& file, uint8_t kind = Other)
 {
-    FuzzBytes b = { Other };
+    FuzzBytes b = { kind };
     Add(b, file);
     return b;
 }
@@ -107,6 +108,7 @@ std::vector<FuzzBytes> Seeds()
              Sheet(Cue, "REM SINGLE-DENSITY AREA\nFILE a.bin BINARY\n TRACK 01 MODE1/2352\n  INDEX 01 00:00:00\nREM HIGH-DENSITY AREA\nFILE \"C:\\d\\A.BIN\" BINARY\n"
                         " TRACK 02 MODE2/2336\n  INDEX 00 00:00:00\n  INDEX 01 00:00:02\n  POSTGAP 00:01:00\n", raw),
              Sheet(Gdi, "3\n1 0 4 2352 a.bin 0\n2 600 0 2352 \"a.bin\" 2352\n3 45000 4 2048 a.bin 16\n", raw),
+             File(Cdi({ { 1, 2, 2, 0, 0, raw }, { 2, 1, 0, 0, 0, iso } }, 0x80000005, true), Juggler), File(Cdi({ { 1, 2, 2, 0, 0, raw } }, 0x80000006), Juggler),
              File(iso), File(raw), File(Cso(iso, Pack::Cso, 2048, 0)), File(Cso(iso, Pack::Cso2, 4096, 2)), File(Cso(iso, Pack::Zso, 2048, 0)),
              File(Chd(frames, 2448, 2448 * 8, texts, true)), File(Chd(frames, 2448, 2448 * 4, texts, false)),
              File(Chd(iso, 2048, 4096, { { Tag("DVD "), "" } }, false)),

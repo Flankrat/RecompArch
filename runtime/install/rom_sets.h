@@ -39,7 +39,7 @@ struct RomSet
 
 // The endings of disc images, if a console that is shown takes discs: "cue", ...
 std::vector<std::string> RomSet_DiscEndings();
-// Whether the file is a disc for one of the consoles that are shown. Lists (.cue, .gdi) and packed images (.chd, .cso, .zso) count as
+// Whether the file is a disc for one of the consoles that are shown. Lists (.cue, .gdi, .cdi) and packed images (.chd, .cso, .zso) count as
 // such whatever is in them, so that RomSet_ReadDisc can say what is wrong; an .iso, .bin or .img only if one of them knows the disc
 bool RomSet_IsDisc(const std::filesystem::path& file);
 // Reads a disc, with the game's other discs beside it. false: error says why it can't be played
