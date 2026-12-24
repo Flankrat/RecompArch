@@ -132,8 +132,8 @@ Bluetooth, for example) don't work yet.
 
 ### PlayStation
 
-**Homebrew works. Of bought games only one has been tried so far**, and it reaches its menus; others may not start, or
-may stop on the way. RecompArch takes disc images (`.cue` with its `.bin` files, `.chd`, `.iso`) and programs that come as one `.psexe` or `.ps-exe` file.
+**Homebrew works. Of bought games only one has been tried so far**, for a few minutes, and it can be played; others
+may not start, or may stop on the way. RecompArch takes disc images (`.cue` with its `.bin` files, `.chd`, `.iso`) and programs that come as one `.psexe` or `.ps-exe` file.
 Homebrew needs no BIOS: RecompArch has its own version of the console's system. The memory card is kept in the game's `saves/`
 folder. For a second one, turn on **Memory card in slot 2** in the PlayStation's settings; both cards are then in one
 save file. More in the [PlayStation guide](consoles/playstation.md).

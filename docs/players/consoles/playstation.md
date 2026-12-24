@@ -9,8 +9,8 @@
 | **New games** | Any disc or program can be tried. Homebrew works, bought games are hardly tested |
 
 **Homebrew works**, from discs and as single programs: things people wrote for the console themselves.
-**Bought games are hardly tested.** One has been tried so far, on Windows, and it reaches its menus. Others may
-not start, or may stop on the way. This console is new in RecompArch and still experimental. If a game does something odd,
+**Bought games are hardly tested.** One has been tried so far, for a few minutes on Windows, and it can be
+played. Others may not start, or may stop on the way. This console is new in RecompArch and still experimental. If a game does something odd,
 please [send a report](../problems.md).
 
 **Discs.** With a `.cue`, keep its `.bin` files beside it and pick the `.cue`. For a game of several discs, put them
