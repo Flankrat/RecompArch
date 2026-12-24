@@ -8,7 +8,7 @@
 //   hub -> game: skylander-load <slot 0-15> <path> | skylander-clear <slot>
 //                infinity-load <position 0-8> <path> | infinity-clear <position>
 //   game -> hub: @@hub figure skylander|infinity <slot> <name>   (put on; "-": taken off)
-//                @@hub figure skylander|infinity <slot> !<why it failed>
+//                @@hub figure skylander|infinity <slot> !<why it failed>   ("!" alone: that is over)
 //   (<name>: which Skylander it is; for Infinity the file's name)
 //
 // The figures are files the player has. The game reads them and writes its progress back into them
@@ -29,7 +29,8 @@ bool Figures_Command(const std::string& cmd);
 std::string Figures_ForLog(const std::string& cmd);
 
 // Before the program ends: waits until the game is done with a save it is writing to a figure (this long at most),
-// then tries again to write what isn't in a figure's file yet
+// then tries again to write what isn't in a figure's file yet. A paused or slowed-down game that has written to a
+// figure runs on at full speed for that moment (as for a memory card, hw/exi.cpp EXI_FinishCardSaves)
 void Figures_FinishSaves(uint32_t limitMs);
 
 // What the game last said each slot holds (the "@@hub figure" text: "" nothing yet, "-" taken

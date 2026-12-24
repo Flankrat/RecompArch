@@ -38,6 +38,7 @@ public:
     void Write(size_t at, const void* from, size_t size);
     // Writes what isn't in the file yet. False: it still isn't
     bool Save();
+    bool Written() const;   // by the game, since it was put on
     // Whether the game wrote to it less than this long ago (a save is many writes, one after the other)
     bool WrittenWithin(std::chrono::milliseconds time) const;
     // Gives up what couldn't be written
