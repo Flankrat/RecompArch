@@ -26,6 +26,7 @@ For people who want to play, not program. Start at the top if you have never use
 * [PlayStation](consoles/playstation.md)
 * [Wii U](consoles/wii-u.md)
 * [Nintendo DS](consoles/nintendo-ds.md)
+* [Nintendo 3DS](consoles/nintendo-3ds.md)
 
 ## Words used in these guides
 
