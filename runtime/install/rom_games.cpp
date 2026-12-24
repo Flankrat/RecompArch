@@ -629,20 +629,20 @@ std::string Rom_CheckedLine(const fs::path& file)
     return size || time ? std::string() : std::format("checked {} {}", bytes, (long long)written.time_since_epoch().count());
 }
 
-// The file isn't the one that was checked, though its size and time say so: the marker's line about them goes
-static void ForgetChecked(const fs::path& marker, const std::string& checked)
+// Takes Rom_CheckedLine's line out of an install's marker: the file turned out not to be the right one, so its size and time
+// say nothing. Only a marker that could be read to its end and is this game's is written anew: without it the hub wouldn't know
+// the game any more. (If it isn't, the next start believes size and time again)
+static void ForgetChecked(const fs::path& marker, const std::string& id)
 {
-    std::ifstream in(marker, std::ios::binary);
-    std::string text, line;
-    bool there = false;
-    while (std::getline(in, line))
-        if (line == checked) there = true;
-        else text += line + "\n";
-    const bool all = in.eof();
-    in.close();
-    if (!there || !all) return;
+    std::string text, l;
+    {
+        std::ifstream in(marker, std::ios::binary);
+        while (std::getline(in, l))
+            if (l.rfind("checked ", 0) != 0) text += l + "\n";
+        if (in.bad() || !in.eof() || text.rfind(id + "\n", 0) != 0) return;
+    }
     fs::path tmp = marker;
-    tmp += ".new";
+    tmp += ".tmp";
     std::error_code ec;
     std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
     out << text;
@@ -700,7 +700,7 @@ bool Rom_CheckInstall(const fs::path& data, const std::string& id, bool& missing
         std::lock_guard lock(s_lock);
         (right ? s_checked : s_damaged).insert(known);
         (right ? s_damaged : s_checked).erase(known);
-        if (!right && full) ForgetChecked(data / kReleaseMarker, line);
+        if (!right && full) ForgetChecked(data / kReleaseMarker, id);
     }
     return right;
 }
