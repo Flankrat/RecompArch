@@ -3,6 +3,7 @@
 // What the system's functions keep between calls: blocks of memory, open files, the picture, text output, the clock, power.
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
@@ -22,7 +23,16 @@ struct VitaKernel::System
 {
     System();
     struct Block { std::string name; uint32_t base = 0, size = 0; };
-    struct File { FILE* host = nullptr; bool console = false, append = false, reads = false, writes = false; uint32_t error = 0; };     // error: of a write, not told by Sync or Close yet
+    // A file the program writes. It writes to a copy beside the player's files, and only when it closes it does the copy take the file's place. So a
+    // program that is ended at any moment, and a PC that is, leave the old file or the new one, never half of one
+    struct Unfinished
+    {
+        std::filesystem::path target, copy;
+        int open = 0;                                   // handles on it
+        bool changed = false, failed = false, gone = false;     // since it took its place last; a write failed; the program removed the file
+        uint64_t changedAt = 0;                         // on the core's clock
+    };
+    struct File { FILE* host = nullptr; bool console = false, append = false, reads = false, writes = false; uint32_t error = 0; std::shared_ptr<Unfinished> way; };     // error: of a write, not told by Sync or Close yet
     struct Folder
     {
         struct Entry { std::string name; bool folder; int64_t size; };
@@ -42,18 +52,24 @@ struct VitaKernel::System
         int type = 0, rate = 48000, channels = 2, volume[2] = {32768, 32768};
         uint32_t frames = 0;                            // in one block
         uint64_t end = 0, lastBegins = 0;               // when all it was given is through; when the last block begins
+        uint64_t begins = 0;                            // when the block given to play() is heard
     };
 
     ~System();
     void Say(const std::string& text) { if (say) say(text); }
+    void Tell(const std::string& text) { if (tell) tell(text); else Say(text + "\n"); }
 
     std::function<void(const std::string&)> say;        // text the program or the system writes to the console
+    std::function<void(const std::string&)> tell;       // a message for the player. Without it: say
     std::function<void(const Picture&)> show;           // a new picture is to be shown
     std::function<void(const Picture&)> gone;           // it is taken away again, or replaced: the last look at what the program drew
     std::function<Pad(uint64_t beat)> pad;
     std::function<std::vector<Touch>(int surface, uint64_t beat)> touch;                    // 0 the screen, 1 the back
     std::function<Motion(uint64_t beat)> motion;
     std::function<void(int port, const Sound&, const int16_t* samples)> play;               // one block, channels side by side
+    // Told at each beat of the screen, with the core's clock at it: a host that shows the program to somebody waits here for the PC's clock to get there.
+    // False: the program is to end. Without it a program runs as fast as it can
+    std::function<bool(uint64_t clock)> pace;
     std::function<uint64_t()> clock;                    // the date: microseconds since 1970, UTC. Without it the clock begins at kStart in every run
     static constexpr uint64_t kStart = 1766000000000000;
     uint64_t UnixTime(const VitaKernel& k) const { return clock ? clock() : kStart + k.Now(); }
@@ -62,7 +78,15 @@ struct VitaKernel::System
     std::set<int> powerCallbacks;
     std::string gameFolder, dataFolder;                 // app0: and everything else. Empty: no such files
     std::map<int, Block> blocks;
+    struct Heap { uint32_t size = 0; std::map<uint32_t, uint32_t> taken; };         // (address -> how much)
+    std::map<uint32_t, Heap> heaps;                     // sceClibMspace...: by where they are
+    uint32_t message = 0, messageMode = 0, keyboard = 0;        // the system's message and its keyboard: SceCommonDialogStatus
     std::map<int, File> files;
+    std::vector<std::shared_ptr<Unfinished>> unfinished;        // those of the files being written
+    int nextCopy = 1;
+    uint64_t filesChanged = 0;                          // when the program last wrote, closed, removed or renamed anything. 0: never
+    void KeepFiles(uint64_t olderThan);                 // files still open that nobody has written to since then take their place as they are now
+    void EndFiles(bool keep);                           // at the program's end. keep: what is open takes its place, as when the console closes it
     std::map<int, Folder> folders;
     Picture picture;
     uint64_t pictureBeat = 0;                           // the beat it is shown from. 0: none was given yet
@@ -72,6 +96,7 @@ struct VitaKernel::System
     uint32_t motionCount = 0, motionSettings[4] = {}, motionAngle = 0x40A00000;        // (5.0: assumed)
     std::map<int, Sound> sounds;
     std::unique_ptr<VitaGraphics> graphics;             // never null
+    uint64_t random = 0x9E3779B97F4A7C15ull;            // where sceKernelGetRandomNumber's numbers come from: a host that wants others in every run puts another one here
     int nextId = 0x101, nextFile = 3;
 };
 
@@ -80,6 +105,7 @@ std::span<const VitaNamed> VitaFiles();                 // vita_files.cpp
 std::span<const VitaNamed> VitaDevices();               // vita_devices.cpp
 std::span<const VitaNamed> VitaSync();                  // vita_sync.cpp
 std::span<const VitaNamed> VitaClock();                 // vita_clock.cpp
+std::span<const VitaNamed> VitaMore();                  // vita_more.cpp
 std::span<const VitaNamed> VitaGxm();                   // vita_gxm.cpp
 std::span<const VitaNamed> VitaGxmDrawing();            // vita_gxm_drawing.cpp
 }   // namespace vita

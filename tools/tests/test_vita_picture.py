@@ -211,7 +211,7 @@ class Model:
 
 
 class PictureTest(kernel.Programs):
-    more_sources = [os.path.join(GPU, n) for n in ('vita_card.cpp', 'vita_shader.cpp')]
+    more_sources = [os.path.join(GPU, n) for n in ('vita_card.cpp', 'vita_known.cpp', 'vita_shader.cpp')]
 
     @classmethod
     def setUpClass(cls):
@@ -359,7 +359,7 @@ class PictureTest(kernel.Programs):
         m.draw(corners, (1, 1, 1, 1), shader=3, there=False)
         m.draw(corners, (9, 8, 7, 6))
         m.end()
-        self.check(m, ['a shader with a color nobody has written', "a shader with an instruction that isn't there yet (0123456789abcdef)", 'lines, points and edges'])
+        self.check(m, ['a shader with a color nobody has written', "a shader with an instruction that isn't there yet (0123456789abcdef)", "lines and points with a shader of the program's own"])
 
     def test_half_moves(self):
         """Moves that write only one register of their pair (the mask): the other one keeps what was there (#190's hands-on review)"""
@@ -400,6 +400,40 @@ class PictureTest(kernel.Programs):
         m.texture(3, [dice.getrandbits(32) for _ in range(8 * 2)], 8, 2, line=8, u=CLAMP, v=MIRROR, linear=True)
         self.cells(m, [(F(4 * i + 1, 32), F(2 * j + 1, 8)) for i in range(-1, 9, 2) for j in (-2, 1, 5)])
         m.end()
+        self.check(m)
+
+    def test_textures_small_texels(self):
+        """Texels of one, two and three bytes, and a width that isn't a multiple of 8: its lines go on to the next one"""
+        dice = random.Random(17)
+
+        def wide(v, most):
+            return int(F(v * 255, most) + F(1, 2))
+        # the form's number, bits of a texel, and red, green, blue, alpha of one
+        forms = (
+            (0x02000000, 16, lambda w: [wide(w >> s & 15, 15) for s in (0, 4, 8, 12)]),                                     # U4U4U4U4_ABGR
+            (0x02002000, 16, lambda w: [wide(w >> s & 15, 15) for s in (12, 8, 4, 0)]),                                     # ..._RGBA
+            (0x04000000, 16, lambda w: [wide(w & 31, 31), wide(w >> 5 & 31, 31), wide(w >> 10 & 31, 31), 255 * (w >> 15)]),   # U1U5U5U5_ABGR
+            (0x04002000, 16, lambda w: [wide(w >> 11, 31), wide(w >> 6 & 31, 31), wide(w >> 1 & 31, 31), 255 * (w & 1)]),     # U5U5U5U1_RGBA
+            (0x05000000, 16, lambda w: [wide(w & 31, 31), wide(w >> 5 & 63, 63), wide(w >> 11, 31), 255]),                    # U5U6U5_BGR
+            (0x05001000, 16, lambda w: [wide(w >> 11, 31), wide(w >> 5 & 63, 63), wide(w & 31, 31), 255]),                    # U5U6U5_RGB
+            (0x00005000, 8, lambda w: [w, w, w, 255]),                                                                        # U8_1RRR
+            (0x00007000, 8, lambda w: [255, 255, 255, w]),                                                                    # U8_R111
+            (0x98000000, 24, lambda w: [w & 255, w >> 8 & 255, w >> 16, 255]),                                                # U8U8U8_BGR
+        )
+        m = Model(48 * 3)
+        for n, (form, size, parts) in enumerate(forms):
+            if n % 3 == 0:
+                m.scene(16 * n)
+            width, line, height = 5, 8, 3
+            values = [dice.getrandbits(size) for _ in range(line * height)]
+            data = b''.join(v.to_bytes(size // 8, 'little') for v in values)
+            m.texture(3, list(struct.unpack(f'<{len(data) // 4}I', data)), width, height, form=form, u=CLAMP, v=CLAMP)
+            m.textures[3] = ([r | g << 8 | b << 16 | a << 24 for r, g, b, a in map(parts, values)], width, height, line, ABGR, CLAMP, CLAMP, False)
+            for k, (i, j) in enumerate(((0, 0), (4, 0), (1, 1), (3, 2))):
+                x, y = 16 * k, 14 * (n % 3)
+                m.draw([(x + 1, y + 1, 0), (x + 15, y + 2, 0), (x + 4, y + 13, 0)], None, shader=5, at=(F(2 * i + 1, 10), F(2 * j + 1, 6)))
+            if n % 3 == 2:
+                m.end()
         self.check(m)
 
     def test_textures_far_lines(self):
@@ -462,7 +496,6 @@ class PictureTest(kernel.Programs):
         corners = [(2, 2, 0), (60, 3, 0), (31, 44, 0)]
         say = []
         for how, what in (({'kind': SWIZZLED, 'width': 4, 'height': 4}, "a texture that isn't in lines (swizzled, tiled or a cube)"),
-                          ({'width': 6}, "a linear texture whose width isn't a multiple of 8"),
                           ({'u': MIRROR_CLAMP}, 'a texture with this way of addressing'),
                           ({'mipmaps': 2}, 'a texture with mipmaps'),
                           ({'at': 0xFFFFF000}, "a texture outside the program's memory"),
