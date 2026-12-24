@@ -88,7 +88,7 @@ inline std::string LibraryFile_Problem(const std::filesystem::path& file)
     {
         uint8_t p[56];
         if (!read(parts + n * (uint64_t)partSize, p, sizeof(p))) return kCut;
-        if (u32(p) == 1 /* PT_LOAD */ && !inside(u64(p + 8), u64(p + 32))) return kCut;
+        if (const uint64_t bytes = u64(p + 32); u32(p) == 1 /* PT_LOAD */ && bytes && !inside(u64(p + 8), bytes)) return kCut;
     }
     if (uint8_t last[64]; sections && sectionCount > 1 && sectionSize >= sizeof(last))
     {

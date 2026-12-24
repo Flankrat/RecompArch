@@ -38,8 +38,10 @@
 #include <string>
 
 #include "dreamcast/dc_calls.h"
+#include "dreamcast/dc_code.h"
 #include "dreamcast/dc_program.h"
 #include "dreamcast/dc_saves.h"
+#include "../test_harness/half_library.h"
 #ifdef DC_CODE
 #include DC_CODE
 #endif
@@ -1190,6 +1192,20 @@ static void CheckVmu()
     CHECK(free_blocks == 200 && length == word(255, 0x4C));
 }
 
+// A game's compiled code that was cut short: refused with a reason, and nothing of it is touched
+static void CheckHalfLibrary()
+{
+#ifndef __APPLE__
+    const std::filesystem::path half = std::filesystem::temp_directory_path() /
+        ("dc-half-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".lib");
+    std::string why;
+    CHECK(HalfLibrary(half));
+    CHECK(!DcCode_Load(half, why) && why == "it is damaged (part of the file is missing); build it again");
+    std::error_code e;
+    std::filesystem::remove(half, e);
+#endif
+}
+
 // The player's saves on the disk: whatever happens, one whole file stays
 static void CheckSaves()
 {
@@ -2091,7 +2107,7 @@ int main(int argc, char** argv)
         if (a == "--check")
         {
             CheckMemory(), CheckLimits(), CheckTransfers(), CheckScanLines(), CheckTimers(), CheckWatchdog(), CheckInterrupts(), CheckTwo(), CheckBeam(), CheckDrawing(), CheckFlags(), CheckVmu(), CheckDisc();
-            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckKeyboard(), CheckLists(), CheckMoreDrawing(), CheckManyLayers(), CheckParts(), CheckSorted(), CheckSmallerCopies(), CheckOverwrittenCode(), CheckBios(), CheckDmaSeen(), CheckCalls(), CheckSaves(), CheckSound(), CheckSoundModes(), CheckSoundTiming(), CheckSoundL1(), CheckSoundSecondSource();
+            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckKeyboard(), CheckLists(), CheckMoreDrawing(), CheckManyLayers(), CheckParts(), CheckSorted(), CheckSmallerCopies(), CheckOverwrittenCode(), CheckBios(), CheckDmaSeen(), CheckCalls(), CheckHalfLibrary(), CheckSaves(), CheckSound(), CheckSoundModes(), CheckSoundTiming(), CheckSoundL1(), CheckSoundSecondSource();
             std::printf("%s\n", bad ? "FAILED" : "all right");
             return bad != 0;
         }

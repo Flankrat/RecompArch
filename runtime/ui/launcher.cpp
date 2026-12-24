@@ -306,7 +306,7 @@ struct State
     // (runtime/cpu/game_build.cpp) when it is missing, outdated or lacks this release
     bool canBuild = false;
     bool outdated = false;          // it plays, but was made from older scripts (GameDll_Outdated)
-    bool damaged = false;           // an Xbox / Xbox 360 game: its library is there, but not whole
+    bool damaged = false;           // an Xbox / Xbox 360 or a small console's game: its library is there, but not whole
     bool moduleDump = false;        // it plays, but ran code it loads while running in the interpreter
     GameBuildState build;
     std::string buildResult;        // why the last build failed
@@ -384,7 +384,9 @@ void Check(State& st)
             Game_SetCurrent(r->gameInfo);
             const RomBuildState built = RomBuild_State(*r->gameInfo);
             if (built == RomBuildState::NotBuilt) st.unplayableReason = "Its code is not built yet.";
-            st.canBuild = built == RomBuildState::NotBuilt;
+            st.damaged = built == RomBuildState::Damaged;
+            if (st.damaged) st.unplayableReason = "Its code is damaged: " + LibraryFile_Problem(GameDll_Path(*r->gameInfo)) + ".";
+            st.canBuild = built == RomBuildState::NotBuilt || st.damaged;
             st.outdated = built == RomBuildState::Outdated;
             st.moduleDump = built == RomBuildState::MoreCode;
         }
@@ -785,7 +787,8 @@ void DrawBuild(State& st)
     }
     else if (const RomConsole* rom = rel ? RomConsole_Of(rel->gameInfo) : nullptr)
     {
-        ImGui::TextColored(amber, "The game's code needs to be built on this PC first.");
+        ImGui::TextColored(amber, st.damaged ? "The game's code is damaged and has to be built again."
+                                             : "The game's code needs to be built on this PC first.");
         ImGui::TextWrapped("It is made from your own game file, usually in under a minute; nothing is downloaded. %s "
                            "games are new in RecompArch (experimental): if something goes wrong, the report helps us "
                            "fix it.", rom->name);

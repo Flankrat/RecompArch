@@ -303,6 +303,9 @@ jobs:
       - name: recomparch_gamedll_test
         run: out/recomparch_gamedll_test
 
+      - name: recomparch_rom_build_test
+        run: out/recomparch_rom_build_test
+
       - name: recomparch_gb_test
         run: out/recomparch_gb_test --instructions 200000
 

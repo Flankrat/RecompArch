@@ -177,6 +177,28 @@ static void WholeFile()
     huge[54] = huge[55] = huge[56] = huge[57] = '\xFF';
     CHECK(problem(huge) != "");
 #endif
+    // sizes that a header claims: more memory than the file has bytes is normal (it starts as zeros), and a place and a size
+    // whose sum runs over 64 bits must not look small
+    std::string memory = whole;
+    const auto number = [](std::string& s, size_t at, uint64_t v, size_t bytes) { std::memcpy(&s[at], &v, bytes); };
+#ifdef _WIN32
+    const size_t table = pe + 24 + (uint8_t)whole[pe + 20] + 256 * (uint8_t)whole[pe + 21];   // the first section
+    number(memory, table + 8, 0x40000000, 4);
+#else
+    uint64_t part = 0;
+    std::memcpy(&part, &whole[32], 8);
+    while (whole[part] != 1) part += 56;   // the first part that is loaded
+    number(memory, part + 40, uint64_t(1) << 40, 8);
+    std::string over = whole;
+    number(over, part + 8, ~uint64_t(0) - 4095, 8);
+    number(over, part + 32, 8192, 8);
+    CHECK(problem(over) == "part of the file is missing");
+    std::string empty = whole;   // a part without bytes in the file can't be cut, wherever it is said to lie
+    number(empty, part + 8, uint64_t(1) << 40, 8);
+    number(empty, part + 32, 0, 8);
+    CHECK(problem(empty) == "");
+#endif
+    CHECK(problem(memory) == "");
     CHECK(problem(other) == "it was made for another kind of processor");
     CHECK(LibraryFile_Problem(s_base / "missing.dll") == "");   // (loading it says why)
     // wrong numbers anywhere in the headers: an answer, whatever it is, and no crash
