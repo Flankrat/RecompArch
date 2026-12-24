@@ -36,8 +36,11 @@ For people who want to play, not program. Start at the top if you have never use
 | **Build** | Your computer turns the game's code into a program it can run directly |
 | **Properties** | One game's own window. Right-click the game and choose **Properties** |
 
-RecompArch comes with no games, console files or keys. It is for games you own, and these guides
-can't help with finding any of those.
+RecompArch comes with no games, no BIOS or firmware files and no console keys. It is for games you
+own, and these guides can't help with finding any of those.
+
+RecompArch is not affiliated with or endorsed by any console or game maker. Console and game names
+are trademarks of their owners.
 
 RecompArch is still a pre-release. Some games work well, others don't start. The hub shows what is
 known about a game, and [the list of tested games](../tested-games.md) has the details.
