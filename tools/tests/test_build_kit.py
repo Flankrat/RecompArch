@@ -69,7 +69,7 @@ class NoKeyCodeTest(unittest.TestCase):
         # new file, then add it here. (The small consoles' files are a list already, build_rom_code.CORES)
         listed = {f for c in build_rom_code.CORES.values() for f in c['files']}
         dsp = 'runtime/audio/dsp_lle/'
-        self.assertEqual(sorted(f for f in kit.kit_files() if f.startswith('runtime/') and f not in listed), sorted([
+        self.assertEqual(sorted(f for f in kit.kit_files() if f.startswith('runtime/') and f not in listed), sorted({
             *(f'runtime/cpu/{n}' for n in ('cpu_fma3.h', 'game_dll_stack_probe.h', 'game_dll_support.cpp', 'hot_dll_support.cpp',
                                            'interp/FloatRules.h', 'ppc_context.h', 'recomp_hooks.h')),
             *(f'{dsp}aot/dll_shim/{n}' for n in ('Common/Assert.h', 'Common/CommonTypes.h', 'Common/Logging/Log.h', 'Core/DSP/DSPCore.h',
@@ -78,7 +78,7 @@ class NoKeyCodeTest(unittest.TestCase):
                 'Arithmetic.inl', 'Branch.inl', 'CCUtil.h', 'ExtOps.inl', 'Helpers.inl', 'Inline.h', 'LoadStore.inl', 'Misc.inl',
                 'Multiplier.inl', 'Tables.cpp', 'Util.h', 'erpreter.h')),
             dsp + 'aot/dsp_aot_view.h', dsp + 'Core/DSP/DSPCommon.h', dsp + 'Core/DSP/DSPCoreDefs.h', dsp + 'Core/DSP/DSPTables.cpp',
-            'runtime/dolphin_game_flags.inc', 'runtime/family/family.h']))
+            'runtime/dolphin_game_flags.inc', 'runtime/family/family.h'} - listed))   # (a console may list one of these too)
 
     def test_a_name_or_a_text_is_enough(self):
         for rel in ('runtime/x/PrxDecrypter.cpp', 'runtime/x/npdrm.cpp', 'runtime/x/a.cpp.slots.inc', 'runtime/x/ps3_key_names.inc',
@@ -256,6 +256,12 @@ class KitFilesTest(unittest.TestCase):
             nds = make_programs.rom('pic3d', *make_code.programs(f.read())['pic3d'])
         roms = {'core_gb': rom_test.program(), 'core_ps1': rom_test.playstation_program(), 'core_md': test_md_recomp.game(),
                 'core_nes': make_machine.game(), 'core_nds': nds}
+        # (made in a process of their own: some of these files have the same names as those above)
+        for core, folder, program in (('core_gba', 'gba_test', 'family_programs.plain()'), ('core_snes', 'snes_test', 'make_family.family_game()[0]'),
+                                      ('core_vb', 'vb_test', 'make_family.family_game()[0]')):
+            r = subprocess.run([sys.executable, '-c', f'import sys; sys.path[:0] = sys.argv[1:]; import {program.split(".")[0]}; sys.stdout.buffer.write({program})',
+                                os.path.join(TOOLS, folder), TOOLS], stdout=subprocess.PIPE, check=True)
+            roms[core] = r.stdout
         # (a console that isn't here: its own test builds in the checkout, where build_rom_code.py stops when
         # its list, which is what the kit gets, lacks a header)
         for core, data in roms.items():

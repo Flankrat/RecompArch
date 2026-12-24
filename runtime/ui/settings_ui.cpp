@@ -719,8 +719,15 @@ void PlayersRows(SettingsHost host)
         // family/family_host.cpp RaHost.pad, input/xbox_mapping.h)
         ImGui::Spacing();
         const RomConsole* rom = UiRom();
-        Note(rom ? "Player 1's PC controller: the D-pad or left stick moves, A or B is A, X or Y is B. This console's games share the Xbox games' controller mappings: for another mapping (or the keyboard), set port 1 in Options > Controllers > Xbox Controllers."
-                 : "Each player's PC controller is that player's Xbox controller, as it is. A port can have its own mapping (any controller, the keyboard) in Options > Controllers > Xbox Controllers.");
+        if (rom)
+        {
+            // (what the buttons are stands in the console's row: install/rom_games.h RomConsole::buttons)
+            const bool several = rom->pads > 1;
+            Note(std::format("{} PC controller: {} This console's games share the Xbox games' controller mappings: for another mapping (or the keyboard), set {} in Options > Controllers > Xbox Controllers.",
+                             several ? "Each player's" : "The", *rom->buttons ? rom->buttons : "its buttons are the console's.",
+                             several ? "that player's port" : "port 1").c_str());
+        }
+        else Note("Each player's PC controller is that player's Xbox controller, as it is. A port can have its own mapping (any controller, the keyboard) in Options > Controllers > Xbox Controllers.");
         if (Config_Layered() || host == SettingsHost::InGame)
         {
             ImGui::SeparatorText(g_uiConsole ? "Controller profiles for this console" : "Controller profiles for this game");

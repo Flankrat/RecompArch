@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ps1_family.cpp: the PlayStation as a console family of the hub: ps1_play.h and ps1_machine.h behind runtime/retro's
 // RetroConsole. So far for programs (PS-X EXE) without a disc, such as tools/tests/ps1/game.c. The save is the first memory
-// card, 128 KB, in the form other programs use too; the second slot is empty.
+// card, 128 KB, in the form other programs use too. The second slot is empty unless a setting puts a card in; once a game has
+// written to that one, it lies behind the first in the same file (256 KB), so both are kept, backed up and loaded together.
 #include "ps1/ps1_family.h"
 #include "ps1/ps1_family_settings.h"
 #include "retro/retro_family.h"
@@ -45,7 +46,7 @@ public:
         const std::string region = game.Setting("region");
         m_pal = region == "pal" || (region != "ntsc" && ps1_play_is_european(game.file.data(), (uint32_t)game.file.size()));
         ps1_machine_card_slot(0, true);
-        ps1_machine_card_slot(1, false);
+        ps1_machine_card_slot(1, game.Setting("card2") == "1");
         m_file = game.file;
         m_code = code;
         return Start(error);
@@ -57,7 +58,7 @@ public:
         for (uint32_t p = 0; p < Pads(); p++) ps1_machine_pad(p, p < count && pads[p].connected ? Buttons(pads[p]) : 0);
         Ps1Frame f = {};
         ps1_machine_frame(&f);
-        KeepCard();
+        KeepCards();
         m_sound = { f.sound, f.sound_frames, 44100 };
         if (f.cycles > 0) m_seconds += (f.cycles / kClock - m_seconds) / 64;   // (a picture ends a little early or late: the core's events)
         uint32_t pc = 0;
@@ -88,7 +89,7 @@ public:
     void Reset() override
     {
         std::string error;
-        KeepCard();
+        KeepCards();
         if (m_open) ps1_play_close();
         Start(error);
     }
@@ -99,29 +100,32 @@ public:
     // handed over then, so the file is read and put in (an empty answer would leave the old save out and write over it).
     std::vector<uint8_t> SaveRead() override
     {
-        if (m_card.empty() && m_open)
+        if (m_card[0].empty() && m_open)
         {
             std::vector<uint8_t> card(PS1_CARD_SIZE);
             bool all = true;
             for (uint32_t n = 0; all && n < PS1_CARD_SIZE / 128; n++) all = ps1_machine_card_sector(0, n, card.data() + n * 128, false) != 0;
-            if (all) m_card = std::move(card);
+            if (all) m_card[0] = std::move(card);
         }
-        return m_card;
+        std::vector<uint8_t> both = m_card[0];
+        if (!both.empty()) both.insert(both.end(), m_card[1].begin(), m_card[1].end());   // (also when its slot is empty now: it isn't thrown away)
+        return both;
     }
     void SaveWrite(const std::vector<uint8_t>& data) override
     {
-        if (data.size() != PS1_CARD_SIZE)
+        if (data.size() != PS1_CARD_SIZE && data.size() != 2 * PS1_CARD_SIZE)
         {
             // (not a memory card of this console: the game gets a new, empty card; say so, the host keeps a copy of the file)
             char text[96];
-            std::snprintf(text, sizeof(text), "the save is %zu bytes, not a memory card's 131072: not used", data.size());
+            std::snprintf(text, sizeof(text), "the save is %zu bytes, not one or two memory cards of 131072: not used", data.size());
             if (m_host && m_host->log) m_host->log(m_host, RA_LOG_WARN, "ps1", text);
             if (m_host && m_host->notice) m_host->notice(m_host, RA_NOTICE_WARNING, "PlayStation", "The save file isn't a memory card, so the game starts with an empty one.");
             return;
         }
-        m_card = data;
+        m_card[0].assign(data.begin(), data.begin() + PS1_CARD_SIZE);
+        m_card[1].assign(data.begin() + PS1_CARD_SIZE, data.end());
         m_mark++;
-        if (m_open) ps1_machine_card_put(0, m_card.data());
+        PutCards();
     }
 
 private:
@@ -131,7 +135,7 @@ private:
         m_open = !why;
         m_seconds = m_pal ? 1 / 50.0 : 1 / 60.0;
         if (why) error = std::string("The game can't be started: ") + why + ".";
-        else if (!m_card.empty()) ps1_machine_card_put(0, m_card.data());
+        else PutCards();
         return m_open;
     }
     void Close()
@@ -140,12 +144,21 @@ private:
         m_open = false;
         s_running = nullptr;
     }
-    void KeepCard()
+    // (a slot without a card takes none)
+    void PutCards()
     {
-        const uint8_t* card = m_open ? ps1_machine_card_changed(0) : nullptr;
-        if (!card) return;
-        m_card.assign(card, card + PS1_CARD_SIZE);
-        m_mark++;
+        for (unsigned slot = 0; m_open && slot < 2; slot++)
+            if (!m_card[slot].empty()) ps1_machine_card_put(slot, m_card[slot].data());
+    }
+    void KeepCards()
+    {
+        for (unsigned slot = 0; slot < 2; slot++)
+        {
+            const uint8_t* card = m_open ? ps1_machine_card_changed(slot) : nullptr;
+            if (!card) continue;
+            m_card[slot].assign(card, card + PS1_CARD_SIZE);
+            m_mark++;
+        }
     }
 
     // The console's own order: Select, L3, R3, Start, up, right, down, left, L2, R2, L1, R1, triangle, circle, cross, square
@@ -176,7 +189,7 @@ private:
 
     static Ps1Console* s_running;
     const RaHost* m_host = nullptr;
-    std::vector<uint8_t> m_file, m_card;   // (the card: empty until the game or a save writes one)
+    std::vector<uint8_t> m_file, m_card[2];   // (the cards: empty until the game or a save writes one)
     const Ps1Library* m_code = nullptr;
     std::vector<uint32_t> m_pixels;
     RetroPicture m_picture;

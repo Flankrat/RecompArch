@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
    The Nintendo DS test programs, second processor. The same program for every test: buttons and touch into shared
-   memory, answers to test 5, the tone of test 7, the save memory of test 8. */
+   memory, answers to test 5, the tone of test 7, the save memory of test 8, the divisions of test 9. */
 typedef unsigned int u32; typedef unsigned short u16; typedef unsigned char u8;
 #define R32(a) (*(volatile u32*)(a))
 #define R16(a) (*(volatile u16*)(a))
@@ -17,6 +17,17 @@ static void save_write(u32 v)
     for (;;) { aux(5, 1); if (!(aux(0, 0) & 1)) break; }
 }
 #endif
+#if TEST == 9
+static u32 divide(int a, int b)                                               /* the system file's division: quotient and rest */
+{ register int q asm("r0") = a; register int r asm("r1") = b; asm volatile("swi 0x090000" : "+r"(q), "+r"(r) :: "r2", "r3", "r12", "lr", "cc", "memory"); return q * 31 + r; }
+static u32 divisions(void)
+{
+    u32 s = 0;
+    for (int i = 0; i < 400; i++) s = (s << 5 | s >> 27) ^ divide((i & 1 ? -1 : 1) * (0x1F400000 >> i % 23) + i, (i & 2 ? -1 : 1) * (0xA000 >> i % 13));
+    for (int i = 0; i < 32; i++) s = (s << 5 | s >> 27) ^ divide(-0x7FFFFFFF - 1, (int)(1u << i)) ^ divide(-0x7FFFFFFF - 1, -(int)(1u << i % 31));   /* (the last: by itself) */
+    return s;
+}
+#endif
 void program(void)
 {
 #if TEST == 7
@@ -29,6 +40,9 @@ void program(void)
 #if TEST == 8
     u32 v = save_read(); SHARED[8] = v;
     save_write(v == 0xFFFFFFFF ? 0x1234 : v + 1); SHARED[9] = save_read(); SHARED[7] = 0x38;
+#endif
+#if TEST == 9
+    SHARED[8] = divisions(); SHARED[7] = 0x39;
 #endif
     u32 last = 0, bad = 0, n = 0;
     SHARED[4] = 0; SHARED[6] = 0; SHARED[0] = 0x37;

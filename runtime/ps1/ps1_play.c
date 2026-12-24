@@ -14,7 +14,7 @@ static uint32_t word(const uint8_t* p) { return (uint32_t)p[0] | (uint32_t)p[1] 
 static int on_system(MipsState* s)
 {
     if (ps1_system(s)) return 1;
-    if (s->pc != 0x80000080u) return 0;
+    if (s->pc != 0x80000080u || !ps1_system_has_handler(s)) return 0;
     /* a fault nobody handles: the program stays here, the console's pictures and sound go on */
     if (!stopped) { stopped = 1; stopped_at = s->cop0[14]; }
     s->cycles += 2000;

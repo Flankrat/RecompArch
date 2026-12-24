@@ -259,8 +259,8 @@ size_t gba_console_save_read(GbaConsole* g, uint8_t* out, size_t size)
 
 bool gba_console_save_write(GbaConsole* g, const uint8_t* data, size_t size)
 {
-    /* (nothing larger exists; what is longer isn't this cartridge's, and mGBA would carry it along) */
-    if (size > LARGEST_SAVE) size = LARGEST_SAVE;
+    /* (nothing larger exists; what is longer isn't this cartridge's, nor are its next bytes a clock's, and mGBA would carry them along) */
+    if (size > LARGEST_SAVE) size = GBA_SIZE_FLASH1M;
     static const size_t kinds[] = { GBA_SIZE_EEPROM512, GBA_SIZE_EEPROM, GBA_SIZE_SRAM, GBA_SIZE_FLASH512, GBA_SIZE_FLASH1M };
     const size_t clock = sizeof(struct GBASavedataRTCBuffer);
     size_t whole = GBA_SIZE_FLASH1M;
@@ -283,6 +283,10 @@ bool gba_console_save_write(GbaConsole* g, const uint8_t* data, size_t size)
         memcpy(g->kept, all, whole);
         g->mark++;
         restart(g);
+        /* (a cartridge mGBA knows by its code has its memory by now, made as large as it should be with 0) */
+        struct GBASavedata* s = &g->gba->memory.savedata;
+        const size_t n = s->type == GBA_SAVEDATA_AUTODETECT ? 0 : GBASavedataSize(s);
+        if (s->data && n > whole) memset(s->data + whole, 0xFF, n - whole);
     }
     free(all);
     return f != NULL;
