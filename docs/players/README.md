@@ -25,7 +25,6 @@ For people who want to play, not program. Start at the top if you have never use
 * [Virtual Boy](consoles/virtual-boy.md)
 * [PlayStation](consoles/playstation.md)
 * [Wii U](consoles/wii-u.md)
-* [Nintendo DS](consoles/nintendo-ds.md)
 
 ## Words used in these guides
 
