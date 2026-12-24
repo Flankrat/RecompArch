@@ -16,6 +16,7 @@ namespace ps3::lv2
 {
 uint8_t* g_memory = nullptr;
 uint8_t g_usable[65536] = {};
+void (*g_memory_given)(uint32_t, uint32_t) = nullptr;
 
 namespace
 {
@@ -89,6 +90,7 @@ bool Memory_Take(uint32_t address, uint32_t size)
 }
 void Memory_Give(uint32_t address, uint32_t size)
 {
+    if (g_memory_given) g_memory_given(address, size);
     for (uint32_t page = address / kPage; page < (uint64_t(address) + size) / kPage; page++)
     {
         if (!g_usable[page]) continue;

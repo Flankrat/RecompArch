@@ -15,6 +15,7 @@
 #include "platform/save_file.h"
 #include "save_export.h"
 #include "save_import.h"
+#include "../test_harness/run_folder.h"
 
 #ifdef __linux__
 #include <csignal>
@@ -799,10 +800,8 @@ int main()
     CHECK(!gci::ParseGci(cut, parsed, why));
 
     // 8. the folder: load, write changes, add, delete; another game's file stays
-    fs::path dir = fs::temp_directory_path() / "recomparch_gci_test";
+    fs::path dir = NewRunFolder("recomparch_gci_test");
     std::error_code ec;
-    fs::remove_all(dir, ec);   // this test's own folder from an earlier run
-    fs::create_directories(dir);
     WriteFile(dir / "my old name.gci", a.Bytes());   // this game's save, not under Dolphin's name
     WriteFile(dir / "01-GALE-melee.gci", b.Bytes()); // another game's save
     WriteFile(dir / "junk.gci", {1, 2, 3});          // not a save

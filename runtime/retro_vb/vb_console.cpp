@@ -148,18 +148,37 @@ static void BusWrite(V810 *c, uint32_t addr, uint32_t value, uint32_t bytes)
 }
 
 /* ---- running ---- */
-static const V810Block *FindCode(const Console *vb, uint32 pc)
+/* The last block that starts at pc or before it; NULL: none does. */
+static const V810Block *BlockBefore(const Console *vb, uint32 pc)
 {
    uint32 lo = 0, hi = vb->block_count;
    while(lo < hi)
    {
       const uint32 mid = lo + (hi - lo) / 2;
-      if(vb->blocks[mid].addr < pc)
+      if(vb->blocks[mid].addr <= pc)
          lo = mid + 1;
       else
          hi = mid;
    }
-   return lo < vb->block_count && vb->blocks[lo].addr == pc ? &vb->blocks[lo] : NULL;
+   return lo ? &vb->blocks[lo - 1] : NULL;
+}
+
+/* An instruction at `at` was interpreted for want of a block to enter: where did it lie? */
+static void CountInterpreted(Console *vb, const V810Block *before, uint32 at, uint64_t clocks)
+{
+   const uint32 next = vb->cpu.pc;
+   if((at >> 24 & 7) != 7)
+      vb->counts.outside_clocks += clocks;
+   else if(!before || at - before->first >= before->size)
+   {
+      vb->counts.missed_clocks += clocks;
+      if(vb->missed && at != vb->missed_next)
+         vb->missed(vb->missed_user, at);
+      /* (a JMP to right behind itself is a jump all the same: no finder can follow it) */
+      vb->missed_next = (next == at + 2 || next == at + 4) && vb->rom[(at + 1) & vb->bus.b.rom_mask] >> 2 != 6 ? next : 1;
+      return;
+   }
+   vb->missed_next = 1;
 }
 
 /* Until the time is up (cpu.limit, which a chip may bring forward meanwhile). */
@@ -175,11 +194,15 @@ static void RunProcessor(Console *vb)
          vb->counts.waiting_clocks += c->cycles - from;
          continue;
       }
-      if(vb->block_count && (!c->halted || !c->halt_wait) && !c->fatal && !v810_irq_ready(c) && !(c->psw & V810_AE))
+      const uint32 at = c->pc;
+      const V810Block *before = NULL;
+      const bool event = v810_irq_ready(c) || c->fatal;
+      if(!event)
       {
-         const V810Block *code = FindCode(vb, c->pc);
-         if(code)
+         before = BlockBefore(vb, at);
+         if(before && before->addr == at && !(c->psw & V810_AE))
          {
+            const V810Block *code = before;
             code->run(c);
             vb->counts.entered++;
             vb->counts.compiled_clocks += c->cycles - from;
@@ -189,6 +212,8 @@ static void RunProcessor(Console *vb)
       v810_step(c);
       vb->counts.interpreted++;
       vb->counts.interpreted_clocks += c->cycles - from;
+      if(!event)
+         CountInterpreted(vb, before, at, c->cycles - from);
    }
    /* Beetle VB looks at its halt only here, between two runs up to the next event: a HALT within this run let the
     * instructions behind it go on until now, and from now on the processor waits. */
@@ -286,6 +311,7 @@ void Reset(Console *vb)
    vb->VSU_CycleFix = 0;
    vb->WCR = 0;
    vb->counts = Counts();
+   vb->missed_next = 1;
    ServeChips(vb, 0, true);
 }
 
@@ -376,6 +402,7 @@ uint32_t SetCode(Console *vb, const V810Block *blocks, uint32_t count)
 
 const uint8_t *Eye(const Console *vb, int eye) { return vb->vip.Eye[eye & 1][0]; }
 uint8_t *Save(Console *vb) { return vb->save; }
+void OnMissed(Console *vb, void (*missed)(void *user, uint32_t addr), void *user) { vb->missed = missed, vb->missed_user = user; }
 const Counts &Counted(const Console *vb) { return vb->counts; }
 
 } /* namespace vb */

@@ -2,7 +2,7 @@
 """The Dreamcast as the program sees it: runtime/dreamcast built as the family's library, a game's code built by
 tools/build_rom_code.py as on the player's PC (no C library), both played by a made-up hub (tools/dreamcast_test/
 family_main.cpp). The game is a program of our own, tools/dreamcast_test/family.c with how to build it: it says what the
-controller holds, shows it as a colour, saves in the memory unit, and ends.
+controller holds, shows it as a colour, plays a tone, saves in the memory unit, and ends.
 
   python -m unittest discover -s tools/tests -p test_dreamcast_family.py -v
 """
@@ -119,7 +119,7 @@ class Family(unittest.TestCase):
         self.assertIn('the program has ended', text)
         share = float(re.search(r'compiled ([0-9.]+) %', text)[1])
         self.assertGreater(share, 99)
-        self.assertRegex(text, r'== 2[56] pictures, the last 320 x 240 in 1\.333, all of them [0-9a-f]{16}, \d+ samples of sound, 0 notices')
+        self.assertRegex(text, r'== 2[56] pictures, the last 320 x 240 in 1\.333, all of them [0-9a-f]{16}, \d+ samples of sound \([0-9a-f]{16}, the loudest 16384\), 0 notices')      # (the tone, not silence)
         same = lambda t: [x for x in t.split('\n') if 'compiled' not in x]
         # (a memory unit that isn't new says another number: each of these runs has a folder of its own)
         interpreted = self.play('interpreted', *keys, '--set=compiled=0')
@@ -133,7 +133,7 @@ class Family(unittest.TestCase):
         """The machine's own test program (demo.c: interrupts, transfers, floating point, the graphics chip) as a library: it says and
         shows the same as interpreted."""
         demo = os.path.join(FOLDER, 'demo.bin')
-        shown = lambda t: (self.program_said(t), re.search(r'all of them [0-9a-f]+', t)[0])
+        shown = lambda t: (self.program_said(t), re.search(r'all of them [0-9a-f]+', t)[0], re.search(r'\(([0-9a-f]+), the loudest', t)[1])
         options = ['--count=60', '--at=60:stop']
         text = self.play('demo', *options, game=demo, code=self.build('demo', demo))
         self.assertEqual(self.program_said(text)[-1], 'done')
@@ -144,7 +144,7 @@ class Family(unittest.TestCase):
     def test_saves(self):
         """The memory unit is a file of 128 KB from the first save on, is there again the next time, and survives a reset."""
         file = os.path.join(self.folder('saves test'), 'saves', 'vmu_a1.bin')
-        self.play('saves test', pad(3, START))
+        self.assertIn('the loudest 0)', self.play('saves test', pad(3, START)))
         self.assertFalse(os.path.exists(file))              # nothing saved, no file
         self.play('saves test', pad(3, A), pad(6), pad(9, START))
         with open(file, 'rb') as f:
