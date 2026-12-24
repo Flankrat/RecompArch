@@ -51,11 +51,8 @@ These are in the hub and can be played:
 The PlayStation can already install, build and play programs in the hub, but it stays hidden there
 until it's further along (developers can show it with `RECOMP_UNFINISHED_CONSOLES=1`).
 
-The rest are still in progress, and the hub doesn't offer them yet. Homebrew runs in our tests on
-the Nintendo DS, Saturn, Dreamcast, PSP, PS3 and Wii U. The PS2
-and PS Vita are further back: they run small test programs and draw their first
-pictures. The 3DS can read a game file and translate its code, but no game runs on it yet, and
-the WonderSwan is only a processor so far.
+Others are still in progress, and the hub doesn't offer them yet. Those that are in the program already
+are marked "hidden until finished" in the [table of cores](#one-core-per-console-family) further down.
 
 ## Platforms
 
@@ -682,6 +679,7 @@ Details for every core, and how to add a game, are in
 | `core_nes` | NES (6502) | RecompArch's own recompiler, on the picture chip, sound chip and cartridge boards of [MesenCE](https://github.com/nesdev-org/MesenCE) | `tools/nes/`, `tools/m6502/`, `runtime/retro_mesen/` |
 | `core_snes` | SNES (65816) | RecompArch's own recompiler, on the picture chip, sound chip, Super FX and SA-1 of [MesenCE](https://github.com/nesdev-org/MesenCE) | `tools/snes/`, `tools/w65816/`, `runtime/retro_mesen/` |
 | `core_vb` | Virtual Boy (V810) | RecompArch's own recompiler, on the picture, sound and timer chips of [Beetle VB](https://github.com/libretro/beetle-vb-libretro) (Mednafen) | `tools/vb/`, `tools/v810/`, `runtime/retro_vb/` |
+| `core_nds` (new, hidden until finished) | Nintendo DS (ARM9, ARM7) | RecompArch's own recompiler, on the hardware of [melonDS](https://github.com/melonDS-emu/melonDS) | `tools/nds_recomp.py`, `tools/arm/`, `runtime/nds/` |
 
 Every core talks to the hub through one small plain-C interface, `runtime/family/family.h`. The
 consoles that are still in progress have their own folders under `runtime/` and `tools/`, and the

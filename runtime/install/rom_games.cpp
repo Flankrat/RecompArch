@@ -81,18 +81,19 @@ bool IsSnes(const uint8_t* rom, size_t size, std::string& title)
 {
     SnesCartridge cart;
     title.clear();
-    if (!snes_cartridge_read(rom, size, &cart) || !snes_cartridge_known(&cart)) return false;
+    if (!snes_cartridge_read(rom, size, &cart)) return false;
     title = cart.title;
     return true;
 }
-const char* SnesInstead(const uint8_t* rom, size_t size)
+const char* SnesRefuse(const uint8_t* rom, size_t size)
 {
     SnesCartridge cart;
     if (!snes_cartridge_read(rom, size, &cart) || snes_cartridge_known(&cart)) return nullptr;
     // (as retro_mesen/snes_machine.cpp says it)
     return cart.chip == SNES_CHIP_SUPERFX || cart.chip == SNES_CHIP_SA1
-               ? "one with an extra chip RecompArch knows, but not in a cartridge like this: the game's size or the chip's memory is unusual"
-               : "one whose cartridge has an extra chip that RecompArch doesn't know yet";
+               ? "RecompArch knows the extra chip in this SNES game's cartridge, but not a cartridge like this one: the game's size or "
+                 "the chip's memory is unusual."
+               : "This SNES game's cartridge has an extra chip that RecompArch doesn't know yet.";
 }
 #endif
 
@@ -204,7 +205,7 @@ constexpr RomConsole kConsoles[] = {
     // (its settings are in [advance]: [GBA] is the GameCube link's section)
     { "gba", "Game Boy Advance", "core_gba", "advance", "GBA", ".gba", 1, { 0.42f, 0.36f, 0.72f }, IsAdvance, false },
     { "nes", "NES", "core_nes", "nes", "NES", ".nes", 2, { 0.75f, 0.25f, 0.25f }, IsNes, false },
-    { "snes", "SNES", "core_snes", "snes", "SNES", ".sfc .smc", 2, { 0.55f, 0.45f, 0.75f }, IsSnes, false, nullptr, SnesInstead },
+    { "snes", "SNES", "core_snes", "snes", "SNES", ".sfc .smc", 2, { 0.55f, 0.45f, 0.75f }, IsSnes, false, nullptr, nullptr, SnesRefuse },
     { "md", "Genesis", "core_md", "md", "MD", ".md .gen .bin", 2, { 0.35f, 0.45f, 0.80f }, IsGenesis, false, GenesisStart, GenesisInstead },
     { "vb", "Virtual Boy", "core_vb", "vb", "VB", ".vb", 1, { 0.80f, 0.15f, 0.15f }, IsVirtualBoy, false, VirtualBoyStart },
     // (unfinished: hidden in the hub until it plays a game's disc; coordinator's decision on #144, point 5)
@@ -455,6 +456,13 @@ static bool ReadRom(const fs::path& file, RomInfo& out, std::string& error, std:
 
 std::string Rom_Instead(const fs::path& file)
 {
+    // (named like a game: its console knows best, and may need more of the file than its start)
+    if (Rom_IsFile(file))
+    {
+        RomInfo rom;
+        std::string why;
+        return Rom_Look(file, rom, why) ? std::string() : why;
+    }
     uint8_t first[0x810] = {};
     const size_t size = GameFile_Read(file, 0, first, sizeof(first));
     const auto row = [](const RomConsole* c) { return *c->library ? LibraryConsole_Find(c->console) : nullptr; };
@@ -560,20 +568,20 @@ std::string Rom_CheckedLine(const fs::path& file)
     return size || time ? std::string() : std::format("checked {} {}", bytes, (long long)written.time_since_epoch().count());
 }
 
-// The file isn't the one that was checked, though its size and time say so: the marker's line about them goes
-static void ForgetChecked(const fs::path& marker, const std::string& checked)
+// Takes Rom_CheckedLine's line out of an install's marker: the file turned out not to be the right one, so its size and time
+// say nothing. Only a marker that could be read to its end and is this game's is written anew: without it the hub wouldn't know
+// the game any more. (If it isn't, the next start believes size and time again)
+static void ForgetChecked(const fs::path& marker, const std::string& id)
 {
-    std::ifstream in(marker, std::ios::binary);
-    std::string text, line;
-    bool there = false;
-    while (std::getline(in, line))
-        if (line == checked) there = true;
-        else text += line + "\n";
-    const bool all = in.eof();
-    in.close();
-    if (!there || !all) return;
+    std::string text, l;
+    {
+        std::ifstream in(marker, std::ios::binary);
+        while (std::getline(in, l))
+            if (l.rfind("checked ", 0) != 0) text += l + "\n";
+        if (in.bad() || !in.eof() || text.rfind(id + "\n", 0) != 0) return;
+    }
     fs::path tmp = marker;
-    tmp += ".new";
+    tmp += ".tmp";
     std::error_code ec;
     std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
     out << text;
@@ -582,8 +590,7 @@ static void ForgetChecked(const fs::path& marker, const std::string& checked)
     if (!out || ec) fs::remove(tmp, ec);
 }
 
-bool Rom_CheckInstall(const fs::path& data, const std::string& id, bool& missing, std::string& problem, bool full, std::atomic<uint64_t>* done,
-                      const std::atomic<bool>* cancel)
+bool Rom_CheckInstall(const fs::path& data, const std::string& id, bool& missing, std::string& problem, const RomFullCheck* full)
 {
     std::error_code ec;
     missing = !fs::exists(data / kRetroGameFile, ec);
@@ -593,48 +600,46 @@ bool Rom_CheckInstall(const fs::path& data, const std::string& id, bool& missing
         return false;
     }
     const uint64_t size = fs::file_size(data / kRetroGameFile, ec);
-    // (checked already: when it was installed, as its marker says, or since this program started)
+    // (checked already: when it was installed, as its marker says, or since this program started; and what was found wrong)
     static std::mutex s_lock;
-    static std::set<std::string> s_checked;
+    static std::set<std::string> s_checked, s_damaged;
+    const std::string changed = std::string(kRetroGameFile) + " has changed since the game was installed";
     const std::string line = !ec && size > kRomWhole ? Rom_CheckedLine(data / kRetroGameFile) : std::string();
     const std::string known = Utf8(data) + "\n" + id + "\n" + line;
-    if (!line.empty())
+    if (!line.empty() && !full)
     {
+        {
+            std::lock_guard lock(s_lock);
+            if (s_damaged.count(known)) return problem = changed, false;
+            if (s_checked.count(known)) return true;
+        }
         std::ifstream marker(data / kReleaseMarker, std::ios::binary);
         std::string first, l;
         std::getline(marker, first);
         if (first == id)
             while (std::getline(marker, l))
-                if (l == line && !full) return true;
-        std::lock_guard lock(s_lock);
-        if (s_checked.count(known) && !full) return true;
+                if (l == line) return true;
     }
     std::ifstream f(data / kRetroGameFile, std::ios::binary);
     Crc32 crc;
-    bool stopped = false;
-    const bool all = !ec && f && ReadPieces(f, size, [&](const uint8_t* p, size_t n) {
-        if (cancel && *cancel) return stopped = true, false;
-        crc.Add(p, n);
-        if (done) *done += n;
-        return true;
-    });
-    if (stopped) return true;
-    if (!all)
-        problem = std::string(kRetroGameFile) + " can't be read";
-    else if (id.size() < 8 || crc.Text() != id.substr(id.size() - 8))
-        problem = std::string(kRetroGameFile) + " has changed since the game was installed";
-    else
+    if (ec || !f || !ReadPieces(f, size, [&](const uint8_t* p, size_t n) {
+            if (full && full->cancel) return false;
+            crc.Add(p, n);
+            if (full) full->done += n;
+            return true;
+        }))
     {
-        std::lock_guard lock(s_lock);
-        if (!line.empty()) s_checked.insert(known);
-        return true;
+        problem = std::string(kRetroGameFile) + " can't be read";
+        return false;
     }
+    const bool right = id.size() >= 8 && crc.Text() == id.substr(id.size() - 8);
+    if (!right) problem = changed;
     if (!line.empty())
     {
-        // (else the next click would take its size and time for it, and start it)
         std::lock_guard lock(s_lock);
-        s_checked.erase(known);
-        ForgetChecked(data / kReleaseMarker, line);
+        (right ? s_checked : s_damaged).insert(known);
+        (right ? s_damaged : s_checked).erase(known);
+        if (!right && full) ForgetChecked(data / kReleaseMarker, id);
     }
-    return false;
+    return right;
 }

@@ -240,11 +240,13 @@ int main()
     copied.insert(copied.end(), snes.begin(), snes.end());
     CHECK(Rom_Read(Put(hub / "files" / "copied.smc", copied), rom, error) && !std::strcmp(rom.console->console, "snes"));
     snes[0x7FD6] = 0x03;                                 // a chip nobody knows here (a DSP)
-    CHECK(!Rom_Read(Put(hub / "files" / "chip.sfc", snes), rom, error) && error.find("doesn't know yet") != std::string::npos);
+    CHECK(!Rom_Read(Put(hub / "files" / "chip.sfc", snes), rom, error) && error == "This SNES game's cartridge has an extra chip that RecompArch doesn't know yet.");
+    CHECK(Rom_Instead(hub / "files" / "chip.sfc") == error && Install_OpenError(hub / "files" / "chip.sfc") == error);   // (the list of found games says the same)
     snes[0x7FD5] = 0x23, snes[0x7FD6] = 0x35;            // a chip that is known (an SA-1), but without memory
-    CHECK(!Rom_Read(Put(hub / "files" / "chip2.sfc", snes), rom, error) && error.find("memory is unusual") != std::string::npos);
+    CHECK(!Rom_Read(Put(hub / "files" / "chip2.sfc", snes), rom, error) && error == "RecompArch knows the extra chip in this SNES game's cartridge, but not a cartridge "
+                                                                                     "like this one: the game's size or the chip's memory is unusual.");
     snes[0x7FD8] = 3;                                    // the same with 8 KB
-    CHECK(Rom_Read(Put(hub / "files" / "chip3.sfc", snes), rom, error) && !std::strcmp(rom.console->console, "snes"));
+    CHECK(Rom_Read(Put(hub / "files" / "chip3.sfc", snes), rom, error) && !std::strcmp(rom.console->console, "snes") && Rom_Instead(hub / "files" / "chip3.sfc").empty());
     CHECK(!Rom_Read(Put(hub / "files" / "none.sfc", std::vector<uint8_t>(0x8000, 7)), rom, error) && error.find("SNES game") != std::string::npos);
     CHECK(!Rom_Read(Put(hub / "files" / "empty.sfc", {}), rom, error));
 
@@ -457,12 +459,27 @@ int main()
             std::fstream(to2 / kRetroGameFile, std::ios::binary | std::ios::in | std::ios::out).seekp((64 << 20) + 1).put(1);
             fs::last_write_time(to2 / kRetroGameFile, time);
             CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Ok);   // (the installer has noted size and time)
+            // the player's own check ("Verify game files") reads it all the same; one that is stopped says nothing
+            VerifyProgress check;
+            check.cancel = true;
+            CHECK(Install_FullCheck(to2, check, problem2) == DataStatus::Ok && check.done < whole.size() && problem2.empty());
+            check.cancel = false;
+            CHECK(Install_FullCheck(to2, check, problem2) == DataStatus::Corrupt && problem2.find("changed") != std::string::npos);
+            CHECK(check.done == whole.size() && check.total == whole.size());
+            // and what it found stays: at the next click, and at the next start (the marker no longer vouches for the file)
+            problem2.clear();
+            CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Corrupt && !problem2.empty());
+            std::ifstream marker(to2 / kReleaseMarker, std::ios::binary);
+            const std::string said{ std::istreambuf_iterator<char>(marker), {} };
+            marker.close();
+            RomInfo still;
+            CHECK(said.find("checked") == std::string::npos && Rom_ReadInstall(to2, still) && still.id == want && still.title == "Large Game");
             fs::last_write_time(to2 / kRetroGameFile, time + std::chrono::seconds(3));
             CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Corrupt);
             // the right file with another time (copied, a restored backup): read through once, then known
             Put(to2 / kRetroGameFile, whole);
             fs::last_write_time(to2 / kRetroGameFile, time + std::chrono::seconds(5));
-            CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Ok);
+            CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Ok && Install_FullCheck(to2, check, problem2) == DataStatus::Ok);
             std::fstream(to2 / kRetroGameFile, std::ios::binary | std::ios::in | std::ios::out).seekp((64 << 20) + 1).put(1);
             fs::last_write_time(to2 / kRetroGameFile, time + std::chrono::seconds(5));
             CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Ok);
@@ -497,10 +514,10 @@ int main()
             CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Ok && Install_FullCheck(to2, verify, problem2) == DataStatus::Corrupt);
             CHECK(verify.done == whole.size() && verify.total == whole.size());
             // and from then on the quick look doesn't take it for the right one any more, after a restart neither: the marker, which
-            // knows this size with the time of the install, has forgotten it
+            // knew this size with the time of the install, has forgotten it
             CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Corrupt);
             fs::last_write_time(to2 / kRetroGameFile, time);
-            CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Ok && Install_FullCheck(to2, verify, problem2) == DataStatus::Corrupt);
+            CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Corrupt);
             std::string marker2, line2;
             for (std::ifstream m(to2 / kReleaseMarker, std::ios::binary); std::getline(m, line2);) marker2 += line2 + "|";
             CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Corrupt && marker2.rfind(std::string(want) + "|console ", 0) == 0 &&
