@@ -108,6 +108,8 @@ void TestWire()
     Check(b.At(0x100) == v && b.Answer()[8] == 0x8000000C, "not what lies behind it");
     const uint32_t l = b.Bind(LOADER);
     Check(b.Call(l, 2, Sent({two, 1, 0xBEEF})) == 0 && b.Call(l, 3, Sent({two, 2})) == 0x1122BEEF && b.Call(l, 3, Sent({two + 1, 0})) == 0xBE && b.Call(l, 3, Sent({0x1FFFFFF, 2})) == 0, "single values");
+    b.Put(0x80004, 0x77777777);
+    Check(b.Call(l, 3, Sent({two, 2}), 4) == 0x1122BEEF && b.At(0x80004) == 0x77777777, "an answer no longer than asked for");
     // A call nobody waits for: only the packet is given back.
     b.Put(0x7F010, 77), b.Put(0x7F018, 77);
     b.Call(l, 3, Sent({two, 2}), 4, false);
@@ -195,6 +197,11 @@ void TestFiles(const fs::path& at)
               b.Call(f, 1, Sent({(uint32_t)c})) == 0 && fs::exists(at / "files.ps2"), "a file on the card");
     const int32_t more = open("mc0:SAVE/one", 0x102);
     Check(b.Call(f, 3, Sent({(uint32_t)more, 0x2000, 5, 0})) == 5 && b.Call(f, 1, Sent({(uint32_t)more})) == 0 && b.Call(f, 12, Sent({0x5000}, "mc0:SAVE/one", 260)) == 0 && b.At(0x5000) == 0x8497 && b.At(0x5008) == 17, "written on at its end");
+    {   // The first bytes of a write come in the packet (the transfer can't do them), the rest from memory behind them.
+        const int32_t e = open("mc0:SAVE/two", 0x203);
+        Check(b.Call(f, 3, Sent({(uint32_t)e, 0x2000, 5, 3}, "abc", 32)) == 5 && b.Call(f, 4, Sent({(uint32_t)e, 0, 0})) == 0 && b.Call(f, 2, Sent({(uint32_t)e, 0x4100, 9, 0})) == 5 &&
+                  !std::memcmp(&b.main[0x4100], "abclo", 5) && b.Call(f, 1, Sent({(uint32_t)e})) == 0 && b.Call(f, 6, Sent({}, "mc0:SAVE/two", 256)) == 0, "the early bytes of a write come from the packet");
+    }
     Check(open("mc0:SAVE/one", 0xA03) == -17 && b.Call(f, 8, Sent({}, "mc0:SAVE", 256)) == Minus(90) && b.Call(f, 12, Sent({0x5000}, "a.txt", 260)) == 0 && b.At(0x5000) == 0x15 && b.At(0x5008) == 5 && b.Call(f, 12, Sent({0x5000}, "b.txt", 260)) == Minus(2), "what is there about a name");
     // Folders, one entry after the other.
     const auto names = [&](const std::string& folder) {
@@ -252,6 +259,10 @@ void TestPads()
     Check(b.Word(4) == 1, "how hard, please");
     b.io.HalfPicture(), at = half(88, 128);
     Check(b.main[at + 1] == 0x79 && b.main[at + 8 + 6] == 40 && b.main[at + 8 + 1] == 0xFF && b.main[at + 8] == 0, "how hard they are pressed");
+    order({6, 0, 0, 0, 3}), order({6, 0, 0, 1, 3}); // (digital mode has no pressure: it is forgotten there)
+    b.io.HalfPicture(), at = half(88, 128);
+    Check(b.main[at + 1] == 0x73, "pressure is gone after digital mode");
+    order({0x0A, 0, 0, 0xFFF});
     order({0x0A, 0, 0, 0});
     b.io.HalfPicture(), at = half(88, 128);
     Check(b.main[at + 1] == 0x73, "and no longer");
@@ -279,6 +290,7 @@ void TestPads()
         Check(b.Word(3) == 1, "opened the old way");
         b.io.HalfPicture(), b.io.HalfPicture(), at = half(0, step);
         Check(b.At(at) == 2 && b.main[at + 4] == 6 && b.main[at + 5] == 0 && b.At(at + 40) == 32 && b.main[at + 8 + 1] == 0x41 && b.main[at + 8 + 3] == 0xBF && b.main[AREA + 2 * step + 8] == 0, "a half of " + std::to_string(step) + " bytes");
+        Check(std::all_of(b.main.begin() + AREA + 2 * step, b.main.begin() + AREA + 2 * step + 128, [](uint8_t v) { return v == 0; }), "nothing written behind the two halves of " + std::to_string(step));
     }
     const auto told = [&](Words w) { return order(w), b.Word(5); };
     Check(told({0x80000104, 0, 0, 4, ~0u}) == 2 && told({0x80000104, 0, 0, 4, 1}) == 7 && told({0x80000104, 0, 0, 1, 0}) == 4 && told({0x80000105, 0, 0, 1, 3}) == 1 && told({0x80000104, 0, 0, 1, 0}) == 7 && told({0x80000104, 0, 0, 3, 0}) == 1, "kinds of reports, the old way");
@@ -379,6 +391,187 @@ void TestCardEnds(const fs::path& at)
         Check(full && x >= 3 && b.Call(f, 3, Sent({(uint32_t)x, 0x2000, 1, 1}, "z", 32)) == Minus(28) && b.Call(f, 1, Sent({(uint32_t)x})) == 0, "a full card: -28 through the file calls");
     }
 }
+
+// --- sound: PS2SDK's audsrv answered (runtime/ps2/sound.h) ---
+// A module file for the I/O processor as small as it gets: its own header with a name, and code that holds one list of wanted functions.
+// in_code: the name lies in the code, as PS2SDK puts it (the header's first word points at a pair: name's address, version).
+Bytes Module(const std::string& name, const std::string& wants, bool in_code = false)
+{
+    Words code = {0x03E00008, 0}; // (a function that returns)
+    if (in_code)
+    {
+        code.insert(code.end(), {16, 0x0104}); // at 8: the pair; at 16: the name
+        Words text((name.size() + 4) / 4);
+        std::memcpy(text.data(), name.c_str(), name.size());
+        code.insert(code.end(), text.begin(), text.end());
+    }
+    if (!wants.empty())
+    {
+        char lib[8]{};
+        std::memcpy(lib, wants.data(), std::min<size_t>(8, wants.size()));
+        Words w(2);
+        std::memcpy(w.data(), lib, 8);
+        code.insert(code.end(), {0x41E00000, 0, 0x0101, w[0], w[1], 0x03E00008, 0x24000004, 0x03E00008, 0x24000005, 0, 0});
+    }
+    Bytes mod(26 + (in_code ? 1 : name.size() + 1));
+    const uint32_t info[6] = {in_code ? 8u : 0u, 0, 0, (uint32_t)code.size() * 4, 0, 0};
+    std::memcpy(mod.data(), info, 24), mod[24] = 1, mod[25] = 1;
+    if (!in_code)
+        std::memcpy(&mod[26], name.c_str(), name.size() + 1);
+    Bytes f(52 + 64);
+    auto put = [&](size_t at, uint32_t v, int n) { for (int k = 0; k < n; k++) f[at + k] = (uint8_t)(v >> (8 * k)); };
+    const uint8_t magic[7] = {0x7F, 'E', 'L', 'F', 1, 1, 1};
+    std::memcpy(f.data(), magic, 7);
+    put(16, 0xFF80, 2), put(18, 8, 2), put(28, 52, 4), put(42, 32, 2), put(44, 2, 2), put(46, 40, 2);
+    const uint32_t mod_at = (uint32_t)f.size(), code_at = mod_at + (uint32_t)mod.size();
+    put(52, 0x70000080, 4), put(56, mod_at, 4), put(68, (uint32_t)mod.size(), 4), put(72, (uint32_t)mod.size(), 4);
+    put(84, 1, 4), put(88, code_at, 4), put(92, 0, 4), put(100, (uint32_t)code.size() * 4, 4), put(104, (uint32_t)code.size() * 4, 4);
+    f.insert(f.end(), mod.begin(), mod.end());
+    const size_t c = f.size();
+    f.resize(c + code.size() * 4), std::memcpy(&f[c], code.data(), code.size() * 4);
+    return f;
+}
+void TestSound(const fs::path& at)
+{
+    constexpr uint32_t AUDSRV = 0x870884e;
+    // Blocks due after so many half pictures: 512 samples at 48 kHz = 3,145,728 of the main processor's cycles.
+    const auto due = [](int fields) { return (size_t)(fields * (294912000ll * 1001 / 60000) / 3145728); };
+    {
+        const Bytes m = Module("audsrv", "libsd", true); // as PS2SDK builds it
+        std::ofstream(at / "audsrv.irx", std::ios::binary).write((const char*)m.data(), (std::streamsize)m.size());
+        const Bytes plain = Module("audsrv", "libsd");      // its name in the header
+        std::ofstream(at / "audsrv2.irx", std::ios::binary).write((const char*)plain.data(), (std::streamsize)plain.size());
+        const Bytes other = Module("othersnd", "libsd");
+        std::ofstream(at / "other.irx", std::ios::binary).write((const char*)other.data(), (std::streamsize)other.size());
+    }
+    Bench b;
+    b.io.folder = at;
+    std::vector<int16_t> out;
+    b.io.sound = [&](const int16_t* p, int n) { out.insert(out.end(), p, p + n * 2); };
+    const uint32_t l = b.Bind(LOADER);
+    const auto load = [&](const char* name) { return (int32_t)b.Call(l, 0, Sent({0, 0}, name, 512)); };
+    const int32_t without = load("host:audsrv.irx");
+    Check(without == -200 && !b.Bind(AUDSRV) && std::count(b.io.missing.begin(), b.io.missing.end(), "a module that wants LIBSD, which isn't loaded: audsrv") == 1,
+          "audsrv can't start without LIBSD: " + std::to_string(without) + " " + (b.io.missing.empty() ? "" : b.io.missing.front()));
+    Check(load("rom0:LIBSD") > 0 && load("host:audsrv.irx") > 0 && load("host:audsrv2.irx") > 0 && load("host:other.irx") == -200,
+          "with LIBSD it starts (its name in the code or in the header); another sound module would have to run");
+    const uint32_t s = b.Bind(AUDSRV);
+    Check(s != 0, "audsrv's service is there");
+    const iop::Audsrv& a = b.io.audsrv();
+    // Before INIT: nothing goes out yet, and a stream is refused.
+    b.io.HalfPicture();
+    Check(b.Call(s, 4, Sent({4, 0x01000100})) == Minus(1) && out.size() == 1024 && std::all_of(out.begin(), out.end(), [](int16_t v) { return v == 0; }), "silence before INIT; PLAY_AUDIO refused");
+    Check(b.Call(s, 0, Sent({}, "", 64)) == 0 && a.ring_size == 20480 && b.Call(s, 0x1a, Sent({0})) == 10240 && b.Call(s, 0x1b, Sent({0})) == 10240,
+          "INIT: 48 kHz, a ring of ten blocks, half of it ahead");
+    Check(b.Call(s, 2, Sent({22050, 16, 2})) == 1 && b.Call(s, 2, Sent({22050, 16, 3})) == 0 && b.Call(s, 2, Sent({32000, 8, 1})) == 1 && b.Call(s, 2, Sent({8000, 16, 2})) == 0,
+          "formats it takes");
+    Check(b.Call(s, 3, Sent({8000, 16, 2})) == Minus(3) && a.ring_size == 20480, "a format it doesn't take changes nothing");
+    Check(b.Call(s, 3, Sent({22050, 16, 2})) == 0 && a.ring_size == 9400 && b.Call(s, 0x1a, Sent({0})) == 4700 && b.Call(s, 0x1b, Sent({0})) == 4700, "22,050 Hz stereo: 940 bytes a block");
+    Check(b.Call(s, 7, Sent({0x4000})) == 5 && b.Call(s, 7, Sent({Minus(1)})) == 5 && b.Call(s, 7, Sent({0x3fff})) == 0, "volumes from 0 to 0x3fff");
+    Check(b.Call(s, 8, Sent({4701})) == 5 && b.Call(s, 8, Sent({4700})) == 0 && b.Call(s, 8, Sent({0})) == 0, "a callback for at most half the ring");
+    Check(b.Call(s, 5, Sent({9401})) == 5 && b.Call(s, 5, Sent({4700})) == 0, "WAIT_AUDIO: too much for the ring, or room enough at once");
+    // A stream of constant samples: left 1000, right -2000. It takes only what fits.
+    Words pairs(1500, 0xF830'03E8u);
+    Check(b.Call(s, 4, Sent({6000}, std::string((const char*)pairs.data(), 6000), 0)) == 4700 && b.Call(s, 0x1a, Sent({0})) == 0, "PLAY_AUDIO takes what fits");
+    Check(b.Call(s, 0x1b, Sent({0})) == 0, "QUEUED at a full ring is 0, as the module answers (write and read at the same place)");
+    // WAIT_AUDIO now waits: no answer until a block has made room; a second call to audsrv waits behind it, the file service doesn't.
+    const auto ask = [&](uint32_t server, uint32_t function, uint32_t word, uint32_t back) {
+        b.io.Receive(b.buffer, &word, 4, false);
+        b.Send({64, 0, 0x8000000A, 0, 0x1234, 0x7F000, 9, 0xC1, function, 4, back, 4, 1, server});
+    };
+    out.clear();
+    ask(s, 5, 940, 0x81000), ask(s, 0x1a, 0, 0x81004);
+    const uint32_t files = b.Bind(FILES);
+    Check(b.io.Waits() && b.io.to_main.empty() && b.Call(files, 1, Sent({99})) == Minus(9), "WAIT_AUDIO waits, and holds up only audsrv");
+    b.Put(0x81000, 77), b.Put(0x81004, 77);
+    b.io.HalfPicture(); // the second half picture: blocks 2 and 3 since the start (a half picture is 1.56 blocks)
+    const Words first = b.Answer(), second = b.Answer();
+    Check(out.size() == 1024 * (due(2) - due(1)) && first[2] == 0x80000008 && second[2] == 0x80000008 && b.At(0x81000) == 0 && b.At(0x81004) == 940 && !b.io.Waits(),
+          "right after the first block: room for 940 bytes, both calls answered in order");
+    // The first five blocks play what lay in the ring's second half (zeros), then the stream; input volume 0x3fff (about half: 0x7FFF is full, as in PCSX2),
+    // core volume 0x3fff (full): 1000 -> 499 -> 498, -2000 -> -1000.
+    for (int n = 0; n < 6; n++)
+        b.io.HalfPicture();
+    const size_t first_loud = (size_t)(std::find_if(out.begin(), out.end(), [](int16_t v) { return v != 0; }) - out.begin());
+    Check(first_loud == 5 * 1024 && out[first_loud] == 498 && out[first_loud + 1] == -1000 && out[first_loud + 1022] == 498 && out[first_loud + 1023] == -1000,
+          "the stream begins half a ring later: " + std::to_string(first_loud));
+    Check(out.size() == 1024 * (due(8) - due(1)), "blocks come at the console's time: " + std::to_string(out.size() / 1024));
+    // STOP: silent, and the ring isn't read meanwhile.
+    const int queued = a.Queued();
+    out.clear();
+    Check(b.Call(s, 6, Sent({0})) == 0, "STOP_AUDIO");
+    b.io.HalfPicture(), b.io.HalfPicture();
+    Check(!out.empty() && std::all_of(out.begin(), out.end(), [](int16_t v) { return v == 0; }) && a.Queued() == queued, "stopped: silence, the ring waits");
+    // A fresh side with audsrv started and 22,050 Hz stereo: its sixth block is the first of the stream.
+    struct Fresh
+    {
+        Bench c;
+        std::vector<int16_t> o;
+        uint32_t s = 0;
+        Fresh(const fs::path& folder)
+        {
+            c.io.folder = folder;
+            c.io.sound = [this](const int16_t* p, int n) { o.insert(o.end(), p, p + n * 2); };
+            const uint32_t l = c.Bind(LOADER);
+            c.Call(l, 0, Sent({0, 0}, "rom0:LIBSD", 512)), c.Call(l, 0, Sent({0, 0}, "host:audsrv.irx", 512));
+            s = c.Bind(0x870884e);
+            c.Call(s, 0, Sent({}, "", 64)), c.Call(s, 3, Sent({22050, 16, 2}));
+        }
+    };
+    {   // The volume is the input's: half of it, half as loud.
+        Fresh f(at);
+        Check(f.c.Call(f.s, 7, Sent({0x2000})) == 0 && f.c.Call(f.s, 4, Sent({4700}, std::string((const char*)pairs.data(), 4700), 0)) == 4700, "half the volume");
+        for (int n = 0; n < 4; n++)
+            f.c.io.HalfPicture();
+        Check(f.o.size() >= 6 * 1024 && f.o[5 * 1024] == 249 && f.o[5 * 1024 + 1] == -500, "half as loud");
+    }
+    {   // A call behind one that still waits waits too, even when it alone could be answered.
+        Fresh f(at);
+        f.c.Call(f.s, 4, Sent({4700}, std::string((const char*)pairs.data(), 4700), 0));
+        for (const auto& [function, word] : {std::pair<uint32_t, uint32_t>{5, 9000}, {0x1a, 0}})
+        {
+            f.c.io.Receive(f.c.buffer, &word, 4, false);
+            f.c.Send({64, 0, 0x8000000A, 0, 0x1234, 0x7F000, 9, 0xC1, function, 4, 0x81000, 4, 1, f.s});
+        }
+        f.c.io.HalfPicture();
+        Check(f.c.io.Waits() && f.c.io.to_main.empty(), "AVAILABLE behind a WAIT_AUDIO that still waits isn't answered first");
+    }
+    {   // 8 bits, mono: unsigned, 128 is silence. 22,050 Hz mono 8 bits has a ring of 2,350 bytes that starts at 1,172: the sixth block reaches past
+        // the ring's end (into what lies behind it) and the stream begins with the seventh. (Zeros in the ring are the lowest 8-bit value, not silence.)
+        Fresh f(at);
+        Check(f.c.Call(f.s, 3, Sent({22050, 8, 1})) == 0 && f.c.Call(f.s, 0x1a, Sent({0})) == 1172 &&
+                  f.c.Call(f.s, 4, Sent({1172}, std::string(1172, (char)168), 0)) == 1172, "22,050 Hz mono 8 bits");
+        for (int n = 0; n < 5; n++)
+            f.c.io.HalfPicture();
+        const int32_t v = ((40 * 256 * 16383 >> 15) * 32766) >> 15; // (input volume 0x3fff of 0x7FFF, then the core's full one)
+        Check(f.o.size() >= 7 * 1024 && f.o[5 * 1024 + 1022] != v && f.o[6 * 1024] == v && f.o[6 * 1024 + 1] == v && f.o[6 * 1024 + 1023] == v,
+              "8 bits: 168 is 40 above silence, on both sides, from the seventh block");
+    }
+    {   // A ramp: each of the 512 output samples takes the input sample at or before its time (235 of them a block).
+        Fresh f(at);
+        std::vector<int16_t> ramp(2350);
+        for (size_t n = 0; n < ramp.size(); n++)
+            ramp[n] = (int16_t)((n & 1 ? -1 : 1) * (int)(n / 2) * 10);
+        f.c.Call(f.s, 4, Sent({4700}, std::string((const char*)ramp.data(), 4700), 0));
+        for (int n = 0; n < 4; n++)
+            f.c.io.HalfPicture();
+        const auto heard = [](int32_t v) { return ((v * 16383 >> 15) * 32766) >> 15; };
+        bool ok = f.o.size() >= 6 * 1024;
+        for (int p = 0; ok && p < 512; p++)
+        {
+            const int32_t v = (p * 235 / 512) * 10;
+            ok = f.o[5 * 1024 + p * 2] == heard(v) && f.o[5 * 1024 + p * 2 + 1] == heard(-v);
+        }
+        Check(ok, "22,050 Hz to 48 kHz: the sample at or before each one's time, left and right apart");
+    }
+    // QUIT: the blocks stop; INIT again changes nothing (as the module does), a restart of the I/O side forgets audsrv.
+    Check(b.Call(s, 1, Sent({0})) == 0 && b.Call(s, 0, Sent({}, "", 64)) == 0 && !a.sending, "QUIT, and INIT again doesn't restart it");
+    ask(s, 5, 9400, 0x81000);
+    Check(b.io.Waits(), "a call waits");
+    b.Send({64, 0, 0x80000003, 0, 0, 0});
+    Check(!b.io.Waits() && b.Bind(AUDSRV) == 0 && !a.initialized, "a restart forgets audsrv and the call that waited");
+    b.io.to_main.clear();
+}
 } // namespace
 
 void TestIoSide()
@@ -398,5 +591,6 @@ void TestIoSide()
     TestPads();
     TestCardCalls(at);
     TestCardEnds(at);
+    TestSound(at);
     fs::remove_all(at, ec);
 }
