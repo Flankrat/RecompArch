@@ -457,12 +457,27 @@ int main()
             std::fstream(to2 / kRetroGameFile, std::ios::binary | std::ios::in | std::ios::out).seekp((64 << 20) + 1).put(1);
             fs::last_write_time(to2 / kRetroGameFile, time);
             CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Ok);   // (the installer has noted size and time)
+            // the player's own check ("Verify game files") reads it all the same; one that is stopped says nothing
+            VerifyProgress check;
+            check.cancel = true;
+            CHECK(Install_FullCheck(to2, check, problem2) == DataStatus::Ok && check.done < whole.size() && problem2.empty());
+            check.cancel = false;
+            CHECK(Install_FullCheck(to2, check, problem2) == DataStatus::Corrupt && problem2.find("changed") != std::string::npos);
+            CHECK(check.done == whole.size() && check.total == whole.size());
+            // and what it found stays: at the next click, and at the next start (the marker no longer vouches for the file)
+            problem2.clear();
+            CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Corrupt && !problem2.empty());
+            std::ifstream marker(to2 / kReleaseMarker, std::ios::binary);
+            const std::string said{ std::istreambuf_iterator<char>(marker), {} };
+            marker.close();
+            RomInfo still;
+            CHECK(said.find("checked") == std::string::npos && Rom_ReadInstall(to2, still) && still.id == want && still.title == "Large Game");
             fs::last_write_time(to2 / kRetroGameFile, time + std::chrono::seconds(3));
             CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Corrupt);
             // the right file with another time (copied, a restored backup): read through once, then known
             Put(to2 / kRetroGameFile, whole);
             fs::last_write_time(to2 / kRetroGameFile, time + std::chrono::seconds(5));
-            CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Ok);
+            CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Ok && Install_FullCheck(to2, check, problem2) == DataStatus::Ok);
             std::fstream(to2 / kRetroGameFile, std::ios::binary | std::ios::in | std::ios::out).seekp((64 << 20) + 1).put(1);
             fs::last_write_time(to2 / kRetroGameFile, time + std::chrono::seconds(5));
             CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Ok);
