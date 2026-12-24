@@ -663,7 +663,9 @@ if(WIN32 OR LINUX)
 
     # recomparch_figures_test: a player's own figure files on the emulated Skylanders portal and
     # Disney Infinity base, with made-up files, and the choice of a real one (tools/figures_test)
-    add_executable(recomparch_figures_test tools/figures_test/main.cpp runtime/ios/usb/figures.cpp
+    add_executable(recomparch_figures_test tools/figures_test/main.cpp tools/figures_test/made_up_libusb.cpp
+                                           runtime/ios/usb/figures.cpp runtime/ios/usb/libusb_device.cpp
+                                           runtime/ios/usb/libusb_utils.cpp
                                            runtime/ios/usb/real_portal.cpp
                                            runtime/ios/usb/usb_utils.cpp
                                            runtime/ios/usb/figure_names.cpp
@@ -671,7 +673,9 @@ if(WIN32 OR LINUX)
                                            runtime/ios/usb/emulated/skylander.cpp
                                            runtime/ios/usb/emulated/skylander_figure.cpp
                                            runtime/ios/usb/emulated/infinity.cpp)
-    target_include_directories(recomparch_figures_test PRIVATE runtime)
+    # (libusb's header only: its functions are the test's own; cmake/libusb.cmake, read further down)
+    target_include_directories(recomparch_figures_test PRIVATE runtime $<TARGET_PROPERTY:usb,INTERFACE_INCLUDE_DIRECTORIES>)
+    target_compile_definitions(recomparch_figures_test PRIVATE __LIBUSB__)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_figures_test PRIVATE /EHsc /utf-8 /std:c++latest)
         target_compile_definitions(recomparch_figures_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)

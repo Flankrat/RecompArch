@@ -249,8 +249,9 @@ bool FiguresUI_RealRow(RealPortal::Toy toy)
     const std::string advice = RealPortal::Advice(toy, f);
     if (!advice.empty()) ImGui::TextWrapped("%s", advice.c_str());
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-    ImGui::TextWrapped("RecompArch hasn't been tested with a real %s yet. See docs/portals.md.", what);
+    ImGui::TextWrapped("RecompArch hasn't been tested with a real %s yet.", what);
     ImGui::PopStyleColor();
+    if (ImGui::SmallButton("Open the guide")) Shell_OpenUrl(RealPortal::kGuide);
     ImGui::Separator();
     ImGui::PopID();
     return changed;

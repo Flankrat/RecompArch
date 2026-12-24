@@ -11,11 +11,16 @@
 #include "ios/usb/emulated/skylander.h"
 #include "ios/usb/figure_names.h"
 #include "ios/usb/figures.h"
+#include "ios/usb/libusb_device.h"
 #include "ios/usb/real_portal.h"
 #include "ios/usb/usb_compat.h"
+#include "ios/usb/usb_utils.h"
 #include "notices.h"
+#include "platform/platform.h"
 #include "platform/usb.h"
+#include "made_up_libusb.h"
 #include "../test_harness/test_harness.h"
+#include <libusb.h>
 
 #include <algorithm>
 #include <chrono>
@@ -53,6 +58,12 @@ std::vector<UsbDeviceInfo> Usb_Enumerate(uint16_t vendor, uint16_t product)
 {
     s_usbAsked = { vendor, product };
     return s_usb;
+}
+static bool s_usbDk = false;
+bool Usb_HasUsbDk() { return s_usbDk; }
+namespace DolphinConfig
+{
+const Info<bool> MAIN_USB_PASSTHROUGH_DISGUISE_PLAYSTATION_AS_WII{ [](int) { return true; }, 0 };
 }
 uint8_t* g_base = nullptr;                // (guest memory: only the USB transfers use it)
 void IOS::HLE::EmulationKernel::EnqueueIPCReply(const Request&, s32, s64, CoreTiming::FromThread) {}
@@ -696,6 +707,14 @@ static void RealPortalTests()
     CHECK(f.plugged && f.ready && s_usbAsked == std::make_pair(uint16_t(0x0e6f), uint16_t(0x0129)));
     s_usb = { { "", "" } };
     CHECK(Has(Advice(Toy::Infinity, Look(Toy::Infinity)), "Disney Infinity base has no driver"));
+    // (the drivers libusb can use; UsbDk works beside any)
+    s_usb = { { "", "libusbK" } };
+    CHECK(Look(Toy::Skylanders).ready);
+    s_usb = { { "", "HidUsb" } };
+    s_usbDk = true;
+    CHECK(Look(Toy::Skylanders).ready && Advice(Toy::Skylanders, Look(Toy::Skylanders)).empty());
+    s_usbDk = false;
+    CHECK(!Look(Toy::Skylanders).ready);
     s_usb.clear();
     CHECK(!Look(Toy::Skylanders).plugged);
     s_usb = { { "", "HidUsb" } };   // (for the notices below)
@@ -724,16 +743,68 @@ static void RealPortalTests()
     const char* says = "udev rule";
 #endif
 
-    // the game couldn't open it: said once each, and nothing about other devices
-    OpenFailed(0x057e, 0x0308);
-    CHECK(s_notices.empty());
-    OpenFailed(0x1430, 0x0150), OpenFailed(0x1430, 0x0150);
-    CHECK(s_notices.size() == 1 && Has(s_notices[0], "Skylanders portal") && Has(s_notices[0], says));
+    // the game's side: a device is opened when the game asks for it. The first failure of each toy is told, once
+    s_notices.clear();
+    auto device = [](uint16_t vendor, uint16_t product) {
+        g_usb.vendor = vendor, g_usb.product = product;
+        g_usb.calls.clear();
+        libusb_device_descriptor d;
+        libusb_get_device_descriptor(MadeUpUsb_Device(), &d);
+        return std::make_unique<LibusbDevice>(MadeUpUsb_Device(), d);
+    };
+    g_usb.openFails = LIBUSB_ERROR_ACCESS;
+    CHECK(!device(0x057e, 0x0308)->Attach());
+    CHECK(s_notices.empty());              // (nothing about other devices)
+    CHECK(!device(0x1430, 0x0150)->Attach());
+    CHECK(s_notices.size() == 1 && Has(s_notices[0], "Skylanders portal") && Has(s_notices[0], says) && Has(s_notices[0], kGuide));
+    CHECK(!device(0x1430, 0x0150)->Attach());
+    CHECK(s_notices.size() == 1);
+    g_usb.openFails = 0;
 #ifdef _WIN32
     s_usb = { { "path", "WinUSB" } };
 #endif
-    OpenFailed(0x0e6f, 0x0129);   // (ready, or none there any more: another reason)
+    g_usb.claimFails = LIBUSB_ERROR_BUSY;  // (opened, but another program has it: ready, so another reason)
+    CHECK(!device(0x0e6f, 0x0129)->Attach());
     CHECK(s_notices.size() == 2 && Has(s_notices[1], "Disney Infinity base couldn't be opened. Close other programs"));
+    CHECK(g_usb.calls == std::vector<std::string>({ "open", "detach 0", "attach 0", "close" }));   // (and it is given back)
+    g_usb.claimFails = 0;
+
+    // opened, and given back when nobody holds it any more: the system's driver after the claims are gone
+    g_usb.interfaces = 2;
+    {
+        auto d = device(0x1430, 0x0150);
+        CHECK(g_usb.calls.empty());        // (found, not opened)
+        CHECK(d->Attach() && d->Attach());
+        CHECK(g_usb.calls == std::vector<std::string>({ "open", "detach 0", "claim 0", "detach 1", "claim 1" }));
+        g_usb.calls.clear();
+    }
+    CHECK(g_usb.calls == std::vector<std::string>({ "release 0", "release 1", "attach 0", "attach 1", "close" }));
+    // no driver was on it: none is put on
+    g_usb.systemDriver = false;
+    {
+        auto d = device(0x1430, 0x0150);
+        CHECK(d->Attach());
+        g_usb.calls.clear();
+    }
+    CHECK(g_usb.calls == std::vector<std::string>({ "release 0", "release 1", "close" }));
+    g_usb.systemDriver = true;
+#ifdef __linux__
+    // Stop ends the program without closing anything: the last thing it does gives the device back
+    {
+        auto d = device(0x1430, 0x0150);
+        CHECK(d->Attach());
+        g_usb.calls.clear();
+        void (*last)() = g_platformAtEnd.exchange(nullptr);
+        CHECK(last != nullptr);
+        if (last) last();
+        CHECK(g_usb.calls == std::vector<std::string>({ "release 0", "attach 0", "release 1", "attach 1" }));
+    }
+    LibusbDevice::GiveAllBack();           // (nothing is open: nothing to do)
+#endif
+
+    // a Santroller is only touched when it, or a Wii instrument it turns into, was chosen
+    CHECK(!USBUtils::IsSantrollerChosen({}) && !USBUtils::IsSantrollerChosen({ { 0x1430, 0x0150 }, { 0x057e, 0x0308 } }));
+    CHECK(USBUtils::IsSantrollerChosen({ { 0x1209, 0x2882 } }) && USBUtils::IsSantrollerChosen({ { 0x1bad, 0x3010 } }));
 }
 
 int main(int argc, char** argv)

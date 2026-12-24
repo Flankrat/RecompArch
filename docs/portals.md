@@ -29,11 +29,13 @@ On Windows you find the ID in Device Manager: open the device, then **Details > 
 RecompArch never takes it without that click. The emulated one is turned off, because a game expects only
 one. Now put your figures on the real one. The game saves its progress on the figure itself, as on a Wii.
 
-**Stop using the real portal** gives it back to your computer. So does turning the emulated one on.
+**Stop using the real portal** gives it back to your computer. So does turning the emulated one on, or ending
+the game. If a game crashed, unplug the portal and plug it in again.
 
 ## Windows: the driver
 
-A Skylanders portal needs the **WinUSB** driver, says Cemu's guide. You set that once with
+A Skylanders portal needs the **WinUSB** driver, says Cemu's guide. (If you have the **libusbK** driver on it, or **UsbDk**
+installed, leave that as it is.) You set that once with
 [Zadig](https://zadig.akeo.ie). For a Disney Infinity base we expect the same, but don't know it.
 
 1. Plug in the portal and start Zadig.

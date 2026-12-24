@@ -97,7 +97,7 @@ Found Look(Toy toy)
         found.plugged = true;
         if (found.ready) break;
         found.driver = d.service;
-        found.ready = s == "WINUSB";
+        found.ready = s == "WINUSB" || s == "LIBUSBK" || Usb_HasUsbDk();   // (what libusb can open it with)
     }
     return found;
 #else
@@ -114,9 +114,9 @@ std::string Advice(Toy toy, const Found& found)
 #ifdef _WIN32
     return "The " + name + " has " + (found.driver.empty() ? "no driver" : "the " + found.driver + " driver") +
            ". It probably needs the WinUSB driver, which the program Zadig installs: so says Cemu's guide for the Skylanders "
-           "portal. It isn't tested with RecompArch. The steps are in docs/portals.md.";
+           "portal. It isn't tested with RecompArch. The steps: " + kGuide;
 #else
-    return "Your user isn't allowed to open the " + name + ". A udev rule allows it: docs/portals.md has one to copy.";
+    return "Your user isn't allowed to open the " + name + ". A udev rule allows it. There is one to copy here: " + kGuide;
 #endif
 }
 

@@ -6,6 +6,7 @@
 #pragma once
 
 #if defined(__LIBUSB__)
+#include <atomic>
 #include <functional>
 #include <map>
 #include <memory>
@@ -45,6 +46,9 @@ public:
   int SubmitTransfer(std::unique_ptr<IntrMessage> message) override;
   int SubmitTransfer(std::unique_ptr<IsoMessage> message) override;
 
+  // (RecompArch: the interfaces whose driver was taken off go back to the system, on every open device; as the program ends)
+  static void GiveAllBack();
+
 private:
   std::vector<LibusbUtils::ConfigDescriptor> m_config_descriptors;
   u16 m_vid = 0;
@@ -77,7 +81,10 @@ private:
   void DisguisePlayStationDevice();
   int SubmitPlayStationRockBand3InstrumentControlTransfer();
 
-  int ClaimAllInterfaces(u8 config_num) const;
+  int ClaimAllInterfaces(u8 config_num);
+  // (RecompArch: Dolphin leaves the system's driver off until the device is plugged in again)
+  void GiveBack();
+  std::atomic<u32> m_driver_taken_off = 0;  // a bit for each interface
   int ReleaseAllInterfaces(u8 config_num) const;
   int ReleaseAllInterfacesForCurrentConfig() const;
 };

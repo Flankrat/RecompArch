@@ -17,6 +17,9 @@ namespace RealPortal
 {
 enum class Toy { Skylanders, Infinity };
 
+// (docs/portals.md isn't in the packages)
+inline constexpr const char* kGuide = "https://github.com/Flankrat/RecompArch/blob/main/docs/portals.md";
+
 const char* Name(Toy toy);   // "Skylanders portal", "Disney Infinity base"
 // Which of the two a USB device is, by its IDs
 std::optional<Toy> FromIds(uint16_t vendor, uint16_t product);

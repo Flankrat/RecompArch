@@ -293,9 +293,10 @@ void USBScanner::ScanRealDevices()
                 // (LibusbDevice's id: the same device on the same port keeps it)
                 const u64 id = (u64)descriptor.idVendor << 32 | (u64)descriptor.idProduct << 16 |
                                (u64)libusb_get_bus_number(device) << 8 | libusb_get_device_address(device);
-                if (descriptor.idVendor == 0x1209 && descriptor.idProduct == 0x2882 && woken.insert(id).second)
-                    WakeupSantrollerDevice(device);
                 const USBUtils::DeviceInfo device_info{ descriptor.idVendor, descriptor.idProduct };
+                // (Dolphin wakes it whenever anything is on the list; here nothing is opened that the player didn't choose)
+                if (device_info == USBUtils::SANTROLLER && USBUtils::IsSantrollerChosen(whitelist) && woken.insert(id).second)
+                    WakeupSantrollerDevice(device);
                 if (!whitelist.contains(device_info)) return true;
                 // a device already found is kept (it may be open, with transfers going)
                 if (const auto it = old.find(id); it != old.end())

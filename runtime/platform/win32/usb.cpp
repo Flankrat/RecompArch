@@ -125,6 +125,14 @@ std::vector<UsbDeviceInfo> Usb_Enumerate(uint16_t vendor, uint16_t product)
     return out;
 }
 
+bool Usb_HasUsbDk()
+{
+    // (the library its installer puts into the system's folder, which libusb loads from there)
+    wchar_t path[MAX_PATH];
+    const UINT n = GetSystemDirectoryW(path, MAX_PATH);
+    return n && n < MAX_PATH && GetFileAttributesW((std::wstring(path) + L"\\UsbDkHelper.dll").c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
 UsbDevice* Usb_Open(const std::string& path)
 {
     if (path.empty()) return nullptr;
