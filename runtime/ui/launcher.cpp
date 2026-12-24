@@ -272,6 +272,7 @@ struct State
     std::string problem;            // what is wrong with it, when something is
     std::string release;            // the installed release, e.g. "USA (RENE8P)"
     std::string unplayableReason;       // why that release can't be played (yet), if so
+    std::map<fs::path, std::string> refused;   // games that didn't start when played, and why (HubGame_Refused)
     bool promptInstall = false;   // true when nothing usable is installed: the disc image picker opens once the window shows
     // a console key the player has to supply, asked for when a game needs it (DrawKeyPrompt)
     PlayerKey keyWhich = PlayerKey::Wii;   // which one
@@ -430,6 +431,7 @@ void Check(State& st)
 void Rescan(State& st)
 {
     st.installs = GameFolder_FindInstalls(st.gameDir);
+    st.refused.clear();   // (installed, built or looked at again: Play tells)
     st.installIds.clear();
     for (const fs::path& p : st.installs) st.installIds.push_back(Release_InstalledId(p));
     st.list = GameList_Build(st.installs, st.images);
@@ -554,6 +556,22 @@ void OfferGameReport(State& st, std::chrono::system_clock::time_point started)
         st.sendResult.clear();
         st.reportsOpen = true;
     }
+}
+
+// The game that was just played didn't start, and said why (HubGame_Refused): nothing is wrong with
+// the program, so there is no report to offer. The game's page opens with the sentence.
+void ShowRefused(State& st)
+{
+    st.refused[HubGame_Data()] = HubGame_Refused();
+    if (st.data != HubGame_Data())
+    {
+        st.data = HubGame_Data();
+        Check(st);
+    }
+    st.chosenImage.clear();
+    st.configOpen = st.consolesOpen = false;   // (one set of settings is edited at a time)
+    st.propsOpen = true;
+    st.showTab = 0;
 }
 
 // A path as UTF-8 (Steam's files are UTF-8; path::string() is the ANSI code page on Windows)
@@ -1604,6 +1622,12 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
         }
         break;
     }
+    }
+    // (played, and its console wouldn't: what it said, until it is played, built or installed again)
+    if (const auto it = st.refused.find(st.data); it != st.refused.end())
+    {
+        ImGui::TextColored(amber, "The game didn't start:");
+        ImGui::TextWrapped("%s", it->second.c_str());
     }
     // 4. building the game's code, when it can or has to be done; else why it can't play
     const bool codeBuildShown = BuildingShown(st) && st.build.kind == GameBuildState::Kind::Code;
@@ -4083,10 +4107,12 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         {
             EmbedView_End();   // (its shared textures and block)
             OfferGameReport(st, gameStarted);
+            const bool refused = !HubGame_Refused().empty();
+            if (refused) ShowRefused(st);
             if (UiRom()) Check(st);   // (it may have noted code to build in: cpu/rom_build.h)
             // started by --play: closed with the game, unless it wrote a crash report (the
-            // hub stays open with it, for the player to send or not)
-            if (s_quitWhenGameEnds && !st.reportsOpen) s_quit = true;
+            // hub stays open with it, for the player to send or not) or didn't start (its page says why)
+            if (s_quitWhenGameEnds && !st.reportsOpen && !refused) s_quit = true;
             s_quitWhenGameEnds = false;
         }
         // --play: the game chosen by --data, once the hub has read it (Rescan, before the loop)
@@ -4425,6 +4451,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
                 }
 #endif
                 s_gameKeys = true;
+                st.refused.erase(st.data);
                 if (!HubGame_Start(st.data, error, embed))
                 {
                     EmbedView_End();

@@ -25,7 +25,7 @@ bool s_onTop = false;         // the game's Keep window on top (inside the hub: 
 int s_adapterPorts = -1;      // the GameCube adapter's ports with a controller (-1: no adapter open)
 bool s_resetInPlace = false;  // the game can go back to power-on without a new process ("@@hub reset-in-place 1")
 bool s_restartAsked = false;  // the game said its reset failed ("@@hub reset-failed"): HubGame_Poll restarts it
-std::string s_status, s_scan, s_lastEnd;
+std::string s_status, s_scan, s_lastEnd, s_refused;
 bool s_cameraOn = false;      // the game has a webcam open ("@@hub camera 1 <name>"; motion/camera_gate.h)
 std::string s_cameraName;
 
@@ -38,6 +38,7 @@ void Handle(const std::string& line)
         std::string rest = line.substr(tag.size());
         if (rest == "state paused") s_paused = true;
         else if (rest == "state running") s_paused = false;
+        else if (rest.rfind("refused ", 0) == 0) s_refused = rest.substr(8);
         else if (rest.rfind("scan ", 0) == 0) s_scan = rest.substr(5);
         else if (rest == "fullscreen 1" || rest == "fullscreen 0") s_fullscreenRequest = rest.back() == '1';
         else if (rest == "ontop 1" || rest == "ontop 0") s_onTop = rest.back() == '1';
@@ -111,6 +112,7 @@ bool HubGame_Start(const std::filesystem::path& data, std::string& error, const 
     s_paused = s_stopping = false;
     s_status.clear();
     s_lastEnd.clear();
+    s_refused.clear();
     for (int c = 0; c < 4; c++) WiimoteReal_SetReported(c, -1, 0);
     LOG_INFO("hub: playing {}", data.string());
     return true;
@@ -129,13 +131,15 @@ void HubGame_Poll()
         return;
     }
     int code = 0;
-    if (Platform_ChildDone(s_child, code))
+    std::vector<std::string> rest;
+    if (Platform_ChildDone(s_child, code, &rest))
     {
         s_child = nullptr;
+        for (const std::string& l : rest) Handle(l);   // (what it said after the lines above were read)
         s_cameraOn = false, s_cameraName.clear();   // (its camera closed with it)
-        s_lastEnd = s_stopping || code == 0 ? "stopped" : std::format("ended with code {}", code);
+        s_lastEnd = !s_refused.empty() ? "didn't start" : s_stopping || code == 0 ? "stopped" : std::format("ended with code {}", code);
         FiguresUI_GameEnded();   // (the portal and base went with the game)
-        LOG_INFO("hub: the game {}", s_lastEnd);
+        LOG_INFO("hub: the game {}{}", s_lastEnd, s_refused.empty() ? "" : ": " + s_refused);
         for (int c = 0; c < 4; c++) WiimoteReal_SetReported(c, -1, 0);
         WiimoteReal_HubRelease(false);   // (the hub holds the remotes again)
     }
@@ -198,6 +202,7 @@ const std::filesystem::path& HubGame_Data() { return s_data; }
 const std::string& HubGame_StatusLine() { return s_status; }
 const std::string& HubGame_ScanMessage() { return s_scan; }
 const std::string& HubGame_LastEnd() { return s_lastEnd; }
+const std::string& HubGame_Refused() { return s_refused; }
 
 bool HubGame_Embedded() { return s_child && !s_embed.empty(); }
 bool HubGame_TakeLeftEmbed() { return std::exchange(s_leftEmbed, false); }

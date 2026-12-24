@@ -246,7 +246,9 @@ void TestLaunchAndCommands()
     RaHost host = {};
     host.struct_size = sizeof(host);
     host.abi = RA_FAMILY_ABI;
-    Check(!Family_Launch(&f, &host, &game, Services, &services, error), "a failed open fails the launch");
+    std::string refusal;
+    Check(!Family_Launch(&f, &host, &game, Services, &services, error, &refusal), "a failed open fails the launch");
+    Check(refusal == "no disc in C:/games/fake", "what the family said, word for word, is the refusal");
     Check(error.find("Fake console could not open the game: no disc in C:/games/fake") != std::string::npos,
           "the open error says which family and why");
     Check(s_calls.size() == 1 && s_servicesStarted == 0, "after a failed open nothing else ran");
@@ -256,7 +258,8 @@ void TestLaunchAndCommands()
     s_calls.clear();
     s_openFails = false;
     error.clear();
-    Check(Family_Launch(&f, &host, &game, Services, &services, error), "the launch succeeds");
+    Check(Family_Launch(&f, &host, &game, Services, &services, error, &refusal), "the launch succeeds");
+    Check(refusal.empty(), "no refusal left from the game before");
     Check(error.empty(), "no error");
     Check(s_calls.size() == 3 && s_calls[0] == "open FAKE01 host" && s_calls[1] == "services" && s_calls[2] == "start game",
           "open, then the host's services, then start, with the opened game");
@@ -279,16 +282,25 @@ void TestLaunchAndCommands()
     RaFamily badStart = Fake();
     badStart.start = [](RaGame*) { return RA_ERR_FAILED; };
     error.clear();
-    Check(!Family_Launch(&badStart, &host, &game, nullptr, nullptr, error), "a failed start fails the launch");
+    refusal = "old";
+    Check(!Family_Launch(&badStart, &host, &game, nullptr, nullptr, error, &refusal), "a failed start fails the launch");
+    Check(refusal.empty(), "a failed start is a fault, not a refusal");
     Check(error.find("could not start") != std::string::npos, "the start error says so");
+
+    // a family that opens nothing and doesn't say why: still a refusal, with a sentence
+    RaFamily silent = Fake();
+    silent.open = [](const RaHost*, const RaGameInfo*, char*, size_t) -> RaGame* { return nullptr; };
+    Check(!Family_Launch(&silent, &host, &game, nullptr, nullptr, error, &refusal), "a silent refusal fails the launch");
+    Check(refusal == "Fake console could not open the game", "it gets a sentence all the same");
 
     // a table from another version is refused before open
     RaFamily wrong = Fake();
     wrong.abi = 0;
     s_calls.clear();
     error.clear();
-    Check(!Family_Launch(&wrong, &host, &game, nullptr, nullptr, error) && s_calls.empty(),
+    Check(!Family_Launch(&wrong, &host, &game, nullptr, nullptr, error, &refusal) && s_calls.empty(),
           "a table of another version is never opened");
+    Check(refusal.empty(), "a table of another version is a fault, not a refusal");
     Family_SetActive(nullptr, nullptr);
 }
 

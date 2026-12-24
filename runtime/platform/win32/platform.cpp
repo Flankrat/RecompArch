@@ -337,7 +337,7 @@ void Platform_ParentSend(const std::string& line)
     fflush(stdout);
 }
 
-bool Platform_ChildDone(PlatformChild* child, int& exitCode)
+bool Platform_ChildDone(PlatformChild* child, int& exitCode, std::vector<std::string>* rest)
 {
     if (WaitForSingleObject(child->process, 0) != WAIT_OBJECT_0) return false;
     DWORD code = 1;
@@ -348,6 +348,7 @@ bool Platform_ChildDone(PlatformChild* child, int& exitCode)
     if (child->in) CloseHandle(child->in);
     if (child->reader.joinable()) child->reader.join();   // (its output closed with it)
     if (child->out) CloseHandle(child->out);
+    if (rest) *rest = std::move(child->lines);   // (the reader has ended: nobody else has them)
     delete child;
     return true;
 }

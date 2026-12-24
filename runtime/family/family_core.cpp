@@ -123,8 +123,9 @@ const RaFamily* Family_Pick(const RaFamily* const* list, size_t count, const RaH
 }
 
 bool Family_Launch(const RaFamily* f, const RaHost* host, const RaGameInfo* game, void (*beforeStart)(void*), void* ctx,
-                   std::string& error)
+                   std::string& error, std::string* refusal)
 {
+    if (refusal) refusal->clear();
     if (const std::string problem = Family_Check(f); !problem.empty())
     {
         error = problem;
@@ -136,6 +137,7 @@ bool Family_Launch(const RaFamily* f, const RaHost* host, const RaGameInfo* game
     {
         err[sizeof(err) - 1] = '\0';
         error = std::string(f->name) + " could not open the game" + (err[0] ? std::string(": ") + err : std::string());
+        if (refusal) *refusal = err[0] ? std::string(err) : error;
         return false;
     }
     Family_SetActive(f, g);
