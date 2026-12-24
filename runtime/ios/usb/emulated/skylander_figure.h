@@ -5,9 +5,10 @@
 
 #pragma once
 
-#include <array>
 #include <cstddef>
+#include <memory>
 
+#include "../figure_file.h"
 #include "../usb_compat.h"
 
 namespace IOS::HLE::USB
@@ -19,7 +20,7 @@ constexpr std::size_t FIGURE_SIZE = BLOCK_COUNT * BLOCK_SIZE;
 class SkylanderFigure
 {
 public:
-  explicit SkylanderFigure(File::IOFile file);
+  explicit SkylanderFigure(std::shared_ptr<FigureFile> file);
 
   void Save();
   void Close();
@@ -29,7 +30,7 @@ public:
   void SetBlock(u8 block, const u8* buf);
 
 private:
-  File::IOFile m_sky_file;
-  std::array<u8, FIGURE_SIZE> m_data{};
+  std::shared_ptr<FigureFile> m_sky_file;  // (RecompArch: it holds the figure's bytes too)
+  bool m_open = true;
 };
 }  // namespace IOS::HLE::USB

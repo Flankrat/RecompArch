@@ -6,45 +6,42 @@
 
 #include "../emulated/skylander_figure.h"
 
-#include <cstring>
 #include <utility>
 
 #include "../usb_compat.h"
 
 namespace IOS::HLE::USB
 {
-SkylanderFigure::SkylanderFigure(File::IOFile file) : m_sky_file{std::move(file)}
+SkylanderFigure::SkylanderFigure(std::shared_ptr<FigureFile> file) : m_sky_file{std::move(file)}
 {
-  m_sky_file.Seek(0, File::SeekOrigin::Begin);
-  m_sky_file.ReadBytes(m_data.data(), m_data.size());
 }
 
+// (RecompArch: only what the game changed and couldn't be written before)
 void SkylanderFigure::Save()
 {
-  m_sky_file.Seek(0, File::SeekOrigin::Begin);
-  m_sky_file.WriteBytes(m_data.data(), FIGURE_SIZE);
-  // (RecompArch: into the file at once. The same file put on again is read from the disk, and a game that
-  // ends without taking its figures off must not lose what it saved)
-  m_sky_file.Flush();
+  m_sky_file->Save();
 }
 
 void SkylanderFigure::GetBlock(u8 index, u8* dest) const
 {
-  memcpy(dest, m_data.data() + (index * BLOCK_SIZE), BLOCK_SIZE);
+  m_sky_file->Read(index * BLOCK_SIZE, dest, BLOCK_SIZE);
 }
 
 void SkylanderFigure::Close()
 {
-  m_sky_file.Close();
+  m_open = false;
 }
 
+// (RecompArch: into the file at once. The game may still ask for a figure for a moment after it came off:
+// it can be read then, but the file is the player's again)
 void SkylanderFigure::SetBlock(u8 block, const u8* buf)
 {
-  memcpy(m_data.data() + (block * BLOCK_SIZE), buf, BLOCK_SIZE);
+  if (m_open)
+    m_sky_file->Write(block * BLOCK_SIZE, buf, BLOCK_SIZE);
 }
 
 bool SkylanderFigure::FileIsOpen() const
 {
-  return m_sky_file.IsOpen();
+  return m_open;
 }
 }  // namespace IOS::HLE::USB

@@ -6,10 +6,12 @@
 #pragma once
 
 #include <array>
+#include <memory>
 #include <mutex>
 #include <queue>
 #include <vector>
 
+#include "../figure_file.h"
 #include "../usb_compat.h"
 #include "../usb_common.h"
 
@@ -20,10 +22,7 @@ constexpr u8 INFINITY_BLOCK_SIZE = 0x10;
 
 struct InfinityFigure final
 {
-  void Save();
-
-  File::IOFile inf_file;
-  std::array<u8, INFINITY_NUM_BLOCKS * INFINITY_BLOCK_SIZE> data{};
+  std::shared_ptr<FigureFile> file;  // (RecompArch: it holds the figure's bytes too)
   bool present = false;
   u8 order_added = 255;
 };
@@ -100,11 +99,11 @@ public:
   void GetNextAndScramble(u8 sequence, std::array<u8, 32>& reply_buf);
   void RemoveFigure(FigureUIPosition position);
   // false: no such position
-  bool LoadFigure(const std::array<u8, INFINITY_NUM_BLOCKS * INFINITY_BLOCK_SIZE>& buf,
-                  File::IOFile in_file, FigureUIPosition position);
+  bool LoadFigure(std::shared_ptr<FigureFile> file, FigureUIPosition position);
 
 protected:
-  std::mutex m_infinity_mutex;
+  // (RecompArch: also for the list of what came and went, which the game reads while the hub adds to it)
+  mutable std::mutex m_infinity_mutex;
   std::array<InfinityFigure, 9> m_figures;
 
 private:

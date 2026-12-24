@@ -665,7 +665,7 @@ if(WIN32 OR LINUX)
     # Disney Infinity base, with made-up files (tools/figures_test)
     add_executable(recomparch_figures_test tools/figures_test/main.cpp runtime/ios/usb/figures.cpp
                                            runtime/ios/usb/figure_names.cpp
-                                           runtime/ios/usb/usb_files.cpp runtime/ios/usb/usb_common.cpp
+                                           runtime/ios/usb/figure_file.cpp runtime/ios/usb/usb_common.cpp
                                            runtime/ios/usb/emulated/skylander.cpp
                                            runtime/ios/usb/emulated/skylander_figure.cpp
                                            runtime/ios/usb/emulated/infinity.cpp)

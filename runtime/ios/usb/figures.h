@@ -11,8 +11,8 @@
 //                @@hub figure skylander|infinity <slot> !<why it failed>
 //   (<name>: which Skylander it is; for Infinity the file's name)
 //
-// The figures are files the player has. The game reads them and writes its progress back into them;
-// nothing here makes a figure file or changes what is in one. The Android app has no pipe: its
+// The figures are files the player has. The game reads them and writes its progress back into them
+// (figure_file.h); nothing here makes a figure file or changes what is in one. A file goes on one slot only. The Android app has no pipe: its
 // Skylanders / Infinity screen (FiguresActivity) runs in the game's process, sends the same commands
 // (NativeLibrary.gameCommand) and reads what each slot holds from Figures_Shown.
 #pragma once
