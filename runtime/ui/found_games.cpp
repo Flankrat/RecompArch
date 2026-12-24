@@ -20,7 +20,8 @@ bool In(const fs::path& file, const std::vector<fs::path>& folders)
 
 std::vector<FoundGame> FoundGames_List(const std::vector<fs::path>& folders, const std::vector<FoundImage>& images,
                                        const std::vector<fs::path>& unknown, const std::vector<fs::path>& crashed,
-                                       const std::vector<fs::path>& locked, const std::vector<KnownGame>& games)
+                                       const std::vector<fs::path>& locked, const std::vector<KnownGame>& games,
+                                       const std::vector<FoundUnsupported>& unsupported)
 {
     std::vector<FoundGame> out;
     // (a file is found twice when a folder and one inside it are both searched: listed once)
@@ -53,6 +54,9 @@ std::vector<FoundGame> FoundGames_List(const std::vector<fs::path>& folders, con
         if (In(p, folders) && listed.insert(p.lexically_normal()).second) out.push_back({ FoundGame::State::Locked, p, "", "", "", "" });
     for (const fs::path& p : crashed)
         if (In(p, folders) && listed.insert(p.lexically_normal()).second) out.push_back({ FoundGame::State::Unreadable, p, "", "", "", "" });
+    for (const FoundUnsupported& u : unsupported)   // (before the unknown ones, which have these files too)
+        if (In(u.file, folders) && listed.insert(u.file.lexically_normal()).second)
+            out.push_back({ FoundGame::State::NoRecipe, u.file, "", "", u.console, u.why });
     for (const fs::path& p : unknown)
         if (In(p, folders) && listed.insert(p.lexically_normal()).second) out.push_back({ FoundGame::State::Unknown, p, "", "", "", "" });
     std::stable_sort(out.begin(), out.end(), [](const FoundGame& a, const FoundGame& b) {

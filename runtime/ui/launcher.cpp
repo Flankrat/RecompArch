@@ -4335,7 +4335,11 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             for (const LibraryImage& i : st.images) images.push_back({ i.path, i.id, i.needsKey });
             std::vector<KnownGame> games;
             for (const GameListEntry& e : st.list) games.push_back({ e.id, e.title, e.console, e.image, !e.data.empty(), e.unplayable });
-            st.found = FoundGames_List(st.foundFolders, images, Library_Unknown(), Library_Crashed(), Library_Locked(), games);
+            const std::vector<fs::path> unknown = Library_Unknown();
+            std::vector<FoundUnsupported> unsupported;
+            for (const fs::path& p : unknown)
+                if (const RomUnsupported u = Rom_Unsupported(p); !u.console.empty()) unsupported.push_back({ p, u.console, u.why });
+            st.found = FoundGames_List(st.foundFolders, images, unknown, Library_Crashed(), Library_Locked(), games, unsupported);
             for (FoundGame& f : st.found)
                 if (f.state == FoundGame::State::Unknown)
                     if (f.why = Rom_Instead(f.file); !f.why.empty())

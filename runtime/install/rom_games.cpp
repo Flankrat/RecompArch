@@ -4,6 +4,7 @@
 #include "game_file.h"
 #include "library_consoles.h"
 #include "releases.h"
+#include "unsupported_consoles.h"
 #include "../game.h"
 #include "retro_vb/vb_cartridge.h"
 #include "../nds/nds_file.h"
@@ -444,6 +445,29 @@ static bool ReadRom(const fs::path& file, RomInfo& out, std::string& error, std:
     return false;
 }
 
+// A file's ending in small letters, with its dot
+static std::string Ending(const fs::path& file)
+{
+    std::string ending = Utf8(GameFile_Name(file).extension());
+    std::transform(ending.begin(), ending.end(), ending.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+    return ending;
+}
+
+// The first file that a .cue sheet names, looked for beside it; "": none
+static fs::path CueTrack(const fs::path& cue)
+{
+    char text[1024];
+    const std::string sheet(text, GameFile_Read(cue, 0, text, sizeof(text)));
+    const size_t from = sheet.find('"'), to = from == std::string::npos ? from : sheet.find('"', from + 1);
+    if (to == std::string::npos) return {};
+    try
+    {
+        const std::string track = sheet.substr(from + 1, to - from - 1);
+        return cue.parent_path() / fs::path(std::u8string(track.begin(), track.end())).filename();
+    }
+    catch (const std::exception&) { return {}; }   // (a name that isn't UTF-8)
+}
+
 // Whether a file is the image of a PlayStation disc, by the system's name in its volume descriptor (ISO 9660, sector 16):
 // sectors of 2048 bytes, or whole ones of 2352 with their data at 24 (mode 2) or 16 (mode 1). PlayStation 2 discs have the
 // same name there. A .cue sheet: whether the first file that it names, looked for beside it, is one
@@ -457,20 +481,7 @@ static bool IsPlayStationDisc(const fs::path& image)
         }
         return false;
     };
-    if (named(image)) return true;
-    std::string ending = Utf8(GameFile_Name(image).extension());
-    std::transform(ending.begin(), ending.end(), ending.begin(), [](unsigned char c) { return (char)std::tolower(c); });
-    if (ending != ".cue") return false;
-    char text[1024];
-    const std::string sheet(text, GameFile_Read(image, 0, text, sizeof(text)));
-    const size_t from = sheet.find('"'), to = from == std::string::npos ? from : sheet.find('"', from + 1);
-    if (to == std::string::npos) return false;
-    try
-    {
-        const std::string track = sheet.substr(from + 1, to - from - 1);
-        return named(image.parent_path() / fs::path(std::u8string(track.begin(), track.end())).filename());
-    }
-    catch (const std::exception&) { return false; }   // (a name that isn't UTF-8)
+    return named(image) || (Ending(image) == ".cue" && named(CueTrack(image)));
 }
 
 std::string Rom_Instead(const fs::path& file)
@@ -496,8 +507,7 @@ std::string Rom_Instead(const fs::path& file)
             if (!std::strcmp(c->console, "ps1")) say += ", only PlayStation programs (.psexe, .ps-exe)";
         return say;
     }
-    std::string ending = Utf8(GameFile_Name(file).extension());
-    for (char& c : ending) c = (char)std::tolower((unsigned char)c);
+    const std::string ending = Ending(file);
     for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
     {
         const LibraryConsole* l = row(c);
@@ -506,6 +516,19 @@ std::string Rom_Instead(const fs::path& file)
             if (e == ending) return l->otherFilesSay;
     }
     return {};
+}
+
+RomUnsupported Rom_Unsupported(const fs::path& file)
+{
+    if (Rom_IsFile(file)) return {};   // (a game of a console that is here, even one that can't be played: Rom_Instead)
+    const std::string ending = Ending(file);
+    const UnsupportedConsole* u = unsupported_consoles::Find(file, ending, ending == ".cue" ? CueTrack(file) : file);
+    if (!u) return {};
+    // (a PlayStation's programs can be played where that console is shown, only its discs can't)
+    for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
+        if (!std::strcmp(u->name, "PlayStation") && !std::strcmp(c->console, "ps1"))
+            return { u->name, "RecompArch plays PlayStation homebrew programs (.psexe, .ps-exe), but not PlayStation discs yet." };
+    return { u->name, std::string("RecompArch can't play ") + u->name + " games yet." };
 }
 
 std::string Rom_RegionOf(const fs::path& file)

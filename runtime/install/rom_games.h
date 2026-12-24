@@ -95,6 +95,10 @@ bool Rom_Read(const std::filesystem::path& file, RomInfo& out, std::string& erro
 // it is a PlayStation's disc; else "". Only the start is read, so the file may be a disc's image of any size. For a file that is
 // named like a game here (Rom_IsFile) but can't be played: Rom_Read's reason.
 std::string Rom_Instead(const std::filesystem::path& file);
+// For a file that nothing here could open: the console it is for when RecompArch can't play that console's games yet
+// (unsupported_consoles.h), and a whole sentence about it. Both "" for every other file. Only small pieces of it are read
+struct RomUnsupported { std::string console, why; };
+RomUnsupported Rom_Unsupported(const std::filesystem::path& file);
 // The same without the ID (empty, unless it has to serve as the title), for which the whole file must be read
 bool Rom_Look(const std::filesystem::path& file, RomInfo& out, std::string& error);
 // Copies a game file in pieces, checking that it still is the one with this ID. done counts the bytes, cancel stops it (both

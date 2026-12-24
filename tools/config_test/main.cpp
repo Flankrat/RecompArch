@@ -160,6 +160,11 @@ static void FoundGames()
     const std::vector<FoundGame> v = FoundGames_List({ a }, { { a / "swift.bin", "", "Vita" } }, {}, {}, {}, {});
     CHECK(v.size() == 1 && v[0].console == "Vita" && FoundGame_StateText(v[0]) == "Needs your Vita key file" && v[0].why.find("Vita key file") != std::string::npos);
     CHECK(!*FoundGame_Why(S::Ready) && *FoundGame_Why(S::Copy) && *FoundGame_Why(S::Locked) && *FoundGame_Why(S::Unknown));
+    // a console that can't be played yet: named, with its own reason, once, before what isn't recognized; not from another folder
+    const std::vector<FoundGame> n = FoundGames_List({ a }, {}, { a / "linux.iso", a / "own.3ds" }, {}, {}, {},
+                                                     { { a / "own.3ds", "Nintendo 3DS", "Not yet." }, { b / "own.wux", "Wii U", "Not yet." } });
+    CHECK(n.size() == 2 && n[0].file == a / "own.3ds" && n[0].console == "Nintendo 3DS" && n[0].why == "Not yet." &&
+          FoundGame_StateText(n[0]) == "Not supported yet" && n[1].state == S::Unknown && n[1].console.empty());
     // the Android app's folders and files are addresses, not paths: the same rules hold
     const std::string games1 = "content://documents/tree/primary%3AGames", games2 = games1 + "2";
     const std::vector<FoundGame> u = FoundGames_List({ games1 }, { { games1 + "/document/primary%3AGames%2Fmoth.rvz", "RBBE01" },
