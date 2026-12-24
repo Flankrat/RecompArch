@@ -24,8 +24,11 @@ constexpr uint32_t S_FILES = 0x80000001, S_MEMORY = 0x80000003, S_LOADER = 0x800
 struct Known { const char* name; std::vector<uint32_t> services; };
 const Known KNOWN[] = {
     {"SIO2MAN", {}}, {"XSIO2MAN", {}}, {"PADMAN", {S_OLD_PAD, S_OLD_PAD2}}, {"XPADMAN", {S_PAD, S_PAD2}}, {"MCMAN", {}}, {"XMCMAN", {}},
-    {"MCSERV", {S_CARD}}, {"XMCSERV", {S_CARD}},
+    {"MCSERV", {S_CARD}}, {"XMCSERV", {S_CARD}}, {"LIBSD", {}}, // (LIBSD: the sound chip's library; only modules call it)
 };
+// Free modules a program brings along whose calls are answered here until modules run (PS2-DESIGN.md 21), by the name inside them.
+struct Answered { const char* name; uint32_t service; };
+const Answered ANSWERED[] = {{"audsrv", Audsrv::SERVICE}};
 // Errors: the C library's numbers, negative; the loader has its own.
 constexpr int32_t E_NO_ENTRY = -2, E_BAD_FILE = -9, E_ACCESS = -13, E_NO_DEVICE = -19, E_INVALID = -22, E_TOO_MANY = -24, E_NO_SPACE = -28, E_READ_ONLY = -30,
                   E_NO_FORMAT = -47, E_NOT_EMPTY = -90, L_LINK = -200, L_NO_FILE = -203;
@@ -110,6 +113,7 @@ void Side::Restart()
         for (int f = 0; f < ps2::MemoryCard::MAX_FILES; f++)
             c.Close(f); // (what a program wrote and didn't close stays written)
     card_seen_[0] = card_seen_[1] = false;
+    audsrv_ = Audsrv{}, waiting_.clear(); // (the sound chip's clock goes on)
     for (const uint32_t s : {S_FILES, S_MEMORY, S_LOADER})
         servers_[s] = SERVERS + (uint32_t)servers_.size() * 64;
 }
@@ -182,15 +186,22 @@ void Side::Packet(uint32_t at)
     {
         Args a(&ram_[CALL_BUFFER], &ram_[CALL_BUFFER] + CALL_SIZE);
         const auto s = std::find_if(servers_.begin(), servers_.end(), [&](const auto& x) { return x.second == w[13]; });
+        if (s != servers_.end() && std::any_of(waiting_.begin(), waiting_.end(), [&](const Waiting& c) { return c.service == s->first; }))
+        { // a call that waits holds up the later ones to the same service, as its one server thread would
+            waiting_.push_back({{}, s->first, std::move(a)});
+            std::memcpy(waiting_.back().w, w, sizeof w);
+            break;
+        }
+        wait_ = false;
         if (s != servers_.end() && !Call(s->first, w[8], a, std::min(w[9], CALL_SIZE)))
             Miss("function " + Hex(w[8]) + " of service " + Hex(s->first));
-        const uint32_t size = std::min(w[11], CALL_SIZE);
-        if (size && write_main)
-            write_main(w[10], a.data(), size);
-        if (w[12])
-            Send(0x80000008, {w[4], w[5], w[6], w[7], w[2]});
-        else if (const uint32_t zero = 0; write_main) // only the packet is given back
-            write_main(w[5] + 16, &zero, 4), write_main(w[5] + 24, &zero, 4);
+        if (wait_) // answered when the sound has made room (Sound)
+        {
+            waiting_.push_back({{}, s->first, std::move(a)});
+            std::memcpy(waiting_.back().w, w, sizeof w);
+            break;
+        }
+        Finish(w, a);
         break;
     }
     case 0x8000000C: // send me memory of yours: from w[8] to w[9], w[10] bytes
@@ -213,6 +224,7 @@ bool Side::Call(uint32_t service, uint32_t function, Args& a, uint32_t size)
     case S_MEMORY: Memory(function, a); break;
     case S_LOADER: Loader(function, a); break;
     case S_CARD: Cards(function, a); break;
+    case Audsrv::SERVICE: return audsrv_.Call(function, a, wait_);
     default: Pads(a); break;
     }
     return true;
@@ -275,7 +287,27 @@ int32_t Side::LoadModule(const std::string& name)
     std::string error;
     if (!ps2::ReadModule(d, m, error))
         return L_LINK;
-    Miss("a module that has to run: " + m.name + " (" + name + ")");
+    return Brought(m, name);
+}
+// A module the program brought along: answered here if it is one of ANSWERED, else it would have to run (the next stage).
+int32_t Side::Brought(const ps2::Module& m, const std::string& from)
+{
+    for (const Answered& k : ANSWERED)
+        if (m.name == k.name)
+        {
+            // It links against the libraries it wants, as on the console: a missing one (LIBSD for audsrv) and it can't start.
+            for (const ps2::Library& l : m.wants)
+                if (const std::string want = Upper(l.name); want == "LIBSD" && std::find(loaded_.begin(), loaded_.end(), want) == loaded_.end())
+                {
+                    Miss("a module that wants " + want + ", which isn't loaded: " + m.name);
+                    return L_LINK;
+                }
+            if (!servers_.contains(k.service))
+                servers_[k.service] = SERVERS + (uint32_t)servers_.size() * 64;
+            loaded_.push_back(m.name);
+            return (int32_t)loaded_.size() + 31;
+        }
+    Miss("a module that has to run: " + m.name + " (" + from + ")");
     return L_LINK;
 }
 void Side::Loader(uint32_t function, Args& a)
@@ -304,10 +336,10 @@ void Side::Loader(uint32_t function, Args& a)
         ps2::Module m;
         std::string error;
         if (at < RAM && ps2::ReadModule(ps2::Bytes(&ram_[at], RAM - at), m, error))
-            Miss("a module that has to run: " + m.name + " (from the program itself)");
+            Set(a, 0, (uint32_t)Brought(m, "from the program itself"));
         else
-            Miss("a module that can't be read: " + error);
-        Set(a, 0, (uint32_t)L_LINK), Set(a, 1, 0);
+            Miss("a module that can't be read: " + error), Set(a, 0, (uint32_t)L_LINK);
+        Set(a, 1, 0);
         break;
     }
     case 9: // is a module there?
@@ -806,6 +838,53 @@ void Side::HalfPicture()
     }
     for (ps2::MemoryCard& c : card)
         c.HalfPicture();
+    Sound();
+}
+
+// --- sound: the blocks that are due by now (console time: half pictures times their cycles), and the calls that waited for them ---
+void Side::Sound()
+{
+    fields_++;
+    const int64_t due = fields_ * field_cycles / (Audsrv::BLOCK * Audsrv::SAMPLE_CYCLES);
+    int16_t block[Audsrv::BLOCK * 2];
+    for (; blocks_ < due; blocks_++)
+    {
+        audsrv_.Block(block);
+        if (sound)
+            sound(block, Audsrv::BLOCK);
+        if (audsrv_.WantsCallback())
+            Miss("audsrv: a call back to the main processor (on_fillbuf)");
+        // Asked (again) in order; one that still can't be answered keeps the later ones to its service waiting.
+        std::vector<uint32_t> still;
+        for (auto c = waiting_.begin(); c != waiting_.end();)
+        {
+            if (std::find(still.begin(), still.end(), c->service) == still.end())
+            {
+                wait_ = false;
+                if (!Call(c->service, c->w[8], c->a, std::min(c->w[9], CALL_SIZE)))
+                    Miss("function " + Hex(c->w[8]) + " of service " + Hex(c->service));
+                if (!wait_)
+                {
+                    Finish(c->w, c->a);
+                    c = waiting_.erase(c);
+                    continue;
+                }
+                still.push_back(c->service);
+            }
+            ++c;
+        }
+        wait_ = false;
+    }
+}
+void Side::Finish(const uint32_t* w, Args& a)
+{
+    const uint32_t size = std::min(w[11], CALL_SIZE);
+    if (size && write_main)
+        write_main(w[10], a.data(), size);
+    if (w[12])
+        Send(0x80000008, {w[4], w[5], w[6], w[7], w[2]});
+    else if (const uint32_t zero = 0; write_main) // only the packet is given back
+        write_main(w[5] + 16, &zero, 4), write_main(w[5] + 24, &zero, 4);
 }
 
 // --- memory cards ---

@@ -280,9 +280,32 @@ void TestFullCard(const fs::path& at)
     const uint32_t left = c.Free();
     Check(v == Card::FULL && written == 8100000 && left == 7998 - 7911 && c.Write(f, part.data(), left * 1024 + 1024 - written % 1024 + 1) == Card::FULL && c.Free() == left, "a full card takes nothing of what doesn't fit");
     Check(c.Write(f, part.data(), left * 1024 + 1024 - written % 1024) > 0 && c.Free() == 0 && c.Write(f, "x", 1) == Card::FULL && c.Open("/more", RW_NEW) >= 0 && c.Open("/D", Card::NEW_FOLDER) == Card::FULL, "to the last byte");
+    Check(c.Open("/more2", RW_NEW) == Card::FULL && c.Free() == 0, "the root can't grow past the limit either (the pieces above 8,000 stay unused)");
     Check(c.Close(f) == 0 && TreeOf(at / "full.ps2", "full").size() == 2, "a full card is whole");
     c.Close(1);
     Check(c.Delete("/big") == 0 && c.Free() == 7998, "all of it comes back");
+    {   // Blocks the card lists as bad are never given out. Pieces 0 to 6 lie in block 5 (clusters 40 to 47, files from 41 on).
+        const fs::path p = at / "bad.ps2";
+        Card one;
+        one.Insert(p, why), Save(one, "/a", Some(10, 1)), one.Eject();
+        Data image = FileOf(p);
+        const auto in_block = [&](const Data& d) {
+            Reader r;
+            r.image = d;
+            uint32_t taken = 0;
+            for (uint32_t n = 0; n < 7; n++)
+                taken += r.Next(n) >> 31;
+            return taken;
+        };
+        const uint32_t before = in_block(image), block = 5;
+        std::memcpy(&image[0xD0], &block, 4); // the first word of the list of bad blocks (superblock 0xD0)
+        PutFile(p, image);
+        Card two;
+        const bool in = two.Insert(p, why);
+        Check(in && Save(two, "/b", Some(3000, 2)) == 0 && two.Eject(), "a card with a bad block takes a save");
+        const uint32_t after = in_block(FileOf(p));
+        Check(before >= 2 && before < 7 && after == before, "nothing new in the bad block: " + std::to_string(before) + " pieces there before, " + std::to_string(after) + " after");
+    }
 }
 
 // Random files and folders, the same in a model; the file on the disk must be the model at every close.
@@ -405,6 +428,18 @@ void TestNothingIsLost(const fs::path& at)
             c.HalfPicture(); // (a file is being written: no quiet)
         Check(FileOf(file) == before, "deleted, half written, ended: nothing has happened to the old one");
     }
+    {   // While a file is being written nothing is written quietly, however long it takes: its close decides.
+        int steps = 0; // (before the card: the card's end still writes, and counts here)
+        Card c;
+        c.Insert(file, why);
+        c.before_step = [&](int) { return steps++, Card::GO; };
+        const int32_t w = c.Open("/G/slow", RW_NEW);
+        c.Write(w, fresh.data(), 5000);
+        for (int n = 0; n < 200; n++)
+            c.HalfPicture();
+        Check(w >= 0 && steps == 0 && FileOf(file) == before, "a file being written: no quiet writing");
+    }
+    PutFile(file, before);
     Check(TreeOf(file, "as before") == was, "as before");
     // A deletion that the disk refuses stays wanted.
     {
