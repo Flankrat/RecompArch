@@ -11,10 +11,15 @@
 #include <process.h>
 #include <windows.h>
 #else
+#include <pthread.h>
+#include <signal.h>
+#include <string.h>
+#include <time.h>
 #include <unistd.h>
 #endif
 #include "xinput_xbox.h"
 #include "kernel/kernel.h"
+#include "platform/host_time.h"
 
 void xbox_SchedTakenBack(long *all, long *only_slow);   /* patch 0042, src/kernel/guest_sched.h */
 
@@ -156,8 +161,10 @@ static DWORD reader(void)
 
 /* ---- a lower thread wakes a higher one: that one runs before the lower one's next statement. The one
  * exception is the runtime's own: a woken thread that the PC gives no time for 100 ms loses the CPU
- * again (patch 0042, look), and the waker runs on. Such rounds are counted apart. The next round begins
+ * again (patch 0042, look), and the waker runs on. Such rounds are counted apart, by the time measured
+ * here and not by the runtime's word: it must not take the CPU back any sooner. The next round begins
  * when the answer is there, so one late answer doesn't spoil the rounds after it. */
+#define NO_TIME_NS 90000000ull
 static HANDLE s_event;
 static volatile int s_high_here, s_asked, s_answer, s_late, s_no_time, s_no_answer;
 
@@ -176,14 +183,13 @@ static DWORD low(void)
     int i;
     while (!s_high_here) doze();
     for (i = 1; i <= s_rounds; i++) {
-        long before, after, slow;
+        uint64_t since;
         int waited = 0;
-        xbox_SchedTakenBack(&before, &slow);
         s_asked = i;
+        since = xbox_HostNowNs();
         CALL(225, xbox_NtSetEvent(s_event, NULL));
         if (s_answer != i) {
-            xbox_SchedTakenBack(&after, &slow);
-            if (after != before) s_no_time++; else s_late++;
+            if (xbox_HostNowNs() - since >= NO_TIME_NS) s_no_time++; else s_late++;
         }
         while (s_answer != i) {
             if (waited++ == 5000) {     /* the wake is lost: once more, so the test ends */
@@ -197,6 +203,117 @@ static DWORD low(void)
     }
     return 0;
 }
+
+#ifndef _WIN32
+/* ---- a woken thread that the PC gives no time, made here: a signal handler holds it for 400 ms, longer
+ * than the 100 ms after which the runtime doubts that it was woken. Its event is still set, so it must
+ * keep the CPU all the same; but when another thread has taken the event, its waker must get it back. */
+#define HOLD_MS 400
+static pthread_t s_held_thread;
+static volatile sig_atomic_t s_held, s_holds;
+static volatile int s_slow_here, s_slow_answer, s_slow_asked, s_slow_end, s_slow_late, s_slow_rounds;
+static HANDLE s_slow_event;
+
+static void hold(int unused)
+{
+    struct timespec t = { 0, HOLD_MS * 1000000L };
+    (void)unused;
+    s_held = 1;
+    s_holds++;
+    nanosleep(&t, NULL);
+    s_held = 0;
+}
+
+/* The woken thread stands still from now on (wait: how the caller waits for that) */
+#define HOLD(wait) do { int was_ = s_holds; pthread_kill(s_held_thread, SIGUSR1); while (s_holds == was_) wait; } while (0)
+
+static DWORD slow_high(void)
+{
+    s_held_thread = pthread_self();
+    s_slow_here = 1;
+    while (!s_slow_end) {
+        CALL(233, xbox_NtWaitForSingleObject(s_slow_event, FALSE, NULL));
+        s_slow_answer = s_slow_asked;
+    }
+    return 0;
+}
+
+static DWORD wakes_a_slow_one(void)
+{
+    int i;
+    while (!s_slow_here) doze();
+    /* (only a round that took the time tests anything: on a full PC this thread may come too late itself) */
+    for (i = 1; i <= 100 && s_slow_rounds < 3 && !s_slow_late; i++) {
+        uint64_t since;
+        HOLD(spin_us(50));
+        s_slow_asked = i;
+        since = xbox_HostNowNs();
+        CALL(225, xbox_NtSetEvent(s_slow_event, NULL));
+        if (s_slow_answer != i) s_slow_late++;
+        if (xbox_HostNowNs() - since >= NO_TIME_NS) s_slow_rounds++;
+        while (s_slow_answer != i) doze();
+    }
+    return 0;
+}
+
+static volatile LONG s_taken;
+static DWORD WINAPI takes_it(LPVOID unused)
+{
+    (void)unused;
+    s_taken = 1;
+    if (WaitForSingleObject(s_slow_event, INFINITE) == WAIT_OBJECT_0) s_taken = 2;
+    return 0;
+}
+
+static volatile int s_wrong_seen, s_stuck, s_next_late;
+static DWORD wakes_nobody(void)
+{
+    int i;
+    for (i = 0; i < 50 && !s_wrong_seen; i++) {
+        HANDLE th;
+        uint64_t since;
+        const int was = s_slow_answer;
+        s_taken = 0;
+        th = CreateThread(NULL, 0, takes_it, NULL, 0, NULL);
+        while (!s_taken) spin_us(50);
+        spin_us(20000);                 /* (it waits by now, or it takes the event a little later) */
+        HOLD(spin_us(50));
+        s_slow_asked = 1000 + i;
+        since = xbox_HostNowNs();
+        CALL(225, xbox_NtSetEvent(s_slow_event, NULL));
+        if (xbox_HostNowNs() - since >= 9000000000ull) s_stuck++;
+        if (s_taken == 2 && s_slow_answer == was) s_wrong_seen = 1;     /* it was the other thread's */
+        if (s_taken != 2) CALL(225, xbox_NtSetEvent(s_slow_event, NULL));
+        while (s_taken != 2) doze();
+        CloseHandle(th);
+        while (s_held) doze();
+        if (s_wrong_seen) {             /* the thread waits as before: its next wake counts at once again */
+            s_slow_asked = 1500;
+            since = xbox_HostNowNs();
+            CALL(225, xbox_NtSetEvent(s_slow_event, NULL));
+            if (s_slow_answer != 1500 && xbox_HostNowNs() - since < NO_TIME_NS) s_next_late = 1;
+            while (s_slow_answer != 1500) doze();
+        }
+        doze();
+    }
+    return 0;
+}
+
+/* Holds the higher thread when it certainly waits: a lower one only runs then */
+static volatile int s_hold_it, s_held_waiting, s_hold_end;
+static DWORD holds_it(void)
+{
+    while (!s_hold_end) {
+        if (s_hold_it) {
+            s_hold_it = 0;
+            HOLD(spin_us(50));
+            s_held_waiting = 1;
+        }
+        doze();
+    }
+    return 0;
+}
+#endif
 
 /* ---- equals take turns; two threads never run at once; a pause stops them all */
 static volatile LONG s_inside, s_together;
@@ -370,6 +487,46 @@ int main(int argc, char **argv)
     }
     check(s_late == 0 && s_no_time < s_rounds, "a woken higher thread runs before the waker goes on");
     check(s_no_answer == 0, "and no wake is lost");
+
+#ifndef _WIN32
+    {
+        struct sigaction sa;
+        int held_too_long = 1, k;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = hold;
+        sigaction(SIGUSR1, &sa, NULL);
+        s_slow_event = CreateEventA(NULL, FALSE, FALSE, NULL);
+        th[1] = guest(slow_high, 1);
+        th[0] = guest(wakes_a_slow_one, -1);
+        xbox_NtResumeThread(th[1], NULL);
+        finish(th, 1);
+        printf("    (%d rounds in which the woken thread was held, %d late)\n", s_slow_rounds, s_slow_late);
+        check(s_slow_rounds > 0 && !s_slow_late, "a woken thread keeps the CPU however slow the PC is");
+        th[0] = guest(wakes_nobody, -1);
+        finish(th, 1);
+        check(s_wrong_seen && !s_stuck, "but not when another thread has taken its event");
+        check(!s_next_late, "and that thread's next wake is handed over as ever");
+        /* a pause needn't wait for a thread that hasn't begun with the CPU it was given */
+        th[0] = guest(holds_it, -1);
+        xbox_NtResumeThread(th[0], NULL);
+        for (k = 0; k < 50 && held_too_long; k++) {
+            s_held_waiting = 0;
+            s_hold_it = 1;
+            UNTIL(s_held_waiting);
+            s_slow_asked = 2000 + k;
+            xbox_NtSetEvent(s_slow_event, NULL);
+            if (xbox_GuestPause(1, 10000) >= 0 && s_held) held_too_long = 0;
+            xbox_GuestPause(0, 0);
+            UNTIL(s_slow_answer == 2000 + k);
+        }
+        check(!held_too_long && s_slow_answer == 1999 + k, "a pause doesn't wait for one, and it goes on after it");
+        s_hold_end = 1;
+        finish(th, 1);
+        s_slow_end = 1;
+        xbox_NtSetEvent(s_slow_event, NULL);
+        finish(&th[1], 1);
+    }
+#endif
 
     th[0] = guest(busy0, 0);
     th[1] = guest(busy1, 0);
