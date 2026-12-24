@@ -425,7 +425,12 @@ int main(int argc, char** argv)
         const int code = End(p, !crash && !stop);
         CHECK(Number(game) == -1);
         int ms = 0;
-        if (stop) CHECK(!Stopped(game, ms) && ms < 5000);
+        if (stop)
+        {
+            CHECK(!Stopped(game, ms));
+            printf("a game that hangs in a save: Stop took %d ms\n", ms);
+            CHECK(ms < 5000);   // (2 s, and time for a full PC)
+        }
         CHECK((code == 0) == stop);
         CHECK(SaveGuard_Settle(game, code));
         CHECK(Number(game) == 1);
@@ -497,6 +502,7 @@ int main(int argc, char** argv)
         CHECK(!SaveGuard_Start(game, Game(game)));
         WriteText(save, Header(2));
         const Process p = Begin(game, "holds");
+        SleepMs(6000);   // (Windows takes its time to say who holds it; until then it counts as the game's own)
         const auto t = Clock::now();
         CHECK(SaveGuard_Stop());
         CHECK(Clock::now() - t < std::chrono::seconds(4));

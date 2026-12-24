@@ -14,6 +14,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <sstream>
@@ -218,8 +219,8 @@ Copied TakeCopy(Guard& g)
 }
 
 #ifdef _WIN32
-// Is this program among those that have the file open? (True as well when it can't be told)
-bool OpenHere(const fs::path& p)
+// Is this program among those that have the file open? (True as well when it can't be told.) Takes about a second
+bool AskOpenHere(const fs::path& p)
 {
     DWORD session = 0, reason = 0;
     WCHAR key[CCH_RM_SESSION_KEY + 1] = {};
@@ -234,6 +235,28 @@ bool OpenHere(const fs::path& p)
     if (error) return true;
     return std::any_of(who.begin(), who.begin() + n, [](const RM_PROCESS_INFO& i) { return i.Process.dwProcessId == GetCurrentProcessId(); });
 }
+
+// The same without waiting: asked beside, and true until the answer is there. It counts for 5 s
+struct Asked
+{
+    std::atomic<int> here{ -1 };
+    Clock::time_point when;
+};
+std::map<fs::path, std::shared_ptr<Asked>> s_asked;   // (the watcher's, and Stop's once it has ended)
+bool OpenHere(const fs::path& p)
+{
+    std::shared_ptr<Asked>& a = s_asked[p];
+    if (!a || (a->here >= 0 && Clock::now() - a->when > std::chrono::seconds(5)))
+    {
+        a = std::make_shared<Asked>();
+        std::thread([a = a, p] {
+            const bool here = AskOpenHere(p);
+            a->when = Clock::now();
+            a->here = here;
+        }).detach();
+    }
+    return a->here != 0;
+}
 #endif
 
 // This program (the game's library runs in it) has the file open to write
@@ -244,6 +267,7 @@ bool OpenToWrite(const fs::path& p)
     const HANDLE h = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
     if (h == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_SHARING_VIOLATION && OpenHere(p);
     CloseHandle(h);
+    s_asked.erase(p);
     return false;
 #else
     std::error_code ec;
