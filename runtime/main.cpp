@@ -155,7 +155,7 @@ void StartHostServices(void* ctx)
 // the program goes to FATAL, and a crash to the crash handler, wherever it happens.
 [[noreturn]] void RefuseGame(const std::string& sentence, bool hubChild)
 {
-    LOG_WARN("the game can't be played: {}", sentence);
+    LOG_WARN("the game didn't start: {}", sentence);
     if (hubChild)
     {
         std::string line = sentence;   // (the hub reads lines)
@@ -610,6 +610,7 @@ int main(int argc, char** argv)
     std::string skipped;
     const RaFamily* family = Family_Pick(families, familyCount, FamilyHost_Get(), &game, &skipped);
     if (!skipped.empty()) LOG_WARN("{}", skipped);
+    if (!family && !skipped.empty()) FATAL("No console family plays {}: {}", gameId, skipped);   // (a table of ours is broken)
     if (!family) RefuseGame(std::format("No console family in this program plays {} ({})", gameId.empty() ? dataDir : gameId,
                                         *game.console ? game.console : "unknown console"), hubChild);
     LOG_INFO("console family: {}", family->name);

@@ -293,6 +293,17 @@ void TestLaunchAndCommands()
     Check(!Family_Launch(&silent, &host, &game, nullptr, nullptr, error, &refusal), "a silent refusal fails the launch");
     Check(refusal == "Fake console could not open the game", "it gets a sentence all the same");
 
+    // a sentence longer than its room: cut, but never inside a letter
+    RaFamily talks = Fake();
+    talks.open = [](const RaHost*, const RaGameInfo*, char* e, size_t size) -> RaGame* {
+        e[0] = e[1] = 'x';
+        for (size_t i = 2; i < size; i++) e[i] = i % 2 ? '\xA9' : '\xC3';   // then "e" with an accent: cut after its first half
+        e[size - 1] = '\0';
+        return nullptr;
+    };
+    Check(!Family_Launch(&talks, &host, &game, nullptr, nullptr, error, &refusal), "a long refusal fails the launch");
+    Check(refusal.size() > 1000 && refusal.size() % 2 == 0 && refusal.back() == '\xA9', "it ends with a whole letter");
+
     // a table from another version is refused before open
     RaFamily wrong = Fake();
     wrong.abi = 0;
