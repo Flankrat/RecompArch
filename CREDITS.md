@@ -758,7 +758,7 @@ came before, system registers and floats, and when HALT takes effect) follow Bee
 [Beetle VB](https://github.com/libretro/beetle-vb-libretro) (commit 3d8052c), libretro's version of the Virtual Boy in
 [Mednafen](https://mednafen.github.io/) by the Mednafen Team, is the reference for the Virtual Boy, as Dolphin is for
 GameCube/Wii. The hub plays Virtual Boy games through `runtime/retro_vb/vb_family.cpp` (RecompArch's own, on the family kit of
-`runtime/retro/`); the console is hidden until it is finished (`RECOMP_UNFINISHED_CONSOLES=1` shows it). A package names both projects in
+`runtime/retro/`). A package names both projects in
 `licenses/Beetle-VB.txt`, with the LGPL's text beside it (`blip_buf-LICENSE.txt`). The files below keep Beetle VB's licence header
 (GPL-2.0-or-later, used here under GPL-3.0-or-later), and each lists its changes.
 
