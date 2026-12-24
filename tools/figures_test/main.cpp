@@ -624,7 +624,7 @@ static void StopHeldTests()
         const fs::path file = Make("held.sky", data);
         Give("skylander", 0, file);
         SkySettle();
-        g_pauseLifted = false;
+        g_pauseRequested = g_pauseLifted = false;
         s_speed = paused ? 100 : 5;
         std::atomic<int> written = 0;
         std::atomic<bool> stop = false;
