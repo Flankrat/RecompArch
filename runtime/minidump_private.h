@@ -29,7 +29,7 @@
 // \Device\HarddiskVolume3\, \\PC\, /c/, /mnt/c/, /run/) and also as an address writes it (C%3A%5CUsers%5C).
 // What stays: names that name nobody and are ordinary words in a log ("user", "deck"), a
 // name of one or two letters outside its folder, one of three standing alone in another case (Max, "max 8
-// threads"), and a name inside a longer word.
+// threads"), and a name inside a longer word (but not in a game's folder, games/<title>/).
 #include <cstdint>
 #include <filesystem>
 #include <string>

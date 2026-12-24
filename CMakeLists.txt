@@ -2102,9 +2102,9 @@ if(WIN32 OR LINUX OR ANDROID)
 endif()
 
 # recomparch_crash_report_test: the texts of a crash report as the program writes them (runtime/crash_report.cpp):
-# which game, and no name the player gave a game file or is called by
+# which game, and nowhere the name of the player's account
 if(WIN32 OR LINUX)
-    add_executable(recomparch_crash_report_test tools/crash_report_test/main.cpp runtime/crash_report.cpp runtime/report_names.cpp
+    add_executable(recomparch_crash_report_test tools/crash_report_test/main.cpp runtime/crash_report.cpp runtime/consoles.cpp
                                                 runtime/minidump_private.cpp)
     target_include_directories(recomparch_crash_report_test PRIVATE runtime ${CMAKE_BINARY_DIR}/game)   # (app_info.h)
     target_link_libraries(recomparch_crash_report_test PRIVATE recomp_installer)

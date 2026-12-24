@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // recomparch_crash_report_test: the texts of a crash report as the program writes them (runtime/crash_report.cpp),
-// with made-up installed games, in a folder of its own. The player's name for a game file, here with the
-// account's name in it, is in no file of a report: the console and the ID stand there (report_names.h). A disc's
-// title stays. Usage: recomparch_crash_report_test (no arguments). Exits non-zero if a check failed.
+// with made-up installed games, in a folder of its own. The game is named by its title, its console and its ID,
+// without a path. The account's name is in no file of a report, also when it stands inside a game's title.
+// Usage: recomparch_crash_report_test (no arguments). Exits non-zero if a check failed.
 #include "crash_report.h"
-#include "report_names.h"
 #include "version.h"
 #include "cpu/cpu.h"
 #include "cpu/game_build.h"
 #include "game_folder.h"
-#include "install/rom_games.h"
 #include "kernel/crash.h"
 #include "kernel/memory.h"
 #include "kernel/threads.h"
@@ -61,17 +59,6 @@ static bool HasText(const std::string& text, std::string part)   // in any lette
     return lower(text).find(lower(part)) != std::string::npos;
 }
 
-// A game folder as the hub makes one
-static fs::path InstallRom(const std::string& id, const std::string& title, const std::string& folder)
-{
-    const fs::path data = s_userDir / "games" / folder / "game" / id;
-    RomInfo rom;
-    rom.id = id, rom.title = title, rom.region = "World", rom.console = RomConsole_OfId(id);
-    CHECK(rom.console != nullptr);
-    WriteHostFile(data / "recomparch_release.txt", Rom_MarkerText(rom));
-    return data;
-}
-
 // Every text of the one report made since the last call; its folder is removed
 static std::string TakeReport(const fs::path& dir, std::string& report)
 {
@@ -93,82 +80,63 @@ int main()
     for (const char* var : { "USERNAME", "USER", "LOGNAME" }) SetEnv(var, who);
     SetEnv("COMPUTERNAME", "QUIMPC01");
 
-    const std::string id = "GB758D6336", title = "Quimbert Secret Hack", folder = "QuimbertSecretHack";
-    const fs::path data = InstallRom(id, title, folder);
-    InstallRom("NES1234ABCD", "It", "It");   // (a short title: an ordinary word in a log)
+    // two cartridge games, called what their files are called: one with the account's name in it
+    struct Rom { std::string id, title, folder, line, shown; };
+    const Rom roms[] = { { "GB758D6336", "My Secret Hack", "MySecretHack", "My Secret Hack, Game Boy (GB758D6336 World)", "My Secret Hack" },
+                         { "GB12345678", "Quimbert Secret Hack", "QuimbertSecretHack", "<user> Secret Hack, Game Boy (GB12345678 World)", "<user> Secret Hack" } };
     const std::string base = s_userDir.string();
-    const std::string log = "[I] hub: playing " + data.string() + "\n[I] settings: " + base + "/games/" + folder + "/config.ini\n"
-                            "[I] window: " + title + " - RecompArch\n"
-                            "[I] build all: installing My Other Hack from E:\\Roms\\Of Quimbert\\My Other Hack (World).GB (1 of 2)\n"
-                            "[W] build all: My Other Hack: damaged\n"
-                            "[I] build all: installing QuimbertsX Third Hack from E:\\Roms\\QuimbertsX_Third_Hack_(World).gb (2 of 2)\n"
-                            "[W] QuimbertsX_Third_Hack: left out\n"
-                            "[I] build all: installing The QuimbertsX Fourth from E:\\Roms\\QuimbertsX Fourth, The (World).nes (2 of 2)\n"
-                            "[I] RecompArch: data x, disc image " + base + "/isos/QuimbertsOwnHack.iso, 30 fps\n[W] library: E:\\QuimbertsDisc [x].WBFS crashed the program\n"
-                            "[I] the disc game.rvz of the game; " + base + "/x/rom.bin\n[I] QuimbertsX.bin\n"
-                            "[I] It works: " + base + "\\games\\It\\saves\n[I] RecompArch.exe\n";
-    WriteHostFile(s_userDir / "RecompArch.log", log);
-    WriteHostFile(s_userDir / "config.ini", "[System]\ndata = " + data.string() + "\n");
-    WriteHostFile(s_userDir / "games" / folder / "config.ini", "[gb]\npath = " + base + "/games/" + folder + "/x\n");
-    WriteHostFile(s_userDir / "games" / folder / "game_code" / "build.log", "built " + base + "\\games\\" + folder + "\\game_code\\x.so\n");
-
-    // ---- a session of that game, ended badly before: found at the next start
-    WriteHostFile(s_userDir / "crash_reports" / "RecompArch.12.running", "started=x\ngame=" + title + "\ndata=" + data.string() + "\nlog=" + (s_userDir / "RecompArch.log").string() + "\n");
-    CrashReport_SessionStart(s_userDir);
-    fs::path unclean;
-    for (auto& e : fs::directory_iterator(s_userDir / "crash_reports"))
-        if (e.is_directory()) unclean = e.path();
-    CHECK(!unclean.empty());
-    std::string report, all = TakeReport(unclean, report);
-    CHECK(HasText(report, id) && !HasText(all, who) && !HasText(all, "Secret") && !HasText(all, "Other Hack"));
-
-    // ---- a report while it plays, by its name alone and with all there is about it
-    GameInfo info{};
-    info.title = title.c_str(), info.id = "gb758d6336", info.folder = folder.c_str(), info.console = "gb", info.core = "core_gb";
-    GameRelease release{};
-    release.gameId = id.c_str(), release.name = "World", release.gameInfo = &info;
-    for (const bool whole : { false, true })
+    for (const Rom& rom : roms)
     {
-        if (whole) CrashReport_SetGame(release, data.string());
-        else CrashReport_SetGameName(release);
-        const fs::path dir = CrashReport_Write("report", "the player's report about " + title);
-        CHECK(!dir.empty());
-        all = TakeReport(dir, report);
-        CHECK(report.find("Game:          Game Boy game (GB758D6336)\n") != std::string::npos);
-        CHECK(report.find("the player's report about GB758D6336\n") != std::string::npos);
-        CHECK(all.find("games/GB758D6336/config.ini") != std::string::npos);
-        CHECK(all.find("window: GB758D6336 - RecompArch") != std::string::npos);
-        CHECK(all.find("installing <file> from ") != std::string::npos && all.find("<file>.GB (1 of 2)") != std::string::npos);
-        CHECK(all.find("build all: <file>: damaged") != std::string::npos);
-        CHECK(all.find("installing <file> from E:\\Roms\\<file>.gb (2 of 2)") != std::string::npos && all.find("installing <file> from E:\\Roms\\<file>.nes") != std::string::npos);
-        CHECK(all.find("/isos/<file>.iso, 30 fps") != std::string::npos && all.find("library: E:\\<file>.WBFS crashed") != std::string::npos);
-        CHECK(all.find("of the game; ") != std::string::npos && all.find("/x/rom.bin\n") != std::string::npos);
-        CHECK(all.find("It works: ") != std::string::npos && all.find("\\games\\NES1234ABCD\\saves") != std::string::npos);
-        CHECK(all.find("[I] RecompArch.exe") != std::string::npos);
-        for (const std::string& name : { who, std::string("Secret"), std::string("Other Hack"), std::string("Third"), std::string("Fourth"), std::string("OwnHack"), std::string("Disc [x]") })
-            if (HasText(all, name)) std::printf("still there: %s\n%s\n", name.c_str(), all.c_str()), CHECK(!"a name is in the report");
-        CHECK(whole == (all.find("built ") != std::string::npos));
+        const std::string data = (s_userDir / "games" / rom.folder / "game" / rom.id).string();
+        WriteHostFile(s_userDir / "RecompArch.log", "[I] hub: playing " + data + "\n[I] settings: " + base + "/games/" + rom.folder + "/config.ini\n"
+                                                    "[I] window: " + rom.title + " - RecompArch\n[I] build all: " + rom.title + ": built\n");
+        WriteHostFile(s_userDir / "config.ini", "[System]\ndata = " + data + "\n");
+        WriteHostFile(s_userDir / "games" / rom.folder / "config.ini", "[gb]\npath = " + base + "/games/" + rom.folder + "/x\n");
+
+        // ---- its session ended badly: found at the next start
+        WriteHostFile(s_userDir / "crash_reports" / "RecompArch.12.running",
+                      "started=x\ngame=" + rom.title + "\ndata=" + data + "\nlog=" + (s_userDir / "RecompArch.log").string() + "\n");
+        CrashReport_SessionStart(s_userDir);
+        fs::path unclean;
+        for (auto& e : fs::directory_iterator(s_userDir / "crash_reports"))
+            if (e.is_directory()) unclean = e.path();
+        CHECK(!unclean.empty());
+        std::string report, all = TakeReport(unclean, report);
+        CHECK(report.find("game=" + rom.shown + "\n") != std::string::npos && !HasText(all, who));
+
+        // ---- a report while it plays, by its name alone and with all there is about it
+        GameInfo info{};
+        const std::string recipe = rom.id == "GB758D6336" ? "gb758d6336" : "gb12345678";
+        info.title = rom.title.c_str(), info.id = recipe.c_str(), info.folder = rom.folder.c_str(), info.console = "gb", info.core = "core_gb";
+        GameRelease release{};
+        release.gameId = rom.id.c_str(), release.name = "World", release.gameInfo = &info;
+        for (const bool whole : { false, true })
+        {
+            if (whole) CrashReport_SetGame(release, data);
+            else CrashReport_SetGameName(release);
+            const fs::path dir = CrashReport_Write("report", "the player's report about " + rom.title);
+            CHECK(!dir.empty());
+            all = TakeReport(dir, report);
+            CHECK(report.find("Game:          " + rom.line + "\n") != std::string::npos);
+            CHECK(report.find("the player's report about " + rom.shown + "\n") != std::string::npos);
+            CHECK(all.find("window: " + rom.shown + " - RecompArch") != std::string::npos && all.find("build all: " + rom.shown + ": built") != std::string::npos);
+            CHECK(all.find("SecretHack/config.ini") != std::string::npos);   // (its folder: only the account's name goes)
+            CHECK(whole == (all.find("[gb]\n") != std::string::npos));
+            if (HasText(all, who)) std::printf("the account's name is still there:\n%s\n", all.c_str()), CHECK(!"the account's name is in the report");
+        }
+        CrashReport_SessionEnd();
     }
 
-    // ---- a disc's game keeps its title; the player's name in one (a home-made disc) goes
+    // ---- a disc's game
+    GameInfo info{};
     info.title = "Super Something", info.id = "xgtst", info.console = "gc", info.folder = "SuperSomething";
-    release.gameId = "GTST01", release.name = "USA";
+    GameRelease release{};
+    release.gameId = "GTST01", release.name = "USA", release.gameInfo = &info;
     CrashReport_SetGameName(release);
-    all = TakeReport(CrashReport_Write("fatal", "x"), report);
-    CHECK(report.find("Game:          Super Something (GTST01 USA, recipe xgtst)\n") != std::string::npos);
-    info.title = "Quimbert World";
-    CrashReport_SetGameName(release);
-    all = TakeReport(CrashReport_Write("fatal", "x"), report);
-    CHECK(report.find("Game:          <user> World (GTST01 USA, recipe xgtst)\n") != std::string::npos);
+    std::string report;
+    TakeReport(CrashReport_Write("fatal", "x"), report);
+    CHECK(report.find("Game:          Super Something, GameCube (GTST01 USA, recipe xgtst)\n") != std::string::npos);
 
-    // a crash while a disc image was read names it as what happened (ui/library.cpp)
-    all = TakeReport(CrashReport_Write("fatal", "reading " + base + "/isos/QuimbertsOwnHack.rvz crashed the program"), report);
-    CHECK(report.find("/isos/<file>.rvz crashed the program\n") != std::string::npos && !HasText(all, "OwnHack"));
-    // a game called by a word every log has: the word stays, the folder goes
-    const std::vector<ReportRom> game = { { "NES00000001", "Game", "Game" } };
-    CHECK(ReportNames_Hide("the Game: x/games/Game/saves", game) == "the Game: x/games/NES00000001/saves");
-
-    CrashReport_SessionEnd();
     std::error_code ec;
     fs::remove_all(root, ec);
     return TestSummary();

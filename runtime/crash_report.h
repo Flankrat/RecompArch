@@ -40,11 +40,9 @@ void CrashReport_SessionStart(const std::filesystem::path& userDir);
 void CrashReport_SetUserDir(const std::filesystem::path& userDir);
 // This run's log, when it isn't the usual one next to the program (--log): reports copy it.
 void CrashReport_SetLogPath(const std::filesystem::path& path);
-// Only which game it is, by its title (a cartridge game: its console, report_names.h) and ID: known before its console opens it, so a crash in
+// Only which game it is, by its title and ID: known before its console opens it, so a crash in
 // there names it, and all that a report has about a game whose console doesn't call SetGame.
 void CrashReport_SetGameName(const GameRelease& release);
-// (Every text of a report, the copied logs and settings too, has the ID in place of such a game's title and
-// folder, which are the player's file name.)
 // The game being played, for the reports (after Region_Select): its name as above, where it is
 // installed, its settings and its build's notes.
 void CrashReport_SetGame(const GameRelease& release, const std::string& dataDir);

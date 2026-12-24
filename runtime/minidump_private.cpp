@@ -476,6 +476,24 @@ std::string Text_MakePrivate(const std::string& text, const PrivateNames& names)
             out.append(text, at, n).append(kUser);
             used = n + name;
         }
+        // a game's folder (games/<title without spaces>/): a name in it counts inside a longer word as well,
+        // since the title it is made of may have it as a word of its own
+        if (!used && t.Sep(at))
+            if (const size_t n = t.Match(at, "\\games\\"), folder = n ? t.NameLength(at + n) : 0; folder)
+            {
+                out.append(text, at, n);
+                for (size_t in = at + n; in < at + n + folder;)
+                {
+                    size_t hidden = 0;
+                    for (const Name& p : people)
+                        if (!hidden && p.name.size() >= 4) hidden = t.Match(in, p.name);
+                    if (hidden > at + n + folder - in) hidden = 0;
+                    if (hidden) out.append(kUser);
+                    else out += text[in];
+                    in += hidden ? hidden : 1;
+                }
+                used = n + folder;
+            }
         // a work OneDrive's folder: "OneDrive - Contoso Ltd", the organisation's name, up to the next separator
         if (!used && t.Sep(at))
             if (const size_t n = t.Match(at, "\\onedrive - "))
