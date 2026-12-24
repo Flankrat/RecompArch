@@ -42,6 +42,7 @@ These are in the hub and can be played:
 | Xbox 360 | Early. One game so far, Sonic Free Riders, which plays with controllers. | Windows, Linux, Android (early and slow) |
 | Xbox (the original) | Early. Only games that have been added, Sonic Riders so far. | Windows |
 | Game Boy, Game Boy Color | Experimental. Any `.gb` or `.gbc` file, no recipe needed. | Windows, Linux |
+| Game Boy Advance | New and experimental, tested mostly with homebrew. Any `.gba` file, no recipe and no BIOS file needed. | Windows, Linux |
 | Genesis / Mega Drive | New and experimental. | Windows, Linux |
 | NES | New and experimental, tested mostly with homebrew. Any `.nes` file whose cartridge board is known, no recipe needed. | Windows, Linux |
 
@@ -121,7 +122,7 @@ game can be added properly. Every game you've built helps it find what the next 
 
 Games of the other consoles (all in the table above but GameCube, Wii and the two Xboxes) need no
 recipe at all. Pick the file, install it and build its
-code (usually under a minute). Code the build didn't find is interpreted and noted while you
+code (usually under a minute; a big Game Boy Advance game can take a quarter of an hour). Code the build didn't find is interpreted and noted while you
 play, and the hub then offers to build it in. Saves are ordinary `.sav` files in the game's
 `saves/` folder, with backups in `save_backups/`.
 
@@ -671,6 +672,7 @@ Details for every core, and how to add a game, are in
 | `core_x360` | Xbox 360 (PowerPC) | [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) (derived from Xenia) | `cores/x360/` |
 | `core_xbox` | original Xbox (x86) | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) | `cores/xbox/` |
 | `core_gb` | Game Boy, Game Boy Color (SM83) | RecompArch's own recompiler, on the hardware of [SameBoy](https://github.com/LIJI32/SameBoy) | `tools/gameboy/`, `runtime/gameboy/` |
+| `core_gba` | Game Boy Advance (ARM7TDMI) | RecompArch's own recompiler, on the hardware of [mGBA](https://github.com/mgba-emu/mgba) | `tools/gameboy/`, `tools/arm/`, `runtime/gameboy/` |
 | `core_md` | Genesis / Mega Drive (68000, Z80) | RecompArch's own recompilers, on the chips of [BlastEm](https://www.retrodev.com/blastem/) | `runtime/retro_sega/`, `runtime/m68k/`, `runtime/z80/` |
 | `core_nes` | NES (6502) | RecompArch's own recompiler, on the picture chip, sound chip and cartridge boards of [MesenCE](https://github.com/nesdev-org/MesenCE) | `tools/nes/`, `tools/m6502/`, `runtime/retro_mesen/` |
 

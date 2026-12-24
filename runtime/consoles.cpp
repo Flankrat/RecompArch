@@ -36,6 +36,10 @@ const Row kRows[] = {
       { "gb", "Game Boy", "gb", { 0.62f, 0.70f, 0.30f }, false, PlayerKey::Wii, "", "GB, GBC" } },
     { AppInfo::kHasGameBoy,
       { "gbc", "Game Boy Color", "gb", { 0.80f, 0.45f, 0.75f }, false, PlayerKey::Wii, "", "GB, GBC" } },
+    // (install/rom_games.cpp has the same name and colour; no key, and mGBA answers the BIOS's calls itself)
+    { AppInfo::kHasGba,
+      { "gba", "Game Boy Advance", "advance", { 0.42f, 0.36f, 0.72f }, false, PlayerKey::Wii, "", "GBA",
+        "None needed: RecompArch brings its own" } },
     // (install/rom_games.cpp has the same name and colour; no key)
     { AppInfo::kHasNes,
       { "nes", "NES", "nes", { 0.75f, 0.25f, 0.25f }, false, PlayerKey::Wii, "", "NES" } },

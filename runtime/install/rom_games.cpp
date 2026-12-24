@@ -45,6 +45,20 @@ bool IsGameBoyColor(const uint8_t* rom, size_t size, std::string& title)
     return GameBoyHeader(rom, size, title) && (rom[0x143] & 0x80);
 }
 
+// ---- Game Boy Advance: a fixed byte at 0xB2 and the header's checksum at 0xBD (over 0xA0-0xBC), without which the real console
+// starts nothing. The console maker's picture (0x04-0x9F) isn't looked at: free programs may leave it empty.
+bool IsAdvance(const uint8_t* rom, size_t size, std::string& title)
+{
+    title.clear();
+    if (size < 0xC0 || size > (32u << 20) || rom[0xB2] != 0x96) return false;
+    uint8_t sum = 0;
+    for (int i = 0xA0; i < 0xBD; i++) sum = (uint8_t)(sum - rom[i]);
+    if ((uint8_t)(sum - 0x19) != rom[0xBD]) return false;
+    for (int i = 0xA0; i < 0xAC && rom[i] >= 0x20 && rom[i] < 0x7F; i++) title += (char)rom[i];
+    while (!title.empty() && title.back() == ' ') title.pop_back();
+    return true;
+}
+
 // ---- NES: the file's mark, and a file as long as its header says it is (runtime/nes/nes_file.c reads the rest when the game
 // is opened and says what doesn't fit). No name in it.
 bool IsNes(const uint8_t* rom, size_t size, std::string& title)
@@ -148,6 +162,8 @@ constexpr RomConsole kConsoles[] = {
 #ifndef __ANDROID__   // (the app can't play them yet)
     { "gb", "Game Boy", "core_gb", "gb", "GB", ".gb .gbc", 1, { 0.62f, 0.70f, 0.30f }, IsGameBoy, false },
     { "gbc", "Game Boy Color", "core_gb", "gb", "GBC", ".gb .gbc", 1, { 0.80f, 0.45f, 0.75f }, IsGameBoyColor, false },
+    // (its settings are in [advance]: [GBA] is the GameCube link's section)
+    { "gba", "Game Boy Advance", "core_gba", "advance", "GBA", ".gba", 1, { 0.42f, 0.36f, 0.72f }, IsAdvance, false },
     { "nes", "NES", "core_nes", "nes", "NES", ".nes", 2, { 0.75f, 0.25f, 0.25f }, IsNes, false },
     { "md", "Genesis", "core_md", "md", "MD", ".md .gen .bin", 2, { 0.35f, 0.45f, 0.80f }, IsGenesis, false, GenesisStart, GenesisInstead },
     // (unfinished: hidden in the hub until it plays a game's disc; coordinator's decision on #144, point 5)

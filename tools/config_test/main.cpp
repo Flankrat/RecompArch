@@ -458,10 +458,10 @@ static void ConsoleTableOnce(bool unfinishedShown)
 {
     // (the PlayStation, the DS, the PlayStation 3, the PS Vita, the Nintendo 3DS and the Wii U are unfinished: in the table only with the switch, as in the hub)
     const bool built[] = { AppInfo::kHasGameCube, AppInfo::kHasWii, AppInfo::kHasXbox360, AppInfo::kHasXbox, AppInfo::kHasGameBoy, AppInfo::kHasGameBoy,
-                           AppInfo::kHasNes, AppInfo::kHasGenesis, AppInfo::kHasPlayStation && unfinishedShown,
+                           AppInfo::kHasGba, AppInfo::kHasNes, AppInfo::kHasGenesis, AppInfo::kHasPlayStation && unfinishedShown,
                            AppInfo::kHasNds && unfinishedShown, AppInfo::kHasPlayStation3 && unfinishedShown, AppInfo::kHasVita && unfinishedShown, AppInfo::kHasN3ds && unfinishedShown, AppInfo::kHasWiiU && unfinishedShown };
-    const char* const ids[] = { "gc", "wii", "x360", "xbox", "gb", "gbc", "nes", "md", "ps1", "nds", "ps3", "vita", "n3ds", "wiiu" };
-    const char* const names[] = { "GameCube", "Wii", "Xbox 360", "Xbox", "Game Boy", "Game Boy Color", "NES", "Genesis", "PlayStation", "Nintendo DS", "PlayStation 3", "PS Vita", "Nintendo 3DS", "Wii U" };
+    const char* const ids[] = { "gc", "wii", "x360", "xbox", "gb", "gbc", "gba", "nes", "md", "ps1", "nds", "ps3", "vita", "n3ds", "wiiu" };
+    const char* const names[] = { "GameCube", "Wii", "Xbox 360", "Xbox", "Game Boy", "Game Boy Color", "Game Boy Advance", "NES", "Genesis", "PlayStation", "Nintendo DS", "PlayStation 3", "PS Vita", "Nintendo 3DS", "Wii U" };
     size_t want = 0;
     for (int i = 0; i < (int)std::size(ids); i++)
     {
@@ -805,7 +805,7 @@ static void RoundTrips(const fs::path& tmp)
         CHECK(shapeOk);
         CHECK(order == std::string("[Video][System][Input][Keyboard][Mods][Options][Paths][GBA]") +
                            (AppInfo::kHasXbox360 ? "[x360]" : "") + (AppInfo::kHasXbox ? "[xbox]" : "") +
-                           (AppInfo::kHasGameBoy ? "[gb]" : "") + (AppInfo::kHasNes ? "[nes]" : "") + (AppInfo::kHasGenesis ? "[md]" : "") +
+                           (AppInfo::kHasGameBoy ? "[gb]" : "") + (AppInfo::kHasGba ? "[advance]" : "") + (AppInfo::kHasNes ? "[nes]" : "") + (AppInfo::kHasGenesis ? "[md]" : "") +
                            (AppInfo::kHasPlayStation ? "[ps1]" : "") + (AppInfo::kHasNds ? "[nds]" : "") + LibrarySections(false));
         CHECK(t.find('\r') == std::string::npos);
         CHECK(TextValue(t, "[Video]", "frame_rate") == "60");
@@ -1264,6 +1264,7 @@ static void GoldenDefaults()
                 "language = 1\n";
     if (AppInfo::kHasXbox) want += "[xbox]\n" "renderer = gpu\n" "texture_filter = nearest\n" "widescreen = false\n" "raster_threads = 0\n" "hrtf = true\n";
     if (AppInfo::kHasGameBoy) want += "[gb]\n" "colours = grey\n" "screen_colours = true\n" "model = auto\n" "compiled = true\n";
+    if (AppInfo::kHasGba) want += "[advance]\n" "screen_colours = false\n" "compiled = true\n";
     if (AppInfo::kHasNes) want += "[nes]\n" "edges = false\n" "compiled = true\n";
     if (AppInfo::kHasGenesis) want += "[md]\n" "region = auto\n" "pads = six\n" "compiled = true\n";
     if (AppInfo::kHasPlayStation) want += "[ps1]\n" "region = auto\n" "compiled = true\n";
@@ -1344,6 +1345,26 @@ static void FamilyRowsCases(const fs::path& tmp)
         CHECK(Config_SetFamily("xbox.widescreen", "true") && g_config.familySettings["xbox.widescreen"] == "1");
     }
 
+    // the Game Boy Advance's settings beside the GameCube link's [GBA], which a file's reader takes without looking at capitals
+    if (AppInfo::kHasGba)
+    {
+        const fs::path hub = tmp / "AdvanceHub", ini = hub / "config.ini";
+        fs::create_directories(hub);
+        g_config = Config{};
+        Config_Switch(ini.string());
+        const std::string bios = (hub / "link.bin").string(), linked = (hub / "linked.gba").string();
+        g_config.gbaBios = bios;
+        g_config.gbaRom[0] = linked;
+        CHECK(Config_SetFamily("advance.compiled", "false") && Config_SetFamily("advance.screen_colours", "true"));
+        CHECK(Config_Save());
+        g_config = Config{};
+        CHECK(Config_Family(g_config, "advance.compiled") == "1");
+        Config_Load(ini.string());   // (Config_Switch does nothing for the file in use)
+        CHECK(Config_Family(g_config, "advance.compiled") == "0" && Config_Family(g_config, "advance.screen_colours") == "1");
+        CHECK(g_config.gbaBios == bios && g_config.gbaRom[0] == linked && g_config.gbaRom[1].empty());
+        CHECK(!FamilySettings_ForId("gba") && FamilySettings_ForConsole("gba") == FamilySettings_ForId("advance"));
+    }
+
     // layers: a game's own value, its mark, written only to the game's file, back to global
     {
         fs::path hub = tmp / "FamilyHub", game = hub / "games" / "FreeRiders";
@@ -1412,7 +1433,7 @@ static void SettingsTable()
     CHECK(held.size() > 150);
     auto names = Setting_Keys;
     std::map<std::string, std::set<std::string>> rowsOf;   // a file's line -> the rows that name it
-    std::set<std::string> ids, consoles = { "gc", "wii", "x360", "xbox", "gb", "gbc", "nes", "md", "ps1", "nds", "ps3", "vita", "n3ds", "wiiu" };
+    std::set<std::string> ids, consoles = { "gc", "wii", "x360", "xbox", "gb", "gbc", "gba", "nes", "md", "ps1", "nds", "ps3", "vita", "n3ds", "wiiu" };
     for (size_t i = 0; const LibraryConsole* c = LibraryConsole_At(i); i++) consoles.insert(c->rom.console);
     bool complete = true, real = true, known = true;
     for (const SettingRow& r : Settings_Rows())
