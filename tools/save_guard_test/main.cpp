@@ -204,6 +204,7 @@ static int Child(const fs::path& game, const std::string& mode)
         }
         if (mode == "quits" && Done(game) >= 1)
         {
+            SleepMs(150);   // (a look has seen the save)
             SaveGuard_Ended();
             EndNow(0);
         }
@@ -355,6 +356,7 @@ int main(int argc, char** argv)
         CHECK(Number(game / "saves") == -1);
         const fs::path told = NextStart(game);
         CHECK(!told.empty() && Number(told) >= 1);
+        CHECK(!fs::exists(Copies(game) / "newest"));   // (the half one isn't copied)
         CHECK(All(game / "saves") == left);
         // the copy stays while the game is played on
         const Process p = Begin(game, "saves");
@@ -429,7 +431,7 @@ int main(int argc, char** argv)
         for (int i = 0; i < 6000 && ReadText(Copies(game) / "newest" / kHeader) != what; i++) SleepMs(5);
         return ReadText(Copies(game) / "newest" / kHeader) == what;
     };
-    // 7. The game removes its save and writes it anew 0.7 s later, or sleeps again and again in the middle of one: waited for
+    // 7. The game removes its save and writes it anew 1.3 s later, or sleeps again and again in the middle of one: waited for
     for (const bool removes : { true, false })
         in(removes ? "removed, then written" : "sleeps in a save", Header(1), [&](const fs::path& game, const fs::path& save) {
             const auto t = Clock::now();
@@ -437,7 +439,7 @@ int main(int argc, char** argv)
                 if (removes)
                 {
                     fs::remove(save);
-                    SleepMs(700);
+                    SleepMs(1300);
                     WriteText(save, Header(2));
                     return;
                 }
@@ -476,7 +478,9 @@ int main(int argc, char** argv)
             const auto t = Clock::now();
             SaveGuard_Wait();
             CHECK(Since(t) < 4000);
-            CHECK(ReadText(Copies(game) / "session") == "playing\n");
+            bool saving = false;   // (a line of the log and more goes by)
+            for (int i = 0; i < 250; i++, SleepMs(10)) saving |= ReadText(Copies(game) / "session") == "saving\n";
+            CHECK(!saving);
             end = true;
             writer.join();
         });
