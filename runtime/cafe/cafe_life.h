@@ -10,6 +10,7 @@ void InitializeLife(const GameSetup& setup);
 // From any thread of the PC, also while it is still being loaded: then it is the first thing it hears.
 void AskToLeave();
 void EndLife();                      // after it has ended
+void InitializeOffline();            // the functions for going online: there is no network (cafe_offline.cpp)
 }
 
 namespace coreinit

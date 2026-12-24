@@ -299,12 +299,16 @@ class _Tracer:
         else:
             m = i.mem
             size, add, before = m.size * m.count, m.add, m.index
+            if getattr(i, 'vectors', None):         # NEON VLD1-4, VST1-4: always at the base; the base moves by the bytes (imm) or by rm
+                size = max(o for _, o in i.vectors) + (1 << i.width)
+                step = i.imm if i.rm is None else self.reg(i.rm, at, thumb)
+                return base & M32, size, None if step is None else base + step & M32
             if i.reglist is not None or i.op in ('VLDM', 'VSTM'):
                 move = size if i.reglist is not None else i.imm
                 first = base + (4 if before and i.reglist is not None else 0) if add else base - move + (0 if before else 4)
                 return first & M32, size, base + (move if add else -move) & M32
-            # (rm is no offset in these: it's what is stored)
-            offset = 0 if m.exclusive or i.op in ('SWP', 'SWPB') else (i.imm or 0) if i.rm is None else self.operand(i, at, thumb)
+            # (rm is no offset in these: it's what is stored. Thumb-2's LDREX/STREX have an offset of their own in imm; ARM's have none)
+            offset = (i.imm or 0) if m.exclusive or i.op in ('SWP', 'SWPB') or i.rm is None else self.operand(i, at, thumb)
         moved = None if offset is None else base + (offset if add else -offset) & M32
         return None if before and moved is None else (moved if before else base, size, moved)
 
@@ -682,7 +686,7 @@ class Finder:
         todo, seen, lost, returns = [(start, False, 0, 0)], set(), False, False
         while todo and len(seen) < 20000:
             # gone: LR was overwritten by a call; depth: bytes of stack given back since the start, None: unknown;
-            # popped: registers with a word from the stack
+            # popped: registers with a word from the stack (bits 0-15), with a word from the literal pool (bits 16-31)
             at, gone, depth, popped = place = todo.pop()
             insn = self.at(at, True) if place not in seen else None
             seen.add(place)
@@ -692,6 +696,9 @@ class Finder:
             if insn.flow == 'computed' and insn.op in ('BX', 'MOV'):
                 if above and popped >> insn.rm & 1:         # (pop {r1}; bx r1)
                     return True
+                # (ldr r3, =g; bx r3: a tail call to a fixed place, which comes back to LR as it is: so may a function. A switch's
+                # jump takes its register from a table, not from the literal pool, and stays what it was)
+                returns |= not gone and bool(popped >> 16 + insn.rm & 1)
                 continue
             if insn.flow == 'return':
                 if insn.rn == isa.SP:
@@ -709,10 +716,13 @@ class Finder:
                 depth = None if depth is None else depth + (insn.imm if insn.op == 'ADD' else -insn.imm)
             elif _writes(insn) >> isa.SP & 1:
                 depth = None
-            popped = popped | insn.reglist if insn.op == 'LDM' and insn.rn == isa.SP else popped & ~_writes(insn)
+            written = _writes(insn) & 0xFFFF
+            popped = popped & ~(written << 16) | insn.reglist if insn.op == 'LDM' and insn.rn == isa.SP else popped & ~(written | written << 16)
+            if insn.op == 'LDR' and insn.rn == PC and insn.rm is None and insn.rd is not None:
+                popped |= 1 << 16 + insn.rd
             if insn.flow in ('call', 'callx', 'computed-call'):
                 lost |= not gone
-                gone, popped = True, popped & 0xFF0
+                gone, popped = True, popped & 0xFF00FF0
                 if insn.flow == 'call' and not self.begins(isa.target_of(insn, at, True)[0], True):      # (that may be a jump, too)
                     todo.append((isa.target_of(insn, at, True)[0], gone, depth, popped))
             elif insn.flow == 'jump':

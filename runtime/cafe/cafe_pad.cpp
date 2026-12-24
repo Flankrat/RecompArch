@@ -53,6 +53,7 @@ constexpr float kTouchWidth = 3883, kTouchHeight = 3694, kTouchLeft = 92, kTouch
                                                                                              // only its being undone below counts
 uint64 s_lastSample;
 uint32 s_lastButtons;
+float s_angle[3];                    // how far it was turned; no motion yet, so only what the game sets
 
 uint32 Buttons(const cafe::PadState& pad)
 {
@@ -111,6 +112,7 @@ uint32 VPADRead(uint32 channel, Status* status, uint32 count, uint32be* error)
     status->acceleration[1] = -1.0f;
     status->accelerationLength = 1.0f;
     status->tilt[0] = 1.0f;
+    for (int i = 0; i < 3; i++) status->angle[i] = s_angle[i];
     status->direction[0] = status->direction[4] = status->direction[8] = 1.0f;
     status->battery = 0xC0;                                                   // full
     status->volume = status->volume2 = 0xFF;
@@ -131,12 +133,20 @@ void VPADSetTVMenuInvalid(uint32, bool) {}
 uint32 VPADGetTVMenuStatus(uint32) { return 0; }
 uint32 VPADControlMotor(uint32, const uint8*, uint8) { return 0; }
 void VPADStopMotor(uint32) {}
+void VPADSetGyroAngle(uint32 channel, float x, float y, float z)
+{
+    if (channel) return;
+    s_angle[0] = x;
+    s_angle[1] = y;
+    s_angle[2] = z;
+}
 }
 
 void Initialize()
 {
     s_lastSample = 0;
     s_lastButtons = 0;
+    for (float& a : s_angle) a = 0;
     cafeExportRegister("vpad", VPADInit, 0);
     cafeExportRegister("vpad", VPADShutdown, 0);
     cafeExportRegister("vpad", VPADRead, 0);
@@ -146,5 +156,6 @@ void Initialize()
     cafeExportRegister("vpad", VPADGetTVMenuStatus, 0);
     cafeExportRegister("vpad", VPADControlMotor, 0);
     cafeExportRegister("vpad", VPADStopMotor, 0);
+    cafeExportRegister("vpad", VPADSetGyroAngle, 0);
 }
 }
