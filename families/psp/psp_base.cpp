@@ -296,6 +296,7 @@ int psp_base_frame(void)
             return 0;
         }
     }
+    psp_saves::tick();
     return 1;
 }
 
@@ -389,6 +390,13 @@ uint64_t psp_base_time(void) { return g_running ? CoreTiming::GetGlobalTimeUs() 
 void psp_base_stop(void)
 {
     if (!g_running) return;
+    // A file the game is writing is finished first: up to three seconds, on a console nobody sees or hears any more
+    const double begin = time_now_d();
+    while (psp_saves::writing() && time_now_d() - begin < 3.0 && psp_base_frame())
+    {
+        std::lock_guard<std::mutex> guard(g_soundLock);
+        g_sound.clear();
+    }
     if (gpu) gpu->EndHostFrame();
     PSP_Shutdown(true);
     psp_compiled::end();

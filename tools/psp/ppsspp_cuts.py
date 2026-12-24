@@ -224,9 +224,13 @@ CUTS = [
 \tbool retValue = File::Rename(fullFrom, fullToPath);
 """),
     # --- what a program is told about a file is the same on every PC (families/psp/file_facts.h)
-    ('Core/FileSystems/DirectoryFileSystem.cpp', '#include "Core/FileSystems/DirectoryFileSystem.h"', '#include', '#include "Core/FileSystems/DirectoryFileSystem.h"\n#include "file_facts.h"\n'),
+    ('Core/FileSystems/DirectoryFileSystem.cpp', '#include "Core/FileSystems/DirectoryFileSystem.h"', '#include', '#include "Core/FileSystems/DirectoryFileSystem.h"\n#include "file_facts.h"\n#include "save_files.h"\n'),
     ('Core/FileSystems/DirectoryFileSystem.cpp', '\tx.type = info.isDirectory ?', '\tx.type =', '\tsame_on_every_pc(info);\n\tx.type = info.isDirectory ? FILETYPE_DIRECTORY : FILETYPE_NORMAL;\n'),
     ('Core/FileSystems/DirectoryFileSystem.cpp', '\t\tPSPFileInfo entry;', '\t\tPSPFileInfo', '\t\tsame_on_every_pc(file);\n\t\tPSPFileInfo entry;\n'),
+    # --- a file the game is writing when the player stops is finished first (families/psp/save_files.h)
+    ('Core/FileSystems/DirectoryFileSystem.cpp', '\t\tentries[newHandle] = entry;', '\t\tentries[newHandle]', '\t\tentries[newHandle] = entry;\n\t\tif (access & FILEACCESS_WRITE) psp_saves::file_opened(newHandle);     // RecompArch\n'),
+    ('Core/FileSystems/DirectoryFileSystem.cpp', '\t\tsize_t bytesWritten = iter->second.hFile.Write(pointer,size);', '\t\tsize_t bytesWritten', '\t\tpsp_saves::file_written(handle);     // RecompArch\n\t\tsize_t bytesWritten = iter->second.hFile.Write(pointer,size);\n'),
+    ('Core/FileSystems/DirectoryFileSystem.cpp', '\t\thAlloc->FreeHandle(handle);', '\t\thAlloc->FreeHandle', '\t\tpsp_saves::file_closed(handle);     // RecompArch\n\t\thAlloc->FreeHandle(handle);\n'),
     # --- damaged files found by trying: a disc without a readable directory, a program whose lists lie outside it
     ('Core/FileSystems/ISOFileSystem.cpp', '\tTreeEntry *entry = treeroot;', '\tTreeEntry', '\tif (!treeroot)\n\t\treturn nullptr;\n\tTreeEntry *entry = treeroot;\n'),
     ('Core/HLE/sceKernelModule.cpp', '\tmodule->libstub = modinfo->libstub;', '\tmodule->libstub =', """\tfor (const auto &list : { std::pair<u32, u32>(modinfo->libent, modinfo->libentend), std::pair<u32, u32>(modinfo->libstub, modinfo->libstubend) }) {
