@@ -91,7 +91,7 @@ new file mode 100644
 index 0000000..13c63fa
 --- /dev/null
 +++ b/src/kernel/guest_sched.h
-@@ -0,0 +1,84 @@
+@@ -0,0 +1,87 @@
 +/*
 + * guest_sched.h - the guest CPU given out by priority (kernel_guest_sched.c,
 + * RECOMP_GUEST_LOCK=priority).
@@ -118,6 +118,9 @@ index 0000000..13c63fa
 +void xbox_SchedBackEdge(void);
 +void xbox_SchedLockBusy(void);
 +void xbox_SchedReport(void);
++/* Since the last report: how often a woken thread had not got going after 100 ms and the CPU was taken
++ * back from it, and for how many of these the wake was meant after all (the PC gave them no time) */
++void xbox_SchedTakenBack(long *all, long *only_slow);
 +
 +/* A guest thread's priority, as the title numbers it. fresh: a thread that
 + * has not started yet. */
@@ -401,7 +404,7 @@ new file mode 100644
 index 0000000..eddcd0f
 --- /dev/null
 +++ b/src/kernel/kernel_guest_sched.c
-@@ -0,0 +1,693 @@
+@@ -0,0 +1,716 @@
 +/*
 + * kernel_guest_sched.c - the guest CPU given out by priority
 + * (RECOMP_GUEST_LOCK=priority).
@@ -468,6 +471,7 @@ index 0000000..eddcd0f
 +    int boost;                          /* 1 after a wake, until its quantum ends */
 +    int suspended;                      /* NtSuspendThread by another thread */
 +    int awake;                          /* its host thread runs (not in a host wait) */
++    int taken_back;                     /* the CPU was taken from it before it had woken up (look) */
 +    long long seq;                      /* order among equals: lowest first */
 +    uint64_t since;                     /* when it got the CPU */
 +    HANDLE wait[WAITS];                 /* what it waits for; any one wakes it */
@@ -497,7 +501,7 @@ index 0000000..eddcd0f
 +static XBOX_THREAD_LOCAL gthread *t_me;
 +static XBOX_THREAD_LOCAL int t_held;    /* running guest code */
 +
-+static volatile LONG s_switches, s_marks, s_wrong_marks, s_stuck;
++static volatile LONG s_switches, s_marks, s_wrong_marks, s_slow_marks, s_stuck;
 +
 +/* ── Under s_lock ────────────────────────────────────────── */
 +
@@ -604,6 +608,7 @@ index 0000000..eddcd0f
 +    if (!s_run->awake) {
 +        if (now - s_run->since < WRONG_MARK_NS) return;
 +        InterlockedIncrement(&s_wrong_marks);
++        s_run->taken_back = 1;
 +        s_run->state = GS_BLOCKED;      /* it still waits after all */
 +        s_run = NULL;
 +        settle();
@@ -693,6 +698,16 @@ index 0000000..eddcd0f
 +    LeaveCriticalSection(&s_lock);
 +}
 +
++/* The calling thread has woken up; meant: its wait was satisfied. If the CPU had been taken back
++ * from it, the mark was right then and the host only slow: its waker has run on before it. */
++static void came_back(gthread *me, int meant)
++{
++    EnterCriticalSection(&s_lock);
++    if (me->taken_back && meant) InterlockedIncrement(&s_slow_marks);
++    me->taken_back = 0;
++    LeaveCriticalSection(&s_lock);
++}
++
 +/* ── For kernel_guest_cpu.c ──────────────────────────────── */
 +
 +void xbox_SchedInit(void)
@@ -720,6 +735,8 @@ index 0000000..eddcd0f
 +    if (!t_me) {
 +        fprintf(stderr, "  [GUEST] more than %d guest threads: one runs outside the order\n", SLOTS);
 +    } else {
++        if (t_me->taken_back) InterlockedIncrement(&s_slow_marks);      /* (it has only just started) */
++        t_me->taken_back = 0;
 +        await_turn(t_me);
 +        t_held = 1;
 +    }
@@ -896,6 +913,7 @@ index 0000000..eddcd0f
 +    if (r != WAIT_TIMEOUT || !ms) return r;
 +    block(t_me, &h, 1);
 +    r = WaitForSingleObjectEx(h, ms, alertable);
++    came_back(t_me, r == WAIT_OBJECT_0);
 +    unblock(t_me, r == WAIT_OBJECT_0 && boost);
 +    return r;
 +}
@@ -909,6 +927,7 @@ index 0000000..eddcd0f
 +    if (r != WAIT_TIMEOUT || !ms) return r;
 +    block(t_me, h, all && n > 1 ? 0 : (int)n);
 +    r = WaitForMultipleObjectsEx(n, h, all, ms, alertable);
++    came_back(t_me, r != WAIT_TIMEOUT && r != WAIT_FAILED);
 +    unblock(t_me, r != WAIT_TIMEOUT && r != WAIT_FAILED);
 +    return r;
 +}
@@ -1087,12 +1106,19 @@ index 0000000..eddcd0f
 +    return n;
 +}
 +
++void xbox_SchedTakenBack(long *all, long *only_slow)
++{
++    *all = (long)s_wrong_marks;
++    *only_slow = (long)s_slow_marks;
++}
++
 +void xbox_SchedReport(void)
 +{
-+    fprintf(stderr, "  [GUEST] turns %ld, wakes handed over %ld (%ld wrong), kernel calls that"
-+                    " kept the CPU %ld\n",
++    fprintf(stderr, "  [GUEST] turns %ld, wakes handed over %ld (%ld taken back after 100 ms, %ld of them"
++                    " only slow), kernel calls that kept the CPU %ld\n",
 +            (long)InterlockedExchange(&s_switches, 0), (long)InterlockedExchange(&s_marks, 0),
-+            (long)InterlockedExchange(&s_wrong_marks, 0), (long)InterlockedExchange(&s_stuck, 0));
++            (long)InterlockedExchange(&s_wrong_marks, 0), (long)InterlockedExchange(&s_slow_marks, 0),
++            (long)InterlockedExchange(&s_stuck, 0));
 +    fflush(stderr);
 +}
 diff --git a/src/kernel/kernel_hal.c b/src/kernel/kernel_hal.c
