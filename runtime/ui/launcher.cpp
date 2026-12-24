@@ -2395,11 +2395,11 @@ void DrawFoundGames(State& st)
                     ImGui::TextUnformatted(f.console.c_str());
                     ImGui::TableNextColumn();
                     if (f.state == FoundGame::State::Ready)
-                        ImGui::TextColored(ImVec4(0.45f, 0.80f, 0.40f, 1), "%s", FoundGame_StateText(f.state));
+                        ImGui::TextColored(ImVec4(0.45f, 0.80f, 0.40f, 1), "%s", FoundGame_StateText(f).c_str());
                     else if (lit)
-                        ImGui::TextUnformatted(FoundGame_StateText(f.state));   // (grey on the highlight can't be read)
+                        ImGui::TextUnformatted(FoundGame_StateText(f).c_str());   // (grey on the highlight can't be read)
                     else
-                        ImGui::TextDisabled("%s", FoundGame_StateText(f.state));
+                        ImGui::TextDisabled("%s", FoundGame_StateText(f).c_str());
                 }
             ImGui::EndTable();
         }
@@ -2677,10 +2677,10 @@ void DrawNotInstalled(State& st, const std::string& isoPath)
         (void)isoPath;
         return;
     }
-    if (e->needsWiiKey)
+    if (!e->needsKey.empty())
     {
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.75f, 0.30f, 1));
-        ImGui::TextWrapped("%s", FoundGame_Why(FoundGame::State::NeedsWiiKey));
+        ImGui::TextWrapped("%s", FoundGame_KeyWhy(e->needsKey).c_str());
         ImGui::PopStyleColor();
     }
     if (e->experimental)
@@ -3697,7 +3697,7 @@ void OpenBuildAll(State& st, const std::string& console, const std::vector<fs::p
     // batch 10)
     for (const GameListEntry& e : st.list)
         if (const ConsoleInfo* c = Console_ByName(e.console);
-            c && e.data.empty() && !e.image.empty() && !e.id.empty() && !e.needsWiiKey && (!*c->family || Rom_IsId(e.id) || e.release))
+            c && e.data.empty() && !e.image.empty() && !e.id.empty() && e.needsKey.empty() && (!*c->family || Rom_IsId(e.id) || e.release))
             found.push_back(BuildQueue_NotInstalled(e.image, e.id, e.title, GameFolder_InstallDir(e.id, st.gameDir, e.title)));
     std::map<fs::path, std::string> consoles;   // by install folder or disc image
     for (const GameListEntry& e : st.list) consoles[e.data.empty() ? e.image : e.data] = e.console;
@@ -4332,7 +4332,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         if (scanned && !st.foundFolders.empty() && !st.foundReady)
         {
             std::vector<FoundImage> images;
-            for (const LibraryImage& i : st.images) images.push_back({ i.path, i.id, i.needsWiiKey });
+            for (const LibraryImage& i : st.images) images.push_back({ i.path, i.id, i.needsKey });
             std::vector<KnownGame> games;
             for (const GameListEntry& e : st.list) games.push_back({ e.id, e.title, e.console, e.image, !e.data.empty(), e.unplayable });
             st.found = FoundGames_List(st.foundFolders, images, Library_Unknown(), Library_Crashed(), Library_Locked(), games);

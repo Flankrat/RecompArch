@@ -41,10 +41,11 @@ std::vector<FoundGame> FoundGames_List(const std::vector<fs::path>& folders, con
                       : g->image == img.file ? FoundGame::State::Ready
                                              : FoundGame::State::Copy;
         }
-        if (img.needsWiiKey && f.state != FoundGame::State::Installed)
+        if (!img.needsKey.empty() && f.state != FoundGame::State::Installed)
         {
-            f.console = "Wii";
-            f.state = FoundGame::State::NeedsWiiKey;
+            f.console = img.needsKey;
+            f.state = FoundGame::State::NeedsKey;
+            f.why = FoundGame_KeyWhy(img.needsKey);
         }
         out.push_back(std::move(f));
     }
@@ -60,12 +61,20 @@ std::vector<FoundGame> FoundGames_List(const std::vector<fs::path>& folders, con
     return out;
 }
 
-const char* FoundGame_StateText(FoundGame::State state)
+std::string FoundGame_KeyText(const std::string& console) { return "Needs your " + console + " key file"; }
+
+std::string FoundGame_KeyWhy(const std::string& console)
 {
-    switch (state)
+    return "This " + console + " game is encrypted. Add your " + console +
+           " key file in Options > Settings..., Program, \"Key files...\", and it can be installed.";
+}
+
+std::string FoundGame_StateText(const FoundGame& game)
+{
+    switch (game.state)
     {
     case FoundGame::State::Ready: return "Ready to install";
-    case FoundGame::State::NeedsWiiKey: return "Needs your Wii key file";
+    case FoundGame::State::NeedsKey: return FoundGame_KeyText(game.console);
     case FoundGame::State::Installed: return "Already installed";
     case FoundGame::State::Copy: return "Another copy";
     case FoundGame::State::NoRecipe: return "Not supported yet";
@@ -80,8 +89,6 @@ const char* FoundGame_Why(FoundGame::State state)
 {
     switch (state)
     {
-    case FoundGame::State::NeedsWiiKey:
-        return "Wii discs are encrypted. Add your Wii key file in Options > Settings..., Program, \"Key files...\", and this game can be installed.";
     case FoundGame::State::Copy: return "The game list shows this game once, with another file from your game folders.";
     case FoundGame::State::NoRecipe: return "An Xbox or Xbox 360 game has to be added to RecompArch before it can be played.";
     case FoundGame::State::Locked:

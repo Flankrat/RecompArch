@@ -149,13 +149,16 @@ static void FoundGames()
     std::vector<KnownGame> wii = games;
     wii.push_back({ "SMAE01", "Wren", "Wii", {}, true, false });
     wii.push_back({ "", "packed", "Wii", a / "packed.gcz", false, false });
-    const std::vector<FoundGame> k = FoundGames_List({ a }, { { a / "moth.rvz", "RBBE01", true }, { a / "new.wbfs", "RZZE01", true },
-                                                              { a / "packed.gcz", "", true }, { a / "wren.iso", "SMAE01", true } }, {}, {}, {}, wii);
+    const std::vector<FoundGame> k = FoundGames_List({ a }, { { a / "moth.rvz", "RBBE01", "Wii" }, { a / "new.wbfs", "RZZE01", "Wii" },
+                                                              { a / "packed.gcz", "", "Wii" }, { a / "wren.iso", "SMAE01", "Wii" } }, {}, {}, {}, wii);
     CHECK(k.size() == 4);
-    for (size_t i = 0; i < k.size(); i++) CHECK(k[i].console == "Wii" && k[i].state == (i < 3 ? S::NeedsWiiKey : S::Installed));
+    for (size_t i = 0; i < k.size(); i++) CHECK(k[i].console == "Wii" && k[i].state == (i < 3 ? S::NeedsKey : S::Installed));
     CHECK(k.size() == 4 && k[0].file == a / "new.wbfs" && k[1].title == "Moth" && k[2].title == "packed");
-    CHECK(std::string(FoundGame_StateText(S::NeedsWiiKey)) == "Needs your Wii key file" &&
-          std::string(FoundGame_Why(S::NeedsWiiKey)).find("Key files...") != std::string::npos);
+    CHECK(k.size() == 4 && FoundGame_StateText(k[0]) == "Needs your Wii key file" && k[0].why.find("Key files...") != std::string::npos &&
+          k[3].why.empty() && FoundGame_StateText(k[3]) == "Already installed");
+    // another console's key: its own name
+    const std::vector<FoundGame> v = FoundGames_List({ a }, { { a / "swift.bin", "", "Vita" } }, {}, {}, {}, {});
+    CHECK(v.size() == 1 && v[0].console == "Vita" && FoundGame_StateText(v[0]) == "Needs your Vita key file" && v[0].why.find("Vita key file") != std::string::npos);
     CHECK(!*FoundGame_Why(S::Ready) && *FoundGame_Why(S::Copy) && *FoundGame_Why(S::Locked) && *FoundGame_Why(S::Unknown));
     // the Android app's folders and files are addresses, not paths: the same rules hold
     const std::string games1 = "content://documents/tree/primary%3AGames", games2 = games1 + "2";

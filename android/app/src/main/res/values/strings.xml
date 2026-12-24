@@ -5,6 +5,8 @@
     <string name="install_disc">Install a game from a disc image</string>
     <string name="wii_key">Wii common key</string>
     <string name="xbox360_key">Xbox 360 executable key</string>
+    <string name="needs_key">Needs your %1$s key file</string>
+    <string name="needs_key_why">This %1$s game is encrypted. Add your key file with \u201c%2$s\u201d in this app\u2019s menu, and it can be installed.</string>
     <string name="import_code">Import game code…</string>
     <!-- a GameCube save (.gci, .gcs, .sav) or memory card file into the game's saves (runtime/save_import.h) -->
     <string name="save_manager">Save Manager</string>

@@ -46,10 +46,10 @@ enum class InstallResult
 // release covers gets its title ID in hexadecimal instead. A small console's game file: its
 // console's letters and its CRC-32 (rom_games.h). "" if the image can't be opened.
 std::string Install_GameId(const std::filesystem::path& image);
-// Whether an image is a Wii disc that can't be read only because the player hasn't given the Wii common key yet
-// (Install_GameId is "" then). id, title: from the part of the disc that isn't encrypted; "" in a format that packs
-// that part as well (GCZ)
-bool Install_NeedsWiiKey(const std::filesystem::path& image, std::string& id, std::string& title);
+// The console whose key file is all that is missing to read an image (player_key.h PlayerKeyInfo::console: "Wii"),
+// for one Install_GameId gives "" for; else "". id, title: from the part of the image that isn't encrypted; "" where
+// there is none (a Wii disc as GCZ packs it as well)
+std::string Install_NeedsKey(const std::filesystem::path& image, std::string& id, std::string& title);
 // Why a GameCube/Wii image can't be opened (nod's error), or "" when it can
 std::string Install_OpenError(const std::filesystem::path& image);
 // The game name in a GameCube/Wii image's disc header (UTF-8), or an empty string (an Xbox

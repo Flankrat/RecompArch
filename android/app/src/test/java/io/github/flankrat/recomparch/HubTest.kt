@@ -44,6 +44,21 @@ class HubTest {
         assertEquals("", FoundRow.parse(row("unknown", "Not recognized", "Why.", "content://x/3"))!!.title)
     }
 
+    @Test fun aFileThatNeedsAKeyIsNotRemembered() {
+        val waits = DiscInfo.parse(row("RZZE01", "Wren", 0, "", "Wii"))
+        assertEquals("Wii", waits.needsKey)
+        assertFalse(waits.lasting)
+        assertFalse(DiscInfo.parse(row("", "", 0, "", "Wii")).lasting)
+        assertFalse(DiscInfo.parse("").lasting)
+        assertTrue(DiscInfo.parse(row("RZZE01", "Wren", 0, "")).lasting)
+        // what an older version remembered: "not recognized" counts no more, also not in the same version
+        assertFalse(DiscInfo.trusted("", crashed = false, sameVersion = true))
+        assertTrue(DiscInfo.trusted("RZZE01", crashed = false, sameVersion = false))
+        assertTrue(DiscInfo.trusted("", crashed = true, sameVersion = true))
+        assertFalse(DiscInfo.trusted("", crashed = true, sameVersion = false))
+        assertFalse(FoundRow.parse(row("needskey", "Needs your Wii key file", "", "content://x/4", "Wren", "Wii"))!!.ready)
+    }
+
     @Test fun choosingAConsole() {
         val c = ConsoleChoice.counts(listOf("Wii", "GameCube", "Wii", "", "Xbox"))
         assertEquals(listOf("GameCube", "Wii", "Xbox"), c.keys.toList())

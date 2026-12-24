@@ -607,16 +607,16 @@ int main()
             const fs::path p = Put(files / file, *image);
             printf("%s: %s\n", file, Install_OpenError(p).c_str());
             CHECK(Install_GameId(p).empty());
-            CHECK(Install_NeedsWiiKey(p, id, name) == PlayerKey_Supported());
+            CHECK(Install_NeedsKey(p, id, name) == (PlayerKey_Supported() ? "Wii" : ""));
             if (PlayerKey_Supported()) CHECK(id == "RZZP01" && name == "Caf\xC3\xA9 Wren");
         }
         uint8_t h[kWiiHeaderBytes];
         CHECK(GameFile_WiiHeader(Put(files / "Wren.rvz", rvz), h) && !std::memcmp(h, "RZZP01", 6));
         // damaged, no disc at all, a GameCube disc's number: none of them is said to need the key
-        CHECK(!Install_NeedsWiiKey(files / "Wren.rvz", id, name) && !Install_NeedsWiiKey(files / "Not there.iso", id, name));
-        CHECK(!Install_NeedsWiiKey(Put(files / "Text.iso", std::vector<uint8_t>(0x60000, 'x')), id, name) && id.empty() && name.empty());
+        CHECK(Install_NeedsKey(files / "Wren.rvz", id, name).empty() && Install_NeedsKey(files / "Not there.iso", id, name).empty());
+        CHECK(Install_NeedsKey(Put(files / "Text.iso", std::vector<uint8_t>(0x60000, 'x')), id, name).empty() && id.empty() && name.empty());
         be32(disc, 0x18, 0), be32(disc, 0x1C, 0xC2339F3D);
-        CHECK(!Install_NeedsWiiKey(Put(files / "Cube.iso", disc), id, name) && !GameFile_WiiHeader(files / "Cube.iso", h));
+        CHECK(Install_NeedsKey(Put(files / "Cube.iso", disc), id, name).empty() && !GameFile_WiiHeader(files / "Cube.iso", h));
         PlayerKey_SetFolder({});
     }
 

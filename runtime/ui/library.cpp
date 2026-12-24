@@ -138,7 +138,7 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
         uint64_t size = de.file_size(ec);
         int64_t time = (int64_t)de.last_write_time(ec).time_since_epoch().count();
         CacheEntry e;
-        bool needsWiiKey = false;
+        std::string needsKey;
         auto it = cache.find(key);
         if (it != cache.end() && it->second.size == size && it->second.time == time)
             e = it->second;
@@ -152,24 +152,24 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
             }
             e = { size, time, Install_GameId(de.path()), "" };
             if (!e.id.empty()) e.title = Install_GameTitle(de.path());
-            else needsWiiKey = Install_NeedsWiiKey(de.path(), e.id, e.title);
+            else needsKey = Install_NeedsKey(de.path(), e.id, e.title);
             // (tabs and line breaks can't go in the cache's lines)
             std::replace_if(e.title.begin(), e.title.end(), [](char c) { return c == '\t' || c == '\n' || c == '\r'; }, ' ');
-            if (!e.id.empty() && !needsWiiKey) GameArt_FromImage(e.id, de.path());   // its banner for the list (GameCube; once)
+            if (!e.id.empty() && needsKey.empty()) GameArt_FromImage(e.id, de.path());   // its banner for the list (GameCube; once)
             std::error_code rec;
             fs::remove(ProbeFile(), rec);
             // what was learnt so far is kept: a crash on a later file doesn't lose it. Of a file that
             // couldn't be read nothing was learnt: it is looked at again at the next scan, and the
             // cache isn't written for it (a folder can hold thousands)
-            if (!e.id.empty() && !needsWiiKey)
+            if (!e.id.empty() && needsKey.empty())
             {
                 cache[key] = e;
                 SaveCache(cache);
             }
         }
-        if (needsWiiKey)
+        if (!needsKey.empty())
         {
-            found.push_back({ de.path(), e.id, e.title, true });
+            found.push_back({ de.path(), e.id, e.title, needsKey });
             return;
         }
         if (!e.id.empty()) seen[key] = e;

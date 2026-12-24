@@ -14,8 +14,8 @@ struct LibraryImage
     std::filesystem::path path;   // the disc image (or an Xbox game's default.xex / default.xbe)
     std::string id;               // its game ID (install.h Install_GameId)
     std::string title;            // the name in its disc header ("" for Xbox games)
-    bool needsWiiKey = false;     // a Wii disc that can't be read before the player adds the Wii key file (its ID
-                                  // can be "": install.h Install_NeedsWiiKey)
+    std::string needsKey;         // the console ("Wii") whose key file the player has to add before it can be read
+                                  // (its ID can be "" then: install.h Install_NeedsKey); "": none
 };
 
 // The folders, and whether their subfolders are searched too (library.txt in the hub's folder)

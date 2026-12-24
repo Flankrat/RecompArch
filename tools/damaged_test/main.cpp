@@ -55,6 +55,14 @@ static void TestXbox()
     const fs::path xex = s_root / "x" / "default.xex", xbe = s_root / "x" / "default.xbe", iso = s_root / "x.iso";
     Put(xex, Xex(0x100));
     CHECK(XboxDisc_ReadTitle(xex, t, error) && t.titleId == 0x12345678 && t.console == XboxConsole::Xbox360);
+    CHECK(!t.encrypted);
+    // an encrypted program: its ID is read without any key (the list shows the game, the install asks for the key)
+    Bytes locked = Xex(0x100);
+    Be32(locked, 0x08, 0x200), Be32(locked, 0x14, 2), Be32(locked, 0x20, 0x3FF), Be32(locked, 0x24, 0x180);
+    Be32(locked, 0x180, 0x24), Be32(locked, 0x184, 0x00010001);
+    Put(xex, locked);
+    t = {};
+    CHECK(XboxDisc_ReadTitle(xex, t, error) && t.titleId == 0x12345678 && t.encrypted);
     Put(xbe, Xbe(0x10000, 0x10200));
     CHECK(XboxDisc_ReadTitle(xbe, t, error) && t.titleId == 0x9ABCDEF0 && t.console == XboxConsole::Xbox);
     // places outside the file, also ones whose end wraps around in 32 bits
@@ -206,13 +214,13 @@ std::string Install_GameId(const fs::path& image)
     if (s.rfind("NOGAME", 0) == 0 || (s.rfind("WII", 0) == 0 && !s_haveKey)) return "";
     return s.rfind("WII", 0) == 0 ? "RZZE01" : s.substr(0, 6);
 }
-bool Install_NeedsWiiKey(const fs::path& image, std::string& id, std::string& title)
+std::string Install_NeedsKey(const fs::path& image, std::string& id, std::string& title)
 {
     const std::string s = ReadHostFile(image);
-    if (s.rfind("WII", 0) != 0 || s_haveKey) return false;
+    if (s.rfind("WII", 0) != 0 || s_haveKey) return "";
     id = s == "WII packed" ? "" : "RZZE01";
     title = id.empty() ? "" : "W";
-    return true;
+    return "Wii";
 }
 std::string Install_GameTitle(const fs::path&) { return "T"; }
 fs::path CrashReport_Write(const char*, const std::string&, void*) { return {}; }
@@ -267,8 +275,8 @@ static void TestLibrary()
     for (int again = 0; again < 2; again++)
     {
         found = scan();
-        CHECK(found.size() == 2 && s_opened == 3 && of(wii).needsWiiKey && of(wii).id == "RZZE01" && of(wii).title == "W");
-        CHECK(of(packed).needsWiiKey && of(packed).id.empty() && Library_Unknown() == std::vector<fs::path>{ other });
+        CHECK(found.size() == 2 && s_opened == 3 && of(wii).needsKey == "Wii" && of(wii).id == "RZZE01" && of(wii).title == "W");
+        CHECK(of(packed).needsKey == "Wii" && of(packed).id.empty() && Library_Unknown() == std::vector<fs::path>{ other });
         CHECK(Library_Crashed() == std::vector<fs::path>{ image });   // (that mark stays)
     }
     // what an older version left behind for them: the size and time are right, and there is no ID
@@ -278,7 +286,7 @@ static void TestLibrary()
     WriteHostFile(cache, old);
     s_haveKey = true;
     found = scan();
-    CHECK(found.size() == 2 && s_opened == 3 && !of(wii).needsWiiKey && of(wii).id == "RZZE01" && !of(packed).needsWiiKey);
+    CHECK(found.size() == 2 && s_opened == 3 && of(wii).needsKey.empty() && of(wii).id == "RZZE01" && of(packed).needsKey.empty());
     CHECK(Library_Unknown() == std::vector<fs::path>{ other } && ReadHostFile(cache).find("c.iso") == std::string::npos);
     CHECK(scan().size() == 2 && s_opened == 1 && Library_Crashed() == std::vector<fs::path>{ image });
     // thousands of files that aren't games stay cheap to look at each time
