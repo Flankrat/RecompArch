@@ -55,6 +55,11 @@ class SoundTest(unittest.TestCase):
     def test_the_callback_gives_the_voice_back_itself(self):
         self.play('free')
 
+    def test_several_threads_and_stranger_callbacks(self):
+        for scenario in ('nested', 'other', 'storm', 'ends', 'quit', 'wild'):
+            with self.subTest(scenario=scenario):
+                self.play(scenario)
+
     def test_a_second_game_is_heard_too(self):
         self.play('twice')
 

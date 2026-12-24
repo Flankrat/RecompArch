@@ -598,7 +598,8 @@ class FamilyTest(unittest.TestCase):
     def cut_off(self, image, saves, *told, **environment):
         """Plays a game that has to be ended. told: words of the notice about it; none: there is none."""
         status, lines = self.play('--seconds=2', image=image, **environment)
-        self.assertEqual(status, len(told), lines)               # (the hub counts what the player is told)
+        there = sorted(os.path.relpath(os.path.join(at, f), os.path.dirname(saves)) for at, _, files in os.walk(os.path.dirname(saves)) for f in files)
+        self.assertEqual(status, len(told), (lines, there))      # (the hub counts what the player is told)
         notices = [line for line in lines if line.startswith('[notice]')]
         self.assertEqual(len(notices), len(told), lines)
         for notice, words in zip(notices, told):
@@ -625,7 +626,8 @@ class FamilyTest(unittest.TestCase):
         image, saves = self.saving_game('remover', ends=False, removes=('short',), half=False)
         self.cut_off(image, saves, RECOMP_TEST_QUIET='1000')
         self.check_saves(saves, save=OLD)
-        self.cut_off(image, saves, 'was kept')                   # (just now: the new one may have been about to come)
+        # just now: the new one may have been about to come. (The quiet time is longer here than any PC takes for this)
+        self.cut_off(image, saves, 'was kept', RECOMP_TEST_QUIET='100000')
         self.check_saves(saves, save=OLD, short=NEW)
         image, saves = self.saving_game('remover too', ends=True, removes=('short',))
         status, lines = self.play(image=image)
