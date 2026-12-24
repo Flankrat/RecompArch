@@ -20,6 +20,23 @@ int ps1_machine_open(bool pal); /* 0: out of memory */
 /* region: the four letters the drive reads off a PlayStation disc ("SCEA"), or NULL for a disc that has none. They come
  * from the player's disc, never from a setting. 0: the image can't be opened */
 int ps1_machine_disc(const char* path, const char* region);
+/* A disc that somebody else reads (ps1_image.h for the hub's games). The functions may be called from another thread; 0: the image
+ * doesn't have it. raw: the 2352 bytes of a sector as they are on the disc; mode2: without sync and header; data: the 2048 a program
+ * sees; subcode: the eight subchannels as a drive gives them, only where the image holds them. */
+typedef struct Ps1DiscTrack { uint8_t number, control; bool music; uint32_t start, pregap; } Ps1DiscTrack; /* control: the Q channel's flags, 4 data */
+typedef struct Ps1DiscReader
+{
+    void* disc;
+    int (*raw)(void* disc, uint32_t sector, uint8_t* out);
+    int (*mode2)(void* disc, uint32_t sector, uint8_t* out);
+    int (*data)(void* disc, uint32_t sector, uint8_t* out);
+    int (*subcode)(void* disc, uint32_t sector, uint8_t* out);
+    const Ps1DiscTrack* tracks;
+    uint32_t count, sectors; /* tracks; where the lead-out begins */
+} Ps1DiscReader;
+/* Puts it in, between two frames, also while a program runs; NULL opens the lid with nothing in. What was in before is not
+ * read any more when this returns. Everything `disc` points to stays until then. 0: it can't be a CD, nothing is in */
+int ps1_machine_disc_put(const Ps1DiscReader* disc, const char* region);
 /* 0 while a disc is still coming up to speed (the drive answers a program only after that; a console shows its logo
  * meanwhile, so programs expect a drive that is ready). Run frames until it is, then start the program */
 int ps1_machine_disc_ready(void);

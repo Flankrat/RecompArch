@@ -7,6 +7,7 @@
 #include "ps1/ps1_family.h"
 #include "retro/retro_family.h"
 #include "../test_harness/run_folder.h"
+#include "make_ps1_disc.h"
 
 extern "C"
 {
@@ -134,15 +135,16 @@ struct Session
     char error[512] = {};
     const RaFamily* family = Ps1_Family(RA_FAMILY_ABI);
 
-    bool Open(const fs::path& install, const std::string& library = "")
+    bool Open(const fs::path& install, const std::string& library = "", const fs::path& image = {})
     {
-        const std::string dir = Utf8(install);
+        const std::string dir = Utf8(install), disc = Utf8(image);
         RaGameInfo info{};
         info.struct_size = sizeof(info);
         info.game_id = "PSX00000000";
         info.console = "ps1";
         info.core = "core_ps1";
         info.install_dir = dir.c_str();
+        info.disc_image = disc.c_str();
         info.game_code_lib = library.c_str();
         if (!family->probe(&s_host, &info)) return false;
         Close();   // (a session opened again: the game before goes first)
@@ -334,6 +336,32 @@ void Family()
         s.Stop();
         std::lock_guard g(s_hub.lock);
         Check(s_hub.log.find("the program stopped") == std::string::npos, "and its interrupts don't stop it");
+    }
+    // the same program from a disc, as the hub will hand one over: its image instead of a file
+    {
+        using namespace make_ps1_disc;
+        const fs::path image = s_hub.game / "game" / "DISC" / "image" / u8"St\u00E4rs.cue";
+        Data bin;
+        uint64_t n = 0;
+        for (const Data& s : Volume({ { "SYSTEM.CNF", Text("BOOT = cdrom:\\STARS.EXE;1") }, { "STARS.EXE", program } })) Add(bin, Whole(s, n++));
+        Write(image.parent_path() / "stars.bin", bin);
+        Write(image, Text("FILE \"stars.bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n"));
+        s_hub.buttons = 0x0008;
+        const fs::path empty = s_hub.game / "game" / "DISC";
+        {
+            Session s;
+            Check(s.Open(empty, "", image), "opens a disc");
+            s.Start();
+            Check(WaitPictures(250) && f->reset(s.game) == RA_OK && WaitPictures(250), "it plays, also after a reset");
+            s.Stop();
+            Check(s_hub.w == 350 && s_hub.h == 240 && std::any_of(s_hub.last.begin(), s_hub.last.end(), [](uint32_t v) { return (v & 0xFFFFFF) != 0; }), "and draws");
+        }
+        Session s;
+        Check(!s.Open(empty) && s.error[0], "an install without a file or an image is refused");
+        bin.resize(bin.size() / 40);
+        Write(image.parent_path() / "stars.bin", bin);
+        Check(!s.Open(empty, "", image) && s.error[0], "and so is a disc that is cut off");
+        fs::remove(save);
     }
     // files that aren't programs, or only the start of one: a sentence for the player, no crash
     for (const size_t cut : { (size_t)0, (size_t)100, (size_t)0x800, program.size() / 2 })

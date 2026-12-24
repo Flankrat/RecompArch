@@ -519,8 +519,10 @@ RaGame* RetroFamily_Open(const RetroFamilyDef& def, const RaHost* host, const Ra
     g->game.family = def.id;
     g->game.symbol = CodeSymbol;
     const fs::path file = FromUtf8(info->install_dir ? info->install_dir : "") / kRetroGameFile;
-    g->game.file = ReadFile(file);
-    if (g->game.file.empty()) return fail("The game file can't be read: " + ToUtf8(file));
+    const fs::path image = FromUtf8(info->disc_image ? info->disc_image : "");
+    if (def.discs && !image.empty() && image.filename() != kRetroGameFile) g->game.image = image;   // (a one-file game's is rom.bin)
+    else g->game.file = ReadFile(file);
+    if (g->game.image.empty() && g->game.file.empty()) return fail("The game file can't be read: " + ToUtf8(file));
     std::string note;
     const std::string library = info->game_code_lib ? info->game_code_lib : "";
     std::error_code ec;

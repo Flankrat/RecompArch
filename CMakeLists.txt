@@ -2645,6 +2645,8 @@ endif()
 include(cmake/cores.cmake)
 # The disc image reader the CD, GD-ROM and DVD consoles share (runtime/disc), its test, and its part of recomparch_fuzz
 include(cmake/disc.cmake)
+# PlayStation discs on that reader, and their test (runtime/ps1/ps1_image.h)
+include(cmake/ps1-discs.cmake)
 # The Wii U family's library (runtime/cafe)
 if(WIN32 OR LINUX)
     include(cmake/cafe.cmake)

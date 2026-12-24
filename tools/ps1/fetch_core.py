@@ -17,7 +17,9 @@ frontend. The commit id is a checksum of the whole tree, so what arrives is what
                                 with the interpreter, 0004 has the drawing chip ask the DMA for more while
                                 its FIFO has room, as GP1(04h) = 1 says, 0005 lets the DMA say that a list has
                                 ended also where its link leads out of memory, 0006 lets the DMA wait
-                                within a block while that FIFO is full
+                                within a block while that FIFO is full, 0007 lets the disc drive take a
+                                disc that RecompArch's own reader has open, and mends the checksums of
+                                the sectors it makes whole
 
 Twelve files are not fetched because nobody wrote "or any later version" for them (NOT_TAKEN below): libretro's people made
 them new, without a notice, and the repository only holds the text of GPL 2. Where the core includes one, 0002 has a file of

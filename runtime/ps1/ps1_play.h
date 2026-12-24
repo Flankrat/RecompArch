@@ -16,6 +16,11 @@ int ps1_play_is_program(const uint8_t* file, uint32_t size);
 int ps1_play_is_european(const uint8_t* file, uint32_t size); /* what its header says */
 /* library: NULL runs it interpreted. NULL, or why it can't start (words for the player) */
 const char* ps1_play_open(const uint8_t* file, uint32_t size, const Ps1Library* library, int pal, void (*text)(char));
+/* The same for a disc: `file` is the program it starts, `stack` what its SYSTEM.CNF says (0: nothing). The program begins once the
+ * drive has come up to speed, about a second, as after a console's logo. `disc` stays until ps1_play_close or another is put in */
+struct Ps1DiscReader; /* (ps1_machine.h; a game's library includes this file without that one) */
+const char* ps1_play_open_disc(const struct Ps1DiscReader* disc, const char* region, uint32_t stack, const uint8_t* file, uint32_t size,
+                               const Ps1Library* library, int pal, void (*text)(char));
 int ps1_play_stopped(uint32_t* pc); /* 1: the program did something it can't go on from (or a break), and where */
 void ps1_play_counts(uint64_t* compiled_cycles, uint64_t* interpreted);
 void ps1_play_close(void);
