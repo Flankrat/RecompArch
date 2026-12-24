@@ -358,6 +358,7 @@ InstallResult InstallRom(const fs::path& file, fs::path& dest, InstallProgress& 
     if (one ? contents.empty() && !Rom_Copy(file, tmp / kRetroGameFile, rom.id, &progress.done, &progress.cancel, error)
             : !RomSet_Copy(set, tmp, marker, &progress.done, &progress.cancel, error))
         return progress.cancel ? InstallResult::Canceled : error.rfind("writing", 0) == 0 ? InstallResult::WriteFailed : InstallResult::OpenFailed;
+    if (one && contents.empty()) marker += Rom_CheckedLine(tmp / kRetroGameFile) + "\n";   // (Rom_Copy has just checked it)
     const std::u8string source = fs::absolute(file, ec).u8string();
     if ((!contents.empty() && !WriteFile(tmp / kRetroGameFile, contents.data(), contents.size())) ||
         !WriteFile(tmp / kReleaseMarker, marker.data(), marker.size()) ||

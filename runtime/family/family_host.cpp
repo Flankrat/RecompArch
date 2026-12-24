@@ -317,6 +317,8 @@ bool PicturePointer(float aspect, float& x, float& y, uint32_t& buttons)
     buttons = 0;
     if (!Window_Cursor(sx, sy) || !Window_CursorInClient(sx, sy, u, v)) return false;
     Window_ClientSize(aw, ah);
+    // (the cursor is a whole pixel: its middle, not its corner, or half of them would point one dot too far up or left)
+    if (aw > 0 && ah > 0) u += 0.5f / (float)aw, v += 0.5f / (float)ah;
 #if defined(__ANDROID__)
     buttons = 1;
 #else
@@ -625,11 +627,16 @@ void FamilyHost_SettingsChanged()
     if (motion::MotionService* m = MotionStarted()) StartBodySource(*m);
 }
 
+static std::atomic<uint64_t> s_endAsked{ 0 };   // when the player ended the game (Platform_TickMs; 0: not yet)
+
+bool FamilyHost_Ending() { return s_endAsked != 0; }
+
 void FamilyHost_EndGame()
 {
-    static std::atomic<bool> asked{ false };
-    if (asked.exchange(true)) return;
+    uint64_t none = 0;
+    if (!s_endAsked.compare_exchange_strong(none, std::max<uint64_t>(Platform_TickMs(), 1))) return;
     Family_StopThenEnd([] {
+        LOG_INFO("hub: stop: the game is ready to end ({} ms)", Platform_TickMs() - s_endAsked);
         Gamepad_StopRumble();
         Platform_Terminate(0);
     }, kFamilyStopLimitMs);

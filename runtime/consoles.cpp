@@ -50,16 +50,17 @@ const Row kRows[] = {
     // (install/rom_games.cpp has the same name and colour; no key, and art.gametdb.com has no Genesis covers)
     { AppInfo::kHasGenesis,
       { "md", "Genesis", "md", { 0.35f, 0.45f, 0.80f }, false, PlayerKey::Wii, "", "MD, GEN, BIN" } },
-    // (unfinished: hidden as in the hub; install/rom_games.cpp)
+    // (install/rom_games.cpp has the same name and colour; no key)
     { AppInfo::kHasVirtualBoy,
       { "vb", "Virtual Boy", "vb", { 0.80f, 0.15f, 0.15f }, false, PlayerKey::Wii, "", "VB",
-        "None: the console itself has none" }, true },
+        "None: the console itself has none" } },
     // (install/rom_games.cpp has the same name and colour; no key, and programs only: discs can't be installed yet)
     { AppInfo::kHasPlayStation,
-      { "ps1", "PlayStation", "ps1", { 0.45f, 0.55f, 0.75f }, false, PlayerKey::Wii, "", "PSEXE, PS-EXE" } },
+      { "ps1", "PlayStation", "ps1", { 0.45f, 0.55f, 0.75f }, false, PlayerKey::Wii, "", "PSEXE, PS-EXE",
+        "None needed: RecompArch has its own version of the console's system" } },
     // (install/rom_games.cpp has the same name and colour. melonDS starts games without the console's BIOS and firmware:
     // its own free BIOS and firmware settings made at each start, runtime/nds. No covers: the IDs here aren't GameTDB's)
-    // (unfinished: hidden as in the hub until its games can be touched there; install/rom_games.cpp)
+    // (unfinished: hidden as in the hub; install/rom_games.cpp says until when)
     { AppInfo::kHasNds,
       { "nds", "Nintendo DS", "nds", { 0.80f, 0.80f, 0.85f }, false, PlayerKey::Wii, "", "NDS",
         "None needed: RecompArch brings its own" }, true },
