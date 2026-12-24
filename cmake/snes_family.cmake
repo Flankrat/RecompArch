@@ -26,6 +26,9 @@ if(WIN32 OR LINUX)
          ${CMAKE_SOURCE_DIR}/tools/w65816/*.py ${CMAKE_SOURCE_DIR}/tools/spc700/*.py)
     add_custom_command(OUTPUT ${SNES_FAMILY_GEN}/snes_family_game.inc ${SNES_FAMILY_GEN}/library_004.c
                               ${SNES_FAMILY_GEN}/library_007.c ${SNES_FAMILY_GEN}/library_index.c
+                              ${SNES_FAMILY_GEN}/copied/library_004.c ${SNES_FAMILY_GEN}/copied/library_007.c ${SNES_FAMILY_GEN}/copied/library_index.c
+                              ${SNES_FAMILY_GEN}/held/library_004.c ${SNES_FAMILY_GEN}/held/library_005.c ${SNES_FAMILY_GEN}/held/library_007.c
+                              ${SNES_FAMILY_GEN}/held/library_index.c
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/snes_test/make_family.py ${SNES_FAMILY_GEN}/snes_family_game.inc ${SNES_FAMILY_GEN}
         DEPENDS ${CMAKE_SOURCE_DIR}/tools/snes_test/make_family.py ${CMAKE_SOURCE_DIR}/tools/snes_test/make_machine.py ${snes_family_parts}
         VERBATIM)
@@ -44,16 +47,22 @@ if(WIN32 OR LINUX)
         target_link_libraries(recomparch_snes_family_test PRIVATE pthread dl)
     endif()
     # (the libraries stay in the build folder: out/ is what gets packed)
-    foreach(kind game old)
-        add_library(snes_family_test_${kind} MODULE ${CMAKE_SOURCE_DIR}/tools/snes_test/family_library.c
-                    ${SNES_FAMILY_GEN}/library_004.c ${SNES_FAMILY_GEN}/library_007.c ${SNES_FAMILY_GEN}/library_index.c)
+    set(snes_family_files_game library_004.c library_007.c library_index.c)
+    set(snes_family_files_old ${snes_family_files_game})
+    set(snes_family_files_copied copied/library_004.c copied/library_007.c copied/library_index.c)
+    set(snes_family_files_held held/library_004.c held/library_005.c held/library_007.c held/library_index.c)
+    foreach(kind game old copied held)
+        list(TRANSFORM snes_family_files_${kind} PREPEND ${SNES_FAMILY_GEN}/)
+        add_library(snes_family_test_${kind} MODULE ${CMAKE_SOURCE_DIR}/tools/snes_test/family_library.c ${snes_family_files_${kind}})
         target_include_directories(snes_family_test_${kind} PRIVATE ${CMAKE_SOURCE_DIR}/runtime ${CMAKE_SOURCE_DIR}/runtime/retro_mesen)
         set_target_properties(snes_family_test_${kind} PROPERTIES EXCLUDE_FROM_ALL ON)
         add_dependencies(recomparch_snes_family_test snes_family_test_${kind})
     endforeach()
     target_compile_definitions(snes_family_test_old PRIVATE SNES_TEST_OLD)
     target_compile_definitions(recomparch_snes_family_test PRIVATE SNES_TEST_LIBRARY="$<TARGET_FILE:snes_family_test_game>"
-                               SNES_TEST_LIBRARY_OLD="$<TARGET_FILE:snes_family_test_old>")
+                               SNES_TEST_LIBRARY_OLD="$<TARGET_FILE:snes_family_test_old>"
+                               SNES_TEST_LIBRARY_COPIED="$<TARGET_FILE:snes_family_test_copied>"
+                               SNES_TEST_LIBRARY_HELD="$<TARGET_FILE:snes_family_test_held>")
     set_target_properties(recomparch_snes_family_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                           RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR} RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 endif()

@@ -16,6 +16,7 @@
 #include "hw/hw.h"
 #include "ios/disc.h"
 #include "ios/ios.h"
+#include "ios/usb/figures.h"
 #include "kernel/boot.h"
 #include "kernel/memory.h"
 #include "kernel/scheduler.h"
@@ -244,12 +245,22 @@ int Stop(RaGame*)
     return RA_OK;
 }
 
+// The figures on an emulated portal or base are saves too (ios/usb/figures.h). At the same time as the others, so
+// that both fit into the time there is.
+int StopWithFigures(RaGame* game)
+{
+    std::thread figures([] { Figures_FinishSaves(1500); });
+    const int result = Stop(game);
+    figures.join();
+    return result;
+}
+
 const RaFamily s_family = {
     sizeof(RaFamily), RA_FAMILY_ABI, "gc_wii", "GameCube / Wii",
     nullptr, 0,   // (settings: the hub's built-in rows)
     Probe, Open, Start, Pause, State,
     nullptr,      // reset: the hub restarts the game
-    ApplySettings, Stop,
+    ApplySettings, StopWithFigures,
     nullptr,      // status: the watchdog's status line (kernel/crash.cpp) already says it all
     nullptr,      // audio_pull: it plays through the host's output directly
     nullptr,      // on_crash: the host's crash handler is its own
