@@ -3,15 +3,19 @@
 #include "family/family_core.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <set>
+#include <thread>
 
 namespace
 {
 std::atomic<const RaFamily*> s_fallback{ nullptr };
 std::atomic<const RaFamily*> s_active{ nullptr };
 std::atomic<RaGame*> s_game{ nullptr };
+std::atomic<int> s_stopsRunning{ 0 };   // calls of Family_Stop that haven't come back
 
 // The family the commands go to: the one playing, else the fallback (or none)
 const RaFamily* Target() { return s_active ? s_active.load() : s_fallback.load(); }
@@ -149,6 +153,11 @@ bool Family_Launch(const RaFamily* f, const RaHost* host, const RaGameInfo* game
     Family_SetActive(f, g);
     if (beforeStart) beforeStart(ctx);
     const int started = f->start(g);   // (gc_wii: does not return)
+    // The game may be over because the family is being stopped: its stop() can still be writing the
+    // save on the thread that called it, and the caller of this ends the program
+    for (const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(kFamilyStopLimitMs);
+         s_stopsRunning && std::chrono::steady_clock::now() < until;)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
     if (started != RA_OK)
     {
         error = std::string(f->name) + " could not start the game (" + std::to_string(started) + ")";
@@ -183,7 +192,23 @@ void Family_TogglePause() { Family_Pause(!Family_Paused()); }
 
 void Family_Stop()
 {
+    s_stopsRunning++;
     if (const RaFamily* f = Target()) f->stop(s_game);
+    s_stopsRunning--;
+}
+
+void Family_StopThenEnd(void (*end)(), uint32_t limitMs)
+{
+    const auto ended = std::make_shared<std::atomic<bool>>(false);
+    const auto endOnce = [ended, end] { if (!ended->exchange(true)) end(); };
+    std::thread([endOnce] {
+        Family_Stop();
+        endOnce();
+    }).detach();
+    std::thread([endOnce, limitMs] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(limitMs));
+        endOnce();
+    }).detach();
 }
 
 void Family_ApplySettings()
