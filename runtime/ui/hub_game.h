@@ -33,6 +33,9 @@ const std::string& HubGame_ScanMessage();
 // How the last game ended ("" while one plays or before the first): e.g. "stopped", "ended
 // with code 3"
 const std::string& HubGame_LastEnd();
+// Why the last game (HubGame_Data) couldn't be played, in its console's own words ("@@hub refused
+// <sentence>", main.cpp RefuseGame); "" when it played, or ended any other way
+const std::string& HubGame_Refused();
 // A game plays inside the hub's window (drawn through shared textures)
 bool HubGame_Embedded();
 // The game was started inside the hub's window but plays in its own after all (its backend,

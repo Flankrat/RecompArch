@@ -148,6 +148,27 @@ void StartHostServices(void* ctx)
     DsuClient_Configure(g_config.dsuEnabled, g_config.dsuServers);
 }
 
+// The end for a game that can't be played as it is: a file its console doesn't know or that is
+// encrypted, a part of the game or the program that is missing. The program works as it should, so
+// there is no crash report and the next start finds nothing to blame. The hub shows the sentence on
+// the game's page (ui/hub_game.cpp); a program started by hand shows it in a box. What is a fault of
+// the program goes to FATAL, and a crash to the crash handler, wherever it happens.
+[[noreturn]] void RefuseGame(const std::string& sentence, bool hubChild)
+{
+    LOG_WARN("the game can't be played: {}", sentence);
+    if (hubChild)
+    {
+        std::string line = sentence;   // (the hub reads lines)
+        for (char& c : line)
+            if (c == '\n' || c == '\r') c = ' ';
+        Platform_ParentSend("@@hub refused " + line);
+    }
+    else if (!g_noMessageBox)
+        Platform_ErrorBox(AppInfo::kTitle, sentence);
+    CrashReport_SessionEnd();
+    Platform_ExitProcess(1);
+}
+
 // A library family (Xbox, Xbox 360) or a small console's on Linux: launched on the game thread (Platform_RunGame takes
 // a plain function, so what it needs is kept here; main() below explains why)
 struct LibraryLaunch
@@ -160,10 +181,13 @@ struct LibraryLaunch
 
 [[maybe_unused]] void LaunchLibraryFamily()
 {
-    std::string error;
+    std::string error, refusal;
     if (!Family_Launch(s_libraryLaunch.family, FamilyHost_Get(), s_libraryLaunch.game, StartHostServices,
-                       s_libraryLaunch.services, error))
+                       s_libraryLaunch.services, error, &refusal))
+    {
+        if (!refusal.empty()) RefuseGame(refusal, s_libraryLaunch.services->hubChild);
         FATAL("{}", error);
+    }
     // (its start returned: the game ran to its end; Platform_RunGame's thread ends the program)
     CrashReport_SessionEnd();
 }
@@ -494,15 +518,22 @@ int main(int argc, char** argv)
     // like any family below. (The pad bridge and the game's own program as a player's path were
     // retired in batch 8; the program stays only as a hidden developer option.)
     const RaFamily* libraryFamily = nullptr;
-    // A small console's game (install/rom_games.h): its family is in this program and loads the
-    // game's code library itself; the host's services are the same as a library family's
+    // A small console's game (install/rom_games.h): its family is in this program, or in a library
+    // beside it, and loads the game's code library itself; the host's services are the same as a library family's
     const RomConsole* rom = release && devFamily.empty() ? RomConsole_Of(release->gameInfo) : nullptr;
     if (!devFamily.empty())
     {
         std::string why;
         const fs::path file = fs::absolute(devFamily);
-        libraryFamily = FamilyHost_LoadLibrary(file, file.parent_path(), why);
+        libraryFamily = FamilyHost_LoadLibrary(file, file.parent_path(), why, false);   // (as a console's own library is loaded)
         if (!libraryFamily) FATAL("--family: {}", why);
+    }
+    else if (rom && *rom->library)
+    {
+        // (a console whose family is a library beside this program: install/library_consoles.h)
+        std::string why;
+        libraryFamily = FamilyHost_LoadConsole(*rom, release->gameInfo->title, why);
+        if (!libraryFamily) RefuseGame(why, hubChild);
     }
     else if (release && Game_IsExternal(release->gameInfo))
     {
@@ -517,13 +548,13 @@ int main(int argc, char** argv)
         // (an Xbox 360 game an older version installed: its program is stored decrypted first,
         // install/xex_plain.h; the hub has asked for the key by now)
         std::string why, note;
-        if (!Xex_PrepareInstall(dataDir, why, &note)) FATAL("{} can't be played: {}", info.title, why);
+        if (!Xex_PrepareInstall(dataDir, why, &note)) RefuseGame(std::format("{} can't be played: {}", info.title, why), hubChild);
         if (!note.empty()) LOG_WARN("{}: {}", info.title, note);
         libraryFamily = FamilyHost_LoadLibrary(External_FamilyPath(info), External_CoreDir(info), why);
         if (!libraryFamily)
-            FATAL("{} can't be played: its game library {}. Build the game again (Build in the hub's game list, or "
-                  "cores/{} in docs/adding-a-game.md).",
-                  info.title, why, std::strcmp(info.core, "core_x360") == 0 ? "x360" : "xbox");
+            RefuseGame(std::format("{} can't be played: its game library {}. Build the game again (Build in the hub's game list, or "
+                                   "cores/{} in docs/adding-a-game.md).",
+                                   info.title, why, std::strcmp(info.core, "core_x360") == 0 ? "x360" : "xbox"), hubChild);
     }
     const bool otherFamily = libraryFamily || rom;
     if (otherFamily && devFamily.empty())   // (--family has no recipe, so no game folder: its log stays where it is)
@@ -562,12 +593,15 @@ int main(int argc, char** argv)
     };
     const std::string installDir = rom ? utf8Path(dataDir) : dataDir;
     game.install_dir = installDir.c_str();
-    game.disc_image = isoPath.c_str();
+    // (a console from a library beside the program gets the game's file by name; the small consoles in the program take it from
+    // the install themselves)
+    const std::string romFile = rom && *rom->library ? utf8Path(fs::path(dataDir) / kRetroGameFile) : isoPath;
+    game.disc_image = romFile.c_str();
     if (!devFamily.empty()) game.console = libraryFamily->id;
     const std::string libraryPath = !devFamily.empty() ? devFamilyCode
-                                    : libraryFamily    ? External_FamilyPath(*release->gameInfo).string()
-                                    : rom              ? utf8Path(GameDll_Path(*release->gameInfo)) : std::string();
-    game.game_code_lib = libraryPath.c_str();   // (a library family holds its game's code; a small console's game has its own)
+                                    : rom              ? utf8Path(GameDll_Path(*release->gameInfo))
+                                    : libraryFamily    ? External_FamilyPath(*release->gameInfo).string() : std::string();
+    game.game_code_lib = libraryPath.c_str();   // (an Xbox family's library holds its game's code; a small console's game has its own)
     game.family_options = otherFamily ? nullptr : &s_gcWii;   // (read only by the GameCube/Wii family)
 
     size_t familyCount = 0;
@@ -576,8 +610,8 @@ int main(int argc, char** argv)
     std::string skipped;
     const RaFamily* family = Family_Pick(families, familyCount, FamilyHost_Get(), &game, &skipped);
     if (!skipped.empty()) LOG_WARN("{}", skipped);
-    if (!family) FATAL("No console family in this program plays {} ({})", gameId.empty() ? dataDir : gameId,
-                       *game.console ? game.console : "unknown console");
+    if (!family) RefuseGame(std::format("No console family in this program plays {} ({})", gameId.empty() ? dataDir : gameId,
+                                        *game.console ? game.console : "unknown console"), hubChild);
     LOG_INFO("console family: {}", family->name);
     if (otherFamily)
     {
@@ -595,7 +629,7 @@ int main(int argc, char** argv)
     services.gameId = gameId;
     services.hubChild = hubChild;
     services.familyId = family->id;
-    std::string error;
+    std::string error, refusal;
 #if defined(__linux__) && !defined(__ANDROID__)
     // Linux: SDL keeps a window's events on the main thread (platform/linux/window.cpp), and a
     // library family's start runs its game until the end (the Xbox 360's ReXGlue, the Xbox's
@@ -609,7 +643,11 @@ int main(int argc, char** argv)
         Platform_RunGame(LaunchLibraryFamily);
     }
 #endif
-    if (!Family_Launch(family, FamilyHost_Get(), &game, StartHostServices, &services, error)) FATAL("{}", error);
+    if (!Family_Launch(family, FamilyHost_Get(), &game, StartHostServices, &services, error, &refusal))
+    {
+        if (!refusal.empty()) RefuseGame(refusal, hubChild);
+        FATAL("{}", error);
+    }
     // (a family whose start returns has run its game to the end)
     CrashReport_SessionEnd();
     Platform_ExitProcess(0);

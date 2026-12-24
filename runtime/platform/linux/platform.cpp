@@ -392,7 +392,7 @@ void Platform_ParentSend(const std::string& line)
     fflush(stdout);
 }
 
-bool Platform_ChildDone(PlatformChild* child, int& exitCode)
+bool Platform_ChildDone(PlatformChild* child, int& exitCode, std::vector<std::string>* rest)
 {
     int st = 0;
     pid_t r = waitpid(child->pid, &st, WNOHANG);
@@ -401,6 +401,7 @@ bool Platform_ChildDone(PlatformChild* child, int& exitCode)
     if (child->in >= 0) close(child->in);
     if (child->reader.joinable()) child->reader.join();   // (its output closed with it)
     if (child->out >= 0) close(child->out);
+    if (rest) *rest = std::move(child->lines);   // (the reader has ended: nobody else has them)
     delete child;
     return true;
 }
