@@ -200,7 +200,7 @@ static void TestNames()
 static int s_opened = 0;   // how many images the scan opened
 std::string Install_GameId(const fs::path& image) { s_opened++; return ReadHostFile(image).substr(0, 6); }
 std::string Install_GameTitle(const fs::path&) { return "T"; }
-fs::path CrashReport_Write(const char*, const std::string&, void*) { return {}; }
+fs::path CrashReport_Write(const char*, const std::string&) { return {}; }
 static void TestLibrary()
 {
     auto scan = [] {

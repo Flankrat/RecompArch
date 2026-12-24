@@ -20,6 +20,8 @@
 
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -30,11 +32,10 @@
 
 namespace fs = std::filesystem;
 
-// platform/<os>/: the computer in a few lines, process ids, and the minidump (Windows)
+// platform/<os>/: the computer in a few lines, process ids
 std::string Platform_HostSummary();
 uint32_t Platform_ProcessId();
 bool Platform_ProcessAlive(uint32_t pid);
-bool Platform_WriteMiniDump(const fs::path& path, void* exceptionInfo);
 void Platform_CrashState(const std::string& state);   // for the process that writes this one's report (Windows)
 
 extern uint32_t g_framesPresented;
@@ -335,6 +336,10 @@ void CrashReport_SessionStart(const fs::path& userDir)
     for (auto& e : fs::directory_iterator(dir, ec))
     {
         std::string n = e.path().filename().string();
+        // a minidump somebody stopped halfway through being written or cleaned (the watcher's, crash_watch.cpp)
+        std::error_code old;
+        if (e.path().extension() == ".part" && fs::file_time_type::clock::now() - fs::last_write_time(e.path(), old) > std::chrono::minutes(10) && !old)
+            fs::remove(e.path(), old);
         if (n.rfind(prefix, 0) != 0 || e.path().extension() != ".running") continue;
         uint32_t pid = (uint32_t)std::strtoul(n.substr(prefix.size()).c_str(), nullptr, 10);
         if (pid && Platform_ProcessAlive(pid)) continue;   // another copy still running
@@ -513,33 +518,29 @@ static void WriteReport(const fs::path& dir, const char* kind, const std::string
     fs::rename(dir / "report.part", dir / "report.txt", ec);
 }
 
-// The minidump in the folder of a report
-static void CleanMiniDump(const fs::path& dir)
+bool CrashReport_CleanDump(const fs::path& file, const std::atomic<bool>& stop)
 {
-    // the account's name and paths out of the minidump: last, so that a program in a bad way has
-    // everything else written by now (sending does it again, and leaves the file out if it can't:
-    // report_send.cpp)
-    if (std::error_code ec; fs::exists(dir / "minidump.dmp", ec))
-        if (std::string why; !Minidump_MakePrivateFile(dir / "minidump.dmp", PrivateNames_Here(), why))
-            LOG_WARN("crash report: paths couldn't be taken out of minidump.dmp ({}): it won't be sent", why);
+    PrivateNames names = PrivateNames_Here();
+    for (const ReportRom& r : s_roms)
+        for (const std::string& name : { r.title, r.folder })   // (shorter ones could be anything in there)
+            if (name.size() >= 6) names.names.push_back(fs::path(std::u8string(name.begin(), name.end())).u16string());
+    // (sending takes the account's and the computer's names out once more: report_send.cpp)
+    std::string why;
+    if (Minidump_MakePrivateFile(file, names, why, &stop)) return true;
+    LOG_WARN("crash report: no minidump, the names couldn't be taken out of it ({})", why);
+    return false;
 }
 
-fs::path CrashReport_Write(const char* kind, const std::string& what, void* exceptionInfo)
+fs::path CrashReport_Write(const char* kind, const std::string& what)
 {
     std::lock_guard lk(s_mutex);
     static int written = 0;
     if (s_userDir.empty() || ++written > 5) return {};   // a crash loop writes a few, not hundreds
     fs::path dir = NewReportDir(kind);
     if (dir.empty()) return {};
-    bool dumped = false;
-    if (exceptionInfo)
-    {
-        // (written from inside the crashed program: the dump can hang it, so what matters goes first)
-        WriteReport(dir, kind, what, false, true);
-        dumped = Platform_WriteMiniDump(dir / "minidump.dmp", exceptionInfo);
-    }
-    WriteReport(dir, kind, what, dumped, false);
-    CleanMiniDump(dir);
+    // (in a program in a bad way, any step can be the last: what matters goes first)
+    WriteReport(dir, kind, what, false, true);
+    WriteReport(dir, kind, what, false, false);
     LOG_INFO("crash report saved to {}", Private(dir.string()));
     return dir;
 }
@@ -559,10 +560,6 @@ void CrashReport_Finish(const fs::path& dir, const char* kind, const std::string
 {
     std::lock_guard lk(s_mutex);
     if (dir.empty()) return;
-    std::error_code ec;
-    if (!dumped) fs::remove(dir / "minidump.dmp", ec);   // (one that was given up halfway)
-    // (the names out of it first: a report whose dump is still as Windows wrote it is never a finished one)
-    CleanMiniDump(dir);
     s_outside = &about;
     WriteReport(dir, kind, what, dumped, false);
     s_outside = nullptr;

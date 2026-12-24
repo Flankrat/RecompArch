@@ -26,6 +26,7 @@
 // (stack.txt), which Sentry turns into a stack trace (report_send.cpp).
 #include "install/releases.h"
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <map>
@@ -59,9 +60,8 @@ void CrashReport_SetHostFrames(uintptr_t pc, void* const* frames, int count);
 // The console's state as a report shows it (the running thread's registers and its callers): lines
 std::string CrashReport_GuestState();
 // Writes a report and returns its folder (empty if it could not be written). what: one
-// line (the error); exceptionInfo: the platform's exception record for a minidump
-// (Windows EXCEPTION_POINTERS*), or null.
-std::filesystem::path CrashReport_Write(const char* kind, const std::string& what, void* exceptionInfo = nullptr);
+// line (the error). Without a minidump: that one is only written from outside (CrashReport_CleanDump).
+std::filesystem::path CrashReport_Write(const char* kind, const std::string& what);
 
 // ---- The report of another process, by the one that watches it (platform/win32/crash_watch.h)
 // What the crashed program itself knows, as far as it could still say it
@@ -77,6 +77,9 @@ void CrashReport_TakeState(const std::string& state);
 bool CrashReport_Closing();
 // Makes the report's folder with report.txt and stack.txt (the frames: CrashReport_SetHostFrames)
 std::filesystem::path CrashReport_Begin(const char* kind, const std::string& what, const CrashReportOutside& about);
-// All of it: report.txt again, the logs and settings; dumped: minidump.dmp is there, names are taken out
+// Takes the player's names out of a minidump, the installed cartridge games' among them; false: it must not be
+// kept (it can't be cleaned, or stop became true: it took too long). After CrashReport_Begin
+bool CrashReport_CleanDump(const std::filesystem::path& file, const std::atomic<bool>& stop);
+// All of it: report.txt again, the logs and settings; dumped: minidump.dmp is there
 void CrashReport_Finish(const std::filesystem::path& dir, const char* kind, const std::string& what, const CrashReportOutside& about,
                         bool dumped);

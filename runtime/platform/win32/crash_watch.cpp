@@ -31,7 +31,7 @@ extern std::string g_gpuDescription;
 namespace
 {
 constexpr DWORD kReportMs = 60000;    // the program waits this long for the watcher's report
-constexpr DWORD kDumpMs = 20000;      // the watcher for the minidump
+constexpr DWORD kDumpMs = 20000;      // the watcher for the minidump, written and cleaned
 constexpr DWORD kDetailsMs = 8000;    // the watcher for what the program adds
 constexpr int kMaxFrames = 62;
 
@@ -151,6 +151,42 @@ void TakeDetails(const char* text, std::string& what, CrashReportOutside& o)
     }
 }
 
+// Writes the minidump, cleans it, and only then puts it into the report's folder. On a thread that is left alone
+// when it takes too long: ending it could leave this process' own heap locked. It ends soon after the crashed
+// program does (Watch)
+struct DumpJob
+{
+    fs::path part, file;
+    HANDLE process, thread = nullptr;
+    Share* share;
+    std::atomic<bool> late{ false }, done{ false };
+} s_dump;
+
+bool WriteDump(Share& s, HANDLE process, const fs::path& dir)
+{
+    s_dump.part = dir.parent_path() / (dir.filename().string() + ".part");   // (beside the folder: nothing in there is unfinished)
+    s_dump.file = dir / "minidump.dmp";
+    s_dump.process = process, s_dump.share = &s;
+    s_dump.thread = CreateThread(nullptr, 0, [](void*) -> DWORD {
+        DumpJob& j = s_dump;
+        std::error_code ec;
+        if (Platform_WriteMiniDumpOf(j.part, j.process, j.share->thread, j.share->pointers, j.share->context) && CrashReport_CleanDump(j.part, j.late) &&
+            !j.done.exchange(true))   // (done first by the one who waits: too late)
+            fs::rename(j.part, j.file, ec);
+        else fs::remove(j.part, ec);
+        return 0;
+    }, nullptr, 0, nullptr);
+    if (!s_dump.thread) return false;
+    if (WaitForSingleObject(s_dump.thread, kDumpMs) != WAIT_OBJECT_0)
+    {
+        s_dump.late = true;
+        if (!s_dump.done.exchange(true)) return false;
+        WaitForSingleObject(s_dump.thread, INFINITE);   // (just being renamed)
+    }
+    std::error_code ec;
+    return fs::exists(s_dump.file, ec);
+}
+
 void Report(Share& s, HANDLE process)
 {
     Platform_ModulesOf(process);
@@ -169,23 +205,8 @@ void Report(Share& s, HANDLE process)
     // 1. what there is without the program's help
     const fs::path dir = CrashReport_Begin("crash", what, about);
     Copy(s.reportDir, sizeof(s.reportDir), dir.string().c_str());
-    // 2. the minidump (its thread is given up, with this process, when it takes too long)
-    std::atomic<bool> dumped{ false };
-    if (s.hasException && !dir.empty())
-    {
-        struct Job { fs::path file; HANDLE process; Share* s; std::atomic<bool>* ok; } job{ dir / "minidump.dmp", process, &s, &dumped };
-        HANDLE t = CreateThread(nullptr, 0, [](void* p) -> DWORD {
-            const Job& j = *static_cast<Job*>(p);
-            *j.ok = Platform_WriteMiniDumpOf(j.file, j.process, j.s->thread, j.s->pointers, j.s->context);
-            return 0;
-        }, &job, 0, nullptr);
-        if (t && WaitForSingleObject(t, kDumpMs) != WAIT_OBJECT_0)
-        {
-            TerminateThread(t, 1);   // (nothing below uses dbghelp again)
-            dumped = false;
-        }
-        if (t) CloseHandle(t);
-    }
+    // 2. the minidump
+    const bool dumped = s.hasException && !dir.empty() && WriteDump(s, process, dir);
     // 3. what the program can add
     SetEvent(s_common.reported);
     const HANDLE either[] = { s_common.detailed, process };
@@ -202,6 +223,11 @@ int Watch()
     {
         Report(s, s_common.process);
         TerminateProcess(s_common.process, s.hasException ? 2 : 3);
+        if (s_dump.thread && WaitForSingleObject(s_dump.thread, 5000) == WAIT_OBJECT_0)   // (given up, but over now)
+        {
+            std::error_code ec;
+            fs::remove(s_dump.part, ec);
+        }
         if (!s.noBox && !CrashReport_Closing())
         {
             const std::string msg = s.reportDir[0] ? std::string(AppInfo::kName) + " has crashed. A crash report was written to " + s.reportDir +

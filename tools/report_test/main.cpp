@@ -33,7 +33,7 @@ const char g_version[] = "v0.0.0-test";
 static fs::path s_userDir;
 fs::path Platform_UserDir() { return s_userDir; }
 void CrashReport_SetGame(const GameRelease&, const std::string&) {}
-fs::path CrashReport_Write(const char*, const std::string&, void*) { return {}; }
+fs::path CrashReport_Write(const char*, const std::string&) { return {}; }
 
 // ---------------------------------------------------------------- where the report goes
 static std::mutex s_mutex;

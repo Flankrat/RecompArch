@@ -144,7 +144,7 @@ bool Platform_WriteMiniDumpOf(const std::filesystem::path& path, HANDLE process,
     return ok;
 }
 
-// From inside the program that crashed: only without its watcher (crash_watch.h says why)
+// Of this program, from inside: only for recomparch_stack_test (crash_watch.h says why)
 bool Platform_WriteMiniDump(const std::filesystem::path& path, void* exceptionInfo)
 {
     auto* ep = (EXCEPTION_POINTERS*)exceptionInfo;

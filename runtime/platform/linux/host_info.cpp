@@ -63,7 +63,6 @@ uint32_t Platform_ProcessId() { return (uint32_t)getpid(); }
 
 bool Platform_ProcessAlive(uint32_t pid) { return kill((pid_t)pid, 0) == 0; }
 
-bool Platform_WriteMiniDump(const std::filesystem::path&, void*) { return false; }
 void Platform_CrashState(const std::string&) {}   // (the program writes its own reports here)
 
 // ---------------------------------------------------------------- modules, for stack traces

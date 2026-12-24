@@ -384,7 +384,7 @@ static LONG WriteCrashReport(EXCEPTION_POINTERS* ep)
     if (s_busy.exchange(true)) return 0;
     const std::string what = LogCrash(ep, s_pendingHandoff.frames, s_pendingHandoff.count);
     CrashReport_SetHostFrames((uintptr_t)ep->ContextRecord->Rip, s_pendingHandoff.frames, s_pendingHandoff.count);
-    fs::path report = CrashReport_Write("crash", what, ep);
+    fs::path report = CrashReport_Write("crash", what);
     CrashReport_SessionEnd();
 
     extern bool g_noMessageBox;

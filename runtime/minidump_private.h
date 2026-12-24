@@ -30,6 +30,7 @@
 // What stays: names that name nobody and are ordinary words in a log ("user", "deck"), a
 // name of one or two letters outside its folder, one of three standing alone in another case (Max, "max 8
 // threads"), and a name inside a longer word.
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -43,10 +44,13 @@ struct PrivateNames
 // This computer's
 PrivateNames PrivateNames_Here();
 
-// False (and why) when it isn't a minidump this understands: then it must not be sent
-bool Minidump_MakePrivate(std::vector<uint8_t>& dump, const PrivateNames& names, std::string& error);
+// False (and why) when it isn't a minidump this understands, or when *stop became true meanwhile (another
+// thread's time limit): then it must not be sent
+bool Minidump_MakePrivate(std::vector<uint8_t>& dump, const PrivateNames& names, std::string& error,
+                          const std::atomic<bool>* stop = nullptr);
 // The same for a file, replaced in one step; doing it again changes nothing
-bool Minidump_MakePrivateFile(const std::filesystem::path& file, const PrivateNames& names, std::string& error);
+bool Minidump_MakePrivateFile(const std::filesystem::path& file, const PrivateNames& names, std::string& error,
+                              const std::atomic<bool>* stop = nullptr);
 
 // The same for text (UTF-8, or the system's code pages); doing it again changes nothing
 std::string Text_MakePrivate(const std::string& text, const PrivateNames& names);

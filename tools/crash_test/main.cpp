@@ -86,7 +86,10 @@ fs::path GameFolder_Of(const GameInfo&) { return {}; }
 fs::path GameFolder_ConsoleSettings(const char*) { return {}; }
 const RomConsole* RomConsole_At(size_t) { return nullptr; }
 const RomConsole* RomConsole_OfId(const std::string&) { return nullptr; }
-bool Rom_ReadInstall(const fs::path&, RomInfo&) { return false; }
+// (one cartridge game is installed: its title and folder are the player's file name)
+static const std::string kFileName = "Quimbert Secret Hack", kFolder = "QuimbertSecretHack";
+bool Rom_ReadInstall(const fs::path&, RomInfo& rom) { return rom.id = "GB758D6336", rom.title = kFileName, true; }
+std::string Rom_TitleOf(const fs::path& file) { return file.stem().string(); }
 
 static int s_checks = 0, s_failed = 0;
 #define CHECK(cond)                                                                   \
@@ -96,7 +99,17 @@ static int s_checks = 0, s_failed = 0;
     } while (0)
 
 // ---------------------------------------------------------------- the crashing program
-static __declspec(noinline) void Fault() { *(volatile int*)(uintptr_t)8 = 1; }
+static __declspec(noinline) void Fault()
+{
+    // on the stack, which the minidump copies
+    char name[64];
+    wchar_t path[64];
+    strcpy_s(name, kFileName.c_str());
+    swprintf_s(path, L"D:\\games\\%hs\\saves", kFolder.c_str());
+    char* volatile keep = name;
+    wchar_t* volatile keepPath = path;
+    *(volatile int*)(uintptr_t)8 = keep[0] + keepPath[0];
+}
 static __declspec(noinline) int Deeper(volatile char* above)
 {
     volatile char here[200];
@@ -187,7 +200,7 @@ static void Look(const fs::path& root, const char* name, int wanted)
 {
     s_case = name;
     const fs::path dir = root / name;
-    fs::create_directories(dir);
+    fs::create_directories(dir / "games" / kFolder / "game" / "GB758D6336");
     std::string error;
     const uint64_t began = GetTickCount64();
     PlatformChild* c = Platform_StartChildPiped(Platform_ExePath(), { name, dir.string() }, dir, error);
@@ -222,6 +235,11 @@ static void Look(const fs::path& root, const char* name, int wanted)
     CHECK(ended || stack.find("recomparch_crash_test.exe+") != std::string::npos);
     CHECK(memory || dump.empty() == (ended || stopped));
     CHECK(dump.empty() || dump.compare(0, 4, "MDMP") == 0);
+    // its place on the stack is there, blanked
+    std::string wide;
+    for (const char c : kFolder) wide += c, wide += '\0';
+    CHECK(dump.find(kFileName) == std::string::npos && dump.find(wide) == std::string::npos);
+    if (s_case == "open") CHECK(dump.find(std::string(kFileName.size(), '~')) != std::string::npos);
     CHECK((report.find("minidump.dmp") != std::string::npos) == !dump.empty());
     if (silent) CHECK(report.find("did not answer any more") != std::string::npos);
     // (without memory the program may be able to add its part or not: both are right)
