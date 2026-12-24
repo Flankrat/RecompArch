@@ -55,7 +55,7 @@ struct Hub
     std::map<std::string, std::string> settings;
     RaPad pad = {};
     bool mash = false;
-    uint64_t pictures = 0, sound = 0, loud = 0, sum = 7, seen = 7, heard = 7;
+    uint64_t pictures = 0, sound = 0, loud = 0, side[2] = {}, sum = 7, seen = 7, heard = 7;
     uint32_t rate = 0, w = 0, h = 0, left = 0, right = 0; // left, right: a dot in the left and in the right quarter
     float aspect = 0;
     std::vector<uint32_t> last;
@@ -107,6 +107,7 @@ int Audio(const RaHost*, const RaAudioBlock* b)
     s_hub.sound += b->frames;
     s_hub.rate = b->rate;
     for (uint32_t i = 0; i < b->frames * b->channels; i++) s_hub.loud += std::abs(((const int16_t*)b->samples)[i]) > 200;
+    for (uint32_t i = 0; i < b->frames * 2; i++) s_hub.side[i & 1] += std::abs(((const int16_t*)b->samples)[i]);
     Sum(s_hub.heard, b->samples, b->frames * b->channels * 2u);
     return RA_OK;
 }
@@ -262,8 +263,10 @@ void Family(const fs::path& root)
         dim = s_hub.left;
         Check(dim > 0xFF000000u && !(dim & 0xFFFF) && s_hub.right == dim, "the left eye's picture, all of it lit, in red");
         Check(s_hub.sound > 50000 && s_hub.loud > 20000, "sound comes with them");
+        Check(s_hub.side[0] > s_hub.side[1] * 3 / 2 && s_hub.side[1] > 0, "the game's tone is louder on the left, and it is here");
         s_hub.pad.connected = 1;
         s_hub.pad.buttons = 0x1000 | 0x0010 | 0x0008; // A, Start, right
+        s_hub.pad.lx = s_hub.pad.ry = 8000, s_hub.pad.ly = s_hub.pad.rx = -8000, s_hub.pad.lt = s_hub.pad.rt = 60; // nothing: sticks and triggers barely moved
         s_hub.settings["vb.view"] = "right";
     }
     f->apply_settings(s.game);
@@ -451,6 +454,13 @@ void Library(const fs::path& root)
     Check(foreign.pictures == 30 && Has(foreign.notices, "from another file") && foreign.status == "compiled 0.0 %", "another file's library isn't used");
     const Result old = Fast(root, Game(), VB_TEST_LIBRARY_OLD, 30);
     Check(old.pictures == 30 && Has(old.notices, "another version"), "nor another version's");
+    // a game that changes only the last bytes of its 64 KB in every picture: the save at the end has the last picture's
+    Bytes busy = Game();
+    busy[family_game_busy] |= 1;
+    s_hub.mash = false;   // (the buttons are kept too, in the first bytes)
+    const Result high = Fast(root, busy, "", 400);
+    s_hub.mash = true;
+    Check(high.save.size() == kSave && high.save[0] == 1 && (high.save[0xFFF0] | high.save[0xFFF1] << 8) > 380 && !high.save[8], "the whole of the cartridge's memory is watched for changes");
     s_hub.settings["vb.compiled"] = "0";
     const Result off = Fast(root, Game(), VB_TEST_LIBRARY, 400);
     Check(off.seen == plain.seen && off.status == "compiled 0.0 %" && Has(off.notices, "settings ask"), "nor when the settings say so");
@@ -502,10 +512,10 @@ void FullDisk(const fs::path& root)
     Bytes old(kSave, 0x55);
     old[0] = 9, old[1] = old[2] = old[3] = 0;
     Write(save, old);
-    fs::create_symlink("/dev/full", next);
     s_hub.notices.clear();
     Session s;
     Check(s.Open(s_hub.game / "game"), "a game opens");
+    fs::create_symlink("/dev/full", next);   // (opening it removes a .new file that a cut-off write left)
     s.Start();
     WaitPictures(60);
     Check(Read(save) == old, "a full disk: the old save stays whole");

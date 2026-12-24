@@ -6,9 +6,9 @@
 
 The game counts its starts in the cartridge's memory at 0, keeps the 16 buttons at 4 and fills the left eye's picture, the right
 eye's only half; the light is stronger while A is held and, while R is held, follows how often it asked before the picture came (so
-that a clock too many in compiled code is seen). It plays a tone. One routine is only reached through an address in work memory,
+that a clock too many in compiled code is seen). It plays a tone, louder on the left. One routine is only reached through an address in work memory,
 which the finder can't know: the first library misses it.
-family_game_busy: the byte whose lowest bit makes the game change its save in every picture.
+family_game_busy: the byte whose lowest bit makes the game change its save in every picture, 16 bytes before the memory's end.
 --rom also writes the cartridge as a .vb file.
 """
 
@@ -53,12 +53,13 @@ def family_game():
     a.op("ADD", 0, 14, -1)
     a.op("BNZ", to="waves")
     a.li(13, 0x01000400)
-    for reg, value in ((0x04, 0xFF), (0x08, 0x00), (0x0C, 0x06), (0x10, 0xF0), (0x14, 0), (0x18, 0), (0x00, 0x80)):
+    for reg, value in ((0x04, 0xF6), (0x08, 0x00), (0x0C, 0x06), (0x10, 0xF0), (0x14, 0), (0x18, 0), (0x00, 0x80)):
         a.op("MOVEA", 0, 10, value)
         a.op("ST.B", 13, 10, reg)
     p.display(0)
     a.li(22, 0x05000000)
     a.op("MOV", 0, 25, 0)
+    a.li(26, 0x0600FFF0)
     a.li(15, "hidden")
     a.op("ST.W", 22, 15, 8)
     a.label("frame")
@@ -82,7 +83,7 @@ def family_game():
     a.op("ST.H", 24, 10, 4)
     busy = 2 * len(a.halves)
     a.op("ADD", 0, 25, 0)
-    a.op("ST.W", 24, 25, 8)
+    a.op("ST.W", 26, 25, 0)
     a.li(own.RA, "back")
     a.op("LD.W", 22, 14, 8)
     a.op("JMP", 14)
