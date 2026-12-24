@@ -277,6 +277,9 @@ jobs:
       - name: recomparch_ios_test
         run: out/recomparch_ios_test
 
+      - name: recomparch_figures_test
+        run: out/recomparch_figures_test
+
       - name: recomparch_kernel_test
         run: out/recomparch_kernel_test
 
