@@ -97,7 +97,8 @@ int RetroFamily_Pause(RaGame* game, int paused);
 RaRunState RetroFamily_State(RaGame* game);
 int RetroFamily_Reset(RaGame* game);
 int RetroFamily_ApplySettings(RaGame* game);
-int RetroFamily_Stop(RaGame* game);    // saves; waits (up to 2 s) for the picture being made
+// Saves, and returns when that is done. A game in the middle of a save runs on for up to 2 s, unseen (platform/save_rest.h)
+int RetroFamily_Stop(RaGame* game);
 int RetroFamily_Status(RaGame* game, char* out, size_t outSize);
 // Frees a game. Not in the RaFamily table: the program runs one game per process and the host
 // ends the process after stop (family_core.cpp keeps the game until then). For tests and tools

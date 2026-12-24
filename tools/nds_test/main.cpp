@@ -6,6 +6,8 @@
 #include "nds/nds_family.h"
 #include "nds/nds_game_library.h"
 #include "nds/nds_save.h"
+#include "platform/save_file.h"
+#include "../test_harness/second_self.h"
 
 #include <algorithm>
 #include <atomic>
@@ -51,7 +53,7 @@ static void Put(std::vector<uint8_t>& d, size_t at, uint32_t v)
 // A game file around a program, as make_programs.py's rom()
 static std::vector<uint8_t> MakeRom(const Program& p, uint32_t place = 0, uint32_t leastSize = 0)
 {
-    const bool game = !std::strcmp(p.name, "save");   // (only a cartridge game has save memory)
+    const bool game = !std::strcmp(p.name, "save") || !std::strcmp(p.name, "busy");   // (only a cartridge game has save memory)
     const uint32_t at9 = place ? place : game ? 0x4000 : 0x200, start = game ? 0x800 : 0;
     const uint32_t size9 = std::max(leastSize, start + (uint32_t)p.words9 * 4), size7 = (uint32_t)p.words7 * 4, at7 = (at9 + size9 + 511) & ~511u;
     std::vector<uint8_t> d(0x20000);
@@ -479,7 +481,8 @@ struct Host
     RaHost table = {};
     std::mutex lock;
     fs::path folder;
-    int pictures = 0, soundFrames = 0, warnings = 0, infos = 0;
+    std::atomic<int> pictures{ 0 };
+    int soundFrames = 0, warnings = 0, infos = 0;
     std::atomic<int> lateLines{ 0 };  // melonDS's lines after the games were over
     bool shapeOk = true;
     uint32_t upper = 0, lower = 0;   // the last picture's first pixel on each screen
@@ -541,6 +544,45 @@ static void SetEnv(const char* name, const char* value)
 #endif
 }
 
+static void FillTable(RaHost& t)
+{
+    t.struct_size = sizeof(RaHost);
+    t.abi = RA_FAMILY_ABI;
+    t.path = HostPath;
+    t.present = HostPresent;
+    t.audio_push = HostSound;
+    t.pad = HostPad;
+    t.pointer = HostPointer;
+    t.log = HostLog;
+    t.notice = HostNotice;
+    t.setting = HostSetting;
+}
+
+// Plays the game file in the current folder, as fast as it goes, until this program is ended (Family's second self)
+static int PlayOn()
+{
+    Host host;
+    s_host = &host;
+    host.folder = fs::current_path();
+    host.saveMemory = "8192";
+    FillTable(host.table);
+    SetEnv("RECOMP_NDS_CLOCK", "fixed");
+    SetEnv("RECOMP_NDS_FAST", "1");
+    SetEnv("RECOMP_NDS_PICTURES", "0");
+    const std::u8string dir = host.folder.u8string();
+    RaGameInfo info = {};
+    info.struct_size = sizeof(info);
+    info.game_id = "ZRAE";
+    info.console = "nds";
+    info.core = "core_nds";
+    info.install_dir = (const char*)dir.c_str();
+    info.disc_image = info.game_code_lib = "";
+    char err[256] = {};
+    const RaFamily* f = Nds_Family(RA_FAMILY_ABI);
+    if (RaGame* g = f->open(&host.table, &info, err, sizeof(err))) f->start(g);
+    return 1;
+}
+
 static void Family(const fs::path& folder)
 {
     CHECK(!Nds_Family(RA_FAMILY_ABI + 1), "a newer host was accepted");
@@ -550,16 +592,7 @@ static void Family(const fs::path& folder)
     Host host;
     s_host = &host;
     host.folder = folder;
-    host.table.struct_size = sizeof(RaHost);
-    host.table.abi = RA_FAMILY_ABI;
-    host.table.path = HostPath;
-    host.table.present = HostPresent;
-    host.table.audio_push = HostSound;
-    host.table.pad = HostPad;
-    host.table.pointer = HostPointer;
-    host.table.log = HostLog;
-    host.table.notice = HostNotice;
-    host.table.setting = HostSetting;
+    FillTable(host.table);
 
     const std::u8string dir = folder.u8string();
     RaGameInfo info = {};
@@ -605,7 +638,7 @@ static void Family(const fs::path& folder)
     run.join();
     const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     // (an upper limit only: a slow or busy PC may well make fewer)
-    CHECK(host.pictures > 0 && host.pictures <= (int)(s * 60) + 2, "%d pictures in %.2f s: too fast", host.pictures, s);
+    CHECK(host.pictures > 0 && host.pictures <= (int)(s * 60) + 2, "%d pictures in %.2f s: too fast", host.pictures.load(), s);
     CHECK(host.soundFrames > 0 && host.shapeOk, "%d sound frames", host.soundFrames);
 
     SetEnv("RECOMP_NDS_FAST", "1");
@@ -617,7 +650,7 @@ static void Family(const fs::path& folder)
     const auto put2 = [&](const fs::path& p, const std::vector<uint8_t>& d) { std::ofstream(p, std::ios::binary).write((const char*)d.data(), (std::streamsize)d.size()); };
     const auto play = [&](const char* pictures = "120") -> bool {
         SetEnv("RECOMP_NDS_PICTURES", pictures);
-        host.warnings = host.infos = host.pictures = 0;
+        host.warnings = host.infos = 0, host.pictures = 0;
         g = f->open(&host.table, &info, err, sizeof(err));
         if (g) f->start(g);
         return g != nullptr;
@@ -807,8 +840,105 @@ static void Family(const fs::path& folder)
     CHECK(!f->open(&host.table, &odd, err, sizeof(err)) && std::strstr(err, "can't be looked for"), "a failed question: \"%s\"", err);
 #endif
     clear();
-    host.saveMemory = "0";
+    host.saveMemory = "8192";
     host.warnings = 0;
+    {
+        // stopped at 24 random moments of its first pictures, in which it saves: the save is there and whole when stop comes back.
+        // Each start adds 1, or nothing when it was stopped before that; a reset (every third time) adds one more
+        SetEnv("RECOMP_NDS_PICTURES", "0");
+        std::mt19937 random(std::random_device{}());
+        put("save");
+        uint32_t before = 0x1233, wrong = 0;
+        for (int i = 0; i < 24; i++)
+        {
+            SetEnv("RECOMP_NDS_FAST", i % 2 ? "1" : "0");
+            g = f->open(&host.table, &info, err, sizeof(err));
+            CHECK(g, "%s", err);
+            if (!g) return;
+            std::thread play2([&] { f->start(g); });
+            std::this_thread::sleep_for(std::chrono::microseconds(random() % 150000));
+            if (i % 3 == 0) f->reset(g);
+            if (i % 4 == 0) f->pause(g, 1);
+            wrong += f->stop(g) != RA_OK;
+            const auto now = onDisk(sav);
+            play2.join();
+            wrong += onDisk(sav) != now;
+            if (now.empty()) continue;   // (stopped before the first one)
+            uint32_t v = 0;
+            for (int k = 0; k < 4; k++) v |= (uint32_t)now[0x40 + k] << (8 * k);
+            wrong += now.size() != 8192 || v < before || v > before + 2;
+            before = v;
+        }
+        CHECK(!wrong && before > 0x1233, "stopped at random moments: %u wrong, %x at the end", wrong, before);
+        CHECK(host.warnings == 0, "stopped at random moments: %d notices", host.warnings);
+
+        // a program that never leaves its save memory alone: written after 20 seconds of its time, and once more at the end
+        clear();
+        SetEnv("RECOMP_NDS_FAST", "1");
+        put("busy");
+        const auto counted = [&] {
+            const auto d = onDisk(sav);
+            return d.size() == 8192 ? (uint32_t)d[0x40] | (uint32_t)d[0x41] << 8 | (uint32_t)d[0x42] << 16 | (uint32_t)d[0x43] << 24 : 0xFFFFFFFFu;
+        };
+        host.pictures = 0;
+        g = f->open(&host.table, &info, err, sizeof(err));
+        CHECK(g, "%s", err);
+        if (!g) return;
+        std::thread play2([&] { f->start(g); });
+        for (int i = 0; i < 60000 && !fs::exists(sav); i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        const int first = host.pictures;
+        const uint32_t then = counted();
+        CHECK(first >= 1190 && then != 0xFFFFFFFFu, "a save memory that never rests: on the disk at picture %d", first);
+        for (int i = 0; i < 60000 && host.pictures < first + 20; i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        CHECK(f->stop(g) == RA_OK && counted() != 0xFFFFFFFFu && counted() > then, "and once more at the end: %u, then %u", then, counted());
+        play2.join();
+        CHECK(host.warnings == 0, "a save memory that never rests: %d notices", host.warnings);
+
+        // the saving program in a second process that is ended by force, 24 times: every other time as soon as its save is there, else at
+        // any moment before or after that. Always a whole save, the one from before or the one after it
+        clear();
+        put("save");
+        uint32_t last = 0x1233, wrong_ones = 0, newer = 0;
+        int took = 100;   // milliseconds from a start to its save
+        for (int i = 0; i < 24; i++)
+        {
+            const auto t0 = std::chrono::steady_clock::now();
+            const auto since = [&] { return (int)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count(); };
+            SecondSelf p("--play", folder);
+            if (i % 2) std::this_thread::sleep_for(std::chrono::microseconds(random() % (1 + took * 1500)));
+            else
+            {
+                const auto there = [&] { return counted() != 0xFFFFFFFFu && counted() > last; };
+                while (since() < 60000 && p.Runs() && !there()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                took = since();
+            }
+            CHECK(p.Runs(), "ended by force: it had ended itself");
+            p.End();
+            const uint32_t now = counted();
+            wrong_ones += now != last && now != last + 1;
+            wrong_ones += i % 2 == 0 && now != last + 1;
+            newer += now == last + 1;
+            last = now;
+        }
+        CHECK(!wrong_ones && newer >= 12, "ended by force 24 times: %u wrong, %u new saves", wrong_ones, newer);
+
+        // a full disk, and another program that has the save open: the old save stays, he is told once; the second one is used later
+        clear();
+        CHECK(play("60"), "%s", err);
+        const auto first_save = onDisk(sav);
+        g_saveFileFailClose = [](const fs::path&) { return true; };
+        CHECK(play("60") && onDisk(sav) == first_save && host.warnings == 1, "a full disk: %d notices", host.warnings);
+        g_saveFileFailClose = nullptr;
+        g_saveFileFailRename = [](const fs::path&, const fs::path& to) { return to.extension() == ".sav"; };
+        CHECK(play("60") && onDisk(sav) == first_save && host.warnings == 1, "a save that another program has open: %d notices", host.warnings);
+        CHECK(!play("60") && std::strstr(err, "Another program"), "still open at the next start: \"%s\"", err);
+        g_saveFileFailRename = nullptr;
+        CHECK(play("60") && host.warnings == 1 && onDisk(sav).size() == 8192 && onDisk(sav)[0x40] == (uint8_t)(first_save[0x40] + 2),
+              "the blocked save is used at the next start: %d notices, %02x after %02x", host.warnings, onDisk(sav)[0x40], first_save[0x40]);
+        host.warnings = 0;
+    }
+    clear();
+    host.saveMemory = "0";
 
     // every button of the pad, and the finger where the pointer is, reach the program
     SetEnv("RECOMP_NDS_PICTURES", "10");
@@ -931,6 +1061,7 @@ static void RunFolders(const fs::path& base)
 
 int main(int argc, char** argv)
 {
+    if (argc == 2 && !std::strcmp(argv[1], "--play")) return PlayOn();
     // --write-view [file]: the view of this target, into the repository unless a file is named
     if (argc > 1 && !std::strcmp(argv[1], "--write-view"))
     {

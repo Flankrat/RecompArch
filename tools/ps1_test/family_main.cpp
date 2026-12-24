@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // recomparch_ps1_family_test: the PlayStation family as the hub drives it, with a made-up hub and our own small game
 // (tools/tests/ps1/game.c): opening, pictures and sound coming out, buttons going in, the memory cards, reset and stop,
-// files that aren't programs.
+// files that aren't programs; a card that is being written when the game is stopped, reset or ended by force.
 // Usage: recomparch_ps1_family_test [--play <game.psexe> [--library <file>] [--pictures N] [--shot <file.ppm>]]
+//        recomparch_ps1_family_test --saves   (its own helper: plays and saves until it is ended)
 //   --play: runs one program as fast as it goes and says what it did (for looking at a program)
+#include "platform/save_file.h"
+#include "../test_harness/second_self.h"
 #include "ps1/ps1_family.h"
 #include "retro/retro_family.h"
 #include "../test_harness/run_folder.h"
@@ -22,6 +25,7 @@ extern "C"
 #include <fstream>
 #include <iterator>
 #include <mutex>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -355,10 +359,176 @@ void Family()
     }
     fs::remove_all(root, ec);
 }
+// ---- a card that is being written when the game is stopped, reset or ended
+
+// A program that saves all the time: one block of a card (64 sectors) with the turn's number in every word, then a rest of `rest` turns
+// of an empty loop. Written here instruction by instruction, with the console's own calls for a card's sector
+std::vector<uint8_t> Saver(uint32_t slot, uint32_t rest)
+{
+    constexpr uint32_t base = 0x80010000;
+    std::vector<uint32_t> w;
+    const auto pc = [&] { return base + 4 * (uint32_t)w.size(); };
+    const auto i = [&](uint32_t op, uint32_t rs, uint32_t rt, uint32_t imm) { w.push_back(op << 26 | rs << 21 | rt << 16 | (imm & 0xFFFF)); };
+    const auto r = [&](uint32_t fn, uint32_t rs, uint32_t rt, uint32_t rd) { w.push_back(rs << 21 | rt << 16 | rd << 11 | fn); };
+    const auto nop = [&] { w.push_back(0); };
+    const auto li = [&](uint32_t reg, uint32_t v) { i(15, 0, reg, v >> 16), i(13, reg, reg, v); };
+    const auto branch = [&](uint32_t op, uint32_t a, uint32_t b, uint32_t to) { i(op, a, b, (to - pc() - 4) >> 2); };   // 4: equal, 5: not
+    const auto call = [&](uint32_t n) { i(9, 0, 9, n), i(9, 0, 10, 0xB0), r(9, 10, 0, 31), nop(); };
+    li(16, 0x80100000), li(17, 0);
+    const uint32_t turn = pc();
+    i(9, 17, 17, 1), i(9, 0, 8, 0);
+    const uint32_t fill = pc();   // the sector: 128 bytes of the turn's number
+    r(0x21, 16, 8, 9), i(43, 9, 17, 0), i(9, 8, 8, 4), i(10, 8, 9, 128), branch(5, 9, 0, fill), nop();
+    i(9, 0, 19, 64);
+    const uint32_t next = pc();
+    call(0x50);                   // _new_card, then _card_write until it is taken, then _card_wait
+    i(9, 0, 4, slot << 4), r(0x21, 19, 0, 5), r(0x21, 16, 0, 6), call(0x4E);
+    branch(4, 2, 0, next), nop();
+    i(9, 0, 4, slot), call(0x5D);
+    i(9, 19, 19, 1), i(10, 19, 8, 128), branch(5, 8, 0, next), nop();
+    li(8, rest);
+    const uint32_t wait = pc();
+    branch(5, 8, 0, wait), i(9, 8, 8, 0xFFFF);
+    w.push_back(2u << 26 | (turn >> 2 & 0x3FFFFFF)), nop();
+
+    std::vector<uint8_t> p(0x800 + (w.size() * 4 + 2047) / 2048 * 2048);
+    std::memcpy(p.data(), "PS-X EXE", 8);
+    const auto put = [&](size_t at, uint32_t x) { for (int k = 0; k < 4; k++) p[at + (size_t)k] = (uint8_t)(x >> 8 * k); };
+    put(0x10, base), put(0x18, base), put(0x1C, (uint32_t)p.size() - 0x800), put(0x30, 0x801FFF00);
+    for (size_t k = 0; k < w.size(); k++) put(0x800 + 4 * k, w[k]);
+    return p;
+}
+// The turn whose block lies in this slot of the file. 0: none, or the file has no such card. -1: a mixture of two
+int64_t Turn(const std::vector<uint8_t>& file, uint32_t slot)
+{
+    if (file.size() != (slot ? 0x40000u : 0x20000u)) return 0;
+    const uint8_t* p = file.data() + slot * 0x20000 + 64 * 128;
+    uint32_t n = 0;
+    std::memcpy(&n, p, 4);
+    for (uint32_t k = 0; k < 64 * 32; k++)
+        if (std::memcmp(p + 4 * k, p, 4)) return -1;
+    return n;
+}
+std::vector<uint8_t> SaveOnDisk()
+{
+    std::vector<uint8_t> d;
+    SaveFile_Read(s_hub.game / "saves" / (s_hub.game.filename() += ".sav"), d);   // (opened so that it is in nobody's way)
+    return d;
+}
+void Fast(bool on)
+{
+#ifdef _WIN32
+    _putenv_s("RECOMP_RETRO_FAST", on ? "1" : "0");
+#else
+    setenv("RECOMP_RETRO_FAST", on ? "1" : "0", 1);
+#endif
+}
+
+// This program a second time: plays what lies in the current folder until it is ended. The folder's name says which slot it is about
+int PlayOn()
+{
+    s_hub.game = fs::current_path();
+    s_hub.two = s_hub.game.filename() == "Slot2";
+    Fast(true);
+    Session s;
+    if (s.Open(s_hub.game / "game")) s.Start(), std::this_thread::sleep_for(std::chrono::minutes(10));
+    return 1;
+}
+
+void CardsWhole(const fs::path& root)
+{
+    std::mt19937 random(std::random_device{}());
+    for (const uint32_t slot : { 0u, 1u })
+    {
+        const std::string which = slot ? " (slot 2)" : " (slot 1)";
+        s_hub.two = slot != 0;
+        s_hub.game = root / (slot ? "Slot2" : "Slot1");
+        const fs::path install = s_hub.game / "game";
+        Write(install / kRetroGameFile, Saver(slot, 24000000));   // (a rest of over a second)
+        // stopped 24 times, some while paused or right after a reset. The console runs on until the block is through
+        int64_t last = 0;
+        int torn = 0, older = 0, none = 0;
+        for (int n = 0; n < 24; n++)
+        {
+            Fast(n % 2 != 0);
+            Session s;
+            Check(s.Open(install), "a program that saves a card opens");
+            s.Start();
+            WaitPictures(20 + random() % 150);
+            if (n % 4 == 1) s.family->pause(s.game, 1);
+            if (n % 4 == 2) s.family->reset(s.game);
+            s.Stop();
+            const int64_t now = Turn(SaveOnDisk(), slot);
+            torn += now < 0;
+            none += now == 0 && last != 0;
+            last = now;   // (the program counts from 1 at each start)
+        }
+        Check(torn == 0 && none == 0 && last > 0, ("stopped 24 times while a card is written: always a whole save" + which).c_str());
+
+        // ended by force, 24 times
+        torn = none = 0;
+        for (int n = 0; n < 24; n++)
+        {
+            SecondSelf p("--saves", s_hub.game);
+            std::this_thread::sleep_for(std::chrono::milliseconds(100 + random() % 700));
+            older += !p.Runs();
+            p.End();
+            const int64_t now = Turn(SaveOnDisk(), slot);
+            torn += now < 0, none += now == 0;
+        }
+        Check(torn == 0 && none == 0 && older == 0, ("ended by force 24 times: always a whole save" + which).c_str());
+
+        // one that hardly rests between two saves is never through at Stop: the save from before stays, he is told
+        constexpr uint32_t good = 1000000;   // (a number no turn has here)
+        std::vector<uint8_t> file = SaveOnDisk();
+        Check(file.size() == (slot ? 0x40000u : 0x20000u), ("the file holds the cards" + which).c_str());
+        file.resize(slot ? 0x40000 : 0x20000);
+        for (size_t k = 0; k < 64 * 128; k += 4) std::memcpy(&file[slot * 0x20000 + 64 * 128 + k], &good, 4);
+        Write(s_hub.game / "saves" / (s_hub.game.filename() += ".sav"), file);
+        Write(install / kRetroGameFile, Saver(slot, 1000));
+        Fast(false);
+        s_hub.log.clear();
+        {
+            Session s;
+            s.Open(install);
+            s.Start();
+            WaitPictures(100);
+            s.Stop();
+        }
+        Check(Turn(file, slot) == good && SaveOnDisk() == file && s_hub.log.find("still saving") != std::string::npos, ("a save that isn't through: the one from before stays" + which).c_str());
+        // after a reset the game finds the save from before, not the half one; without a card in the file the second slot's is empty again
+        if (slot)
+        {
+            fs::path one = s_hub.game / "saves" / "Slot2.sav";
+            Write(one, std::vector<uint8_t>(file.begin(), file.begin() + 0x20000));
+        }
+        const std::vector<uint8_t> before = SaveOnDisk();
+        Session s;
+        s.Open(install);
+        s_hub.log.clear();
+        s.Start();
+        WaitPictures(60);
+        std::vector<uint8_t> card(0x20000);
+        s.family->reset(s.game);
+        for (int k = 0; k < 6000 && s_hub.log.find("reset\n") == std::string::npos; k++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        s.family->pause(s.game, 1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        for (uint32_t k = 0; k < 1024; k++) ps1_machine_card_sector(slot, k, card.data() + 128 * k, false);
+        // (the program has begun its next save by now: only blocks it doesn't write are compared, and the last sectors of the one it does)
+        uint32_t end = 0;
+        std::memcpy(&end, card.data() + 127 * 128, 4);
+        Check(card[0] == 'M' && card[1] == 'C' && end == (slot ? 0u : good), ("a reset in the middle of a save: the card from before is in the console" + which).c_str());
+        s.Stop();
+        Check(SaveOnDisk() == before, ("and in the file" + which).c_str());
+    }
+    s_hub.two = false;
+    Fast(false);
+}
 }   // namespace
 
 int main(int argc, char** argv)
 {
+    if (argc == 2 && !std::strcmp(argv[1], "--saves")) return PlayOn();
     const char *play = nullptr, *library = "", *shot = nullptr;
     int pictures = 600;
     for (int i = 1; i + 1 < argc; i += 2)
@@ -376,6 +546,7 @@ int main(int argc, char** argv)
 #endif
     if (play) return Play(play, library, pictures, shot);
     Family();
+    CardsWhole(NewRunFolder("recomparch_ps1_cards"));
     std::printf("%d checks, %d failed\n", s_checks, s_failed);
     return s_failed ? 1 : 0;
 }

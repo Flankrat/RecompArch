@@ -329,6 +329,9 @@ jobs:
       - name: recomparch_retro_test
         run: out/recomparch_retro_test
 
+      - name: recomparch_save_rest_test
+        run: out/recomparch_save_rest_test
+
       - name: recomparch_rom_test
         run: out/recomparch_rom_test
 
