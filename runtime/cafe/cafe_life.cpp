@@ -61,7 +61,7 @@ void InitializeLife(const GameSetup& setup)
 void AskToLeave()
 {
     __OSLockScheduler();
-    if (s_ready) AddEvent(CyclesFromOutside(), Signal, nullptr);
+    if (s_ready && !s_asked) AddEvent(CyclesFromOutside(), Signal, nullptr);      // (once: by the player or by itself, SYSLaunchMenu)
     s_asked = true;
     __OSUnlockScheduler();
 }
@@ -103,5 +103,6 @@ void InitializeLife()
     cafeExportRegister("coreinit", OSSetThreadRunQuantum, 0);
     cafeExportRegisterFunc(cafe::SYSRelaunchTitle, "sysapp", "SYSRelaunchTitle", 0);
     cafe::InitializeOffline();
+    cafe::InitializeLittleLibs();
 }
 }

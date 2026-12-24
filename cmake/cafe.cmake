@@ -39,3 +39,7 @@ endif()
 set_target_properties(recomparch_wiiu PROPERTIES CXX_VISIBILITY_PRESET hidden
     RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR} RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR} LIBRARY_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR})
+# (the files taken from Cemu stay under the MPL-2.0: CREDITS.md)
+add_custom_command(TARGET recomparch_wiiu POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${RECOMP_OUT_DIR}/licenses
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_SOURCE_DIR}/data/licenses/Cemu-LICENSE.txt ${RECOMP_OUT_DIR}/licenses/)

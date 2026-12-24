@@ -189,7 +189,7 @@ GameEnd RunGame(const GameSetup& setup)
     s_tell = setup.tell;
     ForgetPictures();
     StartThreads(memory, setup.threads);
-    if (LoadImageFile(setup.image, error))
+    if (setup.imageBytes ? LoadImageBytes({ setup.imageBytes, setup.imageBytes + setup.imageSize }, error) : LoadImageFile(setup.image, error))
     {
         AddArguments(setup.arguments);
         PrepareCoreinit(setup.cache);
