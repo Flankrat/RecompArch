@@ -49,10 +49,9 @@ These are in the hub and can be played:
 | PlayStation | New and experimental, and programs only so far: homebrew in `.psexe` or `.ps-exe` files, no recipe needed. Discs can't be installed yet. | Windows, Linux |
 
 The rest are still in progress, and the hub doesn't offer them yet. Homebrew runs in our tests on
-the Nintendo DS, Saturn, Dreamcast, PSP, PS3 and Wii U. The PS2,
-PS Vita and Virtual Boy are further back: they run small test programs and draw their first
-pictures. The 3DS can read a game file and translate its code, but no game runs on it yet, and
-the WonderSwan is only a processor so far.
+the Nintendo DS, Virtual Boy, WonderSwan, TurboGrafx-16, Saturn, Dreamcast, PSP, PS3, PS Vita and
+Wii U. The PS2 is further back: it runs small test programs. The 3DS can read a game file and
+translate its code, but isn't in the program yet.
 
 ## Platforms
 
@@ -686,6 +685,7 @@ Details for every core, and how to add a game, are in
 | `core_ws` (new, hidden until finished) | WonderSwan, WonderSwan Color (V30MZ) | RecompArch's own recompiler, on the picture and sound chips of [MesenCE](https://github.com/nesdev-org/MesenCE), runtime library `recomparch_ws` | `tools/ws/`, `tools/v30mz/`, `runtime/retro_mesen/ws_*` |
 | `core_pce` (new, hidden until finished) | TurboGrafx-16 / PC Engine, SuperGrafx (HuC6280) | RecompArch's own recompiler, on the picture chips and sound chip of [MesenCE](https://github.com/nesdev-org/MesenCE), runtime library `recomparch_pce` | `tools/pce/`, `tools/huc6280/`, `runtime/retro_mesen/pce_*` |
 | `core_ps3` (new, hidden until finished) | PS3 (the main processor; no SPUs yet) | RecompArch's own recompiler and its own version of the console's system, runtime library `recomparch_ps3` | `tools/ps3/`, `runtime/ps3/` |
+| `core_vita` (new, hidden until finished) | PS Vita (Cortex-A9) | RecompArch's own recompiler and its own version of the console's system, runtime library `recomparch_vita` | `tools/vita/`, `tools/arm/`, `runtime/vita/` |
 
 Every core talks to the hub through one small plain-C interface, `runtime/family/family.h`. The
 consoles that are still in progress have their own folders under `runtime/` and `tools/`, and the
