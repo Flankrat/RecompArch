@@ -39,10 +39,10 @@ These are in the hub and can be played:
 | Xbox (the original) | Early. Only games that have been added, Sonic Riders so far. | Windows |
 | Game Boy, Game Boy Color | Experimental. Any `.gb` or `.gbc` file, no recipe needed. | Windows, Linux |
 | Genesis / Mega Drive | New and experimental. | Windows, Linux |
+| NES | New and experimental, tested mostly with homebrew. Any `.nes` file whose cartridge board is known, no recipe needed. | Windows, Linux |
 
-The PlayStation and the NES can already install, build and play programs in the hub, but they stay
-hidden there until they're further along (developers can show them with
-`RECOMP_UNFINISHED_CONSOLES=1`).
+The PlayStation can already install, build and play programs in the hub, but it stays hidden there
+until it's further along (developers can show it with `RECOMP_UNFINISHED_CONSOLES=1`).
 
 The rest are still in progress, and the hub doesn't offer them yet. Homebrew runs in our tests on
 the SNES, Game Boy Advance, Nintendo DS, Saturn, Dreamcast, PSP, PS3 and Wii U. The PS2,
@@ -92,8 +92,8 @@ checked is in [docs/signed-updates.md](docs/signed-updates.md).
 ## Key files
 
 Some consoles encrypt their games. Of the ones in the hub today that's the Wii and the Xbox 360;
-GameCube, original Xbox, Game Boy and Genesis games need no key, and neither does an Xbox 360 game
-whose program isn't encrypted. For the two that need one, RecompArch asks for your own key file by
+GameCube, original Xbox, Game Boy, NES and Genesis games need no key, and neither does an Xbox 360
+game whose program isn't encrypted. For the two that need one, RecompArch asks for your own key file by
 name, checks it and keeps it in its `keys` folder. Which file each console needs, where it goes and how
 the first-start page and Settings > Program > **Key files...** work is in the
 [setup guide](docs/players/setup.md).
@@ -117,7 +117,7 @@ does, the hub offers to send the [crash report](#crash-reports), with the recipe
 game can be added properly. Every game you've built helps it find what the next one needs.
 [docs/tested-games.md](docs/tested-games.md) lists every disc we've tried and what we saw.
 
-Game Boy and Game Boy Color games need no recipe at all. Pick the file, install it and build its
+Game Boy, Game Boy Color, NES and Genesis games need no recipe at all. Pick the file, install it and build its
 code (usually under a minute). Code the build didn't find is interpreted and noted while you
 play, and the hub then offers to build it in. Saves are ordinary `.sav` files in the game's
 `saves/` folder, with backups in `save_backups/`.
@@ -192,8 +192,8 @@ cut short.
      `default.xex` of an already extracted game folder. The program on an Xbox 360 disc is
      encrypted, so installing it needs the Xbox 360 executable key, asked for once in the same
      way. A game whose `default.xex` isn't encrypted, and Xbox games, need no key.
-   * Game Boy, Game Boy Color and Genesis: the game file itself (`.gb`, `.gbc`, `.md`, `.gen`,
-     `.bin`).
+   * Game Boy, Game Boy Color, NES and Genesis: the game file itself (`.gb`, `.gbc`, `.nes`,
+     `.md`, `.gen`, `.bin`).
 2. The launcher installs the game into its folder, `games/<game>/game/<game ID>/` (a minute
    or two, a few GB). The image isn't needed afterwards.
 3. GameCube and Wii games: press **Build the game's code**. The launcher makes the game's
@@ -670,7 +670,7 @@ Details for every core, and how to add a game, are in
 | `core_xbox` | original Xbox (x86) | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) | `cores/xbox/` |
 | `core_gb` | Game Boy, Game Boy Color (SM83) | RecompArch's own recompiler, on the hardware of [SameBoy](https://github.com/LIJI32/SameBoy) | `tools/gameboy/`, `runtime/gameboy/` |
 | `core_md` | Genesis / Mega Drive (68000, Z80) | RecompArch's own recompilers, on the chips of [BlastEm](https://www.retrodev.com/blastem/) | `runtime/retro_sega/`, `runtime/m68k/`, `runtime/z80/` |
-| `core_nes` (new, hidden until finished) | NES (6502) | RecompArch's own recompiler, on the picture chip, sound chip and cartridge boards of [MesenCE](https://github.com/nesdev-org/MesenCE) | `tools/nes/`, `tools/m6502/`, `runtime/retro_mesen/` |
+| `core_nes` | NES (6502) | RecompArch's own recompiler, on the picture chip, sound chip and cartridge boards of [MesenCE](https://github.com/nesdev-org/MesenCE) | `tools/nes/`, `tools/m6502/`, `runtime/retro_mesen/` |
 
 Every core talks to the hub through one small plain-C interface, `runtime/family/family.h`. The
 consoles that are still in progress have their own folders under `runtime/` and `tools/`, and the

@@ -163,6 +163,13 @@ class XboxKernelTest(unittest.TestCase):
         self.assertEqual(boot.count('[CRASH] Access violation'), 1)
         self.assertEqual(len(re.findall(r'\n +print_crash\(', boot)), 2)
 
+    def test_the_games_library_is_loaded_into_the_right_scope(self):
+        """(what each scope does: tools/library_console_test) the program asks by the game's core, for every game"""
+        main = read(ROOT, 'runtime', 'main.cpp')
+        self.assertRegex(main, r'FamilyHost_LoadLibrary\(External_FamilyPath\(info\), External_CoreDir\(info\), why, '
+                               r'FamilyLibrary_Global\(info\.core\)\);')
+        self.assertNotRegex(read(ROOT, 'runtime', 'family', 'family_host.h'), r'bool global\s*=', 'no caller may leave it out')
+
 
 if __name__ == '__main__':
     if sys.argv[1:] == ['--write']:
