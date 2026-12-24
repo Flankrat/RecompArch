@@ -255,9 +255,12 @@ int main(int argc, char** argv)
     if (!game) { std::printf("not opened: %s\n", error); return 1; }
     std::atomic<bool> over{ false };
     int bad = 0;
+    std::atomic<bool> stopping{ false };
     const auto stop = [&] {
+        stopping = true;
         const auto asked = std::chrono::steady_clock::now();
         const int stopped = family->stop(game);
+        stopping = false;
         std::printf("stop: %d\n", stopped);
         std::printf("it took %.1f s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - asked).count());
         bad += stopped != RA_OK;
@@ -330,7 +333,13 @@ int main(int argc, char** argv)
         }
     });
     const int started = family->start(game);
-    if (endsLikeMain) std::_Exit(started != RA_OK ? 1 : 0);
+    if (endsLikeMain)
+    {
+        for (int tries = 0; tries < 10 && stopping; tries++) Wait(0.005);       // (it comes back from there at this moment)
+        if (stopping) std::puts("start came back BEFORE stop was through");
+        std::fflush(stdout);
+        std::_Exit(started != RA_OK || stopping ? 1 : 0);
+    }
     over = true;
     player.join();
     // (before the pictures' line, which tests expect last)

@@ -16,6 +16,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -461,12 +462,15 @@ CONTENTS = {'whole': WHOLE, 'longer': LONGER, 'part': PART}
 def steps_game_file(steps):
     """A game that does the given file steps in order, on /vol/save, with one client:
     ('mkdir', d) ('open', f) for 'w' ('edit', f) for 'r+' ('write', 'whole'|'longer'|'part') ('close',) ('remove', f) ('rename', f, g)
+    ('first',): goes to the file's first byte; ('look', f): opens it a second time, for reading; ('look away',): closes that;
     ('say', words): says them and the last answer; ('sleep', seconds); ('exit',): ends itself;
     ('fail',): ends with an error of its own; ('stuck',): its only thread waits for good; ('for ever',): never listens to being told to leave."""
     a = game.Assembler()
     a.data('client a', b'\0' * 0x1700, 64)
     a.data('block a', b'\0' * 0xA80, 64)
     a.data('file a', b'\0' * 4)
+    a.data('file read', b'\0' * 4)
+    a.data('reads', 'r')
     for name, content in CONTENTS.items():
         a.data(name, content, 64)
     a.data('mode', 'w')
@@ -495,6 +499,16 @@ def steps_game_file(steps):
             file_call(a, 'FSOpenFile', 'a', text(at[0]), 'mode', 'file a')
         elif kind == 'edit':
             file_call(a, 'FSOpenFile', 'a', text(at[0]), 'edits', 'file a')
+        elif kind == 'look':
+            file_call(a, 'FSOpenFile', 'a', text(at[0]), 'reads', 'file read')
+        elif kind == 'look away':
+            a.address(3, 'client a')
+            a.address(4, 'block a')
+            a.address(5, 'file read')
+            a.code(m.lwz(5, 0, 5), m.li(6, 0))
+            a.call('FSCloseFile')
+        elif kind == 'first':
+            file_call(a, 'FSSetPosFile', 'a', '*', 0)
         elif kind == 'write':
             file_call(a, 'FSWriteFile', 'a', what[0], 1, len(CONTENTS[what[0]]), '*', 0)
         elif kind == 'close':
@@ -833,8 +847,14 @@ class FamilyTest(unittest.TestCase):
         half = os.path.join(os.path.dirname(saves), 'unfinished')
         with open(os.path.join(half, 'save', 'save.sav'), 'rb') as f:
             self.assertEqual(f.read(), NEW)
-        self.next_start()
-        self.assertFalse(os.path.exists(half))
+        # the start itself throws them away, not only the end
+        with subprocess.Popen([self.hub, self.library, self.steps_game('idle', [('say', 'plays'), ('for ever',)]), os.path.join(self.here, 'saves')], stdout=subprocess.PIPE, text=True) as hub:
+            for line in hub.stdout:
+                if 'plays' in line:
+                    break
+            there = os.path.exists(half)
+            hub.kill()
+        self.assertFalse(there)
         self.check_saves(saves, save=OLD, short=NEW)
 
     def test_a_program_that_saves_all_the_time(self):
@@ -912,17 +932,118 @@ class FamilyTest(unittest.TestCase):
         for wait, content in ((0.5, WHOLE), (8, new)):           # (every five seconds)
             killed(image, wait)
             self.assertEqual(self.saved(saves), content, wait)
-        # begun anew and never closed: after eight seconds, but not when it is shorter than the old one
-        for what, content in (('part', new), ('longer', LONGER)):
+        # begun anew and never closed: after eight seconds if there was none before
+        for what in ('part', 'longer'):
             killed(self.steps_game('never closed ' + what, [('open', 'save.sav'), ('write', what), ('open', 'new.sav'), ('write', what),
                                                             ('say', 'written'), ('for ever',)]), 11)
-            self.assertEqual(self.saved(saves), content)
+            self.assertEqual(self.saved(saves), new)
             self.assertEqual(self.saved(saves, 'new.sav'), CONTENTS[what])
+            os.remove(os.path.join(saves, 'new.sav'))
         # and once more when it is stopped, which cuts nothing off here
         saves = self.start_with()
         status, lines = self.play('--seconds=1', image=image)
         self.assertEqual(status, 0, lines)
         self.assertEqual(self.saved(saves), new)
+
+    def watched(self, saves, image, until, name='save.sav', **environment):
+        """Plays a game until it says so and longer, and ends its process: each different content its save had meanwhile, and what was told."""
+        seen, lines = [], []
+        with subprocess.Popen([self.hub, self.library, image, os.path.join(self.here, 'saves')], stdout=subprocess.PIPE, encoding='utf-8', env={**os.environ, **environment}) as hub:
+            def listen():
+                lines.extend(iter(hub.stdout.readline, ''))
+            ear = threading.Thread(target=listen)
+            ear.start()
+            try:
+                until(lines, seen, lambda: seen.append(self.saved(saves, name)) if not seen or seen[-1] != self.saved(saves, name) else None)
+            finally:
+                hub.kill()
+                ear.join()
+        return seen, lines
+
+    def test_a_save_in_pieces_after_a_long_rest(self):
+        # A file that stays open, and rested for so long that every waiting time is over: the next save's first piece must not go in alone
+        whole = LONGER + PART * 2
+
+        def until(lines, seen, look):
+            end = time.monotonic() + 60
+            while time.monotonic() < end and not any('all of it' in line for line in lines):
+                look()
+                time.sleep(0.002)
+            time.sleep(2.5)                                      # (it rests again: now it goes in)
+            look()
+        for begin, before in ((('edit', 'save.sav'), PART + WHOLE[len(PART):]), (('open', 'save.sav'), None)):
+            for reads in ((), (('look', 'save.sav'),)):
+                with self.subTest(begin=begin[0], reads=reads):
+                    saves = self.start_with()
+                    image = self.steps_game(f'rests {begin[0]} {len(reads)}', [
+                        begin, ('write', 'part'), *reads, ('sleep', 7), ('first',), ('write', 'longer'), ('sleep', 0.15), ('write', 'part'), ('sleep', 0.15), ('write', 'part'),
+                        ('say', 'all of it'), ('for ever',)])
+                    seen, lines = self.watched(saves, image, until)
+                    self.assertTrue(any('all of it' in line for line in lines), lines)
+                    self.assertEqual(seen, [WHOLE] if before is None else [WHOLE, before, whole])     # (one begun anew waits for half a minute)
+
+    def test_a_pause_is_no_rest(self):
+        saves = self.start_with()
+        image = self.steps_game('paused in a save', [('sleep', 1), ('edit', 'save.sav'), ('write', 'part'), ('sleep', 0.8), ('write', 'part'), ('sleep', 0.8), ('write', 'part'), ('close',), ('say', 'closed'), ('for ever',)])
+        seen = []
+        with subprocess.Popen([self.hub, self.library, image, os.path.join(self.here, 'saves'), '--pause=1.4'], stdout=subprocess.PIPE, text=True) as hub:
+            end = time.monotonic() + 30
+            while time.monotonic() < end and (not seen or seen[-1] == WHOLE):
+                content = self.saved(saves)
+                if not seen or seen[-1] != content:
+                    seen.append(content)
+                time.sleep(0.002)
+            hub.kill()
+        self.assertEqual(seen, [WHOLE, PART * 3 + WHOLE[12:]])
+
+    def test_two_handles_on_a_full_disk(self):
+        for steps in ((('close',), ('look away',)), (('look away',), ('close',)), ()):
+            with self.subTest(steps=steps):
+                saves = self.start_with()
+                image = self.steps_game(f'two handles {len(steps)} {steps[:1]}'.replace("'", ''), [('open', 'save.sav'), ('look', 'save.sav'), ('write', 'whole'), ('write', 'longer'), ('say', 'written'), *steps, ('exit',)])
+                status, lines = self.play(image=image, RECOMP_TEST_DISK_FULL=str(len(WHOLE) + 3))
+                self.assertTrue(any(re.search(r'written -\d+$', line) for line in lines), lines)
+                self.assertEqual(self.saved(saves), WHOLE, lines)
+
+    def test_a_save_that_cannot_take_its_place(self):
+        # The player hears of it while playing; it is tried again; and if it never can, it is kept and the next start puts it there
+        saves = self.start_with()
+        held = os.path.join(self.here, 'held')
+        image = self.steps_game('waits', [('open', 'save.sav'), ('write', 'longer'), ('close',), ('say', 'closed'), ('for ever',)])
+
+        def until(lines, seen, look):
+            end = time.monotonic() + 40
+            while time.monotonic() < end and not any(line.startswith('[notice]') for line in lines):
+                look()
+                time.sleep(0.01)
+            os.remove(held)
+            time.sleep(3)
+            look()
+        with open(held, 'w', encoding='ascii'):
+            pass
+        seen, lines = self.watched(saves, image, until, RECOMP_TEST_HELD=held)
+        self.assertEqual(seen, [WHOLE, LONGER], lines)
+        self.assertEqual([line.split(':')[0] for line in lines if line.startswith('[notice]')], ['[notice] A save could not be put in its place yet'], lines)
+        saves = self.start_with()
+        with open(held, 'w', encoding='ascii'):
+            pass
+        began = time.monotonic()
+        status, lines = self.play('--seconds=1', image=image, RECOMP_TEST_HELD=held)
+        self.assertLess(time.monotonic() - began, 60)
+        took = [float(line.split()[2]) for line in lines if line.startswith('it took ')]
+        self.assertLess(took[0], 3.0 if game.WINDOWS else 2.5, lines)          # (waiting for the game and for the save, together)
+        told = [line for line in lines if line.startswith('[notice]')]
+        self.assertRegex(told[-1], 'A new save could not take the old one.*save.sav: .*kept beside it and used at the next start')
+        self.assertEqual(self.saved(saves), WHOLE)
+        os.remove(held)
+        self.next_start()
+        self.assertEqual((self.saved(saves), os.listdir(saves)), (LONGER, ['save.sav']))
+
+    def test_start_waits_until_stop_is_through(self):
+        for slow in ('', '700'):
+            done = subprocess.run([self.hub, self.library, self.image, os.path.join(self.here, 'saves'), '--ends-like-main', '--seconds=1'], capture_output=True, text=True, timeout=120,
+                                  env={**os.environ, 'RECOMP_TEST_SLOW_STOP': slow or '0'})
+            self.assertEqual(done.returncode, 0, done.stdout)
 
     def test_no_room_for_a_copy_of_a_save_that_is_changed(self):
         saves = self.start_with()
@@ -1091,7 +1212,7 @@ class FamilyTest(unittest.TestCase):
                 if lets_go:
                     self.assertEqual(notices, [])
                 else:
-                    self.assertRegex(''.join(notices), 'could not take the old one.*used when the game is started next')
+                    self.assertRegex(''.join(notices), 'could not take the old one.*used at the next start')
                     # still held at the next start: said, and the new one is kept on; let go: it takes its place
                     with open(os.path.join(saves, 'save.sav'), 'rb'):
                         status, lines = self.play(image=self.steps_game('nothing', [('exit',)]))

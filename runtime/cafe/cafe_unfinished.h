@@ -8,7 +8,7 @@
 //   goes for good when a new file takes its place, when the game ends by itself, or after kQuiet without saving (or a save
 //   the player deleted would come back hours later); kept longer only while a file in its own folder is being written; at
 //   most kMostRemoved of them. A folder that holds such files is hidden with them.
-// - A file that is changed and stays open takes its place every few seconds too (Due; cafe_files.cpp's PlaceOpenOnes).
+// - A file that is changed and stays open takes its place every few seconds too (cafe_files.cpp's PlaceOpenOnes).
 // - When a new save can't take its place (another program holds the old one), it is tried again; at the end it is kept beside
 //   the old one, the player is told, and the next start puts it in its place (platform/save_file.h, as for every console).
 // Names are compared in any case, as the console does.
@@ -50,12 +50,15 @@ void Settle();                                        // forgets removed files a
 bool Within(const std::filesystem::path& file, const std::filesystem::path& folder);   // the same, or inside it
 
 enum class Ended { Whole, NewOnesGone, OldOnesKept, NotSaved };     // (NotSaved: whole new ones wait beside the old ones)
-Ended End(bool cutOff);                               // true: what isn't done is thrown away; false: it counts as done
+Ended End(bool cutOff, std::string& why);             // cutOff: what isn't done is thrown away; else it counts as done. why: for NotSaved, what to tell the player
+std::string Trouble();                                // once: what to tell the player about a save that can't take its place for some seconds now; "": nothing
 
 std::FILE* OpenFile(const std::filesystem::path& path, const char* mode);      // so that it can be replaced while it is open, on Windows too
 uint64_t LargestFile();                               // that the disk has room for: any, but in tests of a full one
 
+// The game's time: it stands still while the game is paused, and goes on from there. From any thread
+std::chrono::steady_clock::time_point Now();
+void Paused(bool held);
 void Changed();                                       // the game is saving at this moment
-std::chrono::steady_clock::time_point LastChange();   // when it last did; from any thread
-void Paused(bool held);                               // while the game is paused its time stands still, also kQuiet's; from any thread
+std::chrono::steady_clock::time_point LastChange();   // when it last did, in that time; from any thread
 }

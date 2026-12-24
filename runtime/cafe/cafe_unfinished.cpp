@@ -5,6 +5,8 @@
 #include <atomic>
 #include <cstdlib>
 #include <map>
+#include <mutex>
+#include <utility>
 
 #include "../platform/save_file.h"
 
@@ -19,7 +21,9 @@ namespace
 {
 constexpr std::chrono::milliseconds kQuiet{ 10000 };
 constexpr size_t kMostRemoved = 64;      // removed files kept at once: a game that removes ever new names can't fill the disk
-constexpr int kWait = 300;                // milliseconds: to take a file's place while another program holds it. At the end longer
+constexpr int kWait = 100;                // milliseconds: to take a file's place while another program holds it (it is tried again each second)
+constexpr int kWaitAtEnd = 400;          // for all files together at the end: Stop has to be through soon
+constexpr std::chrono::seconds kTrouble{ 3 };            // that long a virus scanner may take without a word to the player
 
 // The console's names are the same in any case (cafe_files.cpp's Locate): "SAVE.sav" and "save.sav" are one file,
 // also where the PC tells them apart. So the list goes by names in small letters.
@@ -40,7 +44,8 @@ struct Entry
     fs::path work;                       // its new content, not finished yet; empty: it isn't being written
     fs::path hidden;                     // the game removed it: as it is spelt on the PC, where it still is
     bool whole = false;                  // the new content is, but it could not take its place yet
-    Clock::time_point placed{};          // when it last took its place, or was begun
+    Clock::time_point placed{};          // when it last took its place, or tried to, or was begun
+    Clock::time_point failing{};         // since when it can't take its place; 0: it can
     Clock::rep removedAt = 0;            // (oldest first, when there are too many)
 };
 using Files = std::map<fs::path, Entry, FoldLess>;
@@ -48,7 +53,11 @@ using Files = std::map<fs::path, Entry, FoldLess>;
 std::vector<fs::path> s_folders;
 Files s_files;                           // being written, or removed; folders only as removed
 std::atomic<Clock::duration::rep> s_lastChange{ 0 };
-std::atomic<Clock::duration::rep> s_heldSince{ 0 };     // 0: not paused
+std::mutex s_clock;                      // for the next two
+Clock::time_point s_heldSince{};         // 0: not paused
+Clock::duration s_paused{};              // so long in all
+std::string s_trouble;
+bool s_troubleTold = false;
 
 fs::path Root() { return s_folders.front().parent_path() / "unfinished"; }
 bool IsWithin(const fs::path& file, const fs::path& folder)
@@ -68,13 +77,6 @@ fs::path Mirrored(const fs::path& file, const fs::path& top)
 }
 std::string NameOf(const fs::path& file) { const std::u8string name = file.filename().u8string(); return { name.begin(), name.end() }; }
 bool IsThere(const fs::path& file) { std::error_code e; return fs::exists(file, e); }
-// The time that counts: it stands still while the game is paused
-Clock::time_point Now()
-{
-    const Clock::rep since = s_heldSince.load();
-    return since ? Clock::time_point(Clock::duration(since)) : Clock::now();
-}
-
 std::error_code Copy(const fs::path& from, const fs::path& to)
 {
     std::error_code e, ignored;
@@ -85,7 +87,7 @@ std::error_code Copy(const fs::path& from, const fs::path& to)
     return e;
 }
 // Its new content, whole, takes the file's place. keep: `work` stays. "": it did, else why not (`work` is still there then)
-std::string Place(const Entry& entry, bool keep)
+std::string Place(const Entry& entry, bool keep, int wait)
 {
     fs::path whole = entry.work;
     if (keep)
@@ -94,7 +96,7 @@ std::string Place(const Entry& entry, bool keep)
         if (const std::error_code e = Copy(entry.work, whole)) return e.message();
     }
     std::string why;
-    if (SaveFile_TakePlace(whole, entry.file, &why, kWait)) why.clear();
+    if (SaveFile_TakePlace(whole, entry.file, &why, wait)) why.clear();
     else if (why.empty()) why = "unknown";
     std::error_code ignored;
     if (keep) fs::remove(whole, ignored);
@@ -145,6 +147,22 @@ void RemoveAll(const fs::path& top)
     fs::remove_all(top, e);
     if (e) LOG_WARN("Unfinished saves can't be removed yet: {}", e.message());
 }
+
+#ifdef CAFE_CHECKS
+// (tests: no save can take another's place while that file is there; it can still be kept beside it)
+bool Held(const fs::path&, const fs::path& to)
+{
+    const char* file = std::getenv("RECOMP_TEST_HELD");
+    return file && !SaveFile_IsHelper(to) && IsThere(file);
+}
+#endif
+bool FinishIn(const fs::path& file, bool stillOpen, int wait);
+}
+
+Clock::time_point Now()
+{
+    std::lock_guard lock(s_clock);
+    return (s_heldSince != Clock::time_point{} ? s_heldSince : Clock::now()) - s_paused;
 }
 
 std::string Begin(const std::vector<fs::path>& folders)
@@ -154,7 +172,16 @@ std::string Begin(const std::vector<fs::path>& folders)
         if (!folder.empty()) s_folders.push_back(folder.has_filename() ? folder : folder.parent_path());
     s_files.clear();
     s_lastChange = 0;
-    s_heldSince = 0;
+    {
+        std::lock_guard lock(s_clock);
+        s_heldSince = {};
+        s_paused = {};
+    }
+    s_trouble.clear();
+    s_troubleTold = false;
+#ifdef CAFE_CHECKS
+    if (std::getenv("RECOMP_TEST_HELD")) g_saveFileFailRename = Held;
+#endif
     if (!s_folders.empty()) RemoveAll(Root());
     // new saves that couldn't take the old ones' places at the end of an earlier run
     std::string tell;
@@ -229,14 +256,23 @@ std::error_code Write(const fs::path& file, bool anew)
     entry->placed = Now();
     return {};
 }
-bool Finish(const fs::path& file, bool stillOpen)
+bool Finish(const fs::path& file, bool stillOpen) { return FinishIn(file, stillOpen, kWait); }
+namespace
+{
+bool FinishIn(const fs::path& file, bool stillOpen, int wait)
 {
     Entry* entry = Find(file);
     if (!entry || entry->work.empty()) return true;
     entry->placed = Now();
-    if (const std::string why = Place(*entry, stillOpen); !why.empty())
+    if (const std::string why = Place(*entry, stillOpen, wait); !why.empty())
     {
         LOG_WARN("A new save can't take the old one's place yet: {}", why);
+        if (entry->failing == Clock::time_point{}) entry->failing = Now();
+        else if (!s_troubleTold && Now() - entry->failing >= kTrouble)
+        {
+            s_troubleTold = true;
+            s_trouble = NameOf(entry->file) + ": " + why + ". It is tried again as long as the game runs.";
+        }
         entry->whole = !stillOpen;       // (Settle tries again; one that is still open comes back here anyway)
         return false;
     }
@@ -247,9 +283,12 @@ bool Finish(const fs::path& file, bool stillOpen)
         if (!fs::equivalent(entry->hidden, entry->file, e)) fs::remove(entry->hidden, e);
     }
     entry->hidden.clear();
+    entry->failing = {};
     if (!stillOpen) s_files.erase(file);
     return true;
 }
+}
+std::string Trouble() { return std::exchange(s_trouble, {}); }
 void Drop(const fs::path& file)
 {
     Entry* entry = Find(file);
@@ -386,7 +425,7 @@ void Settle()
 
 bool Within(const fs::path& file, const fs::path& folder) { return IsWithin(file, folder); }
 
-Ended End(bool cutOff)
+Ended End(bool cutOff, std::string& why)
 {
     if (s_folders.empty()) return Ended::Whole;
     if (cutOff) Settle();
@@ -397,17 +436,20 @@ Ended End(bool cutOff)
         if (!entry.work.empty() && (entry.whole || !cutOff)) written.push_back(entry.file);
         else if (!entry.work.empty()) how = std::max(how, IsThere(entry.file) || !entry.hidden.empty() ? Ended::OldOnesKept : Ended::NewOnesGone);
         else if (cutOff) how = std::max(how, Ended::OldOnesKept);
+    const auto until = Clock::now() + std::chrono::milliseconds(kWaitAtEnd);
+    const auto left = [&] { return (int)std::max<long long>(0, std::chrono::duration_cast<std::chrono::milliseconds>(until - Clock::now()).count()); };
     for (const fs::path& file : written)
     {
-        Finish(file, false);
+        FinishIn(file, false, left());
         const Entry* entry = Find(file);
         if (!entry) continue;
         // (whole, but the old one can't be replaced: kept beside it for the next start)
         SaveFileOptions options;
         options.keep = true;
-        if (std::string why; !SaveFile_Commit(entry->work, file, &why, options))
+        options.wait_ms = left();
+        if (std::string one; !SaveFile_Commit(entry->work, file, &one, options))      // (it says whether the new one is kept)
         {
-            LOG_WARN("A new save: {}", why);
+            why += NameOf(file) + ": " + one + ". ";
             how = Ended::NotSaved;
         }
     }
@@ -427,17 +469,19 @@ uint64_t LargestFile()
     return UINT64_MAX;
 }
 
-void Changed() { s_lastChange = Clock::now().time_since_epoch().count(); }
+void Changed() { s_lastChange = Now().time_since_epoch().count(); }
 Clock::time_point LastChange() { return Clock::time_point(Clock::duration(s_lastChange.load())); }
 
 void Paused(bool held)
 {
-    const Clock::rep now = Clock::now().time_since_epoch().count();
-    if (held)
+    std::lock_guard lock(s_clock);
+    const bool already = s_heldSince != Clock::time_point{};
+    if (held == already) return;
+    if (held) s_heldSince = Clock::now();
+    else
     {
-        Clock::rep none = 0;
-        s_heldSince.compare_exchange_strong(none, now);
+        s_paused += Clock::now() - s_heldSince;
+        s_heldSince = {};
     }
-    else if (const Clock::rep since = s_heldSince.exchange(0)) s_lastChange.fetch_add(now - since);     // (no time has passed for the game)
 }
 }

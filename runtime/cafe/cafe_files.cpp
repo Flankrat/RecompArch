@@ -38,7 +38,7 @@ struct OpenFile
     bool emptied = false, changed = false;      // opened as a new file; written to since it was last whole
     bool failed = false;                        // not all of it could be written
     bool unplaced = false;                      // written to since its content last took the save's place (cafe_unfinished.h)
-    std::chrono::steady_clock::time_point wrote{};      // when that was last
+    std::chrono::steady_clock::time_point first{}, wrote{};      // when that was for the first time (without a longer rest since), and last; the game's time
     uint64 position = 0;
     std::vector<fs::path> entries;              // of a folder; position counts them
     bool isFolder = false;
@@ -201,27 +201,51 @@ void PutInPlace(const fs::path& path)
     for (OpenFile& other : s_open)
         if (other.used && other.changed && SamePath(other.path, path)) (placed ? other.emptied : other.unplaced) = !placed;
 }
-// A file that a game changes and keeps open: it takes its place every few seconds, counted from the last time. One that
-// is written anew is half until it is closed; but a game may never close it. So it counts as one that stays open after a
-// longer time than writing a save takes, unless it is still shorter than the old one.
+// A file that a game changes and keeps open takes its place too, but not in the middle of a save: when it has rested for a
+// moment, or, if it never rests, some seconds after the first write. One that is written anew is half until it is closed;
+// but a game may never close it. So it counts as one that stays open after a much longer time, above all when there is an
+// older one, and never while it is shorter than that.
+constexpr std::chrono::seconds kRest{ 1 }, kNoRest{ 5 }, kRestAnew{ 8 }, kRestOverOld{ 30 };
 void PlaceOpenOnes()
 {
-    constexpr std::chrono::seconds kEach{ 5 }, kAnew{ 8 };
+    const auto now = unfinished::Now();
     for (const OpenFile& open : s_open)
-        if (open.used && open.unplaced && !open.failed && unfinished::Due(open.path, open.emptied ? kAnew : kEach))
+        if (open.used && open.unplaced && !open.failed && unfinished::Due(open.path, std::chrono::seconds(1)))      // (that long after it couldn't, too)
         {
+            auto first = open.first, last = open.wrote;
+            bool anew = false;
+            for (const OpenFile& other : s_open)
+                if (other.used && other.unplaced && SamePath(other.path, open.path))
+                {
+                    first = std::min(first, other.first);
+                    last = std::max(last, other.wrote);
+                    anew |= other.emptied;
+                }
             std::error_code e;
-            if (!open.emptied || !fs::exists(open.path, e) || unfinished::IsGone(open.path) || SizeOf(open.content) >= SizeOf(open.path)) PutInPlace(open.path);
+            const bool overOld = anew && fs::exists(open.path, e) && !unfinished::IsGone(open.path);
+            if (now - last < (overOld ? kRestOverOld : anew ? kRestAnew : kRest) && now - first < (anew ? kRestOverOld : kNoRest)) continue;
+            if (!overOld || SizeOf(open.content) >= SizeOf(open.path)) PutInPlace(open.path);
         }
+}
+void Wrote(OpenFile& open)
+{
+    const auto now = unfinished::Now();
+    if (!open.unplaced || now - open.wrote >= kNoRest) open.first = now;
+    open.unplaced = true;
+    open.wrote = now;
 }
 void Tidy()
 {
     PlaceOpenOnes();
     unfinished::Settle();
+    if (const std::string trouble = unfinished::Trouble(); !trouble.empty()) TellPlayer("A save could not be put in its place yet", trouble);
 }
 void WriteFailed(OpenFile* open)
 {
-    if (open) open->failed = true;
+    // (the file is not whole now, whichever of its handles is closed last)
+    if (open)
+        for (OpenFile& other : s_open)
+            if (other.used && !other.isFolder && SamePath(other.path, open->path)) other.failed = true;
     if (s_toldFailure) return;
     s_toldFailure = true;
     TellPlayer("The game could not save", "The disk may be full, or RecompArch may not write to the folder of saves (" + s_save + ").");
@@ -409,9 +433,7 @@ FSA_RESULT Do(Request& r, Client& client)
         OpenFile* open = file(r.request.cmdFlushFile.fileHandle);
         if (!open) return FSA_RESULT::INVALID_FILE_HANDLE;
         if (fflush(open->file)) { WriteFailed(open); return FSA_RESULT::FATAL_ERROR; }
-        // (one that is written anew is whole when it is closed; and a game that flushes after each little write isn't made to
-        // wait for a copy each time: PlaceOpenOnes does the rest)
-        if (open->unplaced && !open->emptied && !open->failed && unfinished::Due(open->path, std::chrono::seconds(1))) PutInPlace(open->path);
+        // (that isn't the end of a save: many games flush after each piece. PlaceOpenOnes does the rest)
         return FSA_RESULT::OK;
     }
     case Operation::SETPOS:
@@ -451,8 +473,7 @@ FSA_RESULT Do(Request& r, Client& client)
         fflush(open->file);
         if (const FSA_RESULT result = Changing(*open); result != FSA_RESULT::OK) return result;
         fs::resize_file(open->content, open->position, e);
-        open->unplaced = true;
-        open->wrote = std::chrono::steady_clock::now();
+        Wrote(*open);
         return FromSystem(e);
     }
     case Operation::APPENDFILE:      // (room set aside for later writes: nothing to do on a PC)
@@ -546,8 +567,7 @@ FSA_RESULT Transfer(Request& r, std::vector<uint8>& bytes, bool writes)
     open->position += done;
     if (writes)
     {
-        open->unplaced = true;
-        open->wrote = std::chrono::steady_clock::now();
+        Wrote(*open);
         const bool flushed = !fflush(open->file);
         if (!flushed || done < bytes.size()) WriteFailed(open);
         if (!flushed) return FSA_RESULT::FATAL_ERROR;
@@ -606,7 +626,7 @@ void ResetFiles(bool cutOff)
             // (one that is changed and kept open takes its place a last time, unless the game was at it this moment)
             const bool half = std::any_of(s_open.begin(), s_open.end(), [&](const OpenFile& other) {
                 return other.used && other.changed && SamePath(other.path, open.path) &&
-                       (other.failed || other.emptied || (other.unplaced && std::chrono::steady_clock::now() - other.wrote < std::chrono::seconds(1)));
+                       (other.failed || other.emptied || (other.unplaced && unfinished::Now() - other.wrote < kRest));
             });
             if (!half) whole.push_back(open.path);
         }
@@ -620,8 +640,8 @@ void ResetFiles(bool cutOff)
         }
     for (const fs::path& path : whole) unfinished::Finish(path, false);
     using enum unfinished::Ended;
-    if (const unfinished::Ended how = unfinished::End(cutOff); how == NotSaved)
-        TellPlayer("A new save could not take the old one's place", "Another program may have the old save open. The new one is kept beside it and is used when the game is started next.");
+    std::string why;
+    if (const unfinished::Ended how = unfinished::End(cutOff, why); how == NotSaved) TellPlayer("A new save could not take the old one's place", why);
     else if (how != Whole)
         TellPlayer("The last save does not count", std::string("The game was ended while it was still saving. ") +
                    (how == OldOnesKept ? "The save from before that was kept." : "What it had begun to write is removed; there was no save of that name before."));
