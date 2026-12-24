@@ -982,6 +982,30 @@ class FamilyTest(unittest.TestCase):
                     self.assertTrue(any('all of it' in line for line in lines), lines)
                     self.assertEqual(seen, [WHOLE] if before is None else [WHOLE, before, whole])     # (one begun anew waits for half a minute)
 
+    def test_stopped_in_a_save_with_many_short_rests(self):
+        # each rest is short, all of them together are longer than Stop waits; anew, removed first, and with a reader beside it
+        rests = [step for _ in range(80) for step in (('sleep', 0.05),)]
+        for name, begin in (('anew', [('open', 'save.sav')]), ('removed', [('remove', 'save.sav'), ('open', 'save.sav')]), ('read too', [('open', 'save.sav'), ('look', 'save.sav')])):
+            with self.subTest(name=name):
+                saves = self.start_with()
+                image = self.steps_game('short rests ' + name, [*begin, ('write', 'longer'), ('say', 'half saved'), *rests, ('write', 'longer'), ('close',), ('say', 'saved'), ('for ever',)])
+                status, lines = self.play('--seconds=1', image=image)
+                self.assertTrue(any('half saved' in line for line in lines), lines)
+                self.assertFalse(any(line.endswith('saved 0') and 'half' not in line for line in lines), lines)
+                self.assertEqual(self.saved(saves), WHOLE, lines)
+                self.assertEqual(os.listdir(saves), ['save.sav'])
+                self.assertRegex(''.join(line for line in lines if line.startswith('[notice]')), 'The save from before that was kept')
+
+    def test_stopped_between_removing_a_save_and_writing_it_anew(self):
+        saves = self.start_with([('open', 'save.sav'), ('write', 'whole'), ('close',), ('open', 'other.sav'), ('write', 'part'), ('close',), ('exit',)])
+        # (the quiet time is over long before the end: but another file in the same folder is still being written)
+        image = self.steps_game('between', [('remove', 'save.sav'), ('open', 'other.sav'), ('write', 'longer'), ('say', 'removed'), *[('sleep', 0.05)] * 80, ('close',), ('for ever',)])
+        for quiet in ('10000', '300'):
+            with self.subTest(quiet=quiet):
+                status, lines = self.play('--seconds=2', image=image, RECOMP_TEST_QUIET=quiet)
+                self.assertTrue(any('removed' in line for line in lines), lines)
+                self.assertEqual((self.saved(saves), self.saved(saves, 'other.sav')), (WHOLE, PART), lines)
+
     def test_a_pause_is_no_rest(self):
         saves = self.start_with()
         image = self.steps_game('paused in a save', [('sleep', 1), ('edit', 'save.sav'), ('write', 'part'), ('sleep', 0.8), ('write', 'part'), ('sleep', 0.8), ('write', 'part'), ('close',), ('say', 'closed'), ('for ever',)])

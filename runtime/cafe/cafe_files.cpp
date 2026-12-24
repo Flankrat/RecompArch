@@ -224,7 +224,7 @@ void PlaceOpenOnes()
             std::error_code e;
             const bool overOld = anew && fs::exists(open.path, e) && !unfinished::IsGone(open.path);
             if (now - last < (overOld ? kRestOverOld : anew ? kRestAnew : kRest) && now - first < (anew ? kRestOverOld : kNoRest)) continue;
-            if (!overOld || SizeOf(open.content) >= SizeOf(open.path)) PutInPlace(open.path);
+            if (!overOld || (!unfinished::IsStopping() && SizeOf(open.content) >= SizeOf(open.path))) PutInPlace(open.path);
         }
 }
 void Wrote(OpenFile& open)

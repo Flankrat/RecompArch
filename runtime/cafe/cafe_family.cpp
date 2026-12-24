@@ -311,6 +311,7 @@ int StopNow(RaGame* game)
         game->stopping = true;
         if (!game->running || game->over) return RA_OK;
     }
+    cafe::unfinished::Stopping();
     cafe::unfinished::Paused(false);
     cafe::HoldThreads(false);
     cafe::AskToLeave();

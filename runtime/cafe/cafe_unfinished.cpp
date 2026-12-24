@@ -53,6 +53,7 @@ using Files = std::map<fs::path, Entry, FoldLess>;
 std::vector<fs::path> s_folders;
 Files s_files;                           // being written, or removed; folders only as removed
 std::atomic<Clock::duration::rep> s_lastChange{ 0 };
+std::atomic<bool> s_stopping{ false };
 std::mutex s_clock;                      // for the next two
 Clock::time_point s_heldSince{};         // 0: not paused
 Clock::duration s_paused{};              // so long in all
@@ -172,6 +173,7 @@ std::string Begin(const std::vector<fs::path>& folders)
         if (!folder.empty()) s_folders.push_back(folder.has_filename() ? folder : folder.parent_path());
     s_files.clear();
     s_lastChange = 0;
+    s_stopping = false;
     {
         std::lock_guard lock(s_clock);
         s_heldSince = {};
@@ -472,6 +474,8 @@ uint64_t LargestFile()
 void Changed() { s_lastChange = Now().time_since_epoch().count(); }
 Clock::time_point LastChange() { return Clock::time_point(Clock::duration(s_lastChange.load())); }
 
+void Stopping() { s_stopping = true; }
+bool IsStopping() { return s_stopping; }
 void Paused(bool held)
 {
     std::lock_guard lock(s_clock);

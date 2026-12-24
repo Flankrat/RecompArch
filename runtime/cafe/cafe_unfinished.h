@@ -59,6 +59,8 @@ uint64_t LargestFile();                               // that the disk has room 
 // The game's time: it stands still while the game is paused, and goes on from there. From any thread
 std::chrono::steady_clock::time_point Now();
 void Paused(bool held);
+void Stopping();                                      // the player ends the game: what is only begun stays so, however long it rests; until Begin; from any thread
+bool IsStopping();
 void Changed();                                       // the game is saving at this moment
 std::chrono::steady_clock::time_point LastChange();   // when it last did, in that time; from any thread
 }
