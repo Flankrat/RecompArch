@@ -215,10 +215,21 @@ void GX_NoteWptrRead(uint32_t) {}
 void GX_CatchUpToBreakpoint() {}
 void DI_Init() {}
 void GX_Init() {}
-bool Render_PresentsAtVI() { return false; }
+// the XFB each field shows (hw/vi.cpp OutputField), recorded while s_showAtVI is on
+static bool s_showAtVI = false;
+struct ShownField
+{
+    uint32_t addr, w, stride, h, screen;
+    bool operator==(const ShownField&) const = default;
+};
+static std::vector<ShownField> s_shownFields;
+bool Render_PresentsAtVI() { return s_showAtVI; }
 bool Render_LateXfbOutput() { return false; }
 void Render_PresentRamXFB(uint32_t, uint32_t, uint32_t) {}
-void Render_PresentVIXFB(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) {}
+void Render_PresentVIXFB(uint32_t addr, uint32_t w, uint32_t stride, uint32_t h, uint32_t screen)
+{
+    s_shownFields.push_back({ addr, w, stride, h, screen });
+}
 void Achievements_OnFrame() {}
 void FifoRec_OnFrame() {}
 void Gecko_RunFrame() {}
@@ -1003,15 +1014,16 @@ static void TestVi()
     VI_Write16(0x1C, 0x9000);
     CHECK(!(VI_Read16(0x1C) & 0x1000));
     CHECK(VI_GetXFBAddrTop() == 0x0100);
-    // the bottom field's address follows the top's POFF, whatever its own bit says: Brawl's
-    // registers (POFF in the top one only) are 10000800 for both fields
+    // the bottom field's address follows the top's POFF, whatever its own bit says (Brawl sets
+    // it in the top one only)
     VIWrite32(0x1C, 0x10800040);
-    VIWrite32(0x24, 0x00800040);
+    VIWrite32(0x24, 0x00804B40);
     CHECK(VI_GetXFBAddrTop() == 0x10000800);
-    CHECK(VI_GetXFBAddrBottom() == 0x10000800);
+    CHECK(VI_GetXFBAddrBottom() == 0x10096800);
     VIWrite32(0x1C, 0x00002000);
-    VIWrite32(0x24, 0x10002000);
-    CHECK(VI_GetXFBAddrBottom() == 0x2000);
+    VIWrite32(0x24, 0x10003000);
+    CHECK(VI_GetXFBAddrTop() == 0x2000);
+    CHECK(VI_GetXFBAddrBottom() == 0x3000);
     // each CLRPOFF bit alone clears it: bit 13, then bit 14 (written with POFF itself set)
     VI_Write16(0x1C, 0x3000);
     CHECK(!(VI_Read16(0x1C) & 0x1000));
@@ -1069,6 +1081,31 @@ static void TestVi()
     // back to NTSC
     VIWrite32(0x10, (2u << 16) | 25);
     VI_Write16(0x06, 429);
+    // which XFB each field shows: the odd one (the frame's start) the top address, the even one
+    // the bottom's. 640 x 240, a line of 1280 bytes: STD and WPL 40, in 32 bytes and 16 pixels
+    VIWrite32(0x1C, 0x10800040);
+    VIWrite32(0x24, 0x00804B40);
+    VI_Write16(0x48, (40 << 8) | 40);
+    VI_Write16(0x06, 429);   // (restart at half-line 0)
+    s_shownFields.clear();
+    s_showAtVI = true;
+    RunFor(1050 * 1287 + 2);
+    const std::vector<ShownField> apart = { { 0x10096800, 640, 1280, 240, 480 }, { 0x10000800, 640, 1280, 240, 480 } };
+    CHECK(s_shownFields == apart);
+    // both fields in one XFB, the bottom's lines one further down (STD twice WPL): each field
+    // shows the whole picture from its first line
+    VIWrite32(0x24, 0x00800068);   // 10000800 + 1280
+    VI_Write16(0x48, (40 << 8) | 80);
+    VI_Write16(0x06, 429);
+    s_shownFields.clear();
+    RunFor(1050 * 1287 + 2);
+    const std::vector<ShownField> together(2, ShownField{ 0x10000800, 640, 1280, 480, 480 });
+    CHECK(s_shownFields == together);
+    s_showAtVI = false;
+    VI_Write16(0x48, 0);
+    VIWrite32(0x1C, 0x00002000);   // (CLRPOFF: the flag off again)
+    VIWrite32(0x1C, 0);
+    VIWrite32(0x24, 0);
 }
 
 // ================================================================== EXI

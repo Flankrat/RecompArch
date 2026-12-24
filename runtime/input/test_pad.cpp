@@ -173,3 +173,46 @@ bool TestPad_Read(int port, XboxPadState& s)
     }
     return true;
 }
+
+bool TestPointer_Scripted()
+{
+    static const char* path = std::getenv("RECOMP_TEST_POINTER_SCRIPT");
+    return path && *path;
+}
+
+bool TestPointer_Read(float& x, float& y, uint32_t& buttons)
+{
+    struct Step
+    {
+        long long ms;
+        bool there;
+        float x, y;
+        unsigned buttons;
+    };
+    static const std::vector<Step> steps = [] {
+        std::vector<Step> v;
+        const char* path = std::getenv("RECOMP_TEST_POINTER_SCRIPT");
+        if (FILE* f = std::fopen(path, "r"))
+        {
+            char line[256];
+            while (std::fgets(line, sizeof(line), f))
+            {
+                Step s{};
+                if (line[0] == '#') continue;
+                const int n = std::sscanf(line, "%lld %f %f %u", &s.ms, &s.x, &s.y, &s.buttons);
+                s.there = n == 4;
+                if (s.there || (n == 1 && std::strchr(line, '-'))) v.push_back(s);
+            }
+            std::fclose(f);
+        }
+        LOG_INFO("test pointer script {}: {} steps", path, v.size());
+        return v;
+    }();
+    const long long now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - Start()).count();
+    const Step* at = nullptr;
+    for (const Step& s : steps)
+        if (s.ms <= now) at = &s;
+    if (!at || !at->there) return false;
+    x = at->x, y = at->y, buttons = at->buttons;
+    return true;
+}

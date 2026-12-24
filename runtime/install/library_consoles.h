@@ -26,6 +26,13 @@ struct LibraryConsole
     bool needsKey = false;                  // as in ConsoleInfo (consoles.h)
     PlayerKey key = PlayerKey::Wii;
     const char* covers = "";
+    // Whether rom.instead knows its files by their first bytes alone, whatever they are called. Not for a mark that other
+    // consoles' files have too (every CD image begins with the same twelve bytes)
+    bool insteadAnywhere = false;
+    // Endings its games are also handed round with but can't be taken from (".cdi .gdi"), and what the player is told
+    // about such a file, once nothing else could open it (Rom_Instead): a sentence without its full stop. "": none
+    const char* otherFiles = "";
+    const char* otherFilesSay = "";
 };
 
 // This program's library consoles, hidden ones (RomConsole::unfinished) too; nullptr past the last one

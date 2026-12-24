@@ -546,15 +546,15 @@ void GbaSettings()
 // its own mapping (Configure). Shown when the build has such games.
 void XboxSection()
 {
-    // (the PlayStation, the NES and the DS only while the hub shows them: an unfinished console is left out, rom_games.h
+    // (the PlayStation, the NES, the SNES and the DS only while the hub shows them: an unfinished console is left out, rom_games.h
     // RomConsole_At; their pads are read through the same Xbox profiles)
     static const auto shown = [](const char* id, bool built) {
         for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
             if (!std::strcmp(c->console, id)) return built;
         return false;
     };
-    static const bool playStation = shown("ps1", AppInfo::kHasPlayStation), nes = shown("nes", AppInfo::kHasNes),
-                      nds = shown("nds", AppInfo::kHasNds);
+    static const bool playStation = shown("ps1", AppInfo::kHasPlayStation), virtualBoy = shown("vb", AppInfo::kHasVirtualBoy), nes = shown("nes", AppInfo::kHasNes),
+                      nds = shown("nds", AppInfo::kHasNds), snes = shown("snes", AppInfo::kHasSnes);
     // (and the consoles whose family is a library beside the program: install/library_consoles.h)
     static const std::vector<std::string> library = [] {
         std::vector<std::string> v;
@@ -565,15 +565,18 @@ void XboxSection()
     static const bool any = [] {
         for (size_t i = 0; i < kGameCount; i++)
             if (Game_IsExternal(kGames[i])) return true;
-        return AppInfo::kHasGameBoy || AppInfo::kHasGenesis || playStation || nes || nds || !library.empty();
+        return AppInfo::kHasGameBoy || AppInfo::kHasGba || AppInfo::kHasGenesis || virtualBoy || playStation || nes || snes || nds || !library.empty();
     }();
     if (!any) return;
     // the heading names the small consoles that are shown: "Xbox 360, Xbox, Game Boy, NES, Genesis and PlayStation games"
     static const std::string heading = [] {
         std::vector<std::string> names = { "Xbox 360", "Xbox" };
         if (AppInfo::kHasGameBoy) names.push_back("Game Boy");
+        if (AppInfo::kHasGba) names.push_back("Game Boy Advance");
         if (nes) names.push_back("NES");
+        if (snes) names.push_back("SNES");
         if (AppInfo::kHasGenesis) names.push_back("Genesis");
+        if (virtualBoy) names.push_back("Virtual Boy");
         if (playStation) names.push_back("PlayStation");
         if (nds) names.push_back("Nintendo DS");
         names.insert(names.end(), library.begin(), library.end());

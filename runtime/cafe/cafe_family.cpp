@@ -219,6 +219,7 @@ int Pause(RaGame* game, int paused)
 {
     game->paused = paused != 0;
     cafe::unfinished::Paused(paused != 0);      // (a removed save isn't forgotten while the game stands still)
+    if (!paused) cafe::ForgetPad();             // (what was pressed in the pause was for the program's menu)
     cafe::HoldThreads(paused != 0);
     return RA_OK;
 }
