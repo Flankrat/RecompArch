@@ -75,7 +75,16 @@ else()
 endif()
 
 add_library(recomp_psp_base STATIC ${PSP_SOURCES} ${PSP_LIBRARIES} absent.cpp gpu_choice.cpp psp_base.cpp save_files.cpp
-    vector_math.cpp ../../runtime/psp/vfpu_math.cpp)
+    vector_math.cpp ../../runtime/psp/vfpu_math.cpp audiocodec.cpp audiocodec_hle.cpp)
+# sceAudiocodec's AAC frames (our audiocodec.cpp) need a decoder this family doesn't carry: with this option the system's
+# libavcodec (FFmpeg, LGPL) is used if found. Off by default, so packages don't change; AAC is then refused politely.
+option(RECOMP_PSP_SYSTEM_AAC "sceAudiocodec: decode AAC with the system's libavcodec" OFF)
+if(RECOMP_PSP_SYSTEM_AAC)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(PSP_LIBAVCODEC REQUIRED IMPORTED_TARGET libavcodec libavutil)
+    set_source_files_properties(audiocodec.cpp PROPERTIES COMPILE_DEFINITIONS RECOMP_PSP_SYSTEM_AAC)
+    target_link_libraries(recomp_psp_base PUBLIC PkgConfig::PSP_LIBAVCODEC)
+endif()
 set_source_files_properties(vector_math.cpp ../../runtime/psp/vfpu_math.cpp PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_CURRENT_SOURCE_DIR}/../../runtime)
 # (first our stand-ins, so that they are found before PPSSPP's folders)
 target_include_directories(recomp_psp_base PRIVATE absent absent/Core/HLE ${PPSSPP_DIR} ${PPSSPP_DIR}/Common ${PPSSPP_DIR}/ext ${PPSSPP_DIR}/ext/native
@@ -104,6 +113,42 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
     target_compile_options(recomp_psp_base PRIVATE -msse4.1)
 endif()
 
+# ---- encrypted saves with the player's key file (save_keys.h): RecompArch's own copy of PPSSPP's save cipher with every
+# key removed (runtime/install/psp_save_crypt.h, cmake/psp_decrypt.cmake). Its own library, so that none of PPSSPP's
+# include folders above can shadow the headers of that copy. With RECOMP_PLAYER_KEYS=OFF the glue is built without it
+# and saves stay plain.
+if(NOT DEFINED RECOMP_PLAYER_KEYS)
+    option(RECOMP_PLAYER_KEYS "Read encrypted games and saves with key files the player supplies" ON)
+endif()
+set(PSP_RA ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+if(WIN32)
+    set(PSP_SHA1 ${PSP_RA}/runtime/platform/win32/sha1.cpp)
+else()
+    set(PSP_SHA1 ${PSP_RA}/runtime/platform/linux/sha1.cpp)
+endif()
+add_library(recomp_psp_savekeys STATIC save_keys.cpp ${PSP_RA}/runtime/install/psp_save_crypt.cpp
+    ${PSP_RA}/runtime/install/psp_plain.cpp ${PSP_RA}/runtime/install/player_key_named.cpp
+    ${PSP_RA}/runtime/install/player_key.cpp)
+target_include_directories(recomp_psp_savekeys PRIVATE ${PSP_RA}/runtime/install ${PSP_RA}/runtime)
+if(RECOMP_PLAYER_KEYS)
+    include(${PSP_RA}/cmake/psp_decrypt.cmake)
+    # (the decryption's SHA-1 goes to the program's own, runtime/platform: its own library, linked after it)
+    add_library(recomp_psp_sha1 STATIC ${PSP_SHA1})
+    target_include_directories(recomp_psp_sha1 PRIVATE ${PSP_RA}/runtime)
+    target_link_libraries(recomp_psp_savekeys PRIVATE recomp_psp_decrypt recomp_psp_sha1)
+else()
+    target_compile_definitions(recomp_psp_savekeys PRIVATE RECOMP_PLAYER_KEYS=0)
+endif()
+if(WIN32)
+    target_compile_definitions(recomp_psp_savekeys PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    target_link_libraries(recomp_psp_savekeys PRIVATE bcrypt)
+    if(TARGET recomp_psp_sha1)
+        target_compile_definitions(recomp_psp_sha1 PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+        target_link_libraries(recomp_psp_sha1 PRIVATE bcrypt)
+    endif()
+endif()
+target_link_libraries(recomp_psp_base PUBLIC recomp_psp_savekeys)
+
 add_executable(psp_play psp_play.c)
 target_link_libraries(psp_play PRIVATE recomp_psp_base)
 set_target_properties(psp_play PROPERTIES LINKER_LANGUAGE CXX)
@@ -112,6 +157,11 @@ set_target_properties(psp_play PROPERTIES LINKER_LANGUAGE CXX)
 add_executable(psp_atrac_test atrac_test.cpp)
 target_include_directories(psp_atrac_test PRIVATE absent absent/Core/HLE ${PPSSPP_DIR} ${PPSSPP_DIR}/Common ${PPSSPP_DIR}/ext)
 target_link_libraries(psp_atrac_test PRIVATE recomp_psp_base)
+
+# sceAudiocodec (our clean-room unit A) with a pretend console memory (tools/psp/audiocodec_check.sh)
+add_executable(psp_audiocodec_test audiocodec_test.cpp)
+target_include_directories(psp_audiocodec_test PRIVATE absent absent/Core/HLE ${PPSSPP_DIR} ${PPSSPP_DIR}/Common ${PPSSPP_DIR}/ext)
+target_link_libraries(psp_audiocodec_test PRIVATE recomp_psp_base)
 
 # The ATRAC bit rate (our own, atrac_bitrate.h): every frame size against a second calculation; FFmpeg comparison in
 # tools/psp/atrac_bitrate_check.sh. Needs nothing of PPSSPP.

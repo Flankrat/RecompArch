@@ -36,7 +36,9 @@ extern "C" {
 
 namespace {
 const char* const kVault[] = {"psp_kirk_vault_38", "psp_kirk_vault_39", "psp_kirk_vault_3a", "psp_kirk_vault_63"};
-const int kVaultSeed[] = {0x38, 0x39, 0x3A, 0x63};
+#if RECOMP_PLAYER_KEYS
+const int kVaultSeed[] = {0x38, 0x39, 0x3A, 0x63};   // the KIRK row each kVault name is (only the decryption uses it)
+#endif
 
 void Wipe(void* p, size_t n) { volatile uint8_t* b = (volatile uint8_t*)p; while (n--) *b++ = 0; }
 void Put32(uint8_t* b, int at, uint32_t v) { b[at] = (uint8_t)v; b[at + 1] = (uint8_t)(v >> 8); b[at + 2] = (uint8_t)(v >> 16); b[at + 3] = (uint8_t)(v >> 24); }
@@ -394,7 +396,10 @@ PspNpdrm PspPgd_Decrypt(const PspBytes& in, const uint8_t key[16], int seed, int
 }
 
 // ---- DRM.java: the licence file and act.dat
-static const size_t kRifSize = 0x98, kActSize = 0x1038;
+static const size_t kRifSize = 0x98;
+#if RECOMP_PLAYER_KEYS
+static const size_t kActSize = 0x1038;   // (act.dat is only opened in builds with the player's keys)
+#endif
 
 PspNpdrm PspDrm_KeyFromRif(const PspBytes& rif, const PspBytes& actdat, const NamedKeys& keys, uint8_t out[16],
                            std::vector<std::string>& missing)

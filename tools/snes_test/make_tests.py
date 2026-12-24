@@ -68,6 +68,21 @@ def superfx_recipes():
         yield 512 * (n % 2), size, 0x7FC0, sorted(f.items())
 
 
+SA1_CARTRIDGES = 22                                  # the last six are 1.5 and 3 MB, two chips each
+
+
+def sa1_recipes():
+    """SA-1 cartridges (map byte 23; kinds 33 to 36): sizes and BW-RAM sizes vary. Their own random numbers, as above."""
+    rng = random.Random(78)
+    for n in range(SA1_CARTRIDGES):
+        size = rng.choice((0x80000, 0x100000, 0x200000, 0x400000, 0x8000)) if n < 16 else (0x180000, 0x300000)[n % 2]
+        f = {k: 0x41 for k in range(21)}
+        f.update({0x15: 0x23, 0x16: rng.choice((0x33, 0x34, 0x35, 0x36)), 0x17: 9, 0x18: rng.randrange(9), 0x19: 1, 0x1A: 0x33,
+                  0x1B: 0, 0x3C: 0, 0x3D: 0x80, -0x7FC0: 0x78})
+        f.update({0x1C: 0xFF, 0x1D: 0xFF, 0x1E: 0, 0x1F: 0})
+        yield 512 * (n % 2), size, 0x7FC0, sorted(f.items())
+
+
 LIKED, PLAIN = 0x78, 0xEA                            # a first instruction that counts for a header, one that says nothing
 
 
@@ -128,8 +143,8 @@ def main():
     rng = random.Random(a.seed)
     out, table, good = ["/* Made by tools/snes_test/make_tests.py */"], [], 0
     made = [*recipes(rng), *contest_recipes()]
-    many = set(range(72)) | set(range(len(made), len(made) + 24))           # the random ones and the Super FX ones: 200 places
-    for n, (skip, size, at, fields) in enumerate([*made, *superfx_recipes()]):
+    many = set(range(72)) | set(range(len(made), len(made) + 24 + SA1_CARTRIDGES))      # the random ones, the Super FX and SA-1 ones: 200 places
+    for n, (skip, size, at, fields) in enumerate([*made, *superfx_recipes(), *sa1_recipes()]):
         cart = cartridge.read(make(skip, size, at, fields))
         out.append("static const int f%d[] = {%s};" % (n, ", ".join("%d, %d" % f for f in fields)))
         places = []

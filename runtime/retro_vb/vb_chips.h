@@ -157,6 +157,9 @@ struct Console
    const V810Block *blocks; /* recompiled code, by address */
    uint32 block_count;
    Counts counts;
+   void (*missed)(void *user, uint32 addr); /* who wants to know about code that isn't compiled */
+   void *missed_user;
+   uint32 missed_next; /* where the missed code last noted goes on by itself: no news; 1: nowhere */
 };
 
 /* vb_console.cpp */

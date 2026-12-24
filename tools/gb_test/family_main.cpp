@@ -7,6 +7,7 @@
 #include "gameboy/gb_console.h"
 #include "gameboy/gb_family.h"
 #include "retro/retro_family.h"
+#include "../test_harness/run_folder.h"
 
 #include <algorithm>
 #include <chrono>
@@ -21,6 +22,9 @@
 #include <string>
 #include <thread>
 #include <vector>
+#ifdef __linux__
+#include <dlfcn.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -226,6 +230,16 @@ void Fast(bool on)
     setenv("RECOMP_RETRO_FAST", on ? "1" : "0", 1);
 #endif
 }
+// a save write that fails on purpose at one step ("close", "rename", or "rename+back": the last rename and putting the old save
+// back; "" for none): retro_family.cpp WriteFile()
+void Fault(const char* step)
+{
+#ifdef _WIN32
+    _putenv_s("RECOMP_RETRO_SAVE_FAULT", step);
+#else
+    setenv("RECOMP_RETRO_SAVE_FAULT", step, 1);
+#endif
+}
 
 uint64_t Pictures()
 {
@@ -242,8 +256,7 @@ bool WaitPictures(uint64_t more)
 void Family()
 {
     // (a folder with letters no single Windows code page has, as in a player's name)
-    const fs::path root = fs::temp_directory_path() / u8"recomparch_gb_family_test_é_ñ_ポ";
-    fs::remove_all(root);
+    const fs::path root = NewRunFolder(u8"recomparch_gb_family_test_é_ñ_ポ");
     s_hub.game = root / "Counter";
     const fs::path install = s_hub.game / "game" / "GB00000000", save = s_hub.game / "saves" / "Counter.sav";
     Write(install / kRetroGameFile, CounterGame());
@@ -416,6 +429,131 @@ void Family()
         if (e.path() != often) beside += Read(e.path())[0] == 9;
     Check(beside == 1 && Read(often)[0] == 11, "without a backup the old save is kept beside the new one, once");
     Check(s_hub.log.find("No backup") != std::string::npos, "and that is said");
+    // ...and the program ended just between moving the old save away and putting the new one in its place
+    fs::remove_all(kept);
+    const auto beside_it = [&](const char* more) { fs::path p = often; return p += more; };
+    fs::rename(often, beside_it(".before_20990101_000000"));
+    Write(beside_it(".before_20990101_000000.new"), { 77 });
+    s_hub.log.clear();
+    play();
+    Check(Read(often)[0] == 13 && s_hub.log.find("was cut off") != std::string::npos, "a write cut off between its two steps: the old save goes on");
+    Check(!fs::exists(beside_it(".before_20990101_000000")) && !fs::exists(beside_it(".before_20990101_000000.new")), "and nothing of it is left");
+    const auto news = [&] {   // the .new files beside the save
+        int n = 0;
+        for (const auto& e : fs::directory_iterator(often.parent_path())) n += e.path().extension() == ".new";
+        return n;
+    };
+    // a write that fails (a full disk: the close fails, or the last rename) leaves the save as it was and no .new behind; with and
+    // without a backup (without one, the old save is moved aside first and must come back)
+    for (const bool backup : { true, false })
+        for (const char* step : { "close", "rename" })
+        {
+            fs::remove_all(kept);
+            if (!backup) Write(kept, { 1 });   // (a file where the backups' folder should be)
+            const std::vector<uint8_t> before = Read(often);
+            int files = 0;
+            for (const auto& e : fs::directory_iterator(often.parent_path())) files++, (void)e;
+            Fault(step);
+            s_hub.log.clear();
+            play();
+            Fault("");
+            int now = 0;
+            for (const auto& e : fs::directory_iterator(often.parent_path())) now++, (void)e;
+            Check(Read(often) == before && news() == 0 && now == files,
+                  std::strcmp(step, "close") ? "a failed last rename: the save as it was, nothing new beside it"
+                                             : "a failed close: the save as it was, nothing new beside it");
+            Check(s_hub.log.find("couldn't be written") != std::string::npos, "and that is said");
+        }
+    const std::vector<fs::path> keptBefore = [&] {   // old saves kept on purpose by the tests above: not counted below
+        std::vector<fs::path> o;
+        for (const auto& e : fs::directory_iterator(often.parent_path())) o.push_back(e.path());
+        return o;
+    }();
+    const auto olds = [&] {   // the old saves kept beside the save (<save>.before_<time>, not their .new) since then
+        std::vector<fs::path> o;
+        for (const auto& e : fs::directory_iterator(often.parent_path()))
+            if (Utf8(e.path().filename()).find(".before_") != std::string::npos && e.path().extension() != ".new" &&
+                std::find(keptBefore.begin(), keptBefore.end(), e.path()) == keptBefore.end())
+                o.push_back(e.path());
+        return o;
+    };
+    // the last rename fails and so does moving the old save back (no backup, so the old save had been moved aside): there is no save
+    // under its name, so the pair stays whole, and the next start puts the old save back, instead of reading it as a deleted save
+    {
+        fs::remove_all(kept);
+        Write(kept, { 1 });   // (a file where the backups' folder should be)
+        const std::vector<uint8_t> before = Read(often);
+        Fault("rename+back");
+        s_hub.log.clear();
+        play();
+        Fault("");
+        const std::vector<fs::path> o = olds();
+        fs::path pair = o.empty() ? fs::path() : o[0];
+        pair += ".new";
+        Check(!fs::exists(often) && o.size() == 1 && Read(o[0]) == before && news() == 1 && fs::exists(pair),
+              "old save not put back: it and the new one stay as a pair, nothing else");
+        Check(s_hub.log.find("couldn't be put back") != std::string::npos, "and that is said");
+        fs::remove_all(kept);
+        s_hub.log.clear();
+        play();
+        Check(Read(often)[0] == before[0] + 2 && s_hub.log.find("was cut off") != std::string::npos && news() == 0 && olds().empty(),
+              "the next start puts the old save back and goes on from it");
+    }
+    // a cut-off pair whose name is older than an old save kept on purpose (the clock was put back between them): the pair still
+    // counts, the kept one stays as it is
+    {
+        fs::remove_all(kept);
+        const std::vector<uint8_t> before = Read(often);
+        fs::rename(often, beside_it(".before_20990101_000000"));
+        Write(beside_it(".before_20990101_000000.new"), { 80 });
+        Write(beside_it(".before_20990101_000002"), { 81 });   // (kept on purpose, later by name)
+        s_hub.log.clear();
+        play();
+        Check(Read(often)[0] == before[0] + 2 && s_hub.log.find("was cut off") != std::string::npos,
+              "a cut-off pair older by name than a kept old save: the old save of the pair comes back");
+        Check(news() == 0 && !fs::exists(beside_it(".before_20990101_000000")) && Read(beside_it(".before_20990101_000002")) == std::vector<uint8_t>{ 81 },
+              "and the kept old save stays as it was");
+        fs::remove(beside_it(".before_20990101_000002"));
+    }
+    // (rev-gb9's M5) the save is there, and a stray pair lies beside it: nothing is put back over the save, the pair's .new goes,
+    // its old save stays (kept on purpose, as far as anyone can tell)
+    {
+        fs::remove_all(kept);
+        const std::vector<uint8_t> before = Read(often);
+        Write(beside_it(".before_20990101_000007"), { 90 });
+        Write(beside_it(".before_20990101_000007.new"), { 91 });
+        s_hub.log.clear();
+        play();
+        Check(Read(often)[0] == before[0] + 2 && s_hub.log.find("was cut off") == std::string::npos && news() == 0 &&
+                  Read(beside_it(".before_20990101_000007")) == std::vector<uint8_t>{ 90 },
+              "a save there and a stray pair beside it: the save goes on, nothing put back over it");
+        fs::remove(beside_it(".before_20990101_000007"));
+    }
+    // (rev-gb9's M4) two cut-off pairs, no save: the newer pair's old save comes back, the older pair's .new goes
+    {
+        fs::remove_all(kept);
+        const std::vector<uint8_t> before = Read(often);
+        fs::rename(often, beside_it(".before_20990101_000004"));
+        Write(beside_it(".before_20990101_000004.new"), { 70 });
+        Write(beside_it(".before_20990101_000001"), { 60 });
+        Write(beside_it(".before_20990101_000001.new"), { 61 });
+        s_hub.log.clear();
+        play();
+        Check(Read(often)[0] == before[0] + 2 && news() == 0 && !fs::exists(beside_it(".before_20990101_000004")) &&
+                  Read(beside_it(".before_20990101_000001")) == std::vector<uint8_t>{ 60 },
+              "two cut-off pairs: the newer one's old save comes back, the older old save stays");
+        fs::remove(beside_it(".before_20990101_000001"));
+    }
+    fs::remove_all(kept);
+    // no save, and no half-done write: a new game, whatever older files lie there. Also a .new that a crash left beside an old
+    // save that was kept on purpose: it isn't that old save's own, so the save the player took away stays away, and it is removed
+    fs::rename(often, beside_it(".before_20990101_000001"));
+    Write(beside_it(".new"), { 78 });
+    Write(beside_it(".before_20990101_000000.new"), { 79 });   // (an older old save's .new, whose old save is gone)
+    play();
+    Check(Read(often)[0] < 13, "a save the player took away stays away");
+    Check(!fs::exists(beside_it(".new")) && !fs::exists(beside_it(".before_20990101_000000.new")) && fs::exists(beside_it(".before_20990101_000001")),
+          "the stray .new files are removed, the old save kept on purpose stays");
 
     // a game that never leaves its kept memory alone is saved while it runs all the same
     s_hub.game = root / "Busy";
@@ -429,6 +567,41 @@ void Family()
     Check(Read(s_hub.game / "saves" / "Busy.sav").size() >= 0x2000, "its save is written although it never gets quiet");
     busy.Stop();
     Fast(false);
+
+#ifdef __linux__
+    // a code library cut short: said, and played without it (dlopen would end the program at its first touch of what is missing)
+    Dl_info c_library{};
+    Check(dladdr((void*)&std::strtol, &c_library) && c_library.dli_fname, "a library to cut");
+    std::vector<uint8_t> cut = Read(c_library.dli_fname);
+    const size_t whole = cut.size();
+    for (const size_t left : { whole - 1, whole / 2, (size_t)9000, (size_t)100, (size_t)10 })
+    {
+        cut.resize(left);
+        Write(root / "cut.so", cut);
+        s_hub.log.clear();
+        Session half;
+        Check(half.Open(s_hub.game / "game", Utf8(root / "cut.so")), "a game whose code library is cut short opens");
+        half.Start();
+        WaitPictures(3);
+        half.Stop();
+        Check(s_hub.log.find("can't be loaded") != std::string::npos, "and it is said that the library can't be loaded");
+    }
+    // the same without a list of sections (stripped that far, e_shoff and e_shnum 0): only the program headers tell what is missing
+    cut = Read(c_library.dli_fname);
+    std::fill(cut.begin() + 0x28, cut.begin() + 0x30, 0);   // e_shoff
+    cut[0x3C] = cut[0x3D] = 0;                               // e_shnum
+    cut.resize(whole / 2);
+    Write(root / "cut.so", cut);
+    s_hub.log.clear();
+    {
+        Session half;
+        Check(half.Open(s_hub.game / "game", Utf8(root / "cut.so")), "a game whose code library has no sections and is cut short opens");
+        half.Start();
+        WaitPictures(3);
+        half.Stop();
+    }
+    Check(s_hub.log.find("can't be loaded") != std::string::npos, "and that library isn't loaded either");
+#endif
 
     // files that aren't games
     Session bad;
@@ -498,8 +671,7 @@ void BlankHeader()
 
 int Play(const char* file, const char* library, int pictures, const char* shot)
 {
-    const fs::path dir = fs::temp_directory_path() / "recomparch_gb_play";
-    fs::remove_all(dir);
+    const fs::path dir = NewRunFolder("recomparch_gb_play");
     s_hub.game = dir;
     Write(dir / kRetroGameFile, Read(file));
     Fast(true);

@@ -9,9 +9,13 @@
 #include "../../cores/x360/host/x360_settings.h"
 #include "../../cores/xbox/host/xbox_settings.h"
 
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace
@@ -212,6 +216,75 @@ void TestPick()
     Check(Family_Pick(list, 3, nullptr, &game) == nullptr, "no family: none picked");
 }
 
+// The end the player asks for from inside the game (its window closed, the Stop hotkey)
+std::atomic<int> s_ends{ 0 };
+std::atomic<bool> s_stopped{ false }, s_stoppedFirst{ false }, s_letGo{ false };
+void TestStopThenEnd()
+{
+    const auto wait = [](const std::function<bool()>& done) {   // (up to a minute: a busy computer)
+        for (int i = 0; i < 6000 && !done(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        return done();
+    };
+    const auto end = [] { s_stoppedFirst = s_stopped.load(); s_ends++; };
+    // a family that needs a while to save, and the caller's thread to go on meanwhile
+    RaFamily slow = Fake();
+    slow.stop = [](RaGame*) {
+        while (!s_letGo) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        s_stopped = true;
+        return RA_OK;
+    };
+    Family_SetActive(&slow, nullptr);
+    Family_StopThenEnd(end, 600'000);
+    Check(s_ends == 0, "the caller goes on while the family saves, and the program doesn't end yet");
+    s_letGo = true;
+    Check(wait([] { return s_ends == 1; }) && s_stoppedFirst, "the program ends once the family has stopped");
+    // a family that hangs in its stop
+    s_letGo = s_stopped = false;
+    Family_StopThenEnd(end, 50);
+    Check(wait([] { return s_ends == 2; }) && !s_stoppedFirst, "a family that hangs doesn't keep the program open");
+    s_letGo = true;
+    Check(wait([] { return s_stopped.load(); }), "(the hanging family is let go)");
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    Check(s_ends == 2, "the end comes once");
+    Family_SetActive(nullptr, nullptr);
+}
+
+// A family whose start() comes back as soon as its stop() is called, and which saves after that
+// (a console's library that lets its game's thread end first): the program ends when the launch is
+// over, so the launch has to wait for the save
+void TestStopWhileStartReturns()
+{
+    static std::atomic<bool> playing{ false }, over{ false }, saved{ false };
+    RaFamily late = Fake();
+    late.start = [](RaGame*) {
+        playing = true;
+        while (!over) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return RA_OK;
+    };
+    late.stop = [](RaGame*) {
+        over = true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        saved = true;
+        return RA_OK;
+    };
+    std::thread hub([] {
+        while (!playing) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        Family_Stop();
+    });
+    RaGameInfo game = {};
+    game.struct_size = sizeof(game);
+    game.game_id = "FAKE01";
+    game.install_dir = "C:/games/fake";
+    RaHost host = {};
+    host.struct_size = sizeof(host);
+    host.abi = RA_FAMILY_ABI;
+    std::string error;
+    Check(Family_Launch(&late, &host, &game, nullptr, nullptr, error), "the launch succeeds");
+    Check(saved, "the launch isn't over before the family's stop has saved");
+    hub.join();
+    Family_SetActive(nullptr, nullptr);
+}
+
 void TestLaunchAndCommands()
 {
     RaFamily fallback = Fake();
@@ -337,6 +410,8 @@ int main()
 {
     TestChecks();
     TestPick();
+    TestStopThenEnd();
+    TestStopWhileStartReturns();
     TestLaunchAndCommands();
     TestHeader();
     if (s_failures)

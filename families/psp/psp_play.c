@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Plays a PSP program without a window, for tests: runs a number of frames and writes down what came out.
  *
- *   psp_play PROGRAM MEMORY_STICK DATA FRAMES [log] [press=FROM-TO:BUTTONS(hex)]... [stick=FROM-TO:X,Y]... [shot=FRAME:FILE.ppm]... [wav=FILE] [each=FILE] [clock=now] [twice]
+ *   psp_play PROGRAM MEMORY_STICK DATA FRAMES [log] [press=FROM-TO:BUTTONS(hex)]... [stick=FROM-TO:X,Y]... [shot=FRAME:FILE.ppm]... [wav=FILE] [each=FILE] [clock=now] [keys=FILE] [twice]
  *
+ * keys=FILE: the player's PSP key file; with it, a game's secure saves are encrypted as on a PSP (families/psp/save_keys.h).
  * The console's clock always starts at the same moment (Nov 14 2023), so that two runs can be compared; clock=now: the PC's time.
  * each=FILE: a line per frame (console time, checksum of the picture and of all sound so far): where do two systems part?
  * twice: starts it a second time after the first has ended. X and Y: -1 to 1. The exit code is 0 when all frames
@@ -48,6 +49,7 @@ static int play(int argc, char** argv)
     {
         if (!strcmp(argv[i], "log")) game.log = 1;
         if (!strcmp(argv[i], "clock=now")) game.clock = 0;
+        if (!strncmp(argv[i], "keys=", 5)) game.key_file = argv[i] + 5;     /* the player's PSP key file: encrypted saves */
         if (!strncmp(argv[i], "each=", 5)) each = fopen(argv[i] + 5, "w");
         if (!strncmp(argv[i], "wav=", 4) && (wav = fopen(argv[i] + 4, "wb")) != NULL) fseek(wav, 44, SEEK_SET);
     }

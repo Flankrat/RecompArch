@@ -5,7 +5,8 @@
 //
 // The list holds the families compiled in: GameCube / Wii (family/gc_wii_family.h). Families in
 // a library of their own (a DLL / .so, owner decision D2: the original Xbox from batch 6, the
-// Xbox 360 from batch 7) are loaded with FamilyHost_LoadLibrary for the game that needs them.
+// Xbox 360 from batch 7) are loaded with FamilyHost_LoadLibrary for the game that needs them; a console whose family is a
+// library beside the program (install/library_consoles.h) with FamilyHost_LoadConsole.
 #pragma once
 
 #include "family/family.h"
@@ -15,6 +16,8 @@
 #include <map>
 #include <string>
 
+struct RomConsole;
+
 // The host table (one per process; it never changes)
 const RaHost* FamilyHost_Get();
 // The families this program has, in the order they are asked "is this game yours?"
@@ -22,6 +25,9 @@ const RaFamily* const* FamilyHost_List(size_t& count);
 // The hub saved settings (hub_link's reload-config): the texts setting() handed out before
 // are dropped (family.h: valid until the next apply_settings); call before Family_ApplySettings
 void FamilyHost_SettingsChanged();
+// The player ends the game from inside it (its window closed, the Stop hotkey): the family saves
+// what it must, as on the hub's Stop, then the program ends. Returns at once; asked again: nothing.
+void FamilyHost_EndGame();
 // The console families' rows as the hub saved them (config.h Config::familySettings) become the
 // ones in use, under the lock setting() reads them with
 void FamilyHost_TakeFamilySettings(const std::map<std::string, std::string>& rows);
@@ -32,8 +38,11 @@ void FamilyHost_TakeFamilySettings(const std::map<std::string, std::string>& row
 // libraries it needs itself (Windows: kept as the DLL folder for the process; external.h
 // External_CoreDir)
 const RaFamily* FamilyHost_LoadLibrary(const std::filesystem::path& file, const std::filesystem::path& coreDir,
-                                       std::string& error);
-// Whether this process plays a game of a family from a library (FamilyHost_LoadLibrary worked):
+                                       std::string& error, bool global = true);   // (global: family_library.h)
+// The family of a console whose family is a library beside the program (install/library_consoles.h). nullptr: error is a
+// whole sentence for the player ("<game> can't be played: ...").
+const RaFamily* FamilyHost_LoadConsole(const RomConsole& console, const std::string& game, std::string& error);
+// Whether this process plays a game of a family from a library (one of the two above worked):
 // the Android app's game menu asks (pause state, frame count, stop, reset in place)
 bool FamilyHost_LibraryFamily();
 // The host services a family that doesn't share the GameCube/Wii runtime needs before it opens
