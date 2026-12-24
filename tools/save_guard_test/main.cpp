@@ -505,21 +505,24 @@ int main(int argc, char** argv)
         CHECK(header(game / "saves") == (soon ? Header(1) : ""));
     }
     // 7c. A save begun anew and never closed, longer than the old one in the end: the old one stays in the copy, until the
-    // game has gone on like that for long
+    // game has gone on like that for long. Shorter than the old one it never counts
+    for (const bool longer : { true, false })
     {
-        const fs::path game = root / "never closed", save = game / "saves" / kHeader;
+        const fs::path game = root / (longer ? "never closed" : "never closed, shorter"), save = game / "saves" / kHeader;
         WriteText(save, Header(1));
         g_saveGuardAnewMs = 8000;
         CHECK(!SaveGuard_Start(game, Game(game)));
         std::ofstream f(save, std::ios::binary | std::ios::trunc);
         SleepMs(600);
-        f << Header(2) << Header(2) << std::flush;
+        f << (longer ? Header(2) + Header(2) : "half") << std::flush;
         SleepMs(3000);
         CHECK(CopyHeader(game) == Header(1));
-        for (int i = 0; i < 6000 && CopyHeader(game) == Header(1); i++) SleepMs(5);
-        CHECK(CopyHeader(game) == Header(2) + Header(2));
-        CHECK(SaveGuard_Stop());
-        CHECK(!SaveGuard_Settle(game, 0));
+        for (int i = 0; i < (longer ? 6000 : 2000) && CopyHeader(game) == Header(1); i++) SleepMs(5);
+        CHECK(CopyHeader(game) == (longer ? Header(2) + Header(2) : Header(1)));
+        CHECK(SaveGuard_Stop() == longer);
+        f.close();
+        CHECK(SaveGuard_Settle(game, 0) == !longer);
+        CHECK(header(game / "saves") == CopyHeader(game));
         g_saveGuardAnewMs = 30000;
     }
     // 7d. Another program holds the save at Stop, which is shorter than before: it is the save all the same, and Stop is quick

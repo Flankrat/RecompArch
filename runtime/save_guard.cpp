@@ -287,8 +287,8 @@ bool OpenToWrite(const fs::path& p)
 }
 
 // What says that a save isn't whole though nothing changes. Open: a file begun anew over an older one was never closed (the
-// game may hang). Gone: one of the last copy isn't there
-enum class Missing { Nothing, Open, Gone };
+// game may hang). Shorter: the same, and it is shorter than the old one. Gone: one of the last copy isn't there
+enum class Missing { Nothing, Open, Shorter, Gone };
 Missing Unfinished(Guard& g)
 {
     Look now;
@@ -300,7 +300,7 @@ Missing Unfinished(Guard& g)
     {
         const uintmax_t before = fs::file_size(copy / as, ec);
         if (ec || (what.first >= before && !g.anew.contains(as))) continue;
-        if (OpenToWrite(t.files[as])) return Missing::Open;
+        if (OpenToWrite(t.files[as])) return what.first < before ? Missing::Shorter : Missing::Open;
         g.anew.erase(as);
     }
     Tree old;
@@ -350,7 +350,7 @@ void Watch(Guard* g)
         Step(*g);
         if ((wait -= kLookMs) > 0 || !g->inWork || (g->rested < kRestMs && !Always(*g))) continue;
         const Missing m = Unfinished(*g);
-        if ((m == Missing::Open && g->ran < g_saveGuardAnewMs) || (m == Missing::Gone && g->rested < kGoneMs && !Always(*g)))
+        if (m == Missing::Shorter || (m == Missing::Open && g->rested < g_saveGuardAnewMs) || (m == Missing::Gone && g->rested < kGoneMs && !Always(*g)))
         {
             wait = 3 * kLookMs;
             continue;

@@ -10,7 +10,8 @@
 //  - While the game runs, the save files' sizes and times are looked at ten times a second. Changed:
 //    a save is in work. Unchanged for a second of the game running: it is whole, and is copied.
 //    A file the game has begun anew over an older one and still has open to write isn't whole, however
-//    long it rests (the game may hang), for the first 30 s; one that is gone is given 3 s to come back.
+//    long it rests (the game may hang), until it is at least as long as the old one and 30 s have gone by
+//    since the last write; one that is gone is given 3 s to come back.
 //  - Stop (also closing the window or the hub): the game runs on until its save is whole, 2 s at most
 //    with everything. Begun anew and not closed, or gone and not written again: not whole.
 //  - A session cut off (a kill, a crash, no power, a save not whole after those 2 s): the last whole
@@ -49,5 +50,5 @@ bool SaveGuard_Settle(const std::filesystem::path& gameFolder, int exitCode);
 inline bool (*g_saveGuardFailCopy)() = nullptr;
 // and, when set, is called right before the saves are copied
 inline void (*g_saveGuardBeforeCopy)() = nullptr;
-// and for how long a file begun anew and never closed isn't taken for whole (ms of the game running)
+// and for how long a file begun anew and never closed isn't taken for whole (ms of the game running, from its last write)
 inline int g_saveGuardAnewMs = 30000;
