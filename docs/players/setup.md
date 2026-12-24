@@ -24,7 +24,6 @@ finding any of those.
 | PlayStation | A program file (PSEXE, PS-EXE), such as homebrew. Discs can't be installed yet | None, no BIOS either |
 | PlayStation 3 | A homebrew program (ELF). Commercial games don't run | None |
 | Wii U | A homebrew program (RPX), decrypted. Bought games can't be installed yet | None |
-| Nintendo 3DS | A homebrew program (3DSX), or a CXI, 3DS or CCI file that isn't encrypted. Tested only with homebrew | None |
 
 You only add a key file once per console. RecompArch checks it, keeps a copy, and uses it while it
 installs a game. After that, building and playing the game don't need the key at all.
@@ -137,14 +136,6 @@ don't run, and packages (`.pkg`) and locked programs (`.self`, `EBOOT.BIN`) can'
 Homebrew only for now, as one `.rpx` file. Programs that come with a folder of files, bundles (`.wuhb`), disc images
 and bought games can't be installed yet. The GamePad's touch screen doesn't work in the hub yet, and one screen is
 shown at a time: Settings has which.
-### Nintendo 3DS
-
-Tested only with homebrew, which mostly comes as a `.3dsx` file. A `.cxi`, `.3ds` or `.cci` file works too if it isn't
-encrypted; encrypted files and `.cia` packages can't be installed. No system files are needed: RecompArch has its own
-font and its own answers for the rest. The console's touch screen is the lower picture: click it, or touch it on a touch screen.
-
-What doesn't work yet: typing text (a program that asks gets a fixed answer), the network, the cameras, the 3D effect. It
-draws with Vulkan; without a graphics card that can do that it still runs, but slowly.
 ## The red and green rows in Settings
 
 You'll see key file rows in two places: the **Key files** window (first start, or **Options >

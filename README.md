@@ -50,7 +50,6 @@ These are in the hub and can be played:
 | PlayStation | New and experimental, and programs only so far: homebrew in `.psexe` or `.ps-exe` files, no recipe needed. Discs can't be installed yet. | Windows, Linux |
 | PlayStation 3 | New and experimental, **homebrew only**: readable program files (`.elf`). Commercial games don't run. [What works and what doesn't](docs/players/consoles/playstation-3.md) | Windows, Linux |
 | Wii U | New and experimental, **homebrew only**: programs that are one decrypted `.rpx` file. No recipe needed. Bought games can't be installed yet. | Windows, Linux |
-| Nintendo 3DS | New and experimental, tested only with homebrew: `.3dsx` files, and `.cxi`, `.3ds` or `.cci` files that aren't encrypted. No system files needed. Text can't be typed and there is no network yet. | Windows, Linux |
 
 Others are still in progress, and the hub doesn't offer them yet. Those that are in the program already
 are marked "hidden until finished" in the [table of cores](#one-core-per-console-family) further down.
@@ -689,7 +688,7 @@ Details for every core, and how to add a game, are in
 | `core_ps3` | PS3 (the main processor; no SPUs yet) | RecompArch's own recompiler and its own version of the console's system, runtime library `recomparch_ps3` | `tools/ps3/`, `runtime/ps3/` |
 | `core_vita` (new, hidden until finished) | PS Vita (Cortex-A9) | RecompArch's own recompiler and its own version of the console's system, runtime library `recomparch_vita` | `tools/vita/`, `tools/arm/`, `runtime/vita/` |
 | `core_wiiu` | Wii U (Espresso) | RecompArch's own recompiler, on the graphics and system parts of [Cemu](https://github.com/cemu-project/Cemu), runtime library `recomparch_wiiu` | `tools/cafe_library.py`, `runtime/cafe/` |
-| `core_n3ds` | Nintendo 3DS (ARM11) | RecompArch's own recompiler, on the system, graphics and sound of [Azahar](https://github.com/azahar-emu/azahar) ([our changed copy](https://github.com/Flankrat/recomparch-azahar)), runtime library `recomparch_n3ds` | `tools/n3ds/`, `tools/arm/`, `runtime/n3ds/` |
+| `core_n3ds` (new, hidden until finished) | Nintendo 3DS (ARM11) | RecompArch's own recompiler, on the system, graphics and sound of [Azahar](https://github.com/azahar-emu/azahar) ([our changed copy](https://github.com/Flankrat/recomparch-azahar)), runtime library `recomparch_n3ds` | `tools/n3ds/`, `tools/arm/`, `runtime/n3ds/` |
 
 Every core talks to the hub through one small plain-C interface, `runtime/family/family.h`. The
 consoles that are still in progress have their own folders under `runtime/` and `tools/`, and the
