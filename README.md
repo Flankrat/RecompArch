@@ -49,11 +49,8 @@ These are in the hub and can be played:
 | Virtual Boy | New and experimental, tested mostly with homebrew. Any `.vb` file, no recipe needed. In red or grey, for one eye, side by side, or for red and cyan glasses. | Windows, Linux |
 | PlayStation | New and experimental, and programs only so far: homebrew in `.psexe` or `.ps-exe` files, no recipe needed. Discs can't be installed yet. | Windows, Linux |
 
-The rest are still in progress, and the hub doesn't offer them yet. Homebrew runs in our tests on
-the Nintendo DS, Saturn, Dreamcast, PSP, PS3 and Wii U. The PS2
-and PS Vita are further back: they run small test programs and draw their first
-pictures. The 3DS can read a game file and translate its code, but no game runs on it yet, and
-the WonderSwan is only a processor so far.
+Others are still in progress, and the hub doesn't offer them yet. Those that are in the program already
+are marked "hidden until finished" in the [table of cores](#one-core-per-console-family) further down.
 
 ## Platforms
 
