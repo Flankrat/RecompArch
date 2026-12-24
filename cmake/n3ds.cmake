@@ -1,14 +1,24 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# The Nintendo 3DS family's library (runtime/n3ds/n3ds_family.cpp), which the program loads; for now only its
-# --family option starts it. It needs our clean copy of Azahar (recomparch-azahar: no keys, no files of the
-# console), whose folder RECOMP_AZAHAR_DIR names. Without one, nothing here is built.
-set(RECOMP_AZAHAR_DIR "" CACHE PATH "The folder of recomparch-azahar, for the Nintendo 3DS family")
-if(NOT RECOMP_AZAHAR_DIR)
+# The Nintendo 3DS family's library (runtime/n3ds/n3ds_family.cpp), which the program loads (cmake/library_consoles.cmake).
+# The console's system, graphics and sound in it are our changed copy of Azahar (no keys, no files of the console), fetched
+# by its commit with the libraries it names as submodules. RECOMP_AZAHAR_DIR: a folder that holds it already.
+option(RECOMP_N3DS "Build the Nintendo 3DS family's library" ON)
+if(NOT RECOMP_N3DS)
     return()
+endif()
+include(FetchContent)
+set(RECOMP_AZAHAR_DIR "" CACHE PATH "A folder of recomparch-azahar to use instead of fetching it")
+set(n3ds_azahar ${RECOMP_AZAHAR_DIR})
+if(NOT n3ds_azahar)
+    # (SOURCE_SUBDIR: a folder that isn't there, so that it is only fetched here and added below)
+    FetchContent_Declare(n3ds_azahar GIT_REPOSITORY https://github.com/Flankrat/recomparch-azahar.git
+        GIT_TAG e3811111541d413c400152be2ec8a6182e4b13e0 GIT_SUBMODULES_RECURSE OFF SOURCE_SUBDIR not-added-here)
+    FetchContent_MakeAvailable(n3ds_azahar)
+    set(n3ds_azahar ${n3ds_azahar_SOURCE_DIR})
 endif()
 set(n3ds_pic ${CMAKE_POSITION_INDEPENDENT_CODE})
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
-add_subdirectory(${RECOMP_AZAHAR_DIR} ${CMAKE_BINARY_DIR}/azahar EXCLUDE_FROM_ALL)
+add_subdirectory(${n3ds_azahar} ${CMAKE_BINARY_DIR}/azahar EXCLUDE_FROM_ALL)
 set(CMAKE_POSITION_INDEPENDENT_CODE ${n3ds_pic})
 set(N3DS_RUNTIME ${CMAKE_CURRENT_LIST_DIR}/../runtime)
 add_library(recomparch_n3ds SHARED
@@ -32,7 +42,6 @@ else()
 endif()
 # The shared fonts, made from GNU Unifont and our own symbols (tools/n3ds/system_font.py): console_files/n3ds beside the
 # program. Unifont comes from its own site; its two licences go along
-include(FetchContent)
 find_package(Python3 3.10 COMPONENTS Interpreter REQUIRED)
 set(N3DS_UNIFONT https://unifoundry.com/pub/unifont/unifont-18.0.02)
 FetchContent_Declare(n3ds_unifont URL ${N3DS_UNIFONT}/unifont-18.0.02.tar.gz DOWNLOAD_EXTRACT_TIMESTAMP OFF
