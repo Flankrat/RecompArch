@@ -1002,7 +1002,7 @@ class FamilyTest(unittest.TestCase):
                 saves = self.start_with()
                 image = self.steps_game(f'two handles {len(steps)} {steps[:1]}'.replace("'", ''), [('open', 'save.sav'), ('look', 'save.sav'), ('write', 'whole'), ('write', 'longer'), ('say', 'written'), *steps, ('exit',)])
                 status, lines = self.play(image=image, RECOMP_TEST_DISK_FULL=str(len(WHOLE) + 3))
-                self.assertTrue(any(re.search(r'written -\d+$', line) for line in lines), lines)
+                self.assertTrue(any(line.startswith('[notice] The game could not save') for line in lines), lines)
                 self.assertEqual(self.saved(saves), WHOLE, lines)
 
     def test_a_save_that_cannot_take_its_place(self):
