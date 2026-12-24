@@ -155,12 +155,12 @@ int main()
 #else
     unsetenv("RECOMP_UNFINISHED_CONSOLES");
 #endif
-    CHECK(!Shown("vb") && !Rom_IsFile("Own Game (World).vb"));
+    CHECK(Shown("vb"));
     CHECK(PlayStationShown() && Rom_IsFile("Star Catcher (World).psexe") && Rom_IsFile("Sky Quest.gb"));
     CHECK(Shown("snes") && Rom_IsFile("Own Game (World).sfc") && Rom_IsFile("Own Game (World).SMC"));
     CHECK(Shown("nes") && Rom_IsFile("Own Game (World).nes"));
     CHECK(Shown("gba") && Rom_IsFile("Own Game (World).gba"));
-    CHECK(Rom_Endings() == WithLibraries({ "gb", "gbc", "gba", "nes", "sfc", "smc", "md", "gen", "bin", "psexe", "ps-exe" }, false));   // (what the file dialogs offer)
+    CHECK(Rom_Endings() == WithLibraries({ "gb", "gbc", "gba", "nes", "sfc", "smc", "md", "gen", "bin", "vb", "psexe", "ps-exe" }, false));   // (what the file dialogs offer)
     CHECK(!Rom_IsFile("Star Catcher (World).nds"));   // (the DS is unfinished too: nothing can be touched in the hub yet)
 #ifdef _WIN32
     _putenv_s("RECOMP_UNFINISHED_CONSOLES", "1");
@@ -239,7 +239,11 @@ int main()
     copied.insert(copied.end(), snes.begin(), snes.end());
     CHECK(Rom_Read(Put(hub / "files" / "copied.smc", copied), rom, error) && !std::strcmp(rom.console->console, "snes"));
     snes[0x7FD6] = 0x03;                                 // a chip nobody knows here (a DSP)
-    CHECK(!Rom_Read(Put(hub / "files" / "chip.sfc", snes), rom, error) && error.find("extra chip") != std::string::npos);
+    CHECK(!Rom_Read(Put(hub / "files" / "chip.sfc", snes), rom, error) && error.find("doesn't know yet") != std::string::npos);
+    snes[0x7FD5] = 0x23, snes[0x7FD6] = 0x35;            // a chip that is known (an SA-1), but without memory
+    CHECK(!Rom_Read(Put(hub / "files" / "chip2.sfc", snes), rom, error) && error.find("memory is unusual") != std::string::npos);
+    snes[0x7FD8] = 3;                                    // the same with 8 KB
+    CHECK(Rom_Read(Put(hub / "files" / "chip3.sfc", snes), rom, error) && !std::strcmp(rom.console->console, "snes"));
     CHECK(!Rom_Read(Put(hub / "files" / "none.sfc", std::vector<uint8_t>(0x8000, 7)), rom, error) && error.find("SNES game") != std::string::npos);
     CHECK(!Rom_Read(Put(hub / "files" / "empty.sfc", {}), rom, error));
 
