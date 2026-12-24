@@ -409,6 +409,12 @@ void Run(Machine& h, int64_t now)
 {
     if (now < h.now)
         return;
+    if (now < h.quiet_until && !h.vu[0]->running && !h.vu[1]->running)
+    {
+        h.now = now;
+        return;
+    }
+    h.seen_at = 0;
     const uint32_t before = Csr(h);
     for (;;)
     {
@@ -443,6 +449,15 @@ void Run(Machine& h, int64_t now)
     if (const int64_t line = now / LINE_CYCLES; line != h.line)
         h.line = line, h.csr |= CSR_HSINT;
     AskAboutChip(h, before);
+    h.quiet_until = 0;
+    if (h.vu[0]->running || h.vu[1]->running || h.vif[0].inside || h.vif[1].inside)
+        return;
+    int64_t first = std::min(h.blank_at, (h.line + 1) * LINE_CYCLES);
+    for (int a = 0; a < ACTORS; a++)
+        first = std::min(first, Due(h, a));
+    for (int n = 0; n < 4; n++)
+        first = std::min(first, TimerDue(h, n));
+    h.quiet_until = first;
 }
 int64_t Next(const Machine& h)
 {
@@ -688,6 +703,7 @@ bool Read(Machine& h, uint32_t address, void* out, uint32_t size)
     }
     else if (address >> 12 == 0x10005) // pixels
     {
+        h.quiet_until = 0; // (room for more of them)
         MoveBack(h);
         if (h.back_at < h.back.size())
             std::memcpy(line, &h.back[h.back_at], 16), h.back_at += 16;
@@ -704,6 +720,7 @@ bool Write(Machine& h, uint32_t address, const void* in, uint32_t size)
 {
     if (!Mine(address))
         return false;
+    h.quiet_until = 0, h.seen_at = 0;
     const uint32_t place = address & 15, line = address & ~15u, all = std::min(size, 16 - place);
     if (address >= 0x10004000 && address < 0x10007000)
     {

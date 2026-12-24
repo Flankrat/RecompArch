@@ -58,6 +58,13 @@ struct Machine
     // The four timers T0..T3: a 16-bit count, its mode (clock, zero return, count on, which interrupts, the two flags), compare value, hold;
     // `since`: the processor cycle the count belongs to (counted on when somebody looks, see Count in hardware.cpp).
     struct Timer { uint32_t count, mode, comp, hold; int64_t since; } timer[4];
+    // Before this time nothing happens by itself, so Run only sets the clock (a program that waits looks at a register millions of times a
+    // second). Only while no vector unit runs and no data unit is inside a packet; every write takes it back.
+    int64_t quiet_until;
+    // The register that was read last (0: none) and what it held. Until `quiet_until` it holds that still: programs wait by asking again and
+    // again. Whoever changes a register sets it to 0.
+    uint32_t seen_at = 0, seen_size = 0;
+    uint64_t seen = 0;
 };
 void Reset(Machine& h, uint8_t* ram, uint8_t* scratch, vu::Machine* vu0, vu::Machine* vu1);
 void Run(Machine& h, int64_t now);

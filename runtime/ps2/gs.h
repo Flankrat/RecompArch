@@ -83,6 +83,9 @@ struct Machine // `Reset` comes first: it makes the memory
     // A way to stop: `work` counts the pixels that were looked at. Beyond `limit` (0: none; `Reset` keeps it) nothing is drawn or
     // moved any more, and `left_out` counts what was asked for, until somebody sets `work` back, for example with every picture.
     uint64_t work, limit = 0;
+    // Once this answers true nothing is drawn any more, so that whoever waits for the end waits no longer than needed (`Reset` keeps it).
+    bool (*stop)(const void* user) = nullptr;
+    const void* stop_user = nullptr;
 };
 void Reset(Machine& m);
 void ResetRegisters(Machine& m); // the memory stays as it is
