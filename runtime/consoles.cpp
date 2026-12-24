@@ -60,6 +60,10 @@ const Row kRows[] = {
     // licence is found by the installer, install/vita_plain.h, and is not a key-file row)
     { AppInfo::kHasVita,
       { "vita", "PS Vita", "vita", { 0.30f, 0.50f, 0.85f }, true, PlayerKey::Vita, "", "VPK, or a game's folder" }, true },
+    // (unfinished: hidden until it plays a game, as in the hub. Its key file is the 3DS key file, which the key screens list;
+    // install/n3ds_plain.h stores an encrypted game as a plain .cxi; a decrypted game file needs none)
+    { AppInfo::kHasN3ds,
+      { "n3ds", "Nintendo 3DS", "", { 0.85f, 0.25f, 0.30f }, true, PlayerKey::N3ds, "3ds", "3DS, CCI, CXI, CIA, 3DSX" }, true },
 };
 
 // Whether unfinished consoles are shown too (read each time, as RomConsole_At does, so a test can try both ways)

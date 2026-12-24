@@ -239,6 +239,8 @@ jobs:
           out/recomparch_ps3_key_test_off   # PS3 as RECOMP_PLAYER_KEYS=OFF builds it
           out/recomparch_vita_key_test      # Vita: made-up values, licences and programs, both directions
           out/recomparch_vita_key_test_off  # as RECOMP_PLAYER_KEYS=OFF builds it
+          out/recomparch_n3ds_key_test       # 3DS: made-up values, every crypto method, seeds, packages, damaged files
+          out/recomparch_n3ds_key_test_off   # as RECOMP_PLAYER_KEYS=OFF builds it
 
       - name: recomparch_gecko_test
         run: out/recomparch_gecko_test

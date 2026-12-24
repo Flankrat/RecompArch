@@ -103,7 +103,7 @@ set(GAME_NAMES "")
 set(EXTERNAL_GAMES "")
 # the consoles of the games in this exe (recipes/<console>/<game>): parts of the program that
 # only matter for one console are left out of a build without its games (app_info.h)
-foreach(c gc wii x360 xbox vita)
+foreach(c gc wii x360 xbox vita 3ds)
     set(APP_HAS_${c} false)
 endforeach()
 # (the small consoles' games need no recipe: the hub plays them, runtime/install/rom_games.h)
@@ -503,6 +503,30 @@ if(WIN32 OR LINUX)
                                               RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                               RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
     endforeach()
+    # 3DS games (runtime/install/n3ds_plain.h, N3DS-KEYS-DESIGN.md): an encrypted .cxi, card image or package is stored
+    # as a plain .cxi at install with the player's 3DS key file. n3ds_crypto.cpp (AES modes over recomp_aes, and the key
+    # scrambler) is built only with RECOMP_PLAYER_KEYS=ON. recomparch_n3ds_key_test (made-up values only) and its _off twin (as a build with
+    # RECOMP_PLAYER_KEYS=OFF has it: nothing decrypted, the neutral refusal) are built and run everywhere.
+    foreach(t recomparch_n3ds_key_test recomparch_n3ds_key_test_off)
+        add_executable(${t} tools/n3ds_key_test/main.cpp runtime/install/n3ds_plain.cpp runtime/n3ds/loader/n3ds_program.cpp
+                            runtime/install/player_key_named.cpp runtime/install/player_key.cpp ${_key_test_sha1})
+        target_include_directories(${t} PRIVATE runtime/install runtime)
+        if(WIN32)
+            target_link_libraries(${t} PRIVATE bcrypt)
+            target_compile_definitions(${t} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+        endif()
+        if(MSVC_FRONTEND)
+            target_compile_options(${t} PRIVATE /EHsc /std:c++latest /utf-8)
+        endif()
+        set_target_properties(${t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                              RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                              RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+    endforeach()
+    if(RECOMP_PLAYER_KEYS)
+        target_sources(recomparch_n3ds_key_test PRIVATE runtime/install/n3ds_crypto.cpp)
+        target_link_libraries(recomparch_n3ds_key_test PRIVATE recomp_aes)
+        target_compile_definitions(recomparch_n3ds_key_test_off PRIVATE RECOMP_PLAYER_KEYS=0)
+    endif()
     if(WIN32)
         target_compile_definitions(recomp_installer PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
         target_sources(recomp_installer PRIVATE runtime/platform/win32/sha1.cpp)

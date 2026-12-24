@@ -17,6 +17,9 @@
 //                        is installed; each game also needs its own licence file, found inside or beside what the
 //                        player picked by content ID (game_licence.h), asked for once only if none is found, and
 //                        never kept. A game whose programs are already plain needs neither)
+//   3DS games            the 3DS key file              (n3ds_plain.h: an encrypted .cxi, card image or package is
+//                        stored as a plain .cxi when the game is installed; a game that uses a seed also needs a
+//                        seeddb.bin holding it. A decrypted game file needs nothing)
 // GameCube and Xbox discs, and an Xbox 360 game whose default.xex isn't encrypted, need none.
 //
 // The player picks a key file (16 bytes, or a text file with 32 hex digits) or types the key. It
@@ -53,10 +56,11 @@ enum class PlayerKey
     Xbox360,
     Psp,
     Ps3,
-    Vita,   // (at the end: the Android app uses the numbers, NativeLibrary.kt KEY_*; 4, after #210's Ps3)
+    Vita,
+    N3ds,   // (new ones at the end, WiiU = 6 next: the Android app uses the numbers, NativeLibrary.kt KEY_*)
 };
 // Every PlayerKey, in its order (for the screens and messages that go through them all)
-inline constexpr PlayerKey kPlayerKeys[] = { PlayerKey::Wii, PlayerKey::Xbox360, PlayerKey::Psp, PlayerKey::Ps3, PlayerKey::Vita };
+inline constexpr PlayerKey kPlayerKeys[] = { PlayerKey::Wii, PlayerKey::Xbox360, PlayerKey::Psp, PlayerKey::Ps3, PlayerKey::Vita, PlayerKey::N3ds };
 
 // One value of a key file: most hold a single one, a console with several keys names each
 struct PlayerKeyValue
@@ -76,12 +80,15 @@ struct PlayerKeyInfo
     const char* prefix = nullptr;   // a named key file without hashes (values, count: none): its names start with this
     bool copy = false;              // the player's own decrypted copy of a game's program is taken instead, in every
                                     // build (owner, Dec 23): the key prompt offers "Decrypted copy: choose file..."
+    const char* const* names = nullptr;   // a named key file whose names are this fixed list (ended by nullptr) instead
+                                          // of a prefix: the names players' files already use (the 3DS's). Matched in any
+                                          // letter case, stored as written in the list; other lines are not kept
 };
 const PlayerKeyInfo& PlayerKey_Info(PlayerKey which);
 // All its values' bytes together. KeyBytes holds them one after another, in the table's order.
 // 0 for a named key file (its KeyBytes is its text, of any length).
 size_t PlayerKey_Size(PlayerKey which);
-// Whether it is a named key file (PlayerKeyInfo::prefix)
+// Whether it is a named key file (PlayerKeyInfo::prefix or names)
 bool PlayerKey_Named(PlayerKey which);
 // Whether it is only taken as a file, never typed (several values, or a named key file)
 bool PlayerKey_FileOnly(PlayerKey which);
