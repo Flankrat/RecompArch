@@ -8,6 +8,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -41,6 +42,9 @@ namespace
 {
 fs::path Utf8(const char* text) { return fs::path(reinterpret_cast<const char8_t*>(text)); }
 void Say(RaGame* g, const std::string& text) { g->host->log(g->host, RA_LOG_INFO, "madeup", text.c_str()); }
+void Save(RaGame* g) { std::ofstream(g->save, std::ios::binary).write(reinterpret_cast<const char*>(&g->presses), 4); }
+// MADEUP_SLOW_SAVE=<ms>: like a console that writes its save only when it is stopped, and needs that long for it
+int SlowSaveMs() { const char* v = std::getenv("MADEUP_SLOW_SAVE"); return v ? std::atoi(v) : 0; }
 bool SettingIs(const RaHost* h, const char* key, const char* value) { const char* v = h->setting(h, key); return v && !std::strcmp(v, value); }
 
 int Probe(const RaHost*, const RaGameInfo* game) { return game->console && !std::strcmp(game->console, "madeup") ? 1 : 0; }
@@ -111,7 +115,7 @@ int Start(RaGame* g)
             if (now & ~before[port] & 0x1000)   // (A)
             {
                 g->presses++;
-                std::ofstream(g->save, std::ios::binary).write(reinterpret_cast<const char*>(&g->presses), 4);
+                if (!SlowSaveMs()) Save(g);
                 Say(g, "press " + std::to_string(g->presses) + " from pad " + std::to_string(port + 1));
             }
             before[port] = now;
@@ -157,6 +161,13 @@ int Stop(RaGame* g)
 {
     g->stop = true;
     for (int i = 0; i < 400 && g->state == RA_STATE_RUNNING; i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    if (const int ms = SlowSaveMs())
+    {
+        Say(g, "saving, for " + std::to_string(ms) + " ms");
+        std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+        Save(g);
+        Say(g, "saved on Stop");
+    }
     return RA_OK;
 }
 }   // namespace

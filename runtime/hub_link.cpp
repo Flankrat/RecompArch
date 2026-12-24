@@ -29,6 +29,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 
 extern int g_shaderMode;                     // gx: how new shaders are made (config.h shaderMode)
 extern bool g_asyncShaders;                  // gx: compile shaders in the background
@@ -150,6 +151,12 @@ void ReloadConfig()
 // one hub command (the hub's pipe, or the Android app's game menu)
 void Command(const std::string& cmd)
 {
+    // (the family saves on its own thread now, and nothing else may ask it for anything)
+    if (FamilyHost_Ending())
+    {
+        LOG_INFO("hub: {} (too late: the game ends)", cmd);
+        return;
+    }
     LOG_INFO("hub: {}", cmd);
     // pause, resume, stop and reload-config go to the console family playing the game
     // (family/family_core.h; GameCube/Wii's holds its game thread as before)
@@ -164,11 +171,9 @@ void Command(const std::string& cmd)
     }
     else if (cmd == "stop")
     {
-        const uint64_t asked = Platform_TickMs();
-        Family_Stop();   // (the family saves what it must; then the host ends the process)
-        LOG_INFO("hub: stop: the game is ready to end ({} ms)", Platform_TickMs() - asked);
-        Gamepad_StopRumble();
-        Platform_Terminate(0);
+        // (the family saves what it must, then the process ends; this thread goes on and tells the hub
+        // that it is ending, or the hub would take it for stuck)
+        FamilyHost_EndGame();
     }
     else if (cmd == "fullscreen")
     {
@@ -198,12 +203,13 @@ void Thread()
     using namespace std::chrono;
     auto nextState = steady_clock::now(), nextRemotes = steady_clock::now();
     std::string lastScan;
-    bool toldReset = false;
+    bool toldReset = false, toldEnding = false;
     uint32_t cameraGen = 0;
     for (;;)
     {
         for (const std::string& cmd : Platform_ParentLines()) Command(cmd);
         auto now = steady_clock::now();
+        if (FamilyHost_Ending() && !std::exchange(toldEnding, true)) nextState = now;   // (at once)
         if (now >= nextState)
         {
             nextState = now + milliseconds(500);
@@ -214,7 +220,7 @@ void Thread()
                 Platform_ParentSend("@@hub reset-in-place 1");
                 toldReset = true;
             }
-            Platform_ParentSend(std::string("@@hub state ") + (Family_Paused() ? "paused" : "running"));
+            Platform_ParentSend(std::string("@@hub state ") + (toldEnding ? "ending" : Family_Paused() ? "paused" : "running"));
             // the camera's state for the hub's "Camera on" indicator: on each change, and again
             // every half second while it is on (a hub that missed a line still shows it)
             const uint32_t gen = motion::CameraGate::Generation();
@@ -246,8 +252,15 @@ void Thread()
 }
 }   // namespace
 
+static std::atomic<bool> s_started{ false };
+void HubLink_Ended()
+{
+    if (s_started) Platform_ParentSend("@@hub state ended");
+}
+
 void HubLink_Start()
 {
+    s_started = true;
     HubLink_Init();
     LOG_INFO("hub: playing for the hub (commands on the input)");
     std::thread(Thread).detach();
