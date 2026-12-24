@@ -691,21 +691,24 @@ void Ended(const fs::path& root)
         unsigned last = 0;
         for (const char* how : { "kill", "stop", "reset" })
         {
-            Bytes start = Read(save);
-            start.resize(kSave);
-            start[2] = 1;   // (the save changes in every picture)
-            Write(save, start);
             const int times = how[0] == 'k' ? 24 : 12;   // (24 stops in all, half of them straight after a reset)
             int whole = 0, right = 0, ends = 0;
             for (int i = 0; i < times; i++)
             {
+                // (evenly filled before each start: what a stop left half filled and the next start's first fill would be two steps)
+                Bytes start = Read(save);
+                start.resize(kSave);
+                std::fill(start.begin() + 0x10, start.end(), (uint8_t)0);
+                start[2] = 1;   // (the save changes in every picture)
+                Write(save, start);
                 const int code = RunEnded(how, (int)(random() % 60000) * 2 + i % 2, compiled);
                 ends += code == (how[0] == 'k' ? 9 : 0);
                 const Bytes b = Read(save);
-                // (a picture may end while the game fills its memory: one step from a number to the one before it is right, more isn't)
+                // (a picture may end while the game fills its memory: one step from a number to the one before it is right, more isn't;
+                // a reset may come in the middle of a fill, and the stop in the middle of the first one after it: two)
                 int steps = 0;
                 for (size_t k = 0x12; k < b.size(); k++) steps += b[k] != b[k - 1];
-                whole += b.size() == kSave && steps <= 1;
+                whole += b.size() == kSave && steps <= (how[0] == 'r' ? 2 : 1);
                 // every start counts itself in the save, a reset once more if the program still got to run after it
                 const unsigned now = Word(b, 0);
                 right += now == last + 1 || (how[0] == 'r' && now == last + 2);
