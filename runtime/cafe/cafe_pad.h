@@ -27,7 +27,7 @@ bool MotorRuns();
 // What the game is told when it looks: that, and what was pressed or touched since it last looked, even if it is let go again
 // already (a game that is slow on this PC looks seldom, and would not see a short press at all). Told once.
 PadState TakePad();
-void ForgetPad();          // nothing was pressed (a game starts)
+void ForgetPad();          // nothing was pressed (a game starts, or goes on after a pause)
 }
 
 namespace vpad { void Initialize(); }

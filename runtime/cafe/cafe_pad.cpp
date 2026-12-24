@@ -22,8 +22,9 @@ void SetPad(const PadState& state)
     const PadState before = s_state;
     s_state = state;
     if (!state.touched) s_state.touchX = before.touchX, s_state.touchY = before.touchY;
-    s_pressed |= state.buttons;
-    s_touched |= state.touched;
+    // (only what is new: what is held is in s_state, and would be told once more after it was let go)
+    s_pressed |= state.buttons & ~before.buttons;
+    s_touched |= state.touched && !before.touched;
 }
 // What VPADControlMotor queued: bit after bit, 120 a second (wut's vpad/input.h says so)
 static struct { std::array<uint8, 15> pattern; uint32 bits = 0; std::chrono::steady_clock::time_point since; } s_motor;

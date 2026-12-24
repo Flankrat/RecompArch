@@ -813,6 +813,16 @@ static void ShortPresses()
     CHECK(cafe::TakePad().buttons == cafe::kPadMinus && cafe::TakePad().buttons == cafe::kPadMinus);
     cafe::SetPad({});
     CHECK(cafe::TakePad().buttons == 0);
+    // (held over several of the PC's looks, one of them after the game's: once let go, it is not told again)
+    for (const cafe::PadState& held : { pressed, touched })
+    {
+        cafe::SetPad(held);
+        CHECK(cafe::TakePad().buttons == held.buttons);
+        cafe::SetPad(held);
+        cafe::SetPad({});
+        seen = cafe::TakePad();
+        CHECK(seen.buttons == 0 && !seen.touched);
+    }
     cafe::SetPad(pressed);
     cafe::ForgetPad();
     cafe::SetPad({});
