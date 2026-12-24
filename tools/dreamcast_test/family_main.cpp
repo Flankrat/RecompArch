@@ -168,7 +168,9 @@ int main(int argc, char** argv)
     info.struct_size = sizeof info;
     info.game_id = info.core = info.install_dir = "";
     info.console = "saturn";
-    info.disc_image = argv[2];
+    // (Windows hands over a command's words in its own old encoding; a family gets UTF-8, as from the program)
+    const std::u8string game_file = std::filesystem::path(argv[2]).u8string();
+    info.disc_image = reinterpret_cast<const char*>(game_file.c_str());
     info.game_code_lib = code.c_str();
     if (family->probe(&host, &info)) return std::puts("it takes another console's game"), 1;
     info.console = family->id;
