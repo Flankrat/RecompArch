@@ -464,10 +464,11 @@ static void ConsoleTableOnce(bool unfinishedShown)
     const char* const names[] = { "GameCube", "Wii", "Xbox 360", "Xbox", "Game Boy", "Game Boy Color", "Game Boy Advance", "NES", "SNES", "Genesis", "Virtual Boy", "PlayStation", "Nintendo DS", "PlayStation 3", "PS Vita", "Nintendo 3DS", "Wii U" };
     size_t want = 0;
     // a hidden row gives way to the console's library once the hub shows that (consoles.cpp GivesWay): looked at below
-    const auto libraryShown = [](const char* id) { const LibraryConsole* l = LibraryConsole_Find(id); return l && !l->rom.unfinished; };
+    // (and where the program has no such row, the library is all there is of the console)
+    const auto byLibrary = [&](int i) { const LibraryConsole* l = LibraryConsole_Find(ids[i]); return l && (!l->rom.unfinished || !built[i]); };
     for (int i = 0; i < (int)std::size(ids); i++)
     {
-        if (libraryShown(ids[i])) continue;
+        if (byLibrary(i)) continue;
         want += built[i];
         const ConsoleInfo* c = Console_Find(ids[i]);
         // only this program's consoles, found by id and by name
