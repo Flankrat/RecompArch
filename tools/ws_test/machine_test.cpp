@@ -226,6 +226,41 @@ static void SpriteCount()
     ws_machine_free(m);
 }
 
+// A tone for the headphones, for the speaker alone, for neither: heard, heard, silent. The program always sees headphones (port 91h).
+static void Outputs()
+{
+    static const uint8_t code[] = {
+        0xFA, 0xB8, 0x00, 0x00, 0x8E, 0xD8, 0x8E, 0xC0,             // cli / DS = ES = 0
+        0xFC, 0xBF, 0x00, 0x0E, 0xB8, 0xFF, 0xFF, 0xB9, 0x04, 0x00, 0xF3, 0xAB, // half of a wave at 0E00: all high
+        0x33, 0xC0, 0xB1, 0x04, 0xF3, 0xAB,                         // the other half: 0
+        0xB0, 0x38, 0xE6, 0x8F,                                     // the wave's place
+        0xB8, 0x00, 0x07, 0xE7, 0x80, 0xB0, 0xFF, 0xE6, 0x88,       // channel 1: pitch, volume
+        0xB0, 0x01, 0xE6, 0x90,                                     // on
+        0xB0, 0x00, 0xE6, 0x91,                                     // the output (which one: at kOutput)
+        0xE4, 0x91, 0xA2, 0x20, 0x04, 0xEB, 0xFE,                   // in al, 91h / mov [0420], al / for ever
+    };
+    const size_t kOutput = sizeof code - 10;
+    static const struct { uint8_t out; bool heard; } ways[] = {{0x08, true}, {0x01, true}, {0x09, true}, {0x00, false}};
+    for (const auto& w : ways)
+    {
+        Bytes rom = Program(true);
+        std::fill(rom.begin() + 0x30000, rom.begin() + 0x30100, 0xFF);
+        memcpy(&rom[0x30000], code, sizeof code);
+        rom[0x30000 + kOutput] = w.out;
+        const char* why = nullptr;
+        WsMachine* m = ws_machine_new(rom.data(), rom.size(), nullptr, 0, WS_COLOR, &why);
+        CHECK(m != nullptr, "outputs: %s", why ? why : "?");
+        if (!m) return;
+        for (int k = 0; k < 20; k++) ws_machine_frame(m, 0);
+        uint32_t pairs = 0, loud = 0;
+        const int16_t* s = ws_machine_sound(m, &pairs);
+        for (uint32_t k = 0; k < pairs * 2; k++) loud += s[k] > 500 || s[k] < -500;
+        CHECK(w.heard ? loud > pairs : !loud, "output %02X: %u of %u samples are loud", w.out, loud, pairs * 2);
+        CHECK(ws_machine_peek(m, 0x420) == (0x80 | w.out), "output %02X: the program reads %02X", w.out, ws_machine_peek(m, 0x420));
+        ws_machine_free(m);
+    }
+}
+
 // A part handed in without a name or without its bytes is left out, not read
 static void OddParts()
 {
@@ -270,6 +305,7 @@ int main(int argc, char** argv)
     OddParts();
     StiShadow();
     SpriteCount();
+    Outputs();
     BadFiles();
     printf("%d of %d checks passed\n", g_done - g_bad, g_done);
     if (g_bad) return 1;

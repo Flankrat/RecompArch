@@ -120,7 +120,9 @@ void WsCpu::Write(uint32_t addr, uint32_t value, bool word)
 uint32_t WsCpu::In(uint32_t port, bool word)
 {
     CatchUp(1);
+    _console->AsksPort = true;
     const uint32_t v = word ? _memory->ReadPort<uint16_t>((uint16_t)port) : _memory->ReadPort<uint8_t>((uint16_t)port);
+    _console->AsksPort = false;
     Later(_now - Cpu.cycles);
     return v;
 }
@@ -368,6 +370,14 @@ WsConsole::WsConsole(const uint8_t* file, size_t length, const std::map<string, 
 }
 WsConsole::~WsConsole() = default;
 
+WsAudioMode WsConsole::GetAudioMode()
+{
+#ifndef MESEN_WATCH // (comparisons with MesenCE's processor, which has no AsksPort)
+    if (!AsksPort && _apu && _apu->GetState().SpeakerEnabled && !_apu->GetState().HeadphoneEnabled)
+        return WsAudioMode::Speakers;
+#endif
+    return WsAudioMode::Headphones;
+}
 bool WsConsole::IsColorMode() { return _memory && _memory->IsColorEnabled(); }
 void WsConsole::ProcessEndOfFrame()
 {
