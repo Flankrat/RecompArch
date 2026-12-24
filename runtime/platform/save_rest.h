@@ -147,6 +147,7 @@ public:
     }
     // Settled, and in a pause about as long as the longest lately: a small save made again and again looks like a counter too
     bool Settled() const { return m_known && m_calm >= kQuiet && m_pause * 4 >= std::max(m_longest, m_before) * 3 && Few(); }
+    bool Known() const { return m_known; }   // it has a memory to compare with
     // It has been settled within this many pictures: what is changing now is a save, not work data
     bool Settles(uint32_t pictures) const { return m_settled && m_now - m_settled <= pictures; }
 
@@ -257,7 +258,8 @@ public:
             See(mark());
             m_places.Look(m_seen, read, false);
         };
-        look();
+        // (the last picture of play has been looked at already: counted twice, it would shift what comes back every 30 pictures)
+        if (!m_places.Known() || (uint64_t)mark() != m_seen) look();
         if (m_seen == m_saved) return End::Nothing;
         const bool endless = m_busy && !m_places.Settles(m_first);   // (work data: with a counter alone, what else changes is a save)
         const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);

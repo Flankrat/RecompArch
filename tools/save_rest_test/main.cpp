@@ -460,7 +460,9 @@ void Counters()
             run(), w.Look(mark, read);
             if (w.Due(mark)) w.Written(mark);
         }
-        const auto end = w.Rest([&] { return mark; }, read, [&] { run(), Rest(1); }, 500);
+        const int from = at;
+        const auto end = w.Rest([&] { return mark; }, read, run, 60000);
+        CHECK(at - from <= 60);   // (two seconds are 120 at the console's own pace)
         CHECK(end == SaveWatch::End::Nothing || (end == SaveWatch::End::Write && std::count(memory.begin(), memory.begin() + 20, memory[0]) == 20));
     }
     // a block of 2 KB written over and over without a rest, all of it every 16 pictures: never through, and not a counter
