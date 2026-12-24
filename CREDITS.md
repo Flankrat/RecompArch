@@ -465,7 +465,7 @@ graphics-card renderer, `cores/xbox/gpu/`, is given), `0022-show-a-frame-when-it
 that bend, D3D's vertex blending; for both renderers, not behind the console-fixes switch),
 `0026-read-the-other-channel-orders`, `0027-dot-product-texture-coordinates`,
 `0028-two-dimensional-copies`, `0029-surfaces-of-five-bits-a-colour`,
-`0030-leave-out-what-no-game-uses`,
+`0030-leave-out-what-no-game-uses`, `0031-textures-outside-memory`,
 `0040-waking-waiting-and-timing-out-in-the-console-s-order` (threads and USB),
 `0041-scan-the-whole-lap-at-a-ring-wrap` (no commands lost where the title's pushbuffer ring wraps;
 for both renderers, not behind the console-fixes switch),
