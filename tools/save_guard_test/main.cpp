@@ -605,7 +605,7 @@ int main(int argc, char** argv)
         WriteText(save, Header(2));
         SleepMs(3000);
         WriteText(save, Header(3));
-        SleepMs(5000);
+        SleepMs(2500);   // (before the next try of a copy, 5 s after the last)
         CHECK(CopyHeader(game) == Header(1));
         CHECK(!SaveGuard_Settle(game, 9));
         CHECK(header(game / "saves") == Header(3));

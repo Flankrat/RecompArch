@@ -201,7 +201,7 @@ struct Guard
     std::map<fs::path, int> written;   // the time of each file's last change
     bool noted = false;         // `rest` says what `last` is
     bool open = false;          // there is a session
-    int wait = 0;               // ms until the next try of a copy
+    int wait = 0, again = 0;    // ms until the next try of a copy; until the next look whether the save is whole
     // for a reset, which waits beside the watcher
     std::atomic<bool> hurry{ false }, whole{ true };
     std::atomic<int> looks{ 0 };
@@ -400,14 +400,21 @@ void Round(Guard& g)
     Step(g);
     const bool hurry = g.hurry;
     const int rest = hurry ? kStopRestMs : kRestMs;
-    if ((g.wait -= kLookMs) > 0 || !g.inWork || (g.rested < rest && !Always(g))) return;
+    g.wait -= kLookMs;
+    g.again -= kLookMs;
+    if (!g.inWork || (g.rested < rest && !Always(g)) || g.again > 0 || (g.noted && g.wait > 0)) return;
     const Missing m = Unfinished(g, hurry);
     if (m == Missing::Open || (m == Missing::Gone && (hurry || (g.rested < kGoneMs && !Always(g)))))
     {
-        g.wait = 3 * kLookMs;
+        g.again = 3 * kLookMs;
         return;
     }
-    if (g.rested >= rest) Note(g);
+    if (g.rested >= rest) Note(g);   // (at once, also while a copy that failed waits for its next try)
+    if (g.wait > 0)
+    {
+        g.again = kRestMs;
+        return;
+    }
     switch (TakeCopy(g))
     {
     case Copied::Yes:
