@@ -441,8 +441,8 @@ def generate(image, functions, files=1):
 
 
 def files_for(count):
-    """How many files `count` instructions are spread over."""
-    return max(1, count // 8000)
+    """How many files `count` instructions are spread over: a few seconds of compiling each, so that the hub's progress moves."""
+    return max(1, count // 2000)
 
 
 # What the family asks the library for

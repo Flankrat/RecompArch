@@ -380,11 +380,11 @@ if(WIN32 OR LINUX)
     add_library(recomp_snes_cartridge STATIC EXCLUDE_FROM_ALL runtime/snes/snes_cartridge.c)
     add_library(recomp_installer STATIC runtime/install/install.cpp runtime/install/verify.cpp runtime/install/releases.cpp
                               runtime/install/local_games.cpp runtime/install/title_db.cpp runtime/install/xbox_disc.cpp
-                              runtime/install/rom_games.cpp runtime/install/library_consoles.cpp
+                              runtime/install/rom_games.cpp runtime/install/rom_sets.cpp runtime/install/library_consoles.cpp
                               runtime/install/wii_key.cpp runtime/install/player_key.cpp runtime/install/key_setup.cpp runtime/install/xex_plain.cpp
                               runtime/install/player_key_named.cpp runtime/install/tested_games.cpp runtime/install/game_file.cpp ${GAME_REGISTRY})
     target_include_directories(recomp_installer PUBLIC runtime)
-    target_link_libraries(recomp_installer PUBLIC nod::nod_static recomp_rcheevos recomp_snes_cartridge)
+    target_link_libraries(recomp_installer PUBLIC nod::nod_static recomp_rcheevos recomp_snes_cartridge recomp_disc)
     # recomparch_key_test: the player's console keys and Xbox 360 executables stored decrypted
     # (install/player_key.h, xex_plain.h), with keys and executables made up in the test. Its _off
     # twin is the same as a build with RECOMP_PLAYER_KEYS=OFF has it (every use of that switch is in
@@ -492,7 +492,7 @@ if(WIN32 OR LINUX)
 
     # recomparch_rom_test: the small consoles' game files (runtime/install/rom_games.h) from file to
     # installed game, with made-up files
-    add_executable(recomparch_rom_test tools/rom_test/main.cpp)
+    add_executable(recomparch_rom_test tools/rom_test/main.cpp tools/rom_test/sets.cpp)
     target_link_libraries(recomparch_rom_test PRIVATE recomp_installer)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_rom_test PRIVATE /EHsc /utf-8 /std:c++latest)
@@ -1459,11 +1459,11 @@ if(WIN32 OR LINUX)
                                  runtime/mods/patch_apply.cpp runtime/mods/image_patch.cpp runtime/mods/file_map.cpp
                                  runtime/install/install.cpp runtime/install/xbox_disc.cpp runtime/install/wii_key.cpp
                                  runtime/install/player_key.cpp runtime/install/xex_plain.cpp runtime/install/rom_games.cpp
-                                 runtime/install/game_file.cpp runtime/install/library_consoles.cpp
+                                 runtime/install/rom_sets.cpp runtime/install/game_file.cpp runtime/install/library_consoles.cpp
                                  runtime/install/player_key_named.cpp ${RECOMP_PLATFORM_DIR}/http.cpp ${RECOMP_PLATFORM_DIR}/image_decode.cpp
                                  ${RECOMP_PLATFORM_DIR}/sha1.cpp)
     # nod: --install --image applies a whole-image patch for real
-    target_link_libraries(recomparch_mods_test PRIVATE recomp_archive recomp_json recomp_xdelta nod::nod_static recomp_rcheevos recomp_snes_cartridge)
+    target_link_libraries(recomparch_mods_test PRIVATE recomp_archive recomp_json recomp_xdelta nod::nod_static recomp_rcheevos recomp_snes_cartridge recomp_disc)
     target_include_directories(recomparch_mods_test PRIVATE runtime)
     target_compile_definitions(recomparch_mods_test PRIVATE RECOMP_MODS_TEST_DATA="${CMAKE_SOURCE_DIR}/tools/mods_test/data")
     if(WIN32)
@@ -1491,8 +1491,8 @@ if(WIN32 OR LINUX)
                               runtime/mods/patch_apply.cpp runtime/ios/disc.cpp ${RECOMP_PLATFORM_DIR}/sha1.cpp)
     # (library.cpp asks rom_games.cpp whether a file is a small console's game)
     add_executable(recomparch_damaged_test tools/damaged_test/main.cpp runtime/ui/library.cpp
-                                           runtime/install/rom_games.cpp runtime/install/library_consoles.cpp ${RECOMP_READER_SOURCES})
-    target_link_libraries(recomparch_damaged_test PRIVATE recomp_snes_cartridge)
+                                           runtime/install/rom_games.cpp runtime/install/rom_sets.cpp runtime/install/library_consoles.cpp ${RECOMP_READER_SOURCES})
+    target_link_libraries(recomparch_damaged_test PRIVATE recomp_snes_cartridge recomp_disc)
     add_executable(recomparch_fuzz tools/fuzz/fuzz.cpp tools/fuzz/archive.cpp tools/fuzz/disc_image.cpp ${RECOMP_READER_SOURCES}
                                    runtime/gx/hires.cpp runtime/mods/mods.cpp runtime/mods/mod_install.cpp
                                    runtime/mods/gamebanana.cpp runtime/mods/file_map.cpp runtime/gecko/gecko_engine.cpp
@@ -1543,7 +1543,7 @@ elseif(ANDROID)
     set(RECOMP_INSTALL_COMMON runtime/install/verify.cpp runtime/install/releases.cpp runtime/install/local_games.cpp
                            runtime/install/title_db.cpp runtime/install/tested_games.cpp
                            runtime/install/xbox_disc.cpp runtime/install/player_key.cpp runtime/install/xex_plain.cpp
-                           runtime/install/player_key_named.cpp runtime/install/rom_games.cpp runtime/install/library_consoles.cpp
+                           runtime/install/player_key_named.cpp runtime/install/rom_games.cpp runtime/install/rom_sets.cpp runtime/install/library_consoles.cpp
                            runtime/install/game_file.cpp ${GAME_REGISTRY}
                            runtime/platform/linux/sha1.cpp)
     if(RECOMP_NOD_ANDROID)
@@ -2651,8 +2651,10 @@ include(cmake/ps1-discs.cmake)
 if(WIN32 OR LINUX)
     include(cmake/cafe.cmake)
 endif()
-# The Saturn family's library and its test (runtime/saturn)
-include(cmake/saturn.cmake)
+# The Saturn family's library (runtime/saturn): on Windows and Linux it comes with cmake/library_consoles.cmake below
+if(ANDROID)
+    include(cmake/saturn.cmake)
+endif()
 # -DRECOMP_BUILD_PSP=ON: the PSP family's base (families/psp; its source: python tools/psp/fetch_ppsspp.py)
 option(RECOMP_BUILD_PSP "Also build the PSP family's base (families/psp)" OFF)
 if(RECOMP_BUILD_PSP)
