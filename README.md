@@ -47,6 +47,7 @@ These are in the hub and can be played:
 | NES | New and experimental, tested mostly with homebrew. Any `.nes` file whose cartridge board is known, no recipe needed. | Windows, Linux |
 | SNES | New and experimental, tested mostly with homebrew. Any `.sfc` or `.smc` file of a plain cartridge or one with the Super FX or SA-1 chip, no recipe needed. | Windows, Linux |
 | Virtual Boy | New and experimental, tested mostly with homebrew. Any `.vb` file, no recipe needed. In red or grey, for one eye, side by side, or for red and cyan glasses. | Windows, Linux |
+| Nintendo DS | New and experimental, tested mostly with homebrew. Any `.nds` file that isn't encrypted, no recipe needed. The mouse is the finger on the lower screen. | Windows, Linux |
 | PlayStation | New and experimental, and programs only so far: homebrew in `.psexe` or `.ps-exe` files, no recipe needed. Discs can't be installed yet. | Windows, Linux |
 | PlayStation 3 | New and experimental, **homebrew only**: readable program files (`.elf`). Commercial games don't run. [What works and what doesn't](docs/players/consoles/playstation-3.md) | Windows, Linux |
 | Wii U | New and experimental, **homebrew only**: programs that are one decrypted `.rpx` file. No recipe needed. Bought games can't be installed yet. | Windows, Linux |
@@ -124,7 +125,7 @@ game can be added properly. Every game you've built helps it find what the next 
 
 Games of the other consoles (all in the table above but GameCube, Wii and the two Xboxes) need no
 recipe at all. Pick the file, install it and build its
-code (usually under a minute; a big Game Boy Advance game can take a quarter of an hour). Code the build didn't find is interpreted and noted while you
+code (usually under a minute; longer for a large DS game; a big Game Boy Advance game can take a quarter of an hour). Code the build didn't find is interpreted and noted while you
 play, and the hub then offers to build it in. Saves are ordinary `.sav` files in the game's
 `saves/` folder, with backups in `save_backups/`.
 
@@ -679,7 +680,7 @@ Details for every core, and how to add a game, are in
 | `core_nes` | NES (6502) | RecompArch's own recompiler, on the picture chip, sound chip and cartridge boards of [MesenCE](https://github.com/nesdev-org/MesenCE) | `tools/nes/`, `tools/m6502/`, `runtime/retro_mesen/` |
 | `core_snes` | SNES (65816) | RecompArch's own recompiler, on the picture chip, sound chip, Super FX and SA-1 of [MesenCE](https://github.com/nesdev-org/MesenCE) | `tools/snes/`, `tools/w65816/`, `runtime/retro_mesen/` |
 | `core_vb` | Virtual Boy (V810) | RecompArch's own recompiler, on the picture, sound and timer chips of [Beetle VB](https://github.com/libretro/beetle-vb-libretro) (Mednafen) | `tools/vb/`, `tools/v810/`, `runtime/retro_vb/` |
-| `core_nds` (new, hidden until finished) | Nintendo DS (ARM9, ARM7) | RecompArch's own recompiler, on the hardware of [melonDS](https://github.com/melonDS-emu/melonDS) | `tools/nds_recomp.py`, `tools/arm/`, `runtime/nds/` |
+| `core_nds` | Nintendo DS (ARM9, ARM7) | RecompArch's own recompiler, on the hardware of [melonDS](https://github.com/melonDS-emu/melonDS) | `tools/nds_recomp.py`, `tools/arm/`, `runtime/nds/` |
 | `core_ps1` | PlayStation (R3000A), programs only so far | RecompArch's own recompiler, on the hardware of [Beetle PSX](https://github.com/libretro/beetle-psx-libretro) | `tools/ps1/`, `tools/mips/`, `runtime/ps1/` |
 | `core_saturn` (new, hidden until finished) | Saturn (two SH-2) | RecompArch's own recompiler, runtime library `recomparch_saturn` beside the program | `tools/saturn_sh2.py`, `runtime/saturn/` |
 | `core_dc` (new, hidden until finished) | Dreamcast (SH-4) | RecompArch's own recompiler, runtime library `recomparch_dreamcast` beside the program | `tools/dreamcast/`, `runtime/dreamcast/` |

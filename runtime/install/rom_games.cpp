@@ -198,22 +198,46 @@ bool IsNds(const uint8_t* rom, size_t size, std::string& title)
 
 const char* NdsRefuse(const uint8_t* rom, size_t size) { return nds_file::WhyNot(rom, size); }
 
+#ifndef __ANDROID__
+// RomConsole::buttons, each as the console's family reads the controller (Buttons() in its *_family.cpp)
+#define TWO_BUTTONS "the D-pad or left stick moves, A or B is A, X or Y is B"
+constexpr const char* kGameBoyButtons = TWO_BUTTONS ". Start is Start, and Back is Select.";
+constexpr const char* kAdvanceButtons = TWO_BUTTONS ". The shoulder buttons or triggers are L and R, Start is Start, and Back is Select.";
+constexpr const char* kVirtualBoyButtons = "the D-pad or left stick is the left D-pad, the right stick is the right one, A or B is A, X or Y is B. "
+                                           "The shoulder buttons or triggers are L and R, Start is Start, and Back is Select.";
+constexpr const char* kSnesButtons = "the D-pad or left stick moves. The four buttons count by where they lie, as on the SNES controller: A is B, B is A, "
+                                     "X is Y and Y is X. The shoulder buttons or triggers are L and R, Start is Start, and Back is Select.";
+constexpr const char* kGenesisButtons = "the D-pad or left stick moves. X, A and B are A, B and C; the left shoulder button, Y and the right shoulder button are "
+                                        "X, Y and Z. Start is Start, and Back is Mode.";
+constexpr const char* kPlayStationButtons = "the D-pad or left stick moves. A is Cross, B is Circle, X is Square and Y is Triangle. The shoulder buttons are L1 and "
+                                            "R1, the triggers L2 and R2, Start is Start, and Back is Select.";
+constexpr const char* kDsButtons = "the D-pad or left stick is the D-pad. A, B, X, Y, L and R (also the triggers) and Start are the DS buttons of the same names, "
+                                   "and Back is Select. The mouse is the finger on the lower screen: hold its left button down there to touch.";
+#undef TWO_BUTTONS
+#endif
+
 constexpr RomConsole kConsoles[] = {
 #ifndef __ANDROID__   // (the app can't play them yet)
-    { "gb", "Game Boy", "core_gb", "gb", "GB", ".gb .gbc", 1, { 0.62f, 0.70f, 0.30f }, IsGameBoy, false },
-    { "gbc", "Game Boy Color", "core_gb", "gb", "GBC", ".gb .gbc", 1, { 0.80f, 0.45f, 0.75f }, IsGameBoyColor, false },
+    { "gb", "Game Boy", "core_gb", "gb", "GB", ".gb .gbc", 1, { 0.62f, 0.70f, 0.30f }, IsGameBoy, false,
+      nullptr, nullptr, nullptr, kRomWhole, "", kGameBoyButtons },
+    { "gbc", "Game Boy Color", "core_gb", "gb", "GBC", ".gb .gbc", 1, { 0.80f, 0.45f, 0.75f }, IsGameBoyColor, false,
+      nullptr, nullptr, nullptr, kRomWhole, "", kGameBoyButtons },
     // (its settings are in [advance]: [GBA] is the GameCube link's section)
-    { "gba", "Game Boy Advance", "core_gba", "advance", "GBA", ".gba", 1, { 0.42f, 0.36f, 0.72f }, IsAdvance, false },
-    { "nes", "NES", "core_nes", "nes", "NES", ".nes", 2, { 0.75f, 0.25f, 0.25f }, IsNes, false },
-    { "snes", "SNES", "core_snes", "snes", "SNES", ".sfc .smc", 2, { 0.55f, 0.45f, 0.75f }, IsSnes, false, nullptr, nullptr, SnesRefuse },
-    { "md", "Genesis", "core_md", "md", "MD", ".md .gen .bin", 2, { 0.35f, 0.45f, 0.80f }, IsGenesis, false, GenesisStart, GenesisInstead },
-    { "vb", "Virtual Boy", "core_vb", "vb", "VB", ".vb", 1, { 0.80f, 0.15f, 0.15f }, IsVirtualBoy, false, VirtualBoyStart },
+    { "gba", "Game Boy Advance", "core_gba", "advance", "GBA", ".gba", 1, { 0.42f, 0.36f, 0.72f }, IsAdvance, false,
+      nullptr, nullptr, nullptr, kRomWhole, "", kAdvanceButtons },
+    { "nes", "NES", "core_nes", "nes", "NES", ".nes", 2, { 0.75f, 0.25f, 0.25f }, IsNes, false,
+      nullptr, nullptr, nullptr, kRomWhole, "", kGameBoyButtons },
+    { "snes", "SNES", "core_snes", "snes", "SNES", ".sfc .smc", 2, { 0.55f, 0.45f, 0.75f }, IsSnes, false, nullptr, nullptr, SnesRefuse,
+      kRomWhole, "", kSnesButtons },
+    { "md", "Genesis", "core_md", "md", "MD", ".md .gen .bin", 2, { 0.35f, 0.45f, 0.80f }, IsGenesis, false, GenesisStart, GenesisInstead,
+      nullptr, kRomWhole, "", kGenesisButtons },
+    { "vb", "Virtual Boy", "core_vb", "vb", "VB", ".vb", 1, { 0.80f, 0.15f, 0.15f }, IsVirtualBoy, false, VirtualBoyStart,
+      nullptr, nullptr, kRomWhole, "", kVirtualBoyButtons },
     // (programs only, .psexe and .ps-exe: the hub can't install a disc yet)
-    { "ps1", "PlayStation", "core_ps1", "ps1", "PSX", ".psexe .ps-exe", 2, { 0.45f, 0.55f, 0.75f }, IsPlayStation, false },
-    // (unfinished: hidden in the hub until its games have run there at full speed, and its saves are written when the hub
-    // is closed. Its code library: tools/build_rom_code.py core_nds)
-    { "nds", "Nintendo DS", "core_nds", "nds", "NDS", ".nds", 1, { 0.80f, 0.80f, 0.85f }, IsNds, true, nullptr, nullptr, NdsRefuse,
-      nds_file::kLargest },
+    { "ps1", "PlayStation", "core_ps1", "ps1", "PSX", ".psexe .ps-exe", 2, { 0.45f, 0.55f, 0.75f }, IsPlayStation, false,
+      nullptr, nullptr, nullptr, kRomWhole, "", kPlayStationButtons },
+    { "nds", "Nintendo DS", "core_nds", "nds", "NDS", ".nds", 1, { 0.80f, 0.80f, 0.85f }, IsNds, false, nullptr, nullptr, NdsRefuse,
+      nds_file::kLargest, "", kDsButtons },
 #endif
     {},
 };

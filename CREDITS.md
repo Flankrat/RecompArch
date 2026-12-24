@@ -155,6 +155,19 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
 
     Not used: PPSSPP's `PrxDecrypter.h` (its header says GPL version 2.0 without "or later"), libkirk's `SHA1.c`/`SHA1.h` (no
     licence statement of their own), `amctrl.c` (encrypted game data and downloads; it states no licence either), and every key table.
+  - **PS3 programs, downloads and locked disc images with the player's own files** (`runtime/install/ps3_plain.cpp`,
+    `ps3_plain.h`, `ps3_aes.h`; decryption only with `RECOMP_PLAYER_KEYS=ON`; owner's decision of Dec 23 2026): written in C++
+    after the SELF/SPRX, NPDRM, .rif/act.dat and .rap layouts and steps of [libsce](https://github.com/LittleBigRefresh/libsce)
+    (LittleBigRefresh, MIT, Zig, commit a21647b: `src/certified_file.zig`, `Self.zig`, `sce.zig`, `npdrm_keyset.zig`,
+    `unself.zig`). libsce keeps every key outside its code, in two JSON files; those files are not used or copied. A script
+    read them in memory for the NAMES and sizes of the values only (`ps3_key_names.inc`); the values come by those names from
+    the player's key file `keys/ps3.key`. The steps of the .rap licence's five rounds (a permutation-ordered XOR, chain and
+    128-bit subtraction with borrow) are libsce's; the code, here and in the test, is written in our own form. AES
+    written from FIPS-197 (the S-box computed from its definition in section 5.1.1: the inverse by exponentiation, then
+    equation 5.1), inflate from RFC 1950/1951 (structured like zlib's puff.c by Mark Adler, zlib licence), the disc layer's
+    sector layout from public descriptions. RPCS3's code was not read. libsce's vendored `aes/aes.c` (PolarSSL,
+    GPL-2.0-or-later) is not used.
+    Notice: `data/licenses/ps3-libsce.txt`.
 - **[JPCSP](https://github.com/jpcsp/jpcsp)** (GPL-3.0-or-later): PSP downloaded games with the player's own files
   (`runtime/install/psp_npdrm/npdrm.cpp`, `runtime/install/psp_npdrm.h`): the BB MAC and BB cipher of
   `src/jpcsp/crypto/AMCTRL.java`, `PGD.java`'s `DecryptPGD` and `DRM.java`'s licence-file / act.dat steps
@@ -215,7 +228,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   `motion_service.*`); no FRR code is in `cores/`, `family.h` or `recipes/`. Nothing comes from
   the "No Kinect Patch".
 - **[melonDS](https://github.com/melonDS-emu/melonDS)** by Arisotura and the melonDS team
-  (GPL-3.0-or-later): the base of the Nintendo DS support in preparation (not in the program yet).
+  (GPL-3.0-or-later): the base of the Nintendo DS support.
   Its files keep their names, copyright and licence headers; a changed one says so right below its
   header (commit 068ef39). The melonDS team has no part in RecompArch and doesn't support it.
 
@@ -256,6 +269,9 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `runtime/cafe/cafe_files.cpp` | `Cafe/IOSU/fsa/iosu_fsa.cpp`, `Cafe/Filesystem` | follows: the answers a game gets, the most files open at once, the free space it is told; written new |
   | `runtime/cafe/cafe_loader.cpp`, `cafe_start.cpp` | `Cafe/OS/RPL/rpl.cpp` (the names of its functions), `Cafe/HW/MMU/MMU.cpp`, `coreinit.cpp` | follows: the console's memory areas, the order in which coreinit gets ready; written new |
 
+- **[wudd](https://github.com/wiiu-env/wudd)** by Maschell (Copyright (C) 2016-2021, GPL-3.0-or-later): the layout of
+  Wii U disc images and titles, and how a disc's encrypted tables are read, follow its source (commit f06ecbfc);
+  rewritten in `runtime/install/wiiu_plain.cpp`.
 - **[Mednafen](https://mednafen.github.io)** by the Mednafen Team (GPL-2.0-or-later): the reference
   for the Sega Saturn. Files taken from it keep its copyright and licence header, with a note of
   what was changed. So far (version 1.32.1, `src/ss`):
@@ -580,6 +596,8 @@ compared with [Musashi](https://github.com/kstenerud/Musashi) by Karl Stenerud (
   | `tools/vita/system_functions.txt` | `vita3k/nids/include/nids/nids.inc`, `vita3k/modules/` | written by `tools/vita/survey.py`: names and numbers of system functions, and which ones Vita3K has its own version of |
   | seven error numbers in `runtime/vita/kernel/vita_kernel.h` | `vita3k/kernel/include/kernel/types.h` | the numbers only, no code |
   | where an instruction's fields and a shader file's head lie, what a move does, and where a sampling instruction's (SMP) fields lie and how its source banks are numbered, in `runtime/vita/gpu/vita_shader.cpp` | `vita3k/shader/src/usse_translator_entry.cpp`, `vita3k/shader/src/usse_decode_helpers.cpp`, `vita3k/shader/src/translator/data.cpp`, `vita3k/shader/src/translator/special.cpp`, `vita3k/shader/include/shader/usse_types.h`, `vita3k/gxm/include/gxm/types.h` (also the shader file's sampler entries and their cube bit), `vita3k/shader/src/translator/texture.cpp` | the layout and meaning only; the translator is our own (moves and one form of sampling only, straight to SPIR-V); which registers hold which texture is our own choice for our own test shaders (`vita_shader.h`); the one fact that the sampling instruction's second source names the register holding the texture's words comes from `vita3k/shader/src/translator/texture.cpp` (fact only, no code) |
+  | `runtime/install/vita_decrypt/vita_self_decrypt.cpp` (built only with `RECOMP_PLAYER_KEYS=ON`) | `vita3k/packages/src/sce_utils.cpp` (`get_segments`, `decrypt_fself`), `vita3k/packages/include/packages/sce_types.h` (header layouts, the key lookup) | adapted, keeps Vita3K's notice: **every key value removed** (Vita3K's `register_keys` table and `KeyStore` are gone; each value is asked for by name from the player's key file, `keys/vita.key`); only games' programs; OpenSSL replaced by libkirk's public-domain Rijndael; every offset checked; the program made plain in place instead of rebuilt; logging removed. The list of changes is at the top of the file. Vita3K's file credits [TeamMolecule's sceutils](https://github.com/TeamMolecule/sceutils) (MIT, Copyright (c) 2018 molecule) for the original work; notices in `data/licenses/vita-decrypt.txt` |
+  | where a game's licence keeps its content ID and key, in `runtime/install/vita_plain.cpp` | `vita3k/packages/include/packages/license.h` (`SceNpDrmLicense`), `vita3k/modules/module_parent.cpp` (the licence's key is the program's) | the layout only, no code |
 
 - [UVLoader](https://github.com/yifanlu/UVLoader) by Yifan Lu (Apache-2.0): two of the cases in that file (writing
   addresses into Thumb instructions) come from it by way of Vita3K. The licence's text, as UVLoader ships it:

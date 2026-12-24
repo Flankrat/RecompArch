@@ -59,6 +59,10 @@ struct RomConsole
     // "": its family is in this program. Else the library beside the program that holds it, without its ending
     // ("recomparch_saturn"; library_consoles.h)
     const char* library = "";
+    // for the player, on its settings page: what the PC controller's parts are on this console, as its family reads them
+    // (its Buttons() or ReadPad()): whole sentences, starting small, as they come behind "The PC controller: ". Every console
+    // the hub shows has one (tools/rom_test)
+    const char* buttons = "";
 };
 // The consoles this program plays (null past the last one). Unfinished ones are left out, so the hub neither offers nor
 // lists them, unless RECOMP_UNFINISHED_CONSOLES=1 is set (for tests and the lanes' own runs)
