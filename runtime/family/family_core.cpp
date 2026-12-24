@@ -127,19 +127,27 @@ const RaFamily* Family_Pick(const RaFamily* const* list, size_t count, const RaH
 }
 
 bool Family_Launch(const RaFamily* f, const RaHost* host, const RaGameInfo* game, void (*beforeStart)(void*), void* ctx,
-                   std::string& error)
+                   std::string& error, std::string* refusal)
 {
+    if (refusal) refusal->clear();
     if (const std::string problem = Family_Check(f); !problem.empty())
     {
         error = problem;
         return false;
     }
-    char err[512] = {};
+    char err[2048] = {};
     RaGame* g = f->open(host, game, err, sizeof(err));
     if (!g)
     {
         err[sizeof(err) - 1] = '\0';
+        // a sentence that filled the room may be cut inside a letter (UTF-8): its last one goes
+        if (size_t n = std::strlen(err); n == sizeof(err) - 1)
+        {
+            while (n && (err[n - 1] & 0xC0) == 0x80) n--;
+            err[n ? n - 1 : 0] = '\0';
+        }
         error = std::string(f->name) + " could not open the game" + (err[0] ? std::string(": ") + err : std::string());
+        if (refusal) *refusal = err[0] ? std::string(err) : error;
         return false;
     }
     Family_SetActive(f, g);
