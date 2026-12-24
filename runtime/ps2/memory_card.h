@@ -13,6 +13,7 @@
 // an error, the file on the disk stays, and the card in memory goes back to what the file says.
 // Deleting, renaming and new folders alone wait for the next closed file or a second of quiet: many games replace a save by deleting it
 // first, and whoever ends the program just then should still have the old one.
+// Taking the card out never writes half a save either: what a program hadn't finished is dropped, and the file stays as it was.
 //
 // The card's layout: Ross Ridge's "PlayStation 2 Memory Card File System" and his program mymc (both public domain). Written new.
 #pragma once
@@ -53,8 +54,12 @@ public:
     // Puts the card of this file in; a file that doesn't exist becomes a new, formatted card (and is written with the first save). False, with
     // a sentence for the log, when the file is no card or a broken one: it is never written to then, and there is no card.
     bool Insert(const std::filesystem::path& file, std::string& problem);
-    // Writes what still waits and takes the card out. False when that couldn't be written.
-    bool Eject();
+    // Takes the card out. What still waits (a deletion, say) is written, unless a file is just being written or the program was `cut` short: then
+    // everything since the last closed file is dropped. False when it couldn't be written.
+    bool Eject(bool cut = false);
+    bool Waits() const { return !before_.empty(); } // something has changed since the file was written
+    // Nothing waits, and for half a second of the console's time nothing has changed: a good moment to take it out.
+    bool Quiet() const { return before_.empty() && untouched_ >= 30; }
     bool Present() const { return !image_.empty(); }
     bool Formatted() const { return Present() && count_; }
 
@@ -79,7 +84,7 @@ public:
     void HalfPicture(); // 60 times a second of the console's time: writes what has waited long enough
 
     std::function<int64_t()> clock; // seconds since 1970; empty: the PC's clock
-    std::string problem;            // the last time the file couldn't be written, in words
+    std::string problem;            // why the file couldn't be written the last time, in words; empty when it could
     // For the tests: called before every step of writing the file. FAIL: this step doesn't work. GONE: the program has just been ended here.
     enum Step { GO, FAIL, GONE };
     std::function<Step(int step)> before_step;
@@ -127,6 +132,6 @@ private:
     File files_[MAX_FILES]{};
     Search search_{};
     std::vector<std::string> folder_;
-    int waited_ = 0;
+    int waited_ = 0, untouched_ = 30; // half pictures: that a change waits; since the last change
 };
 } // namespace ps2

@@ -19,6 +19,11 @@ namespace
 {
 // (IDLE_PC: where the processor "is" while no thread can run: nothing lies there, and compiled code notices that it isn't its thread's place)
 constexpr uint32_t END_PC = 0x80000200, IDLE_PC = 0x80000300, EXIT_STUB = 0x80000100, KERNEL_STACK = 0x8007FF00;
+// How many there may be of each. A program that asks for more gets an error, as on the console, whose kernel has room for 256 threads and
+// 256 semaphores; without an end a broken program could fill the PC's memory.
+constexpr size_t MOST = 256;
+constexpr int MOST_CALLS = 32;     // a system call of the program's own that makes a system call of its own that ...
+constexpr uint32_t MOST_SENT = 32; // transfers to the I/O processor with one call
 std::string Hex(uint32_t v)
 {
     char t[16];
@@ -78,7 +83,7 @@ void System::ReadHardware(void* user, uint32_t address, void* out, uint32_t size
     auto& m = *(System*)user;
     const uint32_t p = address & 0x1FFFFFFF;
     hw::Machine& h = m.hw_;
-    if (p == h.seen_at && size == h.seen_size && m.s_.cycles < h.quiet_until && !m.vu_[0].running && !m.vu_[1].running)
+    if (p == h.seen_at && size == h.seen_size && !h.ask_anew && m.s_.cycles < h.quiet_until && !m.vu_[0].running && !m.vu_[1].running)
     {
         std::memcpy(out, &h.seen, size);
         return;
@@ -104,6 +109,7 @@ void System::WriteHardware(void* user, uint32_t address, const void* in, uint32_
     CatchUp(user);
     if (hw::Write(m.hw_, p, in, size))
     {
+        m.s_.cycles = std::max(m.s_.cycles, m.hw_.now); // (it may have had to wait for room in a store)
         m.s_.limit = std::min(m.s_.limit, hw::Next(m.hw_));
         // It shows another picture, or begins to wait for the pause between two of them: then this one is ready.
         // (Before it waits it writes CSR to forget the last pause, whether there was one or not. When it answers SIGNAL or FINISH
@@ -129,7 +135,8 @@ void System::WriteHardware(void* user, uint32_t address, const void* in, uint32_
 void System::Unbuilt(vu::Machine& m, uint32_t start)
 {
     auto& t = *(System*)m.user;
-    t.vu_started.insert({{&m == &t.vu_[1], start}, std::vector<uint8_t>(m.code, m.code + m.code_mask + 1)});
+    if (t.collect)
+        t.vu_started.insert({{&m == &t.vu_[1], start}, std::vector<uint8_t>(m.code, m.code + m.code_mask + 1)});
 }
 
 bool System::Load(const ps2::Program& program, const MipsPiece* const* compiled, size_t pieces)
@@ -170,6 +177,11 @@ void System::Loop(uint32_t end_pc, uint64_t until)
 {
     while (!done_ && s_.pc != end_pc && hw_.pictures < until)
     {
+        if (ask_ && ask_(ask_user_))
+        {
+            stopped_ = done_ = true, s_.limit = 0;
+            break;
+        }
         if (s_.pc == IDLE_PC)
             Idle();
         else if (const MipsFn fn = s_.code ? mips_code_find(&s_, s_.pc) : nullptr)
@@ -179,7 +191,8 @@ void System::Loop(uint32_t end_pc, uint64_t until)
         }
         else
         {
-            missed[s_.pc]++;
+            if (collect)
+                missed[s_.pc]++;
             interpreted += InterpretBlock(s_);
         }
         instructions = (uint64_t)s_.cycles;
@@ -215,6 +228,9 @@ void System::Restore(const Context& c)
 }
 uint32_t System::CallGuest(uint32_t func, uint32_t a0, uint32_t a1)
 {
+    if (calls_ >= MOST_CALLS) // (each is one more on the PC's own stack)
+        return Fail("its own system calls call each other without end"), 0;
+    calls_++;
     const Context before = Save();
     Set32(s_, 4, a0);
     Set32(s_, 5, a1);
@@ -222,6 +238,7 @@ uint32_t System::CallGuest(uint32_t func, uint32_t a0, uint32_t a1)
     Set32(s_, 31, END_PC);
     s_.pc = func;
     Loop(END_PC);
+    calls_--;
     const uint32_t v = s_.r[2].w[0];
     if (!done_)
         Restore(before);
@@ -239,6 +256,8 @@ void System::MakeReady(uint32_t id)
         return;
     }
     t.status = READY;
+    if (ready_.size() > MOST) // (priorities that were used once)
+        std::erase_if(ready_, [](const auto& q) { return q.second.empty(); });
     ready_[t.priority].push_back(id);
 }
 void System::Leave(uint32_t status)
@@ -378,6 +397,9 @@ void System::Syscall(int32_t number)
         return;
     case 16: case 18: // Add(Intc|Dmac)Handler(cause, func, before, arg)
     {
+        v = -1;
+        if (handlers_.size() >= MOST)
+            break;
         // `before`: another one's number, 0 first, -1 last (ps2autotests kernel/ee/interrupt)
         const auto at = a2 == 0 ? handlers_.begin() : std::find_if(handlers_.begin(), handlers_.end(), [a2](const Handler& h) { return h.id == a2; });
         handlers_.insert(at, {++handler_id_, a0, a1, Arg(3), n == 18});
@@ -402,8 +424,13 @@ void System::Syscall(int32_t number)
         t.func = U32(a0 + 4), t.stack = U32(a0 + 8), t.stack_size = U32(a0 + 12), t.gp = U32(a0 + 16);
         t.priority = t.initial_priority = (int32_t)U32(a0 + 20);
         t.attr = U32(a0 + 28), t.option = U32(a0 + 32);
-        threads_.push_back(t);
-        v = (int32_t)threads_.size() - 1;
+        // (A number that was given back is used again only when there is no other left.)
+        const auto unused = threads_.size() < MOST ? threads_.end() : std::find_if(threads_.begin() + 1, threads_.end(), [](const Thread& x) { return !x.status; });
+        v = -1;
+        if (threads_.size() < MOST)
+            v = (int32_t)threads_.size(), threads_.push_back(t);
+        else if (unused != threads_.end())
+            v = (int32_t)(unused - threads_.begin()), *unused = t;
         break;
     }
     case 33: // DeleteThread
@@ -542,9 +569,16 @@ void System::Syscall(int32_t number)
         v = (int32_t)heap_end_;
         break;
     case 64: // CreateSema
-        semas_.push_back({(int32_t)U32(a0 + 8), (int32_t)U32(a0 + 4), (int32_t)U32(a0 + 8), U32(a0 + 16), U32(a0 + 20), {}});
-        v = (int32_t)semas_.size() - 1;
+    {
+        const Semaphore s{(int32_t)U32(a0 + 8), (int32_t)U32(a0 + 4), (int32_t)U32(a0 + 8), U32(a0 + 16), U32(a0 + 20), {}};
+        const auto unused = semas_.size() < MOST ? semas_.end() : std::find_if(semas_.begin(), semas_.end(), [](const Semaphore& x) { return x.max < 0; });
+        v = -1;
+        if (semas_.size() < MOST)
+            v = (int32_t)semas_.size(), semas_.push_back(s);
+        else if (unused != semas_.end())
+            v = (int32_t)(unused - semas_.begin()), *unused = s;
         break;
+    }
     case 65: case 73: // DeleteSema: who waits is let go with an error
         v = -1;
         if (sema_ok)
@@ -619,11 +653,13 @@ void System::Syscall(int32_t number)
         v = -1;
         break;
     case 119:
-        SifTransfer(a0, a1);
-        v = 1;
+        v = a1 <= MOST_SENT; // (0: no room for so many)
+        if (v)
+            SifTransfer(a0, a1);
         break;
     case 121: // SifSetReg
-        sif_regs_[a0] = a1;
+        if (sif_regs_.size() < MOST || sif_regs_.contains(a0))
+            sif_regs_[a0] = a1;
         break;
     case 122: // SifGetReg: 2 the I/O side's command buffer, 4 its status ("commands ready, started up")
         v = (int32_t)(a0 == 2 ? iop::Side::PACKETS : a0 == 4 ? 0x60000 : sif_regs_[a0]);

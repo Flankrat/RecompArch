@@ -29,6 +29,7 @@
 
 #include "ps2/ee_float4.h"
 #include "ps2/gs.h"
+#include "random_programs.h"
 #include "test_kernel.h"
 #include "mips/mips_code.h"
 #if __has_include("install/library_consoles.h") // (there once the hub knows consoles whose family is a library)
@@ -886,6 +887,191 @@ void TestInSteps()
               "in steps as in one go: " + is);
     }
 }
+// A program that waits asks the same register over and over, and System::ReadHardware answers it from memory while nothing can have changed. A
+// program here asks around everything that does change one: time, a write, a system call, an interrupt that is answered, a transfer, vector
+// unit 1. How often it had to ask is what the same program counted when every read still went to the hardware.
+void TestAsksAgain()
+{
+    constexpr uint32_t ASKED[4] = {901395, 1, 404, 9}; // for the picture's pause, the answered interrupt, the transfer, FINISH
+    constexpr uint32_t S0 = 16, S1 = 17, S2 = 18, S3 = 19, S4 = 20, T2 = 10, START = 0x100000;
+    const auto andi = [](uint32_t rt, uint32_t rs, uint32_t v) { return 0x30000000 | rs << 21 | rt << 16 | v; };
+    std::vector<uint32_t> code;
+    const auto add = [&](std::initializer_list<uint32_t> words) { code.insert(code.end(), words); };
+    const auto call = [&](uint32_t number, uint32_t a0) { add({Li(V1, number), Li(A0, a0), SYSCALL}); };
+    // Asks until the bits are there (or gone), and notes how often.
+    const auto ask = [&](uint32_t offset, uint32_t base, uint32_t bits, bool there, uint32_t note) {
+        add({Li(T2, 0), Lw(T1, offset, base), Addiu(T2, T2, 1), andi(T1, T1, bits), (there ? 0x10000000u : 0x14000000u) | T1 << 21 | 0xFFFC, 0, Sw(T2, note * 4, S0)});
+    };
+    add({Lui(S0, NOTES >> 16), Lui(S1, 0x1200), Ori(S1, S1, 0x1000), Lui(S2, 0x1000), Ori(S2, S2, 0xE000), Ori(S3, S2, 0x1000), Lui(S4, 0x1000), Ori(S4, S4, 0xD400)});
+    ask(0, S1, 8, true, 0);                                                                                              // CSR: the picture's pause
+    add({Lw(T1, 0, S1), andi(T1, T1, 8), Sw(T1, 4, S0), Li(T1, 8), Sw(T1, 0, S1), Lw(T1, 0, S1), andi(T1, T1, 8), Sw(T1, 8, S0)}); // a one clears it
+    add({Lw(T1, 0x10, S2), Sw(T1, 12, S0), Lui(T1, 0x20), Sw(T1, 0x10, S2), Lw(T1, 0x10, S2), Sw(T1, 16, S0)});          // D_STAT: a mask is turned round
+    call(22, 4), add({Lw(T1, 0x10, S2), Sw(T1, 20, S0)});                                                                // EnableDmac
+    call(23, 4), add({Lw(T1, 0x10, S2), Sw(T1, 24, S0)});                                                                // DisableDmac
+    add({Lw(T1, 0, S3), andi(T1, T1, 4), Sw(T1, 28, S0)}), call(20, 2), ask(0, S3, 4, false, 8);                         // I_STAT: EnableIntc, and it is answered
+    add({Lui(T1, 0x18), Sw(T1, 0x10, S4), Li(T1, 0x400), Sw(T1, 0x20, S4), Sw(0, 0x80, S4), Li(T1, 0x100), Sw(T1, 0, S4)}); // 16 KB into the fast memory
+    ask(0, S4, 0x100, false, 9);
+    add({Lw(T1, 0, S1), 0xDC000000 | S1 << 21 | T2 << 16, 0x3E | T2 << 16 | A1 << 11, Sw(T1, 40, S0), Sw(T2, 44, S0), Sw(A1, 48, S0)}); // CSR in 4 bytes, then in 8 (ld)
+    add({Lui(T0, 0x1100), Ori(T0, T0, 0x8000)}); // vector unit 1: 40 steps of nothing, then it sends a list that ends with FINISH
+    for (uint32_t n = 0; n < 42; n++)
+    {
+        const uint32_t lower = n == 40 ? 0x800006FC : 0x8000033C, upper = 0x2FF | (n == 40 ? 0x40000000 : 0);
+        for (const auto& [at, w] : {std::pair{n * 8, lower}, std::pair{n * 8 + 4, upper}})
+            add({Lui(T1, w >> 16), Ori(T1, T1, w & 0xFFFF), Sw(T1, at, T0)});
+    }
+    add({Ori(T0, T0, 0x4000), Li(T1, 0), Ori(T1, T1, 0x8001), Sw(T1, 0, T0), Lui(T1, 0x1000), Sw(T1, 4, T0), Li(T1, 0xE), Sw(T1, 8, T0), Sw(0, 12, T0), Sw(0, 16, T0),
+         Sw(0, 20, T0), Li(T1, 0x61), Sw(T1, 24, T0), Sw(0, 28, T0)});
+    add({Li(T1, 2), Sw(T1, 0, S1), Lw(T1, 0, S1), andi(T1, T1, 2), Sw(T1, 52, S0), 0x48C00000 | 31 << 11}); // ctc2 zero, CMSAR1: from its first step on
+    ask(0, S1, 2, true, 14);
+    add({Lui(T0, 0x1000), Li(T1, 0x80), Sw(T1, 0x810, T0), Lw(T1, 0x800, T0), 0, 0, 0, 0, Lw(T2, 0x800, T0), Sw(T1, 60, S0), Sw(T2, 64, S0)}); // timer 1 goes on
+    add({Li(V1, 4), SYSCALL}); // Exit
+    std::vector<uint8_t> bytes(code.size() * 4);
+    std::memcpy(bytes.data(), code.data(), bytes.size());
+    ps2::Segment text;
+    text.address = START, text.data = bytes, text.memory_size = (uint32_t)bytes.size(), text.executable = true;
+    ps2::Program program;
+    program.entry = START, program.segments = {text};
+    TestMachine machine;
+    Check(machine.Run(program, nullptr, 100000000), "asking again: " + machine.problem);
+    std::string got;
+    uint32_t note[17];
+    for (uint32_t n = 0; n < 17; n++)
+        note[n] = machine.Peek32(NOTES + n * 4), got += " " + std::to_string(note[n]);
+    Check(note[1] == 8 && note[2] == 0, "asking again: what a write cleared is gone:" + got);
+    Check((note[3] ^ note[4]) == 0x200000 && note[5] == (note[4] | 0x100000) && note[6] == note[4], "asking again: D_STAT after a write and two system calls:" + got);
+    Check(note[7] == 4, "asking again: an interrupt waits:" + got);
+    Check(note[10] == note[11] && note[12] == 0, "asking again: the same register in 4 and in 8 bytes:" + got);
+    Check(note[13] == 0 && note[16] > note[15], "asking again: FINISH wasn't there before, a timer goes on:" + got);
+    Check(note[0] == ASKED[0] && note[8] == ASKED[1] && note[9] == ASKED[2] && note[14] == ASKED[3], "asking again: as often as without a shortcut:" + got);
+}
+// What a broken or hostile program could do to us: calls inside calls without end, things without number, an interrupt handler that never comes back.
+void TestLimits()
+{
+    constexpr uint32_t START = 0x100000, OWN = 0x100200, S0 = 16, S1 = 17, T3 = 11, BLOCK = 0x180000;
+    const auto run = [&](std::vector<uint32_t> code, std::vector<uint32_t> own, TestMachine& machine, uint64_t most) {
+        code.resize((OWN - START) / 4);
+        code.insert(code.end(), own.begin(), own.end());
+        std::vector<uint8_t> bytes(code.size() * 4), block(64, 0);
+        std::memcpy(bytes.data(), code.data(), bytes.size());
+        block[4] = 1, block[20] = 5; // a semaphore that counts to 1; a thread of priority 5
+        ps2::Segment text, data;
+        text.address = START, text.data = bytes, text.memory_size = (uint32_t)bytes.size(), text.executable = true;
+        data.address = BLOCK, data.data = block, data.memory_size = 64;
+        ps2::Program program;
+        program.entry = START, program.segments = {text, data};
+        return machine.Run(program, nullptr, most);
+    };
+    const uint32_t own_address[] = {Lui(A1, OWN >> 16), Ori(A1, A1, OWN & 0xFFFF)};
+    {   // system call 80 is the program's own, and makes system call 80
+        TestMachine m;
+        const bool ran = run({Li(A0, 80), own_address[0], own_address[1], Li(V1, 116), SYSCALL, Li(V1, 80), SYSCALL}, {Li(V1, 80), SYSCALL, JR_RA, 0}, m, 1000000);
+        Check(!ran && m.problem.find("without end") != std::string::npos, "limits: calls inside calls: " + m.problem);
+    }
+    for (const uint32_t call : {32u, 64u, 16u, 18u}) // CreateThread, CreateSema, AddIntcHandler, AddDmacHandler, until one refuses
+    {
+        // s0: how many worked; then number 7 is given back, and the next one works again
+        const uint32_t undo = call == 32 ? 33 : call == 64 ? 65 : call == 16 ? 17 : 19;
+        const std::vector<uint32_t> code = {
+            Li(S0, 0), Li(S1, 0), Lui(A0, BLOCK >> 16), Lui(A1, 0x10), Li(A2, 0), Li(A3, 0), Li(V1, call), SYSCALL,
+            0x04400000 | V0 << 21 | 3, 0, 0x10000000 | 0xFFF7, Addiu(S0, S0, 1),                                                          // bltz v0, on; b again
+            Li(A0, 7), Lui(T3, BLOCK >> 16), call < 32 ? 0x00000025 | T3 << 21 | A0 << 11 : 0, Li(A1, 7), Li(V1, undo), SYSCALL,         // Delete(7), Remove(cause, 7)
+            Lui(A0, BLOCK >> 16), Lui(A1, 0x10), Li(A2, 0), Li(V1, call), SYSCALL, Lui(T0, NOTES >> 16), Sw(S0, 0, T0), Sw(V0, 4, T0), Li(V1, 4), SYSCALL};
+        TestMachine m;
+        const bool ran = run(code, {}, m, 1000000);
+        const int32_t many = (int32_t)m.Peek32(NOTES), next = (int32_t)m.Peek32(NOTES + 4);
+        Check(ran && many >= 254 && many <= 256 && next > 0, "limits: call " + std::to_string(call) + " works " + std::to_string(many) + " times, then again: " + std::to_string(next) + " " + m.problem);
+    }
+    {   // a transfer list as long as a number goes
+        TestMachine m;
+        Check(run({Lui(A0, BLOCK >> 16), Li(A1, 0xFFFF), Li(V1, 119), SYSCALL, Lui(T0, NOTES >> 16), Sw(V0, 0, T0), Li(V1, 4), SYSCALL}, {}, m, 1000000) && m.Peek32(NOTES) == 0,
+              "limits: too many transfers at once are refused: " + m.problem);
+    }
+    for (const bool handler : {true, false}) // the pause's handler, or a system call of its own, never comes back: whoever runs the program can still end it
+    {
+        std::vector<uint32_t> code = {own_address[0], own_address[1], Li(A0, handler ? 2 : 80), Li(A2, 0), Li(A3, 0), Li(V1, handler ? 16 : 116), SYSCALL, Li(V1, handler ? 20 : 80), SYSCALL, 0x1000FFFF, 0};
+        TestMachine m;
+        static int asked;
+        asked = 0;
+        m.Ask([](const void*) { return ++asked > 6000000; }, nullptr); // (a half picture is about 2.5 million loops)
+        const bool ran = run(code, {0x1000FFFF, 0}, m, 100000000);
+        Check(ran && m.Stopped() && m.problem.empty(), std::string("limits: ended inside ") + (handler ? "a handler" : "a call of its own") + ": " + m.problem);
+    }
+    {   // what only tests want to know isn't collected for ever
+        TestMachine m;
+        m.collect = false;
+        Check(run({Li(V1, 4), SYSCALL}, {}, m, 1000) && m.missed.empty() && m.vu_started.empty(), "limits: nothing is collected");
+    }
+}
+// The same from compiled code, which goes on for up to 100,000 cycles before anybody else has a turn: a function of this file that asks as
+// translated loops do. What it waits for comes in the middle of such a stretch, or is answered between two of them.
+struct Asking
+{
+    uint32_t step, times[6];
+} g_asking;
+void AskInLoop(ee::State* s)
+{
+    constexpr uint32_t CSR = 0x12001000, I_STAT = 0x1000F000, I_MASK = 0x1000F010, D_STAT = 0x1000E010, TO_FAST = 0x1000D400, VU1_CODE = 0x11008000, VU1_DATA = 0x1100C000;
+    const auto put = [&](uint32_t address, uint32_t v) { ee::Store<uint32_t>(*s, address, v); };
+    const auto ask = [&](uint32_t address, uint32_t bits, bool there, uint32_t n) {
+        for (;;)
+        {
+            s->cycles += 5, g_asking.times[n]++;
+            if (((ee::Load<uint32_t>(*s, address) & bits) != 0) == there)
+                return true;
+            if (s->cycles >= s->limit)
+                return false; // (the others have their turn; it is called again)
+        }
+    };
+    for (;; g_asking.step++)
+        switch (g_asking.step)
+        {
+        case 0: put(CSR, 4); break;
+        case 1: if (!ask(CSR, 4, true, 0)) return; break; // the next line of the picture: nobody ends a stretch for it
+        case 2: put(I_STAT, 4), put(I_MASK, 4); break;
+        case 3: if (!ask(I_STAT, 4, true, 1)) return; break; // the picture's pause, with its interrupt on
+        case 4: if (!ask(I_STAT, 4, false, 2)) return; break; // the kernel answers it
+        case 5: put(D_STAT, 1u << 25), put(TO_FAST + 0x10, 0x180000), put(TO_FAST + 0x20, 0x400), put(TO_FAST + 0x80, 0), put(TO_FAST, 0x100); break;
+        case 6: if (!ask(D_STAT, 1u << 9, true, 3)) return; break; // the end of a transfer, with its interrupt on
+        case 7: if (!ask(D_STAT, 1u << 9, false, 4)) return; break;
+        case 8: // vector unit 1: 400 steps of nothing, then it sends a list that ends with FINISH
+            for (uint32_t n = 0; n < 402; n++)
+                put(VU1_CODE + n * 8, n == 400 ? 0x800006FC : 0x8000033C), put(VU1_CODE + n * 8 + 4, 0x2FF | (n == 400 ? 0x40000000 : 0));
+            for (uint32_t n = 0; const uint32_t w : {0x8001u, 0x10000000u, 0xEu, 0u, 0u, 0u, 0x61u, 0u})
+                put(VU1_DATA + n++ * 4, w);
+            put(CSR, 2);
+            ask(CSR, 2, false, 5);
+            ee::op_ctc2(*s, 0x48C00000 | 31 << 11); // CMSAR1: from its first step on
+            break;
+        case 9: if (!ask(CSR, 2, true, 5)) return; break;
+        default: s->pc = END; return;
+        }
+}
+void TestAsksAgainCompiled()
+{
+    constexpr uint32_t ASKED[6] = {3749, 897647, 2, 404, 2, 82}; // what it took when every read went to the hardware
+    const uint32_t code[2] = {J(LOOP), 0};
+    std::vector<uint8_t> bytes(8);
+    std::memcpy(bytes.data(), code, 8);
+    ps2::Segment text;
+    text.address = LOOP, text.data = bytes, text.memory_size = 8, text.executable = true;
+    ps2::Program program;
+    program.entry = LOOP, program.segments = {text};
+    static uint32_t base, number;
+    static const MipsRange range[] = {{LOOP, LOOP + 8, 0}};
+    static const MipsEntry entry[] = {{LOOP, 0}};
+    static MipsFuncInfo func[1];
+    func[0] = {AskInLoop, mips_hash_words(2166136261u, bytes.data(), 8), 0, 1};
+    MipsPiece piece{};
+    piece.name = "asks", piece.base = &base, piece.funcs = func, piece.ranges = range, piece.sorted = range, piece.entries = entry;
+    piece.func_count = piece.range_count = piece.entry_count = 1, piece.number = &number;
+    g_asking = {};
+    TestMachine machine;
+    Check(machine.Run(program, &piece, 50000000) && g_asking.step == 10, "asking again, compiled: step " + std::to_string(g_asking.step) + " " + machine.problem);
+    std::string got;
+    for (const uint32_t n : g_asking.times)
+        got += " " + std::to_string(n);
+    Check(std::equal(ASKED, ASKED + 6, g_asking.times), "asking again, compiled: as often as without a shortcut:" + got);
+}
 } // namespace two_interrupts
 
 int RunProgram(const std::string& path, const std::string& expected, const std::string& library, const std::string& starts, const std::string& vu_library,
@@ -1026,6 +1212,31 @@ int RunProgram(const std::string& path, const std::string& expected, const std::
     }
     return ran && !wrong ? 0 : 1;
 }
+// Registers that are read again and again are answered by two short cuts. Random programs with and without them must be the same.
+void TestShortCuts()
+{
+    uint64_t cycles = 0;
+    uint32_t calls = 0;
+    for (uint64_t seed = 1; seed <= 120; seed++)
+    {
+        const bool interrupts = seed & 1;
+        const RandomProgram program(seed, interrupts);
+        const ps2::Program p = program.Program();
+        TestMachine with, without;
+        without.AskAnew(true);
+        const bool ran = with.Run(p, nullptr, 4000000), ran_too = without.Run(p, nullptr, 4000000); // (most take 200,000; some wait for ever)
+        bool same = ran == ran_too && with.problem == without.problem && with.instructions == without.instructions && with.Hardware().pictures == without.Hardware().pictures &&
+                    with.Hardware().chip.memory == without.Hardware().chip.memory;
+        uint32_t at = RandomProgram::NOTES;
+        for (; same && at < RandomProgram::DATA + RandomProgram::DATA_SIZE; at += 4)
+            same = with.Peek32(at) == without.Peek32(at);
+        cycles += with.instructions, calls += with.Peek32(RandomProgram::NOTES);
+        Check(same, "short cuts: random program " + std::to_string(seed) + " is another one with them (at " + Hex(at) + ", " + std::to_string(with.instructions) + "/" +
+                        std::to_string(without.instructions) + " cycles, " + with.problem + "/" + without.problem + ")");
+    }
+    Check(calls > 1000, "short cuts: the programs' interrupts are answered: " + std::to_string(calls));
+    std::printf("hardware: %llu cycles of random programs, twice, %u interrupts\n", (unsigned long long)cycles, calls);
+}
 // Which files the hub takes for this console's: several consoles' programs are .elf files.
 void TestHubRow()
 {
@@ -1124,6 +1335,7 @@ int main(int argc, char** argv)
         return RunProgram(program, expected, library, starts, vu_library, vu_folder, show, pictures, last_picture, outside);
     TestTable();
     TestHubRow();
+    TestShortCuts();
     TestFloats();
     TestFloats4();
     TestInstructions();
@@ -1135,6 +1347,9 @@ int main(int argc, char** argv)
     TestHardware();
     two_interrupts::TestAnswersEveryInterrupt();
     two_interrupts::TestInSteps();
+    two_interrupts::TestAsksAgain();
+    two_interrupts::TestAsksAgainCompiled();
+    two_interrupts::TestLimits();
     TestCards();
     TestIoSide();
     std::printf("%d checks, %d failed\n", g_checks, g_failed);

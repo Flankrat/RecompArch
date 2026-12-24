@@ -22,6 +22,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -48,6 +49,10 @@ struct RaGame
     std::condition_variable changed; // paused, stop, ended
     bool ended = false;
     int result = RA_OK;
+    // On the console's thread only: the console, when it was first asked to end (`leaving`), and that it has just stood still.
+    const ps2::System* console = nullptr;
+    std::chrono::steady_clock::time_point leaving_since;
+    bool leaving = false, stood = false;
     std::string line, told; // what the program prints, until a line is full; the last trouble with the card
     double run_s = 0, show_s = 0; // time spent on running the console and on its pictures, for the log
     uint64_t fields = 0;
@@ -119,14 +124,44 @@ const Ps2Library* LoadCode(const char* file, std::string& why)
     return library;
 }
 
+bool Leaving(const RaGame* g) { return g->stop || g->reset; }
+void StandStill(RaGame* g) // until the player goes on, or ends it
+{
+    // (What the memory card hasn't written yet waits as well: a program that is ended while it is paused loses nothing it had saved.)
+    for (uint32_t port = 0; port < 2; port++)
+        g->host->rumble(g->host, port, 0, 0);
+    std::unique_lock<std::mutex> l(g->lock);
+    g->state = RA_STATE_PAUSED;
+    g->changed.notify_all();
+    g->changed.wait(l, [&] { return !g->paused || g->stop; });
+    g->state = RA_STATE_RUNNING;
+    g->stood = true;
+}
+// The console asks this all the time, wherever the program is (System::Ask). True: end it here. A program that is just saving may go on until the
+// memory card is quiet, but not longer than two seconds: the host waits five for Stop.
+bool End(const void* user)
+{
+    RaGame* const g = static_cast<RaGame*>(const_cast<void*>(user));
+    if (g->paused && !g->stop)
+        StandStill(g);
+    if (!Leaving(g))
+        return false;
+    if (!g->leaving)
+        g->leaving = true, g->leaving_since = Clock::now();
+    return g->console->io.card[0].Quiet() || Clock::now() - g->leaving_since > std::chrono::seconds(2);
+}
+
 std::unique_ptr<ps2::System> Begin(RaGame* g)
 {
     auto console = std::make_unique<ps2::System>();
     ps2::System& c = *console;
+    c.collect = false;
     c.io.folder = g->folder;
     c.io.pad = [g](int port) { return PadOf(g->host, port); };
-    c.io.rumble = [g](int port, bool small, uint8_t big) { g->host->rumble(g->host, (uint32_t)port, (uint16_t)(big * 257), small ? 0xFFFF : 0); };
+    c.io.rumble = [g](int port, bool small, uint8_t big) { if (!Leaving(g)) g->host->rumble(g->host, (uint32_t)port, (uint16_t)(big * 257), small ? 0xFFFF : 0); };
     c.io.sound = [g](const int16_t* pairs, int count) {
+        if (Leaving(g))
+            return;
         RaAudioBlock b{};
         b.struct_size = sizeof b;
         b.format = RA_SAMPLES_S16;
@@ -148,7 +183,8 @@ std::unique_ptr<ps2::System> Begin(RaGame* g)
         Tell(g, "Saves", "The memory card's file (" + g->card.filename().string() + ") can't be used: " + why + ". It stays as it is; the program plays without a memory card.");
     if (!c.Load(g->program, g->code ? g->code->pieces : nullptr, g->code ? g->code->count : 0))
         Say(g, RA_LOG_ERROR, c.problem);
-    c.StopDrawing([](const void* game) { return static_cast<const RaGame*>(game)->stop.load(); }, g); // (a half picture can ask for seconds of drawing)
+    g->console = console.get(), g->leaving = false;
+    c.Ask(End, g);
     return console;
 }
 
@@ -182,6 +218,15 @@ void CardTrouble(RaGame* g, ps2::System& c)
     if (!now.empty())
         Tell(g, "Saves", "The memory card couldn't be written: " + now + ". What was saved last is not kept.");
 }
+// Takes the card out. `cut`: the program was ended in the middle, so what it hadn't finished saving is dropped.
+void TakeCard(RaGame* g, ps2::System& c, bool cut)
+{
+    ps2::MemoryCard& card = c.io.card[0];
+    if (cut && card.Waits())
+        Tell(g, "Saves", "The program was ended while it was changing the memory card. The card is as it was before that.");
+    if (!card.Eject(cut))
+        CardTrouble(g, c);
+}
 void SayCompiled(RaGame* g, const ps2::System& c)
 {
     const double n = (double)std::max<uint64_t>(1, g->fields);
@@ -199,39 +244,32 @@ void Play(RaGame* g)
     constexpr double FIELD = (double)hw::FIELD_CYCLES / 294912000.0; // seconds a half picture takes
     Clock::time_point due = Clock::now();
     bool runs = console->problem.empty();
-    while (runs && !g->stop)
+    while (runs)
     {
-        if (g->paused)
-        {
-            for (int n = 0; n < 120; n++) // (as if two quiet seconds went by: what waits is written; a paused program may be ended without a word)
-                console->io.card[0].HalfPicture();
-            for (uint32_t port = 0; port < 2; port++)
-                g->host->rumble(g->host, port, 0, 0);
-            std::unique_lock<std::mutex> l(g->lock);
-            g->state = RA_STATE_PAUSED;
-            g->changed.notify_all();
-            g->changed.wait(l, [&] { return !g->paused || g->stop; });
-            g->state = RA_STATE_RUNNING;
-            due = Clock::now();
-            continue;
-        }
-        if (g->reset.exchange(false))
-        {
-            console.reset(); // (the card's file is written and let go first)
-            console = Begin(g);
-            due = Clock::now();
-        }
         const Clock::time_point begin = Clock::now();
         runs = console->RunPicture();
         const Clock::time_point ran = Clock::now();
+        if (console->Stopped() && !g->stop) // a reset
+        {
+            TakeCard(g, *console, true);
+            Say(g, RA_LOG_INFO, "started again");
+            console.reset();
+            g->reset = false;
+            console = Begin(g);
+            runs = console->problem.empty();
+            due = Clock::now();
+            continue;
+        }
         CardTrouble(g, *console);
+        if (Leaving(g)) // (it only finishes saving: nobody looks or listens any more, and it needn't take its time)
+            continue;
         Show(g, *console);
-        g->run_s += std::chrono::duration<double>(ran - begin).count(), g->show_s += std::chrono::duration<double>(Clock::now() - ran).count();
-        g->fields++;
+        if (!g->stood) // (a pause isn't work)
+            g->run_s += std::chrono::duration<double>(ran - begin).count(), g->show_s += std::chrono::duration<double>(Clock::now() - ran).count(), g->fields++;
         // the console's own speed; after a long stop (the computer slept, say) it doesn't try to catch up
         due += std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(FIELD));
         const Clock::time_point now = Clock::now();
-        if (now > due + std::chrono::milliseconds(100))
+        if (std::exchange(g->stood, false) || now > due + std::chrono::milliseconds(100))
             due = now;
         if (due > now + std::chrono::milliseconds(2))
             std::this_thread::sleep_until(due - std::chrono::milliseconds(2));
@@ -250,11 +288,9 @@ void Play(RaGame* g)
         g->result = RA_ERR_FAILED;
         Tell(g, "PlayStation 2", "The program stopped: it needs something RecompArch can't do yet (" + console->problem + ").");
     }
-    else if (!runs)
+    else if (!console->Stopped())
         Say(g, RA_LOG_INFO, "the program has ended by itself");
-    const bool written = console->io.card[0].Eject();
-    if (!written)
-        CardTrouble(g, *console);
+    TakeCard(g, *console, console->Stopped() || !console->problem.empty());
 }
 
 // ---- the table's functions ----
