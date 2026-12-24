@@ -48,6 +48,7 @@
 #include "core/hle/service/service.h"
 #include "core/recomparch/missing_part.h"
 #include "core/recomparch/processor.h"
+#include "core/recomparch/saving.h"
 #include "video_core/gpu.h"
 #include "video_core/renderer_software/renderer_software.h"
 #ifdef ENABLE_VULKAN
@@ -632,7 +633,15 @@ void RunConsole()
         const auto process = system.Kernel().GetCurrentProcess();
         return process && process->status == Kernel::ProcessStatus::Exited;
     };
-    while (status == Core::System::ResultStatus::Success && !game.stopping && !ended())
+    // (told to stop in the middle of a save: the program finishes it first, for two seconds at most)
+    Clock::time_point told{};
+    const auto stop = [&]
+    {
+        if (!game.stopping) return false;
+        if (told == Clock::time_point{}) told = Clock::now();
+        return !RecompArch::IsSaving() || Clock::now() - told > std::chrono::seconds(2);
+    };
+    while (status == Core::System::ResultStatus::Success && !stop() && !ended())
     {
         status = system.RunLoop();
         if (system.IsPoweredOn()) ticks = system.CoreTiming().GetGlobalTicks();
@@ -807,7 +816,8 @@ RaRunState State(RaGame* game)
     return game->paused ? RA_STATE_PAUSED : RA_STATE_RUNNING;
 }
 // A program's saves are written when it writes them, so nothing is asked of it: the console is switched off
-// between two of its steps. (The host ends the process 5 seconds after its own request.)
+// between two of its steps, and not in the middle of a save (RunConsole). (The host ends the process 5 seconds
+// after its own request.)
 int Stop(RaGame* game)
 {
     std::unique_lock lock(game->lock);

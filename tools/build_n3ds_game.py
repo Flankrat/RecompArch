@@ -127,13 +127,15 @@ def build(rom, out, work, llvm, jobs, missed=None, say=print, progress=None, sta
             shutil.rmtree(folder)
     progress('recompile', 0, 1)
     info = unpack.write(unpack.take_apart(rom), pieces)
-    description = None
+    description, others = None, 0
     for m in info['modules']:
         if m['name'].lower().endswith('.crs'):
             with open(os.path.join(pieces, m['file']), 'rb') as f:
                 description = recompile.modules.read(f.read(), main_program=True)
         else:
-            say(f'{m["name"]}: a code module, stays in the interpreter')
+            others += 1
+    if others:
+        say(f'{others} code modules stay in the interpreter')
     os.makedirs(fresh)
     _, report = recompile.recompile_main(pieces, info, fresh, description, (missed or {}).get(0, ()))
     say(f'main program: {report.functions} functions')

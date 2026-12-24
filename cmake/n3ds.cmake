@@ -12,7 +12,7 @@ set(n3ds_azahar ${RECOMP_AZAHAR_DIR})
 if(NOT n3ds_azahar)
     # (SOURCE_SUBDIR: a folder that isn't there, so that it is only fetched here and added below)
     FetchContent_Declare(n3ds_azahar GIT_REPOSITORY https://github.com/Flankrat/recomparch-azahar.git
-        GIT_TAG e3811111541d413c400152be2ec8a6182e4b13e0 GIT_SUBMODULES_RECURSE OFF SOURCE_SUBDIR not-added-here)
+        GIT_TAG 4d72ff2359bc0ce65315909e61e25c4a3dda3766 GIT_SUBMODULES_RECURSE OFF SOURCE_SUBDIR not-added-here)
     FetchContent_MakeAvailable(n3ds_azahar)
     set(n3ds_azahar ${n3ds_azahar_SOURCE_DIR})
 endif()
