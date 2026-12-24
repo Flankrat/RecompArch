@@ -1041,7 +1041,6 @@ class FamilyTest(unittest.TestCase):
     @unittest.skipUnless(game.WINDOWS, 'only Windows refuses to replace a file another program has open')
     def test_a_save_that_another_program_holds(self):
         saves = self.start_with()
-        kept = os.path.join(os.path.dirname(saves), 'not saved', 'save', 'save.sav')
         image = self.steps_game('held', [('open', 'save.sav'), ('write', 'longer'), ('close',), ('say', 'closed'), ('sleep', 3), ('exit',)])
         for lets_go in (True, False):
             with self.subTest(lets_go=lets_go):
@@ -1055,13 +1054,19 @@ class FamilyTest(unittest.TestCase):
                             if line.startswith('[notice]'):
                                 notices.append(line)
                 self.assertEqual(self.saved(saves), LONGER if lets_go else WHOLE)
-                self.assertEqual(os.path.exists(kept), not lets_go)
+                self.assertEqual(len(os.listdir(saves)), 1 if lets_go else 2)
                 if lets_go:
                     self.assertEqual(notices, [])
                 else:
-                    self.assertRegex(''.join(notices), 'could not take the old one.*not saved')
-                    with open(kept, 'rb') as f:
-                        self.assertEqual(f.read(), LONGER)
+                    self.assertRegex(''.join(notices), 'could not take the old one.*used when the game is started next')
+                    # still held at the next start: said, and the new one is kept on; let go: it takes its place
+                    with open(os.path.join(saves, 'save.sav'), 'rb'):
+                        status, lines = self.play(image=self.steps_game('nothing', [('exit',)]))
+                        self.assertTrue(any('still has the save open' in line for line in lines), lines)
+                        self.assertEqual(self.saved(saves), WHOLE)
+                    self.next_start()
+                    self.assertEqual(self.saved(saves), LONGER)
+                    self.assertEqual(os.listdir(saves), ['save.sav'])
 
     def test_a_save_removed_on_purpose_stays_removed_when_the_program_is_killed_later(self):
         # The game removes its save and asks for nothing more. After the quiet time the removed file goes for good

@@ -9,24 +9,27 @@
 //   the player deleted would come back hours later); kept longer only while a file in its own folder is being written; at
 //   most kMostRemoved of them. A folder that holds such files is hidden with them.
 // - A file that is changed and stays open takes its place every few seconds too (Due; cafe_files.cpp's PlaceOpenOnes).
-// - When a new save can't take its place (another program holds the old one), it is tried again; at the end it is kept in
-//   <folder>/../not saved, and the player is told.
+// - When a new save can't take its place (another program holds the old one), it is tried again; at the end it is kept beside
+//   the old one, the player is told, and the next start puts it in its place (platform/save_file.h, as for every console).
 // Names are compared in any case, as the console does.
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <string>
 #include <system_error>
 #include <vector>
 
 namespace cafe::unfinished
 {
 // All but LastChange: only on the thread that does the work with files, or while there is none.
-// folders: those a game may write to. Throws away what an earlier run of the program left unfinished.
-void Begin(const std::vector<std::filesystem::path>& folders);
+// folders: those a game may write to. Throws away what an earlier run of the program left unfinished. What to tell the player
+// about saves that run could not put in their place; "": nothing.
+[[nodiscard]] std::string Begin(const std::vector<std::filesystem::path>& folders);
 
 // -- what the game sees
 bool IsGone(const std::filesystem::path& path);       // the game removed it, or a folder it is in
+bool IsOurs(const std::filesystem::path& file);        // no file of the game's: one that lies beside a save for a moment, or is kept there
 bool IsBeingMade(const std::filesystem::path& file);  // it is being written (so it is there for the game, also when it is new)
 std::filesystem::path Content(const std::filesystem::path& file);           // where its content is now: the unfinished one, or itself
 void AddNew(const std::filesystem::path& folder, std::vector<std::filesystem::path>& files);   // files in it that so far exist only unfinished
@@ -46,9 +49,8 @@ void Settle();                                        // forgets removed files a
                                                       // place; before every request, and each second the works' thread has nothing to do
 bool Within(const std::filesystem::path& file, const std::filesystem::path& folder);   // the same, or inside it
 
-enum class Ended { Whole, NewOnesGone, OldOnesKept, NotSaved };     // (NotSaved: whole new ones lie in NotSavedFolder)
+enum class Ended { Whole, NewOnesGone, OldOnesKept, NotSaved };     // (NotSaved: whole new ones wait beside the old ones)
 Ended End(bool cutOff);                               // true: what isn't done is thrown away; false: it counts as done
-std::filesystem::path NotSavedFolder();
 
 std::FILE* OpenFile(const std::filesystem::path& path, const char* mode);      // so that it can be replaced while it is open, on Windows too
 uint64_t LargestFile();                               // that the disk has room for: any, but in tests of a full one

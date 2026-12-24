@@ -3,23 +3,10 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cerrno>
-#include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <map>
-#include <string_view>
-#include <thread>
 
-#ifdef _WIN32
-#include <windows.h>
-
-#include <fcntl.h>
-#include <io.h>
-#else
-#include <fcntl.h>
-#include <unistd.h>
-#endif
+#include "../platform/save_file.h"
 
 #include "../log.h"
 
@@ -32,7 +19,7 @@ namespace
 {
 constexpr std::chrono::milliseconds kQuiet{ 10000 };
 constexpr size_t kMostRemoved = 64;      // removed files kept at once: a game that removes ever new names can't fill the disk
-[[maybe_unused]] constexpr int kTries = 15;               // to take a file's place while another program holds it: 20 ms apart
+constexpr int kWait = 300;                // milliseconds: to take a file's place while another program holds it. At the end longer
 
 // The console's names are the same in any case (cafe_files.cpp's Locate): "SAVE.sav" and "save.sav" are one file,
 // also where the PC tells them apart. So the list goes by names in small letters.
@@ -63,7 +50,6 @@ Files s_files;                           // being written, or removed; folders o
 std::atomic<Clock::duration::rep> s_lastChange{ 0 };
 std::atomic<Clock::duration::rep> s_heldSince{ 0 };     // 0: not paused
 
-constexpr const char* kBeside = ".unfinished~";       // (only where the folder of saves is on another disk than the one beside it)
 fs::path Root() { return s_folders.front().parent_path() / "unfinished"; }
 bool IsWithin(const fs::path& file, const fs::path& folder)
 {
@@ -80,6 +66,7 @@ fs::path Mirrored(const fs::path& file, const fs::path& top)
     }
     return {};
 }
+std::string NameOf(const fs::path& file) { const std::u8string name = file.filename().u8string(); return { name.begin(), name.end() }; }
 bool IsThere(const fs::path& file) { std::error_code e; return fs::exists(file, e); }
 // The time that counts: it stands still while the game is paused
 Clock::time_point Now()
@@ -88,62 +75,6 @@ Clock::time_point Now()
     return since ? Clock::time_point(Clock::duration(since)) : Clock::now();
 }
 
-// Its content is on the disk, not only on its way there
-bool Sync(const fs::path& file)
-{
-#ifdef _WIN32
-    const HANDLE h = CreateFileW(file.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
-    const bool good = FlushFileBuffers(h);
-    CloseHandle(h);
-    return good;
-#else
-    const int f = open(file.c_str(), O_RDONLY);
-    if (f < 0) return false;
-    const bool good = !fsync(f) || errno == EINVAL;      // (EINVAL: a file system that can't)
-    close(f);
-    return good;
-#endif
-}
-// In one step, also while the old one is open (OpenFile lets that be)
-std::error_code TakePlace(const fs::path& from, const fs::path& to)
-{
-#ifdef _WIN32
-    std::error_code e;
-    for (int tries = 0; tries < kTries; tries++)
-    {
-        const HANDLE h = CreateFileW(from.c_str(), DELETE | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS /* folders too */, nullptr);
-        if (h == INVALID_HANDLE_VALUE) e = std::error_code((int)GetLastError(), std::system_category());
-        else
-        {
-            const std::wstring name = fs::absolute(to).native();
-            std::vector<char> room(sizeof(FILE_RENAME_INFO) + name.size() * sizeof(wchar_t));
-            auto* info = (FILE_RENAME_INFO*)room.data();
-            info->Flags = 0x1 | 0x2;     // FILE_RENAME_FLAG_REPLACE_IF_EXISTS, _POSIX_SEMANTICS (Windows 10 1709 and later)
-            info->FileNameLength = (DWORD)(name.size() * sizeof(wchar_t));
-            memcpy(info->FileName, name.data(), info->FileNameLength);
-            const bool good = SetFileInformationByHandle(h, (FILE_INFO_BY_HANDLE_CLASS)22 /* FileRenameInfoEx */, info, (DWORD)room.size());
-            CloseHandle(h);
-            // (a file system that doesn't know that way: exFAT, a network drive)
-            if (good || MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return {};
-            e = std::error_code((int)GetLastError(), std::system_category());
-        }
-        if (e.value() != ERROR_ACCESS_DENIED && e.value() != ERROR_SHARING_VIOLATION) break;
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));      // (a virus scanner or a backup lets go soon)
-    }
-    return e;
-#else
-    std::error_code e;
-    fs::rename(from, to, e);
-    if (!e)
-        if (const int folder = open(to.parent_path().c_str(), O_RDONLY | O_DIRECTORY); folder >= 0)
-        {
-            fsync(folder);
-            close(folder);
-        }
-    return e;
-#endif
-}
 std::error_code Copy(const fs::path& from, const fs::path& to)
 {
     std::error_code e, ignored;
@@ -163,18 +94,15 @@ std::error_code Place(const Entry& entry, bool keep)
         whole = Root() / "part";
         if ((e = Copy(entry.work, whole))) return e;
     }
-    if (!Sync(whole)) e = std::make_error_code(std::errc::io_error);
-    if (!e) e = TakePlace(whole, entry.file);
-    if (e == std::errc::cross_device_link)       // (the folder of saves leads to another disk: a file beside the save first)
+    const fs::path to = save_file_detail::Real(entry.file);
+    e = save_file_detail::FlushClosed(whole, kWait);
+    if (!e) e = save_file_detail::Rename(whole, to, kWait);
+    if (e == std::errc::cross_device_link && save_file_detail::CopyTo(whole, to))       // (the folder of saves leads to another disk)
     {
-        fs::path beside = entry.file;
-        beside += kBeside;
-        e = Copy(whole, beside);
-        if (!e && !Sync(beside)) e = std::make_error_code(std::errc::io_error);
-        if (!e) e = TakePlace(beside, entry.file);
-        if (e) fs::remove(beside, ignored);
-        else if (!keep) fs::remove(whole, ignored);
+        e.clear();
+        if (!keep) fs::remove(whole, ignored);
     }
+    if (!e) save_file_detail::FlushFolder(to.parent_path());
     if (keep) fs::remove(whole, ignored);
     return e;
 }
@@ -187,6 +115,7 @@ Entry* Find(const fs::path& file)
 void DeleteHidden(Entry& entry)
 {
     std::error_code e;
+    if (!fs::is_directory(entry.hidden, e)) SaveFile_Forget(entry.hidden);
     fs::remove(entry.hidden, e);
     if (e && IsThere(entry.hidden)) LOG_WARN("A removed file can't be deleted yet: {}", e.message());
     else entry.hidden.clear();
@@ -224,7 +153,7 @@ void RemoveAll(const fs::path& top)
 }
 }
 
-void Begin(const std::vector<fs::path>& folders)
+std::string Begin(const std::vector<fs::path>& folders)
 {
     s_folders.clear();
     for (const fs::path& folder : folders)
@@ -233,15 +162,26 @@ void Begin(const std::vector<fs::path>& folders)
     s_lastChange = 0;
     s_heldSince = 0;
     if (!s_folders.empty()) RemoveAll(Root());
-    for (const fs::path& folder : s_folders)
+    // new saves that couldn't take the old ones' places at the end of an earlier run
+    std::string tell;
+    for (const fs::path& top : s_folders)
     {
-        std::vector<fs::path> left;
+        std::vector<fs::path> all{ top };
         std::error_code e;
-        for (fs::recursive_directory_iterator it(folder, fs::directory_options::skip_permission_denied, e), end; !e && it != end; it.increment(e))
-            if (it->path().extension() == kBeside) left.push_back(it->path());
-        for (const fs::path& file : left) fs::remove(file, e);
+        for (fs::recursive_directory_iterator it(top, fs::directory_options::skip_permission_denied, e), end; !e && it != end; it.increment(e))
+            if (it->is_directory(e)) all.push_back(it->path());
+        for (const fs::path& folder : all)
+            for (const SaveFileFound& found : SaveFile_RecoverFolder(folder, {}, kWait))
+            {
+                const std::string name = NameOf(found.save);
+                if (found.state == SaveFileFound::Restored) LOG_INFO("{}: the new save of the last run has taken its place now", name);
+                else if (found.state == SaveFileFound::Waiting) tell += name + ": another program still has the save open, so the game starts with the one before. Close that program and start the game again. ";
+                else tell += name + ": it was replaced since, so the one that was kept is not used. It is there still: " + NameOf(found.file) + ". ";
+            }
     }
+    return tell;
 }
+bool IsOurs(const fs::path& file) { return SaveFile_IsHelper(file); }
 
 bool IsGone(const fs::path& path)
 {
@@ -388,7 +328,7 @@ std::error_code Rename(const fs::path& from, const fs::path& to)
             s_files.erase(to);
         }
     }
-    e = TakePlace(from, to);
+    e = save_file_detail::Rename(from, to, kWait);
     if (e) return e;
     // what is hidden within a renamed folder goes along
     std::vector<Entry> moved;
@@ -438,7 +378,6 @@ void Settle()
 }
 
 bool Within(const fs::path& file, const fs::path& folder) { return IsWithin(file, folder); }
-fs::path NotSavedFolder() { return s_folders.empty() ? fs::path() : s_folders.front().parent_path() / "not saved"; }
 
 Ended End(bool cutOff)
 {
@@ -456,9 +395,14 @@ Ended End(bool cutOff)
         Finish(file, false);
         const Entry* entry = Find(file);
         if (!entry) continue;
-        // (whole, but the old one can't be replaced: the player gets to keep both)
-        const fs::path kept = Mirrored(file, NotSavedFolder());
-        if (!Copy(entry->work, kept)) how = Ended::NotSaved;
+        // (whole, but the old one can't be replaced: kept beside it for the next start)
+        SaveFileOptions options;
+        options.keep = true;
+        if (std::string why; !SaveFile_Commit(entry->work, file, &why, options))
+        {
+            LOG_WARN("A new save: {}", why);
+            how = Ended::NotSaved;
+        }
     }
     if (!cutOff)
         for (const fs::path& folder : s_folders) DeleteHiddenWithin(folder);
@@ -467,26 +411,7 @@ Ended End(bool cutOff)
     return how;
 }
 
-std::FILE* OpenFile(const fs::path& path, const char* mode)
-{
-#ifdef _WIN32
-    const bool writes = mode[0] == 'w' || std::string_view(mode).find('+') != std::string_view::npos;
-    const HANDLE h = CreateFileW(path.c_str(), GENERIC_READ | (writes ? GENERIC_WRITE : 0), FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                                 mode[0] == 'w' ? CREATE_ALWAYS : OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE)
-    {
-        errno = GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND ? ENOENT : GetLastError() == ERROR_TOO_MANY_OPEN_FILES ? EMFILE : EACCES;
-        return nullptr;
-    }
-    const int number = _open_osfhandle((intptr_t)h, writes ? _O_RDWR | _O_BINARY : _O_RDONLY | _O_BINARY);
-    if (number < 0) { CloseHandle(h); errno = EMFILE; return nullptr; }
-    std::FILE* file = _fdopen(number, writes ? "r+b" : "rb");
-    if (!file) { _close(number); errno = EMFILE; }
-    return file;
-#else
-    return fopen(path.c_str(), mode);
-#endif
-}
+std::FILE* OpenFile(const fs::path& path, const char* mode) { return SaveFile_Open(path, mode); }
 uint64_t LargestFile()
 {
 #ifdef CAFE_CHECKS

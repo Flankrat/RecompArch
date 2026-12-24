@@ -144,7 +144,7 @@ Place Locate(const std::vector<std::string>& parts)
             exists = false;
             const std::string wanted = Lower(parts[i]);
             for (const auto& entry : fs::directory_iterator(place.path, e))
-                if (Lower(NameOf(entry.path())) == wanted && !unfinished::IsGone(entry.path())) { next = entry.path(); exists = true; break; }
+                if (Lower(NameOf(entry.path())) == wanted && !unfinished::IsGone(entry.path()) && !unfinished::IsOurs(entry.path())) { next = entry.path(); exists = true; break; }
             // (the PC has no handle left to look into the folder: that says nothing about the file)
             if (e == std::errc::too_many_files_open || e == std::errc::too_many_files_open_in_system) place.noHandles = true;
         }
@@ -348,7 +348,7 @@ FSA_RESULT OpenFolder(const Client& client, Request& r)
     if (!open) return FSA_RESULT::MAX_DIRS;
     open->isFolder = true;
     for (const auto& entry : fs::directory_iterator(place.path, e))
-        if (!unfinished::IsGone(entry.path())) open->entries.push_back(entry.path());
+        if (!unfinished::IsGone(entry.path()) && !unfinished::IsOurs(entry.path())) open->entries.push_back(entry.path());
     unfinished::AddNew(place.path, open->entries);
     // (in the order of their names: the PC's own order differs from one to the next)
     std::sort(open->entries.begin(), open->entries.end(), [](const auto& a, const auto& b) { return NameOf(a) < NameOf(b); });
@@ -581,7 +581,7 @@ void InitializeFiles(const std::string& contentFolder, const std::string& saveFo
     std::error_code e;
     for (const std::string& folder : { s_save, s_card })
         if (!folder.empty()) fs::create_directories(PathFromUtf8(folder), e);     // (the first start)
-    unfinished::Begin({ PathFromUtf8(s_save), PathFromUtf8(s_card) });
+    if (const std::string tell = unfinished::Begin({ PathFromUtf8(s_save), PathFromUtf8(s_card) }); !tell.empty()) TellPlayer("A save of the last run", tell);
     // (a save the game removed goes for good after the quiet time also when no file request follows: else one the player
     // deleted would be there again after the program was killed, or crashed, much later)
     SetIdleWork(Tidy);
@@ -620,9 +620,8 @@ void ResetFiles(bool cutOff)
         }
     for (const fs::path& path : whole) unfinished::Finish(path, false);
     using enum unfinished::Ended;
-    const fs::path notSaved = unfinished::NotSavedFolder();
     if (const unfinished::Ended how = unfinished::End(cutOff); how == NotSaved)
-        TellPlayer("A new save could not take the old one's place", "Another program may have the old save open. The old one is still there; the new one was put in " + PathToUtf8(notSaved) + ".");
+        TellPlayer("A new save could not take the old one's place", "Another program may have the old save open. The new one is kept beside it and is used when the game is started next.");
     else if (how != Whole)
         TellPlayer("The last save does not count", std::string("The game was ended while it was still saving. ") +
                    (how == OldOnesKept ? "The save from before that was kept." : "What it had begun to write is removed; there was no save of that name before."));
