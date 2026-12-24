@@ -21,6 +21,7 @@ finding any of those.
 | NES | A ROM file (NES) | None |
 | SNES | A ROM file (SFC, SMC) | None |
 | Virtual Boy | A ROM file (VB) | None |
+| Nintendo DS | A ROM file (NDS) that isn't encrypted | None |
 | PlayStation | A program file (PSEXE, PS-EXE), such as homebrew. Discs can't be installed yet | None, no BIOS either |
 | PlayStation 3 | A homebrew program (ELF). Commercial games don't run | None |
 
@@ -118,6 +119,16 @@ adapters for more than two players don't work yet.
 
 **Virtual Boy** games show the left eye's picture in red at first. Settings has a grey picture, both eyes side by
 side, and one for red and cyan glasses. A Visual Basic file has the same ending; RecompArch leaves those out.
+
+### Nintendo DS
+
+The ROM file, as long as it isn't encrypted. No key, and no system files either: RecompArch brings free
+replacements for the console's own.
+
+The mouse is the finger: hold its left button down on the lower screen to touch it. A game that needs a
+Nintendo DSi, or a file that looks encrypted, is turned down with a message when you install it. The microphone
+hears silence, there is no wireless play, and cartridges with extra hardware inside (a motion sensor or
+Bluetooth, for example) don't work yet.
 
 ### PlayStation
 
