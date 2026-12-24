@@ -754,7 +754,7 @@ The clocks (instruction fetch and the instruction cache, a jump into a word's se
 came before, system registers and floats, and when HALT takes effect) follow Beetle VB 3d8052c's V810 (David Tucker, Mednafen; GPL-2.0-or-later,
 `mednafen/hw_cpu/v810/v810_oploop.inc` and `v810_cpu.cpp`): the numbers and rules only, written anew, no code taken.
 
-### Virtual Boy (in development, `runtime/retro_vb/`, `tools/vb_test/`)
+### Virtual Boy (`runtime/retro_vb/`, `tools/vb_test/`)
 
 [Beetle VB](https://github.com/libretro/beetle-vb-libretro) (commit 3d8052c), libretro's version of the Virtual Boy in
 [Mednafen](https://mednafen.github.io/) by the Mednafen Team, is the reference for the Virtual Boy, as Dolphin is for
