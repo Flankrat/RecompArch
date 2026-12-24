@@ -85,8 +85,11 @@ bool IsSnes(const uint8_t* rom, size_t size, std::string& title)
 const char* SnesInstead(const uint8_t* rom, size_t size)
 {
     SnesCartridge cart;
-    return snes_cartridge_read(rom, size, &cart) && !snes_cartridge_known(&cart)
-               ? "one whose cartridge has an extra chip that RecompArch doesn't know yet" : nullptr;
+    if (!snes_cartridge_read(rom, size, &cart) || snes_cartridge_known(&cart)) return nullptr;
+    // (as retro_mesen/snes_machine.cpp says it)
+    return cart.chip == SNES_CHIP_SUPERFX || cart.chip == SNES_CHIP_SA1
+               ? "one with an extra chip RecompArch knows, but not in a cartridge like this: the game's size or the chip's memory is unusual"
+               : "one whose cartridge has an extra chip that RecompArch doesn't know yet";
 }
 #endif
 
