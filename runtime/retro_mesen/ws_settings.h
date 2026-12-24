@@ -7,8 +7,8 @@
 
 static const RaSetting kRaWsSettings[] = {
     { "hold", "Hold the console",
-      "Some games are played with the console upright. Then the picture is turned, the direction pad is the console's lower group of "
-      "four buttons (Y1 to Y4), and the four face buttons are the other group (X1 to X4).",
+      "Some games are played with the console upright. Then the picture is turned, the direction pad is the group of four buttons "
+      "on the left (Y1 to Y4), the four face buttons are the one on the right (X1 to X4), and A and B are the shoulder buttons.",
       "graphics", RA_SETTING_CHOICE, "auto", "auto=As the game says|wide=Always sideways|tall=Always upright", 0, 0, 1 },
     { "shades", "Games without colours",
       "The first WonderSwan shows 16 shades. Grey, or tinted like its screen.",
