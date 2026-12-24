@@ -18,6 +18,7 @@ For people who want to play, not program. Start at the top if you have never use
 **New, and still experimental:**
 
 * [Game Boy and Game Boy Color](consoles/game-boy.md)
+* [Game Boy Advance](consoles/game-boy-advance.md)
 
 ## Words used in these guides
 
