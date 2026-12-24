@@ -246,6 +246,43 @@ class RomTest(unittest.TestCase):
         with self.assertRaisesRegex(NdsError, 'autoload'):
             NdsRom(m.build()).programs()
 
+    def test_devkitpro_load_list(self):
+        # ARM7: header at the entry, then code, the blocks' bytes, the list. ARM9: the same behind its 2 KB, and a stub's
+        # (from, to, end) for the start-up code, whose bytes end where the listed ones begin
+        blocks = [(0x01FF8000, pattern(0x20, 3), 0x10), (0x0B000000, b'', 0x40), (0x037F8000, pattern(0x60, 4), 0x200)]
+        for cpu in (9, 7):
+            with self.subTest(cpu=cpu):
+                base, at = (RAM9, 0x800) if cpu == 9 else (RAM7, 0)
+                crt0 = pattern(0x30, 5) if cpu == 9 else b''
+                head, code = 0x28, pattern(0x40, 6)
+                start = base + at + head + len(code) + len(crt0)
+                lo = start + sum(len(d) for _, d, _ in blocks)
+                listed = b''.join(struct.pack('<3I', a, a + len(d), a + len(d) + z) for a, d, z in blocks)
+                header = struct.pack('<I4s4I', 0xEA000008, b'MOD%d' % cpu, 0x00280001, start, lo, lo + len(listed)).ljust(head, b'\0')
+                if cpu == 9:   # (the stub's words, in the code before the start-up code)
+                    code = code[:0x10] + struct.pack('<3I', start - len(crt0), 0x02001000, 0x02001000 + len(crt0)) + code[0x1C:]
+                program = bytes(at) + header + code + crt0 + b''.join(d for _, d, _ in blocks) + listed
+                m = RomMaker()
+                if cpu == 9:
+                    m.arm9 = program
+                else:
+                    m.arm7 = program
+                p = NdsRom(m.build()).programs()[0 if cpu == 9 else 1]
+                main, *copied = p.blocks()
+                self.assertEqual(main.data[8:], program[8:start - len(crt0) - base])   # (RomMaker marks the ARM9's first 8 bytes)
+                want = ([(0x02001000, crt0, 0)] if cpu == 9 else []) + blocks
+                self.assertEqual([(b.address, b.data, b.bss) for b in copied], want)
+                self.assertEqual([b.kind for b in copied], ['autoload', 'itcm', 'dtcm', 'dtcm'] if cpu == 9 else ['autoload'] * 3)
+                # a list that doesn't add up, or another mark: nothing is moved
+                for bad in (program[:lo - base] + struct.pack('<I', blocks[0][0] + 4) + program[lo - base + 4:],
+                            program[:at + 4] + b'MOD8' + program[at + 8:]):
+                    if cpu == 9:
+                        m.arm9 = bad
+                    else:
+                        m.arm7 = bad
+                    p = NdsRom(m.build()).programs()[0 if cpu == 9 else 1]
+                    self.assertEqual(len(p.blocks()), 1)
+
     def test_overlays(self):
         code = pattern(64, 2) * 12
         packed = pack_backward(code)
