@@ -217,6 +217,27 @@ class FamilyTest(unittest.TestCase):
                 (folder / "log").write_bytes(data)
         self.many(run, 4)
 
+    def test_a_slow_save(self):
+        """One that takes ten seconds: killed after seven the old save is there, whole; stopped in the middle the game finishes it first."""
+        def run(k, when, options):
+            saves, folder = self.saves_of(("slow_anew", "slow_deletes")[k // 2 % 2])
+            if k < 4:
+                with subprocess.Popen(self.command(saves, *options), stdout=subprocess.PIPE) as p:
+                    for line in p.stdout:
+                        if b"it still writes" in line:
+                            break
+                    p.kill()
+                self.assertEqual(self.whole(folder), self.OLD)
+                return
+            for seconds in (1, 4, 16):  # (a full PC may not have begun it when it is stopped)
+                r = subprocess.run(self.command(saves, f"--seconds={seconds}", "--leave", *options), capture_output=True, timeout=300)
+                self.assertEqual(r.returncode, 0, r.stdout.decode())
+                if b"it writes" in r.stdout:
+                    break
+                self.assertEqual(self.whole(folder), self.OLD)
+            self.assertEqual(self.whole(folder), 1, r.stdout.decode())
+        self.many(run, 8)
+
     def test_a_new_file_that_is_not_finished(self):
         """Half a save doesn't get its name when the program is stopped."""
         def stop(k, when, options):
@@ -255,16 +276,16 @@ class FamilyTest(unittest.TestCase):
     @unittest.skipUnless(WINDOWS, "only Windows keeps a file that somebody reads from being replaced")
     def test_a_save_that_another_program_holds(self):
         def hold(k, when, options):  # stopped in the middle of a save, or between two: the last whole one waits for the next start
-            saves, folder = self.saves_of("saver_" + ("anew", "inside")[k & 1])
+            saves, folder = self.saves_of("saver_" + self.WAYS[k // 2 % 6])
             with open(folder / "big", "rb"):
-                r = subprocess.run(self.command(saves, f"--seconds={0.8 + 0.6 * when}", *options), capture_output=True, timeout=300)
+                r = subprocess.run(self.command(saves, f"--seconds={1.2 + 0.6 * when}", "--leave", *options), capture_output=True, timeout=300)
             self.assertEqual((r.returncode, self.whole(folder)), (0, self.OLD), r.stdout.decode())
             self.assertIn(b"[notice] The last save couldn't be put in its place", r.stdout)
             next((saves / "ps3/app_home").iterdir()).unlink()
             r = subprocess.run(self.command(saves, "--seconds=1"), capture_output=True, timeout=300)
             self.assertNotEqual(self.whole(folder), self.OLD, r.stdout.decode())
-            self.assertEqual({p.name for p in folder.iterdir()} - {"save"}, {"big"})
-        self.many(hold, 12)
+            self.assertEqual({p.name for p in folder.iterdir()} - {"save", "new"}, {"big"})
+        self.many(hold, 24)
 
     def test_one_that_hangs_is_ended(self):
         def run(k, when, options):

@@ -2,7 +2,7 @@
 // A small "game" for tools/tests/test_ps3_family.py: it shows a picture (blue; red while the cross is held), plays a
 // tone, says which buttons it is given, keeps a save, and leaves when it is asked to. Files in /app_home that the
 // test puts there make it behave badly: saver_... (writes a save again and again in one of six ways and never listens),
-// keeper (adds numbers to a file it never closes), piece (a new file that is never finished), stubborn (never listens),
+// slow_... (one save that takes ten seconds, in one of two ways), keeper (adds numbers to a file it never closes), piece (a new file that is never finished), stubborn (never listens),
 // hangs (a loop without a system call), hangs_in_handler (the same when it is asked to leave), fault (uses memory that isn't there), ends (leaves by itself).
 #include "commands.h"
 
@@ -75,6 +75,25 @@ static void save_for_ever(const char* how) // 64 pieces of 1 KiB, all with the n
         if (n == 1) say("the first is written\n");
     }
 }
+static void save_slowly(char way)
+{
+    static u32 piece[256];
+    s32 f;
+    u64 done;
+    for (u32 k = 0; k < 256; k++) piece[k] = 1;
+    call(811, SAVES, 0777);
+    if (way == 'd') call(814, SAVES "/big"); // slow_deletes; slow_anew
+    call(801, SAVES "/big", 01102, &f, 0666, 0, 0);
+    say("it writes\n");
+    for (u32 k = 0; k < 64; k++)
+    {
+        call(803, f, piece, 1024, &done);
+        call(141, 150000);
+        if (k == 45) say("it still writes\n"); // (after seven seconds)
+    }
+    call(804, f);
+    for (;;) call(141, 100000);
+}
 static void write_for_ever(const char* file, u32 pause)
 {
     s32 f;
@@ -103,6 +122,8 @@ static int test(int argc, char** argv)
     static const char* const kWays[] = { "/app_home/saver_anew", "/app_home/saver_inside", "/app_home/saver_deletes", "/app_home/saver_folder", "/app_home/saver_moves", "/app_home/saver_reads" };
     for (u32 k = 0; k < 6; k++)
         if (there(kWays[k])) save_for_ever(kWays[k] + 10);
+    if (there("/app_home/slow_anew")) save_slowly('a');
+    if (there("/app_home/slow_deletes")) save_slowly('d');
     if (there("/app_home/keeper")) write_for_ever(SAVES "/log", 1000);
     if (there("/app_home/piece")) write_for_ever(SAVES "/piece", 20000);
     endless = there("/app_home/hangs_in_handler");

@@ -9,7 +9,7 @@
 //            [--pause=n]       after n seconds it is paused for a while: neither picture nor sound may come then
 //            [--pads=n:pad;pad...] after n seconds one after the other, each let go in between, both once the program has said so; a pad is buttons,lx,ly,rx,ry,lt,rt
 //            [--interpreted]   the setting
-//            [--leave]         ends the process as soon as start() has returned, as the program does, whatever stop() is doing
+//            [--leave]         ends the process as soon as stop() or start() has returned, as the program does, whatever the other one is doing
 //            [--pictures=FOLDER] writes every picture shown as 0.ppm, 1.ppm...
 // Exit status: 0 when the game ended or stopped as asked, 1 for anything else.
 #include <atomic>
@@ -111,7 +111,7 @@ RaHost Host()
         std::fflush(stdout);
         if (std::strstr(text, "buttons ") || std::strstr(text, "sticks ")) s_seen++;
     };
-    h.notice = [](const RaHost*, RaNoticeKind, const char* title, const char* text) { std::printf("[notice] %s: %s\n", title, text); };
+    h.notice = [](const RaHost*, RaNoticeKind, const char* title, const char* text) { std::printf("[notice] %s: %s\n", title, text), std::fflush(stdout); };
     h.crash_note = [](const RaHost*, const char*, const char*) {};
     return h;
 }
@@ -178,6 +178,8 @@ int main(int argc, char** argv)
         const int stopped = family->stop(game);
         std::printf("stop: %d\n", stopped);
         bad += stopped != RA_OK;
+        std::fflush(stdout);
+        if (leave) std::_Exit(stopped != RA_OK);
     };
     if (early) stop();
     const auto begun = std::chrono::steady_clock::now();

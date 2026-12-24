@@ -453,7 +453,7 @@ class LibraryTest(unittest.TestCase):
     instruction calculates there as in the interpreter, which ppu_cases compares with the referee. On every system."""
 
     def test_every_instruction(self):
-        with tempfile.TemporaryDirectory() as folder:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
             t = pathlib.Path(folder)
             cases = t / "cases.exe"
             sources = ("tools/ps3_test/ppu_cases.cpp", "tools/ps3_test/file_test.cpp", "runtime/ps3/loader/ps3_file.cpp", "runtime/ps3/loader/sfo.cpp",
