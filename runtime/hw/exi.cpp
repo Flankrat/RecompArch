@@ -229,6 +229,12 @@ struct MemoryCard : EXIDevice
         convertingRaw.clear();
         std::vector<std::string> notes;
         std::vector<gci::File> files = folder.Load(notes);
+        if (!folder.recovered.empty())
+            Notice_Post(NoticeKind::Warning, "Save recovered", "Another program had a save open when the game last wrote it. The newer save is used now.");
+        for (const fs::path& p : folder.notUsed)
+            Notice_Post(NoticeKind::Warning, "Newer save kept",
+                        "A save couldn't be put in its place last time because another program had it open, and the file there was changed "
+                        "since. What the game had saved is now " + PathToUtf8(p));
         size_t fromFolder = files.size();
 
         fs::path raw = memcardDir / (gameId + "_A.raw");
