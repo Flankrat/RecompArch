@@ -235,9 +235,19 @@ jobs:
           out/recomparch_key_test
           out/recomparch_key_test_off   # as RECOMP_PLAYER_KEYS=OFF builds it
           out/recomparch_psp_key_test   # PSP: made-up values, a full encrypt/decrypt round trip
+          out/recomparch_ps3_key_test   # PS3: made-up values and licences, programs, downloads and disc sectors
+          out/recomparch_ps3_key_test_off   # PS3 as RECOMP_PLAYER_KEYS=OFF builds it
+          out/recomparch_vita_key_test      # Vita: made-up values, licences and programs, both directions
+          out/recomparch_vita_key_test_off  # as RECOMP_PLAYER_KEYS=OFF builds it
+          out/recomparch_n3ds_key_test       # 3DS: made-up values, every crypto method, seeds, packages, damaged files
+          out/recomparch_n3ds_key_test_off   # as RECOMP_PLAYER_KEYS=OFF builds it
+          out/recomparch_wiiu_key_test       # Wii U: made-up titles, disc images and values, both directions
+          out/recomparch_wiiu_key_test_off   # as RECOMP_PLAYER_KEYS=OFF builds it
 
       - name: recomparch_gecko_test
         run: out/recomparch_gecko_test
+      - name: recomparch_library_console_test
+        run: out/recomparch_library_console_test
       - name: recomparch_saturn_test
         run: out/recomparch_saturn_test
       - name: recomparch_saturn_machine_test
@@ -321,6 +331,8 @@ jobs:
 
       - name: recomparch_v810_test
         run: out/recomparch_v810_test
+      - name: recomparch_vb_family_test
+        run: out/recomparch_vb_family_test
 
       - name: recomparch_m68k_test
         run: out/recomparch_m68k_test
@@ -355,8 +367,12 @@ jobs:
       - name: recomparch_nes_machine_test
         run: out/recomparch_nes_machine_test
 
+      - name: recomparch_gba_family_test
+        run: out/recomparch_gba_family_test
       - name: recomparch_nes_family_test
         run: out/recomparch_nes_family_test
+      - name: recomparch_snes_family_test
+        run: out/recomparch_snes_family_test
       - name: recomparch_v30mz_test
         run: out/recomparch_v30mz_test
       - name: recomparch_ws_machine_test
@@ -364,6 +380,9 @@ jobs:
 
       - name: recomparch_family_test
         run: out/recomparch_family_test
+
+      - name: recomparch_hub_game_test
+        run: out/recomparch_hub_game_test
 
       - name: recomparch_gc_adapter_test
         run: out/recomparch_gc_adapter_test

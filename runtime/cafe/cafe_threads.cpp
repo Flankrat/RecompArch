@@ -739,7 +739,11 @@ void ThreadReady(OSThread_t* thread, int core)
     if (here && here->index == core && here->current) StopSoon(*here);
     WakeSleepers();
 }
-void ThreadTaken(int core) { UpdateStart(core); }
+void ThreadTaken(int core)
+{
+    UpdateStart(core);
+    WakeSleepers();                   // (another core may have waited for this one to start first)
+}
 void Attention(OSThread_t* thread)
 {
     const GuestThread* guest = Find(thread);

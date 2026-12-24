@@ -2,11 +2,19 @@
 // recomparch_gx_fifo_test: the command processor's FIFO, its breakpoint and the FIFO reset
 // (runtime/gx/gx_fifo.cpp, #included whole so its file-private state is reachable), driven by the
 // register sequences a game's GX library writes, with stand-ins for the processor interface and
-// the renderer. The commands are NOPs (0x00), run at once on this thread (no GX thread).
+// the renderer. The commands are NOPs (0x00), run at once on this thread (no GX
+// thread, but for the last tests). Those run with the real recorder of graphics API calls
+// (runtime/gx/gfx_backend.cpp, #included whole too) on a made-up renderer.
 //
 // The two sequences after a FIFO reset are the ones Call of Duty 2: Big Red One and Spider-Man 2
 // froze in (Dec 15 2026, one run each): same FIFO, same breakpoint addresses.
 #include "gx/gx_fifo.cpp"
+// (its two functions gx_fifo.cpp calls under other names: the tests stand in between)
+#define Gfx_CallsRecorded RecorderOn
+#define Gfx_ThreadDone RecorderThreadDone
+#include "gx/gfx_backend.cpp"
+#undef Gfx_CallsRecorded
+#undef Gfx_ThreadDone
 
 #include <cstdio>
 
@@ -42,13 +50,49 @@ std::atomic<uint32_t> g_efbPokeStaged{ 0 };
 void EFB_FlushPokesNow() {}
 bool g_fifoRecording = false;
 void FifoRec_OnCommands(const uint8_t*, size_t) {}
-void Gfx_ThreadDone(bool) {}
+Config g_config;
+// The renderer: one that records its calls (Direct3D 11, Vulkan: the real recorder), or OpenGL,
+// whose context one thread has at a time, as gx/gfx_opengl.cpp's Acquire and Release hand it on
+static std::atomic<bool> s_openGL{ false };
+enum class Context
+{
+    Nobody,
+    GxThread,
+    GameThread
+};
+static std::atomic<Context> s_context{ Context::Nobody };
+static std::atomic<bool> s_contextWanted{ false };
+static std::atomic<int> s_gxThreadDone{ 0 };   // the GX thread's calls
+bool Gfx_CallsRecorded() { return !s_openGL.load() && RecorderOn(); }
+void Gfx_ThreadDone(bool onlyIfWanted)
+{
+    if (gxstats::t_gx) s_gxThreadDone++;
+    if (!s_openGL.load()) return RecorderThreadDone(onlyIfWanted);
+    const Context me = gxstats::t_gx ? Context::GxThread : Context::GameThread;
+    if (s_context.load() != me || (onlyIfWanted && !s_contextWanted.load())) return;
+    s_contextWanted = false;
+    s_context = Context::Nobody;
+}
 void NativeReport_GxPipe(bool) {}
 void* Platform_AllocPages(size_t n) { return calloc(1, n); }
 PlatformEvent::PlatformEvent() : impl(nullptr) {}
 PlatformEvent::~PlatformEvent() {}
-void PlatformEvent::Set() {}
-void PlatformEvent::Wait(uint32_t) {}
+// (the events do nothing, so nobody sleeps, but while s_sleepForGood is on: then a Wait lasts until
+// a Set, however short its time limit, and a wake-up that is missing shows. One signal is enough:
+// only the GX thread's event is waited on then)
+static std::atomic<bool> s_sleepForGood{ false }, s_signal{ false };
+static std::atomic<int> s_asleep{ 0 };
+void PlatformEvent::Set()
+{
+    if (!gxstats::t_gx) s_signal = true;   // (the GX thread's own Sets are for the game's thread)
+}
+void PlatformEvent::Wait(uint32_t)
+{
+    if (!s_sleepForGood.load() || !gxstats::t_gx) return;
+    s_asleep++;
+    while (s_sleepForGood.load() && !s_signal.exchange(false)) std::this_thread::sleep_for(std::chrono::microseconds(200));
+    s_asleep--;
+}
 void Thread_SetName(const char*) {}
 void Crash_SetGxThread() {}
 void Render_Draw(int, int, uint32_t, const uint8_t*, const VertexLayout&) {}
@@ -73,6 +117,7 @@ std::atomic<uint64_t> g_counts[(int)GxCount::Count];
 void Switch(GxStep, GxStep&) {}
 void Restore(GxStep) {}
 void Tick() {}
+void FrameShown() {}
 void AddWait(GameWait, double) {}
 }
 
@@ -348,6 +393,139 @@ static void SameAddressReadAgain()
     CHECK(ReadIdle());
 }
 
+// ---------------------------------------------------------------- with the GX thread (last)
+// Waits for something another thread does; false when it hasn't after a minute. Threads that wait
+// for each other are the fault these tests look for, so the wait must end; however busy the
+// computer is, a thread gets its turn long before
+template <class F>
+static bool Within(F&& happened)
+{
+    const auto end = std::chrono::steady_clock::now() + std::chrono::minutes(1);
+    while (!happened())
+    {
+        if (std::chrono::steady_clock::now() > end) return false;
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+    return true;
+}
+
+// OpenGL from now on. (The program never changes renderer while it runs; here the GX thread may be
+// in the middle of an idle round begun with the other one, so two of its rounds are waited for)
+static bool SwitchToOpenGL()
+{
+    s_openGL = true;
+    const int before = s_gxThreadDone.load();
+    return Within([&] { return s_gxThreadDone.load() >= before + 2; });
+}
+
+// a renderer that counts the calls it gets, and the wrong ones
+static std::atomic<int> s_callsRun{ 0 }, s_callsWrong{ 0 };
+static GfxTexture* const s_madeUpTexture = reinterpret_cast<GfxTexture*>(0x12345670);
+static GfxBackend RecordingRenderer()
+{
+    GfxBackend b{};
+    b.id = "d3d11";
+    b.name = "made up";
+    b.init = [] { return true; };
+    b.clearColor = [](GfxTexture* t, const float* c) {
+        if (t != s_madeUpTexture || c[0] != 0.25f || c[3] != 1.0f) s_callsWrong++;
+        s_callsRun++;
+    };
+    return b;
+}
+
+// The game's thread holds the GP's lock while it records graphics calls (Render_PresentVIXFB,
+// Render_PresentRamXFB); the GX thread, idle meanwhile, must not hand them over half written
+static void TestIdleHandOver()
+{
+    static const GfxBackend renderer = RecordingRenderer();
+    s_gfx = &renderer;
+    CHECK(Gfx_Init());
+    CHECK(RecorderOn());   // (else the GX thread takes no lock before it hands calls over)
+    g_gpuThread = true;
+    GX_StartThread();
+    CHECK(s_renderThreadLaunched);
+    const float color[4] = { 0.25f, 0, 0, 1.0f };
+    int recorded = 0, early = 0;
+    for (int i = 0; i < 50; i++)
+    {
+        auto lk = GX_SyncGPU();
+        Gfx_ClearColor(s_madeUpTexture, color);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (s_callsRun.load() != recorded) early++;   // (nobody but this thread may hand it over)
+        Gfx_ClearColor(s_madeUpTexture, color);
+        recorded += 2;
+        Gfx_ThreadDone(false);
+        if (!Within([&] { return s_callsRun.load() == recorded; })) break;
+    }
+    CHECK(early == 0);
+    CHECK(s_callsRun.load() == 100 && s_callsWrong.load() == 0);
+    // what the GX thread itself left recorded goes out when it is idle (here recorded for it,
+    // under the lock, and not handed over)
+    {
+        auto lk = GX_SyncGPU();
+        Gfx_ClearColor(s_madeUpTexture, color);
+    }
+    CHECK(Within([] { return s_callsRun.load() == 101; }));
+}
+
+// OpenGL: the GX thread has the context from its last draw, a breakpoint lets the GP read on, and
+// the game's thread shows a picture before the GX thread looked: it holds the GP's lock and waits
+// for the context, while the GX thread wants the lock
+static void TestContextWhileWaitingForTheGp()
+{
+    CHECK(SwitchToOpenGL());
+    {
+        auto lk = GX_SyncGPU();
+        GX_KickGPU();
+        CHECK(Within([] { return !s_gpKick.load(); }));   // (the GX thread saw it, and wants the lock)
+        s_contextAsked = false;                           // (whatever its idle code did before that)
+        s_context = Context::GxThread;
+        s_contextWanted = true;   // (Acquire)
+        const bool got = Within([] { return s_context.load() == Context::Nobody; });
+        CHECK(got);
+        s_context = Context::GameThread;
+        Gfx_ThreadDone(false);
+        CHECK(s_context.load() == Context::Nobody);
+    }
+    // and it goes on afterwards
+    const int before = s_gxThreadDone.load();
+    CHECK(Within([&] { return s_gxThreadDone.load() > before; }));
+    s_openGL = false;
+}
+
+// OpenGL: the GX thread sleeps, nothing to do, with the context from its last draw, and the game's
+// thread shows a picture. It must be woken for it, or every picture waits until its sleep runs out
+static void TestSleepingWithTheContext()
+{
+    CHECK(SwitchToOpenGL());
+    s_context = Context::Nobody;
+    s_contextWanted = false;
+    s_signal = false;
+    s_sleepForGood = true;
+    CHECK(Within([] { return s_asleep.load() == 1; }));
+    s_context = Context::GxThread;
+    // (as if it was just falling asleep, its flag not up yet: handing commands over doesn't wake it)
+    s_renderThreadDozing = false;
+    std::atomic<bool> got{ false }, freeThen{ false };
+    std::thread game([&] {
+        auto lk = GX_SyncGPUFor(GameWait::GfxXfb);
+        freeThen = s_context.load() == Context::Nobody;   // (Acquire has nothing to wait for)
+        got = true;
+    });
+    CHECK(Within([&] { return got.load(); }));
+    if (!got.load()) s_sleepForGood = false;   // (it wakes by itself, so the test ends)
+    game.join();
+    CHECK(freeThen.load());
+    // a read of the GP's status needs no context and doesn't wake it for one
+    s_contextWanted = false;
+    s_context = Context::GxThread;
+    GX_SyncGPUFor(GameWait::GfxStatus);
+    CHECK(!s_contextAsked.load() && s_context.load() == Context::GxThread);
+    s_sleepForGood = false;
+    s_openGL = false;
+}
+
 int main()
 {
     g_base = s_ram.data() - 0x80000000ull;
@@ -362,6 +540,11 @@ int main()
     SpiderMan2(false);
     SpiderMan2(true);
     SameAddressReadAgain();
+    TestIdleHandOver();
+    // (each needs the GX thread the one before left working: a broken one could hold this one up)
+    if (!g_fails) TestContextWhileWaitingForTheGp();
+    if (!g_fails) TestSleepingWithTheContext();
     printf("gx fifo: %d checks, %d failed\n", g_checks, g_fails);
-    return g_fails ? 1 : 0;
+    fflush(stdout);
+    std::_Exit(g_fails ? 1 : 0);   // (the GX thread still runs: no destructors under it)
 }

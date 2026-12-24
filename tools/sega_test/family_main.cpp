@@ -14,6 +14,7 @@
 #include "retro_sega/sega_console.h"
 #include "retro_sega/sega_library.h"
 #include "retro/retro_family.h"
+#include "../test_harness/run_folder.h"
 
 #include <algorithm>
 #include <chrono>
@@ -232,8 +233,7 @@ bool WaitPictures(uint64_t more)
 
 void Family()
 {
-    const fs::path root = fs::temp_directory_path() / "recomparch_md_family_test";
-    fs::remove_all(root);
+    const fs::path root = NewRunFolder("recomparch_md_family_test");
     s_hub.game = root / "Counter";
     const fs::path install = s_hub.game / "game" / "MD00000000", save = s_hub.game / "saves" / "Counter.sav";
     Write(install / kRetroGameFile, CounterGame());
@@ -338,8 +338,7 @@ void Family()
 extern "C" void blastem_fatal_error(char* format, ...);
 void GivesUp()
 {
-    const fs::path root = fs::temp_directory_path() / "recomparch_md_family_test3";
-    fs::remove_all(root);
+    const fs::path root = NewRunFolder("recomparch_md_family_test3");
     s_hub.game = root;
     s_hub.log.clear();
     Write(root / kRetroGameFile, CounterGame());
@@ -359,8 +358,7 @@ void GivesUp()
 // The test program (genesis.s) through the family: both processors' missed code is noted
 void Notes()
 {
-    const fs::path root = fs::temp_directory_path() / "recomparch_md_family_test2";
-    fs::remove_all(root);
+    const fs::path root = NewRunFolder("recomparch_md_family_test2");
     s_hub.game = root;
     s_hub.pad = {};
     Write(root / kRetroGameFile, std::vector<uint8_t>(genesis_rom, genesis_rom + sizeof(genesis_rom)));
@@ -394,8 +392,7 @@ uint32_t Crc32(const std::vector<uint8_t>& data)
 // The library is recomparch_md_test_library (test_library.c): no code, it says what the test tells it.
 void Library()
 {
-    const fs::path root = fs::temp_directory_path() / "recomparch_md_family_test4";
-    fs::remove_all(root);
+    const fs::path root = NewRunFolder("recomparch_md_family_test4");
     s_hub.game = root;
     s_hub.pad = {};
     const std::vector<uint8_t> rom = CounterGame();
@@ -472,8 +469,7 @@ void Shot(const char* path, const uint32_t* pixels, uint32_t w, uint32_t h, uint
 
 int Play(const char* file, const char* library, int pictures, const char* shot, const char* missed)
 {
-    const fs::path dir = fs::temp_directory_path() / "recomparch_md_play";
-    fs::remove_all(dir);
+    const fs::path dir = NewRunFolder("recomparch_md_play");
     s_hub.game = dir;
     Write(dir / kRetroGameFile, Read(file));
     if (missed && fs::exists(missed)) fs::copy_file(missed, dir / kRetroMissedFile);

@@ -6,6 +6,9 @@ game/
 generated/
 out/
 
+# the made-up console's build step, copied there by -DRECOMP_MADEUP_CONSOLE=ON (cmake/library_consoles.cmake)
+tools/library_cores/core_madeup.py
+
 # Python caches
 __pycache__/
 *.pyc

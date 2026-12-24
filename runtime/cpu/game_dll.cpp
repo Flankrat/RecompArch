@@ -10,6 +10,7 @@
 #include "../audio/dsp_lle/dsp_lle.h"
 #include "cpu.h"
 #include "cpu_fma3.h"
+#include "game_dll_open.h"
 #include "game_dll_stamp.h"
 #include "host_fma.h"
 #include "../platform/platform.h"
@@ -292,19 +293,20 @@ const PPCRegionCode* const* GameDll_Load(const GameInfo& game, const std::string
 #endif
     // load it and find its entry point
     using InitFn = const PPCGameModule* (*)(const PPCHostApi*);
+    // (a file a build has replaced since it was loaded: the new one, game_dll_open.h)
+    std::string why;
 #ifdef _WIN32
-    HMODULE lib = Platform_LoadLibraryQuiet(path.wstring().c_str());   // (no "Bad Image" box: quiet_load.h)
+    HMODULE lib = (HMODULE)GameDll_OpenFile(path, why);
     InitFn init = lib ? (InitFn)GetProcAddress(lib, "RecompGame_Init") : nullptr;
-    std::string why = lib ? "" : std::format("error {}", GetLastError());
 #else
-    void* lib = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    void* lib = GameDll_OpenFile(path, why);
     InitFn init = lib ? (InitFn)dlsym(lib, "RecompGame_Init") : nullptr;
-    std::string why = lib ? "" : dlerror();
 #endif
     if (!init)
     {
         error = std::format("the game's code ({}) can't be loaded{}; build it again", path.string(),
                             why.empty() ? "" : " (" + why + ")");
+        LOG_WARN("game code: {}", error);
         return nullptr;
     }
     static const PPCHostApi api = MakeApi();
@@ -314,7 +316,12 @@ const PPCRegionCode* const* GameDll_Load(const GameInfo& game, const std::string
                             path.string());
     else if (m->error)
         error = std::format("the game's code ({}): {}", path.string(), m->error);
-    if (!error.empty()) return nullptr;   // (left loaded: unloading code that ran is not worth the risk)
+    if (!error.empty())
+    {
+        // (logged with the library's stamp: before, a report didn't say why the hub asked for a build)
+        LOG_WARN("game code: {} (its stamp: {})", error, m && m->version == PPC_GAME_MODULE_VERSION && m->codeStamp ? m->codeStamp : "not read");
+        return nullptr;   // (left loaded: unloading code that ran is not worth the risk)
+    }
     LOG_INFO("game code: {} ({})", path.string(), m->codeStamp ? m->codeStamp : "no stamp");
     s_loaded[path] = m;
     // (optional: the recompiled DSP microcode, tools/build_generated.py; dsp_programs.cpp)
@@ -347,7 +354,11 @@ const PPCRegionCode* const* GameDll_Load(const GameInfo& game, const std::string
     s_currentPath = path;
     s_currentGame = &game;
     if (GameDll_Outdated(game))
-        LOG_WARN("game code: made from other scripts or recipes than this program; build it again");
+    {
+        std::string want;
+        for (const std::string& part : GameDll_ExpectedStamp(game)) want += part;
+        LOG_WARN("game code: made from other scripts or recipes than this program; build it again (this program's stamp: {})", want);
+    }
     return m->codes;
 }
 
@@ -389,8 +400,8 @@ std::string GameDll_CurrentStamp()
 
 void GameDll_ForgetLoaded()
 {
-    // (the old libraries stay mapped: a pointer into one may still be around somewhere, and
-    // a build renamed their files aside, build_game_dll.py, so the new one loads by the same path)
+    // (the old libraries stay mapped: a pointer into one may still be around somewhere.
+    // GameDll_OpenFile loads the file a build put in their place)
     s_loaded.clear();
     s_dspPrograms.clear();
     s_dspVersion.clear();

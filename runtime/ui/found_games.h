@@ -17,6 +17,7 @@ struct FoundGame
     std::string id;        // "" when the file isn't a game we know
     std::string title;     // "": the window shows the file's name
     std::string console;
+    std::string why;       // a whole sentence for a file whose kind is known though it can't be played (Rom_Instead); "": FoundGame_Why
 };
 
 // What the game list says about a game (GameListEntry), for FoundGames_List

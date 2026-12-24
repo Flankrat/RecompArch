@@ -149,7 +149,8 @@ def emit(insn, ctx):
             return usable + [f'MIPS_COP2_OP(s, {hexu(insn.word)}, {ctx.left});']
         if op == 'lwc2':
             load = 'MIPS_LD32_COP2' if ctx.waits else 'MIPS_LD32'
-            return usable + ['{', _address(insn, ctx), *_aligned(insn, ctx, False), *_alone(ctx),
+            ready = [f'MIPS_COP2_WAIT(s, {ctx.left});'] if ctx.waits else []
+            return usable + ['{', _address(insn, ctx), *_aligned(insn, ctx, False), *ready, *_alone(ctx),
                              f'MIPS_COP2_WRITE(s, {insn.rt}, {load}(s, a, {ctx.left}), {ctx.left});', '}']
         if op == 'swc2':
             return usable + ['{', _address(insn, ctx), *_aligned(insn, ctx, True),

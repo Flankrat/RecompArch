@@ -4,16 +4,21 @@
 // installing, finding the installed games again, folders of their own, and the check of an install.
 #include "game.h"
 #include "install/install.h"
+#include "install/library_consoles.h"
 #include "install/local_games.h"
 #include "install/releases.h"
 #include "install/rom_games.h"
 #include "install/verify.h"
+#include "../test_harness/run_folder.h"
 
+#include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -78,6 +83,8 @@ static std::vector<uint8_t> NdsFile(const char* title, size_t bytes, uint8_t see
     std::memcpy(rom.data(), title, std::strlen(title));
     const auto put32 = [&](size_t at, uint32_t v) { for (int i = 0; i < 4; i++) rom[at + i] = (uint8_t)(v >> 8 * i); };
     put32(0x20, 0x4000), put32(0x2C, 0x1000), put32(0x30, 0x5000), put32(0x3C, 0x1000);
+    put32(0x24, 0x02000000), put32(0x28, 0x02000000), put32(0x34, 0x02380000), put32(0x38, 0x02380000);   // (where they start and lie)
+    std::memcpy(&rom[0x0C], "ZTST", 4);   // (a cartridge's kind of code: homebrew has "####")
     rom[0x200] = seed;
     NdsCrc(rom);
     return rom;
@@ -89,8 +96,7 @@ static fs::path Put(const fs::path& file, const std::vector<uint8_t>& data)
     return file;
 }
 
-// Whether the hub shows a console (the PlayStation is hidden until it plays a game's disc, the NES until a game has been
-// played through the hub itself)
+// Whether the hub shows a console
 static bool Shown(const char* console)
 {
     for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
@@ -99,9 +105,50 @@ static bool Shown(const char* console)
 }
 static bool PlayStationShown() { return Shown("ps1"); }
 
+static std::vector<std::string> Words(const char* text)
+{
+    std::istringstream in(text);
+    std::vector<std::string> out;
+    for (std::string w; in >> w;) out.push_back(w);
+    return out;
+}
+
+// The endings of the consoles in the program, then those of the consoles whose family is a library (install/library_consoles.h)
+static std::vector<std::string> WithLibraries(std::vector<std::string> endings, bool unfinished)
+{
+    for (size_t i = 0; const LibraryConsole* c = LibraryConsole_At(i); i++)
+        for (const std::string& e : Words(c->rom.extensions))
+            if ((unfinished || !c->rom.unfinished) && std::find(endings.begin(), endings.end(), e.substr(1)) == endings.end()) endings.push_back(e.substr(1));
+    return endings;
+}
+
+// What holds for every console, whichever this program has: ids, cores and prefixes of its own, and no file that two consoles
+// both take (with an ending that two of them have, each must look at the file's first bytes)
+static void EveryConsole()
+{
+    std::vector<const RomConsole*> all;
+    for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++) all.push_back(c);
+    for (const RomConsole* a : all)
+        for (const RomConsole* b : all)
+        {
+            if (a == b) continue;
+            CHECK(std::strcmp(a->console, b->console) && std::strcmp(a->name, b->name) && std::strcmp(a->idPrefix, b->idPrefix));
+            for (const std::string& e : Words(a->extensions))
+                for (const std::string& f : Words(b->extensions))
+                    if (e == f && (*a->library || *b->library) && !(a->starts && b->starts)) printf("  %s and %s both take %s\n", a->name, b->name, e.c_str()), CHECK(false);
+        }
+    const uint8_t nothing[kRomStart] = {};
+    for (size_t i = 0; const LibraryConsole* c = LibraryConsole_At(i); i++)
+    {
+        std::string title;
+        CHECK(!c->rom.recognise(nothing, 0, title) && !c->rom.recognise(nothing, 4, title) && !c->rom.recognise(nothing, sizeof(nothing), title));
+        if (c->rom.starts) CHECK(!c->rom.starts(nothing, 0) && !c->rom.starts(nothing, 4) && !c->rom.starts(nothing, sizeof(nothing)));
+    }
+}
+
 int main()
 {
-    const fs::path hub = fs::temp_directory_path() / "recomparch_rom_test";
+    const fs::path hub = NewRunFolder("recomparch_rom_test");
     std::error_code ec;
     // ---- an unfinished console stays out of the hub: not listed, its files not taken; the switch shows it (for the rest)
 #ifdef _WIN32
@@ -109,18 +156,29 @@ int main()
 #else
     unsetenv("RECOMP_UNFINISHED_CONSOLES");
 #endif
-    CHECK(!PlayStationShown() && !Rom_IsFile("Star Catcher (World).psexe") && Rom_IsFile("Sky Quest.gb"));
-    CHECK(!Shown("nes") && !Rom_IsFile("Own Game (World).nes"));
-    CHECK(Rom_Endings() == std::vector<std::string>({ "gb", "gbc", "md", "gen", "bin" }));   // (what the file dialogs offer)
-    CHECK(!Rom_IsFile("Star Catcher (World).nds"));   // (the DS is unfinished too: nothing can be touched in the hub yet)
+    CHECK(Shown("vb"));
+    CHECK(PlayStationShown() && Rom_IsFile("Star Catcher (World).psexe") && Rom_IsFile("Sky Quest.gb"));
+    CHECK(Shown("snes") && Rom_IsFile("Own Game (World).sfc") && Rom_IsFile("Own Game (World).SMC"));
+    CHECK(Shown("nes") && Rom_IsFile("Own Game (World).nes"));
+    CHECK(Shown("gba") && Rom_IsFile("Own Game (World).gba"));
+    CHECK(Rom_Endings() == WithLibraries({ "gb", "gbc", "gba", "nes", "sfc", "smc", "md", "gen", "bin", "vb", "psexe", "ps-exe", "nds" }, false));   // (what the file dialogs offer)
+    // (the settings page says what the PC controller's buttons are on it: a whole sentence behind "The PC controller: ")
+    for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
+    {
+        const std::string b = c->buttons;
+        if (b.size() < 40 || b.back() != '.' || (b[0] >= 'A' && b[0] <= 'Z')) printf("  %s: buttons\n", c->name), CHECK(false);
+    }
+    CHECK(Shown("nds") && Rom_IsFile("Star Catcher (World).nds"));
 #ifdef _WIN32
     _putenv_s("RECOMP_UNFINISHED_CONSOLES", "1");
 #else
     setenv("RECOMP_UNFINISHED_CONSOLES", "1", 1);
 #endif
     CHECK(PlayStationShown() && Rom_IsFile("Star Catcher (World).psexe") && Rom_IsFile("Star Catcher (World).nds"));
+    CHECK(Shown("snes") && Rom_IsFile("Own Game (World).sfc") && Rom_IsFile("Own Game (World).SMC"));
     CHECK(Shown("nes") && Rom_IsFile("Own Game (World).nes"));
-    CHECK(Rom_Endings() == std::vector<std::string>({ "gb", "gbc", "nes", "md", "gen", "bin", "psexe", "ps-exe", "nds" }));
+    CHECK(Rom_Endings() == WithLibraries({ "gb", "gbc", "gba", "nes", "sfc", "smc", "md", "gen", "bin", "vb", "psexe", "ps-exe", "nds" }, true));
+    EveryConsole();
     fs::remove_all(hub, ec);
     fs::create_directories(hub / "files", ec);
     LocalGames_SetHubDir(hub);
@@ -153,6 +211,21 @@ int main()
     CHECK(Install_GameId(plain) == id && Install_GameTitle(plain) == "The Sky Quest - Part 2");
     CHECK(Install_GameId(bad).empty() && !Install_OpenError(bad).empty() && Install_OpenError(plain).empty());
 
+    // ---- the Game Boy Advance: the fixed byte and the checksum; an empty picture area is no fault
+    std::vector<uint8_t> gba(0x400);
+    std::memcpy(&gba[0xA0], "OWN GAME", 8);
+    gba[0xB2] = 0x96;
+    for (int i = 0xA0; i < 0xBD; i++) gba[0xBD] = (uint8_t)(gba[0xBD] - gba[i]);
+    gba[0xBD] = (uint8_t)(gba[0xBD] - 0x19);
+    CHECK(Rom_IsFile(Put(hub / "files" / "Own Advance Game (World).gba", gba)));
+    CHECK(Rom_Read(hub / "files" / "Own Advance Game (World).gba", rom, error) && rom.title == "Own Advance Game" && !std::strcmp(rom.console->console, "gba"));
+    CHECK(rom.id.size() == 11 && rom.id.compare(0, 3, "GBA") == 0 && Rom_IsId(rom.id) && !std::strcmp(rom.console->family, "advance"));
+    CHECK(!rom.console->unfinished && rom.console->pads == 1);
+    gba[0xA3] ^= 1;
+    CHECK(!Rom_Read(Put(hub / "files" / "changed.gba", gba), rom, error) && error.find("Game Boy Advance game") != std::string::npos);
+    gba.resize(0xBF);
+    CHECK(!Rom_Read(Put(hub / "files" / "cut.gba", gba), rom, error));
+
     // ---- the NES: a file with its mark, as long as its header says
     std::vector<uint8_t> nes(16 + 0x8000, 1);
     std::memcpy(&nes[0], "NES\x1A\x02\0\0\0\0\0\0\0\0\0\0", 16);
@@ -161,6 +234,41 @@ int main()
     CHECK(rom.id.size() == 11 && rom.id.compare(0, 3, "NES") == 0 && Rom_IsId(rom.id));
     nes.resize(0x8000);
     CHECK(!Rom_Read(Put(hub / "files" / "cut.nes", nes), rom, error) && error.find("NES game") != std::string::npos);
+
+    // ---- the SNES: no mark, only a header at one of three places; with and without a copier's 512 bytes in front
+    std::vector<uint8_t> snes(0x8000, 0xDB);
+    snes[0] = 0x78;                                      // the program's first instruction, SEI
+    std::memcpy(&snes[0x7FC0], "OWN SNES GAME        \x20\x00\x05\x00\x01\x00\x00\xFF\xFF\x00\x00", 32);
+    snes[0x7FFC] = 0x00, snes[0x7FFD] = 0x80;            // it starts at 8000
+    CHECK(Rom_Read(Put(hub / "files" / "Own Game (World).sfc", snes), rom, error) && rom.title == "Own Game" && !std::strcmp(rom.console->console, "snes"));
+    CHECK(rom.id.size() == 12 && rom.id.compare(0, 4, "SNES") == 0 && Rom_IsId(rom.id) && !std::strcmp(RomConsole_OfId(rom.id)->console, "snes"));
+    std::vector<uint8_t> copied(512, 0);
+    copied.insert(copied.end(), snes.begin(), snes.end());
+    CHECK(Rom_Read(Put(hub / "files" / "copied.smc", copied), rom, error) && !std::strcmp(rom.console->console, "snes"));
+    snes[0x7FD6] = 0x03;                                 // a chip nobody knows here (a DSP)
+    CHECK(!Rom_Read(Put(hub / "files" / "chip.sfc", snes), rom, error) && error == "This SNES game's cartridge has an extra chip that RecompArch doesn't know yet.");
+    CHECK(Rom_Instead(hub / "files" / "chip.sfc") == error && Install_OpenError(hub / "files" / "chip.sfc") == error);   // (the list of found games says the same)
+    snes[0x7FD5] = 0x23, snes[0x7FD6] = 0x35;            // a chip that is known (an SA-1), but without memory
+    CHECK(!Rom_Read(Put(hub / "files" / "chip2.sfc", snes), rom, error) && error == "RecompArch knows the extra chip in this SNES game's cartridge, but not a cartridge "
+                                                                                     "like this one: the game's size or the chip's memory is unusual.");
+    snes[0x7FD8] = 3;                                    // the same with 8 KB
+    CHECK(Rom_Read(Put(hub / "files" / "chip3.sfc", snes), rom, error) && !std::strcmp(rom.console->console, "snes") && Rom_Instead(hub / "files" / "chip3.sfc").empty());
+    CHECK(!Rom_Read(Put(hub / "files" / "none.sfc", std::vector<uint8_t>(0x8000, 7)), rom, error) && error.find("SNES game") != std::string::npos);
+    CHECK(!Rom_Read(Put(hub / "files" / "empty.sfc", {}), rom, error));
+
+    // ---- the Virtual Boy: a power of two in size, with a jump where the processor starts; Visual Basic's files are none
+    std::vector<uint8_t> cart(0x10000, 0xFF);
+    std::memcpy(&cart[0x10000 - 544], "OWN VB GAME         ", 20);
+    std::memcpy(&cart[0x10000 - 16], "\x40\xBD\x00\x07\x0A\x18", 6);   // MOVHI 0700h to r10, JMP [r10]
+    CHECK(Rom_IsFile(Put(hub / "files" / "Own Game (World).vb", cart)) && Rom_Read(hub / "files" / "Own Game (World).vb", rom, error));
+    CHECK(rom.title == "Own Game" && !std::strcmp(rom.console->console, "vb") && !std::strcmp(rom.console->core, "core_vb"));
+    CHECK(rom.id.size() == 10 && rom.id.compare(0, 2, "VB") == 0 && Rom_IsId(rom.id) && !std::strcmp(RomConsole_OfId(rom.id)->console, "vb"));
+    cart[0x10000 - 12] = cart[0x10000 - 11] = 0xFF;      // without the jump
+    CHECK(!Rom_Read(Put(hub / "files" / "jumpless.vb", cart), rom, error) && error.find("Virtual Boy game") != std::string::npos);
+    CHECK(!Rom_Read(Put(hub / "files" / "empty.vb", {}), rom, error));
+    std::vector<uint8_t> basic;
+    while (basic.size() < 4096) basic.push_back((uint8_t)"Private Sub Form_Load()\r\nEnd Sub\r\n"[basic.size() % 34]);
+    CHECK(!Rom_IsFile(Put(hub / "files" / "Form1.vb", basic)) && !Rom_Read(hub / "files" / "Form1.vb", rom, error));
 
     // ---- the Genesis: files with other files' endings, and what has the console's name but is no game
     CHECK(Rom_IsFile(Put(hub / "files" / "Own Game (World).bin", GenesisFile("OWN GAME", "GM 00000000-00"))));
@@ -277,14 +385,14 @@ int main()
         }
     }
 
-    // ---- a Nintendo DS game (shown by the switch above): by its header's CRC-16, with both programs inside the file;
+    // ---- a Nintendo DS game: by its header's CRC-16, with both programs inside the file;
     // installed like the others
     {
         const fs::path game = Put(hub / "files" / "Star Catcher (Europe).nds", NdsFile("STARCATCHER", 0x6000, 7));
         RomInfo ds;
         CHECK(Rom_IsFile(game) && Rom_Read(game, ds, error) && ds.title == "Star Catcher" && ds.region == "Europe");
         CHECK(ds.console && !std::strcmp(ds.console->console, "nds") && !std::strcmp(ds.console->core, "core_nds") &&
-              !std::strcmp(ds.console->family, "nds") && ds.console->unfinished && ds.console->pads == 1);
+              !std::strcmp(ds.console->family, "nds") && !ds.console->unfinished && ds.console->pads == 1);
         CHECK(ds.id.size() == 11 && ds.id.compare(0, 3, "NDS") == 0 && RomConsole_OfId(ds.id) == ds.console);
         CHECK(Rom_Read(Put(hub / "files" / "(Japan).nds", NdsFile("INSIDE  ", 0x6000, 8)), ds, error) && ds.title == "INSIDE");
         CHECK(!Rom_IsFile(hub / "files" / "Star Catcher.ds"));
@@ -304,6 +412,106 @@ int main()
             CHECK(!Rom_Read(damaged, ds, error) && error.find("Nintendo DS") != std::string::npos);
             CHECK(Install_GameId(damaged).empty());
         }
+        // a DS file that can't be played says why when it is installed, not only when it is started (nds/nds_file.h)
+        std::vector<uint8_t> dsi = NdsFile("STARCATCHER", 0x6000, 7), secret = dsi, plain9 = dsi, code = dsi, lost = dsi, cut2 = dsi, exact = dsi;
+        dsi[0x12] = 3;                                                        // (only for a DSi)
+        lost[0x2B] = 0x08;                                                    // (the ARM9's program would lie at 0x08000000)
+        for (size_t i = 0; i < 0x800; i++) secret[0x4000 + i] = (uint8_t)(i * 167 + (i >> 8) * 13);   // (every byte equally often)
+        plain9 = secret;
+        for (size_t i = 0; i < 8; i++) plain9[0x4000 + i] = (uint8_t)(0xE7FFDEFFu >> 8 * (i % 4));   // (the mark of plain code)
+        code = secret;
+        std::memcpy(&code[0x0C], "####", 4);                                  // (homebrew may look like that)
+        cut2[0x80] = 0x01, cut2[0x81] = 0x60;                                  // (the game uses 0x6001 bytes, the file has 0x6000)
+        exact[0x80] = 0x00, exact[0x81] = 0x60;
+        for (auto* file : { &dsi, &lost, &code, &cut2, &exact }) NdsCrc(*file);
+        const struct { const std::vector<uint8_t>& file; const char* says; } refused[] = {
+            { dsi, "needs a Nintendo DSi" }, { secret, "looks encrypted" }, { lost, "is damaged" }, { cut2, "is cut off" } };
+        for (const auto& r : refused)
+        {
+            const fs::path file = Put(hub / "files" / "Refused.nds", r.file);
+            error.clear();
+            CHECK(Rom_IsFile(file) && !Rom_Read(file, ds, error) && error.find(r.says) != std::string::npos && error.find('.') == error.size() - 1);
+            CHECK(Install_OpenError(file) == error && Install_GameId(file).empty() && Install_GameTitle(file).empty());
+            const fs::path none = hub / "games" / "Refused" / "game" / "NDS00000000";
+            CHECK(Install_Run(file, none, progress, error, true) == InstallResult::OpenFailed && !fs::exists(none) && error.find(r.says) != std::string::npos);
+        }
+        for (const auto* file : { &plain9, &code, &exact }) CHECK(Rom_Read(Put(hub / "files" / "Fine.nds", *file), ds, error));
+        // larger than what is kept in memory (kRomWhole): the same ID as from the whole file, and installed byte for byte
+        {
+            const fs::path large = hub / "files" / "Large Game (World).nds";
+            std::vector<uint8_t> whole = NdsFile("LARGE", (65u << 20) + 5, 3);
+            whole.back() = 0x77, whole[(64u << 20) - 1] = 0x55, whole[64u << 20] = 0x66;   // (either side of the seam)
+            Put(large, whole);
+            uint32_t crc32 = ~0u;
+            for (const uint8_t b : whole)
+            {
+                crc32 ^= b;
+                for (int i = 0; i < 8; i++) crc32 = crc32 & 1 ? 0xEDB88320u ^ crc32 >> 1 : crc32 >> 1;
+            }
+            char want[16];
+            std::snprintf(want, sizeof(want), "NDS%08X", ~crc32);
+            CHECK(Install_GameId(large) == want && Install_GameTitle(large) == "Large Game" && Install_OpenError(large).empty());
+            std::vector<uint8_t> kept(1);
+            CHECK(Rom_Read(large, ds, error, &kept) && ds.id == want);
+            const fs::path to2 = hub / "games" / "Large_Game" / "game" / want;
+            CHECK(Install_Run(large, to2, progress, error, true) == InstallResult::Ok && progress.done == whole.size() && progress.total == whole.size());
+            std::ifstream in(to2 / kRetroGameFile, std::ios::binary);
+            CHECK(std::vector<uint8_t>(std::istreambuf_iterator<char>(in), {}) == whole);
+            in.close();
+            std::string problem2;
+            // changed later: noticed by its time, and then by its contents. With the old time it isn't read at all: a click on
+            // a game of 512 MB would hold the hub up for seconds
+            const auto time = fs::last_write_time(to2 / kRetroGameFile);
+            std::fstream(to2 / kRetroGameFile, std::ios::binary | std::ios::in | std::ios::out).seekp((64 << 20) + 1).put(1);
+            fs::last_write_time(to2 / kRetroGameFile, time);
+            CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Ok);   // (the installer has noted size and time)
+            // the player's own check ("Verify game files") reads it all the same; one that is stopped says nothing
+            VerifyProgress check;
+            check.cancel = true;
+            CHECK(Install_FullCheck(to2, check, problem2) == DataStatus::Ok && check.done < whole.size() && problem2.empty());
+            check.cancel = false;
+            CHECK(Install_FullCheck(to2, check, problem2) == DataStatus::Corrupt && problem2.find("changed") != std::string::npos);
+            CHECK(check.done == whole.size() && check.total == whole.size());
+            const RomFullCheck again{ check.done, check.cancel };
+            // and what it found stays: at the next click, and at the next start (the marker no longer vouches for the file)
+            problem2.clear();
+            CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Corrupt && !problem2.empty());
+            std::ifstream marker(to2 / kReleaseMarker, std::ios::binary);
+            const std::string said{ std::istreambuf_iterator<char>(marker), {} };
+            marker.close();
+            // (a marker that doesn't begin with this game's ID, as when it can't be read just then, is left alone)
+            const std::string odd = "\nchecked 1 2\n";
+            bool gone = false;
+            Put(to2 / kReleaseMarker, { odd.begin(), odd.end() });
+            CHECK(!Rom_CheckInstall(to2, want, gone, problem2, &again) && !gone && fs::file_size(to2 / kReleaseMarker) == odd.size());
+            Put(to2 / kReleaseMarker, { said.begin(), said.end() });
+            RomInfo still;
+            CHECK(said.find("checked") == std::string::npos && Rom_ReadInstall(to2, still) && still.id == want && still.title == "Large Game");
+            fs::last_write_time(to2 / kRetroGameFile, time + std::chrono::seconds(3));
+            CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Corrupt);
+            // the right file with another time (copied, a restored backup): read through once, then known
+            Put(to2 / kRetroGameFile, whole);
+            fs::last_write_time(to2 / kRetroGameFile, time + std::chrono::seconds(5));
+            CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Ok && Install_FullCheck(to2, check, problem2) == DataStatus::Ok);
+            std::fstream(to2 / kRetroGameFile, std::ios::binary | std::ios::in | std::ios::out).seekp((64 << 20) + 1).put(1);
+            fs::last_write_time(to2 / kRetroGameFile, time + std::chrono::seconds(5));
+            CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Ok);
+            fs::last_write_time(to2 / kRetroGameFile, time + std::chrono::seconds(6));
+            CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Corrupt);
+            // (a file that is another one by the time it is copied; an install stopped on the way)
+            CHECK(!Rom_Copy(large, hub / "copy.bin", "NDS00000000", nullptr, nullptr, error) && error.find("changed") != std::string::npos);
+            std::atomic<bool> stop{ true };
+            CHECK(!Rom_Copy(large, hub / "copy.bin", want, nullptr, &stop, error) && error == "canceled");
+            // the real limit, and another console's, said as such (and nothing of the file is read)
+            fs::resize_file(large, (512ull << 20) + 1, ec);
+            CHECK(!ec && !Rom_Read(large, ds, error) && error == "this file has 513 MB, and no Nintendo DS game is larger than 512 MB");
+            const fs::path gb = hub / "files" / "Huge.gb";
+            fs::rename(large, gb, ec);
+            fs::resize_file(gb, (64ull << 20) + 1, ec);
+            CHECK(!Rom_Read(gb, ds, error) && error.find("65 MB") != std::string::npos && error.find("larger than 64 MB") != std::string::npos);
+            fs::remove(gb, ec), fs::remove(hub / "copy.bin", ec), fs::remove_all(hub / "games" / "Large_Game", ec);
+        }
+
         const std::string own = Install_GameId(game);
         const fs::path there = hub / "games" / LocalGames_FolderFor({ own, "", "Star Catcher" }) / "game" / own;
         CHECK(Install_Run(game, there, progress, error, true) == InstallResult::Ok);
@@ -315,6 +523,49 @@ int main()
             CHECK(r && r->gameInfo && !std::strcmp(r->gameInfo->core, "core_nds") && !std::strcmp(r->gameInfo->console, "nds") &&
                   RomConsole_Of(r->gameInfo) == RomConsole_OfId(own));
         }
+    }
+
+    // ---- a file that nothing opens: what the consoles that are shown know about it (Rom_Instead), else the disc reader's reason
+    {
+        const fs::path files = hub / "files";
+        const auto text = [&](const char* name, const std::string& s) { return Put(files / name, std::vector<uint8_t>(s.begin(), s.end())); };
+        const fs::path none = text("Own Stars.xyz", std::string(0x4000, 'x')), locked = text("Own Stars.whatever", "MADELOCK" + std::string(100, 'x')),
+                       other = text("Own Stars.MADEDISC", std::string(0x4000, 'x'));
+        CHECK(Rom_Instead(none).empty() && Rom_Instead(files / "Not there.iso").empty() && Rom_Instead(text("Empty.iso", "")).empty());
+        CHECK(!Install_OpenError(none).empty());
+        const bool madeup = LibraryConsole_Find("madeup") != nullptr;   // (tools/library_console_test, only in builds for tests)
+        CHECK((Rom_Instead(locked) == "this is a locked made-up game, which can't be played") == madeup);
+        CHECK((Rom_Instead(other).find("take its .madeup file") != std::string::npos) == madeup);
+        CHECK((Install_OpenError(locked) == Rom_Instead(locked)) == madeup && (Install_OpenError(other) == Rom_Instead(other)) == madeup);
+    }
+
+    // ---- a PlayStation disc can't be installed yet: said so, in each layout of a disc image (made up here: a volume
+    // descriptor and nothing else) and through its .cue; another system's disc isn't called one
+    {
+        const auto disc = [](size_t at, const char* system) {
+            std::vector<uint8_t> image(at + 2048);
+            std::memcpy(&image[at], "\1CD001\1", 7);
+            std::memset(&image[at + 8], ' ', 32);
+            std::memcpy(&image[at + 8], system, std::strlen(system));
+            return image;
+        };
+        const auto told = [&](const fs::path& image) {
+            error.clear();
+            const std::string why = Install_OpenError(image);
+            return Install_Run(image, hub / "games" / "Disc" / "game" / "x", progress, error, true) == InstallResult::OpenFailed && error == why &&
+                   Rom_Instead(image) == why &&   // (what the list of found games shows for it)
+                   why.find("PlayStation or PlayStation 2 disc") != std::string::npos && why.find(".psexe") != std::string::npos;
+        };
+        const fs::path files = hub / "files";
+        CHECK(told(Put(files / "Disc A.iso", disc(16 * 2048, "PLAYSTATION"))));
+        CHECK(told(Put(files / "Disc B.bin", disc(16 * 2352 + 24, "PLAYSTATION"))));
+        CHECK(told(Put(files / "Disc C.img", disc(16 * 2352 + 16, "PLAYSTATION"))));
+        const auto sheet = [&](const char* name, const std::string& text) { return Put(files / name, std::vector<uint8_t>(text.begin(), text.end())); };
+        CHECK(told(sheet("Disc B.CUE", "FILE \"Disc B.bin\" BINARY\r\n  TRACK 01 MODE2/2352\r\n")));
+        CHECK(!told(sheet("Gone.cue", "FILE \"Gone.bin\" BINARY\r\n")) && !told(sheet("Cut.cue", "FILE \"Disc B")) && !told(sheet("Bad.cue", "FILE \"\xFF\xFE.bin\" BINARY\r\n")));
+        CHECK(!told(Put(files / "Disc D.iso", disc(16 * 2048, "PLAYSTATIONS"))) && !told(Put(files / "Disc E.iso", disc(16 * 2048, "LINUX"))));
+        CHECK(!told(Put(files / "Short.iso", std::vector<uint8_t>(16 * 2048 + 39))) && !told(files / "Not there.iso"));
+        CHECK(!fs::exists(hub / "games" / "Disc" / "game" / "x"));
     }
 
     // ---- the check, and what a reinstall must not do

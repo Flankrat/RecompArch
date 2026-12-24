@@ -19,10 +19,21 @@ constexpr bool kHasXbox360 = @APP_HAS_x360@;
 constexpr bool kHasXbox = @APP_HAS_xbox@;
 // the small consoles whose games need no recipe (runtime/install/rom_games.h): in the hub
 constexpr bool kHasGameBoy = @APP_HAS_gb@;
+constexpr bool kHasGba = @APP_HAS_gba@;
 constexpr bool kHasNes = @APP_HAS_nes@;
+constexpr bool kHasSnes = @APP_HAS_snes@;
 constexpr bool kHasGenesis = @APP_HAS_md@;
+constexpr bool kHasVirtualBoy = @APP_HAS_vb@;
 constexpr bool kHasPlayStation = @APP_HAS_ps1@;
+// the PlayStation 3: only its key file so far (consoles.cpp: its row stays hidden while it is unfinished)
+constexpr bool kHasPlayStation3 = @APP_HAS_ps3@;
 constexpr bool kHasNds = @APP_HAS_nds@;
+// the PS Vita: a recipe under recipes/vita (its family isn't in the hub yet)
+constexpr bool kHasVita = @APP_HAS_vita@;
+// the Nintendo 3DS: a recipe under recipes/3ds (its family isn't in the hub yet)
+constexpr bool kHasN3ds = @APP_HAS_3ds@;
+// the Wii U: a recipe under recipes/wiiu (its family isn't in the hub yet)
+constexpr bool kHasWiiU = @APP_HAS_wiiu@;
 // the source folder this program was built from: a development build (no build kit next to
 // it) builds the game's code with the scripts there (runtime/cpu/game_build.cpp)
 constexpr const char* kSourceDir = "@CMAKE_SOURCE_DIR@";

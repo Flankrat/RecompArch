@@ -11,7 +11,7 @@ Needs Linux with clang, ld.lld, llvm-objcopy and qemu-arm.
 """
 import argparse, os, struct, subprocess, tempfile
 
-TESTS = {1: 'cpu', 2: 'pic2d', 3: 'input', 4: 'pic3d', 5: 'turns', 6: 'moves', 7: 'tone', 8: 'save'}
+TESTS = {1: 'cpu', 2: 'pic2d', 3: 'input', 4: 'pic3d', 5: 'turns', 6: 'moves', 7: 'tone', 8: 'save', 9: 'divide'}
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 

@@ -14,11 +14,12 @@
 static MipsState ps1_state;
 static Ps1System ps1_system;
 
-/* after anything the program did to the hardware: an event may be nearer now, or an interrupt due */
+/* After anything the program did to the hardware: an event may be nearer now, or an interrupt due. Then the code leaves at the next
+ * block, whatever its clock says: `cycles` would not do, because what overlaps the load is taken off again afterwards. */
 static void ps1_look_again(MipsState* s)
 {
     if (next_event_ts < s->limit) s->limit = next_event_ts;
-    if (IPCache) s->limit = s->cycles;
+    if (IPCache) s->limit = INT64_MIN;
 }
 
 static uint32_t ps1_load(MipsState* s, uint32_t a, unsigned size, int left)
@@ -92,6 +93,7 @@ static void ps1_cache_fill(MipsState* s, uint32_t a)
 {
     uint32_t i;
     s->load_wait = 0;
+    s->ahead = 0;
     if (a >= 0xA0000000u || !(BIU & 0x800)) { s->cycles += 4 * (4 - (a >> 2 & 3)); return; } /* (no cache: every instruction) */
     for (i = 0; i < 4; i++) ICache[((a & 0xFF0) >> 2) + i].TV = (a & ~15u) | i << 2 | 0x2;
     s->cycles += 3;
@@ -102,7 +104,7 @@ static void ps1_cache_fill(MipsState* s, uint32_t a)
         s->cycles++;
     }
 }
-static const Ps1Bus ps1_bus = { ps1_load, ps1_store, ps1_code_written, ps1_gte_read, ps1_gte_write, ps1_gte_run, ps1_cache_fill };
+static const Ps1Bus ps1_bus = { ps1_load, ps1_store, ps1_code_written, ps1_gte_read, ps1_gte_write, ps1_gte_run, ps1_cache_fill, ps1_gte_wait };
 
 int ps1_join_init(Ps1System system)
 {
@@ -196,6 +198,7 @@ static int32_t ps1_execute(PS_CPU* self, int32_t timestamp)
         {
             bool ready = false;
             s->ahead = 0;
+            s->over = 0;
             s->interpreted += !Halted; /* (a DMA may hold the processor: time passes, nothing runs) */
             timestamp = CPU_RunReal(self, timestamp, &ready);
             if (!ready) return timestamp;
@@ -209,7 +212,7 @@ static int32_t ps1_execute(PS_CPU* self, int32_t timestamp)
         gte_ts_done += timestamp;
         s->hilo_ready = (int64_t)timestamp + muldiv_ts_done;
         s->load_wait = 0;
-        if (s->pc != left_at) s->ahead = 0; /* (it belongs to the block that would have come next) */
+        if (s->pc != left_at) s->ahead = 0, s->over = 0; /* (it belongs to the block that would have come next) */
         fn(s);
         left_at = s->pc;
         if (s->pend_reg) ps1_land(s);

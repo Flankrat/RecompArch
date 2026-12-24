@@ -3,15 +3,19 @@
 #include "family/family_core.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <set>
+#include <thread>
 
 namespace
 {
 std::atomic<const RaFamily*> s_fallback{ nullptr };
 std::atomic<const RaFamily*> s_active{ nullptr };
 std::atomic<RaGame*> s_game{ nullptr };
+std::atomic<int> s_stopsRunning{ 0 };   // calls of Family_Stop that haven't come back
 
 // The family the commands go to: the one playing, else the fallback (or none)
 const RaFamily* Target() { return s_active ? s_active.load() : s_fallback.load(); }
@@ -123,24 +127,37 @@ const RaFamily* Family_Pick(const RaFamily* const* list, size_t count, const RaH
 }
 
 bool Family_Launch(const RaFamily* f, const RaHost* host, const RaGameInfo* game, void (*beforeStart)(void*), void* ctx,
-                   std::string& error)
+                   std::string& error, std::string* refusal)
 {
+    if (refusal) refusal->clear();
     if (const std::string problem = Family_Check(f); !problem.empty())
     {
         error = problem;
         return false;
     }
-    char err[512] = {};
+    char err[2048] = {};
     RaGame* g = f->open(host, game, err, sizeof(err));
     if (!g)
     {
         err[sizeof(err) - 1] = '\0';
+        // a sentence that filled the room may be cut inside a letter (UTF-8): its last one goes
+        if (size_t n = std::strlen(err); n == sizeof(err) - 1)
+        {
+            while (n && (err[n - 1] & 0xC0) == 0x80) n--;
+            err[n ? n - 1 : 0] = '\0';
+        }
         error = std::string(f->name) + " could not open the game" + (err[0] ? std::string(": ") + err : std::string());
+        if (refusal) *refusal = err[0] ? std::string(err) : error;
         return false;
     }
     Family_SetActive(f, g);
     if (beforeStart) beforeStart(ctx);
     const int started = f->start(g);   // (gc_wii: does not return)
+    // The game may be over because the family is being stopped: its stop() can still be writing the
+    // save on the thread that called it, and the caller of this ends the program
+    for (const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(kFamilyStopLimitMs);
+         s_stopsRunning && std::chrono::steady_clock::now() < until;)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
     if (started != RA_OK)
     {
         error = std::string(f->name) + " could not start the game (" + std::to_string(started) + ")";
@@ -175,7 +192,23 @@ void Family_TogglePause() { Family_Pause(!Family_Paused()); }
 
 void Family_Stop()
 {
+    s_stopsRunning++;
     if (const RaFamily* f = Target()) f->stop(s_game);
+    s_stopsRunning--;
+}
+
+void Family_StopThenEnd(void (*end)(), uint32_t limitMs)
+{
+    const auto ended = std::make_shared<std::atomic<bool>>(false);
+    const auto endOnce = [ended, end] { if (!ended->exchange(true)) end(); };
+    std::thread([endOnce] {
+        Family_Stop();
+        endOnce();
+    }).detach();
+    std::thread([endOnce, limitMs] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(limitMs));
+        endOnce();
+    }).detach();
 }
 
 void Family_ApplySettings()
@@ -194,4 +227,14 @@ bool Family_Reset()
 {
     const RaFamily* f = Target();
     return f && f->reset && f->reset(s_game) == RA_OK;
+}
+
+bool Family_PicturePoint(float u, float v, int areaW, int areaH, float aspect, float& x, float& y)
+{
+    if (areaW <= 0 || areaH <= 0 || !(aspect > 0)) return false;
+    float w = (float)areaW, h = w / aspect;
+    if (h > (float)areaH) h = (float)areaH, w = h * aspect;
+    x = (u * (float)areaW - ((float)areaW - w) / 2) / w;
+    y = (v * (float)areaH - ((float)areaH - h) / 2) / h;
+    return x >= 0 && x <= 1 && y >= 0 && y <= 1;
 }
