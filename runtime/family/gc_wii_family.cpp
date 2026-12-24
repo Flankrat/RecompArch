@@ -232,8 +232,7 @@ int ApplySettings(RaGame*) { return RA_OK; }
 
 // A Wii's saves are files the moment the game closes them; a GameCube's memory card is written out
 // half a second after the game's last write to it (hw/exi.cpp FlushSoon), so a Stop right after
-// saving has to wait for that. The host ends the process right after this, and the hub does it
-// by force 2 s after it asked (ui/hub_game.cpp): the limit stays below that.
+// saving has to wait for that. The host ends the process right after this.
 int Stop(RaGame*)
 {
     EXI_FinishCardSaves(1500);

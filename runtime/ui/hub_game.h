@@ -17,11 +17,20 @@ bool HubGame_Running();
 // Once per hub frame: reads what the game said, notices when it has ended
 void HubGame_Poll();
 void HubGame_Send(const std::string& command);
+// Asks the game to end and returns at once. It saves first, which may take a few seconds
+// (HubGame_Ending); HubGame_Poll notices when it is gone, and ends it by force when it says nothing
+// any more or never gets done.
 void HubGame_Stop();
+// Asked to end, or ending by itself, but still there (HubGame_Running is true too)
+bool HubGame_Ending();
+// ... and Reset or a restart was pressed: the same game starts again once it is gone (Stop takes that back)
+bool HubGame_StartsAgain();
+// It didn't even end by force: a hub that wants to close needn't wait any longer
+bool HubGame_WontEnd();
 // Reset: back to the console's power-on. In place when the game's console family can (the
 // Xbox 360's: batch 8; it announces it with "@@hub reset-in-place 1"), else as HubGame_Restart.
 void HubGame_Reset();
-// Stop and start the same game again (a setting that needs a restart; a reset that failed)
+// Stop and start the same game again, once it is gone (a setting that needs a restart; a reset that failed)
 void HubGame_Restart();
 bool HubGame_Paused();
 // Which install is playing

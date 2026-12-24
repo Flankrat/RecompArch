@@ -588,11 +588,18 @@ void FamilyHost_SettingsChanged()
     if (motion::MotionService* m = MotionStarted()) StartBodySource(*m);
 }
 
+static std::atomic<uint64_t> s_endAsked{ 0 };   // when the player ended the game (Platform_TickMs; 0: not yet)
+
+bool FamilyHost_Ending() { return s_endAsked != 0; }
+
 void FamilyHost_EndGame()
 {
-    static std::atomic<bool> asked{ false };
-    if (asked.exchange(true)) return;
+    uint64_t none = 0;
+    if (!s_endAsked.compare_exchange_strong(none, std::max<uint64_t>(Platform_TickMs(), 1))) return;
     Family_StopThenEnd([] {
+        // test aid: RECOMP_TEST_SLOW_END=<ms>: as if the family needed that long for its save
+        if (const char* slow = std::getenv("RECOMP_TEST_SLOW_END")) Platform_SleepMs((uint32_t)std::atoi(slow));
+        LOG_INFO("hub: stop: the game is ready to end ({} ms)", Platform_TickMs() - s_endAsked);
         Gamepad_StopRumble();
         Platform_Terminate(0);
     }, kFamilyStopLimitMs);

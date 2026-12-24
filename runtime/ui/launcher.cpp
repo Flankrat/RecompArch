@@ -1787,9 +1787,10 @@ void DrawSharedGame(ImVec2 at, ImVec2 size, HWND hwnd)
     bool hovered = ImGui::IsItemHovered();
     // no new frame for a while and not paused: say so over the last one (the game is busy or
     // stuck; the hub itself goes on, and Stop ends it)
-    if (frame && !HubGame_Paused() && EmbedView_SecondsSinceFrame() > 3)
+    if (frame && (HubGame_Ending() || (!HubGame_Paused() && EmbedView_SecondsSinceFrame() > 3)))
     {
-        const char* text = "The game hasn't drawn anything for a while (busy or stuck). Stop ends it.";
+        const char* text = HubGame_Ending() ? "The game saves and ends..."
+                                            : "The game hasn't drawn anything for a while (busy or stuck). Stop ends it.";
         ImVec2 ts = ImGui::CalcTextSize(text);
         ImVec2 p0(at.x + (size.x - ts.x) / 2 - 12, at.y + 16), p1(p0.x + ts.x + 24, p0.y + ts.y + 12);
         ImGui::GetWindowDrawList()->AddRectFilled(p0, p1, IM_COL32(0, 0, 0, 200), 6);
@@ -2057,7 +2058,18 @@ void DrawToolbar(State& st, bool& play, const std::string& isoPath)
     {
         // Dolphin's toolbar: Play, or while a game plays Pause / Stop / Reset / Fullscreen /
         // Screenshot (the hub has no Emulation menu: these are it)
-        if (HubGame_Running())
+        if (HubGame_Ending())
+        {
+            // (it saves and ends, which can take a few seconds: Play pressed now starts when it is gone)
+            const bool next = play || HubGame_StartsAgain();
+            ImGui::BeginDisabled(next || !ready);
+            if (ImGui::Button("Play")) play = true;
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(next ? "The game saves and ends; then it starts." : "The game saves and ends...");
+        }
+        else if (HubGame_Running())
         {
             if (ImGui::Button(HubGame_Paused() ? "Resume" : "Pause")) HubGame_Send(HubGame_Paused() ? "resume" : "pause");
             ImGui::SameLine();
@@ -3686,7 +3698,7 @@ void DrawStatusBar(State& st)
         std::string title = HubGame_Data().filename().string();
         for (const GameListEntry& e : st.list)
             if (!e.data.empty() && e.data == HubGame_Data()) title = e.title;
-        ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_CheckMark), "%s %s", HubGame_Paused() ? "Paused:" : "Playing:",
+        ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_CheckMark), "%s %s", HubGame_Ending() ? "Saving and ending:" : HubGame_Paused() ? "Paused:" : "Playing:",
                            title.c_str());
         if (!HubGame_StatusLine().empty())
         {
@@ -4390,6 +4402,20 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             seen.push_back(presented);
             LOG_INFO("launcher: Present answered {:08x}", (uint32_t)presented);
         }
+        // Play while the last game still saves and ends: this one starts as soon as that is gone, if
+        // it is still the chosen one then. (Play while a game plays: nothing, as before)
+        static std::filesystem::path playNext;
+        if (play && HubGame_Running())
+        {
+            if (!HubGame_Ending()) play = false;
+            else if (playNext.empty())
+            {
+                playNext = st.data;
+                LOG_INFO("hub: Play: {} starts when the last game has ended", playNext.string());
+            }
+            else if (playNext != st.data) play = false;
+        }
+        if (!play || !HubGame_Running()) playNext.clear();
         // (an Xbox 360 game an older version installed: its program is stored decrypted first,
         // which needs the player's key once, install/xex_plain.h)
         if (play && !HubGame_Running())
@@ -4403,33 +4429,30 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             }
         }
         // Play: the chosen game in its own window (the hub stays)
-        if (play)
+        if (play && !HubGame_Running())
         {
             play = false;
-            if (!HubGame_Running())
-            {
-                RememberChosen(st.data);
-                std::string error;
-                // Display > Render to the main window (the chosen game's setting): the game draws
-                // inside this one through shared textures (ui/embed_view.h; Windows). Elsewhere, or
-                // when the shared block can't be made, it plays in a window of its own.
-                std::string embed;
+            RememberChosen(st.data);
+            std::string error;
+            // Display > Render to the main window (the chosen game's setting): the game draws
+            // inside this one through shared textures (ui/embed_view.h; Windows). Elsewhere, or
+            // when the shared block can't be made, it plays in a window of its own.
+            std::string embed;
 #ifdef _WIN32
-                // (its own, also while Configuration or Consoles has other settings in use)
-                const GameRelease* rel = Release_Find(Release_InstalledId(st.data));
-                const bool inMain = rel && rel->gameInfo ? GameFolder_SettingsOf(*rel->gameInfo).renderToMain : g_config.renderToMain;
-                if (hub && inMain)
-                {
-                    embed = EmbedView_Begin(s_graphicsDevice, s_deviceContext);
-                    if (embed.empty()) LOG_WARN("hub: cannot share the game's picture; it plays in its own window");
-                }
+            // (its own, also while Configuration or Consoles has other settings in use)
+            const GameRelease* rel = Release_Find(Release_InstalledId(st.data));
+            const bool inMain = rel && rel->gameInfo ? GameFolder_SettingsOf(*rel->gameInfo).renderToMain : g_config.renderToMain;
+            if (hub && inMain)
+            {
+                embed = EmbedView_Begin(s_graphicsDevice, s_deviceContext);
+                if (embed.empty()) LOG_WARN("hub: cannot share the game's picture; it plays in its own window");
+            }
 #endif
-                s_gameKeys = true;
-                if (!HubGame_Start(st.data, error, embed))
-                {
-                    EmbedView_End();
-                    Platform_ErrorBox(AppInfo::kTitle, "The game failed to launch. Reason: " + error);
-                }
+            s_gameKeys = true;
+            if (!HubGame_Start(st.data, error, embed))
+            {
+                EmbedView_End();
+                Platform_ErrorBox(AppInfo::kTitle, "The game failed to launch. Reason: " + error);
             }
         }
         // a setting that needs the game restarted, and the player said so
@@ -4492,6 +4515,13 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         }
     }
     HubGame_Stop();   // (closing the hub stops the game it plays, as Dolphin's does)
+    // (it saves first; the window goes on answering Windows meanwhile, or it would count as hung)
+    while (HubGame_Running() && !HubGame_WontEnd())
+    {
+        UiWindow_KeepResponding();
+        HubGame_Poll();
+        Platform_SleepMs(20);
+    }
 
     st.verifyProgress.cancel = true;   // (a file check still running stops early)
     Library_Stop();

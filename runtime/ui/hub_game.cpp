@@ -6,6 +6,7 @@
 #include "../log.h"
 #include "../platform/platform.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -17,7 +18,25 @@ namespace
 {
 PlatformChild* s_child = nullptr;
 std::filesystem::path s_data;
-bool s_paused = false, s_stopping = false;
+bool s_paused = false;
+// The game's end. Asked by the hub (s_stopping) or begun by the game itself (its Stop hotkey, its
+// window closed); s_ending: it said so ("@@hub state ending", every half second while it saves).
+// It is only ended by force when it has said nothing for a while or takes far too long. Both times
+// count what HubGame_Poll sees pass, a quarter second a call at most: a hub that was held up
+// itself, or a computer that slept, doesn't count against the game.
+bool s_stopping = false, s_ending = false;
+bool s_again = false;         // Reset or a restart pressed: the same game once more when this one is gone
+uint64_t s_lastPollMs = 0;
+uint32_t s_quietMs = 0, s_endingMs = 0, s_forcedMs = 0;   // since its last word; since the end was asked; since the force (0: none)
+// A console's stop may take 6 s (family/family_core.h kFamilyStopLimitMs), and on a full computer
+// the process itself takes seconds to go after that
+constexpr uint32_t kQuietLimitMs = 5000, kEndingLimitMs = 20000, kGoneLimitMs = 5000;
+
+void EndBegins()
+{
+    if (s_stopping || s_ending) return;
+    s_quietMs = s_endingMs = s_forcedMs = 0;
+}
 std::string s_embed;          // the shared block's name (inside the hub's window; "": its own window)
 int s_fullscreenRequest = -1;
 bool s_leftEmbed = false;     // the game said it plays in its own window after all (HubGame_TakeLeftEmbed)
@@ -38,6 +57,12 @@ void Handle(const std::string& line)
         std::string rest = line.substr(tag.size());
         if (rest == "state paused") s_paused = true;
         else if (rest == "state running") s_paused = false;
+        else if (rest == "state ending")
+        {
+            EndBegins();
+            s_ending = true;
+            s_quietMs = 0;
+        }
         else if (rest.rfind("scan ", 0) == 0) s_scan = rest.substr(5);
         else if (rest == "fullscreen 1" || rest == "fullscreen 0") s_fullscreenRequest = rest.back() == '1';
         else if (rest == "ontop 1" || rest == "ontop 0") s_onTop = rest.back() == '1';
@@ -108,7 +133,8 @@ bool HubGame_Start(const std::filesystem::path& data, std::string& error, const 
         return false;
     }
     s_data = data;
-    s_paused = s_stopping = false;
+    s_paused = s_stopping = s_ending = s_again = false;
+    s_lastPollMs = Platform_TickMs();
     s_status.clear();
     s_lastEnd.clear();
     for (int c = 0; c < 4; c++) WiimoteReal_SetReported(c, -1, 0);
@@ -117,6 +143,9 @@ bool HubGame_Start(const std::filesystem::path& data, std::string& error, const 
 }
 
 bool HubGame_Running() { return s_child != nullptr; }
+bool HubGame_Ending() { return s_child && (s_stopping || s_ending); }
+bool HubGame_StartsAgain() { return HubGame_Ending() && s_again; }
+bool HubGame_WontEnd() { return s_child && s_forcedMs > kGoneLimitMs; }
 
 void HubGame_Poll()
 {
@@ -132,13 +161,39 @@ void HubGame_Poll()
     if (Platform_ChildDone(s_child, code))
     {
         s_child = nullptr;
+        const bool again = std::exchange(s_again, false) && s_stopping;
         s_cameraOn = false, s_cameraName.clear();   // (its camera closed with it)
-        s_lastEnd = s_stopping || code == 0 ? "stopped" : std::format("ended with code {}", code);
+        // (a game that was ending may have been ended by force, or have said so and gone: no error)
+        s_lastEnd = s_stopping || s_ending || code == 0 ? "stopped" : std::format("ended with code {}", code);
         FiguresUI_GameEnded();   // (the portal and base went with the game)
         LOG_INFO("hub: the game {}", s_lastEnd);
         for (int c = 0; c < 4; c++) WiimoteReal_SetReported(c, -1, 0);
         WiimoteReal_HubRelease(false);   // (the hub holds the remotes again)
+        if (again)
+        {
+            // (copies: HubGame_Start sets both; the same shared block: the hub keeps it, the new game opens it)
+            const std::filesystem::path data = s_data;
+            const std::string embed = s_embed;
+            std::string error;
+            if (!HubGame_Start(data, error, embed)) LOG_WARN("hub: cannot start the game again: {}", error);
+        }
+        return;
     }
+    const uint64_t now = Platform_TickMs();
+    const uint32_t passed = (uint32_t)std::min<uint64_t>(now - s_lastPollMs, 250);
+    s_lastPollMs = now;
+    if (!HubGame_Ending()) return;
+    s_quietMs += passed;
+    s_endingMs += passed;
+    if (s_forcedMs)
+    {
+        s_forcedMs += passed;
+        return;
+    }
+    if (s_quietMs < kQuietLimitMs && s_endingMs < kEndingLimitMs) return;
+    LOG_WARN("hub: the game didn't end ({:.1f} s, nothing heard for {:.1f} s); ending it", s_endingMs / 1000.0, s_quietMs / 1000.0);
+    s_forcedMs = 1;
+    Platform_ChildStop(s_child, true);
 }
 
 void HubGame_Send(const std::string& command)
@@ -149,29 +204,23 @@ void HubGame_Send(const std::string& command)
 void HubGame_Stop()
 {
     if (!s_child) return;
+    s_again = false;
+    if (s_stopping) return;
+    EndBegins();
     s_stopping = true;
-    // asked first (it stops the rumble and ends itself), then made to if it doesn't
+    // it saves, says that it is ending, and ends itself; HubGame_Poll sees to the rest, so that the
+    // hub's window goes on meanwhile
     Platform_ChildSend(s_child, "stop");
-    for (int i = 0; i < 40 && s_child; i++)
-    {
-        Platform_SleepMs(50);
-        HubGame_Poll();
-    }
-    if (s_child)
-    {
-        LOG_INFO("hub: the game didn't end within 2 s of Stop; ending it");
-        Platform_ChildStop(s_child);
-        for (int i = 0; i < 40 && s_child; i++)
-        {
-            Platform_SleepMs(50);
-            HubGame_Poll();
-        }
-    }
 }
 
 void HubGame_Reset()
 {
     if (!s_child) return;
+    if (HubGame_Ending())   // (too late for a reset in place)
+    {
+        HubGame_Restart();
+        return;
+    }
     // in place when the game's console family can (no new process: quicker, and the window and
     // sound stay as they are); it says so if it fails, and HubGame_Poll starts it again then
     if (s_resetInPlace)
@@ -186,11 +235,8 @@ void HubGame_Reset()
 void HubGame_Restart()
 {
     if (!s_child) return;
-    std::filesystem::path data = s_data;
-    std::string embed = s_embed;   // (the same shared block: the hub keeps it, the new game opens it)
     HubGame_Stop();
-    std::string error;
-    if (!HubGame_Start(data, error, embed)) LOG_WARN("hub: cannot start the game again: {}", error);
+    s_again = true;   // (HubGame_Poll starts it once the old one is gone)
 }
 
 bool HubGame_Paused() { return s_paused; }

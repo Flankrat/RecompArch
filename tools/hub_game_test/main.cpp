@@ -1,0 +1,224 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// recomparch_hub_game_test: how the hub ends the game it plays (runtime/ui/hub_game.cpp), with a
+// made-up game process and a clock of the test's own, so that nothing here takes or needs real time:
+// the hub never waits for the game, gives it the time to save, ends by force one that hangs, and
+// starts what was pressed meanwhile. Exit status: 0 when every check passed.
+#include "ui/hub_game.h"
+#include "ui/figures_ui.h"
+#include "input/wiimote_real.h"
+#include "platform/platform.h"
+#include "../test_harness/test_harness.h"
+
+#include <functional>
+#include <utility>
+#include <string>
+#include <vector>
+
+// ---- the made-up process
+struct PlatformChild
+{
+    std::string data;
+};
+static uint64_t s_now = 1000;          // the clock, in ms
+static int s_started = 0, s_stops = 0, s_forced = 0;
+static bool s_startFails = false, s_diesByForce = true;
+static bool s_gone = false;            // the process is over
+static int s_code = 0;
+static std::vector<std::string> s_said, s_heard;
+static std::string s_data, s_embedArg;
+
+uint64_t Platform_TickMs() { return s_now; }
+void Platform_SleepMs(uint32_t) { CHECK(!"the hub waits"); }
+std::filesystem::path Platform_ExePath() { return "hub"; }
+std::filesystem::path Platform_ExeDir() { return "."; }
+PlatformChild* Platform_StartChildPiped(const std::filesystem::path&, const std::vector<std::string>& args, const std::filesystem::path&,
+                                        std::string& error)
+{
+    if (s_startFails) { error = "made up"; return nullptr; }
+    s_started++;
+    s_gone = false;
+    s_code = 0;
+    s_heard.clear();
+    s_said.clear();
+    s_data = args.at(2);
+    s_embedArg = args.size() > 4 ? args[4] : "";
+    return new PlatformChild;
+}
+bool Platform_ChildSend(PlatformChild*, const std::string& line)
+{
+    s_heard.push_back(line);
+    s_stops += line == "stop";
+    return true;
+}
+std::vector<std::string> Platform_ChildLines(PlatformChild*) { return std::exchange(s_said, {}); }
+bool Platform_ChildDone(PlatformChild* child, int& code)
+{
+    if (!s_gone) return false;
+    code = s_code;
+    delete child;
+    return true;
+}
+void Platform_ChildStop(PlatformChild*, bool atOnce)
+{
+    CHECK(atOnce);
+    s_forced++;
+    if (s_diesByForce) s_gone = true, s_code = 1;
+}
+void FiguresUI_Reported(const std::string&) {}
+void FiguresUI_GameEnded() {}
+void WiimoteReal_HubRelease(bool) {}
+void WiimoteReal_SetReported(int, int, int) {}
+
+// ---- the hub's loop for that long, 50 ms a round; `game`: what the process does in each
+static void Hub(uint32_t ms, const std::function<void()>& game = {})
+{
+    for (uint32_t t = 0; t < ms; t += 50)
+    {
+        s_now += 50;
+        if (game) game();
+        HubGame_Poll();
+    }
+}
+static void SaysEnding() { if (s_now % 500 == 0) s_said.push_back("@@hub state ending"); }
+static void Start(const char* data = "games/a", const char* embed = "")
+{
+    std::string error;
+    CHECK(HubGame_Start(data, error, embed));
+    s_stops = s_forced = 0;
+    s_diesByForce = true;
+}
+static void End(int code = 0)
+{
+    s_gone = true;
+    s_code = code;
+    HubGame_Poll();
+}
+
+int main()
+{
+    std::printf("a game that ends at once\n");
+    Start();
+    CHECK(HubGame_Running() && !HubGame_Ending());
+    HubGame_Stop();
+    CHECK(s_stops == 1 && HubGame_Running() && HubGame_Ending());
+    End();
+    CHECK(!HubGame_Running() && !HubGame_Ending() && s_forced == 0 && HubGame_LastEnd() == "stopped");
+
+    std::printf("one that saves for 6 s and says so (Saturn, Dreamcast, Wii U)\n");
+    Start();
+    HubGame_Stop();
+    HubGame_Stop();   // (pressed twice: asked once)
+    Hub(6000, SaysEnding);
+    CHECK(s_stops == 1 && s_forced == 0 && HubGame_Ending());
+    End();
+    CHECK(HubGame_LastEnd() == "stopped");
+
+    std::printf("saved, and the process is slow to go: silent for less than 5 s\n");
+    Start();
+    HubGame_Stop();
+    Hub(6000, SaysEnding);
+    Hub(4500);
+    CHECK(s_forced == 0);
+    End();
+
+    std::printf("one that hangs and says nothing\n");
+    Start();
+    HubGame_Stop();
+    Hub(4900);
+    CHECK(s_forced == 0);
+    Hub(200);
+    CHECK(s_forced == 1);
+    CHECK(!HubGame_Running() && HubGame_LastEnd() == "stopped" && !HubGame_WontEnd());
+
+    std::printf("one that says it is ending for ever, and doesn't even end by force\n");
+    Start();
+    s_diesByForce = false;
+    HubGame_Stop();
+    Hub(19900, SaysEnding);
+    CHECK(s_forced == 0);
+    Hub(200, SaysEnding);
+    CHECK(s_forced == 1 && HubGame_Running() && !HubGame_WontEnd());
+    Hub(6000, SaysEnding);
+    CHECK(s_forced == 1 && HubGame_WontEnd());   // (a hub that wants to close may go)
+    End(1);
+
+    std::printf("the hub itself held up (a driver, the computer asleep): not the game's time\n");
+    Start();
+    HubGame_Stop();
+    s_now += 3'600'000;
+    HubGame_Poll();
+    CHECK(s_forced == 0);
+    Hub(4000);
+    CHECK(s_forced == 0);
+    End();
+
+    std::printf("a game that plays is never ended, however quiet\n");
+    Start();
+    Hub(60'000);
+    CHECK(s_forced == 0 && HubGame_Running() && !HubGame_Ending());
+
+    std::printf("the game ends itself (its Stop hotkey, its window closed)\n");
+    s_said.push_back("@@hub state ending");
+    HubGame_Poll();
+    CHECK(HubGame_Ending() && s_stops == 0);
+    Hub(5000, SaysEnding);
+    CHECK(s_forced == 0);
+    End();
+    CHECK(HubGame_LastEnd() == "stopped");
+
+    std::printf("Reset: the same game once more, when the old one is gone\n");
+    Start("games/b", "block");
+    int started = s_started;
+    HubGame_Reset();
+    CHECK(s_stops == 1 && HubGame_StartsAgain());
+    Hub(3000, SaysEnding);
+    CHECK(s_started == started);
+    End();
+    CHECK(s_started == started + 1 && s_data == "games/b" && s_embedArg == "block");
+    CHECK(HubGame_Running() && !HubGame_Ending() && !HubGame_StartsAgain());
+
+    std::printf("Reset after Stop, and Stop after Reset\n");
+    started = s_started;
+    HubGame_Stop();
+    HubGame_Reset();
+    End();
+    CHECK(s_started == started + 1 && HubGame_Running());
+    HubGame_Reset();
+    HubGame_Stop();
+    End();
+    CHECK(s_started == started + 1 && !HubGame_Running());
+
+    std::printf("Reset of a game that can do it in place, but is ending\n");
+    Start();
+    started = s_started;
+    s_said.push_back("@@hub reset-in-place 1");
+    HubGame_Poll();
+    HubGame_Reset();
+    CHECK(s_heard.back() == "reset" && s_stops == 0);
+    HubGame_Stop();
+    HubGame_Reset();
+    CHECK(s_heard.back() == "stop" && HubGame_StartsAgain());
+    End();
+    CHECK(s_started == started + 1);
+
+    std::printf("a reset in place that failed\n");
+    started = s_started;
+    s_said.push_back("@@hub reset-failed");
+    HubGame_Poll();
+    CHECK(s_heard.back() == "stop");
+    End();
+    CHECK(s_started == started + 1);
+
+    std::printf("the game can't be started again\n");
+    HubGame_Reset();
+    s_startFails = true;
+    End();
+    CHECK(!HubGame_Running() && LogContains("cannot start the game again: made up"));
+    s_startFails = false;
+
+    std::printf("a crash is still told\n");
+    Start();
+    End(3);
+    CHECK(HubGame_LastEnd() == "ended with code 3");
+    return TestSummary();
+}

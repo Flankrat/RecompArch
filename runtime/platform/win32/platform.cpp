@@ -352,7 +352,7 @@ bool Platform_ChildDone(PlatformChild* child, int& exitCode)
     return true;
 }
 
-void Platform_ChildStop(PlatformChild* child)
+void Platform_ChildStop(PlatformChild* child, bool)   // (always at once here)
 {
     if (child->job) TerminateJobObject(child->job, 1);
     else TerminateProcess(child->process, 1);
