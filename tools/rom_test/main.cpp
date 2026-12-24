@@ -169,6 +169,8 @@ int main()
         if (b.size() < 40 || b.back() != '.' || (b[0] >= 'A' && b[0] <= 'Z')) printf("  %s: buttons\n", c->name), CHECK(false);
     }
     CHECK(Shown("nds") && Rom_IsFile("Star Catcher (World).nds"));
+    // (only a DS game plays without its code being built, unless the player's settings say otherwise)
+    for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++) CHECK(std::string(c->compiledSetting) == (!std::strcmp(c->console, "nds") ? "nds.compiled" : ""));
 #ifdef _WIN32
     _putenv_s("RECOMP_UNFINISHED_CONSOLES", "1");
 #else

@@ -122,7 +122,7 @@ side, and one for red and cyan glasses. A Visual Basic file has the same ending;
 ### Nintendo DS
 
 The ROM file, as long as it isn't encrypted. No key, and no system files either: RecompArch brings free
-replacements for the console's own.
+replacements for the console's own. The game plays right after you install it: there is nothing to build.
 
 The mouse is the finger: hold its left button down on the lower screen to touch it. A game that needs a
 Nintendo DSi, or a file that looks encrypted, is turned down with a message when you install it. The microphone

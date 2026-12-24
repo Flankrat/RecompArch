@@ -414,6 +414,11 @@ BuildQueueState BuildQueue_Poll(GameBuildState* build)
                 s_state.installed++;
                 it.game = r->gameInfo;
                 it.state = BuildQueueItem::State::Waiting;   // (built next: StartNext below)
+                if (!RomBuild_Wanted(*r->gameInfo))
+                {
+                    it.state = BuildQueueItem::State::Built, it.installedOnly = true;
+                    LOG_INFO("build all: {} plays without a build", it.title);
+                }
             }
             else if (s_installResult == InstallResult::Canceled)
                 it.state = BuildQueueItem::State::Cancelled;

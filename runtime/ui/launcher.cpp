@@ -306,6 +306,7 @@ struct State
     // the program holds no game code: it builds the game's code from the installed disc
     // (runtime/cpu/game_build.cpp) when it is missing, outdated or lacks this release
     bool canBuild = false;
+    bool interpreted = false;       // a small console's game that plays without a build (cpu/rom_build.h RomBuild_Wanted)
     bool outdated = false;          // it plays, but was made from older scripts (GameDll_Outdated)
     bool damaged = false;           // an Xbox / Xbox 360 or a small console's game: its library is there, but not whole
     bool moduleDump = false;        // it plays, but ran code it loads while running in the interpreter
@@ -344,6 +345,7 @@ void Check(State& st)
     st.release.clear();
     st.unplayableReason.clear();
     st.canBuild = false;
+    st.interpreted = false;
     st.outdated = false;
     st.damaged = false;
     st.moduleDump = false;
@@ -388,6 +390,7 @@ void Check(State& st)
             st.damaged = built == RomBuildState::Damaged;
             if (st.damaged) st.unplayableReason = "Its code is damaged: " + LibraryFile_Problem(GameDll_Path(*r->gameInfo)) + ".";
             st.canBuild = built == RomBuildState::NotBuilt || st.damaged;
+            st.interpreted = !RomBuild_Wanted(*r->gameInfo);     // (then its code is neither NotBuilt nor Damaged: RomBuild_State)
             st.outdated = built == RomBuildState::Outdated;
             st.moduleDump = built == RomBuildState::MoreCode;
         }
@@ -419,7 +422,7 @@ void Check(State& st)
         {
             if (st.status == DataStatus::Corrupt) { e.status = "Damaged"; e.ready = false; }
             else if (st.status == DataStatus::OtherVersion) { e.status = "Unsupported version"; e.ready = false; }
-            else if (st.canBuild) { e.status = e.ready ? "Rebuild needed" : "Not built yet"; e.ready = false; }
+            else if (st.canBuild) { e.status = e.ready && !UiRom() ? "Rebuild needed" : "Not built yet"; e.ready = false; }
             else if (!st.unplayableReason.empty()) { e.status = "Can't play"; e.ready = false; }
             else if (st.outdated) e.status = "Update available";
             else if (st.status == DataStatus::Ok && Release_Find(Release_InstalledId(st.data)) &&
@@ -809,9 +812,13 @@ void DrawBuild(State& st)
     {
         ImGui::TextColored(amber, st.damaged ? "The game's code is damaged and has to be built again."
                                              : "The game's code needs to be built on this PC first.");
-        ImGui::TextWrapped("It is made from your own game file, usually in under a minute; nothing is downloaded. %s "
+        if (*rom->compiledSetting)
+            ImGui::TextWrapped("You have chosen this game's compiled code. For a big game building it takes long, up to half an "
+                               "hour, and it isn't faster yet. To play right away instead, switch off \"Use the game's compiled "
+                               "code\" in its settings.");
+        ImGui::TextWrapped("It is made from your own game file%s; nothing is downloaded. %s "
                            "games are new in RecompArch (experimental): if something goes wrong, the report helps us "
-                           "fix it.", rom->name);
+                           "fix it.", *rom->compiledSetting ? "" : ", usually in under a minute", rom->name);
     }
     else if (rel && rel->gameInfo->experimental && GameList_TestedFunctional(rel->gameId))
     {
@@ -1650,6 +1657,9 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
     const bool buildPrompt = st.canBuild || st.outdated || st.moduleDump || codeBuildShown;
     if (buildPrompt) DrawBuild(st);
     else if (!st.unplayableReason.empty()) ImGui::TextColored(red, "%s", st.unplayableReason.c_str());
+    else if (st.interpreted && st.status == DataStatus::Ok)
+        ImGui::TextWrapped("This game plays as it is: there is nothing to build. (\"Use the game's compiled code\" in its settings "
+                           "builds its code first. For a big game that takes long, and it isn't faster yet.)");
     // 5. files a build kept for quicker rebuilds, when they take a lot of room
     static std::string cacheError;
     if (st.cacheGame && st.cacheBytes >= (256ull << 20) && !st.build.running)
@@ -1707,7 +1717,7 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
     // (an Xbox / Xbox 360 game's library too, from the player's own build kit, but not while the
     // developer option plays its own program instead)
     if (st.status == DataStatus::Ok && rel && rel->gameInfo && !External_DevProgram(*rel->gameInfo) &&
-        !buildPrompt)
+        !buildPrompt && !st.interpreted)
     {
         std::string why;
         const bool available = GameBuild_Available(why);
@@ -3492,7 +3502,7 @@ void DrawBuildAll(State& st)
                     {
                         ImGui::SeparatorText("Not installed yet");
                         ImGui::TextWrapped("In your game folders: ticked ones are installed from their files first "
-                                           "(as Install does), then built.");
+                                           "(as Install does), then built if they need it.");
                         if (ImGui::SmallButton("Tick all"))
                             for (size_t i = 0; i < st.buildAllFound.size(); i++)
                                 if (shown(i) && !st.buildAllFound[i].image.empty()) st.buildAllPick[i] = 1;
@@ -3583,7 +3593,8 @@ void DrawBuildAll(State& st)
                     }
                     case BuildQueueItem::State::Cancelled: ImGui::TextDisabled("cancelled"); break;
                     case BuildQueueItem::State::Built:
-                        if (it.unchanged) ImGui::TextColored(green, "up to date: its code didn't change");
+                        if (it.installedOnly) ImGui::TextColored(green, "installed: it plays without a build");
+                        else if (it.unchanged) ImGui::TextColored(green, "up to date: its code didn't change");
                         else if (it.mode == GameBuildMode::Check)
                             ImGui::TextColored(amber, "%d code files changed", it.changedFiles);
                         else ImGui::TextColored(green, "built");

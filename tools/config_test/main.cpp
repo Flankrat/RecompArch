@@ -499,6 +499,10 @@ static void ConsoleTableOnce(bool unfinishedShown)
     const FamilySettingsTable* t = FamilySettings_Tables(tables);
     for (size_t i = 0; i < tables; i++)
         if (const ConsoleInfo* c = Console_Find(t[i].console)) CHECK(std::string(c->name) == t[i].name);
+    // the DS alone plays interpreted unless the player asks for more; the others' code is built
+    for (size_t i = 0; i < tables; i++)
+        if (const RaSetting* row = FamilySettings_Row(std::string(t[i].id) + ".compiled"))
+            CHECK(std::string(row->def) == (!strcmp(t[i].id, "nds") ? "0" : "1"));
     CHECK(Console_Name(nullptr).empty() && Console_Name("other") == "other" && !Console_Find("other") && !Console_ByName(""));
     // the DS needs none of the player's system files, and its page says so in green; a console with a key file says
     // nothing of the kind (its page shows the key's state instead)
@@ -1270,7 +1274,7 @@ static void GoldenDefaults()
     if (AppInfo::kHasGenesis) want += "[md]\n" "region = auto\n" "pads = six\n" "compiled = true\n";
     if (AppInfo::kHasVirtualBoy) want += "[vb]\n" "view = left\n" "colour = red\n" "compiled = true\n";
     if (AppInfo::kHasPlayStation) want += "[ps1]\n" "region = auto\n" "card2 = false\n" "compiled = true\n";
-    if (AppInfo::kHasNds) want += "[nds]\n" "save_memory = 0\n";
+    if (AppInfo::kHasNds) want += "[nds]\n" "compiled = false\n" "save_memory = 0\n";
     want += LibrarySections(true);
     std::string got = SettingsLines(Config_Text(Config{}));
     CHECK(got == want);

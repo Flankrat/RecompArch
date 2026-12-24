@@ -2,6 +2,8 @@
 // recomparch_rom_build_test: what the hub and "Build all" say about a small console's compiled game (runtime/cpu/rom_build.h):
 // not built, damaged, built by another version, code to add, up to date. The library is this program's own file (the same format).
 #include "cpu/rom_build.h"
+#include "game_folder.h"
+#include "install/rom_games.h"
 #include "../test_harness/half_library.h"
 
 #include <chrono>
@@ -20,6 +22,11 @@ extern const RomStamp g_romStamps[];
 const RomStamp g_romStamps[] = { { "core_test", "stamp-of-this-program" }, { nullptr, nullptr } };
 fs::path GameDll_Path(const GameInfo&, const std::vector<fs::path>&) { return s_folder / "game.lib"; }
 fs::path GameFolder_Of(const GameInfo&) { return s_folder; }
+static RomConsole s_console{};
+static std::string s_setting;    // what the player's settings say for the console's compiledSetting
+const RomConsole* RomConsole_Of(const GameInfo*) { return &s_console; }
+Config GameFolder_SettingsOf(const GameInfo&) { return {}; }
+std::string Config_Family(const Config&, const std::string& key) { return key == "test.compiled" ? s_setting : ""; }
 
 int main()
 {
@@ -41,6 +48,15 @@ int main()
     CHECK(is(RomBuildState::Damaged, "Its library is damaged"));
     std::ofstream(lib, std::ios::binary | std::ios::trunc).close();
     CHECK(is(RomBuildState::Damaged, "Its library is damaged"));
+
+    // a console whose games play interpreted: nothing to do, whatever is there, until the player asks for compiled code
+    CHECK(RomBuild_Wanted(game));
+    s_console.compiledSetting = "test.compiled", s_setting = "0";
+    CHECK(!RomBuild_Wanted(game) && is(RomBuildState::UpToDate, ""));
+    fs::remove(lib);
+    CHECK(is(RomBuildState::UpToDate, ""));
+    s_setting = "1";
+    CHECK(RomBuild_Wanted(game) && is(RomBuildState::NotBuilt, "Not built yet"));
 
     // a whole one (this program holds the stamp: it is in the list above)
     fs::copy_file(ThisProgram(), lib, fs::copy_options::overwrite_existing);
