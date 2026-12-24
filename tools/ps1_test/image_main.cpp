@@ -5,6 +5,7 @@
 // Usage: recomparch_ps1_disc_test [--play IMAGE [PICTURES [PICTURE.ppm [PROGRAM]]]]
 //   --play: says what a disc is and runs it, interpreted (for homebrew discs), or PROGRAM with that disc in the drive; then how loud
 //   it was on the left and right, for every half second
+#include "install/rom_disc.h"
 #include "ps1/ps1_boot.h"
 #include "ps1/ps1_image.h"
 
@@ -193,20 +194,19 @@ void Test(const Data& program)
     }
 
     // ---- what isn't one: a sentence each
-    // (Row: as the hub's installer has it, install/rom_disc.h. ours: a PlayStation disc, though it can't be played)
-    struct Row { std::string title, set; int number = 1, count = 1; std::vector<uint8_t> program; std::string refuse; };
+    // (ours: a PlayStation disc, though it can't be played)
     const auto refused = [&](const std::vector<File>& files, const char* says, bool ours) {
         const auto d = open(files);
         Check(!d && error.find(says) != std::string::npos, std::string("refused with \"") + says + "\": " + error);
         std::string why;
         const auto image = DiscImage_Open(s_dir / "one.iso", &why);
-        Row row;
+        RomDisc row;
         Check(image && Ps1Disc(*image, row) == ours && row.program.empty() && (row.refuse.find(says) != std::string::npos) == ours, std::string("and by the row: ") + says);
     };
     for (const char* name : { "own.iso", "own.cue", "own.chd" })
     {
         const auto image = DiscImage_Open(s_dir / name, &error);
-        Row row;
+        RomDisc row;
         Check(image && Ps1Disc(*image, row) && row.title == "OWN DISC" && row.program == program && row.refuse.empty() && row.count == 1, std::string("the row knows ") + name);
     }
     refused({ { "SYSTEM.CNF", Text("BOOT2 = cdrom0:\\SLUS_987.65;1\r\nVER = 1.00\r\n") }, { "SLUS_987.65", program } }, "PlayStation 2 disc", false);
