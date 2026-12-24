@@ -69,7 +69,7 @@ static struct
     uint32_t random;
     /* 1: the system takes that interrupt back (3: the vertical blank), 0: the program does. NOT_SAID, until the program says
      * something: the system does if it had an event for it, or if the program has no way out of its own that could */
-    uint32_t clear_timer[4], clear_pad;
+    uint32_t clear_timer[4], clear_pad, clear_others; /* (others: a bit for each interrupt, C(0D)) */
 } sys;
 
 static void (*text_out)(char);
@@ -491,6 +491,8 @@ static int call_c(MipsState* s, uint32_t n)
     uint32_t e, before, left;
     switch (n)
     {
+    case 0x00: case 0x01: case 0x0C: REG(V0) = 0; return 1; /* the system's own handlers into their chains: they always are there */
+    case 0x0D: if (REG(A0) < 11) sys.clear_others = (sys.clear_others & ~(1u << REG(A0))) | (b != 0) << REG(A0); return 1;
     case 0x02: /* a new element goes first in its chain: { the next one, second function, first function } */
         put32(s, b, sys.chain[a]);
         sys.chain[a] = b;
@@ -509,7 +511,7 @@ static int call_c(MipsState* s, uint32_t n)
 
 /* ---- interrupts ----
  * In the order of the public description: the program's handlers in chains 0 and 1, our own (blank and timers), chains 2 and
- * 3, then the program's own way out if it has set one. Everybody looks at the interrupt register himself and takes back what he
+ * 3, an event for whatever is left (the default handler), then the program's own way out if it has set one. Everybody looks at the interrupt register himself and takes back what he
  * has handled, so an interrupt that nobody took back, or that came meanwhile, is still there when the program goes on:
  * the processor comes here again at once. */
 static void take_back(MipsState* s, uint32_t bit) { io_write(s, 0x1F801070, ~bit, 4); }
@@ -523,7 +525,7 @@ static void call_for_interrupt(MipsState* s, uint32_t handler, uint32_t argument
 static void enter_stage(uint32_t stage)
 {
     static const uint8_t CHAIN[5] = { 0, 1, 0xFF, 2, 3 };
-    sys.irq.stage = stage;
+    sys.irq.stage = stage; /* (5: the default handler, 6: done) */
     sys.irq.element = stage < 5 && CHAIN[stage] != 0xFF ? sys.chain[CHAIN[stage]] : 0;
     sys.irq.source = sys.irq.next = 0;
     sys.irq.left = 64; /* (a chain the program has damaged may lead in circles) */
@@ -537,8 +539,21 @@ static void interrupt_goes_on(MipsState* s)
         sys.irq.second = 0;
         if (REG(V0)) { call_for_interrupt(s, second, REG(V0)); return; }
     }
-    while (sys.irq.stage < 5)
+    while (sys.irq.stage < 6)
     {
+        if (sys.irq.stage == 5)
+        {
+            /* an event for each interrupt that is still there, 1000h: "it happened" */
+            static const uint8_t CLASS[11] = { 1, 2, 3, 4, 5, 6, 6, 8, 11, 9, 10 }; /* F0000001 and up */
+            uint32_t handler;
+            if (sys.irq.source == 11) { sys.irq.stage = 6; continue; }
+            if (!sys.irq.next && !(io_read(s, 0x1F801070, 4) & io_read(s, 0x1F801074, 4) & 1u << sys.irq.source)) { sys.irq.source++; continue; }
+            if ((handler = next_handler(0xF0000000u | CLASS[sys.irq.source], 0x1000, &sys.irq.next)) != 0) { call_for_interrupt(s, handler, 0); return; }
+            if (sys.clear_others >> sys.irq.source & 1) take_back(s, 1u << sys.irq.source);
+            sys.irq.source++;
+            sys.irq.next = 0;
+            continue;
+        }
         if (sys.irq.stage == 2)
         {
             static const uint32_t TIMER[4] = { 3, 2, 1, 0 }; /* 3: the blank */
@@ -672,7 +687,7 @@ void ps1_system_start(MipsState* s, void (*text)(char))
     for (i = 0; i < 8; i++) { put32(s, ENTRIES[i], STAY); put32(s, ENTRIES[i] + 4, 0); }
     sys.threads[0].status = 2;
     sys.random = 1;
-    sys.irq.stage = 5;
+    sys.irq.stage = 6;
     for (i = 0; i < 4; i++) sys.clear_timer[i] = NOT_SAID;
     sys.clear_pad = 1;
     text_out = text;

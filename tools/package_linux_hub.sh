@@ -45,6 +45,7 @@ export RECOMP_VERSION=$version
 
 # the hub: every GameCube / Wii recipe in one program, no game code (as package_all.ps1 -Hub)
 bin=$root/build/pub-hub-linux
+mkdir -p "$root/build"   # (a fresh clone has none, and the log below is opened before CMake makes it)
 if [ $skipBuild = 0 ]; then
     # (the Xbox 360 games too, batch 11 + this follow-up: the hub plays their library, which the
     # player's PC builds from their own disc with the kit's cores/x360 and ReXGlue SDK. Not the
@@ -180,4 +181,7 @@ archive=$outdir/RecompArch-$version-linux-x86_64.tar.xz
 command -v xz > /dev/null || { echo "needs xz (package xz-utils)"; exit 1; }
 rm -f "$archive"
 XZ_OPT="-9 -T0" tar -C "$outdir" -cJf "$archive" RecompArch
+# the finished files, read whole: no known console key in them (README.md says so)
+"$python" "$root/tools/check_packages.py" "$archive" "$outdir/RecompArch-$version-linux-x86_64-update.zip" ||
+    { echo "the package check failed"; exit 1; }
 echo "packaged to $archive"

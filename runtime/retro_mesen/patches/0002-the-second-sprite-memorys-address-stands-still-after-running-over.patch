@@ -1,0 +1,98 @@
+For MesenCE b21adf2 (GPL-3.0-or-later, Copyright (C) 2014-2026 Sour, 2026 contributors), changed for RecompArch, same licence.
+Once the address counter of the second sprite memory has run over it stands still until rendering is on in dot 63, 255 or 339: when
+a program turns rendering off over these dots, the sprite reads get the same byte for everything. MesenCE's places next to these
+dots are used (65, 256), which are passed anyway. Passes "Frozen OAM2 Increment".
+What a console does is known from AccuracyCoin (Chris Siebert, MIT), whose texts describe it; no code was taken from there.
+
+diff --git a/Core/NES/NesPpu.cpp b/Core/NES/NesPpu.cpp
+index cef3542..249f156 100644
+--- a/Core/NES/NesPpu.cpp
++++ b/Core/NES/NesPpu.cpp
+@@ -827,6 +827,12 @@ template<class T> void NesPpu<T>::LoadSpriteTileInfo()
+ 	//Set it to whatever shifter we're filling.
+ 	_spriteIndex = (_cycle - 257) >> 3;
+ 	uint8_t* spriteAddr = _secondarySpriteRam + _spriteIndex * 4;
++	if(_secondaryOamFrozen) {
++		//(RecompArch: the counter stands still: the same byte is read for everything)
++		uint8_t value = _secondarySpriteRam[_secondaryOamAddr & 0x1F];
++		LoadSprite(value, value, value, value, false);
++		return;
++	}
+ 	LoadSprite(*spriteAddr, *(spriteAddr + 1), *(spriteAddr + 2), *(spriteAddr + 3), false);
+ }
+ 
+@@ -954,6 +960,7 @@ template<class T> void NesPpu<T>::ProcessScanlineImpl()
+ 				IncHorizontalScrolling();
+ 				if(_cycle == 256) {
+ 					IncVerticalScrolling();
++					_secondaryOamFrozen = false; //(RecompArch: rendering was on in dot 255)
+ 				}
+ 			}
+ 			LoadTileInfo();
+@@ -991,7 +998,7 @@ template<class T> void NesPpu<T>::ProcessScanlineImpl()
+ 			}
+ 			//Increment OAM2ADDR during the first 4 dots of each set of 8. There is special behavior where the first set of 8 skips the
+ 			//first increment (because OAM2ADDR is being cleared), and an extra increment is done after the last set of 8.
+-			_secondaryOamAddr += !((_cycle - 1) & 4);
++			_secondaryOamAddr += !((_cycle - 1) & 4) && !_secondaryOamFrozen;
+ 		}
+ 		if(_cycle == 257) {
+ 			_spriteIndex = 0;
+@@ -1008,7 +1015,10 @@ template<class T> void NesPpu<T>::ProcessScanlineImpl()
+ 		if(_prevRenderingEnabled) {
+ 			if(_cycle == 321) {
+ 				//Do the final increment, which follows the last set of 8 sprite fetch dots.
+-				_secondaryOamAddr++;
++				if(!_secondaryOamFrozen) {
++					_secondaryOamAddr++;
++					_secondaryOamFrozen = _secondaryOamAddr >= 0x20;
++				}
+ 			} else if(_prevRenderingEnabled && (_cycle == 328 || _cycle == 336)) {
+ 				IncHorizontalScrolling();
+ 			}
+@@ -1024,6 +1034,7 @@ template<class T> void NesPpu<T>::ProcessScanlineImpl()
+ 
+ 		if(IsRenderingEnabled()) {
+ 			_tile.TileAddr = ReadVram(GetNameTableAddr());
++			_secondaryOamFrozen = false;
+ 
+ 			//Set sprite shifters to "count" mode (only if rendering is enabled)
+ 			//Only do this if the shifter did not finish counting already (which can happen in
+@@ -1076,6 +1087,7 @@ template<class T> void NesPpu<T>::ProcessSpriteEvaluationStart()
+ 	_sprite0Added = false;
+ 	_spriteInRange = false;
+ 	_secondaryOamAddr = 0;
++	_secondaryOamFrozen = false; //(RecompArch: rendering was on in dot 63)
+ 
+ 	_overflowBugCounter = 0;
+ 
+@@ -1158,6 +1170,7 @@ template<class T> void NesPpu<T>::ProcessSpriteEvaluation()
+ 
+ 						spriteAddrL++;
+ 						_secondaryOamAddr++;
++						_secondaryOamFrozen = _secondaryOamAddr >= 0x20;
+ 
+ 						if(spriteAddrL >= 4) {
+ 							spriteAddrH = (spriteAddrH + 1) & 0x3F;
+@@ -1639,6 +1652,7 @@ template<class T> void NesPpu<T>::Serialize(Serializer& s)
+ 	SVArray(_openBusDecayStamp, 8);
+ 
+ 	SV(_spriteRamAddr);
++	SV(_secondaryOamFrozen);
+ 	SV(_videoRamAddr);
+ 	SV(_xScroll);
+ 	SV(_tmpVideoRamAddr);
+diff --git a/Core/NES/NesPpu.h b/Core/NES/NesPpu.h
+index 8ab8b7f..33a751e 100644
+--- a/Core/NES/NesPpu.h
++++ b/Core/NES/NesPpu.h
+@@ -34,6 +34,9 @@ private:
+ 	static constexpr int32_t OamDecayCycleCount = 4500; //About 40 scanlines.
+ 
+ protected:
++	//(RecompArch: the address counter of the second sprite memory has run over: it stands still until rendering is on in dot 63, 255 or 339)
++	bool _secondaryOamFrozen = false;
++
+ 	void UpdateStatusFlag();
+ 
+ 	void SetControlRegister(uint8_t value);

@@ -97,14 +97,14 @@ def groups(insns, read_byte, max_insns):
         yield group, end
 
 
-def write(prefix, code, read_byte, max_insns=400):
-    """The C++ text for a flow.Code."""
-    out, table = [], []
+def functions(prefix, code, read_byte, max_insns=400):
+    """One function after another, by address: yields (name, C++ text, its rows: (key, name, first byte, size, CRC-32))."""
     parts = list(groups(code.insns, read_byte, max_insns))
     labels = code.leaders | {g[0] for g, _ in parts}
     for group, _ in parts:                      # whatever isn't simply the next line needs a label
         labels |= {code.next[k] for k, after in zip(group, group[1:] + [None]) if k in code.next and code.next[k] != after}
     for group, end in parts:
+        out, table = [], []
         first = group[0] & 0xFFFFFF
         crc = zlib.crc32(bytes(read_byte(a) for a in range(first, end)))
         here = labels.intersection(group)
@@ -131,6 +131,13 @@ def write(prefix, code, read_byte, max_insns=400):
                     out.append("        goto L_%X;" % succ if succ in here else "        W65816_HERE(0x%Xu);\n        return;" % (succ & 0xFFFF))
             out.append("    }")
         out.append("}\n")
+        yield name, "\n".join(out), table
+
+
+def write(prefix, code, read_byte, max_insns=400):
+    """The C++ text for a flow.Code: its functions and the table of them."""
+    made = list(functions(prefix, code, read_byte, max_insns))
+    out, table = [text for _, text, _ in made], [row for _, _, rows in made for row in rows]
     out.append("static const W65816Block %s_blocks[] = {" % prefix)
     for key, name, first, size, crc in sorted(table):
         out.append("    {0x%Xu, %s, 0x%Xu, %d, 0x%08Xu}," % (key, name, first, size, crc))

@@ -9,6 +9,7 @@
 #include "family/family.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 
 // Whether a family's table can be used by this host: the same RA_FAMILY_ABI, a table at least
@@ -30,7 +31,8 @@ const RaFamily* Family_Pick(const RaFamily* const* list, size_t count, const RaH
 // Opens the game with the family, makes it the one the hub's commands go to, calls
 // `beforeStart` (the host starts its own services there: the hub's pipe, hotkeys...), then
 // starts it. Returns only if open or start failed (error set) or start returned (a family
-// that runs the game on another thread and gives the main thread back).
+// that runs the game on another thread and gives the main thread back, or whose game is over);
+// if a Family_Stop is under way then, once that is done too.
 bool Family_Launch(const RaFamily* family, const RaHost* host, const RaGameInfo* game,
                    void (*beforeStart)(void* ctx), void* ctx, std::string& error);
 
@@ -42,12 +44,20 @@ void Family_SetActive(const RaFamily* family, RaGame* game);
 const RaFamily* Family_Active();
 RaGame* Family_ActiveGame();
 
+// How long a family's stop() may take before the program ends without it (a console's library may
+// need 5 s: it waits for its game's thread)
+constexpr uint32_t kFamilyStopLimitMs = 6000;
+
 // The hub's lifecycle commands, for the family playing now
 void Family_Pause(bool paused);
 void Family_TogglePause();
 bool Family_Paused();
 // Stop: the family saves what it must; the caller ends the process afterwards
 void Family_Stop();
+// Stop and the end of the program for a caller that can't wait (the window's thread: the game may
+// need it to finish): Family_Stop on a thread of its own, then `end`, once. A family that hangs
+// in its stop doesn't keep the program open: `end` comes after limitMs at the latest.
+void Family_StopThenEnd(void (*end)(), uint32_t limitMs);
 // The hub saved settings: the family takes what can change while playing
 void Family_ApplySettings();
 // Reset to power-on: false if the family can't (the hub then restarts the game)
