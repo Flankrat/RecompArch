@@ -561,11 +561,149 @@ int main(int argc, char** argv)
         const fs::path cutOff = game / "save_backups/guard/cut_off";
         CHECK(header(game / "saves") == Header(2) || (!full && header(cutOff) == Header(2)));
         CHECK(ReadText(game / "saves" / kAnew) == "new");
-        CHECK(SaveGuard_Settle(game, 0));
+        CHECK(!SaveGuard_Settle(game, 0));   // (only the next start tries again)
+        CHECK(SaveGuard_Start(game, Game(game)) == SaveGuard_PutBack);
+        CHECK(SaveGuard_Stop());
+        SaveGuard_Settle(game, 0);
         CHECK(header(game / "saves") == Header(1) && header(cutOff) == Header(2));
         CHECK(!fs::exists(game / "saves" / kAnew) && ReadText(cutOff / kAnew) == "new");
         CHECK(ReadText(game / "saves" / first) == "old" && ReadText(cutOff / first) == "newer");
     }
+    // 7f. The save before can't be put back at the next start either: the saves stay, the copy goes beside them, and what is
+    // played from there on is never thrown away for it
+    for (const bool stop : { true, false })
+    {
+        const fs::path game = root / (stop ? "given up, stopped" : "given up, ended"), save = game / "saves" / kHeader;
+        const auto fails = [](const fs::path&, const fs::path& to) { return to.filename() == "SaveMeta.xbx"; };
+        WriteText(save, Header(1));
+        CHECK(!SaveGuard_Start(game, Game(game)));
+        CHECK(SaveGuard_Stop());
+        WriteText(save, "half");
+        g_saveFileFailRename = fails;
+        CHECK(!SaveGuard_Settle(game, 9));
+        CHECK(SaveGuard_Start(game, Game(game)) == SaveGuard_CopyBeside);
+        g_saveFileFailRename = nullptr;
+        CHECK(ReadText(game / "save_backups/last_whole_save" / kHeader) == Header(1));
+        CHECK(header(game / "saves") == "half");
+        WriteText(save, Header(5));
+        for (int i = 0; i < 6000 && CopyHeader(game) != Header(5); i++) SleepMs(5);
+        CHECK(CopyHeader(game) == Header(5));
+        if (stop) CHECK(SaveGuard_Stop());
+        CHECK(!SaveGuard_Settle(game, 0));
+        CHECK(header(game / "saves") == Header(5));
+        if (!stop) SaveGuard_Stop();
+    }
+    // 7g. No copy can be made for a while, then a crash: saves that were whole stay, though the copy is older. The same when
+    // there isn't even room for the note of them
+    for (const bool note : { true, false })
+    {
+        const fs::path game = root / (note ? "no copy" : "no copy, no note"), save = game / "saves" / kHeader;
+        WriteText(save, Header(1));
+        CHECK(!SaveGuard_Start(game, Game(game)));
+        g_saveGuardFailCopy = [] { return true; };
+        if (!note) g_saveFileFailClose = [](const fs::path& p) { return p.filename().string().rfind("rest", 0) == 0; };
+        WriteText(save, Header(2));
+        SleepMs(3000);
+        WriteText(save, Header(3));
+        SleepMs(5000);
+        CHECK(CopyHeader(game) == Header(1));
+        CHECK(!SaveGuard_Settle(game, 9));
+        CHECK(header(game / "saves") == Header(3));
+        g_saveGuardFailCopy = nullptr, g_saveFileFailClose = nullptr;
+        // (copies can be made again: a save cut off after that goes back to the last one)
+        WriteText(save, Header(4));
+        for (int i = 0; i < 6000 && CopyHeader(game) != Header(4); i++) SleepMs(5);
+        SleepMs(500);
+        if (!note)
+        {
+            WriteText(save, "half");
+            CHECK(SaveGuard_Settle(game, 9));
+            CHECK(header(game / "saves") == Header(4));
+        }
+        SaveGuard_Stop();
+        SaveGuard_Settle(game, 0);
+    }
+    // 7h. Reset in place: it waits for the save. One that is never through isn't reset
+    {
+        const fs::path game = root / "reset", save = game / "saves" / kHeader;
+        WriteText(save, Header(1) + Header(1));
+        CHECK(!SaveGuard_Start(game, Game(game)));
+        CHECK(SaveGuard_BeforeReset());
+        std::thread([&] {
+            std::ofstream f(save, std::ios::binary | std::ios::trunc);
+            for (int i = 0; i < 4; i++) f << "part" << std::flush, SleepMs(100);
+        }).detach();
+        SleepMs(150);
+        CHECK(SaveGuard_BeforeReset());
+        CHECK(header(game / "saves") == "partpartpartpart");
+        {
+            std::ofstream f(save, std::ios::binary | std::ios::trunc);
+            f << "half" << std::flush;
+            const auto t = Clock::now();
+            CHECK(!SaveGuard_BeforeReset());
+            CHECK(Clock::now() - t < std::chrono::seconds(4));
+            CHECK(!SaveGuard_Stop());
+        }
+        CHECK(SaveGuard_Settle(game, 0));
+        CHECK(header(game / "saves") == "partpartpartpart");
+        // two sessions cut off one after the other: both are kept
+        CHECK(!SaveGuard_Start(game, Game(game)));
+        WriteText(save, "half again");
+        CHECK(SaveGuard_Settle(game, 9));
+        CHECK(header(game / "save_backups/guard/cut_off") == "half again" && header(game / "save_backups/guard/cut_off_before") == "half");
+        SaveGuard_Stop();
+        SaveGuard_Settle(game, 0);
+    }
+    // 7i. The 30 s count from the file's last write, whatever else changes
+    {
+        const fs::path game = root / "in pieces", save = game / "saves" / kHeader;
+        WriteText(save, Header(1));
+        g_saveGuardAnewMs = 4000;
+        CHECK(!SaveGuard_Start(game, Game(game)));
+        std::ofstream f(save, std::ios::binary | std::ios::trunc);
+        SleepMs(600);
+        bool taken = false;
+        for (int i = 0; i < 6; i++)
+        {
+            f << Header(2) << std::flush;
+            const auto t = Clock::now();
+            while (Clock::now() - t < std::chrono::milliseconds(1700)) taken |= CopyHeader(game) != Header(1), SleepMs(50);
+        }
+        CHECK(!taken);
+        for (int i = 0; i < 60 && CopyHeader(game) == Header(1); i++) WriteText(game / "saves" / kAnew, std::format("{}", i)), SleepMs(500);
+        CHECK(CopyHeader(game).size() == 6 * Header(2).size());
+        f.close();
+        SaveGuard_Stop();
+        SaveGuard_Settle(game, 0);
+        g_saveGuardAnewMs = 30000;
+    }
+    // 7j. The game's folder is moved before the next start
+    {
+        const fs::path before = root / "before", now = root / "now";
+        const Process p = Begin(before, "hangs");
+        for (int i = 0; i < 12000 && !fs::exists(before / "hangs", ec); i++) SleepMs(5);
+        End(p, true);
+        CHECK(Number(before) == -1);
+        fs::rename(before, now);
+        CHECK(SaveGuard_Start(now, Game(now)) == SaveGuard_PutBack);
+        CHECK(Number(now) == 1 && !fs::exists(before));
+        SaveGuard_Stop();
+        SaveGuard_Settle(now, 0);
+    }
+#ifdef _WIN32
+    // 7k. Only the case of the name changes, which is the same file there
+    {
+        const fs::path game = root / "case", save = game / "saves" / kAnew;
+        WriteText(save, "old");
+        CHECK(!SaveGuard_Start(game, Game(game)));
+        fs::remove(save);
+        WriteText(save.parent_path() / "DATA.BIN", "ha");
+        CHECK(SaveGuard_Settle(game, 9));
+        CHECK(ReadText(save) == "old" && ReadText(game / "save_backups/guard/cut_off" / kAnew) == "ha");
+        SaveGuard_Stop();
+        SaveGuard_Settle(game, 0);
+    }
+#endif
     // 8. A TAS run has saves of its own: nothing is done
     {
         const fs::path game = root / "tas";

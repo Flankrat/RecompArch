@@ -668,15 +668,25 @@ void FamilyHost_BackUpSaves(const RaFamily* family, const fs::path& install, con
         g.resume = [] { Family_Pause(false); };
         g.hub = hub;
         // (first: what a session that was cut off left half done must not go into a backup)
-        if (SaveGuard_Start(GameDir(), g))
+        switch (SaveGuard_Start(GameDir(), g))
+        {
+        case SaveGuard_PutBack:
             Notice_Post(NoticeKind::Warning, "Your save was put back",
                         "The last session ended in the middle of a save. The save before it is back.");
+            break;
+        case SaveGuard_CopyBeside:
+            Notice_Post(NoticeKind::Warning, "Check your save",
+                        "The last session ended in the middle of a save. The save before it is in save_backups/last_whole_save.");
+            break;
+        case SaveGuard_Nothing: break;
+        }
         if (hub)
         {
             const std::u8string folder = GameDir().u8string();
             Platform_ParentSend("@@hub guard " + std::string(folder.begin(), folder.end()));
         }
         Family_SetBeforeStop([] { SaveGuard_Stop(); });
+        Family_SetBeforeReset(SaveGuard_BeforeReset);
     }
     std::vector<SavePart> parts;
     if (id == "xbox") parts = SaveBackup_XboxParts(saves, install);

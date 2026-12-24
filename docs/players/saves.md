@@ -23,7 +23,9 @@ copies. When it does so depends on the console:
 
 If an Xbox or Xbox 360 game ends in the middle of saving (you pressed **Stop**, it crashed, the power went
 off), RecompArch first gives it up to 2 seconds to finish. If that isn't enough, you get the save from
-before it back. What was there instead is in `save_backups/guard/cut_off`.
+before it back. What was there instead is in `save_backups/guard/cut_off`; only the last two such cases are
+kept (the older one in `cut_off_before`). If the save before can't be put back, for example because another
+program has the file open, your saves stay as they are, and that save is in `save_backups/last_whole_save`.
 
 To go back to one of the five copies:
 
