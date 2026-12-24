@@ -703,9 +703,23 @@ void TestSound(const fs::path& at)
     Check(b.Call(s, 1, Sent({0})) == 0 && b.Call(s, 0, Sent({}, "", 64)) == 0 && !a.sending, "QUIT, and INIT again doesn't restart it");
     ask(s, 5, 9400, 0x81000);
     Check(b.io.Waits(), "a call waits");
+    for (int n = 0; n < 200; n++)
+        ask(s, 0x1a, 0, 0x81004);
+    const bool kept = !b.io.flooded;
+    for (int n = 0; n < 200; n++)
+        ask(s, 0x1a, 0, 0x81004);
+    Check(kept && b.io.flooded, "calls behind it are kept, but not without end");
     b.Send({64, 0, 0x80000003, 0, 0, 0});
     Check(!b.io.Waits() && b.Bind(AUDSRV) == 0 && !a.initialized, "a restart forgets audsrv and the call that waited");
+    Check(!b.io.flooded, "and the flood is over");
     b.io.to_main.clear();
+    // The same module again and again, from the ROM and from the program
+    const uint32_t again = b.Bind(LOADER);
+    int32_t last = 0;
+    int many = 0;
+    for (; many < 2000 && (last = (int32_t)b.Call(again, 0, Sent({0, 0}, many % 2 ? "host:audsrv.irx" : "rom0:LIBSD", 512))) > 0; many++)
+        ;
+    Check(many == 500 && last == -400 && b.Bind(AUDSRV) != 0, "modules without end: " + std::to_string(many) + " " + std::to_string(last));
 }
 } // namespace
 

@@ -952,12 +952,14 @@ void TestLimits()
     const auto run = [&](std::vector<uint32_t> code, std::vector<uint32_t> own, TestMachine& machine, uint64_t most) {
         code.resize((OWN - START) / 4);
         code.insert(code.end(), own.begin(), own.end());
-        std::vector<uint8_t> bytes(code.size() * 4), block(64, 0);
+        std::vector<uint8_t> bytes(code.size() * 4), block(256, 0);
         std::memcpy(bytes.data(), code.data(), bytes.size());
         block[4] = 1, block[20] = 5; // a semaphore that counts to 1; a thread of priority 5
+        const uint32_t search[] = {64, 0, 0x80000009, 0, 1, 2, 9, 0xC1, 0x77}, send[] = {BLOCK + 64, iop::Side::PACKETS, 64, 4}; // a packet for the I/O side, and the order to send it
+        std::memcpy(&block[64], search, sizeof search), std::memcpy(&block[128], send, sizeof send);
         ps2::Segment text, data;
         text.address = START, text.data = bytes, text.memory_size = (uint32_t)bytes.size(), text.executable = true;
-        data.address = BLOCK, data.data = block, data.memory_size = 64;
+        data.address = BLOCK, data.data = block, data.memory_size = (uint32_t)block.size();
         ps2::Program program;
         program.entry = START, program.segments = {text, data};
         return machine.Run(program, nullptr, most);
@@ -986,6 +988,19 @@ void TestLimits()
         TestMachine m;
         Check(run({Lui(A0, BLOCK >> 16), Li(A1, 0xFFFF), Li(V1, 119), SYSCALL, Lui(T0, NOTES >> 16), Sw(V0, 0, T0), Li(V1, 4), SYSCALL}, {}, m, 1000000) && m.Peek32(NOTES) == 0,
               "limits: too many transfers at once are refused: " + m.problem);
+    }
+    {   // SifGetReg for 4096 numbers, from 0x100 on: asking doesn't take the room of those that are set
+        TestMachine m;
+        const std::vector<uint32_t> code = {Li(S0, 0x100), 0x00000025 | S0 << 21 | A0 << 11, Li(V1, 122), SYSCALL, Addiu(S0, S0, 1), Li(T3, 0x1100), 0x14000000 | S0 << 21 | T3 << 16 | 0xFFFA, 0,
+                                            Li(A0, 0x55), Li(A1, 7), Li(V1, 121), SYSCALL, Li(A0, 0x55), Li(V1, 122), SYSCALL, Lui(T0, NOTES >> 16), Sw(V0, 0, T0), Li(A0, 0x56), Li(V1, 122), SYSCALL,
+                                            Lui(T0, NOTES >> 16), Sw(V0, 4, T0), Li(V1, 4), SYSCALL};
+        Check(run(code, {}, m, 1000000) && m.Peek32(NOTES) == 7 && m.Peek32(NOTES + 4) == 0, "limits: registers that are only asked for: " + std::to_string(m.Peek32(NOTES)) + " " + m.problem);
+    }
+    {   // calls to the I/O side from inside a handler, where no answer can come through
+        TestMachine m;
+        const bool ran = run({own_address[0], own_address[1], Li(A0, 2), Li(A2, 0), Li(A3, 0), Li(V1, 16), SYSCALL, Li(V1, 20), SYSCALL, 0x1000FFFF, 0},
+                             {Lui(A0, BLOCK >> 16), Ori(A0, A0, 128), Li(A1, 1), Li(V1, 119), SYSCALL, 0x1000FFFA, 0}, m, 100000000);
+        Check(!ran && m.problem.find("without end") != std::string::npos && m.io.to_main.size() <= 1024, "limits: calls from inside a handler: " + std::to_string(m.io.to_main.size()) + " " + m.problem);
     }
     for (const bool handler : {true, false}) // the pause's handler, or a system call of its own, never comes back: whoever runs the program can still end it
     {
@@ -1310,6 +1325,10 @@ void TestHubRow()
     std::vector<uint8_t> half = Iso({{"SYSTEM.CNF;1", ps2_disc::SystemCnf()}, {"MAIN.ELF;1", elf}});
     half.resize(28 * 2048);
     Check(look(half, cut) && !cut.refuse.empty(), "hub row: a disc that is cut off");
+    ps2_disc::Disc dreamcast(Iso({{"SYSTEM.CNF;1", ps2_disc::SystemCnf()}, {"MAIN.ELF;1", elf}}));
+    dreamcast.medium_ = DiscMedium::GdRom;
+    RomDisc other;
+    Check(!kLibraryConsole_ps2.rom.disc(dreamcast, other), "hub row: a Dreamcast disc isn't ours, whatever is on it");
 #endif
 }
 int ShowModule(const std::string& path)
