@@ -28,6 +28,8 @@ typedef struct PspBaseGame
     int log;              /* 1: PPSSPP's log on standard output */
     int64_t clock;        /* what the console's clock shows at the start, in seconds since 1970 (UTC); 0: the PC's time.
                              Games draw their random numbers from it: a test that compares two runs sets it */
+    const char* key_file; /* the player's PSP key file (keys/psp.key), or NULL / "": saves stay plain. Read again at
+                             every encrypted save and load (families/psp/save_keys.h), never kept */
 } PspBaseGame;
 
 /* 1: running. 0: `error` says why not, in words for the player */
