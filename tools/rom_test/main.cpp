@@ -157,6 +157,7 @@ int main()
     unsetenv("RECOMP_UNFINISHED_CONSOLES");
 #endif
     CHECK(Shown("vb"));
+    CHECK(!Shown("saturn"));   // (hidden without the switch, until its discs can be installed)
     CHECK(PlayStationShown() && Rom_IsFile("Star Catcher (World).psexe") && Rom_IsFile("Sky Quest.gb"));
     CHECK(Shown("snes") && Rom_IsFile("Own Game (World).sfc") && Rom_IsFile("Own Game (World).SMC"));
     CHECK(Shown("nes") && Rom_IsFile("Own Game (World).nes"));
