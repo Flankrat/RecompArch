@@ -389,6 +389,39 @@ static void PlayStation(const fs::path& hub)
         CHECK(Install_Run(n1, to, first, error, true) == InstallResult::Ok && first.note.find("has several discs, and only 1 of them is here (missing: 2)") != std::string::npos);
         fs::remove_all(hub / "games" / "First");
     }
+    // three discs, by their file's names and by their own: whole whichever is picked, also when the middle one comes last
+    for (const bool own : { false, true })
+    {
+        const fs::path at = files / (own ? "3b" : "3a");
+        std::vector<Data> data;
+        std::vector<fs::path> three;
+        for (int n = 1; n <= 3; n++)
+        {
+            const std::string number = std::to_string(n);
+            data.push_back(disc(own ? "LAST_LIGHT_DISC" + number : "SAME", boot, program, (uint8_t)(30 + n)));
+            three.push_back(at / (own ? "last light " + number + ".iso" : "Last Light (Disc " + number + ").iso"));   // (own: the name says no disc)
+        }
+        for (const int n : { 0, 2, 1 })
+        {
+            Put(three[n], data[n]);
+            if (n != 2) continue;
+            // the second isn't there yet: installed, and the player is told which one is missing
+            InstallProgress gap;
+            const fs::path to = hub / "games" / "Gap" / "game" / Install_GameId(three[0]);
+            CHECK(Install_Run(three[0], to, gap, error, true) == InstallResult::Ok && gap.note.find("only 2 of them are here (missing: 2)") != std::string::npos);
+            fs::remove_all(hub / "games" / "Gap");
+        }
+        const std::string id3 = Install_GameId(three[0]);
+        CHECK(!id3.empty() && Install_GameId(three[1]) == id3 && Install_GameId(three[2]) == id3);
+        for (const fs::path& picked : three)
+        {
+            const Installed all = Install(hub, picked);
+            const Data list = Get(all.to / "disc" / "discs.txt");
+            CHECK(all.result == InstallResult::Ok && Release_InstalledId(all.to) == id3 && Get(Rom_MainFile(all.to)) == data[0] && std::count(list.begin(), list.end(), '\n') == 3);
+            for (int n = 0; n < 3; n++) CHECK(Get(all.to / "image" / std::to_string(n + 1) / three[n].filename()) == data[n]);
+            fs::remove_all(all.to.parent_path().parent_path());
+        }
+    }
     // (without brackets it may be part of the title: two games)
     const fs::path t1 = Put(files / "t" / "Sampler Disc 1.iso", disc("SAME", boot, program, 21)), t2 = Put(files / "t" / "Sampler Disc 2.iso", disc("SAME", boot, program, 22));
     CHECK(!Install_GameId(t1).empty() && !Install_GameId(t2).empty() && Install_GameId(t1) != Install_GameId(t2));
