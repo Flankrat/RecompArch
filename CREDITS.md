@@ -721,8 +721,7 @@ compared with MesenCE, and with [SingleStepTests/v20](https://github.com/SingleS
 
 ### NEC V810 (in development, `tools/v810/`, `runtime/v810/`)
 
-The V810 front end (the Virtual Boy's processor) is written for RecompArch; no emulator code is in it. Not in a release
-yet: only `recomparch_v810_test` uses it. What an instruction does follows the *Virtual Boy Sacred Tech Scroll* by Guy
+The V810 front end (the Virtual Boy's processor) is written for RecompArch; no emulator code is in it. What an instruction does follows the *Virtual Boy Sacred Tech Scroll* by Guy
 Perfect. Three things it leaves open were settled by reading two emulators, and the comments name the places: how a float
 result of zero sets the flags and where a bit search stops
 ([Beetle VB](https://github.com/libretro/beetle-vb-libretro), that is Mednafen's Virtual Boy with David Tucker's V810,
@@ -737,7 +736,9 @@ came before, system registers and floats, and when HALT takes effect) follow Bee
 
 [Beetle VB](https://github.com/libretro/beetle-vb-libretro) (commit 3d8052c), libretro's version of the Virtual Boy in
 [Mednafen](https://mednafen.github.io/) by the Mednafen Team, is the reference for the Virtual Boy, as Dolphin is for
-GameCube/Wii. Not in a release yet: only `recomparch_v810_test` uses it. The files below keep its licence header
+GameCube/Wii. The hub plays Virtual Boy games through `runtime/retro_vb/vb_family.cpp` (RecompArch's own, on the family kit of
+`runtime/retro/`); the console is hidden until it is finished (`RECOMP_UNFINISHED_CONSOLES=1` shows it). A package names both projects in
+`licenses/Beetle-VB.txt`, with the LGPL's text beside it (`blip_buf-LICENSE.txt`). The files below keep Beetle VB's licence header
 (GPL-2.0-or-later, used here under GPL-3.0-or-later), and each lists its changes.
 
 | RecompArch (`runtime/retro_vb/`) | From Beetle VB | How |

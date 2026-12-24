@@ -153,6 +153,7 @@ int main()
 #else
     unsetenv("RECOMP_UNFINISHED_CONSOLES");
 #endif
+    CHECK(!Shown("vb") && !Rom_IsFile("Own Game (World).vb"));
     CHECK(!PlayStationShown() && !Rom_IsFile("Star Catcher (World).psexe") && Rom_IsFile("Sky Quest.gb"));
     CHECK(Shown("snes") && Rom_IsFile("Own Game (World).sfc") && Rom_IsFile("Own Game (World).SMC"));
     CHECK(Shown("nes") && Rom_IsFile("Own Game (World).nes"));
@@ -167,7 +168,7 @@ int main()
     CHECK(PlayStationShown() && Rom_IsFile("Star Catcher (World).psexe") && Rom_IsFile("Star Catcher (World).nds"));
     CHECK(Shown("snes") && Rom_IsFile("Own Game (World).sfc") && Rom_IsFile("Own Game (World).SMC"));
     CHECK(Shown("nes") && Rom_IsFile("Own Game (World).nes"));
-    CHECK(Rom_Endings() == WithLibraries({ "gb", "gbc", "gba", "nes", "sfc", "smc", "md", "gen", "bin", "psexe", "ps-exe", "nds" }, true));
+    CHECK(Rom_Endings() == WithLibraries({ "gb", "gbc", "gba", "nes", "sfc", "smc", "md", "gen", "bin", "vb", "psexe", "ps-exe", "nds" }, true));
     EveryConsole();
     fs::remove_all(hub, ec);
     fs::create_directories(hub / "files", ec);
@@ -239,6 +240,20 @@ int main()
     CHECK(!Rom_Read(Put(hub / "files" / "chip.sfc", snes), rom, error) && error.find("extra chip") != std::string::npos);
     CHECK(!Rom_Read(Put(hub / "files" / "none.sfc", std::vector<uint8_t>(0x8000, 7)), rom, error) && error.find("SNES game") != std::string::npos);
     CHECK(!Rom_Read(Put(hub / "files" / "empty.sfc", {}), rom, error));
+
+    // ---- the Virtual Boy: a power of two in size, with a jump where the processor starts; Visual Basic's files are none
+    std::vector<uint8_t> cart(0x10000, 0xFF);
+    std::memcpy(&cart[0x10000 - 544], "OWN VB GAME         ", 20);
+    std::memcpy(&cart[0x10000 - 16], "\x40\xBD\x00\x07\x0A\x18", 6);   // MOVHI 0700h to r10, JMP [r10]
+    CHECK(Rom_IsFile(Put(hub / "files" / "Own Game (World).vb", cart)) && Rom_Read(hub / "files" / "Own Game (World).vb", rom, error));
+    CHECK(rom.title == "Own Game" && !std::strcmp(rom.console->console, "vb") && !std::strcmp(rom.console->core, "core_vb"));
+    CHECK(rom.id.size() == 10 && rom.id.compare(0, 2, "VB") == 0 && Rom_IsId(rom.id) && !std::strcmp(RomConsole_OfId(rom.id)->console, "vb"));
+    cart[0x10000 - 12] = cart[0x10000 - 11] = 0xFF;      // without the jump
+    CHECK(!Rom_Read(Put(hub / "files" / "jumpless.vb", cart), rom, error) && error.find("Virtual Boy game") != std::string::npos);
+    CHECK(!Rom_Read(Put(hub / "files" / "empty.vb", {}), rom, error));
+    std::vector<uint8_t> basic;
+    while (basic.size() < 4096) basic.push_back((uint8_t)"Private Sub Form_Load()\r\nEnd Sub\r\n"[basic.size() % 34]);
+    CHECK(!Rom_IsFile(Put(hub / "files" / "Form1.vb", basic)) && !Rom_Read(hub / "files" / "Form1.vb", rom, error));
 
     // ---- the Genesis: files with other files' endings, and what has the console's name but is no game
     CHECK(Rom_IsFile(Put(hub / "files" / "Own Game (World).bin", GenesisFile("OWN GAME", "GM 00000000-00"))));

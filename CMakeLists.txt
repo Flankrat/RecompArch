@@ -113,6 +113,7 @@ if(GAME_COUNT GREATER 1 AND NOT ANDROID)
     set(APP_HAS_nes true)
     set(APP_HAS_snes true)
     set(APP_HAS_md true)
+    set(APP_HAS_vb true)
     set(APP_HAS_ps1 true)
     set(APP_HAS_nds true)
 else()
@@ -121,6 +122,7 @@ else()
     set(APP_HAS_nes false)
     set(APP_HAS_snes false)
     set(APP_HAS_md false)
+    set(APP_HAS_vb false)
     set(APP_HAS_ps1 false)
     set(APP_HAS_nds false)
 endif()
@@ -2115,7 +2117,7 @@ endif()
 # shared sources plus one platform's code
 # from runtime/platform/ (picked below)
 file(GLOB_RECURSE RUNTIME_SOURCES CONFIGURE_DEPENDS runtime/*.cpp)
-# (runtime/retro_vb: the Virtual Boy, in preparation. Only recomparch_v810_test uses it, with a file that test makes)
+# (runtime/retro_vb: the Virtual Boy, a library of its own: cmake/vb.cmake)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/retro_vb/")
 # (consoles in preparation: only the tests use these files today. A folder that isn't there yet does no harm.
 # A console that gets a library of its own stays in this list: its own .cmake file names its files, and
@@ -2283,7 +2285,8 @@ endif()
 if(NOT ANDROID)
     include(cmake/beetle-psx.cmake)
     include(cmake/gba.cmake)
-    target_link_libraries(RecompArch PRIVATE recomp_gameboy recomp_gba recomp_nes recomp_snes recomp_genesis recomp_ps1)
+    include(cmake/vb.cmake)
+    target_link_libraries(RecompArch PRIVATE recomp_gameboy recomp_gba recomp_nes recomp_snes recomp_genesis recomp_vb recomp_ps1)
     # the Nintendo DS (runtime/nds, cmake/nds.cmake); a game's compiled code is a library of its own
     # (tools/build_rom_code.py core_nds), without one it plays interpreted. (The tests above may have made recomp_nds already)
     if(NOT TARGET recomp_nds)
@@ -2497,6 +2500,14 @@ endif()
 if(RECOMP_BLASTEM_LICENSE AND NOT ANDROID)
     add_custom_command(TARGET RecompArch POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_BLASTEM_LICENSE} ${RECOMP_OUT_DIR}/licenses/BlastEm-COPYING.txt
+        VERBATIM)
+endif()
+# The Virtual Boy's: whose files it is made from (Beetle VB, GPL-2.0-or-later; Blip_Buffer, LGPL-2.1), and the LGPL's text
+if(NOT ANDROID)
+    add_custom_command(TARGET RecompArch POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${RECOMP_OUT_DIR}/licenses
+        COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/data/licenses/Beetle-VB.txt ${RECOMP_OUT_DIR}/licenses/
+        COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/runtime/nds/melonds/blip-buf/license.txt ${RECOMP_OUT_DIR}/licenses/blip_buf-LICENSE.txt
         VERBATIM)
 endif()
 # Beetle PSX's (GPL-2.0) and that of libretro's helpers in it (MIT), likewise (cmake/beetle-psx.cmake)

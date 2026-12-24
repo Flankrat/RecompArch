@@ -553,7 +553,7 @@ void XboxSection()
             if (!std::strcmp(c->console, id)) return built;
         return false;
     };
-    static const bool playStation = shown("ps1", AppInfo::kHasPlayStation), nes = shown("nes", AppInfo::kHasNes),
+    static const bool playStation = shown("ps1", AppInfo::kHasPlayStation), virtualBoy = shown("vb", AppInfo::kHasVirtualBoy), nes = shown("nes", AppInfo::kHasNes),
                       nds = shown("nds", AppInfo::kHasNds), snes = shown("snes", AppInfo::kHasSnes);
     // (and the consoles whose family is a library beside the program: install/library_consoles.h)
     static const std::vector<std::string> library = [] {
@@ -565,7 +565,7 @@ void XboxSection()
     static const bool any = [] {
         for (size_t i = 0; i < kGameCount; i++)
             if (Game_IsExternal(kGames[i])) return true;
-        return AppInfo::kHasGameBoy || AppInfo::kHasGba || AppInfo::kHasGenesis || playStation || nes || snes || nds || !library.empty();
+        return AppInfo::kHasGameBoy || AppInfo::kHasGba || AppInfo::kHasGenesis || virtualBoy || playStation || nes || snes || nds || !library.empty();
     }();
     if (!any) return;
     // the heading names the small consoles that are shown: "Xbox 360, Xbox, Game Boy, NES, Genesis and PlayStation games"
@@ -576,6 +576,7 @@ void XboxSection()
         if (nes) names.push_back("NES");
         if (snes) names.push_back("SNES");
         if (AppInfo::kHasGenesis) names.push_back("Genesis");
+        if (virtualBoy) names.push_back("Virtual Boy");
         if (playStation) names.push_back("PlayStation");
         if (nds) names.push_back("Nintendo DS");
         names.insert(names.end(), library.begin(), library.end());

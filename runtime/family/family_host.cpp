@@ -17,6 +17,7 @@
 #include "retro_mesen/nes_family.h"
 #include "retro_mesen/snes_family.h"
 #include "retro_sega/md_family.h"
+#include "retro_vb/vb_family.h"
 #include "ps1/ps1_family.h"
 #include "nds/nds_family.h"
 #endif
@@ -577,6 +578,7 @@ const RaFamily* const* FamilyHost_List(size_t& count)
         Nes_Family(RA_FAMILY_ABI),
         Snes_Family(RA_FAMILY_ABI),
         Md_Family(RA_FAMILY_ABI),
+        Vb_Family(RA_FAMILY_ABI),
         Ps1_Family(RA_FAMILY_ABI),
         Nds_Family(RA_FAMILY_ABI),
 #endif

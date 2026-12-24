@@ -323,6 +323,8 @@ jobs:
 
       - name: recomparch_v810_test
         run: out/recomparch_v810_test
+      - name: recomparch_vb_family_test
+        run: out/recomparch_vb_family_test
 
       - name: recomparch_m68k_test
         run: out/recomparch_m68k_test

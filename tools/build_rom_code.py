@@ -73,6 +73,16 @@ def genesis(rom, out_dir, missed):
     return files
 
 
+def virtual_boy(rom, out_dir, missed):
+    from vb import recompile
+    try:
+        files, found = recompile.library(rom, 'game', out_dir, missed)
+    except ValueError as e:
+        raise OSError(str(e))
+    print(found, flush=True)
+    return files
+
+
 def playstation(rom, out_dir, missed):
     # (code that is never found is interpreted; a list of what was missed is not kept yet)
     from mips import emit, flow, isa
@@ -160,6 +170,15 @@ CORES = {
                   *(f'tools/{cpu}/{name}.py' for cpu in ('m68k', 'z80') for name in ('isa', 'flow', 'semantics', 'emit_blocks')),
                   *(f'runtime/{cpu}/{cpu}_{name}.h' for cpu in ('m68k', 'z80') for name in ('state', 'ops', 'blocks')),
                   *(f'runtime/retro_sega/sega_{name}.h' for name in ('cpu', 'game', 'library', 'm68k_bus', 'z80_bus'))),
+    },
+    'core_vb': {
+        'recompile': virtual_boy,
+        'header': 'retro_vb/vb_game.h',
+        'export': 'const VbGame* recomp_vb_game(uint32_t abi) { return vb_game(abi); }',
+        'declare': 'const VbGame* vb_game(uint32_t abi);',
+        'files': ('tools/vb/recompile.py', *(f'tools/v810/{n}.py' for n in ('isa', 'flow', 'semantics', 'emit_blocks')),
+                  *(f'runtime/v810/v810_{n}.h' for n in ('state', 'ops', 'blocks')),
+                  *(f'runtime/retro_vb/vb_{n}.h' for n in ('bus', 'game', 'library'))),
     },
     'core_ps1': {
         'recompile': playstation,
