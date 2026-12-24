@@ -652,7 +652,7 @@ and clock follows MesenCE's `Gsu.cpp` and `Gsu.Instructions.cpp`, against which 
 `runtime/snes/smooth4.c` and `runtime/snes/snes_boot.c`, written for RecompArch. When the 65816 goes on after WAI follows bsnes and MesenCE. So do the pointers
 of its (d,X) in emulation, and the read its two-cycle instructions make before an interrupt.
 
-### The NES as a whole (in development, `runtime/retro_mesen/`)
+### The NES as a whole (`runtime/retro_mesen/`)
 
 The NES (`nes_machine.h`) runs on the picture chip, sound chip and cartridge boards of [MesenCE](https://github.com/nesdev-org/MesenCE)
 (b21adf2, GPL-3.0-or-later, Copyright (C) 2014-2026 Sour, 2026 contributors): the build downloads the files listed in
@@ -663,8 +663,7 @@ and `nes_left_out.h` give MesenCE's names to parts written for RecompArch. The c
 heights ([NESdev wiki](https://www.nesdev.org/wiki/NTSC_video)). MesenCE's processor and palettes aren't used, and its files with data out of a
 console or a cartridge's chip are never downloaded.
 
-The hub plays NES games through `runtime/retro_mesen/nes_family.cpp` (RecompArch's own, on the family kit of `runtime/retro/`); it
-is hidden until a game has been played through the hub itself (`RECOMP_UNFINISHED_CONSOLES=1` shows it). Next to the program,
+The hub plays NES games through `runtime/retro_mesen/nes_family.cpp` (RecompArch's own, on the family kit of `runtime/retro/`). Next to the program,
 `licenses/` holds MesenCE's licence (`MesenCE-LICENSE.txt`, fetched with its files) and where its source is (`MesenCE-SOURCE.txt`),
 blip_buf's (`blip_buf-LICENSE.txt`, LGPL-2.1: the same library and text as melonDS's `blip-buf/license.txt`) and magic_enum's notice
 (`magic_enum-LICENSE.txt`, kept in `data/licenses/`). miniz is public domain and needs none.
@@ -700,7 +699,7 @@ text comes with the program in `licenses/`. The test programs were written for R
 | `runtime/retro_sega/sega_left_out.c`, `left_out/` | the headers of its Sega CD, 32X, Pico, Copera and other parts | empty stand-ins for functions this build leaves out |
 | `tools/sega_test/expected.inc` | run, not copied | the numbers the test program gets on BlastEm with its own processors |
 
-### MOS 6502 and NES cartridges (in development, `tools/m6502/`, `runtime/m6502/`, `tools/nes/`, `runtime/nes/`)
+### MOS 6502 and NES cartridges (`tools/m6502/`, `runtime/m6502/`, `tools/nes/`, `runtime/nes/`)
 
 Written for RecompArch like the 68000 and the Z80, without code from an emulator; only `recomparch_m6502_test` and
 `recomparch_nes_test` use it yet. What the instructions do follows MOS's programming manual; the order of the bus accesses,
