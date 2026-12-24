@@ -45,7 +45,6 @@ enum class Type : u8
   Trap,
   Unknown
 };
-Type NormalizeSkylanderType(Type type);
 enum class Element
 {
   Magic = 1,

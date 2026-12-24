@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The figures on the emulated portal and base (figures.h), as Dolphin's SkylanderPortalWindow
-// (LoadSkyfilePath, ClearSlot, CreateSkyfile) and InfinityBaseWindow (LoadFigurePath,
-// ClearFigure, CreateFigureDialog) do it (DolphinQt, GPL-2.0-or-later).
+// (LoadSkyfilePath, ClearSlot) and InfinityBaseWindow (LoadFigurePath, ClearFigure) do it
+// (DolphinQt, GPL-2.0-or-later).
 #include "figures.h"
 #include "usb_compat.h"
 #include "emulated/skylander.h"
@@ -9,7 +9,6 @@
 #include "emulated/infinity.h"
 #include "../../platform/platform.h"
 
-#include <algorithm>
 #include <array>
 #include <format>
 #include <mutex>
@@ -42,6 +41,13 @@ void Report(const char* kind, int slot, const std::string& text)
         if (kind[0] == 'i' && slot >= 0 && slot < (int)s_infShown.size()) s_infShown[slot] = text;
     }
     Platform_ParentSend(std::format("@@hub figure {} {} {}", kind, slot, text));
+}
+
+// A figure file's name, for the slot it is on. ("-" and a leading "!" mean something else in a report)
+std::string FileName(const std::string& path)
+{
+    const std::string name = U8(fs::path(std::u8string(path.begin(), path.end())).filename());
+    return name == "-" || name[0] == '!' ? "\"" + name + "\"" : name;
 }
 
 std::string SkylanderName(uint16_t id, uint16_t var)
@@ -110,9 +116,13 @@ void LoadInfinity(int pos, const std::string& path)
     }
     auto& base = Core::System::GetInstance().GetInfinityBase();
     base.RemoveFigure((FigureUIPosition)pos);
-    const std::string name = base.LoadFigure(data, std::move(file), (FigureUIPosition)pos);
-    LOG_INFO("Infinity base: {} put on (position {})", name, pos);
-    Report("infinity", pos, name);
+    if (!base.LoadFigure(data, std::move(file), (FigureUIPosition)pos))
+    {
+        Report("infinity", pos, "!the base couldn't take it");
+        return;
+    }
+    LOG_INFO("Infinity base: a figure put on (position {})", pos);   // (not the file's name: it may say anything)
+    Report("infinity", pos, FileName(path));
 }
 }   // namespace
 
@@ -161,26 +171,11 @@ bool Figures_Command(const std::string& cmd)
     return false;
 }
 
-const std::vector<SkylanderInfo>& Figures_Skylanders()
+std::string Figures_ForLog(const std::string& cmd)
 {
-    static const std::vector<SkylanderInfo> list = [] {
-        std::vector<SkylanderInfo> v;
-        for (const auto& [ids, data] : list_skylanders) v.push_back({ data.name, ids.first, ids.second });
-        std::sort(v.begin(), v.end(), [](const SkylanderInfo& a, const SkylanderInfo& b) { return a.name < b.name; });
-        return v;
-    }();
-    return list;
-}
-
-const std::vector<InfinityInfo>& Figures_Infinity()
-{
-    static const std::vector<InfinityInfo> list = [] {
-        std::vector<InfinityInfo> v;
-        for (const auto& [name, number] : InfinityBase::GetFigureList()) v.push_back({ name, number });
-        std::sort(v.begin(), v.end(), [](const InfinityInfo& a, const InfinityInfo& b) { return a.name < b.name; });
-        return v;
-    }();
-    return list;
+    for (const char* verb : { "skylander-load ", "infinity-load " })
+        if (cmd.rfind(verb, 0) == 0) return cmd.substr(0, cmd.find(' ', std::string(verb).size())) + " <file>";
+    return cmd;
 }
 
 std::vector<std::string> Figures_Shown(bool skylander)
@@ -192,29 +187,3 @@ std::vector<std::string> Figures_Shown(bool skylander)
 
 fs::path Figures_SkylanderFolder() { return Platform_UserDir() / "skylanders"; }
 fs::path Figures_InfinityFolder() { return Platform_UserDir() / "infinity"; }
-
-bool Figures_CreateSkylander(const fs::path& file, uint16_t id, uint16_t var, std::string& why)
-{
-    std::error_code ec;
-    fs::create_directories(file.parent_path(), ec);
-    SkylanderFigure figure(U8(file));
-    if (!figure.Create(id, var))
-    {
-        why = "couldn't make " + U8(file) + " (the figure may already be on the portal)";
-        return false;
-    }
-    figure.Close();
-    return true;
-}
-
-bool Figures_CreateInfinity(const fs::path& file, uint32_t number, std::string& why)
-{
-    std::error_code ec;
-    fs::create_directories(file.parent_path(), ec);
-    if (!Core::System::GetInstance().GetInfinityBase().CreateFigure(U8(file), number))
-    {
-        why = "couldn't make " + U8(file);
-        return false;
-    }
-    return true;
-}

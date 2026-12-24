@@ -150,7 +150,7 @@ void ReloadConfig()
 // one hub command (the hub's pipe, or the Android app's game menu)
 void Command(const std::string& cmd)
 {
-    LOG_INFO("hub: {}", cmd);
+    LOG_INFO("hub: {}", Figures_ForLog(cmd));
     // pause, resume, stop and reload-config go to the console family playing the game
     // (family/family_core.h; GameCube/Wii's holds its game thread as before)
     if (cmd == "pause") Family_Pause(true);
