@@ -456,9 +456,9 @@ static void UnfinishedConsoles(const char* v)
 
 static void ConsoleTableOnce(bool unfinishedShown)
 {
-    // (the NES, the PlayStation and the DS are unfinished: in the table only with the switch, as in the hub)
+    // (the PlayStation and the DS are unfinished: in the table only with the switch, as in the hub)
     const bool built[] = { AppInfo::kHasGameCube, AppInfo::kHasWii, AppInfo::kHasXbox360, AppInfo::kHasXbox, AppInfo::kHasGameBoy, AppInfo::kHasGameBoy,
-                           AppInfo::kHasNes && unfinishedShown, AppInfo::kHasGenesis, AppInfo::kHasPlayStation && unfinishedShown,
+                           AppInfo::kHasNes, AppInfo::kHasGenesis, AppInfo::kHasPlayStation && unfinishedShown,
                            AppInfo::kHasNds && unfinishedShown };
     const char* const ids[] = { "gc", "wii", "x360", "xbox", "gb", "gbc", "nes", "md", "ps1", "nds" };
     const char* const names[] = { "GameCube", "Wii", "Xbox 360", "Xbox", "Game Boy", "Game Boy Color", "NES", "Genesis", "PlayStation", "Nintendo DS" };
