@@ -979,6 +979,21 @@ static void CheckMoreDrawing()
         s.Draw();
         CHECK(colour(s, 4, 4) == (equal ? 0xFF0000u : 0x0000FFu));
     }
+    for (const uint32_t mode : {4u, 6u})            // two surfaces of other shapes at one depth: "greater" keeps the first in every dot, "greater
+    {                                               // or equal" takes the second in every dot
+        Scene s;
+        const float at[2][3][2] = {{{0, 0}, {0, 64}, {64, 0}}, {{-3, -7}, {-3, 91}, {97, -7}}};
+        for (int k = 0; k < 2; k++)
+        {
+            Send(s.m, {0x80000000, mode << 29, SOLID, 0, 0, 0, 0, 0});
+            for (int i = 0; i < 3; i++) Send(s.m, {i == 2 ? 0xF0000000u : 0xE0000000u, F(at[k][i][0]), F(at[k][i][1]), F(0.0123f), 0, 0, k ? 0xFF0000FF : 0xFFFF0000, 0});
+        }
+        s.Draw();
+        int other = 0;
+        for (int y = 0; y < 30; y++)
+            for (int x = 0; x < 30; x++) other += colour(s, x, y) != (mode == 4 ? 0xFF0000u : 0x0000FFu);
+        CHECK(other == 0);
+    }
     for (const uint32_t keep : {0u, 1u << 26})      // a near surface that doesn't write its depth doesn't hide a later, farther one
     {
         Scene s;

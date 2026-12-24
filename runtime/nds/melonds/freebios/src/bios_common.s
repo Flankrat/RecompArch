@@ -1,3 +1,6 @@
+#  Modified for RecompArch (Dec 2026): swi_divide gives the remainder the sign of the numerator, and ends for a numerator of
+#  -2147483648 too.
+#
 #  Custom NDS ARM7/ARM9 BIOS replacement
 #  Copyright (c) 2013, Gilead Kutnick
 #  All rights reserved.
@@ -381,7 +384,7 @@ swi_sound_bias:
 #define numerator_signed    r12
 #define denominator_signed  r3
 
-#define sign_flip           r12
+#define signs               r12
 
 #define result              r0
 #define remainder           r1
@@ -396,17 +399,18 @@ swi_divide:
   ands denominator_signed, denominator, #0x80000000
   rsbmi denominator, denominator, #0
 
-  // Gets set if sign(numerator) != sign(denominator)
-  eor sign_flip, numerator_signed, denominator_signed
+  // Bit 31: the numerator is negative, bit 30: the denominator is
+  orr signs, numerator_signed, denominator_signed, lsr #1
 
   mov accumulator, #0
   mov current_bit, #1
 
   // This moves out the current bit to the MSB of the denominator,
   // and aligns the denominator up to the same bit-length as the
-  // numerator
+  // numerator (as long as twice the denominator still fits into it: compared with half
+  // the numerator, so that nothing is moved out at the top)
  0:
-  cmp denominator, numerator
+  cmp denominator, numerator, lsr #1
   movls denominator, denominator, lsl #1
   movls current_bit, current_bit, lsl #1
   bls 0b
@@ -424,7 +428,11 @@ swi_divide:
   mov result_abs, accumulator
   mov result, accumulator
 
-  tst sign_flip, #0x80000000
+  // C: the numerator was negative, N: the denominator was. The remainder has the
+  // numerator's sign; two negative numbers turn the result round twice
+  movs signs, signs, lsl #1
+  rsbcs remainder, remainder, #0
+  rsbcs result, result, #0
   rsbmi result, result, #0
 
   b swi_complete
