@@ -25,6 +25,8 @@ SECTIONS
         ids_cellSysmodule = .; *(.ps3.ids.cellSysmodule) count_cellSysmodule = ABSOLUTE((. - ids_cellSysmodule) / 4);
         ids_cellGcmSys = .; *(.ps3.ids.cellGcmSys) count_cellGcmSys = ABSOLUTE((. - ids_cellGcmSys) / 4);
         ids_sys_net = .; *(.ps3.ids.sys_net) count_sys_net = ABSOLUTE((. - ids_sys_net) / 4);
+        ids_cellGame = .; *(.ps3.ids.cellGame) count_cellGame = ABSOLUTE((. - ids_cellGame) / 4);
+        ids_cellGameExec = .; *(.ps3.ids.cellGameExec) count_cellGameExec = ABSOLUTE((. - ids_cellGameExec) / 4);
     } :code
     .ps3.wishes : { ps3_wishes = .; KEEP(*(.ps3.wishes)) ps3_wishes_end = .; } :code
     .ps3.process : { KEEP(*(.ps3.process)) } :code :process
@@ -45,6 +47,8 @@ SECTIONS
         slots_cellSysmodule = .; *(.ps3.slots.cellSysmodule)
         slots_cellGcmSys = .; *(.ps3.slots.cellGcmSys)
         slots_sys_net = .; *(.ps3.slots.sys_net)
+        slots_cellGame = .; *(.ps3.slots.cellGame)
+        slots_cellGameExec = .; *(.ps3.slots.cellGameExec)
     } :data
     .bss : { *(.bss .bss.* COMMON) } :data
     /DISCARD/ : { *(.eh_frame .comment .note.* .gnu.*) }

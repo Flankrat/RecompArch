@@ -34,9 +34,11 @@ static inline void v30_tick(V30* c)
     if (c->q_wait < V30_WAITS(c, addr))
         return;
     c->q_wait = 0;
+    c->q_data[c->q_ip & 15] = (uint8_t)V30_FETCH(c, addr); /* the byte as it is now: a later write doesn't change it */
     c->q_ip++;
     if (++c->q_size < 16 && (c->q_ip & 1) && V30_WORD_BUS(c, addr)) /* an even address: two bytes at once */
     {
+        c->q_data[c->q_ip & 15] = (uint8_t)V30_FETCH(c, addr + 1); /* addr is even here: addr + 1 stays below 100000 */
         c->q_ip++;
         c->q_size++;
     }
@@ -61,7 +63,10 @@ static inline void v30_flush(V30* c) /* after every jump: what was fetched is of
     c->q_ip = c->ip;
     c->q_size = c->q_wait = 0;
 }
-static inline void v30_refetch(V30* c) /* a repeated instruction puts its own byte back in front */
+/* A repeated instruction puts its own byte back in front. A full queue drops its last byte for it, and that byte's
+ * place is the one the opcode goes into. The queue always ends at q_ip and starts at the instruction's place, so that
+ * place is q_ip - q_size (recompiled code doesn't keep c->ip up to date in the middle of a block). */
+static inline void v30_refetch(V30* c, uint32_t op)
 {
     if (c->q_size >= 16)
     {
@@ -69,6 +74,7 @@ static inline void v30_refetch(V30* c) /* a repeated instruction puts its own by
         c->q_size--;
     }
     c->q_size++;
+    c->q_data[(uint16_t)(c->q_ip - c->q_size) & 15] = (uint8_t)op;
 }
 /* Where the program is read: at ip in the segment of the last jump. MOV CS, x changes CS for data and for what a
  * call saves, but the chip goes on fetching where it was until the next jump. */
@@ -76,15 +82,15 @@ static inline uint32_t v30_code_addr(const V30* c)
 {
     return (((uint32_t)c->q_cs << 4) + c->ip) & 0xFFFFFu;
 }
-/* The interpreter's program bytes. They are read when they are used, not when they were fetched ahead: a program
- * that changes the next 16 bytes of itself would see a difference. */
+/* The interpreter's program bytes: out of the queue, as they were when they were fetched (MesenCE's
+ * WsCpuPrefetch::Read). A program that changes its own next bytes runs the old ones if they were fetched already. */
 static inline uint32_t v30_code8(V30* c)
 {
     uint32_t v;
     v30_took(c, 1);
-    v = V30_FETCH(c, v30_code_addr(c));
+    v = c->q_data[c->ip & 15];
     c->ip++;
-    return v & 0xFF;
+    return v;
 }
 static inline uint32_t v30_code16(V30* c)
 {
@@ -581,7 +587,10 @@ static inline int v30_string(V30* c, int what, uint32_t seg, uint32_t rep, int b
         return 0;
     if ((what == V30_CMPS || what == V30_SCAS) && c->zf != (rep == 2))
         return 0;
-    v30_refetch(c);
+    {
+        static const uint8_t opcode[7] = {0xA4, 0xAA, 0xAC, 0xA6, 0xAE, 0x6C, 0x6E}; /* MOVS STOS LODS CMPS SCAS INS OUTS, 8 bits */
+        v30_refetch(c, opcode[what] | (bits == 16));
+    }
     c->repeating = 1;
     return 1;
 }
