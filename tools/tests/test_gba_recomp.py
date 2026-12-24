@@ -10,6 +10,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 TOOLS = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 sys.path.insert(0, TOOLS)
@@ -79,6 +80,35 @@ class LargeCartridgeTest(unittest.TestCase):
         self.assertEqual(gba_recomp._pointed_to(bytes(rom)), set())
         a, t = self.found(rom)
         self.assertEqual((a, t), ({0, 4, 0x100, 0x104}, set()))
+
+    def rounds(self, rom):
+        """How often the finder is asked, and what is found"""
+        asked, real = [], gba_recomp.flow.discover
+
+        def counted(image, *a, **k):
+            asked.append(sum(len(s.data) for s in image.segments))
+            return real(image, *a, **k)
+        with mock.patch.object(gba_recomp.flow, 'discover', counted):
+            return asked, self.found(rom)
+
+    def test_a_jump_into_megabytes_of_zeros(self):
+        rom = self.rom() + bytes(0x200000)
+        rom[0x100:0x104] = arm(0xEA000000 | (0x200000 - 0x108) // 4)        # b 0x200000 (a zero is an instruction, too)
+        asked, (a, _) = self.rounds(rom)
+        self.assertLessEqual({0, 4, 0x100}, a)
+        self.assertLess(len(asked), 4)
+        self.assertLessEqual(max(asked), 8 * gba_recomp.AROUND)
+        asked, _ = self.rounds(bytearray(0x400000))
+        self.assertLess(len(asked), 4)
+
+    def test_a_long_chain_of_far_calls_ends(self):
+        rom, step = self.rom() + bytes(0x200000), 0x18000
+        for at in range(0x100, 0x3E0000, step):
+            rom[at:at + 8] = arm(0xEB000000 | (step - 8) // 4, 0xE12FFF1E)      # bl to the next one; bx lr
+        with mock.patch.object(gba_recomp, 'MOST_ROUNDS', 4):
+            asked, (a, _) = self.rounds(rom)
+        self.assertLessEqual({0x100 + step * i for i in range(4)}, a)
+        self.assertLessEqual(len(asked), 8)
 
 
 class CodeTest(unittest.TestCase):

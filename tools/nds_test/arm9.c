@@ -138,6 +138,18 @@ void program(void) { done(0); for (;;) {} }
 #elif TEST == 8
 /* Saving: the second processor reads the cartridge's save memory, changes it and reads it again */
 void program(void) { while (SHARED[7] != 0x38) {} OUT[2] = SHARED[8]; OUT[3] = SHARED[9]; done(2); for (;;) {} }
+#elif TEST == 9
+/* Dividing: both processors ask their system files */
+__attribute__((target("arm"), noinline)) static u32 divide(int a, int b)
+{ register int q asm("r0") = a; register int r asm("r1") = b; asm volatile("swi 0x090000" : "+r"(q), "+r"(r) :: "r2", "r3", "r12", "lr", "cc", "memory"); return q * 31 + r; }
+static u32 divisions(void)
+{
+    u32 s = 0;
+    for (int i = 0; i < 400; i++) s = (s << 5 | s >> 27) ^ divide((i & 1 ? -1 : 1) * (0x1F400000 >> i % 23) + i, (i & 2 ? -1 : 1) * (0xA000 >> i % 13));
+    for (int i = 0; i < 32; i++) s = (s << 5 | s >> 27) ^ divide(-0x7FFFFFFF - 1, (int)(1u << i)) ^ divide(-0x7FFFFFFF - 1, -(int)(1u << i % 31));   /* (the last: by itself) */
+    return s;
+}
+void program(void) { OUT[3] = divisions(); while (SHARED[7] != 0x39) {} OUT[2] = SHARED[8]; done(2); for (;;) {} }
 #endif
 
 #ifndef HOST

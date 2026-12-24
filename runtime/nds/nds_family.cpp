@@ -6,6 +6,7 @@
 // on its way), it lays them out itself and this file hands them over separately.
 #include "nds_family.h"
 #include "nds_console.h"
+#include "nds_file.h"
 #include "nds_game_library.h"
 #include "nds_platform.h"
 #include "nds_save.h"
@@ -57,6 +58,23 @@ bool ReadFile(const fs::path& p, std::vector<uint8_t>& data)
     data.resize((size_t)size);
     std::ifstream f(p, std::ios::binary);
     f.read((char*)data.data(), (std::streamsize)size);   // (read() turns an error of the system into f.bad())
+    return f.good() && (uint64_t)f.gcount() == size;
+}
+// The game's file, straight into the memory the console keeps it in. False: it can't be read, or why says what it is
+bool ReadGame(const fs::path& p, NdsFileData& data, std::string& why)
+{
+    std::error_code ec;
+    if (!fs::is_regular_file(p, ec)) return false;
+    const auto size = fs::file_size(p, ec);
+    if (ec || size == 0) return false;
+    if (size > nds_file::kLargest)
+    {
+        why = "This file is larger than any Nintendo DS game (512 MB).";
+        return false;
+    }
+    data = NdsFileData::Make((size_t)size);
+    std::ifstream f(p, std::ios::binary);
+    f.read((char*)data.bytes.get(), (std::streamsize)size);
     return f.good() && (uint64_t)f.gcount() == size;
 }
 // Written beside it first, so a crash or a full disk never leaves half a save. A link stays one: the
@@ -215,7 +233,7 @@ struct Game
             const std::string name = ToUtf8(copy.filename());
             Log(RA_LOG_WARN, "the kind of save memory isn't certain and the game saves over what it saved before: that is kept as " + name);
             Notice("RecompArch isn't certain which save memory this game has. If the game didn't find its save this time: what it had saved is kept as " + name +
-                   ". To go back to it, close the game, remove " + ToUtf8(saveFile.filename()) + ", name that file " + ToUtf8(notesFile.filename()) + ", and choose the kind in the game's settings: System, Save memory.");
+                   ". To go back to it, close the game, remove " + ToUtf8(saveFile.filename()) + ", name that file " + ToUtf8(notesFile.filename()) + ", and choose the kind in the game's Properties > Settings, at Save memory.");
         }
         if (!data.empty() && data != disk)
         {
@@ -271,7 +289,7 @@ struct Game
         saveUnknown = !known;
         if (known || !saveLost || toldLost) return;
         toldLost = true;
-        Notice("The game saves more than RecompArch can keep without knowing its save memory. Choose it in the game's settings: System, Save memory.");
+        Notice("The game saves more than RecompArch can keep without knowing its save memory. Choose it in the game's Properties > Settings, at Save memory.");
     }
     // A new game's first save file, while another kind of save memory is still possible. A wrong guess can't be told from
     // a right one: records of 15 bytes on a 128 KB chip are, byte for byte, records of 16 bytes on one of 8 KB. So the
@@ -281,13 +299,13 @@ struct Game
     {
         const std::string text = size < 1024 ? std::to_string(size) + " bytes" : std::to_string(size >> 10) + " KB";
         Log(RA_LOG_INFO, "the save memory is taken for " + text + "; another kind isn't ruled out yet, all writes are kept in " + ToUtf8(notesFile.filename()));
-        Notice("RecompArch takes this game's save memory for " + text + ", going by how it saves; it isn't certain yet. Beside the save it keeps everything as the game sent it, so that this can be put right. If the game doesn't find its save at the next start, close it before it saves again and choose the kind in its settings: System, Save memory.", RA_NOTICE_INFO);
+        Notice("RecompArch takes this game's save memory for " + text + ", going by how it saves; it isn't certain yet. Beside the save it keeps everything as the game sent it, so that this can be put right. If the game doesn't find its save at the next start, close it before it saves again and choose the kind in its Properties > Settings, at Save memory.", RA_NOTICE_INFO);
     }
     void SayUnknown()
     {
         if (toldUnknown) return;
         toldUnknown = true;
-        Notice("RecompArch can't tell yet which save memory this game has. The save file stays as it is, and new progress is kept beside it. If the game doesn't find its save, choose the kind in its settings: System, Save memory.");
+        Notice("RecompArch can't tell yet which save memory this game has. The save file stays as it is, and new progress is kept beside it. If the game doesn't find its save, choose the kind in its Properties > Settings, at Save memory.");
     }
     void WatchSave()
     {
@@ -436,8 +454,9 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* err, size_t errSi
     std::error_code found;
     const fs::path file = info->disc_image && *info->disc_image ? FromUtf8(info->disc_image)
                           : fs::exists(installed, found) ? installed : dir / "rom.bin";
-    std::vector<uint8_t> rom;
-    if (!ReadFile(file, rom) || rom.empty()) return fail("The game file can't be read: " + ToUtf8(file));
+    NdsFileData rom;
+    std::string notPlayable;
+    if (!ReadGame(file, rom, notPlayable)) return fail(notPlayable.empty() ? "The game file can't be read: " + ToUtf8(file) : notPlayable);
 
     auto g = std::make_unique<Game>();
     g->host = host;
@@ -472,7 +491,7 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* err, size_t errSi
     const std::string library = info->game_code_lib ? info->game_code_lib : "";
     const bool built = !library.empty() && fs::exists(FromUtf8(library.c_str()), ec);
     if (built) g->code = NdsGameLibrary::Load(library, codeNote);
-    g->console = NdsConsole::Open(rom, save, Now(), error, g->startNotes, saveSize, g->code ? g->code->Module() : nullptr);
+    g->console = NdsConsole::Open(std::move(rom), save, Now(), error, g->startNotes, saveSize, g->code ? g->code->Module() : nullptr);
     if (!g->console) return fail(error);
     const NdsConsole::Notes notes = g->console->NotesTaken();
     if (notes == NdsConsole::Notes::UsedAndOwn) g->ownSave = save;

@@ -84,6 +84,14 @@ std::string Utf8(const fs::path& p)
     return std::string(u.begin(), u.end());
 }
 
+// Why an image can't be opened, for the player: what it is, if one of the small consoles knows, else
+// the disc reader's own reason (asked for first: it is the last call's)
+std::string WhyNotOpened(const fs::path& image)
+{
+    const std::string reason = LastDiscLibraryMessage(), what = Rom_Instead(image);
+    return what.empty() ? reason : what;
+}
+
 // Opens a GameCube/Wii disc image with nod; null with error set if it can't be read
 OwnedDiscHandle OpenDisc(const fs::path& image, std::string& error)
 {
@@ -118,7 +126,7 @@ OwnedDiscHandle OpenDisc(const fs::path& image, std::string& error)
         st.close = [](void* u) { close((int)(intptr_t)u); };
         if (nod_disc_open_stream(&st, &options, &h) != NOD_RESULT_OK)
         {
-            error = LastDiscLibraryMessage();
+            error = WhyNotOpened(image);
             return nullptr;
         }
         return OwnedDiscHandle(h);
@@ -128,7 +136,7 @@ OwnedDiscHandle OpenDisc(const fs::path& image, std::string& error)
     std::u8string u = image.u8string();
     if (nod_disc_open(std::string(u.begin(), u.end()).c_str(), &options, &h) != NOD_RESULT_OK)
     {
-        error = LastDiscLibraryMessage();
+        error = WhyNotOpened(image);
         return nullptr;
     }
     return OwnedDiscHandle(h);
@@ -334,22 +342,27 @@ InstallResult InstallRom(const fs::path& file, fs::path& dest, InstallProgress& 
         return InstallResult::WrongVersion;
     }
     dest = OwnRomFolder(dest, rom.id);
-    progress.total = contents.size();
+    std::error_code ec;
+    // (a large file isn't kept in memory: it is copied in pieces, and checked again on the way)
+    const uint64_t size = contents.empty() ? fs::file_size(file, ec) : contents.size();
+    progress.total = size;
     progress.done = 0;
     const fs::path tmp = PartialDir(dest);
     RemoveOnExit cleanup{ tmp };
-    std::error_code ec;
     fs::create_directories(tmp / "disc", ec);
-    const std::string marker = Rom_MarkerText(rom);
+    if (contents.empty() && !Rom_Copy(file, tmp / kRetroGameFile, rom.id, &progress.done, &progress.cancel, error))
+        return progress.cancel ? InstallResult::Canceled : error.rfind("writing", 0) == 0 ? InstallResult::WriteFailed : InstallResult::OpenFailed;
+    std::string marker = Rom_MarkerText(rom);
+    if (contents.empty()) marker += Rom_CheckedLine(tmp / kRetroGameFile) + "\n";   // (Rom_Copy has just checked it)
     const std::u8string source = fs::absolute(file, ec).u8string();
-    if (!WriteFile(tmp / kRetroGameFile, contents.data(), contents.size()) ||
+    if ((!contents.empty() && !WriteFile(tmp / kRetroGameFile, contents.data(), contents.size())) ||
         !WriteFile(tmp / kReleaseMarker, marker.data(), marker.size()) ||
         !WriteFile(tmp / "disc" / "source_image.txt", source.data(), source.size()))
     {
         error = "writing into " + Utf8(tmp) + " failed";
         return InstallResult::WriteFailed;
     }
-    progress.done = contents.size();
+    progress.done = size;
     return CommitInstall(tmp, dest, error) ? InstallResult::Ok : InstallResult::WriteFailed;
 }
 
@@ -443,7 +456,7 @@ std::string Install_OpenError(const fs::path& image)
     {
         RomInfo rom;
         std::string why;
-        return Rom_Read(image, rom, why) ? std::string() : why;
+        return Rom_Look(image, rom, why) ? std::string() : why;
     }
     std::string error;
     OwnedDiscHandle disc = OpenDisc(image, error);
@@ -456,7 +469,7 @@ std::string Install_GameTitle(const fs::path& image)
     {
         RomInfo rom;
         std::string why;
-        return Rom_Read(image, rom, why) ? rom.title : std::string();
+        return Rom_Look(image, rom, why) ? rom.title : std::string();
     }
     if (XboxDisc_Is(image)) return {};
     std::string error;
@@ -522,7 +535,7 @@ InstallResult Install_Run(const fs::path& image, const fs::path& destIn, Install
     NodDiscHeader header;
     if (nod_disc_header(disc.get(), &header) != NOD_RESULT_OK)
     {
-        error = LastDiscLibraryMessage();
+        error = WhyNotOpened(image);
         return InstallResult::OpenFailed;
     }
     const std::string gameId = PlainGameId(header.game_id);
