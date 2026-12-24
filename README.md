@@ -679,6 +679,7 @@ Details for every core, and how to add a game, are in
 | `core_nes` | NES (6502) | RecompArch's own recompiler, on the picture chip, sound chip and cartridge boards of [MesenCE](https://github.com/nesdev-org/MesenCE) | `tools/nes/`, `tools/m6502/`, `runtime/retro_mesen/` |
 | `core_snes` | SNES (65816) | RecompArch's own recompiler, on the picture chip, sound chip, Super FX and SA-1 of [MesenCE](https://github.com/nesdev-org/MesenCE) | `tools/snes/`, `tools/w65816/`, `runtime/retro_mesen/` |
 | `core_vb` | Virtual Boy (V810) | RecompArch's own recompiler, on the picture, sound and timer chips of [Beetle VB](https://github.com/libretro/beetle-vb-libretro) (Mednafen) | `tools/vb/`, `tools/v810/`, `runtime/retro_vb/` |
+| `core_nds` (new, hidden until finished) | Nintendo DS (ARM9, ARM7) | RecompArch's own recompiler, on the hardware of [melonDS](https://github.com/melonDS-emu/melonDS) | `tools/nds_recomp.py`, `tools/arm/`, `runtime/nds/` |
 | `core_ps1` | PlayStation (R3000A), programs only so far | RecompArch's own recompiler, on the hardware of [Beetle PSX](https://github.com/libretro/beetle-psx-libretro) | `tools/ps1/`, `tools/mips/`, `runtime/ps1/` |
 | `core_saturn` (new, hidden until finished) | Saturn (two SH-2) | RecompArch's own recompiler, runtime library `recomparch_saturn` beside the program | `tools/saturn_sh2.py`, `runtime/saturn/` |
 | `core_dc` (new, hidden until finished) | Dreamcast (SH-4) | RecompArch's own recompiler, runtime library `recomparch_dreamcast` beside the program | `tools/dreamcast/`, `runtime/dreamcast/` |
