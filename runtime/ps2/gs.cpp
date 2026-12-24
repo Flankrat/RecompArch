@@ -611,8 +611,38 @@ void Receive(Machine& m, const uint8_t* data, size_t size)
     if (m.moving != 1)
         return;
     const uint32_t bits = BitsSent(t.to_format), step = std::max(1u, bits / 8);
+    // Pixels that are sent as they are stored go in by whole rows.
+    const bool rows = !m.one_by_one && !(t.to & 31) && PAGES.format[t.to_format].kind && (bits == 32 || bits == 16 || t.to_format == T8);
+    Lines lines{};
+    if (rows)
+        lines.Set(t.to, t.to_width, t.to_format);
     while (size && m.moving == 1)
     {
+        const uint32_t x = (t.to_x + m.at_x) & 2047, y = (t.to_y + m.at_y) & 2047;
+        if (const int n = rows && !m.part_size ? (int)std::min({(uint32_t)(size / step), t.width - m.at_x, 2048 - x, (uint32_t)CHUNK}) : 0; n > 0)
+        {
+            uint32_t v[CHUNK];
+            if (bits == 8)
+                InPages(m, lines, (int32_t)x, (int32_t)y, n, [&](uint8_t* p, const uint16_t* row, uint32_t, int some, int done) {
+                    for (int i = 0; i < some; i++)
+                        p[row[i] >> 3] = data[done + i];
+                });
+            else
+            {
+                if (bits == 32)
+                    std::memcpy(v, data, (size_t)n * 4);
+                else
+                    for (int i = 0; i < n; i++)
+                        v[i] = data[i * 2] | (uint32_t)data[i * 2 + 1] << 8;
+                WriteRow(m, lines, (int32_t)x, (int32_t)y, n, v);
+            }
+            data += (uint32_t)n * step, size -= (uint32_t)n * step;
+            if ((m.at_x += (uint32_t)n) == t.width)
+                m.at_x = 0, m.at_y++;
+            if (m.at_y == t.height)
+                m.moving = 3;
+            continue;
+        }
         m.part[m.part_size++] = *data++, size--;
         if (m.part_size < step)
             continue;
@@ -792,7 +822,10 @@ size_t Packet(Machine& m, uint32_t number, const uint8_t* data, size_t size)
                 Write(m, PRIM, Bits(p.tag, 47, 11));
         }
         else if (kind >= 2) // a picture
-            Receive(m, q, 16), p.loops--;
+        {
+            const uint32_t some = (uint32_t)std::min<size_t>(p.loops, (size - used) / 16 + 1);
+            Receive(m, q, (size_t)some * 16), p.loops -= some, used += (size_t)(some - 1) * 16;
+        }
         else if (kind == 0)
             Packed(m, next(), q), step();
         else

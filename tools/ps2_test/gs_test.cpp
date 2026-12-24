@@ -755,7 +755,7 @@ static void TestRows()
     bool same = true;
     Machine a, b;
     b.one_by_one = true;
-    for (uint32_t scene = 0; scene < 60 && same; scene++)
+    for (uint32_t scene = 0; scene < 100 && same; scene++)
     {
         std::mt19937_64 r(scene);
         const auto pick = [&](std::initializer_list<uint64_t> l) { return l.begin()[r() % l.size()]; };
@@ -778,26 +778,68 @@ static void TestRows()
                 put(ZBUF_1, pick({140, 140, r() % 512}) | pick({0, 0, 1, 2}) << 24 | (uint64_t)(r() % 4 == 0) << 32);
                 put(TEST_1, (r() % 3 ? 0 : r() & 0x3FFF) | (r() % 6 ? 0 : (r() & 3) << 14) | 1 << 16 | pick({0, 1, 1, 2, 2, 2, 3}) << 17);
                 put(SCISSOR_1, (uint64_t)(r() % 100) | 639ull << 16 | (uint64_t)(r() % 100) << 32 | (uint64_t)(100 + r() % 348) << 48);
-                put(TEX0_1, (9216 + r() % 4096) | pick({1, 2, 4, 8}) << 14 | pick({CT32, CT24, CT16, CT16S, T8, T8, T4, T8H, T4HL, T4HH, Z16}) << 20 | pick({3, 5, 7, 8, 11}) << 26 |
+                put(TEX0_1, pick({9216 + r() % 4096, 9216 + r() % 4096, r() % 4480}) | pick({1, 2, 4, 8}) << 14 | pick({CT32, CT24, CT16, CT16S, T8, T8, T4, T8H, T4HL, T4HH, Z16}) << 20 | pick({3, 5, 7, 8, 11}) << 26 |
                                 pick({3, 5, 7, 8, 11}) << 30 | (r() & 1) << 34 | (r() & 3) << 35 | (r() % 16384) << 37 | pick({CT32, CT32, CT16, CT16S}) << 51 | (r() % 3 ? 0 : r() % 32) << 56 | 1ull << 61);
-                put(CLAMP_1, r() % 2 ? 0 : r()), put(ALPHA_1, r() % 2 ? 0x44 | (r() & 0xFF) << 32 : r()), put(FBA_1, r() % 8 == 0);
+                put(CLAMP_1, r() % 2 ? 0 : r()), put(TEXA, r()), put(ALPHA_1, r() % 2 ? 0x44 | (r() & 0xFF) << 32 : r()), put(FBA_1, r() % 8 == 0);
+            }
+            if (r() % 4 == 0)
+                put(TEXA, r());
+            if (r() % 3 == 0) // a picture comes in, in parts of any size
+            {
+                put(BITBLTBUF, pick({0, r() % 16384, (r() % 512) * 32}) << 32 | pick({1, 2, 10}) << 48 | pick({CT32, CT24, CT16, CT16S, T8, T4, T8H, Z32, Z16, Z16S}) << 56);
+                put(TRXPOS, (r() % 2 ? r() % 2048 : r() % 64) << 32 | (r() % 2 ? r() % 2048 : r() % 64) << 48), put(TRXREG, (1 + r() % 200) | (1 + r() % 30) << 32), put(TRXDIR, 0);
+                for (uint64_t left = r() % 1500; left;)
+                {
+                    const uint64_t some = std::min<uint64_t>(left, 1 + r() % 40);
+                    std::vector<uint8_t> data((some + 1) * 16);
+                    for (uint8_t& v : data)
+                        v = (uint8_t)r();
+                    const uint64_t tag[2] = {some | 1 << 15 | 2ull << 58, 0};
+                    std::memcpy(data.data(), tag, 16);
+                    const size_t cut = r() % 2 ? data.size() : 16 * (1 + r() % (some + 1)); // (a packet may come in two halves)
+                    for (Machine* m : {&a, &b})
+                        Check(Packet(*m, 2, data.data(), cut) == cut && Packet(*m, 2, data.data() + cut, data.size() - cut) == data.size() - cut, "all of a packet is used");
+                    left -= some;
+                }
             }
             const uint64_t kind = pick({TRIANGLE, TRIANGLE, STRIP, FAN, SPRITE, SPRITE, LINE});
             put(PRIM, kind | (r() & 1) << 3 | (r() & 1) << 4 | (uint64_t)(r() % 4 == 0) << 5 | (uint64_t)(r() % 3 == 0) << 6 | (r() & 1) << 8);
-            const uint64_t size = pick({60, 700, 5000, 65535}), x0 = r() % 9000, y0 = r() % 6000, z = r() & 0xFFFFFFFF;
-            const bool one_z = r() & 1;
+            const uint64_t size = pick({60, 700, 5000, 12000, 65535}), x0 = r() % 9000, y0 = r() % 6000, z = r() & 0xFFFFFFFF;
+            const bool one_z = r() & 1, whole = r() & 1; // (whole pixels: edges go through their corners)
+            const uint64_t keep = whole ? 0xFFF0 : 0xFFFF;
             for (int n = 0; n < 5; n++)
             {
                 put(RGBAQ, (r() & 0xFFFFFFFF) | real(r() % 30 ? 0.1f + (float)(r() % 1000) / 300 : 0) << 32), put(ST, real((float)(r() % 3000) / 1000 - 1) | real((float)(r() % 3000) / 1000 - 1) << 32);
                 put(UV, (r() & 0x3FFF) | (r() & 0x3FFF) << 16), put(FOG, r());
-                put(XYZ2, std::min<uint64_t>(x0 + r() % size, 65535) | std::min<uint64_t>(y0 + r() % size, 65535) << 16 | (one_z ? z : r() & 0xFFFFFFFF) << 32);
+                put(XYZ2, (std::min<uint64_t>(x0 + r() % size, 65535) & keep) | (std::min<uint64_t>(y0 + r() % size, 65535) & keep) << 16 | (one_z ? z : r() & 0xFFFFFFFF) << 32);
             }
         }
-        same = a.memory == b.memory && a.pixels == b.pixels && a.work == b.work && a.left_out == b.left_out;
+        same = a.memory == b.memory && a.pixels == b.pixels && a.work == b.work && a.left_out == b.left_out && a.moving == b.moving && a.at_x == b.at_x && a.at_y == b.at_y;
         Check(same, "rows and single pixels draw the same, scene " + std::to_string(scene));
         pixels += a.pixels;
     }
     std::printf("graphics: %llu pixels drawn by rows and one by one\n", (unsigned long long)pixels);
+    // A box that takes its texture from what it draws, one pixel to the left: the first pixel runs through the row. And a table whose colours change
+    // with TEXA alone, between two boxes.
+    for (Machine* m : {&a, &b})
+    {
+        Reset(*m);
+        for (uint32_t n = 0; n < 256 * 4; n++)
+            WritePixel(*m, 0, 4, CT32, n % 256, n / 256, n * 0x01020305u), WritePixel(*m, 9216, 4, T8, n % 256, n / 256, n), WritePixel(*m, 9472, 1, CT16, n % 64, n / 64, n * 77);
+        const auto box = [&](uint64_t more, uint32_t y, uint32_t u) {
+            Write(*m, PRIM, SPRITE | TEXTURE | BY_UV | more);
+            Write(*m, UV, u * 16 | (y & 3) * 16 << 16), Write(*m, XYZ2, 1 * 16 | y * 16 << 16);
+            Write(*m, UV, (u + 200) * 16 | ((y & 3) + 1) * 16 << 16), Write(*m, XYZ2, 201 * 16 | (y + 1) * 16 << 16);
+        };
+        Write(*m, FRAME_1, 4 << 16), Write(*m, TEST_1, 1 << 17), Write(*m, SCISSOR_1, 255ull << 16 | 255ull << 48);
+        Write(*m, TEX0_1, 4 << 14 | 8ull << 26 | 8ull << 30 | 1ull << 34 | 1ull << 35), box(0, 2, 0);
+        Write(*m, TEX0_1, 9216 | 4 << 14 | (uint64_t)T8 << 20 | 8ull << 26 | 8ull << 30 | 1ull << 34 | 1ull << 35 | 9472ull << 37 | (uint64_t)CT16 << 51 | 1ull << 61);
+        Write(*m, TEXA, 0x40ull << 32 | 0x20), box(0, 40, 0);
+        Write(*m, TEXA, 0x7Full << 32 | 0x11), box(0, 41, 0);
+    }
+    Check(a.memory == b.memory && ReadPixel(a, 0, 4, CT32, 200, 2) == ReadPixel(a, 0, 4, CT32, 0, 2), "a box that reads what it draws");
+    const uint32_t before = ReadPixel(a, 0, 4, CT32, 5, 40) >> 24, after = ReadPixel(a, 0, 4, CT32, 5, 41) >> 24;
+    Check((before == 0x20 || before == 0x40) && after == (before == 0x20 ? 0x11u : 0x7Fu), "the table's colours follow TEXA");
     // A picture that is shown from the middle of its memory, over the right edge back to the left
     Reset(a);
     for (uint32_t x = 0; x < 2048; x++)
