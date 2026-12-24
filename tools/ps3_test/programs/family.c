@@ -2,7 +2,7 @@
 // A small "game" for tools/tests/test_ps3_family.py: it shows a picture (blue; red while the cross is held), plays a
 // tone, says which buttons it is given, keeps a save, and leaves when it is asked to. Files in /app_home that the
 // test puts there make it behave badly: saver_... (writes a save again and again in one of six ways and never listens),
-// slow_... (one save that takes ten seconds, in one of two ways), keeper (adds numbers to a file it never closes), piece (a new file that is never finished), stubborn (never listens),
+// slow_... (one save that takes ten seconds, in one of two ways), rests_... (it stops in the middle of one, while its clock goes on), keeper (adds numbers to a file it never closes), piece (a new file that is never finished), stubborn (never listens),
 // hangs (a loop without a system call), hangs_in_handler (the same when it is asked to leave), fault (uses memory that isn't there), ends (leaves by itself).
 #include "commands.h"
 
@@ -94,6 +94,48 @@ static void save_slowly(char way)
     call(804, f);
     for (;;) call(141, 100000);
 }
+static void pieces(s32 f, u32 count, u32 n, u32 pause)
+{
+    static u32 piece[256];
+    u64 done;
+    for (u32 k = 0; k < 256; k++) piece[k] = n;
+    for (u32 k = 0; k < count; k++)
+    {
+        call(803, f, piece, 1024, &done);
+        if (pause) call(141, pause);
+    }
+}
+static void rest(u32 seconds) // in many short sleeps, as games do
+{
+    for (u32 k = 0; k < seconds * 50; k++) call(141, 20000);
+}
+static void save_with_a_rest(char way)
+{
+    s32 f;
+    u64 at;
+    u32 long_rest = 2;
+    call(811, SAVES, 0777);
+    if (way == 'd') call(814, SAVES "/big"); // rests_deleted: and nothing new is written yet
+    else if (way == 'k') // rests_kept: one that stays open, a long sleep, then the next save in its pieces
+    {
+        call(801, SAVES "/big", 02, &f, 0, 0, 0);
+        pieces(f, 64, 1, 0), call(141, 12000000);
+        call(818, f, 0, 0, &at), pieces(f, 32, 2, 0);
+    }
+    else
+    {
+        call(801, SAVES "/big", 01102, &f, 0666, 0, 0);
+        if (way == 'o') rest(35);                                   // rests_opened: before the first piece
+        pieces(f, way == 'f' ? 64 : 32, 1, way == 's' ? 1100000 : 0); // rests_slowly: 35 s for half of it; rests_full: all of it, but never closed
+        if (way == 'h' || way == 'f') long_rest = 33;                // rests_half
+    }
+    say("it writes\n");
+    if (way == 'c') *(volatile u32*)(u64)nowhere = 1; // rests_crash
+    if (way == 'k') say("it rested\n"), call(141, 20000000); // (one long sleep: what is due at its end isn't due yet)
+    rest(long_rest);
+    say("it rested\n");
+    for (;;) rest(1);
+}
 static void write_for_ever(const char* file, u32 pause)
 {
     s32 f;
@@ -124,6 +166,9 @@ static int test(int argc, char** argv)
         if (there(kWays[k])) save_for_ever(kWays[k] + 10);
     if (there("/app_home/slow_anew")) save_slowly('a');
     if (there("/app_home/slow_deletes")) save_slowly('d');
+    static const char* const kRests[] = { "/app_home/rests_deleted", "/app_home/rests_kept", "/app_home/rests_opened", "/app_home/rests_slowly", "/app_home/rests_full", "/app_home/rests_half", "/app_home/rests_crash" };
+    for (u32 k = 0; k < 7; k++)
+        if (there(kRests[k])) save_with_a_rest(kRests[k][16]);
     if (there("/app_home/keeper")) write_for_ever(SAVES "/log", 1000);
     if (there("/app_home/piece")) write_for_ever(SAVES "/piece", 20000);
     endless = there("/app_home/hangs_in_handler");

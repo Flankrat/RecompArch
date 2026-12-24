@@ -5,8 +5,9 @@
 // Saves stay whole, whenever the program or the PC's is ended:
 // - What a program changes in a file lies beside it (<name>.recomparch-new) from the first change on, and takes its place when
 //   the last one who may write closes it. Only the program itself sees the new contents before that.
-// - A file that stays open is put in its place every few seconds. One that is written anew over an old one only after half a minute:
-//   until then it is more likely a slow save, which must not go over the whole one before it is done.
+// - A file that stays open is put in its place every few seconds. One that is written anew over an old one only when
+//   nothing was written to it for half a minute and it is at least as long as the old one: until then it is more likely a slow save,
+//   which must not go over the whole one before it is done. At Stop never. (So a log that is begun anew and never closed can be lost.)
 // - A removed file is hidden from the program, and goes for good when a new one takes its place, or a few seconds later.
 // - Renaming, flushing and trying again is platform/save_file.h's. None of our streams is open on a file meanwhile (WhileClosed).
 // - Stop: a program that is writing may go on for a moment (Files_BeingSaved). What is unfinished then is thrown away.
@@ -45,7 +46,7 @@ std::map<uint32_t, Open> s_open;
 constexpr uint32_t kFirst = 3, kMost = 255; // 0 to 2 belong to the console output
 constexpr uint64_t kStillSaving = kUnitsPerSecond; // a file open for writing that nothing was written to for so long: the program just keeps it open
 constexpr uint64_t kSettled = 5 * kUnitsPerSecond; // after so long a file that stays open is put in its place, and a removed one goes for good
-constexpr uint64_t kSlowSave = 30 * kUnitsPerSecond; // a file written anew over an old one gets so long to be finished
+constexpr uint64_t kSlowSave = 30 * kUnitsPerSecond; // a file written anew over an old one gets so long after its last write to be closed
 constexpr uint64_t kNoSave = 256 << 20;            // larger ones are no saves: a second copy would take the room and the time of a game's data
 
 const char* const kBeside = ".recomparch-new";
@@ -75,6 +76,7 @@ struct Change // of a file's contents, which lie beside it
     uint64_t begun = 0, written = 0;
     bool failed = false; // something couldn't be written
     bool kept = false;   // by a program that keeps it open: an earlier state of these contents is in its place
+    bool empty = false;  // nothing was written yet: the time counts from the first write, not from the opening
     bool over = false;   // it was begun empty, and there is an old one
     bool whole = false;  // closed, but another program (of the PC) kept it out of its place
 };
@@ -384,7 +386,7 @@ uint32_t OpenFile(uint32_t path, uint32_t flags, uint32_t answer)
         KeepWhole(p, false);
         if (!BeginChange(p, false)) return kNoAccess;
         s_changes[p] = { Now(), Now() };
-        s_changes[p].over = fs::exists(p, e);
+        s_changes[p].empty = true, s_changes[p].over = fs::exists(p, e);
     }
     // opened for both, so that one stream serves; what the program may do is checked here
     o.file = OpenStream(Real(p), fresh ? "w+b" : o.writable ? "r+b" : "rb");
@@ -467,6 +469,7 @@ uint32_t WriteFile(uint32_t number, uint32_t from, uint64_t size, uint32_t answe
     const bool good = std::fflush(o->file) == 0 && put == size;
     if (change != s_changes.end())
     {
+        if (change->second.empty) change->second.empty = false, change->second.begun = Now();
         change->second.written = Now();
         if (!good) change->second.failed = true;
     }
@@ -591,13 +594,12 @@ uint32_t Rename(uint32_t from, uint32_t to)
         if (Within(path, a)) unplaced.push_back(path);
     for (const fs::path& path : unplaced)
         if (!PutInPlace(path, 200)) return kBusy;
-    s_moved = Now(), s_any_moved = true;
     if (fs::is_directory(a, e) || fs::is_directory(b, e))
     {
         // (whole folders: what was removed in them and in the new place goes first)
         if (!Settle(a) || !Settle(b)) return kBusy;
         std::string why;
-        return SaveFile_Rename(a, b, &why, 200) ? kOk : (Log("a folder couldn't get its new name, " + PathShown(b) + ": " + why), kBusy);
+        return SaveFile_Rename(a, b, &why, 200) ? (s_moved = Now(), s_any_moved = true, kOk) : (Log("a folder couldn't get its new name, " + PathShown(b) + ": " + why), kBusy);
     }
     if (std::string why; !SaveFile_TakePlace(a, b, &why, 200))
     {
@@ -613,6 +615,7 @@ uint32_t Rename(uint32_t from, uint32_t to)
         s_changes[b].whole = true;
         return kOk;
     }
+    s_moved = Now(), s_any_moved = true; // (not for one that only waits for its place: it can't get any further)
     s_removed.erase(b); // (if it was there until a moment ago, the new one took its place in one step)
     return kOk;
 }
@@ -686,16 +689,24 @@ bool Files_BeingSaved(uint64_t now)
     return std::any_of(s_open.begin(), s_open.end(), [&](const auto& o) { return o.second.writable && lately(o.second.written); }) ||
            std::any_of(s_removed.begin(), s_removed.end(), [&](const auto& r) { return lately(r.second.since) && !done(r.first); }) || (s_any_moved && lately(s_moved));
 }
+uint64_t s_stop_at = 0; // the console's time when Stop began: it runs on without its pace then
 void Files_Tick(uint64_t now)
 {
+    if (Threads_Stopping() && !s_stop_at) s_stop_at = now;
     if ((s_changes.empty() && s_removed.empty()) || Threads_Stopping()) return; // (what is written while it is being stopped either gets finished or not)
     std::vector<fs::path> due;
     for (const auto& [path, change] : s_changes)
-        if (now >= change.begun + (change.over && !change.whole ? kSlowSave : kSettled) && !change.failed) due.push_back(path);
+    {
+        const bool slow = change.over && !change.whole;
+        if (change.failed || now < (slow ? change.written + kSlowSave : change.begun + kSettled)) continue;
+        std::error_code e;
+        if (slow && (fs::file_size(Beside(path), e) < fs::file_size(path, e) || e)) continue;
+        due.push_back(path);
+    }
     for (const fs::path& path : due)
     {
         std::error_code e;
-        s_changes[path].begun = now; // (if it can't be now, the next time)
+        s_changes[path].begun = s_changes[path].written = now; // (if it can't be now, the next time)
         if (fs::file_size(Beside(path), e) > kNoSave || e || !PutInPlace(path, 0)) continue;
         for (auto& [number, o] : s_open)
             if (o.writable && SameFile(o.path, path)) o.kept = true;
@@ -710,6 +721,10 @@ void Files_End(bool by_itself, uint64_t now)
     constexpr int kAtTheEnd = 100; // ms for each file: Stop has little time left, and what can't be put in its place waits for the next start
     // What the program left open. If it was ended in the middle of writing, the old file is worth more than the piece of a new one
     const auto finished = [&](uint64_t then) { return by_itself || now >= then + kStillSaving; };
+    // A removed file goes for good if the program ended by itself, or if it had been gone for a while when Stop began. Else the new one may
+    // still have been to come
+    const uint64_t stop = s_stop_at ? s_stop_at : now;
+    const auto gone = [&](const Removed& r) { return !r.again && (by_itself || stop >= r.since + kSettled); };
     for (auto& [number, o] : s_open)
         if (!o.folder && o.file && std::fclose(o.file) != 0 && o.writable)
             if (const auto c = s_changes.find(o.path); c != s_changes.end()) c->second.failed = true;
@@ -717,7 +732,7 @@ void Files_End(bool by_itself, uint64_t now)
     const auto changes = s_changes;
     for (const auto& [path, change] : changes)
     {
-        if (!change.failed && (change.whole || change.kept || finished(change.written)))
+        if (!change.failed && (change.whole || change.kept || (finished(change.written) && (by_itself || !change.over))))
         {
             // (if it can't be put in its place it keeps a name by which the next start finds it: LookFor)
             std::string why;
@@ -730,13 +745,13 @@ void Files_End(bool by_itself, uint64_t now)
         s_removed.erase(path); // (removed to be written anew, and that wasn't finished: the old one stays)
     }
     for (const fs::path& path : s_kept) // an earlier whole one, and nothing newer was finished
-        if (const auto r = s_removed.find(path); r != s_removed.end() && finished(r->second.since) && !r->second.again) continue; // (removed for good)
+        if (const auto r = s_removed.find(path); r != s_removed.end() && gone(r->second)) continue; // (removed for good)
         else for (const SaveFileFound& f : SaveFile_Recover(path, kAtTheEnd))
             if (f.state == SaveFileFound::Waiting && g_options.unsaved) g_options.unsaved(path, "another program has it open. What the game saved last is used at the next start.");
     const auto removed = s_removed;
     for (const auto& [path, how] : removed)
-        if (finished(how.since) && !how.again) Settle(path);
-    s_changes.clear(), s_removed.clear(), s_looked.clear(), s_kept.clear();
+        if (gone(how)) Settle(path);
+    s_changes.clear(), s_removed.clear(), s_looked.clear(), s_kept.clear(), s_stop_at = 0;
 }
 void Files_Start()
 {

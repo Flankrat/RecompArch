@@ -178,13 +178,13 @@ void HandOutTurns()
             s_outcome.message = "Every thread of the program waits for something that will never come.";
             return;
         }
-        Files_Tick(turn.at);
         if ((g_options.until > 0 && double(turn.at) >= g_options.until * double(kUnitsPerSecond)) || !GoOn(turn.at))
         {
             s_outcome.end = End::Exited;
             s_outcome.stopped = true;
             return;
         }
+        Files_Tick(turn.at); // (only now it is that late)
         if (turn.what == CorePace::What::Event)
         {
             s_event_time = turn.at;

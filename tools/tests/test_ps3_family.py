@@ -238,6 +238,35 @@ class FamilyTest(unittest.TestCase):
             self.assertEqual(self.whole(folder), 1, r.stdout.decode())
         self.many(run, 8)
 
+    def test_a_rest_in_the_middle_of_a_save(self):
+        """The console's clock goes on, but the save isn't finished: the old one stays, for a kill, a crash and Stop."""
+        def killed(way, options):
+            saves, folder = self.saves_of("rests_" + way)
+            with subprocess.Popen(self.command(saves, *options), stdout=subprocess.PIPE) as p:
+                for line in p.stdout:
+                    if b"it rested" in line:
+                        break
+                time.sleep(1 if way == "kept" else 0)  # (it sleeps for a long time now)
+                p.kill()
+            # (kept: the one before it, which was whole; full: as long as the old one and at rest for half a minute, so it counts as whole)
+            self.assertEqual(self.whole(folder), 1 if way in ("kept", "full") else self.OLD)
+
+        def stopped(way, options):
+            for seconds in (3, 4.5):  # (a full PC may not have begun when it is stopped)
+                saves, folder = self.saves_of("rests_" + way)
+                r = subprocess.run(self.command(saves, f"--seconds={seconds}", "--leave", *options), capture_output=True, timeout=300)
+                self.assertEqual(r.returncode, 0, r.stdout.decode())
+                self.assertEqual(self.whole(folder), self.OLD, r.stdout.decode())
+                self.assertEqual([p.name for p in folder.iterdir()], ["big"])
+                if b"it writes" in r.stdout:
+                    break
+        jobs = [(killed, way) for way in ("opened", "slowly", "full", "half", "kept")] + [(stopped, way) for way in ("half", "deleted", "crash")]
+        jobs = [(how, way, options) for options in ([], ["--interpreted"]) for how, way in jobs]
+        with concurrent.futures.ThreadPoolExecutor(8) as pool:
+            for how, way, done in [(how.__name__, way, pool.submit(how, way, options)) for how, way, options in jobs]:
+                with self.subTest(how, way=way):
+                    done.result()
+
     def test_a_new_file_that_is_not_finished(self):
         """Half a save doesn't get its name when the program is stopped."""
         def stop(k, when, options):
