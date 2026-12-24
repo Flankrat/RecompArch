@@ -574,7 +574,7 @@ void TestDiscOrProgram()
     using saturn_family::IsDiscFile;
     Check(!IsDiscFile("rom.bin", 4000, elf) && !IsDiscFile("rom.bin", kLarge, elf), "disc or program: an installed program, small and large");
     Check(!IsDiscFile("rom.bin", 4000, code), "disc or program: plain code");
-    Check(IsDiscFile("game.bin", kLarge, sync) && IsDiscFile("game.IMG", kLarge, "SEGA"), "disc or program: a disc's tracks");
+    Check(IsDiscFile("game.bin", kLarge, sync) && IsDiscFile("small.bin", 4000, sync) && IsDiscFile("game.IMG", kLarge, "SEGA"), "disc or program: a disc's tracks");
     Check(IsDiscFile("game.cue", 90, "FILE") && IsDiscFile("game.chd", 90, "MCom") && IsDiscFile("game.iso", 90, "SEGA"), "disc or program: list file, packed, plain");
 }
 

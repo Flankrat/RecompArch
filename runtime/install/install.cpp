@@ -5,6 +5,7 @@
 #include "releases.h"
 #include "local_games.h"
 #include "rom_games.h"
+#include "rom_sets.h"
 #include "xbox_disc.h"
 #include "../platform/sha1.h"
 #include "wii_key.h"
@@ -334,7 +335,9 @@ InstallResult InstallRom(const fs::path& file, fs::path& dest, InstallProgress& 
 {
     RomInfo rom;
     std::vector<uint8_t> contents;
-    if (!Rom_Read(file, rom, error, &contents)) return InstallResult::OpenFailed;
+    RomSet set;   // (a disc's or a game folder's files)
+    if (!Rom_Read(file, rom, error, &contents, &set)) return InstallResult::OpenFailed;
+    const bool one = set.files.empty();
     // (a reinstall: the game there has its own saves and code, which another game's file mustn't get)
     if (const std::string there = Utf8(dest.filename()); Rom_IsId(there) && there != rom.id)
     {
@@ -344,16 +347,18 @@ InstallResult InstallRom(const fs::path& file, fs::path& dest, InstallProgress& 
     dest = OwnRomFolder(dest, rom.id);
     std::error_code ec;
     // (a large file isn't kept in memory: it is copied in pieces, and checked again on the way)
-    const uint64_t size = contents.empty() ? fs::file_size(file, ec) : contents.size();
+    const uint64_t size = !one ? set.Bytes() : contents.empty() ? fs::file_size(file, ec) : contents.size();
+    if (!one && !Install_RoomFor(dest, size, error)) return size > kInstallMaxBytes ? InstallResult::OpenFailed : InstallResult::WriteFailed;
     progress.total = size;
     progress.done = 0;
     const fs::path tmp = PartialDir(dest);
     RemoveOnExit cleanup{ tmp };
     fs::create_directories(tmp / "disc", ec);
-    if (contents.empty() && !Rom_Copy(file, tmp / kRetroGameFile, rom.id, &progress.done, &progress.cancel, error))
-        return progress.cancel ? InstallResult::Canceled : error.rfind("writing", 0) == 0 ? InstallResult::WriteFailed : InstallResult::OpenFailed;
     std::string marker = Rom_MarkerText(rom);
-    if (contents.empty()) marker += Rom_CheckedLine(tmp / kRetroGameFile) + "\n";   // (Rom_Copy has just checked it)
+    if (one ? contents.empty() && !Rom_Copy(file, tmp / kRetroGameFile, rom.id, &progress.done, &progress.cancel, error)
+            : !RomSet_Copy(set, tmp, marker, &progress.done, &progress.cancel, error))
+        return progress.cancel ? InstallResult::Canceled : error.rfind("writing", 0) == 0 ? InstallResult::WriteFailed : InstallResult::OpenFailed;
+    if (one && contents.empty()) marker += Rom_CheckedLine(tmp / kRetroGameFile) + "\n";   // (Rom_Copy has just checked it)
     const std::u8string source = fs::absolute(file, ec).u8string();
     if ((!contents.empty() && !WriteFile(tmp / kRetroGameFile, contents.data(), contents.size())) ||
         !WriteFile(tmp / kReleaseMarker, marker.data(), marker.size()) ||

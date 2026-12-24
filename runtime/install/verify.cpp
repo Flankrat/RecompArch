@@ -3,6 +3,7 @@
 #include "game.h"
 #include "releases.h"
 #include "rom_games.h"
+#include "rom_sets.h"
 #include "../platform/sha1.h"
 
 #include <algorithm>
@@ -186,6 +187,9 @@ DataStatus Install_FullCheck(const fs::path& data, VerifyProgress& progress, std
     // the quick check first: nothing to hash if it already failed
     DataStatus quick = Install_QuickCheck(data, problem);
     if (quick != DataStatus::Ok) return quick;
+    // (a small console's disc or game folder: its own list of files. A one-file game was read whole just now)
+    if (!RomSet_MainOf(data).empty())
+        return RomSet_FullCheck(data, progress.done, progress.total, progress.cancel, problem) ? DataStatus::Ok : DataStatus::Corrupt;
     const GameRelease* rel = InstalledRelease(data, problem);
     if (!rel) return DataStatus::Corrupt;
     std::span<const KnownFile> files(rel->files, rel->fileCount);
