@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <map>
 #include <memory>
+#include <thread>
 
 namespace ps3::lv2
 {
@@ -23,6 +24,10 @@ struct Open
     std::FILE* file = nullptr;
     bool readable = false, writable = false, append = false;
     fs::path path;
+    // A file that is written anew lies beside the old one until it is closed: a program that is ended in the middle of saving,
+    // or a PC's program that is, leaves the old save whole
+    bool beside = false, failed = false; // failed: something couldn't be written
+    uint64_t written = 0;                // when last, or when it was opened
     // a folder instead: what is in it, read when it was opened
     bool folder = false;
     std::vector<std::pair<std::string, uint8_t>> names;
@@ -30,6 +35,49 @@ struct Open
 };
 std::map<uint32_t, Open> s_open;
 constexpr uint32_t kFirst = 3, kMost = 255; // 0 to 2 belong to the console output
+constexpr uint64_t kStillSaving = kUnitsPerSecond; // a file open for writing that nothing was written to for so long: the program just keeps it open
+
+const char* const kBeside = ".recomparch-new";
+fs::path Beside(fs::path p) { return p += kBeside; }
+bool IsBeside(const std::string& name) { return name.ends_with(kBeside); }
+bool SameFile(const fs::path& a, const fs::path& b)
+{
+#ifdef _WIN32
+    return _wcsicmp(a.c_str(), b.c_str()) == 0;
+#else
+    return a == b;
+#endif
+}
+bool IsOpen(const fs::path& p)
+{
+    return std::any_of(s_open.begin(), s_open.end(), [&](const auto& o) { return !o.second.folder && SameFile(o.second.path, p); });
+}
+bool BeingMade(const fs::path& p) // its new contents lie beside it
+{
+    return std::any_of(s_open.begin(), s_open.end(), [&](const auto& o) { return o.second.beside && SameFile(o.second.path, p); });
+}
+fs::path Real(const fs::path& p) { return BeingMade(p) ? Beside(p) : p; } // where a file's contents are now
+std::FILE* OpenStream(const fs::path& p, const char* mode)
+{
+#ifdef _WIN32
+    return _wfopen(p.c_str(), std::wstring(mode, mode + std::strlen(mode)).c_str());
+#else
+    return std::fopen(p.c_str(), mode);
+#endif
+}
+// The new file takes the old one's place
+bool Replace(const fs::path& p)
+{
+    std::error_code e;
+    for (int tries = 0; tries < 10; tries++) // (on Windows something may be looking at the old one just now)
+    {
+        fs::rename(Beside(p), p, e);
+        if (!e) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    Log("a file couldn't be put in its place: " + PathShown(p) + " (" + e.message() + "). It lies beside it, as " + PathShown(Beside(p).filename()));
+    return false;
+}
 
 // The PC's path for a console one; empty: it leads nowhere. ".." never gets above the console folder.
 fs::path OnThePc(const std::string& path, bool& folder_itself)
@@ -139,7 +187,7 @@ uint32_t OpenFile(uint32_t path, uint32_t flags, uint32_t answer)
     const uint32_t access = flags & kAccess;
     if (access == kAccess) return kInvalid;
     std::error_code e;
-    const bool exists = fs::exists(p, e);
+    const bool made = BeingMade(p), exists = made || fs::exists(p, e);
     if (itself || (exists && fs::is_directory(p, e))) return kIsFolder;
     if (exists && (flags & kCreate) && (flags & kExclusive)) return kExists;
     if (!exists && !(flags & kCreate)) return kNoSuchFile;
@@ -153,11 +201,18 @@ uint32_t OpenFile(uint32_t path, uint32_t flags, uint32_t answer)
     // opened for both, so that one stream serves; what the program may do is checked here
     const bool fresh = !exists || ((flags & kTruncate) && o.writable);
     const char* const mode = fresh ? "w+b" : o.writable ? "r+b" : "rb";
-#ifdef _WIN32
-    o.file = _wfopen(p.c_str(), std::wstring(mode, mode + std::strlen(mode)).c_str());
-#else
-    o.file = std::fopen(p.c_str(), mode);
-#endif
+    o.written = Now();
+    o.beside = made;
+    if (fresh && o.writable && !made && !IsOpen(p))
+    {
+        // (the old one has to be one that may be written: replacing it asks nobody)
+        std::FILE* const old = exists ? OpenStream(p, "r+b") : nullptr;
+        if (exists && !old) return kNoAccess;
+        if (old) std::fclose(old);
+        o.file = OpenStream(Beside(p), mode);
+        o.beside = o.file != nullptr;
+    }
+    if (!o.file) o.file = OpenStream(made ? Beside(p) : p, mode);
     if (!o.file) return fs::exists(p.parent_path(), e) ? kNoAccess : kNoSuchFile;
     s_open[number] = std::move(o);
     Write<uint32_t>(answer, number);
@@ -173,8 +228,16 @@ uint32_t Close(uint32_t number)
 {
     Open* const o = Get(number);
     if (!o) return kBadFile;
-    const bool ok = std::fclose(o->file) == 0;
+    const Open was = *o;
+    bool ok = std::fclose(was.file) == 0 && !was.failed;
     s_open.erase(number);
+    if (was.beside && !BeingMade(was.path))
+    {
+        std::error_code e;
+        if (ok) ok = Replace(was.path);
+        else fs::remove(Beside(was.path), e); // (the program is told; the old one stays)
+    }
+    if (was.writable && Threads_Stopping()) Sleep(Now()); // (a change of turns: it ends here, before it begins with the next file)
     return ok ? kOk : kIoError;
 }
 uint32_t ReadFile(uint32_t number, uint32_t to, uint64_t size, uint32_t answer)
@@ -200,14 +263,16 @@ uint32_t WriteFile(uint32_t number, uint32_t from, uint64_t size, uint32_t answe
         if (answer) Write<uint64_t>(answer, size);
         return kOk;
     }
-    const Open* o = Get(number);
+    Open* o = Get(number);
     if (!o || !o->writable) return kBadFile;
+    o->written = Now();
     DiskTime(size);
     o = Get(number);
     if (!o || !Memory_Usable(from, size)) return kBadFile;
     Seek(o->file, 0, o->append ? SEEK_END : SEEK_CUR); // (C wants this between reading and writing)
     const size_t put = std::fwrite(g_memory + from, 1, size_t(size), o->file);
-    if (std::fflush(o->file) != 0 || put != size) return kIoError;
+    o->written = Now();
+    if (std::fflush(o->file) != 0 || put != size) return o->failed = true, kIoError;
     if (answer) Write<uint64_t>(answer, put);
     return kOk;
 }
@@ -249,20 +314,20 @@ uint32_t Describe(const fs::path& p, uint32_t at)
 uint32_t Stat(uint32_t path, uint32_t at)
 {
     const fs::path p = Path(path);
-    return p.empty() ? kNoSuchFile : Describe(p, at);
+    return p.empty() ? kNoSuchFile : Describe(Real(p), at);
 }
 uint32_t FStat(uint32_t number, uint32_t at)
 {
     const Open* const o = Get(number);
     if (!o) return kBadFile;
     std::fflush(o->file);
-    return Describe(o->path, at);
+    return Describe(o->beside ? Beside(o->path) : o->path, at);
 }
 uint32_t Chmod(uint32_t path, uint32_t)
 {
     std::error_code e;
     const fs::path p = Path(path);
-    return !p.empty() && fs::exists(p, e) ? kOk : kNoSuchFile;
+    return !p.empty() && fs::exists(Real(p), e) ? kOk : kNoSuchFile;
 }
 uint32_t MakeFolder(uint32_t path, uint32_t)
 {
@@ -270,7 +335,7 @@ uint32_t MakeFolder(uint32_t path, uint32_t)
     const fs::path p = Path(path, &itself);
     if (p.empty()) return kNoSuchFile;
     std::error_code e;
-    if (itself || fs::exists(p, e)) return kExists;
+    if (itself || fs::exists(Real(p), e)) return kExists;
     if (fs::create_directory(p, e)) return kOk;
     return ErrorOf(e);
 }
@@ -282,17 +347,23 @@ uint32_t RemoveFolder(uint32_t path)
     if (p.empty() || !fs::exists(p, e)) return kNoSuchFile;
     if (itself) return kNotAllowed;
     if (!fs::is_directory(p, e)) return kNotAFolder;
-    if (!fs::is_empty(p, e)) return kNotEmpty;
+    std::vector<fs::path> left; // by a program that was ended while it saved: nothing the console knows of
+    for (const auto& entry : fs::directory_iterator(p, e))
+    {
+        const std::string name = PathToUtf8(entry.path().filename());
+        if (!IsBeside(name) || BeingMade(p / PathFromUtf8(name.substr(0, name.size() - std::strlen(kBeside))))) return kNotEmpty;
+        left.push_back(entry.path());
+    }
+    for (const fs::path& f : left) fs::remove(f, e);
     return fs::remove(p, e) ? kOk : ErrorOf(e);
 }
 uint32_t RemoveFile(uint32_t path)
 {
     const fs::path p = Path(path);
     std::error_code e;
-    if (p.empty() || !fs::exists(p, e)) return kNoSuchFile;
+    if (p.empty() || !fs::exists(Real(p), e)) return kNoSuchFile;
     if (fs::is_directory(p, e)) return kIsFolder;
-    for (const auto& [number, o] : s_open)
-        if (o.path == p) return kBusy; // (Windows can't, so nobody can)
+    if (IsOpen(p)) return kBusy; // (Windows can't, so nobody can)
     return fs::remove(p, e) ? kOk : ErrorOf(e);
 }
 uint32_t Rename(uint32_t from, uint32_t to)
@@ -300,9 +371,9 @@ uint32_t Rename(uint32_t from, uint32_t to)
     bool a_itself, b_itself;
     const fs::path a = Path(from, &a_itself), b = Path(to, &b_itself);
     std::error_code e;
-    if (a.empty() || b.empty() || !fs::exists(a, e)) return kNoSuchFile;
+    if (a.empty() || b.empty() || !fs::exists(Real(a), e)) return kNoSuchFile;
     if (a_itself || b_itself) return kNotAllowed;
-    if (fs::exists(b, e)) return kExists;
+    if (fs::exists(Real(b), e)) return kExists;
     for (const auto& [number, o] : s_open) // the file itself, or one somewhere in the folder (Windows can't, so nobody can)
         if (!o.folder && std::mismatch(a.begin(), a.end(), o.path.begin(), o.path.end()).first == a.end()) return kBusy;
     fs::rename(a, b, e);
@@ -320,7 +391,11 @@ uint32_t OpenFolder(uint32_t path, uint32_t answer)
     Open o;
     o.folder = true;
     o.path = p;
-    for (const auto& entry : fs::directory_iterator(p, e)) o.names.emplace_back(PathToUtf8(entry.path().filename()), uint8_t(entry.is_directory() ? 1 : 2));
+    for (const auto& entry : fs::directory_iterator(p, e))
+        if (const std::string name = PathToUtf8(entry.path().filename()); !IsBeside(name)) o.names.emplace_back(name, uint8_t(entry.is_directory() ? 1 : 2));
+    for (const auto& [n, f] : s_open) // new ones that lie only beside their place yet
+        if (f.beside && SameFile(f.path.parent_path(), p) && !fs::exists(f.path, e))
+            if (const std::pair<std::string, uint8_t> name{ PathToUtf8(f.path.filename()), 2 }; !std::count(o.names.begin(), o.names.end(), name)) o.names.push_back(name);
     std::sort(o.names.begin(), o.names.end()); // the same order on every PC
     o.names.insert(o.names.begin(), { { ".", 1 }, { "..", 1 } });
     s_open[number] = std::move(o);
@@ -364,6 +439,32 @@ uint32_t TtyRead(int32_t, uint32_t, uint32_t, uint32_t answer)
 uint32_t OpenByLibrary(uint32_t path, uint32_t flags, uint32_t answer, uint32_t, uint64_t) { return OpenFile(path, flags, answer); }
 } // namespace
 
+bool Files_BeingSaved(uint64_t now)
+{
+    return std::any_of(s_open.begin(), s_open.end(), [&](const auto& o) { return o.second.writable && now >= o.second.written && now - o.second.written < kStillSaving; });
+}
+void Files_End(bool by_itself, uint64_t now)
+{
+    // What the program left open. If it was ended in the middle of writing, the old file is worth more than the piece of a new one
+    std::map<fs::path, bool> whole;
+    for (auto& [number, o] : s_open)
+    {
+        if (o.folder) continue;
+        const bool closed = std::fclose(o.file) == 0 && !o.failed;
+        std::error_code e;
+        if (!o.beside) continue;
+        const bool good = closed && (by_itself || now - std::min(now, o.written) >= kStillSaving || !fs::exists(o.path, e));
+        const auto known = whole.try_emplace(o.path, good).first;
+        known->second = known->second && good;
+    }
+    s_open.clear();
+    for (const auto& [path, good] : whole)
+    {
+        std::error_code e;
+        if (good) Replace(path);
+        else fs::remove(Beside(path), e);
+    }
+}
 void Files_Start()
 {
     AddCalls({ { 402, LV2_CALL(TtyRead) }, { 403, LV2_CALL(TtyWrite) }, { 801, LV2_CALL(OpenFile) }, { 802, LV2_CALL(ReadFile) }, { 803, LV2_CALL(WriteFile) },
