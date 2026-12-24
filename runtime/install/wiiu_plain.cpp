@@ -1143,6 +1143,8 @@ std::string MetaName(const std::vector<uint8_t>& xml)
             for (size_t p = 0; (p = n.find(e[0], p)) != std::string::npos; p++) n.replace(p, std::strlen(e[0]), e[1]);
         for (char& c : n)
             if ((unsigned char)c < 0x20 || c == 0x7F) c = ' ';
+        for (size_t p = 0; p + 1 < n.size(); p++)   // U+0080 to U+009F are control signs too, and some terminals obey them
+            if ((unsigned char)n[p] == 0xC2 && (unsigned char)n[p + 1] >= 0x80 && (unsigned char)n[p + 1] < 0xA0) n.replace(p, 2, " ");
         while (!n.empty() && n.back() == ' ') n.pop_back();
         while (!n.empty() && n.front() == ' ') n.erase(0, 1);
         // (only text that is whole UTF-8: SafeName's check on it, with the signs a file name can't have left out)
@@ -1235,8 +1237,10 @@ void InstallDisc(Image& img, const uint8_t discKey[16], const uint8_t common[16]
     std::vector<uint8_t> siTable = DiscReadTable(img, aes, siAt, (size_t)siVol.fstSize, Reading::Chunks);
     if ((Be32(siTable.data()) & 0xFFFFFF00) != 0x46535400) siTable = DiscReadTable(img, aes, siAt, (size_t)siVol.fstSize, Reading::Chained);
     const Fst siFst = ParseFst(siTable, siLim, "the disc's SI partition");
-    // a file's first bytes (at most max) in both readings; one entry if they agree
-    auto readSi = [&](const std::string& path, size_t max, bool whole) {
+    // a file's first bytes (at most max) in both readings; one entry if they agree from byte `from` on. What lies before
+    // it is the signature, which nothing here reads: a difference there alone would only install a damaged game twice.
+    constexpr size_t kTicketFrom = 0x1BF, kTmdFrom = 0x18C;   // (the title key; the title ID)
+    auto readSi = [&](const std::string& path, size_t max, bool whole, size_t from) {
         std::vector<std::vector<uint8_t>> found;
         for (const FstFile& f : siFst.files)
             if (Lower(f.path) == Lower(path))
@@ -1246,7 +1250,7 @@ void InstallDisc(Image& img, const uint8_t discKey[16], const uint8_t common[16]
                 const size_t size = std::min<size_t>(f.size, max);
                 found.push_back(DiscReadFile(img, aes, cluster, f.section, f.offset, size, Reading::Chunks));
                 found.push_back(DiscReadFile(img, aes, cluster, f.section, f.offset, size, Reading::Chained));
-                if (found[0] == found[1]) found.pop_back();
+                if (size > from && std::equal(found[0].begin() + (ptrdiff_t)from, found[0].end(), found[1].begin() + (ptrdiff_t)from)) found.pop_back();
                 break;
             }
         return found;
@@ -1267,7 +1271,7 @@ void InstallDisc(Image& img, const uint8_t discKey[16], const uint8_t common[16]
     {
         if (d.find('/') != std::string::npos) continue;
         if (++folders > 240) Damaged("the disc lists more titles than it can hold");
-        for (const std::vector<uint8_t>& tik : readSi(d + "/title.tik", kTicket, false))
+        for (const std::vector<uint8_t>& tik : readSi(d + "/title.tik", kTicket, false, kTicketFrom))
         {
             if (tik.size() < kTicket) break;
             const uint64_t id = Be64(tik.data() + 0x1DC);
@@ -1286,7 +1290,7 @@ void InstallDisc(Image& img, const uint8_t discKey[16], const uint8_t common[16]
     // what the reading that got furthest said is the answer.
     auto withGame = [&](const Found& g, const WiiuLimits& limits, auto&& use) {
         const Volume vol = ReadVolume(img, g.gm->volume, limits);
-        const auto tiks = readSi(g.folder + "/title.tik", kTicket, false), tmds = readSi(g.folder + "/title.tmd", 1 << 20, true);
+        const auto tiks = readSi(g.folder + "/title.tik", kTicket, false, kTicketFrom), tmds = readSi(g.folder + "/title.tmd", 1 << 20, true, kTmdFrom);
         if (tmds.empty()) Damaged(g.folder + "/title.tmd isn't on the disc");
         bool failed = false;
         Fail best{ WiiuOpen::Damaged, "" };

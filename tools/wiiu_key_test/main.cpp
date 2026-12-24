@@ -7,6 +7,7 @@
 // a foreign "<out>.part". Built with RECOMP_PLAYER_KEYS=0 it is the _off twin: only what works without keys.
 //   recomparch_wiiu_key_test [scratch folder]   (default: a folder in the system's temp folder, removed at the end)
 #include "wiiu_plain.h"
+#include "player_key.h"
 
 #include <array>
 #include <cctype>
@@ -399,6 +400,7 @@ struct DiscOptions
     size_t tikAt = 0, tmdAt = 0x1F500;
     bool chained = false;      // the SI files in one chain, as the other known reader takes them (wiiu_plain.cpp Reading)
     bool chainedTable = false; // the SI file table in the middle of a chunk, with an IV of its own
+    bool ownSection = false;   // the SI files in section 1, so the two readings differ in each file's first 16 bytes
     size_t emptyTitles = 0;    // folders in the SI partition that all name the first title's ticket and TMD
     uint32_t tmdSize = 0;      // the TMD's size as the SI file table states it (0: the right one)
     enum { AsWudd, SameIndex, Backwards, Padded } h3 = AsWudd;   // the order of the H3 lists in a game partition
@@ -427,7 +429,10 @@ static Bytes BuildDisc(const std::vector<const Title*>& titles, const Bytes& dis
         siEntries.push_back({ "x" + std::to_string(i) + "/title.tik", 0, o.tikAt, (uint32_t)titles[0]->tik.size() });
         siEntries.push_back({ "x" + std::to_string(i) + "/title.tmd", 0, o.tmdAt, (uint32_t)titles[0]->tmd.size() });
     }
-    const Bytes siFst = BuildFst(siEntries, { (uint32_t)((siData - siVol) / 0x8000) });
+    const uint32_t siBlock = (uint32_t)((siData - siVol) / 0x8000);
+    if (o.ownSection)
+        for (FstEntry& e : siEntries) e.section = 1;
+    const Bytes siFst = o.ownSection ? BuildFst(siEntries, { 0, siBlock }) : BuildFst(siEntries, { siBlock });
     std::vector<uint64_t> gmVols;
     uint64_t end = siData + siFiles.size();
     for (const Title* t : titles)
@@ -1133,6 +1138,34 @@ static void TestDisc()
     o.emptyTitles = 240;
     built("disc-si-toomany", { &t }, o, WiiuOpen::Damaged);
 
+    // The two readings differ in a signature only (the ticket's first bytes) or in a hash too (the TMD's 0xB00-0xB0F, as
+    // above): a damaged game is written once, not once per reading of the signature
+    static int s_writes;
+    wiiu_test::g_step = [](const char* step, const fs::path&) { s_writes += std::string(step) == "write"; };
+    o = {};
+    o.ownSection = true;
+    s_writes = 0;
+    built("disc-own-section", { &t }, o, WiiuOpen::Plain);
+    CHECK(s_writes == 1);
+    Title hurt = t;
+    hurt.raw[2][0x10000 * 17 + 0x500] ^= 1;   // (in the second H0 group)
+    s_writes = 0;
+    built("disc-own-section-hurt", { &hurt }, o, WiiuOpen::Damaged);
+    CHECK(s_writes == 1);
+    // the edge inside the last content's hash in the TMD, in one chain: the first reading writes the other content and
+    // fails at this one, the second starts from an empty folder and is right
+    o = {};
+    o.chained = true;
+    o.tmdAt = 0x20000 - 0xB80;
+    s_writes = 0;
+    built("disc-second-reading", { &t }, o, WiiuOpen::Plain);
+    CHECK(s_writes == 2);
+    wiiu_test::g_step = nullptr;
+    // a TMD that belongs to another title than the ticket
+    Title mixed = t;
+    Put64(mixed.tmd, 0x18C, t.titleId + 1);
+    built("disc-mixed", { &mixed }, {}, WiiuOpen::Refused);
+
     // several titles on one disc: never a silent choice, never an update as the game
     auto named = [&](const char* seed, uint64_t id, const std::string& xml) {
         Title n = MakeTitle(seed);
@@ -1143,7 +1176,7 @@ static void TestDisc()
         Build(n);
         return n;
     };
-    const Title first = named("first", 0x0005000010ABCD01ull, "<menu><longname_ja type=\"string\">\xE3\x82\xB2</longname_ja><longname_en type=\"string\">Made Up\nOne &amp; &lt;Only&gt;</longname_en></menu>");
+    const Title first = named("first", 0x0005000010ABCD01ull, "<menu><longname_ja type=\"string\">\xE3\x82\xB2</longname_ja><longname_en type=\"string\">Made\xC2\x85Up\nOne &amp; &lt;Only&gt;</longname_en></menu>");
     const Title second = named("second", 0x0005000010ABCD02ull, "no names here");
     const Title update = named("update", 0x0005000E10ABCD01ull, "<longname_en>Update</longname_en>");
     const Title addOn = named("add-on", 0x0005000C10ABCD01ull, "<longname_en>Add-on</longname_en>");
@@ -1166,6 +1199,48 @@ static void TestDisc()
 }
 #endif
 
+// The stored key file (wiiu_plain_key.cpp): the row, the check at saving, and the prompt the hub knows
+static void TestStoredKeyFile()
+{
+    const PlayerKeyInfo& info = PlayerKey_Info(PlayerKey::WiiU);
+    CHECK((int)PlayerKey::WiiU == 6 && std::string(info.file) == "wiiu.key" && std::string(info.console) == "Wii U" && !info.copy);
+    CHECK(PlayerKey_Named(PlayerKey::WiiU) && PlayerKey_FileOnly(PlayerKey::WiiU));
+    PlayerKey_SetFolder(g_root / "stored");
+    const fs::path out = g_root / "stored-game";
+    // a decrypted game: no key file, in every build
+    WiiuOpenResult r = WiiuPlain_InstallWithKeyFile(g_root / "plain", out);
+    CHECK(r.what == WiiuOpen::Plain && r.folder == g_root / "plain" && !fs::exists(out));
+    PlayerKey which = PlayerKey::Wii;
+#if RECOMP_PLAYER_KEYS
+    const Title t = MakeTitle("stored");
+    WriteNus(t, g_root / "stored-nus");
+    r = WiiuPlain_InstallWithKeyFile(g_root / "stored-nus", out);
+    CHECK(r.what == WiiuOpen::AskKeyFile && r.message == "This Wii U game is encrypted: the Wii U key file is needed." && NothingLeft(out));
+    CHECK(PlayerKey_IsMissingError(r.message, &which) && which == PlayerKey::WiiU);
+    KeyBytes kb;
+    std::string error;
+    CHECK(PlayerKey_Parse(PlayerKey::WiiU, "wiiu_common = 0011\n", kb) && !PlayerKey_Save(PlayerKey::WiiU, kb, error));
+    CHECK(error == "The value wiiu_common has 4 hex digits; it needs 32." && !PlayerKey_Have(PlayerKey::WiiU));
+    const auto stored = [&](const Bytes& common) {
+        std::string text = "psp_other = 00\nwiiu_common = ";
+        for (uint8_t b : common) { text += HexDigit(b >> 4); text += HexDigit(b); }
+        return PlayerKey_Parse(PlayerKey::WiiU, text, kb) && PlayerKey_Save(PlayerKey::WiiU, kb, error);
+    };
+    CHECK(stored(MadeUp("another common", 16)));
+    r = WiiuPlain_InstallWithKeyFile(g_root / "stored-nus", out);
+    CHECK(r.what == WiiuOpen::AskKeyFile && !PlayerKey_IsMissingError(r.message) && NothingLeft(out));
+    CHECK(stored(t.common));
+    const Bytes file = ReadFile(PlayerKey_Path(PlayerKey::WiiU));
+    CHECK(std::string(file.begin(), file.end()).rfind("wiiu_common = ", 0) == 0 && file.size() == 14 + 32 + 1);   // (only its own line)
+    r = WiiuPlain_InstallWithKeyFile(g_root / "stored-nus", out);
+    CHECK(r.what == WiiuOpen::Plain && SameFiles(t, out));
+#else
+    r = WiiuPlain_InstallWithKeyFile(g_root / "detect" / "nus", out);
+    CHECK(r.what == WiiuOpen::NotSupported && r.message == PlayerKey_NeededError(PlayerKey::WiiU, "This Wii U game"));
+    CHECK(!PlayerKey_IsMissingError(r.message, &which) && !fs::exists(out) && !fs::exists(g_root / "stored-game.part"));
+#endif
+}
+
 int main(int argc, char** argv)
 {
     const bool own = argc < 2;
@@ -1182,6 +1257,7 @@ int main(int argc, char** argv)
     TestNamesAndLimits();
     TestDisc();
 #endif
+    TestStoredKeyFile();   // (after TestPlainAndDetect: it uses its folders)
     if (own) fs::remove_all(g_root, ec);
     if (g_failed) std::printf("%d of %d checks FAILED\n", g_failed, g_checks);
     else std::printf("OK (wiiu key test%s, %d checks)\n", RECOMP_PLAYER_KEYS ? "" : ", without player keys", g_checks);

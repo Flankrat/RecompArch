@@ -20,6 +20,9 @@
 //   3DS games            the 3DS key file              (n3ds_plain.h: an encrypted .cxi, card image or package is
 //                        stored as a plain .cxi when the game is installed; a game that uses a seed also needs a
 //                        seeddb.bin holding it. A decrypted game file needs nothing)
+//   Wii U games          the Wii U key file            (wiiu_plain.h: the game is stored decrypted when it is
+//                        installed; a disc image also needs its own disc key, found beside it or asked for once,
+//                        and never kept. A game that is already decrypted needs neither)
 // GameCube and Xbox discs, and an Xbox 360 game whose default.xex isn't encrypted, need none.
 //
 // The player picks a key file (16 bytes, or a text file with 32 hex digits) or types the key. It
@@ -57,10 +60,11 @@ enum class PlayerKey
     Psp,
     Ps3,
     Vita,
-    N3ds,   // (new ones at the end, WiiU = 6 next: the Android app uses the numbers, NativeLibrary.kt KEY_*)
+    N3ds,
+    WiiU,   // (new ones at the end: the Android app uses the numbers, NativeLibrary.kt KEY_*)
 };
 // Every PlayerKey, in its order (for the screens and messages that go through them all)
-inline constexpr PlayerKey kPlayerKeys[] = { PlayerKey::Wii, PlayerKey::Xbox360, PlayerKey::Psp, PlayerKey::Ps3, PlayerKey::Vita, PlayerKey::N3ds };
+inline constexpr PlayerKey kPlayerKeys[] = { PlayerKey::Wii, PlayerKey::Xbox360, PlayerKey::Psp, PlayerKey::Ps3, PlayerKey::Vita, PlayerKey::N3ds, PlayerKey::WiiU };
 
 // One value of a key file: most hold a single one, a console with several keys names each
 struct PlayerKeyValue

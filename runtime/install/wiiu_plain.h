@@ -90,6 +90,11 @@ WiiuOpenResult WiiuPlain_Install(const std::filesystem::path& picked, const std:
                                  const NamedKeys* keys, const uint8_t* discKey = nullptr, const WiiuLimits& limits = {},
                                  uint64_t titleId = 0);
 
+// The same with the stored key file (keys/wiiu.key, player_key.h PlayerKey::WiiU), read, used and wiped here
+// (wiiu_plain_key.cpp). Without one the message is the "key file is needed" prompt that PlayerKey_IsMissingError knows.
+WiiuOpenResult WiiuPlain_InstallWithKeyFile(const std::filesystem::path& picked, const std::filesystem::path& out,
+                                            const uint8_t* discKey = nullptr, const WiiuLimits& limits = {}, uint64_t titleId = 0);
+
 // The disc keys a file holds: 16 bytes, or text with one key of 32 hex digits per line (# comments, other lines
 // ignored). At most 4096, files of 64 KB at most. False: none. The caller wipes them after use.
 bool WiiuPlain_ReadDiscKeys(const std::filesystem::path& file, std::vector<std::array<uint8_t, 16>>& keys);

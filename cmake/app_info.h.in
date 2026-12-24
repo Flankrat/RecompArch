@@ -29,6 +29,8 @@ constexpr bool kHasNds = @APP_HAS_nds@;
 constexpr bool kHasVita = @APP_HAS_vita@;
 // the Nintendo 3DS: a recipe under recipes/3ds (its family isn't in the hub yet)
 constexpr bool kHasN3ds = @APP_HAS_3ds@;
+// the Wii U: a recipe under recipes/wiiu (its family isn't in the hub yet)
+constexpr bool kHasWiiU = @APP_HAS_wiiu@;
 // the source folder this program was built from: a development build (no build kit next to
 // it) builds the game's code with the scripts there (runtime/cpu/game_build.cpp)
 constexpr const char* kSourceDir = "@CMAKE_SOURCE_DIR@";
