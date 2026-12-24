@@ -130,8 +130,9 @@ std::string Arg(int64_t n) { return std::to_string(n); }
 int Hold(const fs::path& file, int kind, int ms)
 {
 #ifdef _WIN32
-    // 0: as fopen (others may read and write); 1: nobody else may do anything; 2: for writing; 3: mapped into memory; 4: others may only read
-    HANDLE h = CreateFileW(file.c_str(), kind == 2 ? GENERIC_READ | GENERIC_WRITE : GENERIC_READ, kind == 1 ? 0 : kind == 4 ? FILE_SHARE_READ : FILE_SHARE_READ | FILE_SHARE_WRITE,
+    // 0: as fopen (others may read and write); 1: nobody else may do anything; 2: for writing; 3: mapped into memory; 4: others may only read;
+    // 5: others may read and rename
+    HANDLE h = CreateFileW(file.c_str(), kind == 2 ? GENERIC_READ | GENERIC_WRITE : GENERIC_READ, kind == 1 ? 0 : kind == 4 ? FILE_SHARE_READ : kind == 5 ? FILE_SHARE_READ | FILE_SHARE_DELETE : FILE_SHARE_READ | FILE_SHARE_WRITE,
                            nullptr, OPEN_EXISTING, 0, nullptr);
     if (h == INVALID_HANDLE_VALUE) return 1;
     if (kind == 3 && !MapViewOfFile(CreateFileMappingW(h, nullptr, PAGE_READONLY, 0, 0, nullptr), FILE_MAP_READ, 0, 0, 0)) return 1;
@@ -235,6 +236,12 @@ void OwnReader(const fs::path& root)
     }
     CHECK(SaveFile_Replace(deep / "a.sav", Save(1), &why) && SaveFile_Replace(deep / "a.sav", Save(2), &why) && Number(deep / "a.sav") == 2);
     CHECK(SaveFile_Recover(deep / "a.sav").empty());
+    // (what is found there is spelled as it was asked for)
+    g_saveFileFailRename = [](const fs::path&, const fs::path& to) { return to.extension() == ".sav"; };
+    CHECK(!SaveFile_Replace(deep / "a.sav", Save(3), &why, { .keep = true, .wait_ms = 0 }));
+    g_saveFileFailRename = nullptr;
+    const auto found = SaveFile_RecoverFolder(deep);
+    CHECK(found.size() == 1 && found[0].save == deep / "a.sav" && found[0].file.parent_path() == deep && Number(deep / "a.sav") == 3);
     // a relative name
     const fs::path was = fs::current_path();
     fs::current_path(dir);
@@ -265,16 +272,27 @@ void LeftOvers(const fs::path& root)
         std::fclose(SaveFile_Open(dir / name, "wb"));
         fs::last_write_time(dir / name, fs::last_write_time(save) - std::chrono::minutes(minutes));
     };
-    for (const char* name : { "a.sav.1f3c-0.tmp", "a.sav.tmp", "a.sav.12-ab.tmp" }) put(name, 60);
-    for (const char* name : { "a.sav.txt", "a.sav.my.tmp", "a.sav.1-2.tmpx", "b.sav.1-2.tmp", "a.sav.-1.tmp", "xa.sav.1-2.tmp" }) put(name, 60);
+    for (const char* name : { "a.sav.1f3c-0.tmp", "a.sav.12-ab.tmp" }) put(name, 60);
+    for (const char* name : { "a.sav.txt", "a.sav.tmp", "a.sav.my.tmp", "a.sav.1-2.tmpx", "b.sav.1-2.tmp", "a.sav.-1.tmp", "xa.sav.1-2.tmp" }) put(name, 60);
     put("a.sav.77-1.tmp", 5);   // another program may be writing this one
     fs::create_directory(dir / "a.sav.99-1.tmp");
     fs::last_write_time(dir / "a.sav.99-1.tmp", fs::last_write_time(save) - std::chrono::hours(1));
-    CHECK(SaveFile_Replace(save, Save(2)) && Number(save) == 2 && Files(dir) == 9);
-    CHECK(!fs::exists(dir / "a.sav.1f3c-0.tmp") && !fs::exists(dir / "a.sav.tmp") && !fs::exists(dir / "a.sav.12-ab.tmp"));
+    CHECK(SaveFile_Replace(save, Save(2)) && Number(save) == 2 && Files(dir) == 10);
+    CHECK(!fs::exists(dir / "a.sav.1f3c-0.tmp") && fs::exists(dir / "a.sav.tmp") && !fs::exists(dir / "a.sav.12-ab.tmp"));
     // which names a console hides from the game
     for (const char* name : { "a.sav.1f3c-0.tmp", "a.sav.unsaved-new", "a.unsaved-12-ab", "a.sav.not-used-1", "a.sav.old-save-2" }) CHECK(SaveFile_IsHelper(dir / name));
-    for (const char* name : { "a.sav", "a", "a.tmp", "a.sav.tmp", ".unsaved-1", "a.my.tmp", "a.sav.bak" }) CHECK(!SaveFile_IsHelper(dir / name));
+    for (const char* name : { "a.sav", "a", "a.tmp", "a.sav.tmp", ".unsaved-1", "a.my.tmp", "a.sav.bak", "a.sav.unsaved-", "a.sav.unsaved-mine", "a.sav.unsaved-12",
+                              "a.sav.unsaved-12-ab.1f-0.tmpx", "a.sav.not-used-", "a.sav.old-save-from-my-brother", "a.sav.old-save-2b" }) CHECK(!SaveFile_IsHelper(dir / name));
+    // what a player calls nearly the same stays, also when there is no save
+    const fs::path mine = Fresh(root, "mine");
+    for (const char* name : { "a.sav.old-save-from-my-brother", "a.sav.unsaved-mine", "a.sav.unsaved-12-ab.1f-0.tmp" }) std::fclose(SaveFile_Open(mine / name, "wb"));
+    CHECK(SaveFile_RecoverFolder(mine).empty() && !fs::exists(mine / "a.sav") && Files(mine) == 3);
+    CHECK(SaveFile_Replace(mine / "a.sav", Save(1)));
+    SaveFile_Forget(mine / "a.sav");
+    CHECK(SaveFile_RecoverFolder(mine).empty() && Files(mine) == 4);
+    // a folder that has the save's name isn't moved
+    fs::create_directories(mine / "b.sav" / "inside");
+    CHECK(!SaveFile_Replace(mine / "b.sav", Save(1), nullptr, { .keep = true, .wait_ms = 60 }) && fs::exists(mine / "b.sav" / "inside") && Files(mine) == 5);
 #ifndef _WIN32
     struct stat st{};
     CHECK(!::chmod(save.c_str(), 0600) && SaveFile_Replace(save, Save(3)) && !::stat(save.c_str(), &st) && (st.st_mode & 0777) == 0600);
@@ -444,6 +462,22 @@ void OtherProgram(const fs::path& root)
         std::error_code gone;
         fs::remove(beside, gone);
     }
+    // one that lets it be renamed, but not flushed: a flushed copy is kept, not the file as it is
+    CHECK(SaveFile_Replace(save, Save(2)) && SaveFile_Replace(beside, Save(5)));
+    const auto file_number = [](const fs::path& f) {
+        BY_HANDLE_FILE_INFORMATION info = {};
+        const HANDLE h = CreateFileW(f.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+        GetFileInformationByHandle(h, &info);
+        CloseHandle(h);
+        return (uint64_t)info.nFileIndexHigh << 32 | info.nFileIndexLow;
+    };
+    const uint64_t as_it_is = file_number(beside);
+    p = Holder(beside, 5, 600000);
+    CHECK(!SaveFile_Commit(beside, save, nullptr, { .keep = true, .wait_ms = 60 }) && Number(save) == 2 && Kept(dir) == 1);
+    for (const auto& e : fs::directory_iterator(dir))
+        if (e.path().filename().string().find(".unsaved-") != std::string::npos) CHECK(file_number(e.path()) != as_it_is && Number(e.path()) == 5);
+    End(p);
+    CHECK(SaveFile_Recover(save).size() == 1 && Number(save) == 5 && SaveFile_Replace(save, Save(2)));
     // nobody may read the save: it isn't taken for none
     p = Holder(save, 1, 600000);
     Bytes b;

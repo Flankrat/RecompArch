@@ -19,7 +19,12 @@
 //   when the game deletes the save.
 // Other files that can lie beside a save: <path>.<letters and digits>.tmp (being written; one that a program left when it was ended
 // is removed by a later write, after ten minutes), .unsaved-..., .not-used-N (SaveFile_Recover) and .old-save-N (below). A console
-// that shows the game a folder of files leaves out those for which SaveFile_IsHelper is true.
+// that shows the game a folder of files leaves out those for which SaveFile_IsHelper is true. Only names exactly like these count:
+// what a game or a player calls nearly the same is never touched.
+//
+// Good to know: a save that another program blocks costs wait_ms on the thread that writes. A name (not a path) may have about 235
+// letters. SaveFile_Read says "there is none" also when the whole drive is gone: look at the folder first. SaveFile_RecoverFolder doesn't
+// find what lies beside the target of a link; SaveFile_Recover does.
 //
 // Why the flush: a rename can reach the disk before the data does (ext4 and NTFS allow that order). After a power cut the save is
 // there then, and empty.
@@ -168,6 +173,25 @@ inline bool FlushHandle(int fd)
 inline const char* const kUnsaved = ".unsaved-";
 inline const char* const kOldSave = ".old-save-";
 inline const char* const kNotUsed = ".not-used-";
+// Is this file name <save><mark><what the header puts there>? Then `save` is the length of the save's name, and `rest` what follows the
+// mark. After .unsaved-: "new" or two numbers in hex (Which); after the others: one number
+template <class String>
+bool IsKept(const String& name, const char* mark, size_t& save, String& rest)
+{
+    const String m = fs::path(mark).native();
+    save = name.rfind(m);
+    if (save == String::npos || !save) return false;
+    rest = name.substr(save + m.size());
+    const bool hex = mark == kUnsaved;
+    if (hex && rest == fs::path("new").native()) return true;
+    size_t digits = 0;
+    int numbers = 1;
+    for (const auto c : rest)
+        if ((c >= '0' && c <= '9') || (hex && c >= 'a' && c <= 'f')) digits++;
+        else if (hex && c == '-' && digits && numbers == 1) numbers++, digits = 0;
+        else return false;
+    return digits && numbers == (hex ? 2 : 1);
+}
 // The first name of this kind that is free
 inline fs::path Free(const fs::path& p, const char* ending)
 {
@@ -175,15 +199,24 @@ inline fs::path Free(const fs::path& p, const char* ending)
     for (int n = 1;; n++)
         if (const fs::path q = With(p, ending + std::to_string(n)); !fs::exists(fs::symlink_status(q, ec))) return q;
 }
-// The files beside this save whose names go on like this
-inline std::vector<fs::path> Beside(const fs::path& p, const std::string& ending)
+// The files in this save's folder that `is` says yes to, by their names
+template <class Is>
+std::vector<fs::path> Beside(const fs::path& p, Is is)
 {
     std::vector<fs::path> out;
     std::error_code ec;
-    const fs::path::string_type start = With(p.filename(), ending).native();
     for (fs::directory_iterator it(p.has_parent_path() ? p.parent_path() : fs::path("."), ec), end; !ec && it != end; it.increment(ec))
-        if (it->path().filename().native().compare(0, start.size(), start) == 0) out.push_back(it->path());
+        if (is(it->path().filename().native())) out.push_back(it->path());
     return out;
+}
+// What was moved aside for this save (.old-save-N)
+inline std::vector<fs::path> OldSaves(const fs::path& p)
+{
+    return Beside(p, [own = p.filename().native()](const fs::path::string_type& name) {
+        size_t save;
+        fs::path::string_type rest;
+        return IsKept(name, kOldSave, save, rest) && name.substr(0, save) == own;
+    });
 }
 
 #ifdef _WIN32
@@ -230,6 +263,7 @@ inline std::error_code RenameOnce(const fs::path& from, const fs::path& to, bool
     if (MoveFileExW(from.c_str(), full.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return {};
     ec = LastError();
     if (!aside || posix.value() == ERROR_SHARING_VIOLATION || !Busy(ec) || WriteProtected(to)) return ec;
+    if (std::error_code any; !fs::is_regular_file(fs::symlink_status(full, any))) return ec;   // (a folder of that name is somebody else's)
     const fs::path old = Free(full, kOldSave);
     if (!MoveFileExW(full.c_str(), old.c_str(), MOVEFILE_WRITE_THROUGH)) return ec;
     if (MoveFileExW(from.c_str(), full.c_str(), MOVEFILE_WRITE_THROUGH))
@@ -291,7 +325,7 @@ inline std::string Which(const fs::path& p)
 // What an earlier write moved aside: comes back if there is no save now (the program was ended just then), else it is done with
 inline void BringBack(const fs::path& to)
 {
-    std::vector<fs::path> old = Beside(to, kOldSave);
+    std::vector<fs::path> old = OldSaves(to);
     std::error_code ec;
     if (old.empty()) return;
     std::sort(old.begin(), old.end(), [](const fs::path& a, const fs::path& b) {
@@ -351,13 +385,12 @@ inline std::FILE* CreateBeside(const fs::path& to, fs::path& tmp)
     return nullptr;
 }
 
-// Is this what follows the save's name in a file of CreateBeside's? (.tmp alone: what earlier versions wrote)
+// Is this what follows the save's name in a file of CreateBeside's? (.tmp alone isn't: a game may have a file of that name)
 template <class String>
 bool IsTmp(const String& s)
 {
     const std::string end = ".tmp";
     if (s.size() < end.size() || !std::equal(end.begin(), end.end(), s.end() - (std::ptrdiff_t)end.size())) return false;
-    if (s.size() == end.size()) return true;
     bool line = false;
     for (size_t i = 1; i + end.size() < s.size(); i++)
         if (s[i] == '-' && !line && i > 1) line = true;
@@ -372,9 +405,9 @@ inline void RemoveLeftOvers(const fs::path& to, const fs::path& now)
     std::error_code ec, e;
     const auto time = fs::last_write_time(now, ec);
     if (ec) return;
-    const size_t name = to.filename().native().size();
-    for (const fs::path& p : Beside(to, "."))
-        if (IsTmp(p.filename().native().substr(name)) && fs::is_regular_file(fs::symlink_status(p, e)) &&
+    const fs::path::string_type own = to.filename().native();
+    for (const fs::path& p : Beside(to, [&](const fs::path::string_type& name) { return name.compare(0, own.size(), own) == 0 && IsTmp(name.substr(own.size())); }))
+        if (fs::is_regular_file(fs::symlink_status(p, e)) &&
             fs::last_write_time(p, e) < time - std::chrono::minutes(10) && !e) RemoveFile(p);
 }
 
@@ -408,11 +441,12 @@ inline std::error_code FlushClosed(const fs::path& p, int wait_ms)
     }
 }
 
-// A second whole copy of `from` under the name `to`, for a file that somebody has open so that it can't be renamed
-inline bool CopyTo(const fs::path& from, const fs::path& to)
+// A second whole copy of `from` under the name `to`, for a file that somebody has open so that it can't be renamed or flushed. save: the
+// one it belongs to (a copy that is cut off is removed like any other write of that save)
+inline bool CopyTo(const fs::path& from, const fs::path& to, const fs::path& save)
 {
     fs::path tmp;
-    std::FILE* out = CreateBeside(to, tmp);
+    std::FILE* out = CreateBeside(save, tmp);
     if (!out) return false;
     std::FILE* in = nullptr;
 #ifdef _WIN32
@@ -439,10 +473,11 @@ inline bool CopyTo(const fs::path& from, const fs::path& to)
     return good;
 }
 
-// `written` is whole, flushed and closed: puts it in the save's place, or keeps or removes it
+// `written` is whole and closed, and flushed unless ec says why not: puts it in the save's place, or keeps or removes it
 inline bool Put(const fs::path& written, const fs::path& to, std::string* error, const SaveFileOptions& options, std::error_code ec = {})
 {
     const std::string which = Which(to);
+    const bool flushed = !ec;
     if (!ec) ec = Rename(written, to, options.wait_ms, options.keep);
     if (!ec)
     {
@@ -456,7 +491,7 @@ inline bool Put(const fs::path& written, const fs::path& to, std::string* error,
     // Under a name of its own a kept file is always whole: a .tmp file may have been cut off. (Not when the save's name is taken by
     // something that isn't a file)
     if (options.keep && !which.empty())
-        if (const fs::path kept = With(to, kUnsaved + which); !Rename(written, kept, 200) || CopyTo(written, kept))
+        if (const fs::path kept = With(to, kUnsaved + which); (flushed && !Rename(written, kept, 200)) || CopyTo(written, kept, to))
         {
             FlushFolder(to.parent_path());
             why += "; it is kept beside it and used at the next start";
@@ -472,10 +507,12 @@ inline bool SaveFile_IsHelper(const std::filesystem::path& path)
 {
     using namespace save_file_detail;
     const fs::path::string_type name = path.filename().native();
+    size_t save;
+    fs::path::string_type rest;
     for (const char* mark : { kUnsaved, kOldSave, kNotUsed })
-        if (const size_t at = name.rfind(fs::path(mark).native()); at != fs::path::string_type::npos && at > 0) return true;
+        if (IsKept(name, mark, save, rest)) return true;
     for (size_t at = name.find('.', 1); at != fs::path::string_type::npos; at = name.find('.', at + 1))
-        if (name.size() - at > 4 && IsTmp(name.substr(at))) return true;
+        if (IsTmp(name.substr(at))) return true;
     return false;
 }
 
@@ -613,39 +650,43 @@ inline std::vector<SaveFileFound> SaveFile_RecoverFolder(const std::filesystem::
                                                          int wait_ms = 1000)
 {
     using namespace save_file_detail;
+    struct Kept { fs::path::string_type name, save, which; };
     std::vector<SaveFileFound> out;
-    std::vector<fs::path> kept, aside;
+    std::vector<Kept> kept;
+    std::vector<fs::path::string_type> aside;
+    const fs::path real = folder.empty() ? fs::path(".") : Long(folder);   // (what is given back is spelled as the caller spells the folder)
     std::error_code ec;
-    for (fs::directory_iterator it(folder.empty() ? fs::path(".") : Long(folder), ec), end; !ec && it != end; it.increment(ec))
+    for (fs::directory_iterator it(real, ec), end; !ec && it != end; it.increment(ec))
     {
         const fs::path::string_type name = it->path().filename().native();
-        if (name.find(fs::path(kUnsaved).native()) != fs::path::string_type::npos) kept.push_back(it->path());
-        const size_t at = name.rfind(fs::path(kOldSave).native());
-        if (at != fs::path::string_type::npos && at > 0) aside.push_back(it->path().parent_path() / fs::path(name.substr(0, at)));
+        fs::path::string_type rest;
+        size_t save;
+        if (IsKept(name, kUnsaved, save, rest)) kept.push_back({ name, name.substr(0, save), rest });
+        else if (IsKept(name, kOldSave, save, rest)) aside.push_back(name.substr(0, save));
     }
-    for (const fs::path& save : aside)
-        if (only.empty() || save.filename() == only.filename()) BringBack(save);
-    for (const fs::path& file : kept)
+    for (const fs::path::string_type& save : aside)
+        if (only.empty() || save == only.filename().native()) BringBack(real / save);
+    for (const Kept& k : kept)
     {
-        const fs::path::string_type name = file.filename().native(), mark = fs::path(kUnsaved).native();
-        const size_t at = name.rfind(mark);
-        const fs::path save = file.parent_path() / fs::path(name.substr(0, at));
-        if ((!only.empty() && save.filename() != only.filename()) || !fs::is_regular_file(file, ec)) continue;
-        if (fs::path(name.substr(at + mark.size())) == fs::path(Which(save)))
+        const fs::path file = real / k.name, save = real / k.save;
+        if ((!only.empty() && k.save != only.filename().native()) || !fs::is_regular_file(file, ec)) continue;
+        if (k.which == fs::path(Which(save)).native())
         {
             const bool done = !Rename(file, save, wait_ms);
-            if (done) FlushFolder(folder);
-            out.push_back({ done ? SaveFileFound::Restored : SaveFileFound::Waiting, save, file });
+            if (done) FlushFolder(real);
+            out.push_back({ done ? SaveFileFound::Restored : SaveFileFound::Waiting, folder / k.save, folder / k.name });
             continue;
         }
         const fs::path name2 = Free(save, kNotUsed);
-        if (!Rename(file, name2, 200)) out.push_back({ SaveFileFound::NotUsed, save, name2 });
+        if (!Rename(file, name2, 200)) out.push_back({ SaveFileFound::NotUsed, folder / k.save, folder / name2.filename() });
     }
     return out;
 }
 inline std::vector<SaveFileFound> SaveFile_Recover(const std::filesystem::path& path, int wait_ms = 1000)
 {
-    const std::filesystem::path real = save_file_detail::Real(path);
+    std::error_code ec;
+    const bool link = std::filesystem::is_symlink(std::filesystem::symlink_status(save_file_detail::Long(path), ec));
+    const std::filesystem::path real = link ? save_file_detail::Real(path) : path;
     return SaveFile_RecoverFolder(real.parent_path(), real, wait_ms);
 }
 
@@ -656,5 +697,5 @@ inline void SaveFile_Forget(const std::filesystem::path& path)
     const fs::path to = Real(path);
     for (const std::string& which : { Which(to), std::string("new") })
         if (!which.empty()) RemoveFile(With(to, kUnsaved + which));
-    for (const fs::path& p : Beside(to, kOldSave)) RemoveFile(p);
+    for (const fs::path& p : OldSaves(to)) RemoveFile(p);
 }
