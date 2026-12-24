@@ -4,9 +4,11 @@ with its code compiled by tools/ps3/build_game.py, both played by a made-up hub 
 
 On Linux and Windows; the program needs the PowerPC compiler test_ps3_system.py names."""
 import collections
+import concurrent.futures
 import ctypes
 import os
 import pathlib
+import random
 import re
 import shutil
 import subprocess
@@ -30,7 +32,7 @@ PROGRAM = "[info] [program] "
 class FamilyTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        temp = tempfile.TemporaryDirectory()
+        temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         cls.addClassCleanup(temp.cleanup)
         cls.here = pathlib.Path(temp.name)
         shared = [] if WINDOWS else ["-fPIC", "-fvisibility=hidden", "-pthread"]
@@ -122,40 +124,208 @@ class FamilyTest(unittest.TestCase):
             self.assertIn("[info] the program was ended: it did not leave by itself", lines)
             self.assertNotIn("asked to leave", self.said(lines))
 
-    def whole(self):
+    # Saves (the rule for every console): whenever the program is stopped or the PC's is killed, the save that is there is whole, the old one or a
+    # new one, and nothing else lies beside it after a stop. In all ways to write one; compiled and interpreted in turn.
+    WAYS = ("anew", "inside", "deletes", "folder", "moves", "reads")
+    OLD = 0xFFFFFFFF
+
+    def saves_of(self, flag):
+        """A folder of saves of its own, with an old save in it, for a program that behaves like that."""
+        saves = pathlib.Path(tempfile.mkdtemp(dir=self.here))
+        (saves / "ps3/app_home").mkdir(parents=True)
+        (saves / "ps3/app_home" / flag).write_bytes(b"")
+        folder = saves / "ps3/dev_hdd0/game/FAMILY001"
+        folder.mkdir(parents=True)
+        (folder / "big").write_bytes(self.OLD.to_bytes(4, "big") * 16384)
+        return saves, folder
+
+    def whole(self, folder):
         """The number of the save that is there: all of its 64 KiB have to be of the same one."""
-        folder = self.saves / "ps3" / "dev_hdd0" / "game" / "FAMILY001"
         data = (folder / "big").read_bytes()
         self.assertEqual(len(data), 65536)
         self.assertEqual(data, data[:4] * 16384)
         return int.from_bytes(data[:4], "big")
 
-    def test_a_save_is_never_cut_short(self):
-        for how in ("saver", "saver_inside"):
-            self.saves = pathlib.Path(tempfile.mkdtemp(dir=self.here))
-            self.flag(how)
-            for k in range(12):
-                status, lines = self.play(f"--seconds={0.6 + 0.0137 * k}")
-                self.assertEqual(status, 0, lines)
-                self.assertIn("[info] the program was ended: it did not leave by itself", lines)
-                self.assertGreater(self.whole(), 0)
-            self.assertEqual([p.name for p in (self.saves / "ps3/dev_hdd0/game/FAMILY001").iterdir()], ["big"])
+    def command(self, saves, *options):
+        return [self.hub, self.library, str(self.program), str(self.code), str(saves), *options]
 
-    def test_killed_while_it_saves_the_old_one_stays(self):
-        self.flag("saver")
-        for k in range(8):
-            p = subprocess.Popen([self.hub, self.library, str(self.program), str(self.code), str(self.saves)], stdout=subprocess.PIPE)
-            for line in p.stdout:
-                if b"the first is written" in line:
+    def many(self, one, count=24):
+        """one(k, a random number from 0 to 1, options) that many times, some at once; the interpreter's turn is every other."""
+        chance = random.Random(count)
+        jobs = [(k, chance.random(), ["--interpreted"] if k & 1 else []) for k in range(count)]
+        with concurrent.futures.ThreadPoolExecutor(6) as pool:
+            return list(pool.map(lambda job: one(*job), jobs))
+
+    def test_a_save_is_whole_whenever_it_is_stopped(self):
+        for way in self.WAYS:
+            def stop(k, when, options):
+                saves, folder = self.saves_of("saver_" + way)
+                r = subprocess.run(self.command(saves, f"--seconds={0.5 + 0.7 * when}", "--leave", *options), capture_output=True, timeout=300)
+                number = self.whole(folder)  # (first: whatever Stop answers, this has to be right)
+                self.assertEqual(r.returncode, 0, r.stdout.decode())
+                names = {p.name for p in folder.iterdir()}
+                self.assertIn(names, ({"big"}, {"big", "new"}) if way == "moves" else ({"big"},))
+                return number
+            with self.subTest(way):
+                self.assertTrue(any(n != self.OLD for n in self.many(stop)), "not one new save")
+
+    def test_a_save_is_whole_whenever_it_is_killed(self):
+        for way in self.WAYS:
+            def kill(k, when, options):
+                saves, folder = self.saves_of("saver_" + way)
+                with subprocess.Popen(self.command(saves, *options), stdout=subprocess.PIPE) as p:
+                    for line in p.stdout:
+                        if b"the first is written" in line:
+                            break
+                    time.sleep(0.3 * when)
+                    p.kill()
+                return self.whole(folder)
+            with self.subTest(way):
+                self.assertTrue(any(n != self.OLD for n in self.many(kill)), "not one new save")
+
+    def test_a_file_that_stays_open(self):
+        """It is put in its place every few seconds, and at the end: a kill costs a few seconds, a stop nothing."""
+        def numbers(folder):
+            data = (folder / "log").read_bytes()
+            count = len(data) // 4
+            self.assertEqual(data, b"".join(n.to_bytes(4, "big") for n in range(1, count + 1)))
+            return count
+
+        def run(k, when, options):
+            saves, folder = self.saves_of("keeper")
+            if k < 2:
+                with subprocess.Popen(self.command(saves, *options), stdout=subprocess.PIPE) as p:
+                    for line in p.stdout:
+                        if b"it writes" in line:
+                            break
+                    for _ in range(600):
+                        if (folder / "log").exists():
+                            break
+                        time.sleep(0.1)
+                    p.kill()
+                self.assertGreater(numbers(folder), 1000)
+                return
+            for _ in range(2):  # the second time it goes on in the file that is there
+                before = numbers(folder) if (folder / "log").exists() else 0
+                r = subprocess.run(self.command(saves, "--seconds=7", "--leave", *options), capture_output=True, timeout=300)
+                self.assertEqual(r.returncode, 0, r.stdout.decode())
+                data = (folder / "log").read_bytes()
+                added = [int.from_bytes(data[k:k + 4], "big") for k in range(before * 4, len(data), 4)]
+                self.assertEqual(added, list(range(1, len(added) + 1)))
+                self.assertGreater(len(added), 1000)
+                if before:
                     break
-            time.sleep(0.05 + 0.0113 * k)
-            p.kill()
-            p.wait()
-            p.stdout.close()
-            self.assertGreater(self.whole(), 0)
-        # what a killed one left beside it is gone with the next save
-        self.assertEqual(self.play("--seconds=0.6")[0], 0)
-        self.assertEqual([p.name for p in (self.saves / "ps3/dev_hdd0/game/FAMILY001").iterdir()], ["big"])
+                (folder / "log").write_bytes(data)
+        self.many(run, 4)
+
+    def test_a_slow_save(self):
+        """One that takes ten seconds: killed after seven the old save is there, whole; stopped in the middle the game finishes it first."""
+        def run(k, when, options):
+            saves, folder = self.saves_of(("slow_anew", "slow_deletes")[k // 2 % 2])
+            if k < 4:
+                with subprocess.Popen(self.command(saves, *options), stdout=subprocess.PIPE) as p:
+                    for line in p.stdout:
+                        if b"it still writes" in line:
+                            break
+                    p.kill()
+                self.assertEqual(self.whole(folder), self.OLD)
+                return
+            for seconds in (1, 4, 16):  # (a full PC may not have begun it when it is stopped)
+                r = subprocess.run(self.command(saves, f"--seconds={seconds}", "--leave", *options), capture_output=True, timeout=300)
+                self.assertEqual(r.returncode, 0, r.stdout.decode())
+                if b"it writes" in r.stdout:
+                    break
+                self.assertEqual(self.whole(folder), self.OLD)
+            self.assertEqual(self.whole(folder), 1, r.stdout.decode())
+        self.many(run, 8)
+
+    def test_a_rest_in_the_middle_of_a_save(self):
+        """The console's clock goes on, but the save isn't finished: the old one stays, for a kill, a crash and Stop."""
+        def killed(way, options):
+            saves, folder = self.saves_of("rests_" + way)
+            with subprocess.Popen(self.command(saves, *options), stdout=subprocess.PIPE) as p:
+                for line in p.stdout:
+                    if b"it rested" in line:
+                        break
+                time.sleep(1 if way == "kept" else 0)  # (it sleeps for a long time now)
+                p.kill()
+            # (kept: the one before it, which was whole; full: as long as the old one and at rest for half a minute, so it counts as whole)
+            self.assertEqual(self.whole(folder), 1 if way in ("kept", "full") else self.OLD)
+
+        def stopped(way, options):
+            for seconds in (3, 4.5):  # (a full PC may not have begun when it is stopped)
+                saves, folder = self.saves_of("rests_" + way)
+                r = subprocess.run(self.command(saves, f"--seconds={seconds}", "--leave", *options), capture_output=True, timeout=300)
+                self.assertEqual(r.returncode, 0, r.stdout.decode())
+                self.assertEqual(self.whole(folder), self.OLD, r.stdout.decode())
+                self.assertEqual([p.name for p in folder.iterdir()], ["big"])
+                if b"it writes" in r.stdout:
+                    break
+        jobs = [(killed, way) for way in ("opened", "slowly", "full", "half", "kept")] + [(stopped, way) for way in ("half", "deleted", "crash")]
+        jobs = [(how, way, options) for options in ([], ["--interpreted"]) for how, way in jobs]
+        with concurrent.futures.ThreadPoolExecutor(8) as pool:
+            for how, way, done in [(how.__name__, way, pool.submit(how, way, options)) for how, way, options in jobs]:
+                with self.subTest(how, way=way):
+                    done.result()
+
+    def test_a_new_file_that_is_not_finished(self):
+        """Half a save doesn't get its name when the program is stopped."""
+        def stop(k, when, options):
+            saves, folder = self.saves_of("piece")
+            r = subprocess.run(self.command(saves, f"--seconds={0.8 + when}", "--leave", *options), capture_output=True, timeout=300)
+            self.assertIn(b"it writes", r.stdout)
+            self.assertEqual([p.name for p in folder.iterdir()], ["big"])
+        self.many(stop, 4)
+
+    def test_a_save_that_cannot_be_written(self):
+        """The new contents have no place: the old save stays, and the game goes on."""
+        def blocked(k, when, options):
+            saves, folder = self.saves_of("saver_" + ("anew", "inside", "deletes", "reads")[k])
+            (folder / "big.recomparch-new").mkdir()
+            r = subprocess.run(self.command(saves, "--seconds=1", "--leave", *options), capture_output=True, timeout=300)
+            self.assertEqual((r.returncode, self.whole(folder)), (0, self.OLD), r.stdout.decode())
+        self.many(blocked, 4)
+
+    @unittest.skipIf(WINDOWS, "Linux can give a program a limit for its files, which is like a full disk")
+    def test_a_full_disk(self):
+        import resource
+        import signal
+
+        def full():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (40000, 40000))
+
+        def run(k, when, options):
+            saves, folder = self.saves_of("saver_" + self.WAYS[k % 6])
+            r = subprocess.run(self.command(saves, f"--seconds={0.5 + when}", "--leave", *options), capture_output=True, timeout=300, preexec_fn=full)
+            self.assertEqual(r.returncode, 0, r.stdout.decode())
+            if self.WAYS[k % 6] != "moves":  # (that one doesn't look whether its new file was written before it takes it)
+                self.assertEqual(self.whole(folder), self.OLD)
+        self.many(run, 12)
+
+    @unittest.skipUnless(WINDOWS, "only Windows keeps a file that somebody reads from being replaced")
+    def test_a_save_that_another_program_holds(self):
+        def hold(k, when, options):  # stopped in the middle of a save, or between two: the last whole one waits for the next start
+            saves, folder = self.saves_of("saver_" + self.WAYS[k // 2 % 6])
+            with open(folder / "big", "rb"):
+                r = subprocess.run(self.command(saves, f"--seconds={1.2 + 0.6 * when}", "--leave", *options), capture_output=True, timeout=300)
+            self.assertEqual((r.returncode, self.whole(folder)), (0, self.OLD), r.stdout.decode())
+            self.assertIn(b"[notice] The last save couldn't be put in its place", r.stdout)
+            next((saves / "ps3/app_home").iterdir()).unlink()
+            r = subprocess.run(self.command(saves, "--seconds=1"), capture_output=True, timeout=300)
+            self.assertNotEqual(self.whole(folder), self.OLD, r.stdout.decode())
+            self.assertEqual({p.name for p in folder.iterdir()} - {"save", "new"}, {"big"})
+        self.many(hold, 24)
+
+    def test_one_that_hangs_is_ended(self):
+        def run(k, when, options):
+            saves, _ = self.saves_of(("hangs", "hangs", "hangs_in_handler", "hangs_in_handler")[k])
+            begun = time.monotonic()
+            r = subprocess.run(self.command(saves, "--seconds=1", *options), capture_output=True, timeout=300)
+            self.assertEqual(r.returncode, 0, r.stdout.decode())
+            self.assertIn(b"the program was ended", r.stdout)
+            return time.monotonic() - begun
+        self.many(run, 4)
 
     def test_stopped_while_paused_it_still_saves(self):
         status, lines = self.play("--seconds=1", "--stop-paused")

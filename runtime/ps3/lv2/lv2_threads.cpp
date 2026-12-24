@@ -95,7 +95,7 @@ std::atomic<bool> s_outside{ false };
 std::mutex s_lock;
 std::condition_variable s_told;
 bool s_hold = false, s_stop = false; // under s_lock
-constexpr std::chrono::milliseconds kToFinishSaving{ 1000 };
+constexpr std::chrono::milliseconds kToFinishSaving{ 2000 };
 
 using PcClock = std::chrono::steady_clock;
 PcClock::time_point s_stopped; // when StopProgram came; under s_lock
@@ -184,6 +184,7 @@ void HandOutTurns()
             s_outcome.stopped = true;
             return;
         }
+        Files_Tick(turn.at); // (only now it is that late)
         if (turn.what == CorePace::What::Event)
         {
             s_event_time = turn.at;

@@ -41,6 +41,7 @@ struct Options
     std::vector<std::pair<std::string, std::filesystem::path>> folders; // console folder ("/dev_hdd0") and the PC's in its place
     std::function<void(int channel, const char* text, size_t size)> print; // what the program writes to its console
     std::function<void(const std::string&)> log;                   // for us: what isn't there yet, what went wrong
+    std::function<void(const std::filesystem::path& file, const std::string& why)> unsaved; // at the end: the new contents couldn't be put in their place
     // What stands for the console's devices. All are called on the thread RunProgram runs on.
     std::function<bool(int port, Pad& pad)> pad;                   // false: nothing connected there
     std::function<void(int port, bool small, uint8_t large)> rumble;
@@ -81,7 +82,7 @@ void RequestExit();
 bool ExitWaits(); // asked for, and the program has not listened since
 // From any thread, before RunProgram too. Hold: the program stands still, its clock with it, until it is let go.
 // StopProgram: it ends at its next change of turns, whether it listens or not (Outcome::stopped). Only a file it is writing it may
-// finish first, for a second of the PC's time at most.
+// finish first, for two seconds of the PC's time at most.
 void HoldProgram(bool hold);
 void StopProgram();
 
@@ -153,6 +154,7 @@ extern void (*g_memory_given)(uint32_t address, uint32_t size); // if set: told 
 
 // -- files (lv2_files.cpp) --
 bool Files_BeingSaved(uint64_t now);           // the program has written to a file it still has open, not long ago
+void Files_Tick(uint64_t now);                 // between two turns: files that stay open are put in their place
 void Files_End(bool by_itself, uint64_t now);  // the program is over: closes what it left open
 uint32_t Memory_NewStack(uint32_t size); // its lowest address; 0: none left
 void Memory_FreeStack(uint32_t address);

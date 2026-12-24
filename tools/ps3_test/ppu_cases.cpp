@@ -10,6 +10,11 @@
 //   recomparch_ps3_ppu_test                    compare with ppu_referee.inc
 //   recomparch_ps3_ppu_test --show NAME N      print case N of an instruction (both builds can)
 // tools/ps3_test/make_referee.sh makes ppu_referee.inc anew.
+//
+// Built with PS3_LIBRARY and runtime/ps3/lv2/lv2_code.cpp (tools/tests/test_ps3_translate.py, LibraryTest), the same inputs through a
+// program's code library as players have it (runtime/ps3/ppu/ppu_library.cpp and kit), whose results must be the ones compared above:
+//   ppu_cases --words                          the instructions to put into a program, 16 bytes for each: "<word> <name>" on a line
+//   ppu_cases --library LIBRARY PROGRAM START  runs them there; START: the first one's address, hexadecimal
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -24,6 +29,11 @@
 #define REFEREE 0
 #include "../../runtime/ps3/ppu/ppu_run.h"
 #include <chrono>
+#ifdef PS3_LIBRARY
+#include "../../runtime/ps3/lv2/lv2.h"
+#include <fstream>
+#include <iterator>
+#endif
 #endif
 
 namespace
@@ -479,7 +489,7 @@ const OpFunction kFunctions[] = {
 #undef VC
 };
 int s_entry; // which instruction RunCase runs
-void RunCase(Case& c)
+void RunCase(Case& c, uint32_t compiled = 0) // compiled: the address of a function that holds just this one
 {
     static Ppu s;
     std::memset(static_cast<void*>(&s), 0, sizeof s);
@@ -506,7 +516,15 @@ void RunCase(Case& c)
         if ((c.before >> 1 & 1023) == 20) op_lwarx(s, c.before);
         else op_ldarx(s, c.before);
     }
-    kFunctions[s_entry](s, c.word);
+    if (compiled)
+    {
+        constexpr uint32_t kStop = 0xFFFFFFF0;
+        s.budget = 1 << 20;
+        s.lr = kStop; // (it returns there; what the instruction reads or writes itself isn't this one: see WordFor)
+        Run(s, compiled, kStop);
+        s.lr = c.in.lr;
+    }
+    else kFunctions[s_entry](s, c.word);
     for (int k = 0; k < 32; k++)
     {
         c.out.r[k] = s.r[k];
@@ -821,10 +839,63 @@ void TestRunning()
     Check(FindPpuFunction(0xF0000000) == two && FindPpuFunction(0xFFFFFFFC) == two, "functions at the other end of memory");
     Check(!FindPpuFunction(0x20004) && !FindPpuFunction(0x1FFFC) && !FindPpuFunction(0x20014) && !FindPpuFunction(0x80000000) && !FindPpuFunction(0), "and none between");
 }
+#ifdef PS3_LIBRARY
+// Which words stand for an instruction in the program: those of its first cases. Loads and stores get more of them, because each only
+// fits the addresses of its own case. 0: none (one that moves the link register: the function couldn't return)
+bool OnlyItsOwn(const Entry& e) { return e.name[0] == 'l' || std::strncmp(e.name, "st", 2) == 0 || std::strcmp(e.name, "dcbz") == 0; }
+int WordsOf(const Entry& e) { return OnlyItsOwn(e) ? 24 : 6; }
+uint32_t WordFor(int entry, int n)
+{
+    static Case c;
+    MakeCase(entry, n, c);
+    return In(kEntries[entry].name, " mfspr mtspr ") && (c.word >> 16 & 31) == 8 ? 0 : c.word;
+}
+template <typename Work> void EachWord(Work work)
+{
+    // (of those the referee can't answer, the ones that calculate or load and store)
+    const char* const more = " fres frsqrte vrefp vrsqrtefp vexptefp vlogefp lvlx lvlxl lvrx lvrxl stvlx stvlxl stvrx stvrxl ";
+    for (int entry = 0; entry < kCount; entry++)
+        for (int n = 0; n < WordsOf(kEntries[entry]) && (!In(kEntries[entry].name, kSkipped) || In(kEntries[entry].name, more)); n++)
+            if (const uint32_t w = WordFor(entry, n)) work(entry, n, w);
+}
+int TestLibrary(const char* library, const char* program, uint32_t at)
+{
+    std::ifstream f(program, std::ios::binary);
+    const std::vector<uint8_t> file((std::istreambuf_iterator<char>(f)), {});
+    std::string why;
+    if (!lv2::LoadCode(library, file, why)) return std::printf("FAIL: %s\n", why.c_str()), 1;
+    int words = 0, runs = 0;
+    EachWord([&](int entry, int own, uint32_t w) {
+        const Entry& e = kEntries[entry];
+        static Case one, two;
+        s_entry = entry;
+        Check(FindPpuFunction(at), std::string(e.name) + " is not in the library");
+        for (int n = OnlyItsOwn(e) ? own : 0; n < (OnlyItsOwn(e) ? own + 1 : 200) && FindPpuFunction(at); n++, runs++)
+        {
+            MakeCase(entry, n, one);
+            one.word = w;
+            two = one;
+            RunCase(one), RunCase(two, at);
+            if (std::memcmp(&one.out, &two.out, sizeof one.out) == 0) continue;
+            Check(false, std::string(e.name) + " " + std::to_string(own) + " differs in the library, input " + std::to_string(n));
+            break;
+        }
+        at += 16, words++;
+    });
+    Check(g_ppu_interpreted.load() == 0, "all of it ran in the library");
+    std::printf("PPU library: %d instructions, %d runs; %d failed\n", words, runs, s_failures);
+    return s_failures ? 1 : 0;
+}
+#endif
 } // namespace
 
 int main(int argc, char** argv)
 {
+#ifdef PS3_LIBRARY
+    if (argc > 1 && std::strcmp(argv[1], "--words") == 0)
+        return EachWord([](int entry, int, uint32_t w) { std::printf("%08X %s\n", w, kEntries[entry].name); }), 0;
+    if (argc > 4 && std::strcmp(argv[1], "--library") == 0) return TestLibrary(argv[2], argv[3], uint32_t(std::strtoul(argv[4], nullptr, 16)));
+#endif
     if (argc > 3 && std::strcmp(argv[1], "--show") == 0)
     {
         s_entry = Find(argv[2]);
