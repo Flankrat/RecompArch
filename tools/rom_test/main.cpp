@@ -466,12 +466,19 @@ int main()
             check.cancel = false;
             CHECK(Install_FullCheck(to2, check, problem2) == DataStatus::Corrupt && problem2.find("changed") != std::string::npos);
             CHECK(check.done == whole.size() && check.total == whole.size());
+            const RomFullCheck again{ check.done, check.cancel };
             // and what it found stays: at the next click, and at the next start (the marker no longer vouches for the file)
             problem2.clear();
             CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Corrupt && !problem2.empty());
             std::ifstream marker(to2 / kReleaseMarker, std::ios::binary);
             const std::string said{ std::istreambuf_iterator<char>(marker), {} };
             marker.close();
+            // (a marker that doesn't begin with this game's ID, as when it can't be read just then, is left alone)
+            const std::string odd = "\nchecked 1 2\n";
+            bool gone = false;
+            Put(to2 / kReleaseMarker, { odd.begin(), odd.end() });
+            CHECK(!Rom_CheckInstall(to2, want, gone, problem2, &again) && !gone && fs::file_size(to2 / kReleaseMarker) == odd.size());
+            Put(to2 / kReleaseMarker, { said.begin(), said.end() });
             RomInfo still;
             CHECK(said.find("checked") == std::string::npos && Rom_ReadInstall(to2, still) && still.id == want && still.title == "Large Game");
             fs::last_write_time(to2 / kRetroGameFile, time + std::chrono::seconds(3));

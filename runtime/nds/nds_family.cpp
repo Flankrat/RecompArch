@@ -233,7 +233,7 @@ struct Game
             const std::string name = ToUtf8(copy.filename());
             Log(RA_LOG_WARN, "the kind of save memory isn't certain and the game saves over what it saved before: that is kept as " + name);
             Notice("RecompArch isn't certain which save memory this game has. If the game didn't find its save this time: what it had saved is kept as " + name +
-                   ". To go back to it, close the game, remove " + ToUtf8(saveFile.filename()) + ", name that file " + ToUtf8(notesFile.filename()) + ", and choose the kind in the game's settings: System, Save memory.");
+                   ". To go back to it, close the game, remove " + ToUtf8(saveFile.filename()) + ", name that file " + ToUtf8(notesFile.filename()) + ", and choose the kind in the game's Properties > Settings, at Save memory.");
         }
         if (!data.empty() && data != disk)
         {
@@ -289,7 +289,7 @@ struct Game
         saveUnknown = !known;
         if (known || !saveLost || toldLost) return;
         toldLost = true;
-        Notice("The game saves more than RecompArch can keep without knowing its save memory. Choose it in the game's settings: System, Save memory.");
+        Notice("The game saves more than RecompArch can keep without knowing its save memory. Choose it in the game's Properties > Settings, at Save memory.");
     }
     // A new game's first save file, while another kind of save memory is still possible. A wrong guess can't be told from
     // a right one: records of 15 bytes on a 128 KB chip are, byte for byte, records of 16 bytes on one of 8 KB. So the
@@ -299,13 +299,13 @@ struct Game
     {
         const std::string text = size < 1024 ? std::to_string(size) + " bytes" : std::to_string(size >> 10) + " KB";
         Log(RA_LOG_INFO, "the save memory is taken for " + text + "; another kind isn't ruled out yet, all writes are kept in " + ToUtf8(notesFile.filename()));
-        Notice("RecompArch takes this game's save memory for " + text + ", going by how it saves; it isn't certain yet. Beside the save it keeps everything as the game sent it, so that this can be put right. If the game doesn't find its save at the next start, close it before it saves again and choose the kind in its settings: System, Save memory.", RA_NOTICE_INFO);
+        Notice("RecompArch takes this game's save memory for " + text + ", going by how it saves; it isn't certain yet. Beside the save it keeps everything as the game sent it, so that this can be put right. If the game doesn't find its save at the next start, close it before it saves again and choose the kind in its Properties > Settings, at Save memory.", RA_NOTICE_INFO);
     }
     void SayUnknown()
     {
         if (toldUnknown) return;
         toldUnknown = true;
-        Notice("RecompArch can't tell yet which save memory this game has. The save file stays as it is, and new progress is kept beside it. If the game doesn't find its save, choose the kind in its settings: System, Save memory.");
+        Notice("RecompArch can't tell yet which save memory this game has. The save file stays as it is, and new progress is kept beside it. If the game doesn't find its save, choose the kind in its Properties > Settings, at Save memory.");
     }
     void WatchSave()
     {
