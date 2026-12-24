@@ -1034,6 +1034,67 @@ static void CheckMoreDrawing()
     }
 }
 
+// One depth, and depths that change along a surface, in every way a surface can be drawn
+static void CheckDepths()
+{
+    constexpr uint32_t KEPT = 1u << 20;             // (its alpha counts; here it is 1)
+    const struct { uint32_t list, tsp, sorted_already; } ways[] = {{0, SOLID, 0}, {4, SOLID | KEPT, 0}, {2, SOLID | KEPT, 0}, {2, SOLID | KEPT, 1}};
+    const float at[2][3][2] = {{{0, 0}, {0, 64}, {64, 0}}, {{-3, -7}, {-3, 91}, {97, -7}}};
+    const auto surface = [&](Scene& s, uint32_t list, uint32_t mode, uint32_t tsp, int shape, const float (&z)[3], uint32_t colour) {
+        Send(s.m, {0x80000000 | list << 24, mode << 29, tsp, 0, 0, 0, 0, 0});
+        for (int i = 0; i < 3; i++) Send(s.m, {i == 2 ? 0xF0000000u : 0xE0000000u, F(at[shape][i][0]), F(at[shape][i][1]), F(z[i]), 0, 0, colour, 0});
+    };
+    const auto end = [](Scene& s) { Send(s.m, {0, 0, 0, 0, 0, 0, 0, 0}); };
+    const auto wrong = [](Scene& s, auto want) {
+        int n = 0;
+        for (int y = 0; y < 30; y++)
+            for (int x = 0; x < 30; x++) n += (s.Dot(x, y) & 0xFFFFFF) != want(x, y);
+        return n;
+    };
+    for (const auto& w : ways)
+    {
+        // a slanted surface through a flat one: one corner is near, the other two are far, each corner in turn
+        for (int k = 0; k < 3; k++)
+        {
+            Scene s;
+            s.m.Write(0xA05F8098, w.sorted_already, 4);
+            float z[3] = {0.5f, 0.5f, 0.5f};
+            z[k] = 1.75f;
+            surface(s, 0, 6, SOLID, 1, {1, 1, 1}, 0xFF0000FF);
+            if (w.list) end(s);
+            surface(s, w.list, 6, w.tsp, 0, z, 0xFFFF0000);
+            s.Draw();
+            // (the near corner's share of a dot is right, below or neither; from 2/5 on the surface is in front; no dot lies on that line)
+            CHECK(wrong(s, [&](int x, int y) {
+                const int share = k == 2 ? 2 * x + 1 : k == 1 ? 2 * y + 1 : 128 - (2 * x + 1) - (2 * y + 1);        // of 128
+                return share * 5 > 2 * 128 ? 0xFF0000u : 0x0000FFu;
+            }) == 0);
+        }
+        // two surfaces of other shapes at one depth: the second is in front in every dot
+        Scene s;
+        s.m.Write(0xA05F8098, w.sorted_already, 4);
+        const float z = 0.0123f;
+        surface(s, 0, 6, SOLID, 0, {z, z, z}, 0xFF0000FF);
+        if (w.list) end(s);
+        surface(s, w.list, 6, w.tsp, 1, {z, z, z}, 0xFFFF0000);
+        s.Draw();
+        CHECK(wrong(s, [](int, int) { return 0xFF0000u; }) == 0);
+    }
+    for (const uint32_t mode : {4u, 6u})            // the background at a surface's depth: "greater" keeps it, "greater or equal" doesn't
+    {
+        Scene s;
+        const float z = 0.0123f;
+        s.m.Write(0xA05F8088, F(z), 4);
+        uint32_t to = 0xA5004000;
+        for (const uint32_t v : {0u, SOLID, 0u}) s.m.Write(to, v, 4), to += 4;
+        for (const auto& c : at[1])
+            for (const uint32_t v : {F(c[0]), F(c[1]), F(z), 0xFF00FF00u}) s.m.Write(to, v, 4), to += 4;
+        surface(s, 0, mode, SOLID, 0, {z, z, z}, 0xFFFF0000);
+        s.Draw();
+        CHECK(wrong(s, [&](int, int) { return mode == 4 ? 0x00FF00u : 0xFF0000u; }) == 0);
+    }
+}
+
 // Shadow volumes. Every colour here is worked out by hand from what is sent
 static void CheckShadows()
 {
@@ -2284,7 +2345,7 @@ int main(int argc, char** argv)
         if (a == "--check")
         {
             CheckMemory(), CheckLimits(), CheckTransfers(), CheckScanLines(), CheckTimers(), CheckWatchdog(), CheckInterrupts(), CheckTwo(), CheckBeam(), CheckDrawing(), CheckFlags(), CheckVmu(), CheckDisc();
-            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckKeyboard(), CheckLists(), CheckMoreDrawing(), CheckShadows(), CheckManyLayers(), CheckParts(), CheckSorted(), CheckSmallerCopies(), CheckOverwrittenCode(), CheckBios(), CheckDmaSeen(), CheckCalls(), CheckSaves(), CheckSound(), CheckSoundModes(), CheckSoundTiming(), CheckSoundL1(), CheckSoundSecondSource();
+            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckKeyboard(), CheckLists(), CheckMoreDrawing(), CheckDepths(), CheckShadows(), CheckManyLayers(), CheckParts(), CheckSorted(), CheckSmallerCopies(), CheckOverwrittenCode(), CheckBios(), CheckDmaSeen(), CheckCalls(), CheckSaves(), CheckSound(), CheckSoundModes(), CheckSoundTiming(), CheckSoundL1(), CheckSoundSecondSource();
             std::printf("%s\n", bad ? "FAILED" : "all right");
             return bad != 0;
         }
