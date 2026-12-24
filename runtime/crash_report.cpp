@@ -462,12 +462,8 @@ fs::path CrashReport_Write(const char* kind, const std::string& what, void* exce
     // the account's name and paths out of the minidump: last, so that a program in a bad way has
     // everything else written by now (sending does it again, and leaves the file out if it can't:
     // report_send.cpp)
-    PrivateNames names = PrivateNames_Here();
-    for (const ReportRom& r : s_roms)
-        for (const std::string& name : { r.title, r.folder })   // (shorter ones could be anything in there)
-            if (name.size() >= 6) names.names.push_back(fs::path(std::u8string(name.begin(), name.end())).u16string());
     if (std::error_code ec; fs::exists(dir / "minidump.dmp", ec))
-        if (std::string why; !Minidump_MakePrivateFile(dir / "minidump.dmp", names, why))
+        if (std::string why; !Minidump_MakePrivateFile(dir / "minidump.dmp", PrivateNames_Here(), why))
             LOG_WARN("crash report: paths couldn't be taken out of minidump.dmp ({}): it won't be sent", why);
     LOG_INFO("crash report saved to {}", Private(dir.string()));
     return dir;

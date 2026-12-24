@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "report_names.h"
-#include "install/releases.h"
+#include "install/game_file.h"
 #include "install/rom_games.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cstring>
 #include <sstream>
+#include <string_view>
 
 namespace fs = std::filesystem;
 
@@ -29,42 +30,79 @@ void Replace(std::string& text, const std::string& name, const std::string& with
     }
 }
 
-// The endings only game files have: ".gb"
-std::vector<std::string> Endings()
+// A title that is an ordinary word of a log would take that word out of all of it, and names nobody
+bool OrdinaryWord(const std::string& title)
 {
-    std::vector<std::string> out;
+    static const char* const kWords[] = { "audio", "build", "code", "console", "crash", "data", "disc", "error", "file", "folder", "game", "games",
+                                          "hub", "image", "installed", "launcher", "library", "log", "play", "playing", "program", "report", "save",
+                                          "saves", "settings", "sound", "start", "stop", "test", "the", "video", "window" };
+    std::string low = title;
+    for (char& c : low) c = (char)std::tolower((unsigned char)c);
+    return title.size() < 3 || std::any_of(std::begin(kWords), std::end(kWords), [&](const char* w) { return low == w; });
+}
+
+struct Ending
+{
+    std::string text;    // ".gb"
+    bool cartridge;      // the hub makes the game's title from such a file's name
+};
+std::vector<Ending> Endings()
+{
+    std::vector<Ending> out;
     for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
     {
         std::istringstream in(c->extensions);
         for (std::string e; in >> e;)
-            if (e != ".bin" && e != ".exe" && e != ".iso" && e != ".cue" && e != ".img" && e != ".zip" && e != ".elf") out.push_back(e);
+            if (e != ".exe" && std::none_of(out.begin(), out.end(), [&](const Ending& o) { return o.text == e; })) out.push_back({ e, true });
     }
+    std::vector<const char*> discs(std::begin(kDiscImageEndings), std::end(kDiscImageEndings));
+    discs.push_back(kPickedImageEnding);
+    for (const char* e : discs)
+        if (std::none_of(out.begin(), out.end(), [&](const Ending& o) { return o.text == e; })) out.push_back({ e, false });
     return out;
 }
 
-// Game files named in the text: their names become "<file>"; the result is those names' titles
+// A file this program itself names so: it says what the log is about
+bool OwnFile(std::string_view stem, std::string_view ending)
+{
+    static constexpr std::string_view kOwn[] = { "rom", "mem1_dump", "mem2_dump", "rso_image", "boot", "bi2", "fst", "mem1", "mem2" };
+    return ending == ".bin" && std::find(std::begin(kOwn), std::end(kOwn), stem) != std::end(kOwn);
+}
+
+// Game files named in the text: their names become "<file>"; the result is the titles cartridge files' names give
 std::vector<std::string> HideFiles(std::string& text)
 {
     std::vector<std::string> titles;
-    for (const std::string& ending : Endings())
-        for (size_t at = 0; at + ending.size() <= text.size(); at++)
+    const std::vector<Ending> endings = Endings();
+    std::string out;
+    size_t done = 0;   // the text up to here is in out
+    for (size_t at = text.find('.'); at != std::string::npos; at = text.find('.', at + 1))
+        for (const Ending& ending : endings)
         {
-            if (text[at] != '.' || (at + ending.size() < text.size() && Word(text[at + ending.size()])) ||
-                !std::equal(ending.begin(), ending.end(), text.begin() + at, [](char a, char b) { return a == std::tolower((unsigned char)b); }))
+            const size_t end = at + ending.text.size();
+            if (end > text.size() || (end < text.size() && Word(text[end])) ||
+                !std::equal(ending.text.begin(), ending.text.end(), text.begin() + at, [](char a, char b) { return a == std::tolower((unsigned char)b); }))
                 continue;
             // back to where the name begins: a path's last part, or after a quote or "<words>: " in a log line
             size_t from = at;
-            while (from && at - from < 250 && !Separator(text[from - 1]) && !std::strchr("\"\n\r\t<>|", text[from - 1]) &&
+            while (from > done && at - from < 1024 && !Separator(text[from - 1]) && !std::strchr("\"\n\r\t<>|", text[from - 1]) &&
                    !(text[from - 1] == ' ' && from > 1 && text[from - 2] == ':'))
                 from--;
-            if (from == at || at - from >= 250) continue;
-            std::string title = text.substr(from, at - from);
-            title.resize(std::min({ title.size(), title.find('('), title.find('[') }));
-            while (!title.empty() && title.back() == ' ') title.pop_back();
-            titles.push_back(title);
-            text.replace(from, at - from, "<file>");
-            at = from + 6 + ending.size() - 1;
+            const std::string stem = text.substr(from, at - from);
+            if (stem.empty() || OwnFile(stem, ending.text)) break;
+            if (ending.cartridge)
+            {
+                // as the hub makes it ("My_Hack, The (World)": "The My Hack"), and as it stands in the name
+                titles.push_back(Rom_TitleOf(fs::path(std::u8string(stem.begin(), stem.end()) + u8".x")));
+                std::string plain = stem.substr(0, std::min(stem.find('('), stem.find('[')));
+                while (!plain.empty() && plain.back() == ' ') plain.pop_back();
+                titles.push_back(plain);
+            }
+            out.append(text, done, from - done).append("<file>");
+            done = at;
+            break;
         }
+    text = out.append(text, done, std::string::npos);
     return titles;
 }
 }   // namespace
@@ -98,10 +136,10 @@ std::string ReportNames_Hide(const std::string& text, const std::vector<ReportRo
     for (const ReportRom& r : roms)
     {
         Replace(out, r.folder, r.id, true);
-        if (r.title.size() > 2) Replace(out, r.title, r.id, false);
+        if (!OrdinaryWord(r.title)) Replace(out, r.title, r.id, false);
     }
     std::sort(files.begin(), files.end(), [](const std::string& a, const std::string& b) { return a.size() > b.size(); });
     for (const std::string& title : files)
-        if (title.size() > 2) Replace(out, title, "<file>", false);
+        if (!OrdinaryWord(title)) Replace(out, title, "<file>", false);
     return out;
 }

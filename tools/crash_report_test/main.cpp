@@ -101,6 +101,10 @@ int main()
                             "[I] window: " + title + " - RecompArch\n"
                             "[I] build all: installing My Other Hack from E:\\Roms\\Of Quimbert\\My Other Hack (World).GB (1 of 2)\n"
                             "[W] build all: My Other Hack: damaged\n"
+                            "[I] build all: installing QuimbertsX Third Hack from E:\\Roms\\QuimbertsX_Third_Hack_(World).gb (2 of 2)\n"
+                            "[I] build all: installing The QuimbertsX Fourth from E:\\Roms\\QuimbertsX Fourth, The (World).nes (2 of 2)\n"
+                            "[I] RecompArch: data x, disc image " + base + "/isos/QuimbertsOwnHack.iso, 30 fps\n[W] library: E:\\QuimbertsDisc [x].WBFS crashed the program\n"
+                            "[I] the disc game.rvz of the game; " + base + "/x/rom.bin\n[I] QuimbertsX.bin\n"
                             "[I] It works: " + base + "\\games\\It\\saves\n[I] RecompArch.exe\n";
     WriteHostFile(s_userDir / "RecompArch.log", log);
     WriteHostFile(s_userDir / "config.ini", "[System]\ndata = " + data.string() + "\n");
@@ -135,9 +139,12 @@ int main()
         CHECK(all.find("window: GB758D6336 - RecompArch") != std::string::npos);
         CHECK(all.find("installing <file> from ") != std::string::npos && all.find("<file>.GB (1 of 2)") != std::string::npos);
         CHECK(all.find("build all: <file>: damaged") != std::string::npos);
+        CHECK(all.find("installing <file> from E:\\Roms\\<file>.gb (2 of 2)") != std::string::npos && all.find("installing <file> from E:\\Roms\\<file>.nes") != std::string::npos);
+        CHECK(all.find("/isos/<file>.iso, 30 fps") != std::string::npos && all.find("library: E:\\<file>.WBFS crashed") != std::string::npos);
+        CHECK(all.find("of the game; ") != std::string::npos && all.find("/x/rom.bin\n") != std::string::npos);
         CHECK(all.find("It works: ") != std::string::npos && all.find("\\games\\NES1234ABCD\\saves") != std::string::npos);
         CHECK(all.find("[I] RecompArch.exe") != std::string::npos);
-        for (const std::string& name : { who, std::string("Secret"), std::string("Other Hack") })
+        for (const std::string& name : { who, std::string("Secret"), std::string("Other Hack"), std::string("Third"), std::string("Fourth"), std::string("OwnHack"), std::string("Disc [x]") })
             if (HasText(all, name)) std::printf("still there: %s\n%s\n", name.c_str(), all.c_str()), CHECK(!"a name is in the report");
         CHECK(whole == (all.find("built ") != std::string::npos));
     }
@@ -152,6 +159,13 @@ int main()
     CrashReport_SetGameName(release);
     all = TakeReport(CrashReport_Write("fatal", "x"), report);
     CHECK(report.find("Game:          <user> World (GTST01 USA, recipe xgtst)\n") != std::string::npos);
+
+    // a crash while a disc image was read names it as what happened (ui/library.cpp)
+    all = TakeReport(CrashReport_Write("fatal", "reading " + base + "/isos/QuimbertsOwnHack.rvz crashed the program"), report);
+    CHECK(report.find("/isos/<file>.rvz crashed the program\n") != std::string::npos && !HasText(all, "OwnHack"));
+    // a game called by a word every log has: the word stays, the folder goes
+    const std::vector<ReportRom> game = { { "NES00000001", "Game", "Game" } };
+    CHECK(ReportNames_Hide("the Game: x/games/Game/saves", game) == "the Game: x/games/NES00000001/saves");
 
     CrashReport_SessionEnd();
     std::error_code ec;

@@ -34,6 +34,11 @@ std::filesystem::path GameFile_Name(const std::filesystem::path& file);
 // The descriptor of a "/proc/self/fd/<n>"; -1 for an ordinary path
 int GameFile_Descriptor(const std::filesystem::path& file);
 
+// The endings of disc images the installer reads (install.cpp) and the library looks for, small letters. The
+// consoles whose games are one file have theirs in rom_games.h; crash reports hide the names of both (report_names.h)
+inline constexpr const char* kDiscImageEndings[] = { ".iso", ".rvz", ".wia", ".wbfs", ".ciso", ".gcz", ".nfs", ".xiso", ".gcm" };
+inline constexpr const char* kPickedImageEnding = ".tgc";   // only taken when the player picks it
+
 // Opens it for reading (binary); null when it can't be. An open file is opened again where that is
 // allowed, else read through the descriptor (which then shares its position: one reader at a time)
 FILE* GameFile_Open(const std::filesystem::path& file);
