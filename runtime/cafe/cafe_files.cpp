@@ -649,6 +649,22 @@ void CloseFileClient(sint32 handle)
     if (handle >= 1 && (size_t)handle <= s_clients.size()) s_clients[(size_t)handle - 1].used = false;
     __OSUnlockScheduler();
 }
+// For the log: what a request that was refused asked for (many games look for files that needn't be there)
+static void LogRefused(const Request& r, sint32 result)
+{
+    const char* what = nullptr;
+    switch ((Operation)(uint32)r.operationType)
+    {
+    case Operation::OPENFILE: what = (const char*)r.request.cmdOpenFile.path; break;
+    case Operation::OPENDIR: what = (const char*)r.request.cmdOpenDir.path; break;
+    case Operation::QUERYINFO: what = (const char*)r.request.cmdQueryInfo.query; break;
+    case Operation::MAKEDIR: what = (const char*)r.request.cmdMakeDir.path; break;
+    case Operation::REMOVE: what = (const char*)r.request.cmdRemove.path; break;
+    case Operation::CHANGEDIR: what = (const char*)r.request.cmdChangeDir.path; break;
+    default: break;
+    }
+    if (what) LOG_DEBUG("file request {} for {}: answered {}", (uint32)r.operationType, what, result);
+}
 static void Submit(Request* request, std::function<void(sint32)> then)
 {
     struct Work { Request* request; std::vector<uint8> bytes; FSA_RESULT result; };
@@ -669,6 +685,7 @@ static void Submit(Request* request, std::function<void(sint32)> then)
             if (reads && LastWork()) return;     // (nobody will look at it)
             Tidy();
             work->result = reads || writes ? Transfer(*work->request, work->bytes, writes) : Do(*work->request, s_clients[(size_t)client - 1]);
+            if ((sint32)work->result < 0) LogRefused(*work->request, (sint32)work->result);
         },
         [work, reads, then = std::move(then)] {
             if (reads && !work->bytes.empty()) memcpy(work->request->ioctlvVec[1].baseVirt.GetPtr(), work->bytes.data(), work->bytes.size());

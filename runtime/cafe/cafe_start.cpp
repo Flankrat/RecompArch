@@ -5,6 +5,7 @@
 #include "cafe_files.h"
 #include "cafe_legacy.h"
 #include "cafe_life.h"
+#include "cafe_missing.h"
 #include "cafe_pad.h"
 #include "cafe_screen.h"
 #include "cafe_sound.h"
@@ -221,6 +222,7 @@ GameEnd RunGame(const GameSetup& setup)
     proc_ui::ReleaseMemory();
     EndLife();
     ResetFiles(s_cutOff);
+    TellMissing();
     s_tell = nullptr;
     gCoreinitData.reset();
     std::lock_guard lock(s_endLock);

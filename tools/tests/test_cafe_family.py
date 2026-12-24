@@ -364,6 +364,62 @@ def missing_function_game_file(calls):
     return a.build()
 
 
+def calls_game_file(calls, **data):
+    """Calls the given functions in turn and says what each answers: (library, name, argument...); an argument is a number,
+    the name of a data item or '*', the file that is open. Also ('put', item, offset, other item): the other's address is
+    written there; ('hex', item): says its first word; ('say', item): says its text; name with a '*' before it: says the
+    word that the answer points at. data: item=its bytes or text."""
+    a = game.Assembler()
+    for name, content in {'client a': b'\0' * 0x1700, 'block a': b'\0' * 0xA80, 'file a': b'\0' * 4, **data}.items():
+        a.data(name, content, 64)
+    a.data('says', '%s %x\n')
+    a.data('line', '%s\n')
+    for name in {call[1].lstrip('*') for call in calls}:
+        a.data('name ' + name, name)
+
+    def say(name):                               # and r5
+        a.address(3, 'says')
+        a.address(4, 'name ' + name)
+        a.call('OSReport')
+    a.enter('main')
+    a.call('FSInit')
+    a.address(3, 'client a')
+    a.code(m.li(4, 0))
+    a.call('FSAddClient')
+    a.address(3, 'block a')
+    a.call('FSInitCmdBlock')
+    for library, name, *arguments in calls:
+        if library == 'put':
+            a.address(3, name, arguments[0])
+            a.address(4, arguments[1])
+            a.code(m.stw(4, 0, 3))
+        elif library == 'hex':
+            a.address(5, name)
+            a.code(m.lwz(5, 0, 5))
+            say(name)
+        elif library == 'say':
+            a.address(3, 'line')
+            a.address(4, name)
+            a.call('OSReport')
+        else:
+            for register, value in enumerate(arguments, 3):
+                if value == '*':
+                    a.address(register, 'file a')
+                    a.code(m.lwz(register, 0, register))
+                elif isinstance(value, str):
+                    a.address(register, value)
+                else:
+                    a.code(m.lis(register, value >> 16), m.ori(register, register, value & 0xFFFF))
+            a.call(name.lstrip('*'), library)
+            a.code(m.lwz(5, 0, 3) if name.startswith('*') else m.mr(5, 3))
+            say(name.lstrip('*'))
+    a.code(m.li(3, 5))
+    a.call('exit')
+    a.leave()
+    a.file.entry = m.TEXT + a.labels['main']
+    return a.build()
+
+
 def failing_game_file():
     a = game.Assembler()
     a.data('last words', 'no way to go on')
@@ -1156,13 +1212,74 @@ class FamilyTest(unittest.TestCase):
             with self.subTest(compiled=compiled):
                 status, lines = self.play(f'--set=compiled={compiled}', image=self.built('calls it', missing_function_game_file(True)))
                 self.assertEqual(status, 1, lines)
-                told = [line for line in lines if line.startswith('[notice]')]
-                self.assertEqual(len(told), 1, lines)
-                self.assertIn("This game uses NoConsoleHasThis of the console's coreinit library, which RecompArch doesn't have yet.", told[0])
-                self.assertFalse(any('went on' in line for line in lines), lines)
+                # once while it plays, briefly, and at the end with the library's name
+                self.assertEqual(self.told(lines), ["[notice] Something in this game may not work: It uses a part of the Wii U that RecompArch doesn't have yet. It goes on without it.",
+                                                    "[notice] This game uses parts of the Wii U that RecompArch doesn't have yet: It called 1 function of the console "
+                                                    'that is not there yet (coreinit). Something may have looked, sounded or behaved wrong; the log names them.'])
+                self.assertTrue(any('went on' in line for line in lines), lines)
+                self.assertLess(lines.index(self.told(lines)[0]), [n for n, line in enumerate(lines) if 'went on' in line][0])
                 status, lines = self.play(f'--set=compiled={compiled}', image=self.built("doesn't call it", missing_function_game_file(False)))
                 self.assertEqual(status, 0, lines)
                 self.assertTrue(any('went on' in line for line in lines), lines)
+
+    def told(self, lines):
+        return [line for line in lines if line.startswith('[notice]')]
+
+    def answers(self, name, calls, options=(), **data):
+        """Plays a game that makes these calls: (what it said, the notices to the player, all lines)."""
+        status, lines = self.play(*options, image=self.built(name, calls_game_file(calls, **data)))
+        self.assertIn('[info] the game ended itself (5)', lines)
+        return [line.split('] ', 2)[-1] for line in lines if '[OSConsole]' in line], self.told(lines), lines
+
+    def test_what_missing_functions_answer(self):
+        # Mostly 0; a failure where the function would have handed out something; a C++ constructor gives its object back
+        calls = {('nn_nfp', 'GetTagInfo__Q2_2nn3nfpFPQ3_2nn3nfp7TagInfo', 0): 'c0000001', ('nn_nfp', 'IsMadeUp__Q2_2nn3nfpFv'): '0',
+                 ('nn_nfp', 'GetMadeUp__Q3_2nn3nfp4TagsCFPCcPA11_wUi', 0, 0, 0): 'c0000001', ('nn_nfp', 'GetMadeUp__Q3_2nn3nfp5PagesCFPCcRCQ3_2nn3nfp5TagIdUi', 0, 0, 0): '0',
+                 ('nn_nfp', 'SetMadeUp__Q3_2nn3nfp4TagsFPUcUi', 0, 0): '0', ('nn_nfp', 'MountRom__Q2_2nn3nfpFv'): 'c0000001',
+                 ('mic', 'MICOpen', 0): 'fffffff9', ('nsyshid', 'HIDRead', 0): 'ffffffff', ('coreinit', 'NoConsoleHasThis'): '0', ('coreinit', 'OSGetSecurityLevel'): '0',
+                 ('nn_olv', '__ct__Q3_2nn3olv9MadeUpOneFv', 0x1234): '1234', ('nn_olv', 'GetBodyText__Q3_2nn3olv18DownloadedDataBaseCFPwUi', 0, 0, 0): 'c0000001',
+                 ('nlibcurl', 'curl_easy_perform', 0): '7', ('gx2', 'GX2PerfGetMadeUp'): '0'}
+        for compiled in '10':
+            with self.subTest(compiled=compiled):
+                said, told, lines = self.answers('misses', [*calls, ('coreinit', 'NoConsoleHasThis')], (f'--set=compiled={compiled}',))
+                self.assertEqual([line.split()[-1] for line in said], [*calls.values(), '0'], lines)
+                self.assertEqual(len(told), 2, lines)
+                self.assertRegex(told[1], r'It called 10 functions of the console that are not there yet \((nn_nfp|mic|nsyshid|coreinit)(, (nn_nfp|mic|nsyshid|coreinit)){3}\)')
+                for _, name, *_ in calls:                        # (the log names each, once)
+                    self.assertEqual(sum(f'.{name}, which is not there yet' in line for line in lines), 1, name)
+        # nothing but the network's: a console without one does the same
+        said, told, lines = self.answers('online', [('nn_fp', 'LoginAsync__Q2_2nn2fpFPFQ2_2nn6ResultPv_vPv', 0, 0), ('nsysnet', 'mw_socket')])
+        self.assertEqual(([line.split()[-1] for line in said], told), (['c0000001', 'ffffffff'], []), lines)
+
+    def test_missing_functions_a_game_cannot_do_without(self):
+        # one that hands out data we know nothing about, and one that goes on somewhere else
+        for library, name in (('padscore', 'KPADGetMadeUpThing'), ('coreinit', 'OSSwitchStack')):
+            with self.subTest(name=name):
+                status, lines = self.play(image=self.built('stops at ' + name, calls_game_file([(library, name, 0)])))
+                self.assertEqual(status, 1, lines)
+                self.assertEqual(len(self.told(lines)), 1, lines)
+                self.assertIn(f"This game uses {name} of the console's {library} library, which RecompArch doesn't have yet.", self.told(lines)[0])
+
+    def test_settings_that_are_asked_for(self):
+        said, told, lines = self.answers('settings asked for', [
+            ('vpad', 'VPADGetAccParam', 0, 'one', 'two'), ('hex', 'one'), ('hex', 'two'), ('vpad', 'VPADGetTPCalibrationParam', 0, 'one'), ('hex', 'one'),
+            ('sndcore2', 'AXGetDRCVSMode', 'two'), ('hex', 'two')], one=b'\xFF' * 16, two=b'\xFF' * 16)
+        self.assertEqual(told, [], lines)
+        self.assertEqual([line for line in said if line.startswith(('one', 'two'))], ['one 0', 'two 0', 'one 5c00fe', 'two 0'], lines)
+
+    def test_functions_that_change_nothing_here(self):
+        said, told, lines = self.answers('settings', [
+            ('coreinit', 'IMDisableDim'), ('coreinit', 'IMIsDimEnabled', 'out'), ('hex', 'out'), ('coreinit', 'IMEnableDim'), ('coreinit', 'IMIsDimEnabled', 'out'), ('hex', 'out'),
+            ('coreinit', 'IMGetTimeBeforeAPD', 'out'), ('hex', 'out'), ('padscore', 'KPADReset'), ('padscore', 'WPADGetStatus'), ('vpad', 'VPADSetSensorBar', 0, 0),
+            ('sysapp', '_SYSGetSystemApplicationTitleId', 0), ('sysapp', '_SYSGetSystemApplicationTitleId', 99), ('nn_ac', 'Connect__Q2_2nn2acFv'), ('nn_ac', 'GetLastErrorCode__Q2_2nn2acFPUi', 'out'), ('hex', 'out')],
+            out=b'\xFF' * 4)
+        self.assertEqual(told, [], lines)
+        self.assertEqual([line for line in said if line.startswith('out')], ['out 0', 'out 1', 'out 708', 'out 0'], lines)
+        self.assertEqual([line.split()[-1] for line in said if 'TitleId' in line], ['50010', '0'], lines)
+        by_name = dict(line.split() for line in said)
+        self.assertEqual(by_name['KPADReset'], '0')
+        self.assertNotEqual(by_name['WPADGetStatus'], '0')           # (there is no such controller)
+        self.assertGreaterEqual(int(by_name['Connect__Q2_2nn2acFv'], 16), 1 << 31)      # (a failure: there is no network)
 
     def test_why_a_game_failed_is_said(self):
         with open(os.path.join(self.here, 'fails.rpx'), 'wb') as out:

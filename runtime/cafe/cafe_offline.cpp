@@ -26,6 +26,11 @@ sint32 ACIsApplicationConnected(uint32be* connected)
     return kFine;
 }
 
+// (the same by their C++ names, which games call; the flag there is one byte)
+sint32 IsConnected(uint8* connected) { if (connected) *connected = 0; return kFine; }
+sint32 NoNumber(uint32be* number) { if (number) *number = 0; return kFine; }         // (the last error: none; the state: not connected)
+sint32 NoAddress(uint32be* address) { if (address) *address = 0; return kNotConnected; }
+
 sint32 socket_lib_init() { s_error = 0; return 0; }
 sint32 socket_lib_finish() { return 0; }
 sint32 set_multicast_state(uint32) { return 0; }
@@ -47,6 +52,15 @@ void InitializeOffline()
     cafeExportRegister("nn_ac", ACConnectAsync, 0);
     cafeExportRegister("nn_ac", ACClose, 0);
     cafeExportRegister("nn_ac", ACIsApplicationConnected, 0);
+    for (const char* name : { "Initialize__Q2_2nn2acFv", "Finalize__Q2_2nn2acFv", "Close__Q2_2nn2acFv" }) cafeExportRegisterFunc(ACInitialize, "nn_ac", name, 0);
+    for (const char* name : { "Connect__Q2_2nn2acFv", "ConnectAsync__Q2_2nn2acFv" }) cafeExportRegisterFunc(ACConnect, "nn_ac", name, 0);
+    cafeExportRegisterFunc(IsConnected, "nn_ac", "IsApplicationConnected__Q2_2nn2acFPb", 0);
+    for (const char* name : { "GetLastErrorCode__Q2_2nn2acFPUi", "GetStatus__Q2_2nn2acFPQ3_2nn2ac6Status", "GetConnectStatus__Q2_2nn2acFPQ3_2nn2ac6Status",
+                              "GetCloseStatus__Q2_2nn2acFPQ3_2nn2ac6Status" })
+        cafeExportRegisterFunc(NoNumber, "nn_ac", name, 0);
+    for (const char* name : { "GetConnectResult__Q2_2nn2acFPQ2_2nn6Result", "GetAssignedAddress__Q2_2nn2acFPUl", "GetAssignedSubnet__Q2_2nn2acFPUl", "GetAssignedGateway__Q2_2nn2acFPUl",
+                              "GetAssignedPreferedDns__Q2_2nn2acFPUl", "GetAssignedAlternativeDns__Q2_2nn2acFPUl" })
+        cafeExportRegisterFunc(NoAddress, "nn_ac", name, 0);
 
     cafeExportRegister("nsysnet", socket_lib_init, 0);
     cafeExportRegister("nsysnet", socket_lib_finish, 0);
