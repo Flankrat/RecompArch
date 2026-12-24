@@ -19,7 +19,8 @@ struct ReportRom
 std::string ReportNames_Game(const std::string& id);
 // The ones installed in the program's folder (read from there: no list of games has to be loaded)
 std::vector<ReportRom> ReportNames_Installed(const std::filesystem::path& userDir);
-// A text without them. Files with a console's ending that are not installed, too: "<file>.gb", and that
-// name's title elsewhere in the text "<file>". What stays: a title of one or two letters outside a path, and
-// file names with an ending other files have as well (.bin, .exe).
+// A text without them. The name of any other game file becomes "<file>": cartridge files, "<file>.gb", and the
+// title the hub would make of that name, wherever it stands; disc images, "<file>.iso" (their games' titles come
+// from the disc). What stays: outside a path, a title of one or two letters or of one word every log has
+// ("Game"); and the name of a program file (.exe).
 std::string ReportNames_Hide(const std::string& text, const std::vector<ReportRom>& roms);

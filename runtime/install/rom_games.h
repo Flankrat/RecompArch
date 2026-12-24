@@ -76,6 +76,8 @@ bool Rom_Read(const std::filesystem::path& file, RomInfo& out, std::string& erro
 // Whether this is the ID of such a game, and of which console (null: none)
 bool Rom_IsId(const std::string& id);
 const RomConsole* RomConsole_OfId(const std::string& id);
+// The title a game gets from its file's name when the file is installed, as RomInfo::title (the file isn't opened)
+std::string Rom_TitleOf(const std::filesystem::path& file);
 // The region in a file's name, as RomInfo::region (the file isn't opened)
 std::string Rom_RegionOf(const std::filesystem::path& file);
 

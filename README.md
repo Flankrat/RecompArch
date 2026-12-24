@@ -436,8 +436,8 @@ Attach that folder to a bug report: it holds nothing from the game itself.
   game's call chain, the start and end of the log), the whole log, `config.ini` and what the game
   and its console set for themselves, and for a
   crash on Windows a small `minidump.dmp` (the program's threads with their stacks and
-  registers, and the names of the loaded files; no other memory). A game that is a single file goes
-  by its console and ID, not by the name you gave the file. In the text files your
+  registers, and the names of the loaded files; no other memory). A cartridge game goes by its
+  console and ID, not by the name you gave its file, and other game files are written as `<file>`. In the text files your
   user folder is written as `~`, and your user name, your computer's name and the name of
   anybody else's user folder as `<user>`. In the minidump, files are named without their folders
   (Windows' own excepted), and your user folder, user name and computer name are blanked
