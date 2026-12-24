@@ -3,6 +3,7 @@
 // made-up data. The BPS and IPS cases are the same as tools/tests/test_patches.py's.
 #include "mods/file_map.h"
 #include "mods/patch_apply.h"
+#include "../test_harness/run_folder.h"
 
 #include <filesystem>
 
@@ -107,7 +108,8 @@ static bool Apply(PatchFormat f, const Bytes& patch, const Bytes& src, Bytes& ou
     bool ok = Patch_Apply(f, patch, src, out, err);
     FileMap file;
     std::string err2, createErr;
-    fs::path tmp = fs::temp_directory_path() / "recomparch_patch_test.tmp";
+    static const fs::path folder = NewRunFolder("recomparch_patch_test");
+    const fs::path tmp = folder / "image.tmp";
     CHECK(file.Create(tmp, 0, createErr));
     bool ok2 = Patch_Apply(f, patch, src.data(), src.size(), file, err2);
     CHECK(ok2 == ok && err2 == err);
