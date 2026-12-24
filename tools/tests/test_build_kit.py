@@ -69,7 +69,7 @@ class NoKeyCodeTest(unittest.TestCase):
         # new file, then add it here. (The small consoles' files are a list already, build_rom_code.CORES)
         listed = {f for c in build_rom_code.CORES.values() for f in c['files']}
         dsp = 'runtime/audio/dsp_lle/'
-        self.assertEqual(sorted(f for f in kit.kit_files() if f.startswith('runtime/') and f not in listed), sorted([
+        self.assertEqual(sorted(f for f in kit.kit_files() if f.startswith('runtime/') and f not in listed), sorted({
             *(f'runtime/cpu/{n}' for n in ('cpu_fma3.h', 'game_dll_stack_probe.h', 'game_dll_support.cpp', 'hot_dll_support.cpp',
                                            'interp/FloatRules.h', 'ppc_context.h', 'recomp_hooks.h')),
             *(f'{dsp}aot/dll_shim/{n}' for n in ('Common/Assert.h', 'Common/CommonTypes.h', 'Common/Logging/Log.h', 'Core/DSP/DSPCore.h',
@@ -78,7 +78,7 @@ class NoKeyCodeTest(unittest.TestCase):
                 'Arithmetic.inl', 'Branch.inl', 'CCUtil.h', 'ExtOps.inl', 'Helpers.inl', 'Inline.h', 'LoadStore.inl', 'Misc.inl',
                 'Multiplier.inl', 'Tables.cpp', 'Util.h', 'erpreter.h')),
             dsp + 'aot/dsp_aot_view.h', dsp + 'Core/DSP/DSPCommon.h', dsp + 'Core/DSP/DSPCoreDefs.h', dsp + 'Core/DSP/DSPTables.cpp',
-            'runtime/dolphin_game_flags.inc', 'runtime/family/family.h']))
+            'runtime/dolphin_game_flags.inc', 'runtime/family/family.h'} - listed))   # (a console may list one of these too)
 
     def test_a_name_or_a_text_is_enough(self):
         for rel in ('runtime/x/PrxDecrypter.cpp', 'runtime/x/npdrm.cpp', 'runtime/x/a.cpp.slots.inc', 'runtime/x/ps3_key_names.inc',
