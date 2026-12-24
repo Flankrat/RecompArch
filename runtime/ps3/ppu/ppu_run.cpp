@@ -98,6 +98,7 @@ void (*g_ppu_fault)(Ppu&, uint32_t, PpuFault) = NoFault;
 void (*g_ppu_out_of_time)(Ppu&) = MoreTime;
 void (*g_ppu_native)(Ppu&) = NoNative;
 std::atomic<uint64_t> g_ppu_interpreted{ 0 };
+void (*g_ppu_missed)(uint32_t) = nullptr;
 
 void AddPpuFunctions(const PpuFunctionEntry* entries, size_t count)
 {
@@ -125,6 +126,7 @@ void InterpretNext(Ppu& c)
 {
     static const Decoder decoder;
     uint32_t at = c.next;
+    if (g_ppu_missed) g_ppu_missed(at);
     uint64_t done = 0;
     const auto count = [&c, &done] {
         c.budget -= int64_t(done);

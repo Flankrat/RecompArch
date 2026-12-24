@@ -1,0 +1,8 @@
+cleared FF102030
+given back 00000000
+the same place
+changed by somebody else 0
+given back 00000000
+still here
+depth 00005678
+depth 00001234
