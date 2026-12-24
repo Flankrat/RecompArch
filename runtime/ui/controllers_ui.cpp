@@ -555,10 +555,17 @@ void XboxSection()
     };
     static const bool playStation = shown("ps1", AppInfo::kHasPlayStation), nes = shown("nes", AppInfo::kHasNes),
                       nds = shown("nds", AppInfo::kHasNds);
+    // (and the consoles whose family is a library beside the program: install/library_consoles.h)
+    static const std::vector<std::string> library = [] {
+        std::vector<std::string> v;
+        for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
+            if (*c->library) v.push_back(c->name);
+        return v;
+    }();
     static const bool any = [] {
         for (size_t i = 0; i < kGameCount; i++)
             if (Game_IsExternal(kGames[i])) return true;
-        return AppInfo::kHasGameBoy || AppInfo::kHasGenesis || playStation || nes || nds;
+        return AppInfo::kHasGameBoy || AppInfo::kHasGenesis || playStation || nes || nds || !library.empty();
     }();
     if (!any) return;
     // the heading names the small consoles that are shown: "Xbox 360, Xbox, Game Boy, NES, Genesis and PlayStation games"
@@ -569,6 +576,7 @@ void XboxSection()
         if (AppInfo::kHasGenesis) names.push_back("Genesis");
         if (playStation) names.push_back("PlayStation");
         if (nds) names.push_back("Nintendo DS");
+        names.insert(names.end(), library.begin(), library.end());
         std::string s = "Xbox Controllers (";
         for (size_t i = 0; i < names.size(); i++) s += (i == 0 ? "" : i + 1 == names.size() ? " and " : ", ") + names[i];
         return s + " games)";
