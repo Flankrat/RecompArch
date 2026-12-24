@@ -278,6 +278,15 @@ int psp_base_end(char *why, int why_size)
     return g_end;
 }
 
+int psp_base_notice(char *text, int size)
+{
+    std::string said;
+    bool warning = false;
+    if (!psp_files::tell(said, warning)) return 0;
+    snprintf(text, (size_t)size, "%s", said.c_str());
+    return warning ? 2 : 1;
+}
+
 int psp_base_frame(void)
 {
     if (!g_running || g_end) return 0;
@@ -395,9 +404,9 @@ uint64_t psp_base_time(void) { return g_running ? CoreTiming::GetGlobalTimeUs() 
 void psp_base_stop(void)
 {
     if (!g_running) return;
-    // A file the game is writing is finished first: up to three seconds, on a console nobody sees or hears any more
+    // A file the game is writing is finished first: up to two seconds, on a console nobody sees or hears any more
     const double begin = time_now_d();
-    while (psp_files::writing() && time_now_d() - begin < 3.0 && psp_base_frame())
+    while (psp_files::writing() && time_now_d() - begin < 2.0 && psp_base_frame())
     {
         std::lock_guard<std::mutex> guard(g_soundLock);
         g_sound.clear();
@@ -405,6 +414,7 @@ void psp_base_stop(void)
     psp_files::stopping(g_end == PSP_BASE_ENDED);       // (what is still open is closed now)
     if (gpu) gpu->EndHostFrame();
     PSP_Shutdown(true);
+    psp_files::stopped();
     psp_compiled::end();
     psp_saves::close_stick();
     g_running = false;

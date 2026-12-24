@@ -1,48 +1,68 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// open_files.h: the files a PSP program has open on the memory stick, so that ending the game never leaves half of one. (Saves through
-// the system's dialog are written whole by save_files.h; this is about files a game writes by itself, piece by piece.)
+// open_files.h: the files a PSP program writes on the memory stick by itself, piece by piece, so that ending the game at any moment never
+// leaves half of one. (Saves through the system's dialog are written whole by save_files.h.)
 //
-// A file that is written anew (opened to be emptied, or not there yet) lies beside the old one, as NAME.recomparch-new, until the
-// program closes it; then it takes the old one's place, which happens entirely or not at all. A program that is killed on the way leaves
-// the old file. The game sees nothing of it: the file is where it should be, with what was written so far. PPSSPP's file system asks
-// here (tools/psp/ppsspp_cuts.py). A file changed in place (opened without emptying it) isn't covered: for it, and so that the new
-// one isn't lost either, whoever stops the console lets it run on while writing() says so (psp_base_stop).
+// - What a program writes lies beside the file, as NAME.recomparch-new, until the last one who may write closes it; then it takes the
+//   file's place, which happens entirely or not at all (runtime/platform/save_file.h). It doesn't matter whether the file is written anew
+//   or changed in place, or whether somebody reads it meanwhile.
+// - A file that stays open is put in its place every few seconds, counted from the last time, and once more when the game is stopped.
+// - A deleted file is only hidden from the program at first. It goes for good when a new one takes its place, or a few seconds later.
+// - Whoever stops the console lets it run on while writing() says so (psp_base_stop). What is unfinished then is thrown away.
+// - A file that can't take its place (another program of the PC has it open) is kept beside it under save_file.h's name, the player is
+//   told, the game reads the new one, and it is tried again, also at the next start.
+// The game sees nothing of all this: every file is where it should be, with what was written so far. PPSSPP's file system asks here
+// (tools/psp/ppsspp_cuts.py). Files of more than 256 MiB are no saves and are changed where they are.
+//
 // No PPSSPP in here: tools/tests/psp/open_run.cpp builds it alone. Names are full ones, UTF-8.
 #pragma once
 #include <algorithm>
 #include <cstddef>
+#include <mutex>
 #include <string>
 #include <vector>
 
 namespace psp_files {
 
-// A new session with this memory stick: nothing is open, and what an earlier run left beside its files goes away
+// A new session with this memory stick: nothing is open. What an earlier run left unfinished beside its files goes away, and what it
+// finished but couldn't put in its place is put there now
 void start(const std::string &stick);
 
 struct Way {
-	const char *ending;     // added to the name that is opened: "" or ".recomparch-new"
-	bool refused;           // there is no room for the new file: the program is told that it can't be opened
+	std::string name;       // the file in the same folder that is opened instead; "": the one that was asked for
+	bool missing = false;   // the program has deleted it
+	bool refused = false;   // there is no room for the new file: the program is told that it can't be opened
 };
-// Before a file is opened. With an ending, everything for it is there: opening the file under that name does what the program asked
+// Before a file is opened. With a name, everything for it is there: opening that one does what the program asked
 Way way(const std::string &path, bool write, bool create, bool empty, bool must_be_new);
 // Whether it could be opened. handle: the console's number for it
 void opened(unsigned handle, const std::string &path, bool write, const Way &way);
-void failed(const std::string &path, const Way &way);
-void written(unsigned handle, bool whole);      // whole: every byte could be written
+void failed(const std::string &path);
+// Is this one reading the file whose new contents have just come to lie elsewhere? Then it goes on in real(path). True once
+bool follows(unsigned handle, const std::string &path);
+// Held while the PC's file is written, so that nobody copies half of it. whole: every byte could be written. end: where the file ends for
+// the program, if the PC's file still has more behind it (PPSSPP cuts it when it is closed); else -1
+std::recursive_mutex &lock();
+void written(unsigned handle, bool whole, long long end);
 void closed(unsigned handle);                   // (after the PC's file is closed)
 
-// Where a file's contents are now: beside it, or the name itself
-std::string real(const std::string &path);
-// Whether it, or something in this folder, lies beside its place now: it can't be renamed or deleted (Windows can't while it is open)
-bool busy(const std::string &path);
+enum class Done { Yes, No, NotOurs };           // NotOurs: PPSSPP does it as it always did
+Done remove(const std::string &path);
+Done rename(const std::string &from, const std::string &to);     // (nothing that is there is replaced)
 
-// One picture's time. writing(): a file is open and was written to in the last half second, or one was closed a moment ago (games
-// often write several)
+// Where a file's contents are now: beside it, or the name itself. For a deleted file a name that isn't there
+std::string real(const std::string &path);
+
+// One picture's time. writing(): a file is open and was written to in the last half second, or one was closed or deleted a moment ago
+// (games often write several)
 void tick();
 bool writing();
 // The console is switched off: files that are closed from now on are those the program left open. ended: the program was through by
-// itself; else a new file that was still being written, or that nothing was written to yet, doesn't replace an old one
+// itself; else a file that was still being written, or that nothing was written to yet, doesn't replace the old one
 void stopping(bool ended);
+void stopped();                                 // (after the last one is closed)
+
+// What the player should know, oldest first. False: nothing more
+bool tell(std::string &text, bool &warning);
 
 // A folder's list as the program should see it. Info has a name and an order; list: what the PC says is in the folder
 std::string place_of(const std::string &folder, const std::string &name, bool &hidden);     // the file whose new contents this is, or ""

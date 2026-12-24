@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Saves are written whole or not at all: save_files.h says how.
 #include "save_files.h"
+#include "platform/save_file.h"
 
 #include <cctype>
 #include <chrono>
@@ -127,21 +128,7 @@ void folder_to_disk(const fs::path &path)
 bool replace(const fs::path &from, const fs::path &to)
 {
 	if (!PSP_SAVES_STEP()) return false;
-#ifdef _WIN32
-	// (a virus scanner or a backup program may hold a file for a moment)
-	for (int i = 0; i < 40; i++)
-	{
-		if (MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
-		const DWORD why = GetLastError();
-		if (why != ERROR_ACCESS_DENIED && why != ERROR_SHARING_VIOLATION && why != ERROR_LOCK_VIOLATION) return false;
-		std::this_thread::sleep_for(std::chrono::milliseconds(25));
-	}
-	return false;
-#else
-	std::error_code e;
-	fs::rename(from, to, e);
-	return !e;
-#endif
+	return !save_file_detail::Rename(from, to, 1000);       // (tried again: a virus scanner or a backup program may hold a file for a moment)
 }
 
 // A name Windows keeps for a device ("NUL", also "NUL.BIN" or "com1"): writing to it writes to nothing, so the save

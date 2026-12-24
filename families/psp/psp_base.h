@@ -41,6 +41,9 @@ int psp_base_frame(void);
 /* Whether and how the game has come to its end. `why` (may be NULL): a sentence for the player */
 enum { PSP_BASE_PLAYING = 0, PSP_BASE_ENDED = 1 /* by itself, as programs do */, PSP_BASE_STOPPED = 2 /* by an error */ };
 int psp_base_end(char* why, int why_size);
+/* What the player should know meanwhile (a file couldn't be saved, or was put in its place now): 1 a fact, 2 a warning, 0 nothing more.
+ * Also after psp_base_stop */
+int psp_base_notice(char* text, int size);
 /* What the screen shows: 480 x 272, blue green red x, top first. 0: nothing yet */
 int psp_base_picture(uint32_t pixels[480 * 272]);
 /* Sound since the last call: pairs of left and right, 44100 a second; how many pairs */

@@ -86,7 +86,7 @@ if(RECOMP_PSP_SYSTEM_AAC)
     target_link_libraries(recomp_psp_base PUBLIC PkgConfig::PSP_LIBAVCODEC)
 endif()
 # (float_unit.h is included by PPSSPP's interpreter, and through it runtime/psp/fpu_ops.h)
-set_source_files_properties(vector_math.cpp compiled.cpp psp_base.cpp ../../runtime/psp/vfpu_math.cpp ${PPSSPP_DIR}/Core/MIPS/Interpreter.cpp
+set_source_files_properties(vector_math.cpp compiled.cpp psp_base.cpp open_files.cpp save_files.cpp ../../runtime/psp/vfpu_math.cpp ${PPSSPP_DIR}/Core/MIPS/Interpreter.cpp
     PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_CURRENT_SOURCE_DIR}/../../runtime)
 # (first our stand-ins, so that they are found before PPSSPP's folders)
 target_include_directories(recomp_psp_base PRIVATE absent absent/Core/HLE ${PPSSPP_DIR} ${PPSSPP_DIR}/Common ${PPSSPP_DIR}/ext ${PPSSPP_DIR}/ext/native

@@ -3,6 +3,12 @@
  *
  * SAVES    writes three files again and again, each in 16 pieces with a pause after each, as games do that don't use the system's save
  *          dialog. Every byte of a file is the number of its round (1 to 250): a file that was cut, or is a mix, shows.
+ *          With a letter in ms0:/mode it writes one file, often_a.dat, in another way: first round 251 (as if saved long ago), then
+ *            d  deletes it, waits, writes it anew; again and again
+ *            r  writes often_a.tmp, deletes the file, waits, gives the new one its name; again and again
+ *            i  opens it without emptying it and writes over all of it; again and again
+ *            k  keeps it open and writes a record of 64 bytes every 50 ms, without an end
+ *            o  once: writes ms0:/began, then the file over about a second, and is quiet from then on
  * CHANGES  writes new instructions over a function of its own, as a game that loads code does it: first a loop that waits for another
  *          thread, then something that only counts. The screen's colour says how far it got; 0000FF00 (green): all the way. */
 #include <stdint.h>
@@ -12,7 +18,7 @@
 /* (in the order of the tables below) */
 SYSTEM(sceKernelCreateThread); SYSTEM(sceKernelStartThread); SYSTEM(sceKernelDelayThread);
 SYSTEM(sceDisplaySetMode); SYSTEM(sceDisplaySetFrameBuf);
-SYSTEM(sceIoOpen); SYSTEM(sceIoWrite); SYSTEM(sceIoClose);
+SYSTEM(sceIoOpen); SYSTEM(sceIoWrite); SYSTEM(sceIoClose); SYSTEM(sceIoRead); SYSTEM(sceIoRemove); SYSTEM(sceIoRename);
 SYSTEM(sceKernelDcacheWritebackAll); SYSTEM(sceKernelIcacheInvalidateRange);
 int sceKernelCreateThread(const char* name, int (*run)(uint32_t, void*), int priority, int stack);   /* and two more: thread() */
 int sceKernelStartThread(int id, uint32_t size, void* data);
@@ -22,6 +28,9 @@ int sceDisplaySetFrameBuf(void* pixels, int stride, int format, int when);
 int sceIoOpen(const char* name, int flags, int mode);
 int sceIoWrite(int file, const void* data, uint32_t size);
 int sceIoClose(int file);
+int sceIoRead(int file, void* data, uint32_t size);
+int sceIoRemove(const char* name);
+int sceIoRename(const char* from, const char* to);
 void sceKernelDcacheWritebackAll(void);
 int sceKernelIcacheInvalidateRange(const void* at, uint32_t size);
 
@@ -30,10 +39,10 @@ int start(uint32_t size, void* data);
 struct ImportTable { const char* library; uint16_t version, flags; uint8_t words, variables; uint16_t functions; const uint32_t* numbers; const void* stubs; };
 struct ExportTable { const char* library; uint16_t version, flags; uint8_t words, variables; uint16_t functions; const void* table; };
 static const uint32_t threads[3] = { 0x446D8DE6, 0xF475845D, 0xCEADEB47 }, display[2] = { 0x0E20F177, 0x289D82FE },
-                      files[3] = { 0x109F50BC, 0x42EC03AC, 0x810C4BC3 }, caches[2] = { 0x79D1C3FA, 0xC2DF770E };
+                      files[6] = { 0x109F50BC, 0x42EC03AC, 0x810C4BC3, 0x6A638D83, 0xF27A9C51, 0x779103A0 }, caches[2] = { 0x79D1C3FA, 0xC2DF770E };
 static const struct ImportTable imports[4] = {
     { "ThreadManForUser", 0, 0x4001, 5, 0, 3, threads, stubs_start }, { "sceDisplay", 0, 0x4001, 5, 0, 2, display, stubs_start + 24 },
-    { "IoFileMgrForUser", 0, 0x4001, 5, 0, 3, files, stubs_start + 40 }, { "UtilsForUser", 0, 0x4001, 5, 0, 2, caches, stubs_start + 64 } };
+    { "IoFileMgrForUser", 0, 0x4001, 5, 0, 6, files, stubs_start + 40 }, { "UtilsForUser", 0, 0x4001, 5, 0, 2, caches, stubs_start + 88 } };
 extern char _gp[];
 /* (the system reads the start function and the module's own block from this list) */
 struct Info { uint16_t attributes, version; char name[28]; void* gp; const void *exports, *exports_end, *imports, *imports_end; };
@@ -69,10 +78,66 @@ static int thread(const char* name, int (*run)(uint32_t, void*), int priority)
 
 #ifdef SAVES
 static uint8_t piece[4096];
+static const char SAVE[] = "ms0:/often_a.dat";
+static void write_it(const char* name, int flags, int round, int pause)
+{
+    int n;
+    const int file = sceIoOpen(name, flags, 0777);
+    for (n = 0; n < (int)sizeof piece; n++) ((volatile uint8_t*)piece)[n] = (uint8_t)round;
+    for (n = 0; n < 16; n++)
+    {
+        sceIoWrite(file, piece, sizeof piece);
+        sceKernelDelayThread(pause);
+    }
+    sceIoClose(file);
+}
+static void other_ways(char mode)
+{
+    int round, n;
+    write_it(SAVE, 0x0602, 251, 1000);
+    if (mode == 'o')
+    {
+        sceKernelDelayThread(1000000);
+        write_it("ms0:/began", 0x0602, 1, 0);
+        write_it(SAVE, 0x0602, 1, 60000);
+        for (;;) sceKernelDelayThread(1000000);
+    }
+    if (mode == 'k')
+    {
+        const int file = sceIoOpen(SAVE, 0x0602, 0777);
+        for (round = 1;; round = round % 250 + 1)
+        {
+            for (n = 0; n < 64; n++) ((volatile uint8_t*)piece)[n] = (uint8_t)round;
+            sceIoWrite(file, piece, 64);
+            sceKernelDelayThread(50000);
+        }
+    }
+    for (round = 1;; round = round % 250 + 1)
+    {
+        sceKernelDelayThread(40000);
+        if (mode == 'd') { sceIoRemove(SAVE); sceKernelDelayThread(30000); write_it(SAVE, 0x0602, round, 4000); }
+        if (mode == 'i') write_it(SAVE, 0x0002, round, 4000);
+        if (mode == 'r')
+        {
+            write_it("ms0:/often_a.tmp", 0x0602, round, 4000);
+            sceIoRemove(SAVE);
+            sceKernelDelayThread(20000);
+            sceIoRename("ms0:/often_a.tmp", SAVE);
+        }
+    }
+}
 static int run(uint32_t size, void* data)
 {
     static const char* const names[3] = { "ms0:/often_a.dat", "ms0:/often_b.dat", "ms0:/often_c.dat" };
+    char mode = 0;
     int round, f, n;
+    const int how = sceIoOpen("ms0:/mode", 1, 0);
+    if (how >= 0)
+    {
+        sceIoRead(how, &mode, 1);
+        sceIoClose(how);
+        other_ways(mode);
+    }
     for (round = 1;; round = round % 250 + 1)
     {
         screen((uint32_t)round * 0x010305);

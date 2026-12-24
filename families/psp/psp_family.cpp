@@ -51,6 +51,7 @@ fs::path OwnFolder()
 // (the interface opens one game per process; RetroGame has the file's bytes, the console wants the file itself)
 std::string s_program;
 std::string s_missed;
+const RaHost* s_host = nullptr;
 
 class PspConsole final : public RetroConsole
 {
@@ -94,6 +95,7 @@ public:
         if (psp_base_picture(m_pixels))
             for (uint32_t& p : m_pixels) p |= 0xFF000000u;
         m_pairs = (size_t)psp_base_sound(m_sound, (int)(sizeof m_sound / 4));
+        Tell(m_host);
         if (!goes && !m_told)
         {
             m_told = true;
@@ -121,6 +123,16 @@ public:
         n.compiled = c.compiled_cycles;
         n.missed_ram = c.interpreted_cycles;
         return n;
+    }
+
+    static void Tell(const RaHost* host)
+    {
+        char text[600] = "";
+        while (const int kind = psp_base_notice(text, sizeof text))
+        {
+            if (host->log) host->log(host, kind == 2 ? RA_LOG_WARN : RA_LOG_INFO, "psp", text);
+            if (host->notice) host->notice(host, kind == 2 ? RA_NOTICE_WARNING : RA_NOTICE_INFO, "PSP", text);
+        }
     }
 
 private:
@@ -182,6 +194,7 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* error, size_t siz
     // (the hub gives the installed file; --family gives the one on its command line)
     s_program = info->disc_image && *info->disc_image ? info->disc_image : Utf8(FromUtf8(info->install_dir ? info->install_dir : "") / kRetroGameFile);
     char path[2048] = {};
+    s_host = host;
     s_missed.clear();
     if (host->path && host->path(host, RA_PATH_GAME, path, sizeof path) == RA_OK && path[0]) s_missed = Utf8(FromUtf8(path) / kRetroMissedFile);
     return RetroFamily_Open(kPsp, host, info, error, size);
@@ -197,6 +210,7 @@ void SwitchOff()
     if (!s_missed.empty()) psp_base_missed(s_missed.c_str());
     s_missed.clear();
     psp_base_stop();
+    if (s_host) PspConsole::Tell(s_host);       // (a last file that couldn't be saved)
 }
 int Start(RaGame* game)
 {

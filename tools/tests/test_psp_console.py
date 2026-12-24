@@ -4,7 +4,8 @@ moments, one changes its own code. The console needs PPSSPP's source and a long 
 
   RECOMP_PSP_PARTS=FOLDER python -m unittest test_psp_console       (from tools/tests)
 
-FOLDER: a build of families/psp (psp_play, psp_family_play, recomparch_psp) with PPSSPP's compat.ini in console_files/psp beside it.
+FOLDER: a build of families/psp (psp_play, psp_family_play, recomparch_psp) with PPSSPP's compat.ini in console_files/psp beside it. Without
+the name, build/psp of this source tree is used if it is there (families/psp/CMakeLists.txt says how to make it).
 RECOMP_PSP_LLVM: the clang that compiles the programs' code as a player's PC does (default: the one tools/build_rom_code.py finds).
 
 The programs are kept in psp/console_programs.zip, made with
@@ -18,6 +19,7 @@ import tempfile
 import time
 import unittest
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.dirname(HERE)]
@@ -28,8 +30,11 @@ from psp import prx                                                         # no
 
 KEPT = os.path.join(HERE, 'psp', 'console_programs.zip')
 SOURCE = os.path.join(HERE, 'psp', 'console_programs.c')
-PARTS = os.environ.get('RECOMP_PSP_PARTS', '')
 EXE, LIB = ('.exe', '.dll') if os.name == 'nt' else ('', '.so')
+PARTS = os.environ.get('RECOMP_PSP_PARTS', '')
+OWN = os.path.join(os.path.dirname(os.path.dirname(HERE)), 'build', 'psp')
+if not PARTS and os.path.isfile(os.path.join(OWN, 'psp_family_play' + EXE)):
+    PARTS = OWN
 
 
 def make():
@@ -65,7 +70,7 @@ class Kept(unittest.TestCase):
         for name, data in kept().items():
             with self.subTest(name=name):
                 m = prx.load(data)
-                self.assertEqual((m.problems, m.name, len(m.imports)), ([], name, 10))
+                self.assertEqual((m.problems, m.name, len(m.imports)), ([], name, 13))
 
 
 @unittest.skipUnless(PARTS, 'RECOMP_PSP_PARTS names no build of families/psp')
@@ -124,6 +129,75 @@ class Console(unittest.TestCase):
     def family(self, folder, code, seconds, *more):
         return [os.path.join(PARTS, 'psp_family_play' + EXE), os.path.join(PARTS, ('' if os.name == 'nt' else 'lib') + 'recomparch_psp' + LIB),
                 folder, code, f'{seconds:.3f}', *more]
+
+    # ---- the other ways to save (often_a.dat alone; round 251 is the save from before)
+    def one_way(self, mode, code, how, times, first, step):
+        """Runs one after another on one memory stick, each stopped or killed a little later. What was wrong, and what the file was."""
+        folder = self.folder()
+        stick = os.path.join(folder, 'memory_stick')
+        os.mkdir(stick)
+        with open(os.path.join(stick, 'mode'), 'w') as f:
+            f.write(mode)
+        wrong, found = [], []
+        for n in range(times):
+            began = os.path.join(stick, 'began')
+            if os.path.exists(began):
+                os.remove(began)
+            if how == 'stop':
+                r = subprocess.run(self.family(folder, code, first + n * step), capture_output=True, text=True, timeout=60)
+                if r.returncode:
+                    wrong.append(f'{n}: exit code {r.returncode}: {r.stdout}')
+            else:
+                p = subprocess.Popen(self.family(folder, code, 60), stdout=subprocess.DEVNULL)
+                time.sleep(first + n * step)
+                p.kill()
+                p.wait()
+            path = os.path.join(stick, 'often_a.dat')
+            data = b''
+            if os.path.exists(path):
+                with open(path, 'rb') as f:
+                    data = f.read()
+            rounds = set(data)
+            if len(data) == 65536 and len(rounds) == 1:
+                found.append(data[0])
+            elif mode == 'k' and len(data) >= 64 and len(data) % 64 == 0 and data == b''.join(bytes([i % 250 + 1]) * 64 for i in range(len(data) // 64)):
+                found.append('records')
+            else:
+                wrong.append(f'{n}: {len(data)} bytes, {len(rounds)} rounds')
+                continue
+            if mode == 'o' and os.path.exists(began) and found[-1] != 1:
+                wrong.append(f'{n}: the save that was being written is lost')
+        return wrong, found
+
+    def all_ways(self, *runs):
+        """Several at a time: they wait most of the time."""
+        with ThreadPoolExecutor(5) as pool:
+            jobs = [(run, pool.submit(self.one_way, *run)) for run in runs]
+        out = {}
+        for run, job in jobs:
+            name = f'{run[0]} {"compiled" if run[1] else "interpreted"} {run[2]}'
+            wrong, out[name] = job.result()
+            with self.subTest(run=name):
+                self.assertEqual(wrong, [])
+        return out
+
+    def test_other_ways_to_save(self):
+        """Deleted and written anew, written beside and renamed, changed in place: whole after every stop and every kill."""
+        self.all_ways(*((mode, code, how, 24, 1, 0.043) for mode in 'dri' for code in (self.code['saves'], '') for how in ('stop', 'kill')))
+
+    def test_a_file_that_stays_open(self):
+        """Every few seconds what was written so far is in its place, and once more when the player stops the game."""
+        code = self.code['saves']
+        found = self.all_ways(*(('k', code, 'stop', 6, first, 0.043) for first in (6, 6.3)), ('k', '', 'stop', 12, 6, 0.043),
+                              *(('k', code, 'kill', 6, first, 0.043) for first in (8, 8.3)), ('k', '', 'kill', 12, 8, 0.043))
+        for name, all_of_them in found.items():
+            self.assertEqual(set(all_of_them), {'records'}, name)
+
+    def test_the_last_save_is_finished(self):
+        """The game has begun to save when it is stopped: it gets the time for it, and start() waits as long."""
+        found = self.all_ways(*(('o', code, 'stop', 12, 1.6, 0.09) for code in (self.code['saves'], '')))
+        for name, all_of_them in found.items():
+            self.assertIn(1, all_of_them, name)
 
     def test_stopped_while_it_saves(self):
         """The host ends the process as the program does: when the family's start returns, or its stop, whichever is first."""

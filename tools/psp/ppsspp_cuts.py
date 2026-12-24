@@ -223,33 +223,65 @@ CUTS = [
 \t\treturn hleDelayResult(hleLogWarning(Log::sceIo, 0x80010001, "not an empty folder"), "rmdir", 1000);
 \tif (folder.exists && pspFileSystem.RmDir(dirname))
 """),
-    ('Core/FileSystems/DirectoryFileSystem.cpp', '\tbool retValue = File::Rename(fullFrom, fullToPath);', '\tbool', """\t// RecompArch: a file that is there already isn't replaced
-\tif (File::Exists(fullToPath) || psp_files::busy(fullToPath.ToString()) || psp_files::busy(fullFrom.ToString()))
-\t\treturn SCE_KERNEL_ERROR_ERRNO_FILE_ALREADY_EXISTS;
-\tbool retValue = File::Rename(fullFrom, fullToPath);
-"""),
+    ('Core/FileSystems/DirectoryFileSystem.cpp', '\tbool retValue = File::Rename(fullFrom, fullToPath);', '\tbool', '''	// RecompArch: a file that is there already isn't replaced (families/psp/open_files.h)
+	if ((flags & FileSystemFlags::CASE_SENSITIVE) && !File::Exists(fullFrom)) {
+		std::string itself = from;
+		if (FixPathCase(basePath, itself, FPC_FILE_MUST_EXIST)) fullFrom = GetLocalPath(itself);
+	}
+	const psp_files::Done done = psp_files::rename(fullFrom.ToString(), fullToPath.ToString());
+	if (done == psp_files::Done::No || (done == psp_files::Done::NotOurs && File::Exists(fullToPath)))
+		return SCE_KERNEL_ERROR_ERRNO_FILE_ALREADY_EXISTS;
+	bool retValue = done == psp_files::Done::Yes || File::Rename(fullFrom, fullToPath);
+'''),
     # --- what a program is told about a file is the same on every PC (families/psp/file_facts.h)
     ('Core/FileSystems/DirectoryFileSystem.cpp', '#include "Core/FileSystems/DirectoryFileSystem.h"', '#include', '#include "Core/FileSystems/DirectoryFileSystem.h"\n#include "file_facts.h"\n#include "open_files.h"\n'),
     ('Core/FileSystems/DirectoryFileSystem.cpp', '\tx.type = info.isDirectory ?', '\tx.type =', '\tsame_on_every_pc(info);\n\tx.type = info.isDirectory ? FILETYPE_DIRECTORY : FILETYPE_NORMAL;\n'),
     ('Core/FileSystems/DirectoryFileSystem.cpp', '\t\tPSPFileInfo entry;', '\t\tPSPFileInfo', '\t\tsame_on_every_pc(file);\n\t\tPSPFileInfo entry;\n'),
-    # --- a file that a game writes anew lies beside the old one until it is closed (families/psp/open_files.h)
-    ('Core/FileSystems/DirectoryFileSystem.cpp', '\tbool success = entry.hFile.Open(basePath, filename,', '\tbool success', """\t// RecompArch: families/psp/open_files.h
-\tif ((flags & FileSystemFlags::CASE_SENSITIVE) && (access & FILEACCESS_WRITE))
-\t\tFixPathCase(basePath, filename, FPC_PATH_MUST_EXIST);
-\tconst std::string itself = GetLocalPath(filename).ToString();
-\tconst psp_files::Way way = psp_files::way(itself, (access & FILEACCESS_WRITE) != 0, (access & FILEACCESS_CREATE) != 0, (access & FILEACCESS_TRUNCATE) != 0, (access & FILEACCESS_EXCL) != 0);
-\tstd::string there = filename + way.ending;
-\tbool success = !way.refused && entry.hFile.Open(basePath, there, (FileAccess)(access & FILEACCESS_PSP_FLAGS), err);
-\tif (way.refused) err = SCE_KERNEL_ERROR_ERRNO_NO_PERM;
-\tif (!success) psp_files::failed(itself, way);
-\tfilename = there.substr(0, there.size() - strlen(way.ending));
-"""),
-    ('Core/FileSystems/DirectoryFileSystem.cpp', '\t\tentries[newHandle] = entry;', '\t\tentries[newHandle]', '\t\tentries[newHandle] = entry;\n\t\tpsp_files::opened(newHandle, GetLocalPath(filename).ToString(), (access & FILEACCESS_WRITE) != 0, way);     // RecompArch\n'),
-    ('Core/FileSystems/DirectoryFileSystem.cpp', '\t\tsize_t bytesWritten = iter->second.hFile.Write(pointer,size);', '\t\tsize_t bytesWritten', '\t\tsize_t bytesWritten = iter->second.hFile.Write(pointer,size);\n\t\tpsp_files::written(handle, bytesWritten == (size_t)size);     // RecompArch\n'),
+    # --- what a game writes into a file lies beside it until it is closed (families/psp/open_files.h). On Windows a file that is
+    #     open can be replaced only if everybody who has it open allows that
+    ('Core/FileSystems/DirectoryFileSystem.cpp', '\tDWORD sharemode = 0;', '\tDWORD sharemode', '\tDWORD sharemode = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;     // RecompArch\n'),
+    ('Core/FileSystems/DirectoryFileSystem.cpp', '\tbool success = entry.hFile.Open(basePath, filename,', '\tbool success', '''	// RecompArch: families/psp/open_files.h
+	if ((flags & FileSystemFlags::CASE_SENSITIVE) && (access & FILEACCESS_WRITE))
+		FixPathCase(basePath, filename, FPC_PATH_MUST_EXIST);
+	const std::string itself = GetLocalPath(filename).ToString();
+	const psp_files::Way way = psp_files::way(itself, (access & FILEACCESS_WRITE) != 0, (access & FILEACCESS_CREATE) != 0, (access & FILEACCESS_TRUNCATE) != 0, (access & FILEACCESS_EXCL) != 0);
+	std::string there = way.name.empty() ? filename : filename.substr(0, filename.find_last_of('/') + 1) + way.name;
+	bool success = !way.refused && !way.missing && entry.hFile.Open(basePath, there, (FileAccess)(access & FILEACCESS_PSP_FLAGS), err);
+	if (way.refused) err = SCE_KERNEL_ERROR_ERRNO_NO_PERM;
+	if (!success) psp_files::failed(itself);
+	if (way.name.empty()) filename = there;
+'''),
+    ('Core/FileSystems/DirectoryFileSystem.cpp', '\t\tentries[newHandle] = entry;', '\t\tentries[newHandle]', '''		entries[newHandle] = entry;
+		// RecompArch: who reads this file already goes on in what is written now
+		psp_files::opened(newHandle, itself, (access & FILEACCESS_WRITE) != 0, way);
+		if ((access & FILEACCESS_WRITE) && !way.name.empty())
+			for (auto &[handle, other] : entries)
+				if (psp_files::follows(handle, itself)) {
+					const s32 at = (s32)other.hFile.Seek(0, FILEMOVE_CURRENT);
+					u32 ignored = 0;
+					std::string now = there;
+					other.hFile.Close();
+					other.hFile.Open(basePath, now, other.access, ignored);
+					other.hFile.Seek(at, FILEMOVE_BEGIN);
+				}
+'''),
+    ('Core/FileSystems/DirectoryFileSystem.cpp', '\t\tsize_t bytesWritten = iter->second.hFile.Write(pointer,size);', '\t\tsize_t bytesWritten', '''		std::lock_guard<std::recursive_mutex> guard(psp_files::lock());     // RecompArch
+		size_t bytesWritten = iter->second.hFile.Write(pointer,size);
+		psp_files::written(handle, bytesWritten == (size_t)size, iter->second.hFile.needsTrunc_);
+'''),
     ('Core/FileSystems/DirectoryFileSystem.cpp', '\t\thAlloc->FreeHandle(handle);', '\t\tentries.erase(iter);', '\t\thAlloc->FreeHandle(handle);\n\t\titer->second.hFile.Close();\n\t\tentries.erase(iter);\n\t\tpsp_files::closed(handle);     // RecompArch\n'),
     ('Core/FileSystems/DirectoryFileSystem.cpp', '\t\tINFO_LOG(Log::FileSystem, "DirectoryFileSystem::CloseAll(): Force closing', '\t\titer->second.hFile.Close();', '\t\titer->second.hFile.Close();\n\t\tpsp_files::closed(iter->first);     // RecompArch\n'),
     ('Core/FileSystems/DirectoryFileSystem.cpp', '\tPath fullName = GetLocalPath(filename);', '\tPath fullName', '\tPath fullName(psp_files::real(GetLocalPath(filename).ToString()));     // RecompArch\n'),
-    ('Core/FileSystems/DirectoryFileSystem.cpp', '\tbool retValue = File::Delete(localPath);', '\tbool retValue', '\tif (psp_files::busy(localPath.ToString())) return false;     // RecompArch: as on Windows, which can\'t while it is open\n\tbool retValue = File::Delete(localPath);\n'),
+    ('Core/FileSystems/DirectoryFileSystem.cpp', '\t\t\tfullName = GetLocalPath(filename);', '\t\t\tfullName', '\t\t\tfullName = Path(psp_files::real(GetLocalPath(filename).ToString()));     // RecompArch\n'),
+    ('Core/FileSystems/DirectoryFileSystem.cpp', '\tbool retValue = File::Delete(localPath);', '\tbool retValue', '''	// RecompArch: families/psp/open_files.h
+	if ((flags & FileSystemFlags::CASE_SENSITIVE) && !File::Exists(localPath)) {
+		std::string itself = filename;
+		if (FixPathCase(basePath, itself, FPC_FILE_MUST_EXIST)) localPath = GetLocalPath(itself);
+	}
+	const psp_files::Done done = psp_files::remove(localPath.ToString());
+	if (done == psp_files::Done::No) return false;
+	bool retValue = done == psp_files::Done::Yes || File::Delete(localPath);
+'''),
     ('Core/FileSystems/DirectoryFileSystem.cpp', '\tbool hideISOFiles = PSP_CoreParameter()', '\tbool hideISOFiles', '\tpsp_files::listing(localPath.ToString(), files);     // RecompArch\n\tbool hideISOFiles = PSP_CoreParameter().compat.flags().HideISOFiles;\n'),
     # --- a plain program (PRX, ELF) is one whatever its name: an installed game is rom.bin
     ('Core/Loaders.cpp', '\t\tif (extension == ".plf" ||', '\t\tif (extension', '\t\tif (extension == ".bin" || extension == ".plf" || strstr(filename.GetFilename().c_str(), "BOOT.BIN") ||     // RecompArch\n'),

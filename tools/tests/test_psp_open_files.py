@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Files that a PSP game writes by itself (families/psp/open_files.cpp): the old one stays until the new one is closed, whatever ends the
-game before; and the game sees the file where it should be. Needs a C++ compiler, no PPSSPP (test_psp_console.py has the console)."""
+game before and however it saves; and the game sees the file where it should be. Needs a C++ compiler, no PPSSPP (test_psp_console.py has
+the console)."""
 import os
 import shutil
 import subprocess
@@ -17,7 +18,7 @@ class OpenFiles(unittest.TestCase):
         cls.work = tempfile.mkdtemp(prefix='psp_open_')
         cls.addClassCleanup(shutil.rmtree, cls.work, ignore_errors=True)
         cls.program = os.path.join(cls.work, 'open_run.exe')
-        subprocess.run([*CXX, '-std=c++20', '-O1', '-w', '-I' + FAMILY, os.path.join(HERE, 'psp', 'open_run.cpp'), '-o', cls.program]
+        subprocess.run([*CXX, '-std=c++20', '-O1', '-w', '-I' + FAMILY, '-I' + os.path.join(FAMILY, '..', '..', 'runtime'), os.path.join(HERE, 'psp', 'open_run.cpp'), '-o', cls.program]
                        + ([] if os.name == 'nt' else ['-pthread']), check=True)
 
     def setUp(self):
@@ -35,8 +36,8 @@ class OpenFiles(unittest.TestCase):
                     out[name] = f.read()
         return out
 
-    def run_it(self, *steps, code=0):
-        r = subprocess.run([self.program, self.stick, *steps], capture_output=True, text=True)
+    def run_it(self, *steps, code=0, held=''):
+        r = subprocess.run([self.program, self.stick, *steps], capture_output=True, text=True, env={**os.environ, 'HELD': held})
         self.assertEqual(r.returncode, code, r.stderr)
         return [line.strip() for line in r.stdout.splitlines()]
 
@@ -59,11 +60,85 @@ class OpenFiles(unittest.TestCase):
                     self.run_it()               # (the next start clears up)
                     self.assertEqual(self.on_disk(), {'a': found['a']} if 'a' in found else {})
 
+    # What a program does that saves again and again, in each way. When the steps are through, the save is NEW
+    WAYS = {'written anew': ['open:1:a:wct', 'write:1:N', 'tick:1', 'write:1:EW', 'close:1'],
+            'deleted, then written anew': ['remove:a', 'tick:2', 'open:1:a:wct', 'write:1:N', 'tick:1', 'write:1:EW', 'close:1'],
+            'written beside, renamed': ['open:1:a.tmp:wct', 'write:1:N', 'tick:1', 'write:1:EW', 'close:1', 'remove:a', 'tick:2', 'rename:a.tmp:a'],
+            'changed in place': ['open:1:a:w', 'write:1:N', 'tick:1', 'write:1:EW', 'close:1'],
+            'changed in place, opened again and again': ['open:1:a:w', 'open:2:a:w', 'write:1:N', 'close:2', 'tick:1', 'write:1:EW', 'close:1'],
+            'somebody reads it': ['open:3:a:', 'open:1:a:w', 'write:1:N', 'tick:1', 'write:1:EW', 'close:1', 'close:3'],
+            'deleted, made only if there is none': ['remove:a', 'open:1:a:wcx', 'write:1:NEW', 'close:1']}
+
+    def test_ended_at_every_step_of_every_way(self):
+        for name, steps in self.WAYS.items():
+            for n in range(len(steps) + 1):
+                for how, code in (('die', 9), ('off', 0)):
+                    with self.subTest(way=name, n=n, how=how):
+                        self.setUp()
+                        self.put('a', 'OLD')
+                        self.run_it(*steps[:n], how, code=code)
+                        found = self.on_disk()['a']
+                        self.assertIn(found, ('OLD', 'NEW'))
+                        if n == len(steps):
+                            self.assertEqual(found, 'NEW')
+                        self.run_it()               # (the next start clears up; a.tmp is the program's own)
+                        self.assertEqual({k: v for k, v in self.on_disk().items() if k != 'a.tmp'}, {'a': found})
+
+    def test_a_file_that_stays_open(self):
+        # every five seconds from the last time, however often it is written to
+        steps = ['open:1:a:wct', 'write:1:one', *['tick:20', 'write:1:.'] * 14, 'tick:19']
+        for more, want in (([], 'old'), (['tick:1'], 'one' + 14 * '.'), (['tick:1', 'write:1:two', 'tick:299'], 'one' + 14 * '.'),
+                           (['tick:1', 'write:1:two', 'tick:300'], 'one' + 14 * '.' + 'two')):
+            with self.subTest(more=more):
+                self.put('a', 'old')
+                self.run_it(*steps, *more, 'die', code=9)
+                self.assertEqual(self.on_disk()['a'], want)
+        # and once more when the player stops the game, right after a write
+        self.put('a', 'old, and a good deal longer than the new one')
+        self.run_it(*steps, 'tick:1', 'write:1:last', 'off')
+        self.assertEqual(self.on_disk(), {'a': 'one' + 14 * '.' + 'last'})
+        # one that was only opened, or is written to and closed at last, isn't changed by that
+        self.put('a', 'old')
+        self.run_it('open:1:a:wct', 'tick:700', 'die', code=9)
+        self.assertEqual(self.on_disk()['a'], 'old')
+        self.run_it('open:1:a:wct', 'write:1:x', 'tick:300', 'read:a', 'write:1:y', 'close:1', 'open:1:a:wct', 'write:1:z', 'off')
+        self.assertEqual(self.on_disk(), {'a': 'xy'})
+
+    def test_deleted(self):
+        self.put('a', 'old')
+        self.put('B', 'x')
+        self.assertEqual(self.run_it('remove:a', 'exists:a', 'exists:A', 'list', 'remove:a', 'open:1:a:', 'open:1:a:w', 'rename:a:c', 'rename:B:a', 'list'),
+                         ['1', '0', '0', 'B=1', '0', 'no', 'no', '0', '1', 'a=1'])
+        # for good after five seconds, or when the program ends by itself. Stopped or killed before, the old one is there again
+        for steps, code, want in ((['tick:299', 'die'], 9, {'a': 'x'}), (['tick:299', 'off'], 0, {'a': 'x'}), (['tick:300', 'die'], 9, {}), (['ended'], 0, {})):
+            with self.subTest(steps=steps):
+                self.setUp()
+                self.put('a', 'x')
+                self.run_it('remove:a', *steps, code=code)
+                self.assertEqual(self.on_disk(), want)
+        # a new one that is only half written then doesn't take the old one along after five seconds
+        self.setUp()
+        self.put('a', 'old')
+        self.run_it('remove:a', 'open:1:a:wct', 'write:1:n', 'short:1', 'close:1', 'tick:400', 'die', code=9)
+        self.assertEqual(self.on_disk(), {'a': 'old'})
+
+    def test_a_folder_gets_another_name(self):
+        os.mkdir(os.path.join(self.stick, 'f'))
+        self.put('f/a', 'x')
+        self.put('f/b', 'y')
+        self.assertEqual(self.run_it('remove:f/a', 'rename:f:g', 'exists:g/a', 'exists:g/b'), ['1', '1', '0', '1'])
+        self.assertEqual(self.run_it('open:1:g/b:w', 'rename:g:f', 'close:1', 'rename:g:f'), ['1', '0', '1'])
+
     def test_the_program_sees_it_in_its_place(self):
         self.put('SAVE', 'old')
         self.put('b', '12345')
-        self.assertEqual(self.run_it('open:1:SAVE:wct', 'write:1:newer', 'read:save', 'list', 'open:2:c:wc', 'write:2:x', 'list', 'busy:save', 'busy:b', 'close:1', 'busy:save', 'list'),
-                         ['1', 'newer', 'SAVE=5 b=5', '2', 'SAVE=5 b=5 c=1', '1', '0', '0', 'SAVE=5 b=5 c=1'])
+        self.assertEqual(self.run_it('open:1:SAVE:wct', 'write:1:newer', 'read:save', 'list', 'open:2:c:wc', 'write:2:x', 'list', 'remove:save', 'rename:b:c', 'close:1', 'list', 'remove:SAVE', 'list'),
+                         ['1', 'newer', 'SAVE=5 b=5', '2', 'SAVE=5 b=5 c=1', '0', '0', 'SAVE=5 b=5 c=1', '1', 'b=5 c=1'])
+
+    def test_who_reads_sees_what_is_written(self):
+        self.put('a', 'abcdef')
+        self.assertEqual(self.run_it('open:1:a:', 'open:2:a:w', 'write:2:XYZ', 'more:1', 'close:2', 'open:2:a:w', 'write:2:12', 'read:a', 'close:2', 'read:a'),
+                         ['1', '2', 'XYZdef', '2', '12Zdef', '12Zdef'])
 
     def test_the_old_contents_come_along(self):
         # (PPSSPP cuts a file when it is closed: until then its program could read what was there)
@@ -76,22 +151,24 @@ class OpenFiles(unittest.TestCase):
         self.assertEqual(self.on_disk()['a'], 'old')
         self.assertEqual(self.run_it('open:1:a:wct', 'write:1:new', 'open:2:A:', 'close:1', 'close:2', 'list'), ['1', '2', 'a=3'])
 
-    def test_only_new_contents_lie_beside(self):
+    def test_what_cannot_be_opened(self):
         self.put('a', 'old')
         os.mkdir(os.path.join(self.stick, 'folder'))
-        # changed in place, only read, there already, not there, a folder, a folder that isn't there, somebody reads it
-        self.assertEqual(self.run_it('open:1:a:w', 'write:1:O', 'open:3:a:wct', 'die', code=9), ['1', '3'])
-        self.assertEqual(self.on_disk(), {'a': 'Old'})
-        self.assertEqual(self.run_it('open:1:a:wcx', 'open:1:none:wt', 'open:1:nowhere/x:wct'), ['no', 'no', 'no'])
-        self.assertEqual(self.on_disk(), {'a': 'Old'})
+        self.assertEqual(self.run_it('open:1:a:wcx', 'open:1:none:wt', 'open:1:nowhere/x:wct', 'open:1:none:', 'list'), ['no', 'no', 'no', 'no', 'a=3 folder=0'])
+        # opened for changing, and left as it was
+        self.run_it('open:1:a:w', 'close:1')
+        self.assertEqual(self.on_disk(), {'a': 'old'})
 
     def test_stopped(self):
-        for steps, want in ((['write:1:new', 'stop'], 'old'), (['write:1:new', 'tick:40', 'stop'], 'new'), (['write:1:new', 'ended'], 'new'),
-                            (['tick:40', 'stop'], 'old'), (['write:1:new', 'close:1', 'stop'], 'new')):
-            with self.subTest(steps=steps):
-                self.put('a', 'old')
-                self.run_it('open:1:a:wct', *steps, *([] if 'close:1' in steps else ['close:1']))
-                self.assertEqual(self.on_disk(), {'a': want})
+        for steps, want in ((['write:1:new', 'off'], 'old'), (['write:1:new', 'tick:40', 'off'], 'new'), (['write:1:new', 'ended'], 'new'),
+                            (['tick:40', 'off'], 'old'), (['write:1:new', 'close:1', 'off'], 'new')):
+            for old in ('old', None):       # (there never was one: half a file isn't better than none)
+                with self.subTest(steps=steps, old=old):
+                    self.setUp()
+                    if old:
+                        self.put('a', old)
+                    self.run_it('open:1:a:wct', *steps)
+                    self.assertEqual(self.on_disk().get('a'), want if want == 'new' else old)
 
     def test_a_full_disk_keeps_the_old_one(self):
         self.put('a', 'old')
@@ -102,15 +179,49 @@ class OpenFiles(unittest.TestCase):
         # the console isn't switched off meanwhile: psp_base_stop asks this
         for steps, want in ((['open:1:a:wct', 'writing', 'tick:29', 'writing', 'tick:1', 'writing', 'write:1:x', 'writing'], '1101'),     # (a log that is open all the time)
                             (['open:1:a:wct', 'write:1:x', 'close:1', 'writing', 'tick:5', 'writing', 'tick:1', 'writing'], '110'),        # (the next file may follow)
+                            (['remove:b', 'writing', 'tick:29', 'writing', 'tick:1', 'writing'], '110'),                                   # (a new one may follow)
                             (['open:1:b:', 'writing', 'close:1', 'writing'], '00'), (['writing'], '0')):
             self.put('b', 'x')
-            self.assertEqual(''.join(x for x in self.run_it(*(s if s != 'writing' else 'writing' for s in steps)) if x in ('0', '1'))[1 if steps[0].startswith('open') else 0:], want, steps)
+            self.assertEqual(''.join(x for x in self.run_it(*steps) if x in ('0', '1'))[0 if steps[0] == 'writing' else 1:], want, steps)
 
-    def test_one_that_could_not_take_its_place(self):
+    # ---- another program has the save open, so that nothing can take its place
+    def test_kept_and_seen_and_put_in_place_later(self):
         self.put('a', 'old')
-        self.put('a.recomparch-whole', 'new')
-        self.assertEqual(self.run_it('list'), ['a=3'])
-        self.assertEqual(self.on_disk(), {'a': 'new'})
+        out = self.run_it('held:a', 'open:1:a:wct', 'write:1:new', 'close:1', 'told', 'read:a', 'list', 'open:1:a:w', 'write:1:N', 'close:1', 'told', 'read:a', 'tick:300', 'read:a', 'held:', 'tick:300', 'list')
+        self.assertEqual(out[0], '1')
+        self.assertRegex(out[1], r"^warning A file couldn't be saved \(a\): .*next start")
+        self.assertEqual(out[2:], ['new', 'a=3', '1', 'New', 'New', 'a=3'])
+        self.assertEqual(self.on_disk(), {'a': 'New'})
+
+    def test_kept_for_the_next_start(self):
+        for end, code in (('off', 0), ('die', 9)):
+            with self.subTest(end=end):
+                self.put('a', 'old')
+                self.run_it('held:a', 'open:1:a:wct', 'write:1:new', 'close:1', end, code=code)
+                self.assertEqual(self.on_disk().pop('a'), 'old')
+                out = self.run_it('told', 'read:a', held='a')               # (still held: the game uses the new one all the same)
+                self.assertRegex(out[0], '^warning Another program')
+                self.assertEqual(out[1:], ['new'])
+                self.assertRegex(self.run_it('told')[0], '^info .*in its place now')
+                self.assertEqual(self.on_disk(), {'a': 'new'})
+
+    def test_an_older_one_never_replaces_a_newer_one(self):
+        # kept, then saved again without trouble; and kept, then changed by somebody else
+        self.put('a', 'old')
+        self.run_it('held:a', 'open:1:a:wct', 'write:1:two', 'close:1', 'held:', 'open:1:a:wct', 'write:1:three', 'close:1')
+        self.assertEqual(self.on_disk(), {'a': 'three'})
+        self.assertEqual(self.run_it('told', 'read:a'), ['three'])
+        self.run_it('held:a', 'open:1:a:wct', 'write:1:four', 'close:1')
+        self.put('a', 'by somebody else')
+        out = self.run_it('told', 'read:a', 'list')
+        self.assertRegex(out[0], "^warning .*wasn't used")
+        self.assertEqual(out[1:], ['by somebody else', 'a=16'])
+        # deleted: what was kept for it doesn't come back
+        self.setUp()
+        self.put('a', 'old')
+        self.run_it('held:a', 'open:1:a:wct', 'write:1:two', 'close:1', 'remove:a', 'exists:a', 'tick:300', 'die', code=9)
+        self.run_it()
+        self.assertEqual(self.on_disk(), {})
 
 
 if __name__ == '__main__':

@@ -1,42 +1,55 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // open_files.cpp: see open_files.h
 #include "open_files.h"
-#include <chrono>
+#include "platform/save_file.h"
+
 #include <cstdio>
-#include <cstring>
+#include <deque>
 #include <filesystem>
+#include <list>
 #include <map>
-#include <mutex>
+#include <set>
 #include <system_error>
-#include <thread>
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#else
-#include <fcntl.h>
-#include <unistd.h>
-#endif
 
 namespace fs = std::filesystem;
 
 namespace psp_files {
 namespace {
 
-// NEW: a file that is being written. WHOLE: one that is finished, but another program held the old one, so that it couldn't take its
-// place; the next start puts it there
-const char NEW[] = ".recomparch-new", WHOLE[] = ".recomparch-whole";
+// OURS marks what is ours beside a file. NEW: its new contents. PUT: a copy of them on its way to the place of a file that stays open
+const char OURS[] = ".recomparch-", NEW[] = ".recomparch-new", PUT[] = ".recomparch-put";
 const int BUSY = 30, MORE = 6;      // pictures: written to in the last half second; the next of several files may follow
+const int EVERY = 300;              // pictures, five seconds: a file that stays open is put in its place, a deleted one goes for good
+const uintmax_t NO_SAVE = 256ull << 20;
 
+struct Change {                     // of a file's contents, which lie elsewhere
+	fs::path path, where;
+	bool counts = false;            // also if nothing is written: it is new, or was emptied
+	bool wrote = false, failed = false, dirty = false;
+	bool kept = false;              // the program keeps it open: an earlier state of it is in its place
+	bool whole = false;             // finished, but another program kept it out of its place
+	int quiet = 0, age = 0;         // pictures since it was opened or written to; since it was opened or put in its place
+	long long end = -1;
+};
 struct Open {
 	fs::path path;
-	bool write = false, beside = false, wrote = false, failed = false;
-	int quiet = 0;                  // pictures since it was opened or written to
+	bool write = false, beside = false;
+	int quiet = 0;
+};
+struct Deleted {
+	fs::path path;
+	std::string which;              // (if it is another file by now, e.g. from the save dialog, it isn't deleted any more)
+	int age = 0;
 };
 std::recursive_mutex g_lock;        // (PPSSPP reads and writes some files on a thread of its own)
+std::list<Change> g_changes;
 std::map<unsigned, Open> g_open;
+std::list<Deleted> g_deleted;
 int g_closed = MORE;                // pictures since a file that was written to was closed
 enum { PLAYING, STOPPED, ENDED } g_state = PLAYING;
+struct Said { std::string text; bool warning; };
+std::deque<Said> g_said;
+std::set<fs::path> g_trouble;       // (the player is told once until it works again)
 
 fs::path from_utf8(const std::string &text)
 {
@@ -48,8 +61,9 @@ std::string to_utf8(const fs::path &path)
 	const std::u8string u = path.u8string();
 	return { u.begin(), u.end() };
 }
-fs::path with(fs::path path, const char *ending) { return path += ending; }
-bool ends_with(const std::string &name, const char *ending) { return name.size() > strlen(ending) && name.compare(name.size() - strlen(ending), std::string::npos, ending) == 0; }
+fs::path with(fs::path path, const std::string &ending) { return path += ending; }
+bool ours(const fs::path &path) { return to_utf8(path.filename()).find(OURS) != std::string::npos || SaveFile_IsHelper(path); }
+void say(const std::string &text, bool warning) { if (g_said.size() < 8) g_said.push_back({ text, warning }); }
 
 // (the memory stick doesn't tell large letters from small ones)
 bool same(const fs::path &a, const fs::path &b)
@@ -66,63 +80,121 @@ bool inside(const fs::path &path, const fs::path &folder)
 		if (!same_name(to_utf8(*x), to_utf8(*y))) return false;
 	return y == folder.end() || y->empty();
 }
-const Open *made(const fs::path &path)      // its new contents lie beside it
+Change *change_of(const fs::path &path)
 {
-	for (const auto &[handle, o] : g_open)
-		if (o.beside && same(o.path, path)) return &o;
+	for (Change &c : g_changes)
+		if (same(c.path, path)) return &c;
 	return nullptr;
 }
-
-bool replace(const fs::path &from, const fs::path &to)
+void drop(const Change *change)
 {
-#ifdef _WIN32
-	// (a virus scanner or a backup program may hold a file for a moment)
-	for (int i = 0; i < 40; i++)
-	{
-		if (MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING)) return true;
-		const DWORD why = GetLastError();
-		if (why != ERROR_ACCESS_DENIED && why != ERROR_SHARING_VIOLATION && why != ERROR_LOCK_VIOLATION) return false;
-		std::this_thread::sleep_for(std::chrono::milliseconds(25));
-	}
-	return false;
-#else
-	std::error_code e;
-	fs::rename(from, to, e);
-	return !e;
-#endif
+	for (auto &[handle, o] : g_open)                    // (who reads it has the file that is in its place now)
+		if (!o.write && same(o.path, change->path)) o.beside = false;
+	g_changes.remove_if([&](const Change &c) { return &c == change; });
+}
+Deleted *deleted(const fs::path &path)
+{
+	for (auto d = g_deleted.begin(); d != g_deleted.end(); ++d)
+		if (same(d->path, path))
+		{
+			if (save_file_detail::Which(d->path) == d->which) return &*d;
+			g_deleted.erase(d);
+			break;
+		}
+	return nullptr;
+}
+void not_deleted(const fs::path &path) { g_deleted.remove_if([&](const Deleted &d) { return same(d.path, path); }); }
+void gone_for_good(const Deleted &d)
+{
+	if (save_file_detail::Which(d.path) != d.which) return;
+	SaveFile_Forget(d.path);
+	save_file_detail::RemoveFile(d.path);
+}
+bool has_writer(const fs::path &path)
+{
+	return std::any_of(g_open.begin(), g_open.end(), [&](const auto &o) { return o.second.write && o.second.beside && same(o.second.path, path); });
 }
 bool may_be_written(const fs::path &path)
 {
-#ifdef _WIN32
-	FILE *f = _wfopen(path.c_str(), L"r+b");
-#else
-	FILE *f = fopen(path.c_str(), "r+b");
-#endif
+	FILE *f = SaveFile_Open(path, "r+b");
 	return f && fclose(f) == 0;
 }
-
-// (so that after a power cut the name can't be there with nothing in it)
-void to_disk(const fs::path &path)
+uintmax_t size_now(const fs::path &path)
 {
-#ifdef _WIN32
-	const HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-	if (h != INVALID_HANDLE_VALUE) { FlushFileBuffers(h); CloseHandle(h); }
-#else
-	const int f = open(path.c_str(), O_WRONLY | O_CLOEXEC);
-	if (f >= 0) { fsync(f); close(f); }
-#endif
-}
-
-void put_in_place(const fs::path &path)
-{
-	const fs::path beside = with(path, NEW);
-	to_disk(beside);
-	if (replace(beside, path)) return;
-	fprintf(stderr, "PSP: a file couldn't be put in its place, another program may hold it; the next start tries again\n");
 	std::error_code e;
-	fs::rename(beside, with(path, WHOLE), e);
+	const uintmax_t size = fs::file_size(path, e);
+	return e ? 0 : size;
+}
+
+// The name under which save_file.h keeps a file that couldn't replace the one that is there now
+fs::path kept_name(const fs::path &path)
+{
+	const fs::path real = save_file_detail::Real(path);
+	return with(real, save_file_detail::kUnsaved + save_file_detail::Which(real));
+}
+
+bool commit(const fs::path &from, const fs::path &to, int wait_ms)
+{
+	std::string why;
+	if (SaveFile_Commit(from, to, &why, { .keep = true, .wait_ms = wait_ms }))
+	{
+		not_deleted(to);
+		g_trouble.erase(to);
+		return true;
+	}
+	if (g_trouble.insert(to).second) say("A file couldn't be saved (" + to_utf8(to.filename()) + "): " + why + ".", true);
+	return false;
+}
+// It is finished, but couldn't take its place: until it can, the program sees it where save_file.h has put it
+void see_kept(const fs::path &path)
+{
+	std::error_code e;
+	const fs::path kept = kept_name(path);
+	if (!fs::is_regular_file(fs::symlink_status(kept, e)) || change_of(path)) return;
+	Change c;
+	c.path = path;
+	c.where = path.parent_path() / kept.filename();
+	if (!fs::exists(c.where, e)) c.where = kept;           // (the file is a link to one elsewhere)
+	c.whole = true;
+	g_changes.push_back(c);
+	not_deleted(path);
+}
+void throw_away(const Change *change)
+{
+	const Change c = *change;
+	drop(change);
+	save_file_detail::RemoveFile(c.where);
+	if (c.failed) not_deleted(c.path);      // (there was no room for the new one, so the old one is all there is)
+	see_kept(c.path);
+}
+
+// The last one who may write has closed it
+void finish(const Change *change)
+{
+	const Change c = *change;
+	const bool cut = g_state == STOPPED && !c.kept && (c.quiet < BUSY || !c.wrote);
+	if (!(c.counts || c.wrote) || c.failed || cut) return throw_away(change);
+	drop(change);
+	if (!commit(c.where, c.path, 1000)) see_kept(c.path);
+}
+
+// It stays open: what was written so far takes its place, and the program goes on in the file beside it
+void put_so_far(Change &c)
+{
+	std::error_code e;
+	const fs::path copy = with(c.path, PUT);
+	c.age = 0;
+	if (size_now(c.where) > NO_SAVE) return;
+	if (!save_file_detail::CopyTo(c.where, copy)) return;       // (no room: the old one stays)
+	if (c.end >= 0 && size_now(copy) > (uintmax_t)c.end) fs::resize_file(copy, (uintmax_t)c.end, e);
+	if (e) return save_file_detail::RemoveFile(copy);
+	if (!commit(copy, c.path, 0)) return;
+	c.kept = true;
+	c.dirty = false;
 }
 }
+
+std::recursive_mutex &lock() { return g_lock; }
 
 bool same_name(const std::string &a, const std::string &b)
 {
@@ -134,51 +206,79 @@ void start(const std::string &stick)
 {
 	std::lock_guard<std::recursive_mutex> guard(g_lock);
 	g_open.clear();
+	g_changes.clear();
+	g_deleted.clear();
+	g_trouble.clear();
 	g_closed = MORE;
 	g_state = PLAYING;
-	std::error_code e;
+	std::error_code e, no;
 	std::vector<fs::path> left;
+	std::set<fs::path> folders;
 	for (fs::recursive_directory_iterator it(from_utf8(stick), fs::directory_options::skip_permission_denied, e), end; !e && it != end; it.increment(e))
 	{
-		const std::string name = to_utf8(it->path().filename());
-		std::error_code no;
-		if ((ends_with(name, NEW) || ends_with(name, WHOLE)) && it->is_regular_file(no)) left.push_back(it->path());
+		if (!it->is_regular_file(no)) continue;
+		if (to_utf8(it->path().filename()).find(OURS) != std::string::npos) left.push_back(it->path());
+		else if (SaveFile_IsHelper(it->path())) folders.insert(it->path().parent_path());
 	}
-	for (const fs::path &path : left)
-	{
-		const std::string name = to_utf8(path.filename());
-		if (ends_with(name, WHOLE)) replace(path, path.parent_path() / from_utf8(name.substr(0, name.size() - strlen(WHOLE))));
-		else fs::remove(path, e);
-	}
+	for (const fs::path &path : left) save_file_detail::RemoveFile(path);
+	for (const fs::path &folder : folders)
+		for (const SaveFileFound &f : SaveFile_RecoverFolder(folder))
+		{
+			const std::string name = to_utf8(f.save.filename());
+			if (f.state == SaveFileFound::Restored) say("A file that couldn't be saved in the last session is in its place now (" + name + ").", false);
+			if (f.state == SaveFileFound::NotUsed)
+				say("A file from an earlier session wasn't used, because " + name + " was changed since. It is kept beside it (" + to_utf8(f.file.filename()) + ").", true);
+			if (f.state != SaveFileFound::Waiting) continue;
+			say("Another program still has a file of this game open (" + name + "). The game uses the newer one that is kept beside it.", true);
+			g_trouble.insert(f.save);
+			see_kept(f.save);
+		}
 }
 
 Way way(const std::string &name, bool write, bool create, bool empty, bool must_be_new)
 {
 	std::lock_guard<std::recursive_mutex> guard(g_lock);
-	const Way itself = { "", false }, beside = { NEW, false };
-	const fs::path path = from_utf8(name);
-	if (path.empty()) return itself;
-	if (made(path)) return beside;                          // (one file, however often it is open)
-	std::error_code e;
-	const fs::file_status status = fs::status(path, e);
-	const bool there = fs::exists(status);
-	if (!write || (there && (!fs::is_regular_file(status) || !empty || (create && must_be_new))) || (!there && !create)) return itself;
-	if (!fs::is_directory(path.parent_path(), e) || to_utf8(path.filename()).size() > 200) return itself;
-	for (const auto &[handle, o] : g_open)
-		if (same(o.path, path)) return itself;              // (somebody reads or changes the old one)
-	const fs::path fresh = with(path, NEW);
-	fs::remove(fresh, e);
-	if (there)
+	fs::path path = from_utf8(name);
+	if (path.empty()) return {};
+	const auto named = [](const fs::path &file) { Way w; w.name = to_utf8(file.filename()); return w; };
+	const Change *c = change_of(path);
+	const Deleted *d = c ? nullptr : deleted(path);
+	if (!write)
 	{
-		// The old contents come along: PPSSPP empties a file only when it is closed, because a PSP's program can still find them.
-		if (!may_be_written(path)) return itself;           // (and is told so)
-		if (!fs::copy_file(path, fresh, e))
-		{
-			fs::remove(fresh, e);
-			return { "", true };
-		}
+		Way w = c ? named(c->where) : Way();
+		w.missing = d != nullptr;
+		return w;
 	}
-	return beside;
+	if (c && (!c->whole || (create && must_be_new))) return named(c->where);        // (one file, however often it is open)
+	if (c) path = c->path;
+	if (d) path = d->path;
+	const fs::path from = c ? c->where : path;
+	std::error_code e;
+	const fs::file_status status = fs::status(from, e);
+	const bool there = !d && fs::exists(status);
+	if (!there && !create) { Way w; w.missing = d != nullptr; return w; }
+	if (there && (!fs::is_regular_file(status) || (create && must_be_new))) return {};
+	if (!fs::is_directory(path.parent_path(), e) || to_utf8(path.filename()).size() > 200) return {};
+	if (there && size_now(from) > NO_SAVE) return {};
+	if (there && !c && !may_be_written(path)) return {};    // (and is told so)
+	const fs::path fresh = with(path, NEW);
+	save_file_detail::RemoveFile(fresh);
+	// The old contents come along, also if the file is emptied: PPSSPP does that only when it is closed, because a PSP's program can
+	// still find them.
+	if (there && !fs::copy_file(from, fresh, e))
+	{
+		save_file_detail::RemoveFile(fresh);
+		Way w;
+		w.refused = true;
+		return w;
+	}
+	if (c) drop(c);                                         // (what is kept stays there until this one is through)
+	Change n;
+	n.path = path;
+	n.where = fresh;
+	n.counts = !there || empty;
+	g_changes.push_back(n);
+	return named(fresh);
 }
 
 void opened(unsigned handle, const std::string &path, bool write, const Way &way)
@@ -187,30 +287,40 @@ void opened(unsigned handle, const std::string &path, bool write, const Way &way
 	Open &o = g_open[handle] = {};
 	o.path = from_utf8(path);
 	o.write = write;
-	if (!*way.ending) return;
-	if (const Open *first = made(o.path)) o.path = first->path, o.failed = first->failed, o.wrote = first->wrote;
-	o.beside = true;
+	o.beside = !way.name.empty();
+	Change *c = o.beside && write ? change_of(o.path) : nullptr;
+	if (c) c->quiet = 0;
 }
 
-void failed(const std::string &path, const Way &way)
+void failed(const std::string &path)
 {
 	std::lock_guard<std::recursive_mutex> guard(g_lock);
-	std::error_code e;
-	if (*way.ending && !made(from_utf8(path))) fs::remove(with(from_utf8(path), way.ending), e);
+	const fs::path p = from_utf8(path);
+	const Change *c = change_of(p);
+	if (c && !c->whole && !has_writer(p)) throw_away(c);
 }
 
-void written(unsigned handle, bool whole)
+bool follows(unsigned handle, const std::string &path)
+{
+	std::lock_guard<std::recursive_mutex> guard(g_lock);
+	const auto it = g_open.find(handle);
+	const fs::path p = from_utf8(path);
+	if (it == g_open.end() || it->second.write || it->second.beside || !same(it->second.path, p) || !change_of(p)) return false;
+	return it->second.beside = true;
+}
+
+void written(unsigned handle, bool whole, long long end)
 {
 	std::lock_guard<std::recursive_mutex> guard(g_lock);
 	const auto it = g_open.find(handle);
 	if (it == g_open.end()) return;
 	it->second.quiet = 0;
-	for (auto &[other, o] : g_open)
-		if (other == handle || (o.beside && it->second.beside && same(o.path, it->second.path)))
-		{
-			o.wrote = true;
-			o.failed |= !whole;
-		}
+	Change *c = it->second.beside ? change_of(it->second.path) : nullptr;
+	if (!c) return;
+	c->quiet = 0;
+	c->wrote = c->dirty = true;
+	c->failed |= !whole;
+	if (end >= 0) c->end = end;
 }
 
 void closed(unsigned handle)
@@ -220,27 +330,86 @@ void closed(unsigned handle)
 	if (it == g_open.end()) return;
 	const Open o = it->second;
 	g_open.erase(it);
-	if (o.write) g_closed = 0;
-	if (!o.beside || made(o.path)) return;                  // (the last one that has it open puts it there)
+	if (!o.write) return;
+	g_closed = 0;
+	Change *c = o.beside ? change_of(o.path) : nullptr;
+	if (!c || c->whole) return;
+	c->end = -1;                                            // (PPSSPP has cut it)
+	if (!has_writer(o.path)) finish(c);
+}
+
+Done remove(const std::string &name)
+{
+	std::lock_guard<std::recursive_mutex> guard(g_lock);
+	fs::path path = from_utf8(name);
 	std::error_code e;
-	const bool cut = g_state == STOPPED && (o.quiet < BUSY || !o.wrote) && fs::exists(o.path, e);
-	if (o.failed || cut) fs::remove(with(o.path, NEW), e);  // (the old one stays; if writing failed, the program was told)
-	else put_in_place(o.path);
+	if (path.empty()) return Done::NotOurs;
+	if (const Change *c = change_of(path))
+	{
+		if (!c->whole) return Done::No;                     // (as on Windows, which can't while it is open)
+		path = c->path;
+		const fs::path where = c->where;
+		drop(c);
+		save_file_detail::RemoveFile(where);
+		if (!fs::exists(path, e)) return Done::Yes;
+	}
+	if (deleted(path)) return Done::No;
+	if (!fs::is_regular_file(fs::symlink_status(path, e))) return Done::NotOurs;
+	Deleted d;
+	d.path = path;
+	d.which = save_file_detail::Which(path);
+	if (d.which.empty()) return Done::NotOurs;
+	g_deleted.push_back(d);
+	return Done::Yes;
+}
+
+Done rename(const std::string &name, const std::string &new_name)
+{
+	std::lock_guard<std::recursive_mutex> guard(g_lock);
+	fs::path from = from_utf8(name), to = from_utf8(new_name);
+	if (from.empty() || to.empty()) return Done::NotOurs;
+	for (const Change &c : g_changes)
+		if ((!c.whole && inside(c.path, from)) || same(c.path, to)) return Done::No;
+	if (deleted(from)) return Done::No;
+	std::error_code e;
+	const Deleted *d = deleted(to);
+	if (d) to = d->path;
+	else if (fs::exists(to, e)) return Done::No;
+	const Change *kept = change_of(from);
+	if (!kept && !fs::is_regular_file(fs::symlink_status(from, e)))
+	{
+		// a folder: what was deleted in it goes for good, and so does a file that had its new name
+		for (auto i = g_deleted.begin(); i != g_deleted.end();)
+			if (inside(i->path, from) || same(i->path, to)) { gone_for_good(*i); i = g_deleted.erase(i); }
+			else ++i;
+		return Done::NotOurs;
+	}
+	const fs::path old_kept = kept_name(to), file = kept ? kept->where : from;
+	save_file_detail::FlushClosed(file, 200);
+	if (const std::error_code why = save_file_detail::Rename(file, to, 1000, true))
+	{
+		say("A file couldn't get its new name (" + to_utf8(to.filename()) + "): " + why.message() + ".", true);
+		return Done::No;
+	}
+	save_file_detail::FlushFolder(to.parent_path());
+	save_file_detail::RemoveFile(old_kept);
+	if (kept)
+	{
+		save_file_detail::RemoveFile(kept->path);           // (the older one under the old name)
+		drop(kept);
+	}
+	not_deleted(to);
+	return Done::Yes;
 }
 
 std::string real(const std::string &path)
 {
 	std::lock_guard<std::recursive_mutex> guard(g_lock);
-	if (g_open.empty()) return path;
-	const Open *o = made(from_utf8(path));
-	return o ? to_utf8(with(o->path, NEW)) : path;
-}
-
-bool busy(const std::string &path)
-{
-	std::lock_guard<std::recursive_mutex> guard(g_lock);
+	if (g_changes.empty() && g_deleted.empty()) return path;
 	const fs::path p = from_utf8(path);
-	return std::any_of(g_open.begin(), g_open.end(), [&](const auto &o) { return o.second.beside && inside(o.second.path, p); });
+	if (const Change *c = change_of(p)) return to_utf8(c->where);
+	const Deleted *d = deleted(p);
+	return d ? to_utf8(with(d->path, NEW)) : path;
 }
 
 void tick()
@@ -249,12 +418,36 @@ void tick()
 	for (auto &[handle, o] : g_open)
 		if (o.quiet < BUSY) o.quiet++;
 	if (g_closed < MORE) g_closed++;
+	std::vector<fs::path> placed;
+	for (Change &c : g_changes)
+	{
+		if (c.quiet < BUSY) c.quiet++;
+		if (++c.age < EVERY) continue;
+		if (!c.whole)
+		{
+			if (c.dirty && !c.failed) put_so_far(c);
+			continue;
+		}
+		c.age = 0;
+		SaveFile_Recover(c.path, 0);
+		std::error_code e;
+		if (!fs::exists(c.where, e)) placed.push_back(c.path);
+	}
+	for (const fs::path &path : placed)
+	{
+		g_trouble.erase(path);
+		drop(change_of(path));
+	}
+	for (auto d = g_deleted.begin(); d != g_deleted.end();)
+		if (++d->age >= EVERY) { gone_for_good(*d); d = g_deleted.erase(d); }
+		else ++d;
 }
 
 bool writing()
 {
 	std::lock_guard<std::recursive_mutex> guard(g_lock);
-	return g_closed < MORE || std::any_of(g_open.begin(), g_open.end(), [](const auto &o) { return o.second.write && o.second.quiet < BUSY; });
+	return g_closed < MORE || std::any_of(g_open.begin(), g_open.end(), [](const auto &o) { return o.second.write && o.second.quiet < BUSY; }) ||
+	       std::any_of(g_deleted.begin(), g_deleted.end(), [](const Deleted &d) { return d.age < BUSY; });
 }
 
 void stopping(bool ended)
@@ -263,20 +456,41 @@ void stopping(bool ended)
 	g_state = ended ? ENDED : STOPPED;
 }
 
-unsigned long long size_of(const std::string &folder, const std::string &name)
+void stopped()
 {
-	std::error_code e;
-	const uintmax_t size = fs::file_size(from_utf8(folder) / from_utf8(name), e);
-	return e ? 0 : size;
+	std::lock_guard<std::recursive_mutex> guard(g_lock);
+	if (g_state == ENDED)
+		for (const Deleted &d : g_deleted) gone_for_good(d);
+	g_deleted.clear();
+	g_changes.clear();                                      // (what is whole waits under its name for the next start)
+	g_open.clear();
 }
+
+bool tell(std::string &text, bool &warning)
+{
+	std::lock_guard<std::recursive_mutex> guard(g_lock);
+	if (g_said.empty()) return false;
+	text = g_said.front().text;
+	warning = g_said.front().warning;
+	g_said.pop_front();
+	return true;
+}
+
+unsigned long long size_of(const std::string &folder, const std::string &name) { return size_now(from_utf8(folder) / from_utf8(name)); }
 
 std::string place_of(const std::string &folder, const std::string &name, bool &hidden)
 {
 	std::lock_guard<std::recursive_mutex> guard(g_lock);
-	hidden = ends_with(name, NEW) || ends_with(name, WHOLE);
-	if (!ends_with(name, NEW)) return {};
-	const std::string place = name.substr(0, name.size() - strlen(NEW));
-	return made(from_utf8(folder) / from_utf8(place)) ? place : std::string();
+	const fs::path path = from_utf8(folder) / from_utf8(name);
+	hidden = ours(path);
+	if (hidden)
+	{
+		for (const Change &c : g_changes)
+			if (same(c.where, path)) return to_utf8(c.path.filename());
+		return {};
+	}
+	hidden = !g_deleted.empty() && !change_of(path) && deleted(path);
+	return {};
 }
 
 }
