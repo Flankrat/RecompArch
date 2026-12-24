@@ -112,6 +112,7 @@ static void Turn(int ms)
 // Saves for ever: about 0.3 s for a save, then `rest` ms without one. The file "done" (not one of the saves) says the
 // number of the last whole one
 static std::atomic<bool> s_hangs{ false };   // one whole save, then it stands still in the next, its file open
+static std::string CopyHeader(const fs::path& game);
 static void SaveAllTheTime(const fs::path& game, int rest)
 {
     const fs::path s = game / "saves";
@@ -157,6 +158,8 @@ static void SaveAllTheTime(const fs::path& game, int rest)
         Turn(25);
         WriteText(s / kHeader, Header(n));
         WriteText(game / "done", std::to_string(n));
+        // (the save before must be in the copy, however full the PC is)
+        for (int i = 0; s_hangs && i < 12000 && CopyHeader(game) != Header(n); i++) SleepMs(5);
         Turn(rest);
     }
 }
@@ -370,7 +373,9 @@ int main(int argc, char** argv)
     {
         const fs::path game = root / (kill ? "paused and killed" : "paused");
         bool torn = false;
-        for (int i = 0; i < 20 && !torn; i++)
+        bool whole = false;
+        // (stopped: the save it was in must be ended once in a few tries; a full PC may not manage each)
+        for (int i = 0, tries = 0; i < 20 && (!torn || (!kill && !whole && tries < 5)); i++)
         {
             fs::remove_all(game, ec);
             const Process p = Begin(game, "saves");
@@ -383,11 +388,12 @@ int main(int argc, char** argv)
             End(p, kill);
             SaveGuard_Settle(game, kill ? 9 : 0);
             if (!torn) continue;
+            tries++;
             int ms = 0;
-            const bool whole = !kill && Stopped(game, ms);
+            whole = !kill && Stopped(game, ms);
             CHECK(Number(game) == (whole ? 1 : 0));
         }
-        CHECK(torn);
+        CHECK(torn && (kill || whole));
     }
     // 4. A game that never rests: Stop ends all the same, and the save it was at is thrown away
     {
@@ -489,6 +495,81 @@ int main(int argc, char** argv)
         CHECK(SaveGuard_Stop());
         g_saveGuardBeforeCopy = nullptr;
         SaveGuard_Settle(game, 0);
+    }
+    // 7a2. The saves change while they are copied: that mixture isn't taken. And what a copy consists of is on the disk itself
+    {
+        const fs::path game = root / "changes in the copy";
+        static fs::path first, save;
+        static std::atomic<bool> changed;
+        first = game / "saves/UDATA/4d410001/one/A.bin", save = game / "saves" / kHeader, changed = false;
+        WriteText(first, "A 1");
+        WriteText(save, Header(1));
+        const int flushed = g_saveFileFlushes;
+        CHECK(!SaveGuard_Start(game, Game(game)));
+        CHECK(g_saveFileFlushes - flushed >= 5);   // (both files, and the guard's own three)
+        g_saveGuardFailCopy = [] {   // (called when the first file has been read)
+            if (!changed) WriteText(first, "A 3 "), WriteText(save, Header(3) + " ");
+            changed = true;
+            return false;
+        };
+        WriteText(first, "A 2");
+        WriteText(save, Header(2));
+        bool mixed = false;
+        for (int i = 0; i < 6000 && CopyHeader(game) != Header(3) + " "; i++) SleepMs(2);
+        const fs::path guard = game / "save_backups/guard";
+        mixed = ReadText(guard / ReadText(guard / "current").substr(0, 1) / "UDATA/4d410001/one/A.bin") != "A 3 ";
+        CHECK(changed && !mixed);
+        g_saveGuardFailCopy = nullptr;
+        SaveGuard_Stop();
+        SaveGuard_Settle(game, 0);
+    }
+    // 7a3. Stop, while the game sleeps again and again in the middle of a save, or has removed the save and not yet written
+    // the new one: it is waited for
+    for (const bool removes : { false, true })
+    {
+        const fs::path game = root / (removes ? "removed, then written" : "sleeps in a save"), save = game / "saves" / kHeader;
+        WriteText(save, Header(1));
+        CHECK(!SaveGuard_Start(game, Game(game)));
+        const auto t = Clock::now();
+        std::thread writer([&] {
+            if (removes)
+            {
+                fs::remove(save);
+                SleepMs(700);
+                WriteText(save, Header(2));
+                return;
+            }
+            std::fstream f(save, std::ios::binary | std::ios::in | std::ios::out);
+            for (const char c : std::string("SAVED")) f.put(c).flush(), SleepMs(200);
+        });
+        SleepMs(150);
+        const bool whole = SaveGuard_Stop();
+        writer.join();
+        if (Clock::now() - t < std::chrono::milliseconds(2500)) CHECK(whole);   // (else the PC gave it no time)
+        const bool back = SaveGuard_Settle(game, 0);
+        CHECK(back == !whole);
+        CHECK(header(game / "saves") == (!whole ? Header(1) : removes ? Header(2) : "SAVED" + Header(1).substr(5)));
+    }
+    // 7a4. The game begins a save anew over one that was never copied, and hangs: that isn't a whole one either
+    {
+        const fs::path game = root / "over one not copied", save = game / "saves" / kHeader;
+        fs::create_directories(game / "saves");
+        g_saveGuardAnewMs = 8000;
+        static std::atomic<int> looks;
+        looks = 0;
+        SaveGuardGame g = Game(game);
+        g.paused = [] { return looks++, false; };   // (asked at each look)
+        CHECK(!SaveGuard_Start(game, g));
+        WriteText(save, Header(1));
+        for (const int seen = looks; looks < seen + 3;) SleepMs(5);
+        std::ofstream f(save, std::ios::binary | std::ios::trunc);
+        f << "half" << std::flush;
+        SleepMs(3000);
+        CHECK(CopyHeader(game).empty());
+        f.close();
+        SaveGuard_Stop();
+        SaveGuard_Settle(game, 0);
+        g_saveGuardAnewMs = 30000;
     }
     // 7b. The game removes its save to write it anew: gone at Stop, it comes back; gone for longer, that is what the game wants
     for (const bool soon : { true, false })

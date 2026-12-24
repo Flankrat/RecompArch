@@ -195,6 +195,7 @@ struct Guard
     bool inWork = false, warned = false;
     bool noCopy = false;        // Stop: at rest, but not in a copy
     std::set<fs::path> anew;    // begun anew in this save (seen shorter than before, or back again)
+    std::set<fs::path> shrunk;  // of these: seen shorter (there was an older one, also when no copy has it)
     int rested = 0;             // ms of the game running since the last change
     int ran = 0;                // the same since this save began
     int time = 0;               // the same since the start
@@ -345,13 +346,17 @@ Missing Unfinished(Guard& g, bool ending)
     const fs::path copy = g.dir / ReadText(g.dir / "current").substr(0, 1);
     for (const auto& [as, what] : now)
     {
-        const uintmax_t before = fs::file_size(copy / as, ec);
-        if (ec || (what.first >= before && !g.anew.contains(as))) continue;
-        if (OpenToWrite(t.files[as])) {
+        uintmax_t before = fs::file_size(copy / as, ec);
+        if (ec && !g.shrunk.contains(as)) continue;   // (a new file)
+        if (ec) before = 0;
+        if (what.first >= before && !g.anew.contains(as)) continue;
+        if (OpenToWrite(t.files[as]))
+        {
             if (ending || what.first < before || g.time - g.written[as] < g_saveGuardAnewMs) return Missing::Open;
             continue;
         }
         g.anew.erase(as);
+        g.shrunk.erase(as);
     }
     Tree old;
     uintmax_t bytes = 0;
@@ -388,6 +393,7 @@ void Step(Guard& g)
         const auto before = g.last.find(as);
         if (before == g.last.end() || what.first < before->second.first) g.anew.insert(as);
         if (before == g.last.end() || what != before->second) g.written[as] = g.time;
+        if (before != g.last.end() && what.first < before->second.first) g.shrunk.insert(as);
     }
     g.last = std::move(look);
 }
@@ -420,6 +426,7 @@ void Round(Guard& g)
     case Copied::Yes:
         g.inWork = false;
         g.anew.clear();
+        g.shrunk.clear();
         if (!g.open) g.open = WriteSession(g.dir, g.game, "playing");
         break;
     case Copied::Changed: break;
@@ -593,7 +600,7 @@ SaveGuardFound SaveGuard_Start(const fs::path& gameFolder, const SaveGuardGame& 
     std::lock_guard lk(s_lock);
     if (s_guard || Skipped()) return SaveGuard_Nothing;
     const SaveGuardFound back = Settle(gameFolder / "save_backups" / "guard", -1, &game);
-    auto* g = new Guard;   // (kept: the program ends while its thread runs)
+    auto g = std::make_unique<Guard>();
     g->dir = gameFolder / "save_backups" / "guard";
     g->game = game;
     std::error_code ec;
@@ -614,8 +621,8 @@ SaveGuardFound SaveGuard_Start(const fs::path& gameFolder, const SaveGuardGame& 
     }
     g->looked = Clock::now();
     g->open = g->noted = true;
-    s_guard = g;
-    g->watcher = std::thread(Watch, g);
+    s_guard = g.release();   // (Stop frees it; the program may also end while its thread runs)
+    s_guard->watcher = std::thread(Watch, s_guard);
     return back;
 }
 
@@ -646,6 +653,7 @@ bool SaveGuard_Stop()
     Guard* g = s_guard;
     if (!g) return true;
     s_guard = nullptr;
+    const std::unique_ptr<Guard> owner(g);
     const auto asked = Clock::now();
     const auto until = asked + milliseconds(kStopMs);
     if (g->open) WriteSession(g->dir, g->game, "stopping");
