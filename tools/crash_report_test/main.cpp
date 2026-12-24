@@ -39,6 +39,7 @@ std::string Platform_HostSummary() { return "  system:    made up\n"; }
 uint32_t Platform_ProcessId() { return 4711; }
 bool Platform_ProcessAlive(uint32_t) { return false; }
 bool Platform_WriteMiniDump(const fs::path&, void*) { return false; }
+void Platform_CrashState(const std::string&) {}
 bool Platform_ModuleOf(uintptr_t, PlatformModule&) { return false; }
 uint64_t Platform_TickMs() { return 0; }
 fs::path GameBuild_Log(const GameInfo& game) { return s_userDir / "games" / game.folder / "game_code" / "build.log"; }

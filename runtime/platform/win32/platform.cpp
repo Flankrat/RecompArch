@@ -164,6 +164,7 @@ struct PlatformChild
     std::thread reader;
     std::mutex m;
     std::vector<std::string> lines;
+    uint64_t endedMs = 0;   // when it was seen to have ended with an error of Windows' own
 };
 
 // Reads a pipe into lines until it closes (the other end exited)
@@ -342,6 +343,14 @@ bool Platform_ChildDone(PlatformChild* child, int& exitCode)
     if (WaitForSingleObject(child->process, 0) != WAIT_OBJECT_0) return false;
     DWORD code = 1;
     GetExitCodeProcess(child->process, &code);
+    // ended without its crash handler (a damaged heap, __fastfail): the process that watches it is writing
+    // the report just now, and closing the job would end that too. Not done before that is, or 10 s are over
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION in{};
+    if (code >= 0xC0000000u && child->job && QueryInformationJobObject(child->job, JobObjectBasicAccountingInformation, &in, sizeof(in), nullptr) && in.ActiveProcesses)
+    {
+        if (!child->endedMs) child->endedMs = GetTickCount64();
+        if (GetTickCount64() - child->endedMs < 10000) return false;
+    }
     exitCode = (int)code;
     CloseHandle(child->process);
     if (child->job) CloseHandle(child->job);   // stops anything it left running

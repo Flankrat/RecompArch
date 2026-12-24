@@ -35,6 +35,7 @@ std::string Platform_HostSummary();
 uint32_t Platform_ProcessId();
 bool Platform_ProcessAlive(uint32_t pid);
 bool Platform_WriteMiniDump(const fs::path& path, void* exceptionInfo);
+void Platform_CrashState(const std::string& state);   // for the process that writes this one's report (Windows)
 
 extern uint32_t g_framesPresented;
 std::string g_gpuDescription;       // the graphics card, set by the renderer when it starts
@@ -51,6 +52,8 @@ static fs::path s_recipeDir;        // an experimental game's recipe (CrashRepor
 static fs::path s_buildLog;         // the game's build log (cpu/game_build.h), for "build" reports
 static fs::path s_gameSettings, s_consoleSettings;   // what the game and its console set for themselves (game_folder.h)
 static fs::path s_layout;           // <game>-layout.txt next to it (tools/build_game_code.py)
+static const CrashReportOutside* s_outside = nullptr;   // writing another process' report: what is known of it
+static bool s_closing = false;      // CrashReport_SessionEnd was called (the program is on its way out)
 static std::vector<uintptr_t> s_frames;   // CrashReport_SetHostFrames: pc first
 static std::mutex s_mutex;
 
@@ -143,6 +146,8 @@ static std::string GuestBacktrace()
     return s;
 }
 
+std::string CrashReport_GuestState() { return GuestBacktrace(); }
+
 // report.txt: the summary first, then the start and end of the log
 static std::string ReportText(const char* kind, const std::string& what, const std::string& log, bool live,
                               const std::string& extraFiles)
@@ -157,12 +162,12 @@ static std::string ReportText(const char* kind, const std::string& what, const s
         // (a report made from the Android app's menus has no session of its own to describe)
         if (!s_appOnly)
             r += std::format("Session:       started {}, ran {} s, {} frames shown\n", s_started,
-                             (Platform_TickMs() - s_startMs) / 1000, g_framesPresented);
+                             (Platform_TickMs() - s_startMs) / 1000, s_outside ? s_outside->framesShown : g_framesPresented);
         r += std::format("Program:       {} {} ({})\n", AppInfo::kName, (const char*)g_version, AppInfo::kTitle);
         r += std::format("Game:          {}\n", Private(s_game));
         if (!s_dataDir.empty()) r += std::format("Installed at:  {}\n", Private(s_dataDir));
         r += "Computer:\n" + Private(Platform_HostSummary());
-        r += "Guest (game code) state:\n" + GuestBacktrace();
+        r += "Guest (game code) state:\n" + (s_outside ? s_outside->guest : GuestBacktrace());
     }
     r += "\nFiles in this folder:\n  report.txt   this summary\n";
     r += std::format("  {}.log  the program's log{}\n", AppInfo::kName, log.empty() ? " (none)" : "");
@@ -224,8 +229,41 @@ static void CopyPrivate(const fs::path& from, const fs::path& to)
     if (fs::exists(from, ec)) WriteFile(to, Private(ReadFile(from)));
 }
 
+// What a report of this session is made from, as text: the process that writes it after a crash gets
+// it while all is well (platform/win32/crash_watch.h)
+static std::string StateText()
+{
+    std::string r = std::format("startMs={}\nstarted={}\nclosing={}\ngame={}\ngameId={}\ndata={}\n", s_startMs, s_started, s_closing ? 1 : 0, s_game, s_gameId, s_dataDir);
+    for (const auto& [key, path] : { std::pair{ "userDir", &s_userDir }, { "marker", &s_marker }, { "log", &s_logPath }, { "recipe", &s_recipeDir }, { "buildLog", &s_buildLog },
+                                     { "gameSettings", &s_gameSettings }, { "consoleSettings", &s_consoleSettings }, { "layout", &s_layout } })
+        r += std::format("{}={}\n", key, path->string());
+    return r;
+}
+
+void CrashReport_TakeState(const std::string& state)
+{
+    for (const std::string& l : Lines(state))
+    {
+        const size_t at = l.find('=');
+        if (at == std::string::npos) continue;
+        const std::string key = l.substr(0, at), value = l.substr(at + 1);
+        for (const auto& [name, path] : { std::pair{ "userDir", &s_userDir }, { "marker", &s_marker }, { "log", &s_logPath }, { "recipe", &s_recipeDir }, { "buildLog", &s_buildLog },
+                                          { "gameSettings", &s_gameSettings }, { "consoleSettings", &s_consoleSettings }, { "layout", &s_layout } })
+            if (key == name) *path = fs::path(value);
+        if (key == "startMs") s_startMs = std::strtoull(value.c_str(), nullptr, 10);
+        else if (key == "started") s_started = value;
+        else if (key == "closing") s_closing = value == "1";
+        else if (key == "game") s_game = value;
+        else if (key == "gameId") s_gameId = value;
+        else if (key == "data") s_dataDir = value;
+    }
+}
+
+bool CrashReport_Closing() { return s_closing; }
+
 static void WriteMarker()
 {
+    Platform_CrashState(StateText());
     if (s_marker.empty()) return;
     WriteFile(s_marker, std::format("started={}\nversion={}\ngame={}\ndata={}\nlog={}\n", s_started, (const char*)g_version,
                                     s_game, s_dataDir, LogPath().string()));
@@ -256,6 +294,8 @@ static std::string StackText()
                                   dash(m.debugFile), dash(m.name));
         }
         std::string guest = first && a >= first && a <= last + 0x100000 ? " = " + Crash_GuestLabelForHost(a) : "";
+        if (s_outside)
+            if (const auto it = s_outside->names.find(a); it != s_outside->names.end()) guest = " = " + it->second;
         frames += known ? std::format("frame {:x} {}+{:x}{}\n", a, m.name, a - m.base, guest) : std::format("frame {:x} ?{}\n", a, guest);
     }
     return "# the call chain at the crash, innermost first (crash_report.cpp StackText)\n" + images + frames;
@@ -371,17 +411,26 @@ void CrashReport_SessionEnd()
     std::error_code ec;
     fs::remove(s_marker, ec);
     s_marker.clear();
+    s_closing = true;
+    Platform_CrashState(StateText());
 }
 
-fs::path CrashReport_Write(const char* kind, const std::string& what, void* exceptionInfo)
+// Everything of a report but the minidump, which is there or not (dumped). first: only report.txt and
+// stack.txt, the ones a crash is understood by; written before anything that takes long or can hang
+static void WriteReport(const fs::path& dir, const char* kind, const std::string& what, bool dumped, bool first)
 {
-    std::lock_guard lk(s_mutex);
-    static int written = 0;
-    if (s_userDir.empty() || ++written > 5) return {};   // a crash loop writes a few, not hundreds
-    fs::path dir = NewReportDir(kind);
-    if (dir.empty()) return {};
     std::string extra;
-    if (exceptionInfo && Platform_WriteMiniDump(dir / "minidump.dmp", exceptionInfo))
+    if (first)
+    {
+        if (std::string stack = StackText(); !stack.empty())
+        {
+            WriteFile(dir / "stack.txt", stack);
+            extra = "  stack.txt    the call chain at the crash: the program's and the game code's functions\n";
+        }
+        WriteFile(dir / "report.txt", ReportText(kind, what, ReadFile(LogPath()), true, extra));
+        return;
+    }
+    if (dumped)
         extra = "  minidump.dmp the program's threads, their stacks and registers at the crash, and the\n"
                 "               names of the loaded files (no other memory: no game data)\n";
     std::string log = ReadFile(LogPath());
@@ -458,7 +507,15 @@ fs::path CrashReport_Write(const char* kind, const std::string& what, void* exce
         extra += "  recipe/      the game's recipe, made on this PC (it isn't supported yet: this is what\n"
                  "               we need to add it)\n";
     }
-    WriteFile(dir / "report.txt", ReportText(kind, what, log, true, extra));
+    // (in place of the first one in one step: at any moment there is a whole report.txt)
+    std::error_code ec;
+    WriteFile(dir / "report.part", ReportText(kind, what, log, true, extra));
+    fs::rename(dir / "report.part", dir / "report.txt", ec);
+}
+
+// The minidump in the folder of a report
+static void CleanMiniDump(const fs::path& dir)
+{
     // the account's name and paths out of the minidump: last, so that a program in a bad way has
     // everything else written by now (sending does it again, and leaves the file out if it can't:
     // report_send.cpp)
@@ -469,6 +526,48 @@ fs::path CrashReport_Write(const char* kind, const std::string& what, void* exce
     if (std::error_code ec; fs::exists(dir / "minidump.dmp", ec))
         if (std::string why; !Minidump_MakePrivateFile(dir / "minidump.dmp", names, why))
             LOG_WARN("crash report: paths couldn't be taken out of minidump.dmp ({}): it won't be sent", why);
+}
+
+fs::path CrashReport_Write(const char* kind, const std::string& what, void* exceptionInfo)
+{
+    std::lock_guard lk(s_mutex);
+    static int written = 0;
+    if (s_userDir.empty() || ++written > 5) return {};   // a crash loop writes a few, not hundreds
+    fs::path dir = NewReportDir(kind);
+    if (dir.empty()) return {};
+    bool dumped = false;
+    if (exceptionInfo)
+    {
+        // (written from inside the crashed program: the dump can hang it, so what matters goes first)
+        WriteReport(dir, kind, what, false, true);
+        dumped = Platform_WriteMiniDump(dir / "minidump.dmp", exceptionInfo);
+    }
+    WriteReport(dir, kind, what, dumped, false);
+    CleanMiniDump(dir);
     LOG_INFO("crash report saved to {}", Private(dir.string()));
     return dir;
+}
+
+fs::path CrashReport_Begin(const char* kind, const std::string& what, const CrashReportOutside& about)
+{
+    std::lock_guard lk(s_mutex);
+    if (s_userDir.empty()) return {};
+    fs::path dir = NewReportDir(kind);
+    s_outside = &about;
+    if (!dir.empty()) WriteReport(dir, kind, what, false, true);
+    s_outside = nullptr;
+    return dir;
+}
+
+void CrashReport_Finish(const fs::path& dir, const char* kind, const std::string& what, const CrashReportOutside& about, bool dumped)
+{
+    std::lock_guard lk(s_mutex);
+    if (dir.empty()) return;
+    std::error_code ec;
+    if (!dumped) fs::remove(dir / "minidump.dmp", ec);   // (one that was given up halfway)
+    // (the names out of it first: a report whose dump is still as Windows wrote it is never a finished one)
+    CleanMiniDump(dir);
+    s_outside = &about;
+    WriteReport(dir, kind, what, dumped, false);
+    s_outside = nullptr;
 }

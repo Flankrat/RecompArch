@@ -57,6 +57,10 @@ namespace fs = std::filesystem;
 void Log_Open(const char* path);
 void Renderer_Init();
 void Crash_Init();
+#ifdef _WIN32
+void Crash_InitProgram(bool playsGame);                         // platform/win32/crash.cpp
+bool CrashWatch_Main(int argc, char** argv, int& code);         // platform/win32/crash_watch.cpp
+#endif
 extern bool g_noMessageBox;
 extern int g_logLevel;
 extern bool g_audioMute;
@@ -236,6 +240,10 @@ int main(int argc, char** argv)
     for (const char* name : {"C.UTF-8", "C.utf8", "en_US.UTF-8"})
         if ((utf8Ctype = std::setlocale(LC_CTYPE, name))) break;
 #endif
+#ifdef _WIN32
+    // (this process only watches another one, to write its crash report: nothing else may start)
+    if (int code = 0; CrashWatch_Main(argc, argv, code)) return code;
+#endif
     Platform_Init(argc, argv);
     // the hub's commands (hub_link.cpp) reach the console family that plays the game; until one
     // is open they go to GameCube/Wii's, as they did before there were families
@@ -273,6 +281,9 @@ int main(int argc, char** argv)
         if (std::strcmp(argv[i], "--log") == 0) logPath = argv[i + 1];
     CrashReport_SetLogPath(logPath);
     Log_Open(logPath.c_str());
+#ifdef _WIN32
+    Crash_InitProgram(playsGame);
+#endif
     for (const std::string& line : AppRename_TakeNotes()) LOG_INFO("{}", line);
 #if defined(__linux__) && !defined(__ANDROID__)
     if (!utf8Ctype) LOG_WARN("no UTF-8 locale found (tried C.UTF-8, C.utf8, en_US.UTF-8): files with non-ASCII names in an update or mod archive cannot be read");

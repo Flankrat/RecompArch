@@ -13,6 +13,7 @@
 #include "../../log.h"
 #include "../../cpu/cpu.h"
 #include "../platform.h"
+#include "crash_watch.h"
 #include "stack_reserve.h"
 #include <filesystem>
 
@@ -40,6 +41,7 @@
 namespace fs = std::filesystem;
 
 extern DWORD g_crashThreadId;                     // host_info.cpp: whose stack the minidump shows
+extern std::string g_gpuDescription;               // crash_report.cpp: the graphics card
 extern std::atomic<uint64_t> g_lastIrqCheckTb;    // kernel/threads.cpp: time of the last interrupt poll
 void Gamepad_StopRumble();
 
@@ -57,6 +59,7 @@ static FaultHandoff s_pendingHandoff;
 static std::atomic<DWORD> s_reportThreadId{ 0 };   // the thread writing the report (0: none yet)
 
 static LONG WriteCrashReport(EXCEPTION_POINTERS* ep);
+static void TellDetails();
 
 // The report thread's entry: writes the report for the exception stored in s_pendingHandoff
 static DWORD WINAPI ReportThreadMain(LPVOID)
@@ -206,6 +209,8 @@ static bool IsCrashCode(DWORD code)
 // True when address a is 0 to 3 bytes at or after address b (a write starting inside the word)
 static bool InWordAt(uint32_t a, uint32_t b) { return a - b < 4; }
 
+static LONG OnCrash(EXCEPTION_POINTERS* ep);
+
 // The first handler Windows calls for any exception in this process
 static LONG CALLBACK OnException(EXCEPTION_POINTERS* ep)
 {
@@ -274,11 +279,22 @@ static LONG CALLBACK OnException(EXCEPTION_POINTERS* ep)
     }
 
     if (!IsCrashCode(code)) return EXCEPTION_CONTINUE_SEARCH;
+    return OnCrash(ep);
+}
 
+// The fault is one of the program's: its report, and the end
+static LONG OnCrash(EXCEPTION_POINTERS* ep)
+{
     // only one crash report per process
     static std::atomic<bool> s_crashing{ false };
     if (s_crashing.exchange(true))
     {
+        // what adds the details crashed: the report does without them
+        if (CrashWatch_IsDetailsThread())
+        {
+            CrashWatch_DetailsDone();
+            for (;;) Sleep(INFINITE);
+        }
         // the report thread itself crashed: let Windows deal with it
         if (GetCurrentThreadId() == s_reportThreadId.load()) return EXCEPTION_CONTINUE_SEARCH;
         // another thread: wait here; the first report ends the process
@@ -286,9 +302,12 @@ static LONG CALLBACK OnException(EXCEPTION_POINTERS* ep)
     }
 
     g_crashThreadId = GetCurrentThreadId();
+    s_pendingHandoff.ep = ep;
+    // the process that watches this one writes the report, and ends this one (crash_watch.h)
+    CrashWatch_Crashed(ep, "", TellDetails);
+    // (there is none, or it didn't answer: from inside, as well as it goes)
     // the stack as this thread sees it now (cheap, and fine even on an exhausted stack: every
     // thread keeps some of it back for this, stack_reserve.h)
-    s_pendingHandoff.ep = ep;
     s_pendingHandoff.count = RtlCaptureStackBackTrace(0, 62, s_pendingHandoff.frames, nullptr);
     // the report itself runs on a fresh thread with plenty of stack (this one may have none
     // left after a stack overflow)
@@ -304,13 +323,9 @@ static LONG CALLBACK OnException(EXCEPTION_POINTERS* ep)
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
-// Logs everything known about the crash, writes the crash report and tells the player
-// (runs on the report thread)
-static LONG WriteCrashReport(EXCEPTION_POINTERS* ep)
+// Logs everything known about the crash; the result is it in a line, for the report
+static std::string LogCrash(EXCEPTION_POINTERS* ep, void* const* frames, int count)
 {
-    if (!ep || !IsCrashCode(ep->ExceptionRecord->ExceptionCode)) return EXCEPTION_CONTINUE_SEARCH;
-    static std::atomic<bool> s_busy{ false };
-    if (s_busy.exchange(true)) return 0;
     // a console family playing in a library of its own (family/family.h on_crash): its log
     // lines up to the crash reach the log before the report is written from it
     Family_OnCrash();
@@ -330,11 +345,11 @@ static LONG WriteCrashReport(EXCEPTION_POINTERS* ep)
     std::string where = inGame ? Crash_GuestLabelForHost(rip) : "the program's own code";
     LOG_ERROR("  crashed in {}", where);
 
-    // the host stack captured by the faulting thread, with names where dbghelp has them
+    // the crashed thread's host stack, with names where dbghelp has them
     EnsureSymbols();
-    for (USHORT i = 0; i < s_pendingHandoff.count; i++)
+    for (int i = 0; i < count; i++)
     {
-        uintptr_t a = (uintptr_t)s_pendingHandoff.frames[i];
+        uintptr_t a = (uintptr_t)frames[i];
         std::string name = "?";
         uint64_t disp = 0;
         SymbolAt(a, name, disp);
@@ -359,8 +374,17 @@ static LONG WriteCrashReport(EXCEPTION_POINTERS* ep)
     }
 
     fflush(stdout);
-    CrashReport_SetHostFrames(rip, s_pendingHandoff.frames, s_pendingHandoff.count);
-    fs::path report = CrashReport_Write("crash", std::format("exception {:08X} in {} (fault address {:x})", code, where, fault), ep);
+    return std::format("exception {:08X} in {} (fault address {:x})", code, where, fault);
+}
+
+// Without a watcher: logs the crash, writes the crash report and tells the player (runs on the report thread)
+static LONG WriteCrashReport(EXCEPTION_POINTERS* ep)
+{
+    static std::atomic<bool> s_busy{ false };
+    if (s_busy.exchange(true)) return 0;
+    const std::string what = LogCrash(ep, s_pendingHandoff.frames, s_pendingHandoff.count);
+    CrashReport_SetHostFrames((uintptr_t)ep->ContextRecord->Rip, s_pendingHandoff.frames, s_pendingHandoff.count);
+    fs::path report = CrashReport_Write("crash", what, ep);
     CrashReport_SessionEnd();
 
     extern bool g_noMessageBox;
@@ -377,23 +401,58 @@ static LONG WriteCrashReport(EXCEPTION_POINTERS* ep)
 // The program ending on its own, not by a hardware exception: abort() (a library giving up,
 // or the C++ runtime's default std::terminate) and an unhandled C++ exception. Neither
 // reaches the vectored handler, so without these the program just vanished with no report.
-static void StoppedReport(const std::string& what)
+static char s_stoppedWhy[512];
+
+static void LogStopped(void* const* frames, int n)
 {
-    static std::atomic<bool> once{ false };
-    if (once.exchange(true)) _exit(3);
-    LOG_ERROR("*** ending abnormally: {} ***", what);
-    void* frames[62];
-    USHORT n = RtlCaptureStackBackTrace(0, 62, frames, nullptr);
+    LOG_ERROR("*** ending abnormally: {} ***", s_stoppedWhy);
     // no symbols here: just which module each return address is in, and where in it
-    for (USHORT i = 0; i < n; i++)
+    for (int i = 0; i < n; i++)
     {
         uintptr_t off = 0;
         std::string mod = ModuleOf((uintptr_t)frames[i], off);
         LOG_ERROR("  #{:<2} {}+0x{:x}", i, mod, off);
     }
     fflush(stdout);
+}
+
+// What this program can add to the report its watcher has written: the crash's lines in the log, the
+// game's functions on the stack and the console's state (on a thread of its own, crash_watch.h)
+static void TellDetails()
+{
+    void* frames[62];
+    const int n = CrashWatch_Frames(frames, 62);
+    std::string text;
+    if (s_pendingHandoff.ep) text = "what " + LogCrash(s_pendingHandoff.ep, frames, n) + "\n";
+    else LogStopped(frames, n);
+    text += "gpu " + (g_gpuDescription.empty() ? std::string("(not started yet)") : g_gpuDescription) + "\n";
+    const uintptr_t first = Crash_FirstHostFunction(), last = Crash_LastHostFunction();
+    for (int i = 0; i < n; i++)
+        if (const uintptr_t a = (uintptr_t)frames[i]; first && a >= first && a <= last + 0x100000)
+            text += std::format("frame {:x} {}\n", a, Crash_GuestLabelForHost(a));
+    text += "guest\n" + CrashReport_GuestState();
+    LOG_INFO("crash report saved to {}", fs::path(CrashWatch_ReportDir()).filename().string());
+    CrashWatch_Details(text);
+    Gamepad_StopRumble();
+}
+
+static void StoppedReport(const char* what)
+{
+    if (CrashWatch_IsDetailsThread())
+    {
+        CrashWatch_DetailsDone();
+        for (;;) Sleep(INFINITE);
+    }
+    static std::atomic<bool> once{ false };
+    if (once.exchange(true)) _exit(3);
+    snprintf(s_stoppedWhy, sizeof(s_stoppedWhy), "%s", what);
+    CrashWatch_Crashed(nullptr, s_stoppedWhy, TellDetails);
+    // (no watcher: from inside)
+    void* frames[62];
+    USHORT n = RtlCaptureStackBackTrace(0, 62, frames, nullptr);
+    LogStopped(frames, n);
     if (n > 1) CrashReport_SetHostFrames((uintptr_t)frames[1], frames + 2, n - 2);   // (from the caller of this)
-    std::filesystem::path report = CrashReport_Write("crash", "the program stopped: " + what);
+    std::filesystem::path report = CrashReport_Write("crash", std::string("the program stopped: ") + what);
     CrashReport_SessionEnd();
     extern bool g_noMessageBox;   // log.cpp: --nobox and hub children show no dialogs
     std::string msg = report.empty() ? std::format("The game crashed and had to close. The details are in {}.log.", AppInfo::kName)
@@ -407,7 +466,7 @@ static void OnAbort(int) { StoppedReport("abort() was called"); }
 
 static void OnTerminate()
 {
-    std::string what = "std::terminate";
+    char what[sizeof(s_stoppedWhy)] = "std::terminate";   // (no std::string: the memory may have run out)
     if (std::exception_ptr e = std::current_exception())
     {
         try
@@ -416,11 +475,11 @@ static void OnTerminate()
         }
         catch (const std::exception& x)
         {
-            what = std::string("an unhandled C++ exception: ") + x.what();
+            snprintf(what, sizeof(what), "an unhandled C++ exception: %s", x.what());
         }
         catch (...)
         {
-            what = "an unhandled C++ exception";
+            snprintf(what, sizeof(what), "an unhandled C++ exception");
         }
     }
     StoppedReport(what);
@@ -511,18 +570,47 @@ static void TestCrashThread(std::string kind, int seconds)
     LOG_INFO("RECOMP_TEST_CRASH: thread {} sent to crash now ({}, {})", id, kind, sent ? "ok" : "failed");
 }
 
-void Crash_Init()
+static void CatchEnds();
+
+// What nobody handled (Crash_InitProgram)
+static LPTOP_LEVEL_EXCEPTION_FILTER s_nextFilter = nullptr;
+static LONG WINAPI OnUnhandled(EXCEPTION_POINTERS* ep)
+{
+    if (IsCrashCode(ep->ExceptionRecord->ExceptionCode)) return OnCrash(ep);
+    return s_nextFilter ? s_nextFilter(ep) : EXCEPTION_CONTINUE_SEARCH;   // (the C++ runtime's: it calls std::terminate)
+}
+
+void Crash_InitProgram(bool playsGame)
 {
     // no system dialogs for missing drives or faults: this program reports them itself
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-    Crash_BuildMap();
-    AddVectoredExceptionHandler(1, OnException);   // 1: ahead of every other handler
+    CrashWatch_Start();
+    // only what nobody else handled: in the hub a driver or a system library may catch faults of its own
+    // (a game's Crash_Init looks at every fault first, as its console needs)
+    s_nextFilter = SetUnhandledExceptionFilter(OnUnhandled);
+    CatchEnds();
+    // test aid, never set for players: RECOMP_TEST_CRASH=hub:<seconds>, the hub crashes that long after its start
+    if (const char* test = getenv("RECOMP_TEST_CRASH"); test && !playsGame && strncmp(test, "hub:", 4) == 0)
+        std::thread([seconds = atoi(test + 4)] { Sleep((DWORD)seconds * 1000); TestFault(); }).detach();
+}
+
+// The program ending by abort() or an exception nobody caught
+static void CatchEnds()
+{
     // let abort() raise SIGABRT (handled below) instead of printing and going to Windows
     // Error Reporting
     _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
     signal(SIGABRT, OnAbort);
     std::set_terminate(OnTerminate);
-    if (const char* test = getenv("RECOMP_TEST_CRASH"))
+}
+
+void Crash_Init()
+{
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    Crash_BuildMap();
+    AddVectoredExceptionHandler(1, OnException);   // 1: ahead of every other handler
+    CatchEnds();
+    if (const char* test = getenv("RECOMP_TEST_CRASH"); test && strncmp(test, "hub:", 4) != 0)
         if (const char* colon = strchr(test, ':'))
             std::thread(TestCrashThread, std::string(test, colon), atoi(colon + 1)).detach();
 }

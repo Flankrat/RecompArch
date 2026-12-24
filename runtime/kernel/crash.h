@@ -8,6 +8,9 @@
 
 // Platform crash handler setup (platform/*/crash.cpp)
 void Crash_Init();
+// Windows, at the program's start, also the hub's: starts the process that writes its crash reports
+// (platform/win32/crash_watch.h) and catches the faults nobody handles
+void Crash_InitProgram(bool playsGame);
 // Builds the host-to-guest function map from the selected release's code
 void Crash_BuildMap();
 // The guest address of the main.dol function whose host code holds this address (0: none)
