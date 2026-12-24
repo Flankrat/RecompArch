@@ -36,7 +36,7 @@ inline const char* Ps3Instead(const uint8_t* first, size_t size)
 }
 inline const LibraryConsole kLibraryConsole_ps3 = {
     .rom = { .console = "ps3", .name = "PlayStation 3", .core = "core_ps3", .family = "ps3", .idPrefix = "PS3", .extensions = ".elf",
-             .pads = 4, .color = { 0.25f, 0.27f, 0.32f }, .recognise = IsPs3, .unfinished = true, .starts = Ps3Start, .instead = Ps3Instead,
+             .pads = 4, .color = { 0.25f, 0.27f, 0.32f }, .recognise = IsPs3, .unfinished = false, .starts = Ps3Start, .instead = Ps3Instead,
              .library = "recomparch_ps3" },
     .files = "ELF",
     .noSystemFiles = "None needed: RecompArch has its own version of the console's system.",

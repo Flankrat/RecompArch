@@ -20,7 +20,9 @@ finding any of those.
 | Genesis | A ROM file (MD, GEN, BIN) | None |
 | NES | A ROM file (NES) | None |
 | SNES | A ROM file (SFC, SMC) | None |
+| Virtual Boy | A ROM file (VB) | None |
 | PlayStation | A program file (PSEXE, PS-EXE), such as homebrew. Discs can't be installed yet | None, no BIOS either |
+| PlayStation 3 | A homebrew program (ELF). Commercial games don't run | None |
 
 You only add a key file once per console. RecompArch checks it, keeps a copy, and uses it while it
 installs a game. After that, building and playing the game don't need the key at all.
@@ -110,15 +112,24 @@ number of rare ones. A game on a board it doesn't know installs, but says so whe
 and doesn't start. Famicom Disk System games, light gun games and arcade (VS. System) versions don't
 work yet.
 
-Many **SNES** cartridges have an extra chip inside. RecompArch has the Super FX so far. A game with another one
-(SA-1, DSP and so on) isn't installed, and the hub says why. The mouse, the Super Scope and adapters for more
-than two players don't work yet.
+Many **SNES** cartridges have an extra chip inside. RecompArch has the Super FX and the SA-1 so far. A game
+with another one (DSP, S-DD1 and so on) isn't installed, and the hub says why. The mouse, the Super Scope and
+adapters for more than two players don't work yet.
+
+**Virtual Boy** games show the left eye's picture in red at first. Settings has a grey picture, both eyes side by
+side, and one for red and cyan glasses. A Visual Basic file has the same ending; RecompArch leaves those out.
 
 ### PlayStation
 
 Only programs for now: homebrew that comes as one `.psexe` or `.ps-exe` file. RecompArch can't install a
 PlayStation disc yet, so bought games don't work. No BIOS is needed: RecompArch has its own version of the
 console's system. The first memory card is kept in the game's `saves/` folder; the second slot is empty.
+
+### PlayStation 3
+
+Homebrew only: a readable program file that ends in `.elf`. No firmware, no key. Commercial games
+don't run, and packages (`.pkg`) and locked programs (`.self`, `EBOOT.BIN`) can't be installed. More in the
+[PlayStation 3 guide](consoles/playstation-3.md).
 
 ## The red and green rows in Settings
 
