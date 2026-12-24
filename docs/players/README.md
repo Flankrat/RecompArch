@@ -19,6 +19,7 @@ For people who want to play, not program. Start at the top if you have never use
 
 * [Game Boy and Game Boy Color](consoles/game-boy.md)
 * [Game Boy Advance](consoles/game-boy-advance.md)
+* [NES](consoles/nes.md)
 
 ## Words used in these guides
 
