@@ -89,7 +89,7 @@ object NativeLibrary {
     @JvmStatic external fun settingsRows(): Array<String>
     /** The consoles' own values in the rows several consoles share (SettingsPlan.differing): "<console's id>\t<section/key>\t<value>". */
     @JvmStatic external fun sharedDifferences(): Array<String>
-    /** What is in folders the player added: images "<address>\t<game ID>", games "<ID>\t<title>\t<console>\t<address>\t<1 installed>\t<1 no recipe>". */
+    /** What is in folders the player added: images "<address>\t<game ID>\t<console whose key file it needs>", games "<ID>\t<title>\t<console>\t<address>\t<1 installed>\t<1 no recipe>". */
     @JvmStatic external fun foundGames(folders: Array<String>, images: Array<String>, unknown: Array<String>, crashed: Array<String>,
                                        locked: Array<String>, games: Array<String>): Array<String>
     /** CREDITS.md's entries (its text as UTF-8). */
@@ -237,7 +237,7 @@ object NativeLibrary {
     // ---- the game list's pictures and the game folders (app_jni.cpp)
     /** An installed game's picture: "png:<path>", "rgba:<path>" or "". */
     @JvmStatic external fun gameArt(releaseId: String, dataDir: String): String
-    /** A disc image: "<game ID>\t<title>\t<1 known>\t<picture>", or "" if it isn't one. */
+    /** A disc image: "<game ID>\t<title>\t<1 known>\t<picture>\t<console whose key file it needs>" (DiscInfo.parse), or "" if it isn't one. */
     @JvmStatic external fun discInfo(imagePath: String, name: String): String
 
     /**

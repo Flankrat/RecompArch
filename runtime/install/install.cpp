@@ -464,21 +464,26 @@ std::string Install_GameId(const fs::path& image)
     return PlainGameId(h.game_id);
 }
 
-bool Install_NeedsWiiKey(const fs::path& image, std::string& id, std::string& title)
+std::string Install_NeedsKey(const fs::path& image, std::string& id, std::string& title)
 {
     id.clear();
     title.clear();
-    // (with the key there, a disc that still asks for one needs another that can't be given)
-    if (Rom_IsFile(image) || XboxDisc_Is(image) || PlayerKey_Have(PlayerKey::Wii)) return false;
+    // each reader says itself when a key is what is missing. (Not an Xbox 360 disc: its program's header, with the
+    // title ID, is never encrypted, so its ID is always there, and the key is asked for when it is installed)
     std::string error;
+    RomInfo rom;
+    if (Rom_IsFile(image) ? Rom_Look(image, rom, error) : XboxDisc_Is(image) || OpenDisc(image, error)) return {};
     PlayerKey which;
-    if (OpenDisc(image, error) || !PlayerKey_IsMissingError(error, &which) || which != PlayerKey::Wii) return false;
-    if (uint8_t h[kWiiHeaderBytes]; GameFile_WiiHeader(image, h))
+    // (with the key there, a game that still asks for one needs another that can't be given)
+    if (!PlayerKey_IsMissingError(error, &which) || PlayerKey_Have(which)) return {};
+    if (which != PlayerKey::Wii)
+        title = rom.title;
+    else if (uint8_t h[kWiiHeaderBytes]; GameFile_WiiHeader(image, h))
     {
         id = PlainGameId((const char*)h);
         title = PlainGameTitle((const char*)h, (const char*)h + 0x20, 0x40);
     }
-    return true;
+    return PlayerKey_Info(which).console;
 }
 
 std::string Install_OpenError(const fs::path& image)

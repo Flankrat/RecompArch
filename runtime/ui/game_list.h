@@ -32,7 +32,7 @@ struct GameListEntry
     bool experimental = false;      // a disc without a recipe (local_games.h) that we haven't tested
     bool ready = false;             // its code (or program) is built: Play should work
     bool unplayable = false;        // not installed: an Xbox disc no recipe knows, which can't be installed or tried
-    bool needsWiiKey = false;       // not installed: a Wii disc that can't be read without the Wii key file
+    std::string needsKey;           // not installed: the console whose key file is needed to read it ("Wii"), or ""
     std::string icon;               // "file:<path>" of its picture (made from the disc when its code was built), or ""
     // box art, as Dolphin finds it (covers.h): the disc's own game ID from its header (GameTDB's
     // ID: R8PE01 for a revision we call R8PEV1, RSBE01 for Project+), and a custom cover next to

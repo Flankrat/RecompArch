@@ -166,9 +166,9 @@ NATIVE(jobjectArray, sharedDifferences)(JNIEnv* env, jclass)
 }
 
 // What is in the folders the player added (ui/found_games.h FoundGames_List). folders, unknown, crashed,
-// locked: addresses; images: "<address>\t<game ID>"; games: "<ID>\t<title>\t<console's name>\t<address of the
+// locked: addresses; images: "<address>\t<game ID>\t<console whose key file it needs, or \"\">"; games: "<ID>\t<title>\t<console's name>\t<address of the
 // file its entry stands for>\t<1 installed>\t<1 no recipe>". One row per file, in the order to show:
-// "<state: ready, installed, copy, norecipe, unreadable, locked, unknown>\t<that in words>\t<why, or "">\t
+// "<state: ready, needskey, installed, copy, norecipe, unreadable, locked, unknown>\t<that in words>\t<why, or "">\t
 // <address>\t<title, or "">\t<console, or "">"
 NATIVE(jobjectArray, foundGames)(JNIEnv* env, jclass, jobjectArray folders, jobjectArray images, jobjectArray unknown, jobjectArray crashed,
                                  jobjectArray locked, jobjectArray games)
@@ -180,7 +180,7 @@ NATIVE(jobjectArray, foundGames)(JNIEnv* env, jclass, jobjectArray folders, jobj
     };
     std::vector<FoundImage> files;
     for (const std::string& row : List(env, images))
-        if (const auto f = Split(row, '\t'); f.size() >= 2) files.push_back({ P(f[0]), f[1] });
+        if (const auto f = Split(row, '\t'); f.size() >= 2) files.push_back({ P(f[0]), f[1], f.size() > 2 ? f[2] : "" });
     std::vector<KnownGame> known;
     for (const std::string& row : List(env, games))
         if (const auto f = Split(row, '\t'); f.size() >= 6) known.push_back({ f[0], f[1], f[2], P(f[3]), f[4] == "1", f[5] == "1" });
@@ -196,10 +196,10 @@ NATIVE(jobjectArray, foundGames)(JNIEnv* env, jclass, jobjectArray folders, jobj
         case FoundGame::State::NoRecipe: state = "norecipe"; break;
         case FoundGame::State::Unreadable: state = "unreadable"; break;
         case FoundGame::State::Locked: state = "locked"; break;
-        case FoundGame::State::NeedsWiiKey:   // (the app's own scan doesn't tell these yet)
+        case FoundGame::State::NeedsKey: state = "needskey"; break;   // (why: the app's own words, its menu isn't the hub's)
         case FoundGame::State::Unknown: break;
         }
-        rows.push_back(std::format("{}\t{}\t{}\t{}\t{}\t{}", state, FoundGame_StateText(g.state), FoundGame_Why(g.state), U8(g.file),
+        rows.push_back(std::format("{}\t{}\t{}\t{}\t{}\t{}", state, FoundGame_StateText(g), FoundGame_Why(g.state), U8(g.file),
                                    Field(g.title), Field(g.console)));
     }
     return Rows(env, rows);

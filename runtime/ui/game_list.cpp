@@ -257,11 +257,10 @@ std::vector<GameListEntry> GameList_Build(const std::vector<fs::path>& installs,
         if (!g && rom) e.console = rom->name;
         else if (const std::string console = GameStatus_Console(g, e.id); !console.empty()) e.console = Console_Name(console.c_str());
         TakeStatus(e, GameStatus_NotInstalled(g, e.id));
-        if (img.needsWiiKey)
+        if (!img.needsKey.empty())
         {
-            e.needsWiiKey = true;
-            e.console = Console_Name("wii");   // (its ID may be missing: GCZ)
-            e.status = FoundGame_StateText(FoundGame::State::NeedsWiiKey);
+            e.needsKey = e.console = img.needsKey;   // (its ID, which tells the console, may be missing)
+            e.status = FoundGame_KeyText(img.needsKey);
         }
         e.icon = GameArt_Url(e.id);   // (the scan made it from the image: library.cpp)
         e.coverId = e.id;             // (read from the image's header: Install_GameId)
@@ -335,8 +334,10 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
         // In a narrow window the title would be left with next to nothing, so columns are left out until
         // it has room for a name: what a player misses least goes first (all of it is in Properties too)
         const char* const kNames[] = { "Console", "Region", "ID", "Status", "Compatibility" };
-        const bool waits = std::any_of(entries.begin(), entries.end(), [](const GameListEntry& e) { return e.needsWiiKey; });
-        const float widths[] = { consoleW, fixed("Project+ "), idW, fixed(waits ? "Needs your Wii key file " : "Unsupported version "), fixed("Compatibility ") };
+        float statusW = fixed("Unsupported version ");
+        for (const GameListEntry& e : entries)
+            if (!e.needsKey.empty()) statusW = std::max(statusW, fixed((e.status + " ").c_str()));
+        const float widths[] = { consoleW, fixed("Project+ "), idW, statusW, fixed("Compatibility ") };
         const float gap = ImGui::GetStyle().CellPadding.x * 2;
         float titleRoom = room - ImGui::GetStyle().ScrollbarSize - iconW - 2 * gap;
         for (float w : widths) titleRoom -= w + gap;
