@@ -4,7 +4,7 @@
 // to Dolphin's code so fixes there can be carried over. Dolphin's IOS framework they expect
 // (requests, replies, guest memory, logging, the kernel) is the one every IOS port shares
 // (../device.h, ../dolphin_compat.h); this header adds what only the USB code uses (its settings,
-// files, hashes and AES). An EmulationDevice is opened as an IOSDevice through HleDeviceFile.
+// files). An EmulationDevice is opened as an IOSDevice through HleDeviceFile.
 #pragma once
 
 #include "../device.h"
@@ -37,68 +37,6 @@ extern const std::array<Info<bool>, EMULATED_LOGITECH_MIC_COUNT> MAIN_LOGITECH_M
 extern const std::array<Info<s16>, EMULATED_LOGITECH_MIC_COUNT> MAIN_LOGITECH_MIC_VOLUME_MODIFIER;
 extern const Info<bool> MAIN_USB_PASSTHROUGH_DISGUISE_PLAYSTATION_AS_WII;
 }   // namespace DolphinConfig
-
-// ---- files, random bytes, hashes and AES (Dolphin's File::IOFile, Common::Random, Common::MD5,
-// Common::SHA1, Common::AES), for the figures' files and their encryption (usb_crypto.cpp)
-namespace File
-{
-enum class SeekOrigin { Begin, Current, End };
-class IOFile
-{
-public:
-    IOFile() = default;
-    IOFile(const std::string& path, const char* mode);
-    ~IOFile();
-    IOFile(IOFile&& o) noexcept : m_file(o.m_file) { o.m_file = nullptr; }
-    IOFile& operator=(IOFile&& o) noexcept;
-    IOFile(const IOFile&) = delete;
-    IOFile& operator=(const IOFile&) = delete;
-    bool IsOpen() const { return m_file != nullptr; }
-    bool operator!() const { return m_file == nullptr; }
-    explicit operator bool() const { return m_file != nullptr; }
-    bool Close();
-    bool ReadBytes(void* data, size_t n);
-    bool WriteBytes(const void* data, size_t n);
-    bool Seek(s64 off, SeekOrigin origin);
-    bool Flush();
-    u64 GetSize() const;
-
-private:
-    void* m_file = nullptr;   // (a FILE*)
-};
-}   // namespace File
-
-namespace Common
-{
-namespace Random
-{
-void Generate(void* data, size_t size);
-}
-void ComputeMD5(const u8* data, size_t size, u8* out);
-template <typename C> void ComputeMD5(const C& data, u8* out) { ComputeMD5((const u8*)std::data(data), std::size(data), out); }
-namespace SHA1
-{
-using Digest = std::array<u8, 20>;
-Digest CalculateDigest(const u8* data, size_t size);
-template <typename C> Digest CalculateDigest(const C& data) { return CalculateDigest((const u8*)std::data(data), std::size(data)); }
-}   // namespace SHA1
-namespace AES
-{
-// AES-128, CBC with a zero IV (Dolphin's CryptIvZero: one block of it is ECB)
-class Context
-{
-public:
-    Context(const u8* key, bool encrypt);
-    bool CryptIvZero(const u8* src, u8* dst, size_t size) const;
-
-private:
-    u8 m_roundKeys[176];
-    bool m_encrypt;
-};
-inline std::unique_ptr<Context> CreateContextEncrypt(const u8* key) { return std::make_unique<Context>(key, true); }
-inline std::unique_ptr<Context> CreateContextDecrypt(const u8* key) { return std::make_unique<Context>(key, false); }
-}   // namespace AES
-}   // namespace Common
 
 namespace IOS::HLE
 {

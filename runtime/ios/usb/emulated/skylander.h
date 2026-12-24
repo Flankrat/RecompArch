@@ -18,58 +18,10 @@
 // The status array is 32 bits and every character takes 2 bits.
 // 32/2 = 16
 constexpr u8 MAX_SKYLANDERS = 16;
-constexpr u8 NUM_SKYLANDER_GAMES = 5;
-constexpr u8 NUM_SKYLANDER_TYPES = 10;
-constexpr u8 NUM_SKYLANDER_ELEMENTS = 11;
 
 namespace IOS::HLE::USB
 {
-enum class Game
-{
-  SpyrosAdv,
-  Giants,
-  SwapForce,
-  TrapTeam,
-  Superchargers
-};
-enum class Type : u8
-{
-  Skylander = 1,
-  Giant,
-  Swapper,
-  TrapMaster,
-  Mini,
-  Item,
-  Trophy,
-  Vehicle,
-  Trap,
-  Unknown
-};
-Type NormalizeSkylanderType(Type type);
-enum class Element
-{
-  Magic = 1,
-  Fire,
-  Air,
-  Life,
-  Undead,
-  Earth,
-  Water,
-  Tech,
-  Dark,
-  Light,
-  Other
-};
-
-struct SkyData
-{
-  const char* name = "";
-  Game game = Game::SpyrosAdv;
-  Element element = Element::Other;
-  Type type = Type::Unknown;
-};
-
-extern const std::map<const std::pair<const u16, const u16>, SkyData> list_skylanders;
+extern const std::map<const std::pair<const u16, const u16>, const char*> list_skylanders;
 class SkylanderUSB final : public Device
 {
 public:
