@@ -166,6 +166,10 @@ To make it green:
 The row is checked again every second, so if you copy a file into the `keys` folder by hand, it
 turns green on its own.
 
+Wii games in your game folders are listed before you have the key too, with **Needs your Wii key file**.
+Once you add it, RecompArch looks through the folders again by itself. After copying the file in by
+hand, press **Refresh**.
+
 If you don't see any key rows at all, your version is one built without key support (for example a
 store version). It plays games that aren't encrypted and turns down encrypted ones with a short
 message.
