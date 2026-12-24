@@ -73,12 +73,14 @@ GCC_OPTIONS = ["-O2", "-Wall", "-Wextra", "-Werror", "-mcpu=cell", "-ffreestandi
 
 
 def build_program(name, to):
-    if os.name == "nt":  # in a folder of its own with short names, so that no Windows path has to be told to Linux
-        with tempfile.TemporaryDirectory() as t:
-            for p in PROGRAMS.glob("*.*"):
-                shutil.copy(p, t)
-            subprocess.run(["wsl.exe", "-e", "powerpc64-linux-gnu-gcc", *GCC_OPTIONS, "-T", "ps3.ld", "-o", "program.elf", f"{name}.c"], check=True, cwd=t)
-            shutil.copy(pathlib.Path(t) / "program.elf", to)
+    if os.name == "nt":
+        # In a folder of its own with short names, so that no Windows path has to be told to Linux. It goes with the folder
+        # the program is put into, not at once: WSL may hold it for a moment after its command has ended.
+        work = pathlib.Path(tempfile.mkdtemp(prefix="wsl-", dir=pathlib.Path(to).parent))
+        for p in PROGRAMS.glob("*.*"):
+            shutil.copy(p, work)
+        subprocess.run(["wsl.exe", "-e", "powerpc64-linux-gnu-gcc", *GCC_OPTIONS, "-T", "ps3.ld", "-o", "program.elf", f"{name}.c"], check=True, cwd=work)
+        shutil.copy(work / "program.elf", to)
         return
     subprocess.run([GCC, *GCC_OPTIONS, "-T", str(PROGRAMS / "ps3.ld"), "-o", str(to), str(PROGRAMS / f"{name}.c")], check=True)
 
@@ -131,6 +133,22 @@ class CoverageTest(unittest.TestCase):
         inside = programs + shared.split("// ---- printing")[1]
         for f in functions:
             self.assertRegex(inside, rf"\b{names[f]}\(", f"nobody calls {f}")
+
+
+def check_triangles(test, pictures, slack=0):
+    """Every pixel of triangles.c's five pictures, but for those an edge runs through."""
+    for n, picture in enumerate(pictures):
+        test.assertTrue(picture.startswith(b"P6\n320 240\n255\n"))
+        pixels, left_out = picture[-320 * 240 * 3:], 0
+        for y in range(240):
+            for x in range(320):
+                want, off = SystemTest.expected_triangles(SystemTest, n, x, y)
+                got = tuple(pixels[(y * 320 + x) * 3:][:3])
+                if want is None:
+                    left_out += 1
+                elif max(abs(a - b) for a, b in zip(got, want)) > off + slack + (0.51 if off else 0):
+                    test.fail(f"picture {n}, {x} {y}: {got}, not {want}")
+        test.assertLess(left_out, (141, 1, 1, 4000, 1)[n])
 
 
 @unittest.skipUnless(GCC and CXX and os.name == "posix", "needs powerpc64-linux-gnu-gcc, a C++ compiler and Linux")
@@ -321,18 +339,7 @@ class SystemTest(unittest.TestCase):
                 self.assertTrue(pictures == first, how)
                 continue
             first = pictures
-            for n, picture in enumerate(pictures):
-                self.assertTrue(picture.startswith(b"P6\n320 240\n255\n"))
-                pixels, left_out = picture[-320 * 240 * 3:], 0
-                for y in range(240):
-                    for x in range(320):
-                        want, off = self.expected_triangles(n, x, y)
-                        got = tuple(pixels[(y * 320 + x) * 3:][:3])
-                        if want is None:
-                            left_out += 1
-                        elif max(abs(a - b) for a, b in zip(got, want)) > off + (0.51 if off else 0):
-                            self.fail(f"picture {n}, {x} {y}: {got}, not {want}")
-                self.assertLess(left_out, (141, 1, 1, 4000, 1)[n])
+            check_triangles(self, pictures)
 
     def test_table_of_drawings(self):
         # every operation of both kinds of small programs, tests, mixing, textures, corners: ps3_drawings.py
@@ -588,6 +595,92 @@ class FoldersTest(unittest.TestCase):
             (inside / "USRDIR" / "EBOOT.BIN").write_bytes(calls_program([(BOOT_CHECK, *places)]))
             r = subprocess.run([self.runner, "--game", "."], cwd=game, capture_output=True, timeout=60)
             self.assertEqual((r.stdout, r.returncode), (bytes(4), 0), r.stderr)
+
+CARD_RUN = pathlib.Path(os.environ.get("RECOMP_PS3_CARD_RUN") or ROOT / "out" / ("recomparch_ps3_card_run" + (".exe" if os.name == "nt" else "")))
+
+
+@unittest.skipUnless(CARD_RUN.is_file() and (GCC or os.environ.get("RECOMP_PS3_TRIANGLES")), "needs recomparch_ps3_card_run and powerpc64-linux-gnu-gcc (or triangles.elf in $RECOMP_PS3_TRIANGLES)")
+class CardTest(unittest.TestCase):
+    """The same triangles with the PC's graphics card: against what they are meant to be, and each drawing against the processor's."""
+
+    @unittest.skipUnless(GCC, "needs powerpc64-linux-gnu-gcc")
+    def test_memory_that_changes_hands(self):
+        """A picture the card still holds must not come back into memory that belongs to somebody else by now, or to nobody."""
+        want = (PROGRAMS / "held.txt").read_text()
+        with tempfile.TemporaryDirectory() as t:
+            elf = pathlib.Path(t) / "held.elf"
+            build_program("held", elf)
+            for how in ([], ["--card-each"], ["--card"]):
+                r = subprocess.run([str(CARD_RUN), str(elf), *how], capture_output=True, timeout=120)
+                if r.returncode == 3:
+                    self.skipTest(r.stderr.decode().strip())
+                self.assertEqual((r.returncode, r.stdout.decode()), (0, want), (how, r.stderr.decode()))
+
+    @unittest.skipUnless(GCC, "needs powerpc64-linux-gnu-gcc")
+    def test_a_card_that_fails(self):
+        """The processor goes on: the pictures after the failure are its own, to the byte."""
+        with tempfile.TemporaryDirectory() as t:
+            t = pathlib.Path(t)
+            elf = t / "triangles.elf"
+            build_program("triangles", elf)
+            pictures = {}
+            for name, how in (("processor", []), ("first", ["--card-fails", "1", "--card"]), ("third", ["--card-fails", "3", "--card"]), ("each", ["--card-fails", "2", "--card-each"])):
+                (t / name).mkdir()
+                r = subprocess.run([str(CARD_RUN), str(elf), "--pictures", str(t / name), *how], capture_output=True, timeout=300)
+                if r.returncode == 3:
+                    self.skipTest(r.stderr.decode().strip())
+                self.assertEqual(r.returncode, 0, r.stderr.decode())
+                self.assertEqual(r.stderr.decode().count("the card is given up"), 1 if how else 0, r.stderr.decode())
+                pictures[name] = [(t / name / f"{n}.ppm").read_bytes() for n in range(5)]
+            for name in ("first", "third", "each"):
+                self.assertTrue(pictures[name][4] == pictures["processor"][4], name)
+
+    def run_card(self, how, folder):
+        elf = os.environ.get("RECOMP_PS3_TRIANGLES")
+        if not elf:
+            elf = pathlib.Path(folder) / "triangles.elf"
+            build_program("triangles", elf)
+        # (Mesa's Vulkan for the processor takes short cuts with textures, up to 12 of 255 off; told not to, it is as exact as a card)
+        env = {**os.environ, "GALLIVM_PERF": "no_quad_lod,no_aos_sampling"}
+        r = subprocess.run([str(CARD_RUN), str(elf), "--pictures", str(folder), how], capture_output=True, timeout=300, env=env)
+        said = r.stderr.decode()
+        if r.returncode == 3 and "card: " in said:
+            self.skipTest(said.strip())
+        self.assertEqual(r.returncode, 0, said)
+        # (depth on a slope: corners are rounded to 1/256 of a pixel, each side in its own way. A step of 16 bits is allowed.
+        # And half of 63 is 31 or 32 of the green in 5, 6 and 5 bits, two pixels of it)
+        may = {"in the middle": 0x10000, "16 bits": 0x200020} if how != "--card-check" else {}
+        got, want = r.stdout.decode().splitlines(), (PROGRAMS / "triangles.txt").read_text().splitlines()
+        self.assertEqual([line.rsplit(" ", 1)[0] for line in got], [line.rsplit(" ", 1)[0] for line in want])
+        for a, b in zip(got, want):
+            self.assertLessEqual(abs(int(a.rsplit(" ", 1)[1], 16) - int(b.rsplit(" ", 1)[1], 16)), may.get(a.rsplit(" ", 1)[0], 0), said)
+        m = re.search(r"card-check all: (\d+) drawings, (\d+) of them by the processor only; (\d+) pixels, (\d+) off by one, (\d+) by more, (\d+) depths too far off", said)
+        self.assertTrue(m, said)
+        return [int(n) for n in m.groups()], said
+
+    def test_pictures(self):
+        with tempfile.TemporaryDirectory() as t:
+            (drawings, by_processor, *_), said = self.run_card("--card", t)
+            self.assertEqual((drawings, by_processor), (77, 1), said)  # (the one: loops in each other, 16 million turns a pixel)
+            check_triangles(self, [(pathlib.Path(t) / f"{n}.ppm").read_bytes() for n in range(5)], 1)  # (a half of 255 is 127 on one card, 128 on another)
+
+    def test_pictures_stay_on_the_card(self):
+        """--card leaves targets on the card until somebody looks at them, --card-each brings them back after every drawing: the same pictures."""
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+            kept, each = self.run_card("--card", a), self.run_card("--card-each", b)
+            self.assertEqual(kept[0], each[0])
+            for n in range(5):
+                self.assertTrue((pathlib.Path(a) / f"{n}.ppm").read_bytes() == (pathlib.Path(b) / f"{n}.ppm").read_bytes(), f"picture {n}")
+
+    def test_each_drawing(self):
+        with tempfile.TemporaryDirectory() as t:
+            (drawings, _, pixels, one, more, depth), said = self.run_card("--card-check", t)
+            self.assertEqual(drawings, 77)
+            self.assertGreater(pixels, 5_000_000)
+            # where a program decides ("if", "discard") a pixel on the line may go either way: that is all of the 35 seen
+            self.assertLess(one, 60000, said)  # (NVIDIA's 33,763: halves again)
+            self.assertLess(more, 100, said)
+            self.assertEqual(depth, 0, said)
 
 
 if __name__ == "__main__":
