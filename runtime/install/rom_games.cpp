@@ -15,6 +15,7 @@
 #include <fstream>
 #include <iterator>
 #include <sstream>
+#include "snes/snes_cartridge.h"
 
 namespace fs = std::filesystem;
 
@@ -69,6 +70,25 @@ bool IsNes(const uint8_t* rom, size_t size, std::string& title)
     const size_t trainer = rom[6] & 4 ? 512 : 0, high = two ? rom[9] & 15 : 0;
     return high == 15 || size >= 16 + trainer + (high << 8 | rom[4]) * 0x4000;
 }
+
+// ---- SNES: there is no mark; runtime/snes/snes_cartridge.c judges how much a file looks like one. A cartridge with an extra
+// chip that the console here doesn't have yet isn't taken: it could never be played.
+#ifndef __ANDROID__
+bool IsSnes(const uint8_t* rom, size_t size, std::string& title)
+{
+    SnesCartridge cart;
+    title.clear();
+    if (!snes_cartridge_read(rom, size, &cart) || !snes_cartridge_known(&cart)) return false;
+    title = cart.title;
+    return true;
+}
+const char* SnesInstead(const uint8_t* rom, size_t size)
+{
+    SnesCartridge cart;
+    return snes_cartridge_read(rom, size, &cart) && !snes_cartridge_known(&cart)
+               ? "one whose cartridge has an extra chip that RecompArch doesn't know yet" : nullptr;
+}
+#endif
 
 // ---- Genesis / Mega Drive: the console's name at 0x100 (a few files have a space before it), which
 // later consoles look for before they start a game. The 32X and the Pico write their own there; the
@@ -165,6 +185,7 @@ constexpr RomConsole kConsoles[] = {
     // (its settings are in [advance]: [GBA] is the GameCube link's section)
     { "gba", "Game Boy Advance", "core_gba", "advance", "GBA", ".gba", 1, { 0.42f, 0.36f, 0.72f }, IsAdvance, false },
     { "nes", "NES", "core_nes", "nes", "NES", ".nes", 2, { 0.75f, 0.25f, 0.25f }, IsNes, false },
+    { "snes", "SNES", "core_snes", "snes", "SNES", ".sfc .smc", 2, { 0.55f, 0.45f, 0.75f }, IsSnes, false, nullptr, SnesInstead },
     { "md", "Genesis", "core_md", "md", "MD", ".md .gen .bin", 2, { 0.35f, 0.45f, 0.80f }, IsGenesis, false, GenesisStart, GenesisInstead },
     // (unfinished: hidden in the hub until it plays a game's disc; coordinator's decision on #144, point 5)
     { "ps1", "PlayStation", "core_ps1", "ps1", "PSX", ".psexe .ps-exe", 2, { 0.45f, 0.55f, 0.75f }, IsPlayStation, true },

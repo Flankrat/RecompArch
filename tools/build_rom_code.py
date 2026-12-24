@@ -55,6 +55,16 @@ def nes(rom, out_dir, missed):
     return files
 
 
+def snes(rom, out_dir, missed):
+    from snes import library
+    try:
+        files, found = library.library(rom, 'game', out_dir, missed)
+    except ValueError as e:
+        raise OSError(str(e))
+    print(found, flush=True)
+    return files
+
+
 def genesis(rom, out_dir, missed):
     sys.path.insert(0, os.path.join(TOOLS, 'genesis'))
     import md_recomp
@@ -129,6 +139,17 @@ CORES = {
                   *(f'tools/nes/{n}.py' for n in ('nes_file', 'cartridge', 'recompile')),
                   *(f'runtime/m6502/m6502_{n}.h' for n in ('state', 'ops', 'blocks')),
                   *(f'runtime/retro_mesen/nes_{n}.h' for n in ('code', 'game', 'library'))),
+    },
+    'core_snes': {
+        'recompile': snes,
+        'header': 'retro_mesen/snes_game.h',
+        'export': 'const SnesGame* recomp_snes_game(uint32_t abi, const SnesCodeBus* bus) { return snes_game(abi, bus); }',
+        'declare': 'const SnesGame* snes_game(uint32_t abi, const SnesCodeBus* bus);',
+        'files': (*(f'tools/cpu8/{n}.py' for n in ('blocks', 'text')), *(f'tools/w65816/{n}.py' for n in ('isa', 'flow', 'semantics', 'emit_blocks')),
+                  *(f'tools/spc700/{n}.py' for n in ('isa', 'flow', 'semantics', 'emit_blocks')),
+                  *(f'tools/snes/{n}.py' for n in ('cartridge', 'recompile', 'library')),
+                  *(f'runtime/w65816/w65816_{n}.h' for n in ('state', 'ops', 'blocks')),
+                  *(f'runtime/retro_mesen/snes_{n}.h' for n in ('game', 'library'))),
     },
     'core_md': {
         'recompile': genesis,

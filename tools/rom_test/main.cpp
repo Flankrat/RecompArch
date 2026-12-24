@@ -154,9 +154,10 @@ int main()
     unsetenv("RECOMP_UNFINISHED_CONSOLES");
 #endif
     CHECK(!PlayStationShown() && !Rom_IsFile("Star Catcher (World).psexe") && Rom_IsFile("Sky Quest.gb"));
+    CHECK(Shown("snes") && Rom_IsFile("Own Game (World).sfc") && Rom_IsFile("Own Game (World).SMC"));
     CHECK(Shown("nes") && Rom_IsFile("Own Game (World).nes"));
     CHECK(Shown("gba") && Rom_IsFile("Own Game (World).gba"));
-    CHECK(Rom_Endings() == WithLibraries({ "gb", "gbc", "gba", "nes", "md", "gen", "bin" }, false));   // (what the file dialogs offer)
+    CHECK(Rom_Endings() == WithLibraries({ "gb", "gbc", "gba", "nes", "sfc", "smc", "md", "gen", "bin" }, false));   // (what the file dialogs offer)
     CHECK(!Rom_IsFile("Star Catcher (World).nds"));   // (the DS is unfinished too: nothing can be touched in the hub yet)
 #ifdef _WIN32
     _putenv_s("RECOMP_UNFINISHED_CONSOLES", "1");
@@ -164,8 +165,9 @@ int main()
     setenv("RECOMP_UNFINISHED_CONSOLES", "1", 1);
 #endif
     CHECK(PlayStationShown() && Rom_IsFile("Star Catcher (World).psexe") && Rom_IsFile("Star Catcher (World).nds"));
+    CHECK(Shown("snes") && Rom_IsFile("Own Game (World).sfc") && Rom_IsFile("Own Game (World).SMC"));
     CHECK(Shown("nes") && Rom_IsFile("Own Game (World).nes"));
-    CHECK(Rom_Endings() == WithLibraries({ "gb", "gbc", "gba", "nes", "md", "gen", "bin", "psexe", "ps-exe", "nds" }, true));
+    CHECK(Rom_Endings() == WithLibraries({ "gb", "gbc", "gba", "nes", "sfc", "smc", "md", "gen", "bin", "psexe", "ps-exe", "nds" }, true));
     EveryConsole();
     fs::remove_all(hub, ec);
     fs::create_directories(hub / "files", ec);
@@ -222,6 +224,21 @@ int main()
     CHECK(rom.id.size() == 11 && rom.id.compare(0, 3, "NES") == 0 && Rom_IsId(rom.id));
     nes.resize(0x8000);
     CHECK(!Rom_Read(Put(hub / "files" / "cut.nes", nes), rom, error) && error.find("NES game") != std::string::npos);
+
+    // ---- the SNES: no mark, only a header at one of three places; with and without a copier's 512 bytes in front
+    std::vector<uint8_t> snes(0x8000, 0xDB);
+    snes[0] = 0x78;                                      // the program's first instruction, SEI
+    std::memcpy(&snes[0x7FC0], "OWN SNES GAME        \x20\x00\x05\x00\x01\x00\x00\xFF\xFF\x00\x00", 32);
+    snes[0x7FFC] = 0x00, snes[0x7FFD] = 0x80;            // it starts at 8000
+    CHECK(Rom_Read(Put(hub / "files" / "Own Game (World).sfc", snes), rom, error) && rom.title == "Own Game" && !std::strcmp(rom.console->console, "snes"));
+    CHECK(rom.id.size() == 12 && rom.id.compare(0, 4, "SNES") == 0 && Rom_IsId(rom.id) && !std::strcmp(RomConsole_OfId(rom.id)->console, "snes"));
+    std::vector<uint8_t> copied(512, 0);
+    copied.insert(copied.end(), snes.begin(), snes.end());
+    CHECK(Rom_Read(Put(hub / "files" / "copied.smc", copied), rom, error) && !std::strcmp(rom.console->console, "snes"));
+    snes[0x7FD6] = 0x03;                                 // a chip nobody knows here (a DSP)
+    CHECK(!Rom_Read(Put(hub / "files" / "chip.sfc", snes), rom, error) && error.find("extra chip") != std::string::npos);
+    CHECK(!Rom_Read(Put(hub / "files" / "none.sfc", std::vector<uint8_t>(0x8000, 7)), rom, error) && error.find("SNES game") != std::string::npos);
+    CHECK(!Rom_Read(Put(hub / "files" / "empty.sfc", {}), rom, error));
 
     // ---- the Genesis: files with other files' endings, and what has the console's name but is no game
     CHECK(Rom_IsFile(Put(hub / "files" / "Own Game (World).bin", GenesisFile("OWN GAME", "GM 00000000-00"))));

@@ -25,7 +25,7 @@ std::string ConsolesOf(const FamilySettingsTable& t)
 // The consoles whose players use the Xbox controllers' profiles
 std::string XboxPadConsoles()
 {
-    std::string s = "x360 xbox gb gbc gba nes md ps1 nds";
+    std::string s = "x360 xbox gb gbc gba nes snes md ps1 nds";
     for (size_t i = 0; const LibraryConsole* c = LibraryConsole_At(i); i++) s += std::string(" ") + c->rom.console;
     return s;
 }

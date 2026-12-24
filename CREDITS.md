@@ -611,10 +611,10 @@ the flags of INIR and its kin while they repeat (`z80_block_again` in `runtime/z
 [MAME](https://github.com/mamedev/mame)'s `z80.cpp` by Juergen Buchmueller (BSD-3-Clause; its text is in the file). Checked
 with [SingleStepTests/z80](https://github.com/SingleStepTests/z80) (MIT), which isn't part of the repository.
 
-### WDC 65816 and Sony SPC700 (in development, `tools/w65816/`, `runtime/w65816/`, `tools/spc700/`, `runtime/spc700/`)
+### WDC 65816 and Sony SPC700 (`tools/w65816/`, `runtime/w65816/`, `tools/spc700/`, `runtime/spc700/`)
 
-The SNES's main processor and the processor of its sound side, written for RecompArch like the two above; only
-their test programs use them yet. What the 65816 does follows WDC's data sheet. The order of the bus accesses of both was worked out
+The SNES's main processor and the processor of its sound side, written for RecompArch like the two above.
+What the 65816 does follows WDC's data sheet. The order of the bus accesses of both was worked out
 and checked with [SingleStepTests/65816](https://github.com/SingleStepTests/65816) and
 [SingleStepTests/spc700](https://github.com/SingleStepTests/spc700) (MIT), which aren't part of the repository. What the SPC700
 does beyond its manual was found out by the SNES community. One function follows a known description step by step: the
@@ -628,7 +628,7 @@ SNES game files (`runtime/snes/snes_cartridge.c`, `tools/snes/cartridge.py`): ho
 first instruction, the checksum pair and the map byte count. Which instructions are refused or liked comes from bsnes' lists. The code,
 the points and the look at the title are RecompArch's own.
 
-### The SNES as a whole (in development, `runtime/retro_mesen/`)
+### The SNES as a whole (`runtime/retro_mesen/`)
 
 The SNES (`runtime/retro_mesen`) runs on the picture chip, memory transfers, timers and sound chip of
 [MesenCE](https://github.com/nesdev-org/MesenCE) (b21adf2, GPL-3.0-or-later, Copyright (C) 2014-2026 Sour, 2026 contributors), and on its Super FX
@@ -646,6 +646,9 @@ and clock follows MesenCE's `Gsu.cpp` and `Gsu.Instructions.cpp`, against which 
 65816 and SPC700 aren't used, and its two files with data out of the console (the sound chip's table and start-up program) are never downloaded. In their place stand
 `runtime/snes/smooth4.c` and `runtime/snes/snes_boot.c`, written for RecompArch. When the 65816 goes on after WAI follows bsnes and MesenCE. So do the pointers
 of its (d,X) in emulation, and the read its two-cycle instructions make before an interrupt.
+
+The hub plays SNES games through `runtime/retro_mesen/snes_family.cpp` (RecompArch's own, on the family kit of `runtime/retro/`); a package has
+the same licence texts as for the NES below.
 
 ### The NES as a whole (`runtime/retro_mesen/`)
 
