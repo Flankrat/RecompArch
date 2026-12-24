@@ -368,7 +368,7 @@ static bool RA_CodeUse(const saturn::SatLibrary* library)
   e.clear();
  if(!library)
   return true;
- if(library->abi != saturn::kSatCodeAbi)
+ if(library->abi != SATURN_CODE_ABI)
   return false;
  for(auto& e : ra_entry)
   e.assign(0x80000, 0);

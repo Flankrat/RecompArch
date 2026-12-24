@@ -83,6 +83,7 @@ static uint8_t s_pipeBuf[PPC_PIPE_STAGE + 8];
 extern "C" PPCGuestVars g_ppcGuest{ &s_irqPending, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &s_pipeN, s_pipeBuf };
 // what the linked files define but no header declares
 uint32_t VI_GetXFBAddrTop();
+uint32_t VI_GetXFBAddrBottom();
 bool IPC_IsReady();
 void IPC_ClearX1();
 
@@ -990,6 +991,15 @@ static void TestVi()
     VI_Write16(0x1C, 0x9000);
     CHECK(!(VI_Read16(0x1C) & 0x1000));
     CHECK(VI_GetXFBAddrTop() == 0x0100);
+    // the bottom field's address follows the top's POFF, whatever its own bit says: Brawl's
+    // registers (POFF in the top one only) are 10000800 for both fields
+    VIWrite32(0x1C, 0x10800040);
+    VIWrite32(0x24, 0x00800040);
+    CHECK(VI_GetXFBAddrTop() == 0x10000800);
+    CHECK(VI_GetXFBAddrBottom() == 0x10000800);
+    VIWrite32(0x1C, 0x00002000);
+    VIWrite32(0x24, 0x10002000);
+    CHECK(VI_GetXFBAddrBottom() == 0x2000);
     // each CLRPOFF bit alone clears it: bit 13, then bit 14 (written with POFF itself set)
     VI_Write16(0x1C, 0x3000);
     CHECK(!(VI_Read16(0x1C) & 0x1000));
