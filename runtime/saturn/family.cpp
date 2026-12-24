@@ -3,6 +3,7 @@
 // pictures and sound and takes pads and settings from it. It plays discs (disc.h) and program files (saturn.h, ReadProgram).
 #include "family/family.h"
 #include "saturn.h"
+#include "saturn_settings.h"
 #include "disc.h"
 #include "sh2_code.h"
 
@@ -66,6 +67,18 @@ namespace saturn_family {
 // 4800, ...). The share is counted from the start, so one line at 600 frames (still the logos) says little about a game
 // played for minutes; doubling keeps a long run's log short. The machine test checks the rule.
 bool ShareDue(uint64_t frames);
+// Whether a file holds a disc image, and not a program. An installed program is called rom.bin (runtime/install/rom_games.h), so
+// the name says nothing about it, and with its symbols an ELF file can be larger than the console's memory: `first`, the
+// file's first four bytes, decides. List files and packed images are known by their endings; plain code as a .bin has nothing that names
+// it, but is never bigger than the two work RAMs.
+bool IsDiscFile(const fs::path& file, uintmax_t size, const std::string& first);
+bool IsDiscFile(const fs::path& file, uintmax_t size, const std::string& first)
+{
+    if (first == "\x7F" "ELF") return false;
+    std::string ext = file.extension().string();
+    for (char& c : ext) if (c >= 'A' && c <= 'Z') c += 32;
+    return ext == ".cue" || ext == ".chd" || ext == ".iso" || ((ext == ".bin" || ext == ".img") && size > (2u << 20) + 0x10000);
+}
 bool ShareDue(uint64_t frames) { return frames >= 600 && frames % 600 == 0 && ((frames / 600) & (frames / 600 - 1)) == 0; }
 } // namespace saturn_family
 
@@ -387,15 +400,6 @@ std::atomic<bool> s_opened{ false }; // Mednafen's state is global: one game at 
 
 int Probe(const RaHost*, const RaGameInfo* game) { return game->console && !std::strcmp(game->console, "saturn") ? 1 : 0; }
 
-// A disc image, or a program file? The list files and packed images by their names; a .bin can be both, and no program is
-// bigger than the console's two work RAMs.
-bool IsDiscFile(const fs::path& file, uintmax_t size)
-{
-    std::string ext = file.extension().string();
-    for (char& c : ext) if (c >= 'A' && c <= 'Z') c += 32;
-    return ext == ".cue" || ext == ".chd" || ext == ".iso" || ((ext == ".bin" || ext == ".img") && size > (2u << 20) + 0x10000);
-}
-
 // The console for this game: what the player set, and for a disc what it asks for. False: `error`.
 bool Configure(RaGame* g, const saturn::DiscStart* disc, saturn::Config& config, std::string& error)
 {
@@ -451,7 +455,9 @@ RaGame* Open(const RaHost* host, const RaGameInfo* game, char* err, size_t err_s
     std::string error;
     std::shared_ptr<saturn::DiscImage> disc;
     saturn::DiscStart start;
-    if (IsDiscFile(file, size))
+    std::string first(4, '\0');
+    std::ifstream(file, std::ios::binary).read(first.data(), 4);
+    if (saturn_family::IsDiscFile(file, size, first))
     {
         disc = saturn::OpenDiscFile(file, error);
         if (!disc || !saturn::ReadDiscStart(*disc, start, error)) return fail(error);
@@ -493,12 +499,13 @@ RaGame* Open(const RaHost* host, const RaGameInfo* game, char* err, size_t err_s
             return fail(e.what());
         }
     }
-    if (game->game_code_lib && *game->game_code_lib)
+    if (Setting(host, "saturn.compiled") == "0") Say(g.get(), RA_LOG_INFO, "compiled code: switched off in the settings");
+    else if (game->game_code_lib && *game->game_code_lib)
     {
         std::string why;
         const saturn::SatLibrary* code = LoadCode(game->game_code_lib, why);
         g->compiled = code && saturn::UseCode(code);
-        if (code && !g->compiled) why = "it was built for another version of RecompArch";
+        if (code && !g->compiled) why = "it was built for another version of RecompArch. Build it again";
         if (!g->compiled) Say(g.get(), RA_LOG_WARN, ("the game's compiled code can't be used, it runs interpreted: " + why).c_str());
     }
     return g.release();
@@ -563,16 +570,6 @@ int Stop(RaGame* g)
     return g->changed.wait_for(l, std::chrono::seconds(5), [&] { return g->ended; }) ? RA_OK : RA_ERR_FAILED;
 }
 
-const RaSetting kSettings[] = {
-    { "region", "Region", "Where the console was sold. Automatic: one the disc names. Many games choose their language by it, and some only run on their own.",
-      "system", RA_SETTING_CHOICE, "auto", "auto=Automatic|U=North America|J=Japan|E=Europe|K=Korea|B=South America|T=Asia|A=Asia (50 Hz)|L=South America (50 Hz)", 0, 0, 0 },
-    { "television", "Television", "60 pictures a second (Japan, America) or 50 (Europe). Automatic: as in the console's region. Some games only play right on one.",
-      "system", RA_SETTING_CHOICE, "auto", "auto=Automatic|60=60 Hz|50=50 Hz", 0, 0, 0 },
-    { "cartridge", "Cartridge", "What sits in the cartridge slot. Games known to need a memory cartridge get it by themselves.", "system", RA_SETTING_CHOICE,
-      "0", "0=Saves|1=1 MB memory|4=4 MB memory", 0, 0, 0 },
-    { "full_cache", "Exact processor cache", "Slower. A few games need it to work.", "system", RA_SETTING_BOOL, "0", nullptr, 0, 0, 0 },
-};
-
 } // namespace
 
 extern "C" RA_FAMILY_EXPORT const RaFamily* ra_family_get(uint32_t host_abi)
@@ -583,8 +580,8 @@ extern "C" RA_FAMILY_EXPORT const RaFamily* ra_family_get(uint32_t host_abi)
         f.abi = RA_FAMILY_ABI;
         f.id = "saturn";
         f.name = "Sega Saturn";
-        f.settings = kSettings;
-        f.setting_count = uint32_t(std::size(kSettings));
+        f.settings = kRaSaturnSettings;
+        f.setting_count = uint32_t(RA_SATURN_SETTING_COUNT);
         f.probe = Probe;
         f.open = Open;
         f.start = Start;
