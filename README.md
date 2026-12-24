@@ -50,8 +50,7 @@ These are in the hub and can be played:
 | Nintendo DS | New and experimental, tested mostly with homebrew. Any `.nds` file that isn't encrypted, no recipe needed. The mouse is the finger on the lower screen. | Windows, Linux |
 | PlayStation | New and experimental, and programs only so far: homebrew in `.psexe` or `.ps-exe` files, no recipe needed. Discs can't be installed yet. | Windows, Linux |
 
-Others are still in progress, and the hub doesn't offer them yet. Those that are in the program already
-are marked "hidden until finished" in the [table of cores](#one-core-per-console-family) further down.
+Other consoles are still being worked on. The hub doesn't show them, and their games can't be installed.
 
 ## Platforms
 

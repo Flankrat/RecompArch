@@ -21,7 +21,7 @@ copies. When it does so depends on the console:
 * **GameCube and Wii:** right before the game first changes its saves in a session.
 * **Game Boy, Game Boy Advance, NES, SNES, Genesis, Virtual Boy and PlayStation:** the same, but each copy
   is a single file. See below.
-* **Xbox and Xbox 360:** when you start the game, if its saves have changed since the newest copy.
+* **Xbox, Xbox 360 and Nintendo DS:** when you start the game, if its saves have changed since the newest copy.
 
 To go back to one:
 

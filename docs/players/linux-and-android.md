@@ -9,6 +9,8 @@ The other guides apply here too. This page has only what is different.
 | GameCube, Wii | yes | yes | yes, experimental |
 | Xbox 360 | yes | yes | early; may be slow on today's phones |
 | Xbox | yes | not yet | not yet |
+| Game Boy, Game Boy Color, Game Boy Advance, NES, SNES, Genesis, Virtual Boy, Nintendo DS | yes, experimental | yes, experimental | not yet |
+| PlayStation | homebrew programs only, experimental | homebrew programs only, experimental | not yet |
 
 "Yes" means that the console works, not that every game does.
 

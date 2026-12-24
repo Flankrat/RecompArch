@@ -23,8 +23,8 @@ For people who want to play, not program. Start at the top if you have never use
 * [SNES](consoles/snes.md)
 * [Genesis / Mega Drive](consoles/genesis.md)
 * [Virtual Boy](consoles/virtual-boy.md)
-* [PlayStation](consoles/playstation.md)
-* [Wii U](consoles/wii-u.md)
+* [Nintendo DS](consoles/nintendo-ds.md)
+* [PlayStation](consoles/playstation.md) (homebrew programs, no discs)
 
 ## Words used in these guides
 

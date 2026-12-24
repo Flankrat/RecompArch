@@ -6,11 +6,11 @@
 | **Your game as** | A homebrew program as one file, `.psexe` or `.ps-exe` |
 | **Key or system file** | None, no BIOS either |
 | **Building** | Usually under a minute, once |
-| **New games** | Homebrew can be tried. Discs can't be installed yet |
+| **New games** | Any homebrew program can be tried. Disc games don't work yet |
 
-**Bought games don't work yet**, because RecompArch can't install a PlayStation disc. If you pick one, it
-tells you so. What works today is homebrew: programs people wrote for the console themselves. If one does
-something odd, please [send a report](../problems.md).
+**Disc games don't work yet**: RecompArch can't install a PlayStation disc. If you pick one, it tells you so.
+What works is homebrew: programs people wrote for the console themselves. This console is new in RecompArch
+and still experimental. If a program does something odd, please [send a report](../problems.md).
 
 **Controls.** Up to two players, with PC controllers in ports 1 and 2. The four buttons lie where
 they do on the console.
@@ -25,8 +25,9 @@ they do on the console.
 
 To change buttons, use **Options > Controllers...**, under **Xbox Controllers**.
 
-**Saves.** The first memory card is one `.sav` file in the game's save folder (**Game > Open save
-folder**). Every program has a card of its own. The second slot is empty.
+**Saves.** The memory card is one `.sav` file in the game's save folder (**Game > Open save folder**).
+Every program has a card of its own. The second slot is empty at first. To put a card in, turn on
+**Memory card in slot 2** and start the program again. Both cards are kept in the same file.
 
 **Good to know**
 
