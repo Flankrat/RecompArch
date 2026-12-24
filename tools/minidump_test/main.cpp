@@ -15,7 +15,6 @@
 #include "../test_harness/test_harness.h"
 
 #include <atomic>
-#include <chrono>
 #include <cstring>
 #ifdef _WIN32
 #include <windows.h>
@@ -353,36 +352,6 @@ static void TextFiles()
     CHECK(!Text_MakePrivateFile(root / "none.log", max, why) && !why.empty());
 }
 
-// Every installed game's name at once: found in one walk, whatever their number; and a time limit
-static void ManyNames()
-{
-    PrivateNames who = Names();
-    const auto wide = [](const std::string& t) { return std::u16string(t.begin(), t.end()); };
-    for (int i = 0; i < 1200; i++) who.names.push_back(wide("Quimbert Hack " + std::to_string(1000 + i)));
-    Bytes d = Dump(u"C:\\x\\a.exe", "a.pdb", u"b.dll", {});
-    const size_t end = d.size();
-    d.resize(end + (4u << 20));
-    for (size_t i = end; i < d.size(); i++) d[i] = (uint8_t)("Quim hack\0E\\ 1"[(i * 7 + i / 911) % 15]);   // (looks like the names, everywhere)
-    const auto put = [&](size_t at, const auto& text) { std::memcpy(d.data() + at, text.data(), text.size() * sizeof(text[0])); };
-    for (int i = 0; i < 1200; i++)
-    {
-        put(end + 3000 * i, "|QUIMBERT hack " + std::to_string(1000 + i) + "|");
-        put(end + 3000 * i + 1501, wide("|Quimbert Hack " + std::to_string(1000 + i) + "|"));
-    }
-    std::string why;
-    Bytes stopped = d;
-    const std::atomic<bool> stop{ true };
-    CHECK(!Minidump_MakePrivate(stopped, who, why, &stop) && why == "it took too long");
-    const auto began = std::chrono::steady_clock::now();
-    CHECK(Minidump_MakePrivate(d, who, why));
-    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
-    std::printf("1200 names in a dump of %zu KB: %.2f s\n", d.size() / 1024, seconds);
-    CHECK(seconds < 10);   // (0.3 s; one walk for each name: minutes)
-    size_t left = 0;
-    for (int i = 0; i < 1200; i++) left += d[end + 3000 * i + 1] != '~' || d[end + 3000 * i + 1501 + 2] != '~' || d[end + 3000 * i] != '|';
-    CHECK(left == 0);
-}
-
 static void Refused()
 {
     std::string why;
@@ -392,6 +361,10 @@ static void Refused()
     };
     const Bytes good = Dump(u"C:\\x\\a.exe", "a.pdb", u"b.dll", {});
     CHECK(!refused(good));
+    // out of time (another thread says so): refused as well
+    const std::atomic<bool> stop{ true };
+    Bytes late = good;
+    CHECK(!Minidump_MakePrivate(late, Names(), why, &stop) && why == "it took too long");
     CHECK(refused({}));
     CHECK(refused(Bytes(4000, 0)));
     Bytes d = good;
@@ -593,7 +566,6 @@ int main(int argc, char** argv)
     FileLists();
     Texts();
     Refused();
-    ManyNames();
     TextFiles();
 #ifdef _WIN32
     RealDump();

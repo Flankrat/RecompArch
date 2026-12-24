@@ -2,11 +2,11 @@
 // Crash reports (crash_report.h): a folder per abnormal end with what helps to find out why.
 #include "crash_report.h"
 #include "app_info.h"
+#include "consoles.h"
 #include "game.h"
 #include "game_folder.h"
 #include "log.h"
 #include "minidump_private.h"
-#include "report_names.h"
 #include "version.h"
 #include "cpu/cpu.h"
 #include "cpu/game_build.h"
@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -74,13 +75,11 @@ static std::string Now(const char* fmt)
 }
 
 // The player's folder in paths becomes "~", the names of the account and the computer "<user>", so a report can
-// be shared (minidump_private.h, the same rules as for a minidump). ReportSend_Send does it once more. Before that
-// the names the player gave game files go (report_names.h), which can hold those names inside a longer word.
-static std::vector<ReportRom> s_roms;   // the installed ones, read anew for each report (NewReportDir)
+// be shared (minidump_private.h, the same rules as for a minidump). ReportSend_Send does it once more.
 static std::string Private(const std::string& s)
 {
     static const PrivateNames names = PrivateNames_Here();
-    return Text_MakePrivate(ReportNames_Hide(s, s_roms), names);
+    return Text_MakePrivate(s, names);
 }
 
 static std::string ReadFile(const fs::path& p)
@@ -198,7 +197,6 @@ static std::string ReportText(const char* kind, const std::string& what, const s
 
 static fs::path NewReportDir(const char* kind)
 {
-    s_roms = ReportNames_Installed(s_userDir);
     fs::path dir = s_userDir / "crash_reports" / std::format("{}_{}_{}", AppInfo::kName, Now("%Y-%m-%d_%H-%M-%S"), kind);
     std::error_code ec;
     for (int i = 2; fs::exists(dir, ec); i++)   // two in the same second
@@ -377,13 +375,16 @@ void CrashReport_SessionStart(const fs::path& userDir)
     WriteMarker();
 }
 
-// "Super Mario Sunshine (GMSE01 USA, recipe xgmse)"; a cartridge game, whose title is the player's file name:
-// "Game Boy game (GB758D6336)"
+// The title as the library shows it, the console and the ID: "Super Mario Sunshine, GameCube (GMSE01 USA, recipe
+// xgmse)"; a cartridge game, which has no recipe: "Tetris, Game Boy (GB758D6336 World)". (report_send.cpp GameIdOf
+// reads the ID after the last bracket.)
 static std::string GameLine(const GameRelease& release)
 {
-    if (const std::string rom = ReportNames_Game(release.gameId); !rom.empty()) return rom;
-    return std::format("{} ({}{}{}, recipe {})", release.gameInfo ? release.gameInfo->title : "?", release.gameId, *release.name ? " " : "",
-                       release.name, release.gameInfo ? release.gameInfo->id : "?");
+    const std::string id = release.gameId, recipe = release.gameInfo ? release.gameInfo->id : "?";
+    const std::string console = release.gameInfo && release.gameInfo->console ? Console_Name(release.gameInfo->console) : "";
+    const bool own = std::ranges::equal(id, recipe, {}, [](unsigned char c) { return std::tolower(c); });   // (its ID in small letters)
+    return std::format("{}{}{} ({}{}{}{})", release.gameInfo ? release.gameInfo->title : "?", console.empty() ? "" : ", ", console, id,
+                       *release.name ? " " : "", release.name, own ? "" : ", recipe " + recipe);
 }
 
 void CrashReport_SetGameName(const GameRelease& release)
@@ -520,13 +521,9 @@ static void WriteReport(const fs::path& dir, const char* kind, const std::string
 
 bool CrashReport_CleanDump(const fs::path& file, const std::atomic<bool>& stop)
 {
-    PrivateNames names = PrivateNames_Here();
-    for (const ReportRom& r : s_roms)
-        for (const std::string& name : { r.title, r.folder })   // (shorter ones could be anything in there)
-            if (name.size() >= 6) names.names.push_back(fs::path(std::u8string(name.begin(), name.end())).u16string());
     // (sending takes the account's and the computer's names out once more: report_send.cpp)
     std::string why;
-    if (Minidump_MakePrivateFile(file, names, why, &stop)) return true;
+    if (Minidump_MakePrivateFile(file, PrivateNames_Here(), why, &stop)) return true;
     LOG_WARN("crash report: no minidump, the names couldn't be taken out of it ({})", why);
     return false;
 }

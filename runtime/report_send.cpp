@@ -101,7 +101,7 @@ std::string Dsn()
     return RECOMP_SENTRY_DSN;
 }
 
-// The game ID inside report.txt's "Game: Title (GGTE01 USA, recipe xggte)" or "Title (GB758D6336)"
+// The game ID inside report.txt's "Game: Title (GGTE01 USA, recipe xggte)" or "Title, Game Boy (GB758D6336 World)"
 std::string GameIdOf(const std::string& game)
 {
     size_t open = game.rfind('(');

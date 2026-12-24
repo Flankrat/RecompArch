@@ -326,13 +326,6 @@ std::string Rom_RegionOf(const fs::path& file)
     return info.region;
 }
 
-std::string Rom_TitleOf(const fs::path& file)
-{
-    RomInfo info;
-    FromFileName(file, info);
-    return info.title;
-}
-
 bool Rom_IsId(const std::string& id) { return RomConsole_OfId(id) != nullptr; }
 
 const RomConsole* RomConsole_OfId(const std::string& id)

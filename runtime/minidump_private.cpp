@@ -2,13 +2,10 @@
 #include "minidump_private.h"
 
 #include <algorithm>
-#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iterator>
-#include <type_traits>
-#include <unordered_map>
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -163,40 +160,19 @@ template <class C> void HideFolder(std::vector<uint8_t>& d, const std::basic_str
         }
 }
 
-// The names: each as a part of a path (next to a separator), or alone when it is long enough to be no accident.
-// One walk over the dump finds them all, however many there are (every installed game's can be among them): at each
-// byte only the names with the two characters there are compared. Then they are hidden in the order of `names`
-template <class C> void HideNames(std::vector<uint8_t>& d, const std::vector<std::basic_string<C>>& names, const std::atomic<bool>* stop)
+// A name: as a part of a path (next to a separator), or alone when it is long enough to be no accident
+template <class C> void HideName(std::vector<uint8_t>& d, const std::basic_string<C>& name)
 {
-    std::unordered_map<uint32_t, std::vector<uint32_t>> byStart;   // the first two characters, in capitals: the names
-    const auto key = [](C a, C b) { return (uint32_t)(char16_t)Upper(a) << 16 | (uint16_t)(char16_t)Upper(b); };
-    for (uint32_t i = 0; i < names.size(); i++)
-        if (names[i].size() * sizeof(C) >= 3) byStart[key(names[i][0], names[i][1])].push_back(i);   // (shorter ones are never hidden)
-    std::vector<uint8_t> first((size_t)1 << (8 * sizeof(C)));      // whether a name starts with this character
-    for (size_t c = 0; c < first.size(); c++)
-        for (const auto& [k, unused] : byStart) first[c] |= (k >> 16) == (uint16_t)(char16_t)Upper((C)c);
-    struct Hit { size_t at; uint32_t name; };
-    std::vector<Hit> hits;
-    for (size_t at = 0; at + 2 * sizeof(C) <= d.size(); at++)
+    const size_t bytes = name.size() * sizeof(C);
+    const bool alone = sizeof(C) == 2 ? name.size() >= 4 : name.size() >= 6;
+    for (size_t at = 0; at + bytes <= d.size(); at++)
     {
-        if (stop && at % 65536 == 0 && *stop) return;
-        const C c = At<C>(d, at);
-        if (!first[(std::make_unsigned_t<std::conditional_t<sizeof(C) == 1, char, uint16_t>>)c]) continue;
-        const auto found = byStart.find(key(c, At<C>(d, at + sizeof(C))));
-        if (found == byStart.end()) continue;
-        for (const uint32_t i : found->second)
-            if (MatchAt(d, at, names[i])) hits.push_back({ at, i });
-    }
-    std::stable_sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) { return a.name < b.name; });
-    for (const Hit& hit : hits)
-    {
-        const std::basic_string<C>& name = names[hit.name];
-        const size_t at = hit.at, n = MatchAt(d, at, name);   // (0: a longer name's, hidden by now)
+        const size_t n = MatchAt(d, at, name);
         if (!n) continue;
         const bool hasLeft = at >= sizeof(C), hasRight = at + (n + 1) * sizeof(C) <= d.size();
         const C left = hasLeft ? At<C>(d, at - sizeof(C)) : C(0), right = hasRight ? At<C>(d, at + n * sizeof(C)) : C(0);
-        const bool alone = sizeof(C) == 2 ? name.size() >= 4 : name.size() >= 6;
-        if (!IsWord(left) && !IsWord(right) && (IsSep(left) || IsSep(right) || alone)) Hide<C>(d, at, n);
+        const bool inPath = (IsSep(left) || IsSep(right)) && bytes >= 3;
+        if (!IsWord(left) && !IsWord(right) && (inPath || alone)) Hide<C>(d, at, n);
     }
 }
 
@@ -500,6 +476,24 @@ std::string Text_MakePrivate(const std::string& text, const PrivateNames& names)
             out.append(text, at, n).append(kUser);
             used = n + name;
         }
+        // a game's folder (games/<title without spaces>/): a name in it counts inside a longer word as well,
+        // since the title it is made of may have it as a word of its own
+        if (!used && t.Sep(at))
+            if (const size_t n = t.Match(at, "\\games\\"), folder = n ? t.NameLength(at + n) : 0; folder)
+            {
+                out.append(text, at, n);
+                for (size_t in = at + n; in < at + n + folder;)
+                {
+                    size_t hidden = 0;
+                    for (const Name& p : people)
+                        if (!hidden && p.name.size() >= 4) hidden = t.Match(in, p.name);
+                    if (hidden > at + n + folder - in) hidden = 0;
+                    if (hidden) out.append(kUser);
+                    else out += text[in];
+                    in += hidden ? hidden : 1;
+                }
+                used = n + folder;
+            }
         // a work OneDrive's folder: "OneDrive - Contoso Ltd", the organisation's name, up to the next separator
         if (!used && t.Sep(at))
             if (const size_t n = t.Match(at, "\\onedrive - "))
@@ -538,21 +532,22 @@ bool Minidump_MakePrivate(std::vector<uint8_t>& dump, const PrivateNames& names,
     // folders first: they hold the names, and a whole path tells more surely than a name
     for (const std::u16string& f : names.folders)
     {
-        if (f.size() < 4) continue;
+        if (f.size() < 4 || (stop && *stop)) continue;
         HideFolder<char16_t>(dump, f);
         for (const std::string& n : AnyCase(f)) HideFolder<char>(dump, n);
     }
     // then the player's names, before anybody's folder: in the 8-bit code pages of Japanese and Chinese Windows
     // (932, 936, 950) the second byte of a letter can be 0x5C, a backslash. Hiding anybody's folder first would
     // stop at it and blank half the name, and the name would no longer be found to hide its rest
-    HideNames<char16_t>(dump, names.names, stop);
-    std::vector<std::string> narrow;
     for (const std::u16string& s : names.names)
-        for (std::string& n : AnyCase(s)) narrow.push_back(std::move(n));
-    HideNames<char>(dump, narrow, stop);
-    if (!stop || !*stop) HideAnyUser<char16_t>(dump);
-    if (!stop || !*stop) HideAnyUser<char>(dump);
+    {
+        if (s.empty() || (stop && *stop)) continue;
+        HideName<char16_t>(dump, s);
+        for (const std::string& n : AnyCase(s)) HideName<char>(dump, n);
+    }
     if (stop && *stop) return error = "it took too long", false;
+    HideAnyUser<char16_t>(dump);
+    HideAnyUser<char>(dump);
     return true;
 }
 

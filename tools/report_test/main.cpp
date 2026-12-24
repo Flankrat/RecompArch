@@ -256,7 +256,7 @@ int main()
     CHECK(event.find("\"game_id\":\"GTST01\"") != std::string::npos);
 
     // a cartridge's ID is longer than a disc's and goes along whole; the launcher's own reports keep their group
-    for (const auto& [name, game, id] : { std::array<std::string, 3>{ "crash_3", "Made (Up) Game (GB758D6336)", "GB758D6336" },
+    for (const auto& [name, game, id] : { std::array<std::string, 3>{ "crash_3", "Made (Up) Game, Game Boy (GB758D6336 World)", "GB758D6336" },
                                           { "crash_4", "Xbox Game (4D530064 USA, recipe xb)", "4D530064" },
                                           { "crash_5", "(none yet: launcher)", "none y" } })
     {

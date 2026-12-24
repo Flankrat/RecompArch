@@ -51,8 +51,7 @@ static std::string PlainGameId(const char* id)
 // Rom_Endings: a hidden one's files aren't offered). (Linux's file dialog has its own list:
 // platform/linux/ui.cpp)
 static const std::wstring kInstallImageFilterText = [] {
-    std::wstring s = L"default.xex;default.xbe;*" + std::wstring(kPickedImageEnding, kPickedImageEnding + std::strlen(kPickedImageEnding));
-    for (const std::string e : kDiscImageEndings) s += L";*" + std::wstring(e.begin(), e.end());
+    std::wstring s = L"*.iso;*.gcm;*.rvz;*.wia;*.wbfs;*.ciso;*.gcz;*.nfs;*.tgc;*.xiso;default.xex;default.xbe";
     for (const std::string& e : Rom_Endings()) s += L";*." + std::wstring(e.begin(), e.end());   // (the endings are plain letters)
     return s;
 }();

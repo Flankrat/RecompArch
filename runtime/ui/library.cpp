@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The hub's game folders, scanned in the background (library.h).
 #include "library.h"
-#include "../install/game_file.h"
 #include "../install/install.h"
 #include "../install/rom_games.h"
 #include "game_art.h"
@@ -61,7 +60,8 @@ bool IsGameFile(const fs::path& p)
 {
     std::string ext = ToUtf8(p.extension());
     std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return (char)std::tolower(c); });
-    for (const char* e : kDiscImageEndings)
+    static const char* const kExts[] = { ".iso", ".rvz", ".wia", ".wbfs", ".ciso", ".gcz", ".nfs", ".xiso", ".gcm" };
+    for (const char* e : kExts)
         if (ext == e) return true;
     if (Rom_IsFile(p)) return true;   // (a small console's game)
     std::string name = ToUtf8(p.filename());

@@ -42,11 +42,9 @@ void CrashReport_SessionStart(const std::filesystem::path& userDir);
 void CrashReport_SetUserDir(const std::filesystem::path& userDir);
 // This run's log, when it isn't the usual one next to the program (--log): reports copy it.
 void CrashReport_SetLogPath(const std::filesystem::path& path);
-// Only which game it is, by its title (a cartridge game: its console, report_names.h) and ID: known before its console opens it, so a crash in
+// Only which game it is, by its title and ID: known before its console opens it, so a crash in
 // there names it, and all that a report has about a game whose console doesn't call SetGame.
 void CrashReport_SetGameName(const GameRelease& release);
-// (Every text of a report, the copied logs and settings too, has the ID in place of such a game's title and
-// folder, which are the player's file name.)
 // The game being played, for the reports (after Region_Select): its name as above, where it is
 // installed, its settings and its build's notes.
 void CrashReport_SetGame(const GameRelease& release, const std::string& dataDir);
@@ -77,7 +75,7 @@ void CrashReport_TakeState(const std::string& state);
 bool CrashReport_Closing();
 // Makes the report's folder with report.txt and stack.txt (the frames: CrashReport_SetHostFrames)
 std::filesystem::path CrashReport_Begin(const char* kind, const std::string& what, const CrashReportOutside& about);
-// Takes the player's names out of a minidump, the installed cartridge games' among them; false: it must not be
+// Takes the player's names out of a minidump (minidump_private.h); false: it must not be
 // kept (it can't be cleaned, or stop became true: it took too long). After CrashReport_Begin
 bool CrashReport_CleanDump(const std::filesystem::path& file, const std::atomic<bool>& stop);
 // All of it: report.txt again, the logs and settings; dumped: minidump.dmp is there

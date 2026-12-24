@@ -1937,7 +1937,7 @@ endif()
 # recomparch_crash_test (Windows only): a program that crashes leaves its report, whatever it held at that
 # moment, written by the process that watches it (runtime/platform/win32/crash_watch.h); starts itself
 if(WIN32)
-    add_executable(recomparch_crash_test tools/crash_test/main.cpp runtime/crash_report.cpp runtime/report_names.cpp runtime/minidump_private.cpp runtime/app_rename.cpp
+    add_executable(recomparch_crash_test tools/crash_test/main.cpp runtime/crash_report.cpp runtime/consoles.cpp runtime/minidump_private.cpp runtime/app_rename.cpp
                                          runtime/platform/win32/crash.cpp runtime/platform/win32/crash_watch.cpp runtime/platform/win32/host_info.cpp
                                          runtime/platform/win32/platform.cpp runtime/platform/win32/stack_reserve.cpp)
     target_include_directories(recomparch_crash_test PRIVATE runtime ${CMAKE_BINARY_DIR}/game)   # (app_info.h)
@@ -2117,9 +2117,9 @@ if(WIN32 OR LINUX OR ANDROID)
 endif()
 
 # recomparch_crash_report_test: the texts of a crash report as the program writes them (runtime/crash_report.cpp):
-# which game, and no name the player gave a game file or is called by
+# which game, and nowhere the name of the player's account
 if(WIN32 OR LINUX)
-    add_executable(recomparch_crash_report_test tools/crash_report_test/main.cpp runtime/crash_report.cpp runtime/report_names.cpp
+    add_executable(recomparch_crash_report_test tools/crash_report_test/main.cpp runtime/crash_report.cpp runtime/consoles.cpp
                                                 runtime/minidump_private.cpp)
     target_include_directories(recomparch_crash_report_test PRIVATE runtime ${CMAKE_BINARY_DIR}/game)   # (app_info.h)
     target_link_libraries(recomparch_crash_report_test PRIVATE recomp_installer)

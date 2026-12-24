@@ -23,7 +23,7 @@
 #include "family/family_core.h"
 #include "game_folder.h"
 #include "install/local_games.h"
-#include "install/rom_games.h"
+#include "install/library_consoles.h"
 #include "install/verify.h"
 #include "kernel/crash.h"
 #include "kernel/memory.h"
@@ -84,12 +84,7 @@ std::string Install_Fingerprint(const fs::path&) { return {}; }
 bool GameFolder_PerGame() { return false; }
 fs::path GameFolder_Of(const GameInfo&) { return {}; }
 fs::path GameFolder_ConsoleSettings(const char*) { return {}; }
-const RomConsole* RomConsole_At(size_t) { return nullptr; }
-const RomConsole* RomConsole_OfId(const std::string&) { return nullptr; }
-// (one cartridge game is installed: its title and folder are the player's file name)
-static const std::string kFileName = "Quimbert Secret Hack", kFolder = "QuimbertSecretHack";
-bool Rom_ReadInstall(const fs::path&, RomInfo& rom) { return rom.id = "GB758D6336", rom.title = kFileName, true; }
-std::string Rom_TitleOf(const fs::path& file) { return file.stem().string(); }
+const LibraryConsole* LibraryConsole_At(size_t) { return nullptr; }
 
 static int s_checks = 0, s_failed = 0;
 #define CHECK(cond)                                                                   \
@@ -99,16 +94,17 @@ static int s_checks = 0, s_failed = 0;
     } while (0)
 
 // ---------------------------------------------------------------- the crashing program
+static const std::string kWho = "Quimbertina";   // the player's account (main sets it)
 static __declspec(noinline) void Fault()
 {
     // on the stack, which the minidump copies
-    char name[64];
-    wchar_t path[64];
-    strcpy_s(name, kFileName.c_str());
-    swprintf_s(path, L"D:\\games\\%hs\\saves", kFolder.c_str());
-    char* volatile keep = name;
-    wchar_t* volatile keepPath = path;
-    *(volatile int*)(uintptr_t)8 = keep[0] + keepPath[0];
+    char path[64];
+    wchar_t wide[64];
+    snprintf(path, sizeof(path), "C:\\Users\\%s\\Games", kWho.c_str());
+    swprintf_s(wide, L"D:\\x\\%hs\\saves", kWho.c_str());
+    char* volatile keep = path;
+    wchar_t* volatile keepWide = wide;
+    *(volatile int*)(uintptr_t)8 = keep[0] + keepWide[0];
 }
 static __declspec(noinline) int Deeper(volatile char* above)
 {
@@ -200,7 +196,7 @@ static void Look(const fs::path& root, const char* name, int wanted)
 {
     s_case = name;
     const fs::path dir = root / name;
-    fs::create_directories(dir / "games" / kFolder / "game" / "GB758D6336");
+    fs::create_directories(dir);
     std::string error;
     const uint64_t began = GetTickCount64();
     PlatformChild* c = Platform_StartChildPiped(Platform_ExePath(), { name, dir.string() }, dir, error);
@@ -235,11 +231,11 @@ static void Look(const fs::path& root, const char* name, int wanted)
     CHECK(ended || stack.find("recomparch_crash_test.exe+") != std::string::npos);
     CHECK(memory || dump.empty() == (ended || stopped));
     CHECK(dump.empty() || dump.compare(0, 4, "MDMP") == 0);
-    // its place on the stack is there, blanked
+    // the account's name on the stack is blanked
     std::string wide;
-    for (const char c : kFolder) wide += c, wide += '\0';
-    CHECK(dump.find(kFileName) == std::string::npos && dump.find(wide) == std::string::npos);
-    if (s_case == "open") CHECK(dump.find(std::string(kFileName.size(), '~')) != std::string::npos);
+    for (const char c : kWho) wide += c, wide += '\0';
+    CHECK(dump.find(kWho) == std::string::npos && dump.find(wide) == std::string::npos);
+    if (s_case == "open") CHECK(dump.find("\\" + std::string(kWho.size(), '~') + "\\Games") != std::string::npos);
     CHECK((report.find("minidump.dmp") != std::string::npos) == !dump.empty());
     if (silent) CHECK(report.find("did not answer any more") != std::string::npos);
     // (without memory the program may be able to add its part or not: both are right)
@@ -256,6 +252,7 @@ int main(int argc, char** argv)
         s_case = argv[1];
         return Crash(argv[2]);
     }
+    _wputenv_s(L"USERNAME", std::wstring(kWho.begin(), kWho.end()).c_str());   // (inherited by each case and its watcher)
     const fs::path root = fs::temp_directory_path() / ("recomparch_crash_test_" + std::to_string(GetCurrentProcessId()) + "_" + std::to_string(GetTickCount64()));
     for (const auto& [name, code] : { std::pair{ "open", 2 }, { "thread", 2 }, { "memory", 2 }, { "uncaught", 3 }, { "overflow", 2 }, { "loader", 2 }, { "loader-own", 2 }, { "heap", 2 },
                                       { "details", 2 }, { "closing", 2 }, { "failfast", (int)0xC0000409 }, { "unwatched", 2 }, { "clean", 0 }, { "code1", 1 } })
