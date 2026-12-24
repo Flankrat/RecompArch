@@ -19,6 +19,7 @@ finding any of those.
 | Game Boy Advance | A ROM file (GBA) | None |
 | Genesis | A ROM file (MD, GEN, BIN) | None |
 | NES | A ROM file (NES) | None |
+| SNES | A ROM file (SFC, SMC) | None |
 
 You only add a key file once per console. RecompArch checks it, keeps a copy, and uses it while it
 installs a game. After that, building and playing the game don't need the key at all.
@@ -107,6 +108,10 @@ play, the e-Reader, and the tilt and light sensors a few cartridges have don't w
 number of rare ones. A game on a board it doesn't know installs, but says so when you press **Play**
 and doesn't start. Famicom Disk System games, light gun games and arcade (VS. System) versions don't
 work yet.
+
+Many **SNES** cartridges have an extra chip inside. RecompArch has the Super FX and the SA-1 so far. A game
+with another one (DSP, S-DD1 and so on) isn't installed, and the hub says why. The mouse, the Super Scope and
+adapters for more than two players don't work yet.
 
 ## The red and green rows in Settings
 

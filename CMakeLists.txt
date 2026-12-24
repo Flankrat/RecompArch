@@ -111,6 +111,7 @@ if(GAME_COUNT GREATER 1 AND NOT ANDROID)
     set(APP_HAS_gb true)
     set(APP_HAS_gba true)
     set(APP_HAS_nes true)
+    set(APP_HAS_snes true)
     set(APP_HAS_md true)
     set(APP_HAS_ps1 true)
     set(APP_HAS_ps3 true)   # (only its key file so far: Settings' row, consoles.cpp; hidden while unfinished)
@@ -119,6 +120,7 @@ else()
     set(APP_HAS_gb false)
     set(APP_HAS_gba false)
     set(APP_HAS_nes false)
+    set(APP_HAS_snes false)
     set(APP_HAS_md false)
     set(APP_HAS_ps1 false)
     set(APP_HAS_ps3 false)
@@ -374,13 +376,15 @@ if(WIN32 OR LINUX)
     FetchContent_MakeAvailable(nod_prebuilt)
     find_package(nod REQUIRED CONFIG PATHS ${nod_prebuilt_SOURCE_DIR} NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
 
+    # which files are SNES games (rom_games.cpp asks it). A library of its own: the targets around it force compat.h, C++, into every file
+    add_library(recomp_snes_cartridge STATIC EXCLUDE_FROM_ALL runtime/snes/snes_cartridge.c)
     add_library(recomp_installer STATIC runtime/install/install.cpp runtime/install/verify.cpp runtime/install/releases.cpp
                               runtime/install/local_games.cpp runtime/install/title_db.cpp runtime/install/xbox_disc.cpp
                               runtime/install/rom_games.cpp runtime/install/library_consoles.cpp
                               runtime/install/wii_key.cpp runtime/install/player_key.cpp runtime/install/key_setup.cpp runtime/install/xex_plain.cpp
                               runtime/install/player_key_named.cpp runtime/install/tested_games.cpp runtime/install/game_file.cpp ${GAME_REGISTRY})
     target_include_directories(recomp_installer PUBLIC runtime)
-    target_link_libraries(recomp_installer PUBLIC nod::nod_static recomp_rcheevos)
+    target_link_libraries(recomp_installer PUBLIC nod::nod_static recomp_rcheevos recomp_snes_cartridge)
     # recomparch_key_test: the player's console keys and Xbox 360 executables stored decrypted
     # (install/player_key.h, xex_plain.h), with keys and executables made up in the test. Its _off
     # twin is the same as a build with RECOMP_PLAYER_KEYS=OFF has it (every use of that switch is in
@@ -1234,6 +1238,11 @@ if(WIN32 OR LINUX)
         target_include_directories(recomparch_nes_test PRIVATE runtime tools/nes_test ${M6502_GEN})
         # recomparch_nes_machine_test: a whole NES (runtime/retro_mesen) with a game of our own
         include(cmake/mesen_nes.cmake)
+        # the SNES family and its test (it has an NES beside it). (Without a network the NES's files above stop the configure already)
+        if(NOT TARGET retro_mesen)
+            message(FATAL_ERROR "MesenCE's files for the SNES couldn't be fetched (see the warning above)")
+        endif()
+        include(cmake/snes_family.cmake)
         add_custom_command(OUTPUT ${M6502_GEN}/nes_machine_test.inc
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/nes_test/make_machine.py ${M6502_GEN}/nes_machine_test.inc
             DEPENDS ${M6502_EMIT} ${CMAKE_SOURCE_DIR}/tools/nes/nes_file.py ${CMAKE_SOURCE_DIR}/tools/nes/cartridge.py
@@ -1544,7 +1553,7 @@ if(WIN32 OR LINUX)
                                  runtime/install/player_key_named.cpp ${RECOMP_PLATFORM_DIR}/http.cpp ${RECOMP_PLATFORM_DIR}/image_decode.cpp
                                  ${RECOMP_PLATFORM_DIR}/sha1.cpp)
     # nod: --install --image applies a whole-image patch for real
-    target_link_libraries(recomparch_mods_test PRIVATE recomp_archive recomp_json recomp_xdelta nod::nod_static recomp_rcheevos)
+    target_link_libraries(recomparch_mods_test PRIVATE recomp_archive recomp_json recomp_xdelta nod::nod_static recomp_rcheevos recomp_snes_cartridge)
     target_include_directories(recomparch_mods_test PRIVATE runtime)
     target_compile_definitions(recomparch_mods_test PRIVATE RECOMP_MODS_TEST_DATA="${CMAKE_SOURCE_DIR}/tools/mods_test/data")
     if(WIN32)
@@ -1573,6 +1582,7 @@ if(WIN32 OR LINUX)
     # (library.cpp asks rom_games.cpp whether a file is a small console's game)
     add_executable(recomparch_damaged_test tools/damaged_test/main.cpp runtime/ui/library.cpp
                                            runtime/install/rom_games.cpp runtime/install/library_consoles.cpp ${RECOMP_READER_SOURCES})
+    target_link_libraries(recomparch_damaged_test PRIVATE recomp_snes_cartridge)
     add_executable(recomparch_fuzz tools/fuzz/fuzz.cpp tools/fuzz/archive.cpp tools/fuzz/disc_image.cpp ${RECOMP_READER_SOURCES}
                                    runtime/gx/hires.cpp runtime/mods/mods.cpp runtime/mods/mod_install.cpp
                                    runtime/mods/gamebanana.cpp runtime/mods/file_map.cpp runtime/gecko/gecko_engine.cpp
@@ -2230,7 +2240,7 @@ list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/(install|platform)/")
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/(retro|gameboy|retro_sega|ps1)/")
 # (the Kinect driver library's own files: cmake/kinect.cmake)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/motion/kinect_driver/")
-# (consoles on MesenCE's chips, in preparation: libraries of their own, cmake/mesen.cmake and mesen_nes.cmake)
+# (consoles on MesenCE's chips: libraries of their own, cmake/mesen.cmake, snes_family.cmake and mesen_nes.cmake)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/retro_mesen/")
 # (the Saturn family is a library of its own: cmake/saturn.cmake)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/saturn/")
@@ -2385,7 +2395,7 @@ endif()
 if(NOT ANDROID)
     include(cmake/beetle-psx.cmake)
     include(cmake/gba.cmake)
-    target_link_libraries(RecompArch PRIVATE recomp_gameboy recomp_gba recomp_nes recomp_genesis recomp_ps1)
+    target_link_libraries(RecompArch PRIVATE recomp_gameboy recomp_gba recomp_nes recomp_snes recomp_genesis recomp_ps1)
     # the Nintendo DS (runtime/nds, cmake/nds.cmake); a game's compiled code is a library of its own
     # (tools/build_rom_code.py core_nds), without one it plays interpreted. (The tests above may have made recomp_nds already)
     if(NOT TARGET recomp_nds)
@@ -2614,7 +2624,7 @@ if(NOT ANDROID)
         COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/runtime/nds/melonds/LICENSE ${RECOMP_OUT_DIR}/licenses/melonDS-LICENSE.txt
         VERBATIM)
 endif()
-# The NES's (cmake/mesen_nes.cmake): MesenCE's licence (GPL-3.0) and where its source is, blip_buf's (LGPL-2.1; the same
+# The NES's and the SNES's (cmake/mesen_nes.cmake, mesen.cmake): MesenCE's licence (GPL-3.0) and where its source is, blip_buf's (LGPL-2.1; the same
 # library and text as melonDS's copy) and magic_enum's notice (MIT), likewise
 if(RECOMP_MESEN_LICENSE AND NOT ANDROID)
     add_custom_command(TARGET RecompArch POST_BUILD
