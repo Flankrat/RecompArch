@@ -46,6 +46,7 @@ void stopping(bool ended);
 
 // A folder's list as the program should see it. Info has a name and an order; list: what the PC says is in the folder
 std::string place_of(const std::string &folder, const std::string &name, bool &hidden);     // the file whose new contents this is, or ""
+unsigned long long size_of(const std::string &folder, const std::string &name);             // (Windows' lists have an open file's size of before)
 bool same_name(const std::string &a, const std::string &b);
 template <class Info> void listing(const std::string &folder, std::vector<Info> &list)
 {
@@ -57,7 +58,7 @@ template <class Info> void listing(const std::string &folder, std::vector<Info> 
 		const std::string name = place_of(folder, info.name, hidden);
 		any |= hidden;
 		if (!hidden) seen.push_back(info);
-		else if (!name.empty()) { made.push_back(info); made.back().name = name; }
+		else if (!name.empty()) { made.push_back(info); made.back().size = size_of(folder, info.name); made.back().name = name; }
 	}
 	if (!any) return;
 	for (const Info &info : made)

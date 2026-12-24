@@ -13,6 +13,9 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -98,9 +101,22 @@ bool may_be_written(const fs::path &path)
 	return f && fclose(f) == 0;
 }
 
+// (so that after a power cut the name can't be there with nothing in it)
+void to_disk(const fs::path &path)
+{
+#ifdef _WIN32
+	const HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (h != INVALID_HANDLE_VALUE) { FlushFileBuffers(h); CloseHandle(h); }
+#else
+	const int f = open(path.c_str(), O_WRONLY | O_CLOEXEC);
+	if (f >= 0) { fsync(f); close(f); }
+#endif
+}
+
 void put_in_place(const fs::path &path)
 {
 	const fs::path beside = with(path, NEW);
+	to_disk(beside);
 	if (replace(beside, path)) return;
 	fprintf(stderr, "PSP: a file couldn't be put in its place, another program may hold it; the next start tries again\n");
 	std::error_code e;
@@ -245,6 +261,13 @@ void stopping(bool ended)
 {
 	std::lock_guard<std::recursive_mutex> guard(g_lock);
 	g_state = ended ? ENDED : STOPPED;
+}
+
+unsigned long long size_of(const std::string &folder, const std::string &name)
+{
+	std::error_code e;
+	const uintmax_t size = fs::file_size(from_utf8(folder) / from_utf8(name), e);
+	return e ? 0 : size;
 }
 
 std::string place_of(const std::string &folder, const std::string &name, bool &hidden)
