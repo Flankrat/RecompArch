@@ -1,5 +1,8 @@
+// Copyright 2002-2026 PCSX2 Dev Team
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Written for RecompArch. A part of gs.cpp, which includes it in its middle: triangles and boxes drawn a whole row at a time.
+//
+// Written for RecompArch: the rules for a pixel are gs.cpp's, which follow PCSX2 (see gs.h); how whole rows go through them is new.
+// A part of gs.cpp, which includes it in its middle: triangles and boxes drawn a whole row at a time.
 //
 // WHAT THIS IS, IN PLAIN WORDS
 // `Draw` in gs.cpp takes one pixel through all the tests. That is easy to follow and slow. Here each step is done for up to 128 neighbours before
