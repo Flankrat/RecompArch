@@ -213,10 +213,11 @@ uint32_t GetParamInt(uint32_t id, uint32_t to)
     Write<uint32_t>(to, v);
     return kOk;
 }
-// Only for game data: a new title while it is checked or made (the title ID and version stay)
+// Only for game data: a new title while it is checked or made (the title ID and version stay). A game's own folder,
+// asked for as if it were game data, keeps its PARAM.SFO as the player installed it (what a console answers: unsettled).
 uint32_t SetParamString(uint32_t id, uint32_t text)
 {
-    if (!Open() || !s_now.exists || s_now.type != kTypeData) return kInvalid;
+    if (!Open() || !s_now.exists || s_now.type != kTypeData || s_now.sfo.Text("CATEGORY") != "GD") return kInvalid;
     const std::string key = id == 0 || id == 1 ? std::string("TITLE") : TitleKey(id);
     if (key.empty()) return kInvalid;
     s_now.sfo.SetText(key, ReadText(text, 127), 128);

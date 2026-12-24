@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // "Build all" (build_queue.h).
 #include "build_queue.h"
+#include "build_notes.h"
 #include "game_build.h"
 #include "game_dll.h"
 #include "rom_build.h"
@@ -163,6 +164,8 @@ bool NewerSoundProgram(const fs::path& dir, fs::file_time_type built)
 // - a sound program the game uploaded, saved after the library was built (dsp_ucode/,
 //   audio/dsp_ucode_store.h), that no native mixer plays: the next build recompiles it into the
 //   library; until then the DSP interprets it
+// ("after it was built": or after a build last found its code unchanged, BuildNotes_LibraryTime.
+// Before, a sound program or a list that changed nothing in the code was asked for again each time)
 std::string BuildNeededForSettings(const GameInfo& game, const std::string& releaseId, const fs::path& data,
                                    const fs::path& lib)
 {
@@ -170,7 +173,7 @@ std::string BuildNeededForSettings(const GameInfo& game, const std::string& rele
     if (fs::exists(Platform_UserDir() / "module_dump" / releaseId / "pending.txt", ec))
         return "Loaded code while playing that isn't built in yet";
     Config c = GameFolder_SettingsOf(game);
-    fs::file_time_type built = fs::last_write_time(lib, ec);
+    fs::file_time_type built = BuildNotes_LibraryTime(lib, ec);
     if (ec) return {};
     if (c.fullyNative)
     {

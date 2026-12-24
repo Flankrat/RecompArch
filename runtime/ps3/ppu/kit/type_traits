@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// For a program's code library only, which has no C++ library (../ppu_library.h): what ppu_ops.h and ppu_run.h use of <type_traits>.
+#pragma once
+
+namespace std
+{
+template <typename T> inline constexpr bool is_signed_v = T(-1) < T(0);
+template <typename T> using make_unsigned_t = __make_unsigned(T);
+}
