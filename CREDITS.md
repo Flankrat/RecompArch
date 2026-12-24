@@ -652,6 +652,19 @@ is hidden until a game has been played through the hub itself (`RECOMP_UNFINISHE
 blip_buf's (`blip_buf-LICENSE.txt`, LGPL-2.1: the same library and text as melonDS's `blip-buf/license.txt`) and magic_enum's notice
 (`magic_enum-LICENSE.txt`, kept in `data/licenses/`). miniz is public domain and needs none.
 
+### The WonderSwan as a whole (in development, `runtime/retro_mesen/`)
+
+The WonderSwan and WonderSwan Color (`ws_machine.h`) run on the picture chip, sound chip, timers, memory copies, serial line, EEPROMs,
+cartridge chips and clock chip of [MesenCE](https://github.com/nesdev-org/MesenCE) (b21adf2, GPL-3.0-or-later, Copyright (C) 2014-2026
+Sour, 2026 contributors): the build downloads the files listed in `cmake/mesen_ws.cmake`, unchanged, each checked against its SHA-256.
+With them come miniz (public domain, unlicense.org) and magic_enum (MIT, Daniil Goncharov). `ws_machine.cpp` is derived from MesenCE's
+`Core/WS/WsCpu.cpp`, `WsMemoryManager.h` and `WsControlManager.cpp` (where the processor meets the other chips, what the buttons answer);
+`ws_rest.h` gives MesenCE's names to parts written for RecompArch. The processor is RecompArch's V30MZ (below), not MesenCE's.
+The processor starts with MesenCE's power-on register values; the ports are set as the start-up program leaves them, from facts on the
+[WSdev wiki](https://ws.nesdev.org/wiki/) (what a cartridge's last bytes mean, how the ports are left). MesenCE's `Core/WS/WsConsole.cpp`
+(it holds the grey palette the start-up program leaves) is never downloaded; facts about the start state were looked up in it. Its
+start-up programs are never downloaded or used.
+
 ### Sega Genesis / Mega Drive (in development, `runtime/retro_sega/`, `tools/genesis/`, `tools/sega_test/`)
 
 The console is **[BlastEm](https://www.retrodev.com/blastem/)** by Michael Pavone and contributors (GPL-3.0-or-later): its
