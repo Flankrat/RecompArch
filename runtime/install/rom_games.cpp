@@ -85,8 +85,11 @@ bool IsSnes(const uint8_t* rom, size_t size, std::string& title)
 const char* SnesInstead(const uint8_t* rom, size_t size)
 {
     SnesCartridge cart;
-    return snes_cartridge_read(rom, size, &cart) && !snes_cartridge_known(&cart)
-               ? "one whose cartridge has an extra chip that RecompArch doesn't know yet" : nullptr;
+    if (!snes_cartridge_read(rom, size, &cart) || snes_cartridge_known(&cart)) return nullptr;
+    // (as retro_mesen/snes_machine.cpp says it)
+    return cart.chip == SNES_CHIP_SUPERFX || cart.chip == SNES_CHIP_SA1
+               ? "one with an extra chip RecompArch knows, but not in a cartridge like this: the game's size or the chip's memory is unusual"
+               : "one whose cartridge has an extra chip that RecompArch doesn't know yet";
 }
 #endif
 
@@ -200,8 +203,7 @@ constexpr RomConsole kConsoles[] = {
     { "nes", "NES", "core_nes", "nes", "NES", ".nes", 2, { 0.75f, 0.25f, 0.25f }, IsNes, false },
     { "snes", "SNES", "core_snes", "snes", "SNES", ".sfc .smc", 2, { 0.55f, 0.45f, 0.75f }, IsSnes, false, nullptr, SnesInstead },
     { "md", "Genesis", "core_md", "md", "MD", ".md .gen .bin", 2, { 0.35f, 0.45f, 0.80f }, IsGenesis, false, GenesisStart, GenesisInstead },
-    // (unfinished: hidden in the hub until its own evidence is in, as the others were)
-    { "vb", "Virtual Boy", "core_vb", "vb", "VB", ".vb", 1, { 0.80f, 0.15f, 0.15f }, IsVirtualBoy, true, VirtualBoyStart },
+    { "vb", "Virtual Boy", "core_vb", "vb", "VB", ".vb", 1, { 0.80f, 0.15f, 0.15f }, IsVirtualBoy, false, VirtualBoyStart },
     // (programs only, .psexe and .ps-exe: the hub can't install a disc yet)
     { "ps1", "PlayStation", "core_ps1", "ps1", "PSX", ".psexe .ps-exe", 2, { 0.45f, 0.55f, 0.75f }, IsPlayStation, false },
     // (unfinished: hidden in the hub until its games can be touched there: family_host.cpp Pointer(). Its code library:

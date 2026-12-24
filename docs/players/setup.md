@@ -20,6 +20,7 @@ finding any of those.
 | Genesis | A ROM file (MD, GEN, BIN) | None |
 | NES | A ROM file (NES) | None |
 | SNES | A ROM file (SFC, SMC) | None |
+| Virtual Boy | A ROM file (VB) | None |
 | PlayStation | A program file (PSEXE, PS-EXE), such as homebrew. Discs can't be installed yet | None, no BIOS either |
 
 You only add a key file once per console. RecompArch checks it, keeps a copy, and uses it while it
@@ -110,9 +111,12 @@ number of rare ones. A game on a board it doesn't know installs, but says so whe
 and doesn't start. Famicom Disk System games, light gun games and arcade (VS. System) versions don't
 work yet.
 
-Many **SNES** cartridges have an extra chip inside. RecompArch has the Super FX so far. A game with another one
-(SA-1, DSP and so on) isn't installed, and the hub says why. The mouse, the Super Scope and adapters for more
-than two players don't work yet.
+Many **SNES** cartridges have an extra chip inside. RecompArch has the Super FX and the SA-1 so far. A game
+with another one (DSP, S-DD1 and so on) isn't installed, and the hub says why. The mouse, the Super Scope and
+adapters for more than two players don't work yet.
+
+**Virtual Boy** games show the left eye's picture in red at first. Settings has a grey picture, both eyes side by
+side, and one for red and cyan glasses. A Visual Basic file has the same ending; RecompArch leaves those out.
 
 ### PlayStation
 
