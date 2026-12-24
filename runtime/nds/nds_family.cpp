@@ -5,6 +5,8 @@
 // the lower half is the finger. Once the host takes screens one by one (family.h's set_screens,
 // on its way), it lays them out itself and this file hands them over separately.
 #include "nds_family.h"
+#include "platform/save_file.h"
+#include "platform/save_rest.h"
 #include "nds_console.h"
 #include "nds_file.h"
 #include "nds_game_library.h"
@@ -34,7 +36,8 @@ using SteadyClock = std::chrono::steady_clock;
 namespace
 {
 constexpr const char* kGameFile = "game.nds";   // in the installed game's folder
-constexpr uint32_t kSaveQuietPictures = 30;     // a save is written once the game has left it alone this long
+constexpr uint32_t kSaveFirstPictures = 1200, kSaveBusyPictures = 300;   // a save memory the game never leaves alone is written after 20 seconds
+                                                                         // (a large save can take longer than five), then every five
 constexpr uint32_t kUnclearPictures = 90;       // so long the kind of save memory may stay unclear at a later start, unsaid
 constexpr int kStick = 14000;                   // a little under half way
 
@@ -77,29 +80,11 @@ bool ReadGame(const fs::path& p, NdsFileData& data, std::string& why)
     f.read((char*)data.bytes.get(), (std::streamsize)size);
     return f.good() && (uint64_t)f.gcount() == size;
 }
-// Written beside it first, so a crash or a full disk never leaves half a save. A link stays one: the
-// file it leads to is replaced
-bool WriteFile(fs::path p, const std::vector<uint8_t>& data)
+// Whole or not at all, and a link stays one (platform/save_file.h). A save that another program blocks stays beside the old one, and
+// Open puts it in its place (keep; not for the notes and the copies)
+bool WriteFile(const fs::path& p, const std::vector<uint8_t>& data, std::string* why = nullptr, const SaveFileOptions& options = {})
 {
-    std::error_code ec;
-    if (fs::is_symlink(p, ec))
-    {
-        p = fs::canonical(p, ec);
-        if (ec) return false;
-    }
-    fs::path tmp = p;
-    tmp += ".new";
-    fs::remove(tmp, ec);   // (left over, or a link that leads elsewhere)
-    bool written;
-    {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        f.write((const char*)data.data(), (std::streamsize)data.size());
-        written = (bool)f.flush();
-    }
-    if (written) fs::rename(tmp, p, ec);   // (replaces the old one)
-    if (written && !ec) return true;
-    fs::remove(tmp, ec);                   // (half a file would only take the last free space)
-    return false;
+    return SaveFile_Replace(p, data, why, options);
 }
 
 // The file as it is, kept beside it under today's date and time: ZRAE.sav.2026-12-22_23-41-05. Once: when
@@ -112,6 +97,7 @@ bool KeepCopy(const fs::path& of, const std::vector<uint8_t>& data, fs::path& co
     for (fs::directory_iterator it(of.parent_path(), ec), end; !ec && it != end; it.increment(ec))
     {
         const std::string name = ToUtf8(it->path().filename());
+        if (SaveFile_IsHelper(it->path())) continue;   // (its name may begin like a date, and it doesn't stay)
         if (name.size() <= start.size() || name.compare(0, start.size(), start) != 0 || name[start.size()] < '0' || name[start.size()] > '9') continue;
         std::error_code sizeError;
         if (it->file_size(sizeError) == data.size() && !sizeError && ReadFile(it->path(), old) && old == data) return copy = it->path(), true;
@@ -183,6 +169,7 @@ struct Game
     std::unique_ptr<NdsGameLibrary> code;   // the game's compiled code, if it is built (before the console, which runs it)
     std::unique_ptr<NdsConsole> console;
     fs::path saveFile, notesFile;       // ZRAE.sav, and ZRAE.sav.notes: what nds_save.h's Notes() is about
+    fs::path backups;                   // the game's save_backups folder: for a save that isn't through at the end
     std::vector<uint8_t> loadedSave;    // what saveFile held when it was last read or written
     std::vector<uint8_t> ownSave;       // what RecompArch last wrote to saveFile; empty: what is there isn't known to be its own
     std::vector<uint8_t> startNotes;    // notesFile at the start, until it has been copied
@@ -193,8 +180,12 @@ struct Game
     std::condition_variable wake;
     std::atomic<bool> paused{ false }, stopping{ false }, resetWanted{ false }, running{ false };
     bool finished = false, saveFailed = false, saveUnknown = false, saveLost = false, toldUnknown = false, toldLost = false, stoppedSaid = false;
-    uint64_t savedMark = 0, seenMark = 0, stopAfter = 0;
-    uint32_t quiet = 0, waited = 0;     // pictures: since the save changed, and with a save that isn't clear
+    std::string why;                    // why the save couldn't be written
+    std::thread::id player;             // the thread in Play(), while it is there
+    SaveWatch watch{ kSaveFirstPictures, kSaveBusyPictures };   // when the save is written
+    SavePatience patience;
+    uint64_t stopAfter = 0;
+    uint32_t waited = 0;                // pictures with a save that isn't clear
     bool laterStart = false;            // a new game's, going on from the notes alone
     bool fast = false;
 
@@ -248,7 +239,7 @@ struct Game
                 else if (!loadedSave.empty() && disk != loadedSave)
                     Notice("Something else changed this game's save while it was played. That save is kept as " + ToUtf8(copy.filename()) + ".");
             }
-            if (!WriteFile(saveFile, data)) return false;
+            if (!WriteFile(saveFile, data, &why, { .keep = true, .wait_ms = patience.Wait(saveFailed) })) return false;
             if (disk.empty() && !console->SaveCertain()) SayGuess(data.size());
             disk = ownSave = loadedSave = std::move(data);
         }
@@ -256,24 +247,25 @@ struct Game
         // (after the save, and it says which save it belongs to: a crash in between costs the notes, not the save)
         notes = console->SaveNotes(disk, !disk.empty() && disk == ownSave);
         saveLost = notes.empty();
-        return saveLost || WriteFile(notesFile, notes);
+        return saveLost || WriteFile(notesFile, notes, nullptr, { .wait_ms = patience.Wait(saveFailed) });
     }
     void WriteSave()
     {
         const uint64_t mark = console->SaveMark();
         const bool known = console->SaveKnown();
         if (saveFile.empty()) return;
+        why = "is the disk full or the folder read-only?";
         if (!WriteBoth())
         {
             if (!saveFailed)   // (said once, tried again with the next change and at the end)
             {
-                Log(RA_LOG_ERROR, "the save couldn't be written to " + ToUtf8(saveFile));
-                Notice("The game's save couldn't be written. Is the disk full or the folder read-only?");
+                Log(RA_LOG_ERROR, "the save couldn't be written to " + ToUtf8(saveFile) + ": " + why);
+                Notice("The game's save couldn't be written. The reason: " + why);
             }
             saveFailed = true;
             return;
         }
-        savedMark = mark;
+        watch.Written(mark);
         saveFailed = false;
         if (known && saveUnknown)
         {
@@ -316,18 +308,40 @@ struct Game
             Notice("The game's save is of another kind than it seemed. The game starts again, so that it can read it.");
         }
         const uint64_t mark = console->SaveMark();
-        quiet = mark == seenMark ? quiet + 1 : 0;
-        seenMark = mark;
-        if (mark != savedMark && quiet == kSaveQuietPictures) WriteSave();
-        else if (saveUnknown && quiet > kSaveQuietPictures && console->SaveKnown()) WriteSave();   // (the game has only read since)
+        watch.Look(mark, [&] { return console->Save(); });
+        if (watch.Due(mark)) WriteSave();
+        else if (saveUnknown && watch.Quiet() > SaveWatch::kQuiet && console->SaveKnown()) WriteSave();   // (the game has only read since)
         // (what it reads at its start is mostly enough to know; if it isn't, the player hears it)
         if (saveUnknown && !console->SaveKnown() && ++waited == kUnclearPictures) SayUnknown();
+    }
+    // The session or the console's run ends: the console runs on, unseen and silent, until the save is through. What is still being
+    // written after two seconds isn't put over the good save. With the lock. False: that happened
+    bool SettleSave()
+    {
+        if (saveFile.empty()) return true;
+        patience.Ending();
+        const SaveWatch::End end = watch.Rest([&] { return console->SaveMark(); }, [&] { return console->Save(); }, [&] {
+            size_t pairs = 0;
+            console->Run({});
+            console->Sound(pairs);   // (taken, so that it doesn't pile up)
+        }, patience.Left());
+        if (end == SaveWatch::End::Unfinished)
+        {
+            Log(RA_LOG_WARN, "the game was still changing its save after two seconds: the last whole one stays");
+            // (while the kind of save memory isn't known, the notes hold what the game wrote)
+            const std::vector<uint8_t> data = console->Save();
+            Notice(data.empty() ? SaveUnfinished_Keep(backups, notesFile, console->SaveNotes(loadedSave, !loadedSave.empty() && loadedSave == ownSave))
+                                : SaveUnfinished_Keep(backups, saveFile, data));
+            return false;
+        }
+        if (end == SaveWatch::End::Write || (saveUnknown && console->SaveKnown())) WriteSave();
+        return true;
     }
     void Finish()   // (with the lock)
     {
         if (finished) return;
         finished = true;
-        if (console->SaveMark() != savedMark || (saveUnknown && console->SaveKnown())) WriteSave();
+        SettleSave();
     }
 
     NdsConsole::Input ReadInput() const
@@ -378,6 +392,10 @@ struct Game
         const auto step = std::chrono::duration_cast<SteadyClock::duration>(std::chrono::duration<double>(1.0 / NdsConsole::kPicturesPerSecond));
         auto due = SteadyClock::now();
         uint64_t pictures = 0;
+        {
+            std::lock_guard g(lock);
+            player = std::this_thread::get_id();
+        }
         running = true;
         while (!stopping)
         {
@@ -394,6 +412,16 @@ struct Game
                 if (stopping) break;
                 if (resetWanted.exchange(false))
                 {
+                    if (!SettleSave())
+                    {
+                        // (the half save stays in the console's memory, and the game's next save will go over the file with it)
+                        std::vector<uint8_t> disk;
+                        fs::path copy;
+                        if (ReadFile(saveFile, disk) && KeepCopy(saveFile, disk, copy)) Log(RA_LOG_INFO, "the last whole save is kept as " + ToUtf8(copy.filename()));
+                        watch.Begin(console->SaveMark());
+                    }
+                    if (stopping) break;
+                    patience.GoesOn();
                     console->Reset();
                     stoppedSaid = false;
                     Log(RA_LOG_INFO, "reset");
@@ -416,10 +444,14 @@ struct Game
             if (now > due + std::chrono::milliseconds(100)) due = now;
             else std::this_thread::sleep_until(due);
         }
-        std::lock_guard g(lock);
-        Finish();
-        running = false;
-        DetachLog(host);
+        {
+            std::lock_guard g(lock);
+            Finish();
+            player = {};
+            running = false;
+            DetachLog(host);
+        }
+        wake.notify_all();
     }
 };
 
@@ -466,9 +498,19 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* err, size_t errSi
         const std::string id = info->game_id && *info->game_id ? info->game_id : "game";
         g->saveFile = FromUtf8(folder) / FromUtf8((id + ".sav").c_str());
         g->notesFile = FromUtf8(folder) / FromUtf8((id + ".sav.notes").c_str());
+        const bool own = host->path(host, RA_PATH_GAME, folder, sizeof(folder)) == RA_OK && *folder;
+        g->backups = (own ? FromUtf8(folder) : dir) / "save_backups";
     }
     std::error_code ec;
     std::vector<uint8_t> save;
+    std::string recovered;   // what became of a save that another program blocked last time
+    if (!g->saveFile.empty())
+        for (const SaveFileFound& s : SaveFile_Recover(g->saveFile))
+        {
+            if (s.state == SaveFileFound::Waiting) return fail("Another program has the game's save open: " + ToUtf8(g->saveFile) + ". Close it and start the game again; the newer save is kept beside it.");
+            recovered = s.state == SaveFileFound::Restored ? "Another program had the game's save open last time. The newer save it kept from its place is used now."
+                                                        : "A save couldn't be put in its place last time, and the game's save was changed since. The changed one is used; the other is now " + ToUtf8(s.file);
+        }
     const bool saved = !g->saveFile.empty() && fs::exists(g->saveFile, ec);
     // (not knowing isn't "there is none": the game would start afresh and later write over what is there)
     if (ec) return fail("The game's save can't be looked for: " + ToUtf8(g->saveFile) + " (" + ec.message() + ")");
@@ -505,8 +547,9 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* err, size_t errSi
         g->Log(RA_LOG_INFO, "notes about another save are kept as " + ToUtf8(copy.filename()));
         g->startNotes.clear();
     }
-    g->savedMark = g->seenMark = g->console->SaveMark();
-    if (const std::vector<uint8_t> now = g->console->Save(); g->console->SaveKnown() && !now.empty() && now != save) g->savedMark--;   // (known only now: written soon)
+    if (!recovered.empty()) g->Log(RA_LOG_WARN, recovered), g->Notice(recovered);
+    g->watch.Begin(g->console->SaveMark());
+    if (const std::vector<uint8_t> now = g->console->Save(); g->console->SaveKnown() && !now.empty() && now != save) g->watch.Want();   // (known only now: written soon)
     g->saveUnknown = !g->console->SaveKnown();
     g->laterStart = g->saveUnknown && save.empty();
     if (g->saveUnknown && !g->laterStart) g->SayUnknown();
@@ -543,15 +586,17 @@ int Reset(RaGame* g)
     Of(g)->resetWanted = true;
     return RA_OK;
 }
-int Stop(RaGame* g)
+// Returns once the save is written: the host ends the process right after this. The console's own thread does it (Play), because it may
+// have to run on for that; here only when that thread isn't there
+int Stop(RaGame* game)
 {
-    {
-        std::lock_guard l(Of(g)->lock);   // (the picture being made is finished first: a few milliseconds)
-        Of(g)->stopping = true;
-        Of(g)->Finish();                  // (the host ends the process right after this)
-    }
-    Of(g)->wake.notify_all();
-    return RA_OK;
+    Game* g = Of(game);
+    g->stopping = true;
+    std::unique_lock l(g->lock);
+    g->wake.notify_all();
+    if (g->player == std::this_thread::get_id()) return RA_OK;   // (called by the host's own functions: it ends after this picture)
+    if (g->player == std::thread::id()) return g->Finish(), RA_OK;
+    return g->wake.wait_for(l, std::chrono::seconds(10), [&] { return g->player == std::thread::id(); }) ? RA_OK : RA_ERR_FAILED;
 }
 
 constexpr RaFamily MakeFamily()

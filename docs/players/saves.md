@@ -23,6 +23,10 @@ copies. When it does so depends on the console:
   is a single file. See below.
 * **Xbox, Xbox 360 and Nintendo DS:** when you start the game, if its saves have changed since the newest copy.
 
+If you stop one of the consoles with single files, or a Nintendo DS game, in the middle of a save, RecompArch lets
+it finish first, for up to two seconds. If that isn't enough, the save from before stays, and what there was of the
+new one is kept in `save_backups` as a file whose name begins with `unfinished_`.
+
 If an Xbox or Xbox 360 game is still saving when you press **Stop**, close the window or press **Reset**,
 RecompArch gives it up to 2 seconds to finish. While you play, it also keeps a copy of your last whole
 save. If a session ended in the middle of a save all the same (a crash, the power went off), RecompArch
