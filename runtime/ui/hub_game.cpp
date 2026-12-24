@@ -5,7 +5,6 @@
 #include "figures_ui.h"
 #include "../log.h"
 #include "../platform/platform.h"
-#include "../save_guard.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -53,7 +52,6 @@ std::string s_status, s_scan, s_lastEnd, s_refused;
 std::filesystem::path s_forced;   // HubGame_Forced
 bool s_cameraOn = false;      // the game has a webcam open ("@@hub camera 1 <name>"; motion/camera_gate.h)
 std::string s_cameraName;
-std::filesystem::path s_guarded;   // the game's folder, when its saves are guarded ("@@hub guard <folder>": save_guard.h)
 
 // One line the game wrote: its status lines, and the log's frame rate line
 void Handle(const std::string& line)
@@ -83,7 +81,6 @@ void Handle(const std::string& line)
         // its console family resets in place (family.h RaFamily.reset; the Xbox 360's, batch 8)
         else if (rest == "reset-in-place 1") s_resetInPlace = true;
         else if (rest == "reset-failed") s_restartAsked = true;
-        else if (rest.rfind("guard ", 0) == 0) s_guarded = std::filesystem::path(std::u8string(rest.begin() + 6, rest.end()));
         // its webcam (the "Camera on" indicator: ui/camera_ui.h)
         else if (rest == "camera 0") s_cameraOn = false, s_cameraName.clear();
         else if (rest.rfind("camera 1", 0) == 0) s_cameraOn = true, s_cameraName = rest.size() > 9 ? rest.substr(9) : "";
@@ -182,9 +179,6 @@ void HubGame_Poll()
         s_child = nullptr;
         const bool again = std::exchange(s_again, false) && s_stopping;
         for (const std::string& l : rest) Handle(l);   // (what it said after the lines above were read)
-        // (before anything else looks at the saves, or the game starts again: a save cut off in the middle goes, the one
-        // before it comes back)
-        const bool putBack = !s_guarded.empty() && SaveGuard_Settle(std::exchange(s_guarded, {}), code);
         s_cameraOn = false, s_cameraName.clear();   // (its camera closed with it)
         // (a game that was ending may have been ended by force, or have said so and gone: no error)
         s_lastEnd = !s_refused.empty() ? "didn't start" : s_stopping || s_ending || code == 0 ? "stopped" : std::format("ended with code {}", code);
@@ -193,7 +187,6 @@ void HubGame_Poll()
         FiguresUI_GameEnded();   // (the portal and base went with the game)
         LOG_INFO("hub: the game {}{}{}", s_lastEnd, s_refused.empty() ? "" : ": " + s_refused,
                  code != 0 && (s_refused.empty() ? s_lastEnd == "stopped" : code != 1) ? std::format(" (exit code {})", code) : "");   // (1: RefuseGame's)
-        if (putBack) s_lastEnd += " in the middle of a save; the save before it is back";   // (the launcher shows it)
         for (int c = 0; c < 4; c++) WiimoteReal_SetReported(c, -1, 0);
         WiimoteReal_HubRelease(false);   // (the hub holds the remotes again)
         if (again)

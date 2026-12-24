@@ -7,7 +7,6 @@
 #include "ui/figures_ui.h"
 #include "input/wiimote_real.h"
 #include "platform/platform.h"
-#include "save_guard.h"
 #include "../test_harness/test_harness.h"
 
 #include <functional>
@@ -71,16 +70,6 @@ void FiguresUI_Reported(const std::string&) {}
 void FiguresUI_GameEnded() {}
 void WiimoteReal_HubRelease(bool) {}
 void WiimoteReal_SetReported(int, int, int) {}
-
-// the saves of a game that said "@@hub guard" (runtime/save_guard.cpp)
-static std::string s_settled;
-static int s_settledCode = -1, s_startedThen = 0;
-static bool s_putBack = false;
-bool SaveGuard_Settle(const std::filesystem::path& folder, int code)
-{
-    s_settled = folder.string(), s_settledCode = code, s_startedThen = s_started;
-    return s_putBack;
-}
 
 // ---- the hub's loop for that long, 50 ms a round; `game`: what the process does in each
 static void Hub(uint32_t ms, const std::function<void()>& game = {})
@@ -349,24 +338,5 @@ int main()
     s_lastWords.push_back("@@hub refused at the last moment");
     End(1);
     CHECK(HubGame_LastEnd() == "didn't start" && HubGame_Refused() == "at the last moment");
-
-    std::printf("a game whose saves are guarded: they are looked at once, when it is gone and before it starts again\n");
-    Start();
-    s_said.push_back("@@hub guard games/x");
-    HubGame_Poll();
-    HubGame_Reset();
-    Hub(3000, SaysEnding);
-    CHECK(s_settled.empty());
-    started = s_started;
-    End(5);
-    CHECK(s_settled == "games/x" && s_settledCode == 5 && s_startedThen == started && s_started == started + 1);
-    s_settled.clear();
-    End();
-    CHECK(s_settled.empty());
-    Start();
-    s_said.push_back("@@hub guard games/x");
-    s_putBack = true;
-    End(3);
-    CHECK(HubGame_LastEnd() == "ended with code 3 in the middle of a save; the save before it is back");
     return TestSummary();
 }

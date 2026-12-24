@@ -1518,8 +1518,8 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
-    # recomparch_save_guard_test: no save of an Xbox or Xbox 360 game is left half written (runtime/save_guard.cpp): a
-    # program of its own that saves all the time is stopped and killed again and again (tools/save_guard_test)
+    # recomparch_save_guard_test: Stop waits for the save of an Xbox or Xbox 360 game, and its last whole save is copied
+    # (runtime/save_guard.cpp): a program of its own that saves is stopped and killed again and again
     add_executable(recomparch_save_guard_test tools/save_guard_test/main.cpp runtime/save_guard.cpp runtime/save_backup.cpp)
     target_include_directories(recomparch_save_guard_test PRIVATE runtime)
     if(MSVC_FRONTEND)

@@ -60,10 +60,9 @@ std::filesystem::path FamilyHost_GameFolder();   // (that folder, else the curre
 // Backs the game's saves up (save_backup.h) before a library family opens it: call once the game's
 // folder is known and before Family_Launch. install: the installed game (RaGameInfo.install_dir);
 // library: the family's file (the Xbox 360 kept its saves beside its folder in older versions)
-// Their saves are guarded against a session that is cut off as well (save_guard.h: the Xbox and the Xbox 360); hub: the
-// hub started this program
+// For the Xbox and the Xbox 360 Stop and Reset wait for a save from here on (save_guard.h)
 void FamilyHost_BackUpSaves(const RaFamily* family, const std::filesystem::path& install,
-                            const std::filesystem::path& library, bool hub);
+                            const std::filesystem::path& library);
 // A mouse or a finger on the game's picture (x, y in the game's 1280x720 picture) for the
 // motion service's menu cursor (runtime/motion; player `port` 0 or 1). Does nothing until a
 // Kinect game started the motion service. [batch 9 wires the window's mouse / touch to it]

@@ -37,6 +37,7 @@
 #include "platform/window.h"
 #include "platform/embed.h"
 #include "report_send.h"
+#include "save_guard.h"
 #include "install/title_db.h"
 #include "install/player_key.h"
 #include "install/xex_plain.h"
@@ -189,6 +190,7 @@ struct LibraryLaunch
         FATAL("{}", error);
     }
     // (its start returned: the game ran to its end; Platform_RunGame's thread ends the program)
+    SaveGuard_Ended();
     CrashReport_SessionEnd();
 }
 
@@ -623,7 +625,7 @@ int main(int argc, char** argv)
         else if (GameFolder_PerGame()) FamilyHost_SetGameFolder(GameFolder_Of(*release->gameInfo));
         if (!FamilyHost_StartServices(family)) LOG_WARN("{}: its pictures can't be shown on this computer", family->name);
         // its saves as the last session left them, before this one can change them (save_backup.h)
-        FamilyHost_BackUpSaves(family, dataDir, libraryPath, hubChild);
+        FamilyHost_BackUpSaves(family, dataDir, libraryPath);
         TestPad_Start();   // (a test script's timeline starts now: input/test_pad.h)
     }
 
@@ -651,6 +653,7 @@ int main(int argc, char** argv)
         FATAL("{}", error);
     }
     // (a family whose start returns has run its game to the end)
+    SaveGuard_Ended();
     CrashReport_SessionEnd();
     Platform_ExitProcess(0);
 }

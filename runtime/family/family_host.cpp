@@ -655,7 +655,7 @@ void FamilyHost_TakeFamilySettings(const std::map<std::string, std::string>& row
 void FamilyHost_SetGameFolder(const fs::path& folder) { s_gameFolder = folder; }
 fs::path FamilyHost_GameFolder() { return GameDir(); }
 
-void FamilyHost_BackUpSaves(const RaFamily* family, const fs::path& install, const fs::path& library, bool hub)
+void FamilyHost_BackUpSaves(const RaFamily* family, const fs::path& install, const fs::path& library)
 {
     const fs::path saves = GameDir() / "saves";   // (RA_PATH_SAVES)
     const std::string id = family->id;
@@ -666,27 +666,15 @@ void FamilyHost_BackUpSaves(const RaFamily* family, const fs::path& install, con
         g.family = id, g.saves = saves, g.install = install, g.old = old;
         g.paused = Family_Paused;
         g.resume = [] { Family_Pause(false); };
-        g.hub = hub;
-        // (first: what a session that was cut off left half done must not go into a backup)
-        switch (SaveGuard_Start(GameDir(), g))
+        if (const fs::path copy = SaveGuard_Start(GameDir(), g); !copy.empty())
         {
-        case SaveGuard_PutBack:
-            Notice_Post(NoticeKind::Warning, "Your save was put back",
-                        "The last session ended in the middle of a save. The save before it is back.");
-            break;
-        case SaveGuard_CopyBeside:
+            const std::u8string where = copy.lexically_relative(GameDir()).generic_u8string();
             Notice_Post(NoticeKind::Warning, "Check your save",
-                        "The last session ended in the middle of a save. The save before it is in save_backups/last_whole_save.");
-            break;
-        case SaveGuard_Nothing: break;
+                        "The last session ended in the middle of a save. If it is damaged: the last whole copy is in " +
+                            std::string(where.begin(), where.end()) + ".");
         }
-        if (hub)
-        {
-            const std::u8string folder = GameDir().u8string();
-            Platform_ParentSend("@@hub guard " + std::string(folder.begin(), folder.end()));
-        }
-        Family_SetBeforeStop([] { SaveGuard_Stop(); });
-        Family_SetBeforeReset(SaveGuard_BeforeReset);
+        Family_SetBeforeStop([] { SaveGuard_Wait(); });
+        Family_SetBeforeReset(SaveGuard_Wait);
     }
     std::vector<SavePart> parts;
     if (id == "xbox") parts = SaveBackup_XboxParts(saves, install);
