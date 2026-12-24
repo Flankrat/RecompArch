@@ -38,8 +38,15 @@ bool HasStamp(const fs::path& lib, const char* core)
 }
 }   // namespace
 
+bool RomBuild_Wanted(const GameInfo& game)
+{
+    const RomConsole* c = RomConsole_Of(&game);
+    return !c || !*c->compiledSetting || Config_Family(GameFolder_SettingsOf(game), c->compiledSetting) == "1";
+}
+
 RomBuildState RomBuild_State(const GameInfo& game)
 {
+    if (!RomBuild_Wanted(game)) return RomBuildState::UpToDate;
     const fs::path lib = GameDll_Path(game);
     std::error_code ec;
     if (!fs::is_regular_file(lib, ec)) return RomBuildState::NotBuilt;

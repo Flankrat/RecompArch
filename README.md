@@ -84,7 +84,8 @@ console. The short version:
    folder of them, click a game in the list and press **Install**.
 5. Open the game's **Properties** and press **Build the game's code** (for a GameCube or Wii game
    nobody has added, **Try building it**). Your PC turns the game into a program it can run. That
-   takes from under a minute (Game Boy) to half an hour (Xbox 360), once per game. On Windows
+   takes from under a minute (Game Boy) to half an hour (Xbox 360), once per game. (A Nintendo DS
+   game needs no build: go on with **Play**.) On Windows
    everything it needs comes with RecompArch; on Linux, Xbox 360 games also want three packages
    from your system, and the hub tells you which.
 6. Press **Play**.
@@ -123,7 +124,9 @@ game can be added properly. Every game you've built helps it find what the next 
 
 Games of the other consoles (all in the table above but GameCube, Wii and the two Xboxes) need no
 recipe at all. Pick the file, install it and build its
-code (usually under a minute; longer for a large DS game; a big Game Boy Advance game can take a quarter of an hour). Code the build didn't find is interpreted and noted while you
+code (usually under a minute; a big Game Boy Advance game can take a quarter of an hour). A Nintendo DS game plays right after
+you install it, interpreted. **Use the game's compiled code** in its settings builds its code first, but for a big game that
+takes long, up to half an hour, and it isn't faster yet. Code the build didn't find is interpreted and noted while you
 play, and the hub then offers to build it in. Saves are ordinary `.sav` files in the game's
 `saves/` folder, with backups in `save_backups/`.
 
