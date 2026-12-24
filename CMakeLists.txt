@@ -2454,10 +2454,11 @@ if(RECOMP_BEETLE_PSX_LICENSE AND NOT ANDROID)
         COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/runtime/ps1/core/libretro-common-LICENSE.txt ${RECOMP_OUT_DIR}/licenses/
         VERBATIM)
 endif()
-# melonDS's (GPL-3.0), likewise (runtime/nds/melonds, cmake/nds.cmake)
+# melonDS's (GPL-3.0) and that of the free BIOS built into it (FreeBIOS, BSD-2-Clause), likewise (runtime/nds/melonds, cmake/nds.cmake)
 if(NOT ANDROID)
     add_custom_command(TARGET RecompArch POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/runtime/nds/melonds/LICENSE ${RECOMP_OUT_DIR}/licenses/melonDS-LICENSE.txt
+        COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/runtime/nds/melonds/freebios/drastic_bios_readme.txt ${RECOMP_OUT_DIR}/licenses/FreeBIOS-LICENSE.txt
         VERBATIM)
 endif()
 # The NES's (cmake/mesen_nes.cmake): MesenCE's licence (GPL-3.0) and where its source is, blip_buf's (LGPL-2.1; the same

@@ -14,6 +14,8 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <mutex>
+#include <set>
 #include <sstream>
 
 namespace fs = std::filesystem;
@@ -153,8 +155,8 @@ constexpr RomConsole kConsoles[] = {
     { "md", "Genesis", "core_md", "md", "MD", ".md .gen .bin", 2, { 0.35f, 0.45f, 0.80f }, IsGenesis, false, GenesisStart, GenesisInstead },
     // (unfinished: hidden in the hub until it plays a game's disc; coordinator's decision on #144, point 5)
     { "ps1", "PlayStation", "core_ps1", "ps1", "PSX", ".psexe .ps-exe", 2, { 0.45f, 0.55f, 0.75f }, IsPlayStation, true },
-    // (unfinished: hidden in the hub until its games can be touched there: family_host.cpp Pointer(). Its code library:
-    // tools/build_rom_code.py core_nds)
+    // (unfinished: hidden in the hub until its games have run there at full speed, and its saves are written when the hub
+    // is closed. Its code library: tools/build_rom_code.py core_nds)
     { "nds", "Nintendo DS", "core_nds", "nds", "NDS", ".nds", 1, { 0.80f, 0.80f, 0.85f }, IsNds, true, nullptr, nullptr, NdsRefuse,
       nds_file::kLargest },
 #endif
@@ -435,6 +437,14 @@ bool Rom_Copy(const fs::path& from, const fs::path& to, const std::string& id, s
     return false;
 }
 
+std::string Rom_CheckedLine(const fs::path& file)
+{
+    std::error_code size, time;
+    const uint64_t bytes = fs::file_size(file, size);
+    const auto written = fs::last_write_time(file, time);
+    return size || time ? std::string() : std::format("checked {} {}", bytes, (long long)written.time_since_epoch().count());
+}
+
 bool Rom_CheckInstall(const fs::path& data, const std::string& id, bool& missing, std::string& problem)
 {
     std::error_code ec;
@@ -445,12 +455,33 @@ bool Rom_CheckInstall(const fs::path& data, const std::string& id, bool& missing
         return false;
     }
     const uint64_t size = fs::file_size(data / kRetroGameFile, ec);
+    // (checked already: when it was installed, as its marker says, or since this program started)
+    static std::mutex s_lock;
+    static std::set<std::string> s_checked;
+    const std::string line = !ec && size > kRomWhole ? Rom_CheckedLine(data / kRetroGameFile) : std::string();
+    const std::string known = Utf8(data) + "\n" + id + "\n" + line;
+    if (!line.empty())
+    {
+        std::ifstream marker(data / kReleaseMarker, std::ios::binary);
+        std::string first, l;
+        std::getline(marker, first);
+        if (first == id)
+            while (std::getline(marker, l))
+                if (l == line) return true;
+        std::lock_guard lock(s_lock);
+        if (s_checked.count(known)) return true;
+    }
     std::ifstream f(data / kRetroGameFile, std::ios::binary);
     Crc32 crc;
     if (ec || !f || !ReadPieces(f, size, [&](const uint8_t* p, size_t n) { return crc.Add(p, n), true; }))
         problem = std::string(kRetroGameFile) + " can't be read";
     else if (id.size() < 8 || crc.Text() != id.substr(id.size() - 8))
         problem = std::string(kRetroGameFile) + " has changed since the game was installed";
-    else return true;
+    else
+    {
+        std::lock_guard lock(s_lock);
+        if (!line.empty()) s_checked.insert(known);
+        return true;
+    }
     return false;
 }

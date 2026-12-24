@@ -310,6 +310,8 @@ bool PicturePointer(float aspect, float& x, float& y, uint32_t& buttons)
     buttons = 0;
     if (!Window_Cursor(sx, sy) || !Window_CursorInClient(sx, sy, u, v)) return false;
     Window_ClientSize(aw, ah);
+    // (the cursor is a whole pixel: its middle, not its corner, or half of them would point one dot too far up or left)
+    if (aw > 0 && ah > 0) u += 0.5f / (float)aw, v += 0.5f / (float)ah;
 #if defined(__ANDROID__)
     buttons = 1;
 #else
