@@ -12,6 +12,7 @@
 #include "../test_harness/run_folder.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -404,7 +405,7 @@ int main()
             CHECK(Install_GameId(damaged).empty());
         }
         // a DS file that can't be played says why when it is installed, not only when it is started (nds/nds_file.h)
-        std::vector<uint8_t> dsi = NdsFile("STARCATCHER", 0x6000, 7), secret = dsi, plain9 = dsi, code = dsi, lost = dsi;
+        std::vector<uint8_t> dsi = NdsFile("STARCATCHER", 0x6000, 7), secret = dsi, plain9 = dsi, code = dsi, lost = dsi, cut2 = dsi, exact = dsi;
         dsi[0x12] = 3;                                                        // (only for a DSi)
         lost[0x2B] = 0x08;                                                    // (the ARM9's program would lie at 0x08000000)
         for (size_t i = 0; i < 0x800; i++) secret[0x4000 + i] = (uint8_t)(i * 167 + (i >> 8) * 13);   // (every byte equally often)
@@ -412,9 +413,11 @@ int main()
         for (size_t i = 0; i < 8; i++) plain9[0x4000 + i] = (uint8_t)(0xE7FFDEFFu >> 8 * (i % 4));   // (the mark of plain code)
         code = secret;
         std::memcpy(&code[0x0C], "####", 4);                                  // (homebrew may look like that)
-        for (auto* file : { &dsi, &lost, &code }) NdsCrc(*file);
+        cut2[0x80] = 0x01, cut2[0x81] = 0x60;                                  // (the game uses 0x6001 bytes, the file has 0x6000)
+        exact[0x80] = 0x00, exact[0x81] = 0x60;
+        for (auto* file : { &dsi, &lost, &code, &cut2, &exact }) NdsCrc(*file);
         const struct { const std::vector<uint8_t>& file; const char* says; } refused[] = {
-            { dsi, "needs a Nintendo DSi" }, { secret, "looks encrypted" }, { lost, "is damaged" } };
+            { dsi, "needs a Nintendo DSi" }, { secret, "looks encrypted" }, { lost, "is damaged" }, { cut2, "is cut off" } };
         for (const auto& r : refused)
         {
             const fs::path file = Put(hub / "files" / "Refused.nds", r.file);
@@ -424,7 +427,7 @@ int main()
             const fs::path none = hub / "games" / "Refused" / "game" / "NDS00000000";
             CHECK(Install_Run(file, none, progress, error, true) == InstallResult::OpenFailed && !fs::exists(none) && error.find(r.says) != std::string::npos);
         }
-        for (const auto* file : { &plain9, &code }) CHECK(Rom_Read(Put(hub / "files" / "Fine.nds", *file), ds, error));
+        for (const auto* file : { &plain9, &code, &exact }) CHECK(Rom_Read(Put(hub / "files" / "Fine.nds", *file), ds, error));
         // larger than what is kept in memory (kRomWhole): the same ID as from the whole file, and installed byte for byte
         {
             const fs::path large = hub / "files" / "Large Game (World).nds";
@@ -448,8 +451,22 @@ int main()
             CHECK(std::vector<uint8_t>(std::istreambuf_iterator<char>(in), {}) == whole);
             in.close();
             std::string problem2;
+            // changed later: noticed by its time, and then by its contents. With the old time it isn't read at all: a click on
+            // a game of 512 MB would hold the hub up for seconds
+            const auto time = fs::last_write_time(to2 / kRetroGameFile);
+            std::fstream(to2 / kRetroGameFile, std::ios::binary | std::ios::in | std::ios::out).seekp((64 << 20) + 1).put(1);
+            fs::last_write_time(to2 / kRetroGameFile, time);
+            CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Ok);   // (the installer has noted size and time)
+            fs::last_write_time(to2 / kRetroGameFile, time + std::chrono::seconds(3));
+            CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Corrupt);
+            // the right file with another time (copied, a restored backup): read through once, then known
+            Put(to2 / kRetroGameFile, whole);
+            fs::last_write_time(to2 / kRetroGameFile, time + std::chrono::seconds(5));
             CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Ok);
             std::fstream(to2 / kRetroGameFile, std::ios::binary | std::ios::in | std::ios::out).seekp((64 << 20) + 1).put(1);
+            fs::last_write_time(to2 / kRetroGameFile, time + std::chrono::seconds(5));
+            CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Ok);
+            fs::last_write_time(to2 / kRetroGameFile, time + std::chrono::seconds(6));
             CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Corrupt);
             // (a file that is another one by the time it is copied; an install stopped on the way)
             CHECK(!Rom_Copy(large, hub / "copy.bin", "NDS00000000", nullptr, nullptr, error) && error.find("changed") != std::string::npos);

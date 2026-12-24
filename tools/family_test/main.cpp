@@ -410,7 +410,7 @@ void TestHeader()
 void TestPicturePoint()
 {
     float x = 9, y = 9;
-    const auto at = [&](float wantX, float wantY) { return std::abs(x - wantX) < 1e-4f && std::abs(y - wantY) < 1e-4f; };
+    const auto at = [&](float wantX, float wantY) { return x - wantX < 1e-4f && wantX - x < 1e-4f && y - wantY < 1e-4f && wantY - y < 1e-4f; };
     // a DS's two screens (256x384) in a wide area: 1280x720 shows them 480x720 in the middle, from 400 to 880
     const float ds = 256.0f / 384.0f;
     Check(Family_PicturePoint(0.5f, 0.75f, 1280, 720, ds, x, y) && at(0.5f, 0.75f), "the middle of the lower screen");
