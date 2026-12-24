@@ -1,0 +1,338 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Makes the TurboGrafx-16 programs of the console's tests, and what the recompiler makes of them.
+
+    python tools/pce_test/make_tests.py <folder>
+
+Writes pce_test_programs.inc (the cards as arrays, their recompiled code, the places the tests ask for) and the C files of the
+first one's library, as tools/build_rom_code.py makes them for a player's game. All programs are written here.
+
+The first ("show"): a pattern with a split picture and a sprite, a tone and noise, picture and timer interrupts, up to five pads,
+the backup memory, code in three banks that are mapped at one address and switch themselves away, jumps through tables, code in
+memory, and a page of results (RESULTS) that the test compares with numbers worked out by hand.
+"""
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from asm import Asm  # noqa: E402
+from pce import recompile  # noqa: E402
+
+RESULTS = 0x2200
+BANK = 0x2000
+
+
+def start(a):
+    """What every card does first."""
+    a.label("reset")
+    a("SEI"), a("CSH"), a("CLD")
+    a("LDA", "#", 0xFF), a("TAM", "#", 0x01)
+    a("LDA", "#", 0xF8), a("TAM", "#", 0x02)
+    a("LDX", "#", 0xFF), a("TXS")
+    a("STZ", "zp", 0), a("TII", "block", 0x2000, 0x2001, 0x1FFF)
+    a("LDA", "#", 7), a("STA", "abs", 0x1402)
+
+
+def vdc(a, reg, value):
+    a("ST0", "#", reg), a("ST1", "#", value & 0xFF), a("ST2", "#", value >> 8)
+
+
+def video(a, clock=0, width=0x1F, hds=2, hde=4):
+    """A picture of (width + 1) * 8 points and 224 lines, 32 x 32 patterns."""
+    for reg, v in ((5, 0), (6, 0), (7, 0), (8, 0), (9, 0), (0x0A, hds << 8 | 2), (0x0B, hde << 8 | width), (0x0C, 0x1702), (0x0D, 0xDF), (0x0E, 0x0C), (0x0F, 0x10),
+                   (0x13, 0x7F00)):
+        vdc(a, reg, v)
+    a("LDA", "#", clock), a("STA", "abs", 0x0400)
+
+
+def finish(a, vectors, fill=0xFF):
+    code = a.bytes()
+    assert len(code) <= 0x1FF6, len(code)
+    return code + bytes([fill]) * (0x1FF6 - len(code)) + b"".join(a.labels[v].to_bytes(2, "little") for v in vectors)
+
+
+def show():
+    a = Asm(0xE000)
+    start(a)
+    # backup memory at 4000: open, count the starts
+    a("LDA", "#", 0x80), a("STA", "abs", 0x1807)
+    a("LDA", "#", 0xF7), a("TAM", "#", 0x04)
+    a("INC", "abs", 0x4010)
+    a("LDA", "abs", 0x4010), a("STA", "zp", 7)
+    video(a)
+    # colours: the first of the background shows pad 1's buttons (irq1), the others are fixed
+    a("LDA", "#", 1), a("STA", "abs", 0x0402), a("STZ", "abs", 0x0403)
+    a("LDA", "#", 3), a("TAM", "#", 0x40)  # bank 3, the data, at C000
+    a("TIA", "block", 0xC000, 0x0404, 30)
+    a("STZ", "abs", 0x0402), a("LDA", "#", 1), a("STA", "abs", 0x0403)
+    a("TIA", "block", 0xC000, 0x0404, 32)
+    # patterns at 1000 and 1010, a sprite at 5000, the map at 0
+    vdc(a, 0, 0x1000), a("ST0", "#", 2), a("TIA", "block", 0xC020, 0x0002, 64)
+    vdc(a, 0, 0x5000), a("ST0", "#", 2), a("TIA", "block", 0xC060, 0x0002, 128)
+    vdc(a, 0, 0x0000), a("ST0", "#", 2)
+    a("CLY"), a("LDX", "#", 4)
+    a.label("map")
+    a("TYA"), a("AND", "#", 1), a("STA", "abs", 0x0002)
+    a("LDA", "#", 0x01), a("STA", "abs", 0x0003)
+    a("INY"), a("BNE", "rel", "map"), a("DEX"), a("BNE", "rel", "map")
+    # sound: channel 0 a square wave, 32 steps of 100 clocks each; channel 5 noise
+    a("LDA", "#", 0xFF), a("STA", "abs", 0x0801)
+    a("STZ", "abs", 0x0800)
+    a("LDA", "#", 0x40), a("STA", "abs", 0x0804), a("STZ", "abs", 0x0804)  # to the wave's first step
+    a("LDX", "#", 32)
+    a.label("wave")
+    a("CLA"), a("CPX", "#", 17), a("BCC", "rel", "low"), a("LDA", "#", 31)
+    a.label("low")
+    a("STA", "abs", 0x0806), a("DEX"), a("BNE", "rel", "wave")
+    a("LDA", "#", 100), a("STA", "abs", 0x0802), a("STZ", "abs", 0x0803)
+    a("LDA", "#", 0xFF), a("STA", "abs", 0x0805), a("LDA", "#", 0x9F), a("STA", "abs", 0x0804)
+    a("LDA", "#", 5), a("STA", "abs", 0x0800), a("LDA", "#", 0x33), a("STA", "abs", 0x0805), a("LDA", "#", 0x94), a("STA", "abs", 0x0804)
+    a("LDA", "#", 0x88), a("STA", "abs", 0x0807)
+    # timer: every 7 x 1024 cycles
+    a("LDA", "#", 6), a("STA", "abs", 0x0C00), a("LDA", "#", 1), a("STA", "abs", 0x0C01), a("STZ", "abs", 0x1402)
+    a("TII", "block", "in_memory", 0x3000, "in_memory_size")
+    a("JSR", "abs", "results")
+    vdc(a, 6, 64 + 100)  # the line the split comes at
+    vdc(a, 5, 0x00CC)
+    a("CLI")
+    a.label("main")
+    a("LDA", "zp", 0)
+    a.label("wait")
+    a("CMP", "zp", 0), a("BEQ", "rel", "wait")
+    for bank in (1, 2):
+        a("LDA", "#", bank), a("TAM", "#", 0x10), a("JSR", "abs", 0x8000)
+    a("LDA", "#", 1), a("TAM", "#", 0x10), a("JSR", "abs", 0x8040)
+    a("LDA", "zp", 0), a("AND", "#", 3), a("ASL", "a"), a("TAX"), a("JSR", "abs", "through")
+    a("LDA", "zp", 0), a("AND", "#", 1), a("TAX"), a("JSR", "abs", "pushed")
+    a("JSR", "abs", 0x3000)
+    a("LDA", "zp", 2), a("CMP", "abs", 0x4011), a("BEQ", "rel", "same"), a("STA", "abs", 0x4011)
+    a.label("same")
+    a("LDA", "zp", 3), a("CMP", "abs", 0x4012), a("BEQ", "rel", "same2"), a("STA", "abs", 0x4012)
+    a.label("same2")
+    a.label("busy")
+    a("BIT", "abs", 0x4013)  # the family's test makes an INC of it: a game that saves in every picture
+    a("LDA", "abs", 0x4010), a("STA", "abs", 0x4014)
+    a("JMP", "abs", "main")
+    a.label("through")
+    a("JMP", "(absx)", "table")
+    a.label("table")
+    for k in range(4):
+        a.value("w", "case%d" % k)
+    for k in range(4):
+        a.label("case%d" % k)
+        a("LDA", "zp", 0x20 + k), a("CLC"), a("ADC", "#", 3 * k + 1), a("STA", "zp", 0x20 + k), a("RTS")
+    a.label("pushed")
+    a("LDA", "absx", "high"), a("PHA"), a("LDA", "absx", "low_half"), a("PHA"), a("RTS")
+    a.label("high")
+    a.out += bytes(4)  # two addresses minus 1, their upper halves first: filled in below
+    a.labels["low_half"] = a.labels["high"] + 2
+    for k in range(2):
+        a.label("push%d" % k)
+        a("INC", "zp", 0x28 + k), a("RTS")
+    a.label("in_memory")
+    at = a.here
+    a("INC", "zp", 0x2A), a("RTS")
+    a.labels["in_memory_size"] = a.here - at
+
+    # ---- interrupts
+    a.label("irq1")
+    a("PHA"), a("PHX"), a("PHY")
+    a("LDA", "abs", 0x0000), a("STA", "zp", 8)
+    a("BBR2", "zprel", 8, "no_line")
+    vdc(a, 7, 4)
+    a("INC", "zp", 9)
+    a.label("no_line")
+    a("BBR5", "zprel", 8, "no_picture")
+    vdc(a, 7, 0)
+    a("INC", "zp", 0)
+    a("JSR", "abs", "pads")
+    a("STZ", "abs", 0x0402), a("STZ", "abs", 0x0403), a("LDA", "zp", 2), a("STA", "abs", 0x0404), a("STZ", "abs", 0x0405)
+    vdc(a, 0, 0x7F00)
+    a("ST0", "#", 2)
+    for v in (64 + 50, 32 + 40):  # the sprite: 32 points further to the right with the time
+        a("LDA", "#", v)
+        if v == 32 + 40:
+            a("CLC"), a("ADC", "zp", 0)
+        a("STA", "abs", 0x0002), a("ST2", "#", 0)
+    a("ST1", "#", 0x80), a("ST2", "#", 0x02), a("ST1", "#", 0x80), a("ST2", "#", 0x00)
+    a.label("no_picture")
+    a("PLY"), a("PLX"), a("PLA"), a("RTI")
+    a.label("pads")
+    a("LDA", "#", 1), a("STA", "abs", 0x1000), a("LDA", "#", 3), a("STA", "abs", 0x1000)
+    a("CLX")
+    a.label("pad")
+    a("LDA", "#", 1), a("STA", "abs", 0x1000), a("PHA"), a("PLA")
+    a("LDA", "abs", 0x1000), a("ASL", "a"), a("ASL", "a"), a("ASL", "a"), a("ASL", "a"), a("STA", "zp", 0x0F)
+    a("STZ", "abs", 0x1000), a("PHA"), a("PLA")
+    a("LDA", "abs", 0x1000), a("AND", "#", 15), a("ORA", "zp", 0x0F), a("EOR", "#", 0xFF), a("STA", "zpx", 2)
+    a("INX"), a("CPX", "#", 5), a("BNE", "rel", "pad"), a("RTS")
+    a.label("timer")
+    a("STA", "abs", 0x1403), a("INC", "zp", 1), a("BNE", "rel", "timer_end"), a("INC", "zp", 0x0A)
+    a.label("timer_end")
+    a("RTI")
+    a.label("brk")
+    a("STZ", "abs", 0x1402), a("INC", "zp", 0x0B), a("RTI")
+
+    # ---- results: each a value and the flags behind it
+    a.label("results")
+    r = [0]
+
+    def keep():
+        """Stores A and the flags of the instruction before."""
+        a("PHP"), a("STA", "abs", RESULTS + r[0]), a("PLA"), a("STA", "abs", RESULTS + r[0] + 1)
+        r[0] += 2
+
+    a("LDA", "#", 0x80), a("STA", "zp", 0x50), a("LDA", "#", 0xC0), a("STA", "zp", 0x51)  # a pointer to the data at C080
+    a("CLV")
+    a("SED"), a("CLC"), a("LDA", "#", 0x19), a("ADC", "#", 0x28), keep()                    # 47
+    a("SEC"), a("LDA", "#", 0x42), a("SBC", "#", 0x13), keep()                              # 29
+    a("CLC"), a("LDA", "#", 0x99), a("ADC", "#", 0x01), keep()                              # 00, carry
+    a("CLD"), a("CLC"), a("LDA", "#", 0x70), a("ADC", "#", 0x20), keep()                    # 90, overflow
+    a("LDA", "#", 0x35), a("STA", "zp", 0x40), a("LDX", "#", 0x40), a("LDA", "#", 0x77)
+    a("CLC"), a("SET"), a("ADC", "#", 0x0B), a("LDA", "zp", 0x40), keep()                   # 40 on the zero page, A stays
+    a("LDA", "#", 0x77), a("SET"), a("ORA", "#", 0x0F), keep()                              # 77 still
+    a("LDA", "zp", 0x40), keep()                                                            # 4F
+    a("LDA", "#", 0xC1), a("STA", "zp", 0x41), a("LDA", "#", 5), a("TST", "#zp", 0x3E, 0x41), keep()  # 05; N V Z
+    a("LDA", "#", 0x0F), a("TSB", "zp", 0x41), a("LDA", "zp", 0x41), keep()                 # CF
+    a("LDA", "#", 0x0F), a("TRB", "zp", 0x41), a("LDA", "zp", 0x41), keep()                 # C0
+    a("RMB7", "zp", 0x41), a("SMB0", "zp", 0x41), a("LDA", "zp", 0x41), keep()              # 41
+    a("LDA", "#", 1), a("LDX", "#", 2), a("LDY", "#", 3), a("SAX"), a("SAY"), a("SXY"), keep()  # A 3, X 2, Y 1
+    a("TXA"), keep()                                                                        # 02
+    a("TMA", "#", 0x04), keep()                                                             # F7
+    a("LDA", "#", 0x5A), a("TAM", "#", 0x20), a("CLA"), a("TMA", "#", 0), keep()            # 5A: what was written last
+    a("BRA", "rel", "over")
+    a.label("sub")
+    a("LDA", "#", 0x21), a("RTS")
+    a.label("over")
+    a("BSR", "rel", "sub"), keep()                                                          # 21
+    a("LDA", "#", 0xEE), a("BRK", "#", 0x55), keep()                                        # EE: comes back behind BRK's second byte
+    copies = {"TII": (0xC080, 0x2300), "TDD": (0xC087, 0x2317), "TIN": (0xC080, 0x2320), "TIA": (0xC080, 0x2330), "TAI": (0xC080, 0x2340)}
+    for name, (source, target) in copies.items():
+        a("LDA", "#", 0x5C), a("CMP", "#", 0x5C), a(name, "block", source, target, 8), keep()
+    a("LDX", "#", 3), a("LDA", "(zpx)", 0x4D), keep()                                       # by the pointer at 50: 11
+    a("LDY", "#", 2), a("LDA", "(zp)y", 0x50), keep()                                       # 33
+    a("LDA", "(zp)", 0x50), keep()                                                          # 11
+    a("RTS")
+
+    for k in range(2):
+        to = a.labels["push%d" % k] - 1
+        at = a.labels["high"] - a.org + k
+        a.out[at], a.out[at + 2] = to >> 8, to & 0xFF
+    bank0 = finish(a, ("brk", "irq1", "timer", "brk", "reset"))
+
+    def bank(n):
+        b = Asm(0x8000)
+        b("LDX", "#", 0)
+        b.label("sum")
+        b("LDA", "zp", 0x30 + n), b("CLC"), b("ADC", "absx", 0x8100), b("STA", "zp", 0x30 + n), b("INX"), b("CPX", "#", 16), b("BNE", "rel", "sum"), b("RTS")
+        b.out += b"\xEA" * (0x40 - len(b.out))
+        b("LDA", "#", 2), b("TAM", "#", 0x10)
+        if n == 2:  # bank 1 goes on here: it has just mapped bank 2 over itself
+            b("INC", "zp", 0x34), b("LDA", "#", 1), b("TAM", "#", 0x10)
+        else:
+            b("NOP"), b("NOP"), b("NOP"), b("NOP"), b("NOP"), b("NOP")
+        b("INC", "zp", 0x35), b("RTS")
+        b.out += b"\xFF" * (0x100 - len(b.out)) + bytes((7 * k + 13 * n) & 0xFF for k in range(16))
+        return b.bytes() + bytes([0xFF]) * (BANK - len(b.out))
+
+    data = bytes((k * 37 + 5) & 0xFF if k % 2 == 0 else k // 2 % 2 for k in range(32))     # colours: 9 bits each
+    data += bytes(v for k in range(16) for v in ((0x81, 0x42) if k < 8 else (0x18, 0x00)))  # a pattern
+    data += bytes(v for k in range(16) for v in ((0xFF, 0x0F) if k < 8 else (0x3C, 0xC3)))  # another
+    data += bytes((0xF0, 0x0F) * 16)                                                        # the sprite's first plane
+    assert len(data) == 0x80
+    data += bytes((0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88)) + bytes(range(0x18, 0x80)) + bytes(0x50)
+    return bank0 + bank(1) + bank(2) + data + bytes(BANK - len(data)), a.labels
+
+
+def small(body, clock=0):
+    """A card that starts, does `body` and waits for ever. clock: the picture's points at its top; those from the split on: 10."""
+    a = Asm(0xE000)
+    start(a)
+    a("LDA", "#", clock), a("STA", "zp", 0x11)
+    body(a)
+    a("STZ", "abs", 0x1402), a("CLI")
+    a.label("for_ever")
+    a("BRA", "rel", "for_ever")
+    a.label("irq1")
+    a("PHA"), a("LDA", "abs", 0x0000), a("STA", "zp", 8), a("PLA")
+    a("BBR5", "zprel", 8, "line"), a("INC", "zp", 0)
+    a("PHA"), a("LDA", "zp", 0x11), a("STA", "abs", 0x0400), a("PLA")
+    a.label("line")
+    a("BBR2", "zprel", 8, "none")
+    a("PHA"), a("LDA", "zp", 0x10), a("STA", "abs", 0x0400), a("PLA")
+    a.label("none")
+    a("RTI")
+    return finish(a, ("irq1", "irq1", "irq1", "irq1", "reset"))
+
+
+def width(clock, dots, second=None):
+    def body(a):
+        video(a, clock, dots)
+        a("LDA", "#", clock if second is None else second), a("STA", "zp", 0x10)
+        vdc(a, 6, 64 + 100)
+        vdc(a, 5, 0x008C)
+    return small(body, clock)
+
+
+def supergrafx():
+    """Asks what only that console answers: the second picture chip's memory and 32 KB of memory."""
+    def body(a):
+        for chip, v in ((0x0000, 0x1234), (0x0010, 0x5678)):
+            for reg, x in ((0, 0x0100), (2, v), (1, 0x0100)):
+                a("LDA", "#", reg), a("STA", "abs", chip), a("LDA", "#", x & 0xFF), a("STA", "abs", chip + 2), a("LDA", "#", x >> 8), a("STA", "abs", chip + 3)
+            a("LDA", "#", 2), a("STA", "abs", chip)
+        for k, at in enumerate((0x0002, 0x0003, 0x0012, 0x0013, 0x0008)):
+            a("LDA", "abs", at), a("STA", "abs", RESULTS + k)
+        a("LDA", "#", 0xF9), a("TAM", "#", 0x04), a("LDA", "#", 0x77), a("STA", "abs", 0x4000 + RESULTS - 0x2000 + 8)
+        video(a), vdc(a, 5, 0x0008)
+    return small(body)
+
+
+def board():
+    """A card with 2.5 MB: every bank begins with its number; the board's four choices show what is above 512 KB."""
+    def body(a):
+        for choice in range(4):
+            a("LDA", "#", 0), a("TAM", "#", 0x40), a("STA", "abs", 0xDFF0 + choice)
+            for k, bank in enumerate((0x01, 0x40, 0x7F)):
+                a("LDA", "#", bank), a("TAM", "#", 0x40)
+                for half in range(2):
+                    a("LDA", "abs", 0xC000 + half), a("STA", "abs", RESULTS + choice * 8 + k * 2 + half)
+        video(a), vdc(a, 5, 0x0008)
+    first = small(body)
+    return first + b"".join(b.to_bytes(2, "little") + bytes([0xFF]) * (BANK - 2) for b in range(1, 320))
+
+
+def array(name, data):
+    rows = [", ".join("%d" % v for v in data[i:i + 32]) for i in range(0, len(data), 32)]
+    return "static const uint8_t %s[%d] = {\n%s};\n" % (name, len(data), ",\n".join(rows))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("folder", type=Path)
+    a = ap.parse_args()
+    card, labels = show()
+    text, code, _ = recompile.recompile(card)
+    big = board()
+    out = ["/* Made by tools/pce_test/make_tests.py. */\n", array("show_card", card)]
+    out += [array(n, d) for n, d in (("wide_card", width(0, 0x1F)), ("middle_card", width(1, 0x2A)), ("narrow_card", width(2, 0x3F)),
+                                     ("mixed_card", width(0, 0x1F, 2)), ("super_card", supergrafx()), ("board_first", big[:BANK]))]
+    out.append("enum { show_results = 0x%X, show_busy = 0x%X, show_code = %d, board_banks = %d };\n" % (
+        RESULTS, labels["busy"] - 0xE000, len(code.insns), len(big) // BANK))
+    out.append("#ifdef PCE_CODE\n%s#endif\n" % text)
+    os.makedirs(a.folder, exist_ok=True)
+    recompile.write_if_changed(a.folder / "pce_test_programs.inc", "".join(out))
+    files, found = recompile.library(card, "game", str(a.folder))
+    print("TurboGrafx-16 test programs: %s -> %s" % (found, a.folder))
+    want = ["game_000.c", "game_001.c", "game_002.c", "game_index.c"]
+    if [os.path.basename(f) for f in files] != want:
+        sys.exit("the library has other files than cmake/pce.cmake names: %s" % files)
+
+
+if __name__ == "__main__":
+    main()
