@@ -151,6 +151,12 @@ void ReloadConfig()
 // one hub command (the hub's pipe, or the Android app's game menu)
 void Command(const std::string& cmd)
 {
+    // (the family saves on its own thread now, and nothing else may ask it for anything)
+    if (FamilyHost_Ending())
+    {
+        LOG_INFO("hub: {} (too late: the game ends)", cmd);
+        return;
+    }
     LOG_INFO("hub: {}", cmd);
     // pause, resume, stop and reload-config go to the console family playing the game
     // (family/family_core.h; GameCube/Wii's holds its game thread as before)

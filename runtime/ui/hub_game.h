@@ -42,6 +42,15 @@ const std::string& HubGame_ScanMessage();
 // How the last game ended ("" while one plays or before the first): e.g. "stopped", "ended
 // with code 3"
 const std::string& HubGame_LastEnd();
+// Play, asked once per hub frame while it is pressed or waits (after HubGame_Poll). Pressed while the last game still saves and
+// ends, it waits until that is gone; a Reset pressed before is dropped when it is for another game. chosen: the game it is for. ready:
+// whether that can be started; asked again at the end of the wait, as a build or a file check may have begun meanwhile
+enum class HubPlay { Drop, Wait, Start };
+HubPlay HubGame_Play(const std::filesystem::path& chosen, bool ready);
+void HubGame_DropPlay();   // no Play waits any more (called in each frame without one)
+// Whether the hub closes with the game that just ended: it was started for that game (--play), has no crash report to show, and
+// no Play waits
+bool HubGame_ClosesHub(bool startedForGame, bool showsReport, bool playWaits);
 // A game plays inside the hub's window (drawn through shared textures)
 bool HubGame_Embedded();
 // The game was started inside the hub's window but plays in its own after all (its backend,

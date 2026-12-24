@@ -209,12 +209,77 @@ int main()
     End();
     CHECK(s_started == started + 1);
 
+    std::printf("a reset in place that fails after Stop: the game stays ended, and a hub that closes can go\n");
+    s_said.push_back("@@hub reset-in-place 1");
+    HubGame_Poll();
+    HubGame_Reset();
+    HubGame_Stop();
+    started = s_started;
+    s_said.push_back("@@hub reset-failed");
+    HubGame_Poll();
+    CHECK(HubGame_Ending() && !HubGame_StartsAgain());
+    End();
+    CHECK(s_started == started && !HubGame_Running());
+    Start();   // (the same, said together with the end)
+    HubGame_Reset();
+    HubGame_Stop();
+    started = s_started;
+    s_said.push_back("@@hub reset-failed");
+    End();
+    HubGame_Poll();
+    CHECK(s_started == started && !HubGame_Running());
+
+    std::printf("Play while the last game saves\n");
+    CHECK(HubGame_Play("games/a", true) == HubPlay::Start);
+    Start();
+    CHECK(HubGame_Play("games/a", true) == HubPlay::Drop);   // (it plays)
+    HubGame_Stop();
+    CHECK(HubGame_Play("games/b", true) == HubPlay::Wait);
+    Hub(3000, SaysEnding);
+    CHECK(HubGame_Play("games/b", true) == HubPlay::Wait);
+    End();
+    CHECK(HubGame_Play("games/b", true) == HubPlay::Start);
+    CHECK(HubGame_ClosesHub(true, false, false) && !HubGame_ClosesHub(true, false, true));   // (a hub started by --play stays for it)
+    CHECK(!HubGame_ClosesHub(true, true, false) && !HubGame_ClosesHub(false, false, false));
+
+    std::printf("... and meanwhile a build of its code began, or another game was chosen\n");
+    Start();
+    HubGame_Stop();
+    CHECK(HubGame_Play("games/b", true) == HubPlay::Wait);
+    End();
+    CHECK(HubGame_Play("games/b", false) == HubPlay::Drop && LogContains("can't be started any more"));
+    CHECK(HubGame_Play("games/b", false) == HubPlay::Start);   // (not a waiting one: the button asked already)
+    Start();
+    HubGame_Stop();
+    CHECK(HubGame_Play("games/b", true) == HubPlay::Wait && HubGame_Play("games/c", true) == HubPlay::Drop);
+    CHECK(HubGame_Play("games/c", true) == HubPlay::Wait);
+    HubGame_DropPlay();
+    End();
+    CHECK(HubGame_Play("games/c", false) == HubPlay::Start);
+
+    std::printf("Reset, then Play for another game: that one starts, not both\n");
+    Start("games/a");
+    HubGame_Reset();
+    CHECK(HubGame_Play("games/a", true) == HubPlay::Drop && HubGame_StartsAgain());   // (it starts again anyway)
+    started = s_started;
+    CHECK(HubGame_Play("games/b", true) == HubPlay::Wait && !HubGame_StartsAgain());
+    End();
+    CHECK(s_started == started && HubGame_Play("games/b", true) == HubPlay::Start);
+
     std::printf("the game can't be started again\n");
+    Start();
     HubGame_Reset();
     s_startFails = true;
     End();
     CHECK(!HubGame_Running() && LogContains("cannot start the game again: made up"));
     s_startFails = false;
+
+    std::printf("a game that says it ends and goes with a code: ended, no error\n");
+    Start();
+    s_said.push_back("@@hub state ending");
+    HubGame_Poll();
+    End(5);
+    CHECK(HubGame_LastEnd() == "stopped" && LogContains("the game stopped (code 5)"));
 
     std::printf("a crash is still told\n");
     Start();

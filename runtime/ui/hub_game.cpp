@@ -25,6 +25,7 @@ bool s_paused = false;
 // count what HubGame_Poll sees pass, a quarter second a call at most: a hub that was held up
 // itself, or a computer that slept, doesn't count against the game.
 bool s_stopping = false, s_ending = false;
+std::filesystem::path s_playNext;   // Play pressed while the last game ends (HubGame_Play); empty: none
 bool s_again = false;         // Reset or a restart pressed: the same game once more when this one is gone
 uint64_t s_lastPollMs = 0;
 uint32_t s_quietMs = 0, s_endingMs = 0, s_forcedMs = 0;   // since its last word; since the end was asked; since the force (0: none)
@@ -151,7 +152,8 @@ void HubGame_Poll()
 {
     if (!s_child) return;
     for (const std::string& l : Platform_ChildLines(s_child)) Handle(l);
-    if (std::exchange(s_restartAsked, false))
+    // (not once Stop was pressed or the hub closes: the player's last word counts)
+    if (std::exchange(s_restartAsked, false) && !s_stopping)
     {
         LOG_INFO("hub: the game couldn't reset in place; starting it again");
         HubGame_Restart();
@@ -166,7 +168,7 @@ void HubGame_Poll()
         // (a game that was ending may have been ended by force, or have said so and gone: no error)
         s_lastEnd = s_stopping || s_ending || code == 0 ? "stopped" : std::format("ended with code {}", code);
         FiguresUI_GameEnded();   // (the portal and base went with the game)
-        LOG_INFO("hub: the game {}", s_lastEnd);
+        LOG_INFO("hub: the game {}{}", s_lastEnd, s_lastEnd == "stopped" && code != 0 ? std::format(" (code {})", code) : "");
         for (int c = 0; c < 4; c++) WiimoteReal_SetReported(c, -1, 0);
         WiimoteReal_HubRelease(false);   // (the hub holds the remotes again)
         if (again)
@@ -238,6 +240,31 @@ void HubGame_Restart()
     HubGame_Stop();
     s_again = true;   // (HubGame_Poll starts it once the old one is gone)
 }
+
+HubPlay HubGame_Play(const std::filesystem::path& chosen, bool ready)
+{
+    if (!s_child)
+    {
+        const bool waited = !s_playNext.empty();
+        s_playNext.clear();
+        if (!waited || ready) return HubPlay::Start;
+        LOG_WARN("hub: Play: {} can't be started any more (it is being built or checked); press Play again then", chosen.string());
+        return HubPlay::Drop;
+    }
+    // (while a game plays, Play does nothing; and a game that starts again anyway needs none)
+    if (!HubGame_Ending() || (HubGame_StartsAgain() && chosen == s_data)) return HubPlay::Drop;
+    if (s_playNext.empty())
+    {
+        if (HubGame_StartsAgain()) HubGame_Stop();   // (takes the Reset back)
+        s_playNext = chosen;
+        LOG_INFO("hub: Play: {} starts when the last game has ended", chosen.string());
+    }
+    if (s_playNext == chosen) return HubPlay::Wait;
+    s_playNext.clear();   // (another game was chosen meanwhile)
+    return HubPlay::Drop;
+}
+void HubGame_DropPlay() { s_playNext.clear(); }
+bool HubGame_ClosesHub(bool startedForGame, bool showsReport, bool playWaits) { return startedForGame && !showsReport && !playWaits; }
 
 bool HubGame_Paused() { return s_paused; }
 const std::filesystem::path& HubGame_Data() { return s_data; }

@@ -2061,7 +2061,7 @@ void DrawToolbar(State& st, bool& play, const std::string& isoPath)
         if (HubGame_Ending())
         {
             // (it saves and ends, which can take a few seconds: Play pressed now starts when it is gone)
-            const bool next = play || HubGame_StartsAgain();
+            const bool next = play || (HubGame_StartsAgain() && st.data == HubGame_Data());
             ImGui::BeginDisabled(next || !ready);
             if (ImGui::Button("Play")) play = true;
             ImGui::EndDisabled();
@@ -4097,8 +4097,8 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             OfferGameReport(st, gameStarted);
             if (UiRom()) Check(st);   // (it may have noted code to build in: cpu/rom_build.h)
             // started by --play: closed with the game, unless it wrote a crash report (the
-            // hub stays open with it, for the player to send or not)
-            if (s_quitWhenGameEnds && !st.reportsOpen) s_quit = true;
+            // hub stays open with it, for the player to send or not) or Play waits already
+            if (HubGame_ClosesHub(s_quitWhenGameEnds, st.reportsOpen, play)) s_quit = true;
             s_quitWhenGameEnds = false;
         }
         // --play: the game chosen by --data, once the hub has read it (Rescan, before the loop)
@@ -4404,18 +4404,8 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         }
         // Play while the last game still saves and ends: this one starts as soon as that is gone, if
         // it is still the chosen one then. (Play while a game plays: nothing, as before)
-        static std::filesystem::path playNext;
-        if (play && HubGame_Running())
-        {
-            if (!HubGame_Ending()) play = false;
-            else if (playNext.empty())
-            {
-                playNext = st.data;
-                LOG_INFO("hub: Play: {} starts when the last game has ended", playNext.string());
-            }
-            else if (playNext != st.data) play = false;
-        }
-        if (!play || !HubGame_Running()) playNext.clear();
+        if (!play) HubGame_DropPlay();
+        else play = HubGame_Play(st.data, st.status == DataStatus::Ok && st.unplayableReason.empty() && !st.verifying && !Building(st)) != HubPlay::Drop;
         // (an Xbox 360 game an older version installed: its program is stored decrypted first,
         // which needs the player's key once, install/xex_plain.h)
         if (play && !HubGame_Running())
