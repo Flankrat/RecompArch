@@ -48,6 +48,7 @@ struct DcMovedDisc final : DiscSource
     {
         return s >= by ? in.read_data(s - by, count, out) : (std::memset(out, 0, size_t(count) * 2048), false);
     }
+    bool read_mode2(uint64_t s, uint8_t out[2336]) override { return s >= by ? in.read_mode2(s - by, out) : (std::memset(out, 0, 2336), false); }
     bool subheader(uint64_t s, uint8_t out[8]) override { return s >= by ? in.subheader(s - by, out) : (std::memset(out, 0, 8), false); }
     bool subq(uint64_t s, uint8_t out[12]) override { return s >= by ? in.subq(s - by, out) : (std::memset(out, 0, 12), false); }
     bool subcode(uint64_t s, uint8_t out[96]) override { return s >= by ? in.subcode(s - by, out) : (std::memset(out, 0, 96), false); }

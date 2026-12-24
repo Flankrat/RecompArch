@@ -104,6 +104,15 @@ static bool Shown(const char* console)
     return false;
 }
 static bool PlayStationShown() { return Shown("ps1"); }
+static void ShowUnfinished(bool on)
+{
+#ifdef _WIN32
+    _putenv_s("RECOMP_UNFINISHED_CONSOLES", on ? "1" : "");
+#else
+    if (on) setenv("RECOMP_UNFINISHED_CONSOLES", "1", 1);
+    else unsetenv("RECOMP_UNFINISHED_CONSOLES");
+#endif
+}
 
 static std::vector<std::string> Words(const char* text)
 {
@@ -282,18 +291,27 @@ int main()
     std::memcpy(&disc[0], "SEGADISCSYSTEM", 14);
     sectors.insert(sectors.end(), disc.begin(), disc.end());   // (with what a drive reads before a sector)
     std::memcpy(&sectors[0x100], "SEGA MEGA DRIVE ", 16);
+    std::vector<uint8_t> saturnDisc = disc, dreamcastDisc = disc;
+    std::memcpy(&saturnDisc[0], "SEGA SEGASATURN ", 16);
+    std::memcpy(&dreamcastDisc[0], "SEGA SEGAKATANA ", 16);
     const struct { const char* file; std::vector<uint8_t> data; const char* says; } others[] = {
         { "Own Disc.bin", disc, "Mega-CD" },
         { "Own Disc, whole sectors.bin", sectors, "Mega-CD" },
+        { "Other Disc 1.bin", saturnDisc, "a Saturn disc" },
+        { "Other Disc 2.bin", dreamcastDisc, "a Dreamcast disc" },
         { "Start-up 1.bin", GenesisFile("OWN-CD BOOT ROM", "GM 00000000-00"), "start-up program" },
         { "Start-up 2.bin", GenesisFile("OWN", "BR 000000-0.00"), "start-up program" },
         { "Start-up 3.md", GenesisFile("GENESIS OS", "OS 00000000-00"), "start-up program" },
     };
     for (const auto& o : others)
     {
+        // (a console that takes discs knows its own better, sets.cpp; so these two are asked while it is hidden, as players have it)
+        const bool hidden = o.data == saturnDisc || o.data == dreamcastDisc;
+        if (hidden) ShowUnfinished(false);
         const fs::path file = Put(hub / "files" / o.file, o.data);
         CHECK(!Rom_IsFile(file) && !Rom_Read(file, rom, error) && error.find(o.says) != std::string::npos);
         CHECK(Install_GameId(file).empty());
+        if (hidden) ShowUnfinished(true);
     }
 
     // ---- installing

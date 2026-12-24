@@ -97,6 +97,7 @@ bool StartNext()
             s_installProgress.done = 0;
             s_installProgress.total = 0;
             s_installProgress.cancel = false;
+            s_installProgress.note.clear();
             s_installError.clear();
             // its folder is chosen now, not when the list was made: a game of the same title that was
             // installed since then may have taken the one that was free (they would share their saves)
@@ -398,6 +399,8 @@ BuildQueueState BuildQueue_Poll(GameBuildState* build)
                 LOG_INFO("build all: {} installed to {}", it.title, s_installedTo.string());
                 s_state.installed++;
                 it.game = r->gameInfo;
+                it.note = s_installProgress.note;
+                if (!it.note.empty()) LOG_WARN("build all: {}", it.note);
                 it.state = BuildQueueItem::State::Waiting;   // (built next: StartNext below)
             }
             else if (s_installResult == InstallResult::Canceled)

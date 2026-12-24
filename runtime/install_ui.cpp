@@ -61,6 +61,7 @@ InstallResult InstallWithProgress(const fs::path& image, const fs::path& dest, s
         }
     }
     worker.join();
+    if (result == InstallResult::Ok) error = progress.note;
     return result;
 }
 }   // namespace
@@ -123,6 +124,11 @@ bool InstallUI_RunEx(const fs::path& dest, const std::string& discCandidate, con
         if (r == InstallResult::Ok)
         {
             LOG_INFO("installer: done, game data in {}", Utf8(wentTo));
+            if (!error.empty())   // (InstallProgress::note)
+            {
+                LOG_WARN("installer: {}", error);
+                Platform_MessageBox(kBoxTitle, "The game is installed.\n\n" + error, MsgButtons::Ok, MsgIcon::Info);
+            }
             LocalGames_Rescan();
             installedTo = wentTo;
             installed = true;
