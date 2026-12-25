@@ -19,8 +19,8 @@ struct UnsupportedConsole
 };
 inline constexpr UnsupportedConsole kUnsupportedConsoles[] = {
     { "PlayStation 2", " " },
-    { "PSP", " .pbp " },
-    { "PSP or PlayStation 2", " .cso " },   // (both consoles' discs are packed this way, and the packing hides which)
+    { "PSP disc", " " },   // (its programs, .pbp, can be played)
+    { "PSP disc or PlayStation 2", " .cso " },   // (both consoles' discs are packed this way, and the packing hides which)
     { "PlayStation Vita", " .vpk " },
     { "Sega Saturn", " " },
     { "TurboGrafx-CD", " " },   // (the PC Engine's CD games; its cards, .pce, can be played)
@@ -43,7 +43,6 @@ inline bool EndingFits(const std::string& ending, const fs::path& file)
 {
     using namespace std::string_view_literals;
     const uint64_t size = GameFile_Size(file);
-    if (ending == ".pbp") return Has(file, 0, "\0PBP"sv);
     if (ending == ".cso") return Has(file, 0, "CISO");
     if (ending == ".vpk") return Has(file, 0, "PK\3\4");
     return size > 0;   // .wud .wux .wua: nothing else is called that
@@ -65,7 +64,7 @@ inline std::string DiscConsole(const fs::path& file)
         // the volume descriptor (ISO 9660): the system's name at 8, the main folder's sector at 158
         uint8_t volume[190];
         if (GameFile_Read(file, at(16), volume, sizeof(volume)) != sizeof(volume) || std::memcmp(volume, "\1CD001\1", 7)) continue;
-        if (!std::memcmp(volume + 8, "PSP GAME ", 9)) return "PSP";
+        if (!std::memcmp(volume + 8, "PSP GAME ", 9)) return "PSP disc";
         if (std::memcmp(volume + 8, "PLAYSTATION ", 12)) return {};
         // PlayStation and PlayStation 2 discs have the same name there. SYSTEM.CNF in the main folder tells them apart: it
         // names the program to start behind BOOT or BOOT2

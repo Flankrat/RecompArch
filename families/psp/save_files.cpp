@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Saves are written whole or not at all: save_files.h says how.
 #include "save_files.h"
+#include "platform/save_file.h"
 
 #include <cctype>
 #include <chrono>
@@ -38,6 +39,7 @@ namespace {
 
 std::recursive_mutex g_lock;    // (a save dialog works on a thread of its own)
 fs::path g_stick;
+bool g_hurry = false;
 const char HEAD[] = "RecompArch PSP save 1\n", TAIL[] = "end\n", PLACE[] = "PSP/SAVEDATA/";
 const size_t FILES_MOST = 64, LIST_MOST = 65536;
 
@@ -127,21 +129,7 @@ void folder_to_disk(const fs::path &path)
 bool replace(const fs::path &from, const fs::path &to)
 {
 	if (!PSP_SAVES_STEP()) return false;
-#ifdef _WIN32
-	// (a virus scanner or a backup program may hold a file for a moment)
-	for (int i = 0; i < 40; i++)
-	{
-		if (MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
-		const DWORD why = GetLastError();
-		if (why != ERROR_ACCESS_DENIED && why != ERROR_SHARING_VIOLATION && why != ERROR_LOCK_VIOLATION) return false;
-		std::this_thread::sleep_for(std::chrono::milliseconds(25));
-	}
-	return false;
-#else
-	std::error_code e;
-	fs::rename(from, to, e);
-	return !e;
-#endif
+	return SaveFile_Rename(from, to, nullptr, g_hurry ? 50 : 1000);       // (tried again: a virus scanner or a backup program may hold a file for a moment)
 }
 
 // A name Windows keeps for a device ("NUL", also "NUL.BIN" or "com1"): writing to it writes to nothing, so the save
@@ -407,6 +395,7 @@ Stick open_stick(const std::string &folder)
 {
 	std::lock_guard<std::recursive_mutex> guard(g_lock);
 	let_go();
+	g_hurry = false;
 	g_stick = from_utf8(folder);
 	if (!hold())
 	{
@@ -418,6 +407,12 @@ Stick open_stick(const std::string &folder)
 	let_go();
 	g_stick.clear();
 	return Stick::Waiting;
+}
+
+void hurry()
+{
+	std::lock_guard<std::recursive_mutex> guard(g_lock);
+	g_hurry = true;
 }
 
 void close_stick()

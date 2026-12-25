@@ -3,6 +3,8 @@
 // How a program is booted and run frame by frame follows PPSSPP's headless/Headless.cpp (RunAutoTest,
 // main; GPL-2.0-or-later, commit 06d5847da382336dc93a73b5e5adcd23de2f305d).
 #include "psp_base.h"
+#include "compiled.h"
+#include "open_files.h"
 #include "save_files.h"
 #include "save_keys.h"
 
@@ -10,6 +12,7 @@
 #include <cstring>
 #include <functional>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -198,6 +201,7 @@ int psp_base_start(const PspBaseGame *game, char *error, int error_size)
     if (opened == psp_saves::Stick::Waiting)
         return fail("A save of the last session is still waiting: its files couldn't be put in their place. If another program holds them, close it and start the game again. "
                     "If it can't be finished at the next start either, its files are put aside in PSP/SYSTEM/RECOMPARCH_UNFINISHED and the game starts.");
+    psp_files::start(stick);
     if (opened == psp_saves::Stick::PutAside)       // (the player has been told at the last start; this goes to the console window)
         fprintf(stderr, "PSP: a save of an earlier session couldn't be finished; its files are in %s/PSP/SYSTEM/RECOMPARCH_UNFINISHED. That save may be part new, part old.\n", stick.c_str());
     static bool once;
@@ -225,7 +229,8 @@ int psp_base_start(const PspBaseGame *game, char *error, int error_size)
     core.renderHeight = core.pixelHeight = 272;
     core.fastForward = true;                // (the caller sets the pace)
     std::string why;
-    const auto not_started = [&](const std::string &text) { psp_saves::close_stick(); return fail(text); };
+    const auto not_started = [&](const std::string &text) { psp_compiled::end(); psp_saves::close_stick(); return fail(text); };
+    psp_compiled::begin((const PspLibrary *)game->code, game->interpret ? psp_compiled::Use::Interpret : psp_compiled::Use::Compiled);
     if (!PSP_InitStart(core)) return not_started("The PSP program can't be started.");
     while (PSP_InitUpdate(&why) == BootState::Booting) sleep_ms(1, "psp start");
     if (!PSP_IsInited())
@@ -257,7 +262,8 @@ static void note_end()
     }
     g_end = PSP_BASE_STOPPED;
     if (coreState == CORE_RUNTIME_ERROR) snprintf(text, sizeof text, "The game stopped: it tried to go on with another program that can't be started.");
-    else if (e.type == MIPSExceptionType::MEMORY) snprintf(text, sizeof text, "The game stopped because of an error: it used memory that doesn't exist (%08x, at %08x).", e.address, e.pc);
+    else if (e.type == MIPSExceptionType::MEMORY) snprintf(text, sizeof text, e.pc ? "The game stopped because of an error: it used memory that doesn't exist (%08x, at %08x)."
+                                                                            : "The game stopped because of an error: it used memory that doesn't exist (%08x).", e.address, e.pc);
     else if (e.type == MIPSExceptionType::BREAK) snprintf(text, sizeof text, "The game stopped itself because of an error (break at %08x).", e.pc);
     else if (e.type == MIPSExceptionType::BAD_EXEC_ADDR && e.exec_type == ExecExceptionType::ILLEGAL)
         snprintf(text, sizeof text, "The game stopped because of an error: an instruction the PSP doesn't have (at %08x).", e.address);
@@ -270,6 +276,15 @@ int psp_base_end(char *why, int why_size)
 {
     if (why && why_size > 0) snprintf(why, (size_t)why_size, "%s", g_why.c_str());
     return g_end;
+}
+
+int psp_base_notice(char *text, int size)
+{
+    std::string said;
+    bool warning = false;
+    if (!psp_files::tell(said, warning)) return 0;
+    snprintf(text, (size_t)size, "%s", said.c_str());
+    return warning ? 2 : 1;
 }
 
 int psp_base_frame(void)
@@ -295,6 +310,7 @@ int psp_base_frame(void)
             return 0;
         }
     }
+    psp_files::tick();
     return 1;
 }
 
@@ -305,6 +321,16 @@ int psp_base_picture(uint32_t *pixels)
     if (!gpu->GetCurrentFramebuffer(shown, GPU_DBG_FRAMEBUF_DISPLAY) || !shown.GetData()) return 0;
     const u32 stride = shown.GetStride(), height = shown.GetHeight();
     memset(pixels, 0, 480 * 272 * 4);
+    if (shown.GetFormat() == GPU_DBG_FORMAT_8888)       // (what nearly every program shows, every frame)
+    {
+        for (u32 y = 0; y < 272 && y < height; y++)
+        {
+            const u8 *from = shown.GetData() + 4 * (size_t)stride * (shown.GetFlipped() ? height - 1 - y : y);
+            uint32_t *to = pixels + 480 * y;
+            for (u32 x = 0; x < 480 && x < stride; x++) to[x] = from[4 * x + 2] | from[4 * x + 1] << 8 | from[4 * x] << 16;
+        }
+        return 1;
+    }
     for (u32 y = 0; y < 272 && y < height; y++)
         for (u32 x = 0; x < 480 && x < stride; x++)
         {
@@ -343,13 +369,55 @@ void psp_base_buttons(uint32_t down, float x, float y)
     g_down = down;
 }
 
+void psp_base_counts(PspBaseCounts *counts)
+{
+    const psp_compiled::Counts c = psp_compiled::counts();
+    *counts = { c.compiled_cycles, c.interpreted_cycles, c.interpreted, c.replaced, c.system_calls, c.modules, c.modules_compiled };
+}
+
+int psp_base_missed(const char *file)
+{
+    std::set<std::string> lines;
+    char line[64];
+    const Path path{ std::string(file) };
+    if (FILE *f = File::OpenCFile(path, "r"))
+    {
+        while (fgets(line, sizeof line, f))
+        {
+            line[strcspn(line, "\r\n")] = 0;
+            if (line[0]) lines.insert(line);
+        }
+        fclose(f);
+    }
+    const size_t before = lines.size();
+    for (const std::string &text : psp_compiled::missed()) lines.insert(text);
+    if (lines.size() == before) return (int)before;
+    FILE *f = File::OpenCFile(path, "w");
+    if (!f) return (int)before;
+    for (const std::string &text : lines) fprintf(f, "%s\n", text.c_str());
+    fclose(f);
+    return (int)lines.size();
+}
+
 uint64_t psp_base_time(void) { return g_running ? CoreTiming::GetGlobalTimeUs() : 0; }
 
 void psp_base_stop(void)
 {
     if (!g_running) return;
+    // A file the game is writing is finished first: up to two seconds, on a console nobody sees or hears any more
+    const double begin = time_now_d();
+    psp_files::hurry(2000);
+    psp_saves::hurry();
+    while (psp_files::writing() && time_now_d() - begin < 2.0 && psp_base_frame())
+    {
+        std::lock_guard<std::mutex> guard(g_soundLock);
+        g_sound.clear();
+    }
+    psp_files::stopping(g_end == PSP_BASE_ENDED);       // (what is still open is closed now)
     if (gpu) gpu->EndHostFrame();
     PSP_Shutdown(true);
+    psp_files::stopped();
+    psp_compiled::end();
     psp_saves::close_stick();
     g_running = false;
 }

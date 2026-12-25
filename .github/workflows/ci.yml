@@ -163,6 +163,23 @@ jobs:
       - name: PlayStation core (fetch)
         run: python tools/ps1/fetch_core.py
 
+      # The PSP's source (tools/psp/fetch_ppsspp.py): PPSSPP at a pinned commit without the parts that are left out. The
+      # folder's name holds the commit and a hash of the list.
+      - name: PSP source (key)
+        id: psp
+        run: |
+          dir=$(python tools/psp/fetch_ppsspp.py --print-dir | tr '\\' '/')
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+          echo "key=psp-src-$RUNNER_OS-$(basename "$dir")" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v4
+        with:
+          path: ${{ steps.psp.outputs.dir }}
+          key: ${{ steps.psp.outputs.key }}
+
+      - name: PSP source (fetch)
+        run: python tools/psp/fetch_ppsspp.py
+
       # Visual Studio's headers, libraries and Windows SDK for clang-cl (the compiler itself
       # is the pinned LLVM's)
       - name: Visual Studio developer environment (Windows)
@@ -406,6 +423,12 @@ jobs:
         run: out/recomparch_pce_machine_test
       - name: recomparch_pce_family_test
         run: out/recomparch_pce_family_test
+
+      # The PSP's console with our own programs: saves whole after stops and kills, code that changes itself
+      - name: PSP console test
+        run: |
+          cmake --build --preset ${{ matrix.preset }} --target recomparch_psp_parts
+          RECOMP_PSP_PARTS="$PWD/build/${{ matrix.preset }}/psp_parts" python -m unittest discover -s tools/tests -p test_psp_console.py -v
 
       - name: recomparch_family_test
         run: out/recomparch_family_test

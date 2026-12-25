@@ -27,6 +27,7 @@ finding any of those.
 | PlayStation | A disc image (CUE with its BIN files, CHD, ISO), or a program file (PSEXE, PS-EXE) | A PlayStation BIOS file: most bought games need it. Homebrew needs none |
 | Dreamcast | A homebrew disc (GDI with its track files, CDI, CHD, CUE with its BIN files, ISO), or a homebrew program (ELF). Don't expect bought games to run yet | None |
 | PlayStation 3 | A homebrew program (ELF); or a game's `EBOOT.BIN` in its folder, or a disc's ISO. Don't expect bought games to run yet | The PlayStation 3 key file, only if the game is encrypted. A download also needs its licence file, an encrypted ISO its disc key |
+| PSP | A homebrew program that is one file (EBOOT.PBP, PRX, ELF). Discs and games from the PlayStation Store can't be installed | None. The PSP key file, only if the program is encrypted |
 | Wii U | A homebrew program (RPX); or a disc image (WUD, WUX), or `title.tmd` in a game's folder. Don't expect bought games to run yet | The Wii U key file, only if the game is encrypted. A disc image also needs its disc key |
 | Nintendo 3DS | A homebrew program (3DSX); or a game file (CXI, 3DS, CCI, CIA). Don't expect bought games to run yet | The 3DS key file, only if the game is encrypted |
 
@@ -62,6 +63,7 @@ If you'd rather copy the file in by hand, these are the names it looks for:
 | PlayStation 3 key file | `ps3.key` |
 | Wii U key file | `wiiu.key` |
 | 3DS key file | `3ds.key` |
+| PSP key file | `psp.key` |
 
 The first two are either the 16-byte key file or a text file with the 32 hex digits. The others are text files with
 several values, a line `name = hex digits` for each; if a game needs a value yours doesn't have, RecompArch names it. Using the window is
@@ -198,6 +200,13 @@ Homebrew: one `.3dsx` file. No system files, no key.
 Your own games can be installed too, but don't expect them to run yet: `.3ds`, `.cci`, `.cxi` or `.cia`. If one is
 encrypted, RecompArch asks for your 3DS key file once. The installed copy is decrypted, so nothing is asked again. More in
 the [Nintendo 3DS guide](consoles/nintendo-3ds.md).
+
+### PSP
+
+Homebrew that is one file: an `EBOOT.PBP`, `.prx` or `.elf`. Nothing from a console is needed, and no key.
+
+If a program is encrypted, RecompArch asks for your PSP key file once; the installed copy is decrypted. Disc games
+(`.iso`, `.cso`) and games from the PlayStation Store can't be installed. More in the [PSP guide](consoles/psp.md).
 
 ## The red and green rows in Settings
 

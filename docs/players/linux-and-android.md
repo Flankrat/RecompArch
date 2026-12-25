@@ -13,6 +13,7 @@ The other guides apply here too. This page has only what is different.
 | PlayStation | experimental, homebrew works | experimental, homebrew works | not yet |
 | Dreamcast | experimental, homebrew only | experimental, homebrew only | not yet |
 | Nintendo 3DS | experimental, homebrew only | experimental, homebrew only; needs a graphics card with Vulkan | not yet |
+| PSP | experimental, homebrew only | experimental, homebrew only | not yet |
 
 "Yes" means that the console works, not that every game does.
 

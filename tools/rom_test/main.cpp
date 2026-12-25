@@ -706,10 +706,9 @@ int main()
         };
         const std::string psp = "\1CD001\1" + std::string(1, '\0') + "PSP GAME                        ";
         const struct { const char *file, *console; Bytes good; size_t mistake; } kFiles[] = {   // mistake: the byte that is changed
-            { "a.pbp", "PSP", marked(0x200, 1, "PBP"), 1 },
-            { "a.cso", "PSP or PlayStation 2", marked(0x200, 0, "CISO"), 0 },
+            { "a.cso", "PSP disc or PlayStation 2", marked(0x200, 0, "CISO"), 0 },
             { "a.vpk", "PlayStation Vita", marked(0x200, 0, "PK\3\4"), 2 },
-            { "psp.iso", "PSP", marked(17 * 2048, 16 * 2048, psp), 16 * 2048 + 8 },
+            { "psp.iso", "PSP disc", marked(17 * 2048, 16 * 2048, psp), 16 * 2048 + 8 },
             { "saturn.iso", "Sega Saturn", marked(0x200, 0, "SEGA SEGASATURN "), 8 },
             { "saturn.bin", "Sega Saturn", marked(0x200, 16, "SEGA SEGASATURN "), 24 },
             { "pce.bin", "TurboGrafx-CD", marked(2 * 2352, 2352 + 16 + 0x20, "PC Engine CD-ROM SYSTEM"), 2352 + 16 + 0x20 },
@@ -727,10 +726,11 @@ int main()
             if (!wrong.empty()) printf("%s with a mistake: \"%s\"\n", k.file, wrong.c_str());
             CHECK(wrong.empty());
         }
-        // (the WonderSwan, the TurboGrafx-16's cards, the Dreamcast, the PlayStation 3, the Wii U and the Nintendo 3DS are shown: their own rows say what can be taken, and nothing says that they can't be played)
+        // (the WonderSwan, the TurboGrafx-16's cards, the Dreamcast, the PlayStation 3, the Wii U, the Nintendo 3DS and the PSP's programs are shown: their own rows say what can be taken, and nothing says that they can't be played)
         for (const char* name : { "a.wud", "a.wux", "a.wua" }) CHECK(console(Put(files / name, Bytes(16))).empty());
         CHECK(console(Put(files / "ps3.iso", marked(17 * 2048, 2048, "PlayStation3"))).empty() && console(Put(files / "wiiu.iso", marked(0x200, 0, "WUP-P-ZZZZ"))).empty());
         CHECK(console(Put(files / "a.gdi", marked(0x40, 0, "3\n1 0 4 2352 track01.bin 0\n"))).empty() && console(Put(files / "dc.bin", marked(0x200, 16, "SEGA SEGAKATANA "))).empty());
+        CHECK(console(Put(files / "a.pbp", marked(0x200, 1, "PBP"))).empty());
         CHECK(console(Put(files / "a.pce", Bytes(0x2000))).empty() && console(Put(files / "a.pce", Bytes(0x4200))).empty());
         CHECK(console(Put(files / "a.ws", marked(0x10000, 0xFFF0, "\xEA"))).empty() && console(Put(files / "a.wsc", marked(0x20000, 0x1FFF0, "\xEA"))).empty());
         for (const char* name : { "a.3ds", "a.CCI" }) CHECK(console(Put(files / name, marked(0x200, 0x100, "NCSD"))).empty());
