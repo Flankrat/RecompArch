@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The AX library (Cemu's snd_core, MPL-2.0, in runtime/cafe/cemu) joined to RecompArch: its functions are named at the
+// The AX library and the mixer above it (Cemu's snd_core and snd_user, MPL-2.0, in runtime/cafe/cemu) joined to RecompArch: its functions are named at the
 // start, and its 3 ms frames are asked for by an event of the scheduler, in guest time (cafe_sound.h).
 #include "cafe_sound.h"
 
@@ -8,6 +8,7 @@
 #include "cafe_base.h"
 #include "Cafe/HW/Espresso/Const.h"
 #include "Cafe/OS/libs/snd_core/ax.h"
+#include "Cafe/OS/libs/snd_user/snd_user.h"
 
 // Cemu's microphone library (mic) takes its samples once per AX frame (snd_core/ax_mix.cpp). The microphone is off in
 // RecompArch's plan (WIIU-DESIGN.md), so there is nothing to take yet.
@@ -38,8 +39,9 @@ void Tick(void*)
 void InitializeSoundLibraries()
 {
     s_loaded = true;
+    InitializeSoundEffects();
     snd_core::AXOut_init();      // (counts from 0 again: after another game in this process the first frame would never be asked for)
-    for (COSModule* library : { snd_core::GetModuleSndCore1(), snd_core::GetModuleSndCore2() })
+    for (COSModule* library : { snd_core::GetModuleSndCore1(), snd_core::GetModuleSndCore2(), snd_user::GetModuleSndUser1(), snd_user::GetModuleSndUser2() })
     {
         library->RPLMapped();
         library->rpl_entry(0, coreinit::RplEntryReason::Loaded);
@@ -61,7 +63,7 @@ void ReleaseSoundLibraries()
 {
     s_ticking = false;
     if (!std::exchange(s_loaded, false)) return;
-    for (COSModule* library : { snd_core::GetModuleSndCore2(), snd_core::GetModuleSndCore1() })
+    for (COSModule* library : { snd_user::GetModuleSndUser2(), snd_user::GetModuleSndUser1(), snd_core::GetModuleSndCore2(), snd_core::GetModuleSndCore1() })
     {
         library->rpl_entry(0, coreinit::RplEntryReason::Unloaded);
         library->RPLUnmapped();

@@ -5,6 +5,7 @@
 #include "cafe_files.h"
 #include "cafe_legacy.h"
 #include "cafe_life.h"
+#include "cafe_missing.h"
 #include "cafe_pad.h"
 #include "cafe_screen.h"
 #include "cafe_sound.h"
@@ -178,6 +179,7 @@ static void PrepareCoreinit([[maybe_unused]] const std::string& cacheFolder)
 #ifndef CAFE_NO_GRAPHICS
     InitializeGraphicsLibraries(cacheFolder);
     InitializeSoundLibraries();
+    cafe::InitializeZlib();
 #endif
 }
 
@@ -217,11 +219,14 @@ GameEnd RunGame(const GameSetup& setup)
     else s_end = { GameEnd::Failed, 0, error };
     EndThreads();
 #ifndef CAFE_NO_GRAPHICS
+    ForgetZlib();
     ReleaseSoundLibraries();     // (after the threads: the AX library's own thread lies in its memory)
 #endif
+    ForgetFilms();
     proc_ui::ReleaseMemory();
     EndLife();
     ResetFiles(s_cutOff);
+    TellMissing();
     s_tell = nullptr;
     gCoreinitData.reset();
     std::lock_guard lock(s_endLock);

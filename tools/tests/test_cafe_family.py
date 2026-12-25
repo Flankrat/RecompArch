@@ -426,6 +426,65 @@ def small_data_game_file():
     return a.build()
 
 
+def calls_game_file(calls, before=None, **data):
+    """Calls the given functions in turn and says what each answers: (library, name, argument...); an argument is a number,
+    the name of a data item or '*', the file that is open. Also ('put', item, offset, other item): the other's address is
+    written there; ('hex', item): says its first word; ('say', item): says its text; name with a '*' before it: says the
+    word that the answer points at. data: item=its bytes or text; before(program): writes functions of the game's own, whose
+    labels can be arguments too."""
+    a = game.Assembler()
+    for name, content in {'client a': b'\0' * 0x1700, 'block a': b'\0' * 0xA80, 'file a': b'\0' * 4, **data}.items():
+        a.data(name, content, 64)
+    a.data('says', '%s %x\n')
+    a.data('line', '%s\n')
+    for name in {call[1].lstrip('*') for call in calls}:
+        a.data('name ' + name, name)
+
+    def say(name):                               # and r5
+        a.address(3, 'says')
+        a.address(4, 'name ' + name)
+        a.call('OSReport')
+    if before:
+        before(a)
+    a.enter('main')
+    a.call('FSInit')
+    a.address(3, 'client a')
+    a.code(m.li(4, 0))
+    a.call('FSAddClient')
+    a.address(3, 'block a')
+    a.call('FSInitCmdBlock')
+    for library, name, *arguments in calls:
+        if library == 'put':
+            a.address(3, name, arguments[0])
+            a.address(4, arguments[1])
+            a.code(m.stw(4, 0, 3))
+        elif library == 'hex':
+            a.address(5, name)
+            a.code(m.lwz(5, 0, 5))
+            say(name)
+        elif library == 'say':
+            a.address(3, 'line')
+            a.address(4, name)
+            a.call('OSReport')
+        else:
+            for register, value in enumerate(arguments, 3):
+                if value == '*':
+                    a.address(register, 'file a')
+                    a.code(m.lwz(register, 0, register))
+                elif isinstance(value, str):
+                    a.address(register, value)
+                else:
+                    a.code(m.lis(register, value >> 16), m.ori(register, register, value & 0xFFFF))
+            a.call(name.lstrip('*'), library)
+            a.code(m.lwz(5, 0, 3) if name.startswith('*') else m.mr(5, 3))
+            say(name.lstrip('*'))
+    a.code(m.li(3, 5))
+    a.call('exit')
+    a.leave()
+    a.file.entry = m.TEXT + a.labels['main']
+    return a.build()
+
+
 def failing_game_file():
     a = game.Assembler()
     a.data('last words', 'no way to go on')
@@ -722,7 +781,7 @@ class FamilyTest(unittest.TestCase):
 
     def play(self, *options, image=None, **environment):
         done = subprocess.run([self.hub, self.library, image or self.image, os.path.join(self.here, 'saves'), *options],
-                              capture_output=True, text=True, timeout=120, env={**os.environ, **environment})
+                              capture_output=True, encoding='utf-8', timeout=120, env={**os.environ, **environment})
         lines = [line for line in done.stdout.splitlines() if not line.startswith('[debug]')]
         return done.returncode, lines
 
@@ -1451,10 +1510,12 @@ class FamilyTest(unittest.TestCase):
             with self.subTest(compiled=compiled):
                 status, lines = self.play(f'--set=compiled={compiled}', image=self.built('calls it', missing_function_game_file(True)))
                 self.assertEqual(status, 1, lines)
-                told = [line for line in lines if line.startswith('[notice]')]
-                self.assertEqual(len(told), 1, lines)
-                self.assertIn("This game uses NoConsoleHasThis of the console's coreinit library, which RecompArch doesn't have yet.", told[0])
-                self.assertFalse(any('went on' in line for line in lines), lines)
+                # once while it plays, briefly, and at the end with the library's name
+                self.assertEqual(self.told(lines), ["[notice] Something in this game may not work: It uses a part of the Wii U that RecompArch doesn't have yet. It goes on without it.",
+                                                    "[notice] This game uses parts of the Wii U that RecompArch doesn't have yet: It called 1 function of the console "
+                                                    'that is not there yet (coreinit). Something may have looked, sounded or behaved wrong; the log names them.'])
+                self.assertTrue(any('went on' in line for line in lines), lines)
+                self.assertLess(lines.index(self.told(lines)[0]), [n for n, line in enumerate(lines) if 'went on' in line][0])
                 status, lines = self.play(f'--set=compiled={compiled}', image=self.built("doesn't call it", missing_function_game_file(False)))
                 self.assertEqual(status, 0, lines)
                 self.assertTrue(any('went on' in line for line in lines), lines)
@@ -1470,6 +1531,150 @@ class FamilyTest(unittest.TestCase):
                 # (the program's data is linked to 0x10000000, tools/rpx.py)
                 self.assertEqual(sorted(line.split('] ', 2)[-1] for line in lines if '[OSConsole]' in line),
                                  sorted(f'{who}: 10008000 10009000' for who in ('main 1', 'thread 0', 'thread 1', 'thread 2', 'freed 0', 'freed 1', 'freed 2')), lines)
+
+    def told(self, lines):
+        return [line for line in lines if line.startswith('[notice]')]
+
+    def answers(self, name, calls, options=(), **data):
+        """Plays a game that makes these calls: (what it said, the notices to the player, all lines)."""
+        status, lines = self.play(*options, image=self.built(name, calls_game_file(calls, **data)))
+        self.assertIn('[info] the game ended itself (5)', lines)
+        return [line.split('] ', 2)[-1] for line in lines if '[OSConsole]' in line], self.told(lines), lines
+
+    def test_what_missing_functions_answer(self):
+        # Mostly 0; a failure where the function would have handed out something; a C++ constructor gives its object back
+        calls = {('nn_nfp', 'GetTagInfo__Q2_2nn3nfpFPQ3_2nn3nfp7TagInfo', 0): 'c0000001', ('nn_nfp', 'IsMadeUp__Q2_2nn3nfpFv'): '0',
+                 ('nn_nfp', 'GetMadeUp__Q3_2nn3nfp4TagsCFPCcPA11_wUi', 0, 0, 0): 'c0000001', ('nn_nfp', 'GetMadeUp__Q3_2nn3nfp5PagesCFPCcRCQ3_2nn3nfp5TagIdUi', 0, 0, 0): '0',
+                 ('nn_nfp', 'SetMadeUp__Q3_2nn3nfp4TagsFPUcUi', 0, 0): '0', ('nn_nfp', 'MountRom__Q2_2nn3nfpFv'): 'c0000001',
+                 ('mic', 'MICOpen', 0): 'fffffff9', ('nsyshid', 'HIDRead', 0): 'ffffffff', ('coreinit', 'NoConsoleHasThis'): '0', ('coreinit', 'OSGetSecurityLevel'): '0',
+                 ('nn_olv', '__ct__Q3_2nn3olv9MadeUpOneFv', 0x1234): '1234', ('nn_olv', 'GetBodyText__Q3_2nn3olv18DownloadedDataBaseCFPwUi', 0, 0, 0): 'c0000001',
+                 ('nlibcurl', 'curl_easy_perform', 0): '7', ('gx2', 'GX2PerfGetMadeUp'): '0'}
+        for compiled in '10':
+            with self.subTest(compiled=compiled):
+                said, told, lines = self.answers('misses', [*calls, ('coreinit', 'NoConsoleHasThis')], (f'--set=compiled={compiled}',))
+                self.assertEqual([line.split()[-1] for line in said], [*calls.values(), '0'], lines)
+                self.assertEqual(len(told), 2, lines)
+                self.assertRegex(told[1], r'It called 10 functions of the console that are not there yet \((nn_nfp|mic|nsyshid|coreinit)(, (nn_nfp|mic|nsyshid|coreinit)){3}\)')
+                for _, name, *_ in calls:                        # (the log names each, once)
+                    self.assertEqual(sum(f'.{name}, which is not there yet' in line for line in lines), 1, name)
+        # nothing but the network's: a console without one does the same
+        said, told, lines = self.answers('online', [('nn_fp', 'LoginAsync__Q2_2nn2fpFPFQ2_2nn6ResultPv_vPv', 0, 0), ('nsysnet', 'mw_socket')])
+        self.assertEqual(([line.split()[-1] for line in said], told), (['c0000001', 'ffffffff'], []), lines)
+
+    def test_missing_functions_a_game_cannot_do_without(self):
+        # one that hands out data we know nothing about, and one that goes on somewhere else
+        for library, name in (('padscore', 'KPADGetMadeUpThing'), ('coreinit', 'OSSwitchStack')):
+            with self.subTest(name=name):
+                status, lines = self.play(image=self.built('stops at ' + name, calls_game_file([(library, name, 0)])))
+                self.assertEqual(status, 1, lines)
+                self.assertEqual(len(self.told(lines)), 1, lines)
+                self.assertIn(f"This game uses {name} of the console's {library} library, which RecompArch doesn't have yet.", self.told(lines)[0])
+
+    def test_settings_that_are_asked_for(self):
+        said, told, lines = self.answers('settings asked for', [
+            ('vpad', 'VPADGetAccParam', 0, 'one', 'two'), ('hex', 'one'), ('hex', 'two'), ('vpad', 'VPADGetTPCalibrationParam', 0, 'one'), ('hex', 'one'),
+            ('sndcore2', 'AXGetDRCVSMode', 'two'), ('hex', 'two')], one=b'\xFF' * 16, two=b'\xFF' * 16)
+        self.assertEqual(told, [], lines)
+        self.assertEqual([line for line in said if line.startswith(('one', 'two'))], ['one 0', 'two 0', 'one 5c00fe', 'two 0'], lines)
+
+    def test_functions_that_change_nothing_here(self):
+        said, told, lines = self.answers('settings', [
+            ('coreinit', 'IMDisableDim'), ('coreinit', 'IMIsDimEnabled', 'out'), ('hex', 'out'), ('coreinit', 'IMEnableDim'), ('coreinit', 'IMIsDimEnabled', 'out'), ('hex', 'out'),
+            ('coreinit', 'IMGetTimeBeforeAPD', 'out'), ('hex', 'out'), ('padscore', 'KPADReset'), ('padscore', 'WPADGetStatus'), ('vpad', 'VPADSetSensorBar', 0, 0),
+            ('sysapp', '_SYSGetSystemApplicationTitleId', 0), ('sysapp', '_SYSGetSystemApplicationTitleId', 99), ('nn_ac', 'Connect__Q2_2nn2acFv'), ('nn_ac', 'GetLastErrorCode__Q2_2nn2acFPUi', 'out'), ('hex', 'out')],
+            out=b'\xFF' * 4)
+        self.assertEqual(told, [], lines)
+        self.assertEqual([line for line in said if line.startswith('out')], ['out 0', 'out 1', 'out 708', 'out 0'], lines)
+        self.assertEqual([line.split()[-1] for line in said if 'TitleId' in line], ['50010', '0'], lines)
+        by_name = dict(line.split() for line in said)
+        self.assertEqual(by_name['KPADReset'], '0')
+        self.assertNotEqual(by_name['WPADGetStatus'], '0')           # (there is no such controller)
+        self.assertGreaterEqual(int(by_name['Connect__Q2_2nn2acFv'], 16), 1 << 31)      # (a failure: there is no network)
+
+    def test_the_player_and_the_players_saves(self):
+        shutil.rmtree(os.path.join(self.here, 'saves'), ignore_errors=True)
+        here = ('client a', 'block a')
+
+        def write(slot, path, content, size):
+            return [('nn_save', 'SAVEOpenFile', *here, slot, path, 'mode', 'file a', 0), ('coreinit', 'FSWriteFile', *here, content, 1, size, '*', 0, 0),
+                    ('coreinit', 'FSCloseFile', *here, '*', 0)]
+        calls = [('nn_save', 'SAVEInit'), ('nn_save', 'SAVEInitSaveDir', 1), ('nn_save', 'SAVEInitSaveDir', 255), ('nn_save', 'SAVEInitSaveDir', 5),
+                 ('nn_act', 'GetMii__Q2_2nn3actFP12FFLStoreData', 'mii'), *write(1, 'one', 'mii', 96), *write(255, 'one', 'mii', 4), *write(255, 'two', 'mii', 8),
+                 ('nn_save', 'SAVERename', *here, 1, 'one', 'two', 0), ('nn_save', 'SAVERemove', *here, 255, 'one', 0),
+                 ('nn_save', 'SAVEOpenFile', *here, 5, 'one', 'mode', 'file a', 0),
+                 ('nn_save', 'SAVEOpenFile', *here, 1, 'long', 'mode', 'file a', 0),
+                 ('nn_act', 'GetSlotNo__Q2_2nn3actFv'), ('nn_act', 'GetPersistentId__Q2_2nn3actFv'), ('nn_act', 'IsSlotOccupied__Q2_2nn3actFUc', 2),
+                 ('nn_act', 'IsNetworkAccount__Q2_2nn3actFv'), ('nn_act', 'AcquireNexServiceToken__Q2_2nn3actFP26ACTNexAuthenticationResultUi', 'out', 0),
+                 ('nn_act', 'GetMiiName__Q2_2nn3actFPw', 'out'), ('hex', 'out'), ('nn_aoc', 'AOC_ListTitle', 'out'), ('hex', 'out'),
+                 ('nn_save', 'SAVEGetSharedDataTitlePath', 0x0005001B, 0x10056000, 'one', 'out', 64), ('say', 'out'),
+                 ('nn_save', 'SAVEGetSharedDataTitlePath', 0x0005001B, 0x10056000, 'one', 'out', 20)]
+        said, told, lines = self.answers('player', calls, one='one.sav', two='two.sav', long='x' * 700, mode='w', mii=b'\0' * 96, out=b'\xFF' * 64)
+        self.assertEqual(told, [], lines)
+
+        def each(name):
+            return [line.split()[-1] for line in said if line.startswith(name)]
+        self.assertEqual(each('SAVEInitSaveDir'), ['0', '0', 'fffffffa'])                                # (not found)
+        self.assertEqual(each('SAVEOpenFile'), ['0', '0', '0', 'fffffffa', 'fffffc00'], lines)
+        self.assertEqual(each('FSWriteFile'), ['60', '4', '8'])
+        self.assertEqual(each('SAVERe'), ['0', '0'])
+        self.assertEqual([each(name)[0] for name in ('GetSlotNo', 'GetPersistentId', 'IsSlotOccupied', 'IsNetworkAccount', 'AcquireNex')],
+                         ['1', '80000001', '0', '0', 'a0700001'])
+        self.assertEqual(each('out '), ['50006c', '0'])                                                  # ("Pl")
+        self.assertIn('/vol/storage_mlc01/sys/title/0005001b/10056000/content/one.sav', said)
+        self.assertEqual(each('SAVEGetShared')[0], '0')
+        self.assertNotEqual(each('SAVEGetShared')[1], '0')                                               # (no room for it)
+        saves = os.path.join(self.here, 'saves', 'wiiu', 'save')
+        self.assertEqual(sorted(os.listdir(saves)), ['80000001', 'common'])
+        self.assertEqual([os.listdir(os.path.join(saves, player)) for player in ('80000001', 'common')], [['two.sav'], ['two.sav']])
+        # The Mii: its checksum is right when the whole of it, as one polynomial over two, leaves nothing by x^16 + x^12 + x^5 + 1
+        mii = self.saved(saves, '80000001/two.sav')
+        rest = int.from_bytes(mii, 'big')
+        for bit in range(8 * len(mii) - 1, 15, -1):
+            if rest >> bit & 1:
+                rest ^= 0x11021 << (bit - 16)
+        self.assertEqual((len(mii), rest), (96, 0))
+        self.assertTrue(any(mii))
+        self.assertEqual(mii[0x1A:0x2E].decode('utf-16-le').rstrip('\0'), 'Player')
+
+    def test_the_consoles_message_and_keyboard(self):
+        state, answered = 'ErrEulaGetStateErrorViewer__3RplFv', 'ErrEulaIsDecideSelectButtonError__3RplFv'
+        appear, disappear = 'ErrEulaAppearError__3RplFRCQ3_2nn7erreula9AppearArg', 'ErrEulaDisappearError__3RplFv'
+        wide = {name: text.encode('utf-16-be') + b'\0\0' for name, text in {'text': 'Saved \u00e4 \U0001F600. Go on?', 'title': 'My game'}.items()}
+        said, told, lines = self.answers('asks', [
+            ('put', 'message', 0x18, 'text'), ('put', 'message', 0x24, 'title'), ('erreula', state), ('erreula', answered), ('erreula', appear, 'message'), ('erreula', state),
+            ('erreula', answered), ('erreula', disappear), ('erreula', state), ('erreula', appear, 'error'), ('erreula', disappear),
+            ('swkbd', 'SwkbdIsDecideOkButton__3RplFPb', 0), ('swkbd', 'SwkbdAppearInputForm__3RplFRCQ3_2nn5swkbd9AppearArg', 0), ('swkbd', 'SwkbdIsDecideOkButton__3RplFPb', 0),
+            ('swkbd', '*SwkbdGetInputFormString__3RplFv'), ('swkbd', 'SwkbdDisappearInputForm__3RplFv'), ('swkbd', 'SwkbdGetStateInputForm__3RplFv')],
+            message=struct.pack('>10I', 1, *[0] * 9), error=struct.pack('>10I', 0, 0, 0, 0, 1603203, *[0] * 5), **wide)
+        self.assertEqual(told, ['[notice] My game: Saved \u00e4 \U0001F600. Go on?', '[notice] The game says: Error 160-3203'], lines)
+        for name, answers in ((state, ['0', '2', '0']), (answered, ['0', '1']), ('SwkbdIsDecideOkButton__3RplFPb', ['0', '1']),
+                              ('SwkbdGetInputFormString__3RplFv', ['50006c']), ('SwkbdGetStateInputForm__3RplFv', ['0'])):
+            self.assertEqual([line.split()[-1] for line in said if line.startswith(name)], answers, name)
+
+    def test_a_film_is_skipped_with_a_notice(self):
+        # A made-up stream (no picture is in it): what a game asks before a film, and a black picture for each piece of it
+        def shown(a):                                            # the game's function for a picture: says its size and first points
+            a.enter('shown', 31)
+            a.code(m.lwz(31, 4, 3), m.lwz(31, 0, 31), m.lwz(4, 0x10, 31), m.lwz(5, 0x14, 31), m.lwz(6, 0x18, 31), m.lwz(7, 0x44, 31), m.lwz(8, 256 * 48, 7), m.lwz(7, 0, 7))
+            a.address(3, 'picture')
+            a.call('OSReport')
+            a.leave()
+        head, first, second = b'\0\0\0\1\x67' + b'\x42' * 11, b'\0\0\0\1\x65\x80' + b'\x55' * 10, b'\0\0\0\1\x41\x80' + b'\x55' * 10
+        stream = b'\x99' * 4 + head + first + second
+        said, told, lines = self.answers('films', [
+            ('h264', 'H264DECMemoryRequirement', 100, 30, 64, 40, 'out'), ('hex', 'out'), ('h264', 'H264DECMemoryRequirement', 100, 30, 16, 40, 'out'),
+            ('h264', 'H264DECFindDecstartpoint', 'stream', len(stream), 'out'), ('hex', 'out'), ('h264', 'H264DECFindIdrpoint', 'stream', 4, 'out'),
+            ('h264', 'H264DECCheckDecunitLength', 'film', 'stream', len(stream), 4, 'out'), ('hex', 'out'),
+            ('h264', 'H264DECGetImageSize', 'stream', len(stream), 4, 'out', 'high'), ('hex', 'out'), ('hex', 'high'),
+            ('h264', 'H264DECInitParam', 0x1000, 'film'), ('h264', 'H264DECSetParam_FPTR_OUTPUT', 'film', 'shown'), ('h264', 'H264DECSetParam_OUTPUT_PER_FRAME', 'film', 1),
+            ('h264', 'H264DECOpen', 'film'), ('h264', 'H264DECBegin', 'film'), ('h264', 'H264DECSetBitstream', 'film', 'stream', len(stream)), ('h264', 'H264DECExecute', 'film', 'image'),
+            ('h264', 'H264DECExecute', 'film', 'image'), ('h264', 'H264DECEnd', 'film'), ('h264', 'H264DECClose', 'film'), ('h264', 'H264DECExecute', 'film', 'image')],
+            before=shown, picture='picture %d x %d, %d, %x %x\n', stream=stream, film=b'\0' * 0x100, out=b'\xFF' * 4, high=b'\xFF' * 4, image=b'\xFF' * (256 * 72))
+        self.assertEqual(told, ["[notice] The game plays a film: RecompArch can't show the films of Wii U games yet. The picture stays black until this one is over; the game goes on after it."], lines)
+        self.assertEqual([line for line in said if line.startswith('picture')], ['picture 64 x 48, 256, 10101010 80808080'] * 2, lines)
+        self.assertEqual([line.split()[-1] for line in said if line.startswith(('out', 'high'))], [f'{0x1FA4 * 1024 + 0x447:x}', '4', f'{len(head + first):x}', '40', '30'], lines)
+        self.assertEqual([line.split()[-1] for line in said if line.startswith('H264DECMemory')], ['0', '1010000'])
+        self.assertEqual([line.split()[-1] for line in said if line.startswith('H264DECExecute')], ['e4', 'e4', '1010000'])
 
     def test_why_a_game_failed_is_said(self):
         with open(os.path.join(self.here, 'fails.rpx'), 'wb') as out:

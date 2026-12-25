@@ -11,6 +11,12 @@ void InitializeLife(const GameSetup& setup);
 void AskToLeave();
 void EndLife();                      // after it has ended
 void InitializeOffline();            // the functions for going online: there is no network (cafe_offline.cpp)
+void InitializeSaves();              // who plays, and that player's saves (cafe_saves.cpp)
+void InitializeWindows();            // the console's own windows: messages, a keyboard (cafe_windows.cpp)
+void InitializeZlib();               // packing and unpacking (cafe_zlib.cpp; needs zlib, so tests of the system leave it out)
+void ForgetZlib();                   // the game is over
+void InitializeFilms();              // h264: without a picture yet (cafe_films.cpp)
+void ForgetFilms();
 void InitializeLittleLibs();         // other controllers, a keyboard, the console's settings (cafe_little_libs.cpp)
 }
 

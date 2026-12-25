@@ -60,10 +60,22 @@ void CallGuest(PPCContext& cpu, uint32 address)
     if (cpu.lr != lr) GameFailed(std::format("The game jumped to {:08X}, out of the function at {:08X} that the system had called.", cpu.lr, address));
 }
 
+// For the log, when a game goes where nothing is: what the processor held says which pointer was wrong
+static void LogRegisters(const PPCContext& cpu)
+{
+    std::string text;
+    for (int i = 0; i < 32; i++) text += std::format(" r{}={:08X}", i, (uint32)cpu.r[i]);
+    LOG_INFO("registers:{} lr={:08X} ctr={:08X}", text, (uint32)cpu.lr, (uint32)cpu.ctr);
+}
+
 // Runs a function from pc on. Gives back the recompiled function it ends with a jump to, null when it returned.
 static PPCFunc Run(PPCContext& __restrict ctx, uint8_t* __restrict base, uint32 pc, uint32 entrySp)
 {
-    if (!IsCode(pc)) GameFailed(std::format("The game jumped to {:08X}, where there is no code (from {:08X}).", pc, ctx.lr));
+    if (!IsCode(pc))
+    {
+        LogRegisters(ctx);
+        GameFailed(std::format("The game jumped to {:08X}, where there is no code (from {:08X}).", pc, ctx.lr));
+    }
     Interpreter interpreter(ctx, base, 0);
     for (;;)
     {

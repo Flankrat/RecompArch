@@ -656,7 +656,7 @@ def system_sources():
     here = os.path.join(ROOT, 'runtime', 'cafe')
     return [f for f in glob.glob(os.path.join(here, '**', '*.cpp'), recursive=True)
             if os.path.relpath(f, here).split(os.sep)[0] not in ('cemu', 'cafe_graphics.cpp', 'cafe_vk_picture.cpp', 'cafe_shader_cache.cpp',
-                                                                'cafe_surfaces.cpp', 'cafe_tiles.cpp', 'cafe_sound_libs.cpp')]
+                                                                'cafe_surfaces.cpp', 'cafe_tiles.cpp', 'cafe_sound_libs.cpp', 'cafe_zlib.cpp')]
 
 
 @functools.lru_cache(None)
