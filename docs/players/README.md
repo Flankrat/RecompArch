@@ -29,6 +29,7 @@ For people who want to play, not program. Start at the top if you have never use
 * [Dreamcast](consoles/dreamcast.md) (homebrew only)
 * [Nintendo 3DS](consoles/nintendo-3ds.md) (homebrew only)
 * [PSP](consoles/psp.md) (homebrew only)
+* [PlayStation Vita](consoles/ps-vita.md) (homebrew only)
 * [PlayStation](consoles/playstation.md) (discs and programs; most bought games need a BIOS file)
 
 ## Words used in these guides
