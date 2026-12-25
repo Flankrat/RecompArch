@@ -9,6 +9,8 @@
 #include <cstdio>
 #include <cstring>
 
+#include "disc/disc_files.h"
+#include "iop_words.h"
 #include "ps2_elf.h"
 
 namespace fs = std::filesystem;
@@ -25,35 +27,18 @@ struct Known { const char* name; std::vector<uint32_t> services; };
 const Known KNOWN[] = {
     {"SIO2MAN", {}}, {"XSIO2MAN", {}}, {"PADMAN", {S_OLD_PAD, S_OLD_PAD2}}, {"XPADMAN", {S_PAD, S_PAD2}}, {"MCMAN", {}}, {"XMCMAN", {}},
     {"MCSERV", {S_CARD}}, {"XMCSERV", {S_CARD}}, {"LIBSD", {}}, // (LIBSD: the sound chip's library; only modules call it)
+    {"CDVDMAN", {}}, {"CDVDFSV", {}}, {"XCDVDMAN", {}}, {"XCDVDFSV", {}}, // (the drive: there from the start)
 };
 // Free modules a program brings along whose calls are answered here until modules run (PS2-DESIGN.md 21), by the name inside them.
 struct Answered { const char* name; uint32_t service; };
-const Answered ANSWERED[] = {{"audsrv", Audsrv::SERVICE}};
+const Answered ANSWERED[] = {{"audsrv", Audsrv::SERVICE}, {"cdfs_driver", 0}}; // (cdfs has no calls, only a device)
 // Errors: the C library's numbers, negative; the loader has its own.
-constexpr int32_t E_NO_ENTRY = -2, E_BAD_FILE = -9, E_ACCESS = -13, E_NO_DEVICE = -19, E_INVALID = -22, E_TOO_MANY = -24, E_NO_SPACE = -28, E_READ_ONLY = -30,
+constexpr int32_t E_NO_ENTRY = -2, E_IO = -5, E_BAD_FILE = -9, E_ACCESS = -13, E_NO_DEVICE = -19, E_INVALID = -22, E_TOO_MANY = -24, E_NO_SPACE = -28, E_READ_ONLY = -30,
                   E_NO_FORMAT = -47, E_NOT_EMPTY = -90, L_LINK = -200, L_NO_FILE = -203, L_NO_MEMORY = -400;
 // What is kept for a program at most, so that a broken one can't fill the PC's memory: packets it hasn't taken, calls that wait (16 KB each), modules.
 constexpr size_t MOST_PACKETS = 1024, MOST_WAITING = 256, MOST_MODULES = 500;
 constexpr uint32_t O_FOLDER = 8;
 
-uint32_t U(const std::vector<uint8_t>& a, uint32_t word)
-{
-    uint32_t v = 0;
-    if (word * 4 + 4 <= a.size())
-        std::memcpy(&v, &a[word * 4], 4);
-    return v;
-}
-void Set(std::vector<uint8_t>& a, uint32_t word, uint32_t v)
-{
-    if (word * 4 + 4 <= a.size())
-        std::memcpy(&a[word * 4], &v, 4);
-}
-std::string Text(const std::vector<uint8_t>& a, uint32_t at, uint32_t most)
-{
-    const size_t end = std::min<size_t>(a.size(), (size_t)at + most);
-    const auto from = a.begin() + (ptrdiff_t)std::min<size_t>(at, a.size()), to = a.begin() + (ptrdiff_t)std::max<size_t>(end, std::min<size_t>(at, a.size()));
-    return std::string(from, std::find(from, to, 0));
-}
 std::string Hex(uint32_t v)
 {
     char t[16];
@@ -116,7 +101,8 @@ void Side::Restart()
             c.Close(f); // (what a program wrote and didn't close stays written)
     card_seen_[0] = card_seen_[1] = false;
     audsrv_ = Audsrv{}, waiting_.clear(); // (the sound chip's clock goes on)
-    for (const uint32_t s : {S_FILES, S_MEMORY, S_LOADER})
+    drive_error_ = 0, drive_stands_ = streams_ = false;
+    for (const uint32_t s : {S_FILES, S_MEMORY, S_LOADER, S_DRIVE_BEGIN, S_DRIVE_SYSTEM, S_DRIVE, S_DRIVE_SEARCH, S_DRIVE_READY, S_DRIVE_READY2})
         servers_[s] = SERVERS + (uint32_t)servers_.size() * 64;
 }
 void Side::Miss(const std::string& what)
@@ -174,7 +160,11 @@ void Side::Packet(uint32_t at)
         const std::string set((const char*)&ram_[std::min(at + 24, RAM - 80)], strnlen((const char*)&ram_[std::min(at + 24, RAM - 80)], 80));
         Restart();
         if (!set.empty())
-            Miss("a restart of the I/O processor with a set of modules: " + set.substr(0, w[4] < 80 ? w[4] : 80));
+        {
+            const std::string name = set.substr(0, w[4] < 80 ? w[4] : 80);
+            Miss("a restart of the I/O processor with a set of modules: " + name);
+            foreign = foreign.empty() ? name : foreign;
+        }
         break;
     }
     case 0x80000009: // which address has service w[8]? 0: nobody has it
@@ -232,6 +222,7 @@ bool Side::Call(uint32_t service, uint32_t function, Args& a, uint32_t size)
     case S_LOADER: Loader(function, a); break;
     case S_CARD: Cards(function, a); break;
     case Audsrv::SERVICE: return audsrv_.Call(function, a, wait_);
+    case S_DRIVE_BEGIN: case S_DRIVE_SYSTEM: case S_DRIVE: case S_DRIVE_SEARCH: case S_DRIVE_READY: case S_DRIVE_READY2: return Drive(service, function, a, size);
     default: Pads(a); break;
     }
     return true;
@@ -320,12 +311,13 @@ int32_t Side::Brought(const ps2::Module& m, const std::string& from)
                 }
             if (TooManyModules())
                 return L_NO_MEMORY;
-            if (!servers_.contains(k.service))
+            if (k.service && !servers_.contains(k.service))
                 servers_[k.service] = SERVERS + (uint32_t)servers_.size() * 64;
             loaded_.push_back(m.name);
             return (int32_t)loaded_.size() + 31;
         }
     Miss("a module that has to run: " + m.name + " (" + from + ")");
+    foreign = foreign.empty() ? m.name : foreign;
     return L_LINK;
 }
 void Side::Loader(uint32_t function, Args& a)
@@ -421,7 +413,9 @@ bool Side::Whole(const std::string& name, std::vector<uint8_t>& out)
         return false;
     Open& o = files_[f - 3];
     bool ok = o.kind == Open::CARD || o.size <= MOST;
-    if (o.kind == Open::CARD) // read whole, and the card's file closed again: it has only five
+    if (o.kind == Open::DISC)
+        out.resize(ok ? (size_t)o.size : 0), ok = ok && ReadDisc(o, out) == 0;
+    else if (o.kind == Open::CARD) // read whole, and the card's file closed again: it has only five
     {
         ps2::MemoryCard& c = card[o.port];
         const int32_t size = c.Seek(o.number, 0, 2);
@@ -493,6 +487,32 @@ int32_t Side::OpenFile(const std::string& name, uint32_t flags, bool as_folder)
         if (flags & (2 | 0x600))
             return E_READ_ONLY;
         fs::path p;
+        if (OnDisc(n.device))
+        {
+            DiscFile f;
+            if (const int32_t v = FindOnDisc(n.path, f); v < 0)
+                return v;
+            if (f.folder != as_folder)
+                return as_folder ? -20 : -21;
+            if (as_folder)
+            {
+                std::vector<DiscFile> list;
+                if (!DiscFiles_List(*disc, f, list))
+                    return E_IO;
+                for (const DiscFile& x : list)
+                {
+                    ps2::MemoryCard::Entry& e = o.entries.emplace_back();
+                    e.name = x.name, e.mode = x.folder ? 0x25 : 0x15, e.length = x.folder ? 0 : x.size;
+                }
+                o.kind = Open::FOLDER;
+            }
+            else if (!f.whole)
+                return Miss("a file that lies on the disc in several pieces: " + name), E_IO;
+            else
+                o.sector = f.sector, o.size = f.size, o.kind = Open::DISC;
+            *slot = std::move(o);
+            return number;
+        }
         if (!n.device.empty() && n.device != "host" && n.device != "cdrom")
             return Miss("device " + n.device), E_NO_DEVICE;
         if (!OnDisk(name, p))
@@ -548,10 +568,15 @@ int32_t Side::ReadFile(int32_t file, uint32_t to, uint32_t size)
             return FromCard(v);
         d.resize((size_t)v);
     }
-    else if (o.kind == Open::DISK || o.kind == Open::MEMORY)
+    else if (o.kind == Open::DISK || o.kind == Open::DISC || o.kind == Open::MEMORY)
     {
         d.resize((size_t)std::min<uint64_t>(size, o.at < o.size ? o.size - o.at : 0));
-        if (o.kind == Open::MEMORY)
+        if (o.kind == Open::DISC)
+        {
+            if (const int32_t v = ReadDisc(o, d); v < 0)
+                return v;
+        }
+        else if (o.kind == Open::MEMORY)
             std::copy_n(o.data.begin() + (ptrdiff_t)std::min(o.at, o.size), d.size(), d.begin());
         else if (!d.empty())
         {
@@ -597,10 +622,12 @@ int32_t Side::Stat(const std::string& name, uint8_t* out)
     {
         fs::path p;
         std::error_code ec;
-        if (!OnDisk(name, p))
+        DiscFile f;
+        if (OnDisc(n.device) ? FindOnDisc(n.path, f) != 0 : !OnDisk(name, p))
             return E_NO_ENTRY;
-        e.mode = fs::is_directory(p, ec) ? 0x25 : 0x15;
-        e.length = e.mode & 0x20 ? 0 : (uint32_t)std::min<uintmax_t>(fs::file_size(p, ec), UINT32_MAX);
+        const bool is_folder = p.empty() ? f.folder : fs::is_directory(p, ec);
+        e.mode = is_folder ? 0x25 : 0x15;
+        e.length = is_folder ? 0 : p.empty() ? f.size : (uint32_t)std::min<uintmax_t>(fs::file_size(p, ec), UINT32_MAX);
     }
     const uint32_t mode = e.mode;
     std::memset(out, 0, 40);

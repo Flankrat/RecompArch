@@ -177,7 +177,7 @@ int main()
     unsetenv("RECOMP_UNFINISHED_CONSOLES");
 #endif
     CHECK(Shown("vb"));
-    CHECK(Shown("saturn") && !Shown("ps2"));   // (hidden without the switch)
+    CHECK(Shown("saturn") && Shown("ps2"));   // (no console is hidden at the moment)
     CHECK(PlayStationShown() && Rom_IsFile("Star Catcher (World).psexe") && Rom_IsFile("Sky Quest.gb"));
     CHECK(Shown("snes") && Rom_IsFile("Own Game (World).sfc") && Rom_IsFile("Own Game (World).SMC"));
     CHECK(Shown("nes") && Rom_IsFile("Own Game (World).nes"));
@@ -621,8 +621,6 @@ int main()
             const std::string why = Install_OpenError(image);
             return Install_Run(image, hub / "games" / "Disc" / "game" / "x", progress, error, true) == InstallResult::OpenFailed && error == why &&
                    why.find("PlayStation 2 disc") != std::string::npos;
-                   Rom_Instead(image) == why &&   // (what the list of found games shows for it)
-                   why.find("PlayStation or PlayStation 2 disc") != std::string::npos && why.find(".psexe") != std::string::npos;
         };
         const fs::path files = hub / "files";
         CHECK(told(Put(files / "Disc A.iso", disc(16 * 2048, "PLAYSTATION"))));
@@ -703,8 +701,6 @@ int main()
             { "a.cso", "PSP disc or PlayStation 2", marked(0x200, 0, "CISO"), 0 },
             { "psp.iso", "PSP disc", marked(17 * 2048, 16 * 2048, psp), 16 * 2048 + 8 },
             { "pce.bin", "TurboGrafx-CD", marked(2 * 2352, 2352 + 16 + 0x20, "PC Engine CD-ROM SYSTEM"), 2352 + 16 + 0x20 },
-            { "ps2.iso", "PlayStation 2", playstation(2048, 0, "BOOT2 = cdrom0:\\OWN.ELF;1"), 21 * 2048 },
-            { "ps2cd.bin", "PlayStation 2", playstation(2352, 24, "BOOT2 = cdrom0:\\OWN.ELF;1"), 16 * 2352 + 24 + 8 },
         };
         for (const auto& k : kFiles)
         {
@@ -735,9 +731,8 @@ int main()
         {
             const Bytes track = playstation(2352, 24, two ? "BOOT2 = cdrom0:\\OWN.ELF;1" : "BOOT = cdrom:\\OWN.EXE;1");
             const fs::path bin = Put(files / "ps.bin", track), cue = sheet("ps.cue", "FILE \"ps.bin\" BINARY\r\n  TRACK 01 MODE2/2352\r\n");
-            const std::string want = two ? "PlayStation 2" : "";
+            const std::string want;   // (both consoles' discs can be played)
             CHECK(console(bin) == want && console(cue) == want);
-            CHECK((Rom_Unsupported(cue).why == "RecompArch can't play PlayStation 2 games yet.") == two);
         }
         CHECK(console(sheet("gone.cue", "FILE \"gone.bin\" BINARY\r\n")).empty() && console(sheet("cut.cue", "FILE \"ps.b")).empty());
         // a damaged folder that points outside the file, or at itself, ends the search

@@ -2,9 +2,11 @@
 //
 // Memory cards (runtime/ps2/memory_card.h): what is written is read back by a second reader made after mymc's rules (public domain),
 // and no save is ever lost, whatever happens to the disk or to the program in the middle of it.
+#include "platform/save_file.h"
 #include "ps2/memory_card.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -254,11 +256,11 @@ void TestCalls(const fs::path& at)
     Check(c.Delete("/GAME") == Card::NOT_EMPTY && c.Delete("/GAME/b") == 0 && c.Delete("/GAME/b") == Card::NO_ENTRY && c.Delete("/") == Card::DENIED, "a folder with something in it stays");
     Check(c.Delete("/GAME/a name of far more than thirty-on") == 0 && c.ChangeFolder("/GAME") == 0 && c.Delete("/GAME") == 0 && c.Folder() == "/", "an empty one goes");
     Check(TreeOf(file, "deletions wait").size() == 3, "deletions alone wait");
-    for (int n = 0; n < 59; n++)
+    for (int n = 0; n < 1799; n++)
         c.HalfPicture();
-    Check(TreeOf(file, "59 half pictures").size() == 3, "for a second");
+    Check(TreeOf(file, "1799 half pictures").size() == 3, "for half a minute");
     c.HalfPicture();
-    Check(TreeOf(file, "60 half pictures").empty() && c.Free() == 7998, "and no longer");
+    Check(TreeOf(file, "1800 half pictures").empty() && c.Free() == 7998, "and no longer");
     Check(Save(c, "/x", b) == 0 && c.Format() == 0 && TreeOf(file, "formatted").empty() && c.Free() == 7999, "formatted");
     Check(c.Unformat() == 0 && !c.Formatted() && c.Present() && c.Open("/x", RW_NEW) == Card::NO_FORMAT && c.List("/*", false, 9, l) == Card::NO_FORMAT, "unformatted");
     Card again;
@@ -349,13 +351,20 @@ void TestRandom(const fs::path& at)
                 const Data d = Some(2 + r() % 20000, r());
                 same = (Save(c, path, d, 1 + r() % 5000) == 0) == inside;
                 if (inside)
-                    model[path] = d, closes++, same = same && TreeOf(file, "random") == model;
+                {
+                    model[path] = d, closes++;
+                    for (int k = 0; k < 61; k++) // (what was deleted meanwhile waits for a second of quiet)
+                        c.HalfPicture();
+                    same = same && TreeOf(file, "random") == model;
+                }
             }
         }
         for (const auto& [path, d] : model)
             if (d != Data{'f'})
                 same = same && Load(c, path) == d;
-        same = c.Eject() && same && TreeOf(file, "random, at the end") == model;
+        for (int k = 0; k < 1801; k++)
+            c.HalfPicture();
+        same = c.Eject() && !c.dropped && same && TreeOf(file, "random, at the end") == model;
         Check(same && closes > 5, "random files and folders " + std::to_string(seed));
     }
 }
@@ -452,10 +461,7 @@ void TestNothingIsLost(const fs::path& at)
             if (half)
                 c.Write(c.Open("/G/save", RW_NEW | Card::TRUNCATE), fresh.data(), 5000);
             Check(c.Waits() && !c.Quiet() && c.Eject(cut), std::string(what) + ": there is something unfinished");
-            if (half || cut)
-                Check(FileOf(file) == before, std::string(what) + ", taken out: the old save is there");
-            else
-                Check(TreeOf(file, what).size() == 2, std::string(what) + ", taken out at the program's own end: it is done");
+            Check(c.dropped && FileOf(file) == before, std::string(what) + ", taken out: the old save is there");
         }
     PutFile(file, before);
     {   // Quiet: half a second after the last change, not before
@@ -490,11 +496,11 @@ void TestNothingIsLost(const fs::path& at)
         int tries = 0;
         c.before_step = [&](int step) { return tries += step == 0, full ? Card::FAIL : Card::GO; };
         c.Delete("/G/other");
-        for (int n = 0; n < 300; n++)
+        for (int n = 0; n < 1900; n++) // (half a minute: a new save may still come)
             c.HalfPicture();
         Check(tries == 1 && FileOf(file) == before && Load(c, "/G/other") == Data{0xBA, 0xD0}, "tried once, then a pause");
         full = false;
-        for (int n = 0; n < 400; n++)
+        for (int n = 0; n < 700; n++)
             c.HalfPicture();
         Check(tries == 2 && TreeOf(file, "a late deletion").size() == 2, "and done later");
     }
@@ -528,6 +534,141 @@ void TestNothingIsLost(const fs::path& at)
     std::signal(SIGXFSZ, was_signal);
     Check(v == Card::FULL && FileOf(file) == before && !fs::exists(spare) && Load(c, "/G/save") == old, "the system refuses a big file");
 #endif
+}
+
+// Files that stay open for long, saves that are replaced slowly, and another program that holds the card's file (LANE-RULES "Saves" 7 to 10).
+void TestSlowSaves(const fs::path& at)
+{
+    const fs::path folder = at / "slow", file = folder / "card.ps2";
+    fs::create_directories(folder);
+    const Data old = Some(9000, 21), fresh = Some(12000, 22), other = Some(500, 23);
+    std::string why;
+    {
+        Card c;
+        c.Insert(file, why), Save(c, "/save", old), Save(c, "/other", other);
+    }
+    const Data before = FileOf(file);
+    const auto rounds = [](Card& c, int n) { while (n--) c.HalfPicture(); };
+    const auto on_disk = [&](const std::string& path) { // what the next start would find
+        const fs::path copy = at / "slow_copy.ps2";
+        PutFile(copy, FileOf(file));
+        Card c;
+        std::string w;
+        return c.Insert(copy, w) ? Load(c, path) : Data{0xBA, 0xD0};
+    };
+    for (const bool deleted : {false, true})
+    {
+        const std::string way = deleted ? " (deleted first)" : " (truncated)";
+        {   // begun anew over an older save and not closed: half a minute, and Stop doesn't put it there
+            PutFile(file, before);
+            Card c;
+            c.Insert(file, why);
+            if (deleted)
+                c.Delete("/save");
+            const int32_t f = c.Open("/save", RW_NEW | Card::TRUNCATE);
+            c.Write(f, fresh.data(), 3000);
+            rounds(c, 1700);
+            Check(FileOf(file) == before && !c.Quiet(), "a save begun anew waits for its close" + way);
+            Check(Save(c, "/icon", other) == 0 && FileOf(file) == before, "also when another file is closed meanwhile" + way);
+            c.Write(f, &fresh[3000], 9000);
+            Check(c.Close(f) == 0 && on_disk("/save") == fresh && on_disk("/icon") == other && !c.Waits(), "its close writes everything" + way);
+        }
+        for (const bool cut : {false, true})
+        {
+            PutFile(file, before);
+            Card c;
+            c.Insert(file, why);
+            if (deleted)
+                c.Delete("/save");
+            c.Write(c.Open("/save", RW_NEW | Card::TRUNCATE), fresh.data(), 3000);
+            rounds(c, 100); // (at rest, but only half there)
+            c.ending = true;
+            rounds(c, 5000); // (the console runs on for a while, faster than its own time)
+            Check(c.Eject(cut) && c.dropped && FileOf(file) == before, "Stop leaves the whole old save" + way);
+        }
+        PutFile(file, before);
+        Card c;
+        c.Insert(file, why);
+        if (deleted)
+            c.Delete("/save");
+        c.Write(c.Open("/save", RW_NEW | Card::TRUNCATE), fresh.data(), 3000);
+        rounds(c, 1801);
+        Check(on_disk("/save") == Data(fresh.begin(), fresh.begin() + 3000) && !c.Waits(), "never closed: there after half a minute" + way);
+    }
+    {   // kept open and changed in place: every five seconds, counted from the last time; and once more on Stop, when it is at rest
+        PutFile(file, before);
+        Card c;
+        c.Insert(file, why);
+        int writes = 0;
+        c.before_step = [&](int step) { return writes += step == 0, Card::GO; };
+        const int32_t f = c.Open("/save", Card::READ | Card::WRITE);
+        for (int n = 0; n < 1500; n++)
+            c.Seek(f, 100, 0), c.Write(f, &n, 4), c.HalfPicture();
+        Check(writes == 5 && on_disk("/save").size() == old.size(), "a file written all the time: " + std::to_string(writes) + " times in 25 seconds");
+        c.Seek(f, 0, 0), c.Write(f, "last", 4), rounds(c, 30);
+        Check(c.Quiet() && c.Eject() && !c.dropped && on_disk("/save")[0] == 'l', "and once more on Stop");
+        c.Insert(file, why);
+        c.Write(c.Open("/save", Card::READ | Card::WRITE), "half", 4);
+        Check(!c.Quiet() && c.Eject(true) && c.dropped && on_disk("/save")[0] == 'l', "but not in the middle of it");
+    }
+    for (const bool cut : {false, true}) // the old save deleted, its icon closed, the new save not begun
+    {
+        PutFile(file, before);
+        Card c;
+        c.Insert(file, why);
+        c.Delete("/save"), Save(c, "/icon", other);
+        rounds(c, 20);
+        Check(FileOf(file) == before, "a deleted save that may come back: a closed file beside it waits");
+        if (cut)
+            Check(c.Eject(true) && c.dropped && FileOf(file) == before, "ended there: the old save is there");
+        else
+        {
+            rounds(c, 60);
+            Check(on_disk("/icon") == other && on_disk("/save") == Data{0xBA, 0xD0}, "a second of quiet: both are done");
+        }
+    }
+    {   // the new save written under another name, then the old one deleted and the new one renamed
+        PutFile(file, before);
+        Card c;
+        c.Insert(file, why);
+        Save(c, "/new", fresh), c.Delete("/save");
+        Card::Entry e{};
+        e.name = "save";
+        const Data between = FileOf(file);
+        Check(c.SetInfo("/new", Card::C_NAME, e) == 0 && FileOf(file) == between, "renamed");
+        rounds(c, 61);
+        Check(on_disk("/save") == fresh, "a save that got its name by renaming is there after a second");
+    }
+    // Another program holds the card's file.
+    PutFile(file, before);
+    {
+        Card c;
+        c.Insert(file, why);
+        g_saveFileFailRename = [](const fs::path&, const fs::path& to) { return to.filename() == "card.ps2"; };
+        const auto beside = [&] {
+            int n = 0;
+            for (const auto& e : fs::directory_iterator(folder))
+                n += e.path().filename().string().starts_with("card.ps2.unsaved-");
+            return n;
+        };
+        Check(Save(c, "/save", fresh) == 0 && c.kept && !c.problem.empty() && FileOf(file) == before && beside() == 1 && Load(c, "/save") == fresh, "held: the program goes on, the new card lies beside");
+        rounds(c, 700);
+        Check(c.kept && beside() == 1 && c.Waits(), "tried again, one file beside it");
+        g_saveFileFailRename = nullptr;
+        rounds(c, 400);
+        Check(!c.kept && c.problem.empty() && beside() == 0 && on_disk("/save") == fresh, "free again: in its place");
+        g_saveFileFailRename = [](const fs::path&, const fs::path& to) { return to.filename() == "card.ps2"; };
+        const auto begin = std::chrono::steady_clock::now();
+        Check(Save(c, "/save", old) == 0 && !c.Eject(false, 300) && c.kept, "held until the end");
+        const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
+        Check(took < 2, "and nobody waits long: " + std::to_string(took));
+        Card next;
+        Check(next.Insert(file, why) && !next.note.empty() && Load(next, "/save") == old, "still held at the next start: the newer card is used");
+        next.Eject();
+        g_saveFileFailRename = nullptr;
+        Check(next.Insert(file, why) && !next.note.empty() && Load(next, "/save") == old && on_disk("/save") == old && beside() == 0, "the start after that puts it in its place");
+        Check(next.Insert(file, why) && next.note.empty(), "and has nothing more to say");
+    }
 }
 
 void TestForeignFiles(const fs::path& at)
@@ -711,6 +852,7 @@ void TestCards()
     TestFullCard(place.at);
     TestRandom(place.at);
     TestNothingIsLost(place.at);
+    TestSlowSaves(place.at);
     TestForeignFiles(place.at);
     TestBrokenEntries(place.at);
 }

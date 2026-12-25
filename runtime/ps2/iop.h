@@ -2,7 +2,7 @@
 // Written for RecompArch; parts follow Play! (BSD-2-Clause), whose notice is kept:
 // Copyright (c) 2006-2026, Jean-Philip Desjardins (Play!)
 //
-// The PlayStation 2's second processor, as far as a program can tell: it answers calls about files, pads and memory cards.
+// The PlayStation 2's second processor, as far as a program can tell: it answers calls about files, the disc, pads and memory cards.
 //
 // WHAT THIS IS, IN PLAIN WORDS
 // Files, pads and cards hang on a small second processor. A program sends it a packet over a wire (SIF): "call number so-and-so,
@@ -12,12 +12,13 @@
 // Nothing is made up: what a program asks for and isn't here is written down in `missing` and gets the console's answer for
 // "there is no such thing". Modules a program brings along would have to run; they are named there too (the next stage runs them).
 // Exception: a few free modules whose calls are public, recognised by the name inside them, are answered here too until then
-// (audsrv, PS2SDK's sound module: sound.h). A call that has to wait (for room in the sound's ring) is answered later, at a half picture.
+// (audsrv, PS2SDK's sound module: sound.h; cdfs, its other way to a disc's files). A call that has to wait (for room in the sound's ring) is answered later, at a half picture.
 //
-// The numbers and buffers of the calls are the ones PS2SDK's libraries for the main processor use (libpad, libmc, fileio, loadfile; AFL-2.0,
+// The numbers and buffers of the calls are the ones PS2SDK's libraries for the main processor use (libpad, libmc, fileio, loadfile, libcdvd; AFL-2.0,
 // facts only, no code). Modified for RecompArch: what games rely on in odd cases follows Play! (Source/iop/Iop_McServ.cpp and Iop_PadMan.cpp at
 // commit fcca0c4a, BSD-2-Clause, notice in data/licenses/play.txt); written new.
 #pragma once
+#include <array>
 #include <deque>
 #include <memory>
 #include <string_view>
@@ -26,6 +27,8 @@
 #include "sound.h"
 
 namespace ps2 { struct Module; }
+struct DiscSource; // disc/disc_image.h
+struct DiscFile;   // disc/disc_files.h
 
 namespace iop
 {
@@ -53,6 +56,8 @@ public:
     std::function<void(int port, bool small, uint8_t big)> rumble;
     std::function<void(std::string_view)> print;              // what the program prints
     std::filesystem::path folder;                             // the program's own: host:, cdrom0: and names without a device. Only read, never left
+    std::shared_ptr<DiscSource> disc;                         // the disc in the drive; then cdrom0: and names without a device are its files
+    std::function<std::array<uint8_t, 6>()> clock;            // year (of the century), month, day, hour, minute, second in Japan; empty: always the same
     ps2::MemoryCard card[2];
     char region = 'A';                                        // what the version text says: A America, E Europe, J Japan
 
@@ -66,6 +71,7 @@ public:
     void HalfPicture(); // 60 times a second of the console's time: the pads' state goes to the program, the sound that is due comes out
     void Restart();     // of this processor: loaded modules, open files and pads are gone
     std::vector<std::string> missing; // what was asked for and isn't here, each once
+    std::string foreign;              // the first module (or set of modules) the program brought that would have to run on this processor
 
     // Sound (sound.h): 48 kHz, pairs of samples (left, right), a block of 512 at a time, at the console's time.
     std::function<void(const int16_t* pairs, int count)> sound;
@@ -76,10 +82,11 @@ public:
 private:
     struct Open
     {
-        enum Kind { NONE, DISK, MEMORY, CARD, FOLDER } kind = NONE;
+        enum Kind { NONE, DISK, DISC, MEMORY, CARD, FOLDER } kind = NONE;
         std::vector<uint8_t> data; // MEMORY
         std::shared_ptr<void> file; // DISK
         uint64_t size = 0, at = 0;
+        uint64_t sector = 0;       // DISC
         int port = 0;
         int32_t number = 0;        // CARD
         std::vector<ps2::MemoryCard::Entry> entries; // FOLDER
@@ -104,6 +111,16 @@ private:
     int32_t LoadModule(const std::string& name);
     bool TooManyModules();
     int32_t Brought(const ps2::Module& m, const std::string& from);
+    bool OnDisc(const std::string& device) const; // whether names of this device are the disc's (iop_disc.cpp, with the next ones)
+    int32_t FindOnDisc(const std::string& path, DiscFile& out);
+    int32_t ReadDisc(const Open& file, std::vector<uint8_t>& out);
+    uint32_t DiscToMemory(uint32_t sector, uint32_t count, uint32_t to, uint32_t form, bool here);
+    uint32_t Stream(const Args& a);
+    bool Drive(uint32_t service, uint32_t function, Args& a, uint32_t size);
+    bool DriveSystem(uint32_t function, Args& a);
+    // The drive's services: begin, orders of the program's own, orders to the drive, search a file, is it ready (two of them)
+    static constexpr uint32_t S_DRIVE_BEGIN = 0x80000592, S_DRIVE_SYSTEM = 0x80000593, S_DRIVE = 0x80000595, S_DRIVE_SEARCH = 0x80000597,
+                              S_DRIVE_READY = 0x8000059A, S_DRIVE_READY2 = 0x8000059C;
     void Finish(const uint32_t* w, Args& a); // a call's answer goes back (w: its packet)
     void Sound();
     int32_t OpenFile(const std::string& name, uint32_t flags, bool folder);
@@ -130,5 +147,8 @@ private:
     std::deque<Waiting> waiting_;
     bool wait_ = false;                          // set by a service: this call waits
     int64_t fields_ = 0, blocks_ = 0;            // half pictures and sound blocks so far
+    uint32_t drive_error_ = 0;                   // of its last order
+    bool drive_stands_ = false, streams_ = false;
+    uint32_t stream_at_ = 0, stream_store_ = 0, stream_form_ = 0;
 };
 } // namespace iop

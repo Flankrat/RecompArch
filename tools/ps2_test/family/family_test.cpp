@@ -5,6 +5,8 @@
 // runs with the same list must give the same numbers: interpreted or compiled, on Windows or Linux, paused in between or not.
 //
 //   recomparch_ps2_family_test [LIBRARY]     its own checks (own_test.cpp), with the library beside this program or the one given
+//   recomparch_ps2_family_test LIBRARY --own-programs FOLDER    only writes the programs of these checks; tools/ps2/build_library.py translates them
+//   recomparch_ps2_family_test LIBRARY --own-code FOLDER        the checks with the programs' translated code from there (<name>.dll or .so)
 //   recomparch_ps2_family_test LIBRARY PROGRAM.ELF [--code LIB] [--saves FOLDER] [--press 90:1000,95:0] [--pictures N] [--pause-at N]
 //       [--reset-at N] [--wav OUT.wav] [--picture OUT.ppm] [--log] [--ends]
 //
@@ -140,17 +142,19 @@ void ReadPresses(const char* p)
 
 int main(int argc, char** argv)
 {
-    if (argc < 3 && (argc < 2 || argv[1][0] != '-'))
+    const std::string own_how = argc == 4 ? argv[2] : "";
+    const bool own_write = own_how == "--own-programs", own_code = own_how == "--own-code";
+    if (own_write || own_code || (argc < 3 && (argc < 2 || argv[1][0] != '-')))
     {
 #if defined(_WIN32)
         const char* const name = "recomparch_ps2.dll";
 #else
         const char* const name = "librecomparch_ps2.so";
 #endif
-        const std::string library = argc == 2 ? argv[1] : std::filesystem::absolute(std::filesystem::path(argv[0]).parent_path() / name).string();
+        const std::string library = argc >= 2 ? argv[1] : std::filesystem::absolute(std::filesystem::path(argv[0]).parent_path() / name).string();
         const RaFamilyGetFn own = Load(library.c_str());
         const RaFamily* const family = own ? own(RA_FAMILY_ABI) : nullptr;
-        return family ? OwnTests(family) : (std::printf("%s can't be loaded\n", library.c_str()), 2);
+        return family ? OwnTests(family, std::filesystem::absolute(argv[0]).string(), library, own_write || own_code ? argv[3] : "", own_write) : (std::printf("%s can't be loaded\n", library.c_str()), 2);
     }
     std::string code;
     uint64_t pause_at = 0, reset_at = 0;

@@ -2,8 +2,10 @@
 // Written for RecompArch.
 //
 // The PlayStation 2 as a console family (runtime/family/family.h): a library beside the program, which gives the host finished pictures
-// and sound and takes pads and settings from it. It plays program files (.elf); a program's own files are read from the folder it lies in.
+// and sound and takes pads and settings from it. It plays program files (.elf), whose own files are read from the folder they lie in, and discs
+// (.iso, .cue, .chd ...), whose SYSTEM.CNF names the program.
 // The way it runs, pauses and stops follows our Saturn family (runtime/saturn/family.cpp).
+#include "disc/disc_files.h"
 #include "family/family.h"
 #include "ps2/ps2_game.h"
 #include "ps2/system.h"
@@ -42,6 +44,9 @@ struct RaGame
     std::vector<uint8_t> file; // the program's file: `program` only points into it
     ps2::Program program;
     fs::path folder, card; // the program's own files; the memory card's file
+    std::shared_ptr<DiscSource> disc; // instead of the folder
+    std::string name;                 // what the program is called on it: "cdrom0:\\MAIN.ELF;1"
+    char region = 'A';                // by its number: A America, E Europe, J Japan
     const Ps2Library* code = nullptr;
     std::atomic<bool> stop{false}, paused{false}, reset{false};
     std::atomic<int> state{RA_STATE_STARTING};
@@ -50,9 +55,11 @@ struct RaGame
     bool ended = false;
     int result = RA_OK;
     // On the console's thread only: the console, when it was first asked to end (`leaving`), and that it has just stood still.
-    const ps2::System* console = nullptr;
+    ps2::System* console = nullptr;
     std::chrono::steady_clock::time_point leaving_since;
     bool leaving = false, stood = false;
+    size_t missing = 0; // how much of what isn't there has been said
+    bool told_foreign = false;
     std::string line, told; // what the program prints, until a line is full; the last trouble with the card
     double run_s = 0, show_s = 0; // time spent on running the console and on its pictures, for the log
     uint64_t fields = 0;
@@ -147,7 +154,7 @@ bool End(const void* user)
     if (!Leaving(g))
         return false;
     if (!g->leaving)
-        g->leaving = true, g->leaving_since = Clock::now();
+        g->leaving = true, g->leaving_since = Clock::now(), g->console->io.card[0].ending = true;
     return g->console->io.card[0].Quiet() || Clock::now() - g->leaving_since > std::chrono::seconds(2);
 }
 
@@ -156,7 +163,15 @@ std::unique_ptr<ps2::System> Begin(RaGame* g)
     auto console = std::make_unique<ps2::System>();
     ps2::System& c = *console;
     c.collect = false;
-    c.io.folder = g->folder;
+    c.io.folder = g->folder, c.io.disc = g->disc, c.io.region = g->region, c.name = g->name, g->missing = 0;
+    c.io.clock = [] { // the console's clock runs on Japan's time, nine hours before UTC
+        using namespace std::chrono;
+        const auto now = floor<seconds>(system_clock::now()) + hours(9);
+        const year_month_day day(floor<days>(now));
+        const hh_mm_ss time(now - floor<days>(now));
+        return std::array<uint8_t, 6>{(uint8_t)((int)day.year() % 100), (uint8_t)(unsigned)day.month(), (uint8_t)(unsigned)day.day(),
+                                      (uint8_t)time.hours().count(), (uint8_t)time.minutes().count(), (uint8_t)time.seconds().count()};
+    };
     c.io.pad = [g](int port) { return PadOf(g->host, port); };
     c.io.rumble = [g](int port, bool small, uint8_t big) { if (!Leaving(g)) g->host->rumble(g->host, (uint32_t)port, (uint16_t)(big * 257), small ? 0xFFFF : 0); };
     c.io.sound = [g](const int16_t* pairs, int count) {
@@ -181,6 +196,8 @@ std::unique_ptr<ps2::System> Begin(RaGame* g)
     std::string why;
     if (!c.io.card[0].Insert(g->card, why))
         Tell(g, "Saves", "The memory card's file (" + g->card.filename().string() + ") can't be used: " + why + ". It stays as it is; the program plays without a memory card.");
+    if (!c.io.card[0].note.empty())
+        Tell(g, "Saves", c.io.card[0].note);
     if (!c.Load(g->program, g->code ? g->code->pieces : nullptr, g->code ? g->code->count : 0))
         Say(g, RA_LOG_ERROR, c.problem);
     g->console = console.get(), g->leaving = false;
@@ -216,15 +233,29 @@ void CardTrouble(RaGame* g, ps2::System& c)
         return;
     g->told = now;
     if (!now.empty())
-        Tell(g, "Saves", "The memory card couldn't be written: " + now + ". What was saved last is not kept.");
+        Tell(g, "Saves", c.io.card[0].kept ? "The memory card's file can't be replaced at the moment: " + now + ". The new card is kept beside it and takes its place as soon as that works."
+                                           : "The memory card couldn't be written: " + now + ". What was saved last is not kept.");
+}
+// What the program asked for and isn't there, as soon as it asks. A disc that needs programs of its own on the second processor: the player hears why
+// it stands still or stays silent. (A program file goes on without them, as most homebrew does.)
+void SayMissing(RaGame* g, const ps2::System& c)
+{
+    for (; g->missing < c.io.missing.size(); g->missing++)
+        Say(g, RA_LOG_WARN, "not there: " + c.io.missing[g->missing]);
+    if (g->disc && !g->told_foreign && !c.io.foreign.empty())
+        g->told_foreign = true, Tell(g, "PlayStation 2", "This disc brings programs of its own for the console's second processor (" + c.io.foreign +
+                                     "), which RecompArch can't run yet. What needs them doesn't work: sound, or the whole game.");
 }
 // Takes the card out. `cut`: the program was ended in the middle, so what it hadn't finished saving is dropped.
 void TakeCard(RaGame* g, ps2::System& c, bool cut)
 {
     ps2::MemoryCard& card = c.io.card[0];
-    if (cut && card.Waits())
+    // (all waiting together stays within the two seconds of Leave)
+    const auto left = std::chrono::milliseconds(2000) - std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - g->leaving_since);
+    const bool ok = card.Eject(cut, g->leaving ? (int)std::clamp<int64_t>(left.count(), 100, 1000) : 500);
+    if (card.dropped)
         Tell(g, "Saves", "The program was ended while it was changing the memory card. The card is as it was before that.");
-    if (!card.Eject(cut))
+    if (!ok)
         CardTrouble(g, c);
 }
 void SayCompiled(RaGame* g, const ps2::System& c)
@@ -261,6 +292,7 @@ void Play(RaGame* g)
             continue;
         }
         CardTrouble(g, *console);
+        SayMissing(g, *console);
         if (Leaving(g)) // (it only finishes saving: nobody looks or listens any more, and it needn't take its time)
             continue;
         Show(g, *console);
@@ -281,8 +313,7 @@ void Play(RaGame* g)
     if (!g->line.empty())
         Say(g, RA_LOG_INFO, "program: " + g->line);
     SayCompiled(g, *console);
-    for (const std::string& m : console->io.missing)
-        Say(g, RA_LOG_WARN, "not there: " + m);
+    SayMissing(g, *console);
     if (!console->problem.empty())
     {
         g->result = RA_ERR_FAILED;
@@ -291,6 +322,38 @@ void Play(RaGame* g)
     else if (!console->Stopped())
         Say(g, RA_LOG_INFO, "the program has ended by itself");
     TakeCard(g, *console, console->Stopped() || !console->problem.empty());
+}
+
+// Whether a file is a disc's image. An installed program is called rom.bin, so what it begins with goes first.
+bool IsDisc(const fs::path& file)
+{
+    char first[4]{};
+    std::ifstream(file, std::ios::binary).read(first, 4);
+    return std::memcmp(first, "\x7F" "ELF", 4) != 0 && (DiscImage_HasKnownName(file) || std::memcmp(first, "\0\xFF\xFF\xFF", 4) == 0);
+}
+// Puts the disc into the drive and finds its program. "": all is well.
+std::string OpenDisc(RaGame* g, const fs::path& file)
+{
+    std::string error;
+    g->disc = DiscImage_Open(file, &error);
+    if (!g->disc)
+        return error;
+    DiscFile f;
+    std::vector<uint8_t> text;
+    if (!DiscFiles_Find(*g->disc, "SYSTEM.CNF", f) || !DiscFiles_Read(*g->disc, f, text, 4096))
+        return "this is not a PlayStation 2 game's disc, or its image is damaged";
+    const ps2::BootInfo boot = ps2::ReadSystemCnf(std::string_view((const char*)text.data(), text.size()));
+    if (boot.kind != ps2::DiscKind::Ps2)
+        return "this is not a PlayStation 2 game's disc";
+    if (!DiscFiles_Find(*g->disc, boot.path, f) || !DiscFiles_Read(*g->disc, f, g->file, 32u << 20))
+        return "the disc's program (" + boot.path + ") can't be read: its image is damaged or cut off";
+    g->name = "cdrom0:\\" + boot.path + ";1";
+    std::replace(g->name.begin(), g->name.end(), '/', '\\');
+    if (boot.game_id.size() > 2) // SLUS, SCUS: America; SLES, SCES: Europe; SLPS, SLPM, SCPS ...: Japan and Asia
+        g->region = boot.game_id[2] == 'U' ? 'A' : boot.game_id[2] == 'E' ? 'E' : 'J';
+    Say(g, RA_LOG_INFO, "disc: program " + boot.path + (boot.game_id.empty() ? "" : ", number " + boot.game_id) + (boot.version.empty() ? "" : ", version " + boot.version) +
+                            (boot.video.empty() ? "" : ", " + boot.video));
+    return "";
 }
 
 // ---- the table's functions ----
@@ -311,18 +374,27 @@ RaGame* Open(const RaHost* host, const RaGameInfo* game, char* err, size_t err_s
     else if (game->install_dir && fs::is_regular_file(Utf8(game->install_dir) / "program.elf", ec))
         file = Utf8(game->install_dir) / "program.elf";
     if (file.empty())
-        return fail("there is no program file to play");
+        return fail("there is no disc or program file to play");
     const uintmax_t size = fs::file_size(file, ec);
     if (ec)
         return fail("the file could not be opened");
-    if (size > 64u << 20)
-        return fail("the file is too big for a PlayStation 2 program");
     auto g = std::make_unique<RaGame>();
     g->host = host;
-    g->file.resize((size_t)size);
-    std::ifstream in(file, std::ios::binary);
-    if (!in.read(reinterpret_cast<char*>(g->file.data()), (std::streamsize)size))
-        return fail("the file could not be read");
+    if (IsDisc(file))
+    {
+        if (const std::string why = OpenDisc(g.get(), file); !why.empty())
+            return fail(why);
+    }
+    else
+    {
+        if (size > 64u << 20)
+            return fail("the file is too big for a PlayStation 2 program");
+        g->file.resize((size_t)size);
+        std::ifstream in(file, std::ios::binary);
+        if (!in.read(reinterpret_cast<char*>(g->file.data()), (std::streamsize)size))
+            return fail("the file could not be read");
+        g->folder = file.parent_path();
+    }
     std::string error;
     if (!ps2::ReadProgram(g->file, g->program, error))
         return fail(error);
@@ -330,7 +402,6 @@ RaGame* Open(const RaHost* host, const RaGameInfo* game, char* err, size_t err_s
     if (host->path(host, RA_PATH_SAVES, saves, sizeof saves) != RA_OK)
         return fail("there is no folder for saves");
     g->card = Utf8(saves) / "memory_card_1.ps2";
-    g->folder = file.parent_path();
     if (game->game_code_lib && *game->game_code_lib)
     {
         std::string why;
