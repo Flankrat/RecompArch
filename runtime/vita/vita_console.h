@@ -25,7 +25,7 @@ inline const char* VitaInstead(const uint8_t* rom, size_t size)
 }
 inline const LibraryConsole kLibraryConsole_vita = {
     .rom = { .console = "vita", .name = "PlayStation Vita", .core = "core_vita", .family = "vita", .idPrefix = "VITA", .extensions = ".vpk",
-             .pads = 1, .color = { 0.20f, 0.45f, 0.85f }, .recognise = IsVita, .unfinished = true, .starts = VitaStart, .instead = VitaInstead,
+             .pads = 1, .color = { 0.20f, 0.45f, 0.85f }, .recognise = IsVita, .unfinished = false, .starts = VitaStart, .instead = VitaInstead,
              .largest = 0xFFFFFFFF,     // (a zip can't be larger. An encrypted game: 64 MB, locked_games.cpp)
              .library = "recomparch_vita",
              // (vita_family.cpp ReadControls())

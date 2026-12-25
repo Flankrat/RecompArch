@@ -21,7 +21,6 @@ inline constexpr UnsupportedConsole kUnsupportedConsoles[] = {
     { "PlayStation 2", " " },
     { "PSP disc", " " },   // (its programs, .pbp, can be played)
     { "PSP disc or PlayStation 2", " .cso " },   // (both consoles' discs are packed this way, and the packing hides which)
-    { "PlayStation Vita", " .vpk " },
     { "Sega Saturn", " " },
     { "TurboGrafx-CD", " " },   // (the PC Engine's CD games; its cards, .pce, can be played)
 };
@@ -37,14 +36,13 @@ inline bool Has(const fs::path& file, uint64_t at, std::string_view mark)
     return mark.size() <= sizeof(have) && GameFile_Read(file, at, have, mark.size()) == mark.size() && !std::memcmp(have, mark.data(), mark.size());
 }
 
-// Whether a file with one of the endings above is what the ending says. Other programs use some of them too: .vpk is also
-// a package of PC games, .cso a compiled shader
+// Whether a file with one of the endings above is what the ending says. Other programs use some of them too: .cso is also
+// a compiled shader
 inline bool EndingFits(const std::string& ending, const fs::path& file)
 {
     using namespace std::string_view_literals;
     const uint64_t size = GameFile_Size(file);
     if (ending == ".cso") return Has(file, 0, "CISO");
-    if (ending == ".vpk") return Has(file, 0, "PK\3\4");
     return size > 0;   // .wud .wux .wua: nothing else is called that
 }
 
