@@ -187,11 +187,18 @@ class Family(unittest.TestCase):
 
     def saved(self, folder):
         """The number in the memory unit's file, which must be a whole save (saver.c); 0 when there is no file yet"""
-        try:
-            with open(os.path.join(self.folder(folder), 'saves', 'vmu_a1.bin'), 'rb') as f:
-                data = f.read()
-        except FileNotFoundError:
-            return 0
+        end = time.monotonic() + 5
+        while True:
+            try:
+                with open(os.path.join(self.folder(folder), 'saves', 'vmu_a1.bin'), 'rb') as f:
+                    data = f.read()
+                break
+            except FileNotFoundError:
+                return 0
+            except PermissionError:   # (Windows, in the moment in which a new save takes the file's place)
+                if time.monotonic() > end:
+                    raise
+                time.sleep(0.005)
         self.assertEqual(len(data), 128 * 1024)
         words = struct.unpack_from('<128I', data, 100 * 512)
         self.assertEqual(words, tuple(range(words[0], words[0] + 128)))

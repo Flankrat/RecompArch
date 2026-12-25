@@ -5,7 +5,7 @@
 | **Works on** | Windows and Linux. Not on Android yet |
 | **Your game as** | One file, `.ws` or `.wsc` |
 | **Key or system file** | None |
-| **Building** | Usually under a minute, once. A large game takes longer |
+| **Building** | Usually under a minute, once |
 | **New games** | Any game can be tried |
 
 This console is new in RecompArch and still experimental, and we tested it mostly with homebrew. If a game does something odd,
