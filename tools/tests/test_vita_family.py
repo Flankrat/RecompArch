@@ -314,6 +314,8 @@ class FamilyTest(unittest.TestCase):
     def test_begun_anew_while_the_last_is_still_open(self):
         """A program that forgets to close its save and begins the next one: half of that never takes the place of the whole one, and once it is closed it is there"""
         for how in ('stop', 'kill', 'closed'):
+            if os.path.exists(self.place('twice.bin')):
+                os.remove(self.place('twice.bin'))      # (each from the beginning: a whole one from the round before would rightly stay)
             lines = []
             if how == 'kill':
                 self.kill(f'pad 5 {B | RB:x}\n', 11)
