@@ -67,23 +67,22 @@ std::string Setting(const char* key)
     return value ? value : "";
 }
 
-// The console's own font: RECOMP_WIIU_FONT (tests), else console_files/wiiu/shared_font.ttf beside this library (cmake/cafe.cmake)
-fs::path FontFile()
+// What stands in for the console's own files: console_files/wiiu beside this library (cmake/cafe.cmake)
+fs::path ConsoleFiles()
 {
-    if (const char* file = std::getenv("RECOMP_WIIU_FONT")) return PathFromUtf8(file);
     fs::path here;
 #ifdef _WIN32
     HMODULE me = nullptr;
     std::vector<wchar_t> name(32768);
-    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (const wchar_t*)&FontFile, &me);
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (const wchar_t*)&ConsoleFiles, &me);
     if (!GetModuleFileNameW(me, name.data(), (DWORD)name.size())) return {};
     here = name.data();
 #else
     Dl_info me{};
-    if (!dladdr((const void*)&FontFile, &me) || !me.dli_fname) return {};
+    if (!dladdr((const void*)&ConsoleFiles, &me) || !me.dli_fname) return {};
     here = fs::absolute(me.dli_fname);
 #endif
-    return here.parent_path() / "console_files" / "wiiu" / "shared_font.ttf";
+    return here.parent_path() / "console_files" / "wiiu";
 }
 
 cafe::Screen ChosenScreen() { return Setting("wiiu.screen") == "gamepad" ? cafe::Screen::GamePad : cafe::Screen::Television; }
@@ -240,7 +239,11 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* error, size_t err
     char cache[4096];
     if (host->path(host, RA_PATH_CACHE, cache, sizeof cache) == RA_OK) game->setup.cache = PathToUtf8(PathFromUtf8(cache) / "wiiu" / "graphics");
     else game->setup.cache = PathToUtf8((prepared ? picked : library).parent_path() / "cache");
-    game->setup.font = PathToUtf8(FontFile());
+    // (RECOMP_WIIU_FONT, RECOMP_WIIU_MLC: tests)
+    const char* const font = std::getenv("RECOMP_WIIU_FONT");
+    const char* const storage = std::getenv("RECOMP_WIIU_MLC");
+    game->setup.font = font ? font : PathToUtf8(ConsoleFiles() / "shared_font.ttf");
+    game->setup.console = storage ? storage : PathToUtf8(ConsoleFiles() / "mlc");
     game->setup.tell = [host](const std::string& title, const std::string& text) { host->notice(host, RA_NOTICE_WARNING, title.c_str(), text.c_str()); };
     s_game = game.get();
     game->screen = ChosenScreen();
@@ -333,6 +336,7 @@ int StopNow(RaGame* game)
         game->stopping = true;
         if (!game->running || game->over) return RA_OK;
     }
+    if (std::getenv("RECOMP_WIIU_DEBUG")) cafe::SayThreads([](const char* line) { Say(RA_LOG_INFO, line); });
     cafe::unfinished::Stopping();
     cafe::unfinished::Paused(false);
     cafe::HoldThreads(false);

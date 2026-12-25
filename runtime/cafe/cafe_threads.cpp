@@ -554,6 +554,21 @@ PPCContext* CpuOfCore(int core)
     GuestThread* thread = core >= 0 && core < kCores ? s_cores[core].current : nullptr;
     return thread ? &thread->cpu.ppc : nullptr;
 }
+void SayThreads(void (*say)(const char* line))
+{
+    std::lock_guard lock(s_mutex);
+    std::vector<GuestThread*> all;
+    for (const auto& [thread, guest] : s_threads) all.push_back(guest);
+    std::sort(all.begin(), all.end(), [](const GuestThread* a, const GuestThread* b) { return a->thread < b->thread; });
+    for (const GuestThread* guest : all)
+    {
+        const OSThread_t* t = guest->thread;
+        const std::string who = std::format("thread {:08X} state {} suspended {} priority {} affinity {} waits in {:08X}", MEMPTR<const void>(t).GetMPTR(),
+                                            (int)(OSThread_t::THREAD_STATE)t->state, (sint32)t->suspendCounter, (sint32)t->effectivePriority, t->context.getAffinity(),
+                                            t->currentWaitQueue.GetMPTR());
+        SayPlace(&guest->cpu.ppc, who.c_str(), say);
+    }
+}
 PPCContext* CurrentCpu()
 {
     GuestThread* thread = Current();

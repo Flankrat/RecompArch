@@ -49,6 +49,8 @@ PPCContext* CpuOfCore(int core);  // the registers of the guest thread that has 
 // For the log when the program has crashed: each core's registers, and which functions had called each other. From any thread
 // (on Windows the report is written by one of its own); neither allocates nor locks (cafe_cpu.cpp)
 void SayWhereGuestIs(void (*say)(const char* line));
+void SayPlace(const PPCContext* cpu, const char* who, void (*say)(const char* line));       // (one thread's part of it)
+void SayThreads(void (*say)(const char* line));    // every guest thread: its state, what queue it waits in, and where it is; for a game that hangs
 uint64 Cycles();                  // guest time now: the calling core's, or the event's being handled
 uint64 Ticks();                   // the same as the console counts it, for all cores: never goes back
 constexpr uint64 kCyclesPerTick = Espresso::CORE_CLOCK / Espresso::TIMER_CLOCK;
