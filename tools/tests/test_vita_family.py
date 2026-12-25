@@ -314,11 +314,14 @@ class FamilyTest(unittest.TestCase):
     def test_begun_anew_while_the_last_is_still_open(self):
         """A program that forgets to close its save and begins the next one: half of that never takes the place of the whole one, and once it is closed it is there"""
         for how in ('stop', 'kill', 'closed'):
+            lines = []
             if how == 'kill':
                 self.kill(f'pad 5 {B | RB:x}\n', 11)
             else:
-                self.assertIn('closed' if how == 'closed' else 'begun', self.play(f'pad 5 {B | RB:x}\nstop {900 if how == "closed" else 660}\n'))
-            self.assertEqual(self.saved('twice.bin'), struct.pack('<I', 2 if how == 'closed' else 1) * 2048, how)
+                lines = self.play(f'pad 5 {B | RB:x}\nstop {900 if how == "closed" else 660}\n')
+                self.assertIn('closed' if how == 'closed' else 'begun', lines)
+            # (after Stop the program runs on without a pace, so it may come through its rest and close the next one: then that one is there)
+            self.assertEqual(self.saved('twice.bin'), struct.pack('<I', 2 if 'closed' in lines else 1) * 2048, how)
 
     def test_saved_while_it_is_read(self):
         """The program has its old save open for reading, and looks at the new one while it writes it: the new one is there all the same"""
