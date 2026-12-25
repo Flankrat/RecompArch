@@ -3,8 +3,10 @@
 // it says what the first controller holds, shows it as a colour, saves, and ends. Needs nothing from a console or an SDK.
 //   any change of the controller    a line "pad BUTTONS STICKS", and the screen in another colour
 //   A    adds 1 to a number kept in the memory unit's block 100, and says it ("saved N"); from then on a tone of 441 Hz plays
-//   X    calls a function whose address only a run can tell ("hidden N")
-//   Y    says something for ever                   B    runs an instruction that doesn't exist (a crash)
+//        (with Right, Left or Down held: the memory unit of the second, third or fourth port)
+//   X    calls a function whose address only a run can tell ("hidden N"), and multiplies and adds in one step ("fmac N")
+//   Y    says something for ever; with Down held, its watchdog starts the console again and again
+//                         B    runs an instruction that doesn't exist (a crash)
 //   Start    says "bye" and ends
 //
 // Building it again (Linux; the finished files are in the repository so tests need no SH-4 compiler):
@@ -46,19 +48,19 @@ static volatile u32* maple(int command, int address, int words, const u32* data)
     return a;
 }
 
-static void save(void)
+static void save(int port)
 {
     u32 q[2 + 32];
     u32 n = 1;
     q[0] = 0x02000000, q[1] = 100u << 24;                   // (a block's number: upper byte first)
-    volatile u32* a = maple(11, 0x01, 2, q);
+    volatile u32* a = maple(11, port << 6 | 0x01, 2, q);
     if ((a[0] & 0xFF) == 8) n = a[3] + 1;
     else return say("no memory unit\n");
     for (int part = 0; part < 4; part++)
     {
         q[1] = 100u << 24 | part << 8;
         for (int i = 0; i < 32; i++) q[2 + i] = n + i + part * 32;
-        maple(12, 0x01, 34, q);
+        maple(12, port << 6 | 0x01, 34, q);
     }
     say("saved "), hex(n), put('\n');
 }
@@ -75,6 +77,14 @@ static void tone(void)
 
 static __attribute__((noinline)) u32 hidden(u32 n) { u32 v = 1; while (n--) v = v * 3 + 1; return v; }
 static volatile u32 where = 0;
+// (1 + 2^-12)^2 - (1 + 2^-11): 2^-24 (33800000) when only the end is rounded, 0 when the product is rounded first
+static u32 fmac(void)
+{
+    u32 a = 0x3F800800, c = 0xBF801000, r;
+    __asm__("lds %1,fpul\n fsts fpul,fr0\n fsts fpul,fr1\n lds %2,fpul\n fsts fpul,fr2\n fmac fr0,fr1,fr2\n flds fr2,fpul\n sts fpul,%0"
+            : "=r"(r) : "r"(a), "r"(c) : "fr0", "fr1", "fr2", "fpul");
+    return r;
+}
 
 static void wait_for_picture(void)
 {
@@ -108,8 +118,9 @@ int main(void)
         const u32 colour = (now * 0x1234567u >> 8 & 0xFFFF) | 0x0841;
         volatile u32* screen = (volatile u32*)0xA5000000;
         for (int i = 0; i < 320 * 240 / 2; i++) screen[i] = colour | colour << 16;
-        if (pressed & 0x04) save(), tone();
-        if (pressed & 0x400) say("hidden "), hex(((u32(*)(u32))(where - 0x10000001))(++presses * 100)), put('\n');
+        if (pressed & 0x04) save(now & 0x80 ? 1 : now & 0x40 ? 2 : now & 0x20 ? 3 : 0), tone();
+        if (pressed & 0x400) say("hidden "), hex(((u32(*)(u32))(where - 0x10000001))(++presses * 100)), put('\n'), say("fmac "), hex(fmac()), put('\n');
+        if ((pressed & 0x200) && (now & 0x20)) for (R16(0xFFC00008) = 0x5A00, R16(0xFFC0000C) = 0xA5C0;;) { }
         while (pressed & 0x200) say("on and on\n");
         if (pressed & 0x02) __asm__ volatile(".word 0xFFFD");
         if (pressed & 0x08) return say("bye\n"), 0;

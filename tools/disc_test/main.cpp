@@ -293,6 +293,70 @@ static void TestGdRom()
         REFUSED(Put("bad.gdi", bad), "");
 }
 
+static Data Join(const Data& a, const Data& b) { Data d = a; Add(d, b); return d; }
+static Data Forms(uint64_t from, uint64_t count)            // Mode 2 without sync and header
+{
+    Data d;
+    for (uint64_t n = 0; n < count; n++) { const Data s = Raw(from + n, 2); d.insert(d.end(), s.begin() + 16, s.end()); }
+    return d;
+}
+static void TestCdi()
+{
+    // a homebrew disc: music, then in a second session, at the disc's sector 11702, the program
+    const std::vector<CdiTrack> usual = { { 1, 0, 2, 150, 0, Join(Data(150 * 2352), Musics(0, 302)) }, { 2, 2, 1, 150, 11702, Join(Data(150 * 2336), Forms(11702, 9)) } };
+    for (const uint32_t version : { 0x80000004u, 0x80000005u, 0x80000006u })
+        for (const bool extra : { false, true })
+            if (auto d = OPEN(Put("a.cdi", Cdi(usual, version, extra))))
+            {
+                const auto& t = d->tracks();
+                CHECK(d->medium() == DiscMedium::Cd && t.size() == 2 && IsTrack(t[0], 1, Audio, 0, 0, 302) && IsTrack(t[1], 2, Mode2, 11702, 150, 9, 2));
+                CHECK(t[0].whole && !t[1].whole && d->sectors() == 11711 && d->sessions().size() == 2 && d->sessions()[0].lead_out == 302);
+                CHECK(IsRaw(*d, 0, Music(0)) && IsRaw(*d, 301, Music(301)) && IsData(*d, 11702, Users(11702, 9), 9));
+                CHECK(Nothing(*d, 302) && Nothing(*d, 11551) && Nothing(*d, 11711));
+                Data gap(2048, 0xCC);
+                CHECK(d->read_data(11552, 1, gap.data()) && Zeros(gap));
+            }
+    // several tracks in a session, one of 2048 bytes and one of whole sectors, a gap that is longer than the usual one, and a third session
+    if (auto d = OPEN(Put("b.cdi", Cdi({ { 1, 1, 2, 150, 0, Join(Data(150 * 2352), Raws(0, 20, 1)) }, { 1, 0, 2, 0, 20, Musics(20, 10) }, { 1, 0, 2, 160, 30, Join(Data(160 * 2352), Musics(190, 5)) },
+                                         { 2, 1, 0, 150, 0, Join(Data(150 * 2048), Users(11595, 6)) }, { 3, 2, 2, 150, 20000, Join(Data(150 * 2352), Raws(20000, 3, 2)) } }, 0x80000005))))
+    {
+        const auto& t = d->tracks();
+        CHECK(t.size() == 5 && IsTrack(t[0], 1, Mode1, 0, 0, 20) && IsTrack(t[1], 2, Audio, 20, 0, 10) && IsTrack(t[2], 3, Audio, 190, 160, 5));
+        CHECK(IsTrack(t[3], 4, Mode1, 195 + 6750 + 4500 + 150, 150, 6, 2) && IsTrack(t[4], 5, Mode2, 20000, 150, 3, 3));
+        CHECK(IsRaw(*d, 5, Raw(5, 1)) && IsRaw(*d, 29, Music(29)) && IsRaw(*d, 194, Music(194)) && IsData(*d, 11595, Users(11595, 6), 6) && IsRaw(*d, 20002, Raw(20002, 2)));
+    }
+    // a track that begins with the disc, without the usual gap in front; sectors behind a track's end that aren't its own
+    CdiTrack bare = { 1, 1, 0, 0, 0, Users(0, 8) };
+    if (auto d = OPEN(Put("c.cdi", Cdi({ bare }, 0x80000006)))) CHECK(IsTrack(d->tracks()[0], 1, Mode1, 0, 0, 8) && IsData(*d, 0, Users(0, 8), 8) && Nothing(*d, 8));
+    // damaged: every cut and every changed byte of the list is refused, or gives a disc whose tracks lie in the file
+    const Data good = Cdi({ bare, { 1, 0, 2, 2, 8, Musics(8, 6) } }, 0x80000005, true);
+    const size_t list = 8 * 2048 + 6 * 2352;
+    for (size_t n = list; n < good.size(); n++) REFUSED(Put("x.cdi", Data(good.begin(), good.begin() + (ptrdiff_t)n)), "x.cdi is damaged or cut off");
+    Data tail(good.begin() + 2048, good.end());             // sectors are missing in front: the list isn't where it should be
+    REFUSED(Put("x.cdi", tail), "is damaged");
+    REFUSED(Put("x.cdi", ""), "is damaged");
+    REFUSED(s_dir / "gone.cdi", "can't be opened");
+    int opened = 0, refused = 0;
+    for (size_t n = list; n < good.size(); n++)
+        for (const uint8_t change : { 0x01, 0x80, 0xFF })
+        {
+            Data d = good;
+            d[n] ^= change;
+            const auto disc = Open(Put("y.cdi", d));
+            if (!disc) { refused++; continue; }
+            opened++;
+            uint64_t end = 0;
+            for (const DiscTrack& t : disc->tracks())
+            {
+                if (!t.sectors || t.start < end || t.pregap > t.start - end) CHECK(!"the tracks fit together");
+                end = t.start + t.sectors;
+                Data out(2048);
+                if (t.kind != Audio && !disc->read_data(end - 1, 1, out.data())) CHECK(!"the last sector is there");
+            }
+        }
+    CHECK(opened > 100 && refused > 100);
+}
+
 static void TestCso()
 {
     Data iso = Users(0, 21);
@@ -515,7 +579,7 @@ static void TestWrongSheets()
     REFUSED(Put("z.iso", ""), "not a disc image");
     REFUSED(s_dir / "nothing.iso", "can't be opened");
     REFUSED(s_dir, "");
-    CHECK(DiscImage_HasKnownName("A.ChD") && DiscImage_HasKnownName("b.zso") && !DiscImage_HasKnownName("c.rvz") && !DiscImage_HasKnownName("iso"));
+    CHECK(DiscImage_HasKnownName("A.ChD") && DiscImage_HasKnownName("a.CDI") && DiscImage_HasKnownName("b.zso") && !DiscImage_HasKnownName("c.rvz") && !DiscImage_HasKnownName("iso"));
     CHECK(DiscImage_Open("nothing", nullptr) == nullptr);
 }
 
@@ -772,7 +836,7 @@ int main(int argc, char** argv)
     }
     s_dir = fs::temp_directory_path() / ("recomparch_disc_test_" + std::to_string(TEST_PID()));
     fs::create_directories(s_dir);
-    const std::pair<const char*, void (*)()> tests[] = { { "single files", TestSingleFiles }, { "CUE sheets", TestCue }, { "GD-ROM", TestGdRom },
+    const std::pair<const char*, void (*)()> tests[] = { { "single files", TestSingleFiles }, { "CUE sheets", TestCue }, { "GD-ROM", TestGdRom }, { "CDI", TestCdi },
         { "CSO and ZSO", TestCso }, { "CHD", TestChd }, { "wrong sheets", TestWrongSheets }, { "names", TestNames }, { "large file", TestLarge },
         { "files in use", TestInUse }, { "damage", TestDamage } };
     for (const auto& [name, run] : tests)

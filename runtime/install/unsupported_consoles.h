@@ -23,9 +23,7 @@ inline constexpr UnsupportedConsole kUnsupportedConsoles[] = {
     { "PSP", " .pbp " },
     { "PSP or PlayStation 2", " .cso " },   // (both consoles' discs are packed this way, and the packing hides which)
     { "PlayStation Vita", " .vpk " },
-    { "Dreamcast", " .gdi .cdi " },
     { "Sega Saturn", " " },
-    { "WonderSwan", " .ws .wsc " },
     { "TurboGrafx-16", " .pce " },
 };
 
@@ -53,15 +51,6 @@ inline bool EndingFits(const std::string& ending, const fs::path& file)
     if (ending == ".pbp") return Has(file, 0, "\0PBP"sv);
     if (ending == ".cso") return Has(file, 0, "CISO");
     if (ending == ".vpk") return Has(file, 0, "PK\3\4");
-    if (ending == ".cdi")   // (its last 8 bytes: the version, 2 to 3.5, and where its table is)
-        return size > 8 && (Has(file, size - 8, "\4\0\0\x80"sv) || Has(file, size - 8, "\5\0\0\x80"sv) || Has(file, size - 8, "\6\0\0\x80"sv));
-    if (ending == ".gdi")   // (a text that begins with the number of tracks)
-    {
-        char c = 0;
-        return GameFile_Read(file, 0, &c, 1) == 1 && c >= '1' && c <= '9';
-    }
-    if (ending == ".ws" || ending == ".wsc")   // (its last 16 bytes begin with the jump that starts the game)
-        return size >= 0x10000 && size % 0x10000 == 0 && Has(file, size - 16, "\xEA");
     if (ending == ".pce") return size >= 0x2000 && (size % 0x2000 == 0 || size % 0x2000 == 0x200);   // (no mark; some have 512 bytes in front)
     return size > 0;   // .wud .wux .wua: nothing else is called that
 }

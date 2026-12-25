@@ -4,7 +4,7 @@
 // build tools.
 //
 //   std::string error;
-//   std::shared_ptr<DiscSource> disc = DiscImage_Open(path, &error);    // .cue .gdi .chd .iso .bin .cso .zso
+//   std::shared_ptr<DiscSource> disc = DiscImage_Open(path, &error);    // .cue .gdi .cdi .chd .iso .bin .cso .zso
 //   if (!disc) tell the player: `error` is one sentence
 //   disc->read_data(16, 1, sector);
 //

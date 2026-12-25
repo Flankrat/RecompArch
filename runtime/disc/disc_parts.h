@@ -61,6 +61,7 @@ struct Layout
 
 Layout OpenCue(const std::filesystem::path& path);
 Layout OpenGdi(const std::filesystem::path& path);
+Layout OpenCdi(const std::filesystem::path& path);
 Layout OpenChd(std::shared_ptr<Bytes> file, const std::string& name);
 std::shared_ptr<Bytes> OpenCso(std::shared_ptr<Bytes> file, const std::string& name);   // CSO and ZSO: the ISO inside
 Layout OnePlainTrack(std::shared_ptr<Bytes> bytes, DiscMedium medium);                  // 2048-byte sectors

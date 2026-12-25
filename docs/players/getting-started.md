@@ -34,7 +34,7 @@ Which files work depends on the console; its page has the list:
 [GameCube](consoles/gamecube.md), [Wii](consoles/wii.md), [Xbox](consoles/xbox.md),
 [Xbox 360](consoles/xbox-360.md), [Game Boy and Game Boy Color](consoles/game-boy.md),
 [Game Boy Advance](consoles/game-boy-advance.md), [NES](consoles/nes.md), [SNES](consoles/snes.md),
-[Genesis / Mega Drive](consoles/genesis.md), [Virtual Boy](consoles/virtual-boy.md),
+[Genesis / Mega Drive](consoles/genesis.md), [Virtual Boy](consoles/virtual-boy.md), [WonderSwan](consoles/wonderswan.md),
 [Nintendo DS](consoles/nintendo-ds.md), [PlayStation](consoles/playstation.md).
 
 ## From the list to playing
