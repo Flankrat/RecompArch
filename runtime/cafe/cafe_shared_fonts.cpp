@@ -5,6 +5,7 @@
 // Cemu (coreinit.cpp); written new. The font has no picture for the console's own symbols (its buttons).
 #include <fstream>
 #include <string>
+#include <utility>
 
 #include "cafe_base.h"
 #include "cafe_life.h"
@@ -17,10 +18,12 @@ namespace
 {
 constexpr uint32 kShared = 0xF8000000, kRoom = 0x02000000, kFonts = 4;     // (cafe_loader.cpp maps that area)
 uint32 s_size;
+bool s_told;                         // that there is no font, to a game that wanted one
 
 sint32 OSGetSharedData(uint32 which, uint32, uint32be* at, uint32be* size)
 {
     const bool there = which < kFonts && s_size;
+    if (!s_size && !std::exchange(s_told, true)) LOG_WARN("the game wants the console's font, which is missing here (console_files/wiiu/shared_font.ttf): it shows no text, or stops");
     if (at) *at = there ? kShared : 0;
     if (size) *size = there ? s_size : 0;
     return there;
@@ -35,7 +38,7 @@ void InitializeSharedFonts(const std::string& file)
         f.read((char*)memory_base + kShared, kRoom);
         if (f.eof()) s_size = (uint32)f.gcount();        // (a file that fills the whole area is no font of ours)
     }
-    if (!s_size) LOG_WARN("the console's fonts are missing ({}): games that write with them show no text, or stop", file.empty() ? "no file named" : file);
+    s_told = false;
     cafeExportRegister("coreinit", OSGetSharedData, 0);
 }
 }
