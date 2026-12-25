@@ -4,8 +4,10 @@
 #include <algorithm>
 #include <climits>
 #include <cstdio>
+#include <cstring>
 #include <utility>
 
+#include "vita_guard.h"
 #include "vita_system.h"
 
 namespace vita
@@ -48,6 +50,11 @@ bool VitaKernel::Load(const std::string& folder)
         // (two segments may share a page)
         const uint32_t from = memory.Has(s.address, 1) ? (s.address + VitaMemory::kPage) & ~(VitaMemory::kPage - 1) : s.address;
         if (s.address + s.size > from && !memory.Give(from, s.address + s.size - from)) return Fail(End::NoMemory, "no memory for the program"), false;
+        if (s.bytes)
+        {
+            std::memcpy(memory.Base() + s.address, s.bytes, std::min(s.stored, s.size));
+            continue;
+        }
         FILE* f = std::fopen((folder + "/" + s.file).c_str(), "rb");
         if (!f) return Fail(End::NoMemory, std::string("can't open ") + s.file), false;
         const size_t got = std::fread(memory.Base() + s.address, 1, s.size, f);
@@ -124,13 +131,34 @@ VitaKernel::End VitaKernel::Run()
         }
         if (next < 0)
         {
+            // (with a player before the screen that is no end: the last picture stays until he stops the program)
+            if (m_system->pace)
+            {
+                if (!std::exchange(m_asleep, true)) m_system->Say("[vita] every thread waits for another one\n");
+                if (PaceTo(m_nextBeat)) continue;
+                break;
+            }
             Fail(End::Deadlock, "every thread waits for another one");
             break;
         }
+        if (!PaceTo(begin)) break;
         Dispatch(next, begin);
         if (m_after) std::exchange(m_after, nullptr)();
     }
     return m_end;
+}
+
+// The cores' clocks count what the program did. Whoever wants it to run as fast as the console does lets time pass in `pace`
+bool VitaKernel::PaceTo(uint64_t clock)
+{
+    for (; m_system->pace && m_nextBeat <= clock; m_nextBeat += kBeat)
+        if (!m_system->pace(m_nextBeat))
+        {
+            m_ended = true;
+            m_end = End::HostStop;
+            return false;
+        }
+    return true;
 }
 
 void VitaKernel::Dispatch(int number, uint64_t start)
@@ -171,17 +199,23 @@ void VitaKernel::Dispatch(int number, uint64_t start)
     bool arrived = false;
     try
     {
-        arrived = Vita_Run(m_cpu, kThreadEnd);
+        if (!m_system->pace) arrived = Vita_Run(m_cpu, kThreadEnd);         // (a test wants to see the fault itself)
+        else if (!RunGuarded(m_cpu, kThreadEnd, arrived))
+        {
+            arm::vfp::LeaveHostFpu();
+            return Fail(End::Undefined, "it used memory it doesn't have, at " + Hex(GuardedAddress()) + " (thread " + m_current->name + ")");
+        }
     }
     catch (const Stopped&)
     {
+        GuardOver();
         arm::vfp::LeaveHostFpu();       // (thrown from a system call, it has set the program's rounding again on its way)
         return;
     }
     PayTime();
     if (m_ended || !m_current) return;      // (null: the thread has ended and is forgotten)
     Thread& t = *m_current;
-    if (!arrived && !m_cpu.leave) return Fail(End::NoCode, "no code at " + Hex(m_cpu.r[15]) + " (thread " + t.name + ")");
+    if (!arrived && !m_cpu.leave) return m_missed = m_cpu.r[15], Fail(End::NoCode, "no code at " + Hex(m_cpu.r[15]) + " (thread " + t.name + ")");
     if (arrived && core.thread == &t && t.pause) return CallbackDone(t);
     if (arrived && core.thread == &t)
     {
@@ -197,6 +231,7 @@ void VitaKernel::Dispatch(int number, uint64_t start)
         t.registers.leave = 0;
     }
     if (std::exchange(m_interrupt, false) && t.state != Thread::Dormant) Interrupt(t);
+    if (std::exchange(m_moves, false) && core.thread == &t) PutAside(core, true);
 }
 
 void VitaKernel::PayTime()
@@ -212,7 +247,7 @@ void VitaKernel::TimeUp(VitaCpu& cpu)
     PayTime();
     // Alone in the world: on it goes, no need to leave all functions and come back
     const bool alone = std::none_of(m_threads.begin(), m_threads.end(), [&](const auto& p) { return p.second.get() != m_current && ((p.second->state != Thread::Dormant && p.second->readyAt != kNever) || p.second->state == Thread::Running); });
-    if (alone) m_given = cpu.ticks = (int32_t)kSlice;
+    if (alone && !(m_system->pace && m_cores[m_core].clock >= m_nextBeat)) m_given = cpu.ticks = (int32_t)kSlice;
     else cpu.leave = 1;
 }
 void VitaKernel::Undefined(VitaCpu&, uint32_t instruction, uint32_t address)
@@ -222,6 +257,10 @@ void VitaKernel::Undefined(VitaCpu&, uint32_t instruction, uint32_t address)
 }
 void VitaKernel::SystemFunction(VitaCpu& cpu, uint32_t number)
 {
+    const GuardPause ours;
+    // A call takes the console time, too. Without this a program that asks for the buttons over and over until one is pressed would have to be
+    // played at many more calls a second than the console manages. (Our own guess of a microsecond; only where somebody plays)
+    if (m_system->pace) cpu.ticks -= (int32_t)kCyclesPerUs;
     PayTime();
     const size_t n = number - m_game.imports[0].number;
     if (!m_game.importCount || n >= m_functions.size()) return Undefined(cpu, number, cpu.r[15]);
@@ -233,6 +272,7 @@ void VitaKernel::SystemFunction(VitaCpu& cpu, uint32_t number)
         m_told[n] = true;
         const VitaImport& i = m_game.imports[n];
         m_system->Say("[vita] not there yet: " + (*i.name ? std::string(i.name) : i.library + std::string(" ") + Hex(i.nid)) + "\n");
+        if (m_system->lacking) m_system->lacking();
     }
     // Still running: that is the answer. If it waits, whoever wakes it answers (Wake sets r0 in its registers, which
     // Dispatch has put away by then: nobody else runs before that)
@@ -263,6 +303,7 @@ VitaKernel::Thread* VitaKernel::FindThread(int id)
 }
 int VitaKernel::NewThread(const std::string& name, uint32_t entry, int priority, uint32_t stackSize, uint32_t cores)
 {
+    if (!priority && m_current) priority = m_current->priority;             // (0: as urgent as who makes it; SDL's threads count on that, src/thread/vita/SDL_systhread.c)
     if (priority >> 28 == 1) priority = 160 + (priority - 0x10000100);      // SCE_KERNEL_DEFAULT_PRIORITY_USER and what is counted from it
     if (priority < 64 || priority > 191) return (int)kErrorIllegalPriority;
     if (stackSize < 0x1000 || stackSize > 0x2000000) return (int)0x80028024;   // ILLEGAL_STACK_SIZE
@@ -372,6 +413,14 @@ uint32_t VitaKernel::SetPriority(Thread& t, int priority)
         if (w && w->object && w->object->byPriority) Serve(*w->object);         // somebody else may be first now
     if (t.state == Thread::Running && t.core == m_core && MoreUrgent(m_core)) m_cpu.leave = 1;
     return 0;
+}
+
+void VitaKernel::SetCores(Thread& t, uint32_t cores)
+{
+    t.cores = cores;
+    if (t.state != Thread::Running || cores >> t.core & 1) return;
+    if (t.core == m_core) m_cpu.leave = 1, m_moves = true;      // (Dispatch puts it aside when its registers have been put away)
+    else PutAside(m_cores[t.core], true);
 }
 
 // ---- waiting ----

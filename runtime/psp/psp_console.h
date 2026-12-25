@@ -14,5 +14,6 @@ inline const LibraryConsole kLibraryConsole_psp = {
                         "Y is Triangle. The shoulder buttons or triggers are L and R, Start is Start, and Back is Select." },
     .files = "PBP, PRX or ELF",
     .noSystemFiles = "None needed: RecompArch brings its own replacement for the PSP's system.",
+    .needsKey = true, .key = PlayerKey::Psp,
     .settings = kRaPspSettings, .settingCount = RA_PSP_SETTING_COUNT,
 };

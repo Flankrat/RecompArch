@@ -1,0 +1,59 @@
+# PlayStation Vita
+
+The PlayStation Vita is new here and experimental. **It plays homebrew, not commercial games.** Homebrew
+means free programs that people wrote for the console themselves.
+
+## What you need
+
+- A homebrew program that is one `.vpk` file.
+- Nothing from a console: no system files, and for homebrew no key file. RecompArch has its own replacement for
+  the console's system.
+- A graphics card with Vulkan.
+
+Install the file like any other game, press **Build the game's code**, then **Play**.
+
+## Controls
+
+| PlayStation Vita | Your controller |
+|---|---|
+| D-pad, both sticks | The same |
+| Cross, Circle, Square, Triangle | The button in the same place: A, B, X, Y |
+| L and R | LB and RB |
+| Start, Select | Start, Back |
+| Touch screen | The mouse: hold its left button down on the picture |
+| Touch surface on the back | LT touches its left half, RT its right half |
+
+## What works
+
+- Picture and sound, buttons, sticks and touch.
+- Pause, Stop and playing again.
+- Saves. They're kept in the game's own `saves` folder. If a program is stopped or crashes in the middle of a
+  save, the save from before stays.
+
+## What doesn't
+
+- **Commercial games.** Don't expect them to run yet. With your own key file and the game's licence file you can install
+  your own games ([how](../setup.md#playstation-vita)), but that only decrypts them.
+- Programs that write their text with the console's own fonts. They end with a message.
+- Programs that bring graphics programs (shaders) of their own: most of those can't be drawn yet. What is made with
+  vita2d or SDL, as much of the homebrew is, can be.
+- The network, the cameras and the microphone.
+- A program that keeps its save file open all the time can lose the last few seconds before you press Stop. A log that a
+  program begins empty and never closes can be lost.
+- Android.
+
+## Speed
+
+Everything that ran in our tests did so at the full 60 pictures a second, on a Windows PC with a Core i7-14700K and a GeForce
+RTX 4070. These are small programs; we don't know yet how a large one does.
+
+## What we tried
+
+18 free programs. The games Glitch Blocks, Ball Hunter, MSweep, vitaSnake and Card Quest run, and so do the text tester and most
+of the example programs of VitaSDK, the free toolkit that Vita homebrew is made with. Three don't yet: Trogdor stops at its start,
+and blastbeat and Leftseat need something that RecompArch doesn't have.
+
+If a program doesn't start or something looks wrong, please [send a report](../problems.md) with the program's name and
+where you got it.
+
+[All guides](../README.md)

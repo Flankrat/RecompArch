@@ -30,6 +30,7 @@ finding any of those.
 | PSP | A homebrew program that is one file (EBOOT.PBP, PRX, ELF). Discs and games from the PlayStation Store can't be installed | None. The PSP key file, only if the program is encrypted |
 | Wii U | A homebrew program (RPX); or a disc image (WUD, WUX), or `title.tmd` in a game's folder. Don't expect bought games to run yet | The Wii U key file, only if the game is encrypted. A disc image also needs its disc key |
 | Nintendo 3DS | A homebrew program (3DSX); or a game file (CXI, 3DS, CCI, CIA). Don't expect bought games to run yet | The 3DS key file, only if the game is encrypted |
+| PlayStation Vita | A homebrew program (VPK); or `eboot.bin` in a game's folder. Don't expect bought games to run yet | The Vita key file and the game's own licence file, only if the game is encrypted |
 
 You only add a key file once per console. RecompArch checks it, keeps a copy, and uses it while it
 installs a game. After that, building and playing the game don't need the key at all.
@@ -64,6 +65,7 @@ If you'd rather copy the file in by hand, these are the names it looks for:
 | Wii U key file | `wiiu.key` |
 | 3DS key file | `3ds.key` |
 | PSP key file | `psp.key` |
+| Vita key file | `vita.key` |
 
 The first two are either the 16-byte key file or a text file with the 32 hex digits. The others are text files with
 several values, a line `name = hex digits` for each; if a game needs a value yours doesn't have, RecompArch names it. Using the window is
@@ -207,6 +209,16 @@ Homebrew that is one file: an `EBOOT.PBP`, `.prx` or `.elf`. Nothing from a cons
 
 If a program is encrypted, RecompArch asks for your PSP key file once; the installed copy is decrypted. Disc games
 (`.iso`, `.cso`) and games from the PlayStation Store can't be installed. More in the [PSP guide](consoles/psp.md).
+
+### PlayStation Vita
+
+Homebrew: one `.vpk` file. No system files, no key.
+
+Your own games can be installed too, but don't expect them to run yet. Pick the `.vpk`, or `eboot.bin` in the game's folder.
+If the game is encrypted, RecompArch asks for your Vita key file once. The game also needs its own licence file (`work.bin`
+or `.rif`): RecompArch looks for it with the game, otherwise it asks, and it doesn't keep it. The installed copy is
+decrypted, so nothing is asked again. Encrypted games over 64 MB and packages (`.pkg`) can't be installed yet. More in the
+[PlayStation Vita guide](consoles/ps-vita.md).
 
 ## The red and green rows in Settings
 

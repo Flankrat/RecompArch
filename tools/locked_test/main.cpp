@@ -29,7 +29,8 @@ namespace fs = std::filesystem;
 int g_checks = 0, g_failed = 0;
 
 // ---- this program's own new and delete, for locked_test::Watch: a key that wasn't overwritten is still in the memory that is given back.
-// (New blocks are emptied while it watches, so that nothing older is found in them)
+// (New blocks are always emptied, also before it watches: one that was given out earlier and is given back meanwhile would else be
+// blamed for what somebody before its owner had left in it)
 static std::vector<locked_test::Data>* s_secrets = nullptr;
 static std::atomic<bool> s_watch{ false };
 static std::atomic<int> s_left{ 0 };
@@ -47,7 +48,7 @@ void* operator new(size_t n)
 {
     void* p = std::malloc(n ? n : 1);
     if (!p) throw std::bad_alloc();
-    if (s_watch) std::memset(p, 0, BlockSize(p));
+    std::memset(p, 0, BlockSize(p));
     return p;
 }
 void* operator new[](size_t n) { return operator new(n); }
@@ -55,7 +56,7 @@ void* operator new[](size_t n) { return operator new(n); }
 void* operator new(size_t n, const std::nothrow_t&) noexcept
 {
     void* p = std::malloc(n ? n : 1);
-    if (p && s_watch) std::memset(p, 0, BlockSize(p));
+    if (p) std::memset(p, 0, BlockSize(p));
     return p;
 }
 void* operator new[](size_t n, const std::nothrow_t& t) noexcept { return operator new(n, t); }
@@ -263,6 +264,19 @@ int main()
         { std::vector<uint8_t>* copy = new std::vector<uint8_t>(secret); volatile uint8_t keep = (*copy)[3]; (void)keep; delete copy; }
         CHECK(before == 0 && watch.Left() == 1);
 #endif
+    }
+    // and not what was in a block before its owner got it, when he got it before the watch
+    {
+        const Data secret(20, 0xB6);
+        uint8_t* first = new uint8_t[200];
+        for (int i = 0; i < 200; i++) ((volatile uint8_t*)first)[i] = 0xB6;
+        delete[] first;
+        uint8_t* second = new uint8_t[200];   // (most likely the same block)
+        ((volatile uint8_t*)second)[0] = 1;
+        Watch watch({ secret });
+        watch.Start();
+        delete[] second;
+        CHECK(watch.Left() == 0);
     }
     ShowAll(true);
     CHECK(LockedGame_Is(hidden) == PlayerKey_Supported());   // (the same file, once the console is shown)

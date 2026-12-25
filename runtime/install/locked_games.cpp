@@ -528,13 +528,15 @@ bool Ps3Unlock(const Job& job)
 
 // ---- Vita: the family takes one .vpk, a zip; the game becomes one with readable programs ------------------------------------
 
+// Of an encrypted game all of it is in memory while it is installed. (Homebrew isn't: its row takes larger files)
+constexpr uint64_t kVitaLocked = 64u << 20;
+
 bool VitaMine(const fs::path& file)
 {
-    const RomConsole* row = Row("vita");
     Bytes b;
     std::error_code ec;
     if (EndingOf(file) == ".vpk")
-        return PlayerKey_Supported() && Whole(file, row->largest, b) && vita::LookAtPackage({ b.data(), b.size() }) == vita::PackageKind::Encrypted;
+        return PlayerKey_Supported() && Whole(file, kVitaLocked, b) && vita::LookAtPackage({ b.data(), b.size() }) == vita::PackageKind::Encrypted;
     if (NameOf(file) != "eboot.bin" || !Starts(StartOf(file, 8), 0, "SCE\0\3\0\0\0", 8) || !fs::is_directory(fs::absolute(file, ec).parent_path() / "sce_sys", ec)) return false;
     return PlayerKey_Supported() || (Whole(file, kProgramMost, b) && !VitaPlain_IsEncrypted(b));
 }
@@ -622,7 +624,7 @@ bool VitaUnlock(const Job& job)
 {
     const RomConsole& row = *job.rom.console;
     const auto too_large = [&](uint64_t size) {
-        return size > row.largest && !job.Fail(std::format("this game has {} MB, and RecompArch can't install a {} game over {} MB yet", (size + (1u << 20) - 1) >> 20, row.name, row.largest >> 20));
+        return size > kVitaLocked && !job.Fail(std::format("this game has {} MB, and RecompArch can't install an encrypted {} game over {} MB yet", (size + (1u << 20) - 1) >> 20, row.name, kVitaLocked >> 20));
     };
     const std::string broken = "Damaged or incomplete: the game's package.";
     std::vector<ZipFile> files;
@@ -632,7 +634,7 @@ bool VitaUnlock(const Job& job)
     {
         Bytes zip;
         if (too_large(fs::file_size(job.file, ec))) return false;
-        if (!Whole(job.file, row.largest, zip)) return job.Fail("the file can't be read");
+        if (!Whole(job.file, kVitaLocked, zip)) return job.Fail("the file can't be read");
         if (!ReadZip({ zip.data(), zip.size() }, files)) return job.Fail(broken);
         for (size_t i = files.size(); i-- > 0;)
         {
@@ -659,7 +661,7 @@ bool VitaUnlock(const Job& job)
             ZipFile z;
             z.name = f.to.substr(std::strlen("folder/"));
             z.flags = 0x800;   // (its name is UTF-8)
-            if (!Whole(f.from, row.largest, z.data)) return job.Fail("the file " + Utf8(f.from.filename()) + " can't be read");
+            if (!Whole(f.from, kVitaLocked, z.data)) return job.Fail("the file " + Utf8(f.from.filename()) + " can't be read");
             RomCrc32 crc;
             crc.Add(z.data.data(), z.data.size());
             z.crc = ~crc.value, z.size = (uint32_t)z.data.size();

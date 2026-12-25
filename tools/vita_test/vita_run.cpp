@@ -15,6 +15,8 @@
 //   clock N                              the date stands still, N seconds after 1970 (UTC)
 //   zone N                               the player's time zone, minutes ahead of UTC
 //   end N                                the program is ended the first time it looks at a touch surface at N or later
+//   stop N                               it is ended at beat N, whatever it does. Files that are open then are left as they were
+//   picture N FILE                       the picture as it is at beat N, into FILE (a PPM)
 //   looks                                N counts the program's looks instead (at the buttons; at both surfaces together), and the picture
 //                                        is added at every look at the buttons or the screen: for comparing with a run that has no clock
 #include <cstdio>
@@ -50,7 +52,8 @@ struct Player
 {
     std::map<uint64_t, System::Pad> pads;
     std::map<uint64_t, std::vector<System::Touch>> touches[2];
-    uint64_t end = ~0ull, date = 0, padLooks = 0, touchLooks = 0;
+    uint64_t end = ~0ull, stop = ~0ull, date = 0, padLooks = 0, touchLooks = 0;
+    std::map<uint64_t, std::string> pictures;
     bool looks = false;
     int zone = 0;
 
@@ -72,6 +75,11 @@ struct Player
             }
             if (!(words >> n)) return false;
             if (what == "end") end = n;
+            else if (what == "stop") stop = n;
+            else if (what == "picture")
+            {
+                if (!(words >> pictures[n])) return false;
+            }
             else if (what == "clock") date = n;
             else if (what == "pad")
             {
@@ -232,12 +240,32 @@ int main(int argc, char** argv)
             if (card) drawer.Draw(kernel.memory, *sys.graphics, s);
 #endif
         };
+    if (player.stop != ~0ull || !player.pictures.empty())
+        sys.pace = [&](uint64_t clock)
+        {
+            const uint64_t beat = clock / vita::VitaKernel::kBeat;
+            const System::Picture& p = sys.picture;
+            if (const auto it = player.pictures.find(beat); it != player.pictures.end() && p.base)
+                if (FILE* const f = std::fopen(it->second.c_str(), "wb"))
+                {
+                    std::fprintf(f, "P6 %u %u 255\n", p.width, p.height);
+                    for (uint32_t y = 0; y < p.height; y++)
+                        for (uint32_t x = 0; x < p.width; x++)
+                        {
+                            const uint32_t point = kernel.memory.Read<uint32_t>(p.base + 4 * (y * p.pitch + x));
+                            std::fwrite(&point, 1, 3, f);
+                        }
+                    std::fclose(f);
+                }
+            return beat < player.stop;
+        };
     if (player.date) sys.clock = [&] { return player.date * 1000000; };
     sys.zone = player.zone;
     if (argc > 2) sys.gameFolder = argv[2];
     if (argc > 3) sys.dataFolder = argv[3];
     const auto end = kernel.Load(argv[1]) ? kernel.Run() : vita::VitaKernel::End::NoMemory;
     look(sys.picture);
+    sys.EndFiles(end == vita::VitaKernel::End::Exited, end == vita::VitaKernel::End::Exited);
     if (FILE* f = pictureFile ? std::fopen(pictureFile, "wb") : nullptr)
     {
         if (!words) std::fprintf(f, "P6 %u %u 255\n", last.width, last.height);
@@ -248,5 +276,5 @@ int main(int argc, char** argv)
     std::printf("\n[end: code %d, %ux%u picture %08x, %llu switches, order %016llx, %llu us]\n", kernel.ExitCode(), last.width, last.height, pictures,
                 (unsigned long long)kernel.Switches(), (unsigned long long)kernel.Hash(), (unsigned long long)kernel.Now());
     if (!kernel.Problem().empty()) std::printf("[stopped: %s]\n", kernel.Problem().c_str());
-    return end != vita::VitaKernel::End::Exited;
+    return end != vita::VitaKernel::End::Exited && end != vita::VitaKernel::End::HostStop;
 }

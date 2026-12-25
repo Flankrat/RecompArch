@@ -532,6 +532,7 @@ static void ConsoleTableOnce(bool unfinishedShown)
     if (const ConsoleInfo* ds = Console_Find("nds"))
         CHECK(!ds->needsKey && ds->noSystemFiles && std::string(ds->noSystemFiles).find("None needed") == 0 && !*ds->covers);
     // (a library console may have both: no system file, and a key file for its encrypted games, install/locked_games.h)
+    if (const ConsoleInfo* psp = Console_Find("psp")) CHECK(psp->needsKey && psp->key == PlayerKey::Psp && psp->noSystemFiles);
     for (size_t i = 0; i < Consoles_Count(); i++)
         CHECK(!(Consoles_At(i).needsKey && Consoles_At(i).noSystemFiles) || LibraryConsole_Find(Consoles_At(i).id));
 }

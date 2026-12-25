@@ -36,8 +36,9 @@ jobs:
           - os: ubuntu-22.04
             preset: linux-clang
     runs-on: ${{ matrix.os }}
-    # a stuck step fails the run instead of holding the runner for GitHub's 6-hour limit
-    timeout-minutes: 120
+    # a stuck step fails the run instead of holding the runner for GitHub's 6-hour limit (Windows with every console built anew
+    # took a little over two hours)
+    timeout-minutes: 200
     defaults:
       run:
         shell: bash
