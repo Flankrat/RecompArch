@@ -2,11 +2,13 @@
 // recomparch_pce_family_test: the TurboGrafx-16's library (recomparch_pce) as the hub drives it, with a made-up hub: opening a game
 // file, with and without its compiled code, pictures and sound coming out, pads and settings going in, the backup memory in the save
 // file, pause and reset, the list of missed code, files that aren't cards; on Linux also a full disk, and a program that is
-// ended at 25 different moments while it saves in every picture. The program is ours (make_tests.py). What the kit does for every
+// ended at 25 different moments while it saves in every picture; which console a card gets, and a program that waits for its
+// picture chip for ever. The programs are ours (make_tests.py). What the kit does for every
 // console (backups, saves that can't be read) is tested with the Game Boy's.
 // Usage: recomparch_pce_family_test [--play <game.pce> [--library <file>] [--pictures N]]
 //   --play: runs one game file as fast as it goes and prints check numbers of what came out
 #include "family/family.h"
+#include "made_for.h"
 #include "retro_mesen/pce_console.h"
 #include "retro_mesen/pce_machine.h"
 #include "pce_test_programs.inc"
@@ -314,6 +316,79 @@ void Family(const fs::path& root)
     Check(!bad.Open(root / "None") && std::strstr(bad.error, "can't be read"), "no file at all");
 }
 
+int Said(const char* what)
+{
+    std::lock_guard g(s_hub.lock);
+    int n = 0;
+    for (size_t at = 0; (at = s_hub.log.find(what, at)) != std::string::npos; at++) n++;
+    return n;
+}
+
+// Which console a card gets: the program notes in its save which one it runs on
+void Which(const fs::path& root)
+{
+    const Bytes any(std::begin(which_card), std::end(which_card)), known = MadeFor(any, 0xB486A8ED);
+    const struct { const Bytes& card; const char* setting; bool super; const char* what; } want[] = {
+        { any, "auto", false, "a TurboGrafx-16 for most cards" },
+        { any, "supergrafx", true, "a SuperGrafx when the settings say so" },
+        { known, "auto", true, "a SuperGrafx for a card made for it" },
+        { known, "turbografx", false, "but not when the settings say no" },
+    };
+    int n = 0;
+    for (const auto& w : want)
+    {
+        const std::string name = "Which" + std::to_string(n++);
+        s_hub.game = root / name;
+        s_hub.settings["pce.console"] = w.setting;
+        Write(s_hub.game / "game" / kRetroGameFile, w.card);
+        Session s;
+        Check(s.Open(s_hub.game / "game"), "opens");
+        s.Start();
+        WaitPictures(3);
+        s.Stop();
+        const Bytes b = Read(s_hub.game / "saves" / (name + ".sav"));
+        Check(b.size() == PCE_KEPT_SIZE && b[0x10] == (w.super ? 0x41 : 0x01), w.what);
+    }
+    s_hub.settings.clear();
+}
+
+// A program that waits for its picture chip for ever: the player is told, Reset and Stop work, and its save is on the disk
+void Waits(const fs::path& root)
+{
+    s_hub.game = root / "Waits";
+    const fs::path save = s_hub.game / "saves" / "Waits.sav";
+    Write(s_hub.game / "game" / kRetroGameFile, Bytes(std::begin(stuck_card), std::end(stuck_card)));
+    s_hub.log.clear();
+    Session s;
+    Check(s.Open(s_hub.game / "game"), "opens");
+    s.Start();
+    const auto told = [](int times) {
+        for (int i = 0; i < 12000 && Said("stopped by itself") < times; i++) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        return Said("stopped by itself") >= times;
+    };
+    if (!told(1))
+    {
+        // (its thread would never come back, and neither would Stop)
+        std::printf("FAILED: a picture that never ends\n");
+        std::fflush(stdout);
+        std::_Exit(1);
+    }
+    Check(WaitPictures(10) && Said("stopped by itself") == 1, "a program that waits for ever: said once, and the hub gets its pictures");
+    s.family->reset(s.game);
+    Check(told(2), "reset starts it again");
+    s.Stop();
+    Bytes b = Read(save);
+    Check(b.size() == PCE_KEPT_SIZE && b[0x20] == 0x5A, "Stop comes back, and the save is there");
+    fs::remove(save);
+    Session now;   // stopped at once, most likely while it waits
+    Check(now.Open(s_hub.game / "game"), "opens again");
+    now.Start();
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    now.Stop();
+    b = Read(save);
+    Check(b.empty() || (b.size() == PCE_KEPT_SIZE && b[0x20] == 0x5A), "stopped in the middle of it: the save is whole");
+}
+
 // What the hub's row says of files
 void Row()
 {
@@ -499,6 +574,8 @@ int main(int argc, char** argv)
     Row();
     Family(root);
     Stopped(root);
+    Which(root);
+    Waits(root);
     std::error_code ec;
     fs::remove_all(root, ec);
     Check(!fs::exists(root), "the test's folder is gone again");

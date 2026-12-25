@@ -83,8 +83,18 @@ void PceCpu::Cycle()
     Cpu.interrupt = Cpu.i ? 0 : _memory->GetPendingIrqs();
 }
 uint8_t PceCpu::Asking() { return _memory->GetPendingIrqs(); }
+void PceCpu::PictureDone()
+{
+    Cpu.limit = 0;
+    _waited = Cpu.cycles == _last_cycles ? _waited + 1 : 0;
+    _last_cycles = Cpu.cycles;
+    if (_waited >= kLongestWait)
+        Stuck = true, _console->LetGo();
+}
 uint8_t PceCpu::Read(uint16_t addr)
 {
+    if (Stuck)
+        return 0xFF;
     Cycle();
     const uint8_t value = _memory->Read(addr);
     if (Watch)
@@ -93,6 +103,8 @@ uint8_t PceCpu::Read(uint16_t addr)
 }
 void PceCpu::Write(uint16_t addr, uint8_t value)
 {
+    if (Stuck)
+        return;
     Cycle();
     if (Watch)
         Watch(WatchUser, _console->GetMasterClock(), addr, value, 1);
@@ -102,7 +114,7 @@ void PceCpu::Write(uint16_t addr, uint8_t value)
 }
 void PceCpu::Idle(uint32_t cycles)
 {
-    for (; cycles; cycles--)
+    for (; cycles && !Stuck; cycles--)
         Cycle();
 }
 // (a card's bytes don't change and nothing notices that they are read)
@@ -116,6 +128,8 @@ void PceCpu::Known(uint16_t addr, uint32_t bytes)
 }
 void PceCpu::Vdc(uint16_t reg, uint8_t value)
 {
+    if (Stuck)
+        return;
     Cycle();
     if (Watch)
         Watch(WatchUser, _console->GetMasterClock(), reg, value, 2);
@@ -298,9 +312,13 @@ uint64_t PceConsole::GetMasterClock() { return _memory->GetState().CycleCount; }
 void PceConsole::RunFrame()
 {
     _rest.GetSoundMixer()->Sound.clear();
+    if (_cpu->Stuck) // the last picture stays
+        return;
     const uint32_t picture = _vdc->GetFrameCount();
     while (picture == _vdc->GetFrameCount())
         _cpu->Exec();
+    if (_cpu->Stuck) // (the sound of all the pictures it waited for: too late to play)
+        return _rest.GetSoundMixer()->Sound.clear();
     _psg->Run();
     _psg->PlayQueuedAudio();
 }
@@ -310,6 +328,18 @@ void PceConsole::ProcessEndOfFrame()
     _psg->Run();
     _psg->PlayQueuedAudio();
     _cpu->PictureDone();
+}
+// With nothing to draw ("burst mode") a chip gives the processor every second access. It takes up the two switches at the next
+// picture as well, so they are off too.
+void PceConsole::LetGo()
+{
+    for (PceVdc* chip : {_vdc.get(), _vdc2.get()})
+        if (chip)
+        {
+            PceVdcState& s = chip->GetState();
+            s.BurstModeEnabled = true;
+            s.NextBackgroundEnabled = s.NextSpritesEnabled = false;
+        }
 }
 
 // ---- pce_machine.h ----
@@ -384,6 +414,7 @@ double pce_machine_rate(const PceMachine* m)
 {
     return (double)PceConstants::MasterClockRate / PceConstants::ClockPerScanline / m->console->GetVce()->GetScanlineCount();
 }
+int pce_machine_stuck(const PceMachine* m) { return m->console->GetCpu()->Stuck; }
 const uint8_t* pce_machine_kept(const PceMachine* m) { return m->console->GetCdRom()->Kept; }
 
 void pce_machine_time(const PceMachine* m, PceMachineTime* time) { *time = m->console->GetCpu()->Time; }

@@ -57,8 +57,12 @@ class Cards(unittest.TestCase):
         def places(banks, asked):
             return [Card(self.plain[:BANK] + bytes(BANK * (banks - 1))).place(b) for b in asked]
         self.assertEqual(places(2, (0, 1, 2, 0x7F)), [0, BANK, 0, BANK])
-        # 384 KB are filled up to 512 KB; the upper half of the map shows the second 256 KB
-        self.assertEqual(places(0x30, (0x2F, 0x40, 0x5F, 0x60)), [0x2F * BANK, 0x20 * BANK, 0x3F * BANK, 0x20 * BANK])
+        # 384 KB: 256 KB twice, then 128 KB four times. 512 KB: the upper half again. 768 KB: 512 KB, then 256 KB twice
+        for banks, shown in ((0x30, [*range(0x20)] * 2 + [*range(0x20, 0x30)] * 4), (0x40, [*range(0x40), *range(0x20, 0x40)] + [*range(0x20, 0x40)]),
+                             (0x60, [*range(0x40)] + [*range(0x40, 0x60)] * 2)):
+            self.assertEqual(places(banks, range(0x80)), [b * BANK for b in shown], hex(banks))
+        # 320 KB are filled up to 512 KB
+        self.assertEqual(places(0x28, (0x27, 0x40, 0x5F)), [0x27 * BANK, 0x20 * BANK, 0x3F * BANK])
         self.assertEqual(places(0x80, (0x40, 0x7F)), [0x40 * BANK, 0x7F * BANK])
         self.assertIsNone(Card(self.plain).place(0xF8))
 
