@@ -717,7 +717,7 @@ int main()
             { "psp.iso", "PSP", marked(17 * 2048, 16 * 2048, psp), 16 * 2048 + 8 },
             { "saturn.iso", "Sega Saturn", marked(0x200, 0, "SEGA SEGASATURN "), 8 },
             { "saturn.bin", "Sega Saturn", marked(0x200, 16, "SEGA SEGASATURN "), 24 },
-            { "pce.bin", "TurboGrafx-16", marked(2 * 2352, 2352 + 16 + 0x20, "PC Engine CD-ROM SYSTEM"), 2352 + 16 + 0x20 },
+            { "pce.bin", "TurboGrafx-CD", marked(2 * 2352, 2352 + 16 + 0x20, "PC Engine CD-ROM SYSTEM"), 2352 + 16 + 0x20 },
             { "ps2.iso", "PlayStation 2", playstation(2048, 0, "BOOT2 = cdrom0:\\OWN.ELF;1"), 21 * 2048 },
             { "ps2cd.bin", "PlayStation 2", playstation(2352, 24, "BOOT2 = cdrom0:\\OWN.ELF;1"), 16 * 2352 + 24 + 8 },
         };
@@ -732,13 +732,11 @@ int main()
             if (!wrong.empty()) printf("%s with a mistake: \"%s\"\n", k.file, wrong.c_str());
             CHECK(wrong.empty());
         }
-        // (the WonderSwan, the Dreamcast, the PlayStation 3 and the Wii U are shown: their own rows say what can be taken, and nothing says that they can't be played)
+        // (the WonderSwan, the TurboGrafx-16's cards, the Dreamcast, the PlayStation 3 and the Wii U are shown: their own rows say what can be taken, and nothing says that they can't be played)
         for (const char* name : { "a.wud", "a.wux", "a.wua" }) CHECK(console(Put(files / name, Bytes(16))).empty());
         CHECK(console(Put(files / "ps3.iso", marked(17 * 2048, 2048, "PlayStation3"))).empty() && console(Put(files / "wiiu.iso", marked(0x200, 0, "WUP-P-ZZZZ"))).empty());
         CHECK(console(Put(files / "a.gdi", marked(0x40, 0, "3\n1 0 4 2352 track01.bin 0\n"))).empty() && console(Put(files / "dc.bin", marked(0x200, 16, "SEGA SEGAKATANA "))).empty());
-        // a cartridge without a mark: by its size, with or without 512 bytes in front
-        CHECK(console(Put(files / "a.pce", Bytes(0x2000))) == "TurboGrafx-16" && console(Put(files / "a.pce", Bytes(0x4200))) == "TurboGrafx-16");
-        CHECK(console(Put(files / "a.pce", Bytes(0x2001))).empty() && console(Put(files / "a.pce", Bytes(0x200))).empty());
+        CHECK(console(Put(files / "a.pce", Bytes(0x2000))).empty() && console(Put(files / "a.pce", Bytes(0x4200))).empty());
         CHECK(console(Put(files / "a.ws", marked(0x10000, 0xFFF0, "\xEA"))).empty() && console(Put(files / "a.wsc", marked(0x20000, 0x1FFF0, "\xEA"))).empty());
         // through the .cue: a PlayStation 2 disc. A PlayStation's can be played (sets.cpp), so it isn't named here, not even one
         // without its program

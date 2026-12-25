@@ -24,7 +24,7 @@ inline constexpr UnsupportedConsole kUnsupportedConsoles[] = {
     { "PSP or PlayStation 2", " .cso " },   // (both consoles' discs are packed this way, and the packing hides which)
     { "PlayStation Vita", " .vpk " },
     { "Sega Saturn", " " },
-    { "TurboGrafx-16", " .pce " },
+    { "TurboGrafx-CD", " " },   // (the PC Engine's CD games; its cards, .pce, can be played)
 };
 
 namespace unsupported_consoles
@@ -51,7 +51,6 @@ inline bool EndingFits(const std::string& ending, const fs::path& file)
     if (ending == ".pbp") return Has(file, 0, "\0PBP"sv);
     if (ending == ".cso") return Has(file, 0, "CISO");
     if (ending == ".vpk") return Has(file, 0, "PK\3\4");
-    if (ending == ".pce") return size >= 0x2000 && (size % 0x2000 == 0 || size % 0x2000 == 0x200);   // (no mark; some have 512 bytes in front)
     return size > 0;   // .wud .wux .wua: nothing else is called that
 }
 
@@ -67,7 +66,7 @@ inline std::string DiscConsole(const fs::path& file)
         if (Has(file, at(0), "SEGA SEGASATURN ")) return "Sega Saturn";
         if (Has(file, at(0), "SEGA SEGAKATANA ")) return "Dreamcast";
         if (Has(file, at(1), "PlayStation3")) return "PlayStation 3";
-        if (Has(file, at(1) + 0x20, "PC Engine CD-ROM SYSTEM")) return "TurboGrafx-16";
+        if (Has(file, at(1) + 0x20, "PC Engine CD-ROM SYSTEM")) return "TurboGrafx-CD";
         // the volume descriptor (ISO 9660): the system's name at 8, the main folder's sector at 158
         uint8_t volume[190];
         if (GameFile_Read(file, at(16), volume, sizeof(volume)) != sizeof(volume) || std::memcmp(volume, "\1CD001\1", 7)) continue;
