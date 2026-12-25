@@ -52,6 +52,14 @@ class CodeStampTest(unittest.TestCase):
         self.write('recipes/wii/brawl/symbols/main.txt', 'b\n')   # a file in a subfolder counts
         self.assertNotEqual(self.stamp(), before)
 
+    def test_files_only_the_launcher_reads_dont_count(self):
+        before = self.stamp()
+        for name in ('files_rsbe01.inc', 'releases.inc', 'mod_regions.inc', 'layout_rsbe01.txt'):
+            self.write(f'recipes/wii/brawl/{name}', 'x\n')
+            self.assertEqual(self.stamp(), before, name)
+        self.write('recipes/wii/brawl/game_addrs.inc', 'x\n')
+        self.assertNotEqual(self.stamp(), before)
+
     def test_other_games_recipe_doesnt_count(self):
         before = self.stamp()
         self.write('recipes/gc/melee/recipe.json', '{"x": 1}\n')

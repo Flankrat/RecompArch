@@ -259,7 +259,8 @@ def make_sel(exports):
 
 # --------------------------------------------------------------------------- helpers
 def run(prog, seeds=(), log=None):
-    return analyze.find_functions(prog, seeds, log)
+    # the plain cutting rules alone; what CodeFinder adds to them: test_code_finder.py
+    return analyze.find_functions(prog, seeds, log, analysis_class=analyze.BoundaryAnalysis)
 
 
 def rng(funcs):
@@ -414,8 +415,8 @@ def S(*pairs):
 
 # =========================================================================== 1 interface
 class TestInterface(Base):
-    def test_I_version_is_4(self):
-        self.assertEqual(analyze.VERSION, 4)
+    def test_I_version_is_5(self):
+        self.assertEqual(analyze.VERSION, 5)
         self.assertIs(type(analyze.VERSION), int)
 
     def test_I_terminators(self):
@@ -1865,7 +1866,7 @@ class TestRealGames(unittest.TestCase):
                 if gid not in self.TOTALS or not os.path.isfile(dolp):
                     continue
                 with self.subTest(game=gid):
-                    _, fs = analyze.find_functions(Dol(dolp), ())
+                    _, fs = run(Dol(dolp))
                     tables = sum(len(f.to_json().get('jt', {})) for f in fs)
                     self.assertEqual((len(fs), tables), self.TOTALS[gid])
                 seen += 1

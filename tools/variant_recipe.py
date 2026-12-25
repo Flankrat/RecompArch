@@ -12,8 +12,10 @@ recomparch_release.txt names the variant: R8PEV1 on an R8PE01 disc). The support
 code is the same, often at other addresses. This finds where, without the supported disc:
 
   1. the supported release's code layout, shipped in its recipe (layout_<game id>.txt, made
-     from the supported disc by tools/layout_report.py: addresses, sizes and checksums of its
-     functions, no code), and the same layout worked out from the player's disc;
+     from the supported disc by tools/layout_report.py --for-recipe: addresses, sizes and
+     checksums of the functions its addresses are in and a few around them, no code), and the
+     whole layout worked out from the player's disc. A recipe without addresses of its own has
+     no layout: every build finds the SDK's functions by itself, so nothing needs carrying;
   2. tools/layout_compare.py pairs the functions of the two (same size and checksum);
   3. each address in the supported recipe's game_addrs (the column of that release in
      game_addrs.inc) moves with its function: a function or code address inside a paired
@@ -126,6 +128,11 @@ def carry_over(data, rdir):
 
     # the two layouts: the supported disc's (shipped) and the player's
     ref = os.path.join(bdir, f'layout_{gid.lower()}.txt')
+    if not layout_report.own_addresses(bdir, gid):
+        report.append('its recipe has no addresses of its own: nothing to carry over (every build finds the '
+                      'SDK functions by itself)')
+        write_report(rdir, report)
+        return extra
     if not os.path.exists(ref):
         report.append(f'no layout of {gid} in its recipe ({os.path.basename(ref)}): no addresses carried over')
         write_report(rdir, report)
@@ -139,8 +146,8 @@ def carry_over(data, rdir):
     a, b = ours['functions'].get('sys/main.dol', []), theirs['functions'].get('sys/main.dol', [])
     pairs = layout_compare.pair(a, b)
     moved = sum(1 for i, j in pairs if a[i][0] != b[j][0])
-    report.append(f'main.dol: {len(pairs)} of {len(a)} functions found again ({moved} moved), '
-                  f'{len(b) - len(pairs)} of this disc\'s {len(b)} not in the supported one')
+    report.append(f'main.dol: {len(pairs)} of the {len(a)} functions its layout lists found again ({moved} moved); '
+                  f'this disc has {len(b)}')
     for f in sorted(set(ours['files']) | set(theirs['files'])):
         fo, ft = ours['files'].get(f), theirs['files'].get(f)
         report.append(f'{f}: ' + ('same' if fo and ft and fo['sha1'] == ft['sha1'] else 'different' if fo and ft

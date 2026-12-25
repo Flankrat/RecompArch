@@ -9,8 +9,9 @@ A stamp is "gen:<hash> lib:<hash>", and in a library also " cpu:<variant>.<hash>
   gen  what tools/build_generated.py makes the C++ from, besides the disc: the scripts it
        uses (itself and every tools/*.py it imports or runs, followed through their own
        imports: generator_scripts), the data files they read (GEN_DATA), the game's recipe
-       folder and the names the runtime overrides (PPC_OVERRIDE; the names, not the code: the
-       program calls its own code). It writes this part to generated/<game>/stamp.txt after
+       folder (but not the files only the launcher reads: NOT_THE_GENERATORS) and the names the
+       runtime overrides (PPC_OVERRIDE; the names, not the code: the program calls its own
+       code). It writes this part to generated/<game>/stamp.txt after
        generating. Scripts the generator never uses (the updater's, packaging, Sentry) don't
        count, so changing them doesn't ask every player to build every game again.
   lib  what tools/build_game_dll.py compiles that C++ against (runtime/cpu/ppc_context.h, the
@@ -56,6 +57,11 @@ GEN_DATA = ('tools/data/dolphin_patches.json', 'tools/data/sdk_refs.json', 'runt
 GENERATOR = 'build_generated'   # the script that makes the C++ (tools/build_generated.py)
 NONE = 'none'   # the gen part of code generated before stamps (or never)
 
+
+# A recipe's files the generator never opens: the launcher's (releases, the disc's file list, mods'
+# region names; compiled into the program) and the layout tools/variant_recipe.py reads for another
+# disc's recipe. A change to one of them leaves the generated code as it was, so it doesn't count.
+NOT_THE_GENERATORS = re.compile(r'(files_\w+|releases|mod_regions)\.inc|layout_\w+\.txt')
 
 KIT_LIST = 'kit_files.txt'   # a build kit's own file list (tools/stage_build_kit.py)
 # The names scan_overrides finds, one per line: a kit has this list in place of the runtime's
@@ -200,7 +206,7 @@ def gen_part(game, root=ROOT):
     for d, _, files in os.walk(rd):
         for f in files:
             rel = os.path.relpath(os.path.join(d, f), root).replace(os.sep, '/')
-            if _listed(root, rel, kit):
+            if _listed(root, rel, kit) and not NOT_THE_GENERATORS.fullmatch(f):
                 recipe.append(rel)
     return _hash(root, tools + sorted(recipe), overrides)
 

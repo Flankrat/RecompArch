@@ -125,3 +125,4 @@ XDFifoWrapCheck      not an SDK function: Pokemon XD's own CPU FIFO check (the P
 __OSDispatchInterrupt the OS: the external interrupt's dispatcher (which interrupt, its priority, its handler); runtime/audio/native_irq.cpp, the native sound layer's step 5 (docs/fully-native.md 2b), where the OS layer is ready
 __OSSetInterruptMask the OS: SetInterruptMask (static in OSInterrupt.c), a device's interrupt mask bits; named by its place in __OSMaskInterrupts (tools/sdk_libs.py _by_calls); native_irq.cpp
 OSSetCurrentContext  the OS: the context that owns the FPU from now on (native_irq.cpp)
+Link              the SDK's OSLink.c Link(module, bss, fixed), or the first SDKs' OSLink(module, bss); runtime/cpu/cpu.cpp saves a module there that no build recompiled. Found by its code in every game (tools/code_patterns.py). Brawl (RSBE01) 801DD964, F-Zero GX (GFZE01) 8000E030, Animal Crossing (GAFE01) 8007B718

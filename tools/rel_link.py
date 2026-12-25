@@ -55,6 +55,8 @@ def apply_reloc(sec, pos, typ, S, P):
         struct.pack_into({4: '>I', 2: '>H'}[width], data, pos, value & (0xFFFFFFFF if width == 4 else 0xFFFF))
 
     def word():
+        if data is None or not 0 <= pos <= size - 4:
+            raise ValueError(f'relocation outside its section at +{pos:#x}')
         return struct.unpack_from('>I', data, pos)[0]
 
     if typ == R_PPC_ADDR32:
