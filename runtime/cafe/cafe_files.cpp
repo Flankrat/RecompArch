@@ -51,6 +51,7 @@ struct Client { std::string folder = "/"; bool used = false; };
 struct Answer { MPTR callback; MEMPTR<void> context; sint32 result; };
 
 std::string s_content, s_save, s_card;
+std::string s_console;               // what lies in the console's own storage: replacements of ours (data/wiiu)
 bool s_toldContent = false;          // that the program asks for files that didn't come with it
 std::vector<OpenFile> s_open(kMostHandles);     // these three: only the thread that does the work
 uint16 s_nextCheck = 1;
@@ -124,13 +125,13 @@ Place Locate(const std::vector<std::string>& parts)
     Place place;
     if (parts.size() < 2 || parts[0] != "vol") return place;
     const std::string* const folder = parts[1] == "content" ? &s_content : parts[1] == "save" ? &s_save :
-                                      parts[1] == "external01" ? &s_card : nullptr;
+                                      parts[1] == "external01" ? &s_card : parts[1] == "storage_mlc01" ? &s_console : nullptr;
     if (folder == &s_content && folder->empty() && parts.size() > 2 && !std::exchange(s_toldContent, true))
         TellPlayer("Files of this program are missing", "It asks for files of its content folder (" + parts[2] + "), but only the program itself (.rpx) is here. "
                    "Programs that need that folder can't be installed yet, so this one may stop or show less than it should.");
     if (!folder || folder->empty()) return place;
     place.path = PathFromUtf8(*folder);
-    place.writable = folder != &s_content;
+    place.writable = folder == &s_save || folder == &s_card;
     std::error_code e;
     bool exists = fs::exists(place.path, e);
     for (size_t i = 2; i < parts.size(); i++)
@@ -614,9 +615,10 @@ void MakeSaveFolder(const char* name)
         if (!e) unfinished::MadeFolder(folder);
     });
 }
-void InitializeFiles(const std::string& contentFolder, const std::string& saveFolder, const std::string& cardFolder)
+void InitializeFiles(const std::string& contentFolder, const std::string& saveFolder, const std::string& cardFolder, const std::string& consoleFolder)
 {
     s_content = contentFolder;
+    s_console = consoleFolder;
     s_toldContent = false;
     s_save = saveFolder;
     s_card = cardFolder;

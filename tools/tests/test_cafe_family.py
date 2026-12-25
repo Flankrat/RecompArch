@@ -1582,6 +1582,23 @@ class FamilyTest(unittest.TestCase):
             status, lines = self.play(image=image, RECOMP_WIIU_FONT=file)
             self.assertEqual([line.split()[-1] for line in lines if '[OSConsole]' in line], answers, lines)
 
+    def test_files_of_the_consoles_own_storage(self):
+        # the names of languages and countries (data/wiiu), as games read them; nothing can be written there
+        storage = os.path.join(HERE, '..', '..', 'data', 'wiiu', 'mlc')
+        here, at = ('client a', 'block a'), '/vol/storage_mlc01/sys/title/0005001b/1005c000/content/'
+        calls = [('coreinit', 'FSOpenFile', *here, 'names', 'mode', 'file a', 0xFFFFFFFF), ('coreinit', 'FSReadFile', *here, 'text', 1, 11, '*', 0, 0), ('coreinit', 'FSCloseFile', *here, '*', 0),
+                 ('say', 'text'), ('coreinit', 'FSOpenFile', *here, 'names', 'write', 'file a', 0xFFFFFFFF)]
+        status, lines = self.play(image=self.built('storage', calls_game_file(calls, names=at + 'language.txt', mode='r', write='w', text=b'\0' * 64)), RECOMP_WIIU_MLC=storage)
+        said = [line.split('] ', 2)[-1] for line in lines if '[OSConsole]' in line]
+        self.assertEqual(said[:3], ['FSOpenFile 0', 'FSReadFile b', 'FSCloseFile 0'], lines)
+        self.assertIn('"ja",', said, lines)
+        self.assertNotEqual(said[-1], 'FSOpenFile 0', lines)
+
+    def test_no_friends(self):
+        said, told, lines = self.answers('friends', [('nn_fp', 'GetFriendList__Q2_2nn2fpFPUiT1UiT3', 'one', 'two', 0, 100), ('hex', 'two'), ('nn_fp', 'HasLoggedIn__Q2_2nn2fpFv')],
+                                         one=b'\xFF' * 16, two=b'\xFF' * 16)
+        self.assertEqual(([line.split()[-1] for line in said], told), (['0', '0', '0'], []), lines)
+
     def test_settings_that_are_asked_for(self):
         said, told, lines = self.answers('settings asked for', [
             ('vpad', 'VPADGetAccParam', 0, 'one', 'two'), ('hex', 'one'), ('hex', 'two'), ('vpad', 'VPADGetTPCalibrationParam', 0, 'one'), ('hex', 'one'),
@@ -1600,7 +1617,7 @@ class FamilyTest(unittest.TestCase):
         self.assertEqual([line.split()[-1] for line in said if 'TitleId' in line], ['50010', '0'], lines)
         by_name = dict(line.split() for line in said)
         self.assertEqual(by_name['KPADReset'], '0')
-        self.assertNotEqual(by_name['WPADGetStatus'], '0')           # (there is no such controller)
+        self.assertEqual(by_name['WPADGetStatus'], '1')              # (the library is ready, though there is no controller)
         self.assertGreaterEqual(int(by_name['Connect__Q2_2nn2acFv'], 16), 1 << 31)      # (a failure: there is no network)
 
     def test_the_player_and_the_players_saves(self):

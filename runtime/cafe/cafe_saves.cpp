@@ -200,6 +200,9 @@ sint32 GetTimeZone(char* out) { memcpy(out, "America/New_York", 17); return kFin
 // (what needs the network: a failure of level "status", module nn_act)
 sint32 WithoutNetwork() { return (sint32)(5u << 29 | 7u << 20 | 1); }
 
+sint32 NoFriends(uint32be*, uint32be* count) { if (count) *count = 0; return kFine; }
+sint32 NoFriendAtAll(uint8* each, uint32be*, uint32 count) { memset(each, 0, count); return kFine; }       // (0: not a friend)
+
 // -- nn_aoc: no added content is installed
 uint32 AOC_CalculateWorkBufferSize(uint32 count) { return 0x80 + (count < 256 ? count : 256) * 0x61; }
 sint32 AOC_ListTitle(uint32be* count) { if (count) *count = 0; return kFine; }
@@ -258,6 +261,20 @@ void InitializeSaves()
     ACT(WithoutNetwork, "AcquireNexServiceToken__Q2_2nn3actFP26ACTNexAuthenticationResultUi", "GetHostServerSettings__Q2_2nn3actFP11ACTNnasTypeP10ACTNfsTypePUcUc",
                           "GetHostServerSettings__Q2_2nn3actFPcT1Uc");
 #undef ACT
+
+    // nn_fp, friends: a player without a network has none. Not a failure: Smash Bros. goes on with whatever number lay in its
+    // memory if the list can't be asked for
+#define FP(function, ...) for (const char* name : { __VA_ARGS__ }) cafeExportRegisterFunc(function, "nn_fp", name, 0)
+    FP(Fine, "Initialize__Q2_2nn2fpFv", "Finalize__Q2_2nn2fpFv", "Logout__Q2_2nn2fpFv",
+             "SetNotificationHandler__Q2_2nn2fpFUiPFQ3_2nn2fp16NotificationTypeUiPv_vPv");
+    FP(One, "IsInitialized__Q2_2nn2fpFv");
+    FP(Zero, "IsOnline__Q2_2nn2fpFv", "HasLoggedIn__Q2_2nn2fpFv", "IsPreferenceValid__Q2_2nn2fpFv", "GetMyPrincipalId__Q2_2nn2fpFv");
+    FP(NoFriends, "GetFriendList__Q2_2nn2fpFPUiT1UiT3", "GetFriendListAll__Q2_2nn2fpFPUiT1UiT3", "GetFriendRequestList__Q2_2nn2fpFPUiT1UiT3");
+    FP(NoFriendAtAll, "GetFriendRelationship__Q2_2nn2fpFPUcPCUiUi");
+    FP(ActNoText, "GetMyAccountId__Q2_2nn2fpFPc");
+    FP(GetMiiName, "GetMyScreenName__Q2_2nn2fpFPw");
+    FP(GetMii, "GetMyMii__Q2_2nn2fpFP12FFLStoreData");
+#undef FP
 
     for (const char* name : { "AOC_Initialize", "AOC_Finalize", "AOC_CloseTitle", "AOC_GetErrorCode" }) cafeExportRegisterFunc(Fine, "nn_aoc", name, 0);
     cafeExportRegister("nn_aoc", AOC_CalculateWorkBufferSize, 0);

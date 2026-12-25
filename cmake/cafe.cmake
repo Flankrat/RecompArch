@@ -71,6 +71,10 @@ else()
     endif()
     message(WARNING "Wii U: the replacement for the console's own font can't be fetched; games that write with it show no text or stop")
 endif()
+# What games look for in the console's own storage, written by us: the ISO names of languages and countries, by the console's
+# numbers for them (title 1005c000: a game that asks for a name and gets none can stop)
+add_custom_command(TARGET recomparch_wiiu POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/data/wiiu/mlc ${RECOMP_OUT_DIR}/console_files/wiiu/mlc)
 # (the files taken from Cemu stay under the MPL-2.0: CREDITS.md)
 add_custom_command(TARGET recomparch_wiiu POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory ${RECOMP_OUT_DIR}/licenses

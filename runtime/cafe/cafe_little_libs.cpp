@@ -25,6 +25,7 @@ sint32 WPADProbe(uint32, uint32be* extension)
     return kNoController;
 }
 sint32 NoSuchController() { return kNoController; }
+uint32 WPADGetStatus() { return 1; }         // of the library, not of a controller: ready (as in Cemu). Star Fox Zero asks until it is
 sint32 KPADRead(uint32, void*, uint32) { return 0; }
 sint32 KPADReadEx(uint32, void*, uint32, uint32be* error)
 {
@@ -169,6 +170,7 @@ void InitializeLittleLibs()
     cafeExportRegister("padscore", KPADReadEx, 0);
     cafeExportRegister("padscore", KPADGetMaxControllers, 0);
     cafeExportRegister("padscore", KPADSetMaxControllers, 0);
+    cafeExportRegister("padscore", WPADGetStatus, 0);
 
     // settings of controllers that aren't there, and of the GamePad's motion: it lies still
     for (const char* name : { "KPADSetBtnRepeat", "KPADGetMplsWorkSize", "KPADReset", "KPADSetAccParam", "KPADSetDistParam", "KPADSetHoriParam",
@@ -190,7 +192,7 @@ void InitializeLittleLibs()
                               "VPADSetButtonProcMode", "VPADSetGyroDirReviseBase", "VPADSetGyroDirectionMag", "VPADSetSensorBar",
                               "VPADSetTPCalibrationParam" })
         cafeExportRegisterFunc(KPADFine, "vpad", name, 0);
-    for (const char* name : { "WPADControlSpeaker", "WPADGetSpeakerVolume", "WPADCanSendStreamData", "WPADSendStreamData", "WPADGetStatus",
+    for (const char* name : { "WPADControlSpeaker", "WPADGetSpeakerVolume", "WPADCanSendStreamData", "WPADSendStreamData",
                               "WPADIsDpdEnabled", "WPADIsMotorEnabled", "WPADIsMplsAttached", "WPADGetBatteryLevel", "WPADGetInfoAsync", "WPADRead" })
         cafeExportRegisterFunc(NoSuchController, "padscore", name, 0);
 
