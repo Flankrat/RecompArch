@@ -2516,21 +2516,35 @@ std::vector<KeySetupRow> KeyFileRows()
 }
 
 // The row of the player's own PlayStation BIOS file (install/player_bios.h), in the key files' window and on the PlayStation's
-// page: it says what needs one. The player picks the file; nothing here looks for one
-void DrawBiosRow()
+// page: it says what needs one. The player picks the file; nothing here looks for one. inTable: as a row of the key files' table, so
+// that its state and its button stand under theirs; DrawBiosNote, the text for both, comes below the table then
+std::string s_biosSaid;   // what the last file that was picked came to
+void DrawBiosNote()
+{
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("%s", s_biosSaid.empty() ? "Not strictly required, but most bought PlayStation games need a PlayStation BIOS file to start. One for each region can be "
+                                                  "added. Homebrew doesn't use it." : s_biosSaid.c_str());
+    ImGui::PopStyleColor();
+}
+void DrawBiosRow(bool inTable)
 {
     static std::vector<PlayerBiosInfo> have;
     static double lookedAt = -10;
-    static std::string said;
+    const auto next = [&] {
+        if (inTable) ImGui::TableNextColumn();
+        else ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+    };
     if (ImGui::GetTime() - lookedAt > 2)
     {
         have = PlayerBios_Have();
         lookedAt = ImGui::GetTime();
     }
     ImGui::PushID("ps1bios");
+    if (inTable) ImGui::TableNextRow(), ImGui::TableNextColumn();
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("PlayStation BIOS");
-    ImGui::SameLine();
+    next();
     ImGui::TextColored(have.empty() ? ImVec4(0.92f, 0.36f, 0.30f, 1) : ImVec4(0.45f, 0.80f, 0.40f, 1), "%s", have.empty() ? "No BIOS file" : "Has BIOS file");
     if (!have.empty() && ImGui::IsItemHovered())
     {
@@ -2538,17 +2552,13 @@ void DrawBiosRow()
         for (const PlayerBiosInfo& b : have) names += (names.empty() ? "" : "\n") + b.name;
         ImGui::SetTooltip("%s", names.c_str());
     }
-    ImGui::SameLine();
+    next();
     if (ImGui::Button("Add BIOS file..."))
     {
-        said.clear();
-        if (fs::path file; Dialog_PickKeyFile(file, "Select your PlayStation BIOS file")) PlayerBios_Add(file, said);
+        s_biosSaid.clear();
+        if (fs::path file; Dialog_PickKeyFile(file, "Select your PlayStation BIOS file")) PlayerBios_Add(file, s_biosSaid);
         lookedAt = -10;
     }
-    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-    ImGui::TextWrapped("%s", said.empty() ? "Not strictly required, but most bought PlayStation games need a PlayStation BIOS file to start. One for each region can be "
-                                            "added. Homebrew doesn't use it." : said.c_str());
-    ImGui::PopStyleColor();
     ImGui::PopID();
 }
 
@@ -2623,9 +2633,10 @@ void DrawKeyFiles(State& st, bool& play, const std::string& isoPath)
             }
             ImGui::PopID();
         }
+        if (AppInfo::kHasPlayStation) DrawBiosRow(true);
         ImGui::EndTable();
     }
-    if (AppInfo::kHasPlayStation) DrawBiosRow();
+    if (AppInfo::kHasPlayStation) DrawBiosNote();
     ImGui::Spacing();
     if (ImGui::Button("Open keys folder") && !rows.empty())
     {
@@ -3026,15 +3037,22 @@ void DrawConsolePage(State& st, const ConsoleInfo& c, bool& toControllers)
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
     ImGui::TextWrapped("%d game%s, %d ready to play. Installs from %s.", games, games == 1 ? "" : "s", ready, c.files);
     ImGui::PopStyleColor();
-    if (c.noSystemFiles)
+    if (!std::strcmp(c.id, "ps1"))
+    {
+        // (instead of the line below: the row and its text say all of that already)
+        DrawBiosRow(false);
+        DrawBiosNote();
+    }
+    else if (c.noSystemFiles)
     {
         // (a console that needs none of the player's system files says so in green, in the form of the key row under it)
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(c.needsKey && PlayerKey_Supported() ? "BIOS and firmware" : "BIOS, firmware and keys");
         ImGui::SameLine();
-        ImGui::TextColored(ImVec4(0.45f, 0.80f, 0.40f, 1), "%s", c.noSystemFiles);
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.45f, 0.80f, 0.40f, 1));
+        ImGui::TextWrapped("%s", c.noSystemFiles);   // (goes on in the next line where the window is too narrow for it)
+        ImGui::PopStyleColor();
     }
-    if (!std::strcmp(c.id, "ps1")) DrawBiosRow();
     if (c.needsKey && PlayerKey_Supported())
     {
         const PlayerKeyInfo& key = PlayerKey_Info(c.key);
