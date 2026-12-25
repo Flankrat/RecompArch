@@ -874,6 +874,9 @@ documentation.
   nihstro (BSD-3-Clause), oaknut (MIT), robin-map (MIT), sirit (BSD-3-Clause), SoundTouch (LGPL-2.1-or-later), SPIRV-Headers (MIT),
   SPIRV-Tools (Apache-2.0), Teakra (MIT), Vulkan Memory Allocator (MIT), Vulkan-Headers (Apache-2.0 or MIT), Xbyak (BSD-3-Clause), xxHash
   (BSD-2-Clause) and Zstandard (BSD-3-Clause). Code from FAAD2 is copyright (c) Nero AG, www.nero.com
+- [Rounded M+ 1c](https://github.com/google/fonts/tree/main/ofl/mplusrounded1c) by the Rounded M+ Project Authors (SIL Open Font
+  License 1.1, `runtime/cafe/shared_font_LICENSE.txt`): the font Wii U programs get for the console's own, unchanged, fetched by
+  cmake/cafe.cmake. Nothing of a console's own font is in it.
 - [GNU Unifont](https://unifoundry.com/unifont/) by Roman Czyborra, Paul Hardy and its contributors (glyphs under the SIL Open Font
   License 1.1, or the GNU GPL 2 or later with the font embedding exception, its `COPYING`; the Japanese glyphs of `izmg16-plane00.hex`
   come from the public-domain Izumi font, its `font/plane00/README`, and Unifont distributes them under the same dual licence): the letters

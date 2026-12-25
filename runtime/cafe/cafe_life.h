@@ -17,6 +17,7 @@ void InitializeZlib();               // packing and unpacking (cafe_zlib.cpp; ne
 void ForgetZlib();                   // the game is over
 void InitializeFilms();              // h264: without a picture yet (cafe_films.cpp)
 void ForgetFilms();
+void InitializeSharedFonts(const std::string& file);   // the console's own fonts: a TrueType file, "": none (cafe_shared_fonts.cpp)
 void InitializeLittleLibs();         // other controllers, a keyboard, the console's settings (cafe_little_libs.cpp)
 }
 

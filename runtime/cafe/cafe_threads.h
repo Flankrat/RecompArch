@@ -45,6 +45,9 @@ uint64 CoreCycles(int core);
 
 // -- for the console's functions --
 PPCContext* CurrentCpu();         // the calling guest thread's registers (null outside of one)
+// For the log when the program crashes on a guest thread: its registers, and which functions had called each other. Neither
+// allocates nor locks (cafe_cpu.cpp)
+void SayWhereGuestIs(void (*say)(const char* line));
 uint64 Cycles();                  // guest time now: the calling core's, or the event's being handled
 uint64 Ticks();                   // the same as the console counts it, for all cores: never goes back
 constexpr uint64 kCyclesPerTick = Espresso::CORE_CLOCK / Espresso::TIMER_CLOCK;

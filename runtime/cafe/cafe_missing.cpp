@@ -122,7 +122,7 @@ std::optional<uint32> Answer(std::string_view library, std::string_view name)
     static constexpr const char* kElsewhere[] = { "OSGetCurrentContext", "OSSaveContext", "OSLoadContext", "OSSwitchStack", "__PPCHalt" };
     if (IsOneOf(name, kElsewhere)) return {};
     // They give back a number or say no, and write nothing
-    static constexpr const char* kJustNumbers[] = { "FSGetLastError", "OSGetSharedData", "OSGetSecurityLevel", "OSGetShutdownReason", "OSGetConsoleType", "GX2GetMiscParam",
+    static constexpr const char* kJustNumbers[] = { "FSGetLastError", "OSGetSecurityLevel", "OSGetShutdownReason", "OSGetConsoleType", "GX2GetMiscParam",
                                                     "GX2GetGeometryShaderGPRs", "GX2GetGeometryShaderStackEntries", "AIGetDMALength", "AIGetDMAStartAddr", "AI2GetDMALength", "AI2GetDMAStartAddr",
                                                     "KPADGetMplsStatus", "MIXGetDeviceSoundMode", "KBDGetKey", "VPADBASEGetHeadphoneStatus" };
     if (OnlyForMakers(name) || IsOneOf(name, kJustNumbers) || (name.starts_with("AXFX") && name.ends_with("GetMemSize"))) return 0;

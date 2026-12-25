@@ -68,6 +68,31 @@ static void LogRegisters(const PPCContext& cpu)
     LOG_INFO("registers:{} lr={:08X} ctr={:08X}", text, (uint32)cpu.lr, (uint32)cpu.ctr);
 }
 
+void SayWhereGuestIs(void (*say)(const char* line))
+{
+    const PPCContext* cpu = CurrentCpu();
+    if (!cpu || !memory_base) return;
+    char line[1024];
+    int at = snprintf(line, sizeof line, "the game's registers:");
+    for (int i = 0; i < 32; i++) at += snprintf(line + at, sizeof line - at, " r%d=%08X", i, (uint32)cpu->r[i]);
+    snprintf(line + at, sizeof line - at, " lr=%08X ctr=%08X", (uint32)cpu->lr, (uint32)cpu->ctr);
+    say(line);
+    // Each function's part of the stack begins with the address of its caller's, and the word after that one is where the
+    // function goes back to. Only where stacks lie: whatever crashed may have left anything here
+    const auto there = [](uint32 a) { return !(a & 3) && a >= MEMORY_MEM2_AREA_ADDR && a < MEMORY_MEM2_AREA_END - 8; };
+    const auto word = [](uint32 a) { return (uint32)*(const uint32be*)(memory_base + a); };
+    at = snprintf(line, sizeof line, "the game's functions, by where each goes back to:");
+    uint32 sp = (uint32)cpu->r[1];
+    for (int i = 0; i < 40 && there(sp); i++)
+    {
+        const uint32 caller = word(sp);
+        if (caller <= sp || !there(caller)) break;
+        at += snprintf(line + at, sizeof line - at, " %08X", word(caller + 4));
+        sp = caller;
+    }
+    say(line);
+}
+
 // Runs a function from pc on. Gives back the recompiled function it ends with a jump to, null when it returned.
 static PPCFunc Run(PPCContext& __restrict ctx, uint8_t* __restrict base, uint32 pc, uint32 entrySp)
 {

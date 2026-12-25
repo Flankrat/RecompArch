@@ -1571,6 +1571,17 @@ class FamilyTest(unittest.TestCase):
                 self.assertEqual(len(self.told(lines)), 1, lines)
                 self.assertIn(f"This game uses {name} of the console's {library} library, which RecompArch doesn't have yet.", self.told(lines)[0])
 
+    def test_the_consoles_own_font(self):
+        calls = [('coreinit', 'OSGetSharedData', which, 0, 'one', 'two') for which in (0, 3, 4)]
+        calls = [step for call in calls for step in (call, ('hex', 'one'), ('hex', 'two'))]
+        font = os.path.join(self.here, 'font.ttf')
+        with open(font, 'wb') as out:
+            out.write(b'made up' * 6)
+        image = self.built('font', calls_game_file(calls, one=b'\xFF' * 16, two=b'\xFF' * 16))
+        for file, answers in ((font, ['1', 'f8000000', '2a'] * 2 + ['0'] * 3), (os.path.join(self.here, 'no font.ttf'), ['0'] * 9)):
+            status, lines = self.play(image=image, RECOMP_WIIU_FONT=file)
+            self.assertEqual([line.split()[-1] for line in lines if '[OSConsole]' in line], answers, lines)
+
     def test_settings_that_are_asked_for(self):
         said, told, lines = self.answers('settings asked for', [
             ('vpad', 'VPADGetAccParam', 0, 'one', 'two'), ('hex', 'one'), ('hex', 'two'), ('vpad', 'VPADGetTPCalibrationParam', 0, 'one'), ('hex', 'one'),

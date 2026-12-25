@@ -75,10 +75,10 @@ EOF
     fi
     # Every package has the Nintendo 3DS: the build stops when its source can't be fetched (cmake/n3ds.cmake). Who wants a
     # package for himself without it: RECOMP_WITHOUT_N3DS=1 (a release never)
-    n3ds="-DRECOMP_N3DS=ON -DRECOMP_REQUIRE_N3DS=ON"
+    n3ds="-DRECOMP_N3DS=ON -DRECOMP_REQUIRE_N3DS=ON -DRECOMP_REQUIRE_WIIU_FONT=ON"
     if [ "${RECOMP_WITHOUT_N3DS:-}" = 1 ]; then
         echo "Warning: without the Nintendo 3DS (RECOMP_WITHOUT_N3DS)" >&2
-        n3ds="-DRECOMP_N3DS=OFF -DRECOMP_REQUIRE_N3DS=OFF"
+        n3ds="-DRECOMP_N3DS=OFF -DRECOMP_REQUIRE_N3DS=OFF -DRECOMP_REQUIRE_WIIU_FONT=ON"
     fi
     # -DRECOMP_BUILD_CORES=ON: the program is built with the Xbox 360 core (ReXGlue's SDK from
     # source, which the kit carries; no game of it is built, cmake/cores.cmake), RECOMP_CORE_XBOX=OFF

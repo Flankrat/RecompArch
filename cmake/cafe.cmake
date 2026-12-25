@@ -42,6 +42,35 @@ endif()
 set_target_properties(recomparch_wiiu PROPERTIES CXX_VISIBILITY_PRESET hidden
     RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR} RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR} LIBRARY_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR})
+# The font that programs get for the console's own (runtime/cafe/cafe_shared_fonts.cpp): Rounded M+ 1c, by its commit in Google's
+# collection. Without it everything is built and most games play, but those that write with it show no text or stop: a build
+# that is given to players sets RECOMP_REQUIRE_WIIU_FONT
+option(RECOMP_REQUIRE_WIIU_FONT "Stop when the Wii U's replacement font can't be fetched" OFF)
+set(cafe_font ${CMAKE_BINARY_DIR}/wiiu-font/MPLUSRounded1c-Regular.ttf)
+set(cafe_font_hash fd003ca21668b7f1ab5665accd1a785587b75e18b8edff65c663fa6facefd882)
+set(cafe_font_commit ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9)
+set(cafe_font_got "")
+if(EXISTS ${cafe_font})
+    file(SHA256 ${cafe_font} cafe_font_got)
+endif()
+foreach(site https://raw.githubusercontent.com/google/fonts/${cafe_font_commit} https://cdn.jsdelivr.net/gh/google/fonts@${cafe_font_commit}
+             https://raw.githubusercontent.com/google/fonts/${cafe_font_commit})
+    if(NOT cafe_font_got STREQUAL cafe_font_hash)
+        file(DOWNLOAD ${site}/ofl/mplusrounded1c/MPLUSRounded1c-Regular.ttf ${cafe_font} INACTIVITY_TIMEOUT 20 TIMEOUT 120)
+        file(SHA256 ${cafe_font} cafe_font_got)
+    endif()
+endforeach()
+if(cafe_font_got STREQUAL cafe_font_hash)
+    file(MAKE_DIRECTORY ${RECOMP_OUT_DIR}/console_files/wiiu ${RECOMP_OUT_DIR}/licenses)
+    configure_file(${cafe_font} ${RECOMP_OUT_DIR}/console_files/wiiu/shared_font.ttf COPYONLY)
+    configure_file(${CMAKE_SOURCE_DIR}/runtime/cafe/shared_font_LICENSE.txt ${RECOMP_OUT_DIR}/licenses/MPLUSRounded1c-OFL.txt COPYONLY)
+else()
+    file(REMOVE ${cafe_font})
+    if(RECOMP_REQUIRE_WIIU_FONT)
+        message(FATAL_ERROR "The Wii U's replacement font can't be fetched (RECOMP_REQUIRE_WIIU_FONT)")
+    endif()
+    message(WARNING "Wii U: the replacement for the console's own font can't be fetched; games that write with it show no text or stop")
+endif()
 # (the files taken from Cemu stay under the MPL-2.0: CREDITS.md)
 add_custom_command(TARGET recomparch_wiiu POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory ${RECOMP_OUT_DIR}/licenses

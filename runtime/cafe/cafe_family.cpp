@@ -22,6 +22,8 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <dlfcn.h>
 #endif
 
 #include "../family/family.h"
@@ -63,6 +65,25 @@ std::string Setting(const char* key)
 {
     const char* value = s_game->host->setting(s_game->host, key);
     return value ? value : "";
+}
+
+// The console's own font: RECOMP_WIIU_FONT (tests), else console_files/wiiu/shared_font.ttf beside this library (cmake/cafe.cmake)
+fs::path FontFile()
+{
+    if (const char* file = std::getenv("RECOMP_WIIU_FONT")) return PathFromUtf8(file);
+    fs::path here;
+#ifdef _WIN32
+    HMODULE me = nullptr;
+    std::vector<wchar_t> name(32768);
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (const wchar_t*)&FontFile, &me);
+    if (!GetModuleFileNameW(me, name.data(), (DWORD)name.size())) return {};
+    here = name.data();
+#else
+    Dl_info me{};
+    if (!dladdr((const void*)&FontFile, &me) || !me.dli_fname) return {};
+    here = fs::absolute(me.dli_fname);
+#endif
+    return here.parent_path() / "console_files" / "wiiu" / "shared_font.ttf";
 }
 
 cafe::Screen ChosenScreen() { return Setting("wiiu.screen") == "gamepad" ? cafe::Screen::GamePad : cafe::Screen::Television; }
@@ -219,6 +240,7 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* error, size_t err
     char cache[4096];
     if (host->path(host, RA_PATH_CACHE, cache, sizeof cache) == RA_OK) game->setup.cache = PathToUtf8(PathFromUtf8(cache) / "wiiu" / "graphics");
     else game->setup.cache = PathToUtf8((prepared ? picked : library).parent_path() / "cache");
+    game->setup.font = PathToUtf8(FontFile());
     game->setup.tell = [host](const std::string& title, const std::string& text) { host->notice(host, RA_NOTICE_WARNING, title.c_str(), text.c_str()); };
     s_game = game.get();
     game->screen = ChosenScreen();
@@ -327,6 +349,12 @@ int StopNow(RaGame* game)
 }
 }
 
+// The host is about to write a crash report: what the game was doing
+static void OnCrash(RaGame*)
+{
+    cafe::SayWhereGuestIs([](const char* line) { if (s_game) s_game->host->log(s_game->host, RA_LOG_ERROR, "wiiu", line); });
+}
+
 // what the shared code needs of a program
 void Log_Write(int level, const std::string& text)
 {
@@ -355,6 +383,7 @@ extern "C" RA_FAMILY_EXPORT const RaFamily* ra_family_get(uint32_t abi)
         f.state = State;
         f.apply_settings = ApplySettings;
         f.stop = Stop;
+        f.on_crash = OnCrash;
         return f;
     }();
     return abi == RA_FAMILY_ABI ? &family : nullptr;

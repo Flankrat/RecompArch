@@ -199,6 +199,7 @@ GameEnd RunGame(const GameSetup& setup)
         coreinit::InitializeAlarm();
         InitializeFiles(setup.content, setup.save, setup.card);
         InitializeLife(setup);
+        InitializeSharedFonts(setup.font);
         coreinit::GiveFirstThreadsSmallData();
         OSThread_t* first = coreinit::OSGetDefaultThread(1);
         coreinit::OSSetThreadPriority(first, 16);
