@@ -177,7 +177,7 @@ int main()
     unsetenv("RECOMP_UNFINISHED_CONSOLES");
 #endif
     CHECK(Shown("vb"));
-    CHECK(!Shown("saturn"));   // (hidden without the switch, until its discs can be installed)
+    CHECK(Shown("saturn") && !Shown("ps2"));   // (hidden without the switch)
     CHECK(PlayStationShown() && Rom_IsFile("Star Catcher (World).psexe") && Rom_IsFile("Sky Quest.gb"));
     CHECK(Shown("snes") && Rom_IsFile("Own Game (World).sfc") && Rom_IsFile("Own Game (World).SMC"));
     CHECK(Shown("nes") && Rom_IsFile("Own Game (World).nes"));
@@ -304,25 +304,19 @@ int main()
     std::memcpy(&disc[0], "SEGADISCSYSTEM", 14);
     sectors.insert(sectors.end(), disc.begin(), disc.end());   // (with what a drive reads before a sector)
     std::memcpy(&sectors[0x100], "SEGA MEGA DRIVE ", 16);
-    std::vector<uint8_t> saturnDisc = disc;
-    std::memcpy(&saturnDisc[0], "SEGA SEGASATURN ", 16);
     const struct { const char* file; std::vector<uint8_t> data; const char* says; } others[] = {
         { "Own Disc.bin", disc, "Mega-CD" },
         { "Own Disc, whole sectors.bin", sectors, "Mega-CD" },
-        { "Other Disc 1.bin", saturnDisc, "a Saturn disc" },
         { "Start-up 1.bin", GenesisFile("OWN-CD BOOT ROM", "GM 00000000-00"), "start-up program" },
         { "Start-up 2.bin", GenesisFile("OWN", "BR 000000-0.00"), "start-up program" },
         { "Start-up 3.md", GenesisFile("GENESIS OS", "OS 00000000-00"), "start-up program" },
     };
     for (const auto& o : others)
     {
-        // (a console that takes discs knows its own better, sets.cpp; so this one is asked while it is hidden, as players have it. The Dreamcast is shown)
-        const bool hidden = o.data == saturnDisc;
-        if (hidden) ShowUnfinished(false);
+        // (a console that takes discs knows its own better, sets.cpp: the Saturn, the Dreamcast)
         const fs::path file = Put(hub / "files" / o.file, o.data);
         CHECK(!Rom_IsFile(file) && !Rom_Read(file, rom, error) && error.find(o.says) != std::string::npos);
         CHECK(Install_GameId(file).empty());
-        if (hidden) ShowUnfinished(true);
     }
 
     // ---- installing
@@ -708,8 +702,6 @@ int main()
         const struct { const char *file, *console; Bytes good; size_t mistake; } kFiles[] = {   // mistake: the byte that is changed
             { "a.cso", "PSP disc or PlayStation 2", marked(0x200, 0, "CISO"), 0 },
             { "psp.iso", "PSP disc", marked(17 * 2048, 16 * 2048, psp), 16 * 2048 + 8 },
-            { "saturn.iso", "Sega Saturn", marked(0x200, 0, "SEGA SEGASATURN "), 8 },
-            { "saturn.bin", "Sega Saturn", marked(0x200, 16, "SEGA SEGASATURN "), 24 },
             { "pce.bin", "TurboGrafx-CD", marked(2 * 2352, 2352 + 16 + 0x20, "PC Engine CD-ROM SYSTEM"), 2352 + 16 + 0x20 },
             { "ps2.iso", "PlayStation 2", playstation(2048, 0, "BOOT2 = cdrom0:\\OWN.ELF;1"), 21 * 2048 },
             { "ps2cd.bin", "PlayStation 2", playstation(2352, 24, "BOOT2 = cdrom0:\\OWN.ELF;1"), 16 * 2352 + 24 + 8 },
@@ -725,10 +717,11 @@ int main()
             if (!wrong.empty()) printf("%s with a mistake: \"%s\"\n", k.file, wrong.c_str());
             CHECK(wrong.empty());
         }
-        // (the WonderSwan, the TurboGrafx-16's cards, the Dreamcast, the PlayStation 3, the Wii U, the Nintendo 3DS, the PlayStation Vita and the PSP's programs are shown: their own rows say what can be taken, and nothing says that they can't be played)
+        // (the Saturn, the WonderSwan, the TurboGrafx-16's cards, the Dreamcast, the PlayStation 3, the Wii U, the Nintendo 3DS, the PlayStation Vita and the PSP's programs are shown: their own rows say what can be taken, and nothing says that they can't be played)
         for (const char* name : { "a.wud", "a.wux", "a.wua" }) CHECK(console(Put(files / name, Bytes(16))).empty());
         CHECK(console(Put(files / "ps3.iso", marked(17 * 2048, 2048, "PlayStation3"))).empty() && console(Put(files / "wiiu.iso", marked(0x200, 0, "WUP-P-ZZZZ"))).empty());
         CHECK(console(Put(files / "a.gdi", marked(0x40, 0, "3\n1 0 4 2352 track01.bin 0\n"))).empty() && console(Put(files / "dc.bin", marked(0x200, 16, "SEGA SEGAKATANA "))).empty());
+        CHECK(console(Put(files / "saturn.iso", marked(0x200, 0, "SEGA SEGASATURN "))).empty() && console(Put(files / "saturn.bin", marked(0x200, 16, "SEGA SEGASATURN "))).empty());
         CHECK(console(Put(files / "a.pbp", marked(0x200, 1, "PBP"))).empty() && console(Put(files / "a.vpk", marked(0x200, 0, "PK\3\4"))).empty());
         CHECK(console(Put(files / "a.pce", Bytes(0x2000))).empty() && console(Put(files / "a.pce", Bytes(0x4200))).empty());
         CHECK(console(Put(files / "a.ws", marked(0x10000, 0xFFF0, "\xEA"))).empty() && console(Put(files / "a.wsc", marked(0x20000, 0x1FFF0, "\xEA"))).empty());

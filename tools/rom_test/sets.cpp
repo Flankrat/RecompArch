@@ -286,6 +286,9 @@ static void Saturn(const fs::path& hub)
     cut.resize(120 * 2352);
     Put(files / "e" / "Cut.bin", cut);
     CHECK(says(Put(files / "e" / "Cut.cue", Sheet("Cut.bin")), "cut off"));
+    // (a file system that counts the music behind the first track as well: whole with that track there)
+    Put(files / "e" / "Rest.bin", Data(Whole(one).size() - cut.size()));
+    CHECK(Rom_Instead(Put(files / "e" / "Two.cue", Sheet("Cut.bin", "Rest.bin"))).empty());
     cut.resize(21 * 2352);
     Put(files / "e" / "Short.bin", cut);
     CHECK(says(Put(files / "e" / "Short.cue", Sheet("Short.bin")), "can't be read"));

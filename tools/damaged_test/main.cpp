@@ -319,7 +319,7 @@ static void TestLibrary()
     CHECK(scan().size() == 2 && s_opened == 1 && Library_Crashed() == std::vector<fs::path>{ image });
     // a game of a console that can't be played yet is listed, without the disc reader; another program's file with the same ending isn't
     const fs::path hidden = dir / "d.bin", others = dir / "e.bin", plain = dir / "f.bin";
-    WriteHostFile(hidden, "SEGA SEGASATURN " + std::string(0x200, '\0'));
+    WriteHostFile(hidden, std::string(2048 + 0x20, '\0') + "PC Engine CD-ROM SYSTEM" + std::string(0x200, '\0'));
     WriteHostFile(others, "SEGA SOMETHING  " + std::string(0x200, '\0'));
     WriteHostFile(plain, std::string(0x9000, 'x'));
     CHECK(scan().size() == 2 && s_opened == 1);

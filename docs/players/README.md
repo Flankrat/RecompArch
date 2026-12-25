@@ -27,6 +27,7 @@ For people who want to play, not program. Start at the top if you have never use
 * [TurboGrafx-16 / PC Engine](consoles/turbografx-16.md) (games on cards, no CD games)
 * [Nintendo DS](consoles/nintendo-ds.md)
 * [Dreamcast](consoles/dreamcast.md) (homebrew only)
+* [Sega Saturn](consoles/sega-saturn.md)
 * [Nintendo 3DS](consoles/nintendo-3ds.md) (homebrew only)
 * [PSP](consoles/psp.md) (homebrew only)
 * [PlayStation Vita](consoles/ps-vita.md) (homebrew only)
