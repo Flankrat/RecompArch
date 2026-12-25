@@ -99,15 +99,16 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `runtime/install/title_db.cpp`, `data/titles/` | `Core/TitleDatabase.cpp`, `Data/Sys/wiitdb-*.txt` (GameTDB's) | follows: the lists, the player's `Load/wiitdb.txt`, and which language's list is read |
   | `runtime/ui/covers.cpp`, `runtime/ui/game_list.cpp` (box art) | `UICommon/GameFile.cpp`, `Core/ConfigManager.cpp` (`GetGameTDBImageRegionCode`) | follows: the cover's ID, region and custom covers |
 - **[PPSSPP](https://github.com/hrydgard/ppsspp)** by Henrik Rydgård and the PPSSPP Project (GPL-2.0-or-later, used here
-  under GPL-3.0-or-later): the base for playing PSP games, as Dolphin is for GameCube/Wii (nothing of it is in the program
-  yet). With `-DRECOMP_BUILD_PSP=ON` its system, sound and picture code is built from its own source, fetched by
+  under GPL-3.0-or-later): the base for playing PSP games, as Dolphin is for GameCube/Wii. Its system,
+  sound and picture code is in the library `recomparch_psp` beside the program, built from its own source, fetched by
   `tools/psp/fetch_ppsspp.py`, at commit 06d5847 of Aug 12 2026: later versions hold much that was read out of the console's
   system software. `tools/psp/ppsspp_cuts.py` lists what is left out and why (keys and decryption, what was read out of the
   system software, the interface of modified consoles, fonts, PPSSPP's user interface and network). The files below are adapted from it, keep its
   copyright and licence and say what was changed.
   PPSSPP itself holds work of others: from Dolphin most of `Common/` (memory, what the processor can do, code writers, clock,
   log), from [PSPSDK](https://github.com/pspdev/pspsdk) numbers and structures (BSD; Copyright (c) 2005 adresd, Marcus R. Brown,
-  James Forshaw, John Kelley, Jesper Svennevid; the notice opens PPSSPP's `LICENSE.TXT` and has to go along with any package).
+  James Forshaw, John Kelley, Jesper Svennevid; the notice opens PPSSPP's `LICENSE.TXT` and goes along with every package,
+  as `licenses/PPSSPP.txt`; where the source is: `PPSSPP-SOURCE.txt` there).
   Twelve of the old Dolphin files there still say "version 2.0" or "GPLv2" without "or later" (`CPUDetect`, `CodeBlock.h` and
   the ones for other processors). They fit all the same: Dolphin put this code under GPL-2.0-or-later in 2015, as its own
   copies say today, and PPSSPP calls itself GPL-2.0-or-later.
@@ -136,6 +137,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   - Libraries in PPSSPP's source that are built with it: FFmpeg's ATRAC3 decoders (at3_standalone, LGPL-2.1-or-later), Basis
     Universal, jpge and cpu_features (Apache-2.0), cityhash, gason, udis86, libzip, snappy, zstd, libchdr, SFMT and RapidJSON
     (BSD / MIT), libpng, zlib, LZMA SDK, minimp3 (their own free licences or public domain), HqMAME/xBRZ by Zenju (GPL).
+    Their notices: `licenses/PPSSPP-libraries.txt` in every package, written by `tools/psp/licences.py` from the source itself.
   - **PSP program decryption with the player's own key file** (`runtime/install/psp_decrypt/`, built only with
     `RECOMP_PLAYER_KEYS=ON`; owner's order of Dec 23 2026): adapted from PPSSPP at commit 06d5847. Every built-in key table
     (306 of them) was removed by a script and replaced by an empty buffer that the player's key file fills by name; none of

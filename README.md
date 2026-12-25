@@ -54,6 +54,7 @@ These are in the hub and can be played:
 | Dreamcast | New and experimental, **homebrew only**: discs (`.gdi`, `.cdi`, `.chd`, `.cue`, `.iso`) and programs (`.elf`). No recipe and no BIOS file needed. Your own discs can be installed, but don't expect them to run yet. [What works and what doesn't](docs/players/consoles/dreamcast.md) | Windows, Linux |
 | PlayStation 3 | New and experimental, **homebrew only**: readable program files (`.elf`). Your own discs and downloads can be installed with your key file, but don't expect them to run yet. [What works and what doesn't](docs/players/consoles/playstation-3.md) | Windows, Linux |
 | Wii U | New and experimental, **homebrew only**: programs that are one decrypted `.rpx` file. No recipe needed. Your own games can be installed with your key file, but don't expect them to run yet. | Windows, Linux |
+| PSP | New and experimental, **homebrew only**: programs that are one file (`EBOOT.PBP`, `.prx`, `.elf`). No recipe and no system files needed. No disc games, no games from the PlayStation Store. [What works and what doesn't](docs/players/consoles/psp.md) | Windows, Linux |
 
 Other consoles are still being worked on. The hub doesn't show them, and their games can't be installed.
 
@@ -100,7 +101,7 @@ checked is in [docs/signed-updates.md](docs/signed-updates.md).
 ## Key files
 
 Some consoles encrypt their games. Of the ones in the hub today that's the Wii, the Xbox 360, the
-PlayStation 3 and the Wii U; games for the others need no key, and neither does a game that is already
+PlayStation 3 and the Wii U, and an encrypted PSP program needs one too; games for the others need no key, and neither does a game that is already
 decrypted. For those that need one, RecompArch asks for your own key file by name, checks it and keeps it in its `keys` folder. Which file each console needs, where it goes and how
 the first-start page and Settings > Program > **Key files...** work is in the
 [setup guide](docs/players/setup.md).
@@ -694,6 +695,7 @@ Details for every core, and how to add a game, are in
 | `core_ps2` (new, hidden until finished) | PS2 (Emotion Engine, vector units) | RecompArch's own recompiler, runtime library `recomparch_ps2` beside the program | `tools/ps2/`, `runtime/ps2/` |
 | `core_ws` | WonderSwan, WonderSwan Color (V30MZ) | RecompArch's own recompiler, on the picture and sound chips of [MesenCE](https://github.com/nesdev-org/MesenCE), runtime library `recomparch_ws` | `tools/ws/`, `tools/v30mz/`, `runtime/retro_mesen/ws_*` |
 | `core_pce` | TurboGrafx-16 / PC Engine, SuperGrafx (HuC6280) | RecompArch's own recompiler, on the picture chips and sound chip of [MesenCE](https://github.com/nesdev-org/MesenCE), runtime library `recomparch_pce` | `tools/pce/`, `tools/huc6280/`, `runtime/retro_mesen/pce_*` |
+| `core_psp` (new, homebrew only) | PSP (Allegrex) | RecompArch's own recompiler, on the system, picture and sound of [PPSSPP](https://github.com/hrydgard/ppsspp), runtime library `recomparch_psp` | `tools/psp/`, `tools/mips/`, `families/psp/`, `runtime/psp/` |
 | `core_ps3` | PS3 (the main processor; no SPUs yet) | RecompArch's own recompiler and its own version of the console's system, runtime library `recomparch_ps3` | `tools/ps3/`, `runtime/ps3/` |
 | `core_vita` (in development, not in the program yet) | PS Vita (Cortex-A9) | RecompArch's own recompiler and its own version of the console's system, runtime library `recomparch_vita` | `tools/vita/`, `tools/arm/`, `runtime/vita/` |
 | `core_wiiu` | Wii U (Espresso) | RecompArch's own recompiler, on the graphics and system parts of [Cemu](https://github.com/cemu-project/Cemu), runtime library `recomparch_wiiu` | `tools/cafe_library.py`, `runtime/cafe/` |
