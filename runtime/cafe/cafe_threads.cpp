@@ -42,6 +42,10 @@ constexpr size_t kFiberStack = 256u << 20;   // as for GameCube/Wii threads: add
 constexpr sint32 kQuantum = 45000;     // how long a thread keeps out others of its priority (Cemu's value)
 constexpr sint32 kPublish = 2000;      // side by side: how often a core tells the others its clock
 constexpr sint32 kCallCost = 60, kYieldCost = 200;
+// A thread that gives up its turn again and again with nothing done in between only waits for something. Each time costs it
+// twice the time then, up to 6 microseconds. Paper Mario Color Splash has three of them, 5.5 million times a second: changing
+// from one to the next took all of the PC's time. Once it does some work the cost is the usual one again.
+constexpr sint32 kNothingDone = 300, kMostYieldCost = 8000;
 constexpr int kSpins = 200;           // side by side: looks at the others' clocks before it sleeps
 constexpr auto kMostLag = std::chrono::milliseconds(50);
 constexpr uint64 Never = CorePace::Never;
@@ -52,6 +56,8 @@ struct GuestThread
     OSThread_t* thread = nullptr;
     void* fiber = nullptr;
     sint64 quantum = 0;
+    uint64 worksSince = 0;            // the core's time when it last went on after giving up its turn
+    sint32 yieldCost = kYieldCost;    // what giving up its turn costs it now
     uint64 readyAt = 0;               // since when it can run, and the core that made it so (-1: an event)
     int readyBy = -1;
     uint32 interrupts = 1;            // 0 after OSDisableInterrupts: no other thread gets this core
@@ -314,6 +320,7 @@ void PutOn(Core& core)
     thread->cpu.core = (uint32)core.index;
     thread->interrupts = 1;
     thread->quantum = Quantum(core);
+    thread->worksSince = now;
     t->context.upir = (uint32)core.index;
     t->quantumTicks = kQuantum;
     t->wakeUpTime = now / kCyclesPerTick;
@@ -912,8 +919,16 @@ void PPCCore_switchToSchedulerWithLock()
 }
 void PPCCore_switchToScheduler()
 {
-    espresso(*cafe::CurrentCpu()).cycles_left -= cafe::kYieldCost;
+    using namespace cafe;
     __OSLockScheduler();
+    Core& core = *ThisCore();
+    GuestThread& thread = *core.current;
+    CountQuietly(core);
+    const uint64 worked = s_pace.Clock(core.index) - thread.worksSince;
+    thread.yieldCost = worked < (uint64)kNothingDone ? std::min(2 * thread.yieldCost, kMostYieldCost) : kYieldCost;
+    thread.cpu.cycles_left -= thread.yieldCost;
+    Count(core);                      // (the dispatcher takes the time as it stands)
+    thread.worksSince = s_pace.Clock(core.index);
     PPCCore_switchToSchedulerWithLock();
     __OSUnlockScheduler();
 }
