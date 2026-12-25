@@ -5,7 +5,7 @@
 | **Works on** | Windows and Linux. Not on Android yet |
 | **Your game as** | One file, `.pce`: a game on a card (HuCard). CD games don't work |
 | **Key or system file** | None |
-| **Building** | Usually under a minute, once. A large game takes longer |
+| **Building** | Usually under a minute, once |
 | **New games** | Any game on a card can be tried |
 
 This console is new in RecompArch and still experimental, and we tested it mostly with homebrew. If a game does something odd,

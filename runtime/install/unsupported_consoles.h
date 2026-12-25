@@ -18,7 +18,6 @@ struct UnsupportedConsole
     const char* endings;   // its files' endings, each between spaces; discs (.iso .bin .cue) are told by their contents
 };
 inline constexpr UnsupportedConsole kUnsupportedConsoles[] = {
-    { "Nintendo 3DS", " .3ds .cci .cxi .cia .3dsx " },
     { "PlayStation 2", " " },
     { "PSP disc", " " },   // (its programs, .pbp, can be played)
     { "PSP disc or PlayStation 2", " .cso " },   // (both consoles' discs are packed this way, and the packing hides which)
@@ -38,16 +37,12 @@ inline bool Has(const fs::path& file, uint64_t at, std::string_view mark)
     return mark.size() <= sizeof(have) && GameFile_Read(file, at, have, mark.size()) == mark.size() && !std::memcmp(have, mark.data(), mark.size());
 }
 
-// Whether a file with one of the endings above is what the ending says. Other programs use some of them too: .3ds is also a
-// 3D model, .vpk a package of PC games, .cso a compiled shader
+// Whether a file with one of the endings above is what the ending says. Other programs use some of them too: .vpk is also
+// a package of PC games, .cso a compiled shader
 inline bool EndingFits(const std::string& ending, const fs::path& file)
 {
     using namespace std::string_view_literals;
     const uint64_t size = GameFile_Size(file);
-    if (ending == ".3ds" || ending == ".cci") return Has(file, 0x100, "NCSD");
-    if (ending == ".cxi") return Has(file, 0x100, "NCCH");
-    if (ending == ".cia") return Has(file, 0, "\x20\x20\0\0"sv);   // (its header's size)
-    if (ending == ".3dsx") return Has(file, 0, "3DSX");
     if (ending == ".cso") return Has(file, 0, "CISO");
     if (ending == ".vpk") return Has(file, 0, "PK\3\4");
     return size > 0;   // .wud .wux .wua: nothing else is called that

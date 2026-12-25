@@ -55,7 +55,7 @@ inline const char* N3dsRefuse(const uint8_t* rom, size_t size)
 }
 inline const LibraryConsole kLibraryConsole_n3ds = {
     .rom = { .console = "n3ds", .name = "Nintendo 3DS", .core = "core_n3ds", .family = "n3ds", .idPrefix = "N3DS", .extensions = ".3dsx .cxi .3ds .cci",
-             .pads = 1, .color = { 0.80f, 0.20f, 0.25f }, .recognise = IsN3ds, .unfinished = true, .starts = N3dsStart, .refuse = N3dsRefuse,
+             .pads = 1, .color = { 0.80f, 0.20f, 0.25f }, .recognise = IsN3ds, .unfinished = false, .starts = N3dsStart, .refuse = N3dsRefuse,
              .largest = 4ull << 30,     // (the largest card)
              .library = "recomparch_n3ds",
              // (n3ds_family.cpp Held())
