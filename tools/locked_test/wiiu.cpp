@@ -22,7 +22,7 @@ void locked_test::WiiU()
     const auto make = [&](const std::string& seed, uint64_t id, const std::string& name) {
         Title t;
         t.common = common, t.titleKey = ::MadeUp(seed + " title key", 16), t.titleId = id;
-        const std::string cos = "<app><argv0 type=\"string\">own.rpx -a</argv0></app>", meta = "<menu><longname_en type=\"string\">" + name + "</longname_en></menu>";
+        const std::string cos = "<app><argstr type=\"string\">own.rpx -a</argstr></app>", meta = "<menu><longname_en type=\"string\">" + name + "</longname_en></menu>";
         t.files = { { "code/cos.xml", 1, Bytes(cos.begin(), cos.end()) }, { "code/own.rpx", 1, ::MadeUp(seed + " rpx", 70000) }, { "code/zz.rpx", 1, ::MadeUp("zz", 100) },
                     { "content/data/level.bin", 2, ::MadeUp(seed + " level", 0xFC00 * 3 + 5) }, { "meta/meta.xml", 1, Bytes(meta.begin(), meta.end()) } };
         t.hashed = { false, false, true };

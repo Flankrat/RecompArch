@@ -12,6 +12,7 @@
 #include "install/player_key.h"
 #include "install/releases.h"
 #include "install/rom_games.h"
+#include "install/rom_sets.h"
 #include "install/verify.h"
 #include "../test_harness/run_folder.h"
 
@@ -848,6 +849,17 @@ int main()
         const fs::path game = Put(hub / "files" / "Own Garden (World).rpx", rpx);
         CHECK(Rom_IsFile(game) && Rom_Read(game, wiiu, error) && wiiu.title == "Own Garden" && !std::strcmp(wiiu.console->console, "wiiu"));
         CHECK(wiiu.id.size() == 12 && wiiu.id.compare(0, 4, "WIIU") == 0 && RomConsole_OfId(wiiu.id) == wiiu.console);
+        {
+            // a decrypted game: its program lies in code/, and its whole folder is installed under the folder's name
+            const fs::path folder = hub / "files" / "Own Orchard (World)", program = Put(folder / "Code" / "orchard.rpx", rpx);
+            RomSet set;
+            CHECK(Rom_Read(program, wiiu, error, nullptr, &set) && set.files.empty());           // (a folder that is only called code)
+            Put(folder / "Code" / "cos.xml", { '<', 'a', '>' });
+            Put(folder / "content" / "deep" / "tree.bin", std::vector<uint8_t>(300, 7));
+            CHECK(Rom_Read(program, wiiu, error, nullptr, &set) && wiiu.title == "Own Orchard" && wiiu.id.compare(0, 4, "WIIU") == 0);
+            CHECK(set.main == "folder/Code/orchard.rpx" && set.files.size() == 3);
+            CHECK(std::any_of(set.files.begin(), set.files.end(), [](const RomSet::File& f) { return f.to == "folder/content/deep/tree.bin" && f.size == 300; }));
+        }
         rpx[0x80 + 0x37] = 0;                                        // one of a program's libraries
         CHECK(!Rom_Read(Put(hub / "files" / "part.rpx", rpx), wiiu, error) && error.find("library of a program") != std::string::npos);
         CHECK(Install_OpenError(Put(hub / "files" / "part.rpl", rpx)).find("decrypted .rpx") != std::string::npos);

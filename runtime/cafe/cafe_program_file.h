@@ -77,6 +77,17 @@ inline std::string XmlText(const std::filesystem::path& file, const std::string&
     return value;
 }
 
+// How many folders up from a .rpx its game's own folder is, for a decrypted game (<game>/code/<program>.rpx, <game>/content,
+// <game>/meta): 2. 0: the file lies by itself, as homebrew does. The folder is a game's only if code/ holds the console's own
+// description of the program, or content/ lies beside it.
+inline int FoldersUp(const std::filesystem::path& file)
+{
+    std::error_code e;
+    const std::filesystem::path code = std::filesystem::absolute(file, e).lexically_normal().parent_path();
+    if (e || LowerCase(code.filename().string()) != "code") return 0;
+    const bool described = std::filesystem::is_regular_file(Within(code, "cos.xml"), e) || std::filesystem::is_regular_file(Within(code, "app.xml"), e);
+    return described || std::filesystem::is_directory(Within(code.parent_path(), "content"), e) ? 2 : 0;
+}
 // Where the parts of a program lie, given what was picked: its folder, its code folder, or a .rpx (alone, or in a code folder)
 struct ProgramFolder
 {
