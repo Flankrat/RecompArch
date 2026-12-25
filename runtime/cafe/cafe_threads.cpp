@@ -549,6 +549,11 @@ EventId AddEventFor(uint64 cycles, void (*function)(void*), void* argument, cons
 }
 
 // ------------------------------------------------------------------ for the console's functions
+PPCContext* CpuOfCore(int core)
+{
+    GuestThread* thread = core >= 0 && core < kCores ? s_cores[core].current : nullptr;
+    return thread ? &thread->cpu.ppc : nullptr;
+}
 PPCContext* CurrentCpu()
 {
     GuestThread* thread = Current();

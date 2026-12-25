@@ -4,7 +4,7 @@
 // MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 //
 // From Cemu, src/Cafe/OS/libs/gx2/GX2_State.cpp, commit cf79c58637cd.
-// Modified for RecompArch: nothing but this notice.
+// Modified for RecompArch: GX2GetPolygonControlReg added.
 #include "Common/precompiled.h"
 #include "GX2_State.h"
 #include "GX2_Command.h"
@@ -99,6 +99,22 @@ namespace GX2
 		v.set_OFFSET_FRONT_ENABLED((polygonOffsetFrontEnable & 1) != 0);
 		v.set_OFFSET_BACK_ENABLED((polygonOffsetBackEnable & 1) != 0);
 		reg->reg = v;
+	}
+
+	// (RecompArch's: what GX2InitPolygonControlReg put in, each at the place its parameter has there)
+	void GX2GetPolygonControlReg(const GX2PolygonControlReg* reg, uint32be* frontFace, uint32be* cullFront, uint32be* cullBack, uint32be* usePolygonMode,
+		uint32be* polyModeFront, uint32be* polyModeBack, uint32be* polygonOffsetFrontEnable, uint32be* polygonOffsetBackEnable, uint32be* paraOffsetEnable)
+	{
+		const Latte::LATTE_PA_SU_SC_MODE_CNTL v = reg->reg;
+		*frontFace = (uint32)v.get_FRONT_FACE();
+		*cullFront = v.get_CULL_FRONT();
+		*cullBack = v.get_CULL_BACK();
+		*usePolygonMode = (uint32)v.get_POLYGON_MODE();
+		*polyModeFront = (uint32)v.get_FRONT_POLY_MODE();
+		*polyModeBack = (uint32)v.get_BACK_POLY_MODE();
+		*polygonOffsetFrontEnable = v.get_OFFSET_FRONT_ENABLED();
+		*polygonOffsetBackEnable = v.get_OFFSET_BACK_ENABLED();
+		*paraOffsetEnable = v.get_OFFSET_PARA_ENABLED();
 	}
 
 	void GX2SetPolygonControlReg(GX2PolygonControlReg* reg)
@@ -673,6 +689,7 @@ namespace GX2
 		cafeExportRegister("gx2", GX2SetColorControlReg, LogType::GX2);
 
 		cafeExportRegister("gx2", GX2InitPolygonControlReg, LogType::GX2);
+		cafeExportRegister("gx2", GX2GetPolygonControlReg, LogType::GX2);
 		cafeExportRegister("gx2", GX2SetPolygonControlReg, LogType::GX2);
 		cafeExportRegister("gx2", GX2SetPolygonControl, LogType::GX2);
 		cafeExportRegister("gx2", GX2SetCullOnlyControl, LogType::GX2);

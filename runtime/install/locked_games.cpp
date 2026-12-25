@@ -750,9 +750,9 @@ std::string WiiuProgram(const fs::path& game)
     if (Whole(game / "code" / "cos.xml", 1u << 20, xml))
     {
         const std::string text(xml.begin(), xml.end());
-        size_t from = text.find("<argv0");
+        size_t from = text.find("<argstr");
         from = from == std::string::npos ? from : text.find('>', from);
-        const size_t to = from == std::string::npos ? from : text.find("</argv0>", from);
+        const size_t to = from == std::string::npos ? from : text.find("</argstr>", from);
         if (to != std::string::npos)
         {
             std::string name = text.substr(from + 1, to - from - 1);

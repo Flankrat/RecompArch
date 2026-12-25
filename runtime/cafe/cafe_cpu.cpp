@@ -60,10 +60,55 @@ void CallGuest(PPCContext& cpu, uint32 address)
     if (cpu.lr != lr) GameFailed(std::format("The game jumped to {:08X}, out of the function at {:08X} that the system had called.", cpu.lr, address));
 }
 
+// For the log, when a game goes where nothing is: what the processor held says which pointer was wrong
+static void LogRegisters(const PPCContext& cpu)
+{
+    std::string text;
+    for (int i = 0; i < 32; i++) text += std::format(" r{}={:08X}", i, (uint32)cpu.r[i]);
+    LOG_INFO("registers:{} lr={:08X} ctr={:08X}", text, (uint32)cpu.lr, (uint32)cpu.ctr);
+}
+
+static void SayWhereCoreIs(int core, void (*say)(const char* line))
+{
+    const PPCContext* cpu = CpuOfCore(core);
+    if (!cpu) return;
+    char line[1024];
+    int at = snprintf(line, sizeof line, "the game's registers, core %d:", core);
+    for (int i = 0; i < 32; i++) at += snprintf(line + at, sizeof line - at, " r%d=%08X", i, (uint32)cpu->r[i]);
+    snprintf(line + at, sizeof line - at, " lr=%08X ctr=%08X", (uint32)cpu->lr, (uint32)cpu->ctr);
+    say(line);
+    // Each function's part of the stack begins with the address of its caller's, and the word after that one is where the
+    // function goes back to. Only where stacks lie: whatever crashed may have left anything here
+    const auto there = [](uint32 a) { return !(a & 3) && a >= MEMORY_CODE_AREA_ADDR && a < MEMORY_MEM2_AREA_END - 8; };     // (the first threads': behind the code)
+    const auto word = [](uint32 a) { return (uint32)*(const uint32be*)(memory_base + a); };
+    at = snprintf(line, sizeof line, "the game's functions, by where each goes back to:");
+    uint32 sp = (uint32)cpu->r[1];
+    for (int i = 0; i < 40 && there(sp); i++)
+    {
+        const uint32 caller = word(sp);
+        if (caller <= sp || !there(caller)) break;
+        at += snprintf(line + at, sizeof line - at, " %08X", word(caller + 4));
+        sp = caller;
+    }
+    say(line);
+}
+void SayWhereGuestIs(void (*say)(const char* line))
+{
+    if (!memory_base) return;
+    char line[64];
+    snprintf(line, sizeof line, "the game's memory lies at %llx", (unsigned long long)(uintptr_t)memory_base);
+    say(line);
+    for (int core = 0; core < 3; core++) SayWhereCoreIs(core, say);
+}
+
 // Runs a function from pc on. Gives back the recompiled function it ends with a jump to, null when it returned.
 static PPCFunc Run(PPCContext& __restrict ctx, uint8_t* __restrict base, uint32 pc, uint32 entrySp)
 {
-    if (!IsCode(pc)) GameFailed(std::format("The game jumped to {:08X}, where there is no code (from {:08X}).", pc, ctx.lr));
+    if (!IsCode(pc))
+    {
+        LogRegisters(ctx);
+        GameFailed(std::format("The game jumped to {:08X}, where there is no code (from {:08X}).", pc, ctx.lr));
+    }
     Interpreter interpreter(ctx, base, 0);
     for (;;)
     {

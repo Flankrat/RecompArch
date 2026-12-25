@@ -22,6 +22,8 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <dlfcn.h>
 #endif
 
 #include "../family/family.h"
@@ -45,6 +47,7 @@ struct RaGame
     std::atomic<bool> paused{ false }, over{ false }, stopping{ false };
     std::atomic<bool> running{ false };
     std::atomic<cafe::Screen> screen{ cafe::Screen::Television };    // the picture shown
+    int stops = 0;                   // how many calls of Stop are at work
     std::mutex lock;
     std::condition_variable changed;
 };
@@ -62,6 +65,25 @@ std::string Setting(const char* key)
 {
     const char* value = s_game->host->setting(s_game->host, key);
     return value ? value : "";
+}
+
+// The console's own font: RECOMP_WIIU_FONT (tests), else console_files/wiiu/shared_font.ttf beside this library (cmake/cafe.cmake)
+fs::path FontFile()
+{
+    if (const char* file = std::getenv("RECOMP_WIIU_FONT")) return PathFromUtf8(file);
+    fs::path here;
+#ifdef _WIN32
+    HMODULE me = nullptr;
+    std::vector<wchar_t> name(32768);
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (const wchar_t*)&FontFile, &me);
+    if (!GetModuleFileNameW(me, name.data(), (DWORD)name.size())) return {};
+    here = name.data();
+#else
+    Dl_info me{};
+    if (!dladdr((const void*)&FontFile, &me) || !me.dli_fname) return {};
+    here = fs::absolute(me.dli_fname);
+#endif
+    return here.parent_path() / "console_files" / "wiiu" / "shared_font.ttf";
 }
 
 cafe::Screen ChosenScreen() { return Setting("wiiu.screen") == "gamepad" ? cafe::Screen::GamePad : cafe::Screen::Television; }
@@ -218,6 +240,7 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* error, size_t err
     char cache[4096];
     if (host->path(host, RA_PATH_CACHE, cache, sizeof cache) == RA_OK) game->setup.cache = PathToUtf8(PathFromUtf8(cache) / "wiiu" / "graphics");
     else game->setup.cache = PathToUtf8((prepared ? picked : library).parent_path() / "cache");
+    game->setup.font = PathToUtf8(FontFile());
     game->setup.tell = [host](const std::string& title, const std::string& text) { host->notice(host, RA_NOTICE_WARNING, title.c_str(), text.c_str()); };
     s_game = game.get();
     game->screen = ChosenScreen();
@@ -260,6 +283,9 @@ int Start(RaGame* game)
     }
     play.join();
     show.join();
+    // (the program ends its process right after this: a Stop that is still at work has to be through)
+    std::unique_lock lock(game->lock);
+    game->changed.wait_for(lock, std::chrono::seconds(5), [&] { return !game->stops; });
     return RA_OK;
 }
 int Pause(RaGame* game, int paused)
@@ -283,24 +309,38 @@ RaRunState State(RaGame* game)
     return game->paused ? RA_STATE_PAUSED : RA_STATE_RUNNING;
 }
 // The game is asked to leave, as the HOME menu does it, so that it can save. If it doesn't, it is ended after
-// kPatience, counted from its last change to a save; at the latest after kLongest, because the host ends the
-// process 5 seconds after its own request. A save cut off by that goes back to the one before (cafe_unfinished.h).
+// kPatience, counted from its last change to a save; at the latest after kLongest. A save cut off by that goes back to the
+// one before (cafe_unfinished.h).
+int StopNow(RaGame* game);
 int Stop(RaGame* game)
 {
+    { std::lock_guard lock(game->lock); game->stops++; }
+    const int result = StopNow(game);
+#ifdef CAFE_CHECKS
+    if (const char* slow = std::getenv("RECOMP_TEST_SLOW_STOP")) std::this_thread::sleep_for(std::chrono::milliseconds(std::atoi(slow)));
+#endif
+    std::lock_guard lock(game->lock);
+    game->stops--;
+    game->changed.notify_all();
+    return result;
+}
+int StopNow(RaGame* game)
+{
     using Clock = std::chrono::steady_clock;
-    constexpr std::chrono::milliseconds kPatience{ 2000 }, kLongest{ 4000 }, kStep{ 20 };
-    const Clock::time_point asked = Clock::now();
+    constexpr std::chrono::milliseconds kPatience{ 1500 }, kLongest{ 4000 }, kStep{ 20 };     // (cafe_unfinished.cpp needs some of 2 s too)
     {
         std::lock_guard lock(game->lock);
         game->stopping = true;
         if (!game->running || game->over) return RA_OK;
     }
+    cafe::unfinished::Stopping();
     cafe::unfinished::Paused(false);
     cafe::HoldThreads(false);
     cafe::AskToLeave();
+    const Clock::time_point asked = cafe::unfinished::Now();        // (in the game's time, as its last change)
     std::unique_lock lock(game->lock);
     const auto over = [&] { return game->over.load(); };
-    while (Clock::now() < std::min(asked + kLongest, std::max(asked, cafe::unfinished::LastChange()) + kPatience))
+    while (cafe::unfinished::Now() < std::min(asked + kLongest, std::max(asked, cafe::unfinished::LastChange()) + kPatience))
         if (game->changed.wait_for(lock, kStep, over)) return RA_OK;
     lock.unlock();
     cafe::StopGame();
@@ -309,9 +349,17 @@ int Stop(RaGame* game)
 }
 }
 
+// The host is about to write a crash report: what the game was doing
+static void OnCrash(RaGame*)
+{
+    cafe::SayWhereGuestIs([](const char* line) { if (s_game) s_game->host->log(s_game->host, RA_LOG_ERROR, "wiiu", line); });
+}
+
 // what the shared code needs of a program
 void Log_Write(int level, const std::string& text)
 {
+    static const bool all = std::getenv("RECOMP_WIIU_DEBUG") != nullptr;       // (the finest lines too: refused files and the like)
+    if (all && level == 0) level = 1;
     Say(level > 2 ? RA_LOG_ERROR : level > 1 ? RA_LOG_WARN : level > 0 ? RA_LOG_INFO : RA_LOG_DEBUG, text);
 }
 [[noreturn]] void Fatal(const std::string& text)
@@ -337,6 +385,7 @@ extern "C" RA_FAMILY_EXPORT const RaFamily* ra_family_get(uint32_t abi)
         f.state = State;
         f.apply_settings = ApplySettings;
         f.stop = Stop;
+        f.on_crash = OnCrash;
         return f;
     }();
     return abi == RA_FAMILY_ABI ? &family : nullptr;

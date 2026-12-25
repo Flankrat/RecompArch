@@ -39,7 +39,7 @@ class SoundTest(unittest.TestCase):
                  [os.path.join(RUNTIME, 'cpu', 'host_fma.h'), os.path.join(names, 'prelude.h')] for part in ('-include', name)]
         objects += game.compile_all(
             [os.path.join(game.ROOT, 'tools', 'cafe_test', 'sound_main.cpp'), os.path.join(CAFE, 'cafe_sound_libs.cpp'),
-             *glob.glob(os.path.join(cemu, 'Cafe', 'OS', 'libs', 'snd_core', '*.cpp'))], sound,
+             *glob.glob(os.path.join(cemu, 'Cafe', 'OS', 'libs', 'snd_*', '*.cpp'))], sound,
             names, cemu, os.path.join(cemu, 'Cafe'), os.path.join(names, 'Cafe'), extra=first)
         cls.program = os.path.join(folder.name, 'test.exe')
         subprocess.run([*game.CXX, *game.SANITIZE, *([] if game.WINDOWS else ['-pthread']), '-o', cls.program, *objects], check=True)
@@ -59,6 +59,9 @@ class SoundTest(unittest.TestCase):
         for scenario in ('nested', 'other', 'storm', 'ends', 'quit', 'wild'):
             with self.subTest(scenario=scenario):
                 self.play(scenario)
+
+    def test_the_mixer(self):
+        self.play('mixer')
 
     def test_a_second_game_is_heard_too(self):
         self.play('twice')
