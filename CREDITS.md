@@ -712,7 +712,7 @@ is built with the above into a library beside the program (`recomparch_ws`, `cma
 package says whose files it is made of and where their source is; MesenCE's licence and magic_enum's notice lie beside it. The library of
 a player's own game holds nothing of MesenCE's console: RecompArch's V30MZ (below) and that game's code.
 
-### The TurboGrafx-16 / PC Engine as a whole (in development, not in the program yet, `runtime/retro_mesen/pce_*`, `runtime/huc6280/`, `tools/huc6280/`, `tools/pce/`)
+### The TurboGrafx-16 / PC Engine as a whole (`runtime/retro_mesen/pce_*`, `runtime/huc6280/`, `tools/huc6280/`, `tools/pce/`)
 
 The TurboGrafx-16 and the SuperGrafx (`pce_machine.h`; games on cards, no CD unit) run on the picture chips, sound chip, timer and
 memory map of [MesenCE](https://github.com/nesdev-org/MesenCE) (b21adf2, GPL-3.0-or-later, Copyright (C) 2014-2026 Sour, 2026
