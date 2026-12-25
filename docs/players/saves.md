@@ -21,7 +21,7 @@ copies. When it does so depends on the console:
 * **GameCube and Wii:** right before the game first changes its saves in a session.
 * **Game Boy, Game Boy Advance, NES, SNES, Genesis, Virtual Boy, WonderSwan, TurboGrafx-16 and PlayStation:** the same,
   but each copy is a single file. See below.
-* **Xbox, Xbox 360 and Nintendo DS:** when you start the game, if its saves have changed since the newest copy.
+* **Xbox, Xbox 360, Nintendo DS and Nintendo 3DS:** when you start the game, if its saves have changed since the newest copy.
 
 If you stop one of the consoles with single files, or a Nintendo DS game, in the middle of a save, RecompArch lets
 it finish first, for up to two seconds. If that isn't enough, the save from before stays, and what there was of the
