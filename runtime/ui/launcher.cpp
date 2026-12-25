@@ -3038,6 +3038,8 @@ void DrawConsolePage(State& st, const ConsoleInfo& c, bool& toControllers)
     ImGui::TextWrapped("%d game%s, %d ready to play. Installs from %s.", games, games == 1 ? "" : "s", ready, c.files);
     if (!std::strcmp(c.id, "ps3") || !std::strcmp(c.id, "wiiu") || !std::strcmp(c.id, "dc"))   // (they install more than they can play)
         ImGui::TextWrapped("Plays homebrew only so far. Your own games can be installed, but don't expect them to run yet.");
+    if (!std::strcmp(c.id, "psp"))
+        ImGui::TextWrapped("Plays homebrew only so far. Disc games and games from the PlayStation Store can't be installed.");
     ImGui::PopStyleColor();
     if (!std::strcmp(c.id, "ps1"))
     {

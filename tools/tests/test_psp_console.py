@@ -1,0 +1,239 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The running PSP (families/psp) with two programs of ours (psp/console_programs.c): one saves all the time and is stopped or killed at many
+moments, one changes its own code. The console needs PPSSPP's source and a long build, so this is only run where one is named:
+
+  RECOMP_PSP_PARTS=FOLDER python -m unittest test_psp_console       (from tools/tests)
+
+FOLDER: a build of families/psp (psp_play, psp_family_play, recomparch_psp) with PPSSPP's compat.ini in console_files/psp beside it. Without
+the name, build/psp of this source tree is used if it is there (families/psp/CMakeLists.txt says how to make it).
+RECOMP_PSP_LLVM: the clang that compiles the programs' code as a player's PC does (default: the one tools/build_rom_code.py finds).
+
+The programs are kept in psp/console_programs.zip, made with
+  python tools/tests/test_psp_console.py --make      (needs a clang with MIPS support and ld.lld)
+"""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [HERE, os.path.dirname(HERE)]
+from test_psp_vfpu import CXX                                               # noqa: E402
+from test_mips_programs import linker                                       # noqa: E402
+from test_psp_programs import FOR_PSP, LAYOUT, as_prx                       # noqa: E402
+from psp import prx                                                         # noqa: E402
+
+KEPT = os.path.join(HERE, 'psp', 'console_programs.zip')
+SOURCE = os.path.join(HERE, 'psp', 'console_programs.c')
+EXE, LIB = ('.exe', '.dll') if os.name == 'nt' else ('', '.so')
+PARTS = os.environ.get('RECOMP_PSP_PARTS', '')
+OWN = os.path.join(os.path.dirname(os.path.dirname(HERE)), 'build', 'psp')
+if not PARTS and os.path.isfile(os.path.join(OWN, 'psp_family_play' + EXE)):
+    PARTS = OWN
+
+
+def make():
+    if not CXX or not linker():
+        sys.exit('no clang and ld.lld')
+    with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(KEPT, 'w', zipfile.ZIP_DEFLATED) as z:
+        path = os.path.join(tmp, 'x')
+        with open(path + '.ld', 'w') as f:
+            f.write(LAYOUT)
+        for name in ('SAVES', 'CHANGES'):
+            for command in ([*CXX, '-x', 'c', *FOR_PSP, '-O2', '-D' + name, SOURCE, '-o', path + '.o'],
+                            [linker(), '-T', path + '.ld', '--emit-relocs', '-e', 'start', path + '.o', '-o', path]):
+                subprocess.run(command, check=True)
+            z.writestr(zipfile.ZipInfo(name.lower(), (2026, 12, 24, 0, 0, 0)), as_prx(path), zipfile.ZIP_DEFLATED)
+    print(KEPT, os.path.getsize(KEPT), 'bytes')
+
+
+def picture_of(colour):
+    """psp_play's checksum of a picture that has this colour everywhere."""
+    h = 0xCBF29CE484222325
+    for b in colour.to_bytes(4, 'little') * (480 * 272):
+        h = (h ^ b) * 0x100000001B3 & 0xFFFFFFFFFFFFFFFF
+    return f'{h:016x}'
+
+
+def kept():
+    with zipfile.ZipFile(KEPT) as z:
+        return {n: z.read(n) for n in z.namelist()}
+
+
+class Kept(unittest.TestCase):
+    def test_programs(self):
+        for name, data in kept().items():
+            with self.subTest(name=name):
+                m = prx.load(data)
+                self.assertEqual((m.problems, m.name, len(m.imports)), ([], name, 13))
+
+
+@unittest.skipUnless(PARTS, 'RECOMP_PSP_PARTS names no build of families/psp')
+class Console(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.work = tempfile.mkdtemp(prefix='psp_console_')
+        cls.addClassCleanup(shutil.rmtree, cls.work, ignore_errors=True)
+        cls.code = {}
+        for name, data in kept().items():
+            program = os.path.join(cls.work, name + '.prx')
+            with open(program, 'wb') as f:
+                f.write(data)
+            cls.code[name] = os.path.join(cls.work, name + LIB)
+            llvm = os.environ.get('RECOMP_PSP_LLVM')
+            subprocess.run([sys.executable, os.path.join(os.path.dirname(HERE), 'psp', 'recompile.py'), '--out', cls.code[name],
+                            '--work', os.path.join(cls.work, name + '.build'), *(['--llvm', llvm] if llvm else []), program], check=True, capture_output=True)
+
+    def play(self, name, frames, *more, seconds=60):
+        stick = tempfile.mkdtemp(dir=self.work)
+        command = [os.path.join(PARTS, 'psp_play' + EXE), os.path.join(self.work, name + '.prx'), stick,
+                   os.path.join(PARTS, 'console_files', 'psp'), str(frames), *more]
+        try:
+            r = subprocess.run(command, capture_output=True, text=True, timeout=seconds)
+        except subprocess.TimeoutExpired:
+            self.fail(f'{name} {more}: it hangs')
+        return r.returncode, r.stdout
+
+    def test_a_program_that_changes_its_own_code(self):
+        # "interpret" follows the compiled code's marks and hung with it: the measure is the console without any library
+        for how in ((), ('code=' + self.code['changes'],), ('code=' + self.code['changes'], 'interpret')):
+            with self.subTest(how=how):
+                code, text = self.play('changes', 120, *how)
+                self.assertEqual(code, 0, text)
+                self.assertIn('last ' + picture_of(0x00FF00), text)
+
+    # ---- files that a game writes itself
+    def folder(self):
+        f = tempfile.mkdtemp(dir=self.work)
+        shutil.copy(os.path.join(self.work, 'saves.prx'), os.path.join(f, 'rom.bin'))
+        return f
+
+    def files(self, folder):
+        """What each of the three files is: the number of its round, None (not there), or what is wrong with it."""
+        out = []
+        for name in ('often_a.dat', 'often_b.dat', 'often_c.dat'):
+            path = os.path.join(folder, 'memory_stick', name)
+            if not os.path.exists(path):
+                out.append(None)
+                continue
+            with open(path, 'rb') as f:
+                data = f.read()
+            out.append(data[0] if len(data) == 65536 and len(set(data)) == 1 else f'{name}: {len(data)} bytes, {len(set(data))} rounds')
+        return out
+
+    def family(self, folder, code, seconds, *more):
+        return [os.path.join(PARTS, 'psp_family_play' + EXE), os.path.join(PARTS, ('' if os.name == 'nt' else 'lib') + 'recomparch_psp' + LIB),
+                folder, code, f'{seconds:.3f}', *more]
+
+    # ---- the other ways to save (often_a.dat alone; round 251 is the save from before)
+    def one_way(self, mode, code, how, times, first, step):
+        """Runs one after another on one memory stick, each stopped or killed a little later. What was wrong, and what the file was."""
+        folder = self.folder()
+        stick = os.path.join(folder, 'memory_stick')
+        os.mkdir(stick)
+        with open(os.path.join(stick, 'mode'), 'w') as f:
+            f.write(mode)
+        wrong, found = [], []
+        for n in range(times):
+            began = os.path.join(stick, 'began')
+            if os.path.exists(began):
+                os.remove(began)
+            if how == 'stop':
+                r = subprocess.run(self.family(folder, code, first + n * step), capture_output=True, text=True, timeout=60)
+                if r.returncode:
+                    wrong.append(f'{n}: exit code {r.returncode}: {r.stdout}')
+            else:
+                p = subprocess.Popen(self.family(folder, code, 60), stdout=subprocess.DEVNULL)
+                time.sleep(first + n * step)
+                p.kill()
+                p.wait()
+            path = os.path.join(stick, 'often_a.dat')
+            data = b''
+            if os.path.exists(path):
+                with open(path, 'rb') as f:
+                    data = f.read()
+            rounds, records = set(data), data.rstrip(bytes([251]))
+            if len(data) == 65536 and len(rounds) == 1:
+                found.append(data[0])
+            # (longer than the old one: at Stop the console runs as fast as it can)
+            elif mode == 'k' and len(data) >= 65536 and len(records) % 64 == 0 and records == b''.join(bytes([i % 250 + 1]) * 64 for i in range(len(records) // 64)):
+                found.append('records')
+            else:
+                wrong.append(f'{n}: {len(data)} bytes, {len(rounds)} rounds')
+                continue
+            if mode == 'o' and os.path.exists(began) and found[-1] != 1:
+                wrong.append(f'{n}: the save that was being written is lost')
+        return wrong, found
+
+    def all_ways(self, *runs):
+        """Several at a time: they wait most of the time."""
+        with ThreadPoolExecutor(5) as pool:
+            jobs = [(run, pool.submit(self.one_way, *run)) for run in runs]
+        out = {}
+        for run, job in jobs:
+            name = f'{run[0]} {"compiled" if run[1] else "interpreted"} {run[2]}'
+            wrong, out[name] = job.result()
+            with self.subTest(run=name):
+                self.assertEqual(wrong, [])
+        return out
+
+    def test_other_ways_to_save(self):
+        """Deleted and written anew, written beside and renamed, changed in place: whole after every stop and every kill."""
+        self.all_ways(*((mode, code, how, 24, 1, 0.043) for mode in 'dri' for code in (self.code['saves'], '') for how in ('stop', 'kill')))
+
+    def test_a_file_that_stays_open(self):
+        """Every few seconds what was written so far is in its place, and once more when the player stops the game."""
+        code = self.code['saves']
+        found = self.all_ways(*(('k', code, 'stop', 6, first, 0.043) for first in (6, 6.3)), ('k', '', 'stop', 12, 6, 0.043),
+                              *(('k', code, 'kill', 6, first, 0.043) for first in (8, 8.3)), ('k', '', 'kill', 12, 8, 0.043))
+        for name, all_of_them in found.items():
+            self.assertEqual(set(all_of_them), {'records'}, name)
+
+    def test_a_save_that_never_ends(self):
+        """Begun empty over a longer one and never closed: the older one stays."""
+        found = self.all_ways(*(('e', self.code['saves'], how, 12, 1.5, 0.6) for how in ('stop', 'kill')))
+        for name, all_of_them in found.items():
+            self.assertEqual(set(all_of_them), {251}, name)
+
+    def test_the_last_save_is_finished(self):
+        """The game has begun to save when it is stopped: it gets the time for it, and start() waits as long."""
+        found = self.all_ways(*(('o', code, 'stop', 12, 1.6, 0.09) for code in (self.code['saves'], '')))
+        for name, all_of_them in found.items():
+            self.assertIn(1, all_of_them, name)
+
+    def test_stopped_while_it_saves(self):
+        """The host ends the process as the program does: when the family's start returns, or its stop, whichever is first."""
+        for code in (self.code['saves'], ''):
+            folder = self.folder()
+            for n in range(24):
+                r = subprocess.run(self.family(folder, code, 1 + n * 0.043), capture_output=True, text=True, timeout=60)
+                self.assertEqual(r.returncode, 0, r.stdout)
+                self.assertEqual([x for x in self.files(folder) if not isinstance(x, int)], [], f'stop {n}, {"compiled" if code else "interpreted"}')
+
+    def test_killed_while_it_saves(self):
+        """The window's own close button and a crash end the process at once: the old file or the new one, whole."""
+        folder, had = self.folder(), [None] * 3
+        for n in range(24):
+            p = subprocess.Popen(self.family(folder, self.code['saves'], 30), stdout=subprocess.DEVNULL)
+            time.sleep(1 + n * 0.043)
+            p.kill()
+            p.wait()
+            now = self.files(folder)
+            self.assertEqual([x for x, was in zip(now, had) if isinstance(x, str) or (x is None and was is not None)], [], f'kill {n}')
+            had = now
+        self.assertNotIn(None, had)
+        # and nothing of the cut ones is left after the next start
+        subprocess.run(self.family(folder, self.code['saves'], 1), capture_output=True, timeout=60)
+        self.assertEqual([f for _, _, names in os.walk(folder) for f in names if 'recomparch-' in f], [])
+
+
+if __name__ == '__main__':
+    if '--make' in sys.argv:
+        make()
+    else:
+        unittest.main()
