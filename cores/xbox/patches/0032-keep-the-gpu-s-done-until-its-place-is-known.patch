@@ -1,0 +1,132 @@
+RecompArch patch to xboxrecomp 0.18.0 (github.com/sp00nznet/xboxrecomp, MIT), applied by
+cores/xbox/CMakeLists.txt. The graphics chip's "done" is never lost. A title waits for its work on the
+graphics chip by looking at one word of memory, which the chip writes as it finishes (method 0x1D70). The
+pushbuffer executor dropped that write as long as nobody had told it where the word is, and the host told it
+from a thread that looked every 2 ms. On a busy PC that thread could come after the title's first work; the
+title then waited for a value that never came, and the picture stayed black (Sonic Riders).
+- nv2a_pb_set_semaphore_source names the way to the word (the title's device pointer, and where the device
+  keeps the word's address) before the title runs; the executor looks at each release, so a device that is
+  made late, or moves its word, needs no follower.
+- A release whose place isn't known yet is kept, only the newest, and written as soon as it is, by the thread
+  that runs the pushbuffer. As that thread writes all of them, an old value never lands on a newer one.
+- An address outside the console's memory is taken as not known.
+
+diff --git a/src/kernel/nv2a_backend.h b/src/kernel/nv2a_backend.h
+index 87788ed..699e8a7 100644
+--- a/src/kernel/nv2a_backend.h
++++ b/src/kernel/nv2a_backend.h
+@@ -129,2 +129,17 @@ void nv2a_pb_set_semaphore_target(uint32_t guest_va);
+ 
++/* The same word by the way to it: the guest VA of the title's device pointer,
++ * and where in the device the pointer to the word is (0x30 for XDK D3D). It is
++ * looked up at each release, as the title has it at that moment, so nobody has
++ * to follow the device. Call it before the title runs; it goes before a word
++ * named with nv2a_pb_set_semaphore_target. (RecompArch patch)
++ *
++ * Named either way, before or after the release: a release whose place is not
++ * known yet is kept, and the thread that runs the pushbuffer writes it as soon
++ * as the place is known. */
++void nv2a_pb_set_semaphore_source(uint32_t device_ptr_va, uint32_t offset);
++
++/* Writes a release that is still kept, if its place is known by now. For the
++ * thread that runs the pushbuffer, once a pass. (RecompArch patch) */
++void nv2a_pb_semaphore_poll(void);
++
+ #endif /* NV2A_BACKEND_H */
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+index c0eae06..0aa015b 100644
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -385,2 +385,64 @@ void nv2a_pb_set_semaphore_target(uint32_t guest_va) { s_sem_va = guest_va; }
+ 
++/* A release must not be lost. A title kicks its last work of a frame and then
++ * waits for that work's value in the semaphore word; if the release was dropped
++ * because nobody had named the word yet, no other release follows and the title
++ * waits for ever (Sonic Riders on a busy PC: black from its first clear on).
++ * So a value whose place is unknown is kept, only the newest, as the word would
++ * hold it. One thread, the one that runs the pushbuffer, takes and writes all
++ * of them, so an older value can never land on a newer one, whenever the place
++ * becomes known. (RecompArch patch) */
++static uint32_t s_sem_device_ptr, s_sem_offset;
++static uint32_t s_sem_value, s_sem_shown;
++static int      s_sem_kept;
++
++void nv2a_pb_set_semaphore_source(uint32_t device_ptr_va, uint32_t offset)
++{
++    s_sem_offset = offset;
++    *(volatile uint32_t *)&s_sem_device_ptr = device_ptr_va;
++}
++
++static int semaphore_named(void)
++{
++    return *(volatile uint32_t *)&s_sem_va || *(volatile uint32_t *)&s_sem_device_ptr;
++}
++
++/* A word the title may have there: aligned, in memory, not in the first page. */
++static int semaphore_word_ok(uint32_t va)
++{
++    return !(va & 3u) && va >= 0x1000u && guest_span_ok(va, 4);
++}
++
++/* Where the word is right now, or 0. */
++static uint32_t semaphore_place(void)
++{
++    uint8_t *mem = (uint8_t *)xbox_GetMemoryOffset();
++    uint32_t at = *(volatile uint32_t *)&s_sem_device_ptr;
++
++    if (!at)
++        at = *(volatile uint32_t *)&s_sem_va;
++    else {
++        if (!semaphore_word_ok(at))
++            return 0;
++        at = *(volatile uint32_t *)(mem + at);           /* the device */
++        if (!semaphore_word_ok(at) || !semaphore_word_ok(at + s_sem_offset))
++            return 0;
++        at = *(volatile uint32_t *)(mem + at + s_sem_offset);
++    }
++    return semaphore_word_ok(at) ? at : 0;
++}
++
++void nv2a_pb_semaphore_poll(void)
++{
++    uint32_t at;
++
++    if (!s_sem_kept || !(at = semaphore_place()))
++        return;
++    *(volatile uint32_t *)((uint8_t *)xbox_GetMemoryOffset() + at) = s_sem_value;
++    s_sem_kept = 0;
++    if (at != s_sem_shown) {
++        s_sem_shown = at;
++        fprintf(stderr, "  [GPU] the title's GPU semaphore at %08X\n", at);
++    }
++}
++
+ /* Unhandled methods, ranked. The interesting output is not that something was
+@@ -4323,6 +4385,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+      * held 0xFF000000 at times, which put the write outside guest memory). */
+-    if (subch == 0 && method == 0x1D70 && s_sem_va) {
+-        uint8_t *mem = (uint8_t *)xbox_GetMemoryOffset();
+-        *(volatile uint32_t *)(mem + s_sem_va) = param;
+-        return;
++    if (subch == 0 && method == 0x1D70) {
++        s_sem_value = param;
++        s_sem_kept = 1;
++        nv2a_pb_semaphore_poll();
++        if (semaphore_named())
++            return;
+     }
+@@ -4416,3 +4480,3 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+             return;
+-        if (!s_sem_va) {
++        if (!semaphore_named()) {
+             uint32_t va = xbox_Nv2aFenceWordVa();
+diff --git a/src/kernel/xbox_memory_layout.c b/src/kernel/xbox_memory_layout.c
+index 2bf9751..07efb24 100644
+--- a/src/kernel/xbox_memory_layout.c
++++ b/src/kernel/xbox_memory_layout.c
+@@ -1468,2 +1468,5 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+         int flip_held = nv2a_pb_exec_flip_poll();
++        /* a release kept until its place is known (RecompArch patch) */
++        extern void nv2a_pb_semaphore_poll(void);
++        nv2a_pb_semaphore_poll();
+         nv2a_ack_busy_bits(flip_held);

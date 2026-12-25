@@ -152,6 +152,14 @@ if(NOT RECOMP_CORE_PLAYER_BUILD)
         target_link_libraries(recomparch_xbox_check PRIVATE d3d11 dxgi dxguid d3dcompiler ${RECOMP_XINPUT_LIB} winmm)
     endif()
     target_include_directories(recomparch_xbox_check PRIVATE "${XBOXRECOMP_DIR}/src/input" "${XBOXRECOMP_DIR}/src")
+    # The graphics chip's "done" (toolkit patch 0032) with a command list of our own, through the
+    # runtime's memory, registers and pushbuffer thread as a game has them
+    add_executable(recomparch_xbox_signal_check selftest/gpu_signal.c)
+    target_link_libraries(recomparch_xbox_signal_check PRIVATE xboxrecomp)
+    if(WIN32)
+        target_link_libraries(recomparch_xbox_signal_check PRIVATE d3d11 dxgi dxguid d3dcompiler ${RECOMP_XINPUT_LIB} winmm)
+    endif()
+    target_include_directories(recomparch_xbox_signal_check PRIVATE "${XBOXRECOMP_DIR}/src")
     # Group 6 (the console's memory, kernel/xk_group6.c) and its own test program, which brings stand-ins
     # for what the program provides (xk_ram, xk_pages_show/hide/rights, the two locks, xk_mem, xk_note).
     # Run: recomparch_xbox_group6_test [all|rules|round2|round3|round4|random|threads] [calls] [seed].

@@ -548,6 +548,10 @@ jobs:
       - name: recomparch_xbox_check
         run: build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_check
 
+      # The original Xbox's graphics chip must never lose the "done" a game waits for (toolkit patch 0032)
+      - name: recomparch_xbox_signal_check
+        run: build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_signal_check
+
       # The original Xbox's two renderers on a scene of our own (cores/xbox/gpu/replay): the graphics-card
       # one with Mesa's software Vulkan on Linux; the Windows runner has no Vulkan, so only the software one
       - name: Xbox renderers
