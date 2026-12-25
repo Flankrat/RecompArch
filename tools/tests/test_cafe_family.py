@@ -1208,7 +1208,7 @@ class FamilyTest(unittest.TestCase):
     def test_a_save_that_cannot_take_its_place(self):
         # The player hears of it while playing; it is tried again; and if it never can, it is kept and the next start puts it there
         saves = self.start_with()
-        held = os.path.join(self.here, 'held')
+        held = os.path.join(self.here, 'held.mark')     # ("held" is the folder of another test's program)
         image = self.steps_game('waits', [('open', 'save.sav'), ('write', 'longer'), ('close',), ('say', 'closed'), ('for ever',)])
 
         def until(lines, seen, look):
@@ -1225,7 +1225,7 @@ class FamilyTest(unittest.TestCase):
         self.assertEqual(seen, [WHOLE, LONGER], lines)
         self.assertEqual([line.split(':')[0] for line in lines if line.startswith('[notice]')], ['[notice] A save could not be put in its place yet'], lines)
         saves = self.start_with()
-        held += ' too'                               # (Windows may still be at removing the first one)
+        held += ' too'                                  # (Windows may still be at removing the first one)
         with open(held, 'w', encoding='ascii'):
             pass
         began = time.monotonic()

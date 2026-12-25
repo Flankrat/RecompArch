@@ -358,6 +358,8 @@ static void OnCrash(RaGame*)
 // what the shared code needs of a program
 void Log_Write(int level, const std::string& text)
 {
+    static const bool all = std::getenv("RECOMP_WIIU_DEBUG") != nullptr;       // (the finest lines too: refused files and the like)
+    if (all && level == 0) level = 1;
     Say(level > 2 ? RA_LOG_ERROR : level > 1 ? RA_LOG_WARN : level > 0 ? RA_LOG_INFO : RA_LOG_DEBUG, text);
 }
 [[noreturn]] void Fatal(const std::string& text)

@@ -851,10 +851,14 @@ int main()
         CHECK(wiiu.id.size() == 12 && wiiu.id.compare(0, 4, "WIIU") == 0 && RomConsole_OfId(wiiu.id) == wiiu.console);
         {
             // a decrypted game: its program lies in code/, and its whole folder is installed under the folder's name
-            const fs::path folder = hub / "files" / "Own Orchard (World)", program = Put(folder / "Code" / "orchard.rpx", rpx);
+            const fs::path folder = hub / "files" / "Own Orchard (World)";
+            fs::create_directories(folder / "Code"), fs::create_directories(folder / "content" / "deep");
+            fs::rename(folder / "content", folder / "later");
+            const fs::path program = Put(folder / "Code" / "orchard.rpx", rpx);
             RomSet set;
             CHECK(Rom_Read(program, wiiu, error, nullptr, &set) && set.files.empty());           // (a folder that is only called code)
             Put(folder / "Code" / "cos.xml", { '<', 'a', '>' });
+            fs::rename(folder / "later", folder / "content");
             Put(folder / "content" / "deep" / "tree.bin", std::vector<uint8_t>(300, 7));
             CHECK(Rom_Read(program, wiiu, error, nullptr, &set) && wiiu.title == "Own Orchard" && wiiu.id.compare(0, 4, "WIIU") == 0);
             CHECK(set.main == "folder/Code/orchard.rpx" && set.files.size() == 3);
