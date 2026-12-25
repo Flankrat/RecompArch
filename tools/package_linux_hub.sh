@@ -73,14 +73,21 @@ EOF
         echo "(the hub's build folder predates the pinned-LLVM toolchain file: starting it afresh)"
         rm -rf "$bin"
     fi
+    # Every package has the Nintendo 3DS: the build stops when its source can't be fetched (cmake/n3ds.cmake). Who wants a
+    # package for himself without it: RECOMP_WITHOUT_N3DS=1 (a release never)
+    n3ds="-DRECOMP_N3DS=ON -DRECOMP_REQUIRE_N3DS=ON"
+    if [ "${RECOMP_WITHOUT_N3DS:-}" = 1 ]; then
+        echo "Warning: without the Nintendo 3DS (RECOMP_WITHOUT_N3DS)" >&2
+        n3ds="-DRECOMP_N3DS=OFF -DRECOMP_REQUIRE_N3DS=OFF"
+    fi
     # -DRECOMP_BUILD_CORES=ON: the program is built with the Xbox 360 core (ReXGlue's SDK from
     # source, which the kit carries; no game of it is built, cmake/cores.cmake), RECOMP_CORE_XBOX=OFF
     # without the original Xbox core
     cmake -S "$root" -B "$bin" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
         "-DCMAKE_TOOLCHAIN_FILE=$root/cmake/llvm-toolchain.cmake" "-DRECOMP_LLVM_DIR=${llvm%/bin}" "-DCMAKE_C_COMPILER=$llvm/clang" \
         "-DCMAKE_CXX_COMPILER=$llvm/clang++" "-DCMAKE_AR=$llvm/llvm-ar" "-DCMAKE_RANLIB=$llvm/llvm-ranlib" \
-        -DRECOMP_REQUIRE_PINNED_LLVM=ON -DRECOMP_BUILD_GAME_CODE=OFF -DRECOMP_BUILD_CORES=ON -DRECOMP_CORE_XBOX=OFF "-DRECOMP_GAMES=$games" \
-        -DRECOMP_APP_NAME=RecompArch -DRECOMP_APP_TITLE= "-DRECOMP_OUT_DIR=$bin/out" > "$bin.log" 2>&1
+        -DRECOMP_REQUIRE_PINNED_LLVM=ON -DRECOMP_BUILD_GAME_CODE=OFF -DRECOMP_BUILD_CORES=ON -DRECOMP_CORE_XBOX=OFF "-DRECOMP_GAMES=$games" $n3ds \
+        -DRECOMP_APP_NAME=RecompArch -DRECOMP_APP_TITLE= "-DRECOMP_OUT_DIR=$bin/out" > "$bin.log" 2>&1 || { grep -A4 "CMake Error" "$bin.log"; echo "configure failed (log: $bin.log)"; exit 1; }
     cmake --build "$bin" >> "$bin.log" 2>&1 || { echo "build failed (log: $bin.log)"; exit 1; }
 fi
 out=$bin/out
