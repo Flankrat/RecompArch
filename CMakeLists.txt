@@ -32,6 +32,17 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "" FORCE)
 endif()
+# RelWithDebInfo has /Ob1 with cl's options: only functions that say "inline" are put into their callers, so templates and small
+# members of classes stay calls. /Ob2 leaves the choice to the compiler, as Release and the other systems have it. For every
+# target from here on, the consoles' libraries too (the program alone had it once, and they ran much slower for it)
+if(MSVC)
+    add_compile_options($<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:RelWithDebInfo>>:/Ob2>)
+    # Microsoft's <atomic> says of every function that it needs CMPXCHG16B. clang doesn't put such a function into one that may
+    # run without it, so each load and store of a std::atomic was a call. Windows itself needs that instruction since 8.1
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64")
+        add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-mcx16>)
+    endif()
+endif()
 
 # The games: the recipes, recipes/<console>/<game>/recipe.json (tools/recipes.py; the folder
 # name <game> is the game's short name and must be unique). RECOMP_GAMES picks which are built
