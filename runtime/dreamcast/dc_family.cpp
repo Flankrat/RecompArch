@@ -299,6 +299,7 @@ void Play(RaGame* g)
             waiting = wanted, until = m.now() + kSaveTime, patience = Clock::now() + std::chrono::seconds(3);
             SaveChanges(g);
         }
+        if (waiting) EachSave(g, [](DcSaveFile& f, Bytes&, bool&, Bytes*) { f.Hurry(); });
         if (waiting && (SavesThrough(g) || m.now() >= until || Clock::now() >= patience))
         {
             waiting = false;

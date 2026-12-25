@@ -53,6 +53,8 @@
 #include "dreamcast/dc_image.h"
 #include "platform/utf8_path.h"
 #endif
+#undef OUT   // (windows.h, through save_file.h, has macros of these names)
+#undef far
 
 static int bad = 0;
 #define CHECK(x) ((x) ? (void)0 : (void)(bad++, std::printf("BAD line %d: %s\n", __LINE__, #x)))
@@ -1794,7 +1796,20 @@ static void CheckSaves()
         CHECK(std::chrono::steady_clock::now() - from < std::chrono::milliseconds(700));        // (a second for each try, unless told otherwise)
         g_saveFileFailRename = nullptr;
         DcSaveFile again = make();
-        CHECK(again.Load(d) && read(file) == d && d[10 * 512] == pass[10 * 512]);
+        CHECK(again.Load(d) && read(file) == d && d[10 * 512] == uint8_t(pass[10 * 512] + 1));       // (the save was over: the newest, not the one before)
+        // ... nor does a save that ends soon after one that failed get lost: a stop doesn't leave it for the next try in five seconds
+        g_saveFileFailRename = [](const fs::path&, const fs::path& to) { return to.filename() == "unit.vmu"; };
+        d[10 * 512]++, v.changed = true, again.Tick(d, v.changed, DC_CLOCK), again.Tick(d, v.changed, 2 * DC_CLOCK, &pass);
+        CHECK(again.Through());
+        pass = d, d[10 * 512]++, v.changed = true, again.Tick(d, v.changed, 3 * DC_CLOCK, &pass);
+        CHECK(!again.Through());
+        again.Hurry(), again.Tick(d, v.changed, 4 * DC_CLOCK, &pass);
+        CHECK(again.Through());
+        again.Abandon(d, v.changed, &pass);
+        g_saveFileFailRename = nullptr;
+        const uint8_t newest = d[10 * 512];
+        DcSaveFile third = make();
+        CHECK(third.Load(d) && read(file) == d && d[10 * 512] == newest);
     }
     {   // a program that saves all the time: its last whole contents are stored every five seconds and at a stop, and what it wrote since then goes
         DcSaveFile s = make();

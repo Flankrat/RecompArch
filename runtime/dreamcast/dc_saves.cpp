@@ -162,7 +162,7 @@ void DcSaveFile::See(bool& changed, uint64_t now)
     if (now < last_write_) last_write_ = busy_since_ = now, not_before_ = 0;       // the console has started again
     if (!changed) return;
     if (!pending_) busy_since_ = now;
-    changed = false, pending_ = true, last_write_ = now;
+    changed = tried_ = false, pending_ = true, last_write_ = now;
 }
 bool DcSaveFile::Pass(std::vector<uint8_t>* pass)
 {
@@ -181,7 +181,7 @@ void DcSaveFile::Tick(const std::vector<uint8_t>& data, bool& changed, uint64_t 
             pending_ = false;
             if (pass) pass->clear();
         }
-        else not_before_ = now + AGAIN;
+        else not_before_ = now + AGAIN, tried_ = true;
     }
     else if (now >= busy_since_ + BUSY) Pass(pass), busy_since_ = now;
 }
@@ -197,7 +197,7 @@ bool DcSaveFile::Flush(const std::vector<uint8_t>& data, bool& changed, uint64_t
 
 void DcSaveFile::Abandon(std::vector<uint8_t>& data, bool& changed, std::vector<uint8_t>* pass)
 {
-    if (!pending_ && !changed) return;
+    if (!changed && (!pending_ || tried_)) return;
     if (!Pass(pass) && !locked_ && data.size() >= size_)
     {
         const fs::path to = Beside(".unfinished");

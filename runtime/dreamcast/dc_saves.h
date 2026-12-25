@@ -45,11 +45,14 @@ public:
     // something newer is stored.
     void Tick(const std::vector<uint8_t>& data, bool& changed, uint64_t now, std::vector<uint8_t>* pass = nullptr);
     // Is everything written on the disk? Before a stop, reset or pause Tick goes on being called until then, or until nobody waits any longer.
-    bool Through() const { return !pending_; }
+    bool Through() const { return !pending_ || tried_; }
+    // Somebody waits: a save that is over is written at once, however short ago the last one failed. One try for each save: what
+    // still can't take its place waits beside the file (platform/save_file.h), and waiting longer wouldn't change that
+    void Hurry() { if (!tried_) not_before_ = 0; }
     // Then, for a pause: `pass` is saved, and the rest goes on waiting (the program may never come back from it)
-    void Meanwhile(uint64_t now, std::vector<uint8_t>* pass) { if (pending_) Pass(pass), busy_since_ = now; }
+    void Meanwhile(uint64_t now, std::vector<uint8_t>* pass) { if (pending_ && !tried_) Pass(pass), busy_since_ = now; }
     // Or, for a stop or a reset: of what isn't through only `pass` is saved, and `data` is as in the file again. Without a
-    // `pass` the state is left beside the file.
+    // `pass` the state is left beside the file. A save that was over and only couldn't take its place stays as it is: `pass` is older.
     void Abandon(std::vector<uint8_t>& data, bool& changed, std::vector<uint8_t>* pass = nullptr);
     // The program has ended by itself, so nothing more comes. If it wrote only a moment ago the file from before stays beside the
     // new one (.before). False: something the player may want isn't on the disk; it was logged.
@@ -74,6 +77,7 @@ private:
     bool locked_ = false;           // a file we can't read and can't move: hands off
     bool old_whole_ = true;         // the present file's tables (or there is none)
     bool pending_ = false, backed_up_ = false;
+    bool tried_ = false;            // what is pending was over and written, but couldn't take its place
     uint64_t last_write_ = 0, not_before_ = 0, busy_since_ = 0;     // busy_since_: when it was quiet, or stored, for the last time
     std::vector<uint8_t> good_;     // what is in the file, or was in the memory when there was none
 };
