@@ -45,6 +45,7 @@ struct RaGame
     std::atomic<bool> paused{ false }, over{ false }, stopping{ false };
     std::atomic<bool> running{ false };
     std::atomic<cafe::Screen> screen{ cafe::Screen::Television };    // the picture shown
+    int stops = 0;                   // how many calls of Stop are at work
     std::mutex lock;
     std::condition_variable changed;
 };
@@ -260,6 +261,9 @@ int Start(RaGame* game)
     }
     play.join();
     show.join();
+    // (the program ends its process right after this: a Stop that is still at work has to be through)
+    std::unique_lock lock(game->lock);
+    game->changed.wait_for(lock, std::chrono::seconds(5), [&] { return !game->stops; });
     return RA_OK;
 }
 int Pause(RaGame* game, int paused)
@@ -283,24 +287,38 @@ RaRunState State(RaGame* game)
     return game->paused ? RA_STATE_PAUSED : RA_STATE_RUNNING;
 }
 // The game is asked to leave, as the HOME menu does it, so that it can save. If it doesn't, it is ended after
-// kPatience, counted from its last change to a save; at the latest after kLongest, because the host ends the
-// process 5 seconds after its own request. A save cut off by that goes back to the one before (cafe_unfinished.h).
+// kPatience, counted from its last change to a save; at the latest after kLongest. A save cut off by that goes back to the
+// one before (cafe_unfinished.h).
+int StopNow(RaGame* game);
 int Stop(RaGame* game)
 {
+    { std::lock_guard lock(game->lock); game->stops++; }
+    const int result = StopNow(game);
+#ifdef CAFE_CHECKS
+    if (const char* slow = std::getenv("RECOMP_TEST_SLOW_STOP")) std::this_thread::sleep_for(std::chrono::milliseconds(std::atoi(slow)));
+#endif
+    std::lock_guard lock(game->lock);
+    game->stops--;
+    game->changed.notify_all();
+    return result;
+}
+int StopNow(RaGame* game)
+{
     using Clock = std::chrono::steady_clock;
-    constexpr std::chrono::milliseconds kPatience{ 2000 }, kLongest{ 4000 }, kStep{ 20 };
-    const Clock::time_point asked = Clock::now();
+    constexpr std::chrono::milliseconds kPatience{ 1500 }, kLongest{ 4000 }, kStep{ 20 };     // (cafe_unfinished.cpp needs some of 2 s too)
     {
         std::lock_guard lock(game->lock);
         game->stopping = true;
         if (!game->running || game->over) return RA_OK;
     }
+    cafe::unfinished::Stopping();
     cafe::unfinished::Paused(false);
     cafe::HoldThreads(false);
     cafe::AskToLeave();
+    const Clock::time_point asked = cafe::unfinished::Now();        // (in the game's time, as its last change)
     std::unique_lock lock(game->lock);
     const auto over = [&] { return game->over.load(); };
-    while (Clock::now() < std::min(asked + kLongest, std::max(asked, cafe::unfinished::LastChange()) + kPatience))
+    while (cafe::unfinished::Now() < std::min(asked + kLongest, std::max(asked, cafe::unfinished::LastChange()) + kPatience))
         if (game->changed.wait_for(lock, kStep, over)) return RA_OK;
     lock.unlock();
     cafe::StopGame();
