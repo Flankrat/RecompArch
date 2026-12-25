@@ -306,7 +306,7 @@ class FamilyTest(unittest.TestCase):
         for seconds, least, most in ((14, 0, 0), (42, 10, 30)):
             with open(self.place('empty.bin'), 'wb') as f:
                 f.write(struct.pack('<I', 0) * 2048)
-            self.kill(f'pad 5 {B | L:x}\n', seconds)
+            self.kill(f'pad 5 {B | LB:x}\n', seconds)
             self.whole(8192, 'empty.bin')
             number = struct.unpack('<I', self.saved('empty.bin')[:4])[0]
             self.assertTrue(least <= number <= most, (seconds, number))
@@ -315,9 +315,9 @@ class FamilyTest(unittest.TestCase):
         """A program that forgets to close its save and begins the next one: half of that never takes the place of the whole one, and once it is closed it is there"""
         for how in ('stop', 'kill', 'closed'):
             if how == 'kill':
-                self.kill(f'pad 5 {B | R:x}\n', 11)
+                self.kill(f'pad 5 {B | RB:x}\n', 11)
             else:
-                self.assertIn('closed' if how == 'closed' else 'begun', self.play(f'pad 5 {B | R:x}\nstop {900 if how == "closed" else 660}\n'))
+                self.assertIn('closed' if how == 'closed' else 'begun', self.play(f'pad 5 {B | RB:x}\nstop {900 if how == "closed" else 660}\n'))
             self.assertEqual(self.saved('twice.bin'), struct.pack('<I', 2 if how == 'closed' else 1) * 2048, how)
 
     def test_saved_while_it_is_read(self):
