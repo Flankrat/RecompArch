@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // recomparch_pce_family_test: the TurboGrafx-16's library (recomparch_pce) as the hub drives it, with a made-up hub: opening a game
 // file, with and without its compiled code, pictures and sound coming out, pads and settings going in, the backup memory in the save
-// file, pause and reset, the list of missed code, files that aren't cards; on Linux also a full disk, and a program that is
-// ended at 25 different moments while it saves in every picture; which console a card gets, and a program that waits for its
+// file, pause and reset, the list of missed code, files that aren't cards, a full disk, a program that is stopped or ended at
+// many different moments while it saves; which console a card gets, and a program that waits for its
 // picture chip for ever. The programs are ours (make_tests.py). What the kit does for every
 // console (backups, saves that can't be read) is tested with the Game Boy's.
 // Usage: recomparch_pce_family_test [--play <game.pce> [--library <file>] [--pictures N]]
 //   --play: runs one game file as fast as it goes and prints check numbers of what came out
 #include "family/family.h"
 #include "made_for.h"
+#include "platform/save_file.h"
 #include "retro_mesen/pce_console.h"
 #include "retro_mesen/pce_machine.h"
 #include "pce_test_programs.inc"
@@ -23,6 +24,7 @@
 #include <iterator>
 #include <map>
 #include <mutex>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -33,10 +35,11 @@
 #else
 #include <csignal>
 #include <dlfcn.h>
-#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
+
+extern "C" const RaFamily* ra_family_get(uint32_t abi);   // the family inside this program (FullDisk)
 
 namespace fs = std::filesystem;
 typedef std::vector<uint8_t> Bytes;
@@ -404,87 +407,169 @@ void Row()
     Bytes disc(2352, 0);
     std::fill(disc.begin() + 1, disc.begin() + 11, (uint8_t)0xFF);
     Check(row.instead(disc.data(), disc.size()) && !row.instead(zeros.data(), zeros.size()), "a disc is told from it");
-    Check(!std::strcmp(row.library, "recomparch_pce") && row.unfinished, "the library's name, and hidden until it is ready");
+    Check(!std::strcmp(row.library, "recomparch_pce") && !row.unfinished, "the library's name, and shown to players");
 }
 
-#ifndef _WIN32
-// The disk is full: the system takes no more than 1 KB a file, so the new save (2 KB) is cut off, whatever the kit calls it while
-// it is being written. The old save stays, and the player hears it.
+// The disk is full: the old save stays, and the player hears it. The writing of saves (platform/save_file.h) is told to fail where a
+// full disk shows. That reaches only the family inside this program (cmake/pce.cmake), not the one in the library.
 void FullDisk(const fs::path& root)
 {
-    s_hub.game = root / "Full";
-    const fs::path save = s_hub.game / "saves" / "Full.sav";
-    Write(s_hub.game / "game" / kRetroGameFile, Game());
-    Bytes old(PCE_KEPT_SIZE, 0x55);
-    old[0x10] = 9;
-    Write(save, old);
-    signal(SIGXFSZ, SIG_IGN);   // (a write past the limit fails, as on a full disk, instead of ending the test)
-    rlimit room{};
-    getrlimit(RLIMIT_FSIZE, &room);
-    const rlimit full{ 0x400, room.rlim_max };
-    s_hub.log.clear();
-    Session s;
-    Check(s.Open(s_hub.game / "game"), "a game opens");
-    Check(setrlimit(RLIMIT_FSIZE, &full) == 0, "the limit is set");
-    s.Start();
-    WaitPictures(45);
-    const Bytes held = Read(save);
-    Check(held == old, "a full disk: the old save stays whole");
+    for (const bool compiled : { false, true })
     {
-        std::lock_guard g(s_hub.lock);
-        Check(s_hub.log.find("the save couldn't be written to") != std::string::npos, "and that is said");
+        s_hub.game = root / "Full";
+        fs::remove_all(s_hub.game);
+        const fs::path save = s_hub.game / "saves" / "Full.sav";
+        Write(s_hub.game / "game" / kRetroGameFile, Game());
+        Bytes old(PCE_KEPT_SIZE, 0x55);
+        old[0x10] = 9;
+        Write(save, old);
+        s_hub.log.clear();
+        Session s;
+        s.family = ra_family_get(RA_FAMILY_ABI);
+        Check(s.Open(s_hub.game / "game", compiled ? PCE_TEST_GAME : ""), "a game opens");
+        g_saveFileFailClose = +[](const fs::path&) { return true; };
+        s.Start();
+        WaitPictures(60);
+        Check(Read(save) == old, "a full disk: the old save stays whole");
+        Check(Said("The game's save couldn't be written.") == 1, "and that is said");
+        // room again
+        g_saveFileFailClose = nullptr;
+        s.Stop();
+        const Bytes now = Read(save);
+        Check(now.size() == old.size() && now[0x10] == 10 && now[0x7FF] == 0x55, "with room again it is written after all");
     }
-    setrlimit(RLIMIT_FSIZE, &room); // room again
-    s.Stop();
-    const Bytes now = Read(save);
-    Check(now.size() == old.size() && now[0x10] == 10 && now[0x7FF] == 0x55, "with room again it is written after all");
 }
 
-// Ended in the middle of it, again and again: there is always a whole save, never an older one than before
-void Ended(const fs::path& root)
+// Stopped or ended in the middle of it, again and again. Each time is a process of its own (EndedChild) that ends the way
+// runtime/main.cpp does: as soon as start() is back. The program fills its memory with one number after the other and
+// then rests, as real games do: a save of two halves would show two numbers.
+unsigned Starts(const Bytes& save) { return save.size() > 0x10 ? save[0x10] : 0; }   // (each start counts itself there)
+[[noreturn]] void EndNow(int code)   // (nothing is tidied up: no destructors, no waiting for threads)
 {
-    s_hub.game = root / "Ended";
+#ifdef _WIN32
+    TerminateProcess(GetCurrentProcess(), (UINT)code);
+    std::abort();
+#else
+    if (code == 9) kill(getpid(), SIGKILL);
+    _exit(code);
+#endif
+}
+// --ended <kill|stop|reset> <microseconds> <0|1: with its compiled code>, in the game's folder. Exit code 0: stopped, 9 (or the signal): ended
+int EndedChild(const std::string& how, int after, bool compiled)
+{
+    s_hub.game = fs::current_path();
     const fs::path save = s_hub.game / "saves" / "Ended.sav";
-    Write(s_hub.game / "game" / kRetroGameFile, BusyGame()); // (saves in every picture)
-    Write(save, Bytes(PCE_KEPT_SIZE, 0));
-    int whole = 0, forward = 0, last = 0, alone = 0;
-    constexpr int kTimes = 25;
-    for (int i = 0; i < kTimes; i++)
-    {
-        const pid_t child = fork();
-        if (child == 0)
+    const unsigned before = Starts(Read(save));
+    Environment("RECOMP_RETRO_FAST", "1");
+    Session s;
+    if (!s.Open(s_hub.game / "game", compiled ? PCE_TEST_GAME : "")) EndNow(3);
+    if (compiled && Said("interpreted: ")) EndNow(6);   // (the library isn't used)
+    std::thread([&] {
+        if (!WaitPictures(1)) EndNow(4);
+        // (ended: not before this start is in the save, or a slow PC would never get further)
+        for (int i = 0; how == "kill" && Starts(Read(save)) == before; i++)
         {
-            Environment("RECOMP_RETRO_FAST", "1");
-            Session s;
-            if (!s.Open(s_hub.game / "game")) _exit(1);
-            s.family->start(s.game);
-            _exit(0);
-        }
-        // Waits until this start has reached the save once, then ends it a different moment later each time: while playing, and
-        // now and then in the middle of writing the next save
-        bool ended_alone = false;
-        for (int t = 0; t < 30000; t++)
-        {
-            const Bytes b = Read(save);
-            if (b.size() == PCE_KEPT_SIZE && b[0x10] > last) break;
-            if (waitpid(child, nullptr, WNOHANG) == child) { ended_alone = true; break; }
+            if (i == 300000) EndNow(5);
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
-        alone += ended_alone;
-        std::this_thread::sleep_for(std::chrono::microseconds((i * 7919) % 120000));
-        kill(child, SIGKILL);
-        if (!ended_alone) waitpid(child, nullptr, 0);
-        const Bytes b = Read(save);
-        whole += b.size() == PCE_KEPT_SIZE && b[0x10] == b[0x14]; // (the program writes the second one last in each picture)
-        forward += b.size() > 0x10 && b[0x10] >= last;
-        last = b.size() > 0x10 ? b[0x10] : last;
-    }
-    Check(whole == kTimes && forward == kTimes, "ended while playing and saving: the save is always whole");
-    Check(last == kTimes, "and every start reached it");
-    Check(alone == 0, "no start ended by itself (it couldn't open the game)");
-    std::printf("ended %d times, %d of its starts are in the save, %d ended by themselves\n", kTimes, last, alone);
+        if (how == "kill" && after % 2)   // (every second time in the middle of writing: a few hundred microseconds from when a file changes)
+        {
+            std::error_code ec;
+            // (what is being written lies beside the save under a helper's name; one that an earlier end has left is older than this)
+            std::vector<fs::path> left;
+            const auto writing = [&](bool look) {
+                for (fs::directory_iterator it(save.parent_path(), ec), end; !ec && it != end; it.increment(ec))
+                    if (SaveFile_IsHelper(it->path()) && std::find(left.begin(), left.end(), it->path()) == left.end())
+                    {
+                        if (!look) return true;
+                        left.push_back(it->path());
+                    }
+                return false;
+            };
+            writing(true);
+            const auto t0 = std::chrono::steady_clock::now();
+            while (!writing(false) && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(60)) {}
+            const auto at = std::chrono::steady_clock::now() + std::chrono::microseconds(after / 2 % 400);
+            while (std::chrono::steady_clock::now() < at) {}
+            EndNow(9);
+        }
+        std::this_thread::sleep_for(std::chrono::microseconds(after));
+        if (how == "kill") EndNow(9);
+        if (how == "reset") s.family->reset(s.game);
+        s.family->stop(s.game);
+    }).detach();
+    s.family->start(s.game);
+    EndNow(0);
 }
+int RunEnded(const std::string& how, int after, bool compiled)   // the exit code, 9 for one that was ended, -1: it didn't start
+{
+    const std::string after_text = std::to_string(after), code = compiled ? "1" : "0";
+#ifdef _WIN32
+    std::wstring exe(32768, 0);
+    exe.resize(GetModuleFileNameW(nullptr, exe.data(), (DWORD)exe.size()));
+    std::wstring line = L"\"" + exe + L"\" " + fs::path("--ended " + how + " " + after_text + " " + code).wstring();
+    STARTUPINFOW si = {};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi = {};
+    if (!CreateProcessW(exe.c_str(), line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, s_hub.game.c_str(), &si, &pi)) return -1;
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD exit = 0;
+    GetExitCodeProcess(pi.hProcess, &exit);
+    CloseHandle(pi.hThread), CloseHandle(pi.hProcess);
+    return (int)exit;
+#else
+    const std::string exe = fs::read_symlink("/proc/self/exe").string();
+    const pid_t child = fork();
+    if (child < 0) return -1;
+    if (!child)
+    {
+        if (!chdir(s_hub.game.c_str())) execl(exe.c_str(), exe.c_str(), "--ended", how.c_str(), after_text.c_str(), code.c_str(), nullptr);
+        _exit(127);
+    }
+    int state = 0;
+    if (waitpid(child, &state, 0) != child) return -1;
+    return WIFSIGNALED(state) ? WTERMSIG(state) : WEXITSTATUS(state);
 #endif
+}
+void Ended(const fs::path& root)
+{
+    std::mt19937 random(267);
+    for (const bool compiled : { false, true })
+    {
+        s_hub.game = root / "Ended";
+        fs::remove_all(s_hub.game);
+        const fs::path save = s_hub.game / "saves" / "Ended.sav";
+        Write(s_hub.game / "game" / kRetroGameFile, Game());
+        Write(save, Bytes(PCE_KEPT_SIZE, 0));
+        unsigned last = 0;
+        for (const char* how : { "kill", "stop", "reset" })
+        {
+            const int times = how[0] == 'k' ? 24 : 12;   // (24 stops in all, half of them straight after a reset)
+            int whole = 0, right = 0, ends = 0;
+            for (int i = 0; i < times; i++)
+            {
+                Bytes start = Read(save);
+                start.resize(PCE_KEPT_SIZE);
+                std::fill(start.begin() + 0x100, start.end(), (uint8_t)0);
+                start[0x18] = 2;   // (make_tests.py: save, then rest)
+                Write(save, start);
+                const int code = RunEnded(how, (int)(random() % 60000) * 2 + i % 2, compiled);
+                ends += code == (how[0] == 'k' ? 9 : 0);
+                const Bytes b = Read(save);
+                whole += b.size() == PCE_KEPT_SIZE && std::count(b.begin() + 0x100, b.end(), b[0x100]) == PCE_KEPT_SIZE - 0x100;
+                // every start counts itself in the save, a reset once more if the program still got to run after it
+                const unsigned now = Starts(b);
+                right += now == last + 1 || (how[0] == 'r' && now == last + 2);
+                last = now;
+            }
+            std::printf("%s, %s %d times: %d ended as they should, the save %d times whole and %d times up to date\n",
+                        compiled ? "compiled" : "interpreted", how, times, ends, whole, right);
+            Check(ends == times, "stopped or ended as it should be");
+            Check(whole == times, "stopped or ended while playing and saving: the save is always whole");
+            Check(right == times, "and this start is in it");
+        }
+    }
+}
 
 // Stopped the way the hub does it, at 25 different moments: what the last picture left in the memory is in the file
 void Stopped(const fs::path& root)
@@ -565,12 +650,11 @@ int Play(int argc, char** argv)
 
 int main(int argc, char** argv)
 {
+    if (argc == 5 && !std::strcmp(argv[1], "--ended")) return EndedChild(argv[2], std::atoi(argv[3]), argv[4][0] == '1');
     if (argc > 1) return Play(argc, argv);
     const fs::path root = Folder("");
-#ifndef _WIN32
-    Ended(root); // (before there are threads: it forks)
+    Ended(root);   // (before there are threads: it forks)
     FullDisk(root);
-#endif
     Row();
     Family(root);
     Stopped(root);

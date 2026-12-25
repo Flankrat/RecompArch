@@ -102,6 +102,7 @@ def show():
     vdc(a, 6, 64 + 100)  # the line the split comes at
     vdc(a, 5, 0x00CC)
     a("CLI")
+    a("LDA", "abs", 0x4018), a("CMP", "#", 2), a("BNE", "rel", "main"), a("JMP", "abs", "saver")
     a.label("main")
     a("LDA", "zp", 0)
     a.label("wait")
@@ -120,6 +121,22 @@ def show():
     a("BIT", "abs", 0x4013)  # the family's test makes an INC of it: a game that saves in every picture
     a("LDA", "abs", 0x4010), a("STA", "abs", 0x4014)
     a("JMP", "abs", "main")
+    # a 2 in the save's byte 18: a game that saves and then rests, as real ones do. 4100 to 47FF get one number, a page per picture,
+    # then nothing changes for about a second, then the next number
+    a.label("saver")
+    a("INC", "zp", 0x32), a("STZ", "zp", 0x30), a("LDA", "#", 0x41), a("STA", "zp", 0x31)
+    a.label("page")
+    a("JSR", "abs", "picture"), a("LDA", "zp", 0x32), a("CLY")
+    a.label("fill")
+    a("STA", "(zp)y", 0x30), a("INY"), a("BNE", "rel", "fill")
+    a("INC", "zp", 0x31), a("LDA", "zp", 0x31), a("CMP", "#", 0x48), a("BNE", "rel", "page")
+    a("LDX", "#", 56)
+    a.label("rest")
+    a("JSR", "abs", "picture"), a("DEX"), a("BNE", "rel", "rest"), a("JMP", "abs", "saver")
+    a.label("picture")
+    a("LDA", "zp", 0)
+    a.label("same_picture")
+    a("CMP", "zp", 0), a("BEQ", "rel", "same_picture"), a("RTS")
     a.label("through")
     a("JMP", "(absx)", "table")
     a.label("table")
