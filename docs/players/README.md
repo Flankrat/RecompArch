@@ -13,7 +13,7 @@ For people who want to play, not program. Start at the top if you have never use
 9. [Linux and Android](linux-and-android.md)
 
 **Your console:** [GameCube](consoles/gamecube.md) | [Wii](consoles/wii.md) |
-[Xbox](consoles/xbox.md) | [Xbox 360](consoles/xbox-360.md)
+[Xbox](consoles/xbox.md) | [Xbox 360](consoles/xbox-360.md) | [PlayStation 3](consoles/playstation-3.md)
 
 **New, and still experimental:**
 

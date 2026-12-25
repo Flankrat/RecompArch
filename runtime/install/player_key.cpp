@@ -320,7 +320,11 @@ static bool ReadKeyText(const fs::path& file, KeyBytes& raw, std::string& text)
     if (raw.size() >= 2 && raw[0] == 0xFF && raw[1] == 0xFE)
         for (size_t i = 2; i + 1 < raw.size(); i += 2) text += raw[i + 1] ? '?' : (char)raw[i];
     else
-        text.assign(raw.begin() + (raw.size() >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF ? 3 : 0), raw.end());
+    {
+        // (by address: from two iterators over bytes, Microsoft's library makes a string beside it first, which nobody overwrites)
+        const size_t mark = raw.size() >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF ? 3 : 0;
+        text.assign((const char*)raw.data() + mark, raw.size() - mark);
+    }
     return true;
 }
 

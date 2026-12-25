@@ -13,6 +13,7 @@ const char* kNoDisc = "Installing from a disc image isn't supported on Android y
 const wchar_t* const kInstallImageFilter = L"";
 
 std::string Install_GameId(const std::filesystem::path&) { return {}; }
+std::string Install_GameId(const std::filesystem::path&, std::atomic<uint64_t>*, const std::atomic<bool>*) { return {}; }
 std::string Install_GameTitle(const std::filesystem::path&) { return {}; }
 std::string Install_NeedsKey(const std::filesystem::path&, std::string&, std::string&) { return {}; }
 std::string Install_OpenError(const std::filesystem::path&) { return "this build has no disc reader"; }

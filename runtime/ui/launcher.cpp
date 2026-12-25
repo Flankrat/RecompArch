@@ -90,9 +90,15 @@ bool InstallUI_RunEx(const fs::path& dest, const std::string& discCandidate, con
 namespace
 {
 // Whether this program has a console whose games may need the player's key file: the key prompt, the first start's
-// key-files step and Settings > Program > "Key files..." are drawn only then. One place: a new console with a key (the
-// PSP) adds its AppInfo::kHas* here and its row in consoles.cpp (needsKey, key), and every key screen picks it up.
-constexpr bool kKeyConsoles = AppInfo::kHasWii || AppInfo::kHasXbox360;
+// key-files step and Settings > Program > "Key files..." are drawn only then. A new console with a key says so in its row
+// (consoles.cpp, or its own library's: needsKey, key), and every key screen picks it up.
+bool KeyConsoles()
+{
+    if (AppInfo::kHasWii || AppInfo::kHasXbox360) return true;
+    for (size_t i = 0; i < Consoles_Count(); i++)
+        if (Consoles_At(i).needsKey) return true;
+    return false;
+}
 
 // Test aid for UI screenshots (only with RECOMP_UI_SHOT): presses the keys listed in
 // RECOMP_UI_SHOT_KEYS, comma-separated, starting RECOMP_UI_SHOT_KEYS_DELAY seconds (default 1)
@@ -1850,7 +1856,7 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
         ImGui::TextDisabled("%s", text.c_str());
     }
     // 12. a console key, asked for when a disc needs it (the hub asks from its own window)
-    if constexpr (kKeyConsoles)
+    if (KeyConsoles())
         if (!hub) DrawKeyPrompt(st, play, isoPath);
     // 13. reports about this game
     DrawReports(st, true);
@@ -3030,7 +3036,25 @@ void DrawConsolePage(State& st, const ConsoleInfo& c, bool& toControllers)
         }
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
     ImGui::TextWrapped("%d game%s, %d ready to play. Installs from %s.", games, games == 1 ? "" : "s", ready, c.files);
+    if (!std::strcmp(c.id, "ps3") || !std::strcmp(c.id, "wiiu"))   // (they install more than they can play)
+        ImGui::TextWrapped("Plays homebrew only so far. Your own games can be installed, but don't expect them to run yet.");
     ImGui::PopStyleColor();
+    if (!std::strcmp(c.id, "ps1"))
+    {
+        // (instead of the line below: the row and its text say all of that already)
+        DrawBiosRow(false);
+        DrawBiosNote();
+    }
+    else if (c.noSystemFiles)
+    {
+        // (a console that needs none of the player's system files says so in green, in the form of the key row under it)
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(c.needsKey && PlayerKey_Supported() ? "BIOS and firmware" : "BIOS, firmware and keys");
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.45f, 0.80f, 0.40f, 1));
+        ImGui::TextWrapped("%s", c.noSystemFiles);   // (goes on in the next line where the window is too narrow for it)
+        ImGui::PopStyleColor();
+    }
     if (c.needsKey && PlayerKey_Supported())
     {
         const PlayerKeyInfo& key = PlayerKey_Info(c.key);
@@ -3065,22 +3089,6 @@ void DrawConsolePage(State& st, const ConsoleInfo& c, bool& toControllers)
         // (under it where the window is too narrow for both)
         const float width = ImGui::CalcTextSize("Controllers...").x + ImGui::GetStyle().FramePadding.x * 2 + ImGui::GetStyle().ItemSpacing.x;
         if (ImGui::GetItemRectMax().x + width <= ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x) ImGui::SameLine();
-    }
-    else if (!std::strcmp(c.id, "ps1"))
-    {
-        // (instead of the line below: the row and its text say all of that already)
-        DrawBiosRow(false);
-        DrawBiosNote();
-    }
-    else if (c.noSystemFiles)
-    {
-        // (a console that needs none of the player's system files says so in green, in the place and form of the key row above)
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted("BIOS, firmware and keys");
-        ImGui::SameLine();
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.45f, 0.80f, 0.40f, 1));
-        ImGui::TextWrapped("%s", c.noSystemFiles);   // (goes on in the next line where the window is too narrow for it)
-        ImGui::PopStyleColor();
     }
     if (ImGui::Button("Controllers...")) toControllers = true;
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
@@ -4243,7 +4251,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     // ... with the key files first (step 1, skippable) when some console needs one that isn't in place
     // (KEYS-UI.md); the welcome window follows when it closes. (test aid: RECOMP_UI_KEYS=1 opens it
     // as on the first start, =2 as from Settings > Program > "Key files...")
-    if constexpr (kKeyConsoles)
+    if (KeyConsoles())
     {
         const char* keysTest = getenv("RECOMP_UI_KEYS");
         if (st.welcomeOpen && KeySetup_AnyMissing(KeyFileRows()))
@@ -4555,14 +4563,14 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         if (hub)
         {
             DrawGameFolders(st);
-            if constexpr (kKeyConsoles) DrawKeyFiles(st, play, isoPath);
+            if (KeyConsoles()) DrawKeyFiles(st, play, isoPath);
             DrawWelcome(st, isoPath);
 #ifndef __ANDROID__
             DrawUpdate(st);
 #endif
             DrawSaveManager(st);
             // (in a one-game program these are on its Play tab: DrawHome)
-            if constexpr (kKeyConsoles) DrawKeyPrompt(st, play, isoPath);
+            if (KeyConsoles()) DrawKeyPrompt(st, play, isoPath);
         }
         ImGui::End();
         if (hub)

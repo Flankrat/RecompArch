@@ -23,8 +23,8 @@ struct ConsoleInfo
     PlayerKey key;           // ... and which (only when needsKey)
     const char* covers;      // its folder on art.gametdb.com ("wii"; "": no covers there)
     const char* files;       // the game files it installs from, for the player
-    // for a console that needs no key, BIOS or firmware file of the player's: why not, shown in green on its page
-    // where another console shows its key file's state (nullptr: nothing said)
+    // for a console that needs no BIOS or firmware file of the player's: why not, shown in green on its page (nullptr: nothing
+    // said). One with needsKey too wants the key file for its encrypted games only: its page has both lines
     const char* noSystemFiles = nullptr;
 };
 

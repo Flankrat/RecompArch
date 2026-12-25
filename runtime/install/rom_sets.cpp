@@ -6,11 +6,13 @@
 std::vector<std::string> RomSet_DiscEndings() { return {}; }
 bool RomSet_IsDisc(const std::filesystem::path&) { return false; }
 bool RomSet_ReadDisc(const std::filesystem::path&, RomInfo&, RomSet*, std::string& error) { return error = "this app can't read such discs yet", false; }
-bool RomSet_ReadFolder(const RomConsole&, const std::filesystem::path&, int, uint32_t, const std::string&, RomInfo&, RomSet*, std::string& error)
+bool RomSet_ReadFolder(const RomConsole&, const std::filesystem::path&, int, uint32_t, const std::string&, RomInfo&, RomSet*, std::string& error,
+                       const std::function<bool(const std::filesystem::path&, uint64_t)>&)
 {
     return error = "this app can't install game folders yet", false;
 }
 bool RomSet_Copy(const RomSet&, const std::filesystem::path&, std::string&, std::atomic<uint64_t>*, const std::atomic<bool>*, std::string&) { return false; }
+bool RomSet_ListInstall(const std::filesystem::path&, const std::string&, std::string&, const std::atomic<bool>*, std::string&) { return false; }
 std::string RomSet_MainOf(const std::filesystem::path&) { return {}; }
 bool RomSet_CheckInstall(const std::filesystem::path&, bool&, std::string&) { return false; }
 bool RomSet_FullCheck(const std::filesystem::path&, std::atomic<uint64_t>&, std::atomic<uint64_t>&, const std::atomic<bool>&, std::string&) { return false; }
@@ -22,7 +24,9 @@ bool RomSet_FullCheck(const std::filesystem::path&, std::atomic<uint64_t>&, std:
 #include "releases.h"
 #include "rom_disc.h"
 #include "rom_parts.h"
+#include "room.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstring>
 #include <format>
@@ -377,7 +381,7 @@ bool RomSet_ReadDisc(const fs::path& file, RomInfo& out, RomSet* set, std::strin
 }
 
 bool RomSet_ReadFolder(const RomConsole& console, const fs::path& file, int up, uint32_t crc, const std::string& header, RomInfo& out, RomSet* set,
-                       std::string& error)
+                       std::string& error, const std::function<bool(const fs::path&, uint64_t)>& leaveOut)
 {
     out = {};
     if (set) *set = {};
@@ -408,7 +412,9 @@ bool RomSet_ReadFolder(const RomConsole& console, const fs::path& file, int up, 
         }
         // (what the system itself leaves in folders is no part of the game)
         if (const std::string own = Lower(Utf8(it->path().filename())); own == "thumbs.db" || own == "desktop.ini" || own == ".ds_store") continue;
-        files[Utf8(it->path().lexically_relative(root).generic_u8string())] = { it->path(), it->file_size(ec) };
+        const uint64_t size = it->file_size(ec);
+        if (leaveOut && !ec && leaveOut(it->path(), size)) continue;
+        files[Utf8(it->path().lexically_relative(root).generic_u8string())] = { it->path(), size };
         if (files.size() > kMostFiles) break;
     }
     if (ec || files.size() > kMostFiles)
@@ -436,8 +442,12 @@ bool RomSet_Copy(const RomSet& set, const fs::path& to, std::string& marker, std
     std::string lines = "main " + set.main + "\n";
     const auto line = [&](const std::string& name, uint64_t size, const RomCrc32& crc) { lines += std::format("file {} {} {}\n", size, crc.Text(), name); };
     std::set<std::string> there;
+    // (what a `made` file really has is only known while it is written: a small packed one can become a very large one)
+    const uint64_t most = set.most ? set.most : kInstallMaxBytes;
+    uint64_t written = 0, coming = set.Bytes();   // so far; and what is still to come, by the sizes that are known
     for (const RomSet::File& f : set.files)
     {
+        coming -= f.size;
         // (names come from the player's own drive, but one that the marker can't hold would make the install look damaged)
         for (const fs::path& part : FromUtf8(f.to))
             if (!FileName_IsPlain(Utf8(part)))
@@ -448,10 +458,39 @@ bool RomSet_Copy(const RomSet& set, const fs::path& to, std::string& marker, std
         if (!there.insert(f.to).second) continue;   // (one file that a list names for several tracks)
         const fs::path target = to / FromUtf8(f.to).make_preferred();
         fs::create_directories(target.parent_path(), ec);
-        std::ifstream in(f.from, std::ios::binary);
         std::ofstream out(target, std::ios::binary | std::ios::trunc);
         RomCrc32 crc;
         bool stopped = false;
+        if (f.made)
+        {
+            uint64_t bytes = 0, left = most - std::min(most, written + coming);
+            bool full = false, over = false;
+            const fs::space_info room = fs::space(to, ec);
+            if (!ec && room.capacity && room.capacity != static_cast<std::uintmax_t>(-1))   // (as in room.h: a drive that says how big it is)
+                if (const uint64_t free = room.available - std::min<uint64_t>(room.available, coming); free < left) left = free, full = true;
+            const bool all = set.read(f, [&](const uint8_t* p, size_t n) {
+                if (cancel && *cancel) return stopped = true, false;
+                if (n > left) return over = true, false;
+                left -= n;
+                crc.Add(p, n);
+                out.write((const char*)p, (std::streamsize)n);
+                if (done) *done += n;
+                bytes += n;
+                return (bool)out;
+            }, error);
+            out.close();
+            if (stopped) error = "canceled";
+            else if (over) error = full ? "writing the game's files failed: there isn't enough room on the drive" : "the game's files are damaged: unpacked they have more bytes than a disc holds";
+            else if (!out) error = "writing " + Utf8(target) + " failed (the drive may be out of space)";
+            else if (all)
+            {
+                written += bytes;
+                line(f.to, bytes, crc);
+                continue;
+            }
+            return false;
+        }
+        std::ifstream in(f.from, std::ios::binary);
         const uint64_t size = fs::file_size(f.from, ec);
         const bool all = !ec && in && size == f.size && RomReadPieces(in, size, [&](const uint8_t* p, size_t n) {
             if (cancel && *cancel) return stopped = true, false;
@@ -466,6 +505,7 @@ bool RomSet_Copy(const RomSet& set, const fs::path& to, std::string& marker, std
         else if (!all) error = size == f.size ? "the file " + Utf8(f.from.filename()) + " can't be read" : "the file " + Utf8(f.from.filename()) + " changed while it was being installed";
         else
         {
+            written += f.size;
             line(f.to, f.size, crc);
             continue;
         }
@@ -492,6 +532,33 @@ bool RomSet_Copy(const RomSet& set, const fs::path& to, std::string& marker, std
         std::string list;
         for (const std::string& d : set.discs) list += d + "\n";
         if (!write("disc/discs.txt", list.data(), list.size())) return false;
+    }
+    marker += lines;
+    return true;
+}
+
+bool RomSet_ListInstall(const fs::path& to, const std::string& main, std::string& marker, const std::atomic<bool>* cancel, std::string& error)
+{
+    std::error_code ec;
+    std::map<std::string, std::pair<fs::path, uint64_t>> files;
+    for (fs::recursive_directory_iterator it(to / "folder", ec), end; !ec && it != end; it.increment(ec))
+        if (it->is_regular_file(ec)) files[Utf8(it->path().lexically_relative(to).generic_u8string())] = { it->path(), it->file_size(ec) };
+    if (ec || !files.count(main))
+    {
+        error = "writing the game's files failed: they can't be read back";
+        return false;
+    }
+    std::string lines = "main " + main + "\n";
+    for (const auto& [name, file] : files)
+    {
+        std::ifstream in(file.first, std::ios::binary);
+        RomCrc32 crc;
+        if (!in || !RomReadPieces(in, file.second, [&](const uint8_t* p, size_t n) { return crc.Add(p, n), !(cancel && *cancel); }))
+        {
+            error = cancel && *cancel ? "canceled" : "writing the game's files failed: " + name + " can't be read back";
+            return false;
+        }
+        lines += std::format("file {} {} {}\n", file.second, crc.Text(), name);
     }
     marker += lines;
     return true;

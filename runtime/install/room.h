@@ -14,10 +14,11 @@
 constexpr uint64_t kInstallMaxBytes = 32ull << 30;
 
 // dest: where the files go (it need not exist yet). false with error: too much, or no room.
-inline bool Install_RoomFor(const std::filesystem::path& dest, uint64_t bytes, std::string& error)
+// most: more than any disc of this kind holds
+inline bool Install_RoomFor(const std::filesystem::path& dest, uint64_t bytes, std::string& error, uint64_t most = kInstallMaxBytes)
 {
     const auto gb = [](uint64_t n) { return std::format("{:.1f} GB", (double)n / (double)(1ull << 30)); };
-    if (bytes > kInstallMaxBytes)
+    if (bytes > most)
     {
         error = "the image's file table is damaged: its files add up to " + gb(bytes) + ", more than a disc holds";
         return false;

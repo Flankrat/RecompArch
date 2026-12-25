@@ -9,6 +9,7 @@
 //   --missed: the list of code that wasn't compiled, for the next build. --shot: the last picture. --mono: the first WonderSwan
 #include <cstdint>
 #include "ws_family_game.inc"
+#include "platform/save_file.h"
 #include "retro/retro_family.h"
 #include "retro_mesen/ws_cartridge.h"
 #include "retro_mesen/ws_family.h"
@@ -568,8 +569,8 @@ void Rules(const fs::path& root)
     Check(plain.save == quick.save && plain.seen == quick.seen && plain.heard == quick.heard, "all of it to the round as the interpreter does");
 }
 
-// The disk is full: the old save stays, and the player hears it. On Linux what would be the new save ends in a device that takes
-// nothing; elsewhere the kit is told to fail where a full disk shows.
+// The disk is full: the old save stays, and the player hears it. The writing of saves
+// (platform/save_file.h) is told to fail where a full disk shows.
 void FullDisk(const fs::path& root)
 {
     for (const bool compiled : { false, true })
@@ -584,11 +585,7 @@ void FullDisk(const fs::path& root)
         s_hub.notices.clear();
         Session s;
         Check(s.Open(s_hub.game / "game", compiled ? WS_TEST_LIBRARY : ""), "a game opens");
-#ifdef __linux__
-        fs::create_symlink("/dev/full", s_hub.game / "saves" / "Full.sav.new");   // (opening it removes what a write that was cut off has left)
-#else
-        Environment("RECOMP_RETRO_SAVE_FAULT", "close");
-#endif
+        g_saveFileFailClose = +[](const fs::path&) { return true; };
         s.Start();
         WaitPictures(60);
         Check(Read(save) == old, "a full disk: the old save stays whole");
@@ -597,11 +594,7 @@ void FullDisk(const fs::path& root)
             Check(Has(s_hub.notices, "The game's save couldn't be written."), "and that is said");
         }
         // room again
-#ifdef __linux__
-        fs::remove(s_hub.game / "saves" / "Full.sav.new");
-#else
-        Environment("RECOMP_RETRO_SAVE_FAULT", "");
-#endif
+        g_saveFileFailClose = nullptr;
         s.Stop();
         const Bytes now = Read(save);
         Check(now.size() == old.size() && now[0] == 10 && now[kSave - 1] == 0x55, "with room again it is written after all");
@@ -642,9 +635,20 @@ int EndedChild(const std::string& how, int after, bool compiled)
         if (how == "kill" && after % 2)   // (every second time in the middle of writing: a few hundred microseconds from when a file changes)
         {
             std::error_code ec;
-            const fs::path next = s_hub.game / "saves" / "Ended.sav.new";
+            // (what is being written lies beside the save under a helper's name; one that an earlier end has left is older than this)
+            std::vector<fs::path> left;
+            const auto writing = [&](bool look) {
+                for (fs::directory_iterator it(save.parent_path(), ec), end; !ec && it != end; it.increment(ec))
+                    if (SaveFile_IsHelper(it->path()) && std::find(left.begin(), left.end(), it->path()) == left.end())
+                    {
+                        if (!look) return true;
+                        left.push_back(it->path());
+                    }
+                return false;
+            };
+            writing(true);
             const auto t0 = std::chrono::steady_clock::now();
-            while (!fs::exists(next, ec) && fs::file_size(save, ec) == kSave && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(60)) {}
+            while (!writing(false) && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(60)) {}
             const auto at = std::chrono::steady_clock::now() + std::chrono::microseconds(after / 2 % 400);
             while (std::chrono::steady_clock::now() < at) {}
             EndNow(9);
@@ -708,7 +712,9 @@ void Ended(const fs::path& root)
                 Bytes start = Read(save);
                 start.resize(kSave);
                 std::fill(start.begin() + 0x10, start.end(), (uint8_t)0);
-                start[2] = 1;   // (the save changes in every picture)
+                // 2: a game that saves over eight pictures and then rests, as real ones do. (With 1 all of the save changes in every
+                // picture: Stop has no pause to write that in and keeps the save from before, platform/save_rest.h)
+                start[2] = 2;
                 Write(save, start);
                 const int code = RunEnded(how, (int)(random() % 60000) * 2 + i % 2, compiled);
                 ends += code == (how[0] == 'k' ? 9 : 0);

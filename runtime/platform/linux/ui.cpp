@@ -9,7 +9,7 @@
 #include "../../log.h"
 #include "app_info.h"
 #include "file_picker.h"
-#include "../../install/rom_games.h"
+#include "../../install/install.h"
 
 #include "imgui.h"
 #include "imgui_impl_sdl3.h"
@@ -217,7 +217,7 @@ bool Dialog_PickDiscImage(std::filesystem::path& out)
     // install.cpp kInstallImageFilter)
     static const std::string pattern = [] {
         std::string p = "iso;rvz;wia;wbfs;ciso;gcz;nfs;xiso;xex;xbe";
-        for (const std::string& e : Rom_Endings()) p += ";" + e;
+        for (const std::string& e : Install_Endings()) p += ";" + e;
         return p;
     }();
     static const SDL_DialogFileFilter filters[] =
@@ -240,7 +240,7 @@ bool Dialog_PickZip(std::filesystem::path& out, const std::string& title)
 
 bool Dialog_PickKeyFile(std::filesystem::path& out, const std::string& title)
 {
-    static const SDL_DialogFileFilter filters[] = { { "Key files", "key;bin;txt" }, { "All files", "*" } };
+    static const SDL_DialogFileFilter filters[] = { { "Key files", "key;bin;txt;rif;rap;dkey" }, { "All files", "*" } };
     return PickFile(out, filters, 2, title.c_str(), "Type the key into the launcher instead.");
 }
 

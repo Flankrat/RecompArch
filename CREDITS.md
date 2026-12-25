@@ -248,7 +248,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   `blip-buf/license.txt`).
 
 - **[Cemu](https://github.com/cemu-project/Cemu)** by the Cemu contributors (MPL-2.0): the base of the
-  Wii U support in preparation (not in the program yet). Files taken from it stay under the MPL-2.0; each
+  Wii U support (a library beside the program, `recomparch_wiiu`; its licence: `licenses/Cemu-LICENSE.txt`). Files taken from it stay under the MPL-2.0; each
   says so at its top, with the file it comes from and what was changed (commit cf79c58):
 
   | RecompArch | Cemu (`src/...`) | How |
@@ -266,6 +266,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `runtime/cafe/cemu/util/` | `util/ChunkedHeap`, `VirtualHeap`, `containers` (`IntervalBucketContainer.h`, `LookupTableL3.h`), `helpers` (`ClassWrapper.h`, `ConcurrentQueue.h`, `MemoryPool.h`, `Serializer`, `StateHasher.h`, `StringBuf.h`, `fspinlock.h`), `math` | ported: small helpers of the files above |
   | `runtime/cafe/cafe_shader_cache.cpp`, `runtime/cafe/cemu_names/` | the names in `Cemu/FileCache/FileCache.h`, `Common/precompiled.h`, `config/`, `Cafe/CafeSystem.h` (with three title numbers) | written new: what the ported files expect around them |
   | `runtime/cafe/cafe_pad.cpp`, `cafe_life.cpp` | `Cafe/OS/libs/vpad`, `Cafe/OS/libs/coreinit/coreinit_Misc.cpp` | follows: the layout of what the GamePad reports, what a program is told about itself; written new |
+  | `runtime/cafe/cafe_little_libs.cpp` | `Cafe/OS/libs/dmae/dmae.cpp`, `Cafe/OS/libs/coreinit/coreinit_MCP.cpp` | follows: what copies and the console's settings answer; written new |
   | `runtime/cafe/cafe_files.cpp` | `Cafe/IOSU/fsa/iosu_fsa.cpp`, `Cafe/Filesystem` | follows: the answers a game gets, the most files open at once, the free space it is told; written new |
   | `runtime/cafe/cafe_loader.cpp`, `cafe_start.cpp` | `Cafe/OS/RPL/rpl.cpp` (the names of its functions), `Cafe/HW/MMU/MMU.cpp`, `coreinit.cpp` | follows: the console's memory areas, the order in which coreinit gets ready; written new |
 
@@ -403,7 +404,7 @@ Their licence ships in the app's `licenses/` folder (`androidx-material-kotlin-L
 | Toolkit | Used for | Licence |
 |---|---|---|
 | [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) | Xbox 360 core (`cores/x360`): codegen and runtime (kernel, XAM, Xenos GPU, XMA audio, input); derived from [Xenia](https://github.com/xenia-project/xenia) | BSD-3-Clause (its `rexglue` command-line tool: GPL-2.0-or-later); the libraries it bundles keep their own licences (its `licenses/` folder): among them glslang and Vulkan-Headers with Apache-2.0 code, FFmpeg and libmspack (LGPL-2.1) |
-| Azahar (the continuation of the Citra emulator) | Nintendo 3DS family (`runtime/n3ds`, in the source only, not in the program yet): the reference for how the console behaves. Followed so far, in our own code: which part of a game file is the game, how its code is laid out and unpacked, how homebrew is relocated, a thread's first floating-point settings, and what the tables of a game's code modules mean (its `ncch_container.cpp`, `3dsx.cpp`, `thread.cpp`, `cro_helper.cpp`, commit 47578f8), and how a processor core is asked to run and how time is counted (`runtime/n3ds/system/compiled_cpu.cpp`, after its `src/core/arm/fastinterp/fastinterp.cpp` and `handlers/arm_misc.inc`, commit 47578f8); the graphics chip's shader programs compiled ahead (`tools/n3ds/pica_shader.py`, `runtime/n3ds/gpu`) do what its shader interpreter does (`video_core/shader/shader_interpreter.cpp`, quirks included), use its number type and are compared with it (`tools/n3ds_test/pica_shader_check`); the instruction layout is 3dbrew's, as also in nihstro (BSD-3-Clause, by Tony Wasserka, in Azahar's externals) | GPL-3.0-or-later (some files GPL-2.0-or-later) |
+| Azahar (the continuation of the Citra emulator) | Nintendo 3DS family (`runtime/n3ds`; the library itself isn't in the program yet): the console's system, graphics and sound in the family's library are parts of Azahar, commit 47578f8, changed for RecompArch: https://github.com/Flankrat/recomparch-azahar (its README.md says what was changed; the libraries in it and their licences: `externals/EXTERNALS.md`, and below under "In the Nintendo 3DS family's library"). Also the reference for how the console behaves. Followed in our own code: which part of a game file is the game, how its code is laid out and unpacked, how homebrew is relocated, a thread's first floating-point settings, and what the tables of a game's code modules mean (its `ncch_container.cpp`, `3dsx.cpp`, `thread.cpp`, `cro_helper.cpp`, commit 47578f8), and how a processor core is asked to run and how time is counted (`runtime/n3ds/system/compiled_cpu.cpp`, after its `src/core/arm/fastinterp/fastinterp.cpp` and `handlers/arm_misc.inc`, commit 47578f8); the graphics chip's shader programs compiled ahead (`tools/n3ds/pica_shader.py`, `runtime/n3ds/gpu`) do what its shader interpreter does (`video_core/shader/shader_interpreter.cpp`, quirks included), use its number type and are compared with it (`tools/n3ds_test/pica_shader_check`); the instruction layout is 3dbrew's, as also in nihstro (BSD-3-Clause, by Tony Wasserka, in Azahar's externals) | GPL-3.0-or-later (some files GPL-2.0-or-later) |
 | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) | original Xbox core (`cores/xbox`): x86-to-C pipeline and runtime (kernel, the graphics chip's command reader and rasteriser, input), only the files `cores/xbox/toolkit-files.txt` lists | MIT; its APU library comes from [xemu](https://github.com/xemu-project/xemu), LGPL-2.1-or-later, and holds, as xemu does, David Bryant's decoder from [ADPCM-XQ](https://github.com/dbry/adpcm-xq) (BSD-3-Clause, `licenses/xboxrecomp-ADPCM-XQ.txt`) and the state variable filter by Steve Harris and andy@vellocet from the [SWH plugins](https://github.com/swh/ladspa) (GPL) |
 | [nxdk](https://github.com/XboxDev/nxdk), its `lib/xboxkrnl/xboxkrnl.exe.def` by Stefan Schmidt | the original Xbox kernel's functions by number and name (`cores/xbox/toolkit/tools/xbe_parser/kernel_exports.py`, written from it at commit `112f0f4a5207`), and with their kinds and argument sizes (`cores/xbox/kernel/xk_numbers.c`, the same commit) | CC0-1.0 |
 | [Beetle PSX](https://github.com/libretro/beetle-psx-libretro) by the libretro team, a continuation of [Mednafen](https://mednafen.github.io)'s PlayStation module by the Mednafen Team | PlayStation core: processor, picture, sound, disc drive, controllers. Fetched at a fixed commit with our patches (`tools/ps1/fetch_core.py`, which lists what is left out); 30 files that had lost their copyright notice get it back from Mednafen 1.32.1 and five of PGXP's from its author's other files; 13 files that were split off from Mednafen's get the notice of the file they come from; twelve files whose authors give no licence sentence are not used, with small files of our own in their place | GPL-2.0-or-later; its disc code has parts by Carsten Gnoerlich (from dvdisaster) and Andreas Mueller (GPL-2.0-or-later); PGXP by iCatButler (GPL-2.0-or-later); its helpers (`libretro-common`) MIT. Both texts lie next to the program: `licenses/Beetle-PSX-COPYING.txt`, `licenses/libretro-common-LICENSE.txt` |
@@ -583,7 +584,7 @@ routine (Copyright (c) 2005, GPL-2.0-or-later, used under GPL-3.0-or-later; comp
 [Moira](https://github.com/dirkwhoffmann/Moira) 990e3d57, `Tests/ThirdParty/UAE/src/newcpu_common.cpp`). The count of legal opcodes was
 compared with [Musashi](https://github.com/kstenerud/Musashi) by Karl Stenerud (MIT). The tests and Musashi aren't part of the repository.
 
-### PlayStation Vita (first stages: simple homebrew runs in our tests; not in the program yet)
+### PlayStation Vita (in development, not in the program yet, `runtime/vita/`, `tools/vita/`: homebrew runs)
 
 - **[Vita3K](https://github.com/Vita3K/Vita3K)** by the Vita3K team (GPL-2.0-or-later, used here under
   GPL-3.0-or-later): the reference for the PlayStation Vita. Ported files keep its header.
@@ -607,6 +608,12 @@ compared with [Musashi](https://github.com/kstenerud/Musashi) by Karl Stenerud (
   Vita's program files (`src/self.h`, `src/sce-elf-defs.h`), read as documentation; no code from it is used.
 - [VitaSDK's headers](https://github.com/vitasdk/vita-headers) by the VitaSDK contributors (MIT): names, numbers and structures of the
   system functions in `runtime/vita/kernel/`, read as documentation; nothing is copied from them.
+- [vita2d](https://github.com/xerpi/libvita2d) by Sergi Granell (MIT, `data/licenses/vita2d-MIT.txt`): our own versions of its small shaders,
+  written from their sources (`libvita2d/shader/*.cg`, commits a4707de, 3635d60, 3927e29), in `runtime/vita/gpu/known_shaders.glsl` (compiled:
+  `known_shaders.inc`); and how it counts a texture's line, in `runtime/vita/gpu/vita_card.cpp` (`vita2d_texture.c`, the fact only).
+- [SDL](https://github.com/libsdl-org/SDL) by Sam Lantinga and contributors (zlib, `data/licenses/SDL-zlib.txt`): the same for the shaders of
+  its Vita renderer (`src/render/vitagxm/shader_src/*.cg`, SDL2 at e6b2d02, changed: known_shaders.glsl says how); and that a priority of 0 for a new
+  thread means its maker's, in `runtime/vita/kernel/` (`src/thread/vita/SDL_systhread.c`, the fact only).
 - [PPSSPP](https://github.com/hrydgard/ppsspp) (GPL-2.0-or-later): one behaviour, that clearing an event flag keeps the bits it is given
   (`Core/HLE/sceKernelEventFlag.cpp`, commit 161d8cf; the PSP's, taken over for the Vita). No code.
 
@@ -687,7 +694,7 @@ The hub plays NES games through `runtime/retro_mesen/nes_family.cpp` (RecompArch
 blip_buf's (`blip_buf-LICENSE.txt`, LGPL-2.1: the same library and text as melonDS's `blip-buf/license.txt`) and magic_enum's notice
 (`magic_enum-LICENSE.txt`, kept in `data/licenses/`). miniz is public domain and needs none.
 
-### The WonderSwan as a whole (in development, `runtime/retro_mesen/`)
+### The WonderSwan as a whole (`runtime/retro_mesen/`)
 
 The WonderSwan and WonderSwan Color (`ws_machine.h`) run on the picture chip, sound chip, timers, memory copies, serial line, EEPROMs,
 cartridge chips and clock chip of [MesenCE](https://github.com/nesdev-org/MesenCE) (b21adf2, GPL-3.0-or-later, Copyright (C) 2014-2026
@@ -699,6 +706,32 @@ The processor starts with MesenCE's power-on register values; the ports are set 
 [WSdev wiki](https://ws.nesdev.org/wiki/) (what a cartridge's last bytes mean, how the ports are left). MesenCE's `Core/WS/WsConsole.cpp`
 (it holds the grey palette the start-up program leaves) is never downloaded; facts about the start state were looked up in it. Its
 start-up programs are never downloaded or used.
+
+The hub plays WonderSwan games through `runtime/retro_mesen/ws_family.cpp` (RecompArch's own, on the family kit of `runtime/retro/`), which
+is built with the above into a library beside the program (`recomparch_ws`, `cmake/ws.cmake`). `licenses/MesenCE-WonderSwan.txt` in a
+package says whose files it is made of and where their source is; MesenCE's licence and magic_enum's notice lie beside it. The library of
+a player's own game holds nothing of MesenCE's console: RecompArch's V30MZ (below) and that game's code.
+
+### The TurboGrafx-16 / PC Engine as a whole (in development, not in the program yet, `runtime/retro_mesen/pce_*`, `runtime/huc6280/`, `tools/huc6280/`, `tools/pce/`)
+
+The TurboGrafx-16 and the SuperGrafx (`pce_machine.h`; games on cards, no CD unit) run on the picture chips, sound chip, timer and
+memory map of [MesenCE](https://github.com/nesdev-org/MesenCE) (b21adf2, GPL-3.0-or-later, Copyright (C) 2014-2026 Sour, 2026
+contributors): the build downloads the files listed in `cmake/pce.cmake`, unchanged, each checked against its SHA-256. With them come
+blip_buf (Shay Green, LGPL-2.1-or-later), miniz (public domain, unlicense.org) and magic_enum (MIT, Daniil Goncharov).
+
+The HuC6280 processor is written for RecompArch from one description (`tools/huc6280/semantics.py`) that makes both the interpreter and
+the recompiled code. What each instruction does and in which cycle follows MesenCE's `Core/PCE/PceCpu.cpp` and `PceCpu.Instructions.cpp`,
+and `pce_machine.cpp` follows its `PceConsole.cpp`, `PceControlManager.cpp`, `Input/` and `PceDefaultVideoFilter.h`; `pce_rest.h` gives
+MesenCE's names to parts written for RecompArch. The CD unit, MesenCE's processor and anything that reads a console's system program
+are never downloaded, and none is needed. The family (`pce_family.cpp`) is RecompArch's own, a library beside the program. In
+`licenses/` are the same texts as for the NES.
+
+Compared with, never copied: MesenCE's whole console, instruction by instruction and picture by picture, and the instruction tests of
+[SingleStepTests/huc6280](https://github.com/SingleStepTests/huc6280) (MIT). The test cards were written for RecompArch. Free programs
+that were played while it was made: the examples of [HuDK](https://github.com/BlockoS/HuDK) (MooZ, MIT) and of
+[HuCC](https://github.com/pce-devel/huc) (John Brandwood, Boost 1.0), the
+[240p Test Suite](https://github.com/ArtemioUrbina/240pTestSuite) (Artemio Urbina, GPL-2.0-or-later) and the samples of
+[P.C.Engine](https://github.com/yhzmr442/P.C.Engine) (yhzmr442, GPL-3.0). None of them is in this repository or in a package.
 
 ### Sega Genesis / Mega Drive (in development, `runtime/retro_sega/`, `tools/genesis/`, `tools/sega_test/`)
 
@@ -732,12 +765,12 @@ What SHA, SHX, SHY and TAS store when the console has just stopped the processor
 GPL-3.0-or-later); so was its other way with an NMI at a branch, a build switch for comparisons with it. Checked with
 [SingleStepTests/65x02](https://github.com/SingleStepTests/65x02) (MIT), which isn't part of the repository.
 
-### NEC V30MZ (in development, `tools/v30mz/`, `runtime/v30mz/`)
+### NEC V30MZ (`tools/v30mz/`, `runtime/v30mz/`)
 
 The WonderSwan's processor follows [MesenCE](https://github.com/nesdev-org/MesenCE) (Copyright (C) 2014-2026 Sour, 2026
 contributors, GPL-3.0-or-later), commit b21adf2: `Core/WS/WsCpu.cpp` for what each instruction does, the flags the manual
 leaves open, the order of accesses and the clocks, `Core/WS/WsCpuPrefetch.cpp` for the bytes fetched ahead. It is written
-anew as a description that both an interpreter and a recompiler are made from. Nothing in a release uses it yet. It is
+anew as a description that both an interpreter and a recompiler are made from. It is
 compared with MesenCE, and with [SingleStepTests/v20](https://github.com/SingleStepTests/v20) (MIT), outside the repository.
 
 ### NEC V810 (in development, `tools/v810/`, `runtime/v810/`)
@@ -824,14 +857,23 @@ documentation.
   [Noto Sans CJK JP](https://github.com/notofonts/noto-cjk) (SIL Open Font License 1.1): the letters of the font Dreamcast
   programs get, drawn as small bitmaps by tools/dreamcast/font.py (`runtime/dreamcast/dc_font_*.inc`, licences in
   `dc_font_LICENSE.txt`). Nothing of a console's own font is in it.
+- In the Nintendo 3DS family's library, by way of Azahar (https://github.com/Flankrat/recomparch-azahar, `externals/EXTERNALS.md` has each
+  one's commit): Boost (BSL-1.0), dds-ktx (BSD-2-Clause), ENet (MIT), FAAD2 (GPL-2.0-or-later), {fmt} (MIT), glslang (BSD-3-Clause, MIT,
+  Apache-2.0, GPL-3.0 with the Bison exception), JSON for Modern C++ (MIT), LodePNG (Zlib), microprofile (public domain), microtar (MIT),
+  nihstro (BSD-3-Clause), oaknut (MIT), robin-map (MIT), sirit (BSD-3-Clause), SoundTouch (LGPL-2.1-or-later), SPIRV-Headers (MIT),
+  SPIRV-Tools (Apache-2.0), Teakra (MIT), Vulkan Memory Allocator (MIT), Vulkan-Headers (Apache-2.0 or MIT), Xbyak (BSD-3-Clause), xxHash
+  (BSD-2-Clause) and Zstandard (BSD-3-Clause). Code from FAAD2 is copyright (c) Nero AG, www.nero.com
 - [GNU Unifont](https://unifoundry.com/unifont/) by Roman Czyborra, Paul Hardy and its contributors (glyphs under the SIL Open Font
   License 1.1, or the GNU GPL 2 or later with the font embedding exception, its `COPYING`; the Japanese glyphs of `izmg16-plane00.hex`
   come from the public-domain Izumi font, its `font/plane00/README`, and Unifont distributes them under the same dual licence): the letters
-  of the Nintendo 3DS shared font that tools/n3ds/system_font.py makes (cbf_std.bcfnt in the font archives
-  runtime/n3ds/system/system_archives.cpp hands to the system). Unifont 18.0.02 (`unifont-18.0.02.hex.gz` from unifoundry.com, sha256
-  d3ce17bd594725ae99c2b15b964852d3c697f041c24cb977ea263dbef8363b7c) is given to that tool by hand; the build does not fetch it yet, and none
-  of it is in this repository.
-  A package that carries the made archives carries Unifont's `OFL-1.1.txt` and `COPYING` beside them. The font's file format comes from
+  of the four Nintendo 3DS shared fonts that tools/n3ds/system_font.py makes (cbf_std, cbf_zh-Hans-CN, cbf_ko-Hang-KR and
+  cbf_zh-Hant-TW in the font archives runtime/n3ds/system/system_archives.cpp hands to the system). The console's symbols in
+  them are RecompArch's own (tools/n3ds/console_symbols.py, GPL-3.0-or-later; what each code point means: 3dbrew's "System
+  Font" page). The made fonts mix both, so they are under the GNU GPL 3 or later, by Unifont's "GPL 2 or later" choice. Unifont 18.0.02 (`unifont-18.0.02.hex.gz` from unifoundry.com, sha256
+  d3ce17bd594725ae99c2b15b964852d3c697f041c24cb977ea263dbef8363b7c) and its source
+  archive are fetched from there by cmake/n3ds.cmake; none of it is in this repository.
+  A package that carries the made archives carries Unifont's `COPYING` and `OFL-1.1.txt` beside them, and says that their
+  source is these two tools and the Unifont file named above. The font's file format comes from
   public documentation (3dbrew's RomFS page, libctru's font.h) and from what Azahar's code expects of it (`apt.cpp` LoadSharedFont,
   `apt/bcfnt/bcfnt.cpp`, `hle/romfs.cpp`, commit 47578f8; no code taken, no font file of Azahar's opened); nothing of a console's own font is in it.
 - Marcus Comstedt's [Dreamcast programming pages](https://mc.pp.se/dc/): facts about the start of a program, the

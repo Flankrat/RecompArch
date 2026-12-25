@@ -340,6 +340,8 @@ jobs:
 
       - name: recomparch_rom_test
         run: out/recomparch_rom_test
+      - name: recomparch_locked_test
+        run: out/recomparch_locked_test
 
       - name: recomparch_v810_test
         run: out/recomparch_v810_test
@@ -389,6 +391,8 @@ jobs:
         run: out/recomparch_v30mz_test
       - name: recomparch_ws_machine_test
         run: out/recomparch_ws_machine_test
+      - name: recomparch_ws_family_test
+        run: out/recomparch_ws_family_test
 
       - name: recomparch_family_test
         run: out/recomparch_family_test

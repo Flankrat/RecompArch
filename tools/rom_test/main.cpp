@@ -4,6 +4,8 @@
 // installing, finding the installed games again, folders of their own, and the check of an install.
 #include "game.h"
 #include "install/install.h"
+#include "install/locked_games.h"
+#include "install/player_key.h"
 #include "install/library_consoles.h"
 #include "install/game_file.h"
 #include "install/local_games.h"
@@ -532,6 +534,46 @@ int main()
             CHECK(!Rom_Copy(large, hub / "copy.bin", "NDS00000000", nullptr, nullptr, error) && error.find("changed") != std::string::npos);
             std::atomic<bool> stop{ true };
             CHECK(!Rom_Copy(large, hub / "copy.bin", want, nullptr, &stop, error) && error == "canceled");
+            // read through once: asked again it answers without reading (nothing is counted), and a changed file is read again
+            std::atomic<uint64_t> read{ 0 };
+            CHECK(Rom_Read(large, ds, error, nullptr, nullptr, &read) && ds.id == want && read == 0);
+            std::fstream(large, std::ios::binary | std::ios::in | std::ios::out).seekp(65 << 20).put(1);
+            fs::last_write_time(large, fs::last_write_time(large) + std::chrono::seconds(5));
+            CHECK(!Rom_Read(large, ds, error, nullptr, nullptr, &read, &stop) && error == "canceled" && ds.id.empty());
+            read = 0;
+            CHECK(Install_GameId(large, &read, &stop).empty() && read < whole.size());
+            read = 0;
+            CHECK(Install_GameId(large, &read, nullptr) != want && read == whole.size());
+            read = 0;
+            CHECK(Rom_Read(large, ds, error, nullptr, nullptr, &read) && ds.id != want && read == 0);
+            // changed behind its date's back: not installed under the old ID, and the next try reads it again
+            const auto kept2 = fs::last_write_time(large);
+            const std::string before = ds.id;
+            std::fstream(large, std::ios::binary | std::ios::in | std::ios::out).seekp((65 << 20) + 1).put(9);
+            fs::last_write_time(large, kept2);
+            CHECK(Install_GameId(large) == before && !Rom_Copy(large, hub / "copy.bin", before, nullptr, nullptr, error) && error.find("changed") != std::string::npos);
+            CHECK(!Install_GameId(large).empty() && Install_GameId(large) != before);
+            // "Check all game files" reads the file even where the quick look knows it already (the byte changed above, with the old time)
+            fs::last_write_time(to2 / kRetroGameFile, time + std::chrono::seconds(5));
+            VerifyProgress verify;
+            CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Ok && Install_FullCheck(to2, verify, problem2) == DataStatus::Corrupt);
+            CHECK(verify.done == whole.size() && verify.total == whole.size());
+            // and from then on the quick look doesn't take it for the right one any more, after a restart neither: the marker, which
+            // knew this size with the time of the install, has forgotten it
+            CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Corrupt);
+            fs::last_write_time(to2 / kRetroGameFile, time);
+            CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Corrupt);
+            std::string marker2, line2;
+            for (std::ifstream m(to2 / kReleaseMarker, std::ios::binary); std::getline(m, line2);) marker2 += line2 + "|";
+            CHECK(Install_QuickCheck(to2, problem2) == DataStatus::Corrupt && marker2.rfind(std::string(want) + "|console ", 0) == 0 &&
+                  marker2.find("checked") == std::string::npos);
+            // (a file whose time changed: read once, with the bar and Cancel)
+            fs::last_write_time(to2 / kRetroGameFile, time + std::chrono::seconds(9));
+            VerifyProgress once;
+            CHECK(Install_FullCheck(to2, once, problem2) == DataStatus::Corrupt && once.done == whole.size());
+            VerifyProgress halted;
+            halted.cancel = true;
+            CHECK(Install_FullCheck(to2, halted, problem2) == DataStatus::Ok && halted.done == 0);
             // the real limit, and another console's, said as such (and nothing of the file is read)
             fs::resize_file(large, (512ull << 20) + 1, ec);
             CHECK(!ec && !Rom_Read(large, ds, error) && error == "this file has 513 MB, and no Nintendo DS game is larger than 512 MB");
@@ -639,6 +681,7 @@ int main()
     // ---- a console that can't be played yet is named (Rom_Unsupported), from made-up files with nothing but the marks. Each one
     // is then tried with a mistake in its mark, and must not be given a console any more
     {
+        ShowUnfinished(false);   // (as a player has it: with the switch, the console's own row takes its files)
         const fs::path files = hub / "files" / "unsupported";
         fs::create_directories(files);
         using Bytes = std::vector<uint8_t>;
@@ -678,8 +721,6 @@ int main()
             { "a.ws", "WonderSwan", marked(0x10000, 0xFFF0, "\xEA"), 0xFFF0 },
             { "a.wsc", "WonderSwan", marked(0x20000, 0x1FFF0, "\xEA"), 0x1FFF0 },
             { "psp.iso", "PSP", marked(17 * 2048, 16 * 2048, psp), 16 * 2048 + 8 },
-            { "ps3.iso", "PlayStation 3", marked(17 * 2048, 2048, "PlayStation3"), 2048 + 11 },
-            { "wiiu.iso", "Wii U", marked(0x200, 0, "WUP-P-ZZZZ"), 0 },
             { "saturn.iso", "Sega Saturn", marked(0x200, 0, "SEGA SEGASATURN "), 8 },
             { "saturn.bin", "Sega Saturn", marked(0x200, 16, "SEGA SEGASATURN "), 24 },
             { "dc.bin", "Dreamcast", marked(0x200, 16, "SEGA SEGAKATANA "), 24 },
@@ -699,7 +740,9 @@ int main()
             if (!wrong.empty()) printf("%s with a mistake: \"%s\"\n", k.file, wrong.c_str());
             CHECK(wrong.empty());
         }
-        for (const char* name : { "a.wud", "a.wux", "a.wua" }) CHECK(console(Put(files / name, Bytes(16))) == "Wii U" && console(Put(files / name, {})).empty());
+        // (the PlayStation 3 and the Wii U are shown: their own rows say what can be taken, and nothing says that they can't be played)
+        for (const char* name : { "a.wud", "a.wux", "a.wua" }) CHECK(console(Put(files / name, Bytes(16))).empty());
+        CHECK(console(Put(files / "ps3.iso", marked(17 * 2048, 2048, "PlayStation3"))).empty() && console(Put(files / "wiiu.iso", marked(0x200, 0, "WUP-P-ZZZZ"))).empty());
         // a cartridge without a mark: by its size, with or without 512 bytes in front
         CHECK(console(Put(files / "a.pce", Bytes(0x2000))) == "TurboGrafx-16" && console(Put(files / "a.pce", Bytes(0x4200))) == "TurboGrafx-16");
         CHECK(console(Put(files / "a.pce", Bytes(0x2001))).empty() && console(Put(files / "a.pce", Bytes(0x200))).empty());
@@ -726,6 +769,7 @@ int main()
         CHECK(console(Put(files / "Own Game.bin", GenesisFile("OWN GAME", "GM 00000000-00"))).empty());
         CHECK(console(Put(files / "Own Game.gb", GameFile("OWN", false, 1))).empty());
         fs::remove_all(files);
+        ShowUnfinished(true);
     }
 
     // ---- a Wii disc without the player's key: told from a damaged file, with the ID and name from its header, which
@@ -775,6 +819,168 @@ int main()
         CHECK(Install_NeedsKey(Put(files / "Cube.iso", disc), id, name).empty() && !GameFile_WiiHeader(files / "Cube.iso", h));
         PlayerKey_SetFolder({});
     }
+
+    // ---- files that no console takes, but one says which to take instead: only while it is shown
+    {
+        const fs::path disc = Put(hub / "files" / "Own Homebrew.CDI", std::vector<uint8_t>(0x4000)), bin = Put(hub / "files" / "Own Homebrew.bin", std::vector<uint8_t>(0x4000, 9));
+        CHECK(!Rom_IsFile(disc) && !Rom_IsFile(bin));
+        const std::string why = Install_OpenError(disc), why2 = Install_OpenError(bin);
+        CHECK(!why.empty() && (why.find(".elf") != std::string::npos) == Shown("dc"));
+        CHECK(!why2.empty() && (why2.find(".elf") != std::string::npos) == Shown("dc"));
+        CHECK(Install_OpenError(Put(hub / "files" / "Own Homebrew.iso", std::vector<uint8_t>(0x4000))).find(".elf") == std::string::npos);
+#ifdef _WIN32
+        _putenv_s("RECOMP_UNFINISHED_CONSOLES", "");
+#else
+        unsetenv("RECOMP_UNFINISHED_CONSOLES");
+#endif
+        CHECK((Install_OpenError(disc).find(".elf") != std::string::npos) == Shown("dc"));
+#ifdef _WIN32
+        _putenv_s("RECOMP_UNFINISHED_CONSOLES", "1");
+#else
+        setenv("RECOMP_UNFINISHED_CONSOLES", "1", 1);
+#endif
+    }
+
+    // ---- a Dreamcast program: an ELF file for the SH processor with the lower byte first, that starts where a disc's program does
+    if (Shown("dc"))
+    {
+        std::vector<uint8_t> elf(0x200);
+        const uint8_t head[52] = { 0x7F, 'E', 'L', 'F', 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 42, 0, 1, 0, 0, 0, 0, 0, 1, 0x8C, 52 };
+        std::memcpy(elf.data(), head, sizeof head);
+        RomInfo dc;
+        const fs::path game = Put(hub / "files" / "Own Program (World).elf", elf);
+        CHECK(Rom_IsFile(game) && Rom_Read(game, dc, error) && dc.title == "Own Program" && !std::strcmp(dc.console->console, "dc"));
+        CHECK(!std::strcmp(dc.console->core, "core_dc") && dc.id.size() == 10 && dc.id.compare(0, 2, "DC") == 0 && Rom_IsId(dc.id));
+        const struct { size_t at; uint8_t is; } others[] = { { 5, 2 }, { 4, 2 }, { 18, 8 }, { 26, 2 }, { 16, 3 } };    // the Saturn's byte order,
+        for (const auto& o : others)                                    // 64 bits, a MIPS processor, another start, a library
+        {
+            std::vector<uint8_t> not_it = elf;
+            not_it[o.at] = o.is;
+            CHECK(!Rom_Read(Put(hub / "files" / "Other.elf", not_it), dc, error) || std::strcmp(dc.console->console, "dc"));
+        }
+    }
+
+    // ---- a Wii U program: a big-endian PowerPC ELF file of Nintendo's own kind, whose last section says that it is the program
+    if (Shown("wiiu"))
+    {
+        std::vector<uint8_t> rpx(0x100);
+        std::memcpy(&rpx[0], "\x7F" "ELF\x01\x02\x01\xCA\xFE", 9);
+        rpx[0x10] = 0xFE, rpx[0x11] = 1, rpx[0x13] = 0x14;
+        rpx[0x23] = 0x40, rpx[0x2F] = 0x28, rpx[0x31] = 1;           // one section, listed at 40
+        rpx[0x44] = 0x80, rpx[0x47] = 4, rpx[0x53] = 0x80;           // the file's own facts, at 80
+        rpx[0x80 + 0x37] = 2;                                        // a program
+        RomInfo wiiu;
+        const fs::path game = Put(hub / "files" / "Own Garden (World).rpx", rpx);
+        CHECK(Rom_IsFile(game) && Rom_Read(game, wiiu, error) && wiiu.title == "Own Garden" && !std::strcmp(wiiu.console->console, "wiiu"));
+        CHECK(wiiu.id.size() == 12 && wiiu.id.compare(0, 4, "WIIU") == 0 && RomConsole_OfId(wiiu.id) == wiiu.console);
+        rpx[0x80 + 0x37] = 0;                                        // one of a program's libraries
+        CHECK(!Rom_Read(Put(hub / "files" / "part.rpx", rpx), wiiu, error) && error.find("library of a program") != std::string::npos);
+        CHECK(Install_OpenError(Put(hub / "files" / "part.rpl", rpx)).find("decrypted .rpx") != std::string::npos);
+        CHECK(Install_OpenError(Put(hub / "files" / "Disc.wux", std::vector<uint8_t>(0x1000))).find("decrypted .rpx") != std::string::npos);
+        rpx[0x11] = 0, rpx[0x10] = 0;                                // another console's program
+        CHECK(!Rom_IsFile(Put(hub / "files" / "elf.rpx", rpx)) && !Rom_Read(hub / "files" / "elf.rpx", wiiu, error));
+    }
+
+    // ---- the Nintendo 3DS (where this program has the console): homebrew, a program, a card image; up to 4 GB
+    if (LibraryConsole_Find("n3ds"))
+    {
+        RomInfo n3ds;
+        std::vector<uint8_t> homebrew(0x40), program(0x1000), card(0x6000);
+        std::memcpy(&homebrew[0], "3DSX\x20", 5);
+        std::memcpy(&program[0x100], "NCCH", 4), std::memcpy(&program[0x118], "OWNGAME1", 8);
+        program[0x18D] = 2, program[0x18F] = 4;     // (can be run; not encrypted)
+        std::memcpy(&card[0x100], "NCSD", 4), card[0x120] = 0x20;
+        std::copy(program.begin(), program.end(), card.begin() + 0x4000);
+        const struct { const char* name; const std::vector<uint8_t>& file; } games[] = { { "Own Sky (World).3dsx", homebrew }, { "Own Sky (World).cxi", program },
+                                                                                          { "Own Sky (World).3ds", card }, { "Own Sky (World).cci", card } };
+        for (const auto& g : games)
+        {
+            const fs::path file = Put(hub / "files" / g.name, g.file);
+            CHECK(Rom_IsFile(file) && Rom_Read(file, n3ds, error) && n3ds.title == "Own Sky");
+            CHECK(n3ds.console && !std::strcmp(n3ds.console->console, "n3ds") && n3ds.id.size() == 12 && RomConsole_OfId(n3ds.id) == n3ds.console);
+        }
+        const auto refused = [&](std::vector<uint8_t> file, size_t at, uint8_t is, const char* says) {
+            file[at] = is;
+            return !Rom_Read(Put(hub / "files" / "Own Night.3ds", file), n3ds, error) && error.find(says) != std::string::npos;
+        };
+        CHECK(refused(card, 0x418F, 0, "encrypted") && refused(card, 0x418D, 0, "only data") && refused(card, 0x120, 0x28, "no game in it") && refused(card, 0x121, 0xFF, "no game in it"));
+        CHECK(refused(card, 0x18E, 60, "no game in it") && refused(card, 0x100, 'X', "3DS"));
+        std::memcpy(&card[0x4000 + 0x400], "OWNGAME1", 8);      // (not marked, but it can be read)
+        card[0x418F] = 0;
+        CHECK(Rom_Read(Put(hub / "files" / "Own Night.3ds", card), n3ds, error));
+        CHECK(Install_OpenError(Put(hub / "files" / "Own Night.cia", std::vector<uint8_t>(0x3000))).find(".cci") != std::string::npos);
+        // the largest there is: every size and count takes 4 GB (the file is mostly a hole; Windows would have to fill it, so there it is only looked at)
+        const fs::path most = hub / "files" / "Own Most (World).3ds";
+        Put(most, card);
+        fs::resize_file(most, 4ull << 30, ec);
+        CHECK(!ec && Rom_IsFile(most) && Rom_Look(most, n3ds, error) && n3ds.title == "Own Most");
+#ifndef _WIN32
+        std::atomic<uint64_t> read{ 0 };
+        CHECK(Rom_Read(most, n3ds, error, nullptr, nullptr, &read) && read == 4ull << 30);
+        // installed: a file that was checked isn't read again at every look, the full check reads all of it
+        const fs::path data = hub / "games" / "Own_Most" / "game" / n3ds.id;
+        fs::create_directories(data);
+        fs::rename(most, data / kRetroGameFile, ec);
+        std::ofstream(data / kReleaseMarker, std::ios::binary) << Rom_MarkerText(n3ds) << Rom_CheckedLine(data / kRetroGameFile) << "\n";
+        const auto time = fs::last_write_time(data / kRetroGameFile);
+        std::string what;
+        CHECK(Install_QuickCheck(data, what) == DataStatus::Ok);
+        std::fstream(data / kRetroGameFile, std::ios::binary | std::ios::in | std::ios::out).seekp(3ull << 30).put(1);
+        fs::last_write_time(data / kRetroGameFile, time);
+        CHECK(Install_QuickCheck(data, what) == DataStatus::Ok);
+        VerifyProgress verify;
+        CHECK(Install_FullCheck(data, verify, what) == DataStatus::Corrupt && verify.done == 4ull << 30 && verify.total == 4ull << 30);
+        fs::resize_file(data / kRetroGameFile, (4ull << 30) - 1, ec);
+        CHECK(Install_QuickCheck(data, what) == DataStatus::Corrupt);
+        fs::rename(data / kRetroGameFile, most, ec), fs::remove_all(hub / "games" / "Own_Most", ec);
+#endif
+        fs::resize_file(most, (4ull << 30) + 1, ec);
+        CHECK(!ec && !Rom_Look(most, n3ds, error) && error == "this file has 4097 MB, and no Nintendo 3DS game is larger than 4096 MB");
+        fs::remove(most, ec);
+    }
+
+    // ---- a PlayStation 3 program (where this program has the console): ELF, 64 bits, big end first, an executable for PowerPC
+    if (LibraryConsole_Find("ps3"))
+    {
+        std::vector<uint8_t> elf(0x200);
+        std::memcpy(&elf[0], "\x7F" "ELF\x02\x02\x01", 7);
+        elf[17] = 2, elf[19] = 21;
+        RomInfo ps3;
+        const fs::path game = Put(hub / "files" / "Own Stars (World).elf", elf);
+        CHECK(Rom_IsFile(game) && Rom_Read(game, ps3, error) && ps3.title == "Own Stars");
+        CHECK(ps3.console && !std::strcmp(ps3.console->console, "ps3") && !std::strcmp(ps3.console->core, "core_ps3") && !std::strcmp(ps3.console->library, "recomparch_ps3"));
+        CHECK(ps3.id.size() == 11 && ps3.id.compare(0, 3, "PS3") == 0 && RomConsole_OfId(ps3.id) == ps3.console);
+        const struct { int at; uint8_t value; } others_elf[] = { { 4, 1 }, { 5, 1 }, { 17, 1 }, { 19, 20 }, { 19, 62 }, { 18, 1 }, { 0, 'S' } }; // 32 bits; little end first; a library; other processors
+        for (const auto& o : others_elf)
+        {
+            std::vector<uint8_t> file = elf;
+            file[size_t(o.at)] = o.value;
+            CHECK(!Rom_Read(Put(hub / "files" / "other.elf", file), ps3, error) || std::strcmp(ps3.console->console, "ps3"));
+        }
+        CHECK(!Rom_Read(Put(hub / "files" / "cut.elf", std::vector<uint8_t>(elf.begin(), elf.begin() + 40)), ps3, error));
+        // what can't be played says what it is, whatever it is called
+        std::vector<uint8_t> locked(0x300), wrapped, package(0x300), disc(0x1000);
+        std::memcpy(&locked[0], "SCE\0\0\0\0\x02\0\x1C", 10);
+        wrapped = locked, wrapped[8] = 0x80;
+        std::memcpy(&package[0], "\x7FPKG\x80\0\0\x01", 8), std::memcpy(&disc[0x800], "PlayStation3", 12);
+        const struct { const char* name; const std::vector<uint8_t>& file; const char* says; } forms[] = {
+            { "EBOOT.BIN", locked, "locked PlayStation 3 program" }, { "a.self", wrapped, "wrapping" }, { "b.pkg", package, "package" }, { "c.iso", disc, "PlayStation 3 disc" } };
+        for (const auto& f : forms)
+        {
+            const fs::path file = Put(hub / "files" / f.name, f.file);
+            CHECK(Rom_Instead(file).find(f.says) != std::string::npos);
+            // (with player keys the installer takes these by another step: tools/locked_test)
+            if (PlayerKey_Supported() && std::strcmp(f.name, "b.pkg")) { CHECK(LockedGame_Is(file) && !Rom_IsFile(file)); continue; }
+            CHECK(!Rom_IsFile(file) && Install_GameId(file).empty());
+            CHECK(Install_OpenError(file).find(f.says) != std::string::npos);
+            CHECK(Install_Run(file, hub / "games" / "Ps3" / "game" / "x", progress, error, true) == InstallResult::OpenFailed && error.find(f.says) != std::string::npos);
+        }
+        locked[7] = 3, package[7] = 2;   // (the PS Vita's programs, and packages for the PSP and the Vita)
+        // (another console may say something about their endings)
+        CHECK(Rom_Instead(Put(hub / "files" / "eboot.bin", locked)).find("PlayStation 3") == std::string::npos && Rom_Instead(Put(hub / "files" / "d.pkg", package)).empty());
+        CHECK(Rom_Instead(game).empty() && Rom_Instead(plain).empty() && Rom_Instead(hub / "files" / "none.iso").empty());
+    }
+
 
     // ---- the check, and what a reinstall must not do
     std::string problem;

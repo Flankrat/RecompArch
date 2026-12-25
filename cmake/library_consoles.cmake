@@ -3,7 +3,8 @@
 #
 #   recomp_library_console(<console> <its file in cmake/> <the library's target> <the header with its row>)
 #
-# The file is included here (Windows and Linux only). If it makes no target (its source isn't there, or it is switched off),
+# The file is included here (Windows and Linux only). If there is no such file yet (the console's family isn't merged, only its row)
+# or it makes no target (its source isn't there, or it is switched off),
 # the program is built without that console and never shows it. Else the program's build builds the library too, the
 # console's row goes into the program, and out/library_consoles.txt names the library for the packages (tools/package.ps1,
 # tools/package_linux_hub.sh). What the library needs besides goes to ${RECOMP_OUT_DIR}/console_files/<console>/.
@@ -20,6 +21,10 @@ if(WIN32 OR LINUX)
 endif()
 function(recomp_library_console console file target row)
     if(NOT (WIN32 OR LINUX))
+        return()
+    endif()
+    if(NOT EXISTS ${CMAKE_SOURCE_DIR}/cmake/${file})
+        message(STATUS "${console}: cmake/${file} isn't there, so the program is built without this console")
         return()
     endif()
     include(cmake/${file})
@@ -40,6 +45,15 @@ endfunction()
 
 # ---- the consoles
 recomp_library_console(saturn saturn.cmake recomparch_saturn runtime/saturn/saturn_console.h)
+recomp_library_console(dc dreamcast.cmake recomparch_dreamcast runtime/dreamcast/dc_console.h)
+recomp_library_console(ps2 ps2.cmake recomparch_ps2 runtime/ps2/ps2_console.h)
+recomp_library_console(ws ws.cmake recomparch_ws runtime/retro_mesen/ws_console.h)
+recomp_library_console(pce pce.cmake recomparch_pce runtime/retro_mesen/pce_console.h)
+recomp_library_console(ps3 ps3.cmake recomparch_ps3 runtime/ps3/ps3_console.h)
+recomp_library_console(vita vita.cmake recomparch_vita runtime/vita/vita_console.h)
+recomp_library_console(wiiu cafe.cmake recomparch_wiiu runtime/cafe/wiiu_console.h)
+recomp_library_console(n3ds n3ds.cmake recomparch_n3ds runtime/n3ds/n3ds_console.h)
+recomp_library_console(psp psp.cmake recomparch_psp runtime/psp/psp_console.h)
 
 # (a made-up one, for tests: tools/library_console_test. Never in a package)
 option(RECOMP_MADEUP_CONSOLE "Also build a made-up console, to test consoles whose family is a library" OFF)

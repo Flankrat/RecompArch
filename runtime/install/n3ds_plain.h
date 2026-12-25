@@ -27,6 +27,7 @@
 #include "../n3ds/loader/n3ds_program.h"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <map>
@@ -102,5 +103,7 @@ struct N3dsOpenResult
     std::string message;               // for the window; never holds a value
     std::vector<std::string> missing;  // AskKeyFile: the names the key file lacks, if that is why
 };
+// done (may be null) counts the bytes written; cancel (may be null) stops it (the result says nothing then)
 N3dsOpenResult N3dsPlain_Install(const std::filesystem::path& game, const std::filesystem::path& to,
-                                 const std::vector<std::filesystem::path>& seedDbs);
+                                 const std::vector<std::filesystem::path>& seedDbs, std::atomic<uint64_t>* done = nullptr,
+                                 const std::atomic<bool>* cancel = nullptr);

@@ -20,6 +20,7 @@
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <mutex>
 #include <set>
 #include <sstream>
@@ -353,13 +354,21 @@ static bool IsOneFile(const fs::path& file)
 }
 bool Rom_IsFile(const fs::path& file) { return IsOneFile(file) || RomSet_IsDisc(file); }
 
-static bool ReadRom(const fs::path& file, RomInfo& out, std::string& error, std::vector<uint8_t>* contents, bool wantId, RomSet* set)
+// The CRCs of the large files read through so far, by path: the library, the folder's name and the install each ask for one.
+// (Rom_Copy makes its own from what it copies, so a file changed behind its date's back isn't installed under this one)
+struct KnownCrc { uint64_t size; fs::file_time_type time; std::string crc; };
+static std::mutex s_knownLock;
+static std::map<fs::path, KnownCrc> s_known;
+
+static bool ReadRom(const fs::path& file, RomInfo& out, std::string& error, std::vector<uint8_t>* contents, bool wantId, RomSet* set,
+                    std::atomic<uint64_t>* done = nullptr, const std::atomic<bool>* cancel = nullptr)
 {
     out = {};
     if (contents) contents->clear();
     if (set) *set = {};
     if (!IsOneFile(file) && RomSet_IsDisc(file)) return RomSet_ReadDisc(file, out, set, error);
-    std::error_code ec;
+    std::error_code ec, noTime;
+    const fs::file_time_type time = fs::last_write_time(file, noTime);
     const uint64_t size = fs::file_size(file, ec);
     std::ifstream f(file, std::ios::binary);
     if (ec || !f)
@@ -406,16 +415,32 @@ static bool ReadRom(const fs::path& file, RomInfo& out, std::string& error, std:
         const int up = c->folder ? c->folder(file) : 0;
         if (wantId || up > 0 || (out.title.empty() && header.empty()))
         {
-            RomCrc32 crc;
-            crc.Add(rom.data(), rom.size());
-            if (!RomReadPieces(f, size - rom.size(), [&](const uint8_t* p, size_t n) { return crc.Add(p, n), true; }))
+            const bool large = size > rom.size() && !noTime;
+            std::string text;
+            if (std::lock_guard lock(s_knownLock); large)
+                if (const auto k = s_known.find(file); k != s_known.end() && k->second.size == size && k->second.time == time) text = k->second.crc;
+            if (text.empty())
             {
-                out = {};
-                error = "the file can't be read";
-                return false;
+                RomCrc32 crc;
+                crc.Add(rom.data(), rom.size());
+                if (done) *done += rom.size();
+                bool stopped = false;
+                if (!RomReadPieces(f, size - rom.size(), [&](const uint8_t* p, size_t n) {
+                        if (cancel && *cancel) return stopped = true, false;
+                        crc.Add(p, n);
+                        if (done) *done += n;
+                        return true;
+                    }))
+                {
+                    out = {};
+                    error = stopped ? "canceled" : "the file can't be read";
+                    return false;
+                }
+                text = crc.Text();
+                if (std::lock_guard lock(s_knownLock); large) s_known[file] = { size, time, text };
             }
-            if (up > 0) return RomSet_ReadFolder(*c, file, up, ~crc.value, header, out, set, error);
-            out.id = c->idPrefix + crc.Text();
+            if (up > 0) return RomSet_ReadFolder(*c, file, up, (uint32_t)std::strtoul(text.c_str(), nullptr, 16), header, out, set, error);
+            out.id = c->idPrefix + text;
         }
         if (out.title.empty()) out.title = header.empty() ? out.id : header;
         if (contents && size == rom.size()) *contents = std::move(rom);
@@ -573,9 +598,10 @@ bool Rom_ReadInstall(const fs::path& data, RomInfo& out)
     return out.console != nullptr;
 }
 
-bool Rom_Read(const fs::path& file, RomInfo& out, std::string& error, std::vector<uint8_t>* contents, RomSet* set)
+bool Rom_Read(const fs::path& file, RomInfo& out, std::string& error, std::vector<uint8_t>* contents, RomSet* set, std::atomic<uint64_t>* done,
+              const std::atomic<bool>* cancel)
 {
-    return ReadRom(file, out, error, contents, true, set);
+    return ReadRom(file, out, error, contents, true, set, done, cancel);
 }
 bool Rom_Look(const fs::path& file, RomInfo& out, std::string& error) { return ReadRom(file, out, error, nullptr, false, nullptr); }
 
@@ -598,7 +624,13 @@ bool Rom_Copy(const fs::path& from, const fs::path& to, const std::string& id, s
     if (stopped) error = "canceled";
     else if (!out) error = "writing " + Utf8(to) + " failed";
     else if (!all) error = "the file can't be read";
-    else if (id.size() < 8 || crc.Text() != id.substr(id.size() - 8)) error = "the file changed while it was being installed";
+    else if (id.size() < 8 || crc.Text() != id.substr(id.size() - 8))
+    {
+        error = "the file changed while it was being installed";
+        // (it may have its old size and time: the next try reads it again)
+        std::lock_guard lock(s_knownLock);
+        if (const auto k = s_known.find(from); k != s_known.end() && k->second.crc != crc.Text()) s_known.erase(k);
+    }
     else return true;
     return false;
 }

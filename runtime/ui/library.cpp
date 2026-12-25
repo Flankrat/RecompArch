@@ -2,6 +2,7 @@
 // The hub's game folders, scanned in the background (library.h).
 #include "library.h"
 #include "../install/install.h"
+#include "../install/locked_games.h"
 #include "../install/rom_games.h"
 #include "game_art.h"
 #include "../crash_report.h"
@@ -63,10 +64,12 @@ bool IsGameFile(const fs::path& p)
     static const char* const kExts[] = { ".iso", ".rvz", ".wia", ".wbfs", ".ciso", ".gcz", ".nfs", ".xiso", ".gcm" };
     for (const char* e : kExts)
         if (ext == e) return true;
-    if (Rom_IsFile(p)) return true;   // (a small console's game)
+    if (Rom_IsFile(p) || LockedGame_Is(p)) return true;   // (a small console's game, readable or encrypted)
     std::string name = ToUtf8(p.filename());
     std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return (char)std::tolower(c); });
-    return name == "default.xex" || name == "default.xbe";
+    if (name == "default.xex" || name == "default.xbe") return true;
+    // a commercial PlayStation 3 game's program or package: listed, so that the player reads why it can't be played (Rom_Instead)
+    return (name == "eboot.bin" || ext == ".pkg") && !Rom_Instead(p).empty();
 }
 
 // What a file was found to be, by path, with the size and time it had then
@@ -162,9 +165,18 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
                 std::ofstream probe(ProbeFile(), std::ios::binary | std::ios::trunc);
                 probe << key << '\n';
             }
-            e = { size, time, Install_GameId(de.path()), "" };
+            e = { size, time, Install_GameId(de.path(), nullptr, &s_stop), "" };
+            if (s_stop)
+            {
+                // (stopped, perhaps in the middle of this file: nothing is learnt about it)
+                std::error_code stopped;
+                fs::remove(ProbeFile(), stopped);
+                return;
+            }
             if (!e.id.empty()) e.title = Install_GameTitle(de.path());
             else needsKey = Install_NeedsKey(de.path(), e.id, e.title);
+            // (an encrypted game of a console whose files can be named without the key: locked_games.h)
+            if (std::string id, title; needsKey.empty() && LockedGame_Is(de.path())) needsKey = Install_NeedsKey(de.path(), id, title);
             // (tabs and line breaks can't go in the cache's lines)
             std::replace_if(e.title.begin(), e.title.end(), [](char c) { return c == '\t' || c == '\n' || c == '\r'; }, ' ');
             if (!e.id.empty() && needsKey.empty()) GameArt_FromImage(e.id, de.path());   // its banner for the list (GameCube; once)

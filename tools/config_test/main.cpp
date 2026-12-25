@@ -475,15 +475,18 @@ static void UnfinishedConsoles(const char* v)
 
 static void ConsoleTableOnce(bool unfinishedShown)
 {
-    // (the PlayStation 3, the PS Vita, the Nintendo 3DS and the Wii U are unfinished: in the table only with the switch, as in the hub)
     const bool built[] = { AppInfo::kHasGameCube, AppInfo::kHasWii, AppInfo::kHasXbox360, AppInfo::kHasXbox, AppInfo::kHasGameBoy, AppInfo::kHasGameBoy,
                            AppInfo::kHasGba, AppInfo::kHasNes, AppInfo::kHasSnes, AppInfo::kHasGenesis, AppInfo::kHasVirtualBoy, AppInfo::kHasPlayStation,
-                           AppInfo::kHasNds, AppInfo::kHasPlayStation3 && unfinishedShown, AppInfo::kHasVita && unfinishedShown, AppInfo::kHasN3ds && unfinishedShown, AppInfo::kHasWiiU && unfinishedShown };
-    const char* const ids[] = { "gc", "wii", "x360", "xbox", "gb", "gbc", "gba", "nes", "snes", "md", "vb", "ps1", "nds", "ps3", "vita", "n3ds", "wiiu" };
-    const char* const names[] = { "GameCube", "Wii", "Xbox 360", "Xbox", "Game Boy", "Game Boy Color", "Game Boy Advance", "NES", "SNES", "Genesis", "Virtual Boy", "PlayStation", "Nintendo DS", "PlayStation 3", "PS Vita", "Nintendo 3DS", "Wii U" };
+                           AppInfo::kHasNds };
+    const char* const ids[] = { "gc", "wii", "x360", "xbox", "gb", "gbc", "gba", "nes", "snes", "md", "vb", "ps1", "nds" };
+    const char* const names[] = { "GameCube", "Wii", "Xbox 360", "Xbox", "Game Boy", "Game Boy Color", "Game Boy Advance", "NES", "SNES", "Genesis", "Virtual Boy", "PlayStation", "Nintendo DS" };
     size_t want = 0;
+    // a hidden row gives way to the console's library once the hub shows that (consoles.cpp GivesWay): looked at below
+    // (and where the program has no such row, the library is all there is of the console)
+    const auto byLibrary = [&](int i) { const LibraryConsole* l = LibraryConsole_Find(ids[i]); return l && (!l->rom.unfinished || !built[i]); };
     for (int i = 0; i < (int)std::size(ids); i++)
     {
+        if (byLibrary(i)) continue;
         want += built[i];
         const ConsoleInfo* c = Console_Find(ids[i]);
         // only this program's consoles, found by id and by name
@@ -493,15 +496,16 @@ static void ConsoleTableOnce(bool unfinishedShown)
         // a console family's row leads to its settings rows, and the other way round (one family can have two
         // consoles: its rows name the first)
         const std::string first = c && !strcmp(c->id, "gbc") ? "gb" : ids[i];
-        // (the PS Vita's and the Wii U's families have no settings table yet: their rows name the family for later, and the
-        // settings window simply shows no family rows for them; drop a console here when its family gets its table)
-        const bool noTableYet = c && (!strcmp(c->id, "vita") || !strcmp(c->id, "wiiu"));
-        if (c && *c->family && !noTableYet) CHECK(FamilySettings_ForId(c->family) && FamilySettings_ForConsole(first.c_str()) == FamilySettings_ForId(c->family));
+        if (c && *c->family) CHECK(FamilySettings_ForId(c->family) && FamilySettings_ForConsole(first.c_str()) == FamilySettings_ForId(c->family));
     }
     // the consoles whose family is a library beside the program (install/library_consoles.h): from their own rows
     for (size_t i = 0; const LibraryConsole* l = LibraryConsole_At(i); i++)
     {
         const RomConsole& r = l->rom;
+        // (hidden, with a row of its own in the table: that is the one the switch shows, looked at above)
+        bool ownRow = false;
+        for (int k = 0; k < (int)std::size(ids); k++) ownRow |= r.unfinished && built[k] && !strcmp(ids[k], r.console);
+        if (ownRow) continue;
         const bool shown = unfinishedShown || !r.unfinished;
         const ConsoleInfo* c = Console_Find(r.console);
         want += shown;
@@ -527,7 +531,9 @@ static void ConsoleTableOnce(bool unfinishedShown)
     // nothing of the kind (its page shows the key's state instead)
     if (const ConsoleInfo* ds = Console_Find("nds"))
         CHECK(!ds->needsKey && ds->noSystemFiles && std::string(ds->noSystemFiles).find("None needed") == 0 && !*ds->covers);
-    for (size_t i = 0; i < Consoles_Count(); i++) CHECK(!(Consoles_At(i).needsKey && Consoles_At(i).noSystemFiles));
+    // (a library console may have both: no system file, and a key file for its encrypted games, install/locked_games.h)
+    for (size_t i = 0; i < Consoles_Count(); i++)
+        CHECK(!(Consoles_At(i).needsKey && Consoles_At(i).noSystemFiles) || LibraryConsole_Find(Consoles_At(i).id));
 }
 
 static void ConsoleTable()
@@ -1458,7 +1464,7 @@ static void SettingsTable()
     CHECK(held.size() > 150);
     auto names = Setting_Keys;
     std::map<std::string, std::set<std::string>> rowsOf;   // a file's line -> the rows that name it
-    std::set<std::string> ids, consoles = { "gc", "wii", "x360", "xbox", "gb", "gbc", "gba", "nes", "snes", "md", "vb", "ps1", "nds", "ps3", "vita", "n3ds", "wiiu" };
+    std::set<std::string> ids, consoles = { "gc", "wii", "x360", "xbox", "gb", "gbc", "gba", "nes", "snes", "md", "vb", "ps1", "nds" };
     for (size_t i = 0; const LibraryConsole* c = LibraryConsole_At(i); i++) consoles.insert(c->rom.console);
     bool complete = true, real = true, known = true;
     for (const SettingRow& r : Settings_Rows())
