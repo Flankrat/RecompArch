@@ -28,6 +28,7 @@ For people who want to play, not program. Start at the top if you have never use
 * [Nintendo DS](consoles/nintendo-ds.md)
 * [Dreamcast](consoles/dreamcast.md) (homebrew only)
 * [Sega Saturn](consoles/sega-saturn.md)
+* [PlayStation 2](consoles/playstation-2.md)
 * [Nintendo 3DS](consoles/nintendo-3ds.md) (homebrew only)
 * [PSP](consoles/psp.md) (homebrew only)
 * [PlayStation Vita](consoles/ps-vita.md) (homebrew only)
