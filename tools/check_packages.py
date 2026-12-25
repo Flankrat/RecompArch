@@ -293,12 +293,12 @@ def self_test(exe, jobs, say=print):
     # (made up: sixteen times the same instruction, then nothing; and the line in the middle of a larger file)
     bios = b'\1\0\x08\x3c' * 16
     bios += bytes(BIOS_SIZE - len(bios))
-    card = b'\x4c\0\0' * 16 + noise(CARD_SIZE - 48, 'o')
+    card = (b'\x4c\0\0' * 16 + noise(CARD_SIZE, 'o'))[:CARD_SIZE]
     images = check([('test', zipped({'d': card, 'e': bytes(512) + card.translate(TURN), 'a': bios, 'b': noise(BIOS_SIZE, 'm') + b'System ROM Version 1.0 ' + noise(99, 'n'), 'kit.zip': zipped({'c': bios})}))], keys, exe, jobs)[0]
     missed += [f'a BIOS image: {n}' for n in ('a', 'b', 'd', 'e', 'kit.zip!c') if not any(f.startswith('BIOS: ') and f'test!{n} ' in f for f in images)]
     for what in missed:
         say(f'self-test: NOT FOUND: {what}')
-    wrong = check([('test', zipped({'i': noise(3000, 'q'), 'j': bytes(BIOS_SIZE), 'm': b'\x4c\0\0' * 15 + noise(CARD_SIZE - 45, 'p')[:CARD_SIZE - 45], 'k': noise(BIOS_SIZE - 1, 'k')[:BIOS_SIZE],
+    wrong = check([('test', zipped({'i': noise(3000, 'q'), 'j': bytes(BIOS_SIZE), 'm': (b'\x4c\0\0' * 15 + noise(CARD_SIZE, 'p'))[:CARD_SIZE], 'k': noise(BIOS_SIZE - 1, 'k')[:BIOS_SIZE],
                                        'l': noise(BIOS_SIZE, 'l') + b'System ROM Version \0region' + noise(99, 'n'), 'runtime/cpu/ppc_context.h': b'int y;'}))], keys, exe, jobs)[0]
     if wrong:
         say(f'self-test: found in a package without anything: {wrong}')
