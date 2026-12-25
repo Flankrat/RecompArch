@@ -44,11 +44,14 @@ Install the file like any other game, press **Build the game's code**, then **Pl
 
 ## Speed
 
-@@SPEED@@
+Everything that ran in our tests did so at the full 60 pictures a second, on a Windows PC with a Core i7-14700K and a GeForce
+RTX 4070. These are small programs; we don't know yet how a large one does.
 
 ## What we tried
 
-@@TRIED@@
+18 free programs. The games Glitch Blocks, Ball Hunter, MSweep, vitaSnake and Card Quest run, and so do the text tester and most
+of the example programs of VitaSDK, the free toolkit that Vita homebrew is made with. Three don't yet: Trogdor stops at its start,
+and blastbeat and Leftseat need something that RecompArch doesn't have.
 
 If a program doesn't start or something looks wrong, please [send a report](../problems.md) with the program's name and
 where you got it.
