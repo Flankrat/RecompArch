@@ -7,16 +7,21 @@ on made-up ones by make_disc.py.
 
   python -m unittest discover -s tools/tests -p test_dreamcast_family.py -v
 """
+import array
 import contextlib
+import ctypes
 import glob
 import io
 import os
+import random
 import re
 import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+import wave
 
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(TOOLS)
@@ -29,6 +34,7 @@ from dreamcast_test import make_disc    # noqa: E402
 
 CXX = find_cxx()
 FOLDER = os.path.join(TOOLS, 'dreamcast_test')
+SAVER = os.path.join(FOLDER, 'saver.elf')
 GAME, PLAIN = (os.path.join(FOLDER, 'family' + e) for e in ('.elf', '.bin'))
 DISC = os.path.join(FOLDER, 'disc.elf')
 WIN = os.name == 'nt'
@@ -36,7 +42,7 @@ FLAGS = ['-std=c++20', '-O1', '-Wall', '-Wextra', '-Wno-unused-function', '-Wno-
          '-D_CRT_SECURE_NO_WARNINGS', '-I', os.path.join(ROOT, 'runtime')] + ([] if WIN else ['-fPIC', '-fvisibility=hidden'])
 if CXX and 'clang' in os.path.basename(CXX[0]):
     FLAGS += ['-fno-rounding-math', '-fsigned-char']
-A, B, X, Y, START, UP = 0x1000, 0x2000, 0x4000, 0x8000, 0x10, 1
+A, B, X, Y, START, UP, DOWN, LEFT, RIGHT = 0x1000, 0x2000, 0x4000, 0x8000, 0x10, 1, 2, 4, 8
 
 
 def setUpModule():
@@ -121,7 +127,7 @@ class Family(unittest.TestCase):
         text = self.play('compiled', *keys)
         self.assertEqual(self.program_said(text), [
             'RecompArch Dreamcast family test', 'pad 00000000 80808080', 'pad 00000004 80808080', 'saved 00000001',
-            'pad 09FA0010 8080CECE', 'pad 00000000 80800000', 'pad 00000400 80808080', 'hidden B6D41DB9',
+            'pad 09FA0010 8080CECE', 'pad 00000000 80800000', 'pad 00000400 80808080', 'hidden B6D41DB9', 'fmac 33800000',
             'pad 0000000C 80808080', 'saved 00000002', 'bye'])
         self.assertIn('the program has ended', text)
         share = float(re.search(r'compiled ([0-9.]+) %', text)[1])
@@ -157,7 +163,7 @@ class Family(unittest.TestCase):
         with open(file, 'rb') as f:
             data = f.read()
         self.assertEqual((len(data), struct.unpack_from('<3I', data, 100 * 512)), (128 * 1024, (1, 2, 3)))
-        said = self.program_said(self.play('saves test', pad(3, A), pad(6), '--at=8:reset', pad(20, A), pad(30, START)))
+        said = self.program_said(self.play('saves test', pad(3, A), pad(6), '--at=8:reset', pad(100, A), pad(110, START)))     # (the reset waits half a second for the save)
         self.assertEqual([x for x in said if x.startswith('saved')], ['saved 00000002', 'saved 00000003'])
         self.assertEqual(said.count('RecompArch Dreamcast family test'), 2)
         # a file that can't be a memory unit: kept, told, and the game starts with an empty one
@@ -172,6 +178,146 @@ class Family(unittest.TestCase):
         text = self.play('ended', pad(3, A), pad(6), '--at=100:die')
         self.assertIn('the process ends', text)
         self.assertTrue(os.path.exists(os.path.join(self.folder('ended'), 'saves', 'vmu_a1.bin')))
+        # stop and pause return only when what was just written is on the disk: the hub ends the process right then
+        for what in ('stop', 'pause'):
+            text = self.play(what + ' ends', pad(3, A), f'--at=4:{what}-die')
+            self.assertIn('the process ends', text)
+            with open(os.path.join(self.folder(what + ' ends'), 'saves', 'vmu_a1.bin'), 'rb') as f:
+                self.assertEqual(struct.unpack_from('<I', f.read(), 100 * 512)[0], 1)
+
+    def saved(self, folder):
+        """The number in the memory unit's file, which must be a whole save (saver.c); 0 when there is no file yet"""
+        try:
+            with open(os.path.join(self.folder(folder), 'saves', 'vmu_a1.bin'), 'rb') as f:
+                data = f.read()
+        except FileNotFoundError:
+            return 0
+        self.assertEqual(len(data), 128 * 1024)
+        words = struct.unpack_from('<128I', data, 100 * 512)
+        self.assertEqual(words, tuple(range(words[0], words[0] + 128)))
+        return words[0]
+
+    @staticmethod
+    def said_saved(text):
+        """The last save the program was through with, and the one it found at its start"""
+        found = lambda what: [int(x, 16) for x in re.findall(what + r' ([0-9A-F]{8})$', text, re.M)]
+        return (found('program: saved') or found('program: found'))[-1], found('program: found')[0]
+
+    def check_last(self, folder, text, last):
+        """The file holds the last save that the program was through with; or, if it saved on for as long as the console waits (which can
+        be short on a busy computer), perhaps the one before"""
+        self.assertIn(last - self.saved(folder), (0, 1) if 'its last whole save counts' in text else (0,))
+
+    def test_stop_in_the_middle(self):
+        """A program that saves all the time, stopped at 24 moments, by a hub that ends its process as soon as the stop has returned: the
+        file holds the last save the program was through with, whole. A pause does the same, and so does a stop right after a reset."""
+        code = self.build('saver', SAVER)
+        luck = random.Random(8)
+        for turn in range(24):
+            key, options = (A, B)[turn % 2], ['--set=compiled=0'] if turn % 4 > 1 else []
+            folder = f'stopped {turn % 4}'
+            at = luck.randrange(3, 500)
+            with self.subTest(turn=turn, at=at):
+                before = self.saved(folder)
+                text = self.play(folder, pad(0, key), f'--at={at}:{"pause" if turn % 6 == 5 else "stop"}-die', *options, game=SAVER, code=code)
+                self.assertIn('the process ends', text)
+                last, found = self.said_saved(text)
+                self.assertEqual(found, before)
+                self.check_last(folder, text, last)
+        for turn in range(8):
+            key, folder, at = (A, B)[turn % 2], f'reset {turn % 2}', luck.randrange(3, 400)
+            with self.subTest(reset=turn, at=at):
+                text = self.play(folder, pad(0, key), f'--at={at}:reset', f'--at={at + luck.randrange(1, 4)}:stop-die', game=SAVER, code=code)
+                self.check_last(folder, text, self.said_saved(text)[0])
+
+    def test_kill(self):
+        """The same programs, ended from outside at 24 moments: the file is always a whole save, and never an older one than before."""
+        code = self.build('saver', SAVER)
+        luck = random.Random(9)
+        for turn in range(24):
+            key, options = (A, B)[turn % 2], ['--set=compiled=0'] if turn % 4 > 1 else []
+            folder = f'killed {turn % 4}'
+            before = self.saved(folder)
+            env = dict(os.environ, RECOMP_DC_CLOCK='fixed', RECOMP_DC_FAST='1')
+            p = subprocess.Popen([self.hub, self.library, SAVER, self.folder(folder), f'--code={code}', pad(0, key), *options], stdout=subprocess.DEVNULL, env=env)
+            # (the first ones at any moment; the later ones while it saves, however busy the computer is)
+            end = time.monotonic() + (60 if turn >= 8 else 0)
+            while time.monotonic() < end and self.saved(folder) == before:
+                time.sleep(0.005)
+            time.sleep(luck.uniform(0.05, 1.5) if turn < 8 else luck.uniform(0, 0.3))
+            p.kill()
+            self.assertNotEqual(p.wait(), 0)
+            with self.subTest(turn=turn):
+                self.assertGreaterEqual(self.saved(folder), before)
+        self.assertGreater(min(self.saved(f'killed {i}') for i in range(4)), 0)
+
+    def test_a_full_disk(self):
+        """A save that doesn't fit on the disk: the one from before stays, whole, and the player is told."""
+        code = self.build('saver', SAVER)
+        self.play('full', pad(0, A), '--at=200:stop', game=SAVER, code=code)
+        before = self.saved('full')
+        self.assertGreater(before, 0)
+        if WIN:
+            self.skipTest('needs a limit for the size of files')
+        import resource
+        import signal
+
+        def limit():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (100000, 100000))
+        r = subprocess.run([self.hub, self.library, SAVER, self.folder('full'), f'--code={code}', pad(0, A), '--at=300:stop'], capture_output=True, preexec_fn=limit,
+                           env=dict(os.environ, RECOMP_DC_CLOCK='fixed', RECOMP_DC_FAST='1'), timeout=300)
+        text = r.stdout.decode('utf-8', 'replace')
+        self.assertEqual(r.returncode, 0, text)
+        self.assertIn('[notice] Saves: ', text)
+        self.assertEqual(self.saved('full'), before)
+
+    def test_a_save_that_is_open(self):
+        """Another program has the save open the way Windows' programs do: at the latest the next start has the new one."""
+        code = self.build('saver', SAVER)
+        self.play('open', pad(0, A), '--at=200:stop', game=SAVER, code=code)
+        with open(os.path.join(self.folder('open'), 'saves', 'vmu_a1.bin'), 'rb'):
+            text = self.play('open', pad(0, A), '--at=400:stop', game=SAVER, code=code)
+        last = self.said_saved(text)[0]
+        self.assertEqual('[notice] Saves: ' in text, WIN)
+        self.assertEqual(self.said_saved(self.play('open', pad(0, A), '--at=5:stop', game=SAVER, code=code))[1], last)
+
+    def test_programs_that_hang(self):
+        """A stop ends a program that doesn't listen to anything any more."""
+        code = self.build('saver', SAVER)
+        for name, key in {'no interrupts': X, 'exceptions': Y, 'its own code': UP, 'system calls': DOWN}.items():
+            for options in ([], ['--set=compiled=0']):
+                with self.subTest(name, options=options):
+                    start = time.time()
+                    text = self.play('hang', pad(0, key), '--after=300:stop', *options, game=SAVER, code=code)
+                    self.assertLess(time.time() - start, 20)
+                    self.assertIn('program: held', text)
+                    self.assertNotIn('BAD', text)
+                    self.assertNotIn('has ended', text)
+                    self.assertNotIn('has crashed', text)
+
+    def test_four_units(self):
+        """Each port's controller has a memory unit, and a file, of its own."""
+        folder = os.path.join(self.folder('four'), 'saves')
+        for port, key in enumerate((0, RIGHT, LEFT, DOWN)):
+            text = self.play('four', '--pads=4', pad(3, key), pad(5, key | A), pad(8, START))
+            self.assertEqual([x for x in self.program_said(text) if x.startswith('saved')], ['saved 00000001'])
+            self.assertEqual(sorted(x for x in os.listdir(folder) if x.startswith('vmu')), [f'vmu_{c}1.bin' for c in 'abcd'[:port + 1]])
+        self.assertIn('saved 00000002', self.play('four', '--pads=4', pad(3, LEFT), pad(5, LEFT | A), pad(8, START)))
+
+    def test_sound(self):
+        """The tone as it reaches the host: 50 samples up and 50 down without a gap, also after a reset."""
+        path = os.path.join(self.temp.name, 'tone.wav')
+        self.assertIn('the loudest 16384)', self.play('tone', '--at=5:reset', pad(12, A), pad(40, START), f'--sound={path}'))
+        with wave.open(path, 'rb') as f:
+            heard = array.array('h', f.readframes(f.getnframes()))
+        left, right = heard[::2], heard[1::2]
+        self.assertEqual(left, right)
+        first = next(i for i, v in enumerate(left) if v)
+        self.assertGreater(len(left) - first, 10000)
+        for i, v in enumerate(left[first:]):
+            if v != (16384 if i % 100 < 50 else -16384):
+                self.fail(f'sample {i} of the tone is {v}')
 
     def test_pause_stop_and_speed(self):
         """Pause stands still and goes on, a stop saves what was just written, and the console keeps its own speed."""
@@ -195,7 +341,14 @@ class Family(unittest.TestCase):
         first = self.play('missed', pad(4, X), pad(8, START))
         self.assertIn('1 more places of the program can be compiled', first)
         with open(listed, encoding='ascii') as f:
-            self.assertRegex(f.read(), r'\Astart 8C01[0-9A-F]{4}\n\Z')
+            found = f.read()
+        self.assertRegex(found, r'\Astart 8C01[0-9A-F]{4}\n\Z')
+        # what an earlier session found stays in the list
+        with open(os.path.join(self.folder('missed before'), 'missed_code.txt'), 'w', encoding='ascii', newline='\n') as f:
+            f.write('start 8C010002\n')
+        self.play('missed before', pad(4, X), pad(8, START))
+        with open(os.path.join(self.folder('missed before'), 'missed_code.txt'), encoding='ascii') as f:
+            self.assertEqual(f.read(), 'start 8C010002\n' + found)
         code = self.build('again', GAME, '--missed', listed)
         self.assertIn('4 functions', self.said)
         before = os.stat(listed).st_mtime_ns
@@ -213,6 +366,10 @@ class Family(unittest.TestCase):
         # a program that never stops talking doesn't fill the log
         text = self.play('talker', pad(4, Y), '--at=6:stop')
         self.assertLess(text.count('on and on'), 2002)
+        # nor does one that starts the console again for ever
+        text = self.play('again', pad(1, DOWN | Y), '--at=4000:stop')
+        self.assertIn('starts the console again', text)
+        self.assertLess(text.count('[dc info]'), 4100)
 
     def test_code_that_does_not_fit(self):
         """A library that isn't one, one of another version, and one of another program: said once, and everything is interpreted."""
@@ -223,6 +380,25 @@ class Family(unittest.TestCase):
         text = self.play('hub as code', *end, code=self.library)
         self.assertIn('it holds no Dreamcast code', text)
         self.assertIn('bye', text)
+        # libraries of another version: another number, another ShCpu, and one that refuses this program itself
+        llvm = build_game_dll.find_llvm(None)
+        cc, clang = build_game_dll.tool(llvm, 'clang')
+        for name, answer in (('number', '{DC_GAME_ABI + 1, sizeof(ShCpu), 0, 0}'), ('cpu', '{DC_GAME_ABI, sizeof(ShCpu) + 8, 0, 0}'), ('refuses', None)):
+            source = os.path.join(self.temp.name, name + '.c')
+            with open(source, 'w', encoding='ascii') as f:
+                f.write('#include "dreamcast/dc_program.h"\n' + ('__declspec(dllexport) ' if WIN else '') + 'const DcGame* recomp_dc_game(uint32_t abi, const DcHostCalls* host) { '
+                        + (f'static const DcGame g = {answer}; return &g;' if answer else 'return 0;') + ' }\n')
+            old = os.path.join(self.temp.name, name + ('.dll' if WIN else '.so'))
+            subprocess.run([*cc, '-shared', *([] if WIN else ['-fPIC']), '-I', os.path.join(ROOT, 'runtime'), source, '-o', old], executable=clang, check=True)
+            text = self.play('old ' + name, *end, code=old)
+            self.assertIn('it was built for another version of RecompArch', text)
+            self.assertIn('bye', text)
+        # and a game's library takes only the table it was built for
+        get = ctypes.CDLL(self.code).recomp_dc_game
+        get.restype, get.argtypes = ctypes.c_void_p, [ctypes.c_uint32, ctypes.c_void_p]
+        for abi, size, cpu in ((2, 0, 0), (1, 8, 0), (1, 0, 8)):
+            self.assertIsNone(get(abi, (ctypes.c_uint32 * 64)(size, cpu)))
+        self.assertIsNone(get(1, None))
         text = self.play('other program', *end, code=self.build('other', os.path.join(FOLDER, 'demo.bin')))
         self.assertIn('compiled 0.0000 %', text)
         self.assertIn('bye', text)
@@ -239,6 +415,7 @@ class Family(unittest.TestCase):
         cases = {'empty': (b'', 'is empty'), 'short': (elf[:40], 'not a program for the SH-4'), 'arm': (change(18, '<H', 40), 'not a program for the SH-4'),
                  'big': (change(5, 'B', 2), 'not a program for the SH-4'), 'cut': (elf[:600], 'damaged'), 'headers': (change(28, '<I', 0xFFFFFFF0), 'damaged'),
                  'elsewhere': (change(24, '<I', 0x8C020000), 'starts at 8C020000'), 'none': (change(52, '<I', 6), 'no program'),
+                 'over each other': (change(44, '<H', 700)[:52] + 700 * struct.pack('<8I', 1, 0, 0x8C010000, 0, 0x8000, 0x8000, 7, 4) + bytes(0x8000), 'fit into the console'),
                  'too far': (change(60, '<I', 0x8CFFFF00), 'fit into the console'), 'large': (bytes(0xFF0001), 'larger than the memory')}
         for name, (data, why) in cases.items():
             with self.subTest(name):

@@ -4,17 +4,13 @@
 #include "dreamcast/dc_saves.h"
 
 #include <algorithm>
-#include <cstdio>
-#ifdef _WIN32
-#include <io.h>
-#else
-#include <unistd.h>
-#endif
 
 #include "dreamcast/dc_machine.h"
+#include "platform/save_file.h"
 
 namespace fs = std::filesystem;
 constexpr uint64_t QUIET = DC_CLOCK / 2, AGAIN = DC_CLOCK * 5;      // after the last write; after a failure
+constexpr uint64_t BUSY = DC_CLOCK * 5;     // never quiet for so long: saved all the same
 
 bool DcVmu_Whole(const std::vector<uint8_t>& data)
 {
@@ -52,26 +48,6 @@ bool DcVmu_Whole(const std::vector<uint8_t>& data)
     return true;
 }
 
-static std::FILE* Open(const fs::path& p, bool write)
-{
-#ifdef _WIN32
-    return _wfopen(p.c_str(), write ? L"wb" : L"rb");
-#else
-    return std::fopen(p.c_str(), write ? "wb" : "rb");
-#endif
-}
-// The whole file, if it has at most `most` bytes
-static bool ReadAll(const fs::path& p, std::vector<uint8_t>& out, size_t most)
-{
-    std::FILE* f = Open(p, false);
-    if (!f) return false;
-    out.resize(most + 1);
-    out.resize(std::fread(out.data(), 1, out.size(), f));
-    const bool ok = !std::ferror(f);
-    std::fclose(f);
-    return ok && out.size() <= most;
-}
-
 fs::path DcSaveFile::Real(fs::path path)
 {
     std::error_code e;
@@ -95,12 +71,30 @@ void DcSaveFile::Say(const std::string& line, const fs::path& file)
 bool DcSaveFile::Load(std::vector<uint8_t>& data)
 {
     std::error_code e;
-    const fs::file_status status = fs::status(path_, e);
-    if (status.type() == fs::file_type::not_found) return false;
+    fs::path from = path_;
+    for (const SaveFileFound& f : SaveFile_Recover(path_))
+    {
+        if (f.state == SaveFileFound::Waiting) from = f.file;
+        Say(f.state == SaveFileFound::Restored ? "a save that couldn't take its place the last time is there now"
+            : f.state == SaveFileFound::Waiting ? "another program still has this save open; the newer one beside it is used"
+                                                : "a save that couldn't take its place the last time isn't used, because the file was changed since; it was kept",
+            f.state == SaveFileFound::Restored ? f.save : f.file);
+    }
     std::vector<uint8_t> found;
-    if (fs::is_regular_file(status) && ReadAll(path_, found, size_) && found.size() == size_)
+    bool there = false;
+    const bool read = SaveFile_Read(from, found, &there);
+    good_.assign(data.begin(), data.begin() + ptrdiff_t(std::min(size_, data.size())));
+    if (!there) return false;
+    if (!read)
+    {
+        locked_ = true;
+        Say("this save file can't be read", from);
+        return false;
+    }
+    if (found.size() == size_)
     {
         old_whole_ = !whole_ || whole_(found);
+        good_ = found;
         if (data.size() < size_) data = std::move(found);
         else std::copy(found.begin(), found.end(), data.begin());
         return true;
@@ -116,44 +110,24 @@ bool DcSaveFile::Load(std::vector<uint8_t>& data)
         return false;
     }
     locked_ = true;
-    Say("this save file can't be read or moved: nothing will be saved until it is out of the way", path_);
+    Say("this save file isn't one, and it can't be moved out of the way", path_);
     return false;
 }
 
-bool DcSaveFile::Put(const fs::path& to, const std::vector<uint8_t>& data)
+bool DcSaveFile::Put(const fs::path& to, const std::vector<uint8_t>& data, std::string* why)
 {
     std::error_code e;
     if (to.has_parent_path()) fs::create_directories(to.parent_path(), e);
-    fs::path part = to;
-    part += ".new";
-    bool ok = false;
-    if (std::FILE* f = Open(part, true))
-    {
-        ok = std::fwrite(data.data(), 1, data.size(), f) == data.size() && !std::fflush(f);
-#ifdef _WIN32
-        ok = ok && !_commit(_fileno(f));            // on the disk, not only on its way there
-#else
-        ok = ok && !fsync(fileno(f));
-#endif
-        ok = !std::fclose(f) && ok;
-        std::vector<uint8_t> back;
-        ok = ok && ReadAll(part, back, data.size()) && back == data;
-        if (ok)
-        {
-            e.clear();
-            fs::rename(part, to, e);                // takes the old one's place in one step
-            ok = !e;
-        }
-        if (!ok) fs::remove(part, e);
-    }
-    return ok;
+    // (only the save itself waits beside the old one: Load looks for that one alone)
+    // (a short wait: this is the thread that plays, and at a stop five files may be in somebody's hands. It is tried again anyway)
+    return SaveFile_Replace(to, data, why, {.keep = to == path_, .wait_ms = 100});
 }
 bool DcSaveFile::Copy(const fs::path& to)
 {
-    std::error_code e;
-    if (!fs::exists(path_, e)) return !e;           // nothing to keep yet
     std::vector<uint8_t> old;
-    return ReadAll(path_, old, size_) && Put(to, old);
+    bool there = false;
+    if (!SaveFile_Read(path_, old, &there)) return !there;          // (nothing to keep yet)
+    return Put(to, old);
 }
 
 bool DcSaveFile::Store(const std::vector<uint8_t>& memory, bool keep_before)
@@ -175,27 +149,62 @@ bool DcSaveFile::Store(const std::vector<uint8_t>& memory, bool keep_before)
         backed_up_ = true;
     }
     if (keep_before && !Copy(Beside(".before"))) return Say("can't write", Beside(".before")), false;
-    if (!Put(path_, data)) return Say("saving failed; the file from before is still there", path_), false;
+    if (std::string why; !Put(path_, data, &why)) return Say("saving failed, the file from before is still there: " + why, path_), false;
     old_whole_ = whole;
+    good_ = data;
     std::error_code e;
     fs::remove(Beside(".unfinished"), e);           // a later, whole state is on the disk now
     return true;
 }
 
-void DcSaveFile::Tick(const std::vector<uint8_t>& data, bool& changed, uint64_t now)
+void DcSaveFile::See(bool& changed, uint64_t now)
 {
-    if (changed) changed = false, pending_ = true, last_write_ = now;
-    if (now < last_write_) last_write_ = now, not_before_ = 0;      // the console has started again
-    if (!pending_ || now < last_write_ + QUIET || now < not_before_) return;
-    if (Store(data, false)) pending_ = false;
-    else not_before_ = now + AGAIN;
+    if (now < last_write_) last_write_ = busy_since_ = now, not_before_ = 0;       // the console has started again
+    if (!changed) return;
+    if (!pending_) busy_since_ = now;
+    changed = false, pending_ = true, last_write_ = now;
+}
+bool DcSaveFile::Pass(std::vector<uint8_t>* pass)
+{
+    if (!pass || pass->size() < size_ || std::equal(good_.begin(), good_.end(), pass->begin())) return false;
+    return (!whole_ || whole_(*pass)) && Store(*pass, false);
+}
+
+void DcSaveFile::Tick(const std::vector<uint8_t>& data, bool& changed, uint64_t now, std::vector<uint8_t>* pass)
+{
+    See(changed, now);
+    if (!pending_ || now < not_before_) return;
+    if (now >= last_write_ + QUIET)
+    {
+        if (Store(data, false))
+        {
+            pending_ = false;
+            if (pass) pass->clear();
+        }
+        else not_before_ = now + AGAIN;
+    }
+    else if (now >= busy_since_ + BUSY) Pass(pass), busy_since_ = now;
 }
 
 bool DcSaveFile::Flush(const std::vector<uint8_t>& data, bool& changed, uint64_t now)
 {
-    if (changed) changed = false, pending_ = true, last_write_ = now;
+    See(changed, now);
     if (!pending_) return true;
     if (!Store(data, now < last_write_ + QUIET)) return false;
     pending_ = false;
     return true;
+}
+
+void DcSaveFile::Abandon(std::vector<uint8_t>& data, bool& changed, std::vector<uint8_t>* pass)
+{
+    if (!pending_ && !changed) return;
+    if (!Pass(pass) && !locked_ && data.size() >= size_)
+    {
+        const fs::path to = Beside(".unfinished");
+        const bool ok = Put(to, std::vector<uint8_t>(data.begin(), data.begin() + ptrdiff_t(size_)));
+        Say(ok ? "the program was stopped in the middle of saving; the last good file stays, this state was put beside it" : "can't write", to);
+    }
+    if (pass) pass->clear();
+    if (good_.size() == size_) std::copy(good_.begin(), good_.end(), data.begin());
+    pending_ = changed = false;
 }

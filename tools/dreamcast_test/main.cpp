@@ -42,6 +42,7 @@
 #include "dreamcast/dc_program.h"
 #include "dreamcast/dc_saves.h"
 #include "../test_harness/half_library.h"
+#include "platform/save_file.h"
 #ifdef DC_CODE
 #include DC_CODE
 #endif
@@ -1237,6 +1238,11 @@ static void CheckSaves()
     int lines = 0;
     auto log = [&](const std::string&) { lines++; };
     auto make = [&] { return DcSaveFile(file, 131072, DcVmu_Whole, log); };
+    auto helpers = [&] {                            // files that a write leaves beside the save
+        int n = 0;
+        for (const auto& f : fs::directory_iterator(file.parent_path(), e)) n += SaveFile_IsHelper(f.path());
+        return n;
+    };
     // a file of `n` blocks from block `first` upwards, in entry `entry`; `contents` in all its bytes
     auto add = [](DcVmu& v, int entry, int first, int n, uint8_t contents) {
         uint8_t *d = &v.data[size_t(253 * 512 + entry * 32)], *table = &v.data[254 * 512];
@@ -1278,7 +1284,7 @@ static void CheckSaves()
         s.Tick(v.data, v.changed, DC_CLOCK / 4), s.Tick(v.data, v.changed, DC_CLOCK * 6 / 10);
         CHECK(!fs::exists(file));                   // still quiet for too short
         s.Tick(v.data, v.changed, DC_CLOCK);
-        CHECK(read(file) == good && !fs::exists(beside(".bak")) && !fs::exists(beside(".new")));
+        CHECK(read(file) == good && !fs::exists(beside(".bak")) && !helpers());
         fs::remove(file, e);
         s.Tick(v.data, v.changed, DC_CLOCK * 9);
         CHECK(!fs::exists(file) && s.Flush(v.data, v.changed, DC_CLOCK * 9) && !fs::exists(file));
@@ -1288,12 +1294,13 @@ static void CheckSaves()
     add(v, 1, 30, 2, 3);
     const std::vector<uint8_t> second = v.data;
     {   // the next session: the file from its start is kept, once; what a crash left behind doesn't matter
-        write(beside(".new"), {1, 2, 3});
+        write(beside(".12-3.tmp"), {1, 2, 3});
         DcSaveFile s = make();
         std::vector<uint8_t> d;
         CHECK(s.Load(d) && d == first);
         s.Tick(v.data, v.changed, 0), s.Tick(v.data, v.changed, DC_CLOCK);
-        CHECK(read(file) == second && read(beside(".bak")) == first && !fs::exists(beside(".new")));
+        CHECK(read(file) == second && read(beside(".bak")) == first && helpers() == 1);
+        fs::remove(beside(".12-3.tmp"), e);
         add(v, 2, 40, 1, 4);
         s.Tick(v.data, v.changed, DC_CLOCK * 2), s.Tick(v.data, v.changed, DC_CLOCK * 3);
         CHECK(read(file) == v.data && read(beside(".bak")) == first);
@@ -1318,13 +1325,169 @@ static void CheckSaves()
         DcSaveFile s = make();
         std::vector<uint8_t> d;
         CHECK(s.Load(d));
-        fs::create_directories(beside(".new") / "in the way", e);
+        g_saveFileFailClose = [](const fs::path&) { return true; };
         v.data[10 * 512] = 100, v.changed = true;
         for (int i = 0; i < 40; i++) s.Tick(v.data, v.changed, DC_CLOCK * uint64_t(i) / 10);
         CHECK(read(file) == old && lines == 1 && !s.Flush(v.data, v.changed, DC_CLOCK * 4) && read(file) == old);
-        fs::remove_all(beside(".new"), e);
+        g_saveFileFailClose = nullptr;
         s.Tick(v.data, v.changed, DC_CLOCK * 60);
-        CHECK(read(file) == v.data);
+        CHECK(read(file) == v.data && !helpers());
+    }
+    {   // another program holds the save: the new one waits beside it, and is there at the next start
+        lines = 0;
+        const std::vector<uint8_t> old = read(file);
+        {
+            DcSaveFile s = make();
+            std::vector<uint8_t> d;
+            CHECK(s.Load(d) && d == old);
+            v.data[10 * 512] = 101, v.changed = true;
+            g_saveFileFailRename = [](const fs::path&, const fs::path& to) { return to.filename() == "unit.vmu"; };
+            CHECK(!s.Flush(v.data, v.changed, DC_CLOCK) && read(file) == old && helpers() == 1 && lines == 1);
+        }
+        {   // ... still held: the waiting one is read
+            DcSaveFile s = make();
+            std::vector<uint8_t> d;
+            CHECK(s.Load(d) && d == v.data && read(file) == old);
+        }
+        g_saveFileFailRename = nullptr;
+        DcSaveFile s = make();
+        std::vector<uint8_t> d;
+        CHECK(s.Load(d) && d == v.data && read(file) == v.data && !helpers());
+    }
+    {   // a file that is there and can't be read (here: a folder): nothing is saved, and the game mustn't start
+        const fs::path strange = folder / "strange.bin";
+        fs::create_directories(strange, e);
+        DcSaveFile s(strange, 4, nullptr, log);
+        std::vector<uint8_t> d{1, 2, 3, 4};
+        bool changed = true;
+        CHECK(!s.Load(d) && s.Locked() && d[3] == 4 && !s.Flush(d, changed, 0) && fs::is_directory(strange));
+    }
+    {   // a stop while the program saves: not through before it has been quiet; what never gets through goes, and stays beside the file
+        const std::vector<uint8_t> old = read(file);
+        const uint64_t ms = DC_CLOCK / 1000;
+        DcSaveFile s = make();
+        std::vector<uint8_t> d;
+        CHECK(s.Load(d) && s.Through());
+        for (uint64_t t = 0; t <= 900; t++)         // a part every 0.1 s, the last one at 0.4 s
+        {
+            if (t % 100 == 0 && t <= 400) d[10 * 512 + t] ^= 0xFF, v.changed = true;
+            s.Tick(d, v.changed, 1000 * ms + t * ms);
+            CHECK(s.Through() == (t >= 900));
+            if (t % 50 == 0) CHECK((read(file) == old) == (t < 900));
+        }
+        CHECK(read(file) == d);
+        const std::vector<uint8_t> done = d;
+        fs::remove(beside(".unfinished"), e);
+        for (uint64_t t = 0; t < 12000; t++)        // (never quiet, and it says of nothing that it is whole: the file stays)
+        {
+            if (t % 100 == 0) d[10 * 512 + 1]++, v.changed = true;
+            s.Tick(d, v.changed, 5000 * ms + t * ms);
+        }
+        CHECK(!s.Through() && read(file) == done);
+        const std::vector<uint8_t> half = d;
+        s.Abandon(d, v.changed);
+        CHECK(d == done && s.Through() && read(file) == done && read(beside(".unfinished")) == half);
+        s.Tick(d, v.changed, 19000 * ms);
+        CHECK(read(file) == done);
+    }
+    {   // a long rest, then a save in several pieces: the time counts from the last piece, so none of them goes in alone
+        DcSaveFile s = make();
+        std::vector<uint8_t> d;
+        CHECK(s.Load(d));
+        const uint64_t ms = DC_CLOCK / 1000;
+        d[10 * 512]++, v.changed = true;
+        for (uint64_t t = 0; t < 8000; t += 10) s.Tick(d, v.changed, 1000 * ms + t * ms);
+        const std::vector<uint8_t> old = read(file);
+        CHECK(old == d);
+        std::vector<uint8_t> pass = old;            // (what the unit held before the first piece)
+        for (uint64_t t = 0; t < 2600; t += 10)     // six pieces, 0.4 s apart
+        {
+            if (t % 400 == 0 && t <= 2000) d[11 * 512 + t]++, v.changed = true;
+            s.Tick(d, v.changed, 9000 * ms + t * ms, &pass);
+            CHECK(read(file) == (t < 2500 ? old : d));
+        }
+    }
+    {   // another program holds the save: a stop doesn't wait long for it
+        DcSaveFile s = make();
+        std::vector<uint8_t> d;
+        CHECK(s.Load(d));
+        g_saveFileFailRename = [](const fs::path&, const fs::path& to) { return to.filename() == "unit.vmu"; };
+        std::vector<uint8_t> pass = d;
+        pass[10 * 512]++, d[10 * 512] += 2, v.changed = true;
+        const auto from = std::chrono::steady_clock::now();
+        s.Tick(d, v.changed, 1000 * DC_CLOCK / 1000), s.Tick(d, v.changed, 2 * DC_CLOCK, &pass), s.Abandon(d, v.changed, &pass);
+        CHECK(std::chrono::steady_clock::now() - from < std::chrono::milliseconds(700));        // (a second for each try, unless told otherwise)
+        g_saveFileFailRename = nullptr;
+        DcSaveFile again = make();
+        CHECK(again.Load(d) && read(file) == d && d[10 * 512] == pass[10 * 512]);
+    }
+    {   // a program that saves all the time: its last whole contents are stored every five seconds and at a stop, and what it wrote since then goes
+        DcSaveFile s = make();
+        std::vector<uint8_t> d, pass;
+        CHECK(s.Load(d));
+        const uint64_t ms = DC_CLOCK / 1000;
+        std::vector<uint8_t> last = read(file);
+        int stored = 0;
+        fs::remove(beside(".unfinished"), e);
+        for (uint64_t t = 0; t < 21'000; t++)
+        {
+            if (t % 16 == 0) pass = d;
+            if (t % 16 < 4) std::fill_n(d.begin() + 10 * 512 + ptrdiff_t(t % 16) * 128, 128, uint8_t(t / 16)), v.changed = true;
+            s.Tick(d, v.changed, 20'000 * ms + t * ms, &pass);
+            if (t % 100 == 0)
+                if (const std::vector<uint8_t> now = read(file); now != last) stored++, last = now;
+        }
+        CHECK(stored == 4 && last[10 * 512] == last[10 * 512 + 511] && !s.Through());
+        d[10 * 512]++;
+        s.Abandon(d, v.changed, &pass);
+        const std::vector<uint8_t> whole = read(file);
+        CHECK(d == whole && whole[10 * 512] == whole[10 * 512 + 511] && whole != last && pass.empty() && !fs::exists(beside(".unfinished")) && s.Through());
+        // what was quiet is newer than the last whole contents before it: they never come back
+        pass = d, d[10 * 512]++, v.changed = true;
+        s.Tick(d, v.changed, 50'000 * ms, &pass), s.Tick(d, v.changed, 50'600 * ms, &pass);
+        CHECK(read(file) == d && pass.empty() && s.Through());
+        const std::vector<uint8_t> quiet = d;
+        d[11 * 512]++, v.changed = true, s.Tick(d, v.changed, 50'700 * ms, &pass), s.Abandon(d, v.changed, &pass);
+        CHECK(d == quiet && read(file) == quiet && fs::exists(beside(".unfinished")));
+        // a pause: the whole contents are stored, the rest still waits
+        d[11 * 512]++, v.changed = true, pass = d, d[12 * 512]++;
+        const std::vector<uint8_t> paused = pass;
+        s.Tick(d, v.changed, 50'800 * ms, &pass), s.Meanwhile(50'810 * ms, &pass);
+        CHECK(read(file) == paused && !s.Through());
+        s.Tick(d, v.changed, 51'400 * ms, &pass);
+        CHECK(read(file) == d && s.Through());
+        fs::remove(beside(".unfinished"), e);
+        // contents whose tables don't fit are never taken as whole
+        const std::vector<uint8_t> before = d;
+        std::vector<uint8_t> strange = d;
+        strange[253 * 512 + 0x18] = 7, d[10 * 512]++, v.changed = true;
+        s.Tick(d, v.changed, 60'000 * ms, &strange), s.Abandon(d, v.changed, &strange);
+        CHECK(d == before && read(file) == before && fs::exists(beside(".unfinished")));
+    }
+    {   // the machine's side: the contents are whole when a part is written that was written before
+        auto p = std::make_unique<DcMachine>();
+        DcMachine& m = *p;
+        const auto part = [&](uint32_t block, uint32_t n, uint8_t value) {
+            const uint32_t q = 0x8C100000;
+            m.Write(q, 0x80000022, 4), m.Write(q + 4, 0x0C200000, 4), m.Write(q + 8, 12 | 1 << 8 | 34 << 24, 4);
+            m.Write(q + 12, 0x02000000, 4), m.Write(q + 16, block << 24 | n << 8, 4);
+            for (uint32_t i = 0; i < 32; i++) m.Write(q + 20 + i * 4, value * 0x01010101u, 4);
+            m.Write(0xA05F6C04, 0x0C100000, 4), m.Write(0xA05F6C14, 1, 4), m.Write(0xA05F6C18, 1, 4);
+            m.Run(m.now() + DC_CLOCK / 100);
+        };
+        m.pad[0].connected = m.vmu[0].connected = true;
+        DcVmu_Format(m.vmu[0]);
+        Put(m, 0x8C010000, {0xAFFE, 0x0009});
+        Start(m, 0x8C010000);
+        for (uint32_t n = 0; n < 4; n++) part(100, n, 1);
+        part(101, 0, 1);
+        CHECK(m.vmu[0].pass.empty() && m.vmu[0].data[100 * 512 + 511] == 1 && m.vmu[0].data[101 * 512] == 1);
+        part(100, 2, 2);
+        CHECK(m.vmu[0].pass.size() == 131072 && m.vmu[0].pass[100 * 512 + 256] == 1 && m.vmu[0].pass[101 * 512] == 1 && m.vmu[0].data[100 * 512 + 256] == 2);
+        part(100, 1, 2), part(101, 0, 2);
+        CHECK(m.vmu[0].pass[100 * 512 + 128] == 1);
+        part(100, 2, 3);
+        CHECK(m.vmu[0].pass[100 * 512 + 128] == 2 && m.vmu[0].pass[101 * 512] == 2 && m.vmu[0].pass[100 * 512 + 256] == 2);
     }
     for (const size_t size : {size_t(0), size_t(131071), size_t(131073)})      // a file that isn't one: kept, never overwritten
     {
@@ -2220,6 +2383,9 @@ static void CheckVoices()
     play(26, {BITS8, 0x115000, 0, 4});
     run(8);
     CHECK(left(0) == 16384 && left(3) == 16384 && left(4) == 0);
+    play(26, {0, 0x115000, 0, 2});                      // (the same bytes as 16 bits)
+    run(8);
+    CHECK(left(0) == 0x4040 && left(1) == 0x4040 && left(2) == 0);
     // the triangle on the volume: at a quarter of its turn 129 of 255 steps down
     play(27, {LOOP | BITS8, FULL, 0, 0x400, 0, 0xF00, 0, 31 << 10 | 2 << 3 | 7});
     run(100);

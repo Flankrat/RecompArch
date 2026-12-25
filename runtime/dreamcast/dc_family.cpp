@@ -67,7 +67,7 @@ struct RaGame
     bool fresh = false;
     int left = -1;                                  // DC_LEAVE_..., once the program has given up the console
     std::string said;                               // the program's own line on the serial port, not finished yet
-    unsigned lines = 0;
+    unsigned lines = 0, told = 0;                   // of the log: what the program said, and what the console said of it (kLinesLogged)
     uint64_t samples = 0;                           // of the console's sound that went to the host
 
     bool fast = false;                              // tests: as fast as it goes
@@ -81,11 +81,21 @@ struct RaGame
 namespace
 {
 constexpr uint32_t kBootAt = 0x8C008000;            // where a console loads a disc's first 16 sectors to (bios/start.cpp)
-constexpr unsigned kLinesLogged = 2000;             // of what a program says; one that writes for ever mustn't fill the disk
+constexpr unsigned kLinesLogged = 2000;             // of each kind; a program that talks or starts again for ever mustn't fill the disk
+constexpr uint64_t kSaveTime = 2 * DC_CLOCK;         // how long a stop, pause or reset waits for a save that isn't through
 constexpr uint64_t kStep = DC_CLOCK / 1000, kLongest = DC_CLOCK / 50;   // looked for a new picture this often; without one: 50 rounds a second
+
+constexpr const char* kLocked = "This game's saves can't be read now, perhaps because another program has them open. Close it and try again: ";
 
 fs::path Utf8(const char* text) { return fs::path(reinterpret_cast<const char8_t*>(text)); }
 void Say(const RaGame* g, RaLogLevel level, const std::string& text) { g->host->log(g->host, level, "dc", text.c_str()); }
+// What the console says of the program as often as the program makes it (it starts again, a watchdog, ...)
+void SayOften(RaGame* g, const std::string& text)
+{
+    if (g->told < kLinesLogged) Say(g, RA_LOG_INFO, text);
+    else if (g->told == kLinesLogged) Say(g, RA_LOG_INFO, "(it goes on; no more of it is logged)");
+    g->told++;
+}
 void Tell(const RaGame* g, const char* title, const std::string& text)
 {
     if (g->host->notice) g->host->notice(g->host, RA_NOTICE_WARNING, title, text.c_str());
@@ -135,14 +145,38 @@ void ReadPads(RaGame* g)
     }
 }
 
-void SaveChanges(RaGame* g, bool now)
+using Bytes = std::vector<uint8_t>;
+// what(file, its memory, its mark that something was written, its last whole contents) for the memory units and the settings
+template <class What> void EachSave(RaGame* g, What what)
 {
     DcMachine& m = *g->machine;
-    for (int i = 0; i < 4; i++)
-        if (now) g->unit[i]->Flush(m.vmu[i].data, m.vmu[i].changed, m.now());
-        else g->unit[i]->Tick(m.vmu[i].data, m.vmu[i].changed, m.now());
-    if (now) g->settings->Flush(m.flash, g->settings_changed, m.now());
-    else g->settings->Tick(m.flash, g->settings_changed, m.now());
+    for (int i = 0; i < 4; i++) what(*g->unit[i], m.vmu[i].data, m.vmu[i].changed, &m.vmu[i].pass);
+    what(*g->settings, m.flash, g->settings_changed, static_cast<Bytes*>(nullptr));
+}
+void SaveChanges(RaGame* g)
+{
+    const uint64_t now = g->machine->now();
+    EachSave(g, [&](DcSaveFile& f, Bytes& data, bool& changed, Bytes* pass) { f.Tick(data, changed, now, pass); });
+}
+bool SavesThrough(RaGame* g)
+{
+    bool all = true;
+    EachSave(g, [&](DcSaveFile& f, Bytes&, bool&, Bytes*) { all = all && f.Through(); });
+    return all;
+}
+void Abandon(RaGame* g)
+{
+    EachSave(g, [](DcSaveFile& f, Bytes& data, bool& changed, Bytes* pass) { f.Abandon(data, changed, pass); });
+}
+// The program has left the console. By itself: nothing more comes, so all it wrote counts. Crashed: only what it had
+// finished, and a save's parts follow each other faster than this
+void SaveLast(RaGame* g, bool crashed)
+{
+    const uint64_t now = g->machine->now();
+    EachSave(g, [&](DcSaveFile& f, Bytes& data, bool& changed, Bytes* pass) {
+        if (crashed && (changed || f.Quiet(now) < DC_CLOCK / 10)) f.Abandon(data, changed, pass);
+        else f.Flush(data, changed, now);
+    });
 }
 
 // Where the interpreter had to begin, for the next build: added to what earlier sessions found. Only places inside the
@@ -235,10 +269,11 @@ bool GoesOn(RaGame* g)
 {
     if (g->left == DC_LEAVE_RESTART)
     {
-        Say(g, RA_LOG_INFO, "the program starts the console again");
-        SaveChanges(g, true);
+        SayOften(g, "the program starts the console again");
+        SaveLast(g, false);
         return SwitchOn(g);
     }
+    SaveLast(g, g->left == DC_LEAVE_CRASHED || g->left < 0);
     if (g->left == DC_LEAVE_CRASHED || g->left < 0)
     {
         Say(g, RA_LOG_ERROR, "the program has crashed");
@@ -253,12 +288,31 @@ void Play(RaGame* g)
     DcMachine& m = *g->machine;
     if (!SwitchOn(g)) return;
     g->state = RA_STATE_RUNNING;
-    Clock::time_point due = Clock::now();
-    while (!g->stop)
+    Clock::time_point due = Clock::now(), patience;
+    bool waiting = false;                           // somebody wants a stop, a pause or a reset, and a save may not be through yet
+    uint64_t until = 0;
+    for (;;)
     {
-        if (g->paused)
+        const bool wanted = g->stop || g->paused || g->reset;
+        if (wanted != waiting)
         {
-            SaveChanges(g, true);                   // (a paused program may be ended without a word)
+            waiting = wanted, until = m.now() + kSaveTime, patience = Clock::now() + std::chrono::seconds(3);
+            SaveChanges(g);
+        }
+        if (waiting && (SavesThrough(g) || m.now() >= until || Clock::now() >= patience))
+        {
+            waiting = false;
+            if (!SavesThrough(g)) Say(g, RA_LOG_INFO, "the program goes on saving; its last whole save counts");
+            if (g->stop) return Abandon(g);
+            if (g->reset.exchange(false))
+            {
+                Say(g, RA_LOG_INFO, "reset");
+                Abandon(g);
+                if (!SwitchOn(g)) return;
+                continue;
+            }
+            // (a paused program may be ended without a word: what is through is on the disk)
+            EachSave(g, [&](DcSaveFile& f, Bytes&, bool&, Bytes* pass) { f.Meanwhile(m.now(), pass); });
             std::unique_lock l(g->lock);
             g->state = RA_STATE_PAUSED;
             g->changed.notify_all();
@@ -267,18 +321,18 @@ void Play(RaGame* g)
             due = Clock::now();
             continue;
         }
-        if (g->reset.exchange(false))
-        {
-            Say(g, RA_LOG_INFO, "reset");
-            SaveChanges(g, true);
-            if (!SwitchOn(g)) return;
-        }
         ReadPads(g);
         const uint64_t from = m.now();
-        do m.Run(m.now() + kStep);
-        while (!g->fresh && m.now() < from + kLongest && !m.stopped);
+        do m.Run(m.now() + kStep), SaveChanges(g);
+        while (!g->fresh && m.now() < from + kLongest && !m.stopped && !(waiting && SavesThrough(g)));
         const uint64_t passed = m.now() - from;
-        SaveChanges(g, false);
+        if (g->stop)                                // only for the save: as fast as it goes, and nobody sees or hears it
+        {
+            if (m.stopped && !GoesOn(g)) return;
+            m.SoundSync();
+            g->fresh = false, g->samples = m.aica.made;
+            continue;
+        }
         m.SoundSync();                              // (nothing else may have asked for it lately)
         Sound(g);
         if (g->fresh) Show(g);
@@ -363,7 +417,7 @@ RaGame* Open(const RaHost* host, const RaGameInfo* game, char* error, size_t err
     DcMachine& m = *g->machine;
     m.disc = g->disc.get();
     if (const char* v = std::getenv("RECOMP_DC_CLOCK"); !v || std::strcmp(v, "fixed")) m.clock_base = DateNow();        // (fixed: tests)
-    m.log = [it](const std::string& line) { Say(it, RA_LOG_INFO, line); };
+    m.log = [it](const std::string& line) { SayOften(it, line); };
     m.serial = [it](uint8_t c) {
         if (c != '\n' && it->said.size() < 400) { if (c >= ' ' && c < 127) it->said += char(c); return; }
         if (it->lines < kLinesLogged) Say(it, RA_LOG_INFO, "program: " + it->said);
@@ -384,10 +438,12 @@ RaGame* Open(const RaHost* host, const RaGameInfo* game, char* error, size_t err
         DcVmu_Format(m.vmu[i]);
         g->unit[i] = std::make_unique<DcSaveFile>(saves / name, m.vmu[i].data.size(), DcVmu_Whole, trouble);
         g->unit[i]->Load(m.vmu[i].data);
+        if (g->unit[i]->Locked()) return fail(std::string(kLocked) + name + ".");
         m.vmu[i].changed = false;                   // (a file only once a program has saved)
     }
     g->settings = std::make_unique<DcSaveFile>(saves / "settings.bin", DC_FLASH_SIZE, nullptr, trouble);
     g->settings->Load(m.flash);
+    if (g->settings->Locked()) return fail(std::string(kLocked) + "settings.bin.");
     g->calls = std::make_unique<DcCalls>(m);
 
     if (!DcSetting_Compiled(host)) Say(it, RA_LOG_INFO, "compiled code is switched off: the program is interpreted");
@@ -406,8 +462,7 @@ int Start(RaGame* g)
 {
     std::thread console([g] {
         try { Play(g); }
-        catch (const std::exception& e) { Say(g, RA_LOG_ERROR, e.what()); }
-        SaveChanges(g, true);
+        catch (const std::exception& e) { Say(g, RA_LOG_ERROR, e.what()), SaveLast(g, true); }
         SayCompiled(g);
         WriteMissed(g);
         std::lock_guard l(g->lock);
@@ -445,7 +500,7 @@ int Pause(RaGame* g, int paused)
     std::unique_lock l(g->lock);
     g->paused = paused != 0;
     g->changed.notify_all();
-    if (paused) g->changed.wait_for(l, std::chrono::seconds(1), [&] { return g->state == RA_STATE_PAUSED || g->ended; });
+    if (paused) g->changed.wait_for(l, std::chrono::seconds(4), [&] { return g->state == RA_STATE_PAUSED || g->ended; });
     return RA_OK;
 }
 RaRunState State(RaGame* g) { return RaRunState(g->state.load()); }
@@ -457,7 +512,7 @@ int Stop(RaGame* g)
     g->stop = true;
     g->changed.notify_all();
     if (g->state == RA_STATE_STARTING) return RA_OK;
-    return g->changed.wait_for(l, std::chrono::seconds(5), [&] { return g->ended; }) ? RA_OK : RA_ERR_FAILED;
+    return g->changed.wait_for(l, std::chrono::seconds(8), [&] { return g->ended; }) ? RA_OK : RA_ERR_FAILED;
 }
 }
 

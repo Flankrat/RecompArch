@@ -21,6 +21,7 @@
 // The forms of the scan line interrupt follow MAME's src/mame/sega/powervr2.cpp (BSD-3-Clause,
 // Olivier Galibert), as behaviour, no code.
 #pragma once
+#include <bitset>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -81,6 +82,10 @@ struct DcVmu
 {
     bool connected = false, changed = false;
     std::vector<uint8_t> data;                      // 128 KB
+    // Nothing says when a program is through with a save. But when it writes a part again that it has just written, then one save
+    // was over: `pass` is what the unit held right before that (empty: never yet)
+    std::vector<uint8_t> pass;
+    std::bitset<1024> written;                      // the parts written since then, four a block
     uint8_t screen[48 * 32 / 8] = {};               // one bit a dot, as the program sent it
     uint32_t screen_updates = 0;
 };
