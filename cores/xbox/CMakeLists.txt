@@ -152,6 +152,13 @@ if(NOT RECOMP_CORE_PLAYER_BUILD)
         target_link_libraries(recomparch_xbox_check PRIVATE d3d11 dxgi dxguid d3dcompiler ${RECOMP_XINPUT_LIB} winmm)
     endif()
     target_include_directories(recomparch_xbox_check PRIVATE "${XBOXRECOMP_DIR}/src/input" "${XBOXRECOMP_DIR}/src")
+    # The fixes of patches 0023 and 0024, on the two files they change alone
+    add_executable(recomparch_xbox_fixes_check selftest/console_fixes.c
+        "${XBOXRECOMP_DIR}/src/kernel/nv2a_pb_scan.c" "${XBOXRECOMP_DIR}/src/apu/apu_dsp.c")
+    target_include_directories(recomparch_xbox_fixes_check PRIVATE "${XBOXRECOMP_DIR}/src" "${XBOXRECOMP_DIR}/src/apu" "${XBOXRECOMP_DIR}/src/kernel")
+    if(NOT WIN32)
+        target_link_libraries(recomparch_xbox_fixes_check PRIVATE m)
+    endif()
     # Group 6 (the console's memory, kernel/xk_group6.c) and its own test program, which brings stand-ins
     # for what the program provides (xk_ram, xk_pages_show/hide/rights, the two locks, xk_mem, xk_note).
     # Run: recomparch_xbox_group6_test [all|rules|round2|round3|round4|random|threads] [calls] [seed].

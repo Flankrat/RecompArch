@@ -546,7 +546,10 @@ jobs:
         run: build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_texture_check
 
       - name: recomparch_xbox_check
-        run: build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_check
+        run: |
+          build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_check
+          build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_check --frames
+          build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_fixes_check
 
       # The original Xbox's two renderers on a scene of our own (cores/xbox/gpu/replay): the graphics-card
       # one with Mesa's software Vulkan on Linux; the Windows runner has no Vulkan, so only the software one

@@ -160,6 +160,12 @@ class RendererChoiceText(unittest.TestCase):
         # the start fallback is logged as a warning, not as a choice
         self.assertEqual(fallback_log_faults(family), [])
 
+    def test_both_renderers_get_the_console_fixes(self):
+        # (toolkit patches 0021 to 0029 act only with this switch: set before any renderer is chosen, so also when the
+        # player picks software, when the card can't be used and in a build without the graphics-card renderer)
+        family = read(os.path.join(HOST, 'family.c'))
+        self.assertRegex(family, r'static void choose_renderer\(void\)\n\{\n    char line\[256\];\n    nv2a_console_fixes = 1;')
+
     def test_fallback_log_faults_are_noticed(self):
         family = read(os.path.join(HOST, 'family.c'))
         missed = []
