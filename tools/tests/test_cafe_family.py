@@ -1225,6 +1225,7 @@ class FamilyTest(unittest.TestCase):
         self.assertEqual(seen, [WHOLE, LONGER], lines)
         self.assertEqual([line.split(':')[0] for line in lines if line.startswith('[notice]')], ['[notice] A save could not be put in its place yet'], lines)
         saves = self.start_with()
+        held += ' too'                               # (Windows may still be at removing the first one)
         with open(held, 'w', encoding='ascii'):
             pass
         began = time.monotonic()
