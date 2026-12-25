@@ -20,6 +20,7 @@
 #include <thread>
 #include <vector>
 
+#include "../ps2_disc.h"
 #include "ps2/memory_card.h"
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -89,6 +90,15 @@ public:
         for (uint32_t k = 0; k < 8; k++)
             Put(LIST + k * 4, list[k]);
         Load(4, LIST), Load(5, 2), Call(119);
+    }
+    void Text(uint32_t at, std::string text)
+    {
+        text.resize((text.size() + 4) & ~3u);
+        for (uint32_t k = 0; k < text.size(); k += 4)
+        {
+            uint32_t w;
+            std::memcpy(&w, &text[k], 4), Put(at + k, w);
+        }
     }
     void Name(uint32_t at) { Put(at, 0x3A30636D), Put(at + 4, 0x5641532F), Put(at + 8, 0x45); } // "mc0:/SAVE"
     // Writes the save, 20 pieces of 8 KB; every byte is the round's number (r22). Files: 0 open, 1 close, 3 write, 6 remove.
@@ -511,6 +521,51 @@ int OwnTests(const RaFamily* family, const std::string& self, const std::string&
         Game g(family, p, at / "wants");
         g.WaitForPictures(3);
         Check(g.Stop("a list without end") < 1.5, "a list without end doesn't hold Stop up");
+    }
+    // --- a disc: its program is found, reads a file from it and prints that ---
+    {
+        const fs::path elf = program("disc", [](Writer& w) {
+            w.Put(Writer::ARGS, 1), w.Text(Writer::ARGS + 4, "cdrom0:\\DATA\\HELLO.TXT;1"), w.Files(0), w.Load(8, Writer::ANSWER), w.Add(Writer::Imm(0x23, 8, 20, 0));
+            w.PutReg(Writer::ARGS, 20), w.Put(Writer::ARGS + 4, Writer::FILL), w.Put(Writer::ARGS + 8, 100), w.Put(Writer::ARGS + 12, 0), w.Files(2);
+            w.Put(Writer::ARGS, 1), w.Put(Writer::ARGS + 4, Writer::FILL), w.Put(Writer::ARGS + 8, 20), w.Put(Writer::ARGS + 12, 0), w.Files(3), w.Call(4);
+        });
+        std::ifstream in(elf, std::ios::binary);
+        const ps2_disc::Bytes code((std::istreambuf_iterator<char>(in)), {});
+        const auto image = [&](const char* name, const ps2_disc::Bytes& data) {
+            std::ofstream(at / name, std::ios::binary).write((const char*)data.data(), (std::streamsize)data.size());
+            return at / name;
+        };
+        const std::vector<ps2_disc::File> files = {{"SYSTEM.CNF;1", ps2_disc::SystemCnf("SLES_123.45")}, {"SLES_123.45;1", code}, {"DATA/HELLO.TXT;1", ps2_disc::Text("hello from the disc\n")}};
+        const ps2_disc::Bytes iso = ps2_disc::Iso(files);
+        ps2_disc::Bytes whole; // the same with whole sectors, as a .bin; installed one may be called anything
+        ps2_disc::Disc sectors(iso);
+        for (uint64_t n = 0; n < iso.size() / 2048; n++)
+        {
+            uint8_t s[2352];
+            sectors.read_raw(n, s);
+            std::memset(s, 0, 24), std::memset(s + 1, 0xFF, 10), s[15] = 2;
+            whole.insert(whole.end(), s, s + 2352);
+        }
+        for (const fs::path& p : {image("disc.iso", iso), image("disc.bin", whole)})
+        {
+            Game g(family, p, at / "disc");
+            Check(g.WaitForEnd(20) && g.result == RA_OK && !g.Notices() && g.Said().find("program: hello from the disc") != std::string::npos && g.Said().find("number SLES-12345") != std::string::npos,
+                  p.filename().string() + " plays: " + g.Said());
+        }
+        const auto refused = [&](const fs::path& p, const char* words) {
+            Host h;
+            h.host.struct_size = sizeof h.host, h.host.abi = RA_FAMILY_ABI, h.saves = at.string();
+            h.host.log = [](const RaHost*, RaLogLevel, const char*, const char*) {};
+            RaGameInfo info{};
+            const std::string file = p.string();
+            info.struct_size = sizeof info, info.game_id = "", info.console = "ps2", info.core = "", info.install_dir = "", info.disc_image = file.c_str(), info.game_code_lib = "";
+            char why[500] = "";
+            const bool no = !family->open(&h.host, &info, why, sizeof why) && std::strstr(why, words);
+            Check(no, p.filename().string() + " is refused: " + why);
+        };
+        refused(image("other.iso", ps2_disc::Iso({{"A.TXT;1", ps2_disc::Text("a")}})), "not a PlayStation 2");
+        refused(image("ps1.iso", ps2_disc::Iso({{"SYSTEM.CNF;1", ps2_disc::Text("BOOT = cdrom:\\A;1\r\n")}})), "not a PlayStation 2");
+        refused(image("empty.iso", ps2_disc::Iso({files[0]})), "can't be read");
     }
     std::error_code ec;
     fs::remove_all(at, ec);

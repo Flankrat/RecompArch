@@ -561,8 +561,12 @@ void System::Syscall(int32_t number)
         const uint32_t stack = a1 == ~0u ? RAM_SIZE - a2 : a1;
         Thread& t = threads_[current_];
         t.gp = a0, t.stack = stack, t.stack_size = a2;
-        for (uint32_t k = 0; k < 17; k++) // no arguments
-            Put32(Arg(3) + k * 4, 0);
+        // The arguments: how many, 16 places for where they are, then their texts (256 bytes).
+        const uint32_t count = name.empty() || name.size() > 255 ? 0 : 1, text = Arg(3) + 17 * 4;
+        for (uint32_t k = 0; k < 17; k++)
+            Put32(Arg(3) + k * 4, k == 0 ? count : k == 1 && count ? text : 0);
+        for (uint32_t k = 0; count && k <= name.size(); k++)
+            ee::Store<uint8_t>(s_, text + k, k < name.size() ? (uint8_t)name[k] : 0);
         v = (int32_t)(stack + a2 - 0x2A0);
         break;
     }

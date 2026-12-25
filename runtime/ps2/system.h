@@ -54,7 +54,8 @@ public:
     const hw::Machine& Hardware() const { return hw_; }
     uint32_t Peek32(uint32_t address) { return U32(address); } // a word of the program's memory, for tests
 
-    iop::Side io; // set its folder, cards and pads before Run
+    iop::Side io; // set its folder (or disc), cards and pads before Run
+    std::string name; // what the program was started as ("cdrom0:\\MAIN.ELF;1"): its first argument, by which it knows where its files are. "": none
     std::string output, problem;
     // Asked again and again, wherever the program is, also inside an interrupt handler or a long drawing: true ends the program there (`Stopped`).
     void Ask(bool (*end)(const void* user), const void* user) { ask_ = end, ask_user_ = user, hw_.chip.stop = end, hw_.chip.stop_user = user; }
