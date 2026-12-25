@@ -3036,6 +3036,8 @@ void DrawConsolePage(State& st, const ConsoleInfo& c, bool& toControllers)
         }
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
     ImGui::TextWrapped("%d game%s, %d ready to play. Installs from %s.", games, games == 1 ? "" : "s", ready, c.files);
+    if (!std::strcmp(c.id, "ps3") || !std::strcmp(c.id, "wiiu"))   // (they install more than they can play)
+        ImGui::TextWrapped("Plays homebrew only so far. Your own games can be installed, but don't expect them to run yet.");
     ImGui::PopStyleColor();
     if (!std::strcmp(c.id, "ps1"))
     {
