@@ -49,6 +49,7 @@ These are in the hub and can be played:
 | Virtual Boy | New and experimental, tested mostly with homebrew. Any `.vb` file, no recipe needed. In red or grey, for one eye, side by side, or for red and cyan glasses. | Windows, Linux |
 | Nintendo DS | New and experimental, tested mostly with homebrew. Any `.nds` file that isn't encrypted, no recipe needed. The mouse is the finger on the lower screen. | Windows, Linux |
 | PlayStation | New and experimental: homebrew works, from discs (`.cue`/`.bin`, `.chd`, `.iso`) and as programs (`.psexe`, `.ps-exe`), no recipe needed. One bought game has been tried so far, and races in it run; most need a PlayStation BIOS file. | Windows, Linux |
+| Dreamcast | New and experimental, **homebrew only**: discs (`.gdi`, `.cdi`, `.chd`, `.cue`, `.iso`) and programs (`.elf`). No recipe and no BIOS file needed. Your own discs can be installed, but don't expect them to run yet. [What works and what doesn't](docs/players/consoles/dreamcast.md) | Windows, Linux |
 | PlayStation 3 | New and experimental, **homebrew only**: readable program files (`.elf`). Your own discs and downloads can be installed with your key file, but don't expect them to run yet. [What works and what doesn't](docs/players/consoles/playstation-3.md) | Windows, Linux |
 | Wii U | New and experimental, **homebrew only**: programs that are one decrypted `.rpx` file. No recipe needed. Your own games can be installed with your key file, but don't expect them to run yet. | Windows, Linux |
 
@@ -687,7 +688,7 @@ Details for every core, and how to add a game, are in
 | `core_nds` | Nintendo DS (ARM9, ARM7) | RecompArch's own recompiler, on the hardware of [melonDS](https://github.com/melonDS-emu/melonDS) | `tools/nds_recomp.py`, `tools/arm/`, `runtime/nds/` |
 | `core_ps1` | PlayStation (R3000A), discs and programs | RecompArch's own recompiler, on the hardware of [Beetle PSX](https://github.com/libretro/beetle-psx-libretro) | `tools/ps1/`, `tools/mips/`, `runtime/ps1/` |
 | `core_saturn` (new, hidden until finished) | Saturn (two SH-2) | RecompArch's own recompiler, runtime library `recomparch_saturn` beside the program | `tools/saturn_sh2.py`, `runtime/saturn/` |
-| `core_dc` (new, hidden until finished) | Dreamcast (SH-4) | RecompArch's own recompiler, runtime library `recomparch_dreamcast` beside the program | `tools/dreamcast/`, `runtime/dreamcast/` |
+| `core_dc` (new, homebrew only) | Dreamcast (SH-4) | RecompArch's own recompiler, runtime library `recomparch_dreamcast` beside the program | `tools/dreamcast/`, `runtime/dreamcast/` |
 | `core_ps2` (new, hidden until finished) | PS2 (Emotion Engine, vector units) | RecompArch's own recompiler, runtime library `recomparch_ps2` beside the program | `tools/ps2/`, `runtime/ps2/` |
 | `core_ws` (new, hidden until finished) | WonderSwan, WonderSwan Color (V30MZ) | RecompArch's own recompiler, on the picture and sound chips of [MesenCE](https://github.com/nesdev-org/MesenCE), runtime library `recomparch_ws` | `tools/ws/`, `tools/v30mz/`, `runtime/retro_mesen/ws_*` |
 | `core_pce` (in development, not in the program yet) | TurboGrafx-16 / PC Engine, SuperGrafx (HuC6280) | RecompArch's own recompiler, on the picture chips and sound chip of [MesenCE](https://github.com/nesdev-org/MesenCE), runtime library `recomparch_pce` | `tools/pce/`, `tools/huc6280/`, `runtime/retro_mesen/pce_*` |

@@ -23,6 +23,7 @@ finding any of those.
 | Virtual Boy | A ROM file (VB) | None |
 | Nintendo DS | A ROM file (NDS) that isn't encrypted | None |
 | PlayStation | A disc image (CUE with its BIN files, CHD, ISO), or a program file (PSEXE, PS-EXE) | A PlayStation BIOS file: most bought games need it. Homebrew needs none |
+| Dreamcast | A homebrew disc (GDI with its track files, CDI, CHD, CUE with its BIN files, ISO), or a homebrew program (ELF). Don't expect bought games to run yet | None |
 | PlayStation 3 | A homebrew program (ELF); or a game's `EBOOT.BIN` in its folder, or a disc's ISO. Don't expect bought games to run yet | The PlayStation 3 key file, only if the game is encrypted. A download also needs its licence file, an encrypted ISO its disc key |
 | Wii U | A homebrew program (RPX); or a disc image (WUD, WUX), or `title.tmd` in a game's folder. Don't expect bought games to run yet | The Wii U key file, only if the game is encrypted. A disc image also needs its disc key |
 
@@ -155,6 +156,14 @@ turns it off (**Never**). Homebrew never uses it. This is new and still experime
 For a game of several discs, put them beside each other with the number in brackets in their names: `Game (Disc 1).cue`,
 `Game (Disc 2).cue`. They are installed together. Changing the disc while a game runs isn't possible yet.
 A homebrew disc without the PlayStation's licence text starts, but can't read more files from the disc, just as in a real console.
+
+### Dreamcast
+
+Homebrew: a disc image (`.gdi`, `.cdi`, `.chd`, `.cue` or `.iso`), or a program file that ends in `.elf`. No BIOS file, no
+key. A `.gdi` or `.cue` is only a list: its track files have to be beside it. A program that is a plain `.bin` can't be
+installed, because nothing in it says what it is.
+
+Your own discs can be installed too, but don't expect them to run yet. More in the [Dreamcast guide](consoles/dreamcast.md).
 
 ### PlayStation 3
 

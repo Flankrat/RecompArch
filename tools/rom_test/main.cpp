@@ -304,22 +304,20 @@ int main()
     std::memcpy(&disc[0], "SEGADISCSYSTEM", 14);
     sectors.insert(sectors.end(), disc.begin(), disc.end());   // (with what a drive reads before a sector)
     std::memcpy(&sectors[0x100], "SEGA MEGA DRIVE ", 16);
-    std::vector<uint8_t> saturnDisc = disc, dreamcastDisc = disc;
+    std::vector<uint8_t> saturnDisc = disc;
     std::memcpy(&saturnDisc[0], "SEGA SEGASATURN ", 16);
-    std::memcpy(&dreamcastDisc[0], "SEGA SEGAKATANA ", 16);
     const struct { const char* file; std::vector<uint8_t> data; const char* says; } others[] = {
         { "Own Disc.bin", disc, "Mega-CD" },
         { "Own Disc, whole sectors.bin", sectors, "Mega-CD" },
         { "Other Disc 1.bin", saturnDisc, "a Saturn disc" },
-        { "Other Disc 2.bin", dreamcastDisc, "a Dreamcast disc" },
         { "Start-up 1.bin", GenesisFile("OWN-CD BOOT ROM", "GM 00000000-00"), "start-up program" },
         { "Start-up 2.bin", GenesisFile("OWN", "BR 000000-0.00"), "start-up program" },
         { "Start-up 3.md", GenesisFile("GENESIS OS", "OS 00000000-00"), "start-up program" },
     };
     for (const auto& o : others)
     {
-        // (a console that takes discs knows its own better, sets.cpp; so these two are asked while it is hidden, as players have it)
-        const bool hidden = o.data == saturnDisc || o.data == dreamcastDisc;
+        // (a console that takes discs knows its own better, sets.cpp; so this one is asked while it is hidden, as players have it. The Dreamcast is shown)
+        const bool hidden = o.data == saturnDisc;
         if (hidden) ShowUnfinished(false);
         const fs::path file = Put(hub / "files" / o.file, o.data);
         CHECK(!Rom_IsFile(file) && !Rom_Read(file, rom, error) && error.find(o.says) != std::string::npos);
@@ -716,14 +714,11 @@ int main()
             { "a.pbp", "PSP", marked(0x200, 1, "PBP"), 1 },
             { "a.cso", "PSP or PlayStation 2", marked(0x200, 0, "CISO"), 0 },
             { "a.vpk", "PlayStation Vita", marked(0x200, 0, "PK\3\4"), 2 },
-            { "a.gdi", "Dreamcast", marked(0x40, 0, "3\n1 0 4 2352 track01.bin 0\n"), 0 },
-            { "a.cdi", "Dreamcast", marked(0x200, 0x1F8, "\6"), 0x1F8 },   // (0x80 is set below)
             { "a.ws", "WonderSwan", marked(0x10000, 0xFFF0, "\xEA"), 0xFFF0 },
             { "a.wsc", "WonderSwan", marked(0x20000, 0x1FFF0, "\xEA"), 0x1FFF0 },
             { "psp.iso", "PSP", marked(17 * 2048, 16 * 2048, psp), 16 * 2048 + 8 },
             { "saturn.iso", "Sega Saturn", marked(0x200, 0, "SEGA SEGASATURN "), 8 },
             { "saturn.bin", "Sega Saturn", marked(0x200, 16, "SEGA SEGASATURN "), 24 },
-            { "dc.bin", "Dreamcast", marked(0x200, 16, "SEGA SEGAKATANA "), 24 },
             { "pce.bin", "TurboGrafx-16", marked(2 * 2352, 2352 + 16 + 0x20, "PC Engine CD-ROM SYSTEM"), 2352 + 16 + 0x20 },
             { "ps2.iso", "PlayStation 2", playstation(2048, 0, "BOOT2 = cdrom0:\\OWN.ELF;1"), 21 * 2048 },
             { "ps2cd.bin", "PlayStation 2", playstation(2352, 24, "BOOT2 = cdrom0:\\OWN.ELF;1"), 16 * 2352 + 24 + 8 },
@@ -731,7 +726,6 @@ int main()
         for (const auto& k : kFiles)
         {
             Bytes data = k.good;
-            if (!std::strcmp(k.file, "a.cdi")) data[0x1FB] = 0x80;
             const RomUnsupported u = Rom_Unsupported(Put(files / k.file, data));
             if (u.console != k.console) printf("%s: \"%s\"\n", k.file, u.console.c_str());
             CHECK(u.console == k.console && u.why.find(k.console) != std::string::npos && u.why.back() == '.');
@@ -740,9 +734,10 @@ int main()
             if (!wrong.empty()) printf("%s with a mistake: \"%s\"\n", k.file, wrong.c_str());
             CHECK(wrong.empty());
         }
-        // (the PlayStation 3 and the Wii U are shown: their own rows say what can be taken, and nothing says that they can't be played)
+        // (the Dreamcast, the PlayStation 3 and the Wii U are shown: their own rows say what can be taken, and nothing says that they can't be played)
         for (const char* name : { "a.wud", "a.wux", "a.wua" }) CHECK(console(Put(files / name, Bytes(16))).empty());
         CHECK(console(Put(files / "ps3.iso", marked(17 * 2048, 2048, "PlayStation3"))).empty() && console(Put(files / "wiiu.iso", marked(0x200, 0, "WUP-P-ZZZZ"))).empty());
+        CHECK(console(Put(files / "a.gdi", marked(0x40, 0, "3\n1 0 4 2352 track01.bin 0\n"))).empty() && console(Put(files / "dc.bin", marked(0x200, 16, "SEGA SEGAKATANA "))).empty());
         // a cartridge without a mark: by its size, with or without 512 bytes in front
         CHECK(console(Put(files / "a.pce", Bytes(0x2000))) == "TurboGrafx-16" && console(Put(files / "a.pce", Bytes(0x4200))) == "TurboGrafx-16");
         CHECK(console(Put(files / "a.pce", Bytes(0x2001))).empty() && console(Put(files / "a.pce", Bytes(0x200))).empty());

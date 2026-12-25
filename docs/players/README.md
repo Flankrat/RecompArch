@@ -24,6 +24,7 @@ For people who want to play, not program. Start at the top if you have never use
 * [Genesis / Mega Drive](consoles/genesis.md)
 * [Virtual Boy](consoles/virtual-boy.md)
 * [Nintendo DS](consoles/nintendo-ds.md)
+* [Dreamcast](consoles/dreamcast.md) (homebrew only)
 * [PlayStation](consoles/playstation.md) (discs and programs; most bought games need a BIOS file)
 
 ## Words used in these guides
