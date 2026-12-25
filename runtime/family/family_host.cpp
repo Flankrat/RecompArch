@@ -111,7 +111,9 @@ int Path(const RaHost*, RaPathKind kind, char* out, size_t outSize)
         break;
     }
     case RA_PATH_SCREENSHOTS: p = GameDir() / "screenshots"; break;   // (as input/hotkeys.cpp)
+#ifndef __ANDROID__   // (the app has no console that asks for it, nor player_bios.cpp)
     case RA_PATH_SYSTEM_CARD: p = SystemCard_Path(); break;
+#endif
     default: return RA_ERR_ARGS;
     }
     std::error_code ec;
