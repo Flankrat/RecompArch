@@ -159,7 +159,12 @@ public:
     explicit PceCpu(PceConsole* console);
     void Exec();                       // one instruction, or a piece of compiled code
     void RunIdleCpuCycle() { Cycle(); } // the picture chip keeps the processor waiting
-    void PictureDone() { Cpu.limit = 0; }
+    void PictureDone();
+    // The picture chip kept the processor waiting for kLongestWait pictures without letting it have one cycle: with these
+    // settings it never will (a real console stands still as well). From then on no access does anything, so whatever is
+    // running comes back by itself. An exception couldn't end it: the recompiled code it would pass through is C.
+    bool Stuck = false;
+    static constexpr int kLongestWait = 60;
 
     void Cycle();
     uint8_t Read(uint16_t addr);
@@ -189,6 +194,8 @@ private:
     PceConsole* _console;
     PceMemoryManager* _memory;
     const Huc6280Block* _running = nullptr;
+    uint64_t _last_cycles = 0; // at the end of the picture before
+    int _waited = 0;           // pictures since the processor's last cycle
 };
 
 // ---- pads: one, or up to five on a tap ----
@@ -239,6 +246,7 @@ public:
     ~PceConsole();
     void RunFrame();
     void ProcessEndOfFrame();
+    void LetGo(); // ends the processor's wait for a picture chip
     bool IsSuperGrafx() { return _super; }
     RomFormat GetRomFormat() { return RomFormat::Pce; }
     uint64_t GetMasterClock();

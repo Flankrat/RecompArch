@@ -38,6 +38,8 @@ class Card:
         size = BANK
         while size < len(data):
             size *= 2
+        if len(data) in (0x30 * BANK, 0x60 * BANK):  # 384 and 768 KB: two chips, not filled up (see place)
+            size = len(data)
         self.bytes = data + bytes(size - len(data))
 
     def place(self, bank):
@@ -45,8 +47,13 @@ class Card:
         than 1 MB shows the first choice."""
         if bank >= 0x80 or self.crc == POPULOUS and 0x40 <= bank < 0x60:
             return None
-        if len(self.bytes) == 0x40 * BANK and bank >= 0x40:  # 512 KB: the upper half is seen again
+        banks = len(self.bytes) // BANK
+        if banks == 0x30:  # 384 KB: 256 KB twice, then 128 KB four times
+            bank = bank & 0x1F if bank < 0x40 else 0x20 | bank & 0x0F
+        elif banks == 0x40 and bank >= 0x40:  # 512 KB: the upper half is seen again
             bank = 0x20 | bank & 0x1F
+        elif banks == 0x60 and bank >= 0x40:  # 768 KB: 512 KB, then 256 KB twice
+            bank = 0x40 | bank & 0x1F
         return bank * BANK % len(self.bytes)
 
     def entries(self):

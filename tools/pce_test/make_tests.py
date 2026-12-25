@@ -21,7 +21,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from asm import Asm  # noqa: E402
+from huc6280.emit_blocks import emit_code  # noqa: E402
 from pce import recompile  # noqa: E402
+from pce.card import Card  # noqa: E402
 
 RESULTS = 0x2200
 BANK = 0x2000
@@ -250,7 +252,8 @@ def show():
 
 
 def small(body, clock=0):
-    """A card that starts, does `body` and waits for ever. clock: the picture's points at its top; those from the split on: 10."""
+    """A card that starts, does `body` and waits for ever. clock: the picture's points at its top; those from the split on: 10.
+    A body with a label "timer" answers the timer there."""
     a = Asm(0xE000)
     start(a)
     a("LDA", "#", clock), a("STA", "zp", 0x11)
@@ -267,7 +270,7 @@ def small(body, clock=0):
     a("PHA"), a("LDA", "zp", 0x10), a("STA", "abs", 0x0400), a("PLA")
     a.label("none")
     a("RTI")
-    return finish(a, ("irq1", "irq1", "irq1", "irq1", "reset"))
+    return finish(a, ("irq1", "irq1", "timer" if "timer" in a.labels else "irq1", "irq1", "reset"))
 
 
 def width(clock, dots, second=None):
@@ -316,6 +319,143 @@ def board():
     return first + b"".join(b.to_bytes(2, "little") + bytes([0xFF]) * (BANK - 2) for b in range(1, 320))
 
 
+def open_kept(a):
+    """The backup memory at 4000, unlocked."""
+    a("LDA", "#", 0x80), a("STA", "abs", 0x1807), a("LDA", "#", 0xF7), a("TAM", "#", 0x04)
+
+
+def stuck(chip, copy=False):
+    """Writes to a picture chip whose settings never give the processor a turn: the background is fetched in every line without
+    a gap, and the table of sprites is copied in the few lines that are left. It marks the backup memory first and counts its writes there. chip: 0, or 0x10 for the SuperGrafx's second.
+    copy: instead of single writes one long block copy, which begins at the chip and would end behind the mark."""
+    def body(a):
+        def put(reg, v):
+            a("LDA", "#", reg), a("STA", "abs", chip), a("LDA", "#", v & 0xFF), a("STA", "abs", chip + 2), a("LDA", "#", v >> 8), a("STA", "abs", chip + 3)
+        open_kept(a), a("LDA", "#", 0x5A), a("STA", "abs", 0x4020)
+        if chip:
+            video(a)
+        for reg, v in ((5, 0), (6, 0), (7, 0), (8, 0), (9, 3), (0x0A, 0x0202), (0x0B, 0x041F), (0x0C, 0), (0x0D, 0x1FF), (0x0E, 0x0C), (0x0F, 0x10), (0x13, 0x7F00)):
+            put(reg, v)
+        a("STZ", "abs", 0x0400), put(5, 0x00C0)
+        if copy:
+            a.label("later")  # (the settings count from the next picture on: more than three pictures pass here)
+            a("DEY"), a("BNE", "rel", "later"), a("DEX"), a("BNE", "rel", "later")
+            a("ST0", "#", 2), a("TII", "block", "bytes", 2, 0x4040)
+            a.label("bytes")  # never reached: a word, the choice of register 2 again, and more for it, which has to wait
+            a.out += bytes((0x34, 0x12, 0x02, 0x00, 0x78, 0x56))
+            return
+        a.label("write")
+        put(2, 0x1234), a("INC", "abs", 0x4021), a("BRA", "rel", "write")
+    return small(body)
+
+
+def banks():
+    """Notes what each of the card's 128 banks shows at 1FF0 (bank 0: FF; the test fills the others with their number)."""
+    def body(a):
+        a("CLX")
+        a.label("bank")
+        a("TXA"), a("TAM", "#", 0x40), a("LDA", "abs", 0xDFF0), a("STA", "absx", RESULTS), a("INX"), a("BPL", "rel", "bank")
+        video(a), vdc(a, 5, 0x0008)
+    return small(body)
+
+
+def chooser():
+    """A 2.5 MB card whose code chooses another bank for itself while it runs: its first bank and the four that the board can show
+    as bank 40. They hold the same routine, but each counts in places of its own: code that went on in the wrong one would leave
+    other numbers behind."""
+    def body(a):
+        video(a), vdc(a, 5, 0x0008), a("LDA", "#", 0x40), a("TAM", "#", 0x10), a("CLI")
+        a.label("again")
+        a("JSR", "abs", 0x8000), a("BRA", "rel", "again")
+
+    def one(k):
+        b = Asm(0x8000)
+        b("INC", "zp", 0x40 + k), b("LDA", "zp", 0x3F), b("INC", "a"), b("STA", "zp", 0x3F), b("AND", "#", 3), b("TAX")
+        b("STA", "absx", 0xFFF0)  # the board listens in bank 0, which is always at E000: from here on it is another of the four
+        b.label("other")
+        for n in range(3):
+            b("INC", "zp", 0x50 + 4 * n + k), b("INC", "absx", 0x2300 + 16 * n)
+        b("LDX", "#", k), b("STA", "absx", 0xFFF0)
+        b.label("back")
+        b("INC", "zp", 0x60 + k), b("RTS")
+        entered.update((b.org, b.labels["other"], b.labels["back"]))
+        return b.bytes() + bytes([0xEA]) * (BANK - len(b.out))
+    entered = set()  # the addresses a bank is entered at
+    return small(body), [one(k) for k in range(4)], sorted(entered)
+
+
+def lengths():
+    """Copies of length 0, which are 65,536 bytes, from E000 once round to DFFF: this card's first bank again, whose last two bytes
+    are where it starts (00 E0)."""
+    def body(a):
+        a("TIN", "block", 0xE000, 0x3000, 0), a("LDA", "abs", 0x3000), a("STA", "abs", RESULTS)
+        a("TIA", "block", 0xE000, 0x3000, 0)
+        for k in range(2):
+            a("LDA", "abs", 0x3000 + k), a("STA", "abs", RESULTS + 1 + k)
+        video(a), vdc(a, 5, 0x0008)
+    return small(body)
+
+
+def lock():
+    """The backup memory's lock: writes a number and reads it back, open and locked in both ways."""
+    def body(a):
+        n = [RESULTS]
+
+        def keep():
+            a("STA", "abs", n[0])
+            n[0] += 1
+
+        def try_it(v):
+            a("LDA", "#", v), a("STA", "abs", 0x4100), a("LDA", "abs", 0x4100), keep()
+        a("LDA", "#", 0xF7), a("TAM", "#", 0x04)
+        try_it(0x11)                                                                    # open when switched on
+        a("LDA", "abs", 0x1803), try_it(0x33)                                           # reading 1803 locks it
+        a("LDA", "#", 0x80), a("STA", "abs", 0x1807), a("LDA", "abs", 0x4100), keep()   # opened again: 11 is still there
+        try_it(0x44)
+        a("STZ", "abs", 0x1807), try_it(0x55)                                           # and locked by 1807
+        a("LDA", "#", 0x80), a("STA", "abs", 0x1807), a("LDA", "abs", 0x4100), keep()
+        a("LDA", "#", 0x37), a("STA", "abs", 0x47FF), a("LDA", "abs", 0x47FF), keep(), a("LDA", "abs", 0x4800), keep()  # its end
+        video(a), vdc(a, 5, 0x0008)
+    return small(body)
+
+
+def answered():
+    """Answers the timer all the time, whether it asks or not: now and then in the very cycle in which it begins to ask. Its interrupt
+    must not come then. The routine counts how often it was called while the timer asked (20) and while it didn't (21)."""
+    def body(a):
+        a("LDA", "#", 0), a("STA", "abs", 0x0C00), a("LDA", "#", 1), a("STA", "abs", 0x0C01), a("STZ", "abs", 0x1402)
+        video(a), vdc(a, 5, 0), a("CLI")
+        a.label("answer")
+        a("STA", "abs", 0x1403), a("INX"), a("BRA", "rel", "answer")
+        a.label("timer")
+        a("PHA"), a("LDA", "abs", 0x1403), a("AND", "#", 4), a("BEQ", "rel", "nobody"), a("INC", "zp", 0x20), a("BRA", "rel", "timer_end")
+        a.label("nobody")
+        a("INC", "zp", 0x21)
+        a.label("timer_end")
+        a("STA", "abs", 0x1403), a("PLA"), a("RTI")
+    return small(body)
+
+
+def memory():
+    """What a card with 32 KB of its own has at banks 40 to 5F: written in 40 and 41, read there and in 44, where 40 comes again."""
+    def body(a):
+        def at(window, bank):
+            a("LDA", "#", bank), a("TAM", "#", window)
+        for k in (0, 1):
+            at(0x04, 0x40 + k), a("LDA", "#", 0x71 + k), a("STA", "abs", 0x4100)
+        for k, bank in enumerate((0x40, 0x41, 0x44, 0x60)):
+            at(0x04, bank), a("LDA", "abs", 0x4100), a("STA", "abs", RESULTS + k)
+        video(a), vdc(a, 5, 0x0008)
+    return small(body)
+
+
+def which():
+    """Notes in the backup memory which console it runs on: 41 a SuperGrafx, 01 a TurboGrafx-16."""
+    def body(a):
+        open_kept(a), a("LDA", "abs", 0x1000), a("AND", "#", 0x40), a("ORA", "#", 1), a("STA", "abs", 0x4010), video(a), vdc(a, 5, 0x0008)
+    return small(body)
+
+
 def array(name, data):
     rows = [", ".join("%d" % v for v in data[i:i + 32]) for i in range(0, len(data), 32)]
     return "static const uint8_t %s[%d] = {\n%s};\n" % (name, len(data), ",\n".join(rows))
@@ -328,12 +468,23 @@ def main():
     card, labels = show()
     text, code, _ = recompile.recompile(card)
     big = board()
+    first, choices, entered = chooser()
+    many = bytearray(first + bytes([0xEA]) * (319 * BANK))
+    for k, bank in enumerate(choices):
+        many[(0x40 + 0x40 * k) * BANK:(0x41 + 0x40 * k) * BANK] = bank
+    many = Card(many)
+    away, _ = emit_code(many, many.entries() + [((0x40 + 0x40 * k) * BANK - 0x8000, at, {}) for k in range(4) for at in entered], "away")
+    hangs = stuck(0)
+    waits, _ = emit_code(Card(hangs), Card(hangs).entries(), "stuck")
     out = ["/* Made by tools/pce_test/make_tests.py. */\n", array("show_card", card)]
     out += [array(n, d) for n, d in (("wide_card", width(0, 0x1F)), ("middle_card", width(1, 0x2A)), ("narrow_card", width(2, 0x3F)),
-                                     ("mixed_card", width(0, 0x1F, 2)), ("super_card", supergrafx()), ("early_card", early()), ("board_first", big[:BANK]))]
+                                     ("mixed_card", width(0, 0x1F, 2)), ("super_card", supergrafx()), ("early_card", early()), ("board_first", big[:BANK]),
+                                     ("stuck_card", hangs), ("stuck2_card", stuck(0x10)), ("stuck_copy_card", stuck(0, copy=True)), ("banks_card", banks()), ("away_first", first), ("away_banks", b"".join(choices)),
+                                     ("lengths_card", lengths()), ("lock_card", lock()), ("answered_card", answered()), ("memory_card", memory()),
+                                     ("which_card", which()))]
     out.append("enum { show_results = 0x%X, show_busy = 0x%X, show_code = %d, board_banks = %d };\n" % (
         RESULTS, labels["busy"] - 0xE000, len(code.insns), len(big) // BANK))
-    out.append("#ifdef PCE_CODE\n%s#endif\n" % text)
+    out.append("#ifdef PCE_CODE\n%s%s%s#endif\n" % (text, away, waits))
     os.makedirs(a.folder, exist_ok=True)
     recompile.write_if_changed(a.folder / "pce_test_programs.inc", "".join(out))
     files, found = recompile.library(card, "game", str(a.folder))
