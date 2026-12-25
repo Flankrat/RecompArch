@@ -55,7 +55,8 @@ haven't tried it with graphics cards of other makers.
 ## What we tried
 
 Among others, all of them free: Pixel Dungeon 3DS, Shattered Pixel Dungeon 3DS, BeatRush, PieceDuel, 3DStris, Craftus
-Reloaded, 3DEins, the Descry music tracker, CalculaThreeDS, GraphCalc3DS and Whittle.
+Reloaded, 3DEins, the Descry music tracker, CalculaThreeDS, GraphCalc3DS and Whittle. One of 26 didn't run: spelunkr
+stays black.
 
 If a program doesn't start or something looks wrong, please [send a report](../problems.md) with the program's name and
 where you got it.

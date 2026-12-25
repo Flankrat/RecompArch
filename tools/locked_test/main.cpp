@@ -250,7 +250,8 @@ int main()
     const fs::path hidden = Write(s_root / "hidden" / "EBOOT.BIN", psp);
     CHECK(!LockedGame_Is(hidden) && Install_GameId(hidden).empty());
     const std::vector<std::string> few = LockedGame_Endings();
-    CHECK(std::find(few.begin(), few.end(), "wud") != few.end() && std::find(few.begin(), few.end(), "cia") == few.end());
+    const auto has = [&](const char* ending) { return std::find(few.begin(), few.end(), ending) != few.end(); };
+    CHECK(has("wud") && has("cia") && !has("prx"));
     // the watch itself: it sees a block that still has the bytes, and none that was overwritten
     {
         const Data secret(20, 0xA7);
