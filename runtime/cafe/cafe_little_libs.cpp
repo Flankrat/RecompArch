@@ -148,6 +148,8 @@ uint64 _SYSGetSystemApplicationTitleId(uint32 which)
     constexpr uint32 kManual = 9;            // (of another kind than the rest)
     return which < std::size(kLow) ? (uint64)(which == kManual ? 0x0005001B : 0x00050010) << 32 | kLow[which] : 0;
 }
+// What another of the console's programs handed over when it started this one: nothing did (its kind, the second one: 0, none)
+sint32 SYSGetArguments(void*, uint32be* kind) { if (kind) *kind = 0; return 0; }
 uint32 SYSLaunchMenu() { AskToLeave(); return 0; }
 void _Exit(sint32 code) { GameLeft(code); }
 sint32 FSUnmount(void*, void*, const char*, uint32) { return 0; }      // (the SD card stays where it is)
@@ -242,6 +244,7 @@ void InitializeLittleLibs()
     for (const char* name : { "GX2InitDepthBufferHiZEnable", "GX2SetMaxTessellationLevel", "GX2SetMinTessellationLevel" }) cafeExportRegisterFunc(KBDFine, "gx2", name, 0);
     cafeExportRegisterFunc(_Exit, "coreinit", "_Exit", 0);
     cafeExportRegister("sysapp", SYSLaunchMenu, 0);
+    cafeExportRegister("sysapp", SYSGetArguments, 0);
     cafeExportRegister("sysapp", _SYSGetSystemApplicationTitleId, 0);
     cafeExportRegister("gx2", GX2GetSystemDRCScanMode, 0);
     cafeExportRegister("gx2", GX2SetLineWidth, 0);
