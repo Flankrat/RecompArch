@@ -21,7 +21,6 @@ inline constexpr UnsupportedConsole kUnsupportedConsoles[] = {
     { "PlayStation 2", " " },
     { "PSP disc", " " },   // (its programs, .pbp, can be played)
     { "PSP disc or PlayStation 2", " .cso " },   // (both consoles' discs are packed this way, and the packing hides which)
-    { "Sega Saturn", " " },
     { "TurboGrafx-CD", " " },   // (the PC Engine's CD games; its cards, .pce, can be played)
 };
 

@@ -58,9 +58,8 @@ inline bool SaturnDisc(DiscSource& disc, RomDisc& out)
 }
 
 inline const LibraryConsole kLibraryConsole_saturn = {
-    // (unfinished: hidden until its own evidence is in, as the others were)
     .rom = { .console = "saturn", .name = "Sega Saturn", .core = "core_saturn", .family = "saturn", .idPrefix = "SAT", .extensions = ".elf",
-             .pads = 2, .color = { 0.55f, 0.60f, 0.70f }, .recognise = IsSaturn, .unfinished = true, .starts = SaturnStart,
+             .pads = 2, .color = { 0.55f, 0.60f, 0.70f }, .recognise = IsSaturn, .unfinished = false, .starts = SaturnStart,
              .library = "recomparch_saturn", .disc = SaturnDisc,
              // (family.cpp Buttons())
              .buttons = "the D-pad or left stick moves. A and B are A and B, the right shoulder button is C, X and Y are X and Y, "

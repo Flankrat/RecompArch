@@ -139,9 +139,12 @@ bool Checksum(DiscSource& disc, const RomDisc& what, std::string& crc, std::stri
         if (!add(track->start + n)) return false;
     // (the file system's own length, where there is one: images of the same disc differ in the empty sectors at its end)
     uint64_t length = files && volume.sectors ? volume.sectors : track->sectors;
-    if (track->start == 0 && files && track->sectors < length / 10 * 9)
+    // (some discs' file system counts the tracks behind the first one too, films and music: so the whole image is what must be long enough)
+    uint64_t end = track->sectors;
+    for (const DiscTrack& t : disc.tracks()) end = std::max<uint64_t>(end, t.start + t.sectors);
+    if (track->start == 0 && files && end < length / 10 * 9)
     {
-        error = std::format("this disc's image is cut off: it holds {} MB of the disc's {} MB", (track->sectors * 2048) >> 20, (length * 2048) >> 20);
+        error = std::format("this disc's image is cut off: it holds {} MB of the disc's {} MB", (end * 2048) >> 20, (length * 2048) >> 20);
         return false;
     }
     length = std::min(length, track->sectors);
