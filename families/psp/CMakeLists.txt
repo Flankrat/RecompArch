@@ -74,7 +74,7 @@ else()
     list(FILTER PSP_LIBRARIES EXCLUDE REGEX "win32")
 endif()
 
-add_library(recomp_psp_base STATIC ${PSP_SOURCES} ${PSP_LIBRARIES} absent.cpp gpu_choice.cpp psp_base.cpp save_files.cpp
+add_library(recomp_psp_base STATIC ${PSP_SOURCES} ${PSP_LIBRARIES} absent.cpp gpu_choice.cpp psp_base.cpp save_files.cpp open_files.cpp compiled.cpp
     vector_math.cpp ../../runtime/psp/vfpu_math.cpp audiocodec.cpp audiocodec_hle.cpp)
 # sceAudiocodec's AAC frames (our audiocodec.cpp) need a decoder this family doesn't carry: with this option the system's
 # libavcodec (FFmpeg, LGPL) is used if found. Off by default, so packages don't change; AAC is then refused politely.
@@ -85,7 +85,9 @@ if(RECOMP_PSP_SYSTEM_AAC)
     set_source_files_properties(audiocodec.cpp PROPERTIES COMPILE_DEFINITIONS RECOMP_PSP_SYSTEM_AAC)
     target_link_libraries(recomp_psp_base PUBLIC PkgConfig::PSP_LIBAVCODEC)
 endif()
-set_source_files_properties(vector_math.cpp ../../runtime/psp/vfpu_math.cpp PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_CURRENT_SOURCE_DIR}/../../runtime)
+# (float_unit.h is included by PPSSPP's interpreter, and through it runtime/psp/fpu_ops.h)
+set_source_files_properties(vector_math.cpp compiled.cpp psp_base.cpp open_files.cpp save_files.cpp ../../runtime/psp/vfpu_math.cpp ${PPSSPP_DIR}/Core/MIPS/Interpreter.cpp
+    PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_CURRENT_SOURCE_DIR}/../../runtime)
 # (first our stand-ins, so that they are found before PPSSPP's folders)
 target_include_directories(recomp_psp_base PRIVATE absent absent/Core/HLE ${PPSSPP_DIR} ${PPSSPP_DIR}/Common ${PPSSPP_DIR}/ext ${PPSSPP_DIR}/ext/native
     ${PPSSPP_DIR}/ext/zstd/lib ${PPSSPP_DIR}/ext/snappy ${PPSSPP_DIR}/ext/xbrz ${PPSSPP_DIR}/ext/udis86 ${PPSSPP_DIR}/ext/libchdr/include
@@ -132,6 +134,8 @@ add_library(recomp_psp_savekeys STATIC save_keys.cpp ${PSP_RA}/runtime/install/p
 target_include_directories(recomp_psp_savekeys PRIVATE ${PSP_RA}/runtime/install ${PSP_RA}/runtime)
 if(RECOMP_PLAYER_KEYS)
     include(${PSP_RA}/cmake/psp_decrypt.cmake)
+    # (the main CMakeLists.txt may have made it already, for programs; it goes into a library here)
+    set_target_properties(recomp_psp_decrypt PROPERTIES POSITION_INDEPENDENT_CODE ON)
     # (the decryption's SHA-1 goes to the program's own, runtime/platform: its own library, linked after it)
     add_library(recomp_psp_sha1 STATIC ${PSP_SHA1})
     target_include_directories(recomp_psp_sha1 PRIVATE ${PSP_RA}/runtime)
@@ -152,6 +156,33 @@ target_link_libraries(recomp_psp_base PUBLIC recomp_psp_savekeys)
 add_executable(psp_play psp_play.c)
 target_link_libraries(psp_play PRIVATE recomp_psp_base)
 set_target_properties(psp_play PROPERTIES LINKER_LANGUAGE CXX)
+
+# The console family's library (runtime/family/family.h): psp_family.cpp behind the kit the small consoles share
+set(PSP_RUNTIME ${CMAKE_CURRENT_SOURCE_DIR}/../../runtime)
+add_library(recomparch_psp SHARED psp_family.cpp ${PSP_RUNTIME}/retro/retro_family.cpp ${PSP_RUNTIME}/retro/retro_code.c)
+target_include_directories(recomparch_psp PRIVATE ${PSP_RUNTIME})
+target_link_libraries(recomparch_psp PRIVATE recomp_psp_base)
+set_target_properties(recomparch_psp PROPERTIES CXX_VISIBILITY_PRESET hidden C_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+if(WIN32)
+    target_compile_definitions(recomparch_psp PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+else()
+    # (its own C++ library built in, and no symbol but ra_family_get: two libraries never meet)
+    target_link_options(recomparch_psp PRIVATE -static-libstdc++ -static-libgcc -Wl,--exclude-libs,ALL)
+endif()
+# (the family through a made-up host, for tests)
+add_executable(psp_family_play family_play.cpp)
+target_include_directories(psp_family_play PRIVATE ${PSP_RUNTIME})
+if(NOT WIN32)
+    target_link_libraries(psp_family_play PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+endif()
+if(RECOMP_OUT_DIR)      # (as a part of the program: the library lies beside it, with what it reads and PPSSPP's licence)
+    set_target_properties(recomparch_psp PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR} RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+        RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR} LIBRARY_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR})
+    add_custom_command(TARGET recomparch_psp POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${RECOMP_OUT_DIR}/console_files/psp ${RECOMP_OUT_DIR}/licenses
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PPSSPP_DIR}/assets/compat.ini ${RECOMP_OUT_DIR}/console_files/psp/compat.ini
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PPSSPP_DIR}/LICENSE.TXT ${RECOMP_OUT_DIR}/licenses/PPSSPP.txt VERBATIM)
+endif()
 
 # ATRAC music: PPSSPP's file parser and decoders on our own test files (tools/psp/atrac_compare.sh)
 add_executable(psp_atrac_test atrac_test.cpp)

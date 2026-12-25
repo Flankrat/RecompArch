@@ -124,6 +124,8 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `families/psp/gpu_choice.cpp` | `GPU/GPU.cpp` | adapted: only the software renderer |
   | `families/psp/absent/Core/HLE/plain_module.inc` | `Core/HLE/sceKernelModule.cpp` (`__KernelLoadELFFromPtr`) | adapted: only plain programs, encrypted ones are refused |
   | `families/psp/psp_base.cpp` | `headless/Headless.cpp` (`RunAutoTest`, `main`) | follows: how a program is started and run frame by frame |
+  | `families/psp/compiled.cpp` (the loop) | `Core/MIPS/MIPSTables.cpp`: `RunUntilDowncountZeroFast`, `MIPSInterpret_RunUntil` | written anew after them: which steps the interpreter takes, what they cost and what stops them |
+  | `runtime/psp/psp_cpu.h` (the processor state) | `Core/MIPS/MIPS.h`: the order of `MIPSState`'s fields | the layout only, compared when the console is built |
   | `families/psp/absent/`, `absent.cpp` | names of functions and types from PPSSPP's headers | reference only: empty stand-ins for the parts left out |
   | `families/psp/atrac_test.cpp` | `Core/HLE/AtracCtx.cpp` (`Atrac::CreateDecoder`, how the ATRAC3 decoder is set up) | follows: the same decoder set-up, on our own test files |
   | `families/psp/absent/Core/HLE/sceAudiocodec.h`, `families/psp/atrac_bitrate.h` | names only (`SceAudiocodecCodec`, `IsAtrac3StreamJointStereo`, `Bitrate`) | our own: the codec block's size, the joint-stereo rule and the bit rate written from public ATRAC3 facts, without PPSSPP's sceAudiocodec files or its bit-rate formula |

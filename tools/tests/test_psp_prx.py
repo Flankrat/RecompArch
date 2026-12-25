@@ -158,7 +158,7 @@ class RefusedFiles(unittest.TestCase):
 
     def test_encrypted(self):
         error = self.message(b'~PSP' + bytes(range(256)) * 4)
-        self.assertIsInstance(error, prx.EncryptedProgram)
+        self.assertIsInstance(error, prx.LockedProgram)
         self.assertIn('is encrypted', str(error))
 
     def test_plain_program_behind_that_header(self):
