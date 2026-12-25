@@ -108,6 +108,23 @@ class RecompileTest(unittest.TestCase):
         with self.assertRaises(BadFile):
             recompile.place(game)
 
+    def test_thread_that_never_ends(self):
+        """A function that only a pointer names, that goes round for ever and doesn't save where it would return to: found by the list of addresses, and in a
+        program without one by a MOVW and a MOVT"""
+        endless = (0x2000, 0x3001, 0xE7FD)                                      # movs r0, #0; adds r0, #1; b back to it
+        for kind in (0xFE04, ET_SCE_EXEC):
+            program = make(library=0xABCD, kind=kind)
+            image = bytearray(program.segments[0].data)
+            struct.pack_into('<3H', image, 0x60, *endless)
+            if kind == ET_SCE_EXEC:                                             # movw r3, #0x61; movt r3, #0x8100; blx r3; pop. No list entry names it
+                struct.pack_into('<6H', image, 0x44, 0xF240, 0x0361, 0xF2C8, 0x1300, 0x4798, 0xBD10)
+                struct.pack_into('<I', image, 0x54, 0)
+                program.segments[2].data = program.segments[2].data[:-12]
+            program.segments[0].data = bytes(image)
+            modules = recompile.place(Package({'TITLE': 'Test', 'TITLE_ID': 'TEST00001'}, program, {}))
+            recompile.link(modules)
+            self.assertIn((min(modules[0][1].bases) + 0x60, True), recompile.find_code(modules).functions, hex(kind))
+
     def test_stub_outside_the_code(self):
         for at in (CODE + 0x3FC, DATA, CODE + 0x82):        # cut off by the end; in the data; not at a word's start
             m = recompile.place(self.game())

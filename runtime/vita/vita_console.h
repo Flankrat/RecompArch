@@ -6,20 +6,27 @@
 #include "install/library_consoles.h"
 #include "vita/vita_package.h"
 
+inline constexpr size_t kVitaInMemory = 64u << 20;
 // (every zip begins so; whether there is a Vita program inside, IsVita says)
 inline bool VitaStart(const uint8_t* first, size_t size) { return size >= 4 && first[0] == 'P' && first[1] == 'K' && first[2] == 3 && first[3] == 4; }
+// (of a file over 64 MB only so much is in memory)
+inline vita::PackageKind VitaKind(const uint8_t* rom, size_t size, std::string* title = nullptr)
+{
+    return vita::LookAtPackage({rom, size < kVitaInMemory ? size : kVitaInMemory}, title, size);
+}
 inline bool IsVita(const uint8_t* rom, size_t size, std::string& title)
 {
     title.clear();
-    return vita::LookAtPackage({rom, size}, &title) == vita::PackageKind::Fine;
+    return VitaKind(rom, size, &title) == vita::PackageKind::Fine;
 }
 inline const char* VitaInstead(const uint8_t* rom, size_t size)
 {
-    return vita::LookAtPackage({rom, size}) == vita::PackageKind::Encrypted ? "an encrypted PlayStation Vita game, which this version can't read; homebrew that is not encrypted can be played" : nullptr;
+    return VitaKind(rom, size) == vita::PackageKind::Encrypted ? "an encrypted PlayStation Vita game, which this version can't read; homebrew that is not encrypted can be played" : nullptr;
 }
 inline const LibraryConsole kLibraryConsole_vita = {
     .rom = { .console = "vita", .name = "PlayStation Vita", .core = "core_vita", .family = "vita", .idPrefix = "VITA", .extensions = ".vpk",
              .pads = 1, .color = { 0.20f, 0.45f, 0.85f }, .recognise = IsVita, .unfinished = true, .starts = VitaStart, .instead = VitaInstead,
+             .largest = 0xFFFFFFFF,     // (a zip can't be larger. An encrypted game: 64 MB, locked_games.cpp)
              .library = "recomparch_vita",
              // (vita_family.cpp ReadControls())
              .buttons = "the D-pad and both sticks are the console's own. A is Cross, B is Circle, X is Square and Y is Triangle. "

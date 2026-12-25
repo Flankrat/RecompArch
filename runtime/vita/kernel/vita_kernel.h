@@ -24,7 +24,7 @@
 // Message pipes: bytes in a row that threads put in and take out. How whole and partial transfers, looks without taking and the order of
 // those who wait work together is what Vita3K found out (kernel/src/sync_primitives.cpp, class MsgPipe, 187b09e, GPL-2.0-or-later); the code is ours.
 //
-// Not there yet: changing a thread's cores.
+// A thread that runs on a core it may no longer use goes to another one at once.
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -87,16 +87,17 @@ public:
     static constexpr uint64_t kNever = ~0ull;
     static constexpr uint32_t kThreadEnd = 0xFFFFFFF0;  // where a thread's function returns to. No program has code there
 
-    enum class End { Exited, Deadlock, NoCode, Undefined, NoMemory };
+    enum class End { Exited, Deadlock, NoCode, Undefined, NoMemory, HostStop };     // HostStop: System::pace said so
 
     explicit VitaKernel(const VitaGame& game, const ArmModule& code);
     ~VitaKernel() override;
 
-    // folder: memory/ of recompile.py's output. Then Run() until the program ends
+    // folder: memory/ of recompile.py's output ("" when the game brings its bytes itself). Then Run() until the program ends
     bool Load(const std::string& folder);
     End Run();
     int ExitCode() const { return m_exitCode; }
     const std::string& Problem() const { return m_problem; }    // for End other than Exited
+    uint32_t MissedCode() const { return m_missed; }            // End::NoCode: where the program went. Bit 0: Thumb code
     uint64_t Hash() const { return m_hash; }                    // of every decision who runs when
     uint64_t Switches() const { return m_switches; }
 
@@ -177,6 +178,7 @@ public:
     void Delay(uint64_t us);
     void SleepUntil(uint64_t cycles, uint32_t result = 0, std::function<void()> then = nullptr);    // the running thread, until this moment of the clock
     uint32_t SetPriority(Thread& t, int priority);
+    void SetCores(Thread& t, uint32_t cores);
 
     Object& NewObject(Object::Kind kind, const std::string& name, uint32_t attributes);
     Object* FindObject(int id, Object::Kind kind);
@@ -240,6 +242,7 @@ private:
     void Serve(Object& o);
     void Finish(Thread& t, int status);
     void Fail(End end, const std::string& why);
+    bool PaceTo(uint64_t clock);            // tells the host each beat of the screen up to then. False: the host wants the end
 
     const VitaGame& m_game;
     ArmCode m_code;
@@ -252,14 +255,17 @@ private:
     std::map<int, Callback> m_callbacks;
     std::function<void()> m_after;          // to be done when the running thread has been put away
     bool m_interrupt = false;               // the running thread's callbacks are due when its registers have been put away
+    bool m_moves = false;                   // the running thread may no longer be on this core
     Core m_cores[kCores];
     int m_core = 0;
+    uint64_t m_nextBeat = kBeat;            // the first beat the host wasn't told of yet
     Thread* m_current = nullptr;
     VitaCpu m_cpu;
     int32_t m_given = 0;
-    bool m_ended = false;
+    bool m_ended = false, m_asleep = false;         // asleep: it was said that every thread waits
     End m_end = End::Exited;
     int m_exitCode = 0;
+    uint32_t m_missed = 0;
     std::string m_problem;
     int m_nextId = 0x40010001;
     uint64_t m_order = 1ull << 32, m_front = 1ull << 32;

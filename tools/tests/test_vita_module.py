@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.join(TOOLS, 'vita'))
 import container   # noqa: E402
 import module   # noqa: E402
 import relocations as rel   # noqa: E402
-from container import (ENCRYPTED, ET_SCE_EXEC, ET_SCE_RELEXEC, PT_LOAD, PT_SCE_RELA, BadFile, Refused,   # noqa: E402
+from container import (LOCKED, ET_SCE_EXEC, ET_SCE_RELEXEC, PT_LOAD, PT_SCE_RELA, BadFile, Refused,   # noqa: E402
                        find_games, open_package, read_program, read_sfo)
 
 # (under a name of its own: tools/ps3 has a survey.py too, and Python keeps one module per name)
@@ -169,7 +169,7 @@ class RefusalTest(unittest.TestCase):
     def refused(self, call, *args):
         with self.assertRaises(Refused) as caught:
             call(*args)
-        self.assertEqual(str(caught.exception), ENCRYPTED)
+        self.assertEqual(str(caught.exception), LOCKED)
 
     def test_encrypted_segment(self):
         self.refused(read_program, make_self(make_program(), secrecy=1))
@@ -189,7 +189,7 @@ class RefusalTest(unittest.TestCase):
 
     def test_message_gives_no_directions(self):
         for word in ('key', 'decrypt', 'dump', 'tool', 'http'):
-            self.assertNotIn(word, ENCRYPTED.lower())
+            self.assertNotIn(word, LOCKED.lower())
 
 
 class PackageTest(unittest.TestCase):
@@ -239,7 +239,7 @@ class PackageTest(unittest.TestCase):
         self.check(open_package(self.vpk(**{'sce_pfs/files.db': b'x'})))       # a leftover says nothing
         locked = make_self(make_program(), secrecy=1)
         for name in ('eboot.bin', 'sce_module/libtest.suprx', 'plugins/other.suprx', 'second.self'):
-            self.assertEqual(self.state(self.vpk(**{name: locked})), ('protected', ENCRYPTED), name)
+            self.assertEqual(self.state(self.vpk(**{name: locked})), ('protected', LOCKED), name)
 
     def test_damage_is_named(self):
         for name, data in (('eboot.bin', b'hello'), ('sce_module/libtest.suprx', make_program()[:200]), ('sce_sys/param.sfo', b'\0PSF')):
@@ -274,7 +274,7 @@ class PackageTest(unittest.TestCase):
 
     def test_a_folder_opened_by_half(self):
         noise = {f'data/{n}.{kind}': bytes((n * 7 + k) & 255 | 1 for k in range(64)) for n in range(30) for kind in ('gxt', 'png')}
-        self.assertEqual(self.state(self.vpk(**noise)), ('protected', ENCRYPTED))
+        self.assertEqual(self.state(self.vpk(**noise)), ('protected', LOCKED))
         # a few files with an unusual beginning don't matter
         self.assertEqual(self.state(self.vpk(**{'data/odd.png': b'hello', 'data/empty.gxt': b''}))[0], 'ready')
 
@@ -388,7 +388,7 @@ class PackageTest(unittest.TestCase):
             self.assertEqual(module.main([self.vpk()]), 0)
             self.assertEqual(module.main([self.vpk(**{'eboot.bin': make_self(make_program(), secrecy=1)})]), 1)
         self.assertIn('needs TestLib: 2', out.getvalue())
-        self.assertEqual(err.getvalue().strip(), ENCRYPTED)
+        self.assertEqual(err.getvalue().strip(), LOCKED)
 
 
 class SurveyTest(unittest.TestCase):
