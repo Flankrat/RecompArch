@@ -213,6 +213,7 @@ Layout OpenAny(const std::filesystem::path& path)
     const std::string kind = Lower(PathShown(path.extension()));
     if (kind == ".cue") return OpenCue(path);
     if (kind == ".gdi") return OpenGdi(path);
+    if (kind == ".cdi") return OpenCdi(path);
 
     // the rest by what is in the file
     const std::string name = NameOf(path);
@@ -240,8 +241,8 @@ Layout OpenAny(const std::filesystem::path& path)
         return out;
     }
     if (size && size % kUser == 0) return OnePlainTrack(file, DiscMedium::Data);
-    throw Error(name + " is not a disc image this program knows, or it is cut off (it takes .cue with .bin, .gdi, .chd, .bin, .iso, "
-                       ".cso and .zso).");
+    throw Error(name + " is not a disc image this program knows, or it is cut off (it takes .cue with .bin, .gdi, .cdi, .chd, .bin, "
+                       ".iso, .cso and .zso).");
 }
 }   // namespace
 
@@ -326,7 +327,7 @@ std::unique_ptr<DiscSource> DiscImage_Open(const std::filesystem::path& path, st
 bool DiscImage_HasKnownName(const std::filesystem::path& path)
 {
     const std::string kind = Lower(PathShown(path.extension()));
-    for (const char* k : { ".cue", ".gdi", ".chd", ".iso", ".bin", ".cso", ".zso" })
+    for (const char* k : { ".cue", ".gdi", ".cdi", ".chd", ".iso", ".bin", ".cso", ".zso" })
         if (kind == k) return true;
     return false;
 }

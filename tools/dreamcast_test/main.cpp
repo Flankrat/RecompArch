@@ -46,7 +46,7 @@
 #include DC_CODE
 #endif
 #ifdef DC_IMAGE
-#include "disc/disc_image.h"
+#include "dreamcast/dc_image.h"
 #include "platform/utf8_path.h"
 #endif
 
@@ -2240,41 +2240,80 @@ static void CheckVoices()
     }
 }
 
-#ifdef DC_IMAGE
-// --image: the player's own disc through the shared reader (runtime/disc). Both count sectors from 0 behind the
-// lead-in, and both put a GD-ROM's high density area at 45000, so the numbers pass through unchanged.
-struct ImageDisc : DcDisc
+// Music from the disc: the right sample at the right time, through a pause, a second round and the end; the two inputs' volume and pan
+static void CheckDiscMusic()
 {
-    std::unique_ptr<DiscSource> source;
-    bool whole = true;
-    bool Open(const std::string& path, std::string* error)
+    struct Music : DcDisc
     {
-        source = DiscImage_Open(PathFromUtf8(path), error);
-        if (!source) return false;
-        const DiscMedium medium = source->medium();
-        bool xa = false;
-        for (const DiscTrack& t : source->tracks())
+        int reads = 0;
+        bool Read(uint32_t, uint32_t, uint8_t*) override { return false; }
+        bool ReadWhole(uint32_t sector, uint32_t, uint8_t* out) override
         {
-            if (t.start > 0xFFFFFFFFu || t.sectors > 0xFFFFFFFFu) return *error = "The image is larger than any disc.", false;
-            // the high density area is the second session of a GD-ROM (disc_image.h)
-            tracks.push_back({t.number, t.session, t.kind == DiscTrackKind::Audio, uint32_t(t.start), uint32_t(t.sectors),
-                              medium == DiscMedium::GdRom && t.session == 2});
-            whole = whole && t.whole;
-            xa = xa || t.kind == DiscTrackKind::Mode2;
+            reads++;
+            if (sector == 108) return false;                // (a sector the file doesn't have)
+            for (uint32_t i = 0; i < 588; i++)              // sample n of the disc: n on the left, -n on the right
+            {
+                const int16_t n = int16_t((sector - 100) * 588 + i + 1);
+                const uint16_t both[2] = {uint16_t(n), uint16_t(-n)};
+                for (int b = 0; b < 4; b++) out[i * 4 + b] = uint8_t(both[b / 2] >> (b % 2 * 8));
+            }
+            return true;
         }
-        kind = medium == DiscMedium::GdRom ? DC_DISC_GDROM : xa ? DC_DISC_CD_XA : DC_DISC_CD;
-        return true;
-    }
-    bool Read(uint32_t sector, uint32_t count, uint8_t* out) override { return source->read_data(sector, count, out); }
-    bool HasWhole() const override { return whole; }
-    bool ReadWhole(uint32_t sector, uint32_t count, uint8_t* out) override
-    {
-        for (uint32_t i = 0; i < count; i++)
-            if (!source->read_raw(uint64_t(sector) + i, out + size_t(i) * 2352)) return false;
-        return true;
-    }
-};
-#endif
+    } disc;
+    disc.tracks = {{1, 1, 1, 0, 110, 0}, {2, 1, 0, 110, 10, 0}};
+    auto p = std::make_unique<DcMachine>();
+    DcMachine& m = *p;
+    const DcBiosHost h = m.BiosHost();
+    m.disc = &disc;
+    Put(m, 0x8C010000, {0xAFFE, 0x0009});
+    Start(m, 0x8C010000);
+    m.Write(0xA0702800, 15, 4), m.Write(0xA0702040, 0xF1F, 4), m.Write(0xA0702044, 0xF0F, 4);
+    const auto sample = [&](uint64_t n, int side) { return int(m.aica.sound[n % DcAica::SOUND_KEPT * 2 + uint32_t(side)]); };
+    const auto run = [&](uint64_t samples) { m.Run(m.now() + samples * 2'000'000 / 441 + 1), m.SoundSync(); };
+    run(1000);
+    CHECK(sample(999, 0) == 0);
+    // 100, 101, then round again once
+    uint64_t from = m.sound_samples;                        // (the first sample after "play" is the disc's first)
+    h.sound_play(h.m, 100, 102, 1);
+    run(2 * 1176 + 50);
+    bool right = true;
+    for (uint32_t n = 0; n < 2 * 1176; n++) right = right && sample(from + n, 0) == int(n % 1176 + 1) && sample(from + n, 1) == -int(n % 1176 + 1);
+    CHECK(right && sample(from + 2 * 1176, 0) == 0 && disc.reads == 4 && h.sound_state(h.m, nullptr) == DC_SOUND_ENDED);
+    // a pause holds it, and it goes on with the next sample
+    from = m.sound_samples;
+    h.sound_play(h.m, 100, 110, 0);
+    run(300);
+    const uint64_t stop = m.sound_samples;
+    h.sound_pause(h.m);
+    run(200);
+    const uint64_t on = m.sound_samples;
+    h.sound_resume(h.m);
+    run(300);
+    const int last = sample(stop - 1, 0);
+    CHECK(last == int(stop - from) && sample(stop, 0) == 0 && sample(on - 1, 0) == 0 && std::abs(sample(on, 0) - last - 1) <= 1 && sample(on + 9, 0) == sample(on, 0) + 9);
+    // volume: three steps less are 9 dB; pan: both sides from the left input; one loudspeaker; the chip's own volume
+    h.sound_stop(h.m), run(10);
+    CHECK(sample(m.sound_samples - 1, 0) == 0);
+    h.sound_play(h.m, 107, 108, DC_REPEAT_FOR_EVER);
+    m.Write(0xA0702040, 0xC1F, 4), m.Write(0xA0702044, 0, 4), run(100);
+    const int whole = 7 * 588 + 95, there = sample(m.sound_samples - 6, 0);
+    CHECK(std::abs(there - whole * 0.3548) < 6 && sample(m.sound_samples - 6, 1) == 0);
+    m.Write(0xA0702040, 0xF00, 4), run(5);
+    CHECK(sample(m.sound_samples - 1, 0) > 4000 && sample(m.sound_samples - 1, 0) == sample(m.sound_samples - 1, 1));
+    m.Write(0xA0702040, 0xF1F, 4), m.Write(0xA0702800, 0x800F, 4), run(5);
+    CHECK(sample(m.sound_samples - 1, 0) > 4000 && sample(m.sound_samples - 1, 0) == sample(m.sound_samples - 1, 1));
+    m.Write(0xA0702800, 0, 4), run(5);
+    CHECK(sample(m.sound_samples - 1, 0) == 0);
+    // what can't be read, and data, are silence and no noise; the time goes on
+    m.Write(0xA0702800, 15, 4);
+    h.sound_play(h.m, 108, 109, 0), run(100);
+    CHECK(sample(m.sound_samples - 1, 0) == 0 && h.sound_state(h.m, nullptr) == DC_SOUND_PLAYING);
+    const int reads = disc.reads;
+    h.sound_play(h.m, 110, 111, 0), run(100);
+    CHECK(sample(m.sound_samples - 1, 0) == 0 && disc.reads == reads);
+    m.disc = nullptr;                                       // (nobody takes a disc out while it plays; nothing may break)
+    run(100);
+}
 
 int main(int argc, char** argv)
 {
@@ -2290,7 +2329,7 @@ int main(int argc, char** argv)
         if (a == "--check")
         {
             CheckMemory(), CheckLimits(), CheckTransfers(), CheckScanLines(), CheckTimers(), CheckWatchdog(), CheckInterrupts(), CheckTwo(), CheckBeam(), CheckDrawing(), CheckFlags(), CheckVmu(), CheckDisc();
-            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckKeyboard(), CheckLists(), CheckMoreDrawing(), CheckManyLayers(), CheckParts(), CheckSorted(), CheckSmallerCopies(), CheckOverwrittenCode(), CheckBios(), CheckDmaSeen(), CheckCalls(), CheckHalfLibrary(), CheckSaves(), CheckSound(), CheckSoundModes(), CheckSoundTiming(), CheckSoundL1(), CheckSoundSecondSource(), CheckVoices();
+            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckKeyboard(), CheckLists(), CheckMoreDrawing(), CheckManyLayers(), CheckParts(), CheckSorted(), CheckSmallerCopies(), CheckOverwrittenCode(), CheckBios(), CheckDmaSeen(), CheckCalls(), CheckHalfLibrary(), CheckSaves(), CheckSound(), CheckSoundModes(), CheckSoundTiming(), CheckSoundL1(), CheckSoundSecondSource(), CheckVoices(), CheckDiscMusic();
             std::printf("%s\n", bad ? "FAILED" : "all right");
             return bad != 0;
         }
@@ -2360,11 +2399,11 @@ int main(int argc, char** argv)
         m.disc = &disc;
     }
 #ifdef DC_IMAGE
-    ImageDisc image;
+    DcImage image;
     if (!image_path.empty())
     {
         std::string error;
-        if (!image.Open(image_path, &error)) return std::fprintf(stderr, "%s\n", error.c_str()), 2;
+        if (!image.Open(PathFromUtf8(image_path), &error)) return std::fprintf(stderr, "%s\n", error.c_str()), 2;
         m.disc = &image;
         if (list_tracks)                            // what the system calls report, and the second of two whole sectors of each track
         {

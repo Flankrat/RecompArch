@@ -14,6 +14,7 @@
 //   28A8/28AC/28B0  the level bits 0, 1, 2 of each source (8 and up use bit 7's)   6, 7, 8 = timer A, B, C
 //   28B4/28B8/28BC  to the main processor: enabled, pending, clear       5 = the sound processor asked
 //   2800            bits 0-3 the volume of everything, bit 15 one loudspeaker (pan is ignored)
+//   2040/2044       the disc's music, left and right: bits 0-4 the pan, bits 8-11 the volume, both as a voice's
 //   280C            bits 8-13 the voice that 2810 (its envelope) and 2814 (its position) tell of
 //   2C00            bit 0: the sound processor is held in reset (1 after power on)
 //   2D00            the level of the fast interrupt now asked for (read); 2D04 bit 0: done with it (write)
@@ -61,6 +62,7 @@ struct DcAica
     uint64_t made = 0;                  // samples since the reset
     DcVoice voice[64];
     const uint8_t* ram = nullptr;       // the sound memory, 2 MB (the machine sets it once)
+    int16_t disc_music[2] = {};         // the sample that comes from the drive now, left and right (the machine sets it before Sample)
 
     void Reset();
     uint32_t Read(uint32_t offset, int size);                   // offset 0000-7FFF; the bytes as the access sees them

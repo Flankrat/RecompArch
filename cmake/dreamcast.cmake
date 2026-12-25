@@ -20,7 +20,7 @@ endif()
 find_package(Threads REQUIRED)
 
 add_library(recomparch_dreamcast SHARED ${DREAMCAST_ROOT}/runtime/dreamcast/dc_family.cpp)
-target_link_libraries(recomparch_dreamcast PRIVATE dreamcast_machine Threads::Threads ${CMAKE_DL_LIBS})
+target_link_libraries(recomparch_dreamcast PRIVATE dreamcast_machine recomp_disc Threads::Threads ${CMAKE_DL_LIBS})
 if(MSVC_FRONTEND)
     target_compile_options(recomparch_dreamcast PRIVATE /EHsc /utf-8 /std:c++20)
 else()

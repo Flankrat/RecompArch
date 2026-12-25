@@ -62,7 +62,7 @@ std::string NoStop(std::string s)
     return s;
 }
 
-const char* const kSheets[] = { ".cue", ".gdi", ".chd", ".cso", ".zso" };   // nothing else has these endings
+const char* const kSheets[] = { ".cue", ".gdi", ".cdi", ".chd", ".cso", ".zso" };   // nothing else has these endings
 const char* const kImages[] = { ".iso", ".bin", ".img" };
 bool OneOf(const std::string& ending, std::span<const char* const> list)
 {

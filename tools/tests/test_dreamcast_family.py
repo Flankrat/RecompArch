@@ -2,11 +2,14 @@
 """The Dreamcast as the program sees it: runtime/dreamcast built as the family's library, a game's code built by
 tools/build_rom_code.py as on the player's PC (no C library), both played by a made-up hub (tools/dreamcast_test/
 family_main.cpp). The game is a program of our own, tools/dreamcast_test/family.c with how to build it: it says what the
-controller holds, shows it as a colour, plays a tone, saves in the memory unit, and ends.
+controller holds, shows it as a colour, plays a tone, saves in the memory unit, and ends. On discs: tools/dreamcast_test/disc.c, put
+on made-up ones by make_disc.py.
 
   python -m unittest discover -s tools/tests -p test_dreamcast_family.py -v
 """
+import contextlib
 import glob
+import io
 import os
 import re
 import struct
@@ -22,10 +25,12 @@ import build_game_dll                   # noqa: E402
 import build_rom_code                   # noqa: E402
 from cxx_compiler import find_cxx       # noqa: E402
 from dreamcast import program           # noqa: E402
+from dreamcast_test import make_disc    # noqa: E402
 
 CXX = find_cxx()
 FOLDER = os.path.join(TOOLS, 'dreamcast_test')
 GAME, PLAIN = (os.path.join(FOLDER, 'family' + e) for e in ('.elf', '.bin'))
+DISC = os.path.join(FOLDER, 'disc.elf')
 WIN = os.name == 'nt'
 FLAGS = ['-std=c++20', '-O1', '-Wall', '-Wextra', '-Wno-unused-function', '-Wno-unused-parameter', '-ffp-contract=off',
          '-D_CRT_SECURE_NO_WARNINGS', '-I', os.path.join(ROOT, 'runtime')] + ([] if WIN else ['-fPIC', '-fvisibility=hidden'])
@@ -49,7 +54,9 @@ class Family(unittest.TestCase):
         cls.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)     # (Windows: a virus scanner may still hold a program)
         t = cls.temp.name
         objects = []
-        for source in sorted(glob.glob(os.path.join(ROOT, 'runtime', 'dreamcast', '**', '*.cpp'), recursive=True)):
+        # (no_packed.cpp: the disc reader without libchdr, which only the CMake build fetches)
+        reader = [os.path.join(ROOT, 'runtime', 'disc', f'disc_{n}.cpp') for n in ('image', 'file', 'sheets')] + [os.path.join(FOLDER, 'no_packed.cpp')]
+        for source in sorted(glob.glob(os.path.join(ROOT, 'runtime', 'dreamcast', '**', '*.cpp'), recursive=True)) + reader:
             objects.append(os.path.join(t, os.path.basename(source) + '.o'))
             cls.compile(['-c', source, '-o', objects[-1]])
         cls.library = os.path.join(t, 'recomparch_dreamcast.dll' if WIN else 'librecomparch_dreamcast.so')
@@ -249,6 +256,102 @@ class Family(unittest.TestCase):
         with open(path, 'wb') as f:
             f.write(moved)
         self.assertIn('bye', self.play('moved', pad(4, START), game=path))
+
+    def disc(self, name, *options, program=DISC):
+        """A made-up disc; the path of its image"""
+        folder = self.folder('discs ' + name.rsplit('.', 1)[0])
+        with contextlib.redirect_stdout(io.StringIO()):
+            make_disc.main([program, os.path.join(folder, name), *options])
+        return os.path.join(folder, name)
+
+    def test_discs(self):
+        """A GD-ROM, an ordinary CD (its program is stored out of order there) in two kinds of file and its second session alone: the program is
+        found, its code is the file's, it reads files both ways and plays music. Compiled and interpreted are the same."""
+        code = self.build('disc', DISC)
+        data = make_disc.DATA
+        total = 2166136261
+        for b in data:
+            total = (total ^ b) * 16777619 & 0xFFFFFFFF
+        read = [f'{how} {total:08X} {len(data):08X}' for how in ('by processor', 'by DMA')]
+        low = ['track 00000001 41000096', 'track 00000002 01000384', 'end 00000000 000004B0']
+        high = ['high track 00000003 4100B05E', 'high track 00000004 0100B34C', 'high track 00000005 4100B5A4']
+        tracks = {'game.gdi': ('00000080', low + high), 'game.cue': ('00000020', ['track 00000001 01000096', 'track 00000002 41002E4C']),
+                  'game.iso': ('00000010', ['track 00000001 41002E4C'])}
+        tracks['game.cdi'] = tracks['game.cue']
+        for name, (kind, listed) in tracks.items():
+            with self.subTest(name):
+                image = self.disc(name)
+                text = self.play('disc ' + name, game=image, code=code)
+                said = self.program_said(text)
+                self.assertEqual(said[1].split()[2], kind)
+                self.assertEqual([x for x in said if 'track' in x or x == low[2]], listed)
+                self.assertIn('header in memory', said)
+                self.assertEqual([x for x in said if x.startswith('by ')], read)
+                self.assertIn('nothing behind the end', said)
+                self.assertEqual(said[-1], 'bye')
+                # (not the share of the time, which is mostly the drive's here: a few instructions at the end of each stretch of time)
+                self.assertLess(int(re.search(r'(\d+) instructions interpreted', text)[1]), 100000)
+                music = name != 'game.iso'
+                self.assertIn(('the loudest 6000)' if music else 'the loudest 0)'), text)
+                if music:       # twice round the last music track: 6 seconds, or twice 302 sectors; and it stood still for half a second
+                    self.assertEqual([x.split()[:2] for x in said if x.startswith(('playing', 'paused'))], [['playing', '00000003'], ['paused', '00000001']])
+                    over = [x.split() for x in said if x.startswith('over')][0]
+                    self.assertEqual(over[1], '00000002')
+                    self.assertAlmostEqual(int(over[2], 16), (12 * 60 if name == 'game.gdi' else 604 / 75 * 60) - 30, delta=4)
+                same = lambda t: [x for x in t.split('\n') if 'compiled' not in x]
+                self.assertEqual(same(self.play('disc i ' + name, '--set=compiled=0', game=image, code=code)), same(text))
+                # a reset starts it from the disc again
+                self.assertEqual(self.program_said(self.play('disc r ' + name, '--at=3:reset', '--at=9:stop', game=image, code=code)).count(said[0]), 2)
+
+    def test_disc_music(self):
+        """What is heard is what is on the disc: sample for sample, the left side louder than the right one."""
+        file = os.path.join(self.temp.name, 'music.wav')
+        self.play('music', '--sound=' + file, game=self.disc('music.gdi'))
+        with open(file, 'rb') as f:
+            samples = struct.unpack(f'<{(os.path.getsize(file) - 44) // 2}h', f.read()[44:])
+        left, right = samples[0::2], samples[1::2]
+        start = next(i for i, v in enumerate(left) if v)
+        heard = [v for v in left if v]
+        self.assertEqual(len(heard), 2 * 450 * 588)
+        self.assertEqual(left[start:start + 200], tuple([-6000] * 50 + [6000] * 50) * 2)
+        self.assertEqual(right[start:start + 200], tuple([-3000] * 50 + [3000] * 50) * 2)
+        self.assertTrue(all(a == 2 * b for a, b in zip(left, right)))
+
+    def test_discs_that_can_not_be_played(self):
+        """What the console says of a disc that isn't its own, is damaged, or holds no program: one sentence, and nothing is played."""
+        image = self.disc('bad.iso')
+        with open(image, 'rb') as f:
+            good = f.read()
+        change = lambda at, data: good[:at] + data + good[at + len(data):]
+        cases = {'saturn': (change(0, b'SEGA SEGASATURN '), 'not a Dreamcast disc'), 'cut': (good[:22 * 2048], "can't be read"),
+                 'cut early': (good[:15 * 2048], "list of files can't be read"),
+                 'no name': (change(0x60, b' ' * 16), 'no program to start'), 'other name': (change(0x60, b'OTHER.BIN'.ljust(16)), "(OTHER.BIN) isn't there")}
+        for name, (data, why) in cases.items():
+            with self.subTest(name):
+                path = os.path.join(os.path.dirname(image), name + '.iso')
+                with open(path, 'wb') as f:
+                    f.write(data)
+                text = self.play('bad discs', game=path, code='', status=1)
+                self.assertIn(why, text)
+                self.assertRegex(text, r'not opened: [A-Z].*\.\n')
+        image = self.disc('gone.gdi')
+        os.remove(image.replace('.gdi', '-track05.bin'))
+        self.assertIn('gone-track05.bin', self.play('bad discs', game=image, code='', status=1))
+
+    def test_out_of_order(self):
+        """The order of a program's pieces on an ordinary CD, against the homebrew tool that makes them, where it is installed."""
+        tool = os.path.join(self.temp.name, 'scramble')
+        source = os.path.join(os.environ.get('KOS_BASE', '/none'), 'utils', 'scramble', 'scramble.c')
+        if not os.path.exists(source):
+            self.skipTest('needs KallistiOS (KOS_BASE)')
+        subprocess.run(['cc', '-w', source, '-o', tool], check=True)
+        for size in (1, 31, 32, 33, 2048, 65536 + 5, 1000003, (2 << 20) + 100001, (5 << 20) + 12345):
+            plain = bytes((i * 2654435761 >> 21) & 255 for i in range(size))
+            with open(tool + '.in', 'wb') as f:
+                f.write(plain)
+            subprocess.run([tool, tool + '.in', tool + '.out'], check=True)
+            with open(tool + '.out', 'rb') as f:
+                self.assertEqual(f.read(), make_disc.out_of_order(plain), size)
 
     def test_the_entry(self):
         """What build_rom_code.py needs of this console: every file of its list is there, and what a game's code includes is on it."""

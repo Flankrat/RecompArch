@@ -108,15 +108,17 @@ const char* SnesRefuse(const uint8_t* rom, size_t size)
 // "SEGA", where a cartridge has the address of its stack. The consoles' own start-up programs say so in their
 // name ("BOOT ROM", "GENESIS OS") and have the type "BR" or "OS" at 0x180, where a game has "GM" or "AI": they are
 // Sega's system files, which nobody needs here. (From descriptions of these headers; no such file was looked at.)
-const char* GenesisInstead(const uint8_t* rom, size_t size)
+constexpr const char* kSaturnDisc = "a Saturn disc, which can't be played yet";
+constexpr const char* kDreamcastDisc = "a Dreamcast disc, which can't be played yet";
+const char* GenesisOther(const uint8_t* rom, size_t size)
 {
     if (size < kRomStart) return nullptr;
     const std::string start((const char*)rom, kRomStart);
     // (discs of three consoles begin with the maker's name, as they are or behind the 16 bytes that a drive reads before a sector)
     for (const size_t at : { (size_t)0, (size_t)16 })
     {
-        if (start.compare(at, 15, "SEGA SEGASATURN") == 0) return "a Saturn disc, which can't be played yet";
-        if (start.compare(at, 15, "SEGA SEGAKATANA") == 0) return "a Dreamcast disc, which can't be played yet";
+        if (start.compare(at, 15, "SEGA SEGASATURN") == 0) return kSaturnDisc;
+        if (start.compare(at, 15, "SEGA SEGAKATANA") == 0) return kDreamcastDisc;
         for (const char* own : { "SEGADISC", "SEGABOOTDISC", "SEGADATADISC" })   // ("SEGADISCSYSTEM" too)
             if (start.compare(at, std::strlen(own), own) == 0) return "a Mega-CD (Sega CD) disc, which can't be played yet";
     }
@@ -136,9 +138,19 @@ const char* GenesisInstead(const uint8_t* rom, size_t size)
         return "a console's own start-up program, not a game; no game here needs it";
     return nullptr;
 }
+// What the player is told. Not that a disc can't be played yet, once its console is there and plays discs: that one says itself why
+// it doesn't take this one
+const char* GenesisInstead(const uint8_t* rom, size_t size)
+{
+    const char* what = GenesisOther(rom, size);
+    const char* console = what == kSaturnDisc ? "saturn" : what == kDreamcastDisc ? "dc" : nullptr;
+    for (size_t i = 0; const RomConsole* c = console ? RomConsole_At(i) : nullptr; i++)
+        if (!std::strcmp(c->console, console) && c->disc) return nullptr;
+    return what;
+}
 bool GenesisStart(const uint8_t* rom, size_t size)
 {
-    if (size < kRomStart || GenesisInstead(rom, size)) return false;
+    if (size < kRomStart || GenesisOther(rom, size)) return false;
     const std::string name((const char*)rom + 0x100, 16);
     if (name.compare(0, 4, "SEGA") != 0 && name.compare(0, 5, " SEGA") != 0) return false;
     return name.find("32X") == std::string::npos && name.find("PICO") == std::string::npos;

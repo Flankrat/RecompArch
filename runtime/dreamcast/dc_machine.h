@@ -97,7 +97,7 @@ struct DcDisc
     virtual bool HasWhole() const { return false; }                         // are all 2352 bytes of a sector in the file?
     virtual bool ReadWhole(uint32_t, uint32_t, uint8_t*) { return false; }
 };
-// Music from the disc, by the console's clock: 75 sectors a second. (Nothing is heard yet.)
+// Music from the disc, by the console's clock: 75 sectors a second. The sound chip gets it (DcAica::disc_music).
 struct DcDiscSound
 {
     int state = DC_SOUND_NONE, repeats = 0;
@@ -198,6 +198,7 @@ struct DcMachine : DcBusHead
     bool OnDisc(uint32_t sector, uint32_t count) const { return uint64_t(sector) + count <= DiscEnd(); }
     DcDiscSound disc_sound;
     int DiscSound(uint32_t* sector) const;          // DC_SOUND_..., and where it is
+    void DiscMusic();                               // the sample the drive gives at the next sample's time, to the sound chip
     std::function<void(int reason)> leave_game;     // the program gives up the console (DC_LEAVE_...); it has stopped
     // Our system calls (dc_bios.h). PrepareBios puts our words into memory, before a program is started.
     std::function<void(int call, DcBiosRegs& regs)> bios_call;     // DC_CALL_...: the unit behind that entry
@@ -209,6 +210,8 @@ struct DcMachine : DcBusHead
     void OwnCall(uint32_t pc);                      // the program came to one of our words
 
 private:
+    uint32_t music_sector_ = ~0u;                   // which sector of music music_ holds; ~0: none
+    std::vector<uint8_t> music_ = std::vector<uint8_t>(2352);
     struct Piece { const ShCode* code; uint32_t checked; bool fits; };
     std::vector<Piece> pieces_;
     std::unordered_map<uint32_t, std::vector<uint32_t>> code_;      // entry address to pieces (overlays share addresses)

@@ -69,6 +69,51 @@ inline Data Sub(const Data& q, bool separate)
     return s;
 }
 
+// ---- .cdi: tracks (with the sectors of the gap before each in front of its own), and the list behind them. `extra`: the pieces that
+// only some versions of the program write
+struct CdiTrack { int session, kind, code; uint32_t gap, first; Data sectors; };
+inline Data Cdi(const std::vector<CdiTrack>& tracks, uint32_t version, bool extra = false)
+{
+    Data out, list;
+    for (const CdiTrack& t : tracks) Add(out, t.sectors);
+    const int sessions = tracks.empty() ? 0 : tracks.back().session;
+    Le(list, (uint64_t)sessions, 2);
+    for (int s = 1; s <= sessions; s++)
+    {
+        Le(list, (uint64_t)std::count_if(tracks.begin(), tracks.end(), [&](const CdiTrack& t) { return t.session == s; }), 2);
+        for (const CdiTrack& t : tracks)
+        {
+            if (t.session != s) continue;
+            const uint32_t all = (uint32_t)(t.sectors.size() / (t.code == 0 ? 2048 : t.code == 1 ? 2336 : 2352));
+            const Data mark = { 0, 0, 1, 0, 0, 0, 255, 255, 255, 255 };
+            Le(list, extra, 4);
+            list.resize(list.size() + (extra ? 8 : 0), 0x11);
+            Add(list, mark), Add(list, mark);
+            list.resize(list.size() + 4, 0x22);
+            list.push_back(5), Add(list, std::string("a.cdi"));
+            list.resize(list.size() + 19, 0x33);
+            Le(list, extra ? 0x80000000 : 0, 4);
+            list.resize(list.size() + (extra ? 8 : 0) + 2, 0x44);
+            Le(list, t.gap, 4), Le(list, all - t.gap, 4);
+            list.resize(list.size() + 6, 0x55);
+            Le(list, (uint64_t)t.kind, 4);
+            list.resize(list.size() + 12, 0x66);
+            Le(list, t.first, 4), Le(list, all, 4);
+            list.resize(list.size() + 16, 0x77);
+            Le(list, (uint64_t)t.code, 4);
+            list.resize(list.size() + 29, 0x88);
+            if (version == 0x80000004) continue;
+            list.resize(list.size() + 5, 0x99);
+            Le(list, extra ? 0xFFFFFFFF : 0, 4);
+            list.resize(list.size() + (extra ? 78 : 0), 0xAA);
+        }
+        list.resize(list.size() + (version == 0x80000004 ? 12 : 13), 0xBB);
+    }
+    const uint64_t where = version == 0x80000006 ? list.size() + 8 : out.size();
+    Add(out, list), Le(out, version, 4), Le(out, where, 4);
+    return out;
+}
+
 // ---- CSO, CSO 2 and ZSO
 enum class Pack { Cso, Cso2, Zso };
 inline Data Lz4Literals(const Data& in)
