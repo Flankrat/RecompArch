@@ -7,7 +7,7 @@
 
 inline const LibraryConsole kLibraryConsole_psp = {
     .rom = { .console = "psp", .name = "PSP", .core = "core_psp", .family = "psp", .idPrefix = "PSP", .extensions = ".pbp .prx .elf",
-             .pads = 1, .color = { 0.35f, 0.45f, 0.60f }, .recognise = psp_recognise::Game, .unfinished = true, .starts = psp_recognise::Start,
+             .pads = 1, .color = { 0.35f, 0.45f, 0.60f }, .recognise = psp_recognise::Game, .starts = psp_recognise::Start,
              .library = "recomparch_psp",
              // (psp_family.cpp Buttons())
              .buttons = "the D-pad is the D-pad, and the left stick is the console's own. A is Cross, B is Circle, X is Square and "

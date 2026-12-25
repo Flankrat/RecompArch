@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # The PSP family's base: PPSSPP's parts as one library (recomp_psp_base), and a player without a window
-# for tests (psp_play). Built with -DRECOMP_BUILD_PSP=ON from the main CMakeLists.txt, or on its own:
+# for tests (psp_play). Built with the program (cmake/psp.cmake), or on its own:
 #   python tools/psp/fetch_ppsspp.py
 #   cmake -S families/psp -B build/psp -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
 # Which parts of PPSSPP are used, and why the others aren't: tools/psp/ppsspp_cuts.py.
@@ -181,7 +181,11 @@ if(RECOMP_OUT_DIR)      # (as a part of the program: the library lies beside it,
     add_custom_command(TARGET recomparch_psp POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E make_directory ${RECOMP_OUT_DIR}/console_files/psp ${RECOMP_OUT_DIR}/licenses
         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PPSSPP_DIR}/assets/compat.ini ${RECOMP_OUT_DIR}/console_files/psp/compat.ini
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PPSSPP_DIR}/LICENSE.TXT ${RECOMP_OUT_DIR}/licenses/PPSSPP.txt VERBATIM)
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PPSSPP_DIR}/LICENSE.TXT ${RECOMP_OUT_DIR}/licenses/PPSSPP.txt
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PSP_RA}/data/licenses/PPSSPP-SOURCE.txt ${RECOMP_OUT_DIR}/licenses/PPSSPP-SOURCE.txt
+        # (the LGPL's text, for the ATRAC decoders; the same file as the other consoles')
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PSP_RA}/runtime/nds/melonds/blip-buf/license.txt ${RECOMP_OUT_DIR}/licenses/blip_buf-LICENSE.txt
+        COMMAND ${Python3_EXECUTABLE} ${PSP_TOOL}/licences.py ${PPSSPP_DIR} ${RECOMP_OUT_DIR}/licenses/PPSSPP-libraries.txt VERBATIM)
 endif()
 
 # ATRAC music: PPSSPP's file parser and decoders on our own test files (tools/psp/atrac_compare.sh)
