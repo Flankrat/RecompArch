@@ -298,6 +298,7 @@ struct State
     bool biosAsked = false;         // it was answered: the Play that follows doesn't ask again
     bool biosNoMore = false;        // its tick
     std::string biosMsg;            // why the last file wasn't taken
+    bool biosCard = false;          // it is the TurboGrafx-16's System Card that is asked for, for a CD game: none starts without
     std::string biosTest;           // the scripted hub's answer ("skip", "never" or a file)
     // Tools > Save Manager (DrawSaveManager, save_import.h): whether it's open, the installed
     // games with how many saves each has, Dolphin's saves of them (GameCube, Wii), and what
@@ -1144,6 +1145,16 @@ bool AskForBios(State& st)
     if (std::exchange(st.biosAsked, false)) return false;
     const GameRelease* rel = Release_Find(Release_InstalledId(st.data));
     const Config c = rel && rel->gameInfo ? GameFolder_SettingsOf(*rel->gameInfo) : g_config;
+    st.biosCard = UiRom() && !std::strcmp(UiRom()->console, "pce") &&
+                  Rom_MainFile(st.data).lexically_normal() != (st.data / kRetroGameFile).lexically_normal();   // (else a card by itself)
+    if (st.biosCard)
+    {
+        if (SystemCard_Have()) return false;
+        LOG_INFO("launcher: a CD game needs the player's System Card file, and there is none: asking for one");
+        st.biosOpen = true;
+        st.biosMsg.clear();
+        return true;
+    }
     if (!UiRom() || std::strcmp(UiRom()->console, "ps1") ||
         !PlayerBios_Ask(BoughtPs1Disc(st), !PlayerBios_Have().empty(), Config_Family(c, "ps1.bios"), Config_Family(c, "ps1.ask_bios"))) return false;
     LOG_INFO("launcher: this disc needs a PlayStation BIOS file more likely than not, and there is none: asking for one");
@@ -1158,37 +1169,40 @@ void DrawBiosPrompt(State& st, bool& play)
 {
     if (st.biosOpen)
     {
-        ImGui::OpenPopup("PlayStation BIOS file###ps1biosask");
+        ImGui::OpenPopup(st.biosCard ? "System Card file###ps1biosask" : "PlayStation BIOS file###ps1biosask");
         st.biosOpen = false;
     }
     ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 34, 0));
-    if (!ImGui::BeginPopupModal("PlayStation BIOS file###ps1biosask", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    if (!ImGui::BeginPopupModal(st.biosCard ? "System Card file###ps1biosask" : "PlayStation BIOS file###ps1biosask", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
     ImGui::PushTextWrapPos(ImGui::GetFontSize() * 33);
-    ImGui::TextWrapped("Most PlayStation games don't start without a PlayStation BIOS file, and you haven't added one yet. Choose the file (512 KB); it is only "
-                       "asked for once.");
+    ImGui::TextWrapped("%s", st.biosCard ? "CD games need a TurboGrafx-16 or PC Engine System Card file, and you haven't added one yet. Choose the file (256 KB; version 3 "
+                                           "plays the most games); it is only asked for once."
+                                         : "Most PlayStation games don't start without a PlayStation BIOS file, and you haven't added one yet. Choose the file (512 KB); it is only "
+                                           "asked for once.");
     if (!st.biosMsg.empty()) ImGui::TextColored(ImVec4(0.90f, 0.40f, 0.30f, 1), "%s", st.biosMsg.c_str());
     bool go = false;
     const std::string test = std::exchange(st.biosTest, {});
     const bool testSkips = test == "skip" || test == "never";
     st.biosNoMore |= test == "never";
-    if (ImGui::Button("Choose BIOS file...") || (!test.empty() && !testSkips))
+    if (ImGui::Button(st.biosCard ? "Choose System Card file..." : "Choose BIOS file...") || (!test.empty() && !testSkips))
     {
         st.biosMsg.clear();
         fs::path file = fs::path(std::u8string(test.begin(), test.end()));
-        if (!test.empty() || Dialog_PickKeyFile(file, "Select your PlayStation BIOS file")) go = PlayerBios_Add(file, st.biosMsg);
+        if (!test.empty() || Dialog_PickKeyFile(file, st.biosCard ? "Select your System Card file" : "Select your PlayStation BIOS file"))
+            go = st.biosCard ? SystemCard_Add(file, st.biosMsg) : PlayerBios_Add(file, st.biosMsg);
         LOG_INFO("launcher: BIOS file: {}", st.biosMsg);
     }
     ImGui::SetItemDefaultFocus();
     ImGui::SameLine();
-    if (ImGui::Button("Play without it") || testSkips)
+    if (!st.biosCard && (ImGui::Button("Play without it") || testSkips))
     {
         go = true;
         // (a row of the PlayStation's settings, so it can be turned on again there; the chosen game's settings are in use)
         if (st.biosNoMore && Config_SetFamily("ps1.ask_bios", "0")) Config_Save();
     }
-    ImGui::SameLine();
-    const bool cancel = ImGui::Button("Cancel");
-    ImGui::Checkbox("Don't ask again for this game", &st.biosNoMore);
+    if (!st.biosCard) ImGui::SameLine();
+    const bool cancel = ImGui::Button("Cancel") || (st.biosCard && testSkips);
+    if (!st.biosCard) ImGui::Checkbox("Don't ask again for this game", &st.biosNoMore);
     ImGui::PopTextWrapPos();
     if (go || cancel) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
@@ -2562,6 +2576,40 @@ void DrawBiosRow(bool inTable)
     ImGui::PopID();
 }
 
+// The same for the player's System Card, which the TurboGrafx-16's CD games need
+std::string s_cardSaid;
+void DrawCardNote()
+{
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("%s", s_cardSaid.empty() ? "TurboGrafx-16 and PC Engine CD games need a System Card file to start; version 3 plays the most games. Games on cards don't use it." : s_cardSaid.c_str());
+    ImGui::PopStyleColor();
+}
+void DrawCardRow(bool inTable)
+{
+    static bool have = false;
+    static double lookedAt = -10;
+    const auto next = [&] {
+        if (inTable) ImGui::TableNextColumn();
+        else ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+    };
+    if (ImGui::GetTime() - lookedAt > 2) have = SystemCard_Have(), lookedAt = ImGui::GetTime();
+    ImGui::PushID("pcecard");
+    if (inTable) ImGui::TableNextRow(), ImGui::TableNextColumn();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("TurboGrafx-16 System Card");
+    next();
+    ImGui::TextColored(have ? ImVec4(0.45f, 0.80f, 0.40f, 1) : ImVec4(0.92f, 0.36f, 0.30f, 1), "%s", have ? "Has System Card" : "No System Card");
+    next();
+    if (ImGui::Button("Add System Card..."))
+    {
+        s_cardSaid.clear();
+        if (fs::path file; Dialog_PickKeyFile(file, "Select your System Card file")) SystemCard_Add(file, s_cardSaid);
+        lookedAt = -10;
+    }
+    ImGui::PopID();
+}
+
 // "Set up RecompArch - key files" (the first start's step 1, before the welcome window) and Settings >
 // Program > "Key files..." (KEYS-UI.md): every key file this program's consoles need, red "Missing key
 // file" / green "Has key file", a button per row that opens the one key prompt (DrawKeyPrompt, which
@@ -2634,9 +2682,11 @@ void DrawKeyFiles(State& st, bool& play, const std::string& isoPath)
             ImGui::PopID();
         }
         if (AppInfo::kHasPlayStation) DrawBiosRow(true);
+        if (LibraryConsole_Find("pce")) DrawCardRow(true);
         ImGui::EndTable();
     }
     if (AppInfo::kHasPlayStation) DrawBiosNote();
+    if (LibraryConsole_Find("pce")) DrawCardNote();
     ImGui::Spacing();
     if (ImGui::Button("Open keys folder") && !rows.empty())
     {
@@ -3036,7 +3086,7 @@ void DrawConsolePage(State& st, const ConsoleInfo& c, bool& toControllers)
         }
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
     ImGui::TextWrapped("%d game%s, %d ready to play. Installs from %s.", games, games == 1 ? "" : "s", ready, c.files);
-    if (!std::strcmp(c.id, "ps3") || !std::strcmp(c.id, "wiiu") || !std::strcmp(c.id, "dc") || !std::strcmp(c.id, "n3ds") || !std::strcmp(c.id, "vita"))   // (they install more than they can play)
+    if (!std::strcmp(c.id, "ps2") || !std::strcmp(c.id, "ps3") || !std::strcmp(c.id, "wiiu") || !std::strcmp(c.id, "dc") || !std::strcmp(c.id, "n3ds") || !std::strcmp(c.id, "vita"))   // (they install more than they can play)
         ImGui::TextWrapped("Plays homebrew only so far. Your own games can be installed, but don't expect them to run yet.");
     if (!std::strcmp(c.id, "psp"))
         ImGui::TextWrapped("Plays homebrew only so far. Disc games and games from the PlayStation Store can't be installed.");
@@ -3046,6 +3096,11 @@ void DrawConsolePage(State& st, const ConsoleInfo& c, bool& toControllers)
         // (instead of the line below: the row and its text say all of that already)
         DrawBiosRow(false);
         DrawBiosNote();
+    }
+    else if (!std::strcmp(c.id, "pce"))
+    {
+        DrawCardRow(false);
+        DrawCardNote();
     }
     else if (c.noSystemFiles)
     {

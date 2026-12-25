@@ -4,11 +4,14 @@
 #include "retro_mesen/pce_library.h"
 #include "retro_mesen/pce_machine.h"
 #include "retro_mesen/pce_settings.h"
+#include "disc/disc_image.h"
 #include "retro/retro_family.h"
 
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 
 namespace
 {
@@ -25,7 +28,7 @@ public:
     bool Open(const RetroGame& game, std::string& error, std::string& note) override
     {
         if (game.Setting("compiled") == "0") note = "that is what its settings ask for";
-        else if (game.library)
+        else if (game.library && game.image.empty())   // (a CD game's code runs in memory, where it is always interpreted)
         {
             const auto get = (PceGetGame)game.symbol(game.library, PCE_LIBRARY_EXPORT);
             m_game = get ? get(PCE_LIBRARY_ABI) : nullptr;
@@ -35,14 +38,18 @@ public:
                 note = "the code was made from another file", m_game = nullptr;
         }
         const char* why = nullptr;
-        if (!pce_card_read(game.file.data(), game.file.size(), &m_card, &why))
+        if (!game.image.empty())
+        {
+            if (!OpenDisc(game, error)) return false;
+        }
+        else if (!pce_card_read(game.file.data(), game.file.size(), &m_card, &why))
         {
             error = why;
             return false;
         }
         m_host = game.host;
         const std::string console = game.Setting("console");
-        m_super = console == "supergrafx" || (console != "turbografx" && m_card.supergrafx);
+        m_super = console == "supergrafx" || (console != "turbografx" && m_discSuper) || (console != "turbografx" && m_card.supergrafx);
         m_code = retro_code_new("pce", nullptr, 0, nullptr, 0);
         if (Make({})) return true;
         error = "There isn't enough memory for this game.";
@@ -144,10 +151,41 @@ public:
 private:
     static constexpr uint32_t kPads = 4;   // (the tap has five sockets, the hub four players)
 
+    // The disc, and the player's System Card in the slot
+    bool OpenDisc(const RetroGame& game, std::string& error)
+    {
+        char path[2048] = "";
+        std::vector<uint8_t> file;
+        if (game.host && game.host->path && game.host->path(game.host, RA_PATH_SYSTEM_CARD, path, sizeof path) == RA_OK)
+        {
+            std::ifstream f(std::filesystem::path((const char8_t*)path), std::ios::binary);
+            file.assign(std::istreambuf_iterator<char>(f), {});
+        }
+        const char* why = nullptr;
+        if (file.empty())
+            return error = "CD games need your System Card file. Add it in RecompArch's settings, on the TurboGrafx-16's page.", false;
+        if (!pce_card_read(file.data(), file.size(), &m_card, &why)) return error = "Your System Card file can't be used. Add it again.", false;
+        m_image = DiscImage_Open(game.image, &error);
+        if (!m_image) return false;
+        for (const DiscTrack& t : m_image->tracks())
+            if (t.sectors) m_tracks.push_back({ (uint32_t)t.start, (uint32_t)(t.start + t.sectors), t.kind == DiscTrackKind::Audio });
+        if (m_tracks.empty()) return error = "This disc has no tracks.", false;
+        m_disc.user = m_image.get();
+        m_disc.tracks = m_tracks.data();
+        m_disc.count = (uint32_t)m_tracks.size();
+        m_disc.data = [](void* d, uint32_t sector, uint8_t out[2048]) -> int { return ((DiscSource*)d)->read_data(sector, 1, out); };
+        m_disc.music = [](void* d, uint32_t sector, int16_t out[1176]) -> int { return ((DiscSource*)d)->read_raw(sector, (uint8_t*)out); };
+        int super = 0;
+        pce_disc_is_game(&m_disc, &super);
+        m_discSuper = super != 0;
+        return true;
+    }
+
     // The console with this card, switched on; false: the one before stays
     bool Make(const std::vector<uint8_t>& kept)
     {
-        PceMachine* m = pce_machine_new(&m_card, m_super, kept.empty() ? nullptr : kept.data(), (uint32_t)kept.size());
+        const uint8_t* k = kept.empty() ? nullptr : kept.data();
+        PceMachine* m = m_image ? pce_machine_new_cd(&m_card, &m_disc, 1, m_super, k, (uint32_t)kept.size()) : pce_machine_new(&m_card, m_super, k, (uint32_t)kept.size());
         if (!m) return false;
         if (m_pce) (void)Code();   // (what the one before noted)
         pce_machine_free(m_pce);
@@ -184,6 +222,10 @@ private:
     const RaHost* m_host = nullptr;
     PceMachine* m_pce = nullptr;
     PceCard m_card = {};
+    std::shared_ptr<DiscSource> m_image;   // a CD game's; nullptr: m_card is the game
+    std::vector<PceDiscTrack> m_tracks;
+    PceDisc m_disc = {};
+    bool m_discSuper = false;
     const PceGame* m_game = nullptr;
     RetroCode* m_code = nullptr;
     PcePicture m_picture = { 256, PCE_LINES, 4.0f / 3 };
@@ -194,7 +236,7 @@ private:
 };
 
 std::unique_ptr<RetroConsole> Make() { return std::make_unique<PceFamilyConsole>(); }
-constexpr RetroFamilyDef kPce = { "pce", "TurboGrafx-16", "core_pce", kRaPceSettings, RA_PCE_SETTING_COUNT, Make };
+constexpr RetroFamilyDef kPce = { "pce", "TurboGrafx-16", "core_pce", kRaPceSettings, RA_PCE_SETTING_COUNT, Make, true };
 
 const RaFamily* Pce_Family(uint32_t hostAbi)
 {

@@ -58,6 +58,7 @@ struct Hub
     std::mutex lock;
     fs::path game;
     std::map<std::string, std::string> settings;
+    fs::path systemCard;
     RaPad pad[4] = {};
     uint64_t pictures = 0, sound = 0, loud = 0, sum = 7;
     uint32_t rate = 0, w = 0, h = 0, point = 0;
@@ -76,6 +77,11 @@ void Sum(const void* p, size_t n)
 }
 int Path(const RaHost*, RaPathKind kind, char* out, size_t n)
 {
+    if (kind == RA_PATH_SYSTEM_CARD)
+    {
+        std::snprintf(out, n, "%s", Utf8(s_hub.systemCard).c_str());
+        return s_hub.systemCard.empty() ? RA_ERR_FAILED : RA_OK;
+    }
     fs::path p = s_hub.game;
     if (kind == RA_PATH_SAVES) p /= "saves";
     fs::create_directories(p);
@@ -183,9 +189,9 @@ struct Session
     char error[512] = {};
     const RaFamily* family = Family_Get(RA_FAMILY_ABI);
 
-    bool Open(const fs::path& install, const std::string& library = "")
+    bool Open(const fs::path& install, const std::string& library = "", const fs::path& image = {})
     {
-        const std::string dir = Utf8(install), file = Utf8(install / kRetroGameFile);
+        const std::string dir = Utf8(install), file = Utf8(image.empty() ? install / kRetroGameFile : image);
         RaGameInfo info{};
         info.struct_size = sizeof(info);
         info.game_id = "PCE00000000";
@@ -325,6 +331,40 @@ int Said(const char* what)
     int n = 0;
     for (size_t at = 0; (at = s_hub.log.find(what, at)) != std::string::npos; at++) n++;
     return n;
+}
+
+// A CD game: a disc made here, and a program of ours in the System Card's place (make_tests.py drive()), which reads it and plays
+// its music. Without a System Card file it says so
+void Disc(const fs::path& root)
+{
+    s_hub.game = root / "Disc";
+    s_hub.settings.clear();
+    const fs::path install = s_hub.game / "game", cue = install / "image" / "Own Disc.cue";
+    fs::create_directories(cue.parent_path());
+    Bytes data(16 * 2048), music(750 * 2352);
+    for (size_t i = 0; i < data.size(); i++) data[i] = (uint8_t)(i / 2048 + i);
+    std::memcpy(&data[2048 + 0x20], "PC Engine CD-ROM SYSTEM", 23);
+    for (size_t i = 0; i < music.size(); i += 2) music[i + 1] = i / 200 % 2 ? 0x20 : 0xE0;   // (a loud square)
+    const auto put = [](const fs::path& p, const void* d, size_t n) { std::ofstream(p, std::ios::binary).write((const char*)d, (std::streamsize)n); };
+    put(cue.parent_path() / "1.iso", data.data(), data.size()), put(cue.parent_path() / "2.bin", music.data(), music.size());
+    const std::string sheet = "FILE \"1.iso\" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\nFILE \"2.bin\" BINARY\n  TRACK 02 AUDIO\n    PREGAP 00:02:00\n    INDEX 01 00:00:00\n";
+    put(cue, sheet.data(), sheet.size());
+    Session none;
+    Check(!none.Open(install, "", cue) && std::strstr(none.error, "System Card"), "a CD game without a System Card says what it needs");
+    s_hub.systemCard = root / "card.pce";
+    put(s_hub.systemCard, drive_card, sizeof drive_card);
+    const int before = Said("interpreted");
+    Session s;
+    Check(s.Open(install, PCE_TEST_GAME, cue) && Said("interpreted") == before, "with one it opens, and nobody is told to build it");
+    s_hub.pictures = s_hub.sound = s_hub.loud = 0;
+    s.Start();
+    std::this_thread::sleep_for(std::chrono::seconds(3));
+    s.Stop();
+    Check(s_hub.pictures > 100 && s_hub.loud > 48000, "it plays, and the disc's music is heard");
+    std::ofstream(s_hub.systemCard, std::ios::binary | std::ios::trunc) << "no card";
+    Session bad;
+    Check(!bad.Open(install, "", cue) && std::strstr(bad.error, "Add it again"), "a damaged System Card says so");
+    s_hub.systemCard.clear();
 }
 
 // Which console a card gets: the program notes in its save which one it runs on
@@ -659,6 +699,7 @@ int main(int argc, char** argv)
     Family(root);
     Stopped(root);
     Which(root);
+    Disc(root);
     Waits(root);
     std::error_code ec;
     fs::remove_all(root, ec);

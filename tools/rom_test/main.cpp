@@ -700,7 +700,6 @@ int main()
         const struct { const char *file, *console; Bytes good; size_t mistake; } kFiles[] = {   // mistake: the byte that is changed
             { "a.cso", "PSP disc or PlayStation 2", marked(0x200, 0, "CISO"), 0 },
             { "psp.iso", "PSP disc", marked(17 * 2048, 16 * 2048, psp), 16 * 2048 + 8 },
-            { "pce.bin", "TurboGrafx-CD", marked(2 * 2352, 2352 + 16 + 0x20, "PC Engine CD-ROM SYSTEM"), 2352 + 16 + 0x20 },
         };
         for (const auto& k : kFiles)
         {

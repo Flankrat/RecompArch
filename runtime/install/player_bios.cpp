@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // player_bios.cpp: see player_bios.h.
 #include "player_bios.h"
+#include "retro_mesen/pce_card.h"
 #include "player_key.h"
 
 #include <algorithm>
@@ -11,6 +12,8 @@ namespace fs = std::filesystem;
 
 namespace
 {
+constexpr size_t kSystemCardBytes = 256 * 1024;
+
 // The line with which a console's ROM names its version, and its last letter the region ("... 4.5 05/25/00 A"): nocash's public
 // "PlayStation Specifications", chapter "BIOS Versions". A file without it is just as good, only its region isn't known
 void ReadVersion(const std::vector<uint8_t>& b, PlayerBiosInfo& info)
@@ -59,6 +62,42 @@ bool ReadBios(const fs::path& file, std::vector<uint8_t>& bytes, PlayerBiosInfo&
     if (!f.read((char*)bytes.data(), (std::streamsize)bytes.size())) return why = "The file can't be read.", false;
     return PlayerBios_Check(bytes, info, why);
 }
+// Puts a checked file into keys/: written beside the old one in full, then put in its place, as player_key.cpp does
+bool Keep(const fs::path& to, const std::vector<uint8_t>& bytes, std::string& said)
+{
+    fs::path part = to;
+    part += ".new";
+    std::error_code ec;
+    fs::create_directories(to.parent_path(), ec);
+    bool written;
+    {
+        std::ofstream f(part, std::ios::binary | std::ios::trunc);
+#ifndef _WIN32
+        if (f.is_open()) fs::permissions(part, fs::perms::owner_read | fs::perms::owner_write, ec);
+#endif
+        written = f.write((const char*)bytes.data(), (std::streamsize)bytes.size()) && (f.close(), (bool)f);
+    }
+    ec.clear();
+    if (written) fs::rename(part, to, ec);
+    if (written && !ec) return true;
+    fs::remove(part, ec);
+    said = "It couldn't be saved in RecompArch's keys folder.";
+    return false;
+}
+
+// A file that may be a System Card, whole; false: it isn't there, or has another size
+bool ReadCard(const fs::path& file, std::vector<uint8_t>& bytes, std::string& why)
+{
+    std::error_code ec;
+    const uint64_t size = fs::is_regular_file(file, ec) ? fs::file_size(file, ec) : 0;
+    if (ec || !size) return why = "That file can't be read.", false;
+    if (size != kSystemCardBytes && size != kSystemCardBytes + PCE_HEADER)
+        return why = "That isn't a System Card file: it has " + std::to_string(size) + " bytes, and one has " + std::to_string(kSystemCardBytes) + " (256 KB).", false;
+    bytes.resize((size_t)size);
+    std::ifstream f(file, std::ios::binary);
+    if (!f.read((char*)bytes.data(), (std::streamsize)bytes.size())) return why = "That file can't be read.", false;
+    return SystemCard_Check(bytes, why);
+}
 }   // namespace
 
 bool PlayerBios_Check(const std::vector<uint8_t>& bytes, PlayerBiosInfo& info, std::string& why)
@@ -81,28 +120,7 @@ bool PlayerBios_Add(const fs::path& file, std::string& said)
     std::vector<uint8_t> bytes;
     PlayerBiosInfo info;
     if (!ReadBios(file, bytes, info, said)) return false;
-    // (written beside the old one in full, then put in its place, as player_key.cpp does)
-    const fs::path to = PlayerBios_Path(info.region);
-    fs::path part = to;
-    part += ".new";
-    std::error_code ec;
-    fs::create_directories(to.parent_path(), ec);
-    bool written;
-    {
-        std::ofstream f(part, std::ios::binary | std::ios::trunc);
-#ifndef _WIN32
-        if (f.is_open()) fs::permissions(part, fs::perms::owner_read | fs::perms::owner_write, ec);
-#endif
-        written = f.write((const char*)bytes.data(), (std::streamsize)bytes.size()) && (f.close(), (bool)f);
-    }
-    ec.clear();
-    if (written) fs::rename(part, to, ec);
-    if (!written || ec)
-    {
-        fs::remove(part, ec);
-        said = "It couldn't be saved in RecompArch's keys folder.";
-        return false;
-    }
+    if (!Keep(PlayerBios_Path(info.region), bytes, said)) return false;
     said = "Added (" + info.name + ").";
     return true;
 }
@@ -149,4 +167,32 @@ bool PlayerBios_Load(const std::string& letters, std::vector<uint8_t>& bytes, st
         said = "the player's BIOS file: " + info.name + (fits == 1 ? " (not the disc's region)" : "");
     }
     return best > 0;
+}
+
+bool SystemCard_Check(const std::vector<uint8_t>& bytes, std::string& why)
+{
+    PceCard card;
+    const char* no = "";
+    if ((bytes.size() != kSystemCardBytes && bytes.size() != kSystemCardBytes + PCE_HEADER) || !pce_card_read(bytes.data(), bytes.size(), &card, &no))
+        return why = "That isn't a System Card file: one is a TurboGrafx-16 or PC Engine card of 256 KB.", false;
+    // (the calls are at E000, E003, E006, ..., as the kits for homebrew list them; a game's card has something else there)
+    bool jumps = true;
+    for (int i = 0; i < 16; i++) jumps = jumps && card.bytes[i * 3] == 0x4C;
+    pce_card_free(&card);
+    if (!jumps) why = "That is a game's card, not a System Card.";
+    return jumps;
+}
+fs::path SystemCard_Path() { return PlayerKey_Path(PlayerKey::Wii).parent_path() / "pce-system-card.pce"; }
+bool SystemCard_Add(const fs::path& file, std::string& said)
+{
+    std::vector<uint8_t> bytes;
+    if (!ReadCard(file, bytes, said) || !Keep(SystemCard_Path(), bytes, said)) return false;
+    said = "Added.";
+    return true;
+}
+bool SystemCard_Have()
+{
+    std::vector<uint8_t> bytes;
+    std::string why;
+    return ReadCard(SystemCard_Path(), bytes, why);
 }

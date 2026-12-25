@@ -22,7 +22,7 @@ finding any of those.
 | SNES | A ROM file (SFC, SMC) | None |
 | Virtual Boy | A ROM file (VB) | None |
 | WonderSwan, WonderSwan Color | A ROM file (WS, WSC) | None |
-| TurboGrafx-16 / PC Engine, SuperGrafx | A card's ROM file (PCE). CD games don't work | None |
+| TurboGrafx-16 / PC Engine, SuperGrafx | A card's ROM file (PCE), or a CD's image (CUE with its BIN files, CHD, ISO) | CD games: your own System Card file |
 | Nintendo DS | A ROM file (NDS) that isn't encrypted | None |
 | PlayStation | A disc image (CUE with its BIN files, CHD, ISO), or a program file (PSEXE, PS-EXE) | A PlayStation BIOS file: most bought games need it. Homebrew needs none |
 | Dreamcast | A homebrew disc (GDI with its track files, CDI, CHD, CUE with its BIN files, ISO), or a homebrew program (ELF). Don't expect bought games to run yet | None |

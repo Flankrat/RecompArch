@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // What MesenCE's PC Engine chips ask of the rest of MesenCE: the console's own wiring (PceConsole, the processor's side, the
-// pads, the backup memory) with MesenCE's names and our bodies (pce_machine.cpp), and empty ones for what RecompArch leaves out.
+// pads, the CD unit's registers and the disc) with MesenCE's names and our bodies (pce_machine.cpp), and empty ones for what RecompArch leaves out.
 // cmake/pce.cmake makes a header of each of MesenCE's names that leads here.
 // MesenCE: Copyright (C) 2014-2026 Sour, 2026 contributors, GPL-3.0-or-later (CREDITS.md). Modified for RecompArch.
 //
@@ -22,6 +22,7 @@
 #include "Utilities/HexUtilities.h"
 #include "Utilities/ISerializable.h"
 #include "Utilities/Serializer.h"
+#include <deque>
 #include "huc6280/huc6280_state.h"
 #include "pce_code.h"
 #include "pce_machine.h"
@@ -41,7 +42,7 @@ class PceVpc;
 // ---- left out: they answer "nothing to do" ----
 enum class BreakSource { PceBreakOnInvalidVramAddress };
 enum class ConsoleNotificationType { PpuFrameDone };
-enum class RomFormat { Pce, PceHes }; // (a HES file is music alone)
+enum class RomFormat { Pce, PceHes, PceCdRom }; // (a HES file is music alone)
 class CheatManager
 {
 public:
@@ -127,6 +128,10 @@ public:
     ConsoleMemoryInfo GetMemory(MemoryType type) { return _memory[type]; }
     void RegisterMemory(MemoryType type, void* memory, uint32_t size) { _memory[type] = {memory, size}; }
     bool IsRunAheadFrame() { return false; }
+    bool IsDebugging() { return false; }
+    void DebugLog(const string&) {}
+    uint32_t GetMasterClockRate() { return PceConstants::MasterClockRate; }
+    template <CpuType, MemoryType, MemoryOperationType, typename T> void ProcessMemoryAccess(uint32_t, T&) {}
     void BreakIfDebugging(CpuType, BreakSource) {}
     void ProcessEvent(EventType, std::optional<CpuType> = std::nullopt) {}
     void ProcessEndOfFrame() {}
@@ -221,19 +226,109 @@ private:
     uint8_t _port = 5, _before = 0; // the tap's
 };
 
-// ---- the CD unit, as far as a card sees it: memory a battery keeps, behind a lock, and work memory ----
+// ---- the disc, with the names MesenCE's drive asks for (its Shared/CdReader.h reads files; here the program does that) ----
+enum class TrackFormat { Audio, Mode1 };
+struct DiscPosition // minutes, seconds and 1/75 seconds
+{
+    uint32_t Minutes = 0, Seconds = 0, Frames = 0;
+    uint32_t ToLba() const { return (Minutes * 60 + Seconds) * 75 + Frames; }
+    static DiscPosition FromLba(uint32_t n) { return {n / 4500, n / 75 % 60, n % 75}; }
+};
+struct TrackInfo
+{
+    TrackFormat Format;
+    uint32_t FirstSector, LastSector;
+    DiscPosition StartPosition;
+};
+struct DiscInfo
+{
+    explicit DiscInfo(const PceDisc& disc);
+    vector<TrackInfo> Tracks;
+    vector<uint8_t> SubCode; // (graphics beside the music, which only CD+G discs have: not read)
+    uint32_t DiscSectorCount = 0;
+    DiscPosition EndPosition;
+
+    int32_t GetTrack(uint32_t sector) const; // -1: in a gap between two, or behind the last
+    int32_t GetTrackFirstSector(int32_t track) const;
+    int32_t GetTrackLastSector(int32_t track) const { return track >= 0 && track < (int32_t)Tracks.size() ? Tracks[track].LastSector : -1; }
+    template <typename T> void ReadDataSector(uint32_t sector, T& out)
+    {
+        uint8_t bytes[2048];
+        if (!_disc.data(_disc.user, sector, bytes))
+            memset(bytes, 0, sizeof bytes);
+        out.insert(out.end(), bytes, bytes + sizeof bytes);
+    }
+    int16_t ReadLeftSample(uint32_t sector, uint32_t sample) { return Music(sector)[sample * 2]; }
+    int16_t ReadRightSample(uint32_t sector, uint32_t sample) { return Music(sector)[sample * 2 + 1]; }
+
+private:
+    const int16_t* Music(uint32_t sector); // silence in a data track, a gap, or where it can't be read
+    PceDisc _disc;
+    uint32_t _at = UINT32_MAX; // the sector in _music
+    int16_t _music[1176] = {};
+};
+class CdReader
+{
+public:
+    static uint8_t ToBcd(uint8_t v) { return (uint8_t)(v / 10 << 4 | v % 10); }
+    static uint8_t FromBcd(uint8_t v) { return (uint8_t)((v >> 4) * 10 + (v & 15)); }
+};
+
+#include "PCE/CdRom/PceAdpcm.h"
+#include "PCE/CdRom/PceAudioFader.h"
+#include "PCE/CdRom/PceCdAudioPlayer.h"
+#include "PCE/CdRom/PceScsiBus.h"
+
+// ---- the CD unit: memory a battery keeps, behind a lock, and work memory; with a disc also MesenCE's drive, its sound chip and
+// its fader. A card sees only the memory ----
 class PceCdRom
 {
 public:
-    PceCdRom(Emulator* emu, PceConsole* console);
+    PceCdRom(Emulator* emu, PceConsole* console, const PceDisc* disc);
     uint8_t Read(uint16_t addr);
     void Write(uint16_t addr, uint8_t value);
-    void Exec() {}
+    void Exec() // (only called with a disc: PceMemoryManager's cdromUnitEnabled)
+    {
+        if (_drive->scsi.NeedExec())
+            _drive->scsi.Exec();
+        if (_drive->adpcm.NeedExec())
+            _drive->adpcm.Exec();
+        _drive->player.Exec();
+    }
     void InitMemoryBanks(uint8_t* read[0x100], uint8_t* write[0x100], MemoryType kind[0x100], uint8_t* unmapped);
+    void MixSound(vector<int16_t>& sound, uint32_t rate); // the drive's music and the sound chip's, added to the console's own
+    // what the drive's parts ask of each other
+    void SetIrqSource(PceCdRomIrqSource source);
+    void ClearIrqSource(PceCdRomIrqSource source);
+    void SetScsiGoodStatus() { _drive->scsi.SetStatusMessage(ScsiStatus::Good, 0); }
+    uint32_t GetCurrentSector();
+    PceCdAudioPlayer& GetAudioPlayer() { return _drive->player; }
+    PceAudioFader& GetAudioFader() { return _drive->fader; }
+
     uint8_t Kept[0x2000]; // the first PCE_KEPT_SIZE bytes; behind them nothing answers (FF)
 
 private:
+    struct Drive
+    {
+        Drive(Emulator* emu, PceConsole* console, PceCdRom* unit, const PceDisc& d)
+            : disc(d), scsi(emu, console, unit, disc), adpcm(console, emu, unit, &scsi), fader(console), player(emu, unit, disc)
+        {
+        }
+        DiscInfo disc;
+        PceScsiBus scsi;
+        PceAdpcm adpcm;
+        PceAudioFader fader;
+        PceCdAudioPlayer player;
+        uint8_t happened = 0; // which interrupts it wants, of those `_asks` lets through
+        bool right = false;   // the side whose sample was taken last
+        int16_t sample = 0;
+        uint64_t next = 0;    // no new sample before this
+    };
+    void Ask();
+    uint8_t ReadDrive(uint16_t reg);
+    void WriteDrive(uint16_t reg, uint8_t value);
     PceConsole* _console;
+    unique_ptr<Drive> _drive;
     bool _locked = false;
     uint8_t _asks = 0, _reset = 0;
     vector<uint8_t> _work = vector<uint8_t>(0x10000);
@@ -242,14 +337,15 @@ private:
 class PceConsole
 {
 public:
-    PceConsole(const PceCard& card, bool supergrafx, const uint8_t* kept, uint32_t kept_size);
+    PceConsole(const PceCard& card, const PceDisc* disc, bool arcade, bool supergrafx, const uint8_t* kept, uint32_t kept_size);
     ~PceConsole();
     void RunFrame();
     void ProcessEndOfFrame();
     void LetGo(); // ends the processor's wait for a picture chip
     bool IsSuperGrafx() { return _super; }
-    RomFormat GetRomFormat() { return RomFormat::Pce; }
+    RomFormat GetRomFormat() { return _disc ? RomFormat::PceCdRom : RomFormat::Pce; }
     uint64_t GetMasterClock();
+    uint32_t GetMasterClockRate() { return PceConstants::MasterClockRate; }
     void InitializeRam(void* data, uint32_t length) { memset(data, 0, length); }
     Emulator* GetEmulator() { return &_rest; }
     PceCpu* GetCpu() { return _cpu.get(); }
@@ -258,11 +354,11 @@ public:
     PceMemoryManager* GetMemoryManager() { return _memory.get(); }
     PceControlManager* GetControlManager() { return &_pads; }
     PceCdRom* GetCdRom() { return _unit.get(); }
-    bool HasBoard() { return _board != nullptr; }
+    bool HasBoard() { return _board != nullptr && !_disc; } // one that changes which code stands where
 
 private:
     Emulator _rest;
-    bool _super;
+    bool _super, _disc;
     PceControlManager _pads;
     unique_ptr<PceCdRom> _unit;
     unique_ptr<IPceMapper> _board;

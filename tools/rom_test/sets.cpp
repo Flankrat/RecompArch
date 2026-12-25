@@ -582,6 +582,32 @@ static void Ps2(const fs::path& hub)
     fs::remove_all(files);
 }
 
+// The PC Engine's CDs: told by the second sector of the first data track, which most discs have behind a spoken warning
+static void PcEngine(const fs::path& hub)
+{
+    const fs::path files = hub / "pce";
+    Data game(60 * 2048), music;
+    for (size_t i = 0; i < game.size(); i++) game[i] = (uint8_t)(i * 7 + i / 2048);
+    std::memcpy(&game[2048 + 0x20], "PC Engine CD-ROM SYSTEM", 23);
+    for (uint64_t n = 0; n < 20; n++) make_discs::Add(music, make_discs::Music(n));
+    RomInfo rom;
+    std::string error, problem, title;
+    Put(files / "warning.bin", music), Put(files / "game.bin", Whole(game)), Put(files / "alone.iso", game);
+    const fs::path cue = Put(files / "Own Tower (USA).cue", std::string("FILE \"warning.bin\" BINARY\r\n  TRACK 01 AUDIO\r\n    INDEX 01 00:00:00\r\nFILE \"game.bin\" BINARY\r\n"
+                                                                        "  TRACK 02 MODE1/2352\r\n    INDEX 01 00:00:00\r\n"));
+    CHECK(Rom_IsFile(cue) && Rom_Read(cue, rom, error) && rom.title == "Own Tower" && rom.region == "USA" && !std::strcmp(rom.console->console, "pce") && rom.id.compare(0, 3, "PCE") == 0);
+    CHECK(Rom_IsFile(files / "alone.iso") && Rom_Read(files / "alone.iso", rom, error) && !std::strcmp(rom.console->console, "pce"));
+    const Installed in = Install(hub, cue);
+    CHECK(in.result == InstallResult::Ok && Rom_MainFile(in.to) == in.to / "image" / "Own Tower (USA).cue" && Get(in.to / "image" / "game.bin") == Whole(game) && Install_QuickCheck(in.to, problem) == DataStatus::Ok);
+    const Data program = Get(Rom_ProgramFile(in.to));   // (a mark and the sector: tools/pce/recompile.py makes a library without code of it)
+    CHECK(std::string(program.begin(), program.begin() + 26) == "RecompArch: a PC Engine CD" && program.size() == 27 + 2048);
+    fs::remove_all(in.to.parent_path().parent_path());
+    game[2048 + 0x20] = 'p';
+    const fs::path wrong = Put(files / "wrong.iso", game);
+    CHECK(!Rom_Read(wrong, rom, error) || std::strcmp(rom.console->console, "pce"));
+    fs::remove_all(files);
+}
+
 static void MadeUp(const fs::path& hub)
 {
     const fs::path files = hub / "madeup";
@@ -649,5 +675,6 @@ void DiscsAndFolders(const fs::path& hub, int& checks, int& failed)
         if (!std::strcmp(c->console, "ps1")) PlayStation(hub);
     if (LibraryConsole_Find("dc")) Dreamcast(hub);
     if (LibraryConsole_Find("ps2")) Ps2(hub);
+    if (LibraryConsole_Find("pce")) PcEngine(hub);
     if (LibraryConsole_Find("madeup")) MadeUp(hub);
 }

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* A whole TurboGrafx-16 / PC Engine for HuCards (or a SuperGrafx): MesenCE's picture chips, sound, timer and memory map with
  * RecompArch's HuC6280, compiled or interpreted. One call runs one picture; nothing in it asks what time it is on the PC.
- * It needs no file from a console. */
+ * Cards need no file from a console. A CD needs the System Card's contents, which are the player's own (install/system_card.h). */
 #ifndef RECOMPARCH_PCE_MACHINE_H
 #define RECOMPARCH_PCE_MACHINE_H
 
@@ -29,6 +29,26 @@ enum
  * pce_machine_kept gave when the game was played before, or NULL. NULL: out of memory. */
 PceMachine* pce_machine_new(const PceCard* card, int supergrafx, const uint8_t* kept, uint32_t kept_size);
 void pce_machine_free(PceMachine* m);
+
+/* A console with the CD unit and a disc in it. The disc is read through these, on the thread that calls pce_machine_frame. */
+typedef struct PceDiscTrack
+{
+    uint32_t first, end; /* its first sector, and the one behind its last; sector 0 stands at 00:02:00 */
+    int audio;
+} PceDiscTrack;
+typedef struct PceDisc
+{
+    void* user;
+    const PceDiscTrack* tracks; /* in order; copied */
+    uint32_t count;             /* 1 to 99 */
+    int (*data)(void* user, uint32_t sector, uint8_t out[2048]);      /* 0: it can't be read (out is all zeros) */
+    int (*music)(void* user, uint32_t sector, int16_t out[1176]);     /* left and right in turn; 0 as above */
+} PceDisc;
+/* system_card: the program in the slot; stays the caller's. The unit is a Super CD-ROM with 192 KB in the card; arcade: 2 MB more,
+ * which the few games made for the Arcade Card look for. The rest as pce_machine_new. */
+PceMachine* pce_machine_new_cd(const PceCard* system_card, const PceDisc* disc, int arcade, int supergrafx, const uint8_t* kept, uint32_t kept_size);
+/* 1: the disc has the mark of a PC Engine CD game in one of its first data track's sectors; supergrafx (may be NULL): it asks for one */
+int pce_disc_is_game(const PceDisc* disc, int* supergrafx);
 
 /* Recompiled code: the table of recompile.py and how many rows it has (one without a function is left out).
  * It has to stay where it is. Returns how many places have code now. */

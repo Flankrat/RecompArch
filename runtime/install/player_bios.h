@@ -36,3 +36,11 @@ bool PlayerBios_Load(const std::string& letters, std::vector<uint8_t>& bytes, st
 // Whether Play on a game asks for a BIOS file first: a bought disc (its licence text's letters; "" for homebrew, which never
 // uses one), none there yet, and neither "Use my BIOS file" (ps1.bios) nor the question itself (ps1.ask_bios) turned off
 bool PlayerBios_Ask(const std::string& letters, bool have, const std::string& use, const std::string& ask);
+
+// ---- The player's System Card, the card that a PC Engine or TurboGrafx-16 needs in its slot for CD games. The same rules: he
+// picks the file, it is kept in keys/, and its bytes go to the console alone. CD games don't start without it, cards need none.
+// Whether these bytes can be one: 256 KB, with the table of jumps at its start through which every CD game calls it
+bool SystemCard_Check(const std::vector<uint8_t>& bytes, std::string& why);
+bool SystemCard_Add(const std::filesystem::path& file, std::string& said);
+std::filesystem::path SystemCard_Path();
+bool SystemCard_Have();   // (a good one)

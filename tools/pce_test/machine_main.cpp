@@ -461,6 +461,63 @@ static void Files()
     Check(refused(Bytes((size_t)PCE_LARGEST + PCE_HEADER + 1, 1), "larger"), "one larger than any card");
 }
 
+// The CD drive, with a program of ours in the System Card's place and a disc made here: sixteen sectors of data, a gap, music
+static void Drive()
+{
+    static const PceDiscTrack tracks[] = {{0, 16, 0}, {166, 916, 1}};
+    PceDisc disc = {nullptr, tracks, 2,
+                    [](void*, uint32_t sector, uint8_t out[2048]) -> int {
+                        for (int i = 0; i < 2048; i++)
+                            out[i] = (uint8_t)(sector + i);
+                        if (sector == 1)
+                            std::memcpy(out + 0x20, "PC Engine CD-ROM SYSTEM", 23);
+                        return sector < 16;
+                    },
+                    [](void*, uint32_t sector, int16_t out[1176]) -> int {
+                        for (int i = 0; i < 588; i++)
+                            out[i * 2] = 0x1234, out[i * 2 + 1] = -0x1234;
+                        return sector >= 166;
+                    }};
+    int super = 7;
+    Check(pce_disc_is_game(&disc, &super) == 1 && super == 0, "a CD game's disc is told by its second sector");
+    const PceDiscTrack music[] = {{0, 100, 1}};
+    PceDisc only = disc;
+    only.tracks = music, only.count = 1;
+    Check(!pce_disc_is_game(&only, nullptr), "a disc with music alone isn't one");
+    only.count = 0;
+    const Bytes program = File(drive_card);
+    Card card(program);
+    Check(card.good && !pce_machine_new_cd(&card, &only, 0, 0, nullptr, 0), "a disc without tracks is refused");
+    for (const bool arcade : {false, true})
+    {
+        PceMachine* m = pce_machine_new_cd(&card, &disc, arcade, 0, nullptr, 0);
+        PcePads pads = {};
+        int32_t loudest = 0;
+        size_t pairs = 0;
+        for (int i = 0; i < 240; i++)
+        {
+            pce_machine_frame(m, &pads);
+            uint32_t n = 0;
+            const int16_t* s = pce_machine_sound(m, &n);
+            pairs += n;
+            for (uint32_t k = 0; k < n * 2; k++)
+                loudest = std::max<int32_t>(loudest, s[k]);
+        }
+        uint32_t size = 0;
+        const uint8_t* r = pce_machine_memory(m, &size) + (show_results & 0x1FFF);
+        const uint32_t sum = 8 * (255 * 128);   // (every value eight times)
+        Check(r[18] == 0x5A, "the program came to its end");
+        Check((uint16_t)(r[0] | r[1] << 8) == (uint16_t)sum && r[2] == 0 && r[3] == 8, "a sector's 2048 bytes, all of them right");
+        Check(r[5] == 0 && r[6] == 0, "status and message: good");
+        Check(r[10] == (uint8_t)(6 + 0x10) && r[11] == (uint8_t)(6 + 0x11), "a sector went into the sound chip's memory by itself");
+        const int one = (int16_t)(r[12] | r[13] << 8), two = (int16_t)(r[14] | r[15] << 8);
+        Check(one == -0x1234 && two == 0x1234, "the music's samples, one side and then the other");
+        Check(r[16] == 1 && r[17] == 2, "the disc's list: tracks 1 to 2");
+        Check(loudest > 0x1000 && pairs > 300000, "and the music is heard");
+        pce_machine_free(m);
+    }
+}
+
 int main(int argc, char** argv)
 {
     if (argc == 3 && !std::strcmp(argv[1], "--show"))
@@ -479,6 +536,7 @@ int main(int argc, char** argv)
         return std::fclose(f) != 0;
     }
     Files();
+    Drive();
     Results();
     Compiled();
     Outside();

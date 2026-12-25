@@ -656,7 +656,8 @@ typedef enum RaPathKind
     RA_PATH_SAVES = 2,       /* where its saves go (the family may make subfolders)    */
     RA_PATH_CACHE = 3,       /* things that can be made again (shader caches...)       */
     RA_PATH_LOGS = 4,        /* where logs and dumps go                                */
-    RA_PATH_SCREENSHOTS = 5  /* where screenshots go                                   */
+    RA_PATH_SCREENSHOTS = 5, /* where screenshots go                                   */
+    RA_PATH_SYSTEM_CARD = 6  /* a file: the player's own System Card for the TurboGrafx-16's CDs; fails if there is none */
     /* (the installed game data: RaGameInfo.install_dir) */
 } RaPathKind;
 

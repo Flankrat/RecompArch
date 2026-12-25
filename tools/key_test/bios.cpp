@@ -65,6 +65,21 @@ int PlayerBios_Test(const fs::path& dir)
     check(!PlayerBios_Ask("SCEA", true, "auto", "1"), "not when one is there");
     check(!PlayerBios_Ask("", false, "auto", "1"), "not for homebrew");
     check(!PlayerBios_Ask("SCEA", false, "never", "1") && !PlayerBios_Ask("SCEA", false, "auto", "0"), "not when it is turned off, or not to be asked again");
+    // ---- the TurboGrafx-16's System Card: a card of 256 KB whose first calls are jumps
+    std::vector<uint8_t> card(0x40000, 0xEA);
+    for (int i = 0; i < 16; i++) card[i * 3] = 0x4C;
+    card[0x1000] = 0x78, card[0x1FFE] = 0x00, card[0x1FFF] = 0xF0;   // (it starts at F000)
+    std::vector<uint8_t> other = card, headed(512, 0);
+    other[9] = 0xEA;
+    headed.insert(headed.end(), card.begin(), card.end());
+    check(!SystemCard_Have(), "no System Card at first");
+    check(!SystemCard_Add(put("other.pce", other), said) && said.find("game's card") != std::string::npos, "a game's card is refused, and why");
+    check(!SystemCard_Add(put("short.pce", { card.begin(), card.end() - 1 }), said) && said.find("262143") != std::string::npos, "one byte short is refused, with its size");
+    check(!SystemCard_Add(put("no.pce", std::vector<uint8_t>(0x40000)), said) && !SystemCard_Add(dir / "nothing here", said) && !SystemCard_Have(), "nothing, and no file; nothing refused is kept");
+    check(SystemCard_Add(put("card.pce", card), said) && said == "Added." && SystemCard_Have(), "one is taken and kept");
+    check(SystemCard_Add(put("headed.pce", headed), said) && fs::file_size(SystemCard_Path()) == headed.size(), "also with the 512 bytes some files have in front");
+    std::ofstream(SystemCard_Path(), std::ios::binary | std::ios::trunc) << "cut off";
+    check(!SystemCard_Have(), "a damaged copy doesn't count");
     PlayerKey_SetFolder({});
     return failed;
 }

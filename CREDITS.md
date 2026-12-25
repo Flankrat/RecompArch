@@ -718,16 +718,18 @@ a player's own game holds nothing of MesenCE's console: RecompArch's V30MZ (belo
 
 ### The TurboGrafx-16 / PC Engine as a whole (`runtime/retro_mesen/pce_*`, `runtime/huc6280/`, `tools/huc6280/`, `tools/pce/`)
 
-The TurboGrafx-16 and the SuperGrafx (`pce_machine.h`; games on cards, no CD unit) run on the picture chips, sound chip, timer and
-memory map of [MesenCE](https://github.com/nesdev-org/MesenCE) (b21adf2, GPL-3.0-or-later, Copyright (C) 2014-2026 Sour, 2026
+The TurboGrafx-16 and the SuperGrafx (`pce_machine.h`; games on cards and CDs) run on the picture chips, sound chip, timer and
+memory map, and for CDs on the drive, its sound chip, fader and the Arcade Card, of [MesenCE](https://github.com/nesdev-org/MesenCE) (b21adf2, GPL-3.0-or-later, Copyright (C) 2014-2026 Sour, 2026
 contributors): the build downloads the files listed in `cmake/pce.cmake`, unchanged, each checked against its SHA-256. With them come
-blip_buf (Shay Green, LGPL-2.1-or-later), miniz (public domain, unlicense.org) and magic_enum (MIT, Daniil Goncharov).
+blip_buf (Shay Green, LGPL-2.1-or-later), miniz (public domain, unlicense.org), magic_enum (MIT, Daniil Goncharov) and,
+in its resampler, interpolation adapted from Paul Bourke's (free to use with credit).
 
 The HuC6280 processor is written for RecompArch from one description (`tools/huc6280/semantics.py`) that makes both the interpreter and
 the recompiled code. What each instruction does and in which cycle follows MesenCE's `Core/PCE/PceCpu.cpp` and `PceCpu.Instructions.cpp`,
 and `pce_machine.cpp` follows its `PceConsole.cpp`, `PceControlManager.cpp`, `Input/` and `PceDefaultVideoFilter.h`; `pce_rest.h` gives
-MesenCE's names to parts written for RecompArch. The CD unit, MesenCE's processor and anything that reads a console's system program
-are never downloaded, and none is needed. The family (`pce_family.cpp`) is RecompArch's own, a library beside the program. In
+MesenCE's names to parts written for RecompArch; the CD unit's registers there follow its `CdRom/PceCdRom.cpp` and the disc's track
+questions its `Shared/CdReader.h`. MesenCE's processor and anything that reads a console's system program are never downloaded. CD
+games run with the player's own System Card file, which RecompArch neither brings nor contains. The family (`pce_family.cpp`) is RecompArch's own, a library beside the program. In
 `licenses/` are the same texts as for the NES.
 
 Compared with, never copied: MesenCE's whole console, instruction by instruction and picture by picture, and the instruction tests of
