@@ -33,6 +33,12 @@ Install the file like any other game, press **Build the game's code**, then **Pl
 ## Speed
 
 The PC's processor draws the picture, so a program that draws a lot can run below full speed.
+On our test PC (a Core i7-14700K) all the programs we tried ran at full speed; an older PC may not manage that.
+
+## What we tried
+
+Example programs of KallistiOS, the free toolkit that most Dreamcast homebrew is made with, and small test programs of our
+own: moving pictures, shadows, sound, saves, and discs with music. No complete homebrew game has been tried yet.
 
 If a program doesn't start, the game's log says what it asked for that isn't there yet. That line helps
 most in a report.
