@@ -714,8 +714,6 @@ int main()
             { "a.pbp", "PSP", marked(0x200, 1, "PBP"), 1 },
             { "a.cso", "PSP or PlayStation 2", marked(0x200, 0, "CISO"), 0 },
             { "a.vpk", "PlayStation Vita", marked(0x200, 0, "PK\3\4"), 2 },
-            { "a.ws", "WonderSwan", marked(0x10000, 0xFFF0, "\xEA"), 0xFFF0 },
-            { "a.wsc", "WonderSwan", marked(0x20000, 0x1FFF0, "\xEA"), 0x1FFF0 },
             { "psp.iso", "PSP", marked(17 * 2048, 16 * 2048, psp), 16 * 2048 + 8 },
             { "saturn.iso", "Sega Saturn", marked(0x200, 0, "SEGA SEGASATURN "), 8 },
             { "saturn.bin", "Sega Saturn", marked(0x200, 16, "SEGA SEGASATURN "), 24 },
@@ -734,14 +732,14 @@ int main()
             if (!wrong.empty()) printf("%s with a mistake: \"%s\"\n", k.file, wrong.c_str());
             CHECK(wrong.empty());
         }
-        // (the Dreamcast, the PlayStation 3 and the Wii U are shown: their own rows say what can be taken, and nothing says that they can't be played)
+        // (the WonderSwan, the Dreamcast, the PlayStation 3 and the Wii U are shown: their own rows say what can be taken, and nothing says that they can't be played)
         for (const char* name : { "a.wud", "a.wux", "a.wua" }) CHECK(console(Put(files / name, Bytes(16))).empty());
         CHECK(console(Put(files / "ps3.iso", marked(17 * 2048, 2048, "PlayStation3"))).empty() && console(Put(files / "wiiu.iso", marked(0x200, 0, "WUP-P-ZZZZ"))).empty());
         CHECK(console(Put(files / "a.gdi", marked(0x40, 0, "3\n1 0 4 2352 track01.bin 0\n"))).empty() && console(Put(files / "dc.bin", marked(0x200, 16, "SEGA SEGAKATANA "))).empty());
         // a cartridge without a mark: by its size, with or without 512 bytes in front
         CHECK(console(Put(files / "a.pce", Bytes(0x2000))) == "TurboGrafx-16" && console(Put(files / "a.pce", Bytes(0x4200))) == "TurboGrafx-16");
         CHECK(console(Put(files / "a.pce", Bytes(0x2001))).empty() && console(Put(files / "a.pce", Bytes(0x200))).empty());
-        CHECK(console(Put(files / "a.ws", marked(0x10001, 0xFFF1, "\xEA"))).empty());
+        CHECK(console(Put(files / "a.ws", marked(0x10000, 0xFFF0, "\xEA"))).empty() && console(Put(files / "a.wsc", marked(0x20000, 0x1FFF0, "\xEA"))).empty());
         // through the .cue: a PlayStation 2 disc. A PlayStation's can be played (sets.cpp), so it isn't named here, not even one
         // without its program
         const auto sheet = [&](const char* name, const std::string& s) { return Put(files / name, Bytes(s.begin(), s.end())); };

@@ -21,6 +21,7 @@ finding any of those.
 | NES | A ROM file (NES) | None |
 | SNES | A ROM file (SFC, SMC) | None |
 | Virtual Boy | A ROM file (VB) | None |
+| WonderSwan, WonderSwan Color | A ROM file (WS, WSC) | None |
 | Nintendo DS | A ROM file (NDS) that isn't encrypted | None |
 | PlayStation | A disc image (CUE with its BIN files, CHD, ISO), or a program file (PSEXE, PS-EXE) | A PlayStation BIOS file: most bought games need it. Homebrew needs none |
 | Dreamcast | A homebrew disc (GDI with its track files, CDI, CHD, CUE with its BIN files, ISO), or a homebrew program (ELF). Don't expect bought games to run yet | None |

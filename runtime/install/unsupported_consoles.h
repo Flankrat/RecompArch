@@ -24,7 +24,6 @@ inline constexpr UnsupportedConsole kUnsupportedConsoles[] = {
     { "PSP or PlayStation 2", " .cso " },   // (both consoles' discs are packed this way, and the packing hides which)
     { "PlayStation Vita", " .vpk " },
     { "Sega Saturn", " " },
-    { "WonderSwan", " .ws .wsc " },
     { "TurboGrafx-16", " .pce " },
 };
 
@@ -52,8 +51,6 @@ inline bool EndingFits(const std::string& ending, const fs::path& file)
     if (ending == ".pbp") return Has(file, 0, "\0PBP"sv);
     if (ending == ".cso") return Has(file, 0, "CISO");
     if (ending == ".vpk") return Has(file, 0, "PK\3\4");
-    if (ending == ".ws" || ending == ".wsc")   // (its last 16 bytes begin with the jump that starts the game)
-        return size >= 0x10000 && size % 0x10000 == 0 && Has(file, size - 16, "\xEA");
     if (ending == ".pce") return size >= 0x2000 && (size % 0x2000 == 0 || size % 0x2000 == 0x200);   // (no mark; some have 512 bytes in front)
     return size > 0;   // .wud .wux .wua: nothing else is called that
 }
