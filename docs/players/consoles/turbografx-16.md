@@ -3,13 +3,18 @@
 | | |
 |---|---|
 | **Works on** | Windows and Linux. Not on Android yet |
-| **Your game as** | One file, `.pce`: a game on a card (HuCard). CD games don't work |
-| **Key or system file** | None |
+| **Your game as** | A game on a card (HuCard): one file, `.pce`. A CD game: `.cue` with its `.bin` files, `.chd` or `.iso` |
+| **Key or system file** | Cards: none. CD games: your own System Card file |
 | **Building** | Usually under a minute, once |
-| **New games** | Any game on a card can be tried |
+| **New games** | Any game can be tried |
 
 This console is new in RecompArch and still experimental, and we tested it mostly with homebrew. If a game does something odd,
 please [send a report](../problems.md).
+
+**CD games** need the System Card, the card that sat in the console's slot while a CD was played. RecompArch doesn't come with it:
+use the file from your own (256 KB, `.pce`). The first time you play a CD game, RecompArch asks for it; you can also add it in
+**Settings** on the TurboGrafx-16's page. Version 3 (Super CD-ROM²) plays the most games. The memory of the Super CD-ROM² and of
+the Arcade Card is built in. CDs are new and so far tested only with homebrew, so please tell us how yours do.
 
 **Controls.** Up to four players.
 
@@ -33,7 +38,9 @@ keeps the newest five.
 
 * The settings named here are this console's own: right-click the game, **Properties**, **Settings**, under
   **TurboGrafx-16 only**.
-* CD games (TurboGrafx-CD, CD-ROM²) can't be played, and a system card doesn't change that.
+* A `.cue` is only a list, so keep all its `.bin` files beside it.
+* A CD game's code is read from the disc into the console's memory, so it can't be built ahead: it runs interpreted, at full speed.
+* The few CDs that need another card than the System Card (Games Express) don't start. Graphics on music discs (CD+G) aren't shown.
 * Files with 512 extra bytes in front work, and so do games from Japan and from the US.
 * **Controllers with six buttons** is off at first. Switch it on only for games made for it: most others read it wrongly.
 * If a game for one player doesn't react while two or more controllers are connected, set **Several players** to **One controller**.

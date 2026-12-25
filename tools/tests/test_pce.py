@@ -105,6 +105,19 @@ class Finding(unittest.TestCase):
         _, places = self.found(card(first, b"\x1A\x60", b"\x3A\x60", b"\x60"), "%d %d\n5 6 7\nx y\n%d %d\n" % (3 * BANK, 0xC000, 3 * BANK + 1, 0xC000))
         self.assertIn((3 * BANK, 0xC000), places)
 
+    def test_cd(self):
+        """A CD game's library has no code, and the file it was made from in its table."""
+        with tempfile.TemporaryDirectory() as out:
+            data = recompile.CD_MARK + bytes(2048)
+            files, found = recompile.library(data, "game", out)
+            with open(files[0], encoding="utf-8") as f:
+                text = f.read()
+        self.assertEqual(len(files), 1)
+        self.assertIn("a CD game", found)
+        self.assertIn("PCE_LIBRARY_ABI, %d, 0x%08Xu" % (len(data), zlib.crc32(data)), text)
+        header = (Path(__file__).resolve().parents[2] / "runtime" / "retro_mesen" / "pce_console.h").read_text(encoding="utf-8")
+        self.assertIn('kMark[] = "%s"' % recompile.CD_MARK[:-1].decode(), header)
+
     def test_own_ground(self):
         """Code that maps another bank over itself goes on in that one."""
         first = assemble(0xE000, *START, ("LDA", "#", 1), ("TAM", "#", 0x10), ("JMP", "abs", 0x8000))

@@ -34,6 +34,7 @@
 #include "input/mapping.h"
 #include "input/test_pad.h"
 #include "input/xbox_mapping.h"
+#include "install/player_bios.h"
 #include "install/rom_games.h"
 #include "motion/camera_gate.h"
 #include "motion/camera_player.h"
@@ -110,11 +111,12 @@ int Path(const RaHost*, RaPathKind kind, char* out, size_t outSize)
         break;
     }
     case RA_PATH_SCREENSHOTS: p = GameDir() / "screenshots"; break;   // (as input/hotkeys.cpp)
+    case RA_PATH_SYSTEM_CARD: p = SystemCard_Path(); break;
     default: return RA_ERR_ARGS;
     }
     std::error_code ec;
-    fs::create_directories(p, ec);
-    if (!fs::is_directory(p, ec)) return RA_ERR_FAILED;
+    if (kind != RA_PATH_SYSTEM_CARD) fs::create_directories(p, ec);
+    if (kind == RA_PATH_SYSTEM_CARD ? !fs::is_regular_file(p, ec) : !fs::is_directory(p, ec)) return RA_ERR_FAILED;
     const std::u8string text = p.u8string();
     if (text.size() + 1 > outSize) return RA_ERR_ARGS;
     std::memcpy(out, text.data(), text.size());

@@ -20,7 +20,6 @@ struct UnsupportedConsole
 inline constexpr UnsupportedConsole kUnsupportedConsoles[] = {
     { "PSP disc", " " },   // (its programs, .pbp, can be played)
     { "PSP disc or PlayStation 2", " .cso " },   // (both consoles' discs are packed this way, and the packing hides which)
-    { "TurboGrafx-CD", " " },   // (the PC Engine's CD games; its cards, .pce, can be played)
 };
 
 namespace unsupported_consoles
@@ -56,7 +55,6 @@ inline std::string DiscConsole(const fs::path& file)
         if (Has(file, at(0), "SEGA SEGASATURN ")) return "Sega Saturn";
         if (Has(file, at(0), "SEGA SEGAKATANA ")) return "Dreamcast";
         if (Has(file, at(1), "PlayStation3")) return "PlayStation 3";
-        if (Has(file, at(1) + 0x20, "PC Engine CD-ROM SYSTEM")) return "TurboGrafx-CD";
         // the volume descriptor (ISO 9660): the system's name at 8, the main folder's sector at 158
         uint8_t volume[190];
         if (GameFile_Read(file, at(16), volume, sizeof(volume)) != sizeof(volume) || std::memcmp(volume, "\1CD001\1", 7)) continue;

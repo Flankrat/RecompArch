@@ -2,9 +2,10 @@
 // pce_machine.h: the wiring between MesenCE's PC Engine chips and RecompArch's HuC6280.
 // MesenCE: Copyright (C) 2014-2026 Sour, 2026 contributors, GPL-3.0-or-later (CREDITS.md).
 // Derived from MesenCE b21adf2: how Core/PCE/PceConsole.cpp starts a console and runs a picture, PceCpu.cpp's cycle and
-// interrupts, the pads and the tap of Input/, the lock before the backup memory of CdRom/PceCdRom.cpp, and the widths of
-// PceDefaultVideoFilter.h. Modified for RecompArch: MesenCE's processor and its CD unit are not in it.
+// interrupts, the pads and the tap of Input/, the registers of CdRom/PceCdRom.cpp, the track questions of
+// Shared/CdReader.h, and the widths of PceDefaultVideoFilter.h. Modified for RecompArch: MesenCE's processor is not in it.
 #include "pce_rest.h"
+#include "PCE/CdRom/PceArcadeCard.h"
 #include "PCE/PceMemoryManager.h"
 #include "PCE/PcePsg.h"
 #include "PCE/PceSf2RomMapper.h"
@@ -230,8 +231,44 @@ void PceControlManager::UpdateInputState()
         _pads[i].held = _now.held[i], _pads[i].six = _now.six >> i & 1;
 }
 
-// ---- backup memory ----
-PceCdRom::PceCdRom(Emulator* emu, PceConsole* console) : _console(console)
+// ---- disc ----
+DiscInfo::DiscInfo(const PceDisc& disc) : _disc(disc)
+{
+    for (uint32_t i = 0; i < disc.count; i++)
+    {
+        const PceDiscTrack& t = disc.tracks[i];
+        Tracks.push_back({t.audio ? TrackFormat::Audio : TrackFormat::Mode1, t.first, t.end - 1, DiscPosition::FromLba(t.first)});
+        DiscSectorCount = t.end;
+    }
+    EndPosition = DiscPosition::FromLba(DiscSectorCount + 150);
+}
+int32_t DiscInfo::GetTrack(uint32_t sector) const
+{
+    for (size_t i = 0; i < Tracks.size(); i++)
+        if (sector >= Tracks[i].FirstSector && sector <= Tracks[i].LastSector)
+            return (int32_t)i;
+    return -1;
+}
+// The track behind the last one starts where that one ends: a game (Tenshi no Uta II) asks for it to say "to the end"
+int32_t DiscInfo::GetTrackFirstSector(int32_t track) const
+{
+    const int32_t count = (int32_t)Tracks.size();
+    return track < 0 || track > count ? -1 : track == count ? Tracks[track - 1].LastSector : Tracks[track].FirstSector;
+}
+const int16_t* DiscInfo::Music(uint32_t sector)
+{
+    if (sector != _at)
+    {
+        _at = sector;
+        const int32_t track = GetTrack(sector);
+        if (track < 0 || Tracks[track].Format != TrackFormat::Audio || !_disc.music(_disc.user, sector, _music))
+            memset(_music, 0, sizeof _music);
+    }
+    return _music;
+}
+
+// ---- the CD unit ----
+PceCdRom::PceCdRom(Emulator* emu, PceConsole* console, const PceDisc* disc) : _console(console)
 {
     // Empty, but with the mark of memory that is ready for use: eight bytes that say "HUBM", where its end is and where the
     // next free byte. Some games take a memory without them for a broken one.
@@ -241,6 +278,8 @@ PceCdRom::PceCdRom(Emulator* emu, PceConsole* console) : _console(console)
     memcpy(Kept, ready, sizeof ready);
     emu->RegisterMemory(MemoryType::PceSaveRam, Kept, PCE_KEPT_SIZE);
     emu->RegisterMemory(MemoryType::PceCdromRam, _work.data(), (uint32_t)_work.size());
+    if (disc)
+        _drive.reset(new Drive(emu, console, this, *disc));
 }
 void PceCdRom::InitMemoryBanks(uint8_t* read[0x100], uint8_t* write[0x100], MemoryType kind[0x100], uint8_t* unmapped)
 {
@@ -250,8 +289,104 @@ void PceCdRom::InitMemoryBanks(uint8_t* read[0x100], uint8_t* write[0x100], Memo
     write[0xF7] = _locked ? nullptr : Kept; // (MesenCE writes into the bytes all unmapped banks share)
     kind[0xF7] = _locked ? MemoryType::None : MemoryType::PceSaveRam;
 }
+uint32_t PceCdRom::GetCurrentSector()
+{
+    return _drive->player.GetStatus() == CdAudioStatus::Inactive ? _drive->scsi.GetState().Sector : _drive->player.GetCurrentSector();
+}
+void PceCdRom::Ask()
+{
+    PceMemoryManager* memory = _console->GetMemoryManager();
+    if (_asks & _drive->happened)
+        memory->SetIrqSource(PceIrqSource::Irq2);
+    else
+        memory->ClearIrqSource(PceIrqSource::Irq2);
+}
+void PceCdRom::SetIrqSource(PceCdRomIrqSource source)
+{
+    if (_reset & 2) // the drive is held in its reset
+        return;
+    _drive->happened |= (uint8_t)source;
+    Ask();
+}
+void PceCdRom::ClearIrqSource(PceCdRomIrqSource source)
+{
+    _drive->happened &= ~(uint8_t)source;
+    Ask();
+}
+void PceCdRom::MixSound(vector<int16_t>& sound, uint32_t rate)
+{
+    if (!_drive || sound.empty()) // (what they have made waits for the next picture)
+        return;
+    _drive->player.MixAudio(sound.data(), (uint32_t)(sound.size() / 2), rate);
+    _drive->adpcm.MixAudio(sound.data(), (uint32_t)(sound.size() / 2), rate);
+}
+uint8_t PceCdRom::ReadDrive(uint16_t reg)
+{
+    using namespace ScsiSignal;
+    PceScsiBus& scsi = _drive->scsi;
+    switch (reg)
+    {
+        case 0: return scsi.GetStatus();
+        case 1: return scsi.GetDataPort();
+        case 2: return _asks | (scsi.CheckSignal(Ack) ? 0x80 : 0);
+        case 3: return _drive->happened | (_drive->right ? 0 : 2);
+        case 5: return (uint8_t)_drive->sample;
+        case 6: return (uint8_t)(_drive->sample >> 8);
+        case 7: ClearIrqSource(PceCdRomIrqSource::SubCode); return 0;
+        case 8:
+        {
+            const uint8_t value = scsi.GetDataPort();
+            if (scsi.CheckSignal(Req) && scsi.CheckSignal(Io) && !scsi.CheckSignal(Cd))
+                scsi.SetAckWithAutoClear(), scsi.UpdateState();
+            return value;
+        }
+        case 15: return _drive->fader.Read();
+        default: return _drive->adpcm.Read(reg); // 9 to 14
+    }
+}
+void PceCdRom::WriteDrive(uint16_t reg, uint8_t value)
+{
+    using namespace ScsiSignal;
+    PceScsiBus& scsi = _drive->scsi;
+    switch (reg)
+    {
+        case 0:
+            for (const bool on : {true, false})
+                scsi.SetSignalValue(Sel, on), scsi.UpdateState();
+            break;
+        case 1: scsi.SetDataPort(value), scsi.UpdateState(); break;
+        case 2:
+            scsi.SetSignalValue(Ack, value & 0x80), scsi.UpdateState();
+            _asks = value & 0x7F;
+            Ask();
+            break;
+        case 4:
+            scsi.SetSignalValue(Rst, value & 2), scsi.UpdateState();
+            if (value & 2) // no more questions from the drive itself
+                _asks &= 0x8F, Ask();
+            break;
+        case 5: // the other side's sample. A second time shortly after does nothing: 700 clocks by MesenCE's measurement
+            if (_console->GetMasterClock() < _drive->next)
+                break;
+            _drive->right = !_drive->right;
+            _drive->sample = _drive->right ? _drive->player.GetRightSample() : _drive->player.GetLeftSample();
+            _drive->next = _console->GetMasterClock() + 700;
+            break;
+        case 15: _drive->fader.Write(value); break;
+        default:
+            if (reg >= 8)
+                _drive->adpcm.Write(reg, value);
+            break;
+    }
+}
 uint8_t PceCdRom::Read(uint16_t addr)
 {
+    if (_drive && (addr & 0x3FF) < 0x10 && (addr & 0x3FF) != 4)
+    {
+        if ((addr & 0x3FF) == 3) // (as below)
+            _locked = true, _console->GetMemoryManager()->UpdateCdRomBanks();
+        return ReadDrive(addr & 0x3FF);
+    }
     switch (addr & 0x3FF)
     {
         case 2: return _asks;
@@ -269,6 +404,11 @@ uint8_t PceCdRom::Read(uint16_t addr)
 }
 void PceCdRom::Write(uint16_t addr, uint8_t value)
 {
+    const uint16_t reg = addr & 0x3FF;
+    if (_drive && reg == 4)
+        _reset = value & 15;
+    if (_drive && reg < 0x10 && reg != 7)
+        return WriteDrive(reg, value);
     switch (addr & 0x3FF)
     {
         case 2: _asks = value; break;
@@ -284,15 +424,18 @@ void PceCdRom::Write(uint16_t addr, uint8_t value)
 }
 
 // ---- console ----
-PceConsole::PceConsole(const PceCard& card, bool supergrafx, const uint8_t* kept, uint32_t kept_size) : _super(supergrafx)
+PceConsole::PceConsole(const PceCard& card, const PceDisc* disc, bool arcade, bool supergrafx, const uint8_t* kept, uint32_t kept_size)
+    : _super(supergrafx), _disc(disc != nullptr)
 {
     vector<uint8_t> bytes(card.bytes, card.bytes + card.size);
     if (_super) // it was sold in Japan and France, never as a TurboGrafx: the pad port says so to a program that asks
         _rest.GetSettings()->GetPcEngineConfig().ConsoleType = PceConsoleType::SuperGrafx;
-    _unit.reset(new PceCdRom(&_rest, this));
+    _unit.reset(new PceCdRom(&_rest, this, disc));
     if (kept)
         memcpy(_unit->Kept, kept, std::min<uint32_t>(kept_size, PCE_KEPT_SIZE));
-    if (card.size > 0x80 * PCE_BANK) // more than fits: the board Street Fighter II has
+    if (_disc && arcade)
+        _board.reset(new PceArcadeCard(this, &_rest));
+    else if (card.size > 0x80 * PCE_BANK) // more than fits: the board Street Fighter II has
         _board.reset(new PceSf2RomMapper(this));
     _vce.reset(new PceVce(&_rest, this));
     _vpc.reset(new PceVpc(&_rest, this, _vce.get()));
@@ -303,7 +446,7 @@ PceConsole::PceConsole(const PceCard& card, bool supergrafx, const uint8_t* kept
     _timer.reset(new PceTimer(this));
     _psg.reset(new PcePsg(&_rest, this));
     _memory.reset(new PceMemoryManager(&_rest, this, _vpc.get(), _vce.get(), &_pads, _psg.get(), _timer.get(), _board.get(), _unit.get(), bytes,
-                                       card.memory ? 0x8000 : 0, false));
+                                       _disc ? 0x30000 : card.memory ? 0x8000 : 0, _disc));
     _cpu.reset(new PceCpu(this));
 }
 PceConsole::~PceConsole() = default;
@@ -321,6 +464,7 @@ void PceConsole::RunFrame()
         return _rest.GetSoundMixer()->Sound.clear();
     _psg->Run();
     _psg->PlayQueuedAudio();
+    _unit->MixSound(_rest.GetSoundMixer()->Sound, _rest.GetSoundMixer()->Rate);
 }
 // (a long copy may run through several pictures: so the sound is fetched here as well)
 void PceConsole::ProcessEndOfFrame()
@@ -348,18 +492,44 @@ struct PceMachine
     unique_ptr<PceConsole> console;
 };
 
-PceMachine* pce_machine_new(const PceCard* card, int supergrafx, const uint8_t* kept, uint32_t kept_size)
+static PceMachine* make(const PceCard* card, const PceDisc* disc, bool arcade, bool supergrafx, const uint8_t* kept, uint32_t kept_size)
 {
     try
     {
         auto m = std::make_unique<PceMachine>();
-        m->console.reset(new PceConsole(*card, supergrafx != 0, kept, kept_size));
+        m->console.reset(new PceConsole(*card, disc, arcade, supergrafx, kept, kept_size));
         return m.release();
     }
     catch (const std::bad_alloc&)
     {
         return nullptr;
     }
+}
+PceMachine* pce_machine_new(const PceCard* card, int supergrafx, const uint8_t* kept, uint32_t kept_size)
+{
+    return make(card, nullptr, false, supergrafx != 0, kept, kept_size);
+}
+PceMachine* pce_machine_new_cd(const PceCard* system_card, const PceDisc* disc, int arcade, int supergrafx, const uint8_t* kept, uint32_t kept_size)
+{
+    return disc->count ? make(system_card, disc, arcade != 0, supergrafx != 0, kept, kept_size) : nullptr;
+}
+// What the console's own system looks for: the second sector of the first data track says "PC Engine CD-ROM SYSTEM" at 20h.
+// "(for SuperGRAFX)" at 80h is homebrew's own mark (MesenCE's IsSuperGrafxCd).
+int pce_disc_is_game(const PceDisc* disc, int* supergrafx)
+{
+    if (supergrafx)
+        *supergrafx = 0;
+    for (uint32_t i = 0; i < disc->count; i++)
+        if (!disc->tracks[i].audio)
+        {
+            uint8_t bytes[2048];
+            if (!disc->data(disc->user, disc->tracks[i].first + 1, bytes) || memcmp(bytes + 0x20, "PC Engine CD-ROM SYSTEM", 23))
+                return 0;
+            if (supergrafx)
+                *supergrafx = !memcmp(bytes + 0x80, "(for SuperGRAFX)", 16);
+            return 1;
+        }
+    return 0;
 }
 void pce_machine_free(PceMachine* m) { delete m; }
 size_t pce_machine_code(PceMachine* m, const Huc6280Block* blocks, size_t count) { return m->console->GetCpu()->AddCode(blocks, count); }

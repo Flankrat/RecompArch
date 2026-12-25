@@ -24,6 +24,7 @@ from huc6280 import emit_blocks  # noqa: E402
 from pce.card import BANK, BadFile, Card  # noqa: E402
 
 HEAD = "/* Made by tools/pce/recompile.py from the player's own game: never publish it. */\n#include \"pce_game.h\"\n\n"
+CD_MARK = b"RecompArch: a PC Engine CD\0"  # runtime/retro_mesen/pce_console.h PceDiscRow
 NOTHING = "{0, 0xFFFFFFFFu, 0, 0, 0, 0}"  # C has no empty tables
 
 
@@ -79,10 +80,27 @@ def write_if_changed(path, text):
         f.write(text)
 
 
+def write_index(data, name, out_dir, declared, table, count):
+    """The file with the table of a library's functions, and what the program asks it for. Returns its path."""
+    path = os.path.join(out_dir, name + "_index.c")
+    write_if_changed(path, HEAD + "".join(declared) + "\nstatic const Huc6280Block s_blocks[] = {\n" + table + "};\n"
+                     "const PceGame* pce_%s(uint32_t abi)\n{\n    static const PceGame g = { PCE_LIBRARY_ABI, %d, 0x%08Xu, %d, s_blocks };\n"
+                     "    return abi == PCE_LIBRARY_ABI ? &g : 0;\n}\n" % (name, len(data), zlib.crc32(data), count))
+    return path
+
+
+def library_without_code(data, name, out_dir):
+    """A CD game's: its code is loaded into memory while it runs, where the console always interprets it."""
+    os.makedirs(out_dir, exist_ok=True)
+    return [write_index(data, name, out_dir, [], "    " + NOTHING + ",\n", 1)], "a CD game: its code runs from memory, so there is nothing to compile ahead"
+
+
 def library(data, name, out_dir, missed=None):
     """Writes the C files of a game's library (runtime/retro_mesen/pce_library.h). missed: the program's list, or None.
     Returns (files, what was found, in words). Each bank of the card has a file of its own: several cores
     can compile them, and code found later changes only its own file."""
+    if data.startswith(CD_MARK):
+        return library_without_code(data, name, out_dir)
     card = Card(data)
     entries = card.entries() + read_missed(read_list(missed) if missed else "", card)
     found, code = emit_blocks.emit_functions(card, entries, "f")
@@ -97,10 +115,7 @@ def library(data, name, out_dir, missed=None):
         files.append(os.path.join(out_dir, "%s_%03X.c" % (name, piece)))
         write_if_changed(files[-1], HEAD + "\n".join(texts))
     table = "".join("    {0x%Xu, 0x%Xu, %s, 0x%Xu, %d, 0x%08Xu},\n" % r for r in sorted(rows)) or "    " + NOTHING + ",\n"
-    files.append(os.path.join(out_dir, name + "_index.c"))
-    write_if_changed(files[-1], HEAD + "".join(declared) + "\nstatic const Huc6280Block s_blocks[] = {\n" + table + "};\n"
-                     "const PceGame* pce_%s(uint32_t abi)\n{\n    static const PceGame g = { PCE_LIBRARY_ABI, %d, 0x%08Xu, %d, s_blocks };\n"
-                     "    return abi == PCE_LIBRARY_ABI ? &g : 0;\n}\n" % (name, len(data), zlib.crc32(data), max(1, len(rows))))
+    files.append(write_index(data, name, out_dir, declared, table, max(1, len(rows))))
     return files, "%d KB of program: %d instructions, %d computed jumps, %d jumps into banks not known ahead; %d files" % (
         card.used // 1024, len(code.insns), len(code.computed), len(code.unknown), len(files))
 

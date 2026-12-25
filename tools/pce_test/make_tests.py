@@ -413,6 +413,76 @@ def lengths():
     return small(body)
 
 
+def drive():
+    """In the place of a System Card: talks to the CD drive as one does. Reads the disc's sector 5 (every byte 5 + its place in the
+    sector) and leaves the sum, the status and the message; loads sector 6 into the sound chip's memory by its own way and reads two
+    bytes back; starts the music of track 2 and takes a sample of each side; asks for the number of tracks."""
+    def body(a):
+        def cmd(*data):
+            a("STA", "abs", 0x1800)
+            for v in data:
+                a("LDA", "#", v), a("JSR", "abs", "send")
+
+        def keep(at):
+            a("STA", "abs", RESULTS + at)
+        a("BRA", "rel", "go")
+        a.label("send")                                                 # one byte of a command, when the drive asks for it
+        a("PHA")
+        a.label("asks")
+        a("LDA", "abs", 0x1800), a("AND", "#", 0x40), a("BEQ", "rel", "asks")
+        a("PLA"), a("STA", "abs", 0x1801), a("LDA", "#", 0x80), a("STA", "abs", 0x1802)
+        a.label("took")
+        a("LDA", "abs", 0x1800), a("AND", "#", 0x40), a("BNE", "rel", "took"), a("STZ", "abs", 0x1802), a("RTS")
+        a.label("wait")                                                 # until it wants something again: A says what
+        a("LDA", "abs", 0x1800), a("AND", "#", 0x40), a("BEQ", "rel", "wait"), a("LDA", "abs", 0x1800), a("AND", "#", 0xF8), a("RTS")
+        a.label("end")                                                  # the status, then the message, to 2205 on
+        a("JSR", "abs", "wait"), a("CMP", "#", 0xD8), a("BNE", "rel", "end")
+        for at in (5, 6):
+            a("JSR", "abs", "wait"), a("LDA", "abs", 0x1801), keep(at)
+            a("LDA", "#", 0x80), a("STA", "abs", 0x1802)
+            a.label("gone%d" % at)
+            a("LDA", "abs", 0x1800), a("AND", "#", 0x40), a("BNE", "rel", "gone%d" % at), a("STZ", "abs", 0x1802)
+        a("RTS")
+        a.label("go")
+        video(a), vdc(a, 5, 0x0008)
+        cmd(8, 0, 0, 5, 1, 0)
+        a("STZ", "zp", 0x30), a("STZ", "zp", 0x31), a("STZ", "zp", 0x32)
+        a.label("more")
+        a("JSR", "abs", "wait"), a("CMP", "#", 0xC8), a("BNE", "rel", "read")
+        a("LDA", "abs", 0x1808), a("CLC"), a("ADC", "zp", 0x30), a("STA", "zp", 0x30), a("BCC", "rel", "count"), a("INC", "zp", 0x31)
+        a.label("count")
+        a("INC", "zp", 0x32), a("BNE", "rel", "more"), a("INC", "zp", 0x33), a("BRA", "rel", "more")
+        a.label("read")
+        a("LDA", "zp", 0x30), keep(0), a("LDA", "zp", 0x31), keep(1), a("LDA", "zp", 0x32), keep(2), a("LDA", "zp", 0x33), keep(3)
+        a("JSR", "abs", "end")
+        a("LDA", "#", 0x80), a("STA", "abs", 0x180D), a("STZ", "abs", 0x180D)                       # the sound chip: reset
+        a("STZ", "abs", 0x1808), a("STZ", "abs", 0x1809), a("LDA", "#", 3), a("STA", "abs", 0x180D), a("STZ", "abs", 0x180D)  # write from 0
+        cmd(8, 0, 0, 6, 1, 0)
+        a("JSR", "abs", "wait"), a("LDA", "#", 2), a("STA", "abs", 0x180B), a("JSR", "abs", "end"), a("STZ", "abs", 0x180B)
+        a("LDA", "#", 0x10), a("STA", "abs", 0x1808), a("LDA", "#", 0x08), a("STA", "abs", 0x180D), a("STZ", "abs", 0x180D)
+        for at in (8, 9, 10, 11):
+            a("LDA", "abs", 0x180A), keep(at)
+            a.label("busy%d" % at)
+            a("LDA", "abs", 0x180C), a("BMI", "rel", "busy%d" % at)
+        cmd(0xD8, 1, 2, 0, 0, 0, 0, 0, 0, 0x80)
+        a("JSR", "abs", "end")
+        cmd(0xD9, 3, 3, 0, 0, 0, 0, 0, 0, 0x80)
+        a("JSR", "abs", "end")
+        a("LDX", "#", 0), a("LDY", "#", 0)
+        a.label("later")
+        a("DEX"), a("BNE", "rel", "later"), a("DEY"), a("BNE", "rel", "later")
+        for at in (12, 14):
+            a("STA", "abs", 0x1805), a("LDA", "abs", 0x1805), keep(at), a("LDA", "abs", 0x1806), keep(at + 1)
+            a("LDX", "#", 0)
+            a.label("side%d" % at)
+            a("DEX"), a("BNE", "rel", "side%d" % at)
+        cmd(0xDE, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        for at in (16, 17):
+            a("JSR", "abs", "wait"), a("LDA", "abs", 0x1808), keep(at)
+        a("LDA", "#", 0x5A), keep(18)
+    return small(body)
+
+
 def lock():
     """The backup memory's lock: writes a number and reads it back, open and locked in both ways."""
     def body(a):
@@ -498,7 +568,7 @@ def main():
                                      ("mixed_card", width(0, 0x1F, 2)), ("super_card", supergrafx()), ("early_card", early()), ("board_first", big[:BANK]),
                                      ("stuck_card", hangs), ("stuck2_card", stuck(0x10)), ("stuck_copy_card", stuck(0, copy=True)), ("banks_card", banks()), ("away_first", first), ("away_banks", b"".join(choices)),
                                      ("lengths_card", lengths()), ("lock_card", lock()), ("answered_card", answered()), ("memory_card", memory()),
-                                     ("which_card", which()))]
+                                     ("which_card", which()), ("drive_card", drive()))]
     out.append("enum { show_results = 0x%X, show_busy = 0x%X, show_code = %d, board_banks = %d };\n" % (
         RESULTS, labels["busy"] - 0xE000, len(code.insns), len(big) // BANK))
     out.append("#ifdef PCE_CODE\n%s%s%s#endif\n" % (text, away, waits))
