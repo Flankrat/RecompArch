@@ -830,8 +830,8 @@ struct RaHost
     /* ---- revision 6 (check with RA_HAS_FIELD(RaHost, host, touch)) ---- */
 
     /* Two screens and touch (see "Consoles with more than one screen" above).
-     * [later: this host answers RA_ERR_UNSUPPORTED until the first family needs them; the
-     * layouts themselves exist and are tested] */
+     * This host takes pictures in memory (RA_FRAME_CPU_BGRA8) and no pictures in depth yet;
+     * the player's "<id>.display" setting says how they are shown (family/screens_host.h) */
     int (*set_screens)(const RaHost* host, uint32_t count, const RaScreenInfo* const* screens);
     int (*present_screens)(const RaHost* host, uint32_t count, const RaScreenFrame* const* frames);
     /* Fills *out[0] .. *out[max - 1] for one screen and returns how many fingers there are (0:

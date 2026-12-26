@@ -2,6 +2,7 @@
 // Screen layouts and touch (runtime/family/screens.h): checks by numbers, then rules that must
 // hold for every console, layout, turn and area size.
 #include "family/screens.h"
+#include "family/screens_draw.h"
 
 #include <algorithm>
 #include <cmath>
@@ -310,6 +311,86 @@ void Always()
     Check(n == 6912, "every combination was tried");
     Check(Screens_Layout({}, 100, 100, {}).empty() && Screens_Layout(kDs, 0, 100, {})[0].w == 0, "nothing to show: nothing shown");
 }
+
+// ---- the player's choice, and the screens drawn into one picture (screens_draw.h)
+void Modes()
+{
+    Check(Screens_ModeOf("windows") == ScreensMode::Windows && Screens_ModeOf("gamepad") == ScreensMode::SecondOnly && Screens_ModeOf("auto") == ScreensMode::Automatic &&
+              Screens_ModeOf("") == ScreensMode::Automatic && Screens_ModeOf("nonsense") == ScreensMode::Automatic, "a setting's text");
+    using M = ScreensMode;
+    Check(Screens_Resolve(M::Automatic, false, false, 2) == M::Windows && Screens_Resolve(M::Automatic, false, false, 3) == M::Windows, "automatic: two monitors, two windows");
+    Check(Screens_Resolve(M::Automatic, false, false, 1) == M::Beside && Screens_Resolve(M::Automatic, false, false, 0) == M::Beside, "automatic: one monitor, beside");
+    Check(Screens_Resolve(M::Automatic, false, true, 2) == M::Beside, "a hidden run saves both in its picture");
+    Check(Screens_Resolve(M::Automatic, true, false, 1) == M::MainOnly && Screens_Resolve(M::Windows, true, false, 1) == M::MainOnly, "a phone: one at a time");
+    Check(Screens_Resolve(M::Windows, false, false, 1) == M::Windows && Screens_Resolve(M::Corner, true, false, 1) == M::Corner, "a choice stays");
+}
+ScreenPicture Filled(uint32_t width, uint32_t height, uint8_t blue, uint8_t green, uint8_t red)
+{
+    ScreenPicture p{ width, height, {} };
+    for (uint32_t i = 0; i < width * height; i++) p.pixels.insert(p.pixels.end(), { blue, green, red, 0xFF });
+    return p;
+}
+void Together()
+{
+    const std::vector<ScreenPicture> both = { Filled(1280, 720, 1, 2, 3), Filled(854, 480, 30, 20, 10) };
+    std::vector<uint8_t> out;
+    uint32_t width = 0;
+    const auto is = [&](uint32_t x, uint32_t y, int blue) { return out[((size_t)y * width + x) * 4] == blue; };
+    auto p = Screens_Plan(ScreensMode::Beside, false, kWiiU, both, 1600, 900);
+    Check(p.width == 1792 && p.height == 720 && Is(p.rects[0], 0, 0, 1280, 720) && Is(p.rects[1], 1280, 432, 512, 288), "beside: the GamePad's at the lower right, 2/5 as wide");
+    Screens_Draw(p, both, out);
+    width = p.width;
+    Check(out.size() == (size_t)1792 * 720 * 4 && is(0, 0, 1) && is(1279, 719, 1) && is(1280, 0, 0) && is(1791, 431, 0) && is(1280, 432, 30) && is(1791, 719, 30), "beside: drawn");
+    auto hit = Screens_Hit(kWiiU, p.rects, p.options, 1280 + 256, 432 + 144);
+    Check(hit.screen == 1 && Near(hit.x, 427) && Near(hit.y, 240) && Screens_Hit(kWiiU, p.rects, p.options, 100, 100).screen == -1, "beside: touched where it lies");
+
+    p = Screens_Plan(ScreensMode::Corner, false, kWiiU, both, 1920, 1080);
+    Check(p.width == 1280 && p.height == 720 && Is(p.rects[0], 0, 0, 1280, 720) && p.rects[1].x + p.rects[1].w == 1280 && p.rects[1].y + p.rects[1].h == 720, "corner: over the large one");
+    Screens_Draw(p, both, out);
+    width = p.width;
+    Check(is(0, 0, 1) && is(1279, 719, 30), "corner: drawn on top");
+
+    p = Screens_Plan(ScreensMode::MainOnly, false, kWiiU, both, 1920, 1080);
+    Check(p.width == 1280 && p.rects[0].w == 1280 && p.rects[1].w == 0, "the television only");
+    p = Screens_Plan(ScreensMode::MainOnly, true, kWiiU, both, 1920, 1080);
+    Check(p.width == 854 && p.height == 480 && p.rects[1].w == 854 && p.rects[0].w == 0 && p.options.main == 1, "swapped: the GamePad only");
+    p = Screens_Plan(ScreensMode::SecondOnly, true, kWiiU, both, 1920, 1080);
+    Check(p.options.main == 0 && p.rects[0].w == 1280, "the GamePad only, swapped: the television");
+    p = Screens_Plan(ScreensMode::Windows, false, kWiiU, both, 1920, 1080);
+    Check(p.width == 1280 && p.rects[1].w == 0, "a window each: the television in the game's");
+
+    // a game that draws only one of them
+    const std::vector<ScreenPicture> tv = { both[0], {} }, pad = { {}, both[1] };
+    for (const ScreensMode m : { ScreensMode::Beside, ScreensMode::Corner, ScreensMode::Stacked, ScreensMode::SideBySide, ScreensMode::MainOnly, ScreensMode::SecondOnly })
+        for (const bool swapped : { false, true })
+        {
+            p = Screens_Plan(m, swapped, kWiiU, tv, 1920, 1080);
+            Check(p.width == 1280 && p.height == 720 && p.rects[0].w == 1280 && p.rects[1].w == 0, "only the television has a picture");
+            p = Screens_Plan(m, swapped, kWiiU, pad, 1920, 1080);
+            Check(p.width == 854 && p.height == 480 && p.rects[1].w == 854 && p.rects[0].w == 0, "only the GamePad has a picture");
+            Check(Screens_Plan(m, swapped, kWiiU, { {}, {} }, 1920, 1080).width == 0, "none has a picture");
+        }
+
+    // every way, window and size of picture: what is drawn lies inside the picture, and touches go where the screen is
+    for (const ScreensMode m : { ScreensMode::Beside, ScreensMode::Corner, ScreensMode::Stacked, ScreensMode::SideBySide })
+        for (const auto& [w, h] : { std::pair(0, 0), std::pair(1, 1), std::pair(640, 480), std::pair(1920, 1080), std::pair(400, 1600), std::pair(5000, 90), std::pair(3, 9000) })
+            for (const auto& [pw, ph] : { std::pair(1280u, 720u), std::pair(640u, 360u), std::pair(1u, 1u), std::pair(3u, 2u) })
+                for (const bool swapped : { false, true })
+                {
+                    const std::vector<ScreenPicture> some = { Filled(pw, ph, 1, 1, 1), Filled(pw, ph, 30, 30, 30) };
+                    p = Screens_Plan(m, swapped, kWiiU, some, w, h);
+                    bool inside = p.width > 0 && p.height > 0 && p.width <= 5376 && p.height <= 3840;
+                    for (const ScreenRect& r : p.rects)
+                        inside &= r.w >= 1 && r.h >= 1 && r.x >= 0 && r.y >= 0 && r.x + r.w <= (float)p.width && r.y + r.h <= (float)p.height && r.x == std::floor(r.x) && r.w == std::floor(r.w);
+                    Check(inside, "together: inside the picture (way " + std::to_string((int)m) + ", window " + std::to_string(w) + " x " + std::to_string(h) + ", picture " + std::to_string(pw) + ")");
+                    if (!inside || pw < 640) continue;       // (so few pixels: both can lie on the same ones)
+                    Screens_Draw(p, some, out);
+                    width = p.width;
+                    const ScreenRect& r = p.rects[1];
+                    const uint32_t x = (uint32_t)(r.x + r.w / 2), y = (uint32_t)(r.y + r.h / 2);
+                    if (!swapped || m != ScreensMode::Corner) Check(is(x, y, 30), "together: drawn at its place (way " + std::to_string((int)m) + (swapped ? ", swapped" : "") + ", window " + std::to_string(w) + " x " + std::to_string(h) + ", picture " + std::to_string(pw) + ")");
+                }
+}
 }  // namespace
 
 int Screens_Test()
@@ -322,5 +403,7 @@ int Screens_Test()
     Several();
     Whole();
     Always();
+    Modes();
+    Together();
     return s_failures;
 }

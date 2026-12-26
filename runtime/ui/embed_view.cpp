@@ -2,6 +2,7 @@
 // The hub's side of a game drawn through shared textures (embed_view.h, platform/embed.h).
 #include "embed_view.h"
 #include "../platform/embed.h"
+#include "../platform/ui.h"
 #include "../log.h"
 
 #include <algorithm>
@@ -112,6 +113,7 @@ std::string EmbedView_Begin(ID3D11Device* device, ID3D11DeviceContext* ctx)
     if (name.empty()) return {};
     s_dev = device;
     s_ctx = ctx;
+    s_block->hubWindow = (uint64_t)(uintptr_t)UiWindow_Handle();
     // the hub's graphics card: the game makes its device there, so these textures open here
     IDXGIDevice* dxgiDev = nullptr;
     IDXGIAdapter* adapter = nullptr;

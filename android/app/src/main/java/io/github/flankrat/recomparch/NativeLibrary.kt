@@ -41,6 +41,8 @@ object NativeLibrary {
     /** One of the desktop hub's commands to its game (hub_link.h): pause, resume, screenshot, reload-config, reload-controllers. */
     @JvmStatic external fun gameCommand(cmd: String)
     @JvmStatic external fun gamePaused(): Boolean
+    /** Whether the game's console has two screens; the app shows one at a time (gameCommand("swap-screens")). */
+    @JvmStatic external fun gameHasTwoScreens(): Boolean
     /** Quit: a game of a family from a library (the Xbox 360) is stopped first (true; it saves and
      *  flushes its log); false for every other game. The app ends the process after it either way. */
     @JvmStatic external fun gameStop(): Boolean

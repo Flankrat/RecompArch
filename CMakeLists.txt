@@ -1415,7 +1415,7 @@ if(WIN32 OR LINUX)
     # by a made-up family: table checks, picking, launch order, the hub's commands (tools/family_test);
     # and the layouts of consoles with two screens (runtime/family/screens.cpp)
     add_executable(recomparch_family_test tools/family_test/main.cpp tools/family_test/screens_test.cpp
-                   runtime/family/family_core.cpp runtime/family/screens.cpp)
+                   runtime/family/family_core.cpp runtime/family/screens.cpp runtime/family/screens_draw.cpp)
     target_include_directories(recomparch_family_test PRIVATE runtime)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_family_test PRIVATE /EHsc /utf-8 /std:c++latest)
@@ -1970,6 +1970,29 @@ if(WIN32 OR LINUX)
         target_link_libraries(recomparch_compositor_test PRIVATE pthread dl)
     endif()
     set_target_properties(recomparch_compositor_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                       RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                       RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+endif()
+
+# recomparch_second_window_test: the window for a console's second screen (runtime/platform/second_window.h), opened,
+# read back, pressed and closed (tools/second_window_test)
+if(WIN32 OR LINUX)
+    if(WIN32)
+        add_executable(recomparch_second_window_test tools/second_window_test/main.cpp runtime/platform/win32/second_window.cpp)
+        target_link_libraries(recomparch_second_window_test PRIVATE d2d1 d3d11 dxgi dxguid user32 gdi32)
+    else()
+        add_executable(recomparch_second_window_test tools/second_window_test/main.cpp runtime/platform/linux/second_window.cpp)
+        target_link_libraries(recomparch_second_window_test PRIVATE SDL3::SDL3 pthread)
+    endif()
+    target_include_directories(recomparch_second_window_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_second_window_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_second_window_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(recomparch_second_window_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(recomparch_second_window_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_second_window_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                        RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                        RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 endif()
@@ -2654,7 +2677,7 @@ if(WIN32)
     # motion client's UDP socket (runtime/platform/win32/net.cpp); winusb: a GameCube adapter
     # given the WinUSB driver with Zadig (runtime/platform/win32/usb.cpp); opengl32: WGL, the
     # OpenGL backend's window context (runtime/platform/win32/window.cpp)
-    target_link_libraries(RecompArch PRIVATE recomp_installer imgui recomp_archive recomp_json recomp_xdelta winhttp windowscodecs bcrypt d3d11 dxgi d3dcompiler xinput SDL3::SDL3-static winmm ole32 uuid shell32 xaudio2 dbghelp hid setupapi bthprops ws2_32 winusb opengl32)
+    target_link_libraries(RecompArch PRIVATE recomp_installer imgui recomp_archive recomp_json recomp_xdelta winhttp windowscodecs bcrypt d3d11 dxgi d3dcompiler xinput SDL3::SDL3-static winmm ole32 uuid shell32 xaudio2 dbghelp hid setupapi bthprops ws2_32 winusb opengl32 d2d1)
 elseif(ANDROID)
     # log: logcat; android: the app's surface; aaudio: sound (Vulkan is loaded at run time)
     target_link_libraries(RecompArch PRIVATE recomp_installer recomp_archive recomp_json recomp_xdelta vkd3d_shader log android aaudio dl m

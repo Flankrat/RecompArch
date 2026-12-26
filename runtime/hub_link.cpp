@@ -6,6 +6,7 @@
 #include "cpu/cpu.h"
 #include "family/family_core.h"
 #include "family/family_host.h"
+#include "family/screens_host.h"
 #include "gx/postprocess.h"
 #include "gx/video.h"
 #include "input/gamepad.h"
@@ -163,6 +164,7 @@ void Command(const std::string& cmd)
     if (cmd == "pause") Family_Pause(true);
     else if (cmd == "resume") Family_Pause(false);
     else if (cmd == "toggle-pause") Family_TogglePause();
+    else if (cmd == "swap-screens") ScreensHost_Swap();   // (the Android app's game menu)
     // back to power-on without a new process, where the family can (the hub sends it only
     // after "@@hub reset-in-place 1", below); if it can't after all, the hub restarts the game
     else if (cmd == "reset")

@@ -18,7 +18,7 @@
 //            [--touch=n:x,y;x,y..] after n seconds touches these places of the picture one after the other (RaPointer's x, y)
 //            [--then-set=n:key=value] after n seconds the hub saves this setting while the game plays
 //            [--ends-like-main]    ends the process as soon as start() returns, as runtime/main.cpp does
-//            [--set=key=value]...  a setting, e.g. screen=gamepad
+//            [--set=key=value]...  a setting, e.g. display=gamepad (this hub knows that and the television only)
 //            [--picture=<file.ppm>] writes the last picture
 //            [--seen=<file>]       writes a number for each different picture (p) and block of sound (s) that came: two runs of one
 //                                  program, compiled and interpreted, can be compared that way although their timing differs
@@ -72,6 +72,11 @@ uint64_t NumberOf(const void* bytes, size_t size)        // (FNV-1a over words o
     }
     return h;
 }
+bool GamePadShown(const RaHost* host)
+{
+    const char* shown = host->setting(host, "wiiu.display");
+    return shown && !std::strcmp(shown, "gamepad");
+}
 RaHost Host()
 {
     RaHost h{};
@@ -98,6 +103,22 @@ RaHost Host()
         s_pictures++;
         if (s_lists) s_seenPictures.insert(NumberOf(s_picture.data(), s_picture.size()));
         return RA_OK;
+    };
+    h.set_screens = [](const RaHost*, uint32_t count, const RaScreenInfo* const* screens) {
+        return count == 2 && !screens[0]->touch && screens[1]->touch && screens[1]->width == 854 && screens[1]->height == 480 ? RA_OK : RA_ERR_ARGS;
+    };
+    h.present_screens = [](const RaHost* host, uint32_t count, const RaScreenFrame* const* frames) {
+        for (uint32_t i = 0; i < count; i++)
+            if (frames[i]->state == RA_SCREEN_NEW && frames[i]->screen == (GamePadShown(host) ? 1u : 0u)) return host->present(host, frames[i]->frame);
+        return RA_OK;
+    };
+    h.touch = [](const RaHost* host, uint32_t screen, RaTouch* const* out, uint32_t) {
+        RaPointer p{};
+        p.struct_size = sizeof p;
+        if (screen != 1 || !GamePadShown(host) || host->pointer(host, 0, &p) != RA_OK || !p.valid || !(p.buttons & 1)) return 0;
+        out[0]->x = (p.x + 1) / 2 * 854;
+        out[0]->y = (1 - p.y) / 2 * 480;
+        return 1;
     };
     h.frame_target = [](const RaHost*, RaFrameTarget*) { return RA_ERR_UNSUPPORTED; };
     h.audio_push = [](const RaHost*, const RaAudioBlock* b) {

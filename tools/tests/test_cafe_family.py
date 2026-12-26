@@ -812,7 +812,7 @@ class FamilyTest(unittest.TestCase):
         self.assertEqual(letter(1), ['#....', '#....', '#....', '#....', '#....', '#....', '#####'])
 
     def test_the_gamepads_picture(self):
-        status, lines = self.play('--seconds=1', '--set=screen=gamepad')
+        status, lines = self.play('--seconds=1', '--set=display=gamepad')
         self.assertEqual(status, 0, lines)
         self.assertTrue(lines[-1].endswith('854 x 480'), lines[-1])
 
@@ -841,7 +841,7 @@ class FamilyTest(unittest.TestCase):
             file, library = self.players_program(name, picked, content)
             for compiled in '10':
                 with self.subTest(name=name, compiled=compiled):
-                    status, lines = self.play(f'--code={library}', f'--set=compiled={compiled}', '--set=screen=gamepad',
+                    status, lines = self.play(f'--code={library}', f'--set=compiled={compiled}', '--set=display=gamepad',
                                               '--touch=1:0.5,-0.5;-1,1', '--seconds=2', image=file)
                     self.assertEqual(status, 0, lines)
                     said = [line.split('] ', 2)[-1] for line in lines if '[OSConsole]' in line]
@@ -858,7 +858,7 @@ class FamilyTest(unittest.TestCase):
                     self.assertIn('[info] the game ended itself (5)', lines)
                     self.assertEqual(any('everything is interpreted' in line for line in lines), compiled == '0', lines)
             # the television is shown: there is nothing to touch on it
-            status, lines = self.play(f'--code={library}', '--set=screen=tv', '--touch=1:0.5,-0.5', '--seconds=2', image=file)
+            status, lines = self.play(f'--code={library}', '--set=display=tv', '--touch=1:0.5,-0.5', '--seconds=2', image=file)
             self.assertEqual(status, 0, lines)
             self.assertFalse([line for line in lines if '] touched ' in line and not line.endswith('touched 0 0')], lines)
 
@@ -879,7 +879,7 @@ class FamilyTest(unittest.TestCase):
         self.assertIn('[info] the game ended itself (5)', lines)
 
     def test_the_other_screen_while_it_plays(self):
-        status, lines = self.play('--then-set=1:screen=gamepad', '--seconds=2')
+        status, lines = self.play('--then-set=1:display=gamepad', '--seconds=2')
         self.assertEqual(status, 0, lines)
         self.assertTrue(lines[-1].endswith('854 x 480'), lines[-1])
 

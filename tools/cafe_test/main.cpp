@@ -647,37 +647,6 @@ static void ScreenPace()
     End();
 }
 
-// ---- both screens as one picture: the television's as it is, the GamePad's at its lower right, black above that
-static void BothScreens()
-{
-    const auto filled = [](uint32 width, uint32 height, uint8 red, uint8 green, uint8 blue) {
-        cafe::Picture p{ width, height, 1, {} };
-        for (uint32 i = 0; i < width * height; i++) p.pixels.insert(p.pixels.end(), { red, green, blue, 0 });
-        return p;
-    };
-    const cafe::Picture television = filled(1280, 720, 1, 2, 3);
-    cafe::Picture pad = filled(854, 480, 10, 20, 30);
-    std::copy_n(std::array<uint8, 3>{ 200, 100, 50 }.begin(), 3, &pad.pixels[(size_t)(480 * 854 - 1) * 4]);      // (its last pixel)
-    std::vector<uint8> both;
-    const cafe::PadPlace place = cafe::DrawBoth(television, pad, both);
-    CHECK(place.allWidth == 1792 && place.allHeight == 720 && place.x == 1280 && place.y == 432 && place.width == 512 && place.height == 288);
-    CHECK_EQ(both.size(), (size_t)1792 * 720 * 4);
-    const auto is = [&](uint32 x, uint32 y, uint32 blue, uint32 green, uint32 red) {
-        const uint8* pixel = &both[((size_t)y * 1792 + x) * 4];
-        return pixel[0] == blue && pixel[1] == green && pixel[2] == red && pixel[3] == 0xFF;
-    };
-    CHECK(is(0, 0, 3, 2, 1) && is(1279, 719, 3, 2, 1));
-    CHECK(is(1280, 0, 0, 0, 0) && is(1791, 431, 0, 0, 0));
-    CHECK(is(1280, 432, 30, 20, 10) && is(1500, 600, 30, 20, 10));
-    CHECK(!is(1791, 719, 30, 20, 10));                            // (the odd pixel is mixed into the last one)
-    // sizes a game could hand over while it starts
-    for (const auto& [width, height] : { std::pair(1u, 1u), std::pair(3u, 2u), std::pair(2u, 700u) })
-    {
-        const cafe::PadPlace small = cafe::DrawBoth(filled(width, height, 1, 1, 1), filled(1, 1, 2, 2, 2), both);
-        CHECK(small.y + small.height == small.allHeight && small.x + small.width == small.allWidth && both.size() == (size_t)small.allWidth * small.allHeight * 4);
-    }
-}
-
 // ---- many threads that wander over all cores, all the time (a fiber goes on on other host threads)
 GUEST(Wanderer)
 {
@@ -936,7 +905,7 @@ int main(int argc, char** argv)
         { "lost-updates", LostUpdates }, { "lost-wake-ups", LostWakeUps }, { "starvation", Starvation },
         { "close-together", CloseTogether }, { "starters-race", StartersRace }, { "no-overtaking", NoOvertaking }, { "who-runs", WhoRuns }, { "time", Time }, { "wander", Wander },
         { "same-every-time", SameEveryTime }, { "real-time", RealTime }, { "exports", Exports },
-        { "screen-pace", ScreenPace }, { "both-screens", BothScreens },
+        { "screen-pace", ScreenPace },
     };
     Pace();
     ShortPresses();
