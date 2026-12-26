@@ -221,6 +221,12 @@ int FrameTargets(const RaHost*, const RaFrameTargetRequest* request, RaFrameTarg
     return Compositor_FrameTargets(request, out);
 }
 
+// Revision 6, two screens and touch: no family uses them yet (family.h: the family then stacks its
+// screens into one picture for present()). The layouts are ready in family/screens.h.
+int SetScreens(const RaHost*, uint32_t, const RaScreenInfo* const*) { return RA_ERR_UNSUPPORTED; }
+int PresentScreens(const RaHost*, uint32_t, const RaScreenFrame* const*) { return RA_ERR_UNSUPPORTED; }
+int Touch(const RaHost*, uint32_t, RaTouch* const*, uint32_t) { return RA_ERR_UNSUPPORTED; }
+
 int FrameTarget(const RaHost*, RaFrameTarget* out)
 {
     if (!out || out->struct_size < sizeof(RaFrameTarget)) return RA_ERR_ARGS;
@@ -587,7 +593,7 @@ void PostNotice(const RaHost*, RaNoticeKind kind, const char* title, const char*
 
 const RaHost s_host = {
     sizeof(RaHost), RA_FAMILY_ABI, Path, Setting, Present, FrameTarget, AudioPush, Pad, Rumble, Pointer, Body, Action,
-    Log, CrashNote, PostNotice, MotionTick, MotionDepth, FrameTargets,
+    Log, CrashNote, PostNotice, MotionTick, MotionDepth, FrameTargets, SetScreens, PresentScreens, Touch,
 };
 }  // namespace
 
