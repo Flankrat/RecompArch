@@ -8,7 +8,8 @@ if(WIN32)
 else()
     set(CAFE_PLATFORM runtime/platform/linux/fiber.cpp)
 endif()
-add_library(recomparch_wiiu SHARED ${CAFE_SOURCES} ${CAFE_INTERPRETER} ${CAFE_PLATFORM})
+add_library(recomparch_wiiu SHARED ${CAFE_SOURCES} ${CAFE_INTERPRETER} ${CAFE_PLATFORM} ${RECOMP_FILM_CODEC})
+target_link_libraries(recomparch_wiiu PRIVATE ${RECOMP_FILM_CODEC_LIBS})
 target_include_directories(recomparch_wiiu PRIVATE runtime)
 # The graphics: Cemu's files (runtime/cafe/cemu) and what connects them. They find each other, and our
 # stand-ins for the rest of Cemu (runtime/cafe/cemu_names), under Cemu's own paths.

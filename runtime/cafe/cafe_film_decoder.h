@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // The pictures of a film, on any thread of the PC. Nothing here knows the console (cafe_films.cpp does).
-// There is NO decoder: cafe_film_decoder.cpp makes a black picture for every piece of a film, so that a game goes on after it.
+// The work is the system's own decoder's (platform/film_codec.h). Where there is none, a film is a black picture for every piece
+// of it, so that a game goes on after it.
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -24,6 +25,8 @@ struct FilmFormat
 bool FilmFormatOf(const uint8_t* stream, size_t size, const FilmFormat& asked, FilmFormat& format);
 // Null when films are decoded, else what the player is told about it
 const char* WhyNoFilms();
+// What the stream itself says (its first sequence parameter set). False: there is none, or it is damaged or of a kind the console can't play either.
+bool FindFilmFormat(const uint8_t* stream, size_t size, FilmFormat& format);
 
 struct FilmPicture
 {

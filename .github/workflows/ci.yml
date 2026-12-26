@@ -75,6 +75,8 @@ jobs:
           # tools/tests/test_ps3_translate.py: a PowerPC compiler for its own small programs, and QEMU to
           # say what they should print (separate programs, for this test only)
           sudo apt-get install -y gcc-powerpc64-linux-gnu qemu-user
+          # recomparch_film_test: the system's FFmpeg decodes films (runtime/platform/linux/film_codec.cpp)
+          sudo apt-get install -y ffmpeg
 
       # The compiler: the LLVM release pinned in tools/fetch_toolchain.py, the same one that
       # builds the program on developers' PCs and in releases, and players' game code. Its
@@ -456,6 +458,8 @@ jobs:
         run: out/recomparch_compositor_test
       - name: recomparch_second_window_test
         run: out/recomparch_second_window_test
+      - name: recomparch_film_test
+        run: out/recomparch_film_test
 
       - name: recomparch_ps2_test
         run: out/recomparch_ps2_test

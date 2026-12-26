@@ -31,8 +31,7 @@ class SoundTest(unittest.TestCase):
         objects = game.compile_all(
             [*(f for f in game.system_sources() if os.path.basename(f) not in ('cafe_family.cpp', 'cafe_library.cpp')),
              *glob.glob(os.path.join(RUNTIME, 'cpu', 'interp', '*.cpp')),
-             *(os.path.join(RUNTIME, 'platform', *name.split('/')) for name in
-               (('win32/fiber.cpp', 'win32/stack_reserve.cpp') if game.WINDOWS else ('linux/fiber.cpp',)))], system)
+             *game.platform_sources()], system)
         # ... and Cemu's sound library with its own names (in the order of cmake/cafe.cmake: the prelude needs the other two)
         names, cemu = os.path.join(CAFE, 'cemu_names'), os.path.join(CAFE, 'cemu')
         first = [part for name in ([] if game.WINDOWS else [os.path.join(RUNTIME, 'platform', 'compat.h')]) +
@@ -42,7 +41,7 @@ class SoundTest(unittest.TestCase):
              *glob.glob(os.path.join(cemu, 'Cafe', 'OS', 'libs', 'snd_*', '*.cpp'))], sound,
             names, cemu, os.path.join(cemu, 'Cafe'), os.path.join(names, 'Cafe'), extra=first)
         cls.program = os.path.join(folder.name, 'test.exe')
-        subprocess.run([*game.CXX, *game.SANITIZE, *([] if game.WINDOWS else ['-pthread']), '-o', cls.program, *objects], check=True)
+        subprocess.run([*game.CXX, *game.SANITIZE, '-o', cls.program, *objects, *game.LIBRARIES], check=True)
 
     def play(self, scenario):
         # (the program itself says FROZEN when nothing moves for 30 s)

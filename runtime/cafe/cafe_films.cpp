@@ -45,6 +45,7 @@ struct Session
     std::deque<FilmPicture> ready;
     std::map<uint32, Piece> pieces;                                  // handed in, their picture not handed out yet
     uint32 next = 1;
+    bool said = false;                                               // in the log, what it is
 };
 std::mutex s_lock;                   // for the list. (One film is one guest thread's at a time)
 std::map<uint32, std::shared_ptr<Session>> s_sessions;
@@ -285,6 +286,8 @@ uint32 H264DECExecute(GameFilm* film, uint8* image)
     bool fine = false;
     HostWork(kEachPiece, [&] { fine = session->decoder->Decode(bytes.data(), bytes.size(), number, session->made); });
     if (!fine) LOG_WARN("a piece of a film could not be read ({} bytes)", bytes.size());
+    if (!session->made.empty() && !std::exchange(session->said, true))
+        LOG_INFO("a film: {} x {}{}{}", session->made[0].format.ShownWidth(), session->made[0].format.ShownHeight(), film->atOnce ? ", each picture at once" : "", WhyNoFilms() ? ", black" : "");
     for (FilmPicture& picture : session->made) session->ready.push_back(std::move(picture));
     session->made.clear();
     HandOutUntil(film, *session, film->atOnce ? 0 : kHeldBack);

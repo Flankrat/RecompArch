@@ -22,6 +22,7 @@ The runtime matches the Windows one in everything outside `runtime/platform/linu
 | Audio | XAudio2 | SDL3 audio streams on top of PipeWire, PulseAudio or ALSA |
 | Launcher and overlay | The ImGui Win32 backend and COM dialogs | The ImGui SDL3 backend, SDL's file dialog (desktop portal or zenity) and SDL message boxes |
 | Mod browser | WinHTTP, WIC and the Recycle Bin | The system's libcurl, libpng and libjpeg, loaded when needed; removed mods are deleted |
+| Films (H.264) | Media Foundation | The system's FFmpeg (`libavcodec`), loaded when the first film plays |
 | Guest memory | `VirtualAlloc2` placeholders with `MapViewOfFile3` | `memfd_create` with `mmap(MAP_FIXED)` |
 | Guest threads | Windows fibers | A small x86-64 context switch |
 | Crash reports | A vectored exception handler and dbghelp | A handler for `SIGSEGV`, `SIGBUS`, `SIGILL` and `SIGFPE` that uses `backtrace()` |
@@ -55,6 +56,17 @@ GameBanana's previews are PNG or JPEG pictures. To decode them the program loads
 libjpeg (`.so.8` or `.so.62`) as installed by the distribution; where they are not installed,
 the previews remain blank. A removed mod's folder is deleted outright rather than moved to the
 trash.
+
+Films in Wii U games need FFmpeg (`libavcodec`, version 4 to 8) from your distribution. Most desktops and SteamOS have it. If
+yours doesn't, the picture stays black while a film plays, and the program says what to install:
+
+| Distribution | Command |
+|---|---|
+| Debian, Ubuntu, Mint | `sudo apt install ffmpeg` |
+| Arch, Manjaro | `sudo pacman -S ffmpeg` |
+| Fedora | Turn on [RPM Fusion](https://rpmfusion.org/Configuration), then `sudo dnf install ffmpeg --allowerasing` (Fedora's own `ffmpeg-free` may lack H.264) |
+
+RecompArch doesn't bring a decoder of its own because H.264 is patented; Windows and Android have a licensed one built in.
 
 Requirements: a 64-bit x86 processor, a Vulkan driver (NVIDIA's or Mesa's) and glibc 2.35 or
 newer, for example Fedora 36, Debian 12, Ubuntu 22.04 or a current SteamOS 3.

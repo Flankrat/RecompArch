@@ -659,6 +659,15 @@ def system_sources():
                                                                 'cafe_surfaces.cpp', 'cafe_tiles.cpp', 'cafe_sound_libs.cpp', 'cafe_zlib.cpp')]
 
 
+def platform_sources():
+    """What the system needs of runtime/platform (as in cmake/cafe.cmake); LIBRARIES: what these link with."""
+    return [os.path.join(ROOT, 'runtime', 'platform', *name.split('/')) for name in
+            (('win32/fiber.cpp', 'win32/stack_reserve.cpp', 'win32/film_codec.cpp') if WINDOWS else ('linux/fiber.cpp', 'linux/film_codec.cpp'))]
+
+
+LIBRARIES = ['-lole32', '-lmfuuid', '-lwmcodecdspuuid', '-lstrmiids'] if WINDOWS else ['-pthread', '-ldl']
+
+
 @functools.lru_cache(None)
 def runtime_objects():
     """The console's side, the same for every game: compiled once."""
@@ -669,8 +678,7 @@ def runtime_objects():
                         *glob.glob(os.path.join(runtime, 'cpu', 'interp', '*.cpp')),
                         # (without the part that makes a library of it for the program)
                         *(f for f in system_sources() if os.path.basename(f) not in ('cafe_family.cpp', 'cafe_library.cpp')),
-                        *(os.path.join(runtime, 'platform', *name.split('/')) for name in
-                          (('win32/fiber.cpp', 'win32/stack_reserve.cpp') if WINDOWS else ('linux/fiber.cpp',)))], folder.name)
+                        *platform_sources()], folder.name)
 
 
 def build_game(folder, game, libraries=()):
@@ -685,7 +693,7 @@ def build_game(folder, game, libraries=()):
         out.write(cafe_recomp.image(linked))
     program = os.path.join(folder, 'game.exe')
     objects = compile_all(glob.glob(os.path.join(folder, '*.cpp')), folder, folder) + runtime_objects()
-    subprocess.run([*CXX, *SANITIZE, *(['-pthread'] if not WINDOWS else []), '-o', program, *objects], check=True)
+    subprocess.run([*CXX, *SANITIZE, '-o', program, *objects, *LIBRARIES], check=True)
     return program, image
 
 
