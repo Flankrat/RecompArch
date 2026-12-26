@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // The pictures of a film, on any thread of the PC. Nothing here knows the console (cafe_films.cpp does).
-// There is NO decoder: cafe_film_decoder.cpp makes a black picture for every piece of a film, so that a game goes on after it.
+// The work is the system's own decoder's (platform/film_codec.h). Where there is none, a film is a black picture for every piece
+// of it, so that a game goes on after it.
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -17,6 +18,7 @@ struct FilmFormat
     uint32_t left = 0, right = 0, top = 0, bottom = 0;           // not shown, as the stream counts: two points each (top and
                                                                  // bottom: four when it may hold half pictures)
     bool halves = false;
+    bool Differs(const FilmFormat& o) const { return width != o.width || height != o.height || left != o.left || right != o.right || top != o.top || bottom != o.bottom; }
     uint32_t ShownWidth() const { return width - 2 * (left + right); }
     uint32_t ShownHeight() const { return height - (halves ? 4 : 2) * (top + bottom); }
 };
@@ -24,6 +26,11 @@ struct FilmFormat
 bool FilmFormatOf(const uint8_t* stream, size_t size, const FilmFormat& asked, FilmFormat& format);
 // Null when films are decoded, else what the player is told about it
 const char* WhyNoFilms();
+// What the stream itself says (its first sequence parameter set). False: there is none, or it is damaged or of a kind the console can't play either.
+bool FindFilmFormat(const uint8_t* stream, size_t size, FilmFormat& format);
+
+// The set `s` (its kind first, no start mark) as FilmDecoder hands it to the system's decoder. False: it can't be read. For the tests
+bool SetForDecoder(const uint8_t* s, size_t size, bool inShownOrder, std::vector<uint8_t>& to, uint32_t& heldBack);
 
 struct FilmPicture
 {

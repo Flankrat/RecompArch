@@ -15,7 +15,7 @@ void InitializeSaves();              // who plays, and that player's saves (cafe
 void InitializeWindows();            // the console's own windows: messages, a keyboard (cafe_windows.cpp)
 void InitializeZlib();               // packing and unpacking (cafe_zlib.cpp; needs zlib, so tests of the system leave it out)
 void ForgetZlib();                   // the game is over
-void InitializeFilms();              // h264: without a picture yet (cafe_films.cpp)
+void InitializeFilms();              // h264 (cafe_films.cpp)
 void ForgetFilms();
 void InitializeSharedFonts(const std::string& file);   // the console's own fonts: a TrueType file, "": none (cafe_shared_fonts.cpp)
 void InitializeLittleLibs();         // other controllers, a keyboard, the console's settings (cafe_little_libs.cpp)

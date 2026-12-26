@@ -769,12 +769,10 @@ class FamilyTest(unittest.TestCase):
         shared = [] if game.WINDOWS else ['-fPIC', '-fvisibility=hidden']
         sources = [*game.system_sources(),
                    *glob.glob(os.path.join(RUNTIME, 'cpu', 'interp', '*.cpp')),
-                   *(os.path.join(RUNTIME, 'platform', *name.split('/')) for name in
-                     (('win32/fiber.cpp', 'win32/stack_reserve.cpp') if game.WINDOWS else ('linux/fiber.cpp',)))]
+                   *game.platform_sources()]
         objects = game.compile_all(sources, cls.here, extra=shared)
         cls.library = os.path.join(cls.here, 'recomparch_wiiu.dll')
-        subprocess.run([*game.CXX, '-shared', *(['-luser32'] if game.WINDOWS else ['-pthread']), '-o', cls.library, *objects,
-                        *([] if game.WINDOWS else ['-ldl'])], check=True)
+        subprocess.run([*game.CXX, '-shared', '-o', cls.library, *objects, *(['-luser32'] if game.WINDOWS else []), *game.LIBRARIES], check=True)
         cls.hub = os.path.join(cls.here, 'hub.exe')
         subprocess.run([*game.CXX, '-std=c++20', *([] if game.WINDOWS else ['-pthread']), '-o', cls.hub,
                         os.path.join(game.ROOT, 'tools', 'cafe_test', 'family_main.cpp'), *([] if game.WINDOWS else ['-ldl'])], check=True)
@@ -1543,9 +1541,9 @@ class FamilyTest(unittest.TestCase):
     def told(self, lines):
         return [line for line in lines if line.startswith('[notice]')]
 
-    def answers(self, name, calls, options=(), **data):
+    def answers(self, name, calls, options=(), environment={}, **data):
         """Plays a game that makes these calls: (what it said, the notices to the player, all lines)."""
-        status, lines = self.play(*options, image=self.built(name, calls_game_file(calls, **data)))
+        status, lines = self.play(*options, image=self.built(name, calls_game_file(calls, **data)), **environment)
         self.assertIn('[info] the game ended itself (5)', lines)
         return [line.split('] ', 2)[-1] for line in lines if '[OSConsole]' in line], self.told(lines), lines
 
@@ -1726,30 +1724,51 @@ class FamilyTest(unittest.TestCase):
                               ('SwkbdGetInputFormString__3RplFv', ['50006c']), ('SwkbdGetStateInputForm__3RplFv', ['0'])):
             self.assertEqual([line.split()[-1] for line in said if line.startswith(name)], answers, name)
 
-    def test_a_film_is_skipped_with_a_notice(self):
-        # A made-up stream (no picture is in it): what a game asks before a film, and a black picture for each piece of it
+    def test_a_film(self):
+        # A film made on the spot: what a game asks before it, and its pictures: one whose points are stored as they are, and one that
+        # repeats it. By the system's decoder; without one (RECOMP_NO_FILMS) a black picture for each piece and a notice.
         def shown(a):                                            # the game's function for a picture: says its size and first points
             a.enter('shown', 31)
             a.code(m.lwz(31, 4, 3), m.lwz(31, 0, 31), m.lwz(4, 0x10, 31), m.lwz(5, 0x14, 31), m.lwz(6, 0x18, 31), m.lwz(7, 0x44, 31), m.lwz(8, 256 * 48, 7), m.lwz(7, 0, 7))
             a.address(3, 'picture')
             a.call('OSReport')
             a.leave()
-        head, first, second = b'\0\0\0\1\x67' + b'\x42' * 11, b'\0\0\0\1\x65\x80' + b'\x55' * 10, b'\0\0\0\1\x41\x80' + b'\x55' * 10
-        stream = b'\x99' * 4 + head + first + second
-        said, told, lines = self.answers('films', [
-            ('h264', 'H264DECMemoryRequirement', 100, 30, 64, 40, 'out'), ('hex', 'out'), ('h264', 'H264DECMemoryRequirement', 100, 30, 16, 40, 'out'),
-            ('h264', 'H264DECFindDecstartpoint', 'stream', len(stream), 'out'), ('hex', 'out'), ('h264', 'H264DECFindIdrpoint', 'stream', 4, 'out'),
-            ('h264', 'H264DECCheckDecunitLength', 'film', 'stream', len(stream), 4, 'out'), ('hex', 'out'),
-            ('h264', 'H264DECGetImageSize', 'stream', len(stream), 4, 'out', 'high'), ('hex', 'out'), ('hex', 'high'),
-            ('h264', 'H264DECInitParam', 0x1000, 'film'), ('h264', 'H264DECSetParam_FPTR_OUTPUT', 'film', 'shown'), ('h264', 'H264DECSetParam_OUTPUT_PER_FRAME', 'film', 1),
-            ('h264', 'H264DECOpen', 'film'), ('h264', 'H264DECBegin', 'film'), ('h264', 'H264DECSetBitstream', 'film', 'stream', len(stream)), ('h264', 'H264DECExecute', 'film', 'image'),
-            ('h264', 'H264DECExecute', 'film', 'image'), ('h264', 'H264DECEnd', 'film'), ('h264', 'H264DECClose', 'film'), ('h264', 'H264DECExecute', 'film', 'image')],
-            before=shown, picture='picture %d x %d, %d, %x %x\n', stream=stream, film=b'\0' * 0x100, out=b'\xFF' * 4, high=b'\xFF' * 4, image=b'\xFF' * (256 * 72))
-        self.assertEqual(told, ["[notice] The game plays a film: RecompArch can't show the films of Wii U games yet. The picture stays black until this one is over; the game goes on after it."], lines)
-        self.assertEqual([line for line in said if line.startswith('picture')], ['picture 64 x 48, 256, 10101010 80808080'] * 2, lines)
-        self.assertEqual([line.split()[-1] for line in said if line.startswith(('out', 'high'))], [f'{0x1FA4 * 1024 + 0x447:x}', '4', f'{len(head + first):x}', '40', '30'], lines)
-        self.assertEqual([line.split()[-1] for line in said if line.startswith('H264DECMemory')], ['0', '1010000'])
-        self.assertEqual([line.split()[-1] for line in said if line.startswith('H264DECExecute')], ['e4', 'e4', '1010000'])
+
+        def part(kind, *values):                                 # (value, bits); a number alone is written as the standard's ue(v)
+            bits = ''.join(f'{v[0]:0{v[1]}b}' if isinstance(v, tuple) else '0' * ((v + 1).bit_length() - 1) + f'{v + 1:b}' for v in values) + '1'
+            bits += '0' * (-len(bits) % 8)
+            return b'\0\0\0\1' + bytes([kind]) + int(bits, 2).to_bytes(len(bits) // 8, 'big')      # (none of these looks like a mark inside)
+        # 64 x 48, the lowest 8 rows cropped away; pictures shown as they come
+        sizes = part(0x67, (66, 8), (0xC0, 8), (30, 8), 0, 0, 2, 1, (0, 1), 3, 2, (1, 1), (1, 1), (1, 1), 0, 0, 0, 4, (0, 1))
+        rest = part(0x68, 0, 0, (0, 2), 0, 0, 0, (0, 3), 0, 0, 0, (4, 3))
+        whole = [0, 7, 0, (0, 4), 0, (0, 2), 0, 1]
+        for block in range(12):                                  # each begins at a whole byte: 25, zeros, 256 points and 2 x 64 of colour
+            whole.append(25)
+            used = sum(v[1] if isinstance(v, tuple) else 2 * (v + 1).bit_length() - 1 for v in whole)
+            whole += [(0, -used % 8), (int.from_bytes(b'\x51' * 256 + b'\x62' * 64 + b'\x73' * 64, 'big'), 384 * 8)] if used % 8 else [(int.from_bytes(b'\x51' * 256 + b'\x62' * 64 + b'\x73' * 64, 'big'), 384 * 8)]
+        first, second = sizes + rest + part(0x65, *whole), part(0x41, 0, 5, 0, (1, 4), (0, 3), 0, 1, 12)
+        stream = b'\x99' * 4 + first + second
+        for off in (True, False):
+            with self.subTest(off=off):
+                said, told, lines = self.answers('films', [
+                    ('h264', 'H264DECMemoryRequirement', 66, 30, 64, 40, 'out'), ('hex', 'out'), ('h264', 'H264DECMemoryRequirement', 66, 30, 16, 40, 'out'),
+                    ('h264', 'H264DECFindDecstartpoint', 'stream', len(stream), 'out'), ('hex', 'out'), ('h264', 'H264DECFindIdrpoint', 'stream', 4, 'out'),
+                    ('h264', 'H264DECCheckDecunitLength', 'film', 'stream', len(stream), 4, 'out'), ('hex', 'out'),
+                    ('h264', 'H264DECGetImageSize', 'stream', len(stream), 4, 'out', 'high'), ('hex', 'out'), ('hex', 'high'),
+                    ('h264', 'H264DECInitParam', 0x1000, 'film'), ('h264', 'H264DECSetParam_FPTR_OUTPUT', 'film', 'shown'), ('h264', 'H264DECSetParam_OUTPUT_PER_FRAME', 'film', 1),
+                    ('h264', 'H264DECOpen', 'film'), ('h264', 'H264DECBegin', 'film'), ('h264', 'H264DECSetBitstream', 'film', 'first', len(first)), ('h264', 'H264DECExecute', 'film', 'image'),
+                    ('h264', 'H264DECSetBitstream', 'film', 'second', len(second)),
+                    ('h264', 'H264DECExecute', 'film', 'image'), ('h264', 'H264DECEnd', 'film'), ('h264', 'H264DECClose', 'film'), ('h264', 'H264DECExecute', 'film', 'image')],
+                    environment={'RECOMP_NO_FILMS': '1'} if off else {}, before=shown, picture='picture %d x %d, %d, %x %x\n', stream=stream, first=first, second=second,
+                    film=b'\0' * 0x100, out=b'\xFF' * 4, high=b'\xFF' * 4, image=b'\xFF' * (256 * 72))
+                self.assertLessEqual(len(told), 1, lines)
+                self.assertTrue(told or not off, lines)
+                for notice in told:                              # (off, or this system has no decoder)
+                    self.assertRegex(notice, r'\[notice\] The game plays a film: .*the game goes on after it\.' if not off else r'switched off \(RECOMP_NO_FILMS\)')
+                self.assertEqual([line for line in said if line.startswith('picture')], ['picture 64 x 48, 256, ' + ('10101010 80808080' if told else '51515151 62736273')] * 2, lines)
+                self.assertEqual([line.split()[-1] for line in said if line.startswith(('out', 'high'))], [f'{0x1FA4 * 1024 + 0x447:x}', '4', f'{len(first):x}', '40', '30'], lines)
+                self.assertEqual([line.split()[-1] for line in said if line.startswith('H264DECMemory')], ['0', '1010000'])
+                self.assertEqual([line.split()[-1] for line in said if line.startswith('H264DECExecute')], ['e4', 'e4', '1010000'])
 
     def test_why_a_game_failed_is_said(self):
         with open(os.path.join(self.here, 'fails.rpx'), 'wb') as out:

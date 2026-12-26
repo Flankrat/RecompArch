@@ -49,10 +49,9 @@ class ZlibTest(unittest.TestCase):
             [*(f for f in game.system_sources() if os.path.basename(f) not in ('cafe_family.cpp', 'cafe_library.cpp')),
              os.path.join(RUNTIME, 'cafe', 'cafe_zlib.cpp'), os.path.join(game.ROOT, 'tools', 'cafe_test', 'zlib_main.cpp'),
              *glob.glob(os.path.join(RUNTIME, 'cpu', 'interp', '*.cpp')),
-             *(os.path.join(RUNTIME, 'platform', *name.split('/')) for name in
-               (('win32/fiber.cpp', 'win32/stack_reserve.cpp') if game.WINDOWS else ('linux/fiber.cpp',)))], cls.here, *ZLIB[0])
+             *game.platform_sources()], cls.here, *ZLIB[0])
         cls.program = os.path.join(cls.here, 'test.exe')
-        subprocess.run([*game.CXX, *game.SANITIZE, *([] if game.WINDOWS else ['-pthread']), '-o', cls.program, *objects, *ZLIB[1]], check=True)
+        subprocess.run([*game.CXX, *game.SANITIZE, '-o', cls.program, *objects, *ZLIB[1], *game.LIBRARIES], check=True)
         chance = random.Random(125)
         cls.plain = b''.join(bytes([chance.randrange(256)]) * chance.randrange(1, 40) for _ in range(12000))
 

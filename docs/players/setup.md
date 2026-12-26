@@ -199,6 +199,8 @@ its own disc key: RecompArch looks beside the image (the image's name with `.key
 
 With two monitors the GamePad's screen gets a window of its own on the other one (a right click there makes it full screen); with one, it is shown beside the television's. A click on the GamePad's screen touches it. **Screens** in the Wii U's settings, or in one game's, has other ways: in a corner, one above the other, side by side, or only one of them.
 
+Films are played by your system's own decoder. Windows and Android have one (an N edition of Windows needs the Media Feature Pack); on Linux [install FFmpeg](../linux.md#playing). Without it, films stay black and the game goes on.
+
 ### Nintendo 3DS
 
 Homebrew: one `.3dsx` file. No system files, no key.

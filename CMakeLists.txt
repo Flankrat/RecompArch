@@ -356,6 +356,17 @@ endif()
 # (branch user-keys): nod release 2.0.0-alpha.12 minus the built-in Wii common keys. The
 # player provides the key (runtime/install/player_key.h); RecompArch includes no console keys.
 include(FetchContent)
+# Films (runtime/platform/film_codec.h): by the decoder of the player's own system; none is shipped
+if(ANDROID)
+    set(RECOMP_FILM_CODEC ${CMAKE_SOURCE_DIR}/runtime/platform/android/film_codec.cpp)
+    set(RECOMP_FILM_CODEC_LIBS mediandk)
+elseif(WIN32)
+    set(RECOMP_FILM_CODEC ${CMAKE_SOURCE_DIR}/runtime/platform/win32/film_codec.cpp)
+    set(RECOMP_FILM_CODEC_LIBS mfuuid wmcodecdspuuid strmiids ole32)
+else()
+    set(RECOMP_FILM_CODEC ${CMAKE_SOURCE_DIR}/runtime/platform/linux/film_codec.cpp)
+    set(RECOMP_FILM_CODEC_LIBS ${CMAKE_DL_LIBS})
+endif()
 include(cmake/rcheevos.cmake)   # RetroAchievements (the installer hashes discs with it too)
 include(cmake/shadercross.cmake)   # glslang + SPIRV-Cross: Dolphin's post-processing shaders
 set(NOD_VERSION v2.0.0-alpha.12.userkeys.1)
@@ -843,6 +854,21 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
+    # recomparch_film_test: films (runtime/cafe/cafe_film_decoder.h) by the system's decoder, with streams made on the spot
+    add_executable(recomparch_film_test tools/film_test/main.cpp runtime/cafe/cafe_film_decoder.cpp ${RECOMP_FILM_CODEC})
+    target_include_directories(recomparch_film_test PRIVATE runtime)
+    target_link_libraries(recomparch_film_test PRIVATE ${RECOMP_FILM_CODEC_LIBS})
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_film_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_film_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(recomparch_film_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(recomparch_film_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_film_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                 RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                 RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
     # recomparch_cafe_test: checks how a Wii U game's threads are run on three cores (runtime/cafe,
     # runtime/kernel/core_pace.h) on a quiet and on a busy PC, with threads and guest memory of its
     # own (tools/cafe_test). CAFE_CHECKS: Cemu's debug assertions in the files that come from it
@@ -856,8 +882,9 @@ if(WIN32 OR LINUX)
     find_package(Threads REQUIRED)
     file(GLOB RECOMP_CAFE_INTERPRETER CONFIGURE_DEPENDS runtime/cpu/interp/*.cpp)
     add_executable(recomparch_cafe_test tools/cafe_test/main.cpp ${RECOMP_CAFE_SOURCES}
-                                        ${RECOMP_CAFE_INTERPRETER} ${RECOMP_CAFE_FIBER})
+                                        ${RECOMP_CAFE_INTERPRETER} ${RECOMP_CAFE_FIBER} ${RECOMP_FILM_CODEC})
     target_include_directories(recomparch_cafe_test PRIVATE runtime)
+    target_link_libraries(recomparch_cafe_test PRIVATE ${RECOMP_FILM_CODEC_LIBS})
     target_compile_definitions(recomparch_cafe_test PRIVATE CAFE_CHECKS CAFE_NO_GRAPHICS)
     # (Cemu writes the console's magic numbers as 'tHrD')
     target_compile_options(recomparch_cafe_test PRIVATE -Wno-multichar -Wno-invalid-offsetof)
@@ -2428,8 +2455,8 @@ elseif(ANDROID)
 else()
     file(GLOB PLATFORM_SOURCES CONFIGURE_DEPENDS runtime/platform/linux/*.cpp)
 endif()
-# (sha1.cpp is already compiled into recomp_installer)
-list(FILTER PLATFORM_SOURCES EXCLUDE REGEX "/sha1[.]cpp$")
+# (sha1.cpp is already compiled into recomp_installer; film_codec.cpp belongs to the consoles' libraries that play films)
+list(FILTER PLATFORM_SOURCES EXCLUDE REGEX "/(sha1|film_codec)[.]cpp$")
 # linux/md5.cpp includes rcheevos' rhash/md5.h (Deutsch's MD5; Linux and Android): its folder for that file only
 set_source_files_properties(runtime/platform/linux/md5.cpp PROPERTIES INCLUDE_DIRECTORIES ${rcheevos_SOURCE_DIR}/src)
 list(APPEND RUNTIME_SOURCES ${PLATFORM_SOURCES})
