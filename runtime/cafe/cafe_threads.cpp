@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "cafe_threads.h"
 
+#include <algorithm>
+#include <array>
+#include <bit>
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
@@ -46,6 +49,12 @@ constexpr sint32 kCallCost = 60, kYieldCost = 200;
 // twice the time then, up to 6 microseconds. Paper Mario Color Splash has three of them, 5.5 million times a second: changing
 // from one to the next took all of the PC's time. Once it does some work the cost is the usual one again.
 constexpr sint32 kNothingDone = 300, kMostYieldCost = 8000;
+// The same for one that waits in a loop of its own, without giving up its turn: The Wonderful 101's workers look through their
+// lists of jobs over and over, which took three quarters of the PC's time. Such a loop comes by with the same values in
+// all registers again and again; one that works has a pointer or a count that moves on.
+constexpr size_t kPlacesKept = 16;
+constexpr sint32 kFirstSpinCost = 500;
+constexpr int kNewPlaces = 4;         // so many new ones in a row: it works again
 constexpr int kSpins = 200;           // side by side: looks at the others' clocks before it sleeps
 constexpr auto kMostLag = std::chrono::milliseconds(50);
 constexpr uint64 Never = CorePace::Never;
@@ -56,6 +65,10 @@ struct GuestThread
     OSThread_t* thread = nullptr;
     void* fiber = nullptr;
     sint64 quantum = 0;
+    std::array<uint64, kPlacesKept> places{};      // what was in its registers at its last stop points
+    uint32 nextPlace = 0;
+    int newPlaces = 0;
+    sint32 spinCost = 0;              // what a stop point costs it while it only waits
     uint64 worksSince = 0;            // the core's time when it last went on after giving up its turn
     sint32 yieldCost = kYieldCost;    // what giving up its turn costs it now
     uint64 readyAt = 0;               // since when it can run, and the core that made it so (-1: an event)
@@ -603,6 +616,21 @@ uint64 TicksToCycles(uint64 osTime)
 }
 void ChargeCall(PPCContext& cpu) { espresso(cpu).cycles_left -= kCallCost; }
 
+// What a stop point costs the thread on top of its time: something once it has been there with the same registers
+sint32 CostOfWaiting(GuestThread& thread, const PPCContext& cpu)
+{
+    uint64 sum = (uint64)cpu.lr << 32 | (uint32)cpu.ctr;
+    for (const auto& value : cpu.r) sum = std::rotl((sum ^ (uint32)value) * 0x9E3779B97F4A7C15ull, 29);
+    if (std::find(thread.places.begin(), thread.places.end(), sum) != thread.places.end())
+    {
+        thread.newPlaces = 0;
+        return thread.spinCost = std::clamp(2 * thread.spinCost, kFirstSpinCost, kMostYieldCost);
+    }
+    thread.places[thread.nextPlace++ % kPlacesKept] = sum;
+    if (++thread.newPlaces >= kNewPlaces) thread.spinCost = 0;
+    return 0;
+}
+
 void StopPoint(PPCContext& ctx)
 {
     Core* core = ThisCore();
@@ -612,6 +640,7 @@ void StopPoint(PPCContext& ctx)
         Give(*core, kPublish);
         return;
     }
+    espresso(ctx).cycles_left -= CostOfWaiting(*core->current, ctx);
     if (s_settings.sideBySide && GoOn(*core)) return;
     __OSLockScheduler();
     LetOthersRun();
