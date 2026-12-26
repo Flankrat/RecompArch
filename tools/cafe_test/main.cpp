@@ -83,7 +83,7 @@ static OSThread_t* MakeThread(uint32 cores, int priority, PPCFunc function, uint
 // n instructions of computing with nothing in them
 #define WORK(n)                                                               \
     do {                                                                      \
-        for (sint32 left_ = (sint32)(n); left_ > 0; left_ -= 50) ESPRESSO_SPEND(50); \
+        for (sint32 left_ = (sint32)(n); left_ > 0; left_ -= 50) { ctx.ctr = (uint32)left_; ESPRESSO_SPEND(50); } \
     } while (0)
 
 static cafe::SchedulerSettings s_settings;
@@ -278,6 +278,22 @@ GUEST(LowWorker)
     st32n(base, kShared + 16, (uint32)(cafe::Cycles() - before));
     st32n(base, kShared, 1);
 }
+// One that only waits, in a loop of its own, comes by with the same registers each time: it costs the PC much less than its guest
+// time would. Those that work have to get theirs as ever: one that counts, and one that does the same again and again but asks
+// something of the system each round.
+static uint64 s_looks, s_rounds;
+GUEST(OnlyWaits) { while (!ld32n(base, kShared + 36)) { s_looks++; ESPRESSO_SPEND(10); } }
+GUEST(SameAgain)
+{
+    const uint64 before = cafe::Cycles();
+    for (s_rounds = 0; s_rounds < 2000; s_rounds++)
+    {
+        WORK(5000);
+        OSSignalSemaphore(s_semaphore);
+    }
+    st32n(base, kShared + 40, (uint32)(cafe::Cycles() - before));
+    st32n(base, kShared + 36, 1);
+}
 // Two of the same priority on one core: both get about half, and a lower one gets nothing till they end
 GUEST(Sharer)
 {
@@ -299,6 +315,17 @@ static void Starvation()
     Run();
     CHECK_EQ(Word(1) + Word(2), 2u);
     CHECK(Word(4) >= kJob && Word(4) < kJob + kJob / 100);
+    End();
+
+    Begin();
+    s_looks = 0;
+    OSInitSemaphore(s_semaphore = Make<OSSemaphore>(), 0);
+    MakeThread(1, 16, OnlyWaits);
+    MakeThread(2, 16, SameAgain);
+    Run();
+    CHECK_EQ(s_rounds, (uint64)2000);
+    CHECK(Word(10) >= 2000 * 5000 && Word(10) < 2000 * 5000 / 100 * 103);
+    CHECK(s_looks < Word(10) / 10 * 7 / 10);
     End();
 
     Begin();
