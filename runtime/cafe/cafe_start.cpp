@@ -198,7 +198,7 @@ GameEnd RunGame(const GameSetup& setup)
         InitializeSharedFonts(setup.font);
         BindImports(setup.code);
         coreinit::InitializeAlarm();
-        InitializeFiles(setup.content, setup.save, setup.card, setup.console);
+        InitializeFiles(setup.content, setup.save, setup.card, setup.console, setup.memory);
         InitializeLife(setup);
         coreinit::GiveFirstThreadsSmallData();
         OSThread_t* first = coreinit::OSGetDefaultThread(1);

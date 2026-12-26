@@ -26,7 +26,8 @@ namespace cafe
 {
 // cardFolder: the PC's folder that is the SD card, empty: there is none
 // consoleFolder: what is in the console's own storage, read only; empty: nothing
-void InitializeFiles(const std::string& contentFolder, const std::string& saveFolder, const std::string& cardFolder, const std::string& consoleFolder = {});
+void InitializeFiles(const std::string& contentFolder, const std::string& saveFolder, const std::string& cardFolder, const std::string& consoleFolder = {},
+                     const std::string& memoryFolder = {});
 bool HasCard();
 // Makes a folder in the folder of saves if it isn't there (nn_save's: one per player); on a guest thread. name: ours, not the game's
 void MakeSaveFolder(const char* name);
