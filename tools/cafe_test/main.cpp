@@ -14,6 +14,7 @@
 
 #include "cafe/cafe_base.h"
 #include "cafe/cafe_pad.h"
+#include "cafe/coreinit/coreinit_Atomic.h"
 #include "cafe/coreinit/coreinit_Alarm.h"
 #include "cafe/coreinit/coreinit_MessageQueue.h"
 #include "cafe/coreinit/coreinit_OSScreen.h"
@@ -83,7 +84,7 @@ static OSThread_t* MakeThread(uint32 cores, int priority, PPCFunc function, uint
 // n instructions of computing with nothing in them
 #define WORK(n)                                                               \
     do {                                                                      \
-        for (sint32 left_ = (sint32)(n); left_ > 0; left_ -= 50) ESPRESSO_SPEND(50); \
+        for (sint32 left_ = (sint32)(n); left_ > 0; left_ -= 50) { ctx.ctr = (uint32)left_; ESPRESSO_SPEND(50); } \
     } while (0)
 
 static cafe::SchedulerSettings s_settings;
@@ -278,6 +279,23 @@ GUEST(LowWorker)
     st32n(base, kShared + 16, (uint32)(cafe::Cycles() - before));
     st32n(base, kShared, 1);
 }
+// One that only waits, in a loop of its own, comes by with the same registers each time: it costs the PC much less than its guest
+// time would. Those that work have to get theirs as ever: one that counts, and one that does the same again and again but asks
+// something of the system each round.
+static uint64 s_looks, s_rounds;
+GUEST(OnlyWaits) { while (!ld32n(base, kShared + 36)) { s_looks++; ESPRESSO_SPEND(10); } }
+GUEST(SameAgain)
+{
+    const uint64 before = cafe::Cycles();
+    for (s_rounds = 0; s_rounds < 2000; s_rounds++)
+    {
+        WORK(5000);
+        if (ctx.r[3]) coreinit::OSAddAtomic((std::atomic<uint32be>*)(base + kShared + 44), 1);
+        else OSSignalSemaphore(s_semaphore);
+    }
+    st32n(base, kShared + 40, (uint32)(cafe::Cycles() - before));
+    st32n(base, kShared + 36, 1);
+}
 // Two of the same priority on one core: both get about half, and a lower one gets nothing till they end
 GUEST(Sharer)
 {
@@ -292,6 +310,12 @@ GUEST(Sharer)
 GUEST(Below) { st32n(base, kShared + 28, ld32n(base, kShared + 20) + ld32n(base, kShared + 24)); }
 static void Starvation()
 {
+    // the setting: only "auto" looks at the game and the PC
+    constexpr uint64 kUsual = 0x0005000010112300, kSlower = 0x0005000010133800;
+    CHECK(cafe::CoresAtTheSameTime("auto", kUsual, 8) && cafe::CoresAtTheSameTime("auto", 0, 28));
+    CHECK(!cafe::CoresAtTheSameTime("auto", kUsual, 6) && !cafe::CoresAtTheSameTime("auto", kSlower, 28));
+    CHECK(cafe::CoresAtTheSameTime("side", kSlower, 1) && !cafe::CoresAtTheSameTime("turns", kUsual, 28) && !cafe::CoresAtTheSameTime("", kUsual, 28));
+
     Begin();
     MakeThread(1, 0, HighSpinner, 0);
     MakeThread(4, 0, HighSpinner, 1);
@@ -300,6 +324,21 @@ static void Starvation()
     CHECK_EQ(Word(1) + Word(2), 2u);
     CHECK(Word(4) >= kJob && Word(4) < kJob + kJob / 100);
     End();
+
+    for (const uint32 atomic : { 0u, 1u })
+    {
+        Begin();
+        s_looks = 0;
+        OSInitSemaphore(s_semaphore = Make<OSSemaphore>(), 0);
+        MakeThread(1, 16, OnlyWaits);
+        MakeThread(2, 16, SameAgain, atomic);
+        Run();
+        CHECK_EQ(s_rounds, (uint64)2000);
+        CHECK(Word(10) >= 2000 * 5000 && Word(10) < 2000 * 5000 / 100 * 103);
+        CHECK(s_looks < Word(10) / 10 * 7 / 10);
+        CHECK_EQ(Word(11), atomic * 2000);
+        End();
+    }
 
     Begin();
     MakeThread(2, 20, Below);

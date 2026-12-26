@@ -87,6 +87,9 @@ void CallGuest(PPCContext& cpu, uint32 address);
 // A call into the console's functions takes guest time too: without it a loop around one would go on for
 // ever before another core's turn came (cafe_threads.cpp).
 void ChargeCall(PPCContext& cpu);
+// The game's thread did something others can see without the scheduler (an atomic operation that changed its word): it doesn't
+// only wait (cafe_threads.cpp, CostOfWaiting)
+void CountAsked();
 // The game's code as it was loaded: its function table and its imports (cafe_tables.cpp's tables)
 void SetCode(const PPCFuncMapping* functions, uint32 functionCount, const CafeImport* names, PPCFunc* imports, uint32 importCount);
 

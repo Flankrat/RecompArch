@@ -583,6 +583,50 @@ class CoverageTest(unittest.TestCase):
                          ['ESPRESSO_SYNC();', 'ESPRESSO_LWSYNC();', 'ESPRESSO_LWSYNC();', 'ESPRESSO_ISYNC();'])
 
 
+class WaitingLoopTest(unittest.TestCase):
+    """cafe_recomp.only_waits: loops that can do nothing but wait."""
+    ISYNC, LOAD, IS_1 = 0x4C00012C, 0x801E0000, 0x2C000001           # isync; lwz r0, 0(r30); cmpwi r0, 1
+
+    @staticmethod
+    def back(words, options=12):                                     # beq (12) to the loop's beginning
+        return 16 << 26 | options << 21 | 2 << 16 | (-4 * words & 0xFFFC)
+
+    def waits(self, *loop):
+        def words(address):
+            return loop[address // 4] if 0 <= address < 4 * len(loop) else None
+        return cafe_recomp.only_waits(words, 0, 4 * (len(loop) - 1))
+
+    def test_loops_that_wait(self):
+        self.assertTrue(self.waits(self.ISYNC, self.LOAD, self.IS_1, self.back(3)))          # The Wonderful 101's
+        self.assertTrue(self.waits(self.LOAD, self.IS_1, self.back(2)))
+        self.assertTrue(self.waits(self.LOAD, 0x54006FFF, self.back(2)))                      # rlwinm. r0, r0, 13, 31, 31
+        self.assertTrue(self.waits(self.LOAD, 0x80600004, self.IS_1, self.back(3)))           # lwz r3, 4(0)
+        self.assertTrue(self.waits(self.LOAD, self.IS_1, 0x41820010, 0x4BFFFFF4))             # beq out; b back
+        self.assertTrue(self.waits(self.LOAD, 0x7C001800, self.back(2)))                      # cmpw r0, r3: r3 stays
+
+    def test_loops_that_do_something(self):
+        for what, loop in {
+                'nothing read': (self.IS_1, self.back(1)),
+                'a store': (self.LOAD, 0x901E0004, self.IS_1, self.back(3)),
+                'a call': (self.LOAD, 0x48001001, self.IS_1, self.back(3)),
+                'a pointer that moves on': (0x807E0000, 0x3BDE0004, 0x2C030001, self.back(3)),           # lwz r3, 0(r30); addi r30, r30, 4
+                'a load that moves on': (0x847E0004, 0x2C030001, self.back(2)),                           # lwzu
+                'a count': (self.LOAD, 0x38A50001, self.IS_1, self.back(3)),                              # addi r5, r5, 1
+                'CTR': (self.LOAD, self.IS_1, self.back(2, 16)),                                          # bdnz
+                'a list walked': (0x83DE0000, 0x2C1E0000, self.back(2)),                                  # lwz r30, 0(r30)
+                'the turn before': (0x2C000001, self.LOAD, self.back(2)),                                 # compares what the last turn read
+                'the time': (0x7C6C42E6, self.LOAD, self.IS_1, self.back(3)),                             # mftb r3
+                'a way round inside': (self.LOAD, self.IS_1, 0x41820008, self.ISYNC, self.back(4)),
+                'too long to look at': (self.LOAD, *[self.ISYNC] * 12, self.IS_1, self.back(14))}.items():
+            self.assertFalse(self.waits(*loop), what)
+
+    def test_the_code_says_so(self):
+        body = CoverageTest.body(self, self.ISYNC, self.LOAD, self.IS_1, self.back(3), m.BLR)
+        self.assertTrue(any('ESPRESSO_WAIT(4);' in line for line in body), body)
+        body = CoverageTest.body(self, 0x38A50001, self.LOAD, self.IS_1, self.back(3), m.BLR)
+        self.assertTrue(any('ESPRESSO_SPEND(4);' in line for line in body), body)
+
+
 class GameCubeWiiUntouchedTest(unittest.TestCase):
     def test_the_stamp_does_not_know_the_wii_u(self):
         """A GameCube/Wii build uses none of the Wii U files, so they can change without making
