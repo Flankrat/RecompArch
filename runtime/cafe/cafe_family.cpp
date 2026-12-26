@@ -40,13 +40,15 @@
 
 namespace fs = std::filesystem;
 
+enum class Shown { Television, GamePad, Both };
+
 struct RaGame
 {
     const RaHost* host = nullptr;
     cafe::GameSetup setup;
     std::atomic<bool> paused{ false }, over{ false }, stopping{ false };
     std::atomic<bool> running{ false };
-    std::atomic<cafe::Screen> screen{ cafe::Screen::Television };    // the picture shown
+    std::atomic<Shown> shown{ Shown::Television };
     int stops = 0;                   // how many calls of Stop are at work
     std::mutex lock;
     std::condition_variable changed;
@@ -85,10 +87,14 @@ fs::path ConsoleFiles()
     return here.parent_path() / "console_files" / "wiiu";
 }
 
-cafe::Screen ChosenScreen() { return Setting("wiiu.screen") == "gamepad" ? cafe::Screen::GamePad : cafe::Screen::Television; }
+Shown ChosenScreen()
+{
+    const std::string chosen = Setting("wiiu.screen");
+    return chosen == "gamepad" ? Shown::GamePad : chosen == "both" ? Shown::Both : Shown::Television;
+}
 
-// touches: the GamePad's picture is the one shown, so what points at the picture points at its screen
-void ReadPad(const RaHost* host, bool touches)
+// touches: where the GamePad's picture lies in the one shown, which is where its screen can be touched; its width is 0: nowhere
+void ReadPad(const RaHost* host, const cafe::PadPlace& touches)
 {
     static const struct { uint16_t host; uint32 pad; } kButtons[] = {
         // (by where they lie: the GamePad's A is on the right, where the host's pad has B)
@@ -115,12 +121,20 @@ void ReadPad(const RaHost* host, bool touches)
     }
     RaPointer pointer{};
     pointer.struct_size = sizeof pointer;
-    if (touches && host->pointer && host->pointer(host, 0, &pointer) == RA_OK && pointer.valid && (pointer.buttons & 1))
+    static bool s_held = false;               // (a finger that slides off the GamePad's picture stays at its edge)
+    bool holds = false;
+    if (touches.width && host->pointer && host->pointer(host, 0, &pointer) == RA_OK && pointer.valid && (pointer.buttons & 1))
     {
-        state.touched = true;
-        state.touchX = std::clamp((pointer.x + 1) / 2, 0.0f, 1.0f);
-        state.touchY = std::clamp((1 - pointer.y) / 2, 0.0f, 1.0f);      // (counted from the top)
+        const float x = ((pointer.x + 1) / 2 * touches.allWidth - touches.x) / touches.width;
+        const float y = ((1 - pointer.y) / 2 * touches.allHeight - touches.y) / touches.height;      // (counted from the top)
+        if (s_held || (x >= 0 && x <= 1 && y >= 0 && y <= 1))
+        {
+            holds = state.touched = true;
+            state.touchX = std::clamp(x, 0.0f, 1.0f);
+            state.touchY = std::clamp(y, 0.0f, 1.0f);
+        }
     }
+    s_held = holds;
     cafe::SetPad(state);
     static bool s_shaking = false;            // (only this thread reads the pad)
     if (const bool shakes = cafe::MotorRuns(); host->rumble && shakes != s_shaking)
@@ -130,17 +144,46 @@ void ReadPad(const RaHost* host, bool touches)
     }
 }
 
-// The host shows one picture for now: the one the setting names (several at once: family.h revision 6).
+// The host takes one picture: the one the setting names, or both drawn into one (cafe_screen.h).
+void Present(const RaHost* host, const std::vector<uint8_t>& pixels, uint32_t width, uint32_t height, float aspect)
+{
+    RaFrame frame{};
+    frame.struct_size = sizeof frame;
+    frame.kind = RA_FRAME_CPU_BGRA8;
+    frame.width = width;
+    frame.height = height;
+    frame.aspect = aspect;
+    frame.pixels = pixels.data();
+    frame.pitch = width * 4;
+    frame.done_us = (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    host->present(host, &frame);
+}
 void ShowPictures(RaGame* game)
 {
     const RaHost* host = game->host;
-    cafe::Picture picture;
+    cafe::Picture pictures[2];
     std::vector<uint8_t> turned;
+    cafe::PadPlace touches;
     while (!game->over)
     {
-        const cafe::Screen screen = game->screen;      // (it can change while playing: ApplySettings)
-        ReadPad(host, screen == cafe::Screen::GamePad);
+        const Shown shown = game->shown;               // (it can change while playing: ApplySettings)
+        if (shown == Shown::Television) touches = {};
+        if (shown == Shown::GamePad) touches = { 0, 0, 1, 1, 1, 1 };
+        ReadPad(host, touches);
+        const cafe::Screen screen = shown == Shown::GamePad ? cafe::Screen::GamePad : cafe::Screen::Television;
+        cafe::Picture& picture = pictures[(int)screen];
         if (!cafe::WaitForPicture(screen, picture, 4)) continue;
+        if (shown == Shown::Both)
+        {
+            cafe::Picture& pad = pictures[(int)cafe::Screen::GamePad];
+            cafe::TakePicture(cafe::Screen::GamePad, pad);
+            touches = pad.number ? cafe::DrawBoth(picture, pad, turned) : cafe::PadPlace{};
+            if (pad.number)
+            {
+                Present(host, turned, touches.allWidth, touches.allHeight, 16.0f / 9.0f * touches.allWidth / picture.width);
+                continue;
+            }
+        }
         turned.resize(picture.pixels.size());
         for (size_t i = 0; i < turned.size(); i += 4)       // red, green, blue -> blue, green, red
         {
@@ -149,16 +192,7 @@ void ShowPictures(RaGame* game)
             turned[i + 2] = picture.pixels[i];
             turned[i + 3] = 0xFF;
         }
-        RaFrame frame{};
-        frame.struct_size = sizeof frame;
-        frame.kind = RA_FRAME_CPU_BGRA8;
-        frame.width = picture.width;
-        frame.height = picture.height;
-        frame.aspect = 16.0f / 9.0f;
-        frame.pixels = turned.data();
-        frame.pitch = picture.width * 4;
-        frame.done_us = (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-        host->present(host, &frame);
+        Present(host, turned, picture.width, picture.height, 16.0f / 9.0f);
     }
     if (host->rumble) host->rumble(host, 0, 0, 0);
 }
@@ -247,7 +281,7 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* error, size_t err
     game->setup.console = storage ? storage : PathToUtf8(ConsoleFiles() / "mlc");
     game->setup.tell = [host](const std::string& title, const std::string& text) { host->notice(host, RA_NOTICE_WARNING, title.c_str(), text.c_str()); };
     s_game = game.get();
-    game->screen = ChosenScreen();
+    game->shown = ChosenScreen();
     // (nothing recompiled is found then, so everything goes through the interpreter; the console's own functions stay ours)
     if (const std::string compiled = Setting("wiiu.compiled"); compiled == "0" || compiled == "false")
     {
@@ -303,7 +337,7 @@ int Pause(RaGame* game, int paused)
 // (the hub saved settings while the game plays: which picture is shown can change then, the rest at the next start)
 int ApplySettings(RaGame* game)
 {
-    game->screen = ChosenScreen();
+    game->shown = ChosenScreen();
     return RA_OK;
 }
 RaRunState State(RaGame* game)

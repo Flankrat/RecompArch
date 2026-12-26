@@ -15,6 +15,7 @@
 #include "cafe_unfinished.h"
 #include "common/PPCCallback.h"
 #include "coreinit/coreinit_FS.h"
+#include "coreinit/coreinit_Memory.h"
 #include "coreinit/coreinit_Thread.h"
 
 namespace fs = std::filesystem;
@@ -753,7 +754,11 @@ static void Submit(Request* request, std::function<void(sint32)> then)
             if ((sint32)work->result < 0) LogRefused(*work->request, (sint32)work->result);
         },
         [work, reads, then = std::move(then)] {
-            if (reads && !work->bytes.empty()) memcpy(work->request->ioctlvVec[1].baseVirt.GetPtr(), work->bytes.data(), work->bytes.size());
+            if (reads && !work->bytes.empty())
+            {
+                memcpy(work->request->ioctlvVec[1].baseVirt.GetPtr(), work->bytes.data(), work->bytes.size());
+                coreinit::DCFlushRange(work->request->ioctlvVec[1].baseVirt.GetMPTR(), (uint32)work->bytes.size());      // (the drawing learns of it)
+            }
             then((sint32)work->result);
         });
 }

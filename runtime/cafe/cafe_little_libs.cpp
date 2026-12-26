@@ -10,7 +10,7 @@
 #include "coreinit/coreinit_Thread.h"
 #include "coreinit/coreinit_Time.h"
 
-namespace coreinit { void DCFlushRange(MPTR addr, uint32 size); }      // (coreinit_Memory.cpp)
+#include "coreinit/coreinit_Memory.h"
 
 namespace cafe
 {
