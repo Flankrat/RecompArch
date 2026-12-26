@@ -47,6 +47,8 @@ extern uint32be* g_cppExceptionCleanup;
 // -- small functions about the console itself --
 static uint32 OSGetCoreCount() { return Espresso::CORE_COUNT; }
 static uint32 OSGetMainCoreId() { return 1; }
+// (a console as sold, as Cemu answers)
+static uint32 OSGetConsoleType() { return 0x03000050; }
 static bool OSIsMainCore() { return OSGetCoreId() == 1; }
 static uint32 OSGetStackPointer() { return cafe::CurrentCpu()->r[1]; }
 static uint32 OSIsDebuggerInitialized() { return 0; }
@@ -89,6 +91,7 @@ static void InitializeCore()
     cafeExportRegister("coreinit", ICInvalidateRange, 0);
     cafeExportRegister("coreinit", OSGetCoreCount, 0);
     cafeExportRegister("coreinit", OSGetMainCoreId, 0);
+    cafeExportRegister("coreinit", OSGetConsoleType, 0);
     cafeExportRegister("coreinit", OSIsMainCore, 0);
     cafeExportRegister("coreinit", OSGetStackPointer, 0);
     cafeExportRegister("coreinit", OSIsDebuggerInitialized, 0);

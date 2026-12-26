@@ -197,7 +197,7 @@ Wii U key file once. A disc image also needs
 its own disc key: RecompArch looks beside the image (the image's name with `.key`, or `game.key`, `disc.key` or
 `keys.txt`), otherwise it asks, and it doesn't keep it. If the disc holds several games, you choose one. The installed copy is decrypted, so nothing is asked again.
 
-One screen is shown at a time: Settings has which. With the GamePad's, a click touches its screen.
+Both screens are shown: the television's, and the GamePad's smaller beside it. A click on the GamePad's touches it. Settings can show only one of them, as large as the window allows.
 
 ### Nintendo 3DS
 

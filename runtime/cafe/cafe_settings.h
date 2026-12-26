@@ -8,8 +8,8 @@
 
 static const RaSetting kRaCafeSettings[] = {
     { "screen", "Picture",
-      "Which of the console's two pictures is shown. With the GamePad's, a click or a finger on it touches its screen.",
-      "graphics", RA_SETTING_CHOICE, "tv", "tv=Television|gamepad=GamePad", 0, 0, 0 },
+      "Which of the console's two pictures are shown. A click or a finger on the GamePad's touches its screen.",
+      "graphics", RA_SETTING_CHOICE, "both", "both=Both|tv=Television|gamepad=GamePad", 0, 0, 0 },
     { "cores", "Processor cores",
       "How the console's three cores run. One after the other is the safe choice and always goes the same way; at the same time is "
       "faster on a PC with several free cores.",
