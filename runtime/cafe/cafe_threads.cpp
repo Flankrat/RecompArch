@@ -615,26 +615,28 @@ uint64 TicksToCycles(uint64 osTime)
     const uint64 ticks = osTime - g_ticksSince2000;
     return ticks > (Never - 1) / kCyclesPerTick ? Never - 1 : ticks * kCyclesPerTick;
 }
+void CountAsked()
+{
+    if (GuestThread* thread = Current()) thread->asked++;
+}
 void ChargeCall(PPCContext& cpu) { espresso(cpu).cycles_left -= kCallCost; }
 
 // What a stop point costs the thread on top of its time: something once it has been there with the same registers
 sint32 CostOfWaiting(GuestThread& thread, const PPCContext& cpu)
 {
-    uint64 sum = (uint64)cpu.lr << 32 | (uint32)cpu.ctr;
-    const auto add = [&](uint64 value) { sum = std::rotl((sum ^ value) * 0x9E3779B97F4A7C15ull, 29); };
-    add(thread.asked);
-    for (const auto& value : cpu.r) add((uint32)value);
-    for (const PPCFPR& value : cpu.f)
+    // (r, f, lr, ctr and cr lie one behind the other; four sums side by side are several times faster than one)
+    constexpr size_t kWords = (offsetof(PPCContext, cr) + sizeof cpu.cr) / 8;
+    static_assert(offsetof(PPCContext, r) == 0 && kWords == 85);
+    std::array<uint64, 4> sums{ thread.asked, 1, 2, 3 };
+    for (size_t i = 0; i < kWords; i++)
     {
-        add(value.u64);
-        add(std::bit_cast<uint64>(value.ps1));
+        uint64 word;
+        memcpy(&word, (const uint8*)&cpu + 8 * i, 8);
+        uint64& one = sums[i % 4];
+        one = std::rotl((one ^ word) * 0x9E3779B97F4A7C15ull, 29);
     }
-    for (size_t i = 0; i < sizeof cpu.cr; i += 8)
-    {
-        uint64 eight;
-        memcpy(&eight, cpu.cr + i, 8);
-        add(eight);
-    }
+    uint64 sum = 0;
+    for (const uint64 one : sums) sum = std::rotl((sum ^ one) * 0x9E3779B97F4A7C15ull, 29);
     if (std::find(thread.places.begin(), thread.places.end(), sum) != thread.places.end())
     {
         return thread.spinCost = std::clamp(2 * thread.spinCost, kFirstSpinCost, kMostYieldCost);
@@ -653,7 +655,12 @@ void StopPoint(PPCContext& ctx)
         Give(*core, kPublish);
         return;
     }
-    espresso(ctx).cycles_left -= CostOfWaiting(*core->current, ctx);
+    // (no further than the next event: an alarm that wakes a thread on this core isn't kept waiting by one that only waits)
+    if (const sint32 cost = CostOfWaiting(*core->current, ctx))
+    {
+        const uint64 now = Cycles(), event = s_pace.Event();
+        espresso(ctx).cycles_left -= event > now ? (sint32)std::min<uint64>(cost, event - now) : 0;
+    }
     if (s_settings.sideBySide && GoOn(*core)) return;
     const uint32 asked = core->current->asked;
     __OSLockScheduler();

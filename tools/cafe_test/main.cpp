@@ -14,6 +14,7 @@
 
 #include "cafe/cafe_base.h"
 #include "cafe/cafe_pad.h"
+#include "cafe/coreinit/coreinit_Atomic.h"
 #include "cafe/coreinit/coreinit_Alarm.h"
 #include "cafe/coreinit/coreinit_MessageQueue.h"
 #include "cafe/coreinit/coreinit_OSScreen.h"
@@ -289,7 +290,8 @@ GUEST(SameAgain)
     for (s_rounds = 0; s_rounds < 2000; s_rounds++)
     {
         WORK(5000);
-        OSSignalSemaphore(s_semaphore);
+        if (ctx.r[3]) coreinit::OSAddAtomic((std::atomic<uint32be>*)(base + kShared + 44), 1);
+        else OSSignalSemaphore(s_semaphore);
     }
     st32n(base, kShared + 40, (uint32)(cafe::Cycles() - before));
     st32n(base, kShared + 36, 1);
@@ -317,16 +319,20 @@ static void Starvation()
     CHECK(Word(4) >= kJob && Word(4) < kJob + kJob / 100);
     End();
 
-    Begin();
-    s_looks = 0;
-    OSInitSemaphore(s_semaphore = Make<OSSemaphore>(), 0);
-    MakeThread(1, 16, OnlyWaits);
-    MakeThread(2, 16, SameAgain);
-    Run();
-    CHECK_EQ(s_rounds, (uint64)2000);
-    CHECK(Word(10) >= 2000 * 5000 && Word(10) < 2000 * 5000 / 100 * 103);
-    CHECK(s_looks < Word(10) / 10 * 7 / 10);
-    End();
+    for (const uint32 atomic : { 0u, 1u })
+    {
+        Begin();
+        s_looks = 0;
+        OSInitSemaphore(s_semaphore = Make<OSSemaphore>(), 0);
+        MakeThread(1, 16, OnlyWaits);
+        MakeThread(2, 16, SameAgain, atomic);
+        Run();
+        CHECK_EQ(s_rounds, (uint64)2000);
+        CHECK(Word(10) >= 2000 * 5000 && Word(10) < 2000 * 5000 / 100 * 103);
+        CHECK(s_looks < Word(10) / 10 * 7 / 10);
+        CHECK_EQ(Word(11), atomic * 2000);
+        End();
+    }
 
     Begin();
     MakeThread(2, 20, Below);
