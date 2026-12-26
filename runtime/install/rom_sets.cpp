@@ -35,6 +35,7 @@ bool RomSet_FullCheck(const std::filesystem::path&, std::atomic<uint64_t>&, std:
 #include <mutex>
 #include <set>
 #include <span>
+#include <unordered_map>
 
 namespace fs = std::filesystem;
 
@@ -577,12 +578,12 @@ struct Listed
 };
 std::vector<Listed> FilesOf(const fs::path& install);
 
-// The lines of an install's marker that begin with this word, without it
-std::vector<std::string> Lines(const fs::path& install, const std::string& word)
+// The lines of an install's marker that begin with this word, without it. (most: a Wii U game's marker names thousands of files)
+std::vector<std::string> Lines(const fs::path& install, const std::string& word, size_t most = SIZE_MAX)
 {
     std::vector<std::string> out;
     std::ifstream f(install / kReleaseMarker, std::ios::binary);
-    for (std::string line; std::getline(f, line);)
+    for (std::string line; out.size() < most && std::getline(f, line);)
         if (line.rfind(word + " ", 0) == 0) out.push_back(line.substr(word.size() + 1));
     return out;
 }
@@ -597,11 +598,35 @@ std::vector<Listed> FilesOf(const fs::path& install)
     }
     return out;
 }
+
+// The sizes of the files in the folders these are in, by name as the marker has it. Read from the folders' lists, which is many
+// times faster than asking for each file: the hub does this on its window's thread, and a Wii U game can have 15,000 files
+std::unordered_map<std::string, uint64_t> SizesOf(const fs::path& install, const std::vector<Listed>& files)
+{
+    std::set<std::string> folders;
+    for (const Listed& f : files)
+        if (const size_t slash = f.name.find('/'); slash != std::string::npos) folders.insert(f.name.substr(0, slash));
+    std::unordered_map<std::string, uint64_t> sizes;
+    sizes.reserve(files.size());
+    for (const std::string& folder : folders)
+    {
+        std::error_code ec, one;
+        const std::u8string root = (install / FromUtf8(folder)).generic_u8string();
+        for (fs::recursive_directory_iterator it(install / FromUtf8(folder), ec), end; !ec && it != end; it.increment(ec))
+        {
+            if (!it->is_regular_file(one) || one) continue;
+            const uint64_t size = it->file_size(one);
+            const std::u8string name = it->path().generic_u8string();
+            if (!one && name.size() > root.size()) sizes[folder + Utf8(name.substr(root.size()))] = size;
+        }
+    }
+    return sizes;
+}
 }   // namespace
 
 std::string RomSet_MainOf(const fs::path& install)
 {
-    const std::vector<std::string> main = Lines(install, "main");
+    const std::vector<std::string> main = Lines(install, "main", 1);
     if (main.empty()) return {};
     // (written by RomSet_Copy; one that leads out of the install isn't followed)
     for (const fs::path& part : FromUtf8(main.front()))
@@ -619,8 +644,13 @@ bool RomSet_CheckInstall(const fs::path& install, bool& missing, std::string& pr
         return false;
     }
     // (sizes only: this is asked before every start, and a disc has gigabytes)
-    for (const Listed& f : FilesOf(install))
+    const std::vector<Listed> files = FilesOf(install);
+    std::unordered_map<std::string, uint64_t> sizes;
+    if (files.size() > 32) sizes = SizesOf(install, files);
+    for (const Listed& f : files)
     {
+        if (const auto known = sizes.find(f.name); known != sizes.end() && known->second == f.size) continue;
+        // (not in a list, or another size there: the file itself has the last word, since a list can be behind)
         if (fs::file_size(install / FromUtf8(f.name).make_preferred(), ec) == f.size && !ec) continue;
         problem = f.name + (ec ? " is missing" : " has changed since the game was installed");
         return false;

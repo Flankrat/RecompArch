@@ -13,9 +13,11 @@
 #include "install/verify.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -235,6 +237,45 @@ static void Saturn(const fs::path& hub)
             CHECK(RomSet_MainOf(swapped.to).empty() && Install_QuickCheck(swapped.to, problem) != DataStatus::Ok);
         }
         fs::remove_all(swapped.to.parent_path().parent_path());
+    }
+
+    // a game of thousands of files (Wii U): its check reads the folders' lists. Every file still counts, whatever its name
+    {
+        const fs::path to = hub / "games" / "Many" / "game" / "MANY0001";
+        std::string marker = "MANY0001\nmain folder/code/a.rpx\n";
+        const auto name = [](int n) { return "folder/" + std::string(n % 3 ? "content/s\xC3\xBC" "d " : "code/") + std::to_string(n % 40) + "/f" + std::to_string(n) + ".bin"; };
+        const auto at = [&](const std::string& file) { return to / fs::path(std::u8string(file.begin(), file.end())); };
+        Put(at("folder/code/a.rpx"), "program");
+        marker += "file 7 00000000 folder/code/a.rpx\n";
+        const int count = 3000;
+        for (int n = 0; n < count; n++)
+        {
+            Put(at(name(n)), std::string((size_t)(n % 50), 'x'));
+            marker += std::format("file {} 00000000 {}\n", n % 50, name(n));
+        }
+        Put(to / kReleaseMarker, marker);
+        bool missing = true;
+        const auto start = std::chrono::steady_clock::now();
+        CHECK(RomSet_CheckInstall(to, missing, problem) && !missing);
+        const auto took = std::chrono::steady_clock::now() - start;
+        uintmax_t all = 0;
+        const auto each = std::chrono::steady_clock::now();
+        for (int n = 0; n < count; n++) all += fs::file_size(at(name(n)));
+        printf("  %d files: checked in %.1f ms (asked one by one: %.1f ms, %d bytes)\n", count, std::chrono::duration<double, std::milli>(took).count(),
+               std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - each).count(), (int)all);
+        for (const int n : { 0, 1, 1499, count - 1 })
+        {
+            const std::string was((size_t)(n % 50), 'x');
+            Put(at(name(n)), was + "y");
+            CHECK(!RomSet_CheckInstall(to, missing, problem) && !missing && problem.find(name(n) + " has changed") == 0);
+            fs::remove(at(name(n)));
+            CHECK(!RomSet_CheckInstall(to, missing, problem) && !missing && problem.find(name(n) + " is missing") == 0);
+            Put(at(name(n)), was);
+            CHECK(RomSet_CheckInstall(to, missing, problem));
+        }
+        fs::remove(at("folder/code/a.rpx"));
+        CHECK(!RomSet_CheckInstall(to, missing, problem) && missing);
+        fs::remove_all(hub / "games" / "Many");
     }
 
     // two discs of one game, beside each other or in folders of their own: one game, whichever is picked
