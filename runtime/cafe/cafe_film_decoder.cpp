@@ -3,8 +3,10 @@
 #include "cafe_film_decoder.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 
 #include "platform/film_codec.h"
 
@@ -71,9 +73,10 @@ public:
     void Number(uint32_t v)
     {
         int bits = 0;
-        while ((v + 1) >> (bits + 1)) bits++;
+        while (((uint64_t)v + 1) >> (bits + 1)) bits++;
         Put(0, bits);
-        Put(v + 1, bits + 1);
+        if (bits == 32) Put(1, 1);
+        Put(v + 1, std::min(bits + 1, 32));
     }
     // Ends the set and adds it, with a 3 wherever it would look like a start mark
     void End(Bytes& to)
@@ -97,7 +100,7 @@ struct Set
     FilmFormat format;
     uint32_t profile = 0, limits = 0, level = 0;
     uint32_t order = 0, references = 0;                          // how pictures are numbered (2: shown as they come), how many are looked back to
-    size_t more = 0;                                             // the bit that says whether more about showing it follows (VUI)
+    size_t crop = 0, more = 0;                                   // the bits that say whether cropping, and more about showing it (VUI), follow
 };
 bool ReadSet(Bits in, Set& set)
 {
@@ -117,7 +120,12 @@ bool ReadSet(Bits in, Set& set)
                 if (in.Take(1))
                     for (int i = 0, last = 8, next = 8; i < (list < 6 ? 16 : 64); i++)
                     {
-                        if (next) next = (last + in.Signed() + 256) % 256;
+                        if (next)
+                        {
+                            const int32_t step = in.Signed();
+                            if (step < -128 || step > 127) return false;
+                            next = (last + step + 256) % 256;
+                        }
                         if (next) last = next;
                     }
     }
@@ -131,6 +139,7 @@ bool ReadSet(Bits in, Set& set)
         for (uint32_t n = in.Number(); n && in.Good(); n--) in.Signed();
     }
     set.references = in.Number();
+    if (set.references > 16) return false;
     in.Take(1);
     const uint32_t across = in.Number() + 1, down = in.Number() + 1;
     f = {};
@@ -140,6 +149,7 @@ bool ReadSet(Bits in, Set& set)
     if (across > kMostWidth / 16 || down > kMostHeight / 16) return false;
     f.width = across * 16;
     f.height = down * 16 * (f.halves ? 2 : 1);
+    set.crop = in.At();
     f.cropped = in.Take(1);
     if (f.cropped)
     {
@@ -161,11 +171,13 @@ uint32_t RoomOf(const Set& set)
         if (set.level <= room.level) { blocks = room.blocks; break; }
     return std::clamp(blocks / (set.format.width / 16 * (set.format.height / 16)), 1u, 16u);
 }
+// The set as it goes to a decoder: written anew, saying how many pictures are held back, and without cropping.
 // A decoder may hold back as many pictures as it has room for (up to 16) unless the stream says how many it needs, and many of
 // the console's films don't say. The game would get its pictures long after it asked, in memory it has used again since: so
-// the set is written anew, saying what the console does. heldBack: how many it is. False: the set is good as it is, or can't be read.
-bool SayHeldBack(Bits in, const Set& set, bool inShownOrder, Bytes& to, uint32_t& heldBack)
+// the set says what the console does. Cropping: we do it (Take); Media Foundation loses the other edge of films cropped left or above.
+Bytes ForDecoder(Bits in, const Set& set, bool inShownOrder, uint8_t kind, uint32_t& heldBack)
 {
+    inShownOrder |= !FilmCodec_InStreamOrder();
     in.Go(set.more);
     size_t upTo = 0;                                             // the bit that says whether the limits follow
     uint32_t held = 0, room = 0;
@@ -182,7 +194,7 @@ bool SayHeldBack(Bits in, const Set& set, bool inShownOrder, Bytes& to, uint32_t
         if (in.Take(1)) { in.Number(); in.Number(); }
         if (in.Take(1)) { in.Take(32); in.Take(32); in.Take(1); }
         bool buffers = false;
-        for (int kind = 0; kind < 2; kind++)
+        for (int which = 0; which < 2; which++)
             if (in.Take(1))
             {
                 buffers = true;
@@ -202,18 +214,17 @@ bool SayHeldBack(Bits in, const Set& set, bool inShownOrder, Bytes& to, uint32_t
             held = in.Number();
             room = in.Number();
         }
-        if (!in.Good()) { heldBack = kMostHeldBack; return false; }
+        if (!in.Good() || held > 16 || room > 16) { said = false; upTo = room = 0; }       // (as if it said nothing)
     }
-    if (said && (inShownOrder || !held)) { heldBack = held; return false; }
-    if (!inShownOrder && !FilmCodec_InStreamOrder()) { heldBack = held; return false; }
-    heldBack = !inShownOrder || set.order == 2 ? 0 : std::min(kMostHeldBack, RoomOf(set));
+    heldBack = !inShownOrder ? 0 : said ? held : set.order == 2 ? 0 : std::min(kMostHeldBack, RoomOf(set));
     BitWriter w;
     in.Go(0);
-    for (size_t i = 0; i < set.more; i++) w.Put(in.Take(1), 1);
+    while (in.At() < set.crop) w.Put(in.Take(1), 1);
+    w.Put(0, 1);
     w.Put(1, 1);
     if (upTo)
     {
-        in.Take(1);
+        in.Go(set.more + 1);
         while (in.At() < upTo) w.Put(in.Take(1), 1);
     }
     else w.Put(0, 8);                                            // (nothing of the rest is said)
@@ -222,8 +233,9 @@ bool SayHeldBack(Bits in, const Set& set, bool inShownOrder, Bytes& to, uint32_t
     w.Number(0); w.Number(0); w.Number(16); w.Number(16);
     w.Number(heldBack);
     w.Number(std::max({ heldBack, set.references, room, 1u }));
+    Bytes to{ 0, 0, 0, 1, kind };
     w.End(to);
-    return true;
+    return to;
 }
 
 // Calls part(kind, from, to) for each part of the stream, its start mark included
@@ -255,11 +267,21 @@ bool FindFilmFormat(const uint8_t* s, size_t size, FilmFormat& format)
         }
     return false;
 }
+static std::atomic<bool> s_wontOpen;                            // the system's decoder, for a film
+bool SetForDecoder(const uint8_t* s, size_t size, bool inShownOrder, std::vector<uint8_t>& to, uint32_t& heldBack)
+{
+    Set set;
+    const Bits bits(s + std::min<size_t>(size, 1), size ? size - 1 : 0);
+    if (!ReadSet(bits, set)) return false;
+    to = ForDecoder(bits, set, inShownOrder, s[0], heldBack);
+    return true;
+}
 const char* WhyNoFilms()
 {
     // (RECOMP_NO_FILMS: as on a system without a decoder, for tests)
     static const bool off = std::getenv("RECOMP_NO_FILMS") != nullptr;
-    return off ? "Films are switched off (RECOMP_NO_FILMS). The picture stays black while one plays; the game goes on after it." : FilmCodec_WhyNone();
+    return off ? "Films are switched off (RECOMP_NO_FILMS). The picture stays black while one plays; the game goes on after it."
+         : s_wontOpen ? "This system's decoder can't play this film. The picture stays black until it is over; the game goes on after it." : FilmCodec_WhyNone();
 }
 bool FilmFormatOf(const uint8_t* stream, size_t size, const FilmFormat& asked, FilmFormat& format)
 {
@@ -273,7 +295,8 @@ struct FilmDecoder::Inside
     bool inShownOrder = true;
     FilmFormat format;
     std::unique_ptr<FilmCodec> codec;                            // null: none yet, or after a Flush
-    Bytes set, details;                                          // the stream's last parameter sets: a new codec needs them again
+    Bytes set;                                                   // the stream's last parameter sets: a new codec needs them again
+    std::map<uint32_t, Bytes> details;                           // (by their numbers)
     uint32_t heldBack = kMostHeldBack;
 
     void Take(const FilmPlanes& p, std::vector<FilmPicture>& out) const
@@ -310,18 +333,19 @@ FilmDecoder::FilmDecoder(bool inShownOrder, const FilmFormat& asked) : m(std::ma
 FilmDecoder::~FilmDecoder() = default;
 bool FilmDecoder::Decode(const uint8_t* s, size_t size, uint32_t number, std::vector<FilmPicture>& out)
 {
-    if (WhyNoFilms())
-    {
-        // A black picture for every piece, as large as the stream or the game says, so that the game goes on
+    // A black picture for a piece, as large as the stream or the game says: a game may wait for one, and goes on then
+    const auto black = [&] {
         FindFilmFormat(s, size, m->format);
         if (!m->format.width) return false;
         const size_t points = (size_t)m->format.ShownWidth() * m->format.ShownHeight();
         out.push_back({ m->format, number, Bytes(points, 16), Bytes(points / 2, 128) });       // (black, as television counts it)
         return true;
-    }
+    };
+    if (WhyNoFilms()) return black();
     Bytes piece;
     piece.reserve(size + 64);
-    bool hasSet = false, readable = true;
+    bool hasSet = false, readable = true, picture = false;
+    std::vector<uint32_t> has;                                   // details
     EachPart(s, size, [&](int kind, size_t from, size_t to) {
         if (kind == 7)
         {
@@ -329,10 +353,10 @@ bool FilmDecoder::Decode(const uint8_t* s, size_t size, uint32_t number, std::ve
             const Bits bits(s + std::min(head, to), to - std::min(head, to));
             Set set;
             if (!ReadSet(bits, set)) { readable = false; return; }
-            Bytes now{ 0, 0, 0, 1, s[head - 1] };
-            uint32_t heldBack;
-            if (!SayHeldBack(bits, set, m->inShownOrder, now, heldBack)) now.assign(s + from, s + to);
-            if (now != m->set)
+            uint32_t heldBack = 0;
+            const Bytes now = ForDecoder(bits, set, m->inShownOrder, s[head - 1], heldBack);
+            // (a second one in the same piece is for no picture in it: its size is not this film's)
+            if (!hasSet && (now != m->set || set.format.Differs(m->format)))
             {
                 // (another film: what is held back is of the old one, and the decoder begins anew)
                 Flush(out);
@@ -347,29 +371,38 @@ bool FilmDecoder::Decode(const uint8_t* s, size_t size, uint32_t number, std::ve
         }
         if (kind == 8)
         {
-            const auto known = std::search(m->details.begin(), m->details.end(), s + from, s + to);
-            if (known == m->details.end())
+            const size_t head = std::min(from + (s[from + 2] ? 4 : 5), to);
+            const uint32_t which = Bits(s + head, to - head).Number();
+            if (which < 256)
             {
-                if (m->details.size() > 0x10000) m->details.clear();
-                m->details.insert(m->details.end(), s + from, s + to);
+                m->details[which].assign(s + from, s + to);
+                has.push_back(which);
             }
         }
+        picture |= kind == 1 || kind == 5;
         piece.insert(piece.end(), s + from, s + to);
     });
-    if (m->set.empty() || piece.empty()) return false;           // (nothing can be read before the first set)
+    if (m->set.empty()) return black();                          // (nothing can be read before the first set, or of a kind we can't)
+    if (piece.empty()) return false;
     if (!m->codec)
     {
         m->codec = FilmCodec_Open(m->format.width, m->format.height, m->heldBack);
-        if (!m->codec) return false;
-        if (!hasSet)
+        if (!m->codec)
+        {
+            s_wontOpen = true;
+            return black();
+        }
+        if (!hasSet || std::any_of(m->details.begin(), m->details.end(), [&](const auto& one) { return std::find(has.begin(), has.end(), one.first) == has.end(); }))
         {
             Bytes all = m->set;
-            all.insert(all.end(), m->details.begin(), m->details.end());
+            for (const auto& [which, bytes] : m->details) all.insert(all.end(), bytes.begin(), bytes.end());
             all.insert(all.end(), piece.begin(), piece.end());
             piece = std::move(all);
         }
     }
-    return m->codec->Decode(piece.data(), piece.size(), number, [&](const FilmPlanes& p) { m->Take(p, out); }) && readable;
+    const bool fine = m->codec->Decode(piece.data(), piece.size(), number, picture, [&](const FilmPlanes& p) { m->Take(p, out); });
+    if (m->codec->Broken()) m->codec.reset();                    // (the next piece gets a new one, which shows something from the next whole picture on)
+    return fine && readable;
 }
 void FilmDecoder::Flush(std::vector<FilmPicture>& out)
 {

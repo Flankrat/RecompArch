@@ -26,7 +26,7 @@ using Microsoft::WRL::ComPtr;
 
 namespace
 {
-constexpr LONGLONG kEach = 400000;           // a piece's number as a time (in 100 ns): the decoder hands times on, sorted
+constexpr LONGLONG kEach = 400000;           // a piece's number as a time (in 100 ns): each picture keeps the time of its piece
 
 struct Foundation
 {
@@ -61,6 +61,7 @@ const Foundation& TheFoundation()
 class Codec final : public FilmCodec
 {
 public:
+    explicit Codec(uint32_t heldBack) : m_heldBack(heldBack) {}
     bool Open(uint32_t width, uint32_t height)
     {
         const Foundation& mf = TheFoundation();
@@ -89,7 +90,7 @@ public:
         m_decoder->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
         return true;
     }
-    bool Decode(const uint8_t* stream, size_t size, uint32_t number, const FilmShow& show) override
+    bool Decode(const uint8_t* stream, size_t size, uint32_t number, bool picture, const FilmShow& show) override
     {
         const Foundation& mf = TheFoundation();
         ComPtr<IMFSample> piece;
@@ -108,7 +109,18 @@ public:
             if (!TakePictures(show)) return false;
             done = m_decoder->ProcessInput(0, piece.Get(), 0);
         }
-        return TakePictures(show) && SUCCEEDED(done);
+        m_inside += picture;
+        bool fine = TakePictures(show) && SUCCEEDED(done);
+        // It works on threads of its own and may say that it wants more a moment before a picture is there that the stream lets it
+        // show by now (seen on a busy PC). If none comes it holds back more than the stream says, could not read one, or it was half
+        // a picture; after a few of those nothing is waited for any more
+        for (const ULONGLONG since = GetTickCount64(); fine && m_inside > m_heldBack && m_misses < 2;)
+        {
+            if (GetTickCount64() - since > 50) { m_heldBack = m_inside; m_misses++; break; }
+            Sleep(1);
+            fine = TakePictures(show);
+        }
+        return fine;
     }
     void Drain(const FilmShow& show) override
     {
@@ -186,12 +198,14 @@ private:
             picture.height = m_height;
             picture.number = (uint32_t)((time + kEach / 2) / kEach);
             show(picture);
+            if (m_inside) m_inside--;
         }
         buffer->Unlock();
     }
 
     ComPtr<IMFTransform> m_decoder;
     uint32_t m_width = 0, m_height = 0, m_row = 0;
+    uint32_t m_heldBack, m_inside = 0, m_misses = 0;
     DWORD m_bytes = 0;
     bool m_brings = false;                   // its own memory for the pictures
 };
@@ -203,9 +217,9 @@ const char* FilmCodec_WhyNone()
         "Until it is installed the picture stays black while a film plays; the game goes on after it.";
 }
 bool FilmCodec_InStreamOrder() { return true; }
-std::unique_ptr<FilmCodec> FilmCodec_Open(uint32_t width, uint32_t height, uint32_t)
+std::unique_ptr<FilmCodec> FilmCodec_Open(uint32_t width, uint32_t height, uint32_t heldBack)
 {
-    auto codec = std::make_unique<Codec>();
+    auto codec = std::make_unique<Codec>(heldBack);
     if (!codec->Open(width, height)) return nullptr;
     return codec;
 }

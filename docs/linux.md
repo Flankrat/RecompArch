@@ -57,14 +57,14 @@ libjpeg (`.so.8` or `.so.62`) as installed by the distribution; where they are n
 the previews remain blank. A removed mod's folder is deleted outright rather than moved to the
 trash.
 
-Films in Wii U games need FFmpeg (`libavcodec`, version 4 to 8) from your distribution. Most desktops and SteamOS have it. If
+Films in Wii U games need FFmpeg (version 4 to 8) from your distribution. Most desktops and SteamOS have it. If
 yours doesn't, the picture stays black while a film plays, and the program says what to install:
 
 | Distribution | Command |
 |---|---|
 | Debian, Ubuntu, Mint | `sudo apt install ffmpeg` |
 | Arch, Manjaro | `sudo pacman -S ffmpeg` |
-| Fedora | Turn on [RPM Fusion](https://rpmfusion.org/Configuration), then `sudo dnf install ffmpeg --allowerasing` (Fedora's own `ffmpeg-free` may lack H.264) |
+| Fedora | Turn on [RPM Fusion](https://rpmfusion.org/Configuration), then `sudo dnf install ffmpeg --allowerasing` (Fedora's own `ffmpeg-free` has H.264 only with Cisco's OpenH264 installed) |
 
 RecompArch doesn't bring a decoder of its own because H.264 is patented; Windows and Android have a licensed one built in.
 

@@ -50,17 +50,19 @@ public:
         if (AMediaCodec_configure(m_codec.get(), format.get(), nullptr, nullptr, 0) != AMEDIA_OK) return false;
         return m_started = AMediaCodec_start(m_codec.get()) == AMEDIA_OK;
     }
-    bool Decode(const uint8_t* stream, size_t size, uint32_t number, const FilmShow& show) override
+    bool Decode(const uint8_t* stream, size_t size, uint32_t number, bool picture, const FilmShow& show) override
     {
         if (!Send(stream, size, number, 0, show)) return false;
-        m_inside++;
+        m_inside += picture;
         // It works on threads of its own: a picture the stream lets it show by now is waited for. If none comes it holds back more
-        // than the stream says, or could not read one: not waited for again, or the film would crawl
-        while (m_inside > m_heldBack)
-            if (!TakePicture(kLongest, show)) m_heldBack = m_inside;
+        // than the stream says, or could not read one, or it was half a picture; after a few of those nothing is waited for any more,
+        // or the film would crawl
+        while (m_inside > m_heldBack && !m_broken && m_misses < 3)
+            if (!TakePicture(kLongest, show)) { m_heldBack = m_inside; m_misses++; }
         while (TakePicture(0, show)) {}
-        return true;
+        return !m_broken;
     }
+    bool Broken() const override { return m_broken; }
     void Drain(const FilmShow& show) override
     {
         if (!Send(nullptr, 0, 0, AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM, show)) return;
@@ -70,7 +72,7 @@ private:
     bool Send(const uint8_t* stream, size_t size, uint32_t number, uint32_t flags, const FilmShow& show)
     {
         ssize_t which = -1;
-        for (int64_t waited = 0; which < 0 && waited < kLongest; waited += 10000)
+        for (int64_t waited = 0; which < 0 && waited < kLongest && !m_broken; waited += 10000)
         {
             which = AMediaCodec_dequeueInputBuffer(m_codec.get(), 10000);
             if (which < 0) while (TakePicture(0, show)) {}         // (it may wait for us to take some)
@@ -91,7 +93,11 @@ private:
             const ssize_t which = AMediaCodec_dequeueOutputBuffer(m_codec.get(), &info, wait);
             if (which == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED) { ReadLayout(); continue; }
             if (which == AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED) continue;
-            if (which < 0) return false;
+            if (which < 0)
+            {
+                m_broken |= which != AMEDIACODEC_INFO_TRY_AGAIN_LATER;
+                return false;
+            }
             m_ended |= (info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) != 0;
             size_t size = 0;
             const uint8_t* p = AMediaCodec_getOutputBuffer(m_codec.get(), (size_t)which, &size);
@@ -143,9 +149,9 @@ private:
     }
 
     CodecPointer m_codec;
-    uint32_t m_heldBack, m_inside = 0;
+    uint32_t m_heldBack, m_inside = 0, m_misses = 0;
     int32_t m_width = 0, m_height = 0, m_row = 0, m_rows = 0, m_kind = 0;
-    bool m_started = false, m_ended = false, m_software = false;
+    bool m_started = false, m_ended = false, m_software = false, m_broken = false;
 };
 }
 

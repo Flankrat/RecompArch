@@ -82,12 +82,13 @@ struct Ffmpeg
             if (all)
             {
                 there = true;
+                // (tried out: a distribution may have the name of a decoder without one behind it)
                 codec = find(kH264);
-                if (codec)
-                {
-                    logLevel(8);             // (AV_LOG_FATAL: what it says of a damaged film is no use to a player)
-                    return;
-                }
+                void* context = codec ? allocContext(codec) : nullptr;
+                logLevel(-8);                // (AV_LOG_QUIET: what it says of a damaged film is no use to a player)
+                if (!context || open(context, codec, nullptr) < 0) codec = nullptr;
+                if (context) freeContext(&context);
+                if (codec) return;
             }
             // (some distributions leave H.264 out of theirs; another version beside it may have it)
             if (u) dlclose(u);
@@ -119,7 +120,7 @@ public:
         if (m_packet) av.freePacket(&m_packet);
         if (m_context) av.freeContext(&m_context);
     }
-    bool Decode(const uint8_t* stream, size_t size, uint32_t number, const FilmShow& show) override
+    bool Decode(const uint8_t* stream, size_t size, uint32_t number, bool, const FilmShow& show) override
     {
         const Ffmpeg& av = TheFfmpeg();
         if (!size || size > 0x7FFFFFFF - 64 || av.newPacket(m_packet, (int)size) < 0) return false;

@@ -28,10 +28,13 @@ class FilmCodec
 public:
     virtual ~FilmCodec() = default;
     // One piece of the stream, with start marks: the parts of one picture, with its parameter sets the first time.
-    // Shows what is ready, in the order of showing. False: something in it could not be read.
-    virtual bool Decode(const uint8_t* stream, size_t size, uint32_t number, const FilmShow& show) = 0;
+    // Shows what is ready, in the order of showing. picture: the piece holds one (else only sets and the like).
+    // False: something in it could not be read.
+    virtual bool Decode(const uint8_t* stream, size_t size, uint32_t number, bool picture, const FilmShow& show) = 0;
     // Shows all it still holds back. Nothing can be decoded with it afterwards.
     virtual void Drain(const FilmShow& show) = 0;
+    // It failed for good: only a new one can go on
+    virtual bool Broken() const { return false; }
 };
 
 // Null when this system can decode, else a sentence for the player: what is missing and how to get it

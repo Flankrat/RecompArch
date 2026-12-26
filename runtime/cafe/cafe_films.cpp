@@ -241,6 +241,10 @@ uint32 H264DECClose(GameFilm* film)
     if (film) s_sessions.erase(film->session);
     return kFine;
 }
+void TellWhyNot()
+{
+    if (WhyNoFilms() && !std::exchange(s_told, true)) TellPlayer("The game plays a film", WhyNoFilms());
+}
 uint32 H264DECBegin(GameFilm* film)
 {
     const auto session = Find(film);
@@ -252,7 +256,7 @@ uint32 H264DECBegin(GameFilm* film)
         std::lock_guard lock(s_lock);
         if (!session->decoder) session->decoder = std::make_unique<FilmDecoder>(!film->atOnce, s_asked);
     }
-    if (WhyNoFilms() && !std::exchange(s_told, true)) TellPlayer("The game plays a film", WhyNoFilms());
+    TellWhyNot();
     return kFine;
 }
 uint32 H264DECSetBitstream(GameFilm* film, uint8* stream, uint32 size, double time)
@@ -285,6 +289,7 @@ uint32 H264DECExecute(GameFilm* film, uint8* image)
     const std::vector<uint8> bytes(film->stream.GetPtr(), film->stream.GetPtr() + film->size);
     bool fine = false;
     HostWork(kEachPiece, [&] { fine = session->decoder->Decode(bytes.data(), bytes.size(), number, session->made); });
+    TellWhyNot();                                                // (it may only show now that the decoder can't)
     if (!fine) LOG_WARN("a piece of a film could not be read ({} bytes)", bytes.size());
     if (!session->made.empty() && !std::exchange(session->said, true))
         LOG_INFO("a film: {} x {}{}{}", session->made[0].format.ShownWidth(), session->made[0].format.ShownHeight(), film->atOnce ? ", each picture at once" : "", WhyNoFilms() ? ", black" : "");
