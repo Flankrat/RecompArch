@@ -379,6 +379,9 @@ bool FilmDecoder::Decode(const uint8_t* s, size_t size, uint32_t number, std::ve
                 has.push_back(which);
             }
         }
+        // (the mark for a new picture: a piece is one anyway, and behind the sets, where Hyrule Warriors has it, Media Foundation
+        // takes the sets for a picture of their own: the film's first one comes without its number then, and is lost)
+        if (kind == 9) return;
         picture |= kind == 1 || kind == 5;
         piece.insert(piece.end(), s + from, s + to);
     });

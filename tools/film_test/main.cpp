@@ -369,6 +369,32 @@ int main(int argc, char** argv)
         CHECK(got.size() == 3);
         for (size_t n = 0; n < std::min<size_t>(got.size(), 3); n++) CHECK(got[n].number == n + 1 && Equal(got[n], film, n < 2 ? one : two));
     }
+    // The mark for a new picture (a delimiter) behind the film's sets, as in Hyrule Warriors, or before them, and notes (SEI) behind it
+    for (const bool shown : { true, false })
+        for (const bool behind : { true, false })
+        {
+            const Film film{ 8, 6, 0, 0 };
+            FilmDecoder decoder(shown, {});
+            std::vector<FilmPicture> got;
+            const Picture picture = MakeUp(film, random);
+            const auto mark = [](Bytes& stream) { stream.insert(stream.end(), { 0, 0, 1, 9, 0x10, 0, 0, 1, 6, 5, 4, 1, 2, 3, 4, 0x80 }); };
+            Bytes stream;
+            if (!behind) mark(stream);
+            Begin(stream, film);
+            if (behind) mark(stream);
+            Whole(stream, film, picture, 0);
+            CHECK(decoder.Decode(stream.data(), stream.size(), 1, got));
+            for (uint32_t n = 1; n < 4; n++)
+            {
+                stream.clear();
+                mark(stream);
+                Same(stream, film, n);
+                CHECK(decoder.Decode(stream.data(), stream.size(), n + 1, got));
+            }
+            decoder.Flush(got);
+            CHECK(got.size() == 4);
+            for (size_t n = 0; n < got.size(); n++) CHECK(got[n].number == n + 1 && Equal(got[n], film, picture));
+        }
     // damage: anything but a crash; and nothing at all without a beginning
     {
         const Film film{ 6, 4, 0, 0 };
