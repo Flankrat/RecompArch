@@ -11,6 +11,7 @@
 // never lost: it sits in its cores' run queues from that moment, and an idle core looks there before
 // it sleeps, under the same lock.
 #include "cafe_base.h"
+#include <string>
 
 struct OSThread_t;
 
@@ -18,7 +19,7 @@ namespace cafe
 {
 struct SchedulerSettings
 {
-    bool sideBySide = false;      // three host threads instead of one
+    bool sideBySide = false;      // three host threads instead of one (CoresAtTheSameTime)
     bool realTime = true;         // events wait for the PC's clock (off: as fast as the PC can, tests)
     uint64 seed = 0;              // CorePace::Settings::seed
 };
@@ -32,6 +33,9 @@ void StartThreads(uint8* base, const SchedulerSettings& settings);
 bool RunThreads();
 void StopThreads();               // from any thread, a guest's too
 void HoldThreads(bool hold);       // pause: all guest cores stop where they can, and guest time with them; any thread
+// What the setting "cores" means for this game (its title id, or 0) on a PC that can run so many threads at once: true for side
+// by side. As in Cemu it is the usual way where the PC has four cores
+bool CoresAtTheSameTime(const std::string& setting, uint64 title, unsigned hostThreads);
 // After RunThreads: does what the game had asked for and is not done yet (HostWork). EndThreads does it too.
 void FinishHostWork();
 void EndThreads();                // after RunThreads: gives everything back

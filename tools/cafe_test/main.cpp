@@ -310,6 +310,12 @@ GUEST(Sharer)
 GUEST(Below) { st32n(base, kShared + 28, ld32n(base, kShared + 20) + ld32n(base, kShared + 24)); }
 static void Starvation()
 {
+    // the setting: only "auto" looks at the game and the PC
+    constexpr uint64 kUsual = 0x0005000010112300, kSlower = 0x0005000010133800;
+    CHECK(cafe::CoresAtTheSameTime("auto", kUsual, 8) && cafe::CoresAtTheSameTime("auto", 0, 28));
+    CHECK(!cafe::CoresAtTheSameTime("auto", kUsual, 6) && !cafe::CoresAtTheSameTime("auto", kSlower, 28));
+    CHECK(cafe::CoresAtTheSameTime("side", kSlower, 1) && !cafe::CoresAtTheSameTime("turns", kUsual, 28) && !cafe::CoresAtTheSameTime("", kUsual, 28));
+
     Begin();
     MakeThread(1, 0, HighSpinner, 0);
     MakeThread(4, 0, HighSpinner, 1);

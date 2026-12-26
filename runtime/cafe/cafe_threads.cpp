@@ -615,6 +615,13 @@ uint64 TicksToCycles(uint64 osTime)
     const uint64 ticks = osTime - g_ticksSince2000;
     return ticks > (Never - 1) / kCyclesPerTick ? Never - 1 : ticks * kCyclesPerTick;
 }
+bool CoresAtTheSameTime(const std::string& setting, uint64 title, unsigned hostThreads)
+{
+    // Measured, not explained: on a PC with 20 cores, 13 to 14 pictures a second side by side, 16 to 28 one after the other
+    constexpr uint64 kSlowerSideBySide[] = { 0x0005000010133800 };       // Tank! Tank! Tank! (America, from the shop)
+    if (setting != "auto") return setting == "side";
+    return hostThreads >= 8 && std::find(std::begin(kSlowerSideBySide), std::end(kSlowerSideBySide), title) == std::end(kSlowerSideBySide);
+}
 void CountAsked()
 {
     if (GuestThread* thread = Current()) thread->asked++;

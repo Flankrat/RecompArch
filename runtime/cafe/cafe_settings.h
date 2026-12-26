@@ -15,9 +15,9 @@ static const RaSetting kRaCafeSettings[] = {
       "auto=Automatic|windows=Two windows|beside=GamePad beside the television|corner=GamePad in a corner|"
       "stacked=One above the other|side=Side by side|tv=Television only|gamepad=GamePad only", 0, 0, 0 },
     { "cores", "Processor cores",
-      "How the console's three cores run. One after the other is the safe choice and always goes the same way; at the same time is "
-      "faster on a PC with several free cores.",
-      "system", RA_SETTING_CHOICE, "turns", "turns=One after the other|side=At the same time", 0, 0, 0 },
+      "How the console's three cores run. Automatic: at the same time on a PC with at least four cores, but for the few games "
+      "that are slower that way. One after the other always goes the same way: try it when a game stops or behaves oddly.",
+      "system", RA_SETTING_CHOICE, "auto", "auto=Automatic|side=At the same time|turns=One after the other", 0, 0, 0 },
     { "compiled", "Use the compiled code",
       "Off: the whole game is interpreted, to compare when something looks wrong. Much slower.",
       "system", RA_SETTING_BOOL, "1", NULL, 0, 0, 0 },
