@@ -163,31 +163,39 @@ sint32 GetMiiName(uint16be* name)
     for (size_t i = 0; i < std::size(kName); i++) name[i] = kName[i];
     return kFine;
 }
-// The player's Mii: a plain one. Games copy its 96 bytes without asking whether there is one. Which values make a valid Mii,
-// and its checksum: Cemu's Account.cpp. (Numbers are stored with the low byte first)
+// The player's Mii: a plain one. Games copy its 96 bytes without asking whether there is one. What stands where, and which
+// values are usual: 3dbrew.org/wiki/Mii. (Numbers are stored with the low byte first)
 const std::array<uint8, 96>& Mii()
 {
     static const std::array<uint8, 96> made = [] {
         std::array<uint8, 96> mii{};
-        const auto put = [&](size_t at, uint16 value) { mii[at] = (uint8)value; mii[at + 1] = (uint8)(value >> 8); };
-        for (size_t at = 0; at < mii.size(); at += 2) put(at, 1);
-        put(0x02, 0x1001);
-        put(0x08, 0x0003);
-        put(0x0A, 0x3334);                       // its number
-        put(0x3A, 0x0601);
-        for (size_t i = 0; i < 10; i++) put(0x1A + 2 * i, i < std::size(kName) - 1 ? kName[i] : 0);
-        const auto sum = [&] {
-            uint16 crc = 0;
-            for (const uint8 byte : mii)
-            {
-                for (int bit = 0; bit < 8; bit++) crc = (uint16)(crc << 1 ^ (crc & 0x8000 ? 0x1021 : 0));
-                crc ^= byte;
-            }
-            return crc;
-        };
-        // (the checksum has to come out as 0: the upper half of the number is free for that)
-        for (uint32 number = 0; sum(); number++)
-            for (int i = 0; i < 4; i++) mii[4 + i] = (uint8)(number >> (24 - 8 * i));
+        const auto put = [&](size_t at, uint32 value, int bytes = 2) { for (int i = 0; i < bytes; i++) mii[at + i] = (uint8)(value >> (8 * i)); };
+        put(0x00, 0x40000003, 4);                // the kind of data, and made on a Wii U
+        put(0x04, 0x52415243, 4);                // whose console it is from
+        put(0x08, 0x00000001, 4);
+        mii[0x0C] = 0x90;                        // its number: an ordinary Mii (8) of a Wii U (1). Games refuse a special one
+        mii[0x0F] = 0x01;
+        mii[0x10] = 0x02;                        // the console's address: one that no maker has
+        mii[0x15] = 0x01;
+        put(0x2E, 0x4040);                       // height and width: in the middle
+        mii[0x32] = 0x21;                        // hair
+        put(0x34, 2 | 4 << 9 | 3 << 13 | 4 << 16 | 2 << 21 | 12 << 25, 4);      // eyes: which, size, height, turned, apart, how low
+        put(0x38, 6 | 4 << 8 | 3 << 12 | 6 << 16 | 2 << 21 | 10 << 25, 4);      // eyebrows: the same
+        put(0x3C, 1 | 4 << 5 | 9 << 9);          // nose: which, size, how low
+        put(0x3E, 23 | 4 << 9 | 3 << 13);        // mouth: which, size, height
+        put(0x40, 13);                           // how low
+        put(0x42, 4 << 6 | 10 << 10);            // no beard, no glasses, no mole: their sizes and places
+        put(0x44, 4 << 7 | 10 << 11);
+        put(0x46, 4 << 1 | 2 << 5 | 20 << 10);
+        for (size_t i = 0; i < std::size(kName) - 1; i++) { put(0x1A + 2 * i, kName[i]); put(0x48 + 2 * i, kName[i]); }      // its name, and its maker's
+        uint16 sum = 0;                          // over everything before it, high byte first
+        for (const uint8 byte : mii)
+        {
+            for (int bit = 0; bit < 8; bit++) sum = (uint16)(sum << 1 ^ (sum & 0x8000 ? 0x1021 : 0));
+            sum ^= byte;
+        }
+        mii[0x5E] = (uint8)(sum >> 8);
+        mii[0x5F] = (uint8)sum;
         return mii;
     }();
     return made;

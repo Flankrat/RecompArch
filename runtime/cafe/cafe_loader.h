@@ -49,6 +49,7 @@ struct GameSetup
     std::string card;                // the SD card (empty: none)
     std::string cache;               // for what can be made again: the game's shaders
     std::string console;             // the folder with files of the console's own storage (data/wiiu/mlc), or empty
+    std::string memory;              // the player's part of that storage: what titles share, and files of their own console
     std::string font;                // the file with the console's own font (cafe_shared_fonts.cpp), or empty
     uint64 title = 0;                // the program's number on the console (its app.xml)
     uint64 leaveAfter = 0;           // milliseconds of guest time after which it is told to leave (0: never)

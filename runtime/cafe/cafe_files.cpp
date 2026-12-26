@@ -52,6 +52,7 @@ struct Answer { MPTR callback; MEMPTR<void> context; sint32 result; };
 
 std::string s_content, s_save, s_card;
 std::string s_console;               // what lies in the console's own storage: replacements of ours (data/wiiu)
+std::string s_memory;                 // the console's storage as far as it is the player's own
 bool s_toldContent = false;          // that the program asks for files that didn't come with it
 std::vector<OpenFile> s_open(kMostHandles);     // these three: only the thread that does the work
 uint16 s_nextCheck = 1;
@@ -119,19 +120,11 @@ fs::path NameOnPc(const std::string& name)
     catch (const std::system_error&) { return {}; }
 }
 struct Place { fs::path path; bool found = false, writable = false, noHandles = false; };
-// Where that is on the PC. path: with the names' real spelling as far as they exist.
-Place Locate(const std::vector<std::string>& parts)
+// The path's names from the third on, in that folder
+Place LocateIn(const fs::path& folder, const std::vector<std::string>& parts)
 {
     Place place;
-    if (parts.size() < 2 || parts[0] != "vol") return place;
-    const std::string* const folder = parts[1] == "content" ? &s_content : parts[1] == "save" ? &s_save :
-                                      parts[1] == "external01" ? &s_card : parts[1] == "storage_mlc01" ? &s_console : nullptr;
-    if (folder == &s_content && folder->empty() && parts.size() > 2 && !std::exchange(s_toldContent, true))
-        TellPlayer("Files of this program are missing", "It asks for files of its content folder (" + parts[2] + "), but only the program itself (.rpx) is here. "
-                   "Programs that need that folder can't be installed yet, so this one may stop or show less than it should.");
-    if (!folder || folder->empty()) return place;
-    place.path = PathFromUtf8(*folder);
-    place.writable = folder == &s_save || folder == &s_card;
+    place.path = folder;
     std::error_code e;
     bool exists = fs::exists(place.path, e);
     for (size_t i = 2; i < parts.size(); i++)
@@ -152,6 +145,29 @@ Place Locate(const std::vector<std::string>& parts)
         place.path = std::move(next);
     }
     place.found = exists;
+    return place;
+}
+// Where that is on the PC. path: with the names' real spelling as far as they exist.
+Place Locate(const std::vector<std::string>& parts)
+{
+    Place place;
+    if (parts.size() < 2 || parts[0] != "vol") return place;
+    // The console's own storage. What titles share there (saves) is the player's, in the folder `memory`; what lies in it of
+    // the system's files (sys) comes before ours, so players can use those of their own console
+    if (parts[1] == "storage_mlc01" && parts.size() > 2 && !s_memory.empty())
+    {
+        const Place own = LocateIn(PathFromUtf8(s_memory), parts);
+        const bool saves = parts[2] == "usr";
+        if (saves || own.found) return { own.path, own.found, saves, own.noHandles };
+    }
+    const std::string* const folder = parts[1] == "content" ? &s_content : parts[1] == "save" ? &s_save :
+                                      parts[1] == "external01" ? &s_card : parts[1] == "storage_mlc01" ? &s_console : nullptr;
+    if (folder == &s_content && folder->empty() && parts.size() > 2 && !std::exchange(s_toldContent, true))
+        TellPlayer("Files of this program are missing", "It asks for files of its content folder (" + parts[2] + "), but only the program itself (.rpx) is here. "
+                   "Programs that need that folder can't be installed yet, so this one may stop or show less than it should.");
+    if (!folder || folder->empty()) return place;
+    place = LocateIn(PathFromUtf8(*folder), parts);
+    place.writable = !place.path.empty() && (folder == &s_save || folder == &s_card);
     return place;
 }
 
@@ -615,17 +631,21 @@ void MakeSaveFolder(const char* name)
         if (!e) unfinished::MadeFolder(folder);
     });
 }
-void InitializeFiles(const std::string& contentFolder, const std::string& saveFolder, const std::string& cardFolder, const std::string& consoleFolder)
+void InitializeFiles(const std::string& contentFolder, const std::string& saveFolder, const std::string& cardFolder, const std::string& consoleFolder,
+                     const std::string& memoryFolder)
 {
     s_content = contentFolder;
     s_console = consoleFolder;
     s_toldContent = false;
     s_save = saveFolder;
     s_card = cardFolder;
+    s_memory = memoryFolder;
     std::error_code e;
     for (const std::string& folder : { s_save, s_card })
         if (!folder.empty()) fs::create_directories(PathFromUtf8(folder), e);     // (the first start)
-    if (const std::string tell = unfinished::Begin({ PathFromUtf8(s_save), PathFromUtf8(s_card) }); !tell.empty()) TellPlayer("A save of the last run", tell);
+    // The Mii Maker's folder, which every console has: games' Mii library makes its list of Miis there, and gives up without it
+    if (!s_memory.empty()) fs::create_directories(PathFromUtf8(s_memory) / "usr/save/00050010/1004a100/user/common/db", e);
+    if (const std::string tell = unfinished::Begin({ PathFromUtf8(s_save), PathFromUtf8(s_card), PathFromUtf8(s_memory) }); !tell.empty()) TellPlayer("A save of the last run", tell);
     // (a save the game removed goes for good after the quiet time also when no file request follows: else one the player
     // deleted would be there again after the program was killed, or crashed, much later)
     SetIdleWork(Tidy);

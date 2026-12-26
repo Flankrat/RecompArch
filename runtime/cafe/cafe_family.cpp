@@ -236,6 +236,7 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* error, size_t err
     }
     game->setup.save = PathToUtf8(PathFromUtf8(saves) / "wiiu" / "save");
     game->setup.card = PathToUtf8(PathFromUtf8(saves) / "wiiu" / "sdcard");
+    game->setup.memory = PathToUtf8(PathFromUtf8(saves) / "wiiu" / "mlc");
     char cache[4096];
     if (host->path(host, RA_PATH_CACHE, cache, sizeof cache) == RA_OK) game->setup.cache = PathToUtf8(PathFromUtf8(cache) / "wiiu" / "graphics");
     else game->setup.cache = PathToUtf8((prepared ? picked : library).parent_path() / "cache");

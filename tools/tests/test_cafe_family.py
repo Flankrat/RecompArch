@@ -923,7 +923,7 @@ class FamilyTest(unittest.TestCase):
             self.assertRegex(notice, 'The last save does not count: .*' + words)
         for line in ('stop: 0', '[info] the game was ended: it did not leave by itself'):
             self.assertIn(line, lines)
-        self.assertEqual(sorted(os.listdir(os.path.dirname(saves))), ['save', 'sdcard'])
+        self.assertEqual(sorted(os.listdir(os.path.dirname(saves))), ['mlc', 'save', 'sdcard'])
         return lines
 
     def test_a_save_cut_off_goes_back_to_the_one_before(self):
@@ -950,7 +950,7 @@ class FamilyTest(unittest.TestCase):
         status, lines = self.play(image=image)
         self.assertEqual(status, 0, lines)
         self.check_saves(saves, save=OLD, large=bytes(LARGE), last=OLD)
-        self.assertEqual(sorted(os.listdir(os.path.dirname(saves))), ['save', 'sdcard'])
+        self.assertEqual(sorted(os.listdir(os.path.dirname(saves))), ['mlc', 'save', 'sdcard'])
 
     def test_a_removed_save_when_the_program_itself_is_ended(self):
         self.test_a_save_when_the_program_itself_is_ended(('save', 'short'))
@@ -1304,8 +1304,15 @@ class FamilyTest(unittest.TestCase):
         self.assertEqual(status, 0, lines)
 
     def saved(self, saves, name='save.sav'):
-        with open(os.path.join(saves, *name.split('/')), 'rb') as f:
-            return f.read()
+        end = time.monotonic() + 2
+        while True:
+            try:
+                with open(os.path.join(saves, *name.split('/')), 'rb') as f:
+                    return f.read()
+            except PermissionError:                              # (Windows, at the moment a new file takes its place)
+                if time.monotonic() > end:
+                    raise
+                time.sleep(0.005)
 
     def test_a_failed_write_and_the_game_leaving_by_itself_keep_the_old_save(self):
         saves = self.start_with()
@@ -1594,6 +1601,44 @@ class FamilyTest(unittest.TestCase):
         self.assertIn('"ja",', said, lines)
         self.assertNotEqual(said[-1], 'FSOpenFile 0', lines)
 
+    def test_the_players_part_of_that_storage(self):
+        # What titles share is kept, for every game: the list of Miis, which games make when there is none. A file of the
+        # player's own console comes before ours
+        here, mlc = ('client a', 'block a'), os.path.join(self.here, 'saves', 'wiiu', 'mlc')
+        miis, parts = 'usr/save/00050010/1004a100/user/common/db/FFL_HDB.dat', 'sys/title/0005001b/10056000/content/FFLResMiddle.dat'
+        write = [('coreinit', 'FSOpenFile', *here, 'names', 'write', 'file a', 0xFFFFFFFF), ('coreinit', 'FSWriteFile', *here, 'text', 1, 4, '*', 0, 0xFFFFFFFF), ('coreinit', 'FSCloseFile', *here, '*', 0)]
+        read = [('coreinit', 'FSOpenFile', *here, 'names', 'mode', 'file a', 0xFFFFFFFF), ('coreinit', 'FSReadFile', *here, 'text', 1, 4, '*', 0, 0), ('say', 'text')]
+
+        def play(name, calls, file, text):
+            status, lines = self.play(image=self.built(name, calls_game_file(calls, names='/vol/storage_mlc01/' + file, mode='r', write='w', text=text.ljust(64, b'\0'))),
+                                      RECOMP_WIIU_MLC=os.path.join(HERE, '..', '..', 'data', 'wiiu', 'mlc'))
+            return [line.split('] ', 2)[-1] for line in lines if '[OSConsole]' in line]
+        self.assertEqual(play('miis made', write, miis, b'made'), ['FSOpenFile 0', 'FSWriteFile 4', 'FSCloseFile 0'])
+        with open(os.path.join(mlc, *miis.split('/')), 'rb') as f:
+            self.assertEqual(f.read(), b'made')
+        self.assertEqual(play('miis read', read, miis, b'')[-1], 'made')
+        self.assertEqual(play('parts', read, parts, b'')[-1], 'FFRA')
+        os.makedirs(os.path.dirname(os.path.join(mlc, parts)))
+        with open(os.path.join(mlc, parts), 'wb') as f:
+            f.write(b'mine')
+        self.assertEqual(play('own parts', read, parts, b'')[-1], 'mine')
+        self.assertNotEqual(play('own parts kept', write, parts, b'gone')[0], 'FSOpenFile 0')
+
+    def test_the_stand_ins_for_mii_parts(self):
+        # what lies in data/ is what the tool makes, and every part it names is inside the file
+        content = os.path.join(HERE, '..', '..', 'data', 'wiiu', 'mlc', 'sys', 'title', '0005001b', '10056000', 'content')
+        made = os.path.join(self.here, 'mii parts')
+        subprocess.run([sys.executable, os.path.join(HERE, '..', 'wiiu', 'blank_mii_parts.py'), '--out', made], check=True, capture_output=True)
+        self.assertEqual(sorted(os.listdir(made)), sorted(os.listdir(content)))
+        for name in os.listdir(made):
+            with open(os.path.join(made, name), 'rb') as a, open(os.path.join(content, name), 'rb') as b:
+                data = a.read()
+                self.assertEqual(data, b.read(), name)
+            for table, count in ((0x40, 317), (0x1440, 857)):
+                for i in range(count):
+                    at, size, stored = struct.unpack_from('>III', data, table + 16 * i)
+                    self.assertTrue(at and size == stored and at + size <= len(data), (name, table, i))
+
     def test_no_friends(self):
         said, told, lines = self.answers('friends', [('nn_fp', 'GetFriendList__Q2_2nn2fpFPUiT1UiT3', 'one', 'two', 0, 100), ('hex', 'two'), ('nn_fp', 'HasLoggedIn__Q2_2nn2fpFv')],
                                          one=b'\xFF' * 16, two=b'\xFF' * 16)
@@ -1663,6 +1708,7 @@ class FamilyTest(unittest.TestCase):
                 rest ^= 0x11021 << (bit - 16)
         self.assertEqual((len(mii), rest), (96, 0))
         self.assertTrue(any(mii))
+        self.assertTrue(mii[0x0C] & 0x80)                          # (not a special one, which the Wii U doesn't take)
         self.assertEqual(mii[0x1A:0x2E].decode('utf-16-le').rstrip('\0'), 'Player')
 
     def test_the_consoles_message_and_keyboard(self):
