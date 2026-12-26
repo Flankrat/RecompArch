@@ -454,6 +454,8 @@ jobs:
       # (Linux: Mesa's software driver, installed with the build tools)
       - name: recomparch_compositor_test
         run: out/recomparch_compositor_test
+      - name: recomparch_second_window_test
+        run: out/recomparch_second_window_test
 
       - name: recomparch_ps2_test
         run: out/recomparch_ps2_test

@@ -11,6 +11,7 @@
 #include "family/family_library.h"
 #include "family/family_settings.h"
 #include "family/gc_wii_family.h"
+#include "family/screens_host.h"
 #ifndef __ANDROID__
 #include "gameboy/gb_family.h"
 #include "gameboy/gba_family.h"
@@ -587,7 +588,7 @@ void PostNotice(const RaHost*, RaNoticeKind kind, const char* title, const char*
 
 const RaHost s_host = {
     sizeof(RaHost), RA_FAMILY_ABI, Path, Setting, Present, FrameTarget, AudioPush, Pad, Rumble, Pointer, Body, Action,
-    Log, CrashNote, PostNotice, MotionTick, MotionDepth, FrameTargets,
+    Log, CrashNote, PostNotice, MotionTick, MotionDepth, FrameTargets, ScreensHost_Set, ScreensHost_Present, ScreensHost_Touch,
 };
 }  // namespace
 
@@ -629,6 +630,7 @@ void FamilyHost_SettingsChanged()
         std::lock_guard g(s_settingsLock);
         s_settingTexts.clear();
     }
+    ScreensHost_SettingsChanged();
     // the body's source, if a Kinect game started the motion service (Controller: the camera closes)
     if (motion::MotionService* m = MotionStarted()) StartBodySource(*m);
 }

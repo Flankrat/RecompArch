@@ -14,6 +14,8 @@ void Shell_OpenUrl(const std::string& link);
 // Makes the window, still invisible and centred on the screen, with this caption and client size.
 void* UiWindow_Create(const char* caption, int pixelsWide, int pixelsHigh);
 void UiWindow_Destroy();
+// The window (an HWND on Windows, the SDL window elsewhere), or nullptr
+void* UiWindow_Handle();
 void UiWindow_Show();
 // Holds the window above all others or lets it go (used while a game is shown inside it).
 void UiWindow_SetOnTop(bool pinned);

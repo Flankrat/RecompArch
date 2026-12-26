@@ -24,7 +24,7 @@
 #include <string>
 
 constexpr uint32_t kEmbedMagic = 0x52414542;   // 'RAEB'
-constexpr uint32_t kEmbedVersion = 1;
+constexpr uint32_t kEmbedVersion = 2;
 constexpr int kEmbedBuffers = 2;               // the game draws into the one the hub isn't reading
 
 struct EmbedShared
@@ -41,6 +41,8 @@ struct EmbedShared
     std::atomic<uint32_t> cursorIn{ 0 };            // the cursor is over the game area
     std::atomic<float> cursorU{ 0 }, cursorV{ 0 };  // where, 0..1 across the area
     std::atomic<int32_t> cursorX{ 0 }, cursorY{ 0 };// and in screen pixels (changes only when it moves)
+
+    std::atomic<uint64_t> hubWindow{ 0 };           // the hub's window (HWND): a console's second screen opens on another monitor
 
     // game -> hub
     std::atomic<uint32_t> generation{ 0 };          // the textures were made again (new size): reopen them

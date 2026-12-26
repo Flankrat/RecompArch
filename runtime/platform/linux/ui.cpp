@@ -97,6 +97,8 @@ void UiWindow_SetOnTop(bool on)
     if (s_startupWindow) SDL_SetWindowAlwaysOnTop(s_startupWindow, on);
 }
 
+void* UiWindow_Handle() { return s_startupWindow; }
+
 void UiWindow_Destroy()
 {
     if (!s_startupWindow) return;
