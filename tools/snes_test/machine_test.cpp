@@ -557,13 +557,85 @@ template <int Large, int Small> static void LookSize(SnesMachine* m, const char*
     }
     WANT(0x6F, 0x5C);
 }
-template <size_t N> static std::vector<uint8_t> Larger(const uint8_t (&low)[0x8000], size_t size, const Piece (&pieces)[N])
+static void LookSdd1(SnesMachine* m, const char* name, const char* how)
+{
+    WANT(0x40, 0x5A);                                     // the save
+    WANT(0x72, 0xA0), WANT(0x73, 0xA1), WANT(0x74, 0xA0); // the routine at C0:9100 before, during and after a switch
+    WANT(0x47, 0x77), WANT(0x48, 0x78);                   // 20:8000 of its own, then as 00:8000 (the program's first instruction)
+    for (uint32_t k = 0; k < sizeof sdd1_unpacked; k++)
+        WANT(0x600 + k, sdd1_unpacked[k]);
+    WANT(0x46, 0x00);
+}
+static void LookSpc7110(SnesMachine* m, const char* name, const char* how)
+{
+    WANT(0x40, 0x5C);
+    WANT(0x41, 0x3C), WANT(0x42, 0xC3);
+    CHECK((Word(m, 0x43) | Word(m, 0x45) << 16) == 0xFFFFC964, "%s: 1234 times -3 (%s)", name, how);
+    CHECK(Word(m, 0x47) == 14285 && snes_machine_peek(m, 0x49) == 5, "%s: 100000 / 7 = %u, %u left (%s)", name, Word(m, 0x47), snes_machine_peek(m, 0x49), how);
+    WANT(0x72, 0xA0), WANT(0x73, 0xA1), WANT(0x74, 0xA0);
+}
+// The clock: minutes, hours, the day, month and year, each two digits, the lower one first
+static void LookClock(SnesMachine* m, const char* name, const char* how)
+{
+    static const uint8_t set[10] = {4, 3, 2, 1, 1, 0, 3, 0, 9, 9};
+    for (uint32_t k = 0; k < 10; k++)
+        CHECK((snes_machine_peek(m, 0x50 + k) & 15) == set[k] || k < 2, "%s: digit %u of the clock is %u (%s)", name, k, snes_machine_peek(m, 0x50 + k), how);
+}
+static void LookObc1(SnesMachine* m, const char* name, const char* how)
+{
+    WANT(0x40, 0x11), WANT(0x41, 0x22), WANT(0x42, 0x33), WANT(0x43, 0x44);
+    WANT(0x44, 0xBF); // entry 3's two bits are the upper ones: 10, and the rest as it lay there
+    WANT(0x45, 0x22);
+}
+template <size_t L, size_t N> static std::vector<uint8_t> Larger(const uint8_t (&low)[L], size_t size, const Piece (&pieces)[N])
 {
     std::vector<uint8_t> rom(size, 0xDB);
     memcpy(rom.data(), low, sizeof low);
     for (const Piece& p : pieces)
         memcpy(&rom[p.at], p.code, p.size);
     return rom;
+}
+// The clock beside an SPC7110: set by the program, kept behind the RAM in the save, and an hour later an hour further
+static void Clock()
+{
+    const std::vector<uint8_t> rom = Larger(spc7110clock_rom, 0x300000, spc7110clock_pieces);
+    const uint16_t none[2] = {0, 0};
+    const char* why = nullptr;
+    std::vector<uint8_t> kept;
+    for (int start = 0; start < 3; start++)
+    {
+        const char* how = start == 0 ? "never set" : start == 1 ? "kept" : "an hour later";
+        SnesMachine* m = snes_machine_new(rom.data(), rom.size(), &why);
+        CHECK(m && !why, "clock: %s", why ? why : "");
+        if (!m)
+            return;
+        uint32_t size;
+        uint8_t* save = snes_machine_save(m, &size);
+        CHECK(size == 0x2000 + 24, "clock: a save of %u bytes", size);
+        if (start == 2) // the last 8 bytes: when the clock was right, in seconds, the highest byte first
+            for (int k = 23, less = 3600; k > 15; k--)
+            {
+                const int v = kept[0x2000 + k] - (less & 255);
+                kept[0x2000 + k] = (uint8_t)v, less = (less >> 8) + (v < 0);
+            }
+        if (start)
+            std::copy(kept.begin(), kept.end(), save);
+        for (int k = 0; k < 12; k++)
+            snes_machine_frame(m, none);
+        const std::vector<uint8_t> after(save, save + size);
+        if (start == 0)
+            CHECK(std::vector<uint8_t>(after.end() - 24, after.end()) != std::vector<uint8_t>(24, 0xFF), "clock: nothing kept");
+        else
+            CHECK(after == kept, "clock: the save changed though nobody set the clock (%s)", how);
+        kept = after;
+        if (start < 2)
+            LookClock(m, "clock", how);
+        else
+            CHECK((snes_machine_peek(m, 0x52) & 15) == 3 && (snes_machine_peek(m, 0x53) & 15) == 1, "clock: %u%u o'clock instead of 13", snes_machine_peek(m, 0x53) & 15, snes_machine_peek(m, 0x52) & 15);
+        LookSpc7110(m, "spc7110clock", how);
+        snes_machine_free(m);
+    }
+    printf("clock: set, kept and gone on\n");
 }
 #define ALL(name) {name##_rom, name##_rom + sizeof name##_rom}, name##_blocks, name##_sound_blocks
 static void MoreChips()
@@ -578,6 +650,10 @@ static void MoreChips()
     BothWays("sa1move", Larger(sa1move_rom, 0x200000, sa1move_pieces), sa1move_blocks, sa1move_sound_blocks, LookMove);
     BothWays("sa1size15", Larger(sa1size15_rom, 0x180000, sa1size15_pieces), sa1size15_blocks, sa1size15_sound_blocks, LookSize<2, 1>);
     BothWays("sa1size30", Larger(sa1size30_rom, 0x300000, sa1size30_pieces), sa1size30_blocks, sa1size30_sound_blocks, LookSize<4, 2>);
+    BothWays("sdd1", Larger(sdd1_rom, 0x200000, sdd1_pieces), sdd1_blocks, sdd1_sound_blocks, LookSdd1);
+    BothWays("spc7110", Larger(spc7110_rom, 0x300000, spc7110_pieces), spc7110_blocks, spc7110_sound_blocks, LookSpc7110);
+    BothWays("obc1", ALL(obc1), LookObc1);
+    Clock();
 
     // Refused, with the reason: an SA-1 cartridge of three chips (1.75 MB), one without BW-RAM, and a chip nobody has written yet
     const char* why = nullptr;

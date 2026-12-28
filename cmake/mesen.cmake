@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # retro_mesen: the SNES, MesenCE's picture chip, memory transfers, timers and sound chip with RecompArch's 65816
-# and SPC700 (see runtime/retro_mesen/snes_machine.h), and MesenCE's Super FX and SA-1 for cartridges with one. Neither chip
-# has a program of its own inside (both run the cartridge's), so their files hold no data out of a console. Of the SA-1,
+# and SPC700 (see runtime/retro_mesen/snes_machine.h), and MesenCE's Super FX, SA-1, S-DD1, SPC7110 (with its clock) and OBC1 for
+# cartridges with one. None of these chips has a program of its own inside, so their files hold no data out of a console. (The unpackers of
+# the S-DD1, by Andreas Naive, public domain, and of the SPC7110, after bsnes, neviksti and talarubi, are descriptions of how the chips
+# count; their short tables are the steps of that count.) Of the SA-1,
 # MesenCE's Sa1 (registers, memory wiring, its DMA, arithmetic and character conversion) is taken; its processor (Sa1Cpu,
 # which is MesenCE's 65816 again) is not: RecompArch's 65816 runs in its place (runtime/retro_mesen/mesen_rest.h). MesenCE's sources (GPL-3.0-or-later, Copyright (C) 2014-2026
 # Sour, 2026 contributors) aren't in this repository: only the files listed below are downloaded, unchanged, from one commit,
@@ -26,6 +28,8 @@ set(MESEN_FILES
     b398160f7d53b1d280ebd180ca8095338c012398ce2a1605017720e69ae90805  Core/SNES/Coprocessors/GSU/GsuRamHandler.h
     0f95a030de50bbac9c479a4123597b914465b420f7d1f7f6c03d74574b89de42  Core/SNES/Coprocessors/GSU/GsuRomHandler.h
     7da6daa9b0d51c3c585fb41a833b2eb4dc2458b61643fb2bfa0b6bd0c6ed4fe0  Core/SNES/Coprocessors/GSU/GsuTypes.h
+    5d1f40d80b5ad5ac8dafb378e96f11712671249f1493004f1354912251da6e22  Core/SNES/Coprocessors/OBC1/Obc1.cpp
+    f6b2552e908ef0343c7f2ab20f4810e1f8e750de109edd02fe8260caeebbba01  Core/SNES/Coprocessors/OBC1/Obc1.h
     c180dc6dedf263461dad06d6cb0f522691a80256885e3588c39ece27632683f2  Core/SNES/Coprocessors/SA1/CpuBwRamHandler.h
     38c42f58d09f8d925021e988ffc8ab0d34de023b557469cc70d961928d93b8b0  Core/SNES/Coprocessors/SA1/Sa1.cpp
     6053eee4c396f9262059342909a465a7dd34d292870dd4b407a5cf28ac49be3f  Core/SNES/Coprocessors/SA1/Sa1.h
@@ -33,6 +37,19 @@ set(MESEN_FILES
     3753b59e29abd206bd2b8c10835c52e9bf6337d58a57c937f77cdaec927605eb  Core/SNES/Coprocessors/SA1/Sa1IRamHandler.h
     68ebef89afddcefc7512123ceeba2f2c635b651f4e043db4be53d74f10ec7821  Core/SNES/Coprocessors/SA1/Sa1Types.h
     c52ca4746c4abfa4e72d2686ac7985b96ae5703a8b464249dbaddf274a45db0a  Core/SNES/Coprocessors/SA1/Sa1VectorHandler.h
+    1236b33f879b6700ff1a3d2c0bd4fd2c2b0760da2a43891b055fb003b21e818c  Core/SNES/Coprocessors/SDD1/Sdd1.cpp
+    e5896d44e18952501c99250c9efd13918555883ca4e4d39bd47ab6a7145763b9  Core/SNES/Coprocessors/SDD1/Sdd1.h
+    a2216c2dd3af7abf0a9dc247d3302fd0e8cad5c66fa7b87349fdb42eabb9326e  Core/SNES/Coprocessors/SDD1/Sdd1Decomp.cpp
+    7fee7a246155085110be1da08f7eb464ee5eecddb45ee4c4366a77cb04c76ccd  Core/SNES/Coprocessors/SDD1/Sdd1Decomp.h
+    8d0258180a4a9f87142e90671084cf7114cb0f46bc5d40d794d5127f4b1e2695  Core/SNES/Coprocessors/SDD1/Sdd1Mmc.cpp
+    83ff633d3dd8b9154766669191f669e719d27897b09f1e1a9e9b74c93fc0962b  Core/SNES/Coprocessors/SDD1/Sdd1Mmc.h
+    1d5d0725dabac528a2ba9b56463aacd32732088f358fee3c3cc93d7818d63d88  Core/SNES/Coprocessors/SDD1/Sdd1Types.h
+    2914fb545c6014605c1a2614dfd3f72ed8ed70b84b9d3f9f22247283d4aa10ef  Core/SNES/Coprocessors/SPC7110/Rtc4513.cpp
+    c39d8148965aa43431c14fa2cf2d1112a67e4e3dcff2017a4feb21a280b68448  Core/SNES/Coprocessors/SPC7110/Rtc4513.h
+    1015f1e544fffb576af82de962edf5234160b0431f48a43a5462c63484577185  Core/SNES/Coprocessors/SPC7110/Spc7110.cpp
+    df7c9ec2bf68b484011551b2e4bc2057168bac118dc3994760c06a4f8ddebb4a  Core/SNES/Coprocessors/SPC7110/Spc7110.h
+    b532b85e372360fe61d7c25a5db4f83cc0694fa8c0e6cd16b0b9335b237c65a4  Core/SNES/Coprocessors/SPC7110/Spc7110Decomp.cpp
+    140e82bdd37a7469281db08aef37d5f2918cc824e86113920bc8f728414c82ac  Core/SNES/Coprocessors/SPC7110/Spc7110Decomp.h
     ea8279b713183704f9ba724c980d2c30274b57b217ebf87aca2bdba30c4392ed  Core/SNES/DSP/Dsp.cpp
     80c7bff7368f78a68f54d69db2b6ba1711771869fd7427cca4970805149d219c  Core/SNES/DSP/Dsp.h
     95ec4fe1402ba9f1bfb2c171e701e9c67ea358420284217eec085806a32602c8  Core/SNES/DSP/DspTypes.h
@@ -76,6 +93,7 @@ set(MESEN_FILES
     2222d417c6b36135550946a0dd9d27aafaff19aa764ba58c816f2a113bfbfc12  Utilities/SimpleLock.cpp
     8afa77cc8e1ecce7c50bf59be9b60abe824c8c321007c9dd17822e6c07bc0b38  Utilities/SimpleLock.h
     bbb78d9d0de7c462728a758ac50c1a1c9885473e47f71d78d29797263f8a7dac  Utilities/StringUtilities.h
+    5e02cf26a0aab601a66f5cd4940c14942153c727903c833070c1766debc2267b  Utilities/TimeUtilities.h
     2d85c940bcdfa8a8217750dccb3a9d0e88ee85bcf7a330b6b39c340dbfb8ae9a  Utilities/Timer.cpp
     31a03e71a9fdbc205d8930db729e914ffae329412329d87db11aa53aac6ac095  Utilities/Timer.h
     e64e69b9607edf99570b05cf17d48b65ffd506ddb5dc91d4e29c871d8685d096  Utilities/UTF8Util.cpp

@@ -9,8 +9,12 @@
 // 64-byte program that Spc.h holds: snes/snes_boot.c speaks in its place.
 #include "mesen_rest.h"
 #include "SNES/Coprocessors/GSU/Gsu.h"
+#include "SNES/Coprocessors/OBC1/Obc1.h"
 #include "SNES/Coprocessors/SA1/Sa1.h"
 #include "SNES/Coprocessors/SA1/Sa1Types.h"
+#include "SNES/Coprocessors/SDD1/Sdd1.h"
+#include "SNES/Coprocessors/SDD1/Sdd1Mmc.h"
+#include "SNES/Coprocessors/SPC7110/Spc7110.h"
 #include "SNES/RamHandler.h"
 #include "SNES/DSP/Dsp.h"
 #include "SNES/InternalRegisters.h"
@@ -64,6 +68,11 @@ void snes_cpu_wr(W65816* c, uint32_t a, uint32_t v)
     took(c);
     if ((a & 0x40FFFC) == 0x2220) // an SA-1's Super MMC (00-3F and 80-BF)
         side(c)->Cartridge()->BanksWritten();
+    else if ((a & 0x40FF00) == 0x4800) // an S-DD1's or an SPC7110's registers (the same banks)
+    {
+        side(c)->Cartridge()->BanksWritten();
+        side(c)->Cartridge()->ClockWritten(a, (uint8_t)v);
+    }
     // The write may have moved the program (2220-2223), or started the Super FX with RON set (R15, or SCMR while it runs):
     // from the next instruction on the 65816 fetches other bytes, 0s and 1s through GsuRomHandler in the Super FX's case. It
     // may also have asked for a transfer that does so. Compiled code made from the real bytes stops before that instruction
@@ -618,19 +627,23 @@ void BaseCartridge::Init(MemoryMappings& map)
         _gsu.reset(new Gsu(Console, Header.ram_size, false));
         return;
     }
+    if (Header.chip == SNES_CHIP_SDD1 || Header.chip == SNES_CHIP_SPC7110)
+    {
+        // These two place the program, the RAM and their registers themselves (Sdd1's and Spc7110's constructors), for the main
+        // processor alone; the pages are as for an SA-1. Nothing else is there.
+        Pages();
+        if (Header.chip == SNES_CHIP_SDD1)
+            _chip.reset(new Sdd1(Console));
+        else
+            _chip.reset(new Spc7110(Console, Header.clock));
+        return;
+    }
     if (Header.chip == SNES_CHIP_SA1)
     {
         // As MesenCE's BaseCartridge: the program and BW-RAM in 4 KB pages, the plain LoROM wiring (without RAM: the SA-1
         // places that itself), then the SA-1, which maps its registers, I-RAM, BW-RAM and its four program parts over it for
-        // both processors (Sa1's constructor). snes_cartridge_place() describes the result after a reset; known() took only
-        // whole pages. A program of 1.5 or 3 MB is a large chip and a smaller one: the smaller one repeats until its part is
-        // as long as the large one, as wrap() in snes_cartridge.c has it and bsnes does. (MesenCE means to do the same, says
-        // its comment, but its loop repeats only the smaller chip's first 4 KB.)
-        const uint32_t size = (uint32_t)Program.size(), large = std::bit_floor(size), whole = size == large ? size : 2 * large;
-        for (uint32_t at = 0; at < whole; at += 0x1000)
-            _rom.emplace_back(new RomHandler(Program.data(), at < size ? at : large + (at - large) % (size - large), size, MemoryType::SnesPrgRom));
-        for (uint32_t at = 0; at < SaveRam.size(); at += 0x1000)
-            _ram.emplace_back(new RamHandler(SaveRam.data(), at, (uint32_t)SaveRam.size(), MemoryType::SnesSaveRam));
+        // both processors (Sa1's constructor). snes_cartridge_place() describes the result after a reset.
+        Pages();
         map.RegisterHandler(0x00, 0x7D, 0x8000, 0xFFFF, _rom);
         map.RegisterHandler(0x80, 0xFF, 0x8000, 0xFFFF, _rom);
         _sa1.reset(new Sa1(Console));
@@ -650,11 +663,37 @@ void BaseCartridge::Init(MemoryMappings& map)
         const uint16_t start = (uint16_t)(page << 12);
         map.RegisterHandler(bank, bank, start, start | 0xFFF, _pages.back().get());
     }
+    if (Header.chip == SNES_CHIP_OBC1) // on plain wiring, over 6000-7FFF
+        _chip.reset(new Obc1(Console, SaveRam.data(), Header.ram_size));
+}
+
+// known() took only whole pages. A program of 1.5, 3, 5 or 6 MB is a large chip and a smaller one: the smaller one repeats until its part is
+// as long as the large one, as wrap() in snes_cartridge.c has it and bsnes does. (MesenCE means to do the same, says its comment, but its
+// loop repeats only the smaller chip's first 4 KB.)
+void BaseCartridge::Pages()
+{
+    const uint32_t size = (uint32_t)Program.size(), large = std::bit_floor(size), whole = size == large ? size : 2 * large;
+    for (uint32_t at = 0; at < whole; at += 0x1000)
+        _rom.emplace_back(new RomHandler(Program.data(), at < size ? at : large + (at - large) % (size - large), size, MemoryType::SnesPrgRom));
+    for (uint32_t at = 0; at < Header.ram_size; at += 0x1000)
+        _ram.emplace_back(new RamHandler(SaveRam.data(), at, Header.ram_size, MemoryType::SnesSaveRam));
 }
 
 void BaseCartridge::RunSa1() { _sa1->Run(); }
 void BaseCartridge::BanksWritten()
 {
+    if (Header.chip == SNES_CHIP_SDD1) // (its registers can be read back; bit 7 of 4805 and 4807 lets 20-3F and A0-BF repeat 00-1F and 80-9F)
+    {
+        Banked = (_chip->Read(0x4805) | _chip->Read(0x4807)) & 0x80;
+        for (uint8_t i = 0; i < 4; i++)
+            Banked |= (_chip->Read(0x4804 + i) & 0x0F) != i;
+        return;
+    }
+    if (Header.chip == SNES_CHIP_SPC7110)
+    {
+        Banked = _chip->Read(0x4831) != 0 || _chip->Read(0x4832) != 1 || _chip->Read(0x4833) != 2;
+        return;
+    }
     if (!_sa1)
         return;
     // after a reset part i is i (Sa1::Reset); bit 7 only chooses between that and the same number for 00-3F/80-BF
@@ -662,6 +701,31 @@ void BaseCartridge::BanksWritten()
     Banked = false;
     for (uint8_t i = 0; i < 4; i++)
         Banked |= (s.Banks[i] & 7) != i;
+}
+// The clock beside an SPC7110 is asked in steps of 4 bits: 4840 = 1 begins, the first 4841 says what for (3 sets, C reads), the second where, and
+// what follows are the values. Only when a game sets it does the save change: the clock goes on by itself from what is kept.
+void BaseCartridge::ClockWritten(uint32_t addr, uint8_t value)
+{
+    if (!Header.clock || (addr & 0xFFFE) != 0x4840)
+        return;
+    if (!(addr & 1))
+        _clock_step = value & 1 ? _clock_step : 0;
+    else if (_clock_step < 2)
+        _clock_mode = _clock_step++ ? _clock_mode : value & 15;
+    else
+        _clock_set |= _clock_mode == 3;
+}
+void BaseCartridge::ClockLoad()
+{
+    if (Header.clock && !_clock_loaded)
+        _chip->LoadBattery();
+    _clock_loaded = true;
+}
+void BaseCartridge::ClockSave()
+{
+    if (_clock_set)
+        _chip->SaveBattery();
+    _clock_set = false;
 }
 static void TellGsu(BaseCartridge* c, const GsuState& s)
 {
@@ -774,8 +838,10 @@ void SnesConsole::RunFrame()
 {
     _running = true;
     _spc->Sound.clear();
+    _cart->ClockLoad();
     while (_running)
         _cpu->Run();
+    _cart->ClockSave();
     _spc->ProcessEndFrame();
 }
 void SnesConsole::ProcessEndOfFrame()
@@ -800,17 +866,19 @@ SnesMachine* snes_machine_new(const uint8_t* file, size_t length, const char** w
     if (!snes_cartridge_read(file, length, &cart->Header))
         return *why = "This doesn't look like a Super Nintendo game.", nullptr;
     if (!snes_cartridge_known(&cart->Header))
-        return *why = cart->Header.chip == SNES_CHIP_SA1 || cart->Header.chip == SNES_CHIP_SUPERFX
+        return *why = snes_chip_known(cart->Header.chip)
                           ? "RecompArch knows the extra chip in this game's cartridge, but not a cartridge like this one: the game's size or "
                             "the chip's memory is unusual."
                           : "This game's cartridge has an extra chip that RecompArch doesn't know yet.",
                nullptr;
     cart->Program.assign(file + cart->Header.skip, file + cart->Header.skip + cart->Header.size);
     // (a Super FX's RAM is the chip's own, made by it: snes_machine_save() gives that one)
-    cart->SaveRam.assign(cart->Header.chip == SNES_CHIP_SUPERFX ? 0 : cart->Header.ram_size, 0xFF);
+    cart->SaveRam.assign(cart->Header.chip == SNES_CHIP_SUPERFX ? 0 : cart->Header.ram_size + (cart->Header.clock ? BatteryManager::ClockSize : 0), 0xFF);
     *why = nullptr;
     SnesMachine* m = new SnesMachine(cart.release());
     m->console.GetCpu()->Counts = m->console.GetSpc()->Counts = &m->counts;
+    if (BaseCartridge* c = m->console.GetCartridge(); c->Header.clock) // the clock's part of the save, behind the RAM
+        m->console.GetEmulator()->GetBatteryManager()->Clock = c->SaveRam.data() + c->Header.ram_size;
     return m;
 }
 uint32_t snes_machine_use_code(SnesMachine* m, const W65816Block* code, uint32_t count, const Spc700Block* sound, uint32_t sound_count)
