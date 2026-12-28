@@ -11,7 +11,7 @@
 // - Programs that use an SPU directly ("raw", without a thread) aren't possible yet: they talk to it through places in memory.
 //
 // Numbers of calls, structures and what the stop codes mean from PSL1GHT (MIT, commit 44970be: sys/spu.h, lv2/spu.h, spu/libsputhread,
-// samples/spu); channels and commands from the public "Cell Broadband Engine Architecture" (v1.01) and the SPU compiler's spu_mfcio.h.
+// samples/spu); channels and commands from the public "Cell Broadband Engine Architecture" (v1.01) and the SPU compiler's spu_mfcio.h (GCC).
 #include "lv2.h"
 
 #include "../spu/spu_estimates.h"
@@ -30,7 +30,7 @@ namespace
 constexpr uint32_t kStore = spu::kLocalStoreSize;
 constexpr uint32_t kThreadBase = 0xF0000000, kThreadStep = 0x100000; // where the threads of a group see each other
 constexpr uint64_t kUserEvent = 0xFFFFFFFF53505501, kRunEvent = 0xFFFFFFFF53505500;
-constexpr uint32_t kBadState = 0x8001000F, kNotConnected = 0x80010016;
+constexpr uint32_t kBadState = kBusy, kNotConnected = 0x80010016; // (PSL1GHT names no number of its own for "not in this state", so which one the console gives is unsettled)
 constexpr uint32_t kGroupExit = 1, kAllExit = 2, kTerminated = 4; // why a group ended
 constexpr uint32_t kMostThreads = 256;
 
