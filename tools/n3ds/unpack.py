@@ -218,7 +218,7 @@ def _card(data, base):
             raise _damaged("the program's memory layout makes no sense")
         parts.append((address, pages * PAGE + zeroed, code[at:at + size]))
         at += pages * PAGE
-    return {'name': _names(icon or b''), 'parts': parts, 'modules': _modules(data, base + romfs + PAGE, base + romfs + romfs_size) if has_files else []}
+    return {'name': _names(icon or b''), 'parts': parts, 'modules': _modules(data, base + romfs + PAGE, min(base + romfs + romfs_size, len(data))) if has_files else []}
 
 
 @contextlib.contextmanager
