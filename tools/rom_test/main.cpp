@@ -229,6 +229,16 @@ int main()
     CHECK(rom.title == "sky quest" && rom.region.empty() && !std::strcmp(rom.console->console, "gbc"));
     CHECK(rom.id.size() == 11 && RomConsole_OfId(rom.id) == rom.console && RomConsole_OfId(id) != rom.console);
     CHECK(Rom_Read(nameless, rom, error) && rom.title == "INSIDE" && rom.region == "Japan");
+#ifndef _WIN32
+    // (a file's name may hold a line break here: it doesn't become a line of the installed game's marker)
+    {
+        const fs::path broken = Put(hub / "files" / "Two\nLines (USA,\nmain x).gb", GameFile("INSIDE", false, 3));
+        CHECK(Rom_Read(broken, rom, error) && rom.title == "Two Lines" && rom.region == "USA, main x");
+        const std::string marker = Rom_MarkerText(rom);
+        CHECK(std::count(marker.begin(), marker.end(), '\n') == 4);
+        fs::remove(broken, ec);
+    }
+#endif
     CHECK(!Rom_Read(bad, rom, error) && !error.empty());
     CHECK(!Rom_Read(tiny, rom, error));
     CHECK(!Rom_IsId("GBAE01") && !Rom_IsId("GB1234567") && !Rom_IsId("GB1234567g") && !Rom_IsId(""));
