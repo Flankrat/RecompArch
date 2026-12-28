@@ -498,6 +498,14 @@ uint32_t LightCondSignal(uint32_t at)
     if (Thread* const t = First(c->waiting, LightOrder(at))) Wake(*t);
     return kOk;
 }
+uint32_t LightCondSignalTo(uint32_t at, uint64_t thread)
+{
+    Condition* const c = LightCondition(at);
+    if (!c) return kNoSuchId;
+    for (Thread* const t : c->waiting)
+        if (t->id == thread) return Wake(*t), kOk;
+    return kNotAllowed; // (as the system call does: it doesn't wait here)
+}
 uint32_t LightCondSignalAll(uint32_t at)
 {
     Condition* const c = LightCondition(at);
@@ -539,7 +547,7 @@ void Sync_Start()
                  { "sysPrxForUser", 0x1573DC3F, LV2_CALL(LightLock) }, { "sysPrxForUser", 0xAEB78725, LV2_CALL(LightTryLock) },
                  { "sysPrxForUser", 0x1BC200F4, LV2_CALL(LightUnlock) }, { "sysPrxForUser", 0xDA0EB71A, LV2_CALL(LightCondCreate) },
                  { "sysPrxForUser", 0x1C9A942C, LV2_CALL(LightCondDestroy) }, { "sysPrxForUser", 0x2A6D9D51, LV2_CALL(LightCondWait) },
-                 { "sysPrxForUser", 0xEF87A695, LV2_CALL(LightCondSignal) }, { "sysPrxForUser", 0xE9A1BD84, LV2_CALL(LightCondSignalAll) },
+                 { "sysPrxForUser", 0xEF87A695, LV2_CALL(LightCondSignal) }, { "sysPrxForUser", 0xE9A1BD84, LV2_CALL(LightCondSignalAll) }, { "sysPrxForUser", 0x52AADADF, LV2_CALL(LightCondSignalTo) },
                  { "sysPrxForUser", 0x8C2BB498, LV2_CALL(SpinInitialize) }, { "sysPrxForUser", 0xA285139D, LV2_CALL(SpinLock) },
                  { "sysPrxForUser", 0x722A0254, LV2_CALL(SpinTryLock) }, { "sysPrxForUser", 0x5267CB35, LV2_CALL(SpinInitialize) } });
 }

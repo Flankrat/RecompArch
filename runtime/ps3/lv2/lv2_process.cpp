@@ -208,6 +208,8 @@ Outcome RunProgram(const std::vector<uint8_t>& file, const Options& options)
     Modules_Start();
     Pictures_Start();
     Saves_Start();
+    Basics_Start();
+    NothingThere_Start();
     Dialogs_Start();
     Game_Start();
     if (!FillImports(imports, imports_end)) return Refuse("This program is damaged: its list of system functions.");

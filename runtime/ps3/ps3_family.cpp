@@ -353,6 +353,13 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* error, size_t err
         o.folders.emplace_back(std::string("/") + name, own / name);
     }
     fs::create_directories(own / "dev_hdd0" / "game", e);
+    // the console's second part of the disk: only what games can make again. Without it they go on as well
+    if (char cache[4096]; host->path(host, RA_PATH_CACHE, cache, sizeof cache) == RA_OK)
+    {
+        const fs::path second = PathFromUtf8(cache) / "ps3_dev_hdd1";
+        fs::create_directories(second, e);
+        if (!e) o.folders.emplace_back("/dev_hdd1", second);
+    }
     o.arguments = { "/app_home/program.self" };
     if (SetGameFolder(file, own, o)) Say(host, RA_LOG_INFO, "a game's folder: the program is " + o.arguments[0]);
     o.real_time = true;

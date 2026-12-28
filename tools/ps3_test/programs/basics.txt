@@ -1,0 +1,93 @@
+length 70
+same 1
+smaller 1
+larger 1
+gives its first back 1
+one two thr
+filled 1
+cut 1
+0101234589
+ABC1234589
+where 4041
+the end counts 1091
+q[Q{
+-5 7 4000000000 beef BEEF 10 ok text
+   42|42   |00042|+42|0xff
+nine 1 2 3 4 5 6 7 8
+-5000000000 123456789abcdef 4464 44 3.142    -2.50 0.0001 1.234500e+04
+abc     12 12    |    ab % %q
+counted 4
+a-12
+would be 13
+much | 120
+not one letter 5
+list 12 1.5 z
+counted 64
+list12 lis
+put
+pieces 1
+used again 1
+too large 0
+sorted 1
+random 00000000
+all sorts of 1
+on the stack 10
+not there 80010006
+start 00000000
+there 00000000
+wished 00000000
+one after the other 1
+no such file 8001002A
+first 119
+fine 00000000
+itten 
+the place stays 1
+not this one 00000000
+done 3
+too late 80010002
+end 00000000
+free 00000000
+GiB 32
+a cache 00000000
+/dev_hdd1/caches/MADEUP001
+once more 00000001
+still there 00000000
+empty 00000000
+gone 80010006
+a bad name 8002BC03
+before 80130101
+start 00000000
+twice 80130102
+state 00000000
+is 0
+cable 00000000
+address 80130108
+no such thing 80130106
+nat 80130108
+handler 00000000
+away 00000000
+really 80130104
+dialog 00000000
+closed 00000000
+no network 80130182
+told 3
+news 00000801
+news 00000802
+news 00000803
+end 00000000
+no mouse yet 80121204
+start 00000000
+info 00000000
+mice 20
+nothing 80121207
+nor so 1
+end 00000000
+screens 10
+the first 00000000
+ways 41
+no second 80010002
+nobody pulls it out 00000000
+this one 00000000
+woken 2
+it doesn't wait 80010009
+woken 3

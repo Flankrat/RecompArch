@@ -255,6 +255,9 @@ void Graphics_Start();
 void Modules_Start();
 void Pictures_Start();
 void Saves_Start();
+void Basics_Start();
+void NothingThere_Start();
+void Modules_Tell(uint32_t what); // the program hears it when it asks the system for news
 void Dialogs_Start();
 void Dialogs_Check(Ppu& c); // the program asks for news: an answered dialog calls its function
 inline void Answer(Ppu& c, uint64_t v) { c.r[3] = v; }

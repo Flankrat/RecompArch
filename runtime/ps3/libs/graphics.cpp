@@ -412,6 +412,24 @@ uint32_t VideoConfiguration(uint32_t, uint32_t at)
     Write<uint32_t>(at + 12, s_pitch);
     return kOk;
 }
+void ScreenCount(Ppu& c) { Answer(c, c.r[3] == 0 ? 1 : 0); }
+uint32_t ScreenInfo(uint32_t out, uint32_t device, uint32_t at)
+{
+    if (out != 0 || device != 0 || !Memory_Usable(at, 456)) return kInvalid;
+    std::memset(g_memory + at, 0, 456);
+    g_memory[at + 1] = 1; // RGB. (The first number, 0, is the kind of plug: HDMI)
+    g_memory[at + 5] = 1; // it is there
+    uint32_t n = 0;
+    for (const uint32_t mode : { 1, 2, 4, 5 }) // each: size, whole pictures, no scaling, 16:9, and 59.94 of them a second
+    {
+        const uint32_t to = at + 32 + 8 * n++;
+        g_memory[to] = uint8_t(mode), g_memory[to + 1] = 1, g_memory[to + 3] = 2;
+        Write<uint16_t>(to + 6, 1);
+    }
+    g_memory[at + 4] = uint8_t(n);
+    return kOk;
+}
+uint32_t ScreenCallback(uint32_t slot) { return slot < 4 ? kOk : kInvalid; } // (nobody pulls the plug: the functions are never called)
 uint32_t VideoState(uint32_t, uint32_t, uint32_t at)
 {
     if (!Memory_Usable(at, 16)) return kInvalid;
@@ -449,6 +467,8 @@ void Graphics_Start()
                  { "cellGcmSys", 0xDB769B32, LV2_CALL(MapLocal) }, { "cellGcmSys", 0xFB81C03E, MostMapped }, { "cellGcmSys", 0xA7EDE268, LV2_CALL(Reserve) },
                  { "cellGcmSys", 0x3B9BD5BD, LV2_CALL(Unreserve) }, { "cellGcmSys", 0x21397818, LV2_CALL(SetFlip) }, { "cellGcmSys", 0xD8F88E1A, LV2_CALL(FlipOnceLabel) } });
     AddLibrary({ { "cellSysutil", 0xA322DB75, ModeAvailable }, { "cellSysutil", 0xE558748D, LV2_CALL(Resolution) }, { "cellSysutil", 0x0BAE8772, LV2_CALL(ConfigureVideo) },
-                 { "cellSysutil", 0x15B0B0CD, LV2_CALL(VideoConfiguration) }, { "cellSysutil", 0x887572D5, LV2_CALL(VideoState) } });
+                 { "cellSysutil", 0x15B0B0CD, LV2_CALL(VideoConfiguration) }, { "cellSysutil", 0x887572D5, LV2_CALL(VideoState) },
+                 { "cellSysutil", 0x75BBB672, ScreenCount }, { "cellSysutil", 0x1E930EEF, LV2_CALL(ScreenInfo) }, { "cellSysutil", 0x8E8BC444, LV2_CALL(ScreenCallback) },
+                 { "cellSysutil", 0x7871BED4, LV2_CALL(ScreenCallback) }, { "cellSysutil", 0xCFDF24BB, LV2_CALL(Fine) } });
 }
 } // namespace ps3::lv2

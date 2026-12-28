@@ -20,6 +20,7 @@
 #include "../../platform/utf8_path.h"
 
 #include <algorithm>
+#include <deque>
 #include <cstdio>
 #include <map>
 #include <memory>
@@ -758,6 +759,78 @@ uint32_t TtyRead(int32_t, uint32_t, uint32_t, uint32_t answer)
     if (answer) Write<uint32_t>(answer, 0);
     return kOk;
 }
+uint32_t Access(uint32_t path, uint32_t) // is it there? (Everything that is may be read)
+{
+    const Place place = Locate(path);
+    return !place.front.empty() && (place.itself || There(place.front) || OnlyBehind(place)) ? kOk : kNoSuchFile;
+}
+uint32_t FreeSize(uint32_t, uint32_t block, uint32_t blocks) // the disk is never full: 32 GiB free (as in libs/game.cpp)
+{
+    Write<uint32_t>(block, 4096);
+    Write<uint64_t>(blocks, 8ull << 20);
+    return kOk;
+}
+
+// ---- files in the background: a thread of ours does one after the other, and calls the program's function after each
+struct Wish
+{
+    uint32_t id, about, function;
+    bool write;
+};
+std::deque<Wish> s_wishes;
+WaitList s_worker;
+bool s_has_worker = false;
+uint32_t s_next_wish = 1, s_wish_room = 0;
+void Background(Ppu& c)
+{
+    for (;;)
+    {
+        while (s_wishes.empty()) Wait(s_worker, kNever);
+        const Wish w = s_wishes.front();
+        s_wishes.pop_front();
+        uint32_t e = kBadAddress;
+        uint64_t done = 0;
+        if (Memory_Usable(w.about, 40)) // the file, 64 bits for where, the memory, 64 bits for how much, 64 of the program's own
+        {
+            const uint32_t file = Read<uint32_t>(w.about), memory = Read<uint32_t>(w.about + 16);
+            const uint64_t size = Read<uint64_t>(w.about + 24);
+            Write<uint64_t>(s_wish_room, 0);
+            const Open* o = Get(file);
+            const int64_t before = o ? Tell(o->file) : 0; // (the file's own place stays where it was)
+            e = SeekFile(file, Read<int64_t>(w.about + 8), 0, 0);
+            if (e == kOk) e = w.write ? WriteFile(file, memory, size, s_wish_room) : ReadFile(file, memory, size, s_wish_room);
+            if ((o = Get(file))) Seek(o->file, before, SEEK_SET);
+            done = Read<uint64_t>(s_wish_room);
+        }
+        if (w.function) CallProgram(c, w.function, { w.about, uint64_t(int64_t(int32_t(e))), w.id, done });
+    }
+}
+uint32_t Wished(uint32_t about, uint32_t answer, uint32_t function, bool write)
+{
+    if (!Memory_Usable(about, 40)) return kBadAddress;
+    if (!Get(Read<uint32_t>(about))) return kBadFile;
+    if (!s_wish_room && !(s_wish_room = Memory_NewStack(0x10000))) return kNoMemory;
+    if (!s_has_worker)
+    {
+        Thread* const t = NewThread(Read<uint32_t>(NativeDescriptor(Background)), 0, 0, 0, 0x10000, false, "files in the background");
+        if (!t) return kNoMemory;
+        t->ours = s_has_worker = true;
+    }
+    Write<uint32_t>(answer, s_next_wish);
+    s_wishes.push_back({ s_next_wish++, about, function, write });
+    if (!s_worker.empty()) Wake(*s_worker.front());
+    return kOk;
+}
+uint32_t ReadLater(uint32_t about, uint32_t answer, uint32_t function) { return Wished(about, answer, function, false); }
+uint32_t WriteLater(uint32_t about, uint32_t answer, uint32_t function) { return Wished(about, answer, function, true); }
+uint32_t CancelLater(uint32_t id) // one that hasn't begun
+{
+    for (auto w = s_wishes.begin(); w != s_wishes.end(); ++w)
+        if (w->id == id) return s_wishes.erase(w), kOk;
+    return kInvalid;
+}
+uint32_t LaterStart(uint32_t) { return kOk; }
+
 uint32_t OpenByLibrary(uint32_t path, uint32_t flags, uint32_t answer, uint32_t, uint64_t) { return OpenFile(path, flags, answer); }
 } // namespace
 
@@ -845,6 +918,9 @@ void Files_Start()
                  { "sys_fs", 0xECDCF2AB, LV2_CALL(WriteFile) }, { "sys_fs", 0xA397D042, LV2_CALL(SeekFile) }, { "sys_fs", 0x7DE6DCED, LV2_CALL(Stat) },
                  { "sys_fs", 0xEF3EFA34, LV2_CALL(FStat) }, { "sys_fs", 0x99406D0B, LV2_CALL(Chmod) }, { "sys_fs", 0xBA901FE6, LV2_CALL(MakeFolder) },
                  { "sys_fs", 0x2796FDF3, LV2_CALL(RemoveFolder) }, { "sys_fs", 0x7F4677A8, LV2_CALL(RemoveFile) }, { "sys_fs", 0x3F61245C, LV2_CALL(OpenFolder) },
-                 { "sys_fs", 0xFF42DCC3, LV2_CALL(CloseFolder) }, { "sys_fs", 0x5C74903D, LV2_CALL(ReadFolder) } });
+                 { "sys_fs", 0xFF42DCC3, LV2_CALL(CloseFolder) }, { "sys_fs", 0x5C74903D, LV2_CALL(ReadFolder) },
+                 { "sys_fs", 0x06E681ED, LV2_CALL(Access) }, { "sys_fs", 0xAA3B4BCD, LV2_CALL(FreeSize) }, { "sys_fs", 0xDB869F20, LV2_CALL(LaterStart) },
+                 { "sys_fs", 0x9F951810, LV2_CALL(LaterStart) }, { "sys_fs", 0xC1C507E7, LV2_CALL(ReadLater) }, { "sys_fs", 0x4CEF342E, LV2_CALL(WriteLater) },
+                 { "sys_fs", 0x7F13FC8C, LV2_CALL(CancelLater) } });
 }
 } // namespace ps3::lv2

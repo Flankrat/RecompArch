@@ -288,6 +288,36 @@ uint32_t SystemText(uint32_t id, uint32_t to, uint32_t room)
     PutText(to, "Player", room);
     return kOk;
 }
+// A folder of its own for each game, for things it can make again: what lies there stays until the game asks for another one.
+// (sysutil/cache.h: a name of 32 letters, then room for the path)
+constexpr uint32_t kCacheCleared = 0, kCacheKept = 1, kCacheBad = 0x8002BC03, kCacheNone = 0x8002BC04, kCacheFailed = 0x8002BC02;
+std::string s_cache;
+uint32_t CacheMount(uint32_t at)
+{
+    if (!Memory_Usable(at, 32 + 1055)) return kCacheBad;
+    std::string name = ReadText(at, kDirRoom);
+    if (name.empty()) name = "CACHE"; // (the one of this program: unsettled)
+    if (!GoodDir(name)) return kCacheBad;
+    const std::string folder = "/dev_hdd1/caches/" + name;
+    const fs::path p = Pc(folder);
+    std::error_code e;
+    const bool there = !p.empty() && fs::is_directory(p, e);
+    if (p.empty() || (!there && !fs::create_directories(p, e))) return Log("no place for the game's cache"), kCacheFailed;
+    s_cache = folder;
+    PutText(at + 32, folder, 1055);
+    return there ? kCacheKept : kCacheCleared;
+}
+uint32_t CacheClear()
+{
+    if (s_cache.empty()) return kCacheNone;
+    std::error_code e;
+    for (fs::directory_iterator it(Pc(s_cache), e), end; !e && it != end; it.increment(e))
+    {
+        std::error_code none;
+        fs::remove_all(it->path(), none);
+    }
+    return e ? kCacheFailed : kOk;
+}
 // The disc never changes here: the callbacks are kept, never called
 uint32_t DiscCallbacks(uint32_t eject, uint32_t insert)
 {
@@ -306,6 +336,9 @@ void Game_Start()
     s_now = {};
     s_exit_value = 0;
     s_disc_eject = s_disc_insert = 0;
+    s_cache.clear();
+    AddLibrary({ { "cellSysutil", 0x1E7BFF94, LV2_CALL(CacheMount) }, { "cellSysutil", 0x744C1544, LV2_CALL(CacheClear) },
+                 { "cellSysutil", 0xDFDD302E, LV2_CALL(DiscCallbacks) }, { "cellSysutil", 0xEDC34E1A, LV2_CALL(NoDiscCallbacks) } });
     AddLibrary({ { "cellGame", 0xF52639EA, LV2_CALL(BootCheck) }, { "cellGame", 0xDB9819F3, LV2_CALL(DataCheck) },
                  { "cellGame", 0x70ACEC67, LV2_CALL(ContentPermit) }, { "cellGame", 0x42A2E133, LV2_CALL(CreateGameData) },
                  { "cellGame", 0x3A5D726A, LV2_CALL(GetParamString) }, { "cellGame", 0xB7A45CAF, LV2_CALL(GetParamInt) },

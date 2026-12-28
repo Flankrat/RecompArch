@@ -37,7 +37,7 @@ class MoreTest(unittest.TestCase):
         cls.folder = pathlib.Path(cls.temp.name)
         cls.runner = str(cls.folder / ("ps3_run" + system.RUN))
         subprocess.run([*CXX, *system.CXX_OPTIONS, "-o", cls.runner, *system.ps3_run_objects(False)], check=True)
-        for name in ("spus", "shown", "saves", "more"):
+        for name in ("spus", "shown", "saves", "more", "basics"):
             system.build_program(name, cls.folder / f"{name}.elf")
 
     def setUp(self):
@@ -251,6 +251,14 @@ class MoreTest(unittest.TestCase):
         (save / "PARAM.SFO").write_bytes(b"nonsense")
         self.assertIn("load 8002B406", self.saves("load")[0])
         self.assertEqual((save / "DATA.BIN").read_bytes(), b"one")
+
+    def test_what_games_ask_first(self):
+        want = (PROGRAMS / "basics.txt").read_text(encoding="utf-8")
+        second = pathlib.Path(tempfile.mkdtemp(dir=self.disk.parent))
+        for how in ((), ("--seed", "4")):
+            text, said, _ = self.run_program("basics", "--folder", f"/dev_hdd1={second / str(len(how))}", *how)
+            self.assertEqual(text, want, said)
+        self.assertEqual(list(self.disk.iterdir()), [])
 
     # ---------------------------------------------------------------- dialogs, memory put aside, the graphics library
     def test_more_functions(self):
