@@ -44,7 +44,11 @@ KIT_LICENCES = ('LLVM-LICENSE.txt', 'Python-LICENSE.txt')
 PLAYERS_FOLDERS = {'games', 'game', 'game_code', 'generated', 'keys', 'saves', 'console_test'}
 PLAYERS_FILES = {'config.ini', 'update_state.json', '.ds_store'}
 PLAYERS_ENDINGS = ('.key', '.keys', '.iso', '.gcm', '.rvz', '.wbfs', '.wia', '.gcz', '.ciso', '.nkit', '.wad', '.gci', '.sav', '.srm',
-                   '.dol', '.rel', '.rpx', '.rpl', '.xex', '.xbe', '.nds', '.3ds', '.cia', '.gb', '.gbc', '.gba')
+                   '.dol', '.rel', '.rpx', '.rpl', '.xex', '.xbe', '.nds', '.3ds', '.cia', '.gb', '.gbc', '.gba', '.nes', '.sfc',
+                   '.smc', '.md', '.ws', '.wsc', '.vb', '.pce', '.chd', '.cue', '.gdi', '.cdi', '.pbp', '.cso', '.pkg', '.vpk', '.wud',
+                   '.wux', '.cci', '.cxi', '.3dsx', '.tik', '.rap', '.rif', '.dkey')
+# (.md is a Genesis game's ending, and a text's: ours are named, and Python brings some)
+TEXTS = ('README.md', 'CREDITS.md')
 # where libraries may lie: ours, and the kit's own
 KIT_PROGRAMS = ('Contents/Resources/python/', 'Contents/Resources/tools/llvm/')
 
@@ -181,7 +185,8 @@ def check(app):
                     wrong.append(f'{rel}: a link that leads out of the app')
                 elif not os.path.exists(path):
                     wrong.append(f'{rel}: a link to nothing')
-            if (name in dirs and low in PLAYERS_FOLDERS) or low in PLAYERS_FILES or low.endswith(PLAYERS_ENDINGS):
+            text = low.endswith('.md') and (name in TEXTS or rel.startswith(KIT_PROGRAMS))
+            if (name in dirs and low in PLAYERS_FOLDERS) or low in PLAYERS_FILES or (low.endswith(PLAYERS_ENDINGS) and not text):
                 wrong.append(f'{rel}: games, their code, saves, settings and keys are the player\'s')
             if low.endswith('.ini') and not rel.startswith(KIT_PROGRAMS):     # (Python has a few of its own)
                 wrong.append(f'{rel}: settings are the player\'s')

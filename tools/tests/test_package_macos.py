@@ -144,7 +144,8 @@ class PackageMacosTest(unittest.TestCase):
                     'Contents/Resources/licenses/prod.keys', 'Contents/Resources/a/game.ISO', 'Contents/Resources/a.rvz',
                     'Contents/Resources/a.wbfs', 'Contents/Resources/save.gci', 'Contents/Resources/brawl.dylib',
                     'Contents/Frameworks/other.dylib', 'Contents/Resources/config.ini', 'Contents/Resources/controllers/Wiimote1.ini', 'Contents/Resources/update_state.json',
-                    'Contents/Resources/.DS_Store', 'Contents/MacOS/libSDL3.0.dylib'):
+                    'Contents/Resources/.DS_Store', 'Contents/MacOS/libSDL3.0.dylib',
+                    *(f'Contents/Resources/game{e}' for e in ('.nes', '.sfc', '.md', '.ws', '.vb', '.pce', '.chd', '.cue', '.gdi', '.pkg', '.vpk', '.wud', '.3dsx', '.rap'))):
             with self.subTest(rel):
                 path = os.path.join(self.app, *rel.split('/'))
                 made = os.path.dirname(path)
@@ -162,7 +163,7 @@ class PackageMacosTest(unittest.TestCase):
         for folder in ('python/lib', 'tools/llvm/lib'):
             path = os.path.join(self.app, 'Contents', 'Resources', *folder.split('/'))
             os.makedirs(path)
-            for name in ('libkit.dylib', 'mypy.ini'):
+            for name in ('libkit.dylib', 'mypy.ini', 'LICENSE.md'):
                 with open(os.path.join(path, name), 'w'):
                     pass
         pm.check(self.app)
@@ -172,7 +173,7 @@ class PackageMacosTest(unittest.TestCase):
         import stage_build_kit
         for rel in stage_build_kit.kit_files():
             *folders, name = rel.lower().split('/')
-            self.assertFalse(pm.PLAYERS_FOLDERS & set(folders) or name in pm.PLAYERS_FILES or name.endswith(pm.PLAYERS_ENDINGS), rel)
+            self.assertFalse(pm.PLAYERS_FOLDERS & set(folders) or name in pm.PLAYERS_FILES or (name.endswith(pm.PLAYERS_ENDINGS) and rel.split('/')[-1] not in pm.TEXTS), rel)
 
     def test_a_link_out_of_the_app(self):
         self.assertEqual(self.package().returncode, 0)
