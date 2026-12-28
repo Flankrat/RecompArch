@@ -214,7 +214,7 @@ int main(int argc, char** argv)
                 words >> us;
                 std::this_thread::sleep_for(std::chrono::microseconds(us));
                 asked = now();
-                if (family->stop(game) != RA_OK) code = 4;
+                if (family->stop(game) != RA_OK) std::printf("stop() took too long\n"), std::fflush(stdout), code = 4;
                 return;
             }
         }

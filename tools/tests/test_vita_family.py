@@ -105,11 +105,15 @@ class FamilyTest(unittest.TestCase):
         os.mkdir(self.folder)
 
     def play(self, script, game=None, library=None, code=0, **more):
-        """-> what was said, line by line"""
+        """-> what was said, line by line. A full PC can hold a stop up for the five seconds that the hub waits (seen: 5.2 s with 28 busy threads):
+        then it is played again, a few times. A program that really doesn't stop doesn't do so in any of them"""
         path = os.path.join(self.folder, 'script.txt')
         with open(path, 'w', encoding='utf-8') as f:
             f.write(script)
-        r = subprocess.run([self.play_exe, self.family, game or self.game, library or self.library, self.folder, path], capture_output=True, text=True, errors='replace', timeout=300, **more)
+        for _ in range(4):
+            r = subprocess.run([self.play_exe, self.family, game or self.game, library or self.library, self.folder, path], capture_output=True, text=True, errors='replace', timeout=300, **more)
+            if r.returncode != 4 or 'stop() took too long' not in r.stdout:
+                break
         self.assertEqual(r.returncode, code, r.stdout[-3000:] + r.stderr[-1000:])
         return r.stdout.splitlines()
 

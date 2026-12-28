@@ -784,13 +784,13 @@ class FamilyTest(unittest.TestCase):
         return done.returncode, lines
 
     def quickest(self, limit, play):
-        """What play() -> lines says when its Stop took less than `limit` seconds. A busy PC makes a Stop longer, never shorter: so one of a few has
-        to be in time, and one that waits too long by itself never is."""
+        """What play() -> lines says when its Stop was through in less than `limit` seconds. A busy PC makes a Stop longer, never shorter: so one of a
+        few has to be in time, and one that waits too long by itself never is."""
         times = []
         for _ in range(6):
             lines = play()
             times += [float(line.split()[2]) for line in lines if line.startswith('it took ')]
-            if times[-1] < limit:
+            if times[-1] < limit and 'stop: 0' in lines:
                 return lines
         self.fail(f'each Stop took longer than {limit} s: {times}, {lines}')
 
@@ -1040,10 +1040,8 @@ class FamilyTest(unittest.TestCase):
             build_cafe_game.main([os.path.join(self.here, name + '.rpx'), '--out', os.path.join(self.here, name)])
             for compiled in '01':
                 with self.subTest(interrupts=interrupts, compiled=compiled):
-                    status, lines = self.play('--seconds=1', f'--set=compiled={compiled}', image=os.path.join(self.here, name, 'cafe_image.bin'))
-                    self.assertEqual(status, 0, lines)
+                    lines = self.quickest(5, lambda: self.play('--after=hangs:0.2', f'--set=compiled={compiled}', image=os.path.join(self.here, name, 'cafe_image.bin'))[1])
                     self.assertTrue(any(line.endswith('hangs') for line in lines), lines)
-                    self.assertIn('stop: 0', lines)
                     self.assertIn('[info] the game was ended: it did not leave by itself', lines)
 
     def test_a_save_that_stays_open_takes_its_place_all_the_same(self):
@@ -1069,9 +1067,13 @@ class FamilyTest(unittest.TestCase):
             self.assertEqual(self.saved(saves, 'new.sav'), CONTENTS[what])
             os.remove(os.path.join(saves, 'new.sav'))
         # and once more when it is stopped, which cuts nothing off here
-        saves = self.start_with()
-        status, lines = self.play('--after=written:0.2', image=image)
-        self.assertEqual(status, 0, lines)
+
+        def play():
+            self.start_with()
+            status, lines = self.play('--after=written:0.2', image=image)
+            self.assertEqual(status, 0 if 'stop: 0' in lines else 1, lines)
+            return lines
+        self.quickest(5, play)
         self.assertEqual(self.saved(saves), new)
 
     def watched(self, saves, image, until, name='save.sav', **environment):
@@ -1175,10 +1177,9 @@ class FamilyTest(unittest.TestCase):
             self.start_with([*[step for name in names for step in (('open', name), ('write', 'whole'), ('close',))], ('exit',)])
             status, lines = self.play('--after=closed:0.3', image=image, RECOMP_TEST_HELD=held)
             self.assertTrue(any('closed' in line for line in lines), lines)
-            self.assertIn('stop: 0', lines)
-            self.assertEqual(self.notices(lines)[-1].count('used at the next start'), len(names), lines)
             return lines
-        self.quickest(3.5 if game.WINDOWS else 3.0, play)
+        lines = self.quickest(3.5 if game.WINDOWS else 3.0, play)
+        self.assertEqual(self.notices(lines)[-1].count('used at the next start'), len(names), lines)
         os.remove(held)
         self.next_start()
         saves = os.path.join(self.here, 'saves', 'wiiu', 'save')
