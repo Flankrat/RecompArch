@@ -57,6 +57,7 @@
 #include <cstring>
 #include <format>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <map>
 #include <random>
@@ -1220,10 +1221,26 @@ static void TestCardStop()
     std::printf("EXI: the memory card's last save when the program ends\n");
     constexpr uint32_t kLong = 30'000;   // (a limit a busy computer doesn't reach either)
     g_config.gcSlotA = g_config.gcSlotB = 1;
-    EXI_Write32(0x00, 1u << 7);   // (the card is opened by its first use)
+    // a card file from before saves were .gci files, whose save can't be written at first
+    // (platform/save_file.h: as on a full disk): the file keeps its name, since it is the only place
+    // that save is in, and the next start would read it again
+    const std::filesystem::path raw = std::filesystem::path(IOS_NandRoot()) / "memcard" / "ZHBE01_A.raw", moved = raw.string() + ".converted";
+    std::filesystem::create_directories(raw.parent_path());
+    const std::vector<uint8_t> before = TestCard('r');
+    std::ofstream(raw, std::ios::binary).write((const char*)before.data(), (std::streamsize)before.size());
+    const auto kept = [&] { return std::filesystem::exists(raw) && !std::filesystem::exists(moved) && OnDisk() == ""; };
+    g_saveFileFailClose = [](const std::filesystem::path&) { return true; };
+    EXI_Write32(0x00, 1u << 7);   // (the cards are opened by their first use)
     EXI_Write32(0x00, 0);
     CHECK(s_pollHook != nullptr);
     if (!s_pollHook) return;
+    CHECK(kept());
+    CHECK(!StopWhileGameRuns(kLong));   // (tried again, and still not possible)
+    CHECK(kept());
+    g_saveFileFailClose = nullptr;
+    CHECK(StopWhileGameRuns(kLong));
+    CHECK(OnDisk() == "rr" && !std::filesystem::exists(raw) && std::filesystem::exists(moved));
+    g_pauseLifted = false;
     const auto write = [](const std::vector<uint8_t>& card, uint32_t from, uint32_t to) {
         for (uint32_t at = from; at < to; at += 512) CardPage(at, card.data() + at);
     };
@@ -1237,7 +1254,7 @@ static void TestCardStop()
 
     // a save, then Stop at once
     write(TestCard('a'), 0, kEnd);
-    CHECK(OnDisk() == "");
+    CHECK(OnDisk() == "rr");
     CHECK(StopWhileGameRuns(kLong));
     CHECK(OnDisk() == "aa");
 
