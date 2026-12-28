@@ -345,7 +345,7 @@ public documents, on RecompArch's own MIPS code (`tools/mips/isa.py`, `flow.py`)
 
 | What | From | How |
 |---|---|---|
-| the hardware: signal processor, drawing chip's commands, picture, sound, memory, cartridge, pads; the processor that runs a homebrew cartridge's loader and programs with 64-bit addresses | [ares](https://github.com/ares-emulator/ares) 99a40a4 by the ares team, Near and others (ISC): the files listed in `cmake/ares-n64-files.txt` | unchanged, downloaded by the build |
+| the hardware: signal processor, drawing chip's commands, picture, sound, memory, cartridge, pads; the processor, only for a homebrew cartridge's loader | [ares](https://github.com/ares-emulator/ares) 99a40a4 by the ares team, Near and others (ISC): the files listed in `cmake/ares-n64-files.txt` | unchanged, downloaded by the build |
 | drawing on the graphics card | parallel-RDP and parts of Granite by Hans-Kristian Arntzen (Themaister) (MIT), volk by Arseny Kapoulkine (MIT), Vulkan-Headers (Apache-2.0), as they lie in ares | the same |
 | what those files need | [sljit](https://github.com/zherczeg/sljit) (BSD-2-Clause), [sse2neon](https://github.com/DLTcollab/sse2neon) (MIT), [xxHash](https://github.com/Cyan4973/xxHash) (BSD-2-Clause) | the same |
 | `runtime/n64/ares_stub/`, `n64_console.cpp`, `n64_processor.cpp` | written for RecompArch, with the names ares's files call | |
