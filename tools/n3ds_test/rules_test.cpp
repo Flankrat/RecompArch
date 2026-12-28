@@ -60,6 +60,16 @@ void Ends()
     N3dsCheck(rule.Now(true, false, t + 1600ms, mayStop) && waited == 600ms, "Stop doesn't end when the save is through");
 }
 
+void Stuck()
+{
+    using namespace std::chrono_literals;
+    StuckRule rule;
+    const StuckRule::Clock::time_point t{ 100s };
+    N3dsCheck(!rule.Now(t + 1000s), "it ends by itself");
+    rule.Asked(t), rule.Asked(t + 2s);          // (the hub may ask again: the first time counts)
+    N3dsCheck(!rule.Now(t + 2200ms) && rule.Now(t + 3s), "a program that is stuck is ended too early or too late");
+}
+
 void Libraries()
 {
     Program program;
@@ -148,6 +158,7 @@ void RulesSuite()
 {
     Pictures();
     Ends();
+    Stuck();
     Libraries();
     Cards();
     Glue();

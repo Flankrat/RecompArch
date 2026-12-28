@@ -18,6 +18,7 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -85,6 +86,7 @@ struct RaGame
     bool compiled = false;                  // `code` holds this program
     std::atomic<bool> paused{ false }, running{ false }, stopping{ false }, over{ false };
     std::atomic<bool> atOnce{ false };      // (with stopping:) not even a save is waited for
+    n3ds::StuckRule stuck;
     std::atomic<uint32_t> percent{ 0 };     // of the console's speed, over the last second
     std::mutex lock;
     std::condition_variable changed;
@@ -120,6 +122,7 @@ const Controls& Now()
     const Clock::time_point time = Clock::now();
     if (time - read < std::chrono::milliseconds(2)) return now;
     read = time;
+    if (s_game->stuck.Now(time)) throw std::runtime_error("the program keeps the console's own software busy, and it didn't come back");
     const RaHost* host = s_game->host;
     now.pad = {};
     now.pad.struct_size = sizeof now.pad;
@@ -655,6 +658,19 @@ void RunConsole()
         });
     });
     Window window(scale);
+    // (left with an exception: the console is switched off before its window goes, else its parts look for the window when the
+    // process ends. The saves come first: switching off closes the program's files, and a half one would count as finished)
+    const struct Off
+    {
+        Core::System& system;
+        ~Off()
+        {
+            if (!system.IsPoweredOn()) return;
+            RecompArch::EndSaves(true);
+            try { system.Shutdown(); }
+            catch (const std::exception& e) { Say(RA_LOG_WARN, std::format("switching off: {}", e.what())); }
+        }
+    } off{ system };
     auto status = system.Load(window, game.file);
     if (status != Core::System::ResultStatus::Success)
     {
@@ -708,6 +724,8 @@ void Play()
     }
     catch (const std::exception& e)     // (the graphics driver's errors, mostly)
     {
+        if (s_game->stopping) Say(RA_LOG_WARN, std::format("stopped in the middle: {}", e.what()));
+        else
         Tell("The game stopped", std::format("The console stopped with an error: {}", e.what()));
     }
     std::lock_guard lock(s_game->lock);
@@ -862,6 +880,7 @@ RaRunState State(RaGame* game)
 int Stop(RaGame* game)
 {
     std::unique_lock lock(game->lock);
+    game->stuck.Asked(Clock::now());
     game->stopping = true;
     game->changed.notify_all();
     return game->changed.wait_for(lock, std::chrono::seconds(4), [&] { return game->over.load(); }) ? RA_OK : RA_ERR_FAILED;

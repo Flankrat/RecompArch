@@ -2,6 +2,7 @@
 #pragma once
 // What the family (n3ds_family.cpp) decides without the console: nothing here needs Azahar, so that recomparch_n3ds_test
 // (tools/n3ds_test/rules_test.cpp) can check it in every build.
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -47,6 +48,28 @@ public:
 
 private:
     Clock::time_point m_told{};
+};
+
+// A program can keep one of the console's own functions busy for ever, by a senseless number: then RunLoop never comes back to
+// where StopRule is asked. Whatever the family is called for from in there asks this, and leaves with an exception when the
+// player has been waiting for longer than any save may take (2 s), but before Stop gives up (4 s)
+class StuckRule
+{
+public:
+    using Clock = std::chrono::steady_clock;
+    void Asked(Clock::time_point now)       // the player pressed Stop
+    {
+        Clock::rep none = 0;
+        m_since.compare_exchange_strong(none, now.time_since_epoch().count());
+    }
+    bool Now(Clock::time_point now) const
+    {
+        const Clock::rep since = m_since;
+        return since && now.time_since_epoch() - Clock::duration(since) > std::chrono::milliseconds(2700);
+    }
+
+private:
+    std::atomic<Clock::rep> m_since{ 0 };
 };
 
 // ------------------------------------------------------------------ the game's library

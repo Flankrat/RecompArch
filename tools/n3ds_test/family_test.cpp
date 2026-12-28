@@ -4,6 +4,7 @@
 //   decoder    a program that asks for the New 3DS's video decoder gets an answer (it waited for ever: a black screen)
 //   save       Stop in the middle of a save: the program finishes it first
 //   hand       where the finger is on the lower screen, and which button is which
+//   busy       a program that keeps the console's own software busy for ever: Stop ends it all the same
 //   again      Pause holds the console, letting go makes it go on
 // Every case is a process of its own, as in the hub: a console starts once.
 //
@@ -189,6 +190,14 @@ const Case kCases[] = {
           Check(family->stop(game) == RA_OK, "Stop isn't through");
       },
       [] {} },
+    { "busy", 3,
+      [](const RaFamily* family, RaGame* game, const std::atomic<bool>&)
+      {
+          Check(Wait([] { return Says("busy 00000000"); }), "the program doesn't start");
+          std::this_thread::sleep_for(std::chrono::milliseconds(200));
+          Check(family->stop(game) == RA_OK, "Stop isn't through");
+      },
+      [] {} },
     { "again", 2,
       [](const RaFamily* family, RaGame* game, const std::atomic<bool>&)
       {
@@ -241,7 +250,7 @@ int Play(const Case& c, const fs::path& self)
     player.join();
     c.after();
     std::fflush(stdout);
-    std::_Exit(s_failures ? 1 : 0);
+    return s_failures ? 1 : 0;      // (an ordinary end, with everything taken down: a crash in that counts as well)
 }
 }   // namespace
 

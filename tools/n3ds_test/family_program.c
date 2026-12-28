@@ -7,6 +7,7 @@
 // The word after the first instruction says what to do; the test puts it in.
 //   0  asks for the New 3DS's video decoder and says what came back, then ends
 //   1  saves again and again: /save.bin, four pieces of 4 KiB, 60 ms apart, each full of the save's number
+//   3  asks for the circle pad's service with 0 ms between two looks at it: Azahar's never comes back from that
 //   2  says where the finger is, and which buttons are held, whenever that changes
 typedef unsigned int u32;
 typedef unsigned short u16;
@@ -139,6 +140,16 @@ static void Saves(u32 services)
     }
 }
 
+static void Busy(u32 services)
+{
+    const u32 stick = Service(services, "ir:rst", 6);
+    u32* c = Commands();
+    c[0] = 0x00020080, c[1] = 0, c[2] = 0;
+    Say("busy", 0, 0);
+    Send(stick);
+    for (;;) Sleep(100);
+}
+
 static void Hand(u32 services)
 {
     const u32 hid = Service(services, "hid:USER", 8);
@@ -166,6 +177,7 @@ __attribute__((used, noreturn)) void Main(void)
     if (g_what == 0) Decoder(services);
     if (g_what == 1) Saves(services);
     if (g_what == 2) Hand(services);
+    if (g_what == 3) Busy(services);
     Say("end", 0, 0);
     End();
 }
