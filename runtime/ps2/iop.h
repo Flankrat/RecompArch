@@ -10,8 +10,8 @@
 // same calls with code of our own. A service is there only after the program has loaded the module that has it, as on the console.
 //
 // Nothing is made up: what a program asks for and isn't here is written down in `missing` and gets the console's answer for
-// "there is no such thing". Modules a program brings along would have to run; they are named there too (the next stage runs them).
-// Exception: a few free modules whose calls are public, recognised by the name inside them, are answered here too until then
+// "there is no such thing". Modules a program brings along really run (iop_modules.h), but for its versions of the ones for pads and cards.
+// Exception: a few free modules whose calls are public, recognised by the name inside them, are answered here too
 // (audsrv, PS2SDK's sound module: sound.h; cdfs, its other way to a disc's files). A call that has to wait (for room in the sound's ring) is answered later, at a half picture.
 //
 // The numbers and buffers of the calls are the ones PS2SDK's libraries for the main processor use (libpad, libmc, fileio, loadfile, libcdvd; AFL-2.0,
@@ -23,8 +23,10 @@
 #include <memory>
 #include <string_view>
 
+#include "iop_modules.h"
 #include "memory_card.h"
 #include "sound.h"
+#include "spu2.h"
 
 namespace ps2 { struct Module; }
 struct DiscSource; // disc/disc_image.h
@@ -68,9 +70,17 @@ public:
     bool flooded = false;                                     // more calls came than can be kept: the program calls without end and never takes an answer
     static constexpr uint32_t PACKETS = 0x1000;               // where it sends its own
 
+    // The disc's own modules (iop_modules.h). Run: up to this time of the main processor's. Next: when this side has something to do by itself.
+    void Run(int64_t main_cycles);
+    int64_t Next() const { return modules_->Any() ? modules_->Next() * Modules::MAIN_CYCLES : INT64_MAX; }
+    bool Busy() const { return modules_->Any(); }
+    Spu2 chip;
+    ~Side();
+
     void HalfPicture(); // 60 times a second of the console's time: the pads' state goes to the program, the sound that is due comes out
     void Restart();     // of this processor: loaded modules, open files and pads are gone
     std::vector<std::string> missing; // what was asked for and isn't here, each once
+    std::function<void(const std::string&)> trace; // for looking into a program: every packet that comes, in one line; empty: nobody looks
     std::string foreign;              // the first module (or set of modules) the program brought that would have to run on this processor
 
     // Sound (sound.h): 48 kHz, pairs of samples (left, right), a block of 512 at a time, at the console's time.
@@ -80,6 +90,15 @@ public:
     bool Waits() const { return !waiting_.empty(); }          // a call is answered later (the time it waits for will come)
 
 private:
+    friend class Modules;
+    std::unique_ptr<Modules> modules_;
+    int64_t now_ = 0;                 // of the main processor's time
+    int64_t pause_end_ = 0;           // of the second processor's time: the pause between two pictures is over then
+    bool starts_ = false, later_ = false; // LoadModule: its start goes on and `done` is called later; a call is answered later
+    uint32_t call_[16]{};             // the packet of the call that is being answered
+    uint32_t Take(uint32_t size, uint32_t how, uint32_t at); // memory of this side: 0 from below, 1 from above, 2 there. 0: none
+    bool Give(uint32_t at);
+    uint32_t Room(bool largest) const;
     struct Open
     {
         enum Kind { NONE, DISK, DISC, MEMORY, CARD, FOLDER } kind = NONE;
@@ -100,17 +119,22 @@ private:
     using Args = std::vector<uint8_t>;
 
     void Packet(uint32_t at);
+    void Trace(const uint32_t* w);
     void Send(uint32_t what, const std::vector<uint32_t>& words);
     void Miss(const std::string& what);
     bool Call(uint32_t service, uint32_t function, Args& a, uint32_t size); // `a`: what was sent, then the answer; at least 2 KB
     void Files(uint32_t function, Args& a, uint32_t size);
+    void NewFiles(uint32_t function, Args& a, uint32_t size);
+    void ReadSet(const std::string& name);
     void Loader(uint32_t function, Args& a);
     void Memory(uint32_t function, Args& a);
     void Pads(Args& a);
     void Cards(uint32_t function, Args& a);
-    int32_t LoadModule(const std::string& name);
+    using Done = std::function<void(int32_t number, uint32_t result)>;
+    int32_t LoadModule(const std::string& name, const std::vector<uint8_t>& arguments = {}, const Done& done = {});
+    int32_t OwnModule(const std::string& name); // one of the console's own, by its name in capitals; below 0: there is none
     bool TooManyModules();
-    int32_t Brought(const ps2::Module& m, const std::string& from);
+    int32_t Brought(const ps2::Module& m, const std::string& from, const std::vector<uint8_t>& arguments, const Done& done);
     bool OnDisc(const std::string& device) const; // whether names of this device are the disc's (iop_disc.cpp, with the next ones)
     int32_t FindOnDisc(const std::string& path, DiscFile& out);
     int32_t ReadDisc(const Open& file, std::vector<uint8_t>& out);
@@ -138,6 +162,8 @@ private:
     std::map<uint32_t, uint32_t> servers_;       // number of the service -> the address a program calls it by
     std::vector<std::string> loaded_;
     std::vector<Open> files_;
+    int file_version_ = 0;                       // of the file service, from the set of modules the program restarted with: 0 our oldest, 2200 and later: NewFiles
+    uint32_t file_answers_ = 0;                  // where in the main processor's memory the newer one's answers go
     PadPort pads_[2];
     uint32_t pad_lines_ = 0, pad_frame_ = 0;     // the buffer that says which ports are open
     int32_t card_answer_ = 0;                    // the card service's last one: a call it doesn't know repeats it

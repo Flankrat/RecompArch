@@ -53,6 +53,7 @@ gs::Picture FirstPicture();
 void TestHardware();    // hw_test.cpp
 void TestCards();       // card_test.cpp
 void TestIoSide();      // iop_test.cpp
+void TestModulesRun();  // module_test.cpp
 
 namespace
 {
@@ -1314,6 +1315,53 @@ void TestShortCuts()
     std::printf("hardware: %llu cycles of random programs, twice, %u interrupts\n", (unsigned long long)cycles, calls);
 }
 // How a program hears what it was started as: SetupThread fills in what its first lines hand to `main`.
+// What the library of bought games does before their own first line: it looks for the table of system calls in the kernel's memory, by the addresses
+// of two functions it has just put in (without a table that search never ended: this is where bought discs stood still), and changes Status with ERET.
+// And the calls for time: an alarm after so many lines, a note at the picture's pause.
+void TestLibraryStart()
+{
+    using namespace two_interrupts;
+    constexpr uint32_t S0 = 16, T2 = 10, START = 0x100000, ONE = 0x100400, TWO = 0x100420, RINGS = 0x100440;
+    std::vector<uint32_t> code;
+    const auto add = [&](std::initializer_list<uint32_t> words) { code.insert(code.end(), words); };
+    const auto here = [&] { return START + (uint32_t)code.size() * 4; };
+    add({Lui(S0, NOTES >> 16)});
+    add({Li(V1, 116), Li(A0, 0x83), Lui(A1, 0x10), Ori(A1, A1, 0x400), SYSCALL, Li(V1, 116), Li(A0, 0x5A), Lui(A1, 0x10), Ori(A1, A1, 0x420), SYSCALL}); // SetSyscall
+    for (uint32_t which = 0; which < 2; which++) // from 0x80000000 on, to 0x80080000: where is this word?
+        add({Lui(T0, 0x8000), Lui(T1, 0x10), Ori(T1, T1, which ? 0x420 : 0x400), Lui(A3, 0x8008), Lw(T2, 0, T0), 0x10000000 | T2 << 21 | T1 << 16 | 4, 0, Addiu(T0, T0, 4),
+             0x14000000 | T0 << 21 | A3 << 16 | 0xFFFB, 0, Sw(T0, which * 4, S0)});
+    add({Li(V1, 0x5A), Li(A0, 30), Li(A1, 4), Li(A2, 8), SYSCALL, Sw(V0, 8, S0)});                       // the program's own system call
+    add({Lw(T0, 4, S0), Lw(T1, (47 - 0x5A) * 4 & 0xFFFF, T0), T1 << 21 | RA << 11 | 9, 0, Sw(V0, 12, S0)}); // GetThreadId through its place in the table
+    add({0x40000000 | T0 << 16 | 12 << 11, Ori(T0, T0, 4), 0x40800000 | T0 << 16 | 12 << 11});           // Status: "in an error's handler"
+    const uint32_t to = here() + 6 * 4;
+    add({Lui(T1, to >> 16), Ori(T1, T1, to & 0xFFFF), 0x40800000 | T1 << 16 | 30 << 11, 0x42000018, Li(T2, 1), Sw(T2, 16, S0)}); // ERET goes over the last two
+    add({0x40000000 | T0 << 16 | 12 << 11, Sw(T0, 20, S0)});
+    add({Li(V1, 24), Li(A0, 100), Lui(A1, 0x10), Ori(A1, A1, 0x440), Li(A2, 0x77), 0x40000000 | T0 << 16 | 9 << 11, Sw(T0, 24, S0), SYSCALL, Sw(V0, 28, S0)}); // SetAlarm
+    add({Li(V1, 115), Addiu(A0, S0, 32), Addiu(A1, S0, 36), SYSCALL});                                     // SetVSyncFlag
+    add({Lw(T0, 32, S0), Lw(T1, 40, S0), 0x10000000 | T0 << 21 | 0xFFFD, 0, 0x10000000 | T1 << 21 | 0xFFFB, 0, Li(V1, 4), SYSCALL}); // until both have come
+    code.resize((ONE - START) / 4);
+    add({Li(V0, 0), JR_RA, 0}), code.resize((TWO - START) / 4);
+    add({A0 << 21 | A1 << 16 | V0 << 11 | 0x21, V0 << 21 | A2 << 16 | V0 << 11 | 0x21, JR_RA, 0}), code.resize((RINGS - START) / 4); // a0 + a1 + a2
+    add({Lui(T0, NOTES >> 16), 0x40000000 | T1 << 16 | 9 << 11, Sw(T1, 40, T0), Sw(A0, 44, T0), Sw(A1, 48, T0), Sw(A2, 52, T0), JR_RA, 0});
+    std::vector<uint8_t> bytes(code.size() * 4);
+    std::memcpy(bytes.data(), code.data(), bytes.size());
+    ps2::Segment text;
+    text.address = START, text.data = bytes, text.memory_size = (uint32_t)bytes.size(), text.executable = true;
+    ps2::Program program;
+    program.entry = START, program.segments = {text};
+    TestMachine m;
+    const bool ran = m.Run(program, nullptr, 20000000);
+    uint32_t n[14];
+    std::string got = m.problem;
+    for (uint32_t k = 0; k < 14; k++)
+        n[k] = m.Peek32(NOTES + k * 4), got += " " + std::to_string(n[k]);
+    Check(ran && n[0] >> 28 == 8 && n[0] < 0x80080000 && n[1] < 0x80080000 && n[0] - 0x83 * 4 == n[1] - 0x5A * 4, "a library's start: the table of system calls is found: " + got);
+    Check(n[2] == 42 && n[3] == 1, "a library's start: a system call of its own, with three arguments, and an old one through the table: " + got);
+    Check(n[4] == 0 && !(n[5] & 6), "a library's start: ERET: " + got);
+    const uint32_t after = n[10] - n[6];
+    Check(n[7] && n[11] == n[7] && n[12] == 100 && n[13] == 0x77 && after > 1870000 && after < 1980000, "a library's start: an alarm after 100 lines: " + std::to_string(after) + ": " + got);
+    Check(n[8] == 1 && (n[9] & 8), "a library's start: a note at the picture's pause: " + got);
+}
 void TestName()
 {
     using namespace two_interrupts;
@@ -1470,6 +1518,7 @@ int main(int argc, char** argv)
     TestTable();
     TestHubRow();
     TestName();
+    TestLibraryStart();
     TestShortCuts();
     TestFloats();
     TestFloats4();
@@ -1487,6 +1536,7 @@ int main(int argc, char** argv)
     two_interrupts::TestLimits();
     TestCards();
     TestIoSide();
+    TestModulesRun();
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }

@@ -91,7 +91,12 @@ private:
     struct Handler
     {
         uint32_t id, cause, func, arg;
-        bool dma;
+        bool dma, off;
+    };
+    struct Alarm
+    {
+        uint32_t id, lines, func, arg, gp;
+        int64_t due;
     };
 
     static void Unbuilt(vu::Machine& m, uint32_t start);
@@ -99,13 +104,14 @@ private:
     static void ReadHardware(void* user, uint32_t address, void* out, uint32_t size);
     static void WriteHardware(void* user, uint32_t address, const void* in, uint32_t size);
     static void CatchUp(void* user) { hw::Run(((System*)user)->hw_, ((System*)user)->s_.cycles); }
-    bool Answer(); // calls the program's handlers for interrupts that wait; false when there are none
+    bool Answer(); // calls the program's handlers for interrupts that wait, and for alarms that are due; false when there are none
+    int64_t NextAlarm() const;
     void CallHandlers(bool dma, uint32_t cause);
     void Syscall(int32_t number);
     void Fail(const std::string& why);
     void Loop(uint32_t end_pc, uint64_t until = ~0ull); // `until`: leaves when so many half pictures have begun
     void Idle();                 // no thread can run: time passes until something wakes one
-    uint32_t CallGuest(uint32_t func, uint32_t a0, uint32_t a1);
+    uint32_t CallGuest(uint32_t func, uint32_t a0, uint32_t a1, uint32_t a2 = 0);
     Context Save() const;
     void Restore(const Context& c);
     void MakeReady(uint32_t id);
@@ -139,8 +145,11 @@ private:
     std::map<int32_t, std::deque<uint32_t>> ready_;
     uint32_t current_ = 0, heap_end_ = 0, settings_ = 0;
     std::vector<Handler> handlers_; // in the order they are called
-    uint32_t handler_id_ = 0;
-    std::map<uint32_t, uint32_t> own_syscalls_, sif_regs_;
+    std::vector<Alarm> alarms_;
+    uint32_t handler_id_ = 0, alarm_id_ = 0;
+    uint32_t vsync_flag_[2]{}; // where the next pause between two pictures is noted: a one, and CSR (0: nowhere)
+    uint8_t settings2_[128]{};
+    std::map<uint32_t, uint32_t> sif_regs_;
     uint64_t pictures_ = 0; // half pictures the I/O processor's side has been told of
 };
 } // namespace ps2

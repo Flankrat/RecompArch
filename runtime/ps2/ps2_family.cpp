@@ -236,15 +236,15 @@ void CardTrouble(RaGame* g, ps2::System& c)
         Tell(g, "Saves", c.io.card[0].kept ? "The memory card's file can't be replaced at the moment: " + now + ". The new card is kept beside it and takes its place as soon as that works."
                                            : "The memory card couldn't be written: " + now + ". What was saved last is not kept.");
 }
-// What the program asked for and isn't there, as soon as it asks. A disc that needs programs of its own on the second processor: the player hears why
+// What the program asked for and isn't there, as soon as it asks. A disc whose own programs for the second processor can't start: the player hears why
 // it stands still or stays silent. (A program file goes on without them, as most homebrew does.)
 void SayMissing(RaGame* g, const ps2::System& c)
 {
     for (; g->missing < c.io.missing.size(); g->missing++)
         Say(g, RA_LOG_WARN, "not there: " + c.io.missing[g->missing]);
     if (g->disc && !g->told_foreign && !c.io.foreign.empty())
-        g->told_foreign = true, Tell(g, "PlayStation 2", "This disc brings programs of its own for the console's second processor (" + c.io.foreign +
-                                     "), which RecompArch can't run yet. What needs them doesn't work: sound, or the whole game.");
+        g->told_foreign = true, Tell(g, "PlayStation 2", "A program that this disc brings for the console's second processor (" + c.io.foreign +
+                                     ") needs something RecompArch doesn't have yet. What needs it doesn't work: sound, or the whole game.");
 }
 // Takes the card out. `cut`: the program was ended in the middle, so what it hadn't finished saving is dropped.
 void TakeCard(RaGame* g, ps2::System& c, bool cut)
