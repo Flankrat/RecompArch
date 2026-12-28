@@ -93,6 +93,47 @@ static void AnyFolder(const fs::path& at)
     // a disc's unpacked files, which can't be played
     Put(at / "Unpacked" / "SYSTEM.CNF", "BOOT = cdrom:\\OWN.EXE;1\r\n"), Put(at / "Unpacked" / "OWN.EXE", Data(100));
     CHECK(Found({ at / "Unpacked" }).empty() && Says("a disc's unpacked files") && Says(".cue"));
+    // a link to a folder isn't followed (it can lead round in circles). Windows makes links only with a right that few have
+    std::error_code ec;
+    fs::create_directories(at / "Links");
+    fs::create_directory_symlink(at / "Deep", at / "Links" / "away", ec);
+    if (!ec) CHECK(Found({ at / "Links" }).empty() && Says("no game in this folder"));
+    // stopped: no answer, and nothing to say
+    FolderSearch watch;
+    fs::path game;
+    CHECK(FolderGame_Find({ at / "Deep" }, game, s_why, &watch) && watch.looked > 3);
+    watch.cancel = true;
+    s_why = "x";
+    CHECK(!FolderGame_Find({ at / "Deep" }, game, s_why, &watch) && game.empty() && s_why.empty());
+    // hundreds of images that can't be read are many games, and not all of them are opened to find out
+    for (int i = 0; i < 300; i++) Put(at / "Many" / (std::to_string(i) + ".iso"), "x");
+    CHECK(Found({ at / "Many" }).empty() && Says("There are many games in it"));
+    // half an install that was cut off is no game, nor is the one before it that a cut-off install put aside
+    Put(at / "Hub" / "game" / "X1.partial" / "One.gb", GameBoy("ONE")), Put(at / "Hub" / "game" / "X1.old" / "One.gb", GameBoy("ONE"));
+    CHECK(Found({ at / "Hub" }).empty() && FolderGame_IsLeftover(at / "Hub" / "game" / "X1.partial") && !FolderGame_IsLeftover(at / "Too.old") && !FolderGame_IsLeftover(at / "Hub"));
+#ifndef _WIN32
+    // a folder that can't be opened says so (not for root, who can open all of them)
+    const fs::path shut = at / "Shut", inside = at / "Half shut";
+    Put(shut / "Moon.gb", GameBoy("MOON")), Put(inside / "readme.txt", "made up"), Put(inside / "shut" / "Moon.gb", GameBoy("MOON"));
+    for (const fs::path& f : { shut, inside / "shut" }) fs::permissions(f, fs::perms::none);
+    if (fs::directory_iterator(shut, ec); ec)
+    {
+        CHECK(Found({ shut }).empty() && Says("can't be read") && !Says("no game"));
+        CHECK(Found({ inside }).empty() && Says("no game in this folder") && Says("One folder in it can't be read"));
+    }
+    for (const fs::path& f : { shut, inside / "shut" }) fs::permissions(f, fs::perms::owner_all);
+#endif
+}
+
+// The made-up console's games lie in the folder itself, as a PSP's do: its other programs there belong to it
+static void ProgramsBeside(const fs::path& at)
+{
+    const std::string made("MADE-UP\0abcd", 12);
+    const fs::path main = Put(at / "Own Kite" / "MAIN.madeup", made + "1"), part = Put(at / "Own Kite" / "part.madeup", made + "2");
+    Put(at / "Own Kite" / "DATA" / "one.bin", "1");
+    CHECK(Same(Found({ at / "Own Kite" }), main) && Same(Found({ at }), main) && Same(Found({ part }), part));
+    const fs::path other = Put(at / "Own Kite" / "Sky.gb", GameBoy("SKY"));   // (another console's isn't part of it)
+    CHECK(Found({ at / "Own Kite" }).empty() && Says("There are 2 games in it"));
 }
 
 static void Xbox(const fs::path& at)
@@ -100,13 +141,9 @@ static void Xbox(const fs::path& at)
     const fs::path xbe = Put(at / "Own Car" / "default.xbe", "XBEH"), other = Put(at / "Own Car" / "media" / "movie.iso", "x"), beside = Put(at / "Beside.iso", "x");
     CHECK(Same(Found({ at / "Own Car" }), xbe) && Same(FolderGame_Root(xbe), at / "Own Car") && FolderGame_Root(beside).empty());
     FolderGames games;
-    games.Add(xbe, { at });
-    CHECK(games.Holds(other) && !games.Holds(xbe) && !games.Holds(beside));
-    // a program that lies in the player's own folder of games: the others there are still his games
-    const fs::path loose = Put(at / "default.xex", "XEX2");
-    FolderGames none;
-    none.Add(loose, { at });
-    CHECK(!none.Holds(beside) && !none.Holds(xbe));
+    // (its program lies in the folder itself, which may be the one where the player's other games are: nothing there is taken for a part)
+    games.Add(xbe), games.Add(Put(at / "default.xex", "XEX2"));
+    CHECK(!games.Holds(other) && !games.Holds(xbe) && !games.Holds(beside));
 }
 
 static void WiiU(const fs::path& at)
@@ -148,10 +185,16 @@ static void WiiU(const fs::path& at)
         std::vector<fs::path> found = { launcher, copy, main, beside };
         if (backwards) std::reverse(found.begin(), found.end());
         FolderGames games;
-        for (const fs::path& f : found) games.Add(f, { at });
+        for (const fs::path& f : found) games.Add(f);
         CHECK(!games.Holds(main) && !games.Holds(beside) && games.Holds(launcher) && games.Holds(copy) && games.Holds(odd));
     }
-    CHECK(Same(Found({ game }), main) || Same(Found({ game }), launcher));   // (either: the installer takes the right one)
+    CHECK(Same(Found({ game }), main));
+    // another version inside it isn't a copy, and what lies beside the game's own subfolders is another game
+    Put(copy, second);
+    const fs::path loose = Put(game / "Loose.iso", "x");
+    FolderGames games;
+    games.Add(main), games.Add(copy);
+    CHECK(!games.Holds(copy) && !games.Holds(loose));
 }
 
 static void PlayStation3(const fs::path& at)
@@ -166,14 +209,18 @@ static void PlayStation3(const fs::path& at)
     for (const fs::path& picked : { disc, disc / "PS3_GAME" })
     {
         const fs::path found = Found({ picked });
-        CHECK(Same(found, program) || Says("There are 2 games"));
+        CHECK(Same(found, program));   // (its second program is no second game)
     }
     fs::remove(extra);
     CHECK(Same(Found({ disc }), program) && Same(Found({ disc / "PS3_GAME" / "USRDIR" }), program) && Same(Found({ at }), program));
     Put(extra, elf);
     FolderGames games;
-    games.Add(extra, { at }), games.Add(program, { at });
+    games.Add(extra), games.Add(program);
     CHECK(games.Holds(extra) && !games.Holds(program));
+    // a download that was unpacked right into the folder with the other games
+    const fs::path loose = Put(at / "loose" / "USRDIR" / "EBOOT.BIN", elf), part = Put(at / "loose" / "USRDIR" / "a.iso", "x"), beside = Put(at / "loose" / "Other.iso", "x"), below = Put(at / "loose" / "Third" / "Third.iso", "x");
+    games.Add(loose);
+    CHECK(games.Holds(part) && !games.Holds(loose) && !games.Holds(beside) && !games.Holds(below));
     const fs::path download = Put(at / "OWNP00001" / "USRDIR" / "EBOOT.BIN", elf);
     CHECK(Same(FolderGame_Root(download), at / "OWNP00001"));
 }
@@ -231,12 +278,39 @@ static void Discs(const fs::path& at, const fs::path& hub)
     // a whole Wii disc: the game is in DATA, and UPDATE is the console's own
     const fs::path wii = at / "Own Boat (Wii)", data = wii / "DATA" / "sys" / "main.dol";
     Unpacked(wii / "DATA", "RZ9E01", true), Unpacked(wii / "UPDATE", "RZ9E02", true);
+    for (const char* demo : { "P-HA8E", "P-HA9E", "P1212371264", "CHANNEL" }) Unpacked(wii / demo, "HZ9E01", true);   // (as Dolphin names them)
+    CHECK(disc_folder::IsOtherPartition("p-ha8e") && !disc_folder::IsOtherPartition("p-47 aces") && !disc_folder::IsOtherPartition("p") && !disc_folder::IsOtherPartition("pikes") && !disc_folder::IsOtherPartition("data"));
+    CHECK(!FolderGame_IsGameFile(wii / "P-HA8E" / "sys" / "main.dol") && !FolderGame_IsGameFile(wii / "P1212371264" / "sys" / "main.dol"));
     CHECK(Same(Found({ wii }), data) && Same(Found({ wii / "DATA" }), data) && !FolderGame_IsGameFile(wii / "UPDATE" / "sys" / "main.dol") && Install_GameId(data) == "RZ9E01");
     const fs::path wiiTo = hub / "unpacked" / "wii";
     CHECK(install(data, wiiTo) == InstallResult::Ok && Get(wiiTo / "ticket.bin").size() == 0x2A4 && Get(wiiTo / "tmd.bin").size() == 0x208);
     const Data clear = Get(wiiTo / "disc" / "unencrypted.bin");
     CHECK(clear.size() == 0x50000 && clear[0x10] == 9 && clear[0x40003] == 1 && clear[0x4E000] == 8 && Get(wiiTo / "disc" / "region.bin") == Data(0x20, 8));
     CHECK(clear[0x40020] == 0x03 && clear[0x40021] == 0xE0 && !clear[0x40022] && !clear[0x40027]);   // (0F800000 / 4; a game's partition)
+
+    // unpacked right into the folder with the other games, as Dolphin does it: those are still games
+    const fs::path mixed = at / "Mixed", mixedDol = mixed / "sys" / "main.dol";
+    Unpacked(mixed, "GZ9E01", false);
+    std::vector<fs::path> beside = { Put(mixed / "Sky.gb", GameBoy("SKY")), Put(mixed / "Moon.iso", "x"), Put(mixed / "Third" / "Third.iso", "x") };
+    const fs::path inside = Put(mixed / "files" / "movie.iso", "x");
+    FolderGames games;
+    games.Add(mixedDol);
+    for (const fs::path& f : beside) CHECK(!games.Holds(f));
+    CHECK(games.Holds(inside) && !games.Holds(mixedDol));
+    CHECK(Found({ mixed }).empty() && Says("There are 2 games in it"));   // (it and Sky.gb: Moon.iso can't be read, and Third lies deeper)
+
+    // the player stops the copy: nothing is left of it
+    {
+        InstallProgress progress;
+        progress.cancel = true;
+        const fs::path stopped = hub / "unpacked" / "stopped";
+        CHECK(Install_Run(dol, stopped, progress, error, true) == InstallResult::Canceled && !fs::exists(stopped) && !fs::exists(hub / "unpacked" / "stopped.partial"));
+    }
+    // a link among its files could bring in anything
+    std::error_code ec;
+    fs::create_symlink(dol, cube / "files" / "link.bin", ec);
+    if (!ec) CHECK(install(dol, hub / "unpacked" / "link") == InstallResult::OpenFailed && error.find("holds a link") != std::string::npos);
+    fs::remove(cube / "files" / "link.bin", ec);
 
     // damaged folders: a sentence, and nothing is installed
     const auto refused = [&](const char* says) {
@@ -275,6 +349,7 @@ void FolderGamesTest(const fs::path& hub, int& checks, int& failed)
     const fs::path at = hub / "files" / "folders";
     AnyFolder(at / "any");
     Xbox(at / "xbox");
+    if (Shown("madeup")) ProgramsBeside(at / "beside");
     if (Shown("wiiu")) WiiU(at / "wiiu");
     if (Shown("ps3")) PlayStation3(at / "ps3");
     Discs(at / "discs", hub);

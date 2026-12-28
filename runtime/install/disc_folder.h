@@ -3,7 +3,8 @@
 // A GameCube or Wii game as a folder of files instead of a disc image, as Dolphin's "Extract Entire Disc" writes it (the layout is
 // the one an install has too, install.h): sys/ with boot.bin, bi2.bin, apploader.img, main.dol and fst.bin, files/ with the disc's
 // files, and for a Wii disc disc/header.bin, disc/region.bin, ticket.bin, tmd.bin and cert.bin beside them. A whole Wii disc has
-// that in its DATA folder; UPDATE and CHANNEL beside it hold the console's own software. The game's main file is sys/main.dol.
+// that in its DATA folder; beside it lie UPDATE and CHANNEL with the console's own software, and for some games partitions named by four
+// letters ("P-HA8E": the demos on Super Smash Bros. Brawl's disc). The game's main file is sys/main.dol.
 // The folder comes from anywhere, so nothing in it is believed: names, sizes and numbers are checked.
 #include "file_names.h"
 
@@ -49,6 +50,16 @@ inline bool Read(const fs::path& file, size_t most, Bytes& out)
     return !size || (bool)f.read((char*)out.data(), (std::streamsize)size);
 }
 
+// Whether a folder has a name that Dolphin gives a partition other than the game's (its NameForPartitionType: letters, or a number)
+inline bool IsOtherPartition(const std::string& name)
+{
+    if (name == "update" || name == "channel" || name == "install") return true;
+    const auto all = [&](size_t from, bool letters) {
+        return std::all_of(name.begin() + (ptrdiff_t)from, name.end(), [&](char c) { return (c >= '0' && c <= '9') || (letters && c >= 'a' && c <= 'z'); });
+    };
+    return (name.size() == 6 && name.starts_with("p-") && all(2, true)) || (name.size() > 1 && name[0] == 'p' && all(1, false));
+}
+
 constexpr size_t kBootBytes = 0x440;
 // The disc's header (sys/boot.bin): the game's ID at 0, the disc's number and revision at 6 and 7, the name at 0x20. Empty: `file` isn't
 // the main file of such a folder
@@ -58,7 +69,7 @@ inline Bytes Header(const fs::path& file)
     std::error_code ec;
     const fs::path sys = fs::absolute(file, ec).lexically_normal().parent_path(), root = sys.parent_path();
     const std::string part = LowerName(root);
-    if (ec || LowerName(sys) != "sys" || part == "update" || part == "channel" || !fs::is_directory(root / "files", ec)) return {};
+    if (ec || LowerName(sys) != "sys" || IsOtherPartition(part) || !fs::is_directory(root / "files", ec)) return {};
     Bytes boot;
     if (!Read(sys / "boot.bin", 1u << 16, boot) || boot.size() < kBootBytes) return {};
     // (the marks of a Wii and a GameCube disc)

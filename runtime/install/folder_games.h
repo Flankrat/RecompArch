@@ -13,6 +13,8 @@
 //
 // A PlayStation, PlayStation 2, Saturn or Dreamcast disc can't be played from its unpacked files: their places on the disc are lost, and
 // games ask for them. A folder with a disc's image in it (a .cue with its tracks, several discs) is found like any other.
+#include <atomic>
+#include <cstdint>
 #include <filesystem>
 #include <map>
 #include <string>
@@ -24,17 +26,27 @@ bool FolderGame_IsGameFile(const std::filesystem::path& file);
 std::filesystem::path FolderGame_Root(const std::filesystem::path& mainFile);
 // The game in what the player picked or dropped: one file, a folder (or one inside or around the game's own), or several files of one
 // game. game: its main file, for the installer. false: there is none, or there are several; error says it in whole sentences.
-// Looks at a limited number of files, so that a whole drive doesn't hold up the hub
-bool FolderGame_Find(const std::vector<std::filesystem::path>& given, std::filesystem::path& game, std::string& error);
+// Looks at a limited number of files. It can still take a while (many images, a drive that doesn't answer), so it isn't for the window's
+// own thread: watch (may be null) tells how far it is, and stops it (false then, with error empty)
+constexpr uint64_t kFolderGameMostLooked = 20000;   // files and folders
+struct FolderSearch
+{
+    std::atomic<bool> cancel{ false };
+    std::atomic<uint64_t> looked{ 0 };
+};
+bool FolderGame_Find(const std::vector<std::filesystem::path>& given, std::filesystem::path& game, std::string& error, FolderSearch* watch = nullptr);
+// Whether a folder is what an install that was cut off has left (install.cpp: "<ID>.partial", "<ID>.old"): nothing in it is a game
+bool FolderGame_IsLeftover(const std::filesystem::path& folder);
 
-// The folder games a scan has found: what else lies in their folders isn't a game of its own
+// The folder games a scan has found: what lies in a game's own subfolders (sys/ and files/, code/ and content/, PS3_GAME/ ...) isn't a game
+// of its own, but for its main file; nor is a second copy of the game further down. What lies beside those subfolders is left alone: a
+// player may have unpacked a game right into the folder where his others are.
 class FolderGames
 {
-    std::map<std::filesystem::path, std::filesystem::path> m_mains;   // by the game's folder
+    std::map<std::filesystem::path, std::vector<std::filesystem::path>> m_own;   // a game's own subfolder: the main files of whoever has it
+    std::map<std::filesystem::path, std::filesystem::path> m_roots;              // a main file: its game's folder
 
 public:
-    // scanned: the folders that the player keeps his games in. One of those is no Xbox game's own, although a default.xbe lies in it
-    void Add(const std::filesystem::path& mainFile, const std::vector<std::filesystem::path>& scanned);
-    // Whether a file is part of one of them without being its main file
+    void Add(const std::filesystem::path& mainFile);
     bool Holds(const std::filesystem::path& file) const;
 };

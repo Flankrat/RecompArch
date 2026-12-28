@@ -74,6 +74,7 @@
 void ImGui_ImplDX11_SetSwapChainDescs(const DXGI_SWAP_CHAIN_DESC* desc_templates, int desc_templates_count);
 #include <algorithm>
 #include <map>
+#include <memory>
 #include <set>
 #include <chrono>
 #include <cstring>
@@ -499,6 +500,39 @@ void RunInstall(State& st, const std::string& isoPath, bool newInstall, const fs
 
 bool Building(const State& st);
 static std::string PathUtf8(const fs::path& p);
+// FolderGame_Find on a thread of its own, so that the window goes on answering, and the player can stop it: a folder can have thousands of
+// images in it, or lie on a drive that doesn't answer. Stopped, it is left to itself; it ends once the drive answers, and nobody asks any more.
+bool FindGiven(const std::vector<fs::path>& given, fs::path& game, std::string& why)
+{
+    struct Search
+    {
+        FolderSearch watch;
+        std::atomic<bool> done{ false };
+        bool found = false;
+        fs::path game;
+        std::string why;
+    };
+    const auto s = std::make_shared<Search>();
+    std::thread([s, given] {
+        s->found = FolderGame_Find(given, s->game, s->why, &s->watch);
+        s->done = true;
+    }).detach();
+    std::unique_ptr<ProgressDialog> dialog;   // (only when it takes a moment)
+    for (const uint64_t from = Platform_TickMs(); !s->done;)
+    {
+        UiWindow_KeepResponding();
+        Platform_SleepMs(10);
+        if (!dialog && Platform_TickMs() - from > 500) dialog = std::make_unique<ProgressDialog>(AppInfo::kTitle, "Looking for the game in this folder...", PathUtf8(given.front()));
+        if (dialog && dialog->Update(std::min(s->watch.looked.load(), kFolderGameMostLooked), kFolderGameMostLooked))
+        {
+            s->watch.cancel = true;
+            LOG_INFO("hub: the search for a game in {} was stopped", PathUtf8(given.front()));
+            return false;
+        }
+    }
+    game = s->game, why = s->why;
+    return s->found;
+}
 // Installs the game in what the player picked or dropped: a file, or a folder with its files (folder_games.h)
 // (box: off for the hub test's drop step, which reads the log instead)
 void InstallGiven(State& st, const std::string& isoPath, const std::vector<fs::path>& given, bool box = true)
@@ -508,11 +542,12 @@ void InstallGiven(State& st, const std::string& isoPath, const std::vector<fs::p
     if (given.empty()) return;
     if (st.verifying || Building(st))
         why = "RecompArch is building or checking a game right now. Install this one when that is done.";
-    else if (FolderGame_Find(given, game, why))
+    else if (FindGiven(given, game, why))
     {
         LOG_INFO("hub: installing from what was given: {}", PathUtf8(game));
         return RunInstall(st, isoPath, true, game);
     }
+    if (why.empty()) return;   // (the player stopped it)
     LOG_WARN("hub: nothing to install in {}: {}", PathUtf8(given.front()), why);
     if (box) Platform_MessageBox(AppInfo::kTitle, PathUtf8(given.front().has_filename() ? given.front().filename() : given.front()) + "\n\n" + why, MsgButtons::Ok, MsgIcon::Info);
 }

@@ -291,6 +291,8 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
                  it.increment(ec))
             {
                 if (s_stop) return;
+                // (what an install that was cut off has left isn't a game, though half of one lies in it)
+                if (std::error_code no; it->is_directory(no) && FolderGame_IsLeftover(it->path())) it.disable_recursion_pending();
                 visitSafely(*it);
             }
         }
@@ -306,7 +308,7 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
     try
     {
         FolderGames games;
-        for (const LibraryImage& f : found) games.Add(f.path, folders);
+        for (const LibraryImage& f : found) games.Add(f.path);
         std::erase_if(found, [&](const LibraryImage& f) { return games.Holds(f.path); });
         for (std::vector<fs::path>* list : { &unknown, &locked }) std::erase_if(*list, [&](const fs::path& f) { return games.Holds(f); });
     }
