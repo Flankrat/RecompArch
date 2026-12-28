@@ -555,10 +555,10 @@ static void HandedOverPastTheStop()
     DisableBreakPt();
 }
 
-// Let go once, then most of a lap written, and the breakpoint armed a little ahead of the write pointer
-// from an interrupt that came while a display list is recorded: a lap has passed since the GP was let
-// go, so that address is still ahead
-static void AheadWhileInList()
+// Let go once, then most of a lap written, and the breakpoint armed a little ahead of the write pointer (also
+// from an interrupt that came while a display list is recorded): a lap has passed since the GP was
+// let go, so that address is still ahead
+static void AheadLongAfterLetGo(bool inList)
 {
     const uint32_t base = 0x00A00000, size = 0x63C00;
     s_enable = 0;
@@ -568,15 +568,40 @@ static void AheadWhileInList()
     EnableBreakPt(ReadWritePointer());
     BreakPointInterrupt();
     DisableBreakPt();
-    Put(size);
+    Put(inList ? size : size - 0x200);
     const uint32_t ahead = s_piWptr + 0x400;
     const int64_t at = s_streamW.load() + 0x400;
-    RecordList(true);
+    if (inList) RecordList(true);
     EnableBreakPt(ahead);
-    CHECK(!BreakPointHit() && s_gpStopAt.load() == at);
-    RecordList(false);
+    CHECK(!BreakPointHit() && s_gpStopAt.load() == at && GpAt() == s_streamW.load());
+    if (inList) RecordList(false);
     Put(0x1000);
     CHECK(BreakPointHit() && GpAt() == at);
+    DisableBreakPt();
+}
+
+// Rogue Squadron II's way: the GP held at a frame's end, let go when over half the FIFO is written after it,
+// and the breakpoint armed at the next frame's end right away. The GP can't be past that yet, so it
+// stops there in this lap (the GP of this test runs on the moment it is let go: only its stop is looked at)
+static void LetGoAndArmedAtOnce()
+{
+    s_enable = 0;
+    GX_ResetFifo();
+    SetFifo(0x00A00000, 0x10000, 0x00A00000);
+    Put(0x1000);
+    EnableBreakPt(ReadWritePointer());
+    CHECK(BreakPointHit());
+    for (int i = 0; i < 12; i++)
+    {
+        BreakPointInterrupt();
+        Put(0x40);
+        const uint32_t end = ReadWritePointer();
+        const int64_t endAt = s_streamW.load();
+        Put(0x9000);
+        DisableBreakPt();
+        EnableBreakPt(end);
+        CHECK(BreakPointHit() && s_gpStopAt.load() == endAt);
+    }
     DisableBreakPt();
 }
 
@@ -795,7 +820,9 @@ int main()
         for (uint32_t back : { 0x20u, 0x40u, 0x1000u }) MovedBack(filled, back);
     StopInAnotherFifo();
     HandedOverPastTheStop();
-    AheadWhileInList();
+    AheadLongAfterLetGo(true);
+    AheadLongAfterLetGo(false);
+    LetGoAndArmedAtOnce();
     ReadAgainThenMovedOn();
     TestIdleHandOver();
     // (each needs the GX thread the one before left working: a broken one could hold this one up)

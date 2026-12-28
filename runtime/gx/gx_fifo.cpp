@@ -240,6 +240,7 @@ static std::atomic<int64_t> s_gpStopAt{ -1 };
 static uint32_t s_gpStopBase = 0;   // the FIFO that stop is in (its base; CPU thread)
 static int64_t s_releasedAt = -1;   // where the GP last stopped, once let go (CPU thread)
 static int64_t s_releasedMax = -1;  // the furthest such point so far (CP_ArmBreakpoint)
+static int64_t s_releasedWptr = 0;  // the CPU's position in the stream when the GP was last let go
 // Where in the stream the CPU's write pointer was when the game last gave the GP its FIFO
 // empty (the read pointer set equal to the write pointer: GXInit, GXSetGPFifo of a fresh
 // FIFO), -1 if never: the hardware GP's read pointer starts there, so it can't stop at any
@@ -413,6 +414,7 @@ static void CP_ReleaseGP()
     {
         s_releasedAt = was;   // (CP_ArmBreakpoint: armed there again)
         s_releasedMax = std::max(s_releasedMax, was);
+        s_releasedWptr = s_streamW.load() - (int64_t)s_burstBytesCollected;
         GX_KickGPU();         // the GP reads on
     }
 }
@@ -475,6 +477,9 @@ static void CP_ArmBreakpoint()
         // frames of 36 KB in a 64 KB FIFO: each frame-end breakpoint is more than half the
         // ring behind the write pointer, and taken for a lap ahead, the GP's stops were a
         // frame late until the game's frame queue waited for a frame end that never came.
+        // (Only soon after it was let go: it reads on from there, and with over half the FIFO written since it
+        // has long passed such an address; one that far behind the write pointer is a little ahead of it,
+        // a lap later. Taken for this lap, it stopped the GP at once, at a place it had left.)
         // The same for an address at or after the stop the GP has now, which it is held at or on its
         // way to: it can't be past that, so it gets to the address in this lap. (Exactly: the FIFO line
         // before the stop is already read, and comes a lap later.) Call of Duty 2 never
@@ -486,7 +491,8 @@ static void CP_ArmBreakpoint()
         // to it then (its record: gp), and both positions are in the same stream.
         const int64_t stopNow = s_gpStopBase == base ? s_gpStopAt.load() : -1;
         const bool sinceStop = (!gp || gp->linked) && stopNow >= 0 && at >= stopNow;
-        bool sinceLetGo = at >= 0 && (sinceStop || (!gp && s_releasedMax >= 0 && at + 32 >= s_releasedMax));
+        const bool justLetGo = !gp && s_releasedMax >= 0 && at + 32 >= s_releasedMax && wptrPos - s_releasedWptr <= size / 2;
+        bool sinceLetGo = at >= 0 && (sinceStop || justLetGo);
         // Nor can it be before the point where the game last gave the GP this FIFO empty
         // (s_gpFreshFloor): the hardware GP's read pointer started there, so the address is
         // where the CPU writes next lap. Call of Duty 2 re-initialises GX after each of its
