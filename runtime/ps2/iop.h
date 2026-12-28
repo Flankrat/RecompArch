@@ -80,7 +80,7 @@ public:
     void HalfPicture(); // 60 times a second of the console's time: the pads' state goes to the program, the sound that is due comes out
     void Restart();     // of this processor: loaded modules, open files and pads are gone
     std::vector<std::string> missing; // what was asked for and isn't here, each once
-    void Miss(const std::string& what); // (the main processor's hardware writes there too)
+    void Miss(const std::string& what);
     std::function<void(const std::string&)> trace; // for looking into a program: every packet that comes, in one line; empty: nobody looks
     std::string foreign;              // the first module (or set of modules) the program brought that would have to run on this processor
 

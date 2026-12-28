@@ -133,14 +133,6 @@ void System::WriteHardware(void* user, uint32_t address, const void* in, uint32_
     }
     if (p >= 0x10000000 && p - 0x10000000 + size <= m.hardware_.size())
         std::memcpy(&m.hardware_[p - 0x10000000], in, size);
-    if (p == 0x10002000 && size >= 4)
-    {
-        // An order for the film decoder. Those that read the film's data (blocks of a picture, single bits) never get any here.
-        uint32_t order = 0;
-        std::memcpy(&order, in, 4);
-        if (order >>= 28; order == 1 || order == 2 || order == 4)
-            m.io.Miss(NO_FILMS);
-    }
     if (p >= 0x11000000 && p < 0x11010000)
     {
         const uint32_t at = VuAt(p);
