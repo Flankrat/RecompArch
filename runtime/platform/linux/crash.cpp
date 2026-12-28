@@ -75,9 +75,22 @@ static constexpr unsigned kCrashSeconds = 10;
 // The handler for the fatal signals: logs, writes the report, shows the box, ends the process.
 static void OnFatalSignal(int sig, siginfo_t* info, void* ucv)
 {
-    // A fault inside this handler itself: give up at once instead of looping.
-    static std::atomic<bool> s_inHandler{false};
-    if (s_inHandler.exchange(true)) _exit(2);
+    // Only the first thread that crashes reports. A fault inside this handler itself: give up at once
+    // instead of looping. Another thread's (one fault often makes several threads fall over each other):
+    // it waits here, or it would end the process before the report is written; that ends with the first
+    // one's report, or with its time limit below.
+    static std::atomic<pid_t> s_reporting{0};
+    pid_t reporter = 0;
+#ifdef __APPLE__
+    const pid_t me = (pid_t)pthread_mach_thread_np(pthread_self());   // (a thread's number there)
+#else
+    const pid_t me = gettid();
+#endif
+    if (!s_reporting.compare_exchange_strong(reporter, me))
+    {
+        if (reporter == me) _exit(2);
+        for (;;) pause();
+    }
     // What follows (the log, the report's files) isn't async-signal-safe: a crash while this
     // thread held the heap's lock (inside malloc) would wait on it forever, and the game would
     // hang instead of reporting. So a time limit first, with what is safe in a signal handler:
