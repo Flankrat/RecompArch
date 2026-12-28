@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """A few MIPS instructions as words, so that tests can say what they mean. Registers are numbers. And where the tests'
 data is. Not a program: import it. (python words.py --help prints this.)"""
+import atexit
 import os
 import sys
+import tempfile
 import unittest
+import zipfile
 
 ZERO, AT, V0, V1, A0, A1, T0, T1, S0, S1, SP, RA = 0, 1, 2, 3, 4, 5, 8, 9, 16, 17, 29, 31
 NOP, RETURN, ERET = 0, 0x03E00008, 0x42000018
@@ -47,8 +50,15 @@ def data(words, order='big'):
 
 
 def folder(variable, name):
-    """The folder an environment variable names, or else `name` beside the tests."""
-    return os.environ.get(variable) or os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
+    """The folder an environment variable names, or else `name` beside the tests, or what `name`.zip there holds."""
+    path = os.environ.get(variable) or os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
+    if not os.path.isdir(path) and os.path.isfile(path + '.zip'):
+        made = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        atexit.register(made.cleanup)
+        with zipfile.ZipFile(path + '.zip') as z:
+            z.extractall(made.name)
+        return made.name
+    return path
 
 
 TESTS, BENCH = folder('N64_TESTS', 'n64-tests'), folder('N64_BENCH', 'n64-bench')

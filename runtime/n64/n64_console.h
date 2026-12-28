@@ -13,10 +13,12 @@
 #include <string>
 #include <vector>
 
+#include "n64_processor.h"
+
 namespace n64core
 {
 enum class StartAt { Auto, Game, Loader };
-enum class SaveType { None, Eeprom4k, Eeprom16k, Sram, Flash };
+enum class SaveType { None, Eeprom4k, Eeprom16k, Sram, Sram3, Sram4, Flash };   /* Sram3, Sram4: three and four chips of 32 KB */
 
 struct Options
 {
@@ -25,7 +27,12 @@ struct Options
     SaveType save = SaveType::None;
     bool expansion_pak = true;   /* 8 MB instead of 4 MB */
     bool pal = false;
-    bool live_recompiler = false; /* ares's own; off: its interpreter */
+    bool own_processor = false;  /* RecompArch's VR4300 (n64_processor.h); off: ares's */
+    const N64Game* code = nullptr; /* the game's compiled code for it; none: interpreted. Must stay loaded until Stop */
+    bool live_recompiler = false; /* ares's own, for its processor and the signal processor; off: its interpreters */
+    bool live_signal_processor = false; /* the same for the signal processor alone */
+    bool renderer = false;       /* the drawing chip on the graphics card (Vulkan); off, or no card: only what the processor draws */
+    unsigned scale = 1;          /* 2, 4: draw that much finer than the console */
     unsigned pads = 1;           /* how many controllers are plugged in (0-4) */
     std::vector<uint8_t> save_data;
 };
@@ -42,10 +49,19 @@ struct Picture { std::vector<uint32_t> pixels; unsigned width = 0, height = 0; }
 bool Start(std::span<const uint8_t> rom, const Options& options, std::string& error);
 void Stop();
 void RunFrame();                                 /* until the next picture */
+bool Renders();                                  /* the drawing chip draws (known after the first RunFrame) */
+uint64_t Instructions();                         /* that RecompArch's processor has run, and those that weren't compiled */
+uint64_t Interpreted();
+/* The program uses 64-bit addresses (homebrew made with libdragon's newer branch does, as soon as it starts). RecompArch's
+ * processor stops there; Start again without own_processor plays it. */
+bool NeedsOtherProcessor();
+std::vector<Load> Missed();
 void SetPad(unsigned port, const Pad& pad);
 Picture TakePicture();
 std::vector<int16_t> TakeSound(unsigned& rate);  /* left, right, left ... since the last call */
 std::vector<uint8_t> Save();                     /* the cartridge's save memory as it is now */
+uint64_t SaveMark();                             /* a number that changes with it; quicker than Save */
+double PicturesPerSecond();                      /* as the program has set the picture chip */
 std::string TakeLog();                           /* what the program printed (homebrew debug output) */
 
 /* For tests: the processor as it is between two instructions, and memory as the processor sees it. */

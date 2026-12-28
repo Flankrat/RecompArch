@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* The only file that knows both ares (ISC, https://github.com/ares-emulator/ares) and the rest of RecompArch. */
+/* With n64_processor.cpp the only file that knows both ares (ISC, https://github.com/ares-emulator/ares) and the rest of RecompArch. */
 #include "n64_console.h"
+#include "n64_play.h"
+#include "n64_processor.h"
 
 #include <n64/n64.hpp>
 
@@ -24,6 +26,7 @@ struct Host final : ares::Platform
     std::vector<int16_t> sound;
     std::string text;
     std::string save_name;
+    bool renderer_ready = false;
     std::function<void(const std::string&)> messages;
 
     std::shared_ptr<nall::vfs::directory> pak(ares::Node::Object node) override
@@ -81,6 +84,9 @@ struct Host final : ares::Platform
     }
 };
 std::unique_ptr<Host> g_host;
+std::unique_ptr<n64core::Processor> g_processor;   /* ours; none: ares's own runs the program */
+/* The ninth bits of the memory, which only the drawing chip and the picture chip see. The renderer has them, if there is one */
+uint8_t g_ninth_bits[8 * 1024 * 1024 / 2];
 
 uint32_t Word(std::span<const uint8_t> d, size_t at)
 {
@@ -141,7 +147,8 @@ bool Start(std::span<const uint8_t> rom, const Options& options, std::string& er
     host.game->append("program.rom", { rom.data(), rom.size() });
     const struct { SaveType type; const char* name; size_t size; } saves[] = {
         { SaveType::Eeprom4k, "save.eeprom", 512 }, { SaveType::Eeprom16k, "save.eeprom", 2048 },
-        { SaveType::Sram, "save.ram", 32768 }, { SaveType::Flash, "save.flash", 131072 } };
+        { SaveType::Sram, "save.ram", 32768 }, { SaveType::Sram3, "save.ram", 3 * 32768 }, { SaveType::Sram4, "save.ram", 4 * 32768 },
+        { SaveType::Flash, "save.flash", 131072 } };
     for (const auto& s : saves)
     {
         if (s.type != options.save) continue;
@@ -151,10 +158,12 @@ bool Start(std::span<const uint8_t> rom, const Options& options, std::string& er
         host.game->append(s.name, { data.data(), data.size() });
         if (s.type == SaveType::Flash) host.game->setAttribute("flash/model", "MX29L1100");
     }
-    N::option("Enable GPU acceleration", "true");
-    N::option("Quality", "SD");
+    N::option("Enable GPU acceleration", options.renderer ? "true" : "false");
+    N::option("Quality", options.scale >= 4 ? "UHD" : options.scale >= 2 ? "HD" : "SD");
+    N::option("Supersampling", "false");
     N::option("Expansion Pak", options.expansion_pak ? "true" : "false");
     N::option("Recompiler", options.live_recompiler ? "true" : "false");
+    N::rsp.recompiler.enabled = N::rsp.recompiler.enabled || options.live_signal_processor;
     N::option("Deterministic Entropy", "true");
     if (!N::load(host.root, options.pal ? "[Nintendo] Nintendo 64 (PAL)" : "[Nintendo] Nintendo 64 (NTSC)"))
     {
@@ -170,6 +179,7 @@ bool Start(std::span<const uint8_t> rom, const Options& options, std::string& er
     host.root->power(false);
     N::vi.inactiveCounter = 0;   /* (ares keeps this one; the first picture would come at another time) */
 
+    if (options.own_processor) g_processor = std::make_unique<Processor>(options.code);
     static const char kLibdragon[] = "Libdragon IPL3";
     StartAt at = options.start;
     if (at == StartAt::Auto)
@@ -201,11 +211,29 @@ bool Start(std::span<const uint8_t> rom, const Options& options, std::string& er
 void Stop()
 {
     if (!g_host) return;
+    g_processor.reset();
     if (g_host->root) { g_host->root->unload(); g_host->root.reset(); }
     ares::platform = nullptr;
     g_host.reset();
 }
-void RunFrame() { if (g_host && g_host->root) g_host->root->run(); }
+void RunFrame()
+{
+    if (!g_host || !g_host->root) return;
+    if (!g_host->renderer_ready)         /* ares starts its renderer before the first picture; this lets it, without running anything */
+    {
+        N::vi.refreshed = true;
+        g_host->root->run();
+        if (!N::rdram.hidden.data) N::rdram.hidden.data = g_ninth_bits;
+        g_host->renderer_ready = true;
+    }
+    if (g_processor) g_processor->RunFrame();
+    else g_host->root->run();
+}
+bool Renders() { return g_host && N::vulkan.implementation; }
+bool NeedsOtherProcessor() { return g_processor && g_processor->TooWide(); }
+uint64_t Instructions() { return g_processor ? g_processor->Instructions() : 0; }
+uint64_t Interpreted() { return g_processor ? g_processor->Interpreted() : 0; }
+std::vector<Load> Missed() { return g_processor ? g_processor->Missed() : std::vector<Load>{}; }
 void SetPad(unsigned port, const Pad& pad) { if (g_host && port < 4) g_host->pads[port] = pad; }
 Picture TakePicture()
 {
@@ -227,12 +255,51 @@ std::vector<uint8_t> Save()
     if (file) { file->seek(0); file->read({ out.data(), out.size() }); }
     return out;
 }
+uint64_t SaveMark()
+{
+    if (!g_host || g_host->save_name.empty()) return 0;
+    uint64_t h = 14695981039346656037ull;
+    auto add = [&](const auto& memory) {
+        for (uint32_t i = 0; memory.data && i + 8 <= memory.size; i += 8)
+        {
+            uint64_t w = 0;
+            std::memcpy(&w, memory.data + i, 8);
+            h = (h ^ w) * 1099511628211ull;
+            h ^= h >> 29;
+        }
+    };
+    add(N::cartridge.ram);
+    add(N::cartridge.eeprom);
+    add(N::cartridge.flash);
+    return h;
+}
+double PicturesPerSecond()
+{
+    if (!g_host) return 60;
+    const double line = N::vi.io.quarterLineDuration + 1.0, lines = (N::vi.io.halfLinesPerField + 1.0) / 2;
+    const double clocks = N::vi.active() ? line * lines : 200.0 * 0x800;    /* (ares's VI::main: the picture is off) */
+    return std::clamp(N::system.videoFrequency() / clocks, 20.0, 120.0);
+}
 std::string TakeLog() { return g_host ? std::exchange(g_host->text, {}) : std::string{}; }
 void SetMessages(std::function<void(const std::string&)> to) { if (g_host) g_host->messages = std::move(to); }
 
 CpuState Cpu()
 {
     CpuState s{};
+    if (g_processor && g_processor->Cpu())
+    {
+        N64Registers r;
+        n64_play_registers(g_processor->Cpu(), &r);
+        s.pc = r.pc;
+        s.hi = r.hi;
+        s.lo = r.lo;
+        for (int i = 0; i < 32; i++) { s.r[i] = r.r[i]; s.f[i] = r.f[i]; }
+        s.status = (uint32_t)r.cop0[12];
+        s.cause = (uint32_t)r.cop0[13];
+        s.epc = r.cop0[14];
+        s.fcr31 = r.fcr31;
+        return s;
+    }
     auto& c = N::cpu;
     s.pc = c.ipu.pc;
     s.hi = c.ipu.hi.u64;

@@ -2,12 +2,18 @@
 /* The Nintendo 64's hardware (runtime/n64/n64_console.h) without a game, a window or a graphics card: a small program
  * of our own (hardware.c) uses each part once, and what it saw must be what a console gives. */
 #include "n64_console.h"
+extern "C" {
+#include "n64_library.h"
+}
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
 #include "hardware.inc"
+
+/* the same program, compiled (make_hardware.py --library) */
+extern "C" const N64Game* n64_game(uint32_t abi);
 
 namespace
 {
@@ -33,6 +39,7 @@ struct Seen
     std::vector<uint8_t> save;
     size_t sound = 0;
     int loudest = 0;
+    uint64_t ran = 0, interpreted = 0;
 };
 n64core::Pad Held()
 {
@@ -62,18 +69,15 @@ Seen Run(const n64core::Options& options, const n64core::Pad& pad = Held())
         seen.result[i] = (uint32_t)bytes[4 * i] << 24 | bytes[4 * i + 1] << 16 | bytes[4 * i + 2] << 8 | bytes[4 * i + 3];
     seen.picture = n64core::TakePicture();
     seen.save = n64core::Save();
+    seen.ran = n64core::Instructions();
+    seen.interpreted = n64core::Interpreted();
     n64core::Stop();
     return seen;
 }
-}
 
-int main()
+/* What the program saw, whoever ran it */
+Seen Everything(const n64core::Options& options)
 {
-    std::string error;
-    Check(!n64core::Start(std::vector<uint8_t>(0x2000), {}, error) && !error.empty(), "a file that is no game is refused with a sentence");
-
-    n64core::Options options;
-    options.save = n64core::SaveType::Sram;
     const Seen a = Run(options);
     Check(a.result[15] == 0x600D600D, "the program reached its end");
     Check(a.result[0] == 128, "cartridge memory by DMA is the same as read word by word");
@@ -96,9 +100,21 @@ int main()
     unsigned kept = 0;
     for (size_t i = 0; i < 512 && i < a.save.size(); i++) kept += a.save[i] == (uint8_t)(i * 7 + 3);
     Check(a.save.size() == 32768 && kept == 512, "the save the hub would store");
+    return a;
+}
+}
+
+int main()
+{
+    std::string error;
+    Check(!n64core::Start(std::vector<uint8_t>(0x2000), {}, error) && !error.empty(), "a file that is no game is refused with a sentence");
+
+    n64core::Options options;
+    options.save = n64core::SaveType::Sram;
+    Everything(options);
 
     /* the same again in the same process: nothing left over, nothing random */
-    const Seen b = Run(options);
+    const Seen a = Run(options), b = Run(options);
     Check(!std::memcmp(a.result, b.result, sizeof a.result) && a.sound == b.sound && a.picture.pixels == b.picture.pixels, "a second run is the same");
 
     options.expansion_pak = false;
@@ -114,6 +130,28 @@ int main()
     pad = {};
     pad.z = pad.start = pad.r = pad.down = pad.right = pad.c_down = true;
     Check(Run(options, pad).result[5] >> 16 == 0x3514, "the pad's other buttons, second half");
+
+    /* RecompArch's own processor on the same console, without and with the compiled program */
+    options = {};
+    options.save = n64core::SaveType::Sram;
+    options.own_processor = true;
+    const Seen own = Everything(options);
+    Check(own.ran > 10000000 && own.interpreted == own.ran, "without a library everything is interpreted");
+    options.code = n64_game(N64_LIBRARY_ABI);
+    Check(options.code && options.code->count == 1 && !n64_game(N64_LIBRARY_ABI + 1), "the library is for this version only");
+    for (int again = 0; again < 2; again++)
+    {
+        const Seen compiled = Everything(options);
+        Check(compiled.ran > 10000000 && compiled.interpreted * 100 < compiled.ran, "nearly everything ran compiled");
+        /* (a device can be asked a few instructions early from compiled code, vr4300_run.h: how often a waiting loop goes round may differ) */
+        for (int i = 0; i < 16; i++)
+            Check(compiled.result[i] == own.result[i] || ((i == 6 || i == 7) && std::abs((int)compiled.result[i] - (int)own.result[i]) <= 1), "compiled sees the same as interpreted");
+        Check(compiled.picture.pixels == own.picture.pixels, "compiled shows the same as interpreted");
+        std::printf("sound %zu %zu, ran %llu\n", compiled.sound, own.sound, (unsigned long long)own.ran);
+        std::printf("%llu instructions, %llu interpreted\n", (unsigned long long)compiled.ran, (unsigned long long)compiled.interpreted);
+    }
+    options.live_signal_processor = true;
+    Everything(options);
     std::printf(g_wrong ? "%d wrong\n" : "the Nintendo 64's hardware: all right\n", g_wrong);
     return g_wrong != 0;
 }

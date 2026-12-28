@@ -4,8 +4,11 @@
 system, so the result is kept in the repository.
 
   python tools/n64_console_test/make_hardware.py      (needs a clang with MIPS support, ld.lld and llvm-objcopy)
+  python tools/n64_console_test/make_hardware.py --library <folder>
+        the program in hardware.inc recompiled as a game's library has it (tools/n64/recompile.py): cmake/n64.cmake runs this
 """
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -15,7 +18,20 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 BASE = 0x80001000
 
 
+def cartridge():
+    """The cartridge file main.cpp makes from hardware.inc."""
+    with open(os.path.join(HERE, 'hardware.inc'), encoding='ascii') as f:
+        header, code = (re.findall(r'0x([0-9A-F]{8}),', part) for part in f.read().split('kCode[]'))
+    rom = bytes.fromhex(''.join(header)).ljust(0x1000, b'\0') + bytes.fromhex(''.join(code))
+    return rom.ljust(0x4000, b'\0')
+
+
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == '--library':
+        sys.path.insert(0, os.path.dirname(HERE))
+        from n64 import recompile
+        print(recompile.library(cartridge(), 'game', sys.argv[2])[1])
+        return
     if len(sys.argv) > 1:
         sys.exit(__doc__)
     with tempfile.TemporaryDirectory() as tmp:
