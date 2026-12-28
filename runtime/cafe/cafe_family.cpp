@@ -248,9 +248,11 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* error, size_t err
         game->setup.imageSize = image.size;
         const cafe::ProgramFolder parts = cafe::FindParts(picked);
         game->setup.title = parts.title;
+        game->setup.arguments = parts.arguments;
         game->setup.content = PathToUtf8(parts.content);
         Say(RA_LOG_INFO, std::format("the program {}{}, its files {}", PathToUtf8(picked.filename()), parts.name.empty() ? "" : " (" + parts.name + ")",
                                      parts.content.empty() ? std::string("none") : game->setup.content));
+        for (const std::string& argument : parts.arguments) Say(RA_LOG_INFO, "started with " + argument);
     }
     game->setup.save = PathToUtf8(PathFromUtf8(saves) / "wiiu" / "save");
     game->setup.card = PathToUtf8(PathFromUtf8(saves) / "wiiu" / "sdcard");

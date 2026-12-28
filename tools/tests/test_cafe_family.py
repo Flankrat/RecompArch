@@ -187,10 +187,14 @@ def touched_game_file():
     a.data('argument', 'called %s\n')
     a.label('nothing to save')
     a.code(m.BLR)
-    a.enter('main', 31)
-    a.code(m.lwz(4, 0, 4))
+    a.enter('main', 31, 30)
+    a.code(m.mr(31, 3), m.mr(30, 4))
+    a.label('next argument')
+    a.code(m.lwz(4, 0, 30), m.addi(30, 30, 4))
     a.address(3, 'argument')
     a.call('OSReport')
+    a.code(m.addic_(31, 31, -1))
+    a.jump(m.bne, 'next argument')
     a.address(3, 'nothing to save')
     a.call('ProcUIInit', 'proc_ui')
     a.call('VPADInit', 'vpad')
@@ -836,6 +840,9 @@ class FamilyTest(unittest.TestCase):
             os.makedirs(os.path.join(folder, content))
             with open(os.path.join(folder, content, 'hello.txt'), 'w', encoding='ascii') as out:
                 out.write('from ' + name)
+        if os.path.basename(os.path.dirname(file)) == 'code':
+            with open(os.path.join(os.path.dirname(file), 'cos.xml'), 'w', encoding='ascii') as out:
+                out.write('<app><argstr type="string" length="4096">game.rpx --one' + ' x' * 50 + '</argstr></app>')
         os.makedirs(os.path.join(folder, 'meta', 'meta.xml'))        # (no file: that must not end the program)
         library = os.path.join(folder, "the game's code" + ('.dll' if game.WINDOWS else '.so'))
         whole = os.path.basename(os.path.dirname(file)) == 'code'
@@ -854,9 +861,11 @@ class FamilyTest(unittest.TestCase):
                                               '--touch=1:0.5,-0.5;-1,1', '--seconds=2', image=file)
                     self.assertEqual(status, 0, lines)
                     said = [line.split('] ', 2)[-1] for line in lines if '[OSConsole]' in line]
-                    self.assertEqual(said[0], 'called program.rpx' if picked == 'rom.bin' else 'called game.rpx')
-                    places = [line for line in said if not line.startswith('at ')]
-                    self.assertEqual(places[1:], [f'content: from {name}', 'touched bbc0000 4990001', 'touched 0 0', 'touched 5c0000 f6c0001', 'touched 0 0'], lines)
+                    # (the console's program gets 32 words at most, its name among them)
+                    called = ['program.rpx'] if picked == 'rom.bin' else ['game.rpx', '--one', *'x' * 30]
+                    self.assertEqual([line[7:] for line in said if line.startswith('called ')], called, lines)
+                    places = [line for line in said if not line.startswith(('at ', 'called '))]
+                    self.assertEqual(places, [f'content: from {name}', 'touched bbc0000 4990001', 'touched 0 0', 'touched 5c0000 f6c0001', 'touched 0 0'], lines)
                     # three quarters to the right and down: 1439, 810; 959, 540; 640, 360 (the raw point is a whole number, so one less)
                     at = [divmod(int(line[3:], 16), 0x10000) for line in said if line.startswith('at ')]
                     for (x, y), (width, height) in zip(at, ((1920, 1080), (1280, 720), (854, 480))):
