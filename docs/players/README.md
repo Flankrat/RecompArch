@@ -13,7 +13,7 @@ For people who want to play, not program. Start at the top if you have never use
 9. [Linux and Android](linux-and-android.md)
 
 **Your console:** [GameCube](consoles/gamecube.md) | [Wii](consoles/wii.md) |
-[Xbox](consoles/xbox.md) | [Xbox 360](consoles/xbox-360.md) | [PlayStation 3](consoles/playstation-3.md)
+[Xbox](consoles/xbox.md) | [Xbox 360](consoles/xbox-360.md) | [PlayStation 3](consoles/playstation-3.md) (homebrew only)
 
 **New, and still experimental:**
 
@@ -24,7 +24,7 @@ For people who want to play, not program. Start at the top if you have never use
 * [Genesis / Mega Drive](consoles/genesis.md)
 * [Virtual Boy](consoles/virtual-boy.md)
 * [WonderSwan and WonderSwan Color](consoles/wonderswan.md)
-* [TurboGrafx-16 / PC Engine](consoles/turbografx-16.md) (games on cards, no CD games)
+* [TurboGrafx-16 / PC Engine](consoles/turbografx-16.md) (cards, and CD games with your own System Card file)
 * [Nintendo DS](consoles/nintendo-ds.md)
 * [Dreamcast](consoles/dreamcast.md) (homebrew only)
 * [Sega Saturn](consoles/sega-saturn.md)
@@ -33,6 +33,7 @@ For people who want to play, not program. Start at the top if you have never use
 * [PSP](consoles/psp.md) (homebrew only)
 * [PlayStation Vita](consoles/ps-vita.md) (homebrew only)
 * [PlayStation](consoles/playstation.md) (discs and programs; most bought games need a BIOS file)
+* Wii U: no page of its own yet, see [setting up](setup.md#wii-u)
 
 ## Words used in these guides
 
