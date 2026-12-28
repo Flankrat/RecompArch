@@ -351,6 +351,11 @@ void TestService()
     Check(b.io.to_main.empty() && b.At(0x1030) == 8 && !b.At(0x3010) && !b.At(0x3018), "service: a call nobody waits for");
     b.Send({20, 0, 5, 0, 0xABCD}), b.Send({20, 0, 5, 0, 0xABCE}), b.Run(200000);
     Same(b.List(), {0xABCD, 0x99, 0xABCE, 0x99}, "service: packets of the program's own");
+    for (int n = 0; n < 256; n++) // as many calls as can wait while the service has no time, then one more: that ends the program (System::SifTransfer)
+        b.Send({64, 0, 0x8000000A, 0, 7, 0x100, 9, 0xC1, 1, 8, 0x1040, 8, 1, server});
+    Check(!b.io.flooded, "service: 256 calls may wait");
+    b.Send({64, 0, 0x8000000A, 0, 7, 0x100, 9, 0xC1, 1, 8, 0x1040, 8, 1, server});
+    Check(b.io.flooded, "service: not one more");
     Clean(b, "service");
     b.Send({64, 0, 0x80000003, 0, 0, 0}); // the processor starts anew
     Check(b.Bind(0x11223344, &buffer) == 0 && !b.io.Busy(), "service: gone after a restart");
@@ -366,8 +371,8 @@ void TestInterrupts()
     m.Begin(), m.Go(m.log), m.Load(T0, 0x20), m.Add({0x25080001}), m.Store(T0, 0x20), m.Add({0x8FBF0024, 0x2D020003, 0x00021023, 0x30429000, 0x03E00008, 0x27BD0028}); // t0 < 3 ? 0x9000 : 0
     const uint32_t pause = m.Here(); // the first one, then no more
     m.Begin(), m.Go(m.log), m.End(0);
-    const uint32_t tick = m.Here();
-    m.Begin(), m.Go(m.log), m.End(0);
+    const uint32_t tick = m.Here(); // (and whether interrupts are on inside it: bit 0 of Status)
+    m.Begin(), m.Go(m.log), m.Add({0x40046000, 0, 0x30840001, 0x348400D0}), m.Go(m.log), m.End(0);
     const uint32_t start = m.Here();
     m.Begin();
     m.Place(A0, 0x40), m.Call("intrman", 17), m.LogResult(), m.Call("intrman", 23), m.LogResult(); // interrupts off; not in one
@@ -385,6 +390,7 @@ void TestInterrupts()
     b.Run(4000000);
     for (const uint32_t v : b.List())
         got.push_back(v);
+    Check(got[5] == 0xD0, "interrupts: off inside a handler:" + Shown(got));
     Check(std::count(got.begin(), got.end(), 0xA1u) == 3 && std::count(got.begin(), got.end(), 0xC1u) == 1 && !std::count(got.begin(), got.end(), 0xB1u), "interrupts: three alarms, one tick:" + Shown(got));
     b.io.HalfPicture(), b.Run(100000), b.io.HalfPicture(), b.Run(100000);
     Same(b.List(), {0xB1}, "interrupts: the picture's pause, once");
@@ -623,6 +629,26 @@ void TestCareless()
         Check(over ? times == 4 : times > 150 && times <= 201, "careless: a timer that goes round at every count: " + std::to_string(times));
         Clean(b, "careless timer");
     }
+    struct Near { uint32_t target, count; bool soon; };
+    for (const Near& t : {Near{36864, 36800, true}, Near{0, 0xFFC0, true}, Near{16, 1000, false}})
+    {   // a timer of 16 bits, shortly before its target; one without a target, shortly before its end; and one that has to pass its end before its short target
+        Module m("nearly");
+        const uint32_t tick = m.Here();
+        m.Begin(), m.Go(m.log), m.End(0);
+        const uint32_t start = m.Here();
+        m.Begin(), m.Number(A0, 1), m.Number(A1, 16), m.Number(A2, 1), m.Call("timrman", 4), m.Move(S0, V0), m.Move(A0, S0);
+        if (t.target)
+            m.Number(A1, t.target), m.Place(A2, tick), m.Number(A3, 0xC1), m.Call("timrman", 20);
+        else
+            m.Place(A1, tick), m.Number(A2, 0xC1), m.Call("timrman", 21);
+        m.Move(A0, S0), m.Call("timrman", 23), m.Move(A0, S0), m.Number(A1, t.count), m.Call("timrman", 9);
+        m.Number(S1, 1000), m.Add({0x2631FFFF, 0x1620FFFE, 0}); // about 3,000 cycles
+        m.Log(0xE0), m.End(0);
+        Bench b;
+        Check(b.Load(m.File(start)) >= 32, "careless: a timer that is nearly there");
+        Same(b.List(), t.soon ? Words({0xC1, 0xE0}) : Words({0xE0, 0xC1}), "careless: a timer, target " + std::to_string(t.target) + ", at " + std::to_string(t.count));
+        Clean(b, "careless: nearly there");
+    }
     {   // packets to the main processor, more than it takes
         Module m("flood");
         const uint32_t start = m.Here();
@@ -783,6 +809,25 @@ void TestSoundSums()
         const int left = got[198], right = got[199], full = 0x3FF0;
         const int want[6][2] = {{full, 0}, {0, full}, {full, 0}, {0, full}, {0, 0}, {full / 2, full / 2}};
         Check(std::abs(left - want[how][0]) < 40 && std::abs(right - want[how][1]) < 40, "sound sums: sides, " + std::to_string(how) + ": " + std::to_string(left) + ", " + std::to_string(right));
+    }
+    // What the second half takes from the first: a stream, left 1000, right -1000.
+    for (int how = 0; how < 4; how++)
+    {
+        Chip c;
+        for (uint32_t n = 0; n < 1024; n++)
+        {
+            const int16_t v = n / 256 % 2 ? -1000 : 1000;
+            std::memcpy(&c.ram[n * 2], &v, 2);
+        }
+        for (const uint32_t at : {0x760u, 0x762u, 0x76Cu, 0x76Eu, 0x788u, 0x78Au, 0x790u, 0x792u})
+            c.s.Write(at, 0x3FFF);
+        if (how > 1)
+            c.s.Write(how == 2 ? 0x790 : 0x792, 0x1FFF); // the left, the right half as loud
+        c.s.Write(0x19A, 0x8000), c.s.Write(0x198, 0x00C0), c.s.Write(Chip::SECOND + 0x19A, 0x8000), c.s.Write(Chip::SECOND + 0x198, how == 0 ? 0x0008 : how == 1 ? 0x0004 : 0x000C), c.s.Write(0x1B0, 1);
+        c.s.Transfer(0, c.ram.data(), 0, 2048, true);
+        const std::vector<int16_t> got = c.Play(100);
+        const int want[4][2] = {{1000, 0}, {0, -1000}, {500, -1000}, {1000, -500}};
+        Check(std::abs(got[198] - want[how][0]) < 10 && std::abs(got[199] - want[how][1]) < 10, "sound sums: from the other half, " + std::to_string(how) + ": " + std::to_string(got[198]) + ", " + std::to_string(got[199]));
     }
     // A voice begins: where it goes back to is its start, until a mark or the program says otherwise. What was there before counts no more.
     {
