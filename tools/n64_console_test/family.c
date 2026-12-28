@@ -1,0 +1,68 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* The Nintendo 64 program of recomparch_n64_family_test: shows coloured bars, makes a sound, reads the pad and saves all the
+ * time. Written for RecompArch from the public register descriptions on n64brew.dev; no library, no console maker's code.
+ *
+ * The cartridge's 32 KB of save memory: at 0 how often the program was started, at 4 the pad's answer (buttons, stick), at 8 how
+ * many rounds it has saved; from 1024 on every byte is the number of the round, written 1 KB at a time. After each round it rests.
+ * A and B together: it goes round and round without another look at anything. */
+typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32;
+#define REG(a) (*(volatile u32*)(0xA0000000u | (a)))
+enum { VI = 0x04400000, AI = 0x04500000, PI = 0x04600000, SI = 0x04800000, SAVE = 0x08000000 };
+#define UNCACHED(p) ((void*)((u32)(p) | 0x20000000u))
+__asm__(".globl _start\n.section .start,\"ax\"\n.set noreorder\n_start: lui $29,0x801f\n jal cmain\n nop\n1: b 1b\n nop\n.previous");
+u32 result[4] __attribute__((aligned(16)));
+static u16 screen[320 * 240] __attribute__((aligned(64)));
+static u8 block[1024] __attribute__((aligned(16))), wave[2048] __attribute__((aligned(16)));
+static u32 pif[16] __attribute__((aligned(16)));
+
+static u32 count(void) { u32 c; __asm__ volatile("mfc0 %0,$9\n nop" : "=r"(c)); return c; }
+static void write_back(void* p, u32 n) { for (u32 a = (u32)p & ~15u; a < (u32)p + n; a += 16) __asm__ volatile(".set push\n.set mips3\ncache 0x19,0(%0)\n.set pop" : : "r"(a)); }
+static void forget(void* p, u32 n) { for (u32 a = (u32)p & ~15u; a < (u32)p + n; a += 16) __asm__ volatile(".set push\n.set mips3\ncache 0x15,0(%0)\n.set pop" : : "r"(a)); }
+static void pi_wait(void) { while (REG(PI + 0x10) & 3) ; REG(PI + 0x10) = 2; }
+static void si_wait(void) { while (REG(SI + 0x18) & 3) ; }
+static void keep(u32 at) { write_back(block, 1024); REG(PI) = (u32)block & 0x1FFFFFFF; REG(PI + 4) = SAVE + at; REG(PI + 8) = 1023; pi_wait(); }
+
+static u32 pad(void)
+{
+    volatile u32* p = UNCACHED(pif);
+    for (int i = 0; i < 16; i++) p[i] = 0;
+    p[0] = 0xFF010401; p[1] = 0xFFFFFFFF; p[2] = 0xFE000000; p[15] = 1;
+    REG(SI) = (u32)pif & 0x1FFFFFFF; REG(SI + 0x10) = 0x1FC007C0; si_wait();
+    REG(SI) = (u32)pif & 0x1FFFFFFF; REG(SI + 4) = 0x1FC007C0; si_wait();
+    return p[1];
+}
+
+void cmain(void)
+{
+    REG(PI + 0x24) = 5; REG(PI + 0x28) = 12; REG(PI + 0x2C) = 13; REG(PI + 0x30) = 2;
+    REG(PI) = (u32)block & 0x1FFFFFFF; REG(PI + 4) = SAVE; REG(PI + 12) = 1023; pi_wait(); forget(block, 1024);
+    u32 starts = *(u32*)block, rounds = *(u32*)(block + 8);
+    starts = starts == 0xFFFFFFFF ? 1 : starts + 1;
+
+    for (int y = 0; y < 240; y++) for (int x = 0; x < 320; x++)
+        screen[y * 320 + x] = (u16)((x / 40 & 1 ? 0xF800 : 0) | (x / 40 & 2 ? 0x07C0 : 0) | (x / 40 & 4 ? 0x003E : 0) | 1);
+    write_back(screen, sizeof screen);
+    static const u32 vi[14] = { 0x3202, 0, 320, 2, 0, 0x03E52239, 0x20D, 0xC15, 0x0C150C15, 0x006C02EC, 0x002501FF, 0x000E0204, 0x200, 0x400 };
+    for (int i = 0; i < 14; i++) REG(VI + 4 * i) = i == 1 ? (u32)screen & 0x1FFFFFFF : vi[i];
+    for (int i = 0; i < 512; i++) ((u32*)wave)[i] = i / 32 & 1 ? 0x20002000 : 0xE000E000;
+    write_back(wave, sizeof wave);
+    REG(AI + 0x10) = 48681818 / 32000 - 1; REG(AI + 0x14) = 15; REG(AI + 8) = 1;
+
+    for (;;)
+    {
+        const u32 held = pad();
+        rounds++;
+        for (u32 i = 0; i < 1024; i++) block[i] = 0;
+        *(u32*)block = starts; *(u32*)(block + 4) = held; *(u32*)(block + 8) = rounds;
+        keep(0);
+        for (u32 at = 1024; at < 32768; at += 1024)
+        {
+            for (u32 i = 0; i < 1024; i++) block[i] = (u8)rounds;
+            keep(at);
+        }
+        const u32 from = count();
+        while (count() - from < 46875000 / 4 * 3)    /* three quarters of a second, with sound */
+            if (!(REG(AI + 0x0C) >> 31)) { REG(AI) = (u32)wave & 0x1FFFFFFF; REG(AI + 4) = 2048; }
+        if ((held >> 30) == 3) for (;;) ;
+    }
+}
