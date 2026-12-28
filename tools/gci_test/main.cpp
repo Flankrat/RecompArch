@@ -35,6 +35,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <random>
 #include <set>
 #include <string>
@@ -522,6 +523,17 @@ struct Unreadable
     }
 #endif
 };
+#ifdef _WIN32
+// A file that another program has open the ordinary way: everybody may read it, nobody can delete it or rename a folder it is in
+struct HeldOpen
+{
+    HANDLE h;
+    explicit HeldOpen(const fs::path& p) : h(CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr)) {}
+    ~HeldOpen() { CloseHandle(h); }
+};
+#else
+struct HeldOpen { explicit HeldOpen(const fs::path&) {} };   // (there an open file is in nobody's way)
+#endif
 // A program's end at any moment: the folder s_box is copied at every file and every rename of an import, just before it happens
 static fs::path s_box, s_boxes;
 static int s_ends = 0;
@@ -607,6 +619,68 @@ static void WiiSaves(const fs::path& tmp)
         g_saveFileFailRename = nullptr;
         CHECK(r.imported == 0 && !r.error.empty() && ReadTree(box / place) == old && beside(box / place) == std::set<std::string>{ "data" });
     }
+
+    // another program opens a file of the new save just before that gets its name. The folder can't be renamed then, and a file that
+    // is held can't be deleted: what has the ready name must stay whole, or the next start makes part of a save the save.
+    // (held: really open, on Windows; else only the rename is refused)
+    const Tree third = WiiSave(0x70);
+    const fs::path src3 = root / "src3" / "525a5a45" / "data", ready = (box / place).string() + ".import-ready";
+    WriteTree(src3, third);
+#ifdef _WIN32
+    const std::initializer_list<bool> ways = { false, true };
+#else
+    const std::initializer_list<bool> ways = { false };
+#endif
+    for (const bool held : ways)
+        for (const bool had : { false, true })
+        {
+            static bool s_held;
+            static std::unique_ptr<HeldOpen> s_open;
+            s_held = held;
+            fs::remove_all(box);
+            if (had) WriteTree(box / place, old);
+            g_saveFileFailRename = [](const fs::path& from, const fs::path&) {
+                if (from.filename() != "data.import-ready") return false;
+                if (s_held && !s_open) s_open = std::make_unique<HeldOpen>(from / "sub" / "more.bin");
+                return !s_held;
+            };
+            r = SaveImport_Wii(src, id, box);
+            CHECK(r.imported == 0 && r.failed == 1 && !r.error.empty() && ReadTree(ready) == fresh);
+            CHECK((r.error.find("nothing imported") != std::string::npos) == had && ReadTree(box / place) == (had ? old : Tree()));
+            // a start, and the player's next try (another save), while it is still held
+            SaveImport_Recover(id, box);
+            CHECK(ReadTree(ready) == fresh && ReadTree(box / place) == (had ? old : Tree()));
+            r = SaveImport_Wii(src3, id, box);
+            CHECK(r.imported == 0 && r.failed == 1 && !r.error.empty());
+            CHECK(ReadTree(ready) == fresh && ReadTree(box / place) == (had ? old : Tree()));
+            // free again: the next start has the whole new save, or the old one where there was one; and nothing lies about
+            s_open.reset();
+            g_saveFileFailRename = nullptr;
+            SaveImport_Recover(id, box);
+            CHECK(ReadTree(box / place) == (had ? old : fresh) && beside(box / place) == std::set<std::string>{ "data" });
+            CHECK(SaveImport_Wii(src3, id, box).imported == 3 && ReadTree(box / place) == third);
+        }
+    // an import while an earlier one's ready folder waits for its name: the later one replaces it, and only when it is whole itself
+    fs::remove_all(box);
+    WriteTree(ready, fresh);
+    g_saveFileFailRename = [](const fs::path& from, const fs::path& to) {   // (the recovery fails, and the new one can't be finished)
+        return (from.filename() == "data.import-ready" && to.filename() == "data") || from.filename() == "data.importing";
+    };
+    r = SaveImport_Wii(src3, id, box);
+    CHECK(r.imported == 0 && r.failed == 1 && ReadTree(ready) == fresh && !fs::exists(box / place));
+    static int s_times;
+    s_times = 0;
+    g_saveFileFailRename = [](const fs::path& from, const fs::path& to) {   // (only the recovery fails)
+        if (to.filename() == "data.import-ready") s_times = 1;
+        return from.filename() == "data.import-ready" && to.filename() == "data" && !s_times;
+    };
+    r = SaveImport_Wii(src3, id, box);
+    g_saveFileFailRename = nullptr;
+    CHECK(r.imported == 3 && ReadTree(box / place) == third && beside(box / place) == std::set<std::string>{ "data" });
+    // a file of an import that was cut off long ago, which isn't in this save, doesn't get into it
+    WriteTree((box / place).string() + ".importing", { { "stray.bin", { 1, 2, 3 } } });
+    CHECK(SaveImport_Wii(src, id, box).imported == 3 && ReadTree(box / place) == fresh);
+    WriteTree(box / place, old);
 
     // export: one of our files can't be read, so none of the save is written over Dolphin's
     const SaveImportGame g{ id, true, "Test", box };

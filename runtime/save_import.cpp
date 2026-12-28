@@ -300,20 +300,48 @@ static bool PutReady(const fs::path& ready, const fs::path& target, std::string&
     return SaveFile_Rename(ready, target, &why) || (!fs::exists(ready, ec) && HasFiles(target));
 }
 
+// A folder of our own beside the save, with a name that is free: <data><ending>, or <data><ending>-2, ... What earlier imports left
+// under these names goes first, as far as it can be deleted
+static fs::path OwnFolder(const fs::path& data, const char* ending)
+{
+    const std::string first = U8(Beside(data, ending).filename());
+    std::error_code ec;
+    std::vector<fs::path> left;
+    for (fs::directory_iterator it(data.parent_path(), ec), end; !ec && it != end; it.increment(ec))
+        if (const std::string name = U8(it->path().filename()); name == first || name.starts_with(first + "-")) left.push_back(it->path());
+    for (const fs::path& p : left) fs::remove_all(p, ec);
+    fs::path own = Beside(data, ending);
+    for (int n = 2; fs::exists(fs::symlink_status(own, ec)); n++) own = Beside(data, std::format("{}-{}", ending, n).c_str());
+    return own;
+}
+// A ready folder that isn't to become the save. Whatever has that name is taken for a whole save (SaveImport_Recover), and deleting
+// goes file by file and stops at one that another program has open: so it loses the name first, in one step, and is deleted under
+// another. False: it couldn't be renamed; nothing in it was touched, it is still whole
+static bool DropReady(const fs::path& data, std::string& why)
+{
+    const fs::path ready = Beside(data, ".import-ready");
+    std::error_code ec;
+    if (!fs::exists(fs::symlink_status(ready, ec))) return true;
+    const fs::path dropped = OwnFolder(data, ".import-dropped");
+    if (!SaveFile_Rename(ready, dropped, &why)) return false;
+    fs::remove_all(dropped, ec);   // (what can't be deleted now goes at the next import)
+    return true;
+}
+
 void SaveImport_Recover(const std::string& gameId, const fs::path& nandDir)
 {
     const fs::path target = nandDir / "title" / "00010000" / TitleHex(gameId) / "data";
     const fs::path ready = Beside(target, ".import-ready");
     std::error_code ec;
     if (!fs::exists(ready, ec)) return;
+    std::string why;
     if (HasFiles(target))
     {
         // (the old save hadn't stepped aside yet: it stays, and what was to be imported is still where it came from)
-        fs::remove_all(ready, ec);
-        LOG_INFO("save import: an import into {} wasn't finished; the save there stays", U8(target));
+        if (DropReady(target, why)) LOG_INFO("save import: an import into {} wasn't finished; the save there stays", U8(target));
+        else LOG_WARN("save import: an import into {} wasn't finished; the save there stays, and {} can't be removed yet ({})", U8(target), U8(ready), why);
         return;
     }
-    std::string why;
     if (PutReady(ready, target, why)) LOG_INFO("save import: the import into {} is finished now", U8(target));
     else LOG_WARN("save import: the save imported into {} can't get its name yet ({}); it is {}", U8(target), why, U8(ready));
 }
@@ -377,16 +405,14 @@ static SaveImportResult ImportWii(const fs::path& source, const std::string& gam
     }
     // the whole new save beside the old one. One file that can't be read or written stops it: part of a save, or files of two
     // saves mixed, is worse than the old one
-    const fs::path fresh = Beside(target, ".importing"), ready = Beside(target, ".import-ready");
+    const fs::path fresh = OwnFolder(target, ".importing"), ready = Beside(target, ".import-ready");
     const auto stop = [&](const std::string& what) {
         std::error_code none;
         fs::remove_all(fresh, none);
-        fs::remove_all(ready, none);
         r.failed++;
         r.error = what + "; nothing imported, the save that was here is as it was";
         return r;
     };
-    fs::remove_all(fresh, ec);   // (left by a program that ended while it wrote there)
     fs::create_directories(fresh, ec);
     if (ec) return stop(std::format("Couldn't make a folder for the new save ({})", ec.message()));
     for (const fs::path& d : dirs)
@@ -398,19 +424,44 @@ static SaveImportResult ImportWii(const fs::path& source, const std::string& gam
         if (!SaveFile_Read(data / f, bytes)) return stop(std::format("{}: couldn't be read (does another program have it open?)", U8(f)));
         if (!WriteFile(fresh / f, bytes, why)) return stop(std::format("{}: couldn't be copied ({})", U8(f), why));
     }
-    if (!SaveFile_Rename(fresh, ready, &why)) return stop(std::format("The new save couldn't be finished ({})", why));
+    fs::path earlier;   // a ready one that is still there: an earlier import's, which couldn't get its name above. This one replaces it
+    if (fs::exists(fs::symlink_status(ready, ec)))
+    {
+        earlier = OwnFolder(target, ".import-dropped");
+        if (!SaveFile_Rename(ready, earlier, &why)) return stop(std::format("The save imported before this one isn't in its place yet ({}); close that program and import again", why));
+    }
+    if (!SaveFile_Rename(fresh, ready, &why))
+    {
+        if (std::string back; !earlier.empty()) SaveFile_Rename(earlier, ready, &back);
+        return stop(std::format("The new save couldn't be finished ({})", why));
+    }
+    if (!earlier.empty()) fs::remove_all(earlier, ec);
+    std::string held;   // (why the ready one can't be dropped: then it stays whole. With a save here it is dropped later)
     fs::path keep;
     if (HasFiles(target))
     {
         keep = KeepName(target);
-        if (!SaveFile_Rename(target, keep, &why)) return stop(std::format("Couldn't keep the save that's here aside ({})", why));
+        if (!SaveFile_Rename(target, keep, &why))
+        {
+            DropReady(target, held);
+            return stop(std::format("Couldn't keep the save that's here aside ({})", why));
+        }
     }
     if (!PutReady(ready, target, why))
     {
         std::string back;
-        if (keep.empty() || SaveFile_Rename(keep, target, &back)) return stop(std::format("The new save couldn't be put in its place ({})", why));
-        // (neither has the name now. The ready one gets it at the next try: SaveImport_Recover)
+        if (keep.empty() ? DropReady(target, held) : SaveFile_Rename(keep, target, &back))
+        {
+            if (!keep.empty()) DropReady(target, held);
+            return stop(std::format("The new save couldn't be put in its place ({})", why));
+        }
+        // (nothing has the name now. The ready one gets it at the next try: SaveImport_Recover)
         r.failed++;
+        if (keep.empty())
+        {
+            r.error = std::format("The new save couldn't be put in its place yet ({}); that is tried again when the game starts", why);
+            return r;
+        }
         r.error = std::format("The new save couldn't be put in its place yet ({}); that is tried again when the game starts. The save that was here is {}",
                               why, U8(keep));
         return r;
