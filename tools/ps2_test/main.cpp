@@ -1362,6 +1362,59 @@ void TestLibraryStart()
     Check(n[7] && n[11] == n[7] && n[12] == 100 && n[13] == 0x77 && after > 1870000 && after < 1980000, "a library's start: an alarm after 100 lines: " + std::to_string(after) + ": " + got);
     Check(n[8] == 1 && (n[9] & 8), "a library's start: a note at the picture's pause: " + got);
 }
+// Code that isn't in the program's file (runtime/ps2/found_code.h): the program writes a function into memory, says so and calls it, then writes another
+// one to the same place.
+void TestFoundCode()
+{
+    using namespace two_interrupts;
+    std::vector<uint32_t> code;
+    const auto add = [&](std::initializer_list<uint32_t> words) { code.insert(code.end(), words); };
+    for (const uint32_t v : {5u, 6u, 5u})
+        add({Lui(T0, 0x23), Lui(T1, 0x2402), Ori(T1, T1, v), Sw(T1, 0x40, T0), Lui(T1, 0x3E0), Ori(T1, T1, 8), Sw(T1, 0x44, T0), Sw(0, 0x48, T0), // li v0, v; jr ra; nop
+             Li(V1, 100), Li(A0, 2), SYSCALL, 0x0C000000 | 0x230040 >> 2, 0, Sw(V0, 0x80, T0)});
+    add({Li(V1, 4), SYSCALL});
+    std::vector<uint8_t> bytes(code.size() * 4);
+    std::memcpy(bytes.data(), code.data(), bytes.size());
+    ps2::Segment text;
+    text.address = 0x100000, text.data = bytes, text.memory_size = (uint32_t)bytes.size(), text.executable = true;
+    ps2::Program program;
+    program.entry = 0x100000, program.segments = {text};
+    ps2::FoundCode found;
+    TestMachine m;
+    m.found = &found;
+    const bool ran = m.Run(program, nullptr, 10000);
+    const std::string list = found.List();
+    Check(ran && found.Grown() && list.find("start 00230040 0\n") != std::string::npos && list.find("start 00230040 1\n") != std::string::npos && list.find("start 00230040 2\n") == std::string::npos,
+          "found code: two functions that took turns at one place: " + m.problem + list);
+    namespace fs = std::filesystem;
+    const fs::path file = fs::temp_directory_path() / ("recomparch_ps2_found_" + std::to_string((uintptr_t)&found) + ".bin");
+    ps2::FoundCode again;
+    const bool kept = found.Write(file) && again.Read(file);
+    Check(kept && again.List() == list && !again.Grown() && again.Entries() == found.Entries(), "found code: written and read");
+    // What is known already doesn't make it grow; a new place in a known block does, and is no new version.
+    TestMachine second;
+    second.found = &again;
+    second.Run(program, nullptr, 10000);
+    Check(!again.Grown() && again.List() == list, "found code: nothing new the second time");
+    const uint8_t* const ram = second.Hardware().ram;
+    again.Note(0x20230044, ram, 9), again.Note(0x100, ram, 9), again.Note(0x70000000, ram, 9), again.Note(0x02000000, ram, 9), again.Note(0x230042, ram, 9);
+    Check(again.Grown() && again.Entries() == found.Entries() + 1, "found code: one more place, and four that are none");
+    // Files that are cut off or name places there aren't.
+    std::vector<uint8_t> whole;
+    ReadFile(file.string(), whole);
+    bool all = whole.size() > 65536;
+    for (const size_t size : {size_t(0), size_t(3), size_t(11), size_t(17), size_t(70), whole.size() - 1})
+        std::ofstream(file, std::ios::binary).write((const char*)whole.data(), (std::streamsize)size), all &= !again.Read(file);
+    for (const auto& [at, v] : {std::pair{4u, 2u}, {8u, 5000u}, {12u, 0x4u}, {12u, 0x2000000u}, {12u, 0u}, {16u, 0xFFFFFFFFu}, {20u, 0x300000u}})
+    {
+        std::vector<uint8_t> odd = whole;
+        std::memcpy(&odd[at], &v, 4);
+        std::ofstream(file, std::ios::binary).write((const char*)odd.data(), (std::streamsize)odd.size()), all &= !again.Read(file);
+    }
+    Check(all && again.Entries() == found.Entries() + 1, "found code: broken files are left alone");
+    std::error_code ec;
+    fs::remove(file, ec);
+}
 void TestName()
 {
     using namespace two_interrupts;
@@ -1519,6 +1572,7 @@ int main(int argc, char** argv)
     TestHubRow();
     TestName();
     TestLibraryStart();
+    TestFoundCode();
     TestShortCuts();
     TestFloats();
     TestFloats4();

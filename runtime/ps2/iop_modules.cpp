@@ -574,6 +574,14 @@ int32_t Modules::Load(const ps2::Module& m, const std::string& name, const std::
         found.push_back(l == libraries_.end() ? nullptr : &*l);
         if (l == libraries_.end() && LibraryOf(w.name) < 0)
             return side_.Miss("a module that wants " + w.name + ", which isn't loaded: " + m.name), NO_LINK;
+        if (l == libraries_.end())
+            continue;
+        uint32_t offered = 0; // (its list ends with a zero)
+        while (offered < 1024 && Word(l->table + 20 + offered * 4))
+            offered++;
+        for (const ps2::Library::Function& f : w.functions)
+            if (f.number >= offered)
+                return side_.Miss("a module that wants function " + std::to_string(f.number) + " of " + w.name + ", which has fewer: " + m.name), NO_LINK;
     }
     const uint32_t size = ((uint32_t)m.image.size() + m.bss_size + 255) & ~255u, at = side_.Take(size, 0, 0);
     if (!at)

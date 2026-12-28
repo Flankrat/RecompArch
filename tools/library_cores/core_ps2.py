@@ -2,7 +2,8 @@
 """The PlayStation 2's build step (tools/build_rom_code.py, LIBRARY_CORES): a program file becomes C++, and that with the few files of
 runtime/ps2 it calls the program's own library. There is no C++ library in the player's kit: runtime/ps2/kit stands in for it.
 
-Code the translator doesn't find is interpreted; a list of it isn't kept (as for the PlayStation 1)."""
+Code the translator doesn't find, or that isn't in the program's file, is interpreted; playing the game writes it down (found_code.bin beside
+missed_code.txt, runtime/ps2/found_code.h), and the next build translates it too."""
 import os
 import sys
 
@@ -15,8 +16,13 @@ def recompile(rom, out_dir, missed):
     sys.path[:0] = [p for p in (TOOLS, os.path.join(TOOLS, 'ps2')) if p not in sys.path]
     import build_library
     from build_rom_code import write_if_changed
+    found = os.path.join(os.path.dirname(missed), 'found_code.bin') if missed else ''
+    more = b''
+    if os.path.isfile(found):
+        with open(found, 'rb') as f:
+            more = f.read()
     try:
-        files, facts = build_library.generate(rom)
+        files, facts = build_library.generate(rom, more)
     except build_library.ee_translate.ElfError as e:
         raise OSError(str(e)) from e
     for name, text in files.items():

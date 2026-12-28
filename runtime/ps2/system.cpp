@@ -210,6 +210,8 @@ void System::Loop(uint32_t end_pc, uint64_t until)
         {
             if (collect)
                 missed[s_.pc]++;
+            if (found)
+                found->Note(s_.pc, ram_.data(), new_code_);
             interpreted += InterpretBlock(s_);
         }
         instructions = (uint64_t)s_.cycles;
@@ -714,6 +716,7 @@ void System::Syscall(int32_t number)
               // it has to, or the console would go on with the old ones. So compiled code looks again here.
         if (a0 == 2 && s_.code)
             std::memset(s_.code_ok, 0, s_.code->funcs);
+        new_code_ += a0 == 2;
         break;
     case 74: // SetOsdConfigParam: language, clock and screen settings, one word
         settings_ = U32(a0);

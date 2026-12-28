@@ -234,6 +234,10 @@ void TestLinks()
     b.Send({64, 0, 0x8000000A, 0, 1, 2, 3, 4, 7, 0, 0x80000, 4, 1, s}), b.Answer();
     Check(b.At(0x80000) == room, "modules: the memory of one that went is free again");
     Clean(b, "modules");
+    Module greedy("greedy");
+    const uint32_t main_part = greedy.Here();
+    greedy.Begin(), greedy.Call("helper", 5), greedy.End(0);
+    Check(b.Load(greedy.File(main_part)) == -200 && b.io.missing.back().find("function 5 of helper") != std::string::npos, "modules: a function behind the end of the list");
     // One that names a kind of relocation there isn't: an error, no more.
     Bytes odd = second;
     odd[odd.size() - 40 - 4] = 99;

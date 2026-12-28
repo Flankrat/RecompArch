@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "ps2/ee_mips.h"
+#include "ps2/found_code.h"
 #include "ps2/hardware.h"
 #include "ps2/iop.h"
 #include "ps2/ps2_elf.h"
@@ -64,6 +65,7 @@ public:
     // `vu_started` are filled; they grow with the program, so whoever only plays one switches it off.
     void AskAnew(bool on) { hw_.ask_anew = on; }
     bool collect = true;
+    FoundCode* found = nullptr; // where the interpreter begins is noted there, with the code
     uint64_t interpreted = 0, instructions = 0;
     std::map<uint32_t, uint64_t> missed; // where the interpreter had to start, and how often
 
@@ -144,6 +146,7 @@ private:
     std::vector<Semaphore> semas_;
     std::map<int32_t, std::deque<uint32_t>> ready_;
     uint32_t current_ = 0, heap_end_ = 0, settings_ = 0;
+    uint8_t new_code_ = 0; // how often the program has said that there is new code (for `found`)
     std::vector<Handler> handlers_; // in the order they are called
     std::vector<Alarm> alarms_;
     uint32_t handler_id_ = 0, alarm_id_ = 0;
