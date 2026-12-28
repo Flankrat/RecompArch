@@ -332,8 +332,12 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   block that `runtime/ps2/sound.h` and `sound.cpp` answer with. No code is used.
 - **[Play!](https://github.com/jpd002/Play-)** by Jean-Philip Desjardins (BSD 2-clause, commit fcca0c4a):
   `runtime/ps2/iop.h` and `iop.cpp` answer the I/O processor's calls about files, pads and memory cards with
-  code written new; the odd cases games rely on follow Play!'s modules. Its copyright line is in both files
-  and its notice in `data/licenses/play.txt`.
+  code written new; the odd cases games rely on follow Play!'s modules. `runtime/ps2/iop_modules.h`,
+  `iop_modules.cpp` and `iop_library.cpp` run the programs a disc brings for that processor: which functions
+  they find in which library, by which number, their structures in memory and their error numbers follow
+  Play!'s `Source/iop/IopBios.cpp` and the modules beside it, written new. `runtime/ps2/system.cpp`: the idea
+  that the table of system calls has to lie in memory. Its copyright line is in the files of the I/O
+  processor and its notice in `data/licenses/play.txt`.
 - **mymc** by Ross Ridge (public domain): the memory card's
   layout in `runtime/ps2/memory_card.h` and `memory_card.cpp` follows his description and his program;
   the code is written new. The card file is the 8 MB `.ps2` form PCSX2 uses, so players can bring their cards.
