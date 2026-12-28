@@ -15,9 +15,10 @@ namespace
 {
 Processor* g_at_work;   // (one console per process, as in ares)
 
-// ares counts half cycles of the processor. An instruction takes one cycle and what its caches and the memory make it wait: here
-// always the same, one and a half cycles. Measured with ares's processor, which has the caches: see DESIGN in n64_console.h.
-constexpr int64_t kHalfCycles = 3;
+// ares counts half cycles of the processor. An instruction takes one cycle, and what the caches, the memory and the slower
+// calculations make it wait: here always the same, two cycles. Measured with ares's processor, which has all of that: 2.02 to 2.06
+// in the processor tests' three programs, 1.4 to 2.0 in libdragon's examples (the lower ones mostly wait in short loops).
+constexpr int64_t kHalfCycles = 4;
 // No more than this between two looks at the console's other chips, as in ares (Accuracy::CPU::JitInterleaving)
 constexpr int64_t kLongest = 4096;
 // A device is brought up to date before it is asked something, but not for every few instructions of a waiting loop
