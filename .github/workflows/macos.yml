@@ -86,17 +86,23 @@ jobs:
         if: always()
         run: |
           failed=""
+          # (ci.yml's, without the programs that are built on Windows and Linux only: the consoles that are a library
+          # beside the program, cmake/library_consoles.cmake, and what needs Direct3D, a second window or Sentry's sending)
           for t in key mods mods_ui pad config tas gecko wiimote gci nand ios kernel cafe hw n3ds m68k z80 minidump steam patch damaged \
                    app_rename gamedll family irq gx_fifo platform renderer motion camera \
-                   rom ps2 ps3 saturn saturn_machine gb_family retro v810 sega save_backup m6502 nes \
+                   rom ps2 ps3 saturn gb_family retro v810 sega save_backup m6502 nes \
                    disc ps1_family v30mz gc_adapter nds psp_key \
-                   saturn_disc spc700 w65816 snes snes_machine smooth4 snes_boot nes_machine nes_family irq_time; do
+                   spc700 w65816 snes snes_machine smooth4 snes_boot nes_machine nes_family irq_time \
+                   ps3_key vita_key n3ds_key wiiu_key locked library_console rom_build hub_game \
+                   save_file save_rest save_guard gba_save gba_family vb_family snes_family ws_machine figures film; do
             exe=out/recomparch_${t}_test
             if [ ! -x $exe ]; then echo "== $t: not built"; failed="$failed $t"; continue; fi
             if $exe > "$RUNNER_TEMP/$t.txt" 2>&1; then echo "== $t: passed"
             else echo "== $t: FAILED ($?)"; grep -E "^ *(FAIL|FAILED|WRONG)" "$RUNNER_TEMP/$t.txt" | head -20; tail -8 "$RUNNER_TEMP/$t.txt"; failed="$failed $t"; fi
           done
-          out/recomparch_key_test_off > "$RUNNER_TEMP/off.txt" 2>&1 && echo "== key_off: passed" || { tail -20 "$RUNNER_TEMP/off.txt"; failed="$failed key_off"; }
+          for t in key ps3_key vita_key n3ds_key wiiu_key; do
+            out/recomparch_${t}_test_off > "$RUNNER_TEMP/off.txt" 2>&1 && echo "== ${t}_off: passed" || { echo "== ${t}_off: FAILED"; tail -20 "$RUNNER_TEMP/off.txt"; failed="$failed ${t}_off"; }
+          done
           # (the ones that take arguments, as in ci.yml)
           with() { name=$1; shift; if "$@" > "$RUNNER_TEMP/$name.txt" 2>&1; then echo "== $name: passed"
                    else echo "== $name: FAILED ($?)"; tail -20 "$RUNNER_TEMP/$name.txt"; failed="$failed $name"; fi; }

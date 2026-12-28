@@ -63,6 +63,8 @@ def clang():
 
 
 class LibraryTest(unittest.TestCase):
+    @unittest.skipIf(sys.platform == "darwin", "the PlayStation 2 isn't in the program on macOS yet (cmake/library_consoles.cmake), and Apple's linker "
+                     "takes no -z defs")
     def test_built_from_its_own_files_alone(self):
         cxx = clang()
         if not cxx:

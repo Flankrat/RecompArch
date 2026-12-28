@@ -214,6 +214,7 @@ class BuildTest(unittest.TestCase):
             self.assertIn(build_rom_code.stamp('core_ps1').encode(), f.read())
         self.assertIn('compiling 0 of', self.build(2, 'core_ps1')[1])
 
+    @unittest.skipUnless(build_game_dll.host_target() in build_rom_code.CORES['core_nds']['targets'], "the DS's code can't be built for this system yet")
     def test_a_ds_program(self):
         # (one of recomparch_nds_test's own programs: C++ built without any C++ library, melonDS's objects through
         # runtime/nds/library/nds_view.h; what it does with a console is that test's part "game library")

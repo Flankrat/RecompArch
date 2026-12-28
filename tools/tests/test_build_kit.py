@@ -265,6 +265,8 @@ class KitFilesTest(unittest.TestCase):
         # (a console that isn't here: its own test builds in the checkout, where build_rom_code.py stops when
         # its list, which is what the kit gets, lacks a header)
         for core, data in roms.items():
+            if build_game_dll.host_target() not in build_rom_code.CORES[core].get('targets', (build_game_dll.host_target(),)):
+                continue   # (the DS on macOS: its games play interpreted there)
             with self.subTest(core=core):
                 rom = os.path.join(self.dir, core + '.bin')
                 with open(rom, 'wb') as f:
