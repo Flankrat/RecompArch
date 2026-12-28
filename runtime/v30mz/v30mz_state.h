@@ -38,6 +38,9 @@ typedef struct V30
      * read from: that of the last jump, whatever MOV CS did since */
     uint8_t q_size, q_wait;
     uint16_t q_cs, q_ip;
+    /* the fetched bytes themselves, each at the low 4 bits of its offset: the byte at ip is q_data[ip & 15]. A program
+     * that writes over its own next bytes after they were fetched still runs the old ones, as the chip does */
+    uint8_t q_data[16];
 
     uint64_t quiet_irq, quiet_trap; /* no interrupt / no trap at exactly this time (right after STI, MOV SS...) */
     uint64_t cycles;                /* time, in the processor's own clock (3.072 MHz) */

@@ -195,8 +195,31 @@ def _call(insn):
     return f"ee::op_{insn.op}(*s, 0x{insn.word:08X}u)"
 
 
-# The loads and stores that don't trap (lqc2 and sqc2 do, and get the time with the traps).
-_MEMORY = frozenset("lb lh lwl lw lbu lhu lwr lwu ld ldl ldr lq lwc1 sb sh swl sw sdl sdr swr sd sq swc1".split())
+# What a loop that only waits is made of: loads, and sums that can't trap, all on the general registers. (movz, movn, lwl and friends keep a part of
+# what was there, so they aren't in the list.)
+_WAITING = frozenset("""lb lbu lh lhu lw lwu ld lq lui addiu daddiu slti sltiu andi ori xori addu subu daddu dsubu and or xor nor slt sltu
+    sll srl sra dsll dsrl dsra dsll32 dsrl32 dsra32 beq bne blez bgtz bltz bgez beql bnel blezl bgtzl bltzl bgezl""".split())
+
+
+def waits(block):
+    """Whether a block that jumps back to its own start only waits: it stores nothing, and nothing it works out goes from one round into the next. Then
+    every round does exactly the same as the last one, as long as its loads bring the same."""
+    if block.kind != "branch" or block.target != block.start or any(i.op not in _WAITING for i in block.insns):
+        return False
+    written = 0
+    for i in block.insns:
+        written |= i.writes | i.delayed   # (delayed: what a load brings)
+    done = 1   # (register 0 is always 0)
+    for i in block.insns:
+        if i.reads & written & ~done:
+            return False
+        done |= i.writes | i.delayed
+    return any(i.row.mem for i in block.insns)
+
+
+def _again(ctx):
+    """The plug for a block's way back to its own start: rounds that would only wait are counted, not run (ee_mips.h)."""
+    return [f"EeWait(*s, {len(ctx.block.insns)});"] if waits(ctx.block) else []
 
 
 def _goes_on(insn, ctx):
@@ -220,8 +243,10 @@ def emit(insn, ctx):
     before, after = (f"MIPS_CYCLES(s, -{ctx.left}); ", f" MIPS_CYCLES(s, {ctx.left});") if ctx.left else ("", "")
     # Loads and stores may reach a hardware register (a program that waits for the picture's pause reads CSR in a loop): they too
     # happen at their own time, as in the interpreter, not at the end of the block (gsKit's vsync example drew other pictures).
-    if insn.op == "mfc0" or insn.op in _MEMORY:
-        return [before + call + after]
+    # Which ones: every row of the table that accesses memory and can't trap (lqc2 and sqc2 can, and get the time with the traps).
+    if insn.op == "mfc0" or (insn.row.mem and not insn.row.traps):
+        first = insn.row.mem and waits(ctx.block) and insn is next(i for i in ctx.block.insns if i.row.mem)
+        return [("s->steady = INT64_MAX; " if first else "") + before + call + after]
     if insn.flow not in ("trap", "eret") and not insn.row.traps:
         return [call]
     if insn.flow in ("trap", "eret"):   # (the writer has set where a trap goes on)
@@ -231,13 +256,16 @@ def emit(insn, ctx):
 
 
 def _condition(insn, ctx):
-    if insn.word >> 26 == 0x12:   # (bc2f and friends ask whether vector unit 1 runs)
+    # Conditions that look at the rest of the machine are asked at the branch's own time, as the interpreter does, not
+    # after its slot is charged: bc2f and friends ask whether vector unit 1 runs, bc0f and friends whether the transfers
+    # named in D_PCR are done (D_STAT). gsKit's vsync example waits for its transfers with bc0t and saw them one cycle late.
+    if insn.word >> 26 in (0x10, 0x12):
         return f"EeOnTime<ee::op_{insn.op}>(*s, 0x{insn.word:08X}u, {ctx.left})"
     return _call(insn)
 
 
 R5900 = isa.Variant("R5900", ["R5900"], [_row(*_r) for _r in TABLE], bits=64, emit=emit,
-                    condition=_condition, headers=())
+                    condition=_condition, headers=(), again=_again)
 
 
 def lookup(word):

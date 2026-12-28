@@ -226,7 +226,11 @@ bool Gfx_Init();
 // for commands). Called by the game thread once the renderer has started (before the GPU
 // thread), and by the CPU thread after it used the device while the GPU thread waited
 // (Render_PresentRamXFB).
+// While the graphics API calls run on a thread of their own (Gfx_CallsRecorded), it hands over
+// the calls recorded so far, so only the thread that may record at that moment calls it: the
+// one holding the GP's lock (gx/gx_fifo.cpp GX_SyncGPUFor).
 void Gfx_ThreadDone(bool onlyIfWanted);
+bool Gfx_CallsRecorded();
 
 // ---------------------------------------------------------------- drawing
 enum class GfxTopology : uint8_t { Triangles, Lines, Points, QuadStrip /* 4 vertices, no vertex buffer */ };

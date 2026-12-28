@@ -30,7 +30,7 @@ build\pkg-<game>\package.log. Exit code 1 if any game failed.
   -Publish  the folders to publish instead, in dist\publish\<program>\ (GameCube / Wii games):
             the program (which holds no game code; in build\pub-<game>\, with
             RECOMP_BUILD_GAME_CODE=OFF so no game library is built there) and the kit the player's PC builds the game's code with from
-            their own disc (tools\stage_build_kit.py: build scripts, runtime sources,
+            their own disc (tools\stage_build_kit.py: build scripts, a few runtime headers,
             recipes, clang, lld, Python, their licences). No game data, saves or generated
             code go in, and generated\<game>\ isn't needed. Needs Python 3.14+ (py -3).
   -OutDir   with -Publish: the folder the program folders go into instead of
@@ -211,9 +211,14 @@ if ($Publish -and $Hub) {
     # (the cores' ExternalProjects take the pinned LLVM's folder from cmake/llvm-toolchain.cmake,
     # the windows-clang preset's toolchain file: the same compilers as $compiler names)
     $toolchain = "`"-DCMAKE_TOOLCHAIN_FILE=$((Join-Path $root 'cmake\llvm-toolchain.cmake') -replace '\\', '/')`""
+    # Every package has the Nintendo 3DS: the build stops when its source can't be fetched (cmake/n3ds.cmake). Who wants a
+    # package for himself without it: $env:RECOMP_WITHOUT_N3DS = '1'; never for a release
+    if ($env:RECOMP_WITHOUT_N3DS -eq '1' -and $Release) { throw 'RECOMP_WITHOUT_N3DS is set: a release has the Nintendo 3DS' }
+    $n3ds = if ($env:RECOMP_WITHOUT_N3DS -eq '1') { Write-Warning 'without the Nintendo 3DS (RECOMP_WITHOUT_N3DS)'; '-DRECOMP_N3DS=OFF -DRECOMP_REQUIRE_N3DS=OFF -DRECOMP_REQUIRE_WIIU_FONT=ON' }
+            else { '-DRECOMP_N3DS=ON -DRECOMP_REQUIRE_N3DS=ON -DRECOMP_REQUIRE_WIIU_FONT=ON' }
     if ($failed -notcontains 'hub') {
         # ($versionEnv: with -Release, the release's version for both cmake calls; tools\version.cmake reads it)
-        cmd /d /c "$versionEnv cmake -S `"$root`" -B `"$bin`" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo $toolchain $compiler -DRECOMP_BUILD_GAME_CODE=OFF -DRECOMP_BUILD_CORES=ON `"-DRECOMP_GAMES=$($hubGames -join ';')`" -DRECOMP_APP_NAME=RecompArch -DRECOMP_APP_TITLE= `"-DRECOMP_OUT_DIR=$bin\out`" $vkd3dArg >> `"$log`" 2>&1 && cmake --build `"$bin`" >> `"$log`" 2>&1"
+        cmd /d /c "$versionEnv cmake -S `"$root`" -B `"$bin`" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo $toolchain $compiler -DRECOMP_BUILD_GAME_CODE=OFF -DRECOMP_BUILD_CORES=ON $n3ds `"-DRECOMP_GAMES=$($hubGames -join ';')`" -DRECOMP_APP_NAME=RecompArch -DRECOMP_APP_TITLE= `"-DRECOMP_OUT_DIR=$bin\out`" $vkd3dArg >> `"$log`" 2>&1 && cmake --build `"$bin`" >> `"$log`" 2>&1"
         if ($LASTEXITCODE -ne 0) { "   build FAILED (log: $log)"; $failed += 'hub' }
     }
     if ($failed -notcontains 'hub') {
@@ -242,7 +247,12 @@ if ($Publish -and $Hub) {
         $base = Join-Path $publishDir "RecompArch-$Release-windows-x64"
         & py -3 (Join-Path $PSScriptRoot 'make_update_files.py') --dir (Join-Path $publishDir 'RecompArch') --version $Release --zip "$base.zip" --manifest "$base-files.json"
         if ($LASTEXITCODE -ne 0) { "   release files FAILED"; $failed += 'hub' }
-        else { "   next: the owner signs the release's files (tools\sign_release.ps1), then they can be uploaded" }
+        else {
+            # the finished zip, read whole: no known console key in it (README.md says so)
+            & py -3 (Join-Path $PSScriptRoot 'check_packages.py') "$base.zip"
+            if ($LASTEXITCODE -ne 0) { "   the package check FAILED"; $failed += 'hub' }
+        }
+        if ($failed -notcontains 'hub') { "   next: the owner signs the release's files (tools\sign_release.ps1), then they can be uploaded" }
     }
 }
 if ($failed.Count) { "failed: $($failed -join ', ')"; exit 1 }

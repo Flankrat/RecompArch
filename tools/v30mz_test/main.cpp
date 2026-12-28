@@ -209,12 +209,12 @@ static void TestResults(Machine& m)
     m.Put(0x61234, {0x90});
     v30_step(c);
     Check(c->s[V30_CS] == 0x6000 && c->ip == 0x1235 && !c->intf && m.Word(0x201FA) == 0x102 && m.Word(0x201FE) == 0xF202, "interrupt");
-    m.Start(), m.Put(0x10100, {0xF4}), m.Fetch();
+    m.Start(), m.Put(0x10100, {0xF4, 0x43}), m.Fetch(); // (the byte behind HLT is in the queue already: it is put there first)
     v30_step(c);
     c->limit = c->cycles + 100;
     v30_step(c);
     Check(c->halted && c->ip == 0x101 && c->cycles == c->limit, "HLT waits");
-    c->irq = 1, m.Put(0x10101, {0x43});
+    c->irq = 1;
     v30_step(c);
     Check(!c->halted && c->r[V30_BX] == 1, "HLT ends without IF too");
     m.Start(), m.Put(0x10100, {0x26, 0xF3, 0xA4}), m.Put(0x20, {0x34, 0x12, 0x00, 0x60}), c->r[V30_CX] = 5, c->intf = 1, m.Fetch();
@@ -269,6 +269,21 @@ static void TestResults(Machine& m)
     c->limit = c->cycles + 100;
     v30_step(c);
     Check(c->halted && c->q_size == 16 && c->cycles == c->limit, "bytes are fetched while asleep");
+
+    // a program that writes over its own next bytes runs the old ones if they were fetched already (MesenCE's queue holds
+    // the bytes, WsCpuPrefetch.cpp); after a jump it sees the new ones. MOV byte CS:[0106],43h, then NOP there, not INC BX
+    m.Start(), m.Put(0x10100, {0x2E, 0xC6, 0x06, 0x06, 0x01, 0x43, 0x90}), m.Fetch();
+    v30_step(c), v30_step(c);
+    Check(m.mem[0x10106] == 0x43 && c->r[V30_BX] == 0 && c->ip == 0x107, "code written over after it was fetched");
+    c->ip = 0x106, v30_flush(c);
+    v30_step(c);
+    Check(c->r[V30_BX] == 1, "code written over, fetched again");
+    // a round of REP with a full queue: the last byte fetched (16 on, INC BX here) makes room for the instruction's own byte
+    m.Start(), m.Put(0x10100, {0xF3, 0xA4}), m.Put(0x10111, {0x43}), c->r[V30_CX] = 3, m.Fetch();
+    do
+        v30_step(c);
+    while (c->repeating);
+    Check(c->r[V30_CX] == 0 && c->r[V30_BX] == 0 && c->ip == 0x102, "REP puts its own byte back in a full queue");
 
     // more prefixes than a byte can count; and nothing but prefixes, all through the segment: the step comes back when it
     // has read 65536 (16 were there already, and one more has to be)

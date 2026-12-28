@@ -20,16 +20,20 @@
 // Modified for RecompArch (Dec 2026): the Saturn's SH-2 processors as compiled game code sees them. The console's timing
 // rules (what an instruction costs, which registers make the next one wait) and MAC.L/MAC.W are those of Mednafen 1.32.1's
 // interpreter, written again for code whose instructions are known beforehand. Two users:
-//   - code written by tools/saturn_sh2.py from a program's machine code: one C++ function per piece of guest code;
+//   - code written by tools/saturn_sh2.py from a program's machine code: one C function per piece of guest code. It is
+//     compiled on the player's PC without any C or C++ library (tools/build_rom_code.py), so this file is C as well;
 //   - Mednafen's processor class (mednafen/ss/sh7095.h), which has these registers as its base class. So compiled code and
 //     the interpreter work on the same state and can take over from each other after any instruction (sh2_run.inc).
 // Names in Mednafen's style (R, PC, timestamp ...) are the ones its code uses.
 #pragma once
-#include <climits>
-#include <cstdint>
+#include <stdbool.h>
+#include <stdint.h>
 
+#ifdef __cplusplus
 namespace saturn {
+#endif
 
+typedef struct Sh2 Sh2;
 struct Sh2
 {
     uint32_t R[16];
@@ -64,7 +68,7 @@ struct Sh2
 };
 
 // How compiled code left: left_at's low 3 bits. The rest is the place: words from the piece's start, times 8.
-enum SatLeft : uint32_t
+enum SatLeft
 {
     kSatNot = 0,     // compiled code isn't in charge: Pipe_ID and Pipe_IF count
     kSatBefore = 1,  // before the instruction at the place
@@ -75,21 +79,25 @@ enum SatLeft : uint32_t
     kSatGive = 6     // before the instruction at the place, which is one for the interpreter
 };
 
-enum SatWord : uint8_t { kSatCode = 1, kSatEntry = 2 }; // memory must hold this word; the piece can be entered here
+enum SatWord { kSatCode = 1, kSatEntry = 2 }; // memory must hold this word; the piece can be entered here
 
 // One piece of compiled code. It may run while memory holds the words it was made from.
-struct SatCode
+typedef struct SatCode
 {
     uint32_t start, words;
     const uint16_t* code;
     const uint8_t* kind;              // SatWord, per word
     void (*run)(Sh2* c, uint32_t at); // at: as left_at, kSatBefore or kSatSlot
-};
+} SatCode;
 
-constexpr uint32_t kSatCodeAbi = 1;   // changes with anything above
-struct SatLibrary { uint32_t abi, count; const SatCode* pieces; };
-
+#define SATURN_CODE_ABI 1u             // changes with anything above
+typedef struct SatLibrary { uint32_t abi, count; const SatCode* pieces; } SatLibrary;
+// The library's table (tools/saturn_sh2.py writes it); what the family asks the library for is saturn_code, which gives this.
+#ifndef __cplusplus
+const SatLibrary* saturn_library(void);
+#else
 } // namespace saturn
+#endif
 
 // ---- what the generated functions are made of
 #ifdef SATURN_GENERATED

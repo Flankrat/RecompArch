@@ -15,9 +15,25 @@
 //   quiet load    runtime/platform/quiet_load.h (Windows): the load runs with SEM_FAILCRITICALERRORS
 //                 on the thread (recorded by recomparch_gamedll_probe.dll's DllMain), a damaged
 //                 library is refused with ERROR_BAD_EXE_FORMAT, the thread's mode put back
+//   whole file    runtime/platform/library_check.h LibraryFile_Problem: this program's own file (the
+//                 same format as a library) is whole; copies of it that are cut short, empty, end in
+//                 zeros (Linux), are something else or another processor's, or hold wrong numbers aren't
+//   rebuilt       runtime/cpu/game_dll_open.h GameDll_OpenFile: a library whose file a build
+//                 replaced while it was loaded (twice, the way build_game_dll.py install does it)
+//                 gives the new build each time, and the same one while the file stays the same,
+//                 with no extra files left, not from an earlier session either; the older builds
+//                 stay usable; a new file of the same time but another size, two libraries by turns,
+//                 and names other files already have;
+//                 two versions of one library, recomparch_gamedll_swap1.lib1 and swap2.lib2
+//   build notes   runtime/cpu/build_notes.h: a memory dump a build couldn't use isn't saved again
+//                 for the same code and program version; a library whose code was checked since it
+//                 was built counts from that check
 // Usage: recomparch_gamedll_test   (exit code 0 when every check passes)
 #include "cpu/host_fma.h"
+#include "cpu/build_notes.h"
+#include "cpu/game_dll_open.h"
 #include "cpu/game_dll_stamp.h"
+#include "platform/library_check.h"
 
 #include <chrono>
 #include <cmath>
@@ -27,11 +43,17 @@
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
+#include <iterator>
+#include <random>
+#include <set>
 #include <string>
+#include <vector>
 
 #ifdef _WIN32
 #include "platform/quiet_load.h"
 extern "C" int __cdecl _set_FMA3_enable(int);
+#else
+#include "platform/self_path.h"
 #endif
 
 namespace fs = std::filesystem;
@@ -118,12 +140,266 @@ static void FusedStep(const char* path)
     printf("fused step (%s): %s\n", path, s_failed == before ? "ok" : "FAILED");
 }
 
-int main()
+// The headers of a library file: this program's own file, whole and damaged in the ways a stopped build,
+// a full disk and a power cut leave behind. Nothing here is loaded.
+static void WholeFile()
+{
+    const int before = s_failed;
+#ifdef _WIN32
+    wchar_t self[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, self, MAX_PATH);
+#else
+    const fs::path self = Platform_SelfPath();
+#endif
+    std::ifstream in(fs::path(self), std::ios::binary);
+    const std::string whole((std::istreambuf_iterator<char>(in)), {});
+    CHECK(whole.size() > 16384);
+    if (whole.size() <= 16384) return;
+    const fs::path file = s_base / "whole.dll";
+    auto problem = [&](const std::string& data) {
+        std::ofstream(file, std::ios::binary | std::ios::trunc).write(data.data(), (std::streamsize)data.size());
+        return LibraryFile_Problem(file);
+    };
+    CHECK(problem(whole) == "");
+    CHECK(problem("") != "");
+    for (size_t left : { size_t(1), size_t(30), size_t(64), size_t(200), size_t(4096), whole.size() / 2, whole.size() - whole.size() / 50 })
+        CHECK(problem(whole.substr(0, left)) != "");
+    CHECK(problem(std::string(5000, 'x')) == "it isn't a library file");
+    std::string other = whole;   // the number of the processor it is for
+#ifdef _WIN32
+    uint32_t pe = 0;
+    std::memcpy(&pe, &whole[0x3C], 4);
+    other[pe + 4] ^= 0x55;
+#elif defined(__APPLE__)
+    other[4] ^= 0x55;
+    CHECK(problem(whole.substr(0, whole.size() - 1)) != "");
+#else
+    other[18] ^= 0x55;
+    CHECK(problem(whole.substr(0, whole.size() - 1)) != "");
+    std::string zeros = whole;
+    std::fill(zeros.end() - 4096, zeros.end(), '\0');
+    CHECK(problem(zeros) == "the end of the file was never written");
+    std::string bare = whole;   // without a list of sections: the parts that are loaded still tell
+    std::fill(bare.begin() + 40, bare.begin() + 48, '\0');
+    bare[60] = bare[61] = '\0';
+    CHECK(problem(bare) == "");
+    CHECK(problem(bare.substr(0, 8192)) != "");
+    std::string huge = whole;   // program headers that ask for 4 GB
+    huge[54] = huge[55] = huge[56] = huge[57] = '\xFF';
+    CHECK(problem(huge) != "");
+#endif
+    // sizes that a header claims: more memory than the file has bytes is normal (it starts as zeros), and a place and a size
+    // whose sum runs over 64 bits must not look small
+    std::string memory = whole;
+    const auto number = [](std::string& s, size_t at, uint64_t v, size_t bytes) { std::memcpy(&s[at], &v, bytes); };
+#ifdef _WIN32
+    const size_t table = pe + 24 + (uint8_t)whole[pe + 20] + 256 * (uint8_t)whole[pe + 21];   // the first section
+    number(memory, table + 8, 0x40000000, 4);
+#elif defined(__APPLE__)
+    (void)number;   // (WholeMacFile has these)
+#else
+    uint64_t part = 0;
+    std::memcpy(&part, &whole[32], 8);
+    while (whole[part] != 1) part += 56;   // the first part that is loaded
+    number(memory, part + 40, uint64_t(1) << 40, 8);
+    std::string over = whole;
+    number(over, part + 8, ~uint64_t(0) - 4095, 8);
+    number(over, part + 32, 8192, 8);
+    CHECK(problem(over) == "part of the file is missing");
+    std::string empty = whole;   // a part without bytes in the file can't be cut, wherever it is said to lie
+    number(empty, part + 8, uint64_t(1) << 40, 8);
+    number(empty, part + 32, 0, 8);
+    CHECK(problem(empty) == "");
+#endif
+    CHECK(problem(memory) == "");
+    CHECK(problem(other) == "it was made for another kind of processor");
+    CHECK(LibraryFile_Problem(s_base / "missing.dll") == "");   // (loading it says why)
+    // wrong numbers anywhere in the headers: an answer, whatever it is, and no crash
+    std::mt19937 random(109);
+    const std::string head = whole.substr(0, 4096);
+    for (int n = 0; n < 2000; n++)
+    {
+        std::string bad = head;
+        for (int k = 0; k < 4; k++) bad[random() % 1024] = (char)random();
+        problem(bad);
+    }
+    printf("whole and damaged library files: %s\n", s_failed == before ? "ok" : "FAILED");
+}
+
+// macOS' kind of library, made up here so that every system checks it: a header, two parts of the memory and the signature
+static void WholeMacFile()
+{
+    const int before = s_failed;
+    const fs::path file = s_base / "whole.dylib";
+    auto problem = [&](const std::string& data) {
+        std::ofstream(file, std::ios::binary | std::ios::trunc).write(data.data(), (std::streamsize)data.size());
+        return LibraryFile_MachOProblem(file);
+    };
+    const auto number = [](std::string& s, size_t at, uint64_t v, size_t bytes) { std::memcpy(&s[at], &v, bytes); };
+    std::string whole(12288, '\x90');
+    std::fill(whole.begin(), whole.begin() + 256, '\0');
+    const size_t first = 32, second = first + 72, signature = second + 72;
+    number(whole, 0, 0xFEEDFACF, 4), number(whole, 4, 0x0100000C, 4), number(whole, 16, 3, 4), number(whole, 20, 72 + 72 + 16, 4);
+    number(whole, first, 0x19, 4), number(whole, first + 4, 72, 4), number(whole, first + 40, 0, 8), number(whole, first + 48, 8192, 8);
+    number(whole, second, 0x19, 4), number(whole, second + 4, 72, 4), number(whole, second + 40, 8192, 8), number(whole, second + 48, 2048, 8);
+    number(whole, signature, 0x1D, 4), number(whole, signature + 4, 16, 4), number(whole, signature + 8, 10240, 4), number(whole, signature + 12, 2048, 4);
+    CHECK(problem(whole) == "");
+    CHECK(problem("") == "the file is empty");
+    for (size_t left : { size_t(1), size_t(31), size_t(32), size_t(33), size_t(100), size_t(191), size_t(4096), size_t(10239), size_t(10241), size_t(12287) })
+        CHECK(problem(whole.substr(0, left)) == "part of the file is missing");
+    CHECK(problem(std::string(5000, 'x')) == "it isn't a library file");
+    const auto with = [&](size_t at, uint64_t v, size_t bytes) { std::string s = whole; number(s, at, v, bytes); return problem(s); };
+    CHECK(with(4, 0x01000007, 4) == "it was made for another kind of processor");   // (an Intel Mac's)
+    CHECK(with(0, 0xBEBAFECA, 4) == "");                                            // (for several processors: the system's matter)
+    CHECK(with(first + 32, uint64_t(1) << 40, 8) == "");                            // more memory than the file has bytes is normal
+    CHECK(with(second + 40, ~uint64_t(0) - 1023, 8) != "");                         // a place and a size whose sum runs over 64 bits
+    CHECK(with(second + 4, 0, 4) != "");                                            // a command without a size leads nowhere
+    CHECK(with(second + 4, 0xFFFFFFF8, 4) != "");
+    CHECK(with(16, 0xFFFFFFFF, 4) != "");                                           // more commands than there are
+    CHECK(LibraryFile_MachOProblem(s_base / "missing.dylib") == "");
+    printf("whole and damaged macOS library files: %s\n", s_failed == before ? "ok" : "FAILED");
+}
+
+// the version the library at path says it is, opened as the program opens a game's (0: it didn't open)
+static std::vector<void*> s_libs;
+static int (*s_version)() = nullptr;   // the function of the library opened last
+static int OpenedVersion(const fs::path& path)
+{
+    s_version = nullptr;
+    std::string why;
+    void* lib = GameDll_OpenFile(path, why);
+    if (lib) s_libs.push_back(lib);
+    CHECK(lib ? why.empty() : !why.empty());
+    if (!lib) return 0;
+#ifdef _WIN32
+    s_version = (int (*)())GetProcAddress((HMODULE)lib, "SwapProbe_Version");
+#else
+    s_version = (int (*)())dlsym(lib, "SwapProbe_Version");
+#endif
+    return s_version ? s_version() : 0;
+}
+
+// The hub's "build it again": the game's library is loaded, a build moves its file aside and puts
+// the new one there, the hub looks again. Before GameDll_OpenFile it got the old one (RECOMPARCH-H).
+static void Rebuilt(const fs::path& programDir)
+{
+    const int before = s_failed;
+    const fs::path one = programDir / "recomparch_gamedll_swap1.lib1", two = programDir / "recomparch_gamedll_swap2.lib2";
+    CHECK(fs::exists(one));
+    CHECK(fs::exists(two));
+    const fs::path game = s_base / "rebuilt.dll";
+    std::error_code ec;
+    auto build = [&](const fs::path& made, const char* aside) {
+        fs::rename(game, fs::path(game.string() + aside), ec);
+        CHECK(!ec);
+        fs::copy_file(made, game, ec);
+        CHECK(!ec);
+        fs::last_write_time(game, fs::file_time_type::clock::now(), ec);   // (a copy keeps the made file's on Windows)
+    };
+    auto extra = [&] {   // (files named after the game's library, besides itself)
+        int n = 0;
+        for (const auto& e : fs::directory_iterator(s_base)) n += e.path().filename().string().starts_with("rebuilt.dll.");
+        return n;
+    };
+    CHECK(OpenedVersion(game) == 0);   // (not there yet)
+    fs::copy_file(one, game, ec);
+    std::ofstream(game.string() + ".old-123") << "moved aside by a build of an earlier session";
+    std::ofstream(game.string() + ".native") << "a note that stays";
+    CHECK(OpenedVersion(game) == 1);
+    CHECK(OpenedVersion(game) == 1);
+    CHECK(extra() == 1);
+    int (*const first)() = s_version;
+    build(two, ".old-1");
+    CHECK(OpenedVersion(game) == 2);
+    CHECK(OpenedVersion(game) == 2);
+    CHECK(extra() == 2);   // (the note, and the first build, which this test moved aside)
+    int (*const second)() = s_version;
+    build(one, ".old-2");
+    CHECK(OpenedVersion(game) == 1);
+    CHECK(extra() == 3);
+    // the older builds are still loaded: the runtime may hold pointers into them
+    CHECK(first && first() == 1);
+    CHECK(second && second() == 2);
+
+    // a new file with the very time of the one before, but another size
+    const fs::file_time_type same = fs::last_write_time(game);
+    build(two, ".old-3");
+    std::ofstream(game, std::ios::binary | std::ios::app) << "a few bytes more";
+    fs::last_write_time(game, same);
+    CHECK(OpenedVersion(game) == 2);
+
+    // another game's library in between: each path has its own file
+    const fs::path other = s_base / "other.dll";
+    fs::copy_file(one, other, ec);
+    CHECK(OpenedVersion(other) == 1);
+    CHECK(OpenedVersion(game) == 2);
+    fs::rename(other, s_base / "other.dll.old-1", ec);
+    fs::copy_file(two, other, ec);
+    fs::last_write_time(other, fs::file_time_type::clock::now(), ec);
+    CHECK(OpenedVersion(other) == 2);
+    CHECK(OpenedVersion(game) == 2);
+
+    // the next names are taken (another copy of the program): they are passed over, not touched
+    auto taken = [&](int n) { return fs::path(game.string() + ".old-loaded" + std::to_string(n)); };
+    for (int n = 1; n <= 40; n++) std::ofstream(taken(n)) << "not ours";
+    build(one, ".old-4");
+    CHECK(OpenedVersion(game) == 1);
+    for (int n = 1; n <= 40; n++)
+    {
+        std::string text;
+        std::getline(std::ifstream(taken(n)), text);
+        CHECK(text == "not ours");
+    }
+    CHECK(!fs::exists(taken(41)));   // (used and removed again)
+#ifdef _WIN32
+    // (closed, so that Windows lets the test remove its files; each open of a new file counts once)
+    std::set<void*> each(s_libs.begin(), s_libs.end());
+    for (void* lib : each) FreeLibrary((HMODULE)lib);
+#endif
+    printf("a library built again while it is loaded: %s\n", s_failed == before ? "ok" : "FAILED");
+}
+
+static void Notes()
+{
+    const int before = s_failed;
+    const fs::path dir = s_base / "module_dump";
+    fs::create_directories(dir);
+    const std::string made = BuildNotes_DumpMade(0x90001234u, "v0.1.55");
+    CHECK(made == "made: 90001234 v0.1.55");
+    CHECK(!BuildNotes_DumpUnused(dir, made));   // (no build looked at one yet)
+    // as tools/build_game_code.py leaves it, with Windows' line ends too
+    std::ofstream(dir / "unused.txt", std::ios::binary) << "a reason\nmade: 90000000 v0.1.55\n\nanother\r\nmade: 90001234 v0.1.55\r\n";
+    CHECK(BuildNotes_DumpUnused(dir, made));
+    CHECK(BuildNotes_DumpUnused(dir, BuildNotes_DumpMade(0x90000000u, "v0.1.55")));
+    CHECK(!BuildNotes_DumpUnused(dir, BuildNotes_DumpMade(0x90001238u, "v0.1.55")));   // (other code)
+    CHECK(!BuildNotes_DumpUnused(dir, BuildNotes_DumpMade(0x90001234u, "v0.1.5")));    // (another program version)
+
+    // a library, a sound program saved after it, then a check that found nothing to compile
+    const fs::path lib = s_base / "noted.dll", note = s_base / "noted.dll.verified";
+    std::error_code ec;
+    CHECK(BuildNotes_LibraryTime(lib, ec) == (fs::file_time_type::min)());   // (Windows' headers make min a macro)
+    CHECK(ec);
+    std::ofstream(lib) << "x";
+    const fs::file_time_type t = fs::last_write_time(lib);
+    CHECK(BuildNotes_LibraryTime(lib, ec) == t);
+    CHECK(!ec);
+    std::ofstream(note) << "x";
+    fs::last_write_time(note, t + std::chrono::seconds(20));
+    CHECK(BuildNotes_LibraryTime(lib, ec) == t + std::chrono::seconds(20));
+    CHECK(!ec);
+    fs::last_write_time(note, t - std::chrono::seconds(20));   // (older than the library: about nothing)
+    CHECK(BuildNotes_LibraryTime(lib, ec) == t);
+    printf("build notes: %s\n", s_failed == before ? "ok" : "FAILED");
+}
+
+int main(int, char** argv)
 {
     s_base = fs::temp_directory_path() /
              ("recomparch_gamedll_test_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::create_directories(s_base);
     const size_t B = GAME_DLL_STAMP_BLOCK;
+    WholeFile();
+    WholeMacFile();
 
     // one stamp
     CHECK(GameDll_FileVariant(Lib(4096, { { 1000, Stamp("fma3.7a0a5745") } })) == "fma3");
@@ -158,6 +434,9 @@ int main()
     CHECK(GameDll_FileVariant(Lib(4096, { { 1000, Stamp("fma3.1 cpu:plain.0") } })) == "fma3");
     // a file that can't be opened
     CHECK(GameDll_FileVariant(s_base / "missing.dll") == "");
+
+    Rebuilt(fs::absolute(argv[0]).parent_path());
+    Notes();
 
     // the program's fused multiply-add
     FusedStep("the C library as it starts");

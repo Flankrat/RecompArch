@@ -1,0 +1,114 @@
+For MesenCE b21adf2 (GPL-3.0-or-later, Copyright (C) 2014-2026 Sour, 2026 contributors), changed for RecompArch, same licence.
+The picture chip puts the low half of an address into a latch in one dot and reads in the next. MesenCE does both in the first dot;
+the two cases in which a program can see the difference are put right after it: $2006 changing the address in between ("Hybrid
+Addresses"), and the CPU's read of $2007 in the first dot ("ALE + Read").
+What a console does is known from AccuracyCoin (Chris Siebert, MIT), whose texts describe it; no code was taken from there.
+
+diff --git a/Core/NES/NesPpu.cpp b/Core/NES/NesPpu.cpp
+index 249f156..8461324 100644
+--- a/Core/NES/NesPpu.cpp
++++ b/Core/NES/NesPpu.cpp
+@@ -1512,6 +1512,62 @@ template<class T> void NesPpu<T>::CorruptOamRow(uint8_t sourceRow, uint8_t destR
+ 	}
+ }
+ 
++//(RecompArch, these three: a read of the picture chip takes two dots. In the first the low half of the address goes into a latch
++//outside the chip, over the same pins the data comes back on; in the second the byte is read, with the high half as it is then.
++//MesenCE does both in the first dot. The cases in which that shows are put right here, after that dot, so that the usual path
++//costs nothing. What happens is described in the texts of AccuracyCoin's tests "Hybrid Addresses" and "ALE + Read".)
++
++//The background byte that was read in this dot, read again from another address
++template<class T> void NesPpu<T>::BackgroundReadAgain(uint16_t addr)
++{
++	_ppuBusAddress = addr;
++	const uint8_t value = _mapper->DebugReadVram(addr); //(without the side effects a cartridge has already had from the first read)
++	switch(_cycle & 0x07) {
++		case 1: _tile.TileAddr = (value << 4) | (_videoRamAddr >> 12) | _control.BackgroundPatternAddr; break;
++		case 3: _tile.PaletteOffset = ((value >> (((_videoRamAddr >> 4) & 0x04) | (_videoRamAddr & 0x02))) & 0x03) << 2; break;
++		case 5: _tile.LowByte = value; break;
++		case 7: _tile.HighByte = value; break;
++	}
++}
++
++//A write to $2006 changes the address between the two dots of a name or attribute read: the high half is the new one, the low half the old one
++template<class T> void NesPpu<T>::MixedNameTableRead(uint16_t oldVideoRamAddr)
++{
++	const uint8_t dot = _cycle & 0x07;
++	if((dot != 1 && dot != 3) || _scanline >= 240 || !_prevRenderingEnabled || _cycle > 336 || (_cycle > 256 && _cycle < 321)) {
++		return;
++	}
++	const uint16_t now = dot == 1 ? GetNameTableAddr() : GetAttributeAddr();
++	const uint16_t videoRamAddr = _videoRamAddr;
++	_videoRamAddr = oldVideoRamAddr;
++	const uint16_t before = dot == 1 ? GetNameTableAddr() : GetAttributeAddr();
++	_videoRamAddr = videoRamAddr;
++	if((now ^ before) & 0x3F00) {
++		BackgroundReadAgain((now & 0x3F00) | (before & 0xFF));
++	}
++}
++
++//The CPU's read of $2007 falls into the first dot of a background read: the latch takes what is on the shared pins, the byte that was
++//read last, and both reads get the byte there. (On a console the byte read then goes on into the latch, and so on: only when it is the
++//same byte does this settle; what comes out otherwise differs from console to console, and the first turn is taken here.)
++template<class T> bool NesPpu<T>::LatchAndReadAtOnce()
++{
++	if(!(_cycle & 1) || _scanline >= 240 || !_prevRenderingEnabled || _cycle > 336 || (_cycle > 256 && _cycle < 321)) {
++		return false;
++	}
++	uint8_t last = 0;
++	switch(_cycle & 0x07) {
++		case 1: last = _tile.HighByte; break;
++		case 3: last = (uint8_t)(_tile.TileAddr >> 4); break;
++		case 5: last = _mapper->DebugReadVram(GetAttributeAddr()); break;
++		case 7: last = _tile.LowByte; break;
++	}
++	const uint16_t addr = (_ppuBusAddress & 0x3F00) | last;
++	BackgroundReadAgain(addr);
++	_memoryReadBuffer = _mapper->DebugReadVram(addr);
++	return true;
++}
++
+ template<class T> void NesPpu<T>::UpdateState()
+ {
+ 	_needStateUpdate = false;
+@@ -1553,6 +1609,7 @@ template<class T> void NesPpu<T>::UpdateState()
+ 	if(_updateVramAddrDelay > 0) {
+ 		_updateVramAddrDelay--;
+ 		if(_updateVramAddrDelay == 0) {
++			const uint16_t oldVideoRamAddr = _videoRamAddr;
+ 			if(_console->GetNesConfig().EnablePpu2006ScrollGlitch && _scanline < 240 && IsRenderingEnabled()) {
+ 				//When a $2006 address update lands on the Y or X increment, the written value is bugged and is ANDed with the incremented value
+ 				if(_cycle == 257) {
+@@ -1570,6 +1627,7 @@ template<class T> void NesPpu<T>::UpdateState()
+ 
+ 			//The glitches updates corrupt both V and T, so set the new value of V back into T
+ 			_tmpVideoRamAddr = _videoRamAddr;
++			MixedNameTableRead(oldVideoRamAddr);
+ 
+ 			if(_scanline >= 240 || !IsRenderingEnabled()) {
+ 				//Only set the VRAM address on the bus if the PPU is not rendering
+@@ -1603,7 +1661,9 @@ template<class T> void NesPpu<T>::UpdateState()
+ 	if(_ppuMemoryDataReadStateMachine > 0) {
+ 		_ppuMemoryDataReadStateMachine--;
+ 		if(_ppuMemoryDataReadStateMachine == 0) {
+-			_memoryReadBuffer = ReadVram(_ppuBusAddress & 0x3FFF, MemoryOperationType::Read);
++			if(!LatchAndReadAtOnce()) {
++				_memoryReadBuffer = ReadVram(_ppuBusAddress & 0x3FFF, MemoryOperationType::Read);
++			}
+ 			_needVideoRamIncrement = true;
+ 		}
+ 		_needStateUpdate = true;
+diff --git a/Core/NES/NesPpu.h b/Core/NES/NesPpu.h
+index 33a751e..5f891e7 100644
+--- a/Core/NES/NesPpu.h
++++ b/Core/NES/NesPpu.h
+@@ -36,6 +36,9 @@ private:
+ protected:
+ 	//(RecompArch: the address counter of the second sprite memory has run over: it stands still until rendering is on in dot 63, 255 or 339)
+ 	bool _secondaryOamFrozen = false;
++	void BackgroundReadAgain(uint16_t addr);
++	__noinline void MixedNameTableRead(uint16_t oldVideoRamAddr);
++	__noinline bool LatchAndReadAtOnce();
+ 
+ 	void UpdateStatusFlag();
+ 

@@ -2,6 +2,10 @@
 // retro_family.cpp: see retro_family.h. Uses only the host's table and the C++ library, so the
 // same code runs in the hub, in a game's own program and in the tests (a made-up host).
 #include "retro/retro_family.h"
+#include "platform/library_check.h"
+
+#include "platform/save_file.h"
+#include "platform/save_rest.h"
 
 #include <algorithm>
 #include <atomic>
@@ -22,7 +26,10 @@
 #include <windows.h>
 #include "platform/quiet_load.h"
 #else
+#include <cerrno>
 #include <dlfcn.h>
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -44,6 +51,7 @@ std::string ToUtf8(const fs::path& p)
 
 void* LoadCode(const fs::path& file)
 {
+    if (!LibraryFile_Problem(file).empty()) return nullptr;   // (Linux' loader takes one cut short without a word: library_check.h)
 #ifdef _WIN32
     return (void*)Platform_LoadLibraryQuiet(file.c_str());   // (no "Bad Image" box: quiet_load.h)
 #else
@@ -65,65 +73,61 @@ std::vector<uint8_t> ReadFile(const fs::path& p)
     return { std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>() };
 }
 
-// true: data is what the file holds (nothing, if there is no file). false: there is one, but it can't be read
-bool ReadIfThere(const fs::path& p, std::vector<uint8_t>& data)
+// Written beside it first, so a crash or a full disk never leaves half a save. keep (may be empty): where the old file goes,
+// instead of being replaced. The new file is then named after it (keep + ".new"), so that FinishCutOffWrite() can tell which old
+// save belongs to a write that was cut off. Every step is checked: the close (where a full disk shows, since the stream hands over
+// its last bytes only then), the size, the sync to the disk, the renames. On any failure the new file is removed, so none is left
+// that could later be taken for the save. One exception: when the last rename fails and the old save can't be moved back either,
+// there is no save under its own name, only the pair <keep> and <keep>.new. Then the .new stays (it is whole and on the disk), so
+// that FinishCutOffWrite() puts the old save back at the next start; removing it would leave <keep> alone, which reads as "the
+// player deleted the save". *pairLeft is set then, so the caller can say so.
+// The usual case, without keep, is platform/save_file.h's: a save that another program blocks stays beside the old one, for LoadSave.
+// why: a sentence for the player. wait(): how long (ms) such a program is waited for now
+template <class Wait>
+bool WriteFile(const fs::path& p, const std::vector<uint8_t>& data, const fs::path& keep, bool& pairLeft, std::string& why, Wait wait)
 {
-    data.clear();
-    std::error_code ec;
-    if (!fs::exists(p, ec)) return !ec;
-    if (!fs::is_regular_file(p, ec)) return false;
-    const uintmax_t size = fs::file_size(p, ec);
-    if (ec) return false;
-    data = ReadFile(p);
-    return data.size() >= size;
-}
-
-// Written beside it first, so a crash or a full disk never leaves half a save. keep (may be empty): where the
-// old file goes, instead of being replaced
-bool WriteFile(const fs::path& p, const std::vector<uint8_t>& data, const fs::path& keep = {})
-{
-    fs::path tmp = p;
+    using save_file_detail::Rename;   // (tried again while another program has the file open)
+    pairLeft = false;
+    if (keep.empty()) return SaveFile_Replace(p, data, &why, { .keep = true, .wait_ms = wait() });
+    why = "is the disk full or the folder read-only?";
+    fs::path tmp = keep;
     tmp += ".new";
+    // tests only (for the other case: g_saveFileFailClose and -Rename): "close" or "rename" fail on purpose; "rename+back" fails the
+    // last rename and also moving the old save back
+    const char* fault = std::getenv("RECOMP_RETRO_SAVE_FAULT");
+    const auto planted = [&](const char* step) { return fault && !std::strcmp(fault, step); };
+    const auto fail = [&] {
+        std::error_code gone;
+        fs::remove(tmp, gone);   // (no cut .new file is left beside the save)
+        return false;
+    };
     std::error_code ec;
     {
         std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
         f.write((const char*)data.data(), (std::streamsize)data.size());
         f.flush();
         f.close();   // (the close can still fail, on a network drive or a quota: checked, not left to the destructor)
-        if (f.fail() || fs::file_size(tmp, ec) != data.size() || ec)
-        {
-            fs::remove(tmp, ec);   // (no cut .new file is left beside the save)
-            return false;
-        }
+        if (f.fail() || planted("close") || fs::file_size(tmp, ec) != data.size() || ec) return fail();
     }
-    if (!keep.empty())
-    {
-        fs::rename(p, keep, ec);
-        if (ec)
-        {
-            std::error_code gone;
-            fs::remove(tmp, gone);
-            return false;
-        }
-    }
-    fs::rename(tmp, p, ec);   // (replaces the old one)
+    if (save_file_detail::FlushClosed(tmp, wait())) return fail();
+    if (Rename(p, keep, wait())) return fail();
+    if (planted("rename") || planted("rename+back")) ec = std::make_error_code(std::errc::io_error);
+    else ec = Rename(tmp, p, wait());
     if (ec)
     {
-        if (!keep.empty())
-        {
-            std::error_code back;
-            fs::rename(keep, p, back);
-        }
-        std::error_code gone;
-        fs::remove(tmp, gone);   // (no unused .new file is left beside the save either)
+        std::error_code back = planted("rename+back") ? std::make_error_code(std::errc::io_error) : Rename(keep, p, 1000);   // (not hurried: no save lies under its name)
+        if (!back) return fail();
+        pairLeft = true;   // (no save under its name now: keep the pair whole, FinishCutOffWrite() brings the old one back next time)
         return false;
     }
+    save_file_detail::FlushFolder(p.parent_path());
     return true;
 }
 
 constexpr int kBackups = 5;            // as GameCube / Wii saves (save_backup.h)
-constexpr uint32_t kSaveQuietPictures = 30;   // a save is written once the game has left it alone this long,
-constexpr uint32_t kSaveBusyPictures = 300;   // or after this long when it never does (about 5 seconds)
+// A save memory the game never leaves alone is written after 20 seconds, then every five. (A long save looks the same at first: a large
+// flash chip or a PlayStation's card takes more than five, and what is written earlier is half of it)
+constexpr uint32_t kSaveFirstPictures = 1200, kSaveBusyPictures = 300;
 }   // namespace
 
 struct RaGame
@@ -140,8 +144,10 @@ struct RaGame
     std::atomic<bool> running{ false }, finished{ false };
     bool backedUp = false, saveFailed = false, backupFailed = false;
     bool saveUnread = false;           // there is a save, but it couldn't be read: it stays as it is
-    uint64_t savedMark = 0, seenMark = 0;
-    uint32_t quiet = 0, unsaved = 0;   // pictures since the save last changed, and with a change not written yet
+    SaveWatch watch{ kSaveFirstPictures, kSaveBusyPictures };   // when the save is written
+    SavePatience patience;
+    std::vector<uint8_t> good;         // the last whole save: what the file holds
+    std::thread::id player;            // the thread in Play(), while it is there
     uint64_t stopAfter = 0;            // tests: RECOMP_RETRO_PICTURES
     bool fast = false;                 // tests: RECOMP_RETRO_FAST: no waiting for real time
 
@@ -158,13 +164,69 @@ struct RaGame
     }
 
     // ---- saves
+    // WriteFile() with keep moves the old save away (to <save>.before_<time>) and then the new one (<save>.before_<time>.new) into its
+    // place. A crash between the two leaves no save, but both files under their other names: the old one comes back (the new one may
+    // not be whole on the disk). Only that pair counts. An old save without its own .new beside it was kept on purpose (no backup could
+    // be made), and a player who deleted the save meant it. Any other .new was left by a crash before the old save was touched: it is
+    // never used, so it is removed (WriteFile() removes its own on every failure it sees)
+    void FinishCutOffWrite()
+    {
+        if (saveFile.empty()) return;
+        std::error_code ec;
+        const std::string name = ToUtf8(saveFile.filename()), stem = name + ".before_";
+        std::vector<fs::path> leftovers, olds;
+        for (const auto& e : fs::directory_iterator(saveFile.parent_path(), ec))
+        {
+            const std::string n = ToUtf8(e.path().filename());
+            if (n.starts_with(name + ".") && n.ends_with(".new")) leftovers.push_back(e.path());
+            else if (n.starts_with(stem)) olds.push_back(e.path());
+        }
+        // The newest old save (by the time in its name) that has its own .new beside it. Only such a pair is a cut-off write: an old
+        // save without one was kept on purpose. Looking at the newest .before_ alone isn't enough: the names are local time, so after
+        // the clock was put back (or a time zone change) a kept-on-purpose file can carry a later name than the crash pair
+        fs::path old;
+        for (const fs::path& o : olds)
+        {
+            fs::path pair = o;
+            pair += ".new";
+            if (std::find(leftovers.begin(), leftovers.end(), pair) != leftovers.end() && ToUtf8(o.filename()) > ToUtf8(old.filename())) old = o;
+        }
+        fs::path fresh = old;
+        fresh += ".new";
+        if (!old.empty() && !fs::exists(saveFile, ec) && fs::exists(fresh, ec))
+        {
+            fs::rename(old, saveFile, ec);
+            if (ec) return Log(RA_LOG_ERROR, "the old save couldn't be put back: " + ToUtf8(old));   // (the .new stays while it isn't)
+            Log(RA_LOG_WARN, "writing the save was cut off last time: " + ToUtf8(old.filename()) + " is the save again");
+            Notice(RA_NOTICE_WARNING, "The last write of the game's save was cut off. The save from before it is used.");
+        }
+        for (const fs::path& f : leftovers)
+        {
+            fs::remove(f, ec);
+            if (f != fresh) Log(RA_LOG_INFO, "removed what a cut-off write left: " + ToUtf8(f.filename()));
+        }
+    }
     void LoadSave()
     {
+        FinishCutOffWrite();
         const std::vector<uint8_t> have = console->SaveRead();
-        savedMark = seenMark = console->SaveMark();
+        watch.Begin(console->SaveMark());
+        good = have;
         if (have.empty()) return;
+        // (a save that couldn't take its place last time, because another program had the old one open)
+        fs::path from = saveFile;
+        for (const SaveFileFound& s : SaveFile_Recover(saveFile))
+        {
+            if (s.state == SaveFileFound::Waiting) from = s.file;
+            const std::string text = s.state == SaveFileFound::NotUsed
+                                         ? "A save couldn't be put in its place last time, and the game's save was changed since. The changed one is used; the other is now " + ToUtf8(s.file)
+                                         : "Another program had the game's save open last time. The newer save it kept from its place is used now.";
+            Log(RA_LOG_WARN, text);
+            Notice(RA_NOTICE_WARNING, text);
+        }
         std::vector<uint8_t> data;
-        if (!ReadIfThere(saveFile, data))
+        bool there = false;
+        if (!SaveFile_Read(from, data, &there) && there)
         {
             saveUnread = true;
             Log(RA_LOG_ERROR, "the save can't be read, so it isn't written either: " + ToUtf8(saveFile));
@@ -174,8 +236,10 @@ struct RaGame
         }
         if (data.empty()) return;
         console->SaveWrite(data);
-        savedMark = seenMark = console->SaveMark();
-        Log(RA_LOG_INFO, std::format("save loaded: {} ({} bytes)", ToUtf8(saveFile.filename()), data.size()));
+        watch.Begin(console->SaveMark());
+        if (from != saveFile) watch.Want();   // (it still has to get there)
+        good = std::move(data);
+        Log(RA_LOG_INFO, std::format("save loaded: {} ({} bytes)", ToUtf8(saveFile.filename()), good.size()));
     }
     // The file as it was before this session first changes it, the newest few kept. When no copy can be made, the
     // answer is a name to keep the old file itself under
@@ -223,41 +287,58 @@ struct RaGame
     }
     void WriteSave()
     {
-        const std::vector<uint8_t> data = console->SaveRead();
+        std::vector<uint8_t> data = console->SaveRead();
         const uint64_t mark = console->SaveMark();
         if (data.empty() || saveFile.empty() || saveUnread) return;
-        if (WriteFile(saveFile, data, BackUp()))
+        const fs::path keep = BackUp();
+        bool pairLeft = false;
+        std::string why;
+        if (WriteFile(saveFile, data, keep, pairLeft, why, [&] { return patience.Wait(saveFailed); }))   // (the game stands still meanwhile)
         {
             backedUp = true;   // (what this session writes from now on may replace its own)
-            savedMark = mark;
+            watch.Written(mark);
+            good = std::move(data);
             saveFailed = false;
             return;
         }
+        if (pairLeft)   // (said every time: the save isn't under its own name until the next start)
+        {
+            Log(RA_LOG_ERROR, "the new save couldn't replace the old one, and the old one couldn't be put back: it is " + ToUtf8(keep) +
+                                  " (and the new one beside it, " + ToUtf8(keep.filename()) + ".new); the next start puts the old save back");
+            Notice(RA_NOTICE_WARNING, "The game's save couldn't be written, and the old save is under another name for now. Start the "
+                                      "game again to get it back; don't delete files in the save folder meanwhile.");
+        }
         if (!saveFailed)   // (said once, tried again with the next change and at the end)
         {
-            Log(RA_LOG_ERROR, "the save couldn't be written to " + ToUtf8(saveFile));
-            Notice(RA_NOTICE_WARNING, "The game's save couldn't be written. Is the disk full or the folder read-only?");
+            Log(RA_LOG_ERROR, "the save couldn't be written to " + ToUtf8(saveFile) + ": " + why);
+            Notice(RA_NOTICE_WARNING, "The game's save couldn't be written. The reason: " + why);
         }
         saveFailed = true;
     }
-    void WatchSave()
+    // The session or the console's run ends: the console runs on, unseen and silent, until the save is through. What is still being
+    // written after two seconds isn't put over the good save. With the lock. False: that happened
+    bool SettleSave()
     {
-        const uint64_t mark = console->SaveMark();
-        quiet = mark == seenMark ? quiet + 1 : 0;
-        seenMark = mark;
-        unsaved = mark == savedMark ? 0 : unsaved + 1;
-        // (some games use the cartridge's memory for their work and change it in every picture: waiting for a
-        // quiet moment alone would mean that a crash loses the whole session)
-        if (!unsaved || (quiet != kSaveQuietPictures && unsaved < kSaveBusyPictures)) return;
-        unsaved = 0;
-        WriteSave();
+        if (saveFile.empty() || saveUnread) return true;
+        patience.Ending();
+        RaPad none[kRetroMaxPads] = {};
+        for (RaPad& p : none) p.struct_size = sizeof(RaPad), p.connected = 1;
+        const SaveWatch::End end = watch.Rest([&] { return console->SaveMark(); }, [&] { return console->SaveRead(); }, [&] {
+            console->Run(none, std::min(console->Pads(), kRetroMaxPads));
+            console->Sound();   // (taken, so that it doesn't pile up)
+        }, patience.Left());
+        if (end == SaveWatch::End::Write) WriteSave();
+        if (end != SaveWatch::End::Unfinished) return true;
+        Log(RA_LOG_WARN, "the game was still changing its save after two seconds: the last whole one stays");
+        Notice(RA_NOTICE_WARNING, SaveUnfinished_Keep(backups, saveFile, console->SaveRead()));
+        return false;
     }
 
     // The game is over: what has to be kept
     void Finish()
     {
         if (finished.exchange(true)) return;
-        if (console->SaveMark() != savedMark) WriteSave();
+        SettleSave();
         for (RetroCode* c : console->Code())
             if (retro_code_missed_count(c))
             {
@@ -279,17 +360,24 @@ struct RaGame
         auto due = Clock::now();
         uint16_t motor[kRetroMaxPads] = {};
         uint64_t pictures = 0;
+        {
+            std::lock_guard g(lock);
+            player = std::this_thread::get_id();
+        }
+        const auto still = [&] {   // no motor goes on while nothing is played
+            for (uint32_t p = 0; p < std::min(console->Pads(), kRetroMaxPads); p++)
+            {
+                if (motor[p] && host->rumble) host->rumble(host, p, 0, 0);
+                motor[p] = 0;
+            }
+        };
         running = true;
         while (!stopping)
         {
             if (paused)
             {
                 std::unique_lock g(lock);
-                for (uint32_t p = 0; p < console->Pads(); p++)
-                {
-                    if (motor[p] && host->rumble) host->rumble(host, p, 0, 0);
-                    motor[p] = 0;
-                }
+                still();
                 wake.wait(g, [&] { return !paused || stopping; });
                 due = Clock::now();
                 continue;
@@ -307,6 +395,13 @@ struct RaGame
                 if (settingsChanged.exchange(false)) console->ApplySettings(game);
                 if (resetWanted.exchange(false))
                 {
+                    if (!SettleSave())   // (what is half there would go over the good save later on)
+                    {
+                        console->SaveWrite(good);
+                        watch.Begin(console->SaveMark());
+                    }
+                    if (stopping) break;   // (with what is left of the two seconds)
+                    patience.GoesOn();
                     console->Reset();
                     Log(RA_LOG_INFO, "reset");
                 }
@@ -333,7 +428,9 @@ struct RaGame
                 f.pixels = pic.pixels;
                 f.pitch = (pic.pitch ? pic.pitch : pic.width) * 4;
                 host->present(host, &f);
-                WatchSave();
+                const uint64_t mark = console->SaveMark();
+                watch.Look(mark, [&] { return console->SaveRead(); });
+                if (watch.Due(mark)) WriteSave();
             }
             for (uint32_t p = 0; p < count; p++)
             {
@@ -350,11 +447,14 @@ struct RaGame
             if (now > due + std::chrono::milliseconds(100)) due = now;
             else std::this_thread::sleep_until(due);
         }
+        still();
         {
             std::lock_guard g(lock);
             Finish();
+            player = {};
+            running = false;
         }
-        running = false;
+        wake.notify_all();
     }
 };
 
@@ -377,8 +477,11 @@ RaGame* RetroFamily_Open(const RetroFamilyDef& def, const RaHost* host, const Ra
     g->game.family = def.id;
     g->game.symbol = CodeSymbol;
     const fs::path file = FromUtf8(info->install_dir ? info->install_dir : "") / kRetroGameFile;
-    g->game.file = ReadFile(file);
-    if (g->game.file.empty()) return fail("The game file can't be read: " + ToUtf8(file));
+    const fs::path image = FromUtf8(info->disc_image ? info->disc_image : "");
+    // (a one-file game's is the install's own rom.bin; a disc's image may have that name too, in the install's image/)
+    if (def.discs && !image.empty() && image.lexically_normal() != file.lexically_normal()) g->game.image = image;
+    else g->game.file = ReadFile(file);
+    if (g->game.image.empty() && g->game.file.empty()) return fail("The game file can't be read: " + ToUtf8(file));
     std::string note;
     const std::string library = info->game_code_lib ? info->game_code_lib : "";
     std::error_code ec;
@@ -433,15 +536,16 @@ int RetroFamily_ApplySettings(RaGame* g)
     g->settingsChanged = true;
     return RA_OK;
 }
+// Returns once the save is written: the host ends the process right after this. The console's own thread does it (Play), because it may
+// have to run on for that; here only when that thread isn't there
 int RetroFamily_Stop(RaGame* g)
 {
-    {
-        std::lock_guard l(g->lock);   // (the picture being made is finished first: a few milliseconds)
-        g->stopping = true;
-        g->Finish();                  // (the host ends the process right after this)
-    }
+    g->stopping = true;
+    std::unique_lock l(g->lock);
     g->wake.notify_all();
-    return RA_OK;
+    if (g->player == std::this_thread::get_id()) return RA_OK;   // (called by the host's own functions: it ends after this picture)
+    if (g->player == std::thread::id()) return g->Finish(), RA_OK;
+    return g->wake.wait_for(l, std::chrono::seconds(10), [&] { return g->player == std::thread::id(); }) ? RA_OK : RA_ERR_FAILED;
 }
 void RetroFamily_Close(RaGame* g)
 {

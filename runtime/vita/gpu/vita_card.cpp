@@ -24,6 +24,7 @@
 #include <functional>
 #include <map>
 #include <set>
+#include <utility>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -34,6 +35,7 @@
 #include <dlfcn.h>
 #endif
 
+#include "vita_known.h"
 #include "vita_shader.h"
 
 namespace vita
@@ -97,8 +99,12 @@ float Component(const uint8_t* at, uint32_t format)
 struct Fixed            // what a pipeline is made for
 {
     VkShaderModule vertex, fragment;
-    uint32_t attributes, cull, depthOrder, depthWrite, blends, blend, mask, unused;       // (no gap at the end: this is a key, byte by byte)
+    uint32_t attributes, cull, depthOrder, depthWrite, blends, blend, mask;             // (no gap at the end: this is a key, byte by byte)
+    uint32_t corners;                                                                   // of one piece: 3 a triangle, 2 a line, 1 a point
+    uint32_t stencil[7];                                                                // order; fail, depth fail, pass; masks for comparing and writing; the value
+    uint32_t unused;
 };
+static_assert(sizeof(Fixed) == 2 * sizeof(VkShaderModule) + 16 * 4);
 struct Ready            // a draw as it goes over
 {
     VkPipeline pipeline;
@@ -112,32 +118,51 @@ struct Ready            // a draw as it goes over
 struct Texel
 {
     uint32_t width, height, line, data;                             // line: texels from one line to the next
+    uint32_t form, letters, bytes;                                  // SceGxmTextureBaseFormat >> 24, its swizzle's number, of one texel
+    bool asItIs;                                                    // eight-bit colors: the card reads them as they lie. Else Unfold makes them so
+    uint32_t palette;                                               // where it is, or 0
     VkFormat format;
     VkComponentMapping order;
     VkFilter magnify, minify;
     VkSamplerAddressMode u, v;
 };
-// What the four words say, or why the card can't have it yet. Only what the console's own sceGxmTextureInit* make of a linear texture in eight-bit colors
+constexpr uint32_t kGray = 0x00, kFour = 0x02, kOneFive = 0x04, kFiveSix = 0x05, kTwo = 0x07, kEight = 0x0C, kPalette = 0x95, kThree = 0x98;
+// What the four words say, or why the card can't have it yet. Only what the console's own sceGxmTextureInit* make of a linear texture
 std::string ReadTexture(const uint32_t* w, Texel& t)
 {
     const uint32_t type = w[1] >> 29, strided = type == 6;
     if (type != 3 && !strided) return "a texture that isn't in lines (swizzled, tiled or a cube)";
-    if (w[0] >> 31 || (w[1] >> 24 & 31) != 0x0C) return "a texture of this form";            // (U8U8U8U8 only, no palette)
+    t.form = (w[0] >> 31) << 7 | (w[1] >> 24 & 31), t.letters = w[3] >> 28 & 7;
+    switch (t.form)
+    {
+    case kGray: case kPalette: t.bytes = 1; break;
+    case kFour: case kOneFive: case kFiveSix: case kTwo: t.bytes = 2; break;
+    case kThree: t.bytes = 3; break;
+    case kEight: t.bytes = 4; break;
+    default: return "a texture of this form";
+    }
+    // (letters that name only one or two components: what the others are isn't in the public header)
+    if ((t.form == kGray && !t.letters) || (t.form == kTwo && (!t.letters || t.letters > 5)) || ((t.form == kFiveSix || t.form == kThree) && t.letters > 1)) return "a texture with this order of components";
+    t.asItIs = t.form == kEight, t.palette = t.form == kPalette ? (w[3] & 0x3FFFFFF) << 6 : 0;
     if (w[0] >> 27 & 3) return "a texture with gamma";
     if (!(w[3] >> 31)) return "a texture of another normalize mode";
     t.width = (w[1] >> 12 & 0xFFF) + 1, t.height = (w[1] & 0xFFF) + 1, t.data = w[2] & ~3u;
-    if (strided) t.line = (w[0] >> 9 & 7 | (w[0] >> 17 & 0x3FF) << 3 | (w[0] >> 1 & 3) << 13) + 1;       // (in words: here one texel each)
+    if (strided)
+    {
+        t.line = ((w[0] >> 9 & 7) | (w[0] >> 17 & 0x3FF) << 3 | (w[0] >> 1 & 3) << 13) + 1;       // (in words of four bytes)
+        if (4 * t.line % t.bytes) return "a texture whose lines end inside a texel";
+        t.line = 4 * t.line / t.bytes;
+    }
     else
     {
         if (w[0] >> 17 & 15) return "a texture with mipmaps";
-        // (how many texels a line of a linear texture really has isn't known here; when the width is a multiple of 8 every likely rule says: the width)
-        if (t.width % 8) return "a linear texture whose width isn't a multiple of 8";
-        t.line = t.width;
+        // A line goes on to the next multiple of 8 texels: so vita2d lays its textures out (MIT; vita2d_texture.c at 7b59ed1), and SDL
+        t.line = (t.width + 7) & ~7u;
     }
     if (t.line < t.width) return "a texture whose lines are shorter than it is wide";
     // Its four eight-bit parts in memory are, from the lowest byte up, the swizzle's letters read from the right (gxm.h: ABGR = red in the lowest byte)
     static constexpr const char* kOrders[8] = {"ABGR", "ARGB", "RGBA", "BGRA", "1BGR", "1RGB", "RGB1", "BGR1"};
-    const char* const order = kOrders[w[3] >> 28 & 7];
+    const char* const order = kOrders[t.asItIs || t.palette ? t.letters : 0];           // (a palette holds eight-bit colors in one of these orders)
     static constexpr VkComponentSwizzle kByte[4] = {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_A};
     VkComponentSwizzle parts[4];
     for (int c = 0; c < 4; c++)             // red, green, blue, alpha: where each lies
@@ -154,6 +179,75 @@ std::string ReadTexture(const uint32_t* w, Texel& t)
     if (u > 2 || v > 2) return "a texture with this way of addressing";
     t.u = kModes[u], t.v = kModes[v];
     return "";
+}
+// The texels of any other form as eight-bit colors, red in the lowest byte (of a palette: as its words are). In 16 and 24 bits the swizzle's letters
+// name the components from the highest bit down, as gxm.h's names of whole formats do (U5U5U5U1_RGBA: alpha is the lowest bit)
+void Unfold(const Texel& t, const uint8_t* from, const uint8_t* palette, std::vector<uint32_t>& out)
+{
+    out.resize((size_t)t.width * t.height);
+    const auto wide = [](uint32_t v, uint32_t most) { return (v * 255 + most / 2) / most; };
+    const auto color = [](uint32_t r, uint32_t g, uint32_t b, uint32_t a) { return r | g << 8 | b << 16 | a << 24; };
+    static constexpr const char* kOne[8] = {"", "000R", "111R", "RRRR", "0RRR", "1RRR", "R000", "R111"};
+    static constexpr const char* kPair[6] = {"", "00GR", "GRRR", "RGGG", "GRGR", "00RG"};
+    static constexpr const char* kAll[8] = {"ABGR", "ARGB", "RGBA", "BGRA", "1BGR", "1RGB", "RGB1", "BGR1"};
+    // of a whole texel: which value each of alpha, blue, green, red takes (in this order, as the letters stand)
+    const auto by = [&](const char* letters, uint32_t r, uint32_t g)
+    {
+        uint32_t c[4];
+        for (int i = 0; i < 4; i++) c[i] = letters[i] == 'R' ? r : letters[i] == 'G' ? g : letters[i] == '1' ? 255 : 0;
+        return color(c[3], c[2], c[1], c[0]);
+    };
+    for (uint32_t y = 0; y < t.height; y++)
+    {
+        const uint8_t* at = from + (size_t)y * t.line * t.bytes;
+        uint32_t* to = out.data() + (size_t)y * t.width;
+        for (uint32_t x = 0; x < t.width; x++, at += t.bytes)
+        {
+            const uint32_t v = t.bytes == 1 ? at[0] : at[0] | (uint32_t)at[1] << 8 | (t.bytes == 3 ? (uint32_t)at[2] << 16 : 0);
+            switch (t.form)
+            {
+            case kGray: to[x] = by(kOne[t.letters], v, 0); break;
+            case kTwo: to[x] = by(kPair[t.letters], v & 255, v >> 8); break;
+            case kPalette: std::memcpy(&to[x], palette + 4 * v, 4); break;
+            case kThree: to[x] = t.letters ? color(v >> 16, v >> 8 & 255, v & 255, 255) : v | 0xFF000000; break;
+            case kFiveSix:
+            {
+                const uint32_t high = wide(v >> 11, 31), middle = wide(v >> 5 & 63, 63), low = wide(v & 31, 31);
+                to[x] = t.letters ? color(high, middle, low, 255) : color(low, middle, high, 255);
+                break;
+            }
+            default:
+            {
+                // four pieces from the highest bit down; with five bits the lone bit is alpha's, at whichever end that stands
+                const char* const letters = kAll[t.letters];
+                const bool alphaFirst = letters[0] == 'A' || letters[0] == '1';
+                uint32_t part[4], shift = 16, c[4] = {0, 0, 0, 255};
+                for (int i = 0; i < 4; i++)
+                {
+                    const uint32_t bits = t.form == kFour ? 4 : i == (alphaFirst ? 0 : 3) ? 1 : 5;
+                    shift -= bits;
+                    part[i] = wide(v >> shift & ((1u << bits) - 1), (1u << bits) - 1);
+                    if (letters[i] != '1') c[std::strchr("RGBA", letters[i]) - "RGBA"] = part[i];
+                }
+                to[x] = color(c[0], c[1], c[2], c[3]);
+            }
+            }
+        }
+    }
+}
+// A sum over bytes that notices any change: whether a texture is still what the card has
+uint64_t Sum(const uint8_t* at, size_t length)
+{
+    uint64_t h = length * 0x9E3779B97F4A7C15ull;
+    for (; length >= 8; at += 8, length -= 8)
+    {
+        uint64_t w;
+        std::memcpy(&w, at, 8);
+        h = (h ^ w) * 0xD6E8FEB86659FD93ull;
+        h ^= h >> 32;
+    }
+    for (; length; at++, length--) h = (h ^ *at) * 0x100000001B3ull;
+    return h ^ h >> 29;
 }
 }   // namespace
 
@@ -187,9 +281,14 @@ struct VitaCard::Inside
     VkDescriptorSetLayout textureLayout = VK_NULL_HANDLE;            // set 1: the fragment program's textures
     struct Translated { VkShaderModule module = VK_NULL_HANDLE; uint32_t textures = 0; };
     std::map<std::string, Translated> shaders;                      // by what is in the program. Null: it can't be had
-    // This scene's textures, kept until the next scene begins (the card is done with them by then)
-    struct Sampled { Picture picture; VkSampler sampler = VK_NULL_HANDLE; uint32_t at = 0, line = 0, width = 0, height = 0; };
-    std::vector<Sampled> sampled;
+    std::map<const KnownShader*, VkShaderModule> known;
+    // Textures the card has, by their four words and a sum over their texels: a program draws with the same ones in every scene. Those nobody
+    // used for a while go
+    struct Sampled { Picture picture; VkSampler sampler = VK_NULL_HANDLE; uint32_t at = 0, line = 0, width = 0, height = 0; bool fresh = true; uint64_t used = 0; };
+    static constexpr uint64_t kKeptFor = 120;                       // scenes
+    std::map<std::string, Sampled> kept;
+    uint64_t scene = 0;
+    std::vector<Sampled*> sampled;                                  // this scene's
     std::map<std::string, int32_t> sampledBy;                       // by its four words
     VkDescriptorPool texturePool = VK_NULL_HANDLE;
     // Samplers are shared by their settings (two filters, two address modes: at most 2 x 2 x 3 x 3 = 36), kept until Stop:
@@ -227,6 +326,9 @@ struct VitaCard::Inside
     VkRenderPass Pass(VkFormat color);
     Target* TargetFor(VkFormat format, uint32_t width, uint32_t height);
     Translated Shader(const VitaMemory& memory, uint32_t at, const std::vector<ShaderAttribute>& attributes);
+    std::span<const uint8_t> FileOf(const VitaMemory& memory, uint32_t at);
+    static constexpr uint64_t kMostBytes = 512ull << 20;            // of the card's memory for textures
+    bool MoreRoom(uint64_t bytes);
     VkPipeline Pipeline(const Fixed& f, VkRenderPass pass);
     void Move(VkImage image, VkImageAspectFlags aspect, VkImageLayout from, VkImageLayout to);
     bool Prepare(const VitaMemory& memory, const G& g, const G::Draw& d, VkRenderPass pass, uint32_t width, uint32_t height, std::vector<uint8_t>& data, Ready& ready);
@@ -326,6 +428,8 @@ void VitaCard::Inside::Stop()
     {
         vkDeviceWaitIdle(device);
         DropTextures();
+        for (auto& [k, s] : kept) Drop(s.picture);
+        for (auto& [k, s] : known) vkDestroyShaderModule(device, s, nullptr);
         for (auto& [k, s] : samplers) vkDestroySampler(device, s, nullptr);
         for (auto& [k, p] : pipelines) vkDestroyPipeline(device, p, nullptr);
         for (auto& [k, p] : shaders) vkDestroyShaderModule(device, p.module, nullptr);
@@ -338,7 +442,7 @@ void VitaCard::Inside::Stop()
         vkDestroyDevice(device, nullptr);
     }
     if (instance && vkDestroyInstance) vkDestroyInstance(instance, nullptr);
-    pipelines.clear(), shaders.clear(), targets.clear(), passes.clear(), samplers.clear();
+    kept.clear(), known.clear(), pipelines.clear(), shaders.clear(), targets.clear(), passes.clear(), samplers.clear();
     device = VK_NULL_HANDLE, instance = VK_NULL_HANDLE, shared = VK_NULL_HANDLE, textureLayout = VK_NULL_HANDLE, size = 0;
 }
 bool VitaCard::Inside::Room(VkDeviceSize wanted)
@@ -380,15 +484,28 @@ int32_t VitaCard::Inside::Texture(const VitaMemory& memory, const uint32_t* word
     Texel t;
     if (const std::string why = ReadTexture(words, t); !why.empty()) return Missing(why), -1;
     if (std::max(t.width, t.height) > properties.limits.maxImageDimension2D) return Missing("a texture of this size"), -1;
-    const uint64_t span = 4 * ((uint64_t)t.line * (t.height - 1) + t.width);         // (in 64 bits, as for the picture)
+    const uint64_t span = t.bytes * ((uint64_t)t.line * (t.height - 1) + t.width);         // (in 64 bits, as for the picture)
     const void* const texels = span <= 0xFFFFFFFF ? memory.At(t.data, (uint32_t)span) : nullptr;
-    if (!texels) return Missing("a texture outside the program's memory"), -1;
-    if (data.size() + span > 1u << 30) return Missing("this many textures at once"), -1;
+    const void* const palette = t.palette ? memory.At(t.palette, 1024) : nullptr;
+    if (!texels || (t.palette && !palette)) return Missing("a texture outside the program's memory"), -1;
+    if (data.size() + 4 * (uint64_t)t.line * t.height > 1u << 30) return Missing("this many textures at once"), -1;
+    // Does the card have it already, just as it is now?
+    std::string whole = key;
+    Key(whole, Sum(static_cast<const uint8_t*>(texels), (size_t)span));
+    if (palette) Key(whole, Sum(static_cast<const uint8_t*>(palette), 1024));
+    if (const auto it = kept.find(whole); it != kept.end())
+    {
+        it->second.used = scene;
+        sampled.push_back(&it->second);
+        return sampledBy[key] = (int32_t)sampled.size() - 1;
+    }
+    if (!MoreRoom(4ull * t.width * t.height)) return Missing("this many textures in one scene"), -1;
     Sampled s;
-    s.width = t.width, s.height = t.height, s.line = t.line;
+    s.used = scene;
+    s.width = t.width, s.height = t.height, s.line = t.asItIs ? t.line : t.width;
     if (!Make(s.picture, t.format, t.width, t.height, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT, t.order)) return Drop(s.picture), -1;
     // Its sampler: the one with the same settings, made the first time they are asked for.
-    // (With a level of detail of 0 the card always magnifies, so minFilter isn't used yet; it will be once coordinates vary across a triangle)
+    // (Our hand-made shaders sample at a level of detail of 0, where the card always magnifies: minFilter counts for the known shaders only)
     VkSampler& sampler = samplers[{(uint32_t)t.magnify, (uint32_t)t.minify, (uint32_t)t.u, (uint32_t)t.v}];
     if (!sampler)
     {
@@ -399,13 +516,38 @@ int32_t VitaCard::Inside::Texture(const VitaMemory& memory, const uint32_t* word
         if (!Fine(vkCreateSampler(device, &i, nullptr, &sampler), "making a sampler")) return sampler = VK_NULL_HANDLE, Drop(s.picture), -1;
     }
     s.sampler = sampler;
-    s.at = Put(data, texels, (size_t)span);
-    sampled.push_back(s);
+    if (t.asItIs) s.at = Put(data, texels, (size_t)span);
+    else
+    {
+        std::vector<uint32_t> plain;
+        Unfold(t, static_cast<const uint8_t*>(texels), static_cast<const uint8_t*>(palette), plain);
+        s.at = Put(data, plain.data(), 4 * plain.size());
+    }
+    sampled.push_back(&(kept[whole] = s));
     return sampledBy[key] = (int32_t)sampled.size() - 1;
+}
+// A place for one more texture among those kept: those that weren't used for the longest time go, until it fits. False: this scene uses them all, and there are
+// too many. (Too many bytes are no reason to refuse one: the card says itself when it has no more)
+bool VitaCard::Inside::MoreRoom(uint64_t bytes)
+{
+    for (const auto& [key, s] : kept) bytes += 4ull * s.width * s.height;
+    while (kept.size() >= TexturesInScene() || bytes > kMostBytes)
+    {
+        const auto oldest = std::min_element(kept.begin(), kept.end(), [](const auto& a, const auto& b) { return a.second.used < b.second.used; });
+        if (oldest == kept.end() || oldest->second.used == scene) return kept.size() < TexturesInScene();
+        bytes -= 4ull * oldest->second.width * oldest->second.height;
+        Drop(oldest->second.picture);
+        kept.erase(oldest);
+    }
+    return true;
 }
 void VitaCard::Inside::DropTextures()
 {
-    for (Sampled& s : sampled) Drop(s.picture);     // (the samplers stay: shared, dropped in Stop)
+    // (the samplers stay: shared, dropped in Stop)
+    for (auto it = kept.begin(); it != kept.end();)
+        if (it->second.used + kKeptFor >= scene && !it->second.fresh) ++it;             // (fresh still: its scene was never drawn, so the card never got it)
+        else Drop(it->second.picture), it = kept.erase(it);
+    scene++;
     vkDestroyDescriptorPool(device, texturePool, nullptr);
     sampled.clear(), sampledBy.clear(), texturePool = VK_NULL_HANDLE;
 }
@@ -469,11 +611,26 @@ VitaCard::Inside::Target* VitaCard::Inside::TargetFor(VkFormat format, uint32_t 
     targets.erase(std::array<uint32_t, 3>{(uint32_t)format, width, height});      // (the key's type named: Microsoft's library also has a template erase that a bare {} can't choose)
     return nullptr;
 }
-VitaCard::Inside::Translated VitaCard::Inside::Shader(const VitaMemory& memory, uint32_t at, const std::vector<ShaderAttribute>& attributes)
+std::span<const uint8_t> VitaCard::Inside::FileOf(const VitaMemory& memory, uint32_t at)
 {
     const uint32_t length = memory.Read<uint32_t>(at + 8);
     const uint8_t* const program = length < 1u << 24 ? static_cast<const uint8_t*>(memory.At(at, length)) : nullptr;
+    return program ? std::span<const uint8_t>(program, length) : std::span<const uint8_t>{};
+}
+VitaCard::Inside::Translated VitaCard::Inside::Shader(const VitaMemory& memory, uint32_t at, const std::vector<ShaderAttribute>& attributes)
+{
+    const std::span<const uint8_t> file = FileOf(memory, at);
+    const uint8_t* const program = file.data();
+    const uint32_t length = (uint32_t)file.size();
     if (!program) return Missing("a shader outside the program's memory"), Translated{};
+    if (const KnownShader* const k = FindKnownShader(file))
+    {
+        VkShaderModule& module = known[k];
+        VkShaderModuleCreateInfo i{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        i.codeSize = k->spirv.size_bytes(), i.pCode = k->spirv.data();
+        if (!module && !Fine(vkCreateShaderModule(device, &i, nullptr, &module), "taking a shader")) module = VK_NULL_HANDLE;
+        return {module, k->textures};
+    }
     std::string key(reinterpret_cast<const char*>(program), length);
     for (const ShaderAttribute& a : attributes) Key(key, a);
     const auto [place, fresh] = shaders.try_emplace(std::move(key), Translated{});
@@ -524,7 +681,7 @@ VkPipeline VitaCard::Inside::Pipeline(const Fixed& f, VkRenderPass pass)
     VkPipelineVertexInputStateCreateInfo i{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     i.vertexBindingDescriptionCount = f.attributes ? 1 : 0, i.pVertexBindingDescriptions = &binding, i.vertexAttributeDescriptionCount = f.attributes, i.pVertexAttributeDescriptions = inputs;
     VkPipelineInputAssemblyStateCreateInfo a{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-    a.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    a.topology = f.corners == 1 ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST : f.corners == 2 ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     VkPipelineViewportStateCreateInfo w{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
     w.viewportCount = w.scissorCount = 1;
     VkPipelineRasterizationStateCreateInfo r{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
@@ -535,6 +692,10 @@ VkPipeline VitaCard::Inside::Pipeline(const Fixed& f, VkRenderPass pass)
     VkPipelineDepthStencilStateCreateInfo d{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
     static_assert(VK_COMPARE_OP_LESS == 1 && VK_COMPARE_OP_EQUAL == 2 && VK_COMPARE_OP_LESS_OR_EQUAL == 3 && VK_COMPARE_OP_GREATER == 4 && VK_COMPARE_OP_NOT_EQUAL == 5 && VK_COMPARE_OP_GREATER_OR_EQUAL == 6 && VK_COMPARE_OP_ALWAYS == 7);
     d.depthTestEnable = VK_TRUE, d.depthWriteEnable = f.depthWrite, d.depthCompareOp = (VkCompareOp)f.depthOrder;       // (the same numbers)
+    static_assert(VK_STENCIL_OP_KEEP == 0 && VK_STENCIL_OP_ZERO == 1 && VK_STENCIL_OP_REPLACE == 2 && VK_STENCIL_OP_INCREMENT_AND_CLAMP == 3 && VK_STENCIL_OP_DECREMENT_AND_CLAMP == 4 && VK_STENCIL_OP_INVERT == 5 && VK_STENCIL_OP_INCREMENT_AND_WRAP == 6 && VK_STENCIL_OP_DECREMENT_AND_WRAP == 7);
+    d.stencilTestEnable = VK_TRUE;
+    d.front = {(VkStencilOp)f.stencil[1], (VkStencilOp)f.stencil[3], (VkStencilOp)f.stencil[2], (VkCompareOp)f.stencil[0], f.stencil[4], f.stencil[5], f.stencil[6]};     // (the same numbers too)
+    d.back = d.front;
     const VkDynamicState dynamic[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
     VkPipelineDynamicStateCreateInfo y{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
     y.dynamicStateCount = 2, y.pDynamicStates = dynamic;
@@ -561,13 +722,15 @@ bool VitaCard::Inside::Prepare(const VitaMemory& memory, const G& g, const G::Dr
     const G::Program *vertex = g.FindProgram(s.program[0]), *fragment = g.FindProgram(s.program[1]);
     if (!vertex || !fragment) return no("a draw whose programs were thrown away before its turn");
     if (fragment->maskOnly) return no("a draw into the mask");
-    if (fragment->samples) return no("several samples a pixel");
     if (fragment->output > 1) return no("a color of this form");
-    if (d.shape != 0 && d.shape != 0x0C000000 && d.shape != 0x10000000) return no("lines, points and edges");
-    if (s.polygons[0] || (s.twoSided && s.polygons[1])) return no("triangles that aren't filled");
+    if (d.shape > 0x10000000) return no("a triangle's edges");
+    const uint32_t many = d.shape == 0x04000000 ? 2 : d.shape == 0x08000000 ? 1 : 3;
+    if (many == 3 && (s.polygons[0] || (s.twoSided && s.polygons[1]))) return no("triangles that aren't filled");
+    if (many < 3 && s.lineWidth[0] > 1) Missing("lines and points wider than a pixel (drawn as one)");
+    if (many < 3 && (FindKnownShader(FileOf(memory, vertex->code)) == nullptr)) return no("lines and points with a shader of the program's own");
     if (s.viewportOff || s.wBuffer) return no("places that are on the screen already, and depth by w");
     if (s.depthBias[0][0] || s.depthBias[0][1]) return no("pushed depth");
-    if (s.stencil[0].func != 0x0E000000 || s.stencil[0].fail || s.stencil[0].depthFail || s.stencil[0].pass) return no("the stencil");
+    if (s.stencil[0].func & ~0x0E000000u || s.stencil[0].fail > 7 || s.stencil[0].depthFail > 7 || s.stencil[0].pass > 7) return no("this way of using the stencil");
     if (s.twoSided) return no("two sides drawn in two ways");
     if (s.clip[0] != 0 && s.clip[0] != 0x80000000) return no("a clip that keeps the outside or nothing");
     if (s.clip[0] && (s.clip[1] > s.clip[3] || s.clip[2] > s.clip[4])) return no("a clip turned round");
@@ -584,7 +747,7 @@ bool VitaCard::Inside::Prepare(const VitaMemory& memory, const G& g, const G::Dr
         if (d.indexFormat) std::memcpy(&numbers[k], from + 4 * (size_t)k, 4);
         else std::memcpy(&w, from + 2 * (size_t)k, 2), numbers[k] = w;
     }
-    if (d.shape == 0) corners.assign(numbers.begin(), numbers.end() - d.count % 3);
+    if (d.shape == 0 || many < 3) corners.assign(numbers.begin(), numbers.end() - d.count % many);
     else
         for (uint32_t k = 2; k < d.count; k++)
         {
@@ -599,10 +762,19 @@ bool VitaCard::Inside::Prepare(const VitaMemory& memory, const G& g, const G::Dr
 
     // Each vertex's attributes, as floats
     std::vector<ShaderAttribute> places(attributes);
+    // (our own version of a known shader has its inputs in the order of their registers, whatever order the program names them in)
+    const KnownShader *const knownVertex = FindKnownShader(FileOf(memory, vertex->code)), *const knownFragment = FindKnownShader(FileOf(memory, fragment->code));
+    if (!knownVertex != !knownFragment || (knownFragment && knownFragment->takes & ~knownVertex->gives)) return no("a known shader together with one of the program's own");
+    if (knownVertex && (attributes < knownVertex->inputs || attributes > 8)) return no("a known shader without all its attributes");
+    std::vector<uint32_t> order(attributes);
+    for (uint32_t a = 0; a < attributes; a++) order[a] = a;
+    if (knownVertex) std::stable_sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return vertex->attributes[2 * a + 1] >> 16 < vertex->attributes[2 * b + 1] >> 16; });
     std::vector<float> values(4 * count * attributes, 0.0f);
     for (uint32_t a = 0; a < attributes; a++)
     {
-        const uint32_t where = vertex->attributes[2 * a], what = vertex->attributes[2 * a + 1], format = what & 0xFF, many = what >> 8 & 0xFF, bytes = kSizes[format];
+        const uint32_t which = order[a];
+        if (knownVertex && a < knownVertex->inputs && vertex->attributes[2 * which + 1] >> 16 != 4 * a) return no("a known shader without all its attributes");
+        const uint32_t where = vertex->attributes[2 * which], what = vertex->attributes[2 * which + 1], format = what & 0xFF, many = what >> 8 & 0xFF, bytes = kSizes[format];
         const uint32_t stream = where & 0xFFFF, stride = vertex->streams[stream] & 0xFFFF;
         if (!bytes) return no("vertices without a type");
         if (vertex->streams[stream] >> 16 > 1) return no("vertices counted by instances");
@@ -623,7 +795,11 @@ bool VitaCard::Inside::Prepare(const VitaMemory& memory, const G& g, const G::Dr
     ready.textures = fragmentIs.textures;
     for (uint32_t n = 0; n < kTextures; n++)
         if (ready.texture[n] = -1; ready.textures >> n & 1 && (ready.texture[n] = Texture(memory, s.textures[1][n], data)) < 0) return false;
-    f.attributes = (uint32_t)attributes;
+    f.attributes = (uint32_t)attributes, f.corners = many;
+    // (without a surface for it every place passes, as with depth)
+    const auto& stencil = s.stencil[0];
+    const uint32_t how[7] = {stencil.func >> 25, stencil.fail, stencil.depthFail, stencil.pass, stencil.compare, stencil.write, s.stencilRef[0] & 0xFF};
+    std::copy(how, how + 7, f.stencil);
     f.cull = s.cull, f.depthOrder = s.depthFunc[0] >> 22 & 7, f.depthWrite = !s.depthWrite[0];
     f.mask = s.fragments[0] ? 0 : fragment->blends ? fragment->blend & 15 : 15;
     f.blends = fragment->blends && fragment->blend & 0xFF00, f.blend = fragment->blend;
@@ -659,7 +835,8 @@ void VitaCard::Draw(const VitaMemory& memory, const G& g, const G::Scene& scene)
     if (!scene.color || !(c[2] >> 31)) return v.Missing("a scene without a picture");
     const uint32_t width = c[3] & 0xFFFF, height = c[3] >> 16, stride = c[4];
     if (c[1] != 0 && c[1] != 0x00100000) return v.Missing("a picture of this form");
-    if (c[2] & 0x7FFFFFFF) return v.Missing("a picture that isn't in lines, or is made smaller");
+    if (c[2] & 0x7FFFFFFE) return v.Missing("a picture that isn't in lines");
+    if (c[2] & 1) v.Missing("several samples a pixel (drawn with one)");
     if (scene.depth && scene.depthSurface[0] & 6) v.Missing("depth that is kept from scene to scene");
     // (the surface's words are the program's own, copied at the scene's beginning: whatever sceGxmColorSurfaceInit checked may have been written over since)
     if (!width || !height || stride < width) return v.Missing("a picture without a size, or with lines shorter than it is wide");
@@ -716,7 +893,7 @@ void VitaCard::Draw(const VitaMemory& memory, const G& g, const G::Scene& scene)
             for (uint32_t t = 0; t < kTextures; t++)
             {
                 if (!(draws[k].textures >> t & 1)) continue;
-                const Inside::Sampled& s = v.sampled[draws[k].texture[t]];
+                const Inside::Sampled& s = *v.sampled[draws[k].texture[t]];
                 images[n] = {s.sampler, s.picture.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
                 tw[n].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, tw[n].dstSet = textureSets[k], tw[n].dstBinding = t, tw[n].descriptorCount = 1;
                 tw[n].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, tw[n].pImageInfo = &images[n];
@@ -734,8 +911,10 @@ void VitaCard::Draw(const VitaMemory& memory, const G& g, const G::Scene& scene)
     v.Move(target->color.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     v.vkCmdCopyBufferToImage(v.list, v.shared, target->color.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
     v.Move(target->color.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    for (const Inside::Sampled& s : v.sampled)          // the textures' texels, line by line as they lie in the program's memory
+    for (Inside::Sampled* const texture : v.sampled)        // the texels of those the card doesn't have yet, line by line as they lie in the program's memory
     {
+        const Inside::Sampled& s = *texture;
+        if (!std::exchange(texture->fresh, false)) continue;
         VkBufferImageCopy up{};
         up.bufferOffset = behind + s.at, up.bufferRowLength = s.line;
         up.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, up.imageExtent = {s.width, s.height, 1};

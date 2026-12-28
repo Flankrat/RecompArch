@@ -96,7 +96,7 @@ static bool side_init(Side* s, uint8_t* rom, size_t size)
     mCoreConfigSetIntValue(&s->core->config, "skipBios", 1);
     mCoreConfigSetIntValue(&s->core->config, "volume", 0x100);
     mCoreConfigSetValue(&s->core->config, "idleOptimization", "detect");    /* as the program sets it (hw/gba_core.cpp) */
-    mCoreLoadConfig(s->core);
+    mCoreLoadForeignConfig(s->core, &s->core->config);      /* (mCoreLoadConfig would read an installed mGBA's settings too) */
     /* (without this the file's own size decides, and the program could be compared with itself on the wrong ROM) */
     if (!s->core->loadROM(s->core, VFileFromConstMemory(rom, size))) return false;
     s->pixels = calloc(WIDTH * HEIGHT, sizeof *s->pixels);

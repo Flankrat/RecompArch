@@ -31,7 +31,8 @@ struct VerifyProgress
 // Fast check of installed data: is a game there, is it a supported release, do the file
 // sizes match the manifest and is the executable the exact one. problem says what is wrong.
 DataStatus Install_QuickCheck(const std::filesystem::path& data, std::string& problem);
-// The quick check, then the SHA-1 of every file in the manifest (slow: reads the whole game).
+// The quick check, then the SHA-1 of every file in the manifest (slow: reads the whole game). A small console's game is
+// its one file, always read, also when the quick check knows it by its size and time.
 // progress counts the bytes hashed; a cancel stops it.
 DataStatus Install_FullCheck(const std::filesystem::path& data, VerifyProgress& progress, std::string& problem);
 

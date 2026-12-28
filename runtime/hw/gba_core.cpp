@@ -3,6 +3,7 @@
 // GPL-2.0-or-later) on mGBA, without what RecompArch has no use for yet (save states, NetPlay,
 // the Game Boy Player, e-Reader cards, ROMs inside archives).
 #include "gba_core.h"
+#include "gba_save.h"
 #include "../audio/audio_out.h"
 #include "../config.h"
 #include "../cpu/cpu.h"
@@ -219,7 +220,11 @@ struct GbaCore::Impl
             core->getGameInfo(core, &info);
             title = info.title;
             savePath = SavePath();
-            VFile* sv = VFileOpen(savePath.c_str(), O_CREAT | O_RDWR);
+            // (not mGBA's own way to open it: on a full disk that ends the program, gba_save.h)
+            VFile* sv = GbaSave_Open(fs::u8path(savePath), [who = port + 1, path = savePath](bool written) {
+                if (written) LOG_INFO("GBA{}: the save {} is written again", who, path);
+                else LOG_WARN("GBA{}: the save {} can't be written (is the disk full?); the game goes on, and it is tried again at the next save", who, path);
+            });
             if (!sv || !core->loadSave(core, sv))
             {
                 if (sv) sv->close(sv);

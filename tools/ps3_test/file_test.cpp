@@ -2,6 +2,9 @@
 // The reader of PlayStation 3 program files (runtime/ps3/loader/ps3_file). Every file in here is made up in
 // this test. Part of recomparch_ps3_test; ppu_cases.cpp has its main().
 #include "../../runtime/ps3/loader/ps3_file.h"
+#include "../../runtime/ps3/loader/sfo.h"
+
+#include <algorithm>
 
 #include <cstdio>
 #include <ctime>
@@ -228,11 +231,97 @@ void TestFiles()
     Check(FindSpuPrograms(many.data(), many.size()).empty(), "no program in thousands of made-up headers");
     Check(std::clock() - start < 4 * CLOCKS_PER_SEC, "thousands of made-up headers take too long"); // (0.01 s; 18 s without the limit)
 }
+// PARAM.SFO (runtime/ps3/loader/sfo): what we write we read back the same; every cut and every changed byte of
+// a good one is either read or refused, never read outside the file (the address checker watches)
+void TestSfo()
+{
+    Sfo s;
+    s.SetText("TITLE_ID", "TEST00001", 16);
+    s.SetText("TITLE", "A title");
+    s.SetNumber("PARENTAL_LEVEL", 5);
+    s.SetText("CATEGORY", "DG", 4);
+    s.entries.push_back({ "VERSIONX", Sfo::kTextUnended, "ab", 0, 4 });
+    std::sort(s.entries.begin(), s.entries.end(), [](const Sfo::Entry& a, const Sfo::Entry& b) { return a.key < b.key; });
+    const Bytes good = Sfo_Write(s);
+    Sfo back;
+    std::string why;
+    Check(Sfo_Read(good.data(), good.size(), back, &why), "PARAM.SFO: ours is read back: " + why);
+    uint32_t level = 0;
+    Check(back.Text("TITLE") == "A title" && back.Text("TITLE_ID") == "TEST00001" && back.Text("CATEGORY") == "DG" && back.Text("VERSIONX") == "ab",
+          "PARAM.SFO: texts come back");
+    Check(back.Number("PARENTAL_LEVEL", level) && level == 5 && !back.Number("TITLE", level) && back.Text("PARENTAL_LEVEL").empty(), "PARAM.SFO: numbers come back");
+    Check(back.entries.size() == 5 && back.entries[0].key == "CATEGORY" && back.Find("TITLE_ID")->room == 16, "PARAM.SFO: order and room kept");
+    Check(Sfo_Write(back) == good, "PARAM.SFO: written again byte for byte the same");
+    back.SetText("TITLE", "A much longer title than before, longer than its room");
+    Sfo again;
+    const Bytes longer = Sfo_Write(back);
+    Check(Sfo_Read(longer.data(), longer.size(), again) && again.Text("TITLE") == back.Text("TITLE"), "PARAM.SFO: a longer text gets more room");
+    // known layout: magic, version 0x101, keys right after 5 entries, values on 4 bytes
+    Check(good.size() > 20 && good[1] == 'P' && good[4] == 1 && good[5] == 1 && good[8] == 20 + 5 * 16 && good[12] % 4 == 0, "PARAM.SFO: header");
+    for (size_t cut = 0; cut < good.size(); cut++)
+    {
+        Sfo t;
+        const Bytes part(good.begin(), good.begin() + long(cut));
+        // the last value's room ends where the file ends: any cut is a damaged file
+        Check(!Sfo_Read(part.data(), part.size(), t, &why), "PARAM.SFO: cut at " + std::to_string(cut) + " read");
+    }
+    std::mt19937 random(7);
+    int read = 0, refused = 0;
+    for (int n = 0; n < 20000; n++)
+    {
+        Bytes bad = good;
+        for (int k = 0; k < 1 + n % 3; k++) bad[random() % bad.size()] = uint8_t(random());
+        Sfo t;
+        if (Sfo_Read(bad.data(), bad.size(), t)) read++;
+        else refused++;
+        for (const Sfo::Entry& e : t.entries) Check(e.text.size() <= e.room && !e.key.empty(), "PARAM.SFO: a value larger than its room");
+    }
+    Check(read > 1000 && refused > 1000, "PARAM.SFO: both read and refused among damaged ones");
+    Sfo t;
+    Bytes v = good;
+    v[4] = 2;
+    Check(!Sfo_Read(v.data(), v.size(), t, &why) && why.find("version") != std::string::npos, "PARAM.SFO: another version");
+    v = good;
+    v[16] = 0xFF; // 255 entries: their list runs out of the file
+    Check(!Sfo_Read(v.data(), v.size(), t), "PARAM.SFO: more entries than the file holds");
+    v = good;
+    v[20 + 2] = 0x99; // first entry: unknown format
+    Check(!Sfo_Read(v.data(), v.size(), t, &why) && why.find("format") != std::string::npos, "PARAM.SFO: unknown format");
+    v = good;
+    v[20 + 16 + 0] = v[20 + 0]; // second key = first key
+    Check(!Sfo_Read(v.data(), v.size(), t), "PARAM.SFO: a key twice");
+    v = good;
+    v[20 + 4] = 2; // CATEGORY "DG": its length counts only "DG", not the 0 that follows in its room
+    Check(!Sfo_Read(v.data(), v.size(), t, &why) && why.find("its 0") != std::string::npos, "PARAM.SFO: a text whose 0 lies after its length");
+    // length 0: an entry that isn't used. It reads as an empty text and keeps its room; the rest is as it was
+    v = good;
+    v[20 + 3 * 16 + 4] = 0; // TITLE_ID
+    Check(Sfo_Read(v.data(), v.size(), t, &why) && t.entries.size() == 5 && t.Find("TITLE_ID") && t.Text("TITLE_ID").empty() && t.Find("TITLE_ID")->room == 16 &&
+              t.Text("TITLE") == "A title" && t.Text("VERSIONX") == "ab",
+          "PARAM.SFO: an unused entry: " + why);
+    const Bytes unused = Sfo_Write(t);
+    Check(Sfo_Read(unused.data(), unused.size(), again) && again.Find("TITLE_ID") && again.Text("TITLE_ID").empty() && again.Find("TITLE_ID")->room == 16 && again.Text("TITLE") == "A title",
+          "PARAM.SFO: an unused entry written and read again");
+    v = good;
+    v[20 + 1 * 16 + 4] = 0; // PARENTAL_LEVEL: a number always has 4 bytes
+    Check(!Sfo_Read(v.data(), v.size(), t, &why) && why.find("4 bytes") != std::string::npos, "PARAM.SFO: a number of length 0");
+    // a room given too small is made big enough when written
+    Sfo small;
+    small.entries.push_back({ "TITLE", Sfo::kText, "abcdefgh", 0, 2 });
+    small.entries.push_back({ "Z", Sfo::kTextUnended, "xyz", 0, 1 });
+    const Bytes grown = Sfo_Write(small);
+    Check(Sfo_Read(grown.data(), grown.size(), t) && t.Text("TITLE") == "abcdefgh" && t.Text("Z") == "xyz" && t.Find("TITLE")->room >= 9,
+          "PARAM.SFO: a room too small grows");
+    Bytes huge(kSfoMostBytes + 1, 0);
+    std::copy(good.begin(), good.end(), huge.begin());
+    Check(!Sfo_Read(huge.data(), huge.size(), t), "PARAM.SFO: too big");
+}
 } // namespace
 
 int TestProgramFiles()
 {
     TestFiles();
+    TestSfo();
     std::printf("program files: %d checks, %d failed\n", s_checks, s_failures);
     return s_failures;
 }

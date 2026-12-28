@@ -1,0 +1,17 @@
+diff --git a/mednafen/psx/dma.c b/mednafen/psx/dma.c
+index 7a89688..ea1c2a6 100644
+--- a/mednafen/psx/dma.c
++++ b/mednafen/psx/dma.c
+@@ -590,6 +590,12 @@ static INLINE void RunChannel(int32_t timestamp, int32_t clocks, int ch)
+                   {
+                      DMACH[ch].ChanControl &= ~(0x11 << 24);
+                      DMAIntControl |= 0x8000;
++#ifdef RECOMPARCH_PS1
++                     /* the channel has ended all the same, and says so: programs stop a list this way on purpose, to
++                      * send a long piece of it by themselves, and go on from the channel's interrupt */
++                     if(DMAIntControl & (1U << (16 + ch)))
++                        DMAIntStatus |= 1U << ch;
++#endif
+                      RecalcIRQOut();
+                      break;
+                   }

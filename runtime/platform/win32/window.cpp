@@ -9,6 +9,7 @@
 #include "game.h"
 #include "../../config.h"
 #include "../../cpu/game_dll.h"
+#include "../../family/family_host.h"
 #include "../../log.h"
 #include "../platform.h"
 #include "test_window.h"
@@ -28,7 +29,6 @@ static HWND s_hwnd = nullptr;                    // the game window (made by the
 static std::atomic<bool> s_resized{ false };   // set when the client area got a new size; Window_TakeResized reads and clears it
 static bool s_coversMonitor = false;                // our own window covers its monitor (window thread only)
 extern std::atomic<bool> g_pauseRequested;       // cpu/cpu.cpp: the game should pause (Pause on focus loss)
-void Gamepad_StopRumble();                       // input/gamepad.h
 static bool s_openGL = false;   // GL renderer in use (Window_UseOpenGL, before the window exists): class gets CS_OWNDC
 constexpr UINT WM_APP_COVER_MONITOR = WM_APP + 1;   // wParam: 1 on, 0 off, 2 toggle
 constexpr UINT WM_APP_SIZE = WM_APP + 2;         // wParam: client width, lParam: client height
@@ -122,12 +122,12 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     switch (msg)
     {
     case WM_CLOSE:
-        // Closing the window ends the process right away. A normal exit would unload DLLs while
-        // other threads are still running, which can hang or crash; the game's saves are
-        // already written to disk at this point, so nothing is lost.
+        // The family writes what the game saved last, then the process ends outright
+        // (Platform_Terminate: a normal exit would unload DLLs while other threads are still
+        // running, which can hang or crash). Not on this thread: it goes on taking messages, which
+        // a game in the middle of a frame may be waiting for.
         LOG_INFO("Game window closed by the user, exiting");
-        Gamepad_StopRumble();
-        TerminateProcess(GetCurrentProcess(), 0);
+        FamilyHost_EndGame();
         return 0;
     case WM_SIZE:
         s_resized = true;   // (the renderer resizes its swap chain on its next frame)

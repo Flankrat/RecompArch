@@ -8,11 +8,13 @@
  * sound units, timers, cartridge) must be byte-equal; every picture and all sound must be equal.
  *
  * Usage: recomparch_gb_test [--roms <folder>] [--instructions N] [--only text] [--model dmg|mgb|cgb]
- *            [--mooneye] [--speed] [--missed <folder>] [--force-fault]
+ *            [--keys] [--mooneye] [--speed] [--missed <folder>] [--pictures <folder>] [--force-fault]
+ *   --keys         press buttons by chance (the same on both, and the same in every run)
  *   --mooneye      also report each program's own verdict (mooneye-test-suite's: `ld b,b` with
  *                  3 5 8 13 21 34 in B C D E H L means passed)
  *   --speed        then time compiled code and the interpreter alone, without comparing
  *   --missed       write each program's list of code that ran uncompiled (<folder>/<name>.txt)
+ *   --pictures     write each program's last picture (<folder>/<name>.ppm)
  *   --force-fault  spoil one register once: the test must fail (checks the test itself)
  * Exit code: 0 when everything was equal. */
 #include "gb_console.h"
@@ -165,6 +167,30 @@ static uint8_t* read_file(const char* folder, const char* name, size_t* size)
     return p;
 }
 
+static uint32_t next_random(uint32_t* s)
+{
+    *s ^= *s << 13;
+    *s ^= *s >> 17;
+    *s ^= *s << 5;
+    return *s;
+}
+
+static void write_picture(const Side* s, const char* folder, const char* name)
+{
+    char path[1024];
+    snprintf(path, sizeof path, "%s/%s.ppm", folder, name);
+    FILE* f = fopen(path, "wb");
+    if (!f) { printf("  can't write %s\n", path); return; }
+    fprintf(f, "P6 160 144 255\n");
+    for (int i = 0; i < 160 * 144; i++)
+    {
+        const uint32_t p = s->pixels[i];
+        const uint8_t rgb[3] = { (uint8_t)(p >> 16), (uint8_t)(p >> 8), (uint8_t)p };
+        fwrite(rgb, 1, 3, f);
+    }
+    fclose(f);
+}
+
 static double seconds(void)
 {
     struct timespec t;
@@ -187,10 +213,10 @@ static double time_run(GB_model_t model, const uint8_t* rom, size_t size, const 
 
 int main(int argc, char** argv)
 {
-    const char *roms = GB_TEST_ROMS, *only = NULL, *missed_dir = NULL;
+    const char *roms = GB_TEST_ROMS, *only = NULL, *missed_dir = NULL, *pictures_dir = NULL;
     uint64_t instructions = 400000;
     GB_model_t model = GB_MODEL_DMG_B;
-    bool mooneye = false, speed = false, fault = false;
+    bool mooneye = false, speed = false, fault = false, keys = false;
     for (int i = 1; i < argc; i++)
     {
         const char* v = i + 1 < argc ? argv[i + 1] : "";
@@ -198,6 +224,8 @@ int main(int argc, char** argv)
         else if (!strcmp(argv[i], "--instructions")) instructions = strtoull(v, NULL, 10), i++;
         else if (!strcmp(argv[i], "--only")) only = v, i++;
         else if (!strcmp(argv[i], "--missed")) missed_dir = v, i++;
+        else if (!strcmp(argv[i], "--pictures")) pictures_dir = v, i++;
+        else if (!strcmp(argv[i], "--keys")) keys = true;
         else if (!strcmp(argv[i], "--mooneye")) mooneye = true;
         else if (!strcmp(argv[i], "--speed")) speed = true;
         else if (!strcmp(argv[i], "--force-fault")) fault = true;
@@ -230,6 +258,7 @@ int main(int argc, char** argv)
         if (!r.x) { printf("  %s: %s\n", g->title, why); return 1; }
         GbrExec_OnInstruction(r.x, after_instruction, &r);
         unsigned pictures = 0;
+        uint32_t seed = 0x2545F491;
         while (r.steps < instructions && !r.failed && !r.done)
         {
             if (!GbrExec_Run(r.x, instructions - r.steps)) continue;
@@ -237,6 +266,15 @@ int main(int argc, char** argv)
             if (r.failed || r.done) break;
             if (memcmp(r.a.pixels, r.b.pixels, sizeof r.a.pixels)) fail(&r, "the picture");
             if (r.a.sound != r.b.sound || r.a.samples != r.b.samples) fail(&r, "the sound");
+            if (keys && r.started && pictures % 7 == 0)
+            {
+                const uint32_t pressed = next_random(&seed) & next_random(&seed);
+                for (int k = 0; k < GB_KEY_MAX; k++)
+                {
+                    GB_set_key_state(r.a.gb, (GB_key_t)k, pressed >> k & 1);
+                    GB_set_key_state(r.b.gb, (GB_key_t)k, pressed >> k & 1);
+                }
+            }
         }
         if (!r.failed && !r.done) compare_state(&r);
         GbrStats ran_all = *GbrExec_Stats(r.x), *s = &ran_all;
@@ -248,6 +286,12 @@ int main(int argc, char** argv)
         /* (a run without any compiled code compares SameBoy with itself: that is no test) */
         if (!r.failed && !mooneye && !s->compiled) fail(&r, "nothing: no compiled code ran, which");
         const uint64_t all = s->compiled + s->interp_ram + s->interp_rom + s->interp_event;
+        if (pictures_dir)
+        {
+            char name[256];
+            snprintf(name, sizeof name, "%.*s", (int)strlen(g->file) - 3, g->file);
+            write_picture(&r.a, pictures_dir, name);
+        }
         if (missed_dir)
         {
             char path[1024];

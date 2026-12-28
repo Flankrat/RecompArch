@@ -188,6 +188,10 @@ inline uint32 coreinit_allocFromSysArea(uint32 size, uint32 alignment) { return 
 
 // -- the processor's state, as Cemu names it --
 using PPCInterpreter_t = PPCContext;
+// Cemu lengthens a thread's time share while it holds AX's voice lock (snd_core/ax_voice.cpp): RecompArch's scheduler has no
+// such knob yet, so nothing (a game that misses its voice updates for it would show it).
+inline void PPCCore_boostQuantum(sint32) {}
+inline void PPCCore_deboostQuantum(sint32) {}
 inline PPCContext* PPCInterpreter_getCurrentInstance() { return cafe::CurrentCpu(); }
 inline uint32 PPCInterpreter_getCoreIndex(PPCContext*) { return (uint32)coreinit::OSGetCoreId(); }
 inline uint64 PPCInterpreter_getMainCoreCycleCounter() { return cafe::CurrentCpu() ? cafe::Cycles() : 0; }   // (0: the graphics thread, for its own statistics)

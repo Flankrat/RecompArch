@@ -15,6 +15,7 @@
 #include "platform/save_file.h"
 #include "save_export.h"
 #include "save_import.h"
+#include "../test_harness/run_folder.h"
 
 #ifdef __linux__
 #include <csignal>
@@ -226,42 +227,91 @@ static void FailedWrites(const fs::path& tmp)
     CHECK(ReadFile(one) == a && TmpFiles(dir) == 0);
 
 #ifdef __linux__
-    // A real full disk, from the kernel: the .tmp file is a link to /dev/full, where every write
-    // fails with ENOSPC (no root needed). A small file stays in the stream's buffer until the close,
-    // so this is the exact failure the old code missed: it renamed the link over the save.
-    std::error_code ec;
-    if (fs::exists("/dev/full", ec))
-    {
-        fs::path link = one;
-        link += ".tmp";
-        fs::create_symlink("/dev/full", link, ec);
-        CHECK(!ec);
-        CHECK(!SaveFile_Replace(one, b, &why));
-        CHECK(ReadFile(one) == a && !fs::is_symlink(fs::symlink_status(one, ec)) && TmpFiles(dir) == 0);
-        // and a whole save through the folder (large writes fail at once, or at the close)
-        const fs::path file = s.folder.paths[changed.Key()];
-        fs::path saveLink = file;
-        saveLink += ".tmp";
-        fs::create_symlink("/dev/full", saveLink, ec);
-        CHECK(!ec);
-        const gci::File third = MakeSave("G8ME01", "full", 3, 0x64);
-        s.Put(third);
-        CHECK(Holds(ReadFile(file), changed) && !fs::is_symlink(fs::symlink_status(file, ec)));
-        CHECK(s.folder.notWritten.size() == 1 && TmpFiles(dir) == 0);
-        s.Sync();   // the link is gone with the cut .tmp: this time it is written
-        CHECK(Holds(ReadFile(file), third) && s.folder.notWritten.empty());
-    }
-    else
-        printf("note: no /dev/full here; the real full-disk case was skipped\n");
+    // A real cut from the kernel: it takes no byte past the 50th of a file. A small file stays in the stream's
+    // buffer until the flush or the close, so this is the exact failure the old code missed
+    rlimit before{};
+    CHECK(getrlimit(RLIMIT_FSIZE, &before) == 0);
+    void (*oldSignal)(int) = signal(SIGXFSZ, SIG_IGN);
+    rlimit small = before;
+    small.rlim_cur = 50;
+    const fs::path file = s.folder.paths[changed.Key()];
+    const gci::File third = MakeSave("G8ME01", "full", 3, 0x64);
+    const bool limited = setrlimit(RLIMIT_FSIZE, &small) == 0, wrote = SaveFile_Replace(one, b, &why);
+    s.Put(third);   // and a whole save through the folder
+    setrlimit(RLIMIT_FSIZE, &before);   // (put back before anything is printed)
+    signal(SIGXFSZ, oldSignal);
+    CHECK(limited && !wrote && ReadFile(one) == a && Holds(ReadFile(file), changed));
+    CHECK(s.folder.notWritten.size() == 1 && TmpFiles(dir) == 0);
+    s.Sync();
+    CHECK(Holds(ReadFile(file), third) && s.folder.notWritten.empty());
 #endif
+}
+
+// Another program has a save open for longer than the helper tries: the new one stays beside it and is the save at the next start,
+// unless the game has deleted it or the player has put another file there since.
+static void KeptForNextTime(const fs::path& tmp)
+{
+    const gci::File old = MakeSave("G8ME01", "held", 3, 0x51), changed = MakeSave("G8ME01", "held", 3, 0x52), fresh = MakeSave("G8ME01", "made", 2, 0x53),
+                    other = MakeSave("G8ME01", "held", 3, 0x54);
+    const auto kept = [](const fs::path& dir) {
+        int n = 0;
+        for (const auto& it : fs::directory_iterator(dir)) n += it.path().filename().string().find(".unsaved-") != std::string::npos;
+        return n;
+    };
+    const auto held = [](const fs::path& from, const fs::path& to) { return from.extension() == ".tmp" && to.extension() == ".gci"; };
+    const fs::path dir = Fresh(tmp, "held");
+    Session s(dir);
+    s.Put(old);
+    g_saveFileFailRename = held;
+    s.Put(changed);
+    CHECK(s.Files(old, true) == 1 && s.folder.notWritten.size() == 1 && kept(dir) == 1 && TmpFiles(dir) == 0);
+    s.Start();   // (the rename at the start isn't from a .tmp file: it works)
+    CHECK(s.OnCard(changed) && s.Files(changed, true) == 1 && s.Files(old, false) == 0 && kept(dir) == 0);
+    CHECK(s.folder.recovered.size() == 1 && s.folder.notUsed.empty());
+    // still held at the start: the newer state is on the card, and the next write that works puts it in the file
+    s.Put(other);
+    g_saveFileFailRename = [](const fs::path&, const fs::path& to) { return to.extension() == ".gci"; };
+    s.Start();
+    CHECK(s.OnCard(other) && s.Files(changed, true) == 1 && s.folder.recovered.size() == 1);
+    g_saveFileFailRename = nullptr;
+    s.Sync();
+    CHECK(s.Files(other, true) == 1 && s.Files(changed, false) == 0 && kept(dir) == 0);
+    // deleted by the game: neither a changed save nor a new one comes back
+    g_saveFileFailRename = held;
+    s.Put(changed);
+    s.Put(fresh);
+    CHECK(kept(dir) == 2);
+    s.Delete(changed);
+    s.Delete(fresh);
+    g_saveFileFailRename = nullptr;
+    CHECK(kept(dir) == 0);
+    s.Start();
+    CHECK(s.onCard.empty());
+    // the player put another file there: that one counts, the kept one stays under another name
+    s.Put(old);
+    g_saveFileFailRename = held;
+    s.Put(changed);
+    g_saveFileFailRename = nullptr;
+    const fs::path file = s.folder.paths[old.Key()];
+    WriteFile(file, other.Bytes());
+    fs::last_write_time(file, fs::last_write_time(file) + std::chrono::seconds(5));
+    s.Start();
+    CHECK(s.OnCard(other) && s.Files(changed, true) == 0 && s.Files(changed, false) == 1 && kept(dir) == 0);
+    CHECK(s.folder.recovered.empty() && s.folder.notUsed.size() == 1);
+    s.Start();
+    CHECK(s.folder.recovered.empty() && s.folder.notUsed.empty());   // (said once)
+    // what an earlier version left when it was ended in the middle of a write goes after ten minutes; a file being written now doesn't
+    for (const char* name : { "old.gci.tmp", "new.gci.tmp", "mine.tmp" }) WriteFile(dir / name, { 1, 2, 3 });
+    for (const char* name : { "old.gci.tmp", "mine.tmp" }) fs::last_write_time(dir / name, fs::file_time_type::clock::now() - std::chrono::hours(1));
+    s.Start();
+    CHECK(!fs::exists(dir / "old.gci.tmp") && fs::exists(dir / "new.gci.tmp") && fs::exists(dir / "mine.tmp"));
 }
 
 // The cut-off save itself, with nothing faked: on Linux a file size limit (RLIMIT_FSIZE, no root
 // needed) makes the kernel refuse bytes past 4096 in an ordinary file (EFBIG; SIGXFSZ ignored so
 // the program goes on). A 5000 B save sits whole in the stream's buffer, so the only write that
-// fails is the one at the close: the exact failure the old code missed. Unlike the /dev/full case
-// the cut .tmp is a regular file of 4096 B, so only the close check (or the size check behind it)
-// can catch it: with both removed, this fails.
+// fails is the one at the close: the exact failure the old code missed. Only the flush, the close
+// check or the size check behind them can catch it: with all of them removed, this fails.
 static void RealCutOff(const fs::path& tmp)
 {
 #ifdef __linux__
@@ -294,7 +344,7 @@ static void RealCutOff(const fs::path& tmp)
 #endif
 }
 
-// A folder under the .tmp name is somebody else's: the save fails, the folder and the old file stay.
+// A folder under the .tmp name is somebody else's: it stays, and the save is written all the same.
 static void TmpNameTaken(const fs::path& tmp)
 {
     const fs::path dir = Fresh(tmp, "taken"), one = dir / "one.bin";
@@ -304,8 +354,8 @@ static void TmpNameTaken(const fs::path& tmp)
     t += ".tmp";
     fs::create_directory(t);   // an empty one: fs::remove would delete it
     std::string why;
-    CHECK(!SaveFile_Replace(one, b, &why) && !why.empty());
-    CHECK(fs::is_directory(t) && ReadFile(one) == a);
+    CHECK(SaveFile_Replace(one, b, &why) && why.empty());
+    CHECK(fs::is_directory(t) && ReadFile(one) == b);
     fs::remove(t);
 }
 
@@ -755,10 +805,8 @@ int main()
     CHECK(!gci::ParseGci(cut, parsed, why));
 
     // 8. the folder: load, write changes, add, delete; another game's file stays
-    fs::path dir = fs::temp_directory_path() / "recomparch_gci_test";
+    fs::path dir = NewRunFolder("recomparch_gci_test");
     std::error_code ec;
-    fs::remove_all(dir, ec);   // this test's own folder from an earlier run
-    fs::create_directories(dir);
     WriteFile(dir / "my old name.gci", a.Bytes());   // this game's save, not under Dolphin's name
     WriteFile(dir / "01-GALE-melee.gci", b.Bytes()); // another game's save
     WriteFile(dir / "junk.gci", {1, 2, 3});          // not a save
@@ -858,6 +906,7 @@ int main()
     BeforeAChange(dir);
     RandomRuns(dir);
     FailedWrites(dir);
+    KeptForNextTime(dir);
     RealCutOff(dir);
     TmpNameTaken(dir);
     KeepRetried(dir);

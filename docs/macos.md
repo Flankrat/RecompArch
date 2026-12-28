@@ -13,8 +13,10 @@ It is the Linux build's desktop side with the Android build's ARM64 rules:
 | Guest memory | `shm_open` with `mmap(MAP_FIXED)`; every view fits Apple silicon's 16 KB pages |
 | Game code | `<game>.dylib`, made by the same scripts with LLVM's clang and `ld64.lld` alone. It uses nothing of Apple's SDK, so a player needs no Xcode. The linker signs it "ad hoc" (without an identity), which macOS asks of all code on Apple silicon |
 
-Not there: Xbox and Xbox 360 games, the webcam, the Kinect, connecting Wii Remotes over
-Bluetooth, the overlay's OpenGL and Direct3D paths, updates.
+Not there: Xbox and Xbox 360 games; the consoles whose part of the program is a library of its
+own (`cmake/library_consoles.cmake`: Wii U, 3DS, Dreamcast, Saturn, PS2, PS3, PSP, Vita, WonderSwan,
+TurboGrafx-16); compiled code for Nintendo DS games, which play interpreted; the webcam, the Kinect,
+connecting Wii Remotes over Bluetooth, the overlay's OpenGL and Direct3D paths, updates.
 
 ## Building
 

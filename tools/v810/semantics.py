@@ -10,7 +10,10 @@ The arithmetic itself is in runtime/v810/v810_ops.h. Register 0 always reads as 
 what is written to it.
 """
 
-import isa
+if __package__:
+    from . import isa
+else:
+    import isa
 
 COND = ("c->ov", "c->cy", "c->z", "(c->cy | c->z)", "c->s", "1", "(c->s ^ c->ov)", "((c->s ^ c->ov) | c->z)",
         "!c->ov", "!c->cy", "!c->z", "!(c->cy | c->z)", "!c->s", "0", "!(c->s ^ c->ov)", "!((c->s ^ c->ov) | c->z)")

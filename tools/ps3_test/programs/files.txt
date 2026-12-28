@@ -34,3 +34,57 @@ closed 00000000
 gone 00000000
 folder gone 00000000
 the disk itself 80010009
+written anew 00000000
+size 0
+size 3
+size 3
+a second time 00000000
+got 3
+folder .
+folder ..
+file first
+file save
+is there 80010014
+rename 8001000A
+over it 80010014
+remove 8001000A
+size 5
+closed 00000000
+size 5
+folder .
+folder ..
+file first
+file save
+gone 00000000
+folder gone 00000000
+changed 00000000
+read on: cdXYgh
+folder .
+folder ..
+file save
+all of it: abcdXYgh
+open 8001000A
+removed 00000000
+twice 80010006
+described 80010006
+opened 80010006
+folder .
+folder ..
+its folder 00000000
+a file in it 80010006
+made again 00000000
+folder .
+folder ..
+a new one 00000000
+size 0
+takes its place 00000000
+size 0
+folder onto a file 80010014
+still there 00000000
+folder moved 00000000
+folder .
+folder ..
+file save
+gone 00000000
+a file of that name 00000000
+gone 00000000

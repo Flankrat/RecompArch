@@ -55,6 +55,14 @@ static void TestXbox()
     const fs::path xex = s_root / "x" / "default.xex", xbe = s_root / "x" / "default.xbe", iso = s_root / "x.iso";
     Put(xex, Xex(0x100));
     CHECK(XboxDisc_ReadTitle(xex, t, error) && t.titleId == 0x12345678 && t.console == XboxConsole::Xbox360);
+    CHECK(!t.encrypted);
+    // an encrypted program: its ID is read without any key (the list shows the game, the install asks for the key)
+    Bytes locked = Xex(0x100);
+    Be32(locked, 0x08, 0x200), Be32(locked, 0x14, 2), Be32(locked, 0x20, 0x3FF), Be32(locked, 0x24, 0x180);
+    Be32(locked, 0x180, 0x24), Be32(locked, 0x184, 0x00010001);
+    Put(xex, locked);
+    t = {};
+    CHECK(XboxDisc_ReadTitle(xex, t, error) && t.titleId == 0x12345678 && t.encrypted);
     Put(xbe, Xbe(0x10000, 0x10200));
     CHECK(XboxDisc_ReadTitle(xbe, t, error) && t.titleId == 0x9ABCDEF0 && t.console == XboxConsole::Xbox);
     // places outside the file, also ones whose end wraps around in 32 bits
@@ -199,8 +207,32 @@ static void TestNames()
 
 // ---- the hub's game folders (ui/library.cpp), with an old encoding's letter in the names
 static int s_opened = 0;   // how many images the scan opened
-std::string Install_GameId(const fs::path& image) { s_opened++; return ReadHostFile(image).substr(0, 6); }
+static std::atomic<bool> s_long{ false }, s_reading{ false };   // a file of gigabytes: read until it is canceled
+static bool s_haveKey = false;   // whether the made-up "WII" files can be read
+std::string Install_GameId(const fs::path& image)
+{
+    s_opened++;
+    const std::string s = ReadHostFile(image);
+    if (s.rfind("NOGAME", 0) == 0 || (s.rfind("WII", 0) == 0 && !s_haveKey)) return "";
+    return s.rfind("WII", 0) == 0 ? "RZZE01" : s.substr(0, 6);
+}
+std::string Install_NeedsKey(const fs::path& image, std::string& id, std::string& title)
+{
+    const std::string s = ReadHostFile(image);
+    if (s.rfind("WII", 0) != 0 || s_haveKey) return "";
+    id = s == "WII packed" ? "" : "RZZE01";
+    title = id.empty() ? "" : "W";
+    return "Wii";
+}
+std::string Install_GameId(const fs::path& image, std::atomic<uint64_t>*, const std::atomic<bool>* cancel)
+{
+    if (!s_long) return Install_GameId(image);
+    s_reading = true;
+    for (int i = 0; i < 2000 && !(cancel && *cancel); i++) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    return {};
+}
 std::string Install_GameTitle(const fs::path&) { return "T"; }
+bool LockedGame_Is(const fs::path&) { return false; }
 fs::path CrashReport_Write(const char*, const std::string&, void*) { return {}; }
 static void TestLibrary()
 {
@@ -233,6 +265,25 @@ static void TestLibrary()
     Library_SetFolders({ dir }, true);
     CHECK(Library_Folders() == std::vector<fs::path>{ dir });
     CHECK(scan().size() == 1 && s_opened == 0);   // (known from the first scan)
+    // what was no game is asked about again, and a list of tracks always: a version that plays more, a track file that came meanwhile
+    {
+        const fs::path unknown = dir / "Unknown.iso";
+        WriteHostFile(unknown, "");   // (Install_GameId above: the first six letters)
+        CHECK(scan().size() == 1 && s_opened == 1 && Library_Unknown() == std::vector<fs::path>{ unknown });
+        CHECK(scan().size() == 1 && s_opened == 1);
+        fs::remove(unknown);
+        CHECK(scan().size() == 1 && s_opened == 0);
+    }
+    // stopped while it reads a large file: at once, and the file isn't noted as no game
+    WriteHostFile(image, "GZZE01 made up, larger now");
+    s_long = true;
+    Library_StartScan();
+    while (!s_reading) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const auto asked = std::chrono::steady_clock::now();
+    Library_Stop();
+    CHECK(std::chrono::steady_clock::now() - asked < std::chrono::seconds(5) && !fs::exists(Platform_UserDir() / "library_reading.txt"));
+    s_long = false;
+    CHECK(scan().size() == 1 && s_opened == 1);
     // an image that ended the program while it was read stays closed
     std::string reading = PathShown(image);
 #ifdef _WIN32
@@ -241,6 +292,51 @@ static void TestLibrary()
     WriteHostFile(Platform_UserDir() / "library_reading.txt", reading + "\n");
     CHECK(scan().empty() && s_opened == 0 && Library_Crashed() == std::vector<fs::path>{ image });
     CHECK(scan().empty() && s_opened == 0);
+
+    // a Wii disc without its key file: found, and said to need it. Nothing of that is remembered, so once the
+    // key is there the unchanged file is an ordinary game, and only then known without opening it
+    const fs::path wii = dir / "a.wbfs", packed = dir / "b.gcz", other = dir / "c.iso", cache = Platform_UserDir() / "library_cache.txt";
+    WriteHostFile(wii, "WII disc");
+    WriteHostFile(packed, "WII packed");
+    WriteHostFile(other, "NOGAME");
+    auto of = [&](const fs::path& p) {
+        for (const LibraryImage& i : found)
+            if (i.path == p) return i;
+        return LibraryImage{};
+    };
+    for (int again = 0; again < 2; again++)
+    {
+        found = scan();
+        CHECK(found.size() == 2 && s_opened == 3 && of(wii).needsKey == "Wii" && of(wii).id == "RZZE01" && of(wii).title == "W");
+        CHECK(of(packed).needsKey == "Wii" && of(packed).id.empty() && Library_Unknown() == std::vector<fs::path>{ other });
+        CHECK(Library_Crashed() == std::vector<fs::path>{ image });   // (that mark stays)
+    }
+    // what an older version left behind for them: the size and time are right, and there is no ID
+    std::string old = ReadHostFile(cache);
+    for (const fs::path& p : { wii, packed, other })
+        old += PathShown(p) + "\t" + std::to_string(fs::file_size(p)) + "\t" + std::to_string((int64_t)fs::last_write_time(p).time_since_epoch().count()) + "\t\t\n";
+    WriteHostFile(cache, old);
+    s_haveKey = true;
+    found = scan();
+    CHECK(found.size() == 2 && s_opened == 3 && of(wii).needsKey.empty() && of(wii).id == "RZZE01" && of(packed).needsKey.empty());
+    CHECK(Library_Unknown() == std::vector<fs::path>{ other } && ReadHostFile(cache).find("c.iso") == std::string::npos);
+    CHECK(scan().size() == 2 && s_opened == 1 && Library_Crashed() == std::vector<fs::path>{ image });
+    // a game of a console that can't be played yet is listed, without the disc reader; another program's file with the same ending isn't
+    const fs::path hidden = dir / "d.bin", others = dir / "e.bin", plain = dir / "f.bin";
+    WriteHostFile(hidden, std::string(16 * 2048, '\0') + "\1CD001\1" + std::string(1, '\0') + "PSP GAME                        " + std::string(0x200, '\0'));
+    WriteHostFile(others, "SEGA SOMETHING  " + std::string(0x200, '\0'));
+    WriteHostFile(plain, std::string(0x9000, 'x'));
+    CHECK(scan().size() == 2 && s_opened == 1);
+    std::vector<fs::path> listed = Library_Unknown();
+    std::sort(listed.begin(), listed.end());
+    CHECK(listed == std::vector<fs::path>({ other, hidden }));
+    // thousands of files that aren't games stay cheap to look at each time
+    for (int i = 0; i < 3000; i++) WriteHostFile(dir / "many" / (std::to_string(i) + ".iso"), "NOGAME");
+    Seconds time;
+    CHECK(scan().size() == 2 && s_opened == 3001);
+    printf("library: 3001 files that aren't games looked at in %.2f s\n", time.Now());
+    CHECK(time.Now() < 60);
+    fs::remove_all(dir / "many");
     Library_Stop();
 }
 

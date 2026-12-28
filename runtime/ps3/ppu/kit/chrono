@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// For a program's code library only, which has no C++ library (../ppu_library.h): what ppu_ops.h and ppu_run.h use of <chrono>.
+#pragma once
+
+// (the clock of a program without a console: ppu_library.cpp puts the console's in its place)
+namespace std::chrono
+{
+struct nanoseconds
+{
+    long long n;
+    constexpr nanoseconds(long long v) : n(v) {}
+    constexpr long long operator/(nanoseconds o) const { return n / o.n; }
+};
+struct steady_clock
+{
+    struct time_point
+    {
+        constexpr nanoseconds time_since_epoch() const { return 0; }
+    };
+    static constexpr time_point now() { return {}; }
+};
+}

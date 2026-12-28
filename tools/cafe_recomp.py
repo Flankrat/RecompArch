@@ -11,7 +11,8 @@ tools/recomp.py's FuncGen translates. EspressoGen below replaces only what three
 operating system change (runtime/cpu/ppc_espresso.h explains each):
   lwarx / stwcx.             a real compare-and-swap
   sync lwsync isync eieio    real barriers (GameCube/Wii: nothing)
-  jumps backwards            count instructions and let the scheduler in (GameCube/Wii: interrupts)
+  jumps backwards            count instructions and let the scheduler in (GameCube/Wii: interrupts); a loop that
+                             can only wait for another core takes more time each turn (only_waits)
   loads and stores           no test for hardware registers
   UPIR, UGQR0-7              the core's number; the quantization registers' user-mode names
 None of the files a GameCube/Wii build uses is changed, so existing games' code and their stamps
@@ -61,6 +62,66 @@ ENTRY = re.compile(r'^(\s*)\[\[maybe_unused\]\] const uint32_t incoming_lr = ctx
 LIGHTWEIGHT_SYNC = 1                         # sync's L field: lwsync
 
 
+LONGEST_WAIT = 12                            # instructions in a loop that is looked at
+LOADS = {'lwz', 'lbz', 'lhz', 'lha'}
+INDEXED_LOADS = {'lwzx', 'lbzx', 'lhzx', 'lhax', 'lwarx'}
+NOT_SEEN = {'sync', 'isync', 'eieio', 'dcbst', 'dcbf', 'dcbt'}           # (they change nothing the loop itself sees)
+FROM_RA = {'addi', 'addis'}                                              # rd from ra
+FROM_RA_RB = {'add', 'subf'}                                             # rd from ra and rb
+FROM_RS = {'ori', 'oris', 'xori', 'xoris', 'andi.', 'andis.', 'extsb', 'extsh', 'cntlzw', 'rlwinm'}      # ra from rs
+FROM_RS_RB = {'and', 'or', 'xor', 'nor', 'andc', 'orc', 'nand', 'eqv'}   # ra from rs and rb
+COMPARES = {'cmpi': False, 'cmpli': False, 'cmp': True, 'cmpl': True}    # with rb?
+
+
+def only_waits(words, start, last):
+    """Whether the loop from start to its jump back at last can only wait: it reads memory and compares,
+    writes none, calls nothing, and begins every turn with what it began the one before with. Then only
+    another core, or the system, can end it.
+
+    words(address): the instruction there. The rule: no register (or condition field) that the loop
+    writes is read before the turn has written it. So whatever a turn finds out depends on memory and on
+    registers that stay as they are; a counter or a pointer that moves on is read first."""
+    if not start < last <= start + 4 * (LONGEST_WAIT - 1):
+        return False
+    read_first, written, loads = set(), set(), False
+    for address in range(start, last + 4, 4):
+        word = words(address)
+        if word is None:
+            return False
+        d = decode(word)
+        base = [d.ra] if d.ra else []                 # (0 is the number 0 there)
+        reads, writes = [], []
+        if d.op in LOADS or d.op in INDEXED_LOADS:
+            reads, writes, loads = base + ([d.rb] if d.op in INDEXED_LOADS else []), [d.rd], True
+        elif d.op in NOT_SEEN or (d.op == 'ori' and d.rs == d.ra and d.uimm == 0):
+            pass
+        elif d.op in FROM_RA:
+            reads, writes = base, [d.rd]
+        elif d.op in FROM_RA_RB and not d.oe:
+            reads, writes = [d.ra, d.rb], [d.rd]
+        elif d.op in FROM_RS or d.op in FROM_RS_RB:
+            reads, writes = [d.rs] + ([d.rb] if d.op in FROM_RS_RB else []), [d.ra]
+        elif d.op in COMPARES:
+            reads, writes = [d.ra] + ([d.rb] if COMPARES[d.op] else []), [('cr', d.crfd)]
+        elif d.op == 'bc' and d.bo & 4 and not d.lk:  # (4: it doesn't count CTR down)
+            to = recomp.FuncGen._branch_target(address, d)
+            if address == last:
+                if to != start:
+                    return False
+            elif start <= to <= last:
+                return False                          # (only ways out: what lies on another way isn't looked at)
+            reads = [] if d.bo & 16 else [('cr', d.bi // 4)]
+        elif d.op == 'b' and address == last and not d.lk and recomp.FuncGen._branch_target(address, d) == start:
+            pass
+        else:
+            return False
+        if d.rc and d.op not in COMPARES:
+            writes = writes + [('cr', 0)]
+        read_first.update(r for r in reads if r not in written)
+        written.update(writes)
+    return loads and not read_first & written
+
+
 class EspressoGen(recomp.FuncGen):
     """FuncGen for the Wii U: the instructions that mean something else with three cores."""
 
@@ -83,7 +144,8 @@ class EspressoGen(recomp.FuncGen):
         if target > source:
             return lines
         inside = self._inside_function(target)
-        return [f'ESPRESSO_SPEND({(source - target) // 4 + 1 if inside else 1});'] + (lines[-1:] if inside else lines)
+        waits = inside and only_waits(self._word_at, target, source)
+        return [f'ESPRESSO_{"WAIT" if waits else "SPEND"}({(source - target) // 4 + 1 if inside else 1});'] + (lines[-1:] if inside else lines)
 
     def find_lr_jumps(self):
         return frozenset()   # (needn't be found: ESPRESSO_CAME_BACK notices each where it happens)

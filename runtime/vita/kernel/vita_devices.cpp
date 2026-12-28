@@ -313,7 +313,7 @@ uint32_t OutputSound(K& k, C& c)
     const void* from = k.memory.At(c.r[1], s->frames * 2 * (uint32_t)s->channels);
     if (!from) return kSoundPointer;
     s->end = std::max(s->end, now);
-    const uint64_t begins = s->end;                     // when this one is heard
+    const uint64_t begins = s->begins = s->end;         // when this one is heard
     s->end += Length(*s, s->frames);
     if (k.Sys().play) k.Sys().play((int)c.r[0], *s, (const int16_t*)from);
     // Its place in the queue is free when the one before it begins, which is when what lies before that is through
@@ -337,7 +337,7 @@ constexpr VitaNamed kDevices[] = {
     {"sceDisplayWaitSetFrameBufMulti", PictureShownFor}, {"sceDisplayGetRefreshRate", RefreshRate},
     {"sceCtrlPeekBufferPositive", PeekPad<false>}, {"sceCtrlPeekBufferPositive2", PeekPad<false>}, {"sceCtrlPeekBufferNegative", PeekPad<true>},
     {"sceCtrlReadBufferPositive", ReadPad<false>}, {"sceCtrlReadBufferPositive2", ReadPad<false>}, {"sceCtrlReadBufferNegative", ReadPad<true>},
-    {"sceCtrlSetSamplingMode", SetPadMode}, {"sceCtrlGetSamplingMode", GetPadMode}, {"sceCtrlGetControllerPortInfo", PadPorts}, {"sceCtrlIsMultiControllerSupported", OnePadOnly},
+    {"sceCtrlSetSamplingModeExt", SetPadMode}, {"sceCtrlSetSamplingMode", SetPadMode}, {"sceCtrlGetSamplingMode", GetPadMode}, {"sceCtrlGetControllerPortInfo", PadPorts}, {"sceCtrlIsMultiControllerSupported", OnePadOnly},
     {"sceTouchSetSamplingState", SetTouch}, {"sceTouchGetSamplingState", GetTouch}, {"sceTouchEnableTouchForce", TouchForce<true>},
     {"sceTouchDisableTouchForce", TouchForce<false>}, {"sceTouchPeek", PeekTouch}, {"sceTouchRead", ReadTouch}, {"sceTouchGetPanelInfo", TouchPanel},
     {"sceMotionStartSampling", MotionOn}, {"sceMotionStopSampling", MotionOff}, {"sceMotionGetState", MotionState}, {"sceMotionGetSensorState", MotionSensor},
