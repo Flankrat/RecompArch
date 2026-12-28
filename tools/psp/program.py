@@ -23,11 +23,20 @@ def fields(module):
     return out
 
 
+def filled(module):
+    """The module's bytes up to the last one that isn't zero, and two words more (a last jump's slot). What
+    follows is memory for its variables: megabytes of it, and zero words read as instructions that do nothing."""
+    size = (len(module.image.rstrip(b'\0')) + 3 & ~3) + 8
+    if module.relocatable:
+        size = max([size, *((a - module.start + 7) & ~3 for a in module.relocs)])
+    return bytes(module.image[:size])
+
+
 def find(module, entries=()):
     """The module's code. entries: more addresses known to be code (noted while playing)."""
     starts = {module.entry} if module.entry is not None else set()
     starts |= {e.address for e in module.exports if not e.is_variable}
     starts |= set(entries)
-    piece = flow.Piece(module.start, bytes(module.image), module.name or 'main', fields(module) if module.relocatable else None)
+    piece = flow.Piece(module.start, filled(module), module.name or 'main', fields(module) if module.relocatable else None)
     return flow.Program(allegrex.ALLEGREX, [piece], sorted(starts),
                         imports={i.stub: (i.library, i.number) for i in module.imports}).find()

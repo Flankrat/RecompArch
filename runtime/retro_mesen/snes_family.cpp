@@ -95,17 +95,20 @@ public:
     uint32_t Pads() const override { return 2; }
     void ApplySettings(const RetroGame& game) override { m_edges = game.Setting("edges") == "1"; }
 
-    // snes_machine.h has no reset button: a new console with the same cartridge, whose memory stays as it is. (On a real one
-    // the console's own 128 KB stay too, and a few programs look at them; here they are empty.)
+    // snes_machine.h has no reset button: a new console with the same cartridge. The cartridge's memory and the console's own
+    // 128 KB stay as they are, as on a real one: a few games look there for what they left before a reset.
     void Reset() override
     {
         uint32_t size = 0;
         const uint8_t* ram = snes_machine_save(m_snes, &size);
         const std::vector<uint8_t> kept(ram, ram + size);
+        ram = snes_machine_ram(m_snes, &size);
+        const std::vector<uint8_t> own(ram, ram + size);
         const char* why = nullptr;
         if (!Make(why)) return;
         if (m_game) snes_machine_use_code(m_snes, m_game->blocks, m_game->count, nullptr, 0);
         Fill(kept);
+        std::copy(own.begin(), own.end(), snes_machine_ram(m_snes, &size));
     }
 
     // The save file: the cartridge's RAM as it is, if there is a battery (a Super FX's own RAM too, which its games also

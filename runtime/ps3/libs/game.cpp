@@ -7,6 +7,7 @@
 // marked unsettled. Every game starts with these calls, before it shows anything.
 #include "../loader/sfo.h"
 #include "../lv2/lv2.h"
+#include "../../platform/save_file.h"
 
 #include <algorithm>
 #include <cstring>
@@ -138,16 +139,8 @@ uint32_t ContentPermit(uint32_t content, uint32_t usrdir)
     if (!Memory_Usable(content, kPathRoom) || !Memory_Usable(usrdir, kPathRoom)) return kBadAddress;
     if (s_now.exists && s_now.changed)
     {
-        const std::vector<uint8_t> bytes = Sfo_Write(s_now.sfo);
-        const fs::path p = Pc(s_now.folder + "/PARAM.SFO"), part = Pc(s_now.folder + "/PARAM.SFO.part");
-        std::error_code e;
-        {
-            std::ofstream f(part, std::ios::binary | std::ios::trunc);
-            f.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
-            if (!f.flush()) return kIoError;
-        }
-        fs::rename(part, p, e); // whole or not at all
-        if (e) return kIoError;
+        std::string why;
+        if (!SaveFile_Replace(Pc(s_now.folder + "/PARAM.SFO"), Sfo_Write(s_now.sfo), &why)) return Log("cellGame: PARAM.SFO: " + why), kIoError; // whole or not at all
     }
     PutText(content, s_now.exists ? s_now.folder : std::string(), kPathRoom);
     PutText(usrdir, s_now.exists ? s_now.folder + "/USRDIR" : std::string(), kPathRoom);

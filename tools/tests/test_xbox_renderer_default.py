@@ -193,7 +193,7 @@ class RendererChoiceText(unittest.TestCase):
 
     def test_settings_version_moves_software(self):
         config = read(os.path.join(REPO, 'runtime', 'config.cpp'))
-        self.assertRegex(read(os.path.join(REPO, 'runtime', 'config.h')), r'int settingsVersion = 5;')
+        self.assertRegex(read(os.path.join(REPO, 'runtime', 'config.h')), r'int settingsVersion = 6;')
         self.assertIn('MoveXboxRendererToDefault(c)', config)   # (BringUpToDate: loading, and re-reading before a save)
         self.assertIn('MoveXboxRendererToDefault(s.below)', config)
 

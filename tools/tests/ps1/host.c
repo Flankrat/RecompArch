@@ -2,7 +2,9 @@
 /* Runs a PlayStation program in the core without a window, until its `break`, and prints the numbers it left at 801F0000,
  * then one line about the run. Every frame other buttons are pressed on both controllers.
  *
- *   host PROGRAM FRAMES compiled|interpreted [DISC.CUE [LETTERS]]   (its region letters; "-": a disc without any) */
+ *   host PROGRAM FRAMES compiled|interpreted [DISC.CUE [LETTERS]]   (its region letters; "-": a disc without any)
+ * DISC.CUE may be own2352:, own2336: or own2048: and a folder with d.bin and a.bin, a data track and a sound track after a gap of
+ * two seconds: they are read here then and go in through ps1_machine_disc_put, as if the image kept that many bytes of a sector. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -55,6 +57,40 @@ static int on_system(MipsState* s)
 }
 static uint32_t word(const uint8_t* p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 
+static FILE *data_track, *sound_track;
+static uint32_t data_sectors, kept;
+static int part(FILE* f, uint32_t sector, uint32_t from, uint32_t n, uint8_t* out)
+{
+    return !fseek(f, (long)(sector * 2352 + from), SEEK_SET) && fread(out, 1, n, f) == n;
+}
+static int raw(void* d, uint32_t n, uint8_t* out)
+{
+    (void)d;
+    if (n < data_sectors) return kept == 2352 && part(data_track, n, 0, 2352, out);
+    return n >= data_sectors + 150 && part(sound_track, n - data_sectors - 150, 0, 2352, out);
+}
+static int mode2(void* d, uint32_t n, uint8_t* out) { (void)d; return kept == 2336 && n < data_sectors && part(data_track, n, 16, 2336, out); }
+static int data(void* d, uint32_t n, uint8_t* out) { (void)d; return kept == 2048 && n < data_sectors && part(data_track, n, 24, 2048, out); }
+static int subcode(void* d, uint32_t n, uint8_t* out) { (void)d; (void)n; (void)out; return 0; }
+static uint32_t length(FILE* f) { return fseek(f, 0, SEEK_END) ? 0 : (uint32_t)(ftell(f) / 2352); }
+static int put_own(const char* folder, const char* region)
+{
+    static Ps1DiscTrack tracks[2] = { { 1, 4, false, 0, 0 }, { 2, 0, true, 0, 150 } };
+    Ps1DiscReader r = { NULL, raw, mode2, data, subcode, tracks, 2, 0 };
+    char name[1024];
+    kept = (uint32_t)atoi(folder + 3);
+    snprintf(name, sizeof name, "%s/d.bin", folder + 8);
+    data_track = fopen(name, "rb");
+    snprintf(name, sizeof name, "%s/a.bin", folder + 8);
+    sound_track = fopen(name, "rb");
+    if (!data_track || !sound_track) return 0;
+    data_sectors = length(data_track);
+    tracks[1].start = data_sectors + 150;
+    r.sectors = tracks[1].start + length(sound_track);
+    /* (put in, taken out and put in again: nothing is left of the first) */
+    return ps1_machine_disc_put(&r, region) && ps1_machine_disc_put(NULL, NULL) && ps1_machine_disc_put(&r, region);
+}
+
 int main(int argc, char** argv)
 {
     static uint8_t program[2 << 20];
@@ -68,7 +104,7 @@ int main(int argc, char** argv)
     n = (uint32_t)fread(program, 1, sizeof program, file);
     fclose(file);
     if (n < 2048 || !ps1_machine_open(false) || !ps1_join_init(on_system)) return 2;
-    if (argc > 4 && !ps1_machine_disc(argv[4], argc < 6 ? "SCEA" : argv[5][0] == '-' ? NULL : argv[5])) { printf("the disc can't be opened\n"); return 2; }
+    if (argc > 4 && !(strncmp(argv[4], "own", 3) ? ps1_machine_disc : put_own)(argv[4], argc < 6 ? "SCEA" : argv[5][0] == '-' ? NULL : argv[5])) { printf("the disc can't be opened\n"); return 2; }
     for (i = 0; argv[3][0] == 'c' && i < sizeof pieces / sizeof *pieces; i++) if (!ps1_join_add(pieces[i])) return 2;
     {
         /* the second card: sector 100 full of 5Ah */

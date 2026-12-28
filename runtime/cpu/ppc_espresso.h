@@ -83,6 +83,12 @@ PPC_FORCEINLINE void espresso_stwcx(PPCContext& ctx, uint8_t* base, uint32_t ea,
         if ((espresso(ctx).cycles_left -= (n)) < 0) [[unlikely]] ppc_check_irq(ctx, base); \
     } while (0)
 
+// The same for a loop that can only wait for another core or the system (tools/cafe_recomp.py, only_waits: it reads and
+// compares, and every turn is like the one before). On the console it goes round thousands of times; nobody can see how often,
+// so each turn takes 500 cycles more here (0.4 us: what it waits for is noticed that much later at most). One such loop in
+// The Wonderful 101 was nearly all of what that game's threads did.
+#define ESPRESSO_WAIT(n) ESPRESSO_SPEND((n) + 500)
+
 // A function's last jump into another one. On the console it uses no stack; [[clang::musttail]] makes
 // sure of that here too, in every build: two functions of a loop that jump to each other would
 // otherwise nest until the stack is full. _INDIRECT: through a register, or to an address where no

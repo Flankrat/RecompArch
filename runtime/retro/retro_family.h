@@ -14,6 +14,7 @@
 #include "retro/retro_code.h"
 
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -24,6 +25,7 @@ constexpr uint32_t kRetroMaxPads = 8;
 struct RetroGame
 {
     std::vector<uint8_t> file;      // the game file, whole
+    std::filesystem::path image;    // or the disc image to play (RetroFamilyDef::discs); `file` is empty then
     void* library = nullptr;        // the game's compiled code, loaded; nullptr: none (interpreted)
     // a function or table the library exports, or nullptr
     void* (*symbol)(void* library, const char* name) = nullptr;
@@ -88,6 +90,7 @@ struct RetroFamilyDef
     const RaSetting* settings;
     uint32_t settingCount;
     std::unique_ptr<RetroConsole> (*make)();
+    bool discs = false;    // it takes disc images too: a game may be RetroGame::image instead of a file
 };
 
 // ---- the parts of the family's table that are the same for all
@@ -97,7 +100,8 @@ int RetroFamily_Pause(RaGame* game, int paused);
 RaRunState RetroFamily_State(RaGame* game);
 int RetroFamily_Reset(RaGame* game);
 int RetroFamily_ApplySettings(RaGame* game);
-int RetroFamily_Stop(RaGame* game);    // saves; waits (up to 2 s) for the picture being made
+// Saves, and returns when that is done. A game in the middle of a save runs on for up to 2 s, unseen (platform/save_rest.h)
+int RetroFamily_Stop(RaGame* game);
 int RetroFamily_Status(RaGame* game, char* out, size_t outSize);
 // Frees a game. Not in the RaFamily table: the program runs one game per process and the host
 // ends the process after stop (family_core.cpp keeps the game until then). For tests and tools

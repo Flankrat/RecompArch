@@ -358,6 +358,8 @@ uint32_t DcMachine::MapleAnswer(const uint8_t* q, uint32_t words, uint8_t* a)
         }
         if (function != FN_MEMORY) return answer(ANS_OK, 0);     // the beeper: nothing to hear
         if (block > 255 || part > 3 || (words - 3) * 4 > 512 - part * 128) return answer(ANS_FILE_ERROR, 0);
+        if (const size_t n = block * 4 + part; mem.written[n]) mem.pass = mem.data, mem.written.reset(), mem.written[n] = true;
+        else mem.written[n] = true;
         std::memcpy(&mem.data[block * 512 + part * 128], q + 12, (words - 3) * 4);
         mem.changed = true;
         return answer(ANS_OK, 0);

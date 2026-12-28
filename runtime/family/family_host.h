@@ -25,9 +25,11 @@ const RaFamily* const* FamilyHost_List(size_t& count);
 // The hub saved settings (hub_link's reload-config): the texts setting() handed out before
 // are dropped (family.h: valid until the next apply_settings); call before Family_ApplySettings
 void FamilyHost_SettingsChanged();
-// The player ends the game from inside it (its window closed, the Stop hotkey): the family saves
-// what it must, as on the hub's Stop, then the program ends. Returns at once; asked again: nothing.
+// The player ends the game (the hub's Stop, the game's window closed, the Stop hotkey): the family
+// saves what it must, then the program ends. Returns at once; asked again: nothing.
 void FamilyHost_EndGame();
+// Asked, and not over yet (hub_link.cpp tells the hub, which waits longer then)
+bool FamilyHost_Ending();
 // The console families' rows as the hub saved them (config.h Config::familySettings) become the
 // ones in use, under the lock setting() reads them with
 void FamilyHost_TakeFamilySettings(const std::map<std::string, std::string>& rows);
@@ -58,6 +60,7 @@ std::filesystem::path FamilyHost_GameFolder();   // (that folder, else the curre
 // Backs the game's saves up (save_backup.h) before a library family opens it: call once the game's
 // folder is known and before Family_Launch. install: the installed game (RaGameInfo.install_dir);
 // library: the family's file (the Xbox 360 kept its saves beside its folder in older versions)
+// For the Xbox and the Xbox 360 Stop and Reset wait for a save from here on (save_guard.h)
 void FamilyHost_BackUpSaves(const RaFamily* family, const std::filesystem::path& install,
                             const std::filesystem::path& library);
 // A mouse or a finger on the game's picture (x, y in the game's 1280x720 picture) for the

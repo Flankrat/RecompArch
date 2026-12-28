@@ -1,0 +1,46 @@
+diff --git a/mednafen/cdrom/CDAccess.c b/mednafen/cdrom/CDAccess.c
+index e3d0468..ea252be 100644
+--- a/mednafen/cdrom/CDAccess.c
++++ b/mednafen/cdrom/CDAccess.c
+@@ -65,12 +65,25 @@ static bool file_is_chd(const char *path)
+    return (got == (int64_t)sizeof(tag) && !memcmp(tag, "MComprHD", 8));
+ }
+ 
++#ifdef RECOMPARCH_PS1
++/* the disc that RecompArch reads itself (runtime/ps1/ps1_machine.c), once; NULL: `path` is an image for the readers here */
++CDAccess *ps1_machine_own_disc(void);
++#endif
++
+ CDAccess *cdaccess_open_image(bool *success, const char *path,
+       bool image_memcache)
+ {
+    size_t    path_len = strlen(path);
+    CDAccess *cda      = NULL;
+ 
++#ifdef RECOMPARCH_PS1
++   if ((cda = ps1_machine_own_disc()) != NULL)
++   {
++      *success = true;
++      return cda;
++   }
++#endif
++
+    if (path_len >= 3 && !strcasecmp(path + path_len - 3, "ccd"))
+       cda = CDAccess_CCD_New(success, path, image_memcache);
+ #ifdef HAVE_PBP
+diff --git a/mednafen/cdrom/lec.c b/mednafen/cdrom/lec.c
+index 59eec29..1a93c51 100644
+--- a/mednafen/cdrom/lec.c
++++ b/mednafen/cdrom/lec.c
+@@ -151,8 +151,10 @@ static void crc_table_init(void)
+ 
+       for (j = 0; j < 8; j++)
+       {
++         /* (RecompArch: the bit that is shifted out decides; it was looked at after the shift, so every checksum was wrong) */
++         const uint32_t out = r & 0x80000000;
+          r <<= 1;
+-         if ((r & 0x80000000) != 0)
++         if (out)
+             r ^= EDC_POLY;
+       }
+ 

@@ -9,8 +9,9 @@ static void vertex(u32 c, int x, int y) { GP0 = c; GP0 = (u32)y << 16 | (u32)(x 
 int main(void)
 {
     static u16 texture[16 * 16];
-    static u32 shapes[6 * 5], packet[2];
-    u32 n;
+    static const u8 BLOCKS[5] = { 1, 4, 5, 8, 16 };
+    static u32 shapes[6 * 5], many[128], packet[2];
+    u32 n, k, right;
     RESULTS[0] = 0;
     gpu_start();
     fill(0x402000, 0, 0, 320, 240);
@@ -38,6 +39,23 @@ int main(void)
     for (n = 0; n < 100000 && R32(0x1F8010A8) & 1u << 24; n++) {}
     put(R32(0x1F8010A8) & 1u << 24);
     if (n < 100000) { GP1 = 0x04000000; put(pixels(304, 172)); }
+    /* twenty-four large shapes, slow to draw, in blocks of several sizes: a block that doesn't fit into what is free of the FIFO
+     * waits in the middle, and no word is lost. Each shape's upper left corner stays to be seen */
+    for (n = 0; n < 24; n++)
+    {
+        u32* s = many + 5 * n;
+        s[0] = 0x28000000u | (n + 1) * 8; s[1] = 2 * n << 16 | 4 * n; s[2] = 2 * n << 16 | 319; s[3] = 239u << 16 | 4 * n; s[4] = 239u << 16 | 319;
+    }
+    for (k = 0; k < 5; k++)
+    {
+        fill(0, 0, 0, 320, 240);
+        gpu_ready(); GP1 = 0x04000001;
+        R32(0x1F8010A0) = (u32)many; R32(0x1F8010A4) = (BLOCKS[k] == 16 ? 8 : 120u / BLOCKS[k]) << 16 | BLOCKS[k]; R32(0x1F8010A8) = 0x01000201;
+        for (n = 0; n < 1000000 && R32(0x1F8010A8) & 1u << 24; n++) {}
+        GP1 = 0x04000000;
+        for (n = right = 0; n < 24; n++) right += pixels(4 * n, 2 * n) == (n + 1) * 0x10001u;
+        put(right);
+    }
     /* a list whose link leads out of memory stops there: the channel says that it has ended, and where */
     packet[0] = 0x01800000u | ((u32)shapes & 0x1FFFFC); packet[1] = 0;
     gpu_ready(); GP1 = 0x04000002; R32(0x1F8010F4) = 0x7F840000;

@@ -4,7 +4,7 @@
 // MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 //
 // From Cemu, src/Cafe/OS/libs/coreinit/coreinit_Atomic.cpp, commit cf79c58637cd.
-// Modified for RecompArch: includes only.
+// Modified for RecompArch: includes; what changed a word is counted (cafe::CountAsked).
 #include "../cafe_base.h"
 #include <atomic>
 #include "coreinit_Atomic.h"
@@ -17,6 +17,7 @@ namespace coreinit
 	{
 		uint32be _newValue = newValue;
 		uint32be previousValue = mem->exchange(_newValue);
+		if (previousValue != _newValue) cafe::CountAsked();
 		return previousValue;
 	}
 
@@ -25,7 +26,9 @@ namespace coreinit
 		// seen in GTA3 homebrew port
 		uint32be _compareValue = compareValue;
 		uint32be _swapValue = swapValue;
-		return mem->compare_exchange_strong(_compareValue, _swapValue);
+		const bool r = mem->compare_exchange_strong(_compareValue, _swapValue);
+		if (r && compareValue != swapValue) cafe::CountAsked();
+		return r;
 	}
 
 	bool OSCompareAndSwapAtomicEx(std::atomic<uint32be>* mem, uint32 compareValue, uint32 swapValue, uint32be* previousValue)
@@ -34,6 +37,7 @@ namespace coreinit
 		uint32be _compareValue = compareValue;
 		uint32be _swapValue = swapValue;
 		bool r = mem->compare_exchange_strong(_compareValue, _swapValue);
+		if (r && compareValue != swapValue) cafe::CountAsked();
 		*previousValue = _compareValue;
 		return r;
 	}
@@ -49,6 +53,7 @@ namespace coreinit
 			if (mem->compare_exchange_strong(knownValue, newValue))
 				break;
 		}
+		if (adder) cafe::CountAsked();
 		return knownValue;
 	}
 
@@ -58,6 +63,7 @@ namespace coreinit
 	{
 		uint64be _newValue = newValue;
 		uint64be previousValue = mem->exchange(_newValue);
+		if (previousValue != _newValue) cafe::CountAsked();
 		return previousValue;
 	}
 
@@ -81,6 +87,7 @@ namespace coreinit
 			if (mem->compare_exchange_strong(knownValue, newValue))
 				break;
 		}
+		if (adder) cafe::CountAsked();
 		return knownValue;
 	}
 
@@ -94,6 +101,7 @@ namespace coreinit
 			if (mem->compare_exchange_strong(knownValue, newValue))
 				break;
 		}
+		if ((knownValue & val) != knownValue) cafe::CountAsked();
 		return knownValue;
 	}
 
@@ -107,6 +115,7 @@ namespace coreinit
 			if (mem->compare_exchange_strong(knownValue, newValue))
 				break;
 		}
+		if ((knownValue | val) != knownValue) cafe::CountAsked();
 		return knownValue;
 	}
 
@@ -114,7 +123,9 @@ namespace coreinit
 	{
 		uint64be _compareValue = compareValue;
 		uint64be _swapValue = swapValue;
-		return mem->compare_exchange_strong(_compareValue, _swapValue);
+		const bool r = mem->compare_exchange_strong(_compareValue, _swapValue);
+		if (r && compareValue != swapValue) cafe::CountAsked();
+		return r;
 	}
 
 	bool OSCompareAndSwapAtomicEx64(std::atomic<uint64be>* mem, uint64 compareValue, uint64 swapValue, uint64be* previousValue)
@@ -122,6 +133,7 @@ namespace coreinit
 		uint64be _compareValue = compareValue;
 		uint64be _swapValue = swapValue;
 		bool r = mem->compare_exchange_strong(_compareValue, _swapValue);
+		if (r && compareValue != swapValue) cafe::CountAsked();
 		*previousValue = _compareValue;
 		return r;
 	}

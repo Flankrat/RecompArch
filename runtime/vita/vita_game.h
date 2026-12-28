@@ -5,7 +5,8 @@
 #include <cstddef>
 #include <cstdint>
 
-struct VitaSegment { uint32_t address, size; const char* file; bool writable; };    // file: in memory/, may be shorter than size
+// file: in memory/, may be shorter than size. In a game's own library (vita_library.h) its bytes are there instead: `stored` of them at `bytes`
+struct VitaSegment { uint32_t address, size; const char* file; bool writable; const uint8_t* bytes = nullptr; uint32_t stored = 0; };
 struct VitaImport { uint32_t number, nid; const char* library; const char* name; }; // name: "" if nobody has one for it
 struct VitaGame
 {

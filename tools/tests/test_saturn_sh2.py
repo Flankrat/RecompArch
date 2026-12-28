@@ -211,6 +211,17 @@ class KitTest(unittest.TestCase):
         library.saturn_code.restype = ctypes.POINTER(SatLibrary)
         self.assertEqual(library.saturn_code().contents.count, 0)
 
+    def test_the_hub_builds_saturn_programs_only(self):
+        # (its own entry, tools/library_cores/core_saturn.py)
+        mock.patch.dict(build_rom_code.CORES, build_rom_code.library_cores()).start()
+        for n, rom in enumerate((b'', b'\x00', bytes(3 << 20), b'\xFF' * 64, random_sh2.program(3)[:4096], b'\x7fELF', b'\x7fELF\1\1' + bytes(60)), 10):
+            if n == 14:
+                self.assertNotEqual(rom[:4], b'\x7fELF')
+            code, out, _, status = self.build(rom, n)
+            self.assertEqual(code, 1, n)
+            self.assertRegex(status, r"^failed this (isn't a Saturn program|ELF file isn't for the Saturn)")
+            self.assertFalse(os.path.exists(out))
+
     def test_another_consoles_file_is_said(self):
         code, _, _, status = self.build(b'\x7fELF\1\1' + bytes(60), 4)
         self.assertEqual(code, 1)

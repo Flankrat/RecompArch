@@ -26,6 +26,7 @@ from snes import library  # noqa: E402
 def family_game():
     r = machine.begin()
     r.put(0xAF, 0x00, 0x00, 0x70, 0x1A, 0x8F, 0x00, 0x00, 0x70)         # LDA 70:0000, INC A, STA 70:0000
+    r.put(0xAD, 0x00, 0x1E, 0x1A, 0x8D, 0x00, 0x1E, 0x8F, 0x06, 0x00, 0x70)    # LDA 1E00, INC A, STA 1E00, STA 70:0006: counts resets
     machine.upload(r, "send", 0xA000, machine.tone())
     r.put("=blank", 0xAD, 0x12, 0x42, 0x30, "~blank")                   # LDA 4212, BMI: not between two pictures
     r.set(0x2100, 0x0F), r.set(0x212C, 0), r.set(0x4200, 0x81)          # picture on, nothing but its colour; interrupt, pads
@@ -51,10 +52,16 @@ def main():
     a = ap.parse_args()
     game, busy = family_game()
     text = [machine.numbers("family_game", game), "static const int family_game_busy = %d;\n" % busy,
-            machine.numbers("lost_game", machine.picture([bytes([0x5F, 0xC5, 0xFF])])), machine.numbers("chip_game", machine.superfx())]
+            machine.numbers("lost_game", machine.picture([bytes([0x5F, 0xC5, 0xFF])])), machine.numbers("chip_game", machine.superfx()), machine.numbers("held_game", machine.fxrom(keep=True))]
     a.out.write_text("\n".join(text), encoding="utf-8", newline="\n")
     files, found = library.library(game, "library", str(a.folder))
     assert [Path(f).name for f in files] == ["library_004.c", "library_007.c", "library_index.c"], files   # (cmake/snes_family.cmake names them)
+    # two more libraries, in folders of their own: the same game in a file with a copier's 512 bytes in front, and the program that
+    # runs on where a Super FX has taken the cartridge
+    for folder, data, pieces in (("copied", bytes(512) + game, 2), ("held", machine.fxrom(keep=True), 3)):
+        (a.folder / folder).mkdir(exist_ok=True)
+        more, _ = library.library(data, "library", str(a.folder / folder))
+        assert len(more) == pieces + 1, more
     print("SNES family test: " + found)
 
 

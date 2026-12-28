@@ -4,6 +4,12 @@
 // backups, pause, reset and stop, the list of missed code, files that aren't games.
 // Usage: recomparch_gb_family_test [--play <rom.gb> [--library <file>] [--pictures N] [--shot <file.ppm>]]
 //   --play: runs one game file as fast as it goes and says what it did (for looking at a program)
+#ifdef _WIN32
+#include <io.h>   // (before SameBoy's stand-in for stdio.h, which declares access() anew)
+#include <cstdio>
+#undef fseek      // (it makes this a macro, which std::fseek can't be)
+#endif
+#include "platform/save_file.h"
 #include "gameboy/gb_console.h"
 #include "gameboy/gb_family.h"
 #include "retro/retro_family.h"
@@ -231,9 +237,12 @@ void Fast(bool on)
 #endif
 }
 // a save write that fails on purpose at one step ("close", "rename", or "rename+back": the last rename and putting the old save
-// back; "" for none): retro_family.cpp WriteFile()
-void Fault(const char* step)
+// back; "" for none): platform/save_file.h, and retro_family.cpp WriteFile() for a save without a backup
+void Fault(const char* step, bool backup = false)
 {
+    g_saveFileFailClose = backup && !std::strcmp(step, "close") ? +[](const fs::path&) { return true; } : nullptr;
+    // ("rename+back": nor does a later try get there, which finds no save under its name and so nothing to move aside)
+    g_saveFileFailRename = (backup && !std::strcmp(step, "rename")) || !std::strcmp(step, "rename+back") ? +[](const fs::path&, const fs::path& to) { return to.extension() == ".sav"; } : nullptr;
 #ifdef _WIN32
     _putenv_s("RECOMP_RETRO_SAVE_FAULT", step);
 #else
@@ -453,10 +462,17 @@ void Family()
             const std::vector<uint8_t> before = Read(often);
             int files = 0;
             for (const auto& e : fs::directory_iterator(often.parent_path())) files++, (void)e;
-            Fault(step);
+            Fault(step, backup);
             s_hub.log.clear();
             play();
             Fault("");
+            // (the rename that fails means that another program has the save open: then the new one stays beside it, for the next start)
+            int blocked = 0;
+            std::vector<fs::path> beside_now;
+            for (const auto& e : fs::directory_iterator(often.parent_path())) beside_now.push_back(e.path());
+            for (const fs::path& p : beside_now)
+                if (Utf8(p.filename()).find(".unsaved-") != std::string::npos) blocked += Read(p)[0] == before[0] + 2, fs::remove(p);
+            Check(blocked == (backup && !std::strcmp(step, "rename")), "a save that another program blocks is kept beside the old one");
             int now = 0;
             for (const auto& e : fs::directory_iterator(often.parent_path())) now++, (void)e;
             Check(Read(often) == before && news() == 0 && now == files,
@@ -498,6 +514,12 @@ void Family()
         play();
         Check(Read(often)[0] == before[0] + 2 && s_hub.log.find("was cut off") != std::string::npos && news() == 0 && olds().empty(),
               "the next start puts the old save back and goes on from it");
+        int aside = 0;
+        std::vector<fs::path> all;
+        for (const auto& e : fs::directory_iterator(often.parent_path())) all.push_back(e.path());
+        for (const fs::path& p : all)
+            if (Utf8(p.filename()).find(".not-used-") != std::string::npos) aside += Read(p)[0] == before[0] + 2, fs::remove(p);
+        Check(aside == 1, "and what couldn't be written stays under another name");
     }
     // a cut-off pair whose name is older than an old save kept on purpose (the clock was put back between them): the pair still
     // counts, the kept one stays as it is
@@ -562,7 +584,7 @@ void Family()
     Session busy;
     Check(busy.Open(s_hub.game / "game"), "a game that writes its save all the time opens");
     busy.Start();
-    WaitPictures(320);
+    WaitPictures(1240);   // (20 seconds of its time)
     f->pause(busy.game, 1);
     Check(Read(s_hub.game / "saves" / "Busy.sav").size() >= 0x2000, "its save is written although it never gets quiet");
     busy.Stop();

@@ -13,13 +13,18 @@
 #include "../test_harness/test_harness.h"
 
 #include "cafe/cafe_base.h"
+#include "cafe/cafe_pad.h"
+#include "cafe/coreinit/coreinit_Atomic.h"
 #include "cafe/coreinit/coreinit_Alarm.h"
 #include "cafe/coreinit/coreinit_MessageQueue.h"
+#include "cafe/coreinit/coreinit_OSScreen.h"
+#include "cafe/cafe_screen.h"
 #include "cafe/coreinit/coreinit_Spinlock.h"
 #include "cafe/coreinit/coreinit_Thread.h"
 #include "cafe/coreinit/coreinit_Time.h"
 #include "kernel/core_pace.h"
 
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -79,7 +84,7 @@ static OSThread_t* MakeThread(uint32 cores, int priority, PPCFunc function, uint
 // n instructions of computing with nothing in them
 #define WORK(n)                                                               \
     do {                                                                      \
-        for (sint32 left_ = (sint32)(n); left_ > 0; left_ -= 50) ESPRESSO_SPEND(50); \
+        for (sint32 left_ = (sint32)(n); left_ > 0; left_ -= 50) { ctx.ctr = (uint32)left_; ESPRESSO_SPEND(50); } \
     } while (0)
 
 static cafe::SchedulerSettings s_settings;
@@ -274,6 +279,23 @@ GUEST(LowWorker)
     st32n(base, kShared + 16, (uint32)(cafe::Cycles() - before));
     st32n(base, kShared, 1);
 }
+// One that only waits, in a loop of its own, comes by with the same registers each time: it costs the PC much less than its guest
+// time would. Those that work have to get theirs as ever: one that counts, and one that does the same again and again but asks
+// something of the system each round.
+static uint64 s_looks, s_rounds;
+GUEST(OnlyWaits) { while (!ld32n(base, kShared + 36)) { s_looks++; ESPRESSO_SPEND(10); } }
+GUEST(SameAgain)
+{
+    const uint64 before = cafe::Cycles();
+    for (s_rounds = 0; s_rounds < 2000; s_rounds++)
+    {
+        WORK(5000);
+        if (ctx.r[3]) coreinit::OSAddAtomic((std::atomic<uint32be>*)(base + kShared + 44), 1);
+        else OSSignalSemaphore(s_semaphore);
+    }
+    st32n(base, kShared + 40, (uint32)(cafe::Cycles() - before));
+    st32n(base, kShared + 36, 1);
+}
 // Two of the same priority on one core: both get about half, and a lower one gets nothing till they end
 GUEST(Sharer)
 {
@@ -288,6 +310,12 @@ GUEST(Sharer)
 GUEST(Below) { st32n(base, kShared + 28, ld32n(base, kShared + 20) + ld32n(base, kShared + 24)); }
 static void Starvation()
 {
+    // the setting: only "auto" looks at the game and the PC
+    constexpr uint64 kUsual = 0x0005000010112300, kSlower = 0x0005000010133800;
+    CHECK(cafe::CoresAtTheSameTime("auto", kUsual, 8) && cafe::CoresAtTheSameTime("auto", 0, 28));
+    CHECK(!cafe::CoresAtTheSameTime("auto", kUsual, 6) && !cafe::CoresAtTheSameTime("auto", kSlower, 28));
+    CHECK(cafe::CoresAtTheSameTime("side", kSlower, 1) && !cafe::CoresAtTheSameTime("turns", kUsual, 28) && !cafe::CoresAtTheSameTime("", kUsual, 28));
+
     Begin();
     MakeThread(1, 0, HighSpinner, 0);
     MakeThread(4, 0, HighSpinner, 1);
@@ -296,6 +324,21 @@ static void Starvation()
     CHECK_EQ(Word(1) + Word(2), 2u);
     CHECK(Word(4) >= kJob && Word(4) < kJob + kJob / 100);
     End();
+
+    for (const uint32 atomic : { 0u, 1u })
+    {
+        Begin();
+        s_looks = 0;
+        OSInitSemaphore(s_semaphore = Make<OSSemaphore>(), 0);
+        MakeThread(1, 16, OnlyWaits);
+        MakeThread(2, 16, SameAgain, atomic);
+        Run();
+        CHECK_EQ(s_rounds, (uint64)2000);
+        CHECK(Word(10) >= 2000 * 5000 && Word(10) < 2000 * 5000 / 100 * 103);
+        CHECK(s_looks < Word(10) / 10 * 7 / 10);
+        CHECK_EQ(Word(11), atomic * 2000);
+        End();
+    }
 
     Begin();
     MakeThread(2, 20, Below);
@@ -343,12 +386,16 @@ static void CloseTogether()
 
 // ---- the starter's race: a thread starts a helper on another core and only then, a few hundred
 // instructions on, writes what the helper needs. On the console the helper always comes too late to
-// see it missing (GitHub issue 41's shape).
+// see it missing (GitHub issue 41's shape). The helper has to be asleep for that: one that is awake and finds
+// the semaphore signalled goes on at once, on the console too. So it starts the starter itself: that begins
+// a wakeDelay later at the earliest, when the helper waits.
 static OSThread_t* s_helper;
+static OSThread_t* s_starter;
 static uint32 s_tooEarly;
 static uint64 s_starts;
 GUEST(Helper)
 {
+    OSResumeThread(s_starter);
     for (;;)
     {
         OSWaitSemaphore(s_semaphore);
@@ -377,12 +424,67 @@ static void StartersRace()
     s_starts = 0;
     OSInitSemaphore(s_semaphore = Make<OSSemaphore>(), 0);
     OSInitEvent(s_answer = Make<OSEvent>(), OSEvent::EVENT_STATE::STATE_NOT_SIGNALED, OSEvent::EVENT_MODE::MODE_AUTO);
+    s_starter = MakeThread(2, 16, Starter, 0, false);
     s_helper = MakeThread(4, 10, Helper);
-    MakeThread(2, 16, Starter);
     MakeThread(1, 16, Heater);          // (the third core is busy too: it must not matter)
     Run();
     CHECK_EQ(s_starts, (uint64)3000);
     CHECK_EQ(s_tooEarly, 0u);
+    End();
+}
+
+// ---- no overtaking: a boss wakes a first helper, does something else, and wakes a second one on another
+// core, which uses what the first one writes at its very beginning. 5000 cycles lie between them; a PC that
+// wakes the second one's host thread sooner must not turn them round.
+static OSSemaphore* s_two[2];
+static OSThread_t* s_after[2];          // whom each of the two starts, when it is about to wait itself
+static uint32 s_overtaken;
+GUEST(FirstHelper)
+{
+    OSResumeThread(s_after[0]);
+    for (;;)
+    {
+        OSWaitSemaphore(s_two[0]);
+        st32n(base, kShared + 4, ld32n(base, kShared));
+        OSSignalEvent(s_ask);
+    }
+}
+GUEST(SecondHelper)
+{
+    OSResumeThread(s_after[1]);
+    for (;;)
+    {
+        OSWaitSemaphore(s_two[1]);
+        if (ld32n(base, kShared + 4) != ld32n(base, kShared)) s_overtaken++;
+        s_starts++;
+        OSSignalEvent(s_answer);
+    }
+}
+GUEST(HelpersBoss)
+{
+    for (uint32 round = 1; round <= 1000; round++)
+    {
+        st32n(base, kShared, round);
+        OSSignalSemaphore(s_two[0]);
+        WORK(5000);
+        OSSignalSemaphore(s_two[1]);
+        OSWaitEvent(s_ask);
+        OSWaitEvent(s_answer);
+    }
+}
+static void NoOvertaking()
+{
+    Begin();
+    s_overtaken = 0;
+    s_starts = 0;
+    for (OSSemaphore*& semaphore : s_two) OSInitSemaphore(semaphore = Make<OSSemaphore>(), 0);
+    for (OSEvent** event : { &s_ask, &s_answer }) OSInitEvent(*event = Make<OSEvent>(), OSEvent::EVENT_STATE::STATE_NOT_SIGNALED, OSEvent::EVENT_MODE::MODE_AUTO);
+    s_after[1] = MakeThread(1, 16, HelpersBoss, 0, false);
+    s_after[0] = MakeThread(4, 16, SecondHelper, 0, false);
+    MakeThread(2, 16, FirstHelper);
+    Run();
+    CHECK_EQ(s_starts, (uint64)1000);
+    CHECK_EQ(s_overtaken, 0u);
     End();
 }
 
@@ -549,6 +651,41 @@ static void Time()
     End();
 }
 
+// ---- a screen shows sixty pictures a second, however often a program flips, and always the last one
+static constexpr uint32 kFlips = 500, kLastColour = 0x12345600;
+GUEST(Hurried)
+{
+    (void)ctx;
+    uint8* buffers = Make<uint8>(OSScreenGetBufferSizeEx(OSSCREEN_TV));
+    OSScreenSetBufferEx(OSSCREEN_TV, Address(buffers));
+    OSScreenEnableEx(OSSCREEN_TV, 1);
+    const uint64 before = OSGetTime();
+    for (uint32 i = 0; i < kFlips; i++)
+    {
+        OSScreenFlipBuffersEx(OSSCREEN_TV);
+        OSSleepTicks(Espresso::TIMER_CLOCK / 1000);
+    }
+    st32n(base, kShared, (uint32)((OSGetTime() - before) * 1000 / Espresso::TIMER_CLOCK));
+    OSScreenClearBufferEx(OSSCREEN_TV, kLastColour);
+    OSScreenFlipBuffersEx(OSSCREEN_TV);
+    OSSleepTicks(Espresso::TIMER_CLOCK / 50);
+}
+static void ScreenPace()
+{
+    Begin();
+    cafe::ForgetPictures();
+    InitializeOSScreen();
+    MakeThread(2, 16, Hurried);
+    Run();
+    const uint32 most = Word(0) * 60 / 1000 + 3;                  // (Word(0): milliseconds; the first, the last, and one begun)
+    cafe::Picture picture;
+    CHECK(cafe::TakePicture(cafe::Screen::Television, picture));
+    CHECK(Word(0) >= kFlips * 97 / 100);
+    CHECK(picture.number <= most && picture.number + 6 >= most);
+    CHECK(picture.pixels[0] == 0x12 && picture.pixels[1] == 0x34 && picture.pixels[2] == 0x56);
+    End();
+}
+
 // ---- many threads that wander over all cores, all the time (a fiber goes on on other host threads)
 GUEST(Wanderer)
 {
@@ -690,6 +827,12 @@ static void Pace()
     CHECK(pace.MayGoOn(0));              // to 100 after core 1's start, which has not happened yet
     pace.Spend(0, 1);
     CHECK(!pace.MayGoOn(0) && pace.MayStart(1));
+    pace.StartAt(2, 39);
+    CHECK(!pace.MayStart(1) && pace.MayStart(2));        // core 2, idle as well, comes first
+    pace.Begin(2, 39);
+    CHECK(!pace.MayStart(1));
+    pace.Spend(2, 1);
+    CHECK(pace.MayStart(1));
     pace.Reset(pace.Get());
     pace.StartAt(1, 40);
     pace.StartAt(2, 40);
@@ -721,6 +864,48 @@ static void Pace()
 }
 
 // Side by side the dangerous moments are a few instructions long and seldom hit; this makes them longer.
+// A press that is over before the game looks is still told, once; one that is held stays
+static void ShortPresses()
+{
+    cafe::ForgetPad();
+    cafe::PadState pressed, touched;
+    pressed.buttons = cafe::kPadMinus;
+    pressed.leftX = 0.5f;
+    touched.buttons = cafe::kPadA;
+    touched.touched = true;
+    touched.touchX = 0.25f;
+    touched.touchY = 0.75f;
+    cafe::SetPad(pressed);
+    cafe::SetPad({});
+    cafe::PadState seen = cafe::TakePad();
+    CHECK(seen.buttons == cafe::kPadMinus && !seen.touched && seen.leftX == 0);      // (a stick is where it is now)
+    CHECK(cafe::TakePad().buttons == 0);
+    cafe::SetPad(touched);
+    cafe::SetPad({});
+    seen = cafe::TakePad();
+    CHECK(seen.buttons == cafe::kPadA && seen.touched && seen.touchX == 0.25f && seen.touchY == 0.75f);
+    seen = cafe::TakePad();
+    CHECK(seen.buttons == 0 && !seen.touched);
+    cafe::SetPad(pressed);
+    CHECK(cafe::TakePad().buttons == cafe::kPadMinus && cafe::TakePad().buttons == cafe::kPadMinus);
+    cafe::SetPad({});
+    CHECK(cafe::TakePad().buttons == 0);
+    // (held over several of the PC's looks, one of them after the game's: once let go, it is not told again)
+    for (const cafe::PadState& held : { pressed, touched })
+    {
+        cafe::SetPad(held);
+        CHECK(cafe::TakePad().buttons == held.buttons);
+        cafe::SetPad(held);
+        cafe::SetPad({});
+        seen = cafe::TakePad();
+        CHECK(seen.buttons == 0 && !seen.touched);
+    }
+    cafe::SetPad(pressed);
+    cafe::ForgetPad();
+    cafe::SetPad({});
+    CHECK(cafe::TakePad().buttons == 0);
+}
+
 static void PauseNow()
 {
     thread_local uint32 random = (uint32)std::hash<std::thread::id>()(std::this_thread::get_id()) | 1;
@@ -757,10 +942,12 @@ int main(int argc, char** argv)
     }
     static constexpr struct { const char* name; void (*run)(); } kScenarios[] = {
         { "lost-updates", LostUpdates }, { "lost-wake-ups", LostWakeUps }, { "starvation", Starvation },
-        { "close-together", CloseTogether }, { "starters-race", StartersRace }, { "who-runs", WhoRuns }, { "time", Time }, { "wander", Wander },
+        { "close-together", CloseTogether }, { "starters-race", StartersRace }, { "no-overtaking", NoOvertaking }, { "who-runs", WhoRuns }, { "time", Time }, { "wander", Wander },
         { "same-every-time", SameEveryTime }, { "real-time", RealTime }, { "exports", Exports },
+        { "screen-pace", ScreenPace },
     };
     Pace();
+    ShortPresses();
     for (int loaded = !quiet; loaded <= (int)busy; loaded++)
     {
         std::atomic<bool> stop{false};

@@ -3,6 +3,7 @@
 #include "dreamcast/dc_code.h"
 
 #include "dreamcast/dc_machine.h"
+#include "platform/library_check.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -19,6 +20,8 @@
 const DcGame* DcCode_Load(const std::filesystem::path& file, std::string& why)
 {
     constexpr const char* NAME = "recomp_dc_game";
+    // (Linux' loader takes a library cut short without a word: library_check.h)
+    if (const std::string problem = LibraryFile_Problem(file); !problem.empty()) return why = "it is damaged (" + problem + "); build it again", nullptr;
 #ifdef _WIN32
     const HMODULE library = LoadLibraryW(file.c_str());
     if (!library) return why = "Windows error " + std::to_string(GetLastError()), nullptr;

@@ -2,6 +2,7 @@
 // A console family from a library (family_library.h).
 #include "family/family_library.h"
 #include "family/family_core.h"
+#include "platform/library_check.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -23,6 +24,9 @@ FamilyLibrary FamilyLibrary_Load(const fs::path& file, const fs::path& coreDir, 
     const auto failed = [](FamilyLibraryProblem p, std::string why) { return FamilyLibrary{ nullptr, p, std::move(why), {} }; };
     std::error_code ec;
     if (!fs::is_regular_file(file, ec)) return failed(FamilyLibraryProblem::Missing, file.string() + " is not there");
+    // (Linux' loader takes a library cut short without a word: library_check.h)
+    if (const std::string problem = LibraryFile_Problem(file); !problem.empty())
+        return failed(FamilyLibraryProblem::Unusable, file.string() + " is damaged (" + problem + ")");
 #ifdef _WIN32
     (void)global;
     // Where Windows looks for the DLLs it needs: its own folder first (LOAD_WITH_ALTERED_SEARCH_PATH),

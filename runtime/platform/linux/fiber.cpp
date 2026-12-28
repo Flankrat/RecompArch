@@ -34,6 +34,8 @@ struct Fiber
 }  // namespace
 // The fiber that is running on this thread (null until Fiber_FromThread is called).
 static thread_local Fiber* t_runningFiber = nullptr;
+// The thread itself as a fiber: it lives exactly as long as the thread
+static thread_local Fiber t_threadFiber;
 
 // recomp_fiber_switch(void** saveSp, void* newSp) and the trampoline recomp_fiber_start.
 //
@@ -271,7 +273,7 @@ void FiberEntry(Fiber* f)
 void* Fiber_FromThread()
 {
     // The thread itself becomes a fiber without a stack of its own; repeat calls reuse it.
-    if (!t_runningFiber) t_runningFiber = new Fiber();
+    if (!t_runningFiber) t_runningFiber = &t_threadFiber;
     return t_runningFiber;
 }
 
@@ -346,8 +348,8 @@ void Fiber_Switch(void* target)
 void Fiber_Delete(void* fiber)
 {
     Fiber* f = (Fiber*)fiber;
-    if (!f) return;
-    // A thread's own fiber has no mapping; a created one gives its stack back.
-    if (f->stack) munmap(f->stack, f->stackBytes);
+    // A thread's own fiber has no mapping and goes with its thread; a created one gives its stack back.
+    if (!f || !f->stack) return;
+    munmap(f->stack, f->stackBytes);
     delete f;
 }

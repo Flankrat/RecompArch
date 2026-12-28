@@ -6,8 +6,11 @@
 #include "../../cores/x360/host/x360_settings.h"
 #include "../../cores/xbox/host/xbox_settings.h"
 #include "gameboy/gb_settings.h"
+#include "gameboy/gba_settings.h"
 #include "retro_mesen/nes_settings.h"
+#include "retro_mesen/snes_settings.h"
 #include "retro_sega/md_settings.h"
+#include "retro_vb/vb_settings.h"
 #include "ps1/ps1_family_settings.h"
 #include "nds/nds_settings.h"
 #include "install/library_consoles.h"
@@ -26,8 +29,11 @@ const FamilySettingsTable kTables[] = {
     { "x360", "x360", "Xbox 360", kRaX360Settings, RA_X360_SETTING_COUNT },
     { "xbox", "xbox", "Xbox", kRaXboxSettings, RA_XBOX_SETTING_COUNT },
     { "gb", "gb", "Game Boy", kRaGbSettings, RA_GB_SETTING_COUNT },
+    { RA_GBA_FAMILY, "gba", "Game Boy Advance", kRaGbaSettings, RA_GBA_SETTING_COUNT },
     { "nes", "nes", "NES", kRaNesSettings, RA_NES_SETTING_COUNT },
+    { "snes", "snes", "SNES", kRaSnesSettings, RA_SNES_SETTING_COUNT },
     { "md", "md", "Genesis", kRaMdSettings, RA_MD_SETTING_COUNT },
+    { "vb", "vb", "Virtual Boy", kRaVbSettings, RA_VB_SETTING_COUNT },
     { "ps1", "ps1", "PlayStation", kRaPs1Settings, RA_PS1_SETTING_COUNT },
     { "nds", "nds", "Nintendo DS", kNdsSettings, (uint32_t)(sizeof(kNdsSettings) / sizeof(kNdsSettings[0])) },
 };

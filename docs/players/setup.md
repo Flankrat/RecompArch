@@ -16,8 +16,23 @@ finding any of those.
 | Xbox | An ISO, or an extracted disc folder (pick its `default.xbe`) | None |
 | Xbox 360 | An ISO, or an extracted disc folder (pick its `default.xex`) | The Xbox 360 executable key, only if the game's program is encrypted |
 | Game Boy, Game Boy Color | A ROM file (GB, GBC) | None |
+| Game Boy Advance | A ROM file (GBA) | None |
 | Genesis | A ROM file (MD, GEN, BIN) | None |
 | NES | A ROM file (NES) | None |
+| SNES | A ROM file (SFC, SMC) | None |
+| Virtual Boy | A ROM file (VB) | None |
+| WonderSwan, WonderSwan Color | A ROM file (WS, WSC) | None |
+| TurboGrafx-16 / PC Engine, SuperGrafx | A card's ROM file (PCE), or a CD's image (CUE with its BIN files, CHD, ISO) | CD games: your own System Card file |
+| Nintendo DS | A ROM file (NDS) that isn't encrypted | None |
+| PlayStation | A disc image (CUE with its BIN files, CHD, ISO), or a program file (PSEXE, PS-EXE) | A PlayStation BIOS file: most bought games need it. Homebrew needs none |
+| Dreamcast | A homebrew disc (GDI with its track files, CDI, CHD, CUE with its BIN files, ISO), or a homebrew program (ELF). Don't expect bought games to run yet | None |
+| Sega Saturn | A disc image (CUE with its BIN files, CHD, ISO), or a homebrew program (ELF) | None |
+| PlayStation 2 | A homebrew program (ELF), or a disc image (ISO, CUE with its BIN file, CHD) | None |
+| PlayStation 3 | A homebrew program (ELF); or a game's `EBOOT.BIN` in its folder, or a disc's ISO. Don't expect bought games to run yet | The PlayStation 3 key file, only if the game is encrypted. A download also needs its licence file, an encrypted ISO its disc key |
+| PSP | A homebrew program that is one file (EBOOT.PBP, PRX, ELF). Discs and games from the PlayStation Store can't be installed | None. The PSP key file, only if the program is encrypted |
+| Wii U | A homebrew program (RPX); a decrypted game's RPX in its `code` folder; or a disc image (WUD, WUX), or `title.tmd` in a game's folder. Don't expect bought games to run yet | The Wii U key file, only if the game is encrypted. A disc image also needs its disc key |
+| Nintendo 3DS | A homebrew program (3DSX); or a game file (CXI, 3DS, CCI, CIA). Don't expect bought games to run yet | The 3DS key file, only if the game is encrypted |
+| PlayStation Vita | A homebrew program (VPK); or `eboot.bin` in a game's folder. Don't expect bought games to run yet | The Vita key file and the game's own licence file, only if the game is encrypted |
 
 You only add a key file once per console. RecompArch checks it, keeps a copy, and uses it while it
 installs a game. After that, building and playing the game don't need the key at all.
@@ -48,16 +63,24 @@ If you'd rather copy the file in by hand, these are the names it looks for:
 |---|---|
 | Wii common key | `wii_common.key` |
 | Xbox 360 executable key | `xbox360_executable.key` |
+| PlayStation 3 key file | `ps3.key` |
+| Wii U key file | `wiiu.key` |
+| 3DS key file | `3ds.key` |
+| PSP key file | `psp.key` |
+| Vita key file | `vita.key` |
 
-Each is either the 16-byte key file or a text file with the 32 hex digits. Using the window is
+The first two are either the 16-byte key file or a text file with the 32 hex digits. The others are text files with
+several values, a line `name = hex digits` for each; if a game needs a value yours doesn't have, RecompArch names it. Using the window is
 easier, because it tells you straight away if the file is wrong.
 
 Because your key ends up in the RecompArch folder, don't share that folder with anyone.
 
 On Android there's no first-start window for keys yet. The app asks for the key when you install a
-game that needs it, with the same two choices: pick the file or type the digits. A console's page
-in the app's settings shows its key as **In place** or **Not given**; tap it to add or replace the key.
-The app's menu also has **Wii common key** and **Xbox 360 executable key**, which is quicker.
+game that needs it, with the same two choices: pick the file or type the digits. To add one yourself, open
+the menu, **Settings**, then **Key files** under **Program**. Each key has a row that says **Has key file** or
+**Missing key file**; tap it to add or replace the key. A console's page in the app's settings has the same row.
+The **Xbox 360 executable key** is listed too, but you don't need that one there: the Xbox 360 isn't in the
+Android app yet.
 
 ## Console by console
 
@@ -94,14 +117,114 @@ When it installs the game, RecompArch stores the program already decrypted, so b
 never need the key. A game that an older version of RecompArch installed may ask for the key one
 time, to store its program that way. More in the [Xbox 360 guide](consoles/xbox-360.md).
 
-### Game Boy, Game Boy Color, NES and Genesis
+### Game Boy, NES, Genesis and other cartridge consoles
 
 Just the ROM file. No BIOS, no key.
 
-NES cartridges came with many different boards inside, and RecompArch knows the common ones and a good
+That goes for the **Game Boy Advance** too: RecompArch brings its own stand-in for the BIOS. (The GBA BIOS
+file under [GameCube](#gamecube) is only for the Integrated GBA in a GameCube controller port.) Link cable
+play, the e-Reader, and the tilt and light sensors a few cartridges have don't work yet.
+
+**NES** cartridges came with many different boards inside, and RecompArch knows the common ones and a good
 number of rare ones. A game on a board it doesn't know installs, but says so when you press **Play**
 and doesn't start. Famicom Disk System games, light gun games and arcade (VS. System) versions don't
 work yet.
+
+Many **SNES** cartridges have an extra chip inside. RecompArch has the Super FX and the SA-1 so far. A game
+with another one (DSP, S-DD1 and so on) isn't installed, and the hub says why. The mouse, the Super Scope and
+adapters for more than two players don't work yet.
+
+**Virtual Boy** games show the left eye's picture in red at first. Settings has a grey picture, both eyes side by
+side, and one for red and cyan glasses. A Visual Basic file has the same ending; RecompArch leaves those out.
+
+### Nintendo DS
+
+The ROM file, as long as it isn't encrypted. No key, and no system files either: RecompArch brings free
+replacements for the console's own. The game plays right after you install it: there is nothing to build.
+
+The mouse is the finger: hold its left button down on the lower screen to touch it. A game that needs a
+Nintendo DSi, or a file that looks encrypted, is turned down with a message when you install it. The microphone
+hears silence, there is no wireless play, and cartridges with extra hardware inside (a motion sensor or
+Bluetooth, for example) don't work yet.
+
+### PlayStation
+
+**Homebrew works. Of bought games only one has been tried so far**, for a few minutes, and it can be played; others
+may not start, or may stop on the way. RecompArch takes disc images (`.cue` with its `.bin` files, `.chd`, `.iso`) and programs that come as one `.psexe` or `.ps-exe` file.
+Homebrew needs no BIOS: RecompArch has its own version of the console's system. The memory card is kept in the game's `saves/`
+folder. For a second one, turn on **Memory card in slot 2** in the PlayStation's settings; both cards are then in one
+save file. More in the [PlayStation guide](consoles/playstation.md).
+
+**BIOS file.** Not strictly required, but most bought games don't start without a PlayStation BIOS file (one file of exactly
+512 KB). When you press **Play** on a disc and there is none yet, RecompArch asks for it: **Choose BIOS file...** checks and
+keeps it and then starts the game, **Play without it** tries anyway, and **Don't ask again for this game** turns the
+question off for that game. You can also add it in the **Key files...** window or on the PlayStation's page in Settings. One
+for each region can be added. If the file isn't taken, the message says why: usually it doesn't have the right size.
+RecompArch keeps its copy in the `keys` folder. **Use my BIOS file** in the PlayStation's settings, or in one game's,
+turns it off (**Never**). Homebrew never uses it. This is new and still experimental.
+
+For a game of several discs, put them beside each other with the number in brackets in their names: `Game (Disc 1).cue`,
+`Game (Disc 2).cue`. They are installed together. Changing the disc while a game runs isn't possible yet.
+A homebrew disc without the PlayStation's licence text starts, but can't read more files from the disc, just as in a real console.
+
+### Dreamcast
+
+Homebrew: a disc image (`.gdi`, `.cdi`, `.chd`, `.cue` or `.iso`), or a program file that ends in `.elf`. No BIOS file, no
+key. A `.gdi` or `.cue` is only a list: its track files have to be beside it. A program that is a plain `.bin` can't be
+installed, because nothing in it says what it is.
+
+Your own discs can be installed too, but don't expect them to run yet. More in the [Dreamcast guide](consoles/dreamcast.md).
+
+### PlayStation 3
+
+Homebrew: a readable program file that ends in `.elf`. No firmware, no key.
+
+Your own games can be installed too, but don't expect them to run yet. Pick the `EBOOT.BIN` in the game's
+`USRDIR` folder, or the disc's ISO. If it is encrypted, RecompArch asks for your PlayStation 3 key file once. A
+download also needs its own licence file (`.rap`, or `.rif` with `act.dat`), and an encrypted ISO its own disc key
+(`.dkey`): RecompArch looks for them with the game, otherwise it asks, and it keeps neither. The installed copy is
+decrypted, so nothing is asked again. Packages (`.pkg`) can't be installed. More in the
+[PlayStation 3 guide](consoles/playstation-3.md).
+
+### Wii U
+
+Homebrew, as one `.rpx` file. Bundles (`.wuhb`) and archives (`.wua`) can't be installed yet.
+
+Your own games can be installed too, but don't expect them to run yet. If the game is already decrypted (a folder with
+`code`, `content` and `meta`), pick the `.rpx` file in `code`: the whole folder is installed, and no key is needed.
+Otherwise pick the disc image (`.wud`, `.wux`), or `title.tmd` in the folder of a downloaded game. RecompArch asks for your
+Wii U key file once. A disc image also needs
+its own disc key: RecompArch looks beside the image (the image's name with `.key`, or `game.key`, `disc.key` or
+`keys.txt`), otherwise it asks, and it doesn't keep it. If the disc holds several games, you choose one. The installed copy is decrypted, so nothing is asked again.
+
+With two monitors the GamePad's screen gets a window of its own on the other one (a right click there makes it full screen); with one, it is shown beside the television's. A click on the GamePad's screen touches it. **Screens** in the Wii U's settings, or in one game's, has other ways: in a corner, one above the other, side by side, or only one of them.
+
+Films are played by your system's own decoder. Windows and Android have one (an N edition of Windows needs the Media Feature Pack); on Linux [install FFmpeg](../linux.md#playing). Without it, films stay black and the game goes on.
+
+### Nintendo 3DS
+
+Homebrew: one `.3dsx` file. No system files, no key.
+
+Your own games can be installed too, but don't expect them to run yet: `.3ds`, `.cci`, `.cxi` or `.cia`. If one is
+encrypted, RecompArch asks for your 3DS key file once. The installed copy is decrypted, so nothing is asked again. More in
+the [Nintendo 3DS guide](consoles/nintendo-3ds.md).
+
+### PSP
+
+Homebrew that is one file: an `EBOOT.PBP`, `.prx` or `.elf`. Nothing from a console is needed, and no key.
+
+If a program is encrypted, RecompArch asks for your PSP key file once; the installed copy is decrypted. Disc games
+(`.iso`, `.cso`) and games from the PlayStation Store can't be installed. More in the [PSP guide](consoles/psp.md).
+
+### PlayStation Vita
+
+Homebrew: one `.vpk` file. No system files, no key.
+
+Your own games can be installed too, but don't expect them to run yet. Pick the `.vpk`, or `eboot.bin` in the game's folder.
+If the game is encrypted, RecompArch asks for your Vita key file once. The game also needs its own licence file (`work.bin`
+or `.rif`): RecompArch looks for it with the game, otherwise it asks, and it doesn't keep it. The installed copy is
+decrypted, so nothing is asked again. Encrypted games over 64 MB and packages (`.pkg`) can't be installed yet. More in the
+[PlayStation Vita guide](consoles/ps-vita.md).
 
 ## The red and green rows in Settings
 
@@ -130,6 +253,10 @@ To make it green:
 
 The row is checked again every second, so if you copy a file into the `keys` folder by hand, it
 turns green on its own.
+
+Wii games in your game folders are listed before you have the key too, with **Needs your Wii key file**.
+Once you add it, RecompArch looks through the folders again by itself. After copying the file in by
+hand, press **Refresh**.
 
 If you don't see any key rows at all, your version is one built without key support (for example a
 store version). It plays games that aren't encrypted and turns down encrypted ones with a short

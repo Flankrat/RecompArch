@@ -299,6 +299,7 @@ void Family(const fs::path& root)
     s.Stop();
     const Bytes after = Read(save);
     Check(after.size() == 0x2000 && after[0] == 1 && after[0x1234] == 0x5A, "reset starts the program again and keeps the cartridge's memory");
+    Check(kept.size() == 0x2000 && after.size() == 0x2000 && after[6] == (uint8_t)(kept[6] + 1), "and the console's own memory");
     const Bytes list = Read(s_hub.game / kRetroMissedFile);
     Check(Has(std::string(list.begin(), list.end()), "w65816 rom 8800 2\n"), "code that wasn't compiled is noted with its register widths: the interrupt's");
     Check(Has(s_hub.notices, "Playing without its compiled code: the game's code isn't built."), "the player hears that there is no compiled code");
@@ -308,6 +309,21 @@ void Family(const fs::path& root)
     WaitPictures(20);
     again.Stop();
     Check(First(save) == 2, "the save is loaded");
+    const Bytes on = Read(save);
+    Check(on.size() == 0x2000 && on[6] == kept[6], "switched on again the console's own memory is new");
+
+    // a save file much longer than the cartridge's memory: what fits is loaded, and it is written back at its right length
+    s_hub.game = root / "Long";
+    const fs::path lengthy = s_hub.game / "saves" / "Long.sav";
+    Write(s_hub.game / "game" / kRetroGameFile, Game());
+    Write(lengthy, Bytes(0x1000000, 0x33));
+    Session longer;
+    Check(longer.Open(s_hub.game / "game"), "opens with a save file of 16 MB");
+    longer.Start();
+    WaitPictures(20);
+    longer.Stop();
+    const Bytes fits = Read(lengthy);
+    Check(fits.size() == 0x2000 && fits[0] == 0x34 && fits[0x1FFF] == 0x33, "loads the 8 KB that fit and writes 8 KB");
 
     // no battery: nothing is kept
     Bytes plain = Game();
@@ -375,6 +391,23 @@ void Library(const fs::path& root)
     double part = 0;
     Check(std::sscanf(quick.status.c_str(), "compiled %lf", &part) == 1 && part > 99, "nearly all instructions were compiled ones");
     Check(plain.status == "compiled 0.0 %", "without a library none");
+    // The same game behind a copier's 512 bytes: a library is made from the whole file and must be known by the whole file
+    Bytes copied(512, 0);
+    const Bytes game = Game();
+    copied.insert(copied.end(), game.begin(), game.end());
+    const Result behind = Fast(root, copied, SNES_TEST_LIBRARY_COPIED, 400);
+    part = 0;
+    Check(behind.sum == plain.sum && behind.save == plain.save && behind.notices.empty(), "a file with a copier's header and its own library: the same");
+    Check(std::sscanf(behind.status.c_str(), "compiled %lf", &part) == 1 && part > 99, "nearly all of it compiled too");
+    // A program that starts the Super FX and runs on in the cartridge, which the chip has now: compiled code has to stop there at once
+    // (its code_changed), because the 65816 reads other bytes than the program's. 70:0200 tells which ones ran: B3, or A2 for the program's
+    const Bytes held(held_game, held_game + sizeof held_game);
+    for (const char* library : { "", SNES_TEST_LIBRARY_HELD })
+    {
+        const Result r = Fast(root, held, library, 60);
+        Check(r.save.size() == 0x8000 && r.save[0x200] == 0xB3, *library ? "and compiled code gives way to the chip" : "the chip takes the cartridge");
+        Check(!*library || (r.notices.empty() && r.status != "compiled 0.0 %"), "with its library in use");
+    }
     Bytes other = Game();
     other[0x1F00] ^= 1; // (no code lies there)
     const Result foreign = Fast(root, other, SNES_TEST_LIBRARY, 30);
