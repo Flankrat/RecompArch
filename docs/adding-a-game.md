@@ -955,7 +955,8 @@ library; xboxrecomp's switches are all opt-in, and a value already in the enviro
   device at all), the Xbox programs open no XAudio2 / waveOut device.
 - `RECOMP_TEST_WINDOW=1` (Windows, test runs on a PC somebody is using) opens the hub's window,
   and a game's own, on the second monitor and never gives it the keyboard focus; with one
-  monitor it opens beside the desktop.
+  monitor it opens beside the desktop. If it is activated all the same (its taskbar button, Alt+Tab,
+  another program), it hands the focus back and the log says so.
 - `RECOMP_TEST_CRASH=<kind>:<seconds>` (Windows) makes the game's own thread crash that long after the
   start, to see that a crash report comes of it: `fault` (a bad write), `overflow` (the stack runs
   out) or `frame` (a big stack frame nothing probed, then a bad write); any console

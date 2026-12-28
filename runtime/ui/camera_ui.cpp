@@ -123,7 +123,7 @@ void CameraUI_Preview(const std::string& device, bool mirrored, bool busy)
         s_preview = std::make_unique<motion::CameraPlayer>(o);
         s_preview->SharePreview(true);
         s_previewFor = key;
-        LOG_INFO("camera: the settings preview is open ({})", device.empty() ? "the first camera" : device);
+        LOG_INFO("camera: the settings preview is open ({})", device.empty() ? "the first camera" : "the chosen one");
     }
     using State = motion::CameraPlayer::State;
     if (s_preview->GetState() == State::failed)

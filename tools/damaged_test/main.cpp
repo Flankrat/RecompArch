@@ -19,6 +19,7 @@
 #include "ios/disc.h"
 #include "mods/code_mods.h"
 #include "mods/mods.h"
+#include "n3ds/n3ds_console.h"
 #include "platform/platform.h"
 #include "platform/save_file.h"
 #include "platform/utf8_path.h"
@@ -34,6 +35,12 @@
 #include <thread>
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <csignal>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern char** environ;
 #endif
 
 namespace fs = std::filesystem;
@@ -101,6 +108,21 @@ static void TestXbox()
     Put(iso, fan);
     CHECK(!XboxDisc_Extract(iso, s_root / "xout3", progress, error, canceled) && error.find("damaged") != std::string::npos);
     CHECK(time.Now() < 60);
+
+    // one large directory without a file in it, named again and again: not read each time
+    Bytes same = XboxImage(40);
+    const uint32_t large = 4u << 20;
+    std::vector<Entry> names;
+    for (int i = 0; i < 20; i++) names.push_back({ "d" + std::to_string(i), 40, large, true });
+    PutDirectory(same, 33, names);
+    same.resize(same.size() + large, 0xFF);
+    Put(iso, same);
+    error.clear();
+    CHECK(!XboxDisc_Extract(iso, s_root / "xout6", progress, error, canceled) && error.find("damaged") != std::string::npos);
+    names.resize(2);   // (large ones alone are no fault)
+    PutDirectory(same, 33, names);
+    Put(iso, same);
+    CHECK(XboxDisc_Extract(iso, s_root / "xout7", progress, error, canceled));
 
     // many big files over the same data: more than a disc holds
     Bytes much = XboxImage(40);
@@ -206,12 +228,45 @@ static void TestNames()
 }
 
 // ---- the hub's game folders (ui/library.cpp), with an old encoding's letter in the names
+#ifdef _WIN32
+uint32_t Platform_ProcessId() { return GetCurrentProcessId(); }
+bool Platform_ProcessAlive(uint32_t pid)
+{
+    const HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, pid);
+    const bool alive = h && WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
+    if (h) CloseHandle(h);
+    return alive;
+}
+#else
+uint32_t Platform_ProcessId() { return (uint32_t)getpid(); }
+bool Platform_ProcessAlive(uint32_t pid) { return kill((pid_t)pid, 0) == 0; }
+#endif
+static fs::path NoteOf(uint32_t pid) { return Platform_UserDir() / ("library_reading." + std::to_string(pid) + ".txt"); }
+static int Notes()
+{
+    int n = 0;
+    for (const auto& e : fs::directory_iterator(Platform_UserDir())) n += PathShown(e.path().filename()).rfind("library_reading.", 0) == 0;
+    return n;
+}
+// A second hub (this program again, see AnotherHub): what it does when its search reads s_childFile
+static fs::path s_childFile;
+static std::string s_childDoes;
+static void InChild(const fs::path& file)
+{
+    if (file != s_childFile) return;
+    if (s_childDoes == "dies") _exit(3);
+    if (s_childDoes != "hangs") return;
+    WriteHostFile(Platform_UserDir() / "at", "there");
+    for (int i = 0; i < 600; i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));   // (until it is killed)
+    _exit(4);
+}
 static int s_opened = 0;   // how many images the scan opened
 static std::atomic<bool> s_long{ false }, s_reading{ false };   // a file of gigabytes: read until it is canceled
 static bool s_haveKey = false;   // whether the made-up "WII" files can be read
 std::string Install_GameId(const fs::path& image)
 {
     s_opened++;
+    InChild(image);
     const std::string s = ReadHostFile(image);
     if (s.rfind("NOGAME", 0) == 0 || (s.rfind("WII", 0) == 0 && !s_haveKey)) return "";
     return s.rfind("WII", 0) == 0 ? "RZZE01" : s.substr(0, 6);
@@ -232,8 +287,171 @@ std::string Install_GameId(const fs::path& image, std::atomic<uint64_t>*, const 
     return {};
 }
 std::string Install_GameTitle(const fs::path&) { return "T"; }
-bool LockedGame_Is(const fs::path&) { return false; }
-fs::path CrashReport_Write(const char*, const std::string&, void*) { return {}; }
+static fs::path s_odd;                      // a file only this reader is asked about: how often, and whether the hub had noted its name before
+static int s_oddAsked = 0, s_oddNoted = 0;
+bool LockedGame_Is(const fs::path& file)
+{
+    InChild(file);
+    if (file.extension() == ".locked") return true;   // (a game that is asked about at every search)
+    if (s_odd.empty() || file != s_odd) return false;
+    s_oddAsked++;
+    std::string noted = ReadHostFile(NoteOf(Platform_ProcessId()));
+    noted.resize(std::min(noted.size(), noted.find('\n')));
+    std::error_code ec;
+    s_oddNoted += !noted.empty() && fs::equivalent(PathFromUtf8(noted), file, ec);
+    return false;
+}
+static int s_reports = 0;   // crash reports the search made
+fs::path CrashReport_Write(const char*, const std::string&, void*) { s_reports++; return {}; }
+
+// Another hub on the same folder of settings: this program again, which searches the game folders once
+class AnotherHub
+{
+public:
+    AnotherHub(const char* does, const fs::path& file)
+    {
+        fs::remove(Platform_UserDir() / "at");
+#ifdef _WIN32
+        wchar_t self[MAX_PATH];
+        GetModuleFileNameW(nullptr, self, MAX_PATH);
+        std::wstring line = L"\"" + std::wstring(self) + L"\" --search " + fs::path(does).wstring() + L" \"" + s_root.wstring() + L"\" \"" + file.wstring() + L"\"";
+        STARTUPINFOW si{ sizeof si };
+        started_ = CreateProcessW(self, line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi_);
+#else
+        const std::string self = fs::read_symlink("/proc/self/exe").string(), root = s_root.string(), name = file.string();
+        const char* args[] = { self.c_str(), "--search", does, root.c_str(), name.c_str(), nullptr };
+        started_ = posix_spawn(&pid_, self.c_str(), nullptr, nullptr, (char**)args, environ) == 0;
+#endif
+    }
+    // It is in the middle of that file now
+    bool There() const
+    {
+        for (int i = 0; started_ && i < 3000; i++, std::this_thread::sleep_for(std::chrono::milliseconds(10)))
+            if (fs::exists(Platform_UserDir() / "at")) return true;
+        return false;
+    }
+    // Waits for its end, or ends it: its exit code (-1: killed)
+    int End(bool kill = false)
+    {
+        if (!started_) return -2;
+#ifdef _WIN32
+        if (kill) TerminateProcess(pi_.hProcess, 99);
+        DWORD code = 0;
+        WaitForSingleObject(pi_.hProcess, 60000);
+        GetExitCodeProcess(pi_.hProcess, &code);
+        CloseHandle(pi_.hThread), CloseHandle(pi_.hProcess);
+        return kill ? -1 : (int)code;
+#else
+        if (kill) ::kill(pid_, SIGKILL);
+        int status = 0;
+        waitpid(pid_, &status, 0);
+        return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+#endif
+    }
+private:
+    bool started_ = false;
+#ifdef _WIN32
+    PROCESS_INFORMATION pi_{};
+#else
+    pid_t pid_ = 0;
+#endif
+};
+static int SearchAsAnotherHub(const char* does, const fs::path& root, const fs::path& file)
+{
+    s_root = root, s_childDoes = does, s_childFile = file;
+    Library_StartScan();
+    while (Library_Scanning()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    Library_Stop();
+    return 0;
+}
+
+// The hub ends in the middle of a search. Killed, without power or beside a second hub: no file is blamed and none is
+// hidden. A file that really ends the program each time is skipped, at the latest at the third start.
+static void TestEndedSearch()
+{
+    const fs::path dir = s_root / "ended", game = dir / "1" / "a.iso", known = dir / "1" / "b.locked", other = dir / "2" / "c.txt";
+    const fs::path cache = Platform_UserDir() / "library_cache.txt";
+    fs::remove(cache);
+    WriteHostFile(game, "GZZE01 made up");
+    WriteHostFile(known, "GZZE02 made up");
+    WriteHostFile(other, "no game");
+    Library_SetFolders({ dir / "1", dir / "2" }, true);   // (two: `other` is always the last)
+    s_reports = 0;
+    auto scan = [] {
+        Library_StartScan();
+        while (Library_Scanning()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        std::vector<LibraryImage> found;
+        Library_Poll(found);
+        return found.size();
+    };
+    auto fine = [&](size_t games) { return scan() == games && Library_Crashed().empty() && s_reports == 0; };
+    CHECK(fine(2) && Notes() == 0);
+
+    // killed: in a game it opens, in one it knows already and in a file that is none, each again and again
+    for (int again = 0; again < 3; again++)
+        for (const fs::path& at : { game, known, other })
+        {
+            if (at == game) WriteHostFile(game, "GZZE01 made up" + std::string(again + 1, '!'));   // (changed: it is opened)
+            AnotherHub hub("hangs", at);
+            CHECK(hub.There() && Notes() == 1);
+            CHECK(hub.End(true) == -1 && Notes() == 1);
+            CHECK(fine(2) && Notes() == 0);
+        }
+    // killed in one file, then in another when that one was read, then in the first again, and no search came to its end
+    for (const fs::path& at : { known, other, known })
+    {
+        AnotherHub hub("hangs", at);
+        CHECK(hub.There() && hub.End(true) == -1);
+    }
+    CHECK(fine(2));
+
+    // a second hub beside one that is still searching: neither blames the other's file, nor takes its note away
+    {
+        AnotherHub hub("hangs", other);
+        CHECK(hub.There());
+        CHECK(fine(2) && fine(2) && fine(2) && Notes() == 1);
+        CHECK(ReadHostFile(cache).find("!once") == std::string::npos);
+        // (nor does it count as the second time)
+        WriteHostFile(cache, ReadHostFile(cache) + PathShown(other) + "\t" + std::to_string(fs::file_size(other)) + "\t" +
+                                 std::to_string((int64_t)fs::last_write_time(other).time_since_epoch().count()) + "\t\t!once\n");
+        CHECK(fine(2) && Notes() == 1);
+        CHECK(hub.End(true) == -1 && fine(2) && Notes() == 0);
+    }
+
+    // no power: the notes of two hubs in the same file, one that never reached the disk, and one of a file that isn't there
+    AnotherHub gone("nothing", other);
+    CHECK(gone.End() == 0 && Notes() == 0);
+    for (int again = 0; again < 2; again++)
+    {
+        WriteHostFile(Platform_UserDir() / "library_reading.txt", PathShown(other) + "\n");   // (also an older version's)
+        WriteHostFile(NoteOf(Platform_ProcessId()), PathShown(other) + "\n");
+        WriteHostFile(NoteOf(4000000001u), std::string(200, '\0'));
+        WriteHostFile(NoteOf(4000000002u), PathShown(dir / "gone.iso") + "\n");
+        CHECK(Notes() == 4 && fine(2) && Notes() == 0);
+    }
+
+    // the program really ends in a file: the third start skips it, and only it, and says so once. A kill elsewhere in between changes nothing
+    for (const fs::path& bad : { other, game })
+    {
+        s_reports = 0;
+        const size_t before = Library_Crashed().size();
+        if (bad == game) WriteHostFile(game, "GZZE01 changed again");
+        CHECK(AnotherHub("dies", bad).End() == 3);
+        WriteHostFile(NoteOf(4000000001u), PathShown(known) + "\n");
+        CHECK(AnotherHub("dies", bad).End() == 3);
+        CHECK(AnotherHub("dies", bad).End() == 0);   // (the third: it isn't asked for)
+        CHECK(scan() == (bad == game ? 1u : 2u) && s_reports == 0);
+        const std::vector<fs::path> crashed = Library_Crashed();
+        CHECK(crashed.size() == before + 1 && std::count(crashed.begin(), crashed.end(), bad) == 1);
+    }
+    // changed: looked at again, with both chances
+    WriteHostFile(game, "GZZE01 mended now");
+    CHECK(AnotherHub("dies", game).End() == 3 && scan() == 2 && Library_Crashed() == std::vector<fs::path>{ other } && s_reports == 0);
+    Library_SetFolders({}, false);
+    Library_Stop();
+    fs::remove(cache);
+    fs::remove_all(dir);
+}
 static void TestLibrary()
 {
     auto scan = [] {
@@ -278,17 +496,45 @@ static void TestLibrary()
     while (!s_reading) std::this_thread::sleep_for(std::chrono::milliseconds(5));
     const auto asked = std::chrono::steady_clock::now();
     Library_Stop();
-    CHECK(std::chrono::steady_clock::now() - asked < std::chrono::seconds(5) && !fs::exists(Platform_UserDir() / "library_reading.txt"));
+    CHECK(std::chrono::steady_clock::now() - asked < std::chrono::seconds(5) && Notes() == 0);
     s_long = false;
     CHECK(scan().size() == 1 && s_opened == 1);
-    // an image that ended the program while it was read stays closed
+    // an image that ended the program twice while it was read stays closed
     std::string reading = PathShown(image);
 #ifdef _WIN32
     std::replace(reading.begin(), reading.end(), '\\', '/');   // (noted while the list had "/")
 #endif
-    WriteHostFile(Platform_UserDir() / "library_reading.txt", reading + "\n");
-    CHECK(scan().empty() && s_opened == 0 && Library_Crashed() == std::vector<fs::path>{ image });
+    const fs::path note = Platform_UserDir() / "library_reading.txt";   // (as an older version left it)
+    for (const char* mark : { "", "!once" })   // (the second time before the search has read it)
+    {
+        std::string line = PathShown(image) + "\t" + std::to_string(fs::file_size(image)) + "\t" +
+                           std::to_string((int64_t)fs::last_write_time(image).time_since_epoch().count()) + "\t\t" + mark + "\n";
+        WriteHostFile(Platform_UserDir() / "library_cache.txt", line);
+        WriteHostFile(note, reading + "\n");
+        s_reports = 0;
+        if (!*mark) CHECK(scan().size() == 1 && s_opened == 1 && Library_Crashed().empty() && s_reports == 0);
+    }
+    CHECK(scan().empty() && s_opened == 0 && s_reports == 1 && Library_Crashed() == std::vector<fs::path>{ image });
     CHECK(scan().empty() && s_opened == 0);
+
+    // the same for a file that ended it while the hub only asked whether it is a game: its name was noted by then, and it isn't asked again
+    s_odd = dir / "z.odd";
+    WriteHostFile(s_odd, "made up");
+    CHECK(scan().empty() && s_oddAsked == 1 && s_oddNoted == 1 && Notes() == 0);
+    WriteHostFile(Platform_UserDir() / "library_cache.txt", ReadHostFile(Platform_UserDir() / "library_cache.txt") + PathShown(s_odd) + "\t" + std::to_string(fs::file_size(s_odd)) +
+                  "\t" + std::to_string((int64_t)fs::last_write_time(s_odd).time_since_epoch().count()) + "\t\t!once\n");
+    WriteHostFile(note, PathShown(s_odd) + "\n");
+    for (int again = 0; again < 2; again++)
+    {
+        CHECK(scan().empty() && s_oddAsked == 1);
+        std::vector<fs::path> ended = Library_Crashed();
+        std::sort(ended.begin(), ended.end());
+        CHECK(ended.size() == 2 && ended[1] == s_odd);
+    }
+    WriteHostFile(s_odd, "made up, another one now");   // (changed: looked at again)
+    CHECK(scan().empty() && s_oddAsked == 2 && Library_Crashed() == std::vector<fs::path>{ image });
+    fs::remove(s_odd);
+    s_odd.clear();
 
     // a Wii disc without its key file: found, and said to need it. Nothing of that is remembered, so once the
     // key is there the unchanged file is an ordinary game, and only then known without opening it
@@ -385,6 +631,23 @@ static void TestLibrary()
     Library_SetFolders({}, false);
     CHECK(Library_Folders().empty() && !Library_Subfolders());
     Library_Stop();
+}
+
+// ---- the hub's look at a game file that is larger than what is held of it (n3ds/n3ds_console.h)
+static void TestLargeGame()
+{
+    Bytes first(kRomWhole);
+    std::string title;
+    memcpy(&first[0], "3DSX\x2C", 5);
+    const auto icon = [&](uint32_t at) { memcpy(&first[0x20], &at, 4); };
+    icon((uint32_t)kRomWhole + 0x1000);   // its icon lies behind that
+    CHECK(IsN3ds(first.data(), kRomWhole + 0x100000, title) && title.empty());
+    icon((uint32_t)kRomWhole - 0x210);    // ... or goes on behind it
+    memcpy(&first[kRomWhole - 0x210], "SMDH", 4);
+    CHECK(IsN3ds(first.data(), kRomWhole + 0x100000, title) && title.empty());
+    icon(0x1000);
+    memcpy(&first[0x1000], "SMDH", 4), memcpy(&first[0x1208], "O\0w\0n", 5);
+    CHECK(IsN3ds(first.data(), kRomWhole + 0x100000, title) && title == "Own");
 }
 
 // ---- Wii banners (ui/game_art.cpp)
@@ -616,12 +879,19 @@ static void TestDisc()
     CHECK(!open(5000));
 }
 
-int main()
+#ifdef _WIN32
+int wmain(int count, wchar_t** values)
+#else
+int main(int count, char** values)
+#endif
 {
+    if (count == 5 && fs::path(values[1]) == "--search") return SearchAsAnotherHub(fs::path(values[2]).string().c_str(), values[3], values[4]);
     s_root = FreshTestRoot("recomparch_damaged_test_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     TestXbox();
     TestNames();
     TestLibrary();
+    TestEndedSearch();
+    TestLargeGame();
     TestBanner();
     TestSaves();
     TestGraphicsMods();

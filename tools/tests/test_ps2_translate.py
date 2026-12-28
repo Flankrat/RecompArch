@@ -368,6 +368,13 @@ class TranslateTest(unittest.TestCase):
             insn = isa.decode(VALUE[op], r5900.R5900, BASE)
             text = " ".join(r5900.emit(insn, Ctx()))
             self.assertTrue(text.startswith("MIPS_CYCLES(s, -3); ") and text.endswith(" MIPS_CYCLES(s, 3);"), f"{op}: {text}")
+        # The two that can trap (vector unit 0 may not be there for them) do so at their own time too, and leave the compiled
+        # code when the system changed where the program goes on: before the cycles are charged again.
+        self.assertEqual(sorted(r.name for r in rows if r.mem and r.traps), ["lqc2", "sqc2"])
+        for op in ("lqc2", "sqc2"):
+            insn = isa.decode(VALUE[op], r5900.R5900, BASE)
+            text = " ".join(r5900.emit(insn, Ctx()))
+            self.assertRegex(text, r"s->pc = next; MIPS_CYCLES\(s, -3\); .*if \(s->pc != next \|\| s->limit == 0\) return; MIPS_CYCLES\(s, 3\); }$")
 
     def test_compiled_equals_interpreted(self):
         for seed in range(1, 1 + int(os.environ.get("RECOMP_PS2_SEEDS", 4))):

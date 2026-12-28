@@ -18,6 +18,7 @@
 #include "input/press_mode.h"
 #include "family/family_settings.h"
 #include "install/library_consoles.h"
+#include "../test_harness/half_library.h"
 
 #include <algorithm>
 #include <chrono>
@@ -195,6 +196,25 @@ static void GameStatuses()
     s = GameStatus_Installed(&x360, "12345678", true, true);
     CHECK(s.status == "Update available" && s.compat == "In progress" && s.ready);
     CHECK(GameStatus_Installed(&x360, "12345678", false, true).status == "Not built yet");
+    // half a library isn't "ready to play", though the file is there
+    s = GameStatus_Installed(&gc, "GAAE01", true, false, true);
+    CHECK(s.status == "Rebuild needed" && !s.ready);
+    s = GameStatus_Installed(&x360, "12345678", true, true, true);
+    CHECK(s.status == "Rebuild needed" && !s.ready);
+#ifndef __APPLE__   // (library_check.h leaves its libraries to the system)
+    {
+        std::random_device random;
+        const fs::path lib = fs::temp_directory_path() / ("recomparch_config_test_" + std::to_string(random()) + ".lib");
+        CHECK(!GameStatus_LibraryDamaged(lib));   // (not there)
+        fs::copy_file(ThisProgram(), lib);   // (a program is of the same format)
+        fs::resize_file(lib, fs::file_size(lib) / 2);
+        CHECK(GameStatus_LibraryDamaged(lib) && GameStatus_LibraryDamaged(lib));
+        fs::copy_file(ThisProgram(), lib, fs::copy_options::overwrite_existing);   // (built again: looked at again)
+        CHECK(!GameStatus_LibraryDamaged(lib));
+        std::error_code ec;
+        fs::remove(lib, ec);
+    }
+#endif
     CHECK(GameStatus_Installed(&bk, "RENE8P", false, false).compat == "Playable" && GameStatus_NotInstalled(&bk, "RENE8P").compat == "Playable");
     s = GameStatus_Installed(nullptr, "GAAE01", true, false);
     CHECK(s.status == "Unknown release" && s.compat.empty() && !s.ready);
@@ -1938,6 +1958,16 @@ static void ReadLater(const fs::path& tmp)
     CHECK(!Config_ReadInUse(seen) && seen.volume == 77);
     fs::remove(gi);
     CHECK(Config_ReadInUse(seen) && seen.volume == 30);   // (gone: no settings of its own)
+    // (rev-hubr's case from the review of #168) the same old full copy, but this time every file below it could be
+    // read, a console's file among them: then it keeps only what differs, so "volume = <default>" goes and later
+    // changes of the global volume reach this game. (Config_UseLayered's consoleRead: without it, a console file that
+    // was read counted as one that couldn't be, and the copy kept all its lines.)
+    put(ini, "[System]\nsettings_version = 4\n");
+    put(ci, "[Video]\nanisotropy = 4\n");
+    put(gi, Config_Text(Config{}));   // an old full copy, no marker
+    Config_Switch(ini);
+    Config_UseLayered(ini, gi, ci);   // the console's file is there and read
+    CHECK(text(gi).starts_with(marker) && !has(gi, "\nvolume = "));
     Config_Switch(ini);
 }
 

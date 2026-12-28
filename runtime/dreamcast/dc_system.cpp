@@ -7,7 +7,7 @@
 #include "dreamcast/dc_machine.h"
 
 // Registers by the last 13 bits of their address (005F6000 and 005F8000 on)
-constexpr uint32_t SB_CH2_TO = 0x800, SB_CH2_SIZE = 0x804, SB_CH2_GO = 0x808, SB_IRQ = 0x900, SB_MASK = 0x910,
+constexpr uint32_t SB_CH2_TO = 0x800, SB_CH2_SIZE = 0x804, SB_CH2_GO = 0x808, SB_VIDEO_WAY = 0x884, SB_IRQ = 0x900, SB_MASK = 0x910,
                    SB_MAPLE_LIST = 0xC04, SB_MAPLE_ON_VBLANK = 0xC10, SB_MAPLE_ON = 0xC14, SB_MAPLE_GO = 0xC18,
                    SB_G2 = 0x1800, SB_PVR_DMA = 0x1C00;
 constexpr uint32_t PVR_RESET = 0x08, PVR_START = 0x14, PVR_VBLANK = 0xCC, PVR_HBLANK = 0xC8, PVR_SPG = 0xD0, PVR_SCAN = 0xD8,
@@ -89,15 +89,19 @@ void DcMachine::Channel2()
     Schedule(DC_EV_CH2, now() + n / 4 + 64);        // about 800 MB a second
 }
 
-// ---- into the graphics chip: 10000000 lists, 10800000 film pictures, 11000000 textures
+// ---- into the graphics chip: 10000000 lists, 10800000 film pictures, 11000000 and 13000000 video memory. Which of its two
+// layouts these mean, the program says in two registers (005F6884 for the first, 005F6888 for the second): 0 across both chips, as
+// textures lie, 1 one chip after the other, as the picture on the screen lies. (KallistiOS, pvr_dma.c. Rockbot's SDL sends its
+// finished picture to 11000000 like that)
 void DcMachine::Area4(uint32_t a, const uint8_t* data, uint32_t size)
 {
     if (a >> 24 & 1)
     {
+        const bool one_by_one = sb[(SB_VIDEO_WAY + (a >> 25 & 1) * 4) / 4] & 1;
         for (uint32_t i = 0; i < size; i++)
         {
             const uint32_t at = a + i;
-            vram[(a >> 25 & 1) ? DcVram32(at) : at & 0x7FFFFF] = data[i];
+            vram[one_by_one ? DcVram32(at) : at & 0x7FFFFF] = data[i];
         }
         return;
     }
