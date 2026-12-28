@@ -14,6 +14,10 @@ static const RaSetting kRaCafeSettings[] = {
       "graphics", RA_SETTING_CHOICE, "auto",
       "auto=Automatic|windows=Two windows|beside=GamePad beside the television|corner=GamePad in a corner|"
       "stacked=One above the other|side=Side by side|tv=Television only|gamepad=GamePad only", 0, 0, 0 },
+    { "gamepad_sound", "GamePad's sound",
+      "What a game plays through the GamePad's own speakers. Automatic: mixed quietly into the television's sound when it is a sound of its own, "
+      "and left out when it only repeats the television's, as in most games.",
+      "audio", RA_SETTING_CHOICE, "auto", "auto=Automatic|mix=Always mixed in|off=Off", 0, 0, 1 },
     { "cores", "Processor cores",
       "How the console's three cores run. Automatic: at the same time on a PC whose processor runs eight threads or more, "
       "but for the few games that are slower that way; one after the other on a phone. One after the other always goes the same way: try it when a game stops or behaves oddly.",

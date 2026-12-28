@@ -14,6 +14,7 @@
 
 #include "cafe/cafe_base.h"
 #include "cafe/cafe_pad.h"
+#include "cafe/cafe_sound.h"
 #include "cafe/coreinit/coreinit_Atomic.h"
 #include "cafe/coreinit/coreinit_Alarm.h"
 #include "cafe/coreinit/coreinit_MessageQueue.h"
@@ -26,6 +27,7 @@
 
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <format>
@@ -906,6 +908,151 @@ static void ShortPresses()
     CHECK(cafe::TakePad().buttons == 0);
 }
 
+// The GamePad's sound beside the television's (cafe_sound.h), with tones of our own: a copy is left out, a sound of its own is
+// mixed in, whatever the channels, and never a jump, a lost block or one more
+namespace
+{
+struct Tones
+{
+    cafe::SoundMixer mixer;
+    std::vector<std::vector<int16_t>> blocks;      // what went on to the host
+    uint32_t channels = 0;
+    int time = 0;
+    static double Tone(int at, double hertz) { return std::sin(at * hertz * 2 * 3.14159265358979 / 48000); }
+    // plays 3 ms blocks for so many milliseconds; both give left and right of one moment, at full scale 1
+    template <class T, class P> void Play(int ms, T&& television, P&& pad, uint32_t tvChannels = 2, uint32_t padChannels = 2)
+    {
+        const auto block = [&](auto&& sound, uint32_t count) {
+            std::vector<int16_t> b(144 * count);
+            for (int i = 0; i < 144; i++)
+            {
+                const auto [left, right] = sound(time + i);
+                b[i * count] = (int16_t)(left * 32767);
+                if (count > 1) b[i * count + 1] = (int16_t)(right * 32767);
+            }
+            return b;
+        };
+        const auto out = [&](int device, const int16_t* s, uint32_t frames, uint32_t c) {
+            CHECK(device == cafe::kTelevision && frames == 144);
+            blocks.emplace_back(s, s + frames * c);
+            channels = c;
+        };
+        for (int block3 = 0; block3 < ms / 3; block3++, time += 144)
+        {
+            const std::vector<int16_t> t = block(television, tvChannels), p = block(pad, padChannels);
+            mixer.Take(cafe::kTelevision, t.data(), 144, tvChannels, out);
+            mixer.Take(cafe::kGamePad, p.data(), 144, padChannels, out);
+        }
+    }
+    // the loudest difference between what went on in the last ms and this sound
+    template <class S> double Off(int ms, S&& sound) const
+    {
+        double most = 0;
+        const int count = ms / 3;
+        for (int b = 0; b < count; b++)
+            for (int i = 0; i < 144; i++)
+            {
+                const auto [left, right] = sound(time - (count - b) * 144 + i);
+                const std::vector<int16_t>& got = blocks[blocks.size() - count + b];
+                most = std::max(most, std::abs(got[i * channels] / 32767.0 - left));
+                if (channels > 1) most = std::max(most, std::abs(got[i * channels + 1] / 32767.0 - right));
+            }
+        return most;
+    }
+};
+}
+
+static void PadsSound()
+{
+    using Sides = std::pair<double, double>;
+    constexpr double kNear = 0.0002, kLoud = cafe::kPadLoudness;
+    const auto tv = [](int i) { return Sides{ 0.2 * Tones::Tone(i, 440), 0.1 * Tones::Tone(i, 660) }; };
+    const auto copy = [&](int i) { const Sides t = tv(i); return Sides{ 3.4 * t.first, 3.4 * t.second }; };       // (New Super Mario Bros. U's)
+    const auto own = [](int i) { return Sides{ 0.5 * Tones::Tone(i, 300), 0.5 * Tones::Tone(i, 300) }; };
+    const auto nothing = [](int) { return Sides{ 0, 0 }; };
+    const auto with = [](auto a, auto b, double loud) { return [=](int i) { const Sides x = a(i), y = b(i); return Sides{ x.first + loud * y.first, x.second + loud * y.second }; }; };
+
+    CHECK(cafe::PadSoundFrom("off") == cafe::PadSound::Off && cafe::PadSoundFrom("mix") == cafe::PadSound::Mixed);
+    CHECK(cafe::PadSoundFrom("auto") == cafe::PadSound::Automatic && cafe::PadSoundFrom("") == cafe::PadSound::Automatic);
+    {   // a copy, louder: not a sample changes, from the first on; then a sound of its own is heard, silence between keeps that; and back
+        Tones t;
+        t.Play(900, tv, copy);
+        CHECK(t.blocks.size() == 300 && t.Off(900, tv) < kNear && !t.mixer.OwnSound());
+        t.Play(900, tv, own);
+        CHECK(t.mixer.OwnSound() && t.Off(300, with(tv, own, kLoud)) < kNear);
+        t.Play(3000, tv, nothing);
+        CHECK(t.mixer.OwnSound() && t.Off(300, tv) < kNear);
+        t.Play(150, tv, own);
+        CHECK(t.Off(150, with(tv, own, kLoud)) < kNear);           // (its first word isn't cut off)
+        t.Play(1500, tv, copy);
+        CHECK(!t.mixer.OwnSound() && t.Off(300, tv) < kNear);
+        // no block more or less, and no jump where one goes over into another (all tones go through 0 there)
+        CHECK(t.blocks.size() == 300 + 300 + 1000 + 50 + 500);
+        double step = 0;
+        for (size_t b = 1; b < t.blocks.size(); b++) step = std::max(step, std::abs(t.blocks[b][0] - t.blocks[b - 1][286]) / 32767.0);
+        CHECK(step < 0.06);
+    }
+    {   // the pad alone, the television silent
+        Tones t;
+        t.Play(60, nothing, own);
+        CHECK(!t.mixer.OwnSound());                               // (too early to say)
+        t.Play(600, nothing, own);
+        CHECK(t.mixer.OwnSound() && t.Off(300, with(nothing, own, kLoud)) < kNear);
+    }
+    {   // a copy in mono is a copy, also of a sound that comes from one side only
+        Tones t;
+        const auto side = [](int i) { return Sides{ 0.3 * Tones::Tone(i, 440), 0 }; };
+        const auto mono = [](int i) { return Sides{ 0.3 * Tones::Tone(i, 440), 0.3 * Tones::Tone(i, 440) }; };
+        t.Play(900, side, mono);
+        CHECK(!t.mixer.OwnSound() && t.Off(900, side) < kNear);
+        t.Play(900, side, own);
+        CHECK(t.mixer.OwnSound());
+        t.Play(3000, side, mono);
+        CHECK(!t.mixer.OwnSound());
+    }
+    {   // a copy that ends in rounding, too soft to hear, doesn't become a sound of its own
+        Tones t;
+        const auto hum = [](int i) { return Sides{ 20.0 / 32767 * Tones::Tone(i, 300), 20.0 / 32767 * Tones::Tone(i, 300) }; };
+        t.Play(900, tv, copy);
+        t.Play(6000, nothing, hum);
+        CHECK(!t.mixer.OwnSound() && t.Off(6000, nothing) < kNear);
+    }
+    {   // off and always, changed while it plays; and too loud a sum stops at the top instead of turning over
+        Tones t;
+        t.mixer.Set(cafe::PadSound::Off);
+        t.Play(600, tv, own);
+        CHECK(t.Off(600, tv) < kNear);
+        t.mixer.Set(cafe::PadSound::Mixed);
+        t.Play(600, tv, copy);
+        CHECK(t.Off(300, with(tv, copy, kLoud)) < kNear);
+        const auto loud = [](int) { return Sides{ 0.9, -0.9 }; };
+        t.Play(300, loud, loud);
+        CHECK(t.Off(90, [](int) { return Sides{ 1, -1 }; }) < kNear);
+    }
+    {   // the television with six channels or one, the pad with six or one
+        Tones t;
+        t.mixer.Set(cafe::PadSound::Mixed);
+        t.Play(300, tv, own, 6, 1);
+        CHECK(t.channels == 6 && t.Off(90, with(tv, own, kLoud)) < kNear);
+        for (int c = 2; c < 6; c++) CHECK(t.blocks.back()[c] == 0);
+        t.Play(300, tv, own, 1, 6);
+        CHECK(t.channels == 1 && t.Off(90, with(tv, own, kLoud)) < kNear);
+    }
+    {   // without a GamePad's block the television's goes on all the same; a GamePad's alone keeps no time
+        cafe::SoundMixer mixer;
+        std::vector<int> firsts;
+        const auto out = [&](int, const int16_t* s, uint32_t, uint32_t) { firsts.push_back(s[0]); };
+        const int16_t one[2] = { 1, 1 }, two[4] = { 2, 2, 2, 2 }, pad[2] = { 9000, 9000 };
+        mixer.Set(cafe::PadSound::Mixed);
+        mixer.Take(cafe::kGamePad, pad, 1, 2, out);
+        mixer.Take(cafe::kTelevision, one, 1, 2, out);
+        mixer.Take(cafe::kTelevision, two, 2, 2, out);
+        mixer.Take(cafe::kGamePad, pad, 1, 2, out);               // (of another length: not mixed)
+        mixer.Take(cafe::kGamePad, pad, 1, 2, out);
+        CHECK((firsts == std::vector<int>{ 1, 2 }));
+    }
+}
+
 static void PauseNow()
 {
     thread_local uint32 random = (uint32)std::hash<std::thread::id>()(std::this_thread::get_id()) | 1;
@@ -948,6 +1095,7 @@ int main(int argc, char** argv)
     };
     Pace();
     ShortPresses();
+    PadsSound();
     for (int loaded = !quiet; loaded <= (int)busy; loaded++)
     {
         std::atomic<bool> stop{false};
