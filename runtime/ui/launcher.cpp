@@ -438,7 +438,7 @@ void Check(State& st)
         {
             if (st.status == DataStatus::Corrupt) { e.status = "Damaged"; e.ready = false; }
             else if (st.status == DataStatus::OtherVersion) { e.status = "Unsupported version"; e.ready = false; }
-            else if (st.canBuild) { e.status = e.ready && !UiRom() ? "Rebuild needed" : "Not built yet"; e.ready = false; }
+            else if (st.canBuild) { e.status = st.damaged || (e.ready && !UiRom()) || e.status == "Rebuild needed" ? "Rebuild needed" : "Not built yet"; e.ready = false; }
             else if (!st.unplayableReason.empty()) { e.status = "Can't play"; e.ready = false; }
             else if (st.outdated) e.status = "Update available";
             else if (st.status == DataStatus::Ok && Release_Find(Release_InstalledId(st.data)) &&
