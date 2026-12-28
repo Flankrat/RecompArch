@@ -88,6 +88,27 @@ inline int FoldersUp(const std::filesystem::path& file)
     const bool described = std::filesystem::is_regular_file(Within(code, "cos.xml"), e) || std::filesystem::is_regular_file(Within(code, "app.xml"), e);
     return described || std::filesystem::is_directory(Within(code.parent_path(), "content"), e) ? 2 : 0;
 }
+// The program that a game starts with, given one of those in its code folder: the one that cos.xml names; if that isn't there (an update
+// names its own, and the dump has the game's), the largest
+inline std::filesystem::path MainProgram(const std::filesystem::path& file)
+{
+    const auto text = [](const std::filesystem::path& p) { const std::u8string u = p.u8string(); return LowerCase(std::string(u.begin(), u.end())); };
+    std::error_code e;
+    const std::filesystem::path code = std::filesystem::absolute(file, e).lexically_normal().parent_path();
+    std::string named = LowerCase(XmlText(Within(code, "cos.xml"), "argstr"));
+    named.resize(std::min(named.size(), named.find(' ')));       // (its arguments come behind it)
+    std::filesystem::path largest = file;
+    uintmax_t most = 0;
+    for (std::filesystem::directory_iterator it(code, e), end; !e && it != end; it.increment(e))
+    {
+        std::error_code none;
+        if (text(it->path().extension()) != ".rpx" || !it->is_regular_file(none)) continue;
+        if (text(it->path().filename()) == named) return it->path();
+        const uintmax_t size = it->file_size(none);
+        if (!none && (size > most || (size == most && it->path() < largest))) largest = it->path(), most = size;
+    }
+    return largest;
+}
 // Where the parts of a program lie, given what was picked: its folder, its code folder, or a .rpx (alone, or in a code folder)
 struct ProgramFolder
 {

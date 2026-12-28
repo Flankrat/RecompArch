@@ -404,7 +404,8 @@ if(WIN32 OR LINUX)
                               runtime/install/local_games.cpp runtime/install/title_db.cpp runtime/install/xbox_disc.cpp
                               runtime/install/rom_games.cpp runtime/install/rom_sets.cpp runtime/install/library_consoles.cpp
                               runtime/install/wii_key.cpp runtime/install/player_key.cpp runtime/install/key_setup.cpp runtime/install/xex_plain.cpp
-                              runtime/install/player_bios.cpp runtime/install/player_key_named.cpp runtime/install/tested_games.cpp runtime/install/game_file.cpp ${GAME_REGISTRY})
+                              runtime/install/player_bios.cpp runtime/install/player_key_named.cpp runtime/install/tested_games.cpp runtime/install/game_file.cpp
+                              runtime/install/folder_games.cpp ${GAME_REGISTRY})
     # encrypted games of the library consoles, made readable while they are installed (runtime/install/locked_games.h). Each console's
     # module says what a file is in every build; the decryption itself is only in one with RECOMP_PLAYER_KEYS
     target_sources(recomp_installer PRIVATE runtime/install/locked_games.cpp runtime/install/game_licence.cpp runtime/install/ps3_plain.cpp
@@ -601,7 +602,7 @@ if(WIN32 OR LINUX)
 
     # recomparch_rom_test: the small consoles' game files (runtime/install/rom_games.h) from file to
     # installed game, with made-up files
-    add_executable(recomparch_rom_test tools/rom_test/main.cpp tools/rom_test/sets.cpp)
+    add_executable(recomparch_rom_test tools/rom_test/main.cpp tools/rom_test/sets.cpp tools/rom_test/folders.cpp)
     target_link_libraries(recomparch_rom_test PRIVATE recomp_installer)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_rom_test PRIVATE /EHsc /utf-8 /std:c++latest)
@@ -1743,7 +1744,8 @@ if(WIN32 OR LINUX)
                               runtime/mods/patch_apply.cpp runtime/ios/disc.cpp ${RECOMP_PLATFORM_DIR}/sha1.cpp)
     # (library.cpp asks rom_games.cpp whether a file is a small console's game)
     add_executable(recomparch_damaged_test tools/damaged_test/main.cpp runtime/ui/library.cpp
-                                           runtime/install/rom_games.cpp runtime/install/rom_sets.cpp runtime/install/library_consoles.cpp ${RECOMP_READER_SOURCES})
+                                           runtime/install/rom_games.cpp runtime/install/rom_sets.cpp runtime/install/library_consoles.cpp
+                                           runtime/install/folder_games.cpp ${RECOMP_READER_SOURCES})
     target_link_libraries(recomparch_damaged_test PRIVATE recomp_snes_cartridge recomp_disc)
     add_executable(recomparch_fuzz tools/fuzz/fuzz.cpp tools/fuzz/archive.cpp tools/fuzz/disc_image.cpp ${RECOMP_READER_SOURCES}
                                    runtime/gx/hires.cpp runtime/mods/mods.cpp runtime/mods/mod_install.cpp
