@@ -132,7 +132,7 @@ std::unique_ptr<CameraCapture> CameraCapture::Open(uint32_t width, uint32_t heig
         return nullptr;
     }
     const auto giveUp = [&](const char* step) -> std::unique_ptr<CameraCapture> {
-        why = std::string(step) + " (" + node.second + ")";
+        why = std::string(step) + " (" + node.first + ")";
         close(fd);
         return nullptr;
     };
@@ -183,7 +183,7 @@ std::unique_ptr<CameraCapture> CameraCapture::Open(uint32_t width, uint32_t heig
     }
     v4l2_buf_type type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
     if (Ioctl(fd, VIDIOC_STREAMON, &type) == -1) return unmap(), giveUp("stream on");
-    CameraLogf("camera: %s, %ux%u %s\n", node.second.c_str(), fmt.fmt.pix.width, fmt.fmt.pix.height,
+    CameraLogf("camera: %ux%u %s\n", fmt.fmt.pix.width, fmt.fmt.pix.height,   // (without its name: camera_gate.cpp Opened)
                  format == CameraPixels::bgra ? "bgra" : format == CameraPixels::yuy2 ? "yuy2" : "nv12");
     return std::make_unique<V4L2Camera>(fd, std::move(buffers), node.second, format, fmt.fmt.pix.width, fmt.fmt.pix.height,
                                         fmt.fmt.pix.bytesperline);

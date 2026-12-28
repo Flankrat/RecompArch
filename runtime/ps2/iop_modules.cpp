@@ -403,8 +403,9 @@ int64_t Modules::TimerDue(const Timer& t, bool* end) const
         *end = to_end < to_target;
     int64_t n = std::min(to_target, to_end);
     // One that goes round every few cycles is looked at every 128: no handler could follow it on the console either, and its flags stay set.
+    // (One that goes round slowly but is nearly there, or that has its end before its short target, comes when it is due.)
     constexpr int64_t OFTEN = 128;
-    if (const int64_t tick = TimerTick(t); n == to_target && (t.mode & T_BACK) && t.target && n * tick < OFTEN)
+    if (const int64_t tick = TimerTick(t); n == to_target && (t.mode & T_BACK) && t.target && t.target * tick < OFTEN && n * tick < OFTEN)
         n += (OFTEN - n * tick + t.target * tick - 1) / (t.target * tick) * t.target;
     return n == FOREVER ? FOREVER : t.since + n * TimerTick(t);
 }

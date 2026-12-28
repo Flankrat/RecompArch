@@ -9,7 +9,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <sstream>
 #include <string>
+#include <vector>
 
 namespace cafe
 {
@@ -88,13 +90,43 @@ inline int FoldersUp(const std::filesystem::path& file)
     const bool described = std::filesystem::is_regular_file(Within(code, "cos.xml"), e) || std::filesystem::is_regular_file(Within(code, "app.xml"), e);
     return described || std::filesystem::is_directory(Within(code.parent_path(), "content"), e) ? 2 : 0;
 }
+// What the console gives a program when it starts it, after the program's name: the words of code/cos.xml's argstr
+// ("game.rpx --option"). program: the .rpx that starts; a line that names another one isn't its own.
+inline std::vector<std::string> ArgumentsOf(const std::string& line, const std::string& program)
+{
+    std::istringstream words(line);
+    std::string word;
+    if (!(words >> word)) return {};
+    const size_t slash = word.find_last_of('/');
+    if (slash != std::string::npos) word.erase(0, slash + 1);
+    const std::string start = LowerCase(program);
+    if (start.ends_with(".rpx") && LowerCase(word) != start) return {};
+    std::vector<std::string> found;
+    while (words >> word) found.push_back(word);
+    return found;
+}
+// The same for a copy without cos.xml, where the game goes wrong without them; title: meta.xml's. Twilight Princess HD takes
+// itself for a developer's version unless it is told otherwise, and then shows its own load meter over every picture.
+inline std::vector<std::string> ArgumentsWithoutCos(uint64_t title)
+{
+    // (US, Europe, Japan; an update's title differs in the upper half)
+    for (const uint32_t zelda : { 0x1019E500u, 0x1019E600u, 0x1019C800u })
+        if ((uint32_t)title == zelda) return { "--nodevelop" };
+    return {};
+}
 // Where the parts of a program lie, given what was picked: its folder, its code folder, or a .rpx (alone, or in a code folder)
 struct ProgramFolder
 {
     std::filesystem::path code, content, meta;      // empty: it has none
     uint64_t title = 0;                             // app.xml's title_id
     std::string name;                               // meta.xml's English name (one line), or ""
+    std::vector<std::string> arguments;             // for the program, after its name
 };
+inline uint64_t TitleIn(const std::filesystem::path& file)
+{
+    const std::string id = XmlText(file, "title_id");
+    return !id.empty() && id.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos && id.size() <= 16 ? std::stoull(id, nullptr, 16) : 0;
+}
 inline ProgramFolder FindParts(const std::filesystem::path& picked)
 {
     ProgramFolder found;
@@ -111,8 +143,10 @@ inline ProgramFolder FindParts(const std::filesystem::path& picked)
     found.meta = Within(top, "meta");
     if (!found.code.empty())
     {
-        const std::string id = XmlText(Within(found.code, "app.xml"), "title_id");
-        if (!id.empty() && id.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos && id.size() <= 16) found.title = std::stoull(id, nullptr, 16);
+        found.title = TitleIn(Within(found.code, "app.xml"));
+        const std::filesystem::path start = Within(found.code, "cos.xml");
+        if (std::filesystem::is_regular_file(start, e)) found.arguments = ArgumentsOf(XmlText(start, "argstr"), picked.filename().string());
+        else if (!found.meta.empty()) found.arguments = ArgumentsWithoutCos(TitleIn(Within(found.meta, "meta.xml")));
     }
     if (!found.meta.empty()) found.name = XmlText(Within(found.meta, "meta.xml"), "longname_en");
     std::replace_if(found.name.begin(), found.name.end(), [](char c) { return (unsigned char)c < 0x20; }, ' ');

@@ -14,6 +14,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <mutex>
 #include <random>
@@ -110,6 +111,8 @@ void Handle(Server& sv, uint8_t* d, int n)
     memcpy(&version, d + 4, 2);
     memcpy(&len, d + 6, 2);
     if (version > kProtocol || kHeader + len > (size_t)n) return;
+    n = (int)(kHeader + len);   // (what follows the message isn't part of it, nor covered by its CRC)
+    if (n < (int)kHeader + 4) return;
     uint32_t crc = Get32(d + 8);
     Put32(d + 8, 0);
     if (Crc32(d, kHeader + len) != crc) return;
@@ -129,6 +132,10 @@ void Handle(Server& sv, uint8_t* d, int n)
         if (id >= 4) return;
         Slot& s = sv.slot[id];
         if (d[21] != 2) { s.connected = false; return; }
+        // (a number that is none, or endless, would stay in the motion that is added up from these: a pointer
+        // that never moves again. The whole sample is left out)
+        for (int i = 0; i < 6; i++)
+            if (!std::isfinite(GetF(d + 76 + 4 * i))) return;
         DsuPad& p = s.pad;
         p.model = d[22];
         p.battery = d[30];
@@ -141,7 +148,7 @@ void Handle(Server& sv, uint8_t* d, int n)
         p.l2 = d[55];
         for (int i = 0; i < 3; i++) p.accel[i] = GetF(d + 76 + 4 * i);   // x, y, z
         for (int i = 0; i < 3; i++) p.gyro[i] = GetF(d + 88 + 4 * i);    // pitch, yaw, roll
-        if (!s.connected) LOG_INFO("DSU: controller in slot {} of {}:{}", id + 1, sv.host, sv.port);
+        if (!s.connected) LOG_INFO("DSU: controller in slot {} of server {}", id + 1, &sv - s_servers.data() + 1);
         s.connected = true;
         s.last = now;
     }
@@ -189,7 +196,8 @@ void Thread()
             s_servers = s_enabled ? Parse(s_serversText) : std::vector<Server>{};
             for (Server& sv : s_servers) sv.sock = Udp_Open();
             nextRequest = {};
-            if (s_enabled) LOG_INFO("DSU: listening to {}", s_serversText);
+            // (not which: the log goes into crash reports, and these are addresses in the player's network)
+            if (s_enabled) LOG_INFO("DSU: listening to {} server(s)", s_servers.size());
         }
         if (s_servers.empty())
         {
@@ -209,16 +217,23 @@ void Thread()
         }
         // read what came, waiting a little on each socket
         int wait = s_servers.size() == 1 ? 10 : 3;
+        size_t failed = 0;
         for (Server& sv : s_servers)
         {
             uint8_t buf[256];
-            int n;
-            while ((n = Udp_Recv(sv.sock, buf, sizeof(buf), wait)) > 0)
+            int n = 0;
+            // (100 at a time at most, or a server that sends without a rest would keep the others, and a
+            // change of the settings, waiting for ever)
+            for (int i = 0; i < 100 && (n = Udp_Recv(sv.sock, buf, sizeof(buf), wait)) > 0; i++)
             {
                 Handle(sv, buf, n);
                 wait = 0;
             }
+            failed += n < 0;
         }
+        // a socket that couldn't be made, or no longer works, doesn't wait: without a rest here the loop
+        // would take a whole processor core
+        if (failed == s_servers.size()) std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
 }
 }   // namespace
