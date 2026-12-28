@@ -217,7 +217,9 @@ bool GameBuild_Start(const GameInfo& game, std::string& error, const std::vector
         (void)self;
 #endif
     }
-    s_child = Platform_StartChild(python, args, root, log, error);
+    // (it compiles on every processor thread: behind the hub and whatever else runs on the PC. The
+    // pieces a playing game waits for, hot_code.cpp, start as usual)
+    s_child = Platform_StartChild(python, args, root, log, error, ChildPriority::Low);
     if (!s_child) return false;
     LOG_INFO("game code: {} {} with {} code mod(s), with {} (log {})",
              mode == GameBuildMode::Check ? "checking" : mode == GameBuildMode::IfChanged ? "checking, then building if changed,"
