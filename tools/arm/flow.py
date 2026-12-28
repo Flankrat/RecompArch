@@ -879,11 +879,15 @@ class Finder:
             if cond is None and insn.flow in ('jump', 'return') and insn.cond != ALWAYS and taken is not None:
                 cond = insn.cond if taken else insn.cond ^ 1
             elif getattr(insn, 'sets_flags', False):
-                if insn.op != 'CMP' or insn.imm is None or cond is None:
-                    if cond is not None:
-                        return None
+                if cond is None:
                     continue
-                count = {9: insn.imm + 1, 3: insn.imm}.get(cond)        # LS: up to and with it, CC: below it
+                most = insn.imm if insn.op == 'CMP' else None
+                if insn.op == 'CMP' and most is None and insn.rm is not None and not getattr(insn, 'shift', None):
+                    # (a number that doesn't fit into the instruction: MOVW r5, #1003; CMP r0, r5)
+                    most = self._run(history[:k], history[k][0]).r[insn.rm]
+                if most is None:
+                    return None
+                count = {9: most + 1, 3: most}.get(cond)        # LS: up to and with it, CC: below it
                 if count is None or not 0 < count <= MAX_TABLE:
                     return None
                 return k, insn.rn, range(count), False

@@ -455,6 +455,17 @@ class ArmFunctions(unittest.TestCase):
         f = flow.discover(flow.Image(code), [(0x1000, True)], isa.V7A).functions[0x1000, True]
         self.assertEqual((f.tables, f.unknown), ({0x100A: list(range(0x100C, 0x120D, 16))}, set()))
 
+    def test_a_switch_whose_limit_is_in_a_register(self):
+        """A number that doesn't fit into the instruction: movw r5, #4; movw r1, #0x2000; cmp r0, r5; bhi 101c; add r0, r0, r0;
+        ldrh r0, [r1, r0]; add pc, pc, r0, lsl #2. What follows the table looks like two more entries"""
+        words = (0xE3005004, 0xE3021000, 0xE1500005, 0x8A000002, 0xE0800000, 0xE19100B0, 0xE08FF100, 0xE12FFF1E,      # 101c: bx lr
+                 *(w for n in range(7) for w in (0xE3A0000A + n, 0xE12FFF1E)))                                      # 1020: mov r0, #10 + n; bx lr
+        code = [arm_words(0x1000, *words), flow.Segment(0x2000, b''.join(n.to_bytes(2, 'little') for n in (8, 2, 4, 6, 0, 10, 12, 0)), constant=True)]
+        program, _ = recompile(0x1000, code, arch=isa.V7A)
+        f = program.functions[0x1000, False]
+        self.assertEqual((sorted(f.tables[0x1018]), f.guesses, f.unknown), ([0x1020, 0x1028, 0x1030, 0x1038, 0x1040], {}, set()))
+        self.run_it(0x1000, code, [(0, 0, 14), (1, 0, 11), (2, 0, 12), (3, 0, 13), (4, 0, 10), (5, 0, 5)], arch=isa.V7A)
+
     def test_a_row_of_steps_with_a_false_start_in_it(self):
         """libgcc's division, 32 steps long, in a program where numbers look like pointers into it and other code jumps to one of them, so that
         a function really begins there: the jump still knows every step. If the steps differ, it is another function and the jump stays open"""
