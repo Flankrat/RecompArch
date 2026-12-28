@@ -646,6 +646,96 @@ static void PcEngine(const fs::path& hub)
     game[2048 + 0x20] = 'p';
     const fs::path wrong = Put(files / "wrong.iso", game);
     CHECK(!Rom_Read(wrong, rom, error) || std::strcmp(rom.console->console, "pce"));
+// A PSP program of nothing: a relocatable module's header, and a disc or a package around it
+static Data PspProgram()
+{
+    Data p(64);
+    std::memcpy(p.data(), "\x7F" "ELF\1\1\1", 7);
+    p[16] = 0xA0, p[17] = 0xFF, p[18] = 8;
+    return p;
+}
+static Data PspTitle(const std::string& title)
+{
+    Data s(36 + 8);
+    std::memcpy(s.data(), "\0PSF\1\1", 6);
+    s[8] = 36, s[12] = 44, s[16] = 1;
+    s[22 + 0] = 4, s[23] = 2, s[24] = (uint8_t)(title.size() + 1), s[28] = (uint8_t)(title.size() + 1);
+    std::memcpy(&s[36], "TITLE", 5);
+    s.insert(s.end(), title.begin(), title.end());
+    s.push_back(0);
+    return s;
+}
+// PSP_GAME/SYSDIR/<program>, PSP_GAME/PARAM.SFO
+static Data PspDiscOf(const std::string& system, const std::string& name, const Data& program, const std::string& title)
+{
+    Data iso = Iso(Data(2048), system, "PSP_GAME", { { "PARAM.SFO;1", PspTitle(title) } }, 60);
+    Data inner, outer;
+    for (Data* l : { &inner, &outer }) Record(*l, std::string(1, '\0'), 21, 2048, true), Record(*l, "\1", 20, 2048, true);
+    Record(outer, "PARAM.SFO;1", 22, (uint32_t)PspTitle(title).size(), false);
+    Record(outer, "SYSDIR", 30, 2048, true);
+    Record(inner, name, 31, (uint32_t)program.size(), false);
+    std::fill(iso.begin() + 21 * 2048, iso.begin() + 22 * 2048, 0);
+    std::copy(outer.begin(), outer.end(), iso.begin() + 21 * 2048);
+    std::copy(inner.begin(), inner.end(), iso.begin() + 30 * 2048);
+    std::copy(program.begin(), program.end(), iso.begin() + 31 * 2048);
+    return iso;
+}
+static void Psp(const fs::path& hub)
+{
+    const fs::path files = hub / "psp";
+    RomInfo rom;
+    std::string error, problem;
+    const Data program = PspProgram(), one = PspDiscOf("PSP GAME", "EBOOT.BIN;1", program, "OWN\nDISC");
+    const fs::path iso = Put(files / "(Europe).iso", one);
+    CHECK(Rom_IsFile(iso) && Rom_Read(iso, rom, error) && rom.title == "OWN DISC" && rom.region == "Europe" && !std::strcmp(rom.console->console, "psp") && rom.id.compare(0, 3, "PSP") == 0);
+    const Installed in = Install(hub, iso);
+    CHECK(in.result == InstallResult::Ok && Rom_MainFile(in.to) == in.to / "image" / "(Europe).iso" && Get(Rom_MainFile(in.to)) == one && Get(Rom_ProgramFile(in.to)) == program);
+    CHECK(Install_QuickCheck(in.to, problem) == DataStatus::Ok);
+    // (packed the same game)
+    CHECK(Install_GameId(Put(files / "Packed.chd", make_discs::Chd(one, 2048, 2048 * 4, {}, true))) == rom.id);
+    const auto says = [&](const fs::path& file, const char* what) {
+        const Installed no = Install(hub, file);
+        const bool ok = Rom_IsFile(file) && no.result == InstallResult::OpenFailed && no.error.find(what) != std::string::npos;
+        if (!ok) printf("  %s: %s\n", file.filename().string().c_str(), no.error.c_str());
+        return ok;
+    };
+    CHECK(says(Put(files / "Cd.chd", Packed(Whole(one))), "packed as if it were a CD"));
+    Data locked = program;
+    std::memcpy(locked.data(), "~PSP", 4);
+    CHECK(says(Put(files / "Locked.iso", PspDiscOf("PSP GAME", "EBOOT.BIN;1", locked, "X")), "is encrypted"));
+    // (a console starts EBOOT.BIN and nothing else)
+    CHECK(says(Put(files / "Boot.iso", PspDiscOf("PSP GAME", "BOOT.BIN;1", program, "X")), "no program to start"));
+    CHECK(says(Put(files / "Bad.iso", PspDiscOf("PSP GAME", "EBOOT.BIN;1", Data(64, 7), "X")), "is no PSP program"));
+    CHECK(says(Put(files / "Film.iso", PspDiscOf("UMD VIDEO", "OTHER.BIN;1", program, "X")), "film disc"));
+    CHECK(says(Put(files / "Cut.iso", Data(one.begin(), one.begin() + 25 * 2048)), "cut off"));
+    CHECK(!Rom_IsFile(Put(files / "Other.iso", PspDiscOf("PLAYSTATION", "EBOOT.BIN;1", program, "X"))) || !Rom_Read(files / "Other.iso", rom, error) || std::strcmp(rom.console->console, "psp"));
+
+    // a program by itself, and one with its data beside it
+    Data package(40);
+    const Data about = PspTitle("Own Game");
+    std::memcpy(package.data(), "\0PBP\0\0\1", 7);
+    const uint32_t after = 40 + (uint32_t)about.size(), end = after + (uint32_t)program.size();
+    for (int i = 0; i < 8; i++)
+        for (int b = 0; b < 4; b++) package[8 + 4 * i + b] = (uint8_t)((i == 0 ? 40 : i < 7 ? after : end) >> 8 * b);
+    package.insert(package.end(), about.begin(), about.end());
+    package.insert(package.end(), program.begin(), program.end());
+    const fs::path main = Put(files / "GAME" / "owngame" / "EBOOT.PBP", package);
+    const Installed alone = Install(hub, main);
+    CHECK(alone.result == InstallResult::Ok && Rom_MainFile(alone.to) == alone.to / kRetroGameFile);
+    Put(main.parent_path() / "data" / "word.txt", std::string("own"));
+    const Installed whole = Install(hub, main);
+    CHECK(whole.result == InstallResult::Ok && whole.to != alone.to && Rom_MainFile(whole.to) == whole.to / "folder" / "EBOOT.PBP" && fs::exists(whole.to / "folder" / "data" / "word.txt"));
+    // (a program's own data may be in a .zip)
+    Put(main.parent_path() / "levels.zip", Data(10));
+    const Installed zipped = Install(hub, main);
+    CHECK(zipped.result == InstallResult::Ok && fs::exists(zipped.to / "folder" / "levels.zip"));
+    // (a folder with other games in it isn't this game's)
+    Put(main.parent_path() / "Other.iso", Data(10));
+    const Installed mixed = Install(hub, main);
+    CHECK(mixed.result == InstallResult::Ok && Rom_MainFile(mixed.to).filename() == kRetroGameFile);
+    fs::remove(main.parent_path() / "Other.iso");
+    Put(main.parent_path() / "second" / "EBOOT.PBP", package);
+    CHECK(Rom_MainFile(Install(hub, main).to).filename() == kRetroGameFile);
     fs::remove_all(files);
 }
 
@@ -718,4 +808,5 @@ void DiscsAndFolders(const fs::path& hub, int& checks, int& failed)
     if (LibraryConsole_Find("ps2")) Ps2(hub);
     if (LibraryConsole_Find("pce")) PcEngine(hub);
     if (LibraryConsole_Find("madeup")) MadeUp(hub);
+    if (LibraryConsole_Find("psp")) Psp(hub);
 }

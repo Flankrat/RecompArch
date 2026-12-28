@@ -5,26 +5,32 @@ programs that people wrote for the console themselves.
 
 ## What you need
 
-- A homebrew program that is one file: an `EBOOT.PBP`, or a program file that ends in `.prx` or `.elf`.
+- A homebrew program: an `EBOOT.PBP`, or a program file that ends in `.prx` or `.elf`. Or a homebrew disc: `.iso`, `.cso`
+  or `.chd`.
 - Nothing from a console: no system files, and for homebrew no key file. RecompArch brings its own replacement
   for the PSP's system.
 
 Install the file like any other game, press **Build the game's code**, then **Play**.
 
+**Programs that are a folder.** Many programs have their pictures, levels and sounds in files beside the `EBOOT.PBP`.
+Unpack the whole archive, leave the files where they are, and pick the `EBOOT.PBP` in the program's own folder:
+everything in that folder is installed with it. Don't put other games into the same folder.
+
 ## What works
 
 - Picture and sound.
 - Buttons and the stick. A is Cross, B is Circle, X is Square and Y is Triangle; Back is Select.
-- Saves, both the ones made in the PSP's own save window and files a program writes by itself. They're kept in
+- Programs with their own data, and discs that aren't encrypted.
+- Saves, both the ones made in the PSP's own save window and files a program writes by itself, also beside its own files. They're kept in
   the game's own folder, on a memory stick that belongs to that game alone.
 - Pause, reset and Stop. Stop and reset wait a moment until a save that has begun is through.
 
 ## What doesn't
 
-- **Commercial games.** Disc games (`.iso`, `.cso`) and games from the PlayStation Store can't be installed. With
-  your own key file a single encrypted program can be, but don't expect it to run.
-- Programs that come as a folder with more files beside the `EBOOT.PBP`. Only the one file is installed, so
-  they start without the rest.
+- **Commercial games.** The program on a bought disc is encrypted, and so are games from the PlayStation Store: they can't
+  be installed, and RecompArch says so when you pick one. With your own key file a single encrypted program can be, but
+  don't expect it to run.
+- Discs packed as `.zso`. Turn them into an `.iso` or `.cso` first.
 - Text in the PSP's own windows. Its save window shows the pictures and the choices' places, but no words.
 - Music in MP3 or AAC, which stays silent, and films, the camera and the network.
 - Programs that change the console's own system.
