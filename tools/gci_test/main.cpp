@@ -453,6 +453,12 @@ static void ImportExportRestore(const fs::path& tmp)
     CHECK(e.exported == 0 && s_seen == theirs && ReadFile(out) == theirs && count(out.parent_path()) == 1);
     e = SaveExport_Game(g, dest);   // room again: exported, theirs kept beside it
     CHECK(e.exported == 1 && Holds(ReadFile(out), in) && ReadFile(out.string() + ".before-export") == theirs);
+
+    // a folder that has the save's name is told, and stays
+    fs::remove(out);
+    fs::create_directories(out / "inside");
+    e = SaveExport_Game(g, dest);
+    CHECK(e.exported == 0 && !e.error.empty() && !e.lines.empty() && fs::is_directory(out / "inside"));
 }
 
 // ---- Wii saves: folders of files that belong together

@@ -27,6 +27,8 @@ std::string U8(const fs::path& p)
 
 std::vector<uint8_t> ReadFile(const fs::path& p)
 {
+    std::error_code ec;
+    if (!fs::is_regular_file(p, ec)) return {};   // (a folder opens as a file on Linux, and reading it throws)
     std::ifstream f(p, std::ios::binary);
     return std::vector<uint8_t>(std::istreambuf_iterator<char>(f), {});
 }
@@ -60,17 +62,24 @@ bool PutFile(const fs::path& path, const std::vector<uint8_t>& bytes, SaveExport
     fs::path keep;   // where the file that was there went (empty: there was none)
     if (fs::exists(path, ec))
     {
-        if (ReadFile(path) == bytes)
+        std::vector<uint8_t> before;
+        if (!SaveFile_Read(path, before))
+        {
+            r.lines.push_back(std::format("{}: what is there can't be read ({}); not replaced", U8(path.filename()),
+                                          fs::is_directory(path, ec) ? "it is a folder" : "does another program have it open?"));
+            r.failed++;
+            return false;
+        }
+        if (before == bytes)
         {
             r.lines.push_back(std::format("{}: already there, the same", U8(path.filename())));
             return true;
         }
         // A copy, not a rename: until the new one is whole under its name, the old one stays there. (Renamed
         // away first, there was no file under the name if the program was ended just then.)
-        std::vector<uint8_t> before;
-        std::string whyNot = "it can't be read";
+        std::string whyNot;
         keep = KeepName(path);
-        if (!SaveFile_Read(path, before) || !WriteFile(keep, before, whyNot))
+        if (!WriteFile(keep, before, whyNot))
         {
             r.lines.push_back(std::format("{}: the file there couldn't be kept aside ({}); not replaced", U8(path.filename()), whyNot));
             r.failed++;
