@@ -337,6 +337,20 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   layout in `runtime/ps2/memory_card.h` and `memory_card.cpp` follows his description and his program;
   the code is written new. The card file is the 8 MB `.ps2` form PCSX2 uses, so players can bring their cards.
 
+## Nintendo 64 groundwork
+
+Nothing of it is in the program yet. The processor part (`tools/mips/vr4300.py`, `vr4300_model.py`, `n64_finder.py`,
+`n64_code.py`, `n64_emit.py`, `runtime/n64/`) was written for RecompArch from public documents, on RecompArch's own MIPS
+code (`tools/mips/isa.py`, `flow.py`). It holds no code of another project.
+
+- **[ares](https://github.com/ares-emulator/ares)** by the ares team, Near and contributors (ISC): the reference for the
+  Nintendo 64. The results of 1206 single instructions run by its interpreter (commit 99a40a48) decide what the processor's
+  manual leaves open: division by zero, 32-bit instructions on registers that aren't sign-extended, odd floating-point
+  registers. No code is used.
+- **NEC's VR4300, VR4305, VR4310 User's Manual** (U10504EJ7V0UM00): what each instruction, register and exception does. The
+  comments name its sections.
+- **[LLVM](https://llvm.org)** (Apache-2.0 with LLVM exceptions): its reading of 4925 instruction words, to check the table.
+
 ## Online services
 
 - **[GameTDB](https://www.gametdb.com)**: the hub's box art (View > Box art) is the cover scans
