@@ -900,6 +900,12 @@ int main()
         card[0x418F] = 0;
         CHECK(Rom_Read(Put(hub / "files" / "Own Night.3ds", card), n3ds, error));
         CHECK(Install_OpenError(Put(hub / "files" / "Own Night.cia", std::vector<uint8_t>(0x3000))).find(".cci") != std::string::npos);
+        // homebrew whose icon lies behind the part that is held of a large file: named after its file
+        homebrew.resize(0x40), homebrew[4] = 0x2C, homebrew[0x23] = 0x05;     // (at 80 MB)
+        const fs::path far = Put(hub / "files" / "Own Far (World).3dsx", homebrew);
+        fs::resize_file(far, 96ull << 20, ec);
+        CHECK(!ec && Rom_IsFile(far) && Rom_Look(far, n3ds, error) && n3ds.title == "Own Far");
+        fs::remove(far, ec);
         // the largest there is: every size and count takes 4 GB (the file is mostly a hole; Windows would have to fill it, so there it is only looked at)
         const fs::path most = hub / "files" / "Own Most (World).3ds";
         Put(most, card);

@@ -19,6 +19,7 @@
 #include "ios/disc.h"
 #include "mods/code_mods.h"
 #include "mods/mods.h"
+#include "n3ds/n3ds_console.h"
 #include "platform/platform.h"
 #include "platform/utf8_path.h"
 #include "ios/host_utf8.h"
@@ -336,6 +337,23 @@ static void TestLibrary()
     Library_Stop();
 }
 
+// ---- the hub's look at a game file that is larger than what is held of it (n3ds/n3ds_console.h)
+static void TestLargeGame()
+{
+    Bytes first(kRomWhole);
+    std::string title;
+    memcpy(&first[0], "3DSX\x2C", 5);
+    const auto icon = [&](uint32_t at) { memcpy(&first[0x20], &at, 4); };
+    icon((uint32_t)kRomWhole + 0x1000);   // its icon lies behind that
+    CHECK(IsN3ds(first.data(), kRomWhole + 0x100000, title) && title.empty());
+    icon((uint32_t)kRomWhole - 0x210);    // ... or goes on behind it
+    memcpy(&first[kRomWhole - 0x210], "SMDH", 4);
+    CHECK(IsN3ds(first.data(), kRomWhole + 0x100000, title) && title.empty());
+    icon(0x1000);
+    memcpy(&first[0x1000], "SMDH", 4), memcpy(&first[0x1208], "O\0w\0n", 5);
+    CHECK(IsN3ds(first.data(), kRomWhole + 0x100000, title) && title == "Own");
+}
+
 // ---- Wii banners (ui/game_art.cpp)
 static void TestBanner()
 {
@@ -571,6 +589,7 @@ int main()
     TestXbox();
     TestNames();
     TestLibrary();
+    TestLargeGame();
     TestBanner();
     TestSaves();
     TestGraphicsMods();
