@@ -250,13 +250,14 @@ bool External_RunProgram(const GameRelease& release, const fs::path& data, bool 
                 LOG_INFO("{} ended (exit code {})", game.title, code);
                 Platform_ExitProcess(code);
             }
-            for (const std::string& cmd : Platform_ParentLines())
-                if (cmd == "stop" && closeAsked == std::chrono::steady_clock::time_point{})
-                {
-                    LOG_INFO("hub: stop: asking {} to close", game.title);
-                    Platform_ChildClose(child);
-                    closeAsked = std::chrono::steady_clock::now();
-                }
+            bool stop = false;
+            for (const std::string& cmd : Platform_ParentLines()) stop |= cmd == "stop";
+            if ((stop || Platform_ParentGone()) && closeAsked == std::chrono::steady_clock::time_point{})   // (gone: the hub crashed)
+            {
+                LOG_INFO("hub: stop: asking {} to close", game.title);
+                Platform_ChildClose(child);
+                closeAsked = std::chrono::steady_clock::now();
+            }
             if (closeAsked != std::chrono::steady_clock::time_point{} &&
                 std::chrono::steady_clock::now() - closeAsked > std::chrono::seconds(5))
             {

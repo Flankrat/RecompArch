@@ -18,6 +18,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
@@ -36,6 +37,7 @@
 #include <fstream>
 #include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace fs = std::filesystem;
@@ -54,6 +56,9 @@ void Platform_Init(int count, char** values)
 {
     s_argv.assign(values, values + count);
 #ifndef __ANDROID__
+    // A write to a pipe whose other end has gone fails instead of ending the program. In a game the
+    // hub plays that is every line of the log, once the hub is gone: it has to live on to save.
+    signal(SIGPIPE, SIG_IGN);
     // dxvk-native finds its window through SDL3 (unless the user chose otherwise).
     setenv("DXVK_WSI_DRIVER", "SDL3", 0);
     SDL_SetAppMetadata(AppInfo::kTitle, nullptr, AppInfo::kName);
@@ -351,7 +356,6 @@ PlatformChild* Platform_StartChildPiped(const fs::path& exe, const std::vector<s
     }
     close(toChild[0]);
     close(fromChild[1]);
-    signal(SIGPIPE, SIG_IGN);   // (a write to a game that has ended fails instead of ending us)
     auto* c = new PlatformChild;
     c->pid = pid;
     c->in = toChild[1];
@@ -379,12 +383,22 @@ namespace
 {
 std::mutex s_parentMutex;
 std::vector<std::string> s_parentLines;
+std::atomic<bool> s_parentGone{ false };
 }
+
+bool Platform_ParentGone() { return s_parentGone; }
 
 std::vector<std::string> Platform_ParentLines()
 {
     static std::once_flag once;
-    std::call_once(once, [] { std::thread(ReadLines, 0, std::ref(s_parentMutex), std::ref(s_parentLines)).detach(); });
+    std::call_once(once, [] {
+        std::thread([] {
+            struct stat st{};
+            const bool pipe = fstat(0, &st) == 0 && S_ISFIFO(st.st_mode);
+            ReadLines(0, s_parentMutex, s_parentLines);
+            if (pipe) s_parentGone = true;
+        }).detach();
+    });
     std::lock_guard g(s_parentMutex);
     std::vector<std::string> out;
     out.swap(s_parentLines);

@@ -523,6 +523,15 @@ def stencil_and_depth(t):
         t.box(*at, z=z, inputs=((3, green),))
         t.colour(f"pushed: {z} by {push}", at, (255, 0, 0, 255) if want is None else (0, 255, 0, 255))
         t.depths.append((f"depth pushed: {z} by {push}", *at, None, 0.5 if want is None else want))
+    # what is pushed is held between 0 and 1, wherever the range for cutting lies; only with bit 4 at that range's ends
+    t.floats(0x394, 0.25, 0.75)
+    for control, push, want in ((1, 1e9, 1.0), (1, -1e9, 0.0), (0x10, 1e9, 0.75), (0x10, -1e9, 0.25)):
+        at, = t.next()
+        t.one(0x1D78, control), t.floats(0xA78, 0.0, push)
+        t.box(*at, inputs=((3, green),))
+        t.colour(f"pushed by {push}, range 0.25 to 0.75, control {control:#x}", at, (0, 255, 0, 255))
+        t.depths.append((f"depth pushed by {push}, range 0.25 to 0.75, control {control:#x}", *at, None, want))
+    t.floats(0x394, 0.0, 1.0)
     t.one(0xA68, 0), t.floats(0xA78, 0.0, 0.0)
     t.one(0x1D78, 0x10)  # held instead of cut
     for z, want in ((1.5, 1.0), (-1.5, 0.0)):
