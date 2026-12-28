@@ -54,6 +54,7 @@ void Check(Ppu& c)
     if (s_exit_wanted.exchange(false))
         for (const Callback& f : s_callbacks)
             if (f.function) CallProgram(c, f.function, { 0x0101, 0, f.argument });
+    Dialogs_Check(c);
     AnswerError(c, kOk);
 }
 uint32_t Parameter(uint32_t which, uint32_t answer)

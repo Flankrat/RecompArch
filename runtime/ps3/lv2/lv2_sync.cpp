@@ -291,24 +291,30 @@ uint32_t QueueDestroy(uint32_t id, int32_t mode)
     s_queues.all.erase(id);
     return kOk;
 }
-void QueueReceive(Ppu& c) // the event comes back in registers 4 to 7
+} // namespace
+uint32_t ReceiveEvent(uint32_t queue, uint64_t deadline, uint64_t (&event)[4])
 {
-    Queue* const q = s_queues.Find(uint32_t(c.r[3]));
-    if (!q) return AnswerError(c, kNoSuchId);
-    Event e{};
-    uint32_t result = kOk;
+    Queue* const q = s_queues.Find(queue);
+    if (!q) return kNoSuchId;
     if (!q->events.empty())
     {
-        e = q->events.front();
+        std::copy(q->events.front().v, q->events.front().v + 4, event);
         q->events.pop_front();
+        return kOk;
     }
-    else
-    {
-        result = Wait(q->waiting, After(c.r[5]));
-        if (result == kOk) std::copy(Self().note, Self().note + 4, e.v);
-    }
+    if (!deadline) return kBusy;
+    const uint32_t result = Wait(q->waiting, deadline);
+    if (result == kOk) std::copy(Self().note, Self().note + 4, event);
+    return result;
+}
+namespace
+{
+void QueueReceive(Ppu& c) // the event comes back in registers 4 to 7
+{
+    uint64_t e[4] = {};
+    const uint32_t result = ReceiveEvent(uint32_t(c.r[3]), After(c.r[5]), e);
     AnswerError(c, result);
-    if (result == kOk) std::copy(e.v, e.v + 4, c.r + 4);
+    if (result == kOk) std::copy(e, e + 4, c.r + 4);
 }
 uint32_t QueueDrain(uint32_t id)
 {

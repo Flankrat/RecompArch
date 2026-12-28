@@ -39,6 +39,10 @@ struct Options
 {
     std::vector<std::string> arguments;                            // argv, the program's own path first
     std::vector<std::pair<std::string, std::filesystem::path>> folders; // console folder ("/dev_hdd0") and the PC's in its place
+    // Folders on the PC that lie behind some of these: what isn't in the one in front is looked for here. Nothing in here is ever changed: a
+    // file the program writes to is copied to the front first. (A game's own files, as they were installed, and the player's.)
+    std::vector<std::pair<std::string, std::filesystem::path>> behind;
+    std::vector<std::string> discs; // console folders in which nothing can be changed at all
     std::function<void(int channel, const char* text, size_t size)> print; // what the program writes to its console
     std::function<void(const std::string&)> log;                   // for us: what isn't there yet, what went wrong
     std::function<void(const std::filesystem::path& file, const std::string& why)> unsaved; // at the end: the new contents couldn't be put in their place
@@ -96,6 +100,7 @@ enum Error : uint32_t
     kNoMemory = 0x80010004,
     kNoSuchId = 0x80010005,
     kNoSuchFile = 0x80010006,
+    kNotAProgram = 0x80010007,
     kDeadlock = 0x80010008,
     kNotAllowed = 0x80010009,
     kBusy = 0x8001000A,
@@ -104,10 +109,12 @@ enum Error : uint32_t
     kIsFolder = 0x80010012,
     kCancelled = 0x80010013,
     kExists = 0x80010014,
+    kIsConnected = 0x80010015,
     kTooManyOpen = 0x8001002C,
     kNoAccess = 0x80010029,
     kBadFile = 0x8001002A,
     kIoError = 0x8001002B,
+    kReadOnly = 0x80010026,
     kNotAFolder = 0x8001002E,
     kNotEmpty = 0x80010036,
 };
@@ -178,6 +185,8 @@ struct Thread
     uint64_t exit_value = 0;
     bool joinable = false;
     bool ours = false; // not one of the program's: it may end without it
+    bool spu = false;  // runs on one of the six helper processors (lv2_spu.cpp); it has none of what is about memory here
+    int turns = 0;     // (spu) how many it had in a row
     std::vector<Thread*> joiners;
     bool taken = false; // a thread has begun to join it: from then on it belongs to that one, until it has run and fetched the value
     int core = -1;
@@ -202,6 +211,9 @@ Thread* First(const WaitList& list, Order order); // who is next; nullptr: nobod
 void Wake(Thread& thread, uint32_t result = kOk); // takes it off its list
 void At(uint64_t time, std::function<void()> what); // does something at a guest time, between the threads' turns: it may wake, not wait
 Thread* NewThread(uint32_t code, uint32_t toc, uint64_t argument, int priority, uint32_t stack_size, bool joinable, const std::string& name);
+Thread* NewSpuThread(void (*main)(void*), void* argument, int priority, const std::string& name);
+void SliceOver();              // the running thread has used up its budget: others have their turn, then it goes on
+void KillThread(Thread& thread); // ends another one, wherever it is
 [[noreturn]] void EndThread(uint64_t value);
 [[noreturn]] void EndProgram(End end, int code, const std::string& message);
 // Runs a function of the program from inside a system function, on the same thread
@@ -223,12 +235,16 @@ struct LibraryFunction
 void AddCalls(std::initializer_list<Call> calls);
 void AddLibrary(std::initializer_list<LibraryFunction> functions);
 uint32_t SendEvent(uint32_t queue, uint64_t source, uint64_t a, uint64_t b, uint64_t d);
+uint32_t ReceiveEvent(uint32_t queue, uint64_t deadline, uint64_t (&event)[4]); // deadline 0: only looks (kBusy: nothing there)
 uint32_t NewQueue(uint64_t key, int size); // for libraries that make one for the program
 uint32_t QueueWithKey(uint64_t key);       // 0: none
 void Threads_Start();
 void Sync_Start();
 void Files_Start();
+std::vector<uint8_t> Files_Whole(const std::string& console_path, size_t most); // empty: it isn't there, or longer
+void Spu_Start();
 std::filesystem::path Files_OnThePc(const std::string& console_path); // empty: it leads nowhere
+std::filesystem::path Files_Behind(const std::string& console_path);  // Options::behind's of the same path; empty: there is none
 void Game_Start(); // ../libs
 void Memory_AddCalls();
 void Pads_Start(); // ../libs
@@ -237,6 +253,10 @@ void Net_Start();
 void Keyboard_Start();
 void Graphics_Start();
 void Modules_Start();
+void Pictures_Start();
+void Saves_Start();
+void Dialogs_Start();
+void Dialogs_Check(Ppu& c); // the program asks for news: an answered dialog calls its function
 inline void Answer(Ppu& c, uint64_t v) { c.r[3] = v; }
 // The address of a descriptor through which the program can call one of our functions
 uint32_t NativeDescriptor(Function f);
