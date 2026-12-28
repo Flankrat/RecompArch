@@ -45,6 +45,7 @@ struct Options
     std::vector<std::string> discs; // console folders in which nothing can be changed at all
     std::function<void(int channel, const char* text, size_t size)> print; // what the program writes to its console
     std::function<void(const std::string&)> log;                   // for us: what isn't there yet, what went wrong
+    std::function<void(const std::string& title, const std::string& text)> notice; // for the player, over the game
     std::function<void(const std::filesystem::path& file, const std::string& why)> unsaved; // at the end: the new contents couldn't be put in their place
     // What stands for the console's devices. All are called on the thread RunProgram runs on.
     std::function<bool(int port, Pad& pad)> pad;                   // false: nothing connected there
@@ -136,6 +137,7 @@ struct BadAddress
 };
 extern Options g_options;
 void Log(const std::string& text);
+void TellPlayer(const std::string& title, const std::string& text); // Options::notice, and in the log
 
 template <typename T> inline T Read(uint32_t address)
 {

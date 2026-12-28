@@ -369,6 +369,7 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* error, size_t err
     o.picture = Picture;
     o.print = Print;
     o.log = [](const std::string& text) { Say(RA_LOG_WARN, text); };
+    o.notice = [](const std::string& title, const std::string& text) { s_game->host->notice(s_game->host, RA_NOTICE_WARNING, title.c_str(), text.c_str()); };
     o.unsaved = [](const fs::path& file, const std::string& why) {
         const std::string what = PathShown(file.filename()) + ": " + why;
         Say(RA_LOG_ERROR, "the last save couldn't be put in its place, " + PathShown(file) + ": " + why);

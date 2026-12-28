@@ -2,7 +2,7 @@
 // cellSysutil's message dialogs: a sentence with "OK", with "yes" and "no", or with one or two bars that fill.
 // Names, ids and numbers from PSL1GHT's sysutil/msg.h and libsysutil export list (MIT, 44970be).
 //
-// NOT SHOWN YET: the sentence goes to the log, and after a second of guest time the answer is the one on which the
+// NOT SHOWN YET: the sentence goes to the log (a question also over the game: its answer may matter), and after a second of guest time the answer is the one on which the
 // console puts the cursor: OK, "yes", or "no" where the game asks for that. A dialog without buttons stays until the
 // game closes it. The game hears the answer as on the console, when it asks the system for news (sysUtilCheckCallback).
 #include "../lv2/lv2.h"
@@ -36,6 +36,7 @@ uint32_t Show(uint32_t type, const std::string& text, uint32_t function, uint64_
     {
         s_dialog.answer_at = After(1'000'000);
         s_dialog.answer = type & kYesNo && type & kCursorNo ? kAnswerNo : kAnswerYes;
+        if (type & kYesNo) TellPlayer("The game asked a question", "\"" + text + "\" Questions can't be shown yet. The answer it suggests is taken: " + (s_dialog.answer == kAnswerNo ? "no." : "yes."));
     }
     return kOk;
 }

@@ -7,12 +7,14 @@
 //
 // NOTHING HALF DONE: everything the game asks for happens in memory. When it is finished, the whole folder is written
 // new beside the old one, and the two change places. Whenever the PC's program ends in between, the old or the new save
-// is there, whole (Recover).
+// is there, whole (Recover). A save with a file that can't be read is never written: the new folder would lack that file.
 // NO MENU YET: where the console shows a list and lets the player choose, the choice is made here, and logged. Loading takes the
 // save the game puts first; saving takes a new one, if the game offers that, so that no other is written over.
+// Where it doesn't, the older save is written over, and the player is told.
 #include "../loader/sfo.h"
 #include "../lv2/lv2.h"
 #include "../../platform/save_file.h"
+#include "../../platform/utf8_path.h"
 
 #include <algorithm>
 #include <chrono>
@@ -54,6 +56,7 @@ struct Save
     std::map<std::string, std::vector<uint8_t>> files;
     Sfo sfo;
     bool there = false, damaged = false;
+    std::string unreadable; // one of its files that can't be read now, which isn't the same as damaged: it may be whole
     int64_t time = 0;
 };
 fs::path Folder(const std::string& name) { return Files_OnThePc(std::string(kRoot) + "/" + name); }
@@ -87,20 +90,23 @@ Save Open(const std::string& name, bool contents = true)
     s.there = true;
     for (fs::directory_iterator it(here, e), end; !e && it != end; it.increment(e))
     {
-        const std::string file = it->path().filename().string();
-        if (!it->is_regular_file(e) || SaveFile_IsHelper(it->path())) continue;
+        const std::string file = PathToUtf8(it->path().filename());
+        std::error_code unknown; // (then it counts as a file: better one too many than one forgotten)
+        if (SaveFile_IsHelper(it->path()) || (!it->is_regular_file(unknown) && !unknown)) continue;
         s.time = std::max(s.time, TimeOf(it->path()));
         std::vector<uint8_t> bytes;
         bool there = false;
         if (file == "PARAM.SFO")
         {
             std::string why;
-            if (!SaveFile_Read(it->path(), bytes, &there) || !Sfo_Read(bytes.data(), bytes.size(), s.sfo, &why)) s.damaged = true;
+            if (!SaveFile_Read(it->path(), bytes, &there)) s.unreadable = file;
+            else if (!Sfo_Read(bytes.data(), bytes.size(), s.sfo, &why)) s.damaged = true;
             continue;
         }
-        if (contents && (it->file_size(e) > kMostBytes || !SaveFile_Read(it->path(), bytes, &there))) s.damaged = true;
+        if (contents && (it->file_size(unknown) > kMostBytes || !SaveFile_Read(it->path(), bytes, &there))) s.unreadable = file;
         s.files[file] = std::move(bytes);
     }
+    if (e) s.unreadable = "(its folder: " + e.message() + ")"; // (there may be more in it)
     if (s.sfo.Text("CATEGORY").empty()) s.damaged = true; // (no PARAM.SFO at all)
     return s;
 }
@@ -116,7 +122,7 @@ bool Close(Save& s)
     s.sfo.SetText("CATEGORY", "SD", 4);
     s.sfo.SetText("SAVEDATA_DIRECTORY", s.name, 64);
     bool good = SaveFile_Replace(fresh / "PARAM.SFO", Sfo_Write(s.sfo), &why);
-    for (const auto& [file, bytes] : s.files) good = good && SaveFile_Replace(fresh / file, bytes, &why);
+    for (const auto& [file, bytes] : s.files) good = good && SaveFile_Replace(fresh / PathFromUtf8(file), bytes, &why);
     if (good && s.there) good = SaveFile_Rename(here, old, &why, 1000);
     if (good && !SaveFile_Rename(fresh, here, &why, 1000)) good = false, Recover(s.name);
     if (!good) Log("save data: " + s.name + " was not saved: " + why);
@@ -166,7 +172,7 @@ std::vector<Save> Find(const std::string& prefixes, bool by_title, bool ascendin
     std::vector<std::string> names;
     for (fs::directory_iterator it(root, e), end; !e && it != end; it.increment(e))
     {
-        std::string n = it->path().filename().string();
+        std::string n = PathToUtf8(it->path().filename());
         if (n.size() > 5 && n[0] == '.' && n.substr(n.size() - 4) == ".old") n = n.substr(1, n.size() - 5);
         for (size_t from = 0; from <= prefixes.size() && GoodName(n, kDirRoom, false);)
         {
@@ -349,8 +355,18 @@ uint32_t Whole(Ppu& c, Asked a, bool by_name)
     if (!by_name)
         if (const uint32_t e = Choose(c, r, a)) return e == kFinished ? kOk : e;
     Save s = Open(a.name);
+    if (s.there && !s.unreadable.empty())
+    {
+        // (written now, the save would lose that file: only what was read goes into the new folder)
+        const std::string what = a.name + " has a file that can't be read: " + s.unreadable;
+        if (a.load) Log("save data: " + what);
+        else TellPlayer("The game couldn't save", what + ". The older save stays as it is. Another program may have the file open, or it is too large.");
+        return kErrorDisk;
+    }
     if (a.load && s.there && s.damaged) Log("save data: " + a.name + " is damaged");
     if (a.load && s.there && s.damaged) return kErrorDamaged;
+    const bool over = !a.load && a.menu && s.there; // (the player would have chosen it from a list)
+    const std::string older = s.sfo.Text("TITLE").empty() ? a.name : s.sfo.Text("TITLE");
     if (const uint32_t e = Status(c, r, a, s)) return e;
     if (Read<int32_t>(r.result()) == 1) return kOk; // it is finished already
     if (a.file)
@@ -358,7 +374,10 @@ uint32_t Whole(Ppu& c, Asked a, bool by_name)
     uint64_t kb = 0;
     for (const auto& [file, bytes] : s.files) kb += bytes.size() / 1024;
     Sleep(After(20'000 + kb * 20)); // (as long as the disk may need: unsettled)
-    return a.load || Close(s) ? kOk : kErrorDisk;
+    if (a.load) return kOk;
+    if (!Close(s)) return kErrorDisk;
+    if (over) TellPlayer("An older save was written over", "The game asked which save to use. That list can't be shown yet, so the one the game suggests was taken: \"" + older + "\".");
+    return kOk;
 }
 
 // ---- the functions: they differ in who chooses, in which arguments they have, and in which order

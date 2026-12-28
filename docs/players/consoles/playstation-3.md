@@ -31,7 +31,9 @@ than a minute for most programs.
 - Some ways of drawing: smoothed edges, and mixing two pictures in 2D. Drawing with extra bright colours (HDR) works, but
   the PC's processor does it, which is slow.
 - The console's own dialogs. A question from the system ("Do you want to continue?") isn't shown: after a second it
-  is answered with what the console suggests, and the game's log says what it was. The same goes for the list of saves.
+  is answered with what the console suggests, which can be "yes" to writing over a save. A message over the game says so.
+- The list of saves. **When a game asks which save to write over, the one it suggests is overwritten without asking you**,
+  and a message says which it was. If the game offers a new save, that is taken instead, and nothing is lost.
 - Trophies and the network.
 - Android.
 

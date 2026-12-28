@@ -13,6 +13,11 @@ void Log(const std::string& text)
 {
     if (g_options.log) g_options.log(text);
 }
+void TellPlayer(const std::string& title, const std::string& text)
+{
+    Log("told the player: " + title + ": " + text);
+    if (g_options.notice) g_options.notice(title, text);
+}
 // lv2_threads.cpp
 void Threads_SetTls(uint32_t address, uint32_t file_size, uint32_t size);
 void Threads_AfterCall();
