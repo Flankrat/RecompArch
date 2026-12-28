@@ -64,7 +64,7 @@ struct Hub
     fs::path game;
     std::map<std::string, std::string> settings;
     RaPad pad = {};
-    bool mash = false;
+    bool mash = false, shakes = false;
     uint64_t pictures = 0, sound = 0, loud = 0, seen = 7, heard = 7;
     uint32_t rate = 0, w = 0, h = 0;
     std::vector<uint32_t> last;
@@ -134,7 +134,12 @@ int Pad(const RaHost*, uint32_t port, RaPad* out)
     }
     return RA_OK;
 }
-int Rumble(const RaHost*, uint32_t, uint16_t, uint16_t) { return RA_OK; }
+int Rumble(const RaHost*, uint32_t port, uint16_t low, uint16_t)
+{
+    std::lock_guard g(s_hub.lock);
+    if (!port) s_hub.shakes = low > 0;
+    return RA_OK;
+}
 void Log(const RaHost*, RaLogLevel, const char*, const char* text)
 {
     std::lock_guard g(s_hub.lock);
@@ -274,7 +279,7 @@ void Family(const fs::path& root)
     Write(install / kRetroGameFile, Game());
     const RaFamily* f = ra_family_get(RA_FAMILY_ABI);
     Check(f && !ra_family_get(RA_FAMILY_ABI + 1), "only this program's interface version");
-    Check(f && !std::strcmp(f->id, "n64") && !std::strcmp(f->name, "Nintendo 64") && f->setting_count == 5, "its name and its settings");
+    Check(f && !std::strcmp(f->id, "n64") && !std::strcmp(f->name, "Nintendo 64") && f->setting_count == 6, "its name and its settings");
 
     Session s;
     Check(s.Open(install), "opens a game file");
@@ -310,7 +315,10 @@ void Family(const fs::path& root)
     };
     press(0x1000 | 0x0010 | 0x0001 | 0x0008, 0, 0, 0, 0, 0, 0, 0x9900, "A, Start, up and right");
     press(0x4000 | 0x0002 | 0x0004 | 0x0100, 0, 0, 0, 0, 255, 0, 0x6620, "X is B, down and left, the left shoulder L, the left trigger Z");
+    const auto shakes = [] { std::lock_guard g(s_hub.lock); return s_hub.shakes; };
+    Check(shakes(), "and the pad shakes, as the program asks while Z is held");
     press(0x0200, 0, 0, 30000, 30000, 0, 0, 0x0019, "the right shoulder R, the right stick C up and right");
+    Check(!shakes(), "and no longer");
     press(0x2000 | 0x8000, 0, 0, 0, 0, 0, 255, 0x0016, "B and Y are C down and left, the right trigger R");
     const unsigned stick = press(0, 32767, -32768, 0, 0, 0, 0, 0, "the stick alone") & 0xFFFF;
     Check((int8_t)(stick >> 8) > 50 && (int8_t)stick < -50, "right and down");

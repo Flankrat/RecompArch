@@ -4,7 +4,7 @@
  *
  * The cartridge's 32 KB of save memory: at 0 how often the program was started, at 4 the pad's answer (buttons, stick), at 8 how
  * many rounds it has saved; from 1024 on every byte is the number of the round, written 1 KB at a time. After each round it rests.
- * A and B together: it goes round and round without another look at anything. */
+ * While Z is held the pad shakes. A and B together: it goes round and round without another look at anything. */
 typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32;
 #define REG(a) (*(volatile u32*)(0xA0000000u | (a)))
 enum { VI = 0x04400000, AI = 0x04500000, PI = 0x04600000, SI = 0x04800000, SAVE = 0x08000000 };
@@ -32,6 +32,28 @@ static u32 pad(void)
     return p[1];
 }
 
+/* The Rumble Pak: 32 bytes of 80 (hexadecimal) to 8000 switch it on, of 1 to C000 the motor; the address carries its own check bits */
+static void shake(int on)
+{
+    volatile u32* p = UNCACHED(pif);
+    for (int i = 0; i < 16; i++) p[i] = 0;                   /* first what is plugged in: a pad says "something new" until it is asked */
+    p[0] = 0xFF010300; p[1] = 0xFFFFFFFE; p[15] = 1;
+    REG(SI) = (u32)pif & 0x1FFFFFFF; REG(SI + 0x10) = 0x1FC007C0; si_wait();
+    REG(SI) = (u32)pif & 0x1FFFFFFF; REG(SI + 4) = 0x1FC007C0; si_wait();
+    for (int step = 0; step < 2; step++)
+    {
+        const u32 address = step ? 0xC01B : 0x8001, value = step ? on * 0x01010101u : 0x80808080u;
+        for (int i = 0; i < 16; i++) p[i] = 0;
+        p[0] = 0x23010300 | address >> 8;                    /* 35 bytes there, one back, command 3 */
+        p[1] = (address & 0xFF) << 24 | (value & 0xFFFFFF);
+        for (int i = 2; i < 9; i++) p[i] = value;
+        p[9] = (value & 0xFF) << 24 | 0x00FFFE00;            /* the last byte, room for the answer, the end */
+        p[15] = 1;
+        REG(SI) = (u32)pif & 0x1FFFFFFF; REG(SI + 0x10) = 0x1FC007C0; si_wait();
+        REG(SI) = (u32)pif & 0x1FFFFFFF; REG(SI + 4) = 0x1FC007C0; si_wait();
+    }
+}
+
 void cmain(void)
 {
     REG(PI + 0x24) = 5; REG(PI + 0x28) = 12; REG(PI + 0x2C) = 13; REG(PI + 0x30) = 2;
@@ -51,6 +73,7 @@ void cmain(void)
     for (;;)
     {
         const u32 held = pad();
+        shake(held >> 29 & 1);
         rounds++;
         for (u32 i = 0; i < 1024; i++) block[i] = 0;
         *(u32*)block = starts; *(u32*)(block + 4) = held; *(u32*)(block + 8) = rounds;

@@ -73,6 +73,7 @@ public:
         using enum n64core::SaveType;
         static constexpr n64core::SaveType kKinds[] = { None, Eeprom4k, Eeprom16k, Sram, Sram3, Flash, Sram4 };
         m_options.save = kind > 0 ? kKinds[kind] : None;
+        m_options.rumble_paks = game.Setting("rumble_pak") != "0";
         m_options.pads = 0;
         for (uint32_t p = 0; p < kPads; p++)
         {
@@ -103,6 +104,7 @@ public:
             m_owed -= (double)(sound.size() / 2);
         }
         m_picture = n64core::TakePicture();
+        for (uint32_t p = 0; p < kPads; p++) m_rumble[p] = n64core::Rumbles(p);
     }
 
     void RunPicture()
@@ -125,6 +127,7 @@ public:
     double PicturesPerSecond() const override { return m_options.pal ? 50.0 : 48681818.0 / (3094 * 263); }
     void Reset() override { Restart(n64core::Save()); }
     uint32_t Pads() const override { return kPads; }
+    double Rumble(uint32_t pad) const override { return pad < kPads && m_rumble[pad] ? 1 : 0; }
 
     uint64_t SaveMark() const override { return n64core::SaveMark(); }
     std::vector<uint8_t> SaveRead() override { return n64core::Save(); }
@@ -196,7 +199,7 @@ private:
     n64core::Picture m_picture;
     std::vector<int16_t> m_sound;
     double m_owed = 0;           // sound the console still has to make for the pictures shown so far
-    bool m_told = false;
+    bool m_told = false, m_rumble[kPads] = {};
 };
 
 std::unique_ptr<RetroConsole> Make() { return std::make_unique<N64FamilyConsole>(); }

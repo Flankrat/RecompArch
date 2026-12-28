@@ -21,6 +21,7 @@ struct Host final : ares::Platform
     std::shared_ptr<nall::vfs::directory> console = std::make_shared<nall::vfs::directory>();
     ares::Node::System root;
     n64core::Pad pads[4];
+    bool motor[4] = {}, motor_ran[4] = {};
     std::mutex picture_lock;   /* (ares hands the picture over from a thread of its own) */
     n64core::Picture picture;
     std::vector<int16_t> sound;
@@ -72,6 +73,11 @@ struct Host final : ares::Platform
         {
             if (name == "X-Axis") axis->setValue(pad.x * 32767 / 127);
             if (name == "Y-Axis") axis->setValue(-pad.y * 32767 / 127);
+        }
+        else if (auto rumble = node->cast<ares::Node::Input::Rumble>())
+        {
+            motor[which] = rumble->enable();
+            motor_ran[which] |= motor[which];
         }
         else if (auto button = node->cast<ares::Node::Input::Button>())
         {
@@ -173,7 +179,13 @@ bool Start(std::span<const uint8_t> rom, const Options& options, std::string& er
     }
     if (auto port = host.root->find<ares::Node::Port>("Cartridge Slot")) { port->allocate(); port->connect(); }
     for (unsigned n = 0; n < std::min(options.pads, 4u); n++)
-        if (auto port = host.root->find<ares::Node::Port>({ "Controller Port ", 1 + n })) { port->allocate("Gamepad"); port->connect(); }
+        if (auto port = host.root->find<ares::Node::Port>({ "Controller Port ", 1 + n })) 
+        {
+            port->allocate("Gamepad");
+            port->connect();
+            auto pak = options.rumble_paks ? port->scan<ares::Node::Port>("Pak") : nullptr;
+            if (pak && pak->allocate("Rumble Pak")) pak->connect();
+        }
     for (auto& tracer : host.root->find<ares::Node::Debugger::Tracer::Notification>())
         if (tracer->name() == "ISViewer") tracer->setTerminal(true);
     host.root->power(false);
@@ -234,6 +246,11 @@ uint64_t Instructions() { return g_processor ? g_processor->Instructions() : 0; 
 uint64_t Interpreted() { return g_processor ? g_processor->Interpreted() : 0; }
 std::vector<Load> Missed() { return g_processor ? g_processor->Missed() : std::vector<Load>{}; }
 void SetPad(unsigned port, const Pad& pad) { if (g_host && port < 4) g_host->pads[port] = pad; }
+bool Rumbles(unsigned port)
+{
+    if (!g_host || port >= 4) return false;
+    return std::exchange(g_host->motor_ran[port], g_host->motor[port]);
+}
 Picture TakePicture()
 {
     if (!g_host) return {};

@@ -34,6 +34,7 @@ struct Options
     bool renderer = false;       /* the drawing chip on the graphics card (Vulkan); off, or no card: only what the processor draws */
     unsigned scale = 1;          /* 2, 4: draw that much finer than the console */
     unsigned pads = 1;           /* how many controllers are plugged in (0-4) */
+    bool rumble_paks = false;    /* each with a Rumble Pak in it */
     std::vector<uint8_t> save_data;
 };
 struct Pad
@@ -54,6 +55,7 @@ uint64_t Instructions();                         /* that RecompArch's processor 
 uint64_t Interpreted();
 std::vector<Load> Missed();
 void SetPad(unsigned port, const Pad& pad);
+bool Rumbles(unsigned port);                     /* the pad's motor has run since the last call, or still does */
 Picture TakePicture();
 std::vector<int16_t> TakeSound(unsigned& rate);  /* left, right, left ... since the last call */
 std::vector<uint8_t> Save();                     /* the cartridge's save memory as it is now */

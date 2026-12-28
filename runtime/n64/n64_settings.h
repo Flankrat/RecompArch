@@ -13,6 +13,9 @@ static const RaSetting kRaN64Settings[] = {
       "Off: the console's drawing chip is left out, and only what a game's own program puts into the picture is seen. To compare when "
       "something looks wrong. Used from the next start of the game.",
       "graphics", RA_SETTING_BOOL, "1", NULL, 0, 0, 0 },
+    { "rumble_pak", "Rumble Pak",
+      "What lets the controllers shake. Switch it off for a game that complains about it. Used from the next start of the game.",
+      "controllers", RA_SETTING_BOOL, "1", NULL, 0, 0, 0 },
     { "expansion_pak", "Expansion Pak",
       "8 MB of memory instead of 4. Some games need it; a few old ones get along better without. Used from the next start of the game.",
       "system", RA_SETTING_BOOL, "1", NULL, 0, 0, 0 },
