@@ -335,7 +335,8 @@ class FamilyTest(unittest.TestCase):
             (installed / name).write_text(text)
         (installed / "USRDIR/more").mkdir()
         (installed / "PARAM.SFO").write_bytes(system.make_sfo({**system.DISC_SFO, "CATEGORY": "HG", "TITLE_ID": "TESTOWN01"}))
-        system.build_program("own", installed / "USRDIR/EBOOT.BIN")
+        system.build_program("own", self.here / "own.elf")  # (not at once in its place: on Windows a folder for WSL would stay beside it)
+        shutil.copy(self.here / "own.elf", installed / "USRDIR/EBOOT.BIN")
         system.build_program("game", self.here / "game.elf")
         before = {p: p.read_bytes() if p.is_file() else None for p in installed.rglob("*")}
         status, lines = self.play(program=installed / "USRDIR/EBOOT.BIN", code="-")
