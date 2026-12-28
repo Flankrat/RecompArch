@@ -632,11 +632,10 @@ SaveImportResult SaveImport_All(const fs::path& source, const std::vector<SaveIm
             for (const fs::path& part : parts)
             {
                 SaveImportResult one = SaveImport_All(part, games, false, waitingDir);
-                if (one.imported == 0 && !one.failed && !one.error.empty()) continue;   // (an empty card or folder)
+                if (one.imported == 0 && !one.error.empty()) continue;   // (an empty card or folder. One that can't be read has lines, no error)
                 all.imported += one.imported;
                 all.failed += one.failed;
                 all.lines.push_back(std::format("From {}:", U8(part.lexically_relative(source))));
-                if (!one.error.empty()) all.lines.push_back("  " + one.error);
                 for (const std::string& l : one.lines) all.lines.push_back("  " + l);
             }
             if (all.imported == 0 && all.lines.empty())
