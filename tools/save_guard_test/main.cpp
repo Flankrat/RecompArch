@@ -27,6 +27,8 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include "platform/self_path.h"
+
 #include <csignal>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -307,7 +309,7 @@ int main(int argc, char** argv)
     GetModuleFileNameW(nullptr, me, 4095);
     s_self = me;
 #else
-    s_self = fs::read_symlink("/proc/self/exe", ec);
+    s_self = Platform_SelfPath();
 #endif
     std::random_device seed;
     const fs::path root = fs::temp_directory_path() / std::format("recomparch save guard {}", seed());
