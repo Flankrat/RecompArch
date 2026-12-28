@@ -192,6 +192,17 @@ class File(unittest.TestCase):
         self.assertIn('R', shown)
         self.assertLessEqual(shown - {' '}, set(make_program.LETTERS))
 
+    def test_disc(self):
+        image = make_program.disc(self.file)
+        self.assertEqual(len(image) % 2048, 0)
+        volume = image[32 * 2048:33 * 2048]
+        self.assertEqual((volume[:20], volume[0x7EC:0x800]), (b'MICROSOFT*XBOX*MEDIA',) * 2)
+        folder, size = struct.unpack_from('<II', volume, 20)
+        left, right, start, length, kind, name = struct.unpack_from('<HHIIBB', image, folder * 2048)
+        self.assertEqual((left, right, kind & 0x10, size), (0, 0, 0, 2048))
+        self.assertEqual(image[folder * 2048 + 14:folder * 2048 + 14 + name], b'default.xex')
+        self.assertEqual(image[start * 2048:start * 2048 + length], self.file)
+
     def test_same_file_each_time_and_auto_differs_in_one_word(self):
         self.assertEqual(self.file, make_program.make())
         auto = make_program.make(auto=True)

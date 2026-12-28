@@ -545,13 +545,14 @@ jobs:
           echo "$out" | grep -q "ReXGlue SDK 0.15.0"
 
       # Our own Xbox 360 program (tools/x360_test), recompiled and run without a graphics card: its system
-      # calls, its sound's level, a save written, read again and cut off
+      # calls, its sound's level, a save written, read again and cut off; then its library, as the hub plays it,
+      # with two controllers that come and go
       - name: Xbox 360 test program runs
         shell: bash
         run: |
-          program=out/cores/x360/RecompArch_X360Test
-          [ "$RUNNER_OS" = Windows ] && program=$program.exe
-          python tools/x360_test/check.py $program game/OWNTEST_X360
+          [ "$RUNNER_OS" = Windows ] && exe=.exe
+          python tools/x360_test/check.py out/cores/x360/RecompArch_X360Test$exe game/OWNTEST_X360 \
+            --play build/${{ matrix.preset }}/cores/x360-build/recomparch_x360_play$exe
 
       # ReXGlue as built here holds no key of the console (tools/fetch_cores.py cuts them out): the
       # libraries and the tool that read an Xbox 360 executable, byte by byte

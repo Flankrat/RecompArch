@@ -4,6 +4,7 @@ installs, builds and plays it without a console key (recipes/x360/owntest).
 
   python tools/x360_test/make_program.py <folder>            for the hub: choose <folder>/default.xex
   python tools/x360_test/make_program.py <folder> --auto     saves by itself after a second and then ends
+  python tools/x360_test/make_program.py <folder> --iso      a disc image, <folder>/x360-test.iso, for a game folder
 
 What it does on the screen and in the log (its lines begin with "owntest:"):
   picture   its name, a counter, a square that moves and a background that changes, 60 times a second
@@ -619,6 +620,22 @@ def program_code(d):
         a.bne(quiet)
         say('%d pictures, %d blocks of sound', r(31), m('blocks'))
         a.label(quiet)
+        # The next picture is drawn where the last but one was: only once the chip has read all it was told (it notes
+        # how far it is in the "write back" word), a tenth of a second at most. Else a slow card shows half of one
+        a.li(31, 100)
+        reads = a.label()
+        a.get(3, d['write back'])
+        a.lwz(3, 0, 3)
+        a.get(4, d['ring at'])
+        a.cmpw(3, 4)
+        through = a.new_label()
+        a.beq(through)
+        call('KeDelayExecutionThread', 1, 0, d['a millisecond'])
+        a.addi(31, 31, -1)
+        a.cmpwi(31, 0)
+        a.bgt(reads)
+        a.label(through)
+        a.get(31, d['frame'])
         # by itself (--auto): a save after a second, the end after four
         by_hand = a.new_label()
         a.get(3, d['auto'])
@@ -736,15 +753,28 @@ def make(auto=False):
     return xex(*link(auto))
 
 
+def disc(program):
+    """A disc image with that one file in it: the file system's description in sector 32 (as runtime/install/xbox_disc.cpp
+    reads it), the root folder in 33, the file from 34 on"""
+    sector = 2048
+    name = b'default.xex'
+    entry = struct.pack('<HHIIBB', 0, 0, 34, len(program), 0x80, len(name)) + name     # (no other entry before or after it)
+    magic = b'MICROSOFT*XBOX*MEDIA'                                                    # (what the format begins and ends with)
+    volume = (magic + struct.pack('<II', 33, sector)).ljust(0x7EC, b'\0') + magic
+    image = bytes(32 * sector) + volume + entry.ljust(sector, b'\xFF') + program
+    return image.ljust(-(-len(image) // sector) * sector, b'\0')
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('folder', help='where default.xex goes (made when it is not there)')
+    p.add_argument('folder', help='where the file goes (made when it is not there)')
     p.add_argument('--auto', action='store_true', help='saves by itself after a second and ends after four')
+    p.add_argument('--iso', action='store_true', help='x360-test.iso, a disc image, instead of default.xex')
     args = p.parse_args()
     os.makedirs(args.folder, exist_ok=True)
-    path = os.path.join(args.folder, 'default.xex')
+    path = os.path.join(args.folder, 'x360-test.iso' if args.iso else 'default.xex')
     with open(path, 'wb') as f:
-        f.write(make(args.auto))
+        f.write(disc(make(args.auto)) if args.iso else make(args.auto))
     print(path)
 
 

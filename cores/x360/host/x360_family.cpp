@@ -663,6 +663,9 @@ class HostPadDriver final : public rex::hid::IInputDriver {
       d.id = rex::hid::PadDeviceID{port + 1};   // (0 is no pad)
       d.name = "RecompArch controller " + std::to_string(port + 1);
       d.info.type = rex::hid::PadType::kX360;
+      // The hub's port is the player. Without this ReXGlue gives each new pad the first free place, and
+      // controller 2, plugged in again while controller 1 was away, came back as player 1.
+      d.identity.xinput_slot = static_cast<rex::i32>(port);
       out.push_back(std::move(d));
     }
   }

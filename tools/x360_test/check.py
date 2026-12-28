@@ -3,18 +3,25 @@
 log what it says: the game code the console's core made of it, its system calls, its sound and its save.
 
   python tools/x360_test/check.py <RecompArch_X360Test program> <folder with default.xex> [--log <file>]
+                                  [--play <recomparch_x360_play>]
 
 The program is what the Xbox 360 core builds when game/OWNTEST_X360/default.xex is there (cores/x360/game.cmake).
 Three runs with one folder for the saves: none yet; the first one's save read again; that save cut off in between.
+With --play also the console family's library next to it, which the hub plays: cores/x360/selftest/family_play.cpp is
+its host, with two controllers that are plugged, unplugged and pressed.
 Exit code 0 when everything was as it should be.
 """
 import argparse
 import glob
+import shutil
 import os
 import re
 import subprocess
 import sys
 import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import make_program   # noqa: E402
 
 LIMIT = 120   # seconds for one run: it ends by itself after 240 pictures, four seconds
 
@@ -58,11 +65,33 @@ def look(name, want, got, tests):
     return not wrong
 
 
+def play(host, program):
+    """The library as the hub plays it: (whether all went well, what the host said)"""
+    base = os.path.splitext(os.path.abspath(program))[0]
+    library = next((p for p in (f'{base}/recomparch_x360.dll', f'{base}_family/recomparch_x360.so') if os.path.exists(p)), None)
+    if not library:
+        return False, f'no family library beside {program}'
+    folder = tempfile.mkdtemp(prefix='x360-play-')
+    try:
+        make = os.path.join(folder, 'game')
+        os.makedirs(make)
+        with open(os.path.join(make, 'default.xex'), 'wb') as f:
+            f.write(make_program.make())      # (the one that waits for its controllers)
+        done = subprocess.run([os.path.abspath(host), library, make, os.path.join(folder, 'data')], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              timeout=900, cwd=folder)
+        return done.returncode == 0, done.stdout.decode('utf-8', 'replace')
+    except subprocess.TimeoutExpired as e:
+        return False, 'still running after 900 s\n' + (e.stdout or b'').decode('utf-8', 'replace')
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('program')
     p.add_argument('game', help='folder with the default.xex of make_program.py --auto')
     p.add_argument('--log', help='keeps the whole logs in this file')
+    p.add_argument('--play', help='the core\'s recomparch_x360_play: plays the family library too')
     args = p.parse_args()
     good, logs = True, []
     end = 'ends after 240 pictures'
@@ -92,6 +121,12 @@ def main():
             f.write(whole)
     if not good:
         print(whole[-6000:])
+    if args.play:
+        right, said = play(args.play, args.program)
+        print('the hub\'s library: ' + (said.strip().splitlines() or ['said nothing'])[-1])
+        if not right:
+            print(said[-6000:])
+        good &= right
     return 0 if good else 1
 
 
