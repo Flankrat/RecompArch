@@ -998,16 +998,15 @@ static bool InRunningProgram(uint32_t addr)
 
 // Code the game loaded its own way at addr (not the code of the recompiled program running,
 // main.dol or another of the disc's, and not a linked module's): its piece (hot_code.h
-// HotCode_FindLoaded; the fully native mode waits for one to compile), or null. While main.dol
-// runs, any such code gets a piece; while another recompiled program of the disc is in its
-// place, only the disc's own code the build made pieces of (HotCode_FindLoadedReady: Call of
-// Duty 2's levels run the disc's apploader to start the next level), the rest stays with the
-// interpreter as before; while a program no build matches is, nothing (all interpreted).
+// HotCode_FindLoaded; the fully native mode waits for one to compile), or null. The same whichever
+// recompiled program of the disc runs, main.dol or another (a piece is that program's: hot_code.cpp
+// Key; Call of Duty 2's level programs load small functions to 8155C178 and 8159BED8, which stayed
+// interpreted until Dec 28 2026); while a program no build matches is there, nothing (all interpreted).
 // ready: only a piece that is ready now (GoOnAt)
 static PPCFunc LoadedPieceAt(uint8_t* base, uint32_t addr, bool ready = false)
 {
     if (s_mainReplaced || InRunningProgram(addr) || InLinkedModule(addr)) return nullptr;
-    if (ready || s_activeImage != 0) return HotCode_FindLoadedReady(base, addr);
+    if (ready) return HotCode_FindLoadedReady(base, addr);
     return HotCode_FindLoaded(base, addr, g_config.fullyNative);
 }
 
