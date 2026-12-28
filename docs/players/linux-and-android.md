@@ -13,7 +13,9 @@ The other guides apply here too. This page has only what is different.
 | PlayStation | experimental, homebrew works | experimental, homebrew works | not yet |
 | Dreamcast | experimental, homebrew only | experimental, homebrew only | not yet |
 | Sega Saturn | yes, experimental | yes, experimental | not yet |
-| PlayStation 2 | yes, experimental | yes, experimental | not yet |
+| PlayStation 2 | experimental, homebrew only | experimental, homebrew only | not yet |
+| PlayStation 3 | experimental, homebrew only | experimental, homebrew only | not yet |
+| Wii U | experimental | experimental, hardly tried | not yet |
 | Nintendo 3DS | experimental, homebrew only | experimental, homebrew only; needs a graphics card with Vulkan | not yet |
 | PSP | experimental, homebrew only | experimental, homebrew only | not yet |
 | PlayStation Vita | experimental, homebrew only | experimental, homebrew only; needs a graphics card with Vulkan | not yet |

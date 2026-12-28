@@ -8,11 +8,13 @@
 #include "../crash_report.h"
 #include "../log.h"
 #include "../platform/platform.h"
+#include "../platform/save_file.h"
 #include "../platform/utf8_path.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <fstream>
 #include <map>
 #include <mutex>
@@ -97,8 +99,13 @@ std::map<std::string, CacheEntry> LoadCache()
 
 void SaveCache(const std::map<std::string, CacheEntry>& cache)
 {
-    std::ofstream f(CacheFile(), std::ios::binary | std::ios::trunc);
-    for (auto& [path, e] : cache) f << path << '\t' << e.size << '\t' << e.time << '\t' << e.id << '\t' << e.title << '\n';
+    std::ostringstream text;
+    for (auto& [path, e] : cache) text << path << '\t' << e.size << '\t' << e.time << '\t' << e.id << '\t' << e.title << '\n';
+    // (whole or not at all: a line cut in the middle would give its game half an ID at the next start. When
+    // it can't be written, the files are only opened again)
+    const std::string s = std::move(text).str();
+    std::string error;
+    if (!SaveFile_Replace(CacheFile(), s.data(), s.size(), &error, { .wait_ms = 100 })) LOG_DEBUG("library: what the scan learnt is not kept: {}", error);
 }
 
 // A file the last run crashed on while reading it (ProbeFile): marked in the cache so it is
@@ -156,6 +163,7 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
     RecordCrashedProbe(cache);
     std::vector<LibraryImage> found;
     std::vector<fs::path> crashed, unknown, locked;
+    auto saved = std::chrono::steady_clock::now();
     std::error_code ec;
     Probe probe;
     auto visit = [&](const fs::directory_entry& de) {
@@ -201,13 +209,18 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
             // (tabs and line breaks can't go in the cache's lines)
             std::replace_if(e.title.begin(), e.title.end(), [](char c) { return c == '\t' || c == '\n' || c == '\r'; }, ' ');
             if (!e.id.empty() && needsKey.empty()) GameArt_FromImage(e.id, de.path());   // its banner for the list (GameCube; once)
-            // what was learnt so far is kept: a crash on a later file doesn't lose it. Of a file that
+            // what was learnt so far is kept: a crash on a later file loses a second of it at most (each
+            // writing waits for the drive, too long for every one of a thousand new games). Of a file that
             // couldn't be read nothing was learnt: it is looked at again at the next scan, and the
             // cache isn't written for it (a folder can hold thousands)
             if (!e.id.empty() && needsKey.empty())
             {
                 cache[key] = e;
-                SaveCache(cache);
+                if (const auto now = std::chrono::steady_clock::now(); now - saved >= std::chrono::seconds(1))
+                {
+                    SaveCache(cache);
+                    saved = std::chrono::steady_clock::now();
+                }
             }
         }
         if (!needsKey.empty())
@@ -297,9 +310,14 @@ bool Library_Subfolders()
 
 void Library_SetFolders(const std::vector<fs::path>& folders, bool subfolders)
 {
-    std::ofstream f(ListFile(), std::ios::binary | std::ios::trunc);
-    f << "subfolders=" << (subfolders ? "true" : "false") << '\n';
-    for (const fs::path& p : folders) f << ToUtf8(p) << '\n';
+    std::string s = std::string("subfolders=") + (subfolders ? "true" : "false") + '\n';
+    for (const fs::path& p : folders) s += ToUtf8(p) + '\n';
+    // Whole or not at all: if the program dies or the disk is full, the old list stays. Windows refuses while
+    // another program has the file open, which is over in a moment: it is tried again for 0.1 s
+    // (not for the second a save gets: the window stands still meanwhile)
+    std::string error;
+    if (!SaveFile_Replace(ListFile(), s.data(), s.size(), &error, { .wait_ms = 100 }))
+        LOG_WARN("library: the list of game folders is not saved: {}", error);
 }
 
 void Library_StartScan()

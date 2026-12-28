@@ -24,8 +24,8 @@ later.
 
 ## How to build
 
-* **One game:** open its **Properties** and press **Build the game's code**. For a game nobody has
-  tried yet the button says **Try building it (experimental)**.
+* **One game:** open its **Properties** and press **Build the game's code**. For a GameCube or Wii game
+  nobody has tried yet the button says **Try building it (experimental)**.
 * **Many games:** choose **Tools > Build all games...**, tick what you want and press **Build
   them**. The games are built one after another. One that fails doesn't stop the others.
 
