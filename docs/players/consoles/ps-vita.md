@@ -51,9 +51,10 @@ RTX 4070. These are small programs; we don't know yet how a large one does.
 ## What we tried
 
 26 free programs, and all of them start. The games Leftseat, Trogdor: Reburninated, Dungeon Rush, Abuse, Atomiks, Connect Four, MaDn
-(Ludo), Glitch Blocks, Ball Hunter, MSweep, vitaSnake, Card Quest and three small ones (Breakout, Snake and Space Invaders) can be played,
+(Ludo), Glitch Blocks, Ball Hunter, MSweep, Card Quest and three small ones (Breakout, Snake and Space Invaders) can be played,
 and so do the text tester and most of the example programs of VitaSDK, the free toolkit that Vita homebrew is made with. BLASTbeat shows its
 title, which is all there is of it so far. Trogdor is silent: its sounds are separate files, not in its package.
+vitaSnake shows its menus, but not the snake: a fault of its own.
 
 If a program doesn't start or something looks wrong, please [send a report](../problems.md) with the program's name and
 where you got it.
