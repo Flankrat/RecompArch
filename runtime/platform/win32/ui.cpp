@@ -6,6 +6,7 @@
 #include "../../cpu/game_dll.h"
 #include "../../install/install.h"
 #include "../../install/releases.h"
+#include "../../log.h"
 
 #include <algorithm>
 #include <atomic>
@@ -66,6 +67,11 @@ const std::wstring s_launcherClass = std::wstring(AppInfo::kNameW) + L"Launcher"
 // noted here and acted on by the hub's loop (UiWindow_Pump).
 LRESULT CALLBACK HandleStartupWindowMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
+    LRESULT done = 0;
+    if (TestWindow_Message(hwnd, msg, wp, lp, done, [](DWORD idle) {
+            LOG_WARN("test window: Windows activated the hub's window ({} ms after the last key or mouse input), the focus goes back", idle);
+        }))
+        return done;
     if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp)) return TRUE;   // (ImGui used it)
     switch (msg)
     {

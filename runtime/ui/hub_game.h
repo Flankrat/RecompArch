@@ -45,8 +45,8 @@ const std::string& HubGame_LastEnd();
 // Why the last game (HubGame_Data) couldn't be played, in its console's own words ("@@hub refused
 // <sentence>", main.cpp RefuseGame); "" when it played, or ended any other way
 const std::string& HubGame_Refused();
-// The last game that ended, if it had to be ended by force because it hung ("": it didn't). It stays while the next game plays, so that
-// a waiting Play or a Reset doesn't hide it; HubGame_ForcedSeen: the player has read it
+// A game that didn't get through its end, so that a save may be lost: it was ended by force, or gave up by itself ("": none). It stays
+// until the player has read it (HubGame_ForcedSeen), whatever plays or ends meanwhile; then comes the next such game, if there is one
 const std::filesystem::path& HubGame_Forced();
 void HubGame_ForcedSeen();
 // Play, asked once per hub frame while it is pressed or waits (after HubGame_Poll). Pressed while the last game still saves and

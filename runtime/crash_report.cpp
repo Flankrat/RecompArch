@@ -91,6 +91,55 @@ static std::string ReadFile(const fs::path& p)
     return ss.str();
 }
 
+// A log for a report: whole, or of a very long one its start and its end. The report is made while the
+// program crashes, with little time (Linux: ten seconds), its names are looked for in every letter, and a
+// report of hundreds of megabytes isn't taken by the server either.
+static std::string ReadLog(const fs::path& p)
+{
+    constexpr uint64_t kStart = 1u << 20, kEnd = 7u << 20;
+    std::ifstream f(p, std::ios::binary | std::ios::ate);
+    const std::streamoff size = f ? (std::streamoff)f.tellg() : 0;
+    if (size <= 0) return {};
+    const auto part = [&](uint64_t from, uint64_t n) {
+        std::string s((size_t)n, '\0');
+        f.clear();
+        f.seekg((std::streamoff)from);
+        f.read(s.data(), (std::streamsize)n);
+        s.resize((size_t)f.gcount());
+        return s;
+    };
+    if ((uint64_t)size <= kStart + kEnd) return part(0, (uint64_t)size);
+    // (cut at line ends: half a line could hold half a name, which nobody would find)
+    std::string start = part(0, kStart), end = part((uint64_t)size - kEnd, kEnd);
+    start.resize(start.rfind('\n') + 1);
+    end.erase(0, end.find('\n') + 1);
+    return start + std::format("[...] {} MB of this log are left out here\n", ((uint64_t)size - start.size() - end.size()) >> 20) + end;
+}
+
+// The settings without what says something about the player, not about the program: his camera's name (often
+// "<somebody>'s phone") and the addresses in his network
+static std::string SettingsForReport(const std::string& text)
+{
+    std::string out;
+    for (size_t at = 0; at < text.size();)
+    {
+        const size_t end = std::min(text.find('\n', at), text.size() - 1) + 1;
+        std::string line = text.substr(at, end - at);
+        at = end;
+        const size_t eq = line.find('=');
+        if (eq != std::string::npos)
+        {
+            std::string key = line.substr(0, eq);
+            std::erase_if(key, [](unsigned char c) { return std::isspace(c); });
+            for (char& c : key) c = (char)std::tolower((unsigned char)c);
+            const size_t value = line.find_first_not_of(" \t\r\n", eq + 1);
+            if ((key == "camera_device" || key == "dsu_servers") && value != std::string::npos) line = line.substr(0, value) + "<set>\n";
+        }
+        out += line;
+    }
+    return out;
+}
+
 static void WriteFile(const fs::path& p, const std::string& s)
 {
     std::ofstream f(p, std::ios::binary);
@@ -224,7 +273,9 @@ static std::string LogOfOtherGame(const std::string& log)
 static void CopyPrivate(const fs::path& from, const fs::path& to)
 {
     std::error_code ec;
-    if (fs::exists(from, ec)) WriteFile(to, Private(ReadFile(from)));
+    if (!fs::exists(from, ec)) return;
+    if (from.extension() == ".log") WriteFile(to, Private(ReadLog(from)));
+    else WriteFile(to, Private(from.extension() == ".ini" ? SettingsForReport(ReadFile(from)) : ReadFile(from)));
 }
 
 static void WriteMarker()
@@ -321,7 +372,7 @@ void CrashReport_SessionStart(const fs::path& userDir)
                 size_t end = marker.find('\n', at + 5);
                 logOf = fs::path(marker.substr(at + 5, end == std::string::npos ? std::string::npos : end - at - 5));
             }
-            std::string log = ReadFile(logOf);
+            std::string log = ReadLog(logOf);
             WriteFile(rep / (std::string(AppInfo::kName) + ".log"), Private(log));
             CopyPrivate(userDir / "config.ini", rep / "config.ini");
             std::string what = "the previous session ended without a clean exit (closed from the task manager, killed, "
@@ -392,7 +443,7 @@ fs::path CrashReport_Write(const char* kind, const std::string& what, void* exce
     if (exceptionInfo && Platform_WriteMiniDump(dir / "minidump.dmp", exceptionInfo))
         extra = "  minidump.dmp the program's threads, their stacks and registers at the crash, and the\n"
                 "               names of the loaded files (no other memory: no game data)\n";
-    std::string log = ReadFile(LogPath());
+    std::string log = ReadLog(LogPath());
     // a player's report: not another game's log (LogOfOtherGame)
     bool isReport = std::string(kind) == "report";
     if (std::string other = isReport ? LogOfOtherGame(log) : std::string(); !other.empty())
@@ -408,7 +459,7 @@ fs::path CrashReport_Write(const char* kind, const std::string& what, void* exce
     // "stuck on first screen" arrived with only the hub's log).
     fs::path gameLog = LogPath().parent_path() / (std::string(AppInfo::kName) + ".log");
     if (std::error_code ec; gameLog.filename() != LogPath().filename() && fs::exists(gameLog, ec) &&
-                            !(isReport && !LogOfOtherGame(ReadFile(gameLog)).empty()))
+                            !(isReport && !LogOfOtherGame(ReadLog(gameLog)).empty()))
     {
         CopyPrivate(gameLog, dir / "game.log");
         extra += "  game.log     the last game session's log (the game's own: what it did)\n";

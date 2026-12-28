@@ -27,7 +27,7 @@ struct GameListEntry
     std::string region;             // the release's name, e.g. "USA"
     std::string console;            // "GameCube", "Wii", "Xbox 360", "Xbox"
     // two things kept apart: what can be done with it now, and how well it runs
-    std::string status;             // "Ready", "Not built yet", "Not installed", "Update available", ...
+    std::string status;             // "Ready", "Not built yet", "Rebuild needed", "Not installed", "Update available", ...
     std::string compat;             // "Playable", "Functional", "In progress", "Experimental"; "": can't be told
     bool experimental = false;      // a disc without a recipe (local_games.h) that we haven't tested
     bool ready = false;             // its code (or program) is built: Play should work

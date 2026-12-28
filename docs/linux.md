@@ -16,7 +16,7 @@ The runtime matches the Windows one in everything outside `runtime/platform/linu
 | Component | Windows | Linux |
 |---|---|---|
 | Window and events | A Win32 window thread | An SDL3 window on the main thread; the game runs on a second thread with a 256 MiB stack |
-| Graphics | Direct3D 11 | Chosen in Graphics > GameCube / Wii > Backend: the same D3D11 renderer on [dxvk-native](https://github.com/doitsujin/dxvk) (D3D11 over Vulkan; what Auto picks), the renderer's own Vulkan backend (`runtime/gx/gfx_vulkan.cpp`, shared with Android) or OpenGL 4.5 (`runtime/gx/gfx_opengl.cpp`). Only D3D11 has the in-game overlay so far |
+| Graphics | Direct3D 11 | Chosen with **Graphics API** in the settings: the same D3D11 renderer on [dxvk-native](https://github.com/doitsujin/dxvk) (D3D11 over Vulkan; what Auto picks), the renderer's own Vulkan backend (`runtime/gx/gfx_vulkan.cpp`, shared with Android) or OpenGL 4.5 (`runtime/gx/gfx_opengl.cpp`). Only D3D11 has the in-game overlay so far |
 | HLSL compiler | `d3dcompiler_47` | [vkd3d-shader](https://gitlab.winehq.org/wine/vkd3d) (the compiler of Wine and Proton), linked into the program |
 | Input | XInput and `GetAsyncKeyState` | SDL3 gamepads (Steam Input included), keyboard and mouse, with the same bindings and key names |
 | Audio | XAudio2 | SDL3 audio streams on top of PipeWire, PulseAudio or ALSA |
@@ -147,7 +147,7 @@ cmake --build --preset linux-clang
 ```
 
 After the build, the two dxvk libraries and `libSDL3.so.0` are in `out/` next to the program
-(found through `$ORIGIN`). The program has all three game renderers; pick one in Graphics
+(found through `$ORIGIN`). The program has all three game renderers; pick one with **Graphics API** in the
 settings, or for one run with `RECOMP_GFX_BACKEND=d3d11|vulkan|opengl` (Vulkan needs 1.3 with
 push descriptors, `RECOMP_VK_VALIDATION=1` turns on Khronos's validation layer when it is
 installed; OpenGL needs 4.6 or 4.5 with ARB_gl_spirv, `RECOMP_GL_DEBUG=1` logs the driver's
@@ -193,12 +193,12 @@ Checking other hardware this way needs roughly 20 minutes:
    `D3D11 adapter: <your GPU>`, rather than `llvmpipe`.
 3. Controller: the stick and A drive the menus; the HOME menu comes up with View + Start; the
    controller rumbles when you take damage (the Rumble
-   option under Settings > Input).
+   option under Settings > Controllers and hotkeys).
 4. Mouse and keyboard: WASD, Space and J respond; F11 toggles fullscreen and F9 saves a
    screenshot; in menus the mouse steers the Wii Remote's pointer.
 5. Finish a whole mission. Write down the frame rate (every 3 seconds the log gets a
    `status:` line) and anything odd: stutter, missing objects, colours that are wrong.
-6. Mods: browse GameBanana from Settings > Mods and see that previews show up; install a mod,
+6. Mods: browse GameBanana from the game's Properties > Mods and see that previews show up; install a mod,
    confirm the game uses it once restarted, and remove it again. The "Open mods folder"
    button should bring up a file manager window.
 7. Settings, in the hub while the game plays: pick another internal resolution (the picture changes

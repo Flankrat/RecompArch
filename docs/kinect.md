@@ -14,7 +14,7 @@ for Windows runtime, and you don't need to install the Kinect SDK.
 
 ## Turning it on
 
-1. In the hub, pick the game and open its own settings (Properties > Input). Under
+1. In the hub, pick the game and open its own settings (Properties > Settings). Under
    **Kinect input**, set **Body** to **Kinect (Xbox 360 sensor)** or **Kinect (Xbox One
    sensor)**. The choice is per game; every other game keeps the controller.
 2. Start the game. While the Kinect's cameras are on, the hub shows **Camera on (Kinect v1)**

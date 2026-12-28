@@ -15,8 +15,9 @@
 //   NAND; the GameCube saves into its memory card file (GC/MemoryCardA.<region>.raw, made as
 //   Dolphin's default 2043-block card when there's none), as its Memory Card Manager's import
 //   does, and into its GCI folder too when it has one.
-// Nothing is deleted or silently overwritten: a file that's replaced is kept next to it
-// (".before-export"). The game's own saves aren't touched.
+// Nothing is deleted or silently overwritten: what is replaced (a file; of a Wii save its whole data
+// folder, whose files belong together) is kept next to it (".before-export"). The game's own saves
+// aren't touched.
 #include "save_import.h"
 
 #include <filesystem>
@@ -28,7 +29,7 @@ struct SaveExportResult
     int exported = 0;                  // saves (GameCube) or files (Wii) written
     std::vector<std::string> lines;    // what happened, one line each, for the player
     std::string error;                 // non-empty: nothing was exported
-    int failed = 0;                    // files that couldn't be read or written, each with its line
+    int failed = 0;                    // files that couldn't be read, written or used, each with its line
 };
 
 // One game's saves into dest (Dolphin's user folder layout)

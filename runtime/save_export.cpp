@@ -11,7 +11,6 @@
 #include <algorithm>
 #include <cstring>
 #include <format>
-#include <fstream>
 #include <map>
 #include <set>
 
@@ -23,14 +22,6 @@ std::string U8(const fs::path& p)
 {
     std::u8string s = p.u8string();
     return std::string(s.begin(), s.end());
-}
-
-std::vector<uint8_t> ReadFile(const fs::path& p)
-{
-    std::error_code ec;
-    if (!fs::is_regular_file(p, ec)) return {};   // (a folder opens as a file on Linux, and reading it throws)
-    std::ifstream f(p, std::ios::binary);
-    return std::vector<uint8_t>(std::istreambuf_iterator<char>(f), {});
 }
 
 // written to a temporary file, closed and checked, then renamed over the target (a crash or a
@@ -108,15 +99,17 @@ std::string TitleHex(const std::string& gameId)
     return h;
 }
 
-// A GameCube game's saves: the .gci files of its card folder
-std::vector<gci::File> GameCubeSaves(const SaveImportGame& game, std::vector<std::string>& notes)
+// A GameCube game's saves: the .gci files of its card folder. One that can't be read counts as failed, and has its line
+std::vector<gci::File> GameCubeSaves(const SaveImportGame& game, SaveExportResult& r)
 {
     gci::Folder f;
     f.dir = game.nand / "memcard" / gci::RegionFolder(game.id) / "Card A";
     f.gameCode = game.id.substr(0, 4);
     std::error_code ec;
     if (!fs::is_directory(f.dir, ec)) return {};
-    return f.Load(notes);
+    std::vector<gci::File> saves = f.Load(r.lines);
+    r.failed += (int)f.unreadable.size();
+    return saves;
 }
 
 // The GameCube saves as .gci files into a GCI folder (Dolphin's GC/<region>/Card A)
@@ -147,11 +140,17 @@ bool PutOnCard(const fs::path& card, const std::vector<gci::File>& saves, SaveEx
     const bool existed = fs::is_regular_file(card, ec);
     if (existed)
     {
-        old = ReadFile(card);
+        if (!SaveFile_Read(card, old))
+        {
+            r.lines.push_back(std::format("{}: the memory card couldn't be read (does another program have it open?); left as it is", U8(card.filename())));
+            r.failed++;
+            return false;
+        }
         if (old.size() < gci::kBlockSize * gci::kFirstDataBlock || old.size() % gci::kBlockSize ||
             !gci::ReadCard(old.data(), old.size(), on, notes))
         {
             r.lines.push_back(std::format("{}: not a formatted memory card; left as it is", U8(card.filename())));
+            r.failed++;
             return false;
         }
     }
@@ -193,6 +192,7 @@ bool PutOnCard(const fs::path& card, const std::vector<gci::File>& saves, SaveEx
     {
         r.lines.push_back(std::format("{}: not enough room ({} saves, {} blocks of {}); left as it is", U8(card.filename()),
                                       on.size(), blocks, room));
+        r.failed++;
         return false;
     }
     std::vector<uint8_t> out(old.size(), 0xFF);
@@ -206,40 +206,101 @@ bool PutOnCard(const fs::path& card, const std::vector<gci::File>& saves, SaveEx
     return true;
 }
 
-// A Wii game's save folder into a Dolphin NAND (its title/00010000/<hex>/data)
+// The files of a folder and of those in it, by their names from there on, and the folders. False: one of them (bad) can't be read, or
+// the list breaks off
+using Files = std::map<fs::path, std::vector<uint8_t>>;
+bool ReadFolder(const fs::path& dir, Files& files, std::vector<fs::path>& dirs, std::string& bad)
+{
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
+    {
+        std::error_code e2;
+        const fs::path rel = it->path().lexically_relative(dir);
+        if (it->is_directory(e2)) dirs.push_back(rel);
+        else if (!SaveFile_Read(it->path(), files[rel]))
+        {
+            bad = U8(rel);
+            return false;
+        }
+    }
+    if (ec) bad = "the folder";
+    return !ec;
+}
+
+// A folder of our own for the new save beside Dolphin's: <data>.exporting, or -2, ... Earlier ones go first, as far as they can be deleted
+fs::path OwnFolder(const fs::path& data)
+{
+    std::error_code ec;
+    for (int n = 1;; n++)
+    {
+        fs::path own = data;
+        own += n == 1 ? ".exporting" : std::format(".exporting-{}", n);
+        fs::remove_all(own, ec);
+        if (!fs::exists(fs::symlink_status(own, ec))) return own;
+    }
+}
+
+// A Wii game's save folder into a Dolphin NAND (its title/00010000/<hex>/data). Its files belong together, so the folder is replaced
+// whole: the new one is written beside the one there, which then steps aside (.before-export), and the new one gets its name. When
+// anything fails before that, or another program has a file there open (Windows renames no such folder), nothing has changed
 void PutWii(const SaveImportGame& game, const fs::path& root, SaveExportResult& r)
 {
     const std::string hex = TitleHex(game.id);
     SaveImport_Recover(game.id, game.nand);
     const fs::path from = game.nand / "title" / "00010000" / hex / "data";
-    const fs::path to = root / "Wii" / "title" / "00010000" / hex / "data";
+    fs::path to = root / "Wii" / "title" / "00010000" / hex / "data";
     std::error_code ec;
     if (!fs::is_directory(from, ec)) return;
-    // all of the save is read before the first file is written: the files belong together, and one that can't be read (another
-    // program has it open) must not become an empty one in Dolphin's folder
-    std::vector<std::pair<fs::path, std::vector<uint8_t>>> files;
-    std::string bad;
-    for (fs::recursive_directory_iterator it(from, ec), end; !ec && it != end && bad.empty(); it.increment(ec))
-    {
-        std::error_code e2;
-        if (it->is_directory(e2)) continue;
-        files.emplace_back(it->path().lexically_relative(from), std::vector<uint8_t>());
-        if (!SaveFile_Read(it->path(), files.back().second)) bad = U8(files.back().first);
-    }
-    if (ec) bad = "the folder";
-    if (!bad.empty())
-    {
-        r.lines.push_back(std::format("{} ({}): {} couldn't be read (does another program have it open?); nothing of this save exported",
-                                      game.id, game.title, bad));
+    if (fs::path real = fs::canonical(to, ec); !ec) to = real;   // (a link to a folder elsewhere stays one)
+    const std::string name = std::format("{} ({})", game.id, game.title);
+    const auto stop = [&](const std::string& why) {
+        r.lines.push_back(name + ": " + why);
         r.failed++;
+    };
+    // all of the save is read before anything is written: one file that can't be read (another program has it open) must not become an
+    // empty one in Dolphin's folder
+    Files files, there;
+    std::vector<fs::path> dirs, theirDirs;
+    std::string bad, why;
+    if (!ReadFolder(from, files, dirs, bad))
+        return stop(std::format("{} couldn't be read (does another program have it open?); nothing of this save exported", bad));
+    if (files.empty()) return;
+    if (fs::is_directory(to, ec) && ReadFolder(to, there, theirDirs, bad) && there == files)
+    {
+        r.exported += (int)files.size();
+        r.lines.push_back(name + ": already there, the same");
         return;
     }
+    const fs::path fresh = OwnFolder(to);
+    const auto unmade = [&](const std::string& what) {
+        std::error_code none;
+        fs::remove_all(fresh, none);
+        stop(what + "; nothing was changed there");
+    };
+    fs::create_directories(fresh, ec);
+    for (const fs::path& d : dirs)
+        if (!ec) fs::create_directories(fresh / d, ec);
+    if (ec) return unmade(std::format("no folder could be made in {} ({})", U8(to.parent_path()), ec.message()));
     for (const auto& [rel, bytes] : files)
-        if (PutFile(to / rel, bytes, r))
-        {
-            r.exported++;
-            r.lines.push_back(std::format("{} ({}): {}", game.id, game.title, U8(rel.generic_u8string())));
-        }
+        if (!WriteFile(fresh / rel, bytes, why)) return unmade(std::format("{} couldn't be written ({})", U8(rel), why));
+    fs::path keep;   // where the save that was there went (empty: there was none)
+    if (fs::is_directory(to, ec) && fs::is_empty(to, ec)) fs::remove(to, ec);   // (nothing to keep)
+    if (fs::exists(fs::symlink_status(to, ec)))
+    {
+        keep = KeepName(to);
+        if (!SaveFile_Rename(to, keep, &why))
+            return unmade(std::format("the save in {} couldn't be replaced ({}; is Dolphin running?)", U8(to), why));
+    }
+    if (!SaveFile_Rename(fresh, to, &why))
+    {
+        std::string back;
+        if (keep.empty() || SaveFile_Rename(keep, to, &back)) return unmade(std::format("the new save couldn't be put in its place in {} ({})", U8(to.parent_path()), why));
+        return stop(std::format("neither save has its name in {} now ({}): rename {} to {} for the one that was there, or {} for the new one",
+                                U8(to.parent_path()), why, U8(keep.filename()), U8(to.filename()), U8(fresh.filename())));
+    }
+    r.exported += (int)files.size();
+    r.lines.push_back(std::format("{}: {} files of the save", name, files.size()));
+    if (!keep.empty()) r.lines.push_back(std::format("{}: the save there was kept as {}", name, U8(keep.filename())));
 }
 
 // What the player reads first when nothing came of it: not "Exported 0 files"
@@ -256,12 +317,10 @@ SaveExportResult SaveExport_Game(const SaveImportGame& game, const fs::path& des
     if (game.wii) PutWii(game, dest, r);
     else
     {
-        std::vector<std::string> notes;
-        std::vector<gci::File> saves = GameCubeSaves(game, notes);
+        const std::vector<gci::File> saves = GameCubeSaves(game, r);
         PutGcis(saves, dest / "GC" / gci::RegionFolder(game.id) / "Card A", r);
-        for (const std::string& n : notes) r.lines.push_back(n);
     }
-    if (!r.exported && r.lines.empty()) r.error = game.title + " has no saves here yet.";
+    if (!r.exported && !r.failed) r.error = game.title + " has no saves here yet.";
     return Told(r);
 }
 
@@ -277,16 +336,14 @@ SaveExportResult SaveExport_All(const std::vector<SaveImportGame>& games, bool w
             PutWii(g, dest, r);
             continue;
         }
-        std::vector<std::string> notes;
-        std::vector<gci::File> saves = GameCubeSaves(g, notes);
+        const std::vector<gci::File> saves = GameCubeSaves(g, r);
         PutGcis(saves, dest / "GC" / gci::RegionFolder(g.id) / "Card A", r);
-        for (const std::string& n : notes) r.lines.push_back(n);
         auto& all = byRegion[gci::RegionFolder(g.id)];
         all.insert(all.end(), saves.begin(), saves.end());
     }
     for (const auto& [region, saves] : byRegion)
         if (!saves.empty()) PutOnCard(dest / "GC" / std::format("MemoryCardA.{}.raw", region), saves, r);
-    if (!r.exported && r.lines.empty()) r.error = "No saves to export yet.";
+    if (!r.exported && !r.failed) r.error = "No saves to export yet.";
     return Told(r);
 }
 
@@ -303,15 +360,13 @@ SaveExportResult SaveExport_ToDolphin(const SaveImportGame& game)
     if (game.wii)
     {
         PutWii(game, user, r);
-        if (!r.exported && r.lines.empty()) r.error = game.title + " has no saves here yet.";
+        if (!r.exported && !r.failed) r.error = game.title + " has no saves here yet.";
         return Told(r);
     }
-    std::vector<std::string> notes;
-    std::vector<gci::File> saves = GameCubeSaves(game, notes);
-    for (const std::string& n : notes) r.lines.push_back(n);
+    const std::vector<gci::File> saves = GameCubeSaves(game, r);
     if (saves.empty())
     {
-        r.error = game.title + " has no saves here yet.";
+        if (!r.failed) r.error = game.title + " has no saves here yet.";
         return Told(r);
     }
     const std::string region = gci::RegionFolder(game.id);
