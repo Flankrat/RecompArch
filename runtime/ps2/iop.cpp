@@ -93,12 +93,9 @@ int32_t FromCard(int32_t v)
 Side::Side() : ram_(RAM) { Restart(); }
 Side::~Side() = default;
 
-void Side::Run(int64_t main_cycles)
+void Side::RunModules()
 {
-    const int64_t until = main_cycles / Modules::MAIN_CYCLES;
-    now_ = main_cycles;
-    if (!Busy())
-        return;
+    const int64_t until = now_ / Modules::MAIN_CYCLES;
     if (pause_end_ && pause_end_ <= until)
     {
         modules_->Run(pause_end_);
@@ -451,7 +448,7 @@ int32_t Side::Brought(const ps2::Module& m, const std::string& from, const std::
     if (TooManyModules())
         return L_NO_MEMORY;
     if (!Busy())
-        modules_->Run(now_ / Modules::MAIN_CYCLES), chip.Run(now_ / Modules::MAIN_CYCLES), chip.out.clear(); // (its clock starts here)
+        modules_->Run(now_ / Modules::MAIN_CYCLES), chip.Skip(now_ / Modules::MAIN_CYCLES), chip.out.clear(); // (its clock starts here)
     const int32_t v = modules_->Load(m, from, arguments, done);
     starts_ = v >= 0;
     if (v < 0)

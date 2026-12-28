@@ -165,6 +165,7 @@ private:
     std::string Format(uint32_t format, const std::function<uint32_t()>& next) const;
     void SendDma(uint32_t list, uint32_t count);
     void SendPacket(uint32_t at, uint32_t size);
+    void Post(std::vector<uint32_t> packet);
     uint32_t StartDrive(uint32_t reason, int64_t cycles);
 
     static int LibraryOf(const std::string& name); // -1: not one of ours

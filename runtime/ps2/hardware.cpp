@@ -5,6 +5,7 @@
 #include "hardware.h"
 
 #include <algorithm>
+#include <bit>
 #include <cstring>
 
 namespace hw
@@ -525,17 +526,13 @@ int64_t Next(const Machine& h)
 }
 int PendingInterrupt(const Machine& h)
 {
-    for (int n = 0; n < 16; n++)
-        if (h.i_stat & h.i_mask & 1u << n)
-            return n;
-    return -1;
+    const uint32_t waits = h.i_stat & h.i_mask & 0xFFFF;
+    return waits ? std::countr_zero(waits) : -1;
 }
 int PendingTransfer(const Machine& h)
 {
-    for (int n = 0; n < 16; n++)
-        if (h.d_stat & h.d_stat >> 16 & 1u << n)
-            return n;
-    return -1;
+    const uint32_t waits = h.d_stat & h.d_stat >> 16 & 0xFFFF;
+    return waits ? std::countr_zero(waits) : -1;
 }
 
 namespace

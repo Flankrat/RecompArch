@@ -71,7 +71,12 @@ public:
     static constexpr uint32_t PACKETS = 0x1000;               // where it sends its own
 
     // The disc's own modules (iop_modules.h). Run: up to this time of the main processor's. Next: when this side has something to do by itself.
-    void Run(int64_t main_cycles);
+    void Run(int64_t main_cycles)
+    {
+        now_ = main_cycles;
+        if (Busy()) // (asked after every few instructions of an interpreted program; most homebrew brings no modules)
+            RunModules();
+    }
     int64_t Next() const { return modules_->Any() ? modules_->Next() * Modules::MAIN_CYCLES : INT64_MAX; }
     bool Busy() const { return modules_->Any(); }
     Spu2 chip;
@@ -93,6 +98,7 @@ public:
 private:
     friend class Modules;
     std::unique_ptr<Modules> modules_;
+    void RunModules();
     int64_t now_ = 0;                 // of the main processor's time
     int64_t pause_end_ = 0;           // of the second processor's time: the pause between two pictures is over then
     bool starts_ = false, later_ = false; // LoadModule: its start goes on and `done` is called later; a call is answered later

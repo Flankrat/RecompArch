@@ -381,10 +381,12 @@ void Modules::Picture(bool begins)
 
 // --- the timers ---
 int64_t Modules::TimerTick(const Timer& t) const { return (t.source == 2 ? 3 : t.source == 4 ? 2344 : 1) * (int64_t)t.scale; } // (cycles; the pixel clock's 2.7 rounded)
-void Modules::TimerSet(Timer& t, uint32_t count) { t.held = count, t.since = cpu_->s.cycles; }
+void Modules::TimerSet(Timer& t, uint32_t count) { t.held = &t < timers_ + 3 ? count & 0xFFFF : count, t.since = cpu_->s.cycles; }
 uint32_t Modules::TimerCount(const Timer& t) const
 {
     const uint64_t c = t.held + (t.runs ? (uint64_t)((cpu_->s.cycles - t.since) / TimerTick(t)) : 0);
+    if ((t.mode & T_BACK) && t.target && t.held <= t.target && c > t.target) // (it has gone round since; see TimerDue)
+        return (uint32_t)(c % t.target);
     return (uint32_t)(&t < timers_ + 3 ? c & 0xFFFF : c);
 }
 int64_t Modules::TimerDue(const Timer& t, bool* end) const
@@ -399,7 +401,11 @@ int64_t Modules::TimerDue(const Timer& t, bool* end) const
         to_end = size - t.held;
     if (end)
         *end = to_end < to_target;
-    const int64_t n = std::min(to_target, to_end);
+    int64_t n = std::min(to_target, to_end);
+    // One that goes round every few cycles is looked at every 128: no handler could follow it on the console either, and its flags stay set.
+    constexpr int64_t OFTEN = 128;
+    if (const int64_t tick = TimerTick(t); n == to_target && (t.mode & T_BACK) && t.target && n * tick < OFTEN)
+        n += (OFTEN - n * tick + t.target * tick - 1) / (t.target * tick) * t.target;
     return n == FOREVER ? FOREVER : t.since + n * TimerTick(t);
 }
 
@@ -433,7 +439,7 @@ void Modules::Due()
                     if (!again)
                         (end ? timers_[n].at_end : timers_[n].at_target).func = 0;
                     else if (!end)
-                        timers_[n].target = again;
+                        timers_[n].target = n < 3 ? again & 0xFFFF : again;
                 });
             else if (t.mode & (end ? T_END : T_TARGET))
                 Interrupt(TIMER_LINE[n]);

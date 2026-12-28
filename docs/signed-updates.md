@@ -82,6 +82,10 @@ know that key; they need the spare's signature beside it (`-AlsoKey`).
 The private keys never belong in the repository, in a message or in a log. `tools/tests/test_update_keys.py` looks for them. The
 tests make their own keys at every run.
 
+`-Retire` works with a signing program whose `update_keys.inc` still has the retired key: the stolen key's id is looked up there. So
+the first file after a theft is made with the program of the release that is out, and the old line leaves `update_keys.inc` in the
+release after it.
+
 ## Making a release
 
 1. Package it (`tools/package_all.ps1 -Publish -Hub -Release <version>`, `tools/package_linux_hub.sh -v <version>`,
@@ -89,8 +93,8 @@ tests make their own keys at every run.
    before its tag exists, so without it the programs call themselves by `git describe` (v0.1.52 was "v0.1.51-10-gb56f84e")
    and the updater keeps offering players the release they already have. Signing compares each zip with its list of files and stops when they don't belong together. `package_all.ps1` refuses a release without public keys unless told `-UnsignedUpdates`.
 2. The owner signs it, in his own window:
-   `powershell -ExecutionPolicy Bypass -File tools\sign_release.ps1 -Version <version> -Dir <folder> -Notes <notes.md> -Key <key file> -Previous <last recomparch-update.txt>`
-3. `tools\sign_release.ps1 -Version <version> -Dir <folder> -Check` checks the folder again, without a key.
+   `powershell -ExecutionPolicy Bypass -File tools\sign_release.ps1 -Version <version> -Dir <folder> -Notes <notes.md> -Key <key file> -Previous <last recomparch-update.txt> -Commit <the commit it was built from>`
+3. `tools\sign_release.ps1 -Version <version> -Dir <folder> -Commit <the same> -Check` checks the folder again, without a key.
 4. Upload `recomparch-update.txt` **with** the release's other files.
 
 `recomparch_update_sign --help` is the manual of the program behind it: making keys, changing them, a new end date.

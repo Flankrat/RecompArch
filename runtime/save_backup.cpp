@@ -169,8 +169,21 @@ bool SameAs(const Tree& t, const fs::path& to)
 bool ReadParts(const std::vector<SavePart>& parts, Tree& t, std::string& error)
 {
     for (const SavePart& p : parts)
+    {
+        if (!p.error.empty())
+        {
+            error = p.error;
+            return false;
+        }
         if (!Add(t, p.from, p.as, error)) return false;
+    }
     return true;
+}
+
+// Notes in the list that `folder` couldn't be read (one that isn't there is no fault: it holds nothing)
+void NoteFault(std::vector<SavePart>& parts, const fs::path& folder, const std::error_code& ec)
+{
+    if (ec && ec != std::errc::no_such_file_or_directory) parts.push_back({ folder, {}, Text(folder) + ": " + ec.message() });
 }
 
 // Removes a backup. Renamed first: were the program stopped halfway, what is left isn't taken for one
@@ -316,19 +329,30 @@ std::vector<SavePart> SaveBackup_XboxParts(const fs::path& saves, const fs::path
         if (n == "Cache" || n == "TitleCache" || (n.starts_with("Partition") && n.ends_with(".img"))) continue;
         parts.push_back({ it->path(), name });
     }
+    NoteFault(parts, saves, ec);
     for (const char* n : { "UDATA", "TDATA" })
-        if (std::error_code e2; !install.empty() && !fs::exists(saves / n, e2) && fs::is_directory(install / n, e2))
-            parts.push_back({ install / n, n });
+    {
+        if (install.empty()) break;
+        std::error_code e2;
+        const bool there = fs::exists(saves / n, e2);
+        NoteFault(parts, saves / n, e2);   // (not known: the installed game's old one must not stand in for it)
+        if (there || e2) continue;
+        if (fs::is_directory(install / n, e2)) parts.push_back({ install / n, n });
+        else NoteFault(parts, install / n, e2);
+    }
     return parts;
 }
 
 std::vector<SavePart> SaveBackup_X360Parts(const fs::path& saves, const fs::path& old)
 {
     std::error_code ec;
-    if (old.empty() || (fs::exists(saves, ec) && !fs::is_empty(saves, ec))) return { { saves, {} } };
+    // (saves that can't be looked at are not empty ones: reading them then says why, and the older place isn't
+    // taken for them)
+    if (old.empty() || (fs::exists(saves, ec) && !fs::is_empty(saves, ec)) || ec) return { { saves, {} } };
     std::vector<SavePart> parts;
     for (fs::directory_iterator it(old, ec), end; !ec && it != end; it.increment(ec))
         if (it->path().filename() != "cache") parts.push_back({ it->path(), it->path().filename() });
+    NoteFault(parts, old, ec);
     return parts;
 }
 

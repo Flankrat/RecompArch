@@ -4,8 +4,8 @@
 # Game Boy Color hardware the recompiled games run on (runtime/gameboy/gb_exec.c), and the
 # reference for both, as Dolphin is for GameCube/Wii.
 #
-# Only the source files named in sameboy-files.txt are downloaded, one by one, each checked against
-# its SHA-256. Not the whole archive, on purpose: SameBoy's start-up programs (BootROMs/),
+# Only the source files named in sameboy-files.txt are downloaded, together (fetch_together.cmake), each
+# checked against its SHA-256. Not the whole archive, on purpose: SameBoy's start-up programs (BootROMs/),
 # Super Game Boy tables (Core/sgb.c) and border pictures (Core/graphics/) hold data that may go back
 # to the consoles' own files, so they aren't used, downloaded or shipped. runtime/gameboy/sameboy_stub
 # has what the core needs in their place, written for RecompArch.
@@ -20,6 +20,16 @@ endif()
 set(SAMEBOY_DIR ${FETCHCONTENT_BASE_DIR}/sameboy-${SAMEBOY_COMMIT})
 set(SAMEBOY_SOURCES "")
 file(STRINGS ${CMAKE_CURRENT_LIST_DIR}/sameboy-files.txt SAMEBOY_FILES REGEX "^[0-9a-f]")
+# (those that aren't there yet in one go; the loop checks each, and fetches by itself what is missing)
+include(${CMAKE_CURRENT_LIST_DIR}/fetch_together.cmake)
+set(sameboy_missing "")
+foreach(line ${SAMEBOY_FILES})
+    string(REGEX REPLACE "^[0-9a-f]+  " "" name "${line}")
+    if(NOT EXISTS ${SAMEBOY_DIR}/${name})
+        list(APPEND sameboy_missing ${name})
+    endif()
+endforeach()
+recomp_fetch_together(https://github.com/LIJI32/SameBoy.git ${SAMEBOY_COMMIT} ${SAMEBOY_DIR} ${sameboy_missing})
 foreach(line ${SAMEBOY_FILES})
     string(REGEX MATCH "^([0-9a-f]+)  (.+)$" _ "${line}")
     set(hash ${CMAKE_MATCH_1})
@@ -29,8 +39,19 @@ foreach(line ${SAMEBOY_FILES})
         file(SHA256 ${SAMEBOY_DIR}/${name} have)
     endif()
     if(NOT have STREQUAL hash)
-        file(DOWNLOAD https://raw.githubusercontent.com/LIJI32/SameBoy/${SAMEBOY_COMMIT}/${name}
-             ${SAMEBOY_DIR}/${name} EXPECTED_HASH SHA256=${hash} TLS_VERIFY ON)
+        foreach(try RANGE 1 3)
+            file(DOWNLOAD https://raw.githubusercontent.com/LIJI32/SameBoy/${SAMEBOY_COMMIT}/${name}
+                 ${SAMEBOY_DIR}/${name} INACTIVITY_TIMEOUT 20 STATUS status TLS_VERIFY ON)
+            list(GET status 0 failed)
+            if(NOT failed)
+                break()
+            endif()
+        endforeach()
+        file(SHA256 ${SAMEBOY_DIR}/${name} have)
+        if(NOT have STREQUAL hash)
+            file(REMOVE ${SAMEBOY_DIR}/${name})
+            message(FATAL_ERROR "SameBoy's ${name} couldn't be fetched, or isn't the expected one (${status})")
+        endif()
     endif()
     # (Windows/stdio.c: vasprintf and the like, which Windows' C library lacks)
     if(name MATCHES "\\.c$" AND NOT name MATCHES "sm83_cpu\\.c$" AND (WIN32 OR NOT name MATCHES "^Windows/"))
