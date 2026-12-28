@@ -44,6 +44,7 @@ These are in the hub and can be played:
 | Game Boy, Game Boy Color | Experimental. Any `.gb` or `.gbc` file, no recipe needed. | Windows, Linux |
 | Game Boy Advance | New and experimental, tested mostly with homebrew. Any `.gba` file, no recipe and no BIOS file needed. | Windows, Linux |
 | Genesis / Mega Drive | New and experimental. | Windows, Linux |
+| Master System, Game Gear, SG-1000 | New and experimental, tested mostly with homebrew. Any `.sms`, `.gg` or `.sg` file, no recipe needed. | Windows, Linux |
 | NES | New and experimental, tested mostly with homebrew. Any `.nes` file whose cartridge board is known, no recipe needed. | Windows, Linux |
 | SNES | New and experimental, tested mostly with homebrew. Any `.sfc` or `.smc` file of a plain cartridge or one with the Super FX or SA-1 chip, no recipe needed. | Windows, Linux |
 | Virtual Boy | New and experimental, tested mostly with homebrew. Any `.vb` file, no recipe needed. In red or grey, for one eye, side by side, or for red and cyan glasses. | Windows, Linux |
@@ -688,6 +689,7 @@ Details for every core, and how to add a game, are in
 | `core_gb` | Game Boy, Game Boy Color (SM83) | RecompArch's own recompiler, on the hardware of [SameBoy](https://github.com/LIJI32/SameBoy) | `tools/gameboy/`, `runtime/gameboy/` |
 | `core_gba` | Game Boy Advance (ARM7TDMI) | RecompArch's own recompiler, on the hardware of [mGBA](https://github.com/mgba-emu/mgba) | `tools/gameboy/`, `tools/arm/`, `runtime/gameboy/` |
 | `core_md` | Genesis / Mega Drive (68000, Z80) | RecompArch's own recompilers, on the chips of [BlastEm](https://www.retrodev.com/blastem/) | `runtime/retro_sega/`, `runtime/m68k/`, `runtime/z80/` |
+| `core_sms` | Master System, Game Gear, SG-1000 (Z80) | RecompArch's own recompiler, on the picture chip, sound chip and cartridge boards of [MesenCE](https://github.com/nesdev-org/MesenCE), runtime libraries `recomparch_sms`, `recomparch_gg` and `recomparch_sg` | `tools/sms/`, `tools/z80/`, `runtime/retro_mesen/sms_*` |
 | `core_nes` | NES (6502) | RecompArch's own recompiler, on the picture chip, sound chip and cartridge boards of [MesenCE](https://github.com/nesdev-org/MesenCE) | `tools/nes/`, `tools/m6502/`, `runtime/retro_mesen/` |
 | `core_snes` | SNES (65816) | RecompArch's own recompiler, on the picture chip, sound chip, Super FX and SA-1 of [MesenCE](https://github.com/nesdev-org/MesenCE) | `tools/snes/`, `tools/w65816/`, `runtime/retro_mesen/` |
 | `core_vb` | Virtual Boy (V810) | RecompArch's own recompiler, on the picture, sound and timer chips of [Beetle VB](https://github.com/libretro/beetle-vb-libretro) (Mednafen) | `tools/vb/`, `tools/v810/`, `runtime/retro_vb/` |

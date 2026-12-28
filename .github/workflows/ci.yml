@@ -429,6 +429,10 @@ jobs:
         run: out/recomparch_pce_machine_test
       - name: recomparch_pce_family_test
         run: out/recomparch_pce_family_test
+      - name: recomparch_sms_machine_test
+        run: out/recomparch_sms_machine_test
+      - name: recomparch_sms_family_test
+        run: out/recomparch_sms_family_test
 
       # The PSP's console with our own programs: saves whole after stops and kills, code that changes itself
       - name: PSP console test
