@@ -2,9 +2,11 @@
 // family_play.cpp: loads recomparch_psp as the hub does (runtime/family/family.h) with a made-up host, plays a program and stops
 // it from another thread, for tests:
 //
-//   psp_family_play LIBRARY FOLDER CODE SECONDS [press=BUTTONS(hex)] [reset] [pause] [compiled=0]
+//   psp_family_play LIBRARY FOLDER CODE SECONDS [press=BUTTONS(hex)] [reset] [pause] [compiled=0] [until=FILE]
 //
 // FOLDER holds the program as rom.bin and gets the saves; CODE: the game's library, or "". press: held half of every second.
+// until: SECONDS count from when this file is there (two minutes at most), so that whoever runs this decides when the program has got
+// far enough; on a busy PC a fixed time can be over before.
 // Prints how many pictures and sound pairs came in how much time, a checksum of the last picture, and what the family logged.
 // Exit code 0: it opened, ran and stopped.
 #include "family/family.h"
@@ -68,10 +70,12 @@ int main(int argc, char** argv)
 {
     if (argc < 5) { std::printf("usage: psp_family_play LIBRARY FOLDER CODE SECONDS ...\n"); return 2; }
     bool reset = false, pause = false;
+    std::string until;
     for (int i = 5; i < argc; i++)
     {
         if (!std::strncmp(argv[i], "press=", 6)) s_buttons = (unsigned)std::strtoul(argv[i] + 6, nullptr, 16);
         if (!std::strncmp(argv[i], "compiled=", 9)) s_compiled = argv[i] + 9;
+        if (!std::strncmp(argv[i], "until=", 6)) until = argv[i] + 6;
         reset |= !std::strcmp(argv[i], "reset");
         pause |= !std::strcmp(argv[i], "pause");
     }
@@ -120,6 +124,8 @@ int main(int argc, char** argv)
     std::thread stopper([&] {
         const auto wait = [](double s) { std::this_thread::sleep_for(std::chrono::duration<double>(s)); };
         const double seconds = std::atof(argv[4]);
+        for (int tries = 0; !until.empty() && tries < 12000; tries++, wait(0.01))
+            if (std::FILE* f = std::fopen(until.c_str(), "rb")) { std::fclose(f); break; }
         if (pause)
         {
             family->pause(game, 1);

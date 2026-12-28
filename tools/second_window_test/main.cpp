@@ -21,6 +21,8 @@
 
 #ifdef _WIN32
 #include <windows.h>
+
+#include "platform/win32/test_window.h"
 #else
 #include "platform/linux/sdl.h"
 bool SecondWindow_HandleEvent(const SDL_Event& e);
@@ -231,11 +233,70 @@ static void Checks()
     CHECK(s_warnings == 0);
 }
 
+#ifdef _WIN32
+// A test run's windows hand the focus back (platform/win32/test_window.h). On a desktop of its own that nobody sees, so that
+// nothing here can take it from the person at the PC. Windows has no foreground window on such a desktop and refuses to
+// activate another thread's window there: all windows here belong to one thread, and what is looked at is which of
+// them is the active one. (Between two programs it isn't tried here.)
+static int s_activated = 0;
+static LRESULT CALLBACK Quiet(HWND w, UINT m, WPARAM wp, LPARAM lp)
+{
+    LRESULT done = 0;
+    if (TestWindow_Message(w, m, wp, lp, done, [](DWORD) { s_activated++; })) return done;
+    return DefWindowProcW(w, m, wp, lp);
+}
+
+static void FocusChecks(HDESK desk)
+{
+    CHECK(SetThreadDesktop(desk));
+    const auto make = [](const wchar_t* name, WNDPROC proc, DWORD style, int show) {
+        WNDCLASSW c{};
+        c.lpfnWndProc = proc;
+        c.hInstance = GetModuleHandleW(nullptr);
+        c.lpszClassName = name;
+        RegisterClassW(&c);
+        HWND w = CreateWindowExW(style, name, name, WS_OVERLAPPEDWINDOW, 0, 0, 200, 100, nullptr, nullptr, c.hInstance, nullptr);
+        CHECK(w != nullptr);
+        if (show >= 0) ShowWindow(w, show);
+        else TestWindow_Show(w);
+        return w;
+    };
+    const auto pump = [] {
+        for (MSG m; PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE);) DispatchMessageW(&m);
+    };
+    // (each new one lies above the ones before it)
+    const HWND ordinary = make(L"focus_ordinary", DefWindowProcW, 0, SW_SHOW);
+    const HWND minimized = make(L"focus_minimized", DefWindowProcW, 0, SW_SHOWMINNOACTIVE);
+    const HWND other = make(L"focus_quiet", Quiet, TestWindow_ExStyle(), -1);          // (a second test run's)
+    const HWND quiet = make(L"focus_quiet", Quiet, TestWindow_ExStyle(), -1);
+    SetActiveWindow(ordinary);
+    pump();
+    CHECK(GetActiveWindow() == ordinary && s_activated == 0);                           // (shown without being activated)
+    CHECK(SendMessageW(quiet, WM_MOUSEACTIVATE, (WPARAM)quiet, MAKELPARAM(HTCAPTION, WM_LBUTTONDOWN)) == MA_NOACTIVATE);
+    for (int i = 1; i <= 3; i++)
+    {
+        SetActiveWindow(quiet);
+        CHECK(s_activated == i);
+        pump();
+        CHECK(GetActiveWindow() == ordinary && s_activated == i);
+    }
+    // whom it goes to when Windows doesn't say who had it: not a minimized one, not a test run's
+    SetWindowPos(quiet, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    CHECK(TestWindow_Before(quiet, nullptr) == ordinary);
+    CHECK(TestWindow_Before(quiet, minimized) == ordinary && TestWindow_Before(quiet, other) == ordinary);
+    for (HWND w : { quiet, other, minimized, ordinary }) DestroyWindow(w);
+}
+#endif
+
 int main()
 {
 #ifdef _WIN32
     _putenv_s("RECOMP_TEST_WINDOW", "1");
     Checks();
+    HDESK desk = CreateDesktopW(L"recomparch_focus_test", nullptr, nullptr, 0, GENERIC_ALL, nullptr);
+    CHECK(desk != nullptr);
+    if (desk) std::thread(FocusChecks, desk).join();
+    if (desk) CloseDesktop(desk);
 #else
     SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
     SDL_SetHint(SDL_HINT_RENDER_DRIVER, "software");

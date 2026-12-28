@@ -507,9 +507,17 @@ size_t DrawRows(const DcMachine& m, const DcScene& scene, Picture& picture, cons
         }
     };
     // has the program sorted its see-through surfaces itself? (said per tile or for the whole picture)
-    uint32_t region;
-    std::memcpy(&region, &m.vram[DcVram32(reg(PVR_REGION_BASE))], 4);
-    const bool sorted_already = reg(PVR_PARAM_CFG) >> 21 & 1 ? region >> 29 & 1 : reg(PVR_SORT) & 1;
+    // The tiles' table: six words a tile, the first with the flag (bit 29) and the table's end (bit 31), the fourth where the tile's
+    // see-through list is (bit 31: it has none). The first tile with such a list tells: KallistiOS begins with one that draws nothing.
+    const auto tiles_say = [&] {
+        for (uint32_t at = reg(PVR_REGION_BASE), n = 0;; at += 24, n++)
+        {
+            uint32_t head, see_through;
+            std::memcpy(&head, &m.vram[DcVram32(at)], 4), std::memcpy(&see_through, &m.vram[DcVram32(at + 12)], 4);
+            if (!(see_through >> 31) || head >> 31 || n == 64 * 64) return bool(head >> 29 & 1);
+        }
+    };
+    const bool sorted_already = reg(PVR_PARAM_CFG) >> 21 & 1 ? tiles_say() : reg(PVR_SORT) & 1;
     // To sort, every see-through dot must be kept until all are known, and there is no end to how many
     // surfaces lie over each other; volumes have the same trouble with their triangles. The chip works tile by tile; here the
     // picture is done in one go when its dots fit, else in halves, and those in halves again. Nothing is left out: the dots don't

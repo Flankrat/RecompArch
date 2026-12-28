@@ -55,7 +55,7 @@ These are in the hub and can be played:
 | Sega Saturn | New and experimental: discs (`.cue`, `.chd`, `.iso`) and homebrew programs (`.elf`). No recipe and no BIOS file needed. One bought game tried so far, and it plays. [What works and what doesn't](docs/players/consoles/sega-saturn.md) | Windows, Linux |
 | PlayStation 2 | New and experimental, **homebrew only**: programs (`.elf`) and discs (`.iso`, `.cue`, `.chd`). No recipe and no BIOS file needed. Your own discs can be installed, but don't expect them to run yet. [What works and what doesn't](docs/players/consoles/playstation-2.md) | Windows, Linux |
 | PlayStation 3 | New and experimental, **homebrew only**: readable program files (`.elf`). Your own discs and downloads can be installed with your key file, but don't expect them to run yet. [What works and what doesn't](docs/players/consoles/playstation-3.md) | Windows, Linux |
-| Wii U | New and experimental, **homebrew only**: programs that are one decrypted `.rpx` file. No recipe needed. Your own games can be installed with your key file, but don't expect them to run yet. | Windows, Linux |
+| Wii U | New and experimental. Homebrew that is one `.rpx` file, and your own, legally dumped games as decrypted folders (`code`, `content`, `meta`). No recipe needed, and no key file for these. Twelve games have been tried so far, on Windows and only for their first minutes. Eleven play; the twelfth needs Nintendo's online service. Expect faults. Encrypted games can be installed with your key file; none has been played that way yet. [How to install one](docs/players/setup.md#wii-u) | Windows, Linux |
 | Nintendo 3DS | New and experimental, **homebrew only**: programs that are one `.3dsx` file. No recipe and no system files needed. The mouse is the finger on the lower screen. Your own games can be installed, encrypted ones with your key file, but don't expect them to run yet. [What works and what doesn't](docs/players/consoles/nintendo-3ds.md) | Windows, Linux |
 | PSP | New and experimental, **homebrew only**: programs that are one file (`EBOOT.PBP`, `.prx`, `.elf`). No recipe and no system files needed. No disc games, no games from the PlayStation Store. [What works and what doesn't](docs/players/consoles/psp.md) | Windows, Linux |
 | PlayStation Vita | New and experimental, **homebrew only**: programs that are one `.vpk` file. No recipe and no system files needed. The mouse is the finger on the screen. Your own games can be installed with your key file and the game's licence file, but don't expect them to run yet. [What works and what doesn't](docs/players/consoles/ps-vita.md) | Windows, Linux |
@@ -179,8 +179,8 @@ files in `GC/<region>/Card A/`, Wii saves in `Wii/title/00010000/<ID in hex>/dat
 all to a folder...** adds a memory card file per region holding every game's saves
 (`GC/MemoryCardA.<region>.raw`, Dolphin's default 2043-block card), and **To Dolphin** puts a
 game's saves straight into Dolphin's user folder on this computer (onto its memory card file
-and into its GCI folder if it has one; close Dolphin first). A file that would be replaced is
-kept next to it as `.before-export`. On Android, Dolphin's folder belongs to Dolphin, so the
+and into its GCI folder if it has one; close Dolphin first). What would be replaced (a file, or a
+Wii save's whole `data` folder) is kept next to it as `.before-export`. On Android, Dolphin's folder belongs to Dolphin, so the
 Save Manager exports to a folder you pick. A memory card file from an
 earlier version (`nand/memcard/<game ID>_A.raw`) has its saves moved into the folder on the
 next start and is renamed to `<game ID>_A.raw.converted`.
