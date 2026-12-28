@@ -1871,8 +1871,23 @@ static void TestCodeShape()
     for (const CodeShape& s : shapes) CHECK(CodeIs(at, s));
 }
 
-int main()
+// A card in slot B alone uses the folder "Card A", and it takes the old card file too. The cards are opened once per
+// program, so this is a run of its own (main starts it)
+static void TestCardAloneInB()
 {
+    g_config.gcSlotB = 1;
+    const std::filesystem::path raw = std::filesystem::path(IOS_NandRoot()) / "memcard" / "ZHBE01_A.raw";
+    std::filesystem::create_directories(raw.parent_path());
+    const std::vector<uint8_t> before = TestCard('r');
+    std::ofstream(raw, std::ios::binary).write((const char*)before.data(), (std::streamsize)before.size());
+    EXI_Write32(0x14, 1u << 7);
+    EXI_Write32(0x14, 0);
+    CHECK(OnDisk() == "rr" && !std::filesystem::exists(raw) && std::filesystem::exists(raw.string() + ".converted"));
+}
+
+int main(int argc, char** argv)
+{
+    const bool aloneInB = argc == 2 && std::string(argv[1]) == "--card-alone-in-b";
     // guest memory: MEM1 and MEM2 in a 4 GiB reservation, as the program has it
 #ifndef _WIN32
     void* m = mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -1893,6 +1908,19 @@ int main()
     g_config.gcSlotB = 0;
 
     HW_Init();
+    if (aloneInB)
+    {
+        TestCardAloneInB();
+        std::error_code ec;
+        std::filesystem::remove_all(IOS_NandRoot(), ec);
+        return TestSummary();
+    }
+    std::string alone = "\"" + std::string(argv[0]) + "\" --card-alone-in-b";
+#ifdef _WIN32
+    alone = "\"" + alone + "\"";
+#endif
+    std::fflush(stdout);
+    CHECK(std::system(alone.c_str()) == 0);
     TestCardStop();   // (first: the cards are opened once, as the settings are then)
     TestViInit();
     TestDspMail();

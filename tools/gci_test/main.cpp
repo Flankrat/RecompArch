@@ -454,6 +454,20 @@ static void ImportExportRestore(const fs::path& tmp)
     e = SaveExport_Game(g, dest);   // room again: exported, theirs kept beside it
     CHECK(e.exported == 1 && Holds(ReadFile(out), in) && ReadFile(out.string() + ".before-export") == theirs);
 
+    // the old save can't be kept: nothing is replaced. An earlier one that was kept is never written over
+    const gci::File third = MakeSave("G8ME01", "imp", 2, 0x23);
+    WriteFile(src / in.DolphinName(), third.Bytes());
+    g_saveFileFailClose = [](const fs::path& t) { return t.filename().string().find(".before-") != std::string::npos; };
+    r = SaveImport_GameCube(src / in.DolphinName(), "G8ME01", nand);
+    CHECK(r.imported == 0 && r.failed == 1 && Holds(ReadFile(herePath), in) && count(cardDir) == 2);
+    WriteFile(out, theirs);
+    e = SaveExport_Game(g, dest);
+    CHECK(e.exported == 0 && !e.error.empty() && ReadFile(out) == theirs && count(out.parent_path()) == 2);
+    g_saveFileFailClose = nullptr;
+    r = SaveImport_GameCube(src / in.DolphinName(), "G8ME01", nand);
+    CHECK(r.imported == 1 && Holds(ReadFile(herePath), third) && count(cardDir) == 3);
+    CHECK(Holds(ReadFile(herePath.string() + ".before-import"), here) && Holds(ReadFile(herePath.string() + ".before-import-2"), in));
+
     // a folder that has the save's name is told, and stays
     fs::remove(out);
     fs::create_directories(out / "inside");
