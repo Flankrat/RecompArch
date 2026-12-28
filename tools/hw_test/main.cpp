@@ -1238,8 +1238,31 @@ static void TestCardStop()
     CHECK(!StopWhileGameRuns(kLong));   // (tried again, and still not possible)
     CHECK(kept());
     g_saveFileFailClose = nullptr;
+    // now the save is written, but another program has the card file open, so it keeps its name for now: noted beside it (old_card.h),
+    // and tried again after 5 of the console's seconds, then after 10
+    const std::filesystem::path noted = raw.string() + ".moved";
+    static int renames;
+    renames = 0;
+    g_saveFileFailRename = [](const std::filesystem::path&, const std::filesystem::path& to) {
+        const bool ours = to.extension() == ".converted";
+        renames += ours;
+        return ours;
+    };
     CHECK(StopWhileGameRuns(kLong));
-    CHECK(OnDisk() == "rr" && !std::filesystem::exists(raw) && std::filesystem::exists(moved));
+    CHECK(OnDisk() == "rr" && std::filesystem::exists(raw) && !std::filesystem::exists(moved) && std::filesystem::exists(noted) && renames == 1);
+    const auto pass = [](uint32_t seconds) {
+        s_now += (uint64_t)TB_FREQ * seconds;
+        s_pollHook();
+    };
+    pass(3);
+    CHECK(renames == 1);
+    pass(3);
+    CHECK(renames == 2);
+    g_saveFileFailRename = nullptr;
+    pass(6);
+    CHECK(std::filesystem::exists(raw));
+    pass(5);
+    CHECK(OnDisk() == "rr" && !std::filesystem::exists(raw) && std::filesystem::exists(moved) && !std::filesystem::exists(noted));
     g_pauseLifted = false;
     const auto write = [](const std::vector<uint8_t>& card, uint32_t from, uint32_t to) {
         for (uint32_t at = from; at < to; at += 512) CardPage(at, card.data() + at);

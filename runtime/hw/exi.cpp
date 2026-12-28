@@ -18,6 +18,7 @@
 // SRAM and the UART.
 #include "hw.h"
 #include "gci_folder.h"
+#include "old_card.h"
 #include "../save_backup.h"
 #include "../audio/mic_in.h"
 #include "../config.h"
@@ -231,7 +232,6 @@ struct MemoryCard : EXIDevice
         // before the session's first change to its saves: the folder as it was (save_backup.h)
         folder.beforeChange = [dir = folder.dir] { SaveBackup_Before(dir); };
         folder.gameCode = gameId.substr(0, 4);
-        convertingRaw.clear();
         std::vector<std::string> notes;
         std::vector<gci::File> files = folder.Load(notes);
         if (!folder.recovered.empty())
@@ -242,19 +242,10 @@ struct MemoryCard : EXIDevice
                         "since. What the game had saved is now " + PathToUtf8(p));
         size_t fromFolder = files.size();
 
-        fs::path raw = memcardDir / (gameId + "_A.raw");
-        std::vector<uint8_t> old;
+        std::vector<uint8_t> old(size, 0xFF);
         bool convert = false;
-        std::error_code ec;
-        if (!std::strcmp(cardFolder, "Card A") && fs::exists(raw, ec))
+        if (!std::strcmp(cardFolder, "Card A") && oldCard.Open(memcardDir / (gameId + "_A.raw"), old, notes))
         {
-            old.assign(size, 0xFF);
-            FILE* f = nullptr;
-            if (!_wfopen_s(&f, raw.c_str(), L"rb") && f)
-            {
-                fread(old.data(), 1, size, f);
-                fclose(f);
-            }
             std::vector<gci::File> rawFiles;
             if (gci::ReadCard(old.data(), size, rawFiles, notes))
             {
@@ -265,7 +256,10 @@ struct MemoryCard : EXIDevice
                     if (have.insert(g.Key()).second) files.push_back(std::move(g));
             }
             else
-                notes.push_back(PathToUtf8(raw.filename()) + " is not a formatted card; left as it is");
+            {
+                notes.push_back(oldCard.Name() + " is not a formatted card; left as it is");
+                oldCard.Ignore();
+            }
         }
 
         data.assign(size, 0xFF);   // erased flash
@@ -276,13 +270,14 @@ struct MemoryCard : EXIDevice
             folder.Sync(data.data(), size, notes);   // writes the card file's saves as .gci files
             for (const gci::File& f : files)          // and those that had no room on the card
                 if (folder.leftOut.count(f.Key())) folder.Keep(f, notes);
-            convertingRaw = raw;
-            if (!FinishConversion(notes))   // (the card file stays as it is until every save is written)
-                notes.push_back("not all saves of " + PathToUtf8(raw.filename()) +
+            FinishConversion(notes, 1000);
+            if (!oldCard.Moved())   // (the card file stays as it is until every save is written)
+                notes.push_back("not all saves of " + oldCard.Name() +
                                 " could be written to the folder yet; the file is left as it is, and they are tried again");
             DropRepeatedFailures(notes);
             TellNotWritten();
         }
+        else FinishConversion(notes, 1000);   // (an earlier start couldn't rename it)
         LogNotes(notes);
         // (the log alone wouldn't tell the player why the game doesn't show a save that is there)
         if (!folder.leftOut.empty())
@@ -356,22 +351,19 @@ struct MemoryCard : EXIDevice
     }
 
     // The old card file whose saves are being moved into the folder (Open), until every one of them
-    // is written: only then is it renamed to .converted. Until then the next start reads it again,
-    // so a save that still couldn't be written isn't lost by quitting.
-    std::filesystem::path convertingRaw;
+    // is written: only then is it renamed to .converted (old_card.h). Until then the next start reads
+    // it again, so a save that still couldn't be written isn't lost by quitting. A rename that fails is
+    // tried again after 5 s, 10 s and so on up to every 60 s (FlushSoon): the same waits as retryWait's.
+    gci::OldCard oldCard;
+    uint64_t renameAt = 0, renameWait = 0;
 
-    bool FinishConversion(std::vector<std::string>& notes)
+    void FinishConversion(std::vector<std::string>& notes, int waitMs = 0)
     {
-        if (convertingRaw.empty()) return true;
-        if (!folder.notWritten.empty() || !folder.notKept.empty()) return false;
-        std::filesystem::path done = convertingRaw;
-        done += ".converted";
-        std::error_code ec;
-        std::filesystem::rename(convertingRaw, done, ec);
-        notes.push_back("moved the saves of " + PathToUtf8(convertingRaw.filename()) + " into the folder; the old file is now " +
-                        PathToUtf8(done.filename()));
-        convertingRaw.clear();
-        return true;
+        if (!oldCard.Moved() && (!folder.notWritten.empty() || !folder.notKept.empty())) return;
+        renameAt = 0;
+        if (oldCard.Finish(notes, waitMs)) return;
+        renameWait = renameWait ? std::min<uint64_t>(renameWait * 2, 60 * TB_FREQ) : 5 * TB_FREQ;
+        renameAt = Timebase_Now() + renameWait;
     }
 
     void TellNotWritten()
@@ -422,6 +414,12 @@ struct MemoryCard : EXIDevice
                                 PathToUtf8(p));
             unwritten = false;   // (last: the program may end the moment it reads this)
             tryAgain = false;
+        }
+        if (renameAt && Timebase_Now() >= renameAt)
+        {
+            std::vector<std::string> notes;
+            FinishConversion(notes);
+            LogNotes(notes);
         }
     }
 

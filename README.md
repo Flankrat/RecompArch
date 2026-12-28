@@ -183,7 +183,8 @@ and into its GCI folder if it has one; close Dolphin first). A file that would b
 kept next to it as `.before-export`. On Android, Dolphin's folder belongs to Dolphin, so the
 Save Manager exports to a folder you pick. A memory card file from an
 earlier version (`nand/memcard/<game ID>_A.raw`) has its saves moved into the folder on the
-next start and is renamed to `<game ID>_A.raw.converted`.
+next start and is renamed to `<game ID>_A.raw.converted` (if another program has the file open, a small
+`<game ID>_A.raw.moved` beside it says that it isn't to be read again, until it can be renamed).
 
 Before a play session first changes a game's saves, they are backed up: the memory card
 folder (or a Wii game's `data` folder) is copied to the game's `save_backups/` folder, one

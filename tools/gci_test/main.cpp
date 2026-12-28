@@ -14,6 +14,7 @@
 // step of an import (a program that ends there leaves just that), and with one file that can't be read.
 // Usage: recomparch_gci_test   (exit code 0 when every check passes)
 #include "hw/gci_folder.h"
+#include "hw/old_card.h"
 #include "platform/save_file.h"
 #include "save_export.h"
 #include "save_import.h"
@@ -992,6 +993,68 @@ static void RandomRuns(const fs::path& tmp)
     }
 }
 
+// An old card file (hw/old_card.h): read until its saves are in the folder, and never again after that, also when it couldn't be renamed
+static void OldCardFile(const fs::path& tmp)
+{
+    const fs::path dir = tmp / "oldcard", raw = dir / "GTSE01_A.raw", noted = dir / "GTSE01_A.raw.moved", done = dir / "GTSE01_A.raw.converted";
+    fs::create_directories(dir);
+    const auto put = [](const fs::path& p, const std::string& bytes) { std::ofstream(p, std::ios::binary) << bytes; };
+    const auto held = [](bool on) {   // another program has the card file open
+        g_saveFileFailRename = on ? +[](const fs::path&, const fs::path& to) { return to.filename().string().find(".converted") != std::string::npos; } : nullptr;
+    };
+    std::vector<std::string> notes;
+    std::vector<uint8_t> card(8, 0xFF);
+    gci::OldCard c;
+    CHECK(!c.Open(raw, card, notes) && !c.There() && c.Moved() && c.Finish(notes, 0) && notes.empty());
+
+    // whole: read, renamed, the note names the new name. A shorter file leaves the rest of the card erased, a longer one is cut
+    put(raw, "abcd");
+    CHECK(c.Open(raw, card, notes) && card == std::vector<uint8_t>({ 'a', 'b', 'c', 'd', 0xFF, 0xFF, 0xFF, 0xFF }) && !c.Moved());
+    CHECK(c.Finish(notes, 0) && !fs::exists(raw) && fs::exists(done) && !fs::exists(noted) && !c.There());
+    CHECK(notes.size() == 1 && notes[0].find("is now GTSE01_A.raw.converted") != std::string::npos);
+    put(raw, "ABCDEFGHIJ");
+    CHECK(c.Open(raw, card, notes) && card == std::vector<uint8_t>({ 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H' }));
+
+    // held: it isn't said that it has the new name, and said once; the next start (and the one after) doesn't read it
+    notes.clear();
+    held(true);
+    CHECK(!c.Finish(notes, 0) && c.Moved() && c.There() && fs::exists(raw) && fs::exists(noted));
+    CHECK(notes.size() == 1 && notes[0].find("can't be renamed yet") != std::string::npos && notes[0].find("is now") == std::string::npos);
+    CHECK(!c.Finish(notes, 0) && notes.size() == 1);
+    for (int start = 0; start < 2; start++)
+    {
+        gci::OldCard next;
+        CHECK(!next.Open(raw, card, notes) && next.There() && next.Moved() && !next.Finish(notes, 0) && fs::exists(noted));
+    }
+    // the player puts another card file there: that one is read
+    put(raw, "ABCDEFGHIK");
+    CHECK(c.Open(raw, card, notes) && !c.Moved());
+    CHECK(!c.Finish(notes, 0));
+    // free again at a later start: renamed, without taking the place of the one that is there
+    held(false);
+    CHECK(!c.Open(raw, card, notes) && c.Finish(notes, 0) && !fs::exists(raw) && !fs::exists(noted));
+    std::error_code ec;
+    CHECK(fs::file_size(done, ec) == 4 && fs::file_size(dir / "GTSE01_A.raw.converted2", ec) == 10);
+
+    // held, and the disk is full too: said as it is, and noted as soon as that works
+    put(raw, "abcd");
+    notes.clear();
+    held(true);
+    g_saveFileFailClose = [](const fs::path&) { return true; };
+    CHECK(c.Open(raw, card, notes) && !c.Finish(notes, 0) && !fs::exists(noted) && notes.size() == 1 && notes[0].find("would come back") != std::string::npos);
+    g_saveFileFailClose = nullptr;
+    CHECK(!c.Finish(notes, 0) && fs::exists(noted) && notes.size() == 2);
+    held(false);
+    // the player took the card file away: the note goes too
+    fs::remove(raw);
+    CHECK(!c.Open(raw, card, notes) && !fs::exists(noted));
+    // there, but nobody can read it (a folder of that name): left alone, and said
+    fs::create_directories(raw / "inside");
+    notes.clear();
+    CHECK(!c.Open(raw, card, notes) && !c.There() && c.Finish(notes, 0) && fs::exists(raw / "inside") && notes.size() == 1 && notes[0].find("can't be read now") != std::string::npos);
+    fs::remove_all(dir);
+}
+
 int main()
 {
     std::vector<std::string> notes;
@@ -1184,6 +1247,7 @@ int main()
     RandomRuns(dir);
     FailedWrites(dir);
     KeptForNextTime(dir);
+    OldCardFile(dir);
     RealCutOff(dir);
     TmpNameTaken(dir);
     KeepRetried(dir);
