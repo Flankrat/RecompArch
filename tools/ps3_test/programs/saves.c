@@ -202,13 +202,13 @@ static void every_way(void)
     focus = 1;
     LOAD(0, "list_load", list_load(0, &settings, &buffer, f_list.w, f_status.w, f_file.w, 0));
     SAVE(0, "6b", 0, "list_save", list_save(0, &settings, &buffer, f_list.w, f_status.w, f_file.w, 0));
-    again = 2; // everything that was in it goes first
-    with_icon = 1;
+    again = 2; // everything that was in it goes first, the picture too
     SAVE(a, "seventh", "The seventh", "user_auto_save", user_auto_save(0, 1, a, 0, &buffer, f_status.w, f_file.w, 0, 0x99));
     say_hex("its own number", user_seen);
-    again = with_icon = 0;
+    again = 0, with_icon = 1;
     LOAD(a, "user_auto_load", user_auto_load(0, 1, a, 0, &buffer, f_status.w, f_file.w, 0, 0));
     SAVE(b, "8", 0, "user_fixed_save", user_fixed_save(0, 1, &settings, &buffer, f_fixed.w, f_status.w, f_file.w, 0, 0));
+    with_icon = 0;
     LOAD(b, "user_fixed_load", user_fixed_load(0, 1, &settings, &buffer, f_fixed.w, f_status.w, f_file.w, 0, 0));
     SAVE(b, "9", 0, "user_list_auto_save", user_list_auto_save(0, 1, 0, &settings, &buffer, f_fixed.w, f_status.w, f_file.w, 0, 0x77));
     say_hex("its own number", user_seen);

@@ -886,6 +886,9 @@ def numbers_with_a_point(t):
     t.pixel_program([pixel(1, 0, a=pixel_source(PK), constant=v, last=True)])
     for x in (0, 2, 4):
         t.box(x, 0)
+    even = (1 + 3 / 2048, 1 + 1 / 2048, 1 + 1.1 / 2048, 1e-6)  # between two halves: to the even one, or the nearest
+    t.pixel_program([pixel(1, 0, a=pixel_source(PK), constant=even, last=True)])
+    t.box(8, 0)
     t.pixel_program([pixel(1, 0, a=pixel_source(PK), constant=w, last=True)])
     t.one(0x314, 1 << 16 | 1, 1 << 16 | 1), t.one(0x320, 0x80068006), t.one(0x310, 1)
     t.box(2, 0)  # added
@@ -897,10 +900,10 @@ def numbers_with_a_point(t):
     t.targets(True)
     t.pixel_program([pixel(0x17, 8, a=pixel_source(PIN), reads=4), *SHOW])
     open_texture(t, place, 26, (64, 16), pitch)
-    for x, want in ((0, v), (2, [a + b for a, b in zip(v, w)]), (4, (w[0], v[1], v[2], w[3])), (6, (0.0,) * 4)):
+    for x, want in ((0, v), (2, [a + b for a, b in zip(v, w)]), (4, (w[0], v[1], v[2], w[3])), (6, (0.0,) * 4), (8, even)):
         at, = t.next()
         t.box(*at, inputs=((8, ((x + .5) / 64, .5 / 16, 0.0, 1.0)),))
-        t.number(f"halves drawn at {x}", at, [half(half(f)) for f in want], 1000)
+        t.number(f"halves drawn at {x}", at, [half(half(f)) for f in want], 1 if x == 8 else 1000)
     row = [(0.5 * k - 1, 3.0 ** k, -0.125 * k, 1e-5 * k) for k in range(4)]
     for name, number, form, pick in (("four halves", 26, ">4e", lambda p: p), ("four floats", 27, ">4f", lambda p: p), ("one float", 28, ">f", lambda p: [p[0]] * 4), ("two halves", 31, ">2e", lambda p: p[:2] * 2),
                                      ("one of 16 bits", 20, ">H", lambda p: [p[0]] * 4), ("two of 16 bits", 21, ">2H", lambda p: p[:2] * 2)):

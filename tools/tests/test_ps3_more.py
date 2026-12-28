@@ -12,6 +12,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import zlib
 
@@ -208,7 +209,8 @@ class MoreTest(unittest.TestCase):
         root = self.disk / "home/00000001/savedata"
         self.assertEqual(sorted(p.name for p in root.iterdir()), ["TEST00001-A", "TEST00001-B"])
         a = root / "TEST00001-A"
-        self.assertEqual({p.name: p.read_bytes() for p in a.iterdir() if p.name != "PARAM.SFO"}, {"DATA.BIN": b"seventh", "ICON0.PNG": b"not really a picture"})
+        self.assertEqual({p.name: p.read_bytes() for p in a.iterdir() if p.name != "PARAM.SFO"}, {"DATA.BIN": b"seventh"})
+        self.assertEqual((root / "TEST00001-B/ICON0.PNG").read_bytes(), b"not really a picture")
         sfo = (a / "PARAM.SFO").read_bytes()
         for part in (b"CATEGORY\0", b"SD\0", b"The seventh\0", b"some words\0", b"TEST00001-A\0"):
             self.assertIn(part, sfo)
@@ -244,6 +246,21 @@ class MoreTest(unittest.TestCase):
             self.assertRegex(text, r"^whole: (5|4096)\n$", turn)
             seen.add(text)
         self.assertIn("whole: 4096\n", seen)
+
+    def test_a_save_is_never_gone(self):
+        """Looked at all the time while a program saves: the save, or the old one beside it, is always there."""
+        self.saves("save", "begin")
+        root = self.disk / "home/00000001/savedata"
+        here, old = str(root / "TEST00001-K"), str(root / ".TEST00001-K.old")
+        p = subprocess.Popen([self.runner, str(self.folder / "saves.elf"), "--folder", f"/dev_hdd0={self.disk}", "--", "always"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        end, gone, looks = time.monotonic() + 4, 0, 0
+        while time.monotonic() < end:
+            looks += 1
+            # (asked one after the other: it may come back between two questions, so it is gone only if several in a row say so)
+            gone += not any(os.path.exists(f) for f in (here, old, here, old, here))
+        p.kill()
+        p.wait()
+        self.assertEqual(gone, 0, f"of {looks} looks")
 
     def test_a_damaged_save(self):
         self.saves("save", "one")

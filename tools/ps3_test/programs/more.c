@@ -118,13 +118,13 @@ static void run(void)
 }
 static void graphics(void)
 {
-    static const u32 widths[9] = { 1, 0x200, 0x201, 0x501, 0xA01, 2560, 5120, 0xE001, 0x10001 };
+    static const u32 widths[10] = { 1, 0x200, 0x201, 0x501, 0xA01, 2560, 5120, 0xE001, 0x10001, 0xC01 };
     u32 address, size, offset;
     call(348, 0x300000, 0x400, &io);
     say_hex("ways to begin", (u32)(gcm_fifo(1) | gcm_fifo_size(0x8000, 0x4000)));
     gcm_init(&context, 0x20000, 0x100000, io);
     const u32 first = context;
-    for (u32 k = 0; k < 9; k++) say_hex("tiled", (u32)gcm_pitch(widths[k]));
+    for (u32 k = 0; k < 10; k++) say_hex("tiled", (u32)gcm_pitch(widths[k]));
     say_hex("nothing to do", (u32)(gcm_zcull(0) | gcm_bind_zcull(0) | gcm_no_tile(0) | gcm_debug(1) | gcm_beat_often(1) | gcm_second_often(1) | gcm_error_handler(0) | gcm_second_handler(0)));
     say_number("field", (u64)gcm_field());
     gcm_local(&address, &size);

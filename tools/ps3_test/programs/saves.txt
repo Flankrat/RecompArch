@@ -43,20 +43,20 @@ list_save 00000000
   there TEST00001-A "The first" DATA.BIN:0,5 ICON0.PNG:2,0
 user_auto_save 00000000
 its own number 00000099
-  there TEST00001-A "The seventh" DATA.BIN:0,7 ICON0.PNG:2,0
+  there TEST00001-A "The seventh" DATA.BIN:0,7
 user_auto_load read: seventh
   first TEST00001-C LISTED
   there TEST00001-B "The second" DATA.BIN:0,5
 user_fixed_save 00000000
   first TEST00001-C LISTED
-  there TEST00001-B "The second" DATA.BIN:0,1
+  there TEST00001-B "The second" DATA.BIN:0,1 ICON0.PNG:2,0
 user_fixed_load read: 8
   first TEST00001-C LISTED
-  there TEST00001-B "The second" DATA.BIN:0,1
+  there TEST00001-B "The second" DATA.BIN:0,1 ICON0.PNG:2,0
 user_list_auto_save 00000000
 its own number 00000077
   first TEST00001-C LISTED
-  there TEST00001-B "The second" DATA.BIN:0,1
+  there TEST00001-B "The second" DATA.BIN:0,1 ICON0.PNG:2,0
 user_list_auto_load read: 9
   listed 33
   there TEST00001-C "The sixth" DATA.BIN:0,2
@@ -64,13 +64,13 @@ user_list_save 00000000
   listed 33
   there TEST00001-C "The sixth" DATA.BIN:0,2
 user_list_load read: 10
-  there TEST00001-A "The seventh" DATA.BIN:0,7 ICON0.PNG:2,0
+  there TEST00001-A "The seventh" DATA.BIN:0,7
 auto_save2 8002B401
 auto_save2 8002B404
 auto_save2 8002B404
   new TEST00001-D
 auto_save2 8002B404
-  there TEST00001-A "The seventh" DATA.BIN:0,7 ICON0.PNG:2,0
+  there TEST00001-A "The seventh" DATA.BIN:0,7
 auto_load2 read: seventh
   first TEST00001-C LISTED
   done 00000000
