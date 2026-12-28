@@ -1,0 +1,119 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* The Nintendo 64's hardware (runtime/n64/n64_console.h) without a game, a window or a graphics card: a small program
+ * of our own (hardware.c) uses each part once, and what it saw must be what a console gives. */
+#include "n64_console.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+#include "hardware.inc"
+
+namespace
+{
+int g_wrong;
+void Check(bool ok, const char* what)
+{
+    if (ok) return;
+    g_wrong++;
+    std::printf("WRONG: %s\n", what);
+}
+std::vector<uint8_t> Cartridge()
+{
+    std::vector<uint8_t> rom(0x4000);
+    auto put = [&](size_t at, uint32_t w) { for (int i = 0; i < 4; i++) rom[at + i] = (uint8_t)(w >> (24 - 8 * i)); };
+    for (size_t i = 0; i < std::size(kHeader); i++) put(4 * i, kHeader[i]);
+    for (size_t i = 0; i < std::size(kCode); i++) put(0x1000 + 4 * i, kCode[i]);
+    return rom;
+}
+struct Seen
+{
+    uint32_t result[16] = {};
+    n64core::Picture picture;
+    std::vector<uint8_t> save;
+    size_t sound = 0;
+    int loudest = 0;
+};
+n64core::Pad Held()
+{
+    n64core::Pad pad;
+    pad.a = pad.start = pad.c_left = true;
+    pad.x = 40;
+    pad.y = -50;
+    return pad;
+}
+Seen Run(const n64core::Options& options, const n64core::Pad& pad = Held())
+{
+    Seen seen;
+    std::string error;
+    if (!n64core::Start(Cartridge(), options, error)) { Check(false, error.c_str()); return seen; }
+    n64core::SetPad(0, pad);
+    for (int frame = 0; frame < 45; frame++)
+    {
+        n64core::RunFrame();
+        unsigned rate = 0;
+        const auto sound = n64core::TakeSound(rate);
+        seen.sound += sound.size() / 2;
+        for (int s : sound) seen.loudest = std::max(seen.loudest, std::abs(s));
+    }
+    uint8_t bytes[64];
+    n64core::ReadMemory(kResults, bytes, sizeof bytes);
+    for (int i = 0; i < 16; i++)
+        seen.result[i] = (uint32_t)bytes[4 * i] << 24 | bytes[4 * i + 1] << 16 | bytes[4 * i + 2] << 8 | bytes[4 * i + 3];
+    seen.picture = n64core::TakePicture();
+    seen.save = n64core::Save();
+    n64core::Stop();
+    return seen;
+}
+}
+
+int main()
+{
+    std::string error;
+    Check(!n64core::Start(std::vector<uint8_t>(0x2000), {}, error) && !error.empty(), "a file that is no game is refused with a sentence");
+
+    n64core::Options options;
+    options.save = n64core::SaveType::Sram;
+    const Seen a = Run(options);
+    Check(a.result[15] == 0x600D600D, "the program reached its end");
+    Check(a.result[0] == 128, "cartridge memory by DMA is the same as read word by word");
+    Check(a.result[1] == 0x48574500, "cartridge bytes are in the right order");
+    Check(a.result[2] == 512, "save memory gives back what was written");
+    Check(a.result[3] == 0x23456789, "the signal processor added two numbers and stopped");
+    Check(a.result[4] == 0xFF010401 && a.result[5] >> 16 == 0x9002, "the pad's buttons");
+    Check((a.result[5] & 0xFF) >= 0x80 && (int8_t)(a.result[5] >> 8) > 0, "the pad's stick: right and down");
+    Check(a.result[6] >= 29 && a.result[6] <= 31, "half a second is 30 picture interrupts");
+    Check(a.result[7] >= 97 && a.result[7] <= 100, "half a second is 99 timer interrupts of 5 ms");
+    Check(a.result[8] == 0, "no other exceptions");
+    Check(a.result[9] == 0x34000000, "the processor's state at the start");
+    Check(a.result[10] == 0x800000 && a.result[11] == 4, "8 MB of memory, all of it there");
+    Check(a.result[12] == 0x401273, "the cartridge's speed is the one its header asks for");
+    Check(a.sound > 30000 && a.loudest > 6000 && a.loudest < 14000, "sound comes out at the volume written");
+    Check(a.picture.width == 640 && a.picture.height >= 474, "the picture's size");
+    static const uint32_t bars[] = { 0, 0xFF0000, 0x00FF00, 0xFFFF00, 0x0000FF, 0xFF00FF, 0x00FFFF, 0xFFFFFF };
+    for (unsigned i = 0; i < 8 && a.picture.width == 640; i++)
+        Check((a.picture.pixels[a.picture.width * (a.picture.height / 2) + i * 80 + 40] & 0xFFFFFF) == bars[i], "the picture's colours");
+    unsigned kept = 0;
+    for (size_t i = 0; i < 512 && i < a.save.size(); i++) kept += a.save[i] == (uint8_t)(i * 7 + 3);
+    Check(a.save.size() == 32768 && kept == 512, "the save the hub would store");
+
+    /* the same again in the same process: nothing left over, nothing random */
+    const Seen b = Run(options);
+    Check(!std::memcmp(a.result, b.result, sizeof a.result) && a.sound == b.sound && a.picture.pixels == b.picture.pixels, "a second run is the same");
+
+    options.expansion_pak = false;
+    options.pads = 0;
+    const Seen c = Run(options);
+    Check(c.result[15] == 0x600D600D && c.result[2] == 512, "4 MB of memory");
+    Check(c.result[10] == 0x400000 && c.result[11] == 2, "4 MB, all of it there");
+    Check(c.result[4] >> 8 == 0xFF0184 || (c.result[4] & 0xC0) != 0, "no pad is plugged in");
+    options.pads = 1;
+    n64core::Pad pad;
+    pad.b = pad.l = pad.up = pad.left = pad.c_up = pad.c_right = true;
+    Check(Run(options, pad).result[5] >> 16 == 0x4A29, "the pad's other buttons, first half");
+    pad = {};
+    pad.z = pad.start = pad.r = pad.down = pad.right = pad.c_down = true;
+    Check(Run(options, pad).result[5] >> 16 == 0x3514, "the pad's other buttons, second half");
+    std::printf(g_wrong ? "%d wrong\n" : "the Nintendo 64's hardware: all right\n", g_wrong);
+    return g_wrong != 0;
+}
