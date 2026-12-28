@@ -212,7 +212,7 @@ static SaveImportResult ImportGameCube(const fs::path& source, const std::string
         if (!SaveFile_Read(p, bytes))
         {
             r.failed++;
-            const std::string line = std::format("{}: couldn't be read; not imported", U8(p.filename()));
+            const std::string line = std::format("{}: couldn't be read (does another program have it open?); not imported", U8(p.filename()));
             if (alone) r.error = line;
             else r.lines.push_back(line);
             return;
@@ -257,8 +257,9 @@ static SaveImportResult ImportGameCube(const fs::path& source, const std::string
     if (!r.error.empty()) return r;
     if (saves.empty())
     {
-        r.error = otherGames ? std::format("{} has saves of other games only, none of this one ({})", U8(source.filename()), code)
-                             : std::format("{} has no GameCube saves", U8(source.filename()));
+        if (!r.failed)   // (else the lines say which file couldn't be read: there may be a save in it)
+            r.error = otherGames ? std::format("{} has saves of other games only, none of this one ({})", U8(source.filename()), code)
+                                 : std::format("{} has no GameCube saves", U8(source.filename()));
         return r;
     }
     for (const auto& [from, save] : saves)
@@ -515,8 +516,8 @@ std::vector<fs::path> SaveImport_DolphinSources(const std::string& gameId, bool 
 namespace
 {
 // The GameCube games (first 4 characters of their game IDs) whose saves a file or folder holds,
-// read as SaveImport_GameCube reads it; error: why a lone file can't be read
-std::vector<std::string> GameCubeSaveCodes(const fs::path& source, std::string& error)
+// read as SaveImport_GameCube reads it; error: why a lone file can't be used. unreadable: files that can't be read now
+std::vector<std::string> GameCubeSaveCodes(const fs::path& source, std::string& error, std::vector<fs::path>& unreadable)
 {
     std::vector<std::string> codes;
     std::vector<std::string> notes;
@@ -525,7 +526,12 @@ std::vector<std::string> GameCubeSaveCodes(const fs::path& source, std::string& 
         if (PlainGameCode(c) && std::find(codes.begin(), codes.end(), c) == codes.end()) codes.push_back(c);
     };
     auto takeFile = [&](const fs::path& p, bool alone) {
-        std::vector<uint8_t> bytes = ReadFile(p);
+        std::vector<uint8_t> bytes;
+        if (!SaveFile_Read(p, bytes))
+        {
+            unreadable.push_back(p);
+            return;
+        }
         std::vector<gci::File> card;
         if ((IsCardImageExt(Lower(U8(p.extension()))) || bytes.size() % gci::kBlockSize == 0) && CardSaves(bytes, card, notes))
         {
@@ -626,9 +632,11 @@ SaveImportResult SaveImport_All(const fs::path& source, const std::vector<SaveIm
             for (const fs::path& part : parts)
             {
                 SaveImportResult one = SaveImport_All(part, games, false, waitingDir);
-                if (one.imported == 0 && !one.error.empty()) continue;   // (an empty card or folder)
+                if (one.imported == 0 && !one.failed && !one.error.empty()) continue;   // (an empty card or folder)
                 all.imported += one.imported;
+                all.failed += one.failed;
                 all.lines.push_back(std::format("From {}:", U8(part.lexically_relative(source))));
+                if (!one.error.empty()) all.lines.push_back("  " + one.error);
                 for (const std::string& l : one.lines) all.lines.push_back("  " + l);
             }
             if (all.imported == 0 && all.lines.empty())
@@ -636,8 +644,16 @@ SaveImportResult SaveImport_All(const fs::path& source, const std::vector<SaveIm
             return all;
         }
     SaveImportResult r;
-    std::vector<std::string> codes = wii ? WiiSaveCodes(source) : GameCubeSaveCodes(source, r.error);
+    std::vector<fs::path> unreadable;
+    std::vector<std::string> codes = wii ? WiiSaveCodes(source) : GameCubeSaveCodes(source, r.error, unreadable);
     if (!r.error.empty()) return r;
+    if (codes.empty() && !unreadable.empty())   // (with codes each game's import says it)
+    {
+        r.failed = (int)unreadable.size();
+        for (const fs::path& p : unreadable)
+            r.lines.push_back(std::format("{}: couldn't be read (does another program have it open?); not imported", U8(p.filename())));
+        return r;
+    }
     if (codes.empty())
     {
         r.error = wii ? std::format("No Wii save in {} (Dolphin keeps them in Wii/title/00010000/<the game's ID in hex>/data)",
@@ -655,6 +671,7 @@ SaveImportResult SaveImport_All(const fs::path& source, const std::vector<SaveIm
             found = true;
             SaveImportResult one = wii ? SaveImport_Wii(source, g.id, g.nand) : SaveImport_GameCube(source, g.id, g.nand);
             r.imported += one.imported;
+            r.failed += one.failed;
             r.lines.push_back(g.title == g.id ? g.id + ":" : std::format("{} ({}):", g.title, g.id));
             if (!one.error.empty()) r.lines.push_back("  " + one.error);
             for (const std::string& l : one.lines)
@@ -677,6 +694,7 @@ SaveImportResult SaveImport_All(const fs::path& source, const std::vector<SaveIm
             }
             SaveImportResult one = wii ? SaveImport_Wii(source, code, nand) : SaveImport_GameCube(source, code, nand);
             r.imported += one.imported;
+            r.failed += one.failed;
             r.lines.push_back(std::format("{} (not installed: kept until it is installed and started):", code));
             if (!one.error.empty()) r.lines.push_back("  " + one.error);
             for (const std::string& l : one.lines)

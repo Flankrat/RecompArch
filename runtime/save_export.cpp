@@ -11,7 +11,6 @@
 #include <algorithm>
 #include <cstring>
 #include <format>
-#include <fstream>
 #include <map>
 #include <set>
 
@@ -23,14 +22,6 @@ std::string U8(const fs::path& p)
 {
     std::u8string s = p.u8string();
     return std::string(s.begin(), s.end());
-}
-
-std::vector<uint8_t> ReadFile(const fs::path& p)
-{
-    std::error_code ec;
-    if (!fs::is_regular_file(p, ec)) return {};   // (a folder opens as a file on Linux, and reading it throws)
-    std::ifstream f(p, std::ios::binary);
-    return std::vector<uint8_t>(std::istreambuf_iterator<char>(f), {});
 }
 
 // written to a temporary file, closed and checked, then renamed over the target (a crash or a
@@ -108,15 +99,17 @@ std::string TitleHex(const std::string& gameId)
     return h;
 }
 
-// A GameCube game's saves: the .gci files of its card folder
-std::vector<gci::File> GameCubeSaves(const SaveImportGame& game, std::vector<std::string>& notes)
+// A GameCube game's saves: the .gci files of its card folder. One that can't be read counts as failed, and has its line
+std::vector<gci::File> GameCubeSaves(const SaveImportGame& game, SaveExportResult& r)
 {
     gci::Folder f;
     f.dir = game.nand / "memcard" / gci::RegionFolder(game.id) / "Card A";
     f.gameCode = game.id.substr(0, 4);
     std::error_code ec;
     if (!fs::is_directory(f.dir, ec)) return {};
-    return f.Load(notes);
+    std::vector<gci::File> saves = f.Load(r.lines);
+    r.failed += (int)f.unreadable.size();
+    return saves;
 }
 
 // The GameCube saves as .gci files into a GCI folder (Dolphin's GC/<region>/Card A)
@@ -147,11 +140,17 @@ bool PutOnCard(const fs::path& card, const std::vector<gci::File>& saves, SaveEx
     const bool existed = fs::is_regular_file(card, ec);
     if (existed)
     {
-        old = ReadFile(card);
+        if (!SaveFile_Read(card, old))
+        {
+            r.lines.push_back(std::format("{}: the memory card couldn't be read (does another program have it open?); left as it is", U8(card.filename())));
+            r.failed++;
+            return false;
+        }
         if (old.size() < gci::kBlockSize * gci::kFirstDataBlock || old.size() % gci::kBlockSize ||
             !gci::ReadCard(old.data(), old.size(), on, notes))
         {
             r.lines.push_back(std::format("{}: not a formatted memory card; left as it is", U8(card.filename())));
+            r.failed++;
             return false;
         }
     }
@@ -193,6 +192,7 @@ bool PutOnCard(const fs::path& card, const std::vector<gci::File>& saves, SaveEx
     {
         r.lines.push_back(std::format("{}: not enough room ({} saves, {} blocks of {}); left as it is", U8(card.filename()),
                                       on.size(), blocks, room));
+        r.failed++;
         return false;
     }
     std::vector<uint8_t> out(old.size(), 0xFF);
@@ -317,12 +317,10 @@ SaveExportResult SaveExport_Game(const SaveImportGame& game, const fs::path& des
     if (game.wii) PutWii(game, dest, r);
     else
     {
-        std::vector<std::string> notes;
-        std::vector<gci::File> saves = GameCubeSaves(game, notes);
+        const std::vector<gci::File> saves = GameCubeSaves(game, r);
         PutGcis(saves, dest / "GC" / gci::RegionFolder(game.id) / "Card A", r);
-        for (const std::string& n : notes) r.lines.push_back(n);
     }
-    if (!r.exported && r.lines.empty()) r.error = game.title + " has no saves here yet.";
+    if (!r.exported && !r.failed) r.error = game.title + " has no saves here yet.";
     return Told(r);
 }
 
@@ -338,16 +336,14 @@ SaveExportResult SaveExport_All(const std::vector<SaveImportGame>& games, bool w
             PutWii(g, dest, r);
             continue;
         }
-        std::vector<std::string> notes;
-        std::vector<gci::File> saves = GameCubeSaves(g, notes);
+        const std::vector<gci::File> saves = GameCubeSaves(g, r);
         PutGcis(saves, dest / "GC" / gci::RegionFolder(g.id) / "Card A", r);
-        for (const std::string& n : notes) r.lines.push_back(n);
         auto& all = byRegion[gci::RegionFolder(g.id)];
         all.insert(all.end(), saves.begin(), saves.end());
     }
     for (const auto& [region, saves] : byRegion)
         if (!saves.empty()) PutOnCard(dest / "GC" / std::format("MemoryCardA.{}.raw", region), saves, r);
-    if (!r.exported && r.lines.empty()) r.error = "No saves to export yet.";
+    if (!r.exported && !r.failed) r.error = "No saves to export yet.";
     return Told(r);
 }
 
@@ -364,15 +360,13 @@ SaveExportResult SaveExport_ToDolphin(const SaveImportGame& game)
     if (game.wii)
     {
         PutWii(game, user, r);
-        if (!r.exported && r.lines.empty()) r.error = game.title + " has no saves here yet.";
+        if (!r.exported && !r.failed) r.error = game.title + " has no saves here yet.";
         return Told(r);
     }
-    std::vector<std::string> notes;
-    std::vector<gci::File> saves = GameCubeSaves(game, notes);
-    for (const std::string& n : notes) r.lines.push_back(n);
+    const std::vector<gci::File> saves = GameCubeSaves(game, r);
     if (saves.empty())
     {
-        r.error = game.title + " has no saves here yet.";
+        if (!r.failed) r.error = game.title + " has no saves here yet.";
         return Told(r);
     }
     const std::string region = gci::RegionFolder(game.id);

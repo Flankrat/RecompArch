@@ -21,7 +21,10 @@
 
 #ifdef __linux__
 #include <csignal>
+#include <linux/capability.h>
 #include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 #endif
 
 #ifdef _WIN32
@@ -501,7 +504,8 @@ static Tree WiiSave(uint8_t fill)
     return { { "banner.bin", std::vector<uint8_t>(900, fill) }, { "sub/more.bin", std::vector<uint8_t>(70, (uint8_t)(fill + 1)) },
              { "zz_save.dat", std::vector<uint8_t>(5000, (uint8_t)(fill + 2)) } };
 }
-// A file that nobody can read for as long as this lives: open for one program alone on Windows, a link to nowhere elsewhere
+// A file that nobody can read for as long as this lives: open for one program alone on Windows, without any permission elsewhere
+// (Linux: root may read everything, so it gives that right up for as long)
 struct Unreadable
 {
     fs::path file;
@@ -510,17 +514,29 @@ struct Unreadable
     explicit Unreadable(const fs::path& p) : file(p), h(CreateFileW(p.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr)) {}
     ~Unreadable() { CloseHandle(h); }
 #else
-    std::vector<uint8_t> was;
-    explicit Unreadable(const fs::path& p) : file(p), was(ReadFile(p))
+    fs::perms was;
+    explicit Unreadable(const fs::path& p) : file(p), was(fs::status(p).permissions())
     {
-        fs::remove(p);
-        fs::create_symlink("nowhere", p);
+        fs::permissions(p, fs::perms::none);
+#ifdef __linux__
+        syscall(SYS_capget, &head, had);
+        __user_cap_data_struct now[2] = { had[0], had[1] };
+        now[0].effective &= ~(1u << CAP_DAC_OVERRIDE | 1u << CAP_DAC_READ_SEARCH);
+        syscall(SYS_capset, &head, now);
+#endif
+        CHECK(!std::ifstream(p));
     }
     ~Unreadable()
     {
-        fs::remove(file);
-        WriteFile(file, was);
+#ifdef __linux__
+        syscall(SYS_capset, &head, had);
+#endif
+        fs::permissions(file, was);
     }
+#ifdef __linux__
+    __user_cap_header_struct head{ _LINUX_CAPABILITY_VERSION_3, 0 };
+    __user_cap_data_struct had[2]{};
+#endif
 #endif
 };
 #ifdef _WIN32
@@ -756,6 +772,71 @@ static void WiiSaves(const fs::path& tmp)
     fs::create_directory_symlink(root / "elsewhere" / "data", there);
     CHECK(SaveExport_Game(g, dest).exported == 3 && fs::is_symlink(there) && ReadTree(root / "elsewhere" / "data") == old);
 #endif
+    fs::remove_all(root);
+}
+
+// GameCube saves and memory cards that another program has open: the player reads that, and not that they are damaged or that
+// there are none; and what is there stays as it is
+extern fs::path g_testDolphinDir;   // stubs.cpp
+static void LockedCards(const fs::path& tmp)
+{
+    const fs::path root = Fresh(tmp, "locked"), nand = root / "nand", card = nand / "memcard" / "USA" / "Card A", dolphin = root / "dolphin";
+    const gci::File one = MakeSave("G8ME01", "one", 2, 0x11), two = MakeSave("G8ME01", "two", 2, 0x12);
+    const SaveImportGame g{ "G8ME01", false, "Test", nand };
+    fs::create_directories(card);
+    fs::create_directories(dolphin / "GC");
+    WriteFile(card / one.DolphinName(), one.Bytes());
+    g_testDolphinDir = dolphin;
+    const auto says = [](const std::string& error, const std::vector<std::string>& lines, const char* what) {
+        std::string all = error;
+        for (const std::string& l : lines) all += "\n" + l;
+        return all.find(what) != std::string::npos;
+    };
+    const auto told = [&](const std::string& error, const std::vector<std::string>& lines) {
+        for (const char* wrong : { "shorter than", "not a formatted", "no GameCube saves", "no saves here", "No saves to" }) CHECK(!says(error, lines, wrong));
+        return says(error, lines, "couldn't be read (does another program have it open?)");
+    };
+    const fs::path cardFile = dolphin / "GC" / "MemoryCardA.USA.raw";
+    {   // export: our only save is locked
+        Unreadable u(card / one.DolphinName());
+        for (const SaveExportResult& e : { SaveExport_Game(g, root / "out"), SaveExport_All({ g }, false, root / "out"), SaveExport_ToDolphin(g) })
+            CHECK(e.exported == 0 && e.failed == 1 && !e.error.empty() && e.lines.size() == 1 && told(e.error, e.lines));
+        CHECK(!fs::exists(cardFile));
+        // with one more that isn't: that one goes, and the other is named
+        WriteFile(card / two.DolphinName(), two.Bytes());
+        const SaveExportResult e = SaveExport_Game(g, root / "out");
+        CHECK(e.exported == 1 && e.failed == 1 && e.error.empty() && told(e.error, e.lines) && says("", e.lines, one.DolphinName().c_str()));
+    }
+    // export: Dolphin's memory card is locked, or isn't one
+    CHECK(SaveExport_ToDolphin(g).exported == 2);
+    const std::vector<uint8_t> whole = ReadFile(cardFile);
+    {
+        Unreadable u(cardFile);
+        const SaveExportResult e = SaveExport_ToDolphin(g);
+        CHECK(e.exported == 0 && e.failed == 1 && !e.error.empty() && told(e.error, e.lines));
+    }
+    CHECK(ReadFile(cardFile) == whole);
+    WriteFile(cardFile, std::vector<uint8_t>(whole.size(), 0));
+    SaveExportResult e = SaveExport_ToDolphin(g);
+    CHECK(e.exported == 0 && e.failed == 1 && !e.error.empty() && says("", e.lines, "not a formatted memory card"));
+    WriteFile(cardFile, whole);
+    // import: a save, a folder with only that in it, a memory card, and Dolphin's whole folder
+    const SaveImportGame to{ "G8ME01", false, "Test", root / "nand2" };
+    const fs::path src = root / "src";
+    fs::create_directories(src);
+    WriteFile(src / "a.gci", one.Bytes());
+    {
+        Unreadable u(src / "a.gci"), v(cardFile);
+        for (const SaveImportResult& r : { SaveImport_All(src / "a.gci", { to }, false), SaveImport_All(src, { to }, false), SaveImport_All(cardFile, { to }, false),
+                                           SaveImport_All(dolphin, { to }, false), SaveImport_GameCube(src, to.id, to.nand) })
+            CHECK(r.imported == 0 && r.failed == 1 && told(r.error, r.lines));
+        // (one that can be read comes in all the same)
+        WriteFile(src / "b.gci", two.Bytes());
+        const SaveImportResult r = SaveImport_All(src, { to }, false);
+        CHECK(r.imported == 1 && r.failed == 1 && told(r.error, r.lines));
+    }
+    CHECK(SaveImport_All(dolphin, { to }, false).imported == 2);   // (free again)
+    g_testDolphinDir = "recomparch-gci-test-no-such-folder";
     fs::remove_all(root);
 }
 
@@ -1325,6 +1406,7 @@ int main()
     KeepRetried(dir);
     ImportExportRestore(dir);
     WiiSaves(dir);
+    LockedCards(dir);
     WaitingSaves(dir);
 
     // no temporary files left behind

@@ -29,7 +29,7 @@ struct SaveExportResult
     int exported = 0;                  // saves (GameCube) or files (Wii) written
     std::vector<std::string> lines;    // what happened, one line each, for the player
     std::string error;                 // non-empty: nothing was exported
-    int failed = 0;                    // files that couldn't be read or written, each with its line
+    int failed = 0;                    // files that couldn't be read, written or used, each with its line
 };
 
 // One game's saves into dest (Dolphin's user folder layout)
