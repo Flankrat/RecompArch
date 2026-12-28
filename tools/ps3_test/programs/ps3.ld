@@ -27,6 +27,8 @@ SECTIONS
         ids_sys_net = .; *(.ps3.ids.sys_net) count_sys_net = ABSOLUTE((. - ids_sys_net) / 4);
         ids_cellGame = .; *(.ps3.ids.cellGame) count_cellGame = ABSOLUTE((. - ids_cellGame) / 4);
         ids_cellGameExec = .; *(.ps3.ids.cellGameExec) count_cellGameExec = ABSOLUTE((. - ids_cellGameExec) / 4);
+        ids_cellPngDec = .; *(.ps3.ids.cellPngDec) count_cellPngDec = ABSOLUTE((. - ids_cellPngDec) / 4);
+        ids_cellJpgDec = .; *(.ps3.ids.cellJpgDec) count_cellJpgDec = ABSOLUTE((. - ids_cellJpgDec) / 4);
     } :code
     .ps3.wishes : { ps3_wishes = .; KEEP(*(.ps3.wishes)) ps3_wishes_end = .; } :code
     .ps3.process : { KEEP(*(.ps3.process)) } :code :process
@@ -49,6 +51,8 @@ SECTIONS
         slots_sys_net = .; *(.ps3.slots.sys_net)
         slots_cellGame = .; *(.ps3.slots.cellGame)
         slots_cellGameExec = .; *(.ps3.slots.cellGameExec)
+        slots_cellPngDec = .; *(.ps3.slots.cellPngDec)
+        slots_cellJpgDec = .; *(.ps3.slots.cellJpgDec)
     } :data
     .bss : { *(.bss .bss.* COMMON) } :data
     /DISCARD/ : { *(.eh_frame .comment .note.* .gnu.*) }

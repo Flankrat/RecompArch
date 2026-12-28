@@ -1,0 +1,95 @@
+import 00000000
+not a program 80010007
+still running 00000000
+start 00000000
+transfers ended, why and with what 2000
+memory that wasn't in the program is empty 1
+sum 1
+1 byte 00340000
+2 bytes 00005678
+4 bytes 13355779
+8 bytes 1537597B
+the list waits 4
+what is done 2
+not there yet 00000000
+goes on 4
+the second 183A5C7A
+the third, changed 1A3C5E78
+status 1
+destroyed 00000000
+no such group 80010005
+start 00000000
+six count ended, why and with what 2000
+counted 3000
+down 57000
+they got in each other's way 1
+again 00000000
+not twice 00000001
+in use 8001000A
+six count ended, why and with what 2000
+counted 3000
+signals count together 00000000
+so it is 1
+listen 00000000
+not twice 80010015
+bind 00000000
+signal 00000000
+mail 00000000
+event from it 53505501
+the port and 24 bits 70ABCDEF
+and the rest 00001234
+talk ended, why and with what 2000
+mail read 00001092
+signal 1 00000013
+signal 2 00000006
+sent 00000000
+nobody there 80010016
+an event 00000000
+first 00000111
+second 00000222
+third 00000333
+no other 8001000A
+cut 00000000
+cut already 80010016
+for all 00000000
+port 8
+away 00000000
+when it runs 00000000
+it does 53505500
+which 1
+one ends all ended, why and with what 1077
+no more 00000000
+nothing yet 1
+watch ended, why and with what 2000
+the clock runs down 1
+it is below zero 32
+really 1
+told once 0
+somebody wrote there 1024
+so ours doesn't count 1
+but this does 2
+line 10
+stand still 00000000
+it does 1
+go on 00000000
+it does 1
+priority 00000000
+is 50
+too low 80010002
+let others 00000000
+into its memory 00000000
+and out 00003344
+odd place 80010002
+ended 00000000
+forever ended, why and with what 4005
+something else 00000000
+estimates ended, why and with what 2000
+at most 8 steps below 1 1
+at most 4 above 1
+neighbours ended, why and with what 2000
+bytes that came over 1024
+closed 00000000
+open 00000000
+no such file 80010006
+from a file ended, why and with what 2000
+status 9

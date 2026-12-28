@@ -247,7 +247,7 @@ class Table:
         self.one(0x8E4, place | 1)
 
     def targets(self, four, pitch=WIDE * 4):
-        self.one(0x220, 15 if four else 1)
+        self.one(0x220, 0x1F if four else 1)
         self.one(0x1D60, 0x40)
 
     def box(self, x, y, size=2, z=0.0, inputs=(), wide=None, turn=False):
@@ -808,6 +808,136 @@ def corners(t):
     t.one(0x183C, 0), t.one(0x368, 0x1D01)
 
 
+def points_and_lines(t):
+    """Where they lie and how wide they are; points as large as the corner program says, and which part of a point a pixel is."""
+    plain(t)
+    t.one(0x1FF4, 0x3FFFFF & ~0x20)
+    t.cell = (t.cell + 127) // 128 * 128 + 128  # (the last triangles reach two pixels further down)
+    top = t.next(128 * 4)[0][1]
+    white, black = (255, 255, 255, 255), (0, 0, 0, 0)
+
+    def draw(kind, *corners, more=()):
+        t.one(0x1808, kind)
+        for x, y in corners:
+            for number, v in ((3, (1.0, 1.0, 1.0, 1.0)), *more):
+                t.floats(0x1C00 + 16 * number, *v)
+            t.floats(0x1C00, x / (WIDE / 2) - 1, 1 - (top + y) / (HIGH / 2), 0, 1)
+        t.one(0x1808, 0)
+
+    def seen(name, there, *others):
+        for places, want in ((there, white), (others, black)):
+            for x, y in places:
+                t.colour(f"{name}, pixel {x} {y}", (x, top + y), want)
+    draw(2, (0, .5), (6, .5), (8.5, 0), (8.5, 6))
+    seen("two lines", [*((x, 0) for x in range(6)), *((8, y) for y in range(6))], (0, 1), (6, 0), (7, 0), (8, 6), (9, 3))
+    draw(4, (16, 1.5), (22, 1.5), (28, 1.5))
+    seen("a strip of lines", [(x, 1) for x in range(16, 28)], (15, 1), (28, 1), (20, 0), (20, 2))
+    draw(3, (32.5, .5), (38.5, .5), (38.5, 6.5), (32.5, 6.5))
+    seen("a loop of lines", ((35, 0), (38, 3), (35, 6), (32, 3)), (35, 3), (39, 3))
+    draw(2, (40, 0), (47, 7))
+    seen("a slope", [(40 + k, k) for k in range(1, 6)], (42, 5), (45, 2))
+    t.one(0x3B8, 4 * 8)
+    draw(2, (48, 4), (56, 4))
+    seen("a line four pixels wide", [(x, y) for x in (48, 51, 55) for y in range(2, 6)], (50, 1), (50, 6), (57, 3))
+    t.one(0x3B8, 8)
+    t.floats(0x1EE0, 1.0)
+    draw(1, (60.5, 1.5), (62.5, 3.5))
+    seen("points", ((60, 1), (62, 3)), (61, 1), (60, 2), (62, 2))
+    t.floats(0x1EE0, 4.0)
+    draw(1, (68, 4))
+    seen("a point four pixels wide", [(x, y) for x in range(66, 70) for y in range(2, 6)], (65, 3), (70, 3), (67, 1), (67, 6))
+    # its size from the corner program
+    t.one(0x1FF4, 0x3FFFFF)
+    t.corner_program([*PASS[:2], corner(1, a=source(IN, 0, "xxxx"), reads=8, out=6, out_four=True), corner(1, a=source(IN), reads=8, out=7, out_four=True, last=True)])
+    draw(1, (75, 4), more=((8, (6.0, 0.0, 0.0, 1.0)),))
+    seen("a point six pixels wide", [(x, y) for x in (72, 74, 77) for y in (1, 4, 6)], (71, 4), (78, 4), (74, 0), (74, 7))
+    # a coordinate of its own for each pixel of a point, from the left upper corner on (that it begins above is unsettled)
+    t.pixel_program([pixel(1, 0, a=pixel_source(PIN), reads=4, last=True)])
+    t.one(0x1EE8, 1 | 1 << 8)
+    draw(1, (84, 4), more=((8, (4.0, 0.0, 0.0, 1.0)),))
+    t.one(0x1EE8, 0)
+    for x, y in ((82, 2), (83, 4), (85, 5)):
+        t.colour(f"which part of a point pixel {x} {y} is", (x, top + y), ((x - 82 + .5) / 4 * 255, (y - 2 + .5) / 4 * 255, 0, 255), 1)
+    draw(1, (92, 4), more=((8, (4.0, 0.0, 1.0, 1.0)),))
+    t.colour("the corner's own coordinate, if it isn't asked for", (91, top + 3), (255, 0, 255, 255))
+
+
+def one_other_target(t):
+    """Only one target, and not the first: it gets the program's first colour, by the first one's rules."""
+    plain(t)
+    t.one(0x370, 0)  # (the others' masks say "nothing")
+    for n in range(1, 4):
+        at, = t.next()
+        t.one(0x220, 1 << n)
+        t.box(*at, inputs=((3, (.2, .4, .6, .8)),))
+        t.colour(f"target {n} alone", at, (51, 102, 153, 204), target=n)
+        t.colour(f"target {n} alone, the first", at, (0, 0, 0, 0))
+    t.one(0x370, 0xFFF0)
+    t.targets(False)
+
+
+def numbers_with_a_point(t):
+    """Targets and textures of halves: brighter than white and darker than black, mixed, masked; textures of whole floats."""
+    plain(t)
+    place, pitch = 0x680000, 64 * 8
+    t.store(place, [0] * (64 * 16 * 2))
+    t.one(0x208, 1 << 8 | 2 << 5 | 11, pitch, place)
+    v, w = (2.5, -1.0, 0.1, 100.0), (0.5, 0.25, 7.0, -3.0)
+    t.pixel_program([pixel(1, 0, a=pixel_source(PK), constant=v, last=True)])
+    for x in (0, 2, 4):
+        t.box(x, 0)
+    t.pixel_program([pixel(1, 0, a=pixel_source(PK), constant=w, last=True)])
+    t.one(0x314, 1 << 16 | 1, 1 << 16 | 1), t.one(0x320, 0x80068006), t.one(0x310, 1)
+    t.box(2, 0)  # added
+    t.one(0x310, 0), t.one(0x324, 1 << 16 | 1 << 24)
+    t.box(4, 0)  # red and alpha
+    t.one(0x324, 0x01010101)
+    t.one(0x208, 1 << 8 | 2 << 5 | 8, WIDE * 4, COLOUR[0])
+    half = lambda f: struct.unpack(">e", struct.pack(">e", f))[0]
+    t.targets(True)
+    t.pixel_program([pixel(0x17, 8, a=pixel_source(PIN), reads=4), *SHOW])
+    open_texture(t, place, 26, (64, 16), pitch)
+    for x, want in ((0, v), (2, [a + b for a, b in zip(v, w)]), (4, (w[0], v[1], v[2], w[3])), (6, (0.0,) * 4)):
+        at, = t.next()
+        t.box(*at, inputs=((8, ((x + .5) / 64, .5 / 16, 0.0, 1.0)),))
+        t.number(f"halves drawn at {x}", at, [half(half(f)) for f in want], 1000)
+    row = [(0.5 * k - 1, 3.0 ** k, -0.125 * k, 1e-5 * k) for k in range(4)]
+    for name, number, form, pick in (("four halves", 26, ">4e", lambda p: p), ("four floats", 27, ">4f", lambda p: p), ("one float", 28, ">f", lambda p: [p[0]] * 4), ("two halves", 31, ">2e", lambda p: p[:2] * 2)):
+        place += 0x4000
+        size = struct.calcsize(form)
+        t.store_bytes(place, b"".join(struct.pack(form, *p[:size // struct.calcsize(form[0] + form[-1])]) for p in row) * 4)
+        for smooth in (False, True):
+            open_texture(t, place, number, (4, 4), 4 * size, how=2 if smooth else 1)
+            for x in (0.5, 2.5) if not smooth else (1.0, 2.75):
+                at, = t.next()
+                t.box(*at, inputs=((8, (x / 4, .5, 0.0, 1.0)),))
+                k, part = int(x - .5), x - .5 - int(x - .5)
+                read = [struct.unpack(form, struct.pack(form, *p[:size // struct.calcsize(form[0] + form[-1])])) for p in row]
+                full = [pick(list(p)) if number != 31 else [p[0], p[1]] * 2 for p in read]
+                want = [a * (1 - part) + b * part for a, b in zip(full[k], full[min(k + 1, 3)])]
+                t.number(f"texture of {name}{', smooth' if smooth else ''}, at {x}", at, want, 20)
+    open_texture(t, TEXTURE, 5, (4, 4), 16)
+
+
+def clearing_swizzled(t):
+    """Part of an 8 x 8 target whose pixels lie as the bits of x and y take turns."""
+    plain(t)
+    place = 0x6F0000
+    t.store(place, [0x01020304] * 64)
+    t.one(0x208, 3 << 24 | 3 << 16 | 2 << 8 | 2 << 5 | 8, 64, place)
+    t.one(0x8C0, 3 << 16 | 2, 4 << 16 | 1)
+    t.one(0x1D90, 0xFF336699), t.one(0x1D94, 0xF0)
+    t.one(0x8C0, WIDE << 16, HIGH << 16)
+    t.one(0x208, 1 << 8 | 2 << 5 | 8, WIDE * 4, COLOUR[0])
+    t.pixel_program([pixel(0x17, 0, a=pixel_source(PIN), reads=4, last=True)])
+    open_texture(t, place, 5, (8, 8), 32, swizzled=True)
+    for y in range(8):
+        for x in range(8):
+            at, = t.next()
+            t.box(*at, inputs=((8, ((x + .5) / 8, (y + .5) / 8, 0.0, 1.0)),))
+            t.colour(f"cleared, pixel {x} {y}", at, (0x33, 0x66, 0x99, 255) if 2 <= x < 5 and 1 <= y < 5 else (2, 3, 4, 1))
+
+
 def edges_of_memory(t):
     """A pixel program that ends with the last byte of the graphics memory."""
     t.targets(False)
@@ -838,7 +968,7 @@ def make(loose=0):
     for place in COLOUR:
         t.store(place, [0] * (WIDE * HIGH))
     t.store(DEPTH, [0xFFFFFF00] * (WIDE * HIGH))
-    for part in (corner_operations, pixel_operations, pixel_packing, conditions, stencil_and_depth, mixing, textures, corners, edges_of_memory):
+    for part in (corner_operations, pixel_operations, pixel_packing, conditions, stencil_and_depth, mixing, textures, corners, points_and_lines, one_other_target, numbers_with_a_point, clearing_swizzled, edges_of_memory):
         part(t)
     for place in (*COLOUR, DEPTH):
         t.words += [3, place, WIDE * HIGH]
