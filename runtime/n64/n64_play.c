@@ -73,12 +73,6 @@ int n64_play_has_code(N64Cpu* c, uint32_t* address)
     *address = (uint32_t)c->pc;
     return c->in_branch || n64_mode(c) ? 1 : n64_find(c, ((Player*)c)->pieces, ((Player*)c)->count) != 0;
 }
-int n64_play_too_wide(const N64Cpu* c)
-{
-    const uint64_t bad = c->cop0[C0_BADVADDR];
-    const uint32_t code = c->last & 0xFF;
-    return c->raised && (code == X_ADEL || code == X_ADES) && bad >> 62 == 2 && bad != SX(bad);
-}
 void n64_play_registers(const N64Cpu* c, N64Registers* out)
 {
     out->pc = c->pc;

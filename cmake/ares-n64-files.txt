@@ -253,6 +253,7 @@ e1708b3996a740eeedb79f51d0f0e379f9bcae13566538375acaf73301023b58  ares/n64/vulka
 c4cabbcf699c90cde344095ae54da9435d117951aad114ba3a540c5997d7906f  ares/n64/vulkan/parallel-rdp/vulkan-headers/include/vulkan/vk_platform.h
 52297513cc6b6cc8db2921aa849f72e3f55d678b3a58a2c3eb297c02ded7a837  ares/n64/vulkan/parallel-rdp/vulkan-headers/include/vulkan/vulkan.h
 fc9ae5ea451fe15d68844024bb52e987e5b38281a6bdb3f13df11249a43ed5e9  ares/n64/vulkan/parallel-rdp/vulkan-headers/include/vulkan/vulkan_core.h
+fa3a9263d1764b82b634180ec5d3010adc216108bae11c02b157f733073f87f8  ares/n64/vulkan/parallel-rdp/vulkan-headers/include/vulkan/vulkan_win32.h
 6b9e697f724574c2caa53fca95adfc15b67b067692791df5ef052b19b39a0c79  ares/n64/vulkan/parallel-rdp/vulkan/buffer.cpp
 3605999264839a069a19b693bf9ab734bf627e11c07969c934cb92e20d8b08e9  ares/n64/vulkan/parallel-rdp/vulkan/buffer.hpp
 dbca403dc5a3e2fc1750c5a14a448ca81129b39ad9b6c45b9eb3a16a9359de99  ares/n64/vulkan/parallel-rdp/vulkan/buffer_pool.cpp

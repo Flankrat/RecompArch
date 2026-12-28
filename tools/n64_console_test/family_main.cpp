@@ -444,7 +444,10 @@ void Library(const fs::path& root)
     WaitPictures(60);   // (until the program has switched its picture on, pictures come at another rate)
     const auto t0 = std::chrono::steady_clock::now();
     const uint64_t from = Pictures();
+    const auto heard = [] { std::lock_guard g(s_hub.lock); return s_hub.sound; };
+    const uint64_t soundFrom = heard();
     std::this_thread::sleep_for(std::chrono::seconds(2));
+    const double played = (double)(heard() - soundFrom) / std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     const double seen = (double)(Pictures() - from) / std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     s.Stop();
     char status[128] = {};
@@ -452,6 +455,8 @@ void Library(const fs::path& root)
     Check(Share(status) > 98, "after a reset the compiled code is used as before");
     // (a busy PC may be slower, and after a stall the kit makes up for 100 ms at most: 6 pictures in these 2 seconds)
     Check(seen < 59.83 + 6, "and never more than its 59.8 pictures a second");
+    Check(played < 48000 * 1.1, "nor the console's time faster than the clock on the wall");
+    if (played >= 48000 * 1.1) std::printf("  %.0f pairs of sound a second\n", played);
     if (seen >= 59.83 + 6) std::printf("  %.1f a second\n", seen);
 }
 

@@ -230,7 +230,6 @@ void RunFrame()
     else g_host->root->run();
 }
 bool Renders() { return g_host && N::vulkan.implementation; }
-bool NeedsOtherProcessor() { return g_processor && g_processor->TooWide(); }
 uint64_t Instructions() { return g_processor ? g_processor->Instructions() : 0; }
 uint64_t Interpreted() { return g_processor ? g_processor->Interpreted() : 0; }
 std::vector<Load> Missed() { return g_processor ? g_processor->Missed() : std::vector<Load>{}; }
@@ -272,13 +271,6 @@ uint64_t SaveMark()
     add(N::cartridge.eeprom);
     add(N::cartridge.flash);
     return h;
-}
-double PicturesPerSecond()
-{
-    if (!g_host) return 60;
-    const double line = N::vi.io.quarterLineDuration + 1.0, lines = (N::vi.io.halfLinesPerField + 1.0) / 2;
-    const double clocks = N::vi.active() ? line * lines : 200.0 * 0x800;    /* (ares's VI::main: the picture is off) */
-    return std::clamp(N::system.videoFrequency() / clocks, 20.0, 120.0);
 }
 std::string TakeLog() { return g_host ? std::exchange(g_host->text, {}) : std::string{}; }
 void SetMessages(std::function<void(const std::string&)> to) { if (g_host) g_host->messages = std::move(to); }

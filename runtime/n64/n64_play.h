@@ -40,9 +40,6 @@ uint64_t n64_play_interpreted(const struct N64Cpu* c);              /* how many 
 void n64_play_interrupts(struct N64Cpu* c, uint32_t lines);         /* Cause bits 10 to 15: what asks for an interrupt */
 void n64_play_loaded(struct N64Cpu* c, uint32_t from, uint32_t to); /* [from, to) of memory (physical) holds something new */
 int n64_play_has_code(struct N64Cpu* c, uint32_t* address);         /* whether what comes next is compiled; its address */
-/* The last exception came from an address of the 64-bit kind (kernel addresses that aren't a sign-extended 32-bit one), which this
- * processor doesn't have yet: the program can't go on here (n64_console.h) */
-int n64_play_too_wide(const struct N64Cpu* c);
 void n64_play_registers(const struct N64Cpu* c, N64Registers* out);
 
 #ifdef __cplusplus

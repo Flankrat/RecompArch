@@ -88,17 +88,26 @@ public:
     void Run(const RaPad* pads, uint32_t count) override
     {
         for (uint32_t p = 0; p < count && p < kPads; p++) n64core::SetPad(p, pads[p].connected ? Buttons(pads[p]) : n64core::Pad{});
-        n64core::RunFrame();
-        if (n64core::NeedsOtherProcessor())
+        // The kit asks for the rate once, before the program has set the picture chip; and while that is off, pictures come twice as
+        // fast. So the console runs as much of its own time as one picture lasts here, which its sound measures: usually one
+        // picture, sometimes two, or none (then the last one is shown again).
+        const double lasts = kSoundRate / PicturesPerSecond();
+        m_sound.clear();
+        m_owed += lasts;
+        for (int i = 0; m_owed >= lasts / 2 && i < 4; i++)
         {
-            // (it happens while the program starts: beginning again isn't seen)
-            m_options.own_processor = false;
-            m_options.live_recompiler = true;
-            if (m_host && m_host->log)
-                m_host->log(m_host, RA_LOG_INFO, "cpu", "this program uses 64-bit addresses, which the compiled code can't yet: ares's processor plays it");
-            Restart(n64core::Save());
-            n64core::RunFrame();
+            RunPicture();
+            unsigned rate = 0;
+            const std::vector<int16_t> sound = n64core::TakeSound(rate);
+            m_sound.insert(m_sound.end(), sound.begin(), sound.end());
+            m_owed -= (double)(sound.size() / 2);
         }
+        m_picture = n64core::TakePicture();
+    }
+
+    void RunPicture()
+    {
+        n64core::RunFrame();
         if (m_options.renderer && !m_told)
         {
             m_told = true;
@@ -106,17 +115,14 @@ public:
                 m_host->notice(m_host, RA_NOTICE_WARNING, "Nintendo 64",
                                "This PC's graphics card has no Vulkan that can draw this console's pictures, so most games stay black. A newer driver may help.");
         }
-        m_picture = n64core::TakePicture();
-        unsigned rate = 0;
-        m_sound = n64core::TakeSound(rate);
     }
 
     RetroPicture Picture() const override
     {
         return { m_picture.pixels.data(), m_picture.width, m_picture.height, m_picture.width, 4.0f / 3 };
     }
-    RetroSound Sound() override { return { m_sound.data(), m_sound.size() / 2, 48000 }; }
-    double PicturesPerSecond() const override { return n64core::PicturesPerSecond(); }
+    RetroSound Sound() override { return { m_sound.data(), m_sound.size() / 2, (uint32_t)kSoundRate }; }
+    double PicturesPerSecond() const override { return m_options.pal ? 50.0 : 48681818.0 / (3094 * 263); }
     void Reset() override { Restart(n64core::Save()); }
     uint32_t Pads() const override { return kPads; }
 
@@ -146,6 +152,7 @@ public:
 
 private:
     static constexpr uint32_t kPads = 4;
+    static constexpr double kSoundRate = 48000;
 
     void Restart(const std::vector<uint8_t>& save)
     {
@@ -188,6 +195,7 @@ private:
     n64core::Options m_options;
     n64core::Picture m_picture;
     std::vector<int16_t> m_sound;
+    double m_owed = 0;           // sound the console still has to make for the pictures shown so far
     bool m_told = false;
 };
 

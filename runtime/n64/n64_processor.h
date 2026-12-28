@@ -26,8 +26,6 @@ public:
     const N64Cpu* Cpu() const { return m_cpu; }   // nullptr: ares's processor still runs
     uint64_t Instructions() const;
     uint64_t Interpreted() const;
-    // the program uses 64-bit addresses, which RecompArch's processor doesn't have yet: nothing runs any more
-    bool TooWide() const { return m_tooWide; }
     std::vector<Load> Missed() const { return m_missed; }
 
 private:
@@ -44,7 +42,6 @@ private:
 
     const N64Game* m_game;
     N64Cpu* m_cpu = nullptr;
-    bool m_tooWide = false;
     int64_t m_counted = 0;              // instructions the console's clock knows of
     uint32_t m_lines = 0;
     uint32_t m_loadFrom = 0, m_loadTo = 0;   // memory a transfer from the cartridge is filling

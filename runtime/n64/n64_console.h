@@ -52,16 +52,12 @@ void RunFrame();                                 /* until the next picture */
 bool Renders();                                  /* the drawing chip draws (known after the first RunFrame) */
 uint64_t Instructions();                         /* that RecompArch's processor has run, and those that weren't compiled */
 uint64_t Interpreted();
-/* The program uses 64-bit addresses (homebrew made with libdragon's newer branch does, as soon as it starts). RecompArch's
- * processor stops there; Start again without own_processor plays it. */
-bool NeedsOtherProcessor();
 std::vector<Load> Missed();
 void SetPad(unsigned port, const Pad& pad);
 Picture TakePicture();
 std::vector<int16_t> TakeSound(unsigned& rate);  /* left, right, left ... since the last call */
 std::vector<uint8_t> Save();                     /* the cartridge's save memory as it is now */
 uint64_t SaveMark();                             /* a number that changes with it; quicker than Save */
-double PicturesPerSecond();                      /* as the program has set the picture chip */
 std::string TakeLog();                           /* what the program printed (homebrew debug output) */
 
 /* For tests: the processor as it is between two instructions, and memory as the processor sees it. */

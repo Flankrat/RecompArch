@@ -109,7 +109,7 @@ void Processor::RunFrame()
         if (Ready()) TakeOver();
         else if (N::cpu.instruction()) N::cpu.synchronize();
     }
-    while (!N::vi.refreshed && !m_tooWide)
+    while (!N::vi.refreshed)
     {
         if (N::cpu.scc.sysadFrozen)      // (the program read where nothing is: the real processor waits for ever, the picture goes on)
         {
@@ -124,7 +124,6 @@ void Processor::RunFrame()
         if (timer) left = std::min(left, timer);
         const uint64_t before = n64_play_interpreted(m_cpu);
         n64_play(m_cpu, std::max<int64_t>((left + kHalfCycles - 1) / kHalfCycles, 1));
-        if (n64_play_too_wide(m_cpu)) m_tooWide = true;
         if (n64_play_interpreted(m_cpu) - before > 64) Note();
         Catch_up(true);
     }
