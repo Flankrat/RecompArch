@@ -5,7 +5,7 @@
 //
 // From Cemu, src/Cafe/OS/libs/snd_core/ax_voice.cpp, commit cf79c58637cd.
 // Modified for RecompArch: AXVPB_DropVoice calls the game's drop callbacks without __AXVoiceListSpinlock, the voice being in no list
-// meanwhile, and AXFreeVoice leaves such a voice alone (__AXVoiceIsBeingDropped).
+// meanwhile, and AXFreeVoice leaves such a voice alone (__AXVoiceIsBeingDropped); AXFreeVoice looks at the voice's number first.
 #include "Cafe/OS/common/OSCommon.h"
 #include "Cafe/HW/Espresso/PPCState.h"
 #include "Cafe/HW/Espresso/PPCCallback.h"
@@ -403,6 +403,9 @@ namespace snd_core
 				}
 				// move voice to new stack
 				__AXVoiceListSpinlock.lock();
+				// (the game may have called AXQuit and AXInit meanwhile: then the voice is a free one again)
+				if (!__AXVoiceIsBeingDropped[(uint32)voiceItr->index])
+					return nullptr;
 				__AXVoiceIsBeingDropped[(uint32)voiceItr->index] = false;
 				AXVoiceList_AddVoice(voiceItr, priority);
 				return voiceItr;
@@ -442,6 +445,12 @@ namespace snd_core
 	void AXFreeVoice(AXVPB* vpb)
 	{
 		cemu_assert(vpb != nullptr);
+		if ((uint32)vpb->index >= (uint32)AX_MAX_VOICES)
+		{
+			// RecompArch: no voice of ours; below its number is a place in the PC's memory
+			cemuLog_log(LogType::Force, "AXFreeVoice() called with something that is no voice");
+			return;
+		}
 		__AXVoiceListSpinlock.lock();
 		if (__AXVoiceIsBeingDropped[(uint32)vpb->index])
 		{

@@ -29,6 +29,7 @@ bool DcFile_Image(const std::vector<uint8_t>& file, std::vector<uint8_t>& image,
         std::snprintf(text, sizeof text, "This program starts at %08X, not at %08X as programs from a disc do.", word(24), DC_PROGRAM_AT);
         return no(text);
     }
+    uint64_t all = 0;                                               // (parts that lie over each other could take for ever)
     for (uint64_t i = 0; i < count; i++)
     {
         const size_t h = size_t(headers + size * i);
@@ -39,7 +40,7 @@ bool DcFile_Image(const std::vector<uint8_t>& file, std::vector<uint8_t>& image,
         const uint64_t skip = std::min<uint64_t>(length, uint64_t(std::max<int64_t>(0, -to)));     // (the file's own headers can lie in front)
         if (skip == length) continue;
         const uint64_t first = uint64_t(to + int64_t(skip)), end = first + length - skip;
-        if (end > ROOM) return image.clear(), no("This program doesn't fit into the console's memory.");
+        if (end > ROOM || (all += length) > ROOM) return image.clear(), no("This program doesn't fit into the console's memory.");
         if (image.size() < end) image.resize(size_t(end));
         std::memcpy(image.data() + first, file.data() + offset + skip, size_t(length - skip));
     }

@@ -22,6 +22,16 @@ template <auto CONDITION> static inline bool EeOnTime(ee::State& s, uint32_t wor
     return taken;
 }
 
+// A round of a loop that only waits (tools/mips/r5900.py, `waits`) is through and another one begins. It would do the same as this one until something changes
+// what it reads. Plain memory changes only when this code is left (at `limit`), a hardware register perhaps before (`steady`, set by whoever answered the
+// load). So the rounds until then are counted and not run: the time afterwards is the same as if they had been.
+static inline void EeWait(ee::State& s, int64_t round)
+{
+    const int64_t until = s.limit < s.steady ? s.limit : s.steady - 1; // (a register that is read at `steady` itself may be another)
+    if (until > s.cycles)
+        s.cycles += (until - s.cycles) / round * round;
+}
+
 // Only plain memory holds code. 16-byte lines, the scratchpad's after those of the RAM.
 static inline uint8_t* EeCodeAt(ee::State& s, uint32_t address, uint32_t size)
 {

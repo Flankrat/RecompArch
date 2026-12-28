@@ -38,3 +38,7 @@ float vfpu_rcp(float x) { return number(recomp_psp::vfpu_rcp(bits(x))); }
 float vfpu_exp2(float x) { return number(recomp_psp::vfpu_exp2(bits(x))); }
 float vfpu_rexp2(float x) { return number(recomp_psp::vfpu_rexp2(bits(x))); }
 float vfpu_log2(float x) { return number(recomp_psp::vfpu_log2(bits(x))); }
+
+// (vh2f, vfim and vf2h: a half too small for a normal one is 0, and a float is cut off, not rounded)
+float recomp_psp_from_half(uint16_t half) { return number(recomp_psp::vfpu_h2f(half)); }
+uint16_t recomp_psp_to_half(float full) { return (uint16_t)recomp_psp::vfpu_f2h(bits(full)); }

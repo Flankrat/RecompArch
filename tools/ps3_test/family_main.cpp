@@ -9,6 +9,7 @@
 //            [--pause=n]       after n seconds it is paused for a while: neither picture nor sound may come then
 //            [--pads=n:pad;pad...] after n seconds one after the other, each let go in between, both once the program has said so; a pad is buttons,lx,ly,rx,ry,lt,rt
 //            [--interpreted]   the setting
+//            [--leave]         ends the process as soon as stop() or start() has returned, as the program does, whatever the other one is doing
 //            [--pictures=FOLDER] writes every picture shown as 0.ppm, 1.ppm...
 // Exit status: 0 when the game ended or stopped as asked, 1 for anything else.
 #include <atomic>
@@ -43,6 +44,7 @@ int s_crossings = 0;
 float s_before = 0;
 RaPad s_pad{};
 std::atomic<int> s_seen{ 0 }; // how often the program has said that its pad changed
+std::atomic<bool> s_begun{ false }; // the program has said its first word
 
 void SavePicture(const RaFrame& f, int number)
 {
@@ -108,9 +110,10 @@ RaHost Host()
         static const char* const kLevels[] = { "debug", "info", "warning", "error" };
         std::printf("[%s] %s\n", kLevels[level], text);
         std::fflush(stdout);
+        if (std::strstr(text, "[program] ")) s_begun = true;
         if (std::strstr(text, "buttons ") || std::strstr(text, "sticks ")) s_seen++;
     };
-    h.notice = [](const RaHost*, RaNoticeKind, const char* title, const char* text) { std::printf("[notice] %s: %s\n", title, text); };
+    h.notice = [](const RaHost*, RaNoticeKind, const char* title, const char* text) { std::printf("[notice] %s: %s\n", title, text), std::fflush(stdout); };
     h.crash_note = [](const RaHost*, const char*, const char*) {};
     return h;
 }
@@ -121,7 +124,7 @@ int main(int argc, char** argv)
 {
     if (argc < 5) return std::puts("usage: <library> <program.elf> <code library or -> <folder for saves> [options]"), 1;
     double seconds = 0, pause = 0, press = 0;
-    bool early = false, paused = false;
+    bool early = false, paused = false, leave = false;
     std::vector<RaPad> pads;
     s_saves = argv[4];
     for (int i = 5; i < argc; i++)
@@ -132,6 +135,7 @@ int main(int argc, char** argv)
         else if (a == "--stop-paused") paused = true;
         else if (a.starts_with("--pause=")) pause = std::atof(a.c_str() + 8);
         else if (a == "--interpreted") s_interpreted = true;
+        else if (a == "--leave") leave = true;
         else if (a.starts_with("--pictures=")) s_folder = a.substr(11);
         else if (a.starts_with("--pads="))
         {
@@ -176,10 +180,14 @@ int main(int argc, char** argv)
         const int stopped = family->stop(game);
         std::printf("stop: %d\n", stopped);
         bad += stopped != RA_OK;
+        std::fflush(stdout);
+        if (leave) std::_Exit(stopped != RA_OK);
     };
     if (early) stop();
-    const auto begun = std::chrono::steady_clock::now();
     std::thread player([&] {
+        // (all times count from the program's first word: a busy PC may need longer than them to load it; one that says nothing gets a minute)
+        for (int k = 0; k < 6000 && !s_begun && !over; k++) Wait(0.01);
+        const auto begun = std::chrono::steady_clock::now();
         const auto until = [&](double then) {
             while (!over && std::chrono::steady_clock::now() - begun < std::chrono::duration<double>(then)) Wait(0.01);
             return !over;
@@ -218,6 +226,7 @@ int main(int argc, char** argv)
         }
     });
     const int started = family->start(game);
+    if (leave) std::_Exit(started != RA_OK);
     over = true;
     player.join();
     std::lock_guard lock(s_lock);

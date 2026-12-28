@@ -209,6 +209,8 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
             items.add(at, getString(R.string.skylanders_portal) to { openFigures(true) })
             items.add(at + 1, getString(R.string.infinity_base) to { openFigures(false) })
         }
+        // a console with two screens: the other one (also the "Swap Screens" hotkey)
+        if (NativeLibrary.gameHasTwoScreens()) items.add(1, getString(R.string.swap_screens) to { ui { NativeLibrary.gameCommand("swap-screens") } })
         MaterialAlertDialogBuilder(this)
             .setTitle(intent.getStringExtra(EXTRA_TITLE) ?: getString(R.string.app_name))
             .setItems(items.map { it.first }.toTypedArray()) { _, which -> items[which].second() }

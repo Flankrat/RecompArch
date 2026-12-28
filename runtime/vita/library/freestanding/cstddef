@@ -1,0 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+// A game's library is built without a C++ library (../glue.cpp); shared headers ask for this name
+#include <stddef.h>

@@ -15,6 +15,9 @@
 //   quiet load    runtime/platform/quiet_load.h (Windows): the load runs with SEM_FAILCRITICALERRORS
 //                 on the thread (recorded by recomparch_gamedll_probe.dll's DllMain), a damaged
 //                 library is refused with ERROR_BAD_EXE_FORMAT, the thread's mode put back
+//   whole file    runtime/platform/library_check.h LibraryFile_Problem: this program's own file (the
+//                 same format as a library) is whole; copies of it that are cut short, empty, end in
+//                 zeros (Linux), are something else or another processor's, or hold wrong numbers aren't
 //   rebuilt       runtime/cpu/game_dll_open.h GameDll_OpenFile: a library whose file a build
 //                 replaced while it was loaded (twice, the way build_game_dll.py install does it)
 //                 gives the new build each time, and the same one while the file stays the same,
@@ -30,6 +33,7 @@
 #include "cpu/build_notes.h"
 #include "cpu/game_dll_open.h"
 #include "cpu/game_dll_stamp.h"
+#include "platform/library_check.h"
 
 #include <chrono>
 #include <cmath>
@@ -39,6 +43,8 @@
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
+#include <iterator>
+#include <random>
 #include <set>
 #include <string>
 #include <vector>
@@ -130,6 +136,87 @@ static void FusedStep(const char* path)
         if (Bits(r) != Bits(l) && !(r == 0.0 && l == 0.0)) { CHECK(Bits(r) == Bits(l)); break; }
     }
     printf("fused step (%s): %s\n", path, s_failed == before ? "ok" : "FAILED");
+}
+
+// The headers of a library file: this program's own file, whole and damaged in the ways a stopped build,
+// a full disk and a power cut leave behind. Nothing here is loaded.
+static void WholeFile()
+{
+    const int before = s_failed;
+#ifdef _WIN32
+    wchar_t self[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, self, MAX_PATH);
+#else
+    const char* self = "/proc/self/exe";
+#endif
+    std::ifstream in(fs::path(self), std::ios::binary);
+    const std::string whole((std::istreambuf_iterator<char>(in)), {});
+    CHECK(whole.size() > 16384);
+    if (whole.size() <= 16384) return;
+    const fs::path file = s_base / "whole.dll";
+    auto problem = [&](const std::string& data) {
+        std::ofstream(file, std::ios::binary | std::ios::trunc).write(data.data(), (std::streamsize)data.size());
+        return LibraryFile_Problem(file);
+    };
+    CHECK(problem(whole) == "");
+    CHECK(problem("") != "");
+    for (size_t left : { size_t(1), size_t(30), size_t(64), size_t(200), size_t(4096), whole.size() / 2, whole.size() - whole.size() / 50 })
+        CHECK(problem(whole.substr(0, left)) != "");
+    CHECK(problem(std::string(5000, 'x')) == "it isn't a library file");
+    std::string other = whole;   // the number of the processor it is for
+#ifdef _WIN32
+    uint32_t pe = 0;
+    std::memcpy(&pe, &whole[0x3C], 4);
+    other[pe + 4] ^= 0x55;
+#else
+    other[18] ^= 0x55;
+    CHECK(problem(whole.substr(0, whole.size() - 1)) != "");
+    std::string zeros = whole;
+    std::fill(zeros.end() - 4096, zeros.end(), '\0');
+    CHECK(problem(zeros) == "the end of the file was never written");
+    std::string bare = whole;   // without a list of sections: the parts that are loaded still tell
+    std::fill(bare.begin() + 40, bare.begin() + 48, '\0');
+    bare[60] = bare[61] = '\0';
+    CHECK(problem(bare) == "");
+    CHECK(problem(bare.substr(0, 8192)) != "");
+    std::string huge = whole;   // program headers that ask for 4 GB
+    huge[54] = huge[55] = huge[56] = huge[57] = '\xFF';
+    CHECK(problem(huge) != "");
+#endif
+    // sizes that a header claims: more memory than the file has bytes is normal (it starts as zeros), and a place and a size
+    // whose sum runs over 64 bits must not look small
+    std::string memory = whole;
+    const auto number = [](std::string& s, size_t at, uint64_t v, size_t bytes) { std::memcpy(&s[at], &v, bytes); };
+#ifdef _WIN32
+    const size_t table = pe + 24 + (uint8_t)whole[pe + 20] + 256 * (uint8_t)whole[pe + 21];   // the first section
+    number(memory, table + 8, 0x40000000, 4);
+#else
+    uint64_t part = 0;
+    std::memcpy(&part, &whole[32], 8);
+    while (whole[part] != 1) part += 56;   // the first part that is loaded
+    number(memory, part + 40, uint64_t(1) << 40, 8);
+    std::string over = whole;
+    number(over, part + 8, ~uint64_t(0) - 4095, 8);
+    number(over, part + 32, 8192, 8);
+    CHECK(problem(over) == "part of the file is missing");
+    std::string empty = whole;   // a part without bytes in the file can't be cut, wherever it is said to lie
+    number(empty, part + 8, uint64_t(1) << 40, 8);
+    number(empty, part + 32, 0, 8);
+    CHECK(problem(empty) == "");
+#endif
+    CHECK(problem(memory) == "");
+    CHECK(problem(other) == "it was made for another kind of processor");
+    CHECK(LibraryFile_Problem(s_base / "missing.dll") == "");   // (loading it says why)
+    // wrong numbers anywhere in the headers: an answer, whatever it is, and no crash
+    std::mt19937 random(109);
+    const std::string head = whole.substr(0, 4096);
+    for (int n = 0; n < 2000; n++)
+    {
+        std::string bad = head;
+        for (int k = 0; k < 4; k++) bad[random() % 1024] = (char)random();
+        problem(bad);
+    }
+    printf("whole and damaged library files: %s\n", s_failed == before ? "ok" : "FAILED");
 }
 
 // the version the library at path says it is, opened as the program opens a game's (0: it didn't open)
@@ -270,6 +357,7 @@ int main(int, char** argv)
              ("recomparch_gamedll_test_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::create_directories(s_base);
     const size_t B = GAME_DLL_STAMP_BLOCK;
+    WholeFile();
 
     // one stamp
     CHECK(GameDll_FileVariant(Lib(4096, { { 1000, Stamp("fma3.7a0a5745") } })) == "fma3");

@@ -2,6 +2,7 @@
 // The hub's game folders, scanned in the background (library.h).
 #include "library.h"
 #include "../install/install.h"
+#include "../install/locked_games.h"
 #include "../install/rom_games.h"
 #include "game_art.h"
 #include "../crash_report.h"
@@ -65,10 +66,12 @@ bool IsGameFile(const fs::path& p)
     static const char* const kExts[] = { ".iso", ".rvz", ".wia", ".wbfs", ".ciso", ".gcz", ".nfs", ".xiso", ".gcm" };
     for (const char* e : kExts)
         if (ext == e) return true;
-    if (Rom_IsFile(p)) return true;   // (a small console's game)
+    if (Rom_IsFile(p) || LockedGame_Is(p)) return true;   // (a small console's game, readable or encrypted)
     std::string name = ToUtf8(p.filename());
     std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return (char)std::tolower(c); });
-    return name == "default.xex" || name == "default.xbe";
+    if (name == "default.xex" || name == "default.xbe") return true;
+    // a commercial PlayStation 3 game's program or package: listed, so that the player reads why it can't be played (Rom_Instead)
+    return (name == "eboot.bin" || ext == ".pkg") && !Rom_Instead(p).empty();
 }
 
 // What a file was found to be, by path, with the size and time it had then
@@ -85,7 +88,9 @@ std::map<std::string, CacheEntry> LoadCache()
         std::vector<std::string> col;
         std::stringstream ss(line);
         for (std::string c; std::getline(ss, c, '\t');) col.push_back(c);
-        if (col.size() < 4) continue;
+        // (no ID: the file couldn't be read then, which says nothing about now. Older versions wrote such
+        // lines, and a Wii game looked at before its key file was there stayed "Not recognized")
+        if (col.size() < 4 || col[3].empty()) continue;
         cache[CacheKey(FromUtf8(col[0]))] = { std::strtoull(col[1].c_str(), nullptr, 10), std::strtoll(col[2].c_str(), nullptr, 10), col[3],
                           col.size() > 4 ? col[4] : "" };
     }
@@ -138,13 +143,26 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
     std::vector<fs::path> crashed, unknown, locked;
     std::error_code ec;
     auto visit = [&](const fs::directory_entry& de) {
-        if (!de.is_regular_file(ec) || !IsGameFile(de.path())) return;
+        if (!de.is_regular_file(ec)) return;
+        if (!IsGameFile(de.path()))
+        {
+            // (a game of a console RecompArch can't play yet: nothing here opens it, but the list of found games names it)
+            if (!Rom_Unsupported(de.path()).console.empty()) unknown.push_back(de.path());
+            return;
+        }
         std::string key = CacheKey(de.path());
         uint64_t size = de.file_size(ec);
         int64_t time = (int64_t)de.last_write_time(ec).time_since_epoch().count();
         CacheEntry e;
+        std::string needsKey;
         auto it = cache.find(key);
-        if (it != cache.end() && it->second.size == size && it->second.time == time)
+        // Two answers of an earlier search don't count, only the mark of a file that crashed the program does. "Not a game":
+        // this version may play more consoles than that one did. And a disc's list of tracks (.cue, .gdi): what it says depends
+        // on the files beside it, which its own size and time don't show
+        std::string ending = ToUtf8(de.path().extension());
+        std::transform(ending.begin(), ending.end(), ending.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+        const bool again = it != cache.end() && it->second.id != kCrashed && (it->second.id.empty() || ending == ".cue" || ending == ".gdi");
+        if (it != cache.end() && !again && it->second.size == size && it->second.time == time)
             e = it->second;
         else
         {
@@ -154,18 +172,38 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
                 std::ofstream probe(ProbeFile(), std::ios::binary | std::ios::trunc);
                 probe << key << '\n';
             }
-            e = { size, time, Install_GameId(de.path()), Install_GameTitle(de.path()) };
+            e = { size, time, Install_GameId(de.path(), nullptr, &s_stop), "" };
+            if (s_stop)
+            {
+                // (stopped, perhaps in the middle of this file: nothing is learnt about it)
+                std::error_code stopped;
+                fs::remove(ProbeFile(), stopped);
+                return;
+            }
+            if (!e.id.empty()) e.title = Install_GameTitle(de.path());
+            else needsKey = Install_NeedsKey(de.path(), e.id, e.title);
+            // (an encrypted game of a console whose files can be named without the key: locked_games.h)
+            if (std::string id, title; needsKey.empty() && LockedGame_Is(de.path())) needsKey = Install_NeedsKey(de.path(), id, title);
             // (tabs and line breaks can't go in the cache's lines)
             std::replace_if(e.title.begin(), e.title.end(), [](char c) { return c == '\t' || c == '\n' || c == '\r'; }, ' ');
-            if (!e.id.empty()) GameArt_FromImage(e.id, de.path());   // its banner for the list (GameCube; once)
+            if (!e.id.empty() && needsKey.empty()) GameArt_FromImage(e.id, de.path());   // its banner for the list (GameCube; once)
             std::error_code rec;
             fs::remove(ProbeFile(), rec);
-            // what was learnt so far is kept: a crash on a later file doesn't lose it
-            seen[key] = e;
-            cache[key] = e;
-            SaveCache(cache);
+            // what was learnt so far is kept: a crash on a later file doesn't lose it. Of a file that
+            // couldn't be read nothing was learnt: it is looked at again at the next scan, and the
+            // cache isn't written for it (a folder can hold thousands)
+            if (!e.id.empty() && needsKey.empty())
+            {
+                cache[key] = e;
+                SaveCache(cache);
+            }
         }
-        seen[key] = e;
+        if (!needsKey.empty())
+        {
+            found.push_back({ de.path(), e.id, e.title, needsKey });
+            return;
+        }
+        if (!e.id.empty()) seen[key] = e;
         if (e.id == kCrashed)
         {
             crashed.push_back(de.path());
@@ -178,11 +216,7 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
                 unknown.push_back(de.path());
                 return;
             }
-            // nothing was learnt about it, so nothing is remembered: with the file unchanged, the
-            // next scan would otherwise take it for no game, also once it can be opened
             locked.push_back(de.path());
-            seen.erase(key);
-            cache.erase(key);
             return;
         }
         found.push_back({ de.path(), e.id, e.title });

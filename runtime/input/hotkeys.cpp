@@ -8,6 +8,7 @@
 #include "../game_folder.h"
 #include "../cpu/cpu.h"
 #include "../family/family_host.h"
+#include "../family/screens_host.h"
 #include "../gx/fifo_record.h"
 #include "../gx/freelook.h"
 #include "../gx/hires.h"
@@ -118,6 +119,8 @@ void Thread()
             }
             else if (key == "freelook")
                 FreeLook_Toggle();
+            else if (key == "swapscreens")
+                ScreensHost_Swap();
         }
     }
 }
@@ -144,9 +147,17 @@ const ControllerKind& Hotkeys_Kind()
                 { "Toggle Mute", "mute", "Volume" },
                 // (Dolphin's Freelook > Toggle Freelook; no key by default, as Dolphin's)
                 { "Toggle Free Look", "freelook", "Free Look" },
+#ifdef __ANDROID__
+                // (a phone shows one screen of a console with two at a time; on a PC both are seen: family/screens_host.h)
+                { "Swap Screens", "swapscreens", "Screens" },
+#endif
             },
             {},
+#ifdef __ANDROID__
+            { { "General", "Screens" }, { "Emulation Speed" }, { "Volume", "Free Look" } },
+#else
             { { "General" }, { "Emulation Speed" }, { "Volume", "Free Look" } },
+#endif
             Defaults,
         };
         c.alwaysUsed = true;

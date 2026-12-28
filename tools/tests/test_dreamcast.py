@@ -125,7 +125,9 @@ class Dreamcast(unittest.TestCase):
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory()
         cls.objects = []
-        for source in sorted(glob.glob(os.path.join(ROOT, 'runtime', 'dreamcast', '**', '*.cpp'), recursive=True)):
+        # (the console's library reads discs; no_packed.cpp: without libchdr, which only the CMake build fetches)
+        reader = [os.path.join(ROOT, 'runtime', 'disc', f'disc_{n}.cpp') for n in ('image', 'file', 'sheets')] + [os.path.join(FOLDER, 'no_packed.cpp')]
+        for source in sorted(glob.glob(os.path.join(ROOT, 'runtime', 'dreamcast', '**', '*.cpp'), recursive=True)) + reader:
             cls.objects.append(os.path.join(cls.temp.name, os.path.basename(source) + '.o'))
             # (as CMakeLists.txt builds them: clang without -frounding-math, the files say what they need)
             cls.compile(['-c', source, '-o', cls.objects[-1]] + (['-fno-rounding-math', '-O2', '-fsigned-char'] if 'clang' in CXX[0] else []))
@@ -178,11 +180,7 @@ class Dreamcast(unittest.TestCase):
     def test_image(self):
         """--image: the demo on a made-up GD-ROM (a CUE sheet with three BIN files, as the player's discs come), started from the
         disc by our own system calls, says, shows and does just what it does when started from memory with --calls."""
-        objects = []
-        for source in [os.path.join(ROOT, 'runtime', 'disc', f'disc_{n}.cpp') for n in ('image', 'file', 'sheets')] + [os.path.join(FOLDER, 'no_packed.cpp')]:
-            objects.append(os.path.join(self.temp.name, 'image_' + os.path.basename(source) + '.o'))
-            self.compile(['-c', source, '-o', objects[-1]])
-        exe = self.link('image', ['-DDC_IMAGE'] + objects)
+        exe = self.link('image', ['-DDC_IMAGE'])
         with open(DEMO, 'rb') as f:
             cue = make_gdrom(os.path.join(self.temp.name, 'gd'), f.read())
         r = subprocess.run([exe, '--image', cue] + self.args, capture_output=True, text=True, timeout=300)

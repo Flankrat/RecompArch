@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Builds a PlayStation 2 program's own code library, for the console family (runtime/ps2/ps2_family.cpp). In the hub
+tools/build_rom_code.py does it (tools/library_cores/core_ps2.py, with this file's generate); this is the same by hand:
+
+  1. ee_translate.py turns the program file into C++
+  2. clang compiles that, with the few files of runtime/ps2 the translated code calls (what it can't do itself goes to the interpreter and
+     the vector units), into one library that hands its code over through runtime/ps2/ps2_game.h
+
+Like the player's kit it uses no C or C++ library: runtime/ps2/kit stands in for them.
+The library holds the program itself, translated: it is for the player who owns it, not to publish.
+
+Usage:
+  python tools/ps2/build_library.py PROGRAM.ELF OUT.dll|OUT.so [--work FOLDER] [--jobs N] [--clang PATH]
+"""
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+
+TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(TOOLS)
+sys.path.insert(0, TOOLS)
+sys.path.insert(0, os.path.join(TOOLS, "ps2"))
+import ee_translate  # noqa: E402
+
+RUNTIME = ("ee_interp.cpp", "ee_vu.cpp", "vu.cpp", "kit/memory.cpp")  # what the translated code calls
+FLAGS = ["-std=gnu++20", "-O2", "-w", "-fno-strict-aliasing", "-ffreestanding", "-nostdlibinc", "-nostdinc++", "-fno-exceptions", "-fno-rtti",
+         "-fno-threadsafe-statics", "-fno-stack-protector"]
+LIBRARY = """// written by tools/ps2/build_library.py
+#include "ps2/ee_mips.h"
+#include "ps2/ps2_game.h"
+#include "main_functions.h"
+static const MipsPiece* const pieces[] = {&mips_piece_main};
+static const Ps2Library library = {PS2_LIBRARY_ABI, (uint32_t)sizeof(ee::State), 1, pieces};
+extern "C" const Ps2Library* ps2_library(void) { return &library; }
+"""
+EXPORT = """// written by tools/ps2/build_library.py (in the hub: library.c, by tools/build_rom_code.py)
+#include "ps2/ps2_game.h"
+#if defined(_WIN32)
+#define EXPORT extern "C" __declspec(dllexport)
+#else
+#define EXPORT extern "C" __attribute__((visibility("default")))
+#endif
+extern "C" const Ps2Library* ps2_library(void);
+EXPORT const Ps2Library* recomp_ps2_game(uint32_t) { return ps2_library(); }
+"""
+
+
+def generate(data):
+    """({file name: text}, facts): a program file's bytes as C++, with ps2_library(), which hands its pieces over."""
+    files, facts = ee_translate.translate(data)
+    return {**files, "library.cpp": LIBRARY}, facts
+
+
+def find_clang(given):
+    """clang++ as a command: the one given, the project's pinned LLVM (RECOMP_LLVM, or its developer copy), or the one on the PATH."""
+    if given:
+        return [given]
+    folders = [os.environ.get("RECOMP_LLVM", "")]
+    try:
+        import fetch_toolchain
+        folders.append(fetch_toolchain.developer_dir(fetch_toolchain.default_cache(), fetch_toolchain.host_platform()))
+    except (ImportError, AttributeError, OSError):
+        pass
+    ext = ".exe" if os.name == "nt" else ""
+    for folder in filter(None, folders):
+        for sub in ("bin", ""):
+            path = os.path.join(folder, sub, "clang++" + ext)
+            if os.path.isfile(path):
+                return [path]
+    path = shutil.which("clang++")
+    return [path] if path else None
+
+
+def build(program, out, work, jobs, clang):
+    """None when it worked, else what went wrong."""
+    with open(program, "rb") as f:
+        data = f.read()
+    try:
+        files, facts = generate(data)
+    except ee_translate.ElfError as e:
+        return str(e)
+    shutil.rmtree(work, ignore_errors=True)
+    os.makedirs(work)
+    files["export.cpp"] = EXPORT
+    for name, text in files.items():
+        with open(os.path.join(work, name), "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+    print(", ".join(f"{v} {k}" for k, v in facts.items()), flush=True)
+    sources = [os.path.join(work, n) for n in files if n.endswith(".cpp")]
+    sources += [os.path.join(ROOT, "runtime", "ps2", n) for n in RUNTIME]
+    flags = [*FLAGS, "-I", os.path.join(ROOT, "runtime"), "-I", os.path.join(ROOT, "runtime", "mips"),
+             "-I", os.path.join(ROOT, "runtime", "ps2", "kit"), "-I", work]
+    if os.name != "nt":
+        flags += ["-fPIC", "-fvisibility=hidden"]
+
+    def one(source):
+        obj = os.path.join(work, os.path.basename(source) + ".o")
+        return obj, subprocess.run([*clang, *flags, "-c", source, "-o", obj], capture_output=True, text=True)
+
+    objects = []
+    with ThreadPoolExecutor(max(1, jobs)) as pool:
+        for obj, r in pool.map(one, sources):
+            if r.returncode:
+                return r.stderr[-3000:] or f"the compiler ended with {r.returncode}"
+            objects.append(obj)
+    fresh = out + ".new"  # (a library that is in use, or half written, is never left in its place)
+    link = ["-nostdlib", *(["-Wl,/noentry"] if os.name == "nt" else ["-Wl,-z,defs"])]
+    r = subprocess.run([*clang, "-shared", *objects, *link, "-o", fresh], capture_output=True, text=True)
+    if r.returncode:
+        return r.stderr[-3000:] or f"the linker ended with {r.returncode}"
+    os.replace(fresh, out)
+    return None
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("program")
+    ap.add_argument("out")
+    ap.add_argument("--work", help="a folder for the build's own files, emptied first (default: OUT.build)")
+    ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
+    ap.add_argument("--clang", help="the clang++ to use")
+    a = ap.parse_args()
+    clang = find_clang(a.clang)
+    if not clang:
+        print("no clang++ was found", file=sys.stderr)
+        return 1
+    out = os.path.abspath(a.out)
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    try:
+        problem = build(a.program, out, os.path.abspath(a.work or a.out + ".build"), a.jobs, clang)
+    except OSError as e:
+        problem = str(e)
+    if problem:
+        print(f"{a.program}: {problem}", file=sys.stderr)
+        return 1
+    print(f"built {out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

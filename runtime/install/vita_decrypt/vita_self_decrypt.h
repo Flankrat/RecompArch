@@ -36,8 +36,10 @@ const VitaKeyName* VitaSelf_KeyNames(size_t* count);
 // Test only (tools/vita_key_test): the same steps backwards, to make an encrypted SELF from a plain one with
 // MADE-UP values. Not in the program.
 #ifdef RECOMP_VITA_KEY_TEST
+// spoil: this byte of the 64-byte key block isn't as it must be (its zeros are the check); -1: all are right
 bool VitaSelf_TestEncrypt(std::vector<uint8_t>& self, const uint8_t klic[16], const VitaKeyGet& keys,
-                          const uint8_t segment_key[16], const uint8_t segment_iv[16], const uint8_t meta_key[16], const uint8_t meta_iv[16]);
+                          const uint8_t segment_key[16], const uint8_t segment_iv[16], const uint8_t meta_key[16], const uint8_t meta_iv[16],
+                          int spoil = -1);
 // The ciphers alone, for the standard's published test vectors: 'c' CTR, 'd' CBC decrypt, 'e' CBC encrypt
 void VitaSelf_TestCipher(char mode, const uint8_t* key, int bits, const uint8_t iv[16], uint8_t* data, size_t n);
 #endif

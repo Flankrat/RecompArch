@@ -31,6 +31,10 @@ void close_stick();
 // The same again for the current stick: before anything is read or written. Quick when nothing waits
 bool finish();
 
+// The console is being switched off: another program that holds a file is waited for only a moment. What can't be put in its place then is
+// whole beside it, and the next start puts it there. Until the next open_stick
+void hurry();
+
 // Exactly `size` bytes to `to`: what `from` has, then zeros. (The list of files in a save's PARAM.SFO: a damaged or
 // foreign one may be shorter or longer than it should be)
 void copy_padded(void *to, size_t size, const void *from, size_t have);

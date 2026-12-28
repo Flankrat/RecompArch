@@ -51,3 +51,7 @@ struct GameFileKind
 inline constexpr size_t kGameFileStart = 0x8100;
 GameFileKind GameFile_KindOf(const uint8_t* start, size_t have, uint64_t size);
 GameFileKind GameFile_Kind(const std::filesystem::path& file);
+// The first 0x80 bytes of a Wii disc (its header: game ID at 0, name at 0x20), which no format encrypts: from a
+// plain image, RVZ, WIA, CISO or WBFS, without a key. False: not a Wii disc, or a format that packs them too (GCZ)
+inline constexpr size_t kWiiHeaderBytes = 0x80;
+bool GameFile_WiiHeader(const std::filesystem::path& file, uint8_t (&out)[kWiiHeaderBytes]);

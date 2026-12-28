@@ -41,6 +41,8 @@ object NativeLibrary {
     /** One of the desktop hub's commands to its game (hub_link.h): pause, resume, screenshot, reload-config, reload-controllers. */
     @JvmStatic external fun gameCommand(cmd: String)
     @JvmStatic external fun gamePaused(): Boolean
+    /** Whether the game's console has two screens; the app shows one at a time (gameCommand("swap-screens")). */
+    @JvmStatic external fun gameHasTwoScreens(): Boolean
     /** Quit: a game of a family from a library (the Xbox 360) is stopped first (true; it saves and
      *  flushes its log); false for every other game. The app ends the process after it either way. */
     @JvmStatic external fun gameStop(): Boolean
@@ -49,9 +51,8 @@ object NativeLibrary {
     @JvmStatic external fun gameResetInPlace(): Boolean
 
     // The emulated Skylanders portal / Infinity base (FiguresActivity, in the game's process;
-    // figures_jni.cpp): plugged in or not, what each slot holds, Dolphin's figure list, the figure
-    // files in the app's folder, and a new figure file (its path, or "!why"). Figures go on and
-    // off with gameCommand("skylander-load <slot> <path>") and the like.
+    // figures_jni.cpp): plugged in or not, what each slot holds, and the figure files in the
+    // app's folder. Figures go on and off with gameCommand("skylander-load <slot> <path>") and the like.
     // GBA (Integrated)'s files (gba_jni.cpp): the BIOS copied to the app's gba/gba_bios.bin
     // ("" done, else why not), a ROM copied to gba/roms (its path, or "!why")
     @JvmStatic external fun gbaHasBios(): Boolean
@@ -62,10 +63,8 @@ object NativeLibrary {
     @JvmStatic external fun figureEmulated(skylander: Boolean): Boolean
     @JvmStatic external fun figureSetEmulated(skylander: Boolean, on: Boolean)
     @JvmStatic external fun figureSlots(skylander: Boolean): Array<String>
-    @JvmStatic external fun figureNames(skylander: Boolean): Array<String>
     @JvmStatic external fun figureFiles(skylander: Boolean): Array<String>
     @JvmStatic external fun figureFolder(skylander: Boolean): String
-    @JvmStatic external fun figureCreate(skylander: Boolean, index: Int): String
     /** Frames the game has shown so far, or -1 while Show frame rate is off (the FPS counter). */
     @JvmStatic external fun gameFrames(): Int
     /** Show graphics statistics: the lines under the frame rate ("" while off). */
@@ -92,7 +91,7 @@ object NativeLibrary {
     @JvmStatic external fun settingsRows(): Array<String>
     /** The consoles' own values in the rows several consoles share (SettingsPlan.differing): "<console's id>\t<section/key>\t<value>". */
     @JvmStatic external fun sharedDifferences(): Array<String>
-    /** What is in folders the player added: images "<address>\t<game ID>", games "<ID>\t<title>\t<console>\t<address>\t<1 installed>\t<1 no recipe>". */
+    /** What is in folders the player added: images "<address>\t<game ID>\t<console whose key file it needs>", games "<ID>\t<title>\t<console>\t<address>\t<1 installed>\t<1 no recipe>". */
     @JvmStatic external fun foundGames(folders: Array<String>, images: Array<String>, unknown: Array<String>, crashed: Array<String>,
                                        locked: Array<String>, games: Array<String>): Array<String>
     /** CREDITS.md's entries (its text as UTF-8). */
@@ -240,7 +239,7 @@ object NativeLibrary {
     // ---- the game list's pictures and the game folders (app_jni.cpp)
     /** An installed game's picture: "png:<path>", "rgba:<path>" or "". */
     @JvmStatic external fun gameArt(releaseId: String, dataDir: String): String
-    /** A disc image: "<game ID>\t<title>\t<1 known>\t<picture>", or "" if it isn't one. */
+    /** A disc image: "<game ID>\t<title>\t<1 known>\t<picture>\t<console whose key file it needs>" (DiscInfo.parse), or "" if it isn't one. */
     @JvmStatic external fun discInfo(imagePath: String, name: String): String
 
     /**

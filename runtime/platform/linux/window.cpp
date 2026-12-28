@@ -353,9 +353,12 @@ bool Window_CursorInClient(int cursorX, int cursorY, float& normalizedX, float& 
     return true;
 }
 
+bool SecondWindow_HandleEvent(const SDL_Event& e);   // second_window.cpp
+
 // One event, on the main thread.
 static void HandleEvent(const SDL_Event& e)
 {
+    if (SecondWindow_HandleEvent(e)) return;
     // Window events of other windows (the GL probe's hidden one) are not ours.
     if (e.type >= SDL_EVENT_WINDOW_FIRST && e.type <= SDL_EVENT_WINDOW_LAST &&
         (!s_playWindow || e.window.windowID != SDL_GetWindowID(s_playWindow)))

@@ -11,12 +11,15 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <functional>
 #include <string>
 #include <thread>
 #include <vector>
+
+int Screens_Test();   // screens_test.cpp: how many of its checks failed
 
 namespace
 {
@@ -319,7 +322,9 @@ void TestLaunchAndCommands()
     RaHost host = {};
     host.struct_size = sizeof(host);
     host.abi = RA_FAMILY_ABI;
-    Check(!Family_Launch(&f, &host, &game, Services, &services, error), "a failed open fails the launch");
+    std::string refusal;
+    Check(!Family_Launch(&f, &host, &game, Services, &services, error, &refusal), "a failed open fails the launch");
+    Check(refusal == "no disc in C:/games/fake", "what the family said, word for word, is the refusal");
     Check(error.find("Fake console could not open the game: no disc in C:/games/fake") != std::string::npos,
           "the open error says which family and why");
     Check(s_calls.size() == 1 && s_servicesStarted == 0, "after a failed open nothing else ran");
@@ -329,7 +334,8 @@ void TestLaunchAndCommands()
     s_calls.clear();
     s_openFails = false;
     error.clear();
-    Check(Family_Launch(&f, &host, &game, Services, &services, error), "the launch succeeds");
+    Check(Family_Launch(&f, &host, &game, Services, &services, error, &refusal), "the launch succeeds");
+    Check(refusal.empty(), "no refusal left from the game before");
     Check(error.empty(), "no error");
     Check(s_calls.size() == 3 && s_calls[0] == "open FAKE01 host" && s_calls[1] == "services" && s_calls[2] == "start game",
           "open, then the host's services, then start, with the opened game");
@@ -343,7 +349,11 @@ void TestLaunchAndCommands()
     Check(Family_Paused(), "toggle-pause holds it");
     Family_Pause(false);
     Family_ApplySettings();
+    Family_SetBeforeReset([] { return false; });
+    Check(!Family_Reset() && s_calls.back() != "reset", "a save that isn't through: no reset (the hub restarts the game)");
+    Family_SetBeforeReset([] { return true; });
     Check(Family_Reset(), "a family with reset is reset");
+    Family_SetBeforeReset(nullptr);
     Family_Stop();
     const std::vector<std::string> want = { "pause 1", "pause 0", "apply", "reset", "stop" };
     Check(s_calls == want, "pause, resume, reload-config, reset and stop reach the playing family in order");
@@ -352,16 +362,36 @@ void TestLaunchAndCommands()
     RaFamily badStart = Fake();
     badStart.start = [](RaGame*) { return RA_ERR_FAILED; };
     error.clear();
-    Check(!Family_Launch(&badStart, &host, &game, nullptr, nullptr, error), "a failed start fails the launch");
+    refusal = "old";
+    Check(!Family_Launch(&badStart, &host, &game, nullptr, nullptr, error, &refusal), "a failed start fails the launch");
+    Check(refusal.empty(), "a failed start is a fault, not a refusal");
     Check(error.find("could not start") != std::string::npos, "the start error says so");
+
+    // a family that opens nothing and doesn't say why: still a refusal, with a sentence
+    RaFamily silent = Fake();
+    silent.open = [](const RaHost*, const RaGameInfo*, char*, size_t) -> RaGame* { return nullptr; };
+    Check(!Family_Launch(&silent, &host, &game, nullptr, nullptr, error, &refusal), "a silent refusal fails the launch");
+    Check(refusal == "Fake console could not open the game", "it gets a sentence all the same");
+
+    // a sentence longer than its room: cut, but never inside a letter
+    RaFamily talks = Fake();
+    talks.open = [](const RaHost*, const RaGameInfo*, char* e, size_t size) -> RaGame* {
+        e[0] = e[1] = 'x';
+        for (size_t i = 2; i < size; i++) e[i] = i % 2 ? '\xA9' : '\xC3';   // then "e" with an accent: cut after its first half
+        e[size - 1] = '\0';
+        return nullptr;
+    };
+    Check(!Family_Launch(&talks, &host, &game, nullptr, nullptr, error, &refusal), "a long refusal fails the launch");
+    Check(refusal.size() > 1000 && refusal.size() % 2 == 0 && refusal.back() == '\xA9', "it ends with a whole letter");
 
     // a table from another version is refused before open
     RaFamily wrong = Fake();
     wrong.abi = 0;
     s_calls.clear();
     error.clear();
-    Check(!Family_Launch(&wrong, &host, &game, nullptr, nullptr, error) && s_calls.empty(),
+    Check(!Family_Launch(&wrong, &host, &game, nullptr, nullptr, error, &refusal) && s_calls.empty(),
           "a table of another version is never opened");
+    Check(refusal.empty(), "a table of another version is a fault, not a refusal");
     Family_SetActive(nullptr, nullptr);
 }
 
@@ -400,20 +430,64 @@ void TestHeader()
     Check(offsetof(RaFrameTargets, images) % sizeof(void*) == 0 && sizeof(targets.images) / sizeof(targets.images[0]) == RA_FRAME_TARGETS_MAX,
           "RaFrameTargets: the image pointers aligned, RA_FRAME_TARGETS_MAX of them");
 
+    // revision 6: two screens and touch, again at the end
+    host.struct_size = (uint32_t)(offsetof(RaHost, frame_targets) + sizeof(host.frame_targets));   // (a revision 4/5 host)
+    Check(RA_HAS_FIELD(RaHost, &host, frame_targets) && !RA_HAS_FIELD(RaHost, &host, set_screens) &&
+              !RA_HAS_FIELD(RaHost, &host, touch), "a host from before revision 6 has no screens or touch");
+    host.struct_size = sizeof(host);
+    Check(RA_FAMILY_REVISION >= 6 && RA_HAS_FIELD(RaHost, &host, touch) && offsetof(RaHost, set_screens) > offsetof(RaHost, frame_targets) &&
+              offsetof(RaHost, present_screens) > offsetof(RaHost, set_screens) && offsetof(RaHost, touch) > offsetof(RaHost, present_screens),
+          "revision 6's functions are at the end of RaHost, in their order");
+    Check(RA_SCREEN_NEW == 0 && RA_SCREENS_MAX == 4, "a zeroed RaScreenFrame carries a new picture; up to 4 screens");
+
+    // ... and may grow: lists of pointers, so one side's longer struct doesn't move the other's second entry
+    struct Longer { RaTouch now; uint64_t later; } fingers[2] = {};
+    RaTouch* list[2] = { &fingers[0].now, &fingers[1].now };
+    int (*const older)(const RaHost*, uint32_t, RaTouch* const*, uint32_t) = [](const RaHost*, uint32_t, RaTouch* const* out, uint32_t max) {
+        for (uint32_t i = 0; i < max; i++) out[i]->id = i + 1;
+        return (int)max;
+    };
+    host.touch = older;
+    Check(host.touch(&host, 1, list, 2) == 2 && fingers[0].now.id == 1 && fingers[1].now.id == 2 && !fingers[0].later,
+          "touch: a family with a longer RaTouch gets its second finger where it looks for it");
+    Check(sizeof(RaScreenFrame::frame) == sizeof(void*), "RaScreenFrame points to its picture, so both can grow");
+
     // the codes callers compare with
     Check(RA_OK == 0 && RA_ERR_UNSUPPORTED < 0 && RA_ERR_FAILED < 0 && RA_ERR_ARGS < 0, "result codes: 0 ok, below 0 not");
     Check(std::strcmp(RA_FAMILY_GET_NAME, "ra_family_get") == 0, "the DLL entry's name");
+}
+
+// Where a point of the game area is on the picture (the mouse, a finger): the picture as the compositor places it
+void TestPicturePoint()
+{
+    float x = 9, y = 9;
+    const auto at = [&](float wantX, float wantY) { return x - wantX < 1e-4f && wantX - x < 1e-4f && y - wantY < 1e-4f && wantY - y < 1e-4f; };
+    // a DS's two screens (256x384) in a wide area: 1280x720 shows them 480x720 in the middle, from 400 to 880
+    const float ds = 256.0f / 384.0f;
+    Check(Family_PicturePoint(0.5f, 0.75f, 1280, 720, ds, x, y) && at(0.5f, 0.75f), "the middle of the lower screen");
+    Check(Family_PicturePoint(400.0f / 1280, 0, 1280, 720, ds, x, y) && at(0, 0), "the picture's upper left corner");
+    Check(Family_PicturePoint(880.0f / 1280, 1, 1280, 720, ds, x, y) && at(1, 1), "its lower right corner");
+    Check(!Family_PicturePoint(399.0f / 1280, 0.5f, 1280, 720, ds, x, y) && !Family_PicturePoint(881.0f / 1280, 0.5f, 1280, 720, ds, x, y),
+          "the black beside it is not on it");
+    // a 16:9 picture in a tall area: 600x337.5, bars above and below
+    Check(Family_PicturePoint(0.25f, 0.5f, 600, 800, 16.0f / 9, x, y) && at(0.25f, 0.5f), "bars above and below: the middle row");
+    Check(!Family_PicturePoint(0.5f, 0.28f, 600, 800, 16.0f / 9, x, y) && Family_PicturePoint(0.5f, 0.30f, 600, 800, 16.0f / 9, x, y),
+          "the picture starts at 231 of 800 lines");
+    Check(!Family_PicturePoint(0.5f, 0.5f, 0, 720, ds, x, y) && !Family_PicturePoint(0.5f, 0.5f, 1280, 720, 0, x, y),
+          "no area, or no picture yet: no point");
 }
 }  // namespace
 
 int main()
 {
+    TestPicturePoint();
     TestChecks();
     TestPick();
     TestStopThenEnd();
     TestStopWhileStartReturns();
     TestLaunchAndCommands();
     TestHeader();
+    s_failures += Screens_Test();
     if (s_failures)
     {
         std::printf("recomparch_family_test: %d check(s) failed\n", s_failures);

@@ -154,6 +154,7 @@ void DcMachine::Reset()
     pvr[0xCC / 4] = 0x00150104, pvr[0xD8 / 4] = 0x01060359, pvr[0xD0 / 4] = 0x100;     // [F], [F]; 262 lines, about 60 a second
     disc_sound = DcDiscSound();
     disc_head = 0;
+    music_sector_ = ~0u;
     waiting_.clear(), interrupted_.clear();
     frame_start = 0;
     field = frames = 0;
@@ -591,6 +592,7 @@ void DcMachine::SoundSync()
         const uint64_t sample_at = sound_samples * DC_ARM_PER_SAMPLE;
         if (arm_time >= sample_at)
         {
+            DiscMusic();
             aica.Sample();
             sound_samples++;
             SoundLines();
@@ -801,6 +803,30 @@ int DcMachine::DiscSound(uint32_t* sector) const
     return over ? int(DC_SOUND_ENDED) : s.state;
 }
 
+// Sample n is due at n / 44,100 s of the console's clock, whenever it is made: whoever changes disc_sound calls SoundSync() first, so
+// that what was due before still comes from the old state. A sector that can't be read, or that is data, is silence.
+void DcMachine::DiscMusic()
+{
+    aica.disc_music[0] = aica.disc_music[1] = 0;
+    const DcDiscSound& s = disc_sound;
+    const uint64_t due_at = sound_samples * 2'000'000 / 441;        // (DC_CLOCK / 44,100)
+    if (s.state != DC_SOUND_PLAYING || !disc || due_at < s.since) return;
+    const uint64_t n = (s.passed + due_at - s.since) * 441 / 2'000'000, at = n / 588, length = s.end - s.first;
+    if (s.repeats >= 0 && at >= length * (uint64_t(s.repeats) + 1)) return;
+    const uint32_t sector = s.first + uint32_t(at % length);
+    if (sector != music_sector_)
+    {
+        music_sector_ = sector;
+        const auto music = [&](const DcTrack& t) { return t.audio && sector >= t.start && sector - t.start < t.sectors; };
+        if (std::none_of(disc->tracks.begin(), disc->tracks.end(), music) || !disc->ReadWhole(sector, 1, music_.data())) std::fill(music_.begin(), music_.end(), uint8_t(0));
+    }
+    for (int side = 0; side < 2; side++)
+    {
+        const uint8_t* b = &music_[size_t(n % 588) * 4 + size_t(side) * 2];
+        aica.disc_music[side] = int16_t(b[0] | b[1] << 8);
+    }
+}
+
 // Our words: behind each call of dc_bios.h, for "the program has ended" and "a function is done", and
 // handlers for a program that crashes before it has set up its own
 void DcMachine::PrepareBios()
@@ -917,19 +943,23 @@ DcBiosHost DcMachine::BiosHost()
     h.disc_dma_seen = [](void* m) { static_cast<M*>(m)->irq_state[DC_IRQ_DISC_DMA >> 5] &= ~(1u << (DC_IRQ_DISC_DMA & 31)); };
     h.sound_play = [](void* m, uint32_t first, uint32_t end, int repeats) {
         M& x = *static_cast<M*>(m);
+        x.SoundSync();
         x.disc_sound = DcDiscSound();
+        x.music_sector_ = ~0u;
         if (first < end && x.OnDisc(first, end - first)) x.disc_sound = {DC_SOUND_PLAYING, repeats, first, end, x.now(), 0};
     };
     h.sound_pause = [](void* m) {
         M& x = *static_cast<M*>(m);
+        x.SoundSync();
         DcDiscSound& s = x.disc_sound;
         if (x.DiscSound(nullptr) == DC_SOUND_PLAYING) s.passed += x.now() - s.since, s.state = DC_SOUND_PAUSED;
     };
     h.sound_resume = [](void* m) {
         M& x = *static_cast<M*>(m);
+        x.SoundSync();
         if (x.disc_sound.state == DC_SOUND_PAUSED) x.disc_sound.since = x.now(), x.disc_sound.state = DC_SOUND_PLAYING;
     };
-    h.sound_stop = [](void* m) { static_cast<M*>(m)->disc_sound = DcDiscSound(); };
+    h.sound_stop = [](void* m) { static_cast<M*>(m)->SoundSync(), static_cast<M*>(m)->disc_sound = DcDiscSound(); };
     h.sound_state = [](void* m, uint32_t* sector) { return static_cast<M*>(m)->DiscSound(sector); };
     h.call_program = [](void* m, uint32_t address, uint32_t r4) { static_cast<M*>(m)->CallProgram(address, r4); };
     h.flash = flash.data();

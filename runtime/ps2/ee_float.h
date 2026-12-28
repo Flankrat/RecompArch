@@ -34,7 +34,7 @@ inline constexpr uint32_t FMAX = 0x7FFFFFFFu, FSIGN = 0x80000000u, FEXP = 0x7F80
 // What went wrong in a calculation (the unit's status flags are set from this).
 enum FloatFlags : uint8_t
 {
-    F_OK = 0,
+    F_GOOD = 0,
     F_OVER = 1,    // too big: the largest number came out
     F_UNDER = 2,   // too small: zero came out
     F_INVALID = 4, // 0 / 0, or the root of a negative number
@@ -56,7 +56,7 @@ static inline FloatResult FPack(uint32_t sign, int32_t exponent, uint32_t mantis
         return {sign | FMAX, F_OVER};
     if (exponent < 1)
         return {sign, F_UNDER};
-    return {sign | (uint32_t)exponent << 23 | (mantissa24 & 0x7FFFFF), F_OK};
+    return {sign | (uint32_t)exponent << 23 | (mantissa24 & 0x7FFFFF), F_GOOD};
 }
 
 static inline FloatResult FAdd(uint32_t a, uint32_t b)
@@ -64,10 +64,10 @@ static inline FloatResult FAdd(uint32_t a, uint32_t b)
     if (FIsZero(a) || FIsZero(b))
     {
         if (!FIsZero(a))
-            return {a, F_OK};
+            return {a, F_GOOD};
         if (!FIsZero(b))
-            return {b, F_OK};
-        return {a & b & FSIGN, F_OK}; // only (-0) + (-0) is -0
+            return {b, F_GOOD};
+        return {a & b & FSIGN, F_GOOD}; // only (-0) + (-0) is -0
     }
     if ((a & 0x7FFFFFFF) < (b & 0x7FFFFFFF)) // a: the larger one
     {
@@ -77,7 +77,7 @@ static inline FloatResult FAdd(uint32_t a, uint32_t b)
     }
     const uint32_t shift = FExponent(a) - FExponent(b);
     if (shift >= 25)
-        return {a, F_OK};
+        return {a, F_GOOD};
     // The hardware keeps one bit below the larger number's last one; the rest of the smaller number
     // is dropped before the addition.
     uint32_t mb = FMantissa(b);
@@ -86,7 +86,7 @@ static inline FloatResult FAdd(uint32_t a, uint32_t b)
     const uint64_t la = (uint64_t)FMantissa(a) << 24, lb = ((uint64_t)mb << 24) >> shift;
     const uint64_t sum = ((a ^ b) & FSIGN) ? la - lb : la + lb;
     if (sum == 0)
-        return {0, F_OK};
+        return {0, F_GOOD};
     // Back to 24 bits, cutting off what is left over.
     const int top = 63 - __builtin_clzll(sum); // 47 when nothing moved
     const uint32_t mantissa = (uint32_t)(top >= 23 ? sum >> (top - 23) : sum << (23 - top));
@@ -147,7 +147,7 @@ static inline FloatResult FMul(uint32_t a, uint32_t b)
 {
     const uint32_t sign = (a ^ b) & FSIGN;
     if (FIsZero(a) || FIsZero(b))
-        return {sign, F_OK};
+        return {sign, F_GOOD};
     int32_t exponent = (int32_t)(FExponent(a) + FExponent(b)) - 127;
     uint32_t mantissa = (uint32_t)(FMulMantissa(FMantissa(a), FMantissa(b)) >> 23);
     if (mantissa > 0xFFFFFF)
@@ -240,7 +240,7 @@ static inline FloatResult FDiv(uint32_t a, uint32_t b)
     if (FIsZero(b))
         return {sign | FMAX, FIsZero(a) ? F_INVALID : F_DIVZERO};
     if (FIsZero(a))
-        return {sign, F_OK};
+        return {sign, F_GOOD};
     const uint32_t quotient = FDigits<false>(FMantissa(a) << 2, FMantissa(b) << 2), more = quotient >> 24; // 1: it has 25 bits, not 24
     return FPack(sign, (int32_t)FExponent(a) - (int32_t)FExponent(b) + 126 + (int32_t)more, quotient >> more);
 }
@@ -248,7 +248,7 @@ static inline FloatResult FDiv(uint32_t a, uint32_t b)
 // The root of |a|; F_INVALID says a was negative.
 static inline FloatResult FSqrt(uint32_t a)
 {
-    const uint8_t flags = (a & FSIGN) ? F_INVALID : F_OK;
+    const uint8_t flags = (a & FSIGN) ? F_INVALID : F_GOOD;
     if (FIsZero(a))
         return {0, flags};
     // (an odd power of two: one more bit goes in)

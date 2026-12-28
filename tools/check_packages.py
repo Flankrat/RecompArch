@@ -57,6 +57,36 @@ TEXT_STEP, TEXT_OVER = 4 << 20, 4096   # the search for text: pieces that overla
 KIT_SOURCE = re.compile(r'(?:^|[/!])((?:runtime|cores/x360/(?!sdk/)|cores/xbox/(?!xboxrecomp/))[^!]*\.(?:h|hpp|c|cc|cpp|inc|inl|in|py))$')
 
 
+# a PlayStation BIOS, which only a player may have (runtime/install/player_bios.h): a file of its size that begins with a program for the
+# console's processor, or a file with the line that names a system ROM in it, up to its number: RecompArch itself has the words
+# without one, because it reads the line in the player's file
+BIOS_SIZE, BIOS_LINE = 512 * 1024, re.compile(rb'System ROM Version \d\.\d')
+BIOS_KINDS = {*range(17), 18, *range(32, 39), *range(40, 44), 46, *range(48, 52), 58}
+
+
+CARD_SIZE = 256 * 1024
+TURN = bytes(int(f'{v:08b}'[::-1], 2) for v in range(256))
+
+
+def looks_like_system_card(path, size):
+    """The player's own System Card of a PC Engine (player_bios.h SystemCard_Check): 256 KB, perhaps with 512 bytes in front, that begin
+    with a table of jumps; American ones may have their bits the other way round."""
+    if size not in (CARD_SIZE, CARD_SIZE + 512):
+        return False
+    with open(path, 'rb') as f:
+        f.seek(size - CARD_SIZE)
+        calls = f.read(48)[::3]
+    return calls in (b'\x4c' * 16, (b'\x4c' * 16).translate(TURN))
+
+
+def looks_like_bios(path, size):
+    if size < BIOS_SIZE:
+        return False
+    with open(path, 'rb') as f:
+        data = f.read()
+    return bool(BIOS_LINE.search(data)) or size == BIOS_SIZE and any(data[:4]) and all(data[i + 3] >> 2 in BIOS_KINDS for i in range(0, 64, 4))
+
+
 class NotRead(Exception):
     """Something in a package couldn't be read: the check has no answer."""
 
@@ -175,6 +205,10 @@ def check(sources, keys, exe, jobs, package=False):
         number = {h: i for i, h in enumerate(hashes)}
         found = []
         for name, path in zip(listing, paths):
+            if looks_like_bios(path, sizes[path]):
+                found.append(f'BIOS: {name} looks like a PlayStation BIOS')
+            if looks_like_system_card(path, sizes[path]):
+                found.append(f'BIOS: {name} looks like a PC Engine System Card')
             m = KIT_SOURCE.search(name)
             if m:
                 with open(path, encoding='utf-8', errors='replace') as f:
@@ -256,9 +290,16 @@ def self_test(exe, jobs, say=print):
     found = check([('test', packed)], keys, exe, jobs)[0]
     missed = [what for what in cases if not any(f.startswith('KEY made up') and f': test!{what}!' in f for f in found)]
     missed += [] if any(f.startswith(f'KEY CODE: test!{code}') for f in found) else ['source code that decrypts']
+    # (made up: sixteen times the same instruction, then nothing; and the line in the middle of a larger file)
+    bios = b'\1\0\x08\x3c' * 16
+    bios += bytes(BIOS_SIZE - len(bios))
+    card = (b'\x4c\0\0' * 16 + noise(CARD_SIZE, 'o'))[:CARD_SIZE]
+    images = check([('test', zipped({'d': card, 'e': bytes(512) + card.translate(TURN), 'a': bios, 'b': noise(BIOS_SIZE, 'm') + b'System ROM Version 1.0 ' + noise(99, 'n'), 'kit.zip': zipped({'c': bios})}))], keys, exe, jobs)[0]
+    missed += [f'a BIOS image: {n}' for n in ('a', 'b', 'd', 'e', 'kit.zip!c') if not any(f.startswith('BIOS: ') and f'test!{n} ' in f for f in images)]
     for what in missed:
         say(f'self-test: NOT FOUND: {what}')
-    wrong = check([('test', zipped({'i': noise(3000, 'q'), 'runtime/cpu/ppc_context.h': b'int y;'}))], keys, exe, jobs)[0]
+    wrong = check([('test', zipped({'i': noise(3000, 'q'), 'j': bytes(BIOS_SIZE), 'm': (b'\x4c\0\0' * 15 + noise(CARD_SIZE, 'p'))[:CARD_SIZE], 'k': noise(BIOS_SIZE - 1, 'k')[:BIOS_SIZE],
+                                       'l': noise(BIOS_SIZE, 'l') + b'System ROM Version \0region' + noise(99, 'n'), 'runtime/cpu/ppc_context.h': b'int y;'}))], keys, exe, jobs)[0]
     if wrong:
         say(f'self-test: found in a package without anything: {wrong}')
     return not missed and not wrong
