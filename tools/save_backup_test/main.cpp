@@ -292,6 +292,43 @@ static void Failures()
     CHECK(real == 3);
 }
 
+static void Unreadable()
+{
+    // a folder of the saves that can't be listed: no backup at all, and a "no" with the reason in the log. The
+    // parts found without it would look like a whole backup, and five such push every good one out.
+    // (A file in the folder's place is a fault that every system reports for a listing)
+    const fs::path game = s_root / "unreadable", saves = game / "saves", install = game / "game/X", user = game / "user";
+    const fs::path base = game / "save_backups" / "saves";
+    Write(saves, "not a folder");
+    Write(install / "UDATA/4d5a0001/A1/save.dat", "years old, in the game's folder");
+    s_log.clear();
+    CHECK(!SaveBackup_BeforeSession(SaveBackup_XboxParts(saves, install), base));
+    CHECK(s_log.starts_with("2 ") && s_log.find("saves: ") != std::string::npos);
+    CHECK(!fs::exists(base));
+    // the Xbox 360's older place
+    Write(user, "not a folder");
+    s_log.clear();
+    CHECK(!SaveBackup_BeforeSession(SaveBackup_X360Parts(game / "none yet", user), base));
+    CHECK(s_log.starts_with("2 ") && s_log.find("user: ") != std::string::npos);
+    CHECK(!fs::exists(base));
+    // folders that aren't there are no fault
+    CHECK(SaveBackup_BeforeSession(SaveBackup_X360Parts(game / "none", game / "none either"), base));
+    CHECK(SaveBackup_BeforeSession(SaveBackup_XboxParts(game / "none", game / "none either"), base));
+#ifndef _WIN32
+    // whether the saves are there can't be told (a link to itself): the older place isn't taken for them
+    const fs::path loop = game / "loop", old = game / "old";
+    fs::create_symlink(loop, loop);
+    Write(old / kX360Save, "old");
+    CHECK(!SaveBackup_BeforeSession(SaveBackup_X360Parts(loop, old), base));
+    // the same for the original Xbox's UDATA, though the rest of the saves folder can be read
+    const fs::path some = game / "some";
+    Write(some / "TDATA/4d5a0001/t", "t");
+    fs::create_symlink(some / "UDATA", some / "UDATA");
+    CHECK(!SaveBackup_BeforeSession(SaveBackup_XboxParts(some, install), base));
+    CHECK(!fs::exists(base));
+#endif
+}
+
 static void GameCubeAndWii()
 {
     // as always: once per folder and session, before its first change, under the folder's own name
@@ -323,6 +360,7 @@ int main()
     OldFolders();
     Xbox();
     Failures();
+    Unreadable();
     GameCubeAndWii();
     std::error_code ec;
     fs::remove_all(s_root, ec);
