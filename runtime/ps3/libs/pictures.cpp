@@ -21,15 +21,18 @@ constexpr uint32_t kHeader = 1, kFormat = 2, kArgument = 3, kOrder = 4, kFatal =
 constexpr size_t kMostFile = 64 << 20;
 constexpr uint32_t kGrey = 1, kRgb = 2, kPalette = 4, kGreyAlpha = 9, kRgba = 10, kArgb = 20; // forms of pixels
 
-struct Stream
+struct Wish // how the program wants the pixels
 {
-    bool jpeg = false;
-    std::vector<uint8_t> file;
-    PictureFile picture;
-    bool header = false, set = false;
     uint32_t form = kArgb, alpha = 0xFF, scale = 1, lines = 0;
     bool fixed_alpha = false, from_bottom = false;
     uint32_t width = 0, height = 0; // what comes out
+};
+struct Stream : Wish
+{
+    bool jpeg = false;
+    std::vector<uint8_t> file;
+    PictureFile picture; // (without its pixels: those belong to the one call that decodes)
+    bool header = false, set = false;
 };
 std::map<uint32_t, bool> s_decoders; // and which kind
 std::map<uint32_t, Stream> s_streams;
@@ -51,7 +54,7 @@ template <bool J> uint32_t Create(uint32_t answer, uint32_t in, uint32_t out)
     const uint32_t id = 0x100 + 4 * s_next++;
     s_decoders[id] = J;
     Write<uint32_t>(answer, id);
-    if (out) Write<uint32_t>(out, 0x00420000); // the library's version (unsettled)
+    if (out) Write<uint32_t>(out, 0); // the library's version. This isn't the console's, so it has none of its numbers
     return kOk;
 }
 template <bool J> uint32_t Destroy(uint32_t decoder)
@@ -208,15 +211,15 @@ template <bool J> uint32_t ExtSet(uint32_t decoder, uint32_t stream, uint32_t in
 }
 
 // One line in the form the program wants
-void PutLine(const Stream& s, uint32_t y, uint32_t to)
+void PutLine(const Wish& s, const PictureFile& picture, uint32_t y, uint32_t to)
 {
     const uint32_t from = s.from_bottom ? s.height - 1 - y : y, parts = PartsOf(s.form);
     for (uint32_t x = 0; x < s.width; x++)
     {
         uint32_t sum[4] = {}, n = 0; // (made smaller: the average of what becomes one pixel)
-        for (uint32_t v = from * s.scale; v < std::min((from + 1) * s.scale, s.picture.height); v++)
-            for (uint32_t u = x * s.scale; u < std::min((x + 1) * s.scale, s.picture.width); u++, n++)
-                for (uint32_t k = 0; k < 4; k++) sum[k] += s.picture.pixels[(size_t(v) * s.picture.width + u) * 4 + k];
+        for (uint32_t v = from * s.scale; v < std::min((from + 1) * s.scale, picture.height); v++)
+            for (uint32_t u = x * s.scale; u < std::min((x + 1) * s.scale, picture.width); u++, n++)
+                for (uint32_t k = 0; k < 4; k++) sum[k] += picture.pixels[(size_t(v) * picture.width + u) * 4 + k];
         const auto part = [&](uint32_t k) { return uint8_t((sum[k] + n / 2) / n); };
         const uint8_t r = part(0), g = part(1), b = part(2), a = s.fixed_alpha ? uint8_t(s.alpha) : part(3);
         uint8_t* const p = g_memory + to + x * parts;
@@ -234,18 +237,23 @@ void PutLine(const Stream& s, uint32_t y, uint32_t to)
 // show: a function of the program that gets the picture strip by strip; first: where the first strip goes
 uint32_t DecodeAny(Ppu& c, bool jpeg, uint32_t decoder, uint32_t stream, uint32_t data, uint32_t control, uint32_t info, uint32_t show, uint32_t first)
 {
-    Stream* s = Find(decoder, stream, jpeg);
+    const Stream* const s = Find(decoder, stream, jpeg);
     if (!s || !Memory_Usable(control, 8) || !Memory_Usable(info, jpeg ? 12 : 16)) return Error(jpeg, kArgument);
     if (!s->set) return Error(jpeg, kOrder);
     const uint64_t pitch = Read<uint64_t>(control);
-    const uint32_t line = s->width * PartsOf(s->form);
-    if (!ReadPicture(s->file.data(), s->file.size(), s->picture)) return Error(jpeg, kFormat);
-    Self().c.budget -= int64_t(s->picture.width) * s->picture.height * 20; // (about 0.01 s for a million pixels: unsettled)
+    // The wishes and the pixels are this call's own from here on: a function of the program that gets a strip may read the header again,
+    // wish for something else or close the file
+    const Wish wish = *s;
+    const uint32_t line = wish.width * PartsOf(wish.form);
+    PictureFile picture;
+    if (!ReadPicture(s->file.data(), s->file.size(), picture)) return Error(jpeg, kFormat);
+    Self().c.budget -= int64_t(picture.width) * picture.height * 20; // (about 0.01 s for a million pixels: unsettled)
     const uint32_t function = show && Memory_Usable(show, 8) ? Read<uint32_t>(show) : 0;
     if (!function)
     {
-        if (pitch < line || !Memory_Usable(data, pitch * (s->height - 1) + line)) return Error(jpeg, kArgument);
-        for (uint32_t y = 0; y < s->height; y++) PutLine(*s, y, uint32_t(data + y * pitch));
+        // (a pitch of more than all memory first: times the lines it could wrap round to something small)
+        if (pitch < line || pitch > UINT32_MAX || !Memory_Usable(data, pitch * (wish.height - 1) + line)) return Error(jpeg, kArgument);
+        for (uint32_t y = 0; y < wish.height; y++) PutLine(wish, picture, y, uint32_t(data + y * pitch));
     }
     else
     {
@@ -253,26 +261,25 @@ uint32_t DecodeAny(Ppu& c, bool jpeg, uint32_t decoder, uint32_t stream, uint32_
         if (!s_room) return Error(jpeg, kFatal);
         const uint32_t about = s_room + 0x100, next = s_room + 0x200, argument = Read<uint32_t>(show + 4);
         uint32_t to = first && Memory_Usable(first, 4) ? Read<uint32_t>(first) : data;
-        const uint32_t strip = s->lines ? s->lines : s->height;
-        for (uint32_t y = 0; y < s->height; y += strip)
+        const uint32_t strip = wish.lines ? wish.lines : wish.height;
+        for (uint32_t y = 0; y < wish.height; y += strip)
         {
-            const uint32_t lines = std::min(strip, s->height - y);
+            const uint32_t lines = std::min(strip, wish.height - y);
             if (!Memory_Usable(to, uint64_t(line) * lines)) return Error(jpeg, kArgument);
-            for (uint32_t k = 0; k < lines; k++) PutLine(*s, y + k, to + k * line);
+            for (uint32_t k = 0; k < lines; k++) PutLine(wish, picture, y + k, to + k * line);
             std::memset(g_memory + about, 0, 72);
-            Write<uint64_t>(about, line), Write<uint32_t>(about + 8, s->height), Write<uint64_t>(about + 16, 0), Write<uint32_t>(about + 24, y);
+            Write<uint64_t>(about, line), Write<uint32_t>(about + 8, wish.height), Write<uint64_t>(about + 16, 0), Write<uint32_t>(about + 24, y);
             Write<uint64_t>(about + 32, line), Write<uint32_t>(about + 40, lines);
-            if (jpeg) Write<uint32_t>(about + 44, PartsOf(s->form)), Write<uint32_t>(about + 48, to);
-            else Write<uint32_t>(about + 44, 8), Write<uint32_t>(about + 48, PartsOf(s->form)), Write<uint32_t>(about + 52, y + lines), Write<uint32_t>(about + 56, 0), Write<uint32_t>(about + 60, to);
+            if (jpeg) Write<uint32_t>(about + 44, PartsOf(wish.form)), Write<uint32_t>(about + 48, to);
+            else Write<uint32_t>(about + 44, 8), Write<uint32_t>(about + 48, PartsOf(wish.form)), Write<uint32_t>(about + 52, y + lines), Write<uint32_t>(about + 56, 0), Write<uint32_t>(about + 60, to);
             Write<uint32_t>(next, to);
             CallProgram(c, function, { about, next, argument });
-            if (!(s = Find(decoder, stream, jpeg))) return Error(jpeg, kArgument); // (the program is free to close it)
+            if (!Find(decoder, stream, jpeg)) return Error(jpeg, kArgument); // (the program is free to close it)
             to = Read<uint32_t>(next);
         }
     }
-    if (jpeg) Write<uint32_t>(info, 0), Write<uint32_t>(info + 4, s->height), Write<uint32_t>(info + 8, 0);
-    else Write<uint32_t>(info, s->picture.see_through ? 0x10 : 0), Write<uint32_t>(info + 4, 0), Write<uint32_t>(info + 8, 0), Write<uint32_t>(info + 12, 0);
-    s->picture.pixels = {};
+    if (jpeg) Write<uint32_t>(info, 0), Write<uint32_t>(info + 4, wish.height), Write<uint32_t>(info + 8, 0);
+    else Write<uint32_t>(info, picture.see_through ? 0x10 : 0), Write<uint32_t>(info + 4, 0), Write<uint32_t>(info + 8, 0), Write<uint32_t>(info + 12, 0);
     return kOk;
 }
 template <bool J, bool Ext> void Decode(Ppu& c)
