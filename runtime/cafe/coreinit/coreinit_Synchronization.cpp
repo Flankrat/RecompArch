@@ -271,7 +271,10 @@ namespace coreinit
 	{
 		__OSLockScheduler();
 		OSTestThreadCancelInternal();
+		const bool atOnce = mutex->owner == nullptr || mutex->owner == OSGetCurrentThread();
 		OSLockMutexInternal(mutex);
+		if (atOnce)
+			cafe::AskedNothing(); // (a loop that takes a mutex, finds nothing to do and gives it back only waits)
 		__OSUnlockScheduler();
 	}
 
@@ -330,6 +333,8 @@ namespace coreinit
 	void OSUnlockMutex(OSMutex* mutex)
 	{
 		__OSLockScheduler();
+		if (mutex->threadQueue.isEmpty())
+			cafe::AskedNothing();
 		OSUnlockMutexInternal(mutex);
 		__OSUnlockScheduler();
 	}
