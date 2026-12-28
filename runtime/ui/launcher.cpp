@@ -4106,11 +4106,16 @@ void DrawStatusBar(State& st)
 // a click. Drawn once and then left there, so that nothing more waits for the desktop. False: not now, ask again
 bool DrawClosing()
 {
+#ifdef RECOMP_UI_SDL
+    if (!s_graphicsDevice || !UiGfx_Seen(s_graphicsDevice)) return true;   // (for a window nobody sees, drawing could wait: Launcher_Run)
+    UiGfx_NewFrame();
+#else
     if (!s_backBufferRTV || !s_windowSwapChain) return true;
 #ifdef _WIN32
     if (s_frameWait && !UiWait(s_frameWait, 20)) return false;   // (Present would wait for the desktop to take a picture)
 #endif
     ImGui_ImplDX11_NewFrame();
+#endif
     UiBackend_NewFrame();
     ImGui::NewFrame();
     const ImGuiViewport* vp = ImGui::GetMainViewport();
@@ -4125,6 +4130,11 @@ bool DrawClosing()
     ImGui::End();
     ImGui::Render();
     const float clear[4] = { 0.035f, 0.04f, 0.05f, 1.0f };
+#ifdef RECOMP_UI_SDL
+    UiGfx_Draw(s_graphicsDevice, clear);
+    if (const char* base = getenv("RECOMP_UI_HUBTEST_SHOT")) UiGfx_Save(s_graphicsDevice, (std::string(base) + "closing.bmp").c_str());
+    UiGfx_Present(s_graphicsDevice);
+#else
     s_deviceContext->OMSetRenderTargets(1, &s_backBufferRTV, nullptr);
     s_deviceContext->ClearRenderTargetView(s_backBufferRTV, clear);
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
@@ -4132,6 +4142,7 @@ bool DrawClosing()
     // (test aid, as in the loop: what the player sees)
     if (const char* base = getenv("RECOMP_UI_HUBTEST_SHOT")) UI_SaveBoundTarget(s_graphicsDevice, s_deviceContext, (std::string(base) + "closing.bmp").c_str());
     s_windowSwapChain->Present(0, 0);
+#endif
     LOG_INFO("launcher: closing; the window says that the game saves");
     return true;
 }
