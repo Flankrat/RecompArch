@@ -11,6 +11,7 @@
 //   game -> hub: @@hub state running|paused
 //                @@hub state ending (every half second while the game's end is under way: it saves)
 //                @@hub state ended (once, its last word: the end is through, nothing is written any more)
+//                @@hub state gave-up (instead of ended: the console hung in its end, and the process goes without it)
 //                @@hub fullscreen <0|1> (inside the hub: F11 / Alt+Enter / the setting asks the hub)
 //                @@hub wiimote <player 0-3> <battery %, -1 none> <extension 0 none 1 Nunchuk 2 Classic 3 other>
 //                @@hub scan <what a Bluetooth scan did>
@@ -22,8 +23,8 @@
 
 // Starts listening to the hub (a thread); --hub-child only
 void HubLink_Start();
-// The game's end is through and the process goes now; nothing without a hub
-void HubLink_Ended();
+// The process goes now: the game's end is through (stopped), or took too long. Nothing without a hub
+void HubLink_Ended(bool stopped);
 // The Android app's game menu (the game in the app's own process, no hub): the settings as the
 // game starts them (what a reload compares with), and one of the hub's commands above, run here
 void HubLink_Init();
