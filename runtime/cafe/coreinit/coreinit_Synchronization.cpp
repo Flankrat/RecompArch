@@ -5,7 +5,8 @@
 //
 // From Cemu, src/Cafe/OS/libs/coreinit/coreinit_Synchronization.cpp, commit cf79c58637cd.
 // Modified for RecompArch: the fast mutexes and fast condition variables use the scheduler lock like the rest instead of a second
-// lock of their own, so that a waiter can't miss its wake-up between the two; magic numbers big-endian.
+// lock of their own, so that a waiter can't miss its wake-up between the two; magic numbers big-endian; a thread that others keep
+// from a fast mutex for too long is given it (s_passedOver).
 #include "../cafe_base.h"
 #include "coreinit_Thread.h"
 #include "coreinit_Alarm.h"
@@ -488,10 +489,33 @@ namespace coreinit
 		__OSUnlockScheduler(fastMutex);
 	}
 
+	// Giving back a mutex only wakes a waiter: by the time it runs, another thread may have the mutex again. Mario Kart 8 depends
+	// on its threads' timing here: the thread that draws holds one all the time but for its wait for the next picture of the
+	// screen, and leaves that wait out when the graphics chip was late. On a PC that is too slow for it, always: the thread that
+	// loads never got the mutex, and the loading screen stayed for ever. So a thread that woke up in vain several times, for
+	// more than three pictures long, is noted here, and whoever gives the mutex back next hands it over. (Scheduler lock)
+	static std::vector<std::pair<OSFastMutex*, OSThread_t*>> s_passedOver;
+	static constexpr uint32 kInVain = 3;
+	static constexpr uint64 kPassedOverFor = Espresso::CORE_CLOCK / 20;
+
+	static void ForgetPassedOver(OSFastMutex* fastMutex)
+	{
+		std::erase_if(s_passedOver, [&](const auto& one) { return one.first == fastMutex; });
+	}
+	static OSThread_t* PassedOver(OSFastMutex* fastMutex)
+	{
+		for (const auto& [mutex, thread] : s_passedOver)
+			if (mutex == fastMutex)
+				return thread;
+		return nullptr;
+	}
+
 	void OSFastMutex_LockInternal(OSFastMutex* fastMutex)
 	{
 		cemu_assert_debug(!__OSHasSchedulerLock());
 		OSThread_t* currentThread = OSGetCurrentThread();
+		uint32 inVain = 0;
+		uint64 since = 0;
 		_OSFastMutex_AcquireContention(fastMutex);
 		while (true)
 		{
@@ -512,9 +536,15 @@ namespace coreinit
 			}
 			else
 			{
+				if (!inVain++)
+					since = cafe::Cycles();
+				else if (inVain > kInVain && cafe::Cycles() - since >= kPassedOverFor && !PassedOver(fastMutex))
+					s_passedOver.emplace_back(fastMutex, currentThread);
 				currentThread->waitingForFastMutex = fastMutex;
 				fastMutex->threadQueueSmall.queueAndWait(currentThread);
 				currentThread->waitingForFastMutex = nullptr;
+				if (fastMutex->owner == currentThread)
+					break; // (handed over)
 				continue;
 			}
 		}
@@ -568,6 +598,17 @@ namespace coreinit
 		fastMutex->lockCount = fastMutex->lockCount - 1;
 		if (fastMutex->lockCount == 0)
 		{
+			OSThread_t* const next = PassedOver(fastMutex);
+			ForgetPassedOver(fastMutex);
+			// (it may have been ended meanwhile)
+			if (next && next->state == OSThread_t::THREAD_STATE::STATE_WAITING && next->currentWaitQueue == &fastMutex->threadQueueSmall)
+			{
+				fastMutex->owner = next;
+				fastMutex->lockCount = 1;
+				fastMutex->threadQueueSmall.cancelWait(next);
+				_OSFastMutex_ReleaseContention(fastMutex);
+				return;
+			}
 			// set owner to null
 			if (!fastMutex->owner.atomic_compare_exchange(currentThread, nullptr))
 			{

@@ -334,6 +334,56 @@ GUEST(Sharer)
     }
 }
 GUEST(Below) { st32n(base, kShared + 28, ld32n(base, kShared + 20) + ld32n(base, kShared + 24)); }
+// Mario Kart 8's loading screen on a slow PC: one thread holds a fast mutex whenever it waits, and takes it again right after
+// giving it back; another of lower priority on the same core wants it too. It gets it, but not before it was passed over for long.
+static constexpr uint32 kKeeperRounds = 1000;
+GUEST(Keeper)
+{
+    uint32 round = 0;
+    OSFastMutex_Lock(s_fastMutex);
+    for (; round < kKeeperRounds && ld32n(base, kShared + 44) < 3; round++)
+    {
+        st32n(base, kShared + 48, 1);
+        OSSleepTicks(62156);         // (a millisecond)
+        CHECK_EQ(ld32n(base, kShared + 48), 1u);
+        OSFastMutex_Unlock(s_fastMutex);
+        WORK(1000);
+        OSFastMutex_Lock(s_fastMutex);
+    }
+    OSFastMutex_Unlock(s_fastMutex);
+    st32n(base, kShared + 52, round);
+}
+GUEST(Wanter)
+{
+    OSSleepTicks(62156 / 2);
+    for (uint32 i = 1; i <= 3; i++)
+    {
+        const uint64 before = cafe::Cycles();
+        OSFastMutex_Lock(s_fastMutex);
+        if (i == 1) st32n(base, kShared + 56, (uint32)((cafe::Cycles() - before) / 1243125));
+        OSFastMutex_Lock(s_fastMutex);                  // (it is really its own: it can be taken twice)
+        st32n(base, kShared + 48, 2);
+        OSFastMutex_Unlock(s_fastMutex);
+        OSSleepTicks(62156);
+        CHECK_EQ(ld32n(base, kShared + 48), 2u);
+        st32n(base, kShared + 44, i);
+        OSFastMutex_Unlock(s_fastMutex);
+        CHECK(s_fastMutex->owner != OSGetCurrentThread());
+    }
+}
+static void PassedOver()
+{
+    Begin();
+    OSFastMutex_Init(s_fastMutex = Make<OSFastMutex>(), nullptr);
+    MakeThread(1, 16, Keeper);
+    MakeThread(1, 17, Wanter);
+    Run();
+    CHECK_EQ(Word(11), 3u);
+    CHECK(Word(13) >= 40 && Word(13) < kKeeperRounds / 2);
+    CHECK(Word(14) >= 40 && Word(14) < 100);                // milliseconds
+    CHECK(s_fastMutex->owner == nullptr && s_fastMutex->lockCount == 0);
+    End();
+}
 static void Starvation()
 {
     // the setting: only "auto" looks at the PC
@@ -1123,7 +1173,7 @@ int main(int argc, char** argv)
         else only = argv[i];
     }
     static constexpr struct { const char* name; void (*run)(); } kScenarios[] = {
-        { "lost-updates", LostUpdates }, { "lost-wake-ups", LostWakeUps }, { "starvation", Starvation },
+        { "lost-updates", LostUpdates }, { "lost-wake-ups", LostWakeUps }, { "starvation", Starvation }, { "passed-over", PassedOver },
         { "close-together", CloseTogether }, { "starters-race", StartersRace }, { "no-overtaking", NoOvertaking }, { "who-runs", WhoRuns }, { "time", Time }, { "wander", Wander },
         { "same-every-time", SameEveryTime }, { "real-time", RealTime }, { "exports", Exports },
         { "screen-pace", ScreenPace },
