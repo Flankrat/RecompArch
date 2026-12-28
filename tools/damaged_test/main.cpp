@@ -232,7 +232,18 @@ std::string Install_GameId(const fs::path& image, std::atomic<uint64_t>*, const 
     return {};
 }
 std::string Install_GameTitle(const fs::path&) { return "T"; }
-bool LockedGame_Is(const fs::path&) { return false; }
+static fs::path s_odd;                      // a file only this reader is asked about: how often, and whether the hub had noted its name before
+static int s_oddAsked = 0, s_oddNoted = 0;
+bool LockedGame_Is(const fs::path& file)
+{
+    if (s_odd.empty() || file != s_odd) return false;
+    s_oddAsked++;
+    std::string noted = ReadHostFile(Platform_UserDir() / "library_reading.txt");
+    noted.resize(std::min(noted.size(), noted.find('\n')));
+    std::error_code ec;
+    s_oddNoted += !noted.empty() && fs::equivalent(PathFromUtf8(noted), file, ec);
+    return false;
+}
 fs::path CrashReport_Write(const char*, const std::string&, void*) { return {}; }
 static void TestLibrary()
 {
@@ -289,6 +300,23 @@ static void TestLibrary()
     WriteHostFile(Platform_UserDir() / "library_reading.txt", reading + "\n");
     CHECK(scan().empty() && s_opened == 0 && Library_Crashed() == std::vector<fs::path>{ image });
     CHECK(scan().empty() && s_opened == 0);
+
+    // the same for a file that ended it while the hub only asked whether it is a game: its name was noted by then, and it isn't asked again
+    s_odd = dir / "z.odd";
+    WriteHostFile(s_odd, "made up");
+    CHECK(scan().empty() && s_oddAsked == 1 && s_oddNoted == 1 && !fs::exists(Platform_UserDir() / "library_reading.txt"));
+    WriteHostFile(Platform_UserDir() / "library_reading.txt", PathShown(s_odd) + "\n");
+    for (int again = 0; again < 2; again++)
+    {
+        CHECK(scan().empty() && s_oddAsked == 1);
+        std::vector<fs::path> ended = Library_Crashed();
+        std::sort(ended.begin(), ended.end());
+        CHECK(ended.size() == 2 && ended[1] == s_odd);
+    }
+    WriteHostFile(s_odd, "made up, another one now");   // (changed: looked at again)
+    CHECK(scan().empty() && s_oddAsked == 2 && Library_Crashed() == std::vector<fs::path>{ image });
+    fs::remove(s_odd);
+    s_odd.clear();
 
     // a Wii disc without its key file: found, and said to need it. Nothing of that is remembered, so once the
     // key is there the unchanged file is an ordinary game, and only then known without opening it

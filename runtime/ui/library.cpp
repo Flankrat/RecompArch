@@ -128,6 +128,28 @@ void RecordCrashedProbe(std::map<std::string, CacheEntry>& cache)
                                    ToUtf8(file.filename()) + ", " + std::to_string(size) + " bytes)");
 }
 
+// The file that is being looked at, by name in ProbeFile while that runs (see there). One open file for the whole search: a folder
+// can hold very many. Emptied after each, gone at the end.
+class Probe
+{
+public:
+    ~Probe()
+    {
+        if (!f_.is_open()) return;
+        f_.close();
+        std::error_code ec;
+        fs::remove(ProbeFile(), ec);
+    }
+    void Set(const std::string& key)
+    {
+        if (!f_.is_open()) f_.open(ProbeFile(), std::ios::binary | std::ios::trunc);
+        f_.seekp(0);
+        f_ << key << '\n' << std::flush;   // (only the first line counts: what is left of a longer name stays behind it)
+    }
+private:
+    std::ofstream f_;
+};
+
 void Scan(std::vector<fs::path> folders, bool subfolders)
 {
     std::map<std::string, CacheEntry> cache = LoadCache(), seen;
@@ -135,44 +157,43 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
     std::vector<LibraryImage> found;
     std::vector<fs::path> crashed, unknown, locked;
     std::error_code ec;
+    Probe probe;
     auto visit = [&](const fs::directory_entry& de) {
         if (!de.is_regular_file(ec)) return;
+        // Asking whether it is a game already reads it: a file that crashed the program isn't asked, and the others are noted first
+        std::string key = CacheKey(de.path());
+        auto it = cache.find(key);
+        if (it != cache.end() && it->second.id == kCrashed && it->second.size == de.file_size(ec) &&
+            it->second.time == (int64_t)de.last_write_time(ec).time_since_epoch().count())
+        {
+            seen[key] = it->second;
+            crashed.push_back(de.path());
+            return;
+        }
+        probe.Set(key);
         if (!IsGameFile(de.path()))
         {
             // (a game of a console RecompArch can't play yet: nothing here opens it, but the list of found games names it)
             if (!Rom_Unsupported(de.path()).console.empty()) unknown.push_back(de.path());
             return;
         }
-        std::string key = CacheKey(de.path());
         uint64_t size = de.file_size(ec);
         int64_t time = (int64_t)de.last_write_time(ec).time_since_epoch().count();
         CacheEntry e;
         std::string needsKey;
-        auto it = cache.find(key);
-        // Two answers of an earlier search don't count, only the mark of a file that crashed the program does. "Not a game":
+        // Two answers of an earlier search don't count. "Not a game":
         // this version may play more consoles than that one did. And a disc's list of tracks (.cue, .gdi): what it says depends
         // on the files beside it, which its own size and time don't show
         std::string ending = ToUtf8(de.path().extension());
         std::transform(ending.begin(), ending.end(), ending.begin(), [](unsigned char c) { return (char)std::tolower(c); });
-        const bool again = it != cache.end() && it->second.id != kCrashed && (it->second.id.empty() || ending == ".cue" || ending == ".gdi");
+        const bool again = it != cache.end() && (it->second.id.empty() || ending == ".cue" || ending == ".gdi");
         if (it != cache.end() && !again && it->second.size == size && it->second.time == time)
             e = it->second;
         else
         {
-            // not seen before (or changed): open it for its game ID and header name, with its
-            // path in ProbeFile while that runs (see there)
-            {
-                std::ofstream probe(ProbeFile(), std::ios::binary | std::ios::trunc);
-                probe << key << '\n';
-            }
+            // not seen before (or changed): open it for its game ID and header name
             e = { size, time, Install_GameId(de.path(), nullptr, &s_stop), "" };
-            if (s_stop)
-            {
-                // (stopped, perhaps in the middle of this file: nothing is learnt about it)
-                std::error_code stopped;
-                fs::remove(ProbeFile(), stopped);
-                return;
-            }
+            if (s_stop) return;   // (stopped, perhaps in the middle of this file: nothing is learnt about it)
             if (!e.id.empty()) e.title = Install_GameTitle(de.path());
             else needsKey = Install_NeedsKey(de.path(), e.id, e.title);
             // (an encrypted game of a console whose files can be named without the key: locked_games.h)
@@ -180,8 +201,6 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
             // (tabs and line breaks can't go in the cache's lines)
             std::replace_if(e.title.begin(), e.title.end(), [](char c) { return c == '\t' || c == '\n' || c == '\r'; }, ' ');
             if (!e.id.empty() && needsKey.empty()) GameArt_FromImage(e.id, de.path());   // its banner for the list (GameCube; once)
-            std::error_code rec;
-            fs::remove(ProbeFile(), rec);
             // what was learnt so far is kept: a crash on a later file doesn't lose it. Of a file that
             // couldn't be read nothing was learnt: it is looked at again at the next scan, and the
             // cache isn't written for it (a folder can hold thousands)
@@ -197,11 +216,6 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
             return;
         }
         if (!e.id.empty()) seen[key] = e;
-        if (e.id == kCrashed)
-        {
-            crashed.push_back(de.path());
-            return;
-        }
         if (e.id.empty())
         {
             if (std::ifstream(de.path(), std::ios::binary))
@@ -225,6 +239,7 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
         {
             LOG_WARN("library: skipped a file that couldn't be read ({})", x.what());
         }
+        probe.Set("");
     };
     for (const fs::path& dir : folders)
     {
