@@ -19,19 +19,33 @@ Output: <name>_<n>.c, <name>_index.c (exports `const GbaGame* gba_<name>(void)`)
 --missed: the game's list (games/<Name>/missed_code.txt); this processor's lines start with arm7.
 """
 import argparse
+import array
 import os
 import sys
 import zlib
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 from arm import emit_blocks, flow, isa  # noqa: E402
-from gameboy.gb_recomp import write_if_changed  # noqa: E402
 
 ROM = 0x08000000
 MAX_ROM = 0x02000000
+AROUND = 0x8000         # find_code: how far from known code more is looked for
+MOST_ROUNDS = 12        # find_code: how often that may lead further away (real games: 3 or 4 times)
 
 HEAD = ('/* Made by tools/gameboy/gba_recomp.py from the player\'s own game: never publish it. */\n'
         '#include "gba_abi.h"\n\n')
+
+
+def write_if_changed(path, text):
+    """(a file that stays as it was isn't compiled again)"""
+    try:
+        with open(path, encoding='utf-8') as f:
+            if f.read() == text:
+                return
+    except OSError:
+        pass
+    with open(path, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(text)
 
 
 def read_missed(path):
@@ -53,11 +67,69 @@ def read_missed(path):
     return places
 
 
+def _pointed_to(rom):
+    """Places a word anywhere in the ROM points to, where an instruction stands that saves the return address (Thumb's PUSH
+    with LR, ARM's STMDB SP! with LR): the functions in tables, which no instruction names. Pictures and sound hold such a
+    word by chance hardly ever, and then it costs a little space."""
+    words = array.array('I', rom[:len(rom) & ~3])
+    if sys.byteorder != 'little':
+        words.byteswap()
+    places = set()
+    for at in {w - ROM for w in words if ROM <= w < ROM + len(rom) - 4}:
+        if at & 1:
+            if rom[at] == 0xB5:                                 # (at - 1: the instruction's lower byte)
+                places.add((ROM + at - 1, True))
+        elif not at & 3 and rom[at + 1] & 0x40 and rom[at + 2:at + 4] == b'\x2d\xe9':
+            places.add((ROM + at, False))
+    return places
+
+
+def _where_code_is(places, end):
+    """[[first address, address behind it]]: the parts of the cartridge around these addresses"""
+    parts = []
+    for page in sorted({a // AROUND for a in places}):
+        first, behind = max(ROM, (page - 1) * AROUND), min(end, (page + 2) * AROUND)
+        if parts and first <= parts[-1][1]:
+            parts[-1][1] = behind
+        else:
+            parts.append([first, behind])
+    return parts
+
+
 def find_code(rom, missed=()):
-    """-> emit_blocks.Code with what can be found in the ROM"""
-    image = flow.Image([flow.Segment(ROM, rom, code=True)])
-    code = emit_blocks.Code(lambda a: image.read(a, 2), lambda a: image.read(a, 4), isa.V4T)
-    code.take(flow.discover(image, [(ROM, False)], isa.V4T))
+    """-> emit_blocks.Code with what can be found in the ROM.
+
+    The finder (tools/arm/flow.py) also reads every place between known functions as if it were code, for functions that
+    nobody calls by a fixed address. Most of a large cartridge is pictures and sound, and reading that too
+    took minutes and found nothing real. So a large one is shown to it in parts: around the start and what the ROM's tables point
+    to; calls that leave these parts make more of them, until nothing new comes. What lies further away, if there is any,
+    the running game notes (--missed).
+
+    A word of zeros is an instruction (it does nothing), and cartridges are filled up with megabytes of them. A chance number that
+    leads there must not make the parts grow by a page a round: zeros count as no code here."""
+    end = ROM + len(rom)
+    whole = flow.Image([flow.Segment(ROM, rom, code=True)])
+    code = emit_blocks.Code(lambda a: whole.read(a, 2), lambda a: whole.read(a, 4), isa.V4T)
+    if len(rom) <= 8 * AROUND:
+        code.take(flow.discover(whole, [(ROM, False)], isa.V4T))
+    else:
+        entries, named, between, asked, rounds = {(ROM, False)} | _pointed_to(rom), set(), False, 0, 0
+        while True:
+            still = asked == len(entries) + len(named)      # nothing new leads out of the parts
+            if between and still or rounds == MOST_ROUNDS + 4:
+                break               # (so many rounds: no game, but a file made to keep this busy. What wasn't found is interpreted)
+            # (what lies between functions last: that takes the longest)
+            between = between or still or rounds >= MOST_ROUNDS
+            asked, rounds = len(entries) + len(named), rounds + 1
+            parts = _where_code_is([a for a, _ in entries] + [*named, *(a for part in code.insns.values() for a, i in part.items() if i.word)], end)
+            image = flow.Image([flow.Segment(first, rom[first - ROM:behind - ROM], code=True) for first, behind in parts])
+            program = flow.discover(image, sorted(entries), isa.V4T, gaps=between)
+            code.take(program)
+            entries |= {to for f in program.functions.values() for to in f.leaves_to()
+                        if ROM <= to[0] < end and not image.is_code(to[0]) and whole.read(to[0], 2 if to[1] else 4)}
+            # (an odd number that is an address of the cartridge: a Thumb function, however it begins. The finder decides)
+            words = (whole.read(a, 4) or 0 for f in program.functions.values() for a in f.literals)
+            named |= {w for w in words if w & 1 and ROM <= w < end and not image.is_code(w)}
     code.follow((ROM + place, thumb) for place, thumb in missed)
     return code
 

@@ -23,7 +23,7 @@ class Saves(unittest.TestCase):
     def setUpClass(cls):
         cls.work = tempfile.mkdtemp(prefix='psp_saves_')
         cls.program = os.path.join(cls.work, 'save_run.exe' if os.name == 'nt' else 'save_run')
-        subprocess.run([*CXX, '-std=c++20', '-O1', '-I' + FAMILY, os.path.join(HERE, 'psp', 'save_run.cpp'), '-o', cls.program]
+        subprocess.run([*CXX, '-std=c++20', '-O1', '-I' + FAMILY, '-I' + os.path.join(FAMILY, '..', '..', 'runtime'), os.path.join(HERE, 'psp', 'save_run.cpp'), '-o', cls.program]
                        + ([] if os.name == 'nt' else ['-pthread']), check=True)
 
     @classmethod

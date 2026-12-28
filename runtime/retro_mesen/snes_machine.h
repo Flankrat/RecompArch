@@ -35,6 +35,8 @@ const uint16_t* snes_machine_picture(const SnesMachine* m, uint32_t* width, uint
 const int16_t* snes_machine_sound(const SnesMachine* m, uint32_t* frames);
 /* The cartridge's RAM (a save, if there is a battery). */
 uint8_t* snes_machine_save(SnesMachine* m, uint32_t* size);
+/* The console's own 128 KB. After a real one's reset button they are as they were, and a few games look at them. */
+uint8_t* snes_machine_ram(SnesMachine* m, uint32_t* size);
 
 /* For tests: puts a program into the sound side's memory and starts it, without the conversation every game begins with. */
 void snes_machine_load_sound(SnesMachine* m, uint16_t to, const uint8_t* bytes, uint32_t size, uint16_t entry);

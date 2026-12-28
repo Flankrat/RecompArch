@@ -29,14 +29,15 @@ bool TakePicture(Screen screen, Picture& into)
     into = picture;
     return true;
 }
-bool WaitForPicture(Screen screen, Picture& into, int milliseconds)
+uint32 WaitForPictures(Picture (&into)[2], int milliseconds)
 {
     std::unique_lock lock(s_lock);
-    const Picture& picture = s_pictures[(int)screen];
-    s_new.wait_for(lock, std::chrono::milliseconds(milliseconds), [&] { return picture.number != into.number; });
-    if (picture.number == into.number) return false;
-    into = picture;
-    return true;
+    const auto fresh = [&] { return (uint32)(s_pictures[0].number != into[0].number) | (uint32)(s_pictures[1].number != into[1].number) << 1; };
+    s_new.wait_for(lock, std::chrono::milliseconds(milliseconds), [&] { return fresh() != 0; });
+    const uint32 which = fresh();
+    for (int i = 0; i < 2; i++)
+        if (which >> i & 1) into[i] = s_pictures[i];
+    return which;
 }
 void ForgetPictures()
 {

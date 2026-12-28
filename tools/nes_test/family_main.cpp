@@ -8,6 +8,7 @@
 #include "nes_family_game.inc"
 #include "retro/retro_family.h"
 #include "retro_mesen/nes_family.h"
+#include "../test_harness/run_folder.h"
 
 #include <algorithm>
 #include <chrono>
@@ -346,7 +347,7 @@ int Play(int argc, char** argv)
         else if (a == "--library") library = argv[++i];
         else if (a == "--pictures") pictures = argv[++i];
     }
-    const fs::path root = fs::temp_directory_path() / ("recomparch_nes_play_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const fs::path root = NewRunFolder("recomparch_nes_play");
     s_hub.game = root / "Play";
     Write(s_hub.game / "game" / kRetroGameFile, Read(file));
     Environment("RECOMP_RETRO_FAST", "1");
@@ -372,8 +373,7 @@ int main(int argc, char** argv)
 {
     if (argc > 1) return Play(argc, argv);
     // (a folder with letters no single Windows code page has, as in a player's name)
-    const fs::path root = fs::temp_directory_path() / u8"recomparch_nes_family_test_é_ñ_ポ";
-    fs::remove_all(root);
+    const fs::path root = NewRunFolder(u8"recomparch_nes_family_test_é_ñ_ポ");
 #ifdef __linux__
     Ended(root); // (before there are threads: it forks)
     Family(root);

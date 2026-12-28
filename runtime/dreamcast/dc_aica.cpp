@@ -19,6 +19,9 @@ void DcAica::Reset()
     sci_pending = mci_pending = 0;
     fiq = false, level = 0;
     held = true, released = false;
+    for (DcVoice& v : voice) v = DcVoice{};
+    std::memset(sound, 0, sizeof sound);
+    made = 0;
     regs[ARMRST / 4] = 1;
 }
 
@@ -32,8 +35,8 @@ uint32_t DcAica::Read(uint32_t offset, int size)
     case MCIPD: word = mci_pending; break;
     case SCIRE: case MCIRE: word = 0; break;
     case IRQL: word = level; break;
-    case MONITOR: word = 0x7FF8; break;         // the chosen voice: released and silent (no voice plays yet)
-    case POSITION: word = 0; break;
+    case MONITOR: word = Monitor(); break;
+    case POSITION: word = Position(); break;
     default:
         if (at >= 0x2800 && at < 0x2D08) word &= 0xFFFF;      // the common registers have no upper half
         break;
@@ -50,9 +53,10 @@ void DcAica::Write(uint32_t offset, uint32_t v, int size, bool from_sound_cpu)
     if (at == ARMRST && from_sound_cpu) return;     // (only the main processor holds and lets go)
     regs[at / 4] = word;
     const uint32_t low = word & 0xFFFF;
-    if (at < 0x2000 && (at & 0x7F) == 0)            // a voice's first register: bit 15 (key on, all voices) does its work and is gone
+    if (at < 0x2000 && (at & 0x7F) == 0)            // a voice's first register: bit 15 (every voice's bit 14 now) does its work and is gone
     {
         regs[at / 4] &= ~0x8000u;
+        if (word & 0x8000) KeysNow();
         return;
     }
     switch (at)
@@ -82,6 +86,7 @@ void DcAica::Write(uint32_t offset, uint32_t v, int size, bool from_sound_cpu)
 
 void DcAica::Sample()
 {
+    Voices();
     bool any = false;
     for (int i = 0; i < 3; i++)
     {

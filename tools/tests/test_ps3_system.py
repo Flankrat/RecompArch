@@ -38,7 +38,7 @@ SOURCES = [ROOT / "tools/ps3_run/main.cpp", *sorted((ROOT / "runtime/ps3/lv2").g
              else [ROOT / "runtime/platform/linux/fiber.cpp"])]
 CXX_OPTIONS = ["-std=c++20", "-O1", "-ffp-contract=off", *(["-DNOMINMAX", "-DWIN32_LEAN_AND_MEAN", "-D_CRT_SECURE_NO_WARNINGS"] if os.name == "nt" else [])]
 RUN = ".exe" if os.name == "nt" else ".run"
-s_built = tempfile.TemporaryDirectory()  # ps3_run's object files, for all classes in here
+s_built = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)  # ps3_run's object files, for all classes in here
 
 
 def tearDownModule():
@@ -73,12 +73,14 @@ GCC_OPTIONS = ["-O2", "-Wall", "-Wextra", "-Werror", "-mcpu=cell", "-ffreestandi
 
 
 def build_program(name, to):
-    if os.name == "nt":  # in a folder of its own with short names, so that no Windows path has to be told to Linux
-        with tempfile.TemporaryDirectory() as t:
-            for p in PROGRAMS.glob("*.*"):
-                shutil.copy(p, t)
-            subprocess.run(["wsl.exe", "-e", "powerpc64-linux-gnu-gcc", *GCC_OPTIONS, "-T", "ps3.ld", "-o", "program.elf", f"{name}.c"], check=True, cwd=t)
-            shutil.copy(pathlib.Path(t) / "program.elf", to)
+    if os.name == "nt":
+        # In a folder of its own with short names, so that no Windows path has to be told to Linux. It goes with the folder
+        # the program is put into, not at once: WSL may hold it for a moment after its command has ended.
+        work = pathlib.Path(tempfile.mkdtemp(prefix="wsl-", dir=pathlib.Path(to).parent))
+        for p in PROGRAMS.glob("*.*"):
+            shutil.copy(p, work)
+        subprocess.run(["wsl.exe", "-e", "powerpc64-linux-gnu-gcc", *GCC_OPTIONS, "-T", "ps3.ld", "-o", "program.elf", f"{name}.c"], check=True, cwd=work)
+        shutil.copy(work / "program.elf", to)
         return
     subprocess.run([GCC, *GCC_OPTIONS, "-T", str(PROGRAMS / "ps3.ld"), "-o", str(to), str(PROGRAMS / f"{name}.c")], check=True)
 
@@ -133,11 +135,27 @@ class CoverageTest(unittest.TestCase):
             self.assertRegex(inside, rf"\b{names[f]}\(", f"nobody calls {f}")
 
 
+def check_triangles(test, pictures, slack=0):
+    """Every pixel of triangles.c's five pictures, but for those an edge runs through."""
+    for n, picture in enumerate(pictures):
+        test.assertTrue(picture.startswith(b"P6\n320 240\n255\n"))
+        pixels, left_out = picture[-320 * 240 * 3:], 0
+        for y in range(240):
+            for x in range(320):
+                want, off = SystemTest.expected_triangles(SystemTest, n, x, y)
+                got = tuple(pixels[(y * 320 + x) * 3:][:3])
+                if want is None:
+                    left_out += 1
+                elif max(abs(a - b) for a, b in zip(got, want)) > off + slack + (0.51 if off else 0):
+                    test.fail(f"picture {n}, {x} {y}: {got}, not {want}")
+        test.assertLess(left_out, (141, 1, 1, 4000, 1)[n])
+
+
 @unittest.skipUnless(GCC and CXX and os.name == "posix", "needs powerpc64-linux-gnu-gcc, a C++ compiler and Linux")
 class SystemTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.temp = tempfile.TemporaryDirectory()
+        cls.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         cls.folder = pathlib.Path(cls.temp.name)
         for name in ("threads", "files", "stuck", "devices", "picture", "rest", "order", "wrong", "triangles", "list"):
             build_translated(name, cls.folder)
@@ -171,7 +189,7 @@ class SystemTest(unittest.TestCase):
         self.assertGreater(len(others), 20)
 
     def test_files(self):
-        with tempfile.TemporaryDirectory() as disk:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as disk:
             for how in ((), ("--interpret",)):
                 text, end, code, _, _ = self.run_program("files", "--folder", f"/dev_hdd0={disk}", *how)
                 self.assertEqual((text, end, code), ((PROGRAMS / "files.txt").read_text(), "exited", 0))
@@ -223,7 +241,7 @@ class SystemTest(unittest.TestCase):
     def test_pictures(self):
         want = [self.expected_picture(n) for n in range(4)]
         for how in ((), ("--interpret",), ("--seed", "5")):
-            with tempfile.TemporaryDirectory() as t:
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
                 text, end, code, _, _ = self.run_program("picture", "--pictures", t, *how)
                 self.assertEqual((text, end, code), ((PROGRAMS / "picture.txt").read_text(), "exited", 0), how)
                 self.assertEqual(len(list(pathlib.Path(t).iterdir())), 4)
@@ -313,7 +331,7 @@ class SystemTest(unittest.TestCase):
     def test_triangles(self):
         first = None
         for how in ((), ("--interpret",), ("--seed", "3")):
-            with tempfile.TemporaryDirectory() as t:
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
                 text, end, code, _, _ = self.run_program("triangles", "--pictures", t, *how)
                 self.assertEqual((text, end, code), ((PROGRAMS / "triangles.txt").read_text(), "exited", 0), how)
                 pictures = [(pathlib.Path(t) / f"{n}.ppm").read_bytes() for n in range(5)]
@@ -321,23 +339,12 @@ class SystemTest(unittest.TestCase):
                 self.assertTrue(pictures == first, how)
                 continue
             first = pictures
-            for n, picture in enumerate(pictures):
-                self.assertTrue(picture.startswith(b"P6\n320 240\n255\n"))
-                pixels, left_out = picture[-320 * 240 * 3:], 0
-                for y in range(240):
-                    for x in range(320):
-                        want, off = self.expected_triangles(n, x, y)
-                        got = tuple(pixels[(y * 320 + x) * 3:][:3])
-                        if want is None:
-                            left_out += 1
-                        elif max(abs(a - b) for a, b in zip(got, want)) > off + (0.51 if off else 0):
-                            self.fail(f"picture {n}, {x} {y}: {got}, not {want}")
-                self.assertLess(left_out, (141, 1, 1, 4000, 1)[n])
+            check_triangles(self, pictures)
 
     def test_table_of_drawings(self):
         # every operation of both kinds of small programs, tests, mixing, textures, corners: ps3_drawings.py
         for how in ((), ("--interpret",)):
-            with tempfile.TemporaryDirectory() as t:
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
                 wrong, said, cases = ps3_drawings.run([self.folder / "list.run", self.folder / "list.elf", *how], t)
                 self.assertEqual(wrong, [], said)
                 self.assertGreater(cases, 2600)
@@ -345,7 +352,7 @@ class SystemTest(unittest.TestCase):
     def test_a_drawing_that_takes_too_much_work(self):
         # with room for 2,500 instructions and the like, the first box (3,200 squares of 2 x 2 pixels, each looked at and run through one instruction) stops in the middle,
         # the smaller triangle beside it is drawn in full: each drawing has room of its own
-        with tempfile.TemporaryDirectory() as t:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
             r = subprocess.run([str(self.folder / "triangles.run"), str(self.folder / "triangles.elf"), "--pictures", t, "--most-work", "2500"], capture_output=True, timeout=120)
             self.assertIn(b"a drawing that takes this much work", r.stderr)
             picture = (pathlib.Path(t) / "0.ppm").read_bytes()[-320 * 240 * 3:]
@@ -357,7 +364,7 @@ class SystemTest(unittest.TestCase):
     def test_the_rest(self):
         script = self.folder / "still.txt"
         script.write_text("0 0\n")
-        with tempfile.TemporaryDirectory() as disk:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as disk:
             for how in ((), ("--interpret",), *(("--seed", str(k)) for k in range(1, 7))):
                 text, end, code, _, _ = self.run_program("rest", "--pads", str(script), "--folder", f"/dev_hdd0={disk}", *how)
                 self.assertEqual((text, end, code), ((PROGRAMS / "rest.txt").read_text(), "exited", 0), how)
@@ -368,7 +375,7 @@ class SystemTest(unittest.TestCase):
             self.assertEqual(self.run_program("order", *how)[:3], (want, "exited", 0), how)
 
     def test_numbers_that_cannot_be(self):
-        with tempfile.TemporaryDirectory() as disk, tempfile.TemporaryDirectory() as pictures:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as disk, tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as pictures:
             for how in ((), ("--interpret",)):
                 got = self.run_program("wrong", "--folder", f"/dev_hdd0={disk}", "--pictures", pictures, *how)
                 self.assertEqual(got[:3], ((PROGRAMS / "wrong.txt").read_text(), "exited", 0), how)
@@ -405,16 +412,24 @@ class SystemTest(unittest.TestCase):
 class GameTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.temp = tempfile.TemporaryDirectory()
+        cls.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         cls.addClassCleanup(cls.temp.cleanup)
         cls.folder = pathlib.Path(cls.temp.name)
         build_translated("game", cls.folder)
         cls.runner = str(cls.folder / ("game" + RUN))
 
+    def test_files_on_every_system(self):
+        """SystemTest's files.c, interpreted: Windows has rules of its own for files that are open or change their name."""
+        build_program("files", self.folder / "files.elf")
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as disk:
+            r = subprocess.run([self.runner, str(self.folder / "files.elf"), "--interpret", "--folder", f"/dev_hdd0={disk}"], capture_output=True, timeout=120)
+            self.assertEqual(r.stdout.decode(), (PROGRAMS / "files.txt").read_text(), r.stderr.decode())
+            self.assertEqual(os.listdir(disk), [])
+
     def test_a_game_and_its_data(self):
         # a disc's folder as a game has it: PS3_GAME/PARAM.SFO and a file of its own; game.txt says what must come
         for how in ((), ("--interpret",)):
-            with tempfile.TemporaryDirectory() as t:
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
                 disc, disk = pathlib.Path(t) / "disc", pathlib.Path(t) / "disk"
                 (disc / "PS3_GAME" / "USRDIR").mkdir(parents=True)
                 other = disk / "game" / "OTHERGAME"  # another game on the disk: not for this one to delete
@@ -430,7 +445,7 @@ class GameTest(unittest.TestCase):
                 self.assertEqual(os.listdir(disk / "game"), ["OTHERGAME"])
                 self.assertEqual(sorted(os.listdir(other)), ["PARAM.SFO", "USRDIR"])
         # a game on the console's disk: its folder is /dev_hdd0/game/<name>, its size is counted
-        with tempfile.TemporaryDirectory() as t:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
             disk = pathlib.Path(t) / "disk"
             game = disk / "game" / "TESTHDD01"
             (game / "USRDIR").mkdir(parents=True)
@@ -445,7 +460,7 @@ class GameTest(unittest.TestCase):
                 self.assertIn(line, text)
             self.assertEqual((game / "USRDIR" / "big").stat().st_size, 5000)
         # a damaged PARAM.SFO: the boot check refuses, and the log says why; a locked program isn't run
-        with tempfile.TemporaryDirectory() as t:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
             disc = pathlib.Path(t)
             (disc / "PS3_GAME" / "USRDIR").mkdir(parents=True)
             good = make_sfo(DISC_SFO)
@@ -503,7 +518,7 @@ class FoldersTest(unittest.TestCase):
     system: a Windows disk doesn't tell TESTHDD01 from testhdd01."""
     @classmethod
     def setUpClass(cls):
-        cls.temp = tempfile.TemporaryDirectory()
+        cls.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         cls.addClassCleanup(cls.temp.cleanup)
         cls.folder = pathlib.Path(cls.temp.name)
         cls.runner = str(cls.folder / ("ps3_run" + RUN))
@@ -588,6 +603,92 @@ class FoldersTest(unittest.TestCase):
             (inside / "USRDIR" / "EBOOT.BIN").write_bytes(calls_program([(BOOT_CHECK, *places)]))
             r = subprocess.run([self.runner, "--game", "."], cwd=game, capture_output=True, timeout=60)
             self.assertEqual((r.stdout, r.returncode), (bytes(4), 0), r.stderr)
+
+CARD_RUN = pathlib.Path(os.environ.get("RECOMP_PS3_CARD_RUN") or ROOT / "out" / ("recomparch_ps3_card_run" + (".exe" if os.name == "nt" else "")))
+
+
+@unittest.skipUnless(CARD_RUN.is_file() and (GCC or os.environ.get("RECOMP_PS3_TRIANGLES")), "needs recomparch_ps3_card_run and powerpc64-linux-gnu-gcc (or triangles.elf in $RECOMP_PS3_TRIANGLES)")
+class CardTest(unittest.TestCase):
+    """The same triangles with the PC's graphics card: against what they are meant to be, and each drawing against the processor's."""
+
+    @unittest.skipUnless(GCC, "needs powerpc64-linux-gnu-gcc")
+    def test_memory_that_changes_hands(self):
+        """A picture the card still holds must not come back into memory that belongs to somebody else by now, or to nobody."""
+        want = (PROGRAMS / "held.txt").read_text()
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
+            elf = pathlib.Path(t) / "held.elf"
+            build_program("held", elf)
+            for how in ([], ["--card-each"], ["--card"]):
+                r = subprocess.run([str(CARD_RUN), str(elf), *how], capture_output=True, timeout=120)
+                if r.returncode == 3:
+                    self.skipTest(r.stderr.decode().strip())
+                self.assertEqual((r.returncode, r.stdout.decode()), (0, want), (how, r.stderr.decode()))
+
+    @unittest.skipUnless(GCC, "needs powerpc64-linux-gnu-gcc")
+    def test_a_card_that_fails(self):
+        """The processor goes on: the pictures after the failure are its own, to the byte."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
+            t = pathlib.Path(t)
+            elf = t / "triangles.elf"
+            build_program("triangles", elf)
+            pictures = {}
+            for name, how in (("processor", []), ("first", ["--card-fails", "1", "--card"]), ("third", ["--card-fails", "3", "--card"]), ("each", ["--card-fails", "2", "--card-each"])):
+                (t / name).mkdir()
+                r = subprocess.run([str(CARD_RUN), str(elf), "--pictures", str(t / name), *how], capture_output=True, timeout=300)
+                if r.returncode == 3:
+                    self.skipTest(r.stderr.decode().strip())
+                self.assertEqual(r.returncode, 0, r.stderr.decode())
+                self.assertEqual(r.stderr.decode().count("the card is given up"), 1 if how else 0, r.stderr.decode())
+                pictures[name] = [(t / name / f"{n}.ppm").read_bytes() for n in range(5)]
+            for name in ("first", "third", "each"):
+                self.assertTrue(pictures[name][4] == pictures["processor"][4], name)
+
+    def run_card(self, how, folder):
+        elf = os.environ.get("RECOMP_PS3_TRIANGLES")
+        if not elf:
+            elf = pathlib.Path(folder) / "triangles.elf"
+            build_program("triangles", elf)
+        # (Mesa's Vulkan for the processor takes short cuts with textures, up to 12 of 255 off; told not to, it is as exact as a card)
+        env = {**os.environ, "GALLIVM_PERF": "no_quad_lod,no_aos_sampling"}
+        r = subprocess.run([str(CARD_RUN), str(elf), "--pictures", str(folder), how], capture_output=True, timeout=300, env=env)
+        said = r.stderr.decode()
+        if r.returncode == 3 and "card: " in said:
+            self.skipTest(said.strip())
+        self.assertEqual(r.returncode, 0, said)
+        # (depth on a slope: corners are rounded to 1/256 of a pixel, each side in its own way. A step of 16 bits is allowed.
+        # And half of 63 is 31 or 32 of the green in 5, 6 and 5 bits, two pixels of it)
+        may = {"in the middle": 0x10000, "16 bits": 0x200020} if how != "--card-check" else {}
+        got, want = r.stdout.decode().splitlines(), (PROGRAMS / "triangles.txt").read_text().splitlines()
+        self.assertEqual([line.rsplit(" ", 1)[0] for line in got], [line.rsplit(" ", 1)[0] for line in want])
+        for a, b in zip(got, want):
+            self.assertLessEqual(abs(int(a.rsplit(" ", 1)[1], 16) - int(b.rsplit(" ", 1)[1], 16)), may.get(a.rsplit(" ", 1)[0], 0), said)
+        m = re.search(r"card-check all: (\d+) drawings, (\d+) of them by the processor only; (\d+) pixels, (\d+) off by one, (\d+) by more, (\d+) depths too far off", said)
+        self.assertTrue(m, said)
+        return [int(n) for n in m.groups()], said
+
+    def test_pictures(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
+            (drawings, by_processor, *_), said = self.run_card("--card", t)
+            self.assertEqual((drawings, by_processor), (77, 1), said)  # (the one: loops in each other, 16 million turns a pixel)
+            check_triangles(self, [(pathlib.Path(t) / f"{n}.ppm").read_bytes() for n in range(5)], 1)  # (a half of 255 is 127 on one card, 128 on another)
+
+    def test_pictures_stay_on_the_card(self):
+        """--card leaves targets on the card until somebody looks at them, --card-each brings them back after every drawing: the same pictures."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as a, tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as b:
+            kept, each = self.run_card("--card", a), self.run_card("--card-each", b)
+            self.assertEqual(kept[0], each[0])
+            for n in range(5):
+                self.assertTrue((pathlib.Path(a) / f"{n}.ppm").read_bytes() == (pathlib.Path(b) / f"{n}.ppm").read_bytes(), f"picture {n}")
+
+    def test_each_drawing(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
+            (drawings, _, pixels, one, more, depth), said = self.run_card("--card-check", t)
+            self.assertEqual(drawings, 77)
+            self.assertGreater(pixels, 5_000_000)
+            # where a program decides ("if", "discard") a pixel on the line may go either way: that is all of the 35 seen
+            self.assertLess(one, 60000, said)  # (NVIDIA's 33,763: halves again)
+            self.assertLess(more, 100, said)
+            self.assertEqual(depth, 0, said)
 
 
 if __name__ == "__main__":

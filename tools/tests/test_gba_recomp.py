@@ -10,6 +10,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 TOOLS = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 sys.path.insert(0, TOOLS)
@@ -37,6 +38,77 @@ def code_of(rom, places):
 def read(rom, address, size):
     at = address - ROM
     return int.from_bytes(rom[at:at + size], 'little') if 0 <= at <= len(rom) - size else None
+
+
+class LargeCartridgeTest(unittest.TestCase):
+    """find_code reads every place as code only near code (a large cartridge is mostly pictures and sound)"""
+    PUSH_POP = thumb(0xB510, 0x2001, 0xBC10, 0xBC02, 0x4708)     # push {r4, lr}; movs r0, #1; pop {r4}; pop {r1}; bx r1
+
+    def rom(self):
+        rom = bytearray(0x200000)
+        rom[0:12] = arm(0xEB00003E, 0xEAFFFFFE, 0)               # bl 0x100; b .
+        rom[0x100:0x108] = arm(0xE3A00001, 0xE12FFF1E)           # mov r0, #1; bx lr
+        return rom
+
+    def found(self, rom):
+        code = gba_recomp.find_code(bytes(rom))
+        return {a - ROM for a in code.insns[False]}, {a - ROM for a in code.insns[True]}
+
+    def test_a_function_only_a_table_names(self):
+        rom = self.rom()
+        rom[0x150000:0x15000A] = self.PUSH_POP
+        rom[0x160000:0x160008] = arm(0xE92D4010, 0xE8BD8010)     # stmdb sp!, {r4, lr}; ldmia sp!, {r4, pc}
+        rom[0x1F0000:0x1F0008] = struct.pack('<II', ROM + 0x150001, ROM + 0x160000)
+        a, t = self.found(rom)
+        self.assertLessEqual({0, 0x100, 0x104, 0x160000, 0x160004}, a)
+        self.assertLessEqual(set(range(0x150000, 0x15000A, 2)), t)
+
+    def test_neighbours_of_such_a_function_and_nothing_far_away(self):
+        rom = self.rom()
+        rom[0x150000:0x15000A] = rom[0x15000C:0x150016] = self.PUSH_POP      # (nobody names the second)
+        rom[0x1F0000:0x1F0004] = struct.pack('<I', ROM + 0x150001)
+        rom[0x1A0000:0x1A000A] = self.PUSH_POP                               # (nor this one, among the pictures)
+        _, t = self.found(rom)
+        self.assertIn(0x15000C, t)
+        self.assertNotIn(0x1A0000, t)
+
+    def test_words_that_are_no_functions(self):
+        rom = self.rom()
+        # into the middle of nothing, behind the end, before the start, odd but no PUSH, a PUSH without LR
+        rom[0x1B0000:0x1B0002] = thumb(0xB410)
+        rom[0x1F0000:0x1F0018] = struct.pack('<6I', ROM + 0x180001, ROM + 0x200001, ROM - 3, ROM + 0x1FFFFF, ROM + 0x1B0001, ROM + 0x1FFFFC)
+        self.assertEqual(gba_recomp._pointed_to(bytes(rom)), set())
+        a, t = self.found(rom)
+        self.assertEqual((a, t), ({0, 4, 0x100, 0x104}, set()))
+
+    def rounds(self, rom):
+        """How often the finder is asked, and what is found"""
+        asked, real = [], gba_recomp.flow.discover
+
+        def counted(image, *a, **k):
+            asked.append(sum(len(s.data) for s in image.segments))
+            return real(image, *a, **k)
+        with mock.patch.object(gba_recomp.flow, 'discover', counted):
+            return asked, self.found(rom)
+
+    def test_a_jump_into_megabytes_of_zeros(self):
+        rom = self.rom() + bytes(0x200000)
+        rom[0x100:0x104] = arm(0xEA000000 | (0x200000 - 0x108) // 4)        # b 0x200000 (a zero is an instruction, too)
+        asked, (a, _) = self.rounds(rom)
+        self.assertLessEqual({0, 4, 0x100}, a)
+        self.assertLess(len(asked), 4)
+        self.assertLessEqual(max(asked), 8 * gba_recomp.AROUND)
+        asked, _ = self.rounds(bytearray(0x400000))
+        self.assertLess(len(asked), 4)
+
+    def test_a_long_chain_of_far_calls_ends(self):
+        rom, step = self.rom() + bytes(0x200000), 0x18000
+        for at in range(0x100, 0x3E0000, step):
+            rom[at:at + 8] = arm(0xEB000000 | (step - 8) // 4, 0xE12FFF1E)      # bl to the next one; bx lr
+        with mock.patch.object(gba_recomp, 'MOST_ROUNDS', 4):
+            asked, (a, _) = self.rounds(rom)
+        self.assertLessEqual({0x100 + step * i for i in range(4)}, a)
+        self.assertLessEqual(len(asked), 8)
 
 
 class CodeTest(unittest.TestCase):

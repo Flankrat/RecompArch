@@ -203,7 +203,11 @@ class Finder:
         return sorted(set(targets)) or None
 
     # ---- all of them
-    def find(self, gaps=True):
+    def find(self, gaps=True, more=()):
+        """more: addresses where code ran that an earlier translation didn't have. What isn't a place for code is passed over."""
+        for a in more:
+            if a % 4 == 0 and self.p.is_code(a):
+                self.tocs.setdefault(a, self.usual_toc)
         starts = {a for a in self.tocs if self.p.is_code(a)}
         while True:
             self._explore_all(starts)
@@ -405,8 +409,8 @@ def write_function(f, start, starts, out):
     out.append("}")
 
 
-def translate(program, folder, per_file=500, gaps=True):
-    f = Finder(program).find(gaps)
+def translate(program, folder, per_file=500, gaps=True, more=()):
+    f = Finder(program).find(gaps, more)
     starts = set(f.functions)
     order = sorted(starts)
     folder.mkdir(parents=True, exist_ok=True)

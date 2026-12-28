@@ -16,6 +16,7 @@ MipsState* ps1_join_state(void);
 void ps1_join_written(uint32_t addr, uint32_t bytes); /* memory changed without the processor (DMA) */
 void ps1_join_flush(void); /* FlushCache: nobody goes on with instructions that memory no longer holds */
 void ps1_join_start(uint32_t pc);
+uint32_t ps1_join_pc(void); /* where the processor is, between two frames */
 
 /* Memory as a system call sees it, for one byte or for a word at a multiple of 4: main memory, or the scratchpad (some programs
  * keep their stack there, or read a sector into it). Anywhere else a call reads 0 and writes nothing. */

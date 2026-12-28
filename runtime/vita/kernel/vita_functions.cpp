@@ -85,6 +85,39 @@ std::string Format(K& k, const C& c, const std::string& format, int next)
 
 // ---- the program and its threads ----
 uint32_t ExitProcess(K& k, C& c) { k.ExitProcess((int)c.r[0]); return 0; }
+uint32_t NothingToDo(K&, C&) { return 0; }
+uint32_t CopyBytes(K& k, C& c)
+{
+    const void* from = k.memory.At(c.r[1], c.r[2]);
+    void* to = k.memory.At(c.r[0], c.r[2]);
+    if (c.r[2] && from && to) std::memmove(to, from, c.r[2]);
+    return c.r[0];
+}
+uint32_t FillBytes(K& k, C& c)
+{
+    if (void* const to = c.r[2] ? k.memory.At(c.r[0], c.r[2]) : nullptr) std::memset(to, (int)(c.r[1] & 0xFF), c.r[2]);
+    return c.r[0];
+}
+uint32_t CompareBytes(K& k, C& c)
+{
+    const void *a = k.memory.At(c.r[0], c.r[2]), *b = k.memory.At(c.r[1], c.r[2]);
+    return c.r[2] && a && b ? (uint32_t)std::memcmp(a, b, c.r[2]) : 0;
+}
+// Numbers by chance (splitmix64, Sebastiano Vigna, public domain): the same in every run unless the host puts another beginning into System::random
+uint32_t RandomNumber(K& k, C& c)
+{
+    const uint32_t size = c.r[1];
+    uint8_t* const to = (uint8_t*)k.memory.At(c.r[0], size);
+    if (size > 64) return kErrorInvalidArgument;            // (gxm.h's neighbour rng.h: at most 64 bytes)
+    if (!to) return kErrorIllegalAddress;
+    for (uint32_t i = 0; i < size; i += 8)
+    {
+        uint64_t z = k.Sys().random += 0x9E3779B97F4A7C15ull;
+        z = (z ^ z >> 30) * 0xBF58476D1CE4E5B9ull, z = (z ^ z >> 27) * 0x94D049BB133111EBull, z ^= z >> 31;
+        std::memcpy(to + i, &z, std::min(size - i, 8u));
+    }
+    return 0;
+}
 uint32_t ClibPrintf(K& k, C& c)
 {
     const std::string text = Format(k, c, k.memory.Text(c.r[0]), 1);
@@ -119,6 +152,21 @@ uint32_t ChangePriority(K& k, C& c)
     return t ? k.SetPriority(*t, (int)c.r[1]) : kErrorUnknownThread;
 }
 uint32_t CurrentPriority(K& k, C&) { return (uint32_t)k.Current().priority; }
+// Which cores a thread may run on, a bit for each from bit 16 on (0: any)
+uint32_t ChangeCores(K& k, C& c)
+{
+    Thread* const t = k.FindThread((int)c.r[0]);
+    if (!t) return kErrorUnknownThread;
+    if (c.r[1] & ~0x70000u) return kErrorInvalidArgument;
+    const uint32_t before = t->cores << 16;
+    k.SetCores(*t, c.r[1] ? c.r[1] >> 16 : 7);
+    return before;
+}
+uint32_t CoresOf(K& k, C& c)
+{
+    const Thread* const t = k.FindThread((int)c.r[0]);
+    return t ? t->cores << 16 : (uint32_t)kErrorUnknownThread;
+}
 uint32_t ThreadInfo(K& k, C& c)
 {
     const Thread* t = k.FindThread((int)c.r[0]);
@@ -308,7 +356,21 @@ uint32_t SetFrameBuffer(K& k, C& c)
     return 0;
 }
 
+uint32_t GetFrameBuffer(K& k, C& c)
+{
+    const auto& p = k.Sys().picture;
+    const uint32_t v[5] = {p.base, p.pitch, p.format, p.width, p.height};
+    void* const to = k.memory.At(c.r[0], 24);
+    if (!to) return kErrorIllegalAddress;
+    std::memcpy((uint8_t*)to + 4, v, sizeof v);
+    return 0;
+}
+
 constexpr VitaNamed kFunctions[] = {
+    {"sceClibMemcpy", CopyBytes}, {"sceClibMemmove", CopyBytes}, {"sceClibMemset", FillBytes}, {"sceClibMemcmp", CompareBytes},
+    {"sceKernelGetRandomNumber", RandomNumber}, {"sceDisplayGetFrameBuf", GetFrameBuffer}, {"_sceDisplayGetFrameBuf", GetFrameBuffer},
+    {"sceKernelChangeThreadCpuAffinityMask", ChangeCores}, {"sceKernelGetThreadCpuAffinityMask", CoresOf},
+    {"sceKernelPowerTick", NothingToDo}, {"sceKernelPowerLock", NothingToDo}, {"sceKernelPowerUnlock", NothingToDo},
     {"sceKernelExitProcess", ExitProcess}, {"sceClibPrintf", ClibPrintf}, {"sceClibStrnlen", ClibStrnlen},
     {"sceKernelCreateThread", CreateThread}, {"sceKernelStartThread", StartThread}, {"sceKernelExitThread", ExitThread},
     {"sceKernelExitDeleteThread", ExitDeleteThread}, {"sceKernelDeleteThread", DeleteThread}, {"sceKernelWaitThreadEnd", WaitThreadEnd},
@@ -329,7 +391,7 @@ constexpr VitaNamed kFunctions[] = {
 
 VitaKernel::Function VitaKernel::FindFunction(const char* name)
 {
-    for (const std::span<const VitaNamed> list : {std::span<const VitaNamed>(kFunctions), VitaFiles(), VitaDevices(), VitaSync(), VitaClock(), VitaGxm(), VitaGxmDrawing()})
+    for (const std::span<const VitaNamed> list : {std::span<const VitaNamed>(kFunctions), VitaFiles(), VitaDevices(), VitaSync(), VitaClock(), VitaMore(), VitaGxm(), VitaGxmDrawing()})
         for (const VitaNamed& f : list)
             if (f.name == name) return f.function;
     // ...CB: the same function, and the thread's callbacks may run while it waits (VitaKernel::SystemFunction sees to that)

@@ -14,9 +14,16 @@
 #include <windows.h>
 #endif
 
+#include "input/xinput_xbox.h"
 #include "kernel/kernel.h"
 #include "kernel/nv2a_backend.h"
 #include "kernel/xbox_memory_layout.h"
+
+#ifndef _WIN32
+/* The pads, which the program brings there (toolkit patch 0012): none here */
+DWORD XInputGetState(DWORD i, XINPUT_STATE *s) { (void)i; (void)s; return ERROR_DEVICE_NOT_CONNECTED; }
+DWORD XInputSetState(DWORD i, XINPUT_VIBRATION *v) { (void)i; (void)v; return ERROR_DEVICE_NOT_CONNECTED; }
+#endif
 
 /* What a game's recompiled code provides (xboxrecomp.h): none here, so nothing is found */
 typedef void (*recomp_func_t)(void);

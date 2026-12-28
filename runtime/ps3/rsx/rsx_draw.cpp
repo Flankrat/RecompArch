@@ -66,6 +66,7 @@ uint64_t s_work = 0; // what is left for this drawing
 struct Level
 {
     uint32_t at, width, height, pitch;
+    uint64_t length; // in memory
 };
 struct TextureUnit
 {
@@ -130,14 +131,15 @@ void OpenTexture(uint32_t n)
         Level& l = t.level[t.levels];
         const uint32_t columns = blocks ? (width + 3) / 4 : width, lines = blocks ? (height + 3) / 4 : height;
         const uint32_t size = blocks ? t.format == kDxt1 ? 8 : 16 : bytes;
-        l = { 0, width, height, t.swizzled ? columns * size : pitch };
-        const uint64_t length = uint64_t(l.pitch) * (lines - 1) + columns * size;
-        l.at = Address(place, offset, length);
+        l = { 0, width, height, t.swizzled ? columns * size : pitch, 0 };
+        l.length = uint64_t(l.pitch) * (lines - 1) + columns * size;
+        l.at = Address(place, offset, l.length);
         if (!l.at)
         {
             if (t.levels == 0) return Missing("a texture in memory that isn't open");
             break;
         }
+        if (g_keep) g_keep->look(l.at, l.length);
         offset += l.pitch * lines;
         if (width == 1 && height == 1)
         {
@@ -746,6 +748,124 @@ void SplitInline(const Array (&arrays)[16])
     }
 }
 
+// ---------------------------------------------------------------- the same for the graphics card
+// Between the console's memory and the lists; only where may be drawn. Back go only the pixels that aren't as they were
+// ("before"): targets may lie in each other's memory, and one's old pixels must not cover another's new ones.
+void Pictures(CardDrawing& c, const CardDrawing* before)
+{
+    const auto line = [&](std::vector<uint32_t>& list, const std::vector<uint32_t>* old, uint32_t at, uint32_t pitch, uint32_t bytes) {
+        if (!old) list.assign(size_t(c.width) * c.height, 0);
+        for (uint32_t y = d.area.top; y < d.area.bottom; y++)
+            for (uint32_t x = d.area.left; x < d.area.right; x++)
+            {
+                const uint32_t p = PlaceOf(at, pitch, x, y, bytes);
+                const size_t k = size_t(y) * c.width + x;
+                uint32_t& v = list[k];
+                if (!old) v = bytes == 2 ? lv2::Read<uint16_t>(p) : lv2::Read<uint32_t>(p);
+                else if (v == (*old)[k]) continue;
+                else if (bytes == 2) lv2::Write<uint16_t>(p, uint16_t(v));
+                else lv2::Write<uint32_t>(p, v);
+            }
+    };
+    for (int t = 0; t < d.colours; t++) line(c.colour[t].pixels, before ? &before->colour[t].pixels : nullptr, d.colour[t].at, d.colour[t].pitch, c.small ? 2 : 4);
+    if (d.depth_at) line(c.depth, before ? &before->depth : nullptr, d.depth_at, d.depth_pitch, d.deep ? 4 : 2);
+}
+// A name for a texture's pixels: how they lie there, and a number worked out from the bytes, which is kept until something may have changed
+uint64_t NumberOf(uint32_t at, uint64_t length)
+{
+    static std::unordered_map<uint64_t, uint64_t> known;
+    static uint64_t changes = 0;
+    if (changes != g_memory_changes || known.size() > 4096) known.clear(), changes = g_memory_changes;
+    const auto [place, fresh] = known.try_emplace(uint64_t(at) << 32 | uint32_t(length), 0);
+    if (!fresh) return place->second;
+    // (four lanes of FNV-1a's kind, eight bytes at a time)
+    uint64_t lane[4] = { 0xCBF29CE484222325, 0x9E3779B97F4A7C15, 0xC2B2AE3D27D4EB4F, 0x165667B19E3779F9 };
+    const uint8_t* p = lv2::g_memory + at;
+    const auto mix = [](uint64_t a, uint64_t b) { return std::rotl((a ^ b) * 0x9FB21C651E98DF25, 29); };
+    uint64_t left = length;
+    for (; left >= 32; left -= 32, p += 32)
+    {
+        uint64_t v[4];
+        std::memcpy(v, p, 32);
+        for (int k = 0; k < 4; k++) lane[k] = mix(lane[k], v[k]);
+    }
+    for (; left; left--, p++) lane[left & 3] = mix(lane[left & 3], *p);
+    uint64_t all = length;
+    for (uint64_t l : lane) all = mix(all, l), all ^= all >> 32;
+    return place->second = all;
+}
+bool Usable(uint32_t at, uint64_t size) { return at >= kLocal && at - kLocal < kLocalSize ? size <= kLocalSize - (at - kLocal) : at && lv2::Memory_Usable(at, size); }
+// Targets as they stay on the card: whole, not only where may be drawn. False: these can't
+bool Places(CardDrawing& c)
+{
+    if (d.swizzled) return false;
+    const uint32_t wide = Reg(0, 0x200), high = Reg(0, 0x204); // from, how many
+    c.width = std::min((wide & 0xFFFF) + (wide >> 16), 4096u), c.height = std::min((high & 0xFFFF) + (high >> 16), 4096u);
+    if (d.area.right > c.width || d.area.bottom > c.height) return false;
+    const auto fits = [&](const CardPlace& p, uint32_t bytes) { return p.pitch >= c.width * bytes && Usable(p.at, uint64_t(p.pitch) * (c.height - 1) + uint64_t(c.width) * bytes); };
+    for (int t = 0; t < d.colours; t++)
+        if (c.colour[t].place = { d.colour[t].at, d.colour[t].pitch }; !fits(c.colour[t].place, d.colour_format == 3 ? 2 : 4)) return false;
+    c.has_depth = d.depth_at != 0, c.depth_place = { d.depth_at, d.depth_pitch };
+    return !c.has_depth || fits(c.depth_place, d.deep ? 4 : 2);
+}
+enum Kind { kWithPictures, kNamed, kNamedWithPixels }; // everything; only the targets' places and the textures' names, pixels where the card doesn't know a name; or always
+void Gather(CardDrawing& c, Kind kind) // all but the corners
+{
+    c.vertex = &s_vertex, c.pixel = &d.program;
+    if (kind == kWithPictures) c.width = d.area.right, c.height = d.area.bottom;
+    c.area = d.area;
+    c.small = d.colour_format == 3, c.solid = d.colour_format == 5, c.colours = d.colours;
+    for (int t = 0; t < d.colours; t++) c.colour[t].index = d.colour[t].index, c.colour[t].mask = d.colour[t].mask, c.colour[t].blend = d.colour[t].blend;
+    if (kind == kWithPictures) Pictures(c, nullptr);
+    c.deep = d.deep, c.depth_test = d.depth_test, c.depth_write = d.depth_write, c.stencil = d.stencil, c.depth_order = R(kDepthOrder) & 7;
+    for (int k = 0; k < 2; k++)
+    {
+        const uint32_t side = k && R(kStencilBack) & 1 ? kStencilBack : kStencilFront;
+        c.side[k] = { R(side + 4) & 255, R(side + 8) & 7, R(side + 12) & 255, R(side + 16) & 255, R(side + 20), R(side + 24), R(side + 28) };
+    }
+    for (uint32_t k = 0; k < 3; k++) c.stretch[k] = F(kStretch + 4 * k), c.move[k] = F(kMove + 4 * k);
+    c.near_ = std::min(d.near_, d.far_), c.far_ = std::max(d.near_, d.far_);
+    c.clamp_depth = R(kDepthControl) >> 4 & 1, c.two_sides = R(kTwoSides) & 1, c.flat = R(kFlat) == 0x1D00, c.front_clockwise = R(kFrontIs) == 0x900;
+    if (R(kCull) & 1) c.cull_front = R(kCullWhich) == 0x408 || R(kCullWhich) == 0x404, c.cull_back = R(kCullWhich) == 0x408 || R(kCullWhich) == 0x405;
+    c.planes = R(kCutPlanes);
+    c.push = R(kPushFill) & 1, c.push_slope = F(kPushSlope), c.push_steps = F(kPushSteps);
+    c.blend_from = R(kBlendFrom), c.blend_to = R(kBlendTo), c.blend_how = R(kBlendHow), c.blend_colour = Colour(R(kBlendColour));
+    c.alpha_test = R(kAlphaTest) & 1, c.alpha_order = R(kAlphaOrder) & 7, c.alpha_limit = R(kAlphaLimit) & 255;
+    c.half_result = d.half_result, c.own_depth = d.own_depth;
+    for (uint32_t n = 0; n < 16; n++)
+    {
+        const TextureUnit& t = s_textures[n];
+        if (!(d.program.units >> n & 1) || !t.there) continue;
+        CardTexture& to = c.texture[n];
+        to.there = true, to.in_pixels = t.in_pixels, to.remap = t.remap, to.smaller = t.smaller, to.larger = t.larger;
+        to.wrap[0] = t.wrap[0], to.wrap[1] = t.wrap[1], to.least = t.least, to.most = t.most, to.bias = t.bias, to.border = t.border;
+        const uint32_t levels = t.smaller < 3 || t.smaller > 6 ? 1 : t.levels;
+        to.levels.clear(), to.name.clear();
+        if (kind != kWithPictures)
+        {
+            const auto key = [&](uint64_t v) { to.name.append(reinterpret_cast<const char*>(&v), sizeof v); };
+            key(t.format | uint64_t(t.swizzled) << 8 | uint64_t(levels) << 16);
+            for (uint32_t k = 0; k < levels; k++) key(uint64_t(t.level[k].width) << 32 | t.level[k].height), key(t.level[k].pitch), key(NumberOf(t.level[k].at, t.level[k].length));
+        }
+        const bool known = kind == kNamed && g_keep->known(to.name);
+        for (uint32_t k = 0; k < levels; k++)
+        {
+            const Level& l = t.level[k];
+            CardTexture::Level& picture = to.levels.emplace_back(CardTexture::Level{ l.width, l.height, {} });
+            if (known) continue;
+            picture.pixels.reserve(size_t(l.width) * l.height);
+            for (uint32_t y = 0; y < l.height; y++)
+                for (uint32_t x = 0; x < l.width; x++)
+                {
+                    const Four v = Pixel(t, l, x, y);
+                    uint32_t packed = 0;
+                    for (size_t j = 0; j < 4; j++) packed |= uint32_t(std::floor(Limited(v[j]) * 255 + 0.5f)) << 8 * j;
+                    picture.pixels.push_back(packed);
+                }
+        }
+    }
+}
+
 void Draw()
 {
     s_work = g_most_work;
@@ -786,48 +906,116 @@ void Draw()
         for (uint32_t k = 0; k < s_given.size(); k++) s_indices[k] = k;
     }
 
+    // Goes through the list: "corner" turns a corner's number into the place of what is known about it, "triangle" gets three of those
+    bool fine = true;
+    const auto walk = [&](const auto& corner, const auto& triangle) {
+        std::vector<uint32_t> piece;
+        for (size_t k = 0; k < s_indices.size() && fine && !d.stopped;)
+        {
+            piece.clear();
+            for (; k < s_indices.size() && fine; k++)
+            {
+                if (s_indices[k] == kCut)
+                {
+                    k++;
+                    break;
+                }
+                piece.push_back(corner(uint32_t(s_indices[k])));
+            }
+            if (!fine) break;
+            const size_t n = piece.size();
+            const auto& i = piece;
+            switch (s_kind)
+            {
+            case 5: for (size_t j = 0; j + 2 < n; j += 3) triangle(i[j], i[j + 1], i[j + 2]); break;
+            case 6: for (size_t j = 0; j + 2 < n; j++) j & 1 ? triangle(i[j + 1], i[j], i[j + 2]) : triangle(i[j], i[j + 1], i[j + 2]); break;
+            case 7: for (size_t j = 1; j + 1 < n; j++) triangle(i[0], i[j], i[j + 1]); break;
+            case 10: for (size_t j = 1; j + 1 < n; j++) triangle(i[j], i[j + 1], i[0]); break; // (the last one's colour counts where it is flat; a polygon's is its first: OpenGL)
+            case 8: for (size_t j = 0; j + 3 < n; j += 4) triangle(i[j], i[j + 1], i[j + 3]), triangle(i[j + 1], i[j + 2], i[j + 3]); break;
+            case 9: for (size_t j = 0; j + 3 < n; j += 2) triangle(i[j], i[j + 1], i[j + 3]), triangle(i[j + 2], i[j], i[j + 3]); break;
+            default: Missing("drawing lines and points"); break;
+            }
+        }
+    };
     // each corner is worked out once, however many triangles it belongs to
     std::unordered_map<uint32_t, uint32_t> known;
-    std::vector<Seen> seen;
-    bool fine = true;
-    const auto corner = [&](uint32_t index) -> uint32_t {
-        const auto [k, fresh] = known.try_emplace(index, uint32_t(seen.size()));
-        if (!fresh) return k->second;
-        if (seen.size() >= kMostDifferent) return Missing("a drawing with more than a million different corners"), fine = false, 0;
-        Corner c;
-        seen.emplace_back();
+    const auto read = [&](uint32_t index, Corner& c) {
+        if (known.size() > kMostDifferent) return Missing("a drawing with more than a million different corners"), fine = false;
         if (given) c = s_given[index];
-        else if (!ReadCorner(arrays, index, c)) return Missing("corners in memory that isn't open"), fine = false, k->second;
-        if (!Work(16) || !RunVertexProgram(s_vertex, c.in, seen.back().out)) fine = false;
-        return k->second;
+        else if (!ReadCorner(arrays, index, c)) return Missing("corners in memory that isn't open"), fine = false;
+        return true;
     };
-    const auto triangle = [&](uint32_t a, uint32_t b, uint32_t c) { Triangle(seen[a], seen[b], seen[c]); };
-    std::vector<uint32_t> piece;
-    for (size_t k = 0; k < s_indices.size() && fine && !d.stopped;)
+
+    static CardDrawing card, before; // (their lists keep their memory)
+    bool by_card = false;
+    if (g_card || g_keep)
     {
-        piece.clear();
-        for (; k < s_indices.size() && fine; k++)
+        card = {};
+        walk(
+            [&](uint32_t index) -> uint32_t {
+                const auto [k, fresh] = known.try_emplace(index, uint32_t(card.corners.size()));
+                if (!fresh) return k->second;
+                Corner c;
+                if (!read(index, c)) return 0;
+                std::copy(std::begin(c.in), std::end(c.in), card.corners.emplace_back().begin());
+                return k->second;
+            },
+            [&](uint32_t a, uint32_t b, uint32_t c) { card.triangles.insert(card.triangles.end(), { a, b, c }); });
+        if (fine && card.triangles.empty()) return;
+        if (fine && g_keep && Places(card))
         {
-            if (s_indices[k] == kCut)
+            Gather(card, kNamed);
+            if (g_keep->draw(card)) return;
+            if (card.again) // (the card has thrown textures away, some of this drawing's among them)
             {
-                k++;
-                break;
+                Gather(card, kNamedWithPixels);
+                if (g_keep->draw(card)) return;
             }
-            piece.push_back(corner(uint32_t(s_indices[k])));
         }
-        if (!fine) break;
-        const size_t n = piece.size();
-        const auto& i = piece;
-        switch (s_kind)
+        if (g_keep)
         {
-        case 5: for (size_t j = 0; j + 2 < n; j += 3) triangle(i[j], i[j + 1], i[j + 2]); break;
-        case 6: for (size_t j = 0; j + 2 < n; j++) j & 1 ? triangle(i[j + 1], i[j], i[j + 2]) : triangle(i[j], i[j + 1], i[j + 2]); break;
-        case 7: for (size_t j = 1; j + 1 < n; j++) triangle(i[0], i[j], i[j + 1]); break;
-        case 10: for (size_t j = 1; j + 1 < n; j++) triangle(i[j], i[j + 1], i[0]); break; // (the last one's colour counts where it is flat; a polygon's is its first: OpenGL)
-        case 8: for (size_t j = 0; j + 3 < n; j += 4) triangle(i[j], i[j + 1], i[j + 3]), triangle(i[j + 1], i[j + 2], i[j + 3]); break;
-        case 9: for (size_t j = 0; j + 3 < n; j += 2) triangle(i[j], i[j + 1], i[j + 3]), triangle(i[j + 2], i[j], i[j + 3]); break;
-        default: Missing("drawing lines and points"); break;
+            const auto take = [&](uint32_t at, uint32_t pitch, uint32_t bytes) {
+                g_keep->take(at, d.swizzled ? uint64_t(bytes) << (d.log_width + d.log_height) : uint64_t(pitch) * (d.area.bottom - 1) + uint64_t(d.area.right) * bytes);
+            };
+            for (int t = 0; t < d.colours; t++) take(d.colour[t].at, d.colour[t].pitch, d.colour_format == 3 ? 2 : 4);
+            if (d.depth_at) take(d.depth_at, d.depth_pitch, d.deep ? 4 : 2);
+            g_memory_changes++;
         }
+        if (fine && g_card)
+        {
+            Gather(card, kWithPictures);
+            for (int t = 0; t < card.colours; t++) before.colour[t].pixels = card.colour[t].pixels;
+            before.depth = card.depth, before.width = card.width, before.height = card.height, before.small = card.small;
+            by_card = g_card(card);
+        }
+        if (by_card)
+        {
+            Pictures(card, &before);
+            if (!g_card_check) return;
+            // for the test: what is in memory now is the card's answer. Then everything back, and the same on the processor
+            Pictures(card, nullptr);
+            Pictures(before, &card);
+        }
+        fine = true, known.clear();
+    }
+
+    std::vector<Seen> seen;
+    walk(
+        [&](uint32_t index) -> uint32_t {
+            const auto [k, fresh] = known.try_emplace(index, uint32_t(seen.size()));
+            if (!fresh) return k->second;
+            Corner c;
+            seen.emplace_back();
+            if (read(index, c) && (!Work(16) || !RunVertexProgram(s_vertex, c.in, seen.back().out))) fine = false;
+            return k->second;
+        },
+        [&](uint32_t a, uint32_t b, uint32_t c) { Triangle(seen[a], seen[b], seen[c]); });
+    if (by_card && !d.stopped)
+    {
+        static CardDrawing processor;
+        processor = {};
+        Gather(processor, kWithPictures);
+        g_card_check(card, processor);
     }
 }
 void Add(uint64_t index)
@@ -852,6 +1040,11 @@ void Input(uint32_t n, const Four& v)
     s_given.push_back(c);
 }
 } // namespace
+
+bool (*g_card)(CardDrawing&) = nullptr;
+const CardKeep* g_keep = nullptr;
+uint64_t g_memory_changes = 0;
+void (*g_card_check)(const CardDrawing&, const CardDrawing&) = nullptr;
 
 bool Work(uint64_t amount)
 {

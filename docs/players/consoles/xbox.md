@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Works on** | Windows. Not on Linux or Android yet |
+| **Works on** | Windows and Linux. Not on Android yet |
 | **Your game as** | An ISO, or the folder of an extracted disc (choose its `default.xbe`) |
 | **Key or system file** | None |
 | **Building** | A few minutes, once |
@@ -19,6 +19,8 @@ buttons. To change buttons, use **Options > Controllers...**, under **Xbox Contr
 
 **Good to know**
 
+* On Linux, building needs [a few packages from your
+  system](../linux-and-android.md#linux-and-the-steam-deck).
 * **Texture filtering** under **Picture** makes surfaces smoother. The higher choices are slower.
 * **Widescreen (16:9) console** tells the game that you have a wide screen. Games that don't know about
   widescreen ignore it.

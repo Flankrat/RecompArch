@@ -36,8 +36,9 @@ jobs:
           - os: ubuntu-22.04
             preset: linux-clang
     runs-on: ${{ matrix.os }}
-    # a stuck step fails the run instead of holding the runner for GitHub's 6-hour limit
-    timeout-minutes: 120
+    # a stuck step fails the run instead of holding the runner for GitHub's 6-hour limit (Windows with every console built anew
+    # took a little over two hours)
+    timeout-minutes: 200
     defaults:
       run:
         shell: bash
@@ -74,6 +75,8 @@ jobs:
           # tools/tests/test_ps3_translate.py: a PowerPC compiler for its own small programs, and QEMU to
           # say what they should print (separate programs, for this test only)
           sudo apt-get install -y gcc-powerpc64-linux-gnu qemu-user
+          # recomparch_film_test: the system's FFmpeg decodes films (runtime/platform/linux/film_codec.cpp)
+          sudo apt-get install -y ffmpeg
 
       # The compiler: the LLVM release pinned in tools/fetch_toolchain.py, the same one that
       # builds the program on developers' PCs and in releases, and players' game code. Its
@@ -163,6 +166,23 @@ jobs:
       - name: PlayStation core (fetch)
         run: python tools/ps1/fetch_core.py
 
+      # The PSP's source (tools/psp/fetch_ppsspp.py): PPSSPP at a pinned commit without the parts that are left out. The
+      # folder's name holds the commit and a hash of the list.
+      - name: PSP source (key)
+        id: psp
+        run: |
+          dir=$(python tools/psp/fetch_ppsspp.py --print-dir | tr '\\' '/')
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+          echo "key=psp-src-$RUNNER_OS-$(basename "$dir")" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v4
+        with:
+          path: ${{ steps.psp.outputs.dir }}
+          key: ${{ steps.psp.outputs.key }}
+
+      - name: PSP source (fetch)
+        run: python tools/psp/fetch_ppsspp.py
+
       # Visual Studio's headers, libraries and Windows SDK for clang-cl (the compiler itself
       # is the pinned LLVM's)
       - name: Visual Studio developer environment (Windows)
@@ -235,9 +255,19 @@ jobs:
           out/recomparch_key_test
           out/recomparch_key_test_off   # as RECOMP_PLAYER_KEYS=OFF builds it
           out/recomparch_psp_key_test   # PSP: made-up values, a full encrypt/decrypt round trip
+          out/recomparch_ps3_key_test   # PS3: made-up values and licences, programs, downloads and disc sectors
+          out/recomparch_ps3_key_test_off   # PS3 as RECOMP_PLAYER_KEYS=OFF builds it
+          out/recomparch_vita_key_test      # Vita: made-up values, licences and programs, both directions
+          out/recomparch_vita_key_test_off  # as RECOMP_PLAYER_KEYS=OFF builds it
+          out/recomparch_n3ds_key_test       # 3DS: made-up values, every crypto method, seeds, packages, damaged files
+          out/recomparch_n3ds_key_test_off   # as RECOMP_PLAYER_KEYS=OFF builds it
+          out/recomparch_wiiu_key_test       # Wii U: made-up titles, disc images and values, both directions
+          out/recomparch_wiiu_key_test_off   # as RECOMP_PLAYER_KEYS=OFF builds it
 
       - name: recomparch_gecko_test
         run: out/recomparch_gecko_test
+      - name: recomparch_library_console_test
+        run: out/recomparch_library_console_test
       - name: recomparch_saturn_test
         run: out/recomparch_saturn_test
       - name: recomparch_saturn_machine_test
@@ -252,6 +282,9 @@ jobs:
       - name: recomparch_wiimote_test
         run: out/recomparch_wiimote_test
 
+      - name: recomparch_save_file_test
+        run: out/recomparch_save_file_test
+
       - name: recomparch_gci_test
         run: out/recomparch_gci_test
 
@@ -264,6 +297,9 @@ jobs:
       - name: recomparch_ios_test
         run: out/recomparch_ios_test
 
+      - name: recomparch_figures_test
+        run: out/recomparch_figures_test
+
       - name: recomparch_kernel_test
         run: out/recomparch_kernel_test
 
@@ -275,6 +311,15 @@ jobs:
 
       - name: recomparch_n3ds_test
         run: out/recomparch_n3ds_test
+
+      # (built with the 3DS's library, cmake/n3ds.cmake: where Azahar's copy couldn't be fetched there is neither)
+      - name: recomparch_n3ds_saves_test
+        run: |
+          if ls out/*recomparch_n3ds.dll out/*recomparch_n3ds.so > /dev/null 2>&1 || [ -e out/recomparch_n3ds_saves_test ]; then
+            out/recomparch_n3ds_saves_test
+          else
+            echo "::warning::the 3DS's library isn't in this build, so its saves weren't tested"
+          fi
 
       - name: recomparch_steam_test
         run: out/recomparch_steam_test
@@ -301,6 +346,9 @@ jobs:
       - name: recomparch_gamedll_test
         run: out/recomparch_gamedll_test
 
+      - name: recomparch_rom_build_test
+        run: out/recomparch_rom_build_test
+
       - name: recomparch_gb_test
         run: out/recomparch_gb_test --instructions 200000
 
@@ -316,11 +364,18 @@ jobs:
       - name: recomparch_retro_test
         run: out/recomparch_retro_test
 
+      - name: recomparch_save_rest_test
+        run: out/recomparch_save_rest_test
+
       - name: recomparch_rom_test
         run: out/recomparch_rom_test
+      - name: recomparch_locked_test
+        run: out/recomparch_locked_test
 
       - name: recomparch_v810_test
         run: out/recomparch_v810_test
+      - name: recomparch_vb_family_test
+        run: out/recomparch_vb_family_test
 
       - name: recomparch_m68k_test
         run: out/recomparch_m68k_test
@@ -355,15 +410,34 @@ jobs:
       - name: recomparch_nes_machine_test
         run: out/recomparch_nes_machine_test
 
+      - name: recomparch_gba_family_test
+        run: out/recomparch_gba_family_test
       - name: recomparch_nes_family_test
         run: out/recomparch_nes_family_test
+      - name: recomparch_snes_family_test
+        run: out/recomparch_snes_family_test
       - name: recomparch_v30mz_test
         run: out/recomparch_v30mz_test
       - name: recomparch_ws_machine_test
         run: out/recomparch_ws_machine_test
+      - name: recomparch_ws_family_test
+        run: out/recomparch_ws_family_test
+      - name: recomparch_pce_machine_test
+        run: out/recomparch_pce_machine_test
+      - name: recomparch_pce_family_test
+        run: out/recomparch_pce_family_test
+
+      # The PSP's console with our own programs: saves whole after stops and kills, code that changes itself
+      - name: PSP console test
+        run: |
+          cmake --build --preset ${{ matrix.preset }} --target recomparch_psp_parts
+          RECOMP_PSP_PARTS="$PWD/build/${{ matrix.preset }}/psp_parts" python -m unittest discover -s tools/tests -p test_psp_console.py -v
 
       - name: recomparch_family_test
         run: out/recomparch_family_test
+
+      - name: recomparch_hub_game_test
+        run: out/recomparch_hub_game_test
 
       - name: recomparch_gc_adapter_test
         run: out/recomparch_gc_adapter_test
@@ -376,9 +450,16 @@ jobs:
       - name: recomparch_save_backup_test
         run: out/recomparch_save_backup_test
 
+      - name: recomparch_save_guard_test
+        run: out/recomparch_save_guard_test
+
       # (Linux: Mesa's software driver, installed with the build tools)
       - name: recomparch_compositor_test
         run: out/recomparch_compositor_test
+      - name: recomparch_second_window_test
+        run: out/recomparch_second_window_test
+      - name: recomparch_film_test
+        run: out/recomparch_film_test
 
       - name: recomparch_ps2_test
         run: out/recomparch_ps2_test
@@ -391,6 +472,9 @@ jobs:
 
       - name: recomparch_minidump_test
         run: out/recomparch_minidump_test
+
+      - name: recomparch_crash_report_test
+        run: out/recomparch_crash_report_test
 
       # (nothing is sent anywhere: the report is caught in the test itself)
       - name: recomparch_report_test
@@ -446,8 +530,8 @@ jobs:
       # The Xbox cores' self-tests (built above with the pinned LLVM): the Xbox 360 core's
       # prints the ReXGlue SDK version and checks that RecompArch's driver modules (audio meter,
       # headless UI) build against it and offer their drivers; the original Xbox
-      # core's links xboxrecomp's libraries (on Linux its POSIX runtime with the kernel: batch
-      # 11; the games' libraries there are still to come)
+      # core's links xboxrecomp's libraries (on Linux its POSIX runtime with the kernel), and
+      # recomparch_xbox_order_check holds the order of a title's threads against a busy machine
       - name: recomparch_x360_check
         run: |
           out=$(build/${{ matrix.preset }}/cores/x360-build/recomparch_x360_check)
@@ -468,7 +552,9 @@ jobs:
         run: build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_texture_check
 
       - name: recomparch_xbox_check
-        run: build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_check
+        run: |
+          build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_check
+          build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_order_check
 
       # The original Xbox's graphics chip must never lose the "done" a game waits for (toolkit patch 0032)
       - name: recomparch_xbox_signal_check

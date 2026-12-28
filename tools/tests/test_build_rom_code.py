@@ -4,14 +4,19 @@ what a second build compiles, and the note of missing code. Needs clang and lld 
 
   python -m unittest discover -s tools/tests -v
 """
+import contextlib
 import ctypes
+import importlib.util
+import io
 import os
+import shutil
 import struct
 import subprocess
 import sys
 import tempfile
 import unittest
 import zlib
+from unittest import mock
 
 TOOLS = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 sys.path.insert(0, TOOLS)
@@ -56,6 +61,13 @@ def have_tools():
 
 
 class StampTest(unittest.TestCase):
+    def test_every_console_can_be_used(self):
+        # (on a player's PC a broken one stops only itself; here it must be seen)
+        self.assertEqual(build_rom_code.BROKEN, {})
+        with mock.patch.dict(build_rom_code.BROKEN, {'core_x': 'core_x.py: ImportError: no y'}):
+            for f in (build_rom_code.stamps_cpp, build_rom_code.kit_files):
+                self.assertRaisesRegex(RuntimeError, 'no y', f)
+
     def test_every_file_is_there_and_in_the_build_kit(self):
         root = os.path.join(TOOLS, '..')
         kit = stage_build_kit.kit_files()
@@ -68,6 +80,17 @@ class StampTest(unittest.TestCase):
         text = build_rom_code.stamps_cpp()
         for core in build_rom_code.CORES:
             self.assertIn(f'{{ "{core}", "{build_rom_code.stamp(core)}" }}', text)
+
+    def test_a_console_with_a_file_of_its_own(self):
+        with tempfile.TemporaryDirectory() as folder:
+            shutil.copy(os.path.join(TOOLS, 'library_console_test', 'core_madeup.py'), folder)
+            for name in ('core_x.py.bak', 'notes.py', 'core_.py'):
+                with open(os.path.join(folder, name), 'w') as f:
+                    f.write('raise SystemExit("not a console")')
+            found = build_rom_code.library_cores(folder)
+        self.assertEqual(list(found), ['core_madeup'])
+        self.assertEqual(found['core_madeup']['files'][0], 'tools/library_cores/core_madeup.py')
+        self.assertEqual(build_rom_code.library_cores(os.path.join(TOOLS, 'no such folder')), {})
 
 
 @unittest.skipUnless(have_tools(), 'no clang and lld here')
@@ -113,6 +136,25 @@ class BuildTest(unittest.TestCase):
         out, log = self.build(3)
         self.assertNotIn('compiling 0', log)
         self.assertGreater(self.functions(out)[3], count)
+
+    def test_a_header_missing_in_the_list_is_noticed(self):
+        # (the build kit holds only what the list names: a player's build would not find it)
+        files = build_rom_code.CORES['core_gb']['files']
+        short = tuple(f for f in files if f != 'runtime/retro/retro_abi.h')
+        self.assertNotEqual(short, files)
+        out = os.path.join(self.dir, 'short.dll')
+        with mock.patch.dict(build_rom_code.CORES['core_gb'], files=short), contextlib.redirect_stdout(io.StringIO()) as said, \
+                mock.patch.object(sys, 'argv', ['build_rom_code.py', '--core', 'core_gb', '--rom', self.rom, '--out', out]):
+            self.assertEqual(build_rom_code.main(), 1)
+        self.assertIn("CORES['core_gb'] lacks runtime/retro/retro_abi.h", said.getvalue())
+        self.assertFalse(os.path.exists(out))
+        # a player's build, from a kit that has the header through another console, goes on
+        import code_stamp
+        with mock.patch.dict(build_rom_code.CORES['core_gb'], files=short), contextlib.redirect_stdout(io.StringIO()) as said, \
+                mock.patch.object(code_stamp, 'kit_files', return_value={'runtime/retro/retro_abi.h'}), \
+                mock.patch.object(sys, 'argv', ['build_rom_code.py', '--core', 'core_gb', '--rom', self.rom, '--out', out]):
+            self.assertFalse(build_rom_code.main(), said.getvalue())
+        self.assertTrue(os.path.exists(out))
 
     def build_nes(self, rom, n):
         with open(self.rom, 'wb') as f:
@@ -163,7 +205,7 @@ class BuildTest(unittest.TestCase):
         lib.recomp_ps1_game.restype = ctypes.POINTER(Library)
         lib.recomp_ps1_game.argtypes = [ctypes.c_uint32]
         library = lib.recomp_ps1_game(1).contents
-        self.assertEqual((library.abi, library.count), (1, 1))
+        self.assertEqual((library.abi, library.count), (2, 1))
         piece = library.pieces[0].contents
         self.assertEqual((piece.name, piece.func_count), (b'main', 2))
         entries = {piece.entries[i][0] & 0x1FFFFFFF for i in range(piece.entry_count)}
@@ -202,6 +244,102 @@ class BuildTest(unittest.TestCase):
             self.assertNotIn('Traceback', r.stderr)
             with open(status, encoding='utf-8') as f:
                 self.assertRegex(f.read(), 'failed This .*PlayStation program')
+
+    def made_up(self, rom, n, **changes):
+        """build_rom_code's own main() with the made-up console's entry, changed"""
+        spec = importlib.util.spec_from_file_location('core_madeup', os.path.join(TOOLS, 'library_console_test', 'core_madeup.py'))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with open(self.rom, 'wb') as f:
+            f.write(rom)
+        out, status = os.path.join(self.dir, f'own{n}' + ('.dll' if os.name == 'nt' else '.so')), os.path.join(self.dir, 'status')
+        with mock.patch.dict(build_rom_code.CORES, {'core_madeup': {**module.CORE, **changes}}), \
+                mock.patch.object(sys, 'argv', ['x', '--core', 'core_madeup', '--rom', self.rom, '--out', out, '--status', status,
+                                                '--work', os.path.join(self.dir, 'own')]), contextlib.redirect_stdout(io.StringIO()) as said:
+            code = build_rom_code.main()
+            stamp = build_rom_code.stamp('core_madeup')
+        with open(status, encoding='utf-8') as f:
+            return code, out, f.read(), said.getvalue(), stamp
+
+    def test_a_console_whose_code_is_cxx(self):
+        class Game(ctypes.Structure):
+            _fields_ = [('abi', ctypes.c_uint32), ('seed', ctypes.c_uint32), ('step', ctypes.CFUNCTYPE(ctypes.c_uint32, ctypes.c_uint32))]
+        rom = b'MADE-UP\0' + struct.pack('<I', 77)
+        code, out, status, said, stamp = self.made_up(rom, 1)
+        self.assertEqual((code, status[:3]), (0, 'ok '), said)
+        get = ctypes.CDLL(out).recomp_madeup_game
+        get.restype = ctypes.POINTER(Game)
+        game = get().contents
+        self.assertEqual((game.abi, game.seed, game.step(3)), (1, 77, 3 * 1664525 + 77))
+        with open(out, 'rb') as f:
+            self.assertIn(stamp.encode(), f.read())
+        self.assertIn('compiling 0 of 2', self.made_up(rom, 2)[3])
+        code, _, status, _, _ = self.made_up(b'something else', 3)
+        self.assertEqual((code, status), (1, "failed This isn't a made-up game\n"))
+
+    def test_a_console_that_builds_by_itself(self):
+        jobs = []
+
+        def build(job):
+            jobs.append(job)
+            job.progress(2, 1, 1, 'Compiling')
+            with open(job.out, 'w') as f:
+                f.write(job.stamp)
+        code, out, status, said, stamp = self.made_up(b'x', 4, build=build)
+        self.assertEqual((code, status[:3]), (0, 'ok '), said)
+        self.assertEqual((jobs[0].rom, jobs[0].out, jobs[0].missed, jobs[0].stamp), (os.path.abspath(self.rom), os.path.abspath(out), None, stamp))
+        self.assertTrue(os.path.isdir(jobs[0].work) and os.path.isdir(jobs[0].llvm))
+        self.assertEqual(self.made_up(b'x', 5, build=lambda job: 'this game needs more memory')[2], 'failed this game needs more memory\n')
+        # it says nothing, and there is no library, or only one from an older version
+        self.assertIn('was not built', self.made_up(b'x', 6, build=lambda job: None)[2])
+        with open(out, 'w') as f:
+            f.write('rom:core_madeup:0123456789abcdef')
+        self.assertIn('was not built', self.made_up(b'x', 4, build=lambda job: None)[2])
+
+    def test_a_broken_console_stops_only_itself(self):
+        # a build kit as on a player's PC, with consoles whose own files are damaged in it or missing
+        kit = os.path.join(self.dir, 'kit')
+        scripts = [f'tools/{n}' for n in os.listdir(TOOLS) if n.endswith('.py')]
+        for rel in {*scripts, *build_rom_code.kit_files()}:
+            os.makedirs(os.path.dirname(os.path.join(kit, *rel.split('/'))), exist_ok=True)
+            shutil.copy(os.path.join(TOOLS, '..', *rel.split('/')), os.path.join(kit, *rel.split('/')))
+        cores = os.path.join(kit, 'tools', 'library_cores')
+        os.makedirs(cores, exist_ok=True)
+        entry = "CORE = {'recompile': recompile, 'header': 'x.h', 'export': '', 'declare': '', 'files': ()}\n"
+        broken = {'core_module': ('from no_such_recompiler import CORE\n', 'no_such_recompiler'),
+                  'core_error': ("raise ValueError('its table is damaged')\n", 'its table is damaged'),
+                  'core_exit': ("raise SystemExit('it gave up')\n", 'it gave up'),
+                  'core_syntax': ('CORE = {\n', 'core_syntax.py'),
+                  'core_empty': ('', 'CORE'),
+                  'core_nolist': ("CORE = {'header': 'x.h'}\n", 'files'),
+                  'core_later': ('def recompile(rom, out_dir, missed):\n    import no_such_part\n' + entry, 'no_such_part')}
+        for core, (text, _) in broken.items():
+            with open(os.path.join(cores, core + '.py'), 'w') as f:
+                f.write(text)
+        shutil.copy(os.path.join(TOOLS, 'library_console_test', 'core_madeup.py'), cores)
+        broken['core_madeup'] = (None, 'tools/library_console_test/madeup_game.h is missing')
+        broken['core_gone'] = (None, 'tools/library_cores/core_gone.py is missing')
+
+        def run(*args):
+            return subprocess.run([sys.executable, os.path.join(kit, 'tools', 'build_rom_code.py'), *args], capture_output=True, text=True)
+        out, status = os.path.join(self.dir, 'kit_game' + ('.dll' if os.name == 'nt' else '.so')), os.path.join(self.dir, 'status')
+        llvm = build_game_dll.find_llvm(None)
+        r = run('--core', 'core_gb', '--rom', self.rom, '--out', out, '--status', status, '--llvm', llvm)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(build_rom_code.holds_stamp(out, 'core_gb'))
+        for core, (_, why) in broken.items():
+            with self.subTest(core=core):
+                r = run('--core', core, '--rom', self.rom, '--out', out + 'x', '--status', status, '--llvm', llvm)
+                self.assertEqual((r.returncode, r.stderr), (1, ''), r.stdout)
+                with open(status, encoding='utf-8') as f:
+                    said = f.read()
+                self.assertTrue(said.startswith("failed the part of RecompArch that builds this console's games can't be used. "), said)
+                self.assertIn(why, said)
+                self.assertEqual(said.count('\n'), 1, said)
+                self.assertFalse(os.path.exists(out + 'x'))
+        # the program's own build, in a checkout, stops there
+        self.assertNotEqual(run('--stamps-cpp', out + '.cpp').returncode, 0)
+        self.assertFalse(os.path.exists(out + '.cpp'))
 
     def test_a_file_that_is_not_there_is_said(self):
         status = os.path.join(self.dir, 'status')
