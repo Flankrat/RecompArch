@@ -54,6 +54,7 @@ struct RaGame
 namespace
 {
 RaGame* s_game = nullptr;            // one per process
+cafe::SoundMixer s_mixer;            // the television's sound and the GamePad's in one
 
 void Say(RaLogLevel level, const std::string& text)
 {
@@ -248,9 +249,11 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* error, size_t err
         game->setup.imageSize = image.size;
         const cafe::ProgramFolder parts = cafe::FindParts(picked);
         game->setup.title = parts.title;
+        game->setup.arguments = parts.arguments;
         game->setup.content = PathToUtf8(parts.content);
         Say(RA_LOG_INFO, std::format("the program {}{}, its files {}", PathToUtf8(picked.filename()), parts.name.empty() ? "" : " (" + parts.name + ")",
                                      parts.content.empty() ? std::string("none") : game->setup.content));
+        for (const std::string& argument : parts.arguments) Say(RA_LOG_INFO, "started with " + argument);
     }
     game->setup.save = PathToUtf8(PathFromUtf8(saves) / "wiiu" / "save");
     game->setup.card = PathToUtf8(PathFromUtf8(saves) / "wiiu" / "sdcard");
@@ -271,19 +274,22 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* error, size_t err
         game->setup.code.functionCount = 0;
         Say(RA_LOG_INFO, "the compiled code is off: everything is interpreted");
     }
-    // The television's sound goes to the host, which measures it and plays it (muted in tests). The GamePad's
-    // speaker is left out until the host has a second output (family.h; it comes with several screens).
+    // The sound goes to the host, which measures it and plays it (muted in tests). The host has one output: what the GamePad's
+    // speakers would play is mixed into the television's (cafe_sound.h)
+    s_mixer.Set(cafe::PadSoundFrom(Setting("wiiu.gamepad_sound")));
     cafe::SetSoundSink([host](int device, const int16_t* samples, uint32_t frames, uint32_t channels) {
-        if (device != cafe::kTelevision || !host->audio_push) return;
-        const RaAudioBlock block{ sizeof(RaAudioBlock), RA_SAMPLES_S16, samples, frames, channels, 48000 };
-        host->audio_push(host, &block);
+        if (!host->audio_push) return;
+        s_mixer.Take(device, samples, frames, channels, [host](int, const int16_t* mixed, uint32_t count, uint32_t sides) {
+            const RaAudioBlock block{ sizeof(RaAudioBlock), RA_SAMPLES_S16, mixed, count, sides, 48000 };
+            host->audio_push(host, &block);
+        });
     });
 #ifdef __ANDROID__
     const unsigned hostThreads = 1;     // a phone has eight, but some are slow ones: not measured, so not by itself
 #else
     const unsigned hostThreads = std::thread::hardware_concurrency();
 #endif
-    game->setup.threads.sideBySide = cafe::CoresAtTheSameTime(Setting("wiiu.cores"), game->setup.title, hostThreads);
+    game->setup.threads.sideBySide = cafe::CoresAtTheSameTime(Setting("wiiu.cores"), hostThreads);
     game->setup.threads = cafe::SettingsFromEnvironment(game->setup.threads);
     return game.release();
 }
@@ -322,8 +328,13 @@ int Pause(RaGame* game, int paused)
     cafe::HoldThreads(paused != 0);
     return RA_OK;
 }
-// (the hub saved settings while the game plays: how the screens are shown is the host's, the rest is for the next start)
-int ApplySettings(RaGame*) { return RA_OK; }
+// (the hub saved settings while the game plays: how the screens are shown is the host's, the GamePad's sound changes at once, the
+// rest is for the next start)
+int ApplySettings(RaGame*)
+{
+    s_mixer.Set(cafe::PadSoundFrom(Setting("wiiu.gamepad_sound")));
+    return RA_OK;
+}
 RaRunState State(RaGame* game)
 {
     if (game->over || game->stopping) return RA_STATE_STOPPING;

@@ -30,6 +30,11 @@ void Achievements_SetEnabled(bool on);
 // RA gives back. False with RA's message (a wrong password, no network, ...).
 bool Achievements_Login(const std::string& user, const std::string& password, std::string& error);
 void Achievements_Logout();
+// What a login gave back, written down whole or not at all; false: it couldn't be
+bool Achievements_KeepLogin(const std::string& user, const std::string& token);
+// A line for the log without the player's name at RetroAchievements: the log goes into crash reports.
+// displayName: as the server writes it, once it is known (nullptr before)
+std::string Achievements_WithoutName(const std::string& message, const char* displayName);
 // What RecompArch calls itself in RA's server calls
 std::string Achievements_UserAgent();
 

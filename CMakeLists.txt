@@ -1492,6 +1492,22 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
+    # recomparch_link_test: what comes in over the network, with a made-up one: motion servers that send broken or
+    # endless data (runtime/input/dsu_client.cpp), and the RetroAchievements account (tools/link_test)
+    add_executable(recomparch_link_test tools/link_test/main.cpp runtime/input/dsu_client.cpp runtime/achievements/account.cpp)
+    target_include_directories(recomparch_link_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_link_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_link_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(recomparch_link_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(recomparch_link_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_libraries(recomparch_link_test PRIVATE pthread)
+    endif()
+    set_target_properties(recomparch_link_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
     # recomparch_library_console_test: loading a console family from a library, with made-up libraries, and what the player is
     # told of one that is missing, of another version or broken (runtime/family/family_library.h, tools/library_console_test)
     set(_library_test ${CMAKE_BINARY_DIR}/library_console_test)
@@ -1543,8 +1559,8 @@ if(WIN32 OR LINUX)
     # for it: answers, pictures, sound, saves, damaged files, the family on a made-up host (tools/nds_test)
     include(cmake/nds.cmake)
     add_executable(recomparch_nds_test tools/nds_test/main.cpp tools/nds_test/save_test.cpp)
-    # (view_test.cpp reads melonDS's headers: built as runtime/nds needs them)
-    recomp_nds_code(recomp_nds_test_view tools/nds_test/view_test.cpp)
+    # (view_test.cpp and navi_test.cpp read melonDS's headers: built as runtime/nds needs them)
+    recomp_nds_code(recomp_nds_test_view tools/nds_test/view_test.cpp tools/nds_test/navi_test.cpp)
     # (where runtime/nds/library is, whatever folder the test is started from: Ninja passes __FILE__ as a relative path)
     target_compile_definitions(recomp_nds_test_view PRIVATE RECOMPARCH_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
     target_link_libraries(recomparch_nds_test PRIVATE recomp_nds recomp_nds_test_view)
@@ -2120,6 +2136,29 @@ if(WIN32 OR LINUX)
     set_target_properties(recomparch_image_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+endif()
+
+# recomparch_hub_pipe_test: the hub and its game as two real processes with the real pipes (runtime/platform/<os>/
+# platform.cpp, runtime/log.cpp): a hub that crashes doesn't take the game along before it has saved (tools/hub_pipe_test)
+if(WIN32 OR LINUX)
+    if(WIN32)
+        add_executable(recomparch_hub_pipe_test tools/hub_pipe_test/main.cpp runtime/log.cpp runtime/platform/win32/platform.cpp)
+        target_link_libraries(recomparch_hub_pipe_test PRIVATE user32 shell32 winmm)
+    else()
+        add_executable(recomparch_hub_pipe_test tools/hub_pipe_test/main.cpp runtime/log.cpp runtime/platform/linux/platform.cpp
+                                                runtime/platform/linux/crash.cpp)
+        target_link_libraries(recomparch_hub_pipe_test PRIVATE SDL3::SDL3 pthread)
+        target_compile_options(recomparch_hub_pipe_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(recomparch_hub_pipe_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    target_include_directories(recomparch_hub_pipe_test PRIVATE runtime ${CMAKE_BINARY_DIR}/game)   # (app_info.h)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_hub_pipe_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_hub_pipe_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    endif()
+    set_target_properties(recomparch_hub_pipe_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 endif()
 
 # recomparch_host_info_test: a Linux / Android crash report's "Computer:" lines (tools/host_info_test,

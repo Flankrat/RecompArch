@@ -221,14 +221,14 @@ void TestPick()
 
 // The end the player asks for from inside the game (its window closed, the Stop hotkey)
 std::atomic<int> s_ends{ 0 };
-std::atomic<bool> s_stopped{ false }, s_stoppedFirst{ false }, s_letGo{ false };
+std::atomic<bool> s_stopped{ false }, s_stoppedFirst{ false }, s_toldStopped{ false }, s_letGo{ false };
 void TestStopThenEnd()
 {
     const auto wait = [](const std::function<bool()>& done) {   // (up to a minute: a busy computer)
         for (int i = 0; i < 6000 && !done(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
         return done();
     };
-    const auto end = [] { s_stoppedFirst = s_stopped.load(); s_ends++; };
+    const auto end = [](bool stopped) { s_stoppedFirst = s_stopped.load(); s_toldStopped = stopped; s_ends++; };
     // a family that needs a while to save, and the caller's thread to go on meanwhile
     RaFamily slow = Fake();
     slow.stop = [](RaGame*) {
@@ -240,11 +240,11 @@ void TestStopThenEnd()
     Family_StopThenEnd(end, 600'000);
     Check(s_ends == 0, "the caller goes on while the family saves, and the program doesn't end yet");
     s_letGo = true;
-    Check(wait([] { return s_ends == 1; }) && s_stoppedFirst, "the program ends once the family has stopped");
+    Check(wait([] { return s_ends == 1; }) && s_stoppedFirst && s_toldStopped, "the program ends once the family has stopped, and is told so");
     // a family that hangs in its stop
     s_letGo = s_stopped = false;
     Family_StopThenEnd(end, 50);
-    Check(wait([] { return s_ends == 2; }) && !s_stoppedFirst, "a family that hangs doesn't keep the program open");
+    Check(wait([] { return s_ends == 2; }) && !s_stoppedFirst && !s_toldStopped, "a family that hangs doesn't keep the program open, and the program is told that it hung");
     s_letGo = true;
     Check(wait([] { return s_stopped.load(); }), "(the hanging family is let go)");
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
