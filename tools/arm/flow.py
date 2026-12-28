@@ -830,6 +830,9 @@ class Finder:
             targets, cut = self._targets(f, history, limit, starts, self.known.get(at))
             if targets:
                 break
+            if cut and history[-1][1].op in ('TBB', 'TBH'):         # (all of its places lie behind another function's start)
+                f.cuts[at] = [(t, f.thumb) for t in cut]
+                return True
         else:
             if call:
                 return False
@@ -948,7 +951,8 @@ class Finder:
             read |= self.tables_read
             targets.append(to[0])
         inside, cut = self._parted(f, targets, starts)
-        if inside:                              # (else a table of functions, which is no switch)
+        # (else a table of functions, which is no switch. TBB and TBH go by distances, so theirs is one wherever a function seems to begin)
+        if inside or cut and history[-1][1].op in ('TBB', 'TBH'):
             f.data |= read
         return inside, cut
 

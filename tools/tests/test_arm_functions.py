@@ -455,6 +455,18 @@ class ArmFunctions(unittest.TestCase):
         f = flow.discover(flow.Image(code), [(0x1000, True)], isa.V7A).functions[0x1000, True]
         self.assertEqual((f.tables, f.unknown), ({0x100A: list(range(0x100C, 0x120D, 16))}, set()))
 
+    def test_a_table_branch_past_another_start(self):
+        """cmp r0, #3; bhi 1020; tbh [pc, r0, lsl #1]: something calls the first case, so a function begins there, and every case lies behind it"""
+        halves = (0x2803, 0xD80D, 0xE8DF, 0xF010, 8, 4, 10, 6,                      # the table's distances, in halfwords from 1008
+                  *(h for n in range(4) for h in (0x200A + n, 0x4770)),             # 1010: movs r0, #10 + n; bx lr
+                  0x2063, 0x4770, 0xB510, 0xF7FF, 0xFFF3, 0xBD10)                   # 1020: movs r0, #99; bx lr; 1024: push {r4, lr}; bl 1010; pop {r4, pc}
+        code = [flow.Segment(0x1000, b''.join(h.to_bytes(2, 'little') for h in halves), code=True), flow.Segment(0x2000, (0x1025).to_bytes(4, 'little'))]
+        program, _ = recompile(0x1001, code, arch=isa.V7A)
+        f = program.functions[0x1000, True]
+        self.assertIn((0x1010, True), program.functions)
+        self.assertEqual((sorted(f.cuts[0x1004]), f.unknown), ([(a, True) for a in (0x1010, 0x1014, 0x1018, 0x101C)], set()))
+        self.run_it(0x1001, code, [(0, 0, 12), (1, 0, 10), (2, 0, 13), (3, 0, 11), (4, 0, 99)], arch=isa.V7A)
+
     def test_a_switch_whose_limit_is_in_a_register(self):
         """A number that doesn't fit into the instruction: movw r5, #4; movw r1, #0x2000; cmp r0, r5; bhi 101c; add r0, r0, r0;
         ldrh r0, [r1, r0]; add pc, pc, r0, lsl #2. What follows the table looks like two more entries"""
