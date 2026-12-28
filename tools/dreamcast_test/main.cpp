@@ -120,7 +120,9 @@ static void CheckLimits()
     auto q = std::make_unique<DcMachine>();
     uint32_t any = 0;
     for (uint32_t a = 0; a < 0x200000; a += 4) any |= Word(*q, 0xA0000000 + a);
-    CHECK(any == 0 && q->unknown.size() == 1 && q->unknown[0] == 0x80000 && q->unknown_more == 0);
+    CHECK(any == 9 && q->unknown.size() == 1 && q->unknown[0] == 0x80000 && q->unknown_more == 0);
+    // but for its first instruction, a nop: a pointer read from address 0 isn't null
+    CHECK(Word(*q, 0) == 9 && Word(*q, 0x80000000) == 9 && q->Read(0, 2) == 9 && q->Read(0, 1) == 9 && q->Read(1, 1) == 0 && q->Read(2, 2) == 0 && Word(*q, 9) == 0);
     for (uint32_t a = 0; a < 0x100000; a += 4) m.Write(0xFC000000 + a, a, 4);
     CHECK(m.plain.size() == DC_PLAIN_LIMIT && Word(m, 0xFC000010) == 0x10);
     for (uint32_t a = 0; a < 0x10000; a += 4) m.Write(0xA0700000 + a, a + 1, 4);
@@ -171,6 +173,32 @@ static void CheckTransfers()
         m.Write(0xA05F6C14, 1, 4);
         for (uint32_t i = 0; i < 2; i++) m.Write(0xA05F6C04, (FROM & 0x1FFFFFFF) + i * 0x20, 4), m.Write(0xA05F6C18, 1, 4);
         CHECK(Word(m, 0x8C200000) == 0xFFFFFFFF && Word(m, 0x8C200020) == 0);
+    }
+    {   // into video memory, by channel 2 and by the store queues: the program says which layout each of the two areas means
+        auto p = std::make_unique<DcMachine>();
+        DcMachine& m = *p;
+        for (uint32_t i = 0; i < 64; i += 4) m.Write(FROM + i, 0x01010101 * (i + 1), 4);
+        const auto send = [&](uint32_t to) {
+            std::fill(m.vram.begin(), m.vram.end(), uint8_t(0));
+            m.due[DC_EV_CH2] = DC_NEVER;
+            m.Write(0xFFA00020, FROM, 4), m.Write(0xA05F6800, to, 4), m.Write(0xA05F6804, 0x40, 4), m.Write(0xA05F6808, 1, 4);
+        };
+        // (A4...: across both chips; A5...: one after the other. What lies in a row in one doesn't in the other)
+        const auto lies = [&](uint32_t at) { bool right = true; for (uint32_t i = 0; i < 64; i += 4) right &= Word(m, at + i) == 0x01010101 * (i + 1); return right; };
+        send(0x11000100);
+        CHECK(lies(0xA4000100) && !lies(0xA5000100));
+        send(0x13000100);                           // (as KallistiOS sets it, also for a program that doesn't)
+        CHECK(lies(0xA5000100) && !lies(0xA4000100));
+        m.Write(0xA05F6884, 1, 4), m.Write(0xA05F6888, 0, 4);
+        send(0x11000100);
+        CHECK(lies(0xA5000100) && !lies(0xA4000100));
+        send(0x13000100);
+        CHECK(lies(0xA4000100) && !lies(0xA5000100));
+        std::fill(m.vram.begin(), m.vram.end(), uint8_t(0));
+        m.Write(0xFF000038, 0x10, 4);               // the first store queue goes to 10000000 and on
+        for (uint32_t i = 0; i < 32; i += 4) m.Write(0xE1000200 + i, i + 7, 4);
+        DcPref(&m.cpu, 0xE1000200);
+        CHECK(Word(m, 0xA5000200) == 7 && Word(m, 0xA5000204) == 11 && Word(m, 0xA500021C) == 35);
     }
     {   // the processor's channel 1, its own registers as the target
         auto p = std::make_unique<DcMachine>();
