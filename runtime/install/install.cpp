@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "install.h"
+#include "disc_folder.h"
 #include "game_file.h"
 #include "game.h"
 #include "locked_games.h"
@@ -60,7 +61,7 @@ std::vector<std::string> Install_Endings()
     return all;
 }
 static const std::wstring kInstallImageFilterText = [] {
-    std::wstring s = L"*.iso;*.gcm;*.rvz;*.wia;*.wbfs;*.ciso;*.gcz;*.nfs;*.tgc;*.xiso;default.xex;default.xbe";
+    std::wstring s = L"*.iso;*.gcm;*.rvz;*.wia;*.wbfs;*.ciso;*.gcz;*.nfs;*.tgc;*.xiso;default.xex;default.xbe;main.dol";
     for (const std::string& e : Install_Endings()) s += L";*." + std::wstring(e.begin(), e.end());   // (the endings are plain letters)
     return s;
 }();
@@ -498,6 +499,7 @@ std::string Install_GameId(const fs::path& image, std::atomic<uint64_t>* done, c
         std::string why;
         return Rom_Read(image, rom, why, nullptr, nullptr, done, cancel) ? rom.id : std::string();
     }
+    if (const std::vector<uint8_t> boot = disc_folder::Header(image); !boot.empty()) return PlainGameId((const char*)boot.data());
     std::string error;
     if (XboxDisc_Is(image))
     {
@@ -560,6 +562,7 @@ std::string Install_OpenError(const fs::path& image)
         return Rom_Look(image, rom, why) ? std::string() : why;
     }
     std::string error;
+    if (disc_folder::Folder folder; disc_folder::Is(image)) return disc_folder::Open(image, folder, error) ? std::string() : error;
     OwnedDiscHandle disc = OpenDisc(image, error);
     return disc ? "" : (error.empty() ? "the image could not be opened" : error);
 }
@@ -578,6 +581,7 @@ std::string Install_GameTitle(const fs::path& image)
         std::string why;
         return Rom_Look(image, rom, why) ? rom.title : std::string();
     }
+    if (const std::vector<uint8_t> boot = disc_folder::Header(image); !boot.empty()) return PlainGameTitle((const char*)boot.data(), (const char*)&boot[0x20], 0x60);
     if (XboxDisc_Is(image)) return {};
     std::string error;
     OwnedDiscHandle disc = OpenDisc(image, error);
@@ -588,6 +592,12 @@ std::string Install_GameTitle(const fs::path& image)
 
 bool Install_ReadDiscFile(const fs::path& image, const std::string& name, std::vector<uint8_t>& out, size_t maxSize)
 {
+    if (disc_folder::Is(image))
+    {
+        std::error_code ec;
+        const fs::path root = fs::absolute(image, ec).lexically_normal().parent_path().parent_path();
+        return FileName_IsPlain(name) && disc_folder::Read(root / "files" / name, maxSize, out) && !out.empty();
+    }
     if (XboxDisc_Is(image) || LockedGame_Is(image) || Rom_IsFile(image)) return false;
     std::string error;
     OwnedDiscHandle disc = OpenDisc(image, error);
@@ -613,6 +623,137 @@ bool Install_ReadDiscFile(const fs::path& image, const std::string& name, std::v
     return false;
 }
 
+namespace
+{
+// Whether main.dol is the one that the release's code was recompiled from. Another revision of the disc goes into an install of its own (anyGame):
+// dest, variantGameId and revision are set then. rel: null for a game that no recipe knows. false with error: it can't be installed
+bool EditionOf(const GameRelease* rel, const std::string& gameId, int rev, const void* dol, size_t dolSize, bool anyGame, fs::path& dest,
+               fs::path* installedTo, std::string& variantGameId, int& revision, std::string& error)
+{
+    const KnownFile* dolEntry = nullptr;
+    if (rel)
+        for (const KnownFile& k : std::span(rel->files, rel->fileCount))
+            if (strcmp(k.path, "sys/main.dol") == 0)
+            {
+                dolEntry = &k;
+                break;
+            }
+    std::string dolSha1;
+    uint8_t digest[20];
+    if (DigestMemory(dol, dolSize, digest))
+        for (uint8_t b : digest) dolSha1 += std::format("{:02x}", b);
+    if (!rel)
+        fprintf(stderr, "note: %s is not supported so far; installing it anyway for tools/new_game.py (SHA-1 of main.dol: %s)\n",
+                gameId.c_str(), dolSha1.c_str());
+    else if (rel->fileCount == 0)
+        fprintf(stderr, "note: no file list exists for %s %s yet, so main.dol (SHA-1 %s) goes unchecked\n", rel->gameId,
+                rel->name, dolSha1.c_str());
+    else if (!dolEntry || dolSha1 != dolEntry->sha1)
+    {
+        // another revision of the disc: the revision number is byte 7 of the header
+        fs::path variant = anyGame ? LocalGames_VariantDir(*rel, rev) : fs::path();
+        if (variant.empty())
+        {
+            error = std::string("wrong edition of the game, possibly another release or revision: its main.dol "
+                                  "comes from a different build than the edition this program was compiled for (")
+                    + rel->name + ")";
+            return false;
+        }
+        fprintf(stderr, "note: %s revision %d differs from the supported %s release; it gets a separate install in %s\n",
+                gameId.c_str(), rev, rel->name, Utf8(variant).c_str());
+        dest = variant;
+        variantGameId = gameId;
+        revision = rev;
+        if (installedTo) *installedTo = dest;
+    }
+    return true;
+}
+
+// A GameCube or Wii game that is a folder already (disc_folder.h): the same install as from its image
+InstallResult InstallDiscFolder(const fs::path& file, fs::path dest, InstallProgress& progress, std::string& error, bool anyGame, fs::path* installedTo)
+{
+    disc_folder::Folder game;
+    if (!disc_folder::Open(file, game, error)) return InstallResult::OpenFailed;
+    const std::string gameId = PlainGameId((const char*)game.boot.data());
+    if (gameId.empty())
+    {
+        error = "the game's header (sys/boot.bin) has no usable game ID";
+        return InstallResult::OpenFailed;
+    }
+    const GameRelease* rel = Release_Find(gameId);
+    if (!rel && !anyGame)
+    {
+        error = "game ID " + gameId + " is not among the games this build supports, which are: " + Game_SupportedList();
+        return InstallResult::NotSupported;
+    }
+    std::string variantGameId;
+    int revision = -1;
+    if (!EditionOf(rel, gameId, game.boot[7], game.dol.data(), game.dol.size(), anyGame, dest, installedTo, variantGameId, revision, error)) return InstallResult::WrongVersion;
+    uint64_t total = 0;
+    for (const auto& f : game.files) total += f.size;
+    if (!Install_RoomFor(dest, total, error)) return total > kInstallMaxBytes ? InstallResult::OpenFailed : InstallResult::WriteFailed;
+    progress.total = total;
+    progress.done = 0;
+    const fs::path tmp = PartialDir(dest);
+    RemoveOnExit cleanup{ tmp };
+    std::error_code ec;
+    const auto place = [&](const std::string& to) { return tmp / "files" / fs::path(std::u8string(to.begin(), to.end())); };
+    for (const char* sub : { "sys", "disc", "files" })
+        if (!ec) fs::create_directories(tmp / sub, ec);
+    for (const std::string& f : game.folders)
+        if (!ec) fs::create_directories(place(f), ec);
+    if (ec)
+    {
+        error = "could not create the folder " + Utf8(tmp) + ": " + ec.message();
+        return InstallResult::WriteFailed;
+    }
+    const std::vector<uint8_t> raw = disc_folder::Start(game, kClearPrefixBytes);
+    const auto write = [&](const fs::path& to, const std::vector<uint8_t>& b, size_t from = 0, size_t size = SIZE_MAX) {
+        return WriteFile(tmp / to, b.data() + from, std::min(size, b.size() - from));
+    };
+    bool ok = write("sys/boot.bin", game.boot) && write("sys/bi2.bin", game.bi2) && write("sys/apploader.img", game.apploader) && write("sys/main.dol", game.dol) &&
+              write("sys/fst.bin", game.fst) && write("disc/header.bin", raw, 0, 0x100) && write("disc/region.bin", raw, 0x4E000, 0x20) && write("disc/unencrypted.bin", raw);
+    for (const char* own : { "ticket.bin", "tmd.bin", "cert.bin", "h3.bin" })   // (a Wii disc's, if whoever unpacked it kept them)
+        if (std::vector<uint8_t> b; ok && disc_folder::Read(game.root / own, 4u << 20, b)) ok = write(own, b);
+    if (!ok)
+    {
+        error = "writing into " + Utf8(tmp) + " failed";
+        return InstallResult::WriteFailed;
+    }
+    std::vector<uint8_t> buf(1 << 20);
+    for (const auto& f : game.files)
+    {
+        std::ifstream in(f.from, std::ios::binary);
+        std::ofstream out(place(f.to), std::ios::binary | std::ios::trunc);
+        for (uint64_t left = f.size; left > 0;)
+        {
+            const size_t n = (size_t)std::min<uint64_t>(left, buf.size());
+            if (!in.read((char*)buf.data(), (std::streamsize)n))
+            {
+                error = "reading files/" + f.to + " failed";
+                return InstallResult::OpenFailed;
+            }
+            if (!out.write((const char*)buf.data(), (std::streamsize)n)) break;
+            left -= n;
+            progress.done += n;
+            if (progress.cancel) return InstallResult::Canceled;
+        }
+        out.close();
+        if (!out)
+        {
+            error = "writing files/" + f.to + " failed (the drive may be out of space)";
+            return InstallResult::WriteFailed;
+        }
+    }
+    if (!variantGameId.empty() && !LocalGames_MarkVariant(tmp, variantGameId, revision))
+    {
+        error = "writing " + Utf8(tmp / kReleaseMarker) + " failed";
+        return InstallResult::WriteFailed;
+    }
+    return CommitInstall(tmp, dest, error) ? InstallResult::Ok : InstallResult::WriteFailed;
+}
+}   // namespace
+
 InstallResult Install_Run(const fs::path& image, const fs::path& destIn, InstallProgress& progress, std::string& error,
                           bool anyGame, fs::path* installedTo)
 {
@@ -626,6 +767,7 @@ InstallResult Install_Run(const fs::path& image, const fs::path& destIn, Install
         if (installedTo) *installedTo = dest;
         return r;
     }
+    if (disc_folder::Is(image)) return InstallDiscFolder(image, dest, progress, error, anyGame, installedTo);
 
     // 2. the disc and its header: which game is it?
     OwnedDiscHandle disc = OpenDisc(image, error);
@@ -678,45 +820,9 @@ InstallResult Install_Run(const fs::path& image, const fs::path& destIn, Install
     }
 
     // 5. is main.dol the one the release's code was recompiled from?
-    const KnownFile* dolEntry = nullptr;
-    if (rel)
-        for (const KnownFile& k : std::span(rel->files, rel->fileCount))
-            if (strcmp(k.path, "sys/main.dol") == 0)
-            {
-                dolEntry = &k;
-                break;
-            }
-    std::string dolSha1;
-    uint8_t digest[20];
-    if (DigestMemory(meta.raw_dol.data, meta.raw_dol.size, digest))
-        for (uint8_t b : digest) dolSha1 += std::format("{:02x}", b);
     std::string variantGameId;   // set when installing another revision as a game of its own
     int revision = -1;
-    if (!rel)
-        fprintf(stderr, "note: %s is not supported so far; installing it anyway for tools/new_game.py (SHA-1 of main.dol: %s)\n",
-                gameId.c_str(), dolSha1.c_str());
-    else if (rel->fileCount == 0)
-        fprintf(stderr, "note: no file list exists for %s %s yet, so main.dol (SHA-1 %s) goes unchecked\n", rel->gameId,
-                rel->name, dolSha1.c_str());
-    else if (!dolEntry || dolSha1 != dolEntry->sha1)
-    {
-        // another revision of the disc: the revision number is byte 7 of the header
-        int rev = raw[7];
-        fs::path variant = anyGame ? LocalGames_VariantDir(*rel, rev) : fs::path();
-        if (variant.empty())
-        {
-            error = std::string("wrong edition of the game, possibly another release or revision: its main.dol "
-                                  "comes from a different build than the edition this program was compiled for (")
-                    + rel->name + ")";
-            return InstallResult::WrongVersion;
-        }
-        fprintf(stderr, "note: %s revision %d differs from the supported %s release; it gets a separate install in %s\n",
-                gameId.c_str(), rev, rel->name, Utf8(variant).c_str());
-        dest = variant;
-        variantGameId = gameId;
-        revision = rev;
-        if (installedTo) *installedTo = dest;
-    }
+    if (!EditionOf(rel, gameId, raw[7], meta.raw_dol.data, meta.raw_dol.size, anyGame, dest, installedTo, variantGameId, revision, error)) return InstallResult::WrongVersion;
 
     // 6. the file table: every name must be a plain file name, and the total size is known
     std::vector<PartitionNode> fst = ReadFst(part.get());
