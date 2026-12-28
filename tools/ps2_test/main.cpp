@@ -841,7 +841,8 @@ void TestAnswersEveryInterrupt()
 // waits ten times for a semaphore its handler of the picture's pause signals, adds up timer 0 each time, and ends; and one nobody wakes.
 void TestInSteps()
 {
-    constexpr uint32_t T2 = 10, START = 0x100000, HANDLER = 0x100200, SEMA = 0x40, COUNT = 0x44, SUM = 0x48;
+    constexpr uint32_t T2 = 10, START = 0x100000, HANDLER = 0x100200, SEMA = 0x40, COUNT = 0x44, SUM = 0x48, INSIDE = 0x4C, OUTSIDE = 0x50;
+    constexpr uint32_t STATUS_TO_T1 = 0x40000000 | T1 << 16 | 12 << 11; // mfc0 t1, Status
     const auto addu = [](uint32_t rd, uint32_t rs, uint32_t rt) { return rs << 21 | rt << 16 | rd << 11 | 0x21; };
     for (const bool woken : {true, false})
     {
@@ -851,14 +852,14 @@ void TestInSteps()
             Li(V1, 16), Li(A0, hw::I_VBLANK), Lui(A1, 0x10), Ori(A1, A1, 0x200), Li(A2, 0), Li(A3, 0), SYSCALL,      // AddIntcHandler
             Li(V1, woken ? 20 : 47), Li(A0, hw::I_VBLANK), SYSCALL};                                                // EnableIntc, or something harmless
         const size_t again = code.size();
-        for (const uint32_t w : {Li(V1, 68), Lui(T0, NOTES >> 16), Lw(A0, SEMA, T0), SYSCALL, Lui(T0, 0x1000), Lw(T1, 0, T0), Lui(T0, NOTES >> 16), // WaitSema
+        for (const uint32_t w : {Li(V1, 68), Lui(T0, NOTES >> 16), Lw(A0, SEMA, T0), SYSCALL, STATUS_TO_T1, Lui(T0, NOTES >> 16), Sw(T1, OUTSIDE, T0), Lui(T0, 0x1000), Lw(T1, 0, T0), Lui(T0, NOTES >> 16), // WaitSema
                                  Lw(T2, SUM, T0), addu(T2, T2, T1), Sw(T2, SUM, T0), Lw(T2, COUNT, T0), Addiu(T2, T2, 1), Sw(T2, COUNT, T0), Li(T1, 10)})
             code.push_back(w);
         code.push_back(0x14000000 | T2 << 21 | T1 << 16 | ((uint32_t)(again - code.size() - 1) & 0xFFFF)); // bne t2, t1, again
         for (const uint32_t w : {0u, Li(V1, 4), SYSCALL}) // Exit
             code.push_back(w);
         code.resize((HANDLER - START) / 4);
-        for (const uint32_t w : {Li(V1, 0xFFBD), Lui(T0, NOTES >> 16), Lw(A0, SEMA, T0), SYSCALL, Li(V0, 0), JR_RA, 0u}) // iSignalSema
+        for (const uint32_t w : {Li(V1, 0xFFBD), Lui(T0, NOTES >> 16), STATUS_TO_T1, Sw(T1, INSIDE, T0), Lw(A0, SEMA, T0), SYSCALL, Li(V0, 0), JR_RA, 0u}) // iSignalSema
             code.push_back(w);
         std::vector<uint8_t> text_bytes(code.size() * 4), sema_bytes(24, 0);
         std::memcpy(text_bytes.data(), code.data(), text_bytes.size());
@@ -881,7 +882,11 @@ void TestInSteps()
         }
         const std::string is = whole.problem + "/" + steps.problem + ", " + std::to_string(pictures) + " pictures, " + std::to_string(whole.instructions) + "/" + std::to_string(steps.instructions);
         if (woken)
+        {
             Check(ran && steps.problem.empty() && pictures == 11 && whole.Peek32(NOTES + COUNT) == 10, "ten pictures waited for, then the end: " + is);
+            // Status tells the two apart (its bits IE and EIE): the library in bought games refuses to start a thread when it seems to be in a handler.
+            Check((whole.Peek32(NOTES + OUTSIDE) & 0x10001) == 0x10001 && (whole.Peek32(NOTES + INSIDE) & 1) == 0, "interrupts are on outside a handler and off inside: " + std::to_string(whole.Peek32(NOTES + OUTSIDE)) + "/" + std::to_string(whole.Peek32(NOTES + INSIDE)));
+        }
         else
             Check(!ran && whole.problem == steps.problem && whole.problem.find("nothing is left that could wake one") != std::string::npos && pictures == 1,
                   "a program nobody can wake says so: " + is);

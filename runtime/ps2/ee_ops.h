@@ -687,7 +687,7 @@ EE_FN(pdivbw) // four words by one halfword
 }
 
 // --- system control ---
-inline constexpr uint32_t COP0_COUNT = 9, COP0_STATUS = 12, COP0_EPC = 14, COP0_ERROR_EPC = 30, STATUS_EXL = 2, STATUS_ERL = 4, STATUS_EIE = 0x10000;
+inline constexpr uint32_t COP0_COUNT = 9, COP0_STATUS = 12, COP0_EPC = 14, COP0_ERROR_EPC = 30, STATUS_IE = 1, STATUS_EXL = 2, STATUS_ERL = 4, STATUS_EIE = 0x10000;
 EE_FN(mfc0) { Set32(s, RT(i), RD(i) == COP0_COUNT ? (uint32_t)s.cycles : s.cop0[RD(i)]); }
 EE_FN(mtc0) { s.cop0[RD(i)] = s.r[RT(i)].w[0]; }
 EE_FN(ei) { (void)i, s.cop0[COP0_STATUS] |= STATUS_EIE; }

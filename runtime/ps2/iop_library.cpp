@@ -55,6 +55,7 @@ void Modules::Answer(uint32_t code)
     const uint32_t library = code >> 10 & 0xFF, n = code & 0x3FF;
     uint32_t v = 0;
     bool there = true;
+    const uint32_t told[4] = {A(0), A(1), A(2), A(3)}; // (for the trace)
     switch (library)
     {
     case OURS:
@@ -115,6 +116,12 @@ void Modules::Answer(uint32_t code)
     {
         side_.Miss(std::string("a module calls ") + (library < L_REFUSED ? NAMES[library] : "a library of the console's own") + ", function " + std::to_string(n));
         v = ~0u;
+    }
+    if (side_.trace && (library == L_CDVDMAN || library == L_IOMAN || library == L_MODLOAD || library == L_SIFCMD || (library == L_THBASE && n < 11) || !there))
+    {
+        char t[160];
+        std::snprintf(t, sizeof t, "module: thread %u, %s %u (%x, %x, %x, %x) = %x", current_, library < L_REFUSED ? NAMES[library] : "?", n, told[0], told[1], told[2], told[3], v);
+        side_.trace(t);
     }
     // (Who waits now, or was ended, gets its answer when it goes on. SaveTo has the registers already.)
     if (in_call_ || current_)

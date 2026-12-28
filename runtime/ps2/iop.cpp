@@ -183,7 +183,8 @@ bool Side::Receive(uint32_t address, const void* data, uint32_t size, bool call)
     address &= 0x1FFFFFFF;
     if (address >= RAM || size > RAM - address)
         return false;
-    std::memcpy(&ram_[address], data, size);
+    if (size)
+        std::memcpy(&ram_[address], data, size);
     if (call)
         Packet(address);
     return true;
@@ -506,8 +507,13 @@ void Side::Loader(uint32_t function, Args& a)
         Set(a, 0, 0x2E2E2E2E);
         break;
     case 9: // is a module there?
-        Set(a, 0, (uint32_t)std::max(L_NO_FILE, modules_->Find(Text(a, 8, 252))));
+    {
+        // (A program may ask for the console's own before it uses them: pads and cards, whose modules are ours.)
+        const std::string name = Text(a, 8, 252);
+        const auto own = std::find(loaded_.begin(), loaded_.end(), Upper(name));
+        Set(a, 0, (uint32_t)(own != loaded_.end() ? (int32_t)(own - loaded_.begin()) + 32 : std::max(L_NO_FILE, modules_->Find(name))));
         break;
+    }
     default:
         Miss("loader, function " + std::to_string(function));
         Set(a, 0, (uint32_t)L_LINK);

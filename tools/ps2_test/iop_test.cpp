@@ -128,7 +128,12 @@ void TestModules(const fs::path& at)
     const uint32_t l = b.Bind(LOADER);
     const auto load = [&](const char* name) { return (int32_t)b.Call(l, 0, Sent({0, 0}, name, 512)); };
     Check(load("rom0:SIO2MAN") > 0 && load("rom0:PADMAN") > 0 && b.Bind(OLD_PAD) && b.Bind(0x8000011F) && !b.Bind(PAD), "the older pad module");
-    Check(load("rom0:XPADMAN") > 0 && b.Bind(PAD) && b.Bind(0x80000101), "the newer one");
+    const auto there = [&](const char* name) { return (int32_t)b.Call(l, 9, Sent({0, 0}, name, 260)); };
+    const bool early = there("xpadman") >= 0;
+    const int32_t newer = load("rom0:XPADMAN");
+    Check(newer > 0 && b.Bind(PAD) && b.Bind(0x80000101), "the newer one");
+    // (a bought game asks for the cards' module by its name, and never starts its card library when the answer is no)
+    Check(!early && there("xpadman") == newer && there("sio2man") >= 0 && there("sio2man") != newer && there("mcserv") < 0, "a module of the console's own is found by its name once it is loaded, not before");
     Check(load("rom0:NOSUCH") == -203 && load("host:none.irx") == -203 && load("host:text.txt") == -200, "modules that aren't there, or aren't modules");
     Check(std::count(b.io.missing.begin(), b.io.missing.end(), "module rom0:NOSUCH") == 1, "a module we don't know is written down");
     {   // review of #159, 1: a file loaded from the card is read whole and its card file closed again (a card has only five)

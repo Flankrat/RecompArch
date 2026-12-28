@@ -21,7 +21,7 @@ struct Processor
 // Our part of its memory, below 0x10000 (0x1000 to 0x9000: iop.cpp's packets, call buffer and services).
 constexpr uint32_t STUB_THREAD_END = 0x9000, STUB_CALL_END = 0x9010, STUB_IDLE = 0x9020, STUB_NEXT = 0x9030, STUB_SLEEP = 0x9040, STUB_DONE = 0x9050, STUB_SERVE = 0x9100, STUB_LOOP = 0x9200,
                    LISTEN_PACKETS = 0xA000, LETTERS = 0xB000, CALL_STACK_TOP = 0xF000;
-constexpr int FIRST_MODULE = 32; // (the console's own come first)
+constexpr int FIRST_MODULE = 1024; // the number of the first one that runs (iop.cpp numbers the ones it answers for from 32 on)
 
 // The libraries of the console's own, in the order of NAMES (iop_library.cpp).
 enum : uint32_t

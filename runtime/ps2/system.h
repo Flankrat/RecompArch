@@ -108,6 +108,8 @@ private:
     static void CatchUp(void* user) { hw::Run(((System*)user)->hw_, ((System*)user)->s_.cycles); }
     bool Answer(); // calls the program's handlers for interrupts that wait, and for alarms that are due; false when there are none
     int64_t NextAlarm() const;
+    // Status says so too: a library function that may not be called from a handler looks there (its bit IE), and does nothing then.
+    void InInterrupt(bool yes) { in_interrupt_ = yes, s_.cop0[ee::COP0_STATUS] = (s_.cop0[ee::COP0_STATUS] & ~ee::STATUS_IE) | (yes ? 0 : ee::STATUS_IE); }
     void CallHandlers(bool dma, uint32_t cause);
     void Syscall(int32_t number);
     void Fail(const std::string& why);

@@ -310,8 +310,21 @@ void TestService()
     m.Number(A0, 5), m.Place(A1, heard), m.Number(A2, 0x99), m.Call("sifcmd", 10);
     m.End(0);
     Bench b;
-    Check(b.Load(m.File(start)) >= 32, "service: a start");
+    const int32_t id = b.Load(m.File(start));
+    Check(id >= 1024, "service: a start, with a number that none of the console's own has");
     uint32_t buffer = 0;
+    {
+        const uint32_t loader = b.Bind(0x80000006, &buffer);
+        const auto find = [&](const char* name) {
+            Bytes a(260);
+            std::memcpy(&a[8], name, std::strlen(name));
+            b.io.Receive(buffer, a.data(), 260, false);
+            b.Send({64, 0, 0x8000000A, 0, 1, 2, 3, 4, 9, 260, 0x80000, 4, 1, loader});
+            b.Answer();
+            return (int32_t)b.At(0x80000);
+        };
+        Check(find("service") == id && find("another") < 0, "service: the module is found by its name");
+    }
     const uint32_t server = b.Bind(0x11223344, &buffer);
     Check(server && buffer, "service: it is found");
     const auto call = [&](uint32_t number, uint32_t value, uint32_t to, uint32_t packet, uint32_t wait) {

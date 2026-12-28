@@ -49,7 +49,7 @@ System::System() : ram_(RAM_SIZE), scratch_(SCRATCH_SIZE), hardware_(0x10000), v
     vu_[0].unbuilt = vu_[1].unbuilt = Unbuilt;
     s_.vu[0] = &vu_[0], s_.vu[1] = &vu_[1];
     s_.bus = {ram_.data(), scratch_.data(), this, ReadHardware, WriteHardware, CatchUp};
-    s_.cop0[COP0_STATUS] = STATUS_EIE;
+    s_.cop0[COP0_STATUS] = STATUS_EIE | STATUS_IE;
     hw::Reset(hw_, ram_.data(), scratch_.data(), &vu_[0], &vu_[1]);
     hw_.d_ctrl = 1; // (the console's kernel has switched the transfers on before a program starts)
     s_.user = this;
@@ -783,23 +783,23 @@ bool System::Answer()
         const Alarm now = *a;
         alarms_.erase(a);
         const ee::Reg gp = s_.r[28];
-        in_interrupt_ = true;
+        InInterrupt(true);
         Set32(s_, 28, now.gp);
         CallGuest(now.func, now.id, now.lines, now.arg);
         s_.r[28] = gp;
-        in_interrupt_ = false;
+        InInterrupt(false);
         if (current_)
             threads_[current_].status = RUN;
         Schedule();
         return true;
     }
     // The console's kernel clears the bit, then calls everybody who asked for it.
-    in_interrupt_ = true;
+    InInterrupt(true);
     if (cause >= 0)
         hw_.seen_at = 0, hw_.i_stat &= ~(1u << cause), CallHandlers(false, (uint32_t)cause);
     else
         hw_.seen_at = 0, hw_.d_stat &= ~(1u << channel), CallHandlers(true, (uint32_t)channel);
-    in_interrupt_ = false;
+    InInterrupt(false);
     if (current_)
         threads_[current_].status = RUN;
     Schedule();
@@ -843,7 +843,7 @@ void System::Interrupts()
         return;
     }
     const Handler handler = *h;
-    in_interrupt_ = true;
+    InInterrupt(true);
     while (!io.to_main.empty() && !done_)
     {
         const std::vector<uint32_t> packet = io.to_main.front();
@@ -852,7 +852,7 @@ void System::Interrupts()
             Put32(io.main_packets + k * 4, packet[k]);
         CallGuest(handler.func, 5, handler.arg);
     }
-    in_interrupt_ = false;
+    InInterrupt(false);
     if (current_)
         threads_[current_].status = RUN; // (a thread that had suspended itself is an ordinary one again)
     Schedule();
