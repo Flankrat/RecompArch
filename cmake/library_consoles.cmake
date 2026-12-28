@@ -54,6 +54,7 @@ recomp_library_console(vita vita.cmake recomparch_vita runtime/vita/vita_console
 recomp_library_console(wiiu cafe.cmake recomparch_wiiu runtime/cafe/wiiu_console.h)
 recomp_library_console(n3ds n3ds.cmake recomparch_n3ds runtime/n3ds/n3ds_console.h)
 recomp_library_console(psp psp.cmake recomparch_psp runtime/psp/psp_console.h)
+recomp_library_console(n64 n64.cmake recomparch_n64 runtime/n64/n64_row.h)
 
 # (a made-up one, for tests: tools/library_console_test. Never in a package)
 option(RECOMP_MADEUP_CONSOLE "Also build a made-up console, to test consoles whose family is a library" OFF)
