@@ -212,7 +212,8 @@ struct MemoryCard : EXIDevice
     // Builds the card from the game's .gci files in memcard/<region>/<cardFolder>/ ("Card A",
     // or "Card B" for a second card in slot B). A card file from before saves were kept this way
     // (memcard/<ID>_A.raw) has its saves moved into the folder once, and is then renamed to
-    // <ID>_A.raw.converted (kept, not deleted). flashId: the slot's flash ID in SRAM.
+    // <ID>_A.raw.converted (kept, not deleted). With a card in both slots it is slot A's alone: slot B
+    // took its saves too when A's couldn't be written yet. flashId: the slot's flash ID in SRAM.
     const char* slotName = "A";
     void Open(const std::string& gameId, const std::filesystem::path& memcardDir, const char* cardFolder = "Card A",
               const uint8_t* flashId = nullptr)
@@ -245,7 +246,7 @@ struct MemoryCard : EXIDevice
         std::vector<uint8_t> old;
         bool convert = false;
         std::error_code ec;
-        if (fs::exists(raw, ec))
+        if (!std::strcmp(cardFolder, "Card A") && fs::exists(raw, ec))
         {
             old.assign(size, 0xFF);
             FILE* f = nullptr;

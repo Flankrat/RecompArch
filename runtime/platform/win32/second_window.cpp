@@ -238,9 +238,9 @@ LRESULT CALLBACK Messages(HWND window, UINT message, WPARAM wp, LPARAM lp)
         return 0;
     case WM_APP_LEAVE: DestroyWindow(window); return 0;
     case WM_DESTROY:
-        s_window = nullptr;
         s_press = 0;
         LetGo();
+        s_window = nullptr;                  // (last: from here on the next window may be opened, on a thread of its own, with the same variables)
         PostQuitMessage(0);
         return 0;
     }

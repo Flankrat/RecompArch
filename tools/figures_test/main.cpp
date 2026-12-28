@@ -658,7 +658,9 @@ static void StopHeldTests()
             auto last = Clock::now();
             while (!stop && written < 12)
             {
-                if (time >= written * 20.0)
+                // (nothing is written while it is paused, also when a block is due: a game that stands still doesn't. Without
+                // this the block after the pause could still come, and the test could pass with the pause left in place)
+                if (!Pause_Holds() && time >= written * 20.0)
                 {
                     const int block = blocks[written];
                     uint8_t reply[64] = {};
