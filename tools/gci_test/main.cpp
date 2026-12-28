@@ -692,8 +692,70 @@ static void WiiSaves(const fs::path& tmp)
         CHECK(e.exported == 0 && e.failed == 1 && !e.error.empty() && e.lines.size() == 1);
         CHECK(ReadTree(there) == fresh);
     }
-    const SaveExportResult e = SaveExport_Game(g, dest);
-    CHECK(e.exported == 3 && e.error.empty() && ReadFile(there / "zz_save.dat") == old.at("zz_save.dat"));
+    // the new save can't be written whole, the one there can't step aside, or the new one can't get the name: one sentence, and there is
+    // what there was, with nothing beside it
+    Tree theirs = fresh;
+    theirs["only_theirs.bin"] = { 7 };
+    WriteTree(there, theirs);
+    const auto refused = [&] {
+        const SaveExportResult e = SaveExport_Game(g, dest);
+        CHECK(e.exported == 0 && e.failed == 1 && !e.error.empty() && e.lines.size() == 1);
+        CHECK(e.lines.size() == 1 && e.lines[0].find("nothing was changed") != std::string::npos);
+        CHECK(ReadTree(there) == theirs && beside(there) == std::set<std::string>{ "data" });
+    };
+    g_saveFileFailClose = [](const fs::path& t) { return t.filename().string().find("zz_save") != std::string::npos; };
+    refused();
+    g_saveFileFailClose = nullptr;
+    g_saveFileFailRename = [](const fs::path& from, const fs::path&) { return from.filename() == "data"; };
+    refused();
+    g_saveFileFailRename = [](const fs::path& from, const fs::path&) { return from.filename() == "data.exporting"; };
+    refused();
+    g_saveFileFailRename = nullptr;
+#ifdef _WIN32
+    {   // (Dolphin has one file open)
+        HeldOpen h(there / "sub" / "more.bin");
+        refused();
+    }
+#endif
+    // the one there can't come back either: both are whole, and the player reads where
+    g_saveFileFailRename = [](const fs::path&, const fs::path& to) { return to.filename() == "data"; };
+    SaveExportResult e = SaveExport_Game(g, dest);
+    g_saveFileFailRename = nullptr;
+    CHECK(e.exported == 0 && e.failed == 1 && e.lines.size() == 1 && !fs::exists(there));
+    CHECK(ReadTree(there.string() + ".before-export") == theirs && ReadTree(there.string() + ".exporting") == old);
+    fs::rename(there.string() + ".before-export", there);
+    // whole: ours in place, theirs whole beside it. Then the same once more: nothing is done
+    e = SaveExport_Game(g, dest);
+    CHECK(e.exported == 3 && e.failed == 0 && e.error.empty() && ReadTree(there) == old);
+    CHECK(ReadTree(there.string() + ".before-export") == theirs);
+    CHECK(beside(there) == (std::set<std::string>{ "data", "data.before-export" }));
+    e = SaveExport_Game(g, dest);
+    CHECK(e.exported == 3 && e.lines.size() == 1 && beside(there).size() == 2);
+    // a folder that has the name of one of the save's files: it steps aside with the rest
+    fs::remove(there / "zz_save.dat");
+    fs::create_directories(there / "zz_save.dat" / "inside");
+    e = SaveExport_Game(g, dest);
+    CHECK(e.exported == 3 && ReadTree(there) == old && fs::is_directory(there.string() + ".before-export-2/zz_save.dat/inside"));
+    // the program ends at any step: whichever save has the name is whole, and the one that was there is whole somewhere
+    WriteTree(there, theirs);
+    fs::remove_all(there.string() + ".before-export");
+    fs::remove_all(there.string() + ".before-export-2");
+    steps = AtEveryStep(dest, root / "ends", [&] { CHECK(SaveExport_Game(g, dest).exported == 3); });
+    CHECK(steps >= 8);
+    for (int i = 0; i < steps; i++)
+    {
+        const fs::path one = root / "ends" / std::to_string(i) / "Wii" / place;
+        const Tree now = ReadTree(one), kept = ReadTree(one.string() + ".before-export");
+        CHECK(now == theirs || (kept == theirs && (now == old || (now.empty() && ReadTree(one.string() + ".exporting") == old))));
+    }
+    fs::remove_all(root / "ends");
+#ifndef _WIN32
+    // Dolphin's folder is a link to one elsewhere: it stays one
+    WriteTree(root / "elsewhere" / "data", theirs);
+    fs::remove_all(there);
+    fs::create_directory_symlink(root / "elsewhere" / "data", there);
+    CHECK(SaveExport_Game(g, dest).exported == 3 && fs::is_symlink(there) && ReadTree(root / "elsewhere" / "data") == old);
+#endif
     fs::remove_all(root);
 }
 
