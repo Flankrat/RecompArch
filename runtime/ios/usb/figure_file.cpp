@@ -128,6 +128,12 @@ void FigureFile::Write(size_t at, const void* from, size_t size)
     m_lastWrite = std::chrono::steady_clock::now();
 }
 
+bool FigureFile::Written() const
+{
+    std::lock_guard g(m_lock);
+    return m_written;
+}
+
 bool FigureFile::WrittenWithin(std::chrono::milliseconds time) const
 {
     std::lock_guard g(m_lock);

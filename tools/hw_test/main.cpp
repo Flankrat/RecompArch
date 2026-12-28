@@ -18,6 +18,7 @@
 //  * the native layers' check of a game's function by its hash (cpu/code_shape.h).
 // Usage: run recomparch_hw_test with no arguments. Every check that fails is printed, and the
 // exit status is zero only when there were no failures.
+#include "platform/save_file.h"
 #include "notices.h"
 #include "hw/hw.h"
 #include "hw/dsp.h"
@@ -1270,21 +1271,14 @@ static void TestCardStop()
     CHECK(StopWhileGameRuns(kLong));
     CHECK(OnDisk() == "dd");
 
-    // a save that couldn't be written (its temporary file's name is a folder's) is tried once more:
+    // a save that couldn't be written (platform/save_file.h: as on a full disk) is tried once more:
     // still not possible, then possible (long before the next try that would come by itself, 5 s or more)
-    std::filesystem::path file;
-    std::error_code ec;
-    for (const auto& e : std::filesystem::recursive_directory_iterator(IOS_NandRoot(), ec))
-        if (e.path().extension() == ".gci") file = e.path();
-    CHECK(!file.empty());
-    if (file.empty()) return;
-    const std::filesystem::path blocked = file.string() + ".tmp";
-    std::filesystem::create_directory(blocked);
+    g_saveFileFailClose = [](const std::filesystem::path&) { return true; };
     write(TestCard('e'), 0, kEnd);
     CHECK(!StopWhileGameRuns(kLong));
     CHECK(OnDisk() == "dd");
     CHECK(!StopWhileGameRuns(kLong));
-    std::filesystem::remove(blocked);
+    g_saveFileFailClose = nullptr;
     int whole = -1;
     CHECK(StopWhileGameRuns(kLong, {}, [&](int i) {
         if (whole < 0 && OnDisk() == "ee") whole = i;

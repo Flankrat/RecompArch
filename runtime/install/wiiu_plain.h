@@ -18,6 +18,7 @@
 #include "player_key_named.h"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -49,6 +50,10 @@ struct WiiuLimits
     uint64_t image = 0x5D3A00000ull;   // a disc image (a whole Wii U disc)
     bool checkSpace = true;         // refuse when the output's drive has less free space than the title needs
     uint64_t spareSpace = 64u << 20;   // and that much more
+    // for the caller's progress window (each may be null): bytes to write, bytes written, and whether to stop
+    std::atomic<uint64_t>* expected = nullptr;
+    std::atomic<uint64_t>* done = nullptr;
+    const std::atomic<bool>* cancel = nullptr;
 };
 
 enum class WiiuOpen
@@ -118,7 +123,8 @@ namespace wiiu_test
 {
 void CbcEncrypt(const uint8_t key[16], uint8_t iv[16], uint8_t* data, size_t size);
 void Sha1(const void* data, size_t size, uint8_t out[20]);
-// Called with the "<out>.part" folder before the first file is written ("write") and before it is renamed ("rename")
+// Called with the "<out>.part" folder before the first file is written ("write") and before it is renamed ("rename"), and before the
+// stored key file is read ("keys")
 extern void (*g_step)(const char* step, const std::filesystem::path& part);
 }
 #endif

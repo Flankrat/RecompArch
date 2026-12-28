@@ -1,0 +1,18 @@
+The PSP in RecompArch (the library recomparch_psp beside the program) is built with parts of PPSSPP
+(https://github.com/hrydgard/ppsspp) by Henrik Rydgard and the PPSSPP Project, GPL-2.0-or-later, used here under
+GPL-3.0-or-later. PPSSPP's licence text, with the notice of PSPSDK, is PPSSPP.txt beside this file; the notices of the
+libraries that PPSSPP brings along are in PPSSPP-libraries.txt. The player's own part of the code, families/psp and
+runtime/psp, is RecompArch's (GPL-3.0-or-later).
+
+Where the source is (GPL-3.0 section 6, LGPL-2.1 section 6):
+- RecompArch's own source is at https://github.com/Flankrat/RecompArch, at the commit this program was built from.
+- PPSSPP's files are from commit 06d5847da382336dc93a73b5e5adcd23de2f305d:
+  https://github.com/hrydgard/ppsspp/tree/06d5847da382336dc93a73b5e5adcd23de2f305d
+  tools/psp/fetch_ppsspp.py in RecompArch's source fetches it and makes every change that was made to it: the list of
+  what is left out and what is put in its place is tools/psp/ppsspp_cuts.py. The build uses the result as it is.
+- With both, the library can be built again, also with a changed ATRAC decoder (FFmpeg's, LGPL-2.1-or-later):
+  families/psp/CMakeLists.txt.
+
+Left out are, among others, all keys and decryption, what was read out of the console's system software, fonts, and
+PPSSPP's FFmpeg. No part of the console's own software is in this program.
+RecompArch isn't PPSSPP and has nothing to do with its makers: please don't send them reports about it.

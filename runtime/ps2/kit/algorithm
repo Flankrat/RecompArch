@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Written for RecompArch. <algorithm> for a PlayStation 2 program's own library, which is built without a C++ library (tools/build_rom_code.py):
+// only what the files of runtime/ps2 in it use. Only on that build's include path.
+#pragma once
+#include <stddef.h>
+
+namespace std
+{
+// The compiler makes these from { a, b, c }: a pointer and a count, as in every C++ library.
+template <class T> class initializer_list
+{
+    const T* first_ = nullptr;
+    size_t count_ = 0;
+
+public:
+    constexpr initializer_list() = default;
+    constexpr size_t size() const { return count_; }
+    constexpr const T* begin() const { return first_; }
+    constexpr const T* end() const { return first_ + count_; }
+};
+template <class T> constexpr const T& max(const T& a, const T& b) { return a < b ? b : a; }
+template <class T> constexpr const T& min(const T& a, const T& b) { return b < a ? b : a; }
+template <class T> constexpr T max(initializer_list<T> all)
+{
+    const T* most = all.begin();
+    for (const T* p = most; p != all.end(); p++)
+        if (*most < *p)
+            most = p;
+    return *most;
+}
+// The elements from `middle` on come first. (For a handful of them: one step at a time.)
+template <class T> constexpr void rotate(T* first, T* middle, T* last)
+{
+    for (; middle != first && middle != last; middle--, last--)
+    {
+        const T moved = *(middle - 1);
+        for (T* p = middle - 1; p + 1 != last; p++)
+            *p = *(p + 1);
+        *(last - 1) = moved;
+    }
+}
+} // namespace std

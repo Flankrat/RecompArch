@@ -3,6 +3,7 @@
 #include "nds_game_library.h"
 
 #include "nds_code.h"
+#include "platform/library_check.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -28,6 +29,9 @@ std::unique_ptr<NdsGameLibrary> NdsGameLibrary::Load(const std::string& path, st
 {
     std::unique_ptr<NdsGameLibrary> lib(new NdsGameLibrary);
     void* entry = nullptr;
+    // (Linux' loader takes a library cut short without a word: library_check.h)
+    if (const std::string problem = LibraryFile_Problem(std::u8string(path.begin(), path.end())); !problem.empty())
+        return error = "The game's code is damaged (" + problem + "); build it again: " + path, nullptr;
 #ifdef _WIN32
     const int n = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
     std::wstring wide(n > 0 ? n : 1, L'\0');

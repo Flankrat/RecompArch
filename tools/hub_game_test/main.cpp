@@ -135,7 +135,7 @@ int main()
     Hub(4900);
     CHECK(s_forced == 0);
     Hub(200);
-    CHECK(s_forced == 1 && !HubGame_Running() && HubGame_LastEnd() == "stopped");
+    CHECK(s_forced == 1 && !HubGame_Running() && HubGame_LastEnd() == "stopped" && HubGame_Forced().empty());
     CHECK(LogContains("has saved and ended") && !LogContains("didn't end"));
 
     std::printf("one that hangs and says nothing\n");
@@ -146,6 +146,17 @@ int main()
     Hub(200);
     CHECK(s_forced == 1 && LogContains("didn't end"));
     CHECK(!HubGame_Running() && HubGame_LastEnd() == "stopped" && !HubGame_WontEnd());
+    CHECK(HubGame_Forced() == "games/a");   // (the player is told)
+    Start("games/b");
+    CHECK(HubGame_Forced() == "games/a");   // (still, while the next one plays)
+    HubGame_ForcedSeen();
+    CHECK(HubGame_Forced().empty());
+    HubGame_Reset();
+    Hub(15100);
+    CHECK(HubGame_Forced() == "games/b" && HubGame_Running());   // (hung at a Reset: it plays again, and that is told)
+    HubGame_Stop();
+    End();
+    CHECK(HubGame_Forced().empty());   // (the last one that ended did so by itself)
 
     std::printf("one that says it is ending for ever, and doesn't even end by force\n");
     Start();
@@ -273,6 +284,20 @@ int main()
     HubGame_DropPlay();
     End();
     CHECK(HubGame_Play("games/c", false) == HubPlay::Start);
+
+    std::printf("Stop, another game, Play while a game still opens, and that is refused: the refused one isn't started again\n");
+    Start("games/a");
+    HubGame_Stop();
+    CHECK(!HubGame_PlayWaits() && HubGame_Play("games/b", true) == HubPlay::Wait && HubGame_PlayWaits());
+    s_said.push_back("@@hub refused made-up reason");
+    End(1);
+    CHECK(HubGame_PlayWaits() && HubGame_Refused() == "made-up reason");   // (the hub leaves games/b chosen then)
+    CHECK(HubGame_Play("games/b", true) == HubPlay::Start && !HubGame_PlayWaits());
+    Start("games/a");
+    HubGame_Stop();
+    CHECK(HubGame_Play("games/b", true) == HubPlay::Wait);
+    End();
+    CHECK(HubGame_Play("games/a", true) == HubPlay::Drop && !HubGame_PlayWaits());   // (chosen all the same: not started unasked)
 
     std::printf("Reset, then Play for another game: that one starts, not both\n");
     Start("games/a");

@@ -51,6 +51,10 @@ RaGame* Family_ActiveGame();
 // How long a family's stop() may take before the program ends without it (a console's library may
 // need 5 s: it waits for its game's thread)
 constexpr uint32_t kFamilyStopLimitMs = 6000;
+// Called by Family_Stop before the family's own stop(), while the game still runs (runtime/save_guard.h)
+void Family_SetBeforeStop(void (*call)());
+// Called by Family_Reset before the family's own reset(). False: it isn't reset (the hub then restarts the game)
+void Family_SetBeforeReset(bool (*call)());
 
 // The hub's lifecycle commands, for the family playing now
 void Family_Pause(bool paused);

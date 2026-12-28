@@ -40,12 +40,17 @@ struct GameEnd
 };
 struct GameSetup
 {
-    std::string image;               // path of cafe_image.bin
+    std::string image;               // path of cafe_image.bin, or empty:
+    const uint8* imageBytes = nullptr;    // ... it lies in the game's code library
+    uint64 imageSize = 0;
     GameCode code;
     std::vector<std::string> arguments;   // after the program's name
     std::string content, save;       // the game's folders on the PC (UTF-8): read-only, and its own saves
     std::string card;                // the SD card (empty: none)
     std::string cache;               // for what can be made again: the game's shaders
+    std::string console;             // the folder with files of the console's own storage (data/wiiu/mlc), or empty
+    std::string memory;              // the player's part of that storage: what titles share, and files of their own console
+    std::string font;                // the file with the console's own font (cafe_shared_fonts.cpp), or empty
     uint64 title = 0;                // the program's number on the console (its app.xml)
     uint64 leaveAfter = 0;           // milliseconds of guest time after which it is told to leave (0: never)
     SchedulerSettings threads;
@@ -73,6 +78,7 @@ MPTR ProgramEntry();
 MPTR ProgramExport(const char* name);  // a function the program itself offers (0: it has none)
 const std::vector<std::string>& ProgramArguments();   // its file name first
 bool LoadImageFile(const std::string& path, std::string& error);
+bool LoadImageBytes(std::vector<uint8> bytes, std::string& error);
 void BindImports(const GameCode& code);
 }
 

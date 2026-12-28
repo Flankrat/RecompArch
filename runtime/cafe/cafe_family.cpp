@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The Wii U as a console family (../family/family.h): a library beside the program, which shows the
-// pictures it makes and gives it the player's pad and settings. A game is a folder, made by
-// tools/build_cafe_game.py:
-//   cafe_image.bin        the game's memory at its start
-//   cafe_code.dll / .so   its recompiled functions
-//   content               its files
+// pictures it makes and gives it the player's pad and settings. A game comes in one of two ways:
+//   - as the player has it: disc_image is a .rpx (the hub's rom.bin) or the folder of a decrypted program (code, content,
+//     meta), and game_code_lib the one library tools/cafe_library.py made of it. Its files are read from content beside code.
+//   - as a folder made by tools/build_cafe_game.py (tests): disc_image is its cafe_image.bin (the game's memory at its start),
+//     beside it cafe_code.dll / .so (its recompiled functions) and content
 // Saves go where the program says.
 #include <algorithm>
 #include <atomic>
@@ -22,6 +22,8 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <dlfcn.h>
 #endif
 
 #include "../family/family.h"
@@ -30,7 +32,9 @@
 #include "cafe_life.h"
 #include "cafe_loader.h"
 #include "cafe_pad.h"
+#include "cafe_program_file.h"
 #include "cafe_screen.h"
+#include "cafe_settings.h"
 #include "cafe_sound.h"
 #include "cafe_unfinished.h"
 
@@ -42,6 +46,7 @@ struct RaGame
     cafe::GameSetup setup;
     std::atomic<bool> paused{ false }, over{ false }, stopping{ false };
     std::atomic<bool> running{ false };
+    int stops = 0;                   // how many calls of Stop are at work
     std::mutex lock;
     std::condition_variable changed;
 };
@@ -60,6 +65,26 @@ std::string Setting(const char* key)
     const char* value = s_game->host->setting(s_game->host, key);
     return value ? value : "";
 }
+
+// What stands in for the console's own files: console_files/wiiu beside this library (cmake/cafe.cmake)
+fs::path ConsoleFiles()
+{
+    fs::path here;
+#ifdef _WIN32
+    HMODULE me = nullptr;
+    std::vector<wchar_t> name(32768);
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (const wchar_t*)&ConsoleFiles, &me);
+    if (!GetModuleFileNameW(me, name.data(), (DWORD)name.size())) return {};
+    here = name.data();
+#else
+    Dl_info me{};
+    if (!dladdr((const void*)&ConsoleFiles, &me) || !me.dli_fname) return {};
+    here = fs::absolute(me.dli_fname);
+#endif
+    return here.parent_path() / "console_files" / "wiiu";
+}
+
+constexpr float kPadWidth = 854, kPadHeight = 480;
 
 void ReadPad(const RaHost* host)
 {
@@ -86,39 +111,73 @@ void ReadPad(const RaHost* host)
         state.rightX = stick(pad.rx);
         state.rightY = stick(pad.ry);
     }
+    RaPointer pointer{};
+    pointer.struct_size = sizeof pointer;
+    RaTouch touch{};
+    touch.struct_size = sizeof touch;
+    RaTouch* const touches[] = { &touch };
+    if (RA_HAS_FIELD(RaHost, host, touch) && host->touch(host, (uint32_t)cafe::Screen::GamePad, touches, 1) > 0)
+    {
+        state.touched = true;
+        state.touchX = touch.x / kPadWidth;
+        state.touchY = touch.y / kPadHeight;
+    }
     cafe::SetPad(state);
+    static bool s_shaking = false;            // (only this thread reads the pad)
+    if (const bool shakes = cafe::MotorRuns(); host->rumble && shakes != s_shaking)
+    {
+        s_shaking = shakes;
+        host->rumble(host, 0, shakes ? 0xC000 : 0, shakes ? 0xC000 : 0);
+    }
 }
 
-// The host shows one picture for now: the one the setting names (several at once: family.h revision 6).
+// Both screens' pictures go to the host, which shows them as the player wants (family/screens_host.h)
 void ShowPictures(RaGame* game)
 {
     const RaHost* host = game->host;
-    const cafe::Screen screen = Setting("wiiu.screen") == "gamepad" ? cafe::Screen::GamePad : cafe::Screen::Television;
-    cafe::Picture picture;
-    std::vector<uint8_t> turned;
+    const RaScreenInfo television{ sizeof(RaScreenInfo), 1280, 720, 0, 1, "Television" };
+    const RaScreenInfo pad{ sizeof(RaScreenInfo), (uint32_t)kPadWidth, (uint32_t)kPadHeight, 1, 1, "GamePad" };
+    const RaScreenInfo* const screens[] = { &television, &pad };
+    const bool both = RA_HAS_FIELD(RaHost, host, touch) && host->set_screens(host, 2, screens) == RA_OK;
+    cafe::Picture pictures[2];
+    std::vector<uint8_t> turned[2];
     while (!game->over)
     {
         ReadPad(host);
-        if (!cafe::WaitForPicture(screen, picture, 4)) continue;
-        turned.resize(picture.pixels.size());
-        for (size_t i = 0; i < turned.size(); i += 4)       // red, green, blue -> blue, green, red
+        const uint32_t fresh = cafe::WaitForPictures(pictures, 4);
+        RaFrame frames[2]{};
+        RaScreenFrame shown[2]{};
+        const RaScreenFrame* list[2];
+        uint32_t count = 0;
+        for (uint32_t s = 0; s < 2; s++)
         {
-            turned[i] = picture.pixels[i + 2];
-            turned[i + 1] = picture.pixels[i + 1];
-            turned[i + 2] = picture.pixels[i];
-            turned[i + 3] = 0xFF;
+            const cafe::Picture& picture = pictures[s];
+            if (!(fresh >> s & 1) || !picture.width || !picture.height) continue;
+            turned[s].resize(picture.pixels.size());
+            for (size_t i = 0; i < turned[s].size(); i += 4)       // red, green, blue -> blue, green, red
+            {
+                turned[s][i] = picture.pixels[i + 2];
+                turned[s][i + 1] = picture.pixels[i + 1];
+                turned[s][i + 2] = picture.pixels[i];
+                turned[s][i + 3] = 0xFF;
+            }
+            RaFrame& frame = frames[s];
+            frame.struct_size = sizeof frame;
+            frame.kind = RA_FRAME_CPU_BGRA8;
+            frame.width = picture.width;
+            frame.height = picture.height;
+            frame.aspect = 16.0f / 9.0f;
+            frame.pixels = turned[s].data();
+            frame.pitch = picture.width * 4;
+            frame.done_us = (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            shown[s] = { sizeof(RaScreenFrame), s, 0, RA_SCREEN_NEW, &frame };
+            list[count++] = &shown[s];
         }
-        RaFrame frame{};
-        frame.struct_size = sizeof frame;
-        frame.kind = RA_FRAME_CPU_BGRA8;
-        frame.width = picture.width;
-        frame.height = picture.height;
-        frame.aspect = 16.0f / 9.0f;
-        frame.pixels = turned.data();
-        frame.pitch = picture.width * 4;
-        frame.done_us = (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-        host->present(host, &frame);
+        if (!count) continue;
+        if (both) host->present_screens(host, count, list);
+        else if (fresh & 1) host->present(host, &frames[0]);       // (a host that knows one screen: the television)
     }
+    if (host->rumble) host->rumble(host, 0, 0, 0);
 }
 
 void Play(RaGame* game)
@@ -133,6 +192,7 @@ void Play(RaGame* game)
         }
         game->running = true;
     }
+    Say(RA_LOG_INFO, game->setup.threads.sideBySide ? "the console's cores run at the same time" : "the console's cores run one after the other");
     const cafe::GameEnd end = cafe::RunGame(game->setup);
     if (end.how == cafe::GameEnd::Failed)
     {
@@ -161,25 +221,56 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* error, size_t err
         return nullptr;
     };
     if (s_game) return fail("a Wii U game is open already");
-    const fs::path image = info->disc_image && *info->disc_image ? PathFromUtf8(info->disc_image)
-                                                                 : PathFromUtf8(info->install_dir ? info->install_dir : "") / "cafe_image.bin";
+    const auto given = [](const char* path) { return PathFromUtf8(path ? path : ""); };
+    const fs::path picked = info->disc_image && *info->disc_image ? given(info->disc_image) : given(info->install_dir) / "cafe_image.bin";
+    const fs::path library = given(info->game_code_lib);
     std::error_code e;
-    if (!fs::is_regular_file(image, e)) return fail("cafe_image.bin is missing: build the game again");
+    const bool prepared = picked.filename() == "cafe_image.bin";
+    if (prepared && !fs::is_regular_file(picked, e)) return fail("cafe_image.bin is missing: build the game again");
+    if (!prepared && !fs::exists(picked, e)) return fail("The game's file or folder isn't there any more.");
+    if (!prepared && (library.empty() || !fs::is_regular_file(library, e))) return fail("The game's code hasn't been built yet. Build the game first.");
     char saves[4096];
     if (host->path(host, RA_PATH_SAVES, saves, sizeof saves) != RA_OK) return fail("there is no folder for its saves");
     auto game = std::make_unique<RaGame>();
     game->host = host;
-    game->setup.image = PathToUtf8(image);
     std::string why;
-    if (!cafe::LoadCode(image.parent_path() / cafe::kCodeLibrary, game->setup.code, why)) return fail(why.c_str());
-    game->setup.content = PathToUtf8(image.parent_path() / "content");
+    cafe::GameImage image;
+    if (!cafe::LoadCode(prepared ? picked.parent_path() / cafe::kCodeLibrary : library, game->setup.code, why, &image)) return fail(why.c_str());
+    if (prepared)
+    {
+        game->setup.image = PathToUtf8(picked);
+        game->setup.content = PathToUtf8(picked.parent_path() / "content");
+    }
+    else
+    {
+        if (!image.bytes) return fail("The game's code was built for another version of RecompArch. Build the game again.");
+        game->setup.imageBytes = image.bytes;
+        game->setup.imageSize = image.size;
+        const cafe::ProgramFolder parts = cafe::FindParts(picked);
+        game->setup.title = parts.title;
+        game->setup.content = PathToUtf8(parts.content);
+        Say(RA_LOG_INFO, std::format("the program {}{}, its files {}", PathToUtf8(picked.filename()), parts.name.empty() ? "" : " (" + parts.name + ")",
+                                     parts.content.empty() ? std::string("none") : game->setup.content));
+    }
     game->setup.save = PathToUtf8(PathFromUtf8(saves) / "wiiu" / "save");
     game->setup.card = PathToUtf8(PathFromUtf8(saves) / "wiiu" / "sdcard");
+    game->setup.memory = PathToUtf8(PathFromUtf8(saves) / "wiiu" / "mlc");
     char cache[4096];
     if (host->path(host, RA_PATH_CACHE, cache, sizeof cache) == RA_OK) game->setup.cache = PathToUtf8(PathFromUtf8(cache) / "wiiu" / "graphics");
-    else game->setup.cache = PathToUtf8(image.parent_path() / "cache");
+    else game->setup.cache = PathToUtf8((prepared ? picked : library).parent_path() / "cache");
+    // (RECOMP_WIIU_FONT, RECOMP_WIIU_MLC: tests)
+    const char* const font = std::getenv("RECOMP_WIIU_FONT");
+    const char* const storage = std::getenv("RECOMP_WIIU_MLC");
+    game->setup.font = font ? font : PathToUtf8(ConsoleFiles() / "shared_font.ttf");
+    game->setup.console = storage ? storage : PathToUtf8(ConsoleFiles() / "mlc");
     game->setup.tell = [host](const std::string& title, const std::string& text) { host->notice(host, RA_NOTICE_WARNING, title.c_str(), text.c_str()); };
     s_game = game.get();
+    // (nothing recompiled is found then, so everything goes through the interpreter; the console's own functions stay ours)
+    if (const std::string compiled = Setting("wiiu.compiled"); compiled == "0" || compiled == "false")
+    {
+        game->setup.code.functionCount = 0;
+        Say(RA_LOG_INFO, "the compiled code is off: everything is interpreted");
+    }
     // The television's sound goes to the host, which measures it and plays it (muted in tests). The GamePad's
     // speaker is left out until the host has a second output (family.h; it comes with several screens).
     cafe::SetSoundSink([host](int device, const int16_t* samples, uint32_t frames, uint32_t channels) {
@@ -187,7 +278,12 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* error, size_t err
         const RaAudioBlock block{ sizeof(RaAudioBlock), RA_SAMPLES_S16, samples, frames, channels, 48000 };
         host->audio_push(host, &block);
     });
-    game->setup.threads.sideBySide = Setting("wiiu.cores") == "side";
+#ifdef __ANDROID__
+    const unsigned hostThreads = 1;     // a phone has eight, but some are slow ones: not measured, so not by itself
+#else
+    const unsigned hostThreads = std::thread::hardware_concurrency();
+#endif
+    game->setup.threads.sideBySide = cafe::CoresAtTheSameTime(Setting("wiiu.cores"), game->setup.title, hostThreads);
     game->setup.threads = cafe::SettingsFromEnvironment(game->setup.threads);
     return game.release();
 }
@@ -213,6 +309,9 @@ int Start(RaGame* game)
     }
     play.join();
     show.join();
+    // (the program ends its process right after this: a Stop that is still at work has to be through)
+    std::unique_lock lock(game->lock);
+    game->changed.wait_for(lock, std::chrono::seconds(5), [&] { return !game->stops; });
     return RA_OK;
 }
 int Pause(RaGame* game, int paused)
@@ -223,6 +322,8 @@ int Pause(RaGame* game, int paused)
     cafe::HoldThreads(paused != 0);
     return RA_OK;
 }
+// (the hub saved settings while the game plays: how the screens are shown is the host's, the rest is for the next start)
+int ApplySettings(RaGame*) { return RA_OK; }
 RaRunState State(RaGame* game)
 {
     if (game->over || game->stopping) return RA_STATE_STOPPING;
@@ -230,41 +331,58 @@ RaRunState State(RaGame* game)
     return game->paused ? RA_STATE_PAUSED : RA_STATE_RUNNING;
 }
 // The game is asked to leave, as the HOME menu does it, so that it can save. If it doesn't, it is ended after
-// kPatience, counted from its last change to a save; at the latest after kLongest, because the host ends the
-// process 5 seconds after its own request. A save cut off by that goes back to the one before (cafe_unfinished.h).
+// kPatience, counted from its last change to a save; at the latest after kLongest. A save cut off by that goes back to the
+// one before (cafe_unfinished.h).
+int StopNow(RaGame* game);
 int Stop(RaGame* game)
 {
+    { std::lock_guard lock(game->lock); game->stops++; }
+    const int result = StopNow(game);
+#ifdef CAFE_CHECKS
+    if (const char* slow = std::getenv("RECOMP_TEST_SLOW_STOP")) std::this_thread::sleep_for(std::chrono::milliseconds(std::atoi(slow)));
+#endif
+    std::lock_guard lock(game->lock);
+    game->stops--;
+    game->changed.notify_all();
+    return result;
+}
+int StopNow(RaGame* game)
+{
     using Clock = std::chrono::steady_clock;
-    constexpr std::chrono::milliseconds kPatience{ 2000 }, kLongest{ 4000 }, kStep{ 20 };
-    const Clock::time_point asked = Clock::now();
+    constexpr std::chrono::milliseconds kPatience{ 1500 }, kLongest{ 4000 }, kStep{ 20 };     // (cafe_unfinished.cpp needs some of 2 s too)
     {
         std::lock_guard lock(game->lock);
         game->stopping = true;
         if (!game->running || game->over) return RA_OK;
     }
+    if (std::getenv("RECOMP_WIIU_DEBUG")) cafe::SayThreads([](const char* line) { Say(RA_LOG_INFO, line); });
+    cafe::unfinished::Stopping();
     cafe::unfinished::Paused(false);
     cafe::HoldThreads(false);
     cafe::AskToLeave();
+    const Clock::time_point asked = cafe::unfinished::Now();        // (in the game's time, as its last change)
     std::unique_lock lock(game->lock);
     const auto over = [&] { return game->over.load(); };
-    while (Clock::now() < std::min(asked + kLongest, std::max(asked, cafe::unfinished::LastChange()) + kPatience))
+    while (cafe::unfinished::Now() < std::min(asked + kLongest, std::max(asked, cafe::unfinished::LastChange()) + kPatience))
         if (game->changed.wait_for(lock, kStep, over)) return RA_OK;
     lock.unlock();
     cafe::StopGame();
     lock.lock();
     return game->changed.wait_for(lock, kPatience, over) ? RA_OK : RA_ERR_FAILED;
 }
+}
 
-const RaSetting kSettings[] = {
-    { "screen", "Picture", "Which of the console's two pictures is shown.", "graphics", RA_SETTING_CHOICE, "tv", "tv=Television|gamepad=GamePad", 0, 0, 0 },
-    { "cores", "Processor cores", "How the console's three cores run. One after the other is the safe choice and always goes the same way; at the same time is "
-      "faster on a PC with several free cores.", "system", RA_SETTING_CHOICE, "turns", "turns=One after the other|side=At the same time", 0, 0, 0 },
-};
+// The host is about to write a crash report: what the game was doing
+static void OnCrash(RaGame*)
+{
+    cafe::SayWhereGuestIs([](const char* line) { if (s_game) s_game->host->log(s_game->host, RA_LOG_ERROR, "wiiu", line); });
 }
 
 // what the shared code needs of a program
 void Log_Write(int level, const std::string& text)
 {
+    static const bool all = std::getenv("RECOMP_WIIU_DEBUG") != nullptr;       // (the finest lines too: refused files and the like)
+    if (all && level == 0) level = 1;
     Say(level > 2 ? RA_LOG_ERROR : level > 1 ? RA_LOG_WARN : level > 0 ? RA_LOG_INFO : RA_LOG_DEBUG, text);
 }
 [[noreturn]] void Fatal(const std::string& text)
@@ -281,14 +399,16 @@ extern "C" RA_FAMILY_EXPORT const RaFamily* ra_family_get(uint32_t abi)
         f.abi = RA_FAMILY_ABI;
         f.id = "wiiu";
         f.name = "Wii U";
-        f.settings = kSettings;
-        f.setting_count = (uint32_t)std::size(kSettings);
+        f.settings = kRaCafeSettings;
+        f.setting_count = (uint32_t)RA_CAFE_SETTING_COUNT;
         f.probe = Probe;
         f.open = Open;
         f.start = Start;
         f.pause = Pause;
         f.state = State;
+        f.apply_settings = ApplySettings;
         f.stop = Stop;
+        f.on_crash = OnCrash;
         return f;
     }();
     return abi == RA_FAMILY_ABI ? &family : nullptr;

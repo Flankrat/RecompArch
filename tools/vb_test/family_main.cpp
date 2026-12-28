@@ -7,6 +7,7 @@
 // Usage: recomparch_vb_family_test [--play <game.vb> [--library <file>] [--pictures N] [--mash] [--missed <file>] [--shot <file.ppm>]]
 //   --play: runs one game file as fast as it goes and prints check numbers of what came out. --mash: buttons held in turn.
 //   --missed: the list of code that wasn't compiled, for the next build. --shot: the last picture
+#include "platform/save_file.h"
 #include "vb_family_game.inc"
 #include "retro/retro_family.h"
 #include "retro_vb/vb_cartridge.h"
@@ -458,9 +459,9 @@ void Library(const fs::path& root)
     Bytes busy = Game();
     busy[family_game_busy] |= 1;
     s_hub.mash = false;   // (the buttons are kept too, in the first bytes)
-    const Result high = Fast(root, busy, "", 400);
+    const Result high = Fast(root, busy, "", 1300); // (only after 1200 is it known that this memory never rests)
     s_hub.mash = true;
-    Check(high.save.size() == kSave && high.save[0] == 1 && (high.save[0xFFF0] | high.save[0xFFF1] << 8) > 380 && !high.save[8], "the whole of the cartridge's memory is watched for changes");
+    Check(high.save.size() == kSave && high.save[0] == 1 && (high.save[0xFFF0] | high.save[0xFFF1] << 8) > 1280 && !high.save[8], "the whole of the cartridge's memory is watched for changes");
     s_hub.settings["vb.compiled"] = "0";
     const Result off = Fast(root, Game(), VB_TEST_LIBRARY, 400);
     Check(off.seen == plain.seen && off.status == "compiled 0.0 %" && Has(off.notices, "settings ask"), "nor when the settings say so");
@@ -503,11 +504,11 @@ void Library(const fs::path& root)
 }
 
 #ifdef __linux__
-// The disk is full: what would be the new save ends in a device that takes nothing. The old save stays, and the player hears it.
+// The disk is full: no new save gets there whole. The old save stays, and the player hears it.
 void FullDisk(const fs::path& root)
 {
     s_hub.game = root / "Full";
-    const fs::path save = s_hub.game / "saves" / "Full.sav", next = s_hub.game / "saves" / "Full.sav.new";
+    const fs::path save = s_hub.game / "saves" / "Full.sav";
     Write(s_hub.game / "game" / kRetroGameFile, Game());
     Bytes old(kSave, 0x55);
     old[0] = 9, old[1] = old[2] = old[3] = 0;
@@ -515,7 +516,7 @@ void FullDisk(const fs::path& root)
     s_hub.notices.clear();
     Session s;
     Check(s.Open(s_hub.game / "game"), "a game opens");
-    fs::create_symlink("/dev/full", next);   // (opening it removes a .new file that a cut-off write left)
+    g_saveFileFailClose = [](const fs::path&) { return true; };   // (platform/save_file.h: as if the last bytes had not fitted)
     s.Start();
     WaitPictures(60);
     Check(Read(save) == old, "a full disk: the old save stays whole");
@@ -523,7 +524,7 @@ void FullDisk(const fs::path& root)
         std::lock_guard g(s_hub.lock);
         Check(Has(s_hub.notices, "The game's save couldn't be written."), "and that is said");
     }
-    fs::remove(next); // room again
+    g_saveFileFailClose = nullptr;   // room again
     s.Stop();
     const Bytes now = Read(save);
     Check(now.size() == old.size() && now[0] == 10 && now[kSave - 1] == 0x55, "with room again it is written after all");

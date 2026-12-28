@@ -59,7 +59,7 @@ class MainActivity : AppCompatActivity() {
     // is read through its descriptor, /proc/self/fd/<n>, which the core opens like any path.
     private val pickDisc = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { install(listOf(it)) } }
     private val showFound = registerForActivityResult(FoundGamesActivity.Pick()) { if (it.isNotEmpty()) install(it) }
-    private val keys = PlayerKeys(this)
+    private val keys = PlayerKeys(this) { scanFolders() }   // (the game folders' games may have waited for it)
     private val pickCode = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val game = importFor
         if (uri != null && game != null) importCode(uri, game)
@@ -78,20 +78,17 @@ class MainActivity : AppCompatActivity() {
             menu.add(R.string.settings).setOnMenuItemClickListener { startActivity(SettingsActivity.intent(this@MainActivity)); true }
             menu.add(R.string.game_folders).setOnMenuItemClickListener { foldersDialog(); true }
             menu.add(R.string.build_all).setOnMenuItemClickListener { buildAll(); true }
-            // (as the desktop hub's Options > Consoles: a page for each, with its own settings)
-            menu.add(R.string.consoles).setOnMenuItemClickListener { startActivity(ConsolesActivity.intent(this@MainActivity)); true }
             menu.add(R.string.controllers).setOnMenuItemClickListener { startActivity(ControllersActivity.intent(this@MainActivity)); true }
             // (as the desktop hub's Tools > Save Manager: every installed game's saves, importing them)
             menu.add(R.string.save_manager).setOnMenuItemClickListener { startActivity(SaveManagerActivity.intent(this@MainActivity)); true }
-            if (NativeLibrary.takesKeys()) {
-                menu.add(R.string.wii_key).setOnMenuItemClickListener { keys.ask(NativeLibrary.KEY_WII); true }
-                menu.add(R.string.xbox360_key).setOnMenuItemClickListener { keys.ask(NativeLibrary.KEY_XBOX360); true }
-            }
-            menu.add(R.string.share_log).setOnMenuItemClickListener { shareLog(); true }
-            menu.add(R.string.share_fifo).setOnMenuItemClickListener { shareFifo(); true }
             menu.add(R.string.update_check).setOnMenuItemClickListener { Updater.checkNow(this@MainActivity); true }
-            menu.add(R.string.credits_title).setOnMenuItemClickListener { startActivity(CreditsActivity.intent(this@MainActivity)); true }
-            menu.add(R.string.about).setOnMenuItemClickListener { about(); true }
+            // (the consoles and the key files are in Settings, as on the desktop)
+            menu.addSubMenu(R.string.help).apply {
+                add(R.string.share_log).setOnMenuItemClickListener { shareLog(); true }
+                add(R.string.share_fifo).setOnMenuItemClickListener { shareFifo(); true }
+                add(R.string.credits_title).setOnMenuItemClickListener { startActivity(CreditsActivity.intent(this@MainActivity)); true }
+                add(R.string.about).setOnMenuItemClickListener { about(); true }
+            }
         }
         root.addView(toolbar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         root.addView(consoleChoice(), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
@@ -405,12 +402,16 @@ class MainActivity : AppCompatActivity() {
     private var scanAgain = false         // a folder was added while they were being searched
     private var newFolder: Uri? = null    // the folder just added: what is in it is shown once it is searched
     private val standings = HashMap<String, FileStanding>()
-    private fun standing(id: String) = standings.getOrPut(id) { FileStanding.parse(NativeLibrary.fileStatus(id)) }
+    private fun standing(d: Library.Disc): FileStanding {
+        val s = standings.getOrPut(d.gameId) { FileStanding.parse(NativeLibrary.fileStatus(d.gameId)) }
+        // (without the key its ID, which tells the console, may be missing)
+        return if (d.needsKey.isEmpty()) s else s.copy(standing = s.standing.copy(console = d.needsKey, status = getString(R.string.needs_key, d.needsKey)))
+    }
 
     /** The game folders' games that aren't installed, each once. */
     private fun notInstalled(): List<Library.Disc> {
         val installed = HubData.games.orEmpty().map { it.id }.toSet()
-        return found.discs.filter { it.gameId !in installed }.distinctBy { it.gameId }
+        return found.discs.filter { it.gameId !in installed }.distinctBy { it.gameId.ifEmpty { it.uri.toString() } }
     }
 
     /** The installed games read again. Only while this screen is in front: reading them puts each game's
@@ -425,7 +426,7 @@ class MainActivity : AppCompatActivity() {
     private fun showRows() {
         val games = HubData.games.orEmpty()
         val others = notInstalled()
-        consoleCounts = ConsoleChoice.counts(games.map { it.standing.console } + others.map { standing(it.gameId).standing.console })
+        consoleCounts = ConsoleChoice.counts(games.map { it.standing.console } + others.map { standing(it).standing.console })
         // (the chosen console's last game is gone: all of them. What was chosen stays remembered: its games
         // may only not have been found yet)
         val chosen = ConsoleChoice.valid(AppSettings.console(this), consoleCounts, HubData.consoleListFrom)
@@ -436,7 +437,7 @@ class MainActivity : AppCompatActivity() {
             out.add(getString(if (Library.folders(this).isEmpty()) R.string.no_games else R.string.no_games_folders))
         out.addAll(games.filter { shown(it.standing.console) })
         // the game folders' games that aren't installed yet, as the desktop's game list shows them
-        val more = others.filter { shown(standing(it.gameId).standing.console) }
+        val more = others.filter { shown(standing(it).standing.console) }
         if (more.isNotEmpty()) out.add(Heading(getString(R.string.in_game_folders)))
         out.addAll(more)
         rows = out
@@ -497,12 +498,12 @@ class MainActivity : AppCompatActivity() {
     private fun showFoundGames(folder: Uri) {
         fun here(files: List<Uri>) = files.map { found.addressIn(folder, it).toString() }.toTypedArray()
         val games = HubData.games.orEmpty().map { "${it.id}\t${it.title}\t${it.standing.console}\t\t1\t0" } + notInstalled().map {
-            val s = standing(it.gameId)
+            val s = standing(it)
             "${it.gameId}\t${it.title.ifEmpty { it.name }}\t${s.standing.console}\t${found.addressIn(folder, it.uri)}\t0\t${if (s.unplayable) 1 else 0}"
         }
-        HubData.found = NativeLibrary.foundGames(arrayOf(Library.documentsIn(folder)), found.discs.map { "${found.addressIn(folder, it.uri)}\t${it.gameId}" }.toTypedArray(),
+        HubData.found = NativeLibrary.foundGames(arrayOf(Library.documentsIn(folder)), found.discs.map { "${found.addressIn(folder, it.uri)}\t${it.gameId}\t${it.needsKey}" }.toTypedArray(),
             here(found.unknown), here(found.crashed), here(found.locked), games.toTypedArray())
-            .mapNotNull { FoundRow.parse(it) }
+            .mapNotNull { FoundRow.parse(it) }.map { if (it.state == "needskey") it.copy(why = keys.why(it.console)) else it }
         if (HubData.found.isEmpty()) message(getString(R.string.games_found), getString(R.string.games_found_none))
         else showFound.launch(Unit)
     }
@@ -584,8 +585,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun discCard(d: Library.Disc): View {
         val title = d.title.ifEmpty { d.name }
-        val s = standing(d.gameId)
-        return gameCard(title, about(title, listOf(s.standing.console, d.gameId, d.name), s.standing, s.testedText), { d.art },
+        val s = standing(d)
+        val note = if (d.needsKey.isEmpty()) s.testedText else keys.why(d.needsKey)
+        return gameCard(title, about(title, listOf(s.standing.console, d.gameId, d.name), s.standing, note), { d.art },
             if (s.unplayable) null else mainButton(R.string.install, title) { install(listOf(d.uri)) })
     }
 

@@ -207,3 +207,23 @@ GameFileKind GameFile_Kind(const fs::path& file)
     const size_t have = GameFile_Read(file, 0, start.data(), start.size());
     return GameFile_KindOf(start.data(), have, GameFile_Size(file));
 }
+
+bool GameFile_WiiHeader(const fs::path& file, uint8_t (&out)[kWiiHeaderBytes])
+{
+    uint8_t d[0x10] = {};
+    if (GameFile_Read(file, 0, d, sizeof(d)) != sizeof(d)) return false;
+    // (the same places as Container's)
+    uint64_t at = 0;
+    if (!memcmp(d, "RVZ\x01", 4) || !memcmp(d, "WIA\x01", 4)) at = 0x58;
+    else if (!memcmp(d, "CISO", 4))
+    {
+        if (d[8] != 1) return false;   // (the first block isn't in the file)
+        at = 0x8000;
+    }
+    else if (!memcmp(d, "WBFS", 4))
+    {
+        if (d[8] < 9 || d[8] > 20) return false;   // (a sector of 512 bytes to 1 MB)
+        at = (uint64_t)1 << d[8];
+    }
+    return GameFile_Read(file, at, out, kWiiHeaderBytes) == kWiiHeaderBytes && DiscHeader(out, kWiiHeaderBytes).console == kWii.console;
+}

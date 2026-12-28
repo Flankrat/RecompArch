@@ -948,9 +948,10 @@ void CreateNew(std::ofstream& out, const fs::path& p, const std::string& name)
 class ContentWriter
 {
 public:
-    ContentWriter(const fs::path& root, std::vector<const FstFile*> files) : m_root(root), m_files(std::move(files)) {}
+    ContentWriter(const fs::path& root, std::vector<const FstFile*> files, const WiiuLimits& limits) : m_root(root), m_files(std::move(files)), m_limits(limits) {}
     void operator()(uint64_t at, const uint8_t* p, size_t n)
     {
+        if (m_limits.cancel && *m_limits.cancel) Throw(WiiuOpen::Refused, "The install was cancelled.");
         while (m_next < m_files.size())
         {
             const FstFile& f = *m_files[m_next];
@@ -961,6 +962,7 @@ public:
             const size_t take = (size_t)(std::min<uint64_t>(end, at + n) - start);
             if (!m_out.write((const char*)p + (start - at), (std::streamsize)take)) Throw(WiiuOpen::Refused, "The installed game's files couldn't be written (is the disk full?).");
             m_written += take;
+            if (m_limits.done) *m_limits.done += take;
             if (m_written == f.size)
             {
                 m_out.close();
@@ -978,6 +980,7 @@ private:
     std::vector<const FstFile*> m_files;
     size_t m_next = 0;
     uint64_t m_written = 0;
+    const WiiuLimits& m_limits;
     std::ofstream m_out;
 };
 
@@ -1062,6 +1065,8 @@ void InstallTitle(const OpenTitle& t, ContentSource& src, const fs::path& part, 
         const fs::space_info s = fs::space(part, ec);
         if (!ec && (s.available < lim.spareSpace || s.available - lim.spareSpace < total)) Throw(WiiuOpen::TooBig, "There isn't enough free space for this Wii U game.");
     }
+    if (lim.expected) *lim.expected = total;
+    if (lim.done) *lim.done = 0;
     TestStep("write", part);
     for (const std::string& d : fst.dirs)
         if (Wanted(d)) fs::create_directories(PathOf(part, d));
@@ -1081,7 +1086,7 @@ void InstallTitle(const OpenTitle& t, ContentSource& src, const fs::path& part, 
             else data.push_back(files[i]);
         }
         if (data.empty()) continue;
-        ContentWriter w(part, data);
+        ContentWriter w(part, data, lim);
         StreamContent(src, *tmd.Index(index), t.key, w);
         if (!w.Done()) Damaged("a file lies past its content's end");
     }

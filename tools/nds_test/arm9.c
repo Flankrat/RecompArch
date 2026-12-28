@@ -150,6 +150,9 @@ static u32 divisions(void)
     return s;
 }
 void program(void) { OUT[3] = divisions(); while (SHARED[7] != 0x39) {} OUT[2] = SHARED[8]; done(2); for (;;) {} }
+#elif TEST == 10
+/* Saving without end: the second processor's */
+void program(void) { done(0); for (;;) {} }
 #endif
 
 #ifndef HOST

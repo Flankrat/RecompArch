@@ -57,8 +57,9 @@ GAME = [
     'announce', m.li(5, 1), m.stw(5, 0, 3), m.SYNC, m.lwz(3, 0, 4), m.BLR,
     # look(flag, box): the box, the flag, isync, the box again: that one is no older than the flag
     'look', m.lwz(7, 0, 4), m.lwz(5, 0, 3), m.ISYNC, m.lwz(6, 0, 4), m.subf(3, 5, 6), m.BLR,
-    # wait_fixed(): waits for a word whose address the compiler knows
-    'wait_fixed', m.lis(3, 0x1003), m.lwz(4, 0x300, 3), m.cmpwi(4, 0), (m.beq, 'wait_fixed'), m.BLR,
+    # wait_fixed(): waits for a word whose address the compiler knows. It counts its turns, so they cost what they are (no
+    # ESPRESSO_WAIT): with 500 more for each, the time share the test gives it would not last
+    'wait_fixed', m.lis(3, 0x1003), m.lwz(4, 0x300, 3), m.addi(5, 5, 1), m.cmpwi(4, 0), (m.beq, 'wait_fixed'), m.BLR,
     # pick(n): a switch; its table is in the data
     'pick', m.cmplwi(3, 2), (m.bgt, 'other'), 'pick_table', m.lis(4, 0), m.addi(4, 4, 0), m.slwi(3, 3, 2),
     m.lwzx(4, 4, 3), m.mtctr(4), m.BCTR,
@@ -581,6 +582,50 @@ class CoverageTest(unittest.TestCase):
     def test_barriers(self):
         self.assertEqual(self.body(m.SYNC, m.LWSYNC, m.EIEIO, m.ISYNC, m.BLR)[1:5],
                          ['ESPRESSO_SYNC();', 'ESPRESSO_LWSYNC();', 'ESPRESSO_LWSYNC();', 'ESPRESSO_ISYNC();'])
+
+
+class WaitingLoopTest(unittest.TestCase):
+    """cafe_recomp.only_waits: loops that can do nothing but wait."""
+    ISYNC, LOAD, IS_1 = 0x4C00012C, 0x801E0000, 0x2C000001           # isync; lwz r0, 0(r30); cmpwi r0, 1
+
+    @staticmethod
+    def back(words, options=12):                                     # beq (12) to the loop's beginning
+        return 16 << 26 | options << 21 | 2 << 16 | (-4 * words & 0xFFFC)
+
+    def waits(self, *loop):
+        def words(address):
+            return loop[address // 4] if 0 <= address < 4 * len(loop) else None
+        return cafe_recomp.only_waits(words, 0, 4 * (len(loop) - 1))
+
+    def test_loops_that_wait(self):
+        self.assertTrue(self.waits(self.ISYNC, self.LOAD, self.IS_1, self.back(3)))          # The Wonderful 101's
+        self.assertTrue(self.waits(self.LOAD, self.IS_1, self.back(2)))
+        self.assertTrue(self.waits(self.LOAD, 0x54006FFF, self.back(2)))                      # rlwinm. r0, r0, 13, 31, 31
+        self.assertTrue(self.waits(self.LOAD, 0x80600004, self.IS_1, self.back(3)))           # lwz r3, 4(0)
+        self.assertTrue(self.waits(self.LOAD, self.IS_1, 0x41820010, 0x4BFFFFF4))             # beq out; b back
+        self.assertTrue(self.waits(self.LOAD, 0x7C001800, self.back(2)))                      # cmpw r0, r3: r3 stays
+
+    def test_loops_that_do_something(self):
+        for what, loop in {
+                'nothing read': (self.IS_1, self.back(1)),
+                'a store': (self.LOAD, 0x901E0004, self.IS_1, self.back(3)),
+                'a call': (self.LOAD, 0x48001001, self.IS_1, self.back(3)),
+                'a pointer that moves on': (0x807E0000, 0x3BDE0004, 0x2C030001, self.back(3)),           # lwz r3, 0(r30); addi r30, r30, 4
+                'a load that moves on': (0x847E0004, 0x2C030001, self.back(2)),                           # lwzu
+                'a count': (self.LOAD, 0x38A50001, self.IS_1, self.back(3)),                              # addi r5, r5, 1
+                'CTR': (self.LOAD, self.IS_1, self.back(2, 16)),                                          # bdnz
+                'a list walked': (0x83DE0000, 0x2C1E0000, self.back(2)),                                  # lwz r30, 0(r30)
+                'the turn before': (0x2C000001, self.LOAD, self.back(2)),                                 # compares what the last turn read
+                'the time': (0x7C6C42E6, self.LOAD, self.IS_1, self.back(3)),                             # mftb r3
+                'a way round inside': (self.LOAD, self.IS_1, 0x41820008, self.ISYNC, self.back(4)),
+                'too long to look at': (self.LOAD, *[self.ISYNC] * 12, self.IS_1, self.back(14))}.items():
+            self.assertFalse(self.waits(*loop), what)
+
+    def test_the_code_says_so(self):
+        body = CoverageTest.body(self, self.ISYNC, self.LOAD, self.IS_1, self.back(3), m.BLR)
+        self.assertTrue(any('ESPRESSO_WAIT(4);' in line for line in body), body)
+        body = CoverageTest.body(self, 0x38A50001, self.LOAD, self.IS_1, self.back(3), m.BLR)
+        self.assertTrue(any('ESPRESSO_SPEND(4);' in line for line in body), body)
 
 
 class GameCubeWiiUntouchedTest(unittest.TestCase):

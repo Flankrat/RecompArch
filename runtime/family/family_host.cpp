@@ -11,6 +11,7 @@
 #include "family/family_library.h"
 #include "family/family_settings.h"
 #include "family/gc_wii_family.h"
+#include "family/screens_host.h"
 #ifndef __ANDROID__
 #include "gameboy/gb_family.h"
 #include "gameboy/gba_family.h"
@@ -30,9 +31,11 @@
 #include "input/gamepad.h"
 #include "input/hotkeys.h"
 #include "save_backup.h"
+#include "save_guard.h"
 #include "input/mapping.h"
 #include "input/test_pad.h"
 #include "input/xbox_mapping.h"
+#include "install/player_bios.h"
 #include "install/rom_games.h"
 #include "motion/camera_gate.h"
 #include "motion/camera_player.h"
@@ -109,11 +112,14 @@ int Path(const RaHost*, RaPathKind kind, char* out, size_t outSize)
         break;
     }
     case RA_PATH_SCREENSHOTS: p = GameDir() / "screenshots"; break;   // (as input/hotkeys.cpp)
+#ifndef __ANDROID__   // (the app has no console that asks for it, nor player_bios.cpp)
+    case RA_PATH_SYSTEM_CARD: p = SystemCard_Path(); break;
+#endif
     default: return RA_ERR_ARGS;
     }
     std::error_code ec;
-    fs::create_directories(p, ec);
-    if (!fs::is_directory(p, ec)) return RA_ERR_FAILED;
+    if (kind != RA_PATH_SYSTEM_CARD) fs::create_directories(p, ec);
+    if (kind == RA_PATH_SYSTEM_CARD ? !fs::is_regular_file(p, ec) : !fs::is_directory(p, ec)) return RA_ERR_FAILED;
     const std::u8string text = p.u8string();
     if (text.size() + 1 > outSize) return RA_ERR_ARGS;
     std::memcpy(out, text.data(), text.size());
@@ -582,7 +588,7 @@ void PostNotice(const RaHost*, RaNoticeKind kind, const char* title, const char*
 
 const RaHost s_host = {
     sizeof(RaHost), RA_FAMILY_ABI, Path, Setting, Present, FrameTarget, AudioPush, Pad, Rumble, Pointer, Body, Action,
-    Log, CrashNote, PostNotice, MotionTick, MotionDepth, FrameTargets,
+    Log, CrashNote, PostNotice, MotionTick, MotionDepth, FrameTargets, ScreensHost_Set, ScreensHost_Present, ScreensHost_Touch,
 };
 }  // namespace
 
@@ -624,6 +630,7 @@ void FamilyHost_SettingsChanged()
         std::lock_guard g(s_settingsLock);
         s_settingTexts.clear();
     }
+    ScreensHost_SettingsChanged();
     // the body's source, if a Kinect game started the motion service (Controller: the camera closes)
     if (motion::MotionService* m = MotionStarted()) StartBodySource(*m);
 }
@@ -658,10 +665,27 @@ void FamilyHost_BackUpSaves(const RaFamily* family, const fs::path& install, con
 {
     const fs::path saves = GameDir() / "saves";   // (RA_PATH_SAVES)
     const std::string id = family->id;
+    const fs::path old = library.parent_path().parent_path() / "user";
+    if (id == "xbox" || id == "x360")
+    {
+        SaveGuardGame g;
+        g.family = id, g.saves = saves, g.install = install, g.old = old;
+        g.paused = Family_Paused;
+        g.resume = [] { Family_Pause(false); };
+        if (const fs::path copy = SaveGuard_Start(GameDir(), g); !copy.empty())
+        {
+            const std::u8string where = copy.lexically_relative(GameDir()).generic_u8string();
+            Notice_Post(NoticeKind::Warning, "Check your save",
+                        "The last session ended in the middle of a save. If it is damaged: the last whole copy is in " +
+                            std::string(where.begin(), where.end()) + ".");
+        }
+        Family_SetBeforeStop([] { SaveGuard_Wait(); });
+        Family_SetBeforeReset(SaveGuard_Wait);
+    }
     std::vector<SavePart> parts;
     if (id == "xbox") parts = SaveBackup_XboxParts(saves, install);
     // (<app root>/user, the app root being the folder above the library's: x360_family.cpp MoveOldSaves)
-    else if (id == "x360") parts = SaveBackup_X360Parts(saves, library.parent_path().parent_path() / "user");
+    else if (id == "x360") parts = SaveBackup_X360Parts(saves, old);
     else parts = { { saves, {} } };
     SaveBackup_BeforeSession(parts, GameDir() / "save_backups" / "saves");
 }

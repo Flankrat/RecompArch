@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // dc_voice.cpp: the sound chip's 64 voices (stage S3; dc_aica.h): 16-bit, 8-bit and 4-bit ADPCM waves from sound
-// memory, loops, pitch, envelopes, the low-frequency oscillator, volume and pan, mixed into 44,100 stereo samples a second.
+// memory, loops, pitch, envelopes, the low-frequency oscillator, volume and pan, mixed into 44,100 stereo samples a second, with the disc's music.
 //
 // Written new; what the chip does, the envelope times and the oscillator's speeds and depths are from MAME a9ce991f,
 // src/devices/sound/aica.cpp. Its terms, for the two tables of times and the ones of the oscillator that stand here:
@@ -177,6 +177,19 @@ void DcAica::Voices()
     int32_t left = 0, right = 0;
     const Tables& t = T();
     const bool mono = Reg(0x2800) & 0x8000;
+    // a sample to both sides, `down` steps quieter, with the volume and the pan of its register (a voice's 24, or 2040 and 2044)
+    const auto send = [&](int32_t s, uint32_t down, uint32_t reg) {
+        const uint32_t loud = reg >> 8 & 15, pan = mono ? 0 : reg & 31, aside = (pan & 15) * 32;
+        if (!loud) return;
+        down += (15 - loud) * 32;
+        const auto side = [&](bool quieter) {
+            const uint32_t d = down + (quieter ? aside : 0);
+            return (quieter && (pan & 15) == 15) || d > 1023 ? 0 : s * t.gain[d] >> 15;
+        };
+        left += side(!(pan & 16)), right += side(pan & 16);
+    };
+    for (uint32_t n = 0; n < 2; n++)
+        if (disc_music[n]) send(disc_music[n], 0, Reg(0x2040 + n * 4));
     for (uint32_t n = 0; n < 64; n++)
     {
         DcVoice& v = voice[n];
@@ -223,17 +236,7 @@ void DcAica::Voices()
             if (rising) s = s * (v.level >> 16) >> 10;                  // (the attack is a straight line of the loudness)
             else down += uint32_t((LOUDEST - v.level) >> 16);
             if (lfo & 7) down += uint32_t(Quieter(lfo >> 3 & 3, turn)) >> (7 - (lfo & 7));
-            const uint32_t loud = r[9] >> 8 & 15, pan = mono ? 0 : r[9] & 31;
-            if (loud)
-            {
-                down += (15 - loud) * 32;
-                const uint32_t aside = (pan & 15) * 32;
-                const auto side = [&](bool quieter) {
-                    const uint32_t d = down + (quieter ? aside : 0);
-                    return (quieter && (pan & 15) == 15) || d > 1023 ? 0 : s * t.gain[d] >> 15;
-                };
-                left += side(!(pan & 16)), right += side(pan & 16);
-            }
+            send(s, down, r[9]);
         }
         // on to the next position
         uint64_t step = uint64_t(1024 + pitch) << (octave + 8);         // (of 1 << 18: FRACTION is 10 + 8)

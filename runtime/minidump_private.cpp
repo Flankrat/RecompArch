@@ -427,7 +427,7 @@ struct TextCleaner
 };
 }   // namespace
 
-std::string Text_MakePrivate(const std::string& text, const PrivateNames& names)
+std::string Text_MakePrivate(const std::string& text, const PrivateNames& names, bool insideWords)
 {
     struct Folder { std::string path; size_t parent; bool nobody; };       // parent: where its last part starts
     struct Name { std::string name; bool alone, exact; };                  // alone: also when not in a path
@@ -445,13 +445,23 @@ std::string Text_MakePrivate(const std::string& text, const PrivateNames& names)
             if (n.size() < 3 || NamesNobody(n)) continue;
             // three letters alone only as the account writes them: Max, but not "max 8 threads"
             people.push_back({ n, n.size() > 3 || n == Narrow(who)[0], n.size() == 3 });
+            // "John Smith" written together, as in the folder of a game (install/local_games.cpp LocalGames_FolderFor)
+            std::string together;
+            for (const char c : n)
+                if (IsWord(c)) together += c;
+            const bool ascii = std::all_of(n.begin(), n.end(), [](char c) { return (unsigned char)c < 0x80; });
+            if (ascii && together.size() > 3 && together != n && !NamesNobody(together)) people.push_back({ together, true, false });
         }
 
     const TextCleaner t{ text };
     std::string out;
     out.reserve(text.size());
+    size_t insideUntil = insideWords ? text.size() : 0;   // up to here a name counts inside a longer word as well
     for (size_t at = 0; at < text.size();)
     {
+        // a game's folder, games/<title without spaces>/: the title can hold a name as a word of its own
+        if (t.Sep(at))
+            if (const size_t n = t.Match(at, "\\games\\")) insideUntil = std::max(insideUntil, at + n + t.NameLength(at + n));
         size_t used = 0;   // characters of the text that `out` has something else for
         // the player's own folder: ~. Another one that only starts the same (Max, Maxine): its name hidden
         for (const Folder& f : folders)
@@ -493,9 +503,16 @@ std::string Text_MakePrivate(const std::string& text, const PrivateNames& names)
         // the names of the account, its folder and the computer, as whole words
         for (const Name& p : people)
         {
-            if (used || t.WordBefore(at)) break;
+            if (used) break;
             const size_t n = t.Match(at, p.name);
-            if (!n || t.WordAt(at + n)) continue;
+            if (!n) continue;
+            if (at + n <= insideUntil && p.name.size() > 3)
+            {
+                out += kUser;
+                used = n;
+                break;
+            }
+            if (t.WordBefore(at) || t.WordAt(at + n)) continue;
             const bool inPath = t.Sep(at + n) || (at >= 1 && t.Sep(at - 1) == 1) || (at >= 3 && t.Sep(at - 3) == 3);
             if (!inPath && (!p.alone || (p.exact && text.compare(at, n, p.name) != 0))) continue;
             out += kUser;

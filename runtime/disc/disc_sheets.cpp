@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Disc images made of a text and one or more files with sectors: CUE sheets and GDI lists. The same
-// rules as tools/disc/image.py.
+// Disc images with a list of tracks: CUE sheets and GDI lists, a text and one or more files with sectors (the same rules as
+// tools/disc/image.py), and .cdi, which has its list behind the sectors.
 #include "disc_parts.h"
 
 #include "platform/utf8_path.h"
 
 #include <algorithm>
+#include <cstring>
 #include <map>
 
 namespace fs = std::filesystem;
@@ -20,6 +21,11 @@ std::string Upper(std::string s)
     for (char& c : s)
         if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
     return s;
+}
+
+void AddOnce(std::vector<fs::path>& files, const fs::path& file)
+{
+    if (std::find(files.begin(), files.end(), file) == files.end()) files.push_back(file);
 }
 
 // Text out of the sheet for a message: short, and always UTF-8
@@ -239,8 +245,16 @@ Layout OpenCue(const fs::path& path)
     }
     if (tracks.empty()) throw Error("The CUE sheet has no tracks.");
     std::vector<std::shared_ptr<Bytes>> files;
-    for (const std::string& name : names) files.push_back(OpenFile(Beside(path, name)));
-    return LayOut(tracks, files, names);
+    std::vector<fs::path> found;
+    for (const std::string& name : names)
+    {
+        const fs::path file = Beside(path, name);
+        files.push_back(OpenFile(file));
+        AddOnce(found, file);
+    }
+    Layout out = LayOut(tracks, files, names);
+    out.files = std::move(found);
+    return out;
 }
 
 // One line for each track: number, first sector, 0 (sound) or 4 (data), bytes of a sector, file, where it begins in the file
@@ -263,7 +277,9 @@ Layout OpenGdi(const fs::path& path)
             throw Error("The GDI file has a line this program does not understand (track " + std::to_string(k) + ").");
         if (number != k) throw Error("The GDI file's tracks are not in order.");
         Extent e;
-        e.bytes = OpenFile(Beside(path, w[4]));
+        const fs::path file = Beside(path, w[4]);
+        e.bytes = OpenFile(file);
+        AddOnce(out.files, file);
         e.first = start;
         e.count = offset < e.bytes->size() ? (e.bytes->size() - offset) / size : 0;
         e.offset = offset;
@@ -282,6 +298,116 @@ Layout OpenGdi(const fs::path& path)
         out.tracks.push_back(std::move(t));
         out.extents.push_back(std::move(e));
     }
+    return out;
+}
+
+// DiscJuggler's .cdi: all tracks one after the other from the file's start, each with the gap before it, then the list of them.
+// The file's last 8 bytes are the version and where the list is: from the file's start, in version 3.5 from its end. What the list's
+// fields are is what the tool cdirip (DeXT, Lawrence Williams) knows of them; no code of it is here. Numbers are little-endian:
+//   sessions (2), then for each: tracks (2), the tracks, 12 bytes (13 from version 3 on)
+//   a track: 4 bytes, and 8 more if they aren't zero; the mark twice; 4; a name's length (1) and the name; 19; 4, and 8 more if they are
+//   80000000; 2; gap (4), sectors (4); 6; kind (4: 0 music, 1 Mode 1, 2 Mode 2); 12; first sector (4), all sectors with the gap (4); 16;
+//   bytes of a sector (4: 0 2048, 1 2336, 2 2352); 29; from version 3 on 5, then 4, and 78 more if they are FFFFFFFF
+Layout OpenCdi(const fs::path& path)
+{
+    constexpr uint32_t kVersion2 = 0x80000004, kVersion3 = 0x80000005, kVersion35 = 0x80000006;
+    constexpr uint8_t kMark[10] = { 0, 0, 1, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF };
+    constexpr uint64_t kLongestCd = 1 << 20;    // sectors; no CD has half as many
+    const Error damaged(NameOf(path) + " is damaged or cut off, or a kind of CDI file this program does not know.");
+    const std::shared_ptr<Bytes> file = OpenFile(path);
+    const uint64_t size = file->size();
+    uint8_t foot[8];
+    if (size < 16 || size > kMaxBytes || !file->read(size - 8, 8, foot)) throw damaged;
+    const auto word = [](const uint8_t* p) { return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; };
+    const uint32_t version = word(foot), where = word(foot + 4);
+    if (version != kVersion2 && version != kVersion3 && version != kVersion35) throw damaged;
+    if (!where || where > size) throw damaged;
+    const uint64_t list = version == kVersion35 ? size - where : where;
+    if (list >= size - 8 || size - 8 - list > kMostText) throw damaged;
+    std::vector<uint8_t> text((size_t)(size - 8 - list));
+    if (!file->read(list, text.size(), text.data())) throw damaged;
+    size_t at = 0;
+    const auto skip = [&](size_t n)
+    {
+        if (text.size() - at < n) throw damaged;
+        at += n;
+        return text.data() + at - n;
+    };
+    const auto number = [&](size_t n)
+    {
+        const uint8_t* p = skip(n);
+        uint32_t v = 0;
+        for (size_t i = 0; i < n; i++) v |= (uint32_t)p[i] << 8 * i;
+        return v;
+    };
+
+    Layout out;
+    out.medium = DiscMedium::Cd;
+    uint64_t stored = 0;                        // where the next track's bytes begin
+    int64_t next = -150;                        // and the sector its gap begins at: the first track's lies before sector 0
+    const uint32_t sessions = number(2);
+    for (uint32_t s = 1; s <= sessions; s++)
+    {
+        const uint32_t tracks = number(2);
+        for (uint32_t k = 0; k < tracks; k++)
+        {
+            if (number(4)) skip(8);
+            for (int i = 0; i < 2; i++)
+                if (memcmp(skip(sizeof kMark), kMark, sizeof kMark) != 0) throw damaged;
+            skip(4);
+            skip(number(1));
+            skip(19);
+            if (number(4) == 0x80000000) skip(8);
+            skip(2);
+            const uint32_t gap = number(4), length = number(4);
+            skip(6);
+            const uint32_t kind = number(4);
+            skip(12);
+            const uint32_t first = number(4), all = number(4);
+            skip(16);
+            const uint32_t code = number(4);
+            skip(29);
+            if (version != kVersion2)
+            {
+                skip(5);
+                if (number(4) == 0xFFFFFFFF) skip(78);
+            }
+            if (kind > 2 || code > 2 || (kind == 0 && code != 2) || (kind == 1 && code == 1) || !length || (uint64_t)gap + length > all || all > kLongestCd ||
+                out.tracks.size() >= 99) throw damaged;
+            const uint32_t bytes = code == 0 ? kUser : code == 1 ? kMode2 : kRaw;
+            if (stored + (uint64_t)all * bytes > list) throw damaged;
+
+            if (out.tracks.empty()) next = std::max<int64_t>(next, -(int64_t)gap);
+            else if (const int before = out.tracks.back().session; before != (int)s)
+            {
+                // the lead-out and lead-in between two sessions, as for a CUE sheet above; the list says itself where the usual gap ends
+                next += (before == out.tracks[0].session ? 6750 : 2250) + 4500;
+                if (gap == 150 && first < kLongestCd) next = std::max(next, (int64_t)first - 150);
+            }
+            DiscTrack t;
+            t.number = (int)out.tracks.size() + 1;
+            t.kind = kind == 0 ? DiscTrackKind::Audio : kind == 1 ? DiscTrackKind::Mode1 : DiscTrackKind::Mode2;
+            t.session = (int)s;
+            t.control = ControlOf(t.kind);
+            t.whole = bytes == kRaw;
+            t.start = (uint64_t)(next + gap);
+            t.sectors = length;
+            Extent e;
+            e.first = (uint64_t)std::max<int64_t>(next, 0);
+            e.count = t.start + length - e.first;
+            e.bytes = file;
+            e.offset = stored + (uint64_t)((int64_t)e.first - next) * bytes;
+            e.size = e.stride = bytes;
+            e.audio = kind == 0;
+            t.pregap = (uint32_t)(t.start - e.first);
+            out.tracks.push_back(std::move(t));
+            out.extents.push_back(std::move(e));
+            next += all;
+            stored += (uint64_t)all * bytes;
+        }
+        skip(version == kVersion2 ? 12 : 13);
+    }
+    if (out.tracks.empty()) throw damaged;
     return out;
 }
 

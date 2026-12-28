@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The shared "find this game's licence" step (game_licence.h).
 #include "game_licence.h"
+#include "unbuffered.h"
 #include <fstream>
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -48,7 +49,8 @@ bool ReadCandidate(const GameLicenceKind& kind, const fs::path& p, std::vector<u
     if (fs::is_symlink(p, ec) || !fs::is_regular_file(p, ec)) return false;
     const uintmax_t size = fs::file_size(p, ec);
     if (ec || size < kind.size_min || size > kind.size_max) return false;
-    std::ifstream f(p, std::ios::binary);
+    std::ifstream f;
+    OpenUnbuffered(f, p);
     if (!f) return false;
     out.assign((size_t)size, 0);
     f.read((char*)out.data(), (std::streamsize)size);
