@@ -516,7 +516,14 @@ std::string Rom_PlayStationDiscSays()
 {
     // (a whole PlayStation disc is known by its row where discs can be opened)
     for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
-        if (!std::strcmp(c->console, "ps1") && c->disc) return "this is a PlayStation 2 disc, which RecompArch can't play yet, or a damaged PlayStation one";
+        if (!std::strcmp(c->console, "ps1") && c->disc)
+        {
+            // (a PlayStation 2 one too, where that console is: then there is nothing on this disc to start)
+            for (size_t k = 0; const RomConsole* two = RomConsole_At(k); k++)
+                if (!std::strcmp(two->console, "ps2") && two->disc)
+                    return "this has the mark of a PlayStation or PlayStation 2 disc, but nothing on it that can be started: its image is damaged or not complete";
+            return "this is a PlayStation 2 disc, which this RecompArch can't play, or a damaged PlayStation one";
+        }
     return "this is a PlayStation or PlayStation 2 disc, and RecompArch can't play these discs yet, only PlayStation programs (.psexe, .ps-exe)";
 }
 
