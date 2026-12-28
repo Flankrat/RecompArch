@@ -33,7 +33,9 @@ Install the file like any other game, press **Build the game's code**, then **Pl
 ## Speed
 
 The PC's processor draws the picture, so a program that draws a lot can run below full speed.
-On our test PC (a Core i7-14700K) all the programs we tried ran at full speed; an older PC may not manage that.
+On our test PC (a Core i7-14700K), while it was busy with other work, six of nine complete games ran at 60 pictures a second nearly all
+the time. Kaiju Lunch Break fell to about 25 and DreamKarts to about 35 in full scenes, and Ridgeline ran at 30 to 60. We haven't
+measured them on a quiet PC yet.
 
 ## What we tried
 
@@ -47,7 +49,7 @@ Ten complete free homebrew games, with buttons pressed by a script and the pictu
 | Overbearing Burgers | to game over, without sound |
 | Kaiju Lunch Break | the whole lunch break and into overtime |
 | Tux Racer | the whole first course, Bunny Hill. Loading takes about two minutes. **Frozen River stops with "Out of memory"** |
-| DreamKarts | two laps of a race |
+| DreamKarts | a race, into the second of three laps |
 | Ridgeline | a few minutes of driving |
 | Rockbot | the start of the first stage |
 | Flyboy | a few minutes of play |
