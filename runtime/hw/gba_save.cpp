@@ -5,29 +5,15 @@
 #ifdef RECOMP_HAS_MGBA
 
 #include <algorithm>
-#include <cerrno>
+#include <chrono>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
-#include <fstream>
 #include <memory>
 #include <new>
 #include <system_error>
 #include <vector>
 
-#include <fcntl.h>
 #include <mgba-util/vfs.h>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
-#include <unistd.h>
-#endif
 
 namespace fs = std::filesystem;
 
@@ -39,6 +25,7 @@ struct SaveFile : VFile
 {
     fs::path path;
     std::function<void(bool)> told;
+    std::function<void(const SaveFileFound&)> found;
     std::unique_ptr<uint8_t[]> room{ new uint8_t[kRoom]() };   // never moves: the game holds its address
     size_t size = 0, at = 0;
     std::vector<uint8_t> stored;    // what the file on disk holds
@@ -49,83 +36,34 @@ struct SaveFile : VFile
         std::error_code ec;
         // (a link to somewhere else stays one)
         if (const fs::path real = fs::canonical(path, ec); !ec) path = real;
-        const bool there = fs::exists(path, ec);
-        if (ec) return false;
-        if (!there) return true;
-        const uintmax_t length = fs::file_size(path, ec);
-        if (ec || length > kRoom) return false;
-        std::ifstream f(path, std::ios::binary);
-        if (!f || (length && !f.read((char*)room.get(), (std::streamsize)length))) return false;
-        size = (size_t)length;
-        stored.assign(room.get(), room.get() + size);
-        return true;
-    }
-
-    // Written to <save>.tmp, put on the disk itself, then renamed over the save: a full disk, a crash or a power cut never leaves
-    // half a save. Without the sync a rename can reach the disk before the data does (ext4, NTFS and others allow that order), so
-    // after a power cut the save could be there but empty. Whatever lies at the .tmp name is removed first and the file is made new
-    // (O_EXCL / CREATE_NEW): a link put there is never followed, so nothing outside the save folder can be written through it.
-    // On any failure the .tmp is removed and the old save stays as it was.
-    bool Write() const
-    {
-        fs::path beside = path;
-        beside += ".tmp";
-        std::error_code ec;
-        fs::remove(beside, ec);   // (a link is removed itself, not what it points to)
-        const auto fail = [&] {
-            std::error_code any;
-            fs::remove(beside, any);
-            return false;
-        };
-        const uint8_t* data = room.get();
-        size_t left = size;
-#ifdef _WIN32
-        const HANDLE h = CreateFileW(beside.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (h == INVALID_HANDLE_VALUE) return false;
-        bool good = true;
-        while (good && left)
+        // (what versions before platform/save_file.h left when they were ended in the middle of a write)
+        fs::path left = path;
+        left += ".tmp";
+        if (std::error_code e; fs::is_regular_file(fs::symlink_status(left, e)) && fs::last_write_time(left, e) < fs::file_time_type::clock::now() - std::chrono::minutes(10) && !e)
+            fs::remove(left, e);
+        fs::path from = path;
+        for (const SaveFileFound& s : SaveFile_Recover(path))
         {
-            DWORD done = 0;
-            const DWORD chunk = (DWORD)(std::min)(left, (size_t)(1u << 30));
-            good = ::WriteFile(h, data, chunk, &done, nullptr) && done == chunk;
-            data += done, left -= done;
+            if (s.state == SaveFileFound::Waiting) from = s.file;
+            if (found) found(s);
         }
-        good = FlushFileBuffers(h) && good;   // (on the disk before it replaces the old save)
-        good = CloseHandle(h) && good;
-#else
-        const int fd = ::open(beside.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
-        if (fd < 0) return false;
-        bool good = true;
-        while (good && left)
-        {
-            const ssize_t done = ::write(fd, data, left);
-            if (done < 0 && errno == EINTR) continue;
-            good = done > 0;
-            if (good) data += done, left -= (size_t)done;
-        }
-        good = (fsync(fd) == 0 || errno == EINVAL) && good;   // (EINVAL: a file system that can't sync has nothing more to give)
-        good = ::close(fd) == 0 && good;   // (a full disk or a quota may only show here; :: = the system's, not VFile's member)
-#endif
-        if (!good) return fail();
-        const char* fault = std::getenv("RECOMP_GBA_SAVE_FAULT");   // tests only: "rename" fails the rename on purpose
-        if (fault && !std::strcmp(fault, "rename")) ec = std::make_error_code(std::errc::io_error);
-        else fs::rename(beside, path, ec);   // (replaces the old save in one step)
-        if (ec) return fail();
-#ifndef _WIN32
-        // ...and the folder's list of names, so that the rename is on the disk too (NTFS keeps a log of renames itself)
-        if (const int dir = ::open(path.parent_path().empty() ? "." : path.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC); dir >= 0)
-        {
-            fsync(dir);
-            ::close(dir);
-        }
-#endif
+        const uintmax_t length = fs::file_size(from, ec);
+        if (!ec && length > kRoom) return false;
+        std::vector<uint8_t> bytes;
+        bool there = false;
+        if (!SaveFile_Read(from, bytes, &there)) return !there;
+        std::copy(bytes.begin(), bytes.end(), room.get());
+        size = bytes.size();
+        if (from == path) stored = std::move(bytes);   // (else it still has to get there)
         return true;
     }
 
     bool Store()
     {
         if (stored.size() == size && std::equal(stored.begin(), stored.end(), room.get())) return true;
-        const bool good = Write();
+        // whole or not at all; one that another program blocks stays beside the old save, and Load finds it (platform/save_file.h).
+        // (waited for once: the game stands still meanwhile)
+        const bool good = SaveFile_Replace(path, room.get(), size, nullptr, { .keep = true, .wait_ms = failed ? 100 : 1000 });
         if (good) stored.assign(room.get(), room.get() + size);
         if (good == failed && told) told(good);
         failed = !good;
@@ -217,11 +155,12 @@ bool Sync(VFile* vf, void* buffer, size_t size)
 }
 }   // namespace
 
-VFile* GbaSave_Open(const fs::path& path, std::function<void(bool)> told)
+VFile* GbaSave_Open(const fs::path& path, std::function<void(bool)> told, std::function<void(const SaveFileFound&)> found)
 {
     auto s = std::make_unique<SaveFile>();
     s->path = path;
     s->told = std::move(told);
+    s->found = std::move(found);
     if (!s->Load()) return nullptr;
     s->close = Close;
     s->seek = Seek;
