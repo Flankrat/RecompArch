@@ -55,7 +55,7 @@ Seen Run(const n64core::Options& options, const n64core::Pad& pad = Held())
     std::string error;
     if (!n64core::Start(Cartridge(), options, error)) { Check(false, error.c_str()); return seen; }
     n64core::SetPad(0, pad);
-    for (int frame = 0; frame < 70; frame++)
+    for (int frame = 0; frame < 90; frame++)
     {
         n64core::RunFrame();
         unsigned rate = 0;
@@ -85,7 +85,8 @@ Seen Everything(const n64core::Options& options)
     Check(a.result[2] == 512, "save memory gives back what was written");
     Check(a.result[3] == 0x23456789, "the signal processor added two numbers and stopped");
     Check(a.result[13] == (0x78345678 ^ 0x12), "single bytes of the signal processor's memory");
-    Check(a.result[14] == 0x1001, "a write that is repeated over 64 bytes, and the next one that isn't");
+    Check((a.result[14] & 0xFFFF) == 0x1001, "a write that is repeated over 64 bytes, and the next one that isn't");
+    Check(a.result[14] >> 16 == 10, "the picture's interrupt comes before the program goes on from its line");
     Check(a.result[4] == 0xFF010401 && a.result[5] >> 16 == 0x9002, "the pad's buttons");
     Check((a.result[5] & 0xFF) >= 0x80 && (int8_t)(a.result[5] >> 8) > 0, "the pad's stick: right and down");
     Check(a.result[6] >= 29 && a.result[6] <= 31, "half a second is 30 picture interrupts");

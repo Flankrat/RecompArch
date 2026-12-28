@@ -161,12 +161,12 @@ int Processor::Read(uint32_t address, int size, uint64_t* value)
         return 1;
     }
     Processor& p = *g_at_work;
+    const uint32_t lines = p.m_lines;    // (before the devices are brought up to date: that alone can ask for an interrupt)
     p.Catch_up(N::cpu.clock + (n64_play_done(p.m_cpu) - p.m_counted) * kHalfCycles >= kStale);
     constexpr auto kDirect = N::RBusDevice::VR4300_UNCACHED;
     *value = size == 4 ? N::bus.read<N::Word>(address, N::cpu, kDirect) : size == 1 ? N::bus.read<N::Byte>(address, N::cpu, kDirect)
            : size == 2 ? N::bus.read<N::Half>(address, N::cpu, kDirect) : N::bus.read<N::Dual>(address, N::cpu, kDirect);
     if (size < 8) *value &= ((uint64_t)1 << 8 * size) - 1;   // (the bus carries whole words: what else is on it isn't the program's)
-    const uint32_t lines = p.m_lines;
     p.Lines();
     if (p.m_lines != lines || N::cpu.scc.sysadFrozen || N::vi.refreshed) n64_play_stop(p.m_cpu);
     return 1;

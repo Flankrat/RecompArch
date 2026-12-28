@@ -131,8 +131,17 @@ void cmain(void)
     u32 from = count();
     status(0x24008401);
     while (count() - from < 46875000 / 2) ;
+    result[6] = pictures; result[7] = ticks;
+    /* 14 too: a program that sees the picture chip at the line of its interrupt has had the interrupt */
+    for (int i = 0; i < 10; i++)
+    {
+        while (REG(VI + 0x10) >> 1 == 1) ;
+        const u32 before = pictures;
+        while (REG(VI + 0x10) >> 1 != 1) ;
+        result[14] += (pictures == before + 1) << 16;
+    }
     status(0x24000000);
-    result[6] = pictures; result[7] = ticks; result[8] = others;
+    result[8] = others;
     result[15] = 0x600D600D;
     write_back(result, sizeof result);
     for (;;) ;
