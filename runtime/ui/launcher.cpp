@@ -17,6 +17,7 @@
 #include "found_games.h"
 #include "../external.h"
 #include "../gecko/gecko.h"
+#include "../install/folder_games.h"
 #include "../install/install.h"
 #include "../install/local_games.h"
 #include "../install/verify.h"
@@ -494,6 +495,31 @@ void RunInstall(State& st, const std::string& isoPath, bool newInstall, const fs
         st.keyMsg.clear();
     }
     Rescan(st);
+}
+
+bool Building(const State& st);
+static std::string PathUtf8(const fs::path& p);
+// Installs the game in what the player picked or dropped: a file, or a folder with its files (folder_games.h)
+// (box: off for the hub test's drop step, which reads the log instead)
+void InstallGiven(State& st, const std::string& isoPath, const std::vector<fs::path>& given, bool box = true)
+{
+    fs::path game;
+    std::string why;
+    if (given.empty()) return;
+    if (st.verifying || Building(st))
+        why = "RecompArch is building or checking a game right now. Install this one when that is done.";
+    else if (FolderGame_Find(given, game, why))
+    {
+        LOG_INFO("hub: installing from what was given: {}", PathUtf8(game));
+        return RunInstall(st, isoPath, true, game);
+    }
+    LOG_WARN("hub: nothing to install in {}: {}", PathUtf8(given.front()), why);
+    if (box) Platform_MessageBox(AppInfo::kTitle, PathUtf8(given.front().has_filename() ? given.front().filename() : given.front()) + "\n\n" + why, MsgButtons::Ok, MsgIcon::Info);
+}
+void PickGameFolder(State& st, const std::string& isoPath)
+{
+    fs::path folder;
+    if (Dialog_PickFolder(folder, "Pick the game's folder")) InstallGiven(st, isoPath, { folder });
 }
 
 // Starts the Game menu's "Verify game files": hashes every installed file on a background thread.
@@ -2041,6 +2067,7 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
     {
         if (ImGui::MenuItem(hub ? "Install a game..." : st.status == DataStatus::Missing ? "Install from a disc image..." : "Reinstall from a disc image...", nullptr, false, !busy))
             RunInstall(st, isoPath, hub || st.status == DataStatus::Missing);
+        if (hub && ImGui::MenuItem("Install a game's folder...", nullptr, false, !busy)) PickGameFolder(st, isoPath);
         if (hub && ImGui::MenuItem("Game folders...")) st.foldersOpen = true;
         if (hub && ImGui::MenuItem("Refresh game list", "F5", false, !busy))
         {
@@ -2760,6 +2787,12 @@ void DrawWelcome(State& st, const std::string& isoPath)
     {
         ImGui::CloseCurrentPopup();
         RunInstall(st, isoPath, true);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Install a game's folder..."))
+    {
+        ImGui::CloseCurrentPopup();
+        PickGameFolder(st, isoPath);
     }
     ImGui::SameLine();
     if (ImGui::Button("Not now")) ImGui::CloseCurrentPopup();
@@ -4483,6 +4516,9 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             RunInstall(st, isoPath, st.status == DataStatus::Missing);
         }
 
+        // files or a folder dropped on the window (the hub; a one-game program has its own game only)
+        if (const std::vector<fs::path> dropped = UiWindow_TakeDropped(); kGameCount > 1) InstallGiven(st, isoPath, dropped);
+
         PollBuild(st);
         PollReportSend(st);
 #ifndef __ANDROID__
@@ -4756,6 +4792,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             else if (w == "stop") HubGame_Stop();
             else if (w.rfind("bios:", 0) == 0) st.biosTest = w.substr(5);   // (with RECOMP_UI_BIOSASK: the answer to its question)
             else if (w == "reset") HubGame_Reset();
+            else if (w.rfind("drop:", 0) == 0) InstallGiven(st, isoPath, { fs::path(std::u8string(w.begin() + 5, w.end())) }, false);   // (as if dropped on the window)
             else if (w == "quit") s_quit = true;
             else if (w == "shot") hubShotNow = true;
             else if (w == "fullscreen") ToggleGameFullscreen();

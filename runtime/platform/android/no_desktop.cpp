@@ -64,6 +64,7 @@ void* UiWindow_Create(const char*, int, int) { return nullptr; }
 void UiWindow_Show() {}
 bool UiWindow_Pump(uint32_t&, uint32_t&) { return false; }
 void UiWindow_KeepResponding() {}
+std::vector<std::filesystem::path> UiWindow_TakeDropped() { return {}; }
 void UiWindow_Destroy() {}
 void* UiWindow_Handle() { return nullptr; }
 void UiWindow_SetFullscreen(bool) {}
