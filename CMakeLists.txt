@@ -983,6 +983,28 @@ if(WIN32 OR LINUX)
                                                        RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                        RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
+    # recomparch_child_test: the priority of the programs the hub starts, a build below normal and a
+    # game as usual, through the real platform code, starting itself as the child (tools/child_test)
+    if(WIN32)
+        add_executable(recomparch_child_test tools/child_test/main.cpp runtime/platform/win32/platform.cpp)
+        target_link_libraries(recomparch_child_test PRIVATE winmm user32 gdi32 shell32 ole32 advapi32)
+    else()
+        add_executable(recomparch_child_test tools/child_test/main.cpp runtime/platform/linux/platform.cpp runtime/app_rename.cpp)
+        target_include_directories(recomparch_child_test PRIVATE ${CMAKE_BINARY_DIR}/game)   # (app_info.h)
+        target_link_libraries(recomparch_child_test PRIVATE SDL3::SDL3 pthread)
+    endif()
+    target_include_directories(recomparch_child_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_child_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_child_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(recomparch_child_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(recomparch_child_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_child_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                  RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                  RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
     # recomparch_rom_build_test: what the hub says about a small console's compiled game: not built, damaged, of another
     # version, up to date (runtime/cpu/rom_build.h, tools/rom_build_test)
     add_executable(recomparch_rom_build_test tools/rom_build_test/main.cpp runtime/cpu/rom_build.cpp)
