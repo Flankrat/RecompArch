@@ -785,6 +785,8 @@ bool System::Answer()
     const int cause = hw::PendingInterrupt(hw_), channel = hw::PendingTransfer(hw_);
     if (cause < 0 && channel < 0)
     {
+        if (alarms_.empty())
+            return false;
         const auto a = std::min_element(alarms_.begin(), alarms_.end(), [](const Alarm& x, const Alarm& y) { return x.due < y.due; });
         if (a == alarms_.end() || a->due > s_.cycles)
             return false;

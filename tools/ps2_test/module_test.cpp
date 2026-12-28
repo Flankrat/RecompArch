@@ -4,11 +4,14 @@
 // Programs on the second processor (runtime/ps2/iop_modules.*, iop_library.cpp) and the sound chip they use (spu2.*). Every module is put together
 // here, word by word, so no foreign file is needed. What a module does it writes down in a list in memory; what must stand there is worked out by hand
 // from the rules of the calls, not taken from a run.
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <map>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "ps2/iop.h"
@@ -579,6 +582,220 @@ void TestSoundChip()
     Check(b.io.chip.Read(SECOND + 0x1AC) == 0x2222 && b.io.chip.Read(SECOND + 0x1AC) == 0x1111, "sound chip: what a module sent");
     Clean(b, "sound chip");
 }
+
+// From the review of #375: what a hostile or careless module could do to the program that runs it.
+void TestCareless()
+{
+    {   // numbers in bases that don't exist, then in some that do
+        Module m("numbers");
+        const uint32_t start = m.Here();
+        m.Data(0x20, {0x007A7A31}); // "1zz"
+        m.Begin();
+        for (const uint32_t base : {100u, 37u, 1u, 36u, 10u})
+            for (const uint32_t function : {36u, 38u})
+                m.Place(A0, 0x20), m.Place(A1, 0x40), m.Number(A2, base), m.Call("sysclib", function), m.LogResult(), m.Load(A0, 0x40), m.Place(T0, 0x20), m.Add({0x00882023}), m.Go(m.log); // (its end, from the start)
+        m.End(0);
+        Bench b;
+        Check(b.Load(m.File(start)) >= 32, "careless: a start");
+        const uint32_t z = 36 * 36 + 35 * 36 + 35;
+        Same(b.List(), {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, z, 3, z, 3, 1, 1, 1, 1}, "careless: numbers in odd bases");
+        Clean(b, "careless numbers");
+    }
+    for (const auto& [count, over] : std::vector<std::pair<uint32_t, bool>>{{0xFFFFFFFFu, false}, {0u, false}, {0xFFFFFFFFu, true}})
+    {   // a timer of 16 bits that is told to stand at -1, and goes round at every count, or only at its end; its handler asks to be called again
+        Module m("timer");
+        const uint32_t tick = m.Here();
+        m.Add({0x3C080000 | LIST >> 16, 0x8D090000, 0, 0x25290004, 0xAD090000, 0x03E00008, 0x24020001}); // the list grows by a word; 1
+        const uint32_t start = m.Here();
+        m.Begin(), m.Number(A0, 1), m.Number(A1, 16), m.Number(A2, 1), m.Call("timrman", 4), m.Move(S0, V0);
+        m.Move(A0, S0);
+        if (over)
+            m.Place(A1, tick), m.Number(A2, 0), m.Call("timrman", 21);
+        else
+            m.Number(A1, 1), m.Place(A2, tick), m.Number(A3, 0), m.Call("timrman", 20);
+        m.Move(A0, S0), m.Call("timrman", 23), m.Move(A0, S0), m.Number(A1, count), m.Call("timrman", 9), m.End(0);
+        Bench b;
+        Check(b.Load(m.File(start), nullptr, "", 100000) >= 32, "careless: a timer starts");
+        if (!over)
+            b.List();
+        b.Run(over ? 8 * 65536 * 3 : 8 * 128 * 200); // three times round; 200 times 128 of its cycles
+        const uint32_t times = b.Memory(LIST, 1)[0] / 4;
+        Check(over ? times == 4 : times > 150 && times <= 201, "careless: a timer that goes round at every count: " + std::to_string(times));
+        Clean(b, "careless timer");
+    }
+    {   // packets to the main processor, more than it takes
+        Module m("flood");
+        const uint32_t start = m.Here();
+        m.Begin(), m.Number(S1, 3000);
+        const uint32_t again = m.Here();
+        m.Place(A0, 0x40), m.Number(A1, 0x77), m.Number(A2, 1), m.Call("sifcmd", 15), m.Add({0x2631FFFF});
+        m.Add({0x16200000 | ((again - m.Here() - 4) / 4 & 0xFFFF), 0}), m.Log(9), m.End(0);
+        Bench b;
+        b.io.Receive(0x140000, m.File(start).data(), 0, false);
+        const Bytes f = m.File(start);
+        b.io.Receive(0x140000, f.data(), (uint32_t)f.size(), false);
+        uint32_t at;
+        const uint32_t service = b.Bind(0x80000006, &at), a[2] = {0x140000, 0};
+        b.io.Receive(at, a, 8, false), b.Send({64, 0, 0x8000000A, 0, 1, 2, 3, 4, 6, 512, 0x80000, 8, 1, service});
+        b.Run(20000000);
+        Check(b.io.to_main.size() == 1024 && b.io.flooded, "careless: a flood of packets is cut off: " + std::to_string(b.io.to_main.size()));
+        Same(b.List(), {9}, "careless: the module that sent them goes on");
+    }
+    {   // the picture's pause again and again while nobody answers: the calls that wait are counted too. And one handler ends before the next begins.
+        Module m("pauses");
+        const uint32_t handler[2] = {m.Here(), 0};
+        m.Begin(), m.Log(0xA0), m.Number(T0, 3000), m.Add({0x2508FFFF, 0x1500FFFE, 0}), m.Log(0xA1), m.End(1);
+        const uint32_t second = m.Here();
+        m.Begin(), m.Log(0xB0), m.Log(0xB1), m.End(1);
+        const uint32_t start = m.Here();
+        m.Begin();
+        m.Number(A0, 0), m.Number(A1, 1), m.Place(A2, handler[0]), m.Number(A3, 0), m.Call("vblank", 8);
+        m.Number(A0, 0), m.Number(A1, 2), m.Place(A2, second), m.Number(A3, 0), m.Call("vblank", 8), m.End(0);
+        Bench b;
+        Check(b.Load(m.File(start)) >= 32, "careless: pauses");
+        b.io.HalfPicture(), b.Run(1000000);
+        const Words one = b.List();
+        Check(one == Words({0xA0, 0xA1, 0xB0, 0xB1}) || one == Words({0xB0, 0xB1, 0xA0, 0xA1}), "careless: one handler after the other:" + Shown(one));
+        for (int n = 0; n < 3000; n++)
+            b.io.HalfPicture();
+        b.Run(200000000);
+        const uint32_t words = b.Memory(LIST, 1)[0] / 4;
+        Check(words >= 2000 && words <= 1024 * 2 + 4, "careless: calls that wait are cut off: " + std::to_string(words));
+    }
+    {   // the first module of a program that has run for an hour: the sound chip doesn't work the hour out
+        Module m("late");
+        const uint32_t start = m.Here();
+        m.Begin(), m.Log(1), m.End(0);
+        Bench b;
+        b.now = 3600 * 294912000ll, b.io.Run(b.now);
+        Check(b.Load(m.File(start)) >= 32, "careless: a late module");
+        Check(b.io.chip.worked_out < 1000, "careless: the sound chip starts now: " + std::to_string(b.io.chip.worked_out));
+    }
+}
+
+// The sound chip's sums, against the public description (psx-spx) written down once more here, in the plainest way.
+struct Chip
+{
+    static constexpr uint32_t SECOND = 0x400;
+    iop::Spu2 s;
+    Bytes ram = Bytes(2u << 20);
+    int64_t now = 0;
+    void Put(uint32_t words, const Bytes& data)
+    {
+        std::copy(data.begin(), data.end(), ram.begin());
+        s.Write(SECOND + 0x1A8, (uint16_t)(words >> 16)), s.Write(SECOND + 0x1AA, (uint16_t)words), s.Transfer(1, ram.data(), 0, (uint32_t)data.size(), true);
+    }
+    void Voice(uint32_t n, uint32_t place, uint16_t pitch = 0x1000, uint16_t adsr1 = 0x000F, uint16_t adsr2 = 0x1FC0) // on the second half, as loud as it goes, both sides
+    {
+        const uint32_t v = SECOND + n * 16;
+        s.Write(v, 0x3FFF), s.Write(v + 2, 0x3FFF), s.Write(v + 4, pitch), s.Write(v + 6, adsr1), s.Write(v + 8, adsr2);
+        s.Write(SECOND + 0x1C0 + n * 12, (uint16_t)(place >> 16)), s.Write(SECOND + 0x1C2 + n * 12, (uint16_t)place);
+        s.Write(SECOND + 0x188, 0xFFFF), s.Write(SECOND + 0x190, 0xFFFF), s.Write(SECOND + 0x198, 0x0C00), s.Write(SECOND + 0x19A, 0x8000), s.Write(0x788, 0x3FFF), s.Write(0x78A, 0x3FFF);
+    }
+    void On(uint32_t voices) { s.Write(SECOND + 0x1A0, (uint16_t)voices); }
+    std::vector<int16_t> Play(int pairs)
+    {
+        s.out.clear(), s.Run(now += pairs * iop::Spu2::CYCLES);
+        return std::exchange(s.out, {});
+    }
+    uint32_t Level(uint32_t n) { return s.Read(SECOND + n * 16 + 10); }
+};
+Bytes SoundBlock(int shift, int way, int marks, uint32_t seed)
+{
+    Bytes b = {(uint8_t)(shift | way << 4), (uint8_t)marks};
+    for (int n = 0; n < 14; n++)
+        b.push_back((uint8_t)((seed = seed * 1103515245 + 12345) >> 16));
+    return b;
+}
+void TestSoundSums()
+{
+    // How samples are packed: every way to foretell, and the shifts that count as 9.
+    for (const auto& [shift, way] : std::vector<std::pair<int, int>>{{4, 0}, {4, 1}, {5, 2}, {5, 3}, {6, 4}, {13, 1}, {14, 2}, {15, 0}, {12, 0}})
+    {
+        const Bytes one = SoundBlock(shift, way, 4, 7 + way), two = SoundBlock(shift, way, 3, 99 + way);
+        Bytes both = one;
+        both.insert(both.end(), two.begin(), two.end());
+        Chip c;
+        c.Put(0x5000, both), c.Voice(0, 0x5000), c.On(1);
+        const std::vector<int16_t> got = c.Play(50);
+        constexpr double FIRST[5] = {0, 60, 115, 98, 122}, SECOND_[5] = {0, 0, -52, -55, -60};
+        double before = 0, further = 0;
+        int far = 0, loudest = 0;
+        for (int n = 0; n < 49; n++) // (the first is heard one later: it is what the straight line begins with)
+        {
+            const uint8_t byte = both[(size_t)(n / 28 * 16 + 2 + n % 28 / 2)];
+            const int bits = n & 1 ? byte >> 4 : byte & 15, real = shift > 12 ? 9 : shift;
+            const double now = std::clamp(std::floor((bits > 7 ? bits - 16 : bits) * 4096.0 / (1 << real)) + std::floor((before * FIRST[way] + further * SECOND_[way] + 32) / 64), -32768.0, 32767.0);
+            further = before, before = now;
+            if (n > 3) // (it takes three to come up)
+                far = std::max(far, std::abs(got[(size_t)(n + 1) * 2] - (int)now));
+            loudest = std::max(loudest, std::abs((int)now));
+        }
+        Check(far <= 3 + loudest / 5000 && loudest > 5, "sound sums: way " + std::to_string(way) + ", shift " + std::to_string(shift) + ": " + std::to_string(far) + " off, loudest " + std::to_string(loudest));
+    }
+    // Falling: how loud a voice is so many samples after it is let go, for both kinds, and in its third part.
+    Bytes steady(16, 0x44);
+    steady[0] = 0, steady[1] = 7;
+    for (const int how : {0, 1, 2, 3})
+    {
+        Chip c;
+        const bool bends = how & 1, held = how & 2; // (rate 11: a step of 8 at every sample; the bent one is that part of what is left)
+        c.Put(0x5000, steady), c.Voice(0, 0x5000, 0x1000, 0x000F, held ? (uint16_t)(0x4000 | (bends ? 0x8000 : 0) | 11 << 8) : (uint16_t)(0x1FC0 | 11 | (bends ? 32 : 0))), c.On(1);
+        c.Play(held ? 10 : 100);
+        if (!held)
+            c.s.Write(Chip::SECOND + 0x1A4, 1);
+        double level = c.Level(0);
+        const double from = level;
+        c.Play(1000);
+        for (int n = 0; n < 1000; n++)
+            level += bends ? std::floor(-8 * level / 32768) : -8;
+        Check(from > 32000 && std::abs(level - c.Level(0)) < 20, std::string("sound sums: falling, ") + (bends ? "bent" : "straight") + (held ? ", held: " : ", let go: ") + std::to_string(c.Level(0)) + ", not " + std::to_string(level));
+    }
+    // A voice whose speed follows the one before it: that one stands at 0x4000, so this one runs half as fast again.
+    for (const bool follows : {false, true})
+    {
+        Chip c;
+        Bytes sound = steady;
+        for (int n = 0; n < 40; n++)
+            sound.insert(sound.end(), steady.begin(), steady.end()), sound[sound.size() - 15] = n == 39 ? 1 : 0; // 40 blocks, then its end
+        sound[1] = 7;
+        c.Put(0x5000, sound), c.Voice(2, 0x5000), c.Voice(3, 0x5008), c.s.Write(Chip::SECOND + 0x180, follows ? 8 : 0), c.On(4 | 8);
+        int n = 0;
+        while (n < 3000 && !(c.s.Read(Chip::SECOND + 0x340) & 8))
+            c.Play(1), n++;
+        Check(std::abs(n - (follows ? 39 * 28 * 2 / 3 : 39 * 28)) < 12, "sound sums: speed by the voice before: " + std::to_string(n));
+    }
+    // Which side hears what, through which half.
+    for (int how = 0; how < 6; how++)
+    {
+        Chip c;
+        c.Put(0x5000, steady), c.Voice(0, 0x5000);
+        if (how < 2)
+            c.s.Write(Chip::SECOND + (how ? 0x188 : 0x190), 0); // the voice only right, only left
+        else if (how < 4)
+            c.s.Write(Chip::SECOND + 0x198, how == 2 ? 0x0800 : 0x0400); // all voices only left, only right
+        else if (how == 4)
+            c.s.Write(Chip::SECOND + 0x19A, 0); // the half is off
+        else
+            c.s.Write(0x788, 0x1FFF), c.s.Write(Chip::SECOND + 2, 0x1FFF); // half as loud: all of the left, the voice on the right
+        c.On(1);
+        const std::vector<int16_t> got = c.Play(100);
+        const int left = got[198], right = got[199], full = 0x3FF0;
+        const int want[6][2] = {{full, 0}, {0, full}, {full, 0}, {0, full}, {0, 0}, {full / 2, full / 2}};
+        Check(std::abs(left - want[how][0]) < 40 && std::abs(right - want[how][1]) < 40, "sound sums: sides, " + std::to_string(how) + ": " + std::to_string(left) + ", " + std::to_string(right));
+    }
+    // A voice begins: where it goes back to is its start, until a mark or the program says otherwise. What was there before counts no more.
+    {
+        Chip c;
+        Bytes round = steady;
+        round[1] = 3; // its end, "go back", but no mark where to
+        c.Put(0x5000, round), c.Voice(0, 0x5000);
+        c.s.Write(Chip::SECOND + 0x1C4, 0), c.s.Write(Chip::SECOND + 0x1C6, 0x7000), c.On(1); // (an old place, where nothing lies)
+        c.Play(500);
+        const std::vector<int16_t> got = c.Play(10);
+        Check(got[18] > 0x3F00, "sound sums: a voice without a mark goes back to its start: " + std::to_string(got[18]));
+    }
+}
 } // namespace
 
 void TestModulesRun()
@@ -590,4 +807,6 @@ void TestModulesRun()
     TestBroken();
     TestDrive();
     TestSoundChip();
+    TestCareless();
+    TestSoundSums();
 }

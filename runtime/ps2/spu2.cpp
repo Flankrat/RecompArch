@@ -123,7 +123,7 @@ void Spu2::Write(uint32_t at, uint16_t x)
                     v.phase = v.phase == Voice::OFF ? Voice::OFF : Voice::RELEASE, v.counter = 0;
                     continue;
                 }
-                v.phase = Voice::ATTACK, v.level = v.counter = 0, v.next = v.start & (WORDS - 1), v.position = 0, v.old[0] = v.old[1] = 0, v.fresh = true, v.loop_set = false;
+                v.phase = Voice::ATTACK, v.level = v.counter = 0, v.next = v.loop = v.start & (WORDS - 1), v.position = 0, v.old[0] = v.old[1] = 0, v.fresh = true, v.loop_set = false;
                 k.ended &= ~(1u << voice);
             }
         break;
@@ -186,7 +186,7 @@ void Spu2::Block(int c, Voice& v)
     const uint32_t at = v.next & (WORDS - 1) & ~7u;
     Watch(at, 8);
     const uint16_t head = memory_[at];
-    const int shift = std::min(head & 15, 12), way = head >> 4 & 7;
+    const int shift = (head & 15) > 12 ? 9 : head & 15, way = head >> 4 & 7;
     v.samples[0] = v.fresh ? 0 : v.samples[28];
     for (int n = 0; n < 28; n++)
     {
@@ -295,9 +295,10 @@ void Spu2::Run(int64_t cycles)
     for (; played_ + CYCLES <= cycles; played_ += CYCLES)
     {
         int32_t l = 0, r = 0;
-        Pair(&l, &r);
+        Pair(&l, &r), worked_out++;
         if (out.size() < 1u << 18)
             out.push_back((int16_t)l), out.push_back((int16_t)r);
     }
 }
+void Spu2::Skip(int64_t cycles) { played_ += std::max<int64_t>(0, (cycles - played_) / CYCLES) * CYCLES; }
 } // namespace iop

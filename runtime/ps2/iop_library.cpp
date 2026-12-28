@@ -21,7 +21,7 @@ namespace
 const char* const NAMES[] = {"", "sysmem", "loadcore", "modload", "thbase", "thsemap", "thevent", "thmsgbx", "thfpool", "thvpool", "intrman", "timrman", "vblank", "dmacman", "sysclib", "stdio", "ioman",
                              "sifman", "sifcmd", "cdvdman", "heaplib"};
 // The console's own, too, but nothing here answers their functions to modules: pads and cards are answered to the main program (iop.cpp).
-const char* const REFUSED[] = {"secrman", "sio2man", "padman", "mcman", "mcserv", "mtapman", "excepman", "ssbusc", "sysmem2", "eecdvd"};
+const char* const REFUSED[] = {"secrman", "sio2man", "padman", "mcman", "mcserv", "mtapman", "excepman", "ssbusc"};
 constexpr int32_t BAD_THREAD = -407, BAD_SEMAPHORE = -408, BAD_EVENT = -409, BAD_BOX = -410, BAD_POOL = -411, NO_MEMORY = -400, RELEASED = -418, DELETED = -425;
 constexpr uint32_t REQUEST_END = 0x80000008, BIND = 0x80000009, CALL = 0x8000000A;
 constexpr uint32_t MOST_TEXT = 1024;
@@ -669,10 +669,10 @@ bool Modules::Timers(uint32_t n, uint32_t& v)
     case 8: v = t.mode, t.mode &= ~0x1800u; return true;
     case 9: TimerSet(t, A(1)); return true;
     case 10: v = TimerCount(t); return true;
-    case 11: TimerSet(t, TimerCount(t)), t.target = A(1); return true;
+    case 11: TimerSet(t, TimerCount(t)), t.target = A(0) < 4 ? A(1) & 0xFFFF : A(1); return true;
     case 12: v = t.target; return true;
     case 16: v = LINES[A(0) - 1]; return true;
-    case 20: t.target = A(1), t.at_target = {A(2), A(3), cpu_->s.r[28]}; return true;
+    case 20: t.target = A(0) < 4 ? A(1) & 0xFFFF : A(1), t.at_target = {A(2), A(3), cpu_->s.r[28]}; return true;
     case 21: t.at_end = {A(1), A(2), cpu_->s.r[28]}; return true;
     case 22: t.source = A(1), t.scale = std::max(A(3), 1u); return true; // (gates, A(2), aren't here)
     case 23: t.mode |= t.at_target.func ? 8 : 0, t.runs = true, TimerSet(t, 0); return true;
@@ -812,6 +812,12 @@ bool Modules::Texts(uint32_t n, uint32_t& v)
     };
     const auto number = [&](bool sign) { // (text, where its end goes, base)
         uint32_t at = a, base = c, value = 0;
+        if (base == 1 || base > 36) // no such base: no number (and what isn't a digit must never count as one)
+        {
+            if (b)
+                PutWord(b, a);
+            return 0u;
+        }
         while (kind(Byte(at)) & 8)
             at++;
         const bool minus = Byte(at) == '-';
@@ -994,9 +1000,13 @@ void Modules::SendPacket(uint32_t at, uint32_t size)
     std::vector<uint32_t> w(std::clamp((size + 3) / 4, 4u, 32u));
     for (uint32_t k = 0; k < w.size(); k++)
         w[k] = Word(at + k * 4);
+    Post(std::move(w));
+}
+void Modules::Post(std::vector<uint32_t> packet) // to the main processor; nobody may fill its queue without end
+{
     side_.flooded = side_.flooded || side_.to_main.size() >= 1024;
     if (!side_.flooded)
-        side_.to_main.push_back(std::move(w));
+        side_.to_main.push_back(std::move(packet));
 }
 void Modules::SendDma(uint32_t list, uint32_t count)
 {
@@ -1029,7 +1039,7 @@ bool Modules::Commands(uint32_t n, uint32_t& v)
 {
     const auto send = [&](uint32_t what, std::vector<uint32_t> words) {
         words.insert(words.begin(), {(uint32_t)(16 + words.size() * 4), 0, what, 0});
-        side_.to_main.push_back(std::move(words));
+        Post(std::move(words));
     };
     MipsState& s = cpu_->s;
     switch (n)

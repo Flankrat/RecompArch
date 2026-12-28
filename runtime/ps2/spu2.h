@@ -28,6 +28,8 @@ public:
     // Memory of the second processor to the chip's, or back. Gives how many of its cycles that takes.
     int64_t Transfer(int core, uint8_t* ram, uint32_t address, uint32_t bytes, bool to_chip);
     void Run(int64_t cycles);                // plays up to this time
+    void Skip(int64_t cycles);               // up to this time nothing was on: nothing is worked out
+    uint64_t worked_out = 0;                 // how many pairs so far (for tests)
     std::function<void()> interrupt;         // a voice or a transfer has reached the place the program watches
     std::vector<int16_t> out;                // pairs that are finished and not taken yet
 
