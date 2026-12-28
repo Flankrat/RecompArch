@@ -929,6 +929,7 @@ if(WIN32 OR LINUX)
     # instructions and the game file loader, on made-up files (tools/n3ds_test). Nothing in
     # RecompArch uses runtime/n3ds yet
     add_executable(recomparch_n3ds_test tools/n3ds_test/main.cpp tools/n3ds_test/cpu_test.cpp tools/n3ds_test/loader_test.cpp
+                                        tools/n3ds_test/rules_test.cpp runtime/arm/arm_functions.cpp
                                         runtime/arm/arm_vfp.cpp runtime/n3ds/cpu/arm11_execute.cpp
                                         runtime/n3ds/loader/n3ds_program.cpp)
     target_include_directories(recomparch_n3ds_test PRIVATE runtime)
