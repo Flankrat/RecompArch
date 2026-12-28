@@ -283,7 +283,7 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* error, size_t err
 #else
     const unsigned hostThreads = std::thread::hardware_concurrency();
 #endif
-    game->setup.threads.sideBySide = cafe::CoresAtTheSameTime(Setting("wiiu.cores"), game->setup.title, hostThreads);
+    game->setup.threads.sideBySide = cafe::CoresAtTheSameTime(Setting("wiiu.cores"), hostThreads);
     game->setup.threads = cafe::SettingsFromEnvironment(game->setup.threads);
     return game.release();
 }
