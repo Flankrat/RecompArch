@@ -57,8 +57,9 @@ GAME = [
     'announce', m.li(5, 1), m.stw(5, 0, 3), m.SYNC, m.lwz(3, 0, 4), m.BLR,
     # look(flag, box): the box, the flag, isync, the box again: that one is no older than the flag
     'look', m.lwz(7, 0, 4), m.lwz(5, 0, 3), m.ISYNC, m.lwz(6, 0, 4), m.subf(3, 5, 6), m.BLR,
-    # wait_fixed(): waits for a word whose address the compiler knows
-    'wait_fixed', m.lis(3, 0x1003), m.lwz(4, 0x300, 3), m.cmpwi(4, 0), (m.beq, 'wait_fixed'), m.BLR,
+    # wait_fixed(): waits for a word whose address the compiler knows. It counts its turns, so they cost what they are (no
+    # ESPRESSO_WAIT): with 500 more for each, the time share the test gives it would not last
+    'wait_fixed', m.lis(3, 0x1003), m.lwz(4, 0x300, 3), m.addi(5, 5, 1), m.cmpwi(4, 0), (m.beq, 'wait_fixed'), m.BLR,
     # pick(n): a switch; its table is in the data
     'pick', m.cmplwi(3, 2), (m.bgt, 'other'), 'pick_table', m.lis(4, 0), m.addi(4, 4, 0), m.slwi(3, 3, 2),
     m.lwzx(4, 4, 3), m.mtctr(4), m.BCTR,

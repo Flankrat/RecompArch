@@ -192,6 +192,7 @@ void Play(RaGame* game)
         }
         game->running = true;
     }
+    Say(RA_LOG_INFO, game->setup.threads.sideBySide ? "the console's cores run at the same time" : "the console's cores run one after the other");
     const cafe::GameEnd end = cafe::RunGame(game->setup);
     if (end.how == cafe::GameEnd::Failed)
     {
@@ -284,7 +285,6 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* error, size_t err
 #endif
     game->setup.threads.sideBySide = cafe::CoresAtTheSameTime(Setting("wiiu.cores"), game->setup.title, hostThreads);
     game->setup.threads = cafe::SettingsFromEnvironment(game->setup.threads);
-    Say(RA_LOG_INFO, game->setup.threads.sideBySide ? "the console's cores run at the same time" : "the console's cores run one after the other");
     return game.release();
 }
 
