@@ -397,7 +397,9 @@ struct MemoryCard : EXIDevice
     void FlushSoon()
     {
         if (!lastWrite && ((retryAt && Timebase_Now() >= retryAt) || tryAgain)) lastWrite = 1;   // (try the failed writes again)
-        if (lastWrite && Timebase_Now() - lastWrite > TB_FREQ / 2)
+        // (lastWrite is made odd, so it can be 1 more than now: that is no time at all, not a huge one)
+        const uint64_t now = Timebase_Now();
+        if (lastWrite && now > lastWrite && now - lastWrite > TB_FREQ / 2)
         {
             lastWrite = 0;
             std::vector<std::string> notes;
