@@ -837,7 +837,7 @@ class Finder:
             targets, cut = self._unlimited(f, history, starts)
             if not targets:
                 guess = 'a jump into a row of steps'
-                targets, cut = self._row(f, history, starts, limited), []
+                targets, cut = self._parted(f, self._row(f, history, starts, limited) or (), starts)
             if not targets and f.key in self.labels:
                 guess = 'a table of labels'
                 if f.key in self.borrowed:      # (its places are followed, but this jump's own table hasn't been found)
@@ -1004,7 +1004,9 @@ class Finder:
 
     def _far_row(self, f, history, starts):
         """The same by way of a register, as libgcc divides in Thumb: ADR r2, first; ADD r3, r2, r3, LSL #4; MOV PC, r3. The
-        number of the step comes from arithmetic, not from memory; its steps go on to the first jump or return"""
+        number of the step comes from arithmetic, not from memory; its steps go on to the first jump or return.
+        In a large program some number looks like a pointer into the row, and a function seems to begin there. A row whose
+        32 steps are all alike goes on all the same: the places behind such a start are given back too (_parted())"""
         jump = history[-1][1]
         if jump.rm in (None, PC) or jump.shift or jump.cond != ALWAYS:
             return None
@@ -1018,14 +1020,23 @@ class Finder:
             return None
         # (a step for each bit of a number, at most, and behind the last one what brings the result back)
         to, end, size = first, first + (32 << add.shift[1]) + 16, 1 << add.shift[1]
-        while to <= end and not self._leaves(starts, f.entry, to):
+        step, alike, parted = {}, True, False
+        while to <= end:
             insn = self.at(to, f.thumb)
             if insn is None or not _is_ordinary(insn):
                 return None
+            place = to - first
+            if place < size:
+                step[place] = insn.op
+            elif place < 32 * size:
+                alike = alike and step.get(place % size) == insn.op
+            parted = parted or self._leaves(starts, f.entry, to)
             to += insn.size
             if insn.flow:
                 break
         else:
+            return None
+        if parted and (not alike or to - first <= 32 * size):
             return None
         return [t for t in range(first, to, size)] if to - first >= 2 * size else None
 

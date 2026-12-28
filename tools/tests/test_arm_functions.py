@@ -455,6 +455,28 @@ class ArmFunctions(unittest.TestCase):
         f = flow.discover(flow.Image(code), [(0x1000, True)], isa.V7A).functions[0x1000, True]
         self.assertEqual((f.tables, f.unknown), ({0x100A: list(range(0x100C, 0x120D, 16))}, set()))
 
+    def test_a_row_of_steps_with_a_false_start_in_it(self):
+        """libgcc's division, 32 steps long, in a program where numbers look like pointers into it and other code jumps to one of them, so that
+        a function really begins there: the jump still knows every step. If the steps differ, it is another function and the jump stays open"""
+        step = (0x3001, *(0xBF00,) * 7)
+        for odd in False, True:
+            halves = [0xF1C1, 0x0120, 0xA201, 0xEB02, 0x1101, 0x468F, *step * 32, 0x4602, 0x4610, 0x4770, 0xBF00]     # ...; mov r2, r0; mov r0, r2; bx lr
+            other = 0x1000 + 2 * len(halves)
+            halves += [0xB510, 0xE000 | (0x110C - other - 6) // 2 & 0x7FF]                                         # other: push {r4, lr}; b 110c
+            if odd:
+                halves[6 + 8 * 20] = 0x4249                                                                         # step 20: rsbs r1, r1, #0
+            code = flow.Segment(0x1000, b''.join(h.to_bytes(2, 'little') for h in halves), code=True)
+            data = flow.Segment(0x2000, (0x110D).to_bytes(4, 'little') + (0x115D).to_bytes(4, 'little') + (other + 1).to_bytes(4, 'little'))
+            program, _ = recompile(0x1001, [code, data], arch=isa.V7A)
+            f = program.functions[0x1000, True]
+            if odd:
+                self.assertEqual((f.tables, f.unknown), ({}, {0x100A}))
+                continue
+            self.assertIn((0x110C, True), program.functions)
+            everywhere = sorted(f.tables[0x100A] + [a for a, _ in f.cuts.get(0x100A, [])])
+            self.assertEqual((everywhere, f.unknown), (list(range(0x100C, 0x120D, 16)), set()))
+            self.run_it(0x1001, [code, data], [(100, n, 100 + n) for n in range(33)], arch=isa.V7A)
+
     def test_a_function_in_pieces(self):
         """A number in the data that looks like a pointer into a function: still one function, switch and all"""
         words = (0xE92D4010, 0xEB00000C, 0xE8BD8010,                    # push {r4, lr}; bl 1f; pop {r4, pc}
