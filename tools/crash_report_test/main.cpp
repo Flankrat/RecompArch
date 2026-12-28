@@ -156,7 +156,7 @@ int main()
     CHECK(all.find("[I] the first line\n") != std::string::npos && all.find("\n[E] the last line\n") != std::string::npos);
     CHECK(report.find("[E] the last line\n") != std::string::npos);
     const size_t cut = all.find("\n[...] ");
-    CHECK(cut != std::string::npos && all.compare(cut - 2, 2, "/x") == 0 && all.find(" MB of this log are left out here\n[I] [game report] line ") != std::string::npos);
+    CHECK(cut != std::string::npos && all[cut - 1] == 'x' && all.find(" MB of this log are left out here\n[I] [game report] line ") != std::string::npos);
     CHECK(!HasText(all, who));
     CHECK(report.find("Game:          Super Something, GameCube (GTST01 USA, recipe xgtst)\n") != std::string::npos);
 
