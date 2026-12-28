@@ -54,12 +54,12 @@ static void Put(std::vector<uint8_t>& d, size_t at, uint32_t v)
 // A game file around a program, as make_programs.py's rom()
 static std::vector<uint8_t> MakeRom(const Program& p, uint32_t place = 0, uint32_t leastSize = 0)
 {
-    const bool game = !std::strcmp(p.name, "save") || !std::strcmp(p.name, "busy");   // (only a cartridge game has save memory)
+    const bool flash = !std::strcmp(p.name, "flash"), game = flash || !std::strcmp(p.name, "save") || !std::strcmp(p.name, "busy");   // (only a cartridge game has save memory)
     const uint32_t at9 = place ? place : game ? 0x4000 : 0x200, start = game ? 0x800 : 0;
     const uint32_t size9 = std::max(leastSize, start + (uint32_t)p.words9 * 4), size7 = (uint32_t)p.words7 * 4, at7 = (at9 + size9 + 511) & ~511u;
     std::vector<uint8_t> d(0x20000);
     std::memcpy(d.data(), "RATEST", 6);
-    std::memcpy(d.data() + 12, game ? "ZRAE" : "####", 4);
+    std::memcpy(d.data() + 12, flash ? "UZCJ" : game ? "ZRAE" : "####", 4);
     const uint32_t h[8] = { at9, 0x02000000 + start, 0x02000000, size9, at7, 0x02380000, 0x02380000, size7 };
     for (int i = 0; i < 8; i++) Put(d, 0x20 + i * 4, h[i]);
     Put(d, 0x80, at7 + size7);
@@ -908,6 +908,54 @@ static void Family(const fs::path& folder)
     odd.game_id = longId.c_str();
     CHECK(!f->open(&host.table, &odd, err, sizeof(err)) && std::strstr(err, "can't be looked for"), "a failed question: \"%s\"", err);
 #endif
+    {
+        // A cartridge whose save is a flash chip of 32 MB. The program changes it once a start, by a write or by erasing a sector
+        clear();
+        put("flash");
+        host.saveMemory = "0";
+        const auto word = [](const std::vector<uint8_t>& d, size_t at) { return d.size() == 32 << 20 ? (uint32_t)d[at] | (uint32_t)d[at + 1] << 8 | (uint32_t)d[at + 2] << 16 | (uint32_t)d[at + 3] << 24 : 0u; };
+        const auto keptNotes = [&] {
+            size_t n = 0;
+            for (const auto& e : fs::directory_iterator(folder)) n += e.path().filename().string().rfind("ZRAE.sav.notes.2", 0) == 0;
+            return n;
+        };
+        const auto is = [&](uint32_t value) { const auto d = onDisk(sav); return word(d, 0x11000) == value && word(d, 0x30000) == 0x5AFE; };
+        CHECK(play() && is(0x1234) && copies().empty() && !host.warnings && !host.infos, "a new chip: %zu bytes, %d notices, %s", onDisk(sav).size(), host.warnings, err);
+        const auto first = onDisk(sav), firstNotes = onDisk(notes);
+        CHECK(play() && is(0x1235) && copies().empty(), "a write to the chip isn't saved: %x", word(onDisk(sav), 0x11000));
+        const auto second = onDisk(sav), secondNotes = onDisk(notes);
+        if (first.size() != 32 << 20 || second.size() != first.size()) return;   // (the rest needs both; it has failed already)
+        CHECK(play() && is(0xFFFFFFFF) && copies().empty(), "an erased sector isn't saved: %x", word(onDisk(sav), 0x11000));
+        // ended while it saved, before or after the new save was put in its place: its own save all the same, and no copy of it
+        auto both = secondNotes;
+        both.insert(both.end(), firstNotes.begin(), firstNotes.end());
+        for (const auto* there : { &first, &second })
+        {
+            put2(sav, *there), put2(notes, both);
+            CHECK(play() && is(there == &first ? 0x1235 : 0xFFFFFFFF) && copies().empty() && onDisk(notes).size() == firstNotes.size(), "ended while it saved: %zu copies", copies().size());
+        }
+#ifndef _WIN32
+        // (and this is what lies there then: no room for the save, but for the notes)
+        put2(sav, first), put2(notes, firstNotes);
+        rlimit all{};
+        getrlimit(RLIMIT_FSIZE, &all);
+        const rlimit few{ 4096, all.rlim_max };
+        std::signal(SIGXFSZ, SIG_IGN);
+        setrlimit(RLIMIT_FSIZE, &few);
+        const bool played = play();
+        setrlimit(RLIMIT_FSIZE, &all);
+        CHECK(played && onDisk(sav) == first && onDisk(notes) == both, "the notes while the save is written: %zu bytes", onDisk(notes).size());
+#endif
+        // ended while it wrote its first save: only the notes are there
+        fs::remove(sav), put2(notes, firstNotes);
+        CHECK(play() && is(0x1234) && copies().empty() && keptNotes() == 0, "ended before its first save: %zu notes kept", keptNotes());
+        // one from elsewhere is still kept, once
+        auto other = first;
+        other[5] = 9;
+        put2(sav, other);
+        CHECK(play() && is(0x1235) && copies().size() == 1 && onDisk(copies()[0]) == other, "a chip from elsewhere: %zu copies", copies().size());
+        CHECK(play() && copies().size() == 1, "its second start: %zu copies", copies().size());
+    }
     clear();
     host.saveMemory = "8192";
     host.warnings = 0;

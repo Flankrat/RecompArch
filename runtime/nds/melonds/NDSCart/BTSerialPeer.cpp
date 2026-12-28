@@ -632,7 +632,7 @@ void BTSerialPeer::HandleSDP(u16 cid, const u8* data, u32 len)
         {
             u32 h, m;
             const u8* e = &p[hdr + i];
-            if (!Element(e, n - i, h, m) || (e[0] >> 3) != 3) return bad();
+            if (!Element(e, n - i, h, m) || (e[0] >> 3) != 3 || (m != 2 && m != 4 && m != 16)) return bad();
             u16 u = (m == 2) ? Get16BE(&e[h]) : Get16BE(&e[h + 2]);
             if (u != 0x1101 && u != 0x0100 && u != 0x0003 && u != 0x1002) match = false;
             if (!match) Log(LogLevel::Debug, "Kuruma de DS: SDP search for %04X\n", u);

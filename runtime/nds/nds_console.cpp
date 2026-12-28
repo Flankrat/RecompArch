@@ -126,7 +126,8 @@ public:
             navi->SetNaviHost(&m_car);
             CarNotes notes;
             const CarNotes wanted = CarNotes::Of(save, true);
-            if (saveNotes.size() == sizeof(notes)) std::memcpy(&notes, saveNotes.data(), sizeof(notes)), m_carNotes = !std::memcmp(&notes, &wanted, sizeof(notes)) ? Notes::UsedAndOwn : Notes::None;
+            for (size_t at = 0; at + sizeof(notes) <= saveNotes.size(); at += sizeof(notes))   // (two: the program was ended while it saved, SaveNotesJoin)
+                if (std::memcpy(&notes, &saveNotes[at], sizeof(notes)); !std::memcmp(&notes, &wanted, sizeof(notes))) m_carNotes = Notes::UsedAndOwn;
         }
         else if (auto* retail = dynamic_cast<melonDS::NDSCart::CartRetail*>(m_cart.get())) retail->Chip = NdsSaveChip(save, saveNotes, saveSize);
     }
@@ -235,6 +236,7 @@ public:
         const NdsSaveChip* chip = Chip();
         return chip ? chip->Notes(saveFile, own) : std::vector<uint8_t>();
     }
+    bool SaveNotesJoin() const override { return Navi() != nullptr; }
     Notes NotesTaken() const override
     {
         if (Navi()) return m_carNotes;

@@ -11,7 +11,8 @@ Needs Linux with clang, ld.lld, llvm-objcopy and qemu-arm.
 """
 import argparse, os, struct, subprocess, tempfile
 
-TESTS = {1: 'cpu', 2: 'pic2d', 3: 'input', 4: 'pic3d', 5: 'turns', 6: 'moves', 7: 'tone', 8: 'save', 9: 'divide', 10: 'busy'}
+TESTS = {1: 'cpu', 2: 'pic2d', 3: 'input', 4: 'pic3d', 5: 'turns', 6: 'moves', 7: 'tone', 8: 'save', 9: 'divide', 10: 'busy', 11: 'flash'}
+GAMES = ('save', 'busy', 'flash')   # laid out as cartridge games
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -46,14 +47,14 @@ def crc16(data):
 
 
 def rom(name, arm9, arm7):
-    """As main.cpp's MakeRom: a homebrew file, or for 'save' and 'busy' the layout of a cartridge game."""
-    game = name in ('save', 'busy')
+    """As main.cpp's MakeRom: a homebrew file, or for GAMES the layout of a cartridge game."""
+    game = name in GAMES
     at9, start = (0x4000, 0x800) if game else (0x200, 0)
     arm9 = bytes(start) + arm9
     at7 = (at9 + len(arm9) + 511) & ~511
     end = at7 + len(arm7)
     h = bytearray(0x200)
-    h[0:12], h[12:16] = f'RATEST {name}'.upper().encode()[:12].ljust(12, b'\0'), b'ZRAE' if game else b'####'
+    h[0:12], h[12:16] = f'RATEST {name}'.upper().encode()[:12].ljust(12, b'\0'), b'UZCJ' if name == 'flash' else b'ZRAE' if game else b'####'
     struct.pack_into('<8I', h, 0x20, at9, 0x02000000 + start, 0x02000000, len(arm9), at7, 0x02380000, 0x02380000, len(arm7))
     struct.pack_into('<2I', h, 0x80, end, 0x200)
     struct.pack_into('<H', h, 0x15E, crc16(h[:0x15E]))
@@ -70,7 +71,7 @@ def main():
     code = {}
     with tempfile.TemporaryDirectory() as d:
         for t, name in TESTS.items():
-            code[name] = compile_(arm9, 'armv5te', 0x02000800 if name in ('save', 'busy') else 0x02000000, t, d), compile_(arm7, 'armv4t', 0x02380000, t, d)
+            code[name] = compile_(arm9, 'armv5te', 0x02000800 if name in GAMES else 0x02000000, t, d), compile_(arm7, 'armv4t', 0x02380000, t, d)
         e = os.path.join(d, 'host.elf')
         run('clang', '--target=armv5te-none-linux-gnueabi', '-ffreestanding', '-fno-builtin', '-nostdlib', '-static', '-fuse-ld=lld', '-O2', '-marm',
             '-DTEST=1', '-DHOST', arm9, '-o', e)

@@ -596,8 +596,9 @@ std::vector<u8> CarNavi::EncodeImage(const u8* pixels, u32 stride, u32 width, u3
             bits(color, 8);
 
             // follow this edge down for as long as the colour starts anew within two pixels
+            // (RecompArch: not in an image one or two pixels wide, where "two to the left, a row down" isn't further on)
             bool chain = false;
-            for (int q = pos + w;; q += w)
+            for (int q = pos + w; w > 2; q += w)
             {
                 static const struct { s8 DX; u8 Code, Bits; } steps[] =
                     { {0, 2, 2}, {1, 3, 2}, {-1, 1, 2}, {2, 3, 4}, {-2, 2, 4} };

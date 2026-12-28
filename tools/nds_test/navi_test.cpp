@@ -223,6 +223,73 @@ static void TestNavi()
     CHECK(Contains(left, "0405"));      // disconnection complete
 }
 
+// What the game is told about the unit's services (SDP). A UUID has 2, 4 or 16 bytes; one that says it has a single byte is refused, not read past its end
+static void TestServices()
+{
+    auto parsed = Parse("UZCJ");
+    auto& cart = static_cast<CartRetailNavi&>(*parsed);
+    cart.Reset();
+    cart.SetNavi(true, {});
+    Exchange(cart, "0105040D015A4E3B260018000100000001");
+    CHECK(Contains(Exchange(cart, "0242000C00080001000206040001004100"), "0306"));
+    CHECK(Contains(Exchange(cart, "0242001100" "0D00" "4000" "020001" "0008" "3503191101" "000A" "00"), "0300010009" "0001000100010001"));     // the serial port: there is one
+    CHECK(Contains(Exchange(cart, "0242001000" "0C00" "4000" "020002" "0007" "35021811" "000A" "00"), "0100020002" "0003"));
+}
+
+// Unpacks what EncodeImage made (its comment says how that is laid out). Every step of a chain has to lead further on in the image
+static std::vector<u8> Unpack(const std::vector<u8>& in, int w, int h)
+{
+    size_t at = 0;
+    const auto bit = [&]() -> int { const int b = at / 8 < in.size() ? in[at / 8] >> (7 - at % 8) & 1 : 0; at++; return b; };
+    const auto bits = [&](int n) { int v = 0; while (n--) v = v << 1 | bit(); return v; };
+    const auto length = [&] { int n = 1; while (n < 30 && bit()) n++; return bits(n) + (1 << n) - 1; };
+    const int total = w * h;
+    std::vector<int> mark(total, -1);
+    std::vector<u8> out;
+    if (length() != 1) return out;
+    while ((int)out.size() < total && at < in.size() * 8)
+    {
+        const int pos = (int)out.size(), color = bits(8);
+        if (bit())
+            for (int q = pos;;)
+            {
+                int dx;
+                if (bit()) dx = bit();
+                else if (bit()) dx = -1;
+                else if (bit()) dx = bit() ? 2 : -2;
+                else break;
+                q += w + dx;
+                if (q <= pos || q >= total) return {};
+                mark[q] = color;
+            }
+        int now = color;
+        for (int n = length(); n > 0 && (int)out.size() < total; n--)
+        {
+            if (mark[out.size()] >= 0) now = mark[out.size()];
+            out.push_back((u8)now);
+        }
+    }
+    return out;
+}
+
+static void TestImages()
+{
+    u32 r = 1;
+    for (u32 w : { 1, 2, 3, 4, 16, 33 })
+    {
+        int wrong = 0;
+        for (int round = 0; round < 50; round++)
+        {
+            const u32 h = 1 + round % 20;
+            std::vector<u8> pixels(w * h);
+            for (u8& p : pixels) r = r * 1103515245 + 12345, p = (u8)(1 + (r >> 20) % (2 + round % 3));
+            wrong += Unpack(CarNavi::EncodeImage(pixels.data(), w, w, h, 1 << 20), (int)w, (int)h) != pixels;
+        }
+        if (wrong) std::printf("  images %u wide: %d of 50 come back wrong\n", w, wrong);
+        CHECK(wrong == 0);
+    }
+}
+
 static void TestPlaces()
 {
     // the datum shift there and back, to a fraction of a metre
@@ -257,6 +324,8 @@ int NdsNavi_Test(int& checks)
     if (Parse("UZCJ")->Type() == CartType::RetailNavi)
     {
         TestNavi();
+        TestServices();
+        TestImages();
         TestPlaces();
         TestSaveKept();
     }
