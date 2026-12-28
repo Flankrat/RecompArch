@@ -41,7 +41,7 @@ typedef struct N64Cpu {
     uint8_t* ram;
     uint64_t ram_size;
     /* everything outside RAM, by physical address: 0 when nothing is there (an address error here). Above 1FFFFFFF only
-     * with 64-bit addressing, which reaches all 32 bits */
+     * with 64-bit addressing, which reaches all 32 bits, or with Status bit ERL, which makes 0 to 7FFFFFFF physical */
     int (*io_read)(struct N64Cpu*, uint32_t, int, uint64_t*);
     int (*io_write)(struct N64Cpu*, uint32_t, int, uint64_t);
     /* time and what else the console has to do with coprocessor 0; may be empty. cop0_read: Count or Random is about to
@@ -70,6 +70,12 @@ N64_FN unsigned n64_mode(const N64Cpu* c)
 }
 /* 6.3.5: whether the mode at work has 64-bit addresses: Status bit KX (7), SX (6) or UX (5) */
 N64_FN int n64_long_addresses(const N64Cpu* c) { return c->cop0[C0_STATUS] >> (7 - n64_mode(c)) & 1; }
+/* 6.4.8: whether the space an address belongs to is a 64-bit one, which decides on a miss's vector: the user's by UX and the
+ * supervisor's by SX, whoever asks; the highest one (bits 63..62 = 3) is the kernel's, or the supervisor's own part of it */
+N64_FN int n64_long_space(const N64Cpu* c, uint64_t a)
+{
+    return a >> 62 == 3 ? n64_long_addresses(c) : c->cop0[C0_STATUS] >> (a >> 62 ? 6 : 5) & 1;
+}
 N64_FN void n64_put(N64Cpu* c, unsigned n, uint64_t v) { if (n) c->r[n] = v; }
 N64_RARE int n64_x(N64Cpu* c, unsigned code) { c->x_code = code; c->x_cop = 0; c->x_vector = 0x180; c->x_has_bad = 0; return 1; }
 N64_RARE int n64_bad(N64Cpu* c, unsigned code, uint64_t a) { n64_x(c, code); c->x_bad = a; c->x_has_bad = 1; return 1; }
@@ -108,7 +114,7 @@ N64_RARE int n64_tlb_miss(N64Cpu* c, unsigned code, uint64_t a, unsigned vector)
 {
     c->cop0[C0_ENTRYHI] = (a & 0xC00000FFFFFFE000ull) | (c->cop0[C0_ENTRYHI] & 0xFF);
     c->cop0[C0_CONTEXT] = (c->cop0[C0_CONTEXT] & ~0x7FFFFFull) | (a >> 9 & 0x7FFFF0);
-    if (n64_long_addresses(c))              /* its fields: address bits 63..62, then 39..13 */
+    if (n64_long_addresses(c) || n64_long_space(c, a))      /* its fields: address bits 63..62, then 39..13 */
         c->cop0[C0_XCONTEXT] = (c->cop0[C0_XCONTEXT] & ~0x1FFFFFFFFull) | (a >> 62) << 31 | (a >> 9 & 0x7FFFFFF0);
     n64_bad(c, code, a);
     c->x_vector = vector;
@@ -132,12 +138,17 @@ static inline __attribute__((always_inline)) int n64_look_up(N64Cpu* c, uint64_t
         *phys = (uint32_t)((lo >> 6 << 12 & (0 - size)) | (low & (size - 1))) & 0x1FFFFFFF;
         return 0;
     }
-    return n64_tlb_miss(c, store ? X_TLBS : X_TLBL, a, wide ? 0x80 : 0);
+    return n64_tlb_miss(c, store ? X_TLBS : X_TLBL, a, n64_long_space(c, a) ? 0x80 : 0);
 }
 N64_RARE int n64_mapped_long(N64Cpu* c, uint64_t a, int store, uint32_t* phys) { return n64_look_up(c, a, store, phys, 1); }
 N64_RARE int n64_mapped(N64Cpu* c, uint64_t a, int store, uint32_t* phys)
 {
-    if (N64_UNLIKELY(c->cop0[C0_STATUS] & 0xE0) && n64_long_addresses(c)) return n64_mapped_long(c, a, store, phys);
+#ifndef N64_NO_TLB
+    if (N64_UNLIKELY(c->cop0[C0_STATUS] & 0xE4)) {
+        if ((c->cop0[C0_STATUS] & 4) && !(a >> 31)) { *phys = (uint32_t)a; return 0; }      /* 5.2.4: ERL, no TLB there */
+        if (n64_long_addresses(c)) return n64_mapped_long(c, a, store, phys);
+    }
+#endif
     return n64_look_up(c, a, store, phys, 0);
 }
 /* 5.2.2 to 5.2.4: an address that isn't a sign-extended 32-bit one. Its two highest bits name the segment: 0 the user's, 1 the
@@ -328,7 +339,7 @@ N64_RARE void n64_set_cop0(N64Cpu* c, unsigned n, uint64_t v)
     else if (n == C0_WIRED) { c->cop0[C0_RANDOM] = 31; v &= 0x3F; }
     else if (n == C0_RANDOM || n == C0_BADVADDR || n == C0_PRID) return;
     if (n == C0_ENTRYHI && ((c->cop0[n] ^ v) & 0xFF)) c->code_changed = 1;      /* another address space */
-    if (n == C0_STATUS && ((c->cop0[n] ^ v) & 0x80)) c->code_changed = 1;       /* KX: other entries of the TLB may fit now */
+    if (n == C0_STATUS && ((c->cop0[n] ^ v) & 0x84)) c->code_changed = 1;       /* KX, ERL: other memory may be there now */
     if (n == C0_COMPARE) c->cop0[C0_CAUSE] &= ~0x8000ull;                       /* 6.3.4: the timer's interrupt is dealt with */
     c->cop0[n] = v;
     if (c->cop0_write) c->cop0_write(c, n);
@@ -368,11 +379,13 @@ N64_OP op_tlbp(N64Cpu* c, uint32_t w)
     }
     return 0;
 }
+/* 16.7: the codes of this group that name no operation: invalid, but no exception */
+N64_OP op_cop0_none(N64Cpu* c, uint32_t w) { (void)w; NEED(0); return 0; }
 N64_OP op_eret(N64Cpu* c, uint32_t w)       /* (sets pc itself: it ends a block and has no delay slot) */
 {
     (void)w; NEED(0);
     uint64_t* k = c->cop0;
-    if (k[C0_STATUS] & 4) { c->pc = k[C0_ERROREPC]; k[C0_STATUS] &= ~4ull; }
+    if (k[C0_STATUS] & 4) { c->pc = k[C0_ERROREPC]; k[C0_STATUS] &= ~4ull; c->code_changed = 1; }
     else { c->pc = k[C0_EPC]; k[C0_STATUS] &= ~2ull; }
     c->ll = 0;
     return 0;

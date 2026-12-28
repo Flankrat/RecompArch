@@ -98,6 +98,10 @@ SYSTEM = [
     Row('tlbwr', 0xFE00003F, 0x42000006, 'none', needs=C0, cop=0, flow='sync'),
     Row('tlbp', 0xFE00003F, 0x42000008, 'none', needs=C0, cop=0),
     Row('eret', 0xFE00003F, 0x42000018, 'none', needs=C0, cop=0, flow='eret'),
+    # 16.7: the group's other codes are invalid and raise nothing, but for 010000, which is a reserved instruction (no row).
+    # Together these six are all codes but that one; a row above that fixes more bits comes first.
+    *(Row('cop0.none', 0xFE000000 | mask, 0x42000000 | match, 'none', needs=C0, cop=0) for mask, match in (
+        (0x20, 0x20), (0x30, 0x00), (0x38, 0x18), (0x3C, 0x14), (0x3E, 0x12), (0x3F, 0x11))),
     op('cache', 0x2F, 's,imm', needs=C0, cop=0),
     Row('cache', 0xFC030000, 0xBC000000, 's,imm', needs=C0, cop=0, flow='sync'),
 ]
@@ -184,6 +188,8 @@ _cache = {}
 def written_by_compiler(insn):
     """Whether an assembler would write this word for the instruction (see above)."""
     row = insn.row
+    if row.name == 'cop0.none':     # programs ask with these codes whether an emulator is there; the others are more likely
+        return 0x20 <= insn.word & 0x3F <= 0x2C     # to be data (42C80000 is the number 100.0)
     bits = _cache.get(row)
     if bits is None:
         bits = _cache[row] = _unused_bits(row)

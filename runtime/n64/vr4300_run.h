@@ -12,7 +12,7 @@
  * and continued later, and a game's thread switch is only another address (requirement 6). An address doesn't say
  * which code is there (requirement 7): before a function is entered, the bytes in memory are compared with those it
  * was made from, by a checksum. The answer is kept until the program clears the instruction cache or changes the TLB;
- * a console that loads code itself can say so with n64_code_changed. Translated code is for kernel mode, where the
+ * a console that loads code itself, or sets Status bit ERL itself, can say so with n64_code_changed. Translated code is for kernel mode, where the
  * games run; user and supervisor mode are interpreted, and so is code at an address that isn't a sign-extended 32-bit one
  * (64-bit addressing; loads and stores there are translated like any other).
  *

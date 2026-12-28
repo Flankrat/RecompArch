@@ -885,6 +885,41 @@ class System(SideBySide):
                 x = self.together(lib, m, 40, chunks)
                 self.assertEqual((m.cop0[BAD] >> 12, x.cpu.last), (0x7FE, model.ADEL))
 
+    def test_asking_for_an_emulator(self):
+        # words of coprocessor 0 that name no operation, found by the finder and translated: the answer register keeps its 0
+        words = [r(0x21, 0, 0, T0), 0x42800060, andi(T0, T0, 0x400), sltu(V0, 0, T0), addiu(V1, V1, 1), *(0x42000000 | n * 0x00108440 & 0x01FFFFC0 | n for n in range(0x20, 0x2D)),
+                 bne(T0, 0, 3), 0x43FFFFEC, RETURN, 0x42800060, RETURN, NOP]
+        main = [jal(0x80003000), NOP, beq(0, 0, -3), NOP]
+        prog = N64Program(vr4300.VR4300, [flow.Piece(0x80003000, data(words))], [0x80003000]).find()
+        self.assertEqual([(f.start, len(f.blocks) > 2) for f in prog.functions], [(0x80003000, True)])
+        lib = build([('m', by_hand(main, 0x80002000)), ('a', prog)])
+        for chunks in ([1], [260], [3, 14]):
+            m = self.machine({0x80002000: main, 0x80003000: words})
+            m.r[8] = 0x400
+            x = self.together(lib, m, 2600, chunks)
+            self.assertEqual((x.cpu.raised, m.r[2], m.r[8]), (0, 0, 0))
+            self.assertGreaterEqual(m.r[3], 100)
+            if chunks == [260]:
+                self.assertEqual(x.cpu.interpreted, 0)
+
+    def test_codes_without_an_operation_in_every_mode(self):
+        words = [0x42800060, 0x4200003F, 0x42123440, 0x42000010, 0x42800069, 0x42000011, 0x42000014, 0x42000012, 0x42000019, beq(0, 0, -10), 0x42800060]
+        lib = build([('a', by_hand(words, 0x00400000)), ('h', by_hand(self.HANDLER, 0x80000180))])
+        for status, turn in ((0x34000000, 1), (0x34000010, 1), (0x24000010, 10), (0x24000008, 10), (0x24000000, 1)):
+            for chunks in ([1], [48], [3, 14]):
+                m = self.machine({0x80004000: words}, status, 0x00400000)
+                m.tlb[0] = [0, 0x00400000, 4 << 6 | 7, 5 << 6 | 7]
+                codes = set()
+                step = m.step
+
+                def look(m=m, step=step):
+                    step()
+                    if m.raised:
+                        codes.add(m.raised[:2])
+                m.step = look
+                self.together(lib, m, 480, chunks)
+                self.assertEqual(codes, {(model.RI, 0)} | ({(model.CPU, 0)} if turn > 1 else set()), hex(status))
+
     def test_a_change_in_a_later_stretch(self):
         # the function goes past a few words that aren't its own; what is behind them changes and changes back
         part = [addiu(V0, V0, 1), beq(0, 0, 5), NOP, *[0xEFEFEFEF] * 4, addiu(V1, V1, 1), RETURN, NOP]
@@ -1138,7 +1173,8 @@ class Long(SideBySide):
                         else:
                             miss = there and mapped
                             want = {'store': (model.ADES, model.TLBS)}.get(kind, (model.ADEL, model.TLBL))[miss]
-                            vector = 0x180 if not miss else 0x80 if bits & own else 0
+                            space = (UX, SX, None, own)[at >> 62]           # (whose the address is: 6.4.8)
+                            vector = 0x180 if not miss else 0x80 if bits & space else 0
                             self.assertEqual((m.raised[0], m.pc, m.cop0[BAD]), (want, model.wide(0x80000000) + vector, at), name)
                         seen.add((there, mapped, kind))
         self.assertEqual(len(seen), 12)
@@ -1225,8 +1261,9 @@ class Long(SideBySide):
             (0x400000FFFFFFE000, 0x400000FFFFFFE005, 0x7FFFF0, 0x0FFFFFFF0), (0xC000001234566000, 0xC000001234566005, 0x1A2B30, 0x1891A2B30),
             (0xFFFFFFFFC0002000, 0xC00000FFC0002005, 0x600010, 0x1FFE00010))
         for at, hi, low, longer in cases:
-            for long in (KX, 0):
-                if not long and at != model.wide(at):
+            space = {0: UX, 1: SX, 3: KX}[at >> 62]
+            for long in (KX, KX | SX | UX, SX | UX, 0):
+                if not long & KX and at != model.wide(at):
                     continue
                 for kind, page, code in (('load', None, model.TLBL), ('store', None, model.TLBS), ('load', 1, model.TLBL), ('store', 1, model.TLBS), ('store', 3, model.MOD)):
                     for bits in (0, 2, 0x400000, 0x400002):
@@ -1237,11 +1274,77 @@ class Long(SideBySide):
                         m.r[16], m.cop0[HI], m.cop0[CONTEXT], m.cop0[XCONTEXT] = at, 5, own | 0x7FFFFF, own | 0x7FFFFFFFF
                         self.together(lib, m, 1, [1])
                         name = hex(at), long, kind, page, hex(bits)
-                        vector = (0x80 if long else 0) if page is None and not bits & 2 else 0x180
+                        vector = (0x80 if long & space else 0) if page is None and not bits & 2 else 0x180
                         self.assertEqual((m.raised[0], m.pc), (code, model.wide(0xBFC00200 if bits >> 22 else 0x80000000) + vector), name)
                         self.assertEqual((m.cop0[BAD], m.cop0[HI], m.cop0[CONTEXT]), (at, hi, own | low), name)
-                        # (PTEBase, bits 63..33, stays; without 64-bit addresses all of the register does)
-                        self.assertEqual(m.cop0[XCONTEXT], (own | 0x7FFFFFFFF) >> 33 << 33 | longer if long else own | 0x7FFFFFFFF, name)
+                        # (PTEBase, bits 63..33, stays; where nothing is 64 bits wide all of the register does)
+                        self.assertEqual(m.cop0[XCONTEXT], (own | 0x7FFFFFFFF) >> 33 << 33 | longer if long & (KX | space) else own | 0x7FFFFFFFF, name)
+
+    def test_a_handler_is_kernel_mode_whatever_KSU_says(self):
+        # EXL or ERL with user or supervisor in KSU: KX alone decides, for xkphys, for the user segment's far end and for misses
+        lib = build([('a', by_hand([ld(V0, 0, S0), *AGAIN], 0x80002000))])
+        for mode in (0, 8, 0x10):
+            for level in (2, 4, 6):
+                for bits in (KX, SX | UX, UX, SX, KX | SX | UX):
+                    for at in (0x9000000000003000, 0x0000008000003000, 0xC000000000003000, 0xFFFFFFFFC0003000):
+                        m = self.long_machine({0x80002000: [ld(V0, 0, S0), *AGAIN]}, 0x34000000 | mode | level | bits)
+                        m.r[16] = at
+                        self.together(lib, m, 1, [1])
+                        want = None if at >> 62 == 2 else model.TLBL
+                        if not bits & KX and at != model.wide(at):
+                            want = model.ADEL
+                        # (the refill vectors ask for EXL alone, table 6-3: with ERL only they are used)
+                        refill = 0x80 if bits & (KX if at >> 62 else UX) else 0
+                        pc = 0x80002004 if want is None else 0x80000180 if want == model.ADEL or level & 2 else 0x80000000 + refill
+                        self.assertEqual((m.raised and m.raised[0], m.pc), (want, model.wide(pc)), (mode, level, hex(bits), hex(at)))
+                        # (XContext is written where KX is set, whichever vector it is)
+                        self.assertEqual(bool(m.cop0[XCONTEXT]), want == model.TLBL and bool(bits & KX), (mode, level, hex(bits), hex(at)))
+
+    def test_ERL_makes_the_low_2_GiB_physical(self):
+        # an entry for the same address is there and isn't asked; from 80000000 on (64 bits) it is asked again
+        words = [lw(V0, 0, S0), sw(V0, 4, S0), lw(V1, 0, S1), sw(V1, 8, S1), *AGAIN]
+        lib = build([('a', by_hand(words, 0x80002000))])
+        for status in (4, 6, 4 | KX, 4 | KX | SX | UX, 0x14, 0x0C):
+            for chunk in (6, 1):
+                m = self.long_machine({0x80002000: words, 0x80006000: [0x01020304], 0x80008000: [5]}, 0x34000000 | status)
+                m.memory = Device(m.memory, 0x7FFFFFF0, bytes(range(0x71, 0x81)))
+                m.tlb[3], m.r[16], m.r[17] = [0, 0x00006000, 8 << 6 | 7, 7], 0x6000, 0x7FFFFFF0
+                x, one, two = Native(m), [], []
+                put = m.memory.write
+                m.memory.write = lambda at, size, v: one.append((at - model.FAR, size, v)) if at >> 32 == 1 else put(at, size, v)
+                x.cpu.io_write = x.a = WRITE(lambda c, at, size, v: two.append((at, size, v)) or 1)
+                for _ in range(6 // chunk):
+                    self.assertEqual(lib.test_run(x.cpu, chunk), chunk)
+                    for _ in range(chunk):
+                        m.step()
+                    self.assertEqual(x.difference(m), [])
+                self.assertEqual((x.cpu.raised, m.r[2], m.r[3], one, two), (0, 0x01020304, 0x71727374, [(0x7FFFFFF8, 4, 0x71727374)], one), hex(status))
+                self.assertEqual(m.memory.data[0x6004:0x6008], b'\1\2\3\4')
+        for status, at, want in ((4 | KX, 0x80006000, 5), (KX, 0x6000, 5), (0, 0x6000, 5), (2, 0x6000, 5)):
+            m = self.long_machine({0x80002000: words, 0x80006000: [0x01020304], 0x80008000: [5]}, 0x34000000 | status)
+            m.tlb[3], m.r[16] = [0, at, 8 << 6 | 7, 7], at
+            self.together(lib, m, 1, [1])
+            self.assertEqual((m.raised, m.r[2]), (None, want), (hex(status), hex(at)))
+        m = self.long_machine({0x80002000: words}, 0x34000004 | KX)
+        m.r[16] = 0x80006000                            # (no entry: a miss, as without ERL)
+        self.together(lib, m, 1, [1])
+        self.assertEqual((m.raised[0], m.cop0[BAD]), (model.TLBL, 0x80006000))
+
+    def test_other_code_when_ERL_changes(self):
+        # 00006000 is memory's 6000 with ERL and the page 8000 without; ERL goes by MTC0 and by ERET
+        one = [addiu(V0, V0, 1), RETURN, addiu(V0, V0, 5)]
+        two = [addiu(V0, V0, 1000), RETURN, addiu(V0, V0, 5000)]
+        call = [0x0200F809, NOP]
+        main = [mtc0(T0, STATUS), *call, mtc0(T1, STATUS), *call, mtc0(T0, STATUS), *call, mtc0(S1, 30), ERET, *call, beq(0, 0, -14), NOP]
+        lib = build([('m', by_hand(main, 0x80002000)), ('a', by_hand(one, 0x6000)), ('b', by_hand(two, 0x6000))])
+        for chunks in ([1], [270], [2, 30, 11]):
+            m = self.long_machine({0x80002000: main, 0x80006000: one, 0x80008000: two}, 0x34000000)
+            m.r[8], m.r[9], m.r[16], m.r[17], m.tlb[2] = 0x34000004, 0x34000000, 0x6000, model.wide(0x8000202C), [0, 0x6000, 8 << 6 | 7, 7]
+            x = self.together(lib, m, 2700, chunks)
+            self.assertEqual(x.cpu.raised, 0)
+            self.assertTrue(12012 * 100 <= m.r[2] <= 12012 * 102, m.r[2])
+            if chunks == [270]:
+                self.assertEqual(x.cpu.interpreted, 0)
 
     def test_xcontext_worked_out_by_hand(self):
         lib = build([('a', by_hand([ld(V0, 0, S0), *AGAIN], 0x80002000))])

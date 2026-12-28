@@ -16,6 +16,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.dirname(HERE), HERE]
 from mips import emit, flow, isa, vr4300               # noqa: E402
+from mips import n64_finder                            # noqa: E402
 from mips.n64_finder import N64Program                 # noqa: E402
 from words import *                                    # noqa: E402,F403
 
@@ -358,6 +359,16 @@ class Tables(unittest.TestCase):
 
 
 class NotCode(unittest.TestCase):
+    def test_words_that_ask_for_an_emulator_are_code(self):
+        # codes 100000 to 101100 of coprocessor 0 stand in compiled functions; the others look like data (42C80000 is 100.0)
+        for word, code in ((0x42800060, True), (0x42000020, True), (0x43FFFFEC, True), (0x42C80000, False), (0x4200002D, False), (0x4200001F, False),
+                           (0x42000010, False), (0x42F60000, False)):
+            words = [addiu(V0, 0, 1), word, addiu(V0, V0, 2), RETURN, NOP]
+            p = find(words)
+            self.assertEqual(n64_finder.looks_written(isa.decode(word, vr4300.VR4300)), code, hex(word))
+            if code:
+                self.assertEqual([p.span(f) for f in p.functions], [(BASE, BASE + 20)], hex(word))
+
     def test_words_no_compiler_writes(self):
         for word in (0xFFFFFFFF, addiu(0, A0, 5), lw(0, 4, A0), lw(V0, 3, A0), RETURN | 1 << 16, 0x70000000):
             p = find([RETURN, NOP, word, RETURN, NOP, NOP, NOP, NOP])

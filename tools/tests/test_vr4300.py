@@ -43,6 +43,8 @@ class Words(unittest.TestCase):
             mine = i.op if i and vr4300.written_by_compiler(i) else '-'
             if name in NOT_VR4300 or '$fcc' in line and '$fcc0' not in line:   # (condition bits 1-7: MIPS IV)
                 name = '-'
+            elif i and i.op == 'cop0.none':     # (no assembler has a name for them)
+                mine = '-'
             elif name == 'sync':        # LLVM prints it with bits set that no assembler sets
                 mine = i.op
             self.assertEqual(mine, SHORT.get(name, name), line)
@@ -178,7 +180,8 @@ class System(unittest.TestCase):
         # lw v0, 0(a0) with KX: xkphys is the physical address itself, mapped segments miss to the vector of their own
         for at, status, code, pc in ((0x9000000000003000, 0x34000080, None, 0x80001004), (0x9000000000003000, 0x34000000, model.ADEL, 0x80000180),
                                      (0x9000000100003000, 0x34000080, model.ADEL, 0x80000180), (0xC000000000003000, 0x34000080, model.TLBL, 0x80000080),
-                                     (0x0000000000003000, 0x34000080, model.TLBL, 0x80000080), (0x0000000000003000, 0x34000000, model.TLBL, 0x80000000),
+                                     (0x0000000000003000, 0x340000A0, model.TLBL, 0x80000080), (0x0000000000003000, 0x34000080, model.TLBL, 0x80000000),
+                                     (0x0000000000003000, 0x34000000, model.TLBL, 0x80000000),
                                      (0x9000000080003000, 0x34000080, model.ADEL, 0x80000180)):
             m = machine([0x8C820000], status)
             m.memory.data[0x3000:0x3004] = b'\x01\x02\x03\x04'
@@ -189,7 +192,7 @@ class System(unittest.TestCase):
                 self.assertEqual(m.r[2], 0x01020304)
             else:
                 self.assertEqual(m.cop0[8], at)
-            if pc == 0x80000080:            # figure 6-10
+            if code == model.TLBL and status & 0x80:                    # figure 6-10
                 self.assertEqual(m.cop0[20], 0xFFFFFFFE00000010 | (0x180000000 if at >> 62 else 0), hex(at))
             else:
                 self.assertEqual(m.cop0[20], 0xFFFFFFFFFFFFFFFF)
@@ -301,6 +304,32 @@ class System(unittest.TestCase):
             m.tlb[0], m.pc = [0, 0x00400000, 1 << 6 | 7, 5], 0x00400000
             m.step()
             self.assertEqual(m.raised, (model.CPU, cop, False))
+
+    def test_codes_of_coprocessor_0_without_an_operation(self):
+        # 16.7: with bit 25 set, all codes but the five and 010000 do nothing, whatever lies between
+        five = {1: 'tlbr', 2: 'tlbwi', 6: 'tlbwr', 8: 'tlbp', 0x18: 'eret'}
+        for code in range(64):
+            for between in (0, 0x00800040, 0x01FFFFC0, 0x00155540):
+                word = 0x42000000 | between | code
+                i = isa.decode(word, vr4300.VR4300)
+                self.assertEqual(i and i.op, five.get(code, None if code == 0x10 else 'cop0.none'), hex(word))
+                if code in five:
+                    continue
+                for status, allowed in ((0x34000000, True), (0x34000010, True), (0x24000000, True), (0x24000010, False), (0x24000008, False)):
+                    if code == 0x10 and not allowed:
+                        continue
+                    m = machine([word])
+                    m.cop0[12], m.tlb[0], m.pc = status, [0, 0x00400000, 1 << 6 | 7, 5], 0x00400000
+                    m.r[1:] = range(100, 131)
+                    before = m.r[:], m.cop0[:], [e[:] for e in m.tlb], bytes(m.memory.data), m.hi, m.lo
+                    m.step()
+                    if allowed and code != 0x10:
+                        self.assertEqual((m.raised, m.pc), (None, 0x00400004), hex(word))
+                        self.assertEqual((m.r, m.cop0, m.tlb, bytes(m.memory.data), m.hi, m.lo), before, hex(word))
+                    else:
+                        self.assertEqual(m.raised, (model.RI if allowed else model.CPU, 0, False), hex(word))
+        for word in (0x40600000, 0x41000000, 0x41E00000):           # other codes in bits 25..21: reserved, as before
+            self.assertIsNone(isa.decode(word, vr4300.VR4300))
 
     def test_coprocessor_2(self):
         for word in (0x48820000, 0x4A000000):

@@ -203,10 +203,20 @@ class Model:
         """6.3.5: whether the mode at work has 64-bit addresses."""
         return bool(self.cop0[STATUS] & {0: 0x80, 1: 0x40, 2: 0x20}[self.mode()])
 
+    def long_space(self, addr):
+        """6.4.8: whether the address space that addr belongs to is a 64-bit one (tables 5-1, 5-2, 5-4: user, supervisor, kernel)."""
+        if addr < 1 << 62:
+            return bool(self.cop0[STATUS] & 0x20)
+        if addr < 1 << 63:
+            return bool(self.cop0[STATUS] & 0x40)
+        return self.long_addresses()        # (the supervisor's own part up there is his: csseg)
+
     def address(self, addr, store):
         """5.2, 5.1: the address to use for memory: unmapped segments as they are, the others
         through the TLB."""
         low = addr & M32
+        if self.cop0[STATUS] & 4 and addr < 0x80000000:     # 5.2.4: with ERL these 2 GiB are physical addresses
+            return 0x80000000 + low if low < 0x20000000 else FAR + low
         if addr != wide(addr):
             for first, last, modes, mapped in LONG_SEGMENTS if self.long_addresses() else ():
                 if first <= addr <= last and self.mode() in modes:
@@ -237,14 +247,14 @@ class Model:
                 raise Raised(MOD, bad=addr)
             return 0x80000000 | (lo >> 6 << 12 & -size | low & size - 1) & 0x1FFFFFFF
         self._tlb_registers(addr)
-        raise Raised(TLBS if store else TLBL, bad=addr, vector=0x80 if self.long_addresses() else 0)
+        raise Raised(TLBS if store else TLBL, bad=addr, vector=0x80 if self.long_space(addr) else 0)
 
     def _tlb_registers(self, addr):
         """5.4: what a TLB exception leaves for the handler."""
         c = self.cop0
         c[10] = addr & 0xC00000FFFFFFE000 | c[10] & 0xFF
         c[4] = c[4] & ~0x7FFFFF | addr >> 9 & 0x7FFFF0
-        if self.long_addresses():           # figure 6-10: R in bits 32..31, BadVPN2 in 30..4
+        if self.long_addresses() or self.long_space(addr):          # figure 6-10: R in bits 32..31, BadVPN2 in 30..4
             region, pair = addr >> 62, (addr & (1 << 40) - 1) >> 13
             c[XCONTEXT] = (c[XCONTEXT] >> 33 << 33) + (region << 31) + (pair << 4)
 
@@ -509,6 +519,10 @@ class Model:
         self.ll = 0
 
     def cache(self, i):
+        self.need(0)
+
+    def nothing0(self, i):
+        """16.7: a code of the TLB instructions' group that names none: no exception, no effect."""
         self.need(0)
 
     # ---- chapter 7: floating-point registers. With FR = 0 an odd register is the upper half of the
@@ -782,7 +796,7 @@ for _names, _how in (
         ('jr jalr', 'jump_register'), ('syscall break', 'trap'), ('sync', 'nothing'),
         ('lb lbu lh lhu lw lwu ld ll lld', 'loads'), ('sb sh sw sd', 'stores'), ('sc scd', 'store_if'),
         ('lwl lwr ldl ldr swl swr sdl sdr', 'part'), ('mfc0 dmfc0 mtc0 dmtc0', 'move0'),
-        ('tlbr tlbwi tlbwr tlbp', 'tlb_op'), ('eret', 'eret'), ('cache', 'cache'),
+        ('tlbr tlbwi tlbwr tlbp', 'tlb_op'), ('eret', 'eret'), ('cache', 'cache'), ('cop0.none', 'nothing0'),
         ('mfc1 dmfc1 cfc1 mtc1 dmtc1 ctc1', 'move1'), ('lwc1 ldc1 swc1 sdc1', 'load1'),
         ('fp.unimplemented', 'float_unimplemented')):
     for _name in _names.split():
