@@ -9,7 +9,7 @@
  *
  * Not here, as in the model: time (Count and Random stand still unless the console moves them, which it can do from
  * cop0_read and cop0_write: vr4300_run.h), the caches' contents,
- * WatchLo, 64-bit addresses, coprocessor 2 when Status allows it. User and supervisor mode are always interpreted
+ * WatchLo, coprocessor 2 when Status allows it. User and supervisor mode are always interpreted
  * (vr4300_run.h): only the interpreter is compiled with N64_MODES, so translated code doesn't pay for the question. */
 #ifndef N64_VR4300_OPS_H
 #define N64_VR4300_OPS_H
@@ -21,7 +21,7 @@ typedef __int128 n64_s128;
 
 enum { X_MOD = 1, X_TLBL, X_TLBS, X_ADEL, X_ADES, X_SYS = 8, X_BP, X_RI, X_CPU, X_OV, X_TR, X_FPE = 15 };
 enum { C0_INDEX, C0_RANDOM, C0_LO0, C0_LO1, C0_CONTEXT, C0_PAGEMASK, C0_WIRED, C0_BADVADDR = 8, C0_COUNT, C0_ENTRYHI,
-       C0_COMPARE, C0_STATUS, C0_CAUSE, C0_EPC, C0_PRID, C0_LLADDR = 17, C0_ERROREPC = 30 };
+       C0_COMPARE, C0_STATUS, C0_CAUSE, C0_EPC, C0_PRID, C0_LLADDR = 17, C0_XCONTEXT = 20, C0_ERROREPC = 30 };
 
 typedef struct N64Cpu {
     uint64_t r[32], f[32], hi, lo, pc;
@@ -40,7 +40,8 @@ typedef struct N64Cpu {
     uint64_t interpreted;                   /* how many instructions n64_run had to interpret so far */
     uint8_t* ram;
     uint64_t ram_size;
-    /* everything outside RAM, by physical address: 0 when nothing is there (an address error here) */
+    /* everything outside RAM, by physical address: 0 when nothing is there (an address error here). Above 1FFFFFFF only
+     * with 64-bit addressing, which reaches all 32 bits */
     int (*io_read)(struct N64Cpu*, uint32_t, int, uint64_t*);
     int (*io_write)(struct N64Cpu*, uint32_t, int, uint64_t);
     /* time and what else the console has to do with coprocessor 0; may be empty. cop0_read: Count or Random is about to
@@ -67,6 +68,8 @@ N64_FN unsigned n64_mode(const N64Cpu* c)
     uint64_t st = c->cop0[C0_STATUS];
     return st & 6 ? 0 : (st >> 3 & 3) > 1 ? 2 : st >> 3 & 1;
 }
+/* 6.3.5: whether the mode at work has 64-bit addresses: Status bit KX (7), SX (6) or UX (5) */
+N64_FN int n64_long_addresses(const N64Cpu* c) { return c->cop0[C0_STATUS] >> (7 - n64_mode(c)) & 1; }
 N64_FN void n64_put(N64Cpu* c, unsigned n, uint64_t v) { if (n) c->r[n] = v; }
 N64_RARE int n64_x(N64Cpu* c, unsigned code) { c->x_code = code; c->x_cop = 0; c->x_vector = 0x180; c->x_has_bad = 0; return 1; }
 N64_RARE int n64_bad(N64Cpu* c, unsigned code, uint64_t a) { n64_x(c, code); c->x_bad = a; c->x_has_bad = 1; return 1; }
@@ -105,11 +108,15 @@ N64_RARE int n64_tlb_miss(N64Cpu* c, unsigned code, uint64_t a, unsigned vector)
 {
     c->cop0[C0_ENTRYHI] = (a & 0xC00000FFFFFFE000ull) | (c->cop0[C0_ENTRYHI] & 0xFF);
     c->cop0[C0_CONTEXT] = (c->cop0[C0_CONTEXT] & ~0x7FFFFFull) | (a >> 9 & 0x7FFFF0);
+    if (n64_long_addresses(c))              /* its fields: address bits 63..62, then 39..13 */
+        c->cop0[C0_XCONTEXT] = (c->cop0[C0_XCONTEXT] & ~0x1FFFFFFFFull) | (a >> 62) << 31 | (a >> 9 & 0x7FFFFFF0);
     n64_bad(c, code, a);
     c->x_vector = vector;
     return 1;
 }
-N64_RARE int n64_mapped(N64Cpu* c, uint64_t a, int store, uint32_t* phys)
+/* 5.4.9: with 64-bit addresses their two highest bits and bits 39..32 have to be the entry's too. `wide` is a constant where
+ * this is used, so that programs without them don't pay for the question at each of the 32 entries. */
+static inline __attribute__((always_inline)) int n64_look_up(N64Cpu* c, uint64_t a, int store, uint32_t* phys, const int wide)
 {
     uint32_t low = (uint32_t)a;
 #ifdef N64_NO_TLB                           /* (the set-up of the instructions measured in ares) */
@@ -117,7 +124,7 @@ N64_RARE int n64_mapped(N64Cpu* c, uint64_t a, int store, uint32_t* phys)
 #endif
     for (int n = 0; n < 32; n++) {
         const uint64_t *e = c->tlb[n], pages = e[0] | 0x1FFF, size = (pages + 1) >> 1;
-        if (((low ^ e[1]) & ~pages & 0xFFFFFFFFull) || !((e[2] & e[3] & 1) || (e[1] & 0xFF) == (c->cop0[C0_ENTRYHI] & 0xFF)))
+        if (((wide ? (a ^ e[1]) & 0xC00000FFFFFFFFFFull : (low ^ e[1]) & 0xFFFFFFFFull) & ~pages) || !((e[2] & e[3] & 1) || (e[1] & 0xFF) == (c->cop0[C0_ENTRYHI] & 0xFF)))
             continue;
         uint64_t lo = low & size ? e[3] : e[2];
         if (!(lo & 2)) return n64_tlb_miss(c, store ? X_TLBS : X_TLBL, a, 0x180);
@@ -125,12 +132,36 @@ N64_RARE int n64_mapped(N64Cpu* c, uint64_t a, int store, uint32_t* phys)
         *phys = (uint32_t)((lo >> 6 << 12 & (0 - size)) | (low & (size - 1))) & 0x1FFFFFFF;
         return 0;
     }
-    return n64_tlb_miss(c, store ? X_TLBS : X_TLBL, a, 0);
+    return n64_tlb_miss(c, store ? X_TLBS : X_TLBL, a, wide ? 0x80 : 0);
+}
+N64_RARE int n64_mapped_long(N64Cpu* c, uint64_t a, int store, uint32_t* phys) { return n64_look_up(c, a, store, phys, 1); }
+N64_RARE int n64_mapped(N64Cpu* c, uint64_t a, int store, uint32_t* phys)
+{
+    if (N64_UNLIKELY(c->cop0[C0_STATUS] & 0xE0) && n64_long_addresses(c)) return n64_mapped_long(c, a, store, phys);
+    return n64_look_up(c, a, store, phys, 0);
+}
+/* 5.2.2 to 5.2.4: an address that isn't a sign-extended 32-bit one. Its two highest bits name the segment: 0 the user's, 1 the
+ * supervisor's, 3 the kernel's (all mapped), 2 memory itself, for the kernel: bits 61..59 say how it is cached, which makes
+ * no difference here, and the low half is the physical address. What lies in no segment is an address error. */
+N64_RARE int n64_long_address(N64Cpu* c, uint64_t a, int store, uint32_t* phys)
+{
+    const unsigned mode = n64_mode(c), segment = (unsigned)(a >> 62);
+    const uint64_t in = a << 2 >> 2;
+    int there = 0;
+    if (n64_long_addresses(c)) {
+        if (segment == 0) there = in >> 40 == 0;
+        else if (segment == 1) there = mode < 2 && in >> 40 == 0;
+        else if (segment == 2) there = !mode && (in >> 32 & 0x7FFFFFF) == 0;
+        else there = !mode && in < 0xFF80000000ull;
+    }
+    if (!there) return n64_bad(c, store ? X_ADES : X_ADEL, a);
+    if (segment == 2) { *phys = (uint32_t)a; return 0; }
+    return n64_mapped(c, a, store, phys);
 }
 /* the physical address; unmapped segments directly, the others through the TLB */
 N64_FN int n64_address(N64Cpu* c, uint64_t a, int store, uint32_t* phys)
 {
-    if (N64_UNLIKELY(a != SX(a))) return n64_bad(c, store ? X_ADES : X_ADEL, a);
+    if (N64_UNLIKELY(a != SX(a))) return n64_long_address(c, a, store, phys);
 #ifdef N64_MODES
     if ((uint32_t)a >> 31 && n64_mode(c) && !(n64_mode(c) == 1 && (uint32_t)a >> 29 == 6)) return n64_bad(c, store ? X_ADES : X_ADEL, a);
 #endif
@@ -182,9 +213,11 @@ LOAD(lb, 1, (uint64_t)(int64_t)(int8_t)v) LOAD(lbu, 1, v) LOAD(lh, 2, (uint64_t)
 LOAD(lw, 4, SX(v)) LOAD(lwu, 4, v) LOAD(ld, 8, v)
 #define STORE(name, size) N64_OP op_##name(N64Cpu* c, uint32_t w) { return n64_store(c, EA(w), size, c->r[RT(w)]); }
 STORE(sb, 1) STORE(sh, 2) STORE(sw, 4) STORE(sd, 8)
+/* (LLAddr is for looking at only: the physical address where that is known without the TLB) */
+#define LL_ADDRESS(a) (((a) & ((a) >> 62 == 2 ? 0xFFFFFFFFull : 0x1FFFFFFFull)) >> 4)
 #define LINKED(l, s, size, how) \
 N64_OP op_##l(N64Cpu* c, uint32_t w) { uint64_t v, a = EA(w); if (n64_load(c, a, size, &v)) return 1; \
-    n64_put(c, RT(w), how); c->ll = 1; c->cop0[C0_LLADDR] = (a & 0x1FFFFFFF) >> 4; return 0; } \
+    n64_put(c, RT(w), how); c->ll = 1; c->cop0[C0_LLADDR] = LL_ADDRESS(a); return 0; } \
 N64_OP op_##s(N64Cpu* c, uint32_t w) { if (c->ll && n64_store(c, EA(w), size, c->r[RT(w)])) return 1; \
     n64_put(c, RT(w), c->ll); c->ll = 0; return 0; }
 LINKED(ll, sc, 4, SX(v)) LINKED(lld, scd, 8, v)
@@ -295,6 +328,7 @@ N64_RARE void n64_set_cop0(N64Cpu* c, unsigned n, uint64_t v)
     else if (n == C0_WIRED) { c->cop0[C0_RANDOM] = 31; v &= 0x3F; }
     else if (n == C0_RANDOM || n == C0_BADVADDR || n == C0_PRID) return;
     if (n == C0_ENTRYHI && ((c->cop0[n] ^ v) & 0xFF)) c->code_changed = 1;      /* another address space */
+    if (n == C0_STATUS && ((c->cop0[n] ^ v) & 0x80)) c->code_changed = 1;       /* KX: other entries of the TLB may fit now */
     if (n == C0_COMPARE) c->cop0[C0_CAUSE] &= ~0x8000ull;                       /* 6.3.4: the timer's interrupt is dealt with */
     c->cop0[n] = v;
     if (c->cop0_write) c->cop0_write(c, n);

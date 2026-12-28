@@ -13,7 +13,8 @@
  * which code is there (requirement 7): before a function is entered, the bytes in memory are compared with those it
  * was made from, by a checksum. The answer is kept until the program clears the instruction cache or changes the TLB;
  * a console that loads code itself can say so with n64_code_changed. Translated code is for kernel mode, where the
- * games run; user and supervisor mode are interpreted.
+ * games run; user and supervisor mode are interpreted, and so is code at an address that isn't a sign-extended 32-bit one
+ * (64-bit addressing; loads and stores there are translated like any other).
  *
  * Time isn't in here, because how long an instruction takes is the console's affair. A console adds the timer so: Count is
  * the value last written plus the time since then, worked out from n64_now in cop0_read. It runs n64_run just as far as
@@ -64,9 +65,10 @@ static uint64_t n64_checksum(N64Cpu* c, const N64Range* r, uint32_t count)
     for (; count--; r++)
         for (uint32_t a = r->lo; a < r->hi; a += 4) {
             uint32_t p, x_code = c->x_code;
-            uint64_t hi = c->cop0[C0_ENTRYHI], context = c->cop0[C0_CONTEXT];
+            uint64_t hi = c->cop0[C0_ENTRYHI], context = c->cop0[C0_CONTEXT], longer = c->cop0[C0_XCONTEXT];
             if (n64_address(c, SX(a), 0, &p) || n64_phys_read(c, p, 4, &v)) {
-                c->cop0[C0_ENTRYHI] = hi; c->cop0[C0_CONTEXT] = context; c->x_code = x_code;    /* (only a look) */
+                c->cop0[C0_ENTRYHI] = hi; c->cop0[C0_CONTEXT] = context;
+                c->cop0[C0_XCONTEXT] = longer; c->x_code = x_code;                  /* (only a look) */
                 return 0;
             }
             h = (h ^ v) * 0x100000001B3ull;

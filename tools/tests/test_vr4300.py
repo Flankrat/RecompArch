@@ -174,6 +174,26 @@ class System(unittest.TestCase):
         self.assertEqual(m.cop0[10], 0x00400006)
         self.assertEqual(m.cop0[4] & 0x7FFFFF, 0x00400004 >> 13 << 4)
 
+    def test_64_bit_kernel_addresses(self):
+        # lw v0, 0(a0) with KX: xkphys is the physical address itself, mapped segments miss to the vector of their own
+        for at, status, code, pc in ((0x9000000000003000, 0x34000080, None, 0x80001004), (0x9000000000003000, 0x34000000, model.ADEL, 0x80000180),
+                                     (0x9000000100003000, 0x34000080, model.ADEL, 0x80000180), (0xC000000000003000, 0x34000080, model.TLBL, 0x80000080),
+                                     (0x0000000000003000, 0x34000080, model.TLBL, 0x80000080), (0x0000000000003000, 0x34000000, model.TLBL, 0x80000000),
+                                     (0x9000000080003000, 0x34000080, model.ADEL, 0x80000180)):
+            m = machine([0x8C820000], status)
+            m.memory.data[0x3000:0x3004] = b'\x01\x02\x03\x04'
+            m.r[4], m.cop0[20] = at, 0xFFFFFFFFFFFFFFFF
+            m.step()
+            self.assertEqual((m.raised and m.raised[0], m.pc), (code, model.wide(pc)), hex(at))
+            if code is None:
+                self.assertEqual(m.r[2], 0x01020304)
+            else:
+                self.assertEqual(m.cop0[8], at)
+            if pc == 0x80000080:            # figure 6-10
+                self.assertEqual(m.cop0[20], 0xFFFFFFFE00000010 | (0x180000000 if at >> 62 else 0), hex(at))
+            else:
+                self.assertEqual(m.cop0[20], 0xFFFFFFFFFFFFFFFF)
+
     def test_code_at_a_mapped_address(self):
         m = machine([0x24020007], at=0x3000)                          # li v0, 7
         m.tlb[0] = [0, 0x00400000, 3 << 6 | 3, 3]
@@ -253,7 +273,7 @@ class System(unittest.TestCase):
                 m = machine(words)
                 m.cop0[12] = status
                 m.tlb[0] = [0, 0x00400000, 1 << 6 | 7, 5]
-                m.tlb[1] = [0, 0xC0000000, 2 << 6 | 7, 5]
+                m.tlb[1] = [0, model.wide(0xC0000000), 2 << 6 | 7, 5]
                 m.r[4], m.r[5], m.r[6] = model.wide(0x80002000), model.wide(0xC0000000), 0x00400000
                 m.pc = 0x00400000 + 4 * n
                 m.step()

@@ -122,7 +122,7 @@ class Device(model.Memory):
         self.base, self.data, self.at, self.rom = memory.base, memory.data, at, rom
 
     def read(self, addr, size):
-        n = (addr & 0x1FFFFFFF) - self.at
+        n = (addr & 0xFFFFFFFF if addr >> 32 == 1 else addr & 0x1FFFFFFF) - self.at
         return int.from_bytes(self.rom[n:n + size], 'big') if 0 <= n <= len(self.rom) - size else super().read(addr, size)
 
 
@@ -485,6 +485,38 @@ class Emit(SideBySide):
             self.assertEqual(x.cpu.last, 0)
         self.assertLess(x.cpu.interpreted, 3000)
 
+    def test_interrupts_that_must_wait(self):
+        # a request whose mask bit in Status (IM) is 0 waits, and so does every request while ERL (or EXL) is set; an interrupt
+        # has no address, so BadVAddr keeps what it held. Last, the same requests with their mask bit set are taken.
+        words = [addiu(V0, V0, 1), addiu(V1, V1, 1), bne(V0, 0, 1), addiu(A0, A0, 1), beq(0, 0, -5), addiu(A1, A1, 1)]
+        handler = [0x277B0001, 0x40806800, ERET]          # counts in k1, takes the program's own requests back
+        lib = build([('a', by_hand(words, 0x80002000)), ('h', by_hand(handler, 0x80000180))])
+        marker = model.wide(0x80BAD000)
+        waiting = ((0x34000201, 0x100), (0x3400FE01, 0x100), (0x34007F01, 0x8000), (0x3400FB01, 0x400),
+                   (0x3400FF05, 0x8500), (0x3400FF07, 0x8500), (0x34000103, 0x100))
+        for status, cause in waiting:
+            for chunks in ([1], [7], [2, 50]):
+                m = self.machine({0x80002000: words, 0x80000180: handler}, status)
+                m.cop0[CAUSE], m.cop0[BAD] = cause, marker
+                x = self.together(lib, m, 300, chunks)
+                self.assertEqual((x.cpu.raised, m.r[27], m.cop0[BAD]), (0, 0, marker), (hex(status), hex(cause), chunks))
+                # (whole pieces until 300 are done, so a few more; the first of a turn's six counts)
+                self.assertTrue(300 <= m.steps < 350)
+                self.assertEqual(m.r[2], (m.steps + 5) // 6)
+        r = random.Random(19)
+
+        def ask(*all_):
+            if r.random() < .3:
+                for cop0 in all_:
+                    cop0[CAUSE] |= 0x100
+        for status in (0x34000101, 0x3400FF01):
+            for chunks in ([1], [7], [2, 50]):
+                m = self.machine({0x80002000: words, 0x80000180: handler}, status)
+                m.cop0[BAD] = marker
+                x = self.together(lib, m, 3000, chunks, ask)     # (one chance before each piece: over 100 pieces, three in ten ask)
+                self.assertGreater(x.cpu.raised, 20, (hex(status), chunks))
+                self.assertEqual(m.cop0[BAD], marker)
+
     def test_eret(self):
         words = [addiu(V0, V0, 1), ERET, addiu(V0, V0, 2), addiu(V0, V0, 4), addiu(V0, V0, 8)]
         lib = build([('a', by_hand(words, 0x80002000)), ('b', by_hand(words[2:], 0x80002008))])
@@ -738,7 +770,8 @@ def dmtc0(rt, rd): return 0x40A00000 | rt << 16 | rd << 11
 
 TLBR, TLBWI, TLBWR, TLBP, SYSCALL = 0x42000001, 0x42000002, 0x42000006, 0x42000008, 0x0000000C
 AGAIN = [beq(0, 0, -1), NOP]                    # stay here
-INDEX, LO0, LO1, CONTEXT, MASK, WIRED, BAD, COUNT, HI, COMPARE, STATUS, CAUSE, EPC = 0, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14
+INDEX, LO0, LO1, CONTEXT, MASK, WIRED, BAD, COUNT, HI, COMPARE, STATUS, CAUSE, EPC, XCONTEXT = 0, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 20
+KX, SX, UX = 0x80, 0x40, 0x20                    # Status: 64-bit addresses in kernel, supervisor and user mode
 
 
 class System(SideBySide):
@@ -826,7 +859,10 @@ class System(SideBySide):
                     m.r[3], m.r[16], m.r[17], m.r[18] = 0x7FFFFFF0, 0x00700000, 0x00400000, 0x00401000
                     m.tlb[4] = [0, 0x00400000, 0x104, 0x143]
                     m.cop0[EPC], m.cop0[CAUSE] = model.wide(at + 0xFC), 0x80000000 if name != 'in a slot' else 0
+                    m.cop0[BAD] = model.wide(0x80BAD000)        # (only the four kinds with an address may change it)
                     x = self.together(lib, m, 30, [chunk])
+                    if name in ('syscall', 'in a slot', 'overflow'):
+                        self.assertEqual(m.cop0[BAD], model.wide(0x80BAD000), (name, hex(low)))
                     base = 0xBFC00200 if low >> 22 else 0x80000000
                     want = base + (0 if name[:4] == 'miss' and not low & 2 else 0x180)
                     if name == 'in a slot' and not low & 2:         # (goes back to the slot, which raises it again; then on)
@@ -870,13 +906,14 @@ class System(SideBySide):
         main = [0x0200F809, NOP, 0x0220F809, addiu(A0, A0, 1), beq(0, 0, -5), NOP]
         one, two = 0x00400FE8, 0x00603FE8
         lib = build([('m', by_hand(main, 0x80002000)), ('a', by_hand(part, one)), ('b', by_hand(part, two))])
-        for chunks in ([1], [160], [3, 14]):
+        for chunks, long in (([1], 0), ([160], 0), ([3, 14], 0), ([1], KX), ([160], KX), ([3, 14], KX)):
             m = self.machine({0x80002000: main, 0x80010FE8: part[:6], 0x80013FE8: part[:6]})
             m.tlb[5], m.tlb[6] = [0, 0x00400000, 0x10 << 6 | 6, 0], [0, 0x00602000, 0x12 << 6 | 6, 0x13 << 6 | 6]
             m.r[5], m.r[16], m.r[17] = 1, one, two
-            m.cop0[HI], m.cop0[CONTEXT], m.cop0[BAD] = 0x12346000, 0xFFFFFFFF8A000000, 0x1234
+            m.cop0[HI], m.cop0[CONTEXT], m.cop0[BAD], m.cop0[XCONTEXT] = 0x12346000, 0xFFFFFFFF8A000000, 0x1234, 0x5678000000000
+            m.cop0[STATUS] |= long
             x = self.together(lib, m, 1600, chunks)
-            self.assertEqual((x.cpu.raised, m.cop0[HI]), (0, 0x12346000))
+            self.assertEqual((x.cpu.raised, m.cop0[HI], m.cop0[XCONTEXT]), (0, 0x12346000, 0x5678000000000))
             self.assertGreaterEqual(m.r[2], 200)
 
     def test_random_system_programs(self):
@@ -1045,6 +1082,264 @@ class System(SideBySide):
                 for _ in range(k):
                     m.step()
                 self.assertEqual((x.difference(m), lib.test_now(x.cpu)), ([], m.steps), (halts, chunk))
+
+
+class Twice(model.Memory):
+    """The memory as both unmapped 32-bit segments show it."""
+
+    def _place(self, addr, size, code):
+        return super()._place(addr if addr >> 32 == 1 else addr & ~0x20000000, size, code)
+
+
+class Long(SideBySide):
+    """64-bit addressing (5.2.2 to 5.2.4, 5.4.9, 6.3.5, 6.4). What is expected is worked out by hand from the manual's tables."""
+    # address, the least privileged mode that has it (0 kernel, 1 supervisor, 2 user; None: nobody), whether it is mapped
+    BORDERS = [
+        (0x0000000000000000, 2, True), (0x000000007FFFFFF8, 2, True), (0x0000000080000000, 2, True), (0x00000000FFFFFFF8, 2, True),
+        (0x000000FFFFFFFFF8, 2, True), (0x0000010000000000, None, True), (0x3FFFFFFFFFFFFFF8, None, True),
+        (0x4000000000000000, 1, True), (0x400000FFFFFFFFF8, 1, True), (0x4000010000000000, None, True), (0x7FFFFFFFFFFFFFF8, None, True),
+        (0xC000000000000000, 0, True), (0xC00000FF7FFFFFF8, 0, True), (0xC00000FF80000000, None, True), (0xC000010000000000, None, True),
+        (0xFFFFFFFF7FFFFFF8, None, True), (0xFFFFFFFFC0000000, 1, True), (0xFFFFFFFFDFFFFFF8, 1, True), (0xFFFFFFFFE0000000, 0, True),
+        (0xFFFFFFFFFFFFFFF8, 0, True), (0xFFFFFFFF80003000, 0, False), (0xFFFFFFFFA0003000, 0, False),
+        *((base << 56 | 0x3000, 0, False) for base in range(0x80, 0xC0, 8)),
+        *((base << 56 | 0x3000 | 1 << bit, None, False) for base in (0x80, 0x90, 0xB8) for bit in (32, 40, 58))]
+
+    def long_machine(self, parts, status, start=0x80002000):
+        m = self.machine({0x80000080: self.HANDLER, **parts}, status, start)
+        m.memory = Twice(0x80000000, m.memory.data)
+        m.tlb = [[0, 0xFF, 0, 0] for _ in range(32)]        # (another address space's: address 0 has no entry)
+        return m
+
+    def test_every_segment(self):
+        # one load, store or jump at each border in each mode, with the mode's bit, with the two others, and with none
+        code = {'load': [ld(V0, 0, S0), *AGAIN], 'store': [0xFE000000 | V0 << 16, *AGAIN], 'fetch': [jr(S0), NOP]}      # (SD)
+        lib = build([(k, by_hand(words, 0x00400000 + 0x100 * n)) for n, (k, words) in enumerate(code.items())])
+        seen = set()
+        for mode, own in enumerate((KX, SX, UX)):
+            for bits in (own, KX | SX | UX, 0, (KX | SX | UX) & ~own):
+                for at, least, mapped in self.BORDERS:
+                    narrow = at == model.wide(at)
+                    there = least is not None and mode <= least and (narrow or bool(bits & own))
+                    for n, (kind, words) in enumerate(code.items()):
+                        m = self.long_machine({0x80004000 + 0x100 * k: w for k, w in enumerate(code.values())}, 0x34000000 | mode << 3 | bits, 0x00400000 + 0x100 * n)
+                        m.memory.data[0x3000:0x3008] = data([0x24420005, 0x24420006])          # (two ADDIU, also a number)
+                        m.tlb[0] = [0, 0x00400000, 4 << 6 | 7, 5 << 6 | 7]
+                        m.r[16], m.r[2] = at, 0x1122334455667788
+                        if kind != 'fetch' and mode and not bits & own:
+                            continue                                                          # (LD and SD are reserved there)
+                        x = self.together(lib, m, 2 if kind == 'fetch' else 1, [2 if kind == 'fetch' else 1])
+                        if kind == 'fetch' and not m.raised:
+                            x = self.together(lib, m, 3, [1])
+                        name = hex(at), mode, hex(bits), kind
+                        if there and not mapped:
+                            self.assertIsNone(m.raised, name)
+                            self.assertEqual({'load': m.r[2] == 0x2442000524420006, 'store': m.memory.data[0x3000:0x3008] == bytes.fromhex('1122334455667788'),
+                                              'fetch': m.r[2] & 0xFFFFFFFF == 0x5566778D}[kind], True, name)
+                        else:
+                            miss = there and mapped
+                            want = {'store': (model.ADES, model.TLBS)}.get(kind, (model.ADEL, model.TLBL))[miss]
+                            vector = 0x180 if not miss else 0x80 if bits & own else 0
+                            self.assertEqual((m.raised[0], m.pc, m.cop0[BAD]), (want, model.wide(0x80000000) + vector, at), name)
+                        seen.add((there, mapped, kind))
+        self.assertEqual(len(seen), 12)
+
+    def test_physical_addresses_beyond_the_32_bit_segments(self):
+        # translated loads and stores of every size through 9000 0000 xxxx xxxx: the devices see all 32 bits of the address
+        base = 0xA4300010
+        ops = [0x80, 0x90, 0x84, 0x94, 0x8C, 0x9C, 0xDC, 0xC0, 0xC4, 0xD4]      # LB LBU LH LHU LW LWU LD LL LWC1 LDC1
+        words = [op << 24 | S0 << 21 | (n + 2) << 16 for n, op in enumerate(ops)]
+        words += [op << 24 | S0 << 21 | V1 << 16 | n * 8 for n, op in enumerate((0xA0, 0xA4, 0xAC, 0xFC, 0xE0, 0xE4))]    # SB SH SW SD SC SWC1
+        words += [0x40000000 | T0 << 16 | 17 << 11, *AGAIN]                     # MFC0 of LLAddr
+        lib = build([('a', by_hand(words, 0x80002000))])
+        for top in (0x9000000000000000, 0x8000000000000000, 0xB800000000000000):
+            for chunk in (len(words), 1):
+                m = self.long_machine({0x80002000: words}, 0x34000000 | KX)
+                m.memory = Device(m.memory, base, bytes(range(0x81, 0x91)))
+                m.r[16] = top | base
+                x = Native(m)
+                one, two = [], []
+                m.memory.write = lambda at, size, v: one.append((at - model.FAR, size, v))
+                x.cpu.io_write = x.a = WRITE(lambda c, at, size, v: two.append((at, size, v)) or 1)
+                for _ in range(len(words) // chunk):
+                    self.assertEqual(lib.test_run(x.cpu, chunk), chunk)
+                    for _ in range(chunk):
+                        m.step()
+                    self.assertEqual(x.difference(m), [])
+                self.assertEqual((x.cpu.raised, one), (0, two))
+                self.assertEqual([(at, size) for at, size, _ in two], [(base, 1), (base + 8, 2), (base + 16, 4), (base + 24, 8), (base + 32, 4), (base + 40, 4)])
+                self.assertEqual((m.r[2], m.r[3], m.r[7], m.r[8]), (model.M64 - 0x7E, 1, 0x81828384, base >> 4))       # LB, SC, LWU, LLAddr
+                if chunk > 1:
+                    self.assertEqual(x.cpu.interpreted, 0)
+        # physical addresses that look like the 32-bit segments aren't those: 80002000 isn't the memory's 2000
+        for at in (0x80002000, 0xA0002000, 0x20002000, 0xFFFFFFF8):
+            m = self.long_machine({0x80002000: words}, 0x34000000 | KX)
+            m.r[16] = 0x9000000000000000 | at
+            self.together(lib, m, 1, [1])
+            self.assertEqual((m.raised[0], m.cop0[BAD]), (model.ADEL, 0x9000000000000000 | at))
+
+    def test_unaligned_pairs_and_the_memory(self):
+        words = [0x8A020001, 0x9A020004, 0x6A030003, 0x6E03000A, 0xAA020011, 0xBA020014, 0xB2030023, 0xB603002A, *AGAIN]     # LWL LWR LDL LDR SWL SWR SDL SDR
+        lib = build([('a', by_hand(words, 0x80002000))])
+        ends = []
+        for base in (0x9800000000005000, model.wide(0x80005000)):
+            for chunk in (10, 1):
+                m = self.long_machine({0x80002000: words, 0x80005000: [0x01020384, 0x85060788, 0x898A8B8C, 0x8D8E8F90]}, 0x34000000 | KX)
+                m.r[16] = base
+                x = self.together(lib, m, 10, [chunk])
+                self.assertEqual(x.cpu.raised, 0)
+                ends.append((m.r[2:4], bytes(m.memory.data)))
+        self.assertEqual(ends[1:], ends[:1] * 3)
+        m = self.long_machine({0x80002000: words}, 0x34000000 | KX)         # an address error tells the whole address
+        m.r[16] = 0x9000000100005000
+        x = self.together(lib, m, 1, [1])
+        self.assertEqual((m.raised[0], m.cop0[BAD]), (model.ADEL, 0x9000000100005001))
+
+    def test_code_at_a_long_address(self):
+        # a call into xkphys, from there a JAL (stays in its 256 MiB) and back
+        main = [0x0200F809, NOP, addiu(V1, V1, 1), beq(0, 0, -4), NOP]
+        there = [r(0x2D, RA, 0, S1), jal(0x00003040), NOP, addiu(V0, V0, 1), jr(S1), NOP]        # (DADDU: MOVE)
+        further = [r(0x2D, RA, 0, 18), jr(RA), NOP]
+        lib = build([('m', by_hand(main, 0x80002000)), ('t', by_hand(there, 0x80003000))])
+        for chunks in ([1], [160], [3, 14]):
+            m = self.long_machine({0x80002000: main, 0x80003000: there, 0x80003040: further}, 0x34000000 | KX)
+            m.r[16] = 0x9000000000003000
+            x = self.together(lib, m, 1400, chunks)
+            self.assertEqual((x.cpu.raised, m.r[18]), (0, 0x900000000000300C))
+            self.assertGreater(m.r[2], 90)
+        # with KX clear the first fetch there is an address error
+        m = self.long_machine({0x80002000: main, 0x80003000: there}, 0x34000000)
+        m.r[16] = 0x9000000000003000
+        self.together(lib, m, 3, [3])
+        self.assertEqual((m.raised, m.cop0[BAD], m.cop0[EPC]), ((model.ADEL, 0, False), m.r[16], m.r[16]))
+
+    def test_where_misses_go_and_what_they_leave(self):
+        # refill, not valid and not writable, with 64-bit addresses and without; EXL and BEV; Context, XContext, EntryHi by hand
+        rom = bytearray(0x400)
+        for at in (0x200, 0x280, 0x380):
+            rom[at:at + 20] = data(self.HANDLER)
+        words = {'load': [ld(V0, 0, S0), *AGAIN], 'store': [0xFE020000, *AGAIN]}
+        lib = build([(k, by_hand(w, 0x80002000 + 0x100 * n)) for n, (k, w) in enumerate(words.items())])
+        own = 0x5555555400000000                            # PTEBase; what lies below it is the processor's
+        cases = (   # address, EntryHi (ASID 5), Context's low 23 bits, XContext's low 33 bits
+            (0x0000000000402008, 0x0000000000402005, 0x002010, 0x000002010), (0x000000AB12346008, 0x000000AB12346005, 0x0091A30, 0x055891A30),
+            (0x400000FFFFFFE000, 0x400000FFFFFFE005, 0x7FFFF0, 0x0FFFFFFF0), (0xC000001234566000, 0xC000001234566005, 0x1A2B30, 0x1891A2B30),
+            (0xFFFFFFFFC0002000, 0xC00000FFC0002005, 0x600010, 0x1FFE00010))
+        for at, hi, low, longer in cases:
+            for long in (KX, 0):
+                if not long and at != model.wide(at):
+                    continue
+                for kind, page, code in (('load', None, model.TLBL), ('store', None, model.TLBS), ('load', 1, model.TLBL), ('store', 1, model.TLBS), ('store', 3, model.MOD)):
+                    for bits in (0, 2, 0x400000, 0x400002):
+                        m = self.long_machine({0x80002000 + 0x100 * n: w for n, w in enumerate(words.values())}, 0x34000000 | long | bits, 0x80002000 + 0x100 * (kind == 'store'))
+                        m.memory = Device(m.memory, 0x1FC00000, bytes(rom))
+                        if page is not None:
+                            m.tlb[7] = [0, at & 0xC00000FFFFFFE000, page, page]
+                        m.r[16], m.cop0[HI], m.cop0[CONTEXT], m.cop0[XCONTEXT] = at, 5, own | 0x7FFFFF, own | 0x7FFFFFFFF
+                        self.together(lib, m, 1, [1])
+                        name = hex(at), long, kind, page, hex(bits)
+                        vector = (0x80 if long else 0) if page is None and not bits & 2 else 0x180
+                        self.assertEqual((m.raised[0], m.pc), (code, model.wide(0xBFC00200 if bits >> 22 else 0x80000000) + vector), name)
+                        self.assertEqual((m.cop0[BAD], m.cop0[HI], m.cop0[CONTEXT]), (at, hi, own | low), name)
+                        # (PTEBase, bits 63..33, stays; without 64-bit addresses all of the register does)
+                        self.assertEqual(m.cop0[XCONTEXT], (own | 0x7FFFFFFFF) >> 33 << 33 | longer if long else own | 0x7FFFFFFFF, name)
+
+    def test_xcontext_worked_out_by_hand(self):
+        lib = build([('a', by_hand([ld(V0, 0, S0), *AGAIN], 0x80002000))])
+        for at, want in ((0x0000000000002000, 0x10), (0x0000008000000000, 0x40000000), (0x4000000000000000, 0x80000000), (0xC000000000000000, 0x180000000),
+                         (0x400000FFFFFFE000, 0xFFFFFFF0), (0xFFFFFFFFC0000000, 0x1FFE00000)):
+            m = self.long_machine({0x80002000: [ld(V0, 0, S0), *AGAIN]}, 0x34000000 | KX)
+            m.r[16] = at
+            self.together(lib, m, 1, [1])
+            self.assertEqual(m.cop0[XCONTEXT], want, hex(at))
+
+    def test_which_entry_fits(self):
+        # five entries that differ only above bit 31; with 64-bit addresses each address finds its own
+        places = [0x0000000000400000, 0x0000000100400000, 0x0000008000400000, 0x4000000000400000, 0xC000000000400000]
+        words = [lw(V0 + n, 0, 16 + n) for n in range(5)] + AGAIN
+        lib = build([('a', by_hand(words, 0x80002000))])
+        for order in (range(5), range(4, -1, -1)):
+            for chunk in (7, 1):
+                m = self.long_machine({0x80002000: words, **{0x80004000 + 0x1000 * n: [100 + n] for n in range(5)}}, 0x34000000 | KX)
+                for k, n in enumerate(order):
+                    m.tlb[k], m.r[16 + n] = [0, places[n], (4 + n) << 6 | 3, 1], places[n]
+                x = self.together(lib, m, 7, [chunk])
+                self.assertEqual((m.r[2:7], x.cpu.raised), ([100, 101, 102, 103, 104], 0))
+        m = self.long_machine({0x80002000: words, 0x80005000: [101]}, 0x34000000)       # without them only the low half counts
+        m.tlb[4], m.r[16] = [0, places[1], 5 << 6 | 3, 1], places[0]
+        self.together(lib, m, 1, [1])
+        self.assertEqual((m.raised, m.r[2]), (None, 101))
+
+    def test_other_code_when_KX_changes(self):
+        # 00400000 is one piece's address without 64-bit addresses and the other's with them
+        one = [addiu(V0, V0, 1), RETURN, addiu(V0, V0, 5)]
+        two = [addiu(V0, V0, 1000), RETURN, addiu(V0, V0, 5000)]
+        main = [mtc0(T0, STATUS), 0x0200F809, NOP, mtc0(T1, STATUS), 0x0200F809, NOP, beq(0, 0, -7), NOP]
+        lib = build([('m', by_hand(main, 0x80002000)), ('a', by_hand(one, 0x00400000)), ('b', by_hand(two, 0x00400000))])
+        for chunks in ([1], [700], [2, 30, 11]):
+            m = self.long_machine({0x80002000: main, 0x80004000: one, 0x80006000: two}, 0x34000000)
+            m.r[8], m.r[9], m.r[16] = 0x34000000, 0x34000000 | KX, 0x00400000
+            m.tlb[2], m.tlb[5] = [0, 0x4000000000400000, 4 << 6 | 7, 1], [0, 0x00400000, 6 << 6 | 7, 1]
+            x = self.together(lib, m, 1400, chunks)
+            self.assertEqual(x.cpu.raised, 0)
+            self.assertTrue(6006 * 100 <= m.r[2] <= 6006 * 104, m.r[2])
+            if chunks == [700]:
+                self.assertEqual(x.cpu.interpreted, 0)
+
+    def test_random_long_programs(self):
+        # loads, stores and TLB instructions at addresses of all segments, in kernel mode, with KX on and off
+        r = random.Random(1228)
+        rom = bytearray(0x400)
+        for at in (0x200, 0x280, 0x380):
+            rom[at:at + 20] = data(self.HANDLER)
+        memory = [lw, sw, ld, *(lambda rt, n, rs, op=op: i(op, rs, rt, n) for op in (0x20, 0x25, 0x27, 0x3F, 0x22, 0x26, 0x1A, 0x1B, 0x2A, 0x2E, 0x2C, 0x2D, 0x30, 0x38, 0x34, 0x3C))]
+        programs, contents = [], []
+        for n in range(16):
+            at, words = 0x80002000 + 0x200 * n, []
+            while len(words) < 100:
+                k, to = r.randrange(16), r.randrange(2, 8)
+                if k < 9:
+                    words.append(r.choice(memory)(to, r.choice((0, 0, 8, 0x1000, -8, 3)), r.randrange(16, 24)))
+                elif k < 11:
+                    words.append(r.choice((mtc0, dmtc0))(r.choice((12, 13)), STATUS))
+                elif k < 13:
+                    words += [dmtc0(r.randrange(16, 24), HI), r.choice((TLBWI, TLBWR, TLBP))]
+                elif k == 13:
+                    words.append(mtc0(r.choice((14, 15)), r.choice((INDEX, LO0, LO1))))
+                else:
+                    words.append(0x40200000 | to << 16 | r.choice((HI, CONTEXT, XCONTEXT, BAD, INDEX, 17)) << 11)
+            contents.append((at, words + AGAIN))
+            programs.append((f'p{n}', by_hand(words + AGAIN, at)))
+        programs += [(f'h{at:x}', by_hand(self.HANDLER, at)) for at in (0x80000000, 0x80000080, 0x80000180, 0xBFC00200, 0xBFC00280, 0xBFC00380)]
+        lib = build(programs)
+        kinds = set()
+        for n, (at, words) in enumerate(contents):
+            for chunks in ([1, 2, 5], [150], [30, 200]):
+                m = self.long_machine({at: words}, 0x34000000 | r.choice((0, KX, KX)), at)
+                m.memory = Device(m.memory, 0x1FC00000, bytes(rom))
+                m.memory.data[0x10000:] = r.randbytes(0x10000)
+                m.r[12], m.r[13] = (0x34000000 | r.choice((0, KX, KX, KX | SX | UX, 0x400000 | KX, KX | 2)) for _ in range(2))
+                m.r[14], m.r[15] = r.randrange(32), r.randrange(0x10, 0x20) << 6 | r.choice((7, 7, 3, 1))
+                for k in range(16, 24):
+                    segment = r.choice((0, 1, 2, 2, 3, 3))
+                    m.r[k] = segment << 62 | r.choice((0x00400000, 0x0100400000, 0x8000402000)) if segment != 2 else r.randrange(16) << 59 & 7 << 59 | 1 << 63 | 0x10000 + 8 * r.randrange(0x1000)
+                    if r.random() < .15:
+                        m.r[k] ^= 1 << r.randrange(64)
+                for k in range(6):
+                    m.tlb[r.randrange(32)] = [r.choice((0, 0, 0x6000)), m.r[r.randrange(16, 24)] & 0xC00000FFFFFF8000, *(r.randrange(0x10, 0x20) << 6 | r.choice((7, 7, 7, 3, 1)) for _ in range(2))]
+                step = m.step
+
+                def look(m=m, step=step):
+                    step()
+                    if m.raised:
+                        kinds.add((m.raised[0], m.pc & 0xFFFFFFFF))
+                m.step = look
+                try:
+                    self.together(lib, m, 300, chunks)
+                except AssertionError as why:
+                    raise AssertionError(f'program {n}, pieces of {chunks}: {why}') from None
+        for want in ((model.TLBL, 0x80000000), (model.TLBL, 0x80000080), (model.TLBS, 0x80000080), (model.TLBL, 0x80000180), (model.MOD, 0x80000180),
+                     (model.TLBL, 0xBFC00280), (model.ADEL, 0x80000180), (model.ADES, 0x80000180)):
+            self.assertIn(want, kinds)
 
 
 def row_step(row):

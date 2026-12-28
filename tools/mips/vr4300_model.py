@@ -12,7 +12,7 @@ leaves a result open (division by zero, 32-bit instructions on numbers that aren
 the model does what ares does, which is the project's reference; the test names those places.
 
 User and supervisor mode: coprocessor 0, the 64-bit instructions (reserved unless Status bits UX or SX are set) and
-the addresses (5.2; 32 bits only, also with UX, SX or KX set).
+the addresses (5.2). 64-bit addresses: where Status bit KX, SX or UX switches them on for the mode at work.
 
 Not modelled: time (Count and Random stand still unless the caller moves them; replace cop0_read and cop0_write to be
 asked for them and told what the program writes), what is in the caches, WatchLo, coprocessor 2 when Status allows it (its words are reserved instructions then).
@@ -32,7 +32,16 @@ else:
 
 M64, M32 = (1 << 64) - 1, (1 << 32) - 1
 INT, MOD, TLBL, TLBS, ADEL, ADES, SYS, BP, RI, CPU, OV, TR, FPE = 0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 15
-STATUS, CAUSE, EPC, ERROR_EPC, BADVADDR, LLADDR = 12, 13, 14, 30, 8, 17
+STATUS, CAUSE, EPC, ERROR_EPC, BADVADDR, LLADDR, XCONTEXT = 12, 13, 14, 30, 8, 17, 20
+
+# 5.2.2 to 5.2.4, tables 5-1, 5-2 and 5-4: what 64-bit addressing adds to the 32-bit segments. First and last address, the
+# modes that have it (0 kernel, 1 supervisor, 2 user), and whether the TLB is asked. xkphys is eight stretches of 4 GiB.
+LONG_SEGMENTS = [
+    (0x0000000000000000, 0x000000FFFFFFFFFF, (0, 1, 2), True),
+    (0x4000000000000000, 0x400000FFFFFFFFFF, (0, 1), True),
+    (0xC000000000000000, 0xC00000FF7FFFFFFF, (0,), True),
+    *((first, first + 0xFFFFFFFF, (0,), False) for first in range(0x8000000000000000, 0xC000000000000000, 1 << 59))]
+FAR = 1 << 32       # with this added, an address given to Memory is a physical one that no 32-bit segment reaches
 
 
 def s32(v):
@@ -56,13 +65,14 @@ class Raised(Exception):
 
 
 class Memory:
-    """RAM at one fixed address, reads and writes by size; anything outside is an address error."""
+    """RAM at one fixed address, reads and writes by size; anything outside is an address error. Addresses are those of the
+    unmapped 32-bit segments, or FAR + a physical address from 20000000 on (64-bit addressing reaches those)."""
 
     def __init__(self, base, data):
         self.base, self.data = base, bytearray(data)
 
     def _place(self, addr, size, code):
-        at = (addr & M32) - self.base
+        at = (addr if addr >> 32 == 1 else addr & M32) - self.base
         if not 0 <= at <= len(self.data) - size:
             raise Raised(code, bad=addr)
         return at
@@ -189,20 +199,33 @@ class Model:
         st = self.cop0[STATUS]
         return 0 if st & 6 else min(st >> 3 & 3, 2)
 
+    def long_addresses(self):
+        """6.3.5: whether the mode at work has 64-bit addresses."""
+        return bool(self.cop0[STATUS] & {0: 0x80, 1: 0x40, 2: 0x20}[self.mode()])
+
     def address(self, addr, store):
         """5.2, 5.1: the address to use for memory: unmapped segments as they are, the others
-        through the TLB (32-bit addressing only)."""
-        if addr != wide(addr):
-            raise Raised(ADES if store else ADEL, bad=addr)
+        through the TLB."""
         low = addr & M32
-        if self.mode() and low >> 31 and not (self.mode() == 1 and low >> 29 == 6):
-            raise Raised(ADES if store else ADEL, bad=addr)
-        if low >> 30 == 2:
-            return low
+        if addr != wide(addr):
+            for first, last, modes, mapped in LONG_SEGMENTS if self.long_addresses() else ():
+                if first <= addr <= last and self.mode() in modes:
+                    break
+            else:
+                raise Raised(ADES if store else ADEL, bad=addr)
+            if not mapped:
+                return 0x80000000 + low if low < 0x20000000 else FAR + low
+        else:
+            if self.mode() and low >> 31 and not (self.mode() == 1 and low >> 29 == 6):
+                raise Raised(ADES if store else ADEL, bad=addr)
+            if low >> 30 == 2:
+                return low
         asid = self.cop0[10] & 0xFF
+        looked_at = [n for n in range(64) if n < 32 or self.long_addresses() and (n < 40 or n > 61)]    # 5.4.9
+        looked_at = sum(1 << n for n in looked_at)
         for mask, hi, lo0, lo1 in self.tlb:
             pages = mask | 0x1FFF
-            if (low ^ hi) & ~pages & M32 or not (lo0 & lo1 & 1 or hi & 0xFF == asid):
+            if (addr ^ hi) & ~pages & looked_at or not (lo0 & lo1 & 1 or hi & 0xFF == asid):
                 continue
             size = pages + 1 >> 1
             lo = lo1 if low & size else lo0
@@ -214,13 +237,16 @@ class Model:
                 raise Raised(MOD, bad=addr)
             return 0x80000000 | (lo >> 6 << 12 & -size | low & size - 1) & 0x1FFFFFFF
         self._tlb_registers(addr)
-        raise Raised(TLBS if store else TLBL, bad=addr, vector=0)
+        raise Raised(TLBS if store else TLBL, bad=addr, vector=0x80 if self.long_addresses() else 0)
 
     def _tlb_registers(self, addr):
         """5.4: what a TLB exception leaves for the handler."""
         c = self.cop0
         c[10] = addr & 0xC00000FFFFFFE000 | c[10] & 0xFF
         c[4] = c[4] & ~0x7FFFFF | addr >> 9 & 0x7FFFF0
+        if self.long_addresses():           # figure 6-10: R in bits 32..31, BadVPN2 in 30..4
+            region, pair = addr >> 62, (addr & (1 << 40) - 1) >> 13
+            c[XCONTEXT] = (c[XCONTEXT] >> 33 << 33) + (region << 31) + (pair << 4)
 
     def load(self, addr, size):
         if addr & size - 1:
@@ -380,7 +406,7 @@ class Model:
         self.put(i.rt, v)
         if i.op in ('ll', 'lld'):
             self.ll = 1
-            self.cop0[LLADDR] = (a & 0x1FFFFFFF) >> 4
+            self.cop0[LLADDR] = (a & (M32 if a >> 62 == 2 else 0x1FFFFFFF)) >> 4
 
     def stores(self, i):
         self.store(self.ea(i), i.mem[0], self.r[i.rt])
@@ -791,13 +817,15 @@ class Cartridge(Memory):
 
     def read(self, addr, size):
         at = addr & 0x1FFFFFFF
-        if at >= 0x10000000 and at - 0x10000000 + size <= len(self.image):
+        if addr >> 32 != 1 and at >= 0x10000000 and at - 0x10000000 + size <= len(self.image):
             at -= 0x10000000
             return int.from_bytes(self.image[at:at + size], 'big')
-        return super().read(0x80000000 | at, size)
+        return super().read(addr if addr >> 32 == 1 else 0x80000000 | at, size)
 
     def write(self, addr, size, value):
-        if addr & 0x1FFFFFFF == 0x1FFFFFF0:
+        if addr >> 32 == 1:
+            super().write(addr, size, value)
+        elif addr & 0x1FFFFFFF == 0x1FFFFFF0:
             self.done = True
         else:
             super().write(0x80000000 | addr & 0x1FFFFFFF, size, value)
