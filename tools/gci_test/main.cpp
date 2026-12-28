@@ -909,6 +909,24 @@ static void WaitingSaves(const fs::path& tmp)
             g_saveFileFailRename = nullptr, g_saveFileFailClose = nullptr;
             CHECK(take(box, wii) == 0 && is(box, wii, played, wiiPlayed) && !fs::exists(waits));
         }
+        // used, but the folder kept its name; the game is uninstalled, and the player imports for it again: these are new saves, which
+        // the old note must not call used. (The folder can be renamed by then, or still can't)
+        for (const bool still : { false, true })
+        {
+            start(box, wii);
+            const auto stuck = [](const fs::path&, const fs::path& to) { return to.filename().string().find(".imported") != std::string::npos; };
+            g_saveFileFailRename = stuck;
+            CHECK(take(box, wii) > 0 && fs::exists(waits / "imported.txt"));
+            play(box, wii);
+            for (const auto& e : fs::recursive_directory_iterator(box / "nand"))
+                if (e.is_regular_file()) fs::last_write_time(e.path(), fs::file_time_type::clock::now() - std::chrono::hours(48));
+            if (!still) g_saveFileFailRename = nullptr;
+            SaveImport_All(wii ? srcWii : root / "in.gci", {}, wii, SaveImport_WaitingDir());
+            CHECK(fs::exists(waits) && !fs::exists(waits / "imported.txt"));
+            CHECK(fs::exists(waits.string() + ".imported") == !still);
+            g_saveFileFailRename = nullptr;
+            CHECK(take(box, wii) > 0 && is(box, wii, in, wiiIn) && !fs::exists(waits));
+        }
         // the import fails (a full disk): it is tried again, but not over what the game has saved since
         start(box, wii);
         g_saveFileFailClose = [](const fs::path&) { return true; };
