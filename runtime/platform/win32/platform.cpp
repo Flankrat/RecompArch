@@ -7,6 +7,7 @@
 #include "../../crash_report.h"
 
 #include <algorithm>
+#include <atomic>
 #include <windows.h>
 #include <string>
 #include <vector>
@@ -187,6 +188,12 @@ static void ReadLines(HANDLE h, std::mutex& m, std::vector<std::string>& lines)
     }
 }
 
+// CreateProcessW with inheritance gives the new program every inheritable handle this one has at that
+// moment, also those another thread has just made for a program of its own. A compiler started while a
+// game starts would keep the game's output pipe open, and the hub would wait for that compiler at the
+// game's end (Platform_ChildDone). So from making such handles until they are closed again: one at a time.
+static std::mutex s_inheriting;
+
 PlatformChild* Platform_StartChild(const fs::path& exe, const std::vector<std::string>& args, const fs::path& workDir,
                                    const fs::path& log, std::string& error)
 {
@@ -198,6 +205,7 @@ PlatformChild* Platform_StartChild(const fs::path& exe, const std::vector<std::s
     }
     // its output goes to the log (an inheritable handle the child writes to)
     SECURITY_ATTRIBUTES sa{ sizeof(sa), nullptr, TRUE };
+    std::unique_lock inheriting(s_inheriting);
     HANDLE out = CreateFileW(log.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_ALWAYS,
                              FILE_ATTRIBUTE_NORMAL, nullptr);
     if (out == INVALID_HANDLE_VALUE)
@@ -216,6 +224,7 @@ PlatformChild* Platform_StartChild(const fs::path& exe, const std::vector<std::s
                              workDir.c_str(), &si, &pi);
     DWORD err = GetLastError();
     CloseHandle(out);
+    inheriting.unlock();
     if (!ok)
     {
         error = "cannot start " + exe.string() + " (error " + std::to_string(err) + ")";
@@ -248,6 +257,7 @@ PlatformChild* Platform_StartChildPiped(const fs::path& exe, const std::vector<s
     // two pipes; the child's ends inheritable, ours not
     SECURITY_ATTRIBUTES sa{ sizeof(sa), nullptr, TRUE };
     HANDLE inRead = nullptr, inWrite = nullptr, outRead = nullptr, outWrite = nullptr;
+    std::unique_lock inheriting(s_inheriting);
     if (!CreatePipe(&inRead, &inWrite, &sa, 0) || !CreatePipe(&outRead, &outWrite, &sa, 1 << 16))
     {
         error = "cannot make pipes (error " + std::to_string(GetLastError()) + ")";
@@ -266,6 +276,7 @@ PlatformChild* Platform_StartChildPiped(const fs::path& exe, const std::vector<s
     DWORD err = GetLastError();
     CloseHandle(inRead);    // (the child has them now; ours closed so its exit ends our reads)
     CloseHandle(outWrite);
+    inheriting.unlock();
     if (!ok)
     {
         CloseHandle(inWrite);
@@ -273,12 +284,11 @@ PlatformChild* Platform_StartChildPiped(const fs::path& exe, const std::vector<s
         error = "cannot start " + exe.string() + " (error " + std::to_string(err) + ")";
         return nullptr;
     }
-    // in a job, as Platform_StartChild: it ends with what it started, and with this program
+    // in a job, as Platform_StartChild, so that stopping it stops what it started. But the job doesn't
+    // end it when this program goes: a hub that crashes would take the game's unsaved progress along.
+    // The game sees its input end then, saves and ends itself (hub_link.cpp, Platform_ParentGone).
     HANDLE job = CreateJobObjectW(nullptr, nullptr);
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION lim{};
-    lim.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    if (job && (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &lim, sizeof(lim)) ||
-                !AssignProcessToJobObject(job, pi.hProcess)))
+    if (job && !AssignProcessToJobObject(job, pi.hProcess))
     {
         CloseHandle(job);
         job = nullptr;
@@ -314,14 +324,22 @@ namespace
 {
 std::mutex s_parentMutex;
 std::vector<std::string> s_parentLines;
+std::atomic<bool> s_parentGone{ false };
 }
+
+bool Platform_ParentGone() { return s_parentGone; }
 
 std::vector<std::string> Platform_ParentLines()
 {
     static std::once_flag once;
     std::call_once(once, [] {
         HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
-        if (in && in != INVALID_HANDLE_VALUE) std::thread(ReadLines, in, std::ref(s_parentMutex), std::ref(s_parentLines)).detach();
+        if (!in || in == INVALID_HANDLE_VALUE) return;
+        std::thread([in] {
+            const bool pipe = GetFileType(in) == FILE_TYPE_PIPE;
+            ReadLines(in, s_parentMutex, s_parentLines);
+            if (pipe) s_parentGone = true;
+        }).detach();
     });
     std::lock_guard g(s_parentMutex);
     std::vector<std::string> out;
@@ -344,7 +362,11 @@ bool Platform_ChildDone(PlatformChild* child, int& exitCode, std::vector<std::st
     GetExitCodeProcess(child->process, &code);
     exitCode = (int)code;
     CloseHandle(child->process);
-    if (child->job) CloseHandle(child->job);   // stops anything it left running
+    if (child->job)
+    {
+        TerminateJobObject(child->job, 1);   // stops anything it left running
+        CloseHandle(child->job);
+    }
     if (child->in) CloseHandle(child->in);
     if (child->reader.joinable()) child->reader.join();   // (its output closed with it)
     if (child->out) CloseHandle(child->out);
@@ -387,6 +409,7 @@ PlatformChild* Platform_StartProgram(const fs::path& exe, const std::vector<std:
         }
     }
     PROCESS_INFORMATION pi{};
+    std::unique_lock inheriting(s_inheriting);
     if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, inherit, 0, nullptr, workDir.c_str(), &si, &pi))
     {
         error = "cannot start " + exe.string() + " (error " + std::to_string(GetLastError()) + ")";

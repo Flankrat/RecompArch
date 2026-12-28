@@ -210,6 +210,13 @@ void Thread()
     for (;;)
     {
         for (const std::string& cmd : Platform_ParentLines()) Command(cmd);
+        // the hub is gone without a "stop" (it crashed or was ended from outside): nobody shows this
+        // game or can stop it any more, so it saves and ends, as at Stop
+        if (Platform_ParentGone() && !FamilyHost_Ending())
+        {
+            LOG_WARN("hub: the hub has gone; the game saves and ends");
+            FamilyHost_EndGame();
+        }
         auto now = steady_clock::now();
         if (FamilyHost_Ending() && !std::exchange(toldEnding, true)) nextState = now;   // (at once)
         if (now >= nextState)
