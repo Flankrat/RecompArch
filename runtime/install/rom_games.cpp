@@ -320,9 +320,10 @@ void FromFileName(const fs::path& file, RomInfo& out)
         s = std::string(article + 2) + " " + s.substr(0, at) + s.substr(end);
         break;
     }
-    // (no line breaks or tabs: it goes into the lists the hub keeps)
-    for (char& c : s)
-        if ((unsigned char)c < 0x20) c = ' ';
+    // (no line breaks or tabs: both go into the lists the hub keeps and the installed game's marker)
+    for (std::string* line : { &s, &out.region })
+        for (char& c : *line)
+            if ((unsigned char)c < 0x20) c = ' ';
     while (!s.empty() && s.back() == ' ') s.pop_back();
     while (!s.empty() && s.front() == ' ') s.erase(s.begin());
     out.title = s;

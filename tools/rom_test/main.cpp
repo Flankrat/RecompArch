@@ -233,6 +233,16 @@ int main()
     CHECK(rom.title == "sky quest" && rom.region.empty() && !std::strcmp(rom.console->console, "gbc"));
     CHECK(rom.id.size() == 11 && RomConsole_OfId(rom.id) == rom.console && RomConsole_OfId(id) != rom.console);
     CHECK(Rom_Read(nameless, rom, error) && rom.title == "INSIDE" && rom.region == "Japan");
+#ifndef _WIN32
+    // (a file's name may hold a line break here: it doesn't become a line of the installed game's marker)
+    {
+        const fs::path broken = Put(hub / "files" / "Two\nLines (USA,\nmain x).gb", GameFile("INSIDE", false, 3));
+        CHECK(Rom_Read(broken, rom, error) && rom.title == "Two Lines" && rom.region == "USA, main x");
+        const std::string marker = Rom_MarkerText(rom);
+        CHECK(std::count(marker.begin(), marker.end(), '\n') == 4);
+        fs::remove(broken, ec);
+    }
+#endif
     CHECK(!Rom_Read(bad, rom, error) && !error.empty());
     CHECK(!Rom_Read(tiny, rom, error));
     CHECK(!Rom_IsId("GBAE01") && !Rom_IsId("GB1234567") && !Rom_IsId("GB1234567g") && !Rom_IsId(""));
@@ -913,6 +923,12 @@ int main()
         card[0x418F] = 0;
         CHECK(Rom_Read(Put(hub / "files" / "Own Night.3ds", card), n3ds, error));
         CHECK(Install_OpenError(Put(hub / "files" / "Own Night.cia", std::vector<uint8_t>(0x3000))).find(".cci") != std::string::npos);
+        // homebrew whose icon lies behind the part that is held of a large file: named after its file
+        homebrew.resize(0x40), homebrew[4] = 0x2C, homebrew[0x23] = 0x05;     // (at 80 MB)
+        const fs::path far = Put(hub / "files" / "Own Far (World).3dsx", homebrew);
+        fs::resize_file(far, 96ull << 20, ec);
+        CHECK(!ec && Rom_IsFile(far) && Rom_Look(far, n3ds, error) && n3ds.title == "Own Far");
+        fs::remove(far, ec);
         // the largest there is: every size and count takes 4 GB (the file is mostly a hole; Windows would have to fill it, so there it is only looked at)
         const fs::path most = hub / "files" / "Own Most (World).3ds";
         Put(most, card);
