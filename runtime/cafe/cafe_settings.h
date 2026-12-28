@@ -16,7 +16,7 @@ static const RaSetting kRaCafeSettings[] = {
       "stacked=One above the other|side=Side by side|tv=Television only|gamepad=GamePad only", 0, 0, 0 },
     { "cores", "Processor cores",
       "How the console's three cores run. Automatic: at the same time on a PC whose processor runs eight threads or more, "
-      "but for the few games that are slower that way; one after the other on a phone. One after the other always goes the same way: try it when a game stops or behaves oddly.",
+      "one after the other on others and on a phone. One after the other always goes the same way: try it when a game stops or behaves oddly.",
       "system", RA_SETTING_CHOICE, "auto", "auto=Automatic|side=At the same time|turns=One after the other", 0, 0, 0 },
     { "compiled", "Use the compiled code",
       "Off: the whole game is interpreted, to compare when something looks wrong. Much slower.",
