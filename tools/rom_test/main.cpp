@@ -179,7 +179,11 @@ int main()
     unsetenv("RECOMP_UNFINISHED_CONSOLES");
 #endif
     CHECK(Shown("vb"));
-    CHECK(Shown("saturn") && Shown("ps2"));   // (no console is hidden at the moment)
+    CHECK(Shown("saturn") && Shown("ps2"));
+    // (every console that players can use, one by one: a row hidden by mistake is noticed here. One that this program was built
+    // without isn't looked for, and a new console's name comes in here when it is shown)
+    for (const char* c : { "saturn", "ps2", "ps3", "psp", "vita", "wiiu", "n3ds", "dc", "pce", "ws" })
+        if (LibraryConsole_Find(c) && !Shown(c)) printf("  %s is hidden\n", c), CHECK(false);
     CHECK(PlayStationShown() && Rom_IsFile("Star Catcher (World).psexe") && Rom_IsFile("Sky Quest.gb"));
     CHECK(Shown("snes") && Rom_IsFile("Own Game (World).sfc") && Rom_IsFile("Own Game (World).SMC"));
     CHECK(Shown("nes") && Rom_IsFile("Own Game (World).nes"));
@@ -230,6 +234,16 @@ int main()
     CHECK(rom.title == "sky quest" && rom.region.empty() && !std::strcmp(rom.console->console, "gbc"));
     CHECK(rom.id.size() == 11 && RomConsole_OfId(rom.id) == rom.console && RomConsole_OfId(id) != rom.console);
     CHECK(Rom_Read(nameless, rom, error) && rom.title == "INSIDE" && rom.region == "Japan");
+#ifndef _WIN32
+    // (a file's name may hold a line break here: it doesn't become a line of the installed game's marker)
+    {
+        const fs::path broken = Put(hub / "files" / "Two\nLines (USA,\nmain x).gb", GameFile("INSIDE", false, 3));
+        CHECK(Rom_Read(broken, rom, error) && rom.title == "Two Lines" && rom.region == "USA, main x");
+        const std::string marker = Rom_MarkerText(rom);
+        CHECK(std::count(marker.begin(), marker.end(), '\n') == 4);
+        fs::remove(broken, ec);
+    }
+#endif
     CHECK(!Rom_Read(bad, rom, error) && !error.empty());
     CHECK(!Rom_Read(tiny, rom, error));
     CHECK(!Rom_IsId("GBAE01") && !Rom_IsId("GB1234567") && !Rom_IsId("GB1234567g") && !Rom_IsId(""));
@@ -248,6 +262,8 @@ int main()
     CHECK(!rom.console->unfinished && rom.console->pads == 1);
     gba[0xA3] ^= 1;
     CHECK(!Rom_Read(Put(hub / "files" / "changed.gba", gba), rom, error) && error.find("Game Boy Advance game") != std::string::npos);
+    gba[0xA3] ^= 1, gba[0xB2]++, gba[0xBD]--;   // (the checksum is right, the fixed byte isn't)
+    CHECK(!Rom_Read(Put(hub / "files" / "fixed.gba", gba), rom, error) && error.find("Game Boy Advance game") != std::string::npos);
     gba.resize(0xBF);
     CHECK(!Rom_Read(Put(hub / "files" / "cut.gba", gba), rom, error));
 
@@ -294,6 +310,13 @@ int main()
     std::vector<uint8_t> basic;
     while (basic.size() < 4096) basic.push_back((uint8_t)"Private Sub Form_Load()\r\nEnd Sub\r\n"[basic.size() % 34]);
     CHECK(!Rom_IsFile(Put(hub / "files" / "Form1.vb", basic)) && !Rom_Read(hub / "files" / "Form1.vb", rom, error));
+    for (const bool bigEnd : { false, true })   // (the same in UTF-16, as Visual Studio may save it; an empty file)
+    {
+        std::vector<uint8_t> wide = { (uint8_t)(bigEnd ? 0xFE : 0xFF), (uint8_t)(bigEnd ? 0xFF : 0xFE) };
+        for (uint8_t c : basic) wide.push_back(bigEnd ? 0 : c), wide.push_back(bigEnd ? c : 0);
+        CHECK(!Rom_IsFile(Put(hub / "files" / "Form2.vb", wide)));
+    }
+    CHECK(!Rom_IsFile(Put(hub / "files" / "Form3.vb", {})));
 
     // ---- the Genesis: files with other files' endings, and what has the console's name but is no game
     CHECK(Rom_IsFile(Put(hub / "files" / "Own Game (World).bin", GenesisFile("OWN GAME", "GM 00000000-00"))));
@@ -622,7 +645,7 @@ int main()
             error.clear();
             const std::string why = Install_OpenError(image);
             return Install_Run(image, hub / "games" / "Disc" / "game" / "x", progress, error, true) == InstallResult::OpenFailed && error == why &&
-                   why.find("PlayStation 2 disc") != std::string::npos;
+                   why.find("PlayStation 2 disc") != std::string::npos && (!Shown("ps2") || why.find("nothing on it that can be started") != std::string::npos);
         };
         const fs::path files = hub / "files";
         CHECK(told(Put(files / "Disc A.iso", disc(16 * 2048, "PLAYSTATION"))));
@@ -902,6 +925,12 @@ int main()
         card[0x418F] = 0;
         CHECK(Rom_Read(Put(hub / "files" / "Own Night.3ds", card), n3ds, error));
         CHECK(Install_OpenError(Put(hub / "files" / "Own Night.cia", std::vector<uint8_t>(0x3000))).find(".cci") != std::string::npos);
+        // homebrew whose icon lies behind the part that is held of a large file: named after its file
+        homebrew.resize(0x40), homebrew[4] = 0x2C, homebrew[0x23] = 0x05;     // (at 80 MB)
+        const fs::path far = Put(hub / "files" / "Own Far (World).3dsx", homebrew);
+        fs::resize_file(far, 96ull << 20, ec);
+        CHECK(!ec && Rom_IsFile(far) && Rom_Look(far, n3ds, error) && n3ds.title == "Own Far");
+        fs::remove(far, ec);
         // the largest there is: every size and count takes 4 GB (the file is mostly a hole; Windows would have to fill it, so there it is only looked at)
         const fs::path most = hub / "files" / "Own Most (World).3ds";
         Put(most, card);
@@ -941,7 +970,7 @@ int main()
         RomInfo ps3;
         const fs::path game = Put(hub / "files" / "Own Stars (World).elf", elf);
         CHECK(Rom_IsFile(game) && Rom_Read(game, ps3, error) && ps3.title == "Own Stars");
-        CHECK(ps3.console && !std::strcmp(ps3.console->console, "ps3") && !std::strcmp(ps3.console->core, "core_ps3") && !std::strcmp(ps3.console->library, "recomparch_ps3"));
+        CHECK(ps3.console && !std::strcmp(ps3.console->console, "ps3") && !std::strcmp(ps3.console->core, "core_ps3") && !std::strcmp(ps3.console->library, "recomparch_ps3") && ps3.console->pads == 4);
         CHECK(ps3.id.size() == 11 && ps3.id.compare(0, 3, "PS3") == 0 && RomConsole_OfId(ps3.id) == ps3.console);
         const struct { int at; uint8_t value; } others_elf[] = { { 4, 1 }, { 5, 1 }, { 17, 1 }, { 19, 20 }, { 19, 62 }, { 18, 1 }, { 0, 'S' } }; // 32 bits; little end first; a library; other processors
         for (const auto& o : others_elf)

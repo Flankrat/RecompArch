@@ -35,6 +35,8 @@ class HeaderTest(unittest.TestCase):
         h = S.parse_header(header(device=b'        ', areas=b'J?', peripherals=b''))
         self.assertEqual((h.disc, h.discs, h.areas, h.peripherals), (1, 1, 'J', ''))
         self.assertEqual((h.master_stack, h.slave_stack), (0x06002000, 0x06001000))
+        h = S.parse_header(header(device=b'CD-1/\xB9  '))        # (a raised 1: looks like a digit, is no number)
+        self.assertEqual((h.disc, h.discs), (1, 1))
 
     def test_not_a_saturn_disc(self):
         for data in (b'', header()[:0x80], header(hardware=b'SEGA DREAMCAST  ')):

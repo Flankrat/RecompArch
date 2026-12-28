@@ -693,14 +693,23 @@ void Refused(const fs::path& root)
     // save takes six seconds and isn't through; the second one is after a second and a half, then half a second is left to wait
     for (const int length : { 200, 25 })
     {
-        s_plan.Set(length, 1000, 30);
-        Session s;
-        CHECK(Wait([] { return s_runs > 3; }));
-        const auto t0 = std::chrono::steady_clock::now();
-        CHECK(RetroFamily_Stop(s.game) == RA_OK);
-        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-        CHECK(ms >= 1500 && ms < (length == 25 ? 2450 : 2800));   // (with a second of its own the wait would end after 2.5)
-        if (s_done) blocked = s_done;
+        // (with a second of its own the wait would end after 2.5. A busy PC makes a stop longer, never shorter: so one of a few has to be
+        // in time, and one that waits too long by itself never is)
+        const long long limit = length == 25 ? 2450 : 2800;
+        long long ms = limit;
+        for (int tries = 0; tries < 6 && ms >= limit; tries++)
+        {
+            s_plan.Set(length, 1000, 30);
+            Session s;
+            CHECK(Wait([] { return s_runs > 3; }));
+            const auto t0 = std::chrono::steady_clock::now();
+            CHECK(RetroFamily_Stop(s.game) == RA_OK);
+            ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+            CHECK(ms >= 1500);
+            std::printf("a stop with the save blocked, a save of %d pictures: %lld ms\n", length, ms);
+            if (s_done) blocked = s_done;
+        }
+        CHECK(ms < limit);
     }
     s_plan.Set(20, 40, 0);
     CHECK(OnDisk() == good && Files() == 2);

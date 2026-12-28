@@ -28,7 +28,9 @@ WiiuOpenResult WiiuPlain_InstallWithKeyFile(const std::filesystem::path& picked,
     if (encrypted && PlayerKey_Load(PlayerKey::WiiU, k.stored))
     {
         std::string error;
-        k.text.assign(k.stored.begin(), k.stored.end());
+        // (by address: from two iterators over bytes some versions of the C++ library, GCC 13's among them, make a string
+        // beside it first, which nobody overwrites)
+        k.text.assign((const char*)k.stored.data(), k.stored.size());
         have = PlayerKey_ParseNamed(k.text, k.values, error);   // (always: PlayerKey_Load took its form)
     }
     WiiuOpenResult r = WiiuPlain_Install(picked, out, have ? &k.values : nullptr, discKey, limits, titleId);

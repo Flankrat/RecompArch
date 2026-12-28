@@ -30,7 +30,7 @@ finding any of those.
 | PlayStation 2 | A homebrew program (ELF), or a disc image (ISO, CUE with its BIN file, CHD) | None |
 | PlayStation 3 | A homebrew program (ELF); or a game's `EBOOT.BIN` in its folder, or a disc's ISO. Don't expect bought games to run yet | The PlayStation 3 key file, only if the game is encrypted. A download also needs its licence file, an encrypted ISO its disc key |
 | PSP | A homebrew program that is one file (EBOOT.PBP, PRX, ELF). Discs and games from the PlayStation Store can't be installed | None. The PSP key file, only if the program is encrypted |
-| Wii U | A homebrew program (RPX); a decrypted game's RPX in its `code` folder; or a disc image (WUD, WUX), or `title.tmd` in a game's folder. Don't expect bought games to run yet | The Wii U key file, only if the game is encrypted. A disc image also needs its disc key |
+| Wii U | A homebrew program (RPX); a decrypted game's RPX in its `code` folder; or a disc image (WUD, WUX), or `title.tmd` in a game's folder | The Wii U key file, only if the game is encrypted. A disc image also needs its disc key |
 | Nintendo 3DS | A homebrew program (3DSX); or a game file (CXI, 3DS, CCI, CIA). Don't expect bought games to run yet | The 3DS key file, only if the game is encrypted |
 | PlayStation Vita | A homebrew program (VPK); or `eboot.bin` in a game's folder. Don't expect bought games to run yet | The Vita key file and the game's own licence file, only if the game is encrypted |
 
@@ -209,14 +209,23 @@ decrypted, so nothing is asked again. Packages (`.pkg`) can't be installed. More
 
 Homebrew, as one `.rpx` file. Bundles (`.wuhb`) and archives (`.wua`) can't be installed yet.
 
-Your own games can be installed too, but don't expect them to run yet. If the game is already decrypted (a folder with
-`code`, `content` and `meta`), pick the `.rpx` file in `code`: the whole folder is installed, and no key is needed.
-Otherwise pick the disc image (`.wud`, `.wux`), or `title.tmd` in the folder of a downloaded game. RecompArch asks for your
+Your own games can be installed too, from copies that you made of them yourself. If the game is already decrypted (a folder with
+`code`, `content` and `meta`), pick the `.rpx` file in `code`: the whole folder is installed, and no key is needed. Keep the
+folder complete: `cos.xml` in `code` tells the game how to start, and some games behave oddly without it.
+
+This is still experimental. So far twelve games have been tried this way, on one fast Windows PC and only for their first minutes. Eleven
+of them play; the twelfth starts, but needs Nintendo's online service to go on. None has been played to its end, so expect faults, and
+expect games to be slow on a PC that is weak or busy with something else.
+
+If the game is still encrypted, pick the disc image (`.wud`, `.wux`), or `title.tmd` in the folder of a downloaded game. RecompArch asks for your
 Wii U key file once. A disc image also needs
 its own disc key: RecompArch looks beside the image (the image's name with `.key`, or `game.key`, `disc.key` or
-`keys.txt`), otherwise it asks, and it doesn't keep it. If the disc holds several games, you choose one. The installed copy is decrypted, so nothing is asked again.
+`keys.txt`), otherwise it asks, and it doesn't keep it. If the disc holds several games, you choose one. The installed copy is decrypted, so nothing is asked again. No bought game has been
+played after being installed this way yet.
 
 With two monitors the GamePad's screen gets a window of its own on the other one (a right click there makes it full screen); with one, it is shown beside the television's. A click on the GamePad's screen touches it. **Screens** in the Wii U's settings, or in one game's, has other ways: in a corner, one above the other, side by side, or only one of them.
+
+What a game plays through the GamePad's own speakers comes out of the PC's too, mixed quietly into the television's sound. Most games send both the same sound: that isn't played twice. **GamePad's sound** in the Wii U's settings can have it always mixed in, or off.
 
 Films are played by your system's own decoder. Windows and Android have one (an N edition of Windows needs the Media Feature Pack); on Linux [install FFmpeg](../linux.md#playing). Without it, films stay black and the game goes on.
 

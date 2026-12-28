@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
    The Nintendo DS test programs, second processor. The same program for every test: buttons and touch into shared
-   memory, answers to test 5, the tone of test 7, the save memory of tests 8 and 10, the divisions of test 9. */
+   memory, answers to test 5, the tone of test 7, the save memory of tests 8, 10 and 11, the divisions of test 9. */
 typedef unsigned int u32; typedef unsigned short u16; typedef unsigned char u8;
 #define R32(a) (*(volatile u32*)(a))
 #define R16(a) (*(volatile u16*)(a))
@@ -16,6 +16,23 @@ static void save_write(u32 v)
     aux(6, 0); aux(2, 1); aux(0, 1); aux(0x40, 1); for (int i = 0; i < 4; i++) aux(v >> (i * 8) & 0xFF, i < 3);
     for (;;) { aux(5, 1); if (!(aux(0, 0) & 1)) break; }
 }
+#endif
+#if TEST == 11
+/* a cartridge whose save is a flash chip behind its Bluetooth controller: orders to the controller, and its answers */
+static u32 aux(u32 v, int more) { R16(0x040001A0) = 0xA000 | (more ? 0x40 : 0); R16(0x040001A2) = v; while (R16(0x040001A0) & 0x80) {} return R16(0x040001A2) & 0xFF; }
+static u32 order(u32 code, u32 at, u32 v, int n)                              /* n bytes of v after the address; the word in the answer */
+{
+    aux(1, 1); aux(0, 1); aux(0, 1); aux(8 + n, 1); aux(1, 1); aux(code & 0xFF, 1); aux(code >> 8, 1); aux(4 + n, 1);
+    for (int i = 0; i < 4; i++) aux(at >> (i * 8) & 0xFF, i < 3 || n);
+    for (int i = 0; i < n; i++) aux(v >> (i * 8) & 0xFF, i < n - 1);
+    for (;;)
+    {
+        u32 there = aux(2, 1), w = 0;
+        for (int i = 1; i < 15; i++) { u32 b = aux(2, i < 14); if (i > 10) w |= b << ((i - 11) * 8); }
+        if (there == 1) return w;
+    }
+}
+static u32 flash_read(void) { return order(0xFCED, 0x11000, 4, 1); }
 #endif
 #if TEST == 9
 static u32 divide(int a, int b)                                               /* the system file's division: quotient and rest */
@@ -40,6 +57,14 @@ void program(void)
 #if TEST == 8
     u32 v = save_read(); SHARED[8] = v;
     save_write(v == 0xFFFFFFFF ? 0x1234 : v + 1); SHARED[9] = save_read(); SHARED[7] = 0x38;
+#endif
+#if TEST == 11
+    /* one change a start: a new chip gets two words; an even word is written over with the next one; an odd one's sector is erased */
+    u32 v = flash_read(); SHARED[8] = v;
+    if (v == 0xFFFFFFFF) { order(0xFCEC, 0x11000, 0x1234, 4); order(0xFCEC, 0x30000, 0x5AFE, 4); }
+    else if (v & 1) order(0xFCEE, 0x11000, 0, 0);
+    else order(0xFCEC, 0x11000, v + 1, 4);
+    SHARED[9] = flash_read(); SHARED[7] = 0x38;
 #endif
 #if TEST == 9
     SHARED[8] = divisions(); SHARED[7] = 0x39;
