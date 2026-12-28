@@ -12,6 +12,11 @@
 #include "n3ds/system/family_rules.h"
 #include "n3ds_test.h"
 
+// (the stack probe is for a library without a C library; this program's has one)
+#pragma push_macro("__x86_64__")
+#undef __x86_64__
+#include "cpu/game_dll_stack_probe.h"
+#pragma pop_macro("__x86_64__")
 // glue.cpp as a game's library has it, but for the names that this program's C library has too
 extern const ArmModule n3ds_main = { "made up", nullptr, 0, 0, -1 };
 extern const char g_n3dsSource[] = "which program";
