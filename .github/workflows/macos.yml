@@ -93,7 +93,7 @@ jobs:
                    rom ps2 ps3 saturn gb_family retro v810 sega save_backup m6502 nes \
                    disc ps1_family v30mz gc_adapter nds psp_key \
                    spc700 w65816 snes snes_machine smooth4 snes_boot nes_machine nes_family irq_time \
-                   ps3_key vita_key n3ds_key wiiu_key locked library_console rom_build hub_game \
+                   ps3_key vita_key n3ds_key wiiu_key locked library_console rom_build hub_game child \
                    save_file save_rest save_guard gba_save gba_family vb_family snes_family ws_machine figures film; do
             exe=out/recomparch_${t}_test
             if [ ! -x $exe ]; then echo "== $t: not built"; failed="$failed $t"; continue; fi
