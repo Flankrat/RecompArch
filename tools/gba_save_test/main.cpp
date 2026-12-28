@@ -114,6 +114,13 @@ static void Alone(const fs::path& dir)
         want[8] = 5;
         Blocked(false);
         Check(vf->sync(vf, m, 0x8000) && File(p) == want && told == "-+" && !Beside(p), "and the next try writes it");
+        // blocked, and then the game takes the change back: the newer state doesn't come back at the next start
+        Blocked(true);
+        m[9] = 7;
+        Check(!vf->sync(vf, m, 0x8000) && Beside(p) == 1 && told == "-+-", "blocked again");
+        m[9] = want[9];
+        Check(vf->sync(vf, m, 0x8000) && File(p) == want && !Beside(p) && told == "-+-+", "taken back: nothing waits beside the save");
+        Blocked(false);
         // blocked until the game ends: it is the save at the next start, also when it is still blocked then
         const Bytes old = want;
         m[9] = 6;

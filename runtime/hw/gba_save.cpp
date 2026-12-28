@@ -60,7 +60,16 @@ struct SaveFile : VFile
 
     bool Store()
     {
-        if (stored.size() == size && std::equal(stored.begin(), stored.end(), room.get())) return true;
+        if (stored.size() == size && std::equal(stored.begin(), stored.end(), room.get()))
+        {
+            // (the last write was blocked, and the game has put back since what the file holds, by deleting its save, say: what waits
+            // beside the file is out of date and mustn't be the save at the next start)
+            if (!failed) return true;
+            SaveFile_Forget(path);
+            failed = false;
+            if (told) told(true);
+            return true;
+        }
         // whole or not at all; one that another program blocks stays beside the old save, and Load finds it (platform/save_file.h).
         // (waited for once: the game stands still meanwhile)
         const bool good = SaveFile_Replace(path, room.get(), size, nullptr, { .keep = true, .wait_ms = failed ? 100 : 1000 });
