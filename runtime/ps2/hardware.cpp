@@ -516,9 +516,10 @@ int64_t Next(const Machine& h)
         if (u.inside && u.wait != vif::Wait::NOTHING && u.vu->running)
             first = std::min(first, h.now + 256);
     // A running program of unit 1 may kick a list with SIGNAL or FINISH at any cycle, and nobody knows when before:
-    // look again at once, or a caller that follows Next sees the chip's interrupt up to a whole block (or picture) late.
+    // look again at once, or a caller that follows Next sees the chip's interrupt up to a whole block (or picture) late. Most games switch these
+    // interrupts off (whoever asks the chip itself gets the answer of that very cycle). Then it is enough to look as often as for a program's end.
     if (h.vu[1] && h.vu[1]->running)
-        first = h.now + 1;
+        first = std::min(first, h.now + (~h.imr >> 8 & 3 && h.i_mask >> I_GS & 1 ? 1 : 256));
     // The start of the next line, when HSINT is wanted.
     if (!(h.imr >> 8 & CSR_HSINT))
         first = std::min(first, (h.now / LINE_CYCLES + 1) * LINE_CYCLES);

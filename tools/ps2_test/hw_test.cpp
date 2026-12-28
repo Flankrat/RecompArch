@@ -1003,6 +1003,18 @@ void TestPlantedFaults()
         b.Wait();
         Check(b.h.left_out == 0 && label(b) == 0x52, "18 groups stored straight, none lost: " + std::to_string(b.h.left_out));
     }
+    {   // while a program of VU1 runs it may send SIGNAL or FINISH at any cycle: whoever wants their interrupt has to look at every one, others needn't
+        Bench b;
+        start(b, 1, Together({Program(Words(250, L_NOP)), {Mscal(0)}}));
+        for (int k = 0; k < 1000 && !b.h.vu[1]->running; k++)
+            b.Wait(10);
+        const auto ahead = [&] { return Next(b.h) - b.h.now; };
+        Check(b.h.vu[1]->running && ahead() == 256, "nobody wants the chip's interrupt: " + std::to_string(ahead()));
+        b.Put(0x1000F010, 1);
+        Check(ahead() == 256, "SIGNAL and FINISH are switched off: " + std::to_string(ahead()));
+        for (const uint32_t off : {0x7E00u, 0x7D00u})
+            b.Put(0x12001010, off), Check(b.h.vu[1]->running && ahead() == 1, "one of them is wanted: " + std::to_string(ahead()));
+    }
     {   // a reset of the chip (CSR bit 9) leaves its memory alone
         Bench b;
         b.h.chip.memory[0x1234] = 0x5A;
