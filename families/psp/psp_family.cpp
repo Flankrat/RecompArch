@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // psp_family.cpp: the PSP as a console family of the hub, a library beside the program (recomparch_psp): psp_base.h
-// behind runtime/retro's RetroConsole. The game is one file, an EBOOT.PBP or a plain program; its memory stick is a folder
-// of its own in the game's saves (psp_base_start keeps it whole).
+// behind runtime/retro's RetroConsole. The game is a program (an EBOOT.PBP, alone or with its data beside it, or a plain one) or
+// a disc's image; its memory stick is a folder of its own in the game's saves (psp_base_start keeps it whole).
 #include "psp/psp_console_settings.h"
+#include "psp/psp_disc.h"
 #include "psp_base.h"
 #include "retro/retro_family.h"
 
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <string>
 
@@ -25,11 +27,8 @@
 namespace
 {
 namespace fs = std::filesystem;
-std::string Utf8(const fs::path& p)
-{
-    const std::u8string u = p.u8string();
-    return { u.begin(), u.end() };
-}
+std::string Utf8(const std::u8string& u) { return { u.begin(), u.end() }; }
+std::string Utf8(const fs::path& p) { return Utf8(p.u8string()); }
 fs::path FromUtf8(const std::string& s) { return fs::path(std::u8string(s.begin(), s.end())); }
 
 // The folder this library lies in: the console's own files are in console_files/psp beside it
@@ -52,6 +51,28 @@ fs::path OwnFolder()
 std::string s_program;
 std::string s_missed;
 const RaHost* s_host = nullptr;
+std::string s_install;
+
+// The name of the program's folder on the memory stick. Some programs have it written into them, so it is the one the player's file lay in
+// (the install keeps where that was). "": a disc, which has no such folder
+std::string FolderName(const fs::path& program)
+{
+    std::string first(8, '\0');
+    std::ifstream(program, std::ios::binary).read(first.data(), 8);
+    if (first.compare(0, 4, std::string("\0PBP", 4)) != 0 && first.compare(0, 4, "\x7F" "ELF") != 0) return {};
+    std::string from;
+    std::getline(std::ifstream(FromUtf8(s_install) / "disc" / "source_image.txt", std::ios::binary), from);
+    while (!from.empty() && (from.back() == '\r' || from.back() == ' ')) from.pop_back();
+    // (either kind of slash: a path of this PC, or of the one the install was made on)
+    for (char& c : from)
+        if (c == '\\') c = '/';
+    if (from.empty()) from = Utf8(fs::absolute(program).generic_u8string());
+    const size_t end = from.find_last_of('/');
+    std::string name = end == std::string::npos ? std::string() : from.substr(0, end);
+    name = name.substr(name.find_last_of('/') == std::string::npos ? 0 : name.find_last_of('/') + 1);
+    if (name.empty() || name.size() > 100 || name.find_first_of(":*?\"<>|") != std::string::npos || name.front() == '.' || name.back() == '.') return "GAME";
+    return name;
+}
 
 class PspConsole final : public RetroConsole
 {
@@ -80,6 +101,9 @@ public:
         }
         m_stick = Utf8(FromUtf8(path) / "memory_stick");
         m_data = Utf8(OwnFolder() / "console_files" / "psp");
+        m_folder = FolderName(FromUtf8(s_program));
+        m_whole = !m_folder.empty() && PspFolder(FromUtf8(s_program)) != 0;
+        KeepFolder();
         return Start(error);
     }
 
@@ -136,6 +160,17 @@ public:
     }
 
 private:
+    // The memory stick is this game's alone. Installed again from a folder of another name, the game still finds what it wrote
+    void KeepFolder() const
+    {
+        if (m_folder.empty()) return;
+        std::error_code ec;
+        std::vector<fs::path> had;
+        const fs::path games = FromUtf8(m_stick) / "PSP" / "GAME", now = games / FromUtf8(m_folder);
+        for (fs::directory_iterator it(games, ec), end; !ec && it != end; it.increment(ec)) had.push_back(it->path());
+        if (had.size() == 1 && had[0] != now) fs::rename(had[0], now, ec);
+    }
+
     bool Start(std::string& error)
     {
         PspBaseGame game = {};
@@ -144,6 +179,8 @@ private:
         game.data = m_data.c_str();
         game.code = m_code;
         game.interpret = m_interpret;
+        game.folder = m_folder.c_str();
+        game.whole_folder = m_whole;
         char text[400] = "";
         m_told = false;
         m_open = psp_base_start(&game, text, sizeof text) != 0;
@@ -178,8 +215,8 @@ private:
 
     const RaHost* m_host = nullptr;
     const void* m_code = nullptr;
-    std::string m_stick, m_data;
-    bool m_open = false, m_told = false, m_interpret = false;
+    std::string m_stick, m_data, m_folder;
+    bool m_whole = false, m_open = false, m_told = false, m_interpret = false;
     uint32_t m_pixels[480 * 272] = {};
     int16_t m_sound[2 * 8192] = {};
     size_t m_pairs = 0;
@@ -187,11 +224,12 @@ private:
 };
 
 std::unique_ptr<RetroConsole> Make() { return std::make_unique<PspConsole>(); }
-constexpr RetroFamilyDef kPsp = { "psp", "PSP", "core_psp", kRaPspSettings, RA_PSP_SETTING_COUNT, Make };
+constexpr RetroFamilyDef kPsp = { "psp", "PSP", "core_psp", kRaPspSettings, RA_PSP_SETTING_COUNT, Make, true };
 
 RaGame* Open(const RaHost* host, const RaGameInfo* info, char* error, size_t size)
 {
     // (the hub gives the installed file; --family gives the one on its command line)
+    s_install = info->install_dir ? info->install_dir : "";
     s_program = info->disc_image && *info->disc_image ? info->disc_image : Utf8(FromUtf8(info->install_dir ? info->install_dir : "") / kRetroGameFile);
     char path[2048] = {};
     s_host = host;

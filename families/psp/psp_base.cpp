@@ -4,6 +4,7 @@
 // main; GPL-2.0-or-later, commit 06d5847da382336dc93a73b5e5adcd23de2f305d).
 #include "psp_base.h"
 #include "compiled.h"
+#include "game_folder.h"
 #include "open_files.h"
 #include "save_files.h"
 #include "save_keys.h"
@@ -222,6 +223,7 @@ int psp_base_start(const PspBaseGame *game, char *error, int error_size)
     core.gpuCore = GPUCORE_SOFTWARE;
     core.enableSound = true;
     core.fileToStart = Path(std::string(game->program));
+    recomp_psp_set_folder(game->folder ? game->folder : "", core.fileToStart, game->whole_folder != 0);
     core.headLess = true;
     core.loadGameConfigs = false;
     core.renderScaleFactor = 1;

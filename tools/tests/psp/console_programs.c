@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Two small PSP programs for the console itself (families/psp), ours, without any SDK. test_psp_console.py builds and plays them.
+/* Three small PSP programs for the console itself (families/psp), ours, without any SDK. test_psp_console.py builds and plays them.
  *
  * SAVES    writes three files again and again, each in 16 pieces with a pause after each, as games do that don't use the system's save
  *          dialog. Every byte of a file is the number of its round (1 to 250): a file that was cut, or is a mix, shows.
@@ -11,7 +11,10 @@
  *            e  the same, but begins it empty (as a game that hangs in the middle of a save)
  *            o  once: writes ms0:/began, then the file over about a second, and is quiet from then on
  * CHANGES  writes new instructions over a function of its own, as a game that loads code does it: first a loop that waits for another
- *          thread, then something that only counts. The screen's colour says how far it got; 0000FF00 (green): all the way. */
+ *          thread, then something that only counts. The screen's colour says how far it got; 0000FF00 (green): all the way.
+ * FILES    reads data/word.txt beside itself (on a disc: PSP_GAME/USRDIR/word.txt), writes over data/change.txt, deletes data/gone.txt, looks
+ *          whether data holds the first two and nothing else, and counts its starts in score.txt. Green and the number of starts when all of it
+ *          went well; else what failed, in red. */
 #include <stdint.h>
 
 #define SYSTEM(name) \
@@ -20,6 +23,7 @@
 SYSTEM(sceKernelCreateThread); SYSTEM(sceKernelStartThread); SYSTEM(sceKernelDelayThread);
 SYSTEM(sceDisplaySetMode); SYSTEM(sceDisplaySetFrameBuf);
 SYSTEM(sceIoOpen); SYSTEM(sceIoWrite); SYSTEM(sceIoClose); SYSTEM(sceIoRead); SYSTEM(sceIoRemove); SYSTEM(sceIoRename);
+SYSTEM(sceIoDopen); SYSTEM(sceIoDread); SYSTEM(sceIoDclose);
 SYSTEM(sceKernelDcacheWritebackAll); SYSTEM(sceKernelIcacheInvalidateRange);
 int sceKernelCreateThread(const char* name, int (*run)(uint32_t, void*), int priority, int stack);   /* and two more: thread() */
 int sceKernelStartThread(int id, uint32_t size, void* data);
@@ -32,6 +36,9 @@ int sceIoClose(int file);
 int sceIoRead(int file, void* data, uint32_t size);
 int sceIoRemove(const char* name);
 int sceIoRename(const char* from, const char* to);
+int sceIoDopen(const char* name);
+int sceIoDread(int folder, void* entry);
+int sceIoDclose(int folder);
 void sceKernelDcacheWritebackAll(void);
 int sceKernelIcacheInvalidateRange(const void* at, uint32_t size);
 
@@ -40,10 +47,11 @@ int start(uint32_t size, void* data);
 struct ImportTable { const char* library; uint16_t version, flags; uint8_t words, variables; uint16_t functions; const uint32_t* numbers; const void* stubs; };
 struct ExportTable { const char* library; uint16_t version, flags; uint8_t words, variables; uint16_t functions; const void* table; };
 static const uint32_t threads[3] = { 0x446D8DE6, 0xF475845D, 0xCEADEB47 }, display[2] = { 0x0E20F177, 0x289D82FE },
-                      files[6] = { 0x109F50BC, 0x42EC03AC, 0x810C4BC3, 0x6A638D83, 0xF27A9C51, 0x779103A0 }, caches[2] = { 0x79D1C3FA, 0xC2DF770E };
+                      files[9] = { 0x109F50BC, 0x42EC03AC, 0x810C4BC3, 0x6A638D83, 0xF27A9C51, 0x779103A0, 0xB29DDF9C, 0xE3EB004C, 0xEB092469 },
+                      caches[2] = { 0x79D1C3FA, 0xC2DF770E };
 static const struct ImportTable imports[4] = {
     { "ThreadManForUser", 0, 0x4001, 5, 0, 3, threads, stubs_start }, { "sceDisplay", 0, 0x4001, 5, 0, 2, display, stubs_start + 24 },
-    { "IoFileMgrForUser", 0, 0x4001, 5, 0, 6, files, stubs_start + 40 }, { "UtilsForUser", 0, 0x4001, 5, 0, 2, caches, stubs_start + 88 } };
+    { "IoFileMgrForUser", 0, 0x4001, 5, 0, 9, files, stubs_start + 40 }, { "UtilsForUser", 0, 0x4001, 5, 0, 2, caches, stubs_start + 112 } };
 extern char _gp[];
 /* (the system reads the start function and the module's own block from this list) */
 struct Info { uint16_t attributes, version; char name[28]; void* gp; const void *exports, *exports_end, *imports, *imports_end; };
@@ -53,6 +61,8 @@ static const struct ExportTable exports[1] = { { 0, 0, 0x8000, 4, 1, 1, &own } }
 const struct Info module_info __attribute__((section(".info"))) = { 0, 0x101,
 #ifdef SAVES
     "saves",
+#elif defined(FILES)
+    "files",
 #else
     "changes",
 #endif
@@ -157,6 +167,76 @@ static int run(uint32_t size, void* data)
     }
     return 0;
 }
+#elif defined(FILES)
+static char home[256];       /* where the program was started from, with the last slash */
+static int home_size;
+static const char* beside(const char* name)
+{
+    static char path[320];
+    int i, n = home_size;
+    for (i = 0; i < n; i++) path[i] = home[i];
+    for (i = 0; (path[n + i] = name[i]) != 0; i++) {}
+    return path;
+}
+static int get(const char* path, char* text)        /* up to 8 letters; how many, below 0: it isn't there */
+{
+    const int file = sceIoOpen(path, 0x0001, 0777);
+    int n;
+    if (file < 0) return file;
+    n = sceIoRead(file, text, 8);
+    sceIoClose(file);
+    return n;
+}
+static int put(const char* path, const char* text, int size)
+{
+    const int file = sceIoOpen(path, 0x0602, 0777);
+    int n;
+    if (file < 0) return file;
+    n = sceIoWrite(file, text, (uint32_t)size);
+    sceIoClose(file);
+    return n;
+}
+/* what a folder holds: how many names, and a bit for each that begins with w, c, g */
+static int listed(const char* folder, int* which)
+{
+    static struct { char about[88]; char name[256]; int more[2]; } entry __attribute__((aligned(64)));
+    const int id = sceIoDopen(folder);
+    int n = 0, i;
+    if (id < 0) return id;
+    *which = 0;
+    for (;;)
+    {
+        for (i = 0; i < (int)sizeof entry; i++) ((volatile char*)&entry)[i] = 0;
+        if (sceIoDread(id, &entry) <= 0) break;
+        if (entry.name[0] == '.') continue;
+        n++;
+        *which |= entry.name[0] == 'w' ? 1 : entry.name[0] == 'c' ? 2 : entry.name[0] == 'g' ? 4 : 8;
+    }
+    sceIoDclose(id);
+    return n;
+}
+static int run(uint32_t size, void* data)
+{
+    char text[8];
+    int which;
+    if (home[0] == 'd')      /* disc0: */
+    {
+        if (get("disc0:/PSP_GAME/USRDIR/word.txt", text) != 3 || text[0] != 'o' || text[2] != 'n') return screen(1), 0;
+        if (put("disc0:/PSP_GAME/USRDIR/word.txt", "x", 1) >= 0) return screen(2), 0;
+        return screen(0x00FF00), 0;
+    }
+    if (get(beside("data/word.txt"), text) != 3 || text[0] != 'o' || text[2] != 'n') return screen(3), 0;
+    if (put(beside("data/change.txt"), "new", 3) != 3) return screen(4), 0;
+    if (get(beside("data/change.txt"), text) != 3 || text[0] != 'n') return screen(5), 0;
+    if (get(beside("data/gone.txt"), text) != 3 || sceIoRemove(beside("data/gone.txt")) < 0) return screen(7), 0;
+    if (get(beside("data/gone.txt"), text) >= 0) return screen(8), 0;
+    if (listed(beside("data"), &which) != 2 || which != 3) return screen(9), 0;
+    if (get(beside("score.txt"), text) != 1) text[0] = '0';
+    text[0]++;
+    if (put(beside("score.txt"), text, 1) != 1) return screen(6), 0;
+    screen(0x00FF00 | (uint32_t)(text[0] - '0') << 16);
+    return 0;
+}
 #else
 static volatile uint32_t flag;
 /* one block without a jump, long enough for what is written over it */
@@ -204,6 +284,11 @@ static int run(uint32_t size, void* data)
 
 int start(uint32_t size, void* data)
 {
+#ifdef FILES
+    int i;
+    for (i = 0; i < (int)size && i < 255 && ((char*)data)[i]; i++)
+        if ((home[i] = ((char*)data)[i]) == '/') home_size = i + 1;
+#endif
     sceDisplaySetMode(0, 480, 272);
     sceDisplaySetFrameBuf((void*)0x44000000, 512, 3, 1);
     thread("run", run, 0x20);

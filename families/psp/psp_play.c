@@ -2,13 +2,14 @@
 /* Plays a PSP program without a window, for tests: runs a number of frames and writes down what came out.
  *
  *   psp_play PROGRAM MEMORY_STICK DATA FRAMES [log] [press=FROM-TO:BUTTONS(hex)]... [stick=FROM-TO:X,Y]... [shot=FRAME:FILE.ppm]... [wav=FILE] [each=FILE] [clock=now] [keys=FILE] [twice]
- *            [code=LIBRARY] [interpret] [missed=FILE] [speed]
+ *            [code=LIBRARY] [interpret] [missed=FILE] [speed] [folder=NAME] [whole]
  *
  * keys=FILE: the player's PSP key file; with it, a game's secure saves are encrypted as on a PSP (families/psp/save_keys.h).
  * The console's clock always starts at the same moment (Nov 14 2023), so that two runs can be compared; clock=now: the PC's time.
  * each=FILE: a line per frame (console time, checksum of the picture and of all sound so far): where do two systems part?
  * code=LIBRARY: the game's compiled code (tools/psp/recompile.py). interpret: it isn't used, but the time is looked at in the same
  * places: both runs must come out the same. missed=FILE: what wasn't compiled, for the next build. speed: how long it took on this PC.
+ * folder=NAME: the program is started from PSP/GAME/NAME on the memory stick; whole: with what lies beside it on the PC.
  * twice: starts it a second time after the first has ended. X and Y: -1 to 1. The exit code is 0 when all frames
  * ran or the program ended by itself, 1 when it wasn't started, 3 when an error stopped it. Prints: frames run, how often the picture changed, a checksum of the last picture, sound pairs, how loud. */
 #include <stdio.h>
@@ -103,6 +104,8 @@ static int play(int argc, char** argv)
     {
         if (!strcmp(argv[i], "log")) game.log = 1;
         if (!strcmp(argv[i], "speed")) speed = 1;
+        if (!strncmp(argv[i], "folder=", 7)) game.folder = argv[i] + 7;
+        if (!strcmp(argv[i], "whole")) game.whole_folder = 1;
         if (!strcmp(argv[i], "interpret")) game.interpret = 1;
         if (!strncmp(argv[i], "missed=", 7)) missed = argv[i] + 7;
         if (!strncmp(argv[i], "code=", 5) && !(game.code = open_code(argv[i] + 5))) { printf("%s can't be used\n", argv[i] + 5); return 2; }

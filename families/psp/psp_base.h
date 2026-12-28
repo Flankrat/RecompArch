@@ -32,6 +32,9 @@ typedef struct PspBaseGame
     int interpret;        /* 1: compiled code isn't used, but the time is looked at in the same places, so that both can be compared */
     const char* key_file; /* the player's PSP key file (keys/psp.key), or NULL / "": saves stay plain. Read again at
                              every encrypted save and load (families/psp/save_keys.h), never kept */
+    const char* folder;   /* the name of the program's own folder on the memory stick (PSP/GAME/<folder>/): it is started from there, and what
+                             it writes there goes to the stick. NULL / "": it is started where it lies, and can write nothing there */
+    int whole_folder;     /* 1: what lies beside the program on the PC is the game's, too, and is in that folder (families/psp/game_folder.h) */
 } PspBaseGame;
 
 /* 1: running. 0: `error` says why not, in words for the player */
