@@ -3837,7 +3837,8 @@ void DrawBuildAll(State& st)
                         ImGui::PushStyleColor(ImGuiCol_Text, red);
                         ImGui::TextWrapped("failed: %s", it.message.c_str());
                         ImGui::PopStyleColor();
-                        if (it.game) ImGui::TextDisabled("Its log: %s", GameBuild_Log(*it.game).string().c_str());
+                        if (it.game)
+                            ImGui::TextDisabled("%s", FoundGame_BuildFailedHint(PlayerKey_IsMissingError(it.message), GameBuild_Log(*it.game).string()).c_str());
                         ImGui::PopTextWrapPos();
                         break;
                     case BuildQueueItem::State::Building:
