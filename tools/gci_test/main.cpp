@@ -390,8 +390,17 @@ static void KeepRetried(const fs::path& tmp)
     CHECK(s.folder.leftOut.empty() && s.OnCard(left) && s.OnCard(game) && !s.OnCard(other));
 }
 
-// Import and export set the old file aside before writing: when the write fails, it must be put
-// back under its name, with nothing else left beside it (save_import.cpp, save_export.cpp).
+// Import and export keep a copy of the file they replace. It is under its own name the whole time, also at the
+// moment the new one is being written (s_watched: a program that is ended just then leaves it there), and when
+// the write fails nothing else is left beside it (save_import.cpp, save_export.cpp).
+static fs::path s_watched;
+static std::vector<uint8_t> s_seen;   // what was under that name while the new file was written
+static bool FailTheNewOne(const fs::path& t)
+{
+    if (t.filename().string().find(".before-") != std::string::npos) return false;   // (the copy: that one works)
+    s_seen = ReadFile(s_watched);
+    return true;
+}
 static void ImportExportRestore(const fs::path& tmp)
 {
     const fs::path nand = Fresh(tmp, "nand"), src = Fresh(tmp, "src");
@@ -410,8 +419,14 @@ static void ImportExportRestore(const fs::path& tmp)
     SaveImportResult r = SaveImport_GameCube(src / in.DolphinName(), "G8ME01", nand);
     g_saveFileFailClose = nullptr;
     CHECK(r.imported == 0 && Holds(ReadFile(herePath), here) && count(cardDir) == 1);
+    s_watched = herePath, s_seen.clear();
+    g_saveFileFailClose = FailTheNewOne;   // (the copy is made, the new save fails)
+    r = SaveImport_GameCube(src / in.DolphinName(), "G8ME01", nand);
+    g_saveFileFailClose = nullptr;
+    CHECK(r.imported == 0 && Holds(s_seen, here) && Holds(ReadFile(herePath), here) && count(cardDir) == 1);
     r = SaveImport_GameCube(src / in.DolphinName(), "G8ME01", nand);   // room again: imported
-    CHECK(r.imported == 1 && Holds(ReadFile(herePath), in));
+    CHECK(r.imported == 1 && Holds(ReadFile(herePath), in) && count(cardDir) == 2);
+    CHECK(Holds(ReadFile(herePath.string() + ".before-import"), here));
 
     const fs::path dest = Fresh(tmp, "dest");
     const SaveImportGame g{ "G8ME01", false, "Test", nand };
@@ -424,6 +439,13 @@ static void ImportExportRestore(const fs::path& tmp)
     e = SaveExport_Game(g, dest);
     g_saveFileFailClose = nullptr;
     CHECK(e.exported == 0 && ReadFile(out) == theirs && count(out.parent_path()) == 1);
+    s_watched = out, s_seen.clear();
+    g_saveFileFailClose = FailTheNewOne;
+    e = SaveExport_Game(g, dest);
+    g_saveFileFailClose = nullptr;
+    CHECK(e.exported == 0 && s_seen == theirs && ReadFile(out) == theirs && count(out.parent_path()) == 1);
+    e = SaveExport_Game(g, dest);   // room again: exported, theirs kept beside it
+    CHECK(e.exported == 1 && Holds(ReadFile(out), in) && ReadFile(out.string() + ".before-export") == theirs);
 }
 
 static void LeftOutSaves(const fs::path& tmp)

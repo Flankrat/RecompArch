@@ -144,28 +144,27 @@ void PutSave(const gci::File& save, gci::Folder& folder, SaveImportResult& r)
     fs::path keep;   // where the save that was here went (empty: there was none)
     if (fs::exists(path, ec))
     {
+        // A copy, not a rename: until the new one is whole under its name, the old one stays there. (Renamed
+        // away first, there was no save under the name if the program was ended just then.)
+        std::vector<uint8_t> before;
+        std::string whyNot = "it can't be read";
         keep = KeepName(path);
-        fs::rename(path, keep, ec);
-        if (ec)
+        if (!SaveFile_Read(path, before) || !WriteFile(keep, before, whyNot))
         {
-            r.lines.push_back(std::format("{}: couldn't keep the old save aside ({}); not replaced", U8(path.filename()),
-                                          ec.message()));
+            r.lines.push_back(std::format("{}: the old save couldn't be kept aside ({}); not replaced", U8(path.filename()), whyNot));
             return;
         }
-        r.lines.push_back(std::format("{}: the save here was kept as {}", U8(path.filename()), U8(keep.filename())));
+        std::error_code time;
+        if (const auto t = fs::last_write_time(path, time); !time) fs::last_write_time(keep, t, time);
     }
     std::string why;
     if (!WriteFile(path, bytes, why))
     {
         r.lines.push_back(std::format("{}: couldn't be written ({})", U8(path), why));
-        if (!keep.empty())   // the save that was here goes back to its name: nothing changed
-        {
-            std::error_code back;
-            fs::rename(keep, path, back);
-            if (!back) r.lines.push_back(std::format("{}: the save here is back as it was", U8(path.filename())));
-        }
+        if (!keep.empty()) fs::remove(keep, ec);   // (the save that was here is still under its name)
         return;
     }
+    if (!keep.empty()) r.lines.push_back(std::format("{}: the save here was kept as {}", U8(path.filename()), U8(keep.filename())));
     folder.paths[save.Key()] = path;
     folder.contents[save.Key()] = std::move(bytes);
     r.imported++;
