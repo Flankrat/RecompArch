@@ -74,7 +74,9 @@ std::filesystem::path SaveImport_WaitingDir();
 // At a game's start (main.cpp, before its saves are opened): saves imported for it before it was
 // installed (SaveImport_All with a waitingDir) are imported into its own saves now, the same
 // way (a save already there of the same name is kept aside, never lost); the waiting folder
-// is then renamed <code>.imported. Returns what was brought in (0: nothing waited).
+// is then renamed <code>.imported. Each is used once: a save that was written after the waiting one
+// was put there (by the game, or by this import when the program ended before the folder had its new
+// name) is never replaced by it. Returns what was brought in (0: nothing waited).
 int SaveImport_TakeWaiting(const std::string& gameId, const std::filesystem::path& nandDir);
 
 // What Dolphin has on this computer of the installed games: for each game with a save there,

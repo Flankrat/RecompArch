@@ -29,6 +29,7 @@
 #endif
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -455,6 +456,7 @@ static void ImportExportRestore(const fs::path& tmp)
 }
 
 // ---- Wii saves: folders of files that belong together
+extern fs::path g_testUserDir;   // stubs.cpp
 using Tree = std::map<std::string, std::vector<uint8_t>>;
 static Tree ReadTree(const fs::path& dir)
 {
@@ -585,6 +587,86 @@ static void WiiSaves(const fs::path& tmp)
         g_saveFileFailRename = nullptr;
         CHECK(r.imported == 0 && !r.error.empty() && ReadTree(box / place) == old && beside(box / place) == std::set<std::string>{ "data" });
     }
+    fs::remove_all(root);
+}
+
+// Saves imported before their game was installed (SaveImport_TakeWaiting): used once, whenever the program ends and
+// whatever can't be renamed. Afterwards the game's own progress is never replaced by them.
+static void WaitingSaves(const fs::path& tmp)
+{
+    const fs::path root = Fresh(tmp, "waiting"), srcWii = root / "src" / "525a5a45" / "data", place = fs::path("title") / "00010000" / "525a5a45" / "data";
+    const fs::path card = fs::path("memcard") / "USA" / "Card A";
+    const gci::File had = MakeSave("G8ME01", "wait", 2, 0x31), in = MakeSave("G8ME01", "wait", 2, 0x32), played = MakeSave("G8ME01", "wait", 2, 0x33);
+    const Tree wiiHad = WiiSave(0x10), wiiIn = WiiSave(0x40), wiiPlayed = WiiSave(0x70);
+    WriteTree(srcWii, wiiIn);
+    WriteFile(root / "in.gci", in.Bytes());
+    // (saves from an earlier install of the game: older than the import, so they are replaced)
+    const auto start = [&](const fs::path& box, bool wii) {
+        fs::remove_all(box);
+        fs::create_directories(box / "nand" / card);
+        g_testUserDir = box / "user";
+        if (wii) WriteTree(box / "nand" / place, wiiHad);
+        else WriteFile(box / "nand" / card / in.DolphinName(), had.Bytes());
+        for (const auto& e : fs::recursive_directory_iterator(box / "nand"))
+            if (e.is_regular_file()) fs::last_write_time(e.path(), fs::file_time_type::clock::now() - std::chrono::hours(48));
+        CHECK(SaveImport_All(wii ? srcWii : root / "in.gci", {}, wii, SaveImport_WaitingDir()).imported > 0);
+    };
+    const auto take = [&](const fs::path& box, bool wii) {
+        g_testUserDir = box / "user";
+        return SaveImport_TakeWaiting(wii ? "RZZE01" : "G8ME01", box / "nand");
+    };
+    const auto is = [&](const fs::path& box, bool wii, const gci::File& f, const Tree& t) {
+        return wii ? ReadTree(box / "nand" / place) == t : Holds(ReadFile(box / "nand" / card / f.DolphinName()), f);
+    };
+    const auto play = [&](const fs::path& box, bool wii) {   // the game saves
+        if (wii) WriteTree(box / "nand" / place, wiiPlayed);
+        else WriteFile(box / "nand" / card / in.DolphinName(), played.Bytes());
+    };
+    for (const bool wii : { false, true })
+    {
+        const fs::path box = root / "box", waits = box / "user" / "saves_waiting" / (wii ? "RZZE" : "G8ME");
+        start(box, wii);
+        const int steps = AtEveryStep(box, root / "ends", [&] { CHECK(take(box, wii) > 0); });
+        CHECK(is(box, wii, in, wiiIn) && !fs::exists(waits) && fs::exists(waits.string() + ".imported"));
+        CHECK(take(box, wii) == 0);
+        // the program ended at any step: the next start has the imported save, and what is played after it stays
+        CHECK(steps >= 4);
+        for (int i = 0; i < steps; i++)
+        {
+            const fs::path one = root / "ends" / std::to_string(i);
+            take(one, wii);
+            CHECK(is(one, wii, in, wiiIn));
+            play(one, wii);
+            take(one, wii);
+            CHECK(is(one, wii, played, wiiPlayed));
+        }
+        fs::remove_all(root / "ends");
+        // the folder can't get its new name, and can't be marked either: used once all the same
+        for (const bool marked : { true, false })
+        {
+            start(box, wii);
+            g_saveFileFailRename = [](const fs::path&, const fs::path& to) { return to.filename().string().find(".imported") != std::string::npos; };
+            if (!marked) g_saveFileFailClose = [](const fs::path& t) { return t.filename().string().find("imported.txt") != std::string::npos; };
+            CHECK(take(box, wii) > 0 && is(box, wii, in, wiiIn) && fs::exists(waits) && fs::exists(waits / "imported.txt") == marked);
+            play(box, wii);
+            CHECK(take(box, wii) == 0 && is(box, wii, played, wiiPlayed));
+            if (marked)   // (also with a clock that was set back: the note says it)
+            {
+                for (const auto& e : fs::recursive_directory_iterator(box / "nand"))
+                    if (e.is_regular_file()) fs::last_write_time(e.path(), fs::file_time_type::clock::now() - std::chrono::hours(48));
+                CHECK(take(box, wii) == 0 && is(box, wii, played, wiiPlayed));
+            }
+            g_saveFileFailRename = nullptr, g_saveFileFailClose = nullptr;
+            CHECK(take(box, wii) == 0 && is(box, wii, played, wiiPlayed) && !fs::exists(waits));
+        }
+        // the import fails (a full disk): it is tried again, but not over what the game has saved since
+        start(box, wii);
+        g_saveFileFailClose = [](const fs::path&) { return true; };
+        CHECK(take(box, wii) == 0 && is(box, wii, had, wiiHad) && fs::exists(waits));
+        g_saveFileFailClose = nullptr;
+        CHECK(take(box, wii) > 0 && is(box, wii, in, wiiIn) && !fs::exists(waits));
+    }
+    g_testUserDir = "recomparch-gci-test-no-such-folder";
     fs::remove_all(root);
 }
 
@@ -1074,6 +1156,7 @@ int main()
     KeepRetried(dir);
     ImportExportRestore(dir);
     WiiSaves(dir);
+    WaitingSaves(dir);
 
     // no temporary files left behind
     int tmp = 0;

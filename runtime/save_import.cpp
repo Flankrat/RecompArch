@@ -128,7 +128,8 @@ bool CardSaves(const std::vector<uint8_t>& bytes, std::vector<gci::File>& out, s
 
 // One save into the game's card folder: replaces the save of the same game, maker and file
 // name (its old file kept as .before-import), or is added as Dolphin names it
-void PutSave(const gci::File& save, gci::Folder& folder, SaveImportResult& r)
+// since: the save has waited since then (SaveImport_TakeWaiting) and gives way to one that was written later
+void PutSave(const gci::File& save, gci::Folder& folder, SaveImportResult& r, const fs::file_time_type* since = nullptr)
 {
     std::error_code ec;
     fs::create_directories(folder.dir, ec);
@@ -141,6 +142,12 @@ void PutSave(const gci::File& save, gci::Folder& folder, SaveImportResult& r)
         r.lines.push_back(std::format("{}: already here, the same", U8(path.filename())));
         return;
     }
+    if (std::error_code none; since && fs::exists(path, none))
+        if (const auto here = fs::last_write_time(path, none); !none && here >= *since)
+        {
+            r.lines.push_back(std::format("{}: the save here is newer than the one that waited; it stays", U8(path.filename())));
+            return;
+        }
     fs::path keep;   // where the save that was here went (empty: there was none)
     if (fs::exists(path, ec))
     {
@@ -152,6 +159,7 @@ void PutSave(const gci::File& save, gci::Folder& folder, SaveImportResult& r)
         if (!SaveFile_Read(path, before) || !WriteFile(keep, before, whyNot))
         {
             r.lines.push_back(std::format("{}: the old save couldn't be kept aside ({}); not replaced", U8(path.filename()), whyNot));
+            r.failed++;
             return;
         }
         std::error_code time;
@@ -162,6 +170,7 @@ void PutSave(const gci::File& save, gci::Folder& folder, SaveImportResult& r)
     {
         r.lines.push_back(std::format("{}: couldn't be written ({})", U8(path), why));
         if (!keep.empty()) fs::remove(keep, ec);   // (the save that was here is still under its name)
+        r.failed++;
         return;
     }
     if (!keep.empty()) r.lines.push_back(std::format("{}: the save here was kept as {}", U8(path.filename()), U8(keep.filename())));
@@ -183,7 +192,8 @@ bool SaveImport_DiscId(const fs::path& install, std::string& gameId, bool& wii)
     return wii || be32(0x1C) == 0xC2339F3D;
 }
 
-SaveImportResult SaveImport_GameCube(const fs::path& source, const std::string& gameId, const fs::path& nandDir)
+// waiting: the source is a waiting save's folder, whose saves give way to newer ones (PutSave)
+static SaveImportResult ImportGameCube(const fs::path& source, const std::string& gameId, const fs::path& nandDir, bool waiting)
 {
     SaveImportResult r;
     const std::string code = gameId.substr(0, 4);
@@ -194,17 +204,25 @@ SaveImportResult SaveImport_GameCube(const fs::path& source, const std::string& 
     folder.Load(notes);   // (the saves already here, so one of the same name is replaced)
 
     // what the source holds: saves, by where they came from
-    std::vector<std::pair<std::string, gci::File>> saves;
+    std::vector<std::pair<fs::path, gci::File>> saves;
     int otherGames = 0;
     std::error_code ec;
     auto takeFile = [&](const fs::path& p, bool alone) {
-        std::vector<uint8_t> bytes = ReadFile(p);
+        std::vector<uint8_t> bytes;
+        if (!SaveFile_Read(p, bytes))
+        {
+            r.failed++;
+            const std::string line = std::format("{}: couldn't be read; not imported", U8(p.filename()));
+            if (alone) r.error = line;
+            else r.lines.push_back(line);
+            return;
+        }
         std::string ext = Lower(U8(p.extension()));
         std::vector<gci::File> card;
         if ((IsCardImageExt(ext) || bytes.size() % gci::kBlockSize == 0) && CardSaves(bytes, card, notes))
         {
             for (gci::File& f : card)
-                if (f.GameCode() == code) saves.emplace_back(U8(p.filename()), std::move(f));
+                if (f.GameCode() == code) saves.emplace_back(p, std::move(f));
                 else otherGames++;
             return;
         }
@@ -223,7 +241,7 @@ SaveImportResult SaveImport_GameCube(const fs::path& source, const std::string& 
                                       U8(p.filename()), f.GameCode(), code);
             return;
         }
-        saves.emplace_back(U8(p.filename()), std::move(f));
+        saves.emplace_back(p, std::move(f));
     };
     if (fs::is_directory(source, ec))
     {
@@ -243,11 +261,20 @@ SaveImportResult SaveImport_GameCube(const fs::path& source, const std::string& 
                              : std::format("{} has no GameCube saves", U8(source.filename()));
         return r;
     }
-    for (const auto& [from, save] : saves) PutSave(save, folder, r);
+    for (const auto& [from, save] : saves)
+    {
+        const auto since = waiting ? fs::last_write_time(from, ec) : fs::file_time_type{};
+        PutSave(save, folder, r, waiting && !ec ? &since : nullptr);
+    }
     if (otherGames) r.lines.push_back(std::format("({} saves of other games were left out)", otherGames));
     for (const std::string& n : notes) r.lines.push_back(n);
     LOG_INFO("save import: {} GameCube saves from {} into {}", r.imported, U8(source), U8(folder.dir));
     return r;
+}
+
+SaveImportResult SaveImport_GameCube(const fs::path& source, const std::string& gameId, const fs::path& nandDir)
+{
+    return ImportGameCube(source, gameId, nandDir, false);
 }
 
 // ---- a Wii save is a folder of files that belong together, so it is put in place whole. The new one is written into
@@ -291,7 +318,19 @@ void SaveImport_Recover(const std::string& gameId, const fs::path& nandDir)
     else LOG_WARN("save import: the save imported into {} can't get its name yet ({}); it is {}", U8(target), why, U8(ready));
 }
 
-SaveImportResult SaveImport_Wii(const fs::path& source, const std::string& gameId, const fs::path& nandDir)
+// The time of the newest file in a folder
+static fs::file_time_type NewestIn(const fs::path& dir)
+{
+    fs::file_time_type newest = fs::file_time_type::min();
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
+        if (std::error_code e2; !it->is_directory(e2))
+            if (const auto t = it->last_write_time(e2); !e2) newest = std::max(newest, t);
+    return newest;
+}
+
+// waiting: as ImportGameCube's
+static SaveImportResult ImportWii(const fs::path& source, const std::string& gameId, const fs::path& nandDir, bool waiting)
 {
     SaveImport_Recover(gameId, nandDir);
     SaveImportResult r;
@@ -329,6 +368,11 @@ SaveImportResult SaveImport_Wii(const fs::path& source, const std::string& gameI
         r.failed += !listError.empty();
         r.error = listError.empty() ? std::format("Dolphin's save of this game has no files ({}); nothing imported", U8(data))
                                     : std::format("Couldn't read {} ({}); nothing imported", U8(data), listError);
+        return r;
+    }
+    if (waiting && HasFiles(target) && NewestIn(target) >= NewestIn(data))
+    {
+        r.lines.push_back("the save here is newer than the one that waited; it stays");
         return r;
     }
     // the whole new save beside the old one. One file that can't be read or written stops it: part of a save, or files of two
@@ -376,6 +420,11 @@ SaveImportResult SaveImport_Wii(const fs::path& source, const std::string& gameI
     if (!keep.empty()) r.lines.push_back(std::format("the save that was here was kept as {}", U8(keep.filename())));
     LOG_INFO("save import: Wii save of {} ({} files) from {}", gameId, r.imported, U8(data));
     return r;
+}
+
+SaveImportResult SaveImport_Wii(const fs::path& source, const std::string& gameId, const fs::path& nandDir)
+{
+    return ImportWii(source, gameId, nandDir, false);
 }
 
 std::vector<fs::path> SaveImport_DolphinSources(const std::string& gameId, bool wii)
@@ -495,6 +544,25 @@ static std::vector<fs::path> DolphinGameCubeSources(const fs::path& source)
     return out;
 }
 
+// A waiting folder whose saves have been brought in: noted in it, then renamed <code>.imported (not deleted: a second copy). The
+// note is for when the rename fails, so that the next start tries only that again
+static bool IsUsed(const fs::path& dir)
+{
+    std::error_code ec;
+    return fs::exists(dir / "imported.txt", ec);
+}
+static void PutUsedAway(const fs::path& dir)
+{
+    std::string why;
+    std::error_code ec;
+    const std::string note = "These saves are in the game's own saves. This folder is only a second copy.\n";
+    if (!IsUsed(dir) && !SaveFile_Replace(dir / "imported.txt", note.data(), note.size(), &why))
+        LOG_WARN("save import: {} couldn't be marked as used ({})", U8(dir), why);
+    fs::path done = Beside(dir, ".imported");
+    for (int i = 2; fs::exists(done, ec); i++) done = Beside(dir, std::format(".imported{}", i).c_str());
+    if (!SaveFile_Rename(dir, done, &why)) LOG_WARN("save import: {} couldn't be renamed ({})", U8(dir), why);
+}
+
 SaveImportResult SaveImport_All(const fs::path& source, const std::vector<SaveImportGame>& games, bool wii,
                                 const fs::path& waitingDir)
 {
@@ -549,7 +617,13 @@ SaveImportResult SaveImport_All(const fs::path& source, const std::vector<SaveIm
         // game's own saves are laid out, until it is installed and started (TakeWaiting)
         for (const std::string& code : notInstalled)
         {
-            fs::path nand = waitingDir / code / "nand";
+            const fs::path place = waitingDir / code, nand = place / "nand";
+            if (IsUsed(place))   // (from an earlier time: these are new ones, so the note must go)
+            {
+                PutUsedAway(place);
+                std::error_code none;
+                fs::remove(place / "imported.txt", none);
+            }
             SaveImportResult one = wii ? SaveImport_Wii(source, code, nand) : SaveImport_GameCube(source, code, nand);
             r.imported += one.imported;
             r.lines.push_back(std::format("{} (not installed: kept until it is installed and started):", code));
@@ -580,26 +654,31 @@ int SaveImport_TakeWaiting(const std::string& gameId, const fs::path& nandDir)
     fs::path dir = SaveImport_WaitingDir() / code;
     std::error_code ec;
     if (!fs::is_directory(dir, ec)) return 0;
+    if (IsUsed(dir))
+    {
+        PutUsedAway(dir);
+        return 0;
+    }
     fs::path nand = dir / "nand";
     SaveImportResult gc, wii;
     fs::path card = nand / "memcard" / gci::RegionFolder(gameId) / "Card A";
-    if (fs::is_directory(card, ec)) gc = SaveImport_GameCube(card, gameId, nandDir);
+    if (fs::is_directory(card, ec)) gc = ImportGameCube(card, gameId, nandDir, true);
     fs::path title = nand / "title" / "00010000" / TitleHex(gameId);
-    if (fs::is_directory(title, ec)) wii = SaveImport_Wii(title, gameId, nandDir);
+    if (fs::is_directory(title, ec))
+    {
+        SaveImport_Recover(gameId, nand);   // (the import into the waiting folder may have been cut off as well)
+        wii = ImportWii(title, gameId, nandDir, true);
+    }
     for (const SaveImportResult* one : { &gc, &wii })
     {
         if (!one->error.empty()) LOG_WARN("save import: waiting saves of {}: {}", code, one->error);
         for (const std::string& l : one->lines) LOG_INFO("save import: {}", l);
     }
     int n = gc.imported + wii.imported;
-    // done with them: the folder is renamed, not deleted (a second copy of what was imported)
-    if (n > 0)
-    {
-        fs::path done = SaveImport_WaitingDir() / (code + ".imported");
-        for (int i = 2; fs::exists(done, ec); i++) done = SaveImport_WaitingDir() / std::format("{}.imported{}", code, i);
-        fs::rename(dir, done, ec);
-        LOG_INFO("save import: {} saves of {} imported before it was installed are in its saves now", n, gameId);
-    }
+    // done with them, unless one couldn't be read or written: then the next start tries again, and what the game has saved
+    // until then stays
+    if (gc.failed + wii.failed == 0) PutUsedAway(dir);
+    if (n > 0) LOG_INFO("save import: {} saves of {} imported before it was installed are in its saves now", n, gameId);
     return n;
 }
 
