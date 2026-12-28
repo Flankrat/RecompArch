@@ -33,7 +33,7 @@ CXX = cxx_compiler.find_cxx()
 PROGRAMS = ROOT / "tools" / "ps3_test" / "programs"
 SOURCES = [ROOT / "tools/ps3_run/main.cpp", *sorted((ROOT / "runtime/ps3/lv2").glob("*.cpp")), *sorted((ROOT / "runtime/ps3/libs").glob("*.cpp")),
            *sorted((ROOT / "runtime/ps3/rsx").glob("*.cpp")), ROOT / "runtime/ps3/loader/ps3_file.cpp", ROOT / "runtime/ps3/loader/sfo.cpp",
-           ROOT / "runtime/ps3/ppu/ppu_run.cpp",
+           ROOT / "runtime/ps3/loader/picture_file.cpp", ROOT / "runtime/ps3/ppu/ppu_run.cpp",
            *([ROOT / "runtime/platform/win32/fiber.cpp", ROOT / "runtime/platform/win32/stack_reserve.cpp"] if os.name == "nt"
              else [ROOT / "runtime/platform/linux/fiber.cpp"])]
 CXX_OPTIONS = ["-std=c++20", "-O1", "-ffp-contract=off", *(["-DNOMINMAX", "-DWIN32_LEAN_AND_MEAN", "-D_CRT_SECURE_NO_WARNINGS"] if os.name == "nt" else [])]
@@ -425,6 +425,28 @@ class GameTest(unittest.TestCase):
             r = subprocess.run([self.runner, str(self.folder / "files.elf"), "--interpret", "--folder", f"/dev_hdd0={disk}"], capture_output=True, timeout=120)
             self.assertEqual(r.stdout.decode(), (PROGRAMS / "files.txt").read_text(), r.stderr.decode())
             self.assertEqual(os.listdir(disk), [])
+
+    def test_a_folder_behind_another(self):
+        build_program("own", self.folder / "own.elf")
+        want = (PROGRAMS / "own.txt").read_text()
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
+            game, disk = pathlib.Path(t) / "game", pathlib.Path(t) / "disk"
+            files = {"USRDIR/level.txt": "level one", "USRDIR/other.txt": "other", "USRDIR/data/deep.txt": "a long text", "USRDIR/EBOOT.BIN": "", "PARAM.SFO": ""}
+            for name, text in files.items():
+                (game / name).parent.mkdir(parents=True, exist_ok=True)
+                (game / name).write_text(text)
+            (game / "USRDIR/more").mkdir()
+            disc = pathlib.Path(t) / "disc"
+            (disc / "PS3_GAME/USRDIR").mkdir(parents=True)
+            (disc / "PS3_GAME/PARAM.SFO").write_bytes(make_sfo(DISC_SFO))
+            (disc / "disc.txt").write_text("on the disc")
+            (disk / "game/TESTOWN01/USRDIR").mkdir(parents=True)
+            r = subprocess.run([self.runner, str(self.folder / "own.elf"), "--interpret", "--game", str(disc), "--folder", f"/dev_hdd0={disk}", "--behind", f"/dev_hdd0/game/TESTOWN01={game}",
+                                "--behind", f"/app_home={game / 'USRDIR'}"], capture_output=True, timeout=120)
+            self.assertEqual(r.stdout.decode().splitlines()[1:], want.splitlines()[1:], r.stderr.decode())
+            self.assertEqual({p.relative_to(game).as_posix(): p.read_text() for p in game.rglob("*") if p.is_file()}, files)
+            self.assertEqual({p.name for p in disc.iterdir()}, {"PS3_GAME", "disc.txt"})
+            self.assertEqual((disc / "disc.txt").read_text(), "on the disc")
 
     def test_a_game_and_its_data(self):
         # a disc's folder as a game has it: PS3_GAME/PARAM.SFO and a file of its own; game.txt says what must come

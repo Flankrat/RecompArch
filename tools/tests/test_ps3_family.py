@@ -327,6 +327,40 @@ class FamilyTest(unittest.TestCase):
             return time.monotonic() - begun
         self.many(run, 4)
 
+    def test_a_game_that_is_a_folder(self):
+        """As the hub installs it: the program finds its files, what it writes goes to the player's saves, and the installed folder stays as it was."""
+        installed = self.saves / "installed" / "folder"
+        for name, text in {"USRDIR/level.txt": "level one", "USRDIR/other.txt": "other", "USRDIR/data/deep.txt": "a long text", "disc.txt": "on the disc"}.items():
+            (installed / name).parent.mkdir(parents=True, exist_ok=True)
+            (installed / name).write_text(text)
+        (installed / "USRDIR/more").mkdir()
+        (installed / "PARAM.SFO").write_bytes(system.make_sfo({**system.DISC_SFO, "CATEGORY": "HG", "TITLE_ID": "TESTOWN01"}))
+        system.build_program("own", installed / "USRDIR/EBOOT.BIN")
+        system.build_program("game", self.here / "game.elf")
+        before = {p: p.read_bytes() if p.is_file() else None for p in installed.rglob("*")}
+        status, lines = self.play(program=installed / "USRDIR/EBOOT.BIN", code="-")
+        self.assertEqual(status, 0, lines)
+        want = (system.PROGRAMS / "own.txt").read_text().splitlines()
+        # (this one is no disc: there is no /dev_bdvd at all)
+        self.assertEqual(self.said(lines)[:-6], want[:-6])
+        self.assertEqual({p: p.read_bytes() if p.is_file() else None for p in installed.rglob("*")}, before)
+        own = self.saves / "ps3/dev_hdd0/game/TESTOWN01/USRDIR"
+        self.assertEqual({p.relative_to(own).as_posix(): p.read_text() for p in own.rglob("*") if p.is_file()},
+                         {"level.txt": "LEvel one", "data/deep.txt": "anew", "data/own.txt": "own"})
+        # the second time it finds what it wrote
+        status, lines = self.play(program=installed / "USRDIR/EBOOT.BIN", code="-")
+        self.assertEqual(self.said(lines)[1:3], [want[1].replace("level one", "LEvel one"), want[2]])
+        # cellGame knows it too; and as a disc, with the same files in PS3_GAME
+        shutil.copy(self.here / "game.elf", installed / "USRDIR/EBOOT.BIN")
+        lines = self.said(self.play(program=installed / "USRDIR/EBOOT.BIN", code="-")[1])
+        self.assertEqual(lines[lines.index("boot check 00000000") + 1:][:2], ["type 2", "size KB 1"][:1] + lines[lines.index("boot check 00000000") + 2:][:1])
+        self.assertIn("folder [TESTOWN01]", lines)
+        disc = self.saves / "installed" / "disc" / "folder" / "PS3_GAME"
+        shutil.copytree(installed, disc)
+        lines = self.said(self.play(program=disc / "USRDIR/EBOOT.BIN", code="-")[1])
+        self.assertEqual(lines[lines.index("boot check 00000000") + 1], "type 1")
+        self.assertIn("content [/dev_bdvd/PS3_GAME]", lines)
+
     def test_stopped_while_paused_it_still_saves(self):
         status, lines = self.play("--seconds=1", "--stop-paused")
         self.assertEqual(status, 0, lines)

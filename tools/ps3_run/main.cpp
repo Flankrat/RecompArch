@@ -4,6 +4,7 @@
 //   ps3_run --game GAME-FOLDER [PROGRAM] [the same options]
 // --game: a disc's folder (with PS3_GAME/PARAM.SFO; it becomes /dev_bdvd) or a game's folder from the console's disk
 // (with PARAM.SFO; it becomes /dev_hdd0/game/<its name>); the program is then its USRDIR/EBOOT.BIN unless one is named.
+// --behind /console/folder=FOLDER: what isn't in that console folder is looked for in here, and nothing in here is changed (lv2::Options::behind).
 // It must be readable as it is: a locked one is refused. A game's folder needs a name: the top of a drive has none.
 // [--pads SCRIPT] [--sound FILE] [--pictures FOLDER] [--seed N] [--most-work N] [--until SECONDS] [--real-time] [--interpret] [--card] [--card-each] [--card-check] [-- ARGUMENTS]
 // --until: stops the program at that time of its own clock, so that two runs of one that never ends can be compared.
@@ -202,6 +203,13 @@ int main(int argc, char** argv)
             if (at == std::string::npos) return std::fprintf(stderr, "--folder needs /console/folder=FOLDER\n"), 2;
             o.folders.emplace_back(f.substr(0, at), f.substr(at + 1));
         }
+        else if (a == "--behind" && k + 1 < argc)
+        {
+            const std::string f = argv[++k];
+            const size_t at = f.find('=');
+            if (at == std::string::npos) return std::fprintf(stderr, "--behind needs /console/folder=FOLDER\n"), 2;
+            o.behind.emplace_back(f.substr(0, at), f.substr(at + 1));
+        }
         else if (a == "--game" && k + 1 < argc) game = argv[++k];
         else if (a == "--code" && k + 1 < argc) code = argv[++k];
         else if (program.empty() && a[0] != '-') program = a;
@@ -218,6 +226,7 @@ int main(int argc, char** argv)
         {
             o.game_type = 1;
             o.folders.emplace_back("/dev_bdvd", g);
+            o.discs = { "/dev_bdvd" };
             o.folders.emplace_back("/app_home", g / "PS3_GAME" / "USRDIR");
             self = "/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN";
             if (program.empty()) program = g / "PS3_GAME" / "USRDIR" / "EBOOT.BIN";

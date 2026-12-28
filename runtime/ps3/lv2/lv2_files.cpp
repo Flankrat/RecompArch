@@ -11,6 +11,9 @@
 // - A removed file is hidden from the program, and goes for good when a new one takes its place, or a few seconds later.
 // - Renaming, flushing and trying again is platform/save_file.h's. None of our streams is open on a file meanwhile (WhileClosed).
 // - Stop: a program that is writing may go on for a moment (Files_BeingSaved). What is unfinished then is thrown away.
+//
+// A game's own folder is two on the PC (Options::behind): in front the player's, behind it the game as it was installed, which is only
+// read. A file that is only behind comes to the front when the program begins to write to it. It can't remove or rename one there.
 #include "lv2.h"
 
 #include "../../platform/save_file.h"
@@ -261,10 +264,28 @@ bool Settle(const fs::path& p)
     return all;
 }
 
-// The PC's path for a console one; empty: it leads nowhere. ".." never gets above the console folder.
-fs::path OnThePc(const std::string& path, bool& folder_itself)
+std::vector<std::string> PartsOf(const std::string& folder)
 {
-    folder_itself = false;
+    std::vector<std::string> parts;
+    for (size_t at = 0; at < folder.size();)
+    {
+        const size_t end = std::min(folder.find('/', at), folder.size());
+        if (end > at) parts.push_back(folder.substr(at, end - at));
+        at = end + 1;
+    }
+    return parts;
+}
+struct Place // of a console path on the PC
+{
+    fs::path front;     // empty: it leads nowhere
+    fs::path behind;    // where the game's own is, if it could have one (Options::behind)
+    bool itself = false; // one of the console's folders themselves, not something in it
+    bool disc = false;  // nothing can be changed here
+};
+// ".." never gets above the console folder.
+Place OnThePc(const std::string& path)
+{
+    Place place;
     std::vector<std::string> parts;
     for (size_t at = 0; at < path.size();)
     {
@@ -274,58 +295,85 @@ fs::path OnThePc(const std::string& path, bool& folder_itself)
         if (part.empty() || part == ".") continue;
         if (part == "..")
         {
-            if (parts.empty()) return {};
+            if (parts.empty()) return place;
             parts.pop_back();
             continue;
         }
         // what a PC would take for something else: a drive, another folder, a stream
-        if (part.find_first_of("\\:") != std::string::npos || part.find('\0') != std::string::npos) return {};
+        if (part.find_first_of("\\:") != std::string::npos || part.find('\0') != std::string::npos) return place;
         parts.push_back(part);
     }
-    const std::pair<std::string, fs::path>* best = nullptr;
-    size_t best_parts = 0;
-    for (const auto& f : g_options.folders)
-    {
-        std::vector<std::string> root;
-        for (size_t at = 0; at < f.first.size();)
-        {
-            const size_t end = std::min(f.first.find('/', at), f.first.size());
-            if (end > at) root.push_back(f.first.substr(at, end - at));
-            at = end + 1;
-        }
-        if (root.size() <= parts.size() && std::equal(root.begin(), root.end(), parts.begin()) && (!best || root.size() > best_parts))
-        {
-            best = &f;
-            best_parts = root.size();
-        }
-    }
-    if (!best) return {};
-    fs::path p = best->second;
-    for (size_t k = best_parts; k < parts.size(); k++) p /= PathFromUtf8(parts[k]);
-    folder_itself = best_parts == parts.size();
+    const auto lies_in = [&](const std::vector<std::string>& root) { return root.size() <= parts.size() && std::equal(root.begin(), root.end(), parts.begin()); };
+    // (the longest of those that fit: /dev_hdd0/game/X before /dev_hdd0)
+    const auto find = [&](const std::vector<std::pair<std::string, fs::path>>& folders, fs::path& to) {
+        size_t best = 0;
+        for (const auto& [name, folder] : folders)
+            if (const std::vector<std::string> root = PartsOf(name); lies_in(root) && root.size() > best)
+            {
+                best = root.size();
+                to = folder;
+            }
+        for (size_t k = best; best && k < parts.size(); k++) to /= PathFromUtf8(parts[k]);
+        return best;
+    };
+    place.itself = find(g_options.folders, place.front) == parts.size();
+    if (!place.front.empty()) find(g_options.behind, place.behind);
+    place.disc = std::any_of(g_options.discs.begin(), g_options.discs.end(), [&](const std::string& d) { return lies_in(PartsOf(d)); });
+    return place;
+}
+bool OnlyBehind(const Place& p) // the game's own file, which the program has never changed
+{
+    std::error_code e;
+    return !p.behind.empty() && !There(p.front) && !s_removed.count(p.front) && fs::exists(p.behind, e);
+}
+// The folders above it, if so far they are only behind
+void BringFolders(const Place& p)
+{
+    std::error_code e;
+    if (!p.behind.empty() && !There(p.front.parent_path()) && fs::is_directory(p.behind.parent_path(), e)) fs::create_directories(p.front.parent_path(), e);
+}
+Place Locate(uint32_t address)
+{
+    const Place p = OnThePc(ReadText(address));
+    if (!p.front.empty() && !p.itself) LookFor(p.front.parent_path());
     return p;
 }
+// To look at, not to change: in front or behind, whichever is there
 fs::path Path(uint32_t address, bool* folder_itself = nullptr)
 {
-    bool itself;
-    const fs::path p = OnThePc(ReadText(address), itself);
-    if (folder_itself) *folder_itself = itself;
-    if (!p.empty() && !itself) LookFor(p.parent_path());
-    return p;
+    const Place p = Locate(address);
+    if (folder_itself) *folder_itself = p.itself;
+    return OnlyBehind(p) ? p.behind : p.front;
 }
 
 } // namespace
 
 fs::path Files_OnThePc(const std::string& console_path)
 {
-    bool itself;
-    const fs::path p = OnThePc(console_path, itself);
+    const Place place = OnThePc(console_path);
+    const fs::path& p = place.front;
     // (whoever asks for this looks at the PC's files directly: what the program removed there is gone now)
     std::vector<fs::path> about;
     for (const auto& [path, how] : s_removed)
         if (Within(p, path) || Within(path, p)) about.push_back(path);
     for (const fs::path& path : about) Settle(path);
-    return p;
+    return OnlyBehind(place) ? place.behind : p;
+}
+fs::path Files_Behind(const std::string& console_path) { return OnThePc(console_path).behind; }
+std::vector<uint8_t> Files_Whole(const std::string& console_path, size_t most)
+{
+    const Place place = OnThePc(console_path);
+    const fs::path p = OnlyBehind(place) ? place.behind : place.front;
+    std::vector<uint8_t> bytes;
+    if (p.empty() || !There(p)) return bytes;
+    if (std::FILE* const f = OpenStream(Real(p), "rb"))
+    {
+        bytes.resize(most + 1);
+        bytes.resize(std::fread(bytes.data(), 1, bytes.size(), f));
+        std::fclose(f);
+        if (bytes.size() > most) bytes.clear();
+    }
+    return bytes;
 }
 
 namespace
@@ -353,12 +401,29 @@ uint32_t NewNumber()
 
 uint32_t OpenFile(uint32_t path, uint32_t flags, uint32_t answer)
 {
-    bool itself;
-    const fs::path p = Path(path, &itself);
+    const Place place = Locate(path);
+    fs::path p = place.front;
+    const bool itself = place.itself;
     if (p.empty()) return kNoSuchFile;
     const uint32_t access = flags & kAccess;
     if (access == kAccess) return kInvalid;
     std::error_code e;
+    if (place.disc && (access || ((flags & kCreate) && !There(p)))) return There(p) || (flags & kCreate) ? kReadOnly : kNoSuchFile;
+    if (OnlyBehind(place))
+    {
+        if (fs::is_directory(place.behind, e)) return kIsFolder;
+        if ((flags & kCreate) && (flags & kExclusive)) return kExists;
+        if (!access) p = place.behind;
+        else
+        {
+            // it comes to the front as it is, whole or not at all
+            BringFolders(place);
+            std::string why;
+            fs::copy_file(place.behind, Beside(p), fs::copy_options::overwrite_existing, e);
+            if (e || !SaveFile_TakePlace(Beside(p), p, &why, 200)) return RemoveBeside(p), kNoAccess;
+        }
+    }
+    else if (flags & kCreate) BringFolders(place);
     const bool exists = There(p);
     if (itself || (exists && !s_changes.count(p) && fs::is_directory(p, e))) return kIsFolder;
     if (exists && (flags & kCreate) && (flags & kExclusive)) return kExists;
@@ -531,11 +596,13 @@ uint32_t Chmod(uint32_t path, uint32_t)
 }
 uint32_t MakeFolder(uint32_t path, uint32_t)
 {
-    bool itself;
-    const fs::path p = Path(path, &itself);
+    const Place place = Locate(path);
+    const fs::path& p = place.front;
     if (p.empty()) return kNoSuchFile;
     std::error_code e;
-    if (itself || There(p)) return kExists;
+    if (place.itself || There(p) || OnlyBehind(place)) return kExists;
+    if (place.disc) return kReadOnly;
+    BringFolders(place);
     if (!There(p.parent_path())) return kNoSuchFile;
     if (s_removed.count(p))
     {
@@ -547,11 +614,13 @@ uint32_t MakeFolder(uint32_t path, uint32_t)
 }
 uint32_t RemoveFolder(uint32_t path)
 {
-    bool itself;
-    const fs::path p = Path(path, &itself);
+    const Place place = Locate(path);
+    const fs::path& p = place.front;
     std::error_code e;
+    if (OnlyBehind(place) || (!p.empty() && place.disc && There(p))) return kReadOnly;
     if (p.empty() || !There(p)) return kNoSuchFile;
-    if (itself) return kNotAllowed;
+    if (place.itself) return kNotAllowed;
+    if (fs::is_directory(place.behind, e)) return kNotEmpty; // (the game's own files are in it)
     if (s_changes.count(p) || !fs::is_directory(p, e)) return kNotAFolder;
     bool removed = false; // something in it, a moment ago
     std::vector<fs::path> left; // by a program that was ended while it saved: nothing the console knows of
@@ -568,8 +637,10 @@ uint32_t RemoveFolder(uint32_t path)
 }
 uint32_t RemoveFile(uint32_t path)
 {
-    const fs::path p = Path(path);
+    const Place place = Locate(path);
+    const fs::path& p = place.front;
     std::error_code e;
+    if (OnlyBehind(place) || (!p.empty() && place.disc && There(p))) return kReadOnly;
     if (p.empty() || !There(p)) return kNoSuchFile;
     if (!s_changes.count(p) && fs::is_directory(p, e)) return kIsFolder;
     if (IsOpen(p)) return kBusy; // (Windows can't, so nobody can)
@@ -581,9 +652,13 @@ uint32_t RemoveFile(uint32_t path)
 }
 uint32_t Rename(uint32_t from, uint32_t to)
 {
-    bool a_itself, b_itself;
-    const fs::path a = Path(from, &a_itself), b = Path(to, &b_itself);
+    const Place source = Locate(from), target = Locate(to);
+    const fs::path &a = source.front, &b = target.front;
+    const bool a_itself = source.itself, b_itself = target.itself;
     std::error_code e;
+    if (OnlyBehind(source) || (!a.empty() && source.disc && There(a)) || (!b.empty() && target.disc)) return kReadOnly;
+    if (OnlyBehind(target)) return kExists;
+    if (!b.empty()) BringFolders(target);
     if (a.empty() || b.empty() || !There(a) || !There(b.parent_path())) return kNoSuchFile;
     if (a_itself || b_itself) return kNotAllowed;
     if (There(b)) return kExists;
@@ -622,7 +697,8 @@ uint32_t Rename(uint32_t from, uint32_t to)
 
 uint32_t OpenFolder(uint32_t path, uint32_t answer)
 {
-    const fs::path p = Path(path);
+    const Place place = Locate(path);
+    const fs::path p = OnlyBehind(place) ? place.behind : place.front;
     std::error_code e;
     if (p.empty() || !There(p)) return kNoSuchFile;
     if (s_changes.count(p) || !fs::is_directory(p, e)) return kNotAFolder;
@@ -636,6 +712,12 @@ uint32_t OpenFolder(uint32_t path, uint32_t answer)
         if (const std::string name = PathToUtf8(entry.path().filename()); !IsOurs(entry.path()) && !s_removed.count(entry.path())) o.names.emplace_back(name, uint8_t(entry.is_directory() ? 1 : 2));
     for (const auto& [path, change] : s_changes) // new ones that lie only beside their place yet
         if (SameFile(path.parent_path(), p) && (s_removed.count(path) || !fs::exists(path, e))) o.names.emplace_back(PathToUtf8(path.filename()), 2);
+    if (p != place.behind && fs::is_directory(place.behind, e)) // the game's own, where the program hasn't one of its own instead
+        for (const auto& entry : fs::directory_iterator(place.behind, e))
+        {
+            const fs::path front = p / entry.path().filename();
+            if (!There(front) && !s_removed.count(front)) o.names.emplace_back(PathToUtf8(entry.path().filename()), uint8_t(entry.is_directory() ? 1 : 2));
+        }
     std::sort(o.names.begin(), o.names.end()); // the same order on every PC
     o.names.insert(o.names.begin(), { { ".", 1 }, { "..", 1 } });
     s_open[number] = std::move(o);
