@@ -237,6 +237,7 @@ static std::atomic<bool> s_breakHit{ false };
 // token is exactly one more than the last one shown, and a GP that ran on into the next
 // frame's token made that never true again.
 static std::atomic<int64_t> s_gpStopAt{ -1 };
+static uint32_t s_gpStopBase = 0;   // the FIFO that stop is in (its base; CPU thread)
 static int64_t s_releasedAt = -1;   // where the GP last stopped, once let go (CPU thread)
 static int64_t s_releasedMax = -1;  // the furthest such point so far (CP_ArmBreakpoint)
 // Where in the stream the CPU's write pointer was when the game last gave the GP its FIFO
@@ -481,9 +482,11 @@ static void CP_ArmBreakpoint()
         // a frame there was over half its 408 KB FIFO, the stop at the frame's first marker went a lap
         // too far on, the GP ran through all of its markers, and the game waited a second for each
         // frame, took the GP for hung and started graphics again (3 fps in its first level).
-        const int64_t stopNow = s_gpStopAt.load();
-        bool sinceLetGo = !gp && at >= 0 && ((s_releasedMax >= 0 && at + 32 >= s_releasedMax) ||
-                                             (stopNow >= 0 && at >= stopNow));
+        // Also while the CPU's pipe writes a display list: the GP's FIFO is one the CPU wrote straight
+        // to it then (its record: gp), and both positions are in the same stream.
+        const int64_t stopNow = s_gpStopBase == base ? s_gpStopAt.load() : -1;
+        const bool sinceStop = (!gp || gp->linked) && stopNow >= 0 && at >= stopNow;
+        bool sinceLetGo = at >= 0 && (sinceStop || (!gp && s_releasedMax >= 0 && at + 32 >= s_releasedMax));
         // Nor can it be before the point where the game last gave the GP this FIFO empty
         // (s_gpFreshFloor): the hardware GP's read pointer started there, so the address is
         // where the CPU writes next lap. Call of Duty 2 re-initialises GX after each of its
@@ -552,6 +555,7 @@ static void CP_ArmBreakpoint()
             s_releasedAt = -1;
             s_breakAt.store(-1);
             s_gpStopAt.store(at);
+            s_gpStopBase = base;
             s_breakHit.store(true);
             BreakEventAdd('A', brk, 'R', at);
             if (s_breakLogs < s_breakLogMax) { s_breakLogs++; LOG_INFO("GX: FIFO breakpoint armed again at stream byte {}, the read pointer put back before it: hit again", at); }
@@ -590,6 +594,7 @@ static void CP_ArmBreakpoint()
         s_breakHit.store(false);
         s_breakAt.store(at < 0 ? 0 : at);
         int64_t oldStop = s_gpStopAt.exchange(at < 0 ? 0 : at);
+        s_gpStopBase = base;
         if (oldStop >= 0 && at > oldStop) GX_KickGPU();   // moved on: read up to the new one
         BreakEventAdd('A', brk, 'S', at < 0 ? 0 : at);
         if (s_breakLogs < s_breakLogMax)

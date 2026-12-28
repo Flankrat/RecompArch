@@ -400,8 +400,19 @@ static void SameAddressReadAgain()
 // marker, and from there to its last. With more than half the FIFO between the first marker and the write
 // pointer the breakpoint was taken for one ahead of the write pointer, a lap later: the GP ran through the
 // frame's markers, the game waited a second for each and started graphics again (3 fps)
-static void FramesHandedOverByMovingTheBreakPoint(uint32_t frame)
+// inList: the breakpoint moves (from an interrupt) while the CPU records a display list
+static void FramesHandedOverByMovingTheBreakPoint(uint32_t frame, bool inList = false)
 {
+    const auto list = [&](bool on) {   // (GXBeginDisplayList, GXEndDisplayList: the CPU's FIFO alone)
+        static uint32_t wptr = 0;
+        if (!inList) return;
+        if (on) wptr = s_piWptr;
+        s_piBase = on ? 0x00900000 : s_base;
+        s_piEnd = on ? 0x0090FFE0 : s_end & 0x1FFFFFE0;
+        s_piWptr = on ? 0x00900000 : wptr;
+        Control(on ? s_enable & ~0x10 : s_enable | 0x10);
+        if (on) Put(0x40);
+    };
     const uint32_t base = 0x00A00000, size = 0x63C00;   // (its FIFO's size)
     s_enable = 0;
     GX_ResetFifo();   // (the level's start: GXAbortFrame, nothing let go since)
@@ -420,14 +431,17 @@ static void FramesHandedOverByMovingTheBreakPoint(uint32_t frame)
         const uint32_t last = ReadWritePointer();
         const int64_t lastAt = s_streamW.load() - s_burstBytesCollected;
         Put(0x40);
+        list(true);
         EnableBreakPt(first);
-        CHECK(BreakPointHit() && s_cpInterrupt && !ReadIdle());
+        // (the status says read idle while a list is recorded: HeldDistance)
+        CHECK(BreakPointHit() && s_cpInterrupt && (inList || !ReadIdle()));
         CHECK(s_gpStopAt.load() == firstAt && GpAt() == firstAt);
         BreakPointInterrupt();
         EnableBreakPt(last);
-        CHECK(BreakPointHit() && s_cpInterrupt && !ReadIdle());
+        CHECK(BreakPointHit() && s_cpInterrupt && (inList || !ReadIdle()));
         CHECK(s_gpStopAt.load() == lastAt && GpAt() == lastAt);
         BreakPointInterrupt();
+        list(false);
     }
     // and one ahead of the write pointer is still ahead of it, with the GP held or on its way there
     const uint32_t ahead = base + (s_piWptr + 0x400 - base) % size;
@@ -616,6 +630,7 @@ int main()
     SpiderMan2(true);
     SameAddressReadAgain();
     for (uint32_t frame : { 0x8000u, 0x31000u, 0x32000u, 0x48000u, 0x60000u }) FramesHandedOverByMovingTheBreakPoint(frame);
+    for (uint32_t frame : { 0x8000u, 0x31000u, 0x32000u, 0x48000u, 0x60000u }) FramesHandedOverByMovingTheBreakPoint(frame, true);
     for (uint32_t filled : { 0x32000u, 0x48000u, 0x60000u })
         for (uint32_t back : { 0x20u, 0x40u, 0x1000u }) MovedBack(filled, back);
     TestIdleHandOver();
