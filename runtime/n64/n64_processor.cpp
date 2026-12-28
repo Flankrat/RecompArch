@@ -175,7 +175,9 @@ int Processor::Read(uint32_t address, int size, uint64_t* value)
 int Processor::Write(uint32_t address, int size, uint64_t value)
 {
     constexpr auto kWho = N::RBusDevice::VR4300_DCACHE;
-    if (address < 0x03F00000)
+    // (repeating is for a write past the processor's cache. This processor has none and can't tell them apart: programs switch it on
+    // right before that one write, with interrupts off)
+    if (address < 0x03F00000 && !g_at_work->m_repeat)
     {
         auto& ram = N::rdram.ram;
         if (size == 4) ram.write<N::Word>(address, value, kWho);
@@ -185,7 +187,7 @@ int Processor::Write(uint32_t address, int size, uint64_t value)
         return 1;
     }
     Processor& p = *g_at_work;
-    p.Catch_up(true);
+    if (address >= 0x03F00000) p.Catch_up(true);
     if (address == 0x0460000C && !N::pi.io.dmaBusy && !N::pi.io.ioBusy)   // a transfer from the cartridge into memory
     {
         const uint32_t to = N::pi.io.dramAddress, from = N::pi.io.pbusAddress, bytes = ((uint32_t)value & 0xFFFFFF) + 1;
@@ -205,6 +207,7 @@ int Processor::Write(uint32_t address, int size, uint64_t value)
     else if (size == 1) N::bus.write<N::Byte>(address, value, N::cpu, kDirect);
     else if (size == 2) N::bus.write<N::Half>(address, value, N::cpu, kDirect);
     else N::bus.write<N::Dual>(address, value, N::cpu, kDirect);
+    if (p.m_repeat || (address & 0x1FF0000F) == 0x04300000) p.m_repeat = N::bus.read<N::Word>(0x04300000, N::cpu, kDirect) >> 7 & 1;
     p.Lines();
     n64_play_stop(p.m_cpu);              // what it started may be over sooner than the processor was asked to run
     return 1;

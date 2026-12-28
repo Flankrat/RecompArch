@@ -44,6 +44,7 @@ private:
     N64Cpu* m_cpu = nullptr;
     int64_t m_counted = 0;              // instructions the console's clock knows of
     uint32_t m_lines = 0;
+    bool m_repeat = false;              // the next write to memory is repeated over up to 128 bytes (MI_MODE)
     uint32_t m_loadFrom = 0, m_loadTo = 0;   // memory a transfer from the cartridge is filling
     std::vector<Load> m_loads, m_missed;
 };

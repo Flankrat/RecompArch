@@ -96,6 +96,14 @@ void cmain(void)
     result[13] = *(volatile u8*)0xA4000003 << 24 | *(volatile u8*)0xA4000001 << 16 | *(volatile u16*)0xA4000002;
     result[13] ^= *(volatile u8*)0xA4000000;            /* (a whole number bigger than a byte would show in the upper bits) */
 
+    /* 14: one write that the console repeats over 64 bytes, and one after it that it doesn't */
+    for (int i = 0; i < 24; i++) ((volatile u32*)UNCACHED(dma))[i] = 0;
+    REG(0x04300000) = 0x100 | 63;
+    *(volatile u32*)UNCACHED(dma) = 0x12345678;
+    *(volatile u32*)UNCACHED(dma + 72) = 1;
+    for (int i = 0; i < 24; i++) result[14] += ((volatile u32*)UNCACHED(dma))[i] == 0x12345678;
+    result[14] = result[14] << 8 | ((volatile u32*)UNCACHED(dma))[18];
+
     /* 4, 5: the first pad */
     for (int i = 0; i < 16; i++) ((volatile u32*)UNCACHED(pif))[i] = 0;
     ((volatile u32*)UNCACHED(pif))[0] = 0xFF010401; ((volatile u32*)UNCACHED(pif))[1] = 0xFFFFFFFF;
