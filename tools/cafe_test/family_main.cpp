@@ -6,6 +6,8 @@
 //        (or, with --code, a .rpx file or a program's folder in place of cafe_image.bin)
 //            [--code=<library>]    what tools/cafe_library.py made of it
 //            [--seconds=n]         asks the game to stop after n seconds (else: until it ends by itself)
+//            [--after=words:n]     asks it to stop n seconds after the game has said a line that begins with these words (with a
+//                                  fixed time a busy PC can be stopped before the game got there). It never says them: after a minute
 //            [--stop-early=when]   asks it to stop before it is started (before) or while it is being loaded (loading)
 //            [--pause=n]           after n seconds it is paused for half a second; no picture may come then, and a button
 //                                  pressed and let go in it must not reach the game
@@ -58,6 +60,8 @@ RaPad s_pad{};                       // under s_lock
 RaPointer s_pointer{};               // under s_lock
 bool s_lists = false;                // --seen
 std::set<uint64_t> s_seenPictures, s_seenSound;     // under s_lock
+std::string s_words;                 // --after's, with the "] " before a line of the game's
+std::atomic<bool> s_said{ false };
 std::atomic<int> s_shakes{ 0 };      // how often the pad began to shake
 
 uint64_t NumberOf(const void* bytes, size_t size)        // (FNV-1a over words of 8 bytes)
@@ -158,6 +162,7 @@ RaHost Host()
         std::fflush(stdout);
         s_pressed += std::strstr(text, "] pressed ") != nullptr;
         s_released += std::strstr(text, "] released ") != nullptr;
+        if (!s_words.empty() && std::strstr(text, s_words.c_str())) s_said = true;
     };
     h.notice = [](const RaHost*, RaNoticeKind, const char* title, const char* text) {
         s_notices++;
@@ -195,7 +200,7 @@ int main(int argc, char** argv)
         return 1;
     }
     bool endsLikeMain = false;
-    double seconds = 0, pause = 0, press = 0, each = 0, stopPaused = 0;
+    double seconds = 0, after = 0, pause = 0, press = 0, each = 0, stopPaused = 0;
     RaPad button{};
     std::vector<RaPad> pads;
     std::string picture, early, code, laterKey, laterValue, seen;
@@ -207,6 +212,7 @@ int main(int argc, char** argv)
     {
         const std::string a = argv[i];
         if (a.starts_with("--seconds=")) seconds = std::atof(a.c_str() + 10);
+        else if (a.starts_with("--after=")) { const size_t colon = a.rfind(':'); s_words = "] " + a.substr(8, colon - 8); after = std::atof(a.c_str() + colon + 1); }
         else if (a.starts_with("--stop-early=")) early = a.substr(13);
         else if (a.starts_with("--pause=")) pause = std::atof(a.c_str() + 8);
         else if (a.starts_with("--press=")) { press = std::atof(a.c_str() + 8); button.buttons = (uint16_t)std::strtoul(a.c_str() + a.find(':') + 1, nullptr, 0); }
@@ -346,6 +352,13 @@ int main(int argc, char** argv)
             Wait(1);
             std::printf("resumed: %s\n", s_pictures > before ? "goes on" : "STAYED");
             bad += s_pictures <= before;
+        }
+        if (!s_words.empty())
+        {
+            for (const auto from = std::chrono::steady_clock::now(); !s_said && !over && seconds_since(from) < 60;) Wait(0.005);
+            if (!s_said && !over) std::puts("the game never said it"), bad++;
+            now = 0;
+            if (until(after)) stop();
         }
         if (seconds && until(seconds))
         {

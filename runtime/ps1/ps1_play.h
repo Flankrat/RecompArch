@@ -27,6 +27,10 @@ const char* ps1_play_open_disc(const struct Ps1DiscReader* disc, const char* reg
 const char* ps1_play_open_bios(const struct Ps1DiscReader* disc, const char* region, const uint8_t* bios, const Ps1Library* library, int pal);
 /* for the log, between two frames: where the processor is, its status register, the interrupts asked for << 16 | wanted */
 void ps1_play_where(uint32_t* pc, uint32_t* status, uint32_t* interrupts);
+/* for the log: the calls the program has made to the console's system that ours doesn't have (table 0-2: A, B, C), in the order in which they
+ * were first made, with what it handed over then; `times`: how often so far. NULL: no more, or the player's own BIOS runs */
+typedef struct Ps1UnknownCall { uint32_t table, n, a[4], from, times; } Ps1UnknownCall;
+const Ps1UnknownCall* ps1_play_unknown_call(unsigned i);
 int ps1_play_stopped(uint32_t* pc); /* 1: the program did something it can't go on from (or a break), and where */
 void ps1_play_counts(uint64_t* compiled_cycles, uint64_t* interpreted);
 void ps1_play_close(void);

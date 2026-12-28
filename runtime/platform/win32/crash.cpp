@@ -741,8 +741,13 @@ void Crash_WatchWindowThread(void* window, const char* who)
                 // is seconds ago, the hub really is stuck; if it is under a second, Windows has
                 // called the window hung although the hub is still doing its work.
                 extern std::atomic<uint64_t> g_uiPumpMs;
+                const uint64_t looked = g_uiPumpMs.load();
                 if (!strcmp(who, "hub") && (!hung || samples < 3))
-                    LOG_WARN("the hub last looked at its window messages {} ms ago", GetTickCount64() - g_uiPumpMs.load());
+                {
+                    // (0: not once yet, the hub is still starting)
+                    if (looked) LOG_WARN("the hub last looked at its window messages {} ms ago", GetTickCount64() - looked);
+                    else LOG_WARN("the hub is still starting: it has not looked at its window messages yet");
+                }
             }
             // a later sample of a hang that goes on: whether the thread is stuck in one place
             if (now && hung && samples > 0 && samples < 3)

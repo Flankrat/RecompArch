@@ -90,6 +90,10 @@ void ChargeCall(PPCContext& cpu);
 // The game's thread did something others can see without the scheduler (an atomic operation that changed its word): it doesn't
 // only wait (cafe_threads.cpp, CostOfWaiting)
 void CountAsked();
+// The opposite, under the scheduler lock: what the thread just did there concerns nobody else (a mutex nobody waits for)
+void AskedNothing();
+// How long a sleep of so many ticks lasts: a thread that sleeps for a moment again and again only waits (cafe_threads.cpp)
+uint64 SleepLength(uint64 ticks);
 // The game's code as it was loaded: its function table and its imports (cafe_tables.cpp's tables)
 void SetCode(const PPCFuncMapping* functions, uint32 functionCount, const CafeImport* names, PPCFunc* imports, uint32 importCount);
 

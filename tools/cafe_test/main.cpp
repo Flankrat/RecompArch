@@ -283,7 +283,31 @@ GUEST(LowWorker)
 // time would. Those that work have to get theirs as ever: one that counts, and one that does the same again and again but asks
 // something of the system each round.
 static uint64 s_looks, s_rounds;
-GUEST(OnlyWaits) { while (!ld32n(base, kShared + 36)) { s_looks++; ESPRESSO_SPEND(10); } }
+GUEST(OnlyWaits)
+{
+    const bool mutex = ctx.r[3] != 0;    // (looks under a mutex nobody else wants: that asks nothing of the system either)
+    for (bool done = false; !done;)
+    {
+        if (mutex) OSLockMutex(s_mutexUsed);
+        done = ld32n(base, kShared + 36) != 0;
+        if (mutex) OSUnlockMutex(s_mutexUsed);
+        s_looks++;
+        ESPRESSO_SPEND(10);
+    }
+}
+// One that sleeps for a moment and looks, again and again, only waits too: its sleeps get longer, up to 62500 cycles. One that works
+// in between sleeps as long as it asked for.
+GUEST(SleepsAndLooks)
+{
+    while (!ld32n(base, kShared + 36)) { s_looks++; OSSleepTicks(100); ESPRESSO_SPEND(10); }
+}
+GUEST(SleepsAndWorks)
+{
+    const uint64 before = cafe::Cycles();
+    for (uint32 i = 0; i < 1000; i++) { WORK(8000); OSSleepTicks(100); }
+    st32n(base, kShared + 40, (uint32)(cafe::Cycles() - before));
+    st32n(base, kShared + 36, 1);
+}
 GUEST(SameAgain)
 {
     const uint64 before = cafe::Cycles();
@@ -310,11 +334,9 @@ GUEST(Sharer)
 GUEST(Below) { st32n(base, kShared + 28, ld32n(base, kShared + 20) + ld32n(base, kShared + 24)); }
 static void Starvation()
 {
-    // the setting: only "auto" looks at the game and the PC
-    constexpr uint64 kUsual = 0x0005000010112300, kSlower = 0x0005000010133800;
-    CHECK(cafe::CoresAtTheSameTime("auto", kUsual, 8) && cafe::CoresAtTheSameTime("auto", 0, 28));
-    CHECK(!cafe::CoresAtTheSameTime("auto", kUsual, 6) && !cafe::CoresAtTheSameTime("auto", kSlower, 28));
-    CHECK(cafe::CoresAtTheSameTime("side", kSlower, 1) && !cafe::CoresAtTheSameTime("turns", kUsual, 28) && !cafe::CoresAtTheSameTime("", kUsual, 28));
+    // the setting: only "auto" looks at the PC
+    CHECK(cafe::CoresAtTheSameTime("auto", 8) && cafe::CoresAtTheSameTime("auto", 28) && !cafe::CoresAtTheSameTime("auto", 6));
+    CHECK(cafe::CoresAtTheSameTime("side", 1) && !cafe::CoresAtTheSameTime("turns", 28) && !cafe::CoresAtTheSameTime("", 28));
 
     Begin();
     MakeThread(1, 0, HighSpinner, 0);
@@ -325,12 +347,14 @@ static void Starvation()
     CHECK(Word(4) >= kJob && Word(4) < kJob + kJob / 100);
     End();
 
-    for (const uint32 atomic : { 0u, 1u })
+    for (const uint32 kind : { 0u, 1u, 2u, 3u })
     {
+        const uint32 atomic = kind & 1;
         Begin();
         s_looks = 0;
         OSInitSemaphore(s_semaphore = Make<OSSemaphore>(), 0);
-        MakeThread(1, 16, OnlyWaits);
+        OSInitMutex(s_mutexUsed = Make<OSMutex>());
+        MakeThread(1, 16, OnlyWaits, kind >> 1);
         MakeThread(2, 16, SameAgain, atomic);
         Run();
         CHECK_EQ(s_rounds, (uint64)2000);
@@ -339,6 +363,16 @@ static void Starvation()
         CHECK_EQ(Word(11), atomic * 2000);
         End();
     }
+
+    Begin();
+    s_looks = 0;
+    MakeThread(1, 16, SleepsAndLooks);
+    MakeThread(2, 16, SleepsAndWorks);
+    Run();
+    constexpr uint32 kAsked = 1000 * (8000 + 100 * 20);
+    CHECK(Word(10) >= kAsked && Word(10) < kAsked + kAsked / 5);     // (side by side it starts again a little later each time)
+    CHECK(s_looks > 50 && s_looks < Word(10) / 62500 + 20);
+    End();
 
     Begin();
     MakeThread(2, 20, Below);
@@ -520,7 +554,8 @@ GUEST(Holder)
     espresso_stwcx(ctx, base, kShared, 5);
     st32n(base, kShared + 4, kept * 2 + ctx.cr[2]);
 }
-GUEST(Endless) { for (;;) { st32n(base, kShared + 4 * ctx.r[3], ld32n(base, kShared + 4 * ctx.r[3]) + 1); ESPRESSO_SPEND(10); } }
+// (it counts in a register, as recompiled loops do: else it looks like one that only waits)
+GUEST(Endless) { for (;;) { ctx.r[5] = ld32n(base, kShared + 4 * ctx.r[3]) + 1; st32n(base, kShared + 4 * ctx.r[3], ctx.r[5]); ESPRESSO_SPEND(10); } }
 GUEST(NoteCore)
 {
     const uint32 slot = ctx.r[3];
