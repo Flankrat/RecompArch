@@ -393,6 +393,53 @@ static void SameAddressReadAgain()
     CHECK(ReadIdle());
 }
 
+// Call of Duty 2's frame loop in a level: the GP is held at a frame's end while the CPU writes the next
+// one, then moved on by moving the breakpoint, never by turning it off: to the new frame's first
+// marker, and from there to its last. With more than half the FIFO between the first marker and the write
+// pointer the breakpoint was taken for one ahead of the write pointer, a lap later: the GP ran through the
+// frame's markers, the game waited a second for each and started graphics again (3 fps)
+static void FramesHandedOverByMovingTheBreakPoint(uint32_t frame)
+{
+    const uint32_t base = 0x00A00000, size = 0x63C00;   // (its FIFO's size)
+    s_enable = 0;
+    GX_ResetFifo();   // (the level's start: GXAbortFrame, nothing let go since)
+    SetFifo(base, size, base);
+    Put(0x1000);
+    EnableBreakPt(ReadWritePointer());
+    CHECK(BreakPointHit());
+    BreakPointInterrupt();
+    for (int i = 0; i < 12; i++)   // (several times round the FIFO)
+    {
+        if (i % 3 == 1) Put(22);   // (part of a burst: the write pointer trails it)
+        Put(0x40);
+        const uint32_t first = ReadWritePointer();
+        const int64_t firstAt = s_streamW.load() - s_burstBytesCollected;
+        Put(frame - 0x80);
+        const uint32_t last = ReadWritePointer();
+        const int64_t lastAt = s_streamW.load() - s_burstBytesCollected;
+        Put(0x40);
+        EnableBreakPt(first);
+        CHECK(BreakPointHit() && s_cpInterrupt && !ReadIdle());
+        CHECK(s_gpStopAt.load() == firstAt);
+        BreakPointInterrupt();
+        EnableBreakPt(last);
+        CHECK(BreakPointHit() && s_cpInterrupt && !ReadIdle());
+        CHECK(s_gpStopAt.load() == lastAt);
+        BreakPointInterrupt();
+    }
+    // and one ahead of the write pointer is still ahead of it, with the GP held or on its way there
+    const uint32_t ahead = base + (s_piWptr + 0x400 - base) % size;
+    for (int again = 0; again < 2; again++)
+    {
+        EnableBreakPt(ahead);
+        CHECK(!BreakPointHit() && ReadIdle());
+    }
+    Put(0x400);
+    CHECK(BreakPointHit());
+    DisableBreakPt();
+    CHECK(ReadIdle());
+}
+
 // ---------------------------------------------------------------- with the GX thread (last)
 // Waits for something another thread does; false when it hasn't after a minute. Threads that wait
 // for each other are the fault these tests look for, so the wait must end; however busy the
@@ -540,6 +587,7 @@ int main()
     SpiderMan2(false);
     SpiderMan2(true);
     SameAddressReadAgain();
+    for (uint32_t frame : { 0x8000u, 0x31000u, 0x32000u, 0x48000u, 0x60000u }) FramesHandedOverByMovingTheBreakPoint(frame);
     TestIdleHandOver();
     // (each needs the GX thread the one before left working: a broken one could hold this one up)
     if (!g_fails) TestContextWhileWaitingForTheGp();
