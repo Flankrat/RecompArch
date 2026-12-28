@@ -73,6 +73,7 @@ bool PutFile(const fs::path& path, const std::vector<uint8_t>& bytes, SaveExport
         if (!SaveFile_Read(path, before) || !WriteFile(keep, before, whyNot))
         {
             r.lines.push_back(std::format("{}: the file there couldn't be kept aside ({}); not replaced", U8(path.filename()), whyNot));
+            r.failed++;
             return false;
         }
         std::error_code time;
@@ -83,6 +84,7 @@ bool PutFile(const fs::path& path, const std::vector<uint8_t>& bytes, SaveExport
     {
         r.lines.push_back(std::format("{}: couldn't be written ({})", U8(path), why));
         if (!keep.empty()) fs::remove(keep, ec);   // (the file that was here is still under its name)
+        r.failed++;
         return false;
     }
     if (!keep.empty()) r.lines.push_back(std::format("{}: the file there was kept as {}", U8(path.filename()), U8(keep.filename())));
@@ -204,16 +206,38 @@ void PutWii(const SaveImportGame& game, const fs::path& root, SaveExportResult& 
     const fs::path to = root / "Wii" / "title" / "00010000" / hex / "data";
     std::error_code ec;
     if (!fs::is_directory(from, ec)) return;
-    for (auto it = fs::recursive_directory_iterator(from, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+    // all of the save is read before the first file is written: the files belong together, and one that can't be read (another
+    // program has it open) must not become an empty one in Dolphin's folder
+    std::vector<std::pair<fs::path, std::vector<uint8_t>>> files;
+    std::string bad;
+    for (fs::recursive_directory_iterator it(from, ec), end; !ec && it != end && bad.empty(); it.increment(ec))
     {
-        if (!it->is_regular_file(ec)) continue;
-        const fs::path rel = fs::relative(it->path(), from, ec);
-        if (PutFile(to / rel, ReadFile(it->path()), r))
+        std::error_code e2;
+        if (it->is_directory(e2)) continue;
+        files.emplace_back(it->path().lexically_relative(from), std::vector<uint8_t>());
+        if (!SaveFile_Read(it->path(), files.back().second)) bad = U8(files.back().first);
+    }
+    if (ec) bad = "the folder";
+    if (!bad.empty())
+    {
+        r.lines.push_back(std::format("{} ({}): {} couldn't be read (does another program have it open?); nothing of this save exported",
+                                      game.id, game.title, bad));
+        r.failed++;
+        return;
+    }
+    for (const auto& [rel, bytes] : files)
+        if (PutFile(to / rel, bytes, r))
         {
             r.exported++;
             r.lines.push_back(std::format("{} ({}): {}", game.id, game.title, U8(rel.generic_u8string())));
         }
-    }
+}
+
+// What the player reads first when nothing came of it: not "Exported 0 files"
+SaveExportResult Told(SaveExportResult r)
+{
+    if (!r.exported && r.failed && r.error.empty()) r.error = "Nothing was exported.";
+    return r;
 }
 }   // namespace
 
@@ -229,7 +253,7 @@ SaveExportResult SaveExport_Game(const SaveImportGame& game, const fs::path& des
         for (const std::string& n : notes) r.lines.push_back(n);
     }
     if (!r.exported && r.lines.empty()) r.error = game.title + " has no saves here yet.";
-    return r;
+    return Told(r);
 }
 
 SaveExportResult SaveExport_All(const std::vector<SaveImportGame>& games, bool wii, const fs::path& dest)
@@ -254,7 +278,7 @@ SaveExportResult SaveExport_All(const std::vector<SaveImportGame>& games, bool w
     for (const auto& [region, saves] : byRegion)
         if (!saves.empty()) PutOnCard(dest / "GC" / std::format("MemoryCardA.{}.raw", region), saves, r);
     if (!r.exported && r.lines.empty()) r.error = "No saves to export yet.";
-    return r;
+    return Told(r);
 }
 
 SaveExportResult SaveExport_ToDolphin(const SaveImportGame& game)
@@ -271,7 +295,7 @@ SaveExportResult SaveExport_ToDolphin(const SaveImportGame& game)
     {
         PutWii(game, user, r);
         if (!r.exported && r.lines.empty()) r.error = game.title + " has no saves here yet.";
-        return r;
+        return Told(r);
     }
     std::vector<std::string> notes;
     std::vector<gci::File> saves = GameCubeSaves(game, notes);
@@ -279,7 +303,7 @@ SaveExportResult SaveExport_ToDolphin(const SaveImportGame& game)
     if (saves.empty())
     {
         r.error = game.title + " has no saves here yet.";
-        return r;
+        return Told(r);
     }
     const std::string region = gci::RegionFolder(game.id);
     // Dolphin's memory card file (its default for slot A), and its GCI folder when it uses one
@@ -291,6 +315,7 @@ SaveExportResult SaveExport_ToDolphin(const SaveImportGame& game)
         PutGcis(saves, gciDir, g);
         r.lines.insert(r.lines.end(), g.lines.begin(), g.lines.end());
         r.exported = std::max(r.exported, g.exported);
+        r.failed += g.failed;
     }
-    return r;
+    return Told(r);
 }

@@ -10,7 +10,7 @@
 // /dev/full, and a real cut-off at the close from a file size limit): the old file stays whole and
 // the next Sync writes the save; saves from an old card file that couldn't be written stay on the
 // not-written list until they are; save import and export put the old file back when a write fails.
-// Wii saves are imported whole or not at all: the folder is looked at as it is at every
+// Wii saves are imported and exported whole or not at all: the folder is looked at as it is at every
 // step of an import (a program that ends there leaves just that), and with one file that can't be read.
 // Usage: recomparch_gci_test   (exit code 0 when every check passes)
 #include "hw/gci_folder.h"
@@ -587,6 +587,19 @@ static void WiiSaves(const fs::path& tmp)
         g_saveFileFailRename = nullptr;
         CHECK(r.imported == 0 && !r.error.empty() && ReadTree(box / place) == old && beside(box / place) == std::set<std::string>{ "data" });
     }
+
+    // export: one of our files can't be read, so none of the save is written over Dolphin's
+    const SaveImportGame g{ id, true, "Test", box };
+    const fs::path dest = root / "dolphin", there = dest / "Wii" / place;
+    WriteTree(there, fresh);
+    {
+        Unreadable u(box / place / "banner.bin");
+        const SaveExportResult e = SaveExport_Game(g, dest);
+        CHECK(e.exported == 0 && e.failed == 1 && !e.error.empty() && e.lines.size() == 1);
+        CHECK(ReadTree(there) == fresh);
+    }
+    const SaveExportResult e = SaveExport_Game(g, dest);
+    CHECK(e.exported == 3 && e.error.empty() && ReadFile(there / "zz_save.dat") == old.at("zz_save.dat"));
     fs::remove_all(root);
 }
 
