@@ -42,7 +42,7 @@ CORE = {
     'export': 'const Ps2Library* recomp_ps2_game(uint32_t abi) { (void)abi; return ps2_library(); }',
     'declare': 'const Ps2Library* ps2_library(void);',
     'flags': tuple('-I' + os.path.join(ROOT, 'runtime', *p) for p in (('ps2', 'kit'), ('mips',))),
-    'files': ('tools/ps2/build_library.py', 'tools/ps2/ee_translate.py',
+    'files': ('tools/ps2/build_library.py', 'tools/ps2/ee_translate.py', 'tools/ps2/vu_translate.py',
               *(f'tools/mips/{n}.py' for n in ('__init__', 'emit', 'flow', 'isa', 'r5900', 'semantics')),
               *(f'runtime/ps2/{n}.cpp' for n in CALLED), 'runtime/ps2/kit/memory.cpp', 'runtime/cpu/game_dll_stack_probe.h',
               *(f'runtime/ps2/kit/{n}' for n in ('algorithm', 'cstdint', 'cstring', 'type_traits')),

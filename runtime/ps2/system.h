@@ -17,6 +17,7 @@
 #include <functional>
 #include <map>
 #include <set>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -46,6 +47,7 @@ public:
     // The vector units' programs, built by tools/ps2/vu_translate.py, or nullptr. `vu_started`: every program
     // that was started and isn't built: the unit, where it starts and what its memory held.
     void UseVuPrograms(const vu::Library* library) { vu_[0].library = vu_[1].library = library; }
+    static vu::Library Together(std::span<const vu::Library* const> parts, std::vector<const vu::Piece*>& all); // several as one; `all` has to stay
     std::set<std::pair<std::pair<int, uint32_t>, std::vector<uint8_t>>> vu_started;
     int64_t VuPairs(bool built) const { return built ? vu_[0].pairs_built + vu_[1].pairs_built : vu_[0].pairs_stepped + vu_[1].pairs_stepped; }
 

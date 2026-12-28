@@ -82,7 +82,7 @@ class LibraryTest(unittest.TestCase):
             get = ctypes.CDLL(out).recomp_ps2_game
             get.restype = ctypes.POINTER(ctypes.c_uint32 * 3)
             abi, state, pieces = get(1).contents
-            self.assertEqual((abi, pieces), (1, 1))
+            self.assertEqual((abi, pieces), (2, 1))
             self.assertGreater(state, 512)  # (32 registers of 16 bytes at least)
 
     def found(self, *blocks):
@@ -114,7 +114,7 @@ class LibraryTest(unittest.TestCase):
         self.assertNotIn("found1_00200100", "".join(files.values()))
         self.assertEqual(facts["functions found while playing"], 4)
         # A file that isn't one, or is cut off: as if there were none.
-        for bad in (b"", b"PS2F", b"PS2F" + bytes(8), good[:-1], good[:20], b"PS2F" + struct.pack("<2I", 2, 1), self.found((0x200004, {}, ())), self.found((0x2000000, {}, ())),
+        for bad in (b"", b"PS2F", b"PS2F" + bytes(8), good[:-1], good[:20], b"PS2F" + struct.pack("<2I", 3, 1), self.found((0x200004, {}, ())), self.found((0x2000000, {}, ())),
                     b"PS2F" + struct.pack("<4I", 1, 0xFFFFFFFF, 0x200000, 0xFFFFFFFF)):
             self.assertEqual(build_library.generate(elf, bad), (plain, build_library.generate(elf)[1]))
         # The hub's build step takes it from beside the list of what was missed.
@@ -139,6 +139,44 @@ class LibraryTest(unittest.TestCase):
             get = ctypes.CDLL(lib).recomp_ps2_game
             get.restype = ctypes.POINTER(ctypes.c_uint32 * 3)
             self.assertEqual(get(1).contents[2], 3)
+
+    def test_vector_unit_programs(self):
+        import build_library
+        elf = sample(1).elf()
+        nop, end = (0x8000033C, 0x2FF), (0x8000033C, 0x400002FF)
+        code = struct.pack("<6I", *nop, *end, *nop)
+        def file(*programs, blocks=0):
+            head = self.found((0x200000, {0x100: self.FIVE}, (0x200100,))) if blocks else self.found()
+            head = head[:4] + struct.pack("<I", 2) + head[8:] + struct.pack("<I", len(programs))
+            return head + b"".join(struct.pack("<3I", unit, start, len(spans)) + b"".join(struct.pack("<2I", a, len(d)) for a, d in spans) + b"".join(d for _, d in spans)
+                                   for unit, start, spans in programs)
+        two = [(1, 0x40, [(0x40, code)]), (0, 0x80, [(0x80, code[:8]), (0x88, code[8:])])]
+        for blocks in (0, 1):
+            files, facts = build_library.generate(elf, file(*two, two[0], (1, 0, [(0, b"\xff" * 16)]), blocks=blocks))  # (one twice, one that is no program)
+            self.assertEqual(facts["vector unit programs found while playing"], 2)
+            self.assertIn("p0_u1_0040_run", files["vu_programs0.cpp"])
+            self.assertIn("p1_u0_0080_run", files["vu_programs0.cpp"])
+            self.assertIn("{&vu_programs0}", files["library.cpp"])
+        many = build_library.generate(elf, file(*[(1, 8 * n, [(8 * n, code)]) for n in range(20)]))[0]
+        self.assertEqual(sorted(n for n in many if n.startswith("vu_")), ["vu_programs0.cpp", "vu_programs1.cpp", "vu_programs2.cpp"])
+        good = file(*two)
+        for bad in (good[:-1], good[:30], file((2, 0, [(0, code)])), file((0, 0, [(0xFF8, code)])), file((1, 0, []))):
+            self.assertFalse("vu_programs0.cpp" in build_library.generate(elf, bad)[0])
+        cxx = clang()
+        if not cxx:
+            self.skipTest("no clang++")
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            rom, more, lib = (os.path.join(d, n) for n in ("rom.bin", "found_code.bin", "game.dll"))
+            for name, data in ((rom, elf), (more, good)):
+                with open(name, "wb") as f:
+                    f.write(data)
+            r = subprocess.run([sys.executable, os.path.join(TOOLS, "ps2", "build_library.py"), rom, lib, "--found", more, "--clang", *cxx], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            class Library(ctypes.Structure):
+                _fields_ = [("abi", ctypes.c_uint32), ("state", ctypes.c_uint32), ("count", ctypes.c_uint32), ("pieces", ctypes.c_void_p), ("unit", ctypes.c_uint32), ("parts", ctypes.c_uint32)]
+            get = ctypes.CDLL(lib).recomp_ps2_game
+            get.restype = ctypes.POINTER(Library)
+            self.assertEqual((get(2).contents.abi, get(2).contents.parts), (2, 1))
 
     def test_stand_ins(self):
         cxx = clang()

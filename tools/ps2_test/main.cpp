@@ -1389,9 +1389,29 @@ void TestFoundCode()
     TestMachine m;
     m.found = &found;
     const bool ran = m.Run(program, nullptr, 10000);
-    const std::string list = found.List();
+    std::string list = found.List();
     Check(ran && found.Grown() && list.find("start 00230040 0\n") != std::string::npos && list.find("start 00230040 1\n") != std::string::npos && list.find("start 00230040 2\n") == std::string::npos,
           "found code: two functions that took turns at one place: " + m.problem + list);
+    {   // Vector unit programs: only what can be reached counts, so the same one beside other things is known. A branch, a call that comes back, the pair behind the end.
+        std::vector<uint8_t> memory(0x4000);
+        const auto pair = [&](uint32_t address, uint32_t low, uint32_t high = 0x2FF) { std::memcpy(&memory[address], &low, 4), std::memcpy(&memory[address + 4], &high, 4); };
+        const uint32_t nop = 0x8000033C;
+        for (uint32_t at = 0; at < 0x4000; at += 8)
+            pair(at, 0x40000000 + at); // (a jump at every place nobody comes to)
+        pair(0x100, nop), pair(0x108, 0x52000000 | (0x200 - 0x110) / 8), pair(0x110, nop); // ibne, to 0x200
+        pair(0x118, 0x42000000 | 15 << 16 | ((0x80 - 0x120) / 8 & 0x7FF)), pair(0x120, nop), pair(0x128, nop, 0x400002FF), pair(0x130, nop); // bal, back to 0x80; behind it the end
+        pair(0x80, nop), pair(0x88, 0x48000000 | 15 << 11), pair(0x90, nop); // jr
+        pair(0x200, 0x40000001, 0x800002FF), pair(0x208, nop, 0x400002FF), pair(0x210, nop); // (a number that looks like a jump); the end
+        ps2::FoundCode vu;
+        vu.NoteVu(1, 0x100, memory.data());
+        const std::string one = vu.List();
+        pair(0x138, 5), pair(0x98, 6), pair(0x3000, 7), vu.NoteVu(1, 0x100, memory.data());
+        Check(vu.Grown() && one == "vector unit 1 start 0100 104 bytes\n" && vu.List() == one, "found code: a vector unit's program: " + vu.List());
+        pair(0x210, nop, 0x3FF), vu.NoteVu(1, 0x100, memory.data()), vu.NoteVu(0, 0x100, memory.data()), vu.NoteVu(2, 0x100, memory.data());
+        found.NoteVu(1, 0x100, memory.data());
+        Check(vu.VuPrograms() == 3, "found code: one that differs, and the other unit's: " + std::to_string(vu.VuPrograms()));
+    }
+    list = found.List();
     namespace fs = std::filesystem;
     const fs::path file = fs::temp_directory_path() / ("recomparch_ps2_found_" + std::to_string((uintptr_t)&found) + ".bin");
     ps2::FoundCode again;
@@ -1411,7 +1431,7 @@ void TestFoundCode()
     bool all = whole.size() > 65536;
     for (const size_t size : {size_t(0), size_t(3), size_t(11), size_t(17), size_t(70), whole.size() - 1})
         std::ofstream(file, std::ios::binary).write((const char*)whole.data(), (std::streamsize)size), all &= !again.Read(file);
-    for (const auto& [at, v] : {std::pair{4u, 2u}, {8u, 5000u}, {12u, 0x4u}, {12u, 0x2000000u}, {12u, 0u}, {16u, 0xFFFFFFFFu}, {20u, 0x300000u}})
+    for (const auto& [at, v] : {std::pair{4u, 3u}, {8u, 5000u}, {12u, 0x4u}, {12u, 0x2000000u}, {12u, 0u}, {16u, 0xFFFFFFFFu}, {20u, 0x300000u}})
     {
         std::vector<uint8_t> odd = whole;
         std::memcpy(&odd[at], &v, 4);

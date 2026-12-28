@@ -8,6 +8,7 @@
 #include "disc/disc_files.h"
 #include "family/family.h"
 #include "ps2/ps2_game.h"
+#include "ps2/vu_built.h"
 #include "ps2/system.h"
 
 #include <algorithm>
@@ -48,6 +49,8 @@ struct RaGame
     std::string name;                 // what the program is called on it: "cdrom0:\\MAIN.ELF;1"
     char region = 'A';                // by its number: A America, E Europe, J Japan
     const Ps2Library* code = nullptr;
+    std::vector<const vu::Piece*> vu_pieces; // the vector units' programs of that library
+    vu::Library vu_programs{};
     std::atomic<bool> stop{false}, paused{false}, reset{false};
     std::atomic<int> state{RA_STATE_STARTING};
     std::mutex lock;
@@ -128,7 +131,7 @@ const Ps2Library* LoadCode(const char* file, std::string& why)
     if (!get)
         return why = "it holds no PlayStation 2 code", nullptr;
     const Ps2Library* const library = get(PS2_LIBRARY_ABI);
-    if (!library || library->abi != PS2_LIBRARY_ABI || library->state_size != sizeof(ee::State))
+    if (!library || library->abi != PS2_LIBRARY_ABI || library->state_size != sizeof(ee::State) || library->vu_state_size != sizeof(vu::Machine))
         return why = "it was built for another version of RecompArch", nullptr;
     return library;
 }
@@ -202,6 +205,8 @@ std::unique_ptr<ps2::System> Begin(RaGame* g)
         Tell(g, "Saves", "The memory card's file (" + g->card.filename().string() + ") can't be used: " + why + ". It stays as it is; the program plays without a memory card.");
     if (!c.io.card[0].note.empty())
         Tell(g, "Saves", c.io.card[0].note);
+    if (g->code && g->code->vu_count)
+        c.UseVuPrograms(&g->vu_programs);
     if (!c.Load(g->program, g->code ? g->code->pieces : nullptr, g->code ? g->code->count : 0))
         Say(g, RA_LOG_ERROR, c.problem);
     g->console = console.get(), g->leaving = false;
@@ -270,6 +275,9 @@ void SayCompiled(RaGame* g, const ps2::System& c)
                   c.instructions ? 100.0 - 100.0 * (double)c.interpreted / (double)c.instructions : 0.0, (unsigned long long)c.instructions,
                   g->run_s * 1000 / n, g->show_s * 1000 / n);
     Say(g, RA_LOG_INFO, text);
+    if (const int64_t built = c.VuPairs(true), stepped = c.VuPairs(false); built + stepped)
+        std::snprintf(text, sizeof text, "vector units: %.2f %% compiled, of %llu pairs", 100.0 * (double)built / (double)(built + stepped), (unsigned long long)(built + stepped)),
+            Say(g, RA_LOG_INFO, text);
 }
 
 // Code the build couldn't see (found_code.h): kept beside the game, and the hub offers to build it again.
@@ -294,7 +302,7 @@ void KeepFound(RaGame* g)
     if (ec)
         Say(g, RA_LOG_WARN, "the code that was found while playing couldn't be written down for the next build");
     else
-        Say(g, RA_LOG_INFO, "code found while playing: " + std::to_string(g->found.Entries()) + " places; it is translated too when the game is built again");
+        Say(g, RA_LOG_INFO, "code found while playing: " + std::to_string(g->found.Entries()) + " places, " + std::to_string(g->found.VuPrograms()) + " vector unit programs; it is translated too when the game is built again");
 }
 
 void Play(RaGame* g)
@@ -440,6 +448,8 @@ RaGame* Open(const RaHost* host, const RaGameInfo* game, char* err, size_t err_s
             Say(g.get(), RA_LOG_WARN, "the program's compiled code can't be used (" + why + "). Build it again; until then it runs interpreted, which is much slower");
         // (only with compiled code: without, everything would count as missing)
         char folder[4096];
+        if (g->code)
+            g->vu_programs = ps2::System::Together({g->code->vu_programs, g->code->vu_count}, g->vu_pieces);
         if (g->code && host->path(host, RA_PATH_GAME, folder, sizeof folder) == RA_OK)
         {
             g->missed_file = Utf8(folder) / "missed_code.txt", g->found_file = Utf8(folder) / "found_code.bin";

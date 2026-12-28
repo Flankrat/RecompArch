@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "mips/mips_code.h"
+#include "ps2/vu_built.h"
 
 using namespace ee;
 
@@ -142,9 +143,18 @@ void System::WriteHardware(void* user, uint32_t address, const void* in, uint32_
             vu::Upload(m.vu_[at >> 15], at & 0x3FFF, in, size);
     }
 }
+vu::Library System::Together(std::span<const vu::Library* const> parts, std::vector<const vu::Piece*>& all)
+{
+    all.clear();
+    for (const vu::Library* l : parts)
+        all.insert(all.end(), l->pieces, l->pieces + l->count);
+    return {all.data(), (uint32_t)all.size()};
+}
 void System::Unbuilt(vu::Machine& m, uint32_t start)
 {
     auto& t = *(System*)m.user;
+    if (t.found)
+        t.found->NoteVu(&m == &t.vu_[1], start, m.code);
     if (t.collect)
         t.vu_started.insert({{&m == &t.vu_[1], start}, std::vector<uint8_t>(m.code, m.code + m.code_mask + 1)});
 }

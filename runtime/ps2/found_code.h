@@ -10,9 +10,13 @@
 // part of his game), and the next build translates it too (tools/ps2/build_library.py). Translated code is compared with memory before it runs, so
 // a piece that is out of date, or two pieces that take turns at one place, do no harm.
 //
+// The vector units' programs are remembered too (tools/ps2/vu_translate.py): the program sends them into the unit's own memory, unpacked from who knows where.
+// Of that memory only what the program can reach from its start is kept, so the same program is known again beside others.
+//
 // Memory is kept in blocks of 64 KB. A block has several versions when other code came to the same place later.
 //
-// The file, all in words of 32 bits: "PS2F", 1, how many blocks; for each: its address, how many entries, the entries (addresses), its 64 KB.
+// The file, all in words of 32 bits: "PS2F", 2, how many blocks; for each: its address, how many entries, the entries (addresses), its 64 KB. Then how many vector
+// unit programs; for each: which unit, its start, how many stretches; for each of these its address and bytes; then the stretches themselves. (1: without those.)
 #pragma once
 #include <cstdint>
 #include <filesystem>
@@ -38,18 +42,29 @@ public:
         if (uint8_t& s = seen_[at / 4]; s != (uint8_t)(time % 255 + 1))
             s = (uint8_t)(time % 255 + 1), Look(at, ram);
     }
+    // A program of vector unit 0 or 1 that nobody has built begins at `start`; `code`: the unit's program memory.
+    void NoteVu(uint32_t unit, uint32_t start, const uint8_t* code);
     // False: there is none, or it isn't one of ours (then nothing is taken from it).
     bool Read(const std::filesystem::path& file);
     bool Write(const std::filesystem::path& file) const; // beside it, then in its place
     // The same as a list of lines, for the hub, which offers to build a game again when this grows.
     std::string List() const;
     bool Grown() const { return grown_; } // since Read
-    size_t Entries() const;
+    size_t Entries() const; // places in the main processor's code
+    size_t VuPrograms() const { return programs_.size(); }
 
 private:
     struct Version { std::vector<uint8_t> bytes; std::set<uint32_t> entries; };
     void Look(uint32_t at, const uint8_t* ram);
-    static constexpr size_t MOST_VERSIONS = 8, MOST_BLOCKS = 1024;
+    struct VuProgram
+    {
+        uint32_t unit, start;
+        std::vector<uint32_t> stretches; // address, bytes, address, bytes ...
+        std::vector<uint8_t> bytes;
+        bool operator==(const VuProgram&) const = default;
+    };
+    static constexpr size_t MOST_VERSIONS = 8, MOST_BLOCKS = 1024, MOST_PROGRAMS = 1000;
+    std::vector<VuProgram> programs_;
     std::map<uint32_t, std::vector<Version>> blocks_;
     std::vector<uint8_t> seen_;
     size_t count_ = 0;

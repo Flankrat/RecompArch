@@ -28,6 +28,7 @@ ROOT = os.path.dirname(TOOLS)
 sys.path.insert(0, TOOLS)
 sys.path.insert(0, os.path.join(TOOLS, "ps2"))
 import ee_translate  # noqa: E402
+import vu_translate  # noqa: E402
 from mips import emit, flow  # noqa: E402
 
 RUNTIME = ("ee_interp.cpp", "ee_vu.cpp", "vu.cpp", "kit/memory.cpp")  # what the translated code calls
@@ -36,9 +37,11 @@ FLAGS = ["-std=gnu++20", "-O2", "-w", "-fno-strict-aliasing", "-ffreestanding", 
 LIBRARY = """// written by tools/ps2/build_library.py
 #include "ps2/ee_mips.h"
 #include "ps2/ps2_game.h"
+#include "ps2/vu_built.h"
 @INCLUDES@
 static const MipsPiece* const pieces[] = {@PIECES@};
-static const Ps2Library library = {PS2_LIBRARY_ABI, (uint32_t)sizeof(ee::State), sizeof pieces / sizeof *pieces, pieces};
+@VU@
+static const Ps2Library library = {PS2_LIBRARY_ABI, (uint32_t)sizeof(ee::State), sizeof pieces / sizeof *pieces, pieces, (uint32_t)sizeof(vu::Machine), @VU_COUNT@, @VU_LIST@};
 extern "C" const Ps2Library* ps2_library(void) { return &library; }
 """
 EXPORT = """// written by tools/ps2/build_library.py (in the hub: library.c, by tools/build_rom_code.py)
@@ -54,13 +57,63 @@ EXPORT const Ps2Library* recomp_ps2_game(uint32_t) { return ps2_library(); }
 
 
 FOUND_BLOCK = 64 << 10
+VU_IN_A_FILE = 8  # programs: so that several files can be compiled at once
+
+
+def _found_blocks(data):
+    """How many blocks, and where they begin; None when it isn't a found_code.bin."""
+    if len(data) < 12 or data[:4] != b"PS2F" or struct.unpack_from("<I", data, 4)[0] not in (1, 2):
+        return None
+    return struct.unpack_from("<I", data, 8)[0], 12
+
+
+def read_found_vu(data):
+    """[(unit, start, program memory)]: the vector units' programs of a found_code.bin (runtime/ps2/found_code.h). [] when there are none or something is wrong."""
+    head = _found_blocks(data)
+    if not head or data[4] != 2 or (head[0] and not read_found(data)):
+        return []
+    at, out = head[1], []
+    try:
+        for _ in range(head[0]):
+            at += 8 + struct.unpack_from("<I", data, at + 4)[0] * 4 + FOUND_BLOCK
+        count, = struct.unpack_from("<I", data, at)
+        at += 4
+        for _ in range(count):
+            unit, start, stretches = struct.unpack_from("<3I", data, at)
+            if unit > 1 or not stretches or stretches > vu_translate.SIZES[unit] // 8:
+                return []
+            spans = [struct.unpack_from("<2I", data, at + 12 + 8 * n) for n in range(stretches)]
+            at += 12 + 8 * stretches
+            memory = bytearray(vu_translate.SIZES[unit])
+            for address, size in spans:
+                if address + size > len(memory) or at + size > len(data):
+                    return []
+                memory[address:address + size] = data[at:at + size]
+                at += size
+            out.append((unit, start, bytes(memory)))
+    except struct.error:
+        return []
+    return out
+
+
+def vu_programs(found):
+    """[vu_translate.Program]: each program that can be translated, once."""
+    programs = {}
+    for unit, start, memory in read_found_vu(found):
+        try:
+            p = vu_translate.Program(memory, unit, start)
+        except vu_translate.VuError:
+            continue  # (it stays with the stepper)
+        programs.setdefault(p.key(), p)
+    return list(programs.values())
 
 
 def read_found(data):
     """[[(address, bytes, entries)]]: the blocks of a found_code.bin, the first version of each place, then the second, and so on. [] when it isn't one."""
-    if len(data) < 12 or data[:4] != b"PS2F" or struct.unpack_from("<I", data, 4)[0] != 1:
+    head = _found_blocks(data)
+    if not head:
         return []
-    count, at, versions, before = struct.unpack_from("<I", data, 8)[0], 12, [], {}
+    count, at, versions, before = *head, [], {}
     for _ in range(count):
         if at + 8 > len(data):
             return []
@@ -94,7 +147,16 @@ def generate(data, found=b""):
         names.append(f"found{n}")
         files.update(emit.write(prog, names[-1], bus="ps2/ee_mips.h", suffix=".cpp"))
         facts["functions found while playing"] = facts.get("functions found while playing", 0) + len(prog.functions)
-    text = LIBRARY.replace("@INCLUDES@", "\n".join(f'#include "{n}_functions.h"' for n in names)).replace("@PIECES@", ", ".join(f"&mips_piece_{n}" for n in names))
+    programs = vu_programs(found)
+    parts = [programs[n:n + VU_IN_A_FILE] for n in range(0, len(programs), VU_IN_A_FILE)]
+    for n, part in enumerate(parts):
+        files[f"vu_programs{n}.cpp"] = vu_translate.translate(part, f"vu_programs{n}")
+    if programs:
+        facts["vector unit programs found while playing"] = len(programs)
+    vu = "\n".join(f"extern const vu::Library vu_programs{n};" for n in range(len(parts)))
+    if parts:
+        vu += "\nstatic const vu::Library* const vu_parts[] = {" + ", ".join(f"&vu_programs{n}" for n in range(len(parts))) + "};"
+    text = LIBRARY.replace("@VU@\n", vu + "\n" if vu else "").replace("@VU_COUNT@", str(len(parts))).replace("@VU_LIST@", "vu_parts" if parts else "nullptr").replace("@INCLUDES@", "\n".join(f'#include "{n}_functions.h"' for n in names)).replace("@PIECES@", ", ".join(f"&mips_piece_{n}" for n in names))
     return {**files, "library.cpp": text}, facts
 
 
