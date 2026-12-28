@@ -38,6 +38,7 @@ int main(int argc, char** argv)
         const cafe::ProgramFolder parts = cafe::FindParts(argv[i]);
         std::printf("%d|%s|%s|%s|%llx|%s\\n", cafe::IsRpx(bytes.data(), bytes.size()), instead ? instead : "", parts.code.filename().string().c_str(),
                     parts.content.filename().string().c_str(), (unsigned long long)parts.title, parts.name.c_str());
+        for (const std::string& argument : parts.arguments) std::printf("  %s\\n", argument.c_str());
     }
 }
 '''
@@ -122,8 +123,24 @@ print(core_wiiu.CORE['build'](types.SimpleNamespace(rom=rom, out=out, work=work,
                   (self.put('alone/library.rpl', program(False)), '0|a library of a program (.rpl), not the program itself (.rpx)|||0|'),
                   (self.put('alone/cut.rpx', program()[:0x40]), '0|a library of a program (.rpl), not the program itself (.rpx)|||0|'),
                   (self.put('alone/disc', b'WUX0'), '0|an image of a disc, which is encrypted|||0|'), (self.put('alone/none', b''), '0||||0|')]
-        said = subprocess.run([tool, *(path for path, _ in looked)], capture_output=True, text=True, check=True).stdout.splitlines()
-        self.assertEqual(said, [wanted for _, wanted in looked])
+        def look(*paths):
+            return subprocess.run([tool, *paths], capture_output=True, text=True, check=True).stdout.splitlines()
+        self.assertEqual(look(*(path for path, _ in looked)), [wanted for _, wanted in looked])
+        # what the console starts the program with: cos.xml's words after its name, whichever way it was picked
+        self.put('game/code/cos.xml', b'<app><argstr type="string" length="4096">Game.rpx --one  -t=a&amp;b</argstr></app>')
+        for picked in file, os.path.dirname(file), os.path.join(self.here, 'game'):
+            self.assertEqual(look(picked)[1:], ['  --one', '  -t=a&b'])
+        self.assertEqual(look(self.put('game/code/other.rpx', program()))[1:], [])         # (it is the other one's line)
+        self.put('game/code/cos.xml', b'<app><argstr type="string">game.rpx</argstr></app>')
+        self.assertEqual(look(file)[1:], [])
+        # a copy without cos.xml: only a game known to need it is told something
+        for title, wanted in (b'0005000E1019C800', ['  --nodevelop']), (b'000500001019E500', ['  --nodevelop']), (b'000500001019E400', []):
+            self.put('bare/code/zelda.rpx', program())
+            self.put('bare/meta/meta.xml', b'<menu><title_id type="hexBinary" length="8">' + title + b'</title_id></menu>')
+            self.assertEqual(look(os.path.join(self.here, 'bare', 'code', 'zelda.rpx'))[1:], wanted)
+        self.put('bare/code/cos.xml', b'<app><argstr type="string">zelda.rpx --develop</argstr></app>')
+        self.put('bare/meta/meta.xml', b'<menu><title_id>000500001019E500</title_id></menu>')
+        self.assertEqual(look(os.path.join(self.here, 'bare', 'code', 'zelda.rpx'))[1:], ['  --develop'])
 
 
 if __name__ == '__main__':

@@ -20,8 +20,8 @@ inline bool IsN3ds(const uint8_t* rom, size_t size, std::string& title)
     // homebrew says where its icon file is: 16 languages of 0x200 bytes behind 8, each with a short name of 64 letters
     if (std::memcmp(rom, "3DSX", 4) || size < 0x2C || rom[4] < 0x2C) return true;
     const auto u32 = [&](size_t at) { return (uint32_t)rom[at] | (uint32_t)rom[at + 1] << 8 | (uint32_t)rom[at + 2] << 16 | (uint32_t)rom[at + 3] << 24; };
-    const uint64_t icon = u32(0x20), english = icon + 8 + 0x200;
-    if (!icon || english + 0x80 > size || std::memcmp(rom + icon, "SMDH", 4)) return true;
+    const uint64_t icon = u32(0x20), english = icon + 8 + 0x200, have = size < kRomWhole ? size : kRomWhole;   // (what is at hand of a large file)
+    if (!icon || english + 0x80 > have || std::memcmp(rom + icon, "SMDH", 4)) return true;
     for (int i = 0; i < 64; i++)
     {
         const uint32_t c = (uint32_t)rom[english + 2 * i] | (uint32_t)rom[english + 2 * i + 1] << 8;
