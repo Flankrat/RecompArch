@@ -426,6 +426,36 @@ static void SaveSizes()
     }
 }
 
+int NdsNavi_Test(int& checks);   // navi_test.cpp
+// Kuruma de DS's cartridge: a flash chip for the save, and the car navigation unit at the other end of its radio
+static void CarNavigation()
+{
+    s_failed += NdsNavi_Test(s_checks);
+    // As a whole console: a program of ours in such a cartridge. A save from elsewhere is the whole chip, and goes back unchanged; the
+    // notes say whether it is RecompArch's own
+    auto rom = MakeRom("cpu", 0x4000);
+    std::memcpy(&rom[0x0C], "UZCJ", 4);
+    std::string error;
+    auto c = NdsConsole::Open(rom, {}, {}, error);
+    CHECK(c && RunUntilDone(*c), "a console with that cartridge: %s", error.c_str());
+    if (!c) return;
+    CHECK(c->Save().empty() && c->SaveKnown() && c->SaveCertain() && !c->SaveKindChanges(), "a new chip isn't blank");
+    std::vector<uint8_t> whole(0x2000000, 0xFF);
+    whole[0x12345] = 0x42;
+    c = NdsConsole::Open(rom, whole, {}, error);
+    CHECK(c && c->Save() == whole, "the whole chip: %s", error.c_str());
+    if (!c) return;
+    const auto save = c->Save();
+    CHECK(NdsConsole::Open(rom, save, {}, error, c->SaveNotes(save, true))->NotesTaken() == NdsConsole::Notes::UsedAndOwn, "own save not known again");
+    CHECK(NdsConsole::Open(rom, save, {}, error, c->SaveNotes(save, false))->NotesTaken() == NdsConsole::Notes::None, "another's save taken for our own");
+    whole[0x12345] = 0x43;
+    CHECK(NdsConsole::Open(rom, whole, {}, error, c->SaveNotes(save, true))->NotesTaken() == NdsConsole::Notes::None, "notes of another save used");
+    c->Reset();
+    CHECK(c->Save() == save && RunUntilDone(*c), "the save after a reset");
+    for (const size_t size : { size_t(1), size_t(8192), size_t(0x1FFFFFF), size_t(0x2000001) })
+        CHECK(!NdsConsole::Open(rom, std::vector<uint8_t>(size), {}, error) && error.find("left as it is") != std::string::npos, "%zu bytes: \"%s\"", size, error.c_str());
+}
+
 int NdsSave_Test(int& checks);   // save_test.cpp
 static void SaveChip() { s_failed += NdsSave_Test(s_checks); }
 
@@ -1120,7 +1150,7 @@ int main(int argc, char** argv)
     const std::pair<const char*, std::function<void()>> parts[] = {
         { "run folders", [&] { RunFolders(base); } },
         { "answers", Answers }, { "pictures", Pictures }, { "buttons and touch", ButtonsAndTouch }, { "sound", SoundTone },
-        { "same every time", SameEveryTime }, { "saves", Saves }, { "save chip", SaveChip }, { "save sizes", SaveSizes }, { "bad files", BadFiles },
+        { "same every time", SameEveryTime }, { "saves", Saves }, { "save chip", SaveChip }, { "save sizes", SaveSizes }, { "car navigation", CarNavigation }, { "bad files", BadFiles },
         { "family", [&] { Family(folder); } }, { "library view", LibraryView },
 #ifdef RECOMPARCH_NDS_TEST_CODE
         { "compiled code", CompiledCode }, { "game library", GameLibrary },
