@@ -179,8 +179,8 @@ files in `GC/<region>/Card A/`, Wii saves in `Wii/title/00010000/<ID in hex>/dat
 all to a folder...** adds a memory card file per region holding every game's saves
 (`GC/MemoryCardA.<region>.raw`, Dolphin's default 2043-block card), and **To Dolphin** puts a
 game's saves straight into Dolphin's user folder on this computer (onto its memory card file
-and into its GCI folder if it has one; close Dolphin first). A file that would be replaced is
-kept next to it as `.before-export`. On Android, Dolphin's folder belongs to Dolphin, so the
+and into its GCI folder if it has one; close Dolphin first). What would be replaced (a file, or a
+Wii save's whole `data` folder) is kept next to it as `.before-export`. On Android, Dolphin's folder belongs to Dolphin, so the
 Save Manager exports to a folder you pick. A memory card file from an
 earlier version (`nand/memcard/<game ID>_A.raw`) has its saves moved into the folder on the
 next start and is renamed to `<game ID>_A.raw.converted`.

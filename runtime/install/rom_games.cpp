@@ -174,8 +174,13 @@ bool IsGenesis(const uint8_t* rom, size_t size, std::string& title)
 }
 
 // ---- Virtual Boy: no mark either; runtime/retro_vb/vb_cartridge.h says what tells a cartridge from other files. Visual Basic's
-// programs have the same ending: a file that begins like a text isn't even offered.
-bool VirtualBoyStart(const uint8_t* rom, size_t size) { return !vb::IsText(rom, size); }
+// programs have the same ending: a file that begins like a text isn't even offered, nor one in UTF-16 (its mark, then a plain letter)
+// or an empty one.
+bool VirtualBoyStart(const uint8_t* rom, size_t size)
+{
+    const bool wide = size >= 4 && ((rom[0] == 0xFF && rom[1] == 0xFE && !rom[3]) || (rom[0] == 0xFE && rom[1] == 0xFF && !rom[2]));
+    return size && !wide && !vb::IsText(rom, size);
+}
 bool IsVirtualBoy(const uint8_t* rom, size_t size, std::string& title)
 {
     title.clear();

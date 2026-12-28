@@ -178,7 +178,11 @@ int main()
     unsetenv("RECOMP_UNFINISHED_CONSOLES");
 #endif
     CHECK(Shown("vb"));
-    CHECK(Shown("saturn") && Shown("ps2"));   // (no console is hidden at the moment)
+    CHECK(Shown("saturn") && Shown("ps2"));
+    // (every console that players can use, one by one: a row hidden by mistake is noticed here. One that this program was built
+    // without isn't looked for, and a new console's name comes in here when it is shown)
+    for (const char* c : { "saturn", "ps2", "ps3", "psp", "vita", "wiiu", "n3ds", "dc", "pce", "ws" })
+        if (LibraryConsole_Find(c) && !Shown(c)) printf("  %s is hidden\n", c), CHECK(false);
     CHECK(PlayStationShown() && Rom_IsFile("Star Catcher (World).psexe") && Rom_IsFile("Sky Quest.gb"));
     CHECK(Shown("snes") && Rom_IsFile("Own Game (World).sfc") && Rom_IsFile("Own Game (World).SMC"));
     CHECK(Shown("nes") && Rom_IsFile("Own Game (World).nes"));
@@ -247,6 +251,8 @@ int main()
     CHECK(!rom.console->unfinished && rom.console->pads == 1);
     gba[0xA3] ^= 1;
     CHECK(!Rom_Read(Put(hub / "files" / "changed.gba", gba), rom, error) && error.find("Game Boy Advance game") != std::string::npos);
+    gba[0xA3] ^= 1, gba[0xB2]++, gba[0xBD]--;   // (the checksum is right, the fixed byte isn't)
+    CHECK(!Rom_Read(Put(hub / "files" / "fixed.gba", gba), rom, error) && error.find("Game Boy Advance game") != std::string::npos);
     gba.resize(0xBF);
     CHECK(!Rom_Read(Put(hub / "files" / "cut.gba", gba), rom, error));
 
@@ -293,6 +299,13 @@ int main()
     std::vector<uint8_t> basic;
     while (basic.size() < 4096) basic.push_back((uint8_t)"Private Sub Form_Load()\r\nEnd Sub\r\n"[basic.size() % 34]);
     CHECK(!Rom_IsFile(Put(hub / "files" / "Form1.vb", basic)) && !Rom_Read(hub / "files" / "Form1.vb", rom, error));
+    for (const bool bigEnd : { false, true })   // (the same in UTF-16, as Visual Studio may save it; an empty file)
+    {
+        std::vector<uint8_t> wide = { (uint8_t)(bigEnd ? 0xFE : 0xFF), (uint8_t)(bigEnd ? 0xFF : 0xFE) };
+        for (uint8_t c : basic) wide.push_back(bigEnd ? 0 : c), wide.push_back(bigEnd ? c : 0);
+        CHECK(!Rom_IsFile(Put(hub / "files" / "Form2.vb", wide)));
+    }
+    CHECK(!Rom_IsFile(Put(hub / "files" / "Form3.vb", {})));
 
     // ---- the Genesis: files with other files' endings, and what has the console's name but is no game
     CHECK(Rom_IsFile(Put(hub / "files" / "Own Game (World).bin", GenesisFile("OWN GAME", "GM 00000000-00"))));
@@ -939,7 +952,7 @@ int main()
         RomInfo ps3;
         const fs::path game = Put(hub / "files" / "Own Stars (World).elf", elf);
         CHECK(Rom_IsFile(game) && Rom_Read(game, ps3, error) && ps3.title == "Own Stars");
-        CHECK(ps3.console && !std::strcmp(ps3.console->console, "ps3") && !std::strcmp(ps3.console->core, "core_ps3") && !std::strcmp(ps3.console->library, "recomparch_ps3"));
+        CHECK(ps3.console && !std::strcmp(ps3.console->console, "ps3") && !std::strcmp(ps3.console->core, "core_ps3") && !std::strcmp(ps3.console->library, "recomparch_ps3") && ps3.console->pads == 4);
         CHECK(ps3.id.size() == 11 && ps3.id.compare(0, 3, "PS3") == 0 && RomConsole_OfId(ps3.id) == ps3.console);
         const struct { int at; uint8_t value; } others_elf[] = { { 4, 1 }, { 5, 1 }, { 17, 1 }, { 19, 20 }, { 19, 62 }, { 18, 1 }, { 0, 'S' } }; // 32 bits; little end first; a library; other processors
         for (const auto& o : others_elf)
