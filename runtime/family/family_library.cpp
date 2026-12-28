@@ -90,6 +90,8 @@ std::string FamilyLibrary_FileName(const char* library)
 {
 #ifdef _WIN32
     return std::string(library) + ".dll";
+#elif defined(__APPLE__)
+    return std::string("lib") + library + ".dylib";
 #else
     return std::string("lib") + library + ".so";
 #endif
