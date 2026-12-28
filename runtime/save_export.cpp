@@ -199,6 +199,7 @@ bool PutOnCard(const fs::path& card, const std::vector<gci::File>& saves, SaveEx
 void PutWii(const SaveImportGame& game, const fs::path& root, SaveExportResult& r)
 {
     const std::string hex = TitleHex(game.id);
+    SaveImport_Recover(game.id, game.nand);
     const fs::path from = game.nand / "title" / "00010000" / hex / "data";
     const fs::path to = root / "Wii" / "title" / "00010000" / hex / "data";
     std::error_code ec;

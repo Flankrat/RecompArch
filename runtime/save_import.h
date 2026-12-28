@@ -21,6 +21,7 @@ struct SaveImportResult
     int imported = 0;                  // saves (GameCube) or files (Wii) brought in
     std::vector<std::string> lines;    // what happened, one line each, for the player
     std::string error;                 // non-empty: nothing usable was found
+    int failed = 0;                    // saves that could not be read or written (another try may work)
 };
 
 // The disc's game ID (6 characters) and whether it's a Wii disc, from an install's sys/boot.bin
@@ -61,6 +62,11 @@ std::vector<SaveImportGame> SaveImport_Games(const std::vector<std::filesystem::
 // and left out.
 SaveImportResult SaveImport_All(const std::filesystem::path& source, const std::vector<SaveImportGame>& games, bool wii,
                                 const std::filesystem::path& waitingDir = {});
+
+// A Wii import that the program's end cut off between its last two steps (the old save is aside, the new one is whole
+// but not under its name yet) is finished; after one that got less far the old save is still there and stays. Asked before
+// anything reads the game's save: at its start (SaveImport_TakeWaiting), here and in save_export.cpp
+void SaveImport_Recover(const std::string& gameId, const std::filesystem::path& nandDir);
 
 // Where saves of games that aren't installed wait (SaveImport_All): <the user folder>/saves_waiting
 std::filesystem::path SaveImport_WaitingDir();

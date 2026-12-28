@@ -10,6 +10,8 @@
 // /dev/full, and a real cut-off at the close from a file size limit): the old file stays whole and
 // the next Sync writes the save; saves from an old card file that couldn't be written stay on the
 // not-written list until they are; save import and export put the old file back when a write fails.
+// Wii saves are imported whole or not at all: the folder is looked at as it is at every
+// step of an import (a program that ends there leaves just that), and with one file that can't be read.
 // Usage: recomparch_gci_test   (exit code 0 when every check passes)
 #include "hw/gci_folder.h"
 #include "platform/save_file.h"
@@ -20,6 +22,10 @@
 #ifdef __linux__
 #include <csignal>
 #include <sys/resource.h>
+#endif
+
+#ifdef _WIN32
+#include <windows.h>
 #endif
 
 #include <algorithm>
@@ -446,6 +452,140 @@ static void ImportExportRestore(const fs::path& tmp)
     CHECK(e.exported == 0 && s_seen == theirs && ReadFile(out) == theirs && count(out.parent_path()) == 1);
     e = SaveExport_Game(g, dest);   // room again: exported, theirs kept beside it
     CHECK(e.exported == 1 && Holds(ReadFile(out), in) && ReadFile(out.string() + ".before-export") == theirs);
+}
+
+// ---- Wii saves: folders of files that belong together
+using Tree = std::map<std::string, std::vector<uint8_t>>;
+static Tree ReadTree(const fs::path& dir)
+{
+    Tree t;
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
+        if (it->is_regular_file()) t[it->path().lexically_relative(dir).generic_string()] = ReadFile(it->path());
+    return t;
+}
+static void WriteTree(const fs::path& dir, const Tree& t)
+{
+    fs::remove_all(dir);
+    for (const auto& [name, bytes] : t)
+    {
+        fs::create_directories((dir / name).parent_path());
+        WriteFile(dir / name, bytes);
+    }
+}
+static Tree WiiSave(uint8_t fill)
+{
+    return { { "banner.bin", std::vector<uint8_t>(900, fill) }, { "sub/more.bin", std::vector<uint8_t>(70, (uint8_t)(fill + 1)) },
+             { "zz_save.dat", std::vector<uint8_t>(5000, (uint8_t)(fill + 2)) } };
+}
+// A file that nobody can read for as long as this lives: open for one program alone on Windows, a link to nowhere elsewhere
+struct Unreadable
+{
+    fs::path file;
+#ifdef _WIN32
+    HANDLE h;
+    explicit Unreadable(const fs::path& p) : file(p), h(CreateFileW(p.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr)) {}
+    ~Unreadable() { CloseHandle(h); }
+#else
+    std::vector<uint8_t> was;
+    explicit Unreadable(const fs::path& p) : file(p), was(ReadFile(p))
+    {
+        fs::remove(p);
+        fs::create_symlink("nowhere", p);
+    }
+    ~Unreadable()
+    {
+        fs::remove(file);
+        WriteFile(file, was);
+    }
+#endif
+};
+// A program's end at any moment: the folder s_box is copied at every file and every rename of an import, just before it happens
+static fs::path s_box, s_boxes;
+static int s_ends = 0;
+static bool Ends(const fs::path&)
+{
+    const fs::path to = s_boxes / std::to_string(s_ends++);
+    fs::copy(s_box, to, fs::copy_options::recursive);
+    for (const auto& e : fs::recursive_directory_iterator(s_box))   // (with their times)
+        if (e.is_regular_file()) fs::last_write_time(to / e.path().lexically_relative(s_box), e.last_write_time());
+    return false;
+}
+static bool EndsAtRename(const fs::path& from, const fs::path&) { return Ends(from); }
+template <class F> static int AtEveryStep(const fs::path& box, const fs::path& boxes, const F& what)
+{
+    s_box = box, s_boxes = boxes, s_ends = 0;
+    fs::create_directories(boxes);
+    g_saveFileFailClose = Ends, g_saveFileFailRename = EndsAtRename;
+    what();
+    g_saveFileFailClose = nullptr, g_saveFileFailRename = nullptr;
+    return s_ends;
+}
+
+static void WiiSaves(const fs::path& tmp)
+{
+    const std::string id = "RZZE01";
+    const fs::path place = fs::path("title") / "00010000" / "525a5a45" / "data";
+    const fs::path root = Fresh(tmp, "wii"), box = root / "box", src = root / "src" / "525a5a45" / "data";
+    const Tree old = WiiSave(0x10), fresh = WiiSave(0x40);
+    WriteTree(src, fresh);
+    const auto beside = [&](const fs::path& data) {
+        std::set<std::string> names;
+        for (const auto& e : fs::directory_iterator(data.parent_path())) names.insert(e.path().filename().string());
+        return names;
+    };
+
+    // whole: the new one in place, the old one beside it, nothing else
+    WriteTree(box / place, old);
+    SaveImportResult r;
+    int steps = AtEveryStep(box, root / "ends", [&] { r = SaveImport_Wii(src, id, box); });
+    CHECK(r.imported == 3 && r.failed == 0 && r.error.empty() && ReadTree(box / place) == fresh);
+    CHECK(ReadTree(fs::path((box / place).string() + ".before-import")) == old);
+    CHECK(beside(box / place) == (std::set<std::string>{ "data", "data.before-import" }));
+
+    // the program ends at any step: the save under the name is the old one or the new one, whole, once the game starts
+    CHECK(steps >= 8);   // (three files, each closed and renamed, and three folders' renames)
+    int isOld = 0, isNew = 0;
+    for (int i = 0; i < steps; i++)
+    {
+        const fs::path one = root / "ends" / std::to_string(i);
+        SaveImport_Recover(id, one);
+        const Tree now = ReadTree(one / place);
+        CHECK(now == old || now == fresh);
+        isOld += now == old, isNew += now == fresh;
+        CHECK(!fs::exists((one / place).string() + ".import-ready"));
+        CHECK(SaveImport_Wii(src, id, one).imported == 3 && ReadTree(one / place) == fresh);   // (and another try works)
+    }
+    CHECK(isOld > 0 && isNew > 0);
+    fs::remove_all(root / "ends");
+
+    // one file can't be read, or one can't be written: nothing is imported, and nothing lies about
+    WriteTree(box / place, old);
+    fs::remove_all((box / place).string() + ".before-import");
+    {
+        Unreadable u(src / "zz_save.dat");
+        r = SaveImport_Wii(src, id, box);
+        CHECK(r.imported == 0 && r.failed == 1 && !r.error.empty());
+    }
+    CHECK(ReadTree(box / place) == old && beside(box / place) == std::set<std::string>{ "data" });
+    g_saveFileFailClose = [](const fs::path& t) { return t.filename().string().find("more") != std::string::npos; };
+    r = SaveImport_Wii(src, id, box);
+    g_saveFileFailClose = nullptr;
+    CHECK(r.imported == 0 && !r.error.empty() && ReadTree(box / place) == old && beside(box / place) == std::set<std::string>{ "data" });
+    // the old save can't step aside; the new one can't take its name (then the old one comes back)
+    for (const char* step : { ".before-import", "data" })
+    {
+        static std::string s_stuck;
+        s_stuck = step;
+        g_saveFileFailRename = [](const fs::path& from, const fs::path& to) {
+            return to.filename() == s_stuck && from.filename().string().find(".before-") == std::string::npos ? true
+                                                                            : to.filename().string().ends_with(s_stuck) && s_stuck != "data";
+        };
+        r = SaveImport_Wii(src, id, box);
+        g_saveFileFailRename = nullptr;
+        CHECK(r.imported == 0 && !r.error.empty() && ReadTree(box / place) == old && beside(box / place) == std::set<std::string>{ "data" });
+    }
+    fs::remove_all(root);
 }
 
 static void LeftOutSaves(const fs::path& tmp)
@@ -933,6 +1073,7 @@ int main()
     TmpNameTaken(dir);
     KeepRetried(dir);
     ImportExportRestore(dir);
+    WiiSaves(dir);
 
     // no temporary files left behind
     int tmp = 0;
