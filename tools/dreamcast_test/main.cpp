@@ -1334,6 +1334,30 @@ static void CheckManyLayers()
     }
 }
 
+// Who sorts the see-through surfaces is said in the tiles' table, and KallistiOS's begins with a tile that draws nothing and says
+// nothing. A sky that is near, sent first and keeps no depth: with the program's own order what comes after it covers it
+static void CheckTileTable()
+{
+    for (const uint32_t own_order : {0u, 1u})
+        for (const bool empty_first : {false, true})
+        {
+            Scene s;
+            s.m.Write(0xA05F807C, 1 << 21, 4), s.m.Write(0xA05F8098, own_order ^ 1, 4);     // (the register doesn't count then)
+            uint32_t at = 0xA5100000;
+            const auto tile = [&](uint32_t head, uint32_t lists) { for (int i = 0; i < 6; i++) s.m.Write(at, i ? lists : head, 4), at += 4; };
+            if (empty_first) tile(0x10000000 | (own_order ^ 1) << 29, 0x80000000);
+            tile(0x80000000 | own_order << 29, 0x1000);
+            for (const bool sky : {true, false})
+            {
+                Send(s.m, {0x82000000, 7u << 29 | (sky ? 1u << 26 : 0), SOLID, 0, 0, 0, 0, 0});
+                for (int i = 0; i < 3; i++)
+                    Send(s.m, {i == 2 ? 0xF0000000u : 0xE0000000u, F(i == 2 ? 64.f : 0), F(i == 1 ? 64.f : 0), F(sky ? 2.f : 1.f), 0, 0, sky ? 0xFF0000FF : 0xFF00FF00, 0});
+            }
+            s.Draw();
+            CHECK((s.Dot(5, 5) & 0xFFFFFF) == (own_order ? 0x00FF00 : 0x0000FF));
+        }
+}
+
 // The see-through dots of a picture done in parts, where every dot is different: one line cut sideways, and one
 // column cut across. (CheckManyLayers shows one colour everywhere, so a part in the wrong place goes unseen.)
 static void CheckParts()
@@ -2512,6 +2536,40 @@ static void CheckSound()
     CHECK(n.arm_time >= due && n.arm_time < due + 8);
 }
 
+// sound_start.s beside this file, assembled as sound_arm.s says
+static const uint32_t SOUND_START[] = {
+    0xEA000015, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0xE59F8050, 0xE3A09A01, 0xE598A480, 0xE20AA007, 0xE35A0002,
+    0x12899004, 0xE599B000, 0xE28BB001, 0xE589B000, 0xE3A0A0F6, 0xE588A010,
+    0xE3A0A040, 0xE588A024, 0xE3A0A001, 0xE588A484, 0xE25EF004, 0xE3A01A01,
+    0xE321F093, 0xE5910008, 0xE2800001, 0xE5810008, 0xEAFFFFFB, 0x00802880,
+};
+
+// What the console's start-up leaves in the sound chip: a sound program that sets up no interrupt gets timer A's all the same
+static void CheckSoundStart()
+{
+    constexpr uint32_t REGS = 0xA0700000, MEM = 0xA0800000, OUT = MEM + 0x1000;
+    auto p = std::make_unique<DcMachine>();
+    DcMachine& m = *p;
+    DcCalls system(m);
+    const uint8_t loop[] = {0xFE, 0xAF, 0x09, 0x00};        // bra to itself
+    const DcBiosProgram program{loop, sizeof loop};
+    for (int again = 0; again < 2; again++)                 // (the second time after a reset of the console)
+    {
+        CHECK(system.Start(&program) == DC_START_OK);
+        for (uint32_t i = 0; i < 0x1100; i += 4) m.Write(MEM + i, 0, 4);
+        for (size_t i = 0; i < std::size(SOUND_START); i++) m.Write(MEM + uint32_t(i) * 4, SOUND_START[i], 4);
+        m.Run(m.now() + DC_CLOCK / 100);
+        CHECK(!(m.irq_state[1] & 2));                       // the main processor isn't asked
+        m.Write(REGS + 0x2C00, 0, 4);
+        m.Run(m.now() + DC_CLOCK / 10);
+        const uint32_t beats = Word(m, OUT);
+        CHECK(beats >= 440 && beats <= 442 && Word(m, OUT + 4) == 0 && Word(m, OUT + 8) > 1000);    // 4,410 a second
+        m.Write(REGS + 0x2C00, 1, 4);
+        m.Write(REGS + 0x289C, 0, 4);
+    }
+}
+
 // sound_arm2.s beside this file, assembled as sound_arm.s says
 static const uint32_t SOUND_ARM2[] = {
     0xEA000006, 0xEAFFFFFE, 0xEA000013, 0xEAFFFFFE, 0xEAFFFFFE, 0xEAFFFFFE,
@@ -2913,7 +2971,7 @@ int main(int argc, char** argv)
         if (a == "--check")
         {
             CheckMemory(), CheckLimits(), CheckTransfers(), CheckScanLines(), CheckTimers(), CheckWatchdog(), CheckInterrupts(), CheckTwo(), CheckBeam(), CheckDrawing(), CheckFlags(), CheckVmu(), CheckDisc();
-            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckKeyboard(), CheckLists(), CheckMoreDrawing(), CheckDepths(), CheckShadows(), CheckManyLayers(), CheckParts(), CheckDots(), CheckWorkers(), CheckSorted(), CheckSmallerCopies(), CheckOverwrittenCode(), CheckBios(), CheckDmaSeen(), CheckCalls(), CheckHalfLibrary(), CheckSaves(), CheckSound(), CheckSoundModes(), CheckSoundTiming(), CheckSoundL1(), CheckSoundSecondSource(), CheckVoices(), CheckDiscMusic();
+            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckKeyboard(), CheckLists(), CheckMoreDrawing(), CheckDepths(), CheckShadows(), CheckManyLayers(), CheckTileTable(), CheckParts(), CheckDots(), CheckWorkers(), CheckSorted(), CheckSmallerCopies(), CheckOverwrittenCode(), CheckBios(), CheckDmaSeen(), CheckCalls(), CheckHalfLibrary(), CheckSaves(), CheckSoundStart(), CheckSound(), CheckSoundModes(), CheckSoundTiming(), CheckSoundL1(), CheckSoundSecondSource(), CheckVoices(), CheckDiscMusic();
             std::printf("%s\n", bad ? "FAILED" : "all right");
             return bad != 0;
         }
