@@ -879,7 +879,7 @@ def one_other_target(t):
 def numbers_with_a_point(t):
     """Targets and textures of halves: brighter than white and darker than black, mixed, masked; textures of whole floats."""
     plain(t)
-    place, pitch = 0x680000, 64 * 8
+    place, pitch = 0x640000, 64 * 8
     t.store(place, [0] * (64 * 16 * 2))
     t.one(0x208, 1 << 8 | 2 << 5 | 11, pitch, place)
     v, w = (2.5, -1.0, 0.1, 100.0), (0.5, 0.25, 7.0, -3.0)
@@ -902,20 +902,45 @@ def numbers_with_a_point(t):
         t.box(*at, inputs=((8, ((x + .5) / 64, .5 / 16, 0.0, 1.0)),))
         t.number(f"halves drawn at {x}", at, [half(half(f)) for f in want], 1000)
     row = [(0.5 * k - 1, 3.0 ** k, -0.125 * k, 1e-5 * k) for k in range(4)]
-    for name, number, form, pick in (("four halves", 26, ">4e", lambda p: p), ("four floats", 27, ">4f", lambda p: p), ("one float", 28, ">f", lambda p: [p[0]] * 4), ("two halves", 31, ">2e", lambda p: p[:2] * 2)):
+    for name, number, form, pick in (("four halves", 26, ">4e", lambda p: p), ("four floats", 27, ">4f", lambda p: p), ("one float", 28, ">f", lambda p: [p[0]] * 4), ("two halves", 31, ">2e", lambda p: p[:2] * 2),
+                                     ("one of 16 bits", 20, ">H", lambda p: [p[0]] * 4), ("two of 16 bits", 21, ">2H", lambda p: p[:2] * 2)):
+        whole = form[-1] == "H"
+        stored = [[int(abs(v) * 2000) for v in p] for p in row] if whole else row
         place += 0x4000
         size = struct.calcsize(form)
-        t.store_bytes(place, b"".join(struct.pack(form, *p[:size // struct.calcsize(form[0] + form[-1])]) for p in row) * 4)
+        t.store_bytes(place, b"".join(struct.pack(form, *p[:size // struct.calcsize(form[0] + form[-1])]) for p in stored) * 4)
         for smooth in (False, True):
             open_texture(t, place, number, (4, 4), 4 * size, how=2 if smooth else 1)
             for x in (0.5, 2.5) if not smooth else (1.0, 2.75):
                 at, = t.next()
                 t.box(*at, inputs=((8, (x / 4, .5, 0.0, 1.0)),))
                 k, part = int(x - .5), x - .5 - int(x - .5)
-                read = [struct.unpack(form, struct.pack(form, *p[:size // struct.calcsize(form[0] + form[-1])])) for p in row]
-                full = [pick(list(p)) if number != 31 else [p[0], p[1]] * 2 for p in read]
+                read = [struct.unpack(form, struct.pack(form, *p[:size // struct.calcsize(form[0] + form[-1])])) for p in stored]
+                full = [pick([v / 65535 if whole else v for v in p]) for p in read]
                 want = [a * (1 - part) + b * part for a, b in zip(full[k], full[min(k + 1, 3)])]
                 t.number(f"texture of {name}{', smooth' if smooth else ''}, at {x}", at, want, 20)
+    # pictures of depths: whether the third coordinate passes the texture's order, and smooth the part of the four that do
+    for number, form, most in ((16, lambda f: struct.pack(">I", int(f * 0xFFFFFF) << 8 | 0x77), 0xFFFFFF), (18, lambda f: struct.pack(">H", int(f * 0xFFFF)), 0xFFFF)):
+        place += 0x4000
+        depths = [int(f * most) / most for f in (.25, .5, .5, .75)]
+        t.store_bytes(place, b"".join(map(form, (.25, .5, .5, .75))) * 4)
+        for passes in range(8):
+            for smooth in (False, True):
+                at, = t.next()
+                open_texture(t, place, number, (4, 4), 16 if number == 16 else 8, how=2 if smooth else 1, border=0)
+                t.one(0x1A08, passes << 28 | 3 << 16 | 3 << 8 | 3)
+                far = single(depths[1])
+                t.box(*at, inputs=((8, (.25 if smooth else 1.5 / 4, .5, far, 1.0)),))
+                a, b = (float(bool(order(passes, far, single(v), 0))) for v in depths[:2])
+                t.number(f"depths of kind {number}, order {passes}{', smooth' if smooth else ''}", at, [(a + b) / 2 if smooth else b] * 4, 2)
+    for name, number, v, want in (("6, 5 and 5 bits", 15, 40 << 10 | 7 << 5 | 21, (40 / 63, 7 / 31, 21 / 31, 1.0)), ("5, 5, 5 and 1", 23, 9 << 11 | 30 << 6 | 3 << 1, (9 / 31, 30 / 31, 3 / 31, 0.0)),
+                                  ("5, 5, 5 and none", 29, 9 << 10 | 30 << 5 | 3, (9 / 31, 30 / 31, 3 / 31, 1.0))):
+        place += 0x4000
+        t.store_bytes(place, struct.pack(">H", v) * 16)
+        open_texture(t, place, number, (4, 4), 8)
+        at, = t.next()
+        t.box(*at, inputs=((8, (.4, .4, 0.0, 1.0)),))
+        t.number(f"texture of {name}", at, want, 4000 if number else 0)
     open_texture(t, TEXTURE, 5, (4, 4), 16)
 
 

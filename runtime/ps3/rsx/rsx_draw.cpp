@@ -74,27 +74,29 @@ struct Level
 struct TextureUnit
 {
     bool there = false;
-    uint32_t format = 0, levels = 0, remap = 0, wrap[2] = {}, smaller = 0, larger = 0;
+    uint32_t format = 0, levels = 0, remap = 0, wrap[2] = {}, smaller = 0, larger = 0, order = 7;
     bool swizzled = false, in_pixels = false;
     float least = 0, most = 0, bias = 0;
     Four border{};
     Level level[13];
 } s_textures[16];
-enum : uint32_t { kB8 = 1, kA1R5G5B5, kA4R4G4B4, kR5G6B5, kA8R8G8B8, kDxt1, kDxt23, kDxt45, kG8B8 = 11, kFourHalves = 26, kFourFloats, kOneFloat, kD8R8G8B8 = 30, kTwoHalves };
+enum : uint32_t { kB8 = 1, kA1R5G5B5, kA4R4G4B4, kR5G6B5, kA8R8G8B8, kDxt1, kDxt23, kDxt45, kG8B8 = 11, kR6G5B5 = 15, kDepth24, kDepth16 = 18, kOne16 = 20, kTwo16, kR5G5B5A1 = 23, kFourHalves = 26, kFourFloats, kOneFloat, kD1R5G5B5, kD8R8G8B8, kTwoHalves };
 
 uint32_t BytesOf(uint32_t format) // of a pixel; 0: not there yet
 {
     switch (format)
     {
     case kB8: return 1;
-    case kA1R5G5B5: case kA4R4G4B4: case kR5G6B5: case kG8B8: return 2;
-    case kA8R8G8B8: case kD8R8G8B8: case kOneFloat: case kTwoHalves: return 4;
+    case kA1R5G5B5: case kA4R4G4B4: case kR5G6B5: case kG8B8: case kR6G5B5: case kR5G5B5A1: case kD1R5G5B5: case kDepth16: case kOne16: return 2;
+    case kA8R8G8B8: case kD8R8G8B8: case kOneFloat: case kTwoHalves: case kDepth24: case kTwo16: return 4;
     case kFourHalves: return 8;
     case kFourFloats: return 16;
     default: return 0;
     }
 }
-bool HasFloats(uint32_t format) { return format >= kFourHalves && format <= kTwoHalves && format != 29 && format != kD8R8G8B8; }
+// Numbers that are finer than a byte: these come out of Unpack as they are, the others from 0 to 255
+bool HasFloats(uint32_t format) { return (format >= kDepth24 && format <= kTwo16) || (format >= kFourHalves && format <= kOneFloat) || format == kTwoHalves; }
+bool IsDepth(uint32_t format) { return format == kDepth24 || format == kDepth16; }
 float FromHalf(uint32_t h)
 {
     const uint32_t sign = (h & 0x8000) << 16, power = h >> 10 & 31, part = h & 0x3FF;
@@ -134,7 +136,7 @@ void OpenTexture(uint32_t n)
     t.swizzled = !(format >> 13 & 1);
     t.in_pixels = format >> 14 & 1;
     t.remap = R(base + 16);
-    t.wrap[0] = wrap & 15, t.wrap[1] = wrap >> 8 & 15;
+    t.wrap[0] = wrap & 15, t.wrap[1] = wrap >> 8 & 15, t.order = wrap >> 28 & 7;
     t.smaller = filter >> 16 & 15, t.larger = filter >> 24 & 15;
     if (filter >> 28) Missing("textures with a sign");
     const int32_t bias = int32_t((filter & 0x1FFF) << 19) >> 19; // (12 bits and a sign, eight of them behind the point)
@@ -186,6 +188,12 @@ Four Unpack(uint32_t format, const uint8_t* p)
         return v;
     }
     case kTwoHalves: return { FromHalf(two), FromHalf(uint32_t(p[2]) << 8 | p[3]), FromHalf(two), FromHalf(uint32_t(p[2]) << 8 | p[3]) };
+    case kDepth24: { const float v = float(double(uint32_t(p[0]) << 16 | uint32_t(p[1]) << 8 | p[2]) / 0xFFFFFF); return { v, v, v, v }; }
+    case kDepth16: case kOne16: { const float v = float(two) / 65535; return { v, v, v, v }; }
+    case kTwo16: { const float v = float(two) / 65535, w = float(uint32_t(p[2]) << 8 | p[3]) / 65535; return { v, w, v, w }; }
+    case kR6G5B5: return { float(two >> 10) * (255.f / 63), float(two >> 5 & 31) * (255.f / 31), float(two & 31) * (255.f / 31), 255 };
+    case kR5G5B5A1: return { float(two >> 11) * (255.f / 31), float(two >> 6 & 31) * (255.f / 31), float(two >> 1 & 31) * (255.f / 31), two & 1 ? 255.f : 0.f };
+    case kD1R5G5B5: return { float(two >> 10 & 31) * (255.f / 31), float(two >> 5 & 31) * (255.f / 31), float(two & 31) * (255.f / 31), 255 };
     case kFourFloats: return { four(0), four(4), four(8), four(12) };
     case kOneFloat: return { four(0), four(0), four(0), four(0) };
     case kB8: return Four{ float(p[0]), float(p[0]), float(p[0]), float(p[0]) };
@@ -241,7 +249,9 @@ int32_t Wrap(uint32_t how, int64_t at, int32_t size)
     default: return int32_t(std::clamp<int64_t>(at, 0, size - 1));
     }
 }
-Four Pixel(const TextureUnit& t, const Level& l, int64_t x, int64_t y)
+// far: the third coordinate. A picture of depths answers whether what lies there is seen from the light: 1 or 0, by its order (that the
+// coordinate stands on the left of it, as in OpenGL, is unsettled)
+Four Pixel(const TextureUnit& t, const Level& l, int64_t x, int64_t y, float far = 0)
 {
     const int32_t u = Wrap(t.wrap[0], x, int32_t(l.width)), v = Wrap(t.wrap[1], y, int32_t(l.height));
     if (u < 0 || v < 0) return t.border;
@@ -252,6 +262,11 @@ Four Pixel(const TextureUnit& t, const Level& l, int64_t x, int64_t y)
     Four c = Unpack(t.format, p + (t.swizzled ? Swizzled(uint32_t(u), uint32_t(v), l.width, l.height) * bytes : uint32_t(v) * l.pitch + uint32_t(u) * bytes));
     if (!HasFloats(t.format))
         for (float& f : c) f /= 255;
+    if (IsDepth(t.format))
+    {
+        const float held = std::clamp(far == far ? far : 0.f, 0.f, 1.f), seen = float(t.order >> (held < c[0] ? 0 : held == c[0] ? 1 : 2) & 1);
+        c = { seen, seen, seen, seen };
+    }
     return c;
 }
 Four OneLevel(const TextureUnit& t, const Level& l, const Four& place, bool smooth)
@@ -268,14 +283,14 @@ Four OneLevel(const TextureUnit& t, const Level& l, const Four& place, bool smoo
             const int64_t n = int64_t(std::floor(f)), end = size;
             return how == 5 ? std::clamp<int64_t>(n, 0, end - 1) : how == 8 ? std::clamp<int64_t>(n, -end, end - 1) : n;
         };
-        return Pixel(t, l, inside(t.wrap[0], x, l.width), inside(t.wrap[1], y, l.height));
+        return Pixel(t, l, inside(t.wrap[0], x, l.width), inside(t.wrap[1], y, l.height), place[2]);
     }
     // "Clamp" (5, and 8 behind its mirror) holds the place, not the pixel, inside the picture: at the edge itself half of what is seen is border
     const auto held = [](uint32_t how, float f, uint32_t size) { return how == 5 ? std::clamp(f, 0.f, float(size)) : how == 8 ? std::clamp(f, -float(size), float(size)) : f; };
     x = held(t.wrap[0], x, l.width), y = held(t.wrap[1], y, l.height);
     const float left = std::floor(x - 0.5f), top = std::floor(y - 0.5f), a = x - 0.5f - left, b = y - 0.5f - top;
     const int64_t u = int64_t(left), v = int64_t(top);
-    const Four p = Pixel(t, l, u, v), q = Pixel(t, l, u + 1, v), r = Pixel(t, l, u, v + 1), s = Pixel(t, l, u + 1, v + 1);
+    const Four p = Pixel(t, l, u, v, place[2]), q = Pixel(t, l, u + 1, v, place[2]), r = Pixel(t, l, u, v + 1, place[2]), s = Pixel(t, l, u + 1, v + 1, place[2]);
     Four c;
     for (size_t k = 0; k < 4; k++) c[k] = (p[k] * (1 - a) + q[k] * a) * (1 - b) + (r[k] * (1 - a) + s[k] * a) * b;
     return c;
