@@ -141,6 +141,8 @@ int GameStick::RenameFile(const std::string &from, const std::string &to)
 	std::string taken;
 	if (shipped(target, taken)) return (int)SCE_KERNEL_ERROR_ERRNO_FILE_ALREADY_EXISTS;
 	const bool have = shipped(from, there);
+	// (a folder of the install, and the game's own: only what the game wrote into it could take the new name, and the rest would stay behind)
+	if (inside(from, rest) && (rest.empty() || (have && installed_.GetFileInfo(there).type == FILETYPE_DIRECTORY))) return (int)SCE_KERNEL_ERROR_ERRNO_NO_PERM;
 	if (have && !on_stick(from) && !copy_here(from, there)) return (int)SCE_KERNEL_ERROR_ERRNO_NO_PERM;
 	const int result = DirectoryFileSystem::RenameFile(from, to);
 	if (result == 0 && have && inside(from, rest)) gone_.insert(low(rest));

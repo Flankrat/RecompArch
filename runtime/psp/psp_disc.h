@@ -10,6 +10,14 @@
 #include <system_error>
 #include <vector>
 
+// A file's name or ending in small letters
+inline std::string PspDisc_Small(const std::filesystem::path& p)
+{
+    std::string s;
+    for (const char8_t c : p.u8string()) s += c >= u8'A' && c <= u8'Z' ? char(c + 32) : char(c);
+    return s;
+}
+
 // A PSP's disc: its file system says "PSP GAME". The console starts PSP_GAME/SYSDIR/EBOOT.BIN and nothing else.
 inline bool PspDisc(DiscSource& disc, RomDisc& out)
 {
@@ -18,9 +26,14 @@ inline bool PspDisc(DiscSource& disc, RomDisc& out)
     if (!DiscFiles_Volume(disc, volume)) return false;
     const bool film = volume.system == "UMD VIDEO" || volume.system == "UMD AUDIO";
     if (volume.system != "PSP GAME" && !film) return false;
-    if (disc.medium() == DiscMedium::Cd)     // (a .chd made with chdman's "createcd"; the console reads sectors of 2048 bytes)
+    // The console reads the 2048 bytes at the start of each sector. A .chd that chdman's "createcd" made of an .iso has them there, too; one
+    // with whole CD sectors has other things first, and a list of tracks (.cue) isn't read at all
+    const std::vector<std::filesystem::path> files = disc.files();
+    const DiscTrack& track = disc.tracks().front();
+    const bool chd = !files.empty() && PspDisc_Small(files.front().extension()) == ".chd";
+    if (disc.medium() == DiscMedium::Cd && !(chd && track.kind == DiscTrackKind::Mode1 && !track.whole && track.start == 0))
     {
-        out.refuse = "this PSP disc is packed as if it were a CD, which RecompArch's PSP can't read. Take the .iso, or pack it with chdman's createdvd";
+        out.refuse = "this PSP disc's image is in the form of a CD, which RecompArch's PSP can't read. Take an .iso of it, or a .chd made from the .iso";
         return true;
     }
     DiscFile file;
@@ -40,8 +53,8 @@ inline bool PspDisc(DiscSource& disc, RomDisc& out)
             if ((unsigned char)c >= 0x20) out.title += c;
             else if (!out.title.empty() && out.title.back() != ' ') out.title += ' ';
     }
-    for (const std::filesystem::path& image : disc.files())
-        if (image.extension() == ".zso" || image.extension() == ".ZSO")
+    for (const std::filesystem::path& image : files)
+        if (PspDisc_Small(image.extension()) == ".zso")
         {
             out.refuse = "this PSP disc is packed as a .zso, which RecompArch's PSP can't read. Turn it into an .iso or .cso first";
             return true;
@@ -57,31 +70,41 @@ inline bool PspDisc(DiscSource& disc, RomDisc& out)
 
 // A program with its data beside it: a PSP only starts a file called EBOOT.PBP in a folder of the game's own (PSP/GAME/<name>/), so such a
 // folder is the game's, unless other games lie in it. (A .zip is no sign of that: many programs keep their data in one.) A program by itself
-// is the whole game.
-inline int PspFolder(const std::filesystem::path& file)
+// is the whole game. other: what in the folder speaks against it, if that is why the answer is no
+inline bool PspFolder_Is(const std::filesystem::path& file, std::filesystem::path& other)
 {
-    const auto low = [](const std::filesystem::path& p) {
-        std::string s;
-        for (const char8_t c : p.u8string()) s += c >= u8'A' && c <= u8'Z' ? char(c + 32) : char(c);
-        return s;
-    };
-    if (low(file.filename()) != "eboot.pbp") return 0;
+    if (PspDisc_Small(file.filename()) != "eboot.pbp") return false;
     std::error_code ec, no;
     bool beside = false;
     int seen = 0;
     for (std::filesystem::directory_iterator it(file.parent_path(), std::filesystem::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec))
     {
-        if (++seen > 4096) return 0;
-        const std::string name = low(it->path().filename()), ending = low(it->path().extension());
+        if (++seen > 4096) return other = "more than 4096 files", false;
+        const std::string name = PspDisc_Small(it->path().filename()), ending = PspDisc_Small(it->path().extension());
         if (name == "eboot.pbp") continue;
         if (it->is_directory(no))
         {
-            if (std::filesystem::exists(it->path() / "EBOOT.PBP", no)) return 0;
+            if (std::filesystem::exists(it->path() / "EBOOT.PBP", no)) return other = it->path().filename(), false;
         }
         else
-            for (const char* other : { ".pbp", ".iso", ".cso", ".zso", ".chd", ".7z", ".rar", ".exe" })
-                if (ending == other) return 0;
+            for (const char* foreign : { ".pbp", ".iso", ".cso", ".zso", ".chd", ".7z", ".rar", ".exe" })
+                if (ending == foreign) return other = it->path().filename(), false;
         beside = true;
     }
-    return !ec && beside ? 1 : 0;
+    return !ec && beside;
+}
+inline int PspFolder(const std::filesystem::path& file)
+{
+    std::filesystem::path other;
+    return PspFolder_Is(file, other) ? 1 : 0;
+}
+// Said once it is installed: the program came without what lies beside it
+inline std::string PspFolder_Note(const std::filesystem::path& file)
+{
+    std::filesystem::path other;
+    if (PspFolder_Is(file, other) || other.empty()) return {};
+    const std::u8string name = other.u8string();
+    return "Only the EBOOT.PBP was installed, because its folder holds something that doesn't look like a part of this game (" +
+           std::string(name.begin(), name.end()) + "). The game's own data may be missing. If it doesn't start or lacks pictures or sound, "
+           "put the EBOOT.PBP and its files into a folder with nothing else in it, and install it from there.";
 }

@@ -702,7 +702,14 @@ static void Psp(const fs::path& hub)
         if (!ok) printf("  %s: %s\n", file.filename().string().c_str(), no.error.c_str());
         return ok;
     };
-    CHECK(says(Put(files / "Cd.chd", Packed(Whole(one))), "packed as if it were a CD"));
+    // (chdman's "createcd" of an .iso: the 2048 bytes are at the start of each frame, where the console reads them. Whole CD sectors aren't)
+    Data frames;
+    for (size_t n = 0; n < one.size() / 2048; n++) frames.insert(frames.end(), one.begin() + (ptrdiff_t)n * 2048, one.begin() + (ptrdiff_t)(n + 1) * 2048), frames.resize((n + 1) * 2448);
+    const std::string track = " SUBTYPE:NONE FRAMES:" + std::to_string(one.size() / 2048) + " PREGAP:0 PGTYPE:MODE1 PGSUB:RW POSTGAP:0";
+    CHECK(Install_GameId(Put(files / "Cd.chd", make_discs::Chd(frames, 2448, 2448 * 8, { { make_discs::Tag("CHT2"), "TRACK:1 TYPE:MODE1" + track } }, true))) == rom.id);
+    CHECK(says(Put(files / "Raw.chd", Packed(Whole(one))), "in the form of a CD"));
+    Put(files / "Own.bin", Whole(one));
+    CHECK(says(Put(files / "Own.cue", Sheet("Own.bin")), "in the form of a CD"));
     Data locked = program;
     std::memcpy(locked.data(), "~PSP", 4);
     CHECK(says(Put(files / "Locked.iso", PspDiscOf("PSP GAME", "EBOOT.BIN;1", locked, "X")), "is encrypted"));
@@ -737,8 +744,26 @@ static void Psp(const fs::path& hub)
     const Installed mixed = Install(hub, main);
     CHECK(mixed.result == InstallResult::Ok && Rom_MainFile(mixed.to).filename() == kRetroGameFile);
     fs::remove(main.parent_path() / "Other.iso");
+    // (then the player is told that its data may be missing, and what it was)
+    const auto note = [&] {
+        RomSet set;
+        return Rom_Read(main, rom, error, nullptr, &set) ? set.note : "not read: " + error;
+    };
+    CHECK(note().empty());
+    for (const char* name : { "OwnGame.7z", "OwnGame.RAR", "OwnGame.exe" })
+    {
+        Put(main.parent_path() / name, Data(10));
+        CHECK(note().find("data may be missing") != std::string::npos && note().find(name) != std::string::npos);
+        InstallProgress progress;
+        const fs::path to = hub / "games" / "Noted" / "game" / rom.id;
+        CHECK(Install_Run(main, to, progress, error, true) == InstallResult::Ok && progress.note == note());
+        fs::remove(main.parent_path() / name);
+    }
     Put(main.parent_path() / "second" / "EBOOT.PBP", package);
-    CHECK(Rom_MainFile(Install(hub, main).to).filename() == kRetroGameFile);
+    CHECK(Rom_MainFile(Install(hub, main).to).filename() == kRetroGameFile && note().find("(second)") != std::string::npos);
+    fs::remove_all(main.parent_path());
+    Put(main, package);
+    CHECK(note().empty());
     fs::remove_all(files);
 }
 

@@ -115,6 +115,20 @@ def chd(iso):
     return (head + struct.pack(f'>{len(iso) // 4096}I', *range(start // 4096, (start + len(iso)) // 4096))).ljust(start, b'\0') + iso
 
 
+def chd_of_a_cd(iso):
+    """What chdman's createcd makes of an .iso, unpacked: frames of 2448 bytes with a sector's 2048 at the start, and a list of tracks."""
+    frame, block = 2448, 2448 * 8
+    count = len(iso) // 2048
+    data = b''.join(iso[n * 2048:n * 2048 + 2048].ljust(frame, b'\0') for n in range(count))
+    data += bytes(-len(data) % block)
+    blocks = len(data) // block
+    start = -(-(124 + blocks * 4) // block)
+    text = f'TRACK:1 TYPE:MODE1 SUBTYPE:NONE FRAMES:{count} PREGAP:0 PGTYPE:MODE1 PGSUB:RW POSTGAP:0'.encode() + b'\0'
+    head = struct.pack('>8sII4I3QII', b'MComprHD', 124, 5, 0, 0, 0, 0, len(data), 124, start * block + len(data), block, frame) + bytes(60)
+    return ((head + struct.pack(f'>{blocks}I', *range(start, start + blocks))).ljust(start * block, b'\0') + data +
+            b'CHT2' + struct.pack('>IQ', 0x01000000 | len(text), 0) + text)
+
+
 def picture_of(colour):
     """psp_play's checksum of a picture that has this colour everywhere."""
     h = 0xCBF29CE484222325
@@ -202,12 +216,58 @@ class Console(unittest.TestCase):
 
     def test_a_disc(self):
         iso = umd({'PSP_GAME/SYSDIR/EBOOT.BIN': kept()['files'], 'PSP_GAME/USRDIR/word.txt': b'own', 'UMD_DATA.BIN': b'OWNT-00001|'})
-        for name, data in (('a.iso', iso), ('a.cso', cso(iso)), ('a.chd', chd(iso))):
+        for name, data in (('a.iso', iso), ('a.cso', cso(iso)), ('a.chd', chd(iso)), ('cd.chd', chd_of_a_cd(iso))):
             with self.subTest(name=name):
                 path = os.path.join(self.work, name)
                 with open(path, 'wb') as f:
                     f.write(data)
                 self.assertEqual(self.folder_run(path, tempfile.mkdtemp(dir=self.work), 'code=' + self.code['files']), picture_of(0x00FF00))
+
+    def test_a_packed_disc_with_short_sectors(self):
+        """A damaged .chd isn't read behind its end: it is refused."""
+        packed = chd(umd({'PSP_GAME/SYSDIR/EBOOT.BIN': kept()['files']}))
+        path = os.path.join(self.work, 'short.chd')
+        with open(path, 'wb') as f:
+            f.write(packed[:60] + struct.pack('>I', 512) + packed[64:])
+        r = subprocess.run([os.path.join(PARTS, 'psp_play' + EXE), path, tempfile.mkdtemp(dir=self.work), os.path.join(PARTS, 'console_files', 'psp'), '10'],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn('too short for a PSP disc', r.stdout + r.stderr)
+
+    def test_the_folder_on_the_stick(self):
+        """Installed again from a folder of another name, a game keeps what it wrote. A folder that the program made under a name of its own is
+        never renamed: saves of v0.1.63 lie there, from before the game had a folder."""
+        install = tempfile.mkdtemp(dir=self.work)
+        shutil.copy(os.path.join(self.work, 'files.prx'), os.path.join(install, 'rom.bin'))
+        os.mkdir(os.path.join(install, 'disc'))
+        games = os.path.join(install, 'memory_stick', 'PSP', 'GAME')
+
+        def put(name, text):
+            path = os.path.join(games, *name.split('/'))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, 'wb') as f:
+                f.write(text)
+
+        def start(name):
+            with open(os.path.join(install, 'disc', 'source_image.txt'), 'w', encoding='utf-8') as f:
+                f.write('C:\\Games\\' + name + '\\EBOOT.PBP\n')
+            r = subprocess.run(self.family(install, '', 0.2), capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stdout)
+            return self.tree(games), sorted(os.listdir(games))
+
+        put('OwnGame/save.dat', b'old')
+        self.assertEqual(start('library'), ({'OwnGame/save.dat': b'old'}, ['OwnGame', 'library']))
+        put('library/score.txt', b'7')
+        put('library/sub/a.txt', b'a')
+        self.assertEqual(start('new name'), ({'OwnGame/save.dat': b'old', 'new name/score.txt': b'7', 'new name/sub/a.txt': b'a'}, ['OwnGame', 'new name']))
+        # the program's own folder has that name: what isn't there yet is added, nothing is written over
+        put('new name/save.dat', b'other')
+        put('OwnGame/sub/b.txt', b'b')
+        self.assertEqual(start('OwnGame'), ({'OwnGame/save.dat': b'old', 'OwnGame/score.txt': b'7', 'OwnGame/sub/a.txt': b'a', 'OwnGame/sub/b.txt': b'b',
+                                             'new name/save.dat': b'other'}, ['OwnGame', 'new name']))
+        # a note that leads elsewhere isn't followed
+        put('../SYSTEM/RECOMPARCH_FOLDER', b'../../..\n')
+        self.assertEqual(start('last')[1], ['OwnGame', 'last', 'new name'])
 
     # ---- files that a game writes itself
     def folder(self):

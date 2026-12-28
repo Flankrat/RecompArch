@@ -53,6 +53,13 @@ std::string s_missed;
 const RaHost* s_host = nullptr;
 std::string s_install;
 
+bool IsFolderName(const std::string& name)
+{
+    for (const char c : name)
+        if ((unsigned char)c < 0x20 || std::strchr("/\\:*?\"<>|", c)) return false;
+    return !name.empty() && name.size() <= 100 && name.front() != '.' && name.back() != '.';
+}
+
 // The name of the program's folder on the memory stick. Some programs have it written into them, so it is the one the player's file lay in
 // (the install keeps where that was). "": a disc, which has no such folder
 std::string FolderName(const fs::path& program)
@@ -70,8 +77,7 @@ std::string FolderName(const fs::path& program)
     const size_t end = from.find_last_of('/');
     std::string name = end == std::string::npos ? std::string() : from.substr(0, end);
     name = name.substr(name.find_last_of('/') == std::string::npos ? 0 : name.find_last_of('/') + 1);
-    if (name.empty() || name.size() > 100 || name.find_first_of(":*?\"<>|") != std::string::npos || name.front() == '.' || name.back() == '.') return "GAME";
-    return name;
+    return IsFolderName(name) ? name : "GAME";
 }
 
 class PspConsole final : public RetroConsole
@@ -103,7 +109,8 @@ public:
         m_data = Utf8(OwnFolder() / "console_files" / "psp");
         m_folder = FolderName(FromUtf8(s_program));
         m_whole = !m_folder.empty() && PspFolder(FromUtf8(s_program)) != 0;
-        KeepFolder();
+        try { KeepFolder(); }
+        catch (const std::exception&) {}     // (a name that isn't UTF-8 in a damaged file: nothing is moved)
         return Start(error);
     }
 
@@ -160,15 +167,49 @@ public:
     }
 
 private:
-    // The memory stick is this game's alone. Installed again from a folder of another name, the game still finds what it wrote
-    void KeepFolder() const
+    // Gives a folder another name. If the program made one of that name itself, what isn't in it yet goes there, and what is stays in both:
+    // nothing is written over. false: something couldn't be moved
+    static bool MoveInto(const fs::path& from, const fs::path& to)
+    {
+        std::error_code ec;
+        if (!fs::exists(fs::symlink_status(to, ec))) return fs::rename(from, to, ec), !ec;
+        std::vector<fs::directory_entry> all;
+        fs::directory_iterator it(from, ec);
+        for (const fs::directory_iterator end; !ec && it != end; it.increment(ec)) all.push_back(*it);
+        bool good = !ec;
+        for (const fs::directory_entry& e : all)
+        {
+            const fs::path there = to / e.path().filename();
+            if (!fs::exists(fs::symlink_status(there, ec))) good &= MoveInto(e.path(), there);
+            else if (e.symlink_status(ec).type() == fs::file_type::directory && fs::symlink_status(there, ec).type() == fs::file_type::directory)
+                good &= MoveInto(e.path(), there);
+        }
+        fs::remove(from, ec);      // (only if it is empty)
+        return good;
+    }
+
+    // Installed again from a folder of another name, the game still finds what it wrote: its folder on the stick is renamed. Which one that
+    // is lies on the stick in a file. Any other folder there was made by the program under a name of its own, and stays: it looks for its
+    // saves there
+    void KeepFolder()
     {
         if (m_folder.empty()) return;
         std::error_code ec;
-        std::vector<fs::path> had;
-        const fs::path games = FromUtf8(m_stick) / "PSP" / "GAME", now = games / FromUtf8(m_folder);
-        for (fs::directory_iterator it(games, ec), end; !ec && it != end; it.increment(ec)) had.push_back(it->path());
-        if (had.size() == 1 && had[0] != now) fs::rename(had[0], now, ec);
+        const fs::path psp = FromUtf8(m_stick) / "PSP", games = psp / "GAME", record = psp / "SYSTEM" / "RECOMPARCH_FOLDER";
+        std::string had;
+        std::getline(std::ifstream(record, std::ios::binary), had);
+        if (had == m_folder) return;
+        if (IsFolderName(had) && fs::is_directory(games / FromUtf8(had), ec))
+        {
+            // (another program of the PC may have a file open: the game stays in the old folder then, and it is tried again next time)
+            if (!MoveInto(games / FromUtf8(had), games / FromUtf8(m_folder)))
+            {
+                m_folder = had;
+                return;
+            }
+        }
+        fs::create_directories(record.parent_path(), ec);
+        std::ofstream(record, std::ios::binary | std::ios::trunc) << m_folder << '\n';
     }
 
     bool Start(std::string& error)

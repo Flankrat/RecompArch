@@ -14,7 +14,8 @@ Install the file like any other game, press **Build the game's code**, then **Pl
 
 **Programs that are a folder.** Many programs have their pictures, levels and sounds in files beside the `EBOOT.PBP`.
 Unpack the whole archive, leave the files where they are, and pick the `EBOOT.PBP` in the program's own folder:
-everything in that folder is installed with it. Don't put other games into the same folder.
+everything in that folder is installed with it. Keep other games, the archive itself (`.7z`, `.rar`) and Windows programs (`.exe`) out of that
+folder: with one of them in it only the `EBOOT.PBP` is installed, and RecompArch says so.
 
 ## What works
 
@@ -47,7 +48,7 @@ Lux Aeterna, a walk through ten lit churches, reached about 38, and a test that 
 
 Example programs of PSPSDK, the free toolkit that most PSP homebrew is made with, and a few small
 free programs: 2048, Paper, Space Boopers, PSP Chess, a ray tracer, Lux Aeterna and SuDokuL. Two games that come as a
-folder, BlockOut II and KleleAtoms, and KleleAtoms and SuDokuL made into discs also ran at full speed. No large game has been
-tried through the app yet.
+folder, BlockOut II and KleleAtoms, and KleleAtoms and SuDokuL made into discs also ran at full speed. Extreme Tux Racer, OceanPop
+and PSPixel Dungeon were started through the app, too, and ran for a minute.
 
 If a program doesn't start, the game's log says why. That line helps most in a report.

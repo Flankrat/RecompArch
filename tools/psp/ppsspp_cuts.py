@@ -294,7 +294,14 @@ CUTS = [
 \t\tpspFileSystem.SetStartingDirectory(own.substr(0, own.find_last_of('/') + 1));
 \t}
 """),
-    # --- damaged files found by trying: a disc without a readable directory, a program whose lists lie outside it
+    # --- damaged files found by trying: a disc without a readable directory, a program whose lists lie outside it, a packed disc whose
+    #     sectors are said to be shorter than the 2048 bytes that are read of each
+    ('Core/FileSystems/BlockDevices.cpp', '\treadBuffer = new u8[impl_->header->hunkbytes];', '\treadBuffer', """\tif (impl_->header->unitbytes < 2048 || impl_->header->hunkbytes % impl_->header->unitbytes != 0) {     // RecompArch
+\t\terrorString_ = "CHD error: its sectors are too short for a PSP disc";
+\t\treturn;
+\t}
+\treadBuffer = new u8[impl_->header->hunkbytes];
+"""),
     ('Core/FileSystems/ISOFileSystem.cpp', '\tTreeEntry *entry = treeroot;', '\tTreeEntry', '\tif (!treeroot)\n\t\treturn nullptr;\n\tTreeEntry *entry = treeroot;\n'),
     ('Core/HLE/sceKernelModule.cpp', '\tmodule->libstub = modinfo->libstub;', '\tmodule->libstub =', """\tfor (const auto &list : { std::pair<u32, u32>(modinfo->libent, modinfo->libentend), std::pair<u32, u32>(modinfo->libstub, modinfo->libstubend) }) {
 \t\tif (list.second != list.first && (((list.first | list.second) & 3) || list.second < list.first || !Memory::IsValidRange(list.first, list.second - list.first))) {

@@ -13,7 +13,7 @@ inline const LibraryConsole kLibraryConsole_psp = {
              // (psp_family.cpp Buttons())
              .buttons = "the D-pad is the D-pad, and the left stick is the console's own. A is Cross, B is Circle, X is Square and "
                         "Y is Triangle. The shoulder buttons or triggers are L and R, Start is Start, and Back is Select.",
-             .disc = PspDisc, .folder = PspFolder },
+             .disc = PspDisc, .folder = PspFolder, .note = PspFolder_Note },
     .files = "ISO, CSO, CHD, PBP (with the files beside it), PRX or ELF",
     .noSystemFiles = "None needed: RecompArch brings its own replacement for the PSP's system.",
     .needsKey = true, .key = PlayerKey::Psp,

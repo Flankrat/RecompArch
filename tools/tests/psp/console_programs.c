@@ -12,7 +12,7 @@
  *            o  once: writes ms0:/began, then the file over about a second, and is quiet from then on
  * CHANGES  writes new instructions over a function of its own, as a game that loads code does it: first a loop that waits for another
  *          thread, then something that only counts. The screen's colour says how far it got; 0000FF00 (green): all the way.
- * FILES    reads data/word.txt beside itself (on a disc: PSP_GAME/USRDIR/word.txt), writes over data/change.txt, deletes data/gone.txt, looks
+ * FILES    reads data/word.txt beside itself (on a disc: PSP_GAME/USRDIR/word.txt), writes over data/change.txt, tries to rename data, deletes data/gone.txt, looks
  *          whether data holds the first two and nothing else, and counts its starts in score.txt. Green and the number of starts when all of it
  *          went well; else what failed, in red. */
 #include <stdint.h>
@@ -229,6 +229,8 @@ static int run(uint32_t size, void* data)
     if (get(beside("data/word.txt"), text) != 3 || text[0] != 'o' || text[2] != 'n') return screen(3), 0;
     if (put(beside("data/change.txt"), "new", 3) != 3) return screen(4), 0;
     if (get(beside("data/change.txt"), text) != 3 || text[0] != 'n') return screen(5), 0;
+    /* (a folder that is partly the install's isn't renamed: all of it stays where it was) */
+    if (sceIoRename(beside("data"), "other") >= 0 || get(beside("data/word.txt"), text) != 3 || get(beside("data/change.txt"), text) != 3 || text[0] != 'n') return screen(10), 0;
     if (get(beside("data/gone.txt"), text) != 3 || sceIoRemove(beside("data/gone.txt")) < 0) return screen(7), 0;
     if (get(beside("data/gone.txt"), text) >= 0) return screen(8), 0;
     if (listed(beside("data"), &which) != 2 || which != 3) return screen(9), 0;
