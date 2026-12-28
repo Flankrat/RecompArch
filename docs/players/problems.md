@@ -39,8 +39,8 @@ Try these in order, and start the game after each one:
 4. Put its [settings back to normal](settings.md#back-to-normal).
 5. Choose **Game > Verify game files**.
 6. Update your graphics card's driver.
-7. If the picture is black or wrong, try another **Graphics backend** (GameCube, Wii) or **Graphics
-   API** (Xbox 360) under **Picture**.
+7. If the picture is black or wrong, try another **Graphics API** (GameCube, Wii, Xbox 360) under
+   **Picture**.
 8. Send a report.
 
 If the picture stands still and the hub says the game **hasn't drawn anything for a while**, wait a
