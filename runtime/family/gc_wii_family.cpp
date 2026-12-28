@@ -5,6 +5,7 @@
 #include "family/gc_wii_family.h"
 #include "config.h"
 #include "crash_report.h"
+#include "family/family_core.h"
 #include "game_folder.h"
 #include "log.h"
 #include "region.h"
@@ -24,7 +25,9 @@
 #include "mods/mods.h"
 #include "platform/platform.h"
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -239,10 +242,16 @@ int ApplySettings(RaGame*) { return RA_OK; }
 // A game that is saving when it is stopped finishes first: a GameCube's memory card is written out
 // half a second after the game's last write to it (hw/exi.cpp FlushSoon), a Wii's files when the
 // game has closed them (ios/nand_host.h). The host ends the process right after this.
+// Almost always that is over in well under a second. A disk that is busy with something else can take seconds
+// to flush a file, though: so nearly all of the time a console's stop has (family_core.h), for both together.
+// (It was 1.5 s, from when the hub ended a game by force after 2 s. A save that the game had finished got lost so.)
+constexpr uint32_t kSaveLimitMs = kFamilyStopLimitMs - 1000;
 int Stop(RaGame*)
 {
-    EXI_FinishCardSaves(1500);   // (a GameCube game's; a Wii game has no cards here)
-    IOS_FinishNandSaves(1500);
+    const auto from = std::chrono::steady_clock::now();
+    EXI_FinishCardSaves(kSaveLimitMs);   // (a GameCube game's; a Wii game has no cards here)
+    const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - from).count();
+    IOS_FinishNandSaves(kSaveLimitMs - (uint32_t)std::min<int64_t>(took, kSaveLimitMs));
     return RA_OK;
 }
 
@@ -250,7 +259,7 @@ int Stop(RaGame*)
 // that both fit into the time there is.
 int StopWithFigures(RaGame* game)
 {
-    std::thread figures([] { Figures_FinishSaves(1500); });
+    std::thread figures([] { Figures_FinishSaves(kSaveLimitMs); });
     const int result = Stop(game);
     figures.join();
     return result;

@@ -203,17 +203,17 @@ void Family_Stop()
     s_stopsRunning--;
 }
 
-void Family_StopThenEnd(void (*end)(), uint32_t limitMs)
+void Family_StopThenEnd(void (*end)(bool stopped), uint32_t limitMs)
 {
     const auto ended = std::make_shared<std::atomic<bool>>(false);
-    const auto endOnce = [ended, end] { if (!ended->exchange(true)) end(); };
+    const auto endOnce = [ended, end](bool stopped) { if (!ended->exchange(true)) end(stopped); };
     std::thread([endOnce] {
         Family_Stop();
-        endOnce();
+        endOnce(true);
     }).detach();
     std::thread([endOnce, limitMs] {
         std::this_thread::sleep_for(std::chrono::milliseconds(limitMs));
-        endOnce();
+        endOnce(false);
     }).detach();
 }
 

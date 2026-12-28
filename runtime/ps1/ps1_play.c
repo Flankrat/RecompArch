@@ -9,7 +9,7 @@
 
 enum { HEADER = 0x800, RAM = 0x200000, FIRST = 0x10000 /* below it is the system's */ };
 #define WAIT 0x80001040u /* where the console stays until the drive is ready: in the system's memory, behind ps1_disc.h's */
-static uint32_t stopped, stopped_at, begins;
+static uint32_t stopped, stopped_at, begins, own_bios;
 
 static uint32_t word(const uint8_t* p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 static int on_system(MipsState* s)
@@ -54,6 +54,7 @@ const char* ps1_play_open(const uint8_t* file, uint32_t size, const Ps1Library* 
     s = ps1_join_state();
     stopped = 0;
     begins = 0;
+    own_bios = 0;
     ps1_system_start(s, text);
     memset(s->ram + clear, 0, clear_bytes);
     memcpy(s->ram + to, file + HEADER, bytes);
@@ -83,6 +84,7 @@ const char* ps1_play_open_bios(const Ps1DiscReader* disc, const char* region, co
     uint32_t i;
     if (!ps1_machine_open(pal != 0)) { ps1_machine_close(); return "there is not enough memory"; }
     ps1_machine_bios(bios);
+    own_bios = 1;
     if (!ps1_join_init(NULL)) { ps1_play_close(); return "there is not enough memory"; }
     for (i = 0; library && i < library->count; i++)
         if (!ps1_join_add(library->pieces[i])) { ps1_play_close(); return "there is not enough memory"; }
@@ -100,6 +102,7 @@ void ps1_play_where(uint32_t* pc, uint32_t* status, uint32_t* interrupts)
     *status = ps1_join_state()->cop0[12];
     *interrupts = ps1_machine_interrupts();
 }
+const Ps1UnknownCall* ps1_play_unknown_call(unsigned i) { return own_bios ? NULL : ps1_system_unknown_call(i); }
 int ps1_play_stopped(uint32_t* pc) { *pc = stopped_at; return (int)stopped; }
 void ps1_play_counts(uint64_t* compiled_cycles, uint64_t* interpreted)
 {
