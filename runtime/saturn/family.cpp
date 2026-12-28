@@ -47,6 +47,7 @@ struct SaveFile
     std::string due;        // what couldn't be written yet
     bool told = false;      // the player knows
     bool spoiled = false;   // the game itself destroyed the memory while it ran
+    bool told_spoiled = false; // the player knows that
     std::vector<uint8_t> good; // the memory as it was last loaded or saved (not the clock's)
 };
 
@@ -347,15 +348,27 @@ std::vector<uint8_t> Memories()
     return all;
 }
 
-void WriteMemories(RaGame* g)
+// A memory whose format the game has destroyed isn't written: no start could use it, and the file still holds the player's saves.
+// reset: the player isn't told here, KeepSpoiled comes next and says what becomes of the file
+void WriteMemories(RaGame* g, bool reset = false)
 {
+    for (const saturn::SaveKind kind : { saturn::SaveKind::Internal, saturn::SaveKind::Cartridge })
+    {
+        SaveFile& f = g->files[int(kind)];
+        if (saturn::MemoryFormatted(kind) || !saturn::DropChange(kind) || reset || f.told_spoiled) continue;
+        f.told_spoiled = true;
+        const std::string text = std::string("The game has damaged its saves' memory. The file with the saves from before (") + SaveName(kind)
+                                 + ") stays as it is, and what the game saves now isn't kept.";
+        Say(g, RA_LOG_WARN, text.c_str());
+        Tell(g, text);
+    }
     saturn::SaveChanges();
     g->watch.Written(saturn::SaveMark());
 }
 
 // The game ends or is reset, maybe in the middle of a save: the console runs on, unseen and silent, until that is through, for two seconds
 // at most. What isn't through then is not put over the good file but kept beside the backups, and the memory is again what the file holds.
-// run_on: false after an error, when the console can't. reset: a memory without its format is left for KeepSpoiled.
+// run_on: false after an error, when the console can't. reset: as in WriteMemories.
 void Settle(RaGame* g, bool run_on, bool reset)
 {
     g->patience.Ending();
@@ -370,16 +383,13 @@ void Settle(RaGame* g, bool run_on, bool reset)
         Say(g, RA_LOG_WARN, "the game was still changing its saves after two seconds: the last whole ones stay");
     for (const saturn::SaveKind kind : { saturn::SaveKind::Internal, saturn::SaveKind::Cartridge })
     {
+        if (end != SaveWatch::End::Unfinished) continue;
         SaveFile& f = g->files[int(kind)];
-        if (end == SaveWatch::End::Unfinished)
-        {
-            const std::vector<uint8_t> memory = saturn::SaveMemory(kind);
-            if (memory != f.good) Tell(g, SaveUnfinished_Keep(g->backups, g->saves / SaveName(kind), memory));
-            saturn::PutSaveMemory(kind, f.good);
-        }
-        else if (reset && !saturn::MemoryFormatted(kind)) saturn::DropChange(kind);
+        const std::vector<uint8_t> memory = saturn::SaveMemory(kind);
+        if (memory != f.good) Tell(g, SaveUnfinished_Keep(g->backups, g->saves / SaveName(kind), memory));
+        saturn::PutSaveMemory(kind, f.good);
     }
-    WriteMemories(g);
+    WriteMemories(g, reset);
     if (end == SaveWatch::End::Unfinished) g->watch.Begin(saturn::SaveMark());
 }
 

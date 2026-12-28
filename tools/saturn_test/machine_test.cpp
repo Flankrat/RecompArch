@@ -1006,6 +1006,32 @@ void TestFamilySaves()
             return g_pictures > then + 30;
         });
         Check(Bytes(file) == good && kept() == 3, "reset in a save without end: the same (" + std::to_string(kept()) + " kept)");
+        // ... and "the file's" is what was saved last, not what was there at the start: the program saves a byte, and then never gets to
+        // an end; after the reset it finds that byte, writes another one and rests
+        Code b;
+        b.Const(1, 0x20180001 + 0x2F00 * 2); b.LoadB(0, 1); b.Op(0x2008);  // tst r0,r0
+        const uint32_t first_time = b.BranchLater(true);
+        b.Add(1, 2); b.Set(0, 0x66); b.StoreB(1, 0);
+        const uint32_t rest = b.pc;
+        b.Bra(rest); b.Nop();
+        b.Land(first_time);
+        b.Set(0, 0x55); b.StoreB(1, 0);
+        b.Const(2, 8000000);                 // (over a second)
+        b.PoolHere();
+        const uint32_t quiet = b.pc;
+        b.Op(0x4210);                        // dt r2
+        b.BranchBack(false, quiet);
+        const uint32_t behind = b.pc - 0x06004000;
+        std::vector<uint8_t> both = b.Done().parts[0].data;
+        both.resize(behind);
+        both.insert(both.end(), endless.begin(), endless.end());
+        put(good);
+        then = -1;
+        PlayFamily(both, [&] {
+            if (then < 0 && Bytes(file)[0x2F00] == 0x55 && g_pictures > 150) { then = g_pictures; ra_family_get(RA_FAMILY_ABI)->reset(g_family_game); }
+            return then >= 0 && g_pictures > then + 60;
+        });
+        Check(Bytes(file)[0x2F00] == 0x55 && Bytes(file)[0x2F01] == 0x66 && Bytes(file)[0x3000] == 0, "reset in a save without end: what was saved before it in the same game is there");
         // stopped right after a pause: a pause doesn't run the game on, the stop does
         PlayFamily(slow_save(0x32), [&] { ra_family_get(RA_FAMILY_ABI)->pause(g_family_game, 1); return Bytes(file) == good; });
         Check(Bytes(file) != good, "paused in the middle of a save, then stopped: the save is whole");
@@ -1091,10 +1117,14 @@ void TestFamilySaves()
         a.Set(0, 0); a.Const(1, 0x20180001 + 0x7FFF * 2);
         const uint32_t stay = a.pc;
         a.StoreB(1, 0); a.Add(0, 1); a.Bra(stay); a.Nop();
+        const std::vector<uint8_t> destroyer = a.Done().parts[0].data;
         put(good);
+        PlayFamily(destroyer, [] { return g_pictures > 60; });
+        Check(Bytes(file) == good && !fs::exists(first), "format destroyed, then the game is stopped: the file stays as it was");
+        Check(Told().find("stays as it is") != std::string::npos, "format destroyed, then the game is stopped: the player is told: " + Told());
         bool reset = false;
         int then = 0;
-        PlayFamily(a.Done().parts[0].data, [&] {
+        PlayFamily(destroyer, [&] {
             if (!reset) { reset = true; then = g_pictures; ra_family_get(RA_FAMILY_ABI)->reset(g_family_game); }
             return g_pictures > then + 60;
         });
