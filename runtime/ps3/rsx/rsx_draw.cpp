@@ -33,14 +33,14 @@ enum : uint32_t
     kColour1Place = 0x18C, kColour2Place = 0x1B4, kColour3Place = 0x1B8,
     kAlphaTest = 0x304, kAlphaOrder = 0x308, kAlphaLimit = 0x30C, kBlend = 0x310, kBlendFrom = 0x314, kBlendTo = 0x318, kBlendColour = 0x31C,
     kBlendHow = 0x320, kColourMask = 0x324, kStencilBack = 0x328, kStencilFront = 0x348, kFlat = 0x368, kBlendOthers = 0x36C, kMaskOthers = 0x370,
-    kLogic = 0x374, kDepthBounds = 0x380, kDepthNear = 0x394, kDepthFar = 0x398, kPixelProgram = 0x8E4, kViewX = 0xA00, kViewY = 0xA04, kMove = 0xA20,
+    kLogic = 0x374, kDepthBounds = 0x380, kLineWidth = 0x3B8, kDepthNear = 0x394, kDepthFar = 0x398, kPixelProgram = 0x8E4, kViewX = 0xA00, kViewY = 0xA04, kMove = 0xA20,
     kStretch = 0xA30, kPushFill = 0xA68, kDepthOrder = 0xA6C, kDepthWrite = 0xA70, kDepthTest = 0xA74, kPushSlope = 0xA78, kPushSteps = 0xA7C,
     kCode = 0xB80, kTwoSides = 0x142C, kCutPlanes = 0x1478, kStipple = 0x147C, kInput3 = 0x1500, kArray = 0x1680, kInputScaled = 0xA80, kInput2Whole = 0x1900, kInput4Whole = 0x1980, kFirstIndex = 0x173C, kArrayFormat = 0x1740,
     kBeginEnd = 0x1808, kIndex16 = 0x180C, kIndex32 = 0x1810, kBatch = 0x1814, kInline = 0x1818, kIndexOffset = 0x181C, kIndexPlace = 0x1820,
     kIndexBatch = 0x1824, kFillFront = 0x1828, kFillBack = 0x182C, kCullWhich = 0x1830, kFrontIs = 0x1834, kCull = 0x183C, kTexturePitch = 0x1840,
     kInput2 = 0x1880, kInputBytes = 0x1940, kTexture = 0x1A00, kInput4 = 0x1C00, kPixelControl = 0x1D60, kDepthControl = 0x1D78, kWindow = 0x1D88,
     kRestart = 0x1DAC, kRestartIndex = 0x1DB0, kCodeAt = 0x1E9C, kCodeStart = 0x1EA0, kConstantAt = 0x1EFC, kConstants = 0x1F00, kGamma = 0x1FEC,
-    kInputs = 0x1FF0, kBooleans = 0x1FF8,
+    kInputs = 0x1FF0, kOutputs = 0x1FF4, kBooleans = 0x1FF8, kPointSize = 0x1EE0, kSprites = 0x1EE8,
 };
 constexpr uint32_t kMostCorners = 1 << 22; // of one drawing; more is no real one
 constexpr uint32_t kMostDifferent = 1 << 20; // of them that aren't the same: each takes 300 bytes of the PC's memory
@@ -50,7 +50,10 @@ float F(uint32_t method) { return std::bit_cast<float>(R(method)); }
 VertexUnit s_vertex;
 uint32_t s_code_word = 0;
 Four s_now[16]; // an input that no array feeds has this value
-uint32_t s_kind = 0; // what is being drawn; 0: nothing
+uint32_t s_kind = 0; // what is being drawn; 0: nothing. 1 points, 2 lines, 3 a loop of them, 4 a strip; from 5 on triangles
+int Shape() { return s_kind == 1 ? 1 : s_kind < 5 ? 2 : 3; } // how many corners each has
+float LineWidth() { return std::max(float(R(kLineWidth) & 0x1FF) / 8, 1.f); } // (eighths of a pixel; 0 before a program sets it)
+bool PointsHaveSizes() { return R(kOutputs) >> 5 & 1; } // the vertex program says how large each one is
 struct Corner
 {
     Four in[16];
@@ -77,7 +80,7 @@ struct TextureUnit
     Four border{};
     Level level[13];
 } s_textures[16];
-enum : uint32_t { kB8 = 1, kA1R5G5B5, kA4R4G4B4, kR5G6B5, kA8R8G8B8, kDxt1, kDxt23, kDxt45, kG8B8 = 11, kD8R8G8B8 = 30 };
+enum : uint32_t { kB8 = 1, kA1R5G5B5, kA4R4G4B4, kR5G6B5, kA8R8G8B8, kDxt1, kDxt23, kDxt45, kG8B8 = 11, kFourHalves = 26, kFourFloats, kOneFloat, kD8R8G8B8 = 30, kTwoHalves };
 
 uint32_t BytesOf(uint32_t format) // of a pixel; 0: not there yet
 {
@@ -85,10 +88,28 @@ uint32_t BytesOf(uint32_t format) // of a pixel; 0: not there yet
     {
     case kB8: return 1;
     case kA1R5G5B5: case kA4R4G4B4: case kR5G6B5: case kG8B8: return 2;
-    case kA8R8G8B8: case kD8R8G8B8: return 4;
+    case kA8R8G8B8: case kD8R8G8B8: case kOneFloat: case kTwoHalves: return 4;
+    case kFourHalves: return 8;
+    case kFourFloats: return 16;
     default: return 0;
     }
 }
+bool HasFloats(uint32_t format) { return format >= kFourHalves && format <= kTwoHalves && format != 29 && format != kD8R8G8B8; }
+float FromHalf(uint32_t h)
+{
+    const uint32_t sign = (h & 0x8000) << 16, power = h >> 10 & 31, part = h & 0x3FF;
+    if (power == 0) return std::bit_cast<float>(sign | std::bit_cast<uint32_t>(float(part) / 16777216));
+    return std::bit_cast<float>(sign | (power == 31 ? 0xFF : power + 112) << 23 | part << 13);
+}
+uint32_t ToHalf(float f) // to the nearest, and to the even one of two; too large: infinite
+{
+    const uint32_t bits = std::bit_cast<uint32_t>(f), sign = bits >> 16 & 0x8000, size = bits & 0x7FFFFFFF;
+    if (size > 0x7F800000) return sign | 0x7E00;
+    if (size >= 0x477FF000) return sign | 0x7C00;
+    if (size < 0x38800000) return sign | uint32_t(std::nearbyint(std::bit_cast<float>(size) * 16777216));
+    return sign | ((size - 0x38000000 + 0xFFF + (size >> 13 & 1)) >> 13);
+}
+} // namespace
 // Where a pixel of a "swizzled" picture lies: the bits of x and y take turns, as long as both have some
 uint32_t Swizzled(uint32_t x, uint32_t y, uint32_t width, uint32_t height)
 {
@@ -100,6 +121,8 @@ uint32_t Swizzled(uint32_t x, uint32_t y, uint32_t width, uint32_t height)
     }
     return place;
 }
+namespace
+{
 void OpenTexture(uint32_t n)
 {
     TextureUnit& t = s_textures[n];
@@ -121,7 +144,7 @@ void OpenTexture(uint32_t n)
     t.border = { float(border >> 16 & 255) / 255, float(border >> 8 & 255) / 255, float(border & 255) / 255, float(border >> 24) / 255 };
     const bool blocks = t.format >= kDxt1 && t.format <= kDxt45;
     const uint32_t bytes = BytesOf(t.format), place = (format & 3) == 2 ? 0xFEED0001 : 0xFEED0000, pitch = R(kTexturePitch + 4 * n) & 0xFFFF;
-    if (!bytes && !blocks) return Missing("this kind of texture");
+    if (!bytes && !blocks) return Missing(("textures of format " + std::to_string(t.format)).c_str());
     uint32_t width = R(base + 24) >> 16, height = R(base + 24) & 0xFFFF, offset = R(base);
     if (!width || !height || width > 4096 || height > 4096) return Missing("a texture of this size");
     if (t.swizzled && !blocks && (!std::has_single_bit(width) || !std::has_single_bit(height))) return Missing("a swizzled texture whose size is no power of two");
@@ -153,8 +176,18 @@ void OpenTexture(uint32_t n)
 Four Unpack(uint32_t format, const uint8_t* p)
 {
     const uint32_t two = uint32_t(p[0]) << 8 | p[1];
+    const auto four = [&](int k) { return std::bit_cast<float>(uint32_t(p[k]) << 24 | uint32_t(p[k + 1]) << 16 | uint32_t(p[k + 2]) << 8 | p[k + 3]); };
     switch (format)
     {
+    case kFourHalves: // (that red comes first is unsettled, as are the parts of a texture of one number that nobody writes)
+    {
+        Four v;
+        for (size_t k = 0; k < 4; k++) v[k] = FromHalf(uint32_t(p[2 * k]) << 8 | p[2 * k + 1]);
+        return v;
+    }
+    case kTwoHalves: return { FromHalf(two), FromHalf(uint32_t(p[2]) << 8 | p[3]), FromHalf(two), FromHalf(uint32_t(p[2]) << 8 | p[3]) };
+    case kFourFloats: return { four(0), four(4), four(8), four(12) };
+    case kOneFloat: return { four(0), four(0), four(0), four(0) };
     case kB8: return Four{ float(p[0]), float(p[0]), float(p[0]), float(p[0]) };
     case kG8B8: return { float(p[0]), float(p[0]), float(p[1]), float(p[1]) };
     case kA8R8G8B8: return { float(p[1]), float(p[2]), float(p[3]), float(p[0]) };
@@ -217,7 +250,8 @@ Four Pixel(const TextureUnit& t, const Level& l, int64_t x, int64_t y)
         return Block(t.format, p + uint32_t(v) / 4 * l.pitch + uint32_t(u) / 4 * (t.format == kDxt1 ? 8 : 16), uint32_t(u) & 3, uint32_t(v) & 3);
     const uint32_t bytes = BytesOf(t.format);
     Four c = Unpack(t.format, p + (t.swizzled ? Swizzled(uint32_t(u), uint32_t(v), l.width, l.height) * bytes : uint32_t(v) * l.pitch + uint32_t(u) * bytes));
-    for (float& f : c) f /= 255;
+    if (!HasFloats(t.format))
+        for (float& f : c) f /= 255;
     return c;
 }
 Four OneLevel(const TextureUnit& t, const Level& l, const Four& place, bool smooth)
@@ -305,12 +339,15 @@ struct Drawing // everything that stays the same for all triangles between "begi
     bool depth_test = false, depth_write = false, stencil = false, own_depth = false, half_result = false;
     float near_ = 0, far_ = 1;
     bool stopped = false; // too much work
+    uint32_t sprites = 0; // the pixel program's inputs that say where in a point a pixel lies; and the point there is just now
+    float sprite_left = 0, sprite_top = 0, sprite_size = 1;
 } d;
 
 uint32_t PlaceOf(uint32_t at, uint32_t pitch, uint32_t x, uint32_t y, uint32_t bytes)
 {
     return d.swizzled ? at + Swizzled(x, y, 1u << d.log_width, 1u << d.log_height) * bytes : at + y * pitch + x * bytes;
 }
+uint32_t ColourBytes() { return d.colour_format == 3 ? 2 : d.colour_format == 11 ? 8 : 4; }
 bool OpenTargets()
 {
     const uint32_t format = R(kFormat);
@@ -329,24 +366,27 @@ bool OpenTargets()
     d.swizzled = (format >> 8 & 15) == 2;
     d.log_width = format >> 16 & 255, d.log_height = format >> 24;
     if (d.swizzled && (d.log_width > 12 || d.log_height > 12 || d.area.right > 1u << d.log_width || d.area.bottom > 1u << d.log_height)) return Missing("a swizzled target of this size"), false;
-    const uint32_t bytes = d.colour_format == 3 ? 2 : 4;
+    const uint32_t bytes = ColourBytes();
     const auto open = [&](uint32_t place, uint32_t offset, uint32_t pitch, uint32_t size) {
         return Address(place, offset, d.swizzled ? uint64_t(size) << (d.log_width + d.log_height) : uint64_t(pitch) * (d.area.bottom - 1) + uint64_t(d.area.right) * size);
     };
     d.colours = 0;
-    if (d.colour_format != 3 && d.colour_format != 5 && d.colour_format != 8) Missing("drawing into this colour format");
+    if (d.colour_format != 3 && d.colour_format != 5 && d.colour_format != 8 && d.colour_format != 11) Missing(("drawing into colour format " + std::to_string(d.colour_format)).c_str());
     else
     {
         const uint32_t places[4] = { kColour0Place, kColour1Place, kColour2Place, kColour3Place }, offsets[4] = { kColour0Offset, kColour1Offset, kColour2Offset, kColour2Offset + 4 };
         const uint32_t pitches[4] = { kColour0Pitch, kColour1Pitch, kColour2Pitch, kColour2Pitch + 4 };
+        // Several targets, each with a colour of its own from the pixel program, only when bit 4 says so. Without it the
+        // first colour goes to the one that is named, by the rules for the first (tiny3D draws into the second alone)
+        const bool several = R(kTargets) >> 4 & 1;
         for (uint32_t n = 0; n < 4; n++)
         {
-            if (!(R(kTargets) >> n & 1)) continue;
+            if (!(R(kTargets) >> n & 1) || (!several && d.colours)) continue;
             Target t;
             t.pitch = R(pitches[n]);
             t.at = open(R(places[n]), R(offsets[n]), t.pitch, bytes);
-            t.index = n;
-            if (n == 0)
+            t.index = several ? n : 0;
+            if (t.index == 0)
             {
                 const uint32_t m = R(kColourMask);
                 t.mask = (m >> 16 & 1) | (m >> 8 & 1) << 1 | (m & 1) << 2 | (m >> 24 & 1) << 3;
@@ -441,12 +481,13 @@ float Limited(float v) { return v > 0 ? std::min(v, 1.f) : 0; }
 Four Colour(uint32_t v) { return { float(v >> 16 & 255) / 255, float(v >> 8 & 255) / 255, float(v & 255) / 255, float(v >> 24) / 255 }; }
 void Put(const Target& t, uint32_t x, uint32_t y, Four c)
 {
-    const bool small = d.colour_format == 3;
-    const uint32_t at = PlaceOf(t.at, t.pitch, x, y, small ? 2 : 4), old = small ? From565(lv2::Read<uint16_t>(at)) : lv2::Read<uint32_t>(at);
-    for (float& f : c) f = Limited(f);
+    const bool small = d.colour_format == 3, halves = d.colour_format == 11; // (halves: no limits, brighter than white is the point of them)
+    const uint32_t at = PlaceOf(t.at, t.pitch, x, y, ColourBytes()), old = halves ? 0 : small ? From565(lv2::Read<uint16_t>(at)) : lv2::Read<uint32_t>(at);
+    if (!halves)
+        for (float& f : c) f = Limited(f);
     if (t.blend)
     {
-        const Four to = Colour(d.colour_format == 5 ? old | 0xFF000000 : old), fixed = Colour(R(kBlendColour));
+        const Four to = halves ? Unpack(kFourHalves, lv2::g_memory + at) : Colour(d.colour_format == 5 ? old | 0xFF000000 : old), fixed = Colour(R(kBlendColour));
         Four mixed;
         for (size_t k = 0; k < 4; k++)
         {
@@ -461,7 +502,13 @@ void Put(const Target& t, uint32_t x, uint32_t y, Four c)
             default: mixed[k] = a + b; break;
             }
         }
-        for (size_t k = 0; k < 4; k++) c[k] = Limited(mixed[k]);
+        for (size_t k = 0; k < 4; k++) c[k] = halves ? mixed[k] : Limited(mixed[k]);
+    }
+    if (halves)
+    {
+        for (uint32_t k = 0; k < 4; k++)
+            if (t.mask >> k & 1) lv2::Write<uint16_t>(at + 2 * k, uint16_t(ToHalf(c[k])));
+        return;
     }
     const auto step = [&](size_t k, float most) { return uint32_t(std::floor(c[k] * most + 0.5f)); };
     if (small)
@@ -511,7 +558,7 @@ void Fill(const Seen (&c)[3], const Place (&p)[3], bool front, const Seen& flat)
     }
     const double whole = double(area * sign);
     double push = 0;
-    if (R(kPushFill) & 1)
+    if (R(kPushFill) & 1 && Shape() == 3)
     {
         double across = 0, down = 0;
         for (int k = 0; k < 3; k++) across += p[k].z * double(step_x[k]) * 256 / whole, down += p[k].z * double(step_y[k]) * 256 / whole;
@@ -562,6 +609,8 @@ void Fill(const Seen (&c)[3], const Place (&p)[3], bool front, const Seen& flat)
                     if (!(inputs >> i & 1)) continue;
                     if (i == 0) q.in[0][n] = { float(x + (n & 1)) + 0.5f, float(y + (n >> 1)) + 0.5f, z[n], float(sum) };
                     else if (i == 14) q.in[14][n].fill(front ? 1.f : -1.f);
+                    else if (d.sprites >> i & 1) // where in the point it is, from its upper left corner on
+                        q.in[i][n] = { float((float(x + (n & 1)) + 0.5f - d.sprite_left) / d.sprite_size), float((float(y + (n >> 1)) + 0.5f - d.sprite_top) / d.sprite_size), 0, 1 };
                     else
                     {
                         const uint32_t from = i <= 2 ? behind ? i + 2 : i : i == 3 ? 5 : i == 13 ? 6 : i + 3;
@@ -593,12 +642,13 @@ void Fill(const Seen (&c)[3], const Place (&p)[3], bool front, const Seen& flat)
         }
     }
 }
-void Triangle(const Seen& a, const Seen& b, const Seen& c)
+// Cuts off what lies behind the eye, too far beside the picture for our numbers, or beyond the program's own planes: for each plane, a
+// corner's distance from it says whether it stays. What is left, in corners[the result], and where it is on the screen. false: nothing
+constexpr double kFar = 16384;
+bool Cut(Seen (&corners)[2][16], int& count, int& now, Place (&places)[16])
 {
-    // Cut off what lies behind the eye, too far beside the picture for our numbers, or beyond the program's own planes:
-    // for each plane, a corner's distance from it says whether it stays
-    constexpr double kFar = 16384, kNear = 1. / (1 << 20);
-    if (d.stopped || !Work(16)) return void(d.stopped = true);
+    constexpr double kNear = 1. / (1 << 20);
+    const int least = count; // corners it has to keep: a triangle three, a line two, a point one
     const double move_x = F(kMove), move_y = F(kMove + 4), stretch_x = F(kStretch), stretch_y = F(kStretch + 4);
     const uint32_t planes = R(kCutPlanes);
     const auto distance = [&](const Seen& s, int plane) -> double {
@@ -620,12 +670,10 @@ void Triangle(const Seen& a, const Seen& b, const Seen& c)
         }
         }
     };
-    Seen corners[2][16];
-    int count = 3, now = 0;
-    corners[0][0] = a, corners[0][1] = b, corners[0][2] = c;
-    for (const Seen* s : { &a, &b, &c })
-        for (float f : s->out[0])
-            if (!std::isfinite(f)) return;
+    now = 0;
+    for (int k = 0; k < count; k++)
+        for (float f : corners[0][k].out[0])
+            if (!std::isfinite(f)) return false;
     for (int plane = 0; plane < 11; plane++)
     {
         if (plane >= 5 && !(planes >> 4 * (plane - 5) & 3)) continue;
@@ -636,8 +684,9 @@ void Triangle(const Seen& a, const Seen& b, const Seen& c)
         {
             const Seen &s = from[k], &t = from[(k + 1) % count];
             const double ds = distance(s, plane), dt = distance(t, plane);
-            if (n + 2 > int(std::size(corners[0]))) return; // (a true cut adds one corner at most: 14 in all)
+            if (n + 2 > int(std::size(corners[0]))) return false; // (a true cut adds one corner at most: 14 in all)
             if (ds >= 0) to[n++] = s;
+            if (least < 3 && k + 1 == count) continue; // (a line doesn't come back to where it began)
             if ((ds >= 0) != (dt >= 0))
             {
                 const double part = ds / (ds - dt);
@@ -647,17 +696,26 @@ void Triangle(const Seen& a, const Seen& b, const Seen& c)
             }
         }
         count = n, now ^= 1;
-        if (count < 3) return;
+        if (count < least) return false;
     }
-    Place places[16];
     for (int k = 0; k < count; k++)
     {
         const Four& o = corners[now][k].out[0];
         const double i = 1 / double(o[3]);
         const double x = std::clamp(o[0] * stretch_x * i + move_x, -kFar, kFar), y = std::clamp(o[1] * stretch_y * i + move_y, -kFar, kFar);
-        if (!std::isfinite(x) || !std::isfinite(y)) return; // the program's own numbers for where on the screen make no sense
+        if (!std::isfinite(x) || !std::isfinite(y)) return false; // the program's own numbers for where on the screen make no sense
         places[k] = { int64_t(std::floor(x * 256 + 0.5)), int64_t(std::floor(y * 256 + 0.5)), double(o[2]) * F(kStretch + 8) * i + F(kMove + 8), i };
     }
+    return true;
+}
+void Triangle(const Seen& a, const Seen& b, const Seen& c)
+{
+    if (d.stopped || !Work(16)) return void(d.stopped = true);
+    Seen corners[2][16];
+    Place places[16];
+    int count = 3, now = 0;
+    corners[0][0] = a, corners[0][1] = b, corners[0][2] = c;
+    if (!Cut(corners, count, now, places)) return;
     int64_t area = 0;
     for (int k = 0; k < count; k++)
     {
@@ -673,6 +731,42 @@ void Triangle(const Seen& a, const Seen& b, const Seen& c)
     }
     if (R(front ? kFillFront : kFillBack) != 0x1B02) Missing("triangles as lines or points (filling them)");
     for (int k = 1; k + 1 < count && !d.stopped; k++) Fill({ corners[now][0], corners[now][k], corners[now][k + 1] }, { places[0], places[k], places[k + 1] }, front, c);
+}
+
+// A line is drawn as OpenGL has it without smoothing: for a flat one each column of pixels it goes through, as many high as it is wide; for a
+// steep one the lines of the picture. That is a figure of four corners. (A point is a square around its place.)
+void Box(const Seen& a, const Seen& b, const Place (&p)[4], const Seen& flat)
+{
+    Fill({ a, b, b }, { p[0], p[1], p[2] }, true, flat);
+    if (!d.stopped) Fill({ a, b, a }, { p[0], p[2], p[3] }, true, flat);
+}
+void Line(const Seen& a, const Seen& b)
+{
+    if (d.stopped || !Work(16)) return void(d.stopped = true);
+    Seen corners[2][16];
+    Place p[16];
+    int count = 2, now = 0;
+    corners[0][0] = a, corners[0][1] = b;
+    if (!Cut(corners, count, now, p)) return;
+    const bool steep = std::llabs(p[1].y - p[0].y) > std::llabs(p[1].x - p[0].x);
+    const int64_t half = int64_t(std::lround(LineWidth() * 128)), dx = steep ? half : 0, dy = steep ? 0 : half;
+    const auto beside = [&](const Place& q, int side) { return Place{ q.x + side * dx, q.y + side * dy, q.z, q.one_over_w }; };
+    Box(corners[now][0], corners[now][1], { beside(p[0], -1), beside(p[1], -1), beside(p[1], 1), beside(p[0], 1) }, b);
+}
+void Point(const Seen& a)
+{
+    if (d.stopped || !Work(16)) return void(d.stopped = true);
+    Seen corners[2][16];
+    Place p[16];
+    int count = 1, now = 0;
+    corners[0][0] = a;
+    if (!Cut(corners, count, now, p)) return;
+    float size = PointsHaveSizes() ? a.out[6][0] : F(kPointSize);
+    size = size >= 1 ? std::min(size, 8192.f) : 1;
+    const int64_t half = int64_t(std::lround(size * 128));
+    d.sprite_left = float(double(p[0].x - half) / 256), d.sprite_top = float(double(p[0].y - half) / 256), d.sprite_size = size;
+    const auto beside = [&](int x, int y) { return Place{ p[0].x + x * half, p[0].y + y * half, p[0].z, p[0].one_over_w }; };
+    Box(a, a, { beside(-1, -1), beside(1, -1), beside(1, 1), beside(-1, 1) }, a);
 }
 
 // ---------------------------------------------------------------- corners
@@ -826,9 +920,10 @@ void Gather(CardDrawing& c, Kind kind) // all but the corners
     for (uint32_t k = 0; k < 3; k++) c.stretch[k] = F(kStretch + 4 * k), c.move[k] = F(kMove + 4 * k);
     c.near_ = std::min(d.near_, d.far_), c.far_ = std::max(d.near_, d.far_);
     c.clamp_depth = R(kDepthControl) >> 4 & 1, c.two_sides = R(kTwoSides) & 1, c.flat = R(kFlat) == 0x1D00, c.front_clockwise = R(kFrontIs) == 0x900;
-    if (R(kCull) & 1) c.cull_front = R(kCullWhich) == 0x408 || R(kCullWhich) == 0x404, c.cull_back = R(kCullWhich) == 0x408 || R(kCullWhich) == 0x405;
+    c.shape = Shape(), c.line_width = LineWidth(), c.point_size = std::max(F(kPointSize), 1.f), c.point_sizes = PointsHaveSizes(), c.sprites = d.sprites;
+    if (R(kCull) & 1 && c.shape == 3) c.cull_front = R(kCullWhich) == 0x408 || R(kCullWhich) == 0x404, c.cull_back = R(kCullWhich) == 0x408 || R(kCullWhich) == 0x405;
     c.planes = R(kCutPlanes);
-    c.push = R(kPushFill) & 1, c.push_slope = F(kPushSlope), c.push_steps = F(kPushSteps);
+    c.push = R(kPushFill) & 1 && c.shape == 3, c.push_slope = F(kPushSlope), c.push_steps = F(kPushSteps);
     c.blend_from = R(kBlendFrom), c.blend_to = R(kBlendTo), c.blend_how = R(kBlendHow), c.blend_colour = Colour(R(kBlendColour));
     c.alpha_test = R(kAlphaTest) & 1, c.alpha_order = R(kAlphaOrder) & 7, c.alpha_limit = R(kAlphaLimit) & 255;
     c.half_result = d.half_result, c.own_depth = d.own_depth;
@@ -873,6 +968,7 @@ void Draw()
     const bool given = !s_given.empty() || !s_inline.empty();
     if (s_indices.empty() && !given) return;
     if (!OpenTargets()) return;
+    g_drawn++;
     if (R(kLogic) & 1) Missing("mixing colours bit by bit");
     if (R(kDepthBounds) & 1) Missing("limits of depth");
     if (R(kStipple) & 1) Missing("triangles with a pattern of holes");
@@ -884,6 +980,8 @@ void Draw()
     if (!Address(place, offset, there) || !ReadPixelProgram(Address(place, offset, there), there, d.program)) return Missing("a pixel program that can't be read");
     d.half_result = !(R(kPixelControl) & 0x40);
     d.own_depth = (R(kPixelControl) & 0xE) == 0xE;
+    d.sprites = s_kind == 1 && R(kSprites) & 1 ? (R(kSprites) >> 8 & 0x3FF) << 4 : 0; // (coordinate 0 is input 4)
+    if (Shape() < 3 && R(0x3BC) & 1) Missing("smoothed lines (they are drawn with hard edges)");
     for (uint32_t n = 0; n < 16; n++)
         if (d.program.units >> n & 1) OpenTexture(n);
     s_vertex.start = R(kCodeStart);
@@ -927,13 +1025,19 @@ void Draw()
             const auto& i = piece;
             switch (s_kind)
             {
+            case 1: for (size_t j = 0; j < n; j++) triangle(i[j], i[j], i[j]); break; // (points and lines go the same way: as triangles whose last corners are one)
+            case 2: for (size_t j = 0; j + 1 < n; j += 2) triangle(i[j], i[j + 1], i[j + 1]); break;
+            case 3: case 4:
+                for (size_t j = 0; j + 1 < n; j++) triangle(i[j], i[j + 1], i[j + 1]);
+                if (s_kind == 3 && n > 1) triangle(i[n - 1], i[0], i[0]);
+                break;
             case 5: for (size_t j = 0; j + 2 < n; j += 3) triangle(i[j], i[j + 1], i[j + 2]); break;
             case 6: for (size_t j = 0; j + 2 < n; j++) j & 1 ? triangle(i[j + 1], i[j], i[j + 2]) : triangle(i[j], i[j + 1], i[j + 2]); break;
             case 7: for (size_t j = 1; j + 1 < n; j++) triangle(i[0], i[j], i[j + 1]); break;
             case 10: for (size_t j = 1; j + 1 < n; j++) triangle(i[j], i[j + 1], i[0]); break; // (the last one's colour counts where it is flat; a polygon's is its first: OpenGL)
             case 8: for (size_t j = 0; j + 3 < n; j += 4) triangle(i[j], i[j + 1], i[j + 3]), triangle(i[j + 1], i[j + 2], i[j + 3]); break;
             case 9: for (size_t j = 0; j + 3 < n; j += 2) triangle(i[j], i[j + 1], i[j + 3]), triangle(i[j + 2], i[j], i[j + 3]); break;
-            default: Missing("drawing lines and points"); break;
+            default: Missing("a kind of drawing there isn't"); break;
             }
         }
     };
@@ -945,6 +1049,10 @@ void Draw()
         else if (!ReadCorner(arrays, index, c)) return Missing("corners in memory that isn't open"), fine = false;
         return true;
     };
+
+    // Numbers with a point, in the target or in a texture, are not on the card yet: these drawings are done here
+    bool floats = d.colours && d.colour_format == 11;
+    for (uint32_t n = 0; n < 16; n++) floats = floats || (d.program.units >> n & 1 && s_textures[n].there && HasFloats(s_textures[n].format));
 
     static CardDrawing card, before; // (their lists keep their memory)
     bool by_card = false;
@@ -962,7 +1070,7 @@ void Draw()
             },
             [&](uint32_t a, uint32_t b, uint32_t c) { card.triangles.insert(card.triangles.end(), { a, b, c }); });
         if (fine && card.triangles.empty()) return;
-        if (fine && g_keep && Places(card))
+        if (fine && g_keep && !floats && Places(card))
         {
             Gather(card, kNamed);
             if (g_keep->draw(card)) return;
@@ -977,11 +1085,11 @@ void Draw()
             const auto take = [&](uint32_t at, uint32_t pitch, uint32_t bytes) {
                 g_keep->take(at, d.swizzled ? uint64_t(bytes) << (d.log_width + d.log_height) : uint64_t(pitch) * (d.area.bottom - 1) + uint64_t(d.area.right) * bytes);
             };
-            for (int t = 0; t < d.colours; t++) take(d.colour[t].at, d.colour[t].pitch, d.colour_format == 3 ? 2 : 4);
+            for (int t = 0; t < d.colours; t++) take(d.colour[t].at, d.colour[t].pitch, ColourBytes());
             if (d.depth_at) take(d.depth_at, d.depth_pitch, d.deep ? 4 : 2);
             g_memory_changes++;
         }
-        if (fine && g_card)
+        if (fine && g_card && !floats)
         {
             Gather(card, kWithPictures);
             for (int t = 0; t < card.colours; t++) before.colour[t].pixels = card.colour[t].pixels;
@@ -1009,7 +1117,7 @@ void Draw()
             if (read(index, c) && (!Work(16) || !RunVertexProgram(s_vertex, c.in, seen.back().out))) fine = false;
             return k->second;
         },
-        [&](uint32_t a, uint32_t b, uint32_t c) { Triangle(seen[a], seen[b], seen[c]); });
+        [&](uint32_t a, uint32_t b, uint32_t c) { Shape() == 1 ? Point(seen[a]) : Shape() == 2 ? Line(seen[a], seen[b]) : Triangle(seen[a], seen[b], seen[c]); });
     if (by_card && !d.stopped)
     {
         static CardDrawing processor;
@@ -1043,7 +1151,7 @@ void Input(uint32_t n, const Four& v)
 
 bool (*g_card)(CardDrawing&) = nullptr;
 const CardKeep* g_keep = nullptr;
-uint64_t g_memory_changes = 0;
+uint64_t g_memory_changes = 0, g_drawn = 0;
 void (*g_card_check)(const CardDrawing&, const CardDrawing&) = nullptr;
 
 bool Work(uint64_t amount)

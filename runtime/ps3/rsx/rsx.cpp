@@ -22,6 +22,7 @@ constexpr uint32_t kMainMemory = 0xFEED0001; // what "location" registers hold f
 
 uint16_t s_main[512]; // for each MiB of offsets which MiB of addresses, 0xFFFF: none
 uint32_t s_registers[8][0x2000 / 4]; // of the eight units ("subchannels") commands can go to
+uint64_t s_drawn_before = 0; // when the count of seen pixels was set back
 uint32_t s_return = 0; // where a called list of commands goes back to; 0: not in one
 
 // the 3D unit
@@ -31,8 +32,8 @@ enum : uint32_t
     kColour0Place = 0x194, kDepthPlace = 0x198, kColour1Place = 0x18C, kColour2Place = 0x1B4, kColour3Place = 0x1B8,
     kWidth = 0x200, kHeight = 0x204, kFormat = 0x208, kColour0Pitch = 0x20C, kColour0Offset = 0x210, kDepthOffset = 0x214, kColour1Offset = 0x218,
     kColour1Pitch = 0x21C, kTargets = 0x220, kDepthPitch = 0x22C, kColour2Pitch = 0x280, kColour2Offset = 0x288,
-    kColourMask = 0x324, kScissorX = 0x8C0, kScissorY = 0x8C4,
-    kReport = 0x1800, kBackOffset = 0x1D6C, kBackWrite = 0x1D70, kTextureWrite = 0x1D74, kClearDepth = 0x1D8C, kClearColour = 0x1D90, kClear = 0x1D94,
+    kBeginEnd = 0x1808, kColourMask = 0x324, kScissorX = 0x8C0, kScissorY = 0x8C4,
+    kCountAnew = 0x17C8, kCount = 0x17CC, kReport = 0x1800, kBackOffset = 0x1D6C, kBackWrite = 0x1D70, kTextureWrite = 0x1D74, kClearDepth = 0x1D8C, kClearColour = 0x1D90, kClear = 0x1D94,
 };
 } // namespace
 uint32_t Reg(uint32_t unit, uint32_t method) { return s_registers[unit][method / 4]; }
@@ -130,10 +131,14 @@ void Clear(uint32_t what)
 {
     const uint32_t format = Reg(0, kFormat), colour = format & 31, depth = format >> 5 & 7;
     if (format >> 12 & 15) Missing("smoothed edges (clearing only the first sample)");
-    if ((format >> 8 & 15) != 1) return Missing("clearing a swizzled target");
+    const bool swizzled = (format >> 8 & 15) == 2;
+    const uint32_t wide = 1u << std::min(format >> 16 & 255, 31u), high = 1u << std::min(format >> 24, 31u);
     const Area a = Drawable();
+    if (swizzled && (wide > 4096 || high > 4096 || a.right > wide || a.bottom > high)) return Missing("clearing a swizzled target of this size");
+    const auto length = [&](uint32_t pitch, uint32_t size) { return swizzled ? uint64_t(wide) * high * size : uint64_t(pitch) * (a.bottom - 1) + uint64_t(a.right) * size; };
+    const auto place = [&](uint32_t base, uint32_t pitch, uint32_t x, uint32_t y, uint32_t size) { return swizzled ? base + Swizzled(x, y, wide, high) * size : base + y * pitch + x * size; };
     if (a.left == a.right || a.top == a.bottom || TooMuch(a.right - a.left, a.bottom - a.top)) return;
-    if (g_keep && ClearByCard(what, a)) return;
+    if (g_keep && !swizzled && ClearByCard(what, a)) return;
 
     if (what & 0xF0)
     {
@@ -156,13 +161,13 @@ void Clear(uint32_t what)
             for (int t = 0; t < 4; t++)
             {
                 if (!(targets >> t & 1)) continue;
-                const uint32_t pitch = Reg(0, target[t].pitch), base = Address(Reg(0, target[t].place), Reg(0, target[t].offset), uint64_t(pitch) * (a.bottom - 1) + uint64_t(a.right) * size);
+                const uint32_t pitch = Reg(0, target[t].pitch), base = Address(Reg(0, target[t].place), Reg(0, target[t].offset), length(pitch, size));
                 if (!base) continue;
-                if (g_keep) g_keep->take(base, uint64_t(pitch) * (a.bottom - 1) + uint64_t(a.right) * size), g_memory_changes++;
+                if (g_keep) g_keep->take(base, length(pitch, size)), g_memory_changes++;
                 for (uint32_t y = a.top; y < a.bottom; y++)
                     for (uint32_t x = a.left; x < a.right; x++)
                     {
-                        const uint32_t at = base + y * pitch + x * size;
+                        const uint32_t at = place(base, pitch, x, y, size);
                         if (size == 4) Write<uint32_t>(at, (Read<uint32_t>(at) & ~mask) | (value & mask));
                         else Write<uint16_t>(at, uint16_t((Read<uint16_t>(at) & ~To565(mask)) | (To565(value) & To565(mask))));
                     }
@@ -172,13 +177,13 @@ void Clear(uint32_t what)
     {
         const uint32_t size = depth == 1 ? 2 : 4, value = Reg(0, kClearDepth), pitch = Reg(0, kDepthPitch);
         const uint32_t mask = (what & 1 ? 0xFFFFFF00 : 0) | (what & 2 ? 0xFF : 0);
-        const uint32_t base = Address(Reg(0, kDepthPlace), Reg(0, kDepthOffset), uint64_t(pitch) * (a.bottom - 1) + uint64_t(a.right) * size);
-        if (base && g_keep) g_keep->take(base, uint64_t(pitch) * (a.bottom - 1) + uint64_t(a.right) * size), g_memory_changes++;
+        const uint32_t base = Address(Reg(0, kDepthPlace), Reg(0, kDepthOffset), length(pitch, size));
+        if (base && g_keep) g_keep->take(base, length(pitch, size)), g_memory_changes++;
         if (base && (depth == 1 || depth == 2))
             for (uint32_t y = a.top; y < a.bottom; y++)
                 for (uint32_t x = a.left; x < a.right; x++)
                 {
-                    const uint32_t at = base + y * pitch + x * size;
+                    const uint32_t at = place(base, pitch, x, y, size);
                     if (size == 4) Write<uint32_t>(at, (Read<uint32_t>(at) & ~mask) | (value & mask));
                     else if (what & 1) Write<uint16_t>(at, uint16_t(value));
                 }
@@ -314,8 +319,20 @@ bool Method(uint32_t unit, uint32_t method, uint32_t value)
             Mark();
             const uint32_t at = kReports + (value & 0x7FF0);
             Write<uint64_t>(at, g_clock());
-            Write<uint32_t>(at + 8, 0);
+            // Type 1: how many pixels were nearer than what was there before. They aren't counted yet: whatever was drawn counts as
+            // seen, all over the target. A game that asks whether a thing is hidden draws it then, and nothing vanishes
+            const Area a = Drawable();
+            const uint32_t seen = value >> 24 == 1 && g_drawn != s_drawn_before ? (a.right - a.left) * (a.bottom - a.top) : 0;
+            Write<uint32_t>(at + 8, seen);
             Write<uint32_t>(at + 12, 0);
+            break;
+        }
+        case kCountAnew: s_drawn_before = g_drawn; break;
+        case kBeginEnd: // (drawings while the count is off don't count)
+        {
+            const uint64_t before = g_drawn;
+            Draw_Method(method, value);
+            if (!(Reg(0, kCount) & 1)) s_drawn_before += g_drawn - before;
             break;
         }
         case kClear: Clear(value); break;
@@ -377,6 +394,8 @@ void Reset()
     s_registers[0][0xA6C / 4] = 0x201, s_registers[0][0x308 / 4] = 0x207;
     s_registers[0][0x314 / 4] = 0x10001, s_registers[0][0x320 / 4] = 0x80068006;
     s_registers[0][0x1D60 / 4] = 0x40;
+    s_registers[0][kCount / 4] = 1;
+    s_drawn_before = g_drawn;
     s_return = 0;
     // Memory the program gives back may hold a picture that is still on the card: it comes back while it can, and is forgotten
     lv2::g_memory_given = [](uint32_t address, uint32_t size) {

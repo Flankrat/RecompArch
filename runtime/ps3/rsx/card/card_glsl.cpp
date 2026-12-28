@@ -214,14 +214,15 @@ struct VertexWriter
 };
 } // namespace
 
-bool VertexText(const VertexUnit& unit, uint32_t planes, bool cut_depth, std::string& to)
+bool VertexText(const VertexUnit& unit, uint32_t planes, bool cut_depth, Points points, std::string& to)
 {
-    to = "#version 450\nlayout(std140, set = 0, binding = 0) uniform Block { vec4 c[512]; vec4 stretch, move; float near, far; uint booleans; };\n";
+    to = "#version 450\nlayout(std140, set = 0, binding = 0) uniform Block { vec4 c[512]; vec4 stretch, move; float near, far; uint booleans; float point_size; };\n";
     for (int k = 0; k < 16; k++) Add(to, "layout(location = %d) in vec4 v%d;\n", k, k);
     for (int k = 1; k < 16; k++) Add(to, "layout(location = %d) out vec4 p%d;\n", k - 1, k);
     int cuts = cut_depth ? 2 : 0;
     for (int n = 0; n < 6; n++) cuts += (planes >> 4 * n & 3) != 0;
     to += "out gl_PerVertex { precise vec4 gl_Position;";
+    if (points != Points::None) to += " float gl_PointSize;";
     if (cuts) Add(to, " float gl_ClipDistance[%d];", cuts);
     to += " };\n";
     to += kBoth;
@@ -321,6 +322,7 @@ bool bad = false;
         if (const uint32_t how = planes >> 4 * n & 3) Add(to, "gl_ClipDistance[%d] = %so%d.%c;\n", cut++, how == 2 ? "" : "-", n < 3 ? 5 : 6, kPart[1 + n % 3]);
     to += "precise vec4 place = vec4(o0.xyz * stretch.xyz + o0.w * move.xyz, o0.w);\n";
     if (cut_depth) Add(to, "gl_ClipDistance[%d] = o0.z * stretch.w + o0.w * (move.w - near);\ngl_ClipDistance[%d] = o0.w * (far - move.w) - o0.z * stretch.w;\n", cut, cut + 1);
+    if (points != Points::None) Add(to, "gl_PointSize = %s;\n", points == Points::OneSize ? "point_size" : "o6.x >= 1.0 ? min(o6.x, 8192.0) : 1.0");
     to += "gl_Position = bad ? vec4(kNan) : place;\n}\n"; // (a triangle with such a corner isn't drawn)
     return true;
 }
@@ -653,6 +655,7 @@ bool killed = false;
         Add(to, "vec4 in%u;\n", i);
         if (i == 0) inputs += "in0 = gl_FragCoord;\n";
         else if (i == 14) inputs += "in14 = vec4(gl_FrontFacing ? 1.0 : -1.0);\n";
+        else if (c.sprites >> i & 1) Add(inputs, "in%u = vec4(gl_PointCoord, 0.0, 1.0);\n", i);
         else if (i <= 2) Add(inputs, c.two_sides ? "in%u = Held(gl_FrontFacing ? p%u : p%u);\n" : "in%u = Held(p%u);\n", i, i, i + 2);
         else Add(inputs, "in%u = p%u;\n", i, from(i));
     }
