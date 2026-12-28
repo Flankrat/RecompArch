@@ -63,6 +63,8 @@
 #include "n3ds/n3ds_settings.h"
 #include "n3ds/system/compiled_cpu.h"
 #include "n3ds/system/console_end.h"
+#include "n3ds/system/family_rules.h"
+#include "n3ds/system/missing_services.h"
 #include "n3ds/system/system_archives.h"
 #include "n3ds/system/unfinished_folder.h"
 
@@ -71,8 +73,7 @@ using Clock = std::chrono::steady_clock;
 
 namespace
 {
-constexpr uint32_t kTopWidth = 400, kBottomWidth = 320, kScreenHeight = 240;
-constexpr uint32_t kWidth = kTopWidth, kHeight = 2 * kScreenHeight, kBottomLeft = (kTopWidth - kBottomWidth) / 2;
+using n3ds::kBottomLeft, n3ds::kBottomWidth, n3ds::kHeight, n3ds::kScreenHeight, n3ds::kTopWidth, n3ds::kWidth;
 constexpr uint32_t kSoundRate = 32728;      // what the console's sound processor puts out
 }   // namespace
 
@@ -112,14 +113,6 @@ struct Controls
     float touchX = 0, touchY = 0;           // 0..1 on the bottom screen
 };
 
-// Where a pointer on the whole picture (-1..1, y up) is on the bottom screen; false: not on it
-bool OnBottomScreen(float x, float y, float& across, float& down)
-{
-    across = ((x + 1) / 2 * kWidth - kBottomLeft) / kBottomWidth;
-    down = ((1 - y) / 2 * kHeight - kScreenHeight) / kScreenHeight;
-    return across >= 0 && across < 1 && down >= 0 && down < 1;
-}
-
 const Controls& Now()
 {
     static Controls now;
@@ -138,7 +131,7 @@ const Controls& Now()
     if (host->pointer(host, 0, &pointer) == RA_OK)
     {
         float x, y;
-        const bool on = pointer.valid && OnBottomScreen(pointer.x, pointer.y, x, y);
+        const bool on = pointer.valid && n3ds::OnBottomScreen(pointer.x, pointer.y, x, y);
         // (a finger that slides off the screen stays at its edge until it is lifted)
         if ((pointer.buttons & 1) && (on || (pressedBefore && pointer.valid)))
         {
@@ -368,29 +361,8 @@ private:
 };
 
 // ------------------------------------------------------------------ the game's library
-std::string ProgramHash(const n3ds::Program& program)
-{
-    n3ds::Sha256 hash;
-    for (const n3ds::Segment* s : { &program.text, &program.readOnly, &program.data }) hash.Add(s->bytes.data(), s->bytes.size());
-    std::string text;
-    for (const uint8_t b : hash.Finish()) text += std::format("{:02x}", b);
-    return text;
-}
-
 const N3dsHost kHost = { n3ds::code::LoadSlow, n3ds::code::StoreSlow, n3ds::code::SystemCall, n3ds::code::VfpVector,
                          [](ArmCtx* c, uint32_t instruction, uint32_t address) { n3ds::code::Undefined(c, instruction, address); } };
-
-// Whether compiled code reads our lists the way we write them (n3ds_library.h N3dsLayout)
-bool ReadsOurLists(const N3dsLibrary& library)
-{
-    if (!N3ds_SameLayout(library.layout, N3ds_LayoutHere())) return false;
-    static const ArmEntry entries[] = { { 0x100000, 0, [](ArmCtx*, uint32_t) {} }, { 0x100011, 0x20, [](ArmCtx*, uint32_t) {} } };
-    static const ArmModule module = { "look-up test", entries, 2, 0x20, -1 };
-    ArmCode code;
-    code.Add(module);
-    const ArmCode::Slot* found = library.layout.find(&code, 0x100011);
-    return found && found == code.Find(0x100011) && found->at == 0x20 && !library.layout.find(&code, 0x100012);
-}
 
 // "" when the program's code is in game.code, else why not
 std::string UseLibrary(const char* path, const n3ds::Program& program, ArmCode& code)
@@ -405,8 +377,7 @@ std::string UseLibrary(const char* path, const n3ds::Program& program, ArmCode& 
 #endif
     if (!get) return std::format("its library ({}) can't be opened", path);
     const N3dsLibrary* library = get(kN3dsLibraryAbi, &kHost);
-    if (!library || library->abi != kN3dsLibraryAbi || !ReadsOurLists(*library)) return "its library was built for another version of RecompArch: build the game again";
-    if (ProgramHash(program) != library->source) return "its library was built from another program: build the game again";
+    if (const std::string why = n3ds::WhyNot(library, program); !why.empty()) return why;
     n3ds::Arm11_Prepare(code);
     code.Add(*library->program);
     return "";
@@ -539,7 +510,35 @@ std::string Setting(const char* key, const char* variable, const char* otherwise
     return value && *value ? value : otherwise;
 }
 
-// Whether a graphics card (the first one: the one Azahar takes) can draw for Azahar
+#ifdef ENABLE_VULKAN
+// Azahar's drawing asks a window what kind it is, and it wants none
+class NoWindow final : public Frontend::EmuWindow
+{
+    void PollEvents() override {}
+    void MakeCurrent() override {}
+    void DoneCurrent() override {}
+};
+
+// Whether Azahar can really start on this card. Its renderer goes on without a device when it can't make one, and ends the
+// program at the first use, so it is made once here, the same way, and given back
+bool CardStarts(uint32_t index, const std::string& name)
+{
+    try
+    {
+        NoWindow window;
+        const Vulkan::Instance test(window, index);
+        if (test.GetDevice()) return true;
+        Say(RA_LOG_WARN, std::format("{}: it lacks something that the 3DS's graphics need", name));
+    }
+    catch (const std::exception& e)
+    {
+        Say(RA_LOG_WARN, std::format("{}: {}", name, e.what()));
+    }
+    return false;
+}
+#endif
+
+// Whether a graphics card can draw for Azahar, and which one: the hub's own, if it can, else the first that can
 bool CardDraws()
 {
 #ifdef ENABLE_VULKAN
@@ -548,10 +547,26 @@ bool CardDraws()
     {
         const Vulkan::Instance vulkan(false, false);
         const auto cards = vulkan.GetPhysicalDevices();
-        if (cards.empty()) return false;
-        const auto card = cards[0].getProperties();
-        Say(RA_LOG_INFO, std::format("graphics card: {} (Vulkan {}.{})", card.deviceName.data(), VK_VERSION_MAJOR(card.apiVersion), VK_VERSION_MINOR(card.apiVersion)));
-        return card.apiVersion >= VK_API_VERSION_1_1;
+        std::vector<std::string> luids;
+        for (const auto& card : cards)
+        {
+            const bool asks = card.getProperties().apiVersion >= VK_API_VERSION_1_1;
+            const auto id = asks ? card.getProperties2<vk::PhysicalDeviceProperties2, vk::PhysicalDeviceIDProperties>().get<vk::PhysicalDeviceIDProperties>()
+                                 : vk::PhysicalDeviceIDProperties{};
+            uint8_t luid[8];
+            std::memcpy(luid, id.deviceLUID.data(), sizeof luid);
+            luids.push_back(id.deviceLUIDValid ? n3ds::LuidText(luid) : "");
+        }
+        for (const uint32_t i : n3ds::CardOrder(luids, s_game->host->setting(s_game->host, "adapter_luid")))
+        {
+            const auto card = cards[i].getProperties();
+            const std::string name = std::format("{} (Vulkan {}.{})", card.deviceName.data(), VK_VERSION_MAJOR(card.apiVersion), VK_VERSION_MINOR(card.apiVersion));
+            if (!CardStarts(i, name)) continue;
+            Settings::values.physical_device = i;
+            Say(RA_LOG_INFO, std::format("graphics card: {}", name));
+            return true;
+        }
+        Say(RA_LOG_WARN, "no graphics card here can draw the 3DS's graphics");
     }
     catch (const std::exception& e)
     {
@@ -632,6 +647,13 @@ void RunConsole()
     system.RegisterSoftwareKeyboard(std::make_shared<Keyboard>());
     RecompArch::SetMissingPartHandler(PartIsMissing);
     system.RegisterVideoDumper(std::make_shared<Sound>());
+    // (called with false when the console's own services are there and the program isn't yet, at every start of the console)
+    system.RegisterOnInitCallback([&system](bool before) {
+        if (before) return;
+        n3ds::AddMissingServices(system, [] {
+            Tell("The program asked for the video decoder", "RecompArch doesn't have the New 3DS's video decoder. Films that need it aren't shown.");
+        });
+    });
     Window window(scale);
     auto status = system.Load(window, game.file);
     if (status != Core::System::ResultStatus::Success)
@@ -651,14 +673,8 @@ void RunConsole()
     };
     // (told to stop in the middle of a save: the program finishes it first, for two seconds at most. What
     // counts as finished goes by the console's time: a pause between two halves of a save doesn't make it whole)
-    Clock::time_point told{};
-    const auto stop = [&]
-    {
-        if (!game.stopping) return false;
-        if (game.atOnce) return true;
-        if (told == Clock::time_point{}) told = Clock::now();
-        return RecompArch::MayStop(Clock::now() - told);
-    };
+    n3ds::StopRule rule;
+    const auto stop = [&] { return rule.Now(game.stopping, game.atOnce, Clock::now(), RecompArch::MayStop); };
     while (status == Core::System::ResultStatus::Success && !stop() && !ended())
     {
         status = system.RunLoop();
