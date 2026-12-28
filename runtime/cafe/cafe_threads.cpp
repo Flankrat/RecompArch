@@ -55,6 +55,13 @@ constexpr sint32 kNothingDone = 300, kMostYieldCost = 8000;
 // between: a thread that wakes another one and then does the same short piece of work, round after round, comes by with the
 // same values too, and time taken from it there would let the other one see that work undone.
 constexpr size_t kPlacesKept = 16;
+// While it waits it gets little time at once, so that it comes by here again soon: a loop that asks for a mutex and gives it back
+// each round takes the PC far longer than the guest.
+constexpr sint32 kWaitingTurn = 400;
+// And the same for one that sleeps for 3 or 8 microseconds, looks, and sleeps again: Tank! Tank! Tank! has several of them, which
+// made 475,000 alarms a second. Each such sleep lasts at least twice as long as the one before, up to 50 microseconds; one that
+// is longer anyway stays as it is, and once the thread has done something it sleeps as long as it asks for again.
+constexpr uint64 kLittleDone = 1000, kLongestShortSleep = 62500;
 constexpr sint32 kFirstSpinCost = 500;
 constexpr int kSpins = 200;           // side by side: looks at the others' clocks before it sleeps
 constexpr auto kMostLag = std::chrono::milliseconds(50);
@@ -72,6 +79,7 @@ struct GuestThread
     sint32 spinCost = 0;              // what a stop point costs it while it only waits
     uint64 worksSince = 0;            // the core's time when it last went on after giving up its turn
     sint32 yieldCost = kYieldCost;    // what giving up its turn costs it now
+    uint64 shortestSleep = 0;         // in cycles, while it only sleeps and looks
     uint64 readyAt = 0;               // since when it can run, and the core that made it so (-1: an event)
     int readyBy = -1;
     uint32 interrupts = 1;            // 0 after OSDisableInterrupts: no other thread gets this core
@@ -144,6 +152,9 @@ thread_local uint64 t_event = Never;      // the time of the event being handled
 [[gnu::noinline]] void SetLocked(int depth) { t_locked = depth; }
 [[gnu::noinline]] uint64 EventTime() { return t_event; }
 [[gnu::noinline]] void SetEventTime(uint64 at) { t_event = at; }
+
+// It was at a stop point again as it had been before (CostOfWaiting)
+bool OnlyWaits(const GuestThread& thread) { return thread.spinCost >= kFirstSpinCost; }
 
 GuestThread* Current()
 {
@@ -468,6 +479,7 @@ void Dispatch(Core* own)
         if (thread.quantum <= 0) thread.quantum = Quantum(*core);
         uint64 cycles = own ? kPublish : s_pace.Length(core->index);
         cycles = std::min(cycles, (uint64)thread.quantum);
+        if (OnlyWaits(thread)) cycles = std::min(cycles, (uint64)kWaitingTurn);
         const uint64 now = s_pace.Clock(core->index), better = LookThrough(core->index, now, thread.thread).better;
         core->attention = better != Never;
         if (better != Never && better > now) cycles = std::min(cycles, better - now);
@@ -503,7 +515,7 @@ bool GoOn(Core& core)
         __asm__ volatile("yield");
 #endif
     }
-    Give(core, (sint32)std::min<sint64>(kPublish, thread.quantum));
+    Give(core, (sint32)std::min<sint64>(OnlyWaits(thread) ? kWaitingTurn : kPublish, thread.quantum));
     return true;
 }
 // Back to the dispatcher; returns when the calling guest thread's turn comes again, maybe on another
@@ -615,16 +627,26 @@ uint64 TicksToCycles(uint64 osTime)
     const uint64 ticks = osTime - g_ticksSince2000;
     return ticks > (Never - 1) / kCyclesPerTick ? Never - 1 : ticks * kCyclesPerTick;
 }
-bool CoresAtTheSameTime(const std::string& setting, uint64 title, unsigned hostThreads)
+bool CoresAtTheSameTime(const std::string& setting, unsigned hostThreads)
 {
-    // Measured, not explained: on a PC with 20 cores, 13 to 14 pictures a second side by side, 16 to 28 one after the other
-    constexpr uint64 kSlowerSideBySide[] = { 0x0005000010133800 };       // Tank! Tank! Tank! (America, from the shop)
-    if (setting != "auto") return setting == "side";
-    return hostThreads >= 8 && std::find(std::begin(kSlowerSideBySide), std::end(kSlowerSideBySide), title) == std::end(kSlowerSideBySide);
+    return setting == "auto" ? hostThreads >= 8 : setting == "side";
 }
 void CountAsked()
 {
     if (GuestThread* thread = Current()) thread->asked++;
+}
+void AskedNothing()
+{
+    if (GuestThread* thread = Current()) thread->asked--;
+}
+uint64 SleepLength(uint64 ticks)
+{
+    Core* core = ThisCore();
+    if (!core || !core->current) return ticks;
+    GuestThread& thread = *core->current;
+    if (Cycles() - thread.worksSince >= kLittleDone) thread.shortestSleep = 0;
+    else thread.shortestSleep = std::clamp<uint64>(2 * thread.shortestSleep, kFirstSpinCost, kLongestShortSleep);
+    return std::max(ticks, thread.shortestSleep / kCyclesPerTick);
 }
 void ChargeCall(PPCContext& cpu) { espresso(cpu).cycles_left -= kCallCost; }
 

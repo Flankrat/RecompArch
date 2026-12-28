@@ -159,6 +159,10 @@ static void FoundGames()
     // another console's key: its own name
     const std::vector<FoundGame> v = FoundGames_List({ a }, { { a / "swift.bin", "", "Vita" } }, {}, {}, {}, {});
     CHECK(v.size() == 1 && v[0].console == "Vita" && FoundGame_StateText(v[0]) == "Needs your Vita key file" && v[0].why.find("Vita key file") != std::string::npos);
+    // under a failed build: its log; without the key nothing was built, so where to add the key and no log that isn't there
+    CHECK(FoundGame_BuildFailedHint(false, "x/y-build.log") == "Its log: x/y-build.log");
+    CHECK(FoundGame_BuildFailedHint(true, "x/y-build.log").find("Key files...") != std::string::npos &&
+          FoundGame_BuildFailedHint(true, "x/y-build.log").find("y-build.log") == std::string::npos);
     CHECK(!*FoundGame_Why(S::Ready) && *FoundGame_Why(S::Copy) && *FoundGame_Why(S::Locked) && *FoundGame_Why(S::Unknown));
     // a console that can't be played yet: named, with its own reason, once, before what isn't recognized; not from another folder
     const std::vector<FoundGame> n = FoundGames_List({ a }, {}, { a / "linux.iso", a / "own.3ds" }, {}, {}, {},

@@ -105,13 +105,28 @@ class FamilyTest(unittest.TestCase):
         os.mkdir(self.folder)
 
     def play(self, script, game=None, library=None, code=0, **more):
-        """-> what was said, line by line"""
+        """-> what was said, line by line. A full PC can hold a stop up for the five seconds that the hub waits (seen: 5.2 s with 28 busy threads):
+        then it is played again, a few times. A program that really doesn't stop doesn't do so in any of them"""
         path = os.path.join(self.folder, 'script.txt')
         with open(path, 'w', encoding='utf-8') as f:
             f.write(script)
-        r = subprocess.run([self.play_exe, self.family, game or self.game, library or self.library, self.folder, path], capture_output=True, text=True, errors='replace', timeout=300, **more)
+        for _ in range(4):
+            r = subprocess.run([self.play_exe, self.family, game or self.game, library or self.library, self.folder, path], capture_output=True, text=True, errors='replace', timeout=300, **more)
+            if r.returncode != 4 or 'stop() took too long' not in r.stdout:
+                break
         self.assertEqual(r.returncode, code, r.stdout[-3000:] + r.stderr[-1000:])
         return r.stdout.splitlines()
+
+    def quickest(self, limit, play):
+        """What play() -> lines says when its stop took less than `limit` ms. A busy PC makes a stop longer, never shorter: so one of a few has to be
+        in time, and one that waits too long by itself never is"""
+        times = []
+        for _ in range(6):
+            lines = play()
+            times.append(int(next(re.search(r'\d+', line)[0] for line in lines if line.startswith('stopped in'))))
+            if times[-1] < limit:
+                return lines
+        self.fail(f'each stop took longer than {limit} ms: {times}')
 
     def place(self, name):
         return os.path.join(self.folder, 'saves', 'vita', 'ux0', 'data', name)
@@ -251,8 +266,11 @@ class FamilyTest(unittest.TestCase):
 
     def test_a_file_that_stays_open(self):
         """A log that is written at each picture and never closed: all of it is there after a stop, nearly all when the process is ended"""
-        lines = self.play(f'pad 5 {LEFT:x}\nstop 200\n')
-        self.assertLess(int(next(re.search(r'\d+', line)[0] for line in lines if line.startswith('stopped in'))), 1000)
+        def play():
+            if os.path.exists(self.place('log.bin')):
+                os.remove(self.place('log.bin'))
+            return self.play(f'pad 5 {LEFT:x}\nstop 200\n')
+        self.quickest(1000, play)
         data = self.saved('log.bin')
         there = struct.unpack(f'<{len(data) // 4}I', data)
         self.assertEqual(there, tuple(range(1, len(there) + 1)))
@@ -285,13 +303,16 @@ class FamilyTest(unittest.TestCase):
         """Stopped while the program sleeps in the middle of a save, picture by picture: changed in place, removed and not written anew, and one that
         follows a long rest in a file that stays open. What was whole stays"""
         os.makedirs(os.path.dirname(self.place('x')))
-        for button, name, stop, wanted in ((UP, 'rests.bin', 60, 7), (UP, 'rests.bin', 200, 7), (DOWN, 'gone.bin', 40, 7), (RIGHT, 'later.bin', 480, 1), (RIGHT, 'later.bin', 600, 1)):
-            with open(self.place(name), 'wb') as f:
-                f.write(struct.pack('<I', 7) * 2048)
-            lines = self.play(f'pad 5 {B | button:x}\nstop {stop}\n')
-            self.assertIn('begun', lines)
-            self.assertLess(int(next(re.search(r'\d+', line)[0] for line in lines if line.startswith('stopped in'))), 2500)
-            self.assertEqual(self.saved(name), struct.pack('<I', wanted) * 2048, (name, stop))
+        # (stopped so many pictures after the program has said that it waits)
+        for button, name, stop, wanted in ((UP, 'rests.bin', 50, 7), (UP, 'rests.bin', 190, 7), (DOWN, 'gone.bin', 30, 7), (RIGHT, 'later.bin', 50, 1), (RIGHT, 'later.bin', 170, 1)):
+            def play():
+                with open(self.place(name), 'wb') as f:
+                    f.write(struct.pack('<I', 7) * 2048)
+                lines = self.play(f'pad 5 {B | button:x}\nsaid begun\nstop {stop}\n')
+                self.assertIn('begun', lines)
+                self.assertEqual(self.saved(name), struct.pack('<I', wanted) * 2048, (name, stop))
+                return lines
+            self.quickest(2500, play)
 
     def test_saved_often_into_an_open_file(self):
         """All of it every two seconds, never closed: after a stop and after a kill one of the last saves is there, whole"""
