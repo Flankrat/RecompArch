@@ -29,6 +29,7 @@
 
 namespace ps2
 {
+inline constexpr const char* NO_FILMS = "the film decoder"; // (in Side::missing)
 class System
 {
 public:

@@ -1343,6 +1343,7 @@ void TestLibraryStart()
     add({0x40000000 | T0 << 16 | 12 << 11, Sw(T0, 20, S0)});
     add({Li(V1, 24), Li(A0, 100), Lui(A1, 0x10), Ori(A1, A1, 0x440), Li(A2, 0x77), 0x40000000 | T0 << 16 | 9 << 11, Sw(T0, 24, S0), SYSCALL, Sw(V0, 28, S0)}); // SetAlarm
     add({Li(V1, 115), Addiu(A0, S0, 32), Addiu(A1, S0, 36), SYSCALL});                                     // SetVSyncFlag
+    add({Lui(T0, 0x1000), Ori(T0, T0, 0x2000), Sw(0, 0, T0), Lui(T1, 0x4000), Sw(T1, 0, T0), Sw(T1, 0, T0)}); // the film decoder: forget all, then 32 bits, twice
     add({Lw(T0, 32, S0), Lw(T1, 40, S0), 0x10000000 | T0 << 21 | 0xFFFD, 0, 0x10000000 | T1 << 21 | 0xFFFB, 0, Li(V1, 4), SYSCALL}); // until both have come
     code.resize((ONE - START) / 4);
     add({Li(V0, 0), JR_RA, 0}), code.resize((TWO - START) / 4);
@@ -1366,6 +1367,7 @@ void TestLibraryStart()
     const uint32_t after = n[10] - n[6];
     Check(n[7] && n[11] == n[7] && n[12] == 100 && n[13] == 0x77 && after > 1870000 && after < 1980000, "a library's start: an alarm after 100 lines: " + std::to_string(after) + ": " + got);
     Check(n[8] == 1 && (n[9] & 8), "a library's start: a note at the picture's pause: " + got);
+    Check(std::count(m.io.missing.begin(), m.io.missing.end(), ps2::NO_FILMS) == 1, "a film that can't be shown is written down once");
 }
 // Code that isn't in the program's file (runtime/ps2/found_code.h): the program writes a function into memory, says so and calls it, then writes another
 // one to the same place.

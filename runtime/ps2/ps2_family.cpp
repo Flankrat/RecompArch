@@ -244,7 +244,11 @@ void CardTrouble(RaGame* g, ps2::System& c)
 void SayMissing(RaGame* g, const ps2::System& c)
 {
     for (; g->missing < c.io.missing.size(); g->missing++)
+    {
         Say(g, RA_LOG_WARN, "not there: " + c.io.missing[g->missing]);
+        if (c.io.missing[g->missing] == ps2::NO_FILMS)
+            Tell(g, "PlayStation 2", "This game wants to play a film, and RecompArch can't do that yet for PlayStation 2. The game may stand still here with a black picture.");
+    }
     if (g->disc && !g->told_foreign && !c.io.foreign.empty())
         g->told_foreign = true, Tell(g, "PlayStation 2", "A program that this disc brings for the console's second processor (" + c.io.foreign +
                                      ") needs something RecompArch doesn't have yet. What needs it doesn't work: sound, or the whole game.");
