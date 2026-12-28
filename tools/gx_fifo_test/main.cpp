@@ -188,6 +188,8 @@ static uint32_t ReadWritePointer()
     return s_piWptr;
 }
 static bool ReadIdle() { return (CP_Read16(0x00) & 0x4) != 0; }
+// Where in the stream the GP stands: the commands it has run (each is one byte here)
+static int64_t GpAt() { return s_fifoAppended - (int64_t)(s_unparsedBytes.size() - s_parseOffset); }
 static bool BreakPointHit() { return (CP_Read16(0x00) & 0x10) != 0; }
 // FIFO bytes from the write pointer forwards to an address
 static uint32_t UpTo(uint32_t address)
@@ -420,11 +422,11 @@ static void FramesHandedOverByMovingTheBreakPoint(uint32_t frame)
         Put(0x40);
         EnableBreakPt(first);
         CHECK(BreakPointHit() && s_cpInterrupt && !ReadIdle());
-        CHECK(s_gpStopAt.load() == firstAt);
+        CHECK(s_gpStopAt.load() == firstAt && GpAt() == firstAt);
         BreakPointInterrupt();
         EnableBreakPt(last);
         CHECK(BreakPointHit() && s_cpInterrupt && !ReadIdle());
-        CHECK(s_gpStopAt.load() == lastAt);
+        CHECK(s_gpStopAt.load() == lastAt && GpAt() == lastAt);
         BreakPointInterrupt();
     }
     // and one ahead of the write pointer is still ahead of it, with the GP held or on its way there
@@ -434,10 +436,36 @@ static void FramesHandedOverByMovingTheBreakPoint(uint32_t frame)
         EnableBreakPt(ahead);
         CHECK(!BreakPointHit() && ReadIdle());
     }
+    CHECK(GpAt() == s_streamW.load());
     Put(0x400);
     CHECK(BreakPointHit());
     DisableBreakPt();
     CHECK(ReadIdle());
+}
+
+// The GP held with `filled` bytes written after it, and the breakpoint moved to an address `back`
+// before the one it stands at: it has read that, and gets there only when the CPU has written up to it
+// a lap later
+static void MovedBack(uint32_t filled, uint32_t back)
+{
+    const uint32_t base = 0x00A00000, size = 0x63C00;
+    s_enable = 0;
+    GX_ResetFifo();
+    SetFifo(base, size, base);
+    Put(0x4000);
+    const uint32_t held = ReadWritePointer();
+    const int64_t heldAt = s_streamW.load();
+    EnableBreakPt(held);
+    CHECK(BreakPointHit() && GpAt() == heldAt);
+    BreakPointInterrupt();
+    Put(filled);
+    CHECK(GpAt() == heldAt);
+    EnableBreakPt(held - back);
+    CHECK(!BreakPointHit() && ReadIdle() && GpAt() == s_streamW.load());
+    Put(size - filled - back + 0x40);
+    CHECK(BreakPointHit() && GpAt() == heldAt + size - back);
+    DisableBreakPt();
+    CHECK(ReadIdle() && GpAt() == s_streamW.load());
 }
 
 // ---------------------------------------------------------------- with the GX thread (last)
@@ -588,6 +616,8 @@ int main()
     SpiderMan2(true);
     SameAddressReadAgain();
     for (uint32_t frame : { 0x8000u, 0x31000u, 0x32000u, 0x48000u, 0x60000u }) FramesHandedOverByMovingTheBreakPoint(frame);
+    for (uint32_t filled : { 0x32000u, 0x48000u, 0x60000u })
+        for (uint32_t back : { 0x20u, 0x40u, 0x1000u }) MovedBack(filled, back);
     TestIdleHandOver();
     // (each needs the GX thread the one before left working: a broken one could hold this one up)
     if (!g_fails) TestContextWhileWaitingForTheGp();

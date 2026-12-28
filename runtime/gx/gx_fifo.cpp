@@ -475,14 +475,15 @@ static void CP_ArmBreakpoint()
         // ring behind the write pointer, and taken for a lap ahead, the GP's stops were a
         // frame late until the game's frame queue waited for a frame end that never came.
         // The same for an address at or after the stop the GP has now, which it is held at or on its
-        // way to: it can't be past that, so it gets to the address in this lap. Call of Duty 2 never
+        // way to: it can't be past that, so it gets to the address in this lap. (Exactly: the FIFO line
+        // before the stop is already read, and comes a lap later.) Call of Duty 2 never
         // turns the breakpoint off in a level, it only moves it on, so s_releasedMax said nothing: once
         // a frame there was over half its 408 KB FIFO, the stop at the frame's first marker went a lap
         // too far on, the GP ran through all of its markers, and the game waited a second for each
         // frame, took the GP for hung and started graphics again (3 fps in its first level).
         const int64_t stopNow = s_gpStopAt.load();
         bool sinceLetGo = !gp && at >= 0 && ((s_releasedMax >= 0 && at + 32 >= s_releasedMax) ||
-                                             (stopNow >= 0 && at + 32 >= stopNow));
+                                             (stopNow >= 0 && at >= stopNow));
         // Nor can it be before the point where the game last gave the GP this FIFO empty
         // (s_gpFreshFloor): the hardware GP's read pointer started there, so the address is
         // where the CPU writes next lap. Call of Duty 2 re-initialises GX after each of its
