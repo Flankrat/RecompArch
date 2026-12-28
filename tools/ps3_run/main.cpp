@@ -7,6 +7,7 @@
 // --behind /console/folder=FOLDER: what isn't in that console folder is looked for in here, and nothing in here is changed (lv2::Options::behind).
 // It must be readable as it is: a locked one is refused. A game's folder needs a name: the top of a drive has none.
 // [--pads SCRIPT] [--sound FILE] [--pictures FOLDER] [--seed N] [--most-work N] [--until SECONDS] [--real-time] [--interpret] [--card] [--card-each] [--card-check] [-- ARGUMENTS]
+// --fail-write NAME: writing files whose name begins so "fails" at the end, as on a full disk (only what goes through SaveFile_Replace).
 // --until: stops the program at that time of its own clock, so that two runs of one that never ends can be compared.
 // --pads: lines "milliseconds buttons left-x left-y right-x right-y [exit]" (buttons in hex, as lv2::Pad has them): the first
 // controller from that moment on. --sound: what is played, as raw 32-bit floats, left and right. --pictures: every picture shown, as 0.ppm, 1.ppm and so on.
@@ -18,6 +19,7 @@
 // how far apart they are ("card-check 3 colour: ..." for each drawing, "card-check all: ..." at the end). What programs see is the processor's then.
 // --card-fails N: the card "fails" at the Nth list it is given, for the test that the processor goes on.
 // Built with PS3_TRANSLATED and a program's translated code (tools/ps3/ppu_translate.py), it uses that.
+#include "../../runtime/platform/save_file.h"
 #include "../../runtime/platform/utf8_path.h"
 #include "../../runtime/ps3/lv2/lv2.h"
 #include "../../runtime/ps3/rsx/rsx.h"
@@ -132,6 +134,11 @@ int main(int argc, char** argv)
         else if (a == "--seed" && k + 1 < argc) o.seed = std::strtoull(argv[++k], nullptr, 10);
         else if (a == "--most-work" && k + 1 < argc) rsx::g_most_work = std::strtoull(argv[++k], nullptr, 10); // for the test that a drawing is ended
         else if (a == "--until" && k + 1 < argc) o.until = std::atof(argv[++k]);
+        else if (a == "--fail-write" && k + 1 < argc)
+        {
+            static std::string name = argv[++k];
+            g_saveFileFailClose = [](const std::filesystem::path& file) { return PathToUtf8(file.filename()).rfind(name, 0) == 0; };
+        }
 #ifdef PS3_CARD
         else if (a == "--card-fails" && k + 1 < argc)
         {

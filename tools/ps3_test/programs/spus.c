@@ -195,6 +195,20 @@ static void stopping(void)
 }
 static int test(int argc, char** argv)
 {
+    if (argc > 1 && (argv[1][0] == 'm' || argv[1][0] == 'n')) // a transfer that begins well and runs over the end: of a piece of memory, of a neighbour's
+    {
+        u32 t, at = 0xF003F000;
+        call(169, 6, 0);
+        image_import(image, spus_code, 0);
+        if (argv[1][0] == 'm')
+        {
+            if (call(348, 0x100000, 0x400, &at)) return 2;
+            at += 0x100000 - 0x2000;
+        }
+        call(173, group(1, 1, (u32)(u64)shared, at, &t));
+        call(141, 1000000);
+        return 1;
+    }
     if (argc > 1) // something it may not do: the program ends
     {
         const u32 bad[4] = { 0x02000000, 0, 0, 0 };

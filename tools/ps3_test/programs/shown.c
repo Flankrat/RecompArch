@@ -3,6 +3,7 @@
 // name on /dev_hdd0; the pixels go to <name>.<how> there, behind two numbers for width and height. The test makes the files and checks the pixels.
 //   a ARGB, r RGBA, b RGB, g grey, h grey and alpha; u the lowest line first; f alpha is 0x5A everywhere; 2, 4, 8 smaller (JPEG only)
 //   m the file from memory; c handed over in pieces of 100 bytes; s the picture comes in strips
+//   i with s: between two strips it reads the header again and wishes for grey; p a pitch that wraps round when it is multiplied
 #include "ps3.h"
 #define FUNCTION(library, name, id, ...) s64 name(__VA_ARGS__); WISH(library, name, id)
 LIBRARY(cellPngDec);
@@ -33,6 +34,7 @@ FUNCTION(cellJpgDec, jpg_decode2, 0x716f8792, u32, u32, void*, const void*, void
 
 static u8 file[0x100000], pixels[0x200000], strip[0x20000];
 static u32 file_size, given, got_lines, line_bytes;
+static u32 the_decoder, the_stream, meddle, is_jpeg;
 static int same(const char* a, char c)
 {
     while (*a && *a != ':')
@@ -54,6 +56,12 @@ static void next_strip(const void* about, u32* place, u32 argument)
     memcpy(pixels + argument + at * line_bytes, strip, lines * line_bytes);
     got_lines += lines;
     place[0] = (u32)(u64)strip;
+    if (!meddle) return;
+    static u32 info[16], other[16];
+    static const u32 png_grey[8] = { 0, 0, 1, 8 }, jpg_grey[8] = { 0, 8, 0, 0, 1 };
+    const u32 e = (u32)(is_jpeg ? jpg_header(the_decoder, the_stream, info) : png_header(the_decoder, the_stream, info));
+    const u32 f = (u32)(is_jpeg ? jpg_set(the_decoder, the_stream, jpg_grey, other) : png_set(the_decoder, the_stream, png_grey, other));
+    if (e | f) say_hex("in between", e | f);
 }
 static u32 one(const char* how)
 {
@@ -96,7 +104,8 @@ static u32 one(const char* how)
     if (e) return e;
     line_bytes = about[1];
     ((u32*)pixels)[0] = about[2], ((u32*)pixels)[1] = about[3];
-    const u64 pitch[1] = { line_bytes };
+    const u64 pitch[1] = { same(how, 'p') ? 1ull << 61 : line_bytes };
+    the_decoder = decoder, the_stream = stream, meddle = (u32)same(how, 'i'), is_jpeg = (u32)jpeg;
     u32 first = (u32)(u64)strip;
     if (strips) e = (u32)(jpeg ? jpg_decode2(decoder, stream, strip, pitch, more, show_it, &first) : png_decode2(decoder, stream, strip, pitch, more, show_it, &first));
     else e = (u32)(jpeg ? jpg_decode(decoder, stream, pixels + 8, pitch, more) : png_decode(decoder, stream, pixels + 8, pitch, more));

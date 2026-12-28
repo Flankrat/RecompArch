@@ -3,6 +3,7 @@
 
 Programs, compilers and the runner as in test_ps3_system.py. The picture files are made here, by an encoder of our own that
 knows nothing of runtime/ps3/loader/picture_file.cpp, and the pixels they must give are worked out from what went in."""
+import contextlib
 import math
 import os
 import pathlib
@@ -23,6 +24,31 @@ import test_ps3_system as system  # noqa: E402
 
 CXX = cxx_compiler.find_cxx()
 PROGRAMS = system.PROGRAMS
+
+
+@contextlib.contextmanager
+def nobody_reads(path):
+    """The file can't be read meanwhile. Gives False where that can't be done (Linux: root reads everything)."""
+    if os.name == "nt":
+        import ctypes
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.CreateFileW.restype = ctypes.c_void_p
+        k.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+        k.CloseHandle.argtypes = [ctypes.c_void_p]
+        handle = k.CreateFileW(str(path), 0x80000000, 0, None, 3, 0, None)  # to read, shared with nobody
+        if handle in (None, ctypes.c_void_p(-1).value):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            yield True
+        finally:
+            k.CloseHandle(handle)
+        return
+    mode = path.stat().st_mode
+    path.chmod(0)
+    try:
+        yield not os.access(path, os.R_OK)
+    finally:
+        path.chmod(mode)
 
 
 def tearDownModule():
@@ -70,6 +96,9 @@ class MoreTest(unittest.TestCase):
         self.assertGreater(len(others), 6)
         for argument, why in (("e", "ran into empty memory"), ("w", "isn't an instruction")):
             self.assertIn(why, self.run_program("spus", arguments=(argument,), end="fault")[1])
+        # transfers that begin well and run over the end: stopped before anything is moved, not by the PC's own check of its memory
+        self.assertRegex(self.run_program("spus", arguments=("m",), end="fault")[1], r"An SPU thread of the program used memory that isn't there: address \w{8}, 16384 bytes")
+        self.assertIn("reached for a place that isn't there (code 0040,", self.run_program("spus", arguments=("n",), end="fault")[1])
 
     # ---------------------------------------------------------------- pictures
     @staticmethod
@@ -170,6 +199,36 @@ class MoreTest(unittest.TestCase):
         (self.disk / "large.png").write_bytes(header)
         self.assertRegex(self.run_program("shown", arguments=["am:large.png"])[0], "80611")
 
+    def test_png_that_copies_from_before_its_start(self):
+        """Packed bytes may repeat what came up to 32 KiB before. Here the very first ones do, where nothing is yet."""
+        bits = "1" + "10" + "0000001" + "11101" + "0" * 13 + "0000000"  # the last block, fixed codes; 3 bytes from 24,577 back; the end
+        packed = int(bits[::-1], 2).to_bytes(4 + len(bits) // 32, "little")
+        chunk = lambda name, data: struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))  # noqa: E731
+        head = chunk(b"IHDR", struct.pack(">IIBBBBB", 4, 4, 8, 0, 0, 0, 0))
+        (self.disk / "far.png").write_bytes(b"\x89PNG\r\n\x1a\n" + head + chunk(b"IDAT", b"\x78\x01" + packed) + chunk(b"IEND", b""))
+        self.assertEqual(self.run_program("shown", arguments=["am:far.png"])[0], "am:far.png 80611202\n")
+
+    def test_a_program_that_meddles_between_strips(self):
+        """The function that gets the strips reads the header again and wishes for other pixels: this picture goes on as it began."""
+        (self.disk / "x.png").write_bytes(self.png(45, 33, 6, 8, value=lambda x, y: (*self.colour(x, y)[0], self.colour(x, y)[1])))
+        (self.disk / "x.jpg").write_bytes(Jpeg(45, 33, self.colour).file())
+        self.show("as:x.png", "asi:x.png", "as:x.jpg", "asi:x.jpg")
+        for name in ("x.png", "x.jpg"):
+            self.assertTrue(self.shown(name, "asi") == self.shown(name, "as"), name)
+        # 32 times 2^61 is 0 in 64 bits: the lines would seem to fit
+        self.assertEqual(self.run_program("shown", arguments=["ap:x.png", "ap:x.jpg"])[0], "ap:x.png 80611203\nap:x.jpg 80611103\n")
+
+    def test_jpeg_with_too_many_scans(self):
+        """Scans without anything in them cost a few bytes each and go over the whole picture: after 100 it is enough."""
+        good = Jpeg(45, 37, self.colour, progressive=True).file()
+        at, empty = good.index(b"\xff\xda"), struct.pack(">BBH", 255, 0xDA, 8) + bytes([1, 1, 0, 0, 0, 1])
+        for name, count in (("some", 60), ("many", 100)):
+            (self.disk / f"{name}.jpg").write_bytes(good[:at] + empty * count + good[at:])
+        (self.disk / "good.jpg").write_bytes(good)
+        self.show("a:some.jpg", "a:many.jpg", "a:good.jpg")
+        self.assertTrue(self.shown("some.jpg", "a") == self.shown("good.jpg", "a"))
+        self.assertEqual(set(self.shown("many.jpg", "a")[2]), {0x5A, 128})  # nothing but grey
+
     def test_jpeg(self):
         makes = {
             "plain": Jpeg(45, 37, self.colour), "small": Jpeg(1, 1, self.colour), "halves": Jpeg(50, 41, self.colour, sampling=((2, 2), (1, 1), (1, 1))),
@@ -206,6 +265,9 @@ class MoreTest(unittest.TestCase):
     def test_save_data(self):
         text, said, _ = self.saves("all")
         self.assertEqual(text, (PROGRAMS / "saves.txt").read_text(encoding="utf-8"), said)
+        # twice the program wants the player to choose among older saves, without a new one
+        told = re.findall(r'^told the player: An older save was written over: .*: "(.*)"\.\s*$', said, re.M)
+        self.assertEqual(told, ["The sixth", "The sixth"], said)
         root = self.disk / "home/00000001/savedata"
         self.assertEqual(sorted(p.name for p in root.iterdir()), ["TEST00001-A", "TEST00001-B"])
         a = root / "TEST00001-A"
@@ -269,6 +331,41 @@ class MoreTest(unittest.TestCase):
         self.assertIn("load 8002B406", self.saves("load")[0])
         self.assertEqual((save / "DATA.BIN").read_bytes(), b"one")
 
+    def refused(self, *options):
+        """The save "one" is there, and "two" can't take its place."""
+        root = self.disk / "home/00000001/savedata"
+        before = {p.name: p.stat().st_size for p in (root / "TEST00001-K").iterdir()}
+        text, said, _ = self.run_program("saves", *options, arguments=("save", "two"))
+        self.assertIn("auto_save2 8002B402\n", text, said)
+        self.assertEqual([p.name for p in root.iterdir()], ["TEST00001-K"])
+        self.assertEqual({p.name: p.stat().st_size for p in (root / "TEST00001-K").iterdir()}, before)
+        return said
+
+    def test_a_save_with_a_file_that_cannot_be_read(self):
+        """Such a file would be missing in the new save, or empty: the older save stays."""
+        self.saves("save", "one")
+        save = self.disk / "home/00000001/savedata/TEST00001-K"
+        with open(save / "LARGE.BIN", "wb") as f:
+            f.truncate((256 << 20) + 1)  # one more than is read
+        said = self.refused()
+        self.assertRegex(said, r"told the player: The game couldn't save: TEST00001-K .*: LARGE\.BIN\.")
+        self.assertIn("load 8002B402", self.saves("load")[0])
+        (save / "LARGE.BIN").unlink()
+        for name in ("DATA.BIN", "PARAM.SFO"):
+            with nobody_reads(save / name) as closed:
+                if closed:
+                    self.assertIn(name, self.refused())
+            self.assertIn("read: one\n", self.saves("load")[0])
+        self.assertIn("auto_save2 00000000\n", self.saves("save", "two")[0])  # and now it can
+        self.assertIn("read: two\n", self.saves("load")[0])
+
+    def test_a_file_that_cannot_be_written(self):
+        """The disk is full at a file of the game, or at PARAM.SFO: no error may be passed over."""
+        self.saves("save", "one")
+        for name in ("DATA.BIN", "PARAM.SFO"):
+            self.assertIn("TEST00001-K was not saved", self.refused("--fail-write", name))
+            self.assertIn("read: one\n", self.saves("load")[0])
+
     def test_what_games_ask_first(self):
         want = (PROGRAMS / "basics.txt").read_text(encoding="utf-8")
         second = pathlib.Path(tempfile.mkdtemp(dir=self.disk.parent))
@@ -284,6 +381,8 @@ class MoreTest(unittest.TestCase):
             text, said, _ = self.run_program("more", *how)
             self.assertEqual(text, want, said)
             self.assertIn('dialog, not shown yet: "Really?"', said)
+            for question, answer in (("Really?", "yes"), ("Really delete?", "no")):
+                self.assertRegex(said, rf'told the player: The game asked a question: "{re.escape(question)}" .* {answer}\.')
 
 
 # ---------------------------------------------------------------- a JPEG encoder, as the standard (ITU T.81) describes the format

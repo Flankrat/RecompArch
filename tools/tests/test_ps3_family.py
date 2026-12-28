@@ -378,6 +378,13 @@ class FamilyTest(unittest.TestCase):
         self.assertEqual(status, 0, lines)
         self.assertIn('[notice] The game stopped: The program used memory that isn\'t there: address 00000040, in thread "main".', lines)
 
+    def test_a_question_is_told(self):
+        """What the console would ask the player, and which answer was taken, stands over the game."""
+        system.build_program("more", self.here / "more.elf")
+        lines = self.play("--seconds=20", program=self.here / "more.elf")[1]
+        for start, answer in (('[notice] The game asked a question: "Really?" ', " yes."), ('[notice] The game asked a question: "Really delete?" ', " no.")):
+            self.assertTrue(any(line.startswith(start) and line.endswith(answer) for line in lines), lines)
+
     def test_what_does_not_fit_is_refused(self):
         def refused(**how):
             status, lines = self.play(**how)
