@@ -4,6 +4,7 @@
 // builds use this file too; there the app's folder, the dialogs and the threads are provided
 // by the Kotlin side of the app instead (platform/android/android.h).
 #include "../platform.h"
+#include "child_watch.h"
 #include "app_info.h"
 #include "../../log.h"
 #include "../../crash_report.h"
@@ -13,7 +14,6 @@
 #include "../android/android.h"
 #include <sys/system_properties.h>
 #else
-#include "child_watch.h"
 #include <SDL3/SDL.h>
 #endif
 
@@ -233,6 +233,7 @@ struct PlatformChild
     pid_t pid;   // also its process group (setsid): stopping the group stops what it started
     // a piped child (Platform_StartChildPiped): its input, its output read by a thread
     int in = -1, out = -1;
+    ChildWatch watch;   // (Platform_StartChild: child_watch.h)
     std::thread reader;
     std::mutex m;
     std::vector<std::string> lines;
@@ -285,10 +286,11 @@ PlatformChild* Platform_StartChild(const fs::path& exe, const std::vector<std::s
     std::vector<char*> argv;
     for (auto& a : all) argv.push_back(a.data());
     argv.push_back(nullptr);
-    [[maybe_unused]] const pid_t self = getpid();
+    ChildWatch watch = ChildWatch_Make();   // (it ends with this program, also when this one crashes)
     pid_t pid = fork();
     if (pid < 0)
     {
+        ChildWatch_Close(watch);
         error = std::string("cannot start ") + path + ": " + strerror(errno);
         return nullptr;
     }
@@ -305,14 +307,14 @@ PlatformChild* Platform_StartChild(const fs::path& exe, const std::vector<std::s
             dup2(fd, 2);
         }
         if (chdir(dir.c_str()) != 0) _exit(127);
-#ifndef __ANDROID__   // (Android ends what an app started with the app)
-        ChildWatch_Run(path.c_str(), argv.data(), self);   // (it ends with this program, also when this one crashes)
-#endif
+        ChildWatch_StartShell(watch);
         execv(path.c_str(), argv.data());
         _exit(127);
     }
     auto* c = new PlatformChild;
     c->pid = pid;
+    ChildWatch_Started(watch);
+    c->watch = watch;
     return c;
 }
 
@@ -403,6 +405,7 @@ bool Platform_ChildDone(PlatformChild* child, int& exitCode, std::vector<std::st
     pid_t r = waitpid(child->pid, &st, WNOHANG);
     if (r == 0) return false;   // still running
     exitCode = r < 0 ? 1 : WIFEXITED(st) ? WEXITSTATUS(st) : 128 + (WIFSIGNALED(st) ? WTERMSIG(st) : 0);
+    ChildWatch_Close(child->watch);
     if (child->in >= 0) close(child->in);
     if (child->reader.joinable()) child->reader.join();   // (its output closed with it)
     if (child->out >= 0) close(child->out);

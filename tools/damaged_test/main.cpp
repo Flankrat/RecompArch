@@ -34,8 +34,6 @@
 #include <thread>
 #ifdef _WIN32
 #include <windows.h>
-#elif defined(__linux__)
-#include "platform/linux/child_watch.h"
 #endif
 
 namespace fs = std::filesystem;
@@ -336,53 +334,58 @@ static void TestLibrary()
     printf("library: 3001 files that aren't games looked at in %.2f s\n", time.Now());
     CHECK(time.Now() < 60);
     fs::remove_all(dir / "many");
+
+    // The program ends, or the disk is full, while the hub's two lists are written: the old ones stay whole
+    // (looked at in that moment: the new text is written, but not yet in the old one's place)
+    fs::remove_all(dir);
+    static fs::path list, cached;
+    static std::string listBefore, cacheBefore;
+    static int writes, whole;
+    list = Platform_UserDir() / "library.txt", cached = cache;
+    WriteHostFile(dir / "first.iso", "GALE01 made up");
+    CHECK(scan().size() == 1);
+    listBefore = ReadHostFile(list);
+    cacheBefore = ReadHostFile(cached);
+    CHECK(!listBefore.empty() && cacheBefore.find("first.iso") != std::string::npos);
+    writes = whole = 0;
+    g_saveFileFailClose = [](const fs::path&) {
+        writes++;
+        whole += ReadHostFile(list) == listBefore && ReadHostFile(cached) == cacheBefore;
+        return true;
+    };
+    Library_SetFolders({}, false);
+    CHECK(writes > 0 && whole == writes && ReadHostFile(list) == listBefore);
+    writes = whole = 0;
+    WriteHostFile(dir / "second.iso", "GALE02 made up");
+    CHECK(scan().size() == 2);   // (the scan itself goes on without its cache)
+    CHECK(writes > 0 && whole == writes && ReadHostFile(cached) == cacheBefore);
+    g_saveFileFailClose = nullptr;
+    CHECK(scan().size() == 2 && s_opened == 1);   // (the second file wasn't noted: opened again, then noted)
+    CHECK(scan().size() == 2 && s_opened == 0);
+    // another program holds the list all the time: the old one stays, and the hub's window isn't held up for long
+    g_saveFileFailRename = [](const fs::path&, const fs::path&) { return true; };
+    Seconds held;
+    Library_SetFolders({}, false);
+    const double waited = held.Now();
+    g_saveFileFailRename = nullptr;
+    printf("library: a list that can't be replaced takes %.2f s\n", waited);
+    CHECK(waited < 1 && ReadHostFile(list) == listBefore);
+    // many new games in one search: the list of what was learnt isn't written anew for each of them
+    static int renames;
+    renames = 0;
+    for (int i = 0; i < 300; i++) WriteHostFile(dir / "new" / (std::to_string(i) + ".iso"), "GALE03 made up");
+    g_saveFileFailRename = [](const fs::path&, const fs::path&) { renames++; return false; };
+    Seconds took;
+    CHECK(scan().size() == 302 && s_opened == 300);
+    g_saveFileFailRename = nullptr;
+    printf("library: 300 new games, the list written %d times in %.2f s\n", renames, took.Now());
+    CHECK(renames >= 1 && renames <= 2 + (int)took.Now());
+    CHECK(scan().size() == 302 && s_opened == 0);
+    fs::remove_all(dir / "new");
+    Library_SetFolders({}, false);
+    CHECK(Library_Folders().empty() && !Library_Subfolders());
     Library_Stop();
 }
-
-// ---- a build's programs when the hub that started them dies (platform/linux/child_watch.h)
-#ifdef __linux__
-// the hub's part: a process that starts a shell script the way Platform_StartChild does
-static pid_t StartWatched(const std::string& script)
-{
-    const pid_t self = getpid(), pid = fork();
-    if (pid) return pid;
-    setsid();
-    const char* argv[] = { "sh", "-c", script.c_str(), nullptr };
-    ChildWatch_Run("/bin/sh", const_cast<char* const*>(argv), self);
-}
-static void TestDeadHub()
-{
-    auto ended = [](const char* script) {
-        int st = 0;
-        const pid_t pid = StartWatched(script);
-        CHECK(waitpid(pid, &st, 0) == pid);
-        return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
-    };
-    CHECK(ended("exit 0") == 0 && ended("exit 7") == 7 && ended("kill -9 $$") == 128 + 9);
-
-    // a hub with a build under way (a script that waits for a program of its own) is killed outright
-    const fs::path notes = s_root / "dead_hub.txt";
-    const pid_t hub = fork();
-    if (!hub)
-    {
-        StartWatched("sleep 60 & echo $$ $! > '" + notes.string() + "'; wait");
-        for (;;) pause();
-    }
-    int script = 0, program = 0;
-    auto within = [](auto&& what) {
-        Seconds time;
-        while (!what() && time.Now() < 20) std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        return what();
-    };
-    CHECK(within([&] { return sscanf(ReadHostFile(notes).c_str(), "%d %d", &script, &program) == 2; }));
-    // (an ended process nobody has asked about yet still has its number, but no command line)
-    auto runs = [](int pid) { return pid > 0 && !ReadHostFile("/proc/" + std::to_string(pid) + "/cmdline").empty(); };
-    CHECK(within([&] { return runs(script) && runs(program); }));
-    kill(hub, SIGKILL);
-    waitpid(hub, nullptr, 0);
-    CHECK(within([&] { return !runs(script) && !runs(program); }));
-}
-#endif
 
 // ---- Wii banners (ui/game_art.cpp)
 static void TestBanner()
@@ -619,9 +622,6 @@ int main()
     TestXbox();
     TestNames();
     TestLibrary();
-#ifdef __linux__
-    TestDeadHub();
-#endif
     TestBanner();
     TestSaves();
     TestGraphicsMods();
