@@ -88,6 +88,9 @@ void* Platform_SharedMemoryCreate(size_t size, std::string& name, std::string& e
 // ---- Child side of the hub link ----
 // Lines the hub sent (read by a thread that starts on first call).
 std::vector<std::string> Platform_ParentLines();
+// Whether the hub's pipe has ended: the hub is gone (it crashed, or was ended from outside). Only
+// after the first Platform_ParentLines; never true when the input is no pipe (a run by hand).
+bool Platform_ParentGone();
 // Writes one line back to the hub on this program's output, the way log lines go.
 void Platform_ParentSend(const std::string& line);
 

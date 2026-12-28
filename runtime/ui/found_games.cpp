@@ -73,6 +73,11 @@ std::string FoundGame_KeyWhy(const std::string& console)
            " key file in Options > Settings..., Program, \"Key files...\", and it can be installed.";
 }
 
+std::string FoundGame_BuildFailedHint(bool keyMissing, const std::string& log)
+{
+    return keyMissing ? "Add it in Options > Settings..., Program, \"Key files...\", then build the game again." : "Its log: " + log;
+}
+
 std::string FoundGame_StateText(const FoundGame& game)
 {
     switch (game.state)

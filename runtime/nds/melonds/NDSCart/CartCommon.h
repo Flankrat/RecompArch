@@ -40,6 +40,7 @@ enum CartType
     RetailNAND = 0x102,
     RetailIR = 0x103,
     RetailBT = 0x104,
+    RetailNavi = 0x106,
     Homebrew = 0x201,
     UnlicensedR4 = 0x301
 };

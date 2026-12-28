@@ -300,6 +300,7 @@ void Family(const fs::path& root)
     const Bytes after = Read(save);
     Check(after.size() == 0x2000 && after[0] == 1 && after[0x1234] == 0x5A, "reset starts the program again and keeps the cartridge's memory");
     Check(kept.size() == 0x2000 && after.size() == 0x2000 && after[6] == (uint8_t)(kept[6] + 1), "and the console's own memory");
+    Check(kept.size() == 0x2000 && after.size() == 0x2000 && after[7] == (uint8_t)(kept[7] + 1), "both its halves of 64 KB");
     const Bytes list = Read(s_hub.game / kRetroMissedFile);
     Check(Has(std::string(list.begin(), list.end()), "w65816 rom 8800 2\n"), "code that wasn't compiled is noted with its register widths: the interrupt's");
     Check(Has(s_hub.notices, "Playing without its compiled code: the game's code isn't built."), "the player hears that there is no compiled code");

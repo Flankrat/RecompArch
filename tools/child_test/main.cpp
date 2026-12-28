@@ -6,11 +6,14 @@
 //             Linux: nice, and the session's nice where the kernel has autogroup)
 //   Normal    a piece of code a playing game waits for: as this program
 //   piped     a game the hub plays: as this program
-// and this program's own priority stays as it was. It runs in a new folder of its own.
+// and this program's own priority stays as it was. Then what becomes of such a child: its exit code
+// arrives, nothing of it is left when it has ended, and when a hub with a build under way is killed
+// outright, the build and what it started end too. It runs in a new folder of its own.
 // It may itself run at a lower priority (a test queue): the checks compare with its own.
 // Usage: recomparch_child_test   (exit code 0 when every check passes)
 #include "platform/platform.h"
 
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -25,6 +28,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #else
+#include <signal.h>
 #include <sys/resource.h>
 #include <unistd.h>
 #endif
@@ -94,9 +98,124 @@ static bool Wait(PlatformChild* c, int& code)
     return code == 0;
 }
 
+static int OwnPid()
+{
+#ifdef _WIN32
+    return (int)GetCurrentProcessId();
+#else
+    return getpid();
+#endif
+}
+
+static bool Runs(int pid)
+{
+#ifdef _WIN32
+    HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)pid);
+    const bool runs = h && WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
+    if (h) CloseHandle(h);
+    return runs;
+#else
+    // (one that has ended and that nobody has asked about yet still has its number, but no command line)
+    return pid > 0 && !ReadLine("/proc/" + std::to_string(pid) + "/cmdline").empty();
+#endif
+}
+
+// ended by the system on the spot, as a crash would: nothing of the program runs any more
+static void Kill(int pid)
+{
+#ifdef _WIN32
+    if (HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, (DWORD)pid))
+    {
+        TerminateProcess(h, 9);
+        CloseHandle(h);
+    }
+#else
+    kill(pid, SIGKILL);
+#endif
+}
+
+template <class F> static bool Within(int seconds, F&& what)
+{
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+    while (!what() && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    return what();
+}
+
+static int Number(const fs::path& p) { return std::atoi(ReadLine(p).c_str()); }
+
+#ifdef __linux__
+// The processes of this group; own: only those that are (a copy of) this test program
+static int InGroup(int group, bool own)
+{
+    std::error_code ec;
+    const fs::path self = fs::read_symlink("/proc/self/exe", ec);
+    int n = 0;
+    for (const fs::directory_entry& e : fs::directory_iterator("/proc", ec))
+    {
+        const std::string name = e.path().filename().string();
+        if (!std::isdigit((unsigned char)name[0]) || getpgid(std::atoi(name.c_str())) != group || !Runs(std::atoi(name.c_str()))) continue;
+        n += !own || fs::read_symlink(e.path() / "exe", ec) == self;
+    }
+    return n;
+}
+#endif
+
+// The parts of a hub that dies, each this program again: "hub" starts "build" as the hub starts one,
+// that starts "tool" as a build script does, and each notes its number. A "tool" would run for a minute
+static int Part(const fs::path& self, const fs::path& dir, const std::string& part)
+{
+    std::ofstream(dir / (part + ".tmp")) << OwnPid() << "\n";
+    fs::rename(dir / (part + ".tmp"), dir / part);
+    if (part == "build")
+    {
+        std::string command = "\"" + self.string() + "\" --part \"" + dir.string() + "\" tool";
+#ifdef _WIN32
+        command = "\"" + command + "\"";
+#endif
+        return std::system(command.c_str());
+    }
+    std::string error;
+    if (part == "hub" && !Platform_StartChild(self, { "--part", dir.string(), "build" }, dir, dir / "log.txt", error, ChildPriority::Low)) return 1;
+    std::this_thread::sleep_for(std::chrono::seconds(60));
+    return 0;
+}
+
+static void TestEnds(const fs::path& self, const fs::path& dir)
+{
+    // the exit code is the program's own, and nothing of it is left afterwards
+    std::string error;
+    PlatformChild* c = Platform_StartChild(self, { "--exit", "7" }, dir, dir / "log.txt", error);
+    CHECK(c != nullptr);
+    int code = 0;
+    CHECK(c && !Wait(c, code) && code == 7);
+#ifdef __linux__
+    c = Platform_StartChild("/bin/sh", { "-c", "echo $$ > group; kill -9 $$" }, dir, dir / "log.txt", error);
+    CHECK(c && !Wait(c, code) && code == 128 + 9);
+    CHECK(Number(dir / "group") > 0 && Within(20, [&] { return InGroup(Number(dir / "group"), false) == 0; }));
+#endif
+    // a hub with a build under way is killed
+    PlatformChild* hub = Platform_StartChildPiped(self, { "--part", dir.string(), "hub" }, dir, error);
+    CHECK(hub != nullptr);
+    CHECK(Within(20, [&] { return Runs(Number(dir / "hub")) && Runs(Number(dir / "build")) && Runs(Number(dir / "tool")); }));
+#ifdef __linux__
+    // (what watches over the build is no copy of the hub: that would keep the hub's memory shared, and a game
+    // that compiles while it plays would copy every page it writes to)
+    CHECK(InGroup(Number(dir / "build"), true) == 2);
+#endif
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(Runs(Number(dir / "build")) && Runs(Number(dir / "tool")));   // (while the hub lives, they go on)
+    Kill(Number(dir / "hub"));
+    CHECK(Within(20, [&] { return !Runs(Number(dir / "build")) && !Runs(Number(dir / "tool")); }));
+    printf("a killed hub: the build %s, what it started %s\n", Runs(Number(dir / "build")) ? "still runs" : "ended",
+           Runs(Number(dir / "tool")) ? "still runs" : "ended");
+    if (hub) Wait(hub, code);
+}
+
 int main(int argc, char** argv)
 {
     const fs::path self = fs::absolute(argv[0]);
+    if (argc == 4 && !std::strcmp(argv[1], "--part")) return Part(self, argv[2], argv[3]);
+    if (argc == 3 && !std::strcmp(argv[1], "--exit")) return std::atoi(argv[2]);
     // the child: writes its priority to <folder>/<name>, and its own child's to <name>2
     if (argc == 4 && !std::strcmp(argv[1], "--child"))
     {
@@ -172,8 +291,9 @@ int main(int argc, char** argv)
         CHECK(Wait(game, code));
     }
     CHECK(Priority() == mine);
+    TestEnds(self, dir);
     std::error_code ec;
     fs::remove_all(dir, ec);
-    printf("child priority: %d of %d checks passed\n", s_checks - s_failed, s_checks);
+    printf("programs the hub starts: %d of %d checks passed\n", s_checks - s_failed, s_checks);
     return s_failed ? 1 : 0;
 }

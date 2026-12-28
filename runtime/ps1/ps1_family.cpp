@@ -73,6 +73,7 @@ public:
         for (uint32_t p = 0; p < Pads(); p++) ps1_machine_pad(p, p < count && pads[p].connected ? Buttons(pads[p]) : 0);
         Ps1Frame f = {};
         ps1_machine_frame(&f);
+        TellUnknown();
         KeepCards();
         m_sound = { f.sound, f.sound_frames, 44100 };
         if (f.cycles > 0) m_seconds += (f.cycles / kClock - m_seconds) / 64;   // (a picture ends a little early or late: the core's events)
@@ -152,6 +153,18 @@ private:
     {
         if (m_host && m_host->log) m_host->log(m_host, level, "ps1", text.c_str());
     }
+    // What a game asks of our own system that isn't written yet, each once: a game that stops or misbehaves without a word shows here
+    // what it needed. Numbers only
+    void TellUnknown()
+    {
+        for (const Ps1UnknownCall* c; (c = ps1_play_unknown_call(m_unknown)) != nullptr; m_unknown++)
+        {
+            char text[200];
+            std::snprintf(text, sizeof(text), "the game asks the console's system for something RecompArch's own doesn't have yet: %c(%02X) with %08X %08X %08X %08X, from %08X, picture %u",
+                          'A' + (int)c->table, (unsigned)c->n, (unsigned)c->a[0], (unsigned)c->a[1], (unsigned)c->a[2], (unsigned)c->a[3], (unsigned)c->from, m_pictures);
+            Tell(RA_LOG_WARN, text);
+        }
+    }
     // How a start went, for the log: 10 seconds, 30 seconds and 2 minutes after it. A game that stays black shows here whether it is
     // still in the system, whether it reads its disc, and what it waits with. Addresses and numbers only, nothing of a game or a BIOS
     void Look(bool nothing)
@@ -171,10 +184,18 @@ private:
                       nothing ? "black" : "there", (unsigned long long)(Ps1Image_SectorsRead() - m_readBefore), 100.0 * (double)compiled / ((double)m_pictures * m_seconds * kClock), (unsigned)pc, (unsigned)status,
                       (unsigned)(interrupts >> 16), (unsigned)(interrupts & 0xFFFF));
         Tell(RA_LOG_INFO, text);
+        std::string calls;
+        for (unsigned i = 0; const Ps1UnknownCall* c = ps1_play_unknown_call(i); i++)
+        {
+            char one[40];
+            std::snprintf(one, sizeof(one), "%s%c(%02X) %u x", i ? ", " : "", 'A' + (int)c->table, (unsigned)c->n, (unsigned)c->times);
+            calls += one;
+        }
+        if (!calls.empty()) Tell(RA_LOG_INFO, "asked for and not there so far: " + calls);
     }
     bool Start(std::string& error)
     {
-        m_pictures = 0;
+        m_pictures = m_unknown = 0;
         m_readBefore = Ps1Image_SectorsRead();
         const char* why = !m_bios.empty() ? ps1_play_open_bios(&m_disc->reader, m_disc->Region(), m_bios.data(), m_code, m_pal)
                         : m_disc ? ps1_play_open_disc(&m_disc->reader, m_disc->Region(), m_disc->stack, m_file.data(), (uint32_t)m_file.size(), m_code, m_pal, nullptr)
@@ -252,6 +273,7 @@ private:
     double m_seconds = 1 / 60.0;
     std::vector<uint8_t> m_bios;             // the player's own, for this disc; empty: our system
     uint32_t m_pictures = 0;                 // since the start or the last reset
+    uint32_t m_unknown = 0;                  // how many of the calls our system doesn't have are in the log
     uint64_t m_readBefore = 0;
     bool m_open = false, m_pal = false, m_told = false;
 };
