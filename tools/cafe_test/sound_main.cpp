@@ -59,7 +59,7 @@ static std::atomic<int> s_failures;
 #define GUEST(name) static void name(PPCContext& ctx, uint8_t* base)
 #define WORK(n)                                                               \
     do {                                                                      \
-        for (sint32 left_ = (sint32)(n); left_ > 0; left_ -= 50) ESPRESSO_SPEND(50); \
+        for (sint32 left_ = (sint32)(n); left_ > 0; left_ -= 50) { ctx.ctr = (uint32)left_; ESPRESSO_SPEND(50); } \
     } while (0)
 
 static uint8_t* s_memory;

@@ -192,6 +192,7 @@ void Play(RaGame* game)
         }
         game->running = true;
     }
+    Say(RA_LOG_INFO, game->setup.threads.sideBySide ? "the console's cores run at the same time" : "the console's cores run one after the other");
     const cafe::GameEnd end = cafe::RunGame(game->setup);
     if (end.how == cafe::GameEnd::Failed)
     {
@@ -277,7 +278,12 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* error, size_t err
         const RaAudioBlock block{ sizeof(RaAudioBlock), RA_SAMPLES_S16, samples, frames, channels, 48000 };
         host->audio_push(host, &block);
     });
-    game->setup.threads.sideBySide = Setting("wiiu.cores") == "side";
+#ifdef __ANDROID__
+    const unsigned hostThreads = 1;     // a phone has eight, but some are slow ones: not measured, so not by itself
+#else
+    const unsigned hostThreads = std::thread::hardware_concurrency();
+#endif
+    game->setup.threads.sideBySide = cafe::CoresAtTheSameTime(Setting("wiiu.cores"), game->setup.title, hostThreads);
     game->setup.threads = cafe::SettingsFromEnvironment(game->setup.threads);
     return game.release();
 }
