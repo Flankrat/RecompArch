@@ -5,13 +5,18 @@
 //
 // From Cemu, src/Cafe/OS/libs/coreinit/coreinit_Memory.cpp, commit cf79c58637cd.
 // Modified for RecompArch: the per-title reduction of memory left out (to be a setting of the recipe); the graphics' buffer cache
-// is told once there is one.
+// is told where there is one (not in recomparch_cafe_test).
 #include "../cafe_base.h"
 #include "../cafe_loader.h"
 #include "coreinit_Memory.h"
 
-// the drawing's copies of game memory are out of date (nothing to tell before there is drawing)
+// The drawing keeps copies of what games draw with (corners of models and letters, a scene's numbers). This says that a piece of
+// game memory has changed, so that its copy is made again (LatteBufferCache.cpp); without it, old data is drawn.
+#ifdef CAFE_NO_GRAPHICS
 static void LatteBufferCache_notifyDCFlush(MPTR, uint32) {}
+#else
+void LatteBufferCache_notifyDCFlush(MPTR address, uint32 size);
+#endif
 
 namespace coreinit
 {

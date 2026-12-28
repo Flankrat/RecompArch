@@ -117,11 +117,15 @@ public:
 
     // -- side by side --
     // The idle core may start its thread: no busy core is still before that moment (the starter has got
-    // that far, too), and no event comes first.
+    // that far, too), no other idle core has a thread that starts earlier (its host thread may be slower to
+    // wake up, and what that thread does first would be missing), and no event comes first.
     bool MayStart(int core) const
     {
         const uint64_t start = m_cores[core].start;
-        return start != Never && start <= Slowest() && start < m_event;
+        if (start == Never || start > Slowest() || start >= m_event) return false;
+        for (int i = 0; i < m_settings.cores; i++)
+            if (i != core && !m_cores[i].busy && m_cores[i].start < start) return false;
+        return true;
     }
     bool EventDue() const
     {

@@ -25,6 +25,7 @@
 // Built with -DDC_CODE="file" the recompiled code in that file is used too; with -DDC_PROGRAM and the files
 // of tools/dreamcast/program.py, that program. With -DDC_IMAGE (and runtime/disc linked in) --image works.
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <cstdio>
@@ -35,18 +36,25 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <string>
 
 #include "dreamcast/dc_calls.h"
+#include "dreamcast/dc_code.h"
 #include "dreamcast/dc_program.h"
 #include "dreamcast/dc_saves.h"
+#include "../test_harness/half_library.h"
+#include "platform/save_file.h"
+#include "dreamcast/dc_workers.h"
 #ifdef DC_CODE
 #include DC_CODE
 #endif
 #ifdef DC_IMAGE
-#include "disc/disc_image.h"
+#include "dreamcast/dc_image.h"
 #include "platform/utf8_path.h"
 #endif
+#undef OUT   // (windows.h, through save_file.h, has macros of these names)
+#undef far
 
 static int bad = 0;
 #define CHECK(x) ((x) ? (void)0 : (void)(bad++, std::printf("BAD line %d: %s\n", __LINE__, #x)))
@@ -979,6 +987,21 @@ static void CheckMoreDrawing()
         s.Draw();
         CHECK(colour(s, 4, 4) == (equal ? 0xFF0000u : 0x0000FFu));
     }
+    for (const uint32_t mode : {4u, 6u})            // two surfaces of other shapes at one depth: "greater" keeps the first in every dot, "greater
+    {                                               // or equal" takes the second in every dot
+        Scene s;
+        const float at[2][3][2] = {{{0, 0}, {0, 64}, {64, 0}}, {{-3, -7}, {-3, 91}, {97, -7}}};
+        for (int k = 0; k < 2; k++)
+        {
+            Send(s.m, {0x80000000, mode << 29, SOLID, 0, 0, 0, 0, 0});
+            for (int i = 0; i < 3; i++) Send(s.m, {i == 2 ? 0xF0000000u : 0xE0000000u, F(at[k][i][0]), F(at[k][i][1]), F(0.0123f), 0, 0, k ? 0xFF0000FF : 0xFFFF0000, 0});
+        }
+        s.Draw();
+        int other = 0;
+        for (int y = 0; y < 30; y++)
+            for (int x = 0; x < 30; x++) other += colour(s, x, y) != (mode == 4 ? 0xFF0000u : 0x0000FFu);
+        CHECK(other == 0);
+    }
     for (const uint32_t keep : {0u, 1u << 26})      // a near surface that doesn't write its depth doesn't hide a later, farther one
     {
         Scene s;
@@ -1019,6 +1042,245 @@ static void CheckMoreDrawing()
     }
 }
 
+// One depth, and depths that change along a surface, in every way a surface can be drawn
+static void CheckDepths()
+{
+    constexpr uint32_t KEPT = 1u << 20;             // (its alpha counts; here it is 1)
+    const struct { uint32_t list, tsp, sorted_already; } ways[] = {{0, SOLID, 0}, {4, SOLID | KEPT, 0}, {2, SOLID | KEPT, 0}, {2, SOLID | KEPT, 1}};
+    const float at[2][3][2] = {{{0, 0}, {0, 64}, {64, 0}}, {{-3, -7}, {-3, 91}, {97, -7}}};
+    const auto surface = [&](Scene& s, uint32_t list, uint32_t mode, uint32_t tsp, int shape, const float (&z)[3], uint32_t colour) {
+        Send(s.m, {0x80000000 | list << 24, mode << 29, tsp, 0, 0, 0, 0, 0});
+        for (int i = 0; i < 3; i++) Send(s.m, {i == 2 ? 0xF0000000u : 0xE0000000u, F(at[shape][i][0]), F(at[shape][i][1]), F(z[i]), 0, 0, colour, 0});
+    };
+    const auto end = [](Scene& s) { Send(s.m, {0, 0, 0, 0, 0, 0, 0, 0}); };
+    const auto wrong = [](Scene& s, auto want) {
+        int n = 0;
+        for (int y = 0; y < 30; y++)
+            for (int x = 0; x < 30; x++) n += (s.Dot(x, y) & 0xFFFFFF) != want(x, y);
+        return n;
+    };
+    for (const auto& w : ways)
+    {
+        // a slanted surface through a flat one: one corner is near, the other two are far, each corner in turn
+        for (int k = 0; k < 3; k++)
+        {
+            Scene s;
+            s.m.Write(0xA05F8098, w.sorted_already, 4);
+            float z[3] = {0.5f, 0.5f, 0.5f};
+            z[k] = 1.75f;
+            surface(s, 0, 6, SOLID, 1, {1, 1, 1}, 0xFF0000FF);
+            if (w.list) end(s);
+            surface(s, w.list, 6, w.tsp, 0, z, 0xFFFF0000);
+            s.Draw();
+            // (the near corner's share of a dot is right, below or neither; from 2/5 on the surface is in front; no dot lies on that line)
+            CHECK(wrong(s, [&](int x, int y) {
+                const int share = k == 2 ? 2 * x + 1 : k == 1 ? 2 * y + 1 : 128 - (2 * x + 1) - (2 * y + 1);        // of 128
+                return share * 5 > 2 * 128 ? 0xFF0000u : 0x0000FFu;
+            }) == 0);
+        }
+        // two surfaces of other shapes at one depth: the second is in front in every dot
+        Scene s;
+        s.m.Write(0xA05F8098, w.sorted_already, 4);
+        const float z = 0.0123f;
+        surface(s, 0, 6, SOLID, 0, {z, z, z}, 0xFF0000FF);
+        if (w.list) end(s);
+        surface(s, w.list, 6, w.tsp, 1, {z, z, z}, 0xFFFF0000);
+        s.Draw();
+        CHECK(wrong(s, [](int, int) { return 0xFF0000u; }) == 0);
+    }
+    for (const uint32_t mode : {4u, 6u})            // the background at a surface's depth: "greater" keeps it, "greater or equal" doesn't
+    {
+        Scene s;
+        const float z = 0.0123f;
+        s.m.Write(0xA05F8088, F(z), 4);
+        uint32_t to = 0xA5004000;
+        for (const uint32_t v : {0u, SOLID, 0u}) s.m.Write(to, v, 4), to += 4;
+        for (const auto& c : at[1])
+            for (const uint32_t v : {F(c[0]), F(c[1]), F(z), 0xFF00FF00u}) s.m.Write(to, v, 4), to += 4;
+        surface(s, 0, mode, SOLID, 0, {z, z, z}, 0xFFFF0000);
+        s.Draw();
+        CHECK(wrong(s, [&](int, int) { return mode == 4 ? 0x00FF00u : 0xFF0000u; }) == 0);
+    }
+}
+
+// Shadow volumes. Every colour here is worked out by hand from what is sent
+static void CheckShadows()
+{
+    constexpr uint32_t SHADOWED = 0x80, TWO = 0x40, SEE_THROUGH = 4u << 29 | 5u << 26 | 2 << 22 | 1 << 20, HALF = 0x100 | 0x80, AT = 0x300000;
+    const auto end = [](Scene& s) { Send(s.m, {0, 0, 0, 0, 0, 0, 0, 0}); };
+    const auto dot = [](Scene& s, int x) { return s.Dot(x, 4) & 0xFFFFFF; };
+    // a surface over the whole picture
+    const auto surface = [](Scene& s, uint32_t header, uint32_t tsp, float depth, uint32_t colour, uint32_t second = 0, uint32_t tsp2 = 0) {
+        Send(s.m, {0x80000000 | header, 6u << 29, tsp, 0, tsp2, 0, 0, 0});
+        for (int i = 0; i < 3; i++)
+            Send(s.m, {i == 2 ? 0xF0000000u : 0xE0000000u, F(i == 2 ? 64.f : 0), F(i == 1 ? 64.f : 0), F(depth), header & TWO ? colour : 0, header & TWO ? second : 0, header & TWO ? 0 : colour, 0});
+    };
+    // one triangle of a volume, over the dots left of `wide`; `kind` 1 or 2: the volume ends with it
+    const auto side = [](Scene& s, uint32_t list, uint32_t kind, float depth, float wide, bool last = true, uint32_t cull = 0) {
+        Send(s.m, {0x80000000 | list << 24 | (kind && last ? TWO : 0), kind << 29 | cull << 27, 0, 0, 0, 0, 0, 0});
+        Send(s.m, {0xF0000000, F(wide), F(-1000), F(depth), F(wide), F(1000), F(depth), F(-1000)});
+        Send(s.m, {F(0), F(depth), 0, 0, 0, 0, 0, 0});
+    };
+    const auto volume = [&](Scene& s, uint32_t list, uint32_t kind, float near_side, float far_side, float wide) {
+        side(s, list, 0, near_side, wide), side(s, list, kind, far_side, wide);
+    };
+    // darker inside: a surface behind the volume, in it and in front of it; one that volumes don't matter to; the register off
+    for (const uint32_t header : {SHADOWED, 0u})
+        for (const uint32_t shadow : {HALF, 0x80u, 0x1FFu})
+            for (const float depth : {0.25f, 1.0f, 3.0f})
+            {
+                Scene s;
+                s.m.Write(0xA05F8074, shadow, 4);
+                surface(s, header, SOLID, depth, 0xFF8040C0), end(s);
+                volume(s, DC_LIST_OPAQUE_VOLUME, 1, 2, 0.5f, 16);
+                s.Draw();
+                const uint32_t in = depth != 1 || !header || shadow == 0x80 ? 0x8040C0 : shadow == HALF ? 0x402060 : 0x8040BF;     // (255 / 256)
+                CHECK(dot(s, 15) == in && dot(s, 16) == 0x8040C0);
+            }
+    {   // the surface that is seen counts, not one behind it; and what a farther one looks like in shadow is gone
+        for (const bool near_one : {false, true})
+        {
+            Scene s;
+            s.m.Write(0xA05F8074, HALF, 4);
+            surface(s, near_one ? 0 : SHADOWED, SOLID, 1, 0xFF808080), surface(s, near_one ? SHADOWED : 0, SOLID, 1.5f, 0xFF4040F0), end(s);
+            volume(s, DC_LIST_OPAQUE_VOLUME, 1, 2, 0.5f, 16);
+            s.Draw();
+            CHECK(dot(s, 3) == (near_one ? 0x202078u : 0x4040F0u) && dot(s, 20) == 0x4040F0);
+        }
+    }
+    {   // several volumes: two that overlap are both shadow, one of the second kind is a hole in what came before it, not in what comes after
+        Scene s;
+        s.m.Write(0xA05F8074, HALF, 4);
+        surface(s, SHADOWED, SOLID, 1, 0xFF808080), end(s);
+        volume(s, 1, 1, 2, 0.5f, 28), volume(s, 1, 1, 3, 0.75f, 20), volume(s, 1, 2, 2, 0.5f, 12), volume(s, 1, 1, 2, 0.5f, 4);
+        s.Draw();
+        CHECK(dot(s, 2) == 0x404040 && dot(s, 8) == 0x808080 && dot(s, 16) == 0x404040 && dot(s, 24) == 0x404040 && dot(s, 30) == 0x808080);
+    }
+    {   // one open surface: what is behind it is in shadow, also with a second one in front, when the volume doesn't say that it is closed
+        for (const bool closed : {false, true})
+        {
+            Scene s;
+            s.m.Write(0xA05F8074, HALF, 4);
+            surface(s, SHADOWED, SOLID, 1, 0xFF808080), end(s);
+            side(s, 1, 0, 3, 8), side(s, 1, 1, 2, 16, closed);
+            s.Draw();
+            CHECK(dot(s, 2) == (closed ? 0x808080u : 0x404040u) && dot(s, 12) == 0x404040 && dot(s, 20) == 0x808080);
+        }
+    }
+    {   // a triangle of a volume that is turned away can be left out
+        for (const uint32_t cull : {2u, 3u})
+        {
+            Scene s;
+            s.m.Write(0xA05F8074, HALF, 4);
+            surface(s, SHADOWED, SOLID, 1, 0xFF808080), end(s);
+            side(s, 1, 1, 2, 16, true, cull);
+            s.Draw();
+            CHECK(dot(s, 3) == (cull == 2 ? 0x404040u : 0x808080u));      // (its corners go round with the clock)
+        }
+    }
+    {   // the second set of colours; with the darkening switched on instead, that
+        for (const uint32_t shadow : {0u, HALF})
+        {
+            Scene s;
+            s.m.Write(0xA05F8074, shadow, 4);
+            surface(s, SHADOWED | TWO, SOLID, 1, 0xFF808080, 0xFF00FF20, SOLID), end(s);
+            volume(s, 1, 1, 2, 0.5f, 16);
+            s.Draw();
+            CHECK(dot(s, 3) == (shadow ? 0x404040u : 0x00FF20u) && dot(s, 20) == 0x808080);
+        }
+    }
+    {   // two brightnesses of two colours from the header, and a strip of two triangles with one colour each
+        Scene s;
+        Send(s.m, {0x800000E0, 6u << 29, SOLID, 0, SOLID, 0, 0, 0});        // (brightness form, two sets, no smooth colours)
+        Send(s.m, {F(1), F(1), F(0), F(0), F(1), F(0), F(0), F(1)});
+        const float x[4] = {0, 0, 64, 64}, y[4] = {0, 32, 0, 32}, bright[4][2] = {{0, 0}, {0, 0}, {1, 0.5f}, {0.5f, 1}};
+        for (int i = 0; i < 4; i++) Send(s.m, {i == 3 ? 0xF0000000u : 0xE0000000u, F(x[i]), F(y[i]), F(1), F(bright[i][0]), F(bright[i][1]), 0, 0});
+        end(s);
+        volume(s, 1, 1, 2, 0.5f, 16);
+        s.Draw();
+        CHECK((s.Dot(3, 4) & 0xFFFFFF) == 0x000080 && (s.Dot(20, 4) & 0xFFFFFF) == 0xFF0000);
+        CHECK((s.Dot(15, 30) & 0xFFFFFF) == 0x0000FF && (s.Dot(20, 30) & 0xFFFFFF) == 0x800000);
+    }
+    {   // smooth colours in a strip's second triangle, whose corners are turned round: only its left lower one is red
+        Scene s;
+        Send(s.m, {0x800000C2, 6u << 29, SOLID, 0, SOLID, 0, 0, 0});
+        const float x[4] = {0, 0, 32, 32}, y[4] = {0, 32, 0, 32};
+        for (int i = 0; i < 4; i++) Send(s.m, {i == 3 ? 0xF0000000u : 0xE0000000u, F(x[i]), F(y[i]), F(1), 0xFF0000FF, i == 1 ? 0xFFFF0000 : 0xFF000000, 0, 0});
+        end(s);
+        volume(s, 1, 1, 2, 0.5f, 100);
+        s.Draw();
+        CHECK((s.Dot(15, 30) & 0xFFFFFF) == 0x830000 && (s.Dot(23, 30) & 0xFFFFFF) == 0x440000);     // 255 * (1 - 15.5 / 32), (1 - 23.5 / 32)
+    }
+    for (const bool small : {false, true})          // two textures, each with its own place; places in whole words and in halves
+    {
+        Scene s;
+        for (uint32_t i = 0; i < 64; i++) s.m.Write(0xA4000000 + AT + i * 2, 0xF800, 2), s.m.Write(0xA4000080 + AT + i * 2, i % 8 < 4 ? 0x001F : 0x07E0, 2);
+        const uint32_t texture = 1u << 27 | 1u << 26 | AT >> 3;
+        Send(s.m, {0x800000C8 | (small ? 1u : 0u), 6u << 29, SOLID, texture, SOLID, texture + 16, 0, 0});
+        for (int i = 0; i < 3; i++)
+        {
+            const float u = i == 2 ? 8.f : 0, v = i == 1 ? 8.f : 0;                 // (the second picture lies half a picture to the right)
+            const uint32_t both = F(u + 0.5f) & 0xFFFF0000u, half = both | F(v) >> 16;
+            Send(s.m, {i == 2 ? 0xF0000000u : 0xE0000000u, F(i == 2 ? 64.f : 0), F(i == 1 ? 64.f : 0), F(1), small ? F(u) & 0xFFFF0000u : F(u), small ? 0 : F(v), ~0u, 0});
+            Send(s.m, {small ? half : F(u + 0.5f), small ? 0 : F(v), ~0u, 0, 0, 0, 0, 0});
+        }
+        end(s);
+        volume(s, 1, 1, 2, 0.5f, 16);
+        s.Draw();
+        CHECK(dot(s, 1) == 0x00FF00 && dot(s, 5) == 0x0000FF && dot(s, 9) == 0x00FF00 && dot(s, 20) == 0xFF0000);
+    }
+    for (const uint32_t sorted_already : {0u, 1u})  // see-through surfaces: each is in the volume or not, by its own depth, sorted by the chip or not
+    {
+        Scene s;
+        s.m.Write(0xA05F8074, HALF, 4), s.m.Write(0xA05F8098, sorted_already, 4);
+        surface(s, SHADOWED, SOLID, 0.5f, 0xFF0000FF), end(s);
+        volume(s, DC_LIST_OPAQUE_VOLUME, 1, 0.6f, 0.4f, 8), end(s);
+        surface(s, 0x02000000 | SHADOWED, SEE_THROUGH, 1, 0x80FF0000), surface(s, 0x02000000 | SHADOWED, SEE_THROUGH, 3, 0x8000FF00), end(s);
+        volume(s, DC_LIST_TRANSLUCENT_VOLUME, 1, 2, 0.75f, 16);
+        s.Draw();
+        // 80 is 128 / 255. blue 1 or 1/2; over it red 1 or 1/2; over that green, which is in front of the volume
+        const auto over = [](float back, float s) { return s * 128 / 255 + back * 127 / 255; };
+        const auto want = [&](float blue, float red) {
+            const auto byte = [](float f) { return uint32_t(f * 255 + 0.5f); };
+            return byte(over(over(0, red), 0)) << 16 | byte(over(0, 1)) << 8 | byte(over(over(blue, 0), 0));
+        };
+        CHECK(dot(s, 4) == want(0.5f, 0.5f) && dot(s, 12) == want(1, 0.5f) && dot(s, 20) == want(1, 1));
+    }
+    for (const uint32_t sorted_already : {0u, 1u})  // the second set says how it is blended, too: see-through outside, solid inside
+    {
+        Scene s;
+        s.m.Write(0xA05F8098, sorted_already, 4);
+        surface(s, 0, SOLID, 0.5f, 0xFF0000FF), end(s);
+        surface(s, 0x02000000 | SHADOWED | TWO, SEE_THROUGH, 1, 0x80FF0000, 0x8000FF00, SOLID | 1 << 20), end(s);
+        volume(s, DC_LIST_TRANSLUCENT_VOLUME, 1, 2, 0.75f, 16);
+        s.Draw();
+        CHECK(dot(s, 4) == 0x00FF00 && dot(s, 20) == 0x80007F);
+    }
+    {   // surfaces with holes belong to the solid ones' volumes
+        Scene s;
+        s.m.Write(0xA05F8074, HALF, 4), s.m.Write(0xA05F811C, 0x80, 4);
+        surface(s, 0, SOLID, 0.6f, 0xFF0000FF), end(s);
+        volume(s, 1, 1, 2, 0.5f, 16), end(s);
+        surface(s, 0x04000000 | SHADOWED, SOLID | 1 << 20, 1, 0xFFFF0000);
+        s.Draw();
+        CHECK(dot(s, 3) == 0x800000 && dot(s, 20) == 0xFF0000);
+    }
+    for (const uint32_t list : {0u, 2u})            // more triangles over each other than are kept at a time: the picture is done in parts
+    {
+        constexpr int SIDES = 2501;                 // (an odd number in front: inside)
+        static_assert(SIDES * 1024 > int(DC_FRAGMENT_LIMIT));
+        Scene s;
+        s.m.Write(0xA05F8074, HALF, 4);
+        surface(s, list << 24 | SHADOWED, SOLID, 1, 0xFF808080), end(s);
+        for (int i = 0; i < SIDES; i++) side(s, list + 1, i == SIDES - 1, 2, 100);
+        s.Draw();
+        int wrong = 0;
+        for (int y = 0; y < 32; y++)
+            for (int x = 0; x < 32; x++) wrong += (s.Dot(x, y) & 0xFFFFFF) != 0x404040;
+        CHECK(wrong == 0);
+    }
+}
+
 // More see-through surfaces over each other than are kept at a time: the picture is done in parts, and is the same
 static void CheckManyLayers()
 {
@@ -1027,6 +1289,7 @@ static void CheckManyLayers()
     for (const bool nearest_last : {false, true})
     {
         Scene s;
+        s.m.draw_threads = 1;
         Send(s.m, {0x82000000, 7u << 29, 4u << 29 | 5u << 26 | 2 << 22 | 1 << 20, 0, 0, 0, 0, 0});
         for (uint32_t k = 0; k < LAYERS; k++)
         {
@@ -1047,12 +1310,14 @@ static void CheckManyLayers()
 // column cut across. (CheckManyLayers shows one colour everywhere, so a part in the wrong place goes unseen.)
 static void CheckParts()
 {
+    for (const int threads : {1, 4})
     for (const bool column : {false, true})
     {
         const int size = column ? 1024 : 1280;      // the most the chip draws each way
         const uint32_t layers = DC_FRAGMENT_LIMIT / uint32_t(size) + 60;
         constexpr int WIDE = 20;                    // dots in a stripe of one colour
         Scene s;
+        s.m.draw_threads = threads;
         s.m.Write(0xA05F8068, uint32_t(column ? 0 : size - 1) << 16, 4), s.m.Write(0xA05F806C, uint32_t(column ? size - 1 : 0) << 16, 4);
         s.m.Write(0xA05F804C, column ? 1 : 0x1FF, 4);               // a column: 8 bytes from line to line
         // (along the picture, across it)
@@ -1076,8 +1341,138 @@ static void CheckParts()
         int wrong = 0;
         for (int i = 0; i < size; i++) wrong += Word(s.m, 0xA5200000 + uint32_t(i) * (column ? 8 : 4)) != colour(i / WIDE);
         CHECK(wrong == 0);
-        CHECK(s.m.most_fragments == DC_FRAGMENT_LIMIT);             // it was cut
+        // it was cut. (Four threads share the column's lines, and each has room for its own.)
+        CHECK(threads > 1 && column ? s.m.most_fragments < DC_FRAGMENT_LIMIT / 4 : s.m.most_fragments == DC_FRAGMENT_LIMIT / size_t(threads));
     }
+    {   // one dot with more surfaces than one thread's share: it may have all of the room
+        constexpr uint32_t LAYERS = DC_FRAGMENT_LIMIT / 8 + 1000;
+        Scene s;
+        s.m.draw_threads = 8;
+        s.m.Write(0xA05F8068, 0, 4), s.m.Write(0xA05F806C, 0, 4);
+        Send(s.m, {0x82000000, 7u << 29, 4u << 29 | 5u << 26 | 2 << 22 | 1 << 20, 0, 0, 0, 0, 0});
+        // (a strip that goes round the same three corners)
+        for (uint32_t k = 0; k < LAYERS + 2; k++)
+            Send(s.m, {k == LAYERS + 1 ? 0xF0000000u : 0xE0000000u, F(k % 3 == 2 ? 64.f : 0), F(k % 3 == 1 ? 64.f : 0), F(1), 0, 0, k == LAYERS + 1 ? 0xFF123456 : 0xFFFFFFFF, 0});
+        s.Draw();
+        CHECK(s.m.most_fragments == LAYERS && (s.Dot(0, 0) & 0xFFFFFF) == 0x123456);
+    }
+}
+
+// Which dots a triangle has, against the plain rule asked for each dot: inside all three edges, and of a shared edge the top or the
+// left one. Long thin triangles, corners far away, on dots and between them. And: any number of threads draws the same
+static void CheckDots()
+{
+    uint32_t seed = 12345;
+    const auto random = [&] { return seed = seed * 1664525 + 1013904223, seed >> 8; };
+    const auto place = [&]() -> float {
+        const float r = float(random() & 0xFFFF) / 65536;
+        switch (random() % 8)
+        {
+        case 0: return float(random() % 33);
+        case 1: return float(random() % 33) + 0.5f;
+        case 2: return (r - 0.5f) * 1.9e6f;
+        case 3: return (r - 0.5f) * 1000;
+        case 4: return 16 + r / 1024;
+        default: return r * 40 - 4;
+        }
+    };
+    const auto inside = [](const float* p, const float* q, float turn, float x, float y) {
+        const float ex = (q[0] - p[0]) * turn, ey = (q[1] - p[1]) * turn, side = ex * (y - p[1]) - ey * (x - p[0]);
+        return side > 0 || (side == 0 && (ey < 0 || (ey == 0 && ex > 0)));
+    };
+    const std::unique_ptr<Scene> s[3] = {std::make_unique<Scene>(), std::make_unique<Scene>(), std::make_unique<Scene>()};
+    for (int i = 0; i < 3; i++) s[i]->m.draw_threads = i * 3 + 1, Put(s[i]->m, 0x8C010000, {0xAFFE, 0x0009}), Start(s[i]->m, 0x8C010000);
+    const auto through = [](DcMachine& m) { m.Run(m.now() + DC_CLOCK / 20); };        // (while a picture is drawn, the chip starts no other)
+    int wrong = 0, other = 0, drawn = 0;
+    for (int picture = 0; picture < 300; picture++)
+    {
+        std::vector<uint32_t> want(1024, 0);
+        for (const auto& a : s) a->m.Write(0xA05F8144, 0x80000000, 4);
+        for (uint32_t k = 1; k <= 12; k++)
+        {
+            float v[3][2];
+            for (auto& c : v) c[0] = place(), c[1] = place();
+            for (const auto& a : s)
+            {
+                Send(a->m, {0x80000000, 7u << 29, SOLID, 0, 0, 0, 0, 0});
+                for (int i = 0; i < 3; i++) Send(a->m, {i == 2 ? 0xF0000000u : 0xE0000000u, F(v[i][0]), F(v[i][1]), F(1), 0, 0, 0xFF000000 | k, 0});
+            }
+            const float area = (v[1][0] - v[0][0]) * (v[2][1] - v[0][1]) - (v[2][0] - v[0][0]) * (v[1][1] - v[0][1]), turn = area > 0 ? 1.f : -1.f;
+            for (int i = 0; i < 1024 && (area > 0 || area < 0); i++)
+            {
+                const float x = float(i % 32) + 0.5f, y = float(i / 32) + 0.5f;
+                if (inside(v[0], v[1], turn, x, y) && inside(v[1], v[2], turn, x, y) && inside(v[2], v[0], turn, x, y)) want[size_t(i)] = k, drawn++;
+            }
+        }
+        for (const auto& a : s) a->Draw(), through(a->m);
+        for (int i = 0; i < 1024; i++) wrong += (s[0]->Dot(i % 32, i / 32) & 0xFFFFFF) != want[size_t(i)];
+        for (int i = 1; i < 3; i++) other += s[i]->m.vram != s[0]->m.vram;
+    }
+    CHECK(wrong == 0 && other == 0 && drawn > 100'000);
+
+    // everything at once: textures, see-through surfaces, volumes; and rows that lie over each other in memory
+    for (int picture = 0; picture < 60; picture++)
+    {
+        const uint32_t start = seed;
+        for (const auto& a : s)
+        {
+            seed = start;
+            DcMachine& m = a->m;
+            m.Write(0xA05F8144, 0x80000000, 4), m.Write(0xA05F804C, picture % 5 ? 16 : 5, 4), m.Write(0xA05F8074, picture % 2 ? 0x180 : 0x80, 4);
+            m.Write(0xA05F8098, picture % 7 == 0, 4);
+            for (uint32_t i = 0; i < 4096; i += 4) m.Write(0xA4300000 + i, random() * 257, 4);
+            for (const uint32_t list : {0u, 1u, 2u, 3u, 4u})
+            {
+                for (int k = 0; k < 20; k++)
+                {
+                    float x[3], y[3], z[3];
+                    for (int i = 0; i < 3; i++) x[i] = place(), y[i] = place(), z[i] = 0.1f + float(random() & 255) / 64;
+                    const uint32_t two = random() & 1 ? 0x80 : 0, r = random(), mode = list == 2 ? (r & 7) << 29 | (r >> 3 & 7) << 26 : 1u << 29;
+                    if (list & 1)
+                    {
+                        Send(m, {0x80000000 | list << 24 | (k % 4 == 3 ? 0x40u : 0u), k % 4 == 3 ? (random() % 2 + 1) << 29 : 0u, 0, 0, 0, 0, 0, 0});
+                        Send(m, {0xF0000000, F(x[0]), F(y[0]), F(z[0]), F(x[1]), F(y[1]), F(z[1]), F(x[2])}), Send(m, {F(y[2]), F(z[2]), 0, 0, 0, 0, 0, 0});
+                        continue;
+                    }
+                    Send(m, {0x80000008 | list << 24 | two, 6u << 29, mode | 2 << 22 | (r >> 6 & 3) << 6 | (r >> 8 & 1) << 13 | (r >> 9 & 1) << 20, (r >> 10 & 1) << 26 | (r >> 11 & 3) << 27 | 0x300000 >> 3, 0, 0, 0, 0});
+                    for (int i = 0; i < 3; i++) Send(m, {i == 2 ? 0xF0000000u : 0xE0000000u, F(x[i]), F(y[i]), F(z[i]), F(x[i] / 16), F(y[i] / 16), random() * 257, 0});
+                }
+                Send(m, {0, 0, 0, 0, 0, 0, 0, 0});
+            }
+            m.Write(0xA05F8014, 1, 4), through(m);
+        }
+        for (int i = 1; i < 3; i++) other += s[i]->m.vram != s[0]->m.vram;
+    }
+    CHECK(other == 0 && s[2]->m.drawings == 360);
+    if (std::getenv("DC_DRAW_HASH"))                // (to compare a changed drawing with the one before it)
+    {
+        uint64_t hash = 0xCBF29CE484222325;
+        for (const uint8_t b : s[0]->m.vram) hash = (hash ^ b) * 0x100000001B3;
+        printf("everything at once: %016llx\n", static_cast<unsigned long long>(hash));
+    }
+}
+
+// The threads that draw together: each piece once, whatever their number, and what one of them throws comes out
+static void CheckWorkers()
+{
+    for (const int helpers : {0, 1, 5})
+    {
+        DcWorkers w(helpers);
+        CHECK(w.Threads() == helpers + 1);
+        for (int count = 0; count < 200; count++)
+        {
+            std::vector<std::atomic<int>> done(size_t(count) + 1);
+            w.Run(count, [&](int i) { done[size_t(i)]++; });
+            CHECK(std::count_if(done.begin(), done.end(), [](const std::atomic<int>& n) { return n == 1; }) == count && done[size_t(count)] == 0);
+        }
+        std::atomic<int> ran = 0;
+        std::string said;
+        try { w.Run(20, [&](int i) { ran++; if (i == 7) throw std::runtime_error("seven"); }); }
+        catch (const std::exception& e) { said = e.what(); }
+        CHECK(said == "seven" && ran == 20);
+    }
+    const int own = DcWorkers::Helpers();
+    CHECK(own >= 0 && own <= 7);
 }
 
 // See-through surfaces the chip sorts: at the same depth the one sent later lies on top, and solid ones hide what is behind them
@@ -1190,6 +1585,20 @@ static void CheckVmu()
     CHECK(free_blocks == 200 && length == word(255, 0x4C));
 }
 
+// A game's compiled code that was cut short: refused with a reason, and nothing of it is touched
+static void CheckHalfLibrary()
+{
+#ifndef __APPLE__
+    const std::filesystem::path half = std::filesystem::temp_directory_path() /
+        ("dc-half-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".lib");
+    std::string why;
+    CHECK(HalfLibrary(half));
+    CHECK(!DcCode_Load(half, why) && why == "it is damaged (part of the file is missing); build it again");
+    std::error_code e;
+    std::filesystem::remove(half, e);
+#endif
+}
+
 // The player's saves on the disk: whatever happens, one whole file stays
 static void CheckSaves()
 {
@@ -1206,6 +1615,11 @@ static void CheckSaves()
     int lines = 0;
     auto log = [&](const std::string&) { lines++; };
     auto make = [&] { return DcSaveFile(file, 131072, DcVmu_Whole, log); };
+    auto helpers = [&] {                            // files that a write leaves beside the save
+        int n = 0;
+        for (const auto& f : fs::directory_iterator(file.parent_path(), e)) n += SaveFile_IsHelper(f.path());
+        return n;
+    };
     // a file of `n` blocks from block `first` upwards, in entry `entry`; `contents` in all its bytes
     auto add = [](DcVmu& v, int entry, int first, int n, uint8_t contents) {
         uint8_t *d = &v.data[size_t(253 * 512 + entry * 32)], *table = &v.data[254 * 512];
@@ -1247,7 +1661,7 @@ static void CheckSaves()
         s.Tick(v.data, v.changed, DC_CLOCK / 4), s.Tick(v.data, v.changed, DC_CLOCK * 6 / 10);
         CHECK(!fs::exists(file));                   // still quiet for too short
         s.Tick(v.data, v.changed, DC_CLOCK);
-        CHECK(read(file) == good && !fs::exists(beside(".bak")) && !fs::exists(beside(".new")));
+        CHECK(read(file) == good && !fs::exists(beside(".bak")) && !helpers());
         fs::remove(file, e);
         s.Tick(v.data, v.changed, DC_CLOCK * 9);
         CHECK(!fs::exists(file) && s.Flush(v.data, v.changed, DC_CLOCK * 9) && !fs::exists(file));
@@ -1257,12 +1671,13 @@ static void CheckSaves()
     add(v, 1, 30, 2, 3);
     const std::vector<uint8_t> second = v.data;
     {   // the next session: the file from its start is kept, once; what a crash left behind doesn't matter
-        write(beside(".new"), {1, 2, 3});
+        write(beside(".12-3.tmp"), {1, 2, 3});
         DcSaveFile s = make();
         std::vector<uint8_t> d;
         CHECK(s.Load(d) && d == first);
         s.Tick(v.data, v.changed, 0), s.Tick(v.data, v.changed, DC_CLOCK);
-        CHECK(read(file) == second && read(beside(".bak")) == first && !fs::exists(beside(".new")));
+        CHECK(read(file) == second && read(beside(".bak")) == first && helpers() == 1);
+        fs::remove(beside(".12-3.tmp"), e);
         add(v, 2, 40, 1, 4);
         s.Tick(v.data, v.changed, DC_CLOCK * 2), s.Tick(v.data, v.changed, DC_CLOCK * 3);
         CHECK(read(file) == v.data && read(beside(".bak")) == first);
@@ -1287,13 +1702,182 @@ static void CheckSaves()
         DcSaveFile s = make();
         std::vector<uint8_t> d;
         CHECK(s.Load(d));
-        fs::create_directories(beside(".new") / "in the way", e);
+        g_saveFileFailClose = [](const fs::path&) { return true; };
         v.data[10 * 512] = 100, v.changed = true;
         for (int i = 0; i < 40; i++) s.Tick(v.data, v.changed, DC_CLOCK * uint64_t(i) / 10);
         CHECK(read(file) == old && lines == 1 && !s.Flush(v.data, v.changed, DC_CLOCK * 4) && read(file) == old);
-        fs::remove_all(beside(".new"), e);
+        g_saveFileFailClose = nullptr;
         s.Tick(v.data, v.changed, DC_CLOCK * 60);
-        CHECK(read(file) == v.data);
+        CHECK(read(file) == v.data && !helpers());
+    }
+    {   // another program holds the save: the new one waits beside it, and is there at the next start
+        lines = 0;
+        const std::vector<uint8_t> old = read(file);
+        {
+            DcSaveFile s = make();
+            std::vector<uint8_t> d;
+            CHECK(s.Load(d) && d == old);
+            v.data[10 * 512] = 101, v.changed = true;
+            g_saveFileFailRename = [](const fs::path&, const fs::path& to) { return to.filename() == "unit.vmu"; };
+            CHECK(!s.Flush(v.data, v.changed, DC_CLOCK) && read(file) == old && helpers() == 1 && lines == 1);
+        }
+        {   // ... still held: the waiting one is read
+            DcSaveFile s = make();
+            std::vector<uint8_t> d;
+            CHECK(s.Load(d) && d == v.data && read(file) == old);
+        }
+        g_saveFileFailRename = nullptr;
+        DcSaveFile s = make();
+        std::vector<uint8_t> d;
+        CHECK(s.Load(d) && d == v.data && read(file) == v.data && !helpers());
+    }
+    {   // a file that is there and can't be read (here: a folder): nothing is saved, and the game mustn't start
+        const fs::path strange = folder / "strange.bin";
+        fs::create_directories(strange, e);
+        DcSaveFile s(strange, 4, nullptr, log);
+        std::vector<uint8_t> d{1, 2, 3, 4};
+        bool changed = true;
+        CHECK(!s.Load(d) && s.Locked() && d[3] == 4 && !s.Flush(d, changed, 0) && fs::is_directory(strange));
+    }
+    {   // a stop while the program saves: not through before it has been quiet; what never gets through goes, and stays beside the file
+        const std::vector<uint8_t> old = read(file);
+        const uint64_t ms = DC_CLOCK / 1000;
+        DcSaveFile s = make();
+        std::vector<uint8_t> d;
+        CHECK(s.Load(d) && s.Through());
+        for (uint64_t t = 0; t <= 900; t++)         // a part every 0.1 s, the last one at 0.4 s
+        {
+            if (t % 100 == 0 && t <= 400) d[10 * 512 + t] ^= 0xFF, v.changed = true;
+            s.Tick(d, v.changed, 1000 * ms + t * ms);
+            CHECK(s.Through() == (t >= 900));
+            if (t % 50 == 0) CHECK((read(file) == old) == (t < 900));
+        }
+        CHECK(read(file) == d);
+        const std::vector<uint8_t> done = d;
+        fs::remove(beside(".unfinished"), e);
+        for (uint64_t t = 0; t < 12000; t++)        // (never quiet, and it says of nothing that it is whole: the file stays)
+        {
+            if (t % 100 == 0) d[10 * 512 + 1]++, v.changed = true;
+            s.Tick(d, v.changed, 5000 * ms + t * ms);
+        }
+        CHECK(!s.Through() && read(file) == done);
+        const std::vector<uint8_t> half = d;
+        s.Abandon(d, v.changed);
+        CHECK(d == done && s.Through() && read(file) == done && read(beside(".unfinished")) == half);
+        s.Tick(d, v.changed, 19000 * ms);
+        CHECK(read(file) == done);
+    }
+    {   // a long rest, then a save in several pieces: the time counts from the last piece, so none of them goes in alone
+        DcSaveFile s = make();
+        std::vector<uint8_t> d;
+        CHECK(s.Load(d));
+        const uint64_t ms = DC_CLOCK / 1000;
+        d[10 * 512]++, v.changed = true;
+        for (uint64_t t = 0; t < 8000; t += 10) s.Tick(d, v.changed, 1000 * ms + t * ms);
+        const std::vector<uint8_t> old = read(file);
+        CHECK(old == d);
+        std::vector<uint8_t> pass = old;            // (what the unit held before the first piece)
+        for (uint64_t t = 0; t < 2600; t += 10)     // six pieces, 0.4 s apart
+        {
+            if (t % 400 == 0 && t <= 2000) d[11 * 512 + t]++, v.changed = true;
+            s.Tick(d, v.changed, 9000 * ms + t * ms, &pass);
+            CHECK(read(file) == (t < 2500 ? old : d));
+        }
+    }
+    {   // another program holds the save: a stop doesn't wait long for it
+        DcSaveFile s = make();
+        std::vector<uint8_t> d;
+        CHECK(s.Load(d));
+        g_saveFileFailRename = [](const fs::path&, const fs::path& to) { return to.filename() == "unit.vmu"; };
+        std::vector<uint8_t> pass = d;
+        pass[10 * 512]++, d[10 * 512] += 2, v.changed = true;
+        const auto from = std::chrono::steady_clock::now();
+        s.Tick(d, v.changed, 1000 * DC_CLOCK / 1000), s.Tick(d, v.changed, 2 * DC_CLOCK, &pass), s.Abandon(d, v.changed, &pass);
+        CHECK(std::chrono::steady_clock::now() - from < std::chrono::milliseconds(700));        // (a second for each try, unless told otherwise)
+        g_saveFileFailRename = nullptr;
+        DcSaveFile again = make();
+        CHECK(again.Load(d) && read(file) == d && d[10 * 512] == uint8_t(pass[10 * 512] + 1));       // (the save was over: the newest, not the one before)
+        // ... nor does a save that ends soon after one that failed get lost: a stop doesn't leave it for the next try in five seconds
+        g_saveFileFailRename = [](const fs::path&, const fs::path& to) { return to.filename() == "unit.vmu"; };
+        d[10 * 512]++, v.changed = true, again.Tick(d, v.changed, DC_CLOCK), again.Tick(d, v.changed, 2 * DC_CLOCK, &pass);
+        CHECK(again.Through());
+        pass = d, d[10 * 512]++, v.changed = true, again.Tick(d, v.changed, 3 * DC_CLOCK, &pass);
+        CHECK(!again.Through());
+        again.Hurry(), again.Tick(d, v.changed, 4 * DC_CLOCK, &pass);
+        CHECK(again.Through());
+        again.Abandon(d, v.changed, &pass);
+        g_saveFileFailRename = nullptr;
+        const uint8_t newest = d[10 * 512];
+        DcSaveFile third = make();
+        CHECK(third.Load(d) && read(file) == d && d[10 * 512] == newest);
+    }
+    {   // a program that saves all the time: its last whole contents are stored every five seconds and at a stop, and what it wrote since then goes
+        DcSaveFile s = make();
+        std::vector<uint8_t> d, pass;
+        CHECK(s.Load(d));
+        const uint64_t ms = DC_CLOCK / 1000;
+        std::vector<uint8_t> last = read(file);
+        int stored = 0;
+        fs::remove(beside(".unfinished"), e);
+        for (uint64_t t = 0; t < 21'000; t++)
+        {
+            if (t % 16 == 0) pass = d;
+            if (t % 16 < 4) std::fill_n(d.begin() + 10 * 512 + ptrdiff_t(t % 16) * 128, 128, uint8_t(t / 16)), v.changed = true;
+            s.Tick(d, v.changed, 20'000 * ms + t * ms, &pass);
+            if (t % 100 == 0)
+                if (const std::vector<uint8_t> now = read(file); now != last) stored++, last = now;
+        }
+        CHECK(stored == 4 && last[10 * 512] == last[10 * 512 + 511] && !s.Through());
+        d[10 * 512]++;
+        s.Abandon(d, v.changed, &pass);
+        const std::vector<uint8_t> whole = read(file);
+        CHECK(d == whole && whole[10 * 512] == whole[10 * 512 + 511] && whole != last && pass.empty() && !fs::exists(beside(".unfinished")) && s.Through());
+        // what was quiet is newer than the last whole contents before it: they never come back
+        pass = d, d[10 * 512]++, v.changed = true;
+        s.Tick(d, v.changed, 50'000 * ms, &pass), s.Tick(d, v.changed, 50'600 * ms, &pass);
+        CHECK(read(file) == d && pass.empty() && s.Through());
+        const std::vector<uint8_t> quiet = d;
+        d[11 * 512]++, v.changed = true, s.Tick(d, v.changed, 50'700 * ms, &pass), s.Abandon(d, v.changed, &pass);
+        CHECK(d == quiet && read(file) == quiet && fs::exists(beside(".unfinished")));
+        // a pause: the whole contents are stored, the rest still waits
+        d[11 * 512]++, v.changed = true, pass = d, d[12 * 512]++;
+        const std::vector<uint8_t> paused = pass;
+        s.Tick(d, v.changed, 50'800 * ms, &pass), s.Meanwhile(50'810 * ms, &pass);
+        CHECK(read(file) == paused && !s.Through());
+        s.Tick(d, v.changed, 51'400 * ms, &pass);
+        CHECK(read(file) == d && s.Through());
+        fs::remove(beside(".unfinished"), e);
+        // contents whose tables don't fit are never taken as whole
+        const std::vector<uint8_t> before = d;
+        std::vector<uint8_t> strange = d;
+        strange[253 * 512 + 0x18] = 7, d[10 * 512]++, v.changed = true;
+        s.Tick(d, v.changed, 60'000 * ms, &strange), s.Abandon(d, v.changed, &strange);
+        CHECK(d == before && read(file) == before && fs::exists(beside(".unfinished")));
+    }
+    {   // the machine's side: the contents are whole when a part is written that was written before
+        auto p = std::make_unique<DcMachine>();
+        DcMachine& m = *p;
+        const auto part = [&](uint32_t block, uint32_t n, uint8_t value) {
+            const uint32_t q = 0x8C100000;
+            m.Write(q, 0x80000022, 4), m.Write(q + 4, 0x0C200000, 4), m.Write(q + 8, 12 | 1 << 8 | 34 << 24, 4);
+            m.Write(q + 12, 0x02000000, 4), m.Write(q + 16, block << 24 | n << 8, 4);
+            for (uint32_t i = 0; i < 32; i++) m.Write(q + 20 + i * 4, value * 0x01010101u, 4);
+            m.Write(0xA05F6C04, 0x0C100000, 4), m.Write(0xA05F6C14, 1, 4), m.Write(0xA05F6C18, 1, 4);
+            m.Run(m.now() + DC_CLOCK / 100);
+        };
+        m.pad[0].connected = m.vmu[0].connected = true;
+        DcVmu_Format(m.vmu[0]);
+        Put(m, 0x8C010000, {0xAFFE, 0x0009});
+        Start(m, 0x8C010000);
+        for (uint32_t n = 0; n < 4; n++) part(100, n, 1);
+        part(101, 0, 1);
+        CHECK(m.vmu[0].pass.empty() && m.vmu[0].data[100 * 512 + 511] == 1 && m.vmu[0].data[101 * 512] == 1);
+        part(100, 2, 2);
+        CHECK(m.vmu[0].pass.size() == 131072 && m.vmu[0].pass[100 * 512 + 256] == 1 && m.vmu[0].pass[101 * 512] == 1 && m.vmu[0].data[100 * 512 + 256] == 2);
+        part(100, 1, 2), part(101, 0, 2);
+        CHECK(m.vmu[0].pass[100 * 512 + 128] == 1);
+        part(100, 2, 3);
+        CHECK(m.vmu[0].pass[100 * 512 + 128] == 2 && m.vmu[0].pass[101 * 512] == 2 && m.vmu[0].pass[100 * 512 + 256] == 2);
     }
     for (const size_t size : {size_t(0), size_t(131071), size_t(131073)})      // a file that isn't one: kept, never overwritten
     {
@@ -1781,41 +2365,511 @@ struct PlainDisc : DcDisc
     }
 };
 
-#ifdef DC_IMAGE
-// --image: the player's own disc through the shared reader (runtime/disc). Both count sectors from 0 behind the
-// lead-in, and both put a GD-ROM's high density area at 45000, so the numbers pass through unchanged.
-struct ImageDisc : DcDisc
-{
-    std::unique_ptr<DiscSource> source;
-    bool whole = true;
-    bool Open(const std::string& path, std::string* error)
-    {
-        source = DiscImage_Open(PathFromUtf8(path), error);
-        if (!source) return false;
-        const DiscMedium medium = source->medium();
-        bool xa = false;
-        for (const DiscTrack& t : source->tracks())
-        {
-            if (t.start > 0xFFFFFFFFu || t.sectors > 0xFFFFFFFFu) return *error = "The image is larger than any disc.", false;
-            // the high density area is the second session of a GD-ROM (disc_image.h)
-            tracks.push_back({t.number, t.session, t.kind == DiscTrackKind::Audio, uint32_t(t.start), uint32_t(t.sectors),
-                              medium == DiscMedium::GdRom && t.session == 2});
-            whole = whole && t.whole;
-            xa = xa || t.kind == DiscTrackKind::Mode2;
-        }
-        kind = medium == DiscMedium::GdRom ? DC_DISC_GDROM : xa ? DC_DISC_CD_XA : DC_DISC_CD;
-        return true;
-    }
-    bool Read(uint32_t sector, uint32_t count, uint8_t* out) override { return source->read_data(sector, count, out); }
-    bool HasWhole() const override { return whole; }
-    bool ReadWhole(uint32_t sector, uint32_t count, uint8_t* out) override
-    {
-        for (uint32_t i = 0; i < count; i++)
-            if (!source->read_raw(uint64_t(sector) + i, out + size_t(i) * 2352)) return false;
-        return true;
-    }
+// The sound chip and its processor: sound_arm.s beside this file, assembled (how: its first lines)
+static const uint32_t SOUND_ARM[] = {
+    0xEA000015, 0xEA00003C, 0xEA000037, 0xEAFFFFFE, 0xEAFFFFFE, 0xEAFFFFFE,
+    0xEAFFFFFE, 0xE599B500, 0xE58AB014, 0xE599C0A0, 0xE59AB028, 0xE18BB00C,
+    0xE58AB028, 0xE589C0A4, 0xE3A0C001, 0xE589C504, 0xE59AC018, 0xE28CC001,
+    0xE58AC018, 0xE3A0C020, 0xE589C0B8, 0xE58A801C, 0xE25EF004, 0xE3A0D801,
+    0xE321F0D1, 0xE3A0DA0F, 0xE3A08011, 0xE59F9090, 0xE3A0AA01, 0xE321F0D3,
+    0xE3A08022, 0xE59F9080, 0xE3A0AA01, 0xE3A00005, 0xEF000042, 0xE58A0000,
+    0xE0810392, 0xE58A0004, 0xE58A8008, 0xE3A01040, 0xE58910A8, 0xE3A01000,
+    0xE58910AC, 0xE3A01040, 0xE58910B0, 0xE3A01E1F, 0xE5891090, 0xE599109C,
+    0xE3811040, 0xE589109C, 0xE321F093, 0xE3A03000, 0xE3A04000, 0xE2833001,
+    0xE2844001, 0xE1530004, 0x158A302C, 0xE58A3010, 0xEAFFFFF9, 0xE2800001,
+    0xE14FC000, 0xE58AC00C, 0xE1B0F00E, 0xE3A00055, 0xE1B0F00E, 0x00802800,
 };
-#endif
+
+static void CheckSound()
+{
+    constexpr uint32_t REGS = 0xA0700000, MEM = 0xA0800000, OUT = MEM + 0x1000;
+    constexpr uint64_t MS = DC_CLOCK / 1000;
+    // the timers alone, seen by the main processor: a step every 1 << n samples, from where they were set
+    {
+        auto p = std::make_unique<DcMachine>();
+        DcMachine& m = *p;
+        Put(m, 0x8C010000, {0xAFFE, 0x0009});
+        Start(m, 0x8C010000);
+        m.Run(MS);
+        m.Write(REGS + 0x2890, 0x0200 | 0xFE, 4);      // timer A: every 4 samples, from FE
+        m.Write(REGS + 0x2894, 0x0000 | 0x10, 4);      // timer B: every sample, from 10
+        const uint64_t from = m.sound_samples;
+        m.Run(m.now() + 3 * MS);
+        const uint32_t a = m.Read(REGS + 0x2890, 4), b = m.Read(REGS + 0x2894, 4);
+        const uint64_t n = m.sound_samples - from;
+        CHECK(n == 132 || n == 133);                    // 3 ms of 44,100 samples a second
+        CHECK(a == (0x0200 | ((0xFE + n / 4) & 0xFF)));
+        CHECK(b == ((0x10 + n) & 0xFF));
+        CHECK((m.Read(REGS + 0x28B8, 4) & 0x1C0) == 0x40);      // only A went over FF
+        CHECK(m.Read(REGS + 0x28A0, 4) == 0x40);
+        CHECK(!(m.irq_state[1] & 2));                   // not enabled for the main processor
+        m.Write(REGS + 0x28B4, 0x40, 4);                // enabled: the system chip sees it at once
+        CHECK(m.irq_state[1] & 2);
+        m.Write(REGS + 0x28BC, 0x40, 4);                // cleared
+        CHECK(!(m.irq_state[1] & 2) && m.Read(REGS + 0x28B8, 4) == 0);
+        CHECK(m.Read(REGS + 0x2C00, 4) == 1 && m.arm.cycles == 0);      // the processor was held all the time
+    }
+    // our program on the sound processor
+    auto p = std::make_unique<DcMachine>();
+    DcMachine& m = *p;
+    Put(m, 0x8C010000, {0xAFFE, 0x0009});
+    Start(m, 0x8C010000);
+    for (size_t i = 0; i < std::size(SOUND_ARM); i++) m.Write(MEM + uint32_t(i) * 4, SOUND_ARM[i], 4);
+    m.Write(REGS + 0x28B4, 0x20, 4);                    // the sound processor may interrupt the main one
+    m.Run(MS);
+    CHECK(Word(m, OUT + 0x10) == 0 && m.arm.cycles == 0);   // held in reset: nothing runs
+    m.Write(REGS + 0x2C00, 0, 4);                       // let go
+    m.Run(m.now() + 10 * MS);
+    CHECK(Word(m, OUT) == 6);                           // the SWI came back with r0 + 1
+    CHECK(Word(m, OUT + 0x04) == 0x55 && m.arm.undefined == 1);
+    CHECK(Word(m, OUT + 0x08) == 0x22);                 // supervisor's r8, not FIQ mode's
+    CHECK(Word(m, OUT + 0x0C) == 0xD3);                 // what SWI saved: supervisor mode, both interrupts off
+    CHECK(Word(m, OUT + 0x14) == 5);                    // the level of timer A
+    CHECK(Word(m, OUT + 0x18) == 1);                    // 441 samples: once at about 34
+    CHECK(Word(m, OUT + 0x1C) == 0x11);                 // FIQ mode's own r8
+    CHECK(Word(m, OUT + 0x28) == 0x40);
+    CHECK(m.irq_state[1] & 2);                          // and the main processor was asked
+    m.Write(REGS + 0x28BC, 0x20, 4);
+    CHECK(!(m.irq_state[1] & 2));
+    const uint32_t beat = Word(m, OUT + 0x10);
+    m.Run(m.now() + MS);
+    CHECK(beat > 1000 && Word(m, OUT + 0x10) > beat);   // the main processor sees it going on
+    m.Run(m.now() + 89 * MS);                           // 100 ms in all: 4,410 samples, 1 + (4,410 - 34) / 512
+    CHECK(Word(m, OUT + 0x18) == 9);
+    CHECK(Word(m, OUT + 0x2C) == 0);                    // each fast interrupt came back to the instruction it stopped before
+    // the main processor asks (SCIPD bit 5); the program clears whatever it saw
+    m.Write(REGS + 0x289C, 0x60, 4);
+    m.Write(REGS + 0x28A0, 0x20, 4);
+    m.Run(m.now() + MS / 10);
+    // (timers B and C count too, from 0 every sample, so they are pending as well: not enabled, they ask nothing)
+    CHECK(Word(m, OUT + 0x18) == 10 && Word(m, OUT + 0x28) == 0x1E0 && (m.Read(REGS + 0x28A0, 4) & 0x60) == 0);
+    // held again: it stops; let go: it starts from 0 again
+    m.Write(REGS + 0x2C00, 1, 4);
+    const uint32_t stopped = Word(m, OUT + 0x10);
+    const uint64_t cycles = m.arm.cycles;
+    m.Run(m.now() + MS);
+    CHECK(Word(m, OUT + 0x10) == stopped && m.arm.cycles == cycles);
+    m.Write(OUT, 0, 4);
+    m.Write(REGS + 0x2C00, 0, 4);
+    m.Run(m.now() + MS);
+    CHECK(Word(m, OUT) == 6 && m.arm.strays == 0);
+    // the same program twice gives the same at every moment, however often the main processor looks
+    auto q = std::make_unique<DcMachine>();
+    DcMachine& n = *q;
+    Put(n, 0x8C010000, {0xAFFE, 0x0009});
+    Start(n, 0x8C010000);
+    for (size_t i = 0; i < std::size(SOUND_ARM); i++) n.Write(MEM + uint32_t(i) * 4, SOUND_ARM[i], 4);
+    auto r = std::make_unique<DcMachine>();
+    DcMachine& o = *r;
+    Put(o, 0x8C010000, {0xAFFE, 0x0009});
+    Start(o, 0x8C010000);
+    for (size_t i = 0; i < std::size(SOUND_ARM); i++) o.Write(MEM + uint32_t(i) * 4, SOUND_ARM[i], 4);
+    n.Write(REGS + 0x2C00, 0, 4), o.Write(REGS + 0x2C00, 0, 4);
+    bool same = true;
+    for (int i = 1; i <= 200; i++)
+    {
+        n.Run(n.now() + 9973);                          // n looks often, o only every tenth time
+        if (i % 10 == 0)
+        {
+            o.Run(n.now());
+            same &= Word(n, OUT + 0x10) == Word(o, OUT + 0x10) && n.arm.cycles == o.arm.cycles && Word(n, OUT + 0x18) == Word(o, OUT + 0x18);
+        }
+        else (void)Word(n, OUT + 0x10);
+    }
+    CHECK(same);
+    // a read of sound memory brings the sound processor up to the main processor's time first
+    n.Run(n.now() + 12345);
+    (void)Word(n, OUT + 0x10);
+    const uint64_t due = n.now() * DC_ARM_NUM / DC_ARM_DEN;
+    CHECK(n.arm_time >= due && n.arm_time < due + 8);
+}
+
+// sound_arm2.s beside this file, assembled as sound_arm.s says
+static const uint32_t SOUND_ARM2[] = {
+    0xEA000006, 0xEAFFFFFE, 0xEA000013, 0xEAFFFFFE, 0xEAFFFFFE, 0xEAFFFFFE,
+    0xEAFFFFFE, 0xEAFFFFFE, 0xE3A0AA01, 0xE321F0D1, 0xE3A080F8, 0xE3A090F9,
+    0xE3A0D0FD, 0xE3A0E0FE, 0xE3A0AA01, 0xE321F0D0, 0xE3A08018, 0xE3A09019,
+    0xE3A0D01D, 0xE3A0E01E, 0xEF000001, 0xEF000002, 0xEAFFFFFE, 0xE14F0000,
+    0xE51E1004, 0xE20110FF, 0xE3510001, 0x058A0000, 0x01B0F00E, 0xE3510003,
+    0x058A0020, 0x0A00000C, 0xE321F0D1, 0xE3A00C11, 0xE8C06300, 0xE58A8004,
+    0xE3A010A8, 0xE3A020A9, 0xE28A3E12, 0xE8830006, 0xE8D30300, 0xE28A3E11,
+    0xE8C30300, 0xE58A8118, 0xEF000003, 0xE321F0D2, 0xE3A010D3, 0xE169F001,
+    0xE3A0DC12, 0xE28F200C, 0xE58D2004, 0xE3A01077, 0xE58D1000, 0xE8DD8001,
+    0xE10F3000, 0xE58A3008, 0xE58A000C, 0xE59F4034, 0xE5945000, 0xE58A5010,
+    0xE3A04602, 0xE5945000, 0xE58A5014, 0xE59F6020, 0xE3A07001, 0xE5867000,
+    0xE5967000, 0xE2077001, 0xE58A7018, 0xE3A07099, 0xE58A701C, 0xEAFFFFFE,
+    0x007FFFFC, 0x00802C00,
+};
+
+// The sound processor's other modes: STM/LDM with ^ (with and without pc), the saved status word when the mode
+// changes, sound memory seen again above 2 MB, and the reset word, which the processor can't write itself
+static void CheckSoundModes()
+{
+    constexpr uint32_t REGS = 0xA0700000, MEM = 0xA0800000, OUT = MEM + 0x1000;
+    auto p = std::make_unique<DcMachine>();
+    DcMachine& m = *p;
+    Put(m, 0x8C010000, {0xAFFE, 0x0009});
+    Start(m, 0x8C010000);
+    for (size_t i = 0; i < std::size(SOUND_ARM2); i++) m.Write(MEM + uint32_t(i) * 4, SOUND_ARM2[i], 4);
+    m.Write(MEM + 0x1FFFFC, 0xCAFEF00D, 4);            // the last word of the 2 MB
+    m.Write(REGS + 0x2C00, 0, 4);                       // let go
+    m.Run(m.now() + DC_CLOCK / 1000);
+    CHECK(Word(m, OUT + 0x1C) == 0x99);                 // the end was reached
+    CHECK((Word(m, OUT + 0x00) & 0xFF) == 0xD0);        // SWI from user mode saved user mode, not supervisor's
+    CHECK((Word(m, OUT + 0x20) & 0xFF) == 0xD1);        // SWI from FIQ mode saved FIQ mode
+    CHECK(Word(m, OUT + 0x100) == 0x18 && Word(m, OUT + 0x104) == 0x19 && Word(m, OUT + 0x108) == 0x1D && Word(m, OUT + 0x10C) == 0x1E);
+    CHECK(Word(m, OUT + 0x04) == 0xF8);                 // STM ^ in FIQ mode left FIQ's own r8 alone
+    CHECK(Word(m, OUT + 0x110) == 0xA8 && Word(m, OUT + 0x114) == 0xA9);    // LDM ^ without pc loaded the user's r8, r9
+    CHECK(Word(m, OUT + 0x118) == 0xF8);                // and not FIQ mode's
+    CHECK((Word(m, OUT + 0x08) & 0xFF) == 0xD3 && Word(m, OUT + 0x0C) == 0x77);     // LDM ^ with pc: SPSR back, r0 loaded
+    CHECK(Word(m, OUT + 0x10) == 0xCAFEF00D);           // 7FFFFC is 1FFFFC
+    CHECK(Word(m, OUT + 0x14) == SOUND_ARM2[0]);        // 200000 is 000000
+    CHECK(Word(m, OUT + 0x18) == 0 && (m.Read(REGS + 0x2C00, 4) & 1) == 0);         // its own write of 1 to 2C00 held nothing
+    CHECK(m.arm.strays == 0 && m.arm.undefined == 0);
+}
+
+// When the sound chip's interrupts come: to the main processor in the cycle its sample belongs to (with 28B4 set
+// the chip is looked at every sample), and the samples counted exactly every 64 cycles of the sound processor's
+static void CheckSoundTiming()
+{
+    constexpr uint32_t REGS = 0xA0700000, MEM = 0xA0800000;
+    constexpr uint64_t MS = DC_CLOCK / 1000;
+    {
+        auto p = std::make_unique<DcMachine>();
+        DcMachine& m = *p;
+        Put(m, 0x8C010000, {0xAFFE, 0x0009});
+        Start(m, 0x8C010000);
+        m.Run(MS);
+        m.Write(REGS + 0x28B4, 0x40, 4);                // timer A to the main processor
+        m.Write(REGS + 0x2890, 0x0000 | 0xF0, 4);       // a step every sample from F0: over FF at the 16th
+        const uint64_t over = m.sound_samples + 15;     // the sample that brings it over (counted from 0)
+        const uint64_t at = (over * 2'000'000 + 440) / 441;     // the main processor's first cycle in that sample
+        uint64_t last_clear = m.now();
+        for (int i = 0; i < 200000 && !(m.irq_state[1] & 2); i++) last_clear = m.now(), m.Run(m.now() + 1);
+        // (seen at the end of the instruction that reaches that cycle: a few cycles of slack, far below a sample's 4,535)
+        CHECK((m.irq_state[1] & 2) && last_clear < at + 4 && m.now() >= at && m.now() < at + 8);
+        CHECK(m.sound_samples == over + 1);
+    }
+    {   // the sound processor running (sound_arm.s): after any look, the samples counted are exactly those whose
+        // first cycle (64 n) the processor has reached
+        auto p = std::make_unique<DcMachine>();
+        DcMachine& m = *p;
+        Put(m, 0x8C010000, {0xAFFE, 0x0009});
+        Start(m, 0x8C010000);
+        for (size_t i = 0; i < std::size(SOUND_ARM); i++) m.Write(MEM + uint32_t(i) * 4, SOUND_ARM[i], 4);
+        m.Write(REGS + 0x2C00, 0, 4);
+        bool exact = true;
+        for (int i = 0; i < 3000; i++)
+        {
+            m.Run(m.now() + 997 + uint64_t(i % 13) * 7);
+            (void)m.Read(REGS + 0x2890, 4);             // a look brings the chip up to now
+            exact &= m.sound_samples >= 1 && (m.sound_samples - 1) * 64 <= m.arm_time && m.arm_time < m.sound_samples * 64;
+        }
+        CHECK(exact && m.arm.cycles > 0);
+    }
+}
+
+// sound_l1.s and sound_l2.s beside this file, assembled as sound_arm.s says
+static const uint32_t SOUND_L1[] = {
+    0xE59F0020, 0xE3A02A01, 0xE5921000, 0xE3510000, 0x0AFFFFFC, 0xE3A01040,
+    0xE58010B4, 0xE3A01001, 0xE5821004, 0xEAFFFFFE, 0x00802800,
+};
+static const uint32_t SOUND_L2[] = {
+    0xEA000016, 0xEAFFFFFE, 0xEAFFFFFE, 0xEAFFFFFE, 0xEAFFFFFE, 0xEAFFFFFE,
+    0xEAFFFFFE, 0xE59F8080, 0xE5989000, 0xE2099007, 0xE3A0AA01, 0xE59AB000,
+    0xE08AC10B, 0xE58C9004, 0xE28BB001, 0xE58AB000, 0xE3590001, 0x03A0B040,
+    0x13A0B080, 0xE59FC054, 0xE58CB000, 0xE3A0B001, 0xE588B004, 0xE25EF004,
+    0xE59F0044, 0xE3A01040, 0xE58010A8, 0xE3A01080, 0xE58010AC, 0xE3A01000,
+    0xE58010B0, 0xE59F102C, 0xE58010A4, 0xE3A010C0, 0xE580109C, 0xE3A010F0,
+    0xE3A020F0, 0xE2803090, 0xE8830006, 0xE321F093, 0xEAFFFFFE, 0x00802D00,
+    0x008028A4, 0x00802800, 0x000007FF,
+};
+
+// When the sound processor itself enables an interrupt to the main processor (28B4) during a look of the main
+// processor's, the chip is looked at every sample from then on: the interrupt comes in the main cycle of the sample
+// that brings timer A over FF, not at the next look of the every-32-samples rate set when the processor was let go
+static void CheckSoundL1()
+{
+    constexpr uint32_t REGS = 0xA0700000, MEM = 0xA0800000;
+    auto p = std::make_unique<DcMachine>();
+    DcMachine& m = *p;
+    Put(m, 0x8C010000, {0xAFFE, 0x0009});
+    Start(m, 0x8C010000);
+    for (size_t i = 0; i < std::size(SOUND_L1); i++) m.Write(MEM + uint32_t(i) * 4, SOUND_L1[i], 4);
+    m.Write(REGS + 0x2C00, 0, 4);
+    m.Run(m.now() + DC_CLOCK / 1000);
+    m.Write(REGS + 0x2890, 0xF0, 4);                    // timer A every sample from F0: over FF 16 samples on
+    m.Write(MEM + 0x1000, 1, 4);                        // now the sound processor enables it for us, inside a look of ours
+    for (int i = 0; i < 100000 && !m.Read(MEM + 0x1004, 4); i++) m.Run(m.now() + 50);
+    for (int i = 0; i < 400000 && !(m.irq_state[1] & 2); i++) m.Run(m.now() + 1);
+    const uint64_t seen = m.now();
+    const uint32_t count = m.Read(REGS + 0x2890, 4) & 0xFF;    // steps since the overflow (a look: brings it up to now)
+    const uint64_t over = m.sound_samples - 1 - count, at = (over * 2'000'000 + 440) / 441;
+    CHECK((m.irq_state[1] & 2) && seen >= at && seen < at + 8);
+}
+
+// Two fast-interrupt sources pending at once (timers A and B over FF in the same sample, levels 1 and 2). The handler
+// clears its own source and then says done (2D04); the second source is still pending and enabled, so its fast
+// interrupt follows at once (dc_aica.h: 2D04 looks again)
+static void CheckSoundSecondSource()
+{
+    constexpr uint32_t REGS = 0xA0700000, MEM = 0xA0800000, OUT = MEM + 0x1000;
+    auto p = std::make_unique<DcMachine>();
+    DcMachine& m = *p;
+    Put(m, 0x8C010000, {0xAFFE, 0x0009});
+    Start(m, 0x8C010000);
+    for (size_t i = 0; i < std::size(SOUND_L2); i++) m.Write(MEM + uint32_t(i) * 4, SOUND_L2[i], 4);
+    m.Write(REGS + 0x2C00, 0, 4);
+    m.Run(m.now() + DC_CLOCK / 1000);                   // 44 samples: both timers went over FF after 16
+    (void)m.Read(REGS + 0x2890, 4);
+    CHECK(Word(m, OUT) == 2 && Word(m, OUT + 4) == 1 && Word(m, OUT + 8) == 2);
+    CHECK(m.arm.strays == 0 && m.arm.undefined == 0);
+}
+// The voices (dc_voice.cpp), from the main processor's side, the sound processor held: waves of our own, every number worked out by
+// hand from the registers' meaning. Gains: 6 dB down is 16423 / 32768, so 16384 becomes 8211
+static void CheckVoices()
+{
+    constexpr uint32_t REGS = 0xA0700000, MEM = 0xA0800000;
+    auto p = std::make_unique<DcMachine>();
+    DcMachine& m = *p;
+    Put(m, 0x8C010000, {0xAFFE, 0x0009});
+    Start(m, 0x8C010000);
+    uint64_t from = 0;
+    const auto reg = [&](uint32_t voice, uint32_t at, uint32_t v) { m.Write(REGS + voice * 0x80 + at, v, 4); };
+    const auto monitor = [&](uint32_t voice, uint32_t at = 0x2810) { m.Write(REGS + 0x280C, voice << 8, 4); return m.Read(REGS + at, 4); };
+    const auto run = [&](uint64_t samples) { m.Run(m.now() + samples * DC_CLOCK / 44100 + 1), (void)m.Read(REGS + 0x2890, 4); };
+    const auto left = [&](uint64_t i) { return int(m.aica.sound[(from + i) % DcAica::SOUND_KEPT * 2]); };
+    const auto right = [&](uint64_t i) { return int(m.aica.sound[(from + i) % DcAica::SOUND_KEPT * 2 + 1]); };
+    struct Key { uint32_t flags, start, loop, end, pitch = 0, volume = 0xF00, quieter = 0, lfo = 0, release = 0x1F, envelope = 0x1F; };
+    const auto play = [&](uint32_t voice, const Key& k) {
+        reg(voice, 4, k.start & 0xFFFF), reg(voice, 8, k.loop), reg(voice, 0xC, k.end), reg(voice, 0x10, k.envelope), reg(voice, 0x14, k.release);
+        reg(voice, 0x18, k.pitch), reg(voice, 0x1C, k.lfo), reg(voice, 0x24, k.volume), reg(voice, 0x28, k.quieter << 8);
+        reg(voice, 0, 0xC000 | k.flags | k.start >> 16);
+        from = m.aica.made;
+    };
+    const auto off = [&](uint32_t voice) { reg(voice, 0, 0x8000 | (m.Read(REGS + voice * 0x80, 4) & 0x3FFF)), from = m.aica.made; };
+    const auto word = [&](uint32_t at, std::initializer_list<int> v) { for (int x : v) m.Write(MEM + at, uint32_t(x) & 0xFFFF, 2), at += 2; };
+    constexpr uint32_t LOOP = 0x200, BITS8 = 0x80, ADPCM = 0x100, STREAM = 0x180, FULL = 0x20000;
+    word(0x10000, {1000, -2000, 3000, -4000});
+    for (uint32_t i = 0; i < 0x400; i += 4) m.Write(MEM + FULL + i, 0x40404040, 4);      // 8 bits: 16384 all along
+    word(0x11000, {0x0F07});                            // ADPCM: 7, 0, 15, 0
+    word(0x12000, {0x7FFF, 0x7FFF});
+    CHECK(monitor(5) == 0x7FF8);                        // never played: released, silent, no end
+    m.Write(REGS + 0x2800, 15, 4);
+
+    // 16 bits, once: each sample, then nothing; the end is told once and the key is up
+    play(5, {0, 0x10000, 0, 4});
+    run(8);
+    CHECK(left(0) == 1000 && left(1) == -2000 && left(2) == 3000 && left(3) == -4000 && left(4) == 0 && right(3) == -4000 && right(5) == 0);
+    CHECK(monitor(5) == 0xFFF8 && monitor(5) == 0x7FF8 && monitor(5, 0x2814) == 4);
+    CHECK(!(m.Read(REGS + 5 * 0x80, 4) & 0xC000));
+    reg(6, 0, 0x8000), from = m.aica.made;              // "now" for another voice doesn't start it again
+    run(4);
+    CHECK(left(0) == 0 && left(3) == 0);
+    // an octave lower, from sample 1 to 3 round and round: halfway between two samples lies their mean, also over the loop
+    play(5, {LOOP, 0x10000, 1, 3, 0xF << 11, 0xF00, 0, 0, 1 << 10 | 0x1F});
+    run(12);
+    const int half[] = {1000, -500, -2000, 500, 3000, 500, -2000, 500, 3000, 500};
+    for (uint32_t i = 0; i < std::size(half); i++) CHECK(left(i) == half[i]);
+    CHECK((monitor(5) & 0xE000) == (0x8000 | 2 << 13) && !(monitor(5) & 0x1FFF));       // round the loop; second decay, not one step down
+    off(5);
+    run(400);
+    // volume, pan, attenuation, everything's volume, one loudspeaker
+    play(7, {LOOP | BITS8, FULL, 0, 0x400, 0, 0xD00 | 0x1F});
+    run(40);
+    CHECK(left(3) == 8211 && right(3) == 0);
+    reg(7, 0x24, 0xF02), from = m.aica.made, run(4);
+    CHECK(left(2) == 8211 && right(2) == 16384);
+    reg(7, 0x24, 0xF12), from = m.aica.made, run(4);
+    CHECK(left(2) == 16384 && right(2) == 8211);
+    reg(7, 0x24, 0xF00), reg(7, 0x28, 0x10 << 8), from = m.aica.made, run(4);
+    CHECK(left(2) == 8211 && right(2) == 8211);
+    reg(7, 0x24, 0), from = m.aica.made, run(4);
+    CHECK(left(2) == 0 && right(2) == 0);
+    reg(7, 0x28, 0), reg(7, 0x24, 0xF1F), m.Write(REGS + 0x2800, 0x800D, 4), from = m.aica.made, run(4);
+    CHECK(left(2) == 8211 && right(2) == 8211);
+    m.Write(REGS + 0x2800, 0, 4), from = m.aica.made, run(4);
+    CHECK(left(2) == 0 && right(2) == 0);
+    m.Write(REGS + 0x2800, 15, 4), reg(7, 0x24, 0xF00);
+    // released: the shortest time is 3.6 ms from the loudest to nothing, a straight line in dB (6.4 steps of 3/32 dB a sample)
+    off(7);
+    run(300);
+    CHECK(left(9) == 8211 && left(100) > 0 && left(100) < 20 && left(200) == 0);
+    CHECK((monitor(7) & 0x7FFF) == 0x7FF8);
+    // ADPCM: 7 is up 15/8 of a step of 127; the loop goes on from the state it had there, or (streams) from the one it has
+    play(8, {LOOP | ADPCM, 0x11000, 2, 4});
+    run(8);
+    CHECK(left(0) == 238 && left(1) == 276 && left(2) == -235 && left(3) == -154 && left(4) == -235 && left(5) == -154 && left(6) == -235);
+    off(8), run(300);
+    play(8, {LOOP | STREAM, 0x11000, 2, 4});
+    run(8);
+    CHECK(left(3) == -154 && left(4) == -1254);
+    off(8), run(300);
+    // the oscillator, square, at its fastest (256 samples a turn): on the volume 255 steps down for the first half, on the pitch up
+    play(9, {LOOP | BITS8, FULL, 0, 0x400, 0, 0xF00, 0, 31 << 10 | 1 << 3 | 7});
+    run(200);
+    CHECK(left(0) == 1045 && left(126) == 1045 && left(127) == 16384);
+    off(9), run(300);
+    play(10, {BITS8, FULL, 0, 0x400, 0, 0xF00, 0, 31 << 10 | 1 << 8 | 7 << 5});     // 494 cents
+    run(90);
+    CHECK(monitor(10, 0x2814) == uint32_t(double(m.aica.made - from) * 1.32727));
+    off(10), run(300);
+    play(14, {BITS8, FULL, 0, 0x400, 0, 0xF00, 0, 31 << 10 | 1 << 8 | 5 << 5});     // 112 cents
+    run(90);
+    CHECK(monitor(14, 0x2814) == uint32_t(double(m.aica.made - from) * 1.0663));
+    off(14), run(300);
+    // 8 bits have a sign too
+    word(0x13000, {0xC040, 0x1080});
+    play(15, {BITS8, 0x13000, 0, 4});
+    run(6);
+    CHECK(left(0) == 16384 && left(1) == -16384 && left(2) == -32768 && left(3) == 4096 && left(4) == 0);
+    off(10), run(300);
+    // an end of 0 is the whole 65,536 samples
+    play(13, {LOOP | BITS8, FULL, 0, 0});
+    run(90);
+    CHECK(monitor(13, 0x2814) == uint32_t(m.aica.made - from));
+    reg(6, 0, 0x8000);                                  // "now" for another voice: a held one plays on, it doesn't start again
+    run(20);
+    CHECK(monitor(13, 0x2814) == uint32_t(m.aica.made - from));
+    off(13), run(300);
+    // more than 16 bits hold
+    play(11, {LOOP, 0x12000, 0, 2});
+    play(12, {LOOP, 0x12000, 0, 2});
+    run(6);
+    CHECK(left(3) == 32767 && right(3) == 32767);
+    off(11);
+    off(12), run(300);
+    // ---- the envelope, 15 at 14's bits 10-13: not sped up, whatever the pitch. Rate 32 up is 47 ms from 0 to 3FF: 0.4935 a sample
+    constexpr uint32_t PLAIN = 15 << 10 | 0x1F;
+    play(20, {LOOP | BITS8, FULL, 0, 0x400, 1 << 11 | 0x200, 0xF00, 0, 0, PLAIN, 16});
+    run(1500);
+    CHECK(left(599) == 16384 * 679 / 1024 && left(1400) == 16384);      // 17F + 600 steps = 679.1, a straight line of the loudness
+    off(20), run(300);
+    // sped up by 2 * 2 and the pitch's top bit: 14 * 2 + 5 = 33, 38 ms, 0.6104 a sample
+    play(21, {LOOP | BITS8, FULL, 0, 0x400, 0x200, 0xF00, 0, 0, 2 << 10 | 0x1F, 14});
+    run(600);
+    CHECK(left(499) == 16384 * 688 / 1024);
+    off(21), run(300);
+    // first decay at rate 48 (43 ms) until it is 31 steps down (level 1), then the second at rate 32 (690 ms)
+    constexpr uint32_t DECAYS = 0x1F | 24 << 6 | 16 << 11;
+    play(22, {LOOP | BITS8, FULL, 0, 0x400, 0, 0xF00, 0, 0, PLAIN | 1 << 5, DECAYS});
+    run(1100);
+    CHECK(left(0) == 16384 && left(40) == 13061 && left(1058) == 8211);         // 21 and 64 steps down
+    off(22), run(300);
+    // the same, but the first decay waits for the loop start
+    play(23, {LOOP | BITS8, FULL, 1000, 0x400, 0, 0xF00, 0, 0, PLAIN | 1 << 5 | 0x4000, DECAYS});
+    run(1100);
+    CHECK(left(500) == 16384 && left(1000) == 16384 && left(1040) == 13061);
+    off(23), run(300);
+    // a stream's end is a multiple of four; noise isn't made, and not the memory either; the second megabyte
+    play(24, {STREAM, 0x11000, 0, 2});
+    run(8);
+    CHECK(left(0) == 238 && left(1) == 276 && left(2) == -235 && left(3) == -154 && left(4) == 0);
+    play(25, {0x400 | LOOP | BITS8, FULL, 0, 0x400});
+    run(8);
+    CHECK(left(3) == 0 && right(3) == 0);
+    off(25), run(300);
+    m.Write(MEM + 0x115000, 0x40404040, 4);
+    play(26, {BITS8, 0x115000, 0, 4});
+    run(8);
+    CHECK(left(0) == 16384 && left(3) == 16384 && left(4) == 0);
+    play(26, {0, 0x115000, 0, 2});                      // (the same bytes as 16 bits)
+    run(8);
+    CHECK(left(0) == 0x4040 && left(1) == 0x4040 && left(2) == 0);
+    // the triangle on the volume: at a quarter of its turn 129 of 255 steps down
+    play(27, {LOOP | BITS8, FULL, 0, 0x400, 0, 0xF00, 0, 31 << 10 | 2 << 3 | 7});
+    run(100);
+    CHECK(std::abs(left(62) - 4071) <= 1);
+    off(27), run(300);
+    // every speed of the oscillator, on the upper half of the voices: the square lets go after half a turn, 22050 / Hz samples
+    // (within 8 of them: a step is a whole number)
+    const double hz[32] = {0.17, 0.19, 0.23, 0.27, 0.34, 0.39, 0.45, 0.55, 0.68, 0.78, 0.92, 1.10, 1.39, 1.60, 1.87, 2.27, 2.87, 3.31, 3.92, 4.79, 6.15, 7.18, 8.60,
+                           10.8, 14.4, 17.2, 21.5, 28.7, 43.1, 57.4, 86.1, 172.3};
+    for (uint32_t s = 0; s < 32; s++)
+    {
+        play(32 + s, {LOOP | BITS8, FULL, 0, 0x400, 0, 0xF00, 0, s << 10 | 1 << 3 | 7});
+        const uint64_t half_turn = uint64_t(22050 / hz[s]);
+        run(half_turn + 20);
+        CHECK(left(half_turn - 8) == 1045 && left(half_turn + 8) == 16384);
+        CHECK((monitor(32 + s) & 0x6000) == 2 << 13 && monitor(32 + s, 0x2814) == (m.aica.made - from) % 0x400);
+        off(32 + s), run(300);
+    }
+}
+
+// Music from the disc: the right sample at the right time, through a pause, a second round and the end; the two inputs' volume and pan
+static void CheckDiscMusic()
+{
+    struct Music : DcDisc
+    {
+        int reads = 0;
+        bool Read(uint32_t, uint32_t, uint8_t*) override { return false; }
+        bool ReadWhole(uint32_t sector, uint32_t, uint8_t* out) override
+        {
+            reads++;
+            if (sector == 108) return false;                // (a sector the file doesn't have)
+            for (uint32_t i = 0; i < 588; i++)              // sample n of the disc: n on the left, -n on the right
+            {
+                const int16_t n = int16_t((sector - 100) * 588 + i + 1);
+                const uint16_t both[2] = {uint16_t(n), uint16_t(-n)};
+                for (int b = 0; b < 4; b++) out[i * 4 + b] = uint8_t(both[b / 2] >> (b % 2 * 8));
+            }
+            return true;
+        }
+    } disc;
+    disc.tracks = {{1, 1, 1, 0, 110, 0}, {2, 1, 0, 110, 10, 0}};
+    auto p = std::make_unique<DcMachine>();
+    DcMachine& m = *p;
+    const DcBiosHost h = m.BiosHost();
+    m.disc = &disc;
+    Put(m, 0x8C010000, {0xAFFE, 0x0009});
+    Start(m, 0x8C010000);
+    m.Write(0xA0702800, 15, 4), m.Write(0xA0702040, 0xF1F, 4), m.Write(0xA0702044, 0xF0F, 4);
+    const auto sample = [&](uint64_t n, int side) { return int(m.aica.sound[n % DcAica::SOUND_KEPT * 2 + uint32_t(side)]); };
+    const auto run = [&](uint64_t samples) { m.Run(m.now() + samples * 2'000'000 / 441 + 1), m.SoundSync(); };
+    run(1000);
+    CHECK(sample(999, 0) == 0);
+    // 100, 101, then round again once
+    uint64_t from = m.sound_samples;                        // (the first sample after "play" is the disc's first)
+    h.sound_play(h.m, 100, 102, 1);
+    run(2 * 1176 + 50);
+    bool right = true;
+    for (uint32_t n = 0; n < 2 * 1176; n++) right = right && sample(from + n, 0) == int(n % 1176 + 1) && sample(from + n, 1) == -int(n % 1176 + 1);
+    CHECK(right && sample(from + 2 * 1176, 0) == 0 && disc.reads == 4 && h.sound_state(h.m, nullptr) == DC_SOUND_ENDED);
+    // a pause holds it, and it goes on with the next sample
+    from = m.sound_samples;
+    h.sound_play(h.m, 100, 110, 0);
+    run(300);
+    const uint64_t stop = m.sound_samples;
+    h.sound_pause(h.m);
+    run(200);
+    const uint64_t on = m.sound_samples;
+    h.sound_resume(h.m);
+    run(300);
+    const int last = sample(stop - 1, 0);
+    CHECK(last == int(stop - from) && sample(stop, 0) == 0 && sample(on - 1, 0) == 0 && std::abs(sample(on, 0) - last - 1) <= 1 && sample(on + 9, 0) == sample(on, 0) + 9);
+    // volume: three steps less are 9 dB; pan: both sides from the left input; one loudspeaker; the chip's own volume
+    h.sound_stop(h.m), run(10);
+    CHECK(sample(m.sound_samples - 1, 0) == 0);
+    h.sound_play(h.m, 107, 108, DC_REPEAT_FOR_EVER);
+    m.Write(0xA0702040, 0xC1F, 4), m.Write(0xA0702044, 0, 4), run(100);
+    const int whole = 7 * 588 + 95, there = sample(m.sound_samples - 6, 0);
+    CHECK(std::abs(there - whole * 0.3548) < 6 && sample(m.sound_samples - 6, 1) == 0);
+    m.Write(0xA0702040, 0xF00, 4), run(5);
+    CHECK(sample(m.sound_samples - 1, 0) > 4000 && sample(m.sound_samples - 1, 0) == sample(m.sound_samples - 1, 1));
+    m.Write(0xA0702040, 0xF1F, 4), m.Write(0xA0702800, 0x800F, 4), run(5);
+    CHECK(sample(m.sound_samples - 1, 0) > 4000 && sample(m.sound_samples - 1, 0) == sample(m.sound_samples - 1, 1));
+    m.Write(0xA0702800, 0, 4), run(5);
+    CHECK(sample(m.sound_samples - 1, 0) == 0);
+    // what can't be read, and data, are silence and no noise; the time goes on
+    m.Write(0xA0702800, 15, 4);
+    h.sound_play(h.m, 108, 109, 0), run(100);
+    CHECK(sample(m.sound_samples - 1, 0) == 0 && h.sound_state(h.m, nullptr) == DC_SOUND_PLAYING);
+    const int reads = disc.reads;
+    h.sound_play(h.m, 110, 111, 0), run(100);
+    CHECK(sample(m.sound_samples - 1, 0) == 0 && disc.reads == reads);
+    m.disc = nullptr;                                       // (nobody takes a disc out while it plays; nothing may break)
+    run(100);
+}
 
 int main(int argc, char** argv)
 {
@@ -1831,7 +2885,7 @@ int main(int argc, char** argv)
         if (a == "--check")
         {
             CheckMemory(), CheckLimits(), CheckTransfers(), CheckScanLines(), CheckTimers(), CheckWatchdog(), CheckInterrupts(), CheckTwo(), CheckBeam(), CheckDrawing(), CheckFlags(), CheckVmu(), CheckDisc();
-            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckKeyboard(), CheckLists(), CheckMoreDrawing(), CheckManyLayers(), CheckParts(), CheckSorted(), CheckSmallerCopies(), CheckOverwrittenCode(), CheckBios(), CheckDmaSeen(), CheckCalls(), CheckSaves();
+            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckKeyboard(), CheckLists(), CheckMoreDrawing(), CheckDepths(), CheckShadows(), CheckManyLayers(), CheckParts(), CheckDots(), CheckWorkers(), CheckSorted(), CheckSmallerCopies(), CheckOverwrittenCode(), CheckBios(), CheckDmaSeen(), CheckCalls(), CheckHalfLibrary(), CheckSaves(), CheckSound(), CheckSoundModes(), CheckSoundTiming(), CheckSoundL1(), CheckSoundSecondSource(), CheckVoices(), CheckDiscMusic();
             std::printf("%s\n", bad ? "FAILED" : "all right");
             return bad != 0;
         }
@@ -1901,11 +2955,11 @@ int main(int argc, char** argv)
         m.disc = &disc;
     }
 #ifdef DC_IMAGE
-    ImageDisc image;
+    DcImage image;
     if (!image_path.empty())
     {
         std::string error;
-        if (!image.Open(image_path, &error)) return std::fprintf(stderr, "%s\n", error.c_str()), 2;
+        if (!image.Open(PathFromUtf8(image_path), &error)) return std::fprintf(stderr, "%s\n", error.c_str()), 2;
         m.disc = &image;
         if (list_tracks)                            // what the system calls report, and the second of two whole sectors of each track
         {
@@ -1941,7 +2995,7 @@ int main(int argc, char** argv)
     m.AddCode(code, sizeof code / sizeof *code);
 #endif
 #ifdef DC_PROGRAM
-    DcAddProgram(m);
+    m.AddParts(dc_program, dc_program_parts);
 #endif
     const uint64_t end = uint64_t(seconds * double(DC_CLOCK));
     bool done = false;

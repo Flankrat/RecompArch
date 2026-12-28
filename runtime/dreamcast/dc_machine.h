@@ -21,14 +21,18 @@
 // The forms of the scan line interrupt follow MAME's src/mame/sega/powervr2.cpp (BSD-3-Clause,
 // Olivier Galibert), as behaviour, no code.
 #pragma once
+#include <bitset>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
+#include "dreamcast/dc_aica.h"
+#include "dreamcast/dc_arm7.h"
 #include "dreamcast/dc_bios.h"
-#include "dreamcast/dc_bus.h"
+#include "dreamcast/dc_program.h"
 #include "dreamcast/dc_ta.h"
 
 constexpr uint64_t DC_CLOCK = 200'000'000;          // main processor cycles per second
@@ -48,7 +52,11 @@ constexpr size_t DC_FRAGMENT_LIMIT = 2u << 20;      // see-through dots kept at 
 
 // What can be due. Two things at the same cycle happen in this order.
 enum DcEvent { DC_EV_LINE, DC_EV_TMU0, DC_EV_TMU1, DC_EV_TMU2, DC_EV_TA, DC_EV_RENDER, DC_EV_CH2, DC_EV_PVR_DMA,
-               DC_EV_MAPLE, DC_EV_G2_0, DC_EV_G2_1, DC_EV_G2_2, DC_EV_G2_3, DC_EV_DMAC, DC_EV_WATCHDOG, DC_EV_COUNT };
+               DC_EV_MAPLE, DC_EV_G2_0, DC_EV_G2_1, DC_EV_G2_2, DC_EV_G2_3, DC_EV_DMAC, DC_EV_WATCHDOG, DC_EV_SOUND, DC_EV_COUNT };
+
+// The sound processor's clock: 2.8224 MHz, 64 cycles a sample of 44,100 a second (MAME dccons.cpp a9ce991f, a fact).
+// Its cycle k comes at main processor cycle k * 31250 / 441, sample n at n * 2,000,000 / 441: nothing adds up.
+constexpr uint64_t DC_ARM_NUM = 441, DC_ARM_DEN = 31250, DC_ARM_PER_SAMPLE = 64;
 
 // The system chip's interrupt sources: number = 32 * register (0 normal, 1 external, 2 error) + bit
 enum DcIrq { DC_IRQ_RENDER_VIDEO = 0, DC_IRQ_RENDER_ISP = 1, DC_IRQ_RENDER_TSP = 2, DC_IRQ_VBLANK_IN = 3, DC_IRQ_VBLANK_OUT = 4,
@@ -75,6 +83,10 @@ struct DcVmu
 {
     bool connected = false, changed = false;
     std::vector<uint8_t> data;                      // 128 KB
+    // Nothing says when a program is through with a save. But when it writes a part again that it has just written, then one save
+    // was over: `pass` is what the unit held right before that (empty: never yet)
+    std::vector<uint8_t> pass;
+    std::bitset<1024> written;                      // the parts written since then, four a block
     uint8_t screen[48 * 32 / 8] = {};               // one bit a dot, as the program sent it
     uint32_t screen_updates = 0;
 };
@@ -91,7 +103,7 @@ struct DcDisc
     virtual bool HasWhole() const { return false; }                         // are all 2352 bytes of a sector in the file?
     virtual bool ReadWhole(uint32_t, uint32_t, uint8_t*) { return false; }
 };
-// Music from the disc, by the console's clock: 75 sectors a second. (Nothing is heard yet.)
+// Music from the disc, by the console's clock: 75 sectors a second. The sound chip gets it (DcAica::disc_music).
 struct DcDiscSound
 {
     int state = DC_SOUND_NONE, repeats = 0;
@@ -144,6 +156,14 @@ struct DcMachine : DcBusHead
     uint64_t next_show = 0;                         // no picture goes to `frame` before this
     int next_line = 0;
     DcTa ta;
+    // sound chip and its processor. The processor runs behind the main one and catches up to the main processor's
+    // time whenever that one touches sound memory or a sound register, and at DC_EV_SOUND: both always see each
+    // other's writes in the order of console time, compiled or not.
+    DcArm7 arm;
+    DcAica aica;
+    uint64_t arm_time = 0;                          // the sound processor's cycles since Reset (held in reset: they pass too)
+    uint64_t sound_samples = 0;                     // samples the chip has counted
+    void SoundSync();                               // both brought up to now()
     // controllers
     DcPad pad[4];
     DcKeys keyboard[4];                             // where one is connected, the port has no controller
@@ -152,6 +172,8 @@ struct DcMachine : DcBusHead
     uint64_t interrupts = 0, instructions = 0, native_entries = 0;     // counters for reports
     uint64_t trail = 0;                             // a hash of when, where and why each interrupt came: two runs with the same one did the same
     uint32_t illegal = 0, drawings = 0;             // illegal instructions met, scenes drawn
+    int draw_threads = 0;                           // that draw a picture together; 0: as many as suit this PC. The dots are the same
+    std::shared_ptr<class DcWorkers> workers;       // dc_workers.h; from the first picture on
     size_t most_fragments = 0;                      // see-through dots kept at once, at most
     std::unordered_map<uint32_t, uint32_t> unknown;      // accesses nothing answers, by address
     uint64_t unknown_more = 0;                      // ... and those to further addresses, together
@@ -164,6 +186,7 @@ struct DcMachine : DcBusHead
     // at again whenever the program empties the instruction cache, as it must after it loads code.
     // They have to be made with cgen's cost='exact': then a program does the same at the same time either way.
     void AddCode(const ShCode* code, unsigned count);
+    void AddParts(const DcProgramPart* const* parts, unsigned count) { for (unsigned i = 0; i < count; i++) AddCode(parts[i]->code, parts[i]->count); }
     void Run(uint64_t until);                       // until the console clock reaches `until`
     // What of the program ran compiled and what is left to the interpreter, and where. The lines "start ADDRESS
     // times" are for the next build (tools/dreamcast/program.py --found). Counted once there is recompiled code.
@@ -183,6 +206,7 @@ struct DcMachine : DcBusHead
     bool OnDisc(uint32_t sector, uint32_t count) const { return uint64_t(sector) + count <= DiscEnd(); }
     DcDiscSound disc_sound;
     int DiscSound(uint32_t* sector) const;          // DC_SOUND_..., and where it is
+    void DiscMusic();                               // the sample the drive gives at the next sample's time, to the sound chip
     std::function<void(int reason)> leave_game;     // the program gives up the console (DC_LEAVE_...); it has stopped
     // Our system calls (dc_bios.h). PrepareBios puts our words into memory, before a program is started.
     std::function<void(int call, DcBiosRegs& regs)> bios_call;     // DC_CALL_...: the unit behind that entry
@@ -194,6 +218,8 @@ struct DcMachine : DcBusHead
     void OwnCall(uint32_t pc);                      // the program came to one of our words
 
 private:
+    uint32_t music_sector_ = ~0u;                   // which sector of music music_ holds; ~0: none
+    std::vector<uint8_t> music_ = std::vector<uint8_t>(2352);
     struct Piece { const ShCode* code; uint32_t checked; bool fits; };
     std::vector<Piece> pieces_;
     std::unordered_map<uint32_t, std::vector<uint32_t>> code_;      // entry address to pieces (overlays share addresses)
@@ -220,6 +246,12 @@ private:
     void TimerSchedule(int i);
     void WatchdogSync();
     void WatchdogSchedule();
+    void SoundSchedule();
+    void SoundLines();                              // the chip's interrupt lines to both processors
+    void SoundWrite(uint32_t offset, uint32_t v, int size, bool from_sound_cpu);
+    bool sound_syncing_ = false;
+    static uint32_t ArmRead(void* m, uint32_t a, int size);
+    static void ArmWrite(void* m, uint32_t a, uint32_t v, int size);
     void DmaTry(int channel);
     bool dma_moving_ = false;                       // one of the processor's transfers is moving bytes right now
     bool Running(DcEvent end) const { return due[end] != DC_NEVER; }        // a transfer whose end is still to come
@@ -242,6 +274,8 @@ private:
     friend void DcPref(ShCpu*, uint32_t);
     friend void DcSrWritten(ShCpu*);
 };
+
+const DcHostCalls& DcMachine_HostCalls();         // what a game's own library gets (dc_bus.h)
 
 // Video memory has two address layouts: across both chips (64 bits wide, how textures lie; the array
 // is kept that way) and one chip after the other (32 bits wide, how pictures and lists lie).

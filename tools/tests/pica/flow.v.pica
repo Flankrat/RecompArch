@@ -1,0 +1,63 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; Test shader for tools/n3ds/pica_shader.py, written for RecompArch: loops over a uniform array with aL,
+; uniform and flag conditions, a subroutine, address-register offsets and the less common instructions.
+.fvec bones[8], scale
+.ivec loopa, loopb
+.bool useit, other
+.constf c0(0.5, 2.0, 0.0, 1.0)
+.out outpos position
+.out outclr color
+.out outtc texcoord0
+
+.proc main
+	mov r1, v0
+	mov r2, c0.zzzz
+	for loopa
+		add r2, bones[aL], r2
+		mul r1, c0.xxxx, r1
+		for loopb
+			mad r1, r1, scale, v2
+		.end
+	.end
+	ifu useit
+		call helper
+	.else
+		mov r2, -r2
+	.end
+	mova a0.xy, v1.xy
+	mov r3, bones[a0.x+2]
+	add r3, bones[a0.y], r3
+	cmp c0.yy, gt, le, r1.xy
+	ifc cmp.x
+		rcp r4, r1.x
+		rsq r4.y, r3.z
+	.else
+		ex2 r4, r1.y
+		lg2 r4.z, r2.x
+	.end
+	for loopa
+		breakc cmp.y
+		max r2, r2, r1
+		min r1, r1, r3
+	.end
+	jmpu other, skip
+	dph r5.x, r1, r2
+	dp3 r5.y, r1, r3
+	flr r5.zw, r4
+	sge r6, r1, r2
+	slt r6.xy, c0, r3
+skip:
+	mov outpos, r1
+	mov outclr, r5
+	mov outtc, r6
+	end
+.end
+
+.proc helper
+	mul r2, c0.yyyy, r2
+	callu other, helper2
+.end
+
+.proc helper2
+	add r2.xz, r2, -v3
+.end

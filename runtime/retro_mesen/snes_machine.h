@@ -35,6 +35,8 @@ const uint16_t* snes_machine_picture(const SnesMachine* m, uint32_t* width, uint
 const int16_t* snes_machine_sound(const SnesMachine* m, uint32_t* frames);
 /* The cartridge's RAM (a save, if there is a battery). */
 uint8_t* snes_machine_save(SnesMachine* m, uint32_t* size);
+/* The console's own 128 KB. After a real one's reset button they are as they were, and a few games look at them. */
+uint8_t* snes_machine_ram(SnesMachine* m, uint32_t* size);
 
 /* For tests: puts a program into the sound side's memory and starts it, without the conversation every game begins with. */
 void snes_machine_load_sound(SnesMachine* m, uint16_t to, const uint8_t* bytes, uint32_t size, uint16_t entry);
@@ -59,6 +61,16 @@ SnesCounts snes_machine_counts(const SnesMachine* m);
  * that are new since the last call, and its 64 KB as they are now; ask after every picture. */
 uint32_t snes_machine_missed(const SnesMachine* m, uint32_t* places, uint32_t most);
 uint32_t snes_machine_sound_missed(SnesMachine* m, const uint8_t** memory, uint16_t* places, uint32_t most);
+
+/* For tests (the Super FX's recompiled code against MesenCE's interpreter): called before and after each time the
+ * memory manager lets a running Super FX catch up, with its state then. Nothing for cartridges without one. */
+typedef struct SnesGsuSeen
+{
+    uint64_t cycles; /* MesenCE's CycleCount */
+    uint16_t r[16];
+    uint8_t z, c, s, ov, alt1, alt2, with, src, dst, buf, running;
+} SnesGsuSeen;
+void snes_machine_gsu_watch(SnesMachine* m, void (*seen)(void* user, const SnesGsuSeen* state), void* user);
 
 enum
 {

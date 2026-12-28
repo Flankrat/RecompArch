@@ -1,0 +1,26 @@
+For MesenCE b21adf2 (GPL-3.0-or-later, Copyright (C) 2014-2026 Sour, 2026 contributors), changed for RecompArch, same licence.
+A write to $4010 in the very cycle in which the sample channel's timer starts again counts for that start.
+Passes "DMC Reload Timing".
+What a console does is known from AccuracyCoin (Chris Siebert, MIT), whose texts describe it; no code was taken from there.
+
+diff --git a/Core/NES/APU/DeltaModulationChannel.cpp b/Core/NES/APU/DeltaModulationChannel.cpp
+index 67cc1cd..5efdbb0 100644
+--- a/Core/NES/APU/DeltaModulationChannel.cpp
++++ b/Core/NES/APU/DeltaModulationChannel.cpp
+@@ -198,7 +198,15 @@ void DeltaModulationChannel::WriteRam(uint16_t addr, uint8_t value)
+ 
+ 			//"The rate determines for how many CPU cycles happen between changes in the output level during automatic delta-encoded sample playback."
+ 			//Because BaseApuChannel does not decrement when setting _timer, we need to actually set the value to 1 less than the lookup table
+-			_timer.SetPeriod((NesApu::GetApuRegion(_console) == ConsoleRegion::Ntsc ? _dmcPeriodLookupTableNtsc : _dmcPeriodLookupTablePal)[value & 0x0F] - 1);
++			//(RecompArch: a write in the very cycle in which the timer starts again counts for that start: the timer takes the new rate.
++			//AccuracyCoin's "DMC Reload Timing", answers from consoles)
++			{
++				const bool startedNow = _timer.GetTimer() == _timer.GetPeriod();
++				_timer.SetPeriod((NesApu::GetApuRegion(_console) == ConsoleRegion::Ntsc ? _dmcPeriodLookupTableNtsc : _dmcPeriodLookupTablePal)[value & 0x0F] - 1);
++				if(startedNow) {
++					_timer.SetTimer(_timer.GetPeriod());
++				}
++			}
+ 
+ 			if(!_irqEnabled) {
+ 				_console->GetCpu()->ClearIrqSource(IRQSource::DMC);

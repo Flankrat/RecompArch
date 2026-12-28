@@ -8,13 +8,14 @@
 extern "C" {
 #endif
 typedef struct PspKeySlot {
-	const char* name;   // the value's name in the key file: psp_kirk_* or psp_prx_*
+	const char* name;   // the value's name in the key file: psp_kirk_*, psp_prx_* or psp_save_*
 	void* buf;          // the buffer it fills
 	size_t size;        // its bytes
 	int loaded;         // filled from the player's file for this decryption
 } PspKeySlot;
 PspKeySlot* psp_kirk_slots(size_t* count);   // ext/libkirk/kirk_engine.c
 PspKeySlot* psp_prx_slots(size_t* count);    // Core/ELF/PrxDecrypter.cpp
+PspKeySlot* psp_save_slots(size_t* count);   // Core/HLE/sceChnnlsv.cpp (save data: psp_save_*)
 // 1 if the buffer starting at p is filled; 0 (and its name noted as missing) if not
 int psp_key_need(const void* p);
 #ifdef __cplusplus

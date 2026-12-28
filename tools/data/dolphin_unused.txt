@@ -1,3 +1,3 @@
-# Dolphin game settings tools/dolphin_flags.py doesn't take (commit 44f6a70):
+# Dolphin game settings tools/dolphin_flags.py doesn't take (commit f783484):
 # setting = value, how many files set it, the first of them. Map one in FLAGS/VALUES when
 # the runtime can act on it, or add it to IGNORED when it has nothing to do with RecompArch.

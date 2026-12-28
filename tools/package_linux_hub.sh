@@ -45,6 +45,7 @@ export RECOMP_VERSION=$version
 
 # the hub: every GameCube / Wii recipe in one program, no game code (as package_all.ps1 -Hub)
 bin=$root/build/pub-hub-linux
+mkdir -p "$root/build"   # (a fresh clone has none, and the log below is opened before CMake makes it)
 if [ $skipBuild = 0 ]; then
     # (the Xbox 360 games too, batch 11 + this follow-up: the hub plays their library, which the
     # player's PC builds from their own disc with the kit's cores/x360 and ReXGlue SDK. Not the
@@ -72,14 +73,21 @@ EOF
         echo "(the hub's build folder predates the pinned-LLVM toolchain file: starting it afresh)"
         rm -rf "$bin"
     fi
+    # Every package has the Nintendo 3DS: the build stops when its source can't be fetched (cmake/n3ds.cmake). Who wants a
+    # package for himself without it: RECOMP_WITHOUT_N3DS=1 (a release never)
+    n3ds="-DRECOMP_N3DS=ON -DRECOMP_REQUIRE_N3DS=ON -DRECOMP_REQUIRE_WIIU_FONT=ON"
+    if [ "${RECOMP_WITHOUT_N3DS:-}" = 1 ]; then
+        echo "Warning: without the Nintendo 3DS (RECOMP_WITHOUT_N3DS)" >&2
+        n3ds="-DRECOMP_N3DS=OFF -DRECOMP_REQUIRE_N3DS=OFF -DRECOMP_REQUIRE_WIIU_FONT=ON"
+    fi
     # -DRECOMP_BUILD_CORES=ON: the program is built with the Xbox 360 core (ReXGlue's SDK from
     # source, which the kit carries; no game of it is built, cmake/cores.cmake), RECOMP_CORE_XBOX=OFF
     # without the original Xbox core
     cmake -S "$root" -B "$bin" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
         "-DCMAKE_TOOLCHAIN_FILE=$root/cmake/llvm-toolchain.cmake" "-DRECOMP_LLVM_DIR=${llvm%/bin}" "-DCMAKE_C_COMPILER=$llvm/clang" \
         "-DCMAKE_CXX_COMPILER=$llvm/clang++" "-DCMAKE_AR=$llvm/llvm-ar" "-DCMAKE_RANLIB=$llvm/llvm-ranlib" \
-        -DRECOMP_REQUIRE_PINNED_LLVM=ON -DRECOMP_BUILD_GAME_CODE=OFF -DRECOMP_BUILD_CORES=ON -DRECOMP_CORE_XBOX=OFF "-DRECOMP_GAMES=$games" \
-        -DRECOMP_APP_NAME=RecompArch -DRECOMP_APP_TITLE= "-DRECOMP_OUT_DIR=$bin/out" > "$bin.log" 2>&1
+        -DRECOMP_REQUIRE_PINNED_LLVM=ON -DRECOMP_BUILD_GAME_CODE=OFF -DRECOMP_BUILD_CORES=ON -DRECOMP_CORE_XBOX=OFF "-DRECOMP_GAMES=$games" $n3ds \
+        -DRECOMP_APP_NAME=RecompArch -DRECOMP_APP_TITLE= "-DRECOMP_OUT_DIR=$bin/out" > "$bin.log" 2>&1 || { grep -A4 "CMake Error" "$bin.log"; echo "configure failed (log: $bin.log)"; exit 1; }
     cmake --build "$bin" >> "$bin.log" 2>&1 || { echo "build failed (log: $bin.log)"; exit 1; }
 fi
 out=$bin/out
@@ -111,6 +119,21 @@ for lib in librecomparch_kinect.so libusb-1.0.so; do
     if [ -f "$out/$lib" ]; then cp -L "$out/$lib" "$dist/" && strip --strip-debug "$dist/$lib"
     else echo "Warning: no $out/$lib: this package has no real-Kinect support" >&2; fi
 done
+# the consoles whose family is a library beside the program (cmake/library_consoles.cmake): the build's list names them; each
+# must be there, or the package would show a console it can't play. Files a library needs besides: console_files/<console>/
+if [ -f "$out/library_consoles.txt" ]; then
+    while read -r console lib; do
+        [ -n "$console" ] || continue
+        [ "$console" != madeup ] || { echo "built with the made-up test console (RECOMP_MADEUP_CONSOLE): not for a package"; exit 1; }
+        [ -f "$out/$lib" ] || { echo "$out/$lib is missing: build it first (library_consoles.txt names it)"; exit 1; }
+        cp -L "$out/$lib" "$dist/"
+        strip --strip-debug "$dist/$lib"
+        if [ -d "$out/console_files/$console" ]; then
+            mkdir -p "$dist/console_files"
+            cp -r "$out/console_files/$console" "$dist/console_files/"
+        fi
+    done < "$out/library_consoles.txt"
+fi
 cp "$root/README.md" "$root/LICENSE" "$root/CREDITS.md" "$dist/"   # (README.md links to CREDITS.md)
 cp "$root/data/icons/recomparch.png" "$dist/"               # the window's icon (platform/linux/app_icon.cpp)
 cp "$root/data/linux/recomparch.desktop" "$dist/"           # for a menu entry, if the player wants one
@@ -165,4 +188,7 @@ archive=$outdir/RecompArch-$version-linux-x86_64.tar.xz
 command -v xz > /dev/null || { echo "needs xz (package xz-utils)"; exit 1; }
 rm -f "$archive"
 XZ_OPT="-9 -T0" tar -C "$outdir" -cJf "$archive" RecompArch
+# the finished files, read whole: no known console key in them (README.md says so)
+"$python" "$root/tools/check_packages.py" "$archive" "$outdir/RecompArch-$version-linux-x86_64-update.zip" ||
+    { echo "the package check failed"; exit 1; }
 echo "packaged to $archive"

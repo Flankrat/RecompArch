@@ -1,0 +1,31 @@
+PS Vita program decryption (runtime/install/vita_decrypt/), adapted from Vita3K commit 187b09e
+https://github.com/Vita3K/Vita3K - built only with RECOMP_PLAYER_KEYS=ON.
+No key value of Vita3K is included: its key table (register_keys) was removed, and every value is asked for by
+name from the player's own key file (keys/vita.key). The game's own key comes from that game's licence file,
+which the player has; it is used once, at install, and not kept. RecompArch as a whole is GPL-3.0-or-later
+(LICENSE).
+
+vita_decrypt/vita_self_decrypt.cpp
+  From Vita3K (Copyright (C) 2026 Vita3K team), vita3k/packages/src/sce_utils.cpp and
+  vita3k/packages/include/packages/sce_types.h. GNU General Public License, version 2 or (at your option) any
+  later version; used here under version 3 or later. Modified for RecompArch (Dec 2026): the changes are listed
+  at the top of the file.
+  Vita3K's code credits TeamMolecule's sceutils (https://github.com/TeamMolecule/sceutils), whose licence is:
+
+    The MIT License (MIT)
+    Copyright (c) 2018 molecule
+    Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+    documentation files (the "Software"), to deal in the Software without restriction, including without
+    limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the
+    Software, and to permit persons to whom the Software is furnished to do so, subject to the following
+    conditions:
+    The above copyright notice and this permission notice shall be included in all copies or substantial
+    portions of the Software.
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+    TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+    THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+    CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+
+AES (libkirk's AES.c, shared with the PSP's decryption): see psp-decrypt.txt ("This code is hereby placed in the
+public domain.")

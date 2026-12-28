@@ -187,6 +187,7 @@ static void ScheduleNext()
 void Render_PresentRamXFB(uint32_t addr, uint32_t w, uint32_t h);
 extern uint32_t g_framesPresented;
 uint32_t VI_GetXFBAddrTop();
+uint32_t VI_GetXFBAddrBottom();
 static void CheckRamXFB()
 {
     static uint32_t lastEfbFrames = 0, ramFrames = 0, stale = 0;
@@ -199,8 +200,7 @@ static void CheckRamXFB()
     uint32_t w = ((R(0x48) >> 8) & 0x7F) * 16;
     // interlaced (DCR NIN clear) usually shows one full frame, its bottom field (BFBL) one
     // line after the top; when both fields point at the same lines there are only ACV of them
-    uint32_t bfbb = ((uint32_t)(R(0x24) & 0xFF) << 16) | R(0x26);
-    uint32_t bottom = (R(0x24) & 0x1000) ? (bfbb << 5) & 0x1FFFFFFF : bfbb;
+    uint32_t bottom = VI_GetXFBAddrBottom();
     bool fullFrame = !(R(0x02) & 4) && bottom != addr;
     uint32_t h = ACV() * (fullFrame ? 2 : 1);
     if (!addr || !w || !h || addr + w * h * 2 > MEM1_SIZE) return;
@@ -261,8 +261,7 @@ static void OutputField(bool odd)
     bool interlacedXfb = wpl != 0 && std / wpl == 2;
     bool interlacedVideo = (HalfLinesEven() & 1) == 1;
     uint32_t stride = std * 32, w = wpl * 16, h = ACV();
-    uint32_t bfbb = ((uint32_t)(R(0x24) & 0xFF) << 16) | R(0x26);
-    uint32_t bottom = (R(0x24) & 0x1000) ? (bfbb << 5) & 0x1FFFFFFF : bfbb;
+    uint32_t bottom = VI_GetXFBAddrBottom();
     uint32_t addr = odd ? VI_GetXFBAddrTop() : bottom;
     if (interlacedXfb && interlacedVideo)
     {
@@ -410,6 +409,15 @@ void VI_Write16(uint32_t off, uint16_t v)
 uint32_t VI_GetXFBAddrTop()
 {
     uint32_t fbb = ((uint32_t)(R(0x1C) & 0xFF) << 16) | R(0x1E);
+    return (R(0x1C) & 0x1000) ? (fbb << 5) & 0x1FFFFFFF : fbb;
+}
+
+// BFBL: the bottom field's XFB address. The top field's POFF says how this one is stored too
+// (Dolphin's GetXFBAddressBottom). Brawl and Metroid Prime Trilogy set POFF in TFBL only: with
+// BFBL's own bit Brawl's 10000800 read as 00800040, and every second field had no picture.
+uint32_t VI_GetXFBAddrBottom()
+{
+    uint32_t fbb = ((uint32_t)(R(0x24) & 0xFF) << 16) | R(0x26);
     return (R(0x1C) & 0x1000) ? (fbb << 5) & 0x1FFFFFFF : fbb;
 }
 

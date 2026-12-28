@@ -9,6 +9,8 @@
 #include <cstdio>
 #include <cstring>
 
+#include "disc/disc_files.h"
+#include "iop_words.h"
 #include "ps2_elf.h"
 
 namespace fs = std::filesystem;
@@ -24,31 +26,19 @@ constexpr uint32_t S_FILES = 0x80000001, S_MEMORY = 0x80000003, S_LOADER = 0x800
 struct Known { const char* name; std::vector<uint32_t> services; };
 const Known KNOWN[] = {
     {"SIO2MAN", {}}, {"XSIO2MAN", {}}, {"PADMAN", {S_OLD_PAD, S_OLD_PAD2}}, {"XPADMAN", {S_PAD, S_PAD2}}, {"MCMAN", {}}, {"XMCMAN", {}},
-    {"MCSERV", {S_CARD}}, {"XMCSERV", {S_CARD}},
+    {"MCSERV", {S_CARD}}, {"XMCSERV", {S_CARD}}, {"LIBSD", {}}, // (LIBSD: the sound chip's library; only modules call it)
+    {"CDVDMAN", {}}, {"CDVDFSV", {}}, {"XCDVDMAN", {}}, {"XCDVDFSV", {}}, // (the drive: there from the start)
 };
+// Free modules a program brings along whose calls are answered here until modules run (PS2-DESIGN.md 21), by the name inside them.
+struct Answered { const char* name; uint32_t service; };
+const Answered ANSWERED[] = {{"audsrv", Audsrv::SERVICE}, {"cdfs_driver", 0}}; // (cdfs has no calls, only a device)
 // Errors: the C library's numbers, negative; the loader has its own.
-constexpr int32_t E_NO_ENTRY = -2, E_BAD_FILE = -9, E_ACCESS = -13, E_NO_DEVICE = -19, E_INVALID = -22, E_TOO_MANY = -24, E_NO_SPACE = -28, E_READ_ONLY = -30,
-                  E_NO_FORMAT = -47, E_NOT_EMPTY = -90, L_LINK = -200, L_NO_FILE = -203;
+constexpr int32_t E_NO_ENTRY = -2, E_IO = -5, E_BAD_FILE = -9, E_ACCESS = -13, E_NO_DEVICE = -19, E_INVALID = -22, E_TOO_MANY = -24, E_NO_SPACE = -28, E_READ_ONLY = -30,
+                  E_NO_FORMAT = -47, E_NOT_EMPTY = -90, L_LINK = -200, L_NO_FILE = -203, L_NO_MEMORY = -400;
+// What is kept for a program at most, so that a broken one can't fill the PC's memory: packets it hasn't taken, calls that wait (16 KB each), modules.
+constexpr size_t MOST_PACKETS = 1024, MOST_WAITING = 256, MOST_MODULES = 500;
 constexpr uint32_t O_FOLDER = 8;
 
-uint32_t U(const std::vector<uint8_t>& a, uint32_t word)
-{
-    uint32_t v = 0;
-    if (word * 4 + 4 <= a.size())
-        std::memcpy(&v, &a[word * 4], 4);
-    return v;
-}
-void Set(std::vector<uint8_t>& a, uint32_t word, uint32_t v)
-{
-    if (word * 4 + 4 <= a.size())
-        std::memcpy(&a[word * 4], &v, 4);
-}
-std::string Text(const std::vector<uint8_t>& a, uint32_t at, uint32_t most)
-{
-    const size_t end = std::min<size_t>(a.size(), (size_t)at + most);
-    const auto from = a.begin() + (ptrdiff_t)std::min<size_t>(at, a.size()), to = a.begin() + (ptrdiff_t)std::max<size_t>(end, std::min<size_t>(at, a.size()));
-    return std::string(from, std::find(from, to, 0));
-}
 std::string Hex(uint32_t v)
 {
     char t[16];
@@ -103,14 +93,16 @@ Side::Side() : ram_(RAM) { Restart(); }
 void Side::Restart()
 {
     heap_.clear(), servers_.clear(), loaded_.clear(), to_main.clear(), files_.clear();
-    main_packets = 0, pad_lines_ = 0;
+    main_packets = 0, pad_lines_ = 0, flooded = false;
     for (PadPort& p : pads_)
         p = {};
     for (ps2::MemoryCard& c : card)
         for (int f = 0; f < ps2::MemoryCard::MAX_FILES; f++)
             c.Close(f); // (what a program wrote and didn't close stays written)
     card_seen_[0] = card_seen_[1] = false;
-    for (const uint32_t s : {S_FILES, S_MEMORY, S_LOADER})
+    audsrv_ = Audsrv{}, waiting_.clear(); // (the sound chip's clock goes on)
+    drive_error_ = 0, drive_stands_ = streams_ = false;
+    for (const uint32_t s : {S_FILES, S_MEMORY, S_LOADER, S_DRIVE_BEGIN, S_DRIVE_SYSTEM, S_DRIVE, S_DRIVE_SEARCH, S_DRIVE_READY, S_DRIVE_READY2})
         servers_[s] = SERVERS + (uint32_t)servers_.size() * 64;
 }
 void Side::Miss(const std::string& what)
@@ -144,7 +136,9 @@ void Side::Send(uint32_t what, const std::vector<uint32_t>& words)
 {
     std::vector<uint32_t> packet = {(uint32_t)(16 + words.size() * 4), 0, what, 0};
     packet.insert(packet.end(), words.begin(), words.end());
-    to_main.push_back(std::move(packet));
+    flooded = flooded || to_main.size() >= MOST_PACKETS;
+    if (!flooded)
+        to_main.push_back(std::move(packet));
 }
 void Side::Packet(uint32_t at)
 {
@@ -166,7 +160,11 @@ void Side::Packet(uint32_t at)
         const std::string set((const char*)&ram_[std::min(at + 24, RAM - 80)], strnlen((const char*)&ram_[std::min(at + 24, RAM - 80)], 80));
         Restart();
         if (!set.empty())
-            Miss("a restart of the I/O processor with a set of modules: " + set.substr(0, w[4] < 80 ? w[4] : 80));
+        {
+            const std::string name = set.substr(0, w[4] < 80 ? w[4] : 80);
+            Miss("a restart of the I/O processor with a set of modules: " + name);
+            foreign = foreign.empty() ? name : foreign;
+        }
         break;
     }
     case 0x80000009: // which address has service w[8]? 0: nobody has it
@@ -182,15 +180,25 @@ void Side::Packet(uint32_t at)
     {
         Args a(&ram_[CALL_BUFFER], &ram_[CALL_BUFFER] + CALL_SIZE);
         const auto s = std::find_if(servers_.begin(), servers_.end(), [&](const auto& x) { return x.second == w[13]; });
+        if (s != servers_.end() && std::any_of(waiting_.begin(), waiting_.end(), [&](const Waiting& c) { return c.service == s->first; }))
+        { // a call that waits holds up the later ones to the same service, as its one server thread would
+            flooded = flooded || waiting_.size() >= MOST_WAITING;
+            if (flooded)
+                break;
+            waiting_.push_back({{}, s->first, std::move(a)});
+            std::memcpy(waiting_.back().w, w, sizeof w);
+            break;
+        }
+        wait_ = false;
         if (s != servers_.end() && !Call(s->first, w[8], a, std::min(w[9], CALL_SIZE)))
             Miss("function " + Hex(w[8]) + " of service " + Hex(s->first));
-        const uint32_t size = std::min(w[11], CALL_SIZE);
-        if (size && write_main)
-            write_main(w[10], a.data(), size);
-        if (w[12])
-            Send(0x80000008, {w[4], w[5], w[6], w[7], w[2]});
-        else if (const uint32_t zero = 0; write_main) // only the packet is given back
-            write_main(w[5] + 16, &zero, 4), write_main(w[5] + 24, &zero, 4);
+        if (wait_) // answered when the sound has made room (Sound)
+        {
+            waiting_.push_back({{}, s->first, std::move(a)});
+            std::memcpy(waiting_.back().w, w, sizeof w);
+            break;
+        }
+        Finish(w, a);
         break;
     }
     case 0x8000000C: // send me memory of yours: from w[8] to w[9], w[10] bytes
@@ -213,6 +221,8 @@ bool Side::Call(uint32_t service, uint32_t function, Args& a, uint32_t size)
     case S_MEMORY: Memory(function, a); break;
     case S_LOADER: Loader(function, a); break;
     case S_CARD: Cards(function, a); break;
+    case Audsrv::SERVICE: return audsrv_.Call(function, a, wait_);
+    case S_DRIVE_BEGIN: case S_DRIVE_SYSTEM: case S_DRIVE: case S_DRIVE_SEARCH: case S_DRIVE_READY: case S_DRIVE_READY2: return Drive(service, function, a, size);
     default: Pads(a); break;
     }
     return true;
@@ -250,6 +260,13 @@ void Side::Memory(uint32_t function, Args& a)
     else
         Miss("memory service, function " + std::to_string(function));
 }
+bool Side::TooManyModules()
+{
+    if (loaded_.size() < MOST_MODULES)
+        return false;
+    Miss("more than " + std::to_string(MOST_MODULES) + " modules");
+    return true;
+}
 int32_t Side::LoadModule(const std::string& name)
 {
     const Name n = Split(name);
@@ -259,6 +276,8 @@ int32_t Side::LoadModule(const std::string& name)
         for (const Known& k : KNOWN)
             if (wanted == k.name)
             {
+                if (TooManyModules())
+                    return L_NO_MEMORY;
                 for (const uint32_t s : k.services)
                     if (!servers_.contains(s))
                         servers_[s] = SERVERS + (uint32_t)servers_.size() * 64;
@@ -275,7 +294,30 @@ int32_t Side::LoadModule(const std::string& name)
     std::string error;
     if (!ps2::ReadModule(d, m, error))
         return L_LINK;
-    Miss("a module that has to run: " + m.name + " (" + name + ")");
+    return Brought(m, name);
+}
+// A module the program brought along: answered here if it is one of ANSWERED, else it would have to run (the next stage).
+int32_t Side::Brought(const ps2::Module& m, const std::string& from)
+{
+    for (const Answered& k : ANSWERED)
+        if (m.name == k.name)
+        {
+            // It links against the libraries it wants, as on the console: a missing one (LIBSD for audsrv) and it can't start.
+            for (const ps2::Library& l : m.wants)
+                if (const std::string want = Upper(l.name); want == "LIBSD" && std::find(loaded_.begin(), loaded_.end(), want) == loaded_.end())
+                {
+                    Miss("a module that wants " + want + ", which isn't loaded: " + m.name);
+                    return L_LINK;
+                }
+            if (TooManyModules())
+                return L_NO_MEMORY;
+            if (k.service && !servers_.contains(k.service))
+                servers_[k.service] = SERVERS + (uint32_t)servers_.size() * 64;
+            loaded_.push_back(m.name);
+            return (int32_t)loaded_.size() + 31;
+        }
+    Miss("a module that has to run: " + m.name + " (" + from + ")");
+    foreign = foreign.empty() ? m.name : foreign;
     return L_LINK;
 }
 void Side::Loader(uint32_t function, Args& a)
@@ -304,10 +346,10 @@ void Side::Loader(uint32_t function, Args& a)
         ps2::Module m;
         std::string error;
         if (at < RAM && ps2::ReadModule(ps2::Bytes(&ram_[at], RAM - at), m, error))
-            Miss("a module that has to run: " + m.name + " (from the program itself)");
+            Set(a, 0, (uint32_t)Brought(m, "from the program itself"));
         else
-            Miss("a module that can't be read: " + error);
-        Set(a, 0, (uint32_t)L_LINK), Set(a, 1, 0);
+            Miss("a module that can't be read: " + error), Set(a, 0, (uint32_t)L_LINK);
+        Set(a, 1, 0);
         break;
     }
     case 9: // is a module there?
@@ -371,7 +413,9 @@ bool Side::Whole(const std::string& name, std::vector<uint8_t>& out)
         return false;
     Open& o = files_[f - 3];
     bool ok = o.kind == Open::CARD || o.size <= MOST;
-    if (o.kind == Open::CARD) // read whole, and the card's file closed again: it has only five
+    if (o.kind == Open::DISC)
+        out.resize(ok ? (size_t)o.size : 0), ok = ok && ReadDisc(o, out) == 0;
+    else if (o.kind == Open::CARD) // read whole, and the card's file closed again: it has only five
     {
         ps2::MemoryCard& c = card[o.port];
         const int32_t size = c.Seek(o.number, 0, 2);
@@ -443,6 +487,32 @@ int32_t Side::OpenFile(const std::string& name, uint32_t flags, bool as_folder)
         if (flags & (2 | 0x600))
             return E_READ_ONLY;
         fs::path p;
+        if (OnDisc(n.device))
+        {
+            DiscFile f;
+            if (const int32_t v = FindOnDisc(n.path, f); v < 0)
+                return v;
+            if (f.folder != as_folder)
+                return as_folder ? -20 : -21;
+            if (as_folder)
+            {
+                std::vector<DiscFile> list;
+                if (!DiscFiles_List(*disc, f, list))
+                    return E_IO;
+                for (const DiscFile& x : list)
+                {
+                    ps2::MemoryCard::Entry& e = o.entries.emplace_back();
+                    e.name = x.name, e.mode = x.folder ? 0x25 : 0x15, e.length = x.folder ? 0 : x.size;
+                }
+                o.kind = Open::FOLDER;
+            }
+            else if (!f.whole)
+                return Miss("a file that lies on the disc in several pieces: " + name), E_IO;
+            else
+                o.sector = f.sector, o.size = f.size, o.kind = Open::DISC;
+            *slot = std::move(o);
+            return number;
+        }
         if (!n.device.empty() && n.device != "host" && n.device != "cdrom")
             return Miss("device " + n.device), E_NO_DEVICE;
         if (!OnDisk(name, p))
@@ -498,10 +568,15 @@ int32_t Side::ReadFile(int32_t file, uint32_t to, uint32_t size)
             return FromCard(v);
         d.resize((size_t)v);
     }
-    else if (o.kind == Open::DISK || o.kind == Open::MEMORY)
+    else if (o.kind == Open::DISK || o.kind == Open::DISC || o.kind == Open::MEMORY)
     {
         d.resize((size_t)std::min<uint64_t>(size, o.at < o.size ? o.size - o.at : 0));
-        if (o.kind == Open::MEMORY)
+        if (o.kind == Open::DISC)
+        {
+            if (const int32_t v = ReadDisc(o, d); v < 0)
+                return v;
+        }
+        else if (o.kind == Open::MEMORY)
             std::copy_n(o.data.begin() + (ptrdiff_t)std::min(o.at, o.size), d.size(), d.begin());
         else if (!d.empty())
         {
@@ -547,10 +622,12 @@ int32_t Side::Stat(const std::string& name, uint8_t* out)
     {
         fs::path p;
         std::error_code ec;
-        if (!OnDisk(name, p))
+        DiscFile f;
+        if (OnDisc(n.device) ? FindOnDisc(n.path, f) != 0 : !OnDisk(name, p))
             return E_NO_ENTRY;
-        e.mode = fs::is_directory(p, ec) ? 0x25 : 0x15;
-        e.length = e.mode & 0x20 ? 0 : (uint32_t)std::min<uintmax_t>(fs::file_size(p, ec), UINT32_MAX);
+        const bool is_folder = p.empty() ? f.folder : fs::is_directory(p, ec);
+        e.mode = is_folder ? 0x25 : 0x15;
+        e.length = is_folder ? 0 : p.empty() ? f.size : (uint32_t)std::min<uintmax_t>(fs::file_size(p, ec), UINT32_MAX);
     }
     const uint32_t mode = e.mode;
     std::memset(out, 0, 40);
@@ -806,6 +883,53 @@ void Side::HalfPicture()
     }
     for (ps2::MemoryCard& c : card)
         c.HalfPicture();
+    Sound();
+}
+
+// --- sound: the blocks that are due by now (console time: half pictures times their cycles), and the calls that waited for them ---
+void Side::Sound()
+{
+    fields_++;
+    const int64_t due = fields_ * field_cycles / (Audsrv::BLOCK * Audsrv::SAMPLE_CYCLES);
+    int16_t block[Audsrv::BLOCK * 2];
+    for (; blocks_ < due; blocks_++)
+    {
+        audsrv_.Block(block);
+        if (sound)
+            sound(block, Audsrv::BLOCK);
+        if (audsrv_.WantsCallback())
+            Miss("audsrv: a call back to the main processor (on_fillbuf)");
+        // Asked (again) in order; one that still can't be answered keeps the later ones to its service waiting.
+        std::vector<uint32_t> still;
+        for (auto c = waiting_.begin(); c != waiting_.end();)
+        {
+            if (std::find(still.begin(), still.end(), c->service) == still.end())
+            {
+                wait_ = false;
+                if (!Call(c->service, c->w[8], c->a, std::min(c->w[9], CALL_SIZE)))
+                    Miss("function " + Hex(c->w[8]) + " of service " + Hex(c->service));
+                if (!wait_)
+                {
+                    Finish(c->w, c->a);
+                    c = waiting_.erase(c);
+                    continue;
+                }
+                still.push_back(c->service);
+            }
+            ++c;
+        }
+        wait_ = false;
+    }
+}
+void Side::Finish(const uint32_t* w, Args& a)
+{
+    const uint32_t size = std::min(w[11], CALL_SIZE);
+    if (size && write_main)
+        write_main(w[10], a.data(), size);
+    if (w[12])
+        Send(0x80000008, {w[4], w[5], w[6], w[7], w[2]});
+    else if (const uint32_t zero = 0; write_main) // only the packet is given back
+        write_main(w[5] + 16, &zero, 4), write_main(w[5] + 24, &zero, 4);
 }
 
 // --- memory cards ---

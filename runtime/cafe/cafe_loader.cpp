@@ -11,6 +11,7 @@
 #include <unistd.h>
 #endif
 
+#include "cafe_missing.h"
 #include "common/PPCCallback.h"
 
 namespace cafe
@@ -37,7 +38,6 @@ std::map<std::pair<std::string, std::string>, uint32> s_dataItems;
 std::vector<std::string> s_systemLibraries;   // those the game asked for while running
 uint32 s_dataEnd = MEMORY_MEM2_AREA_ADDR;
 std::vector<std::string> s_arguments;
-const CafeImport* s_importNames = nullptr;
 
 uint32 Crc32(const uint8* data, size_t size)          // (as zlib has it)
 {
@@ -106,11 +106,6 @@ void Load(Module& module)
     module.loaded = true;
     module.entered = false;
 }
-[[noreturn]] void MissingImport(PPCContext&, uint8_t*, uint32 number)
-{
-    GameFailed(std::format("This game uses {} of the console's {} library, which RecompArch doesn't have yet.",
-                           s_importNames[number].name, s_importNames[number].library));
-}
 }
 
 // Everything else is out of bounds: an access there is a crash with an address, not a wrong value.
@@ -171,6 +166,10 @@ bool LoadImageFile(const std::string& path, std::string& error)
         error = "the game's prepared files are missing: " + path;
         return false;
     }
+    return LoadImageBytes(std::move(bytes), error);
+}
+bool LoadImageBytes(std::vector<uint8> bytes, std::string& error)
+{
     const auto last = [&](size_t back) { return (uint32)bytes[bytes.size() - back]; };
     const bool whole = bytes.size() > 4 && Crc32(bytes.data(), bytes.size() - 4) == (last(4) << 24 | last(3) << 16 | last(2) << 8 | last(1));
     Reader in(std::move(bytes));
@@ -230,7 +229,7 @@ bool LoadImageFile(const std::string& path, std::string& error)
 void BindImports(const GameCode& code)
 {
     SetCode(code.functions, code.functionCount, code.importNames, code.imports, code.importCount);
-    s_importNames = code.importNames;
+    PrepareMissing(code.importNames, code.importCount);
     *code.missing = MissingImport;
     std::string without;
     for (uint32 i = 0; i < code.importCount; i++)
@@ -306,6 +305,7 @@ MPTR RPLLoader_FindModuleOrHLEExport(uint32 handle, uint32 isData, const char* n
         return it == s_dataItems.end() ? 0 : it->second;
     }
     const PPCFunc function = FindExport(library.c_str(), name);
+    if (!function) LOG_WARN("the game asks for {}.{} while it runs, which is not there yet", library, name);
     return function ? MakeCallable(function) : 0;
 }
 void RPLLoader_Load(const char* name)

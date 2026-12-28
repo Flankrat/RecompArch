@@ -122,8 +122,10 @@ class _Emitter:
         kind, amount = i.shift or ('lsl', 0)
         if i.rs is not None and i.shift:
             ahead = None if self.ctx.thumb else self.ctx.vary.shifted_pc
-            before = f'uint32_t co = ARM_C; const uint32_t b = arm_{kind}({self.r(i.rm, ahead)}, ARM_R({i.rs}) & 0xFFu, &co); '
-            return before, 'b', 'co'
+            # (co: the carry out, which is the old C when the amount is 0. Only read when it is wanted: else the C++ would
+            # read ARM_C for every `lsl r1, r2, r3`, and C would count as read there by whoever follows the flags)
+            before = f'uint32_t co = {"ARM_C" if want_carry else "0u"}; const uint32_t b = arm_{kind}({self.r(i.rm, ahead)}, ARM_R({i.rs}) & 0xFFu, &co); '
+            return before, 'b', 'co' if want_carry else None
         v = self.r(i.rm)
         if kind == 'lsl':
             return '', f'{v} << {amount}' if amount else v, f'({v} >> {32 - amount} & 1u)' if amount else None

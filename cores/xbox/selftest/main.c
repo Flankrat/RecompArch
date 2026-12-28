@@ -25,10 +25,13 @@
 
 /* What a game's recompiled code provides (xboxrecomp.h): none here, so nothing is found */
 typedef void (*recomp_func_t)(void);
-/* ... but one routine of this test (time_outs) */
+/* ... but one routine of main's thread test (time_outs) and one of the seam's test (kernel_twin.c) */
 #define DPC_ROUTINE 0x1000u
 static void late_dpc(void);
-recomp_func_t recomp_lookup(uint32_t xbox_va) { return xbox_va == DPC_ROUTINE ? late_dpc : 0; }
+recomp_func_t recomp_lookup(uint32_t xbox_va)
+{
+    return xbox_va == DPC_ROUTINE ? late_dpc : kernel_twin_function(xbox_va);
+}
 recomp_func_t recomp_lookup_manual(uint32_t xbox_va) { (void)xbox_va; return 0; }
 
 static int s_failed;

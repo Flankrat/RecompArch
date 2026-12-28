@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+// A game's library is built without a C++ library (../glue.cpp); shared headers ask for this name
+// Its code only looks things up in lists the program made (arm/arm_functions.h ArmCode), so this is what a std::vector is in the C++ libraries
+// the program is built with: three pointers. Whether that still holds is checked when a library is opened (vita_library.h VitaLayout)
+#include <stddef.h>
+
+namespace std
+{
+template <class T> struct vector
+{
+    T *first, *last, *room;
+
+    size_t size() const { return (size_t)(last - first); }
+    bool empty() const { return first == last; }
+    const T& operator[](size_t i) const { return first[i]; }
+};
+}

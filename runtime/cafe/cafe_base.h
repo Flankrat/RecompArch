@@ -43,7 +43,7 @@ using sint64 = int64_t;
 #define cemu_assert_suspicious() LOG_WARN("Wii U system code: something unexpected ({}:{})", __FILE__, __LINE__)
 
 // Cemu's log calls name a kind of message; what a game does wrong is a warning here too.
-enum class LogType { Force, APIErrors, GX2, OpenGLLogging, Placeholder, TextureCache, TextureReadback, VulkanValidation };
+enum class LogType { Force, APIErrors, GX2, OpenGLLogging, Placeholder, TextureCache, TextureReadback, VulkanValidation, SoundAPI };
 #define cemuLog_log(type, ...) LOG_WARN(__VA_ARGS__)
 #define cemuLog_logDebug(type, ...) LOG_DEBUG(__VA_ARGS__)
 
@@ -87,6 +87,9 @@ void CallGuest(PPCContext& cpu, uint32 address);
 // A call into the console's functions takes guest time too: without it a loop around one would go on for
 // ever before another core's turn came (cafe_threads.cpp).
 void ChargeCall(PPCContext& cpu);
+// The game's thread did something others can see without the scheduler (an atomic operation that changed its word): it doesn't
+// only wait (cafe_threads.cpp, CostOfWaiting)
+void CountAsked();
 // The game's code as it was loaded: its function table and its imports (cafe_tables.cpp's tables)
 void SetCode(const PPCFuncMapping* functions, uint32 functionCount, const CafeImport* names, PPCFunc* imports, uint32 importCount);
 

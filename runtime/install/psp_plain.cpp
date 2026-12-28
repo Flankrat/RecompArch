@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "psp_plain.h"
+#include "psp_key_session.h"
 #include <algorithm>
 #include <cstring>
 #if RECOMP_PLAYER_KEYS
@@ -65,6 +66,8 @@ static void ForSlots(void (*fn)(PspKeySlot&, void*), void* ctx)
     for (size_t i = 0; i < n; i++) fn(s[i], ctx);
     s = psp_prx_slots(&n);
     for (size_t i = 0; i < n; i++) fn(s[i], ctx);
+    s = psp_save_slots(&n);                                    // save data (psp_save_crypt.cpp)
+    for (size_t i = 0; i < n; i++) fn(s[i], ctx);
 }
 
 extern "C" int psp_key_need(const void* p)
@@ -90,6 +93,27 @@ static void ScrubStack()
 {
     volatile uint8_t junk[32 * 1024];
     for (size_t i = 0; i < sizeof(junk); i++) junk[i] = 0;
+}
+
+// The same steps as PspPlain_Decrypt's, for the other users of the buffers (psp_key_session.h)
+static void Fill(PspKeySlot& s, void* c)
+{
+    auto* k = (const NamedKeys*)c;
+    auto it = k->find(s.name);
+    if (it != k->end() && it->second.size() == s.size) { std::memcpy(s.buf, it->second.data(), s.size); s.loaded = 1; }
+}
+PspKeySession::PspKeySession(const NamedKeys& keys, std::vector<std::string>& missing) : lock_(g_lock)
+{
+    missing.clear();
+    ForSlots(Wipe, nullptr);
+    ForSlots(Fill, (void*)&keys);
+    g_missing = &missing;
+}
+PspKeySession::~PspKeySession()
+{
+    g_missing = nullptr;
+    ForSlots(Wipe, nullptr);
+    ScrubStack();
 }
 #endif
 

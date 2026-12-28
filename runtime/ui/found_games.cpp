@@ -20,7 +20,8 @@ bool In(const fs::path& file, const std::vector<fs::path>& folders)
 
 std::vector<FoundGame> FoundGames_List(const std::vector<fs::path>& folders, const std::vector<FoundImage>& images,
                                        const std::vector<fs::path>& unknown, const std::vector<fs::path>& crashed,
-                                       const std::vector<fs::path>& locked, const std::vector<KnownGame>& games)
+                                       const std::vector<fs::path>& locked, const std::vector<KnownGame>& games,
+                                       const std::vector<FoundUnsupported>& unsupported)
 {
     std::vector<FoundGame> out;
     // (a file is found twice when a folder and one inside it are both searched: listed once)
@@ -31,7 +32,7 @@ std::vector<FoundGame> FoundGames_List(const std::vector<fs::path>& folders, con
         FoundGame f;
         f.file = img.file;
         f.id = img.id;
-        auto g = std::find_if(games.begin(), games.end(), [&](const KnownGame& k) { return k.id == img.id; });
+        auto g = std::find_if(games.begin(), games.end(), [&](const KnownGame& k) { return img.id.empty() ? k.image == img.file : k.id == img.id; });
         if (g != games.end())
         {
             f.title = g->title;
@@ -41,25 +42,43 @@ std::vector<FoundGame> FoundGames_List(const std::vector<fs::path>& folders, con
                       : g->image == img.file ? FoundGame::State::Ready
                                              : FoundGame::State::Copy;
         }
+        if (!img.needsKey.empty() && f.state != FoundGame::State::Installed)
+        {
+            f.console = img.needsKey;
+            f.state = FoundGame::State::NeedsKey;
+            f.why = FoundGame_KeyWhy(img.needsKey);
+        }
         out.push_back(std::move(f));
     }
     for (const fs::path& p : locked)
-        if (In(p, folders) && listed.insert(p.lexically_normal()).second) out.push_back({ FoundGame::State::Locked, p, "", "", "" });
+        if (In(p, folders) && listed.insert(p.lexically_normal()).second) out.push_back({ FoundGame::State::Locked, p, "", "", "", "" });
     for (const fs::path& p : crashed)
-        if (In(p, folders) && listed.insert(p.lexically_normal()).second) out.push_back({ FoundGame::State::Unreadable, p, "", "", "" });
+        if (In(p, folders) && listed.insert(p.lexically_normal()).second) out.push_back({ FoundGame::State::Unreadable, p, "", "", "", "" });
+    for (const FoundUnsupported& u : unsupported)   // (before the unknown ones, which have these files too)
+        if (In(u.file, folders) && listed.insert(u.file.lexically_normal()).second)
+            out.push_back({ FoundGame::State::NoRecipe, u.file, "", "", u.console, u.why });
     for (const fs::path& p : unknown)
-        if (In(p, folders) && listed.insert(p.lexically_normal()).second) out.push_back({ FoundGame::State::Unknown, p, "", "", "" });
+        if (In(p, folders) && listed.insert(p.lexically_normal()).second) out.push_back({ FoundGame::State::Unknown, p, "", "", "", "" });
     std::stable_sort(out.begin(), out.end(), [](const FoundGame& a, const FoundGame& b) {
         return a.state != b.state ? a.state < b.state : a.title < b.title;
     });
     return out;
 }
 
-const char* FoundGame_StateText(FoundGame::State state)
+std::string FoundGame_KeyText(const std::string& console) { return "Needs your " + console + " key file"; }
+
+std::string FoundGame_KeyWhy(const std::string& console)
 {
-    switch (state)
+    return "This " + console + " game is encrypted. Add your " + console +
+           " key file in Options > Settings..., Program, \"Key files...\", and it can be installed.";
+}
+
+std::string FoundGame_StateText(const FoundGame& game)
+{
+    switch (game.state)
     {
     case FoundGame::State::Ready: return "Ready to install";
+    case FoundGame::State::NeedsKey: return FoundGame_KeyText(game.console);
     case FoundGame::State::Installed: return "Already installed";
     case FoundGame::State::Copy: return "Another copy";
     case FoundGame::State::NoRecipe: return "Not supported yet";

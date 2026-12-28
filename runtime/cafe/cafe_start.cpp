@@ -5,8 +5,10 @@
 #include "cafe_files.h"
 #include "cafe_legacy.h"
 #include "cafe_life.h"
+#include "cafe_missing.h"
 #include "cafe_pad.h"
 #include "cafe_screen.h"
+#include "cafe_sound.h"
 #include "cafe_loader.h"
 #include "common/PPCCallback.h"
 #include "coreinit/coreinit_Alarm.h"
@@ -45,6 +47,8 @@ extern uint32be* g_cppExceptionCleanup;
 // -- small functions about the console itself --
 static uint32 OSGetCoreCount() { return Espresso::CORE_COUNT; }
 static uint32 OSGetMainCoreId() { return 1; }
+// (a console as sold, as Cemu answers)
+static uint32 OSGetConsoleType() { return 0x03000050; }
 static bool OSIsMainCore() { return OSGetCoreId() == 1; }
 static uint32 OSGetStackPointer() { return cafe::CurrentCpu()->r[1]; }
 static uint32 OSIsDebuggerInitialized() { return 0; }
@@ -87,6 +91,7 @@ static void InitializeCore()
     cafeExportRegister("coreinit", ICInvalidateRange, 0);
     cafeExportRegister("coreinit", OSGetCoreCount, 0);
     cafeExportRegister("coreinit", OSGetMainCoreId, 0);
+    cafeExportRegister("coreinit", OSGetConsoleType, 0);
     cafeExportRegister("coreinit", OSIsMainCore, 0);
     cafeExportRegister("coreinit", OSGetStackPointer, 0);
     cafeExportRegister("coreinit", OSIsDebuggerInitialized, 0);
@@ -176,6 +181,8 @@ static void PrepareCoreinit([[maybe_unused]] const std::string& cacheFolder)
     vpad::Initialize();
 #ifndef CAFE_NO_GRAPHICS
     InitializeGraphicsLibraries(cacheFolder);
+    InitializeSoundLibraries();
+    cafe::InitializeZlib();
 #endif
 }
 
@@ -187,14 +194,16 @@ GameEnd RunGame(const GameSetup& setup)
     s_tell = setup.tell;
     ForgetPictures();
     StartThreads(memory, setup.threads);
-    if (LoadImageFile(setup.image, error))
+    if (setup.imageBytes ? LoadImageBytes({ setup.imageBytes, setup.imageBytes + setup.imageSize }, error) : LoadImageFile(setup.image, error))
     {
         AddArguments(setup.arguments);
         PrepareCoreinit(setup.cache);
+        InitializeSharedFonts(setup.font);
         BindImports(setup.code);
         coreinit::InitializeAlarm();
-        InitializeFiles(setup.content, setup.save, setup.card);
+        InitializeFiles(setup.content, setup.save, setup.card, setup.console, setup.memory);
         InitializeLife(setup);
+        coreinit::GiveFirstThreadsSmallData();
         OSThread_t* first = coreinit::OSGetDefaultThread(1);
         coreinit::OSSetThreadPriority(first, 16);
         coreinit::OSRunThread(first, MakeCallable(cafeOldExport<coreinit_start>), 0, nullptr);
@@ -213,9 +222,15 @@ GameEnd RunGame(const GameSetup& setup)
     }
     else s_end = { GameEnd::Failed, 0, error };
     EndThreads();
+#ifndef CAFE_NO_GRAPHICS
+    ForgetZlib();
+    ReleaseSoundLibraries();     // (after the threads: the AX library's own thread lies in its memory)
+#endif
+    ForgetFilms();
     proc_ui::ReleaseMemory();
     EndLife();
     ResetFiles(s_cutOff);
+    TellMissing();
     s_tell = nullptr;
     gCoreinitData.reset();
     std::lock_guard lock(s_endLock);

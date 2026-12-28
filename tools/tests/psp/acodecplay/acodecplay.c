@@ -2,7 +2,7 @@
 /* RecompArch test program (psp/audiocodec): decodes ms0:/frames.bin through the console's sceAudiocodec library the way
  * the homebrew players the role-A note describes do (zeroed 65-word block, set-up words, CheckNeedMem, GetEDRAM, Init,
  * one Decode per frame, ReleaseEDRAM), writes every frame's PCM to ms0:/pcm.raw and what the library answered to
- * ms0:/acodec.txt ("key value" lines).
+ * ms0:/acodec.txt ("key value" lines, plus "dec FRAME ANSWER WORD7" after every Decode).
  *   Built with the pspdev toolkit and PSPSDK's headers (BSD); see Makefile. Run: psp_play EBOOT.PBP STICK DATA FRAMES
  *   frames.bin is made by psp_audiocodec_test pack (our own files only): "RAFR", codec, word 10, frame count,
  *   PCM bytes to keep per frame, then each frame as a 32-bit size and its bytes. */
@@ -93,6 +93,8 @@ int main(void)
         block[6] = (unsigned long)input;
         block[8] = (unsigned long)pcm;
         r = sceAudiocodecDecode(block, codec);
+        /* every Decode's answer and word 7 afterwards ("dec frame answer word7"; the check script reads them) */
+        fprintf(out, "dec %d %d %lu\n", i, r, block[7]);
         if (r < 0) { if (bad++ < 3) fprintf(out, "decode_error %08x at_frame %d\n", (unsigned)r, i); continue; }
         if (codec == PSP_CODEC_AT3 && i == 0) fprintf(out, "word7 %lu\n", block[7]);
         if (raw) fwrite(pcm, 1, keep, raw);

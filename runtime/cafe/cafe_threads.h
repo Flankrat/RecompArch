@@ -11,6 +11,7 @@
 // never lost: it sits in its cores' run queues from that moment, and an idle core looks there before
 // it sleeps, under the same lock.
 #include "cafe_base.h"
+#include <string>
 
 struct OSThread_t;
 
@@ -18,7 +19,7 @@ namespace cafe
 {
 struct SchedulerSettings
 {
-    bool sideBySide = false;      // three host threads instead of one
+    bool sideBySide = false;      // three host threads instead of one (CoresAtTheSameTime)
     bool realTime = true;         // events wait for the PC's clock (off: as fast as the PC can, tests)
     uint64 seed = 0;              // CorePace::Settings::seed
 };
@@ -32,6 +33,9 @@ void StartThreads(uint8* base, const SchedulerSettings& settings);
 bool RunThreads();
 void StopThreads();               // from any thread, a guest's too
 void HoldThreads(bool hold);       // pause: all guest cores stop where they can, and guest time with them; any thread
+// What the setting "cores" means for this game (its title id, or 0) on a PC that can run so many threads at once: true for side
+// by side. As in Cemu it is the usual way where the PC has four cores
+bool CoresAtTheSameTime(const std::string& setting, uint64 title, unsigned hostThreads);
 // After RunThreads: does what the game had asked for and is not done yet (HostWork). EndThreads does it too.
 void FinishHostWork();
 void EndThreads();                // after RunThreads: gives everything back
@@ -45,6 +49,12 @@ uint64 CoreCycles(int core);
 
 // -- for the console's functions --
 PPCContext* CurrentCpu();         // the calling guest thread's registers (null outside of one)
+PPCContext* CpuOfCore(int core);  // the registers of the guest thread that has this core, from any host thread (null: none); for crash reports
+// For the log when the program has crashed: each core's registers, and which functions had called each other. From any thread
+// (on Windows the report is written by one of its own); neither allocates nor locks (cafe_cpu.cpp)
+void SayWhereGuestIs(void (*say)(const char* line));
+void SayPlace(const PPCContext* cpu, const char* who, void (*say)(const char* line));       // (one thread's part of it)
+void SayThreads(void (*say)(const char* line));    // every guest thread: its state, what queue it waits in, and where it is; for a game that hangs
 uint64 Cycles();                  // guest time now: the calling core's, or the event's being handled
 uint64 Ticks();                   // the same as the console counts it, for all cores: never goes back
 constexpr uint64 kCyclesPerTick = Espresso::CORE_CLOCK / Espresso::TIMER_CLOCK;

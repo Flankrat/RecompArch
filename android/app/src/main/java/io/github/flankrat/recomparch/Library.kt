@@ -21,11 +21,14 @@ import java.nio.ByteOrder
  * with Android's folder picker (kept with a lasting permission), searched for game
  * files in the background so the game list shows every game in them, installed or not.
  * Installing still copies the game's files into the app. Images seen before (same document,
- * size and time) come from a cache instead of being opened again.
+ * size and time) come from a cache instead of being opened again; files that weren't recognized are looked at
+ * again each time (a key may have been added since).
  */
 object Library {
     /** One disc image found in a game folder. */
-    data class Disc(val uri: Uri, val name: String, val gameId: String, val title: String, val known: Boolean, val art: String)
+    data class Disc(val uri: Uri, val name: String, val gameId: String, val title: String, val known: Boolean, val art: String,
+                    /** The console ("Wii") whose key file has to be added before it can be read, else "" (its ID can be "" then). */
+                    val needsKey: String = "")
 
     /** What a search of the folders found: the games, the files that look like one but aren't one we know,
      *  those that are skipped because reading them ended the app, and those Android didn't let us open. */
@@ -45,7 +48,7 @@ object Library {
     private const val READING = "library_reading.json"   // the file being read right now (there: the app ended while it was)
     // the kinds of files the installer reads
     private val extensions by lazy { NativeLibrary.gameFileEndings().toSet() }
-    // (a file this version doesn't know is looked at again by the next one, which may)
+    // (a file that crashed this version is looked at again by the next one)
     private const val VERSION = BuildConfig.VERSION_NAME + " " + BuildConfig.RECOMP_COMMIT
 
     /** What Android calls the file the player picked ("" when it doesn't say). */
@@ -102,18 +105,19 @@ object Library {
                 first.putIfAbsent("${tree.authority}/$doc", uri)?.let { again.getOrPut(tree) { HashMap() }[it] = uri; return@walk }
                 val key = uri.toString()
                 val stamp = "$size:$time"
-                var entry = old.optJSONObject(key)?.takeIf { it.optString("stamp") == stamp }
-                    ?.takeIf { it.optString("id").isNotEmpty() || it.optString("version") == VERSION }
-                if (entry == null) entry = read(context, uri, name, stamp)?.also {
-                    it.put("stamp", stamp)
-                    if (it.optString("id").isEmpty()) it.put("version", VERSION)
-                }
-                if (entry == null) locked.add(uri)   // (not kept in the cache: tried again next time)
+                val kept = old.optJSONObject(key)?.takeIf { it.optString("stamp") == stamp }
+                    ?.takeIf { DiscInfo.trusted(it.optString("id"), it.optBoolean("crashed"), it.optString("version") == VERSION) }
+                if (kept != null) cache.put(key, kept)
+                if (kept?.optBoolean("crashed") == true) { crashed.add(uri); return@walk }
+                val info = if (kept != null) DiscInfo(kept.getString("id"), kept.optString("title"), kept.optBoolean("known"), kept.optString("art"), "")
+                    else read(context, uri, name, stamp)
+                // (only what was read is kept in the cache: the others are tried again next time)
+                if (info == null) locked.add(uri)
+                else if (info.id.isEmpty() && info.needsKey.isEmpty()) unknown.add(uri)
                 else {
-                    cache.put(key, entry)
-                    if (entry.optBoolean("crashed")) crashed.add(uri)
-                    else if (entry.optString("id").isEmpty()) unknown.add(uri)
-                    else discs.add(Disc(uri, name, entry.getString("id"), entry.optString("title"), entry.optBoolean("known"), entry.optString("art")))
+                    if (kept == null && info.lasting)
+                        cache.put(key, JSONObject().put("id", info.id).put("title", info.title).put("known", info.known).put("art", info.art).put("stamp", stamp))
+                    discs.add(Disc(uri, name, info.id, info.title, info.known, info.art, info.needsKey))
                 }
             }
         }
@@ -164,18 +168,13 @@ object Library {
     }
 
     /** What a game file is (through the core), or null if it couldn't be opened. */
-    private fun read(context: Context, uri: Uri, name: String, stamp: String): JSONObject? {
+    private fun read(context: Context, uri: Uri, name: String, stamp: String): DiscInfo? {
         val pfd = try { context.contentResolver.openFileDescriptor(uri, "r") } catch (_: Exception) { null } ?: return null
         val reading = File(context.filesDir, READING)
         try { reading.writeText(JSONObject().put("file", uri.toString()).put("stamp", stamp).put("pid", Process.myPid()).toString()) } catch (_: Exception) {}
-        val info = pfd.use { NativeLibrary.discInfo("/proc/self/fd/${it.fd}", name) }.split('\t')
+        val info = pfd.use { NativeLibrary.discInfo("/proc/self/fd/${it.fd}", name) }
         reading.delete()
-        return JSONObject().apply {
-            put("id", info.getOrElse(0) { "" })
-            put("title", info.getOrElse(1) { "" })
-            put("known", info.getOrNull(2) == "1")
-            put("art", info.getOrElse(3) { "" })
-        }
+        return DiscInfo.parse(info)
     }
 
     /** A picture without its fully transparent edges. A built game's icon (tools/game_icon.py)

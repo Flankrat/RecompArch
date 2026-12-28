@@ -29,7 +29,9 @@ extern DWORD g_crashThreadId;
 bool Platform_WriteMiniDump(const std::filesystem::path& path, void* exceptionInfo);
 
 static const char* s_case = "";
-static std::filesystem::path DumpFile() { return std::filesystem::temp_directory_path() / "recomparch_stack_test.dmp"; }
+// the dump a case writes: in this run's own folder, which the program names to the cases it starts (Ended)
+static constexpr const wchar_t* kFolder = L"RECOMP_STACK_TEST_DIR";
+static std::filesystem::path DumpFile() { const wchar_t* d = _wgetenv(kFolder); return std::filesystem::path(d ? d : L".") / "case.dmp"; }
 
 static DWORD WINAPI ReportThread(void* ep)
 {
@@ -148,10 +150,9 @@ static void CheckDump()
 int main(int argc, char** argv)
 {
     if (argc == 3 && !std::strcmp(argv[1], "--case")) return Child(argv[2]);
+    _wputenv_s(kFolder, NewRunFolder("recomparch_stack_test").c_str());
     CHECK(Ended("overflow-thread") == kHandled);
     CHECK(Ended("overflow-fiber") == kHandled);
-    std::error_code ec;
-    std::filesystem::remove(DumpFile(), ec);
     CHECK(Ended("overflow-dump-fiber") == kHandled);
     CheckDump();
     CHECK(Ended("frame-thread") == kSurvived);
