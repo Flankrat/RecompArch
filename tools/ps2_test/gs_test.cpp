@@ -758,24 +758,25 @@ gs::Picture FirstPicture()
 static void TestRows()
 {
     uint64_t pixels = 0;
-    bool same = true;
-    Machine a, b;
+    bool same = true, same_c = true;
+    Machine a, b, c; // (c: over several threads, gs_crew.h)
     b.one_by_one = true;
+    Share(c, 3);
     constexpr uint32_t ANYWHERE = 100, NEAR = 60; // (NEAR: picture, depth and texture lie 0 to 8 pages apart, and boxes fill their pages up to the edge)
     for (uint32_t scene = 0; scene < ANYWHERE + NEAR && same; scene++)
     {
         std::mt19937_64 r(scene);
         const auto pick = [&](std::initializer_list<uint64_t> l) { return l.begin()[r() % l.size()]; };
-        const auto put = [&](uint32_t reg, uint64_t v) { Write(a, reg, v), Write(b, reg, v); };
+        const auto put = [&](uint32_t reg, uint64_t v) { Write(a, reg, v), Write(b, reg, v), Write(c, reg, v); };
         const auto real = [](float f) { uint32_t v; std::memcpy(&v, &f, 4); return (uint64_t)v; };
-        Reset(a), Reset(b);
-        a.limit = b.limit = r() % 4 ? 1u << 24 : r() % 200000;
+        Reset(a), Reset(b), Reset(c);
+        a.limit = b.limit = c.limit = r() % 4 ? 1u << 24 : r() % 200000;
         for (size_t n = 0; n < MEMORY; n += 8)
         {
             const uint64_t v = r();
             std::memcpy(&a.memory[n], &v, 8);
         }
-        b.memory = a.memory;
+        b.memory = a.memory, std::copy(a.memory.begin(), a.memory.end(), c.memory.begin());
         put(TEXA, r()), put(FOGCOL, r()), put(PABE, r() % 8 == 0), put(COLCLAMP, r() % 4 != 0);
         const uint64_t home = r() % 512;
         for (int shape = 0; scene >= ANYWHERE && shape < 40 && same; shape++)
@@ -799,6 +800,8 @@ static void TestRows()
                 const uint64_t x = r() % 60;
                 put(RGBAQ, r() & 0xFFFFFFFF), put(XYZ2, x * 16 | (y + k * 5) * 16 << 16 | (r() & 0xFFFFFFFF) << 32), put(XYZ2, (x + 1 + r() % 60) * 16 | (y + k * 5 + 4) * 16 << 16 | (r() & 0xFFFFFFFF) << 32);
             }
+            if (r() % 4 == 0)
+                Finish(c), same_c = same_c && a.memory == c.memory;
             same = a.memory == b.memory;
         }
         for (int shape = 0; scene < ANYWHERE && shape < 14; shape++)
@@ -828,7 +831,7 @@ static void TestRows()
                     const uint64_t tag[2] = {some | 1 << 15 | 2ull << 58, 0};
                     std::memcpy(data.data(), tag, 16);
                     const size_t cut = r() % 2 ? data.size() : 16 * (1 + r() % (some + 1)); // (a packet may come in two halves)
-                    for (Machine* m : {&a, &b})
+                    for (Machine* m : {&a, &b, &c})
                         Check(Packet(*m, 2, data.data(), cut) == cut && Packet(*m, 2, data.data() + cut, data.size() - cut) == data.size() - cut, "all of a packet is used");
                     left -= some;
                 }
@@ -846,6 +849,10 @@ static void TestRows()
             }
         }
         same = a.memory == b.memory && a.pixels == b.pixels && a.work == b.work && a.left_out == b.left_out && a.moving == b.moving && a.at_x == b.at_x && a.at_y == b.at_y;
+        Finish(c);
+        same_c = same_c && a.memory == c.memory && a.pixels == c.pixels && a.work == c.work && a.left_out == c.left_out && a.moving == c.moving && a.at_x == c.at_x && a.at_y == c.at_y;
+        Check(same_c, "several threads draw the same, scene " + std::to_string(scene));
+        same_c = true;
         Check(same, "rows and single pixels draw the same, scene " + std::to_string(scene));
         pixels += a.pixels;
     }

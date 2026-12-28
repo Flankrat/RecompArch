@@ -38,7 +38,7 @@ struct Lines // where the pixels of one picture lie: only formats of 16 and 32 b
 {
     const Pages::Kind* kind;
     uint32_t base, pages;
-    bool half;
+    bool half = false;
     void Set(uint32_t at, uint32_t width, uint32_t format)
     {
         kind = PAGES.format[format & 63].kind, base = at, pages = width >> (kind->page_x - 6);
@@ -47,7 +47,7 @@ struct Lines // where the pixels of one picture lie: only formats of 16 and 32 b
 };
 // Calls each(memory of the page, the table's row, first x inside the page, how many, how many were before)
 template <class Each>
-inline void InPages(Machine& m, const Lines& l, int32_t x, int32_t y, int n, const Each& each)
+inline void InPages(uint8_t* memory, const Lines& l, int32_t x, int32_t y, int n, const Each& each)
 {
     const Pages::Kind& k = *l.kind;
     const uint32_t across = 1u << k.page_x;
@@ -57,11 +57,11 @@ inline void InPages(Machine& m, const Lines& l, int32_t x, int32_t y, int n, con
     {
         const uint32_t at = (uint32_t)(x + done), in = at & (across - 1);
         const int some = std::min(n - done, (int)(across - in));
-        each(&m.memory[(size_t)((first + (at >> k.page_x)) & (MEMORY / 8192 - 1)) * 8192], row + in, in, some, done);
+        each(&memory[(size_t)((first + (at >> k.page_x)) & (MEMORY / 8192 - 1)) * 8192], row + in, in, some, done);
         done += some;
     }
 }
-void ReadRow(Machine& m, const Lines& l, int32_t x, int32_t y, int n, uint32_t* out)
+void ReadRow(uint8_t* m, const Lines& l, int32_t x, int32_t y, int n, uint32_t* out)
 {
     InPages(m, l, x, y, n, [&](const uint8_t* p, const uint16_t* row, uint32_t in, int some, int done) {
         uint32_t* const to = out + done;
@@ -80,7 +80,7 @@ void ReadRow(Machine& m, const Lines& l, int32_t x, int32_t y, int n, uint32_t* 
             std::memcpy(to + i, p + (row[i] >> 3), 4);
     });
 }
-void WriteRow(Machine& m, const Lines& l, int32_t x, int32_t y, int n, const uint32_t* from)
+void WriteRow(uint8_t* m, const Lines& l, int32_t x, int32_t y, int n, const uint32_t* from)
 {
     InPages(m, l, x, y, n, [&](uint8_t* p, const uint16_t* row, uint32_t in, int some, int done) {
         const uint32_t* const v = from + done;
@@ -102,7 +102,7 @@ void WriteRow(Machine& m, const Lines& l, int32_t x, int32_t y, int n, const uin
             std::memcpy(p + (row[i] >> 3), v + i, 4);
     });
 }
-void FillRow(Machine& m, const Lines& l, int32_t x, int32_t y, int n, uint32_t v, uint32_t mask) // the same everywhere; mask: which bits of the words
+void FillRow(uint8_t* m, const Lines& l, int32_t x, int32_t y, int n, uint32_t v, uint32_t mask) // the same everywhere; mask: which bits of the words
 {
     if (mask != (l.half ? 0xFFFFu : ~0u))
     {
@@ -154,8 +154,9 @@ struct Texture
     const Pages::Kind* kind;
     uint32_t base, pages, format, shift, mask, how;
     int32_t scale_u, scale_v; // its size for places by S, T, Q
-    bool with_alpha, by_table;
+    bool with_alpha = false, by_table = false;
     const uint32_t* colors;   // the table's, whole
+    uint64_t texa;
 };
 // The colours of the table as the texture's pixels find them, worked out when something that counts for it has changed.
 const uint32_t* Colors(Machine& m, uint64_t tex0)
@@ -182,14 +183,13 @@ bool Prepare(Machine& m, uint32_t context, Texture& t) // false: a kind that onl
     t.scale_u = 1 << Bits(t0, 26, 4), t.scale_v = 1 << Bits(t0, 30, 4);
     t.how = Bits(t0, 35, 2), t.with_alpha = t0 >> 34 & 1;
     t.by_table = ByTable(t.format);
-    t.colors = t.by_table ? Colors(m, t0) : nullptr;
+    t.colors = t.by_table ? Colors(m, t0) : nullptr, t.texa = m.reg[TEXA];
     return true;
 }
-void Texels(const Machine& m, const Texture& t, const int32_t* u, const int32_t* v, int n, uint32_t* out)
+void Texels(const uint8_t* memory, const Texture& t, const int32_t* u, const int32_t* v, int n, uint32_t* out)
 {
     const uint32_t px = t.kind->page_x, py = t.kind->page_y, mx = (1u << px) - 1, my = (1u << py) - 1;
     const uint16_t* const at = t.kind->at.data();
-    const uint8_t* const memory = m.memory.data();
     const Side su = t.u, sv = t.v;
     for (int i = 0; i < n; i++)
     {
@@ -203,7 +203,7 @@ void Texels(const Machine& m, const Texture& t, const int32_t* u, const int32_t*
             out[i] = t.colors[out[i]];
     else if (ColorsOf(t.format) != CT32)
         for (int i = 0; i < n; i++)
-            out[i] = FromTexture(m, out[i], t.format);
+            out[i] = FromTexture(t.texa, out[i], t.format);
 }
 void Places(const double* d, const double* q, int32_t scale, int n, int32_t* out) // which texel S and Q (or T and Q) mean, as in `Draw`
 {
@@ -227,12 +227,22 @@ struct Row // of up to CHUNK pixels: what a shape says about them
     int32_t u[CHUNK], v[CHUNK];
     uint8_t fog[CHUNK];
 };
+// Everything a shape needs to be drawn, so that it can wait for its turn while the registers change (gs_crew.h).
 struct Shape
 {
-    const Attributes& a;
+    Attributes a;
     Texture texture;
     Lines frame, depth;
-    bool nothing; // no pixel gets through, whatever it is
+    bool nothing = false;             // no pixel gets through, whatever it is
+    uint64_t alpha;                   // ALPHA, and the bits of COLCLAMP, PABE, FBA and FOGCOL that count
+    bool clamp = false, only_high = false;
+    uint32_t mark, fog;
+    uint32_t from, count, z_from, z_count, t_from, t_count; // the pages it draws to and reads from
+};
+struct Drawn // where rows go, and how many pixels got through
+{
+    uint8_t* memory;
+    uint64_t pixels = 0;
 };
 bool Meet(uint32_t a, uint32_t a_pages, uint32_t b, uint32_t b_pages) // do two stretches of the memory (512 pages, round and round) share a page?
 {
@@ -244,6 +254,7 @@ uint32_t PagesTo(const Pages::Kind& k, uint32_t pages, uint32_t x, uint32_t y) {
 bool Prepare(Machine& m, Shape& s, const Area& r)
 {
     const Attributes& a = s.a;
+    s.from = s.count = s.z_from = s.z_count = s.t_from = s.t_count = 0;
     s.nothing = !a.ztest || !a.pass_any() || (a.there && a.no_alpha);
     if (r.x0 >= r.x1 || r.y0 >= r.y1 || s.nothing)
         return s.nothing = true;
@@ -251,7 +262,7 @@ bool Prepare(Machine& m, Shape& s, const Area& r)
         return false;
     s.frame.Set(a.base, a.width, a.format);
     const uint32_t x = (uint32_t)r.x1 - 1, y = (uint32_t)r.y1 - 1, first = (uint32_t)r.y0 >> s.frame.kind->page_y;
-    const uint32_t from = a.base / 32 + first * s.frame.pages, count = PagesTo(*s.frame.kind, s.frame.pages, x, y) - first * s.frame.pages;
+    const uint32_t from = s.from = a.base / 32 + first * s.frame.pages, count = s.count = PagesTo(*s.frame.kind, s.frame.pages, x, y) - first * s.frame.pages;
     uint32_t z_from = 0, z_count = 0;
     if (a.z())
     {
@@ -260,6 +271,7 @@ bool Prepare(Machine& m, Shape& s, const Area& r)
         s.depth.Set(a.zbase, a.width, a.zformat);
         const uint32_t z_first = (uint32_t)r.y0 >> s.depth.kind->page_y;
         z_from = a.zbase / 32 + z_first * s.depth.pages, z_count = PagesTo(*s.depth.kind, s.depth.pages, x, y) - z_first * s.depth.pages;
+        s.z_from = z_from, s.z_count = z_count;
         if (Meet(from, count, z_from, z_count))
             return false;
     }
@@ -269,9 +281,12 @@ bool Prepare(Machine& m, Shape& s, const Area& r)
         if (!Prepare(m, a.context, t))
             return false;
         const uint32_t t_from = t.base / 32, t_count = PagesTo(*t.kind, t.pages, (uint32_t)t.u.Most(), (uint32_t)t.v.Most()) + ((t.base & 31) != 0);
+        s.t_from = t_from, s.t_count = t_count;
         if (Meet(from, count, t_from, t_count) || (a.zwrite && Meet(z_from, z_count, t_from, t_count)))
             return false;
     }
+    s.alpha = m.reg[ALPHA_1 + a.context], s.clamp = m.reg[COLCLAMP] & 1, s.only_high = m.reg[PABE] & 1;
+    s.mark = (m.reg[FBA_1 + a.context] & 1) ? 0x80000000 : 0, s.fog = Bits(m.reg[FOGCOL], 0, 24);
     return true;
 }
 
@@ -304,9 +319,9 @@ void Textured(const Texture& t, const uint32_t* texel, uint32_t* color, int n) /
     for (int i = 0; i < n; i++)
         color[i] = (now[i] & (0xFFFFFF | alpha)) | (color[i] & 0xFF000000 & ~alpha);
 }
-void Blend(const Machine& m, const Attributes& a, uint32_t* color, const uint32_t* there, int n) // see `Draw`: (A - B) * C + D
+void Blend(const Shape& s, uint32_t* color, const uint32_t* there, int n) // see `Draw`: (A - B) * C + D
 {
-    const uint64_t how = m.reg[ALPHA_1 + a.context];
+    const uint64_t how = s.alpha;
     alignas(32) uint32_t by[CHUNK], now[CHUNK];
     static constexpr uint32_t NONE[CHUNK] = {};
     const uint32_t which = Bits(how, 4, 2), fixed = Bits(how, 32, 8) * 0x01010101u;
@@ -317,7 +332,7 @@ void Blend(const Machine& m, const Attributes& a, uint32_t* color, const uint32_
                   *const D = (const uint8_t*)from[Bits(how, 6, 2)];
     uint8_t* const to = (uint8_t*)now;
     // (A - B) * 128 and C * 4 fit into 16 bits each, and the upper half of their product is (A - B) * C / 128, rounded down.
-    if (m.reg[COLCLAMP] & 1)
+    if (s.clamp)
         for (int i = 0; i < n * 4; i++)
         {
             const int16_t v = (int16_t)(((int16_t)((A[i] - B[i]) * 128) * (int16_t)(C[i] * 4) >> 16) + D[i]);
@@ -326,23 +341,24 @@ void Blend(const Machine& m, const Attributes& a, uint32_t* color, const uint32_
     else
         for (int i = 0; i < n * 4; i++)
             to[i] = (uint8_t)(((int16_t)((A[i] - B[i]) * 128) * (int16_t)(C[i] * 4) >> 16) + D[i]);
-    const bool only_high = m.reg[PABE] & 1;
+    const bool only_high = s.only_high;
     for (int i = 0; i < n; i++)
     {
         const uint32_t take = only_high && !(color[i] >> 31) ? 0 : 0xFFFFFF;
         color[i] = (now[i] & take) | (color[i] & ~take);
     }
 }
-void DrawRow(Machine& m, const Shape& s, int32_t x, int32_t y, int n, Row& r) // `r` is used up
+void DrawRow(Drawn& d, const Shape& s, int32_t x, int32_t y, int n, Row& r) // `r` is used up
 {
     const Attributes& a = s.a;
+    uint8_t* const m = d.memory;
     alignas(32) uint32_t work[CHUNK], old[CHUNK], there[CHUNK], write[CHUNK], pass[CHUNK], deep[CHUNK];
     uint32_t* const c = r.c;
     if (a.texture)
         Texels(m, s.texture, r.u, r.v, n, work), Textured(s.texture, work, c, n);
     if (a.fog)
     {
-        const uint32_t fog = Bits(m.reg[FOGCOL], 0, 24);
+        const uint32_t fog = s.fog;
         for (int i = 0; i < n; i++)
         {
             const uint32_t f = r.fog[i], g = 256 - f, odd = 0xFF00FF; // (red and blue in one go: each product has 16 bits of its own)
@@ -408,10 +424,10 @@ void DrawRow(Machine& m, const Shape& s, int32_t x, int32_t y, int n, Row& r) //
         through -= pass[i], write[i] &= pass[i];
     if (!through)
         return;
-    m.pixels += through;
+    d.pixels += through;
     if (a.blend)
-        Blend(m, a, c, there, n);
-    const uint32_t mark = (m.reg[FBA_1 + a.context] & 1) ? 0x80000000 : 0;
+        Blend(s, c, there, n);
+    const uint32_t mark = s.mark;
     for (int i = 0; i < n; i++)
         work[i] = ((c[i] | mark) & write[i]) | (there[i] & ~write[i]);
     if (a.half)
@@ -423,56 +439,80 @@ void DrawRow(Machine& m, const Shape& s, int32_t x, int32_t y, int n, Row& r) //
     WriteRow(m, s.frame, x, y, n, work);
 }
 bool Fills(const Attributes& a) { return a.plain && a.ztest == 1; } // one colour and one depth for the whole row, and nothing to ask
-void Filled(Machine& m, const Shape& s, int32_t x, int32_t y, int n, uint32_t color, uint32_t z)
+void Filled(Drawn& d, const Shape& s, int32_t x, int32_t y, int n, uint32_t color, uint32_t z)
 {
     if (s.a.zwrite)
-        FillRow(m, s.depth, x, y, n, z, s.a.zmost);
-    FillRow(m, s.frame, x, y, n, color, ~0u);
-    m.pixels += (uint32_t)n;
+        FillRow(d.memory, s.depth, x, y, n, z, s.a.zmost);
+    FillRow(d.memory, s.frame, x, y, n, color, ~0u);
+    d.pixels += (uint32_t)n;
 }
 
-// --- triangles ---
 struct Way // a value over a triangle: at its area's first pixel, and what it grows by to the right and down
 {
     uint64_t at, right, down;
 };
-void TriangleRows(Machine& m, const Shape& s, const Area& r, const Vertex* const* v, const Vertex& last, int64_t size, const int64_t* first, const int64_t* right,
-                  const int64_t* down, const int64_t* least)
+struct Job // a shape with all that is worked out once for all its rows
 {
-    const Attributes& a = s.a;
+    Shape s;
+    Area r;
+    int32_t r_from, r_to;  // its rows that are to be drawn
+    bool box = false, fill = false, one_z = false;
+    uint32_t flat, flat_z; // the last corner's colour and depth
+    // Triangles: how far inside a pixel is, for each side (see Triangle); then the values between the corners.
+    int64_t first[3], right[3], down[3], least[3];
+    Way color[4], fog, u, v;
+    Deep z, z_right, z_down;
+    double cs[3], ct[3], cq[3];
+    // Boxes: everything but the place in the texture is the second corner's.
+    Vertex p0, p1;
+    uint64_t u_at, u_right;
+};
+
+// --- triangles ---
+void SetTriangle(Job& j, const Vertex* const* v, const Vertex& last, int64_t size)
+{
+    const Attributes& a = j.s.a;
     const auto sum = [&](const int64_t* by, auto part) { return part(*v[0]) * by[0] + part(*v[1]) * by[1] + part(*v[2]) * by[2]; };
-    const auto way = [&](auto part) { return Way{Places(sum(first, part), size) + LAG, Places(sum(right, part), size), Places(sum(down, part), size)}; };
-    Way color[4] = {}, fog{}, u{}, w{};
-    const uint32_t flat = (uint32_t)last.rgba[0] | (uint32_t)last.rgba[1] << 8 | (uint32_t)last.rgba[2] << 16 | (uint32_t)last.rgba[3] << 24;
+    const auto way = [&](auto part) { return Way{Places(sum(j.first, part), size) + LAG, Places(sum(j.right, part), size), Places(sum(j.down, part), size)}; };
+    j.box = false;
+    j.flat = (uint32_t)last.rgba[0] | (uint32_t)last.rgba[1] << 8 | (uint32_t)last.rgba[2] << 16 | (uint32_t)last.rgba[3] << 24;
     if (a.smooth)
         for (int k = 0; k < 4; k++)
-            color[k] = way([k](const Vertex& p) { return (int64_t)p.rgba[k]; });
+            j.color[k] = way([k](const Vertex& p) { return (int64_t)p.rgba[k]; });
     if (a.fog)
-        fog = way([](const Vertex& p) { return (int64_t)p.fog; });
+        j.fog = way([](const Vertex& p) { return (int64_t)p.fog; });
     if (a.texture && a.by_uv)
-        u = way([](const Vertex& p) { return (int64_t)p.u; }), w = way([](const Vertex& p) { return (int64_t)p.v; });
-    Deep z = 0, z_right = 0, z_down = 0;
-    const bool one_z = v[0]->z == v[1]->z && v[1]->z == v[2]->z;
-    if (a.z() && !one_z)
+        j.u = way([](const Vertex& p) { return (int64_t)p.u; }), j.v = way([](const Vertex& p) { return (int64_t)p.v; });
+    else if (a.texture)
+        for (int n = 0; n < 3; n++)
+            j.cs[n] = v[n]->s, j.ct[n] = v[n]->t, j.cq[n] = v[n]->q;
+    j.one_z = v[0]->z == v[1]->z && v[1]->z == v[2]->z;
+    if (a.z() && !j.one_z)
     {
         const auto deep = [&](const int64_t* by) {
             return DeepPlaces(sum(by, [](const Vertex& p) { return (int64_t)(p.z >> 16); }), sum(by, [](const Vertex& p) { return (int64_t)(p.z & 0xFFFF); }), size);
         };
-        z = deep(first) + LAG, z_right = deep(right), z_down = deep(down);
+        j.z = deep(j.first) + LAG, j.z_right = deep(j.right), j.z_down = deep(j.down);
     }
-    const bool fill = Fills(a) && !a.smooth && (one_z || !a.z());
-    const uint32_t flat_z = std::min(v[0]->z, a.zmost);
+    j.fill = Fills(a) && !a.smooth && (j.one_z || !a.z());
+    j.flat_z = std::min(v[0]->z, a.zmost);
+}
+void TriangleRows(Drawn& d, const Job& j, int32_t y0, int32_t y1)
+{
+    const Attributes& a = j.s.a;
+    const Area& r = j.r;
+    const int64_t* const right = j.right;
     const uint64_t row = (uint64_t)(r.x1 - r.x0);
     Row q;
-    for (int32_t y = r.y0; y < r.y1 && Spend(m, row); y++)
+    for (int32_t y = y0; y < y1; y++)
     {
         // Which pixels of the row are inside: past the first one where a weight is large enough, before the first where another isn't any more.
         const int64_t rows = y - r.y0;
         int64_t from = 0, to = (int64_t)row, by[3];
         for (int n = 0; n < 3; n++)
         {
-            by[n] = first[n] + rows * down[n];
-            const int64_t lacks = least[n] - by[n];
+            by[n] = j.first[n] + rows * j.down[n];
+            const int64_t lacks = j.least[n] - by[n];
             if (right[n] > 0)
             {
                 if (lacks > 0)
@@ -487,39 +527,41 @@ void TriangleRows(Machine& m, const Shape& s, const Area& r, const Vertex* const
         {
             const int n = (int)std::min<int64_t>(to - at, CHUNK);
             const int32_t x = r.x0 + (int32_t)at;
-            if (fill)
+            if (j.fill)
             {
-                Filled(m, s, x, y, n, flat, flat_z);
+                Filled(d, j.s, x, y, n, j.flat, j.flat_z);
                 continue;
             }
             const auto begin = [&](const Way& e) { return e.at + (uint64_t)rows * e.down + (uint64_t)at * e.right; };
             if (a.smooth)
             {
-                uint64_t c0 = begin(color[0]), c1 = begin(color[1]), c2 = begin(color[2]), c3 = begin(color[3]);
-                for (int i = 0; i < n; i++, c0 += color[0].right, c1 += color[1].right, c2 += color[2].right, c3 += color[3].right)
+                const uint64_t r0 = j.color[0].right, r1 = j.color[1].right, r2 = j.color[2].right, r3 = j.color[3].right;
+                uint64_t c0 = begin(j.color[0]), c1 = begin(j.color[1]), c2 = begin(j.color[2]), c3 = begin(j.color[3]);
+                for (int i = 0; i < n; i++, c0 += r0, c1 += r1, c2 += r2, c3 += r3)
                     q.c[i] = (uint32_t)(c0 >> PLACES & 0xFF) | (uint32_t)(c1 >> (PLACES - 8) & 0xFF00) | (uint32_t)(c2 >> (PLACES - 16) & 0xFF0000) |
                              (uint32_t)(c3 >> (PLACES - 24) & 0xFF000000);
             }
             else
-                std::fill_n(q.c, n, flat);
-            if (a.z() && one_z)
-                std::fill_n(q.z, n, flat_z);
+                std::fill_n(q.c, n, j.flat);
+            if (a.z() && j.one_z)
+                std::fill_n(q.z, n, j.flat_z);
             else if (a.z())
             {
-                Deep d = z + z_down * (uint32_t)rows + z_right * (uint32_t)at;
-                for (int i = 0; i < n; i++, d += z_right)
-                    q.z[i] = std::min((uint32_t)(uint64_t)(d >> 64), a.zmost);
+                const Deep step = j.z_right;
+                Deep deep = j.z + j.z_down * (uint32_t)rows + step * (uint32_t)at;
+                for (int i = 0; i < n; i++, deep += step)
+                    q.z[i] = std::min((uint32_t)(uint64_t)(deep >> 64), a.zmost);
             }
             if (a.fog)
             {
-                uint64_t f = begin(fog);
-                for (int i = 0; i < n; i++, f += fog.right)
+                uint64_t f = begin(j.fog);
+                for (int i = 0; i < n; i++, f += j.fog.right)
                     q.fog[i] = (uint8_t)(f >> PLACES);
             }
             if (a.texture && a.by_uv)
             {
-                uint64_t f = begin(u), g = begin(w);
-                for (int i = 0; i < n; i++, f += u.right, g += w.right)
+                uint64_t f = begin(j.u), g = begin(j.v);
+                for (int i = 0; i < n; i++, f += j.u.right, g += j.v.right)
                     q.u[i] = (int32_t)(f >> (PLACES + 4) & 0x3FFF), q.v[i] = (int32_t)(g >> (PLACES + 4) & 0x3FFF);
             }
             else if (a.texture)
@@ -527,50 +569,56 @@ void TriangleRows(Machine& m, const Shape& s, const Area& r, const Vertex* const
                 double ds[CHUNK], dt[CHUNK], dq[CHUNK];
                 const double b0 = (double)(by[0] + at * right[0]), b1 = (double)(by[1] + at * right[1]), b2 = (double)(by[2] + at * right[2]);
                 const double r0 = (double)right[0], r1 = (double)right[1], r2 = (double)right[2]; // (whole numbers under 2^53: nothing is rounded)
-                const double s0 = v[0]->s, s1 = v[1]->s, s2 = v[2]->s, t0 = v[0]->t, t1 = v[1]->t, t2 = v[2]->t, q0 = v[0]->q, q1 = v[1]->q, q2 = v[2]->q;
+                const double s0 = j.cs[0], s1 = j.cs[1], s2 = j.cs[2], t0 = j.ct[0], t1 = j.ct[1], t2 = j.ct[2], q0 = j.cq[0], q1 = j.cq[1], q2 = j.cq[2];
                 for (int i = 0; i < n; i++)
                 {
                     const double k = i, p0 = b0 + k * r0, p1 = b1 + k * r1, p2 = b2 + k * r2;
                     ds[i] = 0 + s0 * p0 + s1 * p1 + s2 * p2, dt[i] = 0 + t0 * p0 + t1 * p1 + t2 * p2, dq[i] = 0 + q0 * p0 + q1 * p1 + q2 * p2;
                 }
-                Places(ds, dq, s.texture.scale_u, n, q.u), Places(dt, dq, s.texture.scale_v, n, q.v);
+                Places(ds, dq, j.s.texture.scale_u, n, q.u), Places(dt, dq, j.s.texture.scale_v, n, q.v);
             }
-            DrawRow(m, s, x, y, n, q);
+            DrawRow(d, j.s, x, y, n, q);
         }
     }
 }
 
-// --- boxes: everything but the place in the texture is the second corner's ---
-void SpriteRows(Machine& m, const Shape& s, const Area& r, const Vertex& p0, const Vertex& p1)
+// --- boxes ---
+void SetBox(Job& j, const Vertex& p0, const Vertex& p1)
 {
-    const Attributes& a = s.a;
-    const uint32_t color = (uint32_t)p1.rgba[0] | (uint32_t)p1.rgba[1] << 8 | (uint32_t)p1.rgba[2] << 16 | (uint32_t)p1.rgba[3] << 24, z = std::min(p1.z, a.zmost);
+    const Attributes& a = j.s.a;
+    j.box = true, j.fill = Fills(a), j.p0 = p0, j.p1 = p1;
+    j.flat = (uint32_t)p1.rgba[0] | (uint32_t)p1.rgba[1] << 8 | (uint32_t)p1.rgba[2] << 16 | (uint32_t)p1.rgba[3] << 24, j.flat_z = std::min(p1.z, a.zmost);
+    // u over the row, as in a triangle (both corners' u are 0 or more, and every pixel is between them)
+    const int64_t w = p1.x - p0.x, size = std::abs(w) * 16, sign = w < 0 ? -1 : 1;
+    if (a.texture && a.by_uv)
+        j.u_at = Places(sign * (p0.u * w + (p1.u - p0.u) * (int64_t)(j.r.x0 * 16 - p0.x)), size) + LAG, j.u_right = Places(sign * (p1.u - p0.u) * 16, size);
+}
+void BoxRows(Drawn& d, const Job& j, int32_t y0, int32_t y1)
+{
+    const Attributes& a = j.s.a;
+    const Area& r = j.r;
+    const Vertex &p0 = j.p0, &p1 = j.p1;
     const int64_t w = p1.x - p0.x, h = p1.y - p0.y;
     const int width = r.x1 - r.x0;
-    // u over the row, as in a triangle (both corners' u are 0 or more, and every pixel is between them)
-    const int64_t size = std::abs(w) * 16, sign = w < 0 ? -1 : 1;
-    uint64_t u_at = 0, u_right = 0;
-    if (a.texture && a.by_uv)
-        u_at = Places(sign * (p0.u * w + (p1.u - p0.u) * (int64_t)(r.x0 * 16 - p0.x)), size) + LAG, u_right = Places(sign * (p1.u - p0.u) * 16, size);
     Row q;
-    for (int32_t y = r.y0; y < r.y1 && Spend(m, (uint64_t)width); y++)
+    for (int32_t y = y0; y < y1; y++)
     {
-        if (Fills(a))
+        if (j.fill)
         {
-            Filled(m, s, r.x0, y, width, color, z);
+            Filled(d, j.s, r.x0, y, width, j.flat, j.flat_z);
             continue;
         }
         const int64_t deep = y * 16 - p0.y;
         for (int at = 0; at < width; at += CHUNK)
         {
             const int n = std::min(width - at, CHUNK);
-            std::fill_n(q.c, n, color), std::fill_n(q.z, n, z);
+            std::fill_n(q.c, n, j.flat), std::fill_n(q.z, n, j.flat_z);
             if (a.fog)
                 std::fill_n(q.fog, n, p1.fog);
             if (a.texture && a.by_uv)
             {
-                uint64_t f = u_at + (uint64_t)at * u_right;
-                for (int i = 0; i < n; i++, f += u_right)
+                uint64_t f = j.u_at + (uint64_t)at * j.u_right;
+                for (int i = 0; i < n; i++, f += j.u_right)
                     q.u[i] = (int32_t)(f >> PLACES & 0x3FFF);
                 std::fill_n(q.v, n, (int32_t)((p0.v * h + (p1.v - p0.v) * deep) / (h * 16)));
             }
@@ -581,10 +629,11 @@ void SpriteRows(Machine& m, const Shape& s, const Area& r, const Vertex& p0, con
                 const double t = (p0.t * dh + ((double)p1.t - p0.t) * (double)deep) * dw, all = p1.q * dw * dh;
                 for (int i = 0; i < n; i++)
                     ds[i] = (begin + step * (off + (double)i * 16)) * dh, dt[i] = t, dq[i] = all;
-                Places(ds, dq, s.texture.scale_u, n, q.u), Places(dt, dq, s.texture.scale_v, 1, q.v);
+                Places(ds, dq, j.s.texture.scale_u, n, q.u), Places(dt, dq, j.s.texture.scale_v, 1, q.v);
                 std::fill_n(q.v, n, q.v[0]);
             }
-            DrawRow(m, s, r.x0 + at, y, n, q);
+            DrawRow(d, j.s, r.x0 + at, y, n, q);
         }
     }
 }
+void Rows(Drawn& d, const Job& j, int32_t y0, int32_t y1) { j.box ? BoxRows(d, j, y0, y1) : TriangleRows(d, j, y0, y1); }

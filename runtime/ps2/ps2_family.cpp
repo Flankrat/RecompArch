@@ -165,6 +165,7 @@ std::unique_ptr<ps2::System> Begin(RaGame* g)
     auto console = std::make_unique<ps2::System>();
     ps2::System& c = *console;
     c.collect = false;
+    c.Threads(std::clamp((int)std::thread::hardware_concurrency() - 2, 0, 7)); // (the program itself and the hub want one each)
     c.found = g->found_file.empty() ? nullptr : &g->found;
     c.io.folder = g->folder, c.io.disc = g->disc, c.io.region = g->region, c.name = g->name, g->missing = 0;
     c.io.clock = [] { // the console's clock runs on Japan's time, nine hours before UTC

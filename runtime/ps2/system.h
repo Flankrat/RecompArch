@@ -64,6 +64,7 @@ public:
     // For tests. AskAnew: registers that are read again and again are worked out every time (the result must be the same). `collect`: `missed` and
     // `vu_started` are filled; they grow with the program, so whoever only plays one switches it off.
     void AskAnew(bool on) { hw_.ask_anew = on; }
+    void Threads(int helpers) { gs::Share(hw_.chip, helpers); } // draws with so many threads more; what comes out is the same
     bool collect = true;
     FoundCode* found = nullptr; // where the interpreter begins is noted there, with the code
     uint64_t interpreted = 0, instructions = 0;
