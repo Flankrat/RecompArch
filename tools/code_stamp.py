@@ -58,6 +58,9 @@ NONE = 'none'   # the gen part of code generated before stamps (or never)
 
 
 KIT_LIST = 'kit_files.txt'   # a build kit's own file list (tools/stage_build_kit.py)
+# The names scan_overrides finds, one per line: a kit has this list in place of the runtime's
+# sources, which the player's PC compiles nothing of (tools/stage_build_kit.py writes it)
+KIT_OVERRIDES = 'runtime/override_names.txt'
 
 
 def kit_files(root=ROOT):
@@ -84,6 +87,9 @@ def scan_overrides(root=ROOT):
     name_group = r'(\w+)'
     pat = re.compile(macro_name + r'\(' + optional_space + name_group + optional_space + r'\)')
     kit = kit_files(root)
+    if kit and KIT_OVERRIDES in kit:
+        with open(os.path.join(root, *KIT_OVERRIDES.split('/')), encoding='utf-8') as fp:
+            return sorted(ln.strip() for ln in fp if ln.strip())
     for d, _, files in os.walk(os.path.join(root, 'runtime')):
         for f in files:
             rel = os.path.relpath(os.path.join(d, f), root).replace(os.sep, '/')

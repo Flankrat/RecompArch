@@ -23,9 +23,16 @@ struct LibraryConsole
     const char* noSystemFiles = "";         // "None needed: ...": why the player has to bring no system file
     const RaSetting* settings = nullptr;    // the same array as its family's table has
     uint32_t settingCount = 0;
-    bool needsKey = false;                  // as in ConsoleInfo (consoles.h)
+    bool needsKey = false;                  // some of its games are encrypted: its key file is offered (locked_games.h opens them)
     PlayerKey key = PlayerKey::Wii;
     const char* covers = "";
+    // Whether rom.instead knows its files by their first bytes alone, whatever they are called. Not for a mark that other
+    // consoles' files have too (every CD image begins with the same twelve bytes)
+    bool insteadAnywhere = false;
+    // Endings its games are also handed round with but can't be taken from (".cdi .gdi"), and what the player is told
+    // about such a file, once nothing else could open it (Rom_Instead): a sentence without its full stop. "": none
+    const char* otherFiles = "";
+    const char* otherFilesSay = "";
 };
 
 // This program's library consoles, hidden ones (RomConsole::unfinished) too; nullptr past the last one

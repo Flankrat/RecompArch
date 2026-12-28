@@ -10,8 +10,9 @@ Three kinds of check:
   (or the build has no graphics-card renderer). A second test plants known faults into a copy of the
   header one at a time and asserts the harness notices each.
 - text: the hub's row (xbox_settings.h) has the same default as the header, offers both choices,
-  and family.c makes its decision through the header (not a copy of the old "unset = software" rule)
-  and logs the start fallback as a WARN, never as "software (chosen)" (with planted faults too).
+  and both families (family.c on Windows, family_posix.c on Linux) make their decision through the
+  header (not a copy of the old "unset = software" rule) and log the start fallback as a WARN, never
+  as "software (chosen)" (with planted faults too).
 - the settings file's move from the old default (tools/config_test: settings_version 5) is tested by
   the C++ config test with the hub's build.
 The behaviour tests need a C++ compiler (tools/tests/cxx_compiler.py) and skip without one.
@@ -74,30 +75,42 @@ FAULTS = [
 ]
 
 
+# a log call in either family, at a level: family.c's s_host->log(...) or family_posix.c's say(...)
+LOG = r'(?:s_host->log\(s_host, RA_LOG_{0}, "xbox", |say\(RA_LOG_{0}, )'
+FAMILIES = ('family.c', 'family_posix.c')
+
+
+def as_posix(text):
+    """family.c's log calls as family_posix.c writes them (for the planted faults)"""
+    return text.replace('s_host->log(s_host, RA_LOG_WARN, "xbox", ', 'say(RA_LOG_WARN, ').replace(
+        's_host->log(s_host, RA_LOG_INFO, "xbox", ', 'say(RA_LOG_INFO, ')
+
+
 def fallback_log_faults(family):
-    """What is wrong with how family.c's choose_renderer logs its decision: a list of problems, empty when
+    """What is wrong with how a family's choose_renderer logs its decision (family.c logs with
+    s_host->log(s_host, LEVEL, "xbox", ...), family_posix.c with say(LEVEL, ...)): a list of problems, empty when
     software chosen is an INFO "software (chosen)" only for XBOX_RENDERER_SOFTWARE_CHOSEN, the card an INFO
     only for XBOX_RENDERER_GPU, and everything else (the start fallback) a WARN saying the graphics card
     can't be used here, in both builds (with and without the Vulkan renderer)."""
     m = re.search(r'static void choose_renderer\(void\)\n\{\n(.*?)\n\}\n', family, re.S)
     if not m:
-        return ['no choose_renderer in family.c']
+        return ['no choose_renderer in the family']
     body = m.group(1)
     problems = []
     # the two decisions that return early, each logged under its own value only
     chosen = (r'if \(got == XBOX_RENDERER_SOFTWARE_CHOSEN\) \{\s*'
-              r's_host->log\(s_host, RA_LOG_INFO, "xbox", "renderer: software \(chosen\)"\);\s*return;\s*\}')
+              + LOG.format('INFO') + r'"renderer: software \(chosen\)"\);\s*return;\s*\}')
     if not re.search(chosen, body) or body.count('(chosen)') != 1:
         problems.append('"software (chosen)" is not logged for XBOX_RENDERER_SOFTWARE_CHOSEN alone')
     card = (r'if \(got == XBOX_RENDERER_GPU\) \{\s*'
-            r's_host->log\(s_host, RA_LOG_INFO, "xbox", "renderer: graphics card \(Vulkan\)"\);\s*return;\s*\}')
+            + LOG.format('INFO') + r'"renderer: graphics card \(Vulkan\)"\);\s*return;\s*\}')
     if not re.search(card, body):
         problems.append('the graphics card is not logged for XBOX_RENDERER_GPU alone')
     # what is left after the last early return: the fallback
     tail = body[body.rfind('return;') + len('return;'):]
     if tail.count("renderer: software, the graphics card can't be used here: ") != 2:
         problems.append('the fallback line is not there for both builds')
-    if not re.search(r's_host->log\(s_host, RA_LOG_WARN, "xbox", line\);\s*$', tail):
+    if not re.search(LOG.format('WARN') + r'line\);\s*$', tail):
         problems.append('the fallback is not logged as a WARN at the end')
     if 'RA_LOG_INFO' in tail or '(chosen)' in tail:
         problems.append('the fallback is logged as a choice')
@@ -150,11 +163,17 @@ class RendererChoiceText(unittest.TestCase):
         self.assertEqual(sorted(values), ['gpu', 'software'], 'both renderers stay selectable')
 
     def test_family_uses_the_header(self):
-        family = read(os.path.join(HOST, 'family.c'))
+        for name in FAMILIES:
+            with self.subTest(family=name):
+                self.family_uses_the_header(read(os.path.join(HOST, name)))
+
+    def family_uses_the_header(self, family):
         self.assertIn('#include "xbox_renderer.h"', family)
         self.assertRegex(family, r'set_switch\("RECOMP_XBOX_GPU",\s*xbox_renderer_switch\(row_value\("renderer",\s*XBOX_RENDERER_DEFAULT\)\)')
         self.assertEqual(len(re.findall(r'xbox_renderer_pick\(getenv\("RECOMP_XBOX_GPU"\)', family)), 2,
                          'choose_renderer decides through xbox_renderer_pick (with and without Vulkan)')
+        # family_start asks for the decision before the boot (with the picture hook set first)
+        self.assertRegex(family, r'xbox_FramebufferSetPresentHook\(present_hook, 1\);\n    choose_renderer\(\);\n')
         # the old rule (unset = software) must not come back beside it
         self.assertNotIn('!want || atoi(want) <= 0', family)
         # the start fallback is logged as a warning, not as a choice
@@ -163,21 +182,26 @@ class RendererChoiceText(unittest.TestCase):
     def test_both_renderers_get_the_console_fixes(self):
         # (toolkit patches 0021 to 0029 act only with this switch: set before any renderer is chosen, so also when the
         # player picks software, when the card can't be used and in a build without the graphics-card renderer)
-        family = read(os.path.join(HOST, 'family.c'))
-        self.assertRegex(family, r'static void choose_renderer\(void\)\n\{\n    char line\[256\];\n    nv2a_console_fixes = 1;')
+        for name in FAMILIES:
+            with self.subTest(name):
+                self.assertRegex(read(os.path.join(HOST, name)),
+                                 r'static void choose_renderer\(void\)\n\{\n    char line\[256\];\n    nv2a_console_fixes = 1;')
 
     def test_fallback_log_faults_are_noticed(self):
-        family = read(os.path.join(HOST, 'family.c'))
         missed = []
-        for what, old, new in FALLBACK_LOG_FAULTS:
-            self.assertEqual(family.count(old), 1, 'fault %r: %r is not in family.c once' % (what, old))
-            if not fallback_log_faults(family.replace(old, new)):
-                missed.append(what)
+        for name in FAMILIES:
+            family = read(os.path.join(HOST, name))
+            for what, old, new in FALLBACK_LOG_FAULTS:
+                if name != 'family.c':
+                    old, new = as_posix(old), as_posix(new)
+                self.assertEqual(family.count(old), 1, 'fault %r: %r is not in %s once' % (what, old, name))
+                if not fallback_log_faults(family.replace(old, new)):
+                    missed.append('%s: %s' % (name, what))
         self.assertEqual(missed, [], 'planted faults the fallback log check did not notice')
 
     def test_settings_version_moves_software(self):
         config = read(os.path.join(REPO, 'runtime', 'config.cpp'))
-        self.assertRegex(read(os.path.join(REPO, 'runtime', 'config.h')), r'int settingsVersion = 5;')
+        self.assertRegex(read(os.path.join(REPO, 'runtime', 'config.h')), r'int settingsVersion = 6;')
         self.assertIn('MoveXboxRendererToDefault(c)', config)   # (BringUpToDate: loading, and re-reading before a save)
         self.assertIn('MoveXboxRendererToDefault(s.below)', config)
 

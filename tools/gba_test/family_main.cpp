@@ -613,6 +613,57 @@ void Console()
     }
 }
 
+// ---- a cartridge mGBA knows by the four letters in its header: 128 KB of Flash and a clock are there from the start
+void KnownCartridge()
+{
+    s_now = "known cartridge: ";
+    Bytes rom = Rom("flash128");
+    std::memcpy(&rom[0xAC], "BPEE", 4);
+    rom[0xBD] = 0;
+    for (int i = 0xA0; i < 0xBD; i++) rom[0xBD] = (uint8_t)(rom[0xBD] - rom[i]);
+    rom[0xBD] = (uint8_t)(rom[0xBD] - 0x19);
+    const size_t counter = 0x10000, flash = 0x20000, clock = 16;
+    const char* why = nullptr;
+    GbaConsole* g = gba_console_new(rom.data(), rom.size(), nullptr, &why);
+    Check(g != nullptr, "it opens");
+    if (!g) return;
+    const auto save = [&] {
+        Bytes b(flash + 4 * clock);
+        b.resize(gba_console_save_read(g, b.data(), b.size()));
+        return b;
+    };
+    const auto run = [&](int pictures) { for (int i = 0; i < pictures; i++) gba_console_run(g, 0); };
+    Check(save().size() == flash + clock, "the clock's bytes are there before anything has been written");
+    run(4);
+    Check(At(save(), counter) == 0, "the first start is counted");
+    // files too short for it: what is there counts, the rest is empty memory
+    for (const size_t size : { size_t(5), size_t(0x200), size_t(0x8000), size_t(0x10000) })
+    {
+        const Bytes file(size, 0x33);
+        const uint64_t mark = gba_console_save_mark(g);
+        Check(gba_console_save_write(g, file.data(), file.size()), "a short file is taken");
+        const Bytes now = save();
+        bool right = now.size() == flash + clock;
+        for (size_t i = 0; right && i < flash; i++) right = now[i] == (i < size ? 0x33 : 0xFF);
+        Check(right, "the rest of a short file is empty memory, not zeros");
+        Check(gba_console_save_mark(g) == mark + 1, "and that alone is no change");
+    }
+    // loaded while a game runs: the console starts anew with it
+    Bytes file(flash, 0xFF);
+    file[counter] = 6;
+    run(4);
+    gba_console_save_write(g, file.data(), file.size());
+    run(4);
+    Check(At(save(), counter) == 7, "a save that is loaded starts the program again");
+    // a file far too long: its next bytes aren't a clock's
+    file.resize(flash + 0x1000, 0x44);
+    gba_console_save_write(g, file.data(), file.size());
+    const Bytes now = save();
+    Check(now.size() == flash + clock && now[flash] != 0x44 && now[flash + clock - 1] != 0x44, "stray bytes are no clock");
+    gba_console_free(g);
+    s_now.clear();
+}
+
 // ---- files that aren't games
 void BadFiles(const fs::path& root)
 {
@@ -862,6 +913,7 @@ int main(int argc, char** argv)
         return 1;
     }
     Console();
+    KnownCartridge();
     for (const bool compiled : { true, false })
     {
         s_now = compiled ? "plain, compiled: " : "plain, interpreted: ";

@@ -6,6 +6,7 @@
 // to grid/, a damaged file left alone, and Steam running refused by the hub's caller.
 // Usage: recomparch_steam_test   (exit code 0 when every check passes)
 #include "steam_shortcuts.h"
+#include "../test_harness/run_folder.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -206,8 +207,7 @@ static void TestAccounts(const fs::path& tmp)
 
 int main()
 {
-    fs::path tmp = fs::temp_directory_path() / ("recomparch_steam_test_" + std::to_string((unsigned)std::rand()));
-    fs::create_directories(tmp);
+    const fs::path tmp = NewRunFolder("recomparch_steam_test");
     TestFormat();
     TestAdd();
     TestAccounts(tmp);

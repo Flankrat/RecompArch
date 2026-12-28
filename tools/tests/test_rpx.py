@@ -108,6 +108,45 @@ class ReadingTest(unittest.TestCase):
         with self.assertRaisesRegex(rpx.RpxError, 'impossibly large'):
             link(*(rpx.Module(half.build(), f'{n}.rpl') for n in 'ab'))
 
+    def test_many_entries_with_one_long_name(self):
+        # A few kilobytes in the file: each entry gets its own copy of the name, so the copies count
+        long_name = b'n' * (1 << 20) + b'\0'
+
+        def small():
+            made = m.Rpx()
+            made.text([m.BLR])
+            return made
+
+        def symbols(count):
+            made = small()
+            names = made.section('.names', m.STRTAB, 0, 0, b'\0' + long_name)
+            entries = struct.pack('>3I2BH', 1, 0, 0, 0, 0, 0) * count
+            made.sections.append(('.many', m.SYMTAB, 0, 0, entries, names, 0, len(entries)))
+            return made.build()
+
+        def exports(count):
+            made = small()
+            made._table('.fexports', m.EXPORTS, m.EXEC, struct.pack('>2I', count, 0) + struct.pack('>2I', m.TEXT, 8 + 8 * count) * count + long_name)
+            return made.build()
+
+        def sections(count):
+            made = small()
+            first = len(made.sections)
+            for k in range(count):
+                made.section(long_name[:-1].decode() if not k else f'.{k}', m.STRTAB, 0, 0, b'\0')
+            data = bytearray(made.build())
+            name = data[0x40 + 0x28 * first:][:4]
+            for k in range(count):
+                data[0x40 + 0x28 * (first + k):0x44 + 0x28 * (first + k)] = name
+            return bytes(data)
+        with mock.patch.object(rpx, 'MAX_SIZE', 16 << 20):
+            for make in (symbols, exports, sections):
+                with self.subTest(make.__name__):
+                    self.assertLess(len(make(40)), 20000)
+                    rpx.link([rpx.Module(make(2), 'game.rpx')])
+                    with self.assertRaisesRegex(rpx.RpxError, 'impossibly large'):
+                        rpx.link([rpx.Module(make(40), 'game.rpx')])
+
     def test_packed_sections_have_the_size_they_say(self):
         good = program().build()
         at = 0x40 + 0x28 * 2 + 0x10                      # .data: its place in the file

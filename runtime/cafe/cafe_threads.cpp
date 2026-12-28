@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "cafe_threads.h"
 
+#include <algorithm>
+#include <array>
+#include <bit>
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
@@ -42,6 +45,17 @@ constexpr size_t kFiberStack = 256u << 20;   // as for GameCube/Wii threads: add
 constexpr sint32 kQuantum = 45000;     // how long a thread keeps out others of its priority (Cemu's value)
 constexpr sint32 kPublish = 2000;      // side by side: how often a core tells the others its clock
 constexpr sint32 kCallCost = 60, kYieldCost = 200;
+// A thread that gives up its turn again and again with nothing done in between only waits for something. Each time costs it
+// twice the time then, up to 6 microseconds. Paper Mario Color Splash has three of them, 5.5 million times a second: changing
+// from one to the next took all of the PC's time. Once it does some work the cost is the usual one again.
+constexpr sint32 kNothingDone = 300, kMostYieldCost = 8000;
+// The same for one that waits in a loop of its own, without giving up its turn: The Wonderful 101's workers look through their
+// lists of jobs over and over, which took three quarters of the PC's time. Such a loop comes by with the same values in
+// all registers again and again; one that works has a pointer or a count that moves on. And it asks nothing of the system in
+// between: a thread that wakes another one and then does the same short piece of work, round after round, comes by with the
+// same values too, and time taken from it there would let the other one see that work undone.
+constexpr size_t kPlacesKept = 16;
+constexpr sint32 kFirstSpinCost = 500;
 constexpr int kSpins = 200;           // side by side: looks at the others' clocks before it sleeps
 constexpr auto kMostLag = std::chrono::milliseconds(50);
 constexpr uint64 Never = CorePace::Never;
@@ -52,6 +66,12 @@ struct GuestThread
     OSThread_t* thread = nullptr;
     void* fiber = nullptr;
     sint64 quantum = 0;
+    std::array<uint64, kPlacesKept> places{};      // what was in its registers at its last stop points
+    uint32 nextPlace = 0;
+    uint32 asked = 0;                 // counts what it asks of the system (each takes the scheduler's lock)
+    sint32 spinCost = 0;              // what a stop point costs it while it only waits
+    uint64 worksSince = 0;            // the core's time when it last went on after giving up its turn
+    sint32 yieldCost = kYieldCost;    // what giving up its turn costs it now
     uint64 readyAt = 0;               // since when it can run, and the core that made it so (-1: an event)
     int readyBy = -1;
     uint32 interrupts = 1;            // 0 after OSDisableInterrupts: no other thread gets this core
@@ -314,6 +334,7 @@ void PutOn(Core& core)
     thread->cpu.core = (uint32)core.index;
     thread->interrupts = 1;
     thread->quantum = Quantum(core);
+    thread->worksSince = now;
     t->context.upir = (uint32)core.index;
     t->quantumTicks = kQuantum;
     t->wakeUpTime = now / kCyclesPerTick;
@@ -549,6 +570,26 @@ EventId AddEventFor(uint64 cycles, void (*function)(void*), void* argument, cons
 }
 
 // ------------------------------------------------------------------ for the console's functions
+PPCContext* CpuOfCore(int core)
+{
+    GuestThread* thread = core >= 0 && core < kCores ? s_cores[core].current : nullptr;
+    return thread ? &thread->cpu.ppc : nullptr;
+}
+void SayThreads(void (*say)(const char* line))
+{
+    std::lock_guard lock(s_mutex);
+    std::vector<GuestThread*> all;
+    for (const auto& [thread, guest] : s_threads) all.push_back(guest);
+    std::sort(all.begin(), all.end(), [](const GuestThread* a, const GuestThread* b) { return a->thread < b->thread; });
+    for (const GuestThread* guest : all)
+    {
+        const OSThread_t* t = guest->thread;
+        const std::string who = std::format("thread {:08X} state {} suspended {} priority {} affinity {} waits in {:08X}", MEMPTR<const void>(t).GetMPTR(),
+                                            (int)(OSThread_t::THREAD_STATE)t->state, (sint32)t->suspendCounter, (sint32)t->effectivePriority, t->context.getAffinity(),
+                                            t->currentWaitQueue.GetMPTR());
+        SayPlace(&guest->cpu.ppc, who.c_str(), say);
+    }
+}
 PPCContext* CurrentCpu()
 {
     GuestThread* thread = Current();
@@ -574,7 +615,43 @@ uint64 TicksToCycles(uint64 osTime)
     const uint64 ticks = osTime - g_ticksSince2000;
     return ticks > (Never - 1) / kCyclesPerTick ? Never - 1 : ticks * kCyclesPerTick;
 }
+bool CoresAtTheSameTime(const std::string& setting, uint64 title, unsigned hostThreads)
+{
+    // Measured, not explained: on a PC with 20 cores, 13 to 14 pictures a second side by side, 16 to 28 one after the other
+    constexpr uint64 kSlowerSideBySide[] = { 0x0005000010133800 };       // Tank! Tank! Tank! (America, from the shop)
+    if (setting != "auto") return setting == "side";
+    return hostThreads >= 8 && std::find(std::begin(kSlowerSideBySide), std::end(kSlowerSideBySide), title) == std::end(kSlowerSideBySide);
+}
+void CountAsked()
+{
+    if (GuestThread* thread = Current()) thread->asked++;
+}
 void ChargeCall(PPCContext& cpu) { espresso(cpu).cycles_left -= kCallCost; }
+
+// What a stop point costs the thread on top of its time: something once it has been there with the same registers
+sint32 CostOfWaiting(GuestThread& thread, const PPCContext& cpu)
+{
+    // (r, f, lr, ctr and cr lie one behind the other; four sums side by side are several times faster than one)
+    constexpr size_t kWords = (offsetof(PPCContext, cr) + sizeof cpu.cr) / 8;
+    static_assert(offsetof(PPCContext, r) == 0 && kWords == 85);
+    std::array<uint64, 4> sums{ thread.asked, 1, 2, 3 };
+    for (size_t i = 0; i < kWords; i++)
+    {
+        uint64 word;
+        memcpy(&word, (const uint8*)&cpu + 8 * i, 8);
+        uint64& one = sums[i % 4];
+        one = std::rotl((one ^ word) * 0x9E3779B97F4A7C15ull, 29);
+    }
+    uint64 sum = 0;
+    for (const uint64 one : sums) sum = std::rotl((sum ^ one) * 0x9E3779B97F4A7C15ull, 29);
+    if (std::find(thread.places.begin(), thread.places.end(), sum) != thread.places.end())
+    {
+        return thread.spinCost = std::clamp(2 * thread.spinCost, kFirstSpinCost, kMostYieldCost);
+    }
+    thread.places[thread.nextPlace++ % kPlacesKept] = sum;
+    thread.spinCost /= 4;             // (it may work again, or be a list of jobs that changed)
+    return 0;
+}
 
 void StopPoint(PPCContext& ctx)
 {
@@ -585,10 +662,18 @@ void StopPoint(PPCContext& ctx)
         Give(*core, kPublish);
         return;
     }
+    // (no further than the next event: an alarm that wakes a thread on this core isn't kept waiting by one that only waits)
+    if (const sint32 cost = CostOfWaiting(*core->current, ctx))
+    {
+        const uint64 now = Cycles(), event = s_pace.Event();
+        espresso(ctx).cycles_left -= event > now ? (sint32)std::min<uint64>(cost, event - now) : 0;
+    }
     if (s_settings.sideBySide && GoOn(*core)) return;
+    const uint32 asked = core->current->asked;
     __OSLockScheduler();
     LetOthersRun();
     __OSUnlockScheduler();
+    Current()->asked = asked;         // (that was us, not the game)
 }
 void SpinWait()
 {
@@ -624,6 +709,9 @@ uint64 CyclesFromOutside()
     uint64 latest = 0;
     for (const Core& core : s_cores) latest = std::max(latest, s_pace.Clock(core.index));
     if (!s_settings.realTime || !s_started) return latest;
+    // A thread runs: guest time is where it is, which lies behind the PC's when the game is too much for this PC
+    for (const Core& core : s_cores)
+        if (core.current) return latest;
     // (when all cores wait, their clocks stand still. An event far in the past would look like a PC that
     // is much too slow, and guest time would be held back by as much: EventAllowed)
     const std::chrono::nanoseconds passed = HostClock::now() - s_hostStart;
@@ -739,7 +827,11 @@ void ThreadReady(OSThread_t* thread, int core)
     if (here && here->index == core && here->current) StopSoon(*here);
     WakeSleepers();
 }
-void ThreadTaken(int core) { UpdateStart(core); }
+void ThreadTaken(int core)
+{
+    UpdateStart(core);
+    WakeSleepers();                   // (another core may have waited for this one to start first)
+}
 void Attention(OSThread_t* thread)
 {
     const GuestThread* guest = Find(thread);
@@ -860,7 +952,11 @@ void __OSLockScheduler(void*)
     {
         cafe::s_mutex.lock();
         cafe::SetLocked(1);
-        if (cafe::Core* core = cafe::ThisCore(); core && core->current) cafe::Count(*core);
+        if (cafe::Core* core = cafe::ThisCore(); core && core->current)
+        {
+            core->current->asked++;
+            cafe::Count(*core);
+        }
         return;
     }
     cafe::SetLocked(cafe::Locked() + 1);   // (only a game that took it itself, through the export)
@@ -885,8 +981,16 @@ void PPCCore_switchToSchedulerWithLock()
 }
 void PPCCore_switchToScheduler()
 {
-    espresso(*cafe::CurrentCpu()).cycles_left -= cafe::kYieldCost;
+    using namespace cafe;
     __OSLockScheduler();
+    Core& core = *ThisCore();
+    GuestThread& thread = *core.current;
+    CountQuietly(core);
+    const uint64 worked = s_pace.Clock(core.index) - thread.worksSince;
+    thread.yieldCost = worked < (uint64)kNothingDone ? std::min(2 * thread.yieldCost, kMostYieldCost) : kYieldCost;
+    thread.cpu.cycles_left -= thread.yieldCost;
+    Count(core);                      // (the dispatcher takes the time as it stands)
+    thread.worksSince = s_pace.Clock(core.index);
     PPCCore_switchToSchedulerWithLock();
     __OSUnlockScheduler();
 }

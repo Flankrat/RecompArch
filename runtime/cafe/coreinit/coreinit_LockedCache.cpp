@@ -4,10 +4,11 @@
 // MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 //
 // From Cemu, src/Cafe/OS/libs/coreinit/coreinit_LockedCache.cpp, commit cf79c58637cd.
-// Modified for RecompArch: includes; the graphics' buffer cache is not told yet (later stage); a check that read one entry past the
+// Modified for RecompArch: includes; the graphics' buffer cache is told through DCFlushRange; a check that read one entry past the
 // end corrected; copies of any alignment.
 #include "../cafe_base.h"
 #include "coreinit_LockedCache.h"
+#include "coreinit_Memory.h"
 #include "coreinit_Thread.h"
 
 /*
@@ -265,6 +266,7 @@ namespace coreinit
 		uint8* srcPtr = memory_getPointerFromVirtualOffset(hCPU->r[4]);
 		// copy right away, we don't emulate the DMAQueue currently
 		memcpy(destPtr, srcPtr, numBlocks * 32);
+		DCFlushRange(hCPU->r[3], numBlocks * 32);
 
 		osLib_returnFromFunction(hCPU, 0);
 	}

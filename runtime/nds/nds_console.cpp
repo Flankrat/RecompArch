@@ -2,6 +2,7 @@
 // nds_console.cpp: see nds_console.h
 #include "nds_console.h"
 #include "nds_code.h"
+#include "nds_file.h"
 #include "nds_platform.h"
 
 #include "Args.h"
@@ -19,46 +20,6 @@
 
 namespace
 {
-constexpr uint32_t kPlainMark = 0xE7FFDEFF;   // what a cartridge's plain code begins with (tools/nds_rom.py)
-
-uint32_t Word(const std::vector<uint8_t>& d, size_t at)
-{
-    return d[at] | d[at + 1] << 8 | d[at + 2] << 16 | (uint32_t)d[at + 3] << 24;
-}
-
-// A program of the game: inside the file, and loaded to memory a program can be in. melonDS copies
-// it without asking, so a damaged file is stopped here.
-bool ProgramFits(const std::vector<uint8_t>& rom, size_t header, bool second)
-{
-    const uint64_t offset = Word(rom, header), entry = Word(rom, header + 4), to = Word(rom, header + 8), size = Word(rom, header + 12);
-    if (offset < 0x200 || offset % 4 || to % 4 || offset + size > rom.size()) return false;
-    const auto in = [&](uint64_t from, uint64_t end) { return to >= from && to + size <= end && entry >= from && entry < end; };
-    return in(0x02000000, 0x02400000) || (second && in(0x037F8000, 0x03810000));
-}
-
-// The first 2 KB of a cartridge game's code can be encrypted. The same rule as tools/nds_rom.py's
-// secure_area, which says why: marks, homebrew's game codes, then how evenly the bytes are spread.
-bool LooksEncrypted(const std::vector<uint8_t>& rom)
-{
-    constexpr uint32_t kSize = 0x800;
-    const uint32_t at = Word(rom, 0x20), gameCode = Word(rom, 0x0C);
-    if (at < 0x4000 || at >= 0x8000 || Word(rom, 0x2C) < kSize) return false;
-    const uint32_t a = Word(rom, at), b = Word(rom, at + 4);
-    if ((a == kPlainMark && b == kPlainMark) || (a == 0 && b == 0) || gameCode == 0 || gameCode == 0x23232323) return false;   // ("####")
-    uint32_t count[256] = {}, pairs = 0;
-    for (uint32_t i = 0; i < kSize; i++) count[rom[at + i]]++;
-    for (const uint32_t n : count) pairs += n * (n - (n ? 1 : 0));
-    return pairs * 256.0 < 1.2 * kSize * (kSize - 1);
-}
-
-const char* WhyNot(const std::vector<uint8_t>& rom)
-{
-    if (rom.size() < 0x1000 || rom.size() > 512u * 1024 * 1024) return "This isn't a Nintendo DS game file.";
-    if (rom[0x12] == 3) return "This game needs a Nintendo DSi, which RecompArch can't play yet.";
-    if (!ProgramFits(rom, 0x20, false) || !ProgramFits(rom, 0x30, true)) return "This game file is damaged, or it isn't a Nintendo DS game.";
-    return LooksEncrypted(rom) ? "This game file looks encrypted and can't be used." : nullptr;
-}
-
 // melonDS's console reads some of its own fields before anything has set them (GPU::SyncAllVRAMCaptures
 // while it is being built, NDS::Reset, Mic::Reset). In memory another console has used that is a crash now
 // and then, and a different result otherwise. Here it always starts from zeros.
@@ -78,7 +39,7 @@ static_assert(alignof(Hardware) <= alignof(std::max_align_t));
 class Console final : public NdsConsole, private NdsPlatformEvents
 {
 public:
-    Console(const std::vector<uint8_t>& rom, const std::vector<uint8_t>& save, const Clock& clock, const std::vector<uint8_t>& saveNotes, size_t saveSize,
+    Console(NdsFileData&& rom, const std::vector<uint8_t>& save, const Clock& clock, const std::vector<uint8_t>& saveNotes, size_t saveSize,
             const NdsCodeModule* code) : m_clock(clock), m_picture(kWidth * kHeight)
     {
         melonDS::NDSArgs args;
@@ -104,7 +65,7 @@ public:
             std::memcpy(cart.SRAM.get(), save.data(), save.size());
             cart.SRAMLength = (melonDS::u32)save.size();
         }
-        m_cart = melonDS::NDSCart::ParseROM(rom.data(), (melonDS::u32)rom.size(), static_cast<NdsPlatformEvents*>(this), std::move(cart));
+        m_cart = melonDS::NDSCart::ParseROM(std::move(rom.bytes), (melonDS::u32)rom.room, static_cast<NdsPlatformEvents*>(this), std::move(cart));
         if (auto* retail = dynamic_cast<melonDS::NDSCart::CartRetail*>(m_cart.get())) retail->Chip = NdsSaveChip(save, saveNotes, saveSize);
     }
 
@@ -254,15 +215,32 @@ private:
 };
 }   // namespace
 
+NdsFileData NdsFileData::Make(size_t size)
+{
+    NdsFileData d;
+    d.size = size;
+    for (d.room = 1; d.room < size;) d.room <<= 1;
+    d.bytes = std::make_unique<uint8_t[]>(d.room);
+    return d;
+}
+
 std::unique_ptr<NdsConsole> NdsConsole::Open(const std::vector<uint8_t>& rom, const std::vector<uint8_t>& save, const Clock& clock, std::string& error,
                                              const std::vector<uint8_t>& saveNotes, size_t saveSize, const NdsCodeModule* code)
 {
-    if (const char* why = WhyNot(rom))
+    NdsFileData data = NdsFileData::Make(rom.size());
+    std::copy(rom.begin(), rom.end(), data.bytes.get());
+    return Open(std::move(data), save, clock, error, saveNotes, saveSize, code);
+}
+
+std::unique_ptr<NdsConsole> NdsConsole::Open(NdsFileData&& rom, const std::vector<uint8_t>& save, const Clock& clock, std::string& error,
+                                             const std::vector<uint8_t>& saveNotes, size_t saveSize, const NdsCodeModule* code)
+{
+    if (const char* why = nds_file::WhyNot(rom.bytes.get(), rom.size))
     {
         error = why;
         return nullptr;
     }
-    auto console = std::make_unique<Console>(rom, save, clock, saveNotes, saveSize, code);
+    auto console = std::make_unique<Console>(std::move(rom), save, clock, saveNotes, saveSize, code);
     if (!console->Start())
     {
         error = "This game file is damaged, or it isn't a Nintendo DS game.";

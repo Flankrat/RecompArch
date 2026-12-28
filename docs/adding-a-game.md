@@ -581,7 +581,8 @@ own log (`--log`), save folder and a TAS that presses A. Code the game loads whi
 that no module covers makes the program save a memory dump (the hub's `module_dump/<ID>/`,
 which `tools/regions.py` reads). The probe reports "changed", and the build reads and compiles
 again, which turns the dump into the module's entry. After any build, a dump turned into a
-module has its `pending.txt` renamed to `included.txt`. The launcher offers **Build it again**
+module has its `pending.txt` renamed to `included.txt`; one the build couldn't use goes to
+`unused.txt`, and isn't saved again for the same code. The launcher offers **Build it again**
 while a `pending.txt` is there, for code that only turns up later in play. In `--local` mode nothing is downloaded: the signature
 database is the build kit's `tools/data/totaldb.dsy`. The references are the SDK masters
 (below): from the reference pack `tools/data/sdk_refs.json` (`tools/ref_pack.py`; hashes, no
@@ -922,14 +923,15 @@ library; xboxrecomp's switches are all opt-in, and a value already in the enviro
   on the emulated APU (`RECOMP_AC97_READY`); `D3D` turns on the pushbuffer executor
   (`RECOMP_PB_EXEC`), paced vertical blanks (`RECOMP_VBLANK=paced`) and events the title
   builds itself (`RECOMP_TITLE_KEVENTS`, which D3D's vertical-blank wait uses).
-- `D3D` also gets its GPU semaphore followed: D3D's fence wait spins on the word at
-  `[device+0x30]` until the GPU catches up, and the pushbuffer executor writes that word
-  only once it is named with `nv2a_pb_set_semaphore_target()` (xboxrecomp
+- `D3D` also gets its GPU semaphore named: D3D's fence wait spins on the word at
+  `[device+0x30]` until the GPU catches up (xboxrecomp
   `docs/technical/d3d8ltcg-device-context.md`). The host finds D3D's global device pointer
   in the XBE (the absolute address the `D3D` section's code loads most; Sonic Riders:
-  `0x001DCC78`, 134 loads, next 99) and a small thread follows `[device+0x30]`, logging
-  `[D3D] device ... GPU semaphore at ...`. `RECOMP_D3D_DEVICE=<hex>` names the pointer by
-  hand (`=0`: off); check a new game's log for that line.
+  `0x001DCC78`, 134 loads, next 99) and hands it to the pushbuffer executor before the game
+  runs (`nv2a_pb_set_semaphore_source()`, toolkit patch 0032). The executor looks up
+  `[device+0x30]` each time the GPU finishes work, so no signal is lost however late the
+  device is made; it logs `[GPU] the title's GPU semaphore at ...`. `RECOMP_D3D_DEVICE=<hex>`
+  names the pointer by hand (`=0`: off); check a new game's log for that line.
 - `XPP` (the game's own XInput, which drives the USB controller itself) turns on the USB
   controller model (`RECOMP_USB`), contiguous memory placed past the XBE image
   (`RECOMP_CONTIG_AVOID_IMAGE`: inside the image the controller read its descriptors from
@@ -954,42 +956,27 @@ library; xboxrecomp's switches are all opt-in, and a value already in the enviro
 
 ### Original Xbox on Linux
 
-So far (batch 11 of the Xbox cores plan) xboxrecomp's POSIX runtime builds on Linux with the
-pinned clang (`cmake --preset linux-clang -DRECOMP_BUILD_CORES=ON`; packages: SDL2, OpenGL with
-libepoxy, OpenSSL, as `.github/workflows/ci.yml` installs them), with RecompArch's
-patches (0009 gives the POSIX platform layer `GetThreadId`, which 0002 uses), and
-`recomparch_xbox_check` links it, kernel included; CI runs it. A game's console family library
-is not built there yet (`cores/xbox/game.cmake` skips the games). What it still needs:
+A game's console family library, `<app_name>_family/recomparch_xbox.so`, builds and plays as on
+Windows (`cmake --preset linux-clang -DRECOMP_BUILD_CORES=ON`, after `cores/xbox/generate.py
+<game>`); there is no program of the game's own. `host/family_posix.c` is the Linux half of
+`host/family.c`, `host/boot.c` serves both. What is different:
 
-- `host/boot.c` on POSIX: xboxrecomp's platform layer instead of `<windows.h>` / dbghelp; a
-  SIGSEGV/SIGBUS handler (SA_SIGINFO) in place of the vectored handler that hands trapped
-  hardware-register accesses to `xbox_PosixMmioFault(ucontext, si_addr)` (APU, AC'97, USB)
-  and passes every other fault on to the handler installed before it (RecompArch's crash
-  handler); `setenv` for `_putenv_s`, `sysconf` for the processor count.
-- `host/family.c` on POSIX (today all Win32): no stdout redirect (one C library for the
-  host and the core: xboxrecomp's printed lines stay on standard output, or a line hook in
-  xboxrecomp); pictures through `xbox_FramebufferSetPresentHook`, which the SDL window
-  (`src/video/fb_present_sdl.c`) ignores today (patch 0006 is Win32 only there): the hook
-  belongs in its `present_copy`, with the guest running on the calling thread instead of
-  `xbox_HostWindowMain`'s window; controllers: POSIX `XInputGetState` / `XInputSetState`
-  live in xboxrecomp's `win32_compat.c` (SDL game controllers), so the family can't define
-  them as it does over `xinput.lib` on Windows: a pad hook there (a patch); pause: POSIX
-  `SuspendThread` only counts (another thread can't be stopped at an arbitrary point), so
-  a cooperative pause (a gate the guest threads pass at kernel calls / vertical blanks);
-  saves: xboxrecomp's POSIX default folder copied once into `games/<Name>/saves`.
-- One process with two SDLs: xboxrecomp uses SDL2, the hub SDL3, and both export
-  `SDL_Init`, `SDL_PushEvent`... with different meanings. The Xbox 360 family is loaded
-  into the global symbol scope (its C++ allocator); the Xbox family must not be, or its
-  SDL2 calls bind to the hub's SDL3: load it `RTLD_LOCAL | RTLD_DEEPBIND`, or make sure the
-  family never calls SDL2 (no window, no SDL audio, no SDL pads: the hooks above).
-- `game.cmake`: the code object library position-independent, the library
-  `<app_name>_family/recomparch_xbox.so` (the program is `<app_name>` there) linked with
-  xboxrecomp's umbrella target; the guest registers stay thread-local in the one library
-  (general-dynamic TLS in a dlopen'ed library: slower than in a program); the program itself
-  needs a POSIX `main.c` (or is left out on Linux, as on Android for the Xbox 360).
-- Generated code: `cores/xbox/generate.py` runs on Linux too (Python + capstone); the C it
-  writes uses SSE intrinsics, fine on x86-64.
-
+- **Nothing but the C library behind it.** xboxrecomp is built with `XBOXRECOMP_HOSTED` (toolkit
+  patch 0012): pictures, sound and controllers go through RecompArch, as on Windows, and SDL2,
+  OpenGL and OpenSSL are left out. The hub has an SDL3 in the same process, whose functions have
+  the same names as SDL2's. The library exports only `ra_family_get` and is loaded `RTLD_LOCAL`.
+- **The order of the game's threads is kept by the runtime** (`RECOMP_GUEST_LOCK=priority`, patch
+  0042, `kernel_guest_sched.c`): one of them runs at a time, always the one with the highest
+  priority that is ready, as on the console's one CPU. On Windows the system's thread priorities
+  do this (patch 0011); a Linux program has none. A running thread notices a more important one at
+  its next kernel call or loop (`generate.py` passes `--back-edge-yield` on Linux).
+  `recomparch_xbox_order_check` holds this against a busy PC.
+- **Trapped hardware registers** (sound, USB) arrive as SIGSEGV; `boot.c` hands them to the
+  emulated chip and passes every other fault on to RecompArch's crash handler.
+- **Pause** gives the processor to none of the game's threads and stops the emulated devices
+  between two pieces of work, instead of suspending threads.
+- **Log**: the linker sends this library's own `printf` / `fprintf` to RecompArch's log
+  (`-Wl,--wrap`, `game.cmake`).
 
 ## Still Black Knight-specific (not yet per-game)
 

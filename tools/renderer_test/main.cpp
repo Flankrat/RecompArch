@@ -15,6 +15,7 @@ size_t TestFwrite(const void* p, size_t size, size_t count, FILE* f);
 #define fwrite TestFwrite
 #include "gx/renderer.cpp"
 #include "fakes.h"
+#include "../test_harness/run_folder.h"
 
 static int g_checks = 0, g_fails = 0;
 #define CHECK(c)                                                                     \
@@ -1598,6 +1599,7 @@ int main()
     printf("%d checks, %d failed\n", g_checks, g_fails);
     if (g_xfails || g_xpasses) printf("expected to fail: %d failed, %d passed\n", g_xfails, g_xpasses);
     fflush(stdout);
+    RemoveRunFolders();
     // (the compile workers are detached threads waiting for work: leave without unwinding them)
     std::_Exit(g_fails ? 1 : 0);
 }

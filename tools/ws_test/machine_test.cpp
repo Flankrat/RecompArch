@@ -97,7 +97,7 @@ static void Runs(bool color)
 {
     const Bytes rom = Program(color);
     const char* why = nullptr;
-    WsMachine* m = ws_machine_new(rom.data(), rom.size(), nullptr, 0, &why);
+    WsMachine* m = ws_machine_new(rom.data(), rom.size(), nullptr, 0, WS_COLOR, &why);
     CHECK(m != nullptr, "color %d: %s", (int)color, why ? why : "?");
     if (!m) return;
     ws_machine_frame(m, 0);
@@ -124,8 +124,8 @@ static void Runs(bool color)
 
     // the same file twice: the same pictures, sound and memory
     uint64_t p1 = 0, p2 = 0;
-    WsMachine* x = ws_machine_new(rom.data(), rom.size(), nullptr, 0, &why);
-    WsMachine* y = ws_machine_new(rom.data(), rom.size(), nullptr, 0, &why);
+    WsMachine* x = ws_machine_new(rom.data(), rom.size(), nullptr, 0, WS_COLOR, &why);
+    WsMachine* y = ws_machine_new(rom.data(), rom.size(), nullptr, 0, WS_COLOR, &why);
     CHECK(x && y, "color %d: second start", (int)color);
     if (x && y)
     {
@@ -149,7 +149,7 @@ static void KeptSize(uint8_t type, uint32_t want)
 {
     const Bytes rom = Program(true, type);
     const char* why = nullptr;
-    WsMachine* m = ws_machine_new(rom.data(), rom.size(), nullptr, 0, &why);
+    WsMachine* m = ws_machine_new(rom.data(), rom.size(), nullptr, 0, WS_COLOR, &why);
     CHECK(m != nullptr, "save type %02X: %s", type, why ? why : "?");
     if (!m) return;
     ws_machine_frame(m, 0);
@@ -190,7 +190,7 @@ static void StiShadow()
     std::fill(rom.begin() + 0x30000, rom.begin() + 0x30100, 0xFF);
     memcpy(&rom[0x30000], code, sizeof code);
     const char* why = nullptr;
-    WsMachine* m = ws_machine_new(rom.data(), rom.size(), nullptr, 0, &why);
+    WsMachine* m = ws_machine_new(rom.data(), rom.size(), nullptr, 0, WS_COLOR, &why);
     CHECK(m != nullptr, "STI shadow: %s", why ? why : "?");
     if (!m) return;
     for (int k = 0; k < 20; k++) ws_machine_frame(m, 0);
@@ -217,12 +217,95 @@ static void SpriteCount()
     std::fill(rom.begin() + 0x30000, rom.begin() + 0x30100, 0xFF);
     memcpy(&rom[0x30000], code, sizeof code);
     const char* why = nullptr;
-    WsMachine* m = ws_machine_new(rom.data(), rom.size(), nullptr, 0, &why);
+    WsMachine* m = ws_machine_new(rom.data(), rom.size(), nullptr, 0, WS_COLOR, &why);
     CHECK(m != nullptr, "sprite count: %s", why ? why : "?");
     if (!m) return;
     ws_machine_frame(m, 0);
     for (uint32_t k = 0; k < 6; k++)
         CHECK(ws_machine_peek(m, 0x420 + k) == want[k], "sprite count: write %u left %u, want %u", k, ws_machine_peek(m, 0x420 + k), want[k]);
+    ws_machine_free(m);
+}
+
+// A tone for the headphones, for the speaker alone, for neither: heard, heard, silent. The program always sees headphones (port 91h).
+static void Outputs()
+{
+    static const uint8_t code[] = {
+        0xFA, 0xB8, 0x00, 0x00, 0x8E, 0xD8, 0x8E, 0xC0,             // cli / DS = ES = 0
+        0xFC, 0xBF, 0x00, 0x0E, 0xB8, 0xFF, 0xFF, 0xB9, 0x04, 0x00, 0xF3, 0xAB, // half of a wave at 0E00: all high
+        0x33, 0xC0, 0xB1, 0x04, 0xF3, 0xAB,                         // the other half: 0
+        0xB0, 0x38, 0xE6, 0x8F,                                     // the wave's place
+        0xB8, 0x00, 0x07, 0xE7, 0x80, 0xB0, 0xFF, 0xE6, 0x88,       // channel 1: pitch, volume
+        0xB0, 0x01, 0xE6, 0x90,                                     // on
+        0xB0, 0x00, 0xE6, 0x91,                                     // the output (which one: at kOutput)
+        0xE4, 0x91, 0xA2, 0x20, 0x04, 0xEB, 0xFE,                   // in al, 91h / mov [0420], al / for ever
+    };
+    const size_t kOutput = sizeof code - 10;
+    const size_t kVolume = sizeof code - 18;
+    static const struct { uint8_t out, volume; bool left, right; } ways[] = {{0x08, 0xFF, true, true}, {0x01, 0xFF, true, true},
+        {0x09, 0xFF, true, true}, {0x00, 0xFF, false, false}, {0x08, 0xF0, true, false}, {0x08, 0x0F, false, true}};
+    for (const auto& w : ways)
+    {
+        Bytes rom = Program(true);
+        std::fill(rom.begin() + 0x30000, rom.begin() + 0x30100, 0xFF);
+        memcpy(&rom[0x30000], code, sizeof code);
+        rom[0x30000 + kOutput] = w.out;
+        rom[0x30000 + kVolume] = w.volume;
+        const char* why = nullptr;
+        WsMachine* m = ws_machine_new(rom.data(), rom.size(), nullptr, 0, WS_COLOR, &why);
+        CHECK(m != nullptr, "outputs: %s", why ? why : "?");
+        if (!m) return;
+        for (int k = 0; k < 20; k++) ws_machine_frame(m, 0);
+        uint32_t pairs = 0, loud[2] = {};
+        const int16_t* s = ws_machine_sound(m, &pairs);
+        for (uint32_t k = 0; k < pairs * 2; k++) loud[k & 1] += s[k] > 500 || s[k] < -500;
+        CHECK((w.left ? loud[0] > pairs / 2 : !loud[0]) && (w.right ? loud[1] > pairs / 2 : !loud[1]),
+              "output %02X, volume %02X: %u left and %u right of %u samples are loud", w.out, w.volume, loud[0], loud[1], pairs);
+        CHECK(ws_machine_peek(m, 0x420) == (0x80 | w.out), "output %02X: the program reads %02X", w.out, ws_machine_peek(m, 0x420));
+        ws_machine_free(m);
+    }
+}
+
+// A program without colours that sets no greys shows something all the same: the four of a palette, from light to dark
+static void Greys()
+{
+    static const uint8_t code[] = {
+        0xFA, 0xFC, 0xB8, 0x00, 0x00, 0x8E, 0xD8, 0x8E, 0xC0,                               // cli / cld / DS = ES = 0
+        0xBF, 0x00, 0x10, 0xB9, 0x00, 0x04, 0xF3, 0xAB,                                     // an empty map at 1000
+        0xBF, 0x00, 0x20, 0xB9, 0x08, 0x00, 0xF3, 0xAB,                                     // tile 0: colour 0
+        0xC7, 0x06, 0x02, 0x10, 0x01, 0x00,                                                 // the second place: tile 1
+        0xB8, 0x33, 0x0F, 0xB9, 0x08, 0x00, 0xF3, 0xAB,                                     // in which colours 0, 1, 2, 3 stand side by side
+        0xE4, 0xA0, 0xA2, 0x30, 0x04,                                                       // in al, A0h / mov [0430], al
+        0xB0, 0x02, 0xE6, 0x07, 0xB0, 0x01, 0xE6, 0x00, 0xEB, 0xFE,                         // show it / for ever
+    };
+    Bytes rom = Program(false);
+    std::fill(rom.begin() + 0x30000, rom.begin() + 0x30100, 0xFF);
+    memcpy(&rom[0x30000], code, sizeof code);
+    for (const int model : {WS_COLOR, WS_MONO})
+    {
+        const char* why = nullptr;
+        WsMachine* m = ws_machine_new(rom.data(), rom.size(), nullptr, 0, model, &why);
+        CHECK(m != nullptr, "greys: %s", why ? why : "?");
+        if (!m) return;
+        for (int k = 0; k < 4; k++) ws_machine_frame(m, 0);
+        const uint16_t* p = ws_machine_picture(m) + 224 * 3;
+        // (port A0 says which console it is)
+        CHECK(ws_machine_peek(m, 0x430) == (model == WS_COLOR ? 0x83 : 0x81), "model %d: port A0 is %02X", model, ws_machine_peek(m, 0x430));
+        CHECK(!ws_machine_in_colour(m) && p[0] == 0xFFF && p[8] == p[0] && p[10] < p[8] && p[12] < p[10] && p[14] < p[12] && p[14] == 0,
+              "model %d: %03X | %03X %03X %03X %03X", model, p[0], p[8], p[10], p[12], p[14]);
+        ws_machine_free(m);
+    }
+}
+
+// The first WonderSwan can't play a game made for the Color alone: that gets a Color whatever was asked for
+static void ColorAlone()
+{
+    const Bytes rom = Program(true);
+    const char* why = nullptr;
+    WsMachine* m = ws_machine_new(rom.data(), rom.size(), nullptr, 0, WS_MONO, &why);
+    CHECK(m != nullptr, "a Color game: %s", why ? why : "?");
+    if (!m) return;
+    for (int k = 0; k < 4; k++) ws_machine_frame(m, 0);
+    CHECK(ws_machine_in_colour(m), "a Color game without colours");
     ws_machine_free(m);
 }
 
@@ -233,15 +316,42 @@ static void OddParts()
     const uint8_t bytes[4] = {1, 2, 3, 4};
     const WsKept parts[2] = {{nullptr, bytes, 4}, {"x", nullptr, 4}};
     const char* why = nullptr;
-    WsMachine* m = ws_machine_new(rom.data(), rom.size(), parts, 2, &why);
+    WsMachine* m = ws_machine_new(rom.data(), rom.size(), parts, 2, WS_COLOR, &why);
     CHECK(m != nullptr, "parts without a name or bytes: %s", why ? why : "?");
+    ws_machine_free(m);
+}
+
+// A write to an EEPROM is kept also when the program never looks at its ports again (MesenCE carries it out at their next use)
+static void LastWord(bool own)
+{
+    const uint8_t data = own ? 0xBA : 0xC4, command = own ? 0xBC : 0xC6, control = own ? 0xBE : 0xC8;
+    const uint8_t code[] = {
+        0xFA,
+        0xB8, 0x30, 0x01, 0xE7, command, 0xB0, 0x40, 0xE6, control, // writes allowed
+        0xB8, 0x34, 0x12, 0xE7, data,                               // 1234h
+        0xB8, 0x45, 0x01, 0xE7, command, 0xB0, 0x20, 0xE6, control, // to word 5
+        0xEB, 0xFE,                                                 // for ever
+    };
+    Bytes rom = Program(!own, own ? 0 : 0x10); // (with colours on, the console's own takes longer commands)
+    std::fill(rom.begin() + 0x30000, rom.begin() + 0x30100, 0xFF);
+    memcpy(&rom[0x30000], code, sizeof code);
+    const char* why = nullptr;
+    WsMachine* m = ws_machine_new(rom.data(), rom.size(), nullptr, 0, WS_COLOR, &why);
+    CHECK(m != nullptr, "last word: %s", why ? why : "?");
+    if (!m) return;
+    ws_machine_frame(m, 0);
+    int found = 0;
+    WsKept k;
+    for (uint32_t part = 0; ws_machine_kept(m, part, &k); part++)
+        if (!strcmp(k.name, own ? ".ieeprom" : ".eeprom")) found = k.size > 11 && k.bytes[10] == 0x34 && k.bytes[11] == 0x12;
+    CHECK(found, "the last word written to the %s EEPROM isn't kept", own ? "console's" : "cartridge's");
     ws_machine_free(m);
 }
 
 static void Refused(const Bytes& file, const char* what)
 {
     const char* why = nullptr;
-    WsMachine* m = ws_machine_new(file.empty() ? nullptr : file.data(), file.size(), nullptr, 0, &why);
+    WsMachine* m = ws_machine_new(file.empty() ? nullptr : file.data(), file.size(), nullptr, 0, WS_COLOR, &why);
     CHECK(m == nullptr && why != nullptr, "%s was taken", what);
     ws_machine_free(m);
 }
@@ -268,8 +378,13 @@ int main(int argc, char** argv)
     KeptSize(2, 0x8000);
     KeptSize(3, 0x20000);
     OddParts();
+    LastWord(false);
+    LastWord(true);
     StiShadow();
     SpriteCount();
+    Outputs();
+    Greys();
+    ColorAlone();
     BadFiles();
     printf("%d of %d checks passed\n", g_done - g_bad, g_done);
     if (g_bad) return 1;

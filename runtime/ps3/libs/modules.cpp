@@ -66,6 +66,7 @@ uint32_t Parameter(uint32_t which, uint32_t answer)
 } // namespace
 
 void RequestExit() { s_exit_wanted = true; }
+bool ExitWaits() { return s_exit_wanted; }
 
 void Modules_Start()
 {

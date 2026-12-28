@@ -84,6 +84,7 @@ struct State
     uint32_t pc;
     int64_t cycles;
     int64_t limit;    // compiled code comes back to the caller at this cycle at the latest (0: at once)
+    int64_t steady;   // for loops that wait (EeWait in ee_mips.h): until when what their round has read stays as it is
     // Compiled code's part (runtime/mips/mips_state.h, mips_code.h):
     uint8_t* code_ok;     // which functions still match what is in memory
     uint32_t* code_move;  // how far each piece lies from where it was built for
@@ -139,7 +140,12 @@ static inline uint8_t* Plain(State& s, uint32_t address)
     if (const uint8_t* p = Plain(s, address))
         std::memcpy(out, p, size);
     else
+    {
+        const int64_t before = s.steady;
+        s.steady = 0; // (a register: whoever answers knows better)
         s.bus.read(s.bus.user, address, out, size);
+        s.steady = before < s.steady ? before : s.steady;
+    }
 }
 [[gnu::noinline, gnu::cold]] static inline void WriteElsewhere(State& s, uint32_t address, const void* in, uint32_t size)
 {
@@ -774,16 +780,16 @@ EE_FN(div_s) { FD_ = FlagID(s, FDiv(FS_, FT_)); }
 EE_FN(sqrt_s) { FD_ = FlagID(s, FSqrt(FT_)); }
 EE_FN(rsqrt_s) { FD_ = FlagID(s, FRsqrt(FS_, FT_)); }
 EE_FN(mov_s) { FD_ = FS_; }
-EE_FN(abs_s) { FD_ = FlagOU(s, {FS_ & 0x7FFFFFFF, F_OK}); }
-EE_FN(neg_s) { FD_ = FlagOU(s, {FS_ ^ FSIGN, F_OK}); }
+EE_FN(abs_s) { FD_ = FlagOU(s, {FS_ & 0x7FFFFFFF, F_GOOD}); }
+EE_FN(neg_s) { FD_ = FlagOU(s, {FS_ ^ FSIGN, F_GOOD}); }
 // Bigger and smaller compare the bits as signed whole numbers, so denormals keep their order.
 static inline uint32_t FBigger(uint32_t a, uint32_t b)
 {
     const int32_t x = (int32_t)a, y = (int32_t)b;
     return (x < 0 && y < 0) == (x > y) ? b : a;
 }
-EE_FN(max_s) { FD_ = FlagOU(s, {FBigger(FS_, FT_), F_OK}); }
-EE_FN(min_s) { FD_ = FlagOU(s, {FBigger(FS_, FT_) == FS_ ? FT_ : FS_, F_OK}); }
+EE_FN(max_s) { FD_ = FlagOU(s, {FBigger(FS_, FT_), F_GOOD}); }
+EE_FN(min_s) { FD_ = FlagOU(s, {FBigger(FS_, FT_) == FS_ ? FT_ : FS_, F_GOOD}); }
 EE_FN(cvt_w_s) { FD_ = FToInt(FS_); }
 EE_FN(cvt_s_w) { FD_ = FFromInt(FS_); }
 static inline void SetC(State& s, bool c) { s.fcr31 = c ? s.fcr31 | FCR_C : s.fcr31 & ~FCR_C; }

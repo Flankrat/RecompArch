@@ -148,14 +148,14 @@ def _groups(insns, leaders, max_insns):
         yield group
 
 
-def emit_code(read_byte, entries, prefix="v30", max_insns=400):
-    """C text for all code reachable from `entries`, and what was found (flow.Code)."""
-    code = find_code(read_byte, entries)
-    out, table = [], []
+def functions(prefix, code, max_insns=400):
+    """Each function of a flow.Code: (name, C text, table rows). A row: address, offset, name, first byte's address, how many
+    bytes, their CRC-32."""
     for segment in sorted({s for s, _ in code.insns}):
         insns = {o: (i, i.size) for (s, o), i in code.insns.items() if s == segment}
         leaders = {o for s, o in code.leaders if s == segment}
         for group in _groups(insns, leaders, max_insns):
+            out, table = [], []
             first, end = group[0], group[-1] + insns[group[-1]][1]
             crc = zlib.crc32(b"".join(insns[o][0].data for o in group))
             labels = {o for o in group if o in leaders or o == first}
@@ -178,6 +178,16 @@ def emit_code(read_byte, entries, prefix="v30", max_insns=400):
             if not _LEAVES.match(ctx.lines[-1]):  # the next instruction is somewhere else (or not found)
                 out.append("    c->ip = %s;" % _hex(end & 0xFFFF))
             out.append("}\n")
+            yield name, "\n".join(out), table
+
+
+def emit_code(read_byte, entries, prefix="v30", max_insns=400):
+    """C text for all code reachable from `entries`, and what was found (flow.Code)."""
+    code = find_code(read_byte, entries)
+    out, table = [], []
+    for _, text, rows in functions(prefix, code, max_insns):
+        out.append(text)
+        table += rows
     out.append("static const V30Block %s_blocks[] = {" % prefix)
     for a, o, name, first, size, crc in sorted(table):
         out.append("    {%s, %s, %s, %s, %d, 0x%08Xu}," % (_hex(a), _hex(o), name, _hex(first), size, crc))

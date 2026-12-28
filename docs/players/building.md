@@ -3,7 +3,7 @@
 A console game is written for the console's processor, which your computer can't run directly.
 RecompArch translates the game's code into code for your own computer. That is **building**. It
 happens on your computer, from the game you installed. Nothing is downloaded, and the tools it needs
-come with the program (on Linux, Xbox 360 games need [a few more](linux-and-android.md)).
+come with the program (on Linux, Xbox and Xbox 360 games need [a few more](linux-and-android.md)).
 
 You build a game once. After that you only press **Play**.
 
@@ -12,8 +12,11 @@ You build a game once. After that you only press **Play**.
 | Games | On a PC | On an Android phone |
 |---|---|---|
 | GameCube, Wii | a few minutes | a few minutes |
+| Game Boy, NES and the other small consoles | often under a minute; a big Game Boy Advance game takes longer | not possible yet |
 | Xbox | a few minutes | not possible yet |
-| Xbox 360 | 10 to 30 minutes | about 15 minutes to more than an hour |
+| Xbox 360 | 10 to 30 minutes | not in the Android app yet |
+
+Nintendo DS games need no build: they play right after you install them.
 
 Large games and slower computers take longer. Your computer will be busy and may get louder: that is
 normal. Leave RecompArch open until the build is done. **Cancel** stops it, and you can start again
