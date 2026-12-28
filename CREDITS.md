@@ -505,6 +505,10 @@ xboxrecomp's own files (MIT), and so do the single comment lines in `cores/xbox/
 `src/apu/apu_core.c`, which comes from xemu, so those patches are under LGPL-2.1-or-later like
 the file they change; `0024-load-the-encode-processors-program` changes `src/apu/apu_dsp.c` and is
 under LGPL-2.1-or-later for the same reason.
+Our own Xbox 360 test program (`tools/x360_test/`) is written from ReXGlue's and Xenia's description of
+the console's file format and system calls (headers under `include/rex/kernel/types/`, `include/rex/xenos/`,
+`src/kernel/`, BSD-3-Clause); no code of theirs, and nothing of the console's maker, is in it.
+
 The patches in `cores/x360/patches/rexglue/` are changes to ReXGlue's files and stay under
 ReXGlue's licence, BSD-3-Clause (written by RecompArch's contributors):
 `0001-gpu-frame-export-hand-each-title-frame-to-the-host-p.patch` (the frame export: each
