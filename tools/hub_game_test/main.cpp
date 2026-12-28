@@ -156,7 +156,54 @@ int main()
     CHECK(HubGame_Forced() == "games/b" && HubGame_Running());   // (hung at a Reset: it plays again, and that is told)
     HubGame_Stop();
     End();
-    CHECK(HubGame_Forced().empty());   // (the last one that ended did so by itself)
+    CHECK(HubGame_Forced() == "games/b");   // (it ended by itself this time: what was lost before is still told, until OK)
+    Start("games/c");
+    s_said.push_back("@@hub refused made-up reason");
+    Hub(50);
+    End(1);
+    CHECK(HubGame_Forced() == "games/b");   // (nor does one that is refused at once take it away)
+    Start("games/a");
+    HubGame_Stop();
+    Hub(15100);
+    Start("games/b");
+    HubGame_Stop();
+    Hub(15100);
+    CHECK(HubGame_Forced() == "games/b");   // (two games hung, one of them twice: each is told once, one after the other)
+    HubGame_ForcedSeen();
+    CHECK(HubGame_Forced() == "games/a");
+    HubGame_ForcedSeen();
+    CHECK(HubGame_Forced().empty());
+    HubGame_ForcedSeen();   // (nothing left: nothing happens)
+
+    std::printf("one that crashes after a hung one isn't told as hung\n");
+    Start();
+    HubGame_Stop();
+    Hub(15100);
+    CHECK(s_forced == 1 && HubGame_Forced() == "games/a");
+    HubGame_ForcedSeen();
+    Start("games/b");
+    End(3);
+    CHECK(HubGame_Forced().empty() && HubGame_LastEnd() == "ended with code 3");
+
+    std::printf("one whose console hangs in its end: the process gives up by itself, and the player is told\n");
+    Start();
+    HubGame_Stop();
+    Hub(6000, SaysEnding);
+    s_lastWords.push_back("@@hub state gave-up");
+    End();
+    CHECK(s_forced == 0 && HubGame_LastEnd() == "stopped" && HubGame_Forced() == "games/a");
+    HubGame_ForcedSeen();
+    LogClear();
+    Start();   // (the same, and the process is slow to go)
+    HubGame_Stop();
+    s_said.push_back("@@hub state gave-up");
+    Hub(5100);
+    CHECK(s_forced == 1 && HubGame_Forced() == "games/a" && !LogContains("has saved and ended"));
+    HubGame_ForcedSeen();
+    Start();   // (the next one just ends)
+    HubGame_Stop();
+    End();
+    CHECK(HubGame_Forced().empty());
 
     std::printf("one that says it is ending for ever, and doesn't even end by force\n");
     Start();

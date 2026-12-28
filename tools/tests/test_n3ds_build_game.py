@@ -181,6 +181,16 @@ class TakeApart(unittest.TestCase):
         with self.assertRaisesRegex(unpack.Unreadable, "files are missing"):
             unpack.take_apart(with_files(files)[:-0x200])
 
+    def test_modules(self):
+        """Code modules among the files; a file that names the same bytes again and again is refused, not copied each time"""
+        def files(count, size=0x1000):
+            name = 'own.cro'.encode('utf-16-le')
+            table = (bytes(8) + struct.pack('<QQII', 0, size, 0, len(name)) + name + bytes(-len(name) % 4)) * count
+            return struct.pack('<IIIIIIIIII', 0x28, 0, 0, 0, 0, 0, 0, 0x28, len(table), 0x28 + len(table)) + table + b'M' * size
+        self.assertEqual(unpack._modules(files(1), 0, len(files(1))), [('own.cro', b'M' * 0x1000)])
+        with self.assertRaisesRegex(unpack.Unreadable, 'overlap'):
+            unpack._modules(files(100), 0, len(files(100)))
+
     def test_decompress(self):
         self.assertEqual(unpack.decompress(packed(CODE, b'abc', 12)), CODE + b'abc' * (1 + 6 * 12))
         broken = bytearray(packed(CODE, b'abc', 12))

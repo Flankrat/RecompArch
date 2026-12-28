@@ -328,6 +328,32 @@ void Family()
         s_hub.two = false;
         fs::remove(save);
     }
+    // a call that our own system doesn't have: the log says which one, once, with what it was asked. A(F0): no console has one there
+    {
+        const fs::path asks = s_hub.game / "game" / "ASKS";
+        const uint32_t code[] = { 0x24041234, 0x24050002, 0x24060003, 0x24070004, 0x240A00A0, 0x0140F809, 0x240900F0,   // A(F0)(1234h, 2, 3, 4)
+                                  0x08004000, 0 };                                                                      // again and again
+        std::vector<uint8_t> exe(0x800 + 0x800);
+        const auto put = [&](size_t at, uint32_t v) { for (int i = 0; i < 4; i++) exe[at + i] = (uint8_t)(v >> 8 * i); };
+        std::copy_n("PS-X EXE", 8, exe.begin());
+        put(0x10, 0x80010000), put(0x18, 0x80010000), put(0x1C, 0x800), put(0x30, 0x801FFF00);
+        for (size_t i = 0; i < std::size(code); i++) put(0x800 + 4 * i, code[i]);
+        Write(asks / kRetroGameFile, exe);
+        {
+            std::lock_guard g(s_hub.lock);
+            s_hub.log.clear();
+        }
+        {
+            Session s;
+            Check(s.Open(asks), "opens a program that asks for something nobody has");
+            s.Start();
+            Check(WaitPictures(30), "pictures come");
+            s.Stop();
+        }
+        const std::string say = "doesn't have yet: A(F0) with 00001234 00000002 00000003 00000004, from 8001001C";
+        const size_t at = s_hub.log.find(say);
+        Check(at != std::string::npos && s_hub.log.find("doesn't have yet", at + say.size()) == std::string::npos, "the log says so, once");
+    }
     // a program that has put its own handler where interrupts and faults go: they are its business, none of them ends it
     {
         const fs::path own = s_hub.game / "game" / "HANDLER";

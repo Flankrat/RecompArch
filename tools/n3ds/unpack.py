@@ -63,7 +63,7 @@ def _modules(data, at, end):
     if len(head) < 0x28 or _u32(head, 0) != 0x28:
         return []
     table, size, files = _u32(head, 0x1C), _u32(head, 0x20), _u32(head, 0x24)
-    entries, found, k = data[at + table:min(at + table + size, end)], [], 0
+    entries, found, k, room = data[at + table:min(at + table + size, end)], [], 0, end - at
     while k + 0x20 <= len(entries):
         offset, length = struct.unpack_from('<QQ', entries, k + 8)
         name_size = _u32(entries, k + 28)
@@ -71,6 +71,9 @@ def _modules(data, at, end):
         if at + files + offset + length > end and length:
             raise _damaged("some of the program's files are missing")
         if name.lower().endswith(('.cro', '.crs')):
+            room -= length                  # (many names for the same bytes would grow without end)
+            if room < 0:
+                raise _damaged('its files overlap')
             found.append((name, bytes(data[at + files + offset:at + files + offset + length])))
         k += 0x20 + ((name_size + 3) & ~3)
     return found

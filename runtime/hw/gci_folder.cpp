@@ -57,13 +57,6 @@ const uint8_t* Newest(const uint8_t* a, bool aValid, const uint8_t* b, bool bVal
     return (int16_t)BE16(b + counterAt) > (int16_t)BE16(a + counterAt) ? b : a;
 }
 
-std::vector<uint8_t> ReadAll(const fs::path& p)
-{
-    std::vector<uint8_t> bytes;
-    SaveFile_Read(p, bytes);
-    return bytes;
-}
-
 // Two .gci files hold the same save. The first-block field (entry 0x36) only says where the
 // save sat on the card it was exported from, so a save from Dolphin that the game has not
 // touched is not rewritten just because our card put it somewhere else.
@@ -344,12 +337,19 @@ std::vector<File> Folder::Load(std::vector<std::string>& notes)
     std::sort(list.begin(), list.end());   // same card layout every time
     for (const fs::path& p : list)
     {
-        std::vector<uint8_t> bytes = ReadAll(p);
+        std::vector<uint8_t> bytes, now;
         File f;
         std::string why;
         // (contents stays what the file holds, so the next Sync writes the newer state)
         const auto kept = newer.find(p);
-        if (!ParseGci(kept == newer.end() ? bytes : ReadAll(kept->second), f, why))
+        const bool read = SaveFile_Read(p, bytes);
+        if (kept == newer.end() ? !read : !SaveFile_Read(kept->second, now))
+        {
+            notes.push_back(PathToUtf8(p.filename()) + ": couldn't be read (does another program have it open?)");
+            unreadable.push_back(p);
+            continue;
+        }
+        if (!ParseGci(kept == newer.end() ? bytes : now, f, why))
         {
             notes.push_back(PathToUtf8(p.filename()) + ": " + why);
             continue;
