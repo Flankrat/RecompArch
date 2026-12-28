@@ -10,7 +10,9 @@
 #include "NES/DefaultNesPpu.h"
 #include "NES/NesMemoryManager.h"
 #include "NES/RomData.h"
+#include "Utilities/miniz.h"
 #include "nes_machine.h"
+#include "nes_old_headers.h"
 
 // ---- the processor's side ----
 static inline NesCpu* side(M6502* c) { return ((NesCpu::Bus*)c->user)->side; }
@@ -460,6 +462,14 @@ static const char* fill(RomData& d, const uint8_t* file, size_t length)
     d.PrgRom.assign(f.prg, f.prg + f.prg_size);
     d.ChrRom.assign(f.chr, f.chr + f.chr_size);
     d.TrainerData.assign(f.trainer, f.trainer + f.trainer_size);
+    if (f.version != 2) // an old header can't say everything: what is known of this very cartridge counts
+        if (const NesOldHeader* known = nes_old_header((uint32_t)mz_crc32(mz_crc32(0, f.prg, f.prg_size), f.chr, f.chr_size)))
+        {
+            if (known->mapper)
+                i.MapperID = known->mapper, i.SubMapperID = known->submapper;
+            if (known->european)
+                i.System = GameSystem::NesPal;
+        }
     if (f.version == 2) // older files don't say; then the boards say what they usually have
         d.WorkRamSize = f.prg_ram, d.SaveRamSize = f.prg_save_ram, d.ChrRamSize = f.chr_ram, d.SaveChrRamSize = f.chr_save_ram;
     return nullptr;

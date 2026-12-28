@@ -101,6 +101,27 @@ mesen_fetch(mesen_nes_cpp
     b5f997c9089ca774be632f90363eccaa0fe0c1306dc1face0a021dc57b72058e  Core/NES/Mappers/Unlicensed/ColorDreams.h
     c3837e153437878f02dfb8b934cd0e5abe4b61025db327f1c92254b6344ceaeb  Core/NES/Mappers/Unlicensed/Nina01.h
     f86a7403dec5e91316ea4d6197a34d831f6159564b0af99dcfedef928a6fa4fa  Core/NES/Mappers/Unlicensed/Nina03_06.h
+    32d882e9d3bcd75552abcf5e1bc0147c59e4b21ee9ef783dd6ecf3eba03bc6a9  Core/NES/Mappers/Homebrew/Cheapocabra.h
+    08edd6b6e56fad3434fb9bc85034e584c6ec70c69be58c27d164983bbd321d95  Core/NES/Mappers/Mmc3Variants/McAcc.h
+    1400dd9d968bc4d184ff37a65bd3e8d21647b15f99b9d070ba0556c238f382e8  Core/NES/Mappers/Ntdec/Mapper112.h
+    fbb147cb85cb2e61debddac24c7f08d9e5f20dfdb02075c7676b5e1dfcf62f2a  Core/NES/Mappers/Sachen/Sachen74LS374N.h
+    ab3e89df0160a360fbc04ec0a18fd47cf5b139ed3916d577e87a1ae55369017c  Core/NES/Mappers/Sachen/Sachen8259.h
+    c9a99bd9e68e3bc9b10f18675e60aed8113596e86740b855b9c64d3b7af60a58  Core/NES/Mappers/Sachen/Sachen_133.h
+    66d379e79f12106b99239d410fb5ba7b5d7423fd49279afc4736ebaa8e2cdb37  Core/NES/Mappers/Sachen/Sachen_136.h
+    d99a7fa3aba42c6c483029576063f0ea45ebc926db257ba1aebffb9ed504d974  Core/NES/Mappers/Sachen/Sachen_145.h
+    c9ecac22a8ea219c65b11700a99b4b2493f42881dbbb0cbd270cc98ea8d0301a  Core/NES/Mappers/Sachen/Sachen_147.h
+    d8fd2a95385c82ec86d593e25e69fb441de64c6657d9d97bf5dd3cb213845506  Core/NES/Mappers/Sachen/Sachen_148.h
+    cb14d2698fed5154d35ea630f6beaf1eb872e3527d15350c9e66f678047821d2  Core/NES/Mappers/Sachen/Sachen_149.h
+    649303696601cb15d41fdbb47f18c0fc18a9e2be6e0bbe1540ed6d5374fdc288  Core/NES/Mappers/Txc/Txc22000.h
+    f6a16f86c2dab6678709b71025b28c13c09c4ddbc809a4ff4d59cf00b16bc3a2  Core/NES/Mappers/Txc/Txc22211A.h
+    adea521b281df50e5a00d42185b917d046c4873a9f011a226172b5798bd5ce7d  Core/NES/Mappers/Txc/Txc22211B.h
+    2870ddccbea5d2af35a8ee11afdd2919b24cea3341b725efd02461f822139be9  Core/NES/Mappers/Txc/Txc22211C.h
+    527f8e59d754f2285682c8dd5900373adbfd9e77330646cfc6ea4fd8f4308411  Core/NES/Mappers/Txc/TxcChip.h
+    a5ec19464478956a1261e07f0a52fa32c350dbb3ab076dd6c64951b9ecb28c76  Core/NES/Mappers/Unlicensed/ActionEnterprises.h
+    c28619dfdcf776ecc9247c2b2e1763fdc4cf35d58c313c0ba720ad4f7be41b39  Core/NES/Mappers/Unlicensed/ColorDreams46.h
+    62166a0161ff1f4ddfa6a6e34e802ed33c91f2e355278d4fcd9340977cefc54f  Core/NES/Mappers/Unlicensed/DaouInfosys.h
+    0b123576b14bf4eec9519bdecd9d63428942a6be3967b14a05864a0915b00707  Core/NES/Mappers/Unlicensed/Mapper240.h
+    d745a36c6f62de1fae038dfc5747d67eaa10f1c0c0ac513c9471da6776a3f81c  Core/NES/Mappers/Unlicensed/Mapper246.h
     7c92a776f5444ff8b542a9874cca6058536d756f606bcf3ed1728f17c3db61ae  Core/NES/NesConstants.h
     e66b588cfb00f435747e04f8339b8473420fe959fc7a25b7d86b5e88cf33a29a  Core/NES/NesHeader.cpp
     baaff3abae5209d4eaa6238698a65fa1b337b965f84f35c75ec158a9f0b611c2  Core/NES/NesHeader.h
