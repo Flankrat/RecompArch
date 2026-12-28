@@ -7,6 +7,8 @@
 #include <rex/app/title_app.h>
 #include <rex/platform/file.h>
 #include <rex/platform/process.h>
+#include <rex/setting.h>
+#include <rex/settings_registry.h>
 
 #include <cstdio>
 #include <filesystem>
@@ -79,6 +81,15 @@ class RecompArchTitle : public rex::app::TitleApp {
     modules.push_back(&recomparch::RecompArchAudioModule());   // (used only when muted)
     // (used only with --ui.driver=recomparch-headless: no window, frames through the export)
     modules.push_back(&recomparch::RecompArchHeadlessUIModule());
+  }
+
+  // The game ended by itself: ReXGlue asks "Restart or exit?" in its window. Without one nobody can
+  // answer, and the program would stay for ever: it ends (tools/x360_test/check.py)
+  void OnTitleExit(rex::kernel::TitleExitReason reason) override {
+    const auto driver = REX_SETTINGS().Find("ui.driver");
+    if (!driver || !*driver || (*driver)->GetEntry().text != "recomparch-headless") return TitleApp::OnTitleExit(reason);
+    using R = rex::kernel::TitleExitReason;
+    rex::app::RequestShutdown(reason == R::kNormalExit || reason == R::kHardExit ? 0 : 1);
   }
 };
 
