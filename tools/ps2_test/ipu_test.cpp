@@ -339,27 +339,31 @@ int Formula(int which, int x, int y, int t)
 }
 void TestFilms()
 {
-    const struct { const char* name; Bytes data; double light, colour; uint32_t differences; } films[] = {
-        {"the ordinary way", Bytes(std::begin(FILM_PLAIN), std::end(FILM_PLAIN)), 2.6, 1.6, 55},
-        {"the other tables", Bytes(std::begin(FILM_OTHER), std::end(FILM_OTHER)), 1.3, 0.9, 58},
-        {"MPEG-1", Bytes(std::begin(FILM_OLD), std::end(FILM_OLD)), 2.6, 1.6, 57}};
+    const struct { const char* name; Bytes data; double light, colour; uint32_t differences, sum; } films[] = {
+        {"the ordinary way", Bytes(std::begin(FILM_PLAIN), std::end(FILM_PLAIN)), 2.6, 1.6, 55, 1636812138u},
+        {"the other tables", Bytes(std::begin(FILM_OTHER), std::end(FILM_OTHER)), 1.3, 0.9, 58, 2620479249u},
+        {"MPEG-1", Bytes(std::begin(FILM_OLD), std::end(FILM_OLD)), 2.6, 1.6, 57, 3221484415u}};
     for (const auto& f : films)
     {
         const Film film = PlayFilm(f.data);
         const std::string name = std::string("a film, ") + f.name + ": ";
         Check(film.trouble.empty() && film.pictures.size() == 5 && film.squares == 80, name + std::to_string(film.pictures.size()) + " pictures, " + std::to_string(film.squares) + " squares" + film.trouble);
         double off[3]{};
+        uint32_t sum = 2166136261; // the exact dots: the standard's last bit of care (what keeps rounding from adding up) shows only here
         for (int t = 0; t < (int)film.pictures.size(); t++)
             for (int which = 0; which < 3; which++)
             {
                 const Picture& p = film.pictures[(size_t)t];
                 const Bytes& got = which == 0 ? p.light : which == 1 ? p.blue : p.red;
                 const int size = which ? 32 : 64;
+                for (const uint8_t v : got)
+                    sum = (sum ^ v) * 16777619;
                 for (int n = 0; n < size * size; n++)
                     off[which] += std::abs(got[(size_t)n] - Formula(which, n % size, n / size, t)) / (double)(size * size) / 5;
             }
         const std::string is = std::to_string(off[0]) + ", " + std::to_string(off[1]) + ", " + std::to_string(off[2]);
         Check(off[0] < f.light && off[1] < f.colour && off[2] < f.colour && film.differences == f.differences, name + "far from what it was made of: " + is + ", squares with differences: " + std::to_string(film.differences));
+        Check(sum == f.sum, name + "the exact dots: " + std::to_string(sum));
     }
 }
 
@@ -508,6 +512,78 @@ void TestCodes()
         Check(f.Answer() == want[n], "a code, number " + std::to_string(n) + ": " + std::to_string(f.Answer()));
     }
 }
+// A square with one block written by hand: a flat grey, then coefficients that all have to be spelled out.
+Writer SpelledOut(const std::vector<int>& levels, bool old)
+{
+    Writer w;
+    for (int block = 0; block < 6; block++)
+    {
+        block < 4 ? w.Put(0b100, 3) : w.Put(0, 2); // as bright as before
+        if (!block)
+            for (const int v : levels)
+            {
+                w.Put(1, 6), w.Put(0, 6); // "spelled out", no zeros before it
+                if (!old)
+                    w.Put((uint32_t)v & 0xFFF, 12);
+                else if (std::abs(v) < 128)
+                    w.Put((uint32_t)v & 0xFF, 8);
+                else
+                    w.Put(v < 0 ? 0x80 : 0, 8), w.Put((uint32_t)v & 0xFF, 8);
+            }
+        w.Put(0b10, 2);
+    }
+    return w;
+}
+void TestLongCodes()
+{
+    const auto play = [](const Writer& w, bool old, uint32_t scale) {
+        Feeder f;
+        f.From(Bytes(64, 8), 0), f.Do(O_SETIQ);
+        ipu::Set(f.u, 1u << 24 | (uint32_t)old << 23);
+        f.From(w.d, 0);
+        const bool through = f.Do(O_BDEC | 3u << 26 | scale << 16);
+        return through && f.out.size() == 768 ? f.out : Bytes();
+    };
+    // Both ways to write a big number mean the same. (Odd numbers with an odd sum, so that neither standard's rounding changes one.)
+    const std::vector<int> some = {201, -151, 3};
+    const Bytes now = play(SpelledOut(some, false), false, 1), before = play(SpelledOut(some, true), true, 1);
+    int16_t dots[2] = {};
+    if (!now.empty())
+        std::memcpy(dots, now.data(), 4);
+    Check(!now.empty() && now == before && dots[0] != dots[1], "numbers spelled out, in both standards");
+    // A block can be longer than what the decoder and its store hold together: it reads on while more comes.
+    std::vector<int> all;
+    for (int n = 0; n < 63; n++)
+        all.push_back(n & 1 ? -5 : 7);
+    const Writer longest = SpelledOut(all, false);
+    Check(longest.n > 10 * 128 + 200 && !play(longest, false, 1).empty(), "a block of " + std::to_string(longest.n) + " bits");
+}
+// Some films end with zeros and no start code. Only when no more is to come does that count as the end.
+void TestLastZeros()
+{
+    Writer w = SpelledOut({}, false);
+    w.Put(0, 32 - w.n % 8);
+    for (const uint32_t kind : {O_BDEC, O_IDEC})
+    {
+        Writer d;
+        if (kind == O_IDEC)
+            d.Put(1, 1);
+        for (size_t n = 0; n < w.n; n++)
+            d.Put(w.d[n / 8] >> (7 - n % 8) & 1, 1);
+        d.d.resize(16);
+        ipu::Unit u;
+        ipu::Reset(u), ipu::Set(u, 1u << 24), ipu::Order(u, 0), ipu::Put(u, d.d.data(), 1);
+        ipu::Order(u, kind | 3u << 26 | 1u << 16);
+        uint8_t groups[128];
+        for (int n = 0; n < 200; n++)
+            ipu::Step(u, true), ipu::Take(u, groups, 8);
+        const bool waits = u.busy && u.waits;
+        ipu::Step(u, false);
+        for (int n = 0; n < 5 && u.busy; n++)
+            ipu::Step(u, false);
+        Check(waits && !u.busy && u.start_code && !u.wrong, "zeros at the end of a film: " + std::to_string(waits) + std::to_string(u.busy));
+    }
+}
 // Through the registers, as a program does it: a list brings the film in two pieces, another transfer carries the colours away.
 void TestRegisters()
 {
@@ -558,6 +634,12 @@ void TestRegisters()
     put(TO, (uint32_t)chcr & ~0x100u);
     const size_t place = (size_t)(get(TO + 0x10) - 0x10000) * 8 - ((bp >> 8 & 15) + (bp >> 16 & 3)) * 128 + (bp & 127);
     Check(place + 24 <= data.size() * 8 && !data[place / 8] && !data[place / 8 + 1] && data[place / 8 + 2] == 1, "where it is in the film: " + std::to_string(place) + ", " + std::to_string(bp));
+    // An order that waits at the end of the film goes on when the transfer is stopped.
+    Writer last = SpelledOut({}, false);
+    last.d.resize(16), std::memcpy(&ram[0x9000], last.d.data(), 16);
+    put(CMD, 0), put(TO + 0x10, 0x9000), put(TO + 0x20, 1), put(TO, 0x100), put(FROM + 0x10, 0x50000), put(FROM + 0x20, 48), put(FROM, 0x100), put(CMD, O_BDEC | 3u << 26 | 1u << 16);
+    now += 20000;
+    Check(!(get(CTRL) >> 31) && !(get(FROM) & 0x100) && (get(CTRL) & 0x8000), "the last square of a film, with nothing but zeros behind it");
     put(FROM + 0x20, 0), put(0x1000E010, 8), put(FROM, 0x100);
     Check(!(get(FROM) & 0x100) && (get(0x1000E010) & 8), "a transfer of nothing is over at once");
 }
@@ -595,6 +677,8 @@ void TestIpu()
     TestRows();
     TestColours();
     TestCodes();
+    TestLongCodes();
+    TestLastZeros();
     TestRegisters();
     TestBrokenFilms();
 }
