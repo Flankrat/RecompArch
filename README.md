@@ -25,6 +25,10 @@ their games, your own key file (see [Key files](#key-files)). The game's code is
 from that copy. That also means the RecompArch folder ends up holding files from your games, so
 keep it to yourself.
 
+RecompArch is not affiliated with, endorsed by or sponsored by any console or game maker. The names
+of consoles, games and companies here only say what works with what; they are trademarks of their
+owners.
+
 ## Where each console is
 
 For single games, look in the hub: it shows each game's status from our own testing. This is
@@ -35,20 +39,28 @@ These are in the hub and can be played:
 | Console | How far | Runs on |
 |---|---|---|
 | GameCube, Wii | The furthest along. Sonic and the Black Knight plays from start to end, many other games start and run, and any GameCube or Wii disc can be tried. | Windows, Linux, Android (experimental) |
-| Xbox 360 | Early. One game so far, Sonic Free Riders, which plays with controllers. | Windows, Linux, Android (early and slow) |
+| Xbox 360 | Early. One game so far, Sonic Free Riders, which plays with controllers. | Windows, Linux. The Xbox 360 isn't in the Android app yet |
 | Xbox (the original) | Early. Only games that have been added, Sonic Riders so far. | Windows |
 | Game Boy, Game Boy Color | Experimental. Any `.gb` or `.gbc` file, no recipe needed. | Windows, Linux |
+| Game Boy Advance | New and experimental, tested mostly with homebrew. Any `.gba` file, no recipe and no BIOS file needed. | Windows, Linux |
 | Genesis / Mega Drive | New and experimental. | Windows, Linux |
 | NES | New and experimental, tested mostly with homebrew. Any `.nes` file whose cartridge board is known, no recipe needed. | Windows, Linux |
+| SNES | New and experimental, tested mostly with homebrew. Any `.sfc` or `.smc` file of a plain cartridge or one with the Super FX or SA-1 chip, no recipe needed. | Windows, Linux |
+| Virtual Boy | New and experimental, tested mostly with homebrew. Any `.vb` file, no recipe needed. In red or grey, for one eye, side by side, or for red and cyan glasses. | Windows, Linux |
+| WonderSwan, WonderSwan Color | New and experimental, tested mostly with homebrew. Any `.ws` or `.wsc` file, no recipe needed. The picture turns for games that are held upright. | Windows, Linux |
+| TurboGrafx-16 / PC Engine, SuperGrafx | New and experimental, tested mostly with homebrew. Games on cards (HuCards), any `.pce` file, and CD games (`.cue`, `.chd`, `.iso`) with your own System Card file. No recipe needed. | Windows, Linux |
+| Nintendo DS | New and experimental, tested mostly with homebrew. Any `.nds` file that isn't encrypted, no recipe needed. The mouse is the finger on the lower screen. | Windows, Linux |
+| PlayStation | New and experimental: homebrew works, from discs (`.cue`/`.bin`, `.chd`, `.iso`) and as programs (`.psexe`, `.ps-exe`), no recipe needed. One bought game has been tried so far, and races in it run; most need a PlayStation BIOS file. | Windows, Linux |
+| Dreamcast | New and experimental, **homebrew only**: discs (`.gdi`, `.cdi`, `.chd`, `.cue`, `.iso`) and programs (`.elf`). No recipe and no BIOS file needed. Your own discs can be installed, but don't expect them to run yet. [What works and what doesn't](docs/players/consoles/dreamcast.md) | Windows, Linux |
+| Sega Saturn | New and experimental: discs (`.cue`, `.chd`, `.iso`) and homebrew programs (`.elf`). No recipe and no BIOS file needed. One bought game tried so far, and it plays. [What works and what doesn't](docs/players/consoles/sega-saturn.md) | Windows, Linux |
+| PlayStation 2 | New and experimental, **homebrew only**: programs (`.elf`) and discs (`.iso`, `.cue`, `.chd`). No recipe and no BIOS file needed. Your own discs can be installed, but don't expect them to run yet. [What works and what doesn't](docs/players/consoles/playstation-2.md) | Windows, Linux |
+| PlayStation 3 | New and experimental, **homebrew only**: readable program files (`.elf`). Your own discs and downloads can be installed with your key file, but don't expect them to run yet. [What works and what doesn't](docs/players/consoles/playstation-3.md) | Windows, Linux |
+| Wii U | New and experimental, **homebrew only**: programs that are one decrypted `.rpx` file. No recipe needed. Your own games can be installed with your key file, but don't expect them to run yet. | Windows, Linux |
+| Nintendo 3DS | New and experimental, **homebrew only**: programs that are one `.3dsx` file. No recipe and no system files needed. The mouse is the finger on the lower screen. Your own games can be installed, encrypted ones with your key file, but don't expect them to run yet. [What works and what doesn't](docs/players/consoles/nintendo-3ds.md) | Windows, Linux |
+| PSP | New and experimental, **homebrew only**: programs that are one file (`EBOOT.PBP`, `.prx`, `.elf`). No recipe and no system files needed. No disc games, no games from the PlayStation Store. [What works and what doesn't](docs/players/consoles/psp.md) | Windows, Linux |
+| PlayStation Vita | New and experimental, **homebrew only**: programs that are one `.vpk` file. No recipe and no system files needed. The mouse is the finger on the screen. Your own games can be installed with your key file and the game's licence file, but don't expect them to run yet. [What works and what doesn't](docs/players/consoles/ps-vita.md) | Windows, Linux |
 
-The PlayStation can already install, build and play programs in the hub, but it stays hidden there
-until it's further along (developers can show it with `RECOMP_UNFINISHED_CONSOLES=1`).
-
-The rest are still in progress, and the hub doesn't offer them yet. Homebrew runs in our tests on
-the SNES, Game Boy Advance, Nintendo DS, Saturn, Dreamcast, PSP, PS3 and Wii U. The PS2,
-PS Vita and Virtual Boy are further back: they run small test programs and draw their first
-pictures. The 3DS can read a game file and translate its code, but no game runs on it yet, and
-the WonderSwan is only a processor so far.
+Other consoles are still being worked on. The hub doesn't show them, and their games can't be installed.
 
 ## Platforms
 
@@ -59,8 +71,8 @@ table but the original Xbox, whose games don't build on Linux yet. The Windows b
 under Proton or Wine. Details in [docs/linux.md](docs/linux.md).
 
 Android 13 or newer, on a 64-bit ARM phone with Vulkan, has the hub as an app. It's experimental:
-GameCube and Wii games work, and Xbox 360 support there is early and may be slow on today's
-phones. See [Android](#android-experimental).
+GameCube and Wii games work. The Xbox 360 isn't in the Android app yet, and neither are the other
+consoles. See [Android](#android-experimental).
 
 macOS on Apple silicon is being worked on but isn't in the releases yet.
 
@@ -81,7 +93,8 @@ console. The short version:
    folder of them, click a game in the list and press **Install**.
 5. Open the game's **Properties** and press **Build the game's code** (for a GameCube or Wii game
    nobody has added, **Try building it**). Your PC turns the game into a program it can run. That
-   takes from under a minute (Game Boy) to half an hour (Xbox 360), once per game. On Windows
+   takes from under a minute (Game Boy) to half an hour (Xbox 360), once per game. (A Nintendo DS
+   game needs no build: go on with **Play**.) On Windows
    everything it needs comes with RecompArch; on Linux, Xbox 360 games also want three packages
    from your system, and the hub tells you which.
 6. Press **Play**.
@@ -91,15 +104,16 @@ checked is in [docs/signed-updates.md](docs/signed-updates.md).
 
 ## Key files
 
-Some consoles encrypt their games. Of the ones in the hub today that's the Wii and the Xbox 360;
-GameCube, original Xbox, Game Boy, NES and Genesis games need no key, and neither does an Xbox 360
-game whose program isn't encrypted. For the two that need one, RecompArch asks for your own key file by
-name, checks it and keeps it in its `keys` folder. Which file each console needs, where it goes and how
+Some consoles encrypt their games. Of the ones in the hub today that's the Wii, the Xbox 360, the
+PlayStation 3, the Wii U, the Nintendo 3DS and the PlayStation Vita, and an encrypted PSP program needs one too; games for the others need no key, and neither does a game that is already
+decrypted. For those that need one, RecompArch asks for your own key file by name, checks it and keeps it in its `keys` folder. Which file each console needs, where it goes and how
 the first-start page and Settings > Program > **Key files...** work is in the
 [setup guide](docs/players/setup.md).
 
-RecompArch ships without any keys. Yours is only used to decrypt a game, normally once while it
-installs. It never leaves your PC or ends up in a log or crash report. We can't help you find one.
+RecompArch ships without console keys. Every release's packages are searched for the known Wii and
+Xbox 360 ones before they are published (`tools/check_packages.py`, which knows them only by their
+hashes). Yours is only used to decrypt a game, normally once while it installs. It never leaves your
+PC or ends up in a log or crash report. We can't help you find one.
 
 ## Trying a GameCube or Wii game nobody has added
 
@@ -117,8 +131,11 @@ does, the hub offers to send the [crash report](#crash-reports), with the recipe
 game can be added properly. Every game you've built helps it find what the next one needs.
 [docs/tested-games.md](docs/tested-games.md) lists every disc we've tried and what we saw.
 
-Game Boy, Game Boy Color, NES and Genesis games need no recipe at all. Pick the file, install it and build its
-code (usually under a minute). Code the build didn't find is interpreted and noted while you
+Games of the other consoles (all in the table above but GameCube, Wii and the two Xboxes) need no
+recipe at all. Pick the file, install it and build its
+code (usually under a minute; a big Game Boy Advance game can take a quarter of an hour). A Nintendo DS game plays right after
+you install it, interpreted. **Use the game's compiled code** in its settings builds its code first, but for a big game that
+takes long, up to half an hour, and it isn't faster yet. Code the build didn't find is interpreted and noted while you
 play, and the hub then offers to build it in. Saves are ordinary `.sav` files in the game's
 `saves/` folder, with backups in `save_backups/`.
 
@@ -192,8 +209,8 @@ cut short.
      `default.xex` of an already extracted game folder. The program on an Xbox 360 disc is
      encrypted, so installing it needs the Xbox 360 executable key, asked for once in the same
      way. A game whose `default.xex` isn't encrypted, and Xbox games, need no key.
-   * Game Boy, Game Boy Color, NES and Genesis: the game file itself (`.gb`, `.gbc`, `.nes`,
-     `.md`, `.gen`, `.bin`).
+   * Every other console: the game file itself. The [setup guide](docs/players/setup.md) lists
+     which files each one takes.
 2. The launcher installs the game into its folder, `games/<game>/game/<game ID>/` (a minute
    or two, a few GB). The image isn't needed afterwards.
 3. GameCube and Wii games: press **Build the game's code**. The launcher makes the game's
@@ -417,9 +434,11 @@ default as in Dolphin. A code the build can't switch while playing is left out.
 
 ## Crash reports
 
-When a GameCube or Wii game program ends abnormally it saves a crash report in
+When the program or a game it plays ends abnormally it saves a crash report in
 `crash_reports/<program>_<date>_<time>_<kind>/` next to it, and the error box says where.
-Attach that folder to a bug report: it holds nothing from the game itself.
+Attach that folder to a bug report: it holds nothing from the game itself. It names the game by its title as it
+stands in your library, its console and its ID; your account's name is taken out of the title. The logs in it do
+show folders and the names of files; your own user folder is written as `~` there.
 
 * **crash**: the program itself faulted. **fatal**: an error it can't go on from (including
   the game's own panic/fatal messages). **hang**: no new frame for about 6 seconds (the game
@@ -432,7 +451,7 @@ Attach that folder to a bug report: it holds nothing from the game itself.
   crash on Windows a small `minidump.dmp` (the program's threads with their stacks and
   registers, and the names of the loaded files; no other memory). In the text files your
   user folder is written as `~`, and your user name, your computer's name and the name of
-  anybody else's user folder as `<user>`. In the minidump, files are named without their folders
+  anybody else's user folder as `<user>`; inside a longer word such a name can remain. In the minidump, files are named without their folders
   (Windows' own excepted), and your user folder, user name and computer name are blanked
   wherever they are found. The stacks are copied as they were, so a cut-off piece of a name,
   a name inside a longer word, or a very short name on its own, can remain.
@@ -668,8 +687,23 @@ Details for every core, and how to add a game, are in
 | `core_x360` | Xbox 360 (PowerPC) | [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) (derived from Xenia) | `cores/x360/` |
 | `core_xbox` | original Xbox (x86) | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) | `cores/xbox/` |
 | `core_gb` | Game Boy, Game Boy Color (SM83) | RecompArch's own recompiler, on the hardware of [SameBoy](https://github.com/LIJI32/SameBoy) | `tools/gameboy/`, `runtime/gameboy/` |
+| `core_gba` | Game Boy Advance (ARM7TDMI) | RecompArch's own recompiler, on the hardware of [mGBA](https://github.com/mgba-emu/mgba) | `tools/gameboy/`, `tools/arm/`, `runtime/gameboy/` |
 | `core_md` | Genesis / Mega Drive (68000, Z80) | RecompArch's own recompilers, on the chips of [BlastEm](https://www.retrodev.com/blastem/) | `runtime/retro_sega/`, `runtime/m68k/`, `runtime/z80/` |
 | `core_nes` | NES (6502) | RecompArch's own recompiler, on the picture chip, sound chip and cartridge boards of [MesenCE](https://github.com/nesdev-org/MesenCE) | `tools/nes/`, `tools/m6502/`, `runtime/retro_mesen/` |
+| `core_snes` | SNES (65816) | RecompArch's own recompiler, on the picture chip, sound chip, Super FX and SA-1 of [MesenCE](https://github.com/nesdev-org/MesenCE) | `tools/snes/`, `tools/w65816/`, `runtime/retro_mesen/` |
+| `core_vb` | Virtual Boy (V810) | RecompArch's own recompiler, on the picture, sound and timer chips of [Beetle VB](https://github.com/libretro/beetle-vb-libretro) (Mednafen) | `tools/vb/`, `tools/v810/`, `runtime/retro_vb/` |
+| `core_nds` | Nintendo DS (ARM9, ARM7) | RecompArch's own recompiler, on the hardware of [melonDS](https://github.com/melonDS-emu/melonDS) | `tools/nds_recomp.py`, `tools/arm/`, `runtime/nds/` |
+| `core_ps1` | PlayStation (R3000A), discs and programs | RecompArch's own recompiler, on the hardware of [Beetle PSX](https://github.com/libretro/beetle-psx-libretro) | `tools/ps1/`, `tools/mips/`, `runtime/ps1/` |
+| `core_saturn` (new) | Saturn (two SH-2) | RecompArch's own recompiler, runtime library `recomparch_saturn` beside the program | `tools/saturn_sh2.py`, `runtime/saturn/` |
+| `core_dc` (new, homebrew only) | Dreamcast (SH-4) | RecompArch's own recompiler, runtime library `recomparch_dreamcast` beside the program | `tools/dreamcast/`, `runtime/dreamcast/` |
+| `core_ps2` (new, hidden until finished) | PS2 (Emotion Engine, vector units) | RecompArch's own recompiler, runtime library `recomparch_ps2` beside the program | `tools/ps2/`, `runtime/ps2/` |
+| `core_ws` | WonderSwan, WonderSwan Color (V30MZ) | RecompArch's own recompiler, on the picture and sound chips of [MesenCE](https://github.com/nesdev-org/MesenCE), runtime library `recomparch_ws` | `tools/ws/`, `tools/v30mz/`, `runtime/retro_mesen/ws_*` |
+| `core_pce` | TurboGrafx-16 / PC Engine, SuperGrafx (HuC6280) | RecompArch's own recompiler, on the picture chips and sound chip of [MesenCE](https://github.com/nesdev-org/MesenCE), runtime library `recomparch_pce` | `tools/pce/`, `tools/huc6280/`, `runtime/retro_mesen/pce_*` |
+| `core_psp` (new, homebrew only) | PSP (Allegrex) | RecompArch's own recompiler, on the system, picture and sound of [PPSSPP](https://github.com/hrydgard/ppsspp), runtime library `recomparch_psp` | `tools/psp/`, `tools/mips/`, `families/psp/`, `runtime/psp/` |
+| `core_ps3` | PS3 (the main processor; no SPUs yet) | RecompArch's own recompiler and its own version of the console's system, runtime library `recomparch_ps3` | `tools/ps3/`, `runtime/ps3/` |
+| `core_vita` (new, homebrew only) | PS Vita (Cortex-A9) | RecompArch's own recompiler and its own version of the console's system, runtime library `recomparch_vita` | `tools/vita/`, `tools/arm/`, `runtime/vita/` |
+| `core_wiiu` | Wii U (Espresso) | RecompArch's own recompiler, on the graphics and system parts of [Cemu](https://github.com/cemu-project/Cemu), runtime library `recomparch_wiiu` | `tools/cafe_library.py`, `runtime/cafe/` |
+| `core_n3ds` (new, homebrew only) | Nintendo 3DS (ARM11) | RecompArch's own recompiler, on the system, graphics and sound of [Azahar](https://github.com/azahar-emu/azahar) ([our changed copy](https://github.com/Flankrat/recomparch-azahar)), runtime library `recomparch_n3ds` | `tools/n3ds/`, `tools/arm/`, `runtime/n3ds/` |
 
 Every core talks to the hub through one small plain-C interface, `runtime/family/family.h`. The
 consoles that are still in progress have their own folders under `runtime/` and `tools/`, and the

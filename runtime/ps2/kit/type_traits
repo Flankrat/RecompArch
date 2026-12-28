@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Written for RecompArch. <type_traits> for a PlayStation 2 program's own library, which is built without a C++ library (tools/build_rom_code.py):
+// only what the files of runtime/ps2 in it use. Only on that build's include path.
+#pragma once
+
+namespace std
+{
+template <class T> inline constexpr bool is_void_v = __is_void(T);
+}

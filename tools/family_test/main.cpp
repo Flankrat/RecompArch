@@ -9,10 +9,17 @@
 #include "../../cores/x360/host/x360_settings.h"
 #include "../../cores/xbox/host/xbox_settings.h"
 
+#include <atomic>
+#include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <string>
+#include <thread>
 #include <vector>
+
+int Screens_Test();   // screens_test.cpp: how many of its checks failed
 
 namespace
 {
@@ -212,6 +219,75 @@ void TestPick()
     Check(Family_Pick(list, 3, nullptr, &game) == nullptr, "no family: none picked");
 }
 
+// The end the player asks for from inside the game (its window closed, the Stop hotkey)
+std::atomic<int> s_ends{ 0 };
+std::atomic<bool> s_stopped{ false }, s_stoppedFirst{ false }, s_letGo{ false };
+void TestStopThenEnd()
+{
+    const auto wait = [](const std::function<bool()>& done) {   // (up to a minute: a busy computer)
+        for (int i = 0; i < 6000 && !done(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        return done();
+    };
+    const auto end = [] { s_stoppedFirst = s_stopped.load(); s_ends++; };
+    // a family that needs a while to save, and the caller's thread to go on meanwhile
+    RaFamily slow = Fake();
+    slow.stop = [](RaGame*) {
+        while (!s_letGo) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        s_stopped = true;
+        return RA_OK;
+    };
+    Family_SetActive(&slow, nullptr);
+    Family_StopThenEnd(end, 600'000);
+    Check(s_ends == 0, "the caller goes on while the family saves, and the program doesn't end yet");
+    s_letGo = true;
+    Check(wait([] { return s_ends == 1; }) && s_stoppedFirst, "the program ends once the family has stopped");
+    // a family that hangs in its stop
+    s_letGo = s_stopped = false;
+    Family_StopThenEnd(end, 50);
+    Check(wait([] { return s_ends == 2; }) && !s_stoppedFirst, "a family that hangs doesn't keep the program open");
+    s_letGo = true;
+    Check(wait([] { return s_stopped.load(); }), "(the hanging family is let go)");
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    Check(s_ends == 2, "the end comes once");
+    Family_SetActive(nullptr, nullptr);
+}
+
+// A family whose start() comes back as soon as its stop() is called, and which saves after that
+// (a console's library that lets its game's thread end first): the program ends when the launch is
+// over, so the launch has to wait for the save
+void TestStopWhileStartReturns()
+{
+    static std::atomic<bool> playing{ false }, over{ false }, saved{ false };
+    RaFamily late = Fake();
+    late.start = [](RaGame*) {
+        playing = true;
+        while (!over) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return RA_OK;
+    };
+    late.stop = [](RaGame*) {
+        over = true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        saved = true;
+        return RA_OK;
+    };
+    std::thread hub([] {
+        while (!playing) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        Family_Stop();
+    });
+    RaGameInfo game = {};
+    game.struct_size = sizeof(game);
+    game.game_id = "FAKE01";
+    game.install_dir = "C:/games/fake";
+    RaHost host = {};
+    host.struct_size = sizeof(host);
+    host.abi = RA_FAMILY_ABI;
+    std::string error;
+    Check(Family_Launch(&late, &host, &game, nullptr, nullptr, error), "the launch succeeds");
+    Check(saved, "the launch isn't over before the family's stop has saved");
+    hub.join();
+    Family_SetActive(nullptr, nullptr);
+}
+
 void TestLaunchAndCommands()
 {
     RaFamily fallback = Fake();
@@ -273,7 +349,11 @@ void TestLaunchAndCommands()
     Check(Family_Paused(), "toggle-pause holds it");
     Family_Pause(false);
     Family_ApplySettings();
+    Family_SetBeforeReset([] { return false; });
+    Check(!Family_Reset() && s_calls.back() != "reset", "a save that isn't through: no reset (the hub restarts the game)");
+    Family_SetBeforeReset([] { return true; });
     Check(Family_Reset(), "a family with reset is reset");
+    Family_SetBeforeReset(nullptr);
     Family_Stop();
     const std::vector<std::string> want = { "pause 1", "pause 0", "apply", "reset", "stop" };
     Check(s_calls == want, "pause, resume, reload-config, reset and stop reach the playing family in order");
@@ -350,18 +430,64 @@ void TestHeader()
     Check(offsetof(RaFrameTargets, images) % sizeof(void*) == 0 && sizeof(targets.images) / sizeof(targets.images[0]) == RA_FRAME_TARGETS_MAX,
           "RaFrameTargets: the image pointers aligned, RA_FRAME_TARGETS_MAX of them");
 
+    // revision 6: two screens and touch, again at the end
+    host.struct_size = (uint32_t)(offsetof(RaHost, frame_targets) + sizeof(host.frame_targets));   // (a revision 4/5 host)
+    Check(RA_HAS_FIELD(RaHost, &host, frame_targets) && !RA_HAS_FIELD(RaHost, &host, set_screens) &&
+              !RA_HAS_FIELD(RaHost, &host, touch), "a host from before revision 6 has no screens or touch");
+    host.struct_size = sizeof(host);
+    Check(RA_FAMILY_REVISION >= 6 && RA_HAS_FIELD(RaHost, &host, touch) && offsetof(RaHost, set_screens) > offsetof(RaHost, frame_targets) &&
+              offsetof(RaHost, present_screens) > offsetof(RaHost, set_screens) && offsetof(RaHost, touch) > offsetof(RaHost, present_screens),
+          "revision 6's functions are at the end of RaHost, in their order");
+    Check(RA_SCREEN_NEW == 0 && RA_SCREENS_MAX == 4, "a zeroed RaScreenFrame carries a new picture; up to 4 screens");
+
+    // ... and may grow: lists of pointers, so one side's longer struct doesn't move the other's second entry
+    struct Longer { RaTouch now; uint64_t later; } fingers[2] = {};
+    RaTouch* list[2] = { &fingers[0].now, &fingers[1].now };
+    int (*const older)(const RaHost*, uint32_t, RaTouch* const*, uint32_t) = [](const RaHost*, uint32_t, RaTouch* const* out, uint32_t max) {
+        for (uint32_t i = 0; i < max; i++) out[i]->id = i + 1;
+        return (int)max;
+    };
+    host.touch = older;
+    Check(host.touch(&host, 1, list, 2) == 2 && fingers[0].now.id == 1 && fingers[1].now.id == 2 && !fingers[0].later,
+          "touch: a family with a longer RaTouch gets its second finger where it looks for it");
+    Check(sizeof(RaScreenFrame::frame) == sizeof(void*), "RaScreenFrame points to its picture, so both can grow");
+
     // the codes callers compare with
     Check(RA_OK == 0 && RA_ERR_UNSUPPORTED < 0 && RA_ERR_FAILED < 0 && RA_ERR_ARGS < 0, "result codes: 0 ok, below 0 not");
     Check(std::strcmp(RA_FAMILY_GET_NAME, "ra_family_get") == 0, "the DLL entry's name");
+}
+
+// Where a point of the game area is on the picture (the mouse, a finger): the picture as the compositor places it
+void TestPicturePoint()
+{
+    float x = 9, y = 9;
+    const auto at = [&](float wantX, float wantY) { return x - wantX < 1e-4f && wantX - x < 1e-4f && y - wantY < 1e-4f && wantY - y < 1e-4f; };
+    // a DS's two screens (256x384) in a wide area: 1280x720 shows them 480x720 in the middle, from 400 to 880
+    const float ds = 256.0f / 384.0f;
+    Check(Family_PicturePoint(0.5f, 0.75f, 1280, 720, ds, x, y) && at(0.5f, 0.75f), "the middle of the lower screen");
+    Check(Family_PicturePoint(400.0f / 1280, 0, 1280, 720, ds, x, y) && at(0, 0), "the picture's upper left corner");
+    Check(Family_PicturePoint(880.0f / 1280, 1, 1280, 720, ds, x, y) && at(1, 1), "its lower right corner");
+    Check(!Family_PicturePoint(399.0f / 1280, 0.5f, 1280, 720, ds, x, y) && !Family_PicturePoint(881.0f / 1280, 0.5f, 1280, 720, ds, x, y),
+          "the black beside it is not on it");
+    // a 16:9 picture in a tall area: 600x337.5, bars above and below
+    Check(Family_PicturePoint(0.25f, 0.5f, 600, 800, 16.0f / 9, x, y) && at(0.25f, 0.5f), "bars above and below: the middle row");
+    Check(!Family_PicturePoint(0.5f, 0.28f, 600, 800, 16.0f / 9, x, y) && Family_PicturePoint(0.5f, 0.30f, 600, 800, 16.0f / 9, x, y),
+          "the picture starts at 231 of 800 lines");
+    Check(!Family_PicturePoint(0.5f, 0.5f, 0, 720, ds, x, y) && !Family_PicturePoint(0.5f, 0.5f, 1280, 720, 0, x, y),
+          "no area, or no picture yet: no point");
 }
 }  // namespace
 
 int main()
 {
+    TestPicturePoint();
     TestChecks();
     TestPick();
+    TestStopThenEnd();
+    TestStopWhileStartReturns();
     TestLaunchAndCommands();
     TestHeader();
+    s_failures += Screens_Test();
     if (s_failures)
     {
         std::printf("recomparch_family_test: %d check(s) failed\n", s_failures);

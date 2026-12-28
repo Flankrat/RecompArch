@@ -96,6 +96,9 @@ inline void EFB_FlushPokes()
 void VI_Init();
 void VI_SetBootFormat(bool pal);   // boot: the console region's video format (0 NTSC, 1 PAL)
 void EXI_Init();
+// The program is about to end (any thread but the game's): waits until the memory cards' last
+// writes are in the .gci files, at most limitMs. False: they aren't, and the files are as before.
+bool EXI_FinishCardSaves(uint32_t limitMs);
 uint32_t EXI_RtcSeconds();   // local-time seconds counted from 2000-01-01 (the consoles' epoch)
 void DSP_Init();
 void SI_Init();

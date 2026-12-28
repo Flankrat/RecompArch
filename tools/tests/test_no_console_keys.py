@@ -28,6 +28,12 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 
 KEYS = {   # SHA-256 of the key: what it is
     'de38aeab4fe0c36d828a47e6fd315100e7ce234d3b00aa25e6ad6f5ff2824af8': 'Wii common key',
+    # (the common keys of the Wii's other models and of development consoles)
+    'b9f42ca27a1e178f0f14ebf1a05d486fa8db8d08875336c4e6e8dfae29f2901c': 'Wii common key, Korean',
+    'd830ec964297fdd5a23862d8c8ac851b41ec071e0039abae10f51d5cc8e74308': 'Wii common key, vWii',
+    '5d8ab8193c88627d542cb1130d729e632222011c851ae390976ad7fe237c3a6a': 'Wii development common key',
+    '0782e32d34977f87fd2173c8aa151b7df75ba13430056de419195251e7506fd7': 'Wii development common key, Korean',
+    '53eeeb878e77a8929ab8bc684fdeb621cdede69d8cc88ec8761d8609d71f12a6': 'Wii development common key, vWii',
     'a0bd3f5f56adf2b0238a2702c0c0cd8548fb34b3dc19345943dc011010723fe4': 'Xbox 360 executable key',
     '0319110bc9489692b500dc9c4cf7ff1c858118f79e76253a645b98e27d5d7279': 'Xbox 360 executable key',
     'fc5ee3cfbc513db746715ee70e6b3401283cb52eaca9798c0aa7357447eab3f2': 'Xbox 360 executable key',

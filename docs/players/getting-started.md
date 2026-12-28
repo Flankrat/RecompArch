@@ -32,14 +32,18 @@ Your disc images are only read, never changed.
 
 Which files work depends on the console; its page has the list:
 [GameCube](consoles/gamecube.md), [Wii](consoles/wii.md), [Xbox](consoles/xbox.md),
-[Xbox 360](consoles/xbox-360.md).
+[Xbox 360](consoles/xbox-360.md), [Game Boy and Game Boy Color](consoles/game-boy.md),
+[Game Boy Advance](consoles/game-boy-advance.md), [NES](consoles/nes.md), [SNES](consoles/snes.md),
+[Genesis / Mega Drive](consoles/genesis.md), [Virtual Boy](consoles/virtual-boy.md), [WonderSwan](consoles/wonderswan.md),
+[TurboGrafx-16 / PC Engine](consoles/turbografx-16.md),
+[Nintendo DS](consoles/nintendo-ds.md), [PlayStation](consoles/playstation.md).
 
 ## From the list to playing
 
 1. **Install.** Click the game, then **Install**. This usually takes a minute or two. Afterwards
    the disc image isn't needed for playing.
 2. **Build.** Open the game's **Properties** and press the build button. You do this once per
-   game. See [What "building" a game means](building.md).
+   game. See [What "building" a game means](building.md). A Nintendo DS game needs no build.
 3. **Play.** Click the game, then **Play**. Double-clicking works too.
 
 While a game plays, the buttons at the top change to **Pause**, **Stop**, **Reset** and
@@ -54,9 +58,9 @@ tested.
 
 Wii discs, and some Xbox 360 games, are encrypted. RecompArch can ask for their key files on the first
 start, before the welcome window, or you can skip that and it asks the first time you install such a
-game. It asks once per console and keeps the key in its `keys` folder. RecompArch comes with no keys.
-[Setting up](setup.md) has the file names, where they go, and what the red and green rows in Settings
-mean.
+game. It asks once per console and keeps the key in its `keys` folder. RecompArch comes with no
+console keys. [Setting up](setup.md) has the file names, where they go, and what the red and green rows
+in Settings mean.
 
 Your RecompArch folder then holds your key and files from your games, so don't share the
 folder with anyone.

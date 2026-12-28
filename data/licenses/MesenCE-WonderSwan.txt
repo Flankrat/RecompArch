@@ -1,0 +1,13 @@
+The WonderSwan in RecompArch (recomparch_ws, runtime/retro_mesen/ws_*) is built with files of MesenCE
+(https://github.com/nesdev-org/MesenCE), GPL-3.0-or-later, Copyright (C) 2014-2026 Sour, 2026 contributors.
+Its licence text is MesenCE-LICENSE.txt beside this file.
+
+Where the source is (GPL-3.0 section 6):
+- RecompArch's own source, with the code that uses MesenCE's files (runtime/retro_mesen/, runtime/v30mz/, tools/v30mz/), is at
+  https://github.com/Flankrat/RecompArch, at the commit this program was built from.
+- MesenCE's files are used unchanged, from commit b21adf2fa0f4ad3169b134634dfb8ee5719c3c4c:
+  https://github.com/nesdev-org/MesenCE/tree/b21adf2fa0f4ad3169b134634dfb8ee5719c3c4c
+  The exact list of files, each with its SHA-256, is cmake/mesen_ws.cmake in RecompArch's source; the build fetches exactly
+  these and refuses any file that differs.
+- Inside them: magic_enum 0.8.0 by Daniil Goncharov (MIT; notice: magic_enum-LICENSE.txt) and miniz 1.15 by Rich Geldreich
+  (public domain, unlicense.org; the statement is at the end of Utilities/miniz.cpp).

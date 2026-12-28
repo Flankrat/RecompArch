@@ -10,6 +10,7 @@
 #include "../../family/compositor.h"
 #include "../../family/family_core.h"
 #include "../../family/family_host.h"
+#include "../../family/screens_host.h"
 #include "../../log.h"
 
 #include <android/log.h>
@@ -278,6 +279,9 @@ NATIVE(void, gameCommand)(JNIEnv* env, jclass, jstring cmd)
 {
     HubLink_Command(Str(env, cmd));
 }
+
+// Whether the game shows two screens, one at a time (the menu's Swap screens)
+NATIVE(jboolean, gameHasTwoScreens)(JNIEnv*, jclass) { return ScreensHost_CanSwap(); }
 
 // Whether the game is paused (the menu's Pause / Resume). A game of a family from a library (the
 // Xbox 360, batch 12) answers through the family (family.h state()), as the desktop hub asks it.

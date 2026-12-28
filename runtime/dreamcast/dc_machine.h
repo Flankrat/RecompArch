@@ -21,8 +21,10 @@
 // The forms of the scan line interrupt follow MAME's src/mame/sega/powervr2.cpp (BSD-3-Clause,
 // Olivier Galibert), as behaviour, no code.
 #pragma once
+#include <bitset>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -81,6 +83,10 @@ struct DcVmu
 {
     bool connected = false, changed = false;
     std::vector<uint8_t> data;                      // 128 KB
+    // Nothing says when a program is through with a save. But when it writes a part again that it has just written, then one save
+    // was over: `pass` is what the unit held right before that (empty: never yet)
+    std::vector<uint8_t> pass;
+    std::bitset<1024> written;                      // the parts written since then, four a block
     uint8_t screen[48 * 32 / 8] = {};               // one bit a dot, as the program sent it
     uint32_t screen_updates = 0;
 };
@@ -97,7 +103,7 @@ struct DcDisc
     virtual bool HasWhole() const { return false; }                         // are all 2352 bytes of a sector in the file?
     virtual bool ReadWhole(uint32_t, uint32_t, uint8_t*) { return false; }
 };
-// Music from the disc, by the console's clock: 75 sectors a second. (Nothing is heard yet.)
+// Music from the disc, by the console's clock: 75 sectors a second. The sound chip gets it (DcAica::disc_music).
 struct DcDiscSound
 {
     int state = DC_SOUND_NONE, repeats = 0;
@@ -166,6 +172,8 @@ struct DcMachine : DcBusHead
     uint64_t interrupts = 0, instructions = 0, native_entries = 0;     // counters for reports
     uint64_t trail = 0;                             // a hash of when, where and why each interrupt came: two runs with the same one did the same
     uint32_t illegal = 0, drawings = 0;             // illegal instructions met, scenes drawn
+    int draw_threads = 0;                           // that draw a picture together; 0: as many as suit this PC. The dots are the same
+    std::shared_ptr<class DcWorkers> workers;       // dc_workers.h; from the first picture on
     size_t most_fragments = 0;                      // see-through dots kept at once, at most
     std::unordered_map<uint32_t, uint32_t> unknown;      // accesses nothing answers, by address
     uint64_t unknown_more = 0;                      // ... and those to further addresses, together
@@ -198,6 +206,7 @@ struct DcMachine : DcBusHead
     bool OnDisc(uint32_t sector, uint32_t count) const { return uint64_t(sector) + count <= DiscEnd(); }
     DcDiscSound disc_sound;
     int DiscSound(uint32_t* sector) const;          // DC_SOUND_..., and where it is
+    void DiscMusic();                               // the sample the drive gives at the next sample's time, to the sound chip
     std::function<void(int reason)> leave_game;     // the program gives up the console (DC_LEAVE_...); it has stopped
     // Our system calls (dc_bios.h). PrepareBios puts our words into memory, before a program is started.
     std::function<void(int call, DcBiosRegs& regs)> bios_call;     // DC_CALL_...: the unit behind that entry
@@ -209,6 +218,8 @@ struct DcMachine : DcBusHead
     void OwnCall(uint32_t pc);                      // the program came to one of our words
 
 private:
+    uint32_t music_sector_ = ~0u;                   // which sector of music music_ holds; ~0: none
+    std::vector<uint8_t> music_ = std::vector<uint8_t>(2352);
     struct Piece { const ShCode* code; uint32_t checked; bool fits; };
     std::vector<Piece> pieces_;
     std::unordered_map<uint32_t, std::vector<uint32_t>> code_;      // entry address to pieces (overlays share addresses)

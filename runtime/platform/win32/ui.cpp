@@ -207,6 +207,8 @@ void UiWindow_SetOnTop(bool on)
         SetWindowPos(s_startupWindow, on ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 }
 
+void* UiWindow_Handle() { return s_startupWindow; }
+
 void UiWindow_Destroy()
 {
     if (s_startupWindow) DestroyWindow(s_startupWindow);
@@ -306,7 +308,7 @@ bool Dialog_PickZip(std::filesystem::path& out, const std::string& title)
 
 bool Dialog_PickKeyFile(std::filesystem::path& out, const std::string& title)
 {
-    COMDLG_FILTERSPEC filters[] = { { L"Key files", L"*.key;*.bin;*.txt" }, { L"All files", L"*.*" } };
+    COMDLG_FILTERSPEC filters[] = { { L"Key files", L"*.key;*.bin;*.txt;*.rif;*.rap;*.dkey" }, { L"All files", L"*.*" } };
     return PickFile(out, filters, 2, Widen(title));
 }
 

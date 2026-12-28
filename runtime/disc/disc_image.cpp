@@ -17,8 +17,9 @@ constexpr uint8_t kSync[12] = { 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xF
 class Image final : public DiscSource
 {
 public:
-    explicit Image(Layout layout) : m_layout(std::move(layout))
+    Image(Layout layout, const std::filesystem::path& opened) : m_layout(std::move(layout))
     {
+        m_layout.files.insert(m_layout.files.begin(), opened);
         for (const Extent& e : m_layout.extents) m_sectors = std::max(m_sectors, e.first + e.count);
         for (const DiscTrack& t : m_layout.tracks)
         {
@@ -34,6 +35,7 @@ public:
     const std::vector<DiscTrack>& tracks() const override { return m_layout.tracks; }
     const std::vector<DiscSession>& sessions() const override { return m_sessions; }
     uint64_t sectors() const override { return m_sectors; }
+    std::vector<std::filesystem::path> files() const override { return m_layout.files; }
 
     bool read_raw(uint64_t sector, uint8_t out[2352]) override
     {
@@ -211,6 +213,7 @@ Layout OpenAny(const std::filesystem::path& path)
     const std::string kind = Lower(PathShown(path.extension()));
     if (kind == ".cue") return OpenCue(path);
     if (kind == ".gdi") return OpenGdi(path);
+    if (kind == ".cdi") return OpenCdi(path);
 
     // the rest by what is in the file
     const std::string name = NameOf(path);
@@ -238,8 +241,8 @@ Layout OpenAny(const std::filesystem::path& path)
         return out;
     }
     if (size && size % kUser == 0) return OnePlainTrack(file, DiscMedium::Data);
-    throw Error(name + " is not a disc image this program knows, or it is cut off (it takes .cue with .bin, .gdi, .chd, .bin, .iso, "
-                       ".cso and .zso).");
+    throw Error(name + " is not a disc image this program knows, or it is cut off (it takes .cue with .bin, .gdi, .cdi, .chd, .bin, "
+                       ".iso, .cso and .zso).");
 }
 }   // namespace
 
@@ -303,7 +306,7 @@ std::unique_ptr<DiscSource> DiscImage_Open(const std::filesystem::path& path, st
     std::string why;
     try
     {
-        return std::make_unique<Image>(OpenAny(path));
+        return std::make_unique<Image>(OpenAny(path), path);
     }
     catch (const Error& e)
     {
@@ -324,7 +327,7 @@ std::unique_ptr<DiscSource> DiscImage_Open(const std::filesystem::path& path, st
 bool DiscImage_HasKnownName(const std::filesystem::path& path)
 {
     const std::string kind = Lower(PathShown(path.extension()));
-    for (const char* k : { ".cue", ".gdi", ".chd", ".iso", ".bin", ".cso", ".zso" })
+    for (const char* k : { ".cue", ".gdi", ".cdi", ".chd", ".iso", ".bin", ".cso", ".zso" })
         if (kind == k) return true;
     return false;
 }

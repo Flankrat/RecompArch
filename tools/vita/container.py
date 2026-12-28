@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 
 MAX_FILE = 512 << 20            # the console's memory: all programs of a game together, as files and unpacked
 MAX_SFO = 64 << 10              # param.sfo; real ones have a few thousand bytes
-ENCRYPTED = "This file is encrypted. RecompArch can only open files that aren't."
+LOCKED = "This file is encrypted. RecompArch can only open files that aren't."
 
 SELF_MAGIC = b'SCE\0'
 ELF_MAGIC = b'\x7fELF'
@@ -135,7 +135,7 @@ def _inflate(packed, size, what):
 def read_program(data, room=MAX_FILE):
     """Program from the bytes of a SELF or a plain ELF. room: how much it may take, unpacked."""
     if data.startswith(_PACKAGES):
-        raise Refused(ENCRYPTED)
+        raise Refused(LOCKED)
     is_self = data[:4] == SELF_MAGIC
     elf_at = phdr_at = table = 0
     if is_self:
@@ -160,7 +160,7 @@ def read_program(data, room=MAX_FILE):
     for n in range(phnum if is_self else 0):        # refuse before unpacking anything
         offset, length, packing, secrecy = _unpack('<4Q', data, table + n * 32, f'segment {n} of the SELF table')
         if secrecy != 2:
-            raise Refused(ENCRYPTED)
+            raise Refused(LOCKED)
         if packing not in (1, 2):
             raise BadFile(f'segment {n}: unknown packing {packing}')
         where.append((offset, length, packing == 2))
@@ -239,6 +239,10 @@ class _Zip:
         """{name inside the folder: name for read()}"""
         return {n[len(top):]: n for n in self._inside(top)}
 
+    def written(self, name):
+        """The name as it is written, with its capital letters"""
+        return self.names[name].filename.replace('\\', '/')
+
     def additions(self, top):
         return sorted({n[len(top):].split('/')[0] for n in self._inside(top) if '/' in n[len(top):]})
 
@@ -246,7 +250,7 @@ class _Zip:
         """The file, which may be no larger than limit; part: its first `limit` bytes"""
         info = self.names[name]
         if info.flag_bits & 1:
-            raise Refused(ENCRYPTED)
+            raise Refused(LOCKED)
         if not part and info.file_size > limit:
             raise TooLarge(f'{name} is too large')
         if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
@@ -287,6 +291,9 @@ class _Folder:
             if depth < self.DEPTH and e.is_dir(follow_symlinks=False):
                 found += self.games(f'{top}{e.name}/', depth + 1)
         return found
+
+    def written(self, name):
+        return name
 
     def under(self, top):
         out, start = {}, self._full(top)
@@ -336,6 +343,10 @@ class Game:
     def read(self, name, limit=MAX_FILE, part=False):
         return self.files.read(self.names[name], limit, part)
 
+    def path_of(self, name):
+        """The path inside the game as its maker wrote it: programs ask for their files that way, and names here are in small letters"""
+        return self.files.written(self.names[name])[-len(name):]
+
     def programs(self):
         return ['eboot.bin'] + sorted(n for n in self.names if n.endswith(_PROGRAMS))
 
@@ -371,7 +382,7 @@ class Game:
             else:
                 package.libraries[name] = program
         if self._data_is_strange():
-            return PROTECTED, ENCRYPTED
+            return PROTECTED, LOCKED
         if damaged:
             return damaged
         if bad_info:
@@ -426,7 +437,7 @@ def find_games(path):
         except OSError as e:
             raise BadFile(f'{os.path.basename(path)}: {e.strerror}') from None
         if start.startswith(_PACKAGES):
-            raise Refused(ENCRYPTED)
+            raise Refused(LOCKED)
         files = _Zip(path)
         tops = files.games()
 

@@ -13,6 +13,7 @@
 #include "saturn/saturn.h"
 #include "saturn/sh2_code.h"
 #include "saturn/sh2_asm.h"
+#include "../test_harness/half_library.h"
 
 #include <algorithm>
 #include <atomic>
@@ -574,7 +575,7 @@ void TestDiscOrProgram()
     using saturn_family::IsDiscFile;
     Check(!IsDiscFile("rom.bin", 4000, elf) && !IsDiscFile("rom.bin", kLarge, elf), "disc or program: an installed program, small and large");
     Check(!IsDiscFile("rom.bin", 4000, code), "disc or program: plain code");
-    Check(IsDiscFile("game.bin", kLarge, sync) && IsDiscFile("game.IMG", kLarge, "SEGA"), "disc or program: a disc's tracks");
+    Check(IsDiscFile("game.bin", kLarge, sync) && IsDiscFile("small.bin", 4000, sync) && IsDiscFile("game.IMG", kLarge, "SEGA"), "disc or program: a disc's tracks");
     Check(IsDiscFile("game.cue", 90, "FILE") && IsDiscFile("game.chd", 90, "MCom") && IsDiscFile("game.iso", 90, "SEGA"), "disc or program: list file, packed, plain");
 }
 
@@ -815,6 +816,13 @@ void TestFamilySaves()
         Same(uint32_t(PlayFamily(idle, at_once).size()), 0, std::string("compiled code that can't be used, ") + name + ": plays");
         Check(g_family_log.find("runs interpreted") != std::string::npos, std::string("compiled code that can't be used, ") + name + ": said in the log: " + g_family_log);
     }
+#ifndef __APPLE__
+    // half a library, as a stopped build leaves it: Linux' loader alone would take it, and the program would end
+    Check(HalfLibrary(g_folder / "half.lib"), "half a library");
+    g_family_code = (g_folder / "half.lib").string();
+    Same(uint32_t(PlayFamily(idle, at_once).size()), 0, "compiled code cut short: plays");
+    Check(g_family_log.find("runs interpreted: it is damaged (part of the file is missing)") != std::string::npos, "compiled code cut short: said in the log: " + g_family_log);
+#endif
     // switched off in the settings: not even looked at
     g_family_interpret = true;
     Same(uint32_t(PlayFamily(idle, at_once).size()), 0, "compiled code switched off: plays");

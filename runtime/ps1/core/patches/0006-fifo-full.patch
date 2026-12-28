@@ -1,0 +1,52 @@
+diff --git a/mednafen/psx/dma.c b/mednafen/psx/dma.c
+index ea1c2a6..b9ccf1c 100644
+--- a/mednafen/psx/dma.c
++++ b/mednafen/psx/dma.c
+@@ -644,6 +644,12 @@ static INLINE void RunChannel(int32_t timestamp, int32_t clocks, int ch)
+             DMACH[ch].WordCounter = DMACH[ch].BlockControl & 0xFFFF;
+          }
+ 
++#ifdef RECOMPARCH_PS1
++         /* (blocks and lists follow the drawing chip's requests; a transfer in one piece doesn't) */
++         if(ch == CH_GPU && (CRModeCache & 0x1) && (CRModeCache & 0x600) && GPU_DMAMustWait())
++            break;
++#endif
++
+          /* Do the payload read/write */
+          {
+             uint32_t vtmp;
+diff --git a/mednafen/psx/gpu.c b/mednafen/psx/gpu.c
+index 085bb43..ae6645d 100644
+--- a/mednafen/psx/gpu.c
++++ b/mednafen/psx/gpu.c
+@@ -4803,6 +4803,16 @@ uint32_t GPU_get_crop_window(void)
+    return GPU.crop_window;
+ }
+ 
++#ifdef RECOMPARCH_PS1
++/* GP1(04h) = 1, and the FIFO's sixteen places are taken: the DMA waits, also within a block, or the words that don't fit would be
++ * lost. It can't last: no command is that long, so the first in the FIFO is whole and gets drawn. (While a picture is read back
++ * nothing is drawn, and the processor, which has to read it, would wait for the DMA: no waiting then.) */
++bool GPU_DMAMustWait(void)
++{
++   return GPU.DMAControl == 1 && GPU.InCmd != INCMD_FBREAD && GPU_BlitterFIFO.in_count >= 0x10;
++}
++#endif
++
+ bool GPU_DMACanWrite(void)
+ {
+ #ifdef RECOMPARCH_PS1
+diff --git a/mednafen/psx/gpu.h b/mednafen/psx/gpu.h
+index a036a65..bafb3aa 100644
+--- a/mednafen/psx/gpu.h
++++ b/mednafen/psx/gpu.h
+@@ -407,6 +407,9 @@ void     GPU_WriteDMAPatch(uint32_t V, uint32_t addr);
+ void     GPU_BeginPGXPDepthGroup(void);
+ uint32_t GPU_ReadDMA(void);
+ bool     GPU_DMACanWrite(void);
++#ifdef RECOMPARCH_PS1
++bool     GPU_DMAMustWait(void);
++#endif
+ int32_t  GPU_DrawPaidTS(void);
+ bool     GPU_DrawOwedAt(const int32_t sys_timestamp);
+ /* (GPU_Update, GPU_Write, GPU_Read, GPU_VirtualAdvance and GPU_WakeVirtual

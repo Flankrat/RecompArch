@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// For a program's code library only, which has no C++ library (../ppu_library.h): what ppu_ops.h and ppu_run.h use of <limits>.
+#pragma once
+
+namespace std
+{
+template <typename T> struct numeric_limits // whole numbers
+{
+    static constexpr bool is_signed = T(-1) < T(0);
+    static constexpr T max() { return is_signed ? T((__make_unsigned(T))(~(__make_unsigned(T))(0)) >> 1) : T(~T(0)); }
+    static constexpr T min() { return is_signed ? T(-max() - 1) : T(0); }
+};
+}

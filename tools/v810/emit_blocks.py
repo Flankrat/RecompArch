@@ -16,8 +16,12 @@ bytes and sets cpu->code_changed; V810_CHECK then makes it leave before the next
 import re
 import zlib
 
-from flow import find_code
-from semantics import Ctx, emit
+if __package__:  # part of tools/ (tools/vb/recompile.py); else this folder is on the path
+    from .flow import find_code
+    from .semantics import Ctx, emit
+else:
+    from flow import find_code
+    from semantics import Ctx, emit
 
 _NUMBER = re.compile(r"^0x[0-9A-F]+u$")
 
@@ -83,11 +87,10 @@ def _groups(code, max_insns):
         yield group
 
 
-def emit_code(read_half, entries, prefix="v810", max_insns=400):
-    """C text for all code reachable from `entries`, and what was found (flow.Code)."""
-    code = find_code(read_half, entries)
-    out, table = [], []
+def functions(prefix, code, max_insns=400):
+    """The found code (flow.Code) function by function, by address: (name, C text, its rows of the table)."""
     for group in _groups(code, max_insns):
+        out, table = [], []
         first, end = group[0], group[-1] + code.insns[group[-1]][0].size
         data = b"".join(h.to_bytes(2, "little") for a in group for h in code.insns[a][1])
         entry = [a for a in group if a in code.leaders or a == first]
@@ -112,6 +115,16 @@ def emit_code(read_half, entries, prefix="v810", max_insns=400):
             out.append("    }")
         # falling off the end: the next instruction is somewhere else (or not found)
         out.append("    c->pc = %s;\n}\n" % _hex(end))
+        yield name, "\n".join(out), table
+
+
+def emit_code(read_half, entries, prefix="v810", max_insns=400):
+    """C text for all code reachable from `entries`, and what was found (flow.Code)."""
+    code = find_code(read_half, entries)
+    out, table = [], []
+    for _, text, rows in functions(prefix, code, max_insns):
+        out.append(text)
+        table += rows
     out.append("static const V810Block %s_blocks[] = {" % prefix)
     for a, name, first, size, crc in sorted(table):
         out.append("    {0x%Xu, %s, 0x%Xu, %d, 0x%08Xu}," % (a, name, first, size, crc))

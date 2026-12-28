@@ -406,7 +406,8 @@ bool Platform_ChildDone(PlatformChild* child, int& exitCode, std::vector<std::st
     return true;
 }
 
-void Platform_ChildStop(PlatformChild* child) { kill(-child->pid, SIGTERM); }
+// (SDL turns SIGTERM into a request to quit: a program that hangs doesn't hear it)
+void Platform_ChildStop(PlatformChild* child, bool atOnce) { kill(-child->pid, atOnce ? SIGKILL : SIGTERM); }
 
 fs::path Platform_FindProgram(const std::string& name)
 {

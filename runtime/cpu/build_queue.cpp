@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // "Build all" (build_queue.h).
 #include "build_queue.h"
+#include "build_notes.h"
 #include "game_build.h"
 #include "game_dll.h"
 #include "rom_build.h"
@@ -13,6 +14,7 @@
 #include "../hw/dsp.h"
 #include "../log.h"
 #include "../mods/code_mods.h"
+#include "../platform/library_check.h"
 #include "../platform/platform.h"
 
 #include <algorithm>
@@ -96,6 +98,7 @@ bool StartNext()
             s_installProgress.done = 0;
             s_installProgress.total = 0;
             s_installProgress.cancel = false;
+            s_installProgress.note.clear();
             s_installError.clear();
             // its folder is chosen now, not when the list was made: a game of the same title that was
             // installed since then may have taken the one that was free (they would share their saves)
@@ -163,6 +166,8 @@ bool NewerSoundProgram(const fs::path& dir, fs::file_time_type built)
 // - a sound program the game uploaded, saved after the library was built (dsp_ucode/,
 //   audio/dsp_ucode_store.h), that no native mixer plays: the next build recompiles it into the
 //   library; until then the DSP interprets it
+// ("after it was built": or after a build last found its code unchanged, BuildNotes_LibraryTime.
+// Before, a sound program or a list that changed nothing in the code was asked for again each time)
 std::string BuildNeededForSettings(const GameInfo& game, const std::string& releaseId, const fs::path& data,
                                    const fs::path& lib)
 {
@@ -170,7 +175,7 @@ std::string BuildNeededForSettings(const GameInfo& game, const std::string& rele
     if (fs::exists(Platform_UserDir() / "module_dump" / releaseId / "pending.txt", ec))
         return "Loaded code while playing that isn't built in yet";
     Config c = GameFolder_SettingsOf(game);
-    fs::file_time_type built = fs::last_write_time(lib, ec);
+    fs::file_time_type built = BuildNotes_LibraryTime(lib, ec);
     if (ec) return {};
     if (c.fullyNative)
     {
@@ -181,6 +186,15 @@ std::string BuildNeededForSettings(const GameInfo& game, const std::string& rele
     if (NewerSoundProgram(data / "dsp_ucode", built))
         return "Has sound code that isn't built in yet";
     return {};
+}
+
+// Why a library that is there can't be used, seen from its headers ("" when nothing is wrong)
+std::string DamagedReason(const fs::path& lib)
+{
+    const std::string problem = LibraryFile_Problem(lib);
+    if (problem.empty()) return {};
+    LOG_INFO("build all: {}: {}", lib.string(), problem);
+    return "Its library is damaged";
 }
 }   // namespace
 
@@ -211,6 +225,8 @@ std::vector<BuildQueueItem> BuildQueue_Find(const std::vector<fs::path>& install
             item.title = game.title;
             item.data = data;
             if (!External_Built(game)) item.reason = "Not built yet";
+            // (damaged: a whole build, the mode it starts with, not one "if changed")
+            else if (std::string damaged = DamagedReason(External_BuiltPath(game)); !damaged.empty()) item.reason = damaged;
             else if (External_Outdated(game))
             {
                 // built here with another kit: first looked at for whether the update changes this
@@ -253,6 +269,9 @@ std::vector<BuildQueueItem> BuildQueue_Find(const std::vector<fs::path>& install
         item.data = data;
         if (!fs::exists(plain, ec) && !fs::exists(lib, ec)) item.reason = "Not built yet";
         else if (!mods.empty() && !fs::exists(lib, ec)) item.reason = "Not built with its code mods";
+        // damaged: a whole build, before anything below that asks for one only "if changed". Its code
+        // may well be the same, and a library cut short can still hold its stamp
+        else if (std::string damaged = DamagedReason(fs::exists(lib, ec) ? lib : plain); !damaged.empty()) item.reason = damaged;
         // an experimental game whose recipe an older SDK search made (game_build.h): its
         // build makes the recipe again first (and then sees whether the code changed)
         else if (GameBuild_RecipeOutdated(game))
@@ -395,7 +414,14 @@ BuildQueueState BuildQueue_Poll(GameBuildState* build)
                 LOG_INFO("build all: {} installed to {}", it.title, s_installedTo.string());
                 s_state.installed++;
                 it.game = r->gameInfo;
+                it.note = s_installProgress.note;
+                if (!it.note.empty()) LOG_WARN("build all: {}", it.note);
                 it.state = BuildQueueItem::State::Waiting;   // (built next: StartNext below)
+                if (!RomBuild_Wanted(*r->gameInfo))
+                {
+                    it.state = BuildQueueItem::State::Built, it.installedOnly = true;
+                    LOG_INFO("build all: {} plays without a build", it.title);
+                }
             }
             else if (s_installResult == InstallResult::Canceled)
                 it.state = BuildQueueItem::State::Cancelled;

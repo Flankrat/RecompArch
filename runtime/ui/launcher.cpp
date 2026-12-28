@@ -21,9 +21,13 @@
 #include "../install/local_games.h"
 #include "../install/verify.h"
 #include "../install/key_setup.h"
+#include "../install/player_bios.h"
+#include "../disc/disc_image.h"
+#include "../ps1/ps1_boot.h"
 #include "../install/wii_key.h"
 #include "../install/xex_plain.h"
 #include "../log.h"
+#include "../platform/library_check.h"
 #include "../platform/platform.h"
 #include "../platform/ui.h"
 #include "../region.h"
@@ -86,9 +90,15 @@ bool InstallUI_RunEx(const fs::path& dest, const std::string& discCandidate, con
 namespace
 {
 // Whether this program has a console whose games may need the player's key file: the key prompt, the first start's
-// key-files step and Settings > Program > "Key files..." are drawn only then. One place: a new console with a key (the
-// PSP) adds its AppInfo::kHas* here and its row in consoles.cpp (needsKey, key), and every key screen picks it up.
-constexpr bool kKeyConsoles = AppInfo::kHasWii || AppInfo::kHasXbox360;
+// key-files step and Settings > Program > "Key files..." are drawn only then. A new console with a key says so in its row
+// (consoles.cpp, or its own library's: needsKey, key), and every key screen picks it up.
+bool KeyConsoles()
+{
+    if (AppInfo::kHasWii || AppInfo::kHasXbox360) return true;
+    for (size_t i = 0; i < Consoles_Count(); i++)
+        if (Consoles_At(i).needsKey) return true;
+    return false;
+}
 
 // Test aid for UI screenshots (only with RECOMP_UI_SHOT): presses the keys listed in
 // RECOMP_UI_SHOT_KEYS, comma-separated, starting RECOMP_UI_SHOT_KEYS_DELAY seconds (default 1)
@@ -283,6 +293,13 @@ struct State
     // the key as typed (its own memory, not this struct's: a crash report's minidump holds the stacks)
     std::vector<char> keyText = std::vector<char>(96);
     std::string keyMsg;             // why the last key given wasn't taken
+    // Play on a PlayStation disc without a BIOS file (DrawBiosPrompt)
+    bool biosOpen = false;          // the question is to be opened
+    bool biosAsked = false;         // it was answered: the Play that follows doesn't ask again
+    bool biosNoMore = false;        // its tick
+    std::string biosMsg;            // why the last file wasn't taken
+    bool biosCard = false;          // it is the TurboGrafx-16's System Card that is asked for, for a CD game: none starts without
+    std::string biosTest;           // the scripted hub's answer ("skip", "never" or a file)
     // Tools > Save Manager (DrawSaveManager, save_import.h): whether it's open, the installed
     // games with how many saves each has, Dolphin's saves of them (GameCube, Wii), and what
     // the last import did. Looked up as it opens and after each import.
@@ -305,7 +322,9 @@ struct State
     // the program holds no game code: it builds the game's code from the installed disc
     // (runtime/cpu/game_build.cpp) when it is missing, outdated or lacks this release
     bool canBuild = false;
+    bool interpreted = false;       // a small console's game that plays without a build (cpu/rom_build.h RomBuild_Wanted)
     bool outdated = false;          // it plays, but was made from older scripts (GameDll_Outdated)
+    bool damaged = false;           // an Xbox / Xbox 360 or a small console's game: its library is there, but not whole
     bool moduleDump = false;        // it plays, but ran code it loads while running in the interpreter
     GameBuildState build;
     std::string buildResult;        // why the last build failed
@@ -342,7 +361,9 @@ void Check(State& st)
     st.release.clear();
     st.unplayableReason.clear();
     st.canBuild = false;
+    st.interpreted = false;
     st.outdated = false;
+    st.damaged = false;
     st.moduleDump = false;
     st.cacheGame = nullptr;
     st.cacheBytes = 0;
@@ -365,6 +386,14 @@ void Check(State& st)
                 st.unplayableReason = "Its game library is not built yet: " + External_BuiltPath(*r->gameInfo).string() + " is missing.";
                 st.canBuild = !External_DevProgram(*r->gameInfo);
             }
+            // there, but not whole: said here, with the button that helps. (The hub never loads
+            // these games' libraries, so only the game itself would find out.)
+            else if (!External_DevProgram(*r->gameInfo))
+                if (const std::string problem = LibraryFile_Problem(External_BuiltPath(*r->gameInfo)); !problem.empty())
+                {
+                    st.unplayableReason = "Its game library is damaged: " + problem + " (" + External_BuiltPath(*r->gameInfo).string() + ").";
+                    st.canBuild = st.damaged = true;
+                }
             // built with another build kit than this program's (an update changed the cores)
             st.outdated = st.unplayableReason.empty() && External_Outdated(*r->gameInfo);
         }
@@ -374,7 +403,10 @@ void Check(State& st)
             Game_SetCurrent(r->gameInfo);
             const RomBuildState built = RomBuild_State(*r->gameInfo);
             if (built == RomBuildState::NotBuilt) st.unplayableReason = "Its code is not built yet.";
-            st.canBuild = built == RomBuildState::NotBuilt;
+            st.damaged = built == RomBuildState::Damaged;
+            if (st.damaged) st.unplayableReason = "Its code is damaged: " + LibraryFile_Problem(GameDll_Path(*r->gameInfo)) + ".";
+            st.canBuild = built == RomBuildState::NotBuilt || st.damaged;
+            st.interpreted = !RomBuild_Wanted(*r->gameInfo);     // (then its code is neither NotBuilt nor Damaged: RomBuild_State)
             st.outdated = built == RomBuildState::Outdated;
             st.moduleDump = built == RomBuildState::MoreCode;
         }
@@ -406,7 +438,7 @@ void Check(State& st)
         {
             if (st.status == DataStatus::Corrupt) { e.status = "Damaged"; e.ready = false; }
             else if (st.status == DataStatus::OtherVersion) { e.status = "Unsupported version"; e.ready = false; }
-            else if (st.canBuild) { e.status = e.ready ? "Rebuild needed" : "Not built yet"; e.ready = false; }
+            else if (st.canBuild) { e.status = e.ready && !UiRom() ? "Rebuild needed" : "Not built yet"; e.ready = false; }
             else if (!st.unplayableReason.empty()) { e.status = "Can't play"; e.ready = false; }
             else if (st.outdated) e.status = "Update available";
             else if (st.status == DataStatus::Ok && Release_Find(Release_InstalledId(st.data)) &&
@@ -562,6 +594,8 @@ void OfferGameReport(State& st, std::chrono::system_clock::time_point started)
 void ShowRefused(State& st)
 {
     st.refused[HubGame_Data()] = HubGame_Refused();
+    // (Stop, another game, Play while this one was still opening: that game starts now, and this one's page keeps the reason)
+    if (st.data != HubGame_Data() && HubGame_PlayWaits()) return;
     // (no switching while a check or build of the chosen game runs, as in the list: its result would
     // land on this one. The status bar says it didn't start.)
     if (st.data != HubGame_Data() && (st.verifying || BuildingShown(st))) return;
@@ -792,10 +826,15 @@ void DrawBuild(State& st)
     }
     else if (const RomConsole* rom = rel ? RomConsole_Of(rel->gameInfo) : nullptr)
     {
-        ImGui::TextColored(amber, "The game's code needs to be built on this PC first.");
-        ImGui::TextWrapped("It is made from your own game file, usually in under a minute; nothing is downloaded. %s "
+        ImGui::TextColored(amber, st.damaged ? "The game's code is damaged and has to be built again."
+                                             : "The game's code needs to be built on this PC first.");
+        if (*rom->compiledSetting)
+            ImGui::TextWrapped("You have chosen this game's compiled code. For a big game building it takes long, up to half an "
+                               "hour, and it isn't faster yet. To play right away instead, switch off \"Use the game's compiled "
+                               "code\" in its settings.");
+        ImGui::TextWrapped("It is made from your own game file%s; nothing is downloaded. %s "
                            "games are new in RecompArch (experimental): if something goes wrong, the report helps us "
-                           "fix it.", rom->name);
+                           "fix it.", *rom->compiledSetting ? "" : ", usually in under a minute", rom->name);
     }
     else if (rel && rel->gameInfo->experimental && GameList_TestedFunctional(rel->gameId))
     {
@@ -847,7 +886,8 @@ void DrawBuild(State& st)
     {
         // an Xbox / Xbox 360 game: its console family's library, built from the installed disc by
         // the build kit (tools/build_game_code.py -> tools/build_xbox_code.py; batch 10)
-        ImGui::TextColored(amber, st.outdated ? "This program's update changed how the game's library is built."
+        ImGui::TextColored(amber, st.damaged  ? "The game's library is damaged and has to be built again."
+                                  : st.outdated ? "This program's update changed how the game's library is built."
                                               : "The game's library needs to be built on this PC first.");
 #ifdef _WIN32
         // (everything the build needs comes with this program: tools/build_xbox_code.py builds for
@@ -880,7 +920,7 @@ void DrawBuild(State& st)
         static bool autoBuild = getenv("RECOMP_UI_BUILD") != nullptr;
         bool start = can && autoBuild && !b.running;
         if (start) autoBuild = false;
-        const char* label = st.outdated || st.moduleDump               ? "Build it again"
+        const char* label = st.outdated || st.moduleDump || st.damaged ? "Build it again"
                             : rel && rel->gameInfo->experimental && !RomConsole_Of(rel->gameInfo) ? "Try building it (experimental)"
                                                                  : "Build the game's code";
         if (ImGui::Button(label, ImVec2(width * 0.6f, ImGui::GetFontSize() * 2.0f)) || start)
@@ -1076,9 +1116,97 @@ void DrawKeyPrompt(State& st, bool& play, const std::string& isoPath)
         st.keyImage.clear();
         if (!image.empty()) RunInstall(st, isoPath, st.keyNewInstall, image);
         else if (st.keyThenPlay && !st.keyNoGame) play = true;
+        // the game folders' games that waited for it: looked at again, also in an open "Games found"
+        if (kGameCount > 1)
+        {
+            Library_StartScan();
+            st.foundReady = false;
+        }
     }
     else if (cancel)
         st.keyImage.clear();
+}
+
+// The letters of the chosen game's disc, if it is a PlayStation one with the console maker's licence text (ps1/ps1_boot.h); ""
+// for everything else, homebrew too
+std::string BoughtPs1Disc(const State& st)
+{
+    const RomConsole* rom = UiRom();
+    if (!rom || std::strcmp(rom->console, "ps1")) return {};
+    const fs::path image = Rom_MainFile(st.data);
+    if (image.lexically_normal() == (st.data / kRetroGameFile).lexically_normal()) return {};   // (a program by itself)
+    std::string why;
+    const std::shared_ptr<DiscSource> disc = DiscImage_Open(image, &why);
+    return disc ? ps1_boot::RegionOf(*disc) : std::string();
+}
+// Whether Play has to wait for the question about a BIOS file; it is opened then
+bool AskForBios(State& st)
+{
+    if (std::exchange(st.biosAsked, false)) return false;
+    const GameRelease* rel = Release_Find(Release_InstalledId(st.data));
+    const Config c = rel && rel->gameInfo ? GameFolder_SettingsOf(*rel->gameInfo) : g_config;
+    st.biosCard = UiRom() && !std::strcmp(UiRom()->console, "pce") &&
+                  Rom_MainFile(st.data).lexically_normal() != (st.data / kRetroGameFile).lexically_normal();   // (else a card by itself)
+    if (st.biosCard)
+    {
+        if (SystemCard_Have()) return false;
+        LOG_INFO("launcher: a CD game needs the player's System Card file, and there is none: asking for one");
+        st.biosOpen = true;
+        st.biosMsg.clear();
+        return true;
+    }
+    if (!UiRom() || std::strcmp(UiRom()->console, "ps1") ||
+        !PlayerBios_Ask(BoughtPs1Disc(st), !PlayerBios_Have().empty(), Config_Family(c, "ps1.bios"), Config_Family(c, "ps1.ask_bios"))) return false;
+    LOG_INFO("launcher: this disc needs a PlayStation BIOS file more likely than not, and there is none: asking for one");
+    st.biosOpen = true;
+    st.biosNoMore = false;
+    st.biosMsg.clear();
+    return true;
+}
+// Play on a PlayStation disc and no BIOS file is there (install/player_bios.h): asks for one, then the game starts. The file is
+// checked and kept as from the key files' window; a wrong one says why, and the question stays
+void DrawBiosPrompt(State& st, bool& play)
+{
+    if (st.biosOpen)
+    {
+        ImGui::OpenPopup(st.biosCard ? "System Card file###ps1biosask" : "PlayStation BIOS file###ps1biosask");
+        st.biosOpen = false;
+    }
+    ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 34, 0));
+    if (!ImGui::BeginPopupModal(st.biosCard ? "System Card file###ps1biosask" : "PlayStation BIOS file###ps1biosask", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 33);
+    ImGui::TextWrapped("%s", st.biosCard ? "CD games need a TurboGrafx-16 or PC Engine System Card file, and you haven't added one yet. Choose the file (256 KB; version 3 "
+                                           "plays the most games); it is only asked for once."
+                                         : "Most PlayStation games don't start without a PlayStation BIOS file, and you haven't added one yet. Choose the file (512 KB); it is only "
+                                           "asked for once.");
+    if (!st.biosMsg.empty()) ImGui::TextColored(ImVec4(0.90f, 0.40f, 0.30f, 1), "%s", st.biosMsg.c_str());
+    bool go = false;
+    const std::string test = std::exchange(st.biosTest, {});
+    const bool testSkips = test == "skip" || test == "never";
+    st.biosNoMore |= test == "never";
+    if (ImGui::Button(st.biosCard ? "Choose System Card file..." : "Choose BIOS file...") || (!test.empty() && !testSkips))
+    {
+        st.biosMsg.clear();
+        fs::path file = fs::path(std::u8string(test.begin(), test.end()));
+        if (!test.empty() || Dialog_PickKeyFile(file, st.biosCard ? "Select your System Card file" : "Select your PlayStation BIOS file"))
+            go = st.biosCard ? SystemCard_Add(file, st.biosMsg) : PlayerBios_Add(file, st.biosMsg);
+        LOG_INFO("launcher: BIOS file: {}", st.biosMsg);
+    }
+    ImGui::SetItemDefaultFocus();
+    ImGui::SameLine();
+    if (!st.biosCard && (ImGui::Button("Play without it") || testSkips))
+    {
+        go = true;
+        // (a row of the PlayStation's settings, so it can be turned on again there; the chosen game's settings are in use)
+        if (st.biosNoMore && Config_SetFamily("ps1.ask_bios", "0")) Config_Save();
+    }
+    if (!st.biosCard) ImGui::SameLine();
+    const bool cancel = ImGui::Button("Cancel") || (st.biosCard && testSkips);
+    if (!st.biosCard) ImGui::Checkbox("Don't ask again for this game", &st.biosNoMore);
+    ImGui::PopTextWrapPos();
+    if (go || cancel) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+    if (go) st.biosAsked = play = true;
 }
 
 // Asks for the key an installed game's build or start said is missing (an Xbox 360 game that an
@@ -1633,6 +1761,9 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
     const bool buildPrompt = st.canBuild || st.outdated || st.moduleDump || codeBuildShown;
     if (buildPrompt) DrawBuild(st);
     else if (!st.unplayableReason.empty()) ImGui::TextColored(red, "%s", st.unplayableReason.c_str());
+    else if (st.interpreted && st.status == DataStatus::Ok)
+        ImGui::TextWrapped("This game plays as it is: there is nothing to build. (\"Use the game's compiled code\" in its settings "
+                           "builds its code first. For a big game that takes long, and it isn't faster yet.)");
     // 5. files a build kept for quicker rebuilds, when they take a lot of room
     static std::string cacheError;
     if (st.cacheGame && st.cacheBytes >= (256ull << 20) && !st.build.running)
@@ -1690,7 +1821,7 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
     // (an Xbox / Xbox 360 game's library too, from the player's own build kit, but not while the
     // developer option plays its own program instead)
     if (st.status == DataStatus::Ok && rel && rel->gameInfo && !External_DevProgram(*rel->gameInfo) &&
-        !buildPrompt)
+        !buildPrompt && !st.interpreted)
     {
         std::string why;
         const bool available = GameBuild_Available(why);
@@ -1739,7 +1870,7 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
         ImGui::TextDisabled("%s", text.c_str());
     }
     // 12. a console key, asked for when a disc needs it (the hub asks from its own window)
-    if constexpr (kKeyConsoles)
+    if (KeyConsoles())
         if (!hub) DrawKeyPrompt(st, play, isoPath);
     // 13. reports about this game
     DrawReports(st, true);
@@ -1810,9 +1941,10 @@ void DrawSharedGame(ImVec2 at, ImVec2 size, HWND hwnd)
     bool hovered = ImGui::IsItemHovered();
     // no new frame for a while and not paused: say so over the last one (the game is busy or
     // stuck; the hub itself goes on, and Stop ends it)
-    if (frame && !HubGame_Paused() && EmbedView_SecondsSinceFrame() > 3)
+    if (frame && (HubGame_Ending() || (!HubGame_Paused() && EmbedView_SecondsSinceFrame() > 3)))
     {
-        const char* text = "The game hasn't drawn anything for a while (busy or stuck). Stop ends it.";
+        const char* text = HubGame_Ending() ? "The game saves and ends..."
+                                            : "The game hasn't drawn anything for a while (busy or stuck). Stop ends it.";
         ImVec2 ts = ImGui::CalcTextSize(text);
         ImVec2 p0(at.x + (size.x - ts.x) / 2 - 12, at.y + 16), p1(p0.x + ts.x + 24, p0.y + ts.y + 12);
         ImGui::GetWindowDrawList()->AddRectFilled(p0, p1, IM_COL32(0, 0, 0, 200), 6);
@@ -2080,7 +2212,18 @@ void DrawToolbar(State& st, bool& play, const std::string& isoPath)
     {
         // Dolphin's toolbar: Play, or while a game plays Pause / Stop / Reset / Fullscreen /
         // Screenshot (the hub has no Emulation menu: these are it)
-        if (HubGame_Running())
+        if (HubGame_Ending())
+        {
+            // (it saves and ends, which can take a few seconds: Play pressed now starts when it is gone)
+            const bool next = play || (HubGame_StartsAgain() && st.data == HubGame_Data());
+            ImGui::BeginDisabled(next || !ready);
+            if (ImGui::Button("Play")) play = true;
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(next ? "The game saves and ends; then it starts." : "The game saves and ends...");
+        }
+        else if (HubGame_Running())
         {
             if (ImGui::Button(HubGame_Paused() ? "Resume" : "Pause")) HubGame_Send(HubGame_Paused() ? "resume" : "pause");
             ImGui::SameLine();
@@ -2329,7 +2472,7 @@ void DrawFoundGames(State& st)
                 {
                     const FoundGame& f = st.found[i];
                     const std::string file = PathUtf8(f.file);
-                    const char* why = FoundGame_Why(f.state);
+                    const char* why = f.why.empty() ? FoundGame_Why(f.state) : f.why.c_str();
                     ImGui::TableNextRow();
                     ImGui::TableNextColumn();
                     // (the row can be picked only so that the keyboard and a controller get to it: that
@@ -2350,11 +2493,11 @@ void DrawFoundGames(State& st)
                     ImGui::TextUnformatted(f.console.c_str());
                     ImGui::TableNextColumn();
                     if (f.state == FoundGame::State::Ready)
-                        ImGui::TextColored(ImVec4(0.45f, 0.80f, 0.40f, 1), "%s", FoundGame_StateText(f.state));
+                        ImGui::TextColored(ImVec4(0.45f, 0.80f, 0.40f, 1), "%s", FoundGame_StateText(f).c_str());
                     else if (lit)
-                        ImGui::TextUnformatted(FoundGame_StateText(f.state));   // (grey on the highlight can't be read)
+                        ImGui::TextUnformatted(FoundGame_StateText(f).c_str());   // (grey on the highlight can't be read)
                     else
-                        ImGui::TextDisabled("%s", FoundGame_StateText(f.state));
+                        ImGui::TextDisabled("%s", FoundGame_StateText(f).c_str());
                 }
             ImGui::EndTable();
         }
@@ -2384,6 +2527,87 @@ std::vector<KeySetupRow> KeyFileRows()
     for (size_t i = 0; i < Consoles_Count(); i++)
         consoles.push_back({ Consoles_At(i).name, Consoles_At(i).needsKey, Consoles_At(i).key });
     return KeySetup_Rows(consoles);
+}
+
+// The row of the player's own PlayStation BIOS file (install/player_bios.h), in the key files' window and on the PlayStation's
+// page: it says what needs one. The player picks the file; nothing here looks for one. inTable: as a row of the key files' table, so
+// that its state and its button stand under theirs; DrawBiosNote, the text for both, comes below the table then
+std::string s_biosSaid;   // what the last file that was picked came to
+void DrawBiosNote()
+{
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("%s", s_biosSaid.empty() ? "Not strictly required, but most bought PlayStation games need a PlayStation BIOS file to start. One for each region can be "
+                                                  "added. Homebrew doesn't use it." : s_biosSaid.c_str());
+    ImGui::PopStyleColor();
+}
+void DrawBiosRow(bool inTable)
+{
+    static std::vector<PlayerBiosInfo> have;
+    static double lookedAt = -10;
+    const auto next = [&] {
+        if (inTable) ImGui::TableNextColumn();
+        else ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+    };
+    if (ImGui::GetTime() - lookedAt > 2)
+    {
+        have = PlayerBios_Have();
+        lookedAt = ImGui::GetTime();
+    }
+    ImGui::PushID("ps1bios");
+    if (inTable) ImGui::TableNextRow(), ImGui::TableNextColumn();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("PlayStation BIOS");
+    next();
+    ImGui::TextColored(have.empty() ? ImVec4(0.92f, 0.36f, 0.30f, 1) : ImVec4(0.45f, 0.80f, 0.40f, 1), "%s", have.empty() ? "No BIOS file" : "Has BIOS file");
+    if (!have.empty() && ImGui::IsItemHovered())
+    {
+        std::string names;
+        for (const PlayerBiosInfo& b : have) names += (names.empty() ? "" : "\n") + b.name;
+        ImGui::SetTooltip("%s", names.c_str());
+    }
+    next();
+    if (ImGui::Button("Add BIOS file..."))
+    {
+        s_biosSaid.clear();
+        if (fs::path file; Dialog_PickKeyFile(file, "Select your PlayStation BIOS file")) PlayerBios_Add(file, s_biosSaid);
+        lookedAt = -10;
+    }
+    ImGui::PopID();
+}
+
+// The same for the player's System Card, which the TurboGrafx-16's CD games need
+std::string s_cardSaid;
+void DrawCardNote()
+{
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("%s", s_cardSaid.empty() ? "TurboGrafx-16 and PC Engine CD games need a System Card file to start; version 3 plays the most games. Games on cards don't use it." : s_cardSaid.c_str());
+    ImGui::PopStyleColor();
+}
+void DrawCardRow(bool inTable)
+{
+    static bool have = false;
+    static double lookedAt = -10;
+    const auto next = [&] {
+        if (inTable) ImGui::TableNextColumn();
+        else ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+    };
+    if (ImGui::GetTime() - lookedAt > 2) have = SystemCard_Have(), lookedAt = ImGui::GetTime();
+    ImGui::PushID("pcecard");
+    if (inTable) ImGui::TableNextRow(), ImGui::TableNextColumn();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("TurboGrafx-16 System Card");
+    next();
+    ImGui::TextColored(have ? ImVec4(0.45f, 0.80f, 0.40f, 1) : ImVec4(0.92f, 0.36f, 0.30f, 1), "%s", have ? "Has System Card" : "No System Card");
+    next();
+    if (ImGui::Button("Add System Card..."))
+    {
+        s_cardSaid.clear();
+        if (fs::path file; Dialog_PickKeyFile(file, "Select your System Card file")) SystemCard_Add(file, s_cardSaid);
+        lookedAt = -10;
+    }
+    ImGui::PopID();
 }
 
 // "Set up RecompArch - key files" (the first start's step 1, before the welcome window) and Settings >
@@ -2457,8 +2681,12 @@ void DrawKeyFiles(State& st, bool& play, const std::string& isoPath)
             }
             ImGui::PopID();
         }
+        if (AppInfo::kHasPlayStation) DrawBiosRow(true);
+        if (LibraryConsole_Find("pce")) DrawCardRow(true);
         ImGui::EndTable();
     }
+    if (AppInfo::kHasPlayStation) DrawBiosNote();
+    if (LibraryConsole_Find("pce")) DrawCardNote();
     ImGui::Spacing();
     if (ImGui::Button("Open keys folder") && !rows.empty())
     {
@@ -2631,6 +2859,12 @@ void DrawNotInstalled(State& st, const std::string& isoPath)
         if (!xbox.empty()) ImGui::TextDisabled("The Xbox games it plays: %s", xbox.c_str());
         (void)isoPath;
         return;
+    }
+    if (!e->needsKey.empty())
+    {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.75f, 0.30f, 1));
+        ImGui::TextWrapped("%s", FoundGame_KeyWhy(e->needsKey).c_str());
+        ImGui::PopStyleColor();
     }
     if (e->experimental)
     {
@@ -2852,7 +3086,32 @@ void DrawConsolePage(State& st, const ConsoleInfo& c, bool& toControllers)
         }
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
     ImGui::TextWrapped("%d game%s, %d ready to play. Installs from %s.", games, games == 1 ? "" : "s", ready, c.files);
+    if (!std::strcmp(c.id, "ps2") || !std::strcmp(c.id, "ps3") || !std::strcmp(c.id, "wiiu") || !std::strcmp(c.id, "dc") || !std::strcmp(c.id, "n3ds") || !std::strcmp(c.id, "vita"))   // (they install more than they can play)
+        ImGui::TextWrapped("Plays homebrew only so far. Your own games can be installed, but don't expect them to run yet.");
+    if (!std::strcmp(c.id, "psp"))
+        ImGui::TextWrapped("Plays homebrew only so far. Disc games and games from the PlayStation Store can't be installed.");
     ImGui::PopStyleColor();
+    if (!std::strcmp(c.id, "ps1"))
+    {
+        // (instead of the line below: the row and its text say all of that already)
+        DrawBiosRow(false);
+        DrawBiosNote();
+    }
+    else if (!std::strcmp(c.id, "pce"))
+    {
+        DrawCardRow(false);
+        DrawCardNote();
+    }
+    else if (c.noSystemFiles)
+    {
+        // (a console that needs none of the player's system files says so in green, in the form of the key row under it)
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(c.needsKey && PlayerKey_Supported() ? "BIOS and firmware" : "BIOS, firmware and keys");
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.45f, 0.80f, 0.40f, 1));
+        ImGui::TextWrapped("%s", c.noSystemFiles);   // (goes on in the next line where the window is too narrow for it)
+        ImGui::PopStyleColor();
+    }
     if (c.needsKey && PlayerKey_Supported())
     {
         const PlayerKeyInfo& key = PlayerKey_Info(c.key);
@@ -2887,14 +3146,6 @@ void DrawConsolePage(State& st, const ConsoleInfo& c, bool& toControllers)
         // (under it where the window is too narrow for both)
         const float width = ImGui::CalcTextSize("Controllers...").x + ImGui::GetStyle().FramePadding.x * 2 + ImGui::GetStyle().ItemSpacing.x;
         if (ImGui::GetItemRectMax().x + width <= ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x) ImGui::SameLine();
-    }
-    else if (c.noSystemFiles)
-    {
-        // (a console that needs none of the player's system files says so in green, in the place and form of the key row above)
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted("BIOS, firmware and keys");
-        ImGui::SameLine();
-        ImGui::TextColored(ImVec4(0.45f, 0.80f, 0.40f, 1), "%s", c.noSystemFiles);
     }
     if (ImGui::Button("Controllers...")) toControllers = true;
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
@@ -3463,7 +3714,7 @@ void DrawBuildAll(State& st)
                     {
                         ImGui::SeparatorText("Not installed yet");
                         ImGui::TextWrapped("In your game folders: ticked ones are installed from their files first "
-                                           "(as Install does), then built.");
+                                           "(as Install does), then built if they need it.");
                         if (ImGui::SmallButton("Tick all"))
                             for (size_t i = 0; i < st.buildAllFound.size(); i++)
                                 if (shown(i) && !st.buildAllFound[i].image.empty()) st.buildAllPick[i] = 1;
@@ -3554,7 +3805,8 @@ void DrawBuildAll(State& st)
                     }
                     case BuildQueueItem::State::Cancelled: ImGui::TextDisabled("cancelled"); break;
                     case BuildQueueItem::State::Built:
-                        if (it.unchanged) ImGui::TextColored(green, "up to date: its code didn't change");
+                        if (it.installedOnly) ImGui::TextColored(green, "installed: it plays without a build");
+                        else if (it.unchanged) ImGui::TextColored(green, "up to date: its code didn't change");
                         else if (it.mode == GameBuildMode::Check)
                             ImGui::TextColored(amber, "%d code files changed", it.changedFiles);
                         else ImGui::TextColored(green, "built");
@@ -3580,6 +3832,12 @@ void DrawBuildAll(State& st)
                         ImGui::ProgressBar(frac, ImVec2(-1, 0), b.total ? nullptr : "");
                         break;
                     }
+                    }
+                    if (!it.note.empty())   // (what installing it left to say: a disc that is missing)
+                    {
+                        ImGui::PushTextWrapPos(0.0f);
+                        ImGui::TextWrapped("%s", it.note.c_str());
+                        ImGui::PopTextWrapPos();
                     }
                 }
                 ImGui::EndTable();
@@ -3645,7 +3903,7 @@ void OpenBuildAll(State& st, const std::string& console, const std::vector<fs::p
     // batch 10)
     for (const GameListEntry& e : st.list)
         if (const ConsoleInfo* c = Console_ByName(e.console);
-            c && e.data.empty() && !e.image.empty() && !e.id.empty() && (!*c->family || Rom_IsId(e.id) || e.release))
+            c && e.data.empty() && !e.image.empty() && !e.id.empty() && e.needsKey.empty() && (!*c->family || Rom_IsId(e.id) || e.release))
             found.push_back(BuildQueue_NotInstalled(e.image, e.id, e.title, GameFolder_InstallDir(e.id, st.gameDir, e.title)));
     std::map<fs::path, std::string> consoles;   // by install folder or disc image
     for (const GameListEntry& e : st.list) consoles[e.data.empty() ? e.image : e.data] = e.console;
@@ -3674,7 +3932,7 @@ void DrawStatusBar(State& st)
         std::string title = HubGame_Data().filename().string();
         for (const GameListEntry& e : st.list)
             if (!e.data.empty() && e.data == HubGame_Data()) title = e.title;
-        ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_CheckMark), "%s %s", HubGame_Paused() ? "Paused:" : "Playing:",
+        ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_CheckMark), "%s %s", HubGame_Ending() ? "Saving and ending:" : HubGame_Paused() ? "Paused:" : "Playing:",
                            title.c_str());
         if (!HubGame_StatusLine().empty())
         {
@@ -3688,6 +3946,19 @@ void DrawStatusBar(State& st)
     else if (!HubGame_LastEnd().empty() && HubGame_LastEnd() != "stopped")
     {
         ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.30f, 1), "The game %s.", HubGame_LastEnd().c_str());
+        ImGui::SameLine();
+        ImGui::TextDisabled("  |");
+        ImGui::SameLine();
+    }
+    // the last game hung and was ended by force: said until the player has seen it, also while the next one plays
+    if (!HubGame_Forced().empty())
+    {
+        std::string title = HubGame_Forced().filename().string();
+        for (const GameListEntry& e : st.list)
+            if (!e.data.empty() && e.data == HubGame_Forced()) title = e.title;
+        ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.30f, 1), "%s didn't answer, so it was ended. What it hadn't saved is lost.", title.c_str());
+        ImGui::SameLine();
+        if (ImGui::SmallButton("OK##forced")) HubGame_ForcedSeen();
         ImGui::SameLine();
         ImGui::TextDisabled("  |");
         ImGui::SameLine();
@@ -3812,6 +4083,40 @@ void DrawStatusBar(State& st)
     SettingsUI_DrawVersion();   // (on the same line, at the right)
 }
 }   // namespace
+
+// The hub closes and waits for its game to save: one picture that says so, in place of the last one of the hub, which no longer takes
+// a click. Drawn once and then left there, so that nothing more waits for the desktop. False: not now, ask again
+bool DrawClosing()
+{
+    if (!s_backBufferRTV || !s_windowSwapChain) return true;
+#ifdef _WIN32
+    if (s_frameWait && !UiWait(s_frameWait, 20)) return false;   // (Present would wait for the desktop to take a picture)
+#endif
+    ImGui_ImplDX11_NewFrame();
+    UiBackend_NewFrame();
+    ImGui::NewFrame();
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->Pos);
+    ImGui::SetNextWindowSize(vp->Size);
+    ImGui::SetNextWindowViewport(vp->ID);
+    ImGui::Begin("closing", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+    const char* text = "The game saves and ends. This window closes by itself after that.";
+    const ImVec2 size = ImGui::CalcTextSize(text), room = ImGui::GetWindowSize();
+    ImGui::SetCursorPos(ImVec2(std::max(0.0f, (room.x - size.x) / 2), std::max(0.0f, (room.y - size.y) / 2)));
+    ImGui::TextUnformatted(text);
+    ImGui::End();
+    ImGui::Render();
+    const float clear[4] = { 0.035f, 0.04f, 0.05f, 1.0f };
+    s_deviceContext->OMSetRenderTargets(1, &s_backBufferRTV, nullptr);
+    s_deviceContext->ClearRenderTargetView(s_backBufferRTV, clear);
+    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+    if (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable) ImGui::UpdatePlatformWindows();   // (the hub's other windows close)
+    // (test aid, as in the loop: what the player sees)
+    if (const char* base = getenv("RECOMP_UI_HUBTEST_SHOT")) UI_SaveBoundTarget(s_graphicsDevice, s_deviceContext, (std::string(base) + "closing.bmp").c_str());
+    s_windowSwapChain->Present(0, 0);
+    LOG_INFO("launcher: closing; the window says that the game saves");
+    return true;
+}
 
 // Launcher_Run (main.cpp) shows the launcher until the player leaves it. True means: start the
 // game now, from the install dataDir names; false: the player quit.
@@ -4003,7 +4308,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     // ... with the key files first (step 1, skippable) when some console needs one that isn't in place
     // (KEYS-UI.md); the welcome window follows when it closes. (test aid: RECOMP_UI_KEYS=1 opens it
     // as on the first start, =2 as from Settings > Program > "Key files...")
-    if constexpr (kKeyConsoles)
+    if (KeyConsoles())
     {
         const char* keysTest = getenv("RECOMP_UI_KEYS");
         if (st.welcomeOpen && KeySetup_AnyMissing(KeyFileRows()))
@@ -4075,8 +4380,9 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             if (refused) ShowRefused(st);
             if (UiRom()) Check(st);   // (it may have noted code to build in: cpu/rom_build.h)
             // started by --play: closed with the game, unless it wrote a crash report (the
-            // hub stays open with it, for the player to send or not) or didn't start (its page says why)
-            if (s_quitWhenGameEnds && !st.reportsOpen && !refused) s_quit = true;
+            // hub stays open with it, for the player to send or not) or didn't start (its page says
+            // why) or was ended by force (the status bar says so), or Play waits already
+            if (HubGame_ClosesHub(s_quitWhenGameEnds, st.reportsOpen || refused || !HubGame_Forced().empty(), play)) s_quit = true;
             s_quitWhenGameEnds = false;
         }
         // --play: the game chosen by --data, once the hub has read it (Rescan, before the loop)
@@ -4232,10 +4538,21 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         if (scanned && !st.foundFolders.empty() && !st.foundReady)
         {
             std::vector<FoundImage> images;
-            for (const LibraryImage& i : st.images) images.push_back({ i.path, i.id });
+            for (const LibraryImage& i : st.images) images.push_back({ i.path, i.id, i.needsKey });
             std::vector<KnownGame> games;
             for (const GameListEntry& e : st.list) games.push_back({ e.id, e.title, e.console, e.image, !e.data.empty(), e.unplayable });
-            st.found = FoundGames_List(st.foundFolders, images, Library_Unknown(), Library_Crashed(), Library_Locked(), games);
+            const std::vector<fs::path> unknown = Library_Unknown();
+            std::vector<FoundUnsupported> unsupported;
+            for (const fs::path& p : unknown)
+                if (const RomUnsupported u = Rom_Unsupported(p); !u.console.empty()) unsupported.push_back({ p, u.console, u.why });
+            st.found = FoundGames_List(st.foundFolders, images, unknown, Library_Crashed(), Library_Locked(), games, unsupported);
+            for (FoundGame& f : st.found)
+                if (f.state == FoundGame::State::Unknown)
+                    if (f.why = Rom_Instead(f.file); !f.why.empty())
+                    {
+                        f.why[0] = (char)std::toupper((unsigned char)f.why[0]);
+                        if (f.why.back() != '.') f.why += '.';
+                    }
             st.foundReady = st.foundCursor = true;
         }
         // the game inside this window: its fullscreen requests (the game is part of this window's
@@ -4303,19 +4620,20 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         if (hub)
         {
             DrawGameFolders(st);
-            if constexpr (kKeyConsoles) DrawKeyFiles(st, play, isoPath);
+            if (KeyConsoles()) DrawKeyFiles(st, play, isoPath);
             DrawWelcome(st, isoPath);
 #ifndef __ANDROID__
             DrawUpdate(st);
 #endif
             DrawSaveManager(st);
             // (in a one-game program these are on its Play tab: DrawHome)
-            if constexpr (kKeyConsoles) DrawKeyPrompt(st, play, isoPath);
+            if (KeyConsoles()) DrawKeyPrompt(st, play, isoPath);
         }
         ImGui::End();
         if (hub)
         {
             DrawProperties(st, play, isoPath, screenshotTabName, frames);
+            DrawBiosPrompt(st, play);
             DrawReportsWindow(st);
             DrawCredits(st);
             DrawFoundGames(st);
@@ -4380,6 +4698,13 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             seen.push_back(presented);
             LOG_INFO("launcher: Present answered {:08x}", (uint32_t)presented);
         }
+        // Play while the last game still saves and ends: this one starts as soon as that is gone, if
+        // it is still the chosen one then. (Play while a game plays: nothing, as before)
+        // (a PlayStation disc without a BIOS file: the question first, then Play again. A scripted hub, RECOMP_UI_HUBTEST, never waits
+        // for an answer, unless RECOMP_UI_BIOSASK=1 tests the question itself)
+        if (static const bool ask = !getenv("RECOMP_UI_HUBTEST") || getenv("RECOMP_UI_BIOSASK"); play && ask && hub && !HubGame_Running() && AskForBios(st)) play = false;
+        if (!play) HubGame_DropPlay();
+        else play = HubGame_Play(st.data, st.status == DataStatus::Ok && st.unplayableReason.empty() && !st.verifying && !Building(st)) != HubPlay::Drop;
         // (an Xbox 360 game an older version installed: its program is stored decrypted first,
         // which needs the player's key once, install/xex_plain.h)
         if (play && !HubGame_Running())
@@ -4393,34 +4718,31 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             }
         }
         // Play: the chosen game in its own window (the hub stays)
-        if (play)
+        if (play && !HubGame_Running())
         {
             play = false;
-            if (!HubGame_Running())
-            {
-                RememberChosen(st.data);
-                std::string error;
-                // Display > Render to the main window (the chosen game's setting): the game draws
-                // inside this one through shared textures (ui/embed_view.h; Windows). Elsewhere, or
-                // when the shared block can't be made, it plays in a window of its own.
-                std::string embed;
+            RememberChosen(st.data);
+            std::string error;
+            // Display > Render to the main window (the chosen game's setting): the game draws
+            // inside this one through shared textures (ui/embed_view.h; Windows). Elsewhere, or
+            // when the shared block can't be made, it plays in a window of its own.
+            std::string embed;
 #ifdef _WIN32
-                // (its own, also while Configuration or Consoles has other settings in use)
-                const GameRelease* rel = Release_Find(Release_InstalledId(st.data));
-                const bool inMain = rel && rel->gameInfo ? GameFolder_SettingsOf(*rel->gameInfo).renderToMain : g_config.renderToMain;
-                if (hub && inMain)
-                {
-                    embed = EmbedView_Begin(s_graphicsDevice, s_deviceContext);
-                    if (embed.empty()) LOG_WARN("hub: cannot share the game's picture; it plays in its own window");
-                }
+            // (its own, also while Configuration or Consoles has other settings in use)
+            const GameRelease* rel = Release_Find(Release_InstalledId(st.data));
+            const bool inMain = rel && rel->gameInfo ? GameFolder_SettingsOf(*rel->gameInfo).renderToMain : g_config.renderToMain;
+            if (hub && inMain)
+            {
+                embed = EmbedView_Begin(s_graphicsDevice, s_deviceContext);
+                if (embed.empty()) LOG_WARN("hub: cannot share the game's picture; it plays in its own window");
+            }
 #endif
-                s_gameKeys = true;
-                st.refused.erase(st.data);
-                if (!HubGame_Start(st.data, error, embed))
-                {
-                    EmbedView_End();
-                    Platform_ErrorBox(AppInfo::kTitle, "The game failed to launch. Reason: " + error);
-                }
+            s_gameKeys = true;
+            st.refused.erase(st.data);
+            if (!HubGame_Start(st.data, error, embed))
+            {
+                EmbedView_End();
+                Platform_ErrorBox(AppInfo::kTitle, "The game failed to launch. Reason: " + error);
             }
         }
         // a setting that needs the game restarted, and the player said so
@@ -4432,6 +4754,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             LOG_INFO("hub test: {}", w);
             if (w == "play") play = true;
             else if (w == "stop") HubGame_Stop();
+            else if (w.rfind("bios:", 0) == 0) st.biosTest = w.substr(5);   // (with RECOMP_UI_BIOSASK: the answer to its question)
             else if (w == "reset") HubGame_Reset();
             else if (w == "quit") s_quit = true;
             else if (w == "shot") hubShotNow = true;
@@ -4483,6 +4806,16 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         }
     }
     HubGame_Stop();   // (closing the hub stops the game it plays, as Dolphin's does)
+    // (it saves first; the window goes on answering Windows meanwhile, or it would count as hung)
+    bool told = false;
+    for (const uint64_t from = Platform_TickMs(); HubGame_Running() && !HubGame_WontEnd();)
+    {
+        UiWindow_KeepResponding();
+        HubGame_Poll();
+        // (only when it takes a moment: a game that ends at once needs no words)
+        if (!told && HubGame_Running() && Platform_TickMs() - from > 400) told = DrawClosing();
+        Platform_SleepMs(20);
+    }
 
     st.verifyProgress.cancel = true;   // (a file check still running stops early)
     Library_Stop();

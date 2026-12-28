@@ -1,0 +1,10 @@
+The Virtual Boy in RecompArch (runtime/retro_vb) contains files made from Beetle VB
+(https://github.com/libretro/beetle-vb-libretro, commit 3d8052c), libretro's version of the Virtual Boy in Mednafen
+(https://mednafen.github.io/), by the Mednafen Team: GPL-2.0-or-later, used here under the GPL, version 3 or later
+(RecompArch's own licence, LICENSE).
+
+In them: Blip_Buffer 0.4.1, Copyright (C) 2003-2006 Shay Green, LGPL-2.1-or-later (text: blip_buf-LICENSE.txt beside
+this file), in runtime/retro_vb/blip.
+
+The files are changed; each says at its top what it was and what is different. Their source is part of RecompArch's:
+https://github.com/Flankrat/RecompArch, folder runtime/retro_vb, at the commit this program was built from.

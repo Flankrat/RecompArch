@@ -5,6 +5,7 @@
 
 #include <cstring>
 #include <iterator>
+#include <utility>
 
 namespace
 {
@@ -98,15 +99,16 @@ bool DcTa::Take(uint32_t where, DcScene& out) const
 
     int list = -1;
     DcBatch b;
-    float face[4] = {1, 1, 1, 1}, face_offset[4] = {};
+    float face[4] = {1, 1, 1, 1}, face_offset[4] = {}, face2[4] = {1, 1, 1, 1};
     DcVertex strip[2];
+    DcInside strip2[2];
     int in_strip = 0;
     bool open = false;                              // b is in out.lists already and grows
     auto triangle = [&](const DcVertex& p, const DcVertex& q, const DcVertex& r) {
         std::vector<DcBatch>& to = out.lists[list];
         if (!open)
         {
-            b.first = uint32_t(out.vertices.size());
+            b.first = uint32_t(out.vertices.size()), b.inside = uint32_t(out.inside.size());
             b.count = 0;
             to.push_back(b);
             open = true;
@@ -135,6 +137,9 @@ bool DcTa::Take(uint32_t where, DcScene& out) const
             in_strip = 0;
             b.control = w;
             b.isp = U32(p + 4), b.tsp = U32(p + 8), b.tcw = U32(p + 12);
+            b.tsp2 = b.tcw2 = 0;
+            if (kind == 4 && !IsVolume(list) && (w & TWO_VOLUMES)) b.tsp2 = U32(p + 16), b.tcw2 = U32(p + 20);
+            if (kind == 5) b.control &= ~TWO_VOLUMES;           // (a sprite has one set)
             if (kind == 5)
             {
                 Packed(U32(p + 16), face);
@@ -143,7 +148,7 @@ bool DcTa::Take(uint32_t where, DcScene& out) const
             else if (!IsVolume(list) && ColourForm(w) == 2)
             {
                 Floats(p + (pieces == 2 ? 32 : 16), face);
-                if (pieces == 2 && !(w & TWO_VOLUMES)) Floats(p + 48, face_offset);
+                if (pieces == 2) Floats(p + 48, w & TWO_VOLUMES ? face2 : face_offset);
             }
             at += (pieces - 1) * 32;
             continue;
@@ -153,9 +158,11 @@ bool DcTa::Take(uint32_t where, DcScene& out) const
         const int pieces = VertexPieces(c, list);
         if (at + pieces * 32 > s.size()) break;
         at += (pieces - 1) * 32;
-        if (IsVolume(list))
+        if (IsVolume(list))                         // one triangle
         {
-            out.skipped++;
+            DcVertex v[3];
+            for (int i = 0; i < 3; i++) v[i].x = F32(p + 4 + i * 12), v[i].y = F32(p + 8 + i * 12), v[i].z = F32(p + 12 + i * 12);
+            triangle(v[0], v[1], v[2]);
             continue;
         }
         if (Kind(c) == 5)                           // a sprite: four corners, the last one's depth and texture place
@@ -179,7 +186,8 @@ bool DcTa::Take(uint32_t where, DcScene& out) const
         }
         DcVertex v;
         v.x = F32(p + 4), v.y = F32(p + 8), v.z = F32(p + 12);
-        const bool two = c & TWO_VOLUMES;           // (the second set of colours is for shadow volumes)
+        const bool two = c & TWO_VOLUMES;           // a second set follows, for inside a shadow volume
+        DcInside v2;
         const int form = ColourForm(c);
         if (c & TEXTURE)
         {
@@ -194,6 +202,15 @@ bool DcTa::Take(uint32_t where, DcScene& out) const
         else if (form == 0) Packed(U32(p + (two ? 16 : 24)), v.base);
         else if (form == 1) Floats(p + 16, v.base);
         else Bright(face, F32(p + (two ? 16 : 24)), v.base);
+        if (two && (c & TEXTURE))
+        {
+            if (c & UV16) v2.u = Half(U32(p + 32) >> 16), v2.v = Half(U32(p + 32) & 0xFFFF);
+            else v2.u = F32(p + 32), v2.v = F32(p + 36);
+            if (form == 0) Packed(U32(p + 40), v2.base), Packed(U32(p + 44), v2.offset);
+            else if (form >= 2) Bright(face2, F32(p + 40), v2.base), Bright(face_offset, F32(p + 44), v2.offset);
+        }
+        else if (two && form == 0) Packed(U32(p + 20), v2.base);
+        else if (two && form >= 2) Bright(face2, F32(p + 20), v2.base);
 
         if (in_strip >= 2)
         {
@@ -202,9 +219,17 @@ bool DcTa::Take(uint32_t where, DcScene& out) const
                 for (DcVertex* x : {&p0, &p1}) std::memcpy(x->base, v.base, sizeof v.base), std::memcpy(x->offset, v.offset, sizeof v.offset);
             if (in_strip & 1) triangle(p1, p0, p2);
             else triangle(p0, p1, p2);
+            if (two)
+            {
+                DcInside q0 = strip2[0], q1 = strip2[1];
+                if (!(c & GOURAUD))
+                    for (DcInside* x : {&q0, &q1}) std::memcpy(x->base, v2.base, sizeof v2.base), std::memcpy(x->offset, v2.offset, sizeof v2.offset);
+                if (in_strip & 1) std::swap(q0, q1);
+                out.inside.insert(out.inside.end(), {q0, q1, v2});
+            }
         }
-        if (in_strip >= 2) strip[0] = strip[1];
-        strip[in_strip ? 1 : 0] = v;
+        if (in_strip >= 2) strip[0] = strip[1], strip2[0] = strip2[1];
+        strip[in_strip ? 1 : 0] = v, strip2[in_strip ? 1 : 0] = v2;
         in_strip = w & STRIP_END ? 0 : in_strip + 1;
     }
     return true;

@@ -4,8 +4,10 @@
 
 #include <cinttypes>
 #include <cstdio>
+#include <fstream>
 
 #include "core/recomparch/system_archives.h"
+#include "platform/utf8_path.h"
 
 namespace n3ds
 {
@@ -14,17 +16,13 @@ std::vector<uint8_t> ReadSystemArchive(const std::string& folder, uint64_t title
     char name[32];
     std::snprintf(name, sizeof(name), "/%016" PRIx64 ".romfs", titleId);
     std::vector<uint8_t> data;
-    FILE* f = std::fopen((folder + name).c_str(), "rb");
-    if (!f) return data;
+    std::ifstream file(PathFromUtf8(folder + name), std::ios::binary | std::ios::ate);
     // the size first: a file that isn't one of ours (too large, unreadable) gives nothing
-    long size = -1;
-    if (std::fseek(f, 0, SEEK_END) == 0) size = std::ftell(f);
-    if (size > 0 && size <= (64l << 20) && std::fseek(f, 0, SEEK_SET) == 0)
-    {
-        data.resize((size_t)size);
-        if (std::fread(data.data(), 1, data.size(), f) != data.size()) data.clear();
-    }
-    std::fclose(f);
+    const std::streamoff size = file ? (std::streamoff)file.tellg() : -1;
+    if (size <= 0 || size > (64ll << 20)) return data;
+    data.resize((size_t)size);
+    file.seekg(0);
+    if (!file.read((char*)data.data(), size)) data.clear();
     return data;
 }
 

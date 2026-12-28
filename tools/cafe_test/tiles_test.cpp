@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 #include <memory>
 #include <random>
 #include <string_view>
@@ -446,8 +447,98 @@ void TestAnswers()
     ExpectStored("A15 D3 mode 3", picture, 0, {M::Tiled1D, 64, 64, 8, 131072, 0, kAny, kAny, kAny});
     Expect(DescribeLevel(chip, picture, 0, level) == Answer::Fine, "A15 D3 mode 3");
     ExpectAt(At(chip, level, 0, 0, 1, 0, 1, true), 16384, "A15 D3 mode 3: slice 1");
-    picture.mode = M::Tiled3DThick;
-    Expect(DescribeLevel(chip, picture, 0, level) == Answer::NotSupported, "A15 mode 13 stays NotSupported");
+
+    // A18 (rule 39): a depth buffer asked for in mode 13 is stored exactly as the same depth buffer asked for in mode 12.
+    const auto deep = [](Shape shape, uint32_t format, uint32_t width, uint32_t height, uint32_t depth, uint32_t levels = 1, uint32_t samples = 1) {
+        Picture p = Shaped(shape, format, M::Tiled3DThick, width, height, depth, levels);
+        p.isDepthBuffer = true, p.samples = samples;
+        return p;
+    };
+    // Each case is asked in mode 13 and in mode 12; both must give the numbers, thin (slice step 1).
+    const auto both = [&](const char* what, Picture p, uint32_t number, const Stored& wanted) {
+        for (const M mode : {M::Tiled3DThick, M::Tiled3D})
+        {
+            p.mode = mode;
+            ExpectStored(what, p, number, wanted);
+            Expect(DescribeLevel(chip, p, number, level) == Answer::Fine && level.sliceStep == 1, "%s, level %u, asked in mode %d: slice step 1", what, number,
+                   static_cast<int>(mode));
+        }
+    };
+    both("A18 0x80E D3 2 x 2 x 1", deep(Shape::D3, 0x80E, 2, 2, 1), 0, {M::Tiled3D, 32, 16, 1, 2048, 0, 2048, 32, 16});
+    both("A18 0x811 D3 978 x 621 x 1", deep(Shape::D3, 0x811, 978, 621, 1), 0, {M::Tiled3D, 992, 624, 1, 2476032, 0, 2048, kAny, kAny});
+    both("A18 0x811 D3 1247 x 293 x 8", deep(Shape::D3, 0x811, 1247, 293, 8), 0, {M::Tiled3D, 1248, 304, 8, 12140544, 0, 2048, kAny, kAny});
+    picture = deep(Shape::D3, 0x80E, 64, 64, 8, 14);
+    both("A18 0x80E D3 64 x 64 x 8", picture, 0, {M::Tiled3D, 64, 64, 8, 131072, 0, 2048, 32, 16});
+    both("A18 0x80E D3 64 x 64 x 8", picture, 1, {M::Tiled3D, 32, 32, 4, 16384, kAny, 2048, kAny, kAny});
+    both("A18 0x80E D3 64 x 64 x 8", picture, 2, {M::Tiled1D, 16, 16, 2, 2048, kAny, 256, 8, 8});
+    both("A18 0x80E D3 64 x 64 x 8", picture, 3, {M::Tiled1D, 8, 8, 1, 256, kAny, kAny, kAny, kAny});
+    both("A18 0x80E D3 64 x 64 x 8", picture, 4, {M::Tiled1D, 8, 8, 1, 256, kAny, kAny, kAny, kAny});
+    for (uint32_t l = 0; l < picture.levels; ++l)      // LevelStart with isDepthBuffer: mode 13 as mode 12
+    {
+        Picture twelve = picture;
+        twelve.mode = M::Tiled3D;
+        uint64_t a = 1, b = 2;
+        Expect(LevelStart(chip, picture, l, a) == Answer::Fine && LevelStart(chip, twelve, l, b) == Answer::Fine && a == b, "A18 LevelStart of level %u as in mode 12", l);
+    }
+    picture = deep(Shape::D3, 0x005, 64, 64, 8, 14);
+    both("A18 0x005 D3 64 x 64 x 8", picture, 0, {M::Tiled3D, 64, 64, 8, 65536, 0, 2048, 64, 16});
+    both("A18 0x005 D3 64 x 64 x 8", picture, 1, {M::Tiled1D, 32, 32, 4, 8192, kAny, 256, 16, 8});
+    picture = deep(Shape::D3, 0x81C, 64, 64, 8, 14);
+    both("A18 0x81C D3 64 x 64 x 8", picture, 0, {M::Tiled3D, 64, 64, 8, 262144, 0, 4096, 32, 16});
+    both("A18 0x81C D3 64 x 64 x 8", picture, 1, {M::Tiled3D, 32, 32, 4, 32768, kAny, 4096, kAny, kAny});
+    both("A18 0x011 D3 64 x 64 x 8", deep(Shape::D3, 0x011, 64, 64, 8, 14), 0, {M::Tiled3D, 64, 64, 8, 131072, 0, 2048, kAny, kAny});
+    picture = deep(Shape::D2Array, 0x80E, 64, 64, 6, 14);
+    both("A18 0x80E D2Array of 6", picture, 0, {M::Tiled3D, 64, 64, 6, 98304, 0, kAny, kAny, kAny});
+    both("A18 0x80E D2Array of 6", picture, 1, {M::Tiled3D, 32, 32, 8, 32768, kAny, kAny, kAny, kAny});
+    both("A18 0x80E cube", deep(Shape::Cube, 0x80E, 64, 64, 6, 14), 0, {M::Tiled3D, 64, 64, 6, 98304, 0, kAny, kAny, kAny});
+    picture = deep(Shape::D2, 0x80E, 64, 64, 1, 14);
+    both("A18 0x80E D2", picture, 0, {M::Tiled3D, 64, 64, 1, 16384, 0, kAny, kAny, kAny});
+    both("A18 0x80E D2", picture, 1, {M::Tiled3D, 32, 32, 1, 4096, kAny, kAny, kAny, kAny});
+    picture = deep(Shape::D3, 0x80E, 810, 650, 8, 14);
+    both("A18 0x80E D3 810 x 650 x 8", picture, 0, {M::Tiled3D, 832, 656, 8, 17465344, 0, kAny, kAny, kAny});
+    both("A18 0x80E D3 810 x 650 x 8", picture, 3, {M::Tiled3D, 128, 128, 1, 65536, kAny, kAny, kAny, kAny});
+    both("A18 0x80E D3 810 x 650 x 8", picture, 6, {M::Tiled1D, 16, 16, 1, 1024, kAny, 256, kAny, kAny});
+    picture = deep(Shape::D3, 0x80E, 100, 60, 4);
+    picture.isShown = true;
+    both("A18 shown 0x80E D3 100 x 60 x 4", picture, 0, {M::Tiled3D, 128, 64, 4, 131072, 0, 2048, 32, 16});
+    both("A18 2 samples 0x80E D3 64 x 64 x 8", deep(Shape::D3, 0x80E, 64, 64, 8, 1, 2), 0, {M::Tiled3D, 64, 64, 8, 262144, 0, 4096, kAny, kAny});
+    both("A18 2 samples 0x80E D2Array of 6", deep(Shape::D2Array, 0x80E, 64, 64, 6, 1, 2), 0, {M::Tiled3D, 64, 64, 6, 196608, 0, 4096, kAny, kAny});
+
+    // A18 places: x, y, slice, channelTurn, bankTurn, byte. Asked in mode 13 and in mode 12, with isDepthBuffer.
+    struct Spot { uint32_t x, y, z, channelTurn, bankTurn; uint64_t byte; };
+    const auto spots = [&](const char* what, Picture p, uint32_t number, std::initializer_list<Spot> list) {
+        for (const M mode : {M::Tiled3DThick, M::Tiled3D})
+        {
+            p.mode = mode;
+            Expect(DescribeLevel(chip, p, number, level) == Answer::Fine, "%s: level", what);
+            for (const Spot& s : list)
+                Expect(At(chip, level, s.x, s.y, s.z, 0, 1, true, s.channelTurn, s.bankTurn) == s.byte, "%s, asked in mode %d: (%u,%u,%u) turns %u %u at %llu, got %llu", what,
+                       static_cast<int>(mode), s.x, s.y, s.z, s.channelTurn, s.bankTurn, static_cast<unsigned long long>(s.byte),
+                       static_cast<unsigned long long>(At(chip, level, s.x, s.y, s.z, 0, 1, true, s.channelTurn, s.bankTurn)));
+        }
+    };
+    picture = deep(Shape::D3, 0x80E, 64, 64, 8, 14);
+    spots("A18 places 0x80E", picture, 0,
+          {{1, 0, 0, 0, 0, 4}, {0, 1, 0, 0, 0, 8}, {4, 0, 0, 0, 0, 64}, {8, 0, 0, 0, 0, 768}, {0, 8, 0, 0, 0, 256}, {16, 0, 0, 0, 0, 1024}, {0, 16, 0, 0, 0, 5120},
+           {0, 0, 1, 0, 0, 16640}, {0, 0, 2, 0, 0, 33280}, {0, 0, 3, 0, 0, 49920}, {0, 0, 4, 0, 0, 66560}, {0, 0, 7, 0, 0, 116480}, {8, 0, 1, 0, 0, 16896},
+           {0, 8, 1, 0, 0, 16384}, {0, 0, 0, 1, 0, 256}, {0, 0, 1, 1, 0, 16896}, {0, 0, 0, 0, 1, 512}, {0, 0, 1, 0, 1, 17152}});
+    spots("A18 places 0x80E level 1", picture, 1, {{0, 0, 1, 0, 0, 4352}, {8, 0, 0, 0, 0, 768}});
+    spots("A18 places 0x005", deep(Shape::D3, 0x005, 64, 64, 8, 14), 0, {{1, 0, 0, 0, 0, 2}, {0, 1, 0, 0, 0, 4}, {4, 0, 0, 0, 0, 32}, {0, 0, 1, 0, 0, 8448}});
+    spots("A18 places 0x81C", deep(Shape::D3, 0x81C, 64, 64, 8, 14), 0, {{1, 0, 0, 0, 0, 8}, {0, 1, 0, 0, 0, 16}, {0, 0, 1, 0, 0, 33024}});
+    // A18: a level a caller fills in by itself in mode 13 with isDepthBuffer is refused; the mode 12 one the answer gives is not.
+    Expect(DescribeLevel(chip, deep(Shape::D3, 0x80E, 64, 64, 8), 0, level) == Answer::Fine && level.mode == M::Tiled3D, "A18 the answer's level");
+    ExpectAt(At(chip, level, 0, 0, 1, 0, 1, true), 16640, "A18 the answer's level, filled in again by the caller");
+    for (const uint32_t samples : {1u, 2u})
+    {
+        const Level made{M::Tiled3DThick, 32, 64, 64, 8, uint64_t{131072} * samples, 2048, 32, 16, 4};
+        std::vector<uint8_t> memory(made.bytes), rows(size_t{64} * 64 * 4);
+        ExpectAt(At(chip, made, 0, 0, 1, 0, samples, true), kNowhere, "A18 a mode 13 level filled in by the caller with isDepthBuffer");
+        Expect(!CopyOut(chip, made, true, samples, Place{}, 64, 64, memory.data(), memory.size(), rows.data(), 256) &&
+                   !CopyIn(chip, made, true, samples, Place{}, 64, 64, memory.data(), memory.size(), rows.data(), 256),
+               "A18 no copies with a mode 13 level filled in by the caller with isDepthBuffer");
+        if (samples == 1)       // the same level as a texture is a good one: it is isDepthBuffer that is refused
+            Expect(At(chip, made, 0, 0, 1, 0, 1, false) != kNowhere, "A18 the same mode 13 level as a texture");
+    }
 
     // A16: samples of a depth buffer with stencil lie side by side.
     picture = Flat(0x811, M::Tiled2D, 64, 64);
@@ -576,6 +667,37 @@ void TestScreens(Random& random)
     }
 }
 
+bool IsThickMode(Mode mode) { return mode == Mode::Tiled1DThick || mode == Mode::Tiled2DThick || mode == Mode::Tiled3DThick; }
+
+bool SameLevel(const Level& a, const Level& b)
+{
+    return a.mode == b.mode && a.elementBits == b.elementBits && a.width == b.width && a.height == b.height && a.slices == b.slices && a.bytes == b.bytes &&
+           a.startAlign == b.startAlign && a.widthStep == b.widthStep && a.heightStep == b.heightStep && a.sliceStep == b.sliceStep;
+}
+
+// Rule 39: a depth buffer asked for in mode 13 answers exactly as asked for in mode 12: the level, its start (with isDepthBuffer),
+// and the places of some elements in it, turns and samples included.
+void ExpectAsMode12(const Chip& chip, const Picture& picture, uint32_t number, const Level& level, uint64_t start, Random& random)
+{
+    Picture twelve = picture;
+    twelve.mode = Mode::Tiled3D;
+    Level other{};
+    uint64_t otherStart = kNowhere;
+    const bool fine = DescribeLevel(chip, twelve, number, other) == Answer::Fine && LevelStart(chip, twelve, number, otherStart) == Answer::Fine;
+    Expect(fine && SameLevel(level, other) && start == otherStart, "mode 13 depth buffer, level %u: mode %d %u x %u x %u, mode 12 gives mode %d %u x %u x %u", number,
+           static_cast<int>(level.mode), level.width, level.height, level.slices, static_cast<int>(other.mode), other.width, other.height, other.slices);
+    Expect(level.mode != Mode::Tiled3DThick && level.sliceStep == 1, "mode 13 depth buffer, level %u: thin", number);
+    if (!fine)
+        return;
+    for (int i = 0; i < 8; ++i)
+    {
+        const Place place{random() % level.width, random() % level.height, random() % level.slices, random() % picture.samples, random() % chip.channels,
+                          random() % chip.banks};
+        const uint64_t a = ElementOffset(chip, level, true, picture.samples, place), b = ElementOffset(chip, other, true, picture.samples, place);
+        Expect(a == b && a != kNowhere, "mode 13 depth buffer, level %u: place (%u,%u,%u) differs from mode 12", number, place.x, place.y, place.slice);
+    }
+}
+
 // Stages 2 to 4: random pictures of every kind, all their levels.
 void TestPictures(Random& random, int count)
 {
@@ -600,11 +722,18 @@ void TestPictures(Random& random, int count)
         else if (picture.shape == Shape::D3 || picture.shape == Shape::D1Array || picture.shape == Shape::D2Array || picture.shape == Shape::D2SamplesArray)
             picture.depth = 1 + random() % 9;
         picture.samples = picture.shape >= Shape::D2Samples ? 1u << random() % 4 : 1;
+        const Mode sampledModes[] = {Mode::Tiled2D, Mode::Tiled2D, Mode::Tiled3D, Mode::Tiled3DThick};
         if (picture.samples > 1)
-            picture.mode = random() % 4 == 0 ? Mode::Tiled3D : Mode::Tiled2D;
+            picture.mode = pick(sampledModes);
         picture.levels = picture.samples > 1 ? 1 : 1 + random() % 10;
-        // Depth buffers in modes 3 and 7 are stored thin (rule 38); mode 13 stays NotSupported.
-        picture.isDepthBuffer = (picture.format == 0x80E || picture.format == 0x811 || picture.format == 0x81C) && picture.mode != Mode::Tiled3DThick && random() % 2 == 0;
+        // Depth buffers in modes 3 and 7 are stored thin (rule 38), in mode 13 as in mode 12 (rule 39).
+        picture.isDepthBuffer = (picture.format == 0x80E || picture.format == 0x811 || picture.format == 0x81C) && random() % 2 == 0;
+        if (picture.samples > 1 && picture.mode == Mode::Tiled3DThick && !picture.isDepthBuffer)
+            picture.mode = Mode::Tiled3D;          // several samples in thick tiles: only a depth buffer in mode 13 has them
+        // Rule 39a: a depth buffer in mode 12 or 13 may be a D3 picture with several samples.
+        const bool turning = picture.mode == Mode::Tiled3D || picture.mode == Mode::Tiled3DThick;
+        if (picture.isDepthBuffer && turning && picture.shape == Shape::D3 && most == 70 && random() % 3 == 0)
+            picture.samples = 2u << random() % 3, picture.levels = 1;
         picture.isShown = random() % 8 == 0;
 
         uint64_t end = 0;
@@ -626,7 +755,9 @@ void TestPictures(Random& random, int count)
             Expect(level.elementBits == ElementBits(picture.format), "bits");
             const bool thick = picture.mode == Mode::Tiled2DThick || picture.mode == Mode::Tiled3DThick;
             const bool large = thick && level.elementBits / 8 * 256 > chip.rowBytes;
-            const bool thickDepth = picture.isDepthBuffer && (picture.mode == Mode::Tiled1DThick || picture.mode == Mode::Tiled2DThick);
+            const bool thickDepth = picture.isDepthBuffer && IsThickMode(picture.mode);
+            if (picture.isDepthBuffer && picture.mode == Mode::Tiled3DThick)
+                ExpectAsMode12(chip, picture, l, level, start, random);
             Expect(l > 0 || (level.mode == picture.mode) == !(large || thickDepth), "level 0 keeps its mode, unless a thick tile is too large or it is a depth buffer");
             Expect(!(large || thickDepth) || level.sliceStep == 1, "no thick level when a thick tile is too large or in a depth buffer");
             TestLevel(chip, level, picture.isDepthBuffer, picture.samples, random, level.bytes <= 1u << 20);
@@ -679,7 +810,28 @@ void TestRefusals()
     open([](Picture& p) { p.isDepthBuffer = true; }, "a colour as a depth buffer");
     for (const uint32_t format : {0x80Eu, 0x81Cu})
     {
-        open([format](Picture& p) { p.format = format, p.mode = Mode::Tiled3DThick, p.isDepthBuffer = true; }, "a depth buffer in mode 13");
+        // Rule 39: a depth buffer in mode 13 is no longer refused; it answers as in mode 12, also with several samples (levels 1).
+        for (const uint32_t samples : {1u, 2u, 4u, 8u})
+            for (const Shape shape : {Shape::D2, Shape::D3})
+            {
+                Picture asked = good;
+                asked.format = format, asked.mode = Mode::Tiled3DThick, asked.isDepthBuffer = true, asked.samples = samples, asked.shape = shape;
+                Picture twelve = asked;
+                twelve.mode = Mode::Tiled3D;
+                Level mine{}, theirs{};
+                Expect(DescribeLevel(chip, asked, 0, mine) == Answer::Fine && DescribeLevel(chip, twelve, 0, theirs) == Answer::Fine && SameLevel(mine, theirs) &&
+                           mine.mode == Mode::Tiled3D,
+                       "a depth buffer in mode 13, %u samples, shape %d: as in mode 12", samples, static_cast<int>(shape));
+            }
+        bad([format](Picture& p) { p.format = format, p.mode = Mode::Tiled3DThick, p.isDepthBuffer = true, p.samples = 2, p.levels = 14; },
+            "samples of a mode 13 depth buffer with 14 levels");
+        bad([format](Picture& p) { p.format = format, p.mode = Mode::Tiled3DThick, p.isDepthBuffer = true, p.samples = 2, p.shape = Shape::Cube, p.depth = 6; },
+            "samples of a mode 13 depth buffer in a cube");
+        // Rule 39a is for depth buffers in modes 12 and 13 only: D3 with several samples stays BadPicture elsewhere.
+        for (const Mode mode : {Mode::Tiled2D, Mode::Tiled1DThick, Mode::Tiled2DThick})
+            bad([format, mode](Picture& p) { p.format = format, p.mode = mode, p.isDepthBuffer = true, p.samples = 2, p.shape = Shape::D3, p.depth = 4; },
+                "D3 samples of a depth buffer in mode 4, 3 or 7");
+        bad([](Picture& p) { p.mode = Mode::Tiled3D, p.samples = 2, p.shape = Shape::D3, p.depth = 4; }, "D3 samples of a texture in mode 12");
         // Rule 38: modes 3 and 7 are answered, as modes 2 and 4; a level made up in a thick mode for a depth buffer is still refused.
         for (const Mode mode : {Mode::Tiled1DThick, Mode::Tiled2DThick})
             Expect(answer([mode, format](Picture& p) { p.format = format, p.mode = mode, p.isDepthBuffer = true; }, chip) == Answer::Fine, "a depth buffer in mode 3 or 7");

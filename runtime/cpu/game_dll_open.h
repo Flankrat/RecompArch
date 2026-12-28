@@ -72,26 +72,31 @@ inline void* GameDll_OpenFile(const std::filesystem::path& path, std::string& wh
     }
     else
     {
-        // a name no file has yet (another hub, or one before this, may have left some) and this
-        // program hasn't loaded before either: the loader would give that library again
+        // a name this program hasn't loaded before (the loader would give that library again) and no
+        // file has: another copy of the program, or one before this, may have left or just made some
         static int s_names = 0;
-        fs::path own;
-        for (;;)
+        for (int vanished = 0; !now.lib && vanished < 3;)
         {
-            own = path;
+            fs::path own = path;
             own += std::format(".old-loaded{}", ++s_names);
-            if (fs::exists(own, ec)) continue;
             fs::create_hard_link(path, own, ec);
-            if (ec) fs::copy_file(path, own, ec);
-            break;
+            if (ec && ec != std::errc::file_exists) fs::copy_file(path, own, ec);
+            if (ec == std::errc::file_exists) continue;   // (somebody else's: left alone, the next name)
+            std::error_code ignored;
+            if (ec)
+            {
+                fs::remove(own, ignored);   // (what a copy that failed had written: a full drive)
+                why = std::format("its new build can't be opened next to the old one: {}; start the program again", ec.message());
+                return nullptr;
+            }
+            now.lib = load(own);
+            // (another copy of the program, opening this library for the first time, may have taken
+            // the name for a leftover and removed it before it was loaded: once more)
+            const bool there = fs::exists(own, ignored);
+            fs::remove(own, ignored);   // (the loaded library doesn't need the name)
+            if (!now.lib && there) break;
+            vanished++;
         }
-        if (ec)
-        {
-            why = std::format("its new build can't be opened next to the old one: {}; start the program again", ec.message());
-            return nullptr;
-        }
-        now.lib = load(own);
-        fs::remove(own, ec);   // (the loaded library doesn't need the name)
     }
     if (now.lib) s_opened[path] = now;
     return now.lib;

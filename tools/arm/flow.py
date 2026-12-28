@@ -1522,8 +1522,9 @@ def _find_doors(program):
     for f in program.functions.values():
         values |= f.made | {v | 1 for v in f.made}
         values.update(program.image.read(a, 4) or 0 for a in f.literals)
-    for f in program.functions.values():
-        f.doors = {v & ~1 for v in values if v & 1 == f.thumb and v & ~1 in f.code and v & ~1 != f.entry} | f.pads & f.code.keys()
+    places = {thumb: {v & ~1 for v in values if v & 1 == thumb} for thumb in (False, True)}
+    for f in program.functions.values():    # (a function's few instructions among the values: a big game has a hundred thousand of those)
+        f.doors = {a for a in f.code if a in places[f.thumb] and a != f.entry} | f.pads & f.code.keys()
 
 
 def _covered(program):

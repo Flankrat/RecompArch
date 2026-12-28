@@ -37,8 +37,11 @@
 #include "platform/window.h"
 #include "platform/embed.h"
 #include "report_send.h"
+#include "save_guard.h"
 #include "install/title_db.h"
+#include "install/player_bios.h"
 #include "install/player_key.h"
+#include "ps1/ps1_family.h"
 #include "install/xex_plain.h"
 #include <algorithm>
 #include <clocale>
@@ -189,6 +192,7 @@ struct LibraryLaunch
         FATAL("{}", error);
     }
     // (its start returned: the game ran to its end; Platform_RunGame's thread ends the program)
+    SaveGuard_Ended();
     CrashReport_SessionEnd();
 }
 
@@ -307,6 +311,9 @@ int main(int argc, char** argv)
     // the player's key files (keys/): the same folder as before, except where the program's own is
     // read-only (an AppImage), where a key couldn't be kept
     PlayerKey_SetFolder(Platform_UserDir());
+#endif
+#ifndef __ANDROID__
+    Ps1Family_SetBiosSource(PlayerBios_Load);   // (the player's own PlayStation BIOS, if there is one; it lies with the keys)
 #endif
 
     // --send-report <folder> [note]: send a crash report and quit
@@ -478,6 +485,7 @@ int main(int argc, char** argv)
 
     const std::string gameId = Release_InstalledId(dataDir);
     const GameRelease* release = Release_Find(gameId);
+    if (release) CrashReport_SetGameName(*release);
     // the game's own settings, before any of them is used below
     if (release && release->gameInfo) GameFolder_UseSettings(*release->gameInfo);
     const int scale = internalScaleArg ? internalScaleArg : g_config.internalScale;
@@ -595,7 +603,8 @@ int main(int argc, char** argv)
     game.install_dir = installDir.c_str();
     // (a console from a library beside the program gets the game's file by name; the small consoles in the program take it from
     // the install themselves)
-    const std::string romFile = rom && *rom->library ? utf8Path(fs::path(dataDir) / kRetroGameFile) : isoPath;
+    const fs::path romMain = rom ? Rom_MainFile(dataDir) : fs::path();
+    const std::string romFile = rom && (*rom->library || romMain != fs::path(dataDir) / kRetroGameFile) ? utf8Path(romMain) : isoPath;
     game.disc_image = romFile.c_str();
     if (!devFamily.empty()) game.console = libraryFamily->id;
     const std::string libraryPath = !devFamily.empty() ? devFamilyCode
@@ -650,6 +659,7 @@ int main(int argc, char** argv)
         FATAL("{}", error);
     }
     // (a family whose start returns has run its game to the end)
+    SaveGuard_Ended();
     CrashReport_SessionEnd();
     Platform_ExitProcess(0);
 }
