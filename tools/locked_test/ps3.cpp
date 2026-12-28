@@ -132,7 +132,8 @@ void locked_test::Ps3()
         Write(game / "USRDIR" / "act.dat", Bytes(100, 1));   // (a game's own file that only has the name)
         const Installed act = Install(boot);
         CHECK(Good(act, elf.file) && fs::exists(act.to / "folder" / "PS3_GAME" / "USRDIR" / "act.dat") && Install_GameId(boot) != before);
-        CHECK(Good(Install(Write(root / "Readable" / "USRDIR" / "EBOOT.BIN", elf.file)), elf.file));
+        const fs::path readable = Write(root / "Readable" / "USRDIR" / "EBOOT.BIN", elf.file);
+        CHECK(Good(Install(readable), elf.file) && NamesKey(readable).empty());   // (the hub asks for a key file by this)
         CHECK(Good(Install(Write(root / "single" / "game.self", MakeSelf(elf, SelfSpec{}, 0x8000))), elf.file));
 #ifndef _WIN32   // (files without contents take no room here; more than any disc has, by the sizes alone)
         std::error_code ec;
