@@ -6,15 +6,10 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
-import android.text.Editable
-import android.text.TextWatcher
 import android.view.Gravity
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.widget.ArrayAdapter
-import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.ListView
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
@@ -146,52 +141,20 @@ class FiguresActivity : AppCompatActivity() {
         build()
     }
 
-    /** Load: a new figure, one of the files made before, or a file from elsewhere on the phone. */
+    /** Load: a file from elsewhere on the phone, or one of those in the app's folder. */
     private fun loadMenu(slot: Int) {
         val files = NativeLibrary.figureFiles(skylander)
-        val labels = listOf(getString(R.string.figure_new), getString(R.string.figure_other)) + files.map { File(it).name }
+        val labels = listOf(getString(R.string.figure_other)) + files.map { File(it).name }
         MaterialAlertDialogBuilder(this)
             .setTitle(slotName(slot))
             .setItems(labels.toTypedArray()) { _, which ->
-                when (which) {
-                    0 -> newFigure(slot)
-                    1 -> { pickingSlot = slot; pickFile.launch(arrayOf("*/*")) }
-                    else -> load(slot, files[which - 2])
-                }
+                if (which == 0) {
+                    pickingSlot = slot
+                    pickFile.launch(arrayOf("*/*"))
+                } else load(slot, files[which - 1])
             }
             .setNegativeButton(R.string.cancel, null)
             .show()
-    }
-
-    /** A new, empty figure of any kind Dolphin knows (searchable list), made and put on. */
-    private fun newFigure(slot: Int) {
-        val names = NativeLibrary.figureNames(skylander)
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), 0) }
-        val search = EditText(this).apply { hint = getString(R.string.figure_search); isSingleLine = true }
-        val adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, names.toMutableList())
-        val view = ListView(this).apply { this.adapter = adapter }
-        box.addView(search)
-        box.addView(view, LinearLayout.LayoutParams(MATCH_PARENT, dp(360)))
-        search.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            override fun afterTextChanged(s: Editable?) {
-                adapter.clear()
-                adapter.addAll(names.filter { it.contains(s.toString(), ignoreCase = true) })
-            }
-        })
-        val dialog = MaterialAlertDialogBuilder(this).setTitle(R.string.figure_new).setView(box)
-            .setNegativeButton(R.string.cancel, null).create()
-        view.setOnItemClickListener { _, _, position, _ ->
-            dialog.dismiss()
-            val name = adapter.getItem(position) ?: return@setOnItemClickListener
-            val made = NativeLibrary.figureCreate(skylander, names.indexOf(name))
-            if (made.startsWith("!")) {
-                MaterialAlertDialogBuilder(this).setTitle(R.string.figure_new).setMessage(made.substring(1))
-                    .setPositiveButton(android.R.string.ok, null).show()
-            } else load(slot, made)
-        }
-        dialog.show()
     }
 
     /** Copies a picked file into the figure folder (keeping its name); its path there, or null. */

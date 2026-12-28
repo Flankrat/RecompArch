@@ -15,6 +15,15 @@
 
 struct NdsCodeModule;     // nds_code.h: a game's code, compiled ahead of time
 
+// A game file in memory, with room up to the next power of two (zeros), as melonDS wants a cartridge: it takes such
+// memory as it is and would copy any other
+struct NdsFileData
+{
+    std::unique_ptr<uint8_t[]> bytes;
+    size_t size = 0, room = 0;
+    static NdsFileData Make(size_t size);   // (all zeros)
+};
+
 class NdsConsole
 {
 public:
@@ -43,6 +52,11 @@ public:
     // save: what Save() gave last time, or nothing; saveNotes: what SaveNotes() gave with it, or nothing;
     // saveSize: the size of the game's save memory if the player has chosen it, or 0; code: this game's,
     // compiled ahead of time (tools/nds_recomp.py). What isn't in it is interpreted, and the result is the same either way
+    // The first form takes the file over: 512 MB of it needn't be in memory twice.
+    static std::unique_ptr<NdsConsole> Open(NdsFileData&& rom, const std::vector<uint8_t>& save,
+                                            const Clock& clock, std::string& error,
+                                            const std::vector<uint8_t>& saveNotes = {}, size_t saveSize = 0,
+                                            const NdsCodeModule* code = nullptr);
     static std::unique_ptr<NdsConsole> Open(const std::vector<uint8_t>& rom, const std::vector<uint8_t>& save,
                                             const Clock& clock, std::string& error,
                                             const std::vector<uint8_t>& saveNotes = {}, size_t saveSize = 0,

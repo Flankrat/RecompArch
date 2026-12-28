@@ -8,6 +8,7 @@
 #include "../window.h"
 #include "../../game.h"
 #include "../../config.h"
+#include "../../family/family_host.h"
 #include "../../log.h"
 #include "app_info.h"
 
@@ -16,8 +17,6 @@
 #include <vector>
 #include <cstring>
 
-[[noreturn]] void Platform_Terminate(int code);   // platform.h
-void Gamepad_StopRumble();                         // input/gamepad.h
 extern std::atomic<bool> g_pauseRequested;         // cpu/cpu.cpp: the game waits while it is set
 extern uint32_t g_captureFrame;                    // the frame to capture (Ctrl+F9, --capture)
 extern uint32_t g_framesPresented;                 // frames shown so far
@@ -354,9 +353,12 @@ bool Window_CursorInClient(int cursorX, int cursorY, float& normalizedX, float& 
     return true;
 }
 
+bool SecondWindow_HandleEvent(const SDL_Event& e);   // second_window.cpp
+
 // One event, on the main thread.
 static void HandleEvent(const SDL_Event& e)
 {
+    if (SecondWindow_HandleEvent(e)) return;
     // Window events of other windows (the GL probe's hidden one) are not ours.
     if (e.type >= SDL_EVENT_WINDOW_FIRST && e.type <= SDL_EVENT_WINDOW_LAST &&
         (!s_playWindow || e.window.windowID != SDL_GetWindowID(s_playWindow)))
@@ -366,10 +368,9 @@ static void HandleEvent(const SDL_Event& e)
     {
     case SDL_EVENT_QUIT:
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
-        // The saves are on disk already: just end.
         LOG_INFO("the game window was closed");
-        Gamepad_StopRumble();
-        Platform_Terminate(0);
+        FamilyHost_EndGame();   // (what the game saved last is written first; the events go on meanwhile)
+        break;
     case SDL_EVENT_WINDOW_RESIZED:
     case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
         RefreshWindowMeasurements();

@@ -20,12 +20,17 @@ endif()
 find_package(Threads REQUIRED)
 
 add_library(recomparch_dreamcast SHARED ${DREAMCAST_ROOT}/runtime/dreamcast/dc_family.cpp)
-target_link_libraries(recomparch_dreamcast PRIVATE dreamcast_machine Threads::Threads ${CMAKE_DL_LIBS})
+target_link_libraries(recomparch_dreamcast PRIVATE dreamcast_machine recomp_disc Threads::Threads ${CMAKE_DL_LIBS})
 if(MSVC_FRONTEND)
     target_compile_options(recomparch_dreamcast PRIVATE /EHsc /utf-8 /std:c++20)
 else()
     target_compile_options(recomparch_dreamcast PRIVATE -std=c++20 -fvisibility=hidden)
-    target_link_options(recomparch_dreamcast PRIVATE -static-libstdc++ -static-libgcc)
+    file(WRITE ${CMAKE_BINARY_DIR}/dreamcast_exports.map "{ global: ra_family_get; local: *; };\n")     # (the C++ library's templates too)
+    target_link_options(recomparch_dreamcast PRIVATE -static-libstdc++ -static-libgcc -Wl,--exclude-libs,ALL -Wl,--version-script,${CMAKE_BINARY_DIR}/dreamcast_exports.map)
 endif()
+# the licence of what the sound chip has from MAME, beside the program's others (out/licenses, which the packages ship)
+add_custom_command(TARGET recomparch_dreamcast POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${RECOMP_OUT_DIR}/licenses
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${DREAMCAST_ROOT}/runtime/dreamcast/mame_aica_LICENSE.txt ${RECOMP_OUT_DIR}/licenses/MAME-aica-LICENSE.txt)
 set_target_properties(recomparch_dreamcast PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR} RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR} LIBRARY_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR})

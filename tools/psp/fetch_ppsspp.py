@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Fetches the parts of PPSSPP the PSP family is built on (families/psp, -DRECOMP_BUILD_PSP=ON).
+"""Fetches the parts of PPSSPP the PSP family is built on (families/psp; cmake/psp.cmake runs this).
 
   python tools/psp/fetch_ppsspp.py [--cache DIR]       fetches (network the first time) and prints the folder
   python tools/psp/fetch_ppsspp.py --print-dir         only the folder

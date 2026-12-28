@@ -17,7 +17,11 @@
 // and compared with the saves, and only then gets its date as its name. A copy cut short (a crash, a
 // full disk) is never taken for a backup, never pushes an older one out, and is cleared away later.
 // The saves themselves are only ever read here.
+#include <cstdint>
 #include <filesystem>
+#include <map>
+#include <set>
+#include <string>
 #include <vector>
 
 // Called right before a change to the saves in dir (an absolute path under the NAND root,
@@ -49,6 +53,11 @@ std::vector<SavePart> SaveBackup_XboxParts(const std::filesystem::path& saves, c
 // there (x360_family.cpp MoveOldSaves). Downloaded packages and title updates in it are left out
 // (they can be large, and are no saves).
 std::vector<SavePart> SaveBackup_X360Parts(const std::filesystem::path& saves, const std::filesystem::path& old);
+
+// Every file (its place in a copy, and the file) and folder of these parts, and their size together. False: something
+// in them can't be read (error says what)
+bool SaveBackup_Read(const std::vector<SavePart>& parts, std::map<std::filesystem::path, std::filesystem::path>& files,
+                     std::set<std::filesystem::path>& folders, uintmax_t& bytes, std::string& error);
 
 // Before the game runs: backs these parts up to base/<date_time>/ if they hold files and differ from the
 // newest backup there. False: a backup was needed and couldn't be made (logged; the game plays anyway).

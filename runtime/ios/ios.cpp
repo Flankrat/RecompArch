@@ -39,15 +39,18 @@
 #include "../hw/hw.h"
 #include "../input/gamepad.h"
 #include "../kernel/memory.h"
+#include "../kernel/pause_gate.h"
 #include "../kernel/scheduler.h"
 #include "../kernel/threads.h"
 #include "../log.h"
 #include "../platform/platform.h"
 
 #include <array>
+#include <chrono>
 #include <cstdlib>
 #include <deque>
 #include <format>
+#include <thread>
 
 // hw/hollywood.cpp
 bool IPC_IsReady();
@@ -354,6 +357,8 @@ std::shared_ptr<IOSDevice> MakeStubDevice(const std::string& name)
     return std::make_shared<HleDeviceFile>(std::make_shared<DeviceStub>(EmulationKernel::Get(), name), name);
 }
 
+static std::shared_ptr<IOS::HLE::FS::NandHostFileSystem> s_nand;
+
 void IOS_Init(const std::string& storageFolder)
 {
     s_internalStorageDir = storageFolder;
@@ -368,7 +373,36 @@ void IOS_Init(const std::string& storageFolder)
     // /dev/di; main.cpp opened the disc before this
     if (!g_isGameCube) IOS::HLE::BootDIWithPartition(Disc_PartitionOffset());
     // (the NAND is only read or changed from the first request on; nothing on disk changes here)
-    IOS::HLE::EmulationKernel::Get().SetFS(std::make_shared<IOS::HLE::FS::NandHostFileSystem>(storageFolder));
+    const bool first = !s_nand;
+    s_nand = std::make_shared<IOS::HLE::FS::NandHostFileSystem>(storageFolder,
+                                                                [] { return (uint64_t)(Timebase_Now() / (TB_FREQ / 1000)); });
+    IOS::HLE::EmulationKernel::Get().SetFS(s_nand);
+    if (first) Sched_AddPollHook([] { s_nand->Settle(); });   // (the game's changes reach the disk when they are complete)
+}
+
+// As hw/exi.cpp EXI_FinishCardSaves for the GameCube's cards: the game's thread writes, this one
+// waits, and a paused or slowed-down game runs on for that moment. Only while the game is in the
+// middle of something: usually there is nothing to wait for, and a paused game stays paused.
+bool IOS_FinishNandSaves(uint32_t limitMs)
+{
+    if (!s_nand) return true;
+    s_nand->BeginEnding();
+    if (!s_nand->Unfinished()) return true;
+    LOG_INFO("NAND: the game is saving; finishing that before the program ends");
+    if (Timebase_Speed() < 100) Timebase_SetSpeed(100);
+    g_pauseLifted = true;
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(limitMs);
+    while (s_nand->Unfinished())
+    {
+        if (std::chrono::steady_clock::now() >= until)
+        {
+            LOG_WARN("NAND: the game was still saving after {} ms; what it hadn't finished is not in its files, which stay as they were",
+                     limitMs);
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return true;
 }
 
 const std::string& IOS_NandRoot() { return s_internalStorageDir; }
@@ -495,11 +529,13 @@ void IOS::HLE::IOS_LeaveGame(const std::string& what)
 {
     LOG_INFO("IOS: the game asked to exit ({}); LR {:08x}, calls {}", what, GuestLR(), IOS_GuestCallChain());
     Gamepad_StopRumble();
+    if (s_nand) s_nand->WriteAll();   // (on the game's thread: nothing more comes)
     Platform_ExitProcess(0);
 }
 
 void IOS::HLE::IOS_HotReset()
 {
     LOG_INFO("IOS: the game asked for a reset; starting it again");
+    if (s_nand) s_nand->WriteAll();
     Platform_Restart(false, false);
 }

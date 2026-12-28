@@ -50,7 +50,7 @@ inline bool UiGcWii() { return UiWii() || UiGameCube(); }
 // a small console's game (install/rom_games.h), or such a console's page: its console, else null
 inline const RomConsole* UiRom()
 {
-    if (!AppInfo::kHasGameBoy && !AppInfo::kHasNes && !AppInfo::kHasGenesis && !AppInfo::kHasNds && !LibraryConsole_At(0)) return nullptr;
+    if (!AppInfo::kHasGameBoy && !AppInfo::kHasGba && !AppInfo::kHasNes && !AppInfo::kHasSnes && !AppInfo::kHasGenesis && !AppInfo::kHasVirtualBoy && !AppInfo::kHasNds && !LibraryConsole_At(0)) return nullptr;
     const char* console = g_uiConsole ? g_uiConsole : UiGame() ? nullptr : g_uiGameConsole;
     if (!console || !*console) return RomConsole_Of(UiGame());
     for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)

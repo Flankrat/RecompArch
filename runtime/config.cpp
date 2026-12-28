@@ -759,8 +759,11 @@ std::string TextOf(const Config& c, const std::string& base, bool allFamilies)
         const bool consoleBuilt = (std::strcmp(table.console, "x360") == 0 && AppInfo::kHasXbox360) ||
                                   (std::strcmp(table.console, "xbox") == 0 && AppInfo::kHasXbox) ||
                                   (std::strcmp(table.console, "gb") == 0 && AppInfo::kHasGameBoy) ||
+                                  (std::strcmp(table.console, "gba") == 0 && AppInfo::kHasGba) ||
                                   (std::strcmp(table.console, "nes") == 0 && AppInfo::kHasNes) ||
+                                  (std::strcmp(table.console, "snes") == 0 && AppInfo::kHasSnes) ||
                                   (std::strcmp(table.console, "md") == 0 && AppInfo::kHasGenesis) ||
+                                  (std::strcmp(table.console, "vb") == 0 && AppInfo::kHasVirtualBoy) ||
                                   (std::strcmp(table.console, "ps1") == 0 && AppInfo::kHasPlayStation) ||
                                   (std::strcmp(table.console, "nds") == 0 && AppInfo::kHasNds) ||
                                   LibraryConsole_Find(table.console);
@@ -948,7 +951,16 @@ static bool MoveXboxRendererToDefault(Config& c)
     return true;
 }
 
-// What a file from before settings version 5 needs (versions 4 and 5 below). (c.settingsVersion: the file's own line, 0 without one.)
+// settings version 6: a [wiiu] cores row holding turns ("One after the other"), the old default, moves to auto; true when it moved
+static bool MoveWiiUCoresToDefault(Config& c)
+{
+    const auto it = c.familySettings.find("wiiu.cores");
+    if (it == c.familySettings.end() || it->second != "turns") return false;
+    it->second = "auto";
+    return true;
+}
+
+// What a file from before settings version 6 needs (versions 4, 5 and 6 below). (c.settingsVersion: the file's own line, 0 without one.)
 // True when it was one. Version 4: hybrid is the default on every platform (it was specialized on PCs). A saved
 // settings file always lists shader_mode, so a file cannot tell "never chosen" from "chose specialized" -- the
 // same as the old phone-only version 3 move. A file from before version 4 that holds specialized is taken as
@@ -958,7 +970,7 @@ static bool MoveXboxRendererToDefault(Config& c)
 // either way.) A game's own settings file (gameOnly) is not moved: whatever it lists is its own choice.
 static bool BringUpToDate(Config& c, bool gameOnly)
 {
-    if (c.settingsVersion >= 5) return false;
+    if (c.settingsVersion >= 6) return false;
     if (c.settingsVersion < 4 && !gameOnly && c.shaderMode == 0)
     {
         c.shaderMode = 2;
@@ -969,9 +981,13 @@ static bool BringUpToDate(Config& c, bool gameOnly)
     // same as version 4's move: software in a file from before version 5 is taken as the old default and moves
     // to the graphics card once (the software renderer still takes over by itself where the graphics card can't
     // be used). Software chosen again later is kept. A game's own settings file is not moved.
-    if (!gameOnly && MoveXboxRendererToDefault(c))
+    if (c.settingsVersion < 5 && !gameOnly && MoveXboxRendererToDefault(c))
         LOG_INFO("settings: original Xbox renderer moved from software to the new default, the graphics card");
-    c.settingsVersion = 5;
+    // Version 6: the Wii U's cores run at the same time by default where the PC has the cores for it (it was one after the
+    // other). The same again: turns in a file from before version 6 is taken as the old default and moves once.
+    if (!gameOnly && MoveWiiUCoresToDefault(c))
+        LOG_INFO("settings: the Wii U's processor cores moved from one after the other to the new default, automatic");
+    c.settingsVersion = 6;
     return true;
 }
 
@@ -1379,7 +1395,8 @@ ConsoleSettings SettingsOfConsole(const std::string& hubFile, const std::string&
         ParseInto(text, s.below, hubFile);
         if (s.below.settingsVersion < 4 && s.below.shaderMode == 0) s.below.shaderMode = 2;   // (as Config_Load does)
         if (s.below.settingsVersion < 5) MoveXboxRendererToDefault(s.below);                  // (the same)
-        s.below.settingsVersion = std::max(s.below.settingsVersion, 5);
+        if (s.below.settingsVersion < 6) MoveWiiUCoresToDefault(s.below);                     // (the same)
+        s.below.settingsVersion = std::max(s.below.settingsVersion, 6);
     }
     if (s_layered && s_editConsole && s_settingsFile == consoleFile)
     {

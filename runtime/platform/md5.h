@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-// MD5, to check mod downloads against GameBanana's checksums and to make the keys of the
-// emulated USB figures (Windows: CNG; Linux and Android: L. Peter Deutsch's md5.c from rcheevos).
+// MD5, to check mod downloads against GameBanana's checksums (Windows: CNG; Linux and Android:
+// L. Peter Deutsch's md5.c from rcheevos).
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>

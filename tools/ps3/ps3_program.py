@@ -92,8 +92,9 @@ def read_program(data):
     if shoff and shentsize >= 64 and shoff + shnum * shentsize <= len(data):
         for k in range(shnum):
             _, t, flags, address, _, size = struct.unpack_from(">IIQQQQ", data, shoff + k * shentsize)
-            # (only what a loaded part has in the file: the numbers may be damaged)
-            inside = any(s.address <= address and address + size <= s.address + len(s.data) for s in segments)
+            # (Only what a loaded part has in the file: the numbers may be damaged. And only in parts that may be run: the
+            # free kit marks its table of function descriptors, .opd, as code too, but it lies among the data.)
+            inside = any(s.executable and s.address <= address and address + size <= s.address + len(s.data) for s in segments)
             if t == 1 and flags & 4 and size and address & 3 == 0 and inside:
                 code.append((address, address + (size & ~3)))
     code = _merged(code)

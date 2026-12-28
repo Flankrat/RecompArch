@@ -6,7 +6,7 @@
 # in it: the player installs their own disc in the app.
 #
 # The app builds a game's code on the phone, as the desktop hub does on the PC, with its build
-# kit: the scripts, recipes and runtime sources (tools/stage_build_kit.py --platform android),
+# kit: the scripts, recipes and the runtime's headers a game is built with (tools/stage_build_kit.py --platform android),
 # Python from python.org's Android release (fetch_toolchain.py PYTHON_VERSION) with a small
 # program to start it (android/python/python_main.c), and clang/lld built for Android
 # (tools/build_android_toolchain.sh, run once: its output in dist/android-toolchain). Programs go
@@ -209,3 +209,5 @@ mkdir -p "$outdir"
 apk=$outdir/RecompArch-$version-android-arm64.apk
 cp "$root/android/app/build/outputs/apk/release/app-release.apk" "$apk"
 ls -la "$apk"
+# the finished APK, read whole (its kit.zip too): no known console key in it (README.md says so)
+python3 "$root/tools/check_packages.py" "$apk" || { echo "the package check failed" >&2; exit 1; }

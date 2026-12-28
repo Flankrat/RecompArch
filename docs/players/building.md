@@ -12,8 +12,11 @@ You build a game once. After that you only press **Play**.
 | Games | On a PC | On an Android phone |
 |---|---|---|
 | GameCube, Wii | a few minutes | a few minutes |
+| Game Boy, NES and the other small consoles | often under a minute; a big Game Boy Advance game takes longer | not possible yet |
 | Xbox | a few minutes | not possible yet |
-| Xbox 360 | 10 to 30 minutes | about 15 minutes to more than an hour |
+| Xbox 360 | 10 to 30 minutes | not in the Android app yet |
+
+Nintendo DS games need no build: they play right after you install them.
 
 Large games and slower computers take longer. Your computer will be busy and may get louder: that is
 normal. Leave RecompArch open until the build is done. **Cancel** stops it, and you can start again
@@ -21,8 +24,8 @@ later.
 
 ## How to build
 
-* **One game:** open its **Properties** and press **Build the game's code**. For a game nobody has
-  tried yet the button says **Try building it (experimental)**.
+* **One game:** open its **Properties** and press **Build the game's code**. For a GameCube or Wii game
+  nobody has tried yet the button says **Try building it (experimental)**.
 * **Many games:** choose **Tools > Build all games...**, tick what you want and press **Build
   them**. The games are built one after another. One that fails doesn't stop the others.
 

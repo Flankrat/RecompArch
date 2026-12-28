@@ -16,6 +16,12 @@ struct DcVertex
     float u = 0, v = 0;
     float base[4] = {}, offset[4] = {}; // alpha, red, green, blue; 0 to 1
 };
+// How the same corner looks inside a shadow volume, where the program sends a second set for that
+struct DcInside
+{
+    float u = 0, v = 0;
+    float base[4] = {}, offset[4] = {};
+};
 // Triangles of one kind: vertices first..first+count, each three in a row one triangle, all wound
 // the way the strip's first triangle was
 struct DcBatch
@@ -23,15 +29,23 @@ struct DcBatch
     uint32_t control = 0;               // the header's four words: list and vertex form, depth and
     uint32_t isp = 0, tsp = 0, tcw = 0; // culling, shading and blending, the texture
     uint32_t first = 0, count = 0;
+    // only a batch with two sets: how it is shaded inside a volume, and where in DcScene::inside its corners begin
+    uint32_t tsp2 = 0, tcw2 = 0, inside = 0;
+    bool shadowed() const { return control & 0x80; }        // volumes matter to it
+    bool two_sets() const { return control & 0x40; }
     bool textured() const { return control & 8; }
     bool has_offset() const { return control & 4; }
 };
 struct DcScene
 {
     std::vector<DcVertex> vertices;
-    std::vector<DcBatch> lists[5];
-    uint32_t skipped = 0;               // pieces of a kind we don't draw (shadow volumes)
+    std::vector<DcInside> inside;
+    std::vector<DcBatch> lists[5];      // (of the volumes' lists only the places of the corners count, and of `isp` the bits below)
 };
+
+// A shadow volume is made of batches in a volume list. Bits 29-30 of a batch's isp: 0 more of the volume follows, 1 it ends here and
+// what is inside is in shadow, 2 it ends here and what is inside isn't, whatever the volumes before said. Bit 6 of the last one's
+// control says that it is the last.
 
 struct DcTa
 {

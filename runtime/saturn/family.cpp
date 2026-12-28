@@ -2,6 +2,7 @@
 // The Saturn as a console family (runtime/family/family.h): a library beside the program, which gives the host finished
 // pictures and sound and takes pads and settings from it. It plays discs (disc.h) and program files (saturn.h, ReadProgram).
 #include "family/family.h"
+#include "platform/library_check.h"
 #include "saturn.h"
 #include "saturn_settings.h"
 #include "disc.h"
@@ -75,6 +76,7 @@ bool IsDiscFile(const fs::path& file, uintmax_t size, const std::string& first);
 bool IsDiscFile(const fs::path& file, uintmax_t size, const std::string& first)
 {
     if (first == "\x7F" "ELF") return false;
+    if (first == std::string("\0\xFF\xFF\xFF", 4)) return true;   // (a CD's whole sectors begin with this, however small the disc)
     std::string ext = file.extension().string();
     for (char& c : ext) if (c >= 'A' && c <= 'Z') c += 32;
     return ext == ".cue" || ext == ".chd" || ext == ".iso" || ((ext == ".bin" || ext == ".img") && size > (2u << 20) + 0x10000);
@@ -274,6 +276,8 @@ void WriteLast(RaGame* g)
 const saturn::SatLibrary* LoadCode(const char* file, std::string& why)
 {
     using Get = const saturn::SatLibrary* (*)();
+    // (Linux' loader takes a library cut short without a word: library_check.h)
+    if (const std::string problem = LibraryFile_Problem(Utf8(file)); !problem.empty()) { why = "it is damaged (" + problem + "). Build it again"; return nullptr; }
 #ifdef _WIN32
     const HMODULE module = LoadLibraryW(Utf8(file).wstring().c_str());
     if (!module) { why = "Windows error " + std::to_string(GetLastError()); return nullptr; }

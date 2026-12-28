@@ -6,6 +6,7 @@ interprets whole C programs (tools/ps3_test/programs) and compares what they pri
 it needs a compiler for 64-bit PowerPC and QEMU (Debian, Ubuntu: gcc-powerpc64-linux-gnu, qemu-user) and
 is skipped without them."""
 import math
+import os
 import pathlib
 import random
 import re
@@ -21,6 +22,7 @@ import unittest.mock
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "ps3"))
 sys.path.insert(0, str(ROOT / "tools" / "tests"))
+import build_game  # noqa: E402
 import cxx_compiler  # noqa: E402
 import ppu_isa  # noqa: E402
 import ppu_translate  # noqa: E402
@@ -304,6 +306,13 @@ class ReaderTest(unittest.TestCase):
         data = struct.pack(">2I4x4x", CODE, CODE) + b"".join(struct.pack(">3Q", a, toc, a << 32 | toc) for a in functions)
         p = ps3_program.read_program(make_elf([NOP, BLR] * 3, data))
         self.assertEqual((p.entry, p.toc, p.functions), (CODE, toc, dict.fromkeys(functions, toc)))
+        # its section table marks the descriptors as code as well, though they lie among the data
+        elf = bytearray(make_elf([NOP, BLR] * 3, data))
+        struct.pack_into(">Q", elf, 40, len(elf))
+        struct.pack_into(">HH", elf, 58, 64, 2)
+        sections = b"".join(struct.pack(">IIQQQQ24x", 0, 1, 7, at, offset, size) for at, offset, size in ((CODE, 0x1000, 24), (DATA + 16, 0x3010, 72)))
+        p = ps3_program.read_program(bytes(elf) + sections)
+        self.assertEqual((p.code, p.toc, p.functions), ([(CODE, CODE + 24)], toc, dict.fromkeys(functions, toc)))
 
 
 class SurveyTest(unittest.TestCase):
@@ -436,6 +445,37 @@ class WholeProgramTest(unittest.TestCase):
 
     def test_numbers_unrolled(self):
         self.compare("numbers", ["-O3", "-funroll-loops"], 0)
+
+
+@unittest.skipUnless(CXX, "needs a C++ compiler")
+class LibraryTest(unittest.TestCase):
+    """What every program's code library brings along (runtime/ps3/ppu/ppu_library.cpp and kit) and how it is loaded (lv2_code.cpp): each
+    instruction calculates there as in the interpreter, which ppu_cases compares with the referee. On every system."""
+
+    def test_every_instruction(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            t = pathlib.Path(folder)
+            cases = t / "cases.exe"
+            sources = ("tools/ps3_test/ppu_cases.cpp", "tools/ps3_test/file_test.cpp", "runtime/ps3/loader/ps3_file.cpp", "runtime/ps3/loader/sfo.cpp",
+                       "runtime/ps3/ppu/ppu_run.cpp", "runtime/ps3/lv2/lv2_code.cpp")
+            subprocess.run([*CXX, "-std=c++20", "-O1", "-ffp-contract=off", "-DPS3_LIBRARY", "-o", str(cases), *(str(ROOT / s) for s in sources),
+                            *([] if os.name == "nt" else ["-ldl"])], check=True)
+            words = [int(line.split()[0], 16) for line in subprocess.run([str(cases), "--words"], capture_output=True, check=True).stdout.decode().splitlines()]
+            self.assertGreater(len(words), 2000)
+            program, library, places = t / "program.elf", t / build_game.LIBRARY, t / "places.txt"
+            program.write_bytes(make_elf([BLR, 0, 0, 0] + [w for word in words for w in (word, BLR, 0, 0)], START))
+            first = CODE + 16
+            places.write_text("".join(f"{first + 16 * k:X}\n" for k in range(len(words))))
+            build_game.build(program, library, missed=places)
+            r = subprocess.run([str(cases), "--library", str(library), str(program), f"{first:X}"], capture_output=True, timeout=300)
+            self.assertEqual(r.returncode, 0, r.stdout.decode()[:4000])
+            self.assertIn(f"PPU library: {len(words)} instructions", r.stdout.decode())
+            # the very same size, but one byte is another: not the program this was made from
+            changed = bytearray(program.read_bytes())
+            changed[-1] ^= 1
+            program.write_bytes(changed)
+            r = subprocess.run([str(cases), "--library", str(library), str(program), f"{first:X}"], capture_output=True, timeout=300)
+            self.assertEqual((r.returncode, r.stdout.decode().strip()), (1, "FAIL: The game's code was built from another program file. Build the game again."))
 
 
 if __name__ == "__main__":

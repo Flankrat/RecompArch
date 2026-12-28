@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Works on** | Windows and Linux. Early on Android, where it may be slow on today's phones |
+| **Works on** | Windows and Linux. The Xbox 360 isn't in the Android app yet |
 | **Your game as** | An ISO, or the folder of an extracted disc (choose its `default.xex`) |
 | **Key or system file** | The Xbox 360 executable key, if the game's program is encrypted. RecompArch asks for it once. It doesn't come with the program |
 | **Building** | 10 to 30 minutes on a PC, once |

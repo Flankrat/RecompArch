@@ -48,6 +48,7 @@
 
 #include "ps1_join_api.h"
 #include "ps1_machine.h"
+#include "ps1_reader.h"
 
 MultiAccessSizeMem *MainRAM, *BIOSROM, *ScratchRAM, *PatchMem;
 uint32_t psx_main_ram_mask;
@@ -214,7 +215,7 @@ static uint32_t bus_read(int32_t* ts, uint32_t A, unsigned size)
         *ts += 3;
         return ram_read(MainRAM, A & psx_main_ram_mask, size);
     }
-    if (A >= 0x1FC00000 && A <= 0x1FC7FFFF) return ram_read(BIOSROM, A & 0x7FFFF, size); /* (empty) */
+    if (A >= 0x1FC00000 && A <= 0x1FC7FFFF) return ram_read(BIOSROM, A & 0x7FFFF, size); /* (empty without a player's BIOS) */
     catch_up(*ts);
     if (A >= 0x1F801C00 && A <= 0x1F801FFF)
     {
@@ -284,6 +285,7 @@ int32_t PSX_ReadCost(uint32_t A, unsigned bytes) { (void)A; (void)bytes; return 
 static MDFN_Surface* picture;
 static int32_t line_widths[576];
 static CDIF* disc;
+static struct CDAccess* own_disc; /* on its way to CDIF_Open */
 static uint8_t disc_region[4];
 static uint8_t pads[2][64];
 static bool card_in[2] = { true, true }, card_new[2];
@@ -339,6 +341,23 @@ int ps1_machine_open(bool pal)
     power();
     return 1;
 }
+void ps1_machine_bios(const uint8_t* bios) { memcpy(BIOSROM->data8, bios, 0x80000); }
+uint32_t ps1_machine_interrupts(void) { return IRQ_Read(0x1F801070) << 16 | (IRQ_Read(0x1F801074) & 0xFFFF); }
+struct CDAccess* ps1_machine_own_disc(void)
+{
+    struct CDAccess* d = own_disc;
+    own_disc = NULL;
+    return d;
+}
+int ps1_machine_disc_put(const Ps1DiscReader* reader, const char* region)
+{
+    PS_CDC_SetDisc(PSX_CDC, true, NULL, NULL); /* (the lid opens) */
+    if (disc) CDIF_Close(disc);                /* (its reading thread has ended then) */
+    disc = NULL;
+    if (!reader) return 1;
+    own_disc = ps1_reader_new(reader);
+    return own_disc && ps1_machine_disc("", region);
+}
 int ps1_machine_disc(const char* path, const char* region)
 {
     bool ok = true;
@@ -347,6 +366,11 @@ int ps1_machine_disc(const char* path, const char* region)
     if (region) memcpy(disc_region, region, 4);
     PS_CDC_SetDisc(PSX_CDC, false, disc, region ? (const char*)disc_region : NULL);
     return 1;
+}
+void ps1_machine_disc_was_in(bool ready)
+{
+    PSX_CDC->DiscChanged = false;
+    if (ready) PSX_CDC->DiscStartupDelay = 0;
 }
 int ps1_machine_disc_ready(void) { return !disc || PSX_CDC->DiscStartupDelay <= 0; }
 int ps1_machine_disc_sector(uint32_t sector, uint8_t* data) { return disc && CDIF_ReadSector(disc, data, sector, 1) != 0; }
@@ -357,10 +381,10 @@ void ps1_machine_close(void)
     if (disc) CDIF_Close(disc);
     SPU_Kill();
     GPU_Destroy();
-    CPU_Destroy(PSX_CPU);
+    if (PSX_CPU) CPU_Destroy(PSX_CPU);
     MultiAccessSizeMem_Free(MainRAM); MultiAccessSizeMem_Free(ScratchRAM); MultiAccessSizeMem_Free(BIOSROM);
     MDFN_Surface_Delete(picture);   /* (1.6 MB; open makes a new one, also at every reset) */
-    MainRAM = ScratchRAM = BIOSROM = NULL; PSX_CDC = NULL; PSX_FIO = NULL; disc = NULL; picture = NULL;
+    MainRAM = ScratchRAM = BIOSROM = NULL; PSX_CPU = NULL; PSX_CDC = NULL; PSX_FIO = NULL; disc = NULL; picture = NULL;
 }
 uint8_t* ps1_machine_ram(void) { return MainRAM->data8; }
 int64_t ps1_machine_time(void) { return earlier + ps1_join_state()->cycles; }

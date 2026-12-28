@@ -24,6 +24,7 @@
 #include "hw/gba_core.h"
 #include "cpu/cpu.h"
 #include "kernel/memory.h"
+#include "../test_harness/run_folder.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -104,12 +105,13 @@ void Log_Write(int level, const std::string& s)
     fake::logLines.emplace_back(level, s);
 }
 void Fatal(const std::string& s) { throw std::runtime_error(s); }
-// (the test's own folder: RENDERER_TEST_DIR when set, else a folder under the temp folder; its user/ and exe/
+// (the test's own folder: RENDERER_TEST_DIR when set, else a new one under the temp folder; its user/ and exe/
 // folders are emptied at the start of every run)
 static std::filesystem::path TestDir()
 {
     const char* d = getenv("RENDERER_TEST_DIR");
-    return d ? std::filesystem::path(d) : std::filesystem::temp_directory_path() / "recomparch_renderer_test";
+    static const std::filesystem::path own = d ? std::filesystem::path(d) : NewRunFolder("recomparch_renderer_test");
+    return own;
 }
 std::filesystem::path Platform_UserDir() { return TestDir() / "user"; }
 std::filesystem::path Platform_ExeDir() { return TestDir() / "exe"; }

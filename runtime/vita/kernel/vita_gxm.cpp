@@ -17,11 +17,7 @@
 namespace vita
 {
 VitaKernel::System::System() : graphics(std::make_unique<VitaGraphics>()) {}
-VitaKernel::System::~System()
-{
-    for (auto& [id, f] : files)
-        if (f.host) std::fclose(f.host);
-}
+VitaKernel::System::~System() { EndFiles(false); }
 
 // ---- the two workers ----
 bool VitaGraphics::Has(uint32_t sync, uint64_t event) const

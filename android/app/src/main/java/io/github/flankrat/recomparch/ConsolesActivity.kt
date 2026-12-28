@@ -10,12 +10,10 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.view.ViewCompat
-import com.google.android.material.card.MaterialCardView
 
 /**
- * The consoles this version plays, each leading to its page (SettingsActivity with a console): the
- * desktop hub's Options > Consoles. The list is the core's table of consoles.
+ * The consoles this version plays, each leading to its page (SettingsActivity with a console): what the main
+ * screen's "Console settings" opens while all games are shown. The list is the core's table of consoles.
  */
 class ConsolesActivity : AppCompatActivity() {
     companion object {
@@ -41,22 +39,9 @@ class ConsolesActivity : AppCompatActivity() {
     }
 
     private fun row(c: ConsoleRow): View {
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            minimumHeight = dp(56)
-            addView(text(c.name, com.google.android.material.R.style.TextAppearance_Material3_TitleMedium))
-            addView(text(HubData.gamesText(this@ConsolesActivity, c), com.google.android.material.R.style.TextAppearance_Material3_BodySmall))
-            if (c.key >= 0) addView(text(getString(if (NativeLibrary.haveKey(c.key)) R.string.key_in_place else R.string.key_missing, c.keyName),
-                com.google.android.material.R.style.TextAppearance_Material3_BodySmall))
-        }
-        return MaterialCardView(this).apply {
-            tag = c.id
-            isClickable = true
-            isFocusable = true
-            addView(box)
-            ViewCompat.setScreenReaderFocusable(this, true)
-            setOnClickListener { startActivity(SettingsActivity.console(this@ConsolesActivity, c)) }
-        }
+        val small = com.google.android.material.R.style.TextAppearance_Material3_BodySmall
+        val lines = arrayListOf<View>(text(HubData.gamesText(this, c), small))
+        if (c.key >= 0) lines.add(text(getString(if (NativeLibrary.haveKey(c.key)) R.string.key_in_place else R.string.key_missing, c.keyName), small))
+        return cardRow(c.name, lines) { startActivity(SettingsActivity.console(this, c)) }.apply { tag = c.id }
     }
 }

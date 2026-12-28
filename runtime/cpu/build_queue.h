@@ -27,6 +27,7 @@ struct BuildQueueItem
     std::filesystem::path image, installTo;
     enum class State { Waiting, Installing, Building, Built, Failed, Cancelled } state = State::Waiting;
     std::string message;                  // how its build went
+    std::string note;                     // what installing it left to say (InstallProgress::note), or ""
     // BuildQueue_Find: a library to look for this program's stamp in (BuildQueue_CheckStamps)
     std::filesystem::path stampFile;
     std::string stamp;
@@ -36,6 +37,7 @@ struct BuildQueueItem
     GameBuildMode mode = GameBuildMode::Build;
     bool unchanged = false;               // its check found the code the same (nothing built)
     int changedFiles = -1;                // a Check: how many of its code files changed
+    bool installedOnly = false;           // Built, but there was nothing to build: it plays without (rom_build.h RomBuild_Wanted)
 };
 
 // The installed games (these install folders) whose code may need building, with why. Reads

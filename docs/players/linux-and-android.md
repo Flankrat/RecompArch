@@ -7,8 +7,18 @@ The other guides apply here too. This page has only what is different.
 | Console | Windows | Linux, Steam Deck | Android |
 |---|---|---|---|
 | GameCube, Wii | yes | yes | yes, experimental |
-| Xbox 360 | yes | yes | early; may be slow on today's phones |
+| Xbox 360 | yes | yes | not in the Android app yet |
 | Xbox | yes | not yet | not yet |
+| Game Boy, Game Boy Color, Game Boy Advance, NES, SNES, Genesis, Virtual Boy, WonderSwan, TurboGrafx-16, Nintendo DS | yes, experimental | yes, experimental | not yet |
+| PlayStation | experimental, homebrew works | experimental, homebrew works | not yet |
+| Dreamcast | experimental, homebrew only | experimental, homebrew only | not yet |
+| Sega Saturn | yes, experimental | yes, experimental | not yet |
+| PlayStation 2 | experimental, homebrew only | experimental, homebrew only | not yet |
+| PlayStation 3 | experimental, homebrew only | experimental, homebrew only | not yet |
+| Wii U | experimental | experimental, hardly tried | not yet |
+| Nintendo 3DS | experimental, homebrew only | experimental, homebrew only; needs a graphics card with Vulkan | not yet |
+| PSP | experimental, homebrew only | experimental, homebrew only | not yet |
+| PlayStation Vita | experimental, homebrew only | experimental, homebrew only; needs a graphics card with Vulkan | not yet |
 
 "Yes" means that the console works, not that every game does.
 
@@ -38,16 +48,19 @@ it doesn't come from the Play Store.
 GameCube and Wii games. Installing copies the game into the app, so you need space for the copy.
 
 **Build.** Tap **Build game code** on the game. You can leave the app: a notification shows how far it
-is. For an Xbox 360 game, keep the phone charging and cool. If the build stops, start it again and it goes
-on from where it was.
+is. If the build stops, start it again. The Xbox 360 isn't in the Android app yet: the app may list such a
+game, but it can't build it.
 
 **Play.** A controller works, and so do the buttons on the screen. The game menu has **Pause**,
 **Settings**, **Reset** and **Quit**, and lets you move and resize the screen buttons.
 
 **Saves.** They are inside the app. **Uninstalling the app deletes your games and saves.** Before that, or
-before you change phones, open the menu and choose **Save Manager**. It exports GameCube and Wii saves to
-a folder you pick. Xbox 360 saves can't be exported there yet.
+before you change phones, open the menu and choose **Save Manager**. It exports your saves to a
+folder you pick.
+
+**Settings.** Open the menu and choose **Settings**. It has the same groups as on a PC: what all consoles share,
+your key files (under **Program**) and, at the end, a page for each console.
 
 **Problems.** After a crash the app asks whether to send a report. For anything else, open the game's
 **Settings** and choose **Report a problem with this game** from the menu there. See
-[what is in a report](problems.md#what-is-in-a-report).
+[what is in a report](problems.md#what-is-in-a-report). The log is in the main menu, under **Help**, **Share log**.
