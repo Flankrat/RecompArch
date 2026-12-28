@@ -27,6 +27,8 @@ Install the file like any other game, press **Build the game's code**, then **Pl
 
 - Picture and sound, buttons, sticks and touch.
 - Pause, Stop and playing again.
+- Text in the console's own fonts. RecompArch writes it with a free font, so the letters look a little different, and the console's
+  button symbols are missing.
 - Saves. They're kept in the game's own `saves` folder. If a program is stopped or crashes in the middle of a
   save, the save from before stays.
 
@@ -34,7 +36,6 @@ Install the file like any other game, press **Build the game's code**, then **Pl
 
 - **Commercial games.** Don't expect them to run yet. With your own key file and the game's licence file you can install
   your own games ([how](../setup.md#playstation-vita)), but that only decrypts them.
-- Programs that write their text with the console's own fonts. They end with a message.
 - Programs that bring graphics programs (shaders) of their own: most of those can't be drawn yet. What is made with
   vita2d or SDL, as much of the homebrew is, can be.
 - The network, the cameras and the microphone.
@@ -49,9 +50,10 @@ RTX 4070. These are small programs; we don't know yet how a large one does.
 
 ## What we tried
 
-18 free programs. The games Glitch Blocks, Ball Hunter, MSweep, vitaSnake and Card Quest run, and so do the text tester and most
-of the example programs of VitaSDK, the free toolkit that Vita homebrew is made with. Three don't yet: Trogdor stops at its start,
-and blastbeat and Leftseat need something that RecompArch doesn't have.
+26 free programs, and all of them start. The games Leftseat, Trogdor: Reburninated, Dungeon Rush, Abuse, Atomiks, Connect Four, MaDn
+(Ludo), Glitch Blocks, Ball Hunter, MSweep, vitaSnake, Card Quest and three small ones (Breakout, Snake and Space Invaders) can be played,
+and so do the text tester and most of the example programs of VitaSDK, the free toolkit that Vita homebrew is made with. BLASTbeat shows its
+title, which is all there is of it so far. Trogdor is silent: its sounds are separate files, not in its package.
 
 If a program doesn't start or something looks wrong, please [send a report](../problems.md) with the program's name and
 where you got it.
