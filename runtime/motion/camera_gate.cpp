@@ -63,7 +63,7 @@ void CameraGate::Opened(const std::string& name)
         s_name = name;
     }
     s_generation++;
-    CameraLogf("camera: on (%s)\n", name.c_str());
+    CameraLogf("camera: on\n");   // (not its name, often "<somebody>'s phone": the log goes into crash reports)
 }
 
 void CameraGate::Closed()
