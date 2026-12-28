@@ -92,6 +92,10 @@ void cmain(void)
     while (!(REG(SP_STATUS) & 1)) ;
     result[3] = REG(0x04000008);
 
+    /* 13: single bytes and half words of it (0x12345678 at 0) */
+    result[13] = *(volatile u8*)0xA4000003 << 24 | *(volatile u8*)0xA4000001 << 16 | *(volatile u16*)0xA4000002;
+    result[13] ^= *(volatile u8*)0xA4000000;            /* (a whole number bigger than a byte would show in the upper bits) */
+
     /* 4, 5: the first pad */
     for (int i = 0; i < 16; i++) ((volatile u32*)UNCACHED(pif))[i] = 0;
     ((volatile u32*)UNCACHED(pif))[0] = 0xFF010401; ((volatile u32*)UNCACHED(pif))[1] = 0xFFFFFFFF;

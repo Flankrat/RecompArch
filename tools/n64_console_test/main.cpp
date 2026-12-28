@@ -84,6 +84,7 @@ Seen Everything(const n64core::Options& options)
     Check(a.result[1] == 0x48574500, "cartridge bytes are in the right order");
     Check(a.result[2] == 512, "save memory gives back what was written");
     Check(a.result[3] == 0x23456789, "the signal processor added two numbers and stopped");
+    Check(a.result[13] == (0x78345678 ^ 0x12), "single bytes of the signal processor's memory");
     Check(a.result[4] == 0xFF010401 && a.result[5] >> 16 == 0x9002, "the pad's buttons");
     Check((a.result[5] & 0xFF) >= 0x80 && (int8_t)(a.result[5] >> 8) > 0, "the pad's stick: right and down");
     Check(a.result[6] >= 29 && a.result[6] <= 31, "half a second is 30 picture interrupts");
