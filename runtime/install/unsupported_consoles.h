@@ -6,6 +6,7 @@
 #include "game_file.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -17,10 +18,9 @@ struct UnsupportedConsole
     const char* name;      // as the console's row in the hub will have it
     const char* endings;   // its files' endings, each between spaces; discs (.iso .bin .cue) are told by their contents
 };
-inline constexpr UnsupportedConsole kUnsupportedConsoles[] = {
-    { "PSP disc", " " },   // (its programs, .pbp, can be played)
-    { "PSP disc or PlayStation 2", " .cso " },   // (both consoles' discs are packed this way, and the packing hides which)
-};
+// (none at present: every console whose files are told here has its games, and its own row says what it can't take. The next one that
+// can only be named is a line here: { its name, " .ending " })
+inline constexpr std::array<UnsupportedConsole, 0> kUnsupportedConsoles{};
 
 namespace unsupported_consoles
 {

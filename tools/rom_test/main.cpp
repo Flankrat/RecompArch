@@ -697,23 +697,10 @@ int main()
             put(v, at(21), cnf);
             return v;
         };
+        // (the PSP's discs, and what is packed as they and the PlayStation 2's are)
         const std::string psp = "\1CD001\1" + std::string(1, '\0') + "PSP GAME                        ";
-        const struct { const char *file, *console; Bytes good; size_t mistake; } kFiles[] = {   // mistake: the byte that is changed
-            { "a.cso", "PSP disc or PlayStation 2", marked(0x200, 0, "CISO"), 0 },
-            { "psp.iso", "PSP disc", marked(17 * 2048, 16 * 2048, psp), 16 * 2048 + 8 },
-        };
-        for (const auto& k : kFiles)
-        {
-            Bytes data = k.good;
-            const RomUnsupported u = Rom_Unsupported(Put(files / k.file, data));
-            if (u.console != k.console) printf("%s: \"%s\"\n", k.file, u.console.c_str());
-            CHECK(u.console == k.console && u.why.find(k.console) != std::string::npos && u.why.back() == '.');
-            data[k.mistake] ^= 0x40;
-            const std::string wrong = console(Put(files / k.file, data));
-            if (!wrong.empty()) printf("%s with a mistake: \"%s\"\n", k.file, wrong.c_str());
-            CHECK(wrong.empty());
-        }
-        // (the Saturn, the WonderSwan, the TurboGrafx-16's cards, the Dreamcast, the PlayStation 3, the Wii U, the Nintendo 3DS, the PlayStation Vita and the PSP's programs are shown: their own rows say what can be taken, and nothing says that they can't be played)
+        CHECK(console(Put(files / "psp.iso", marked(17 * 2048, 16 * 2048, psp))).empty() && console(Put(files / "a.cso", marked(0x200, 0, "CISO"))).empty());
+        // (the Saturn, the WonderSwan, the TurboGrafx-16's cards, the Dreamcast, the PlayStation 3, the Wii U, the Nintendo 3DS, the PlayStation Vita and the PSP are shown: their own rows say what can be taken, and nothing says that they can't be played)
         for (const char* name : { "a.wud", "a.wux", "a.wua" }) CHECK(console(Put(files / name, Bytes(16))).empty());
         CHECK(console(Put(files / "ps3.iso", marked(17 * 2048, 2048, "PlayStation3"))).empty() && console(Put(files / "wiiu.iso", marked(0x200, 0, "WUP-P-ZZZZ"))).empty());
         CHECK(console(Put(files / "a.gdi", marked(0x40, 0, "3\n1 0 4 2352 track01.bin 0\n"))).empty() && console(Put(files / "dc.bin", marked(0x200, 16, "SEGA SEGAKATANA "))).empty());

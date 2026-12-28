@@ -646,6 +646,9 @@ static void PcEngine(const fs::path& hub)
     game[2048 + 0x20] = 'p';
     const fs::path wrong = Put(files / "wrong.iso", game);
     CHECK(!Rom_Read(wrong, rom, error) || std::strcmp(rom.console->console, "pce"));
+    fs::remove_all(files);
+}
+
 // A PSP program of nothing: a relocatable module's header, and a disc or a package around it
 static Data PspProgram()
 {
@@ -691,8 +694,8 @@ static void Psp(const fs::path& hub)
     const Installed in = Install(hub, iso);
     CHECK(in.result == InstallResult::Ok && Rom_MainFile(in.to) == in.to / "image" / "(Europe).iso" && Get(Rom_MainFile(in.to)) == one && Get(Rom_ProgramFile(in.to)) == program);
     CHECK(Install_QuickCheck(in.to, problem) == DataStatus::Ok);
-    // (packed the same game)
-    CHECK(Install_GameId(Put(files / "Packed.chd", make_discs::Chd(one, 2048, 2048 * 4, {}, true))) == rom.id);
+    // (a CHD of the same disc is the same game)
+    CHECK(Install_GameId(Put(files / "Packed.chd", make_discs::Chd(one, 2048, 2048 * 4, {}, false))) == rom.id);
     const auto says = [&](const fs::path& file, const char* what) {
         const Installed no = Install(hub, file);
         const bool ok = Rom_IsFile(file) && no.result == InstallResult::OpenFailed && no.error.find(what) != std::string::npos;

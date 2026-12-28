@@ -210,6 +210,7 @@ static int listed(const char* folder, int* which)
         if (sceIoDread(id, &entry) <= 0) break;
         if (entry.name[0] == '.') continue;
         n++;
+        entry.name[0] |= 32;     /* (a PSP shows short names in capitals) */
         *which |= entry.name[0] == 'w' ? 1 : entry.name[0] == 'c' ? 2 : entry.name[0] == 'g' ? 4 : 8;
     }
     sceIoDclose(id);
