@@ -674,7 +674,7 @@ def numbered(first, step, count):                           # those routines, on
 
 def sdd1():
     """An S-DD1 cartridge of 2 MB. The 65816 reads its save through both windows (40), calls a routine in part 0, 1 and 0 again through
-    C0:9100 while 4804 chooses the part (72, 73, 74), reads 20:8000 with and without the repeating of 00-1F (47, 48), and lets transfer
+    C0:9100 while 4804 chooses the part (72, 73, 74), reads 20:8000 with and without the repeating of 00-1F (47, 48), calls 20:9100 both ways (75, 76, 77), and lets transfer
     0 unpack the 128 bytes of UNPACKED from D0:A000 to 7E:0600: the chip gives the next byte each time that one address is read. 46: the
     chip's 4801 afterwards, where the transfer's bit is gone."""
     r = begin()
@@ -683,7 +683,10 @@ def sdd1():
         r.set(0x4804, part), call(r, 0xC0, to)
     r.put(0xAF, 0x00, 0x80, 0x20, 0x85, 0x47)               # LDA 20:8000, STA 47
     r.set(0x4805, 0x81), r.put(0xAF, 0x00, 0x80, 0x20, 0x85, 0x48)
-    r.set(0x4805, 0x01)
+    here = r.at
+    r.to(0x9100).put(0xA9, 0xB0, 0x85, 0x71, 0x6B).to(here)  # (the routine that 20:9100 is while 00-1F repeat)
+    for repeat, to in ((0x01, 0x75), (0x81, 0x76), (0x01, 0x77)):
+        r.set(0x4805, repeat), call(r, 0x20, to)
     for k, b in enumerate((0x08, 0x80, 0x00, 0xA0, 0xD0, 128, 0)):          # transfer 0: from one address to 2180
         r.set(0x4300 + k, b)
     r.set(0x2181, 0x00), r.set(0x2182, 0x06), r.set(0x2183, 0x00)
@@ -692,7 +695,7 @@ def sdd1():
     return loop(r, "RECOMPARCH S-DD1", kind=0x45, wiring=0x32)
 
 
-SDD1_PIECES = [(0x100000, [0x77]), (0x10A000, sdd1_pack(UNPACKED)), *numbered(0, 0x100000, 2)]
+SDD1_PIECES = [(0x100000, [0x77]), (0x101100, [0xA9, 0xB1, 0x85, 0x71, 0x6B]), (0x10A000, sdd1_pack(UNPACKED)), *numbered(0, 0x100000, 2)]
 
 
 def spc7110(clock=False):

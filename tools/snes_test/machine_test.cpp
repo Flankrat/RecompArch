@@ -562,6 +562,7 @@ static void LookSdd1(SnesMachine* m, const char* name, const char* how)
     WANT(0x40, 0x5A);                                     // the save
     WANT(0x72, 0xA0), WANT(0x73, 0xA1), WANT(0x74, 0xA0); // the routine at C0:9100 before, during and after a switch
     WANT(0x47, 0x77), WANT(0x48, 0x78);                   // 20:8000 of its own, then as 00:8000 (the program's first instruction)
+    WANT(0x75, 0xB1), WANT(0x76, 0xB0), WANT(0x77, 0xB1); // the same with a routine at 20:9100
     for (uint32_t k = 0; k < sizeof sdd1_unpacked; k++)
         WANT(0x600 + k, sdd1_unpacked[k]);
     WANT(0x46, 0x00);
