@@ -46,7 +46,8 @@ Lux Aeterna, a walk through ten lit churches, reached about 38, and a test that 
 ## What we tried
 
 Example programs of PSPSDK, the free toolkit that most PSP homebrew is made with, and a few small
-free programs: 2048, Paper, Space Boopers, PSP Chess, a ray tracer and Lux Aeterna. No large game has been tried
-through the app yet, because those come as a folder.
+free programs: 2048, Paper, Space Boopers, PSP Chess, a ray tracer, Lux Aeterna and SuDokuL. Two games that come as a
+folder, BlockOut II and KleleAtoms, and KleleAtoms and SuDokuL made into discs also ran at full speed. No large game has been
+tried through the app yet.
 
 If a program doesn't start, the game's log says why. That line helps most in a report.
