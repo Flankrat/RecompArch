@@ -537,7 +537,7 @@ descriptions of those formats. So is `runtime/install/xex_plain.cpp`, which stor
 `default.xex` decrypted with the key file the player supplies; for the layout of the image data it
 follows ReXGlue's `src/filesystem/xex.cpp` (BSD-3-Clause) without its code.
 
-### Game Boy and Game Boy Color (in development, `runtime/gameboy/`, `tools/gameboy/`)
+### Game Boy and Game Boy Color (`runtime/gameboy/`, `tools/gameboy/`)
 
 [SameBoy](https://github.com/LIJI32/SameBoy) by Lior Halphon (1.0.5, commit ea667ad7; Expat licence) is the reference for the
 Game Boy and Game Boy Color, as Dolphin is for GameCube/Wii. Its licence is in
@@ -575,10 +575,10 @@ Where mGBA and the console differ, [NanoBoyAdvance](https://github.com/nba-emu/N
 what the console does; no code of it is used. Checked with [gba-tests](https://github.com/jsmolka/gba-tests) by Julian Smolka (MIT), which
 isn't part of the repository.
 
-### Motorola 68000 (in development, `tools/m68k/`, `runtime/m68k/`)
+### Motorola 68000 (`tools/m68k/`, `runtime/m68k/`)
 
 The 68000 front end (for the Genesis / Mega Drive and the Saturn's sound processor) is written for RecompArch,
-except for the two functions named below. Not in a release yet: the hub's
+except for the two functions named below. The hub's
 Genesis (`core_md`), `recomparch_m68k_test` and `recomparch_sega_test` use it. What an instruction does follows Motorola's
 *M68000 Family Programmer's Reference Manual*; the order and time of its bus accesses, and what an address error
 leaves behind, were worked out and checked with
@@ -623,7 +623,7 @@ compared with [Musashi](https://github.com/kstenerud/Musashi) by Karl Stenerud (
 - [PPSSPP](https://github.com/hrydgard/ppsspp) (GPL-2.0-or-later): one behaviour, that clearing an event flag keeps the bits it is given
   (`Core/HLE/sceKernelEventFlag.cpp`, commit 161d8cf; the PSP's, taken over for the Vita). No code.
 
-### Hitachi SuperH: SH-4 and SH-2 (in development, `tools/superh/`, `runtime/superh/`)
+### Hitachi SuperH: SH-4 and SH-2 (`tools/superh/`, `runtime/superh/`)
 
 The SuperH front end (for the Dreamcast's SH-4 and the Saturn's SH-2) is written for RecompArch; no emulator code is in it.
 The Dreamcast (`runtime/dreamcast`) and the tests use it.
@@ -634,10 +634,10 @@ been read before, and the cycle counts were compared with its table: they agree 
 [SingleStepTests/sh4](https://github.com/SingleStepTests/sh4) (MIT; recorded with the Reicast emulator, not on a console) and
 against [QEMU](https://www.qemu.org/)'s SH-4. None of their code is in the repository.
 
-### Zilog Z80 (in development, `tools/z80/`, `tools/cpu8/`, `runtime/z80/`)
+### Zilog Z80 (`tools/z80/`, `tools/cpu8/`, `runtime/z80/`)
 
 Written for RecompArch like the 68000 (for the Genesis / Mega Drive's sound, Master System and Game Gear); the hub's
-Genesis, `recomparch_z80_test` and `recomparch_sega_test` use it, not in a release yet. The behaviour Zilog's manual leaves out (the WZ and Q registers, undocumented
+Genesis, `recomparch_z80_test` and `recomparch_sega_test` use it. The behaviour Zilog's manual leaves out (the WZ and Q registers, undocumented
 instructions, flags of block instructions) was found out by the emulation community over many years; the code for it is
 written from memory of those published rules. One piece follows a known implementation closely and is marked as derived:
 the flags of INIR and its kin while they repeat (`z80_block_again` in `runtime/z80/z80_ops.h`), from
@@ -741,14 +741,14 @@ that were played while it was made: the examples of [HuDK](https://github.com/Bl
 [240p Test Suite](https://github.com/ArtemioUrbina/240pTestSuite) (Artemio Urbina, GPL-2.0-or-later) and the samples of
 [P.C.Engine](https://github.com/yhzmr442/P.C.Engine) (yhzmr442, GPL-3.0). None of them is in this repository or in a package.
 
-### Sega Genesis / Mega Drive (in development, `runtime/retro_sega/`, `tools/genesis/`, `tools/sega_test/`)
+### Sega Genesis / Mega Drive (`runtime/retro_sega/`, `tools/genesis/`, `tools/sega_test/`)
 
 The console is **[BlastEm](https://www.retrodev.com/blastem/)** by Michael Pavone and contributors (GPL-3.0-or-later): its
 picture and sound chips, bus, controllers and cartridge hardware, and its list of cartridges with unusual hardware. None of
 its files is in this repository: `cmake/blastem.cmake` downloads the ones it lists, unchanged, from commit
 b910633a2564a167939891c1c66b8b8de0c6f22f of [libretro's mirror](https://github.com/libretro/blastem). BlastEm's own
 processors aren't used; RecompArch's 68000 and Z80 take their place. RecompArch itself (the hub's Genesis games, not in
-the Android app), `recomparch_sega_test` and `recomparch_md_family_test` are linked with it; no release has it yet. BlastEm's licence
+the Android app), `recomparch_sega_test` and `recomparch_md_family_test` are linked with it. BlastEm's licence
 text comes with the program in `licenses/`. The test programs were written for RecompArch.
 
 | RecompArch | From BlastEm | How |
@@ -781,7 +781,7 @@ leaves open, the order of accesses and the clocks, `Core/WS/WsCpuPrefetch.cpp` f
 anew as a description that both an interpreter and a recompiler are made from. It is
 compared with MesenCE, and with [SingleStepTests/v20](https://github.com/SingleStepTests/v20) (MIT), outside the repository.
 
-### NEC V810 (in development, `tools/v810/`, `runtime/v810/`)
+### NEC V810 (`tools/v810/`, `runtime/v810/`)
 
 The V810 front end (the Virtual Boy's processor) is written for RecompArch; no emulator code is in it. What an instruction does follows the *Virtual Boy Sacred Tech Scroll* by Guy
 Perfect. Three things it leaves open were settled by reading two emulators, and the comments name the places: how a float
