@@ -299,6 +299,13 @@ int main()
     std::vector<uint8_t> basic;
     while (basic.size() < 4096) basic.push_back((uint8_t)"Private Sub Form_Load()\r\nEnd Sub\r\n"[basic.size() % 34]);
     CHECK(!Rom_IsFile(Put(hub / "files" / "Form1.vb", basic)) && !Rom_Read(hub / "files" / "Form1.vb", rom, error));
+    for (const bool bigEnd : { false, true })   // (the same in UTF-16, as Visual Studio may save it; an empty file)
+    {
+        std::vector<uint8_t> wide = { (uint8_t)(bigEnd ? 0xFE : 0xFF), (uint8_t)(bigEnd ? 0xFF : 0xFE) };
+        for (uint8_t c : basic) wide.push_back(bigEnd ? 0 : c), wide.push_back(bigEnd ? c : 0);
+        CHECK(!Rom_IsFile(Put(hub / "files" / "Form2.vb", wide)));
+    }
+    CHECK(!Rom_IsFile(Put(hub / "files" / "Form3.vb", {})));
 
     // ---- the Genesis: files with other files' endings, and what has the console's name but is no game
     CHECK(Rom_IsFile(Put(hub / "files" / "Own Game (World).bin", GenesisFile("OWN GAME", "GM 00000000-00"))));
