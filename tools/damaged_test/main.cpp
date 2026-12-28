@@ -102,6 +102,21 @@ static void TestXbox()
     CHECK(!XboxDisc_Extract(iso, s_root / "xout3", progress, error, canceled) && error.find("damaged") != std::string::npos);
     CHECK(time.Now() < 60);
 
+    // one large directory without a file in it, named again and again: not read each time
+    Bytes same = XboxImage(40);
+    const uint32_t large = 4u << 20;
+    std::vector<Entry> names;
+    for (int i = 0; i < 20; i++) names.push_back({ "d" + std::to_string(i), 40, large, true });
+    PutDirectory(same, 33, names);
+    same.resize(same.size() + large, 0xFF);
+    Put(iso, same);
+    error.clear();
+    CHECK(!XboxDisc_Extract(iso, s_root / "xout6", progress, error, canceled) && error.find("damaged") != std::string::npos);
+    names.resize(2);   // (large ones alone are no fault)
+    PutDirectory(same, 33, names);
+    Put(iso, same);
+    CHECK(XboxDisc_Extract(iso, s_root / "xout7", progress, error, canceled));
+
     // many big files over the same data: more than a disc holds
     Bytes much = XboxImage(40);
     std::vector<Entry> big;
