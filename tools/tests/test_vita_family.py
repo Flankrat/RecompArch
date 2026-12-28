@@ -28,7 +28,7 @@ import vita_program  # noqa: E402
 from cxx_compiler import find_cxx  # noqa: E402
 
 LIBRARY = ('vita/vita_family.cpp', 'vita/cpu/vita_code.cpp', 'arm/arm_functions.cpp', 'arm/arm_vfp.cpp',
-           *(f'vita/kernel/vita_{n}.cpp' for n in ('clock', 'devices', 'files', 'functions', 'guard', 'gxm', 'gxm_drawing', 'kernel', 'memory', 'more', 'sync')),
+           *(f'vita/kernel/vita_{n}.cpp' for n in ('clock', 'devices', 'files', 'font', 'functions', 'guard', 'gxm', 'gxm_drawing', 'kernel', 'memory', 'more', 'sync')),
            *(f'vita/gpu/vita_{n}.cpp' for n in ('card', 'known', 'shader')))
 A, B, X, Y, UP, DOWN, LEFT, RIGHT, START, SELECT, LB, RB = 0x1000, 0x2000, 0x4000, 0x8000, 1, 2, 4, 8, 0x10, 0x20, 0x100, 0x200         # XInput's
 MISSING = "notice: Not everything is there: This game uses something RecompArch doesn't have for the Vita yet, so parts may be missing."
@@ -192,7 +192,7 @@ class FamilyTest(unittest.TestCase):
         """A function we haven't got, after which the program waits for ever: the player hears of it, once. One that only waits says nothing"""
         lines = self.play(f'pad 5 {RB:x}\nstop 40\n')
         self.assertEqual(lines.count(MISSING), 1, lines)
-        self.assertIn('[vita] not there yet: sceFontClose', lines)
+        self.assertIn('[vita] not there yet: sceAvPlayerInit', lines)
         self.assertNotIn(MISSING, self.play(f'pad 5 {UP:x}\nstop 20\n'))
 
     def test_missed_code(self):
