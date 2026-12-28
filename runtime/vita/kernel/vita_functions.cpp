@@ -391,7 +391,7 @@ constexpr VitaNamed kFunctions[] = {
 
 VitaKernel::Function VitaKernel::FindFunction(const char* name)
 {
-    for (const std::span<const VitaNamed> list : {std::span<const VitaNamed>(kFunctions), VitaFiles(), VitaDevices(), VitaSync(), VitaClock(), VitaMore(), VitaGxm(), VitaGxmDrawing()})
+    for (const std::span<const VitaNamed> list : {std::span<const VitaNamed>(kFunctions), VitaFiles(), VitaDevices(), VitaSync(), VitaClock(), VitaMore(), VitaFont(), VitaGxm(), VitaGxmDrawing()})
         for (const VitaNamed& f : list)
             if (f.name == name) return f.function;
     // ...CB: the same function, and the thread's callbacks may run while it waits (VitaKernel::SystemFunction sees to that)

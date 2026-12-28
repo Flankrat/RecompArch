@@ -3,7 +3,7 @@
 // says how it ended, a sum over the pictures, and a sum over every decision which thread ran when. If it made sound, a line with
 // a sum over that comes before it.
 //
-//   vita_run [--draws yes] [--card yes] [--input FILE] [--picture OUT.ppm] MEMORY-FOLDER [GAME-FOLDER [DATA-FOLDER]]
+//   vita_run [--draws yes] [--card yes] [--font FILE] [--input FILE] [--picture OUT.ppm] MEMORY-FOLDER [GAME-FOLDER [DATA-FOLDER]]
 // exit code: 0 if the program ended by itself, 3 at an address where it has no memory. --picture: the last picture, to look at (a name
 // ending in .bin: its words as they are). --draws: a line for every scene and
 // draw of the graphics library, when the graphics processor gets to it. --card: scenes are drawn with the PC's graphics card (only when built with VITA_CARD);
@@ -162,13 +162,14 @@ void Add(uint32_t& sum, uint32_t word) { sum = (sum ^ word) * 0x01000193u; }
 int main(int argc, char** argv)
 {
     Player player;
-    const char* pictureFile = nullptr;
+    const char *pictureFile = nullptr, *font = "";
     bool draws = false, card = false;
     while (argc > 2 && argv[1][0] == '-')
     {
         if (!std::strcmp(argv[1], "--picture")) pictureFile = argv[2];
         else if (!std::strcmp(argv[1], "--draws")) draws = true;
         else if (!std::strcmp(argv[1], "--card")) card = true;
+        else if (!std::strcmp(argv[1], "--font")) font = argv[2];
         else if (std::strcmp(argv[1], "--input") || !player.Read(argv[2])) return std::fprintf(stderr, "can't read %s %s\n", argv[1], argv[2]), 2;
         argc -= 2;
         argv += 2;
@@ -261,6 +262,7 @@ int main(int argc, char** argv)
         };
     if (player.date) sys.clock = [&] { return player.date * 1000000; };
     sys.zone = player.zone;
+    sys.fontFile = font;
     if (argc > 2) sys.gameFolder = argv[2];
     if (argc > 3) sys.dataFolder = argv[3];
     const auto end = kernel.Load(argv[1]) ? kernel.Run() : vita::VitaKernel::End::NoMemory;
