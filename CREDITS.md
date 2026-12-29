@@ -342,6 +342,33 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   layout in `runtime/ps2/memory_card.h` and `memory_card.cpp` follows his description and his program;
   the code is written new. The card file is the 8 MB `.ps2` form PCSX2 uses, so players can bring their cards.
 
+## Nintendo 64 (in development: in the program, not shown yet)
+
+The console's hardware is ares's; the processor, the recompiler and the family are RecompArch's own. The processor part (`tools/mips/vr4300.py`,
+`vr4300_model.py`, `n64_finder.py`, `n64_code.py`, `n64_emit.py`, `runtime/n64/vr4300_ops.h`, `vr4300_run.h`) was written from
+public documents, on RecompArch's own MIPS code (`tools/mips/isa.py`, `flow.py`). It holds no code of another project.
+
+| What | From | How |
+|---|---|---|
+| the hardware: signal processor, drawing chip's commands, picture, sound, memory, cartridge, pads; the processor, only for a homebrew cartridge's loader | [ares](https://github.com/ares-emulator/ares) 99a40a4 by the ares team, Near and others (ISC): the files listed in `cmake/ares-n64-files.txt` | unchanged, downloaded by the build |
+| drawing on the graphics card | parallel-RDP and parts of Granite by Hans-Kristian Arntzen (Themaister) (MIT), volk by Arseny Kapoulkine (MIT), Vulkan-Headers (Apache-2.0), as they lie in ares | the same |
+| what those files need | [sljit](https://github.com/zherczeg/sljit) (BSD-2-Clause), [sse2neon](https://github.com/DLTcollab/sse2neon) (MIT), [xxHash](https://github.com/Cyan4973/xxHash) (BSD-2-Clause) | the same |
+| `runtime/n64/ares_stub/`, `n64_console.cpp`, `n64_processor.cpp` | written for RecompArch, with the names ares's files call | |
+
+Not used, downloaded or shipped: the console's start-up programs and the lock-out chips' programs in ares's archive, and `ares/n64/cic`
+(`cmake/ares-n64.cmake` says why). What the start-up program leaves behind, and the header of a cartridge, are described on
+[n64brew.dev](https://n64brew.dev/wiki/Main_Page).
+
+- **[libdragon](https://github.com/DragonMinded/libdragon)** (Unlicense): how its cartridges hold their program (`tools/n64/homebrew.py`, our
+  own code); its examples are what the console is tried with. None of its code is here.
+- **[ares](https://github.com/ares-emulator/ares)** by the ares team, Near and contributors (ISC): also the reference
+  for the processor. The results of 1206 single instructions run by its interpreter (commit 99a40a48) decide what the processor's
+  manual leaves open: division by zero, 32-bit instructions on registers that aren't sign-extended, odd floating-point
+  registers.
+- **NEC's VR4300, VR4305, VR4310 User's Manual** (U10504EJ7V0UM00): what each instruction, register and exception does. The
+  comments name its sections.
+- **[LLVM](https://llvm.org)** (Apache-2.0 with LLVM exceptions): its reading of 4925 instruction words, to check the table.
+
 ## Online services
 
 - **[GameTDB](https://www.gametdb.com)**: the hub's box art (View > Box art) is the cover scans
