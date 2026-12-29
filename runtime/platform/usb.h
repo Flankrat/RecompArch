@@ -24,6 +24,8 @@ struct UsbDevice;
 // Present devices with this vendor and product ID, whatever their driver (service says which;
 // only "WinUSB" ones have a path Usb_Open can use)
 std::vector<UsbDeviceInfo> Usb_Enumerate(uint16_t vendor, uint16_t product);
+// Whether UsbDk is installed: with it libusb reaches a device whatever driver it has (ios/usb/libusb_utils.cpp asks for it)
+bool Usb_HasUsbDk();
 // Opens a WinUSB device's first interface (nullptr: another program holds it, or it's gone)
 UsbDevice* Usb_Open(const std::string& path);
 void Usb_Close(UsbDevice* dev);

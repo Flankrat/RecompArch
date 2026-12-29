@@ -44,6 +44,7 @@ These are in the hub and can be played:
 | Game Boy, Game Boy Color | Experimental. Any `.gb` or `.gbc` file, no recipe needed. | Windows, Linux |
 | Game Boy Advance | New and experimental, tested mostly with homebrew. Any `.gba` file, no recipe and no BIOS file needed. | Windows, Linux |
 | Genesis / Mega Drive | New and experimental. | Windows, Linux |
+| Master System, Game Gear, SG-1000 | New and experimental, tested mostly with homebrew. Any `.sms`, `.gg` or `.sg` file, no recipe needed. | Windows, Linux |
 | NES | New and experimental, tested mostly with homebrew. Any `.nes` file whose cartridge board is known, no recipe needed. | Windows, Linux |
 | SNES | New and experimental, tested mostly with homebrew. Any `.sfc` or `.smc` file of a plain cartridge or one with the Super FX or SA-1 chip, no recipe needed. | Windows, Linux |
 | Virtual Boy | New and experimental, tested mostly with homebrew. Any `.vb` file, no recipe needed. In red or grey, for one eye, side by side, or for red and cyan glasses. | Windows, Linux |
@@ -57,7 +58,7 @@ These are in the hub and can be played:
 | PlayStation 3 | New and experimental, **homebrew only**: readable program files (`.elf`). Your own discs and downloads can be installed with your key file, but don't expect them to run yet. [What works and what doesn't](docs/players/consoles/playstation-3.md) | Windows, Linux |
 | Wii U | New and experimental. Homebrew that is one `.rpx` file, and your own, legally dumped games as decrypted folders (`code`, `content`, `meta`). No recipe needed, and no key file for these. Twelve games have been tried so far, on Windows and only for their first minutes. Eleven play; the twelfth needs Nintendo's online service. Expect faults. Encrypted games can be installed with your key file; none has been played that way yet. [How to install one](docs/players/setup.md#wii-u) | Windows, Linux |
 | Nintendo 3DS | New and experimental, **homebrew only**: programs that are one `.3dsx` file. No recipe and no system files needed. The mouse is the finger on the lower screen. Your own games can be installed, encrypted ones with your key file, but don't expect them to run yet. [What works and what doesn't](docs/players/consoles/nintendo-3ds.md) | Windows, Linux |
-| PSP | New and experimental, **homebrew only**: programs that are one file (`EBOOT.PBP`, `.prx`, `.elf`). No recipe and no system files needed. No disc games, no games from the PlayStation Store. [What works and what doesn't](docs/players/consoles/psp.md) | Windows, Linux |
+| PSP | New and experimental, **homebrew only**: programs (`EBOOT.PBP` with the files beside it, `.prx`, `.elf`) and discs (`.iso`, `.cso`, `.chd`) that aren't encrypted. No recipe and no system files needed. Bought games are encrypted and can't be installed. [What works and what doesn't](docs/players/consoles/psp.md) | Windows, Linux |
 | PlayStation Vita | New and experimental, **homebrew only**: programs that are one `.vpk` file. No recipe and no system files needed. The mouse is the finger on the screen. Your own games can be installed with your key file and the game's licence file, but don't expect them to run yet. [What works and what doesn't](docs/players/consoles/ps-vita.md) | Windows, Linux |
 
 Other consoles are still being worked on. The hub doesn't show them, and their games can't be installed.
@@ -183,7 +184,8 @@ and into its GCI folder if it has one; close Dolphin first). What would be repla
 Wii save's whole `data` folder) is kept next to it as `.before-export`. On Android, Dolphin's folder belongs to Dolphin, so the
 Save Manager exports to a folder you pick. A memory card file from an
 earlier version (`nand/memcard/<game ID>_A.raw`) has its saves moved into the folder on the
-next start and is renamed to `<game ID>_A.raw.converted`.
+next start and is renamed to `<game ID>_A.raw.converted` (if another program has the file open, a small
+`<game ID>_A.raw.moved` beside it says that it isn't to be read again, until it can be renamed).
 
 Before a play session first changes a game's saves, they are backed up: the memory card
 folder (or a Wii game's `data` folder) is copied to the game's `save_backups/` folder, one
@@ -688,6 +690,7 @@ Details for every core, and how to add a game, are in
 | `core_gb` | Game Boy, Game Boy Color (SM83) | RecompArch's own recompiler, on the hardware of [SameBoy](https://github.com/LIJI32/SameBoy) | `tools/gameboy/`, `runtime/gameboy/` |
 | `core_gba` | Game Boy Advance (ARM7TDMI) | RecompArch's own recompiler, on the hardware of [mGBA](https://github.com/mgba-emu/mgba) | `tools/gameboy/`, `tools/arm/`, `runtime/gameboy/` |
 | `core_md` | Genesis / Mega Drive (68000, Z80) | RecompArch's own recompilers, on the chips of [BlastEm](https://www.retrodev.com/blastem/) | `runtime/retro_sega/`, `runtime/m68k/`, `runtime/z80/` |
+| `core_sms` | Master System, Game Gear, SG-1000 (Z80) | RecompArch's own recompiler, on the picture chip, sound chip and cartridge boards of [MesenCE](https://github.com/nesdev-org/MesenCE), runtime libraries `recomparch_sms`, `recomparch_gg` and `recomparch_sg` | `tools/sms/`, `tools/z80/`, `runtime/retro_mesen/sms_*` |
 | `core_nes` | NES (6502) | RecompArch's own recompiler, on the picture chip, sound chip and cartridge boards of [MesenCE](https://github.com/nesdev-org/MesenCE) | `tools/nes/`, `tools/m6502/`, `runtime/retro_mesen/` |
 | `core_snes` | SNES (65816) | RecompArch's own recompiler, on the picture chip, sound chip, Super FX and SA-1 of [MesenCE](https://github.com/nesdev-org/MesenCE) | `tools/snes/`, `tools/w65816/`, `runtime/retro_mesen/` |
 | `core_vb` | Virtual Boy (V810) | RecompArch's own recompiler, on the picture, sound and timer chips of [Beetle VB](https://github.com/libretro/beetle-vb-libretro) (Mednafen) | `tools/vb/`, `tools/v810/`, `runtime/retro_vb/` |

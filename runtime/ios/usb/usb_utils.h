@@ -40,6 +40,11 @@ ListDevices(const std::function<bool(const struct libusb_device_descriptor&)>& f
 std::vector<DeviceInfo> ListDevices(const std::function<bool(const DeviceInfo&)>& filter =
                                         [](const DeviceInfo&) { return true; });
 
+// (RecompArch) A Santroller is an instrument that turns into a Wii one when it is told to. Whether the player chose it:
+// it is on the list itself, or one of the Wii instruments it can turn into is.
+constexpr DeviceInfo SANTROLLER{0x1209, 0x2882};
+bool IsSantrollerChosen(const std::set<DeviceInfo>& whitelist);
+
 }  // namespace USBUtils
 
 // The passthrough whitelist (Dolphin's Config::Get/SetUSBDeviceWhitelist, MainSettings.cpp): the
