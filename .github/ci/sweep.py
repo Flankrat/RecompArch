@@ -46,8 +46,15 @@ LEFT_OUT = [
     (r'xbox|x360|Xbox|ReXGlue', 'the Xbox cores are built by projects of their own, which these flags do not reach'),
     (r'^Standalone builds|^Stand-in|^Kinect driver', 'only looks whether something builds, no test runs'),
 ]
-# What may be reported without being a fault of ours: (checker, pattern in the report's text, reason). Every line needs a reason.
-KNOWN = []
+# What may be reported without being a fault: (checker, pattern in the report's first line, reason). Every line needs a reason.
+OTHERS = r'/(_deps|mesen-\w+|blastem-\w+|melonds|mednafen)/[^:]*:'    # emulators' own code that we build
+KNOWN = [
+    ('address', r'runtime error: left shift of', 'a number shifted so that its sign changes or bits fall off the top: C++20 says what comes out, and '
+                                                 'clang does the same in C'),
+    ('address', OTHERS + r'.*runtime error: (load|store) of misaligned address', 'an emulator reads one number across a boundary: the processors '
+                                                                                 'we build for (x86-64, ARM64) do that in hardware'),
+    ('address', OTHERS + r'.*null pointer passed as argument', 'an emulator copies or fills nothing (length 0) at no place: nothing is touched'),
+]
 # memory that is only read, or a number: the rest is held back
 OPEN = re.compile(r'data race|lock-order-inversion|signal-unsafe|thread leak|destroy of a locked mutex|unlock of an unlocked|double lock|heap-use-after-free \(race\)|'
                   r'runtime error:|CHECK failed|out of memory|allocation-size-too-big|calloc-overflow|requested allocation size|'
@@ -150,7 +157,7 @@ def sort_report(check, text, root):
         # (only read, at a place in the code: a jump into nowhere has none)
         read = re.search(r'^READ of size|caused by a READ', text, re.M) and frames and not re.search(r'use-after|PC is at a non-executable', text)
         held = not (read or OPEN.search(first) and 'SEGV' not in first) or check == 'thread' and bool(re.search(r'use-after-free \(|use-after-free$|SEGV', first))
-    known = next((why for c, pattern, why in KNOWN if c == check and re.search(pattern, text)), None)
+    known = next((why for c, pattern, why in KNOWN if c == check and re.search(pattern, first)), None)
     return {'key': f'{title} | {place}', 'title': title[:200], 'place': place, 'held': held, 'known': known,
             'frames': [f'{a[:120]} {b}' for a, b in ours[:8]]}
 
