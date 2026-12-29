@@ -18,6 +18,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <string>
+#include <utility>
 #include <vector>
 
 void UiBackend_Init(void* nativeWindow)
@@ -60,6 +61,10 @@ void UiWindow_Show()
 // desktop sees a window that answers)
 void UiWindow_KeepResponding() { SDL_PumpEvents(); }
 
+// What was dropped on the window: SDL tells file by file, between a begin and a complete
+static std::vector<std::filesystem::path> s_dropping, s_dropped;
+std::vector<std::filesystem::path> UiWindow_TakeDropped() { return std::exchange(s_dropped, {}); }
+
 bool UiWindow_Pump(uint32_t& newWidth, uint32_t& newHeight)
 {
     newWidth = newHeight = 0;
@@ -76,6 +81,9 @@ bool UiWindow_Pump(uint32_t& newWidth, uint32_t& newHeight)
         if (ImGui::GetCurrentContext()) ImGui_ImplSDL3_ProcessEvent(&e);
         if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
             open = false;
+        else if (e.type == SDL_EVENT_DROP_BEGIN) s_dropping.clear();
+        else if (e.type == SDL_EVENT_DROP_FILE && e.drop.data) s_dropping.emplace_back(e.drop.data);
+        else if (e.type == SDL_EVENT_DROP_COMPLETE) s_dropped = std::exchange(s_dropping, {});
         else if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED)
         {
             newWidth = (uint32_t)std::max(1, (int)e.window.data1);
@@ -218,7 +226,7 @@ bool Dialog_PickDiscImage(std::filesystem::path& out)
     // (Xbox game folders only in a build with those cores; the small consoles' endings only of those the hub shows, as
     // install.cpp kInstallImageFilter)
     static const std::string pattern = [] {
-        std::string p = "iso;rvz;wia;wbfs;ciso;gcz;nfs;xiso;xex;xbe";
+        std::string p = "iso;rvz;wia;wbfs;ciso;gcz;nfs;xiso;xex;xbe;dol";
         for (const std::string& e : Install_Endings()) p += ";" + e;
         return p;
     }();

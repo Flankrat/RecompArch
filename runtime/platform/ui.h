@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 // Launcher-window, desktop-integration and file-dialog functions, implemented per platform.
 
@@ -30,6 +31,8 @@ bool UiWindow_Pump(uint32_t& newWidth, uint32_t& newHeight);
 // the window as unresponsive and the hang watchdog says nothing; a resize or close seen here waits for
 // the next Pump.
 void UiWindow_KeepResponding();
+// The files and folders dropped on the window since the last call, all of one drop at once; empty: none
+std::vector<std::filesystem::path> UiWindow_TakeDropped();
 
 // ---- ImGui's platform side ----
 // nativeWindow: the HWND on Windows, the SDL window elsewhere.
