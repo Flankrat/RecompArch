@@ -506,14 +506,13 @@ namespace coreinit
 	{
 		OSFastMutex* mutex;
 		OSThread_t* starved;	// the one that waits for so long; null: none now
-		bool isKept;			// since keptSince; from when it is given back until somebody has it
-		uint64 keptSince;
+		bool isKept;			// from when it is given back until somebody has it
 		uint64 helped;			// when a starved one last got it; 0: never yet
 	};
 	static std::vector<Hogged> s_hogged;	// (scheduler lock)
 	static constexpr uint32 kInVain = 3;
 	static constexpr uint64 kPassedOverFor = Espresso::CORE_CLOCK / 20;
-	static constexpr uint64 kKeptFor = Espresso::CORE_CLOCK / 200;
+	static constexpr uint64 kLetsGoFirstFor = Espresso::CORE_CLOCK / 200;
 	static constexpr uint64 kStillHogged = Espresso::CORE_CLOCK;	// (so long after that, the first wake-up in vain is enough)
 	static constexpr uint32 kMoment = Espresso::TIMER_CLOCK / 50000;
 
@@ -547,7 +546,7 @@ namespace coreinit
 		std::erase_if(s_hogged, [](const Hogged& one) { return !one.starved && CyclesSince(one.helped) >= kStillHogged; });
 		Hogged* one = FindHogged(fastMutex);
 		if (!one)
-			one = &s_hogged.emplace_back(Hogged{fastMutex, nullptr, false, 0, 0});
+			one = &s_hogged.emplace_back(Hogged{fastMutex, nullptr, false, 0});
 		// (one at a time: the one of higher priority)
 		if (one->starved && one->starved->effectivePriority <= thread->effectivePriority && WantsAndMayRun(one->starved, fastMutex))
 			return false;
@@ -577,15 +576,16 @@ namespace coreinit
 		if (one->starved->state == OSThread_t::THREAD_STATE::STATE_WAITING)
 			fastMutex->threadQueueSmall.cancelWait(one->starved);
 		one->isKept = true;
-		one->keptSince = cafe::Cycles();
 	}
 	static void LetStarvedGoFirst(OSFastMutex* fastMutex, OSThread_t* currentThread)
 	{
-		while (Hogged* const one = FindHogged(fastMutex))
+		// (counted from here, not from when the mutex was given back: a third thread may take it and give it back all the while)
+		const uint64 since = cafe::Cycles();
+		while (const Hogged* const one = FindHogged(fastMutex))
 		{
 			if (!one->isKept || one->starved == currentThread || !fastMutex->owner.IsNull() || !OSIsInterruptEnabled())
 				return;
-			if (!WantsAndMayRun(one->starved, fastMutex) || CyclesSince(one->keptSince) >= kKeptFor)
+			if (!WantsAndMayRun(one->starved, fastMutex) || CyclesSince(since) >= kLetsGoFirstFor)
 			{
 				ForgetHogged(fastMutex);	// (it starts over, so that a thread that can't come costs the others little)
 				return;
