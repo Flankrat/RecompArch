@@ -9,11 +9,14 @@
 #include "install/rom_games.h"
 #include "install/rom_sets.h"
 
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -105,6 +108,27 @@ static void AnyFolder(const fs::path& at)
     watch.cancel = true;
     s_why = "x";
     CHECK(!FolderGame_Find({ at / "Deep" }, game, s_why, &watch) && game.empty() && s_why.empty());
+    // stopped after the files are known, while thousands of lists are compared with each other: that is heard too
+    for (int i = 0; i < 1500; i++) Put(at / "Lists" / (std::to_string(i) + ".cue"), "FILE \"none.bin\" BINARY\n");
+    const auto search = [&](bool stop) {   // the milliseconds from the last file looked at to the end
+        FolderSearch lists;
+        std::atomic<bool> done{ false };
+        std::thread run([&] {
+            fs::path none;
+            std::string text;
+            FolderGame_Find({ at / "Lists" }, none, text, &lists);
+            done = true;
+        });
+        while (lists.looked < 1500 && !done) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        const auto from = std::chrono::steady_clock::now();
+        if (stop) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        lists.cancel = stop;
+        run.join();
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
+    };
+    const double whole = search(false), cut = search(true);
+    printf("1500 lists: %.0f ms, stopped after %.0f ms\n", whole, cut);
+    CHECK(whole < 200 || cut < whole / 2);
     // hundreds of images that can't be read are many games, and not all of them are opened to find out
     for (int i = 0; i < 300; i++) Put(at / "Many" / (std::to_string(i) + ".iso"), "x");
     CHECK(Found({ at / "Many" }).empty() && Says("There are many games in it"));
@@ -279,7 +303,12 @@ static void Discs(const fs::path& at, const fs::path& hub)
     const fs::path wii = at / "Own Boat (Wii)", data = wii / "DATA" / "sys" / "main.dol";
     Unpacked(wii / "DATA", "RZ9E01", true), Unpacked(wii / "UPDATE", "RZ9E02", true);
     for (const char* demo : { "P-HA8E", "P-HA9E", "P1212371264", "CHANNEL" }) Unpacked(wii / demo, "HZ9E01", true);   // (as Dolphin names them)
-    CHECK(disc_folder::IsOtherPartition("p-ha8e") && !disc_folder::IsOtherPartition("p-47 aces") && !disc_folder::IsOtherPartition("p") && !disc_folder::IsOtherPartition("pikes") && !disc_folder::IsOtherPartition("data"));
+    for (const char* name : { "P-HA8E", "P3", "INSTALL" }) CHECK(disc_folder::IsOtherPartition(wii / name) && !disc_folder::IsOtherPartition(at / "alone" / name));
+    for (const char* name : { "P-47 Aces", "P", "Pikes", "DATA" }) CHECK(!disc_folder::IsOtherPartition(wii / name));
+    // a game's own folder may have such a name
+    const fs::path short_name = at / "alone" / "P3" / "sys" / "main.dol";
+    Unpacked(at / "alone" / "P3", "GZ9E01", false);
+    CHECK(FolderGame_IsGameFile(short_name) && Same(Found({ at / "alone" / "P3" }), short_name));
     CHECK(!FolderGame_IsGameFile(wii / "P-HA8E" / "sys" / "main.dol") && !FolderGame_IsGameFile(wii / "P1212371264" / "sys" / "main.dol"));
     CHECK(Same(Found({ wii }), data) && Same(Found({ wii / "DATA" }), data) && !FolderGame_IsGameFile(wii / "UPDATE" / "sys" / "main.dol") && Install_GameId(data) == "RZ9E01");
     const fs::path wiiTo = hub / "unpacked" / "wii";

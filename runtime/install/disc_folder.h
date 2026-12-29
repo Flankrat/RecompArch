@@ -50,10 +50,15 @@ inline bool Read(const fs::path& file, size_t most, Bytes& out)
     return !size || (bool)f.read((char*)out.data(), (std::streamsize)size);
 }
 
-// Whether a folder has a name that Dolphin gives a partition other than the game's (its NameForPartitionType: letters, or a number)
-inline bool IsOtherPartition(const std::string& name)
+// Whether a folder is a partition of a Wii disc other than the game's, by the name that Dolphin gives it (its NameForPartitionType: letters,
+// or a number). A player may call a game's own folder "P3", so such a name only counts beside the disc's DATA
+inline bool IsOtherPartition(const fs::path& folder)
 {
-    if (name == "update" || name == "channel" || name == "install") return true;
+    const std::string name = LowerName(folder);
+    if (name == "update" || name == "channel") return true;
+    std::error_code ec;
+    if (!fs::is_regular_file(folder.parent_path() / "DATA" / "sys" / "boot.bin", ec)) return false;
+    if (name == "install") return true;
     const auto all = [&](size_t from, bool letters) {
         return std::all_of(name.begin() + (ptrdiff_t)from, name.end(), [&](char c) { return (c >= '0' && c <= '9') || (letters && c >= 'a' && c <= 'z'); });
     };
@@ -68,8 +73,7 @@ inline Bytes Header(const fs::path& file)
     if (LowerName(file) != "main.dol") return {};
     std::error_code ec;
     const fs::path sys = fs::absolute(file, ec).lexically_normal().parent_path(), root = sys.parent_path();
-    const std::string part = LowerName(root);
-    if (ec || LowerName(sys) != "sys" || IsOtherPartition(part) || !fs::is_directory(root / "files", ec)) return {};
+    if (ec || LowerName(sys) != "sys" || IsOtherPartition(root) || !fs::is_directory(root / "files", ec)) return {};
     Bytes boot;
     if (!Read(sys / "boot.bin", 1u << 16, boot) || boot.size() < kBootBytes) return {};
     // (the marks of a Wii and a GameCube disc)
