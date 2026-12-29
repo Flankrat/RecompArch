@@ -427,6 +427,80 @@ FAR void never_waits(u32 pool, u32 pictures)
     sceClibPrintf("ended %x\n", sceGxmTerminate());
 }
 
+/* What a scene's time depends on, and what waits for it. All scenes here are empty.
+   - Its valid region counts, not its target: forty small ones in the largest target there is take less than a beat, ten whole ones 335 ms (20 beats). A region
+     larger than the target is the whole target
+   - At most 64 are on their way: after two hundred whole screens (209 ms) nobody waited for, sceGxmFinish has four beats left to wait, not twelve
+   - A sync object that only a scene at work names (nothing waits any more) is destroyed: a new one gets its handle only when that scene is through
+   - sceGxmTerminate waits for scenes at work too: forty whole screens, two beats */
+static u32 g_open[3];                                               /* context, target, sync object */
+FAR void scenes_of(int count, u32 context, u32 target, u32 sync, const u32* region)
+{
+    const u32 color[12] = { 0 };
+    for (int i = 0; i < count; i++)
+    {
+        sceGxmBeginScene(context, 0, target, region, 0, sync, color, 0);
+        sceGxmEndScene(context, 0, 0);
+    }
+}
+FAR u32 finish_beats(u32 context, u32 before)
+{
+    sceGxmFinish(context);
+    return (u32)sceDisplayGetVcount() - before;
+}
+FAR u32 next_beat(void)
+{
+    sceDisplayWaitVblankStart();
+    return (u32)sceDisplayGetVcount();
+}
+/* A display function that gives more scenes than may be on their way, all of them waiting for this very picture: it must not be made to wait for them */
+static void show_and_draw(const void* data)
+{
+    show_now(data);
+    scenes_of(70, g_open[0], g_open[1], g_open[2], 0);
+}
+__attribute__((used)) void (*const g_showAndDraw)(const void*) = show_and_draw;
+FAR void scene_times(u32 pool, u32 pictures)
+{
+    static u32 host[0x800 / 4 + 2];
+    const u32 how[5] = { 0, 2, (u32)show_and_draw, sizeof(struct picture), 0x100000 };
+    const u32 context_is[11] = { (u32)host, sizeof host, pool, 0x20000, pool + 0x20000, 0x80000, pool + 0xA0000, 0x40000, pool + 0xE0000, 0x4000, 0x04000000 };
+    const u32 screen_is[5] = { 0, 544u << 16 | 960, 1, 0, 0xFFFFFFFF }, largest_is[5] = { 0, 4096u << 16 | 4096, 1, 0, 0xFFFFFFFF };
+    const u32 small[2] = { 63, 63 }, huge[2] = { 0xFFFFFFFF, 0xFFFFFFFF };
+    const struct picture p = { pictures, 0 };
+    u32 context = 0, screen = 0, largest = 0, a = 0, b = 0, later = 0;
+    const int r = sceGxmInitialize(how);
+    sceGxmCreateContext(context_is, &context);
+    sceGxmCreateRenderTarget(screen_is, &screen);
+    sceGxmCreateRenderTarget(largest_is, &largest);
+    u32 before = next_beat();
+    scenes_of(40, context, largest, 0, small);
+    sceClibPrintf("times %x: small regions %u, ", r, finish_beats(context, before));
+    before = next_beat();
+    scenes_of(10, context, largest, 0, huge);
+    sceClibPrintf("whole %u, ", finish_beats(context, before));
+    before = next_beat();
+    scenes_of(200, context, screen, 0, 0);
+    const u32 given = (u32)sceDisplayGetVcount();
+    const u32 left = finish_beats(context, given);
+    sceClibPrintf("two hundred %u beats, %d of them left at the end, ", (u32)sceDisplayGetVcount() - before, left >= 3 && left <= 4 ? 4 : (int)left);
+    sceGxmSyncObjectCreate(&a);
+    scenes_of(1, context, screen, a, 0);
+    sceGxmSyncObjectDestroy(a);
+    sceGxmSyncObjectCreate(&b);
+    sceGxmFinish(context);
+    sceGxmSyncObjectCreate(&later);
+    sceClibPrintf("handle of a scene at work: at once %d, later %d, ", a == b, a == later);
+    g_open[0] = context, g_open[1] = screen, g_open[2] = b;
+    sceGxmDisplayQueueAddEntry(b, b, &p);
+    sceClibPrintf("given by the display's thread %x, ", sceGxmDisplayQueueFinish());
+    sceGxmFinish(context);
+    before = next_beat();
+    scenes_of(40, context, screen, 0, 0);
+    const int ended = sceGxmTerminate();
+    sceClibPrintf("ended %x after %u beats\n", ended, (u32)sceDisplayGetVcount() - before);
+}
+
 int start(void)
 {
     const u32 how[5] = { 0, 2, (u32)show, sizeof(struct picture), 0x100000 }, odd[5] = { 0, 2, (u32)show, sizeof(struct picture), 0x1000 }, many[5] = { 0, 17, (u32)show, 8, 0x100000 },
@@ -448,6 +522,7 @@ int start(void)
     reused_handle(pool, pictures);
     reused_open(pool, pictures);
     never_waits(pool, pictures);
+    scene_times(pool, pictures);
     sceClibPrintf("without a queue %x, %x %x, ", sceGxmInitialize(quiet), sceGxmDisplayQueueFinish(), sceGxmDisplayQueueAddEntry(1, 1, &none));
     sceClibPrintf("ended %x\n", sceGxmTerminate());
     sceKernelExitProcess(0);

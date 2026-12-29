@@ -423,6 +423,14 @@ class PictureTest(kernel.Programs):
         m.end()
         self.check(m)
 
+    def test_samples_each_kept(self):
+        """A target with four samples a pixel, but a surface that would keep each of them (no averaging): drawn with one, and said"""
+        m = Model(48)
+        m.scene(0, samples=2, poke=((2, 0x80000000),))
+        m.draw([(2, 2, 0), (60, 3, 0), (31, 44, 0)], (9, 8, 7, 6))
+        m.end()
+        self.check(m, ['several samples a pixel, each kept by itself (drawn with one)'])
+
     def test_textures(self):
         """Texels fetched by our own sampling instruction (the stand-in sampler layout, vita_shader.h): a linear texture and a strided one, every way of
         addressing, the eight orders of an eight-bit texel, and filtering between texels"""

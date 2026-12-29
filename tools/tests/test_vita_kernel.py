@@ -312,6 +312,7 @@ class KernelTest(Programs):
                     'reused 0: destroyed 0, same handle 0, shown 0a1b, drawn 2, ended 0',
                     'reused while open 0: destroyed 0, same handle 0, shown 1a, drawn 2, ended 0',
                     'never waits 0: given 0, finished 1, seen 1, forty scenes 2 beats, more than one scene a beat 1, fewer than thirty 1, ended 0',
+                    'times 0: small regions 0, whole 20, two hundred 12 beats, 4 of them left at the end, handle of a scene at work: at once 0, later 1, given by the display\'s thread 0, ended 0 after 2 beats',
                     'without a queue 0, 805b0000 805b0000, ended 0',
                 ])
                 self.assertRegex(lines[-1], r'^\[end: code 0, 960x544 ')

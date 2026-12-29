@@ -29,10 +29,11 @@ void VitaGraphics::Happened(uint32_t sync, uint64_t event)
 {
     if (const auto it = syncs.find(sync); it != syncs.end()) it->second.done = std::max(it->second.done, event);
 }
-// How long the graphics processor works on a scene, in the console's cycles. Nobody has published it, so this is a guess on the short side: 2 ns for each
-// pixel of the target, a millisecond for a whole screen, about what it takes to fetch and store the picture alone. That it is something at all matters: a
-// program that never waits for the screen (SDL 3 does that unless it is told otherwise) is held back by nothing else. With no time at all it made hundreds
-// of pictures between two of the screen's beats, and the PC had to draw every one of them
+// How long the graphics processor works on a scene, in the console's cycles: 2 ns for each pixel of the scene's valid region (half a billion pixels a second),
+// a millisecond for a whole screen. A guess on the slow side: no public measurement is known, and specifications give 0.8 to 4 billion pixels a second. What
+// is drawn in the scene isn't counted, so an empty one costs as much as a full one: its picture is fetched and stored all the same. That it is something at
+// all matters: a program that never waits for the screen (SDL 3 does that unless it is told otherwise) is held back by nothing else. With no time at all it
+// made hundreds of pictures between two of the screen's beats, and the PC had to draw every one of them
 uint64_t VitaGraphics::SceneTime(const Scene& s) const { return std::max<uint64_t>(s.pixels * 2 * VitaKernel::kCyclesPerUs / 1000, 1); }
 // The scenes the graphics processor is through with by now
 void VitaGraphics::Finish(VitaKernel& k)
@@ -428,7 +429,8 @@ uint32_t BeginScene(K& k, C& c)
     uint32_t region[2] = {target->second.width - 1u, target->second.height - 1u};
     if ((c.r[3] && !ReadWords(k, c.r[3], region)) || (color && !ReadWords(k, color, s.colorSurface)) || (depth && !ReadWords(k, depth, s.depthSurface))) return kPointer;
     s.target = c.r[2];
-    s.pixels = (uint64_t)target->second.width * target->second.height, s.samples = target->second.samples;
+    // (the largest x and y that count; a region larger than the target counts as the whole target)
+    s.pixels = std::min<uint64_t>(region[0] + 1ull, target->second.width) * std::min<uint64_t>(region[1] + 1ull, target->second.height), s.samples = target->second.samples;
     s.sync = sync;
     s.after = sync ? g.syncs[sync].shown : 0;
     s.color = color, s.depth = depth;
@@ -468,6 +470,10 @@ uint32_t EndScene(K& k, C& c)
     it->second.scene = {};
     it->second.inScene = false;
     g.Go(k);
+    // Too many on their way: the program goes on when the graphics processor has caught up (kMostScenes). Not the display queue's own thread: the scenes may
+    // wait for the very picture that it is about to show. (The scene is given in any case, so a thread that may not wait gets no error)
+    if (k.Current().id == g.thread) return 0;
+    k.WaitUntil(*k.FindObject(g.moment, K::Object::Moment), [&k] { return Of(k).scenes.size() + Of(k).working.size() <= G::kMostScenes; });
     return 0;
 }
 

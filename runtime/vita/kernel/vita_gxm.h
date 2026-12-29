@@ -5,7 +5,7 @@
 //
 // Two workers besides the program:
 //   the graphics processor  takes finished scenes in their order. A scene that has a sync object waits until the screen has let go of its buffer. Each
-//                           takes it some time (SceneTime); the kernel's alarm (VitaKernel::At) tells when it is through
+//                           takes it some time (SceneTime); the kernel's alarm (VitaKernel::At) tells when it is through. A program too far ahead waits (kMostScenes)
 //   the display queue       takes pictures in their order. Each waits until its buffer is drawn, then a thread of the system's runs the program's
 //                           own function for it, which gives the picture to the screen and waits for the beat
 // A sync object is a line of numbered events (`given`) and how many of them have happened (`done`): "drawn" and "shown" take turns on it.
@@ -24,6 +24,11 @@ namespace vita
 struct VitaGraphics
 {
     static constexpr uint32_t kNotifications = 512, kDriver = 0x40000, kHandles = 0x4000;       // our block: the program's notification words, callback data, handles
+    // So many scenes may be on their way before sceGxmEndScene waits. The console's own number isn't known to us, but it has one: its buffers for commands are
+    // finite. Without any, a program that gives scenes faster than they are drawn and waits for nothing gets further ahead of its picture for ever. 64 is
+    // four pictures of 16 whole screens, and 16 are all that fit between two beats of the screen (SceneTime): a program that keeps up with whole
+    // screens never meets it, and one that doesn't is at most four beats ahead
+    static constexpr size_t kMostScenes = 64;
 
     struct Sync { uint64_t given = 0, done = 0, shown = 0; };       // shown: the last event of a display queue on it
     struct Notification { uint32_t address = 0, value = 0; };
@@ -65,7 +70,7 @@ struct VitaGraphics
         bool color = false, depth = false;
         uint32_t colorSurface[12] = {}, depthSurface[5] = {};       // as they were at its beginning
         uint32_t xMost = 0, yMost = 0;
-        uint64_t pixels = 0;                            // of its target, and its samples a pixel (SceGxmMultisampleMode)
+        uint64_t pixels = 0;                            // of its valid region; samples: a pixel, as its target has them (SceGxmMultisampleMode)
         uint32_t samples = 0;
         Notification vertex, fragment;
     };
