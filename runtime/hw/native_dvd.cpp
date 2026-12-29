@@ -449,13 +449,14 @@ struct
 } // namespace
 
 // A field of a DVD command block where it can be read or written: the block may be in a paging
-// game's virtual memory (Rebel Strike's at 7F812E04), and then the field is where its page table
-// maps it, as its own code would see it (ppc_mmu_translate, its page-fault handler filling a page
-// not in yet); 0: unreachable here
-uint32_t BlockField(PPCContext& ctx, uint8_t* base, uint32_t block, uint32_t off, bool write)
+// game's virtual memory (Rebel Strike's at 7F812E04), and then the field is where its page table has
+// it now. 0: not in memory. The callers look all their fields up before they do anything and
+// leave the call to the game's own code when one is missing: a page fault runs the game's pager,
+// which can put out the page of a field looked up a moment ago (cpu.h Cpu_MmuLookup).
+uint32_t BlockField(const PPCContext& ctx, uint32_t block, uint32_t off, bool write)
 {
-    if ((block >> 28) == 0x8 || (block >> 28) == 0xC) return block + off;
-    return g_mmuGame ? ppc_mmu_translate(ctx, base, block + off, write ? 1 : 0) : 0u;
+    uint32_t at = 0;
+    return Cpu_MmuLookup(ctx, block + off, 4, write, at) ? at : 0u;
 }
 
 // Whether a case of stateBusy at t is one of the audio status ones, the same 9 words in every
@@ -509,8 +510,9 @@ PPC_OVERRIDE(stateBusy)
         return;
     }
     const uint32_t block = (uint32_t)ctx.r[3];
-    auto at = [&](uint32_t off, bool write) { return BlockField(ctx, base, block, off, write); };
-    const uint32_t cmdAt = at(8, false);
+    const uint32_t cmdAt = BlockField(ctx, block, 8, false), offsetAt = BlockField(ctx, block, 16, false),
+                   lengthAt = BlockField(ctx, block, 20, false), addrAt = BlockField(ctx, block, 24, false),
+                   sizeAt = BlockField(ctx, block, 28, true), doneAt = BlockField(ctx, block, 32, false);
     const uint32_t cmd = cmdAt ? Read32(cmdAt) : 99;
     const uint32_t target = cmd < v.cases ? Read32(v.jumpTable + 4 * cmd) : 0;
     uint32_t subcmd = 0, audioCb = 0;
@@ -527,7 +529,8 @@ PPC_OVERRIDE(stateBusy)
         ctx.r[1] = sp;
         return;
     }
-    if (target != v.at + 4 * v.build->readAt || (v.build->zeroCheck && Read32(at(20, false)) == 0))
+    if (target != v.at + 4 * v.build->readAt || !offsetAt || !lengthAt || !addrAt || !sizeAt || !doneAt ||
+        (v.build->zeroCheck && Read32(lengthAt) == 0))
     {
         static int told = 0;   // (the first few commands left to the game's code, for checking)
         PROGRAM_STATICS(told);   // (game_addrs.h: told again in another program)
@@ -541,13 +544,13 @@ PPC_OVERRIDE(stateBusy)
     }
     Write32(v.lastState, v.self);
     DI_Write32(0x04, DI_Read32(0x04));   // (the cover register written back: its interrupt bits acknowledged)
-    const uint32_t done = Read32(at(32, false)), left = Read32(at(20, false)) - done;
+    const uint32_t done = Read32(doneAt), left = Read32(lengthAt) - done;
     const uint32_t size = left > v.chunk ? v.chunk : left;
-    Write32(at(28, true), size);
+    Write32(sizeAt, size);
     const uint32_t sp = (uint32_t)ctx.r[1];
     Write32(sp - 8, sp);
     ctx.r[1] = sp - 8;   // (the library's frame for the call)
-    const uint32_t addr = Read32(at(24, false)), offset = Read32(at(16, false));
+    const uint32_t addr = Read32(addrAt), offset = Read32(offsetAt);
     CallGame(ctx, base, v.lowRead, addr + done, size, offset + done, v.cb);
     ctx.r[1] = sp;
 }
@@ -706,9 +709,9 @@ PPC_OVERRIDE(cbForStateBusy)
         return;
     }
     const uint32_t block = Read32(v.executing);
-    const uint32_t doneAt = BlockField(ctx, base, block, 32, true), sizeAt = BlockField(ctx, base, block, 28, false),
-                   lengthAt = BlockField(ctx, base, block, 20, false), stateAt = BlockField(ctx, base, block, 12, true),
-                   cbAt = BlockField(ctx, base, block, 40, false);
+    const uint32_t doneAt = BlockField(ctx, block, 32, true), sizeAt = BlockField(ctx, block, 28, false),
+                   lengthAt = BlockField(ctx, block, 20, false), stateAt = BlockField(ctx, block, 12, true),
+                   cbAt = BlockField(ctx, block, 40, false);
     if (!doneAt || !sizeAt || !lengthAt || !stateAt || !cbAt)
     {
         PPC_ORIGINAL(cbForStateBusy);
