@@ -262,14 +262,21 @@ static void InChild(const fs::path& file)
     _exit(4);
 }
 static int s_opened = 0;   // how many images the scan opened
-static int s_small = 0;    // how many of them the real Install_GameId gives to the small consoles' reader, not to the one for GameCube and Wii discs
+static int s_small = 0;    // how many of them went to the small consoles' reader, not to the one for GameCube and Wii discs
 static std::atomic<bool> s_long{ false }, s_reading{ false };   // a file of gigabytes: read until it is canceled
 static bool s_haveKey = false;   // whether the made-up "WII" files can be read
 std::string Install_GameId(const fs::path& image)
 {
     s_opened++;
-    if (Rom_IsFile(image)) s_small++;
     InChild(image);
+    // (a small console's file, as the real one does it: that reader says whether it is a game. The first letters below would make a damaged one a game)
+    if (Rom_IsFile(image))
+    {
+        s_small++;
+        RomInfo rom;
+        std::string why;
+        return Rom_Read(image, rom, why) ? rom.id : std::string();
+    }
     const std::string s = ReadHostFile(image);
     if (s.rfind("NOGAME", 0) == 0 || (s.rfind("WII", 0) == 0 && !s_haveKey)) return "";
     return s.rfind("WII", 0) == 0 ? "RZZE01" : s.substr(0, 6);
