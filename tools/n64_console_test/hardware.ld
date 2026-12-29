@@ -1,0 +1,1 @@
+SECTIONS{ . = BASE; .all : { *(.start) *(.text .text.*) . = ALIGN(16); *(.rodata .rodata.* .data .data.*) . = ALIGN(16); } =0x00000000 .bss : { *(.bss .bss.* COMMON) } /DISCARD/ : { *(.reginfo .MIPS.abiflags .pdr .comment) } }

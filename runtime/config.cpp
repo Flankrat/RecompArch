@@ -756,6 +756,7 @@ std::string TextOf(const Config& c, const std::string& base, bool allFamilies)
     {
         const FamilySettingsTable& table = tables[t];
         const std::string prefix = std::string(table.id) + ".";
+        const LibraryConsole* library = LibraryConsole_Find(table.console);
         const bool consoleBuilt = (std::strcmp(table.console, "x360") == 0 && AppInfo::kHasXbox360) ||
                                   (std::strcmp(table.console, "xbox") == 0 && AppInfo::kHasXbox) ||
                                   (std::strcmp(table.console, "gb") == 0 && AppInfo::kHasGameBoy) ||
@@ -766,7 +767,7 @@ std::string TextOf(const Config& c, const std::string& base, bool allFamilies)
                                   (std::strcmp(table.console, "vb") == 0 && AppInfo::kHasVirtualBoy) ||
                                   (std::strcmp(table.console, "ps1") == 0 && AppInfo::kHasPlayStation) ||
                                   (std::strcmp(table.console, "nds") == 0 && AppInfo::kHasNds) ||
-                                  LibraryConsole_Find(table.console);
+                                  (library && !library->rom.unfinished);   // (a console the hub hides has no section either)
         auto held = c.familySettings.lower_bound(prefix);
         const bool holds = held != c.familySettings.end() && held->first.compare(0, prefix.size(), prefix) == 0;
         if (!consoleBuilt && !holds && !allFamilies) continue;
