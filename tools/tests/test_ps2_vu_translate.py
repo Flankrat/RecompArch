@@ -18,7 +18,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-import unittest.mock
 
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(TOOLS)
@@ -446,6 +445,37 @@ class ReadTest(unittest.TestCase):
         p = vt.Program(memory([(NOP, IDLE)] * 40 + [(NOP | END, IDLE), (NOP, IDLE)]), 1, 0)
         self.assertEqual([at // 8 for at, _ in p.blocks], [0, vt.LONGEST, 2 * vt.LONGEST, 3 * vt.LONGEST])
 
+    def test_bodies_are_shared(self):
+        """What a block does is written once for all blocks that do the same, and never for two of which one does something else."""
+        add, ends = special("addx") | 15 << 21 | 1 << 11 | 1 << 6, [(NOP | END, IDLE), (NOP, IDLE)]
+        def of(pairs, unit=1, start=0, head=0):
+            """The bodies of a program, those of the block at `head`."""
+            p = vt.Program(memory([(NOP, IDLE)] * (start // 8) + pairs), unit, start)
+            return {p.body(at, state) for at, state in p.blocks if at == start + head}
+        base = [(add, IDLE), (NOP, low("ibne", 1, 0, 1)), (NOP, IDLE), *ends]
+        self.assertEqual(len(of(base)), 1)
+        # The same elsewhere: the same body, which is told where it lies.
+        self.assertEqual(of(base), of(base, start=0x200))
+        # One thing different each time: the unit, a register, a lane, a branch's distance and kind, the number of pairs, the pair behind a branch,
+        # a number in a lower word, an M bit.
+        others = [of(base, unit=0), of([(add ^ 1 << 6, IDLE), *base[1:]]), of([(add ^ 1 << 21, IDLE), *base[1:]]), of([base[0], (NOP, low("ibne", 1, 0, 2)), *base[2:]]),
+                  of([base[0], (NOP, low("ibeq", 1, 0, 1)), *base[2:]]), of([(add, IDLE), *base]), of([*base[:2], (add, IDLE), *ends]),
+                  of([(add | NUMBER, 5), *base[1:]]), of([(add | NUMBER, 6), *base[1:]]), of([*base[:2], (NOP | HAND, IDLE), *ends])]
+        every = [of(base), *others]
+        self.assertEqual(len(set.union(*every)), sum(map(len, every)))
+        # Which flags are on their way when it begins, and whether somebody looks at them: the same pairs, but not the same body.
+        look = [(NOP, low("fmand", 2, 1))] + ends
+        came = [of([(up, IDLE)] + [(NOP, IDLE)] * wait + [(NOP, low("b", imm=1)), (NOP, IDLE), *look], head=8 * (wait + 2 + 1)) for up, wait in ((NOP, 0), (add, 0), (add, 1), (add, 9))]
+        self.assertEqual([len(c) for c in came], [1] * 4)
+        self.assertEqual(came[0], came[3])      # nothing on its way: long over
+        self.assertNotEqual(came[0], came[1])
+        # Waiting time alone makes no other body: the table holds it.
+        reads = special("addx") | 15 << 21 | 1 << 11 | 7 << 6
+        p = vt.Program(memory([(add, IDLE), (NOP, low("b", imm=1)), (NOP, IDLE), (reads, IDLE), *ends]), 1, 0)
+        q = vt.Program(memory([(add, IDLE), (NOP, IDLE), (NOP, low("b", imm=1)), (NOP, IDLE), (reads, IDLE), *ends]), 1, 0)
+        a, b = (next((k, x.blocks[k]) for k in x.blocks if k[0] == at) for x, at in ((p, 0x18), (q, 0x20)))
+        self.assertNotEqual((a[1].last, a[1].cycles), (b[1].last, b[1].cycles))
+
     def test_old_value_passes(self):
         """A branch right behind a write still sees the value before it, but not when its pair had to wait meanwhile."""
         add = lambda to, a: special("addx") | 15 << 21 | a << 11 | to << 6
@@ -610,10 +640,12 @@ class RunTest(unittest.TestCase):
                     programs.append(vt.Program(moved(random_program(rng, unit), by), unit, by))
                 except vt.VuError:
                     pass   # (it begins with something for the stepper)
-            # Both ways to write a program: its blocks together, and each a function of its own as in large ones.
-            with unittest.mock.patch.object(vt, "MOST_TOGETHER", 0 if seed // 2 % 2 else 10000):
-                text = vt.translate(programs)
-            self.assertEqual("musttail" in text, seed // 2 % 2 == 1)
+            text = vt.translate(programs)
+            if seed // 2 % 2:   # some bodies are missing, as when the compiler couldn't do them: those blocks are stepped
+                head, row, rest = text.partition("const Body bodies[] = {")
+                names, end, rest = rest.partition("}")
+                names = [n if rng.random() < 0.7 else "nullptr" for n in names.split(",")]
+                text = head + row + ", ".join(names) + end + rest
             with tempfile.TemporaryDirectory() as d:
                 for name, what in (("p.cpp", text), ("driver.cpp", HAS_AVX2 + DRIVER)):
                     with open(os.path.join(d, name), "w", encoding="utf-8") as f:

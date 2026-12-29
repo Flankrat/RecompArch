@@ -704,7 +704,7 @@ void MainProcessor()
 // A built program may only run in place of the stepper when the memory holds all of its words, for its own unit, and
 // when exactly what it was built for is on its way. Here with one that only notes that it ran.
 int noted;
-void NoteThatItRan(vu::Machine& m, uint32_t at, int64_t, bool) { noted = (int)at, m.cycles++, m.running = false; }
+void NoteThatItRan(vu::Machine& m, const vu::Piece&, uint32_t at, int64_t, bool) { noted = (int)at, m.cycles++, m.running = false; }
 void WhenBuiltCodeRuns()
 {
     const uint32_t first[4] = {1, 2, 3, 4}, second[2] = {5, 6};
@@ -713,8 +713,8 @@ void WhenBuiltCodeRuns()
     const vu::Late late[] = {{5, X | W, 3}, {32 + 7, 0, 2}};
     const vu::Moment moments[] = {{0x20, 0, 0, 0, 0, {}, {}, 0, 0, 0, 0}, {0x28, 0, 2, 3, 2, {1, 4}, {vu::SETS_MAC, vu::SETS_CLIP}, 6, 9, 4, 2}};
     const uint16_t entry_at[] = {0, 1};
-    const vu::Piece pieces[2] = {{0, 0x20, stretches, 2, moments, 2, entry_at, 4, 2, late, NoteThatItRan},
-                                 {1, 0x20, stretches, 2, moments, 2, entry_at, 4, 2, late, NoteThatItRan}};
+    const vu::Piece pieces[2] = {{0, 0x20, stretches, 2, moments, 2, entry_at, 4, 2, late, nullptr, nullptr, NoteThatItRan},
+                                 {1, 0x20, stretches, 2, moments, 2, entry_at, 4, 2, late, nullptr, nullptr, NoteThatItRan}};
     const vu::Piece* const list[2][2] = {{&pieces[0], &pieces[1]}, {&pieces[1], &pieces[0]}};
     for (int unit = 0; unit < 2; unit++)
         for (int order = 0; order < 2; order++)

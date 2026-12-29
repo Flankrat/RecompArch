@@ -5,6 +5,7 @@ runtime/ps2 it calls the program's own library. There is no C++ library in the p
 Code the translator doesn't find, or that isn't in the program's file, is interpreted; playing the game writes it down (found_code.bin beside
 missed_code.txt, runtime/ps2/found_code.h), and the next build translates it too."""
 import os
+import subprocess
 import sys
 
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -35,14 +36,60 @@ def recompile(rom, out_dir, missed):
             *(os.path.join(ROOT, 'runtime', 'ps2', f'{n}.cpp') for n in CALLED), os.path.join(ROOT, 'runtime', 'ps2', 'kit', 'memory.cpp')]
 
 
+FLAGS = tuple('-I' + os.path.join(ROOT, 'runtime', *p) for p in (('ps2', 'kit'), ('mips',), ()))
+
+
+def build(job):
+    """-> None, or a sentence for the player. An own one for build_library.compile_all: how much a game brings is known only after playing it."""
+    import build_game_dll as dll
+    import build_rom_code
+    gen, objs = os.path.join(job.work, 'generated'), os.path.join(job.work, 'objs')
+    os.makedirs(gen, exist_ok=True)
+    with open(job.rom, 'rb') as f:
+        files = recompile(f.read(), gen, job.missed)
+    import build_library
+    entry = os.path.join(job.work, 'export.cpp')
+    build_rom_code.write_if_changed(entry, build_library.EXPORT + f'extern "C" EXPORT const char recomp_rom_stamp[] = "{job.stamp}";\n')
+    files.append(entry)
+    llvm = '' if os.environ.get('RECOMP_LLVM_DRIVER') else job.llvm
+    clang, program = dll.tool(llvm, 'clang')
+    flags = [*(f for f in build_rom_code.FLAGS if not f.startswith('-std=')), *dll.TARGET[job.target], *FLAGS, '-std=gnu++20', '-nostdinc++',
+             '-fno-exceptions', '-fno-rtti', '-fno-threadsafe-statics']
+    if os.environ.get('RECOMP_CLANG_RESOURCE_DIR'):
+        flags += ['-resource-dir', os.environ['RECOMP_CLANG_RESOURCE_DIR']]
+    objects, problem = build_library.compile_all(
+        files, objs, lambda source: [*clang, *flags], job.jobs, say=lambda text: print(text, flush=True),
+        progress=lambda done, total: job.progress(2, done, total, "Compiling the game's code"),
+        run=lambda command, **k: subprocess.run(command, executable=program, **k))
+    if problem:
+        print(problem, flush=True)
+        return problem.split('\n')[0] + ' (see the log)'
+    import code_stamp
+    # (a check for a checkout: from a player's kit the header was there and the library is good)
+    missing = () if code_stamp.kit_files(ROOT) else build_rom_code.unlisted_headers('ps2', [o + '.d' for o in objects])
+    if missing:
+        return f"CORE lacks {', '.join(missing)} (tools/library_cores/core_ps2.py)"
+    rsp = os.path.join(objs, 'link.rsp')
+    with open(rsp, 'w', encoding='utf-8') as f:
+        f.write('\n'.join('"' + os.path.abspath(o).replace('\\', '/') + '"' for o in objects))
+    if job.target == 'windows':
+        command, linker = dll.tool(llvm, 'lld-link')
+        command += ['/dll', '/noentry', '/nodefaultlib', '/noimplib', '@' + rsp]
+    else:
+        command, linker = dll.tool(llvm, 'ld.lld')
+        command += ['-shared', '-z', 'defs', '-z', 'now', *dll.LINK[job.target], '@' + rsp]
+    r = dll.run_linker(command, linker, job.out + '.tmp')
+    if r.returncode:
+        print((r.stdout + r.stderr)[:4000], flush=True)
+        return "linking the game's code failed (see the log)"
+    dll.install(job.out + '.tmp', job.out)
+    return None
+
+
 CORE = {
-    'recompile': recompile,
-    'std': 'gnu++20',
-    'header': 'ps2/ps2_game.h',
-    'export': 'const Ps2Library* recomp_ps2_game(uint32_t abi) { (void)abi; return ps2_library(); }',
-    'declare': 'const Ps2Library* ps2_library(void);',
-    'flags': tuple('-I' + os.path.join(ROOT, 'runtime', *p) for p in (('ps2', 'kit'), ('mips',))),
-    'files': ('tools/ps2/build_library.py', 'tools/ps2/ee_translate.py', 'tools/ps2/vu_translate.py',
+    'build': build,
+    'flags': FLAGS,
+    'files': ('tools/build_game_dll.py', 'tools/code_stamp.py', 'tools/ps2/build_library.py', 'tools/ps2/ee_translate.py', 'tools/ps2/vu_translate.py',
               *(f'tools/mips/{n}.py' for n in ('__init__', 'emit', 'flow', 'isa', 'r5900', 'semantics')),
               *(f'runtime/ps2/{n}.cpp' for n in CALLED), 'runtime/ps2/kit/memory.cpp', 'runtime/cpu/game_dll_stack_probe.h',
               *(f'runtime/ps2/kit/{n}' for n in ('algorithm', 'cstdint', 'cstring', 'type_traits')),
