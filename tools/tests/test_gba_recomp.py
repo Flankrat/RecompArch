@@ -91,6 +91,19 @@ class LargeCartridgeTest(unittest.TestCase):
         with mock.patch.object(gba_recomp.flow, 'discover', counted):
             return asked, self.found(rom)
 
+    def test_addresses_out_of_what_lies_between_functions(self):
+        far = 0x1A0000
+        caller = thumb(0xB500, 0x4801, 0x46C0, 0xBD00) + arm(ROM + far + 1)     # push {lr}; ldr r0, =far + 1; nop; pop {pc} (nobody names it)
+        for target, there in ((self.PUSH_POP, True), (thumb(0x2001, 0x4770), False)):
+            rom = self.rom()
+            rom[0x150000:0x15000A], rom[0x15000C:0x15000C + len(caller)] = self.PUSH_POP, caller
+            rom[0x1F0000:0x1F0004] = struct.pack('<I', ROM + 0x150001)
+            rom[far:far + len(target)] = target
+            asked, (_, t) = self.rounds(rom)
+            self.assertIn(0x15000E, t)
+            self.assertEqual(far in t, there, 'a function that begins like one is followed, anything else may be a picture')
+            self.assertEqual(max(asked), asked[0], 'the parts that are searched stay as they are')
+
     def test_a_jump_into_megabytes_of_zeros(self):
         rom = self.rom() + bytes(0x200000)
         rom[0x100:0x104] = arm(0xEA000000 | (0x200000 - 0x108) // 4)        # b 0x200000 (a zero is an instruction, too)

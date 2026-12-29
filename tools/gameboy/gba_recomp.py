@@ -84,6 +84,12 @@ def _pointed_to(rom):
     return places
 
 
+def _begins(rom, address, thumb):
+    """An instruction that saves the return address stands there (see _pointed_to): most functions begin like that"""
+    at = address - ROM
+    return rom[at + 1:at + 2] == b'\xb5' if thumb else rom[at + 2:at + 4] == b'\x2d\xe9' and rom[at + 1] & 0x40 != 0
+
+
 def _where_code_is(places, end):
     """[[first address, address behind it]]: the parts of the cartridge around these addresses"""
     parts = []
@@ -105,6 +111,10 @@ def find_code(rom, missed=()):
     to; calls that leave these parts make more of them, until nothing new comes. What lies further away, if there is any,
     the running game notes (--missed).
 
+    What is read between functions is often a piece of a picture that happens to look like code, and its calls and addresses lead anywhere: each of
+    them made the parts grow, the new part held more of the same, and a game of 32 MB kept the finder busy for a quarter of an hour. So
+    from there on they count only when they lead to where a function begins as most do.
+
     A word of zeros is an instruction (it does nothing), and cartridges are filled up with megabytes of them. A chance number that
     leads there must not make the parts grow by a page a round: zeros count as no code here."""
     end = ROM + len(rom)
@@ -125,11 +135,15 @@ def find_code(rom, missed=()):
             image = flow.Image([flow.Segment(first, rom[first - ROM:behind - ROM], code=True) for first, behind in parts])
             program = flow.discover(image, sorted(entries), isa.V4T, gaps=between)
             code.take(program)
-            entries |= {to for f in program.functions.values() for to in f.leaves_to()
+            leaving = {to for f in program.functions.values() for to in f.leaves_to()
                         if ROM <= to[0] < end and not image.is_code(to[0]) and whole.read(to[0], 2 if to[1] else 4)}
             # (an odd number that is an address of the cartridge: a Thumb function, however it begins. The finder decides)
-            words = (whole.read(a, 4) or 0 for f in program.functions.values() for a in f.literals)
-            named |= {w for w in words if w & 1 and ROM <= w < end and not image.is_code(w)}
+            words = {whole.read(a, 4) or 0 for f in program.functions.values() for a in f.literals}
+            new = {w for w in words if w & 1 and ROM <= w < end and not image.is_code(w)}
+            if between:
+                leaving, new = {to for to in leaving if _begins(rom, *to)}, set()   # (_pointed_to knew the good ones among the addresses)
+            entries |= leaving
+            named |= new
     code.follow((ROM + place, thumb) for place, thumb in missed)
     return code
 
