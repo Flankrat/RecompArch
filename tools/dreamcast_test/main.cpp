@@ -28,6 +28,7 @@
 #include <atomic>
 #include <bit>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -812,6 +813,84 @@ static void CheckMoreInterrupts()
     }
 }
 
+// The processor's own units ask for an interrupt only when the program wants one, and stand in line when several have the same level
+static void CheckOwnInterrupts()
+{
+    auto p = std::make_unique<DcMachine>();
+    DcMachine& m = *p;
+    Put(m, 0x8C010000, {0xAFFE, 0x0009}), Put(m, 0x8C000600, {0xAFFE, 0x0009});
+    // the next one that gets in, with all interrupts above level 3 allowed; 0: none. The program is at work again afterwards
+    auto next = [&] {
+        Start(m, 0x8C010000), m.cpu.sr |= 0x30, m.intevt = 0, m.interrupts = 0;
+        m.Run(m.now() + 100);
+        return m.interrupts ? m.intevt : 0;
+    };
+    // everything has something to say, and nobody asked for an interrupt: transfers 0 and 1, timers 0 to 2, the watchdog's round
+    m.Write(0xFFD00004, 0x5555, 2), m.Write(0xFFD00008, 0x5555, 2), m.Write(0xFFD0000C, 0x5555, 2);
+    for (auto& d : m.dma) d.control = 2;
+    for (auto& t : m.timer) t.control = 0x100;
+    CHECK(next() == 0);
+    for (auto& d : m.dma) d.control |= 4;
+    for (auto& t : m.timer) t.control |= 0x20;
+    m.scif_control = 0x80, m.watch_control = 8;
+    // the manual's order, each taking its request back when it has been heard
+    for (uint32_t i = 0; i < 4; i++) CHECK(next() == 0x640 + i * 0x20), m.dma[i].control = 0;
+    for (uint32_t i = 0; i < 3; i++) CHECK(next() == 0x400 + i * 0x20), m.timer[i].control = 0;
+    CHECK(next() == 0x760), m.Write(0xFFE80008, 0, 2);
+    CHECK(next() == 0x560), m.watch_control = 0;
+    CHECK(next() == 0);
+    // a level that is raised lets one in that waits, right then
+    m.Write(0xFFD0000C, 0, 2), m.scif_control = 0x80;
+    CHECK(next() == 0);
+    m.cpu.cycles = 5000, m.slice_end = m.now() + 5000;
+    const uint64_t t = m.now();
+    m.Write(0xFFD0000C, 0x50, 2);
+    CHECK(m.cpu.cycles == 0 && m.attention && m.now() == t);
+    m.scif_control = 0;
+    // the system chip's three words of sources, each with its own mask for each level
+    for (uint32_t word = 0; word < 3; word++)
+        for (uint32_t wire = 0; wire < 3; wire++)
+        {
+            m.irq_state[word] = 0x100;
+            CHECK(next() == 0);
+            m.Write(0xA05F6910 + wire * 16 + word * 4, 0x100, 4);
+            CHECK(next() == (wire ? 0x3A0u - wire * 0x40 : 0u));      // (the weakest is level 2)
+            m.Write(0xA05F6910 + wire * 16 + word * 4, 0, 4), m.irq_state[word] = 0;
+        }
+}
+
+// Starting again leaves nothing behind but what the console keeps too
+static void CheckReset()
+{
+    auto p = std::make_unique<DcMachine>(), q = std::make_unique<DcMachine>();
+    DcMachine &m = *p, &fresh = *q;
+    for (uint32_t a = 0xFFD80004; a < 0xFFD80030; a += 4) m.Write(a, 0x127, 4);     // timers
+    for (uint32_t a = 0xFFA00000; a < 0xFFA00044; a += 4) m.Write(a, 0x8001, 4);    // transfers
+    for (uint32_t a = 0xFFD00004; a < 0xFFD00010; a += 4) m.Write(a, 0x4321, 2);    // levels
+    for (const uint32_t a : {0x10u, 0x1Cu, 0x20u, 0x24u, 0x28u, 0x38u, 0x3Cu}) m.Write(0xFF000000 + a, 0x14, 4);
+    for (uint32_t a = 0xA05F6910; a < 0xA05F6940; a += 4) m.Write(a, ~0u, 4);
+    m.Write(0xFFE80008, 0x80, 2), m.Write(0xA05F8144, 0x80000000, 4);
+    Send(m, {0x80000000, 7u << 29, SOLID, 0, 0, 0, 0, 0});
+    for (int i = 0; i < 3; i++) Send(m, {i == 2 ? 0xF0000000u : 0xE0000000u, F(0), F(0), F(1), 0, 0, ~0u, 0});
+    m.PrepareBios();
+    for (int i = 0; i < 2; i++) m.CallProgram(0x8C010000, 0);
+    m.Reset();
+    DcScene scene;
+    CHECK(!m.ta.Take(0, scene));
+    CHECK(!std::memcmp(m.irq_mask, fresh.irq_mask, sizeof m.irq_mask) && !std::memcmp(m.ipr, fresh.ipr, sizeof m.ipr) && !m.scif_control && !m.dmaor && !m.tstr);
+    for (const uint32_t a : {0x10u, 0x1Cu, 0x20u, 0x24u, 0x28u, 0x38u, 0x3Cu}) CHECK(Word(m, 0xFF000000 + a) == 0);
+    for (int i = 0; i < 3; i++) CHECK(m.timer[i].reload == fresh.timer[i].reload && m.timer[i].count == fresh.timer[i].count && m.timer[i].control == fresh.timer[i].control);
+    for (const auto& d : m.dma) CHECK(!d.source && !d.target && !d.count && !d.control);
+    // and none of the functions that waited: one of our calls goes back to where it came from
+    m.bios_call = [](int, DcBiosRegs&) {};
+    m.PrepareBios();
+    Put(m, 0x8C010000, {0xAFFE, 0x0009}), Put(m, 0x8C020000, {0x430B, 0x0009, 0xAFFE, 0x0009});     // jsr @r3
+    Start(m, 0x8C020000);
+    m.cpu.r[3] = m.BiosHost().call_address[0];
+    m.Run(m.now() + 1000);
+    CHECK(m.cpu.pc >= 0x8C020004 && m.cpu.pc < 0x8C020008);
+}
+
 // The processor's transfers and registers in all the forms the demo doesn't use
 static void CheckMoreTransfers()
 {
@@ -862,6 +941,17 @@ static void CheckMoreTransfers()
             x.Reset();
         }
     }
+    for (const uint32_t size : {1u, 2u})            // a byte or two at a time: that many bytes, no more
+    {
+        m.Write(0x8C340000, 0, 4), m.Write(0x8C340004, 0, 4);
+        channel1(0x8C100004, 0x8C340000, 3, 0x5401 | size << 4), wait();
+        CHECK(Word(m, 0x8C340000) == (size == 1 ? 0x110001u : 0x11110001u) && Word(m, 0x8C340004) == (size == 1 ? 0u : 2u));
+    }
+    m.Write(0xFFA00040, 0, 4);                      // the whole unit off: it waits, and starts when that goes on. Counts have 24 bits
+    channel1(0x8C100008, 0x8C350000, 0xFF000001, 0x5431);
+    CHECK(Word(m, 0x8C350000) == 0 && Word(m, 0xFFA00018) == 1);
+    m.Write(0xFFA00040, 1, 4), wait();
+    CHECK(Word(m, 0x8C350000) == 0x11110002 && Word(m, 0x8C350004) == 0);
     m.Write(0xFFA0003C, 0, 4);
     m.Write(0xFFA0001C, 0x0413, 4);
     CHECK(m.dma[1].control & 2);
@@ -875,6 +965,27 @@ static void CheckMoreTransfers()
     // single writes for the graphics chip gather until 32 bytes are there, and go to where the first one belongs
     for (uint32_t i = 0; i < 8; i++) m.Write(0xB1000040 + i * 4, 0x33330000 + i, 4);
     CHECK(Word(m, 0xA4000040) == 0x33330000 && Word(m, 0xA400005C) == 0x33330007 && Word(m, 0xA4000060) == 0);
+    m.Write(0xB1000080, 0x44440000, 4), m.Write(0xB1000098, 0x44440006, 4);
+    CHECK(Word(m, 0xA4000080) == 0);                // (not before the last word)
+    // the store queues: seen at every 64 bytes of E0000000 to E3FFFFFF, and readable
+    m.Write(0xE3FFFFC4, 0x66660001, 4), m.Write(0xE0000024, 0x66660002, 4);
+    CHECK(Word(m, 0xE0000004) == 0x66660001 && Word(m, 0xE2000024) == 0x66660002 && m.Read(0xE1000006, 2) == 0x6666);
+    // the memory in the processor's cache: two pieces, told apart by bit 13 of the address or, if the program says so, bit 25
+    m.Write(0x7C000010, 1, 4), m.Write(0x7C002010, 2, 4);
+    CHECK(Word(m, 0x7C000010) == 1 && Word(m, 0x7C002010) == 2 && Word(m, 0x7E000010) == 1 && Word(m, 0x7C001010) == 1);
+    m.Write(0xFF00001C, 0x8A8, 4);
+    CHECK(Word(m, 0xFF00001C) == 0xA0);             // ("empty the caches" reads as 0)
+    CHECK(Word(m, 0x7C000010) == 1 && Word(m, 0x7C002010) == 1 && Word(m, 0x7E000010) == 2);
+    m.Write(0xFF00001C, 0, 4);
+    // a transfer into the graphics chip and one of the controllers' are over: the count is 0, the start registers too
+    m.Write(0xFFA00020, 0x8C100000, 4), m.Write(0xFFA00028, 5, 4), m.Write(0xA05F6800, 0x11000000, 4), m.Write(0xA05F6804, 0x20, 4), m.Write(0xA05F6808, 1, 4);
+    m.Write(0x8C110000, 0x80000700, 4), m.Write(0xA05F6C04, 0x0C110000, 4), m.Write(0xA05F6C14, 1, 4), m.Write(0xA05F6C18, 1, 4);
+    CHECK(Word(m, 0xA05F6808) == 1 && Word(m, 0xA05F6C18) == 1);
+    m.stopped = true, m.Run(m.now() + 10000), m.stopped = false;
+    CHECK(Word(m, 0xA05F6808) == 0 && Word(m, 0xA05F6C18) == 0 && m.dma[2].count == 0 && (m.dma[2].control & 2));
+    m.Write(0xFFD80010, 5, 2), m.Write(0xFFD8000C, 7, 4), m.Write(0xFFD80004, 1, 1);     // a timer counted by a clock that isn't connected
+    m.stopped = true, m.Run(m.now() + 100000), m.stopped = false;
+    CHECK(Word(m, 0xFFD8000C) == 7);
     // the battery clock's halves, the cable (VGA: both bits 0, whatever was written), where the object list starts
     const uint32_t seconds = m.clock_base + uint32_t(m.now() / DC_CLOCK);
     CHECK(Word(m, 0xA0710000) == seconds >> 16 && Word(m, 0xA0710004) == (seconds & 0xFFFF) && seconds >> 16 != (seconds & 0xFFFF));
@@ -945,13 +1056,126 @@ static void CheckVmuGuards()
     CHECK(ask(READ, 254, 0, 0) == DATA && Word(m, 0x8C20000C) == 0xFFFFFFFF);
     CHECK(ask(READ, 256, 0, 0) == REFUSED && ask(READ, 0xFFFF, 0, 0) == REFUSED);
     CHECK(ask(WRITE, 256, 0, 32) == REFUSED && ask(WRITE, 5, 4, 32) == REFUSED);
+    CHECK(ask(WRITE, 255, 5, 32) == REFUSED && ask(WRITE, 255, 255, 0) == REFUSED);     // (behind the block: "what is left of it" isn't below zero)
     CHECK(ask(WRITE, 5, 3, 33) == REFUSED && ask(WRITE, 5, 0, 129) == REFUSED && ask(WRITE, 255, 3, 253) == REFUSED);
     CHECK(m.vmu[0].data == before);                 // nothing was touched
-    CHECK(ask(WRITE, 5, 3, 32) == DONE);
+    m.vmu[0].changed = false;
+    CHECK(ask(WRITE, 5, 3, 32) == DONE && m.vmu[0].changed);
     size_t changed = 0;
     for (size_t i = 0; i < before.size(); i++) changed += m.vmu[0].data[i] != before[i];
     CHECK(changed == 128 && m.vmu[0].data[5 * 512 + 384] == 0x77 && m.vmu[0].data[6 * 512 - 1] == 0x77);
     CHECK(ask(WRITE, 255, 0, 128) == DONE && m.vmu[0].data[131071] == 0x77);
+}
+
+// What the controllers' wires carry beyond one request for the buttons: lists of several, places that aren't requests, what a device
+// says about itself, and requests that are too short or not for it
+static void CheckMaple()
+{
+    auto p = std::make_unique<DcMachine>();
+    DcMachine& m = *p;
+    m.pad[2].connected = m.vmu[2].connected = true;
+    DcVmu_Format(m.vmu[2]);
+    constexpr uint32_t LIST = 0x8C100000, OUT = 0x8C200000, PAD = 0xA0, UNIT = 0x81;
+    auto run = [&] { m.due[DC_EV_MAPLE] = DC_NEVER, m.Write(0xA05F6C04, LIST & 0x1FFFFFFF, 4), m.Write(0xA05F6C14, 1, 4), m.Write(0xA05F6C18, 1, 4); };
+    // one request; returns the answer's first word
+    auto ask = [&](uint32_t command, uint32_t to, std::initializer_list<uint32_t> data) {
+        uint32_t at = LIST + 12;
+        m.Write(LIST, 0x80000000 | uint32_t(data.size()), 4), m.Write(LIST + 4, OUT & 0x1FFFFFFF, 4);
+        m.Write(LIST + 8, command | to << 8 | uint32_t(data.size()) << 24, 4);
+        for (const uint32_t w : data) m.Write(at, w, 4), at += 4;
+        for (uint32_t i = 0; i < 0x240; i += 4) m.Write(OUT + i, 0xCCCCCCCC, 4);
+        run();
+        return Word(m, OUT);
+    };
+    // buttons and axes, each in its place: right and left lever, then two sticks
+    m.pad[2].buttons = 0x0104, m.pad[2].right = 1, m.pad[2].left = 2, m.pad[2].x = 3, m.pad[2].y = 4, m.pad[2].x2 = 5, m.pad[2].y2 = 6;
+    CHECK(ask(9, PAD, {0x01000000}) == 0x03A10008 && Word(m, OUT + 4) == 0x01000000 && Word(m, OUT + 8) == 0x0201FEFB && Word(m, OUT + 12) == 0x06050403);
+    CHECK((ask(9, PAD, {0x02000000}) & 0xFF) == 0xFE && (ask(9, PAD, {}) & 0xFF) == 0xFE);     // asked for what it isn't
+    CHECK(ask(9, 0x20, {0x01000000}) == 0xFFFFFFFF && ask(1, 0x82, {}) == 0xFFFFFFFF);         // another port; the second place, where nothing is
+    // what they say they are
+    CHECK(ask(1, PAD, {}) == 0x1CA10005 && Word(m, OUT + 4) == 0x01000000 && Word(m, OUT + 8) == 0xFE060F00 && m.Read(OUT + 20, 1) == 0xFF && m.Read(OUT + 22, 4) == 0x746E6F43);
+    CHECK(ask(1, UNIT, {}) == 0x1C810005 && Word(m, OUT + 4) == 0x0E000000 && Word(m, OUT + 8) == 0x403F7E7E && Word(m, OUT + 12) == 0x00100500 && Word(m, OUT + 16) == 0x00410F00);
+    // where the memory unit keeps its things: the root 255, the table 254, the directory from 253 down, 13 blocks of it, 200 for the player
+    CHECK(ask(10, UNIT, {0x02000000, 0}) == 0x07810008 && Word(m, OUT + 8) == 255 && Word(m, OUT + 12) == (254u << 16 | 255) && Word(m, OUT + 16) == (253u << 16 | 1)
+          && Word(m, OUT + 20) == 13 && Word(m, OUT + 24) == (31u << 16 | 200));
+    // too short to name a block: refused, whatever lies behind the request; a picture that isn't whole isn't shown
+    CHECK((ask(11, UNIT, {0x02000000}) & 0xFF) == 0xFB && (ask(12, UNIT, {0x02000000}) & 0xFF) == 0xFB);
+    m.vmu[2].changed = false;
+    CHECK((ask(12, UNIT, {0x04000000, 0, 0x12345678}) & 0xFF) == 7 && m.vmu[2].screen_updates == 0 && !m.vmu[2].changed);
+    // a list: a word that is no request (kind 7: do nothing) takes one word, and the list goes on until its last one
+    const uint32_t list[] = {0x00000700, 0x00000000, OUT & 0x1FFFFFFF, 0x00000003 | PAD << 8, 0x80000001, (OUT & 0x1FFFFFFF) + 0x20, 0x01000009 | PAD << 8, 0x01000000,
+                             0x80000000, (OUT & 0x1FFFFFFF) + 0x40, 0x00000003 | PAD << 8};
+    for (uint32_t i = 0; i < std::size(list); i++) m.Write(LIST + i * 4, list[i], 4);
+    for (uint32_t i = 0; i < 0x60; i += 4) m.Write(OUT + i, 0xCCCCCCCC, 4);
+    run();
+    CHECK(Word(m, OUT) == 0x00A10007 && Word(m, OUT + 0x20) == 0x03A10008 && Word(m, OUT + 0x40) == 0xCCCCCCCC);
+    // switched off: nothing is asked, by the program or at the picture's end, and nobody waits for an end that never comes
+    m.Write(OUT, 0, 4);
+    m.due[DC_EV_MAPLE] = DC_NEVER;
+    m.Write(0xA05F6C18, 0, 4), m.Write(0xA05F6C14, 0, 4), m.Write(0xA05F6C10, 1, 4), m.Write(0xA05F6C18, 1, 4);
+    CHECK(Word(m, OUT) == 0 && Word(m, 0xA05F6C18) == 0 && m.due[DC_EV_MAPLE] == DC_NEVER);
+    Put(m, 0x8C010000, {0xAFFE, 0x0009});
+    Start(m, 0x8C010000);
+    m.Run(m.now() + DC_CLOCK / 30);
+    CHECK(m.frames > 0 && Word(m, OUT) == 0);
+}
+
+// The registers of the system chip and the graphics chip that only say something, and transfers that are switched off
+static void CheckChips()
+{
+    auto p = std::make_unique<DcMachine>();
+    DcMachine& m = *p;
+    m.irq_state[2] = 1;                             // the first of the three words says that the third holds something
+    CHECK(Word(m, 0xA05F6900) == 1u << 31 && Word(m, 0xA05F6908) == 1);
+    m.irq_state[2] = 0;
+    m.Write(0xA05F688C, 1, 4), m.Write(0xA05F689C, 0, 4), m.Write(0xA05F7880, 0, 4);
+    CHECK(Word(m, 0xA05F688C) == 0 && Word(m, 0xA05F689C) == 0x0B && Word(m, 0xA05F7880) == 0x12);
+    m.Write(0xA05F8000, 0, 4), m.Write(0xA05F8004, 0, 4), m.Write(0xA05F8050, 0x200000, 4);
+    CHECK(Word(m, 0xA05F8000) == 0x17FD11DB && Word(m, 0xA05F8004) == 0x11 && Word(m, 0xA05F8114) == 0x200000);
+    // the graphics chip's own transfer: the other way, with its time; and off
+    m.Write(0xA5001000, 0xCAFE0001, 4), m.Write(0xA500101C, 0xCAFE0002, 4);
+    m.Write(0xA05F7C00, 0x05001000, 4), m.Write(0xA05F7C04, 0x0C300000, 4), m.Write(0xA05F7C08, 0x20, 4), m.Write(0xA05F7C0C, 1, 4);
+    m.Write(0xA05F7C18, 1, 4);
+    CHECK(Word(m, 0x8C300000) == 0 && Word(m, 0xA05F7C18) == 0);
+    m.Write(0xA05F7C14, 1, 4), m.Write(0xA05F7C18, 1, 4);
+    CHECK(Word(m, 0x8C300000) == 0xCAFE0001 && Word(m, 0x8C30001C) == 0xCAFE0002 && Word(m, 0xA05F7C18) == 1 && m.due[DC_EV_PVR_DMA] == m.now() + 0x20);
+    for (uint32_t c = 0; c < 4; c++)                // the four of the expansion bus, off
+    {
+        const uint32_t at = 0xA05F7800 + c * 0x20;
+        m.Write(at, 0x0C300000, 4), m.Write(at + 4, 0x0C300100, 4), m.Write(at + 8, 0x20, 4), m.Write(at + 0x18, 1, 4);
+        CHECK(Word(m, at + 0x18) == 0 && Word(m, 0x8C300000) == 0xCAFE0001 && m.due[DC_EV_G2_0 + c] == DC_NEVER);
+    }
+    // channel 2 out of a place that isn't main memory; into the lists, longer than their 8 MB of addresses; and film pictures
+    m.Write(0xFFA00020, 0x04000000, 4), m.Write(0xA05F6800, 0x11000000, 4), m.Write(0xA05F6804, 0x20, 4), m.Write(0xA05F6808, 1, 4);
+    CHECK(m.unknown.size() == 1 && m.unknown.count(0x04000000));
+    m.due[DC_EV_CH2] = DC_NEVER;
+    m.Write(0xFFA00020, 0x8C400000, 4), m.Write(0xA05F6800, 0x10000000, 4), m.Write(0xA05F6804, 0x800020, 4), m.Write(0xA05F6808, 1, 4);
+    CHECK(m.unknown.size() == 1 && Word(m, 0xA05F8138) == 0x800020);
+    Send(m, {0});                                   // (one piece more by a store queue)
+    CHECK(Word(m, 0xA05F8138) == 0x800040);
+    m.Write(0xFF000038, 0x10, 4), DcPref(&m.cpu, 0xE0800000);
+    CHECK(m.unknown.count(0x10800000) && Word(m, 0xA05F8138) == 0x800040);
+    // a list begins only with the register's upper bit, which reads as 0 then
+    m.Write(0xA05F8128, 0x300000, 4), m.Write(0xA05F8144, 1, 4);
+    CHECK(Word(m, 0xA05F8138) == 0x800040);
+    m.Write(0xA05F8144, 0x80000000, 4);
+    CHECK(Word(m, 0xA05F8138) == 0x300000 && Word(m, 0xA05F8144) == 0);
+    // "between pictures" as a piece in the middle of the lines, where the program puts its end behind its beginning
+    m.Write(0xA05F80CC, 200 << 16 | 10, 4);
+    Put(m, 0x8C010000, {0xAFFE, 0x0009});
+    Start(m, 0x8C010000);
+    const uint64_t line = 858 * DC_CLOCK / 13'500'000, from = m.frame_start;
+    for (const uint32_t at : {5u, 100u, 230u})
+    {
+        m.Run(from + at * line + line / 2);
+        CHECK(Word(m, 0xA05F810C) == (at | (at == 100 ? 1u << 13 | 1u << 11 : 0)));
+    }
+    // two half pictures of one line together: each still has one, so time goes on
+    m.Write(0xA05F80D0, 0x110, 4), m.Write(0xA05F80D8, 857, 4);
+    m.Run(m.now() + line);                          // (the lines that had passed count one by one first)
+    const uint32_t field = m.field;
+    m.Run(m.now() + 100 * line);
+CHECK(m.field - field >= 99 && m.field - field <= 101);
 }
 
 // What the graphics chip is sent: a list has an end, and some headers are two pieces long
@@ -982,6 +1206,290 @@ static void CheckLists()
     piece[0] = 0;
     CHECK(send() == DC_LIST_OPAQUE);
     CHECK(ta.Take(0, scene) && scene.vertices.size() == 3 && scene.vertices[0].base[1] == 0.5f && scene.vertices[2].base[3] == 0.125f);
+}
+
+// Every form of header and corner, by what comes out for it: how many pieces it takes, and what stands where
+static void CheckCornerForms()
+{
+    constexpr uint32_t UV16 = 1, OFFSET = 4, TEXTURE = 8, FLOATS = 1 << 4, BRIGHT = 2 << 4, TWO = 0x40;
+    DcTa ta;
+    DcScene scene;
+    bool quiet = true;                              // nothing but the list's end is told
+    const auto send = [&](std::initializer_list<uint32_t> words) {
+        uint32_t piece[8] = {};
+        std::copy(words.begin(), words.end(), piece);
+        return ta.Piece(reinterpret_cast<const uint8_t*>(piece));
+    };
+    const auto also = [&](std::initializer_list<uint32_t> words) { quiet &= send(words) == -1; };
+    const auto uv = [](float u, float v) { return (F(u) & 0xFFFF0000) | F(v) >> 16; };
+    const auto is = [](const float* c, float a, float r, float g, float b) { return c[0] == a && c[1] == r && c[2] == g && c[3] == b; };
+    // a second piece begins with 0 wherever it can: taken for a piece of its own it would end the list
+    for (const uint32_t form : {TEXTURE | OFFSET | BRIGHT, TEXTURE | OFFSET | FLOATS, TEXTURE | TWO, TWO, TWO | BRIGHT, TEXTURE | TWO | BRIGHT, TEXTURE | UV16, TEXTURE | UV16 | TWO, FLOATS})
+    {
+        const uint32_t colours = form & 0x30;
+        const bool two = form & TWO, textured = form & TEXTURE, long_head = colours == BRIGHT && (two || (textured && (form & OFFSET)));
+        ta.Begin(0), quiet = true;
+        also({0x80000000 | form, 0, 0, 0, 0, 0, 0, 0});
+        // (its colours: the surface's, then the second colour's or the second set's)
+        if (long_head) also({0, F(1), F(0.5f), F(0.25f), 0, F(0.5f), F(1), F(0.5f)});
+        for (uint32_t i = 0; i < 3; i++)
+        {
+            const uint32_t head = i == 2 ? 0xF0000000 : 0xE0000000, x = F(float(i)), y = F(float(i * i)), z = F(1);
+            const float k = float(i + 1);
+            if (!textured)
+                if (colours == FLOATS) also({head, x, y, z, F(0.25f), F(0.5f), F(0.75f), F(2)});
+                else if (colours == BRIGHT) also({head, x, y, z, F(0.5f), F(0.25f), 0, 0});
+                else also({head, x, y, z, 0xFF0000FF, 0x00FF0000, 0, 0});
+            else
+            {
+                const uint32_t u = form & UV16 ? uv(k, k + 4) : F(k), v = form & UV16 ? 0 : F(k + 4);
+                if (colours == FLOATS) also({head, x, y, z, u, v, 0, 0}), also({0, F(0.5f), F(0.75f), F(-1), F(1), F(0.25f), F(0.5f), F(0.75f)});
+                else also({head, x, y, z, u, v, colours ? F(0.5f) : 0xFF0000FF, colours ? F(0.25f) : 0x00FF0000});
+                if (two) also({form & UV16 ? uv(k - 1, k + 16) : F(k - 1), form & UV16 ? 0 : F(k + 16), colours ? F(1) : 0x00FF00FF, colours ? F(0) : 0xFF000000, 0, 0, 0, 0});
+            }
+        }
+        CHECK(send({0}) == DC_LIST_OPAQUE && quiet);
+        CHECK(ta.Take(0, scene) && scene.vertices.size() == 3 && scene.inside.size() == (two ? 3u : 0u));
+        if (scene.vertices.size() != 3 || scene.inside.size() != (two ? 3u : 0u)) continue;
+        const DcVertex& c = scene.vertices[2];
+        CHECK(c.x == 2 && c.y == 4 && (!textured || (c.u == 3 && c.v == 7)));
+        if (colours == FLOATS) CHECK(textured ? is(c.base, 0, 0.5f, 0.75f, 0) && is(c.offset, 1, 0.25f, 0.5f, 0.75f) : is(c.base, 0.25f, 0.5f, 0.75f, 1));
+        else if (colours == BRIGHT) CHECK(is(c.base, 0, 0.5f, 0.25f, 0.125f) && (two || is(c.offset, 0, 0.125f, 0.25f, 0.125f)));
+        else CHECK(is(c.base, 1, 0, 0, 1) && (!textured || is(c.offset, 0, 1, 0, 0)));
+        if (!two) continue;
+        const DcInside& d = scene.inside[2];
+        CHECK(!textured || (d.u == 2 && d.v == 19));
+        if (colours == BRIGHT) CHECK(textured ? is(d.base, 0, 0.5f, 1, 0.5f) : is(d.base, 0, 0.125f, 0.25f, 0.125f));
+        else CHECK(textured ? is(d.base, 0, 1, 0, 1) && is(d.offset, 1, 0, 0, 0) : is(d.base, 0, 1, 0, 0));
+    }
+    // a sprite: two pieces a corner set, the fourth corner's depth and texture place follow from the others. One without an area is nothing,
+    // and the bit for a second set means nothing with it. A header's own list counts only when none is open
+    ta.Begin(0), quiet = true;
+    also({0xA0000000 | TEXTURE | UV16 | TWO, 0, 0, 0, 0xFF00FF00, 0, 0, 0});
+    also({0xF0000000, F(0), F(8), F(1), F(0), F(0), F(2), F(8)}), also({0, F(4), F(8), F(8), 0, uv(1, 2), uv(3, 4), uv(5, 8)});
+    also({0xA0000000 | 1 << 24, 0, 0, 0, 0xFF00FF00, 0, 0, 0});
+    also({0xF0000000, F(0), F(0), F(1), F(1), F(1), F(1), F(2)}), also({F(2), F(1), F(3), F(3), 0, 0, 0, 0});
+    CHECK(send({0}) == DC_LIST_OPAQUE && quiet && ta.Take(0, scene) && scene.lists[DC_LIST_OPAQUE].size() == 1 && scene.vertices.size() == 6 && scene.inside.empty());
+    if (scene.vertices.size() == 6)
+    {
+        const DcVertex& c = scene.vertices[5];
+        CHECK(!scene.lists[DC_LIST_OPAQUE][0].two_sets() && c.x == 8 && c.y == 8 && c.z == 3 && c.u == 3 && c.v == 6 && scene.vertices[4].u == 5);
+    }
+    // a volume's triangle takes two pieces too; here the second one begins with a 0
+    ta.Begin(0), quiet = true;
+    also({0x81000000, 0, 0, 0, 0, 0, 0, 0});
+    also({0xF0000000, F(1), F(2), F(3), F(4), F(5), F(6), F(7)}), also({0, F(9), 0, 0, 0, 0, 0, 0});
+    CHECK(send({0}) == DC_LIST_OPAQUE_VOLUME && quiet && ta.Take(0, scene) && scene.vertices.size() == 3 && scene.vertices[2].x == 7 && scene.vertices[2].z == 9);
+    // places for lists: a program uses a few in turn; what was left behind long ago is gone, the newest never is
+    for (uint32_t i = 0; i < 100; i++) ta.Begin(i << 20);
+    size_t kept = 0;
+    for (uint32_t i = 0; i < 100; i++) kept += ta.Take(i << 20, scene);
+    CHECK(kept >= 1 && kept <= 16 && ta.Take(99 << 20, scene));
+}
+
+// Every way to shade, blend, compare and store a dot, each against a value worked out by hand
+static void CheckDotForms()
+{
+    constexpr uint32_t AT = 0x300000, TEX = AT >> 3, PLAIN = 1u << 26, ALPHA = 1 << 20, OPAQUE = 1u << 29 | 2 << 22;
+    // a surface over the whole picture at one depth; u and v are the same in every dot
+    const auto surface = [](Scene& s, uint32_t list, uint32_t mode, uint32_t tsp, uint32_t tcw, uint32_t colour, float depth = 1, float u = 0, float v = 0) {
+        Send(s.m, {0x80000000 | list << 24 | (tcw ? 8u : 0u), mode << 29, tsp, tcw, 0, 0, 0, 0});
+        for (int i = 0; i < 3; i++) Send(s.m, {i == 2 ? 0xF0000000u : 0xE0000000u, F(i == 2 ? 64.f : 0), F(i == 1 ? 64.f : 0), F(depth), F(u), F(v), colour, 0});
+    };
+    const auto end = [](Scene& s) { Send(s.m, {0}); };
+    {   // the eight factors, on each side: (surface * its factor) + (what is there * its factor)
+        const uint32_t src = 0x40801020, dst = 0xC0204080;
+        const auto part = [](uint32_t c, int i) { return float(c >> (24 - 8 * i) & 255) / 255; };
+        int wrong = 0;
+        for (uint32_t a = 0; a < 8; a++)
+            for (uint32_t b = 0; b < 8; b++)
+            {
+                Scene s;
+                surface(s, 0, 7, OPAQUE | ALPHA, 0, dst), end(s);
+                surface(s, 2, 6, a << 29 | b << 26 | 2 << 22 | ALPHA, 0, src, 2);
+                s.Draw();
+                const uint32_t got = s.Dot(4, 4);
+                for (int i = 0; i < 4; i++)
+                {
+                    const float sa = part(src, 0), da = part(dst, 0), si = part(src, i), di = part(dst, i);
+                    const float f[2][8] = {{0, 1, di, 1 - di, sa, 1 - sa, da, 1 - da}, {0, 1, si, 1 - si, sa, 1 - sa, da, 1 - da}};
+                    const float want = std::min(1.f, si * f[0][a] + di * f[1][b]) * 255;
+                    wrong += std::abs(float(got >> (24 - 8 * i) & 255) - want) > 1;
+                }
+            }
+        CHECK(wrong == 0);
+    }
+    {   // the eight comparisons, with a farther, an equal and a nearer surface behind the first
+        const uint32_t passes[8] = {0, 1, 2, 3, 4, 5, 6, 7};    // bit 0: farther, bit 1: equal, bit 2: nearer
+        for (uint32_t mode = 0; mode < 8; mode++)
+            for (int k = 0; k < 3; k++)
+            {
+                Scene s;
+                surface(s, 0, 7, OPAQUE, 0, 0xFFFF0000, 2), surface(s, 0, mode, OPAQUE, 0, 0xFF0000FF, float(k + 1)), s.Draw();
+                CHECK((s.Dot(4, 4) & 0xFFFFFF) == (passes[mode] >> k & 1 ? 0x0000FFu : 0xFF0000u));
+            }
+    }
+    for (const uint32_t alpha : {0x7Fu, 0x80u, 0x81u})      // surfaces with holes: a dot counts from this alpha on, and always as "nearer or equal"
+    {
+        Scene s;
+        s.m.Write(0xA05F811C, 0x80, 4);
+        surface(s, 0, 7, OPAQUE, 0, 0xFFFF0000, 2), end(s);
+        surface(s, 4, 0, OPAQUE | ALPHA, 0, alpha << 24 | 0x0000FF, 2), surface(s, 4, 7, OPAQUE | ALPHA, 0, 0xFF00FF00, 1), s.Draw();
+        CHECK((s.Dot(4, 4) & 0xFFFFFF) == (alpha >= 0x80 ? 0x0000FFu : 0xFF0000u));
+    }
+    {   // the four ways to put texture and colour together, with the texture's alpha and the colour's in use or not. 4444: alpha 6, red F, green 5
+        for (uint32_t way = 0; way < 4; way++)
+            for (uint32_t off = 0; off < 4; off++)  // bit 0: the texture's alpha is off, bit 1: the colour's
+            {
+                Scene s;
+                for (uint32_t i = 0; i < 64; i++) s.m.Write(0xA4000000 + AT + i * 2, 0x6F50, 2);
+                surface(s, 0, 7, OPAQUE | way << 6 | (off & 1) << 19 | (off & 2 ? 0 : ALPHA), 2u << 27 | TEX, 0x33FF66CC), s.Draw();
+                const float ta = off & 1 ? 1 : 0.4f, ca = off & 2 ? 1 : 0.2f, t[3] = {1, 1 / 3.f, 0}, c[3] = {1, 0.4f, 0.8f};
+                const float a[4] = {ta, ta, ca, ca * ta};
+                const uint32_t got = s.Dot(4, 4);
+                bool right = std::abs(float(got >> 24) - a[way] * 255) <= 1;
+                for (int i = 0; i < 3; i++)
+                {
+                    const float mixed = way == 0 ? t[i] : way == 2 ? t[i] * ta + c[i] * (1 - ta) : t[i] * c[i];
+                    right &= std::abs(float(got >> (16 - 8 * i) & 255) - mixed * 255) <= 1;
+                }
+                CHECK(right);
+            }
+    }
+    const auto texel = [&](uint32_t tsp, uint32_t tcw, float u, float v, auto fill) {
+        Scene s;
+        fill(s.m), surface(s, 0, 7, OPAQUE | ALPHA | tsp, tcw | TEX, ~0u, 1, u, v), s.Draw();
+        return s.Dot(4, 4);
+    };
+    {   // 1555: the upper bit is the alpha. Palettes of 16 and of 256 colours, each in its own piece of the 1024, in the four colour forms
+        for (const uint32_t bit : {0u, 0x8000u})
+            CHECK(texel(0, PLAIN, 0, 0, [&](DcMachine& m) { m.Write(0xA4000000 + AT, 0x7C1F | bit, 2); }) == (bit ? 0xFFFF00FF : 0x00FF00FF));
+        for (const uint32_t form : {0u, 1u, 2u, 3u})
+            for (const bool wide : {false, true})
+            {
+                const auto fill = [&](DcMachine& m) {
+                    m.Write(0xA05F8108, form, 4), m.Write(0xA4000000 + AT, wide ? 0x25 : 0x5, 1);
+                    m.Write(0xA05F9000 + (wide ? 0x325 : 0x2A5) * 4, form == 3 ? 0x40302010 : 0x7C1F, 4);
+                };
+                const uint32_t want[4] = {0x00FF00FF, 0xFF7B82FF, 0x77CC11FF, 0x40302010};
+                CHECK(texel(0, wide ? 6u << 27 | 3 << 25 : 5u << 27 | 0x2A << 21, 0, 0, fill) == want[form]);
+            }
+    }
+    {   // YUV: two dots share their colour. Brightness 128 and 64, U 160, V 64: red and blue by hand
+        const auto fill = [](DcMachine& m) { m.Write(0xA4000000 + AT, 0x80A0, 2), m.Write(0xA4000002 + AT, 0x4040, 2); };
+        CHECK(texel(0, PLAIN | 3u << 27, 0, 0, fill) == 0xFF28A1B7 && texel(0, PLAIN | 3u << 27, 0.125f, 0, fill) == 0xFF006177);
+    }
+    {   // rows of another length than the texture's (register E4, in 32 dots), as they are and compressed
+        const auto far_row = [](DcMachine& m) { m.Write(0xA05F80E4, 2, 4), m.Write(0xA4000000 + AT + 64 * 2, 0x07E0, 2); };
+        CHECK(texel(0, PLAIN | 1u << 25 | 1u << 27, 0, 0.125f, far_row) == 0xFF00FF00 && texel(0, PLAIN | 1u << 27, 0, 0.125f, far_row) == 0xFF000000);
+        const auto packed = [](DcMachine& m) { m.Write(0xA05F80E4, 2, 4), m.Write(0xA4000000 + AT + 8, 0x07E0, 2), m.Write(0xA4000800 + AT + 32, 1, 1); };
+        CHECK(texel(0, 1u << 30 | PLAIN | 1u << 25 | 1u << 27, 0, 0.25f, packed) == 0xFF00FF00);
+    }
+    {   // beyond the edge: again from the start, or the last dot for ever; also on the side below 0
+        const auto fill = [](DcMachine& m) { for (uint32_t i = 0; i < 64; i++) m.Write(0xA4000000 + AT + i * 2, i % 8 == 7 ? 0xF800 : i % 8 == 0 ? 0x001F : 0, 2); };
+        CHECK(texel(0, PLAIN | 1u << 27, 1.0f, 0, fill) == 0xFF0000FF && texel(1 << 16, PLAIN | 1u << 27, 1.0f, 0, fill) == 0xFFFF0000);
+        CHECK(texel(0, PLAIN | 1u << 27, -0.05f, 0, fill) == 0xFFFF0000 && texel(1 << 16, PLAIN | 1u << 27, -0.05f, 0, fill) == 0xFF0000FF);
+        CHECK(texel(1 << 15, PLAIN | 1u << 27, 1.0f, 0, fill) == 0xFF0000FF);      // (that one is for the other direction)
+    }
+    {   // a mix of four dots: right between two of them, and at a dot's middle that dot alone
+        const auto fill = [](DcMachine& m) { for (uint32_t i = 0; i < 64; i++) m.Write(0xA4000000 + AT + i * 2, i % 8 == 1 ? 0xF800 : 0, 2); };
+        CHECK(texel(1 << 13, PLAIN | 1u << 27, 0.125f, 0.5f, fill) == 0xFF800000 && texel(1 << 13, PLAIN | 1u << 27, 1.5f / 8, 0.5f, fill) == 0xFFFF0000);
+        CHECK(texel(0, PLAIN | 1u << 27, 0.125f, 0.5f, fill) == 0xFFFF0000);
+    }
+    {   // smaller copies in front: the size across counts for both sides, whatever the other one says
+        const auto fill = [](DcMachine& m) { for (uint32_t i = 0; i < 64; i++) m.Write(0xA4000000 + AT + 42 + 6 + i * 2, i == 0 ? 0xF800 : 0x001F, 2); };
+        CHECK(texel(1, 1u << 31 | 1u << 27, 0, 1.0f, fill) == 0xFFFF0000 && texel(1, 1u << 31 | 1u << 27, 0, 0.5f, fill) == 0xFF0000FF);
+    }
+    for (const int e : {-2, 0, 3})                  // the fog table's scale is a number with an exponent of 2: distance 1.5 / 2^e there
+    {
+        Scene s;
+        s.m.Write(0xA05F80B0, 0x0000FF, 4), s.m.Write(0xA05F80B8, 0x8000 | (uint32_t(e) & 255), 4);
+        s.m.Write(0xA05F8200 + 8 * 4, 0xFFFF, 4);   // (entry 8: 1.5 to 1.5625)
+        surface(s, 0, 7, 1u << 29, 0, 0xFFFF0000, std::ldexp(1.5f, -e)), s.Draw();
+        CHECK((s.Dot(4, 4) & 0xFFFFFF) == 0x0000FF);
+    }
+    {   // half way between an entry's two values; and the form that gives the fog alone, as the surface's alpha
+        for (const bool alone : {false, true})
+        {
+            Scene s;
+            s.m.Write(0xA05F80B0, 0x0000FF, 4), s.m.Write(0xA05F80B8, 0x8000, 4), s.m.Write(0xA05F8200 + 8 * 4, 0xFF33, 4);
+            surface(s, 0, 7, 1u << 29 | (alone ? 3 << 22 : 0), 0, 0xFFFF0000, 1.53125f), s.Draw();
+            CHECK(s.Dot(4, 4) == (alone ? 0x990000FFu : 0xFF660099u));
+        }
+    }
+    {   // how a dot is stored: the forms of register 48, into the picture and as a texture
+        const struct { uint32_t control, bytes, want; } forms[] = {
+            {0x8000, 2, 0xC108}, {0x0000, 2, 0x4108}, {1, 2, 0x8208}, {2, 2, 0x4844}, {3 | 0x40 << 16, 2, 0xC108}, {3 | 0x41 << 16, 2, 0x4108}, {4, 3, 0x804040}, {6, 4, 0x40804040}};
+        for (const auto& f : forms)
+            for (const bool texture : {false, true})
+            {
+                Scene s;
+                s.m.Write(0xA05F8048, f.control, 4), s.m.Write(0xA05F8060, 0x200000 | (texture ? 1u << 24 : 0), 4);
+                surface(s, 0, 7, OPAQUE | ALPHA, 0, 0x40804040), s.Draw();
+                uint32_t got = 0;
+                for (uint32_t i = 0; i < f.bytes; i++) got |= s.m.Read((texture ? 0xA4200000 : 0xA5200000) + 5 * 128 + 6 * f.bytes + i, 1) << i * 8;
+                CHECK(got == f.want);
+            }
+    }
+    {   // only what lies in the picture's window is stored
+        Scene s;
+        s.m.Write(0xA05F8068, 31 << 16 | 8, 4), s.m.Write(0xA05F806C, 31 << 16 | 4, 4);
+        surface(s, 0, 7, OPAQUE, 0, 0xFFFF0000), s.Draw();
+        CHECK(s.Dot(8, 4) == 0xFFFF0000 && s.Dot(7, 4) == 0 && s.Dot(8, 3) == 0);
+    }
+    {   // the background: its corners are the n-th triangle of a strip, with or without places in a texture; it is as far as register 88 says
+        for (const bool packed_uv : {false, true})
+        {
+            Scene s;
+            const uint32_t size = packed_uv ? 5 : 6, colour = packed_uv ? 4 : 5;       // words a corner (and 3 of the header), and where its colour is
+            s.m.Write(0xA05F808C, (size - 3) << 24 | 0x1000 << 3 | 3, 4), s.m.Write(0xA05F8088, F(1), 4);
+            s.m.Write(0xA5004000, 1u << 25 | (packed_uv ? 1u << 22 : 0), 4), s.m.Write(0xA5004004, OPAQUE | 1 << 6, 4), s.m.Write(0xA5004008, 1u << 27 | TEX, 4);
+            for (uint32_t i = 0; i < 64; i++) s.m.Write(0xA4000000 + AT + i * 2, 0xFFFF, 2);
+            const float x[6] = {0, 0, 32, 0, 0, 32}, y[6] = {0, 32, 0, 0, 32, 0};
+            for (uint32_t i = 0; i < 6; i++)
+            {
+                const uint32_t at = 0xA500400C + i * size * 4;
+                s.m.Write(at, F(x[i]), 4), s.m.Write(at + 4, F(y[i]), 4), s.m.Write(at + colour * 4, i < 3 ? 0xFFFF0000 : 0xFF00FF00, 4);
+            }
+            surface(s, 0, 6, OPAQUE, 0, 0xFF0000FF, 0.5f), s.Draw();
+            CHECK(s.Dot(4, 4) == 0xFF00FF00);
+        }
+    }
+    {   // who says that the program has sorted its surfaces: one register for the whole picture, or the tiles' table when another one says so
+        for (const uint32_t by_tiles : {0u, 1u << 21})
+        {
+            Scene s;
+            s.m.Write(0xA05F807C, by_tiles, 4), s.m.Write(0xA05F8098, by_tiles ? 0 : 1, 4);
+            s.m.Write(0xA5100000, 1u << 31 | (by_tiles ? 1u << 29 : 0), 4), s.m.Write(0xA510000C, 0, 4);
+            surface(s, 2, 7, 1u << 29 | 2 << 22, 0, 0xFFFF0000, 2), surface(s, 2, 7, 1u << 29 | 2 << 22, 0, 0xFF00FF00, 1), s.Draw();
+            CHECK((s.Dot(4, 4) & 0xFFFFFF) == 0x00FF00);    // (sorted, the nearer one, the first, would lie on top)
+        }
+    }
+}
+
+// Video memory as the television shows it: each form of its dots, what stands between two rows, and when it is black
+static void CheckShownForms()
+{
+    const struct { uint32_t control, dot, want; } forms[] = {
+        {0 << 2 | 1, 0x4208, 0xFF808040}, {0 << 2 | 5 << 4 | 1, 0x4208, 0xFF858545}, {1 << 2 | 1, 0x8408, 0xFF808040}, {1 << 2 | 7 << 4 | 1, 0x8408, 0xFF878347},
+        {2 << 2 | 1, 0x804020, 0xFF804020}, {3 << 2 | 1, 0x99804020, 0xFF804020}};
+    for (const auto& f : forms)
+        for (uint32_t how = 0; how < 3; how++)      // 1: the picture is switched off; 2: the screen is
+        {
+            auto p = std::make_unique<DcMachine>();
+            DcMachine& m = *p;
+            const uint32_t form = f.control >> 2 & 3, bytes = form < 2 ? 2 : form + 1;
+            std::vector<uint32_t> picture;
+            int wide = 0, high = 0;
+            m.frame = [&](const uint32_t* dots, int w, int h) { wide = w, high = h, picture.assign(dots, dots + w * h); };
+            m.Write(0xA05F8044, how == 1 ? f.control & ~1u : f.control, 4), m.Write(0xA05F8050, 0x1000, 4), m.Write(0xA05F80E8, how == 2 ? 8 : 0, 4);
+            m.Write(0xA05F805C, 6u << 20 | 1 << 10 | 2, 4);        // 3 words a row, 2 rows, 5 words between them
+            for (uint32_t i = 0; i < bytes; i++) m.Write(0xA5001000 + 8 * 4 + bytes + i, f.dot >> i * 8, 1);
+            m.ShowFrame();
+            CHECK(wide == int(12 / bytes) && high == 2);
+            for (int i = 0; i < wide * high; i++) CHECK(picture[size_t(i)] == (i != wide + 1 ? (how || form > 1 ? 0xFF000000 : 0xFF000000 | (f.control >> 4 & 7) * 0x010001 | (form ? f.control >> 4 & 3 : f.control >> 4 & 7) << 8)
+                                                                                 : how ? 0xFF000000 : f.want));
+        }
 }
 
 // Textures and surfaces in the forms the demo doesn't show
@@ -2971,7 +3479,7 @@ int main(int argc, char** argv)
         if (a == "--check")
         {
             CheckMemory(), CheckLimits(), CheckTransfers(), CheckScanLines(), CheckTimers(), CheckWatchdog(), CheckInterrupts(), CheckTwo(), CheckBeam(), CheckDrawing(), CheckFlags(), CheckVmu(), CheckDisc();
-            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckMoreTransfers(), CheckVmuGuards(), CheckKeyboard(), CheckLists(), CheckMoreDrawing(), CheckDepths(), CheckShadows(), CheckManyLayers(), CheckTileTable(), CheckParts(), CheckDots(), CheckWorkers(), CheckSorted(), CheckSmallerCopies(), CheckOverwrittenCode(), CheckBios(), CheckDmaSeen(), CheckCalls(), CheckHalfLibrary(), CheckSaves(), CheckSoundStart(), CheckSound(), CheckSoundModes(), CheckSoundTiming(), CheckSoundL1(), CheckSoundSecondSource(), CheckVoices(), CheckDiscMusic();
+            CheckCrashes(), CheckDrawStart(), CheckShown(), CheckMoreInterrupts(), CheckOwnInterrupts(), CheckReset(), CheckMoreTransfers(), CheckVmuGuards(), CheckMaple(), CheckChips(), CheckKeyboard(), CheckLists(), CheckMoreDrawing(), CheckCornerForms(), CheckDotForms(), CheckShownForms(), CheckDepths(), CheckShadows(), CheckManyLayers(), CheckTileTable(), CheckParts(), CheckDots(), CheckWorkers(), CheckSorted(), CheckSmallerCopies(), CheckOverwrittenCode(), CheckBios(), CheckDmaSeen(), CheckCalls(), CheckHalfLibrary(), CheckSaves(), CheckSoundStart(), CheckSound(), CheckSoundModes(), CheckSoundTiming(), CheckSoundL1(), CheckSoundSecondSource(), CheckVoices(), CheckDiscMusic();
             std::printf("%s\n", bad ? "FAILED" : "all right");
             return bad != 0;
         }
