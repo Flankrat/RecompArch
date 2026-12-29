@@ -107,7 +107,10 @@ void ShowEverything(Machine& m)
 bool IsBuilt(const Piece& p, uint32_t pc)
 {
     const uint32_t pair = pc / 8 - p.first_pair;
-    return pair < p.pairs && p.entry_at[pair] != Piece::NONE;
+    for (uint32_t n = pair < p.pairs ? p.entry_at[pair] : (uint32_t)Piece::NONE; n < p.entries && p.moments[n].pc == pc; n++)
+        if (p.moments[n].head)
+            return true;
+    return false;
 }
 // A jump by a register has come to m.pc, and nothing is built there.
 void Jumped(Machine& m)
@@ -280,25 +283,27 @@ bool Matches(const Machine& m, const Piece& p, const Moment& t)
 bool RunBuilt(Machine& m, int64_t until, bool to_handover)
 {
     const Piece& p = *m.piece;
-    const uint32_t pc = m.pc & m.code_mask, pair = pc / 8 - p.first_pair;
     if (m.branch || m.ending)
         return false;
-    if (pair >= p.pairs || p.entry_at[pair] == Piece::NONE)
+    uint32_t n = m.left;
+    if (!m.was_built || n >= p.entries) // (otherwise nothing has happened since it was left just there)
     {
-        if (m.was_built) // (built code comes to such a place by a register, or because nobody could build it: noting that one once does no harm)
-            Jumped(m);
-        return false;
-    }
-    for (uint32_t n = p.entry_at[pair]; n < p.entries && p.moments[n].pc == pc; n++)
-        if (Matches(m, p, p.moments[n]))
+        const uint32_t pc = m.pc & m.code_mask, pair = pc / 8 - p.first_pair;
+        n = pair < p.pairs ? p.entry_at[pair] : (uint32_t)Piece::NONE;
+        while (n < p.entries && p.moments[n].pc == pc && !Matches(m, p, p.moments[n]))
+            n++;
+        if (n >= p.entries || p.moments[n].pc != pc)
         {
-            std::rotate(m.flags_coming, m.flags_coming + m.flags_first, m.flags_coming + 4);
-            m.flags_first = 0;
-            const int64_t before = m.cycles;
-            p.run(m, n, until, to_handover);
-            return m.was_built = m.cycles != before;
+            if (m.was_built) // (built code comes to such a place by a register, or because nobody could build it: noting that one once does no harm)
+                Jumped(m);
+            return false;
         }
-    return false;
+    }
+    std::rotate(m.flags_coming, m.flags_coming + m.flags_first, m.flags_coming + 4);
+    m.flags_first = 0;
+    const int64_t before = m.cycles;
+    p.run(m, n, until, to_handover);
+    return m.was_built = m.cycles != before;
 }
 } // namespace
 

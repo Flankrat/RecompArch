@@ -420,8 +420,23 @@ class Program:
             self.blocks[at, state] = block = self._block(at, state)
             for to in block.to:
                 go(to, block.state)
+        # The same once more in single pairs (a branch or an end with the pair behind it), for the last cycles of a slice in which no whole block
+        # fits, and for the way on from there to the next block's start.
+        self.singles = {}
+        for (at, state), block in self.blocks.items():
+            left = block.pairs
+            while (at, state) not in self.singles:
+                one = self._block(at, state, 1)
+                if one.pairs == block.pairs:
+                    break
+                self.singles[at, state] = one
+                left -= one.pairs
+                if not left:
+                    break
+                at, state = one.behind, one.state
 
-    def _block(self, head, state):
+    def _block(self, head, state, longest=None):
+        longest = longest or LONGEST
         flow, lines, n, at = Flow(state), [], 0, head
         while True:
             p, last = self.pairs[at >> 3], flow.now
@@ -445,7 +460,7 @@ class Program:
             hand = p.hand
             if hand:
                 lines.append("m.handover = true;")
-            if hand or n >= LONGEST or behind in self.heads or not self.built(behind):
+            if hand or n >= longest or behind in self.heads or not self.built(behind):
                 break
             at = behind
         if p.end:
@@ -478,7 +493,7 @@ class Program:
 
     # --- writing ---
     def write(self, name):
-        entries = sorted(self.blocks, key=lambda k: (k[0], k[1] != NOTHING))  # (stable: found first, first)
+        entries = sorted([*self.blocks, *(k for k in self.singles if k not in self.blocks)], key=lambda k: (k[0], k[1] != NOTHING))  # (stable: found first, first)
         moments = {k: n for n, k in enumerate(entries)}
         def moment(at, state):
             return moments.setdefault((at, state), len(moments))
@@ -486,11 +501,13 @@ class Program:
         ways = "(Machine& __restrict m, Beside& __restrict b, int64_t until, bool to_handover)"
         def out_at(number):
             return f"{{ b.at = {number}; return; }}" if apart else f"{{ at = {number}; goto out; }}"
-        for number, (at, state) in enumerate(entries):
-            b = self.blocks[at, state]
-            body.append(f"{f'void {name}_{number}{ways}' if apart else f'L{number}:'} // 0x{at:04X}, {b.pairs} pairs, {b.cycles} cycles")
+        def jump(mark, number):
+            return f"[[clang::musttail]] return {name}_{mark}{number}(m, b, until, to_handover);" if apart else f"goto {mark}{number};"
+        written = [(mark, n, k, blocks[k]) for n, k in enumerate(entries) for mark, blocks in (("L", self.blocks), ("S", self.singles)) if k in blocks]
+        for mark, number, (at, state), b in written:
+            body.append(f"{f'void {name}_{mark}{number}{ways}' if apart else f'{mark}{number}:'} // 0x{at:04X}, {b.pairs} pairs, {b.cycles} cycles")
             body += ["{"] * apart
-            body.append(f"    if (m.cycles + {b.last} >= until) {out_at(number)}")
+            body.append(f"    if (m.cycles + {b.last} >= until) {jump('S', number) if mark == 'L' and (at, state) in self.singles else out_at(number)}")
             body.append("    {")
             for n, (_, which) in enumerate(state.flags):
                 body += [f"        const CalcFlags calc{n} = b.calc[{n}];"] * bool(which & (MAC | STATUS))
@@ -502,9 +519,9 @@ class Program:
             def leave(to):
                 return out_at(moment(to, b.state))
             def go(to):
-                if (to, b.state) not in self.blocks:
+                if (to, b.state) not in moments or moments[to, b.state] >= len(entries):
                     return leave(to)
-                return f"[[clang::musttail]] return {name}_{moments[to, b.state]}(m, b, until, to_handover);" if apart else f"goto L{moments[to, b.state]};"
+                return jump("L" if (to, b.state) in self.blocks else "S", moments[to, b.state])
             if b.kind == "end":
                 body += ["        m.running = false;", "        " + leave(b.behind)]
             elif b.kind == "register":
@@ -532,7 +549,7 @@ class Program:
             flags = list(state.flags) + [(0, 0)] * (4 - len(state.flags))
             old = state.old or (0, 0)
             table.append(f"    {{{'Moment::ANYWHERE' if at is None else f'0x{at:04X}'}, {len(rows)}, {len(regs)}, {len(state.late)}, {len(state.flags)}, "
-                         f"{{{', '.join(str(f[0]) for f in flags)}}}, {{{', '.join(str(f[1]) for f in flags)}}}, {state.q}, {state.p}, {old[0]}, {old[1]}}},")
+                         f"{{{', '.join(str(f[0]) for f in flags)}}}, {{{', '.join(str(f[1]) for f in flags)}}}, {state.q}, {state.p}, {old[0]}, {old[1]}, {int((at, state) in self.blocks)}}},")
             rows += [f"{{{reg}, {lanes}, {cycles}}}" for (reg, cycles), lanes in regs.items()]
         first = entries[0][0] >> 3
         entry_at = ["Piece::NONE"] * ((entries[-1][0] >> 3) - first + 1)
@@ -554,14 +571,15 @@ class Program:
         out += [f"const Moment {name}_moments[] = {{", *table, "};"]
         out.append(f"const uint16_t {name}_entry[] = {{{_wrap(entry_at)}}};")
         run = [f"void {name}_run(Machine& __restrict m, uint32_t at, int64_t until, bool to_handover)", "{"]
+        first_of = [("L" if k in self.blocks else "S") + str(n) for n, k in enumerate(entries)]
         if apart:
-            out += [f"void {name}_{n}{ways};" for n in range(len(entries))] + body
-            out.append(f"void (*const {name}_blocks[]){ways} = {{{_wrap([f'{name}_{n}' for n in range(len(entries))])}}};")
+            out += [f"void {name}_{mark}{n}{ways};" for mark, n, _, _ in written] + body
+            out.append(f"void (*const {name}_blocks[]){ways} = {{{_wrap([f'{name}_{x}' for x in first_of])}}};")
             out += [*run, f"    if (at >= {len(entries)})", "        return;", "    Beside b;", "    Enter(m, b);", f"    {name}_blocks[at](m, b, until, to_handover);",
-                    f"    Leave(m, {name}_moments[b.at], {name}_late, b);", "}"]
+                    f"    m.left = b.at, Leave(m, {name}_moments[b.at], {name}_late, b);", "}"]
         else:
-            out += [*run, "    Beside b;", "    Enter(m, b);", "    switch (at)", "    {", *[f"    case {n}: goto L{n};" for n in range(len(entries))],
-                    "    default: return;", "    }", *body, "out:", f"    Leave(m, {name}_moments[at], {name}_late, b);", "    (void)to_handover;", "}"]
+            out += [*run, "    Beside b;", "    Enter(m, b);", "    switch (at)", "    {", *[f"    case {n}: goto {x};" for n, x in enumerate(first_of)],
+                    "    default: return;", "    }", *body, "out:", f"    m.left = at, Leave(m, {name}_moments[at], {name}_late, b);", "    (void)to_handover;", "}"]
         out.append(f"const Piece {name} = {{{self.unit}, 0x{self.start:04X}, {name}_code, {len(stretches)}, {name}_moments, {len(entries)}, "
                    f"{name}_entry, {first}, {len(entry_at)}, {name}_late, {name}_run}};")
         return out

@@ -40,6 +40,7 @@ struct Moment
     uint8_t flags, at[4], which[4]; // flags on their way, oldest first
     uint8_t q, p;                // cycles until the result shows, 0: none on its way
     uint8_t old_reg, old_left;   // the register of which the next branch still sees the old value
+    bool head;                   // a block's start; otherwise a place inside one
 };
 struct Stretch // some of the program's words, as they were when it was built
 {
