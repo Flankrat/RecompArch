@@ -391,7 +391,7 @@ int main(int argc, char** argv)
             for (int k = 0; k < 20000 && Number(game / "saves") >= 0; k++) SleepMs(2);
             // (each time further into the save. Stop has 1.7 s for what is left of it and the second of rest after it: on a
             // slow PC, whose sleeps are longer than asked for, that is too short for a whole save)
-            SleepMs(i % 10 * 30);
+            SleepMs(i % 10 * 80);
             WriteText(game / "pause", "");
             SleepMs(i ? 1500 : 11500);
             const bool half = Number(game / "saves") < 0;
@@ -465,7 +465,7 @@ int main(int argc, char** argv)
                 }
                 std::fstream f(save, std::ios::binary | std::ios::in | std::ios::out);
                 f << "SAV" << std::flush;
-                for (int i = 0; i < 35; i++) SleepMs(20);
+                for (const auto began = Clock::now(); Since(began) < 700;) SleepMs(20);
                 f << "ED" << std::flush;
             });
             SleepMs(200);
