@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault('RECOMP_GAME', 'melee')   # game_config needs a game to import
 import analyze                                                   # noqa: E402
+import cvm                                                       # noqa: E402
 import game_config                                               # noqa: E402
 import modules                                                   # noqa: E402
 import patch_sites                                               # noqa: E402
@@ -59,6 +60,52 @@ def yaz0(raw, says=None):
 
 def lz10(raw):
     return b'\x10' + len(raw).to_bytes(3, 'little') + b''.join(b'\0' + raw[i:i + 8] for i in range(0, len(raw), 8))
+
+
+def crowded(sections=2, imports=1):
+    """A module file of 32 KB whose sections are each the whole file, or whose imports all name one list
+    of relocations that is half the file."""
+    raw = bytearray(32 << 10)
+    table, start = 0x4C, 0x400
+    middle = start + (len(raw) - start) // 2 & ~7 if imports > 1 else start + 8
+    struct.pack_into('>12I', raw, 0, 5, 0, 0, sections, table, 0, 0, 3, 0, middle, start, 8 * imports)
+    if imports > 1:
+        struct.pack_into('>II', raw, table + 8, 0x300 | 1, 0x40)
+    else:
+        for i in range(1, sections):
+            struct.pack_into('>II', raw, table + 8 * i, 4 | (i == 1), len(raw) - 4)
+    for i in range(imports):
+        struct.pack_into('>II', raw, start + 8 * i, 5, middle)
+    for at in range(middle, len(raw) - 8, 8):
+        struct.pack_into('>HBBI', raw, at, 0, rel_link.R_DOLPHIN_NOP, 0, 0)
+    struct.pack_into('>HBBI', raw, len(raw) - 8, 0, rel_link.R_DOLPHIN_END, 0, 0)
+    return bytes(raw)
+
+
+def crowded_cvm(folders, sectors, name=b'F%05d'):
+    """A .cvm whose folders all name the same sectors full of files (each begins one sector later)."""
+    def record(lba, size, flags, text):
+        rec = bytearray(33) + text + (b'' if len(text) % 2 else b'\0')
+        rec[0], rec[25], rec[32] = len(rec), flags, len(text)
+        struct.pack_into('<I', rec, 2, lba)
+        struct.pack_into('<I', rec, 10, size)
+        return bytes(rec)
+
+    def lists(records):
+        """The records in sectors: none crosses from one into the next."""
+        out = bytearray()
+        for rec in records:
+            if len(out) % 2048 + len(rec) > 2048:
+                out += bytes(-len(out) % 2048)
+            out += rec
+        return bytes(out + bytes(-len(out) % 2048))
+    first = 17 + len(lists(record(0, 0, 2, b'D%05d' % k) for k in range(folders))) // 2048
+    root = lists(record(first + k, sectors * 2048, 2, b'D%05d' % k) for k in range(folders))
+    one = lists([record(17, 64, 0, name % k) for k in range(2048 // len(record(0, 0, 0, name % 0)))])
+    pvd = bytearray(2048)
+    pvd[:6] = b'\x01CD001'
+    pvd[156:156 + 34] = record(17, len(root), 2, b'\0')
+    return bytes(16 * 2048) + bytes(pvd) + root + one * (sectors + folders)
 
 
 class Region:
@@ -182,6 +229,25 @@ class Names(Build):
         self.assertEqual(rel_modules.module_names(files + ['files/rel/other.bin'])[:len(files)], names)
 
 
+    def test_names_windows_cannot_have(self):
+        devices = ['CON', 'prn', 'Aux', 'NUL', 'COM1', 'com9', 'LPT1', 'lpt9', 'nul.x', 'NUL .y', 'COM\u00b9', 'CONIN$']
+        for name in devices + ['A ', 'A.', 'A . ', ' ', '..', 'x' * 300]:
+            for path in (f'files/x.cvm:{name}.REL', f'files/rels.arc:d/{name}.rel', f'files/z.tgc>rels/{name}.rel'):
+                for made in (rel_modules.cname(path), rel_modules.long_name(path)):
+                    self.assertNotIn(made.split('.')[0].rstrip().upper(), {d.split('.')[0].rstrip().upper() for d in devices}, path)
+                    self.assertEqual(made, made.rstrip('. '), path)
+                    self.assertTrue(0 < len(made) <= 101, path)
+        for name in ('CONFIG', 'aux1', 'null', 'COM', 'com10', 'lpt', 'a.nul', 'My Module', 'x' * 100):    # (these are fine)
+            self.assertEqual(rel_modules.cname(f'files/rels.arc:{name}.rel'), name)
+        # and the build makes them all, each in a folder of its own
+        names = ['NUL', 'nul.x', 'CON', 'AUX', 'COM1', 'A ', 'A', 'A_', 'A.', '_NUL', 'x' * 201, 'x' * 200 + 'y']
+        self.install({'files/x.cvm': make_cvm({f'{n}.REL': module(i + 1) for i, n in enumerate(names)}),
+                      'files/rels.arc': make_u8({f'd/{n}.rel': module(i + 101) for i, n in enumerate(names)})})
+        found, _ = self.build()
+        self.assertEqual(sorted(found.values()), [*range(1, len(names) + 1), *range(101, len(names) + 101)])
+        self.assertEqual(self.build()[0], found)
+
+
 class Taken(Build):
     def test_a_recipe_that_names_its_modules_knows_better(self):
         self.install({'files/rel/main.rel': module(1), 'files/rel/main.bin': module(2), 'files/other.rel': module(3)})
@@ -272,6 +338,49 @@ class Damage(Build):
             rel_link.apply_reloc([0x81000000, 32, False, None], 0, rel_link.R_PPC_REL24, 0, 0)
         self.install({'files/a.rel': section(good, 1, size=0xF0000000), 'files/b.rel': good})
         self.assertEqual(self.build()[0], {'b': 1})
+
+    def test_sections_that_share_the_file(self):
+        # (64 sections of a whole 32 MB file would be 2 GB)
+        for name in 'files/a.rel', 'files/rel/a.bin':
+            self.install({name: crowded(sections=64), 'files/b.rel': module(2)})
+            found, lines = self.build()
+            self.assertEqual(found, {'b': 2})
+            self.assertIn('longer than the file', lines[name])
+            os.remove(os.path.join(self.region.data_dir(), *name.split('/')))
+        for link in (lambda raw: rel_modules.link_any('a.rel', raw), lambda raw: rel_link.link(raw, 0x80800000, 0x80900000)):
+            with self.assertRaisesRegex(ValueError, 'longer than the file'):
+                link(crowded(sections=3))
+            many = bytearray(crowded())
+            struct.pack_into('>I', many, 0x0C, 257)      # (a relocation can't name the last one)
+            with self.assertRaisesRegex(ValueError, '257 sections'):
+                link(bytes(many))
+        rso = bytearray(0x400)
+        struct.pack_into('>7I', rso, 0, 0, 0, 3, 0x58, 0, 0, 1)
+        rso[0x20] = 1
+        for i in 1, 2:
+            struct.pack_into('>II', rso, 0x58 + 8 * i, 4, len(rso) - 4)
+        with self.assertRaisesRegex(ValueError, 'longer than the file'):
+            rel_modules.link_any('a.rso', bytes(rso))
+
+    def test_imports_that_share_a_relocation_list(self):
+        # (read for each import, a list of half a megabyte would be read 65,000 times)
+        self.install({'files/a.rel': crowded(imports=1900), 'files/rel/c.bin': crowded(imports=1901), 'files/b.rel': module(2)})
+        found, lines = self.build()
+        self.assertEqual(found, {'b': 2})
+        for name in 'files/a.rel', 'files/rel/c.bin':
+            self.assertIn('relocation lists are longer', lines[name])
+        with self.assertRaisesRegex(ValueError, 'relocation lists are longer'):
+            rel_link.link(crowded(imports=1900), 0x80800000, 0x80900000)
+
+    def test_folders_that_share_their_lists(self):
+        # each folder is far below the limit, all together are not: by their lists, then by long paths
+        for archive in crowded_cvm(40, 256), crowded_cvm(100, 60, b'%0180d'):
+            whole = io.BytesIO(archive)
+            with self.assertRaisesRegex(ValueError, 'damaged .cvm'):
+                cvm._files(whole)
+        self.install({'files/x.cvm': archive, 'files/b.rel': module(2)})
+        self.assertEqual(self.build()[0], {'b': 2})
+        self.assertGreater(len(cvm._files(io.BytesIO(crowded_cvm(20, 20)))), 40)       # (within the limit: read)
 
     def test_a_module_that_is_damaged_later_leaves_the_list(self):
         self.install({'files/a.rel': module(1), 'files/b.rel': module(2)})

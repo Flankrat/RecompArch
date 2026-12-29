@@ -12,7 +12,8 @@ import struct
 import sys
 
 SECTOR = 2048
-FOLDER_SIZE_LIMIT = 16 << 20   # (a folder's list; the biggest seen is a few sectors)
+LISTS_LIMIT = 16 << 20   # (bytes of all folders' lists and of the paths made from them; the biggest seen
+                         # is a few sectors)
 
 
 def _volume(fp):
@@ -27,12 +28,16 @@ def _volume(fp):
     raise ValueError('no ISO9660 volume descriptor (scrambled, or not a CRI ROFS .cvm)')
 
 
-def _walk(fp, base, lba, size, path, out, seen):
+def _walk(fp, base, lba, size, path, out, seen, spent=0):
+    """Puts the files of a folder and of those in it into out. spent: the bytes of lists and paths before
+    it; returns them with its own. A prepared archive can have thousands of folders name the same
+    sectors, so a limit for each folder alone isn't enough."""
     # A damaged archive's folder can name itself or one above it: each is read once.
     if lba in seen:
-        return
+        return spent
     seen.add(lba)
-    if size > FOLDER_SIZE_LIMIT or path.count('/') >= 32:
+    spent += size
+    if spent > LISTS_LIMIT or path.count('/') >= 32:
         raise ValueError(f'damaged .cvm: the folder "{path[-80:]}" is too big or too deep')
     fp.seek(base + lba * SECTOR)
     data = fp.read(size)
@@ -49,10 +54,14 @@ def _walk(fp, base, lba, size, path, out, seen):
         if name in (b'\x00', b'\x01'):
             continue   # "." and ".."
         full = f'{path}/{name.decode("ascii", "replace").split(";")[0]}'.lstrip('/')
+        spent += len(full)
+        if spent > LISTS_LIMIT:
+            raise ValueError('damaged .cvm: its folders name more files than any archive has')
         if flags & 2:
-            _walk(fp, base, ext_lba, ext_size, full, out, seen)
+            spent = _walk(fp, base, ext_lba, ext_size, full, out, seen, spent)
         else:
             out[full] = (base + ext_lba * SECTOR, ext_size)
+    return spent
 
 
 def _files(fp):

@@ -81,7 +81,7 @@ PLACEHOLDER_CALL = 0x80004000   # stand-in target of a branch into another modul
 VERSION = 7               # bump when the output changes, so existing modules are redone (a new
                           # version of the finder, analyze.VERSION, does that by itself)
 # what a damaged or cut-off file ends in, wherever it is read
-READ_ERRORS = (OSError, ValueError, struct.error, IndexError, KeyError)
+READ_ERRORS = (OSError, ValueError, struct.error, IndexError, KeyError, MemoryError)
 # info.json "module" of a .rso module (which has no module id): the runtime finds those by
 # their header in memory, not in the OS's module list (runtime/cpu/ppc_context.h PPC_RSO_MODULE_ID)
 RSO_MODULE_ID = 0x52534F00   # 'RSO\0'
@@ -102,14 +102,11 @@ def _check_section(index, off, size, executable, file_size):
 def link_canonical(rel):
     """Links a .rel at CANON_BASE (its .bss right after the file). Returns (LinkedModule,
     dyn {code address: 'imm' | 'rel24'}, masked [code addresses], problems [str])."""
-    (mod_id, _n, _p, nsec, secoff, _name, _ns, _ver, bss_size, _ro, impoff, impsize) = struct.unpack_from('>12I', rel, 0)
+    (mod_id, _n, _p, _nsec, _secoff, _name, _ns, _ver, bss_size, _ro, impoff, impsize) = struct.unpack_from('>12I', rel, 0)
     base = CANON_BASE
     bss = (base + len(rel) + 31) & ~31
     secs, addr = [], {}
-    for i in range(nsec):
-        off, size = struct.unpack_from('>II', rel, secoff + 8 * i)
-        execu = bool(off & 1)
-        off &= ~1
+    for i, (off, size, execu) in enumerate(rel_link.section_table(rel)):
         _check_section(i, off, size, execu, len(rel))
         if off:
             a, data = base + off, bytearray(rel[off:off + size])
@@ -120,50 +117,37 @@ def link_canonical(rel):
         secs.append([a, size, execu, data])
         addr[i] = a
     dyn, masked, problems, dol_calls, ext_refs = {}, set(), [], set(), set()
-    for k in range(impsize // 8):
-        imp_id, p = struct.unpack_from('>II', rel, impoff + 8 * k)
-        sec, pos = 0, 0
-        while True:
-            off, typ, rsec, addend = struct.unpack_from('>HBBI', rel, p)
-            p += 8
-            pos += off
-            if typ == R_DOLPHIN_END:
-                break
-            if typ == R_DOLPHIN_SECTION:
-                sec, pos = rsec, 0
-                continue
-            if typ == R_DOLPHIN_NOP:
-                continue
-            P = secs[sec][0] + pos
-            if imp_id == 0:
-                S = addend                                   # main.dol: the real address
-            elif imp_id == mod_id:
-                S = (addr[rsec] + addend) & 0xFFFFFFFF       # itself: the stand-in address
-            else:
-                S = PLACEHOLDER_CALL if typ == R_PPC_REL24 else 0   # another module: placeholder
-                if typ in (R_PPC_REL24, rel_link.R_PPC_ADDR32):
-                    ext_refs.add((imp_id, rsec, addend))   # a call or pointer into it
-            rel_link.apply_reloc(secs[sec], pos, typ, S, P)
-            if imp_id == 0 and typ == rel_link.R_PPC_ADDR32:
-                dol_calls.add(addend)   # maybe a pointer to a main.dol function (a callback)
-            if not secs[sec][2] or (imp_id == mod_id and typ == R_PPC_REL24):
-                continue   # data, or a branch within the module: the same at any load address
-            insn = P & ~3
-            if imp_id == 0:
-                # main.dol never moves: an absolute value is the same anywhere; a branch to it
-                # is relative, so its word changes with the load address (left out of the
-                # hash) but the target is known now (recompiled as a direct call)
-                if typ in RELATIVE_TYPES:
-                    masked.add(insn)
-                    dol_calls.add(addend)
-                continue
-            masked.add(insn)
-            if typ in IMM_TYPES and (P & 3) == 2:
-                dyn[insn] = 'imm'
-            elif typ == R_PPC_REL24 and imp_id != mod_id:
-                dyn[insn] = 'rel24'
-            else:
-                problems.append(f'relocation type {typ} at {insn:08x} in code')
+    for imp_id, sec, pos, typ, rsec, addend in rel_link.relocations(rel, impoff, impsize):
+        P = secs[sec][0] + pos
+        if imp_id == 0:
+            S = addend                                   # main.dol: the real address
+        elif imp_id == mod_id:
+            S = (addr[rsec] + addend) & 0xFFFFFFFF       # itself: the stand-in address
+        else:
+            S = PLACEHOLDER_CALL if typ == R_PPC_REL24 else 0   # another module: placeholder
+            if typ in (R_PPC_REL24, rel_link.R_PPC_ADDR32):
+                ext_refs.add((imp_id, rsec, addend))   # a call or pointer into it
+        rel_link.apply_reloc(secs[sec], pos, typ, S, P)
+        if imp_id == 0 and typ == rel_link.R_PPC_ADDR32:
+            dol_calls.add(addend)   # maybe a pointer to a main.dol function (a callback)
+        if not secs[sec][2] or (imp_id == mod_id and typ == R_PPC_REL24):
+            continue   # data, or a branch within the module: the same at any load address
+        insn = P & ~3
+        if imp_id == 0:
+            # main.dol never moves: an absolute value is the same anywhere; a branch to it
+            # is relative, so its word changes with the load address (left out of the
+            # hash) but the target is known now (recompiled as a direct call)
+            if typ in RELATIVE_TYPES:
+                masked.add(insn)
+                dol_calls.add(addend)
+            continue
+        masked.add(insn)
+        if typ in IMM_TYPES and (P & 3) == 2:
+            dyn[insn] = 'imm'
+        elif typ == R_PPC_REL24 and imp_id != mod_id:
+            dyn[insn] = 'rel24'
+        else:
+            problems.append(f'relocation type {typ} at {insn:08x} in code')
     m = rel_link.LinkedModule(mod_id, [(i, a, s, x, d) for i, (a, s, x, d) in enumerate(secs)])
     unrelocated_branches(m, masked, dyn)
     m.dol_calls = sorted(dol_calls)   # main.dol addresses its code branches to
@@ -259,6 +243,7 @@ def link_canonical_rso(rso, static=None):
     base = CANON_BASE
     bss = (base + len(rso) + 31) & ~31
     secs = []
+    rel_link.check_sections([(off & ~1, size) for off, size in t['sections']], len(rso))
     for i, (off, size) in enumerate(t['sections']):
         execu = i == t['code']   # (an .rso marks no section executable: its code is the prolog's)
         off &= ~1
@@ -829,10 +814,23 @@ def _strip_packing(name):
     return name
 
 
+# Names that are devices on Windows in every folder, whatever ending follows ("NUL.x"). (Its ¹ ² ³
+# count as digits here.)
+DEVICE_NAME = re.compile(r'(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[0-9\u00b9\u00b2\u00b3]) *(\.|$)', re.IGNORECASE)
+NAME_LENGTH = 100   # (a folder's name can have 255 bytes, and paths on Windows end at 260 letters)
+
+
 def _folder_name(name):
-    """name as one plain folder name: a disc archive's own names can hold anything."""
+    """name as one plain folder name on every system: a disc archive's own names can hold anything.
+    Two different names may become the same: module_names keeps those apart."""
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', name)
-    return name if name.strip('. ') else '_'
+    if not name.strip('. '):
+        return '_'
+    if len(name) > NAME_LENGTH:
+        name = f'{name[:NAME_LENGTH - 17]}_{hashlib.sha1(name.encode("utf-8", "surrogatepass")).hexdigest()[:16]}'
+    # Windows drops blanks and dots at the end: "A " would be the folder "A"
+    name = re.sub(r'[. ]+$', lambda end: '_' * len(end[0]), name)
+    return '_' + name if DEVICE_NAME.match(name) else name
 
 
 def cname(path):
