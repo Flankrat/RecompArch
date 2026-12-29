@@ -682,6 +682,7 @@ class CardTest(unittest.TestCase):
         for how in ("--card", "--card-each"):
             wrong, said = self.table((ps3_drawings.stencil_and_depth, ps3_drawings.points_and_lines, ps3_drawings.beyond_the_largest), how)
             self.assertEqual(wrong, [], (how, said))
+            self.assertNotIn("no card may get", said)  # (some cards make the right thing of a size that is none)
 
     @unittest.skipUnless(GCC, "needs powerpc64-linux-gnu-gcc")
     def test_too_many_turns_for_a_card(self):
