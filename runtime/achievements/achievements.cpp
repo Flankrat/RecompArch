@@ -29,65 +29,6 @@ bool Tas_Active();                                 // tas/tas.h (not included: i
 
 namespace fs = std::filesystem;
 
-// ---------------------------------------------------------------- the account
-namespace
-{
-std::mutex s_accountLock;
-
-fs::path AccountFile() { return Platform_UserDir() / "retroachievements.ini"; }
-
-void SaveAccount(const RaAccount& a)
-{
-    std::ofstream f(AccountFile(), std::ios::binary | std::ios::trunc);
-    f << "; RetroAchievements (runtime/achievements/achievements.h): the account games log in with.\n"
-         "; The token stands for the password, which isn't kept; Log out in the hub forgets it.\n";
-    f << "enabled = " << (a.enabled ? "true" : "false") << "\n";
-    f << "user = " << a.user << "\n";
-    f << "token = " << a.token << "\n";
-}
-}   // namespace
-
-RaAccount Achievements_Account()
-{
-    std::lock_guard lk(s_accountLock);
-    RaAccount a;
-    std::ifstream f(AccountFile(), std::ios::binary);
-    std::string line;
-    while (std::getline(f, line))
-    {
-        if (line.empty() || line[0] == ';') continue;
-        size_t eq = line.find('=');
-        if (eq == std::string::npos) continue;
-        auto trim = [](std::string s) {
-            while (!s.empty() && (s.back() == ' ' || s.back() == '\r' || s.back() == '\t')) s.pop_back();
-            size_t b = s.find_first_not_of(" \t");
-            return b == std::string::npos ? std::string() : s.substr(b);
-        };
-        std::string key = trim(line.substr(0, eq)), val = trim(line.substr(eq + 1));
-        if (key == "enabled") a.enabled = val == "true" || val == "1";
-        else if (key == "user") a.user = val;
-        else if (key == "token") a.token = val;
-    }
-    return a;
-}
-
-void Achievements_SetEnabled(bool on)
-{
-    RaAccount a = Achievements_Account();
-    std::lock_guard lk(s_accountLock);
-    a.enabled = on;
-    SaveAccount(a);
-}
-
-void Achievements_Logout()
-{
-    RaAccount a = Achievements_Account();
-    std::lock_guard lk(s_accountLock);
-    a.token.clear();
-    SaveAccount(a);
-    LOG_INFO("RetroAchievements: logged out");
-}
-
 std::string Achievements_UserAgent()
 {
     // RecompArch/<version> (<OS>) rcheevos/<version>: a numeric version, as RA asks (a local
@@ -139,13 +80,9 @@ bool Achievements_Login(const std::string& user, const std::string& password, st
     bool ok = r == RC_OK && login.response.succeeded && login.api_token && *login.api_token;
     if (ok)
     {
-        RaAccount a = Achievements_Account();
-        std::lock_guard lk(s_accountLock);
-        a.enabled = true;
-        a.user = login.username ? login.username : user;
-        a.token = login.api_token;
-        SaveAccount(a);
-        LOG_INFO("RetroAchievements: logged in as {}", a.user);
+        ok = Achievements_KeepLogin(login.username ? login.username : user, login.api_token);
+        if (ok) LOG_INFO("RetroAchievements: logged in");
+        else error = "the login couldn't be written down (is the disk full?)";
     }
     else
         error = login.response.error_message && *login.response.error_message
@@ -217,7 +154,11 @@ void ServerCallAsync(const rc_api_request_t* request, rc_client_server_callback_
     }).detach();
 }
 
-void OnLog(const char* message, const rc_client_t*) { LOG_INFO("RetroAchievements: {}", message); }
+void OnLog(const char* message, const rc_client_t* client)
+{
+    const rc_client_user_t* user = client ? rc_client_get_user_info(client) : nullptr;
+    LOG_INFO("RetroAchievements: {}", Achievements_WithoutName(message, user ? user->display_name : nullptr));
+}
 
 // The badge of an achievement (unlocked look) and the game's icon, as RetroAchievements'
 // image addresses: the notices show them beside the text (Notice_PostImage downloads them)

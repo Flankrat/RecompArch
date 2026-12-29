@@ -61,9 +61,10 @@ constexpr const char* kHelp = R"(recomparch_update_sign: the keys for RecompArch
       --allow-missing        not every platform's files are there
   renew --file <recomparch-update.txt> --key <file> [--days 400]
       Signs the same release again with a new end date.
-  verify --dir <release folder> [--version v1.2.3]
+  verify --dir <release folder> [--version v1.2.3] [--commit <40 digits>]
       Checks the signed file, and every file it names in the folder, with the keys built into this
-      program. No key file needed. Exit code 0 only when everything is right.
+      program; with --commit, that it names the commit the release was built from. No key file
+      needed. Exit code 0 only when everything is right.
 )";
 
 std::string U8(const fs::path& p) { return PathToUtf8(p); }
@@ -526,9 +527,11 @@ int main(int argc, char** argv)
     if (what == "renew") return Renew(Args(argc, argv, { "--file", "--key", "--also-key", "--days", "--addresses" }, {}));
     if (what == "verify")
     {
-        const Args a(argc, argv, { "--dir", "--version" }, {});
+        const Args a(argc, argv, { "--dir", "--version", "--commit" }, {});
         const fs::path dir = PathFromUtf8(a.Need("--dir"));
-        Verify(dir / update::kSignedFileName, dir, a.Get("--version"));
+        const update::Manifest m = Verify(dir / update::kSignedFileName, dir, a.Get("--version"));
+        if (a.values.count("--commit") && m.commit != a.Get("--commit"))
+            Fail("it was signed for the commit " + (m.commit.empty() ? "(none)" : m.commit) + ", not " + a.Get("--commit") + ": sign it again");
         return 0;
     }
     Fail("don't know \"" + what + "\" (--help shows the manual)");

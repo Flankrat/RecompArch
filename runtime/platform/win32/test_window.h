@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Test runs on a PC somebody is using: RECOMP_TEST_WINDOW=1 opens this program's windows (the hub's,
 // and a game's own when it has one) on the second monitor from the start and never gives them the
-// keyboard focus, not even when clicked. With one monitor they open beside the desktop, where nobody
+// keyboard focus, not even when clicked; should Windows give it to one all the same, the window hands
+// it back (TestWindow_Message). With one monitor they open beside the desktop, where nobody
 // sees them (they still draw: a minimized window has no size and shows nothing to test). Not set, as
 // for every player: nothing changes.
 //
@@ -58,4 +59,43 @@ inline void TestWindow_Place(int w, int h, int& x, int& y)
 inline void TestWindow_Show(HWND hwnd)
 {
     SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
+
+// The window to hand the focus to: the one that lost it when Windows says which (it does only within one
+// thread), else the next one below `hwnd` that a person can use, which is the one used last. Test windows
+// (WS_EX_NOACTIVATE) are passed over: two of them would hand it to each other for ever.
+inline HWND TestWindow_Before(HWND hwnd, HWND lost)
+{
+    const auto usable = [&](HWND w) {
+        return w && w != hwnd && IsWindowVisible(w) && !IsIconic(w) && IsWindowEnabled(w) && !(GetWindowLongW(w, GWL_EXSTYLE) & WS_EX_NOACTIVATE);
+    };
+    if (usable(lost)) return lost;
+    for (HWND w = GetWindow(hwnd, GW_HWNDNEXT); w; w = GetWindow(w, GW_HWNDNEXT))
+        if (usable(w)) return w;
+    return GetShellWindow();   // (nothing else is open: the desktop)
+}
+
+// WS_EX_NOACTIVATE only keeps a click inside the window from activating it. The taskbar button, Alt+Tab and
+// other programs still can. A window procedure asks this first: true = done, return `result`. When the
+// window is activated, `activated` is called with the milliseconds since the last key or mouse input (few:
+// a person did it) and the focus goes back. Players: always false.
+template <class F> bool TestWindow_Message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result, F&& activated)
+{
+    if (!TestWindow_On()) return false;
+    static const UINT s_giveBack = RegisterWindowMessageW(L"RecompArchTestWindowGiveBack");
+    if (msg == WM_MOUSEACTIVATE)
+    {
+        result = MA_NOACTIVATE;
+        return true;
+    }
+    if (msg == WM_ACTIVATE && LOWORD(wp) != WA_INACTIVE)
+    {
+        LASTINPUTINFO input{ sizeof(input) };
+        activated(GetLastInputInfo(&input) ? GetTickCount() - input.dwTime : 0);
+        PostMessageW(hwnd, s_giveBack, 0, lp);   // (not from here: Windows is in the middle of activating it)
+    }
+    if (msg != s_giveBack || !s_giveBack) return false;
+    if (GetActiveWindow() == hwnd) SetForegroundWindow(TestWindow_Before(hwnd, (HWND)lp));
+    result = 0;
+    return true;
 }

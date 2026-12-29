@@ -135,8 +135,8 @@ void program(void)
 #elif TEST == 7
 /* Sound: the second processor plays a 440 Hz square wave; nothing to do here */
 void program(void) { done(0); for (;;) {} }
-#elif TEST == 8
-/* Saving: the second processor reads the cartridge's save memory, changes it and reads it again */
+#elif TEST == 8 || TEST == 11
+/* Saving: the second processor reads the cartridge's save memory, changes it and reads it again (11: the flash chip behind a radio) */
 void program(void) { while (SHARED[7] != 0x38) {} OUT[2] = SHARED[8]; OUT[3] = SHARED[9]; done(2); for (;;) {} }
 #elif TEST == 9
 /* Dividing: both processors ask their system files */

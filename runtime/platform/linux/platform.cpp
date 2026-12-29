@@ -4,6 +4,7 @@
 // builds use this file too; there the app's folder, the dialogs and the threads are provided
 // by the Kotlin side of the app instead (platform/android/android.h).
 #include "../platform.h"
+#include "child_watch.h"
 #include "app_info.h"
 #include "../../log.h"
 #include "../../crash_report.h"
@@ -17,6 +18,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
@@ -35,6 +37,7 @@
 #include <fstream>
 #include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace fs = std::filesystem;
@@ -53,6 +56,9 @@ void Platform_Init(int count, char** values)
 {
     s_argv.assign(values, values + count);
 #ifndef __ANDROID__
+    // A write to a pipe whose other end has gone fails instead of ending the program. In a game the
+    // hub plays that is every line of the log, once the hub is gone: it has to live on to save.
+    signal(SIGPIPE, SIG_IGN);
     // dxvk-native finds its window through SDL3 (unless the user chose otherwise).
     setenv("DXVK_WSI_DRIVER", "SDL3", 0);
     SDL_SetAppMetadata(AppInfo::kTitle, nullptr, AppInfo::kName);
@@ -232,6 +238,7 @@ struct PlatformChild
     pid_t pid;   // also its process group (setsid): stopping the group stops what it started
     // a piped child (Platform_StartChildPiped): its input, its output read by a thread
     int in = -1, out = -1;
+    ChildWatch watch;   // (Platform_StartChild: child_watch.h)
     std::thread reader;
     std::mutex m;
     std::vector<std::string> lines;
@@ -257,8 +264,25 @@ static void ReadLines(int fd, std::mutex& m, std::vector<std::string>& lines)
     }
 }
 
+// Platform_StartChild's Low, in the child between fork and exec (system calls only); what it starts
+// inherits both
+static void LowerOwnPriority()
+{
+#ifndef __ANDROID__
+    setpriority(PRIO_PROCESS, 0, std::min(getpriority(PRIO_PROCESS, 0) + 10, 19));   // (below this program's own)
+    // Most desktop kernels first share the processor between sessions (autogroup, sched(7)), and
+    // setsid just gave this child one of its own: there nice only counts within that session, so the
+    // session's own value is set too. (No such file: a kernel without autogroup, where nice is enough.)
+    if (int fd = open("/proc/self/autogroup", O_WRONLY); fd >= 0)
+    {
+        [[maybe_unused]] ssize_t n = write(fd, "10", 2);
+        close(fd);
+    }
+#endif
+}
+
 PlatformChild* Platform_StartChild(const fs::path& exe, const std::vector<std::string>& args, const fs::path& workDir,
-                                   const fs::path& log, std::string& error)
+                                   const fs::path& log, std::string& error, ChildPriority priority)
 {
     // everything the child needs, made before fork (only async-signal-safe calls after it)
     std::string path = exe.string(), dir = workDir.string(), logPath = log.string();
@@ -267,15 +291,18 @@ PlatformChild* Platform_StartChild(const fs::path& exe, const std::vector<std::s
     std::vector<char*> argv;
     for (auto& a : all) argv.push_back(a.data());
     argv.push_back(nullptr);
+    ChildWatch watch = ChildWatch_Make();   // (it ends with this program, also when this one crashes)
     pid_t pid = fork();
     if (pid < 0)
     {
+        ChildWatch_Close(watch);
         error = std::string("cannot start ") + path + ": " + strerror(errno);
         return nullptr;
     }
     if (pid == 0)
     {
         setsid();   // its own process group, so Platform_ChildStop reaches its children too
+        if (priority == ChildPriority::Low) LowerOwnPriority();
         int fd = open(logPath.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
         int null = open("/dev/null", O_RDONLY);
         if (null >= 0) dup2(null, 0);
@@ -285,11 +312,14 @@ PlatformChild* Platform_StartChild(const fs::path& exe, const std::vector<std::s
             dup2(fd, 2);
         }
         if (chdir(dir.c_str()) != 0) _exit(127);
+        ChildWatch_StartShell(watch);
         execv(path.c_str(), argv.data());
         _exit(127);
     }
     auto* c = new PlatformChild;
     c->pid = pid;
+    ChildWatch_Started(watch);
+    c->watch = watch;
     return c;
 }
 
@@ -326,7 +356,6 @@ PlatformChild* Platform_StartChildPiped(const fs::path& exe, const std::vector<s
     }
     close(toChild[0]);
     close(fromChild[1]);
-    signal(SIGPIPE, SIG_IGN);   // (a write to a game that has ended fails instead of ending us)
     auto* c = new PlatformChild;
     c->pid = pid;
     c->in = toChild[1];
@@ -354,12 +383,22 @@ namespace
 {
 std::mutex s_parentMutex;
 std::vector<std::string> s_parentLines;
+std::atomic<bool> s_parentGone{ false };
 }
+
+bool Platform_ParentGone() { return s_parentGone; }
 
 std::vector<std::string> Platform_ParentLines()
 {
     static std::once_flag once;
-    std::call_once(once, [] { std::thread(ReadLines, 0, std::ref(s_parentMutex), std::ref(s_parentLines)).detach(); });
+    std::call_once(once, [] {
+        std::thread([] {
+            struct stat st{};
+            const bool pipe = fstat(0, &st) == 0 && S_ISFIFO(st.st_mode);
+            ReadLines(0, s_parentMutex, s_parentLines);
+            if (pipe) s_parentGone = true;
+        }).detach();
+    });
     std::lock_guard g(s_parentMutex);
     std::vector<std::string> out;
     out.swap(s_parentLines);
@@ -380,6 +419,7 @@ bool Platform_ChildDone(PlatformChild* child, int& exitCode, std::vector<std::st
     pid_t r = waitpid(child->pid, &st, WNOHANG);
     if (r == 0) return false;   // still running
     exitCode = r < 0 ? 1 : WIFEXITED(st) ? WEXITSTATUS(st) : 128 + (WIFSIGNALED(st) ? WTERMSIG(st) : 0);
+    ChildWatch_Close(child->watch);
     if (child->in >= 0) close(child->in);
     if (child->reader.joinable()) child->reader.join();   // (its output closed with it)
     if (child->out >= 0) close(child->out);
