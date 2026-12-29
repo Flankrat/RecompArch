@@ -1,14 +1,21 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright 2008 Dolphin Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
 // The SD card slot, /dev/sdio/slot0: a card image (sd.raw in the game's data folder, made by
 // tools/sd_image.py from its sd/ folder) the game's own FAT driver reads and writes a block
 // at a time, through the SD commands IOS passes on. Without an image the slot is there but
 // empty, as on a Wii with no card in it: the device opens and its status says no card is
 // inserted, so a game's SD code takes its "no card" path. (Excite Truck stopped at boot when
 // the device didn't open at all: its SD driver reported a failed mount, and its MP3 player,
-// for the player's own music on SD, then gave up with "ABEND: mp3: can't get info".) Follows
-// Dolphin's SDIOSlot0Device (IOS/SDIO/SDIOSlot0.cpp, GPL-2.0-or-later) for which commands and
-// replies the SDK's driver expects, and for the empty slot: the device always opens, the
-// status is CARD_NOT_EXIST (0) when there is no card.
+// for the player's own music on SD, then gave up with "ABEND: mp3: can't get info".)
+//
+// Modified for RecompArch from Dolphin (commit 44f6a70), Source/Core/Core/IOS/SDIO/SDIOSlot0.cpp and .h (SDIOSlot0Device): the
+// ioctls and SD commands with their names, the replies the SDK's driver expects, the host controller's registers, the status, and
+// the empty slot (the device always opens, the status is CARD_NOT_EXIST, 0, when there is no card). The card's ID (SEND_CID) is
+// that of Dolphin 5.0 (Source/Core/Core/IPC_HLE/WII_IPC_HLE_Device_sdio_slot0.cpp; also Copyright 2008 Dolphin Emulator Project,
+// GPLv2+).
+// RecompArch's: the image file (none is made when there is none), the capacity register's sums, single block reads and writes,
+// checks that the data lies in guest memory, no write protection, and no card put in or taken out while playing.
 #include "ios.h"
 #include "disc.h"
 #include "host_utf8.h"

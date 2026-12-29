@@ -73,7 +73,7 @@ picks the recompiled program that matches the DSP's memory, including the microc
 into a game's library. Both are built against `aot/dll_shim` (an `SDSP` and
 `DSPCore` that work on the program's DSP state through `aot/dsp_aot_view.h`'s `View`).
 
-`dsp_lle.cpp` / `dsp_lle.h` are RecompArch's: what the DSP core asks of its host (memory, DMA,
-the interrupt to the CPU), after Dolphin's `HW/DSPLLE/DSPHost.cpp`, and the CPU's side (the
-mailboxes, the control register, the update slices), after `HW/DSPLLE/DSPLLE.cpp` and
-`HW/DSP.cpp`. `runtime/hw/dsp.cpp` sends the DSP's registers here when it is in use.
+`dsp_lle.cpp` is adapted from Dolphin and keeps its copyright lines: what the DSP core asks of its
+host (memory, DMA, the interrupt to the CPU), from `HW/DSPLLE/DSPHost.cpp`, and the CPU's side (the
+mailboxes, the control register, the update slices), from `HW/DSPLLE/DSPLLE.cpp`; its header lists
+what is RecompArch's. `dsp_lle.h` is RecompArch's. `runtime/hw/dsp.cpp` sends the DSP's registers here when it is in use.

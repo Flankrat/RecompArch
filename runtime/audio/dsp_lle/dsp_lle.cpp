@@ -1,8 +1,14 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright 2008 Dolphin Emulator Project
+// Copyright 2009 Dolphin Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
 // The DSP emulated at the instruction level with Dolphin's DSP core and interpreter (dsp_lle.h).
-// This file is RecompArch's side, after Dolphin's HW/DSPLLE/DSPLLE.cpp (the CPU's registers, the
-// update slices) and HW/DSPLLE/DSPHost.cpp (what the DSP core asks of its host: memory, DMA,
-// the interrupt to the CPU), Dolphin Emulator Project, GPL-2.0-or-later.
+// Modified for RecompArch from Dolphin (commit 44f6a70), Source/Core/Core/HW/DSPLLE/DSPLLE.cpp (2008: the CPU's registers, the
+// update slices) and DSPHost.cpp (2009: what the DSP core asks of its host: memory, DMA, the interrupt to the CPU):
+// - no thread of its own, no save states, no DSP JIT, no debugger's symbols; the ROMs are in the program;
+// - RecompArch's: the recompiled microcode (aot/dsp_aot.h) and saving it for the next build, whether the DSP waits
+//   (DSPLLE_Waiting), running ahead in pieces, an interrupt from the CPU kept until the DSP takes it, checks of DMA addresses,
+//   the reports.
 #include "dsp_lle.h"
 
 #include <cstdlib>

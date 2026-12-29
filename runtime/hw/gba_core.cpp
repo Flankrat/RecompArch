@@ -1,7 +1,12 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// The integrated GBA (gba_core.h): Dolphin's HW::GBA::Core (Core/HW/GBACore.cpp,
-// GPL-2.0-or-later) on mGBA, without what RecompArch has no use for yet (save states, NetPlay,
-// the Game Boy Player, e-Reader cards, ROMs inside archives).
+// Copyright 2021 Dolphin Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// The integrated GBA (gba_core.h): a Game Boy Advance emulated with mGBA.
+// Modified for RecompArch from Dolphin (commit 44f6a70), Source/Core/Core/HW/GBACore.cpp (HW::GBA::Core):
+// - left out: save states, NetPlay, the Game Boy Player, e-Reader cards, ROMs inside archives, importing and exporting saves;
+// - RecompArch's: the queue and thread the GBA's work is done on, the picture kept for the renderer, the sound into audio_out.h,
+//   saves through gba_save.h, the paths, a missing BIOS or ROM only logged, a jump of the console's time base taken over instead
+//   of emulated, and the ports' GBAs (GbaCores).
 #include "gba_core.h"
 #include "gba_save.h"
 #include "../audio/audio_out.h"

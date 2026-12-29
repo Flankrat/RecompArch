@@ -1,4 +1,11 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-2.0-or-later
+// The Game Boy Advance part (from "the GBA link cable" to the end of GbaEmuLink::Run) is ported from Dolphin, commit 44f6a70,
+// GPL-2.0-or-later: Source/Core/Core/HW/SI/SI_DeviceGBA.cpp (GBASockServer, CSIDevice_GBA; Copyright 2009 Dolphin Emulator Project),
+// SI_DeviceGBAEmu.cpp (CSIDevice_GBAEmu; Copyright 2021 Dolphin Emulator Project) and SI_Device.cpp (SIDevice_GetGBATransferTime;
+// Copyright 2009 Dolphin Emulator Project). Modified for RecompArch: our sockets instead of SFML's, the guest's time base and scheduler
+// instead of CoreTiming (a jump of the time base isn't sent on as time that passed), a waiting connection that has gone again takes no
+// port, no save states, NetPlay or movies. The rest of the file is RecompArch's own code.
+//
 // Serial Interface: the four GameCube controller ports, with a standard GameCube controller
 // in each port whose host gamepad is set to (or defaults to) GameCube. Modelled on Dolphin's
 // SI.cpp and SI_DeviceGCController.cpp.
