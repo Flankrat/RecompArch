@@ -13,6 +13,7 @@
 #include <cstring>
 #include <format>
 #include <utility>
+#include <vector>
 
 namespace
 {
@@ -24,10 +25,11 @@ bool s_paused = false;
 // It is only ended by force when it has said nothing for a while or takes far too long. That while
 // is long, as a save may still be under way in a process that a full computer doesn't let run; a
 // game that merely hangs is still heard, from another thread, and ends itself after 6 s. s_ended:
-// "@@hub state ended", the end is through and only the process is still there. All these times
+// "@@hub state ended", the end is through and only the process is still there; s_gaveUp: "@@hub state
+// gave-up", the same after its console hung in the end, so a save may be lost. All these times
 // count what HubGame_Poll sees pass, a quarter second a call at most: a hub that was held up
 // itself, or a computer that slept, doesn't count against the game.
-bool s_stopping = false, s_ending = false, s_ended = false;
+bool s_stopping = false, s_ending = false, s_ended = false, s_gaveUp = false;
 std::filesystem::path s_playNext;   // Play pressed while the last game ends (HubGame_Play); empty: none
 bool s_again = false;         // Reset or a restart pressed: the same game once more when this one is gone
 uint64_t s_lastPollMs = 0;
@@ -49,7 +51,7 @@ int s_adapterPorts = -1;      // the GameCube adapter's ports with a controller 
 bool s_resetInPlace = false;  // the game can go back to power-on without a new process ("@@hub reset-in-place 1")
 bool s_restartAsked = false;  // the game said its reset failed ("@@hub reset-failed"): HubGame_Poll restarts it
 std::string s_status, s_scan, s_lastEnd, s_refused;
-std::filesystem::path s_forced;   // HubGame_Forced
+std::vector<std::filesystem::path> s_forced;   // HubGame_Forced: the oldest first, each game once
 bool s_cameraOn = false;      // the game has a webcam open ("@@hub camera 1 <name>"; motion/camera_gate.h)
 std::string s_cameraName;
 
@@ -69,10 +71,11 @@ void Handle(const std::string& line)
             s_quietMs = 0;
         }
         else if (rest.rfind("refused ", 0) == 0) s_refused = rest.substr(8);
-        else if (rest == "state ended")
+        else if (rest == "state ended" || rest == "state gave-up")
         {
             EndBegins();
             s_ending = s_ended = true;
+            s_gaveUp = rest == "state gave-up";
             s_quietMs = 0;
         }
         else if (rest.rfind("scan ", 0) == 0) s_scan = rest.substr(5);
@@ -145,7 +148,7 @@ bool HubGame_Start(const std::filesystem::path& data, std::string& error, const 
         return false;
     }
     s_data = data;
-    s_paused = s_stopping = s_ending = s_ended = s_again = false;
+    s_paused = s_stopping = s_ending = s_ended = s_gaveUp = s_again = false;
     s_forcedMs = 0;
     s_lastPollMs = Platform_TickMs();
     s_status.clear();
@@ -183,7 +186,7 @@ void HubGame_Poll()
         // (a game that was ending may have been ended by force, or have said so and gone: no error)
         s_lastEnd = !s_refused.empty() ? "didn't start" : s_stopping || s_ending || code == 0 ? "stopped" : std::format("ended with code {}", code);
         // (one that had said "ended" lost nothing: only its process was slow to go)
-        s_forced = s_forcedMs && !s_ended ? s_data : std::filesystem::path();
+        if ((s_gaveUp || (s_forcedMs && !s_ended)) && std::find(s_forced.begin(), s_forced.end(), s_data) == s_forced.end()) s_forced.push_back(s_data);
         FiguresUI_GameEnded();   // (the portal and base went with the game)
         LOG_INFO("hub: the game {}{}{}", s_lastEnd, s_refused.empty() ? "" : ": " + s_refused,
                  code != 0 && (s_refused.empty() ? s_lastEnd == "stopped" : code != 1) ? std::format(" (exit code {})", code) : "");   // (1: RefuseGame's)
@@ -211,7 +214,7 @@ void HubGame_Poll()
         return;
     }
     if (s_quietMs < (s_ended ? kEndedLimitMs : kQuietLimitMs) && s_endingMs < kEndingLimitMs) return;
-    if (s_ended) LOG_INFO("hub: the game has saved and ended, but its process is still there after {:.1f} s; ending that", s_quietMs / 1000.0);
+    if (s_ended) LOG_INFO("hub: the game has {}, but its process is still there after {:.1f} s; ending that", s_gaveUp ? "given up its end" : "saved and ended", s_quietMs / 1000.0);
     else LOG_WARN("hub: the game didn't end ({:.1f} s, nothing heard for {:.1f} s); ending it", s_endingMs / 1000.0, s_quietMs / 1000.0);
     s_forcedMs = 1;
     Platform_ChildStop(s_child, true);
@@ -293,8 +296,15 @@ const std::string& HubGame_StatusLine() { return s_status; }
 const std::string& HubGame_ScanMessage() { return s_scan; }
 const std::string& HubGame_LastEnd() { return s_lastEnd; }
 const std::string& HubGame_Refused() { return s_refused; }
-const std::filesystem::path& HubGame_Forced() { return s_forced; }
-void HubGame_ForcedSeen() { s_forced.clear(); }
+const std::filesystem::path& HubGame_Forced()
+{
+    static const std::filesystem::path none;
+    return s_forced.empty() ? none : s_forced.front();
+}
+void HubGame_ForcedSeen()
+{
+    if (!s_forced.empty()) s_forced.erase(s_forced.begin());
+}
 
 bool HubGame_Embedded() { return s_child && !s_embed.empty(); }
 bool HubGame_TakeLeftEmbed() { return std::exchange(s_leftEmbed, false); }

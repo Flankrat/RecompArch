@@ -647,10 +647,12 @@ void FamilyHost_EndGame()
 {
     uint64_t none = 0;
     if (!s_endAsked.compare_exchange_strong(none, std::max<uint64_t>(Platform_TickMs(), 1))) return;
-    Family_StopThenEnd([] {
-        LOG_INFO("hub: stop: the game is ready to end ({} ms)", Platform_TickMs() - s_endAsked);
+    Family_StopThenEnd([](bool stopped) {
+        const uint64_t ms = Platform_TickMs() - s_endAsked;
+        if (stopped) LOG_INFO("hub: stop: the game is ready to end ({} ms)", ms);
+        else LOG_WARN("hub: stop: the game hangs in its end; the program ends without it ({} ms). What it hadn't saved is lost", ms);
         Gamepad_StopRumble();
-        HubLink_Ended();   // (Windows can take seconds to clear the process away)
+        HubLink_Ended(stopped);   // (Windows can take seconds to clear the process away)
         Platform_Terminate(0);
     }, kFamilyStopLimitMs);
 }

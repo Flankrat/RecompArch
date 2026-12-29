@@ -930,6 +930,7 @@ if(WIN32 OR LINUX)
     # instructions and the game file loader, on made-up files (tools/n3ds_test). Nothing in
     # RecompArch uses runtime/n3ds yet
     add_executable(recomparch_n3ds_test tools/n3ds_test/main.cpp tools/n3ds_test/cpu_test.cpp tools/n3ds_test/loader_test.cpp
+                                        tools/n3ds_test/rules_test.cpp runtime/arm/arm_functions.cpp
                                         runtime/arm/arm_vfp.cpp runtime/n3ds/cpu/arm11_execute.cpp
                                         runtime/n3ds/loader/n3ds_program.cpp)
     target_include_directories(recomparch_n3ds_test PRIVATE runtime)
@@ -1560,8 +1561,8 @@ if(WIN32 OR LINUX)
     # for it: answers, pictures, sound, saves, damaged files, the family on a made-up host (tools/nds_test)
     include(cmake/nds.cmake)
     add_executable(recomparch_nds_test tools/nds_test/main.cpp tools/nds_test/save_test.cpp)
-    # (view_test.cpp reads melonDS's headers: built as runtime/nds needs them)
-    recomp_nds_code(recomp_nds_test_view tools/nds_test/view_test.cpp)
+    # (view_test.cpp and navi_test.cpp read melonDS's headers: built as runtime/nds needs them)
+    recomp_nds_code(recomp_nds_test_view tools/nds_test/view_test.cpp tools/nds_test/navi_test.cpp)
     # (where runtime/nds/library is, whatever folder the test is started from: Ninja passes __FILE__ as a relative path)
     target_compile_definitions(recomp_nds_test_view PRIVATE RECOMPARCH_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
     target_link_libraries(recomparch_nds_test PRIVATE recomp_nds recomp_nds_test_view)

@@ -140,6 +140,15 @@ class XboxKernelTest(unittest.TestCase):
             in_sets += members
         self.assertEqual(len(in_sets), len(set(in_sets)), 'one function in two sets')
 
+    def test_no_thread_of_ours_by_default(self):
+        """The thread that writes our functions' lines is started by xk_seam_choose, when it has made a number ours, and by nobody else: a game that
+        asks for none of them gets no thread more."""
+        seam = no_comments(read(KERNEL, 'xk_seam.c'))
+        self.assertEqual(len(re.findall(r'\bring_start\(\)', seam)), 1)
+        choose = re.search(r'\nint xk_seam_choose\(const char \*\w+\)\n\{\n(.*?)\n\}\n', seam, re.S)
+        self.assertIsNotNone(choose)
+        self.assertRegex(choose.group(1), r'for \(i = 0; i < XK_NUMBERS && !s_ours\[i\]; i\+\+\) \{\}\s*if \(i < XK_NUMBERS\) ring_start\(\);\s*return ok;$')
+
     def test_status_is_up_to_date(self):
         self.assertEqual(read(STATUS), status(), 'run: python tools/tests/test_xbox_kernel.py --write')
 

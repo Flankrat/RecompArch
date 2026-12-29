@@ -183,7 +183,7 @@ void TestFiles(const fs::path& at)
     fs::create_symlink(at / "game" / "a.txt", at / "game" / "inside.txt");
     Check(open("host:link.txt") == -2 && open("host:way/secret.txt") == -2 && open("host:inside.txt") >= 0, "links don't lead out");
 #endif
-    Check(open("host:new.txt", 0x202) == -30 && open("host:a.txt", 3) == -30 && !fs::exists(at / "game" / "new.txt") && b.Call(f, 6, Sent({}, "host:a.txt", 256)) == Minus(30) && fs::exists(at / "game" / "a.txt"), "the folder is only read");
+    Check(open("host:new.txt", 0x202) == -30 && open("host:a.txt", 3) == -30 && open("host:a.txt", 0x201) == -30 && open("host:a.txt", 0x401) == -30 && !fs::exists(at / "game" / "new.txt") && b.Call(f, 6, Sent({}, "host:a.txt", 256)) == Minus(30) && fs::exists(at / "game" / "a.txt"), "the folder is only read");
     Check(open("host:Data") == -21 && open("usb0:x") == -19 && open("mc5:x") == -19 && b.io.missing == std::vector<std::string>{"device usb", "device mc"}, "folders and devices");
     // The version text: ours, with the region asked for.
     b.io.region = 'E';

@@ -15,6 +15,7 @@
 #include "retro_mesen/ws_family.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -64,7 +65,7 @@ struct Hub
     std::map<std::string, std::string> settings;
     RaPad pad = {};
     bool mash = false;
-    uint64_t pictures = 0, sound = 0, loud = 0, seen = 7, heard = 7;
+    uint64_t pictures = 0, sound = 0, loud = 0, seen = 7, heard = 7, side[2] = {};   // side: how much came out on the left and on the right
     uint32_t rate = 0, w = 0, h = 0;
     std::vector<uint32_t> last;
     std::string log, notices;
@@ -113,7 +114,11 @@ int Audio(const RaHost*, const RaAudioBlock* b)
     std::lock_guard g(s_hub.lock);
     s_hub.sound += b->frames;
     s_hub.rate = b->rate;
-    for (uint32_t i = 0; i < b->frames * b->channels; i++) s_hub.loud += std::abs(((const int16_t*)b->samples)[i]) > 200;
+    for (uint32_t i = 0; i < b->frames * b->channels; i++)
+    {
+        const int v = std::abs(((const int16_t*)b->samples)[i]);
+        s_hub.loud += v > 200, s_hub.side[i % 2] += (uint64_t)v;
+    }
     Sum(s_hub.heard, b->samples, b->frames * b->channels * 2u);
     return RA_OK;
 }
@@ -277,6 +282,7 @@ void Family(const fs::path& root)
         Check(s_hub.Dot(0, 0) == 0xFF0000 && s_hub.Dot(7, 7) == 0xFF0000 && s_hub.Dot(8, 0) == 0x00FF00 && s_hub.Dot(0, 8) == 0x00FF00 &&
                   s_hub.Dot(223, 143) == 0x00FF00, "in colour, the red corner upper left");
         Check(s_hub.sound > 60 * 300 && s_hub.loud > 20000, "sound comes with them");
+        Check(s_hub.side[0] > 3 * s_hub.side[1] && s_hub.side[1] > 0, "the left side on the left");   // (15 to 4: make_family.py)
         Check(!Word(Read(save), 4) && Word(Read(save), 0) == 1, "the cartridge's memory is written once it is quiet: the first start");
         s_hub.pad.connected = 1;
     }
@@ -402,6 +408,21 @@ void Family(const fs::path& root)
         Write(s_hub.game / "saves" / "Clock.sav", now);
         Check(play(s_hub.game / "game") && Word(now = Read(s_hub.game / "saves" / "Clock.sav"), 0) == 2 && now[kSave] == 0x24 && now[kSave + 1] == 0x06 &&
                   now[kSave + 2] == 0x15, "and are loaded");
+        // the clock going on is no save: written once for the game's own number, and at most once more at the end, however long it runs
+        static std::atomic<int> s_written;
+        s_written = 0;
+        g_saveFileFailRename = [](const fs::path&, const fs::path& to) { return s_written += to.filename() == "Clock.sav", false; };
+        {
+            Session s;
+            Check(s.Open(s_hub.game / "game"), "opens again");
+            s.Start();
+            WaitPictures(40);
+            std::this_thread::sleep_for(std::chrono::milliseconds(4500));   // (four seconds of the PC's clock begin in it at least)
+            WaitPictures(40);
+        }
+        g_saveFileFailRename = nullptr;
+        Check(s_written >= 1 && s_written <= 2, "the clock going on makes no save");
+        if (s_written < 1 || s_written > 2) std::printf("  written %d times\n", s_written.load());
     }
     s_hub.game = root / "Upright";
     Write(s_hub.game / "game" / kRetroGameFile, Whole(family_upright));
