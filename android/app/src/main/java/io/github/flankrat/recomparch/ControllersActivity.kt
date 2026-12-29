@@ -35,6 +35,7 @@ class ControllersActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         CrashLog.install(this)
         NativeLibrary.setAppDir(filesDir.absolutePath)
+        GamepadInput.usePorts(filesDir)
         UsbHid.context = applicationContext
         motion = MotionSensors(this)
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }

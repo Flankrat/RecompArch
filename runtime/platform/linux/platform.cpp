@@ -9,6 +9,7 @@
 #include "../../log.h"
 #include "../../crash_report.h"
 #include "../../app_rename.h"
+#include "../../input/pad_ports.h"
 
 #ifdef __ANDROID__
 #include "../android/android.h"
@@ -183,6 +184,7 @@ void Platform_Restart(bool skipLauncher, bool)
     std::vector<std::string> args = s_argv;
     if (skipLauncher && std::find(args.begin(), args.end(), "--skip-launcher") == args.end())
         args.push_back("--skip-launcher");   // go straight to the game next time
+    PadPorts_IntoArgs(args);   // (every controller stays the player it is)
     std::vector<char*> argv;
     for (auto& a : args) argv.push_back(a.data());
     argv.push_back(nullptr);   // execv wants a null-terminated list

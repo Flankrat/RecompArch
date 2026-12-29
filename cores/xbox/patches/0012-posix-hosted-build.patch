@@ -1,0 +1,446 @@
+RecompArch patch to xboxrecomp 0.18.0 (github.com/sp00nznet/xboxrecomp, MIT; its APU library
+is from xemu, LGPL-2.1-or-later), applied by cores/xbox/CMakeLists.txt after 0011.
+XBOXRECOMP_HOSTED=ON (POSIX): a program that hosts the runtime supplies what the runtime uses
+SDL2, OpenGL and OpenSSL for, as it already does on Windows, so the runtime needs only the C
+library. Two reasons: RecompArch's program has an SDL3 in the same process, whose functions have
+the same names as SDL2's with other meanings; and a player's PC builds the game's library, where
+no development packages can be expected.
+- Pictures: new src/video/fb_present_host.c hands every finished frame to
+  xbox_FramebufferSetPresentHook's function, as fb_present.c does on Windows (0006), from a thread
+  of its own; there is no window.
+- Sound: xbox_ApuSetMixSink (0007); the SDL2 output is compiled out.
+- Controllers: the host defines XInputGetState and XInputSetState, as on Windows; the XInput half
+  of src/input/xinput_device.c is used and the POSIX stub of XInputGetState left out.
+- The D3D8 layer (OpenGL) isn't built, and OpenSSL not linked (nothing used it).
+- The whole 4 GB guest window is reserved before anything is mapped into it, as RECOMP_EXT_VMA
+  did: the libraries of the host program lie where the contiguous window would go otherwise.
+Off by default; nothing changes on Windows.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 6138405..646920f 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -24,6 +24,21 @@ add_compile_definitions(
+ 
+ # Option to build examples
+ 
++# POSIX: a program that hosts the runtime gives it everything it would use SDL2,
++# OpenGL and OpenSSL for: it takes the pictures (xbox_FramebufferSetPresentHook)
++# and the sound (xbox_ApuSetMixSink) and defines XInputGetState and
++# XInputSetState for the pads, as it does on Windows. The runtime then needs
++# nothing but the C library, so it can live in one process with a program that
++# has an SDL of its own, and builds on a PC without development packages.
++option(XBOXRECOMP_HOSTED "POSIX: the host program supplies pictures, sound and pads; no SDL2, OpenGL or OpenSSL" OFF)
++if(XBOXRECOMP_HOSTED)
++    if(WIN32)
++        message(FATAL_ERROR "XBOXRECOMP_HOSTED is for POSIX hosts")
++    endif()
++    add_compile_definitions(XBOXRECOMP_HOSTED)
++    set(XBOXRECOMP_BUILD_D3D8 OFF)   # (the D3D8 layer is OpenGL there)
++endif()
++
+ # ── Runtime Libraries ─────────────────────────────────────────
+ 
+ # Platform: Win32/NT type vocabulary + POSIX implementation of generic
+@@ -37,7 +52,9 @@ add_subdirectory(src/kernel)
+ # Graphics: bundled D3D8 compatibility layer. Embedding projects that use the
+ # pushbuffer executor directly may omit it, or define their own xbox_d3d8
+ # target before adding xboxrecomp.
+-option(XBOXRECOMP_BUILD_D3D8 "Build the bundled xbox_d3d8 compatibility layer" ON)
++if(NOT XBOXRECOMP_HOSTED)
++    option(XBOXRECOMP_BUILD_D3D8 "Build the bundled xbox_d3d8 compatibility layer" ON)
++endif()
+ if(NOT TARGET xbox_d3d8)
+     if(XBOXRECOMP_BUILD_D3D8)
+         add_subdirectory(src/d3d)
+diff --git a/src/apu/CMakeLists.txt b/src/apu/CMakeLists.txt
+index 7e96f14..d185f5f 100644
+--- a/src/apu/CMakeLists.txt
++++ b/src/apu/CMakeLists.txt
+@@ -42,6 +42,8 @@ if(WIN32)
+     # target to actually call into the APU failed at link with an undefined
+     # XAudio2Create rather than at build time here.
+     target_link_libraries(xbox_apu PRIVATE platform kernel32 winmm xaudio2_8 ole32)
++elseif(XBOXRECOMP_HOSTED)
++    target_link_libraries(xbox_apu PRIVATE platform m)
+ else()
+     # POSIX (macOS, Linux): platform layer (Win32 primitives on POSIX),
+     # SDL2 for the audio device (apu_sdl2.c) and libm
+diff --git a/src/apu/apu_sdl2.c b/src/apu/apu_sdl2.c
+index 7eca83d..ec65c74 100644
+--- a/src/apu/apu_sdl2.c
++++ b/src/apu/apu_sdl2.c
+@@ -21,7 +21,19 @@
+ #include <string.h>
+ #include "apu_xaudio2.h"
+ 
+-#if !defined(_WIN32)
++#if defined(XBOXRECOMP_HOSTED)
++/* A host program plays the mix (xbox_ApuSetMixSink): no device here. */
++int      xa2_init(void) { return 0; }
++void     xa2_shutdown(void) {}
++int      xa2_is_active(void) { return 0; }
++int      xa2_submit_samples(const int16_t *samples, int num_samples) { (void)samples; (void)num_samples; return 0; }
++int      xa2_get_buffer_size(void) { return 512; }
++int      xa2_get_buffer_count(void) { return 4; }
++int      xa2_queued_samples(void) { return 0; }
++void     xa2_expect_drain(void) {}
++unsigned xa2_underruns(void) { return 0; }
++uint64_t xa2_samples_played(void) { return 0; }
++#elif !defined(_WIN32)
+ 
+ #include <SDL.h>
+ #include <time.h>
+diff --git a/src/input/CMakeLists.txt b/src/input/CMakeLists.txt
+index ae6228d..f6a65a3 100644
+--- a/src/input/CMakeLists.txt
++++ b/src/input/CMakeLists.txt
+@@ -23,6 +23,9 @@ if(WIN32)
+     # MSVC keeps the plain name. tests/input_xinput_imports checks the result.
+     target_link_libraries(xbox_input PUBLIC platform
+         $<IF:$<BOOL:${MINGW}>,xinput1_4,xinput>)
++elseif(XBOXRECOMP_HOSTED)
++    # The host program defines XInputGetState and XInputSetState.
++    target_link_libraries(xbox_input PUBLIC platform)
+ else()
+     find_package(SDL2 REQUIRED)
+     # The SDL window's key and focus events into that table.
+diff --git a/src/input/xinput_device.c b/src/input/xinput_device.c
+index 5175387..66b0fb6 100644
+--- a/src/input/xinput_device.c
++++ b/src/input/xinput_device.c
+@@ -7,12 +7,15 @@
+  * (digital face buttons, trigger axes).
+  *
+  *   _WIN32 -> Windows XInput
+- *   POSIX  -> SDL2 GameController
++ *   POSIX  -> SDL2 GameController, or with XBOXRECOMP_HOSTED the host
++ *             program's own XInputGetState / XInputSetState
+  */
+ 
+ #include "xinput_xbox.h"
+ #include "keyboard.h"
++#if defined(_WIN32)
+ #include "mkb_input.h"
++#endif
+ #include <stdlib.h>
+ #include <string.h>
+ 
+@@ -49,12 +52,18 @@ static void keyboard_merge(XBOX_INPUT_STATE *pState)
+ }
+ 
+ /* ======================================================================== */
+-#if defined(_WIN32)
++#if defined(_WIN32) || defined(XBOXRECOMP_HOSTED)
+ /* ====================  XInput backend  ================================== */
+ /* ======================================================================== */
+ 
++#if defined(_WIN32)
+ #include <xinput.h>
+ #pragma comment(lib, "xinput.lib")
++#else
++/* The types are win32_compat.h's; no mouse-and-keyboard pad (Win32 raw input). */
++static int mkb_enabled(void) { return 0; }
++static int mkb_merge(DWORD dwPort, XBOX_INPUT_STATE *pState) { (void)dwPort; (void)pState; return 0; }
++#endif
+ 
+ static BOOL  g_controller_connected[XBOX_MAX_CONTROLLERS] = { FALSE };
+ static DWORD g_last_packet[XBOX_MAX_CONTROLLERS] = { 0 };
+@@ -154,19 +163,33 @@ BOOL xbox_InputIsConnected(DWORD dwPort)
+ 
+ DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILITIES *pCaps)
+ {
++#if defined(_WIN32)
+     XINPUT_CAPABILITIES xi_caps;
++#else
++    XINPUT_STATE state;
++#endif
+     DWORD result;
+ 
+     if (dwPort >= XBOX_MAX_CONTROLLERS || !pCaps)
+         return ERROR_DEVICE_NOT_CONNECTED;
+ 
++#if defined(_WIN32)
+     result = XInputGetCapabilities(dwPort, dwFlags, &xi_caps);
++#else
++    (void)dwFlags;
++    result = XInputGetState(dwPort, &state);
++#endif
+     if (result != ERROR_SUCCESS) return result;
+ 
+     memset(pCaps, 0, sizeof(XBOX_INPUT_CAPABILITIES));
++#if defined(_WIN32)
+     pCaps->Type = xi_caps.Type;
+     pCaps->SubType = xi_caps.SubType;
+     pCaps->Flags = xi_caps.Flags;
++#else
++    pCaps->Type    = 1;   /* XINPUT_DEVTYPE_GAMEPAD */
++    pCaps->SubType = 1;   /* XINPUT_DEVSUBTYPE_GAMEPAD */
++#endif
+     return ERROR_SUCCESS;
+ }
+ 
+diff --git a/src/kernel/CMakeLists.txt b/src/kernel/CMakeLists.txt
+index 84634eb..0355d17 100644
+--- a/src/kernel/CMakeLists.txt
++++ b/src/kernel/CMakeLists.txt
+@@ -48,6 +48,9 @@ if(WIN32)
+     # platform is an INTERFACE target on Windows: it contributes the src/
+     # include path that "platform/xbox_winnt.h" resolves against.
+     target_link_libraries(xbox_kernel PUBLIC platform kernel32 bcrypt)
++elseif(XBOXRECOMP_HOSTED)
++    # (kernel_crypto.c is self-contained: OpenSSL below is linked but not used)
++    target_link_libraries(xbox_kernel PUBLIC platform)
+ else()
+     # Linux: platform layer (POSIX host primitives) + OpenSSL for crypto.
+     find_package(OpenSSL REQUIRED)
+diff --git a/src/kernel/xbox_memory_layout.c b/src/kernel/xbox_memory_layout.c
+index 0f1c02e..5e56f9c 100644
+--- a/src/kernel/xbox_memory_layout.c
++++ b/src/kernel/xbox_memory_layout.c
+@@ -2633,7 +2633,14 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+          * instead. Each fixed window is carved out of the span as it is
+          * mapped, and guest_vmem's range is handed over just before
+          * guest_vmem_init. Off by default; the stock span is unchanged. */
++        /* Held for a host program's sake too (XBOXRECOMP_HOSTED): its own
++         * libraries sit just above a fresh span, where the contiguous window
++         * (guest 0x80000000) and the register apertures have to go. */
++#if defined(XBOXRECOMP_HOSTED)
++        {
++#else
+         if (ext_vma_span(g_span_size)) {
++#endif
+             g_span_size = (size_t)1 << 32;
+             g_span_whole_window = 1;
+         }
+diff --git a/src/platform/win32_compat.c b/src/platform/win32_compat.c
+index e18b42a..da4a002 100644
+--- a/src/platform/win32_compat.c
++++ b/src/platform/win32_compat.c
+@@ -1877,9 +1877,11 @@ BOOL    PeekMessageA(LPMSG m, HWND w, UINT a, UINT b, UINT f)
+ BOOL    TranslateMessage(const MSG *m) { (void)m; return TRUE; }
+ LRESULT DispatchMessageA(const MSG *m) { (void)m; return 0; }
+ 
++#if !defined(XBOXRECOMP_HOSTED)   /* (else the host program defines it) */
+ /* XInput stub: real gamepad is wired through input_compat (SDL2). */
+ DWORD XInputGetState(DWORD idx, XINPUT_STATE *state)
+ { (void)idx; if (state) memset(state, 0, sizeof(*state)); return ERROR_DEVICE_NOT_CONNECTED; }
++#endif
+ 
+ BOOL TerminateProcess(HANDLE process, UINT exitCode)
+ {
+diff --git a/src/platform/win32_compat.h b/src/platform/win32_compat.h
+index 3527dc1..73d8e2d 100644
+--- a/src/platform/win32_compat.h
++++ b/src/platform/win32_compat.h
+@@ -377,6 +377,11 @@ typedef struct _XINPUT_STATE {
+     XINPUT_GAMEPAD Gamepad;
+ } XINPUT_STATE;
+ DWORD XInputGetState(DWORD idx, XINPUT_STATE *state);
++typedef struct _XINPUT_VIBRATION {
++    WORD wLeftMotorSpeed, wRightMotorSpeed;
++} XINPUT_VIBRATION;
++/* (only a host program defines this one: XBOXRECOMP_HOSTED) */
++DWORD XInputSetState(DWORD idx, XINPUT_VIBRATION *vibration);
+ 
+ #define XINPUT_GAMEPAD_DPAD_UP        0x0001
+ #define XINPUT_GAMEPAD_DPAD_DOWN      0x0002
+diff --git a/src/video/CMakeLists.txt b/src/video/CMakeLists.txt
+index 3fafbe7..8c0cc96 100644
+--- a/src/video/CMakeLists.txt
++++ b/src/video/CMakeLists.txt
+@@ -23,7 +23,12 @@ else()
+     # The framebuffer window on POSIX hosts: SDL2, on the process main thread
+     # (fb_present_sdl.c), which then also pumps the events the game
+     # controllers are read from.
+-    find_package(SDL2 REQUIRED)
+-    target_sources(xbox_video PRIVATE fb_present_sdl.c)
+-    target_link_libraries(xbox_video PUBLIC SDL2::SDL2)
++    if(XBOXRECOMP_HOSTED)
++        # No window: the frames go to the host program.
++        target_sources(xbox_video PRIVATE fb_present_host.c)
++    else()
++        find_package(SDL2 REQUIRED)
++        target_sources(xbox_video PRIVATE fb_present_sdl.c)
++        target_link_libraries(xbox_video PUBLIC SDL2::SDL2)
++    endif()
+ endif()
+diff --git a/src/video/fb_present_host.c b/src/video/fb_present_host.c
+new file mode 100644
+index 0000000..9a80b77
+--- /dev/null
++++ b/src/video/fb_present_host.c
+@@ -0,0 +1,157 @@
++/**
++ * The guest framebuffer for a program that hosts the runtime (XBOXRECOMP_HOSTED,
++ * POSIX): the frames fb_present.c would show go to the host's function
++ * (xbox_FramebufferSetPresentHook) and nothing here opens a window, pumps
++ * events or needs a windowing library.
++ *
++ * The same shape as fb_present.c: the flip copies the finished surface once
++ * (so what is shown is never half drawn) and a thread of its own hands it on,
++ * so the executor never waits for the host. The thread wakes at each flip, and
++ * every 16 ms until the first one, for a title that draws without flipping.
++ * (No PVIDEO overlay: its registers are only followed on Windows,
++ * nv2a_mmio_hook.c.)
++ */
++#if !defined(_WIN32)
++
++#include <pthread.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
++
++#include "video_player.h"
++
++extern ptrdiff_t xbox_GetMemoryOffset(void);
++
++#define FB_W 640u
++#define FB_H 480u
++
++static pthread_mutex_t s_lock = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t  s_cond;
++static int             s_started, s_running;
++static uint32_t        s_new[FB_W * FB_H];      /* the newest flip (under s_lock) */
++static uint64_t        s_new_seq;
++static uint32_t        s_rgb[FB_W * FB_H];      /* what the thread shows */
++static volatile uint32_t s_fb_va, s_fb_pitch, s_fb_aa_sy = 1;
++static xbox_FramePresentHook s_hook;
++
++void xbox_FramebufferSetPresentHook(xbox_FramePresentHook hook, int hide_window)
++{
++    (void)hide_window;
++    s_hook = hook;
++}
++
++void xbox_FramebufferWindowSet(uint32_t fb_va, uint32_t pitch)
++{
++    s_fb_va = fb_va;
++    if (pitch)
++        s_fb_pitch = pitch;
++}
++
++void xbox_FramebufferWindowSetAA(uint32_t sy) { s_fb_aa_sy = sy ? sy : 1; }
++void xbox_FramebufferWindowSetTitle(const uint16_t *name, int max_chars) { (void)name; (void)max_chars; }
++void xbox_FramebufferWindowFrameStats(uint32_t draws) { (void)draws; }
++
++/* As fb_convert in fb_present.c: the pitch says how wide a pixel is. */
++static void convert(uint32_t *out, uint32_t fb_va, uint32_t pitch)
++{
++    const uint8_t *src = (const uint8_t *)((uintptr_t)fb_va + xbox_GetMemoryOffset());
++    const uint32_t bpp = pitch / FB_W, sy = s_fb_aa_sy;
++    uint32_t x, y;
++
++    for (y = 0; y < FB_H; y++) {
++        const uint8_t *row = src + (size_t)y * pitch * (bpp == 8 ? sy : 1);
++        uint32_t *dst = out + (size_t)y * FB_W;
++
++        if (bpp == 4) {
++            memcpy(dst, row, FB_W * 4);
++        } else if (bpp == 8) {
++            const uint32_t *p = (const uint32_t *)row;
++            for (x = 0; x < FB_W; x++)
++                dst[x] = p[x * 2];
++        } else if (bpp == 2) {
++            const uint16_t *p = (const uint16_t *)row;
++            for (x = 0; x < FB_W; x++) {
++                uint32_t v = p[x];
++                dst[x] = (((v >> 11) & 0x1F) * 255u / 31u) << 16
++                       | (((v >>  5) & 0x3F) * 255u / 63u) << 8
++                       |  ((v        & 0x1F) * 255u / 31u);
++            }
++        } else {
++            memset(dst, 0, FB_W * 4);
++        }
++    }
++}
++
++/* Called by the pushbuffer executor when the title flips. */
++void xbox_FramebufferWindowPresent(uint32_t fb_va, uint32_t pitch)
++{
++    if (!__atomic_load_n(&s_running, __ATOMIC_ACQUIRE) || !fb_va || !pitch)
++        return;
++    pthread_mutex_lock(&s_lock);
++    convert(s_new, fb_va, pitch);
++    s_new_seq++;
++    pthread_cond_signal(&s_cond);
++    pthread_mutex_unlock(&s_lock);
++}
++
++static void *fb_thread(void *unused)
++{
++    uint64_t shown = 0;
++
++    (void)unused;
++    fprintf(stderr, "  [FBWIN] frames go to the host program (%ux%u)\n", FB_W, FB_H);
++    for (;;) {
++        int fresh;
++        struct timespec until;
++        clock_gettime(CLOCK_MONOTONIC, &until);
++        until.tv_nsec += 16 * 1000000L;
++        if (until.tv_nsec >= 1000000000L) { until.tv_sec++; until.tv_nsec -= 1000000000L; }
++
++        pthread_mutex_lock(&s_lock);
++        while (s_new_seq == shown)
++            if (pthread_cond_timedwait(&s_cond, &s_lock, &until) != 0)
++                break;
++        fresh = s_new_seq != shown;
++        if (fresh)
++            memcpy(s_rgb, s_new, sizeof(s_rgb));
++        shown = s_new_seq;
++        pthread_mutex_unlock(&s_lock);
++
++        if (!shown) {   /* no flip yet: the surface AvSetDisplayMode named */
++            uint32_t va = s_fb_va, pitch = s_fb_pitch;
++            if (!va || !pitch)
++                continue;
++            convert(s_rgb, va, pitch);
++            fresh = 1;
++        }
++        if (fresh)
++            s_hook(s_rgb, FB_W, FB_H);
++    }
++    return NULL;
++}
++
++void xbox_FramebufferWindowStart(void)
++{
++    pthread_condattr_t ca;
++    pthread_t th;
++
++    if (!s_hook || __atomic_exchange_n(&s_started, 1, __ATOMIC_ACQ_REL))
++        return;
++    pthread_condattr_init(&ca);
++    pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
++    pthread_cond_init(&s_cond, &ca);
++    pthread_condattr_destroy(&ca);
++    if (pthread_create(&th, NULL, fb_thread, NULL) == 0) {
++        pthread_detach(th);
++        __atomic_store_n(&s_running, 1, __ATOMIC_RELEASE);   /* (flips copy from now on) */
++    }
++}
++
++/* The window's main loop in the SDL build: here the host owns the process, so
++ * the guest runs on the calling thread. */
++int xbox_HostWindowMain(int (*guest_main)(void)) { return guest_main(); }
++
++#endif /* !_WIN32 */
+diff --git a/src/video/video_player.h b/src/video/video_player.h
+index 48934ce..496582a 100644
+--- a/src/video/video_player.h
++++ b/src/video/video_player.h
+@@ -75,8 +75,9 @@ void xbox_FramebufferWindowFrameStats(uint32_t draws);
+  * waited for the display (the window's loop then doesn't sleep), else 0.
+  * hide_window: the window is made without WS_VISIBLE (it still pumps
+  * messages and takes WM_CLOSE). Call before the window opens (the first
+- * AvSetDisplayMode); NULL keeps the window as before. Win32 only; the SDL
+- * window ignores it. */
++ * AvSetDisplayMode); NULL keeps the window as before. Win32, and
++ * POSIX with XBOXRECOMP_HOSTED (no window at all there); the SDL window
++ * ignores it. */
+ typedef int (*xbox_FramePresentHook)(const uint32_t *pixels, uint32_t width,
+                                      uint32_t height);
+ void xbox_FramebufferSetPresentHook(xbox_FramePresentHook hook, int hide_window);

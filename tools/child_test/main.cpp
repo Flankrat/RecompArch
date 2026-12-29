@@ -8,10 +8,12 @@
 //   piped     a game the hub plays: as this program
 // and this program's own priority stays as it was. Then what becomes of such a child: its exit code
 // arrives, nothing of it is left when it has ended, and when a hub with a build under way is killed
-// outright, the build and what it started end too. It runs in a new folder of its own.
+// outright, the build and what it started end too. And a game that starts itself again (Platform_Restart)
+// has the arguments it had, with the controllers' numbers of that moment. It runs in a new folder of its own.
 // It may itself run at a lower priority (a test queue): the checks compare with its own.
 // On Windows also: a program that ends itself makes its threads of idle priority normal first, or a full computer keeps it for seconds.
 // Usage: recomparch_child_test   (exit code 0 when every check passes)
+#include "input/pad_ports.h"
 #include "platform/platform.h"
 
 #include <cctype>
@@ -254,9 +256,48 @@ static void TestEnds(const fs::path& self, const fs::path& dir)
     if (hub) Wait(hub, code);
 }
 
+// A game that starts itself again: "--restart <folder> <words> --pad-ports <numbers>". The first time a second controller
+// has come; the second time it notes the arguments it got, one a line
+static int Restarts(int argc, char** argv)
+{
+    const fs::path dir = argv[2];
+    if (fs::exists(dir / "first"))
+    {
+        std::ofstream f(dir / "args.tmp", std::ios::binary);
+        for (int i = 3; i < argc; i++) f << argv[i] << "\n";
+        f.close();
+        fs::rename(dir / "args.tmp", dir / "args");
+        return 0;
+    }
+    std::ofstream(dir / "first") << "1\n";
+    Platform_Init(argc, argv);
+    PadPorts_TakeOver(argv[argc - 1]);
+    g_padPorts.Arrive("Pad two\n\nusb/2", 0b10);
+    Platform_Restart(false, false);
+}
+static void TestRestart(const fs::path& self, const fs::path& dir)
+{
+    const std::string words = "C:\\a folder\\with \"quotes\"\\", before = ",,,0aa/";
+    std::string error;
+    PlatformChild* c = Platform_StartChild(self, { "--restart", dir.string(), words, "--pad-ports", before }, dir, dir / "log.txt", error);
+    CHECK(c != nullptr);
+    // (first this: once the first program is seen to be over, Windows ends what it started, the second one too)
+    CHECK(Within(20, [&] { return fs::exists(dir / "args"); }));
+    int code = 0;
+    CHECK(c && Wait(c, code));
+    std::ifstream f(dir / "args", std::ios::binary);
+    std::vector<std::string> got;
+    for (std::string line; std::getline(f, line);) got.push_back(line);
+    PadPorts now;
+    now.Take(",,,0aa");
+    now.Arrive("Pad two\n\nusb/2", 0b10);
+    CHECK((got == std::vector<std::string>{ words, "--pad-ports", now.Text() + "/" }));
+}
+
 int main(int argc, char** argv)
 {
     const fs::path self = fs::absolute(argv[0]);
+    if (argc > 3 && !std::strcmp(argv[1], "--restart")) return Restarts(argc, argv);
     if (argc == 4 && !std::strcmp(argv[1], "--part")) return Part(self, argv[2], argv[3]);
     if (argc == 3 && !std::strcmp(argv[1], "--exit")) return std::atoi(argv[2]);
     // the child: writes its priority to <folder>/<name>, and its own child's to <name>2
@@ -337,6 +378,7 @@ int main(int argc, char** argv)
         CHECK(Wait(game, code));
     }
     CHECK(Priority() == mine);
+    TestRestart(self, dir);
     TestEnds(self, dir);
 #ifdef _WIN32
     TestIdleThread(self, dir, "--idle-terminate");

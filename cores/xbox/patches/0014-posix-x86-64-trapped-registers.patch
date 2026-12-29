@@ -1,0 +1,229 @@
+RecompArch patch to xboxrecomp 0.18.0 (github.com/sp00nznet/xboxrecomp, MIT), applied by
+cores/xbox/CMakeLists.txt after 0013. Trapped hardware registers on x86-64 Linux:
+- The decoder of trapped instructions (src/platform/mmio_decode_x86_64.h) lacked every form in
+  which a compiler folds a register read into arithmetic, which its Windows twin (mmio_decode.h)
+  has: Sonic Riders' USB start-up reads HcFmInterval with "and edx, [mem]" and ended there. Added:
+  ADD/OR/AND/SUB/XOR/CMP with a register or an immediate, TEST, INC/DEC, CMOVcc and MOVSXD.
+- The AC'97 write trap was only armed on ARM hosts: x86-64 Linux took the Windows branch, which
+  needs a vectored exception handler. Its fault handler (xbox_Ac97PosixFault) was there already.
+Windows is unchanged.
+
+diff --git a/src/kernel/xbox_memory_layout.c b/src/kernel/xbox_memory_layout.c
+index 5e56f9c..c8b683a 100644
+--- a/src/kernel/xbox_memory_layout.c
++++ b/src/kernel/xbox_memory_layout.c
+@@ -746,7 +746,7 @@ static void ac97_arm_write_trap(void)
+     return;
+ #endif
+     g_ac97_page = (char *)g_mcpx_memory + AC97_NABM_OFFSET;
+-#if !defined(_WIN32) && defined(__aarch64__)
++#if !defined(_WIN32) && (defined(__aarch64__) || (defined(__x86_64__) && defined(__linux__)))
+     (void)old;
+     g_ac97_hsize = (size_t)sysconf(_SC_PAGESIZE);
+     if (g_ac97_hsize < AC97_TRAP_BYTES)
+diff --git a/src/platform/mmio_decode_x86_64.h b/src/platform/mmio_decode_x86_64.h
+index 1f9836e..5864de1 100644
+--- a/src/platform/mmio_decode_x86_64.h
++++ b/src/platform/mmio_decode_x86_64.h
+@@ -15,8 +15,11 @@
+  * decoded with its disp32, so its length is right too.
+  *
+  * Covered forms: MOV 88/89 8A/8B, MOV moffs A0-A3, MOVZX 0F B6/B7, MOVSX
+- * 0F BE/BF, MOV r/m,imm C6/C7, MOVD/MOVQ 0F 6E/7E between XMM and r/m, and
+- * MOVUPS/MOVAPS 0F 10/11 (four dword accesses). Anything else returns 0 and
++ * 0F BE/BF, MOVSXD 63, MOV r/m,imm C6/C7, MOVD/MOVQ 0F 6E/7E between XMM and
++ * r/m, MOVUPS/MOVAPS 0F 10/11 (four dword accesses), and what compilers fold a
++ * load into, as mmio_decode.h has it for Windows: ADD/OR/AND/SUB/XOR/CMP in
++ * both directions and with an immediate (80/81/83), TEST (84/85, F6/F7 /0 /1),
++ * INC/DEC (FE/FF /0 /1) and CMOVcc (0F 40-4F). Anything else returns 0 and
+  * logs the faulting RIP plus the first eight opcode bytes once per unique
+  * opcode -- stepping an instruction that was not understood corrupts the
+  * guest silently, which is far worse than a fault naming the opcode.
+@@ -136,6 +139,66 @@ static inline void mmio_x86_write_operand_reg(mmio_ctx_t *uc, int reg,
+     mmio_x86_put_reg(uc, reg, cur);
+ }
+ 
++/* Two-operand arithmetic with the flags the instruction leaves (AF is only
++ * defined, and only set here, for the forms that add or subtract). alu is the
++ * opcode's /digit: 0 ADD, 1 OR, 4 AND, 5 SUB, 6 XOR, 7 CMP. */
++static inline uint64_t mmio_x86_alu(mmio_ctx_t *uc, int alu, uint64_t a,
++                                    uint64_t b, int size)
++{
++    uint64_t m = mmio_x86_size_mask(size), sign = m ^ (m >> 1), r;
++    uint64_t fl = (uint64_t)uc->uc_mcontext.gregs[REG_EFL];
++    int cf = 0, of = 0, af = 0;
++
++    a &= m;
++    b &= m;
++    switch (alu) {
++    case 0:
++        r  = (a + b) & m;
++        cf = r < a;
++        of = ((~(a ^ b) & (a ^ r)) & sign) != 0;
++        af = ((a ^ b ^ r) & 0x10) != 0;
++        break;
++    case 5: case 7:
++        r  = (a - b) & m;
++        cf = a < b;
++        of = (((a ^ b) & (a ^ r)) & sign) != 0;
++        af = ((a ^ b ^ r) & 0x10) != 0;
++        break;
++    case 1:  r = a | b; break;
++    case 6:  r = a ^ b; break;
++    default: r = a & b; break;
++    }
++    fl &= ~0x08D5ull;                           /* OF SF ZF AF PF CF */
++    if (cf)       fl |= 0x0001;
++    if (!(__builtin_popcount((unsigned)(r & 0xFF)) & 1)) fl |= 0x0004;
++    if (af)       fl |= 0x0010;
++    if (r == 0)   fl |= 0x0040;
++    if (r & sign) fl |= 0x0080;
++    if (of)       fl |= 0x0800;
++    uc->uc_mcontext.gregs[REG_EFL] = (greg_t)fl;
++    return r;
++}
++
++/* Condition cc (the low four bits of a CMOVcc opcode) on the saved flags. */
++static inline int mmio_x86_cond(mmio_ctx_t *uc, int cc)
++{
++    uint64_t fl = (uint64_t)uc->uc_mcontext.gregs[REG_EFL];
++    int cf = fl & 1, pf = (fl >> 2) & 1, zf = (fl >> 6) & 1;
++    int sf = (fl >> 7) & 1, of = (fl >> 11) & 1, t;
++
++    switch (cc >> 1) {
++    case 0:  t = of; break;
++    case 1:  t = cf; break;
++    case 2:  t = zf; break;
++    case 3:  t = cf | zf; break;
++    case 4:  t = sf; break;
++    case 5:  t = pf; break;
++    case 6:  t = sf != of; break;
++    default: t = zf | (sf != of); break;
++    }
++    return (cc & 1) ? !t : t;
++}
++
+ /* The XMM file lives in the FXSAVE area. The kernel points fpregs at it on
+  * signal delivery; __fpregs_mem is the in-ucontext copy for the case where it
+  * does not. */
+@@ -286,7 +349,100 @@ static inline int mmio_emulate_x86_64(mmio_ctx_t *uc, uint32_t off, void *dev,
+     op = ip + prefix;
+     size = rex_w ? 8 : (has66 ? 2 : 4);
+ 
++    /* Two-operand arithmetic: 00-03 ADD, 08-0B OR, 20-23 AND, 28-2B SUB,
++     * 30-33 XOR, 38-3B CMP. Bit 0 clear is the byte form, bit 1 set makes the
++     * register the destination. 10-1B (ADC/SBB) are not decoded. */
++    if (op[0] < 0x40 && (op[0] & 7) < 4) {
++        int alu = op[0] >> 3;
++
++        if (alu == 2 || alu == 3)
++            goto undecoded;
++        if (!(op[0] & 1))
++            size = 1;
++        mlen = mmio_x86_modrm(op + 1, rex_r, rex_b,
++                              &mod, &reg, &rm, &rip_rel);
++        if (mod == 3)
++            goto undecoded;
++        v = rd(dev, off, size);
++        imm = mmio_x86_read_operand_reg(uc, reg, size, has_rex);
++        if (op[0] & 2) {
++            v = mmio_x86_alu(uc, alu, imm, v, size);
++            if (alu != 7)
++                mmio_x86_write_operand_reg(uc, reg, v, size, has_rex);
++        } else {
++            v = mmio_x86_alu(uc, alu, v, imm, size);
++            if (alu != 7)
++                wr(dev, off, v, size);
++        }
++        MMIO_CTX_SET_PC(uc, MMIO_CTX_PC(uc) + prefix + 1 + mlen);
++        return 1;
++    }
++
+     switch (op[0]) {
++    case 0x84:                                  /* TEST r/m8, r8 */
++    case 0x85:                                  /* TEST r/m, r */
++        if (op[0] == 0x84)
++            size = 1;
++        mlen = mmio_x86_modrm(op + 1, rex_r, rex_b,
++                              &mod, &reg, &rm, &rip_rel);
++        if (mod == 3)
++            goto undecoded;
++        v = rd(dev, off, size);
++        mmio_x86_alu(uc, 4, v, mmio_x86_read_operand_reg(uc, reg, size, has_rex), size);
++        MMIO_CTX_SET_PC(uc, MMIO_CTX_PC(uc) + prefix + 1 + mlen);
++        return 1;
++
++    case 0x80: case 0x81: case 0x83:            /* group 1 r/m, imm */
++    case 0xF6: case 0xF7: {                     /* TEST r/m, imm (/0, /1) */
++        int test = op[0] >= 0xF6, alu;
++
++        if (op[0] == 0x80 || op[0] == 0xF6)
++            size = 1;
++        mlen = mmio_x86_modrm(op + 1, rex_r, rex_b,
++                              &mod, &reg, &rm, &rip_rel);
++        alu = reg & 7;
++        if (mod == 3 || (test ? alu > 1 : (alu == 2 || alu == 3)))
++            goto undecoded;
++        if (op[0] == 0x83) {
++            imm  = (uint64_t)(int64_t)(int8_t)op[1 + mlen];
++            ilen = 1;
++        } else {
++            imm = mmio_x86_imm(op + 1 + mlen, size, &ilen);
++        }
++        v = mmio_x86_alu(uc, test ? 4 : alu, rd(dev, off, size), imm, size);
++        if (!test && alu != 7)
++            wr(dev, off, v, size);
++        MMIO_CTX_SET_PC(uc, MMIO_CTX_PC(uc) + prefix + 1 + mlen + ilen);
++        return 1;
++    }
++
++    case 0xFE: case 0xFF: {                     /* INC, DEC r/m: CF stays */
++        uint64_t cf = (uint64_t)uc->uc_mcontext.gregs[REG_EFL] & 1;
++
++        if (op[0] == 0xFE)
++            size = 1;
++        mlen = mmio_x86_modrm(op + 1, rex_r, rex_b,
++                              &mod, &reg, &rm, &rip_rel);
++        if (mod == 3 || (reg & 7) > 1)
++            goto undecoded;
++        v = mmio_x86_alu(uc, (reg & 7) ? 5 : 0, rd(dev, off, size), 1, size);
++        uc->uc_mcontext.gregs[REG_EFL] =
++            (greg_t)(((uint64_t)uc->uc_mcontext.gregs[REG_EFL] & ~1ull) | cf);
++        wr(dev, off, v, size);
++        MMIO_CTX_SET_PC(uc, MMIO_CTX_PC(uc) + prefix + 1 + mlen);
++        return 1;
++    }
++
++    case 0x63:                                  /* MOVSXD r, r/m32 */
++        mlen = mmio_x86_modrm(op + 1, rex_r, rex_b,
++                              &mod, &reg, &rm, &rip_rel);
++        if (mod == 3 || !rex_w)
++            goto undecoded;
++        v = (uint64_t)(int64_t)(int32_t)rd(dev, off, 4);
++        mmio_x86_write_operand_reg(uc, reg, v, 8, 1);
++        MMIO_CTX_SET_PC(uc, MMIO_CTX_PC(uc) + prefix + 1 + mlen);
++        return 1;
++
+     case 0x88:                                  /* MOV r/m8, r8   (store) */
+     case 0x89: {                                /* MOV r/m, r     (store) */
+         if (op[0] == 0x88)
+@@ -349,6 +505,19 @@ static inline int mmio_emulate_x86_64(mmio_ctx_t *uc, uint32_t off, void *dev,
+     }
+ 
+     case 0x0F:
++        if ((op[1] & 0xF0) == 0x40) {           /* CMOVcc r, r/m */
++            mlen = mmio_x86_modrm(op + 2, rex_r, rex_b,
++                                  &mod, &reg, &rm, &rip_rel);
++            if (mod == 3)
++                goto undecoded;
++            v = rd(dev, off, size);             /* read either way */
++            if (!mmio_x86_cond(uc, op[1] & 15))
++                v = mmio_x86_read_operand_reg(uc, reg, size, 1);
++            mmio_x86_write_operand_reg(uc, reg, v, size, 1);
++            MMIO_CTX_SET_PC(uc, MMIO_CTX_PC(uc) + prefix + 2 + mlen);
++            return 1;
++        }
++
+         if (op[1] == 0xB6 || op[1] == 0xB7    /* MOVZX r, r/m8|16 */
+                 || op[1] == 0xBE || op[1] == 0xBF) {  /* MOVSX r, r/m8|16 */
+             int src_size = (op[1] == 0xB6 || op[1] == 0xBE) ? 1 : 2;
