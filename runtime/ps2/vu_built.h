@@ -166,7 +166,7 @@ inline __attribute__((always_inline)) void Enter(const Machine& m, Beside& b)
 {
     b.acc = WidenAcc(m.acc.v, m.acc_over);
     b.last = FromMac(m.mac_new);
-    for (uint32_t n = 0; n < 4; n++)
+    for (uint32_t n = 0; n < m.flags_count; n++) // (what isn't on its way nobody asks for: the moment says how many there are)
         b.calc[n] = FromMac(m.flags_coming[n].mac), b.status_set[n] = m.flags_coming[n].status_set, b.clip[n] = m.flags_coming[n].clip;
 }
 // Writes down what is on its way, and what was kept beside the machine.
@@ -190,7 +190,8 @@ inline void Leave(Machine& m, const Moment& t, const Late* late, const Beside& b
     m.flags_first = 0;
     m.flags_count = t.flags;
     for (uint32_t n = 0; n < t.flags; n++)
-        m.flags_coming[n] = {m.cycles + t.at[n], MacBits(b.calc[n]), b.status_set[n], b.clip[n], t.which[n]};
+        m.flags_coming[n] = {m.cycles + t.at[n], (t.which[n] & (SETS_MAC | SETS_STATUS)) ? MacBits(b.calc[n]) : 0, (t.which[n] & SETS_STATUS) ? b.status_set[n] : 0,
+                             (t.which[n] & SETS_CLIP) ? b.clip[n] : 0, t.which[n]};
     m.q_coming = t.q != 0;
     m.q_at = m.cycles + t.q;
     m.p_coming = t.p != 0;
