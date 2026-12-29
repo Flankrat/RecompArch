@@ -368,7 +368,8 @@ FAR void reused_open(u32 pool, u32 pictures)
 }
 
 /* A program that never waits for the screen (its function gives the picture away and comes back at once) is held back by the graphics processor alone: a scene
-   isn't through the moment it is given, sceGxmFinish waits for it, and between two beats of the screen only so many can be drawn */
+   isn't through the moment it is given, sceGxmFinish waits for it, a program that looks at the notification's word all the time without calling anything sees
+   it change, forty scenes take forty times as long as one, and between two beats of the screen only so many can be drawn */
 static void show_now(const void* data)
 {
     const struct picture p = *(const struct picture*)data;
@@ -396,6 +397,20 @@ FAR void never_waits(u32 pool, u32 pictures)
     const u32 held = g_region[0];
     sceGxmFinish(context);
     const u32 finished = g_region[0];
+    const struct notification second = { g_region, 2 };
+    u32 looks = 0;
+    sceGxmBeginScene(context, 0, target, 0, 0, 0, color, 0);
+    sceGxmEndScene(context, 0, &second);
+    while (g_region[0] != 2 && looks < 5000000) looks++;
+    sceDisplayWaitVblankStart();
+    const u32 before = (u32)sceDisplayGetVcount();
+    for (int i = 0; i < 40; i++)
+    {
+        sceGxmBeginScene(context, 0, target, 0, 0, 0, color, 0);
+        sceGxmEndScene(context, 0, 0);
+    }
+    sceGxmFinish(context);
+    const u32 forty = (u32)sceDisplayGetVcount() - before;
     sceDisplayWaitVblankStart();
     for (const u32 begin = (u32)sceDisplayGetVcount(); (u32)sceDisplayGetVcount() - begin < 10 && scenes < 5000; scenes++)
     {
@@ -404,7 +419,7 @@ FAR void never_waits(u32 pool, u32 pictures)
         sceGxmEndScene(context, 0, 0);
         sceGxmDisplayQueueAddEntry(sync[~scenes & 1], sync[scenes & 1], &p);
     }
-    sceClibPrintf("never waits %x: given %u, finished %u, more than one scene a beat %d, fewer than thirty %d, ", r, held, finished, scenes > 10, scenes < 300);
+    sceClibPrintf("never waits %x: given %u, finished %u, seen %d, forty scenes %u beats, more than one scene a beat %d, fewer than thirty %d, ", r, held, finished, looks && looks < 5000000, forty, scenes > 10, scenes < 300);
     sceGxmFinish(context);
     sceGxmDisplayQueueFinish();
     sceGxmDestroyRenderTarget(target);
