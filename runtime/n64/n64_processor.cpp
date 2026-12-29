@@ -23,6 +23,9 @@ constexpr int64_t kHalfCycles = 4;
 constexpr int64_t kLongest = 4096;
 // A device is brought up to date before it is asked something, but not for every few instructions of a waiting loop
 constexpr int64_t kStale = 128;
+// A picture that never begins (its first line set past the last one): RunFrame comes back after a twentieth of a second all the same.
+// The slowest picture that can be set, 512 lines of 4096 quarter dots, takes 43 ms.
+constexpr int64_t kNoPicture = 187'500'000 / 20;
 }
 
 Processor::~Processor()
@@ -104,17 +107,22 @@ void Processor::RunFrame()
 {
     g_at_work = this;
     N::vi.refreshed = false;
-    while (!m_cpu && !N::vi.refreshed)
+    int64_t wait = kNoPicture;
+    while (!m_cpu && !N::vi.refreshed && wait > 0)
     {
-        if (Ready()) TakeOver();
-        else if (N::cpu.instruction()) N::cpu.synchronize();
+        if (Ready()) { TakeOver(); break; }
+        const int64_t before = N::cpu.clock;
+        const bool look = N::cpu.instruction();
+        wait -= N::cpu.clock - before;
+        if (look) N::cpu.synchronize();
     }
-    while (!N::vi.refreshed)
+    while (m_cpu && !N::vi.refreshed && wait > 0)
     {
         if (N::cpu.scc.sysadFrozen)      // (the program read where nothing is: the real processor waits for ever, the picture goes on)
         {
             N::cpu.step(kLongest);
             N::cpu.synchronize();
+            wait -= kLongest;
             continue;
         }
         // as far as the next thing that happens by itself: a transfer's end, or the timer
@@ -123,9 +131,11 @@ void Processor::RunFrame()
         int64_t left = std::min(kLongest, std::max<int64_t>(event, 0));
         if (timer) left = std::min(left, timer);
         const uint64_t before = n64_play_interpreted(m_cpu);
+        const int64_t from = m_counted;
         n64_play(m_cpu, std::max<int64_t>((left + kHalfCycles - 1) / kHalfCycles, 1));
         if (n64_play_interpreted(m_cpu) - before > 64) Note();
         Catch_up(true);
+        wait -= (m_counted - from) * kHalfCycles;
     }
     N::vi.refreshed = false;
 }

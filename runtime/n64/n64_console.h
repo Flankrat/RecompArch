@@ -49,7 +49,7 @@ struct Picture { std::vector<uint32_t> pixels; unsigned width = 0, height = 0; }
 /* rom: big-endian, as tools/n64/n64_rom.py writes it. False with a sentence in `error` when it can't start. */
 bool Start(std::span<const uint8_t> rom, const Options& options, std::string& error);
 void Stop();
-void RunFrame();                                 /* until the next picture */
+void RunFrame();                                 /* until the next picture; RecompArch's processor: a twentieth of a second at most */
 bool Renders();                                  /* the drawing chip draws (known after the first RunFrame) */
 uint64_t Instructions();                         /* that RecompArch's processor has run, and those that weren't compiled */
 uint64_t Interpreted();
@@ -60,7 +60,8 @@ Picture TakePicture();
 std::vector<int16_t> TakeSound(unsigned& rate);  /* left, right, left ... since the last call */
 std::vector<uint8_t> Save();                     /* the cartridge's save memory as it is now */
 uint64_t SaveMark();                             /* a number that changes with it; quicker than Save */
-std::string TakeLog();                           /* what the program printed (homebrew debug output) */
+constexpr size_t kLogMost = 64 * 1024;
+std::string TakeLog();                           /* what the program printed (homebrew debug output), the last kLogMost characters at most */
 
 /* For tests: the processor as it is between two instructions, and memory as the processor sees it. */
 struct CpuState { uint64_t pc, hi, lo, r[32], f[32]; uint32_t status, cause, fcr31; uint64_t epc; };

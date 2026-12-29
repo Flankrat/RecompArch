@@ -34,7 +34,8 @@ std::vector<uint8_t> Cartridge()
 }
 struct Seen
 {
-    uint32_t result[16] = {};
+    uint32_t result[17] = {};
+    std::string said;
     n64core::Picture picture;
     std::vector<uint8_t> save;
     size_t sound = 0;
@@ -63,12 +64,13 @@ Seen Run(const n64core::Options& options, const n64core::Pad& pad = Held())
         seen.sound += sound.size() / 2;
         for (int s : sound) seen.loudest = std::max(seen.loudest, std::abs(s));
     }
-    uint8_t bytes[64];
+    uint8_t bytes[sizeof seen.result];
     n64core::ReadMemory(kResults, bytes, sizeof bytes);
-    for (int i = 0; i < 16; i++)
+    for (size_t i = 0; i < std::size(seen.result); i++)
         seen.result[i] = (uint32_t)bytes[4 * i] << 24 | bytes[4 * i + 1] << 16 | bytes[4 * i + 2] << 8 | bytes[4 * i + 3];
     seen.picture = n64core::TakePicture();
     seen.save = n64core::Save();
+    seen.said = n64core::TakeLog();
     seen.ran = n64core::Instructions();
     seen.interpreted = n64core::Interpreted();
     n64core::Stop();
@@ -95,6 +97,8 @@ Seen Everything(const n64core::Options& options)
     Check(a.result[9] == 0x34000000, "the processor's state at the start");
     Check(a.result[10] == 0x800000 && a.result[11] == 4, "8 MB of memory, all of it there");
     Check(a.result[12] == 0x401273, "the cartridge's speed is the one its header asks for");
+    Check(a.result[16] == 0x102, "code that a transfer has replaced is no longer run");
+    Check(a.said.size() > 1000 && a.said.size() <= n64core::kLogMost && a.said.ends_with("...end\n"), "what the program prints: the end of it, not all for ever");
     Check(a.sound > 30000 && a.loudest > 6000 && a.loudest < 14000, "sound comes out at the volume written");
     Check(a.picture.width == 640 && a.picture.height >= 474, "the picture's size");
     static const uint32_t bars[] = { 0, 0xFF0000, 0x00FF00, 0xFFFF00, 0x0000FF, 0xFF00FF, 0x00FFFF, 0xFFFFFF };
@@ -147,7 +151,7 @@ int main()
         const Seen compiled = Everything(options);
         Check(compiled.ran > 10000000 && compiled.interpreted * 100 < compiled.ran, "nearly everything ran compiled");
         /* (a device can be asked a few instructions early from compiled code, vr4300_run.h: how often a waiting loop goes round may differ) */
-        for (int i = 0; i < 16; i++)
+        for (size_t i = 0; i < std::size(own.result); i++)
             Check(compiled.result[i] == own.result[i] || ((i == 6 || i == 7) && std::abs((int)compiled.result[i] - (int)own.result[i]) <= 1), "compiled sees the same as interpreted");
         Check(compiled.picture.pixels == own.picture.pixels, "compiled shows the same as interpreted");
         std::printf("sound %zu %zu, ran %llu\n", compiled.sound, own.sound, (unsigned long long)own.ran);
@@ -155,6 +159,15 @@ int main()
     }
     options.live_signal_processor = true;
     Everything(options);
+    /* a picture that never begins: RunFrame (90 times in Run) comes back all the same, with sound for the time that has passed */
+    pad = {};
+    pad.a = pad.b = pad.z = pad.start = true;
+    for (const N64Game* code : { (const N64Game*)nullptr, options.code })
+    {
+        options.code = code;
+        const Seen none = Run(options, pad);
+        Check(none.result[15] == 0x600D600D && none.sound > 90 * 1000 && none.sound < 90 * 2500, "a picture that never begins doesn't hold the console up");
+    }
     std::printf(g_wrong ? "%d wrong\n" : "the Nintendo 64's hardware: all right\n", g_wrong);
     return g_wrong != 0;
 }

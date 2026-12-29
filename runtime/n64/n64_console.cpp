@@ -59,6 +59,7 @@ struct Host final : ares::Platform
     void log(ares::Node::Debugger::Tracer::Tracer, nall::string_view said) override
     {
         text.append(said.data(), said.size());
+        if (text.size() > n64core::kLogMost) text.erase(0, text.size() - n64core::kLogMost / 2);   // (nobody may ever ask for it)
         if (messages) messages(std::string(said.data(), said.size()));
     }
     void input(ares::Node::Input::Input node) override

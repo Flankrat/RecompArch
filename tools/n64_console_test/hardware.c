@@ -20,12 +20,16 @@ __asm__(".globl _start\n.section .start,\"ax\"\n.set noreorder\n_start: lui $29,
         " ld $9,64($27)\n ld $10,72($27)\n ld $11,80($27)\n ld $12,88($27)\n ld $13,96($27)\n ld $14,104($27)\n ld $15,112($27)\n ld $24,120($27)\n"
         " ld $25,128($27)\n ld $31,136($27)\n eret\n nop\n.previous");
 unsigned long long save[24] __attribute__((aligned(16)));
-u32 result[16] __attribute__((aligned(16)));
+u32 result[20] __attribute__((aligned(16)));
 static volatile u32 pictures, ticks, others;
 static u16 screen[320 * 240] __attribute__((aligned(64)));
 static u8 dma[512] __attribute__((aligned(16))), wave[2][2048] __attribute__((aligned(16)));
 static u32 pif[16] __attribute__((aligned(16)));
 extern u8 handler[], handler_end[];
+/* 16: a program part that lies in memory from the start, and the one that a transfer puts in its place */
+__asm__(".balign 32\n.globl part\npart: jr $31\n addiu $2,$0,1\n.balign 32\n.globl other_part\nother_part: jr $31\n addiu $2,$0,2\n.balign 32\n");
+extern u32 part(void);
+extern u8 other_part[];
 
 static u32 count(void) { u32 c; __asm__ volatile("mfc0 %0,$9\n nop" : "=r"(c)); return c; }
 static void compare(u32 c) { __asm__ volatile("mtc0 %0,$11\n nop" : : "r"(c)); }
@@ -66,6 +70,17 @@ void cmain(void)
     pi_wait(); forget(dma, 512);
     for (u32 i = 0; i < 512; i += 4) result[0] += *(u32*)(dma + i) == REG(0x10000000 + i);
     result[1] = *(u32*)(dma + 0x3C);
+
+    /* 16: code that a transfer replaces. The instruction cache has the old part no longer: a part 1 MB further on, which it keeps in the
+     * same place, has run since. So nothing tells the processor of the new one */
+    result[16] = part() << 8;
+    u32* const same_place = (u32*)((u32)part + 0x100000);
+    same_place[0] = 0x03E00008; same_place[1] = 0;     /* jr ra; nop */
+    write_back(same_place, 32);
+    ((void (*)(void))same_place)();
+    REG(PI) = (u32)part & 0x1FFFFFFF; REG(PI + 4) = 0x10001000 + (u32)other_part - 0x80001000u; REG(PI + 12) = 31;
+    pi_wait();
+    result[16] |= part();
 
     /* 2: the cartridge's save memory: write, read back */
     for (u32 i = 0; i < 512; i++) dma[i] = (u8)(i * 7 + 3);
@@ -143,6 +158,12 @@ void cmain(void)
     status(0x24000000);
     result[8] = others;
     result[15] = 0x600D600D;
+    /* what a program prints: a lot of it, and a last word */
+    for (u32 i = 0; i < 0x2000; i += 4) { REG(0x13FF0020 + i) = 0x2E2E2E2E; pi_wait(); }
+    for (int i = 0; i < 20; i++) { REG(0x13FF0014) = 0x2000; pi_wait(); }
+    REG(0x13FF0020) = 0x656E640A; pi_wait(); REG(0x13FF0014) = 4; pi_wait();
     write_back(result, sizeof result);
+    /* with A, B, Z and Start held, nothing else, no picture comes any more: its first line is past the last one */
+    if (result[5] == 0xF0000000) REG(VI + 0x28) = 0x03FF03FF;
     for (;;) ;
 }
