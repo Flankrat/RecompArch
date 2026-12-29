@@ -305,16 +305,10 @@ struct MemoryCard : EXIDevice
     // thousands of 128-byte pages, and the directory is only updated at the end, so reading
     // the card back in the middle would see a save that is half there.
     uint64_t lastWrite = 0;   // timebase of the last write not written out yet (0: none)
-    // While the program ends: how long the console's clock has stood still since that write, by the PC's steady clock. (The console's
-    // clock never goes back: when the PC's is set back it stands until that has caught up, and the half second would never pass)
-    std::chrono::steady_clock::duration stillFor{};
-    std::chrono::steady_clock::time_point lastPass{};
-    std::atomic<bool> ending{ false };
 
     void Save(uint32_t, uint32_t)
     {
         lastWrite = Timebase_Now() | 1;
-        stillFor = {};
         unwritten = true;
     }
 
@@ -407,17 +401,9 @@ struct MemoryCard : EXIDevice
         // (lastWrite is made odd, so it can be 1 more than now: that is no time at all, not a huge one. A clock further back than that
         // begins the half second anew: a write at once could be half a save)
         if (lastWrite > now + 1) lastWrite = now | 1;
-        if (ending && lastWrite)
-        {
-            // (at most 10 ms for each look, so that a game that was held in between isn't taken for one that has rested)
-            const auto pass = std::chrono::steady_clock::now();
-            stillFor = now > lastWrite ? std::chrono::steady_clock::duration{} : stillFor + std::min<std::chrono::steady_clock::duration>(pass - lastPass, std::chrono::milliseconds(10));
-            lastPass = pass;
-        }
-        if (lastWrite && ((now > lastWrite && now - lastWrite > TB_FREQ / 2) || stillFor > std::chrono::milliseconds(500)))
+        if (lastWrite && now > lastWrite && now - lastWrite > TB_FREQ / 2)
         {
             lastWrite = 0;
-            stillFor = {};
             std::vector<std::string> notes;
             folder.setAside.clear();
             folder.Sync(data.data(), size, notes);
@@ -1001,7 +987,6 @@ bool EXI_FinishCardSaves(uint32_t limitMs)
     if (Timebase_Speed() < 100) Timebase_SetSpeed(100);
     g_pauseLifted = true;
     const Clock::time_point until = Clock::now() + std::chrono::milliseconds(limitMs);
-    for (MemoryCard* c : cards) c->ending = true;
     for (MemoryCard* c : cards)
         while (c->unwritten || c->tryAgain)
         {
