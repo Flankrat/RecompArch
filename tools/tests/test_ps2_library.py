@@ -128,6 +128,8 @@ class LibraryTest(unittest.TestCase):
             for given, there in ((missed, True), (None, False)):
                 files = core_ps2.recompile(elf, out, given)
                 self.assertEqual(any(os.path.basename(f) == "found0_table.cpp" for f in files), there)
+        if sys.platform == "darwin":
+            self.skipTest("no PlayStation 2 library on macOS (as above)")
         cxx = clang()
         if not cxx:
             self.skipTest("no clang++")
