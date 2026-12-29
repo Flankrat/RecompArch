@@ -16,14 +16,52 @@
 #include <mutex>
 #include <thread>
 #include <timeapi.h>   // timeBeginPeriod (winmm)
-#include <tlhelp32.h>   // the list of threads (RaiseSlowThreads)
+#include <tlhelp32.h>   // the list of threads (RaiseThreads)
 
 namespace fs = std::filesystem;
 
 void Gamepad_StopRumble();   // platform/win32/input.cpp: no pad keeps shaking after we exit
 
+// This program's threads at or below a priority become normal ones, once through all of them. Whether there was one
+static bool RaiseThreads(int upTo)
+{
+    const HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);   // (every process' threads: it can't be asked for less)
+    if (all == INVALID_HANDLE_VALUE) return false;
+    bool raised = false;
+    THREADENTRY32 t{ sizeof(t) };
+    for (BOOL more = Thread32First(all, &t); more; more = Thread32Next(all, &t))
+    {
+        if (t.th32OwnerProcessID != GetCurrentProcessId()) continue;
+        const HANDLE h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION | THREAD_SET_LIMITED_INFORMATION, FALSE, t.th32ThreadID);
+        if (!h) continue;
+        if (GetThreadPriority(h) <= upTo && SetThreadPriority(h, THREAD_PRIORITY_NORMAL)) raised = true;
+        CloseHandle(h);
+    }
+    CloseHandle(all);
+    return raised;
+}
+
+// While the program runs: no thread of its own stays at idle priority. A thread that begins or ends holds Windows' lock for loading
+// libraries for a moment, and on a full computer one of idle priority gets no processor for that moment, for seconds or for good.
+// NVIDIA's driver begins a dozen of them with the graphics card: whatever loaded a library then stood still (a Wii U game's start took
+// up to a minute, and a film in the middle of a game could stop it). Ours that are below normal on purpose stay so.
+// It has to look again and again, because the driver doesn't say when it begins one. The list costs some milliseconds of one
+// processor: ten times a second in the first half minute, when nearly all of them begin, then once a second.
+static void WatchIdleThreads()
+{
+    std::thread([] {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+        for (int n = 0;; n++)
+        {
+            RaiseThreads(THREAD_PRIORITY_IDLE);
+            Sleep(n < 300 ? 100 : 1000);
+        }
+    }).detach();
+}
+
 void Platform_Init(int, char**)
 {
+    WatchIdleThreads();   // (first: once it runs, no other thread can keep it from beginning)
     // ask Windows not to slow this process down to save power: neither its execution speed
     // (efficiency mode) nor its timer resolution (coarse timers while minimised)
     PROCESS_POWER_THROTTLING_STATE state{};
@@ -65,22 +103,7 @@ static std::atomic<bool> s_ending{ false };   // the program ends: no thread mak
 static void RaiseSlowThreads()
 {
     s_ending = true;
-    for (int pass = 0, raised = 1; raised && pass < 10; pass++)
-    {
-        raised = 0;
-        const HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);   // (every process' threads: it can't be asked for less)
-        if (all == INVALID_HANDLE_VALUE) return;
-        THREADENTRY32 t{ sizeof(t) };
-        for (BOOL more = Thread32First(all, &t); more; more = Thread32Next(all, &t))
-        {
-            if (t.th32OwnerProcessID != GetCurrentProcessId()) continue;
-            const HANDLE h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION | THREAD_SET_LIMITED_INFORMATION, FALSE, t.th32ThreadID);
-            if (!h) continue;
-            if (GetThreadPriority(h) < THREAD_PRIORITY_NORMAL && SetThreadPriority(h, THREAD_PRIORITY_NORMAL)) raised++;
-            CloseHandle(h);
-        }
-        CloseHandle(all);
-    }
+    for (int pass = 0; pass < 10 && RaiseThreads(THREAD_PRIORITY_BELOW_NORMAL); pass++) {}
 }
 
 // both are the program ending on purpose: no crash report for this session (crash_report.h)

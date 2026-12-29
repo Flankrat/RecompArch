@@ -2,6 +2,7 @@
 // Starts and ends a Wii U game (cafe_loader.h RunGame): the order of the steps is coreinit's
 // (Cemu's coreinit.cpp RPLMapped and rpl_entry), the steps themselves are in coreinit/.
 #include "cafe_graphics.h"
+#include "cafe_film_decoder.h"
 #include "cafe_files.h"
 #include "cafe_legacy.h"
 #include "cafe_life.h"
@@ -35,6 +36,7 @@
 #include "coreinit/coreinit_Time.h"
 
 #include <thread>
+#include <cstring>
 #include <utility>
 
 std::optional<CoreinitSharedData> gCoreinitData;
@@ -201,6 +203,14 @@ GameEnd RunGame(const GameSetup& setup)
         PrepareCoreinit(setup.cache);
         InitializeSharedFonts(setup.font);
         BindImports(setup.code);
+        // (now and not with the first film: that is asked for by a thread of the game, and loading a library can take long on a full PC)
+        for (uint32 i = 0; i < setup.code.importCount; i++)
+            if (!std::strcmp(setup.code.importNames[i].library, "h264"))
+            {
+                const char* why = WhyNoFilms();
+                LOG_INFO("films: {}", why ? why : "the system's decoder is ready");
+                break;
+            }
         coreinit::InitializeAlarm();
         InitializeFiles(setup.content, setup.save, setup.card, setup.console, setup.memory);
         InitializeLife(setup);

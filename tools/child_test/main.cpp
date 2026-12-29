@@ -11,7 +11,8 @@
 // outright, the build and what it started end too. And a game that starts itself again (Platform_Restart)
 // has the arguments it had, with the controllers' numbers of that moment. It runs in a new folder of its own.
 // It may itself run at a lower priority (a test queue): the checks compare with its own.
-// On Windows also: a program that ends itself makes its threads below normal priority normal ones first, or a full computer keeps it for seconds.
+// On Windows also: a program that ends itself makes its threads below normal priority normal ones first, or a full computer keeps it for seconds;
+// and while it runs none of its threads stays at idle priority, but one below normal does.
 // Usage: recomparch_child_test   (exit code 0 when every check passes)
 #include "input/pad_ports.h"
 #include "platform/platform.h"
@@ -259,6 +260,54 @@ static void TestSlowThreads(const fs::path& self, const fs::path& dir, const cha
 }
 #endif
 
+#ifdef _WIN32
+// A running program with a waiting thread of idle priority and one below normal: says their numbers, and stays until it gets a line
+static int WatchedThreads(int argc, char** argv)
+{
+    Platform_Init(argc, argv);              // (as the program does first of all: from here on it looks after them)
+    for (const int priority : { THREAD_PRIORITY_IDLE, THREAD_PRIORITY_BELOW_NORMAL })
+    {
+        const HANDLE h = CreateThread(nullptr, 0, [](void*) -> DWORD { Sleep(INFINITE); return 0; }, nullptr, CREATE_SUSPENDED, nullptr);
+        SetThreadPriority(h, priority);
+        ResumeThread(h);
+        printf("%lu\n", GetThreadId(h));
+    }
+    fflush(stdout);
+    return getchar() == EOF ? 4 : 0;
+}
+
+// The priorities are read, not how long anything takes: a full computer isn't needed
+static void TestWatch(const fs::path& self, const fs::path& dir)
+{
+    std::string error;
+    std::vector<std::string> said;
+    PlatformChild* c = Platform_StartChildPiped(self, { "--watched" }, dir, error);
+    int code = 0;
+    while (c && said.size() < 2)
+    {
+        for (const std::string& l : Platform_ChildLines(c)) said.push_back(l);
+        if (said.size() < 2 && Platform_ChildDone(c, code)) c = nullptr;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    const auto open = [&](size_t i) { return c ? OpenThread(THREAD_QUERY_LIMITED_INFORMATION | THREAD_SET_LIMITED_INFORMATION, FALSE, std::strtoul(said[i].c_str(), nullptr, 10)) : nullptr; };
+    const HANDLE idle = open(0), below = open(1);
+    CHECK(idle && below);
+    if (!idle || !below) return;
+    const auto isRaised = [&] {
+        for (int i = 0; i < 3000 && GetThreadPriority(idle) != THREAD_PRIORITY_NORMAL; i++) Sleep(10);
+        return GetThreadPriority(idle) == THREAD_PRIORITY_NORMAL;
+    };
+    CHECK(isRaised());
+    CHECK(SetThreadPriority(idle, THREAD_PRIORITY_IDLE));       // (as a driver might, that lowers it again)
+    CHECK(isRaised());
+    CHECK(GetThreadPriority(below) == THREAD_PRIORITY_BELOW_NORMAL);
+    CloseHandle(idle);
+    CloseHandle(below);
+    CHECK(Platform_ChildSend(c, "end"));
+    CHECK(!Wait(c, code) && code == 0);
+}
+#endif
+
 static void TestEnds(const fs::path& self, const fs::path& dir)
 {
     // the exit code is the program's own, and nothing of it is left afterwards
@@ -350,6 +399,7 @@ int main(int argc, char** argv)
     }
 #ifdef _WIN32
     if (argc == 2 && (!std::strcmp(argv[1], "--slow-terminate") || !std::strcmp(argv[1], "--slow-exit"))) return SlowThreads(!std::strcmp(argv[1], "--slow-terminate"));
+    if (argc == 2 && !std::strcmp(argv[1], "--watched")) return WatchedThreads(argc, argv);
 #endif
     // the piped child: says it, and stays until it gets a line
     if (argc == 2 && !std::strcmp(argv[1], "--piped"))
@@ -417,6 +467,7 @@ int main(int argc, char** argv)
 #ifdef _WIN32
     TestSlowThreads(self, dir, "--slow-terminate");
     TestSlowThreads(self, dir, "--slow-exit");
+    TestWatch(self, dir);
 #endif
     std::error_code ec;
     fs::remove_all(dir, ec);
