@@ -46,7 +46,8 @@ PLAYERS_FILES = {'config.ini', 'update_state.json', '.ds_store'}
 PLAYERS_ENDINGS = ('.key', '.keys', '.iso', '.gcm', '.rvz', '.wbfs', '.wia', '.gcz', '.ciso', '.nkit', '.wad', '.gci', '.sav', '.srm',
                    '.dol', '.rel', '.rpx', '.rpl', '.xex', '.xbe', '.nds', '.3ds', '.cia', '.gb', '.gbc', '.gba', '.nes', '.sfc',
                    '.smc', '.md', '.ws', '.wsc', '.vb', '.pce', '.chd', '.cue', '.gdi', '.cdi', '.pbp', '.cso', '.pkg', '.vpk', '.wud',
-                   '.sms', '.gg', '.sg', '.wux', '.cci', '.cxi', '.3dsx', '.tik', '.rap', '.rif', '.dkey')
+                   '.sms', '.gg', '.sg', '.wux', '.cci', '.cxi', '.3dsx', '.tik', '.rap', '.rif', '.dkey',
+                   '.z64', '.n64', '.v64', '.ndd')
 # (.md is a Genesis game's ending, and a text's: ours are named, and Python brings some)
 TEXTS = ('README.md', 'CREDITS.md')
 # where libraries may lie: ours, and the kit's own
@@ -77,6 +78,18 @@ def number(version):
     return m.group(1) if m else '0.0.0'
 
 
+# What macOS shows the player when it asks for a permission, in the app's name. Without the first one it ends a program that opens the
+# microphone (runtime/audio/mic_in.cpp). The second: motion controls over the network (runtime/input/dsu_client.cpp), asked for since macOS 15.
+# (Not needed: the camera, which this program doesn't open on a Mac, and Bluetooth, which SDL uses itself on iOS only. An app signed with
+# the "hardened runtime", as Apple's approval asks for, would need the entitlement com.apple.security.device.audio-input as well)
+PERMISSIONS = {
+    'NSMicrophoneUsageDescription': 'Games that use a microphone hear you through it: the GameCube Microphone, Wii Speak and the Logitech '
+                                    'USB Microphone. RecompArch only listens if you turned one of them on in its settings.',
+    'NSLocalNetworkUsageDescription': 'Motion controls can come from a phone or another computer in your network (DSU), if you set that up '
+                                      'in the settings.',
+}
+
+
 def info_plist(version):
     return {
         'CFBundleDevelopmentRegion': 'en',
@@ -94,6 +107,7 @@ def info_plist(version):
         'LSMinimumSystemVersion': oldest_macos(),
         'NSHighResolutionCapable': True,
         'NSHumanReadableCopyright': 'GPL-3.0-or-later. Credits: Contents/Resources/CREDITS.md',
+        **PERMISSIONS,
     }
 
 

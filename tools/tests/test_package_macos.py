@@ -57,6 +57,23 @@ class PackageMacosTest(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(c, 'MacOS', info['CFBundleExecutable'])))
         self.assertTrue(os.path.isfile(os.path.join(c, 'Resources', info['CFBundleIconFile'])))
 
+    def test_macos_can_say_why_it_asks(self):
+        """macOS ends an app that opens the microphone without a text for the player."""
+        self.assertEqual(self.package().returncode, 0)
+        with open(os.path.join(self.app, 'Contents', 'Info.plist'), 'rb') as f:
+            info = plistlib.load(f)
+        for key, word in (('NSMicrophoneUsageDescription', 'microphone'), ('NSLocalNetworkUsageDescription', 'network')):
+            self.assertIn(word, info[key])
+            self.assertTrue(info[key].endswith('.'))
+        # nothing else that macOS guards is opened on a Mac: whoever adds it adds its text too
+        for folder, _, names in os.walk(os.path.join(pm.REPO, 'runtime')):
+            for name in names:
+                if name.endswith(('.cpp', '.c', '.h', '.mm', '.m')):
+                    with open(os.path.join(folder, name), encoding='utf-8', errors='replace') as f:
+                        text = f.read()
+                    for call in ('SDL_OpenCamera', 'SDL_INIT_CAMERA', 'AVCaptureDevice', 'CBCentralManager', 'IOBluetoothDevice'):
+                        self.assertNotIn(call, text, f'{name}: package_macos.py needs a text for the player (PERMISSIONS)')
+
     def test_a_second_run_leaves_nothing_of_the_first(self):
         self.assertEqual(self.package().returncode, 0)
         old = os.path.join(self.app, 'Contents', 'Resources', 'old.txt')
@@ -145,7 +162,7 @@ class PackageMacosTest(unittest.TestCase):
                     'Contents/Resources/a.wbfs', 'Contents/Resources/save.gci', 'Contents/Resources/brawl.dylib',
                     'Contents/Frameworks/other.dylib', 'Contents/Resources/config.ini', 'Contents/Resources/controllers/Wiimote1.ini', 'Contents/Resources/update_state.json',
                     'Contents/Resources/.DS_Store', 'Contents/MacOS/libSDL3.0.dylib',
-                    *(f'Contents/Resources/game{e}' for e in ('.nes', '.sfc', '.md', '.sms', '.gg', '.sg', '.ws', '.vb', '.pce', '.chd', '.cue', '.gdi', '.pkg', '.vpk', '.wud', '.3dsx', '.rap'))):
+                    *(f'Contents/Resources/game{e}' for e in ('.nes', '.sfc', '.md', '.sms', '.gg', '.sg', '.ws', '.vb', '.pce', '.chd', '.cue', '.gdi', '.pkg', '.vpk', '.wud', '.3dsx', '.rap', '.z64', '.n64', '.v64', '.ndd'))):
             with self.subTest(rel):
                 path = os.path.join(self.app, *rel.split('/'))
                 made = os.path.dirname(path)

@@ -15,7 +15,7 @@ It is the Linux build's desktop side with the Android build's ARM64 rules:
 
 Not there: Xbox and Xbox 360 games; the consoles whose part of the program is a library of its
 own (`cmake/library_consoles.cmake`: Wii U, 3DS, Dreamcast, Saturn, PS2, PS3, PSP, Vita, WonderSwan,
-TurboGrafx-16, Master System, Game Gear, SG-1000); compiled code for Nintendo DS games, which play interpreted; the webcam, the Kinect,
+TurboGrafx-16, Master System, Game Gear, SG-1000, Nintendo 64); compiled code for Nintendo DS games, which play interpreted; the webcam, the Kinect,
 connecting Wii Remotes over Bluetooth, noticing a real Skylanders portal or Infinity base, the overlay's OpenGL and Direct3D paths, updates.
 
 ## Building
