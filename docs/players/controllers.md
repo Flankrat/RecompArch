@@ -36,6 +36,9 @@ game's picture once: after a click elsewhere in the hub, the hub has the keyboar
 * **Wii Remotes** are under **Options > Controllers...**. Set the player to **Real Wii Remote** and
   start the game, then connect the remote as the window explains. This has had little testing.
 
+* **Skylanders portals and Disney Infinity bases:** a Wii game can use your real one. It needs some
+  setup and hasn't been tested yet: see [the portal guide](../portals.md).
+
 ## Motion
 
 Your normal controller stands in for the Wii Remote. The right stick or the mouse moves the pointer.

@@ -814,20 +814,29 @@ if(WIN32 OR LINUX)
                                                 RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
     # recomparch_figures_test: a player's own figure files on the emulated Skylanders portal and
-    # Disney Infinity base, with made-up files (tools/figures_test)
-    add_executable(recomparch_figures_test tools/figures_test/main.cpp runtime/ios/usb/figures.cpp
+    # Disney Infinity base, with made-up files, and the choice of a real one (tools/figures_test)
+    add_executable(recomparch_figures_test tools/figures_test/main.cpp tools/figures_test/made_up_libusb.cpp
+                                           runtime/ios/usb/figures.cpp runtime/ios/usb/libusb_device.cpp
+                                           runtime/ios/usb/libusb_utils.cpp
+                                           runtime/ios/usb/real_portal.cpp
+                                           runtime/ios/usb/usb_utils.cpp
                                            runtime/ios/usb/figure_names.cpp
                                            runtime/ios/usb/figure_file.cpp runtime/ios/usb/usb_common.cpp
                                            runtime/ios/usb/emulated/skylander.cpp
                                            runtime/ios/usb/emulated/skylander_figure.cpp
                                            runtime/ios/usb/emulated/infinity.cpp)
-    target_include_directories(recomparch_figures_test PRIVATE runtime)
+    # (libusb's header only: its functions are the test's own; cmake/libusb.cmake, read further down)
+    target_include_directories(recomparch_figures_test PRIVATE runtime $<TARGET_PROPERTY:usb,INTERFACE_INCLUDE_DIRECTORIES>)
+    target_compile_definitions(recomparch_figures_test PRIVATE __LIBUSB__)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_figures_test PRIVATE /EHsc /utf-8 /std:c++latest)
         target_compile_definitions(recomparch_figures_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
     else()
         target_compile_options(recomparch_figures_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
         target_link_options(recomparch_figures_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    if(WIN32)
+        target_link_libraries(recomparch_figures_test PRIVATE cfgmgr32)   # (USB device names: usb_utils.cpp)
     endif()
     set_target_properties(recomparch_figures_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
