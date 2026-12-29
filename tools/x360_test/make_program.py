@@ -111,6 +111,7 @@ def program_data(auto):
     d.words('save piece', -1)
     d.words('screens', 0, 0)
     d.words('pads', *[0] * 16)
+    d.words('pads before', *[0] * 16)   # (each one's buttons a frame ago, as far apart as the states above)
     d.words('pad colours', *PAD_COLOURS)
     d.words('status', 0, 0)          # (what a file call did: its result, then how many bytes)
     d.at['bytes'] = d['status'] + 4
@@ -363,25 +364,36 @@ def program_code(d):
         a.bl('read_save')
 
     # ---------------------------------------------------------------- the pads
-    # r31 the pad, r30 its bit, r29 its state, r28 all buttons held now
-    with a.function('pads', saves=4):
+    # r31 the pad, r30 its bit, r29 its state, r28 all buttons held now, r27 what this pad pressed since the last frame
+    with a.function('pads', saves=5):
+        before = d['pads before'] - d['pads']
         a.li(31, 0), a.li(30, 1), a.li(29, d['pads']), a.li(28, 0)
         pad = a.label()
         call('XamInputGetState', r(31), 1, r(29))
         a.get(4, d['pads there'])
         a.and_(5, 4, 30)
         a.cmpwi(3, 0)
-        gone, next_pad = a.new_label(), a.new_label()
+        gone, known, next_pad = a.new_label(), a.new_label(), a.new_label()
         a.bne(gone)
         a.lhz(3, 4, 29)
         a.or_(28, 28, 3)
+        a.lwz(6, before, 29)
+        a.stw(3, before, 29)
+        a.andc(27, 3, 6)
         a.cmpwi(5, 0)
-        a.bne(next_pad)
+        a.bne(known)
         a.or_(4, 4, 30)
         a.put(4, d['pads there'])
         a.addi(3, 31, 1)
         a.mr(4, 3)
         a.li(3, d.text('owntest: pad %d is there\n'))
+        a.bl('DbgPrint')
+        a.label(known)
+        a.cmpwi(27, 0)
+        a.beq(next_pad)
+        a.addi(4, 31, 1)
+        a.mr(5, 27)
+        a.li(3, d.text('owntest: pad %d presses %04X\n'))
         a.bl('DbgPrint')
         a.b(next_pad)
         a.label(gone)

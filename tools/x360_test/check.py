@@ -65,7 +65,10 @@ def look(name, want, got, tests):
     return not wrong
 
 
-def play(host, program):
+STORIES = ('two', 'second', 'moved', 'keyboard', 'away')   # recomparch_x360_play's
+
+
+def play(host, program, story):
     """The library as the hub plays it: (whether all went well, what the host said)"""
     base = os.path.splitext(os.path.abspath(program))[0]
     library = next((p for p in (f'{base}/recomparch_x360.dll', f'{base}_family/recomparch_x360.so') if os.path.exists(p)), None)
@@ -77,7 +80,7 @@ def play(host, program):
         os.makedirs(make)
         with open(os.path.join(make, 'default.xex'), 'wb') as f:
             f.write(make_program.make())      # (the one that waits for its controllers)
-        done = subprocess.run([os.path.abspath(host), library, make, os.path.join(folder, 'data')], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        done = subprocess.run([os.path.abspath(host), library, make, os.path.join(folder, 'data'), story], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               timeout=900, cwd=folder)
         said = done.stdout.decode('utf-8', 'replace')
         # (both: an exit code alone could come from something else than its last step)
@@ -124,11 +127,12 @@ def main():
     if not good:
         print(whole[-6000:])
     if args.play:
-        right, said = play(args.play, args.program)
-        print('the hub\'s library: ' + (said.strip().splitlines() or ['said nothing'])[-1])
-        if not right:
-            print(said[-6000:])
-        good &= right
+        for story in STORIES:
+            right, said = play(args.play, args.program, story)
+            print(f'the hub\'s library, {story}: ' + (said.strip().splitlines() or ['said nothing'])[-1])
+            if not right:
+                print(said[-6000:])
+            good &= right
     return 0 if good else 1
 
 
