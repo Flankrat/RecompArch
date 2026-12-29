@@ -467,13 +467,14 @@ static void OwnLinesStay(const fs::path& tmp)
     Config_Switch(ini.string());
 }
 
-// The sections of the consoles whose family is a library (install/library_consoles.h), with their rows' defaults or without
+// The sections of the consoles whose family is a library (install/library_consoles.h), with their rows' defaults or without. One that
+// the hub hides has none
 static std::string LibrarySections(bool rows)
 {
     std::string s;
     for (size_t i = 0; const LibraryConsole* c = LibraryConsole_At(i); i++)
     {
-        if (!c->settingCount) continue;
+        if (!c->settingCount || c->rom.unfinished) continue;
         s += std::string("[") + c->rom.family + "]" + (rows ? "\n" : "");
         for (uint32_t k = 0; rows && k < c->settingCount; k++)
         {
