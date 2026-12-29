@@ -288,10 +288,11 @@ int main(int argc, char** argv)
     LOG_ERROR("something broke");
     Log_Open((root / "other.log").string().c_str());
     LOG_INFO("a new log starts anew");
+    LOG_INFO("Wii Remote 00:1F:32:AB:CD:5E connected");   // (whose it is, a log a player sends doesn't say)
     const auto lines = [](std::string text) { std::erase(text, '\r'); return text; };   // (Windows ends the log's lines with CR LF)
     const std::string log = lines(ReadHostFile(root / "long.log"));
     CHECK(log.size() > 100'000 && log.size() < 111'000);
     CHECK(log.find("this file is full") != std::string::npos && log.ends_with("[E] something broke\n"));
-    CHECK(lines(ReadHostFile(root / "other.log")) == "[I] a new log starts anew\n");
+    CHECK(lines(ReadHostFile(root / "other.log")) == "[I] a new log starts anew\n[I] Wii Remote ..:5E connected\n");
     return TestSummary();
 }

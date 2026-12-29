@@ -3,6 +3,7 @@
 #include "log.h"
 #include "app_info.h"
 #include "crash_report.h"
+#include "platform/bt_address.h"
 #include "platform/compat.h"
 #include "platform/platform.h"
 
@@ -75,9 +76,10 @@ bool Log_MoveTo(const std::string& path)
     return true;
 }
 
-void Log_Write(int level, const std::string& text)
+void Log_Write(int level, const std::string& line)
 {
     if (level < g_logLevel) return;
+    const std::string text = BtAddress_Shorten(line);   // (players send their logs)
     const int idx = level & 3;   // levels outside 0-3 fold onto the four letters
     static const char kLetters[4] = { 'D', 'I', 'W', 'E' };
     std::lock_guard<std::mutex> lock(s_logWriteLock);
