@@ -877,6 +877,8 @@ Picture Shown(const Machine& m, uint32_t circuit)
     if (!Known(format) || BitsSent(format) < 16)
         return p;
     p.width = (Bits(d, 32, 12) + 1) / (Bits(d, 23, 4) + 1), p.height = (Bits(d, 44, 11) + 1) / (Bits(d, 27, 2) + 1);
+    if ((m.smode2 & 3) == 3) // interlaced, and each half picture shows every line of the memory: there are only half as many as the television has
+        p.height /= 2;
     p.pixels.resize((size_t)p.width * p.height);
     const bool half = BitsSent(format) == 16, rows = PAGES.format[format].kind && x0 + p.width <= 2048; // (else a row goes round to the left side)
     Lines lines;
