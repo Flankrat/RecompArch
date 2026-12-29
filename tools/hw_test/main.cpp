@@ -1386,14 +1386,17 @@ static void TestCardStop()
     write(TestCard('e'), 0, kEnd);
     CHECK(StopWhileGameRuns(kLong));
     // a clock that is far back: the half second begins anew, nothing half is written and nothing is held
-    s_now += 3601ull * TB_FREQ;
+    s_now += 7200ull * TB_FREQ;
     write(TestCard('t'), 0, kFirst);
     s_now -= 3600ull * TB_FREQ;
     s_pollHook();
     CHECK(OnDisk() == "ee");
     write(TestCard('t'), kFirst, kEnd);
-    s_now -= TB_FREQ;
-    CHECK(StopWhileGameRuns(kLong));
+    s_now -= 3000ull * TB_FREQ;
+    s_pollHook();
+    CHECK(OnDisk() == "ee");
+    s_now += TB_FREQ;   // (while the game goes on, not only at Stop)
+    s_pollHook();
     CHECK(OnDisk() == "tt");
 
     // a slowed-down game: the half second is the console's, so it would take 2 and 5 real ones
