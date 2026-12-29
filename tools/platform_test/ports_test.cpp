@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Which player slot each PC controller has, with the system's own input.cpp on made-up controllers (stand-ins for SDL's
 // calls and, on Windows, XInput's): the lowest free one when it is first plugged in, and that one until it is unplugged
-// itself. Nobody moves up or makes room, and a controller that comes back has its slot again.
+// itself. Nobody moves up or makes room, and a controller that comes back has its slot again. A game that the hub starts
+// has the hub's numbers, whatever is plugged in by then.
 #ifdef _WIN32
 #include "platform/win32/input.cpp"
 #else
@@ -146,20 +147,75 @@ void PortsTests(void (*check)(bool, int, const char*))
     CHECK(Slots() == "CBCE");                 // a fifth one waits
     Pull(same), Pull(last), Pull(a);
     CHECK(Slots() == "-BC-");
+    Pull(b), Pull(c);
+
+    // a game: a program of its own, with the numbers the hub hands over ("" without a hub) and what is plugged in then
+    const auto begins = [](const std::string& numbers) { PadPorts_TakeOver(numbers); };
+    const auto over = [&] {
+        for (SDL_Gamepad* p : g_pads)
+            if (p->there) Pull(*p);
 #ifdef _WIN32
-    g_xinput[1] = true;                             // XInput's second: its slot is taken, B doesn't make room
-    CHECK(Slots() == "1BC-");
+        for (bool& x : g_xinput) x = false;
+#endif
+        return Slots() == "----";
+    };
+    begins("");
+    Plug(b, 20);
+    CHECK(Slots() == "B---");                       // nothing known: one alone is player 1
+    CHECK(over());
+    begins("");
+    Plug(a, 21), Slots(), Plug(b, 22), Slots(), Plug(c, 23);
+    CHECK(Slots() == "ABC-");
+    Pull(a);
+    CHECK(Slots() == "-BC-");
+    std::string hub = PadPorts_HandOver();
+    CHECK(over());
+    begins(hub);
+    Plug(c, 24), Slots(), Plug(b, 25);
+    CHECK(Slots() == "-BC-");                       // 2 and 3 without 1, whoever is found first: as the hub says
+    Plug(a, 26);
+    CHECK(Slots() == "ABC-");
+    Pull(a), Pull(c);
+    CHECK(Slots() == "-B--");
+    hub = PadPorts_HandOver();
+    CHECK(over());
+    begins(hub);
+    Plug(b, 27);
+    CHECK(Slots() == "-B--");                       // only controller 2: player 2, and nobody is player 1
+    Plug(last, 28);
+    CHECK(Slots() == "EB--");                       // a new one: the lowest free number
+    CHECK(over());
+#ifdef _WIN32
+    begins("");
+    g_xinput[1] = true;
+    CHECK(Slots() == "1---");                       // one alone is player 1, whatever number XInput gives it
     Pad_SetRumble(0, 1, 1);
     CHECK(g_shaken == 1 && !Pad_PlayStation(0));
     g_xinput[0] = true;
-    CHECK(Slots() == "1BC0");
-    g_xinput[1] = false, Pull(b);
-    CHECK(Slots() == "--C0");
+    CHECK(Slots() == "10--");                       // it doesn't make room
+    g_xinput[1] = false;
+    CHECK(Slots() == "-0--");
+    hub = PadPorts_HandOver();
+    CHECK(over());
+    begins(hub);
+    g_xinput[0] = true;
+    CHECK(Slots() == "-0--");                       // the game says the same
     g_xinput[1] = true;
-    CHECK(Slots() == "1-C0");                 // back where it was, though its own slot is free now
-    g_xinput[0] = g_xinput[1] = false, Pull(c);
-    CHECK(Slots() == "----");
-    g_xinput[2] = true;
-    CHECK(Slots() == "--2-");                 // XInput's number is the slot, as long as that is free
+    CHECK(Slots() == "10--");
+    CHECK(over());
+    begins("");
+    Plug(a, 30), Slots();
+    g_xinput[0] = true;                             // the hub's order: first A, then the Xbox controller
+    CHECK(Slots() == "A0--");
+    hub = PadPorts_HandOver();
+    CHECK(over());
+    begins(hub);
+    g_xinput[0] = true, Plug(a, 31);
+    CHECK(Slots() == "A0--");
+    CHECK(over());
+    begins("");
+    g_xinput[0] = g_xinput[2] = true, Plug(a, 32);
+    CHECK(Slots() == "02A-");                       // without a hub: XInput's in their order, then the others
+    CHECK(over());
 #endif
 }

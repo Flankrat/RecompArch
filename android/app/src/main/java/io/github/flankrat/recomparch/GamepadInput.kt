@@ -4,6 +4,7 @@ package io.github.flankrat.recomparch
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -39,6 +40,22 @@ class GamepadInput(private val onUsed: () -> Unit = {}) {
 
         /** The screen reading controllers now (the game's): the core's rumble goes to its controllers. */
         @Volatile var active: GamepadInput? = null
+
+        private var portsFile: File? = null
+        private var portsBegun = false
+        private val ports = PadPorts({ d -> InputDevice.getDeviceIds().any { InputDevice.getDevice(it)?.descriptor == d } }) { text ->
+            runCatching { portsFile?.writeText(text) }
+        }
+
+        /** A screen that reads controllers opens: their numbers as the app's other screens and the game (a process of
+         *  its own) know them, from a file. begins: the app was opened, so they are given anew, from 1. */
+        fun usePorts(dir: File, begins: Boolean = false) {
+            val file = File(dir, "pad-ports.txt")
+            portsFile = file
+            if (begins && !portsBegun) file.delete()
+            portsBegun = true
+            ports.take(runCatching { file.readText() }.getOrDefault(""))
+        }
     }
 
     /** A Bluetooth Wii Remote held sideways (the game's motion profile): its buttons as the core's
@@ -60,7 +77,6 @@ class GamepadInput(private val onUsed: () -> Unit = {}) {
         var shown = false   // the controls are on screen: Pad 1 counts as connected
     }
 
-    private val ports = PadPorts { InputDevice.getDevice(it) == null }
     private val pads = arrayOfNulls<Pad>(4)        // by port
     var extra: Extra? = null
 
@@ -114,7 +130,7 @@ class GamepadInput(private val onUsed: () -> Unit = {}) {
     /** The controller's port, and its state there (begun anew when another device had the port). */
     private fun padFor(deviceId: Int): Pair<Int, Pad>? {
         val known = (0..3).firstOrNull { ports.device(it) == deviceId }
-        val port = known ?: ports.portOf(deviceId, InputDevice.getDevice(deviceId)?.descriptor ?: "") ?: return null
+        val port = known ?: ports.portOf(deviceId, InputDevice.getDevice(deviceId)?.descriptor ?: "$deviceId") ?: return null
         if (known == null || pads[port] == null) pads[port] = Pad()
         return port to pads[port]!!
     }

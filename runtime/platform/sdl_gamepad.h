@@ -17,15 +17,13 @@ inline bool SdlGamepad_PlayStation(SDL_Gamepad* device)
            reportedType == SDL_GAMEPAD_TYPE_PS3;
 }
 
-// What `ports` knows an SDL pad by: its model's name, then its serial number, or where it is
-// plugged in when it doesn't tell one. Never one that a pad there has now (some models give every
-// pad the same number).
-inline std::string SdlGamepad_Id(SDL_Gamepad* device, const PadPorts& ports)
+// What g_padPorts knows an SDL pad by (input/pad_ports.h). Never what a pad there has now, should
+// two say the same about themselves.
+inline std::string SdlGamepad_Id(SDL_Gamepad* device)
 {
     const auto text = [](const char* s) { return std::string(s ? s : ""); };
-    const std::string serial = text(SDL_GetGamepadSerial(device));
-    std::string id = text(SDL_GetGamepadName(device)) + "\n" + (serial.empty() ? text(SDL_GetGamepadPath(device)) : serial);
-    while (ports.PortOf(id) >= 0) id += '+';
+    std::string id = text(SDL_GetGamepadName(device)) + "\n" + text(SDL_GetGamepadSerial(device)) + "\n" + text(SDL_GetGamepadPath(device));
+    while (g_padPorts.PortOf(id) >= 0) id += '+';
     return id;
 }
 

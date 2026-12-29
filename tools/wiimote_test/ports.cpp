@@ -134,5 +134,26 @@ int PortsTest(void (*check)(bool, const char*))
     check(players(0b0010) && lights("d") == 2, "real remotes: only players 2 and 4 use one: the first is player 2's");
     types(NONE, NONE, NONE, REAL);
     check(players(0b1000) && lights("d") == 4, "real remotes: player 2 doesn't any more: it is player 4's now");
+
+    // a game of its own: with the hub's numbers, and without
+    types(REAL, REAL, NONE, NONE);
+    air({});
+    check(players(0), "real remotes: the hub begins");
+    PadPorts_TakeOver("");
+    air({ "a", "b" });
+    check(players(0b0011), "real remotes: the hub has two");
+    air({ "b" });
+    check(players(0b0010), "real remotes: the hub has player 2's only");
+    const std::string hub = PadPorts_HandOver();
+    air({});
+    check(players(0), "real remotes: the game begins");
+    PadPorts_TakeOver(hub);
+    air({ "b" });
+    check(players(0b0010) && lights("b") == 2, "real remotes: it is player 2 in the game too, and nobody is player 1");
+    air({});
+    check(players(0), "real remotes: a game without the hub begins");
+    PadPorts_TakeOver("");
+    air({ "b" });
+    check(players(0b0001) && lights("b") == 1, "real remotes: there one alone is player 1");
     return 0;
 }

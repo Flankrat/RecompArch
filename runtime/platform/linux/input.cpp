@@ -19,7 +19,6 @@ namespace
 std::mutex s_padLock;
 SDL_Gamepad* s_openControllers[4] = {};
 std::string s_ids[4];     // SdlGamepad_Id of each
-PadPorts s_ports;
 
 // A gamepad was connected: put it in its slot (unless it already has one).
 void OpenIntoFreeSlot(SDL_JoystickID id)
@@ -31,8 +30,8 @@ void OpenIntoFreeSlot(SDL_JoystickID id)
         return;   // all four slots are taken: this one is not used
     SDL_Gamepad* pad = SDL_OpenGamepad(id);
     if (!pad) return;
-    const std::string which = SdlGamepad_Id(pad, s_ports);
-    const int i = s_ports.Arrive(which);
+    const std::string which = SdlGamepad_Id(pad);
+    const int i = g_padPorts.Arrive(which);
     s_openControllers[i] = pad;
     s_ids[i] = which;
     const char* name = SDL_GetGamepadName(pad);
@@ -49,7 +48,7 @@ void CloseAndFreeSlot(SDL_JoystickID id)
         {
             SDL_CloseGamepad(s_openControllers[i]);
             s_openControllers[i] = nullptr;
-            s_ports.Leave(s_ids[i]);
+            g_padPorts.Leave(s_ids[i]);
             LOG_INFO("controller in slot {} was disconnected", i + 1);
         }
     }

@@ -68,7 +68,6 @@ bool HubReleased() { return s_hubMode && s_hubReleased; }
 std::mutex s_lock;                                  // guards s_remotes
 std::mutex s_openLock;   // held while the manager opens remotes (the hub's release waits for it)
 std::vector<std::shared_ptr<Remote>> s_remotes;     // in the order they were found
-PadPorts s_ports;                                   // (s_lock too) which player each has: input/pad_ports.h
 std::once_flag s_started;
 
 // Bluetooth scans (Pair Up / Refresh / Continuous Scanning)
@@ -321,16 +320,16 @@ unsigned RealPlayers()
     return players;
 }
 
-std::string PortId(const Remote& r) { return "Wii Remote\n" + r.path; }
+std::string PortId(const Remote& r) { return "Wii Remote\n\n" + r.path; }
 
-// Gives every remote without a player one of `players` (s_lock held). It keeps that one until it goes, or until the
-// player is set to something else: the first remote found is the first such player's, and nobody moves up later.
+// Gives every remote without a player one of `players` (s_lock held; input/pad_ports.h). It keeps that one until it goes,
+// or until the player is set to something else: the first remote found is the first such player's, and nobody moves up later.
 void GivePlayers(unsigned players)
 {
     for (auto& r : s_remotes)
-        if (r->player >= 0 && !(players >> r->player & 1)) s_ports.Leave(PortId(*r)), r->player = -1;
+        if (r->player >= 0 && !(players >> r->player & 1)) g_remotePorts.Leave(PortId(*r)), r->player = -1;
     for (auto& r : s_remotes)
-        if (r->player < 0) r->player = s_ports.Arrive(PortId(*r), -1, players);
+        if (r->player < 0) r->player = g_remotePorts.Arrive(PortId(*r), players);
 }
 
 void ManagerThread()
@@ -354,7 +353,7 @@ void ManagerThread()
             {
                 if ((*it)->dead)
                 {
-                    s_ports.Leave(PortId(**it));
+                    g_remotePorts.Leave(PortId(**it));
                     gone.push_back(*it);
                     it = s_remotes.erase(it);
                 }
@@ -461,7 +460,7 @@ void WiimoteReal_HubRelease(bool release)
     std::vector<std::shared_ptr<Remote>> held;
     {
         std::lock_guard<std::mutex> g(s_lock);
-        for (auto& r : s_remotes) s_ports.Leave(PortId(*r));
+        for (auto& r : s_remotes) g_remotePorts.Leave(PortId(*r));
         held.swap(s_remotes);
     }
     for (auto& r : held) r->dead = true;

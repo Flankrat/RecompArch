@@ -12,11 +12,10 @@
 #include <vector>
 #include <windows.h>
 #include <Xinput.h>
-// Controllers on Windows. XInput has Xbox pads and anything else that presents itself as one, and
-// numbers them itself: each gets the player slot of its number. Every other controller
-// (PlayStation, Switch, generic HID pads) is opened through SDL3 and put in a free slot. Whoever
-// has a slot keeps it until it is unplugged: an XInput pad whose slot is taken by then gets the
-// lowest free one (input/pad_ports.h). The keyboard is read with GetAsyncKeyState.
+// Controllers on Windows. XInput has Xbox pads and anything else that presents itself as one; every
+// other controller (PlayStation, Switch, generic HID pads) is opened through SDL3. Each gets the
+// lowest free player slot, XInput's first and in the order of its own numbers, and keeps it until
+// it is unplugged (input/pad_ports.h). The keyboard is read with GetAsyncKeyState.
 
 namespace
 {
@@ -49,7 +48,6 @@ bool QuerySlotState(int slot, XINPUT_STATE& state, bool force)
 }
 
 std::recursive_mutex s_sdlLock;              // guards everything below, and who has which player slot
-PadPorts s_ports;
 std::atomic<int> s_userIn[4] = { -1, -1, -1, -1 };   // the XInput user in each player slot, -1: none
 std::atomic<ULONGLONG> s_xinputNextScan{ 0 };
 
@@ -64,21 +62,23 @@ void XInputScan()
     s_xinputNextScan = now + 250;
     for (int user = 0; user < 4; user++)
     {
-        const std::string id = "XInput\n" + std::to_string(user);
+        const std::string id = "XInput\n\n" + std::to_string(user);
         XINPUT_STATE state;
         const bool there = QuerySlotState(user, state, user == 0);
-        const int had = s_ports.PortOf(id);
+        const int had = g_padPorts.PortOf(id);
         if (there == (had >= 0)) continue;
         if (there)
         {
-            const int slot = s_ports.Arrive(id, user);
-            if (slot >= 0) s_userIn[slot] = user;
-            if (slot >= 0 && slot != user) LOG_INFO("Controller {} is XInput's number {}: its own slot is taken", slot + 1, user + 1);
+            const int slot = g_padPorts.Arrive(id);
+            if (slot < 0) continue;
+            s_userIn[slot] = user;
+            LOG_INFO("Controller {} connected through XInput (its number {})", slot + 1, user + 1);
         }
         else
         {
-            s_ports.Leave(id);
+            g_padPorts.Leave(id);
             s_userIn[had] = -1;
+            LOG_INFO("Controller {} removed (XInput's number {})", had + 1, user + 1);
         }
     }
 }
@@ -168,7 +168,7 @@ void SdlClose(SDL_Gamepad* pad, int slot)
 // to SDL pads.
 void SdlScan()
 {
-    XInputScan();   // (its pads first: when all are there from the start, XInput's numbers count)
+    XInputScan();   // (its pads first)
 
     // drop pads that are no longer there
     for (int i = 0; i < 4; i++)
@@ -176,7 +176,7 @@ void SdlScan()
         {
             SdlClose(s_sdlSlot[i], i);
             s_sdlSlot[i] = nullptr;
-            s_ports.Leave(s_sdlId[i]);
+            g_padPorts.Leave(s_sdlId[i]);
         }
     for (size_t k = 0; k < s_sdlWaiting.size();)
     {
@@ -205,8 +205,8 @@ void SdlScan()
     while (!s_sdlWaiting.empty())
     {
         SDL_Gamepad* pad = s_sdlWaiting.front();
-        const std::string id = SdlGamepad_Id(pad, s_ports);
-        const int i = s_ports.Arrive(id);
+        const std::string id = SdlGamepad_Id(pad);
+        const int i = g_padPorts.Arrive(id);
         if (i < 0) break;
         s_sdlWaiting.erase(s_sdlWaiting.begin());
         s_sdlSlot[i] = pad;
@@ -257,10 +257,12 @@ float AxisAmount(Sint16 value, float from, float to)
 // instead, fed to ImGui here as gamepad keys.
 void Pad_PushMenuNavigation()
 {
-    XINPUT_STATE state;
-    if (QuerySlotState(0, state, false)) return;   // (ImGui's backend reads that one itself)
+    // (looked at in any case: the hub has to know who has which slot, to hand it to its game)
+    XInputScan();
     std::lock_guard<std::recursive_mutex> lock(s_sdlLock);
-    if (!SdlUpdate()) return;
+    const bool sdl = SdlUpdate();
+    XINPUT_STATE state;
+    if (QuerySlotState(0, state, false) || !sdl) return;   // (ImGui's backend reads XInput's first itself)
     SDL_Gamepad* pad = SdlPadForUi();
     if (!pad) return;
     ImGuiIO& io = ImGui::GetIO();

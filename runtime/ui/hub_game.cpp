@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The game the hub plays (hub_game.h).
 #include "hub_game.h"
+#include "../input/pad_ports.h"
 #include "../input/wiimote_real.h"
 #include "figures_ui.h"
 #include "../log.h"
@@ -123,6 +124,8 @@ bool HubGame_Start(const std::filesystem::path& data, std::string& error, const 
     // the game's folder's, as when it was started on its own)
     std::vector<std::string> args = { "--hub-child", "--data", data.string() };
     if (!embed.empty()) args.insert(args.end(), { "--embed", embed });
+    // every controller is the same player in the game as here
+    if (const std::string ports = PadPorts_HandOver(); !ports.empty()) args.insert(args.end(), { "--pad-ports", ports });
     // test aid: RECOMP_HUBCHILD_ARGS="--tas <script> ..." (space-separated) goes to the game too,
     // so a hub test can drive the game with a script while it drives the hub
     if (const char* extra = getenv("RECOMP_HUBCHILD_ARGS"))
