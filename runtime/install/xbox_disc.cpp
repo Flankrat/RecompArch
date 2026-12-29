@@ -70,6 +70,7 @@ struct Volume
     File f;
     uint64_t base = 0;   // byte offset of the game partition in the image
     uint32_t rootSector = 0, rootSize = 0;
+    uint64_t listed = 0;   // bytes of directories read for one list (ListDir)
 };
 
 // the game partition's volume descriptor at one of the known offsets
@@ -94,6 +95,8 @@ bool OpenVolume(const fs::path& image, Volume& v)
 // damaged image can name one directory from many places: the same few entries, listed again for
 // each of them and for each level below, never come to an end.)
 constexpr size_t kMaxEntries = 500000;
+// ... and the most bytes: an entry can also name a large directory that has nothing in it, which adds no entry
+constexpr uint64_t kMaxListed = 64ull << 20;
 
 // Every entry of one directory, in tree order, and with recurse those of its subdirectories.
 // above: the sectors of the directories this one is in (one that holds itself is damaged).
@@ -101,7 +104,7 @@ bool ListDir(Volume& v, uint32_t sector, uint32_t size, const std::string& prefi
              std::vector<uint32_t>& above, bool recurse, std::string& error)
 {
     if (size == 0) return true;   // empty directory
-    if (above.size() > 64 || size > (64u << 20) || std::find(above.begin(), above.end(), sector) != above.end())
+    if (above.size() > 64 || (v.listed += size) > kMaxListed || std::find(above.begin(), above.end(), sector) != above.end())
     {
         error = "the disc's directory tree is damaged";
         return false;
@@ -161,6 +164,7 @@ bool ListDir(Volume& v, uint32_t sector, uint32_t size, const std::string& prefi
 bool ListVolume(Volume& v, bool recurse, std::vector<Entry>& out, std::string& error)
 {
     std::vector<uint32_t> above;
+    v.listed = 0;
     return ListDir(v, v.rootSector, v.rootSize, "", out, above, recurse, error);
 }
 

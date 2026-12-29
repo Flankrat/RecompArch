@@ -61,6 +61,7 @@
 #include <filesystem>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -127,10 +128,12 @@ int Path(const RaHost*, RaPathKind kind, char* out, size_t outSize)
     return RA_OK;
 }
 
-// The texts setting() handed out, by key (family.h: valid until the next apply_settings).
-// A std::map never moves its entries, so earlier answers stay valid as new keys come.
+// The texts setting() handed out, by key (family.h: valid until the next apply_settings). The texts
+// themselves are kept for good, each different one once: new settings come on the hub's thread, and the
+// game's own thread may still be reading a text it asked for just before.
 std::mutex s_settingsLock;
-std::map<std::string, std::string> s_settingTexts;
+std::set<std::string> s_settingWords;
+std::map<std::string, const char*> s_settingTexts;
 
 // The value of a shared setting as config.ini writes it ("key = value" in Config_Text), on/off
 // as 1/0. False: no such key.
@@ -188,7 +191,7 @@ const char* Setting(const RaHost*, const char* key)
 {
     if (!key || !*key) return nullptr;
     std::lock_guard g(s_settingsLock);
-    if (auto it = s_settingTexts.find(key); it != s_settingTexts.end()) return it->second.c_str();
+    if (auto it = s_settingTexts.find(key); it != s_settingTexts.end()) return it->second;
     std::string value;
     // (the host's own facts, family.h: "adapter_luid", the compositor's graphics card)
     if (std::strcmp(key, "adapter_luid") == 0)
@@ -201,7 +204,7 @@ const char* Setting(const RaHost*, const char* key)
     }
     else if (!FamilySetting(key, value) && !SharedSetting(key, value))
         return nullptr;
-    return s_settingTexts.emplace(key, std::move(value)).first->second.c_str();
+    return s_settingTexts[key] = s_settingWords.insert(std::move(value)).first->c_str();
 }
 
 // (the compositor, family/compositor.h: CPU and Direct3D 11 frames now; the other GPU kinds in
@@ -501,8 +504,9 @@ void StartBodySource(motion::MotionService& m)
         StopCamera(m);
         Notice_Post(NoticeKind::Info, "Camera off", "The webcam is off for this game session; the controls play player 1.");
     });
-    LOG_INFO("motion: webcam body tracking for player 1 (camera \"{}\"{}); opening the camera and the pose model",
-             c.cameraDevice.empty() ? "the first" : c.cameraDevice, c.cameraMirror ? ", mirrored" : "");
+    // (not its name, often "<somebody>'s phone": the log goes into crash reports)
+    LOG_INFO("motion: webcam body tracking for player 1 ({} camera{}); opening the camera and the pose model",
+             c.cameraDevice.empty() ? "the first" : "the chosen", c.cameraMirror ? ", mirrored" : "");
 }
 
 motion::MotionService& MotionStart()
@@ -643,10 +647,12 @@ void FamilyHost_EndGame()
 {
     uint64_t none = 0;
     if (!s_endAsked.compare_exchange_strong(none, std::max<uint64_t>(Platform_TickMs(), 1))) return;
-    Family_StopThenEnd([] {
-        LOG_INFO("hub: stop: the game is ready to end ({} ms)", Platform_TickMs() - s_endAsked);
+    Family_StopThenEnd([](bool stopped) {
+        const uint64_t ms = Platform_TickMs() - s_endAsked;
+        if (stopped) LOG_INFO("hub: stop: the game is ready to end ({} ms)", ms);
+        else LOG_WARN("hub: stop: the game hangs in its end; the program ends without it ({} ms). What it hadn't saved is lost", ms);
         Gamepad_StopRumble();
-        HubLink_Ended();   // (Windows can take seconds to clear the process away)
+        HubLink_Ended(stopped);   // (Windows can take seconds to clear the process away)
         Platform_Terminate(0);
     }, kFamilyStopLimitMs);
 }

@@ -6,11 +6,16 @@
 | **Your game as** | A homebrew program, `.elf`, or a disc image: `.iso`, `.cue` with its `.bin` file, or `.chd` |
 | **Key or system file** | None. RecompArch has its own stand-in for the console's system software |
 | **Building** | Usually under a minute, once |
-| **New games** | **Homebrew only** for now |
+| **New games** | Homebrew. **Bought games only begin to work** |
 
-This console is new in RecompArch and still experimental. **Bought games don't run yet.** You can install your own disc, but
-don't expect it to play: most games bring parts of the console's system software along on their disc, and RecompArch can't use
-those yet. The one we tried starts and then stands still.
+This console is new in RecompArch and still experimental. **Don't expect to play a bought game yet.** You can install your own
+disc, and RecompArch runs the small programs that games bring along for the console's second processor. We have tried only one
+game: it shows its first screens with sound, and stands still where its opening film should play, because films aren't there
+yet. Others may stop earlier.
+
+**A bought game is very slow the first time.** Most games unpack their code while they run, so the first build can't see it.
+RecompArch writes down what it found. Close the game after a while, and build it again when RecompArch offers to: then it runs
+much faster. That can take more than one round, as a game may unpack other parts later.
 
 **Controls.** Up to two players.
 
@@ -33,6 +38,7 @@ card, in the form the PCSX2 emulator uses too. RecompArch keeps older copies in 
 * A `.cue` is only a list, so keep its `.bin` file beside it.
 * A program that needs other files beside it has to be on a disc image: only the `.elf` itself is installed.
 * The second memory card, changing discs while you play, films, USB devices and the network aren't there yet.
+* The sound chip's echo isn't there yet, so some games sound drier than on the console.
 * Mods and RetroAchievements aren't available for PlayStation 2 games.
 * If a program does something odd, please [send a report](../problems.md).
 

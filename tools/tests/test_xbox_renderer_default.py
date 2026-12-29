@@ -86,6 +86,29 @@ def as_posix(text):
         's_host->log(s_host, RA_LOG_INFO, "xbox", ', 'say(RA_LOG_INFO, ')
 
 
+def card_start_faults(family):
+    """What is wrong with how a family (Windows' or Linux') tries the graphics card, a list of problems: with the Vulkan renderer it hands start_gpu to the
+    decision, without it nothing; and start_gpu starts the card, says so when it can't, and has the pictures written back into the game's
+    memory, where the window and the hub take them from."""
+    problems = []
+    choose = re.search(r'static void choose_renderer\(void\)\n\{\n(.*?)\n\}\n', family, re.S)
+    if not choose or not re.search(r'#ifdef RECOMP_XBOX_VULKAN\s*const int got = xbox_renderer_pick\(getenv\("RECOMP_XBOX_GPU"\), start_gpu, NULL\);\s*'
+                                   r'#else\s*const int got = xbox_renderer_pick\(getenv\("RECOMP_XBOX_GPU"\), NULL, NULL\);\s*#endif', choose.group(1)):
+        problems.append('the graphics card is never tried')
+    start = re.search(r'static int start_gpu\(void \*unused\)\n\{\n(.*?)\n\}\n', family, re.S)
+    if not start or not re.fullmatch(r'\s*\(void\)unused;\s*if \(!nv2a_vk_start\([^;]*\)\) return 0;\s*nv2a_vk_write_back\(1\);\s*return 1;', start.group(1)):
+        problems.append('start_gpu does not start the card, answer for it and turn on the way back into memory')
+    return problems
+
+
+CARD_START_FAULTS = [
+    ('the card is never tried', 'xbox_renderer_pick(getenv("RECOMP_XBOX_GPU"), start_gpu, NULL)', 'xbox_renderer_pick(getenv("RECOMP_XBOX_GPU"), NULL, NULL)'),
+    ('its pictures never reach the memory', '    nv2a_vk_write_back(1);\n', ''),
+    ('a card that did not start counts as started', 'if (!nv2a_vk_start((uint8_t *)xbox_GetMemoryOffset())) return 0;', 'nv2a_vk_start((uint8_t *)xbox_GetMemoryOffset());'),
+    ('a card that started counts as not started', '    nv2a_vk_write_back(1);\n    return 1;', '    nv2a_vk_write_back(1);\n    return 0;'),
+]
+
+
 def fallback_log_faults(family):
     """What is wrong with how a family's choose_renderer logs its decision (family.c logs with
     s_host->log(s_host, LEVEL, "xbox", ...), family_posix.c with say(LEVEL, ...)): a list of problems, empty when
@@ -178,6 +201,7 @@ class RendererChoiceText(unittest.TestCase):
         self.assertNotIn('!want || atoi(want) <= 0', family)
         # the start fallback is logged as a warning, not as a choice
         self.assertEqual(fallback_log_faults(family), [])
+        self.assertEqual(card_start_faults(family), [])
 
     def test_both_renderers_get_the_console_fixes(self):
         # (toolkit patches 0021 to 0029 act only with this switch: set before any renderer is chosen, so also when the
@@ -198,6 +222,16 @@ class RendererChoiceText(unittest.TestCase):
                 if not fallback_log_faults(family.replace(old, new)):
                     missed.append('%s: %s' % (name, what))
         self.assertEqual(missed, [], 'planted faults the fallback log check did not notice')
+
+    def test_card_start_faults_are_noticed(self):
+        missed = []
+        for name in FAMILIES:
+            family = read(os.path.join(HOST, name))
+            for what, old, new in CARD_START_FAULTS:
+                self.assertEqual(family.count(old), 1, 'fault %r: %r is not in %s once' % (what, old, name))
+                if not card_start_faults(family.replace(old, new)):
+                    missed.append('%s: %s' % (name, what))
+        self.assertEqual(missed, [], 'planted faults the check of the card did not notice')
 
     def test_settings_version_moves_software(self):
         config = read(os.path.join(REPO, 'runtime', 'config.cpp'))

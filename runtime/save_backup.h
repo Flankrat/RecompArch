@@ -41,6 +41,8 @@ struct SavePart
 {
     std::filesystem::path from;
     std::filesystem::path as;
+    std::string error = {};   // not empty: what is in `from` couldn't be found out (this is why), so parts are missing
+                              // from the list. Nothing is copied then: it would look like a whole backup
 };
 
 // The original Xbox's saves (xboxrecomp's kernel_path.c): everything in the saves folder but the images

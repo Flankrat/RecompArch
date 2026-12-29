@@ -358,7 +358,8 @@ void MemoryCard::Release(uint32_t first)
     if (!first) // piece 0 is the root's: an entry that names it is broken, and it is never given back (the card would be lost)
         return;
     for (const uint32_t c : Chain(first))
-        SetNext(c, next_[c] & ~TAKEN), used_--;
+        if (next_[c] & TAKEN) // (a chain that goes round in circles names a piece more than once)
+            SetNext(c, next_[c] & ~TAKEN), used_--;
 }
 uint32_t MemoryCard::Free() const { return limit_ > used_ ? limit_ - used_ : 0; }
 

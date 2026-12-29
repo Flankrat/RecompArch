@@ -239,13 +239,26 @@ struct Game
                 else if (!loadedSave.empty() && disk != loadedSave)
                     Notice("Something else changed this game's save while it was played. That save is kept as " + ToUtf8(copy.filename()) + ".");
             }
+            // Ended between the save and its notes, RecompArch wouldn't know its own save again and would keep a copy of it, 32 MB each
+            // time: where notes can be joined, they name the new save and the old one until the new one is there. (If they can't be written, the save goes on)
+            if (console->SaveNotesJoin())
+            {
+                notes = console->SaveNotes(data, true);
+                std::vector<uint8_t> both = notes;
+                if (!disk.empty() && disk == ownSave)
+                {
+                    const std::vector<uint8_t> before = console->SaveNotes(disk, true);
+                    both.insert(both.end(), before.begin(), before.end());
+                }
+                WriteFile(notesFile, both);
+            }
             if (!WriteFile(saveFile, data, &why, { .keep = true, .wait_ms = patience.Wait(saveFailed) })) return false;
             if (disk.empty() && !console->SaveCertain()) SayGuess(data.size());
             disk = ownSave = loadedSave = std::move(data);
         }
         kindChanges = console->SaveKindChanges();
         // (after the save, and it says which save it belongs to: a crash in between costs the notes, not the save)
-        notes = console->SaveNotes(disk, !disk.empty() && disk == ownSave);
+        if (notes.empty()) notes = console->SaveNotes(disk, !disk.empty() && disk == ownSave);
         saveLost = notes.empty();
         return saveLost || WriteFile(notesFile, notes, nullptr, { .wait_ms = patience.Wait(saveFailed) });
     }
@@ -539,6 +552,7 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* err, size_t errSi
     if (notes == NdsConsole::Notes::UsedAndOwn) g->ownSave = save;
     // (the player has chosen another kind than the save was written for: that one is kept, though it is RecompArch's own)
     if (saveSize && g->console->Save() != save) g->ownSave.clear();
+    if (g->console->SaveNotesJoin()) g->startNotes.clear();   // (they only say whose the save is: nothing in them to keep)
     if (notes == NdsConsole::Notes::None && !g->startNotes.empty())
     {
         // (the save was replaced since, or the player has chosen another kind; what a game saved may be in there alone)

@@ -122,7 +122,7 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ${n3ds_pic})
 set(N3DS_RUNTIME ${CMAKE_CURRENT_LIST_DIR}/../runtime)
 add_library(recomparch_n3ds SHARED
     ${N3DS_RUNTIME}/n3ds/n3ds_family.cpp ${N3DS_RUNTIME}/n3ds/loader/n3ds_program.cpp
-    ${N3DS_RUNTIME}/n3ds/system/compiled_cpu.cpp ${N3DS_RUNTIME}/n3ds/system/system_archives.cpp
+    ${N3DS_RUNTIME}/n3ds/system/compiled_cpu.cpp ${N3DS_RUNTIME}/n3ds/system/system_archives.cpp ${N3DS_RUNTIME}/n3ds/system/missing_services.cpp
     ${N3DS_RUNTIME}/n3ds/cpu/arm11_execute.cpp ${N3DS_RUNTIME}/n3ds/cpu/n3ds_code.cpp
     ${N3DS_RUNTIME}/arm/arm_functions.cpp ${N3DS_RUNTIME}/arm/arm_vfp.cpp)
 target_include_directories(recomparch_n3ds PRIVATE ${N3DS_RUNTIME})
@@ -195,6 +195,19 @@ else()
 endif()
 set_target_properties(recomparch_n3ds_saves_test PROPERTIES CXX_STANDARD 20 RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR} RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+# recomparch_n3ds_family_test: the library in a made-up hub, with a program of our own (tools/n3ds_test/family_test.cpp)
+add_executable(recomparch_n3ds_family_test ${N3DS_RUNTIME}/../tools/n3ds_test/family_test.cpp)
+target_include_directories(recomparch_n3ds_family_test PRIVATE ${N3DS_RUNTIME})
+if(MSVC)
+    target_compile_options(recomparch_n3ds_family_test PRIVATE /EHsc /utf-8)
+    target_compile_definitions(recomparch_n3ds_family_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+else()
+    target_link_options(recomparch_n3ds_family_test PRIVATE -static-libstdc++ -static-libgcc)
+    target_link_libraries(recomparch_n3ds_family_test PRIVATE ${CMAKE_DL_LIBS} pthread)
+endif()
+set_target_properties(recomparch_n3ds_family_test PROPERTIES CXX_STANDARD 20 RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR} RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+add_dependencies(recomparch_n3ds_family_test recomparch_n3ds)
 add_dependencies(recomparch_n3ds recomparch_n3ds_files)
 set_target_properties(recomparch_n3ds PROPERTIES CXX_STANDARD 20 CXX_VISIBILITY_PRESET hidden
     RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR} RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}

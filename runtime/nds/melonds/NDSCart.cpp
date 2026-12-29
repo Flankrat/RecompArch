@@ -15,7 +15,7 @@
     You should have received a copy of the GNU General Public License along
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
-// Modified for RecompArch (Dec 2026): the DSi and encryption parts are left out.
+// Modified for RecompArch (Dec 2026): the DSi and encryption parts are left out; Kuruma de DS's cartridge is from github.com/Flankrat/melonDS.
 
 #include <string.h>
 #include <inttypes.h>
@@ -32,6 +32,7 @@
 #include "NDSCart/CartRetail.h"
 #include "NDSCart/CartRetailIR.h"
 #include "NDSCart/CartRetailBT.h"
+#include "NDSCart/CartRetailNavi.h"
 #include "NDSCart/CartHomebrew.h"
 
 namespace melonDS
@@ -49,11 +50,20 @@ enum
     ROMTransfer_End
 };
 
+// RecompArch: an event of the DSi's, which isn't here. One more would move the fields behind the list, and with
+// them the places a game's compiled code knows (nds_view_*.h)
+static constexpr u32 Event_CartTimer = Event_DSi_Cart1Power;
+
 
 NDSCartSlot::NDSCartSlot(melonDS::NDS& nds, u32 num, std::unique_ptr<CartCommon>&& rom) noexcept
 : NDS(nds), Num(num)
 {
     SetLogicalNum(Num);
+
+    // registered on the slot rather than the cart, so the event never points at an
+    // ejected cart (a savestate can re-arm it after the cart is gone)
+    if (Num == 0)
+        NDS.RegisterEventFuncs(Event_CartTimer, this, {MakeEventThunk(NDSCartSlot, CartTimer)});
 
     if (rom)
         SetCart(std::move(rom));
@@ -61,6 +71,9 @@ NDSCartSlot::NDSCartSlot(melonDS::NDS& nds, u32 num, std::unique_ptr<CartCommon>
 
 NDSCartSlot::~NDSCartSlot() noexcept
 {
+    if (Num == 0)
+        NDS.UnregisterEventFuncs(Event_CartTimer);
+
     // Cart is cleaned up automatically because it's a unique_ptr
 }
 
@@ -309,6 +322,8 @@ std::unique_ptr<CartCommon> ParseROM(std::unique_ptr<u8[]>&& romdata, u32 romlen
         cart = std::make_unique<CartRetailIR>(std::move(cartrom), cartromsize, cartid, irversion, badDSiDump, romparams, std::move(sram), sramlen, userdata);
     else if ((gamecode & 0xFFFFFF) == 0x505A55) // UZPx
         cart = std::make_unique<CartRetailBT>(std::move(cartrom), cartromsize, cartid, romparams, std::move(sram), sramlen, userdata);
+    else if ((gamecode & 0xFFFFFF) == 0x435A55) // UZCx
+        cart = std::make_unique<CartRetailNavi>(std::move(cartrom), cartromsize, cartid, romparams, std::move(sram), sramlen, userdata);
     else
         cart = std::make_unique<CartRetail>(std::move(cartrom), cartromsize, cartid, badDSiDump, romparams, std::move(sram), sramlen, userdata);
 
@@ -336,6 +351,10 @@ void NDSCartSlot::SetCart(std::unique_ptr<CartCommon>&& cart) noexcept
     Cart->Reset();
 
     UpdateCartState();
+
+    // the BT controller signals the host via IREQ_MC, so it needs its slot
+    if (Cart->Type() == CartType::RetailNavi)
+        static_cast<CartRetailNavi*>(Cart.get())->SetSlot(this);
 
     const NDSHeader& header = Cart->GetHeader();
     const ROMListEntry romparams = Cart->GetROMParams();
@@ -370,6 +389,10 @@ std::unique_ptr<CartCommon> NDSCartSlot::EjectCart() noexcept
 
     // ejecting the cart triggers the gamecard IRQ
     RaiseCardIRQ();
+
+    CancelCartTimer();
+    if (Cart->Type() == CartType::RetailNavi)
+        static_cast<CartRetailNavi*>(Cart.get())->SetSlot(nullptr);
 
     CartActive = false;
     auto oldcart = std::move(Cart);
@@ -430,6 +453,32 @@ void NDSCartSlot::RaiseCardIRQ()
 {
     NDS.SetIRQ(0, CardIRQ);
     NDS.SetIRQ(1, CardIRQ);
+}
+
+void NDSCartSlot::CartTimer(u32 param)
+{
+    if (Cart && Cart->Type() == CartType::RetailNavi)
+        static_cast<CartRetailNavi*>(Cart.get())->OnTimer(param);
+}
+
+void NDSCartSlot::ScheduleCartTimer(s32 delayCycles, u32 param) noexcept
+{
+    if (Num != 0) return;
+
+    NDS.CancelEvent(Event_CartTimer);
+    NDS.ScheduleEvent(Event_CartTimer, false, delayCycles, 0, param);
+}
+
+void NDSCartSlot::CancelCartTimer() noexcept
+{
+    NDS.CancelEvent(Event_CartTimer);
+}
+
+s32 NDSCartSlot::CartTimerRemaining() const noexcept
+{
+    u64 now = NDS.GetSysClockCycles(0);
+    u64 then = NDS.SchedList[Event_CartTimer].Timestamp;
+    return then > now ? (s32)(then - now) : 0;
 }
 
 void NDSCartSlot::UpdateCartState()

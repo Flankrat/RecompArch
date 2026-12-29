@@ -91,7 +91,8 @@ int main()
         const std::string data = (s_userDir / "games" / rom.folder / "game" / rom.id).string();
         WriteHostFile(s_userDir / "RecompArch.log", "[I] hub: playing " + data + "\n[I] settings: " + base + "/games/" + rom.folder + "/config.ini\n"
                                                     "[I] window: " + rom.title + " - RecompArch\n[I] build all: " + rom.title + ": built\n");
-        WriteHostFile(s_userDir / "config.ini", "[System]\ndata = " + data + "\n");
+        WriteHostFile(s_userDir / "config.ini", "[System]\ndata = " + data + "\n[Input]\ndsu_enabled = true\ndsu_servers = nas.lan:26760;192.168.7.31:26760\n"
+                                                  "Camera_Device = Somebody's phone\r\ncamera_mirror = true\n");
         WriteHostFile(s_userDir / "games" / rom.folder / "config.ini", "[gb]\npath = " + base + "/games/" + rom.folder + "/x\n");
 
         // ---- its session ended badly: found at the next start
@@ -122,6 +123,9 @@ int main()
             CHECK(report.find("Game:          " + rom.line + "\n") != std::string::npos);
             CHECK(report.find("the player's report about " + rom.shown + "\n") != std::string::npos);
             CHECK(all.find("window: " + rom.shown + " - RecompArch") != std::string::npos && all.find("build all: " + rom.shown + ": built") != std::string::npos);
+            // (the settings are there, but for his camera's name and the addresses in his network)
+            CHECK(all.find("dsu_servers = <set>\nCamera_Device = <set>\ncamera_mirror = true\n") != std::string::npos);
+            CHECK(all.find("192.168.7") == std::string::npos && all.find("nas.lan") == std::string::npos && all.find("phone") == std::string::npos);
             CHECK(all.find("SecretHack/config.ini") != std::string::npos);   // (its folder: only the account's name goes)
             if (whole) CHECK(all.find("[gb]\npath = ") != std::string::npos);   // (its own settings are there as well)
             if (HasText(all, who)) std::printf("the account's name is still there:\n%s\n", all.c_str()), CHECK(!"the account's name is in the report");
@@ -143,7 +147,17 @@ int main()
     info.title = "Super Something", info.id = "xgtst", info.console = "gc", info.folder = "SuperSomething";
     release.gameId = "GTST01", release.name = "USA";
     CrashReport_SetGameName(release);
-    TakeReport(CrashReport_Write("fatal", "x"), report);
+    // (the log of a long session, in which the game printed something in every picture: its start and its end, at line ends)
+    std::string log = "[I] the first line\n";
+    for (int i = 0; i < 400'000; i++) log += "[I] [game report] line " + std::to_string(i) + " of " + (home / "x").string() + "\n";
+    WriteHostFile(s_userDir / "RecompArch.log", log + "[E] the last line\n");
+    const std::string all = TakeReport(CrashReport_Write("fatal", "x"), report);
+    CHECK(log.size() > 20'000'000 && all.size() > 2'000'000 && all.size() < 10'000'000);
+    CHECK(all.find("[I] the first line\n") != std::string::npos && all.find("\n[E] the last line\n") != std::string::npos);
+    CHECK(report.find("[E] the last line\n") != std::string::npos);
+    const size_t cut = all.find("\n[...] ");
+    CHECK(cut != std::string::npos && all[cut - 1] == 'x' && all.find(" MB of this log are left out here\n[I] [game report] line ") != std::string::npos);
+    CHECK(!HasText(all, who));
     CHECK(report.find("Game:          Super Something, GameCube (GTST01 USA, recipe xgtst)\n") != std::string::npos);
 
     std::error_code ec;
