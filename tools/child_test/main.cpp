@@ -238,9 +238,10 @@ static void TestRestart(const fs::path& self, const fs::path& dir)
     std::string error;
     PlatformChild* c = Platform_StartChild(self, { "--restart", dir.string(), words, "--pad-ports", before }, dir, dir / "log.txt", error);
     CHECK(c != nullptr);
+    // (first this: once the first program is seen to be over, Windows ends what it started, the second one too)
+    CHECK(Within(20, [&] { return fs::exists(dir / "args"); }));
     int code = 0;
     CHECK(c && Wait(c, code));
-    CHECK(Within(20, [&] { return fs::exists(dir / "args"); }));
     std::ifstream f(dir / "args", std::ios::binary);
     std::vector<std::string> got;
     for (std::string line; std::getline(f, line);) got.push_back(line);

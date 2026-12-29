@@ -60,7 +60,7 @@ struct Remote
 // Dolphin does from the moment one connects (its player LED lit, so it stays connected), and
 // lets go of them while its game plays (WiimoteReal_HubRelease), when the game's process
 // drives them and the hub shows what the game reports about them, per player.
-bool s_hubMode = false;
+std::atomic<bool> s_hubMode{ false };
 std::atomic<bool> s_hubReleased{ false };
 std::atomic<int> s_reportedBattery[4] = { -1, -1, -1, -1 }, s_reportedExt[4] = {};
 bool HubReleased() { return s_hubMode && s_hubReleased; }
