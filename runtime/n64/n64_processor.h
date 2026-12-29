@@ -22,7 +22,7 @@ class Processor
 public:
     explicit Processor(const N64Game* game) : m_game(game) {}
     ~Processor();
-    void RunFrame();                    // until the next picture, or for a twentieth of a second if none comes
+    bool RunFrame();                    // until the next picture, or for a twentieth of a second if none comes (then false)
     const N64Cpu* Cpu() const { return m_cpu; }   // nullptr: ares's processor still runs
     uint64_t Instructions() const;
     uint64_t Interpreted() const;

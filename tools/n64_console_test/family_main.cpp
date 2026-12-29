@@ -4,12 +4,15 @@
 // that don't fit, files that aren't games, a program that is stopped or ended while it saves, one that hangs, a full disk. The game is
 // ours (family.c). What the kit does for every console (backups, saves that can't be read) is tested with the Game Boy's.
 // Usage: recomparch_n64_family_test [--play <game.z64> [--library <file>] [--pictures N] [--mash] [--missed <file>] [--shot <file.ppm>]
-//                                   [--set <name>=<value>]]
+//                                   [--set <name>=<value>] [--record <file>] [--against <file>]]
 //   --play: runs one game file as fast as it goes and prints check numbers of what came out. --mash: buttons held in turn.
 //   --missed: the list of code that wasn't compiled, for the next build. --shot: the last picture. --set: one of the console's settings
+//   --record: one line for each picture: instructions so far, sums of the processor's registers, of the picture and of the sound so far.
+//   --against: such a record of another run. The first line that differs is printed, and the exit code is 3
 #include <cstdint>
 #include "family.inc"
 #include "n64/n64_card.h"
+#include "n64/n64_console.h"
 #include "platform/save_file.h"
 #include "retro/retro_family.h"
 
@@ -69,6 +72,8 @@ struct Hub
     uint32_t rate = 0, w = 0, h = 0;
     std::vector<uint32_t> last;
     std::string log, notices;
+    bool recorded = false;
+    std::vector<std::string> record;
     uint32_t Dot(uint32_t x, uint32_t y) const { return last[(size_t)y * w + x] & 0xFFFFFF; }
 } s_hub;
 
@@ -107,6 +112,21 @@ int Present(const RaHost*, const RaFrame* f)
         s_hub.last.insert(s_hub.last.end(), row, row + f->width);
     }
     Sum(s_hub.seen, s_hub.last.data(), s_hub.last.size() * 4);
+    if (s_hub.recorded)
+    {
+        // (field by field: what lies between them in a struct is anybody's)
+        const n64core::CpuState s = n64core::Cpu();
+        uint64_t registers = 7, picture = 7;
+        for (uint64_t v : { s.pc, s.hi, s.lo, s.epc, (uint64_t)s.status, (uint64_t)s.cause, (uint64_t)s.fcr31 }) Sum(registers, &v, 8);
+        Sum(registers, s.r, sizeof s.r);
+        Sum(registers, s.f, sizeof s.f);
+        Sum(picture, s_hub.last.data(), s_hub.last.size() * 4);
+        char line[200];
+        std::snprintf(line, sizeof line, "%llu instructions %llu registers %016llX picture %016llX sound %llu %016llX", (unsigned long long)s_hub.pictures,
+                      (unsigned long long)n64core::Instructions(), (unsigned long long)registers, (unsigned long long)picture,
+                      (unsigned long long)s_hub.sound, (unsigned long long)s_hub.heard);
+        s_hub.record.push_back(line);
+    }
     return RA_OK;
 }
 int Audio(const RaHost*, const RaAudioBlock* b)
@@ -748,7 +768,7 @@ void Hangs(const fs::path& root)
 
 int Play(int argc, char** argv)
 {
-    std::string file, library, missed, shot, pictures = "600";
+    std::string file, library, missed, shot, record, against, pictures = "600";
     for (int i = 1; i < argc; i++)
     {
         const std::string a = argv[i];
@@ -763,6 +783,8 @@ int Play(int argc, char** argv)
             s_hub.settings["n64." + both.substr(0, both.find('='))] = both.substr(both.find('=') + 1);
         }
         else if (a == "--shot" && i + 1 < argc) shot = argv[++i];
+        else if (a == "--record" && i + 1 < argc) record = argv[++i];
+        else if (a == "--against" && i + 1 < argc) against = argv[++i];
         else
         {
             std::printf("what is %s? (the usage stands at the top of tools/n64_console_test/family_main.cpp)\n", argv[i]);
@@ -774,7 +796,8 @@ int Play(int argc, char** argv)
     Write(s_hub.game / "game" / kRetroGameFile, Read(file));
     Environment("RECOMP_RETRO_FAST", "1");
     Environment("RECOMP_RETRO_PICTURES", pictures.c_str());
-    bool ok;
+    s_hub.recorded = !record.empty() || !against.empty();
+    bool ok, same = true;
     {
         Session s;
         ok = s.Open(s_hub.game / "game", library);
@@ -793,6 +816,20 @@ int Play(int argc, char** argv)
                         (unsigned long long)s_hub.heard, (unsigned long long)s_hub.loud, save.size(), (unsigned long long)kept,
                         (double)s_hub.pictures / took, (size_t)std::count(list.begin(), list.end(), '\n'), s_hub.log.c_str(), s_hub.notices.c_str());
             if (!missed.empty()) Write(missed, Bytes(list.begin(), list.end()));
+            std::string lines;
+            for (const std::string& line : s_hub.record) lines += line + "\n";
+            if (!record.empty()) Write(record, Bytes(lines.begin(), lines.end()));
+            if (!against.empty())
+            {
+                const std::string other = Text(against);
+                size_t line = 0;   // (where the first line that differs begins)
+                for (size_t i = 0; i < std::min(lines.size(), other.size()) && lines[i] == other[i]; i++)
+                    if (lines[i] == '\n') line = i + 1;
+                same = !lines.empty() && lines == other;
+                if (same) std::printf("picture for picture the same as %s\n", against.c_str());
+                else std::printf("DIFFERENT from %s, first here:\n  %s\n  %s\n", against.c_str(), lines.substr(line, lines.find('\n', line) - line).c_str(),
+                                 other.size() > line ? other.substr(line, other.find('\n', line) - line).c_str() : "(nothing)");
+            }
             if (!shot.empty())
             {
                 const std::string head = "P6 " + std::to_string(s_hub.w) + " " + std::to_string(s_hub.h) + " 255\n";
@@ -804,7 +841,7 @@ int Play(int argc, char** argv)
         }
     }
     fs::remove_all(root);
-    return !ok;
+    return !ok ? 1 : same ? 0 : 3;
 }
 }   // namespace
 

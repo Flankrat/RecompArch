@@ -6,6 +6,8 @@
 
 #include <n64/n64.hpp>
 
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -23,6 +25,9 @@ struct Host final : ares::Platform
     n64core::Pad pads[4];
     bool motor[4] = {}, motor_ran[4] = {};
     std::mutex picture_lock;   /* (ares hands the picture over from a thread of its own) */
+    std::condition_variable picture_came;
+    uint64_t pictures = 0;     /* handed over so far */
+    bool settled_pictures = false;
     n64core::Picture picture;
     std::vector<int16_t> sound;
     std::string text;
@@ -55,6 +60,8 @@ struct Host final : ares::Platform
         picture.pixels.resize((size_t)width * height);
         for (u32 y = 0; y < height; y++)
             std::memcpy(&picture.pixels[(size_t)y * width], (const uint8_t*)data + (size_t)y * pitch, width * 4u);
+        pictures++;
+        picture_came.notify_all();
     }
     void log(ares::Node::Debugger::Tracer::Tracer, nall::string_view said) override
     {
@@ -148,6 +155,7 @@ bool Start(std::span<const uint8_t> rom, const Options& options, std::string& er
     g_host = std::make_unique<Host>();
     Host& host = *g_host;
     ares::platform = &host;
+    host.settled_pictures = options.settled_pictures;
 
     host.game->setAttribute("title", "game");
     host.game->setAttribute("region", options.pal ? "PAL" : "NTSC");
@@ -239,8 +247,15 @@ void RunFrame()
         if (!N::rdram.hidden.data) N::rdram.hidden.data = g_ninth_bits;
         g_host->renderer_ready = true;
     }
-    if (g_processor) g_processor->RunFrame();
+    std::unique_lock lock(g_host->picture_lock);
+    const uint64_t before = g_host->pictures;
+    lock.unlock();
+    bool came = true;
+    if (g_processor) came = g_processor->RunFrame();
     else g_host->root->run();
+    if (!g_host->settled_pictures || !came || !N::vi.active()) return;   /* (the picture chip is off: nothing is handed over) */
+    lock.lock();
+    g_host->picture_came.wait_for(lock, std::chrono::seconds(5), [&] { return g_host->pictures != before; });
 }
 bool Renders() { return g_host && N::vulkan.implementation; }
 uint64_t Instructions() { return g_processor ? g_processor->Instructions() : 0; }

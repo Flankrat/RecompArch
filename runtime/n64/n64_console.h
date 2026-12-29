@@ -35,6 +35,8 @@ struct Options
     unsigned scale = 1;          /* 2, 4: draw that much finer than the console */
     unsigned pads = 1;           /* how many controllers are plugged in (0-4) */
     bool rumble_paks = false;    /* each with a Rumble Pak in it */
+    bool settled_pictures = false; /* for tests: RunFrame waits for its picture, which a thread of ares's hands over. Without, TakePicture
+                                      may still give the one before, as the PC's load has it */
     std::vector<uint8_t> save_data;
 };
 struct Pad

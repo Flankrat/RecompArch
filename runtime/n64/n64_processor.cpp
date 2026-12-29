@@ -103,7 +103,7 @@ void Processor::Lines()
     n64_play_interrupts(m_cpu, lines);
 }
 
-void Processor::RunFrame()
+bool Processor::RunFrame()
 {
     g_at_work = this;
     N::vi.refreshed = false;
@@ -137,7 +137,9 @@ void Processor::RunFrame()
         Catch_up(true);
         wait -= (m_counted - from) * kHalfCycles;
     }
+    const bool came = N::vi.refreshed;
     N::vi.refreshed = false;
+    return came;
 }
 
 // Code was interpreted: where it lies in the cartridge, if it was copied from there as it is

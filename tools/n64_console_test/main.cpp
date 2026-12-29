@@ -6,6 +6,7 @@ extern "C" {
 #include "n64_library.h"
 }
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -41,7 +42,17 @@ struct Seen
     size_t sound = 0;
     int loudest = 0;
     uint64_t ran = 0, interpreted = 0;
+    std::vector<uint64_t> moments;   /* after each picture: how many instructions, and a sum of the processor's registers */
 };
+uint64_t Registers()
+{
+    const n64core::CpuState s = n64core::Cpu();
+    uint64_t sum = 14695981039346656037ull;
+    auto add = [&](uint64_t v) { sum = (sum ^ v) * 1099511628211ull; };
+    for (uint64_t v : { s.pc, s.hi, s.lo, s.epc, (uint64_t)s.status, (uint64_t)s.cause, (uint64_t)s.fcr31 }) add(v);
+    for (int i = 0; i < 32; i++) add(s.r[i]), add(s.f[i]);
+    return sum;
+}
 n64core::Pad Held()
 {
     n64core::Pad pad;
@@ -63,6 +74,8 @@ Seen Run(const n64core::Options& options, const n64core::Pad& pad = Held())
         const auto sound = n64core::TakeSound(rate);
         seen.sound += sound.size() / 2;
         for (int s : sound) seen.loudest = std::max(seen.loudest, std::abs(s));
+        seen.moments.push_back(n64core::Instructions());
+        seen.moments.push_back(Registers());
     }
     uint8_t bytes[sizeof seen.result];
     n64core::ReadMemory(kResults, bytes, sizeof bytes);
@@ -150,9 +163,12 @@ int main()
     {
         const Seen compiled = Everything(options);
         Check(compiled.ran > 10000000 && compiled.interpreted * 100 < compiled.ran, "nearly everything ran compiled");
-        /* (a device can be asked a few instructions early from compiled code, vr4300_run.h: how often a waiting loop goes round may differ) */
-        for (size_t i = 0; i < std::size(own.result); i++)
-            Check(compiled.result[i] == own.result[i] || ((i == 6 || i == 7) && std::abs((int)compiled.result[i] - (int)own.result[i]) <= 1), "compiled sees the same as interpreted");
+        /* instruction for instruction the same: a device sees the same time, an interrupt comes at the same place */
+        for (size_t i = 0; i < std::size(own.result); i++) Check(compiled.result[i] == own.result[i], "compiled sees the same as interpreted");
+        const size_t first = std::mismatch(own.moments.begin(), own.moments.end(), compiled.moments.begin(), compiled.moments.end()).first - own.moments.begin();
+        if (first != own.moments.size()) std::printf("the first picture after which the processor is elsewhere: %zu\n", first / 2);
+        Check(compiled.moments == own.moments, "after every picture the compiled program is at the same instruction, with the same registers");
+        Check(compiled.sound == own.sound, "compiled makes as much sound as interpreted");
         Check(compiled.picture.pixels == own.picture.pixels, "compiled shows the same as interpreted");
         std::printf("sound %zu %zu, ran %llu\n", compiled.sound, own.sound, (unsigned long long)own.ran);
         std::printf("%llu instructions, %llu interpreted\n", (unsigned long long)compiled.ran, (unsigned long long)compiled.interpreted);

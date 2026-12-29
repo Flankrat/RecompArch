@@ -11,6 +11,7 @@ extern "C" {
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <cstring>
 
 namespace
@@ -74,6 +75,8 @@ public:
         static constexpr n64core::SaveType kKinds[] = { None, Eeprom4k, Eeprom16k, Sram, Sram3, Flash, Sram4 };
         m_options.save = kind > 0 ? kKinds[kind] : None;
         m_options.rumble_paks = game.Setting("rumble_pak") != "0";
+        const char* const pictures = std::getenv("RECOMP_RETRO_PICTURES");   // (tests: so many pictures, the same each time)
+        m_options.settled_pictures = pictures && *pictures;
         m_options.pads = 0;
         for (uint32_t p = 0; p < kPads; p++)
         {
