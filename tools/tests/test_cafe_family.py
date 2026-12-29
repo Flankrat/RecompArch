@@ -55,8 +55,9 @@ OLD, NEW = b'the save from before', b'half of'
 PIECES = 10
 
 
-def game_file(slow=False, restless=False):
-    """slow: when it is asked to save, it takes three seconds. restless: it draws one picture after the other, without a pause."""
+def game_file(slow=False, restless=False, tidy=False):
+    """slow: when it is asked to save, it takes three seconds. restless: it draws one picture after the other, without a pause.
+    tidy: told to end, it takes 2.2 seconds to give back what it has."""
     a = game.Assembler()
     if slow:
         a.data('client a', b'\0' * 0x1700, 64)
@@ -155,6 +156,9 @@ def game_file(slow=False, restless=False):
     a.label('leave')
     a.address(3, 'left')
     a.call('OSReport')
+    if tidy:
+        a.code(m.li(3, 0), m.lis(4, 0x827))
+        a.call('OSSleepTicks')
     a.call('ProcUIShutdown', 'proc_ui')
     a.code(m.li(3, 5))
     a.call('exit')
@@ -952,6 +956,26 @@ class FamilyTest(unittest.TestCase):
                 self.assertTrue(any('half saved' in line for line in lines), lines)
                 self.check_saves(saves, save=OLD, short=NEW)
 
+    def test_saves_do_not_wait_for_a_busy_graphics_card(self):
+        # Giving back the graphics takes 20 seconds here, and the program is ended when Stop answers. What there is to do for the
+        # saves is done by then: the half one is gone, the old one back, and the player knows
+        def took(lines):
+            return float(next(line for line in lines if line.startswith('it took')).split()[2])
+        slow = {'RECOMP_TEST_SLOW_GRAPHICS': '20000'}
+        image, saves = self.saving_game('stubborn card', ends=False, removes=('save', 'short'))
+        # (stopped as soon as the half one is there: after a fixed time a busy PC would not have got to it yet)
+        status, lines = self.play('--after=half saved:0', '--ends-at-stop', image=image, **slow)
+        self.assertEqual(status, 0, lines)
+        self.assertTrue(any('half saved' in line for line in lines), lines)
+        self.assertIn('stop: 0', lines)
+        self.assertTrue([line for line in lines if line.startswith('[notice]') and 'The save from before that was kept' in line], lines)
+        self.assertEqual(sorted(os.listdir(os.path.dirname(saves))), ['mlc', 'save', 'sdcard'])
+        self.check_saves(saves, save=OLD, short=NEW)
+        self.assertLess(took(lines), 15, lines)
+        # a game that leaves by itself doesn't keep the player waiting for the card either
+        lines = self.quickest(3, lambda: self.play('--seconds=1', '--ends-at-stop', **slow)[1])
+        self.assertIn('stop: 0', lines)
+
     def test_a_first_save_cut_off_is_not_said_to_be_kept(self):
         image, saves = self.saving_game('beginner', ends=False, before=False)
         self.cut_off(image, saves, 'there was no save of that name before')
@@ -1293,6 +1317,15 @@ class FamilyTest(unittest.TestCase):
         self.assertEqual(status, 0, lines)
         self.assertIn('[info] the game ended itself (5)', lines)
         self.check_saves(os.path.join(self.here, 'saves', 'wiiu', 'save'), save=OLD * PIECES)
+
+    def test_a_game_that_takes_long_to_give_everything_back_ends_by_itself(self):
+        # it saves nothing in that time, but it gave up the screen: it is leaving
+        with open(os.path.join(self.here, 'tidy.rpx'), 'wb') as out:
+            out.write(game_file(tidy=True))
+        build_cafe_game.main([os.path.join(self.here, 'tidy.rpx'), '--out', os.path.join(self.here, 'tidy')])
+        status, lines = self.play('--seconds=1', image=os.path.join(self.here, 'tidy', 'cafe_image.bin'))
+        self.assertEqual(status, 0, lines)
+        self.assertIn('[info] the game ended itself (5)', lines)
 
     def test_a_full_disk_is_told_and_the_old_save_stays(self):
         image, saves = self.saving_game('full disk', ends=True)
@@ -1686,6 +1719,33 @@ class FamilyTest(unittest.TestCase):
         self.assertEqual(by_name['KPADReset'], '0')
         self.assertEqual(by_name['WPADGetStatus'], '1')              # (the library is ready, though there is no controller)
         self.assertGreaterEqual(int(by_name['Connect__Q2_2nn2acFv'], 16), 1 << 31)      # (a failure: there is no network)
+
+    def test_going_online_in_the_background_begins_and_then_fails(self):
+        # A game whose call is refused may stop asking, and wait for good at its end (Bayonetta 2)
+        state, error, out = 'GetStatus__Q2_2nn2acFPQ3_2nn2ac6Status', 'GetLastErrorCode__Q2_2nn2acFPUi', ('hex', 'out')
+        said, told, lines = self.answers('goes online', [
+            ('nn_ac', 'Initialize__Q2_2nn2acFv'), ('nn_ac', error, 'out'), out, ('nn_ac', 'ConnectAsync__Q2_2nn2acFv'), ('nn_ac', state, 'out'), out,
+            ('nn_ac', 'GetConnectStatus__Q2_2nn2acFPQ3_2nn2ac6Status', 'out'), out, ('nn_ac', error, 'out'), out,
+            ('nn_ac', 'Close__Q2_2nn2acFv'), ('nn_ac', 'GetCloseStatus__Q2_2nn2acFPQ3_2nn2ac6Status', 'out'), out, ('nn_ac', error, 'out'), out], out=b'\x55' * 4)
+        self.assertEqual(told, [], lines)
+        self.assertEqual([line for line in said if line.startswith('out')], ['out 0', 'out ffffffff', 'out ffffffff', f'out {1030001:x}', 'out 0', 'out 0'], lines)
+        self.assertEqual({line.split()[-1] for line in said if not line.startswith('out')}, {'0'}, lines)      # (every call itself went well)
+
+    def test_the_result_of_going_online_is_no_success(self):
+        # by the C names as by the C++ ones: the call begins, and what it hands out afterwards is a failure (below zero), never 0
+        result = 'GetConnectResult__Q2_2nn2acFPQ2_2nn6Result'
+        for begin, close in (('ConnectAsync__Q2_2nn2acFv', 'Close__Q2_2nn2acFv'), ('ACConnectAsync', 'ACClose')):
+            with self.subTest(begin=begin):
+                said, told, lines = self.answers('result ' + begin, [
+                    ('nn_ac', 'ACInitialize'), ('nn_ac', begin), ('nn_ac', 'GetStatus__Q2_2nn2acFPQ3_2nn2ac6Status', 'out'), ('hex', 'out'),
+                    ('nn_ac', result, 'out'), ('hex', 'out'), ('nn_ac', close),
+                    ('nn_ac', 'GetStatus__Q2_2nn2acFPQ3_2nn2ac6Status', 'out'), ('hex', 'out')], out=b'\x55' * 4)
+                self.assertEqual(told, [], lines)
+                failure = f'{5 << 29 | 13 << 20 | 1:x}'
+                self.assertEqual([line for line in said if line.startswith('out')], ['out ffffffff', 'out ' + failure, 'out 0'], lines)
+                answered = [line.split() for line in said if not line.startswith('out')]
+                self.assertEqual([answer for name, answer in answered if name != result], ['0'] * 5, lines)
+                self.assertEqual([answer for name, answer in answered if name == result], [failure], lines)
 
     def test_the_player_and_the_players_saves(self):
         shutil.rmtree(os.path.join(self.here, 'saves'), ignore_errors=True)

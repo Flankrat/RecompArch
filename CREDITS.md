@@ -36,6 +36,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `tools/sigdb.py` | `Core/PowerPC/SignatureDB/SignatureDB.cpp` (`HashSignatureDB::ComputeCodeChecksum`, `Apply`), `DSYSignatureDB.cpp` (`Load`) (commit 44f6a70) | ported (the signature checksum and the `.dsy` reader, which name the SDK functions); keeps Dolphin's header and lists its changes |
   | `runtime/hw/dsp_zelda.cpp` | `Core/HW/DSPHLE/UCodes/Zelda.cpp` (mail protocol, ZeldaAudioRenderer) | ported, adapted |
   | `runtime/audio/dsp_lle/Core/DSP/` (the DSP at the instruction level, for games Dolphin runs with DSP LLE) | `Core/DSP/` (the DSP core, interpreter, tables, analyzer, accelerator, stacks, memory map) (commit 44f6a70); `dsp_lle/dsp_roms.inc` holds Dolphin's free DSP ROMs (`Data/Sys/GC/dsp_rom.bin`, `dsp_coef.bin`) | ported: the emulation is Dolphin's; only what it takes to build without the rest of Dolphin is changed, and `runtime/audio/dsp_lle/README.md` lists every change. The files keep Dolphin's (and Duddie & Tratax's) copyright lines |
+  | `runtime/audio/dsp_lle/dsp_lle.cpp` | `Core/HW/DSPLLE/DSPLLE.cpp`, `DSPHost.cpp`, `Core/HW/DSP.cpp` (`DSPManager::ReadARAM`, `WriteARAM`) (commit 44f6a70) | ported, adapted (the CPU's side of the DSP, and what the DSP asks of its host); the file header lists what is RecompArch's |
   | `runtime/hw/gci_folder.cpp` | `Core/HW/GCMemcard/GCMemcard.cpp`, `GCMemcardDirectory.cpp` | card format and GCI folder, adapted |
   | `runtime/save_export.cpp` | `Core/HW/GCMemcard/GCMemcard.cpp` (`ImportFile`, `Format`), `Core/HW/EXI/EXI_DeviceMemoryCard.cpp`, `Core/Config/MainSettings.cpp` (card paths), `Common/NandPaths.cpp` (`GetTitleDataPath`) | follows: writes Dolphin's own files (GCI folder, its default 2043-block `MemoryCardA.<region>.raw`, NAND title folders) the way Dolphin lays them out |
   | `runtime/hw/dsp.cpp` | `Core/HW/DSP.cpp` (control register, `UpdateInterrupts`, `GenerateDSPInterrupt`, ARAM and audio DMA registers, `Do_ARAM_DMA` timing), `Core/HW/DSPHLE/MailHandler.cpp`, `DSPHLE.cpp` (control register and mailbox halves, `SetUCode`), `DSPHLE/UCodes/ROM.cpp`, `INIT.cpp`, `AX.cpp` (`HandleMail`, `InitializeShared`, `SignalWorkEnd`), `Common/Hash.cpp` (`HashEctor`) (commit 44f6a70) | ported into RecompArch's register entry points and scheduler; the file header lists what was adapted and what stays as RecompArch had it |
@@ -71,6 +72,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `runtime/ios/version_info.h`, `version_info.cpp` | `Core/IOS/VersionInfo.h`, `VersionInfo.cpp` | ported (the IOS versions and their features; IOS reloads and the USB modules use them) |
   | `runtime/ios/stm.cpp` | `Core/IOS/STM/STM.h`, `STM.cpp` | ported (`/dev/stm/immediate`, `/dev/stm/eventhook`); power off and reset end or restart the program |
   | `runtime/ios/di.cpp` | `Core/IOS/DI/DI.h`, `DI.cpp`; the drive's answers in `Core/HW/DVD/DVDInterface.cpp`, `.h` (`ExecuteCommand`: inquiry, disc ID, BCA, request error, the commands a retail drive refuses) | ported (`/dev/di`'s commands, their checks and answers; the BCA answer New Super Mario Bros. Wii checks: 0x33 zero bytes, then 1); how reads are done and replies timed is RecompArch's own, `runtime/ios/di_backend.cpp` |
+  | `runtime/ios/dev_sdio.cpp` | `Core/IOS/SDIO/SDIOSlot0.cpp`, `.h` (commit 44f6a70); the card's ID and the reply to a reset from Dolphin 5.0's `Core/IPC_HLE/WII_IPC_HLE_Device_sdio_slot0.cpp` | ported, adapted (`/dev/sdio/slot0`: the SD commands and their replies); the file header lists what is RecompArch's |
   | `runtime/ios/wc24_seed.inc` | `Data/Sys/Wii/shared2/wc24` | Dolphin's WiiConnect24 seed files (settings, download and friend lists, mailboxes), stored as their non-zero runs; restored bit for bit |
   | `runtime/ios/dev_kd.cpp` | `Core/IOS/Network/KD/NetKDRequest.cpp`, `NetKDTime.cpp`, `NWC24Config.h` | follows: `/dev/net/kd/request` and `/dev/net/kd/time` answers and result codes, without the network side |
   | `runtime/input/wiimote_report.h` | `Core/HW/WiimoteEmu` (with WiiBrew's Wiimote pages) | follows: report layouts |
@@ -94,7 +96,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `runtime/gx/renderer.cpp` (stereoscopic 3D), `data/shaders/postprocess/Anaglyph`, `Passive` | `VideoCommon/VideoConfig.cpp`, `Data/Sys/Shaders/Anaglyph`, `Passive` | follows: the stereo modes, depth and convergence; Dolphin's shaders as they are |
   | `kApprox` in `runtime/gx/renderer.cpp` (blending when the backend has no logic ops) | `VideoCommon/RenderState.cpp` (`BlendingState::ApproximateLogicOpWithBlending`) (commit 44f6a70) | ported: the owner's table of a blend equation for each of the 16 logic ops, entry for entry as Dolphin's (GPL-2.0-or-later) |
   | `runtime/hw/exi.cpp` (microphone, slots) | `Core/HW/EXI/EXI_DeviceMic.cpp` | follows: the GameCube Microphone's commands and status |
-  | `runtime/hw/si.cpp` (GBA), `runtime/hw/gba_core.cpp` | `Core/HW/SI/SI_DeviceGBA.cpp`, `SI_DeviceGBAEmu.cpp`, `Core/HW/GBACore.cpp` | follows: the GBA link over TCP and the integrated GBA (mGBA) |
+  | `runtime/hw/si.cpp` (GBA), `runtime/hw/gba_core.cpp` | `Core/HW/SI/SI_DeviceGBA.cpp`, `SI_DeviceGBAEmu.cpp`, `SI_Device.cpp` (`SIDevice_GetGBATransferTime`), `Core/HW/GBACore.cpp` (commit 44f6a70) | ported, adapted (the GBA link over TCP and the integrated GBA, with mGBA); the file headers list what was changed |
   | `runtime/ios/usb/` | `Core/IOS/USB/` (HID v4/v5, VEN, OH0, emulated Skylanders portal, Infinity base, Wii Speak, Logitech mic, `LibusbDevice`), `Core/LibusbUtils.cpp`, `Core/USBUtils.cpp`, `AudioCommon/Microphone.cpp`, `DolphinQt` portal / base windows; without Dolphin's code that makes figure files and reads or edits what is in them | ported (kept close to Dolphin's through `usb_compat.h`, on the framework shared by the IOS ports: `runtime/ios/dolphin_compat.h`, `device.h`) |
   | `runtime/install/title_db.cpp`, `data/titles/` | `Core/TitleDatabase.cpp`, `Data/Sys/wiitdb-*.txt` (GameTDB's) | follows: the lists, the player's `Load/wiitdb.txt`, and which language's list is read |
   | `runtime/ui/covers.cpp`, `runtime/ui/game_list.cpp` (box art) | `UICommon/GameFile.cpp`, `Core/ConfigManager.cpp` (`GetGameTDBImageRegionCode`) | follows: the cover's ID, region and custom covers |
@@ -289,7 +291,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `runtime/saturn/mednafen/ss/`, `mednafen/hw_cpu/m68k/` | the console's hardware (both SH-2, SCU, SMPC, VDP1, VDP2, SCSP, CD block, cartridges, controllers) and the 68000, from `src/ss` and `src/hw_cpu/m68k` | as they are; eleven files changed, each with a note at its top (no BIOS file, no disc images, no arcade games, no debugger, saves as bytes, our SCU DSP, compiled SH-2 code) |
   | `runtime/saturn/mednafen/*.h`, `hash/`, `resampler/`, `string/`, `video/`, `cdrom/` | Mednafen's general headers those files need, from `src` (`resampler.h` is Speex's, BSD 3-clause; `gettext.h` is the Free Software Foundation's, LGPL-2.0-or-later) | as they are |
   | `runtime/saturn/machine.inc` | the start, saving and stopping code of `ss.cpp` | rewritten without files and settings |
-  | `runtime/saturn/disc.cpp` | `cdrom/CDInterface.h`, `CDUtility.h` (from `src`), the game number in `ss.cpp` (`CalcGameID`) | follows: a disc in the form its CD block reads, and how its lists of games are asked; written new |
+  | `runtime/saturn/disc.cpp` | `cdrom/CDInterface.cpp` (three small definitions), `cdrom/CDAccess_Image.cpp` (`MakeSubPQ`: the packing of the Q channel's bits, the count down to a track's start), `ss.cpp` (`CalcGameID`: how the game number is trimmed); the interface in `cdrom/CDInterface.h`, `CDUtility.h` (from `src`) | those parts adapted, the file header says where they are; the rest written new: a disc in the form its CD block reads, and how its lists of games are asked |
   | `tools/saturn_sh2.py`, `runtime/saturn/sh2_code.h`, `sh2_run.inc` | `sh7095.h`, `sh7095.inc`, `sh7095_ops.inc` and the run loop of `ss.cpp` | adapted: the SH-2's clock rules, `MAC.L`/`MAC.W` and the pipeline's state, for compiled code that runs beside Mednafen's interpreter |
 
 - **[Yabause](https://github.com/Yabause/yabause)** by Theo Berkau, Guillaume Duhamel and others, as kept in
@@ -317,6 +319,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `runtime/ps2/vif.h`, `vif.cpp` | `pcsx2/Vif_Codes.cpp`, `Vif_Unpack.cpp`, `Vif_Transfer.cpp`, `Vif.cpp`, `Vif1_Dma.cpp` (commit af289635) | follows (what the data units' orders and registers do), written new |
   | `runtime/ps2/gif.h`, `gif.cpp` | `pcsx2/Gif_Unit.h`, `Gif.h` (commit af289635) | follows (who may send to the graphics chip when), written new |
   | `runtime/ps2/hardware.h`, `hardware.cpp` | `pcsx2/Dmac.cpp`, `Hw.cpp`, `SPR.cpp`, `Vif1_Dma.cpp`, `Gif.cpp`, `GS.cpp`, `Counters.cpp`, `HwWrite.cpp` (commit af289635) | follows (how transfers read their lists, which bits of the registers mean what; the timers: which bits of their registers mean what, when they count and raise interrupts, how narrow stores to them merge), written new |
+  | `runtime/ps2/ipu.h`, `ipu.cpp` | `pcsx2/IPU/IPU.cpp`, `IPU_MultiISA.cpp`, `IPUdma.cpp`, `IPUdither.cpp`, `yuv2rgb.cpp` (commit af289635; the second one GPL-2.0-or-later) | follows (what the film decoder's orders and registers do, when an order ends, its whole-number steps from brightness and colours to red, green and blue), written new |
   | `runtime/ps2/sound.h`, `sound.cpp` | `pcsx2/SPU2/spu2sys.cpp`, `Mixer.cpp` (commit af289635) | follows (the levels of the sound-data input's and the core's volumes), written new |
   | `runtime/ps2/ee_wide.h` | the same rules as `ee_float.h` (pull request 12001) | our own way to keep the exact numbers in doubles |
   | `runtime/ps2/vu_built.h`, `tools/ps2/vu_translate.py` | `pcsx2/VUops.cpp`, `VUflags.cpp`, `VU1microInterp.cpp`, `x86/microVU.h`, `x86/microVU_Compile.inl` (commit af289635) | follows (how long results take, what waits for what; the idea of building a block once per state of the pipeline), rewritten |
@@ -336,11 +339,39 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   `iop_modules.cpp` and `iop_library.cpp` run the programs a disc brings for that processor: which functions
   they find in which library, by which number, their structures in memory and their error numbers follow
   Play!'s `Source/iop/IopBios.cpp` and the modules beside it, written new. `runtime/ps2/system.cpp`: the idea
-  that the table of system calls has to lie in memory. Its copyright line is in the files of the I/O
-  processor and its notice in `data/licenses/play.txt`.
+  that the table of system calls has to lie in memory. `runtime/ps2/ipu.h` and `ipu.cpp`: the film decoder's
+  orders follow his `Source/ee/IPU.cpp`, written new. Its copyright line is in the files of the I/O
+  processor and of the film decoder, and its notice in `data/licenses/play.txt`.
 - **mymc** by Ross Ridge (public domain): the memory card's
   layout in `runtime/ps2/memory_card.h` and `memory_card.cpp` follows his description and his program;
   the code is written new. The card file is the 8 MB `.ps2` form PCSX2 uses, so players can bring their cards.
+
+## Nintendo 64 (in development: in the program, not shown yet)
+
+The console's hardware is ares's; the processor, the recompiler and the family are RecompArch's own. The processor part (`tools/mips/vr4300.py`,
+`vr4300_model.py`, `n64_finder.py`, `n64_code.py`, `n64_emit.py`, `runtime/n64/vr4300_ops.h`, `vr4300_run.h`) was written from
+public documents, on RecompArch's own MIPS code (`tools/mips/isa.py`, `flow.py`). It holds no code of another project.
+
+| What | From | How |
+|---|---|---|
+| the hardware: signal processor, drawing chip's commands, picture, sound, memory, cartridge, pads; the processor, only for a homebrew cartridge's loader | [ares](https://github.com/ares-emulator/ares) 99a40a4 by the ares team, Near and others (ISC): the files listed in `cmake/ares-n64-files.txt` | unchanged, downloaded by the build |
+| drawing on the graphics card | parallel-RDP and parts of Granite by Hans-Kristian Arntzen (Themaister) (MIT), volk by Arseny Kapoulkine (MIT), Vulkan-Headers (Apache-2.0), as they lie in ares | the same |
+| what those files need | [sljit](https://github.com/zherczeg/sljit) (BSD-2-Clause), [sse2neon](https://github.com/DLTcollab/sse2neon) (MIT), [xxHash](https://github.com/Cyan4973/xxHash) (BSD-2-Clause) | the same |
+| `runtime/n64/ares_stub/`, `n64_console.cpp`, `n64_processor.cpp` | written for RecompArch, with the names ares's files call | |
+
+Not used, downloaded or shipped: the console's start-up programs and the lock-out chips' programs in ares's archive, and `ares/n64/cic`
+(`cmake/ares-n64.cmake` says why). What the start-up program leaves behind, and the header of a cartridge, are described on
+[n64brew.dev](https://n64brew.dev/wiki/Main_Page).
+
+- **[libdragon](https://github.com/DragonMinded/libdragon)** (Unlicense): how its cartridges hold their program (`tools/n64/homebrew.py`, our
+  own code); its examples are what the console is tried with. None of its code is here.
+- **[ares](https://github.com/ares-emulator/ares)** by the ares team, Near and contributors (ISC): also the reference
+  for the processor. The results of 1206 single instructions run by its interpreter (commit 99a40a48) decide what the processor's
+  manual leaves open: division by zero, 32-bit instructions on registers that aren't sign-extended, odd floating-point
+  registers.
+- **NEC's VR4300, VR4305, VR4310 User's Manual** (U10504EJ7V0UM00): what each instruction, register and exception does. The
+  comments name its sections.
+- **[LLVM](https://llvm.org)** (Apache-2.0 with LLVM exceptions): its reading of 4925 instruction words, to check the table.
 
 ## Online services
 
@@ -456,8 +487,8 @@ The Linux release carries the Xbox 360 core's part of that: ReXGlue's SDK as the
 made it (its `.so` files and static libraries, headers and codegen tool, from the same source and
 patches, with the same libraries bundled and the same licence terms) and `cores/x360`, with
 `licenses/rexglue/` (and its `SOURCE.txt`, the corresponding source of the LGPL parts) and
-`licenses/RecompArch-cores-x360-LICENSE.txt`; xboxrecomp and capstone are not in it (the
-original Xbox core is not on Linux yet), and neither are their licence files.
+`licenses/RecompArch-cores-x360-LICENSE.txt`; and, as on Windows, `cores/xbox` with xboxrecomp's
+patched source and capstone (its Linux library), with their licence files.
 An Android app built with the Xbox 360 build kit (`tools/package_android.sh -x`; not in releases
 yet) builds an Xbox 360 game's library on the phone and carries, besides ReXGlue's Android
 libraries and codegen tool (as above, `licenses/rexglue/` with `SOURCE.txt`):
@@ -492,25 +523,32 @@ licences: `0001-raster-depth-plane`, `0002-self-suspend-early-resume`, `0003-ras
 `0006-present-hook`, `0008-kernel-log-path`, `0009-posix-get-thread-id` (the thread ID on
 Linux, batch 11), `0010-mingw-xaudio2-default-library` (the MinGW-w64 build's link),
 `0011-guest-priorities-above-the-host-s-ordinary-threads` (a title's workers get the processor on
-a busy PC), `0020-frame-capture-and-times`, `0021-raw-render-back-end` (what RecompArch's own
+a busy PC), `0012-posix-hosted-build` (on Linux the host program supplies pictures, sound and
+pads), `0014-posix-x86-64-trapped-registers` (Linux: more instructions that touch the hardware),
+`0015-hidden-thread-local-registers` (Linux: the game's registers found faster),
+`0020-frame-capture-and-times`, `0021-raw-render-back-end` (what RecompArch's own
 graphics-card renderer, `cores/xbox/gpu/`, is given), `0022-show-a-frame-when-it-is-finished`,
 `0023-answer-kickoffs-at-every-command`, `0025-blend-skinned-vertices` (fixed-function meshes
 that bend, D3D's vertex blending; for both renderers, not behind the console-fixes switch),
 `0026-read-the-other-channel-orders`, `0027-dot-product-texture-coordinates`,
 `0028-two-dimensional-copies`, `0029-surfaces-of-five-bits-a-colour`,
 `0030-leave-out-what-no-game-uses`, `0031-textures-outside-memory`,
+`0032-keep-the-gpu-s-done-until-its-place-is-known` (a game never waits for a lost signal),
 `0040-waking-waiting-and-timing-out-in-the-console-s-order` (threads and USB),
 `0041-scan-the-whole-lap-at-a-ring-wrap` (no commands lost where the title's pushbuffer ring wraps;
 for both renderers, not behind the console-fixes switch),
+`0042-guest-cpu-by-priority` (Linux: the order of a title's threads kept by the runtime),
+`0043-drawing-threads-count-apart` (software drawing: threads no longer wait for each other),
 `0050-ask-our-own-kernel-functions-first`, `0051-directory-object-argument-sizes`,
 `0052-tell-what-guest-memory-is-there`, `0053-tell-whether-the-physical-window-is-there`,
 `0054-hold-the-physical-window-with-the-ram` and `0060-fill-eight-pixels-at-a-time` (the software
 renderer's triangles in vectors; its new files `nv2a_fill.h` and `nv2a_fill_rows.h` are RecompArch's own, MIT too) change
 xboxrecomp's own files (MIT), and so do the single comment lines in `cores/xbox/toolkit-edits.json`;
-`0004-mute-opens-no-audio-device`, `0005-meter-the-final-mix` and `0007-apu-mix-sink` change
-`src/apu/apu_core.c`, which comes from xemu, so those patches are under LGPL-2.1-or-later like
-the file they change; `0024-load-the-encode-processors-program` changes `src/apu/apu_dsp.c` and is
-under LGPL-2.1-or-later for the same reason.
+`0004-mute-opens-no-audio-device`, `0005-meter-the-final-mix`, `0007-apu-mix-sink` and the parts of
+0012 and 0042 in `src/apu/` change `src/apu/apu_core.c` and the other sound files, which come from
+xemu, so those are under LGPL-2.1-or-later like the files they change;
+`0024-load-the-encode-processors-program` changes `src/apu/apu_dsp.c` and is under
+LGPL-2.1-or-later for the same reason.
 Our own Xbox 360 test program (`tools/x360_test/`) is written from ReXGlue's and Xenia's description of
 the console's file format and system calls (headers under `include/rex/kernel/types/`, `include/rex/xenos/`,
 `src/kernel/`, BSD-3-Clause); no code of theirs, and nothing of the console's maker, is in it.

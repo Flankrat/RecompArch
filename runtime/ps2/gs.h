@@ -23,6 +23,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace gs
@@ -56,6 +57,7 @@ struct Path // one of the three ways into the chip; a packet may come in parts
     uint32_t loops, field; // still to come: rows, and which register of a row is next
     bool inside;
 };
+class Crew; // several threads that draw (gs_crew.h)
 struct Machine // `Reset` comes first: it makes the memory
 {
     std::vector<uint8_t> memory;
@@ -90,7 +92,12 @@ struct Machine // `Reset` comes first: it makes the memory
     bool (*stop)(const void* user) = nullptr;
     const void* stop_user = nullptr;
     bool one_by_one = false; // for tests: every shape is drawn pixel by pixel, none by rows (`Reset` keeps it)
+    std::shared_ptr<Crew> crew; // see `Share`; the last one here: it ends before the memory does (`Reset` keeps it)
 };
+// Draws over `helpers` threads more from now on (0: none). The memory comes out the same to the bit, but only after `Finish` is everything in it that was asked for,
+// and `pixels` counts it. Whatever reads the memory itself calls it first; everything here does.
+void Share(Machine& m, int helpers);
+void Finish(Machine& m);
 void Reset(Machine& m);
 void ResetRegisters(Machine& m); // the memory stays as it is
 void Answer(Machine& m, uint32_t bits); // the main processor has seen these bits of `told`

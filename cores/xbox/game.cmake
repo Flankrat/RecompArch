@@ -3,6 +3,7 @@
 #   <app_name>/recomparch_xbox.dll         its console family library: RecompArch's hub child loads
 #                                          it and plays the game in its own process (host/family.c,
 #                                          runtime/family/family.h; batch 6 of the Xbox cores plan)
+#   (Linux: <app_name>_family/recomparch_xbox.so, and no program)
 #   <app_name>.exe                         its own program: the core's standalone entry, a
 #                                          developer's tool since batch 8 retired the pad bridge
 #                                          (runtime/external.h RECOMP_DEV_OWN_PROGRAM)
@@ -23,18 +24,6 @@
 # (out/ is ignored). A game without it is skipped with a message.
 function(recomparch_xbox_game dir)
     get_filename_component(game "${dir}" NAME)
-    # Linux (batch 11 of the Xbox cores plan): xboxrecomp's runtime builds there (the self-test,
-    # CMakeLists.txt), the games' console family libraries not yet. What they need (also in
-    # docs/adding-a-game.md, "Original Xbox on Linux"): boot.c and family.c
-    # (Win32 today) on xboxrecomp's POSIX layer (its SIGSEGV MMIO entry xbox_PosixMmioFault, no
-    # dbghelp, a cooperative pause), a present hook and a pad hook on the POSIX side of
-    # xboxrecomp (fb_present_sdl.c, win32_compat.c's XInputGetState), xboxrecomp's SDL2 kept
-    # apart from the hub's SDL3 in one process, and the library built position-independent as
-    # <app_name>_family/recomparch_xbox.so.
-    if(NOT WIN32)
-        message(STATUS "Xbox game ${game}: skipped on this system (the original Xbox core's games are Windows-only for now)")
-        return()
-    endif()
     file(READ "${dir}/recipe.json" j)
     string(JSON app_name GET "${j}" app_name)
     string(JSON app_title GET "${j}" app_title)
@@ -47,7 +36,11 @@ function(recomparch_xbox_game dir)
         message(STATUS "Xbox game ${game}: no recompiled code (run: python cores/xbox/generate.py ${game}), skipped")
         return()
     endif()
-    message(STATUS "Xbox game ${game}: program ${app_name}, console family library ${app_name}/recomparch_xbox.dll")
+    if(WIN32)
+        message(STATUS "Xbox game ${game}: program ${app_name}, console family library ${app_name}/recomparch_xbox.dll")
+    else()
+        message(STATUS "Xbox game ${game}: console family library ${app_name}_family/recomparch_xbox.so")
+    endif()
 
     file(GLOB gen_sources CONFIGURE_DEPENDS "${gen}/*.c")
     file(GLOB hook_sources CONFIGURE_DEPENDS "${dir}/hooks/*.c")
@@ -67,8 +60,9 @@ function(recomparch_xbox_game dir)
         target_compile_options(${app_name}_code PRIVATE /bigobj)
     endif()
 
-    # ---- the program (not in a player's build: the hub plays the library below; batch 10)
-    if(NOT RECOMP_CORE_PLAYER_BUILD)
+    # ---- the program (not in a player's build: the hub plays the library below; batch 10; not on
+    # Linux, where the runtime is built without a window, sound or pads of its own)
+    if(WIN32 AND NOT RECOMP_CORE_PLAYER_BUILD)
         # (xboxrecomp's own window and controllers: XInput, as xboxrecomp reads them)
         add_executable(${app_name} WIN32
             "${host}/main.c"
@@ -88,8 +82,13 @@ function(recomparch_xbox_game dir)
     endif()
 
     # ---- the console family library (RecompArch's hub child loads it: runtime/external.h)
+    if(WIN32)
+        set(family_source "${host}/family.c")
+    else()
+        set(family_source "${host}/family_posix.c")
+    endif()
     add_library(${app_name}_family SHARED
-        "${host}/family.c"
+        "${family_source}"
         $<TARGET_OBJECTS:${app_name}_code>)
     target_compile_definitions(${app_name}_family PRIVATE RX_TITLE="${app_title}" RX_RELEASE="${release}")
     # the graphics-card renderer (gpu/nv2a_vk.c, toolkit patch 0021; the player's setting [xbox]
@@ -102,6 +101,21 @@ function(recomparch_xbox_game dir)
     endif()
     # (family.h: RecompArch's family interface, MIT like this core)
     target_include_directories(${app_name}_family PRIVATE "${XBOXRECOMP_DIR}/include" "${RECOMPARCH_ROOT}/runtime/family" "${host}")
+    if(NOT WIN32)
+        # Linux: <app_name>_family/recomparch_xbox.so (External_FamilyPath), nothing but the C
+        # library behind it. --wrap: what this library prints goes to RecompArch's log
+        # (family_posix.c); it reaches only the calls made in here.
+        target_link_libraries(${app_name}_family PRIVATE recomparch_xbox_kernel xboxrecomp ${CMAKE_DL_LIBS})
+        target_link_options(${app_name}_family PRIVATE -Wl,--no-undefined -Wl,--exclude-libs,ALL -Wl,-z,nodelete)
+        foreach(f printf vprintf fprintf vfprintf fwrite fputs fputc putchar puts fflush setvbuf)
+            target_link_options(${app_name}_family PRIVATE -Wl,--wrap=${f})
+        endforeach()
+        set_target_properties(${app_name}_family PROPERTIES
+            PREFIX ""
+            OUTPUT_NAME recomparch_xbox
+            LIBRARY_OUTPUT_DIRECTORY "${RECOMP_XBOX_OUT_DIR}/${app_name}_family$<0:>")
+        return()
+    endif()
     target_link_libraries(${app_name}_family PRIVATE recomparch_xbox_kernel xboxrecomp d3d11 dxgi dxguid d3dcompiler ${RECOMP_XINPUT_LIB} winmm dbghelp)
     # (PREFIX "": recomparch_xbox.dll, not the MinGW name librecomparch_xbox.dll, when it is built
     # with the MinGW toolchain, cmake/llvm-mingw-toolchain.cmake, as a player's kit does)

@@ -633,11 +633,16 @@ if(WIN32 OR LINUX)
     include(cmake/mod_deps.cmake)   # the mod libraries: recomp_archive, recomp_json, recomp_xdelta
 
     # recomparch_wiimote_test: checks the real Wii Remote report decoding against made-up
-    # reports, without a remote (tools/wiimote_test)
-    add_executable(recomparch_wiimote_test tools/wiimote_test/main.cpp runtime/input/wiimote_report.cpp)
+    # reports, and which player each remote is, without a remote (tools/wiimote_test)
+    add_executable(recomparch_wiimote_test tools/wiimote_test/main.cpp tools/wiimote_test/ports.cpp runtime/input/wiimote_report.cpp)
     target_include_directories(recomparch_wiimote_test PRIVATE runtime)
     if(MSVC_FRONTEND)
-        target_compile_options(recomparch_wiimote_test PRIVATE /EHsc /utf-8)
+        target_compile_options(recomparch_wiimote_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_wiimote_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(recomparch_wiimote_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(recomparch_wiimote_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_libraries(recomparch_wiimote_test PRIVATE pthread)
     endif()
     set_target_properties(recomparch_wiimote_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -659,7 +664,7 @@ if(WIN32 OR LINUX)
                                        tools/ps2_test/gs_test.cpp tools/ps2_test/hw_test.cpp tools/ps2_test/card_test.cpp
                                        tools/ps2_test/module_test.cpp runtime/ps2/iop_modules.cpp runtime/ps2/iop_library.cpp runtime/ps2/spu2.cpp runtime/ps2/found_code.cpp
                                        tools/ps2_test/iop_test.cpp runtime/ps2/iop.cpp runtime/ps2/iop_disc.cpp runtime/ps2/sound.cpp runtime/ps2/memory_card.cpp runtime/ps2/gs.cpp runtime/ps2/gif.cpp
-                                       runtime/ps2/vif.cpp runtime/ps2/hardware.cpp runtime/ps2/ee_interp.cpp runtime/ps2/ee_vu.cpp runtime/ps2/vu.cpp
+                                       tools/ps2_test/ipu_test.cpp runtime/ps2/ipu.cpp runtime/ps2/vif.cpp runtime/ps2/hardware.cpp runtime/ps2/ee_interp.cpp runtime/ps2/ee_vu.cpp runtime/ps2/vu.cpp
                                        runtime/ps2/ps2_elf.cpp)
     target_include_directories(recomparch_ps2_test PRIVATE runtime tools/ps2_test)
     if(MSVC_FRONTEND)
@@ -2102,7 +2107,8 @@ endif()
 
 # recomparch_platform_test: the platform layer's small pieces (tools/platform_test): sdl_gamepad.h's
 # SDL pad -> PadState mapping through stand-ins for the three SDL calls (only SDL's headers are
-# used), the SHA-1 / MD5 wrappers against known digests and their file edge cases, and on Linux
+# used), which player slot each PC controller has (the system's input.cpp on made-up controllers),
+# the SHA-1 / MD5 wrappers against known digests and their file edge cases, and on Linux
 # compat.h's stand-ins for MSVC functions and keys.h. Defined here, after SDL3, for its headers.
 # (Linux's md5.cpp uses rcheevos' MD5, so it links recomp_rcheevos.)
 if(WIN32 OR LINUX)
@@ -2111,14 +2117,14 @@ if(WIN32 OR LINUX)
     else()
         set(RECOMP_PLATFORM_TEST_DIR runtime/platform/linux)
     endif()
-    add_executable(recomparch_platform_test tools/platform_test/main.cpp
+    add_executable(recomparch_platform_test tools/platform_test/main.cpp tools/platform_test/ports_test.cpp
                                             ${RECOMP_PLATFORM_TEST_DIR}/sha1.cpp ${RECOMP_PLATFORM_TEST_DIR}/md5.cpp)
     target_include_directories(recomparch_platform_test PRIVATE runtime tools/platform_test)
     target_link_libraries(recomparch_platform_test PRIVATE SDL3::Headers recomp_rcheevos)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_platform_test PRIVATE /EHsc /utf-8 /std:c++latest)
         target_compile_definitions(recomparch_platform_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
-        target_link_libraries(recomparch_platform_test PRIVATE bcrypt)
+        target_link_libraries(recomparch_platform_test PRIVATE bcrypt imgui)   # (win32/input.cpp drives the menus too)
     else()
         target_compile_options(recomparch_platform_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
         target_include_directories(recomparch_platform_test PRIVATE ${rcheevos_SOURCE_DIR}/src)   # (linux/md5.cpp: rhash/md5.h)
@@ -2526,7 +2532,7 @@ list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/retro_vb/")
 # (consoles in preparation: only the tests use these files today. A folder that isn't there yet does no harm.
 # A console that gets a library of its own stays in this list: its own .cmake file names its files, and
 # without the line here they would be built into the program as well)
-foreach(console arm dreamcast n3ds ps2 ps3 psp vita)
+foreach(console arm dreamcast n3ds n64 ps2 ps3 psp vita)
     list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/${console}/")
 endforeach()
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/(install|platform)/")
