@@ -544,7 +544,7 @@ void IOS::HLE::IOS_HotReset()
     // process is gone, this thread goes on writing for whoever waits for that (IOS_FinishNandSaves). (Linux: the new program takes
     // this process over, with the hub's pipes)
     if (HubLink_AskRestart())
-        for (;; Platform_SleepMs(5))
+        for (;; std::this_thread::sleep_for(std::chrono::milliseconds(5)))
             if (s_nand) s_nand->Settle();
 #endif
     Platform_Restart(false, false);
