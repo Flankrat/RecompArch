@@ -214,8 +214,8 @@ cut short.
 2. The launcher installs the game into its folder, `games/<game>/game/<game ID>/` (a minute
    or two, a few GB). The image isn't needed afterwards.
 3. GameCube and Wii games: press **Build the game's code**. The launcher makes the game's
-   code from the installed disc and compiles it into `games/<game>/game_code/` (a few minutes,
-   once, with a progress bar; nothing is downloaded or installed), then opens again. After
+   code from the installed disc and compiles it into `games/<game>/game_code/` (most games take a few
+   minutes, the largest can take an hour; once, with a progress bar; nothing is downloaded or installed), then opens again. After
    an update of the program it may say the code was built by an older version and offer
    **Build it again**; the game still plays meanwhile.
    Xbox and Xbox 360 games (Windows): the same **Build the game's code** makes the game's
@@ -301,7 +301,7 @@ The same hub as an Android app (64-bit ARM, Android 13+, Vulkan; tested on a Sna
 phone so far): install `RecompArch-<version>-android-arm64.apk` (Android asks to allow
 installing an app from outside the Play Store), install a game from your disc image, then
 **Build game code**: the phone makes the game's code itself, with the Python and compiler
-inside the app (a few minutes). It plays with a gamepad or the on-screen controls, and has
+inside the app (longer than on a PC). It plays with a gamepad or the on-screen controls, and has
 the game list, per-game settings, mods, controller mapping, RetroAchievements and crash
 reports. A newer APK installs over the old one; the app checks the Releases page for one.
 
@@ -529,7 +529,7 @@ are, but like any website the service sees the internet address a report comes f
   (`game_code/<game>.dll`). Put the mod's folder in `mods/` and press **Rebuild with code
   mods** in the launcher's Mods tab, or run `tools/build_game_code.py --game <recipe> --out
   <library> --mod <folder>` yourself (repeat `--mod` for several, in load order). The button
-  builds the library again with the code mods that are on (a few minutes, with a progress
+  builds the library again with the code mods that are on (usually a few minutes, with a progress
   bar; nothing to install: it uses the build tools shipped with the program), then the
   launcher opens again with the new code. Each set of code mods gets a library of its own
   (`game_code/<game>-<12 hex digits>.dll`, named after the mods that are on, their order and

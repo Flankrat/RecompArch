@@ -5,7 +5,7 @@
 | **Works on** | Windows, Linux, Android (experimental) |
 | **Your game as** | A disc image: ISO, RVZ, WIA, CISO or GCZ |
 | **Key or system file** | None |
-| **Building** | A few minutes, once |
+| **Building** | Most games a few minutes, the largest up to an hour, once |
 | **New games** | You can try any disc. One that nobody has tried is marked Experimental |
 
 **Controls.** Your controller stands in for a GameCube controller, and a real one works through an

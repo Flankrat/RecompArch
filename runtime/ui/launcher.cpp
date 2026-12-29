@@ -84,6 +84,10 @@ void ImGui_ImplDX11_SetSwapChainDescs(const DXGI_SWAP_CHAIN_DESC* desc_templates
 #include <thread>
 #include <utility>
 
+// What the hub says about the time a GameCube or Wii game's build takes: Melee takes under a minute on a fast PC,
+// Call of Duty 2: Big Red One 40 minutes and more.
+#define HOW_LONG "most games take a few minutes, the largest can take an hour"
+
 namespace fs = std::filesystem;
 
 bool InstallUI_RunEx(const fs::path& dest, const std::string& discCandidate, const std::string& damage, fs::path& installedTo,
@@ -875,21 +879,22 @@ void DrawBuild(State& st)
         ImGui::ProgressBar(frac, ImVec2(width, 0), b.total ? nullptr : "");
         ImGui::SameLine();
         if (ImGui::Button("Cancel")) GameBuild_Cancel();
-        ImGui::TextDisabled("This takes a few minutes. The game can be played as soon as it is done.");
+        ImGui::TextDisabled("Most games take a few minutes, the largest can take an hour. The game can be played as soon as it is done.");
     }
     else if (st.moduleDump && !st.outdated)
     {
         // it plays as it is; part of its code ran in the slower interpreter
         ImGui::TextColored(amber, "Some of this game's code isn't built yet, so parts of it may run slower.");
         ImGui::TextWrapped("The game loads that code while it runs. What's needed was kept from your last session: "
-                           "building again adds it (a few minutes; nothing is downloaded).");
+                           "building again adds it (usually a few minutes; nothing is downloaded).");
     }
     else if (st.outdated)
     {
         // it plays as it is; the newer build has this version's fixes to the game's code
         ImGui::TextColored(amber, "The game's code was built by an older version of this program.");
         ImGui::TextWrapped("The game still plays, but building its code again gives you this version's fixes "
-                           "(a few minutes, from your installed disc; nothing is downloaded).");
+                           "(" HOW_LONG "). It uses your "
+                           "installed disc; nothing is downloaded.");
     }
     else if (const RomConsole* rom = rel ? RomConsole_Of(rel->gameInfo) : nullptr)
     {
@@ -908,8 +913,8 @@ void DrawBuild(State& st)
         // a disc without a recipe here that we have tested (functional): the build makes one first
         ImGui::TextColored(ImVec4(0.45f, 0.80f, 0.40f, 1), "Functional: this game works in our tests.");
         if (const TestedGame* t = TestedGames_Find(rel->gameId); t && *t->note) ImGui::TextWrapped("%s", t->note);
-        ImGui::TextWrapped("Building works out the game's code from your installed disc, on this PC (several "
-                           "minutes; nothing is downloaded). If anything goes wrong while you play, the crash "
+        ImGui::TextWrapped("Building works out the game's code from your installed disc, on this PC (" HOW_LONG "; "
+                           "nothing is downloaded). If anything goes wrong while you play, the crash "
                            "report it makes helps us fix it.");
         ImGui::TextDisabled("(%s)", st.unplayableReason.c_str());
     }
@@ -921,7 +926,7 @@ void DrawBuild(State& st)
         ImGui::TextColored(amber, "Another version of %s: revision %d of the disc.", base->gameInfo->title, revision);
         ImGui::TextWrapped("RecompArch was made for another revision of this game, so this one is built like a game "
                            "that isn't supported yet: its code is worked out from your disc on this PC, and what we "
-                           "know about the supported version is used wherever the code is the same (several minutes; "
+                           "know about the supported version is used wherever the code is the same (" HOW_LONG "; "
                            "nothing is downloaded). It may not build or may not run right; if so, the report it makes "
                            "helps us add this version properly.");
         ImGui::TextDisabled("(%s)", st.unplayableReason.c_str());
@@ -934,8 +939,8 @@ void DrawBuild(State& st)
         ImGui::TextColored(amber, problem ? "This game isn't supported yet, and it had a problem in our tests."
                                           : "This game isn't supported yet, but it started in our tests.");
         ImGui::TextWrapped("%s", TestedGames_Text(*tested).c_str());
-        ImGui::TextWrapped("Building works out the game's code from your installed disc, on this PC (several "
-                           "minutes; nothing is downloaded). If anything goes wrong, the crash report it makes "
+        ImGui::TextWrapped("Building works out the game's code from your installed disc, on this PC (" HOW_LONG "; "
+                           "nothing is downloaded). If anything goes wrong, the crash report it makes "
                            "helps us fix it.");
         ImGui::TextDisabled("(%s)", st.unplayableReason.c_str());
     }
@@ -944,7 +949,7 @@ void DrawBuild(State& st)
         // a disc without a recipe here (install/local_games.h): the build makes one first
         ImGui::TextColored(amber, "This game isn't supported yet: you can try it (experimental).");
         ImGui::TextWrapped("Building works out the game's code from your installed disc, on this PC, with nobody "
-                           "having checked it (several minutes; nothing is downloaded). It may not build, may not "
+                           "having checked it (" HOW_LONG "; nothing is downloaded). It may not build, may not "
                            "start, or may crash or look wrong while playing. If it does, the crash report it makes "
                            "helps us add the game properly.");
         ImGui::TextDisabled("(%s)", st.unplayableReason.c_str());
@@ -974,7 +979,7 @@ void DrawBuild(State& st)
     {
         ImGui::TextColored(amber, "The game's code needs to be built on this PC first.");
         ImGui::TextWrapped("Build step on this machine turns your own disc data into PC code. "
-                           "This happens once and takes a few minutes, and nothing is downloaded. "
+                           "This happens once: " HOW_LONG ". Nothing is downloaded. "
                            "It is redone only when the program is updated or another game release replaces the installed one.");
         ImGui::TextDisabled("(%s)", st.unplayableReason.c_str());
     }
@@ -1904,7 +1909,7 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         {
-            if (can) ImGui::SetTooltip("Builds the game's code again from the installed disc. Takes a few minutes; nothing is downloaded.");
+            if (can) ImGui::SetTooltip("Builds the game's code again from the installed disc; nothing is downloaded.\nMost games take a few minutes, the largest can take an hour.");
             else if (!available) ImGui::SetTooltip("It can't be built here: %s", why.c_str());
             else ImGui::SetTooltip("Build all games is running.");
         }
@@ -3761,7 +3766,7 @@ void DrawBuildAll(State& st)
                     ImGui::TextColored(green, "Updated to %s: games built by the older version are built again for it.",
                                        Updater_JustInstalled().c_str());
                 ImGui::TextWrapped("These games' code needs building on this PC. They are built one after another from "
-                                   "your installed discs (a few minutes each, longer for big games; nothing is "
+                                   "your installed discs (most take a few minutes each, the largest can take an hour; nothing is "
                                    "downloaded). One that fails doesn't stop the others.");
                 // one console's games or all: only what is shown here is built
                 const std::set<std::string> consoles(st.buildAllConsoles.begin(), st.buildAllConsoles.end());
