@@ -94,7 +94,7 @@ class MoreTest(unittest.TestCase):
         others = {self.run_program("spus", "--seed", str(seed))[::2] for seed in range(1, 9)}
         self.assertEqual({t for t, _ in others}, {want})
         self.assertGreater(len(others), 6)
-        for argument, why in (("e", "ran into empty memory"), ("w", "isn't an instruction")):
+        for argument, why in (("e", "ran into empty memory"), ("w", "isn't an instruction"), ("d", "stopped itself (code FFFF")):
             self.assertIn(why, self.run_program("spus", arguments=(argument,), end="fault")[1])
         # transfers that begin well and run over the end: stopped before anything is moved, not by the PC's own check of its memory
         self.assertRegex(self.run_program("spus", arguments=("m",), end="fault")[1], r"An SPU thread of the program used memory that isn't there: address \w{8}, 16384 bytes")

@@ -16,6 +16,7 @@
 #include <array>
 #include <atomic>
 #include <cfenv>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -248,11 +249,33 @@ static std::string difference(const Snapshot& want, const Spu& s) {
   return t;
 }
 
-// Runs one word and compares the whole state: nothing else may have changed.
+// Every instruction's function, as a translator calls it.
+struct Function {
+  Operation run;
+  PcUse pc;
+};
+static const std::map<std::string, Function>& functions() {
+  static const std::map<std::string, Function> all = {
+#define SPU_INSTRUCTION(function, name, opcode, bits, format, pc, page) {name, {function, PcUse::pc}},
+#include "ps3/spu/spu_instructions.def"
+#undef SPU_INSTRUCTION
+  };
+  return all;
+}
+
+// Runs one word and compares the whole state: nothing else may have changed. Both ways to run it, the interpreter's and the direct call
+// of a translator, must end in the same state.
 static bool expectRun(const std::string& name, u32 word, const Snapshot& want, Answer answer = {}, const std::string& note = "") {
   Spu& s = g_machine->spu;
+  Spu direct = s;
+  TestDoor itsDoor = g_machine->door;
+  direct.door = &itsDoor;
   const Answer got = execute(s, word);
   ++g_runs[name];
+  const Function& f = functions().at(name);
+  const Answer called = f.run(direct, word);
+  if (f.pc != PcUse::SETS && called.outcome == Outcome::Done) direct.pc = (direct.pc + 4) % 262144;
+  check(called == got && same(take(s), direct), name + " called directly differs from the interpreter:" + difference(take(s), direct));
   const bool ok = got == answer && same(want, s);
   char w[16];
   std::snprintf(w, sizeof w, "%08x", word);
@@ -885,6 +908,7 @@ static void testSingle(int rounds) {
       {"fms", 3, [](u32 a, u32 b, u32 c) { return plus(timesSingle(a, b), turned(oneSingle(c))); }},
       {"fi", 2, [](u32 a, u32 b, u32) {
          const int e = static_cast<int>(b / 8388608 % 256) - 127;
+         if (e == -127) return smallOf(false, 0, 0);  // no exponent: the number is zero
          const Small base = smallOf(false, b / 1024 % 8192 + 8192, e - 13);
          Small r = plus(base, smallOf(true, u64{b % 1024} * (a % 524288), e - 13 - 19));
          r.negative = b >= 0x80000000u;
@@ -893,7 +917,6 @@ static void testSingle(int rounds) {
   };
   Machine& m = *g_machine;
   for (const Op& op : ops) {
-    const bool interpolate = std::string(op.name) == "fi";
     for (int i = 0; i < rounds; ++i) {
       const u32 ra = 20 + below(3), rb = 20 + below(3), rc = 20 + below(3), rt = 20 + below(4);
       for (u32 r = 20; r < 24; ++r)
@@ -908,8 +931,6 @@ static void testSingle(int rounds) {
           }
           m.spu.reg[op.sources == 3 ? rc : rb].word[k] = near + below(5) - 2;
         }
-      if (interpolate)
-        for (u32& w : m.spu.reg[rb].word) if (w / 8388608 % 256 == 0) w += (1 + below(255)) * 8388608;
       m.spu.floatStatus = below(2) ? Quad{} : Quad{{rnd32() & 0xf07, rnd32() & 0x3f07, rnd32() & 0x3f07, rnd32() & 0xf07}};
       m.spu.pc = below(65536) * 4;
       const Quad a = m.spu.reg[ra], b = m.spu.reg[rb], c = m.spu.reg[rc];
@@ -924,11 +945,17 @@ static void testSingle(int rounds) {
       expectRun(op.name, op.sources == 3 ? rrr(op.name, rt, ra, rb, rc) : rr(op.name, rt, ra, rb), want, {}, "a=" + hex(a) + " b=" + hex(b) + " c=" + hex(c));
     }
   }
-  // An exponent of 0 in fi's RB, in each slot, is not implemented and changes nothing.
+  // An exponent of 0 in fi's RB: that slot is +0, and the other slots keep their results and flags. (RA = 1.0, so Y = 0)
+  const Quad ones = Q(0x3f800000, 0x3f800000, 0x3f800000, 0x3f800000);
   for (int k = 0; k < 4; ++k) {
-    m.spu.reg[21] = Q(0x3f800000, 0x3f800000, 0x3f800000, 0x3f800000);
-    m.spu.reg[21].word[k] = below(0x800000);
-    expectRun("fi", rr("fi", 22, 20, 21), take(m.spu), {Outcome::NotImplemented});
+    Quad b = Q(0x3f800000, 0x40000000, 0x7f800000, 0xbf800000), result = b, flags = Q(0, 0, 1, 0);
+    b.word[k] = 0x80000005;  // a fraction without an exponent: "different" (p.196), but nothing too small came out
+    result.word[k] = 0;
+    flags.word[k] = 1;
+    hand("fi", h2("fi"), ones, b, {}, {}, result, {}, flags);
+    b.word[k] = 0x80000000;  // a true zero: no flag
+    flags.word[k] = 0;
+    hand("fi", h2("fi"), ones, b, {}, {}, result, {}, flags);
   }
 
   // Conversions, every scale; and the scales that are undefined.
@@ -1002,6 +1029,57 @@ static void testSingle(int rounds) {
   }
 }
 
+// ---------------------------------------------------------------- the estimates
+// Their numbers aren't in the document, so what is checked is what it does say (pp.196, 215 to 219): the flags, the sign, the results of
+// zeros, and how good they are after fi.
+static void testEstimates(int rounds) {
+  Machine& m = *g_machine;
+  for (const char* name : {"frest", "frsqest"}) {
+    const std::string n = name;
+    const bool root = n == "frsqest";
+    for (int i = 0; i < rounds + 16; ++i) {
+      const u32 rt = 20 + below(2);
+      m.scramble();
+      for (u32& w : m.spu.reg[20].word) w = awkwardSingle();
+      if (i < 16)  // for certain: a zero exponent in every combination of slots
+        for (int k = 0; k < 4; ++k) m.spu.reg[20].word[k] = i >> k & 1 ? (k % 2 ? 0x80000000u : 0) + below(2) * below(8388608) : 0x40490fdb;
+      m.spu.floatStatus = below(2) ? Quad{} : Quad{{rnd32() & 0xf07, rnd32() & 0x3f07, rnd32() & 0x3f07, rnd32() & 0xf07}};
+      m.spu.pc = 0x100;
+      const Quad a = m.spu.reg[20];
+      Snapshot want = take(m.spu);
+      Bytes status = bytesOf(want.status);
+      for (int k = 0; k < 4; ++k)
+        if (a.word[k] / 8388608 % 256 == 0 && !bitOf(status, 116 + k)) setBit(status, 116 + k, true);  // DBZ, and no other flag
+      want.status = quadOf(status);
+      want.pc = 0x104;
+      Spu trial = m.spu;
+      execute(trial, rr(n, rt, 20, 99));
+      want.reg[rt] = trial.reg[rt];  // (looked at below)
+      expectRun(n, rr(n, rt, 20, 99), want, {}, "a=" + hex(a));
+      const Quad estimate = m.spu.reg[rt];
+      m.spu.reg[30] = a;
+      m.spu.reg[31] = estimate;
+      execute(m.spu, rr("fi", 32, 30, 31));
+      for (int k = 0; k < 4; ++k) {
+        const u32 x = a.word[k], e = x / 8388608 % 256, y = m.spu.reg[32].word[k];
+        if (e == 0) {
+          check(estimate.word[k] % 0x80000000u == 0x7fffffff && (!root || estimate.word[k] == 0x7fffffff), n + " of zero is the largest number");
+          continue;
+        }
+        check(root ? y < 0x80000000u : y == 0 || y / 0x80000000u == x / 0x80000000u, n + ": the sign");
+        if (!root && e > 252) continue;  // the result may be too small
+        const auto value = [](u32 v) { return std::ldexp(1 + (v % 8388608) / 8388608.0, static_cast<int>(v / 8388608 % 256) - 127); };
+        const double one = value(x) * value(y) * (root ? value(y) : 1);
+        // One step of Newton's method makes an error d of 1/x into d * d (of the root's into 3/2 * d * d), and that has to be below 1 ulp.
+        check(std::fabs(one - 1) < (root ? 2 : 1) / 3500.0, n + " is good enough for one step: " + hex(a));
+      }
+    }
+  }
+  const Quad none{};
+  hand("frest", h2("frest"), none, none, {}, {}, Q(0x7fffffff, 0x7fffffff, 0x7fffffff, 0x7fffffff), {}, Q(0, 0, 0, 0xf00));
+  hand("frsqest", h2("frsqest"), none, none, {}, {}, Q(0x7fffffff, 0x7fffffff, 0x7fffffff, 0x7fffffff), {}, Q(0, 0, 0, 0xf00));
+}
+
 // ---------------------------------------------------------------- double precision
 struct Kind {
   bool negative, nan, infinite, denormal, zero;
@@ -1032,7 +1110,7 @@ struct Rounded {
   u64 bits;
   u32 flags;
 };
-enum { fOvf = 0x2000, fUnf = 0x1000, fInx = 0x800, fInv = 0x400 };
+enum { fOvf = 0x2000, fUnf = 0x1000, fInx = 0x800, fInv = 0x400, fNan = 0x200, fDenorm = 0x100 };  // bits 50 to 55 (p.200)
 // IEEE rounding by definition: the two neighbours of the exact size, and which of them the mode wants.
 static Rounded roundLarge(const Large& x, int mode, bool toSingle) {
   const int fraction = toSingle ? 23 : 52, bias = toSingle ? 127 : 1023;
@@ -1101,17 +1179,89 @@ static void setDw(Quad& q, int i, u64 v) {
   q.word[2 * i + 1] = static_cast<u32>(v % 4294967296u);
 }
 
+// What the instruction calculates with in place of an operand, and the flags for it (pp.197 to 199): a denormal is a zero of its sign.
+static u64 operandOf(u64 v, u32& flags) {
+  const Kind k = kindOf(v);
+  if (k.nan) flags |= k.size % (u64{1} << 52) < u64{1} << 51 ? fNan | fInv : fNan;
+  if (!k.denormal) return v;
+  flags |= fDenorm;
+  return k.negative ? u64{1} << 63 : 0;
+}
+
+// Cases worked out by hand from pp.197 to 199, one for each kind of operand. The other half always holds something ordinary, or
+// waste, to see that the halves don't touch each other.
+static void testDoubleByHand() {
+  const u64 one = 0x3ff0000000000000, two = 0x4000000000000000, minus = 1ull << 63, inf = 0x7ff0000000000000, nan = 0x7ff8000000000000;
+  const u64 quiet = 0x7ff8000000001234, signaling = 0x7ff0000000001234, tiny = 1, tinier = 0x000fffffffffffff;
+  struct Row {
+    const char* name;
+    u64 a, b, t, result;
+    u32 flags;
+  };
+  const Row rows[] = {
+      {"dfa", tiny, one, 0, one, fDenorm},
+      {"dfa", tiny, tiny, 0, 0, fDenorm},
+      {"dfa", minus | tiny, 0, 0, 0, fDenorm},
+      {"dfa", minus | tiny, minus, 0, minus, fDenorm},
+      {"dfa", quiet, one, 0, nan, fNan},
+      {"dfa", one, minus | quiet, 0, nan, fNan},
+      {"dfa", signaling, one, 0, nan, fNan | fInv},
+      {"dfa", quiet, tiny, 0, nan, fNan | fDenorm},
+      {"dfa", inf, minus | inf, 0, nan, fInv},
+      {"dfs", 0x0010000000000000, tinier, 0, 0x0010000000000000, fDenorm},
+      {"dfs", one, signaling, 0, nan, fNan | fInv},
+      {"dfm", tinier, two, 0, 0, fDenorm},
+      {"dfm", minus | tinier, two, 0, minus, fDenorm},
+      {"dfm", inf, tiny, 0, nan, fInv | fDenorm},
+      {"dfm", quiet, two, 0, nan, fNan},
+      {"dfma", tiny, one, minus | tiny, 0, fDenorm},
+      {"dfma", one, one, tiny, one, fDenorm},
+      {"dfma", inf, 0, quiet, nan, fNan | fInv},
+      {"dfma", signaling, one, quiet, nan, fNan | fInv},
+      {"dfms", one, quiet, one, nan, fNan},
+      {"dfms", two, one, tiny, two, fDenorm},
+      {"dfnms", one, minus | quiet, one, nan, fNan},  // no sign: a NaN isn't turned (p.211)
+      {"dfnms", one, one, tiny, minus | one, fDenorm},
+      {"dfnma", tiny, one, 0, minus, fDenorm},
+      {"dfnma", one, one, signaling, nan, fNan | fInv},
+      {"frds", tiny, 0, 0, 0, fDenorm},
+      {"frds", minus | tinier, 0, 0, minus, fDenorm},
+      {"frds", quiet, 0, 0, 0x7fc0000000000000, fNan},
+      {"frds", minus | signaling, 0, 0, 0x7fc0000000000000, fNan | fInv},
+      {"fesd", 0x00000001ffffffff, 0, 0, 0, fDenorm},
+      {"fesd", 0x807fffff00000000, 0, 0, minus, fDenorm},
+      {"fesd", 0x7fc0123400000001, 0, 0, nan, fNan},
+      {"fesd", 0xff80123400000001, 0, 0, nan, fNan | fInv},
+  };
+  const auto pair = [](u64 left, u64 right) {
+    Quad q{};
+    setDw(q, 0, left);
+    setDw(q, 1, right);
+    return q;
+  };
+  for (const Row& r : rows)
+    for (const Row& other : rows) {
+      if (std::string(r.name) != other.name) continue;
+      hand(r.name, h2(r.name), pair(r.a, other.a), pair(r.b, other.b), {}, pair(r.t, other.t), pair(r.result, other.result), {}, Q(0, r.flags, other.flags, 0));
+    }
+  // The compiler's division multiplies like this: the right half is waste, and the left one must come out.
+  hand("dfm", h2("dfm"), Q(0x43f77b79, 0x2c185c8e, 0x43f00000, 0), Q(0x3d500000, 0, ~0u, ~0u), {}, {}, Q(0x41577b79, 0x2c185c8e, 0x7ff80000, 0), {}, Q(0, 0, fNan, 0));
+  // A flag stays until it is taken back.
+  hand("dfa", h2("dfa"), pair(one, one), pair(one, tiny), {}, {}, pair(two, one), Q(0, fNan, fInv, 0), Q(0, fNan, fInv | fDenorm, 0));
+}
+
 static void testDouble(int rounds) {
+  testDoubleByHand();
   Machine& m = *g_machine;
   for (const char* name : {"dfa", "dfs", "dfm", "dfma", "dfms", "dfnms", "dfnma", "frds", "fesd"}) {
     const std::string n = name;
     const bool addition = n == "dfa" || n == "dfs", product = n[2] == 'm' || n[2] == 'n', withT = product && n != "dfm";
-    int open = 0, plain = 0;
+    int unusual = 0, plain = 0;
     for (int i = 0; i < rounds; ++i) {
       const u32 ra = 20 + below(3), rb = 20 + below(3), rt = 20 + below(3);
       for (u32 r = 20; r < 23; ++r)
         for (int k = 0; k < 2; ++k) setDw(m.spu.reg[r], k, awkwardDouble());
-      if (i % 8 != 0)  // mostly without the operands that end in NotImplemented
+      if (i % 8 != 0)  // mostly without not-a-numbers and denormals
         for (u32 r = 20; r < 23; ++r)
           for (int k = 0; k < 2; ++k)
             for (Kind d = kindOf(dw(m.spu.reg[r], k)); d.nan || d.denormal; d = kindOf(dw(m.spu.reg[r], k))) setDw(m.spu.reg[r], k, awkwardDouble());
@@ -1147,7 +1297,7 @@ static void testDouble(int rounds) {
           if (i % 8 != 0 && (e == 255 || e == 0)) v &= below(2) ? 0xff800000 : 0xbfffffff, v = v / 8388608 % 256 == 0 ? v & 0x80000000 : v;
           m.spu.reg[ra].word[k] = v;
         }
-      if (i % 16 == 0) {  // for certain: each operand, in each half, as one of the four kinds that are left open
+      if (i % 16 == 0) {  // for certain: each operand, in each half, as one of the kinds that need a flag
         static const u64 kinds[] = {0x7ff8000000000001, 0xfff0000000000001, 0x0000000000000001, 0x800fffffffffffff};
         static const u32 singles[] = {0x7fc00001, 0xff800001, 0x00000001, 0x807fffff};
         const int turn = i / 16, operand = !product && !addition ? 0 : withT ? turn / 8 % 3 : turn / 8 % 2;
@@ -1160,36 +1310,35 @@ static void testDouble(int rounds) {
       m.spu.pc = below(65536) * 4;
       Snapshot want = take(m.spu);
       const Quad a = m.spu.reg[ra], b = m.spu.reg[rb], t = m.spu.reg[rt];
-      bool isOpen = false;
-      const auto openOperand = [&](u64 v) { return kindOf(v).nan || kindOf(v).denormal; };
+      bool met = false;
       Quad result{};
       for (int k = 0; k < 2; ++k) {
         Rounded r{0, 0};
-        const u64 x = dw(a, k), y = dw(b, k), z = dw(t, k);
+        u32 operands = 0;
+        const bool one = n == "fesd" || n == "frds";
+        const u64 x = n == "fesd" ? 0 : operandOf(dw(a, k), operands), y = one ? 0 : operandOf(dw(b, k), operands), z = withT ? operandOf(dw(t, k), operands) : 0;
         if (n == "fesd") {
           const u32 v = a.word[2 * k], e = v / 8388608 % 256, f = v % 8388608;
-          if ((e == 255 || e == 0) && f != 0) isOpen = true;
+          if (e == 0 && f != 0) operands = fDenorm;
+          if (e == 255 && f != 0) operands = f < 4194304 ? fNan | fInv : fNan;
           if (e == 255) r.bits = u64{2047} << 52;
           else if (e != 0) r.bits = roundLarge(largeOf(false, f + 8388608, static_cast<int>(e) - 150), 1, false).bits;
           r.bits += u64{v / 0x80000000u} << 63;
         } else if (n == "frds") {
-          isOpen = isOpen || openOperand(x);
           const Kind d = kindOf(x);
           if (d.infinite) r.bits = 0x7f800000 + (d.negative ? 0x80000000u : 0);
           else if (d.zero) r.bits = d.negative ? 0x80000000u : 0;
           else if (!d.nan) r = roundLarge(oneDouble(x), modes[k], true);
           r.bits *= 4294967296u;
         } else if (addition) {
-          isOpen = isOpen || openOperand(x) || openOperand(y);
           const u64 y2 = n == "dfs" ? y ^ (1ull << 63) : y;
-          if (!isOpen) r = sumOfDoubles(kindOf(x), oneDouble(x), kindOf(y2), oneDouble(y2), modes[k]);
+          if (!(operands & fNan)) r = sumOfDoubles(kindOf(x), oneDouble(x), kindOf(y2), oneDouble(y2), modes[k]);
         } else {
-          isOpen = isOpen || openOperand(x) || openOperand(y) || (withT && openOperand(z));
           const Kind p = kindOf(x), q = kindOf(y);
-          if (!isOpen) {
-            if ((p.infinite && q.zero) || (p.zero && q.infinite)) {
-              r = {0x7ff8000000000000, fInv};
-            } else {
+          if ((p.infinite && q.zero) || (p.zero && q.infinite)) {
+            r = {0x7ff8000000000000, fInv};  // (also when RT is not a number)
+          } else if (!(operands & fNan)) {
+            {
               Kind w{p.negative != q.negative, false, p.infinite || q.infinite, false, p.zero || q.zero, 0, 0};
               const Large pq = w.infinite ? Large{} : timesDouble(x, y);
               if (!withT) {
@@ -1204,22 +1353,18 @@ static void testDouble(int rounds) {
             }
           }
         }
+        if (operands & fNan) r.bits = n == "frds" ? 0x7fc0000000000000 : 0x7ff8000000000000;
         setDw(result, k, r.bits);
-        if (!isOpen) want.status.word[1 + k] |= r.flags;
+        want.status.word[1 + k] |= r.flags | operands;
+        met = met || operands != 0;
       }
       const std::string note = "a=" + hex(a) + " b=" + hex(b) + " t=" + hex(t) + " modes " + std::to_string(modes[0]) + std::to_string(modes[1]);
-      if (isOpen) {
-        ++open;
-        want = take(m.spu);
-        expectRun(n, rr(n, rt, ra, rb), want, {Outcome::NotImplemented}, note);
-      } else {
-        ++plain;
-        want.reg[rt] = result;
-        want.pc = (want.pc + 4) % kStore;
-        expectRun(n, rr(n, rt, ra, rb), want, {}, note);
-      }
+      ++(met ? unusual : plain);
+      want.reg[rt] = result;
+      want.pc = (want.pc + 4) % kStore;
+      expectRun(n, rr(n, rt, ra, rb), want, {}, note);
     }
-    check(open > 0 && plain > rounds / 2, n + ": the test met both open and ordinary operands");
+    check(unusual > 0 && plain > rounds / 2, n + ": the test met both unusual and ordinary operands");
   }
 
   // The optional instructions: switched off by the list's functions, and checked behind the switch.
@@ -1301,7 +1446,16 @@ static void testStatusAndOpen() {
   want.pc += 4;
   want.status = Q(0x100, 0x2000, 0x400, 0x800);
   expectRun("fscrwr", rr("fscrwr", 0, 30, 0), want);
-  for (const char* n : {"frest", "frsqest", "mfspr", "mtspr", "stopd"}) expectRun(n, rr(n, 40, 41, 42), take(m.spu), {Outcome::NotImplemented});
+  // No special register is defined: zeros, and nothing (pp.244, 245). For every number of one.
+  for (u32 sa = 0; sa < 128; ++sa) {
+    m.spu.reg[40] = Q(1, 2, 3, 4);
+    want = take(m.spu);
+    want.pc += 4;
+    expectRun("mtspr", rr("mtspr", 40, sa, 127), want);
+    want.pc += 4;
+    want.reg[40] = Quad{};
+    expectRun("mfspr", rr("mfspr", 40, sa, 127), want);
+  }
   for (const char* n : {"nop", "lnop", "sync", "dsync", "hbr", "hbra", "hbrr"})
     for (u32 fields : {0u, 0x1fffffu}) {
       want = take(m.spu);
@@ -1410,7 +1564,7 @@ static void testBranches() {
                 m.spu.interruptsOn = on != 0;
                 Snapshot want = take(m.spu);
                 const u32 word = rr(n, rt, 12, 0) + bits;
-                if (de == 3) {
+                if (de == 3 && taken) {  // reserved (pp.178 to 189); not taken, they mean nothing
                   expectRun(n, word, want, {Outcome::NotImplemented});
                   return;
                 }
@@ -1470,6 +1624,68 @@ static void testBranches() {
       want.pc = 0;
       expectRun("stop", opcodeOf("stop") + reserved * 16384 + code, want, {Outcome::Stopped, static_cast<std::uint16_t>(code)});
     }
+}
+
+// Stops as stop does, wherever it is, and its registers are no code (p.239).
+static void testStopd() {
+  Machine& m = *g_machine;
+  for (u32 pc : {0u, 0x100u, 0x3fffcu})
+    for (u32 fields : {0u, 0x1fffffu, 0x102u, 0x0b89ccu}) {
+      m.spu.pc = pc;
+      Snapshot want = take(m.spu);
+      want.pc = (pc + 4) % kStore;
+      expectRun("stopd", opcodeOf("stopd") + fields, want, {Outcome::Stopped, 0xffff});
+    }
+}
+
+// The way translated code runs an instruction: the word is a constant, so the compiler works most of it out. It has to come out like
+// the interpreter's, to the last bit.
+template <Operation kOperation, PcUse kPc, u32 kWord>
+[[gnu::noinline]] static Answer translated(Spu& spu) {
+  return detail::runAndGoOn<kOperation, kPc>(spu, kWord);
+}
+static void testTranslated(int rounds) {
+  Machine& m = *g_machine;
+  struct Piece {
+    const char* name;
+    u32 word;
+    Answer (*run)(Spu&);
+  };
+  constexpr u32 k2 = 11u << 14 | 10u << 7 | 9u, kSame = 9u << 14 | 9u << 7 | 9u, kBoth = 3u << 18 | 10u << 7 | 9u;
+#define PIECE(name, pc, opcode, fields) {#name, u32{opcode} << 21 | (fields), translated<op_##name, PcUse::pc, u32{opcode} << 21 | (fields)>}
+#define PIECES(name, opcode) PIECE(name, NEXT, opcode, k2), PIECE(name, NEXT, opcode, kSame)
+  const Piece pieces[] = {
+      PIECES(frest, 0b00110111000), PIECES(frsqest, 0b00110111001), PIECES(fi, 0b01111010100),
+      PIECES(dfa, 0b01011001100), PIECES(dfs, 0b01011001101), PIECES(dfm, 0b01011001110),
+      PIECES(dfma, 0b01101011100), PIECES(dfms, 0b01101011101), PIECES(dfnms, 0b01101011110), PIECES(dfnma, 0b01101011111),
+      PIECES(fesd, 0b01110111000), PIECES(frds, 0b01110111001), PIECES(mfspr, 0b00000001100), PIECES(mtspr, 0b00100001100),
+      PIECE(stopd, SETS, 0b00101000000, k2),
+      PIECE(biz, SETS, 0b00100101000, kBoth), PIECE(binz, SETS, 0b00100101001, kBoth), PIECE(bihz, SETS, 0b00100101010, kBoth),
+      PIECE(bihnz, SETS, 0b00100101011, kBoth), PIECE(bisled, SETS, 0b00110101011, kBoth), PIECE(bi, SETS, 0b00110101000, kBoth),
+  };
+#undef PIECES
+#undef PIECE
+  for (const Piece& p : pieces) {
+    check(p.word >> 21 == opcodeOf(p.name) >> 21, std::string("the opcode of ") + p.name);
+    for (int i = 0; i < rounds / 4; ++i) {
+      for (u32 r = 9; r < 12; ++r) {
+        if (p.name[0] == 'd' || std::strcmp(p.name, "frds") == 0)
+          for (int k = 0; k < 2; ++k) setDw(m.spu.reg[r], k, awkwardDouble());
+        else
+          for (u32& w : m.spu.reg[r].word) w = below(3) ? awkwardSingle() : 0;
+      }
+      m.spu.floatStatus = Quad{{rnd32() & 0xf07, rnd32() & 0x3f07, rnd32() & 0x3f07, rnd32() & 0xf07}};
+      m.spu.pc = below(65536) * 4;
+      m.spu.interruptsOn = below(2) != 0;
+      m.door.event = below(2) != 0;
+      Spu other = m.spu;
+      const Answer mine = execute(m.spu, p.word), theirs = p.run(other);
+      check(mine == theirs && same(take(m.spu), other), std::string(p.name) + " with a constant word differs:" + difference(take(m.spu), other));
+    }
+  }
+  m.door.event = false;
+  m.spu.interruptsOn = false;
+  m.spu.floatStatus = {};
 }
 
 static void testChannels() {
@@ -1630,10 +1846,6 @@ static void testList() {
   }
   // What the list says about pc is what the functions do.
   Machine& m = *g_machine;
-  std::map<std::string, Operation> functions;
-#define SPU_INSTRUCTION(function, name, opcode, bits, format, pc, page) functions[name] = function;
-#include "ps3/spu/spu_instructions.def"
-#undef SPU_INSTRUCTION
   for (const Instruction& i : kInstructions) {
     if (!kHasDoubleCompare && std::string(i.name).rfind("dfc", 0) == 0) continue;
     m.scramble();
@@ -1641,7 +1853,7 @@ static void testList() {
     m.spu.pc = 0x1000;
     const Spu before = m.spu;
     const u32 word = u32{i.opcode} << (32 - i.opcodeBits) | (i.format == Format::RI8 ? 150u << 14 : 1u << 14) | 1u << 7 | 1u;
-    const Answer answer = functions[i.name](m.spu, word);
+    const Answer answer = functions().at(i.name).run(m.spu, word);
     if (answer.outcome == Outcome::NotImplemented || answer.outcome == Outcome::NotAnInstruction) continue;
     check((i.pc == PcUse::SETS) == (m.spu.pc != 0x1000), std::string("use of pc: ") + i.name);
     if (i.pc == PcUse::NEXT) {  // the same result from any address
@@ -1649,7 +1861,7 @@ static void testList() {
       const Quad stored = loadQuad(m.spu, 0x2000);
       m.spu = before;
       m.spu.pc = 0x2000;
-      functions[i.name](m.spu, word);
+      functions().at(i.name).run(m.spu, word);
       check(m.spu.reg[1] == first && loadQuad(m.spu, 0x2000) == stored && m.spu.pc == 0x2000, std::string("doesn't need pc: ") + i.name);
     }
     m.spu.floatStatus = {};
@@ -1669,6 +1881,12 @@ static u64 floatFingerprint() {
     for (int k = 0; k < 2; ++k) {
       setDw(m.spu.reg[5], k, awkwardDouble());
       setDw(m.spu.reg[6], k, awkwardDouble());
+    }
+    // (every line of the estimates' two tables comes by: the first 6 bits of the fraction and of the exponent's end)
+    m.spu.reg[1].word[0] = 0x3f800000 + static_cast<u32>(i % 128) * 0x20000 + static_cast<u32>(i / 128 % 2) * 0x800000;
+    for (const char* n : {"frest", "frsqest"}) {
+      execute(m.spu, rr(n, 9, 1, 0));
+      for (u32 w : m.spu.reg[9].word) h = (h ^ w) * 1099511628211ull;
     }
     for (const char* n : {"fa", "fm", "fi", "dfa", "dfm", "dfma", "frds"}) execute(m.spu, rr(n, 7, n[0] == 'f' && n[1] != 'r' ? 1 : 5, n[0] == 'f' ? 2 : 6));
     execute(m.spu, rrr("fma", 8, 1, 2, 3));
@@ -1735,10 +1953,13 @@ int main(int argc, char** argv) {
   testByHand();
   testPlain(rounds);
   testSingle(rounds);
+  testEstimates(rounds);
   testDouble(rounds);
   testStatusAndOpen();
   testMemory(rounds * 8);
   testBranches();
+  testStopd();
+  testTranslated(rounds);
   testChannels();
   testPrograms();
   testHostSettings();

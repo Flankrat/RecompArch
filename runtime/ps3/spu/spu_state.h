@@ -31,11 +31,14 @@ inline constexpr std::uint32_t kCodeAddressMask = kAddressLimit & ~3u;
 enum class Outcome : std::uint8_t {
   Done,
   WaitingForChannel,  // nothing changed; the same instruction can run again
-  Stopped,            // stop; code holds its 14 bits; pc is the next instruction
+  Stopped,            // stop or stopd; code holds stop's 14 bits, or kNoStopCode; pc is the next instruction
   Halted,             // a halt-if instruction's condition was true; pc is the next instruction
   NotAnInstruction,
-  NotImplemented,     // the document leaves the result open (DESIGN.md of this unit lists the cases)
+  NotImplemented,     // the document leaves the result open, and nothing was chosen here
 };
+
+// stopd's "code": more than 14 bits hold, so it is never one of stop's.
+inline constexpr std::uint16_t kNoStopCode = 0xffff;
 
 struct Answer {
   Outcome outcome = Outcome::Done;

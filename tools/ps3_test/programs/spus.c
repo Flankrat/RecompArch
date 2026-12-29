@@ -191,6 +191,20 @@ static void stopping(void)
     // each is a multiplication back to 1: a few of the last bits may be off
     say_number("at most 8 steps below 1", shared[0] >= 0x3F800000 - 8);
     say_number("at most 4 above", shared[1] <= 0x3F800000 + 4);
+    const u64 third[4] = { 10, (u64)shared, 0, 0 };
+    call(166, t, third);
+    call(173, g);
+    join_group("waste in the other half", g);
+    say_hex("product", shared[0]);
+    say_hex("and", shared[1]);
+    say_hex("not a number", shared[2]);
+    say_hex("said on the left", shared[3]);
+    say_hex("on the right", shared[4]);
+    say_hex("too small twice", shared[5]);
+    say_hex("said then", shared[6]);
+    say_hex("one by nothing", shared[7]);
+    say_hex("said of all four", shared[8]);
+    say_hex("no special register", shared[9]);
     call(171, g);
 }
 static int test(int argc, char** argv)
@@ -211,7 +225,8 @@ static int test(int argc, char** argv)
     }
     if (argc > 1) // something it may not do: the program ends
     {
-        const u32 bad[4] = { 0x02000000, 0, 0, 0 };
+        // (d: a stopd whose registers' numbers look like the call "this thread ends")
+        const u32 bad[4] = { argv[1][0] == 'd' ? 0x28000102 : 0x02000000, 0, 0, 0 };
         u32 t;
         const u32 part[4] = { 1, 0, 16, (u32)(u64)bad };
         const u32 wrong[4] = { 0, argv[1][0] == 'e' ? 0x100 : 0, (u32)(u64)part, 1 };

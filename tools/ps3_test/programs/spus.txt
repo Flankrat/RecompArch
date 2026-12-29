@@ -86,6 +86,17 @@ something else 00000000
 estimates ended, why and with what 2000
 at most 8 steps below 1 1
 at most 4 above 1
+waste in the other half ended, why and with what 2000
+product 41577B79
+and 2C185C8E
+not a number 7FF80000
+said on the left 00000000
+on the right 00000200
+too small twice 00000000
+said then 00000300
+one by nothing 7FFFFC00
+said of all four 00000F01
+no special register 00000000
 neighbours ended, why and with what 2000
 bytes that came over 1024
 closed 00000000

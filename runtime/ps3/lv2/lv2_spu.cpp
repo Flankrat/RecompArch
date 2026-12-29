@@ -14,7 +14,6 @@
 // samples/spu); channels and commands from the public "Cell Broadband Engine Architecture" (v1.01) and the SPU compiler's spu_mfcio.h (GCC).
 #include "lv2.h"
 
-#include "../spu/spu_estimates.h"
 #include "../spu/spu_interpreter.h"
 
 #include <algorithm>
@@ -484,10 +483,7 @@ void SpuMain(void* argument)
         case spu::Outcome::Stopped: SystemStop(t, a.code); break;
         case spu::Outcome::Halted: t.Stop(0, "halted");
         case spu::Outcome::NotAnInstruction: t.Stop(0, "ran into something that isn't an instruction");
-        case spu::Outcome::NotImplemented:
-            if (!spu::Estimate(t.spu, spu::fetchInstruction(t.spu, t.spu.pc))) t.Stop(0, "used an instruction, or a channel, that isn't there yet");
-            t.spu.pc = (t.spu.pc + 4) & spu::kCodeAddressMask;
-            break;
+        case spu::Outcome::NotImplemented: t.Stop(0, "used an instruction, or a channel, that isn't there yet");
         }
     }
 }

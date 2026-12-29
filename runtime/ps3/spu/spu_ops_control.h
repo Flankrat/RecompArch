@@ -17,15 +17,16 @@ inline Answer goOn(Spu& spu) { return goTo(spu, spu.pc + 4); }
 
 inline Quad linkValue(const Spu& spu) { return quadFromPreferred((spu.pc + 4) & kAddressLimit); }
 
-// Branches through a register can also switch interrupts: bit 12 (D) off, bit 13 (E) on, neither: unchanged. Both is reserved.
+// Branches through a register can also switch interrupts: bit 12 (D) off, bit 13 (E) on, neither: unchanged. Both is
+// reserved, but only for a branch that is taken; one that isn't taken doesn't look at them and goes on (pp.180, 186 to 189).
 constexpr bool reservedSwitch(std::uint32_t word) { return (word >> 18 & 3) == 3; }
 inline void switchInterrupts(Spu& spu, std::uint32_t word) {
   if ((word >> 19 & 1) != 0) spu.interruptsOn = false;
   if ((word >> 18 & 1) != 0) spu.interruptsOn = true;
 }
 inline Answer indirect(Spu& spu, std::uint32_t word, bool taken) {
-  if (reservedSwitch(word)) return {Outcome::NotImplemented};
   if (!taken) return goOn(spu);
+  if (reservedSwitch(word)) return {Outcome::NotImplemented};
   switchInterrupts(spu, word);
   return goTo(spu, spu.reg[Fields{word}.ra()].word[0]);
 }
@@ -87,10 +88,9 @@ PS3_SPU_OPERATION op_bisl(Spu& spu, std::uint32_t word) {
 }
 // Branch if an event waits; the link is written either way.
 PS3_SPU_OPERATION op_bisled(Spu& spu, std::uint32_t word) {
-  if (detail::reservedSwitch(word)) return {Outcome::NotImplemented};
   const Quad link = detail::linkValue(spu);
   const Answer answer = detail::indirect(spu, word, spu.door->eventWaiting(spu));
-  spu.reg[Fields{word}.rt()] = link;
+  if (answer.outcome == Outcome::Done) spu.reg[Fields{word}.rt()] = link;
   return answer;
 }
 PS3_SPU_OPERATION op_iret(Spu& spu, std::uint32_t word) {
@@ -135,8 +135,12 @@ PS3_SPU_OPERATION op_stop(Spu& spu, std::uint32_t word) {
   detail::goOn(spu);
   return {Outcome::Stopped, static_cast<std::uint16_t>(word & 0x3fff)};
 }
-// It stops like stop, but the document doesn't say with which code (p.239).
-PS3_SPU_OPERATION op_stopd(Spu&, std::uint32_t) { return {Outcome::NotImplemented}; }
+// It stops like stop, but the document doesn't say with which code (p.239). Its three register fields lie where stop has its code, so
+// taking them for one could look like a request the program never made: kNoStopCode says that there is none.
+PS3_SPU_OPERATION op_stopd(Spu& spu, std::uint32_t) {
+  detail::goOn(spu);
+  return {Outcome::Stopped, kNoStopCode};
+}
 
 // Everything before is finished and visible to other threads before anything after. This interpreter has no copy of the code and no
 // pending channel work, so sync's two further effects need nothing here.
@@ -149,9 +153,13 @@ PS3_SPU_OPERATION op_dsync(Spu&, std::uint32_t) {
   return {};
 }
 
-// Which special registers exist is left to the implementation, and the document names none.
-PS3_SPU_OPERATION op_mfspr(Spu&, std::uint32_t) { return {Outcome::NotImplemented}; }
-PS3_SPU_OPERATION op_mtspr(Spu&, std::uint32_t) { return {Outcome::NotImplemented}; }
+// Special registers. The document names none, so none is defined here; for such a one reading gives zeros and writing does nothing
+// (pp.244, 245).
+PS3_SPU_OPERATION op_mfspr(Spu& spu, std::uint32_t word) {
+  spu.reg[Fields{word}.rt()] = Quad{};
+  return {};
+}
+PS3_SPU_OPERATION op_mtspr(Spu&, std::uint32_t) { return {}; }
 
 namespace detail {
 constexpr Answer channelAnswer(ChannelReply reply) {

@@ -145,6 +145,27 @@ static void estimates(u32 shared)
     result[1] = spu_extract(most, 0);
     tell(shared);
 }
+// Doubles whose right half is waste, as a compiled division leaves it, a zero's estimate, and special registers there are none of: the
+// thread goes on, and the status register says what was unusual
+static void waste(u32 shared)
+{
+    static volatile vector unsigned int a = { 0x43F77B79, 0x2C185C8E, 0x43F00000, 0 }, b = { 0x3D500000, 0, 0xFFFFFFFF, 0xFFFFFFFF }, none = { 0, 0, 1, 0 };
+    vector unsigned int v = { 1, 2, 3, 4 };
+    spu_mtfpscr(spu_splats(0u));
+    const vector unsigned int product = (vector unsigned int)spu_mul((vector double)a, (vector double)b);
+    const vector unsigned int after = spu_mffpscr();
+    const vector unsigned int sum = (vector unsigned int)spu_add((vector double)none, (vector double)none); // 0, and a denormal twice
+    const vector unsigned int then = spu_mffpscr();
+    // (7FFFFFFF is the estimate; read as 13 bits and a step it is 7FFFFC00. The last flag is "different": its exponent is the largest)
+    const vector unsigned int most = (vector unsigned int)spu_re((vector float)none);
+    __asm__ volatile("mtspr $sp5,%0\n mfspr %0,$sp5" : "+r"(v));
+    result[0] = spu_extract(product, 0), result[1] = spu_extract(product, 1), result[2] = spu_extract(product, 2);
+    result[3] = spu_extract(after, 1), result[4] = spu_extract(after, 2);
+    result[5] = spu_extract(sum, 3), result[6] = spu_extract(then, 2);
+    result[7] = spu_extract(most, 0), result[8] = spu_extract(spu_mffpscr(), 3);
+    result[9] = spu_extract(v, 0) | spu_extract(v, 3);
+    tell(shared);
+}
 static void neighbours(u32 number)
 {
     static u32 word[4] __attribute__((aligned(16)));
@@ -178,6 +199,7 @@ void _start(u64 what, u64 shared, u64 more, u64 number)
         break;
     case 7: estimates((u32)shared); break;
     case 8: neighbours((u32)number); break;
+    case 10: waste((u32)shared); break;
     }
     end((u32)what);
 }

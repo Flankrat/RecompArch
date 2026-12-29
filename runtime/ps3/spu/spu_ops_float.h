@@ -3,6 +3,7 @@
 #pragma once
 
 #include "exact_number.h"
+#include "spu_estimates.h"
 #include "spu_state.h"
 
 namespace ps3::spu {
@@ -12,6 +13,8 @@ namespace detail {
 // doubleword 0 and 1; word 0 holds the two rounding modes; word 3 the divide-by-zero flags of the estimate instructions.
 inline constexpr std::uint32_t kSingleOverflow = 4, kSingleUnderflow = 2, kSingleDifferent = 1;
 inline constexpr std::uint32_t kDoubleOverflow = 1u << 13, kDoubleUnderflow = 1u << 12, kDoubleInexact = 1u << 11, kDoubleInvalid = 1u << 10;
+inline constexpr std::uint32_t kDoubleNan = 1u << 9, kDoubleDenormal = 1u << 8;  // an operand was one, and IEEE could want another result
+inline constexpr std::uint32_t kDivideByZero = 1u << 11;                         // word slot 0; the next slots' bits follow to the right
 inline constexpr Quad kStatusUsed{{0x00000f07, 0x00003f07, 0x00003f07, 0x00000f07}};
 
 constexpr exact::Rounding roundingOf(const Quad& status, int slot) {
@@ -86,26 +89,38 @@ PS3_SPU_SINGLE3(fnms, exact::sum(detail::negated(p), z))
 PS3_SPU_SINGLE3(fms, exact::sum(p, detail::negated(z)))
 #undef PS3_SPU_SINGLE3
 
-// The tables behind the two estimates are not in the document (pp.215-218).
-PS3_SPU_OPERATION op_frest(Spu&, std::uint32_t) { return {Outcome::NotImplemented}; }
-PS3_SPU_OPERATION op_frsqest(Spu&, std::uint32_t) { return {Outcome::NotImplemented}; }
+// The estimates (pp.215-218). Their numbers are our own (spu_estimates.h): the document has no table. Their only flag is
+// divide-by-zero, for each slot whose exponent is 0, so also for a number that merely counts as zero (9.1, table 9-2).
+namespace detail {
+template <std::uint32_t (*kEstimate)(std::uint32_t)>
+inline Answer estimate(Spu& spu, std::uint32_t word) {
+  const Fields f{word};
+  const Quad a = spu.reg[f.ra()];
+  for (int i = 0; i < 4; ++i) {
+    if (singleExponent(a.word[i]) == 0) spu.floatStatus.word[3] |= kDivideByZero >> i;
+  }
+  spu.reg[f.rt()] = eachWord([&](int i) { return kEstimate(a.word[i]); });
+  return {};
+}
+}  // namespace detail
+inline Answer op_frest(Spu& spu, std::uint32_t word) { return detail::estimate<detail::Reciprocal>(spu, word); }
+inline Answer op_frsqest(Spu& spu, std::uint32_t word) { return detail::estimate<detail::ReciprocalRoot>(spu, word); }
 
 // Interpolate (p.219). RB is in the estimates' own form: sign, exponent, 13 bits of base, 10 bits of step.
 // Result: (1.base - 0.000step * 0.Y) * 2^(exponent - 127) with RB's sign; Y is the last 19 bits of RA.
-// An exponent of 0 in RB is left open: the result is zero either way, but not the flags.
+// An exponent of 0 in RB counts as zero, as for every operand (9.1): the slot's result is +0. Nothing was too small then, so there is
+// no underflow; "different" follows from the operands alone. Each slot has its own flags, whatever the others hold.
 inline Answer op_fi(Spu& spu, std::uint32_t word) {
   const Fields f{word};
   const Quad a = spu.reg[f.ra()], b = spu.reg[f.rb()];
-  for (const std::uint32_t v : b.word) {
-    if (detail::singleExponent(v) == 0) return {Outcome::NotImplemented};
-  }
   spu.reg[f.rt()] = eachWord([&](int i) {
     const std::uint32_t estimate = b.word[i];
+    const bool zero = detail::singleExponent(estimate) == 0;
     const std::uint64_t base = (estimate >> 10 & 0x1fff) | 0x2000;  // in units of 2^-13
     const std::uint64_t step = estimate & 0x3ff;                    // in units of 2^-13
     const std::uint64_t y = a.word[i] & 0x7ffff;                    // in units of 2^-19
     const exact::Number<std::uint64_t> n{estimate >> 31 != 0, static_cast<int>(detail::singleExponent(estimate)) - 127 - 32,
-                                         (base << 19) - step * y};
+                                         zero ? 0 : (base << 19) - step * y};
     return detail::finishSingle(spu, i, n, detail::unusualSingle(a.word[i]) || detail::unusualSingle(estimate));
   });
   return {};
@@ -185,20 +200,34 @@ PS3_SPU_OPERATION op_fscrrd(Spu& spu, std::uint32_t word) {
 // ---- double precision ----
 namespace detail {
 inline constexpr std::uint64_t kDoubleSign = 1ull << 63, kDoubleInfinity = 0x7ffull << 52, kDefaultNan = 0x7ff8ull << 48;
+inline constexpr std::uint32_t kDefaultSingleNan = 0x7fc00000;
 
 constexpr bool isNan(std::uint64_t v) { return (v & ~kDoubleSign) > kDoubleInfinity; }
 constexpr bool isInfinite(std::uint64_t v) { return (v & ~kDoubleSign) == kDoubleInfinity; }
 constexpr bool isZero(std::uint64_t v) { return (v & ~kDoubleSign) == 0; }
 constexpr bool isDenormal(std::uint64_t v) { return (v & kDoubleInfinity) == 0 && !isZero(v); }
-// What an implementation does with these operands is its own choice (pp.197 to 199).
-constexpr bool isOpen(std::uint64_t v) { return isNan(v) || isDenormal(v); }
+
+// The document lets an implementation choose what it does with two kinds of operands, and demands a flag for each choice that differs
+// from IEEE (pp.197 to 199). Chosen here:
+// - Not a number: the result is the default one, 7ff8000000000000, with the flag NaN; a signaling one is invalid as well.
+// - Denormal: a zero of the same sign takes its place before anything is calculated, with the flag DENORM. So infinity times a
+//   denormal is infinity times zero.
+// It is done for each doubleword alone. Compiled programs often leave waste in the half they don't use, which must not
+// spoil the other.
+constexpr std::uint32_t operandFlags(std::uint64_t v) {
+  if (isDenormal(v)) return kDoubleDenormal;
+  if (!isNan(v)) return 0;
+  return kDoubleNan | ((v >> 51 & 1) == 0 ? kDoubleInvalid : 0);
+}
+constexpr std::uint64_t withoutDenormal(std::uint64_t v) { return isDenormal(v) ? v & kDoubleSign : v; }
 
 // One operand, or an exact product: infinite, or a number (size 0 for a zero, which has a sign here).
 struct Term {
   exact::Number<exact::Wide> number;
   bool infinite;
 };
-constexpr Term termOf(std::uint64_t v) {
+constexpr Term termOf(std::uint64_t operand) {
+  const std::uint64_t v = withoutDenormal(operand);
   const int exponent = static_cast<int>(v >> 52 & 0x7ff);
   const std::uint64_t size = isZero(v) ? 0 : (v & 0xfffffffffffffull) | 1ull << 52;
   return {{v >> 63 != 0, exponent - 1075, size}, isInfinite(v)};
@@ -243,10 +272,15 @@ constexpr Term product(const Term& a, const Term& b) {
           a.infinite || b.infinite};
 }
 
-// Runs one calculation per doubleword; nothing is changed if an operand's treatment is open.
-template <class Open, class Calculate>
-inline Answer eachDouble(Spu& spu, unsigned target, Open open, Calculate calculate) {
-  if (open(0) || open(1)) return {Outcome::NotImplemented};
+// The result with the operands' own flags; if one of them is not a number, the default one in place of the result.
+constexpr DoubleResult withOperands(DoubleResult r, std::uint32_t flags) {
+  if ((flags & kDoubleNan) != 0) return {kDefaultNan, flags};
+  return {r.bits, r.flags | flags};
+}
+
+// Runs one calculation per doubleword.
+template <class Calculate>
+inline Answer eachDouble(Spu& spu, unsigned target, Calculate calculate) {
   const DoubleResult left = calculate(0, roundingOf(spu.floatStatus, 0));
   const DoubleResult right = calculate(1, roundingOf(spu.floatStatus, 1));
   spu.floatStatus.word[1] |= left.flags;
@@ -260,27 +294,25 @@ template <bool kMinus, bool kTurn>
 inline Answer multiplyAdd(Spu& spu, std::uint32_t word) {
   const Fields f{word};
   const Quad a = spu.reg[f.ra()], b = spu.reg[f.rb()], t = spu.reg[f.rt()];
-  return eachDouble(
-      spu, f.rt(), [&](int i) { return isOpen(a.dword(i)) || isOpen(b.dword(i)) || isOpen(t.dword(i)); },
-      [&](int i, exact::Rounding mode) {
-        const Term x = termOf(a.dword(i)), y = termOf(b.dword(i)), z = termOf(t.dword(i));
-        if (invalidProduct(x, y)) return kInvalidResult;
-        DoubleResult r = addDouble(product(x, y), kMinus ? negated(z) : z, mode);
-        if (kTurn && !isNan(r.bits)) r.bits ^= kDoubleSign;
-        return r;
-      });
+  return eachDouble(spu, f.rt(), [&](int i, exact::Rounding mode) {
+    const std::uint32_t flags = operandFlags(a.dword(i)) | operandFlags(b.dword(i)) | operandFlags(t.dword(i));
+    const Term x = termOf(a.dword(i)), y = termOf(b.dword(i)), z = termOf(t.dword(i));
+    // (invalid also when RT is not a number: p.199 names infinity times zero without an exception)
+    if (!isNan(a.dword(i)) && !isNan(b.dword(i)) && invalidProduct(x, y)) return withOperands(kInvalidResult, flags | kDoubleInvalid);
+    DoubleResult r = addDouble(product(x, y), kMinus ? negated(z) : z, mode);
+    if (kTurn && !isNan(r.bits)) r.bits ^= kDoubleSign;
+    return withOperands(r, flags);
+  });
 }
 
 template <bool kMinus>
 inline Answer addDoubles(Spu& spu, std::uint32_t word) {
   const Fields f{word};
   const Quad a = spu.reg[f.ra()], b = spu.reg[f.rb()];
-  return eachDouble(
-      spu, f.rt(), [&](int i) { return isOpen(a.dword(i)) || isOpen(b.dword(i)); },
-      [&](int i, exact::Rounding mode) {
-        const Term y = termOf(b.dword(i));
-        return addDouble(termOf(a.dword(i)), kMinus ? negated(y) : y, mode);
-      });
+  return eachDouble(spu, f.rt(), [&](int i, exact::Rounding mode) {
+    const Term y = termOf(b.dword(i));
+    return withOperands(addDouble(termOf(a.dword(i)), kMinus ? negated(y) : y, mode), operandFlags(a.dword(i)) | operandFlags(b.dword(i)));
+  });
 }
 }  // namespace detail
 inline Answer op_dfa(Spu& spu, std::uint32_t word) { return detail::addDoubles<false>(spu, word); }
@@ -288,51 +320,46 @@ inline Answer op_dfs(Spu& spu, std::uint32_t word) { return detail::addDoubles<t
 inline Answer op_dfm(Spu& spu, std::uint32_t word) {
   const Fields f{word};
   const Quad a = spu.reg[f.ra()], b = spu.reg[f.rb()];
-  return detail::eachDouble(
-      spu, f.rt(), [&](int i) { return detail::isOpen(a.dword(i)) || detail::isOpen(b.dword(i)); },
-      [&](int i, exact::Rounding mode) {
-        const detail::Term x = detail::termOf(a.dword(i)), y = detail::termOf(b.dword(i));
-        return detail::invalidProduct(x, y) ? detail::kInvalidResult : detail::finishDouble(detail::product(x, y), mode);
-      });
+  return detail::eachDouble(spu, f.rt(), [&](int i, exact::Rounding mode) {
+    const detail::Term x = detail::termOf(a.dword(i)), y = detail::termOf(b.dword(i));
+    return detail::withOperands(detail::invalidProduct(x, y) ? detail::kInvalidResult : detail::finishDouble(detail::product(x, y), mode),
+                                detail::operandFlags(a.dword(i)) | detail::operandFlags(b.dword(i)));
+  });
 }
 inline Answer op_dfma(Spu& spu, std::uint32_t word) { return detail::multiplyAdd<false, false>(spu, word); }
 inline Answer op_dfms(Spu& spu, std::uint32_t word) { return detail::multiplyAdd<true, false>(spu, word); }
 inline Answer op_dfnma(Spu& spu, std::uint32_t word) { return detail::multiplyAdd<false, true>(spu, word); }
 inline Answer op_dfnms(Spu& spu, std::uint32_t word) { return detail::multiplyAdd<true, true>(spu, word); }
 
-// Double to IEEE single, in the left word of each doubleword; the right word becomes zero (p.224).
+// Double to IEEE single, in the left word of each doubleword; the right word becomes zero (p.224). A denormal operand counts as zero
+// here too, with DENORM in place of underflow (9.2.1).
 inline Answer op_frds(Spu& spu, std::uint32_t word) {
   const Fields f{word};
   const Quad a = spu.reg[f.ra()];
-  return detail::eachDouble(
-      spu, f.rt(), [&](int i) { return detail::isOpen(a.dword(i)); },
-      [&](int i, exact::Rounding mode) -> detail::DoubleResult {
-        const std::uint64_t v = a.dword(i);
-        if (detail::isInfinite(v) || detail::isZero(v)) {
-          return {(v & detail::kDoubleSign) | (detail::isZero(v) ? 0 : exact::SingleFormat::kInfinity << 32), 0};
-        }
-        const exact::IeeeResult r = exact::roundTo<exact::SingleFormat>(detail::termOf(v).number, mode);
-        return {r.bits << 32, detail::flagsOf(r)};
-      });
+  return detail::eachDouble(spu, f.rt(), [&](int i, exact::Rounding mode) -> detail::DoubleResult {
+    const std::uint32_t flags = detail::operandFlags(a.dword(i));
+    const std::uint64_t v = detail::withoutDenormal(a.dword(i));
+    if (detail::isNan(v)) return {std::uint64_t{detail::kDefaultSingleNan} << 32, flags};
+    if (detail::isInfinite(v) || detail::isZero(v)) {
+      return {(v & detail::kDoubleSign) | (detail::isZero(v) ? 0 : exact::SingleFormat::kInfinity << 32), flags};
+    }
+    const exact::IeeeResult r = exact::roundTo<exact::SingleFormat>(detail::termOf(v).number, mode);
+    return {r.bits << 32, detail::flagsOf(r)};
+  });
 }
 
-// IEEE single in the left word of each doubleword to double, always exact (p.225).
+// IEEE single in the left word of each doubleword to double, always exact (p.225). Not a number and denormal: as above.
 inline Answer op_fesd(Spu& spu, std::uint32_t word) {
   const Fields f{word};
   const Quad a = spu.reg[f.ra()];
-  return detail::eachDouble(
-      spu, f.rt(),
-      [&](int i) {
-        const std::uint32_t size = a.word[2 * i] & 0x7fffffff;
-        return size > 0x7f800000 || (size < 0x00800000 && size != 0);
-      },
-      [&](int i, exact::Rounding) -> detail::DoubleResult {
-        const std::uint32_t v = a.word[2 * i], size = v & 0x7fffffff;
-        const std::uint64_t sign = std::uint64_t{v >> 31} << 63;
-        if (size == 0) return {sign, 0};
-        if (size == 0x7f800000) return {sign | detail::kDoubleInfinity, 0};
-        return {sign | ((std::uint64_t{size} << 29) + (std::uint64_t{1023 - 127} << 52)), 0};
-      });
+  return detail::eachDouble(spu, f.rt(), [&](int i, exact::Rounding) -> detail::DoubleResult {
+    const std::uint32_t v = a.word[2 * i], size = v & 0x7fffffff;
+    const std::uint64_t sign = std::uint64_t{v >> 31} << 63;
+    if (size > 0x7f800000) return {detail::kDefaultNan, detail::kDoubleNan | ((v >> 22 & 1) == 0 ? detail::kDoubleInvalid : 0)};
+    if (size < 0x00800000) return {sign, size != 0 ? detail::kDoubleDenormal : 0};
+    if (size == 0x7f800000) return {sign | detail::kDoubleInfinity, 0};
+    return {sign | ((std::uint64_t{size} << 29) + (std::uint64_t{1023 - 127} << 52)), 0};
+  });
 }
 
 // ---- the optional instructions of version 1.2 (pp.226-230), off for the PS3 ----
@@ -340,17 +367,19 @@ namespace detail {
 constexpr std::int64_t doubleSize(std::uint64_t v) { return static_cast<std::int64_t>(v & ~kDoubleSign); }
 constexpr std::int64_t doubleOrder(std::uint64_t v) { return v >> 63 != 0 ? -doubleSize(v) : doubleSize(v); }
 
-// A NaN makes the comparison false and is recorded as invalid. Denormal operands are open, as above.
+// A NaN makes the comparison false and is recorded as invalid. What becomes of a denormal operand isn't said for these; they are off for
+// the PS3, so nothing had to be chosen.
 template <class Compare>
 inline Answer compareDoubles(Spu& spu, std::uint32_t word, Compare compare) {
   const Fields f{word};
   const Quad a = spu.reg[f.ra()], b = spu.reg[f.rb()];
-  return eachDouble(
-      spu, f.rt(), [&](int i) { return isDenormal(a.dword(i)) || isDenormal(b.dword(i)); },
-      [&](int i, exact::Rounding) -> DoubleResult {
-        if (isNan(a.dword(i)) || isNan(b.dword(i))) return {0, kDoubleInvalid};
-        return {compare(a.dword(i), b.dword(i)) ? ~std::uint64_t{0} : 0, 0};
-      });
+  for (int i = 0; i < 2; ++i) {
+    if (isDenormal(a.dword(i)) || isDenormal(b.dword(i))) return {Outcome::NotImplemented};
+  }
+  return eachDouble(spu, f.rt(), [&](int i, exact::Rounding) -> DoubleResult {
+    if (isNan(a.dword(i)) || isNan(b.dword(i))) return {0, kDoubleInvalid};
+    return {compare(a.dword(i), b.dword(i)) ? ~std::uint64_t{0} : 0, 0};
+  });
 }
 inline Answer doubleEqual(Spu& spu, std::uint32_t word) {
   return compareDoubles(spu, word, [](std::uint64_t a, std::uint64_t b) { return doubleOrder(a) == doubleOrder(b); });
@@ -368,18 +397,16 @@ inline Answer doubleSizeGreater(Spu& spu, std::uint32_t word) {
 inline Answer doubleIsSpecial(Spu& spu, std::uint32_t word) {
   const Fields f{word};
   const Quad a = spu.reg[f.ra()];
-  return eachDouble(
-      spu, f.rt(), [](int) { return false; },
-      [&](int i, exact::Rounding) -> DoubleResult {
-        const std::uint64_t v = a.dword(i);
-        const unsigned negative = v >> 63 != 0;
-        const unsigned kind = isNan(v)        ? 0x40u
-                              : isInfinite(v) ? 0x20u >> negative
-                              : isZero(v)     ? 0x08u >> negative
-                              : isDenormal(v) ? 0x02u >> negative
-                                              : 0u;
-        return {(kind & f.i7()) != 0 ? ~std::uint64_t{0} : 0, 0};
-      });
+  return eachDouble(spu, f.rt(), [&](int i, exact::Rounding) -> DoubleResult {
+    const std::uint64_t v = a.dword(i);
+    const unsigned negative = v >> 63 != 0;
+    const unsigned kind = isNan(v)        ? 0x40u
+                          : isInfinite(v) ? 0x20u >> negative
+                          : isZero(v)     ? 0x08u >> negative
+                          : isDenormal(v) ? 0x02u >> negative
+                                          : 0u;
+    return {(kind & f.i7()) != 0 ? ~std::uint64_t{0} : 0, 0};
+  });
 }
 template <Operation kOperation>
 inline Answer optional(Spu& spu, std::uint32_t word) {
