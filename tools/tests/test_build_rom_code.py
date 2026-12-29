@@ -137,6 +137,42 @@ class BuildTest(unittest.TestCase):
         self.assertNotIn('compiling 0', log)
         self.assertGreater(self.functions(out)[3], count)
 
+    def test_what_another_version_compiled_goes(self):
+        # (an update whose files are older than the objects: test_build_kit.py)
+        self.build(1)
+        objs, note = os.path.join(self.dir, 'build', 'objs'), os.path.join(self.dir, 'build', 'version.txt')
+        with open(note, encoding='utf-8') as f:
+            self.assertEqual(f.read(), build_rom_code.stamp('core_gb'))
+        for n, text in enumerate(('rom:core_gb:0123456789abcdef', None, '\udcff'), 2):   # another version's, one before there was a note, a damaged one
+            os.remove(note)
+            if text:
+                with open(note, 'w', encoding='utf-8', errors='surrogateescape') as f:
+                    f.write(text)
+            self.assertIn('compiling 3 of 3 files', self.build(n)[1])
+            self.assertIn('compiling 0 of 3 files', self.build(n)[1])
+        # other options for the compiler: the same
+        with open(os.path.join(objs, 'flags.sha1'), 'w') as f:
+            f.write('others')
+        self.assertIn('compiling 3 of 3 files', self.build(5)[1])
+
+    def test_a_build_that_was_stopped_goes_on(self):
+        # Its very first build too. (Stopped: one file is compiled, the next one never begins)
+        import build_game_dll as dll
+        real, begun = subprocess.run, []
+
+        def run(command, *args, **more):
+            if '-c' in command:
+                begun.append(command[command.index('-c') + 1])
+                if len(begun) > 1:
+                    raise KeyboardInterrupt
+            return real(command, *args, **more)
+        out, work = os.path.join(self.dir, 'stopped' + ('.dll' if os.name == 'nt' else '.so')), os.path.join(self.dir, 'build')
+        with mock.patch.object(sys, 'argv', ['x', '--core', 'core_gb', '--rom', self.rom, '--out', out, '--work', work, '--jobs', '1']), \
+                mock.patch.object(dll.subprocess, 'run', run), contextlib.redirect_stdout(io.StringIO()):
+            self.assertRaises(KeyboardInterrupt, build_rom_code.main)
+        self.assertFalse(os.path.exists(out))
+        self.assertIn('compiling 2 of 3 files', self.build(1)[1])
+
     def test_a_header_missing_in_the_list_is_noticed(self):
         # (the build kit holds only what the list names: a player's build would not find it)
         files = build_rom_code.CORES['core_gb']['files']
@@ -290,6 +326,15 @@ class BuildTest(unittest.TestCase):
         self.assertEqual((jobs[0].rom, jobs[0].out, jobs[0].missed, jobs[0].stamp), (os.path.abspath(self.rom), os.path.abspath(out), None, stamp))
         self.assertTrue(os.path.isdir(jobs[0].work) and os.path.isdir(jobs[0].llvm))
         self.assertEqual(self.made_up(b'x', 5, build=lambda job: 'this game needs more memory')[2], 'failed this game needs more memory\n')
+        # what it compiled is there the next time, wherever in its folder, but not in another version (whose files' names are this one's here)
+        obj, other = (os.path.join(jobs[0].work, 'objects', n) for n in ('a.cpp.o', 'a.cpp'))
+        os.makedirs(os.path.dirname(obj))
+        for path in (obj, other):
+            open(path, 'w').close()
+        there = []
+        for files in ((), (), ('tools/build_game_dll.py',)):
+            self.made_up(b'x', 5, build=lambda job: there.append((os.path.exists(obj), os.path.exists(other))), files=files or ('tools/library_console_test/madeup_game.h',))
+        self.assertEqual(there, [(True, True), (True, True), (False, True)])
         # it says nothing, and there is no library, or only one from an older version
         self.assertIn('was not built', self.made_up(b'x', 6, build=lambda job: None)[2])
         with open(out, 'w') as f:

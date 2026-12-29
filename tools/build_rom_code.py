@@ -6,7 +6,8 @@ runtime/install/rom_games.h), as tools/build_game_code.py does for a disc: the l
 
   1. the console's recompiler (CORES below) turns the game file into C, with the code that earlier
      sessions found missing (--missed)
-  2. clang compiles it into one library without any C library (--out), only the files that changed
+  2. clang compiles it into one library without any C library (--out), only the files that changed;
+     after an update of the program all of them (keep_only)
 
   python tools/build_rom_code.py --core core_gb --rom <install>/rom.bin --out <library>
       [--missed games/<Name>/missed_code.txt] [--work games/<Name>/build]
@@ -346,6 +347,26 @@ def holds_stamp(library, core):
         return False
 
 
+def keep_only(folder, name, now):
+    """Objects compiled for something else than `now` go: the text of the file `name` in the folder says what those in it and below
+    are for. Their dates alone don't tell: an update's files can be older than the objects a player's PC made before it (unpacked by
+    hand they have the day they were packed, through the hub the minute they were downloaded). The note is changed last, so a
+    build that is stopped here begins with this again, and one that is stopped later finds what it had compiled."""
+    note = os.path.join(folder, name)
+    try:
+        with open(note, encoding='utf-8') as f:
+            if f.read() == now:
+                return
+    except (OSError, ValueError):   # (none yet, or a damaged one)
+        pass
+    for where, _, names in os.walk(folder):
+        for n in names:
+            if n.endswith(('.o', '.o.d')):
+                os.remove(os.path.join(where, n))
+    with open(note, 'w', encoding='utf-8') as f:
+        f.write(now)
+
+
 def build(a, progress):
     import build_game_dll as dll
     import code_stamp
@@ -361,6 +382,7 @@ def build(a, progress):
     gen, objs = os.path.join(work, 'generated'), os.path.join(work, 'objs')
     os.makedirs(gen, exist_ok=True)
     os.makedirs(objs, exist_ok=True)
+    keep_only(work, 'version.txt', stamp(a.core))   # (for the consoles that build by themselves too: this is their folder)
     progress(1, 0, 0, "Reading the game's code")
     missed = a.missed if a.missed and os.path.exists(a.missed) else None
     if 'build' in core:
@@ -385,12 +407,7 @@ def build(a, progress):
     std = core.get('std')
     cxx_flags = [*(f for f in flags if f != '-std=gnu11'), f'-std={std}', '-nostdinc++', '-fno-exceptions', '-fno-rtti', '-fno-threadsafe-statics']
     signature = hashlib.sha1('\n'.join([clang, *flags, *(cxx_flags if std else ())]).encode()).hexdigest()
-    sig_file = os.path.join(objs, 'flags.sha1')
-    try:
-        with open(sig_file, encoding='utf-8') as f:
-            same_flags = f.read() == signature
-    except OSError:
-        same_flags = False
+    keep_only(objs, 'flags.sha1', signature)
 
     def obj_of(src):
         return os.path.join(objs, os.path.basename(src) + '.o')
@@ -403,7 +420,7 @@ def build(a, progress):
             if not dll.compiler_crashed(r.returncode, r.stderr) or attempt == 2:
                 return src, r
 
-    todo = [s for s in files if not same_flags or dll.stale(s, obj_of(s), obj_of(s) + '.d')]
+    todo = [s for s in files if dll.stale(s, obj_of(s), obj_of(s) + '.d')]
     print(f'compiling {len(todo)} of {len(files)} files with {clang}', flush=True)
     progress(2, 0, len(todo), "Compiling the game's code")
     failed = 0
@@ -420,8 +437,6 @@ def build(a, progress):
     missing = () if code_stamp.kit_files(ROOT) else unlisted_headers(a.core, [obj_of(s) + '.d' for s in files])
     if missing:
         return f"CORES['{a.core}'] lacks {', '.join(missing)} (tools/build_rom_code.py)"
-    with open(sig_file, 'w', encoding='utf-8') as f:
-        f.write(signature)
 
     out, tmp = os.path.abspath(a.out), os.path.abspath(a.out) + '.tmp'
     os.makedirs(os.path.dirname(out), exist_ok=True)
