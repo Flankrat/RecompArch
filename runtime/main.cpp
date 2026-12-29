@@ -30,6 +30,7 @@
 #include "family/gc_wii_family.h"
 #include "game.h"
 #include "game_folder.h"
+#include "input/pad_ports.h"
 #include "input/test_pad.h"
 #include "install/local_games.h"
 #include "install/releases.h"
@@ -396,6 +397,7 @@ int main(int argc, char** argv)
             hubChild = true;
             g_noMessageBox = true;
         }
+        else if (a == "--pad-ports" && left >= 1) PadPorts_TakeOver(argv[++i]);   // the hub's controller numbers
         else if (a == "--embed" && left >= 1)
         {
             EmbedShared* block = nullptr;

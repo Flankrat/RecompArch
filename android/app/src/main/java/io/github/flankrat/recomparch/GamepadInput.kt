@@ -4,12 +4,13 @@ package io.github.flankrat.recomparch
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
  * The phone's controllers (Android's gamepads and joysticks) as the core reads them: up to four,
- * "Pad 1" being the first one used, each in input/gamepad.h's terms (PAD bits, sticks, triggers)
+ * "Pad 1" being the first one used (each keeps its number: PadPorts.kt), each in input/gamepad.h's terms (PAD bits, sticks, triggers)
  * through NativeLibrary.setPad. The game's screen and the Controllers screen (press to bind)
  * both pass their key and motion events here.
  *
@@ -39,6 +40,22 @@ class GamepadInput(private val onUsed: () -> Unit = {}) {
 
         /** The screen reading controllers now (the game's): the core's rumble goes to its controllers. */
         @Volatile var active: GamepadInput? = null
+
+        private var portsFile: File? = null
+        private var portsBegun = false
+        private val ports = PadPorts({ d -> InputDevice.getDeviceIds().any { InputDevice.getDevice(it)?.descriptor == d } }) { text ->
+            runCatching { portsFile?.writeText(text) }
+        }
+
+        /** A screen that reads controllers opens: their numbers as the app's other screens and the game (a process of
+         *  its own) know them, from a file. begins: the app was opened, so they are given anew, from 1. */
+        fun usePorts(dir: File, begins: Boolean = false) {
+            val file = File(dir, "pad-ports.txt")
+            portsFile = file
+            if (begins && !portsBegun) file.delete()
+            portsBegun = true
+            ports.take(runCatching { file.readText() }.getOrDefault(""))
+        }
     }
 
     /** A Bluetooth Wii Remote held sideways (the game's motion profile): its buttons as the core's
@@ -60,7 +77,7 @@ class GamepadInput(private val onUsed: () -> Unit = {}) {
         var shown = false   // the controls are on screen: Pad 1 counts as connected
     }
 
-    private val pads = LinkedHashMap<Int, Pad>()   // by input device ID, in the order they were first used
+    private val pads = arrayOfNulls<Pad>(4)        // by port
     var extra: Extra? = null
 
     private fun bitOf(keyCode: Int): Int = when (keyCode) {
@@ -110,10 +127,12 @@ class GamepadInput(private val onUsed: () -> Unit = {}) {
         else -> 0
     }
 
-    private fun padFor(deviceId: Int): Pad? {
-        pads[deviceId]?.let { return it }
-        if (pads.size >= 4) return null
-        return Pad().also { pads[deviceId] = it }
+    /** The controller's port, and its state there (begun anew when another device had the port). */
+    private fun padFor(deviceId: Int): Pair<Int, Pad>? {
+        val known = (0..3).firstOrNull { ports.device(it) == deviceId }
+        val port = known ?: ports.portOf(deviceId, InputDevice.getDevice(deviceId)?.descriptor ?: "$deviceId") ?: return null
+        if (known == null || pads[port] == null) pads[port] = Pad()
+        return port to pads[port]!!
     }
 
     /** The on-screen controls changed: Pad 1 again. */
@@ -121,8 +140,7 @@ class GamepadInput(private val onUsed: () -> Unit = {}) {
 
     /** A controller's state (by its index) to the core. */
     private fun send(index: Int) {
-        if (index < 0) return
-        val pad = pads.entries.elementAtOrNull(index)?.value
+        val pad = pads[index]
         var buttons = 0; var lx = 0; var ly = 0; var rx = 0; var ry = 0; var lt = 0; var rt = 0
         if (pad != null) {
             buttons = pad.keys or pad.hat
@@ -150,15 +168,15 @@ class GamepadInput(private val onUsed: () -> Unit = {}) {
         }
         if (isWiiRemote(event.device)) {
             val owner = ownerOf(event.device!!)
-            val pad = padFor(owner) ?: return true
+            val (port, pad) = padFor(owner) ?: return true
             val bit = wiiBit(event.scanCode)
             if (bit == 0) return true
             pad.keys = if (down) pad.keys or bit else pad.keys and bit.inv()
             onUsed()
-            send(pads.keys.indexOf(owner))
+            send(port)
             return true
         }
-        val pad = padFor(event.deviceId) ?: return true
+        val (port, pad) = padFor(event.deviceId) ?: return true
         when (event.keyCode) {
             KeyEvent.KEYCODE_BUTTON_L2 -> pad.digitalLt = down
             KeyEvent.KEYCODE_BUTTON_R2 -> pad.digitalRt = down
@@ -169,7 +187,7 @@ class GamepadInput(private val onUsed: () -> Unit = {}) {
             }
         }
         onUsed()
-        send(pads.keys.indexOf(event.deviceId))
+        send(port)
         return true
     }
 
@@ -183,15 +201,15 @@ class GamepadInput(private val onUsed: () -> Unit = {}) {
             // a Nunchuk's stick (the driver's HAT axes) is the left stick, as the built-in
             // controls take the Nunchuk's
             val owner = ownerOf(event.device!!)
-            val pad = padFor(owner) ?: return true
+            val (port, pad) = padFor(owner) ?: return true
             if (!isNunchuk(event.device!!)) return true
             pad.lx = stick(event.getAxisValue(MotionEvent.AXIS_HAT_X))
             pad.ly = -stick(event.getAxisValue(MotionEvent.AXIS_HAT_Y))
             if (maxOf(abs(pad.lx), abs(pad.ly)) > 12000) onUsed()
-            send(pads.keys.indexOf(owner))
+            send(port)
             return true
         }
-        val pad = padFor(event.deviceId) ?: return true
+        val (port, pad) = padFor(event.deviceId) ?: return true
         pad.lx = stick(event.getAxisValue(MotionEvent.AXIS_X))
         pad.ly = -stick(event.getAxisValue(MotionEvent.AXIS_Y))     // (Android: down is +; the game: up is +)
         pad.rx = stick(event.getAxisValue(MotionEvent.AXIS_Z))
@@ -205,7 +223,7 @@ class GamepadInput(private val onUsed: () -> Unit = {}) {
             (if (hy < -0.5f) DPAD_UP else 0) or (if (hy > 0.5f) DPAD_DOWN else 0)
         if (pad.hat != 0 || maxOf(abs(pad.lx), abs(pad.ly), abs(pad.rx), abs(pad.ry)) > 12000 || pad.lt > 60 || pad.rt > 60)
             onUsed()   // (moved on purpose, not a stick resting off centre)
-        send(pads.keys.indexOf(event.deviceId))
+        send(port)
         return true
     }
 
@@ -219,7 +237,7 @@ class GamepadInput(private val onUsed: () -> Unit = {}) {
      * core then sends none.)
      */
     fun rumble(index: Int, strength: Int) {
-        val id = pads.keys.elementAtOrNull(index)
+        val id = ports.device(index)
         val vib = when {
             id != null -> InputDevice.getDevice(id)?.vibratorManager?.defaultVibrator
             index == 0 -> NativeLibrary.gameContext?.getSystemService(android.os.VibratorManager::class.java)?.defaultVibrator
@@ -234,12 +252,12 @@ class GamepadInput(private val onUsed: () -> Unit = {}) {
 
     /** Every vibrator the game's rumble may be using stopped (the screen left). */
     fun stopRumble() {
-        for (i in 0 until maxOf(1, pads.size)) rumble(i, 0)
+        for (i in 0..3) if (i == 0 || pads[i] != null) rumble(i, 0)
     }
 
     /** Every controller let go (the screen left). */
     fun releaseAll() {
-        for (p in pads.values) { p.keys = 0; p.hat = 0; p.lx = 0; p.ly = 0; p.rx = 0; p.ry = 0; p.lt = 0; p.rt = 0; p.digitalLt = false; p.digitalRt = false }
-        for (i in 0 until maxOf(1, pads.size)) send(i)
+        for (p in pads.filterNotNull()) { p.keys = 0; p.hat = 0; p.lx = 0; p.ly = 0; p.rx = 0; p.ry = 0; p.lt = 0; p.rt = 0; p.digitalLt = false; p.digitalRt = false }
+        for (i in 0..3) if (i == 0 || pads[i] != null) send(i)
     }
 }
