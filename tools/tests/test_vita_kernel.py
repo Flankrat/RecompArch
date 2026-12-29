@@ -301,7 +301,7 @@ class KernelTest(Programs):
                     'code at 0 3000 4000000, a gap 0, unmap 0, again 805b0017',
                     'context 0, small 805b0003, bank 805b0004, target 0, wide 805b0003, sync 0 0, two 1',
                     'end 805b0006, flush 805b0006, flags 805b0003, begin 0, twice 805b0007, busy 805b0007, flushed 0 9, end 0',
-                    'drawn at once 1 1 1 2 3 4, given at beat 0 0 1 2 3 4',
+                    'drawn at once 0 0 0 1 2 3, given at beat 0 0 1 2 3 4',
                     'waited 0 6, outside 805b0003, at the end beat 6, shown 0b1c2d3e4f5g, in another thread 6',
                     "nobody's 805b0004, destroy 0 0 0, again 805b0004, ended 0, shown 0b1c, again 805b0000",
                     'one place 0 0, shown 0a1a2a3a, ended 0',
@@ -309,8 +309,9 @@ class KernelTest(Programs):
                     'same word 0: held 0, waiter 0 0, word 2, ended 0',
                     'terminated while waiting 0: ended 0, giver 0 805b0000, shown 0a',
                     'destroyed while waiting 0: 0, fresh got old handle 0, giver 0 805b0004, finished 0, shown 0a, ended 0',
-                    'reused 0: destroyed 0, same handle 0, shown 0b1b, drawn 2, ended 0',
-                    'reused while open 0: destroyed 0, same handle 0, shown 1b, drawn 2, ended 0',
+                    'reused 0: destroyed 0, same handle 0, shown 0a1b, drawn 2, ended 0',
+                    'reused while open 0: destroyed 0, same handle 0, shown 1a, drawn 2, ended 0',
+                    'never waits 0: given 0, finished 1, more than one scene a beat 1, fewer than thirty 1, ended 0',
                     'without a queue 0, 805b0000 805b0000, ended 0',
                 ])
                 self.assertRegex(lines[-1], r'^\[end: code 0, 960x544 ')

@@ -3,8 +3,9 @@
 // What the console's graphics library (GXM) keeps between calls, without the drawing itself: contexts, render targets, memory the graphics
 // processor may use, scenes on their way, pictures on their way to the screen.
 //
-// Two workers besides the program, neither with a clock of its own:
-//   the graphics processor  takes finished scenes in their order. A scene that has a sync object waits until the screen has let go of its buffer
+// Two workers besides the program:
+//   the graphics processor  takes finished scenes in their order. A scene that has a sync object waits until the screen has let go of its buffer. Each
+//                           takes it some time (SceneTime); the kernel's alarm (VitaKernel::At) tells when it is through
 //   the display queue       takes pictures in their order. Each waits until its buffer is drawn, then a thread of the system's runs the program's
 //                           own function for it, which gives the picture to the screen and waits for the beat
 // A sync object is a line of numbered events (`given`) and how many of them have happened (`done`): "drawn" and "shown" take turns on it.
@@ -64,8 +65,10 @@ struct VitaGraphics
         bool color = false, depth = false;
         uint32_t colorSurface[12] = {}, depthSurface[5] = {};       // as they were at its beginning
         uint32_t xMost = 0, yMost = 0;
+        uint64_t pixels = 0;                            // of its target
         Notification vertex, fragment;
     };
+    struct Working { uint32_t sync = 0; uint64_t mark = 0, until = 0; Notification vertex, fragment; };        // a scene until its time is over
     struct Context { bool inScene = false; Scene scene; State state; uint32_t ring[2] = {}, ringSize[2] = {}, ringUsed[2] = {}; };        // rings: for the default uniform buffers
     struct Shown { uint32_t before = 0, next = 0; uint64_t beforeAt = 0, nextAt = 0; uint32_t data = 0; };
     struct Mapped { uint32_t size = 0, attributes = 0, offset = 0; };
@@ -87,6 +90,9 @@ struct VitaGraphics
     uint32_t NewHandle();                               // 0: no more
     std::map<uint32_t, Mapped> mapped[3];               // memory, code of vertex programs, code of fragment programs
     std::deque<Scene> scenes;
+    std::deque<Working> working;
+    uint64_t busyUntil = 0;                             // the graphics processor, with all it has begun
+    bool Idle() const { return scenes.empty() && working.empty(); }
     uint64_t scenesDrawn = 0, picturesGiven = 0;
 
     int thread = 0, moment = 0;                         // of the display queue; what waiting threads look at
@@ -95,6 +101,8 @@ struct VitaGraphics
     bool showing = false;                               // the first one's function runs
 
     void Go(VitaKernel& k);
+    void Finish(VitaKernel& k);
+    uint64_t SceneTime(const Scene& s) const;
     bool Named(uint32_t sync) const;                    // does a scene, a picture or a waiting picture still name it?
     void GiveBack();                                    // released handles that nobody names any more go back to freeHandles
     void Happened(uint32_t sync, uint64_t event);

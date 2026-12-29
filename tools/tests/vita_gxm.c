@@ -367,6 +367,51 @@ FAR void reused_open(u32 pool, u32 pictures)
     sceClibPrintf("ended %x\n", sceGxmTerminate());
 }
 
+/* A program that never waits for the screen (its function gives the picture away and comes back at once) is held back by the graphics processor alone: a scene
+   isn't through the moment it is given, sceGxmFinish waits for it, and between two beats of the screen only so many can be drawn */
+static void show_now(const void* data)
+{
+    const struct picture p = *(const struct picture*)data;
+    const u32 frame[6] = { sizeof frame, p.base, 960, 0, 960, 544 };
+    sceDisplaySetFrameBuf(frame, 1);
+}
+__attribute__((used)) void (*const g_showNow)(const void*) = show_now;
+FAR void never_waits(u32 pool, u32 pictures)
+{
+    static u32 host[0x800 / 4 + 2];
+    const u32 how[5] = { 0, 2, (u32)show_now, sizeof(struct picture), 0x100000 };
+    const u32 context_is[11] = { (u32)host, sizeof host, pool, 0x20000, pool + 0x20000, 0x80000, pool + 0xA0000, 0x40000, pool + 0xE0000, 0x4000, 0x04000000 };
+    const u32 target_is[5] = { 0, 544u << 16 | 960, 1, 0, 0xFFFFFFFF };
+    const u32 color[12] = { 0 };
+    u32 context = 0, target = 0, sync[2] = { 0, 0 }, scenes = 0;
+    const int r = sceGxmInitialize(how);
+    g_region = (volatile u32*)sceGxmGetNotificationRegion();
+    g_region[0] = 0;
+    sceGxmCreateContext(context_is, &context);
+    sceGxmCreateRenderTarget(target_is, &target);
+    for (int i = 0; i < 2; i++) sceGxmSyncObjectCreate(&sync[i]);
+    const struct notification first = { g_region, 1 };
+    sceGxmBeginScene(context, 0, target, 0, 0, 0, color, 0);
+    sceGxmEndScene(context, 0, &first);
+    const u32 held = g_region[0];
+    sceGxmFinish(context);
+    const u32 finished = g_region[0];
+    sceDisplayWaitVblankStart();
+    for (const u32 begin = (u32)sceDisplayGetVcount(); (u32)sceDisplayGetVcount() - begin < 10 && scenes < 5000; scenes++)
+    {
+        const struct picture p = { pictures + (scenes & 1) * 0x200000, 0 };
+        sceGxmBeginScene(context, 0, target, 0, 0, sync[scenes & 1], color, 0);
+        sceGxmEndScene(context, 0, 0);
+        sceGxmDisplayQueueAddEntry(sync[~scenes & 1], sync[scenes & 1], &p);
+    }
+    sceClibPrintf("never waits %x: given %u, finished %u, more than one scene a beat %d, fewer than thirty %d, ", r, held, finished, scenes > 10, scenes < 300);
+    sceGxmFinish(context);
+    sceGxmDisplayQueueFinish();
+    sceGxmDestroyRenderTarget(target);
+    sceGxmDestroyContext(context);
+    sceClibPrintf("ended %x\n", sceGxmTerminate());
+}
+
 int start(void)
 {
     const u32 how[5] = { 0, 2, (u32)show, sizeof(struct picture), 0x100000 }, odd[5] = { 0, 2, (u32)show, sizeof(struct picture), 0x1000 }, many[5] = { 0, 17, (u32)show, 8, 0x100000 },
@@ -387,6 +432,7 @@ int start(void)
     destroyed_waiting(pictures);
     reused_handle(pool, pictures);
     reused_open(pool, pictures);
+    never_waits(pool, pictures);
     sceClibPrintf("without a queue %x, %x %x, ", sceGxmInitialize(quiet), sceGxmDisplayQueueFinish(), sceGxmDisplayQueueAddEntry(1, 1, &none));
     sceClibPrintf("ended %x\n", sceGxmTerminate());
     sceKernelExitProcess(0);
