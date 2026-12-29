@@ -167,8 +167,7 @@ public:
     }
 
 private:
-    // Gives a folder another name. If the program made one of that name itself, what isn't in it yet goes there, and what is stays in both:
-    // nothing is written over. false: something couldn't be moved
+    // Moves what isn't in the other folder yet; what is stays in both: nothing is written over. false: something couldn't be moved
     static bool MoveInto(const fs::path& from, const fs::path& to)
     {
         std::error_code ec;
@@ -188,11 +187,13 @@ private:
         return good;
     }
 
-    // Installed again from a folder of another name, the game still finds what it wrote: its folder on the stick is renamed. Which one that
-    // is lies on the stick in a file. Any other folder there was made by the program under a name of its own, and stays: it looks for its
-    // saves there
+    // Installed again from a folder of another name, the game must still find what it wrote. Its folder on the stick keeps the name it had, which
+    // lies on the stick in a file, and has the new one as a second name: some programs have one of them written into them, and nothing here can
+    // tell which. Only if there is a folder of the new name already, which the program must have made (up to v0.1.64 RecompArch made none), that
+    // one is the game's from now on, and what isn't in it yet is moved there
     void KeepFolder()
     {
+        m_also.clear();
         if (m_folder.empty()) return;
         std::error_code ec;
         const fs::path psp = FromUtf8(m_stick) / "PSP", games = psp / "GAME", record = psp / "SYSTEM" / "RECOMPARCH_FOLDER";
@@ -201,8 +202,10 @@ private:
         if (had == m_folder) return;
         if (IsFolderName(had) && fs::is_directory(games / FromUtf8(had), ec))
         {
+            const bool there = fs::exists(games / FromUtf8(m_folder), ec);
+            if (!there) m_also = m_folder;
             // (another program of the PC may have a file open: the game stays in the old folder then, and it is tried again next time)
-            if (!MoveInto(games / FromUtf8(had), games / FromUtf8(m_folder)))
+            if (!there || !MoveInto(games / FromUtf8(had), games / FromUtf8(m_folder)))
             {
                 m_folder = had;
                 return;
@@ -222,6 +225,7 @@ private:
         game.interpret = m_interpret;
         game.folder = m_folder.c_str();
         game.whole_folder = m_whole;
+        game.also = m_also.c_str();
         char text[400] = "";
         m_told = false;
         m_open = psp_base_start(&game, text, sizeof text) != 0;
@@ -256,7 +260,7 @@ private:
 
     const RaHost* m_host = nullptr;
     const void* m_code = nullptr;
-    std::string m_stick, m_data, m_folder;
+    std::string m_stick, m_data, m_folder, m_also;
     bool m_whole = false, m_open = false, m_told = false, m_interpret = false;
     uint32_t m_pixels[480 * 272] = {};
     int16_t m_sound[2 * 8192] = {};

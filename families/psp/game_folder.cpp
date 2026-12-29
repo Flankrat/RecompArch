@@ -16,22 +16,34 @@ static std::string low(std::string_view text)
 	return out;
 }
 
-GameStick::GameStick(IHandleAllocator *handles, const Path &stick, FileSystemFlags flags, const std::string &name, const Path &program, bool whole)
-	: DirectoryFileSystem(handles, stick, flags), folder_("psp/game/" + low(name)), program_(program.GetFilename()), whole_(whole),
+GameStick::GameStick(IHandleAllocator *handles, const Path &stick, FileSystemFlags flags, const std::string &name, const Path &program, bool whole, const std::string &also)
+	: DirectoryFileSystem(handles, stick, flags), name_(name), folder_("psp/game/" + low(name)), also_(also.empty() ? "" : "psp/game/" + low(also)), program_(program.GetFilename()), whole_(whole),
 	  installed_(handles, program.NavigateUp(), flags)
 {
 	// (it is always there, so that a program can write into it)
 	DirectoryFileSystem::MkDir("/PSP/GAME/" + name);
 }
 
-bool GameStick::inside(std::string_view path, std::string &rest) const
+static bool under(const std::string &folder, std::string_view path, std::string &rest)
 {
 	while (!path.empty() && path.front() == '/') path.remove_prefix(1);
 	while (!path.empty() && path.back() == '/') path.remove_suffix(1);
-	if (path.size() < folder_.size() || low(path.substr(0, folder_.size())) != folder_) return false;
-	if (path.size() > folder_.size() && path[folder_.size()] != '/') return false;
-	rest = path.size() > folder_.size() ? std::string(path.substr(folder_.size() + 1)) : std::string();
+	if (path.size() < folder.size() || low(path.substr(0, folder.size())) != folder) return false;
+	if (path.size() > folder.size() && path[folder.size()] != '/') return false;
+	rest = path.size() > folder.size() ? std::string(path.substr(folder.size() + 1)) : std::string();
 	return true;
+}
+
+bool GameStick::inside(std::string_view path, std::string &rest) const
+{
+	return under(folder_, path, rest);
+}
+
+std::string GameStick::by_name(std::string_view path) const
+{
+	std::string rest;
+	if (also_.empty() || !under(also_, path, rest)) return std::string(path);
+	return "/PSP/GAME/" + name_ + (rest.empty() ? "" : "/" + rest);
 }
 
 bool GameStick::shipped(const std::string &path, std::string &there) const
@@ -72,6 +84,7 @@ bool GameStick::copy_here(const std::string &path, const std::string &there)
 int GameStick::OpenFile(std::string filename, FileAccess access, const char *devicename)
 {
 	std::string rest, there;
+	filename = by_name(filename);
 	if (!inside(filename, rest) || on_stick(filename)) return DirectoryFileSystem::OpenFile(filename, access, devicename);
 	const bool have = shipped(filename, there);
 	if (!(access & (FILEACCESS_WRITE | FILEACCESS_APPEND | FILEACCESS_CREATE | FILEACCESS_TRUNCATE)))
@@ -87,16 +100,17 @@ int GameStick::OpenFile(std::string filename, FileAccess access, const char *dev
 
 PSPFileInfo GameStick::GetFileInfo(std::string filename)
 {
-	PSPFileInfo info = DirectoryFileSystem::GetFileInfo(filename);
+	const std::string path = by_name(filename);
+	PSPFileInfo info = DirectoryFileSystem::GetFileInfo(path);
 	std::string there;
-	if (info.exists || !shipped(filename, there)) return info;
-	info = installed_.GetFileInfo(there);
+	if (!info.exists && shipped(path, there)) info = installed_.GetFileInfo(there);
 	info.name = filename;
 	return info;
 }
 
-std::vector<PSPFileInfo> GameStick::GetDirListing(std::string_view path, bool *exists)
+std::vector<PSPFileInfo> GameStick::GetDirListing(std::string_view asked, bool *exists)
 {
+	const std::string path = by_name(asked);
 	bool here = false, beside = false;
 	std::vector<PSPFileInfo> list = DirectoryFileSystem::GetDirListing(path, &here);
 	std::string rest;
@@ -123,8 +137,9 @@ std::vector<PSPFileInfo> GameStick::GetDirListing(std::string_view path, bool *e
 	return list;
 }
 
-bool GameStick::RemoveFile(const std::string &filename)
+bool GameStick::RemoveFile(const std::string &asked)
 {
+	const std::string filename = by_name(asked);
 	std::string there, rest;
 	const bool have = shipped(filename, there), here = on_stick(filename);
 	if (here && !DirectoryFileSystem::RemoveFile(filename)) return false;
@@ -132,8 +147,9 @@ bool GameStick::RemoveFile(const std::string &filename)
 	return have || here;
 }
 
-int GameStick::RenameFile(const std::string &from, const std::string &to)
+int GameStick::RenameFile(const std::string &asked, const std::string &to)
 {
+	const std::string from = by_name(asked);
 	std::string there, rest;
 	// (PPSSPP: only the last part of the new name counts, the folder stays)
 	const size_t cut = from.find_last_of('/'), name = to.find_last_of('/');
@@ -149,13 +165,14 @@ int GameStick::RenameFile(const std::string &from, const std::string &to)
 	return result;
 }
 
-static std::string g_name;
+static std::string g_name, g_also;
 static Path g_program;
 static bool g_whole;
 
-void recomp_psp_set_folder(const std::string &name, const Path &program, bool whole)
+void recomp_psp_set_folder(const std::string &name, const Path &program, bool whole, const std::string &also)
 {
 	g_name = name;
+	g_also = also;
 	g_program = program;
 	g_whole = whole;
 }
@@ -163,7 +180,7 @@ void recomp_psp_set_folder(const std::string &name, const Path &program, bool wh
 std::shared_ptr<IFileSystem> recomp_psp_stick(IHandleAllocator *handles, const Path &stick, FileSystemFlags flags)
 {
 	if (g_name.empty()) return std::make_shared<DirectoryFileSystem>(handles, stick, flags);
-	return std::make_shared<GameStick>(handles, stick, flags, g_name, g_program, g_whole);
+	return std::make_shared<GameStick>(handles, stick, flags, g_name, g_program, g_whole, g_also);
 }
 
 std::string recomp_psp_program_on_stick()

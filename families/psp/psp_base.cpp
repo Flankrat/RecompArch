@@ -223,7 +223,7 @@ int psp_base_start(const PspBaseGame *game, char *error, int error_size)
     core.gpuCore = GPUCORE_SOFTWARE;
     core.enableSound = true;
     core.fileToStart = Path(std::string(game->program));
-    recomp_psp_set_folder(game->folder ? game->folder : "", core.fileToStart, game->whole_folder != 0);
+    recomp_psp_set_folder(game->folder ? game->folder : "", core.fileToStart, game->whole_folder != 0, game->also ? game->also : "");
     core.headLess = true;
     core.loadGameConfigs = false;
     core.renderScaleFactor = 1;

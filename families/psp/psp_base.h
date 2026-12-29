@@ -35,6 +35,7 @@ typedef struct PspBaseGame
     const char* folder;   /* the name of the program's own folder on the memory stick (PSP/GAME/<folder>/): it is started from there, and what
                              it writes there goes to the stick. NULL / "": it is started where it lies, and can write nothing there */
     int whole_folder;     /* 1: what lies beside the program on the PC is the game's, too, and is in that folder (families/psp/game_folder.h) */
+    const char* also;     /* another name by which the program finds the same folder; NULL / "": none */
 } PspBaseGame;
 
 /* 1: running. 0: `error` says why not, in words for the player */

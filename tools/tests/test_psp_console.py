@@ -214,6 +214,23 @@ class Console(unittest.TestCase):
         wrote = {k.lower(): v for k, v in self.tree(stick).items() if 'my game' in k.lower()}
         self.assertEqual(wrote, {'psp/game/my game/data/change.txt': b'new', 'psp/game/my game/score.txt': b'2'})
 
+    def test_two_names_of_one_folder(self):
+        """The game was installed again from another folder: a program with that name written into it finds its save and its data there, too."""
+        game, stick = tempfile.mkdtemp(dir=self.work), tempfile.mkdtemp(dir=self.work)
+        for name, data in (('EBOOT.PBP', package(kept()['files'])), ('save.dat', b'new')):
+            with open(os.path.join(game, name), 'wb') as f:
+                f.write(data)
+        found = os.path.join(stick, 'PSP', 'GAME', 'library', 'found.dat')
+        self.folder_run(os.path.join(game, 'EBOOT.PBP'), stick, 'folder=library', 'also=OwnGame', 'whole')      # (the install's file)
+        with open(found, 'rb') as f:
+            self.assertEqual(f.read(), b'new')
+        with open(os.path.join(os.path.dirname(found), 'save.dat'), 'wb') as f:
+            f.write(b'old')
+        self.folder_run(os.path.join(game, 'EBOOT.PBP'), stick, 'folder=library', 'also=OwnGame', 'whole')      # (what the game wrote)
+        with open(found, 'rb') as f:
+            self.assertEqual(f.read(), b'old')
+        self.assertEqual(os.listdir(os.path.join(stick, 'PSP', 'GAME')), ['library'])
+
     def test_a_disc(self):
         iso = umd({'PSP_GAME/SYSDIR/EBOOT.BIN': kept()['files'], 'PSP_GAME/USRDIR/word.txt': b'own', 'UMD_DATA.BIN': b'OWNT-00001|'})
         for name, data in (('a.iso', iso), ('a.cso', cso(iso)), ('a.chd', chd(iso)), ('cd.chd', chd_of_a_cd(iso))):
@@ -264,15 +281,17 @@ class Console(unittest.TestCase):
         self.assertEqual(start('library'), ({'OwnGame/save.dat': b'old'}, ['OwnGame', 'library']))
         put('library/score.txt', b'7')
         put('library/sub/a.txt', b'a')
-        self.assertEqual(start('new name'), ({'OwnGame/save.dat': b'old', 'new name/score.txt': b'7', 'new name/sub/a.txt': b'a'}, ['OwnGame', 'new name']))
+        self.assertEqual(start('new name'), ({'OwnGame/save.dat': b'old', 'library/score.txt': b'7', 'library/sub/a.txt': b'a'}, ['OwnGame', 'library']))
         # the program's own folder has that name: what isn't there yet is added, nothing is written over
-        put('new name/save.dat', b'other')
+        put('library/save.dat', b'other')
         put('OwnGame/sub/b.txt', b'b')
         self.assertEqual(start('OwnGame'), ({'OwnGame/save.dat': b'old', 'OwnGame/score.txt': b'7', 'OwnGame/sub/a.txt': b'a', 'OwnGame/sub/b.txt': b'b',
-                                             'new name/save.dat': b'other'}, ['OwnGame', 'new name']))
+                                             'library/save.dat': b'other'}, ['OwnGame', 'library']))
+        # and it stays where it is when the game comes from another folder after that
+        self.assertEqual(start('new name')[1], ['OwnGame', 'library'])
         # a note that leads elsewhere isn't followed
         put('../SYSTEM/RECOMPARCH_FOLDER', b'../../..\n')
-        self.assertEqual(start('last')[1], ['OwnGame', 'last', 'new name'])
+        self.assertEqual(start('last')[1], ['OwnGame', 'last', 'library'])
         self.assertEqual(self.tree(os.path.join(games, '..', 'SAVEDATA')), {'OWN00001/DATA.BIN': b'by the system'})
 
     # ---- files that a game writes itself
