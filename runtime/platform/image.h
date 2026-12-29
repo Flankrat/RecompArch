@@ -7,8 +7,8 @@
 
 // -- Pictures already in memory --
 // Turns PNG or JPEG bytes (Windows may take further formats) into RGBA, 8 bits per channel. Sides above
-// 4096 pixels are turned down before any pixel buffer is made; damaged bytes or an absent system
-// library give false. Safe from any thread and independent of Image_Init.
+// 4096 pixels are turned down before any pixel buffer is made; damaged bytes (Windows and macOS may
+// show the part that can be read) or an absent system library give false. Safe from any thread and independent of Image_Init.
 bool Image_Decode(const void* encoded, size_t encodedSize, uint32_t& columns, uint32_t& rows,
                   std::vector<uint8_t>& rgbaBytes);
 

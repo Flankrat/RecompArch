@@ -598,6 +598,22 @@ void MainProcessor()
         b.s.cycles += 20;
         Is(b.Get(3), 7, "rev-ps2c: without the wait bit, 20 cycles later");
     }
+    for (const bool alone : {false, true})
+    {   // the machine is brought up only when somebody else can do something to the unit, or the unit runs
+        MainBench b;
+        b.LongProgram();
+        static int ups;
+        static bool nobody;
+        ups = 0, nobody = alone;
+        b.s.bus.user = &b;
+        b.s.bus.catch_up = [](void*) { ups++; };
+        b.s.bus.vu0_alone = [](void*) { return nobody; };
+        b.Get(3), b.Get(3);
+        const int resting = ups;
+        b.Call(0x80), ups = 0;
+        b.Get(3);
+        Check(resting == (alone ? 0 : 2) && ups > 0, "bringing the machine up: " + std::to_string(resting) + " " + std::to_string(ups));
+    }
     {   // a second program for unit 1 waits for the first
         MainBench b;
         b.LongProgram();
@@ -670,12 +686,28 @@ void MainProcessor()
         vu::Start(b.m, 8);
         Check(told.size() == 3, "and again after a change");
     }
+    {   // where a jump by a register goes is told once for each place while the same program runs
+        Bench b(0);
+        static std::vector<uint32_t> told;
+        told.clear();
+        b.m.jumped = [](vu::Machine&, uint32_t start, uint32_t to) { told.push_back(start), told.push_back(to); };
+        const uint32_t nop[2] = {0x8000033C, 0x2FF}, end[2] = {0x8000033C, 0x400002FF}, jump[2] = {0x48000000 | 3 << 11, 0x2FF}, near[2] = {0x40000000 | 5, 0x2FF};
+        for (uint32_t at = 0; at < 0x400; at += 8)
+            vu::Upload(b.m, at, nop, 8);
+        vu::Upload(b.m, 0x10, jump, 8), vu::Upload(b.m, 0x80, near, 8), vu::Upload(b.m, 0xB0, end, 8), vu::Upload(b.m, 0x100, end, 8); // (0x80 goes on at 0xB0)
+        for (const uint32_t to : {0x80u, 0x100u, 0x80u})
+            b.m.vi[3] = to / 8, vu::Start(b.m, 8), vu::Run(b.m, 1000);
+        Check(!b.m.running && told == std::vector<uint32_t>{8, 0x80, 8, 0x100}, "jumps by a register are told once for each place: " + std::to_string(told.size()));
+        // The memory changes, somewhere: that may be another program now, though it starts at the same place.
+        vu::Upload(b.m, 0x200, end, 8), vu::Start(b.m, 8), vu::Run(b.m, 1000);
+        Check(!b.m.running && told == std::vector<uint32_t>{8, 0x80, 8, 0x100, 8, 0x80}, "and again after a change: " + std::to_string(told.size()));
+    }
 }
 
 // A built program may only run in place of the stepper when the memory holds all of its words, for its own unit, and
 // when exactly what it was built for is on its way. Here with one that only notes that it ran.
 int noted;
-void NoteThatItRan(vu::Machine& m, uint32_t at, int64_t, bool) { noted = (int)at, m.cycles++, m.running = false; }
+void NoteThatItRan(vu::Machine& m, const vu::Piece&, uint32_t at, int64_t, bool) { noted = (int)at, m.cycles++, m.running = false; }
 void WhenBuiltCodeRuns()
 {
     const uint32_t first[4] = {1, 2, 3, 4}, second[2] = {5, 6};
@@ -684,8 +716,8 @@ void WhenBuiltCodeRuns()
     const vu::Late late[] = {{5, X | W, 3}, {32 + 7, 0, 2}};
     const vu::Moment moments[] = {{0x20, 0, 0, 0, 0, {}, {}, 0, 0, 0, 0}, {0x28, 0, 2, 3, 2, {1, 4}, {vu::SETS_MAC, vu::SETS_CLIP}, 6, 9, 4, 2}};
     const uint16_t entry_at[] = {0, 1};
-    const vu::Piece pieces[2] = {{0, 0x20, stretches, 2, moments, 2, entry_at, 4, 2, late, NoteThatItRan},
-                                 {1, 0x20, stretches, 2, moments, 2, entry_at, 4, 2, late, NoteThatItRan}};
+    const vu::Piece pieces[2] = {{0, 0x20, stretches, 2, moments, 2, entry_at, 4, 2, late, nullptr, nullptr, NoteThatItRan},
+                                 {1, 0x20, stretches, 2, moments, 2, entry_at, 4, 2, late, nullptr, nullptr, NoteThatItRan}};
     const vu::Piece* const list[2][2] = {{&pieces[0], &pieces[1]}, {&pieces[1], &pieces[0]}};
     for (int unit = 0; unit < 2; unit++)
         for (int order = 0; order < 2; order++)

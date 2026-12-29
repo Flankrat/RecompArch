@@ -69,6 +69,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         CrashLog.install(this)
         NativeLibrary.setAppDir(filesDir.absolutePath)
+        GamepadInput.usePorts(filesDir, begins = savedInstanceState == null && !intent.hasExtra(EXTRA_RESTART_DATA))
         NativeLibrary.setBuildEnv(applicationInfo.nativeLibraryDir, cacheDir.absolutePath)
         UsbHid.context = applicationContext
 

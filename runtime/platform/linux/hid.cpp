@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Raw HID on Linux through SDL3's built-in hidapi (hidraw). See platform/hid.h.
+// Raw HID on Linux (hidraw) and macOS (IOKit) through SDL3's built-in hidapi. See platform/hid.h.
 // Wii Remotes the program connected itself over L2CAP (bluetooth.cpp) are devices here too:
 // "l2cap:<address>", talked to over their data channel with the Bluetooth HID header byte
 // (0xA2 before an output report, 0xA1 before an input report), as Dolphin's IONix.cpp.
@@ -14,6 +14,10 @@
 
 #include <SDL3/SDL_hidapi.h>
 #include <SDL3/SDL_hints.h>
+
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0   // (macOS, where no L2CAP remote exists yet: macos/bluetooth.cpp)
+#endif
 
 namespace
 {
@@ -54,7 +58,7 @@ std::vector<HidDeviceInfo> Hid_Enumerate(uint16_t vendor, uint16_t product)
     // remotes connected by Bt_ScanWiimotes: a Wii Remote (RVL-CNT-01) to the caller
     if (vendor == 0x057E || vendor == 0)
         for (const std::string& addr : L2cap_Waiting())
-            out.push_back({ kL2capPrefix + addr, 0x057E, 0x0306, "Nintendo RVL-CNT-01 (Bluetooth " + addr + ")" });
+            out.push_back({ kL2capPrefix + addr, 0x057E, 0x0306, "Nintendo RVL-CNT-01 (Bluetooth " + addr + ")", addr });
     if (!InitOnce()) return out;
     SDL_hid_device_info* list = SDL_hid_enumerate(vendor, product);
     for (SDL_hid_device_info* d = list; d; d = d->next)
@@ -65,6 +69,8 @@ std::vector<HidDeviceInfo> Hid_Enumerate(uint16_t vendor, uint16_t product)
         i.product = d->product_id;
         if (d->product_string)
             for (const wchar_t* c = d->product_string; *c; c++) i.name += (char)(*c < 128 ? *c : '?');
+        if (d->serial_number)
+            for (const wchar_t* c = d->serial_number; *c; c++) i.serial += (char)(*c > 32 && *c < 128 ? *c : '?');
         if (!i.path.empty()) out.push_back(i);
     }
     SDL_hid_free_enumeration(list);

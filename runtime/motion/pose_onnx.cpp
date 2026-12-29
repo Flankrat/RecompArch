@@ -9,6 +9,9 @@
 #include "motion/pose_onnx.h"
 #include "motion/camera_gate.h"
 #include "motion/pose_mediapipe.h"
+#ifndef _WIN32
+#include "platform/self_path.h"
+#endif
 
 #define ORT_API_MANUAL_INIT
 #include <onnxruntime_cxx_api.h>
@@ -48,8 +51,7 @@ std::filesystem::path ProgramFolder()
     name.resize(n);
     return std::filesystem::path(name).parent_path();
 #else
-    std::error_code e;
-    return std::filesystem::read_symlink("/proc/self/exe", e).parent_path();
+    return Platform_SelfPath().parent_path();
 #endif
 }
 

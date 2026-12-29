@@ -13,6 +13,7 @@ struct HidDeviceInfo
     std::string path;      // opens the device (Hid_Open)
     uint16_t vendor = 0, product = 0;
     std::string name;      // product string, when the system gives one
+    std::string serial;    // serial number (a Bluetooth device's address), where the path isn't always the same (Linux)
 };
 
 struct HidDevice;

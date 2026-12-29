@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // recomparch_hub_pipe_test: the hub and the game it plays as two real processes with the real pipes
 // (runtime/platform/<os>/platform.cpp, runtime/log.cpp, runtime/hub_link.cpp, runtime/hub_gone.cpp): a hub that crashes doesn't
-// take the game along before it has saved, a game that hangs then doesn't stay for ever, the same game started again waits for it, a game's own text is no word to the hub, a program started at the same moment
-// doesn't keep the hub waiting at the game's end, a log has an end, and (Linux: platform/linux/crash.cpp) a
-// second thread that crashes doesn't cost the report of the first.
+// take the game along before it has saved, a game that hangs then doesn't stay for ever, the same game started again waits for it,
+// a game's own text is no word to the hub, a program started at the same moment doesn't keep the hub waiting at the game's end, a log
+// has an end, and (not on Windows: platform/linux/crash.cpp) a second thread that crashes doesn't cost the report of the first, and a
+// compiler's trap is reported too.
 // Usage: recomparch_hub_pipe_test (it starts itself again with --hub, --game...). Exits non-zero if a check failed.
 #include "log.h"
 #include "app_rename.h"
@@ -25,7 +26,7 @@
 #include <cstdlib>
 #include <functional>
 #include <thread>
-#ifdef __linux__
+#ifndef _WIN32
 #include "kernel/crash.h"
 #include "kernel/memory.h"
 #include "kernel/threads.h"
@@ -51,7 +52,7 @@ std::vector<std::string> AppRename_Names(const char*) { return {}; }
 void AppRename_Note(const std::string&) {}
 std::string AppRename_MoveFolder(const fs::path&, const std::vector<std::string>&, const std::string&) { return {}; }
 
-#ifdef __linux__
+#ifndef _WIN32
 // ---- and platform/linux/crash.cpp: no game in this program
 void Crash_Init();
 extern bool g_noMessageBox;   // log.cpp
@@ -78,6 +79,16 @@ static int Crash()
     std::thread first(fall, 0), second(fall, 200);
     first.join();
     second.join();
+    return 0;
+}
+
+// A check of the compiler that fails (SIGTRAP on ARM, SIGILL on a PC), or SIGTRAP itself
+static int Trap(bool signal)
+{
+    g_noMessageBox = true;
+    Crash_Init();
+    if (signal) raise(SIGTRAP);
+    else __builtin_trap();
     return 0;
 }
 #endif
@@ -249,8 +260,10 @@ int main(int argc, char** argv)
     if (role == "--talk") return Talk();
     if (role == "--asks") return Asks();
     if (role == "--quick") return 0;
-#ifdef __linux__
+#ifndef _WIN32
     if (role == "--crash") return Crash();
+    if (role == "--trap") return Trap(false);
+    if (role == "--sigtrap") return Trap(true);
 #endif
     if (role == "--slow")
     {
@@ -397,11 +410,19 @@ int main(int argc, char** argv)
         }
     }
 
-#ifdef __linux__
+#ifndef _WIN32
     std::printf("two threads crash one after the other: the first one's report is finished\n");
     {
         SecondSelf crash("--crash", root);
         CHECK(Wait([&] { return !crash.Runs(); }));
+        CHECK(ReadHostFile(root / "report") == "whole");
+    }
+    std::printf("a compiler's trap is a crash with a report\n");
+    for (const char* how : { "--trap", "--sigtrap" })
+    {
+        fs::remove(root / "report");
+        SecondSelf trap(how, root);
+        CHECK(Wait([&] { return !trap.Runs(); }));
         CHECK(ReadHostFile(root / "report") == "whole");
     }
 #endif

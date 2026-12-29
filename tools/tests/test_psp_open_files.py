@@ -5,11 +5,16 @@ the console)."""
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
 
 from test_psp_saves import CXX, FAMILY, HERE
+
+sys.path.insert(0, os.path.join(HERE, '..', 'psp'))
+import fetch_ppsspp as fetch        # noqa: E402
+import ppsspp_cuts as cuts          # noqa: E402
 
 
 @unittest.skipUnless(CXX, 'no C++ compiler')
@@ -199,6 +204,15 @@ class OpenFiles(unittest.TestCase):
         self.put('b', 'old')
         self.run_it('open:1:a:w', 'open:2:b:w', 'write:1:new', 'write:2:new', 'asked')
         self.assertEqual(self.on_disk(), {'a': 'new', 'b': 'new'})
+
+    def test_ppsspp_closes_them_as_one_save(self):
+        """The test above brings the bracket that PPSSPP's CloseAll gets from tools/psp/ppsspp_cuts.py: it is on that list, around
+        all that is closed there. (On a made-up CloseAll: PPSSPP's own isn't here.)"""
+        name, first = 'Core/FileSystems/DirectoryFileSystem.cpp', 'void DirectoryFileSystem::CloseAll() {'
+        found = [c for c in cuts.CUTS if c[:2] == (name, first)]
+        self.assertEqual(len(found), 1, 'the line in ppsspp_cuts.py that makes one save of what CloseAll closes')
+        after = fetch.cut(f'int before;\n{first}\n\tclose_them();\n}}\n', *found[0][1:])
+        self.assertRegex(after, r'^int before;\nvoid DirectoryFileSystem::CloseAll\(\) \{\n\tconst psp_files::Together \w+;.*\n\tclose_them\(\);\n\}\n$')
 
     def test_stopped(self):
         for steps, want in ((['write:1:new', 'off'], 'old'), (['write:1:new', 'tick:40', 'off'], 'new'), (['write:1:new', 'ended'], 'new'),

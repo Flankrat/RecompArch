@@ -15,6 +15,7 @@
 #include "input/gc_adapter.h"
 #include "input/hotkeys.h"
 #include "input/mapping.h"
+#include "input/pad_ports.h"
 #include "input/gc_mapping.h"
 #include "input/wii_mapping.h"
 #include "input/wiimote_real.h"
@@ -205,7 +206,7 @@ void Thread()
 {
     using namespace std::chrono;
     auto nextState = steady_clock::now(), nextRemotes = steady_clock::now();
-    std::string lastScan;
+    std::string lastScan, lastPads, lastRemotes;
     bool toldReset = false, toldEnding = false;
     uint32_t cameraGen = 0;
     for (;;)
@@ -219,6 +220,18 @@ void Thread()
             FamilyHost_EndGame();
         }
         auto now = steady_clock::now();
+        // which port each controller has, for the hub to have the same: at once on a change, and again now
+        // and then, as the hub may have seen another one come and go meanwhile (not before those the hub
+        // knew were looked for: input/pad_ports.h)
+        const auto tellPorts = [&](const char* what, const PadPorts& ports, std::string& last) {
+            if (!ports.Settled()) return;
+            const std::string text = ports.Text();
+            if (text.empty() || (text == last && now < nextRemotes)) return;
+            last = text;
+            Platform_ParentSend(std::format("@@hub {} {}", what, text));
+        };
+        tellPorts("pads", g_padPorts, lastPads);
+        tellPorts("remotes", g_remotePorts, lastRemotes);
         if (FamilyHost_Ending() && !std::exchange(toldEnding, true)) nextState = now;   // (at once)
         if (now >= nextState)
         {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The game the hub plays (hub_game.h).
 #include "hub_game.h"
+#include "../input/pad_ports.h"
 #include "../input/wiimote_real.h"
 #include "figures_ui.h"
 #include "../log.h"
@@ -78,6 +79,8 @@ void Handle(const std::string& line)
             s_gaveUp = rest == "state gave-up";
             s_quietMs = 0;
         }
+        else if (rest.rfind("pads ", 0) == 0) g_padPorts.Take(rest.substr(5));   // (input/pad_ports.h)
+        else if (rest.rfind("remotes ", 0) == 0) g_remotePorts.Take(rest.substr(8));
         else if (rest.rfind("scan ", 0) == 0) s_scan = rest.substr(5);
         else if (rest == "fullscreen 1" || rest == "fullscreen 0") s_fullscreenRequest = rest.back() == '1';
         else if (rest == "ontop 1" || rest == "ontop 0") s_onTop = rest.back() == '1';
@@ -123,6 +126,8 @@ bool HubGame_Start(const std::filesystem::path& data, std::string& error, const 
     // the game's folder's, as when it was started on its own)
     std::vector<std::string> args = { "--hub-child", "--data", data.string() };
     if (!embed.empty()) args.insert(args.end(), { "--embed", embed });
+    // every controller is the same player in the game as here
+    if (const std::string ports = PadPorts_HandOver(); !ports.empty()) args.insert(args.end(), { "--pad-ports", ports });
     // test aid: RECOMP_HUBCHILD_ARGS="--tas <script> ..." (space-separated) goes to the game too,
     // so a hub test can drive the game with a script while it drives the hub
     if (const char* extra = getenv("RECOMP_HUBCHILD_ARGS"))

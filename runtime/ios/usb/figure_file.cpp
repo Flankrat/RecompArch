@@ -14,6 +14,8 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include "../../platform/full_sync.h"
+
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -58,7 +60,7 @@ bool WriteNew(const fs::path& path, const std::vector<uint8_t>& data, const fs::
         good = done > 0;
         if (good) at += (size_t)done;
     }
-    good = (::fsync(fd) == 0 || errno == EINVAL) && good;   // (EINVAL: a file system without it)
+    good = (FullSync(fd) == 0 || errno == EINVAL) && good;   // (EINVAL: a file system without it)
     return ::close(fd) == 0 && good;                        // (a full disk may only show here)
 #endif
 }
@@ -194,7 +196,7 @@ bool FigureFile::Store()
     if (good)
         if (const int dir = ::open(m_path.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC); dir >= 0)
         {
-            ::fsync(dir);
+            FullSync(dir);
             ::close(dir);
         }
 #endif

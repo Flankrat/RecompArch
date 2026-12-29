@@ -5,6 +5,7 @@
 // starts what was pressed meanwhile. Exit status: 0 when every check passed.
 #include "ui/hub_game.h"
 #include "ui/figures_ui.h"
+#include "input/pad_ports.h"
 #include "input/wiimote_real.h"
 #include "platform/platform.h"
 #include "../test_harness/test_harness.h"
@@ -26,7 +27,7 @@ static bool s_gone = false;            // the process is over
 static int s_code = 0;
 static std::vector<std::string> s_said, s_heard;
 static std::vector<std::string> s_lastWords;   // what it said after the hub had read s_said
-static std::string s_data, s_embedArg;
+static std::string s_data, s_embedArg, s_padPorts;
 
 uint64_t Platform_TickMs() { return s_now; }
 void Platform_SleepMs(uint32_t) { CHECK(!"the hub waits"); }
@@ -42,7 +43,9 @@ PlatformChild* Platform_StartChildPiped(const std::filesystem::path&, const std:
     s_heard.clear();
     s_said.clear();
     s_data = args.at(2);
-    s_embedArg = args.size() > 4 ? args[4] : "";
+    s_embedArg = s_padPorts = "";
+    for (size_t i = 3; i + 1 < args.size(); i += 2) (args[i] == "--embed" ? s_embedArg : s_padPorts) = args[i + 1];
+    CHECK(args.size() % 2 == 1 && (s_padPorts.empty() || std::find(args.begin(), args.end(), "--pad-ports") != args.end()));
     return new PlatformChild;
 }
 bool Platform_ChildSend(PlatformChild*, const std::string& line)
@@ -395,5 +398,68 @@ int main()
     s_lastWords.push_back("@@hub refused at the last moment");
     End(1);
     CHECK(HubGame_LastEnd() == "didn't start" && HubGame_Refused() == "at the last moment");
+
+    std::printf("the hub's controller numbers go to the game, also when it starts again\n");
+    Start();
+    CHECK(s_padPorts.empty());                  // (none yet)
+    End();
+    const std::string one = "Pad, one\n12\nusb/1", two = "Pad two\n\n\xC3\xA9 2", remote = "Wii Remote\n\nbt";
+    CHECK(g_padPorts.Arrive(one) == 0 && g_padPorts.Arrive(two) == 1 && g_remotePorts.Arrive(remote, 0b1000) == 3);
+    g_padPorts.Leave(one);
+    for (const char* embed : { "", "block" })
+    {
+        Start("games/a", embed);
+        CHECK(s_embedArg == embed && !s_padPorts.empty() && s_padPorts.find_first_not_of("0123456789abcdef,/") == std::string::npos);
+        End();
+    }
+    // the numbers of the game are the hub's, and the next game's
+    Start();
+    CHECK(s_padPorts == PadPorts_HandOver());
+    PadPorts game;
+    const std::string three = "Pad three\n\nusb/3";
+    game.Take(s_padPorts.substr(0, s_padPorts.find('/')));
+    CHECK(!game.Settled() && game.Arrive(three) == 0 && game.Arrive(two) == 1 && game.Settled());
+    game.Leave(two);
+    CHECK(g_padPorts.Arrive("Pad four\n\nusb/4") == 0);     // (what the hub saw first)
+    const std::string whole = g_padPorts.Text(), four = "Pad four\n\nusb/4";
+    for (const std::string& half : { game.Text().substr(0, 9), game.Text().substr(0, game.Text().size() - 1), std::string(), std::string("1zz,,,") })
+    {
+        s_said.push_back("@@hub pads " + half);             // (a game that crashed: half a line)
+        HubGame_Poll();
+        CHECK(g_padPorts.Text() == whole && g_padPorts.PortOf(four) == 0);
+    }
+    s_said.push_back("@@hub pads " + game.Text());
+    s_said.push_back("@@hub remotes ,,1" + g_remotePorts.Text().substr(4) + ",");
+    HubGame_Poll();
+    CHECK(g_padPorts.PortOf("Pad four\n\nusb/4") >= 1 && g_padPorts.Arrive(three) == 0);
+    CHECK(g_remotePorts.PortOf(remote) == 2);
+    const std::string now = PadPorts_HandOver();
+    End();
+    Start();
+    CHECK(s_padPorts == now);
+    End();
+    // the game starts itself again (Platform_Restart): with the numbers as they are now, once
+    std::vector<std::string> args = { "program", "--hub-child", "--pad-ports", "111,,,/", "--data", "d" };
+    PadPorts_IntoArgs(args);
+    CHECK((args == std::vector<std::string>{ "program", "--hub-child", "--data", "d", "--pad-ports", now }));
+    std::vector<std::wstring> wide = { L"program", L"--pad-ports" };
+    PadPorts_IntoArgs(wide);
+    CHECK((wide == std::vector<std::wstring>{ L"program", L"--pad-ports", std::wstring(now.begin(), now.end()) }));
+    for (const std::string& id : { std::string("Pad four\n\nusb/4"), three, two }) g_padPorts.Leave(id);
+    PadPorts_TakeOver("");
+    CHECK(g_padPorts.Arrive(one) == 0 && g_padPorts.Arrive(two) == 1);
+    g_padPorts.Leave(one), g_remotePorts.Leave(remote);
+    PadPorts_TakeOver("");
+    CHECK(g_remotePorts.Arrive(remote, 0b1000) == 3);
+    Start();
+    End();
+    g_padPorts.Leave(two), g_remotePorts.Leave(remote);
+    PadPorts_TakeOver("");
+    CHECK(PadPorts_HandOver().empty() && g_padPorts.Arrive(two) == 0);      // a game without a hub: from 1
+    g_padPorts.Leave(two);
+    PadPorts_TakeOver(s_padPorts);                                          // the game's side
+    CHECK(g_padPorts.Arrive(two) == 1 && g_remotePorts.Arrive(remote) == 3 && g_padPorts.PortOf(one) < 0);
+    CHECK(g_padPorts.Arrive("Pad, one\n12\nusb/7") == 0);                   // plugged in somewhere else: its number tells
+    for (const char* broken : { "/", ",", "zz", "4", "41,4", "4,41,,,,,,/////", "-1/-1" }) PadPorts_TakeOver(broken);
     return TestSummary();
 }

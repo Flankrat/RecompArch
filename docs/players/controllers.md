@@ -6,6 +6,11 @@ Xbox, PlayStation, Switch Pro and most other controllers work by USB or Bluetoot
 connect them while playing. Buttons count by their **position**: the bottom button is always the
 same one, whatever is printed on it. Keyboard and mouse work too.
 
+The port is the player on every console: the controller in port 1 is player 1, port 2 is player 2 (on the
+Wii U, port 1 is the GamePad). The first controller you connect is number 1, and each keeps its number, also in
+the next game: with only controller 2 connected, you are player 2. **Options > Controllers...** changes which
+controller a port uses.
+
 To see what each button does in a GameCube or Wii game, open its **Properties > Settings**, under **Controllers**.
 
 ## Change the buttons

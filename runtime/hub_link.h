@@ -14,6 +14,8 @@
 //                @@hub state gave-up (instead of ended: the console hung in its end, and the process goes without it)
 //                @@hub fullscreen <0|1> (inside the hub: F11 / Alt+Enter / the setting asks the hub)
 //                @@hub wiimote <player 0-3> <battery %, -1 none> <extension 0 none 1 Nunchuk 2 Classic 3 other>
+//                @@hub pads <numbers> | @@hub remotes <numbers> (which port each PC controller and real Wii
+//                Remote has here, on each change and every two seconds: the hub's have the same; input/pad_ports.h)
 //                @@hub scan <what a Bluetooth scan did>
 //                @@hub camera 1 <name> | @@hub camera 0 (a webcam is open for the game / closed:
 //                the hub's "Camera on" indicator; motion/camera_gate.h)
