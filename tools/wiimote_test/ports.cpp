@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Which player each real Wii Remote is, with the real wiimote_real.cpp on made-up remotes (a HID layer that answers
+// its set-up): the first remote found is the first such player's, and then the player stays: nobody moves up when
+// another remote goes, and one that comes back is the same player again.
+#include "input/wiimote_real.cpp"
+
+#include <deque>
+#include <map>
+
+struct HidDevice
+{
+    std::string path;
+    std::mutex m;
+    std::deque<std::vector<uint8_t>> answers;
+};
+
+namespace
+{
+std::mutex s_air;                       // guards the two below
+std::vector<std::string> s_there;       // the remotes that are on, in the order the system lists them
+std::map<std::string, int> s_leds;      // by path: the player its lights show (1 to 4)
+std::atomic<int> s_types[4];            // PadType of each player
+}   // namespace
+
+uint8_t* g_base = nullptr;
+Config g_config;
+PadType Gamepad_Type(int c) { return (PadType)s_types[c & 3].load(); }
+bool WPAD_PointerOn(int) { return false; }
+BtScanResult Bt_ScanWiimotes(bool) { return {}; }
+void Log_Write(int, const std::string&) {}
+[[noreturn]] void Fatal(const std::string&) { std::abort(); }
+
+std::vector<HidDeviceInfo> Hid_Enumerate(uint16_t, uint16_t)
+{
+    std::lock_guard g(s_air);
+    std::vector<HidDeviceInfo> out;
+    for (const std::string& p : s_there) out.push_back({ p, 0x057E, 0x0306, "made up" });
+    return out;
+}
+HidDevice* Hid_Open(const std::string& path)
+{
+    auto* d = new HidDevice;
+    d->path = path;
+    return d;
+}
+void Hid_Close(HidDevice* d) { delete d; }
+static bool There(const HidDevice* d)
+{
+    std::lock_guard g(s_air);
+    return std::find(s_there.begin(), s_there.end(), d->path) != s_there.end();
+}
+bool Hid_Write(HidDevice* d, const uint8_t* data, size_t)
+{
+    if (!There(d)) return false;
+    std::vector<uint8_t> a(22);
+    if (data[0] == 0x11)                // its lights: one of the upper four bits
+    {
+        std::lock_guard g(s_air);
+        s_leds[d->path] = std::countr_zero((unsigned)data[1] >> 4 | 16) + 1;
+    }
+    else if (data[0] == 0x15) a[0] = 0x20, a[6] = 200;                                                   // "how are you"
+    else if (data[0] == 0x16) a[0] = 0x22, a[3] = 0x16;                                                  // written
+    else if (data[0] == 0x17) a[0] = 0x21, a[3] = (uint8_t)((data[6] - 1) << 4), a[4] = data[4], a[5] = data[5];   // read: zeros
+    if (a[0])
+    {
+        std::lock_guard g(d->m);
+        d->answers.push_back(a);
+    }
+    return true;
+}
+int Hid_Read(HidDevice* d, uint8_t* data, size_t size, int timeoutMs)
+{
+    if (!There(d)) return -1;
+    {
+        std::lock_guard g(d->m);
+        if (!d->answers.empty())
+        {
+            const size_t n = std::min(size, d->answers.front().size());
+            memcpy(data, d->answers.front().data(), n);
+            d->answers.pop_front();
+            return (int)n;
+        }
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(timeoutMs < 5 ? timeoutMs : 5));
+    return 0;
+}
+
+int PortsTest(void (*check)(bool, const char*))
+{
+    const auto air = [](std::vector<std::string> there) {
+        std::lock_guard g(s_air);
+        s_there = std::move(there);
+        s_leds.clear();
+    };
+    // who is connected, a bit per player, once it is `want` (or not within ten seconds)
+    const auto players = [](unsigned want) {
+        unsigned now = 0;
+        for (int i = 0; i < 1000; i++)
+        {
+            now = 0;
+            for (int c = 0; c < 4; c++) now |= (unsigned)WiimoteReal_IsConnected(c) << c;
+            if (now == want) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));   // (the manager looks once a second: does it stay so?)
+        now = 0;
+        for (int c = 0; c < 4; c++) now |= (unsigned)WiimoteReal_IsConnected(c) << c;
+        return now == want;
+    };
+    const auto lights = [](const char* path) {
+        std::lock_guard g(s_air);
+        return s_leds.count(path) ? s_leds[path] : 0;
+    };
+    const auto types = [](PadType a, PadType b, PadType c, PadType d) { s_types[0] = (int)a, s_types[1] = (int)b, s_types[2] = (int)c, s_types[3] = (int)d; };
+    constexpr PadType REAL = PadType::RealWiiRemote, NONE = PadType::None;
+
+    types(REAL, REAL, REAL, NONE);
+    air({ "a", "b", "c" });
+    check(players(0b0111), "real remotes: three for players 1 to 3");
+    check(lights("a") == 1 && lights("b") == 2 && lights("c") == 3, "real remotes: in the order they were found, and their lights say so");
+    air({ "b", "c" });
+    check(players(0b0110), "real remotes: player 1's goes, 2 and 3 stay who they are");
+    check(lights("b") == 0 && lights("c") == 0, "real remotes: their lights don't change");
+    air({ "c", "b", "a" });
+    check(players(0b0111) && lights("a") == 1, "real remotes: player 1's comes back as player 1");
+    air({});
+    check(players(0), "real remotes: all are gone");
+    air({ "b" });
+    check(players(0b0010) && lights("b") == 2, "real remotes: player 2's comes back alone, as player 2");
+    air({});
+    check(players(0), "real remotes: all are gone again");
+    types(NONE, REAL, NONE, REAL);
+    air({ "d" });
+    check(players(0b0010) && lights("d") == 2, "real remotes: only players 2 and 4 use one: the first is player 2's");
+    types(NONE, NONE, NONE, REAL);
+    check(players(0b1000) && lights("d") == 4, "real remotes: player 2 doesn't any more: it is player 4's now");
+    return 0;
+}

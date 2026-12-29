@@ -2,23 +2,27 @@
 #include "../input.h"
 #include "../sdl_gamepad.h"
 #include "../../input/gamepad.h"
+#include "../../input/pad_ports.h"
 #include "../../log.h"
+#include <atomic>
 #include <cstdlib>
 #include <imgui.h>
 #include <mutex>
+#include <string>
 #include <vector>
 #include <windows.h>
 #include <Xinput.h>
-// Controllers on Windows. XInput is asked first for each of the four player slots (Xbox
-// pads and anything else that presents itself as one); every other controller (PlayStation,
-// Switch, generic HID pads) is opened through SDL3 and put in a free slot. The keyboard is
-// read with GetAsyncKeyState.
+// Controllers on Windows. XInput has Xbox pads and anything else that presents itself as one, and
+// numbers them itself: each gets the player slot of its number. Every other controller
+// (PlayStation, Switch, generic HID pads) is opened through SDL3 and put in a free slot. Whoever
+// has a slot keeps it until it is unplugged: an XInput pad whose slot is taken by then gets the
+// lowest free one (input/pad_ports.h). The keyboard is read with GetAsyncKeyState.
 
 namespace
 {
 // ---------------------------------------------------------------- XInput
 
-// What we last learned about one XInput user slot
+// What we last learned about one XInput user
 struct XInputSlot
 {
     ULONGLONG checkedAt = 0;   // GetTickCount64 of the last XInputGetState call
@@ -44,19 +48,47 @@ bool QuerySlotState(int slot, XINPUT_STATE& state, bool force)
     return connected;
 }
 
-// Whether XInput has a controller in `slot` (rate-limited like any non-forced read)
-bool SlotHasController(int slot)
+std::recursive_mutex s_sdlLock;              // guards everything below, and who has which player slot
+PadPorts s_ports;
+std::atomic<int> s_userIn[4] = { -1, -1, -1, -1 };   // the XInput user in each player slot, -1: none
+std::atomic<ULONGLONG> s_xinputNextScan{ 0 };
+
+// Gives XInput's pads their player slots, at most every 250 ms. User 0 is always asked, so that
+// player 1's pad is found soon.
+void XInputScan()
 {
-    XINPUT_STATE state;
-    return QuerySlotState(slot, state, false);
+    const ULONGLONG now = GetTickCount64();
+    if (now < s_xinputNextScan) return;   // (most reads don't wait for the lock: opening an SDL pad takes a while)
+    std::lock_guard<std::recursive_mutex> lock(s_sdlLock);
+    if (now < s_xinputNextScan) return;
+    s_xinputNextScan = now + 250;
+    for (int user = 0; user < 4; user++)
+    {
+        const std::string id = "XInput\n" + std::to_string(user);
+        XINPUT_STATE state;
+        const bool there = QuerySlotState(user, state, user == 0);
+        const int had = s_ports.PortOf(id);
+        if (there == (had >= 0)) continue;
+        if (there)
+        {
+            const int slot = s_ports.Arrive(id, user);
+            if (slot >= 0) s_userIn[slot] = user;
+            if (slot >= 0 && slot != user) LOG_INFO("Controller {} is XInput's number {}: its own slot is taken", slot + 1, user + 1);
+        }
+        else
+        {
+            s_ports.Leave(id);
+            s_userIn[had] = -1;
+        }
+    }
 }
 
 // ---------------------------------------------------------------- SDL3 (non-XInput pads)
 
-std::recursive_mutex s_sdlLock;              // guards everything below
 bool s_sdlReady = false;                     // SDL's gamepad subsystem is running
 bool s_sdlFailed = false;                    // starting it failed (or is not wanted): don't retry
 SDL_Gamepad* s_sdlSlot[4] = {};              // the SDL pad given to each player slot
+std::string s_sdlId[4];                      // SdlGamepad_Id of each
 std::vector<SDL_Gamepad*> s_sdlWaiting;      // opened pads that have no slot yet (all were taken)
 ULONGLONG s_sdlUpdatedAt = 0;                // last SDL_UpdateGamepads
 ULONGLONG s_sdlScannedAt = 0;   // when we last looked for pads being plugged in or out
@@ -132,13 +164,11 @@ void SdlClose(SDL_Gamepad* pad, int slot)
     SDL_CloseGamepad(pad);
 }
 
-// Looks for pads that were plugged in or pulled out, and gives the player slots that XInput
-// doesn't use to SDL pads.
+// Looks for pads that were plugged in or pulled out, and gives the player slots that are free
+// to SDL pads.
 void SdlScan()
 {
-    // which slots XInput has a controller in (those are never given to an SDL pad)
-    bool xinputUsed[4];
-    for (int i = 0; i < 4; i++) xinputUsed[i] = SlotHasController(i);
+    XInputScan();   // (its pads first: when all are there from the start, XInput's numbers count)
 
     // drop pads that are no longer there
     for (int i = 0; i < 4; i++)
@@ -146,6 +176,7 @@ void SdlScan()
         {
             SdlClose(s_sdlSlot[i], i);
             s_sdlSlot[i] = nullptr;
+            s_ports.Leave(s_sdlId[i]);
         }
     for (size_t k = 0; k < s_sdlWaiting.size();)
     {
@@ -170,23 +201,16 @@ void SdlScan()
         SDL_free(ids);
     }
 
-    // a slot that XInput now uses hands its SDL pad back; it goes first in line for the next
-    // free slot (walked from slot 0 upwards, each one pushed to the front, so the pad that sat
-    // in the highest slot leads the list)
-    for (int i = 0; i < 4; i++)
-        if (s_sdlSlot[i] && xinputUsed[i])
-        {
-            s_sdlWaiting.insert(s_sdlWaiting.begin(), s_sdlSlot[i]);
-            s_sdlSlot[i] = nullptr;
-        }
-
-    // fill the free slots, lowest first, from the front of the waiting list
-    for (int i = 0; i < 4 && !s_sdlWaiting.empty(); i++)
+    // fill the free slots from the front of the waiting list
+    while (!s_sdlWaiting.empty())
     {
-        if (s_sdlSlot[i] || xinputUsed[i]) continue;
         SDL_Gamepad* pad = s_sdlWaiting.front();
+        const std::string id = SdlGamepad_Id(pad, s_ports);
+        const int i = s_ports.Arrive(id);
+        if (i < 0) break;
         s_sdlWaiting.erase(s_sdlWaiting.begin());
         s_sdlSlot[i] = pad;
+        s_sdlId[i] = id;
         SDL_SetGamepadPlayerIndex(pad, i);   // (lights the matching player LED, where the pad has them)
         LOG_INFO("Controller {} connected through SDL: {}", i + 1, SdlName(pad));
     }
@@ -233,7 +257,8 @@ float AxisAmount(Sint16 value, float from, float to)
 // instead, fed to ImGui here as gamepad keys.
 void Pad_PushMenuNavigation()
 {
-    if (SlotHasController(0)) return;   // (ImGui's backend reads that one itself)
+    XINPUT_STATE state;
+    if (QuerySlotState(0, state, false)) return;   // (ImGui's backend reads that one itself)
     std::lock_guard<std::recursive_mutex> lock(s_sdlLock);
     if (!SdlUpdate()) return;
     SDL_Gamepad* pad = SdlPadForUi();
@@ -284,7 +309,7 @@ void Pad_PushMenuNavigation()
 bool Pad_PlayStation(int index)
 {
     // (an XInput pad in that slot is never a PlayStation one)
-    if (index < 0 || index > 3 || SlotHasController(index)) return false;
+    if (index < 0 || index > 3 || s_userIn[index] >= 0) return false;
     std::lock_guard<std::recursive_mutex> lock(s_sdlLock);
     return s_sdlReady && s_sdlSlot[index] && SdlGamepad_PlayStation(s_sdlSlot[index]);
 }
@@ -292,10 +317,11 @@ bool Pad_PlayStation(int index)
 bool Pad_Read(int index, PadState& out)
 {
     if (static_cast<unsigned>(index) > 3u) return false;   // only slots 0..3 exist (negatives wrap high)
-    // XInput first; slot 0 is always asked so player 1's pad is found at once
+    XInputScan();
     XINPUT_STATE state;
-    if (QuerySlotState(index, state, index == 0))
+    if (const int user = s_userIn[index]; user >= 0)
     {
+        if (!QuerySlotState(user, state, false)) return false;
         const XINPUT_GAMEPAD& g = state.Gamepad;
         out.buttons = g.wButtons;   // (PAD_* bits use XInput's values)
         out.lx = g.sThumbLX;
@@ -316,9 +342,12 @@ bool Pad_Read(int index, PadState& out)
 void Pad_SetRumble(int index, uint16_t low, uint16_t high)
 {
     if (static_cast<unsigned>(index) > 3u) return;   // no such slot
-    // XInput is always told (it does nothing when no pad is in the slot)
-    XINPUT_VIBRATION vibration{ low, high };
-    if (XInputSetState((DWORD)index, &vibration) == ERROR_SUCCESS) return;   // an XInput pad took it
+    if (const int user = s_userIn[index]; user >= 0)
+    {
+        XINPUT_VIBRATION vibration{ low, high };
+        XInputSetState((DWORD)user, &vibration);
+        return;
+    }
 
     // An SDL pad. Turning the motors off is also done by the crash handler, which must never
     // block on the lock (another thread may hold it forever): then only try it.

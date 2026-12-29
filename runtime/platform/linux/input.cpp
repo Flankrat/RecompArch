@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Input on Linux: controllers, the keyboard and the mouse are all read through SDL3. Controllers
 // use SDL's gamepad API, so the virtual controllers that Steam Input sets up work as well. Each
-// newly connected controller gets the lowest player slot that is still free. Key bindings are
-// stored as Windows virtual-key codes, and this file translates them to SDL scancodes.
+// newly connected controller gets the lowest player slot that is still free, or the one it had
+// before (input/pad_ports.h). Key bindings are stored as Windows virtual-key codes, and this
+// file translates them to SDL scancodes.
 #include "../input.h"
 #include "sdl.h"
 #include "../sdl_gamepad.h"
 #include "../../input/gamepad.h"
+#include "../../input/pad_ports.h"
 #include "../../log.h"
 #include <mutex>
 
@@ -16,25 +18,25 @@ namespace
 // from its own thread, so every access holds the mutex.
 std::mutex s_padLock;
 SDL_Gamepad* s_openControllers[4] = {};
+std::string s_ids[4];     // SdlGamepad_Id of each
+PadPorts s_ports;
 
-// A gamepad was connected: put it in the first free slot (unless it already has one).
+// A gamepad was connected: put it in its slot (unless it already has one).
 void OpenIntoFreeSlot(SDL_JoystickID id)
 {
     std::lock_guard<std::mutex> lock(s_padLock);
     for (SDL_Gamepad* p : s_openControllers)
         if (p && SDL_GetGamepadID(p) == id) return;   // already in a slot
-    for (int i = 0; i < 4; i++)
-    {
-        if (s_openControllers[i]) continue;
-        s_openControllers[i] = SDL_OpenGamepad(id);
-        if (s_openControllers[i])
-        {
-            const char* name = SDL_GetGamepadName(s_openControllers[i]);
-            LOG_INFO("controller in slot {}: {}", i + 1, name ? name : "?");
-        }
-        return;
-    }
-    // all four slots are taken: this one is not used
+    if (s_openControllers[0] && s_openControllers[1] && s_openControllers[2] && s_openControllers[3])
+        return;   // all four slots are taken: this one is not used
+    SDL_Gamepad* pad = SDL_OpenGamepad(id);
+    if (!pad) return;
+    const std::string which = SdlGamepad_Id(pad, s_ports);
+    const int i = s_ports.Arrive(which);
+    s_openControllers[i] = pad;
+    s_ids[i] = which;
+    const char* name = SDL_GetGamepadName(pad);
+    LOG_INFO("controller in slot {}: {}", i + 1, name ? name : "?");
 }
 
 // A gamepad was disconnected: free every slot that held it.
@@ -47,6 +49,7 @@ void CloseAndFreeSlot(SDL_JoystickID id)
         {
             SDL_CloseGamepad(s_openControllers[i]);
             s_openControllers[i] = nullptr;
+            s_ports.Leave(s_ids[i]);
             LOG_INFO("controller in slot {} was disconnected", i + 1);
         }
     }

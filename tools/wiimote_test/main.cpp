@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // recomparch_wiimote_test: checks the Wii Remote report decoding and building
 // (runtime/input/wiimote_report.cpp) against hand-made reports, so real-remote support
-// is tested without a remote. Prints each check; exits 1 if any failed.
+// is tested without a remote; then which player each remote is (ports.cpp). Prints each
+// check; exits 1 if any failed.
 #include "input/wiimote_report.h"
 
 #include <cstdio>
@@ -15,6 +16,8 @@ static void Check(bool ok, const char* what)
     printf("%s  %s\n", ok ? "ok  " : "FAIL", what);
     if (!ok) s_failed++;
 }
+
+int PortsTest(void (*check)(bool, const char*));   // ports.cpp
 
 int main()
 {
@@ -94,6 +97,7 @@ int main()
               "write memory report");
         Check(BuildRead(o, SPACE_EEPROM, 0x16, 10, false) == 7 && o[4] == 0x16 && o[6] == 10, "read memory report");
     }
+    PortsTest(Check);
     printf(s_failed ? "%d FAILED\n" : "ALL PASSED (0 failed)\n", s_failed);
     return s_failed ? 1 : 0;
 }

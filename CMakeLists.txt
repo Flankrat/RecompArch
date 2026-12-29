@@ -633,11 +633,16 @@ if(WIN32 OR LINUX)
     include(cmake/mod_deps.cmake)   # the mod libraries: recomp_archive, recomp_json, recomp_xdelta
 
     # recomparch_wiimote_test: checks the real Wii Remote report decoding against made-up
-    # reports, without a remote (tools/wiimote_test)
-    add_executable(recomparch_wiimote_test tools/wiimote_test/main.cpp runtime/input/wiimote_report.cpp)
+    # reports, and which player each remote is, without a remote (tools/wiimote_test)
+    add_executable(recomparch_wiimote_test tools/wiimote_test/main.cpp tools/wiimote_test/ports.cpp runtime/input/wiimote_report.cpp)
     target_include_directories(recomparch_wiimote_test PRIVATE runtime)
     if(MSVC_FRONTEND)
-        target_compile_options(recomparch_wiimote_test PRIVATE /EHsc /utf-8)
+        target_compile_options(recomparch_wiimote_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_wiimote_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(recomparch_wiimote_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(recomparch_wiimote_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_libraries(recomparch_wiimote_test PRIVATE pthread)
     endif()
     set_target_properties(recomparch_wiimote_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -2102,7 +2107,8 @@ endif()
 
 # recomparch_platform_test: the platform layer's small pieces (tools/platform_test): sdl_gamepad.h's
 # SDL pad -> PadState mapping through stand-ins for the three SDL calls (only SDL's headers are
-# used), the SHA-1 / MD5 wrappers against known digests and their file edge cases, and on Linux
+# used), which player slot each PC controller has (the system's input.cpp on made-up controllers),
+# the SHA-1 / MD5 wrappers against known digests and their file edge cases, and on Linux
 # compat.h's stand-ins for MSVC functions and keys.h. Defined here, after SDL3, for its headers.
 # (Linux's md5.cpp uses rcheevos' MD5, so it links recomp_rcheevos.)
 if(WIN32 OR LINUX)
@@ -2111,14 +2117,14 @@ if(WIN32 OR LINUX)
     else()
         set(RECOMP_PLATFORM_TEST_DIR runtime/platform/linux)
     endif()
-    add_executable(recomparch_platform_test tools/platform_test/main.cpp
+    add_executable(recomparch_platform_test tools/platform_test/main.cpp tools/platform_test/ports_test.cpp
                                             ${RECOMP_PLATFORM_TEST_DIR}/sha1.cpp ${RECOMP_PLATFORM_TEST_DIR}/md5.cpp)
     target_include_directories(recomparch_platform_test PRIVATE runtime tools/platform_test)
     target_link_libraries(recomparch_platform_test PRIVATE SDL3::Headers recomp_rcheevos)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_platform_test PRIVATE /EHsc /utf-8 /std:c++latest)
         target_compile_definitions(recomparch_platform_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
-        target_link_libraries(recomparch_platform_test PRIVATE bcrypt)
+        target_link_libraries(recomparch_platform_test PRIVATE bcrypt imgui)   # (win32/input.cpp drives the menus too)
     else()
         target_compile_options(recomparch_platform_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
         target_include_directories(recomparch_platform_test PRIVATE ${rcheevos_SOURCE_DIR}/src)   # (linux/md5.cpp: rhash/md5.h)
