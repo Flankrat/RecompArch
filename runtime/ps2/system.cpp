@@ -24,6 +24,11 @@ constexpr uint32_t END_PC = 0x80000200, IDLE_PC = 0x80000300, EXIT_STUB = 0x8000
 constexpr size_t MOST = 256;
 constexpr int MOST_CALLS = 32;     // a system call of the program's own that makes a system call of its own that ...
 constexpr uint32_t MOST_SENT = 32; // transfers to the I/O processor with one call
+// The table of system calls: 256 words in the kernel's part of memory, each the address of what answers a call. It lies in memory for a reason: the
+// library that games are built with looks for it there. It puts two functions of its own in with SetSyscall, searches 0x80000000 to 0x80080000 for their
+// addresses, works out from the two places where the table begins, and goes on searching until both agree. Without a table that never ends (this is
+// where bought discs stood still). Where it lies and what our own entries point to is our choice: a small stub each, which makes the call.
+constexpr uint32_t SYSCALL_STUBS = 0x80010000, SYSCALL_TABLE = 0x80012000, SYSCALLS = 256, STUB_SIZE = 16;
 std::string Hex(uint32_t v)
 {
     char t[16];
@@ -44,7 +49,7 @@ System::System() : ram_(RAM_SIZE), scratch_(SCRATCH_SIZE), hardware_(0x10000), v
     vu_[0].unbuilt = vu_[1].unbuilt = Unbuilt;
     s_.vu[0] = &vu_[0], s_.vu[1] = &vu_[1];
     s_.bus = {ram_.data(), scratch_.data(), this, ReadHardware, WriteHardware, CatchUp};
-    s_.cop0[COP0_STATUS] = STATUS_EIE;
+    s_.cop0[COP0_STATUS] = STATUS_EIE | STATUS_IE;
     hw::Reset(hw_, ram_.data(), scratch_.data(), &vu_[0], &vu_[1]);
     hw_.d_ctrl = 1; // (the console's kernel has switched the transfers on before a program starts)
     s_.user = this;
@@ -128,6 +133,14 @@ void System::WriteHardware(void* user, uint32_t address, const void* in, uint32_
     }
     if (p >= 0x10000000 && p - 0x10000000 + size <= m.hardware_.size())
         std::memcpy(&m.hardware_[p - 0x10000000], in, size);
+    if (p == 0x10002000 && size >= 4)
+    {
+        // An order for the film decoder. Those that read the film's data (blocks of a picture, single bits) never get any here.
+        uint32_t order = 0;
+        std::memcpy(&order, in, 4);
+        if (order >>= 28; order == 1 || order == 2 || order == 4)
+            m.io.Miss(NO_FILMS);
+    }
     if (p >= 0x11000000 && p < 0x11010000)
     {
         const uint32_t at = VuAt(p);
@@ -151,6 +164,13 @@ bool System::Load(const ps2::Program& program, const MipsPiece* const* compiled,
             std::memcpy(to, seg.data.data(), seg.data.size());
     Put32(EXIT_STUB, 0x24030023); // li v1, ExitThread
     Put32(EXIT_STUB + 4, 0x0000000C);
+    for (uint32_t n = 0; n < SYSCALLS; n++)
+    {
+        const uint32_t stub = SYSCALL_STUBS + n * STUB_SIZE, words[] = {0x24030000 | n, 0x0000000C, 0x03E00008, 0}; // li v1, n; syscall; jr ra; nop
+        for (uint32_t k = 0; k < 4; k++)
+            Put32(stub + k * 4, words[k]);
+        Put32(SYSCALL_TABLE + n * 4, stub);
+    }
     if (pieces && !mips_code_init(&s_))
         return Fail("no memory for the compiled code's tables"), false;
     for (size_t n = 0; n < pieces; n++)
@@ -191,19 +211,22 @@ void System::Loop(uint32_t end_pc, uint64_t until)
             Idle();
         else if (const MipsFn fn = s_.code ? mips_code_find(&s_, s_.pc) : nullptr)
         {
-            s_.limit = std::min(s_.cycles + 100000, hw::Next(hw_));
+            s_.limit = std::min({s_.cycles + (io.Busy() ? 8000 : 100000), hw::Next(hw_), NextAlarm()}); // (the other processor's turn comes often)
             fn(&s_);
         }
         else
         {
             if (collect)
                 missed[s_.pc]++;
+            if (found)
+                found->Note(s_.pc, ram_.data(), new_code_);
             interpreted += InterpretBlock(s_);
         }
         instructions = (uint64_t)s_.cycles;
         if (s_.cycles > max_)
             Fail("still running after " + std::to_string(max_) + " instructions");
         hw::Run(hw_, s_.cycles);
+        io.Run(s_.cycles);
         HalfPictures();
         for (vu::Machine& m : vu_)
             if (m.problem)
@@ -212,7 +235,7 @@ void System::Loop(uint32_t end_pc, uint64_t until)
             Interrupts();
         // Every interrupt that waits is answered before compiled code gets its next block (up to 100,000 cycles);
         // the bound only stops a handler that never clears its cause from hanging the test.
-        for (int n = 0; n < 64 && !done_ && (s_.cop0[COP0_STATUS] & STATUS_EIE) && Answer(); n++)
+        for (int n = 0; n < 64 && !done_ && (s_.cop0[COP0_STATUS] & (STATUS_EIE | STATUS_EXL | STATUS_ERL)) == STATUS_EIE && Answer(); n++)
             ;
     }
 }
@@ -231,7 +254,7 @@ void System::Restore(const Context& c)
     std::memcpy(s_.f, c.f, sizeof c.f);
     s_.hi = c.hi, s_.lo = c.lo, s_.sa = c.sa, s_.acc = c.acc, s_.fcr31 = c.fcr31, s_.pc = c.pc, s_.acc_over = c.acc_over;
 }
-uint32_t System::CallGuest(uint32_t func, uint32_t a0, uint32_t a1)
+uint32_t System::CallGuest(uint32_t func, uint32_t a0, uint32_t a1, uint32_t a2)
 {
     if (calls_ >= MOST_CALLS) // (each is one more on the PC's own stack)
         return Fail("its own system calls call each other without end"), 0;
@@ -239,6 +262,7 @@ uint32_t System::CallGuest(uint32_t func, uint32_t a0, uint32_t a1)
     const Context before = Save();
     Set32(s_, 4, a0);
     Set32(s_, 5, a1);
+    Set32(s_, 6, a2);
     Set32(s_, 29, KERNEL_STACK);
     Set32(s_, 31, END_PC);
     s_.pc = func;
@@ -306,15 +330,15 @@ void System::Idle()
     // Until an interrupt, or until the I/O side answers a call that had to wait (the sound's room). One step: Loop does the rest.
     if (!io.to_main.empty())
         return Interrupts();
-    if (!io.Waits() && std::none_of(handlers_.begin(), handlers_.end(), [this](const Handler& h) { return (h.dma ? hw_.d_stat >> 16 : hw_.i_mask) >> h.cause & 1; }))
+    if (!io.Waits() && !io.Busy() && alarms_.empty() && std::none_of(handlers_.begin(), handlers_.end(), [this](const Handler& h) { return (h.dma ? hw_.d_stat >> 16 : hw_.i_mask) >> h.cause & 1; }))
         return Fail("every thread waits and nothing is left that could wake one");
     if (Answer())
     {
         idle_from_ = s_.cycles;
         return;
     }
-    s_.cycles = std::max(s_.cycles, hw::Next(hw_));
-    if (s_.cycles - idle_from_ > 10 * hw::FIELD_CYCLES)
+    s_.cycles = std::max(s_.cycles, std::min({hw::Next(hw_), NextAlarm(), std::max(io.Next(), s_.cycles + 8000)}));
+    if (!io.Busy() && s_.cycles - idle_from_ > 10 * hw::FIELD_CYCLES)
         Fail("every thread waits, and no interrupt wakes one");
 }
 int32_t System::StartThread(uint32_t id, uint32_t arg)
@@ -378,6 +402,13 @@ void System::Trapped(State& s, Trap what, uint32_t word)
     auto& m = *(System*)s.user;
     if (what == Trap::Syscall)
         return m.Syscall(s.r[3].sw[0]);
+    if (what == Trap::Eret)
+    { // Back from an exception. Programs use it without one, to change Status and go on in one step (the library's timer code does).
+        const uint32_t level = s.cop0[COP0_STATUS] & STATUS_ERL ? STATUS_ERL : STATUS_EXL;
+        s.pc = s.cop0[level == STATUS_ERL ? COP0_ERROR_EPC : COP0_EPC];
+        s.cop0[COP0_STATUS] &= ~level;
+        return;
+    }
     const OpInfo* op = Decode(word);
     m.Fail(std::string(what == Trap::Unimplemented ? "can't run " : "trap: ") + (op ? op->name : "") + " " + Hex(word));
 }
@@ -386,8 +417,9 @@ void System::Syscall(int32_t number)
 {
     // A negative number is the same call made from an interrupt handler.
     const uint32_t n = (uint32_t)(number < 0 ? -number : number) & 0xFF;
-    if (auto own = own_syscalls_.find(n); own != own_syscalls_.end())
-        return Set32(s_, 2, CallGuest(own->second, Arg(0), Arg(1)));
+    // The program may have put a function of its own into the table. (A call from one of our stubs is for us: such a function calls what was there before.)
+    if (const uint32_t stub = SYSCALL_STUBS + n * STUB_SIZE, entry = U32(SYSCALL_TABLE + n * 4); entry != stub && s_.pc != stub + 8)
+        return Set32(s_, 2, CallGuest(entry, Arg(0), Arg(1), Arg(2)));
     int32_t v = 0;
     const uint32_t a0 = Arg(0), a1 = Arg(1), a2 = Arg(2);
     const bool thread_ok = a0 && a0 < threads_.size() && threads_[a0].status;
@@ -407,7 +439,7 @@ void System::Syscall(int32_t number)
             break;
         // `before`: another one's number, 0 first, -1 last (ps2autotests kernel/ee/interrupt)
         const auto at = a2 == 0 ? handlers_.begin() : std::find_if(handlers_.begin(), handlers_.end(), [a2](const Handler& h) { return h.id == a2; });
-        handlers_.insert(at, {++handler_id_, a0, a1, Arg(3), n == 18});
+        handlers_.insert(at, {++handler_id_, a0, a1, Arg(3), n == 18, false});
         v = (int32_t)handler_id_;
         break;
     }
@@ -421,6 +453,20 @@ void System::Syscall(int32_t number)
     case 22: case 23: case 28: case 29: // (En|Dis)ableDmac
         v = (hw_.d_stat >> (16 + (a0 & 15)) & 1) == (n & 1);
         hw_.seen_at = 0, hw_.d_stat = (hw_.d_stat & ~(0x10000u << (a0 & 15))) | (uint32_t)!(n & 1) << (16 + (a0 & 15));
+        break;
+    case 24: case 30: // SetAlarm(lines of the picture, func, arg): func(number, lines, arg) is called once when they have passed
+        v = -1;
+        if (alarms_.size() < MOST)
+            alarms_.push_back({++alarm_id_, a0 & 0xFFFF, a1, a2, s_.r[28].w[0], s_.cycles + (int64_t)(a0 & 0xFFFF) * hw::FIELD_CYCLES * 2 / 525}), v = (int32_t)alarm_id_;
+        break;
+    case 25: case 31: // ReleaseAlarm
+        v = std::erase_if(alarms_, [a0](const Alarm& x) { return x.id == a0; }) ? (int32_t)a0 : -1;
+        break;
+    case 92: case 93: case 94: case 95: // (En|Dis)able(Intc|Dmac)Handler(cause, number)
+        v = 0;
+        for (Handler& h : handlers_)
+            if (h.id == a1 && h.cause == a0 && h.dma == (n >= 94))
+                h.off = n & 1, v = 1;
         break;
     case 32: // CreateThread
     {
@@ -635,7 +681,37 @@ void System::Syscall(int32_t number)
                 Put32(a1 + k * 4, words[k]);
         }
         break;
-    case 2: case 104: case 120: // screen mode, cache, SifSetDChain
+    case 2: // the screen's mode (interlaced, television's norm, whole or half pictures); the pulses' own registers aren't here
+        Put32(0xB2000020, (a0 & 1) | (a2 & 1) << 1);
+        break;
+    case 104: case 107: case 120: // cache, SifStopDma, SifSetDChain (the wire is always ready)
+    case 13: case 14: case 15: // handlers for errors of the memory management and the like: they don't happen here
+    case 96: case 97: case 98: case 102: case 106: // the caches: there are none
+    case 125: case 126: // kinds of console: the ordinary one
+    case 130: // the memory management's table as it is at the start
+        break;
+    case 99: case 103: // GetCop0
+        v = (int32_t)s_.cop0[a0 & 31];
+        break;
+    case 115: // SetVSyncFlag
+        vsync_flag_[0] = a0, vsync_flag_[1] = a1;
+        break;
+    case 110: case 111: // (Set|Get)OsdConfigParam2(buffer, size, offset): more of the console's settings; none are set
+        for (uint32_t k = 0; k < sizeof settings2_ && k < a1 && a2 < sizeof settings2_ - k; k++)
+            if (n == 110)
+                settings2_[a2 + k] = ee::Load<uint8_t>(s_, a0 + k);
+            else
+                ee::Store<uint8_t>(s_, a0 + k, settings2_[a2 + k]);
+        break;
+    case 124: // Deci2Call: a line to a developer's PC. Nobody is there; 16 prints a text
+        v = -1;
+        if (a0 == 16)
+        {
+            uint32_t at = U32(a1);
+            for (uint8_t c; output.size() < 1u << 20 && (c = ee::Load<uint8_t>(s_, at)) != 0; at++)
+                io.print(std::string_view((const char*)&c, 1));
+            v = 0;
+        }
         break;
     case 112: // GsGetIMR
         v = (int32_t)hw_.imr;
@@ -648,6 +724,7 @@ void System::Syscall(int32_t number)
               // it has to, or the console would go on with the old ones. So compiled code looks again here.
         if (a0 == 2 && s_.code)
             std::memset(s_.code_ok, 0, s_.code->funcs);
+        new_code_ += a0 == 2;
         break;
     case 74: // SetOsdConfigParam: language, clock and screen settings, one word
         settings_ = U32(a0);
@@ -656,7 +733,7 @@ void System::Syscall(int32_t number)
         Put32(a0, settings_);
         break;
     case 116: // SetSyscall
-        own_syscalls_[a0 & 0xFF] = a1;
+        Put32(SYSCALL_TABLE + (a0 & 0xFF) * 4, a1);
         break;
     case 118: // SifDmaStat: always finished
         v = -1;
@@ -691,8 +768,15 @@ void System::CallHandlers(bool dma, uint32_t cause)
 {
     const std::vector<Handler> all = handlers_; // (a handler may take itself off the list)
     for (const Handler& h : all)
-        if (!done_ && h.dma == dma && h.cause == cause && (int32_t)CallGuest(h.func, cause, h.arg) < 0)
+        if (!done_ && !h.off && h.dma == dma && h.cause == cause && (int32_t)CallGuest(h.func, cause, h.arg) < 0)
             break;
+}
+int64_t System::NextAlarm() const
+{
+    int64_t due = INT64_MAX;
+    for (const Alarm& a : alarms_)
+        due = std::min(due, a.due);
+    return due;
 }
 bool System::Answer()
 {
@@ -700,14 +784,32 @@ bool System::Answer()
         return false;
     const int cause = hw::PendingInterrupt(hw_), channel = hw::PendingTransfer(hw_);
     if (cause < 0 && channel < 0)
-        return false;
+    {
+        if (alarms_.empty())
+            return false;
+        const auto a = std::min_element(alarms_.begin(), alarms_.end(), [](const Alarm& x, const Alarm& y) { return x.due < y.due; });
+        if (a == alarms_.end() || a->due > s_.cycles)
+            return false;
+        const Alarm now = *a;
+        alarms_.erase(a);
+        const ee::Reg gp = s_.r[28];
+        InInterrupt(true);
+        Set32(s_, 28, now.gp);
+        CallGuest(now.func, now.id, now.lines, now.arg);
+        s_.r[28] = gp;
+        InInterrupt(false);
+        if (current_)
+            threads_[current_].status = RUN;
+        Schedule();
+        return true;
+    }
     // The console's kernel clears the bit, then calls everybody who asked for it.
-    in_interrupt_ = true;
+    InInterrupt(true);
     if (cause >= 0)
         hw_.seen_at = 0, hw_.i_stat &= ~(1u << cause), CallHandlers(false, (uint32_t)cause);
     else
         hw_.seen_at = 0, hw_.d_stat &= ~(1u << channel), CallHandlers(true, (uint32_t)channel);
-    in_interrupt_ = false;
+    InInterrupt(false);
     if (current_)
         threads_[current_].status = RUN;
     Schedule();
@@ -718,7 +820,14 @@ bool System::Answer()
 void System::HalfPictures()
 {
     for (; pictures_ < hw_.pictures; pictures_++)
+    {
         io.HalfPicture();
+        const uint32_t to[2] = {std::exchange(vsync_flag_[0], 0), std::exchange(vsync_flag_[1], 0)};
+        if (to[0])
+            Put32(to[0], 1);
+        if (to[1])
+            Put32(to[1], U32(0xB2001000));
+    }
 }
 void System::SifTransfer(uint32_t list, uint32_t count)
 {
@@ -744,7 +853,7 @@ void System::Interrupts()
         return;
     }
     const Handler handler = *h;
-    in_interrupt_ = true;
+    InInterrupt(true);
     while (!io.to_main.empty() && !done_)
     {
         const std::vector<uint32_t> packet = io.to_main.front();
@@ -753,7 +862,7 @@ void System::Interrupts()
             Put32(io.main_packets + k * 4, packet[k]);
         CallGuest(handler.func, 5, handler.arg);
     }
-    in_interrupt_ = false;
+    InInterrupt(false);
     if (current_)
         threads_[current_].status = RUN; // (a thread that had suspended itself is an ordinary one again)
     Schedule();

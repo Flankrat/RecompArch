@@ -87,6 +87,21 @@ static struct
 
 static void (*text_out)(char);
 static uint32_t unknown_calls[3][8]; /* a bit per call nobody has written yet */
+static Ps1UnknownCall unknown_list[64];
+static unsigned unknown_count;
+static void note_unknown(MipsState* s, uint32_t table, uint32_t n)
+{
+    unsigned i, k;
+    for (i = 0; i < unknown_count; i++)
+        if (unknown_list[i].table == table && unknown_list[i].n == n) { unknown_list[i].times++; return; }
+    unknown_calls[table][n >> 5] |= 1u << (n & 31);
+    if (unknown_count == sizeof unknown_list / sizeof *unknown_list) return;
+    unknown_list[unknown_count].table = table;
+    unknown_list[unknown_count].n = n;
+    for (k = 0; k < 4; k++) unknown_list[unknown_count].a[k] = REG(A0 + k);
+    unknown_list[unknown_count].from = REG(RA);
+    unknown_list[unknown_count++].times = 1;
+}
 
 /* ---- memory ---- */
 static inline uint8_t* at(MipsState* s, uint32_t a) { return ps1_memory(s, a); }
@@ -717,7 +732,7 @@ int ps1_system(MipsState* s)
     done = table == 0 ? call_a(s, n) : table == 1 ? call_b(s, n) : call_c(s, n);
     if (!done) done = ps1_disc_call(s, table, n);
     if (!done) done = ps1_cards_call(s, table, n);
-    if (!done) unknown_calls[table][n >> 5] |= 1u << (n & 31);
+    if (!done) note_unknown(s, table, n);
     if (done != 2) s->pc = REG(RA);
     s->cycles += 40;
     return 1;
@@ -728,6 +743,7 @@ void ps1_system_start(MipsState* s, void (*text)(char))
     unsigned i;
     memset(&sys, 0, sizeof sys);
     memset(unknown_calls, 0, sizeof unknown_calls);
+    unknown_count = 0;
     ps1_cards_start();
     ps1_disc_start();
     for (i = 0; i < 8; i++) { put32(s, ENTRIES[i], STAY); put32(s, ENTRIES[i] + 4, 0); }
@@ -746,3 +762,4 @@ void ps1_system_start(MipsState* s, void (*text)(char))
     for (i = 0; i < 3; i++) { io_write(s, 0x1F801104 + 16 * i, 0, 2); io_write(s, 0x1F801108 + 16 * i, 0, 2); io_write(s, 0x1F801100 + 16 * i, 0, 2); }
 }
 int ps1_system_unknown(unsigned table, unsigned n) { return unknown_calls[table][n >> 5 & 7] >> (n & 31) & 1; }
+const Ps1UnknownCall* ps1_system_unknown_call(unsigned i) { return i < unknown_count ? &unknown_list[i] : NULL; }

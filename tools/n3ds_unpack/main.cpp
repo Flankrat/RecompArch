@@ -63,8 +63,11 @@ int Unpack(const fs::path& game, const fs::path& folder)
     }
     json += " \"modules\": [";
     int count = 0;
+    uint64_t room = program.romFs.size;   // (many names for the same bytes would grow without end, as in tools/n3ds/unpack.py)
     for (const Module& module : program.modules)
     {
+        if (module.data.size > room) return Fail("The file is damaged: its files overlap.");
+        room -= module.data.size;
         // (numbered, because a name inside a game is not to be trusted as a file name)
         const std::string name = "module_" + std::to_string(count) + ".bin";
         std::vector<uint8_t> bytes((size_t)module.data.size);

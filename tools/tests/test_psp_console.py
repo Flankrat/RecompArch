@@ -108,6 +108,8 @@ class Console(unittest.TestCase):
                 self.assertIn('last ' + picture_of(0x00FF00), text)
 
     # ---- files that a game writes itself
+    THREE = ('often_a.dat', 'often_b.dat', 'often_c.dat')
+
     def folder(self):
         f = tempfile.mkdtemp(dir=self.work)
         shutil.copy(os.path.join(self.work, 'saves.prx'), os.path.join(f, 'rom.bin'))
@@ -116,7 +118,7 @@ class Console(unittest.TestCase):
     def files(self, folder):
         """What each of the three files is: the number of its round, None (not there), or what is wrong with it."""
         out = []
-        for name in ('often_a.dat', 'often_b.dat', 'often_c.dat'):
+        for name in self.THREE:
             path = os.path.join(folder, 'memory_stick', name)
             if not os.path.exists(path):
                 out.append(None)
@@ -131,8 +133,45 @@ class Console(unittest.TestCase):
                 folder, code, f'{seconds:.3f}', *more]
 
     # ---- the other ways to save (often_a.dat alone; round 251 is the save from before)
+    def run_until(self, folder, code, how, later, changes=1, names=('often_a.dat',)):
+        """Plays and stops or kills it, `later` seconds after each of these files has got its place in this run (`changes`: so many times).
+        What was wrong, or ''. Not after a fixed time: on a busy PC the program may not have got anywhere by then. The first change is the
+        first round, whole; in mode k the second one is with records. (Before that a stop rightly brings the first round back there: what was
+        written so far may be half a save.) Seen from outside by the files' times only, so nothing is held open."""
+        paths = [os.path.join(folder, 'memory_stick', name) for name in names]
+        last, seen = [self.look(path) for path in paths], [0] * len(paths)
+        go = os.path.join(folder, 'go')
+        if os.path.exists(go):
+            os.remove(go)
+        p = subprocess.Popen(self.family(folder, code, later if how == 'stop' else 60, 'until=' + go), stdout=subprocess.PIPE, text=True)
+        end = time.monotonic() + 120
+        while min(seen) < changes and time.monotonic() < end and p.poll() is None:
+            for i, path in enumerate(paths):
+                now = self.look(path)
+                if now and now != last[i]:
+                    last[i], seen[i] = now, seen[i] + 1
+            time.sleep(0.005)
+        if how == 'stop':
+            with open(go, 'w'):
+                pass
+        else:
+            time.sleep(later)
+            p.kill()
+        said = p.communicate(timeout=120)[0]
+        if min(seen) < changes:
+            return f'the files did not get their place while the program ran: {said}'
+        return f'exit code {p.returncode}: {said}' if how == 'stop' and p.returncode else ''
+
+    def look(self, path):
+        try:
+            s = os.stat(path)
+        except OSError:
+            return None
+        return s.st_ino, s.st_mtime_ns, s.st_size
+
     def one_way(self, mode, code, how, times, first, step):
-        """Runs one after another on one memory stick, each stopped or killed a little later. What was wrong, and what the file was."""
+        """Runs one after another on one memory stick, each stopped or killed a little later. What was wrong, and what the file was.
+        `first`: seconds after the first round is in its place (mode k: the records)."""
         folder = self.folder()
         stick = os.path.join(folder, 'memory_stick')
         os.mkdir(stick)
@@ -143,16 +182,9 @@ class Console(unittest.TestCase):
             began = os.path.join(stick, 'began')
             if os.path.exists(began):
                 os.remove(began)
-            if how == 'stop':
-                r = subprocess.run(self.family(folder, code, first + n * step), capture_output=True, text=True, timeout=60)
-                if r.returncode:
-                    wrong.append(f'{n}: exit code {r.returncode}: {r.stdout}')
-            else:
-                p = subprocess.Popen(self.family(folder, code, 60), stdout=subprocess.DEVNULL)
-                time.sleep(first + n * step)
-                p.kill()
-                p.wait()
             path = os.path.join(stick, 'often_a.dat')
+            if said := self.run_until(folder, code, how, first + n * step, 2 if mode == 'k' else 1):
+                wrong.append(f'{n}: {said}')
             data = b''
             if os.path.exists(path):
                 with open(path, 'rb') as f:
@@ -184,25 +216,25 @@ class Console(unittest.TestCase):
 
     def test_other_ways_to_save(self):
         """Deleted and written anew, written beside and renamed, changed in place: whole after every stop and every kill."""
-        self.all_ways(*((mode, code, how, 24, 1, 0.043) for mode in 'dri' for code in (self.code['saves'], '') for how in ('stop', 'kill')))
+        self.all_ways(*((mode, code, how, 24, 0, 0.043) for mode in 'dri' for code in (self.code['saves'], '') for how in ('stop', 'kill')))
 
     def test_a_file_that_stays_open(self):
         """Every few seconds what was written so far is in its place, and once more when the player stops the game."""
         code = self.code['saves']
-        found = self.all_ways(*(('k', code, 'stop', 6, first, 0.043) for first in (6, 6.3)), ('k', '', 'stop', 12, 6, 0.043),
-                              *(('k', code, 'kill', 6, first, 0.043) for first in (8, 8.3)), ('k', '', 'kill', 12, 8, 0.043))
+        found = self.all_ways(*(('k', code, 'stop', 6, first, 0.043) for first in (0, 0.3)), ('k', '', 'stop', 12, 0, 0.043),
+                              *(('k', code, 'kill', 6, first, 0.043) for first in (0, 0.3)), ('k', '', 'kill', 12, 0, 0.043))
         for name, all_of_them in found.items():
             self.assertEqual(set(all_of_them), {'records'}, name)
 
     def test_a_save_that_never_ends(self):
         """Begun empty over a longer one and never closed: the older one stays."""
-        found = self.all_ways(*(('e', self.code['saves'], how, 12, 1.5, 0.6) for how in ('stop', 'kill')))
+        found = self.all_ways(*(('e', self.code['saves'], how, 12, 0.5, 0.6) for how in ('stop', 'kill')))
         for name, all_of_them in found.items():
             self.assertEqual(set(all_of_them), {251}, name)
 
     def test_the_last_save_is_finished(self):
         """The game has begun to save when it is stopped: it gets the time for it, and start() waits as long."""
-        found = self.all_ways(*(('o', code, 'stop', 12, 1.6, 0.09) for code in (self.code['saves'], '')))
+        found = self.all_ways(*(('o', code, 'stop', 12, 0.9, 0.09) for code in (self.code['saves'], '')))
         for name, all_of_them in found.items():
             self.assertIn(1, all_of_them, name)
 
@@ -211,18 +243,14 @@ class Console(unittest.TestCase):
         for code in (self.code['saves'], ''):
             folder = self.folder()
             for n in range(24):
-                r = subprocess.run(self.family(folder, code, 1 + n * 0.043), capture_output=True, text=True, timeout=60)
-                self.assertEqual(r.returncode, 0, r.stdout)
+                self.assertEqual(self.run_until(folder, code, 'stop', n * 0.043, names=self.THREE), '')
                 self.assertEqual([x for x in self.files(folder) if not isinstance(x, int)], [], f'stop {n}, {"compiled" if code else "interpreted"}')
 
     def test_killed_while_it_saves(self):
         """The window's own close button and a crash end the process at once: the old file or the new one, whole."""
         folder, had = self.folder(), [None] * 3
         for n in range(24):
-            p = subprocess.Popen(self.family(folder, self.code['saves'], 30), stdout=subprocess.DEVNULL)
-            time.sleep(1 + n * 0.043)
-            p.kill()
-            p.wait()
+            self.assertEqual(self.run_until(folder, self.code['saves'], 'kill', n * 0.043, names=self.THREE), '')
             now = self.files(folder)
             self.assertEqual([x for x, was in zip(now, had) if isinstance(x, str) or (x is None and was is not None)], [], f'kill {n}')
             had = now

@@ -21,6 +21,7 @@ struct SaveImportResult
     int imported = 0;                  // saves (GameCube) or files (Wii) brought in
     std::vector<std::string> lines;    // what happened, one line each, for the player
     std::string error;                 // non-empty: nothing usable was found
+    int failed = 0;                    // saves that could not be read or written (another try may work)
 };
 
 // The disc's game ID (6 characters) and whether it's a Wii disc, from an install's sys/boot.bin
@@ -62,13 +63,20 @@ std::vector<SaveImportGame> SaveImport_Games(const std::vector<std::filesystem::
 SaveImportResult SaveImport_All(const std::filesystem::path& source, const std::vector<SaveImportGame>& games, bool wii,
                                 const std::filesystem::path& waitingDir = {});
 
+// A Wii import that the program's end cut off between its last two steps (the old save is aside, the new one is whole
+// but not under its name yet) is finished; after one that got less far the old save is still there and stays. Asked before
+// anything reads the game's save: at its start (SaveImport_TakeWaiting), here and in save_export.cpp
+void SaveImport_Recover(const std::string& gameId, const std::filesystem::path& nandDir);
+
 // Where saves of games that aren't installed wait (SaveImport_All): <the user folder>/saves_waiting
 std::filesystem::path SaveImport_WaitingDir();
 
 // At a game's start (main.cpp, before its saves are opened): saves imported for it before it was
 // installed (SaveImport_All with a waitingDir) are imported into its own saves now, the same
 // way (a save already there of the same name is kept aside, never lost); the waiting folder
-// is then renamed <code>.imported. Returns what was brought in (0: nothing waited).
+// is then renamed <code>.imported. Each is used once: a save that was written after the waiting one
+// was put there (by the game, or by this import when the program ended before the folder had its new
+// name) is never replaced by it. Returns what was brought in (0: nothing waited).
 int SaveImport_TakeWaiting(const std::string& gameId, const std::filesystem::path& nandDir);
 
 // What Dolphin has on this computer of the installed games: for each game with a save there,

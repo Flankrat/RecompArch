@@ -13,6 +13,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 import zipfile
@@ -28,7 +29,7 @@ import vita_program  # noqa: E402
 from cxx_compiler import find_cxx  # noqa: E402
 
 LIBRARY = ('vita/vita_family.cpp', 'vita/cpu/vita_code.cpp', 'arm/arm_functions.cpp', 'arm/arm_vfp.cpp',
-           *(f'vita/kernel/vita_{n}.cpp' for n in ('clock', 'devices', 'files', 'functions', 'guard', 'gxm', 'gxm_drawing', 'kernel', 'memory', 'more', 'sync')),
+           *(f'vita/kernel/vita_{n}.cpp' for n in ('clock', 'devices', 'files', 'font', 'functions', 'guard', 'gxm', 'gxm_drawing', 'kernel', 'memory', 'more', 'sync')),
            *(f'vita/gpu/vita_{n}.cpp' for n in ('card', 'known', 'shader')))
 A, B, X, Y, UP, DOWN, LEFT, RIGHT, START, SELECT, LB, RB = 0x1000, 0x2000, 0x4000, 0x8000, 1, 2, 4, 8, 0x10, 0x20, 0x100, 0x200         # XInput's
 MISSING = "notice: Not everything is there: This game uses something RecompArch doesn't have for the Vita yet, so parts may be missing."
@@ -105,13 +106,28 @@ class FamilyTest(unittest.TestCase):
         os.mkdir(self.folder)
 
     def play(self, script, game=None, library=None, code=0, **more):
-        """-> what was said, line by line"""
+        """-> what was said, line by line. A full PC can hold a stop up for the five seconds that the hub waits (seen: 5.2 s with 28 busy threads):
+        then it is played again, a few times. A program that really doesn't stop doesn't do so in any of them"""
         path = os.path.join(self.folder, 'script.txt')
         with open(path, 'w', encoding='utf-8') as f:
             f.write(script)
-        r = subprocess.run([self.play_exe, self.family, game or self.game, library or self.library, self.folder, path], capture_output=True, text=True, errors='replace', timeout=300, **more)
+        for _ in range(4):
+            r = subprocess.run([self.play_exe, self.family, game or self.game, library or self.library, self.folder, path], capture_output=True, text=True, errors='replace', timeout=300, **more)
+            if r.returncode != 4 or 'stop() took too long' not in r.stdout:
+                break
         self.assertEqual(r.returncode, code, r.stdout[-3000:] + r.stderr[-1000:])
         return r.stdout.splitlines()
+
+    def quickest(self, limit, play):
+        """What play() -> lines says when its stop took less than `limit` ms. A busy PC makes a stop longer, never shorter: so one of a few has to be
+        in time, and one that waits too long by itself never is"""
+        times = []
+        for _ in range(6):
+            lines = play()
+            times.append(int(next(re.search(r'\d+', line)[0] for line in lines if line.startswith('stopped in'))))
+            if times[-1] < limit:
+                return lines
+        self.fail(f'each stop took longer than {limit} ms: {times}')
 
     def place(self, name):
         return os.path.join(self.folder, 'saves', 'vita', 'ux0', 'data', name)
@@ -120,22 +136,19 @@ class FamilyTest(unittest.TestCase):
         with open(self.place(name), 'rb') as f:
             return f.read()
 
-    def kill(self, script, seconds):
-        """Plays, and ends the whole process from outside so long after the program began"""
+    def kill(self, script, pictures, microseconds=0):
+        """Plays, and ends the whole process from outside at this picture of the program (or so long after it). Not after a fixed time: on a busy PC
+        the program may not have got anywhere by then"""
         path = os.path.join(self.folder, 'script.txt')
         with open(path, 'w', encoding='utf-8') as f:
-            f.write(script)
+            f.write(script + f'tell {pictures}\n')
         p = subprocess.Popen([self.play_exe, self.family, self.game, self.library, self.folder, path], stdout=subprocess.PIPE, text=True)
-        for line in p.stdout:
-            if line.startswith('presses'):
-                break
-        try:
-            p.wait(seconds)
-        except subprocess.TimeoutExpired:
-            pass
+        told = any(line == 'told\n' for line in p.stdout)
+        time.sleep(microseconds / 1e6)
         p.kill()
         p.stdout.close()
         p.wait()
+        self.assertTrue(told, 'the program ended before that picture')
 
     def whole(self, size, *names):
         """Each of these files, if it is there, has this size and holds one number"""
@@ -177,7 +190,7 @@ class FamilyTest(unittest.TestCase):
         """A function we haven't got, after which the program waits for ever: the player hears of it, once. One that only waits says nothing"""
         lines = self.play(f'pad 5 {RB:x}\nstop 40\n')
         self.assertEqual(lines.count(MISSING), 1, lines)
-        self.assertIn('[vita] not there yet: sceFontClose', lines)
+        self.assertIn('[vita] not there yet: sceAvPlayerInit', lines)
         self.assertNotIn(MISSING, self.play(f'pad 5 {UP:x}\nstop 20\n'))
 
     def test_missed_code(self):
@@ -221,7 +234,7 @@ class FamilyTest(unittest.TestCase):
         """The same when the whole process is ended from outside, as when the PC goes off"""
         there = set()
         for n in range(int(os.environ.get('RECOMP_VITA_STOPS', '24'))):
-            self.kill(f'pad 2 {SELECT | (DOWN if n % 2 else 0):x}\n', 0.4 + n * 0.0371)
+            self.kill(f'pad 2 {SELECT | (DOWN if n % 2 else 0):x}\n', 24 + n * 9 // 4, n * 977 % 16667)
             self.whole(65536, 'whole.bin'), self.whole(8192, 'place.bin'), self.whole(6144, 'slow.bin', 'anew.bin')
             now = {name for name in ('whole.bin', 'place.bin', 'slow.bin', 'anew.bin') if os.path.exists(self.place(name))}
             self.assertEqual(there - now, set(), n)             # (what was there once doesn't go away)
@@ -246,19 +259,22 @@ class FamilyTest(unittest.TestCase):
         self.assertGreater(begun, 4)
         # one that rests for three seconds in the middle, over an older one: ended there, the older one stays
         old = self.saved('once.bin')
-        self.kill(f'pad 7 {A | DOWN:x}\n', 2.4)
+        self.kill(f'pad 7 {A | DOWN:x}\n', 144)
         self.assertEqual(self.saved('once.bin'), old)
 
     def test_a_file_that_stays_open(self):
         """A log that is written at each picture and never closed: all of it is there after a stop, nearly all when the process is ended"""
-        lines = self.play(f'pad 5 {LEFT:x}\nstop 200\n')
-        self.assertLess(int(next(re.search(r'\d+', line)[0] for line in lines if line.startswith('stopped in'))), 1000)
+        def play():
+            if os.path.exists(self.place('log.bin')):
+                os.remove(self.place('log.bin'))
+            return self.play(f'pad 5 {LEFT:x}\nstop 200\n')
+        self.quickest(1000, play)
         data = self.saved('log.bin')
         there = struct.unpack(f'<{len(data) // 4}I', data)
         self.assertEqual(there, tuple(range(1, len(there) + 1)))
         self.assertGreater(len(there), 190)
         os.remove(self.place('log.bin'))
-        self.kill(f'pad 5 {LEFT:x}\n', 4)
+        self.kill(f'pad 5 {LEFT:x}\n', 240)
         data = self.saved('log.bin')
         there = struct.unpack(f'<{len(data) // 4}I', data)
         self.assertEqual(there, tuple(range(1, len(there) + 1)))
@@ -271,12 +287,12 @@ class FamilyTest(unittest.TestCase):
         for how in ('stop', 'kill'):
             with open(self.place('log.bin'), 'wb') as f:
                 f.write(old)
-            self.play(f'pad 5 {LEFT:x}\nstop 420\n') if how == 'stop' else self.kill(f'pad 5 {LEFT:x}\n', 8)
+            self.play(f'pad 5 {LEFT:x}\nstop 420\n') if how == 'stop' else self.kill(f'pad 5 {LEFT:x}\n', 480)
             self.assertEqual(self.saved('log.bin'), old, how)
         # after half a minute it is no save any more, if it isn't the shorter one
         with open(self.place('log.bin'), 'wb') as f:
             f.write(b'old!')
-        self.kill(f'pad 5 {LEFT:x}\n', 40)
+        self.kill(f'pad 5 {LEFT:x}\n', 2400)
         data = self.saved('log.bin')
         self.assertEqual(struct.unpack(f'<{len(data) // 4}I', data), tuple(range(1, len(data) // 4 + 1)))
         self.assertGreater(len(data) // 4, 900)
@@ -285,13 +301,16 @@ class FamilyTest(unittest.TestCase):
         """Stopped while the program sleeps in the middle of a save, picture by picture: changed in place, removed and not written anew, and one that
         follows a long rest in a file that stays open. What was whole stays"""
         os.makedirs(os.path.dirname(self.place('x')))
-        for button, name, stop, wanted in ((UP, 'rests.bin', 60, 7), (UP, 'rests.bin', 200, 7), (DOWN, 'gone.bin', 40, 7), (RIGHT, 'later.bin', 480, 1), (RIGHT, 'later.bin', 600, 1)):
-            with open(self.place(name), 'wb') as f:
-                f.write(struct.pack('<I', 7) * 2048)
-            lines = self.play(f'pad 5 {B | button:x}\nstop {stop}\n')
-            self.assertIn('begun', lines)
-            self.assertLess(int(next(re.search(r'\d+', line)[0] for line in lines if line.startswith('stopped in'))), 2500)
-            self.assertEqual(self.saved(name), struct.pack('<I', wanted) * 2048, (name, stop))
+        # (stopped so many pictures after the program has said that it waits)
+        for button, name, stop, wanted in ((UP, 'rests.bin', 50, 7), (UP, 'rests.bin', 190, 7), (DOWN, 'gone.bin', 30, 7), (RIGHT, 'later.bin', 50, 1), (RIGHT, 'later.bin', 170, 1)):
+            def play():
+                with open(self.place(name), 'wb') as f:
+                    f.write(struct.pack('<I', 7) * 2048)
+                lines = self.play(f'pad 5 {B | button:x}\nsaid begun\nstop {stop}\n')
+                self.assertIn('begun', lines)
+                self.assertEqual(self.saved(name), struct.pack('<I', wanted) * 2048, (name, stop))
+                return lines
+            self.quickest(2500, play)
 
     def test_saved_often_into_an_open_file(self):
         """All of it every two seconds, never closed: after a stop and after a kill one of the last saves is there, whole"""
@@ -299,14 +318,14 @@ class FamilyTest(unittest.TestCase):
         for how in ('stop', 'kill'):
             with open(self.place('often.bin'), 'wb') as f:
                 f.write(struct.pack('<I', 0) * 2048)
-            self.play(f'pad 5 {B | LEFT:x}\nstop 1200\n') if how == 'stop' else self.kill(f'pad 5 {B | LEFT:x}\n', 20)
+            self.play(f'pad 5 {B | LEFT:x}\nstop 1200\n') if how == 'stop' else self.kill(f'pad 5 {B | LEFT:x}\n', 1200)
             self.whole(8192, 'often.bin')
             self.assertGreater(struct.unpack('<I', self.saved('often.bin')[:4])[0], 4, how)
         # begun empty over an older one that is as long: not before half a minute, and then in spite of the short rests
         for seconds, least, most in ((14, 0, 0), (42, 10, 30)):
             with open(self.place('empty.bin'), 'wb') as f:
                 f.write(struct.pack('<I', 0) * 2048)
-            self.kill(f'pad 5 {B | LB:x}\n', seconds)
+            self.kill(f'pad 5 {B | LB:x}\n', seconds * 60)
             self.whole(8192, 'empty.bin')
             number = struct.unpack('<I', self.saved('empty.bin')[:4])[0]
             self.assertTrue(least <= number <= most, (seconds, number))
@@ -318,7 +337,7 @@ class FamilyTest(unittest.TestCase):
                 os.remove(self.place('twice.bin'))      # (each from the beginning: a whole one from the round before would rightly stay)
             lines = []
             if how == 'kill':
-                self.kill(f'pad 5 {B | RB:x}\n', 11)
+                self.kill(f'pad 5 {B | RB:x}\n', 660)
             else:
                 lines = self.play(f'pad 5 {B | RB:x}\nstop {900 if how == "closed" else 660}\n')
                 self.assertIn('closed' if how == 'closed' else 'begun', lines)
@@ -334,7 +353,7 @@ class FamilyTest(unittest.TestCase):
             if how == 'stop':
                 self.assertTrue(any(line.startswith('held 1 ') for line in self.play(f'pad 5 {RIGHT:x}\nstop 30\n')))
             else:
-                self.kill(f'pad 5 {RIGHT:x}\n', 2)
+                self.kill(f'pad 5 {RIGHT:x}\n', 120)
             self.assertEqual(len(self.saved('held.bin')), 4, how)
         self.assertEqual(os.listdir(os.path.dirname(self.place('x'))), ['held.bin'])
 
@@ -364,7 +383,6 @@ class FamilyTest(unittest.TestCase):
         """As a virus scanner does: somebody opens each copy as soon as the program closes it, and lets nobody write or rename it for a moment"""
         import ctypes
         import threading
-        import time
         from ctypes import wintypes
         kernel32 = ctypes.WinDLL('kernel32')
         kernel32.CreateFileW.restype = wintypes.HANDLE

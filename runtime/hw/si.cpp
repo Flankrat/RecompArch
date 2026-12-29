@@ -75,6 +75,19 @@ std::mutex s_gbaLock;
 std::deque<TcpSocket*> s_waitingSocks, s_waitingClocks;
 std::atomic<bool> s_gbaWaiting{ false };
 
+// A connection put in the queue. One for each of the four ports waits at most: with every new one the
+// longest waiting is closed.
+void Wait(std::deque<TcpSocket*>& q, TcpSocket* s)
+{
+    std::lock_guard g(s_gbaLock);
+    q.push_back(s);
+    while (q.size() > 4)
+    {
+        Tcp_Close(q.front());
+        q.pop_front();
+    }
+}
+
 void StartGbaWaiter()
 {
     if (s_gbaWaiting.exchange(true)) return;   // (once)
@@ -93,15 +106,11 @@ void StartGbaWaiter()
         {
             if (TcpSocket* c = Tcp_Accept(server))
             {
-                std::lock_guard g(s_gbaLock);
-                s_waitingSocks.push_back(c);
-                LOG_INFO("GBA link: a GBA connected");
+                Wait(s_waitingSocks, c);
+                // (a program that connects again and again doesn't fill the log)
+                if (static int told = 0; told < 100 && ++told) LOG_INFO("GBA link: a GBA connected");
             }
-            if (TcpSocket* c = Tcp_Accept(clock))
-            {
-                std::lock_guard g(s_gbaLock);
-                s_waitingClocks.push_back(c);
-            }
+            if (TcpSocket* c = Tcp_Accept(clock)) Wait(s_waitingClocks, c);
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     }).detach();
@@ -110,10 +119,17 @@ void StartGbaWaiter()
 TcpSocket* NextFrom(std::deque<TcpSocket*>& q)
 {
     std::lock_guard g(s_gbaLock);
-    if (q.empty()) return nullptr;
-    TcpSocket* s = q.front();
-    q.pop_front();
-    return s;
+    while (!q.empty())
+    {
+        TcpSocket* s = q.front();
+        q.pop_front();
+        // (one that has gone again meanwhile doesn't take a port; nothing was asked yet, so there is
+        // nothing to lose in what it sent)
+        uint8_t early[16];
+        if (Tcp_Recv(s, early, sizeof(early), 0) >= 0) return s;
+        Tcp_Close(s);
+    }
+    return nullptr;
 }
 
 // The time the real cable takes for a command and its answer, in timebase ticks (Dolphin's
