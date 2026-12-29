@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The whole gate before a merge: every step of ci.yml on Windows, Linux and Android, for pull requests merged onto main (or for main
+# itself), split over about 15 of GitHub's standard machines instead of one after the other.
+#   gh workflow run gate.yml -R Flankrat/RecompArch -f prs="219=1f0c3e55 206=9a1b2c3d"     (none: main as it is)
+# Each pull request is named with its head, so that what is merged is what was looked at; its branch has to be in this repository.
+# The table at the end fails when a part failed, or when a step, a Python test or a target of ci.yml was run by no part.
+# Not tested by it: changes to these workflow files and .github/ci themselves (start it on their branch for that), and Mac code.
+name: Gate
+run-name: "Gate: main ${{ inputs.prs && format('+ {0}', inputs.prs) || '' }} (${{ inputs.systems }})"
+
+on:
+  workflow_dispatch:
+    inputs:
+      prs:
+        description: "Pull requests, merged in this order: 219=<head, 8 digits or more> 206=... (empty: main itself)"
+        type: string
+        default: ''
+      systems:
+        description: Systems
+        type: choice
+        options: [all, windows, linux, both, android]
+        default: all
+
+permissions:
+  contents: read
+
+# (one after the other: two at once would share the 20 machines GitHub gives a free account at a time)
+concurrency:
+  group: gate
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    uses: ./.github/workflows/parts.yml
+    with:
+      mode: gate
+      prs: ${{ inputs.prs }}
+      systems: ${{ inputs.systems }}
