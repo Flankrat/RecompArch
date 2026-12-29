@@ -10,7 +10,7 @@ int main(void)
 {
     static u16 texture[16 * 16];
     static const u8 BLOCKS[5] = { 1, 4, 5, 8, 16 };
-    static u32 shapes[6 * 5], many[128], packet[2];
+    static u32 shapes[6 * 5], many[128], packet[2], more[24];
     u32 n, k, right;
     RESULTS[0] = 0;
     gpu_start();
@@ -56,6 +56,26 @@ int main(void)
         for (n = right = 0; n < 24; n++) right += pixels(4 * n, 2 * n) == (n + 1) * 0x10001u;
         put(right);
     }
+    /* more than the FIFO holds, sent while a picture is read back: nothing is drawn meanwhile, and the program reads only when the
+     * DMA is done. So the DMA doesn't wait for room. What fits is drawn afterwards */
+    more[0] = 0x6000FF00; more[1] = 50u << 16 | 200; more[2] = 8u << 16 | 8;
+    fill(0x0000FF, 200, 50, 8, 8);
+    gpu_ready(); GP0 = 0x01000000; GP0 = 0xC0000000; GP0 = 50u << 16 | 200; GP0 = 1u << 16 | 2;
+    while (!(GP1 & 1u << 27)) {}
+    GP1 = 0x04000001;
+    R32(0x1F8010A0) = (u32)more; R32(0x1F8010A4) = 1u << 16 | 24; R32(0x1F8010A8) = 0x01000201;
+    for (n = 0; n < 100000 && R32(0x1F8010A8) & 1u << 24; n++) {}
+    put(R32(0x1F8010A8) & 1u << 24); put(GP0); put(pixels(200, 50));
+    /* a transfer in one piece doesn't ask the drawing chip: it is over long before the large shape in front of it is drawn */
+    for (n = 0; n < 24; n += 3) { more[n] = 0x60000000; more[n + 1] = 0; more[n + 2] = 1u << 16 | 1; }
+    gpu_ready(); GP0 = 0x2A404040; GP0 = 0; GP0 = 319; GP0 = 239u << 16; GP0 = 239u << 16 | 319;
+    R16(0x1F801124) = 0x0200; R16(0x1F801120) = 0;                                                       /* timer 2: every 8 of the clock */
+    R32(0x1F8010A0) = (u32)more; R32(0x1F8010A4) = 24; R32(0x1F8010A8) = 0x11000001;
+    for (n = 0; n < 100000 && R32(0x1F8010A8) & 1u << 24; n++) {}
+    n = R16(0x1F801120); put(R32(0x1F8010A8) & 1u << 24); put(n < 500);
+    for (n = 0; n < 100000 && !(GP1 & 1u << 26) && R16(0x1F801120) < 60000; n++) {}
+    put(R16(0x1F801120) > 4000);
+    GP1 = 0x01000000; GP1 = 0x04000000;                                                                  /* what didn't fit is thrown away */
     /* a list whose link leads out of memory stops there: the channel says that it has ended, and where */
     packet[0] = 0x01800000u | ((u32)shapes & 0x1FFFFC); packet[1] = 0;
     gpu_ready(); GP1 = 0x04000002; R32(0x1F8010F4) = 0x7F840000;

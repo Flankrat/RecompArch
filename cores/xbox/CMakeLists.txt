@@ -177,6 +177,14 @@ if(NOT RECOMP_CORE_PLAYER_BUILD)
         find_package(Threads REQUIRED)
         target_link_libraries(recomparch_xbox_texture_check PRIVATE m Threads::Threads)
     endif()
+    # The software renderer's fast way of filling triangles against its plain one, bit for bit (patch 0060;
+    # the program includes nv2a_pb_exec.c itself)
+    add_executable(recomparch_xbox_fill_check selftest/fill_check.c
+        ${_k}/nv2a_vsh_interp.c ${_k}/nv2a_combiner.c ${_k}/nv2a_flip_hold.c)
+    target_include_directories(recomparch_xbox_fill_check PRIVATE "${_k}" "${XBOXRECOMP_DIR}/src")
+    if(NOT WIN32)
+        target_link_libraries(recomparch_xbox_fill_check PRIVATE m Threads::Threads)
+    endif()
 endif()
 # The console family library's own code and the boot compiled without any game too (CI has no
 # game): a change that breaks them is caught there, not only on a PC with a game set up. (Not

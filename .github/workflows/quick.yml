@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# A few named tests of one branch or commit on GitHub's standard machines (4 processors, 16 GB; free for a public repository),
+# for what needs no game, no key, no graphics card and no measuring of speed. Only the named programs are built.
+#   gh workflow run quick.yml -R Flankrat/RecompArch -f ref=<branch or commit> -f systems=both -f cpp="config_test save_file_test" -f py="test_rpx"
+# The page of the run has a table of what passed. How it is split: .github/ci/parts.py
+name: Quick test
+run-name: "Quick test ${{ inputs.label }}: ${{ inputs.ref }} (${{ inputs.systems }})"
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch or commit of this repository
+        required: true
+        type: string
+      systems:
+        description: Systems
+        type: choice
+        options: [both, linux, windows]
+        default: both
+      cpp:
+        description: C++ test programs (recomparch_config_test or config_test, with spaces between)
+        type: string
+        default: ''
+      py:
+        description: Python tests of tools/tests (test_rpx or rpx), or all
+        type: string
+        default: ''
+      label:
+        description: Who asks, or what for (runs with the same branch and label wait for each other)
+        type: string
+        default: ''
+      fresh:
+        description: Compile everything anew, without the compiler's cache
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quick-${{ inputs.ref }}-${{ inputs.label }}
+  cancel-in-progress: false
+
+jobs:
+  quick:
+    uses: ./.github/workflows/parts.yml
+    with:
+      mode: quick
+      ref: ${{ inputs.ref }}
+      systems: ${{ inputs.systems }}
+      cpp: ${{ inputs.cpp }}
+      py: ${{ inputs.py }}
+      fresh: ${{ inputs.fresh }}
