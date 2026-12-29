@@ -70,7 +70,7 @@ int s_leftOut = 0;
     s_leftOut++;
     std::printf("LEFT OUT: %s\n", what.c_str());
 }
-int Result()
+int LastLine()
 {
     std::printf("%d checks, %d failed", s_checks, s_failed);
     if (s_leftOut) std::printf(", %d parts LEFT OUT (named above)", s_leftOut);
@@ -980,7 +980,7 @@ int main(int count, char** arguments)
         while (Clock::now() - began < std::chrono::seconds(std::atoi(arguments[2]))) Anything(root, 5, random);
         std::error_code e;
         if (!s_failed) fs::remove_all(root, e);
-        return Result();
+        return LastLine();
     }
     Views(root);
     Twice(root);
@@ -998,5 +998,5 @@ int main(int count, char** arguments)
     Kills(root, times, random);
     std::error_code e;
     if (!s_failed) fs::remove_all(root, e);
-    return Result();
+    return LastLine();
 }
