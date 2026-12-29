@@ -8,6 +8,10 @@
 //   touch N X Y                          a finger on the picture, -1 to 1, up positive. touch N off: none any more
 //   picture N FILE                       that picture, as a PPM
 //   pause N MILLISECONDS                 paused for so long; no picture may come meanwhile
+//   said WORDS                           waits until the program has said a line with these words (at most a minute); the lines after this one
+//                                        count their N from there. (On a busy PC a program may not have got so far by a picture that is counted
+//                                        from the first one.) One such line in a script
+//   tell N                               prints "told" at picture N, for whoever ends this program from outside then
 //   stop N [MICROSECONDS]                stop, so long after picture N
 // At the end a line: how it ended, pictures, sound and how much of it wasn't silent. Exit code 0: it went as asked. 1: open() refused (its sentence
 // is printed). 4: stop() took too long, or a picture came while it was paused
@@ -46,6 +50,8 @@ uint64_t s_frames = 0, s_loud = 0;
 uint32_t s_sum = 0x811C9DC5u;
 std::string s_folder;
 std::map<uint32_t, std::string> s_files;
+std::string s_words;                    // what `said` waits for, under s_lock
+std::atomic<bool> s_heard{false};
 
 int Path(const RaHost*, RaPathKind kind, char* out, size_t size)
 {
@@ -99,7 +105,13 @@ int Pointer(const RaHost*, uint32_t, RaPointer* out)
 }
 int Body(const RaHost*, RaBodyFrame*) { return RA_ERR_UNSUPPORTED; }
 float Action(const RaHost*, const char*) { return 0; }
-void Log(const RaHost*, RaLogLevel, const char*, const char* text) { std::printf("%s\n", text); std::fflush(stdout); }
+void Log(const RaHost*, RaLogLevel, const char*, const char* text)
+{
+    std::printf("%s\n", text);
+    std::fflush(stdout);
+    const std::lock_guard lock(s_lock);
+    if (!s_words.empty() && std::strstr(text, s_words.c_str())) s_heard = true;
+}
 void Note(const RaHost*, const char*, const char*) {}
 void Notice(const RaHost*, RaNoticeKind, const char* title, const char* text) { std::printf("notice: %s: %s\n", title, text); std::fflush(stdout); }
 }   // namespace
@@ -143,18 +155,28 @@ int main(int argc, char** argv)
             std::istringstream words(line);
             std::string what, file;
             uint32_t n;
-            if (words >> what >> n >> file && what == "picture") s_files[n] = file;
+            if (line.starts_with("said ")) s_words = line.substr(5);
+            else if (words >> what >> n >> file && what == "picture") s_files[n] = file;
         }
     }
     std::thread player([&]
     {
         std::istringstream lines(all);
+        uint32_t from = 0;
         for (std::string line; std::getline(lines, line);)
         {
             std::istringstream words(line);
             std::string what;
             uint32_t n = 0;
+            if (line.starts_with("said "))
+            {
+                for (const int64_t began = now(); !s_heard && !over && now() - began < 60000;) std::this_thread::sleep_for(std::chrono::microseconds(200));
+                if (!s_heard && !over) std::printf("the program never said it\n"), code = 4;
+                from = s_pictures;
+                continue;
+            }
             if (!(words >> what >> n)) continue;
+            n += from;
             while (s_pictures <= n && !over) std::this_thread::sleep_for(std::chrono::microseconds(200));
             if (over) return;
             if (what == "pad")
@@ -187,13 +209,14 @@ int main(int argc, char** argv)
                 { const std::lock_guard lock(s_lock); s_paused = false; }
                 family->pause(game, 0);
             }
+            else if (what == "tell") std::printf("told\n"), std::fflush(stdout);
             else if (what == "stop")
             {
                 int us = 0;
                 words >> us;
                 std::this_thread::sleep_for(std::chrono::microseconds(us));
                 asked = now();
-                if (family->stop(game) != RA_OK) code = 4;
+                if (family->stop(game) != RA_OK) std::printf("stop() took too long\n"), std::fflush(stdout), code = 4;
                 return;
             }
         }

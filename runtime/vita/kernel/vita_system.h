@@ -18,6 +18,7 @@
 namespace vita
 {
 struct VitaGraphics;                                    // vita_gxm.h
+struct VitaFonts;                                       // vita_font.h
 
 struct VitaKernel::System
 {
@@ -89,6 +90,8 @@ struct VitaKernel::System
     std::map<int, Block> blocks;
     struct Heap { uint32_t size = 0; std::map<uint32_t, uint32_t> taken; };         // (address -> how much)
     std::map<uint32_t, Heap> heaps;                     // sceClibMspace...: by where they are
+    std::string fontFile;                               // a TrueType file that stands in for the console's own fonts. Empty: there is none
+    std::shared_ptr<VitaFonts> fonts;                   // made when a program first asks for one
     uint32_t message = 0, messageMode = 0, keyboard = 0;        // the system's message and its keyboard: SceCommonDialogStatus
     std::map<int, File> files;
     std::vector<std::shared_ptr<Unfinished>> unfinished;        // those of the files being written
@@ -125,6 +128,9 @@ std::span<const VitaNamed> VitaDevices();               // vita_devices.cpp
 std::span<const VitaNamed> VitaSync();                  // vita_sync.cpp
 std::span<const VitaNamed> VitaClock();                 // vita_clock.cpp
 std::span<const VitaNamed> VitaMore();                  // vita_more.cpp
+std::span<const VitaNamed> VitaFont();                  // vita_font.cpp
 std::span<const VitaNamed> VitaGxm();                   // vita_gxm.cpp
 std::span<const VitaNamed> VitaGxmDrawing();            // vita_gxm_drawing.cpp
+// A whole file by the program's name for it, as it is now. False: it isn't there, or is larger than this (vita_files.cpp)
+bool VitaReadFile(VitaKernel& k, const std::string& name, size_t most, std::vector<uint8_t>& bytes);
 }   // namespace vita

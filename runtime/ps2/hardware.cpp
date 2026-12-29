@@ -5,6 +5,7 @@
 #include "hardware.h"
 
 #include <algorithm>
+#include <bit>
 #include <cstring>
 
 namespace hw
@@ -480,17 +481,13 @@ int64_t Next(const Machine& h)
 }
 int PendingInterrupt(const Machine& h)
 {
-    for (int n = 0; n < 16; n++)
-        if (h.i_stat & h.i_mask & 1u << n)
-            return n;
-    return -1;
+    const uint32_t waits = h.i_stat & h.i_mask & 0xFFFF;
+    return waits ? std::countr_zero(waits) : -1;
 }
 int PendingTransfer(const Machine& h)
 {
-    for (int n = 0; n < 16; n++)
-        if (h.d_stat & h.d_stat >> 16 & 1u << n)
-            return n;
-    return -1;
+    const uint32_t waits = h.d_stat & h.d_stat >> 16 & 0xFFFF;
+    return waits ? std::countr_zero(waits) : -1;
 }
 
 namespace
@@ -656,6 +653,7 @@ void WriteChip(Machine& h, uint32_t address, uint64_t v)
     case 0x1040: h.to_main = v & 1; return;
     case 0x1080: h.chip.signal = (uint32_t)v, h.chip.label = (uint32_t)(v >> 32); return;
     case 0x0000: h.chip.pmode = v; return;
+    case 0x0020: h.chip.smode2 = v; return;
     case 0x0070: h.chip.dispfb[0] = v; return;
     case 0x0080: h.chip.display[0] = v; return;
     case 0x0090: h.chip.dispfb[1] = v; return;

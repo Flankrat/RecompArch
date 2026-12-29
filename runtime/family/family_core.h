@@ -64,8 +64,9 @@ bool Family_Paused();
 void Family_Stop();
 // Stop and the end of the program for a caller that can't wait (the window's thread: the game may
 // need it to finish): Family_Stop on a thread of its own, then `end`, once. A family that hangs
-// in its stop doesn't keep the program open: `end` comes after limitMs at the latest.
-void Family_StopThenEnd(void (*end)(), uint32_t limitMs);
+// in its stop doesn't keep the program open: `end` comes after limitMs at the latest. stopped: whether
+// the family was through; false when the time ran out, so what it was still saving may be lost.
+void Family_StopThenEnd(void (*end)(bool stopped), uint32_t limitMs);
 // The hub saved settings: the family takes what can change while playing
 void Family_ApplySettings();
 // Reset to power-on: false if the family can't (the hub then restarts the game)

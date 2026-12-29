@@ -149,6 +149,7 @@ void DcMachine::Reset()
     std::fill(&irq_state[0], &irq_state[3], 0u);
     std::fill(&irq_mask[0][0], &irq_mask[0][0] + 9, 0u);
     std::fill(std::begin(sb), std::end(sb), 0u);
+    sb[0x888 / 4] = 1;                              // 13000000 is the other layout than 11000000 (Area4); programs may say otherwise
     std::fill(std::begin(pvr), std::end(pvr), 0u);
     pvr[0] = 0x17FD11DB, pvr[1] = 0x11;             // the graphics chip's name [F] and version
     pvr[0xCC / 4] = 0x00150104, pvr[0xD8 / 4] = 0x01060359, pvr[0xD0 / 4] = 0x100;     // [F], [F]; 262 lines, about 60 a second
@@ -440,7 +441,9 @@ uint32_t DcMachine::Read(uint32_t a, int size)
     case 0:
         // The console's boot memory: nothing is there and we need nothing from it. KallistiOS reads all 2 MB once, which a real
         // drive waits for before it answers. Counted as one address, so that it doesn't push out what is worth knowing
-        if (p < 0x00200000) { Unknown(0, false, 0); return 0; }
+        // Its first instruction isn't 0, as nothing that starts a computer begins with nothing: a program that reads a pointer from
+        // address 0 (Rockbot: argv[0] of a library that gives no argv) finds one that isn't null there. Ours is a nop (0009)
+        if (p < 0x00200000) { Unknown(0, false, 0); return p < 2 ? 0x0009u >> p * 8 : 0; }
         if (p >= 0x00800000 && p < 0x01000000) { SoundSync(); return from(sound_ram, p & 0x1FFFFF); }
         if (p >= 0x00200000 && p < 0x00240000) return from(flash, p & 0x1FFFF);
         if (p >= (DC_FONT_AT & 0x1FFFFFFF) && p < (DC_FONT_AT & 0x1FFFFFFF) + DC_FONT_SIZE) return from(font, p - (DC_FONT_AT & 0x1FFFFFFF));

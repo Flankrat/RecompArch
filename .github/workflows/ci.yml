@@ -321,6 +321,12 @@ jobs:
             echo "::warning::the 3DS's library isn't in this build, so its saves weren't tested"
           fi
 
+      # the library itself, in a made-up hub with a program of our own
+      - name: recomparch_n3ds_family_test
+        run: |
+          if ls out/*recomparch_n3ds.dll out/*recomparch_n3ds.so > /dev/null 2>&1; then out/recomparch_n3ds_family_test
+          else echo "::warning::the 3DS's library isn't in this build, so it wasn't tested"; fi
+
       - name: recomparch_steam_test
         run: out/recomparch_steam_test
 
@@ -445,6 +451,10 @@ jobs:
 
       - name: recomparch_hub_game_test
         run: out/recomparch_hub_game_test
+      - name: recomparch_hub_pipe_test
+        run: out/recomparch_hub_pipe_test
+      - name: recomparch_link_test
+        run: out/recomparch_link_test
 
       - name: recomparch_gc_adapter_test
         run: out/recomparch_gc_adapter_test
