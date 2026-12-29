@@ -63,8 +63,8 @@ void InitializeOffline()
     for (const char* name : { "ConnectAsync__Q2_2nn2acFv", "ACConnectAsync" }) cafeExportRegisterFunc(BeginToConnect, "nn_ac", name, 0);
     cafeExportRegisterFunc(GetConnectResult, "nn_ac", "GetConnectResult__Q2_2nn2acFPQ2_2nn6Result", 0);
     cafeExportRegisterFunc(IsConnected, "nn_ac", "IsApplicationConnected__Q2_2nn2acFPb", 0);
-    cafeExportRegisterFunc(GetLastErrorCode, "nn_ac", "GetLastErrorCode__Q2_2nn2acFPUi", 0);
-    for (const char* name : { "GetStatus__Q2_2nn2acFPQ3_2nn2ac6Status", "GetConnectStatus__Q2_2nn2acFPQ3_2nn2ac6Status" })
+    for (const char* name : { "GetLastErrorCode__Q2_2nn2acFPUi", "ACGetLastErrorCode" }) cafeExportRegisterFunc(GetLastErrorCode, "nn_ac", name, 0);
+    for (const char* name : { "GetStatus__Q2_2nn2acFPQ3_2nn2ac6Status", "GetConnectStatus__Q2_2nn2acFPQ3_2nn2ac6Status", "ACGetStatus", "ACGetConnectStatus" })
         cafeExportRegisterFunc(GetStatus, "nn_ac", name, 0);
     cafeExportRegisterFunc(NoNumber, "nn_ac", "GetCloseStatus__Q2_2nn2acFPQ3_2nn2ac6Status", 0);
     for (const char* name : { "GetAssignedAddress__Q2_2nn2acFPUl", "GetAssignedSubnet__Q2_2nn2acFPUl", "GetAssignedGateway__Q2_2nn2acFPUl",

@@ -500,13 +500,15 @@ namespace coreinit
 	// loads never got the mutex, and the loading screen stayed for ever.
 	// So a thread that woke up in vain several times, for about three pictures long, is noted here. When the mutex is free again, a
 	// thread that asks for it anew (OSFastMutex_Lock) lets the noted one go first: it sleeps for moments until that one has had the
-	// mutex, a few milliseconds at most. Nothing else changes: the mutex is free meanwhile, whoever woke up or tries
-	// (OSFastMutex_TryLock) gets it as ever, and a noted thread that can't run (suspended, ended) holds nobody up.
+	// mutex. After a few milliseconds, of all who ask together, the note is forgotten. Nothing else changes: the mutex is free
+	// meanwhile, whoever woke up or tries (OSFastMutex_TryLock) gets it as ever, and a noted thread that can't run (suspended,
+	// ended) holds nobody up.
 	struct Hogged
 	{
 		OSFastMutex* mutex;
 		OSThread_t* starved;	// the one that waits for so long; null: none now
 		bool isKept;			// from when it is given back until somebody has it
+		uint64 waitedFor;		// how long others have let it go first since it was noted, all of them together
 		uint64 helped;			// when a starved one last got it; 0: never yet
 	};
 	static std::vector<Hogged> s_hogged;	// (scheduler lock)
@@ -538,7 +540,9 @@ namespace coreinit
 			return false;
 		if (thread->state == OSThread_t::THREAD_STATE::STATE_WAITING)
 			return thread->currentWaitQueue == &fastMutex->threadQueueSmall;	// (one begun anew may wait elsewhere)
-		return thread->state == OSThread_t::THREAD_STATE::STATE_READY || thread->state == OSThread_t::THREAD_STATE::STATE_RUNNING;
+		// (one that has ended or was begun anew waits for no mutex)
+		cemu_assert_debug(thread->state == OSThread_t::THREAD_STATE::STATE_READY || thread->state == OSThread_t::THREAD_STATE::STATE_RUNNING);
+		return true;
 	}
 	// Whether it is noted now
 	static bool NoteStarved(OSFastMutex* fastMutex, OSThread_t* thread)
@@ -546,12 +550,13 @@ namespace coreinit
 		std::erase_if(s_hogged, [](const Hogged& one) { return !one.starved && CyclesSince(one.helped) >= kStillHogged; });
 		Hogged* one = FindHogged(fastMutex);
 		if (!one)
-			one = &s_hogged.emplace_back(Hogged{fastMutex, nullptr, false, 0});
+			one = &s_hogged.emplace_back(Hogged{fastMutex, nullptr, false, 0, 0});
 		// (one at a time: the one of higher priority)
 		if (one->starved && one->starved->effectivePriority <= thread->effectivePriority && WantsAndMayRun(one->starved, fastMutex))
 			return false;
 		one->starved = thread;
 		one->isKept = false;
+		one->waitedFor = 0;
 		return true;
 	}
 	// The mutex has a new owner
@@ -579,20 +584,23 @@ namespace coreinit
 	}
 	static void LetStarvedGoFirst(OSFastMutex* fastMutex, OSThread_t* currentThread)
 	{
-		// (counted from here, not from when the mutex was given back: a third thread may take it and give it back all the while)
 		const uint64 since = cafe::Cycles();
 		while (const Hogged* const one = FindHogged(fastMutex))
 		{
 			if (!one->isKept || one->starved == currentThread || !fastMutex->owner.IsNull() || !OSIsInterruptEnabled())
 				return;
-			if (!WantsAndMayRun(one->starved, fastMutex) || CyclesSince(since) >= kLetsGoFirstFor)
+			if (!WantsAndMayRun(one->starved, fastMutex) || std::max(one->waitedFor, CyclesSince(since)) >= kLetsGoFirstFor)
 			{
 				ForgetHogged(fastMutex);	// (it starts over, so that a thread that can't come costs the others little)
 				return;
 			}
+			const uint64 before = cafe::Cycles();
 			_OSFastMutex_ReleaseContention(fastMutex);
 			OSSleepTicks(kMoment);
 			_OSFastMutex_AcquireContention(fastMutex);
+			// (added up in the note: a third thread may take the mutex and give it back all the while, and one that asks may ask again)
+			if (Hogged* const now = FindHogged(fastMutex))
+				now->waitedFor += CyclesSince(before);
 		}
 	}
 
