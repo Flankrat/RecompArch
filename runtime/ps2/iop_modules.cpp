@@ -490,7 +490,10 @@ void Modules::Run(int64_t until)
         return void(s.cycles = std::max(s.cycles, until));
     // Most of the time everybody waits, and this is asked every few cycles. What is due then only changes when somebody runs.
     if (until <= quiet_until_ && Idle())
+    {
+        ready_.clear(); // (only empty rows)
         return void(s.cycles = std::max(s.cycles, until));
+    }
     busy_ = true;
     while (s.cycles < until)
     {

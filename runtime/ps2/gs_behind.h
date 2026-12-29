@@ -52,7 +52,7 @@ public:
     }
 
 private:
-    static constexpr size_t SOME = 4 << 10, MUCH = 64 << 10, MOST = 64; // bytes, bytes, loads that wait
+    static constexpr size_t SOME = 16 << 10, MUCH = 64 << 10, MOST = 64; // bytes, bytes, loads that wait
     struct Part { Path from; size_t size; }; // (size 0: the next picture)
     struct Load { std::vector<uint8_t> bytes; std::vector<Part> parts; };
     void Hand(Machine& m)

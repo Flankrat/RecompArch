@@ -149,6 +149,8 @@ bool Backwards(const Machine& h, uint32_t n) { return n == VIF1 && !(h.channel[n
 
 // --- who does something when ---
 enum Actor { A_VIF0, A_VIF1, A_GIF, A_FROM, A_TO, A_FILM, A_FROM_FILM, A_TO_FILM, ACTORS };
+// The film decoder's three are the last ones. While it rests and neither of its transfers runs nobody has to ask them; only the main processor begins any of it.
+int Actors(const Machine& h) { return h.film.busy || Runs(h, FROM_IPU) || Runs(h, TO_IPU) ? ACTORS : A_FILM; }
 bool CanBring(const Machine& h, uint32_t n, uint32_t room_words) { return Runs(h, n) && room_words >= 4; }
 int64_t Due(Machine& h, int actor)
 {
@@ -462,11 +464,12 @@ void Run(Machine& h, int64_t now)
     }
     h.seen_at = 0;
     const uint32_t before = Csr(h);
+    const int actors = Actors(h);
     for (;;)
     {
         int64_t first = NEVER;
         int who = 0;
-        for (int a = 0; a < ACTORS; a++)
+        for (int a = 0; a < actors; a++)
             if (const int64_t at = Due(h, a); at < first)
                 first = at, who = a;
         // The vector units go along: a program's end may be what somebody waits for, and unit 1 sends lists of its own.
@@ -499,7 +502,7 @@ void Run(Machine& h, int64_t now)
     if (h.vu[0]->running || h.vu[1]->running || h.vif[0].inside || h.vif[1].inside)
         return;
     int64_t first = std::min(h.blank_at, (h.line + 1) * LINE_CYCLES);
-    for (int a = 0; a < ACTORS; a++)
+    for (int a = 0; a < actors; a++)
         first = std::min(first, Due(h, a));
     for (int n = 0; n < 4; n++)
         first = std::min(first, TimerDue(h, n));
@@ -513,7 +516,8 @@ bool Vu0Alone(const Machine& h)
 int64_t Next(const Machine& h)
 {
     int64_t first = h.blank_at;
-    for (int a = 0; a < ACTORS; a++)
+    const int actors = Actors(h);
+    for (int a = 0; a < actors; a++)
         first = std::min(first, Due(const_cast<Machine&>(h), a));
     for (int n = 0; n < 4; n++) // a timer's interrupt
         first = std::min(first, TimerDue(h, n));
