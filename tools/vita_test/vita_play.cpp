@@ -11,6 +11,7 @@
 //   said WORDS                           waits until the program has said a line with these words (at most a minute); the lines after this one
 //                                        count their N from there. (On a busy PC a program may not have got so far by a picture that is counted
 //                                        from the first one.) One such line in a script
+//   tell N                               prints "told" at picture N, for whoever ends this program from outside then
 //   stop N [MICROSECONDS]                stop, so long after picture N
 // At the end a line: how it ended, pictures, sound and how much of it wasn't silent. Exit code 0: it went as asked. 1: open() refused (its sentence
 // is printed). 4: stop() took too long, or a picture came while it was paused
@@ -208,6 +209,7 @@ int main(int argc, char** argv)
                 { const std::lock_guard lock(s_lock); s_paused = false; }
                 family->pause(game, 0);
             }
+            else if (what == "tell") std::printf("told\n"), std::fflush(stdout);
             else if (what == "stop")
             {
                 int us = 0;
