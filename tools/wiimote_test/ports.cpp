@@ -184,6 +184,13 @@ int PortsTest(void (*check)(bool, const char*))
     air({ "a", "b" });
     check(players(0b0001) && lights("b") == 1 && lights("a") == 0, "real remotes: with one player it is the hub's remote, not the new one");
     air({});
+    check(players(0), "real remotes: such a game begins again");
+    PadPorts_TakeOver(one);
+    air({ "a" });
+    check(players(0), "real remotes: only the new one answers yet: it waits");
+    air({ "a", "b" });
+    check(players(0b0001) && lights("b") == 1 && lights("a") == 0, "real remotes: the hub's comes a little later and is player 1 all the same");
+    air({});
     check(players(0), "real remotes: a game begins, and the hub's remote went meanwhile");
     PadPorts_TakeOver(one);
     air({ "a" });
