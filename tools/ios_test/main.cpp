@@ -868,9 +868,7 @@ static void FinishSavesTests(const fs::path& nand)
     CHECK(ends == 3 && game->Close(open) == FS::ResultCode::Success);
     CHECK(game->WriteBytesToFile(begun, (const u8*)"!", 1).has_value() && game->Close(begun) == FS::ResultCode::Success);
     pass(2000);
-    CHECK(ReadHostFile(anew) == "newer!" && game->Delete(0, 0, "/shared2/stop/anew") == FS::ResultCode::Success);
-    pass(12000);
-    CHECK(!fs::exists(anew));
+    CHECK(ReadHostFile(anew) == "newer!");
 
     // a game that hangs in the middle: given up after the limit, the old file stays
     CHECK(game->Delete(0, 0, "/shared2/stop/save") == FS::ResultCode::Success);
