@@ -159,6 +159,7 @@ void PortsTests(void (*check)(bool, int, const char*))
 #endif
         return Slots() == "----";
     };
+    CHECK(over());
     begins("");
     Plug(b, 20);
     CHECK(Slots() == "B---");                       // nothing known: one alone is player 1
