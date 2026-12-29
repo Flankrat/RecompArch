@@ -384,6 +384,7 @@ void NandHostFileSystem::TellPlayer()
 void NandHostFileSystem::Settle()
 {
     if (!m_busy) return;
+    const SaveWriting writing;   // (all that is due now, not only each file: platform/save_gate.h)
     const u64 now = Now(), rest = now - m_lastChange;
     if (m_ending && !m_endingSince) m_endingSince = now + 1;   // (+ 1: 0 stands for "not ending")
     const bool endingLong = m_endingSince && now + 1 - m_endingSince >= kEndingLongest;
@@ -453,6 +454,7 @@ void NandHostFileSystem::UpdateState()
 
 void NandHostFileSystem::WriteAll()
 {
+    const SaveWriting writing;   // (all files, not only each)
     // (what is only begun doesn't replace an older file: see Settle)
     const auto begun = [&](const std::string& key) {
         const auto p = m_pending.find(key);

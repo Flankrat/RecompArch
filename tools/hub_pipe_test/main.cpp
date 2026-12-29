@@ -127,22 +127,58 @@ static int Game()
     return 1;
 }
 
-// It hangs, but one of its threads is in the middle of a save when the time is up
-static int Hangs()
+// It hangs. "--hangs": one of its threads is in the middle of a save when the time is up, first with the program's own counter, then
+// with that of a console's library. "--busy": two threads save all the time, and one of them always does. "--knot": a save waits for a
+// thread that wants to save too, and begins after the program has begun to end. "--first": it saves nothing and is gone later than
+// "--hangs" stops trying to get the lock
+static SaveGate s_library{ 0 };
+static int Hangs(const std::string& kind)
 {
     s_hangs = true;
-    g_hubGoneLimitMs = 1000;
-    HubGone_SetFolder(fs::current_path());
+    g_hubGoneLimitMs = kind == "--first" ? 2500 : 1000;
+    const fs::path here = fs::current_path();
+    HubGone_SetFolder(fs::exists(here.parent_path() / "together") ? here.parent_path() : here);
+    HubGone_AlsoSaves(&s_library);
     HubLink_Start();
+    static std::atomic<bool> s_loose{ false };
+    const auto busy = [](const char* file, int first) {
+        Platform_SleepMs(first);
+        for (;;)
+        {
+            const SaveWriting writing;
+            WriteHostFile(file, "half");
+            Platform_SleepMs(40);
+            WriteHostFile(file, "whole");
+        }
+    };
+    if (kind == "--busy") std::thread(busy, "busy1", 1).detach(), std::thread(busy, "busy2", 20).detach();
+    if (kind == "--knot")
+    {
+        std::thread([] {
+            const SaveWriting writing;
+            WriteHostFile("knot", "half");
+            while (!s_loose) Platform_SleepMs(5);
+            WriteHostFile("knot", "whole");
+        }).detach();
+        std::thread([] {
+            while (!(g_saveGate & kSaveGateClosing)) Platform_SleepMs(1);
+            const SaveWriting writing;
+            s_loose = true;
+        }).detach();
+    }
+    Platform_SleepMs(200);
     WriteHostFile("playing", "");
-    std::thread([] {
+    if (kind == "--hangs") std::thread([] {
         while (!Platform_ParentGone()) Platform_SleepMs(1);
         {
             const SaveWriting writing;
             WriteHostFile("save", "half a");
-            Platform_SleepMs(4000);
-            WriteHostFile("save", "a whole save");
+            Platform_SleepMs(2000);
+            ++s_library;
         }
+        Platform_SleepMs(2000);
+        WriteHostFile("save", "a whole save");
+        --s_library;
         Platform_SleepMs(5000);
         const SaveWriting writing;
         WriteHostFile("save", "half another");
@@ -193,11 +229,11 @@ int main(int argc, char** argv)
     Platform_Init(argc, argv);
     const std::string role = argc > 1 ? argv[1] : "";
     if (role == "--game") return Game();
-    if (role == "--hangs") return Hangs();
+    if (role == "--hangs" || role == "--busy" || role == "--knot" || role == "--first") return Hangs(role);
     if (role == "--loud") return Loud();
     if (role == "--hub") return Hub("--game", false);
     if (role == "--hub-deaf") return Hub("--loud", false, true);
-    if (role == "--hub-hangs") return Hub("--hangs", true);
+    if (role.starts_with("--hub-")) return Hub(("--" + role.substr(6)).c_str(), true);
     if (role == "--talk") return Talk();
     if (role == "--quick") return 0;
 #ifdef __linux__
@@ -234,12 +270,41 @@ int main(int argc, char** argv)
         CHECK(HubGone_WaitForLast(dir, 0));   // (nobody there)
         SecondSelf hub("--hub-hangs", dir);
         CHECK(Wait([&] { return fs::exists(dir / "playing") && fs::exists(dir / "hangs"); }));
+        Platform_SleepMs(2500);               // (longer than its limit without a hub: it has one, and stays)
         CHECK(HubGone_WaitForLast(dir, 0));   // (a game that has its hub keeps nobody waiting)
         hub.End();
         CHECK(Wait([&] { return !HubGone_WaitForLast(dir, 0); }));
         CHECK(HubGone_WaitForLast(dir, 60'000));
         CHECK(ReadHostFile(dir / "save") == "a whole save");
         CHECK(!fs::exists(dir / ".ending-without-hub"));
+    }
+
+    std::printf("two games without their hubs: a start waits for the last of them\n");
+    {
+        const fs::path both = FreshTestRoot("hub_pipe_test_two");
+        WriteHostFile(both / "together", "");
+        fs::create_directories(both / "a");
+        fs::create_directories(both / "b");
+        SecondSelf one("--hub-first", both / "a"), two("--hub-hangs", both / "b");
+        CHECK(Wait([&] { return fs::exists(both / "a" / "hangs") && fs::exists(both / "b" / "hangs") && fs::exists(both / "b" / "playing"); }));
+        one.End();
+        CHECK(Wait([&] { return !HubGone_WaitForLast(both, 0); }));
+        two.End();
+        CHECK(HubGone_WaitForLast(both, 60'000));
+        CHECK(ReadHostFile(both / "b" / "save") == "a whole save");
+    }
+
+    std::printf("a game that hangs while others of its threads save all the time, or wait for each other: it is ended all the same\n");
+    for (const char* kind : { "busy", "knot" })
+    {
+        const fs::path dir = FreshTestRoot((std::string("hub_pipe_test_") + kind).c_str());
+        SecondSelf hub((std::string("--hub-") + kind).c_str(), dir);
+        CHECK(Wait([&] { return fs::exists(dir / "playing") && fs::exists(dir / "hangs"); }));
+        hub.End();
+        CHECK(Wait([&] { return !HubGone_WaitForLast(dir, 0); }));
+        CHECK(HubGone_WaitForLast(dir, 60'000));
+        for (const char* file : { "busy1", "busy2", "knot" })
+            if (fs::exists(dir / file)) CHECK(ReadHostFile(dir / file) == "whole");
     }
 
     std::printf("a game's own text is no word to the hub\n");

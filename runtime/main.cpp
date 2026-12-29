@@ -494,7 +494,7 @@ int main(int argc, char** argv)
     {
         const fs::path saves = devFamily.empty() && release && release->gameInfo ? GameFolder_Of(*release->gameInfo) : fs::path(dataDir);
         if (!HubGone_WaitForLast(saves, 20'000))
-            RefuseGame("The last session of this game is still saving, because RecompArch ended unexpectedly. Wait a moment, then start the game again.", hubChild);
+            RefuseGame("The last session of this game is still saving, because RecompArch ended unexpectedly. Wait a moment, then start the game again. If it still says so after a few minutes, the disk may not be answering: restart the computer.", hubChild);
         HubGone_SetFolder(saves);
     }
     // the game's own settings, before any of them is used below

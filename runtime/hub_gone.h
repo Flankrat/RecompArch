@@ -4,7 +4,8 @@
 // (hub_link.cpp, as at Stop). What is here is for when that isn't enough:
 //  - a thread that does nothing but watch the hub's pipe ends the program 10 s after the pipe did, whatever else hangs: the
 //    game, the thread that listens to the hub, the log. Never while a save is being written (platform/save_gate.h): it waits
-//    for that one, however long it takes, and lets no other begin.
+//    for those under way, however long they take, and holds up all others. So only a write that never comes back (a disk that
+//    doesn't answer) keeps the program.
 //  - until it is gone it holds a lock in the game's folder, and the same game started again waits for that: two programs would
 //    write the same save. Only a game without its hub holds it, so two of the same game side by side (link cable) go on working.
 #include "platform/save_gate.h"

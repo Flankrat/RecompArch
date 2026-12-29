@@ -70,7 +70,7 @@ static void Alone(const fs::path& dir)
     // (held from the comparison to what is remembered, not only while the file is written: platform/save_gate.h)
     static int s_held;
     s_held = 0;
-    g_saveFileFailRename = +[](const fs::path&, const fs::path&) { s_held = g_saveGate; return false; };
+    g_saveFileFailRename = +[](const fs::path&, const fs::path&) { s_held = t_saveDepth; return false; };
     m[6] = 1, want[6] = 1;
     Check(vf->sync(vf, m, 0x8000) && File(p) == want && s_held == 2 && g_saveGate == 0, "the program can't be ended in the middle of a save");
     Blocked(false);

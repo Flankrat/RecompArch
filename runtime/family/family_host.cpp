@@ -652,7 +652,7 @@ void FamilyHost_EndGame()
         HubGone_FinishSaves();   // (also when the game hangs in its end: another thread may be writing a save)
         const uint64_t ms = Platform_TickMs() - s_endAsked;
         if (stopped) LOG_INFO("hub: stop: the game is ready to end ({} ms)", ms);
-        else LOG_WARN("hub: stop: the game hangs in its end; the program ends without it ({} ms). What it hadn't saved is lost", ms);
+        else LOG_WARN("hub: stop: the game hangs in its end; the program ends without it ({} ms), after the saves that were under way. Progress since then is lost", ms);
         Gamepad_StopRumble();
         HubLink_Ended(stopped);   // (Windows can take seconds to clear the process away)
         Platform_Terminate(0);

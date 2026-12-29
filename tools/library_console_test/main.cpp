@@ -35,7 +35,7 @@ int main()
     const FamilyLibrary good = FamilyLibrary_LoadConsole(libs, "recomparch_test_good", "good", "Good Console", "Own Game", s);
     Check(good.family && good.problem == FamilyLibraryProblem::None && s.empty() && good.build == "1.2.3 test", "a good library, and which version built it: " + s);
     // (its own gate, not the program's: a save it writes keeps the program from ending, and no save begins once it is closed)
-    Check(good.saves && good.saves != &g_saveGate && ++*good.saves == 1 && !SaveGate_Close(*good.saves) && --*good.saves == 0 && SaveGate_Close(*good.saves) && *good.saves == kSaveGateClosed,
+    Check(good.saves && good.saves != &g_saveGate && ++*good.saves == 1 && !SaveGate_Close(*good.saves) && --*good.saves == kSaveGateClosing && SaveGate_Close(*good.saves) && g_saveGate == 0,
           "whether the library is writing a save");
     // a file this console refuses: its own sentence comes through as the refusal the hub shows, not as a fault
     RaHost host{};

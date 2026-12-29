@@ -271,6 +271,7 @@ void WriteDue(RaGame* g, saturn::SaveKind kind)
 
 void WriteAllDue(RaGame* g)
 {
+    const SaveWriting writing;
     for (int k = 0; k < saturn::kSaveKinds; k++) WriteDue(g, saturn::SaveKind(k));
 }
 

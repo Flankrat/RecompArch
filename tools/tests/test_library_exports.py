@@ -28,7 +28,7 @@ class Exports(unittest.TestCase):
                 if 'ra_family_get' in names:
                     lists += 1
                     self.assertEqual(wanted - set(re.findall(r'\w+', names)), set(), os.path.basename(path))
-        self.assertGreaterEqual(lists, 3)   # (dreamcast, pce, sms)
+        self.assertGreaterEqual(lists, 4)   # (dreamcast, n64, pce, sms)
 
 
 if __name__ == '__main__':

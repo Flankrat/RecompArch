@@ -748,6 +748,18 @@ static void FinishSavesTests(const fs::path& nand)
     CHECK(IOS_FinishNandSaves(60'000));
     CHECK(!g_pauseLifted && s_speed == 25);
 
+    // a folder gets another name in several steps: none of them once the program has begun to end
+    CHECK(game->CreateDirectory(0, 0, "/shared2/was", 0, rw) == FS::ResultCode::Success);
+    CHECK(SaveGate_Close(g_saveGate));
+    std::atomic<bool> renamed{ false };
+    std::thread rename([&] { renamed = game->Rename(0, 0, "/shared2/was", "/shared2/is") == FS::ResultCode::Success; });
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(!renamed && fs::exists(nand / "shared2" / "was") && !fs::exists(nand / "shared2" / "is"));
+    SaveGate_Open(g_saveGate);
+    rename.join();
+    CHECK(renamed && fs::exists(nand / "shared2" / "is") && game->Delete(0, 0, "/shared2/is") == FS::ResultCode::Success);
+    pass(5000);
+
     CHECK(game->CreateDirectory(0, 0, "/shared2/stop", 0, rw) == FS::ResultCode::Success);
     CHECK(game->CreateFile(0, 0, "/shared2/stop/save", 0, rw) == FS::ResultCode::Success);
     const FS::Fd fd = game->OpenFile(0, 0, "/shared2/stop/save", FS::Mode::Write)->Release();
@@ -830,7 +842,7 @@ static void SdCardTests(const fs::path& data)
     std::thread late([&] { write(0x200, 1, 'c'); through = true; });
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     CHECK(!through && onDisk(0x200, 512) == std::string(512, 'a'));
-    g_saveGate = 0;   // (only here: in the program it stays closed)
+    SaveGate_Open(g_saveGate);
     late.join();
     CHECK(onDisk(0x200, 512) == std::string(512, 'c'));
     Block(b, 2, (uint32_t)fd, {});

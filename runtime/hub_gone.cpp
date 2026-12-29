@@ -97,7 +97,7 @@ void Watch()
     HubGone_FinishSaves();
     // the orderly way (the log's last line, no crash report for this session) on a thread of its own: it may hang too
     std::thread([] {
-        LOG_WARN("hub: the hub has gone and the game doesn't end; the program ends without it. What it hadn't saved is lost");
+        LOG_WARN("hub: the hub has gone and the game doesn't end; the program ends without it, after the saves that were under way. Progress since then is lost");
         Platform_Terminate(0);
     }).detach();
     std::this_thread::sleep_for(std::chrono::seconds(3));
@@ -144,12 +144,24 @@ void HubGone_FinishSaves()
     const bool alone = Platform_ParentGone();
     for (const auto until = Clock::now() + std::chrono::seconds(30); alone && Clock::now() < until; std::this_thread::sleep_for(milliseconds(20)))
         if (bool (*busy)() = s_busy; !busy || !busy()) break;
+    // (two threads may be here at once. What they share is under s_lock)
+    static bool s_closed = false;
+    static Clock::time_point s_closeFrom{}, s_openFrom{};
     for (;; std::this_thread::sleep_for(milliseconds(5)))
     {
         std::lock_guard g(s_lock);
-        bool closed = true;
-        for (SaveGate* gate : s_gates) closed = SaveGate_Close(*gate) && closed;
-        if (closed) return;
+        if (s_closed) return;
+        const auto now = Clock::now();
+        if (now < s_closeFrom) continue;
+        s_closed = true;
+        for (SaveGate* gate : s_gates) s_closed = SaveGate_Close(*gate, gate == &g_saveGate && t_saveDepth) && s_closed;
+        if (s_closed) return;
+        // A save that takes this long may be waiting for a thread that is held up at the gate: that one gets a moment to go on
+        if (s_openFrom == Clock::time_point{}) s_openFrom = now + std::chrono::seconds(3);
+        if (now < s_openFrom) continue;
+        for (SaveGate* gate : s_gates) SaveGate_Open(*gate);
+        s_closeFrom = now + milliseconds(100);
+        s_openFrom = s_closeFrom + std::chrono::seconds(3);
     }
 }
 

@@ -41,7 +41,7 @@ add_library(recomparch_n64 SHARED EXCLUDE_FROM_ALL ${N64_DIR}/n64_family.cpp ${N
 recomp_n64_options(recomparch_n64)
 target_link_libraries(recomparch_n64 PRIVATE n64_machine)
 if(LINUX)
-    file(CONFIGURE OUTPUT ${N64_GEN}/exports.map CONTENT "{ global: ra_family_get; ra_family_build; local: *; };\n" @ONLY)
+    file(CONFIGURE OUTPUT ${N64_GEN}/exports.map CONTENT "{ global: ra_family_get; ra_family_build; ra_family_saves; local: *; };\n" @ONLY)
     target_link_options(recomparch_n64 PRIVATE -static-libstdc++ -static-libgcc -Wl,--exclude-libs,ALL -Wl,--version-script=${N64_GEN}/exports.map)
 endif()
 
