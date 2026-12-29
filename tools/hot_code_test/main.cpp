@@ -61,7 +61,7 @@ bool GameBuild_HotCommand(const GameInfo&, const std::string&, uint32_t addr, co
     args = { piece.string(), image.string(), std::to_string(addr), std::to_string(imageBase) };
     return true;
 }
-PlatformChild* Platform_StartChild(const fs::path&, const std::vector<std::string>& a, const fs::path&, const fs::path&, std::string&)
+PlatformChild* Platform_StartChild(const fs::path&, const std::vector<std::string>& a, const fs::path&, const fs::path&, std::string&, ChildPriority)
 {
     s_compiles++;
     return new PlatformChild{ a[0], a[1], (uint32_t)std::stoul(a[2]), (uint32_t)std::stoul(a[3]) };
