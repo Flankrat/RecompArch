@@ -37,6 +37,7 @@ typedef struct SnesCartridge
     uint32_t size;     /* of the program                                                        */
     uint32_t ram_size; /* 0: none                                                               */
     uint8_t battery;   /* 1: the RAM is a save                                                  */
+    uint8_t clock;     /* 1: the chip has a clock beside it                                     */
     uint8_t fast;      /* 1: made for the faster memory                                         */
     uint8_t pal;       /* 1: for 50 Hz consoles                                                 */
     uint8_t region, version;
@@ -48,7 +49,11 @@ typedef struct SnesCartridge
 /* Reads a game file. 0: it isn't one that this can tell (nothing in it looks like a SNES program's start). */
 int snes_cartridge_read(const uint8_t* file, size_t length, SnesCartridge* out);
 
-/* 1: the wiring and the chip are ones the machine can run: none, a Super FX (1 or 2) or an SA-1 on LoROM wiring. Other chips later. */
+/* 1: the machine has this chip: a Super FX (1 or 2), an SA-1, an S-DD1, an SPC7110, an OBC1, or none. The others (DSP-1 to 4, Cx4, ST010,
+ * ST011, ST018) run a program of their own, which lies inside the chip and not in the game's file; the S-RTC isn't written yet. */
+int snes_chip_known(SnesChip chip);
+
+/* 1: the machine can run this very cartridge: a chip it has, wired and sized as the games with that chip are */
 int snes_cartridge_known(const SnesCartridge* cart);
 
 typedef enum SnesPlace { SNES_PLACE_NONE, SNES_PLACE_ROM, SNES_PLACE_RAM } SnesPlace;

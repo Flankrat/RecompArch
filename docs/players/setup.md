@@ -18,6 +18,7 @@ finding any of those.
 | Game Boy, Game Boy Color | A ROM file (GB, GBC) | None |
 | Game Boy Advance | A ROM file (GBA) | None |
 | Genesis | A ROM file (MD, GEN, BIN) | None |
+| Master System, Game Gear, SG-1000 | A ROM file (SMS, GG, SG) | None |
 | NES | A ROM file (NES) | None |
 | SNES | A ROM file (SFC, SMC) | None |
 | Virtual Boy | A ROM file (VB) | None |
@@ -29,7 +30,7 @@ finding any of those.
 | Sega Saturn | A disc image (CUE with its BIN files, CHD, ISO), or a homebrew program (ELF) | None |
 | PlayStation 2 | A homebrew program (ELF), or a disc image (ISO, CUE with its BIN file, CHD) | None |
 | PlayStation 3 | A homebrew program (ELF); or a game's `EBOOT.BIN` in its folder, or a disc's ISO. Don't expect bought games to run yet | The PlayStation 3 key file, only if the game is encrypted. A download also needs its licence file, an encrypted ISO its disc key |
-| PSP | A homebrew program that is one file (EBOOT.PBP, PRX, ELF). Discs and games from the PlayStation Store can't be installed | None. The PSP key file, only if the program is encrypted |
+| PSP | A homebrew program (EBOOT.PBP with its folder, PRX, ELF) or a homebrew disc (ISO, CSO, CHD). Bought games, which are encrypted, can't be installed | None. The PSP key file, only if the program is encrypted |
 | Wii U | A homebrew program (RPX); a decrypted game's RPX in its `code` folder; or a disc image (WUD, WUX), or `title.tmd` in a game's folder | The Wii U key file, only if the game is encrypted. A disc image also needs its disc key |
 | Nintendo 3DS | A homebrew program (3DSX); or a game file (CXI, 3DS, CCI, CIA). Don't expect bought games to run yet | The 3DS key file, only if the game is encrypted |
 | PlayStation Vita | A homebrew program (VPK); or `eboot.bin` in a game's folder. Don't expect bought games to run yet | The Vita key file and the game's own licence file, only if the game is encrypted |
@@ -117,6 +118,25 @@ When it installs the game, RecompArch stores the program already decrypted, so b
 never need the key. A game that an older version of RecompArch installed may ask for the key one
 time, to store its program that way. More in the [Xbox 360 guide](consoles/xbox-360.md).
 
+### A game that is a folder
+
+Some games are a folder full of files instead of one file. You don't have to know which file in it is the right one: drag
+the folder onto RecompArch's window, or use **File > Install a game's folder...** and pick it. Everything in it is
+installed, and your own folder isn't changed. This works for:
+
+- **Wii U**: a decrypted game (`code`, `content` and `meta`), or a downloaded title with its `title.tmd`
+- **PlayStation 3**: a disc's folder (with `PS3_GAME` in it) or a download's (with `USRDIR` in it)
+- **PlayStation Vita**: a folder with `eboot.bin` and `sce_sys`
+- **Xbox and Xbox 360**: an unpacked game with `default.xbe` or `default.xex`
+- **GameCube and Wii**: a disc that Dolphin has unpacked (**Extract Entire Disc...**, a folder with `sys` and `files`, for
+  the Wii inside `DATA`)
+
+A folder with one game's file or disc image in it works as well, also with all its tracks or discs. The game folders are
+searched for all of these too, and such a game is in the list once, even if its folder holds several programs.
+
+Unpacked files of a PlayStation, PlayStation 2, Saturn or Dreamcast disc can't be played: the game asks for the places
+they had on the disc, and those are lost. Use the disc's image there.
+
 ### Game Boy, NES, Genesis and other cartridge consoles
 
 Just the ROM file. No BIOS, no key.
@@ -130,8 +150,8 @@ number of rare ones. A game on a board it doesn't know installs, but says so whe
 and doesn't start. Famicom Disk System games, light gun games and arcade (VS. System) versions don't
 work yet.
 
-Many **SNES** cartridges have an extra chip inside. RecompArch has the Super FX and the SA-1 so far. A game
-with another one (DSP, S-DD1 and so on) isn't installed, and the hub says why. The mouse, the Super Scope and
+Many **SNES** cartridges have an extra chip inside. RecompArch has the Super FX, SA-1, S-DD1, SPC7110
+and OBC1 so far. A game with another one (DSP, Cx4 and so on) isn't installed, and the hub says why. The mouse, the Super Scope and
 adapters for more than two players don't work yet.
 
 **Virtual Boy** games show the left eye's picture in red at first. Settings has a grey picture, both eyes side by
@@ -220,10 +240,13 @@ the [Nintendo 3DS guide](consoles/nintendo-3ds.md).
 
 ### PSP
 
-Homebrew that is one file: an `EBOOT.PBP`, `.prx` or `.elf`. Nothing from a console is needed, and no key.
+Homebrew: an `EBOOT.PBP`, `.prx` or `.elf`, or a disc (`.iso`, `.cso`, `.chd`). Nothing from a console is needed, and no key.
 
-If a program is encrypted, RecompArch asks for your PSP key file once; the installed copy is decrypted. Disc games
-(`.iso`, `.cso`) and games from the PlayStation Store can't be installed. More in the [PSP guide](consoles/psp.md).
+Many programs come as a folder: the `EBOOT.PBP` with its data beside it. Unpack the whole folder, keep it together and
+pick the `EBOOT.PBP` in it; the rest is installed with it.
+
+If a program is encrypted, RecompArch asks for your PSP key file once; the installed copy is decrypted. Bought
+disc games and games from the PlayStation Store are encrypted and can't be installed. More in the [PSP guide](consoles/psp.md).
 
 ### PlayStation Vita
 

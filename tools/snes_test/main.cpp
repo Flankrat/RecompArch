@@ -148,6 +148,44 @@ static void TestKnownPlaces()
         c.map = k.map, c.chip = SNES_CHIP_SA1, c.size = k.size, c.ram_size = k.ram;
         Check(snes_cartridge_known(&c) == k.taken, "an SA-1 cartridge taken or refused", n++);
     }
+    // S-DD1, SPC7110 and OBC1 after a reset, written down by hand from the descriptions of their boards (S-DD1: 4 MB parts of 1 MB
+    // at C0-FF, LoROM below; SPC7110: 1 MB of program at C0-CF, 1 MB parts of the data behind it at D0-FF)
+    struct { SnesChip chip; uint32_t size, ram, address; SnesPlace kind; uint32_t offset; } more[] = {
+        {SNES_CHIP_SDD1, 0x400000, 0, 0x008000, SNES_PLACE_ROM, 0},             {SNES_CHIP_SDD1, 0x400000, 0, 0x3FFFFF, SNES_PLACE_ROM, 0x1FFFFF},
+        {SNES_CHIP_SDD1, 0x400000, 0, 0x808000, SNES_PLACE_ROM, 0},             {SNES_CHIP_SDD1, 0x400000, 0, 0xC01234, SNES_PLACE_ROM, 0x1234},
+        {SNES_CHIP_SDD1, 0x400000, 0, 0xFFFFFF, SNES_PLACE_ROM, 0x3FFFFF},      {SNES_CHIP_SDD1, 0x400000, 0, 0x006000, SNES_PLACE_NONE, 0},
+        {SNES_CHIP_SDD1, 0x400000, 0, 0x408000, SNES_PLACE_NONE, 0},            {SNES_CHIP_SDD1, 0x400000, 0, 0x700000, SNES_PLACE_NONE, 0},
+        {SNES_CHIP_SDD1, 0x600000, 0x2000, 0x006010, SNES_PLACE_RAM, 0x10},     {SNES_CHIP_SDD1, 0x600000, 0x2000, 0xBF7FFF, SNES_PLACE_RAM, 0x1FFF},
+        {SNES_CHIP_SDD1, 0x600000, 0x2000, 0x732001, SNES_PLACE_RAM, 1},        {SNES_CHIP_SDD1, 0x600000, 0x2000, 0x740000, SNES_PLACE_NONE, 0},
+        {SNES_CHIP_SDD1, 0x600000, 0x2000, 0x004804, SNES_PLACE_NONE, 0},       {SNES_CHIP_SDD1, 0x600000, 0x2000, 0xF00001, SNES_PLACE_ROM, 0x300001},
+        {SNES_CHIP_SPC7110, 0x300000, 0x2000, 0x00FFC0, SNES_PLACE_ROM, 0xFFC0}, {SNES_CHIP_SPC7110, 0x300000, 0x2000, 0x8F8000, SNES_PLACE_ROM, 0xF8000},
+        {SNES_CHIP_SPC7110, 0x300000, 0x2000, 0xC01234, SNES_PLACE_ROM, 0x1234}, {SNES_CHIP_SPC7110, 0x300000, 0x2000, 0xD01234, SNES_PLACE_ROM, 0x101234},
+        {SNES_CHIP_SPC7110, 0x300000, 0x2000, 0xE01234, SNES_PLACE_ROM, 0x201234}, {SNES_CHIP_SPC7110, 0x500000, 0x2000, 0xFFFFFF, SNES_PLACE_ROM, 0x3FFFFF},
+        {SNES_CHIP_SPC7110, 0x300000, 0x2000, 0x006000, SNES_PLACE_RAM, 0},     {SNES_CHIP_SPC7110, 0x300000, 0x2000, 0x500000, SNES_PLACE_NONE, 0},
+        {SNES_CHIP_SPC7110, 0x300000, 0x2000, 0x410000, SNES_PLACE_NONE, 0},    {SNES_CHIP_SPC7110, 0x300000, 0, 0x306000, SNES_PLACE_NONE, 0},
+        {SNES_CHIP_OBC1, 0x200000, 0x2000, 0x007FF0, SNES_PLACE_RAM, 0x1FF0},   {SNES_CHIP_OBC1, 0x200000, 0x2000, 0x018000, SNES_PLACE_ROM, 0x8000},
+        {SNES_CHIP_OBC1, 0x200000, 0x2000, 0x700010, SNES_PLACE_RAM, 0x10},
+    };
+    for (const auto& k : more)
+    {
+        SnesCartridge c = {};
+        c.map = k.chip == SNES_CHIP_SPC7110 ? SNES_MAP_HIROM : SNES_MAP_LOROM, c.chip = k.chip, c.size = k.size, c.ram_size = k.ram;
+        uint32_t offset;
+        const SnesPlace kind = snes_cartridge_place(&c, k.address, &offset);
+        Check(kind == k.kind && offset == k.offset, "a known S-DD1, SPC7110 or OBC1 place", n++);
+        Check(snes_cartridge_known(&c), "such a cartridge taken", n);
+    }
+    struct { SnesChip chip; uint32_t size, ram; SnesMap map; } refused[] = {
+        {SNES_CHIP_SDD1, 0x400000, 0x2000, SNES_MAP_HIROM},    {SNES_CHIP_SDD1, 0x700000, 0x2000, SNES_MAP_LOROM},    {SNES_CHIP_SDD1, 0x400000, 0x800, SNES_MAP_LOROM},
+        {SNES_CHIP_SPC7110, 0x300000, 0x2000, SNES_MAP_LOROM}, {SNES_CHIP_SPC7110, 0x100000, 0x2000, SNES_MAP_HIROM}, {SNES_CHIP_SPC7110, 0x301000, 0x2000, SNES_MAP_HIROM},
+        {SNES_CHIP_OBC1, 0x200000, 0, SNES_MAP_LOROM},         {SNES_CHIP_DSP, 0x100000, 0x2000, SNES_MAP_LOROM},     {SNES_CHIP_CX4, 0x200000, 0x2000, SNES_MAP_LOROM},
+    };
+    for (const auto& k : refused)
+    {
+        SnesCartridge c = {};
+        c.map = k.map, c.chip = k.chip, c.size = k.size, c.ram_size = k.ram;
+        Check(!snes_cartridge_known(&c), "a cartridge refused", n++);
+    }
 }
 
 static void TestSmooth()

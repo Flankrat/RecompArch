@@ -508,14 +508,19 @@ for both renderers, not behind the console-fixes switch),
 `0042-guest-cpu-by-priority` (Linux: the order of a title's threads kept by the runtime),
 `0043-drawing-threads-count-apart` (software drawing: threads no longer wait for each other),
 `0050-ask-our-own-kernel-functions-first`, `0051-directory-object-argument-sizes`,
-`0052-tell-what-guest-memory-is-there`, `0053-tell-whether-the-physical-window-is-there` and
-`0054-hold-the-physical-window-with-the-ram` change
+`0052-tell-what-guest-memory-is-there`, `0053-tell-whether-the-physical-window-is-there`,
+`0054-hold-the-physical-window-with-the-ram` and `0060-fill-eight-pixels-at-a-time` (the software
+renderer's triangles in vectors; its new files `nv2a_fill.h` and `nv2a_fill_rows.h` are RecompArch's own, MIT too) change
 xboxrecomp's own files (MIT), and so do the single comment lines in `cores/xbox/toolkit-edits.json`;
 `0004-mute-opens-no-audio-device`, `0005-meter-the-final-mix`, `0007-apu-mix-sink` and the parts of
 0012 and 0042 in `src/apu/` change `src/apu/apu_core.c` and the other sound files, which come from
 xemu, so those are under LGPL-2.1-or-later like the files they change;
 `0024-load-the-encode-processors-program` changes `src/apu/apu_dsp.c` and is under
 LGPL-2.1-or-later for the same reason.
+Our own Xbox 360 test program (`tools/x360_test/`) is written from ReXGlue's and Xenia's description of
+the console's file format and system calls (headers under `include/rex/kernel/types/`, `include/rex/xenos/`,
+`src/kernel/`, BSD-3-Clause); no code of theirs, and nothing of the console's maker, is in it.
+
 The patches in `cores/x360/patches/rexglue/` are changes to ReXGlue's files and stay under
 ReXGlue's licence, BSD-3-Clause (written by RecompArch's contributors):
 `0001-gpu-frame-export-hand-each-title-frame-to-the-host-p.patch` (the frame export: each
@@ -646,8 +651,8 @@ against [QEMU](https://www.qemu.org/)'s SH-4. None of their code is in the repos
 
 ### Zilog Z80 (`tools/z80/`, `tools/cpu8/`, `runtime/z80/`)
 
-Written for RecompArch like the 68000 (for the Genesis / Mega Drive's sound, Master System and Game Gear); the hub's
-Genesis, `recomparch_z80_test` and `recomparch_sega_test` use it. The behaviour Zilog's manual leaves out (the WZ and Q registers, undocumented
+Written for RecompArch like the 68000 (for the Genesis / Mega Drive's sound, Master System, Game Gear and SG-1000); the hub's
+games of all four, `recomparch_z80_test` and `recomparch_sega_test` use it. The behaviour Zilog's manual leaves out (the WZ and Q registers, undocumented
 instructions, flags of block instructions) was found out by the emulation community over many years; the code for it is
 written from memory of those published rules. One piece follows a known implementation closely and is marked as derived:
 the flags of INIR and its kin while they repeat (`z80_block_again` in `runtime/z80/z80_ops.h`), from
@@ -675,13 +680,14 @@ the points and the look at the title are RecompArch's own.
 
 The SNES (`runtime/retro_mesen`) runs on the picture chip, memory transfers, timers and sound chip of
 [MesenCE](https://github.com/nesdev-org/MesenCE) (b21adf2, GPL-3.0-or-later, Copyright (C) 2014-2026 Sour, 2026 contributors), and on its Super FX
-(`Core/SNES/Coprocessors/GSU/`, with `BaseCoprocessor.h`) and its SA-1 (`Core/SNES/Coprocessors/SA1/`, without its `Sa1Cpu`) for cartridges that
-have one: the build downloads the 68 files listed in `cmake/mesen.cmake`, unchanged. With them come miniz (public domain, unlicense.org) and
+(`Core/SNES/Coprocessors/GSU/`, with `BaseCoprocessor.h`) and its SA-1 (`Core/SNES/Coprocessors/SA1/`, without its `Sa1Cpu`), S-DD1 (`SDD1/`; the unpacker is by Andreas Naive, public domain), SPC7110 with
+its clock (`SPC7110/`; the unpacker is based on bsnes' by byuu, neviksti and talarubi) and OBC1 (`OBC1/`) for cartridges that
+have one: the build downloads the 84 files listed in `cmake/mesen.cmake`, unchanged but for the SPC7110's clock (`runtime/retro_mesen/patches/snes`). With them come miniz (public domain, unlicense.org) and
 magic_enum (MIT, Daniil Goncharov). `snes_machine.cpp` is derived from MesenCE's `Core/SNES/SnesConsole.cpp`, `SnesCpu.cpp`, `Spc.cpp`,
 `SnesControlManager.cpp`, `Input/SnesController.cpp`, for the Super FX's and SA-1's pages and clock `BaseCartridge.cpp`, and for the SA-1's
 processor (RecompArch's 65816) the accesses, their cost and the state after a reset of `Coprocessors/SA1/Sa1Cpu.cpp` and `SnesCpu.Shared.h`;
-`mesen_rest.h` gives MesenCE's names to parts written for RecompArch. The Super FX's and SA-1's wiring in `runtime/snes/snes_cartridge.c` and
-`tools/snes/cartridge.py` follows the mappings of MesenCE's `Gsu.cpp` and `Sa1.cpp`, and the RAM size and battery rule those of
+`mesen_rest.h` gives MesenCE's names to parts written for RecompArch. The chips' wiring in `runtime/snes/snes_cartridge.c` and
+`tools/snes/cartridge.py` follows the mappings of MesenCE's `Gsu.cpp`, `Sa1.cpp`, `Sdd1.cpp`, `Sdd1Mmc.cpp`, `Spc7110.cpp` and `Obc1.cpp`, and the RAM size and battery rule those of
 `BaseCartridge.cpp`; how the smaller chip of a 1.5 or 3 MB SA-1 program repeats follows [bsnes](https://github.com/bsnes-emu/bsnes)
 (`Bus::mirror`, GPL-3.0-or-later). The Super FX recompiler (`tools/gsu/emit_blocks.py`,
 `runtime/gsu/gsu_blocks.h`) is written for RecompArch from the chip's published description; what each instruction does to the registers, flags
@@ -697,11 +703,13 @@ the same licence texts as for the NES below.
 
 The NES (`nes_machine.h`) runs on the picture chip, sound chip and cartridge boards of [MesenCE](https://github.com/nesdev-org/MesenCE)
 (b21adf2, GPL-3.0-or-later, Copyright (C) 2014-2026 Sour, 2026 contributors): the build downloads the files listed in
-`cmake/mesen_nes.cmake`, unchanged but for three files that get RecompArch's `runtime/retro_mesen/patches` (sample timer, sprite memory, background
+`cmake/mesen_nes.cmake`, unchanged but for four files that get RecompArch's `runtime/retro_mesen/patches` (the list of changes to a program chip; sample timer, sprite memory, background
 reads, as [AccuracyCoin](https://github.com/100thCoin/AccuracyCoin) by Chris Siebert, MIT, describes them; none of its code is here). With them come blip_buf (Shay Green, LGPL-2.1-or-later), miniz (public domain, unlicense.org)
 and magic_enum (MIT, Daniil Goncharov). `nes_machine.cpp` and `nes_boards.cpp` are derived from MesenCE's `Core/NES/NesConsole.cpp`,
 `NesCpu.cpp`, `NesSoundMixer.cpp`, `NesControlManager.cpp`, `Input/NesController.h` and `MapperFactory.cpp`; `mesen_shared.h`, `nes_rest.h`
-and `nes_left_out.h` give MesenCE's names to parts written for RecompArch. The colours are calculated from the signal's measured
+and `nes_left_out.h` give MesenCE's names to parts written for RecompArch. `nes_old_headers.h` holds facts from MesenCE's game database
+(`UI/Dependencies/MesenNesDB.txt`), which was made from NewRisingSun's NES 2.0 header database, NesCartDB and Nestopia UE's database: the
+checksums of some 650 cartridges with "European" or the variant of their board. The colours are calculated from the signal's measured
 heights ([NESdev wiki](https://www.nesdev.org/wiki/NTSC_video)). MesenCE's processor and palettes aren't used, and its files with data out of a
 console or a cartridge's chip are never downloaded.
 
@@ -750,6 +758,28 @@ that were played while it was made: the examples of [HuDK](https://github.com/Bl
 [HuCC](https://github.com/pce-devel/huc) (John Brandwood, Boost 1.0), the
 [240p Test Suite](https://github.com/ArtemioUrbina/240pTestSuite) (Artemio Urbina, GPL-2.0-or-later) and the samples of
 [P.C.Engine](https://github.com/yhzmr442/P.C.Engine) (yhzmr442, GPL-3.0). None of them is in this repository or in a package.
+
+### The Master System, the Game Gear and the SG-1000 as a whole (`runtime/retro_mesen/sms_*`, `tools/sms/`)
+
+The three consoles (`sms_machine.h`) run on the picture chip, sound chip, memory map and cartridge boards of
+[MesenCE](https://github.com/nesdev-org/MesenCE) (b21adf2, GPL-3.0-or-later, Copyright (C) 2014-2026 Sour, 2026 contributors): the build
+downloads the files listed in `cmake/sms.cmake`, each checked against its SHA-256, and uses them unchanged but for `Core/SMS/SmsVdp.cpp`.
+That one gets `runtime/retro_mesen/patches_sms` (the lists of a line's sprites could be written past their end), and `cmake/sms.cmake` takes out
+the 32 colours that the console's start-up program leaves. With them come blip_buf (Shay Green, LGPL-2.1-or-later), miniz (public domain,
+unlicense.org) and magic_enum (MIT, Daniil Goncharov).
+
+`sms_machine.cpp` is derived from MesenCE's `Core/SMS/SmsConsole.cpp` (how a console starts and runs a picture), `SmsCpu.cpp` (the registers it
+starts with, when time passes), `SmsControlManager.cpp` and `Input/SmsController.h` (the pads) and `SmsMemoryManager.cpp` (what is a save);
+`sms_cart.h` and `tools/sms/cart.py` tell cartridge boards as its `SmsConsole.cpp` does, by the same checksums; `sms_rest.h` gives MesenCE's
+names to parts written for RecompArch. The processor is RecompArch's Z80 (above), not MesenCE's. MesenCE's FM sound chip (`emu2413`, which holds
+a table of sounds out of the chip) and anything that reads a console's start-up program are never downloaded. The families (`sms_family.cpp`)
+and the recompiler are RecompArch's own; the families are libraries beside the program. In `licenses/` are the same texts as for the NES.
+
+Compared with, never copied: MesenCE's own Z80 on the same chips, access by access. The test programs were written for RecompArch. Free
+programs that were played while it was made: the examples of [CVBasic](https://github.com/nanochess/CVBasic) (Oscar Toledo G.,
+BSD-2-Clause), built with his [Gasm80](https://github.com/nanochess/gasm80), and of [devkitSMS](https://github.com/sverx/devkitSMS) (sverx),
+[Tunnel](https://github.com/liamhays/tunnel) (Liam Hays, GPL-3.0), [Balloon Master](https://github.com/joergsf4/balloon-master) (Retro Computer Dresden, MIT) and
+[Grid Rider](https://github.com/DanielMerchan/sms-gridrider) (RetroCodeCats, MIT). None of them is in this repository or in a package.
 
 ### Sega Genesis / Mega Drive (`runtime/retro_sega/`, `tools/genesis/`, `tools/sega_test/`)
 

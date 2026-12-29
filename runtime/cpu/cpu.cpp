@@ -3,6 +3,7 @@
 #include "hot_code.h"
 #include "ppc_context.h"
 #include "cpu.h"
+#include "mmu_lookup.h"
 #include "discovered.h"
 #include "../gecko/gecko.h"
 #include "../config.h"
@@ -998,16 +999,15 @@ static bool InRunningProgram(uint32_t addr)
 
 // Code the game loaded its own way at addr (not the code of the recompiled program running,
 // main.dol or another of the disc's, and not a linked module's): its piece (hot_code.h
-// HotCode_FindLoaded; the fully native mode waits for one to compile), or null. While main.dol
-// runs, any such code gets a piece; while another recompiled program of the disc is in its
-// place, only the disc's own code the build made pieces of (HotCode_FindLoadedReady: Call of
-// Duty 2's levels run the disc's apploader to start the next level), the rest stays with the
-// interpreter as before; while a program no build matches is, nothing (all interpreted).
+// HotCode_FindLoaded; the fully native mode waits for one to compile), or null. The same whichever
+// recompiled program of the disc runs, main.dol or another (a piece is that program's: hot_code.cpp
+// Key; Call of Duty 2's level programs load small functions to 8155C178 and 8159BED8, which stayed
+// interpreted until Dec 28 2026); while a program no build matches is there, nothing (all interpreted).
 // ready: only a piece that is ready now (GoOnAt)
 static PPCFunc LoadedPieceAt(uint8_t* base, uint32_t addr, bool ready = false)
 {
     if (s_mainReplaced || InRunningProgram(addr) || InLinkedModule(addr)) return nullptr;
-    if (ready || s_activeImage != 0) return HotCode_FindLoadedReady(base, addr);
+    if (ready) return HotCode_FindLoadedReady(base, addr);
     return HotCode_FindLoaded(base, addr, g_config.fullyNative);
 }
 
@@ -2098,7 +2098,7 @@ struct CpuSprs
         set(568, 0x90001FFF); set(569, 0x10000002);   // DBAT4U/L
         set(570, 0xD0001FFF); set(571, 0x1000002A);   // DBAT5U/L
     }
-    uint32_t& Bat(uint32_t spr) { return bat[spr < 560 ? spr - 528 : spr - 560 + 16]; }
+    uint32_t& Bat(uint32_t spr) { return bat[spr < 560 ? spr - 528 : spr - 560 + 16]; }   // (mmu_lookup.h reads them in this order)
 } s_spr;
 
 // a register the runtime doesn't know: say so a few times, not on every access (a game
@@ -2356,54 +2356,23 @@ extern "C" void ppc_mtspr(PPCContext& ctx, uint8_t* base, uint32_t registerNumbe
 // translation cache, emptied by tlbie/tlbia, mtsr, SDR1 or BAT changes.
 namespace
 {
-struct TlbEntry { uint32_t vpage = ~0u, ppage = 0; bool changed = false; };
-TlbEntry s_tlb[1024];
+MmuLookup s_mmu;           // (mmu_lookup.h: the walk and its cache)
 uint32_t s_dsiCount = 0;   // page faults handed to the game's handler (for the fatal report)
 
-void TlbFlush() { for (TlbEntry& t : s_tlb) t.vpage = ~0u; }
+void TlbFlush() { s_mmu.Flush(); }
 
-// the data BATs (0-3, and 4-7): BEPI/BL in the upper word, BRPN in the lower
-bool BatTranslate(uint32_t ea, uint32_t& pa)
+// An address the page table isn't asked about: data translation off (MSR DR: the address is
+// physical; RAM is reached in the cached mirror, TimeSplitters' DSI vector saves registers at
+// physical 005A8FE0), or the fake virtual memory without Dolphin's MMU setting (NFS Most Wanted)
+bool Untranslated(const PPCContext& ctx, uint32_t ea, uint32_t& at)
 {
-    for (int i = 0; i < 8; i++)
+    if (!(ctx.msr & 0x10))
     {
-        uint32_t spr = i < 4 ? 536 + 2 * i : 568 + 2 * (i - 4);
-        uint32_t u = s_spr.Bat(spr), l = s_spr.Bat(spr + 1);
-        if (!(u & 2)) continue;   // not valid in supervisor mode (the game runs supervisor)
-        uint32_t mask = ((u >> 2) & 0x7FF) << 17 | 0x1FFFF;
-        if ((ea & ~mask) != (u & 0xFFFE0000 & ~mask)) continue;
-        pa = (l & 0xFFFE0000 & ~mask) | (ea & mask);
+        at = ea < 0x14000000 && (ea < MEM1_SIZE || ea >= 0x10000000) ? ea | 0x80000000 : ea;
         return true;
     }
-    return false;
-}
-
-// the hashed page table: primary then secondary PTEG, 8 entries of 8 bytes each
-bool PageTableTranslate(PPCContext& ctx, uint32_t ea, bool write, uint32_t& pa)
-{
-    uint32_t sr = Cpu_SegmentReg(ctx, ea >> 28);   // (the CPU's, not this thread's copy)
-    if (sr & 0x80000000) return false;   // a direct-store segment: not used by games
-    uint32_t vsid = sr & 0xFFFFFF;
-    uint32_t pageIndex = (ea >> 12) & 0xFFFF, api = (ea >> 22) & 0x3F;
-    uint32_t htabOrg = s_spr.sdr1 & 0xFFFF0000, hashMask = ((s_spr.sdr1 & 0x1FF) << 10) | 0x3FF;
-    uint32_t hash = (vsid & 0x7FFFF) ^ pageIndex;
-    for (int h = 0; h < 2; h++, hash = ~hash)
-    {
-        uint32_t pteg = htabOrg | ((hash & hashMask) << 6);
-        uint32_t want = 0x80000000u | (vsid << 7) | ((uint32_t)h << 6) | api;
-        for (int k = 0; k < 8; k++)
-        {
-            uint32_t pteAddr = 0x80000000u | (pteg + 8 * k);
-            if (Read32(pteAddr) != want) continue;
-            uint32_t pte1 = Read32(pteAddr + 4);
-            // referenced, and changed on a write: the game's pager reads these
-            uint32_t upd = pte1 | 0x100 | (write ? 0x80 : 0);
-            if (upd != pte1) Write32(pteAddr + 4, upd);
-            pa = (pte1 & 0xFFFFF000) | (ea & 0xFFF);
-            return true;
-        }
-    }
-    return false;
+    at = ea;
+    return !g_mmuDolphin && ea - FAKE_VMEM_ADDR < FAKE_VMEM_SIZE;
 }
 }   // namespace
 
@@ -2419,37 +2388,31 @@ static uint32_t PtegAt(PPCContext& ctx, uint32_t ea, int h)
     return htabOrg | ((hash & hashMask) << 6);
 }
 
+bool Cpu_MmuLookup(const PPCContext& ctx, uint32_t ea, uint32_t bytes, bool write, uint32_t& at)
+{
+    const auto direct = [](uint32_t a) { return (a & 0xA0000000u) == 0x80000000u; };   // (0x8, 0x9, 0xC, 0xD: ppc_mmu_ea)
+    const uint32_t last = ea + bytes - 1;
+    if (direct(ea) && direct(last))
+    {
+        at = ea;
+        return true;
+    }
+    if (!g_mmuGame || (ea ^ last) >> 12) return false;   // (over a page's end: two places)
+    return Untranslated(ctx, ea, at) || s_mmu.Find(s_spr.bat, s_spr.sdr1, Cpu_SegmentReg(ctx, ea >> 28), ea, write, at);
+}
+
 extern "C" uint32_t ppc_mmu_translate(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t write)
 {
-    // data translation off (MSR DR): the address is physical; RAM is reached in the cached
-    // mirror (TimeSplitters' DSI vector saves registers at physical 005A8FE0)
-    if (!(ctx.msr & 0x10))
-        return ea < 0x14000000 && (ea < MEM1_SIZE || ea >= 0x10000000) ? ea | 0x80000000 : ea;
-    // the fake virtual memory, without Dolphin's MMU setting (NFS Most Wanted)
-    if (!g_mmuDolphin && ea - FAKE_VMEM_ADDR < FAKE_VMEM_SIZE) return ea;
+    uint32_t at;
+    if (Untranslated(ctx, ea, at)) return at;
     static const uint32_t logMax = [] {
         const char* e = getenv("RECOMP_MMU_LOG");
         return e ? (uint32_t)strtoul(e, nullptr, 0) : 8u;
     }();
-    const uint32_t vpage = ea >> 12;
     for (int attempt = 0; attempt < 4; attempt++)
     {
-        // the translation cache (an entry made by a read doesn't serve a write: the page's
-        // changed bit is set by the page table walk)
-        TlbEntry& t = s_tlb[vpage & 1023];
-        if (t.vpage == vpage && (!write || t.changed)) return 0x80000000u | (t.ppage << 12) | (ea & 0xFFF);
-        uint32_t pa;
-        // the data BATs: RAM in the mirror, anything else (the locked cache at 0xE0000000:
-        // Pokemon XD's scratchpad) as it is
-        if (BatTranslate(ea, pa)) return pa < 0x14000000 ? pa | 0x80000000 : ea;
-        // the page table
-        if (PageTableTranslate(ctx, ea, write != 0, pa))
-        {
-            t.vpage = vpage;
-            t.ppage = (pa >> 12) & 0x1FFFF;
-            t.changed = write != 0;
-            return 0x80000000u | (pa & 0x1FFFFFFF);
-        }
+        // (the segment registers: the CPU's, not this thread's copy)
+        if (s_mmu.Find(s_spr.bat, s_spr.sdr1, Cpu_SegmentReg(ctx, ea >> 28), ea, write != 0, at)) return at;
         // no translation: a DSI, which the game's handler resolves (it pages the data in and
         // writes the page table entry); then the access is tried again
         s_dsiCount++;

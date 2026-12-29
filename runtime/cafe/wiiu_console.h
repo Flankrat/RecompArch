@@ -19,7 +19,7 @@ inline const LibraryConsole kLibraryConsole_wiiu = {
                         "A is B, B is A, X is Y and Y is X. The shoulder buttons are L and R, the triggers ZL and ZR, Start is "
                         "Plus, and Back is Minus. While the GamePad's picture is the one shown, the mouse is the finger on its "
                         "screen: hold its left button down to touch.",
-             .folder = cafe::FoldersUp },
+             .folder = cafe::FoldersUp, .program = cafe::MainProgram },
     .files = "RPX (a decrypted game's is in its code folder), WUD, WUX, or title.tmd in the game's folder",
     .noSystemFiles = "None needed: RecompArch has its own replacements for the console's programs.",
     .settings = kRaCafeSettings, .settingCount = RA_CAFE_SETTING_COUNT,
