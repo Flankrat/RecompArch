@@ -47,26 +47,16 @@ GROUPS = [
     ('xbox', r'xbox|x360|rexglue|\bcores?\b|core_x'),
     ('n3ds', r'n3ds|azahar'),
     ('wiiu', r'wiiu|cafe'),
-    ('psp', r'psp'),
-    ('sony', r'ps1|ps2|ps3|vita|playstation'),
-    ('saturn', r'saturn'),
-    ('nds', r'(^|_)nds(_|$)'),
-    ('small', r'(^|[_/ ])(gb|gba|nes|snes|m6502|m68k|z80|spc700|w65816|v810|vb|sega|md|genesis|v30mz|ws|pce|dc|smooth4|retro|rom)([_ ,.]|$)|dreamcast'),
+    ('sony', r'psp|ps1|ps2|ps3|vita|playstation'),
+    ('small', r'(^|[_/ ])(gb|gba|nes|snes|m6502|m68k|z80|spc700|w65816|v810|vb|sega|md|genesis|v30mz|ws|pce|dc|nds|smooth4|retro|rom)([_ ,.]|$)|saturn|dreamcast'),
     # (the program itself and what only makes sense beside it; the hub's test programs need none of it)
     ('program', r'(?-i:\bRecompArch(?!_))|^(Standalone|Stand-in|Start-up)|kinect|motion|camera|update_test'),
-    # (the hub's tests that take long to run and little to build: saves, and the memory card and disc hardware)
-    ('saves', r'save_guard|save_rest|save_file|save_backup|gci|nand|hw_test'),
     ('hub', r''),
 ]
-# a quick run has one machine for all of these: a few named tests aren't worth several
-ROUGH = {'psp': 'sony', 'saturn': 'small', 'nds': 'small', 'saves': 'hub'}
 # the parts of each system: groups that share a machine, and on how many machines the Python tests run
-# (the PSP's test is one step of 6.5 minutes: the tests of `saves` run beside it. A group that comes first names the compiler's cache)
-PARTS = {'windows': {'n3ds-nds': ['n3ds', 'nds'], 'program': ['program'], 'hub': ['hub'], 'saves-psp': ['saves', 'psp'],
-                     'sony-saturn-xbox': ['sony', 'saturn', 'xbox'], 'small-wiiu': ['small', 'wiiu']},
-         'linux': {'n3ds-xbox': ['n3ds', 'xbox'], 'program-nds': ['program', 'nds'], 'hub': ['hub', 'saves'], 'consoles': ['wiiu', 'sony', 'psp'],
-                   'small': ['small', 'saturn']}}
-PY_MACHINES = {'windows': 2, 'linux': 2}
+PARTS = {'windows': {'n3ds-xbox': ['n3ds', 'xbox'], 'program': ['program'], 'hub': ['hub'], 'consoles': ['wiiu', 'sony'], 'small': ['small']},
+         'linux': {'n3ds-xbox': ['n3ds', 'xbox'], 'program': ['program'], 'hub': ['hub'], 'consoles': ['wiiu', 'sony'], 'small': ['small']}}
+PY_MACHINES = {'windows': 3, 'linux': 2}
 PY_SECONDS = 420      # quick: a machine for about every so many seconds of Python tests
 AT_ONCE = 2           # tests side by side on one machine (4 processors)
 # programs of the Xbox cores are made by projects of their own; what a test loads without the build knowing
@@ -80,6 +70,23 @@ CACHES = 6            # as many as parts.yml has places for
 RUNNERS = re.compile(r'ubuntu-\d\d\.\d\d|windows-20\d\d')
 CCACHE = {'linux': ('ccache-4.14.3-linux-x86_64-musl-static.tar.gz', 'e4583fd653b794a480b9915358679a75cdd7a7010dd865eaf4cbdc61e665a3f0'),
           'windows': ('ccache-4.14.3-windows-x86_64.zip', 'c845c3d65be81954c75659145a522a793a27586bf940c5dcfe18af33fa1a67dd')}
+
+# Put before a script that installs Ubuntu's packages. All of them together come in 10 to 30 seconds, but now and then the nearest server
+# (azure.archive.ubuntu.com) sends 100 kB a second, to new connections too, and the step takes over 20 minutes (run 52466824754). So the
+# packages are fetched first, for a minute at most; then again without that server, from the others of the machine's own list, going on
+# with what is there already. Only fetching has a time limit: nothing is ever stopped while it installs. apt checks every package's
+# signature and checksum, whichever server it came from. The last line is the step's own command, without a limit.
+PACKAGES = r'''sudo() {
+  if [ "$1 $2" != "apt-get install" ]; then command sudo "$@"; return; fi
+  shift 2
+  if ! command sudo timeout -k 10 60 apt-get install --download-only "$@"; then
+    echo "The packages did not come within a minute; once more, from another server"
+    if grep -v '//azure\.' /etc/apt/apt-mirrors.txt | grep -q '^http'; then command sudo sed -i '\,//azure\.,d' /etc/apt/apt-mirrors.txt; fi
+    command sudo timeout -k 10 300 apt-get install --download-only "$@" || true
+  fi
+  command sudo apt-get install "$@"
+}
+'''
 
 
 def stop(text):
@@ -254,21 +261,20 @@ def plan(folder):
             early, chosen = files if py == ['test_all'] else py, {}
             late = [f for f in early if f in PY_NEEDS] if py != ['test_all'] else []
             early = [f for f in early if f not in late]
-            rough = lambda g: ROUGH.get(g, g)
             for f in late:
                 need = PY_NEEDS[f]
                 if isinstance(need, str):   # (a step of ci.yml runs it, with the settings it needs)
                     step = next((s for s in tests if s['name'] == need), None) or stop(f'ci.yml has no step {need} any more')
-                    chosen.setdefault(rough(group_of_step(step)), []).append({'step': need, 'targets': []})
+                    chosen.setdefault(group_of_step(step), []).append({'step': need, 'targets': []})
                 else:
-                    chosen.setdefault(rough(group_of(need[0])), []).append({'py': f, 'targets': need})
+                    chosen.setdefault(group_of(need[0]), []).append({'py': f, 'targets': need})
             for n in cpp:
                 step = next((s for s in tests if n in programs(s['run'])), None)
                 line = None
                 if step and all(re.match(r'\s*(#|out/|$)', x) for x in step['run'].splitlines()):
                     # (a step of several programs, one in each line: only the wanted one)
                     line = next(x for x in step['run'].splitlines() if n in programs(x.split('#')[0]))
-                chosen.setdefault(rough(group_of(n)), []).append({'step': step['name'] if step else n, 'line': line or (None if step else f'out/{n}'), 'targets': [n]})
+                chosen.setdefault(group_of(n), []).append({'step': step['name'] if step else n, 'line': line or (None if step else f'out/{n}'), 'targets': [n]})
             for g, items in chosen.items():
                 parts.append({'system': system, 'part': g, 'kind': 'cpp', 'groups': [], 'items': items, 'minutes': 10})
             machines = max(1, min(4, round(sum(map(second, early)) / AT_ONCE / PY_SECONDS)))
@@ -357,6 +363,8 @@ class Part:
             n = self.n
         log = self.logs / f"{n:03}_{re.sub(r'[^A-Za-z0-9]+', '_', name)[:60]}.log"
         file, own = self.tmp / f'step{n}.sh', self.tmp / f't{n}'
+        if 'sudo apt-get install' in script:
+            script = PACKAGES + script
         file.write_bytes(script.encode())
         own.mkdir(exist_ok=True)   # (a temporary folder of its own: programs that share one can break each other)
         env = dict(env or self.env, TMPDIR=str(own), TEMP=str(own), TMP=str(own))
