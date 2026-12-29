@@ -59,8 +59,14 @@ KNOWN = [
                                                                        'picture, and leaves when it is not: nothing is read or written there'),
     ('address', r'/mgba-src/src/gba/core\.c:726:.* not a valid value for type .bool', 'mGBA names a number it has not set, only to tell the compiler '
                                                                                       'that it may stay unused: nothing depends on it'),
+    ('address', r'/Core/PCE/PceVdc\.cpp:\d+:.*index -\d+ out of bounds.*bool', 'Mesen adds the 32 places that lie left of the picture after the sprite\'s own '
+                                                                               'place, which begins at -32: the sum is inside, at the right end too (1055 of 1056)'),
+    ('address', r'/blastem-\w+/vdp\.c:\d+:.*index -1 out of bounds.*fifo_entry', 'BlastEm works the place out before it asks whether there is one, and uses it '
+                                                                                'only then'),
     ('address', r'/xdelta3[\w-]*\.[ch]:.*member access within null pointer', 'xdelta3 works out where a list begins from a pointer to its first '
                                                                              'entry, also for an empty list: nothing is read there'),
+    ('address', r"runtime/family/family_core\.cpp:\d+:.*load of value 42, which is not a valid value for type 'RaSettingType'", 'recomparch_family_test gives '
+     'a kind of setting that does not exist (42), to see that it is refused'),
     ('address', r'xbox_renderer_harness\.cpp:', 'test_xbox_renderer_default plants this fault itself, to see that it is noticed'),
     ('thread', r'signal-unsafe call(.|\n)* (runtime/platform/linux/crash|tools/hub_pipe_test/main)\.cpp', 'the crash report is written inside the signal '
                'handler, with a watchdog beside it: accepted in crash.cpp, the process ends right after'),
@@ -92,6 +98,8 @@ EXPLAINED = [
      'program sees that begin too late'),
     ('thread', 'recomparch_ps1_family_test', r'and what there was of it is kept too \(slot \d\)', 'it wants one cut-off save beside the whole one, and the slower '
      'console leaves more of them in the 24 stops before'),
+    ('thread', 'recomparch_saturn_machine_test', r'memory written without end: on the disk after 20 seconds.*', 'it gives 30 s for 20 s of the '
+     'console\'s time, which the slower console does not reach'),
     ('thread', 'test_dreamcast', r'test_machine', 'the console\'s own check has 300 s, too short for the slower program'),
     ('thread', 'test_dreamcast_family', 'time', 'it plays a console more than a hundred times: not through in the time a test has here'),
     ('', 'recomparch_nes_family_test', r'and did go on', 'it waits 2 s for the first save, too short for the slower program'),
@@ -267,7 +275,11 @@ exec '{f}' {' '.join(self.flags)} "$@"
             return False
         # (a shared library that insists on having every name itself cannot be linked with a checker, whose names are in the program)
         ninja = self.root / 'build' / self.job['matrix']['preset'] / 'build.ninja'
-        ninja.write_text(ninja.read_text('utf-8').replace('-Wl,--no-undefined', ''), 'utf-8')
+        text = ninja.read_text('utf-8').replace('-Wl,--no-undefined', '')
+        # (a program that hides the names of its libraries hides the checker's malloc too: the C library then takes its own, and the
+        # checker's free doesn't know that memory. Our Saturn test's second program ended at once that way)
+        text = re.sub(r'\nbuild [^\n]*: \w*EXECUTABLE_LINKER.*?(?=\nbuild |\Z)', lambda m: m[0].replace('-Wl,--exclude-libs,ALL', ''), text, flags=re.S)
+        ninja.write_text(text, 'utf-8')
         self.phase('configure', began)
         began = time.time()
         self.targets()
