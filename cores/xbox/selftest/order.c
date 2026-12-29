@@ -310,6 +310,19 @@ BOOL __wrap_SetEvent(HANDLE h)
     }
     return ok;
 }
+/* The first half of a wait: counted for one thread when it has to wait, and one is held just before it. Whoever has the
+ * CPU by then signals for nobody: the CPU may only be given up after this half */
+static volatile DWORD s_count_waits;
+static volatile int s_waits_begun;
+int __real_Win32CompatWaitBegin(Win32CompatWait *w, DWORD n, const HANDLE *h, BOOL all, DWORD ms, BOOL alertable);
+int __wrap_Win32CompatWaitBegin(Win32CompatWait *w, DWORD n, const HANDLE *h, BOOL all, DWORD ms, BOOL alertable)
+{
+    int over;
+    if (GetCurrentThreadId() == s_hold_before) usleep(3000);
+    over = __real_Win32CompatWaitBegin(w, n, h, all, ms, alertable);
+    if (!over && GetCurrentThreadId() == s_count_waits) s_waits_begun++;
+    return over;
+}
 /* The second half of a wait: the thread has given the CPU up, but doesn't sleep yet */
 DWORD __wrap_Win32CompatWaitEnd(Win32CompatWait *w)
 {
@@ -504,7 +517,7 @@ static DWORD flashes(void)
     return 0;
 }
 
-#ifndef _WIN32
+#ifdef ORDER_HOLDS_HOST_CALLS
 /* ---- the same without a moment between: a higher thread waits, and the lower one, which gets the CPU by that, signals
  * for an instant only (NtPulseEvent is one kernel call) or takes back at once what it gave. On the console the wait is
  * complete before the lower thread runs. Every kind of object, each way to wait for it. (Not on Windows: there the
@@ -516,6 +529,7 @@ static const char *const s_at_once_kind[A_KINDS] = { "a pulse", "a pulse, auto-r
 static HANDLE s_once, s_not_set, s_always_set;
 static int s_once_kind, s_once_way, s_once_rounds;
 static volatile int s_once_here, s_once_owned;   /* for the mutant: the waker has it (again), the other one not yet */
+static volatile uint64_t s_once_at;             /* when the higher thread last came to its wait */
 static volatile int s_once_seen, s_once_end, s_once_lost, s_once_wrong, s_once_twice;
 static DWORD waits_at_once(void)
 {
@@ -527,6 +541,7 @@ static DWORD waits_at_once(void)
         const PLARGE_INTEGER limit = way == BY_ONE_IN_TIME || way == BY_ANY_IN_TIME ? &t : NULL;
         NTSTATUS r;
         t.QuadPart = -600ll * 10000000;
+        s_once_at = xbox_HostNowNs();
         s_once_here++;
         both[0] = any ? s_not_set : s_always_set;
         both[1] = s_once;
@@ -580,6 +595,9 @@ static DWORD signals_at_once(void)
     CALL(224, xbox_NtResumeThread(s_worker, NULL));     /* (from here on it waits whenever this one runs) */
     for (i = 0; i < s_once_rounds && !s_once_lost; i++) {
         const int was = s_once_seen;
+        /* (A kernel call that keeps the CPU for 200 ms loses it. When the PC gave the higher thread no time for so long
+         * on its way into the wait, it isn't waiting yet, by that rule and not by a fault: such a round waits for it.) */
+        if (xbox_HostNowNs() - s_once_at > 150000000ull) while (s_waits_begun <= i) doze();
         CALL(205, at_once());
         for (k = 0; k < 2000 && s_once_seen == was; k++) doze();
         if (s_once_seen == was) s_once_lost++;          /* (for good: no use in looking further) */
@@ -644,6 +662,39 @@ static DWORD wakes_both(void)
     s_shared_end = 1;
     CALL(225, xbox_NtSetEvent(s_shared, NULL));
     CALL(225, xbox_NtSetEvent(s_shared, NULL));
+    return 0;
+}
+
+/* ---- one signal wakes two higher threads: both run before the waker goes on, also when the PC is late with the second */
+static HANDLE s_pair;
+static volatile int s_pair_runs, s_pair_end, s_pair_late, s_pair_measured;
+static volatile DWORD s_pair_second;
+static DWORD one_of_two(void)
+{
+    for (;;) {
+        CALL(233, xbox_NtWaitForSingleObject(s_pair, FALSE, NULL));
+        if (s_pair_end) return 0;
+        s_pair_runs++;
+    }
+}
+static DWORD second_of_two(void) { s_pair_second = GetCurrentThreadId(); return one_of_two(); }
+static DWORD wakes_two(void)
+{
+    int i;
+    for (i = 0; i < 5; i++) doze();
+    for (i = 0; i < 50 && s_pair_measured < 10 && !s_pair_late; i++) {
+        const int was = s_pair_runs;
+        uint64_t since;
+        doze();                         /* (both wait) */
+        s_hold_after = s_pair_second;
+        since = xbox_HostNowNs();
+        CALL(225, { xbox_NtSetEvent(s_pair, NULL); xbox_NtClearEvent(s_pair); });
+        if (xbox_HostNowNs() - since < NO_TIME_NS) { s_pair_measured++; s_pair_late += s_pair_runs != was + 2; }
+        s_hold_after = 0;
+        while (s_pair_runs < was + 2) doze();
+    }
+    s_pair_end = 1;
+    CALL(225, xbox_NtSetEvent(s_pair, NULL));
     return 0;
 }
 
@@ -1104,14 +1155,14 @@ int main(int argc, char **argv)
     }
     check(!s_flash_lost, "an event set and cleared at once wakes the one that waits for it");
 
-#ifndef _WIN32
+#ifdef ORDER_HOLDS_HOST_CALLS
     s_not_set = CreateEventA(NULL, TRUE, FALSE, NULL);
     s_always_set = CreateEventA(NULL, TRUE, TRUE, NULL);
     {
         int k, w, held, lost = 0, twice = 0, wrong = 0;
         for (k = 0; k < A_KINDS; k++)
             for (w = 0; w < BY_WAYS; w++)
-                for (held = 0; held < 2; held++) {      /* 1: the waiter stands still between giving up the CPU and its sleep */
+                for (held = 0; held < 2; held++) {      /* 1: the waiter is held before each half of its wait */
                     s_once = k == A_SEMAPHORE ? CreateSemaphoreA(NULL, 0, 4, NULL) : k == A_MUTANT ? CreateMutexA(NULL, FALSE, NULL)
                            : CreateEventA(NULL, k == A_PULSE || k == A_SET_CLEAR, FALSE, NULL);
                     s_once_kind = k;
@@ -1121,6 +1172,8 @@ int main(int argc, char **argv)
                     th[0] = guest(waits_at_once, 1);
                     th[1] = guest(signals_at_once, 0);
                     s_worker = th[0];
+                    s_waits_begun = 0;
+                    s_count_waits = GetThreadId(th[0]);
                     s_hold_before = held ? GetThreadId(th[0]) : 0;
                     xbox_NtResumeThread(th[1], NULL);
                     for (i = 1; i >= 0; i--) {
@@ -1150,6 +1203,14 @@ int main(int argc, char **argv)
     }
     printf("    (%d wakes for the one with several objects, %d for the other; %d lost, %d twice)\n", s_by_several, s_by_one, s_shared_lost, s_shared_twice);
     check(!s_shared_lost && !s_shared_twice, "of two that wait for one event each gets its own wake");
+
+    s_pair = CreateEventA(NULL, TRUE, FALSE, NULL);
+    th[0] = guest(one_of_two, 2);
+    th[1] = guest(second_of_two, 1);
+    th[2] = guest(wakes_two, 0);
+    finish(th, 3);
+    printf("    (%d signals for two, %d times the waker went on too early)\n", s_pair_measured, s_pair_late);
+    check(s_pair_measured > 0 && !s_pair_late, "all that a signal wakes run before the waker goes on");
 
     s_held_event = CreateEventA(NULL, TRUE, FALSE, NULL);
     th[0] = guest(is_held, -1);
@@ -1267,7 +1328,7 @@ int main(int argc, char **argv)
     finish(th, 3);
     xbox_SetDeviceCatchUp(XBOX_IRQ_OHCI, pass_mark, NULL);
 
-#ifndef _WIN32
+#ifdef ORDER_HOLDS_HOST_CALLS
     xbox_SetDeviceCatchUp(XBOX_IRQ_OHCI, pass_mark, long_pass);
     th[0] = guest(loops_below, -1);
     th[1] = guest(times_out, 1);
