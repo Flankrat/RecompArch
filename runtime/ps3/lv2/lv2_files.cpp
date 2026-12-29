@@ -589,6 +589,7 @@ uint32_t Rename(uint32_t from, uint32_t to)
     if (There(b)) return kExists;
     for (const auto& [number, o] : s_open) // the file itself, or one somewhere in the folder (Windows can't, so nobody can)
         if (!o.folder && std::mismatch(a.begin(), a.end(), o.path.begin(), o.path.end()).first == a.end()) return kBusy;
+    const SaveWriting writing; // (what is in the folder, then its name)
     std::vector<fs::path> unplaced; // closed, but they couldn't be put in their place yet
     for (const auto& [path, change] : s_changes)
         if (Within(path, a)) unplaced.push_back(path);
@@ -694,6 +695,7 @@ void Files_Tick(uint64_t now)
 {
     if (Threads_Stopping() && !s_stop_at) s_stop_at = now;
     if ((s_changes.empty() && s_removed.empty()) || Threads_Stopping()) return; // (what is written while it is being stopped either gets finished or not)
+    const SaveWriting writing; // (all that is due now, not only each file: platform/save_gate.h)
     std::vector<fs::path> due;
     for (const auto& [path, change] : s_changes)
     {
@@ -718,6 +720,7 @@ void Files_Tick(uint64_t now)
 }
 void Files_End(bool by_itself, uint64_t now)
 {
+    const SaveWriting writing; // (all files of a save, not only each: platform/save_gate.h)
     constexpr int kAtTheEnd = 100; // ms for each file: Stop has little time left, and what can't be put in its place waits for the next start
     // What the program left open. If it was ended in the middle of writing, the old file is worth more than the piece of a new one
     const auto finished = [&](uint64_t then) { return by_itself || now >= then + kStillSaving; };

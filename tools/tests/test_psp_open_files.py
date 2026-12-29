@@ -38,7 +38,7 @@ class OpenFiles(unittest.TestCase):
         return out
 
     def run_it(self, *steps, code=0, held=''):
-        r = subprocess.run([self.program, self.stick, *steps], capture_output=True, text=True, env={**os.environ, 'HELD': held})
+        r = subprocess.run([self.program, self.stick, *steps], capture_output=True, text=True, env={**os.environ, 'HELD': held}, timeout=300)
         self.assertEqual(r.returncode, code, r.stderr)
         return [line.strip() for line in r.stdout.splitlines()]
 
@@ -193,6 +193,12 @@ class OpenFiles(unittest.TestCase):
         # opened for changing, and left as it was
         self.run_it('open:1:a:w', 'close:1')
         self.assertEqual(self.on_disk(), {'a': 'old'})
+
+    def test_all_open_files_count_when_the_program_is_asked_to_end(self):
+        self.put('a', 'old')
+        self.put('b', 'old')
+        self.run_it('open:1:a:w', 'open:2:b:w', 'write:1:new', 'write:2:new', 'asked')
+        self.assertEqual(self.on_disk(), {'a': 'new', 'b': 'new'})
 
     def test_stopped(self):
         for steps, want in ((['write:1:new', 'off'], 'old'), (['write:1:new', 'tick:40', 'off'], 'new'), (['write:1:new', 'ended'], 'new'),

@@ -133,6 +133,7 @@ bool DcSaveFile::Copy(const fs::path& to)
 bool DcSaveFile::Store(const std::vector<uint8_t>& memory, bool keep_before)
 {
     if (locked_) return false;
+    const SaveWriting writing;                      // (the copies and the save: platform/save_gate.h)
     if (memory.size() < size_) return Say("less than a whole file was handed over; nothing is saved", path_), false;
     const std::vector<uint8_t> data(memory.begin(), memory.begin() + ptrdiff_t(size_));
     const bool whole = !whole_ || whole_(data);

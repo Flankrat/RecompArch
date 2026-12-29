@@ -2,6 +2,7 @@
 // Libraries for recomparch_library_console_test, one per TEST_ switch: a good one; `old`: serves only another interface version;
 // `table`: gives a table of another version; `empty`: exports nothing of ours; `broken`: its table has no start function.
 #include "family/family.h"
+#include "platform/save_gate.h"
 
 #include <cstdio>
 
@@ -9,6 +10,7 @@
 extern "C" RA_FAMILY_EXPORT int nothing_of_ours() { return 0; }
 #else
 extern "C" RA_FAMILY_EXPORT const char* ra_family_build() { return "1.2.3 test"; }
+extern "C" RA_FAMILY_EXPORT SaveGate* ra_family_saves() { return &g_saveGate; }
 extern "C" RA_FAMILY_EXPORT const RaFamily* ra_family_get(uint32_t abi)
 {
     static RaFamily f{};

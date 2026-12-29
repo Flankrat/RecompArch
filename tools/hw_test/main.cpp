@@ -51,6 +51,7 @@
 #include "kernel/scheduler.h"
 #include "kernel/threads.h"
 #include "../test_harness/test_harness.h"
+#include "../test_harness/end_asked.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -1420,6 +1421,25 @@ static void TestCardStop()
     CHECK(OnDisk() == "ii");
     s_testSlot = 0;
     CHECK(OnDisk() == "hh");
+
+    // both cards at the same moment, and the program is asked to end while the first one is written: the second one is written too
+    write(TestCard('j'), 0, kEnd);
+    s_testSlot = 1;
+    write(TestCard('k'), 0, kEnd);
+    static std::unique_ptr<EndAsked> s_end;
+    static int s_heldUp = -1;
+    g_saveFileFailRename = [](const std::filesystem::path&, const std::filesystem::path& to) {
+        if (!s_end) s_end = std::make_unique<EndAsked>();
+        else if (to.parent_path().filename() == "Card B") s_heldUp = s_end->HeldUp();   // (and the test's game goes on)
+        return false;
+    };
+    CHECK(StopWhileGameRuns(kLong));
+    g_saveFileFailRename = nullptr;
+    s_end.reset();
+    CHECK(s_heldUp == 0);
+    CHECK(OnDisk() == "kk");
+    s_testSlot = 0;
+    CHECK(OnDisk() == "jj");
 
     g_pauseLifted = false;
     g_config.gcSlotA = g_config.gcSlotB = 0;

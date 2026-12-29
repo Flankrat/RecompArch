@@ -287,6 +287,10 @@ static void TextFiles()
     is(max, "C:\\Users\\Max", "~");
     is(max, "'C:\\Users\\Max' (C:\\Users\\Max), \"C:\\Users\\Max\"", "'~' (~), \"~\"");
     is(max, "\\\\?\\C:\\Users\\Max\\x", "\\\\?\\~\\x");
+    // a Bluetooth address: its last part stays
+    is(max, "Wii Remote 00:1F:32:AB:CD:5E connected (dev_00_1f_32_ab_cd_5f), l2cap:00:1F:32:AB:CD:60", "Wii Remote ..:5E connected (dev_.._5f), l2cap:..:60");
+    is(max, "00-1F-32-AB-CD-5E", "..-5E");
+    is(max, "bytes 00:1F:32:AB:CD:5E:77 at 10:20:30, 00:1F:32-AB:CD:5E", "bytes 00:1F:32:AB:CD:5E:77 at 10:20:30, 00:1F:32-AB:CD:5E");
     // a game's folder: a name inside a longer word too, also one of two words written together; every other rule holds
     // under any folder called games
     PrivateNames john;

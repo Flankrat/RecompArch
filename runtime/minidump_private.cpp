@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "minidump_private.h"
+#include "platform/bt_address.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -427,8 +428,9 @@ struct TextCleaner
 };
 }   // namespace
 
-std::string Text_MakePrivate(const std::string& text, const PrivateNames& names, bool insideWords)
+std::string Text_MakePrivate(const std::string& given, const PrivateNames& names, bool insideWords)
 {
+    const std::string text = BtAddress_Shorten(given);   // (a log from before it was shortened there)
     struct Folder { std::string path; size_t parent; bool nobody; };       // parent: where its last part starts
     struct Name { std::string name; bool alone, exact; };                  // alone: also when not in a path
     std::vector<Folder> folders;

@@ -13,6 +13,7 @@
 #include "../install/file_names.h"
 #include "../platform/utf8_path.h"
 #include "cafe_unfinished.h"
+#include "../platform/save_gate.h"
 #include "common/PPCCallback.h"
 #include "coreinit/coreinit_FS.h"
 #include "coreinit/coreinit_Memory.h"
@@ -265,6 +266,7 @@ void Wrote(OpenFile& open)
 }
 void Tidy()
 {
+    const SaveWriting writing;   // (all that is due now, not only each file: platform/save_gate.h)
     PlaceOpenOnes();
     unfinished::Settle();
     if (const std::string trouble = unfinished::Trouble(); !trouble.empty()) TellPlayer("A save could not be put in its place yet", trouble);
@@ -663,6 +665,7 @@ void ResetFiles(bool cutOff)
 {
     // (one that could not be written all the way, the disk full say, gets its old content back also when the game
     // leaves by itself without closing it: else the half file would stay and the old save be thrown away)
+    const SaveWriting writing;   // (from the first file that is closed to the last that takes its place)
     SetIdleWork(nullptr);        // (the works' thread has ended already: End below does the last tidying)
     std::vector<fs::path> whole;
     for (const OpenFile& open : s_open)

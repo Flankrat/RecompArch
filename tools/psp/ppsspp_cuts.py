@@ -270,6 +270,7 @@ CUTS = [
 		psp_files::written(handle, bytesWritten == (size_t)size, iter->second.hFile.needsTrunc_);
 '''),
     ('Core/FileSystems/DirectoryFileSystem.cpp', '\t\thAlloc->FreeHandle(handle);', '\t\tentries.erase(iter);', '\t\thAlloc->FreeHandle(handle);\n\t\titer->second.hFile.Close();\n\t\tentries.erase(iter);\n\t\tpsp_files::closed(handle);     // RecompArch\n'),
+    ('Core/FileSystems/DirectoryFileSystem.cpp', 'void DirectoryFileSystem::CloseAll() {', 'void DirectoryFileSystem', 'void DirectoryFileSystem::CloseAll() {\n\tconst psp_files::Together together;     // RecompArch\n'),
     ('Core/FileSystems/DirectoryFileSystem.cpp', '\t\tINFO_LOG(Log::FileSystem, "DirectoryFileSystem::CloseAll(): Force closing', '\t\titer->second.hFile.Close();', '\t\titer->second.hFile.Close();\n\t\tpsp_files::closed(iter->first);     // RecompArch\n'),
     ('Core/FileSystems/DirectoryFileSystem.cpp', '\tPath fullName = GetLocalPath(filename);', '\tPath fullName', '\tPath fullName(psp_files::real(GetLocalPath(filename).ToString()));     // RecompArch\n'),
     ('Core/FileSystems/DirectoryFileSystem.cpp', '\t\t\tfullName = GetLocalPath(filename);', '\t\t\tfullName', '\t\t\tfullName = Path(psp_files::real(GetLocalPath(filename).ToString()));     // RecompArch\n'),

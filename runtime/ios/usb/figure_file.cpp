@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // A player's figure file (figure_file.h).
 #include "figure_file.h"
+#include "platform/save_gate.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -162,6 +163,7 @@ bool FigureFile::Is(const fs::path& other) const
 
 bool FigureFile::Store()
 {
+    const SaveWriting writing;   // (platform/save_gate.h)
     fs::path beside = m_path;
     beside += ".tmp";
     std::error_code ec;

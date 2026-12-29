@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The program's entry: reads the command line and the settings, shows the launcher (hub) or
 // goes straight to a game, then runs the game on its own thread through the platform layer.
+#include "hub_gone.h"
 #include "log.h"
 #include "app_info.h"
 #include "app_rename.h"
@@ -426,6 +427,8 @@ int main(int argc, char** argv)
         // (--console, --hidden, --precompile-shaders and --send-report were handled above;
         // anything unknown is skipped)
     }
+    // (from here on, not only once the game plays: what comes before can hang too)
+    if (hubChild) HubGone_Watch();
     // ---- a FIFO recording instead of a game
     if (!s_fifo.file.empty())
     {
@@ -487,6 +490,14 @@ int main(int argc, char** argv)
     const std::string gameId = Release_InstalledId(dataDir);
     const GameRelease* release = Release_Find(gameId);
     if (release) CrashReport_SetGameName(*release);
+    // the same game, still ending because its hub crashed a moment ago: this one must neither read a save that isn't written
+    // yet nor write it at the same time (hub_gone.h). Nearly always that is over at once, or after 6 s when the game hangs
+    {
+        const fs::path saves = devFamily.empty() && release && release->gameInfo ? GameFolder_Of(*release->gameInfo) : fs::path(dataDir);
+        if (!HubGone_WaitForLast(saves, 20'000))
+            RefuseGame("The last session of this game is still saving, because RecompArch ended unexpectedly. Wait a moment, then start the game again. If it still says so after a few minutes, the disk may not be answering: restart the computer.", hubChild);
+        HubGone_SetFolder(saves);
+    }
     // the game's own settings, before any of them is used below
     if (release && release->gameInfo) GameFolder_UseSettings(*release->gameInfo);
     const int scale = internalScaleArg ? internalScaleArg : g_config.internalScale;
