@@ -418,7 +418,7 @@ void Kinds(const fs::path& root)
     }
 
     // a save of 128 KB, with five backups, and then the wrong kinds
-    const fs::path saves = root / "Wrong" / "saves", save = saves / "Wrong.sav", backups = root / "Wrong" / "game" / "save_backups";
+    const fs::path saves = root / "Wrong" / "saves", save = saves / "Wrong.sav", backups = root / "Wrong" / "save_backups";
     Bytes big(0x20000);
     for (size_t i = 0; i < big.size(); i++) big[i] = (uint8_t)(i * 31 + i / 256);
     big[0] = big[1] = big[2] = 0, big[3] = 40;
@@ -459,6 +459,8 @@ void Kinds(const fs::path& root)
     Check(Read(aside) == back && Read(saves / "Wrong.sav.kept_131072_bytes_2") == small && Word(Read(save), 0) == 8, "a file that is in the way is moved, not written over");
     play("Wrong", "none");
     Check(Read(aside) == back && Word(Read(save), 0) == 8, "without save memory nothing is touched");
+    std::error_code ec;
+    Check(std::distance(fs::directory_iterator(backups, ec), fs::directory_iterator()) > 5, "(the backups meant here are those that the kit makes)");
     s_hub.settings.clear();
 }
 
