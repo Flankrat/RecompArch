@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
+#include <utility>
 
 #include "disc/disc_files.h"
 #include "iop_words.h"
@@ -18,7 +20,7 @@ namespace iop
 {
 namespace
 {
-constexpr uint32_t RAM = 2u << 20, CALL_BUFFER = 0x2000, CALL_SIZE = 0x4000, SERVERS = 0x8000, HEAP = 0x80000, MOST = 32u << 20;
+constexpr uint32_t RAM = 2u << 20, CALL_BUFFER = 0x2000, CALL_SIZE = 0x4000, SERVERS = 0x8000, HEAP = 0x18000, MOST = 32u << 20; // (up to 0x10000 more of ours: iop_processor.h)
 // Services by number.
 constexpr uint32_t S_FILES = 0x80000001, S_MEMORY = 0x80000003, S_LOADER = 0x80000006, S_PAD = 0x80000100, S_PAD2 = 0x80000101, S_OLD_PAD = 0x8000010F,
                    S_OLD_PAD2 = 0x8000011F, S_CARD = 0x80000400;
@@ -89,10 +91,60 @@ int32_t FromCard(int32_t v)
 } // namespace
 
 Side::Side() : ram_(RAM) { Restart(); }
+Side::~Side() = default;
+
+void Side::RunModules()
+{
+    const int64_t until = now_ / Modules::MAIN_CYCLES;
+    if (pause_end_ && pause_end_ <= until)
+    {
+        modules_->Run(pause_end_);
+        pause_end_ = 0, modules_->Picture(false);
+    }
+    modules_->Run(until);
+    chip.Run(until);
+}
+// Memory of this side: pieces of 256 bytes.
+uint32_t Side::Take(uint32_t size, uint32_t how, uint32_t at)
+{
+    size = std::max(256u, (std::min(size, RAM) + 255) & ~255u);
+    if (size > RAM - HEAP)
+        return 0;
+    uint32_t from = HEAP, best = 0;
+    const auto fits = [&](uint32_t to) { // the free piece from `from` to `to`
+        if (to - from < size || to < from)
+            return false;
+        if (how == 2)
+            return at >= from && at < to && to - at >= size ? (best = at, true) : false;
+        best = how == 1 ? to - size : from;
+        return how != 1;
+    };
+    at &= ~255u;
+    for (const auto& [where, taken] : heap_)
+    {
+        if (fits(where))
+            return heap_[best] = size, best;
+        from = where + taken;
+    }
+    fits(RAM);
+    if (best)
+        heap_[best] = size;
+    return best;
+}
+bool Side::Give(uint32_t at) { return heap_.erase(at) != 0; }
+uint32_t Side::Room(bool largest) const
+{
+    uint32_t from = HEAP, all = 0, most = 0;
+    for (const auto& [where, taken] : heap_)
+        all += where - from, most = std::max(most, where - from), from = where + taken;
+    return largest ? std::max(most, RAM - from) : all + RAM - from;
+}
 
 void Side::Restart()
 {
     heap_.clear(), servers_.clear(), loaded_.clear(), to_main.clear(), files_.clear();
+    modules_ = std::make_unique<Modules>(*this), pause_end_ = 0;
+    chip.Reset(), chip.interrupt = [this] { modules_->Interrupt(9); };
     main_packets = 0, pad_lines_ = 0, flooded = false;
     for (PadPort& p : pads_)
         p = {};
@@ -102,6 +154,7 @@ void Side::Restart()
     card_seen_[0] = card_seen_[1] = false;
     audsrv_ = Audsrv{}, waiting_.clear(); // (the sound chip's clock goes on)
     drive_error_ = 0, drive_stands_ = streams_ = false;
+    file_version_ = 0, file_answers_ = 0;
     for (const uint32_t s : {S_FILES, S_MEMORY, S_LOADER, S_DRIVE_BEGIN, S_DRIVE_SYSTEM, S_DRIVE, S_DRIVE_SEARCH, S_DRIVE_READY, S_DRIVE_READY2})
         servers_[s] = SERVERS + (uint32_t)servers_.size() * 64;
 }
@@ -127,7 +180,8 @@ bool Side::Receive(uint32_t address, const void* data, uint32_t size, bool call)
     address &= 0x1FFFFFFF;
     if (address >= RAM || size > RAM - address)
         return false;
-    std::memcpy(&ram_[address], data, size);
+    if (size)
+        std::memcpy(&ram_[address], data, size);
     if (call)
         Packet(address);
     return true;
@@ -140,10 +194,31 @@ void Side::Send(uint32_t what, const std::vector<uint32_t>& words)
     if (!flooded)
         to_main.push_back(std::move(packet));
 }
+void Side::Trace(const uint32_t* w)
+{
+    std::string t = "order " + Hex(w[2]);
+    if (w[2] == 0x80000009)
+        t = "bind service " + Hex(w[8]);
+    else if (w[2] == 0x8000000A)
+    {
+        const auto s = std::find_if(servers_.begin(), servers_.end(), [&](const auto& x) { return x.second == w[13]; });
+        t = "call " + (s == servers_.end() ? "nobody" : Hex(s->first)) + " function " + Hex(w[8]) + ", sends " + std::to_string(w[9]) + ", wants " + std::to_string(w[11]) + (w[12] ? ":" : ", no answer:");
+        for (uint32_t k = 0; k < std::min(w[9], 32u) / 4; k++)
+            t += " " + Hex(U(Args(&ram_[CALL_BUFFER], &ram_[CALL_BUFFER] + 32), k));
+        t += " \"";
+        for (uint32_t k = 0; k < std::min(w[9], 300u); k++)
+            if (const char c = (char)ram_[CALL_BUFFER + k]; c >= ' ' && c < 127)
+                t += c;
+        t += "\"";
+    }
+    trace(t);
+}
 void Side::Packet(uint32_t at)
 {
     uint32_t w[16]{}; // 0 to 3 the header: sizes, where the data is, which order, an option
     std::memcpy(w, &ram_[at], std::min<size_t>(sizeof w, RAM - at));
+    if (trace)
+        Trace(w);
     switch (w[2])
     {
     case 0x80000000: // the main processor's place for packets has moved
@@ -160,24 +235,31 @@ void Side::Packet(uint32_t at)
         const std::string set((const char*)&ram_[std::min(at + 24, RAM - 80)], strnlen((const char*)&ram_[std::min(at + 24, RAM - 80)], 80));
         Restart();
         if (!set.empty())
-        {
-            const std::string name = set.substr(0, w[4] < 80 ? w[4] : 80);
-            Miss("a restart of the I/O processor with a set of modules: " + name);
-            foreign = foreign.empty() ? name : foreign;
-        }
+            ReadSet(set.substr(0, w[4] < 80 ? w[4] : 80));
         break;
     }
+    case 0x80000008: // an answer to a call that a module here has made
+        modules_->Ended(w);
+        break;
     case 0x80000009: // which address has service w[8]? 0: nobody has it
     {
+        uint32_t server = 0, buffer = 0, other = 0;
+        if (modules_->Serves(w[8], &server, &buffer, &other)) // (a module's own comes before ours with the same number)
+        {
+            Send(0x80000008, {w[4], w[5], w[6], w[7], w[2], server, buffer, other});
+            break;
+        }
         const auto s = servers_.find(w[8]);
-        if (s == servers_.end())
+        if (s == servers_.end() && !Busy()) // (a program asks again and again until its module is ready)
             Miss("service " + Hex(w[8]));
-        const uint32_t server = s == servers_.end() ? 0 : s->second;
+        server = s == servers_.end() ? 0 : s->second;
         Send(0x80000008, {w[4], w[5], w[6], w[7], w[2], server, server ? CALL_BUFFER : 0, server ? CALL_BUFFER : 0});
         break;
     }
     case 0x8000000A: // call function w[8] with w[9] bytes; the answer goes to w[10], at most w[11] bytes; w[12] 0: nobody waits
     {
+        if (modules_->Request(w))
+            break;
         Args a(&ram_[CALL_BUFFER], &ram_[CALL_BUFFER] + CALL_SIZE);
         const auto s = std::find_if(servers_.begin(), servers_.end(), [&](const auto& x) { return x.second == w[13]; });
         if (s != servers_.end() && std::any_of(waiting_.begin(), waiting_.end(), [&](const Waiting& c) { return c.service == s->first; }))
@@ -189,9 +271,12 @@ void Side::Packet(uint32_t at)
             std::memcpy(waiting_.back().w, w, sizeof w);
             break;
         }
-        wait_ = false;
+        wait_ = later_ = false;
+        std::copy_n(w, 16, call_);
         if (s != servers_.end() && !Call(s->first, w[8], a, std::min(w[9], CALL_SIZE)))
             Miss("function " + Hex(w[8]) + " of service " + Hex(s->first));
+        if (std::exchange(later_, false))
+            break;
         if (wait_) // answered when the sound has made room (Sound)
         {
             waiting_.push_back({{}, s->first, std::move(a)});
@@ -210,14 +295,15 @@ void Side::Packet(uint32_t at)
         break;
     }
     default:
-        Miss("order " + Hex(w[2]));
+        if (!modules_->Command(at))
+            Miss("order " + Hex(w[2]));
     }
 }
 bool Side::Call(uint32_t service, uint32_t function, Args& a, uint32_t size)
 {
     switch (service)
     {
-    case S_FILES: Files(function, a, size); break;
+    case S_FILES: file_version_ >= 2200 && function != 255 ? NewFiles(function, a, size) : Files(function, a, size); break;
     case S_MEMORY: Memory(function, a); break;
     case S_LOADER: Loader(function, a); break;
     case S_CARD: Cards(function, a); break;
@@ -228,26 +314,32 @@ bool Side::Call(uint32_t service, uint32_t function, Args& a, uint32_t size)
     return true;
 }
 
+// "rom0:UDNL cdrom0:\\IOPRP300.IMG;1": the program restarts this processor with a set of newer system modules from its disc. Ours take their place, but the
+// program's library asks for the version of the file service and speaks to it in the newer way from 2.2 on. It stands in the set as a text.
+void Side::ReadSet(const std::string& name)
+{
+    const size_t space = name.find(' ');
+    std::vector<uint8_t> d;
+    if (space == std::string::npos || !Whole(name.substr(space + 1), d))
+        return;
+    constexpr std::string_view mark = "PsIIfileio  ";
+    const std::string_view text((const char*)d.data(), d.size());
+    if (const size_t at = text.find(mark); at != std::string_view::npos && text.size() - at >= mark.size() + 4)
+    {
+        int v = 0;
+        for (const char c : text.substr(at + mark.size(), 4))
+            v = c >= '0' && c <= '9' && v >= 0 ? v * 10 + c - '0' : -1;
+        file_version_ = std::max(v, 0);
+    }
+}
+
 // --- memory of this side, and modules ---
 void Side::Memory(uint32_t function, Args& a)
 {
     if (function == 1) // give me so many bytes
-    {
-        const uint32_t size = std::max(256u, (std::min(U(a, 0), RAM) + 255) & ~255u);
-        uint32_t at = HEAP;
-        for (const auto& [where, taken] : heap_)
-        {
-            if (where - at >= size)
-                break;
-            at = where + taken;
-        }
-        if (size > RAM - at)
-            return Set(a, 0, 0);
-        heap_[at] = size;
-        Set(a, 0, at);
-    }
+        Set(a, 0, Take(U(a, 0), 0, 0));
     else if (function == 2)
-        Set(a, 0, heap_.erase(U(a, 0)) ? 0 : (uint32_t)-1);
+        Set(a, 0, Give(U(a, 0)) ? 0 : (uint32_t)-1);
     else if (function == 3) // a file into it
     {
         std::vector<uint8_t> d;
@@ -257,6 +349,12 @@ void Side::Memory(uint32_t function, Args& a)
             std::memcpy(&ram_[to], d.data(), d.size());
         Set(a, 0, ok ? 0 : (uint32_t)-1);
     }
+    else if (function == 4) // from below, from above or just there
+        Set(a, 0, Take(U(a, 0), U(a, 1), U(a, 2)));
+    else if (function == 5)
+        Set(a, 0, RAM);
+    else if (function == 6 || function == 7) // the largest free piece, all of them
+        Set(a, 0, Room(function == 6));
     else
         Miss("memory service, function " + std::to_string(function));
 }
@@ -267,25 +365,31 @@ bool Side::TooManyModules()
     Miss("more than " + std::to_string(MOST_MODULES) + " modules");
     return true;
 }
-int32_t Side::LoadModule(const std::string& name)
+int32_t Side::OwnModule(const std::string& wanted)
 {
+    for (const Known& k : KNOWN)
+        if (wanted == k.name)
+        {
+            if (TooManyModules())
+                return L_NO_MEMORY;
+            for (const uint32_t s : k.services)
+                if (!servers_.contains(s))
+                    servers_[s] = SERVERS + (uint32_t)servers_.size() * 64;
+            loaded_.push_back(wanted);
+            return (int32_t)loaded_.size() + 31; // (the console's own come first)
+        }
+    return L_NO_FILE;
+}
+int32_t Side::LoadModule(const std::string& name, const std::vector<uint8_t>& arguments, const Done& done)
+{
+    starts_ = false;
     const Name n = Split(name);
     if (n.device == "rom")
     {
-        const std::string wanted = n.path.substr(1);
-        for (const Known& k : KNOWN)
-            if (wanted == k.name)
-            {
-                if (TooManyModules())
-                    return L_NO_MEMORY;
-                for (const uint32_t s : k.services)
-                    if (!servers_.contains(s))
-                        servers_[s] = SERVERS + (uint32_t)servers_.size() * 64;
-                loaded_.push_back(wanted);
-                return (int32_t)loaded_.size() + 31; // (the console's own come first)
-            }
-        Miss("module " + name);
-        return L_NO_FILE;
+        const int32_t v = OwnModule(n.path.substr(1));
+        if (v == L_NO_FILE)
+            Miss("module " + name);
+        return v;
     }
     std::vector<uint8_t> d;
     if (!Whole(name, d))
@@ -294,11 +398,25 @@ int32_t Side::LoadModule(const std::string& name)
     std::string error;
     if (!ps2::ReadModule(d, m, error))
         return L_LINK;
-    return Brought(m, name);
+    return Brought(m, name, arguments, done);
 }
 // A module the program brought along: answered here if it is one of ANSWERED, else it would have to run (the next stage).
-int32_t Side::Brought(const ps2::Module& m, const std::string& from)
+int32_t Side::Brought(const ps2::Module& m, const std::string& from, const std::vector<uint8_t>& arguments, const Done& done)
 {
+    starts_ = false;
+    if (trace)
+    {
+        std::string t = "module " + m.name + " entry " + Hex(m.entry) + " text " + Hex(m.text_size) + " size " + Hex((uint32_t)m.image.size() + m.bss_size);
+        for (const ps2::Library& l : m.wants)
+        {
+            t += "\n   wants " + l.name + " " + Hex(l.version) + ":";
+            for (const auto& f : l.functions)
+                t += " " + std::to_string(f.number);
+        }
+        for (const ps2::Library& l : m.offers)
+            t += "\n   offers " + l.name + " " + Hex(l.version) + ": " + std::to_string(l.functions.size());
+        trace(t);
+    }
     for (const Answered& k : ANSWERED)
         if (m.name == k.name)
         {
@@ -316,16 +434,40 @@ int32_t Side::Brought(const ps2::Module& m, const std::string& from)
             loaded_.push_back(m.name);
             return (int32_t)loaded_.size() + 31;
         }
-    Miss("a module that has to run: " + m.name + " (" + from + ")");
-    foreign = foreign.empty() ? m.name : foreign;
-    return L_LINK;
+    // A newer version of one of the console's own (PS2-DESIGN.md 27.2): pads and cards stay ours, whatever version the disc brings. The program's side
+    // of the newer ones speaks to other services than the older one's, so both are there.
+    for (const ps2::Library& l : m.offers)
+        if (Modules::Refused(l.name))
+        {
+            const std::string own = Upper(l.name);
+            if (OwnModule("X" + own) == L_NO_FILE)
+                loaded_.push_back("X" + own);
+            const int32_t v = OwnModule(own);
+            return v == L_NO_FILE ? (loaded_.push_back(own), (int32_t)loaded_.size() + 31) : v;
+        }
+    if (TooManyModules())
+        return L_NO_MEMORY;
+    if (!Busy())
+        modules_->Run(now_ / Modules::MAIN_CYCLES), chip.Skip(now_ / Modules::MAIN_CYCLES), chip.out.clear(); // (its clock starts here)
+    const int32_t v = modules_->Load(m, from, arguments, done);
+    starts_ = v >= 0;
+    if (v < 0)
+        foreign = foreign.empty() ? m.name : foreign;
+    return v;
 }
 void Side::Loader(uint32_t function, Args& a)
 {
+    // The answer comes when the module's start is through: its number, and what the start gave back.
+    const Done done = [this, a, packet = std::vector<uint32_t>(call_, call_ + 16)](int32_t number, uint32_t result) mutable {
+        Set(a, 0, (uint32_t)number), Set(a, 1, result);
+        Finish(packet.data(), a);
+    };
+    const auto arguments = [&](uint32_t size) { return std::vector<uint8_t>(a.begin() + 260, a.begin() + 260 + std::min(size, 252u)); };
     switch (function)
     {
     case 0: // a module from a file
-        Set(a, 0, (uint32_t)LoadModule(Text(a, 8, 252))), Set(a, 1, 0);
+        Set(a, 0, (uint32_t)LoadModule(Text(a, 8, 252), arguments(U(a, 0)), done)), Set(a, 1, 0);
+        later_ = starts_;
         break;
     case 1: // a program for the main processor
         Miss("loading a program: " + Text(a, 8, 252));
@@ -346,15 +488,29 @@ void Side::Loader(uint32_t function, Args& a)
         ps2::Module m;
         std::string error;
         if (at < RAM && ps2::ReadModule(ps2::Bytes(&ram_[at], RAM - at), m, error))
-            Set(a, 0, (uint32_t)Brought(m, "from the program itself"));
+        {
+            Set(a, 0, (uint32_t)Brought(m, m.name, arguments(U(a, 1)), done));
+            later_ = starts_;
+        }
         else
             Miss("a module that can't be read: " + error), Set(a, 0, (uint32_t)L_LINK);
         Set(a, 1, 0);
         break;
     }
-    case 9: // is a module there?
-        Set(a, 0, (uint32_t)L_NO_FILE);
+    case 7: case 8: // stop one, take it out: they stay (few can be stopped)
+        Set(a, 1, 0);
         break;
+    case 255: // is it there? (its version; any text will do)
+        Set(a, 0, 0x2E2E2E2E);
+        break;
+    case 9: // is a module there?
+    {
+        // (A program may ask for the console's own before it uses them: pads and cards, whose modules are ours.)
+        const std::string name = Text(a, 8, 252);
+        const auto own = std::find(loaded_.begin(), loaded_.end(), Upper(name));
+        Set(a, 0, (uint32_t)(own != loaded_.end() ? (int32_t)(own - loaded_.begin()) + 32 : std::max(L_NO_FILE, modules_->Find(name))));
+        break;
+    }
     default:
         Miss("loader, function " + std::to_string(function));
         Set(a, 0, (uint32_t)L_LINK);
@@ -635,8 +791,79 @@ int32_t Side::Stat(const std::string& name, uint8_t* out)
     std::memcpy(out + 12, e.created.data(), 8), std::memcpy(out + 20, e.modified.data(), 8), std::memcpy(out + 28, e.modified.data(), 8);
     return 0;
 }
+// The file service from 2.2 on. A call is over at once and only says that it was taken; what came out goes to a place the program named at the start (255),
+// and a packet of its own (0x80000011) says that it lies there. Each order begins with a semaphore, a place and a size that only the program's library
+// knows and gets back. (The layouts follow Play!, Iop_FileIoHandler2200.)
+void Side::NewFiles(uint32_t function, Args& a, uint32_t sent)
+{
+    if (function == 255)
+        return void(file_answers_ = U(a, 0));
+    constexpr uint32_t HEAD = 12;
+    const uint32_t head[3] = {U(a, 0), U(a, 1), U(a, 2)};
+    Args b(CALL_SIZE);
+    const auto name = [&](uint32_t from, uint32_t to) { // the older order has it `to` bytes from its start
+        const std::string t = Text(a, from, 256);
+        std::memcpy(&b[to], t.data(), std::min<size_t>(t.size(), 255));
+    };
+    const auto numbers = [&](uint32_t count) { std::memcpy(b.data(), &a[HEAD], count * 4); };
+    uint32_t order = function;
+    std::vector<uint8_t> answer(32);
+    switch (function)
+    {
+    case 0: numbers(1), name(HEAD + 8, 4); break;
+    case 1: case 10: numbers(1); break;
+    case 2: numbers(3); break;
+    case 3: numbers(4), std::memcpy(&b[16], &a[HEAD + 16], 16); break;
+    case 4: numbers(3); break;
+    case 6: case 8: case 9: case 14: name(HEAD, 0); break;
+    case 7: name(HEAD + 4, 0); break;
+    case 11: numbers(1); break;
+    case 12: name(HEAD + 4, 4); break;
+    case 22: Set(b, 0, U(a, 3)), Set(b, 1, U(a, 4)), Set(b, 2, U(a, 6)), order = 4; break; // (seek with 64 bits; no file here is that long)
+    case 18: case 19: case 13: order = ~0u, Set(b, 0, 0); break; // a folder to be in, wait until all is written, marks: nothing to do
+    default:
+        Miss("files, function " + std::to_string(function) + " (" + Text(a, HEAD, 64) + ")");
+        order = ~0u, Set(b, 0, (uint32_t)E_INVALID);
+    }
+    // What a folder's next entry or a name's facts are goes into the answer, not to the program's own place: the library copies it there.
+    std::vector<uint8_t> facts;
+    const uint32_t where = function == 11 ? U(a, 4) : function == 12 ? U(a, 3) : 0;
+    const auto write = write_main;
+    if (function == 11 || function == 12)
+    {
+        Set(b, function == 11 ? 1 : 0, where);
+        write_main = [&](uint32_t, const void* in, uint32_t size) { return facts.assign((const uint8_t*)in, (const uint8_t*)in + size), true; };
+    }
+    if (order != ~0u)
+        Files(order, b, CALL_SIZE);
+    write_main = write;
+    const uint32_t result = U(b, 0), first[6] = {head[0], function, head[1], head[2], result, function == 22 ? (uint32_t)((int32_t)result >> 31) : where};
+    std::memcpy(answer.data(), first, sizeof first);
+    if (function == 11 || function == 12)
+    {
+        const uint32_t kept = function == 11 ? 64 : 40; // the size of the facts; then a name of 256
+        answer.resize(24 + kept + (function == 11 ? 256 : 0));
+        if (!facts.empty())
+            std::memcpy(&answer[24], facts.data(), 40);
+        if (function == 11 && facts.size() >= 296)
+            std::memcpy(&answer[24 + 64], &facts[40], 256);
+    }
+    if (file_answers_ && write_main)
+        write_main(file_answers_, answer.data(), (uint32_t)answer.size());
+    Set(a, 0, 1);
+    Send(0x80000011, {});
+    (void)sent;
+}
 void Side::Files(uint32_t function, Args& a, uint32_t sent)
 {
+    if (function == 255) // which version is it?
+    {
+        if (file_version_ >= 2200)
+            NewFiles(function, a, sent);
+        const std::string v = std::to_string(file_version_ ? file_version_ : 1000) + "....";
+        std::memcpy(a.data(), v.data(), 8);
+        return;
+    }
     int32_t v = E_INVALID;
     const int32_t file = (int32_t)U(a, 0);
     const bool ours = file >= 3 && file - 3 < (int32_t)files_.size() && files_[file - 3].kind != Open::NONE;
@@ -873,6 +1100,8 @@ void Side::WritePad(int port, const Pad& now)
 }
 void Side::HalfPicture()
 {
+    if (Busy())
+        modules_->Picture(true), pause_end_ = now_ / Modules::MAIN_CYCLES + 22 * Modules::CYCLES_A_SECOND / 15734; // (22 lines)
     for (int port = 0; port < 2; port++)
         if (pads_[port].area)
             WritePad(port, pad ? pad(port) : Pad{});
@@ -895,6 +1124,13 @@ void Side::Sound()
     for (; blocks_ < due; blocks_++)
     {
         audsrv_.Block(block);
+        // What the sound chip has played with the disc's own driver. (The first time it has less than a block: silence comes first.)
+        if (const size_t ready = chip.out.size(); ready >= std::size(block))
+        {
+            for (size_t k = 0; k < std::size(block); k++)
+                block[k] = (int16_t)std::clamp(block[k] + chip.out[k], -32768, 32767);
+            chip.out.erase(chip.out.begin(), chip.out.begin() + std::size(block));
+        }
         if (sound)
             sound(block, Audsrv::BLOCK);
         if (audsrv_.WantsCallback())
