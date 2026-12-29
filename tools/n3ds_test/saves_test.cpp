@@ -63,6 +63,21 @@ void Check(bool right, const std::string& what)
     std::printf("FAIL: %s\n", what.c_str());
 }
 
+// A part that can't run here is named, and counted in the last line: fewer checks than elsewhere would show nobody why
+int s_leftOut = 0;
+[[maybe_unused]] void LeftOut(const std::string& what)   // (Windows has none)
+{
+    s_leftOut++;
+    std::printf("LEFT OUT: %s\n", what.c_str());
+}
+int LastLine()
+{
+    std::printf("%d checks, %d failed", s_checks, s_failed);
+    if (s_leftOut) std::printf(", %d parts LEFT OUT (named above)", s_leftOut);
+    std::printf("\n");
+    return s_failed ? 1 : 0;
+}
+
 template <class F> bool Within(std::chrono::seconds time, F right)
 {
     for (const auto began = Clock::now(); Clock::now() - began < time; std::this_thread::sleep_for(5ms))
@@ -663,7 +678,11 @@ void StopInTime(const fs::path& root)
     HANDLE other = CreateFileW((folder / kFiles[0]).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
     const auto free = [&] { CloseHandle(other); };
 #else
-    if (geteuid() == 0) return RecompArch::EndSaves(true);
+    if (geteuid() == 0)
+    {
+        LeftOut("Stop while a save can't be put in its place (root may change every folder: run this as another user)");
+        return RecompArch::EndSaves(true);
+    }
     fs::permissions(folder / "sdmc", fs::perms::owner_read | fs::perms::owner_exec);
     const auto free = [&] { fs::permissions(folder / "sdmc", fs::perms::owner_all); };
 #endif
@@ -827,7 +846,11 @@ void Renamed(const fs::path& root)
     HANDLE other = CreateFileW(place.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
     const auto free = [&] { CloseHandle(other); };
 #else
-    if (geteuid() == 0) return RecompArch::EndSaves(true);
+    if (geteuid() == 0)
+    {
+        LeftOut("a file moved into a folder that can't be changed (root may change every folder: run this as another user)");
+        return RecompArch::EndSaves(true);
+    }
     fs::permissions(folder / "sdmc/a", fs::perms::owner_read | fs::perms::owner_exec);
     const auto free = [&] { fs::permissions(folder / "sdmc/a", fs::perms::owner_all); };
 #endif
@@ -907,7 +930,11 @@ void Trouble(const fs::path& root)
     CloseHandle(other);
 #else
     // (nothing holds a file here: a folder that can't be changed. Root may change it all the same)
-    if (geteuid() == 0) return RecompArch::EndSaves(true);
+    if (geteuid() == 0)
+    {
+        LeftOut("a save into a folder that can't be changed (root may change every folder: run this as another user)");
+        return RecompArch::EndSaves(true);
+    }
     fs::permissions(folder / "sdmc", fs::perms::owner_read | fs::perms::owner_exec);
     s_told = 0;
     Save(c, 0, 5);
@@ -953,7 +980,7 @@ int main(int count, char** arguments)
         while (Clock::now() - began < std::chrono::seconds(std::atoi(arguments[2]))) Anything(root, 5, random);
         std::error_code e;
         if (!s_failed) fs::remove_all(root, e);
-        return std::printf("%d checks, %d failed\n", s_checks, s_failed), s_failed ? 1 : 0;
+        return LastLine();
     }
     Views(root);
     Twice(root);
@@ -971,6 +998,5 @@ int main(int count, char** arguments)
     Kills(root, times, random);
     std::error_code e;
     if (!s_failed) fs::remove_all(root, e);
-    std::printf("%d checks, %d failed\n", s_checks, s_failed);
-    return s_failed ? 1 : 0;
+    return LastLine();
 }

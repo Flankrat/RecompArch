@@ -6,9 +6,11 @@
 #include "game_file.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -17,10 +19,9 @@ struct UnsupportedConsole
     const char* name;      // as the console's row in the hub will have it
     const char* endings;   // its files' endings, each between spaces; discs (.iso .bin .cue) are told by their contents
 };
-inline constexpr UnsupportedConsole kUnsupportedConsoles[] = {
-    { "PSP disc", " " },   // (its programs, .pbp, can be played)
-    { "PSP disc or PlayStation 2", " .cso " },   // (both consoles' discs are packed this way, and the packing hides which)
-};
+// (none at present: every console whose files are told here has its games, and its own row says what it can't take. The next one that
+// can only be named is a line here: { its name, " .ending " })
+inline constexpr std::array<UnsupportedConsole, 0> kUnsupportedConsoles{};
 
 namespace unsupported_consoles
 {
@@ -58,7 +59,7 @@ inline std::string DiscConsole(const fs::path& file)
         // the volume descriptor (ISO 9660): the system's name at 8, the main folder's sector at 158
         uint8_t volume[190];
         if (GameFile_Read(file, at(16), volume, sizeof(volume)) != sizeof(volume) || std::memcmp(volume, "\1CD001\1", 7)) continue;
-        if (!std::memcmp(volume + 8, "PSP GAME ", 9)) return "PSP disc";
+        if (!std::memcmp(volume + 8, "PSP GAME ", 9)) return "PSP";
         if (std::memcmp(volume + 8, "PLAYSTATION ", 12)) return {};
         // PlayStation and PlayStation 2 discs have the same name there. SYSTEM.CNF in the main folder tells them apart: it
         // names the program to start behind BOOT or BOOT2
@@ -81,11 +82,13 @@ inline std::string DiscConsole(const fs::path& file)
     return {};
 }
 
-// The line of a file with this ending (small letters); disc: the image to look into, for a .cue the one it names. Null: none
-inline const UnsupportedConsole* Find(const fs::path& file, const std::string& ending, const fs::path& disc)
+// The line of a file with this ending (small letters); disc: the image to look into, for a .cue the one it names. Null: none.
+// list: the tests give their own, so that this stays tried while there is no such console
+inline const UnsupportedConsole* Find(const fs::path& file, const std::string& ending, const fs::path& disc,
+                                      std::span<const UnsupportedConsole> list = kUnsupportedConsoles)
 {
     const std::string name = ending == ".iso" || ending == ".bin" || ending == ".cue" ? DiscConsole(disc) : "";
-    for (const UnsupportedConsole& c : kUnsupportedConsoles)
+    for (const UnsupportedConsole& c : list)
         if (name.empty() ? !ending.empty() && std::strstr(c.endings, (" " + ending + " ").c_str()) && EndingFits(ending, file) : name == c.name) return &c;
     return nullptr;
 }
