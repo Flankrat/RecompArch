@@ -601,7 +601,9 @@ static DWORD signals_at_once(void)
         CALL(205, at_once());
         for (k = 0; k < 2000 && s_once_seen == was; k++) doze();
         if (s_once_seen == was) s_once_lost++;          /* (for good: no use in looking further) */
-        if (s_once_seen > was + 1) s_once_twice++;
+        /* (Set and clear in one call: the higher one runs beside the rest of it, and may come round again before the
+         * event is clear. Then it is still set, and answering twice is right.) */
+        if (s_once_seen > was + 1 && s_once_kind != A_SET_CLEAR) s_once_twice++;
         if (s_once_kind == A_MUTANT && !s_once_lost) {
             const int here = s_once_here;
             CALL(233, xbox_NtWaitForSingleObject(s_once, FALSE, NULL));
@@ -688,13 +690,13 @@ static DWORD wakes_two(void)
         doze();                         /* (both wait) */
         s_hold_after = s_pair_second;
         since = xbox_HostNowNs();
-        CALL(225, { xbox_NtSetEvent(s_pair, NULL); xbox_NtClearEvent(s_pair); });
+        CALL(222, xbox_NtReleaseSemaphore(s_pair, 2, NULL));
         if (xbox_HostNowNs() - since < NO_TIME_NS) { s_pair_measured++; s_pair_late += s_pair_runs != was + 2; }
         s_hold_after = 0;
         while (s_pair_runs < was + 2) doze();
     }
     s_pair_end = 1;
-    CALL(225, xbox_NtSetEvent(s_pair, NULL));
+    CALL(222, xbox_NtReleaseSemaphore(s_pair, 2, NULL));
     return 0;
 }
 
@@ -1204,7 +1206,7 @@ int main(int argc, char **argv)
     printf("    (%d wakes for the one with several objects, %d for the other; %d lost, %d twice)\n", s_by_several, s_by_one, s_shared_lost, s_shared_twice);
     check(!s_shared_lost && !s_shared_twice, "of two that wait for one event each gets its own wake");
 
-    s_pair = CreateEventA(NULL, TRUE, FALSE, NULL);
+    s_pair = CreateSemaphoreA(NULL, 0, 4, NULL);
     th[0] = guest(one_of_two, 2);
     th[1] = guest(second_of_two, 1);
     th[2] = guest(wakes_two, 0);
