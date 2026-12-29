@@ -42,8 +42,8 @@ public:
         for (int p = 0; p < 4 && port < 0; p++)
             if (free(p)) port = p;
         if (port < 0) return -1;
-        // (known by its serial number alone, it waits for one look only: several cheap ones may have the same)
-        if (alike < SAME_PLACE && Expected(port) && (!alike || m_looked == Clock::time_point{})) return -1;
+        // (one known by its serial number alone waits too: several cheap ones may have the same)
+        if (alike < SAME_PLACE && Expected(port)) return -1;
         for (int p = 0; p < 4; p++)
             if (Alike(id, m_last[p]) >= SAME_PLACE) m_expected[p] = false;   // (it was expected in a port it may not have now)
         m_now[port] = m_last[port] = id;
@@ -182,11 +182,13 @@ private:
         if (named && b.compare(0, number + 1, a, 0, number + 1) == 0) return SAME_NUMBER;
         return named != otherNamed && number + 1 < a.size() && a.compare(number, std::string::npos, b, other, std::string::npos) == 0 ? SAME_PLACE : 0;
     }
-    // How well it fits who had the port last, 0: not at all. Where it is said to be now comes before where it was
+    // How well it fits who had the port last, 0: not at all. Where it is said to be now comes before where it was,
+    // and of those that left, a serial number that was read says more than the place
     int Match(const std::string& id, int p) const
     {
         const int alike = Alike(id, m_last[p]);
-        return alike >= SAME_PLACE && Expected(p) ? alike + SAME : alike;
+        if (alike >= SAME_PLACE && Expected(p)) return alike + SAME;
+        return alike == SAME ? 3 : alike == SAME_NUMBER ? 2 : alike == SAME_PLACE ? 1 : 0;
     }
     mutable std::mutex m_lock;
     std::string m_now[4], m_last[4];   // who has the port, and who had it last

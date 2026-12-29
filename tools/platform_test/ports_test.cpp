@@ -288,8 +288,20 @@ void PortsTests(void (*check)(bool, int, const char*))
         CHECK(Slots() == "SS--" && g_padPorts.PortOf("S pad\n92\ns2") == 0);   // another one of the model is another one
     }
 
-    // two that say the same number about themselves, the wrong one first: the one the hub knew there has its port. Alone
-    // it isn't waited for: a known number is enough once all have been looked at
+    // player 2, whose number is known, comes back in the place of player 1, whose number couldn't be read: still player 2
+    s1.serial = nullptr;
+    CHECK(over());
+    begins("");
+    Plug(s1, 91), Slots(), Plug(s2, 92);
+    CHECK(Slots() == "SS--");
+    Pull(s1), Pull(s2);
+    CHECK(Slots() == "----");
+    s2.path = "s1";
+    Plug(s2, 93);
+    CHECK(Slots() == "-S--");
+
+    // two that say the same number about themselves, the wrong one first: it waits for the one the hub knew there, which
+    // has its port, also when it answers only after the first look
     static SDL_Gamepad t1{ 0, "T pad", "0", "t1", false }, u1{ 0, "T pad", "0", "t2", false };
     CHECK(over());
     begins("");
@@ -299,7 +311,14 @@ void PortsTests(void (*check)(bool, int, const char*))
     CHECK(over());
     begins(twin);
     Plug(u1, 88);
-    Slots();
+    CHECK(Slots() == "----");
+    Plug(t1, 89);
+    CHECK(Slots() == "TT--" && g_padPorts.PortOf("T pad\n0\nt1") == 0);
+    CHECK(over());
+    begins(twin);
+    Plug(u1, 90);
+    CHECK(Slots() == "----");
+    gives();                                        // (it doesn't come)
     CHECK(Slots() == "T---" && g_padPorts.PortOf("T pad\n0\nt2") == 0);
 
     // the hub takes the numbers of its game, whatever it had itself
