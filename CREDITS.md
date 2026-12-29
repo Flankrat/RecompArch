@@ -542,8 +542,9 @@ for both renderers, not behind the console-fixes switch),
 `0044-threads-that-end-or-are-held` (Linux: the end of a thread, and one held by an interrupt),
 `0050-ask-our-own-kernel-functions-first`, `0051-directory-object-argument-sizes`,
 `0052-tell-what-guest-memory-is-there`, `0053-tell-whether-the-physical-window-is-there`,
-`0054-hold-the-physical-window-with-the-ram` and `0060-fill-eight-pixels-at-a-time` (the software
-renderer's triangles in vectors; its new files `nv2a_fill.h` and `nv2a_fill_rows.h` are RecompArch's own, MIT too) change
+`0054-hold-the-physical-window-with-the-ram`, `0060-fill-eight-pixels-at-a-time` (the software
+renderer's triangles in vectors; its new files `nv2a_fill.h` and `nv2a_fill_rows.h` are RecompArch's own, MIT too) and
+`0061-whole-numbers-for-every-value` (the software renderer; its new file `nv2a_whole.h` is RecompArch's own, MIT too) change
 xboxrecomp's own files (MIT), and so do the single comment lines in `cores/xbox/toolkit-edits.json`;
 `0004-mute-opens-no-audio-device`, `0005-meter-the-final-mix`, `0007-apu-mix-sink` and the parts of
 0012 and 0042 in `src/apu/` change `src/apu/apu_core.c` and the other sound files, which come from

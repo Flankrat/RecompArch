@@ -276,6 +276,38 @@ static int row_ends(Nv2aVshOutput *v, FillRows *const ways[2])
     return ok;
 }
 
+/* Numbers that no whole number can hold have one answer, on every machine and one at a time as well as by eights
+ * (nv2a_whole.h); and a texture coordinate far off the image reads the edge it is beyond, where the title asked for that */
+static uint32_t odd_numbers(void)
+{
+    static const float f[] = {NAN, INFINITY, -INFINITY, 3e38f, 2147483648.0f, 2147483520.0f, -2147483648.0f, -3e38f, 1e10f, -1e10f, 254.9f, -0.9f};
+    static const int32_t whole[] = {INT32_MIN, INT32_MIN, INT32_MIN, INT32_MIN, INT32_MIN, 2147483520, INT32_MIN, INT32_MIN, INT32_MIN, INT32_MIN, 254, 0};
+    static const int32_t texel[] = {INT32_MIN, 1 << 30, -(1 << 30), 1 << 30, 1 << 30, 1 << 30, -(1 << 30), -(1 << 30), 1 << 30, -(1 << 30), 254, 0};
+    static const uint32_t byte[] = {0, 255, 0, 255, 255, 255, 0, 0, 255, 0, 255, 0};
+    static const float far_off[] = {1e6f, 1e12f, 3e38f};
+    uint32_t i, k, bad = 0;
+    Texture *t = &s_gpu.texs[0];
+    for (i = 0; i < sizeof f / sizeof f[0]; i++) {
+        volatile float x = f[i];
+        I8 a = toi(f8(x)), b = texel8(f8(x));
+        if (nv2a_whole(x) != whole[i] || a[0] != whole[i] || a[7] != whole[i]) { printf("%g as a whole number: %d, by eights %d\n", x, nv2a_whole(x), a[0]); bad++; }
+        if (nv2a_texel(x) != texel[i] || b[0] != texel[i] || b[7] != texel[i]) { printf("%g as a texel: %d, by eights %d\n", x, nv2a_texel(x), b[0]); bad++; }
+        if (nv2a_byte(x) != byte[i]) { printf("%g as a colour byte: %u\n", x, nv2a_byte(x)); bad++; }
+    }
+    memset(t, 0, sizeof *t);
+    t->valid = 1; t->offset = 65536; t->width = t->height = 16; t->pitch = 64; t->color = 0x12; t->levels = 1;
+    t->addr_u = t->addr_v = 3;                      /* (clamp to the edge) */
+    for (i = 0; i < 16 * 16; i++) { uint32_t c = 0xFF000000u | (i & 15) << 4 | (i >> 4) << 12; memcpy(s_ram + 65536 + i * 4, &c, 4); }
+    for (i = 0; i < 3; i++) for (k = 0; k < 2; k++) {
+        float at = k ? -far_off[i] : far_off[i], out[4];
+        const float want = k ? 0.0f : 240.0f / 255.0f;
+        rc_tent(t, 0, at, at, out);
+        if (!(fabsf(out[1] - want) < 0.001f && fabsf(out[2] - want) < 0.001f)) { printf("texel %g reads green %g blue %g, wanted %g\n", at, out[1], out[2], want); bad++; }
+    }
+    memset(t, 0, sizeof *t);
+    return bad;
+}
+
 int main(int argc, char **argv)
 {
     uint32_t states = argc > 1 ? (uint32_t)strtoul(argv[1], NULL, 0) : 20000, i, k, w, bad = 0;
@@ -317,6 +349,7 @@ int main(int argc, char **argv)
         printf("AVX2 is chosen without asking the processor or the player\n");
         bad++;
     }
+    bad += odd_numbers();
     bad += !row_ends(v, ways);
     for (i = 0; i < states && bad < 10; i++) {
         int tris = 1 + (int)below(8), t, kind;

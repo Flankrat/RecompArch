@@ -1,0 +1,331 @@
+RecompArch patch to xboxrecomp 0.18.0 (github.com/sp00nznet/xboxrecomp, MIT), applied by
+cores/xbox/CMakeLists.txt after 0060. The software renderer's conversions from floating-point to
+whole numbers have one answer for every value, also for NaN and for what doesn't fit, where a C cast
+is undefined (src/kernel/nv2a_whole.h, new, RecompArch's own, MIT). Ordinary values come out as
+before. For the others:
+- a texture coordinate far off the image stays on its side of it, so that clamping reads the edge it
+  is beyond (Direct3D and OpenGL); it read the opposite edge;
+- a vertex colour is clamped to 0..1 (NV_vertex_program, 2.14.1.5); one channel ran into the next;
+- the rest, for which no public document says what the chip does, gives what x86 gave.
+cores/xbox/selftest/fill_check.c holds all of it, one at a time and eight at a time.
+
+diff --git a/src/kernel/nv2a_combiner.c b/src/kernel/nv2a_combiner.c
+index 0113446..078651c 100644
+--- a/src/kernel/nv2a_combiner.c
++++ b/src/kernel/nv2a_combiner.c
+@@ -8,6 +8,7 @@
+  * bit replicates .a; in the alpha portion it picks .a over .b.
+  */
+ #include "nv2a_combiner.h"
++#include "nv2a_whole.h"
+ 
+ #include <string.h>
+ 
+@@ -134,7 +135,7 @@ void nv2a_rc_eval(const Nv2aCombiner *rc, const float v0[4],
+         memcpy(R[R_C0], unpack_cached(rc->factor0[(flags & 0x010) ? s : 0]), 16);
+         memcpy(R[R_C1], unpack_cached(rc->factor1[(flags & 0x100) ? s : 0]), 16);
+         mux_cd = (flags & 1) ? R[R_R0][3] >= 0.5f
+-                             : ((int)(R[R_R0][3] * 255.0f) & 1);
++                             : (nv2a_whole(R[R_R0][3] * 255.0f) & 1);
+ 
+         /* Both portions read before either writes (psh.c emits all the
+          * arithmetic, then the assignments). */
+diff --git a/src/kernel/nv2a_fill_rows.h b/src/kernel/nv2a_fill_rows.h
+index e509034..b21bcf2 100644
+--- a/src/kernel/nv2a_fill_rows.h
++++ b/src/kernel/nv2a_fill_rows.h
+@@ -49,6 +49,8 @@
+ #define fill_stencil_ops FILL_FN(fill_stencil_ops)
+ #define fill_rows        FILL_FN(fill_rows)
+ #define FillHalves       FILL_FN(FillHalves)
++#define FillWhole        FILL_FN(FillWhole)
++#define texel8           FILL_FN(texel8)
+ #define FI static inline __attribute__((always_inline))
+ 
+ FI F8 f8(float x) { return (F8){x, x, x, x, x, x, x, x}; }
+@@ -58,12 +60,30 @@ FI F8 sel(I8 m, F8 a, F8 b) { return (F8)(((I8)a & m) | ((I8)b & ~m)); }
+ FI U8 selu(I8 m, U8 a, U8 b) { return (a & (U8)m) | (b & ~(U8)m); }
+ FI F8 load8(const float *p) { F8 v; memcpy(&v, p, sizeof v); return v; }
+ FI U8 load8u(const uint32_t *p) { U8 v; memcpy(&v, p, sizeof v); return v; }
+-/* The C casts of xf_rows: out of range or NaN gives 0x80000000 on x86, which
+- * the packed conversion gives too. */
+-FI I8 toi(F8 x) { return __builtin_convertvector(x, I8); }
+ FI F8 tof(I8 x) { return __builtin_convertvector(x, F8); }
+ FI F8 floor8(F8 x) { return __builtin_elementwise_floor(x); }
+ 
++/* nv2a_whole for eight: 0x80000000 for NaN and all that doesn't fit. */
++#if defined(FILL_AVX2)
++FI I8 toi(F8 x) { return (I8)_mm256_cvttps_epi32((__m256)x); }
++#elif defined(__SSE2__)
++typedef union { F8 f; I8 i; __m128 p[2]; __m128i e[2]; } FillWhole;
++FI I8 toi(F8 x)
++{
++    FillWhole u = {x};
++    u.e[0] = _mm_cvttps_epi32(u.p[0]); u.e[1] = _mm_cvttps_epi32(u.p[1]);
++    return u.i;
++}
++#else
++FI I8 toi(F8 x)
++{
++    I8 v;
++    int k;
++    for (k = 0; k < 8; k++) v[k] = nv2a_whole(x[k]);
++    return v;
++}
++#endif
++
+ /* x < lo ? lo : x, and x > hi ? hi : x; NaN stays NaN, as in clampf. */
+ #if defined(FILL_AVX2)
+ FI F8 at_least(F8 x, float lo) { return (F8)_mm256_max_ps(_mm256_set1_ps(lo), (__m256)x); }
+@@ -101,6 +121,8 @@ FI int bits8(I8 m)
+ }
+ #endif
+ FI F8 clamp8(F8 x, float lo, float hi) { return at_most(at_least(x, lo), hi); }
++/* nv2a_texel for eight; x is whole. */
++FI I8 texel8(F8 x) { return toi(clamp8(x, -NV2A_FAR_TEXEL, NV2A_FAR_TEXEL)); }
+ FI I8 mask8(int bits)
+ {
+     I8 b = {1, 2, 4, 8, 16, 32, 64, 128};
+@@ -330,8 +352,9 @@ static void fill_sample(int st, uint32_t face, FillBlock *cache, int bits, F8 u,
+     if (t->tent) {
+         F8 wu, wv, ru, rv;
+         u = u - f8(0.5f); v = v - f8(0.5f);
+-        iu = toi(floor8(u)); iv = toi(floor8(v));
+-        wu = u - tof(iu); wv = v - tof(iv);
++        ru = floor8(u); rv = floor8(v);
++        iu = texel8(ru); iv = texel8(rv);
++        wu = u - ru; wv = v - rv;
+         ru = f8(1.0f) - wu; rv = f8(1.0f) - wv;
+         fill_fetch(st, face, cache, bits, iu, iv, 1, px);
+         memcpy(p, px, sizeof p);
+@@ -340,7 +363,7 @@ static void fill_sample(int st, uint32_t face, FillBlock *cache, int bits, F8 u,
+                    + (channel(p[2], sh[k]) * ru + channel(p[3], sh[k]) * wu) * wv;
+         return;
+     }
+-    fill_fetch(st, face, cache, bits, toi(floor8(u)), toi(floor8(v)), 0, px);
++    fill_fetch(st, face, cache, bits, texel8(floor8(u)), texel8(floor8(v)), 0, px);
+     memcpy(p, px, sizeof p);
+     for (k = from; k < to; k++)
+         out[k] = channel(p[0], sh[k]);
+@@ -991,6 +1014,8 @@ static void fill_rows(const XfTri *T, int y0, int y1, XfCount *cnt, FillThread *
+ #undef fill_stencil_ops
+ #undef fill_rows
+ #undef FillHalves
++#undef FillWhole
++#undef texel8
+ #undef FI
+ #undef FILL_FN
+ #undef FILL_CAT
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+index 86cc45f..d403ad5 100644
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -44,6 +44,7 @@
+ #include "nv2a_vsh_interp.h"
+ void nv2a_vsh_write_program(FILE *f);   /* nv2a_vsh_interp.c (RecompArch patch) */
+ #include "nv2a_combiner.h"
++#include "nv2a_whole.h"
+ #include "nv2a_backend.h"
+ #if defined(_WIN32)
+ #include <windows.h>
+@@ -1777,9 +1778,10 @@ static int bilinear_accum(float su, float sv, uint32_t acc[4])
+ {
+     const Texture *t = &s_gpu.texs[0];
+     float fx = su - 0.5f, fy = sv - 0.5f;
+-    int32_t x0 = (int32_t)floorf(fx), y0 = (int32_t)floorf(fy);
+-    uint32_t wx = (uint32_t)((fx - (float)x0) * 256.0f);
+-    uint32_t wy = (uint32_t)((fy - (float)y0) * 256.0f);
++    float lx = floorf(fx), ly = floorf(fy);
++    int32_t x0 = nv2a_texel(lx), y0 = nv2a_texel(ly);
++    uint32_t wx = (uint32_t)nv2a_whole((fx - lx) * 256.0f);     /* (NaN: 255, by the lines below) */
++    uint32_t wy = (uint32_t)nv2a_whole((fy - ly) * 256.0f);
+     uint32_t c[4], w[4], i, ch;
+ 
+     if (wx > 255) wx = 255;
+@@ -1886,10 +1888,10 @@ static void raster_triangle(const float a[2], const float b[2],
+     if (!surface_begin_batch(mem))
+         return;
+ 
+-    minx = (int)floorf(fminf(a[0], fminf(b[0], c[0])));
+-    maxx = (int)ceilf (fmaxf(a[0], fmaxf(b[0], c[0])));
+-    miny = (int)floorf(fminf(a[1], fminf(b[1], c[1])));
+-    maxy = (int)ceilf (fmaxf(a[1], fmaxf(b[1], c[1])));
++    minx = nv2a_whole(floorf(fminf(a[0], fminf(b[0], c[0]))));
++    maxx = nv2a_whole(ceilf (fmaxf(a[0], fmaxf(b[0], c[0]))));
++    miny = nv2a_whole(floorf(fminf(a[1], fminf(b[1], c[1]))));
++    maxy = nv2a_whole(ceilf (fmaxf(a[1], fmaxf(b[1], c[1]))));
+ 
+     if (minx < (int)s_gpu.clip_x) minx = (int)s_gpu.clip_x;
+     if (miny < (int)s_gpu.clip_y) miny = (int)s_gpu.clip_y;
+@@ -2038,10 +2040,12 @@ static uint32_t vertex_color(uint32_t index)
+ 
+     if (!fetch_attr(color_attr(), index, c))
+         return 0xFFFFFFFFu;
+-    return ((uint32_t)(c[3] * 255.0f) << 24)
+-         | ((uint32_t)(c[0] * 255.0f) << 16)
+-         | ((uint32_t)(c[1] * 255.0f) <<  8)
+-         |  (uint32_t)(c[2] * 255.0f);
++    /* (a colour is clamped to 0..1 before it is interpolated: NV_vertex_program,
++     * 2.14.1.5. Unclamped, one channel ran into the next.) */
++    return (nv2a_byte(c[3]) << 24)
++         | (nv2a_byte(c[0]) << 16)
++         | (nv2a_byte(c[1]) <<  8)
++         |  nv2a_byte(c[2]);
+ }
+ 
+ /* ---- Fixed-function transform and lighting --------------------------------
+@@ -2650,7 +2654,7 @@ static uint32_t pack_color(const float c[4])
+     uint32_t b[4];
+     for (i = 0; i < 4; i++) {
+         float f = c[i] < 0.0f ? 0.0f : (c[i] > 1.0f ? 1.0f : c[i]);
+-        b[i] = (uint32_t)(f * 255.0f + 0.5f);
++        b[i] = (uint32_t)nv2a_whole(f * 255.0f + 0.5f) & 0xFFu;    /* (NaN: 0) */
+     }
+     return (b[3] << 24) | (b[0] << 16) | (b[1] << 8) | b[2];
+ }
+@@ -2705,10 +2709,11 @@ static void rc_tent(const Texture *t, uint32_t face, float u, float v,
+ {
+     uint32_t texel;
+     float fu = u - 0.5f, fv = v - 0.5f, wu, wv, c[4][4];
+-    int32_t iu = (int32_t)floorf(fu), iv = (int32_t)floorf(fv), k, j;
++    float lu = floorf(fu), lv = floorf(fv);
++    int32_t iu = nv2a_texel(lu), iv = nv2a_texel(lv), k, j;
+ 
+-    wu = fu - (float)iu;
+-    wv = fv - (float)iv;
++    wu = fu - lu;
++    wv = fv - lv;
+     for (k = 0; k < 4; k++) {
+         if (sample_tex(t, face, (uint32_t)(iu + (k & 1)),
+                        (uint32_t)(iv + (k >> 1)), &texel))
+@@ -2768,8 +2773,8 @@ static void rc_texel(const Texture *t, uint32_t face, float u, float v,
+         rc_tent(t, face, u, v, out);
+         return;
+     }
+-    if (sample_tex(t, face, (uint32_t)(int32_t)floorf(u),
+-                   (uint32_t)(int32_t)floorf(v), &texel))
++    if (sample_tex(t, face, (uint32_t)nv2a_texel(floorf(u)),
++                   (uint32_t)nv2a_texel(floorf(v)), &texel))
+         nv2a_rc_unpack(texel, out);
+     else
+         out[0] = out[1] = out[2] = out[3] = 1.0f;
+@@ -2898,7 +2903,7 @@ static float fog_factor(float d)
+ 
+ static int alpha_test_pass(float a)
+ {
+-    int v = (int)(a * 255.0f + 0.5f), r = (int)(s_gpu.alpha_ref & 0xFF);
++    int v = nv2a_whole(a * 255.0f + 0.5f), r = (int)(s_gpu.alpha_ref & 0xFF);
+     switch (s_gpu.alpha_func) {
+     case 0x200: return 0;                         /* NEVER    */
+     case 0x201: return v <  r;                    /* LESS     */
+@@ -3089,8 +3094,8 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
+                                         break;
+                                 if (i == n)
+                                     argb = modulate(filter_result(acc, n), col);
+-                            } else if (sample_texture((uint32_t)(int32_t)floorf(tu),
+-                                                      (uint32_t)(int32_t)floorf(tv), &texel))
++                            } else if (sample_texture((uint32_t)nv2a_texel(floorf(tu)),
++                                                      (uint32_t)nv2a_texel(floorf(tv)), &texel))
+                                 argb = modulate(texel, col);
+                         }
+                         if (s_gpu.alpha_test
+@@ -3615,10 +3620,10 @@ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
+         { float r = T.fogc[2]; T.fogc[2] = T.fogc[0]; T.fogc[0] = r; }
+     }
+ 
+-    T.minx = (int)floorf(fminf(a[0], fminf(b[0], c[0])));
+-    T.maxx = (int)ceilf (fmaxf(a[0], fmaxf(b[0], c[0])));
+-    T.miny = (int)floorf(fminf(a[1], fminf(b[1], c[1])));
+-    T.maxy = (int)ceilf (fmaxf(a[1], fmaxf(b[1], c[1])));
++    T.minx = nv2a_whole(floorf(fminf(a[0], fminf(b[0], c[0]))));
++    T.maxx = nv2a_whole(ceilf (fmaxf(a[0], fmaxf(b[0], c[0]))));
++    T.miny = nv2a_whole(floorf(fminf(a[1], fminf(b[1], c[1]))));
++    T.maxy = nv2a_whole(ceilf (fmaxf(a[1], fmaxf(b[1], c[1]))));
+     if (T.minx < (int)s_gpu.clip_x) T.minx = (int)s_gpu.clip_x;
+     if (T.miny < (int)s_gpu.clip_y) T.miny = (int)s_gpu.clip_y;
+     if (T.maxx > (int)(s_gpu.clip_x + s_gpu.clip_w)) T.maxx = (int)(s_gpu.clip_x + s_gpu.clip_w);
+diff --git a/src/kernel/nv2a_vsh_interp.c b/src/kernel/nv2a_vsh_interp.c
+index bf82283..26b6d62 100644
+--- a/src/kernel/nv2a_vsh_interp.c
++++ b/src/kernel/nv2a_vsh_interp.c
+@@ -28,6 +28,7 @@
+  * the runtime's screen-space epilogue (RCC of R12.w, then a MAD into oPos).
+  */
+ #include "nv2a_vsh_interp.h"
++#include "nv2a_whole.h"
+ 
+ #include <math.h>
+ #include <stdio.h>
+@@ -287,6 +288,15 @@ static vec4 splat(float f)
+     return r;
+ }
+ 
++/* The address register from a rounded-down number. All that lies outside the
++ * table of constants is treated alike where it is read, so it stops a good way
++ * out: near enough that adding the constant's own number can't overflow. (NaN
++ * too: no public document says.) */
++static int address(float f)
++{
++    return f >= -4096.0f ? (f <= 4096.0f ? (int)f : 4096) : -4096;
++}
++
+ static vec4 run_mac(uint32_t op, vec4 a, vec4 b, vec4 c, int *a0)
+ {
+     vec4 r = a;
+@@ -308,7 +318,7 @@ static vec4 run_mac(uint32_t op, vec4 a, vec4 b, vec4 c, int *a0)
+     case 10: for (i = 0; i < 4; i++) r.v[i] = a.v[i] >= b.v[i] ? a.v[i] : b.v[i]; break;
+     case 11: for (i = 0; i < 4; i++) r.v[i] = a.v[i] < b.v[i] ? 1.0f : 0.0f; break;
+     case 12: for (i = 0; i < 4; i++) r.v[i] = a.v[i] >= b.v[i] ? 1.0f : 0.0f; break;
+-    case 13: *a0 = (int)floorf(a.v[0] + 0.001f); break;         /* arl */
++    case 13: *a0 = address(floorf(a.v[0] + 0.001f)); break;         /* arl */
+     default: break;
+     }
+     return r;
+diff --git a/src/kernel/nv2a_whole.h b/src/kernel/nv2a_whole.h
+new file mode 100755
+index 0000000..2ec0d93
+--- /dev/null
++++ b/src/kernel/nv2a_whole.h
+@@ -0,0 +1,42 @@
++/* SPDX-License-Identifier: MIT */
++/**
++ * Whole numbers from floating-point ones, for the software renderer (RecompArch).
++ *
++ * A C cast of a value that the integer type can't hold, or of NaN, is
++ * undefined: x86 gives one thing, ARM another, a compiler may give a third.
++ * Titles do produce such values (a vertex with w near 0, a division by it), so
++ * each conversion here has one answer for every value. Values in range come out
++ * as the cast gives them.
++ */
++#ifndef NV2A_WHOLE_H
++#define NV2A_WHOLE_H
++
++#include <stdint.h>
++
++/* What x86's conversion gives: 0x80000000 for all that doesn't fit, and for
++ * NaN. Used where no public document says what the chip does; nv2a_fill_rows.h's
++ * toi gives the same for eight. */
++static inline int32_t nv2a_whole(float f)
++{
++    return f >= -2147483648.0f && f < 2147483648.0f ? (int32_t)f : INT32_MIN;
++}
++
++/* A texel's coordinate, rounded down already (`f` is whole). One far outside
++ * the image is still on its side of it: with clamping the edge there is read,
++ * as Direct3D and OpenGL describe it, not the other edge. 2^30 is a multiple of
++ * every size, and leaves room for the neighbour. NaN: as above. */
++#define NV2A_FAR_TEXEL 1073741824.0f
++static inline int32_t nv2a_texel(float f)
++{
++    if (f > NV2A_FAR_TEXEL) f = NV2A_FAR_TEXEL;
++    if (f < -NV2A_FAR_TEXEL) f = -NV2A_FAR_TEXEL;
++    return nv2a_whole(f);
++}
++
++/* 0 to 1 as 0 to 255, rounded down; outside of it the nearer end, NaN 0. */
++static inline uint32_t nv2a_byte(float f)
++{
++    return f > 0.0f ? (f < 1.0f ? (uint32_t)(f * 255.0f) : 255u) : 0u;
++}
++
++#endif
