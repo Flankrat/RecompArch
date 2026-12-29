@@ -41,3 +41,4 @@ struct N3dsRandom
 
 void CpuSuite();      // cpu_test.cpp
 void LoaderSuite();   // loader_test.cpp
+void RulesSuite();    // rules_test.cpp

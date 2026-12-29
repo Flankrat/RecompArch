@@ -43,11 +43,15 @@ void Platform_LogHost();
 // ---- Child processes ----
 // Opaque handle to a started child.
 struct PlatformChild;
+// How a child and everything it starts share the processor with other programs. Low: they get what
+// others leave (a build, which keeps every processor thread busy for minutes: the PC stays usable
+// meanwhile, and on an idle one it is as fast). Android: always Normal, the system decides there.
+enum class ChildPriority { Normal, Low };
 // Starts a hidden child whose stdout and stderr are appended to log; the child and everything it
 // spawns can be stopped together (Windows job object, Linux process group). nullptr plus error on failure.
 PlatformChild* Platform_StartChild(const std::filesystem::path& exe, const std::vector<std::string>& args,
                                    const std::filesystem::path& workDir, const std::filesystem::path& log,
-                                   std::string& error);
+                                   std::string& error, ChildPriority priority = ChildPriority::Normal);
 // True once the child has ended (exit code stored); the handle is freed at that point. rest: a piped
 // child's lines nobody has read yet (what it said last, just before it ended).
 bool Platform_ChildDone(PlatformChild* child, int& exitCode, std::vector<std::string>* rest = nullptr);
@@ -84,6 +88,9 @@ void* Platform_SharedMemoryCreate(size_t size, std::string& name, std::string& e
 // ---- Child side of the hub link ----
 // Lines the hub sent (read by a thread that starts on first call).
 std::vector<std::string> Platform_ParentLines();
+// Whether the hub's pipe has ended: the hub is gone (it crashed, or was ended from outside). Only
+// after the first Platform_ParentLines; never true when the input is no pipe (a run by hand).
+bool Platform_ParentGone();
 // Writes one line back to the hub on this program's output, the way log lines go.
 void Platform_ParentSend(const std::string& line);
 

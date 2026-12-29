@@ -10,12 +10,15 @@ tools/build_rom_code.py does it (tools/library_cores/core_ps2.py, with this file
 Like the player's kit it uses no C or C++ library: runtime/ps2/kit stands in for them.
 The library holds the program itself, translated: it is for the player who owns it, not to publish.
 
+Code that isn't in the program's file (runtime/ps2/found_code.h) comes from found_code.bin, which playing the game wrote: --found.
+
 Usage:
-  python tools/ps2/build_library.py PROGRAM.ELF OUT.dll|OUT.so [--work FOLDER] [--jobs N] [--clang PATH]
+  python tools/ps2/build_library.py PROGRAM.ELF OUT.dll|OUT.so [--found found_code.bin] [--work FOLDER] [--jobs N] [--clang PATH]
 """
 import argparse
 import os
 import shutil
+import struct
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -25,6 +28,7 @@ ROOT = os.path.dirname(TOOLS)
 sys.path.insert(0, TOOLS)
 sys.path.insert(0, os.path.join(TOOLS, "ps2"))
 import ee_translate  # noqa: E402
+from mips import emit, flow  # noqa: E402
 
 RUNTIME = ("ee_interp.cpp", "ee_vu.cpp", "vu.cpp", "kit/memory.cpp")  # what the translated code calls
 FLAGS = ["-std=gnu++20", "-O2", "-w", "-fno-strict-aliasing", "-ffreestanding", "-nostdlibinc", "-nostdinc++", "-fno-exceptions", "-fno-rtti",
@@ -32,9 +36,9 @@ FLAGS = ["-std=gnu++20", "-O2", "-w", "-fno-strict-aliasing", "-ffreestanding", 
 LIBRARY = """// written by tools/ps2/build_library.py
 #include "ps2/ee_mips.h"
 #include "ps2/ps2_game.h"
-#include "main_functions.h"
-static const MipsPiece* const pieces[] = {&mips_piece_main};
-static const Ps2Library library = {PS2_LIBRARY_ABI, (uint32_t)sizeof(ee::State), 1, pieces};
+@INCLUDES@
+static const MipsPiece* const pieces[] = {@PIECES@};
+static const Ps2Library library = {PS2_LIBRARY_ABI, (uint32_t)sizeof(ee::State), sizeof pieces / sizeof *pieces, pieces};
 extern "C" const Ps2Library* ps2_library(void) { return &library; }
 """
 EXPORT = """// written by tools/ps2/build_library.py (in the hub: library.c, by tools/build_rom_code.py)
@@ -49,10 +53,49 @@ EXPORT const Ps2Library* recomp_ps2_game(uint32_t) { return ps2_library(); }
 """
 
 
-def generate(data):
-    """({file name: text}, facts): a program file's bytes as C++, with ps2_library(), which hands its pieces over."""
+FOUND_BLOCK = 64 << 10
+
+
+def read_found(data):
+    """[[(address, bytes, entries)]]: the blocks of a found_code.bin, the first version of each place, then the second, and so on. [] when it isn't one."""
+    if len(data) < 12 or data[:4] != b"PS2F" or struct.unpack_from("<I", data, 4)[0] != 1:
+        return []
+    count, at, versions, before = struct.unpack_from("<I", data, 8)[0], 12, [], {}
+    for _ in range(count):
+        if at + 8 > len(data):
+            return []
+        address, entries = struct.unpack_from("<II", data, at)
+        body = at + 8 + entries * 4
+        if address % FOUND_BLOCK or address + FOUND_BLOCK > ee_translate.RAM or entries > FOUND_BLOCK // 4 or body + FOUND_BLOCK > len(data):
+            return []
+        n = before.get(address, 0)
+        before[address] = n + 1
+        while len(versions) <= n:
+            versions.append([])
+        versions[n].append((address, data[body:body + FOUND_BLOCK], struct.unpack_from(f"<{entries}I", data, at + 8)))
+        at = body + FOUND_BLOCK
+    return versions
+
+
+def generate(data, found=b""):
+    """({file name: text}, facts): a program file's bytes as C++, with ps2_library(), which hands its pieces over. found: a found_code.bin's bytes."""
     files, facts = ee_translate.translate(data)
-    return {**files, "library.cpp": LIBRARY}, facts
+    names = ["main"]
+    for n, blocks in enumerate(read_found(found)):
+        pieces = []
+        for address, code, _ in sorted(blocks):  # (blocks side by side become one piece: functions run over their edges)
+            if pieces and pieces[-1][0] + len(pieces[-1][1]) == address:
+                pieces[-1][1] += code
+            else:
+                pieces.append([address, bytearray(code)])
+        prog = flow.Program(ee_translate.R5900, [flow.Piece(a, code) for a, code in pieces], sorted({e for b in blocks for e in b[2]})).find()
+        if not prog.functions:
+            continue
+        names.append(f"found{n}")
+        files.update(emit.write(prog, names[-1], bus="ps2/ee_mips.h", suffix=".cpp"))
+        facts["functions found while playing"] = facts.get("functions found while playing", 0) + len(prog.functions)
+    text = LIBRARY.replace("@INCLUDES@", "\n".join(f'#include "{n}_functions.h"' for n in names)).replace("@PIECES@", ", ".join(f"&mips_piece_{n}" for n in names))
+    return {**files, "library.cpp": text}, facts
 
 
 def find_clang(given):
@@ -75,12 +118,16 @@ def find_clang(given):
     return [path] if path else None
 
 
-def build(program, out, work, jobs, clang):
+def build(program, out, work, jobs, clang, found=None):
     """None when it worked, else what went wrong."""
     with open(program, "rb") as f:
         data = f.read()
+    more = b""
+    if found:
+        with open(found, "rb") as f:
+            more = f.read()
     try:
-        files, facts = generate(data)
+        files, facts = generate(data, more)
     except ee_translate.ElfError as e:
         return str(e)
     shutil.rmtree(work, ignore_errors=True)
@@ -120,6 +167,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("program")
     ap.add_argument("out")
+    ap.add_argument("--found", help="found_code.bin, written by playing the game")
     ap.add_argument("--work", help="a folder for the build's own files, emptied first (default: OUT.build)")
     ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
     ap.add_argument("--clang", help="the clang++ to use")
@@ -131,7 +179,7 @@ def main():
     out = os.path.abspath(a.out)
     os.makedirs(os.path.dirname(out), exist_ok=True)
     try:
-        problem = build(a.program, out, os.path.abspath(a.work or a.out + ".build"), a.jobs, clang)
+        problem = build(a.program, out, os.path.abspath(a.work or a.out + ".build"), a.jobs, clang, a.found)
     except OSError as e:
         problem = str(e)
     if problem:

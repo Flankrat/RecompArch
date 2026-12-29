@@ -36,7 +36,11 @@ Which files work depends on the console; its page has the list:
 [Game Boy Advance](consoles/game-boy-advance.md), [NES](consoles/nes.md), [SNES](consoles/snes.md),
 [Genesis / Mega Drive](consoles/genesis.md), [Virtual Boy](consoles/virtual-boy.md), [WonderSwan](consoles/wonderswan.md),
 [TurboGrafx-16 / PC Engine](consoles/turbografx-16.md),
-[Nintendo DS](consoles/nintendo-ds.md), [PlayStation](consoles/playstation.md).
+[Nintendo DS](consoles/nintendo-ds.md), [PlayStation](consoles/playstation.md),
+[Dreamcast](consoles/dreamcast.md), [Sega Saturn](consoles/sega-saturn.md),
+[PlayStation 2](consoles/playstation-2.md), [PlayStation 3](consoles/playstation-3.md),
+[PSP](consoles/psp.md), [PlayStation Vita](consoles/ps-vita.md), [Nintendo 3DS](consoles/nintendo-3ds.md),
+[Wii U](setup.md#wii-u).
 
 ## From the list to playing
 
@@ -56,9 +60,9 @@ tested.
 
 ## If it asks for a key
 
-Wii discs, and some Xbox 360 games, are encrypted. RecompArch can ask for their key files on the first
-start, before the welcome window, or you can skip that and it asks the first time you install such a
-game. It asks once per console and keeps the key in its `keys` folder. RecompArch comes with no
+Wii discs are encrypted, and so are many games of some other consoles. RecompArch can ask for your key
+files on the first start, before the welcome window, or you can skip that and it asks the first time you
+install a game that needs one. It asks once per console and keeps the key in its `keys` folder. RecompArch comes with no
 console keys. [Setting up](setup.md) has the file names, where they go, and what the red and green rows
 in Settings mean.
 
