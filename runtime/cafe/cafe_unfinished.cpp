@@ -434,6 +434,7 @@ bool Within(const fs::path& file, const fs::path& folder) { return IsWithin(file
 Ended End(bool cutOff, std::string& why)
 {
     if (s_folders.empty()) return Ended::Whole;
+    const SaveWriting writing;   // (all files of a save, not only each: platform/save_gate.h)
     if (cutOff) Settle();
     std::error_code e;
     Ended how = Ended::Whole;

@@ -20,7 +20,9 @@
 //  * ES: ticket views are 0xd8 bytes, the TMD view size of a made-up TMD is Dolphin's, title and
 //    ticket folders with names that aren't title IDs (or that the Windows code page can't hold)
 //    are skipped;
-//  * the DI backend schedules one reply event per due time, however often it is polled.
+//  * the DI backend schedules one reply event per due time, however often it is polled;
+//  * an SD card (dev_sdio.cpp): what the game writes is in the card's file when it is answered, without a close, and
+//    nothing is written any more once the program has begun to end (platform/save_gate.h).
 // Usage: recomparch_ios_test (no arguments). Prints each failed check; exits non-zero if any failed.
 #include "ios/device.h"
 #include "ios/di_backend.h"
@@ -36,6 +38,7 @@
 #include "kernel/scheduler.h"
 #include "kernel/threads.h"
 #include "notices.h"
+#include "platform/save_gate.h"
 #include "region.h"
 #include "../test_harness/test_harness.h"
 
@@ -147,7 +150,6 @@ public:
 };
 std::shared_ptr<IOSDevice> MakeKDRequest() { return std::make_shared<CountingDevice>(); }
 std::shared_ptr<IOSDevice> MakeKDTime() { return MakeStubDevice("/dev/net/kd/time"); }
-std::shared_ptr<IOSDevice> MakeSDIODevice() { return MakeStubDevice("/dev/sdio/slot0"); }
 namespace IOS::HLE
 {
 std::shared_ptr<IOSDevice> OpenUsbDevice(const std::string&, int32_t* err)
@@ -796,6 +798,47 @@ static void FinishSavesTests(const fs::path& nand)
     CHECK(LogContains("still saving after 20 ms"));
 }
 
+// ---- an SD card. The program ends without closing the card's file, so a write that is answered must have left the program
+static void SdCardTests(const fs::path& data)
+{
+    const fs::path file = data / "sd.raw";
+    std::ofstream(file, std::ios::binary) << std::string(0x10000, '\0');
+    const auto onDisk = [&](size_t at, size_t size) {
+        std::ifstream f(file, std::ios::binary);
+        std::string s(size, '?');
+        f.seekg((std::streamoff)at);
+        f.read(s.data(), (std::streamsize)size);
+        return s;
+    };
+    const uint32_t b = 0x14000, table = 0x14200, command = 0x14300, out = 0x14400, data1 = 0x20000;
+    const int32_t fd = Open(b, "/dev/sdio/slot0", 0);
+    CHECK(fd >= 0);
+    // SENDCMD (7) with command 25, "write blocks": the card's address, how many, their size, the address in memory
+    const auto write = [&](uint32_t to, uint32_t blocks, char with) {
+        std::memset(PhysPtr(data1), with, 512 * blocks);
+        const uint32_t words[9] = { 25, 3, 1, to, blocks, 512, data1, 1, 0 };
+        for (uint32_t i = 0; i < 9; i++) W32(command + 4 * i, words[i]);
+        return Ioctlv(b, (uint32_t)fd, 7, table, { { command, 36 }, { data1, 512 * blocks } }, { { out, 16 } });
+    };
+    CHECK(write(0x200, 1, 'a') == 0);
+    CHECK(onDisk(0x200, 512) == std::string(512, 'a') && onDisk(0, 512) == std::string(512, '\0'));
+    CHECK(write(0x1000, 9, 'b') == 0);
+    CHECK(onDisk(0x1000, 9 * 512) == std::string(9 * 512, 'b'));
+
+    CHECK(SaveGate_Close(g_saveGate));
+    std::atomic<bool> through{ false };
+    std::thread late([&] { write(0x200, 1, 'c'); through = true; });
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(!through && onDisk(0x200, 512) == std::string(512, 'a'));
+    g_saveGate = 0;   // (only here: in the program it stays closed)
+    late.join();
+    CHECK(onDisk(0x200, 512) == std::string(512, 'c'));
+    Block(b, 2, (uint32_t)fd, {});
+    CHECK(Send(b) == 0);
+    std::error_code ec;
+    fs::remove(file, ec);
+}
+
 int main()
 {
 #ifndef _WIN32
@@ -828,6 +871,7 @@ int main()
     ESTests(base / "nand");
     ReloadTests(base / "nand");
     DIBackendTests();
+    SdCardTests(base / "data");
     FinishSavesTests(base / "nand");   // (last: it ends the program for the NAND)
 
     IOS::HLE::EmulationKernel::Get().SetFS(nullptr);

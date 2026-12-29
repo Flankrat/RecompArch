@@ -741,6 +741,7 @@ ResultCode NandHostFileSystem::Rename(Uid caller_uid, Gid, const std::string& ol
     std::error_code ec;
     // On a host that ignores letter case (Windows, macOS) a rename that only changes case sees its
     // own source at the new name
+    const SaveWriting writing;   // (between the two renames no folder has the new name: platform/save_gate.h)
     const bool replaces = Exists(to) && !fs::equivalent(from, to, ec);
     fs::path aside;
     if (replaces && !(kind == Kind::File && IsFile(to)))

@@ -800,7 +800,7 @@ if(WIN32 OR LINUX)
                                        runtime/ios/stm.cpp runtime/ios/di.cpp runtime/ios/di_backend.cpp
                                        runtime/ios/device.cpp runtime/ios/fs_proxy.cpp runtime/ios/fs_common.cpp
                                        runtime/ios/fs_files.cpp runtime/ios/nand_host.cpp
-                                       runtime/ios/version_info.cpp)
+                                       runtime/ios/version_info.cpp runtime/ios/dev_sdio.cpp)
     target_include_directories(recomparch_ios_test PRIVATE runtime)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_ios_test PRIVATE /EHsc /utf-8 /std:c++latest)

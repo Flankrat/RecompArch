@@ -14,6 +14,7 @@
 #include "host_utf8.h"
 #include "../kernel/memory.h"
 #include "../log.h"
+#include "../platform/save_gate.h"
 
 #include <array>
 #include <cstdio>
@@ -267,8 +268,10 @@ private:
             uint64_t a = Address(arg);
             uint32_t size = bsize * blocks;
             if ((uint64_t)bsize * blocks > 0xFFFFFFFFull || !PhysRangeOk(addr, size)) { Write32(out, 0x900); return { -1 }; }
+            const SaveWriting writing;   // (the card is written in place: no write of the game's is cut in two. platform/save_gate.h)
             if (!m_card || _fseeki64(m_card, (int64_t)a, SEEK_SET) != 0 ||
-                fwrite(GuestPtr(0x80000000 | addr), 1, size, m_card) != size)
+                fwrite(GuestPtr(0x80000000 | addr), 1, size, m_card) != size ||
+                fflush(m_card) != 0)   // (at once: the program ends without closing the file, and what is still in its buffer would be lost)
             {
                 LOG_WARN("SD card: write of {} bytes at {:x} failed", size, a);
                 Write32(out, 0x900);

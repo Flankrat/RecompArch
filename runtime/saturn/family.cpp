@@ -247,6 +247,7 @@ void WriteDue(RaGame* g, saturn::SaveKind kind)
 {
     SaveFile& f = g->files[int(kind)];
     if (f.due.empty()) return;
+    const SaveWriting writing;   // (the old file aside and the new one in its place belong together: platform/save_gate.h)
     std::string why = "the file from before can't be renamed";
     // (the game stands still while another program is waited for: only the first time for long)
     if ((!f.keep_first || SetAside(g, kind)) &&

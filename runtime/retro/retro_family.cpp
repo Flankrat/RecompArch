@@ -87,6 +87,7 @@ template <class Wait>
 bool WriteFile(const fs::path& p, const std::vector<uint8_t>& data, const fs::path& keep, bool& pairLeft, std::string& why, Wait wait)
 {
     using save_file_detail::Rename;   // (tried again while another program has the file open)
+    const SaveWriting writing;        // (with keep it is several steps, and between two of them no save has its own name: platform/save_gate.h)
     pairLeft = false;
     if (keep.empty()) return SaveFile_Replace(p, data, &why, { .keep = true, .wait_ms = wait() });
     why = "is the disk full or the folder read-only?";

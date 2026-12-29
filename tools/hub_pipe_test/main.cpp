@@ -153,8 +153,8 @@ static int Hangs()
     return 1;
 }
 
-// The hub: it plays the game until it is ended from outside
-static int Hub(const char* game, bool pause)
+// The hub: it plays the game until it is ended from outside. deaf: it hangs, and never reads what the game says
+static int Hub(const char* game, bool pause, bool deaf = false)
 {
     std::string error;
     PlatformChild* child = Platform_StartChildPiped(Platform_ExePath(), { game }, fs::current_path(), error);
@@ -162,9 +162,22 @@ static int Hub(const char* game, bool pause)
     if (pause) Platform_ChildSend(child, "pause");
     for (;;)
     {
-        Platform_ChildLines(child);
+        if (!deaf) Platform_ChildLines(child);
         Platform_SleepMs(10);
     }
+}
+
+// (what the game says to a hub that hangs: far more than any pipe holds, from several threads)
+static int Loud()
+{
+    g_hubGoneLimitMs = 600'000;
+    HubLink_Start();
+    for (int t = 0; t < 3; t++)
+        std::thread([] { for (;;) LOG_INFO("{}", std::string(4000, 'x')); }).detach();
+    Platform_SleepMs(500);
+    WriteHostFile("playing", "");
+    Platform_SleepMs(150'000);
+    return 1;
 }
 
 // A game that prints what the hub would take for a word of its own, then says one
@@ -181,7 +194,9 @@ int main(int argc, char** argv)
     const std::string role = argc > 1 ? argv[1] : "";
     if (role == "--game") return Game();
     if (role == "--hangs") return Hangs();
+    if (role == "--loud") return Loud();
     if (role == "--hub") return Hub("--game", false);
+    if (role == "--hub-deaf") return Hub("--loud", false, true);
     if (role == "--hub-hangs") return Hub("--hangs", true);
     if (role == "--talk") return Talk();
     if (role == "--quick") return 0;
@@ -202,6 +217,15 @@ int main(int argc, char** argv)
         CHECK(Wait([&] { return fs::exists(root / "playing"); }));
         hub.End();
         CHECK(Wait([&] { return ReadHostFile(root / "saved") == "all of it"; }));
+    }
+
+    std::printf("the hub hangs, reads nothing more and crashes: the game saves and ends all the same\n");
+    {
+        const fs::path dir = FreshTestRoot("hub_pipe_test_deaf");
+        SecondSelf hub("--hub-deaf", dir);
+        CHECK(Wait([&] { return fs::exists(dir / "playing"); }));
+        hub.End();
+        CHECK(Wait([&] { return ReadHostFile(dir / "saved") == "all of it"; }));
     }
 
     std::printf("the hub crashes and the game hangs: it is ended, but not in the middle of a save, and a second start waits for it\n");

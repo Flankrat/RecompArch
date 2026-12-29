@@ -300,6 +300,7 @@ bool finish_locked()
 {
 	std::error_code e;
 	if (g_stick.empty() || !fs::exists(waiting_folder(), e)) return true;
+	const SaveWriting writing;                                              // (all files of a save: platform/save_gate.h)
 	std::vector<Waiting> list;
 	if (!fs::exists(waiting_folder() / "list", e)) return discard();       // never got as far as counting
 	if (!read_list(&list)) return discard();                                // (not ours, or damaged)
@@ -464,6 +465,7 @@ bool Files::commit()
 {
 	if (!good_ || done_) return false;
 	if (entries_.empty()) return true;
+	const SaveWriting writing;      // (all files of the save, not only each: platform/save_gate.h)
 	// Each file must be replaceable before the list counts (can_replace says why). Refused here, nothing has changed:
 	// the waiting files go, and the old save is whole
 	for (const Entry &entry : entries_)

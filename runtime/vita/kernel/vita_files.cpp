@@ -616,6 +616,7 @@ void VitaKernel::System::KeepFiles(uint64_t clock)
 }
 void VitaKernel::System::EndFiles(bool keep, bool exited)
 {
+    const SaveWriting writing;          // (all files of a save, not only each: platform/save_gate.h)
     const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);       // (for all files together: Stop has two seconds)
     const auto wait = [&] { return (int)std::max<int64_t>(0, std::chrono::duration_cast<std::chrono::milliseconds>(until - std::chrono::steady_clock::now()).count() / 2); };
     for (auto& [id, f] : files)         // (all of them first: on some disks a file can't be replaced while somebody reads it)

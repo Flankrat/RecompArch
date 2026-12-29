@@ -718,6 +718,7 @@ void Files_Tick(uint64_t now)
 }
 void Files_End(bool by_itself, uint64_t now)
 {
+    const SaveWriting writing; // (all files of a save, not only each: platform/save_gate.h)
     constexpr int kAtTheEnd = 100; // ms for each file: Stop has little time left, and what can't be put in its place waits for the next start
     // What the program left open. If it was ended in the middle of writing, the old file is worth more than the piece of a new one
     const auto finished = [&](uint64_t then) { return by_itself || now >= then + kStillSaving; };
