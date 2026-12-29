@@ -10,8 +10,19 @@
 // the crash handler names the guest function, and (Dec 2026, batch 6) the boot is split in two
 // halves so RecompArch's program can run it inside its own process (family.c).
 
+#ifndef _WIN32
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE   /* REG_RIP in <ucontext.h>, dladdr */
+#endif
+#include <dlfcn.h>
+#include <errno.h>
+#include <signal.h>
+#include <ucontext.h>
+#include "platform/win32_compat.h"   /* xboxrecomp's Win32 calls on POSIX */
+#else
 #include <windows.h>
 #include <dbghelp.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdbool.h>
@@ -19,7 +30,12 @@
 #include <math.h>
 
 /* xboxrecomp runtime headers */
+#ifdef _WIN32
 #include <xbox/xboxrecomp.h>
+#else
+#include "kernel.h"               /* (a hosted build has no D3D8 layer, which the umbrella header names) */
+#include "xbox_memory_layout.h"
+#endif
 #include "boot.h"
 #include "xk_host.h"
 #include "xk_seam.h"
@@ -35,6 +51,14 @@
  * #include "dsound_xbox.h"
  * #include "xinput_xbox.h"
  */
+
+#ifdef _WIN32
+#define SEP "\\"
+static void set_env(const char *name, const char *value) { _putenv_s(name, value); }
+#else
+#define SEP "/"
+static void set_env(const char *name, const char *value) { setenv(name, value, 1); }
+#endif
 
 /* ── Global register state (defined in xbox_memory_layout.c) ── */
 
@@ -244,6 +268,7 @@ extern int recomp_dispatch_init(void);
  */
 static void print_guest_context(void *rip)
 {
+#ifdef _WIN32
     /* SYMBOL_INFO is variable-length: the name is written past the struct, so
      * it must be over-allocated with MaxNameLen set to the slack. */
     char buf[sizeof(SYMBOL_INFO) + 256];
@@ -256,6 +281,14 @@ static void print_guest_context(void *rip)
     if (SymFromAddr(GetCurrentProcess(), (DWORD64)(uintptr_t)rip, &disp, sym))
         fprintf(stderr, "  in %s+0x%llX\n",
                 sym->Name, (unsigned long long)disp);
+#else
+    /* The library exports only its entry (game.cmake), so the function's name isn't in reach
+     * here: the offset is what llvm-symbolizer or gdb take. */
+    Dl_info where;
+    if (dladdr(rip, &where) && where.dli_fname)
+        fprintf(stderr, "  in %s+0x%llX\n", where.dli_fname,
+                (unsigned long long)((uintptr_t)rip - (uintptr_t)where.dli_fbase));
+#endif
 
     if (g_xbox_mem_offset && g_esp) {
         const uint32_t *sp =
@@ -336,6 +369,79 @@ extern void mcpx_apu_dsp_ep_window(void *window);   /* (toolkit patch 0024) */
 extern int nv2a_console_fixes;   /* (0021) 1: what patches 0022 to 0029 put right is on */
 void xbox_OhciInit(void);   /* xboxrecomp src/usb/ohci.h: the USB host controller model */
 
+static void print_crash(void *rip, uintptr_t fault_addr, int is_write)
+{
+    xk_seam_flush();   /* (our functions' last lines may still wait in the seam's ring: they belong before the crash) */
+    fprintf(stderr, "[CRASH] Access violation at RIP=0x%llX, fault addr=0x%llX (%s)\n",
+        (unsigned long long)(uintptr_t)rip, (unsigned long long)fault_addr, is_write ? "write" : "read");
+    fprintf(stderr, "  Xbox regs: eax=0x%08X ecx=0x%08X edx=0x%08X esp=0x%08X\n",
+        g_eax, g_ecx, g_edx, g_esp);
+    fprintf(stderr, "  Xbox regs: ebx=0x%08X esi=0x%08X edi=0x%08X\n",
+        g_ebx, g_esi, g_edi);
+    fprintf(stderr, "  Xbox VA of fault: 0x%08X\n",
+        (uint32_t)(fault_addr - (uintptr_t)g_xbox_mem_offset));
+    print_guest_context(rip);
+}
+
+#ifndef _WIN32
+/* The same on POSIX: a SIGSEGV or SIGBUS whose address is a trapped hardware register is the
+ * emulated chip's work (xbox_PosixMmioFault decodes the instruction, does the access and steps
+ * over it); every other one is a real crash, printed with the guest's side of it and passed on to
+ * the handler that was there before (RecompArch's crash handler). SA_NODEFER: a register access
+ * can deliver an interrupt, whose guest code touches registers itself. */
+static struct sigaction s_old_segv, s_old_bus;
+
+static void fault_handler(int sig, siginfo_t *info, void *ucv)
+{
+    static __thread int crashing;
+    const int saved = errno;
+    const struct sigaction *old = sig == SIGBUS ? &s_old_bus : &s_old_segv;
+    const uintptr_t fault_addr = (uintptr_t)info->si_addr;
+
+    /* (si_code > 0: from the processor, not sent by kill()) */
+    if (info->si_code > 0 && !crashing && xbox_PosixMmioFault(ucv, fault_addr)) {
+        errno = saved;
+        return;
+    }
+    if (!crashing) {
+        void *pc = NULL;
+        int is_write = 0;
+        crashing = 1;   /* (a fault while printing goes straight on) */
+#if defined(__x86_64__)
+        pc = (void *)(uintptr_t)((ucontext_t *)ucv)->uc_mcontext.gregs[REG_RIP];
+        is_write = (((ucontext_t *)ucv)->uc_mcontext.gregs[REG_ERR] & 2) != 0;
+#elif defined(__aarch64__)
+        pc = (void *)(uintptr_t)((ucontext_t *)ucv)->uc_mcontext.pc;
+#endif
+        print_crash(pc, fault_addr, is_write);
+#ifdef RECOMP_ICALL_FEEDBACK
+        icall_dump();
+#endif
+        fflush(stderr);
+    }
+    errno = saved;
+    if ((old->sa_flags & SA_SIGINFO) && old->sa_sigaction) {
+        old->sa_sigaction(sig, info, ucv);
+        return;
+    }
+    if (!(old->sa_flags & SA_SIGINFO) && old->sa_handler != SIG_DFL && old->sa_handler != SIG_IGN) {
+        old->sa_handler(sig);
+        return;
+    }
+    signal(sig, SIG_DFL);   /* nobody else: the instruction faults again and ends the process */
+}
+
+static void install_fault_handler(void)
+{
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = fault_handler;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGSEGV, &sa, &s_old_segv);
+    sigaction(SIGBUS, &sa, &s_old_bus);
+}
+#else
 static LONG CALLBACK veh_handler(PEXCEPTION_POINTERS ep)
 {
     if (ep->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION) {
@@ -362,18 +468,8 @@ static LONG CALLBACK veh_handler(PEXCEPTION_POINTERS ep)
         if (xbox_VehMmioFault(ep))
             return EXCEPTION_CONTINUE_EXECUTION;
 
-        xk_seam_flush();   /* (our functions' last lines may still wait in the seam's ring: they belong before the crash) */
-        fprintf(stderr, "[CRASH] Access violation at RIP=0x%llX, fault addr=0x%llX (%s)\n",
-            (unsigned long long)ep->ContextRecord->Rip,
-            (unsigned long long)fault_addr,
-            ep->ExceptionRecord->ExceptionInformation[0] ? "write" : "read");
-        fprintf(stderr, "  Xbox regs: eax=0x%08X ecx=0x%08X edx=0x%08X esp=0x%08X\n",
-            g_eax, g_ecx, g_edx, g_esp);
-        fprintf(stderr, "  Xbox regs: ebx=0x%08X esi=0x%08X edi=0x%08X\n",
-            g_ebx, g_esi, g_edi);
-        fprintf(stderr, "  Xbox VA of fault: 0x%08X\n",
-            (uint32_t)(fault_addr - (uintptr_t)g_xbox_mem_offset));
-        print_guest_context((void *)ep->ContextRecord->Rip);
+        print_crash((void *)ep->ContextRecord->Rip, fault_addr,
+                    ep->ExceptionRecord->ExceptionInformation[0] != 0);
 
         /*
          * TODO: Add game-specific diagnostics here. Examples:
@@ -405,6 +501,7 @@ static LONG CALLBACK veh_handler(PEXCEPTION_POINTERS ep)
 
     return EXCEPTION_CONTINUE_SEARCH;
 }
+#endif
 
 
 /* ── The boot's two halves (boot.h) ─────────────────────────── */
@@ -418,7 +515,7 @@ int ra_xbox_boot_load(const char *game_dir, int load_symbols)
     snprintf(s_game_dir, sizeof(s_game_dir), "%s", game_dir ? game_dir : ".");
     n = strlen(s_game_dir);
     while (n > 1 && (s_game_dir[n - 1] == '\\' || s_game_dir[n - 1] == '/')) s_game_dir[--n] = 0;
-    snprintf(s_xbe_path, sizeof(s_xbe_path), "%s\\default.xbe", s_game_dir);
+    snprintf(s_xbe_path, sizeof(s_xbe_path), "%s" SEP "default.xbe", s_game_dir);
 
     /* Unbuffered output for immediate visibility during debugging */
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -433,11 +530,16 @@ int ra_xbox_boot_load(const char *game_dir, int load_symbols)
      * allocates. Failure is not fatal -- the handler prints no name.
      * (Not inside RecompArch's program: its crash handler owns dbghelp
      * there, and the library's handler only adds the guest's view.) */
+#ifdef _WIN32
     if (load_symbols) {
         SymSetOptions(SYMOPT_DEFERRED_LOADS | SYMOPT_UNDNAME);
         SymInitialize(GetCurrentProcess(), NULL, TRUE);
     }
     AddVectoredExceptionHandler(1, veh_handler);
+#else
+    (void)load_symbols;
+    install_fault_handler();
+#endif
 
     /* Step 1: Load XBE */
     if (!load_xbe(s_xbe_path, &s_xbe_data, &s_xbe_size))
@@ -446,7 +548,7 @@ int ra_xbox_boot_load(const char *game_dir, int load_symbols)
     printf("XBE loaded: %zu bytes\n", s_xbe_size);
 #ifdef RECOMP_ICALL_FEEDBACK
     /* the indirect-call feedback goes next to the game's default.xbe (icall_dump) */
-    snprintf(s_icall_dump, sizeof(s_icall_dump), "%s\\icall_targets.dump", s_game_dir);
+    snprintf(s_icall_dump, sizeof(s_icall_dump), "%s" SEP "icall_targets.dump", s_game_dir);
     atexit(icall_dump);
     CloseHandle(CreateThread(NULL, 0, icall_dump_thread, NULL, 0, NULL));
 #endif
@@ -470,11 +572,19 @@ int ra_xbox_boot_load(const char *game_dir, int load_symbols)
      * host's cores a resume could come too early and be lost, and loading never finished;
      * pinned to one core it plays its opening movie and goes on. A host core other than the
      * first is used when there is one (RECOMP_GUEST_CPUS=all undoes it). */
+#ifdef _WIN32
     if (!getenv("RECOMP_GUEST_CPUS")) {
         char core[8];
         snprintf(core, sizeof(core), "%u", GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) > 2 ? 2u : 0u);
-        _putenv_s("RECOMP_GUEST_CPUS", core);
+        set_env("RECOMP_GUEST_CPUS", core);
     }
+#else
+    /* Elsewhere a program can't give its threads such priorities, so one core alone would leave
+     * their order to chance. The runtime itself keeps it: one guest thread runs at a time, always
+     * the highest-priority one that is ready (toolkit patch 0042). Which host core that is then
+     * doesn't matter, and the system moves it away from a busy one. */
+    if (!getenv("RECOMP_GUEST_LOCK")) set_env("RECOMP_GUEST_LOCK", "priority");
+#endif
     /* XPP: the title's own Xbox Peripheral Port library (XInput) talks to the USB host
      * controller directly, so the controller model (RECOMP_USB=1, started below) is what
      * lets such a game see a pad. Three settings make it work (Sonic Riders, Dec 9 2026):
@@ -492,16 +602,16 @@ int ra_xbox_boot_load(const char *game_dir, int load_symbols)
      * RECOMP_NO_XPP_DEFAULTS=1 (RECOMP_USB=0 wouldn't do it: the toolkit and the host only
      * look whether RECOMP_USB is there). */
     if (xbe_has_section(s_xbe_data, s_xbe_size, "XPP") && !getenv("RECOMP_NO_XPP_DEFAULTS")) {
-        if (!getenv("RECOMP_USB")) _putenv_s("RECOMP_USB", "1");
-        if (!getenv("RECOMP_CONTIG_AVOID_IMAGE")) _putenv_s("RECOMP_CONTIG_AVOID_IMAGE", "1");
-        if (!getenv("RECOMP_DISPATCH_GATE")) _putenv_s("RECOMP_DISPATCH_GATE", "1");
+        if (!getenv("RECOMP_USB")) set_env("RECOMP_USB", "1");
+        if (!getenv("RECOMP_CONTIG_AVOID_IMAGE")) set_env("RECOMP_CONTIG_AVOID_IMAGE", "1");
+        if (!getenv("RECOMP_DISPATCH_GATE")) set_env("RECOMP_DISPATCH_GATE", "1");
     }
     if (xbe_has_section(s_xbe_data, s_xbe_size, "DSOUND") && !getenv("RECOMP_AC97_READY"))
-        _putenv_s("RECOMP_AC97_READY", "1");
+        set_env("RECOMP_AC97_READY", "1");
     if (xbe_has_section(s_xbe_data, s_xbe_size, "D3D")) {
-        if (!getenv("RECOMP_PB_EXEC")) _putenv_s("RECOMP_PB_EXEC", "1");
-        if (!getenv("RECOMP_VBLANK")) _putenv_s("RECOMP_VBLANK", "paced");
-        if (!getenv("RECOMP_TITLE_KEVENTS")) _putenv_s("RECOMP_TITLE_KEVENTS", "1");
+        if (!getenv("RECOMP_PB_EXEC")) set_env("RECOMP_PB_EXEC", "1");
+        if (!getenv("RECOMP_VBLANK")) set_env("RECOMP_VBLANK", "paced");
+        if (!getenv("RECOMP_TITLE_KEVENTS")) set_env("RECOMP_TITLE_KEVENTS", "1");
         /* its device pointer, for the GPU semaphore (follow_d3d_semaphore, started below);
          * RECOMP_D3D_DEVICE=<hex address> names it by hand, =0 turns this off */
         {
