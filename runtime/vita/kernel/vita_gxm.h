@@ -27,7 +27,7 @@ struct VitaGraphics
 
     struct Sync { uint64_t given = 0, done = 0, shown = 0; };       // shown: the last event of a display queue on it
     struct Notification { uint32_t address = 0, value = 0; };
-    struct Target { uint16_t width = 0, height = 0; int block = -1; };
+    struct Target { uint16_t width = 0, height = 0; int block = -1; uint32_t samples = 0; };       // samples: SceGxmMultisampleMode (0 one a pixel, 1 two, 2 four)
     // How the program wants things drawn; what each number means is in VitaSDK's gxm.h. 0: vertex programs and front sides, 1: fragment programs and back sides
     struct State
     {
@@ -65,7 +65,8 @@ struct VitaGraphics
         bool color = false, depth = false;
         uint32_t colorSurface[12] = {}, depthSurface[5] = {};       // as they were at its beginning
         uint32_t xMost = 0, yMost = 0;
-        uint64_t pixels = 0;                            // of its target
+        uint64_t pixels = 0;                            // of its target, and its samples a pixel (SceGxmMultisampleMode)
+        uint32_t samples = 0;
         Notification vertex, fragment;
     };
     struct Working { uint32_t sync = 0; uint64_t mark = 0, until = 0; Notification vertex, fragment; };        // a scene until its time is over

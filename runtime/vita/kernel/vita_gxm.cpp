@@ -397,7 +397,7 @@ uint32_t CreateTarget(K& k, C& c)
         if (const auto it = k.Sys().blocks.find((int)p[4]); it == k.Sys().blocks.end() || it->second.size < 0x40000) return kValue;
     const uint32_t h = g.NewHandle();
     if (!h) return kNoMemory;
-    g.targets[h] = {(uint16_t)p[1], (uint16_t)(p[1] >> 16), (int)p[4]};
+    g.targets[h] = {(uint16_t)p[1], (uint16_t)(p[1] >> 16), (int)p[4], p[2] >> 16};
     k.memory.Write(c.r[1], h);
     return 0;
 }
@@ -428,7 +428,7 @@ uint32_t BeginScene(K& k, C& c)
     uint32_t region[2] = {target->second.width - 1u, target->second.height - 1u};
     if ((c.r[3] && !ReadWords(k, c.r[3], region)) || (color && !ReadWords(k, color, s.colorSurface)) || (depth && !ReadWords(k, depth, s.depthSurface))) return kPointer;
     s.target = c.r[2];
-    s.pixels = (uint64_t)target->second.width * target->second.height;
+    s.pixels = (uint64_t)target->second.width * target->second.height, s.samples = target->second.samples;
     s.sync = sync;
     s.after = sync ? g.syncs[sync].shown : 0;
     s.color = color, s.depth = depth;

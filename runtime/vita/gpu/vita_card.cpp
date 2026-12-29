@@ -8,6 +8,11 @@
 // Assumed: a scene begins with what lies in its picture; depth begins with the surface's background depth and is thrown away at the end unless the program
 // forces it to be kept; without a depth surface it begins with 1; clockwise is as the player sees it; the region clip is exact to the pixel (the
 // console's works by tiles, says gxm.h; how it rounds isn't known here).
+//
+// Several samples a pixel (sceGxmCreateRenderTarget's multisampleMode, with a surface that takes their average: SCE_GXM_COLOR_SURFACE_SCALE_MSAA_DOWNSCALE):
+// the draws go into an image with that many samples, whose average the card puts into the picture at the end. Such an image can't be filled from memory, so
+// what was in the picture before is laid out first, with a triangle over all of it. Assumed: a fragment program runs once a pixel, and the samples lie where
+// Vulkan's standard has them. A card that can't do two (only one and four are promised) takes four.
 #include "vita_card.h"
 
 #if defined(__has_include) && __has_include(<vulkan/vulkan.h>)
@@ -102,7 +107,7 @@ struct Fixed            // what a pipeline is made for
     uint32_t attributes, cull, depthOrder, depthWrite, blends, blend, mask;             // (no gap at the end: this is a key, byte by byte)
     uint32_t corners;                                                                   // of one piece: 3 a triangle, 2 a line, 1 a point
     uint32_t stencil[7];                                                                // order; fail, depth fail, pass; masks for comparing and writing; the value
-    uint32_t unused;
+    uint32_t samples;
 };
 static_assert(sizeof(Fixed) == 2 * sizeof(VkShaderModule) + 16 * 4);
 struct Ready            // a draw as it goes over
@@ -257,8 +262,6 @@ struct VitaCard::Inside
     VITA_VULKAN(VITA_DECLARE)
 #undef VITA_DECLARE
     struct Picture { VkImage image = VK_NULL_HANDLE; VkDeviceMemory memory = VK_NULL_HANDLE; VkImageView view = VK_NULL_HANDLE; };
-    struct Target { Picture color, depth; VkFramebuffer frame = VK_NULL_HANDLE; };
-
     VkInstance instance = VK_NULL_HANDLE;
     VkPhysicalDevice card = VK_NULL_HANDLE;
     VkPhysicalDeviceProperties properties{};
@@ -277,15 +280,17 @@ struct VitaCard::Inside
     VkDeviceMemory sharedMemory = VK_NULL_HANDLE;
     uint8_t* bytes = nullptr;
     VkDeviceSize size = 0;
-    std::map<VkFormat, VkRenderPass> passes;
+    std::map<std::pair<VkFormat, uint32_t>, VkRenderPass> passes;   // by the picture's form and samples a pixel, 1, 2 or 4
     VkDescriptorSetLayout textureLayout = VK_NULL_HANDLE;            // set 1: the fragment program's textures
     struct Translated { VkShaderModule module = VK_NULL_HANDLE; uint32_t textures = 0; };
     std::map<std::string, Translated> shaders;                      // by what is in the program. Null: it can't be had
     std::map<const KnownShader*, VkShaderModule> known;
     // Textures the card has, by their four words and a sum over their texels: a program draws with the same ones in every scene. Those nobody
     // used for a while go
-    struct Sampled { Picture picture; VkSampler sampler = VK_NULL_HANDLE; uint32_t at = 0, line = 0, width = 0, height = 0; bool fresh = true; uint64_t used = 0; };
+    struct Sampled { Picture picture; VkSampler sampler = VK_NULL_HANDLE; uint32_t at = 0, line = 0, width = 0, height = 0; bool fresh = true; uint64_t used = 0; bool whole = false; };     // whole: the picture that lies at the beginning of the shared memory
     static constexpr uint64_t kKeptFor = 120;                       // scenes
+    // With several samples a pixel: `many` is drawn into, `color` gets the average, `before` is what the picture was
+    struct Target { Picture color, depth, many; Sampled before; VkFramebuffer frame = VK_NULL_HANDLE; };
     std::map<std::string, Sampled> kept;
     uint64_t scene = 0;
     std::vector<Sampled*> sampled;                                  // this scene's
@@ -297,9 +302,10 @@ struct VitaCard::Inside
     // Each texture is its own image with its own piece of memory, and vkAllocateMemory past maxMemoryAllocationCount is undefined (no error has to come back).
     // So a scene has at most this many; the other half of the allowance stays for pictures, targets and the shared buffer
     static constexpr uint32_t kTexturesInScene = 1024;
+    VkSampleCountFlags Samples() const { return properties.limits.framebufferColorSampleCounts & properties.limits.framebufferDepthSampleCounts & properties.limits.framebufferStencilSampleCounts; }
     uint32_t TexturesInScene() const { return std::min<uint32_t>(kTexturesInScene, properties.limits.maxMemoryAllocationCount / 2); }
     std::map<std::string, VkPipeline> pipelines;
-    std::map<std::array<uint32_t, 3>, Target> targets;              // by size and form
+    std::map<std::array<uint32_t, 4>, Target> targets;              // by form, size and samples
     std::set<std::string> told;
     std::function<void(const std::string&)>* missing = nullptr;
 
@@ -319,19 +325,23 @@ struct VitaCard::Inside
         return ~0u;
     }
     bool Room(VkDeviceSize wanted);
-    bool Make(Picture& p, VkFormat format, uint32_t width, uint32_t height, VkImageUsageFlags usage, VkImageAspectFlags aspect, VkComponentMapping order = {});
+    bool Make(Picture& p, VkFormat format, uint32_t width, uint32_t height, VkImageUsageFlags usage, VkImageAspectFlags aspect, VkComponentMapping order = {}, uint32_t samples = 1);
     void Drop(Picture& p);
+    void Drop(Target& t) { vkDestroyFramebuffer(device, t.frame, nullptr), Drop(t.color), Drop(t.depth), Drop(t.many), Drop(t.before.picture); }
+    VkSampler SamplerFor(VkFilter magnify, VkFilter minify, VkSamplerAddressMode u, VkSamplerAddressMode v);
     int32_t Texture(const VitaMemory& memory, const uint32_t* words, std::vector<uint8_t>& data);
     void DropTextures();
-    VkRenderPass Pass(VkFormat color);
-    Target* TargetFor(VkFormat format, uint32_t width, uint32_t height);
+    VkRenderPass Pass(VkFormat color, uint32_t samples);
+    Target* TargetFor(VkFormat format, uint32_t width, uint32_t height, uint32_t samples);
+    bool LayOut(Target& target, VkRenderPass pass, uint32_t samples, std::vector<uint8_t>& data, Ready& ready);
+    VkShaderModule Known(const KnownShader& k);
     Translated Shader(const VitaMemory& memory, uint32_t at, const std::vector<ShaderAttribute>& attributes);
     std::span<const uint8_t> FileOf(const VitaMemory& memory, uint32_t at);
     static constexpr uint64_t kMostBytes = 512ull << 20;            // of the card's memory for textures
     bool MoreRoom(uint64_t bytes);
     VkPipeline Pipeline(const Fixed& f, VkRenderPass pass);
     void Move(VkImage image, VkImageAspectFlags aspect, VkImageLayout from, VkImageLayout to);
-    bool Prepare(const VitaMemory& memory, const G& g, const G::Draw& d, VkRenderPass pass, uint32_t width, uint32_t height, std::vector<uint8_t>& data, Ready& ready);
+    bool Prepare(const VitaMemory& memory, const G& g, const G::Draw& d, VkRenderPass pass, uint32_t samples, uint32_t width, uint32_t height, std::vector<uint8_t>& data, Ready& ready);
     void Stop();
 };
 
@@ -434,7 +444,7 @@ void VitaCard::Inside::Stop()
         for (auto& [k, p] : pipelines) vkDestroyPipeline(device, p, nullptr);
         for (auto& [k, p] : shaders) vkDestroyShaderModule(device, p.module, nullptr);
         vkDestroyDescriptorSetLayout(device, textureLayout, nullptr);
-        for (auto& [k, t] : targets) vkDestroyFramebuffer(device, t.frame, nullptr), Drop(t.color), Drop(t.depth);
+        for (auto& [k, t] : targets) Drop(t);
         for (auto& [k, p] : passes) vkDestroyRenderPass(device, p, nullptr);
         vkDestroyBuffer(device, shared, nullptr), vkFreeMemory(device, sharedMemory, nullptr);
         vkDestroyDescriptorPool(device, sets, nullptr), vkDestroyPipelineLayout(device, layout, nullptr), vkDestroyDescriptorSetLayout(device, setLayout, nullptr);
@@ -506,16 +516,7 @@ int32_t VitaCard::Inside::Texture(const VitaMemory& memory, const uint32_t* word
     if (!Make(s.picture, t.format, t.width, t.height, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT, t.order)) return Drop(s.picture), -1;
     // Its sampler: the one with the same settings, made the first time they are asked for.
     // (Our hand-made shaders sample at a level of detail of 0, where the card always magnifies: minFilter counts for the known shaders only)
-    VkSampler& sampler = samplers[{(uint32_t)t.magnify, (uint32_t)t.minify, (uint32_t)t.u, (uint32_t)t.v}];
-    if (!sampler)
-    {
-        VkSamplerCreateInfo i{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-        i.magFilter = t.magnify, i.minFilter = t.minify, i.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
-        i.addressModeU = t.u, i.addressModeV = t.v, i.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-        i.maxLod = 0;                               // (one level only)
-        if (!Fine(vkCreateSampler(device, &i, nullptr, &sampler), "making a sampler")) return sampler = VK_NULL_HANDLE, Drop(s.picture), -1;
-    }
-    s.sampler = sampler;
+    if (!(s.sampler = SamplerFor(t.magnify, t.minify, t.u, t.v))) return Drop(s.picture), -1;
     if (t.asItIs) s.at = Put(data, texels, (size_t)span);
     else
     {
@@ -525,6 +526,17 @@ int32_t VitaCard::Inside::Texture(const VitaMemory& memory, const uint32_t* word
     }
     sampled.push_back(&(kept[whole] = s));
     return sampledBy[key] = (int32_t)sampled.size() - 1;
+}
+VkSampler VitaCard::Inside::SamplerFor(VkFilter magnify, VkFilter minify, VkSamplerAddressMode u, VkSamplerAddressMode v)
+{
+    VkSampler& sampler = samplers[{(uint32_t)magnify, (uint32_t)minify, (uint32_t)u, (uint32_t)v}];
+    if (sampler) return sampler;
+    VkSamplerCreateInfo i{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    i.magFilter = magnify, i.minFilter = minify, i.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    i.addressModeU = u, i.addressModeV = v, i.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    i.maxLod = 0;                               // (one level only)
+    if (!Fine(vkCreateSampler(device, &i, nullptr, &sampler), "making a sampler")) sampler = VK_NULL_HANDLE;
+    return sampler;
 }
 // A place for one more texture among those kept: those that weren't used for the longest time go, until it fits. False: this scene uses them all, and there are
 // too many. (Too many bytes are no reason to refuse one: the card says itself when it has no more)
@@ -551,11 +563,11 @@ void VitaCard::Inside::DropTextures()
     vkDestroyDescriptorPool(device, texturePool, nullptr);
     sampled.clear(), sampledBy.clear(), texturePool = VK_NULL_HANDLE;
 }
-bool VitaCard::Inside::Make(Picture& p, VkFormat format, uint32_t width, uint32_t height, VkImageUsageFlags usage, VkImageAspectFlags aspect, VkComponentMapping order)
+bool VitaCard::Inside::Make(Picture& p, VkFormat format, uint32_t width, uint32_t height, VkImageUsageFlags usage, VkImageAspectFlags aspect, VkComponentMapping order, uint32_t samples)
 {
     VkImageCreateInfo i{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     i.imageType = VK_IMAGE_TYPE_2D, i.format = format, i.extent = {width, height, 1}, i.mipLevels = i.arrayLayers = 1;
-    i.samples = VK_SAMPLE_COUNT_1_BIT, i.tiling = VK_IMAGE_TILING_OPTIMAL, i.usage = usage, i.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    i.samples = (VkSampleCountFlagBits)samples, i.tiling = VK_IMAGE_TILING_OPTIMAL, i.usage = usage, i.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (!Fine(vkCreateImage(device, &i, nullptr, &p.image), "making a picture")) return false;
     VkMemoryRequirements needs;
     vkGetImageMemoryRequirements(device, p.image, &needs);
@@ -568,48 +580,92 @@ bool VitaCard::Inside::Make(Picture& p, VkFormat format, uint32_t width, uint32_
     w.image = p.image, w.viewType = VK_IMAGE_VIEW_TYPE_2D, w.format = format, w.components = order, w.subresourceRange = {aspect, 0, 1, 0, 1};
     return Fine(vkCreateImageView(device, &w, nullptr, &p.view), "looking at a picture");
 }
-VkRenderPass VitaCard::Inside::Pass(VkFormat color)
+VkRenderPass VitaCard::Inside::Pass(VkFormat color, uint32_t samples)
 {
-    VkRenderPass& pass = passes[color];
+    VkRenderPass& pass = passes[{color, samples}];
     if (pass) return pass;
-    VkAttachmentDescription a[2]{};
+    VkAttachmentDescription a[3]{};
     a[0].format = color, a[0].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, a[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     a[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE, a[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
     a[0].initialLayout = a[0].finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     a[1].format = depthFormat, a[1].loadOp = a[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, a[1].storeOp = a[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
     a[1].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED, a[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-    a[0].samples = a[1].samples = VK_SAMPLE_COUNT_1_BIT;
-    const VkAttachmentReference to{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL}, deep{1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+    a[0].samples = a[1].samples = (VkSampleCountFlagBits)samples;
+    // Several samples a pixel: they begin with nothing (LayOut's triangle fills them) and are thrown away; their average goes into the picture, the third one
+    a[2] = a[0];
+    a[2].samples = VK_SAMPLE_COUNT_1_BIT, a[2].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    if (samples > 1) a[0].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE, a[0].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE, a[0].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    const VkAttachmentReference to{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL}, deep{1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL}, average{2, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
     VkSubpassDescription s{};
     s.colorAttachmentCount = 1, s.pColorAttachments = &to, s.pDepthStencilAttachment = &deep;
+    if (samples > 1) s.pResolveAttachments = &average;
     // (the picture's own way there and back is in Move; this one is for the depth, which the scene before may still be using)
     VkSubpassDependency before{};
     before.srcSubpass = VK_SUBPASS_EXTERNAL;
     before.srcStageMask = before.dstStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
     before.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, before.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
     VkRenderPassCreateInfo i{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
-    i.attachmentCount = 2, i.pAttachments = a, i.subpassCount = 1, i.pSubpasses = &s, i.dependencyCount = 1, i.pDependencies = &before;
+    i.attachmentCount = samples > 1 ? 3 : 2, i.pAttachments = a, i.subpassCount = 1, i.pSubpasses = &s, i.dependencyCount = 1, i.pDependencies = &before;
     if (!Fine(vkCreateRenderPass(device, &i, nullptr, &pass), "describing the surfaces")) pass = VK_NULL_HANDLE;
     return pass;
 }
-VitaCard::Inside::Target* VitaCard::Inside::TargetFor(VkFormat format, uint32_t width, uint32_t height)
+VitaCard::Inside::Target* VitaCard::Inside::TargetFor(VkFormat format, uint32_t width, uint32_t height, uint32_t samples)
 {
-    Target& t = targets[{(uint32_t)format, width, height}];
+    const std::array<uint32_t, 4> key{(uint32_t)format, width, height, samples};
+    Target& t = targets[key];
     if (t.frame) return &t;
-    const VkRenderPass pass = Pass(format);
+    const VkRenderPass pass = Pass(format, samples);
     bool fine = pass && Make(t.color, format, width, height, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT)
-                && Make(t.depth, depthFormat, width, height, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
+                && Make(t.depth, depthFormat, width, height, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, {}, samples);
+    if (fine && samples > 1)
+    {
+        t.before.width = t.before.line = width, t.before.height = height, t.before.whole = true;
+        fine = Make(t.many, format, width, height, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT, {}, samples)
+               && Make(t.before.picture, format, width, height, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT)
+               && (t.before.sampler = SamplerFor(VK_FILTER_NEAREST, VK_FILTER_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE));
+    }
     if (fine)
     {
-        const VkImageView views[2] = {t.color.view, t.depth.view};
+        const VkImageView views[3] = {samples > 1 ? t.many.view : t.color.view, t.depth.view, t.color.view};
         VkFramebufferCreateInfo i{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-        i.renderPass = pass, i.attachmentCount = 2, i.pAttachments = views, i.width = width, i.height = height, i.layers = 1;
+        i.renderPass = pass, i.attachmentCount = samples > 1 ? 3 : 2, i.pAttachments = views, i.width = width, i.height = height, i.layers = 1;
         fine = Fine(vkCreateFramebuffer(device, &i, nullptr, &t.frame), "bringing the surfaces together");
     }
     if (fine) return &t;
-    Drop(t.color), Drop(t.depth);
-    targets.erase(std::array<uint32_t, 3>{(uint32_t)format, width, height});      // (the key's type named: Microsoft's library also has a template erase that a bare {} can't choose)
+    Drop(t);
+    targets.erase(key);
     return nullptr;
+}
+// The first draw of a scene with several samples a pixel: every sample gets what its pixel was before
+bool VitaCard::Inside::LayOut(Target& target, VkRenderPass pass, uint32_t samples, std::vector<uint8_t>& data, Ready& ready)
+{
+    Fixed f{};
+    f.vertex = Known(PlainTexture(false)), f.fragment = Known(PlainTexture(true));
+    if (!f.vertex || !f.fragment) return false;
+    f.attributes = 2, f.corners = 3, f.depthOrder = VK_COMPARE_OP_ALWAYS, f.mask = 15, f.stencil[0] = VK_COMPARE_OP_ALWAYS, f.samples = samples;
+    if (!(ready.pipeline = Pipeline(f, pass))) return false;
+    // One triangle twice as wide and high as the picture, already in Vulkan's places; the shader's matrix changes nothing
+    static constexpr float kCorners[3][8] = {{-1, -1, 0, 1, 0, 0, 0, 0}, {3, -1, 0, 1, 2, 0, 0, 0}, {-1, 3, 0, 1, 0, 2, 0, 0}};
+    static constexpr float kSame[4][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}};
+    static constexpr uint32_t kOrder[3] = {0, 1, 2};
+    ready.vertices = Put(data, kCorners, sizeof kCorners), ready.indices = Put(data, kOrder, sizeof kOrder), ready.uniforms[0] = ready.uniforms[1] = Put(data, kSame, sizeof kSame);
+    ready.count = 3, ready.instances = 1;
+    ready.clip = {{}, {target.before.width, target.before.height}};
+    std::fill(ready.place, ready.place + 8, 0.0f);
+    std::fill(ready.place, ready.place + 4, 1.0f);
+    std::fill(ready.texture, ready.texture + kTextures, -1);
+    ready.textures = 1, ready.texture[0] = (int32_t)sampled.size();
+    target.before.fresh = true;
+    sampled.push_back(&target.before);
+    return true;
+}
+VkShaderModule VitaCard::Inside::Known(const KnownShader& k)
+{
+    VkShaderModule& module = known[&k];
+    VkShaderModuleCreateInfo i{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    i.codeSize = k.spirv.size_bytes(), i.pCode = k.spirv.data();
+    if (!module && !Fine(vkCreateShaderModule(device, &i, nullptr, &module), "taking a shader")) module = VK_NULL_HANDLE;
+    return module;
 }
 std::span<const uint8_t> VitaCard::Inside::FileOf(const VitaMemory& memory, uint32_t at)
 {
@@ -623,14 +679,7 @@ VitaCard::Inside::Translated VitaCard::Inside::Shader(const VitaMemory& memory, 
     const uint8_t* const program = file.data();
     const uint32_t length = (uint32_t)file.size();
     if (!program) return Missing("a shader outside the program's memory"), Translated{};
-    if (const KnownShader* const k = FindKnownShader(file))
-    {
-        VkShaderModule& module = known[k];
-        VkShaderModuleCreateInfo i{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-        i.codeSize = k->spirv.size_bytes(), i.pCode = k->spirv.data();
-        if (!module && !Fine(vkCreateShaderModule(device, &i, nullptr, &module), "taking a shader")) module = VK_NULL_HANDLE;
-        return {module, k->textures};
-    }
+    if (const KnownShader* const k = FindKnownShader(file)) return {Known(*k), k->textures};
     std::string key(reinterpret_cast<const char*>(program), length);
     for (const ShaderAttribute& a : attributes) Key(key, a);
     const auto [place, fresh] = shaders.try_emplace(std::move(key), Translated{});
@@ -688,7 +737,7 @@ VkPipeline VitaCard::Inside::Pipeline(const Fixed& f, VkRenderPass pass)
     r.polygonMode = VK_POLYGON_MODE_FILL, r.lineWidth = 1, r.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
     r.cullMode = f.cull == 1 ? VK_CULL_MODE_BACK_BIT : f.cull == 2 ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_NONE;       // (1: clockwise ones, 2: the others)
     VkPipelineMultisampleStateCreateInfo s{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-    s.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    s.rasterizationSamples = (VkSampleCountFlagBits)f.samples;
     VkPipelineDepthStencilStateCreateInfo d{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
     static_assert(VK_COMPARE_OP_LESS == 1 && VK_COMPARE_OP_EQUAL == 2 && VK_COMPARE_OP_LESS_OR_EQUAL == 3 && VK_COMPARE_OP_GREATER == 4 && VK_COMPARE_OP_NOT_EQUAL == 5 && VK_COMPARE_OP_GREATER_OR_EQUAL == 6 && VK_COMPARE_OP_ALWAYS == 7);
     d.depthTestEnable = VK_TRUE, d.depthWriteEnable = f.depthWrite, d.depthCompareOp = (VkCompareOp)f.depthOrder;       // (the same numbers)
@@ -715,7 +764,7 @@ void VitaCard::Inside::Move(VkImage image, VkImageAspectFlags aspect, VkImageLay
 }
 
 // Everything a draw needs, put behind what is in `data` already. False: it is left out, and somebody was told why
-bool VitaCard::Inside::Prepare(const VitaMemory& memory, const G& g, const G::Draw& d, VkRenderPass pass, uint32_t width, uint32_t height, std::vector<uint8_t>& data, Ready& ready)
+bool VitaCard::Inside::Prepare(const VitaMemory& memory, const G& g, const G::Draw& d, VkRenderPass pass, uint32_t samples, uint32_t width, uint32_t height, std::vector<uint8_t>& data, Ready& ready)
 {
     const auto no = [this](const char* what) { return Missing(what), false; };
     const G::State& s = d.state;
@@ -795,7 +844,7 @@ bool VitaCard::Inside::Prepare(const VitaMemory& memory, const G& g, const G::Dr
     ready.textures = fragmentIs.textures;
     for (uint32_t n = 0; n < kTextures; n++)
         if (ready.texture[n] = -1; ready.textures >> n & 1 && (ready.texture[n] = Texture(memory, s.textures[1][n], data)) < 0) return false;
-    f.attributes = (uint32_t)attributes, f.corners = many;
+    f.attributes = (uint32_t)attributes, f.corners = many, f.samples = samples;
     // (without a surface for it every place passes, as with depth)
     const auto& stencil = s.stencil[0];
     const uint32_t how[7] = {stencil.func >> 25, stencil.fail, stencil.depthFail, stencil.pass, stencil.compare, stencil.write, s.stencilRef[0] & 0xFF};
@@ -836,7 +885,9 @@ void VitaCard::Draw(const VitaMemory& memory, const G& g, const G::Scene& scene)
     const uint32_t width = c[3] & 0xFFFF, height = c[3] >> 16, stride = c[4];
     if (c[1] != 0 && c[1] != 0x00100000) return v.Missing("a picture of this form");
     if (c[2] & 0x7FFFFFFE) return v.Missing("a picture that isn't in lines");
-    if (c[2] & 1) v.Missing("several samples a pixel (drawn with one)");
+    uint32_t samples = 1;
+    if (scene.samples && c[2] & 1) samples = scene.samples == 1 && v.Samples() & VK_SAMPLE_COUNT_2_BIT ? 2 : 4;
+    else if (scene.samples) v.Missing("several samples a pixel, each kept by itself (drawn with one)");
     if (scene.depth && scene.depthSurface[0] & 6) v.Missing("depth that is kept from scene to scene");
     // (the surface's words are the program's own, copied at the scene's beginning: whatever sceGxmColorSurfaceInit checked may have been written over since)
     if (!width || !height || stride < width) return v.Missing("a picture without a size, or with lines shorter than it is wide");
@@ -845,16 +896,22 @@ void VitaCard::Draw(const VitaMemory& memory, const G& g, const G::Scene& scene)
     uint8_t* const picture = span <= 0xFFFFFFFF ? static_cast<uint8_t*>(memory.At(c[0], (uint32_t)span)) : nullptr;
     if (!picture) return v.Missing("a picture outside the program's memory");
     const VkFormat format = c[1] ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8G8B8A8_UNORM;
-    Inside::Target* const target = v.TargetFor(format, width, height);
+    Inside::Target* const target = v.TargetFor(format, width, height, samples);
     if (!target) return;
 
     // The picture lies at the beginning of the shared memory, everything else behind it
-    const VkRenderPass pass = v.Pass(format);
+    const VkRenderPass pass = v.Pass(format, samples);
     std::vector<Ready> draws;
     std::vector<uint8_t> data;
+    if (Ready r; samples > 1)
+    {
+        if (!v.LayOut(*target, pass, samples, data, r)) return;
+        draws.push_back(r);
+    }
+    const size_t before = draws.size();
     for (const G::Draw& d : scene.draws)
-        if (Ready r; v.Prepare(memory, g, d, pass, width, height, data, r)) draws.push_back(r);
-    if (draws.empty()) return;
+        if (Ready r; v.Prepare(memory, g, d, pass, samples, width, height, data, r)) draws.push_back(r);
+    if (draws.size() == before) return;
     const VkDeviceSize pixels = 4 * (VkDeviceSize)width * height, behind = (pixels + 255) & ~VkDeviceSize(255);
     if (!v.Room(behind + data.size() + kUniforms)) return;          // (each draw sees kUniforms bytes from its uniforms on)
     for (uint32_t y = 0; y < height; y++) std::memcpy(v.bytes + 4 * (size_t)width * y, picture + 4 * (size_t)stride * y, 4 * (size_t)width);
@@ -908,15 +965,19 @@ void VitaCard::Draw(const VitaMemory& memory, const G& g, const G::Scene& scene)
     v.vkBeginCommandBuffer(v.list, &begin);
     VkBufferImageCopy copy{};
     copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, copy.imageExtent = {width, height, 1};
-    v.Move(target->color.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    v.vkCmdCopyBufferToImage(v.list, v.shared, target->color.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
-    v.Move(target->color.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    if (samples > 1) v.Move(target->color.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);     // (the old picture goes up as a texture, below)
+    else
+    {
+        v.Move(target->color.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        v.vkCmdCopyBufferToImage(v.list, v.shared, target->color.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+        v.Move(target->color.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    }
     for (Inside::Sampled* const texture : v.sampled)        // the texels of those the card doesn't have yet, line by line as they lie in the program's memory
     {
         const Inside::Sampled& s = *texture;
         if (!std::exchange(texture->fresh, false)) continue;
         VkBufferImageCopy up{};
-        up.bufferOffset = behind + s.at, up.bufferRowLength = s.line;
+        up.bufferOffset = s.whole ? 0 : behind + s.at, up.bufferRowLength = s.line;
         up.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, up.imageExtent = {s.width, s.height, 1};
         v.Move(s.picture.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         v.vkCmdCopyBufferToImage(v.list, v.shared, s.picture.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &up);
