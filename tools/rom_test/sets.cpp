@@ -3,6 +3,7 @@
 // program has that console) and the made-up console's (tools/library_console_test, in builds for tests).
 #include "../disc_test/make_discs.h"
 #include "game.h"
+#include "install/folder_games.h"
 #include "install/install.h"
 #include "install/library_consoles.h"
 #include "install/local_games.h"
@@ -735,6 +736,14 @@ static void Psp(const fs::path& hub)
     Put(main.parent_path() / "data" / "word.txt", std::string("own"));
     const Installed whole = Install(hub, main);
     CHECK(whole.result == InstallResult::Ok && whole.to != alone.to && Rom_MainFile(whole.to) == whole.to / "folder" / "EBOOT.PBP" && fs::exists(whole.to / "folder" / "data" / "word.txt"));
+    // (programs of its own beside it, .prx files, belong to it: a folder that is picked is one game)
+    Data plugin = program;
+    plugin[40] = 1;
+    const fs::path beside = Put(main.parent_path() / "plugin.prx", plugin);
+    fs::path found;
+    CHECK(FolderGame_IsGameFile(beside) && FolderGame_Find({ main.parent_path() }, found, error) && found.filename() == "EBOOT.PBP");
+    CHECK(fs::exists(Install(hub, main).to / "folder" / "plugin.prx"));
+    fs::remove(beside);
     // (a program's own data may be in a .zip)
     Put(main.parent_path() / "levels.zip", Data(10));
     const Installed zipped = Install(hub, main);

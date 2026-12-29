@@ -14,7 +14,7 @@
  *          thread, then something that only counts. The screen's colour says how far it got; 0000FF00 (green): all the way.
  * FILES    reads data/word.txt beside itself (on a disc: PSP_GAME/USRDIR/word.txt), writes over data/change.txt, tries to rename data, deletes data/gone.txt, looks
  *          whether data holds the first two and nothing else, and counts its starts in score.txt. Green and the number of starts when all of it
- *          went well; else what failed, in red. */
+ *          went well; else what failed, in red. Before that it copies ms0:/PSP/GAME/OwnGame/save.dat, if there is one, to found.dat beside it. */
 #include <stdint.h>
 
 #define SYSTEM(name) \
@@ -226,6 +226,8 @@ static int run(uint32_t size, void* data)
         if (put("disc0:/PSP_GAME/USRDIR/word.txt", "x", 1) >= 0) return screen(2), 0;
         return screen(0x00FF00), 0;
     }
+    /* (as a program that names its own folder finds its save there: it shows that it has read it) */
+    if ((which = get("ms0:/PSP/GAME/OwnGame/save.dat", text)) > 0) put("ms0:/PSP/GAME/OwnGame/found.dat", text, which);
     if (get(beside("data/word.txt"), text) != 3 || text[0] != 'o' || text[2] != 'n') return screen(3), 0;
     if (put(beside("data/change.txt"), "new", 3) != 3) return screen(4), 0;
     if (get(beside("data/change.txt"), text) != 3 || text[0] != 'n') return screen(5), 0;

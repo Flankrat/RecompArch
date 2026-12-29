@@ -236,7 +236,7 @@ class Console(unittest.TestCase):
 
     def test_the_folder_on_the_stick(self):
         """Installed again from a folder of another name, a game keeps what it wrote. A folder that the program made under a name of its own is
-        never renamed: saves of v0.1.63 lie there, from before the game had a folder."""
+        never renamed: up to v0.1.64 a game had no folder from RecompArch and no note about one, and its saves lie there. The program reads them."""
         install = tempfile.mkdtemp(dir=self.work)
         shutil.copy(os.path.join(self.work, 'files.prx'), os.path.join(install, 'rom.bin'))
         os.mkdir(os.path.join(install, 'disc'))
@@ -251,11 +251,16 @@ class Console(unittest.TestCase):
         def start(name):
             with open(os.path.join(install, 'disc', 'source_image.txt'), 'w', encoding='utf-8') as f:
                 f.write('C:\\Games\\' + name + '\\EBOOT.PBP\n')
-            r = subprocess.run(self.family(install, '', 0.2), capture_output=True, text=True, timeout=60)
+            found = os.path.join(games, 'OwnGame', 'found.dat')
+            r = subprocess.run(self.family(install, '', 0.1, 'until=' + found), capture_output=True, text=True, timeout=150)
             self.assertEqual(r.returncode, 0, r.stdout)
+            with open(found, 'rb') as f:
+                self.assertEqual(f.read(), b'old')
+            os.remove(found)
             return self.tree(games), sorted(os.listdir(games))
 
         put('OwnGame/save.dat', b'old')
+        put('../SAVEDATA/OWN00001/DATA.BIN', b'by the system')
         self.assertEqual(start('library'), ({'OwnGame/save.dat': b'old'}, ['OwnGame', 'library']))
         put('library/score.txt', b'7')
         put('library/sub/a.txt', b'a')
@@ -268,6 +273,7 @@ class Console(unittest.TestCase):
         # a note that leads elsewhere isn't followed
         put('../SYSTEM/RECOMPARCH_FOLDER', b'../../..\n')
         self.assertEqual(start('last')[1], ['OwnGame', 'last', 'new name'])
+        self.assertEqual(self.tree(os.path.join(games, '..', 'SAVEDATA')), {'OWN00001/DATA.BIN': b'by the system'})
 
     # ---- files that a game writes itself
     THREE = ('often_a.dat', 'often_b.dat', 'often_c.dat')
