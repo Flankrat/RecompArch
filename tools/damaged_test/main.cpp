@@ -22,6 +22,7 @@
 #include "n3ds/n3ds_console.h"
 #include "platform/platform.h"
 #include "platform/save_file.h"
+#include "platform/self_path.h"
 #include "platform/utf8_path.h"
 #include "ios/host_utf8.h"
 #include "region.h"
@@ -319,7 +320,7 @@ public:
         STARTUPINFOW si{ sizeof si };
         started_ = CreateProcessW(self, line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi_);
 #else
-        const std::string self = fs::read_symlink("/proc/self/exe").string(), root = s_root.string(), name = file.string();
+        const std::string self = Platform_SelfPath().string(), root = s_root.string(), name = file.string();
         const char* args[] = { self.c_str(), "--search", does, root.c_str(), name.c_str(), nullptr };
         started_ = posix_spawn(&pid_, self.c_str(), nullptr, nullptr, (char**)args, environ) == 0;
 #endif
