@@ -468,6 +468,9 @@ int main(int argc, char** argv)
         const fs::path game = root / name, save = game / "saves" / kHeader;
         if (!first.empty()) WriteText(save, first);
         CHECK(SaveGuard_Start(game, Game(game)).empty());
+        // (a file's time goes in steps of some ms on Linux before 6.13: a save of the same size, written right after the first
+        // look, could have the very time of the one before it, and nobody could see that it changed)
+        SleepMs(20);
         play(game, save);
         const auto left = All(game / "saves");
         SaveGuard_Ended();

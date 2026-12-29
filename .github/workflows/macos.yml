@@ -55,7 +55,7 @@ jobs:
       # From here on every step runs whatever became of the ones before (the run fails all the same): a failed
       # tool test would otherwise leave the build untried, and a Mac run is to show all that is wrong.
       - name: Tool tests
-        run: python -W ignore -m unittest discover -s tools/tests
+        run: python -W ignore -m unittest discover -s tools/tests -v   # (-v: the log names what was skipped, and why)
 
       # (Rust is on GitHub's machines)
       - name: The disc reader (nod) from the fork's source
