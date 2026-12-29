@@ -340,11 +340,10 @@ struct RaGame
             return keep;
         }
         backedUp = true;
-        // (only those of this save's size: the backups of another kind of save memory aren't pushed out by it)
-        const std::uintmax_t size = fs::file_size(saveFile, ec);
+        // (the backups of another kind of save memory aren't pushed out by this one's)
         std::vector<fs::path> old;
         for (const auto& e : fs::directory_iterator(backups, ec))
-            if (std::error_code no; e.is_regular_file(no) && ToUtf8(e.path().filename()).starts_with(stem) && e.file_size(no) == size) old.push_back(e.path());
+            if (std::error_code no; e.is_regular_file(no) && ToUtf8(e.path().filename()).starts_with(stem) && console->SaveFits(ReadFile(e.path()))) old.push_back(e.path());
         std::sort(old.begin(), old.end());
         for (size_t i = 0; i + kBackups < old.size(); i++) fs::remove(old[i], ec);
         return {};

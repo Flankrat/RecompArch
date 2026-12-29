@@ -76,7 +76,8 @@ public:
     virtual std::vector<uint8_t> SaveRead() { return {}; }
     virtual void SaveWrite(const std::vector<uint8_t>& /*data*/) {}
     // Whether a save file is one of the save memory the game has now. false: SaveWrite would cut it (another kind of memory is set
-    // for the game), so the kit puts the file aside under a name of its own instead, and tells the player.
+    // for the game), so the kit puts the file aside under a name of its own instead, and tells the player. Backups it says no to
+    // aren't counted among the newest few that are kept.
     virtual bool SaveFits(const std::vector<uint8_t>& /*data*/) { return true; }
     // The settings that can change while playing were saved
     virtual void ApplySettings(const RetroGame& /*game*/) {}
