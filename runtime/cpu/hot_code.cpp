@@ -6,6 +6,7 @@
 #include "cpu.h"
 #include "discovered.h"
 #include "../game.h"
+#include "../game_addrs.h"
 #include "../log.h"
 #include "../platform/platform.h"
 #include "../region.h"
@@ -357,7 +358,15 @@ struct LoadedPiece
 };
 // (the game's thread only) the pieces known for each address: one per version of the code seen
 // there (a game that loads other code at the same place later gets a piece for that too)
-std::unordered_map<uint32_t, std::vector<LoadedPiece>> s_loadedAt;
+struct LoadedPlace
+{
+    std::vector<LoadedPiece> pieces;
+    std::vector<uint64_t> asked;   // the versions a piece was asked for (the hash in its name)
+    bool pending = false;          // the last one is still compiling, or not looked at since
+};
+// (by program too: Call of Duty 2's level programs load other code to the same addresses)
+std::unordered_map<uint64_t, LoadedPlace> s_loadedAt;
+LoadedPlace& PlaceAt(uint32_t addr) { return s_loadedAt[(uint64_t)(uint32_t)g_programSlot << 32 | addr]; }
 
 // The pieces the build made from the disc itself (tools/build_game_code.py disc_loader_code,
 // tools/disc_loader.py): the code a disc runs between its programs, its apploader, the
@@ -369,17 +378,23 @@ std::unordered_map<uint32_t, std::vector<LoadedPiece>> s_loadedAt;
 // was compiled from (the range and hash it records, as any loaded-code piece). Not by the hash
 // of the 256 bytes at the address as a piece made while playing: those run past the stub into
 // memory the disc doesn't decide. (the game's thread only)
+//
+// The pieces of loaded code made while playing in earlier sessions are listed with them, under the
+// program they were made for: found by their address and checked by their functions' bytes too.
+// The hash in their name is of the 256 bytes at the address, and past a short function those can be
+// data that changes all the time.
 struct DiscPiece
 {
     fs::path path;
+    std::string program;              // "" for the disc's own
     bool tried = false;               // loaded (or tried to be)
     PPCFunc fn = nullptr;
     const uint32_t* code = nullptr;   // {start, end, hash lo, hi} (GameDll_LoadPiece)
 };
-std::unordered_map<uint32_t, std::vector<DiscPiece>> s_disc;   // by address
+std::unordered_map<uint32_t, std::vector<DiscPiece>> s_disc;   // by address, the disc's own first
 fs::path s_discDir;                                            // the piece folder s_disc lists
 
-// The disc's piece for the code at addr now, or nullptr; p: where and what it compiled
+// The disc's piece (or an earlier session's) for the code at addr now, or nullptr; p: where and what it compiled
 PPCFunc FindDiscPiece(uint8_t* base, uint32_t addr, uint32_t lo, uint32_t hi, LoadedPiece& p)
 {
     const GameInfo* game = Game_Current();
@@ -391,23 +406,35 @@ PPCFunc FindDiscPiece(uint8_t* base, uint32_t addr, uint32_t lo, uint32_t hi, Lo
         s_discDir = dir;
         s_disc.clear();
         std::error_code ec;
+        size_t ahead = 0;
         for (const auto& f : fs::directory_iterator(dir, ec))
         {
             const std::string n = f.path().filename().string();
-            // disc_L<16 hex>_<8 hex>.dll: the address is the 8 hex digits before the extension
-            const size_t ext = std::strlen(kExt);
-            if (n.size() != 5 + 17 + 1 + 8 + ext || n.rfind("disc_L", 0) != 0 || n.compare(n.size() - ext, ext, kExt) != 0)
-                continue;
-            const std::string hex = n.substr(5 + 17 + 1, 8);
+            // disc_L<16 hex>_<8 hex>.dll, or <program>_L<16 hex>_<8 hex>.dll: the address is the
+            // 8 hex digits before the extension
+            const size_t ext = std::strlen(kExt), tail = 2 + 16 + 1 + 8;   // (from "_L" on)
+            if (n.size() <= tail + ext || n.compare(n.size() - ext, ext, kExt) != 0) continue;
+            const size_t name = n.size() - ext - tail;
+            if (n.compare(name, 2, "_L") != 0 || n[name + 18] != '_') continue;
+            const std::string hex = n.substr(name + 19, 8);
             if (hex.find_first_not_of("0123456789ABCDEF") != std::string::npos) continue;
-            s_disc[(uint32_t)std::stoul(hex, nullptr, 16)].push_back(DiscPiece{ f.path() });
+            std::string program = n.substr(0, name);
+            auto& at = s_disc[(uint32_t)std::stoul(hex, nullptr, 16)];
+            if (program != "disc")
+            {
+                at.push_back(DiscPiece{ f.path(), std::move(program) });
+                continue;
+            }
+            at.insert(at.begin(), DiscPiece{ f.path(), "" });
+            ahead++;
         }
-        if (!s_disc.empty()) LOG_INFO("game code: {} pieces of the disc's own code (its apploader) built ahead", s_disc.size());
+        if (ahead) LOG_INFO("game code: {} pieces of the disc's own code (its apploader) built ahead", ahead);
     }
     auto it = s_disc.find(addr);
     if (it == s_disc.end()) return nullptr;
     for (DiscPiece& d : it->second)
     {
+        if (!d.program.empty() && d.program != Program()) continue;
         if (!d.tried)
         {
             d.tried = true;
@@ -423,7 +450,8 @@ PPCFunc FindDiscPiece(uint8_t* base, uint32_t addr, uint32_t lo, uint32_t hi, Lo
         if (CodeHash(base + k.start, k.end - k.start) != k.hash) continue;
         static std::unordered_set<uint32_t> told;
         if (told.insert(addr).second)
-            LOG_INFO("game code: {:08x} runs recompiled from the build's piece of the disc's code ({})", addr,
+            LOG_INFO("game code: {:08x} runs recompiled from {} ({})", addr,
+                     d.program.empty() ? "the build's piece of the disc's code" : "an earlier session's piece",
                      d.path.filename().string());
         p = k;
         return d.fn;
@@ -437,7 +465,7 @@ PPCFunc HotCode_FindLoadedReady(uint8_t* base, uint32_t addr)
     uint32_t lo, hi;
     if (!RamOf(addr, lo, hi) || (addr & 3)) return nullptr;
     // a piece made for the code that is there now: its function's bytes still the same
-    auto& known = s_loadedAt[addr];
+    auto& known = PlaceAt(addr).pieces;
     for (const LoadedPiece& k : known)
         if (CodeHash(base + k.start, k.end - k.start) == k.hash) return k.fn;
     // one the build made from the disc (FindDiscPiece: already compiled, so also where the
@@ -456,42 +484,48 @@ PPCFunc HotCode_FindLoaded(uint8_t* base, uint32_t addr, bool wait)
     if (PPCFunc fn = HotCode_FindLoadedReady(base, addr)) return fn;
     uint32_t lo, hi;
     if (!HotCode_Available() || !RamOf(addr, lo, hi) || (addr & 3)) return nullptr;
-    auto& known = s_loadedAt[addr];
+    LoadedPlace& place = PlaceAt(addr);
+    // Looks at the piece of the last version asked for: kept if there is one, whatever lies here now;
+    // its function if that is what it was compiled from
+    const auto look = [&](bool waitFor, const uint8_t* image, uint32_t imageBase, uint32_t imageSize) -> PPCFunc {
+        const std::string module = std::format("L{:016x}", place.asked.back());
+        const uint32_t* code = nullptr;
+        PPCFunc fn = Find(addr, module, waitFor, image, imageBase, imageSize, &code);
+        {
+            std::lock_guard lk(s_lock);
+            const Entry& e = s_entries[Key(addr, module)];
+            place.pending = e.state == State::Building || (e.state == State::Built && !e.loadTried);
+        }
+        if (!fn || !code) return nullptr;
+        const LoadedPiece p{ fn, code[0], code[1], (uint64_t)code[3] << 32 | code[2] };
+        if (p.start > addr || p.end <= addr || p.end > hi || p.start < lo) return nullptr;
+        place.pieces.push_back(p);
+        return CodeHash(base + p.start, p.end - p.start) == p.hash ? fn : nullptr;
+    };
+    // A piece asked for before: its function can be the one here although the bytes further on aren't
+    // the ones it is named after (Call of Duty 2's levels load functions of a few words with data that
+    // changes right behind them: each call looked like another version, and after four the place was
+    // given up, though the first one's piece fitted all along). While it compiles, no other is asked for.
+    if (place.pending)
+        if (PPCFunc fn = look(false, nullptr, 0, 0)) return fn;
+    if (place.pending) return nullptr;
     // else the piece for this code: named by the address and a hash of the code's first bytes
     // (another version of the code there gets another piece), compiled from what is in memory
     const uint32_t head = std::min<uint32_t>(256, hi - addr);
     const uint64_t id = CodeHash(base + addr, head);
+    if (std::find(place.asked.begin(), place.asked.end(), id) != place.asked.end()) return nullptr;
     // (code rewritten again and again at one place, say a buffer the game fills with generated
     // code: after a few versions the rest stay with the interpreter rather than compiling forever)
-    static std::unordered_map<uint32_t, std::vector<uint64_t>> versions;
-    auto& v = versions[addr];
-    if (std::find(v.begin(), v.end(), id) == v.end())
+    if (place.asked.size() >= 4)
     {
-        if (v.size() >= 4)
+        if (place.asked.size() == 4)
         {
-            if (v.size() == 4)
-            {
-                v.push_back(0);   // (told once)
-                LOG_INFO("game code: the loaded code at {:08x} keeps changing: it stays interpreted from now on", addr);
-            }
-            return nullptr;
+            place.asked.push_back(0);   // (told once)
+            LOG_INFO("game code: the loaded code at {:08x} keeps changing: it stays interpreted from now on", addr);
         }
-        v.push_back(id);
-    }
-    const uint32_t from = std::max(lo, addr >= 0x8000 ? addr - 0x8000 : lo), to = std::min<uint64_t>(hi, (uint64_t)addr + 0x40000);
-    const uint32_t* code = nullptr;
-    PPCFunc fn = Find(addr, std::format("L{:016x}", id), wait, base + from, from, to - from, &code);
-    if (!fn || !code) return nullptr;
-    LoadedPiece p{ fn, code[0], code[1], (uint64_t)code[3] << 32 | code[2] };
-    if (p.start > addr || p.end <= addr || p.end > hi || p.start < lo) return nullptr;
-    if (CodeHash(base + p.start, p.end - p.start) != p.hash)   // (changed since)
-    {
-        static std::unordered_map<uint32_t, int> told;
-        if (told[addr]++ == 0)
-            LOG_INFO("game code: the loaded code at {:08x} ({:08x}-{:08x}) is no longer what its piece was compiled from", addr,
-                     p.start, p.end);
         return nullptr;
     }
-    known.push_back(p);
-    return fn;
+    place.asked.push_back(id);
+    const uint32_t from = std::max(lo, addr >= 0x8000 ? addr - 0x8000 : lo), to = std::min<uint64_t>(hi, (uint64_t)addr + 0x40000);
+    return look(wait, base + from, from, to - from);
 }

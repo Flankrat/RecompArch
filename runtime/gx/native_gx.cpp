@@ -60,15 +60,22 @@ uint32_t Code32(uint32_t a)
     return Read32(a);
 }
 
-// A guest address the native code can write: as it is when Direct; in a paging game, the
-// address its virtual one maps to, looked up as its generated code does (ppc_mmu_translate:
-// a page not in yet is a DSI its own handler fills in, as when the game's code makes the
-// access). 0 when it can't be reached (a game that doesn't page: the caller runs the game's own).
-uint32_t Ea(PPCContext& ctx, uint8_t* base, uint32_t a, bool write)
+// Places a native touches through the game's pointers, all looked up before it does anything
+// (Cpu_MmuLookup: Direct ones as they are, a paging game's virtual ones where its page table has
+// them now). When one isn't in memory (ok false) the call is the game's own function's: a page fault
+// belongs in its code, not in the middle of a native, where the pager could put out a page
+// already looked up or let another thread see the work half done.
+struct Places
 {
-    if (Direct(a)) return a;
-    return g_mmuGame ? ppc_mmu_translate(ctx, base, a, write ? 1 : 0) : 0;
-}
+    const PPCContext& ctx;
+    bool ok = true;
+    uint32_t operator()(uint32_t a, uint32_t bytes, bool write)
+    {
+        uint32_t at = 0;
+        ok = ok && Cpu_MmuLookup(ctx, a, bytes, write, at);
+        return at;
+    }
+};
 
 // CP status (0xCC000000): bit 0 over the high watermark, 1 under the low one, 2 read idle,
 // 3 command idle, 4 a breakpoint hit
@@ -125,9 +132,12 @@ static void ScanGetGPStatus(uint32_t f)
 PPC_OVERRIDE(GXGetGPStatus)
 {
     if (!s_shadow.scanned) ScanGetGPStatus(GameAddr(GA::GXGetGPStatus));
-    // (Rogue Leader passes pointers into its virtual memory: its stack. Each GXBool is looked up
-    // on its own, as the game's stb would; it called this some 65,000 times in 45 s)
-    if (!s_shadow.ok || (!g_mmuGame && (!Direct((uint32_t)ctx.r[3]) || !Direct((uint32_t)ctx.r[7]))))
+    // (Rogue Leader passes pointers into its virtual memory: its stack. It called this some
+    // 65,000 times in 45 s)
+    Places place{ ctx };
+    uint32_t out[5];
+    for (int i = 0; i < 5; i++) out[i] = place((uint32_t)ctx.r[3 + i], 1, true);
+    if (!s_shadow.ok || !place.ok)
     {
         PPC_ORIGINAL(GXGetGPStatus);
         return;
@@ -139,7 +149,7 @@ PPC_OVERRIDE(GXGetGPStatus)
     s_statusBusyAt = (st & kIdle) == kIdle ? 0 : now;
     Write32(Read32((uint32_t)ctx.r[s_shadow.dataBase] + s_shadow.dataPtr) + s_shadow.field, st);   // (__GXData->cpStatus)
     for (int i = 0; i < 5; i++)
-        Write8(Ea(ctx, base, (uint32_t)ctx.r[3 + i], true), (uint8_t)((st >> i) & 1));
+        Write8(out[i], (uint8_t)((st >> i) & 1));
 }
 
 // u16 GXReadDrawSync(void): the pixel engine's last token. Called again at once with the
@@ -600,37 +610,37 @@ void ScanGetFifoPtrs(uint32_t f)
 PPC_OVERRIDE(GXGetFifoPtrs)
 {
     if (!s_fifoPtrs.scanned) ScanGetFifoPtrs(GameAddr(GA::GXGetFifoPtrs));
-    // (Rogue Leader passes its FIFO object and the two outputs from its virtual memory: each
-    // access is looked up as the game's own code would; Ea)
-    if (!s_fifoPtrs.ok ||
-        (!g_mmuGame && (!Direct((uint32_t)ctx.r[3]) || !Direct((uint32_t)ctx.r[4]) || !Direct((uint32_t)ctx.r[5]))))
+    // (Rogue Leader passes its FIFO object and the two outputs from its virtual memory)
+    const uint32_t r13 = (uint32_t)ctx.r[13], fifo = (uint32_t)ctx.r[3];
+    // GXFifoObj: +0x08 size, +0x14 read pointer, +0x18 write pointer, +0x1C count
+    Places place{ ctx };
+    const uint32_t size = place(fifo + 0x08, 4, false), rd = place(fifo + 0x14, 4, true), wr = place(fifo + 0x18, 4, true),
+                   dist = place(fifo + 0x1C, 4, true), outRd = place((uint32_t)ctx.r[4], 4, true),
+                   outWr = place((uint32_t)ctx.r[5], 4, true);
+    if (!s_fifoPtrs.ok || !place.ok)
     {
         PPC_ORIGINAL(GXGetFifoPtrs);
         return;
     }
-    const uint32_t r13 = (uint32_t)ctx.r[13], fifo = (uint32_t)ctx.r[3];
-    const auto get = [&](uint32_t off) { return Read32(Ea(ctx, base, fifo + off, false)); };
-    const auto put = [&](uint32_t a, uint32_t v) { Write32(Ea(ctx, base, a, true), v); };
-    // GXFifoObj: +0x08 size, +0x14 read pointer, +0x18 write pointer, +0x1C count
     if (fifo == Read32(r13 + s_fifoPtrs.cpuFifo))
-        put(fifo + 0x18, (PI_Read32(0x14) & ~0x04000000u) + 0x80000000u);   // (the PI's write pointer, its wrap bit off)
+        Write32(wr, (PI_Read32(0x14) & ~0x04000000u) + 0x80000000u);   // (the PI's write pointer, its wrap bit off)
     if (fifo == Read32(r13 + s_fifoPtrs.gpFifo))
     {
         const uint64_t now = Timebase_Now();
         if (s_gpFifoBehindAt && now - s_gpFifoBehindAt < PollTicks() && GX_GpBehind()) GX_SyncGPUFor(GameWait::GfxStatus);
-        put(fifo + 0x14, (((uint32_t)CP_Read16(0x3A) << 16) | CP_Read16(0x38)) + 0x80000000u);   // (the CP's read pointer)
-        const uint32_t count = ((uint32_t)CP_Read16(0x32) << 16) | CP_Read16(0x30);              // (its read/write distance)
-        put(fifo + 0x1C, count);
+        Write32(rd, (((uint32_t)CP_Read16(0x3A) << 16) | CP_Read16(0x38)) + 0x80000000u);   // (the CP's read pointer)
+        const uint32_t count = ((uint32_t)CP_Read16(0x32) << 16) | CP_Read16(0x30);         // (its read/write distance)
+        Write32(dist, count);
         s_gpFifoBehindAt = count ? now : 0;
     }
     else
     {
-        int32_t count = (int32_t)(get(0x18) - get(0x14));
-        if (count < 0) count += (int32_t)get(0x08);
-        put(fifo + 0x1C, (uint32_t)count);
+        int32_t count = (int32_t)(Read32(wr) - Read32(rd));
+        if (count < 0) count += (int32_t)Read32(size);
+        Write32(dist, (uint32_t)count);
     }
-    put((uint32_t)ctx.r[4], get(0x14));
-    put((uint32_t)ctx.r[5], get(0x18));
+    Write32(outRd, Read32(rd));
+    Write32(outWr, Read32(wr));
 }
 
 // ---- GXEnableBreakPt(void* bp) / GXDisableBreakPt(void): the command processor's FIFO
@@ -1181,20 +1191,22 @@ PPC_OVERRIDE(GXSaveGPFifo)
 {
     if (!s_saveGp.scanned) ScanSaveGPFifo(GameAddr(GA::GXSaveGPFifo));
     const uint32_t fifo = (uint32_t)ctx.r[3];
-    if (!s_saveGp.ok || (!g_mmuGame && !Direct(fifo)))
+    // GXFifoObj: +0x00 base, +0x04 end, +0x14 read pointer, +0x18 write pointer, +0x1C count
+    Places place{ ctx };
+    const uint32_t start = place(fifo, 4, true), end = place(fifo + 0x04, 4, true), rd = place(fifo + 0x14, 4, true),
+                   wr = place(fifo + 0x18, 4, true), dist = place(fifo + 0x1C, 4, true);
+    if (!s_saveGp.ok || !place.ok)
     {
         PPC_ORIGINAL(GXSaveGPFifo);
         return;
     }
-    const auto put = [&](uint32_t off, uint32_t v) { Write32(Ea(ctx, base, fifo + off, true), v); };
-    // GXFifoObj: +0x00 base, +0x04 end, +0x14 read pointer, +0x18 write pointer, +0x1C count
-    put(0x14, (((uint32_t)CP_Read16(0x3A) << 16) | CP_Read16(0x38)) + 0x80000000u);   // (the CP's read pointer)
-    put(0x1C, ((uint32_t)CP_Read16(0x32) << 16) | CP_Read16(0x30));                   // (its read/write distance)
+    Write32(rd, (((uint32_t)CP_Read16(0x3A) << 16) | CP_Read16(0x38)) + 0x80000000u);   // (the CP's read pointer)
+    Write32(dist, ((uint32_t)CP_Read16(0x32) << 16) | CP_Read16(0x30));                 // (its read/write distance)
     if (Read8((uint32_t)ctx.r[13] + s_saveGp.linked))
     {
-        put(0x00, PI_Read32(0x0C) + 0x80000000u);
-        put(0x04, PI_Read32(0x10) + 0x80000000u);
-        put(0x18, (PI_Read32(0x14) & ~0x04000000u) + 0x80000000u);   // (the PI's write pointer, its wrap bit off)
+        Write32(start, PI_Read32(0x0C) + 0x80000000u);
+        Write32(end, PI_Read32(0x10) + 0x80000000u);
+        Write32(wr, (PI_Read32(0x14) & ~0x04000000u) + 0x80000000u);   // (the PI's write pointer, its wrap bit off)
     }
 }
 
@@ -1258,7 +1270,15 @@ PPC_OVERRIDE(__GXSaveCPUFifoAux)
 {
     if (!s_saveCpu.scanned) ScanSaveCPUFifo(GameAddr(GA::__GXSaveCPUFifoAux));
     const uint32_t fifo = (uint32_t)ctx.r[3];
-    if (!s_saveCpu.ok || (!g_mmuGame && !Direct(fifo)))
+    // GXFifoObj: +0x00 base, +0x04 end, +0x08 size, +0x14 read pointer, +0x18 write pointer, +0x1C count
+    uint32_t start = 0, end = 0, size = 0, rd = 0, wr = 0, dist = 0;
+    const auto lookUp = [&] {
+        Places place{ ctx };
+        start = place(fifo, 4, true), end = place(fifo + 0x04, 4, true), size = place(fifo + 0x08, 4, false);
+        rd = place(fifo + 0x14, 4, true), wr = place(fifo + 0x18, 4, true), dist = place(fifo + 0x1C, 4, true);
+        return place.ok;
+    };
+    if (!s_saveCpu.ok || !lookUp())
     {
         PPC_ORIGINAL(__GXSaveCPUFifoAux);
         return;
@@ -1269,22 +1289,28 @@ PPC_OVERRIDE(__GXSaveCPUFifoAux)
         ctx.lr = 0;
         ppc_call_indirect(ctx, base, s_saveCpu.flush);
         ctx.lr = lr;
+        // (the flush is game code: a page fault in it can have put the object's page out. The game's
+        // own function then does all of it; a second GXFlush only pads the pipe with 32 zero bytes)
+        if (!Direct(fifo) && !lookUp())
+        {
+            ctx.r[3] = fifo;
+            PPC_ORIGINAL(__GXSaveCPUFifoAux);
+            return;
+        }
     }
-    const auto at = [&](uint32_t off) { return Ea(ctx, base, fifo + off, true); };
-    // GXFifoObj: +0x00 base, +0x04 end, +0x08 size, +0x14 read pointer, +0x18 write pointer, +0x1C count
-    Write32(at(0x00), PI_Read32(0x0C) + 0x80000000u);
-    Write32(at(0x04), PI_Read32(0x10) + 0x80000000u);
-    Write32(at(0x18), (PI_Read32(0x14) & ~0x04000000u) + 0x80000000u);   // (the PI's write pointer, its wrap bit off)
+    Write32(start, PI_Read32(0x0C) + 0x80000000u);
+    Write32(end, PI_Read32(0x10) + 0x80000000u);
+    Write32(wr, (PI_Read32(0x14) & ~0x04000000u) + 0x80000000u);   // (the PI's write pointer, its wrap bit off)
     if (Read8((uint32_t)ctx.r[13] + s_saveCpu.linked))
     {
-        Write32(at(0x14), (((uint32_t)CP_Read16(0x3A) << 16) | CP_Read16(0x38)) + 0x80000000u);   // (the CP's read pointer)
-        Write32(at(0x1C), ((uint32_t)CP_Read16(0x32) << 16) | CP_Read16(0x30));                    // (its read/write distance)
+        Write32(rd, (((uint32_t)CP_Read16(0x3A) << 16) | CP_Read16(0x38)) + 0x80000000u);   // (the CP's read pointer)
+        Write32(dist, ((uint32_t)CP_Read16(0x32) << 16) | CP_Read16(0x30));                 // (its read/write distance)
     }
     else
     {
-        int32_t count = (int32_t)(Read32(at(0x18)) - Read32(at(0x14)));
-        if (count < 0) count += (int32_t)Read32(at(0x08));
-        Write32(at(0x1C), (uint32_t)count);
+        int32_t count = (int32_t)(Read32(wr) - Read32(rd));
+        if (count < 0) count += (int32_t)Read32(size);
+        Write32(dist, (uint32_t)count);
     }
 }
 
@@ -1847,36 +1873,36 @@ PPC_OVERRIDE(GXPokeZ)
     ctx.r[3] = ea;
 }
 
-// The peeks store the value through the pointer in r5: reached as the game's stw would (a
-// paging game's virtual pointer looked up; one a game that doesn't page can't reach directly
-// runs the game's own code)
+// The peeks store the value through the pointer in r5 (a paging game's virtual one looked up; one
+// that can't be reached now runs the game's own code)
 PPC_OVERRIDE(GXPeekARGB)
 {
-    const uint32_t out = (uint32_t)ctx.r[5];
-    if (!EfbFnReady(s_peekArgb, GameAddr(GA::GXPeekARGB), kPeekARGB, "GXPeekARGB") ||
-        (!g_mmuGame && !Direct(out)))
+    Places place{ ctx };
+    const uint32_t out = place((uint32_t)ctx.r[5], 4, true);
+    if (!EfbFnReady(s_peekArgb, GameAddr(GA::GXPeekARGB), kPeekARGB, "GXPeekARGB") || !place.ok)
     {
         PPC_ORIGINAL(GXPeekARGB);
         return;
     }
     const uint32_t ea = EfbXY((uint32_t)ctx.r[3], (uint32_t)ctx.r[4]) & ~0x00C00000u;
     const uint32_t v = EfbLoad(base, ea);
-    Write32(Ea(ctx, base, out, true), v);
+    Write32(out, v);
     ctx.r[0] = v;   // (lwz r0,0(r3): the code leaves the value in r0, the address in r3)
     ctx.r[3] = ea;
 }
 
 PPC_OVERRIDE(GXPeekZ)
 {
-    const uint32_t out = (uint32_t)ctx.r[5];
-    if (!EfbFnReady(s_peekZ, GameAddr(GA::GXPeekZ), kPeekZ, "GXPeekZ") || (!g_mmuGame && !Direct(out)))
+    Places place{ ctx };
+    const uint32_t out = place((uint32_t)ctx.r[5], 4, true);
+    if (!EfbFnReady(s_peekZ, GameAddr(GA::GXPeekZ), kPeekZ, "GXPeekZ") || !place.ok)
     {
         PPC_ORIGINAL(GXPeekZ);
         return;
     }
     const uint32_t ea = (EfbXY((uint32_t)ctx.r[3], (uint32_t)ctx.r[4]) & ~0x00C00000u) | 0x00400000u;
     const uint32_t v = EfbLoad(base, ea);
-    Write32(Ea(ctx, base, out, true), v);
+    Write32(out, v);
     ctx.r[0] = v;
     ctx.r[3] = ea;
 }
@@ -1914,6 +1940,7 @@ struct
     // GXSetCPUFifo (27, 29), its report printf (60...), the gather pipe sync (96), the timer's
     // start, step and end (98, 101, 128)
     uint32_t saveCpu = 0, otherFifo = 0, setCpu = 0, report = 0, pipeSync = 0, timerStart = 0, timerStep = 0, timerEnd = 0;
+    bool saidOk = false, saidNo = false;   // (which way a call went, logged: XdFifoDirect)
 } s_xdFifo;
 
 void ScanXdFifoCheck(uint32_t f)
@@ -1959,27 +1986,49 @@ uint32_t CallXd(PPCContext& ctx, uint8_t* base, uint32_t fn, uint32_t sp, uint32
     ctx.r[1] = r1;
     return (uint32_t)ctx.r[3];
 }
+
+// Pokemon XD pages memory (Dolphin's MMU setting), so the functions called here can page fault and
+// its pager can move pages while the native is under way, with no way back to the game's code by then.
+// Everything the native touches itself has to be reached without the page table, as in EndDlDirect:
+// its two small-data words, the record (to +0xBA) and the stack frame. True: natively; obj the
+// record, 0 when there is nothing to do.
+bool XdFifoDirect(const PPCContext& ctx, uint32_t& obj)
+{
+    const uint32_t r13 = (uint32_t)ctx.r[13], sp = (uint32_t)ctx.r[1] - 48;
+    bool ok = DirectRange(r13 + s_xdFifo.off, 4) && DirectRange(r13 + s_xdFifo.record, 4) && DirectRange(sp, 48);
+    uint32_t record = 0;
+    obj = 0;
+    if (ok)
+    {
+        // (cmpwi r0,1: the flag; cmplwi r31,0: the record)
+        if (Read32(r13 + s_xdFifo.off) == 1) return true;
+        record = Read32(r13 + s_xdFifo.record);
+        if (!record) return true;
+        ok = DirectRange(record, 0xBC);
+        if (ok) obj = record;
+    }
+    bool& said = ok ? s_xdFifo.saidOk : s_xdFifo.saidNo;
+    if (!said)
+    {
+        said = true;
+        LOG_INFO("native GX: Pokemon XD's FIFO wrap check {} (stack {:08x}, record {:08x})",
+                 ok ? "runs natively" : "is the game's own this time: an address it touches is translated", sp, record);
+    }
+    return ok;
+}
 } // namespace
 
 // void XDFifoWrapCheck(void)
 PPC_OVERRIDE(XDFifoWrapCheck)
 {
     if (!s_xdFifo.scanned) ScanXdFifoCheck(GameAddr(GA::XDFifoWrapCheck));
-    const uint32_t r13 = (uint32_t)ctx.r[13];
-    if (!s_xdFifo.ok || g_mmuGame)
+    uint32_t obj = 0;
+    if (!s_xdFifo.ok || !XdFifoDirect(ctx, obj))   // (before anything is done)
     {
         PPC_ORIGINAL(XDFifoWrapCheck);
         return;
     }
-    // (cmpwi r0,1: the flag; cmplwi r31,0: the record)
-    if (Read32(r13 + s_xdFifo.off) == 1) return;
-    const uint32_t obj = Read32(r13 + s_xdFifo.record);
     if (!obj) return;
-    if (!Direct(obj))   // (a record outside the BAT areas: the game's own code, before anything is done)
-    {
-        PPC_ORIGINAL(XDFifoWrapCheck);
-        return;
-    }
     const uint32_t fifo = obj + 8;
     // its stack frame (stwu r1,-48(r1): the back chain), for the timer it keeps at sp+12
     const uint32_t sp = (uint32_t)ctx.r[1] - 48;
