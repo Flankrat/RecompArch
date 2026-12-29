@@ -2276,6 +2276,25 @@ if(WIN32 OR LINUX)
                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 endif()
 
+# recomparch_mmu_test: the disc and graphics natives (runtime/hw/native_dvd.cpp, runtime/gx/native_gx.cpp,
+# #included whole) in a made-up game that pages its memory: never a page fault inside a native
+# (tools/mmu_test, with address names of its own ahead of the build's)
+if(WIN32 OR LINUX)
+    add_executable(recomparch_mmu_test tools/mmu_test/main.cpp tools/mmu_test/gx.cpp runtime/cpu/code_shape.cpp)
+    target_include_directories(recomparch_mmu_test BEFORE PRIVATE tools/mmu_test)
+    target_include_directories(recomparch_mmu_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_mmu_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_mmu_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(recomparch_mmu_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(recomparch_mmu_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_mmu_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                  RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                  RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+endif()
+
 # recomparch_irq_time_test: when interrupts are taken inside a handler that switches them on
 # (runtime/kernel/threads.cpp ppc_check_irq, #included whole), with a clock of its own (tools/irq_time_test)
 if(WIN32 OR LINUX)
@@ -2290,6 +2309,24 @@ if(WIN32 OR LINUX)
         target_link_options(recomparch_irq_time_test PRIVATE -static-libstdc++ -static-libgcc)
     endif()
     set_target_properties(recomparch_irq_time_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                  RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                  RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+endif()
+
+# recomparch_hot_code_test: pieces for code a game loads its own way (runtime/cpu/hot_code.cpp,
+# #included whole), with a stand-in for the compiler (tools/hot_code_test)
+if(WIN32 OR LINUX)
+    add_executable(recomparch_hot_code_test tools/hot_code_test/main.cpp)
+    target_include_directories(recomparch_hot_code_test BEFORE PRIVATE tools/hot_code_test)
+    target_include_directories(recomparch_hot_code_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_hot_code_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_hot_code_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(recomparch_hot_code_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(recomparch_hot_code_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_hot_code_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 endif()

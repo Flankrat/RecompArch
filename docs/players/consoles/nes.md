@@ -32,6 +32,8 @@ into `save_backups` in the game's folder and keeps the newest five.
   **NES only**.
 * NES cartridges had many different boards inside. RecompArch knows the common ones and a good number of
   rare ones. A game on another board installs, but says so when you press **Play** and doesn't start.
+* European games run at the European console's speed. Older `.nes` files don't say where a game comes from;
+  RecompArch then looks it up in a built-in list. If one runs too fast all the same, it isn't in that list.
 * **Show the picture's edges** shows the first and last lines, which televisions hid.
   Many games leave flicker there, so it is off.
 * Famicom Disk System games, light gun games and arcade (VS. System) versions don't work yet.
