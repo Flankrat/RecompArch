@@ -147,6 +147,7 @@ void HubGone_FinishSaves()
     // (two threads may be here at once. What they share is under s_lock)
     static bool s_closed = false;
     static Clock::time_point s_closeFrom{}, s_openFrom{};
+    static std::chrono::seconds s_patience{ 3 };
     for (;; std::this_thread::sleep_for(milliseconds(5)))
     {
         std::lock_guard g(s_lock);
@@ -156,12 +157,13 @@ void HubGone_FinishSaves()
         s_closed = true;
         for (SaveGate* gate : s_gates) s_closed = SaveGate_Close(*gate, gate == &g_saveGate && t_saveDepth) && s_closed;
         if (s_closed) return;
-        // A save that takes this long may be waiting for a thread that is held up at the gate: that one gets a moment to go on
-        if (s_openFrom == Clock::time_point{}) s_openFrom = now + std::chrono::seconds(3);
+        // A save that takes this long may be waiting for a thread that is held up at the gate: that one gets a moment to go on.
+        // (each time after twice as long: else saves that are slower than this could let each other in for ever)
+        if (s_openFrom == Clock::time_point{}) s_openFrom = now + s_patience;
         if (now < s_openFrom) continue;
         for (SaveGate* gate : s_gates) SaveGate_Open(*gate);
         s_closeFrom = now + milliseconds(100);
-        s_openFrom = s_closeFrom + std::chrono::seconds(3);
+        s_openFrom = s_closeFrom + (s_patience *= 2);
     }
 }
 

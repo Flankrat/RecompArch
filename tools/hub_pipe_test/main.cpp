@@ -17,6 +17,7 @@
 #include "../test_harness/test_harness.h"
 #undef Log_Write
 #include "../test_harness/second_self.h"
+#include "../test_harness/end_asked.h"
 
 #include <atomic>
 #include <chrono>
@@ -246,6 +247,16 @@ int main(int argc, char** argv)
     }
     const fs::path root = FreshTestRoot("hub_pipe_test");
     std::string error;
+
+    std::printf("the program is asked to end in the middle of a save: its next steps aren't held up\n");
+    {
+        const SaveWriting save;
+        EndAsked end;
+        { const SaveWriting step; }
+        { const SaveWriting step; }
+        CHECK(!end.HeldUp());
+    }
+    CHECK(g_saveGate == 0);
 
     std::printf("the hub crashes: the game saves and ends\n");
     {

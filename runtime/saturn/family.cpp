@@ -386,6 +386,7 @@ void TellBroken(RaGame* g, std::chrono::seconds after)
 // file from before gets another name first: the game may have formatted the memory, and then nothing in it is the player's.
 void WriteMemories(RaGame* g)
 {
+    const SaveWriting writing;   // (the console's memory and the cartridge's)
     for (const saturn::SaveKind kind : { saturn::SaveKind::Internal, saturn::SaveKind::Cartridge })
     {
         SaveFile& f = g->files[int(kind)];
@@ -421,6 +422,7 @@ void Settle(RaGame* g, bool run_on, bool reset)
     const SaveWatch::End end = g->watch.Rest(saturn::SaveMark, Memories, [] { saturn::Frame f; saturn::RunFrame(f); }, run_on ? g->patience.Left() : 0);
     if (end == SaveWatch::End::Unfinished)
         Say(g, RA_LOG_WARN, "the game was still changing its saves after two seconds: the last whole ones stay");
+    const SaveWriting writing;   // (what is kept beside the backups, and the memories)
     for (const saturn::SaveKind kind : { saturn::SaveKind::Internal, saturn::SaveKind::Cartridge })
     {
         if (end != SaveWatch::End::Unfinished) continue;

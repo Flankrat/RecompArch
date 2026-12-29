@@ -149,6 +149,7 @@ using Bytes = std::vector<uint8_t>;
 // what(file, its memory, its mark that something was written, its last whole contents) for the memory units and the settings
 template <class What> void EachSave(RaGame* g, What what)
 {
+    const SaveWriting writing;                      // (all of them, not only each: platform/save_gate.h)
     DcMachine& m = *g->machine;
     for (int i = 0; i < 4; i++) what(*g->unit[i], m.vmu[i].data, m.vmu[i].changed, &m.vmu[i].pass);
     what(*g->settings, m.flash, g->settings_changed, static_cast<Bytes*>(nullptr));

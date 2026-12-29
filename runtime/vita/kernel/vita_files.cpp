@@ -592,6 +592,7 @@ bool VitaKernel::System::Saving() const
 void VitaKernel::System::KeepFiles(uint64_t clock)
 {
     constexpr uint64_t kSecond = 1000000ull * kCyclesPerUs;
+    const SaveWriting writing;          // (all that is due now, not only each file: platform/save_gate.h)
     for (size_t i = 0; i < unfinished.size(); i++)
     {
         const std::shared_ptr<Unfinished> way = unfinished[i];

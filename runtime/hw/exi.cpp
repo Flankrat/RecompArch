@@ -789,6 +789,7 @@ void OpenCardsNow()
     }
     if (cardA || cardB)
         Sched_AddPollHook([] {
+            const SaveWriting writing;   // (both cards: platform/save_gate.h)
             s_cardA.FlushSoon();
             s_cardB.FlushSoon();
         });

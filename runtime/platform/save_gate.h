@@ -4,7 +4,8 @@
 // who are writing are through, and from then on no save begins. Only this header, no .cpp file.
 //
 //   { SaveWriting writing; ... }     around everything that belongs to one save. One inside another is fine: the inner one never
-//                                    waits, so a save of several steps isn't held up between them
+//                                    waits, so a save of several steps isn't held up between them. Two one after the other are
+//                                    two saves, and the program may end between them: what belongs together needs one around it
 //   SaveGate_Close(gate)             who isn't saving yet stands still from now on. True: nobody writes (any more)
 //   SaveGate_Open(gate)              lets them go on
 //
