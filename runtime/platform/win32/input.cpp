@@ -257,6 +257,7 @@ void SdlScan()
             continue;
         }
         s_sdlWaiting.erase(s_sdlWaiting.begin() + (std::ptrdiff_t)k);
+        k = 0;   // (and those that waited for it)
         s_sdlSlot[i] = pad;
         s_sdlId[i] = id;
         SDL_SetGamepadPlayerIndex(pad, i);   // (lights the matching player LED, where the pad has them)

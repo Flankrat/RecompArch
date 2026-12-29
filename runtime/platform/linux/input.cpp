@@ -59,6 +59,7 @@ void GiveSlots()
             continue;
         }
         s_waiting.erase(s_waiting.begin() + (std::ptrdiff_t)k);
+        k = 0;   // (and those that waited for it)
         s_openControllers[i] = pad;
         s_ids[i] = which;
         const char* name = SDL_GetGamepadName(pad);
