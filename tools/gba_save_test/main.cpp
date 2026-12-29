@@ -120,6 +120,7 @@ static void Alone(const fs::path& dir)
         Check(!vf->sync(vf, m, 0x8000) && Beside(p) == 1 && told == "-+-", "blocked again");
         m[9] = want[9];
         Check(vf->sync(vf, m, 0x8000) && File(p) == want && !Beside(p) && told == "-+-+", "taken back: nothing waits beside the save");
+        Check(vf->sync(vf, m, 0x8000) && vf->sync(vf, m, 0x8000) && told == "-+-+", "taken back: said once");
         Blocked(false);
         // blocked until the game ends: it is the save at the next start, also when it is still blocked then
         const Bytes old = want;
@@ -127,7 +128,7 @@ static void Alone(const fs::path& dir)
         want[9] = 6;
         Blocked(true);
         vf->close(vf);
-        Check(File(p) == old && Beside(p) == 1, "blocked to the end");
+        Check(File(p) == old && Beside(p) == 1 && told == "-+-+-", "blocked to the end, and said again");
         std::vector<SaveFileFound> found;
         const auto finds = [&](const SaveFileFound& s) { found.push_back(s); };
         vf = GbaSave_Open(p, {}, finds);

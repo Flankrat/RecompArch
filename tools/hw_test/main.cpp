@@ -102,6 +102,7 @@ void IPC_ClearX1();
 // ---- a made-up timebase and scheduler: events run in time order as the test moves time on
 static uint64_t s_now = 1'000'000;
 uint64_t Timebase_Now() { return s_now; }
+static std::atomic<bool> s_clockStands{ false };   // (the PC's clock was set back)
 static std::atomic<uint32_t> s_speed{ 100 };   // the player's Game speed in percent
 uint32_t Timebase_Speed() { return s_speed; }
 void Timebase_SetSpeed(uint32_t percent) { s_speed = percent; }
@@ -1240,7 +1241,7 @@ static bool StopWhileGameRuns(uint32_t limitMs, const std::function<void(int)>& 
             if (!Pause_Holds())
             {
                 if (work) work(i);
-                s_now += TB_FREQ / 1000 * s_speed / 100;
+                if (!s_clockStands) s_now += TB_FREQ / 1000 * s_speed / 100;
                 s_pollHook();
                 if (look) look(i);
                 i++;
@@ -1371,6 +1372,29 @@ static void TestCardStop()
         if (whole < 0 && OnDisk() == "ee") whole = i;
     }));
     CHECK(whole >= 0 && whole < 1000);
+
+    // the clock stands still for good (the PC's was set back): a whole save is written all the same, after half a real second without a
+    // write, and half a one isn't
+    s_clockStands = true;
+    write(TestCard('s'), 0, kEnd);
+    CHECK(StopWhileGameRuns(kLong));
+    CHECK(OnDisk() == "ss");
+    write(TestCard('t'), 0, kFirst);
+    CHECK(!StopWhileGameRuns(1500, [&](int) { CardPage(kTables, TestCard('t').data() + kTables); }));
+    CHECK(OnDisk() == "ss");
+    s_clockStands = false;
+    write(TestCard('e'), 0, kEnd);
+    CHECK(StopWhileGameRuns(kLong));
+    // a clock that is far back: the half second begins anew, nothing half is written and nothing is held
+    s_now += 3601ull * TB_FREQ;
+    write(TestCard('t'), 0, kFirst);
+    s_now -= 3600ull * TB_FREQ;
+    s_pollHook();
+    CHECK(OnDisk() == "ee");
+    write(TestCard('t'), kFirst, kEnd);
+    s_now -= TB_FREQ;
+    CHECK(StopWhileGameRuns(kLong));
+    CHECK(OnDisk() == "tt");
 
     // a slowed-down game: the half second is the console's, so it would take 2 and 5 real ones
     g_pauseLifted = false;
