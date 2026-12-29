@@ -978,7 +978,9 @@ Windows (`cmake --preset linux-clang -DRECOMP_BUILD_CORES=ON`, after `cores/xbox
   priority that is ready, as on the console's one CPU. On Windows the system's thread priorities
   do this (patch 0011); a Linux program has none. A running thread notices a more important one at
   its next kernel call or loop (`generate.py` passes `--back-edge-yield` on Linux).
-  `recomparch_xbox_order_check` holds this against a busy PC.
+  `recomparch_xbox_order_check` holds this against a busy PC. A thread that signals decides at once
+  whose the signal is, however late the PC wakes that one (the toolkit's `win32_compat.c`,
+  "Waiting"); `recomparch_xbox_wait_check` compares those waits with a second account of the rules.
 - **Trapped hardware registers** (sound, USB) arrive as SIGSEGV; `boot.c` hands them to the
   emulated chip and passes every other fault on to RecompArch's crash handler.
 - **Pause** gives the processor to none of the game's threads and stops the emulated devices

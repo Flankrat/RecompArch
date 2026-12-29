@@ -21,8 +21,8 @@
 #include "kernel/kernel.h"
 #include "kernel/xbox_memory_layout.h"
 #include "platform/host_time.h"
+#include "kernel/guest_sched.h"
 
-void xbox_SchedTakenBack(long *all, long *only_slow);   /* patch 0042, src/kernel/guest_sched.h */
 
 #ifndef _WIN32
 DWORD XInputGetState(DWORD i, XINPUT_STATE *s) { (void)i; (void)s; return ERROR_DEVICE_NOT_CONNECTED; }
@@ -115,6 +115,23 @@ static void finish(HANDLE *th, int n)
         }
         CloseHandle(th[i]);
     }
+}
+
+/* A thread that has ended for the title, but not yet for the host. Whoever waits for its end is marked ready when the
+ * title's part is over, and doesn't come: the one mark that can be wrong on every system */
+static volatile int s_ender_parted, s_ender_go;
+static DWORD ends_now(void) { return 0; }
+static DWORD WINAPI ends_late(LPVOID p)
+{
+    guest_main(p);
+    s_ender_parted = 1;
+    while (!s_ender_go) Sleep(1);
+    return 0;
+}
+static HANDLE ender(LONG priority)
+{
+    s_ender_parted = s_ender_go = 0;
+    return guest_from(ends_late, ends_now, priority);
 }
 
 /* A guest thread's sleep of a millisecond, as KeDelayExecutionThread */
@@ -210,7 +227,7 @@ static DWORD low(void)
 #ifndef _WIN32
 /* ---- a woken thread that the PC gives no time, made here: a signal handler holds it for 400 ms, longer
  * than the 100 ms after which the runtime doubts that it was woken. Its event is still set, so it must
- * keep the CPU all the same; but when another thread has taken the event, its waker must get it back. */
+ * keep the CPU all the same. */
 #define HOLD_MS 400
 static pthread_t s_held_thread;
 static volatile sig_atomic_t s_held, s_holds;
@@ -259,49 +276,6 @@ static DWORD wakes_a_slow_one(void)
     return 0;
 }
 
-static volatile LONG s_taken;
-static DWORD WINAPI takes_it(LPVOID unused)
-{
-    (void)unused;
-    s_taken = 1;
-    if (WaitForSingleObject(s_slow_event, INFINITE) == WAIT_OBJECT_0) s_taken = 2;
-    return 0;
-}
-
-static volatile int s_wrong_seen, s_stuck, s_next_late;
-static DWORD wakes_nobody(void)
-{
-    int i;
-    for (i = 0; i < 50 && !s_wrong_seen; i++) {
-        HANDLE th;
-        uint64_t since;
-        const int was = s_slow_answer;
-        s_taken = 0;
-        th = CreateThread(NULL, 0, takes_it, NULL, 0, NULL);
-        while (!s_taken) spin_us(50);
-        spin_us(20000);                 /* (it waits by now, or it takes the event a little later) */
-        HOLD(spin_us(50));
-        s_slow_asked = 1000 + i;
-        since = xbox_HostNowNs();
-        CALL(225, xbox_NtSetEvent(s_slow_event, NULL));
-        if (xbox_HostNowNs() - since >= 9000000000ull) s_stuck++;
-        if (s_taken == 2 && s_slow_answer == was) s_wrong_seen = 1;     /* it was the other thread's */
-        if (s_taken != 2) CALL(225, xbox_NtSetEvent(s_slow_event, NULL));
-        while (s_taken != 2) doze();
-        CloseHandle(th);
-        while (s_held) doze();
-        if (s_wrong_seen) {             /* the thread waits as before: its next wake counts at once again */
-            s_slow_asked = 1500;
-            since = xbox_HostNowNs();
-            CALL(225, xbox_NtSetEvent(s_slow_event, NULL));
-            if (s_slow_answer != 1500 && xbox_HostNowNs() - since < NO_TIME_NS) s_next_late = 1;
-            while (s_slow_answer != 1500) doze();
-        }
-        doze();
-    }
-    return 0;
-}
-
 /* Holds the higher thread when it certainly waits: a lower one only runs then */
 static volatile int s_hold_it, s_held_waiting, s_hold_end;
 static DWORD holds_it(void)
@@ -320,16 +294,15 @@ static DWORD holds_it(void)
 
 #ifdef ORDER_HOLDS_HOST_CALLS
 /* ---- the host's own calls, with a thread held right after them (the linker sends the runtime's here) */
-static HANDLE s_hold_set, s_hold_wait;  /* for this event only */
-static HANDLE s_steal;                  /* what is signalled here is taken at once, as by another host thread */
+static HANDLE s_hold_set;               /* for this event only */
+static volatile DWORD s_hold_after, s_hold_before;  /* and for this thread's waits */
 static volatile int s_answers;
 BOOL __real_SetEvent(HANDLE h);
-DWORD __real_WaitForSingleObjectEx(HANDLE h, DWORD ms, BOOL alertable);
+DWORD __real_Win32CompatWaitEnd(Win32CompatWait *w);
 BOOL __wrap_SetEvent(HANDLE h)
 {
     const int was = s_answers;
     const BOOL ok = __real_SetEvent(h);
-    if (h && h == s_steal) __real_WaitForSingleObjectEx(h, 0, FALSE);
     if (h && h == s_hold_set) {         /* a waker stands still between the signal and all that follows */
         int i;
         for (i = 0; i < 20 && s_answers == was; i++) usleep(10000);
@@ -337,24 +310,35 @@ BOOL __wrap_SetEvent(HANDLE h)
     }
     return ok;
 }
-DWORD __wrap_WaitForSingleObjectEx(HANDLE h, DWORD ms, BOOL alertable)
+/* The second half of a wait: the thread has given the CPU up, but doesn't sleep yet */
+DWORD __wrap_Win32CompatWaitEnd(Win32CompatWait *w)
 {
-    const DWORD r = __real_WaitForSingleObjectEx(h, ms, alertable);
-    if (h && h == s_hold_wait && ms && r == WAIT_OBJECT_0) usleep(40000);   /* a woken thread has its event, no more */
+    DWORD r;
+    const DWORD me = GetCurrentThreadId();
+    if (me == s_hold_before) usleep(3000);
+    r = __real_Win32CompatWaitEnd(w);
+    if (me == s_hold_after && r == WAIT_OBJECT_0) usleep(40000);    /* a woken thread knows that it is, no more */
     return r;
 }
 
 /* The waker is held between signal and mark: long enough for the woken thread to answer and to wait again. A mark
  * that comes then would be for a wait nobody has ended, and cost the CPU 100 ms each time */
 static HANDLE s_step_event;
+static HANDLE volatile s_step_ender;    /* waited for beside the event when there is one */
+static DWORD s_step_tid;
 static long s_step_marks;               /* the CPU taken back in the rounds with the waker held */
 static volatile int s_step_here, s_step_dozes, s_step_end, s_step_late, s_step_measured, s_step_stolen, s_step_after_late, s_step_frames;
 #define STEP_ROUNDS 10
 static DWORD step_high(void)
 {
+    s_step_tid = GetCurrentThreadId();
     s_step_here = 1;
     for (;;) {
-        CALL(233, xbox_NtWaitForSingleObject(s_step_event, FALSE, NULL));
+        HANDLE both[2];
+        both[0] = s_step_event;
+        both[1] = s_step_ender;
+        if (both[1]) CALL(235, xbox_NtWaitForMultipleObjectsEx(2, both, 1, FALSE, NULL));
+        else CALL(233, xbox_NtWaitForSingleObject(s_step_event, FALSE, NULL));
         if (s_step_end) return 0;
         s_answers++;
         if (s_step_dozes) doze();       /* (it gets the CPU while awake too: that counts for nothing later) */
@@ -378,11 +362,11 @@ static int step_held(void)
     const int was = s_answers;
     uint64_t since;
     int late;
-    s_hold_wait = s_step_event;
+    s_hold_after = s_step_tid;
     since = xbox_HostNowNs();
     CALL(225, xbox_NtSetEvent(s_step_event, NULL));
     late = xbox_HostNowNs() - since >= NO_TIME_NS ? -1 : s_answers == was;
-    s_hold_wait = NULL;
+    s_hold_after = 0;
     while (s_answers == was) doze();
     return late;
 }
@@ -410,20 +394,26 @@ static DWORD step_low(void)
         late = step_held();
         if (late >= 0) { s_step_measured++; s_step_late += late; }
     }
-    /* The CPU is taken back after a wrong mark (somebody else had the event). The next wake has its 100 ms again */
+    /* The CPU is taken back after a wrong mark (the thread it also waits for has ended for the title only). The next
+     * wake has its 100 ms again */
+    s_step_dozes = 0;
     for (i = 0; i < 30 && s_step_stolen < 3 && !s_step_after_late; i++) {
-        const int was = s_answers;
-        uint64_t since;
-        int late;
-        doze();
-        usleep(120000);                     /* (it waits again) */
-        s_steal = s_step_event;
-        since = xbox_HostNowNs();
+        const HANDLE e = ender(-1);
+        int late, k, was = s_answers;
+        long all;
+        s_step_ender = e;
         CALL(225, xbox_NtSetEvent(s_step_event, NULL));
-        s_steal = NULL;
-        if (s_answers != was || xbox_HostNowNs() - since < NO_TIME_NS) continue;    /* (no wrong mark: it was faster) */
+        while (s_answers == was) doze();
+        doze();                             /* (it waits for both) */
+        xbox_SchedTakenBack(&before, &slow);
+        CALL(224, xbox_NtResumeThread(e, NULL));
+        for (k = 0, all = before; k < 10000 && all == before; k++) { doze(); xbox_SchedTakenBack(&all, &slow); }
+        s_step_ender = NULL;
         late = step_held();
-        if (late >= 0) { s_step_stolen++; s_step_after_late += late; }
+        if (all != before && late >= 0) { s_step_stolen++; s_step_after_late += late; }
+        s_ender_go = 1;
+        WaitForSingleObject(e, INFINITE);
+        CloseHandle(e);
     }
     return 0;
 }
@@ -441,9 +431,9 @@ static DWORD starts_one(void)
 }
 #endif
 
-/* ---- a thread marked ready for an event that is gone again (another thread had it), while a higher one takes a
- * turn every few ms: the lowest one must still get to work. (Windows hands the event to the one that waits.) */
-static HANDLE s_brief;
+/* ---- a thread marked ready that doesn't come (it waits for the end of one that has ended for the title, and not yet for
+ * the host), while a higher one takes a turn every few ms: the lowest one must still get to work. */
+static HANDLE s_brief, s_brief_ender;
 static volatile int s_brief_here, s_brief_set, s_brief_end;
 static volatile long long s_work, s_work_then;
 static DWORD frame(void)
@@ -453,16 +443,7 @@ static DWORD frame(void)
     while (!s_brief_end) {
         CALL(99, xbox_KeDelayExecutionThread(0, FALSE, &t));
         if (!s_brief_set && s_brief_here && s_work > s_work_then) {     /* (the lowest ran: the other one waits) */
-#ifndef _WIN32
-            HOLD(spin_us(50));          /* so that it certainly doesn't see the event */
-#endif
-#ifdef ORDER_HOLDS_HOST_CALLS
-            s_steal = s_brief;
-#endif
-            CALL(225, xbox_NtSetEvent(s_brief, NULL));
-#ifdef ORDER_HOLDS_HOST_CALLS
-            s_steal = NULL;
-#endif
+            CALL(224, xbox_NtResumeThread(s_brief_ender, NULL));
             s_brief_set = 1;
         }
     }
@@ -471,12 +452,12 @@ static DWORD frame(void)
 }
 static DWORD waits_for_it(void)
 {
-#ifndef _WIN32
-    s_held_thread = pthread_self();
-#endif
+    HANDLE both[2];
+    both[0] = s_brief;
+    both[1] = s_brief_ender;
     s_work_then = s_work;
     s_brief_here = 1;
-    while (!s_brief_end) CALL(233, xbox_NtWaitForSingleObject(s_brief, FALSE, NULL));
+    CALL(235, xbox_NtWaitForMultipleObjectsEx(2, both, 1, FALSE, NULL));
     return 0;
 }
 static DWORD works(void)
@@ -522,6 +503,230 @@ static DWORD flashes(void)
     CALL(225, xbox_NtSetEvent(s_flash, NULL));
     return 0;
 }
+
+#ifndef _WIN32
+/* ---- the same without a moment between: a higher thread waits, and the lower one, which gets the CPU by that, signals
+ * for an instant only (NtPulseEvent is one kernel call) or takes back at once what it gave. On the console the wait is
+ * complete before the lower thread runs. Every kind of object, each way to wait for it. (Not on Windows: there the
+ * host's wait can't begin before the CPU is given up, and the title's threads don't run this way.) */
+enum { A_PULSE, A_PULSE_AUTO, A_SET_CLEAR, A_SET_TAKE, A_SEMAPHORE, A_MUTANT, A_KINDS };
+enum { BY_ONE, BY_ONE_ALERTABLE, BY_ONE_IN_TIME, BY_ANY, BY_ANY_ALERTABLE, BY_ANY_IN_TIME, BY_ALL, BY_WAYS };
+static const char *const s_at_once_kind[A_KINDS] = { "a pulse", "a pulse, auto-reset", "set and clear",
+    "set and taken back, auto-reset", "a semaphore, taken back", "a mutant, taken back" };
+static HANDLE s_once, s_not_set, s_always_set;
+static int s_once_kind, s_once_way, s_once_rounds;
+static volatile int s_once_here, s_once_owned;   /* for the mutant: the waker has it (again), the other one not yet */
+static volatile int s_once_seen, s_once_end, s_once_lost, s_once_wrong, s_once_twice;
+static DWORD waits_at_once(void)
+{
+    for (;;) {
+        LARGE_INTEGER t;
+        HANDLE both[2];
+        const int way = s_once_way, any = way >= BY_ANY && way < BY_ALL;
+        const BOOLEAN alertable = way == BY_ONE_ALERTABLE || way == BY_ANY_ALERTABLE;
+        const PLARGE_INTEGER limit = way == BY_ONE_IN_TIME || way == BY_ANY_IN_TIME ? &t : NULL;
+        NTSTATUS r;
+        t.QuadPart = -600ll * 10000000;
+        s_once_here++;
+        both[0] = any ? s_not_set : s_always_set;
+        both[1] = s_once;
+        if (way < BY_ANY) CALL(233, r = xbox_NtWaitForSingleObject(s_once, alertable, limit));
+        else CALL(235, r = xbox_NtWaitForMultipleObjectsEx(2, both, any, alertable, limit));
+        if (r != (any ? 1 : 0)) s_once_wrong++;
+        if (s_once_kind == A_MUTANT) {
+            s_once_owned = 0;
+            CALL(221, xbox_NtReleaseMutant(s_once, NULL));
+        }
+        if (s_once_end) return 0;
+        s_once_seen++;
+        while (s_once_kind == A_MUTANT && !s_once_owned) doze();
+    }
+}
+/* One kernel call for all of it: no switch comes between, as at DISPATCH_LEVEL */
+static void at_once(void)
+{
+    switch (s_once_kind) {
+    case A_PULSE: case A_PULSE_AUTO: {
+        const int begun = xbox_SchedSignalBegin();
+        PulseEvent(s_once);
+        xbox_SchedSignalled(s_once, 1);
+        xbox_SchedSignalEnd(begun);
+        break;
+    }
+    case A_SET_CLEAR:
+        xbox_NtSetEvent(s_once, NULL);
+        xbox_NtClearEvent(s_once);
+        break;
+    case A_SET_TAKE:
+        xbox_NtSetEvent(s_once, NULL);
+        if (WaitForSingleObject(s_once, 0) != WAIT_TIMEOUT) s_once_wrong++;     /* (it was the waiter's) */
+        break;
+    case A_SEMAPHORE:
+        xbox_NtReleaseSemaphore(s_once, 1, NULL);
+        if (WaitForSingleObject(s_once, 0) != WAIT_TIMEOUT) s_once_wrong++;
+        break;
+    default:
+        xbox_NtReleaseMutant(s_once, NULL);
+        /* (the higher one runs beside the rest of this call: it may have had the mutant and given it back by now) */
+        if (WaitForSingleObject(s_once, 0) != WAIT_TIMEOUT) { if (s_once_owned) s_once_wrong++; ReleaseMutex(s_once); }
+        break;
+    }
+}
+static DWORD signals_at_once(void)
+{
+    int i, k;
+    if (s_once_kind == A_MUTANT) CALL(233, xbox_NtWaitForSingleObject(s_once, FALSE, NULL));
+    s_once_owned = 1;
+    CALL(224, xbox_NtResumeThread(s_worker, NULL));     /* (from here on it waits whenever this one runs) */
+    for (i = 0; i < s_once_rounds && !s_once_lost; i++) {
+        const int was = s_once_seen;
+        CALL(205, at_once());
+        for (k = 0; k < 2000 && s_once_seen == was; k++) doze();
+        if (s_once_seen == was) s_once_lost++;          /* (for good: no use in looking further) */
+        if (s_once_seen > was + 1) s_once_twice++;
+        if (s_once_kind == A_MUTANT && !s_once_lost) {
+            const int here = s_once_here;
+            CALL(233, xbox_NtWaitForSingleObject(s_once, FALSE, NULL));
+            s_once_owned = 1;
+            while (s_once_here == here) BACK_EDGE();
+        }
+    }
+    s_once_end = 1;
+    CALL(225, {
+        if (s_once_kind == A_SEMAPHORE) xbox_NtReleaseSemaphore(s_once, 1, NULL);
+        else if (s_once_kind == A_MUTANT) xbox_NtReleaseMutant(s_once, NULL);
+        else xbox_NtSetEvent(s_once, NULL);
+    });
+    return 0;
+}
+
+/* ---- two wait for one event, one of them for several objects: each gets its own wake, and one only. A higher one signals */
+static HANDLE s_shared;
+static int s_shared_auto;
+static volatile int s_by_several, s_by_one, s_shared_end, s_shared_lost, s_shared_twice;
+static DWORD waits_for_several(void)
+{
+    HANDLE both[2];
+    both[0] = s_not_set;
+    both[1] = s_shared;
+    for (;;) {
+        CALL(235, xbox_NtWaitForMultipleObjectsEx(2, both, 1, FALSE, NULL));
+        if (s_shared_end) return 0;
+        s_by_several++;
+    }
+}
+static DWORD waits_for_one(void)
+{
+    for (;;) {
+        CALL(233, xbox_NtWaitForSingleObject(s_shared, FALSE, NULL));
+        if (s_shared_end) return 0;
+        s_by_one++;
+    }
+}
+static DWORD wakes_both(void)
+{
+    int i, k;
+    for (i = 0; i < 20; i++) doze();
+    for (i = 0; i < s_rounds && !s_shared_lost; i++) {
+        const int a = s_by_several, b = s_by_one;
+        if (s_shared_auto) {            /* (two signals, two wakes, though the first isn't seen before the second) */
+            CALL(225, xbox_NtSetEvent(s_shared, NULL));
+            CALL(225, xbox_NtSetEvent(s_shared, NULL));
+        } else {
+            CALL(225, xbox_NtSetEvent(s_shared, NULL));
+            CALL(186, xbox_NtClearEvent(s_shared));
+        }
+        for (k = 0; k < 2000 && (s_by_several == a || s_by_one == b); k++) doze();
+        if (s_by_several == a || s_by_one == b) s_shared_lost++;
+        if (s_by_several > a + 1 || s_by_one > b + 1) s_shared_twice++;
+        doze();
+    }
+    s_shared_end = 1;
+    CALL(225, xbox_NtSetEvent(s_shared, NULL));
+    CALL(225, xbox_NtSetEvent(s_shared, NULL));
+    return 0;
+}
+
+/* ---- a thread that another one holds (NtSuspendThread) stands still, keeps a wake that comes meanwhile, and goes on when
+ * it is let go */
+static HANDLE s_held_one, s_held_event;
+static volatile long long s_held_work;
+static volatile int s_held_wakes, s_held_end, s_held_moved, s_held_stuck, s_held_early, s_held_lost;
+static DWORD is_held(void)
+{
+    while (!s_held_end) { spin_us(20); s_held_work++; }
+    s_held_end = 2;
+    while (s_held_end != 3) {
+        CALL(233, xbox_NtWaitForSingleObject(s_held_event, FALSE, NULL));
+        s_held_wakes++;
+    }
+    return 0;
+}
+static DWORD holds(void)
+{
+    int i, k;
+    for (i = 0; i < 20 && !s_held_stuck; i++) {
+        long long was;
+        ULONG count = 9;
+        CALL(231, xbox_NtSuspendThread(s_held_one, &count));
+        was = s_held_work;
+        for (k = 0; k < 5; k++) doze();
+        if (s_held_work != was || count != 0) s_held_moved++;
+        CALL(224, xbox_NtResumeThread(s_held_one, &count));
+        if (count != 1) s_held_moved++;
+        for (k = 0; k < 10000 && s_held_work == was; k++) doze();
+        if (s_held_work == was) s_held_stuck++;
+    }
+    s_held_end = 1;
+    for (k = 0; k < 10000 && s_held_end != 2; k++) doze();
+    for (i = 0; i < 20 && !s_held_lost && !s_held_stuck; i++) {
+        const int was = s_held_wakes;
+        for (k = 0; k < 3; k++) doze();                 /* (it waits) */
+        CALL(231, xbox_NtSuspendThread(s_held_one, NULL));
+        CALL(225, xbox_NtSetEvent(s_held_event, NULL));
+        CALL(186, xbox_NtClearEvent(s_held_event));
+        for (k = 0; k < 3; k++) doze();
+        if (s_held_wakes != was) s_held_early++;
+        CALL(224, xbox_NtResumeThread(s_held_one, NULL));
+        for (k = 0; k < 10000 && s_held_wakes == was; k++) doze();
+        if (s_held_wakes == was) s_held_lost++;
+    }
+    s_held_end = 3;
+    CALL(225, xbox_NtSetEvent(s_held_event, NULL));
+    return 0;
+}
+
+/* ---- a thread whose time has run out has the CPU from then on, not only when it is back in the title's code: the pass for
+ * a late device, which it makes first, isn't run beside a lower thread */
+static volatile long long s_lower_loops;
+static volatile int s_over_end, s_over_passes, s_over_beside;
+static int long_pass(unsigned mark)
+{
+    long long was = s_lower_loops;
+    (void)mark;
+    Sleep(50);
+    if (s_lower_loops > was + 2) s_over_beside++;       /* (it may be past its last look when this one begins) */
+    s_over_passes++;
+    return 0;
+}
+static DWORD loops_below(void)
+{
+    while (!s_over_end) { BACK_EDGE(); s_lower_loops++; }
+    return 0;
+}
+static DWORD times_out(void)
+{
+    LARGE_INTEGER t;
+    t.QuadPart = -20000;
+    xbox_DpcMarkGuestThread();
+    while (s_over_passes < 20) {
+        CALL(233, xbox_NtWaitForSingleObject(s_not_set, FALSE, &t));
+        doze();
+    }
+    s_over_end = 1;
+    return 0;
+}
+#endif
 
 /* ---- a thread at DISPATCH_LEVEL holds the gate that interrupts wait for. The CPU isn't taken from it, not even in the
  * kernel call that raises: a higher thread that loops until the next interrupt would wait for ever. Together with
@@ -815,10 +1020,6 @@ int main(int argc, char **argv)
         finish(th, 1);
         printf("    (%d rounds in which the woken thread was held, %d late)\n", s_slow_rounds, s_slow_late);
         check(s_slow_rounds > 0 && !s_slow_late, "a woken thread keeps the CPU however slow the PC is");
-        th[0] = guest(wakes_nobody, -1);
-        finish(th, 1);
-        check(s_wrong_seen && !s_stuck, "but not when another thread has taken its event");
-        check(!s_next_late, "and that thread's next wake is handed over as ever");
         /* a pause needn't wait for a thread that hasn't begun with the CPU it was given */
         th[0] = guest(holds_it, -1);
         xbox_NtResumeThread(th[0], NULL);
@@ -855,8 +1056,8 @@ int main(int argc, char **argv)
                STEP_ROUNDS, s_step_marks, s_step_late, s_step_measured);
         check(s_step_marks < STEP_ROUNDS / 2, "a waker held up after its signal marks nobody wrongly");
         check(s_step_measured > 0 && s_step_frames > 0 && !s_step_late, "a woken thread has its 100 ms to get going, and its turn after a higher one");
-        printf("    (%d wakes right after a wrong mark, %d late)\n", s_step_stolen, s_step_after_late);
-        check(s_step_stolen > 0 && !s_step_after_late, "and again after a mark that was wrong");
+        printf("    (%d wakes after a mark that came too early, %d late)\n", s_step_stolen, s_step_after_late);
+        check(s_step_stolen > 0 && !s_step_after_late, "and again after a mark that came too early");
         s_step_end = 1;
         xbox_NtSetEvent(s_step_event, NULL);
         finish(&th[1], 2);
@@ -872,19 +1073,23 @@ int main(int argc, char **argv)
     {
         long long was;
         s_brief = CreateEventA(NULL, FALSE, FALSE, NULL);
+        s_brief_ender = ender(1);
         th[0] = guest(waits_for_it, 0);
         th[1] = guest(frame, 1);
         th[2] = guest(works, -2);
         for (i = 0; i < 3; i++) xbox_NtResumeThread(th[i], NULL);
-        UNTIL(s_brief_set);
+        UNTIL(s_brief_set && s_ender_parted);
         was = s_work;
         UNTIL(s_work > was + 20);
-        check(s_brief_set && s_work > was + 20, "a thread marked for an event that is gone keeps no lower one from working");
+        check(s_brief_set && s_work > was + 20, "a thread marked too early keeps no lower one from working");
         s_brief_end = 1;
         for (i = 0; i < 3; i++) {
             if (WaitForSingleObject(th[i], 60000) != WAIT_OBJECT_0) check(0, "and all three end");
             CloseHandle(th[i]);
         }
+        s_ender_go = 1;
+        WaitForSingleObject(s_brief_ender, 60000);
+        CloseHandle(s_brief_ender);
     }
 
     s_other = CreateEventA(NULL, TRUE, FALSE, NULL);
@@ -898,6 +1103,63 @@ int main(int argc, char **argv)
         CloseHandle(s_flash);
     }
     check(!s_flash_lost, "an event set and cleared at once wakes the one that waits for it");
+
+#ifndef _WIN32
+    s_not_set = CreateEventA(NULL, TRUE, FALSE, NULL);
+    s_always_set = CreateEventA(NULL, TRUE, TRUE, NULL);
+    {
+        int k, w, held, lost = 0, twice = 0, wrong = 0;
+        for (k = 0; k < A_KINDS; k++)
+            for (w = 0; w < BY_WAYS; w++)
+                for (held = 0; held < 2; held++) {      /* 1: the waiter stands still between giving up the CPU and its sleep */
+                    s_once = k == A_SEMAPHORE ? CreateSemaphoreA(NULL, 0, 4, NULL) : k == A_MUTANT ? CreateMutexA(NULL, FALSE, NULL)
+                           : CreateEventA(NULL, k == A_PULSE || k == A_SET_CLEAR, FALSE, NULL);
+                    s_once_kind = k;
+                    s_once_way = w;
+                    s_once_rounds = held ? 10 : s_rounds;
+                    s_once_seen = s_once_end = s_once_lost = s_once_wrong = s_once_twice = 0;
+                    th[0] = guest(waits_at_once, 1);
+                    th[1] = guest(signals_at_once, 0);
+                    s_worker = th[0];
+                    s_hold_before = held ? GetThreadId(th[0]) : 0;
+                    xbox_NtResumeThread(th[1], NULL);
+                    for (i = 1; i >= 0; i--) {
+                        if (WaitForSingleObject(th[i], 300000) != WAIT_OBJECT_0) { check(0, "every thread comes to its end (one hung)"); fflush(stdout); _exit(1); }
+                        CloseHandle(th[i]);
+                    }
+                    s_hold_before = 0;
+                    if (s_once_lost || s_once_wrong || s_once_twice)
+                        printf("    (%s, way %d%s: %d lost, %d answered twice, %d wrong)\n", s_at_once_kind[k], w, held ? ", held" : "", s_once_lost, s_once_twice, s_once_wrong);
+                    lost += s_once_lost;
+                    twice += s_once_twice;
+                    wrong += s_once_wrong;
+                    CloseHandle(s_once);
+                }
+        check(!lost, "a signal of an instant, right after a thread began to wait, is that thread's");
+        check(!twice && !wrong, "once, and for the object it was");
+    }
+    for (i = 0; i < 2; i++) {
+        s_shared_auto = i;
+        s_shared = CreateEventA(NULL, !i, FALSE, NULL);
+        s_shared_end = 0;
+        th[0] = guest(waits_for_several, 0);
+        th[1] = guest(waits_for_one, 0);
+        th[2] = guest(wakes_both, 1);
+        finish(th, 3);
+        CloseHandle(s_shared);
+    }
+    printf("    (%d wakes for the one with several objects, %d for the other; %d lost, %d twice)\n", s_by_several, s_by_one, s_shared_lost, s_shared_twice);
+    check(!s_shared_lost && !s_shared_twice, "of two that wait for one event each gets its own wake");
+
+    s_held_event = CreateEventA(NULL, TRUE, FALSE, NULL);
+    th[0] = guest(is_held, -1);
+    th[1] = guest(holds, 1);
+    DuplicateHandle(GetCurrentProcess(), th[0], GetCurrentProcess(), &s_held_one, 0, FALSE, DUPLICATE_SAME_ACCESS);
+    finish(th, 2);
+    printf("    (%d times on the move while held, %d never let go; %d woken while held, %d wakes lost)\n", s_held_moved, s_held_stuck, s_held_early, s_held_lost);
+    check(!s_held_moved && !s_held_stuck, "a thread that another one holds stands still until it is let go");
+    check(!s_held_early && !s_held_lost, "and keeps the wake that came meanwhile");
+#endif
 
     th[0] = guest(busy0, 0);
     th[1] = guest(busy1, 0);
@@ -1004,6 +1266,16 @@ int main(int argc, char **argv)
     s_enough_waits = 1;
     finish(th, 3);
     xbox_SetDeviceCatchUp(XBOX_IRQ_OHCI, pass_mark, NULL);
+
+#ifndef _WIN32
+    xbox_SetDeviceCatchUp(XBOX_IRQ_OHCI, pass_mark, long_pass);
+    th[0] = guest(loops_below, -1);
+    th[1] = guest(times_out, 1);
+    finish(th, 2);
+    printf("    (%d passes, %d beside a lower thread)\n", s_over_passes, s_over_beside);
+    check(!s_over_beside, "a thread whose time ran out has the CPU before it asks the late device");
+    xbox_SetDeviceCatchUp(XBOX_IRQ_OHCI, pass_mark, NULL);
+#endif
 
     if (!memory_up()) check(0, "memory for the console");
     else {
