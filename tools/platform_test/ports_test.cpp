@@ -37,8 +37,6 @@ void SDLCALL SDL_CloseGamepad(SDL_Gamepad*) {}
 bool SDLCALL SDL_RumbleGamepad(SDL_Gamepad*, Uint16, Uint16, Uint32) { return true; }
 SDL_MouseButtonFlags SDLCALL SDL_GetMouseState(float*, float*) { return 0; }
 const bool* SDLCALL SDL_GetKeyboardState(int*) { return nullptr; }
-#ifdef _WIN32
-SDL_GUID SDLCALL SDL_GetGamepadGUIDForID(SDL_JoystickID) { return {}; }
 bool SDLCALL SDL_GamepadConnected(SDL_Gamepad* p) { return p->there; }
 SDL_JoystickID* SDLCALL SDL_GetGamepads(int* count)
 {
@@ -49,6 +47,8 @@ SDL_JoystickID* SDLCALL SDL_GetGamepads(int* count)
     return ids;
 }
 void SDLCALL SDL_free(void* p) { std::free(p); }
+#ifdef _WIN32
+SDL_GUID SDLCALL SDL_GetGamepadGUIDForID(SDL_JoystickID) { return {}; }
 bool SDLCALL SDL_SetGamepadPlayerIndex(SDL_Gamepad*, int) { return true; }
 void SDLCALL SDL_UpdateGamepads(void) {}
 bool SDLCALL SDL_SetHint(const char*, const char*) { return true; }
@@ -239,6 +239,68 @@ void PortsTests(void (*check)(bool, int, const char*))
     CHECK(Slots() == "----");                       // (it may still come)
     gives();
     CHECK(Slots() == "E---");
+#ifndef _WIN32
+    CHECK(over());                                  // the same, but the new one comes much later: the time was over long ago
+    begins(hub);
+    SDL_Event any{};
+    any.type = SDL_EVENT_MOUSE_MOTION;
+    Input_HandleEvent(any);
+    gives();
+    CHECK(g_padPorts.Settled());
+#endif
+
+    // a serial number that only one of the two could read: still one and the same controller
+    static SDL_Gamepad s1{ 0, "S pad", nullptr, "s1", false }, s2{ 0, "S pad", "92", "s2", false };
+    for (const bool hubKnows : { false, true })
+    {
+        s1.serial = hubKnows ? "91" : nullptr;
+        CHECK(over());
+        begins("");
+        Plug(s1, 80);
+        CHECK(Slots() == "S---");
+        const std::string alone = PadPorts_HandOver();
+        CHECK(over());
+        s1.serial = hubKnows ? nullptr : "91";
+        begins(alone);
+        Plug(s1, 81);
+        CHECK(Slots() == "S---");                   // the game has it as player 1, and doesn't wait for it
+        const std::string says = PadPorts_HandOver();
+        CHECK(over());
+        s1.serial = hubKnows ? "91" : nullptr;
+        begins("");
+        Plug(s1, 82);
+        CHECK(Slots() == "S---");
+        PadPorts_TakeOver(says);
+        CHECK(Slots() == "S---" && g_padPorts.Settled());   // and the hub sees nobody else in the game's port
+        CHECK(over());
+        begins("");
+        Plug(a, 83), Slots(), Plug(s1, 84);
+        CHECK(Slots() == "AS--");
+        Pull(a);
+        CHECK(Slots() == "-S--");
+        const std::string second = PadPorts_HandOver();
+        CHECK(over());
+        s1.serial = hubKnows ? nullptr : "91";
+        begins(second);
+        Plug(s1, 85);
+        CHECK(Slots() == "-S--");                   // only controller 2: still player 2
+        Plug(s2, 86);
+        CHECK(Slots() == "SS--" && g_padPorts.PortOf("S pad\n92\ns2") == 0);   // another one of the model is another one
+    }
+
+    // two that say the same number about themselves, the wrong one first: the one the hub knew there has its port. Alone
+    // it isn't waited for: a known number is enough once all have been looked at
+    static SDL_Gamepad t1{ 0, "T pad", "0", "t1", false }, u1{ 0, "T pad", "0", "t2", false };
+    CHECK(over());
+    begins("");
+    Plug(t1, 87);
+    CHECK(Slots() == "T---");
+    const std::string twin = PadPorts_HandOver();
+    CHECK(over());
+    begins(twin);
+    Plug(u1, 88);
+    Slots();
+    CHECK(Slots() == "T---" && g_padPorts.PortOf("T pad\n0\nt2") == 0);
 
     // the hub takes the numbers of its game, whatever it had itself
     CHECK(over());

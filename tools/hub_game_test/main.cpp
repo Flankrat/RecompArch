@@ -411,8 +411,15 @@ int main()
     CHECK(!game.Settled() && game.Arrive(three) == 0 && game.Arrive(two) == 1 && game.Settled());
     game.Leave(two);
     CHECK(g_padPorts.Arrive("Pad four\n\nusb/4") == 0);     // (what the hub saw first)
+    const std::string whole = g_padPorts.Text(), four = "Pad four\n\nusb/4";
+    for (const std::string& half : { game.Text().substr(0, 9), game.Text().substr(0, game.Text().size() - 1), std::string(), std::string("1zz,,,") })
+    {
+        s_said.push_back("@@hub pads " + half);             // (a game that crashed: half a line)
+        HubGame_Poll();
+        CHECK(g_padPorts.Text() == whole && g_padPorts.PortOf(four) == 0);
+    }
     s_said.push_back("@@hub pads " + game.Text());
-    s_said.push_back("@@hub remotes ,,1" + g_remotePorts.Text().substr(4));
+    s_said.push_back("@@hub remotes ,,1" + g_remotePorts.Text().substr(4) + ",");
     HubGame_Poll();
     CHECK(g_padPorts.PortOf("Pad four\n\nusb/4") >= 1 && g_padPorts.Arrive(three) == 0);
     CHECK(g_remotePorts.PortOf(remote) == 2);
@@ -421,6 +428,13 @@ int main()
     Start();
     CHECK(s_padPorts == now);
     End();
+    // the game starts itself again (Platform_Restart): with the numbers as they are now, once
+    std::vector<std::string> args = { "program", "--hub-child", "--pad-ports", "111,,,/", "--data", "d" };
+    PadPorts_IntoArgs(args);
+    CHECK((args == std::vector<std::string>{ "program", "--hub-child", "--data", "d", "--pad-ports", now }));
+    std::vector<std::wstring> wide = { L"program", L"--pad-ports" };
+    PadPorts_IntoArgs(wide);
+    CHECK((wide == std::vector<std::wstring>{ L"program", L"--pad-ports", std::wstring(now.begin(), now.end()) }));
     for (const std::string& id : { std::string("Pad four\n\nusb/4"), three, two }) g_padPorts.Leave(id);
     PadPorts_TakeOver("");
     CHECK(g_padPorts.Arrive(one) == 0 && g_padPorts.Arrive(two) == 1);
