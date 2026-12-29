@@ -262,11 +262,13 @@ static void InChild(const fs::path& file)
     _exit(4);
 }
 static int s_opened = 0;   // how many images the scan opened
+static int s_small = 0;    // how many of them the real Install_GameId gives to the small consoles' reader, not to the one for GameCube and Wii discs
 static std::atomic<bool> s_long{ false }, s_reading{ false };   // a file of gigabytes: read until it is canceled
 static bool s_haveKey = false;   // whether the made-up "WII" files can be read
 std::string Install_GameId(const fs::path& image)
 {
     s_opened++;
+    if (Rom_IsFile(image)) s_small++;
     InChild(image);
     const std::string s = ReadHostFile(image);
     if (s.rfind("NOGAME", 0) == 0 || (s.rfind("WII", 0) == 0 && !s_haveKey)) return "";
@@ -456,7 +458,7 @@ static void TestEndedSearch()
 static void TestLibrary()
 {
     auto scan = [] {
-        s_opened = 0;
+        s_opened = s_small = 0;
         Library_StartScan();
         while (Library_Scanning()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
         std::vector<LibraryImage> found;
@@ -566,12 +568,13 @@ static void TestLibrary()
     CHECK(Library_Unknown() == std::vector<fs::path>{ other } && ReadHostFile(cache).find("c.iso") == std::string::npos);
     CHECK(scan().size() == 2 && s_opened == 1 && Library_Crashed() == std::vector<fs::path>{ image });
     // a damaged disc of a small console (a PSP's here, cut off in the middle of a sector) is listed, so that the player reads what is wrong
-    // with it, without the reader for GameCube and Wii discs; another program's file with the same ending isn't
+    // with it, and its own console's reader is asked, not the one for GameCube and Wii discs; another program's file with the same ending
+    // isn't opened at all. (Like c.iso it is no game that could be noted: opened once at each search, as it may be whole the next time)
     const fs::path hidden = dir / "d.bin", others = dir / "e.bin", plain = dir / "f.bin";
     WriteHostFile(hidden, std::string(16 * 2048, '\0') + "\1CD001\1" + std::string(1, '\0') + "PSP GAME                        " + std::string(0x200, '\0'));
     WriteHostFile(others, "SEGA SOMETHING  " + std::string(0x200, '\0'));
     WriteHostFile(plain, std::string(0x9000, 'x'));
-    CHECK(scan().size() == 2 && s_opened == 1);
+    for (int again = 0; again < 2; again++) CHECK(scan().size() == 2 && s_opened == 2 && s_small == 1);
     std::vector<fs::path> listed = Library_Unknown();
     std::sort(listed.begin(), listed.end());
     CHECK(listed == std::vector<fs::path>({ other, hidden }) && Rom_Instead(hidden).find("PSP disc is damaged or cut off") != std::string::npos);
@@ -590,7 +593,7 @@ static void TestLibrary()
     // thousands of files that aren't games stay cheap to look at each time
     for (int i = 0; i < 3000; i++) WriteHostFile(dir / "many" / (std::to_string(i) + ".iso"), "NOGAME");
     Seconds time;
-    CHECK(scan().size() == 2 && s_opened == 3001);
+    CHECK(scan().size() == 2 && s_opened == 3002 && s_small == 1);   // (c.iso and d.bin are still there)
     printf("library: 3001 files that aren't games looked at in %.2f s\n", time.Now());
     CHECK(time.Now() < 60);
     fs::remove_all(dir / "many");
