@@ -9,11 +9,13 @@
 // compares after every frame: registers, clocks, caches, memory, instruction counts, picture and sound. The third runs
 // own_program.c, which checks itself, and looks at what it can't see: picture, sound and the save on the outside.
 #include "family/family.h"
+#include "platform/save_file.h"
 #include "saturn/bios.h"
 #include "saturn/saturn.h"
 #include "saturn/sh2_code.h"
 #include "saturn/sh2_asm.h"
 #include "../test_harness/half_library.h"
+#include "../test_harness/second_self.h"
 
 #include <algorithm>
 #include <atomic>
@@ -660,7 +662,8 @@ void TestFamily()
     f->pause(g, 0);
     Check(wait([&] { return g_pictures > before + 3; }), "family: goes on");
     f->reset(g);
-    Check(wait([&] { return g_pictures > before + 10; }), "family: goes on after a reset");
+    // (until its save has rested: a stop before that lets the console run on, with no button held)
+    Check(wait([&] { return g_pictures > before + 60; }), "family: goes on after a reset");
     Same(uint32_t(f->stop(g)), RA_OK, "family: stops");
     Same(uint32_t(f->state(g)), RA_STATE_STOPPING, "family: and only comes back when it has");
     Same(saturn::Peek(0x06021100), 0xBB, "family: the pad: A and left, and not up and down at once");
@@ -691,6 +694,7 @@ std::string Bytes(const std::filesystem::path& file)
 
 // Plays `program` through the family's own functions until `done` (at most some seconds). "": all right, else the reason.
 RaGame* g_family_game;
+const char* g_program_name = "program.bin";
 template <class F> std::string PlayFamily(const std::vector<uint8_t>& program, F done)
 {
     static RaHost host = [] {
@@ -711,7 +715,7 @@ template <class F> std::string PlayFamily(const std::vector<uint8_t>& program, F
         h.notice = [](const RaHost*, RaNoticeKind, const char*, const char* text) { std::lock_guard<std::mutex> l(g_told_lock); g_told += std::string(text) + "\n"; };
         return h;
     }();
-    const std::string file = (g_folder / "program.bin").string();
+    const std::string file = (g_folder / g_program_name).string();
     std::ofstream(file, std::ios::binary).write(reinterpret_cast<const char*>(program.data()), std::streamsize(program.size()));
     { std::lock_guard<std::mutex> l(g_told_lock); g_told.clear(); g_family_log.clear(); }
     g_pictures = 0;
@@ -730,6 +734,30 @@ template <class F> std::string PlayFamily(const std::vector<uint8_t>& program, F
     const bool stopped = f->stop(g) == RA_OK;
     player.join();
     return stopped ? "" : "did not stop";
+}
+
+// The program of its own that is ended by force: 64 bytes all alike in the current folder's save, then a rest of 0.6 seconds, over and over
+int Saver()
+{
+    g_folder = std::filesystem::current_path();
+    Code a;
+    a.Set(0, 1);
+    const uint32_t anew = a.pc;
+    a.Const(1, 0x20180001 + 0x7F00 * 2); a.Set(3, 0x40);
+    a.PoolHere();
+    const uint32_t again = a.pc;
+    a.StoreB(1, 0); a.Add(1, 2);
+    a.Op(0x4310);                            // dt r3
+    a.BranchBack(false, again);
+    a.Const(2, 4300000);
+    a.PoolHere();
+    const uint32_t wait = a.pc;
+    a.Op(0x4210);                            // dt r2
+    a.BranchBack(false, wait);
+    a.Add(0, 1);
+    a.Bra(anew); a.Nop();
+    g_program_name = "saver.bin";
+    while (true) PlayFamily(a.Done().parts[0].data, [] { return false; });
 }
 
 void TestFamilySaves()
@@ -790,12 +818,12 @@ void TestFamilySaves()
     Check(fs::exists(file / "inside"), "save file that can't be read: left alone");
     fs::remove_all(file, ec);
 
-    // a save that can't be written for a while: a folder stands where the new file is written
-    const fs::path blocker = g_folder / "backup.bkr.new";
-    fs::create_directories(blocker);
+    // a save that can't be written for a while
+    const auto refuse = [](bool on) { g_saveFileFailClose = on ? +[](const fs::path&) { return true; } : nullptr; };
+    refuse(true);
     bool freed = false, while_running = false;
     PlayFamily(idle, [&] {
-        if (!freed && Told().find("can't be written") != std::string::npos) { fs::remove_all(blocker, ec); freed = true; }
+        if (!freed && Told().find("can't be written") != std::string::npos) { refuse(false); freed = true; }
         return while_running = freed && fs::exists(file);
     });
     Check(while_running, "save that can't be written: tried again while the game runs");
@@ -804,9 +832,9 @@ void TestFamilySaves()
     Check(Told().find("written now") != std::string::npos, "save that can't be written: and the player hears that too: " + Told());
     // ... and one that can only be written after the player has stopped the game
     fs::remove(file, ec);
-    fs::create_directories(blocker);
+    refuse(true);
     std::thread later;
-    PlayFamily(idle, [&] { later = std::thread([&] { std::this_thread::sleep_for(std::chrono::milliseconds(700)); fs::remove_all(blocker); }); return true; });
+    PlayFamily(idle, [&] { later = std::thread([&] { std::this_thread::sleep_for(std::chrono::milliseconds(700)); refuse(false); }); return true; });
     later.join();
     Check(Bytes(file).starts_with("BackUpRam Format"), "save that can't be written: tried again at the end");
     // compiled code that isn't there, and a file that is no library: the game runs all the same, and the log says why
@@ -883,17 +911,202 @@ void TestFamilySaves()
     const auto changed = [&] { const std::string now = Bytes(file); return now.size() == good.size() && now != good; };
     put(good);
     bool in_time = false;
-    PlayFamily(writer(0x7FFF, 1), [&] { in_time = changed(); return in_time || g_pictures > 300; });
-    Check(in_time, "memory written without end: on the disk within five seconds");
+    PlayFamily(writer(0x7FFF, 1), [&] { in_time = changed(); return in_time || g_pictures > 1500; });
+    Check(in_time && g_pictures > 1100, "memory written without end: on the disk after 20 seconds (" + std::to_string(g_pictures) + " pictures)");
     put(good);
     bool when_paused = false;
-    PlayFamily(writer(0x7FFF, 1), [&] { // (after about 41 pictures: before those two seconds are over)
+    PlayFamily(writer(0x7FFF, 1), [&] { // (long before those 20 seconds: one place that changes again and again is a counter, no save)
+        if (g_pictures < 90) return false;
+        const bool early = changed();
         ra_family_get(RA_FAMILY_ABI)->pause(g_family_game, 1);
-        when_paused = changed();
+        when_paused = !early && changed();
         ra_family_get(RA_FAMILY_ABI)->pause(g_family_game, 0);
         return true;
     });
     Check(when_paused, "pause: what changed is on the disk");
+
+    const auto slow_save = [](int value) {        // 100 bytes of `value`, one every 11 ms or so
+        Code a;
+        a.Const(1, 0x20180001 + 0x7F00 * 2); a.Set(0, value); a.Set(3, 100);
+        const uint32_t again = a.pc;
+        a.StoreB(1, 0); a.Add(1, 2);
+        a.Const(2, 80000);
+        const uint32_t wait = a.pc;
+        a.Op(0x4210);                    // dt r2
+        a.BranchBack(false, wait);
+        a.Op(0x4310);                    // dt r3
+        a.BranchBack(false, again);
+        const uint32_t stay = a.pc;
+        a.Bra(stay); a.Nop();
+        return a.Done().parts[0].data;
+    };
+    // a save that takes a second and a half, byte by byte, and the player stops, pauses or resets in the middle of it: 24 times
+    {
+        put(good);
+        int half = 0, ran_on = 0, late = 0;
+        for (int i = 1; i <= 24; i++)
+        {
+            const char value = char(i);
+            const auto written = [&] { const std::string now = Bytes(file); return now.size() == good.size() ? int(std::count(now.begin() + 0x7F00, now.begin() + 0x7F64, value)) : -1; };
+            PlayFamily(slow_save(i), [&] { // (after about 41 pictures)
+                std::this_thread::sleep_for(std::chrono::milliseconds(i * 7));
+                const RaFamily* f = ra_family_get(RA_FAMILY_ABI);
+                if (i % 3 == 1) { f->pause(g_family_game, 1); half += written() % 100 != 0; }
+                if (i % 3 == 2) f->reset(g_family_game);
+                ran_on += written() == 0;
+                return true;
+            });
+            // (a PC too busy to get to the save's end within two seconds: the old one stays, and that is said)
+            const bool said = Told().find("still saving") != std::string::npos;
+            late += said;
+            half += written() != (said ? 0 : 100);
+        }
+        Same(uint32_t(half), 0, "stopped in the middle of a save, 24 times: files that aren't whole");
+        Check(ran_on > 0, "stopped in the middle of a save: never in the middle");
+        Check(late < 24, "stopped in the middle of a save: finished within the two seconds");
+        if (late) std::printf("note: %d of 24 saves weren't finished within two seconds (a busy PC?)\n", late);
+    }
+
+    // one that never gets to its end: 16 KB, a byte every 0.2 seconds, over and over
+    {
+        const auto endless = [] {
+            Code a;
+            a.Set(0, 0x31);
+            const uint32_t anew = a.pc;
+            a.Const(1, 0x20180001 + 0x3000 * 2); a.Const(3, 0x4000);
+            a.PoolHere();
+            const uint32_t again = a.pc;
+            a.StoreB(1, 0); a.Add(1, 2);
+            a.Const(2, 500000);
+            a.PoolHere();
+            const uint32_t wait = a.pc;
+            a.Op(0x4210);                    // dt r2
+            a.BranchBack(false, wait);
+            a.Op(0x4310);                    // dt r3
+            a.BranchBack(false, again);
+            a.Add(0, 1);
+            a.Bra(anew); a.Nop();
+            return a.Done().parts[0].data;
+        }();
+        const auto kept = [&] {              // files with the unfinished save
+            int n = 0;
+            for (fs::directory_iterator it(g_folder / "save_backups", ec), end; !ec && it != end; it.increment(ec))
+                n += it->path().filename().string().starts_with("unfinished_backup_") && Bytes(it->path()).size() == good.size() && Bytes(it->path())[0x3000] == 0x31;
+            return n;
+        };
+        put(good);
+        const auto begin = std::chrono::steady_clock::now();
+        PlayFamily(endless, at_once);
+        Check(Bytes(file) == good, "stopped in a save without end: the file is the last whole one");
+        Check(kept() == 1 && Told().find("still saving") != std::string::npos, "stopped in a save without end: what there was is kept, and the player hears it: " + Told());
+        Check(std::chrono::steady_clock::now() - begin < std::chrono::seconds(12), "stopped in a save without end: the stop doesn't take long");
+        int then = -1;
+        PlayFamily(endless, [&] {            // a reset: the console's memory is the file's again, so nothing half goes there later
+            if (then < 0) { then = g_pictures; ra_family_get(RA_FAMILY_ABI)->reset(g_family_game); }
+            return g_pictures > then + 30;
+        });
+        Check(Bytes(file) == good && kept() == 3, "reset in a save without end: the same (" + std::to_string(kept()) + " kept)");
+        // ... and "the file's" is what was saved last, not what was there at the start: the program saves a byte, and then never gets to
+        // an end; after the reset it finds that byte, writes another one and rests
+        Code b;
+        b.Const(1, 0x20180001 + 0x2F00 * 2); b.LoadB(0, 1); b.Op(0x2008);  // tst r0,r0
+        const uint32_t first_time = b.BranchLater(true);
+        b.Add(1, 2); b.Set(0, 0x66); b.StoreB(1, 0);
+        const uint32_t rest = b.pc;
+        b.Bra(rest); b.Nop();
+        b.Land(first_time);
+        b.Set(0, 0x55); b.StoreB(1, 0);
+        b.Const(2, 8000000);                 // (over a second)
+        b.PoolHere();
+        const uint32_t quiet = b.pc;
+        b.Op(0x4210);                        // dt r2
+        b.BranchBack(false, quiet);
+        const uint32_t behind = b.pc - 0x06004000;
+        std::vector<uint8_t> both = b.Done().parts[0].data;
+        both.resize(behind);
+        both.insert(both.end(), endless.begin(), endless.end());
+        put(good);
+        then = -1;
+        PlayFamily(both, [&] {
+            if (then < 0 && Bytes(file)[0x2F00] == 0x55 && g_pictures > 150) { then = g_pictures; ra_family_get(RA_FAMILY_ABI)->reset(g_family_game); }
+            return then >= 0 && g_pictures > then + 60;
+        });
+        Check(Bytes(file)[0x2F00] == 0x55 && Bytes(file)[0x2F01] == 0x66 && Bytes(file)[0x3000] == 0, "reset in a save without end: what was saved before it in the same game is there");
+        // stopped right after a pause: a pause doesn't run the game on, the stop does
+        PlayFamily(slow_save(0x32), [&] { ra_family_get(RA_FAMILY_ABI)->pause(g_family_game, 1); return Bytes(file) == good; });
+        Check(Bytes(file) != good, "paused in the middle of a save, then stopped: the save is whole");
+        fs::remove_all(g_folder / "save_backups", ec);
+    }
+
+    // another program has the file open: for a moment, for the whole game, and still at the next start
+    {
+        static std::atomic<int> refused, most;   // so many times it can't be replaced
+        const auto hold = [](bool on) {
+            most = 1 << 30;
+            g_saveFileFailRename = on ? +[](const fs::path&, const fs::path& to) { return to.filename() == "backup.bkr" && refused < most && ++refused; } : nullptr;
+        };
+        const auto files = [&] {             // helpers beside the save
+            int n = 0;
+            for (const auto& e : fs::directory_iterator(g_folder)) n += SaveFile_IsHelper(e.path()) || e.path().extension() == ".new";
+            return n;
+        };
+        const auto writes = [](int value) {  // one byte, once
+            Code a;
+            a.Const(1, 0x20180001 + 0x7000 * 2); a.Set(0, value); a.StoreB(1, 0);
+            const uint32_t stay = a.pc;
+            a.Bra(stay); a.Nop();
+            return a.Done().parts[0].data;
+        };
+        put(good);
+        refused = 0;
+        hold(true);
+        most = 5;                            // (about 0.1 seconds)
+        PlayFamily(writes(0x11), [&] { return Bytes(file) != good; });
+        hold(false);
+        Check(refused == 5 && Bytes(file)[0x7000] == 0x11 && Told().empty() && !files(), "file held for a moment: written all the same, and nothing is said: " + Told());
+        const std::string before = Bytes(file);
+        hold(true);
+        PlayFamily(writes(0x12), [&] { return Told().find("can't be written") != std::string::npos; });
+        Check(Bytes(file) == before && files() == 1, "file held for good: the old one is whole, the new one beside it");
+        Check(Told().find("another program") != std::string::npos, "file held for good: why, for the player: " + Told());
+        PlayFamily(idle, at_once);
+        Check(Bytes(file) == before && files() == 1 && Told().find("newer save") != std::string::npos, "file still held at the next start: the newer one is read: " + Told());
+        hold(false);
+        PlayFamily(idle, at_once);
+        Check(Bytes(file).size() == good.size() && Bytes(file)[0x7000] == 0x12 && !files(), "file free at the start after that: the newer save is in its place");
+        // a full disk: the old file is whole, nothing lies beside it
+        const std::string last = Bytes(file);
+        refuse(true);
+        PlayFamily(writes(0x13), [&] { return Told().find("can't be written") != std::string::npos; });
+        refuse(false);
+        Check(Bytes(file) == last && !files(), "full disk to the end: the old file is whole, nothing beside it");
+    }
+
+    // ended by force while it saves all the time, at 24 moments: always a whole save
+    {
+        put(good);
+        int torn = 0, moved = 0;
+        std::string was;
+        for (int i = 0; i < 24; i++)
+        {
+            {
+                SecondSelf saver("--saver", g_folder);
+                const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+                const std::string at_start = Bytes(file);
+                while (saver.Runs() && Bytes(file) == at_start && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                std::this_thread::sleep_for(std::chrono::milliseconds(i * 37));
+                torn += !saver.Runs();
+            }
+            const std::string now = Bytes(file);
+            torn += now.size() != good.size() || std::count(now.begin() + 0x7F00, now.begin() + 0x7F40, now[0x7F00]) != 0x40 || now.substr(0, 0x7F00) != good.substr(0, 0x7F00);
+            moved += now != was;
+            was = now;
+        }
+        Same(uint32_t(torn), 0, "ended by force, 24 times: files that aren't whole");
+        Check(moved > 12, "ended by force: in the middle of its saves (" + std::to_string(moved) + ")");
+        PlayFamily(idle, at_once);
+        Check(Told().empty() && Bytes(file) == was, "ended by force: the next start is as any other: " + Told());
+    }
 
     // a game that destroys the format while it runs, then a reset: the BIOS empties the memory, the player's file is kept
     {
@@ -904,14 +1117,88 @@ void TestFamilySaves()
         a.Set(0, 0); a.Const(1, 0x20180001 + 0x7FFF * 2);
         const uint32_t stay = a.pc;
         a.StoreB(1, 0); a.Add(0, 1); a.Bra(stay); a.Nop();
+        const std::vector<uint8_t> destroyer = a.Done().parts[0].data;
+        put(good);
+        PlayFamily(destroyer, [] { return g_pictures > 60; });
+        Check(Bytes(file) == good && !fs::exists(first), "format destroyed, then the game is stopped: the file stays as it was");
+        Check(Told().find("stays as it is") != std::string::npos, "format destroyed, then the game is stopped: the player is told: " + Told());
+        const auto times = [](const char* what) { int n = 0; const std::string all = Told(); for (size_t at = 0; (at = all.find(what, at)) != std::string::npos; at++) n++; return n; };
+        // the same with the cartridge's memory, and it stays so while the game goes on writing: said once, after ten seconds
+        const fs::path cart = g_folder / "cartridge.bcr";
+        fs::remove(file, ec); fs::remove(cart, ec);
+        PlayFamily(idle, at_once);
+        const std::string empty = Bytes(file);
+        std::string cart_good;               // (an untouched cartridge has no file)
+        for (int i = 0; i < 32; i++) cart_good += "BackUpRam Format";
+        cart_good.resize(0x80000);
+        cart_good[0x1000] = 0x41;
+        const auto put_cart = [&] { std::ofstream(cart, std::ios::binary | std::ios::trunc).write(cart_good.data(), std::streamsize(cart_good.size())); };
+        // destroys a memory's format, then writes one place in it without end, or (device: 0 or 1) formats it with the BIOS after a second
+        const auto breaker = [](bool of_cartridge, bool formats) {
+            Code b;
+            b.Const(4, 0x06025000); b.Const(5, kLibrary); b.Const(6, kConfig); b.Service(0x06000358);
+            b.PoolHere();
+            b.Const(1, of_cartridge ? 0x24000001 : 0x20180001); b.Set(0, 0x55); b.Const(2, of_cartridge ? 512 : 64);
+            const uint32_t wreck = b.pc;
+            b.StoreB(1, 0); b.Add(1, 2); b.Op(0x4210); b.BranchBack(false, wreck);
+            b.PoolHere();
+            if (formats)
+            {
+                b.Const(2, 9000000);
+                b.PoolHere();
+                const uint32_t wait = b.pc;
+                b.Op(0x4210); b.BranchBack(false, wait);
+                b.Set(4, of_cartridge); b.Bup(2);
+                b.PoolHere();
+                const uint32_t end = b.pc;
+                b.Bra(end); b.Nop();
+            }
+            else
+            {
+                b.Const(1, (of_cartridge ? 0x24000001 : 0x20180001) + 0x7FFF * 2); b.Set(0, 0);
+                b.PoolHere();
+                const uint32_t on = b.pc;
+                b.StoreB(1, 0); b.Add(0, 1);
+                b.Const(2, 7000000);         // (a second or so: each of these rests)
+                b.PoolHere();
+                const uint32_t wait = b.pc;
+                b.Op(0x4210); b.BranchBack(false, wait);
+                b.Bra(on); b.Nop();
+            }
+            return b.Done().parts[0].data;
+        };
+        put_cart();
+        int early = -1;
+        PlayFamily(breaker(true, false), [&] { if (g_pictures > 300 && early < 0) early = times("no format"); return g_pictures > 900; });
+        Check(Bytes(cart) == cart_good && early == 0 && times("no format") == 1 && times("cartridge.bcr") == 1, "cartridge's format destroyed for good: the file stays, said once and not at once: " + Told());
+        PlayFamily(breaker(true, false), [] { return g_pictures > 60; });
+        Check(Bytes(cart) == cart_good && times("no format") == 1, "cartridge's format destroyed, then Stop: the file stays, and it is said: " + Told());
+        // the game formats a memory itself, slowly: the player's saves go under another name before the empty one is written
+        for (const bool of_cartridge : { false, true })
+        {
+            const std::string what = of_cartridge ? "cartridge formatted by the game: " : "memory formatted by the game: ";
+            const fs::path here = of_cartridge ? cart : file, kept = g_folder / (of_cartridge ? "cartridge.before1.bcr" : "backup.before1.bkr");
+            const std::string& old = of_cartridge ? cart_good : good;
+            put(good); put_cart();
+            PlayFamily(breaker(of_cartridge, true), [&] { return fs::exists(kept) && fs::exists(here); });
+            Check(Bytes(kept) == old, what + "the saves from before are kept");
+            Check(Bytes(here).starts_with("BackUpRam Format") && Bytes(here).size() == old.size() && Bytes(here) != old, what + "the new memory is the file");
+            Check(times("before1") == 1 && times("no format") == 0 && times("damaged") == 0, what + "said as it is: " + Told());
+            fs::remove(kept, ec);
+        }
+        // the same in a new game, which has no saves to lose: nothing is kept and nothing said
+        fs::remove(cart, ec);
+        put(empty);
+        PlayFamily(breaker(false, true), [] { return g_pictures > 200; });
+        Check(Bytes(file) == empty && !fs::exists(g_folder / "backup.before1.bkr") && Told().empty(), "memory formatted by a new game: nothing is said: " + Told());
         put(good);
         bool reset = false;
         int then = 0;
-        PlayFamily(a.Done().parts[0].data, [&] {
+        PlayFamily(destroyer, [&] {
             if (!reset) { reset = true; then = g_pictures; ra_family_get(RA_FAMILY_ABI)->reset(g_family_game); }
             return g_pictures > then + 60;
         });
-        Check(Bytes(first).find("MYSAVE_1") != std::string::npos, "format destroyed, then a reset: the player's saves are kept");
+        Check(Bytes(first) == good, "format destroyed, then a reset: the player's saves are kept, as they were before");
         Check(Told().find("backup.damaged1.bkr") != std::string::npos, "format destroyed, then a reset: the player is told: " + Told());
         fs::remove(first, ec);
     }
@@ -1120,6 +1407,7 @@ int main(int argc, char** argv)
     {
         if (argc > 3 && !std::strcmp(argv[1], "--compare"))
             return Compare(argv[2], argv[3], argc > 4 ? std::max(1, std::atoi(argv[4])) : 300, argc > 5 ? std::atoi(argv[5]) : 0);
+        if (argc > 1 && !std::strcmp(argv[1], "--saver")) return Saver(); // (ours)
         if (argc > 2 && !std::strcmp(argv[1], "--own")) return Own(argv[2], argc > 3 ? argv[3] : nullptr);
         if (argc > 1) return Play(argv[1], argc > 2 ? std::max(1, std::atoi(argv[2])) : 300, argc > 3 ? argv[3] : nullptr);
         TestReader();

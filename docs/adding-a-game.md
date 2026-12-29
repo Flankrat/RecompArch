@@ -852,6 +852,14 @@ compositor as on Linux (`runtime/family/compositor_vulkan.cpp`), in AHardwareBuf
 compositor makes for ReXGlue (patch 0040), or as pixels in memory on a phone whose driver can't
 share timeline semaphores. Not run on a phone yet (batch 12).
 
+**Testing without a game or a key.** `python tools/x360_test/make_program.py <folder>` makes our own
+test program, a `default.xex` that isn't encrypted (recipe `recipes/x360/owntest`). Choose it in the
+hub's **Install a game...**, build it and play it like any game: it shows a moving picture and the four
+controllers, plays a tone, saves with A and ends with Start, and says in the log what it does (lines
+with `owntest:`). With `--auto` it saves and ends by itself; put in `game/OWNTEST_X360` before the build,
+`out/cores/x360/RecompArch_X360Test` is made, and `tools/x360_test/check.py` runs it without a graphics card
+and checks what it says (CI does this on Windows and Linux).
+
 `cores/x360/` and `recipes/x360/` are under the MIT licence (their LICENSE files); while they
 stay MIT they don't take code from `runtime/` or `tools/` (GPL).
 
