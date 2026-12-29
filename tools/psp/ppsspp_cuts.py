@@ -206,7 +206,7 @@ CUTS = [
     ('Core/PSPLoaders.cpp', '\tbool hasEncrypted = false;', '\t}', ''),
     ('Core/PSPLoaders.cpp', '\tif (!hasEncrypted) {', '\t}', ''),
     # --- a program that lies outside the memory stick can read its folder, but writes nothing on the PC
-    ('Core/PSPLoaders.cpp', '#include "Core/PSPLoaders.h"', '#include', '#include "Core/PSPLoaders.h"\n#include "read_only_folder.h"\n'),
+    ('Core/PSPLoaders.cpp', '#include "Core/PSPLoaders.h"', '#include', '#include "Core/PSPLoaders.h"\n#include "game_folder.h"\n#include "read_only_folder.h"\n'),
     ('Core/PSPLoaders.cpp', '\tif (pos != std::string::npos) {', '\tif (pos', '\tif (pos != std::string::npos && File::Exists(g_Config.memStickDirectory / (path.substr(pos) + "/" + file))) {\n'),
     ('Core/PSPLoaders.cpp', '\tauto fs = std::make_shared<DirectoryFileSystem>(', '\tauto fs', '\tauto fs = std::make_shared<ReadOnlyFolder>(&pspFileSystem, dir, FileSystemFlags::SIMULATE_FAT32 | FileSystemFlags::CARD);\n'),
     # --- the memory stick: what is there isn't lost by a call that fails on a PSP. (Facts from PPSSPP's later
@@ -285,7 +285,23 @@ CUTS = [
     ('Core/FileSystems/DirectoryFileSystem.cpp', '\tbool hideISOFiles = PSP_CoreParameter()', '\tbool hideISOFiles', '\tpsp_files::listing(localPath.ToString(), files);     // RecompArch\n\tbool hideISOFiles = PSP_CoreParameter().compat.flags().HideISOFiles;\n'),
     # --- a plain program (PRX, ELF) is one whatever its name: an installed game is rom.bin
     ('Core/Loaders.cpp', '\t\tif (extension == ".plf" ||', '\t\tif (extension', '\t\tif (extension == ".bin" || extension == ".plf" || strstr(filename.GetFilename().c_str(), "BOOT.BIN") ||     // RecompArch\n'),
-    # --- damaged files found by trying: a disc without a readable directory, a program whose lists lie outside it
+    # --- a program's own folder on the memory stick, PSP/GAME/<name>/ (families/psp/game_folder.h)
+    ('Core/HLE/sceIo.cpp', '\tauto memstickSystem = std::make_shared<DirectoryFileSystem>', '\tauto memstickSystem', '\tauto memstickSystem = recomp_psp_stick(&pspFileSystem, g_Config.memStickDirectory, memstickFlags);     // RecompArch\n'),
+    ('Core/HLE/sceIo.cpp', '#include "Core/HLE/sceIo.h"', '#include', '#include "Core/HLE/sceIo.h"\n#include "game_folder.h"\n'),
+    ('Core/PSPLoaders.cpp', '\tstd::string finalName = ms_path + file;', '\tstd::string finalName', """\tstd::string finalName = ms_path + file;
+\tif (const std::string own = recomp_psp_program_on_stick(); !own.empty()) {     // RecompArch
+\t\tfinalName = own;
+\t\tpspFileSystem.SetStartingDirectory(own.substr(0, own.find_last_of('/') + 1));
+\t}
+"""),
+    # --- damaged files found by trying: a disc without a readable directory, a program whose lists lie outside it, a packed disc whose
+    #     sectors are said to be shorter than the 2048 bytes that are read of each
+    ('Core/FileSystems/BlockDevices.cpp', '\treadBuffer = new u8[impl_->header->hunkbytes];', '\treadBuffer', """\tif (impl_->header->unitbytes < 2048 || impl_->header->hunkbytes % impl_->header->unitbytes != 0) {     // RecompArch
+\t\terrorString_ = "CHD error: its sectors are too short for a PSP disc";
+\t\treturn;
+\t}
+\treadBuffer = new u8[impl_->header->hunkbytes];
+"""),
     ('Core/FileSystems/ISOFileSystem.cpp', '\tTreeEntry *entry = treeroot;', '\tTreeEntry', '\tif (!treeroot)\n\t\treturn nullptr;\n\tTreeEntry *entry = treeroot;\n'),
     ('Core/HLE/sceKernelModule.cpp', '\tmodule->libstub = modinfo->libstub;', '\tmodule->libstub =', """\tfor (const auto &list : { std::pair<u32, u32>(modinfo->libent, modinfo->libentend), std::pair<u32, u32>(modinfo->libstub, modinfo->libstubend) }) {
 \t\tif (list.second != list.first && (((list.first | list.second) & 3) || list.second < list.first || !Memory::IsValidRange(list.first, list.second - list.first))) {
