@@ -682,7 +682,7 @@ if(WIN32 OR LINUX OR MACOS)
         target_compile_definitions(recomparch_wiimote_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
     else()
         target_compile_options(recomparch_wiimote_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
-        target_link_options(recomparch_wiimote_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_wiimote_test PRIVATE ${RECOMP_STATIC_CXX})
         target_link_libraries(recomparch_wiimote_test PRIVATE pthread)
     endif()
     set_target_properties(recomparch_wiimote_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
