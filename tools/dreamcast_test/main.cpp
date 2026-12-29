@@ -1290,7 +1290,7 @@ static void CheckCornerForms()
 // Every way to shade, blend, compare and store a dot, each against a value worked out by hand
 static void CheckDotForms()
 {
-    constexpr uint32_t AT = 0x300000, TEX = AT >> 3, PLAIN = 1u << 26, ALPHA = 1 << 20, OPAQUE = 1u << 29 | 2 << 22;
+    constexpr uint32_t AT = 0x300000, TEX = AT >> 3, PLAIN = 1u << 26, ALPHA = 1 << 20;
     // a surface over the whole picture at one depth; u and v are the same in every dot
     const auto surface = [](Scene& s, uint32_t list, uint32_t mode, uint32_t tsp, uint32_t tcw, uint32_t colour, float depth = 1, float u = 0, float v = 0) {
         Send(s.m, {0x80000000 | list << 24 | (tcw ? 8u : 0u), mode << 29, tsp, tcw, 0, 0, 0, 0});
@@ -1305,7 +1305,7 @@ static void CheckDotForms()
             for (uint32_t b = 0; b < 8; b++)
             {
                 Scene s;
-                surface(s, 0, 7, OPAQUE | ALPHA, 0, dst), end(s);
+                surface(s, 0, 7, SOLID | ALPHA, 0, dst), end(s);
                 surface(s, 2, 6, a << 29 | b << 26 | 2 << 22 | ALPHA, 0, src, 2);
                 s.Draw();
                 const uint32_t got = s.Dot(4, 4);
@@ -1325,7 +1325,7 @@ static void CheckDotForms()
             for (int k = 0; k < 3; k++)
             {
                 Scene s;
-                surface(s, 0, 7, OPAQUE, 0, 0xFFFF0000, 2), surface(s, 0, mode, OPAQUE, 0, 0xFF0000FF, float(k + 1)), s.Draw();
+                surface(s, 0, 7, SOLID, 0, 0xFFFF0000, 2), surface(s, 0, mode, SOLID, 0, 0xFF0000FF, float(k + 1)), s.Draw();
                 CHECK((s.Dot(4, 4) & 0xFFFFFF) == (passes[mode] >> k & 1 ? 0x0000FFu : 0xFF0000u));
             }
     }
@@ -1333,8 +1333,8 @@ static void CheckDotForms()
     {
         Scene s;
         s.m.Write(0xA05F811C, 0x80, 4);
-        surface(s, 0, 7, OPAQUE, 0, 0xFFFF0000, 2), end(s);
-        surface(s, 4, 0, OPAQUE | ALPHA, 0, alpha << 24 | 0x0000FF, 2), surface(s, 4, 7, OPAQUE | ALPHA, 0, 0xFF00FF00, 1), s.Draw();
+        surface(s, 0, 7, SOLID, 0, 0xFFFF0000, 2), end(s);
+        surface(s, 4, 0, SOLID | ALPHA, 0, alpha << 24 | 0x0000FF, 2), surface(s, 4, 7, SOLID | ALPHA, 0, 0xFF00FF00, 1), s.Draw();
         CHECK((s.Dot(4, 4) & 0xFFFFFF) == (alpha >= 0x80 ? 0x0000FFu : 0xFF0000u));
     }
     {   // the four ways to put texture and colour together, with the texture's alpha and the colour's in use or not. 4444: alpha 6, red F, green 5
@@ -1343,7 +1343,7 @@ static void CheckDotForms()
             {
                 Scene s;
                 for (uint32_t i = 0; i < 64; i++) s.m.Write(0xA4000000 + AT + i * 2, 0x6F50, 2);
-                surface(s, 0, 7, OPAQUE | way << 6 | (off & 1) << 19 | (off & 2 ? 0 : ALPHA), 2u << 27 | TEX, 0x33FF66CC), s.Draw();
+                surface(s, 0, 7, SOLID | way << 6 | (off & 1) << 19 | (off & 2 ? 0 : ALPHA), 2u << 27 | TEX, 0x33FF66CC), s.Draw();
                 const float ta = off & 1 ? 1 : 0.4f, ca = off & 2 ? 1 : 0.2f, t[3] = {1, 1 / 3.f, 0}, c[3] = {1, 0.4f, 0.8f};
                 const float a[4] = {ta, ta, ca, ca * ta};
                 const uint32_t got = s.Dot(4, 4);
@@ -1358,7 +1358,7 @@ static void CheckDotForms()
     }
     const auto texel = [&](uint32_t tsp, uint32_t tcw, float u, float v, auto fill) {
         Scene s;
-        fill(s.m), surface(s, 0, 7, OPAQUE | ALPHA | tsp, tcw | TEX, ~0u, 1, u, v), s.Draw();
+        fill(s.m), surface(s, 0, 7, SOLID | ALPHA | tsp, tcw | TEX, ~0u, 1, u, v), s.Draw();
         return s.Dot(4, 4);
     };
     {   // 1555: the upper bit is the alpha. Palettes of 16 and of 256 colours, each in its own piece of the 1024, in the four colour forms
@@ -1425,7 +1425,7 @@ static void CheckDotForms()
             {
                 Scene s;
                 s.m.Write(0xA05F8048, f.control, 4), s.m.Write(0xA05F8060, 0x200000 | (texture ? 1u << 24 : 0), 4);
-                surface(s, 0, 7, OPAQUE | ALPHA, 0, 0x40804040), s.Draw();
+                surface(s, 0, 7, SOLID | ALPHA, 0, 0x40804040), s.Draw();
                 uint32_t got = 0;
                 for (uint32_t i = 0; i < f.bytes; i++) got |= s.m.Read((texture ? 0xA4200000 : 0xA5200000) + 5 * 128 + 6 * f.bytes + i, 1) << i * 8;
                 CHECK(got == f.want);
@@ -1434,7 +1434,7 @@ static void CheckDotForms()
     {   // only what lies in the picture's window is stored
         Scene s;
         s.m.Write(0xA05F8068, 31 << 16 | 8, 4), s.m.Write(0xA05F806C, 31 << 16 | 4, 4);
-        surface(s, 0, 7, OPAQUE, 0, 0xFFFF0000), s.Draw();
+        surface(s, 0, 7, SOLID, 0, 0xFFFF0000), s.Draw();
         CHECK(s.Dot(8, 4) == 0xFFFF0000 && s.Dot(7, 4) == 0 && s.Dot(8, 3) == 0);
     }
     {   // the background: its corners are the n-th triangle of a strip, with or without places in a texture; it is as far as register 88 says
@@ -1443,7 +1443,7 @@ static void CheckDotForms()
             Scene s;
             const uint32_t size = packed_uv ? 5 : 6, colour = packed_uv ? 4 : 5;       // words a corner (and 3 of the header), and where its colour is
             s.m.Write(0xA05F808C, (size - 3) << 24 | 0x1000 << 3 | 3, 4), s.m.Write(0xA05F8088, F(1), 4);
-            s.m.Write(0xA5004000, 1u << 25 | (packed_uv ? 1u << 22 : 0), 4), s.m.Write(0xA5004004, OPAQUE | 1 << 6, 4), s.m.Write(0xA5004008, 1u << 27 | TEX, 4);
+            s.m.Write(0xA5004000, 1u << 25 | (packed_uv ? 1u << 22 : 0), 4), s.m.Write(0xA5004004, SOLID | 1 << 6, 4), s.m.Write(0xA5004008, 1u << 27 | TEX, 4);
             for (uint32_t i = 0; i < 64; i++) s.m.Write(0xA4000000 + AT + i * 2, 0xFFFF, 2);
             const float x[6] = {0, 0, 32, 0, 0, 32}, y[6] = {0, 32, 0, 0, 32, 0};
             for (uint32_t i = 0; i < 6; i++)
@@ -1451,7 +1451,7 @@ static void CheckDotForms()
                 const uint32_t at = 0xA500400C + i * size * 4;
                 s.m.Write(at, F(x[i]), 4), s.m.Write(at + 4, F(y[i]), 4), s.m.Write(at + colour * 4, i < 3 ? 0xFFFF0000 : 0xFF00FF00, 4);
             }
-            surface(s, 0, 6, OPAQUE, 0, 0xFF0000FF, 0.5f), s.Draw();
+            surface(s, 0, 6, SOLID, 0, 0xFF0000FF, 0.5f), s.Draw();
             CHECK(s.Dot(4, 4) == 0xFF00FF00);
         }
     }
