@@ -814,33 +814,23 @@ static void FinishSavesTests(const fs::path& nand)
         CHECK(ReadHostFile(nand / "shared2" / "stop" / "save") == (restarts ? "HALF!?hole" : "HALF!whole"));
     }
     // with a hub it is the hub that starts the game again, on Windows (Linux: this process becomes the new one)
-    // Until the program is ended the game's thread goes on writing. A file begun anew over an older one and still open shows it: at the
-    // reset the older one stays, half a minute later the new one takes its place
-    const fs::path anew = nand / "shared2" / "stop" / "anew";
-    const auto make = [&](const char* text) {
-        CHECK(game->CreateFile(0, 0, "/shared2/stop/anew", 0, rw) == FS::ResultCode::Success);
-        const FS::Fd fd = game->OpenFile(0, 0, "/shared2/stop/anew", FS::Mode::Write)->Release();
-        CHECK(game->WriteBytesToFile(fd, (const u8*)text, 5).has_value());
-        return fd;
-    };
-    CHECK(game->Close(make("older")) == FS::ResultCode::Success);
-    pass(2000);
-    CHECK(ReadHostFile(anew) == "older" && game->Delete(0, 0, "/shared2/stop/anew") == FS::ResultCode::Success);
-    const FS::Fd begun = make("newer");
+    // Until the program is ended the game's thread goes on writing: here a file that another program blocks at the reset, and no longer
+    // a minute after it
     CHECK(game->WriteBytesToFile(open, (const u8*)"+", 1).has_value());
     s_hub = true;
 #ifdef _WIN32
-    static fs::path s_anew;
+    static fs::path s_save;
     static std::string s_atTheReset;
-    s_anew = anew;
+    s_save = nand / "shared2" / "stop" / "save";
+    g_saveFileFailRename = [](const fs::path&, const fs::path& to) -> bool {
+        if (to.filename() != "save") return false;
+        if (s_hubAsked) throw ProgramEnds{ true };   // (the hub ends the program while it writes)
+        return true;
+    };
     const auto later = s_whenAsked;
     s_whenAsked = [] {
-        s_atTheReset = ReadHostFile(s_anew);
+        s_atTheReset = ReadHostFile(s_save);
         s_now += 60ull * TB_FREQ;
-        g_saveFileFailRename = [](const fs::path&, const fs::path& to) -> bool {   // (the hub ends the program while it writes)
-            if (to.filename() == "anew") throw ProgramEnds{ true };
-            return false;
-        };
     };
     std::atomic<bool> ended{ false };
     std::thread watch([&] {
@@ -858,17 +848,15 @@ static void FinishSavesTests(const fs::path& nand)
     watch.join();
     g_saveFileFailRename = nullptr;
     s_whenAsked = later;
-    CHECK(s_hubAsked == 1 && s_atTheReset == "older");
-    s_hubAsked = 0;
+    CHECK(s_hubAsked == 1 && s_atTheReset == "HALF!?hole");
+    pass(1000);   // (the test goes on, and the file isn't blocked any more)
 #else
     CHECK(s_hubAsked == 0);
 #endif
     CHECK(ReadHostFile(nand / "shared2" / "stop" / "save") == "HALF!?+ole");
     s_hub = s_mayEnd = false;
+    s_hubAsked = 0;
     CHECK(ends == 3 && game->Close(open) == FS::ResultCode::Success);
-    CHECK(game->WriteBytesToFile(begun, (const u8*)"!", 1).has_value() && game->Close(begun) == FS::ResultCode::Success);
-    pass(2000);
-    CHECK(ReadHostFile(anew) == "newer!");
 
     // a game that hangs in the middle: given up after the limit, the old file stays
     CHECK(game->Delete(0, 0, "/shared2/stop/save") == FS::ResultCode::Success);
