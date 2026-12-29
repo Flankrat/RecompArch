@@ -6,6 +6,7 @@
 #include "input/wiimote_report.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 using namespace wiimote;
@@ -99,5 +100,6 @@ int main()
     }
     PortsTest(Check);
     printf(s_failed ? "%d FAILED\n" : "ALL PASSED (0 failed)\n", s_failed);
-    return s_failed ? 1 : 0;
+    fflush(stdout);
+    std::_Exit(s_failed ? 1 : 0);   // (the remotes' threads never end: nothing may be taken down under them)
 }
