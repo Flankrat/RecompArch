@@ -385,8 +385,8 @@ piece can be compiled too. A jump through lr (`cpu.cpp` `GoOnAt`, for `ppc_lr_ju
 loaded-code piece that ends in one) now runs a ready loaded-code piece there (never asks for
 one: such a jump also starts a program just loaded), and while another recompiled program of
 the disc is in main.dol's place (Call of Duty 2's levels start the next level the same way)
-the disc's pieces are used too, the rest of the loaded code staying with the interpreter as
-before. Only for releases with other programs on the disc (tools/regions.py `Executable`); also
+the disc's pieces are used too, and since Dec 28 2026 other loaded code gets pieces there as it does
+while main.dol runs. Only for releases with other programs on the disc (tools/regions.py `Executable`); also
 made for a library built before (a build that finds the code unchanged), and a piece that
 doesn't compile isn't tried again for the same library.
 
