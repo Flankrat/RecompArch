@@ -323,9 +323,25 @@ def game_gear():
     start(a, irq="quiet", nmi="nothing")
     a.label("main")
     registers(a, (0x06, 0x80, 0xFF, 0xFF, 0xFF, 0xFF, 0xFB, 0x00, 0x00, 0x00, 0xFF))
-    address(a, 0x3F00)
-    a("LD A,n", 0xD0)
-    a("OUT (n),A", DATA)
+    address(a, 32)  # tile 1: all colour 1
+    a("LD B,n", 8)
+    a.label("tile")
+    for v in (0xFF, 0, 0, 0):
+        a("LD A,n", v)
+        a("OUT (n),A", DATA)
+    a("DJNZ e", "tile")
+    address(a, 0x3F00)  # one sprite, in the corner of what the screen shows: 48, 24
+    for v in (23, 0xD0):
+        a("LD A,n", v)
+        a("OUT (n),A", DATA)
+    address(a, 0x3F80)
+    for v in (48, 1):
+        a("LD A,n", v)
+        a("OUT (n),A", DATA)
+    address(a, 0xC022)  # its colour: 000F, red
+    for v in (0x0F, 0x00):
+        a("LD A,n", v)
+        a("OUT (n),A", DATA)
     address(a, 0xC000)
     for v in (0xF8, 0x04):  # red 8, green F, blue 4
         a("LD A,n", v)
@@ -421,6 +437,109 @@ def board(size, choices, at=0, looks=(0x1FF0, 0x3FF0, 0x5FF0, 0x7FF0, 0x9FF0, 0x
     return bytes(rom)
 
 
+def big(body):
+    """64 KB on Sega's board that starts at `body` and then rests."""
+    a = Asm(0)
+    start(a, irq="quiet", nmi="nothing")
+    a.label("main")
+    body(a)
+    a.label("rest")
+    a("JR e", "rest")
+    a.pad(0x10000)
+    return a.bytes()
+
+
+def keeps(control, where):
+    """Writes one byte into the cartridge's memory, takes it back 60 pictures later (the time that a loop takes), and rests."""
+    def body(a):
+        a("LD A,n", control)
+        a("LD (nn),A", 0xFFFC)
+        a("LD A,n", 0x77)
+        a("LD (nn),A", where)
+        a("LD D,n", 60)
+        a.label("pictures")
+        a("LD BC,nn", 2297)  # 26 cycles each
+        a.label("wait")
+        a("DEC BC")
+        a("LD A,B")
+        a("OR A,C")
+        a("JR NZ,e", "wait")
+        a("DEC D")
+        a("JR NZ,e", "pictures")
+        a("XOR A,A")
+        a("LD (nn),A", where)
+    return big(body)
+
+
+def switched_off(a):
+    """Takes the cartridge away from under itself through port 3E: from the next instruction on there is nothing but FF."""
+    a("LD A,n", 0xE8)
+    a("OUT (n),A", 0x3E)
+    a("LD A,n", 0x5A)
+    a("LD (nn),A", 0xC100)
+
+
+def restless(a):
+    """Chooses 240 lines while line 100 to 199 is drawn and 192 lines else: the chip never comes to the line where a picture ends."""
+    registers(a, (0x06, 0xC0))
+    a.label("loop")
+    a("IN A,(n)", 0x7E)
+    a("LD C,n", 0xC0)
+    a("SUB A,n", 100)
+    a("CP A,n", 100)
+    a("JR NC,e", "choose")
+    a("LD C,n", 0xC8)
+    a.label("choose")
+    a("LD A,C")
+    a("OUT (n),A", VDP)
+    a("LD A,n", 0x81)
+    a("OUT (n),A", VDP)
+    bump(a, 0xC000)
+    a("JR e", "loop")
+
+
+def mixed():
+    """Leaves mode 4 in the middle of a line whose sprites were read in it: the second byte of their shape, 15h, is then their colour."""
+    a = Asm(0)
+    start(a, irq="line", nmi="nothing")
+    a.label("line")
+    a("LD A,n", 0x10)
+    a("OUT (n),A", VDP)
+    a("LD A,n", 0x80)
+    a("OUT (n),A", VDP)
+    a("IN A,(n)", VDP)
+    a("LD B,n", 12)  # until the next line
+    a.label("wait")
+    a("DJNZ e", "wait")
+    registers(a, (0x14,))
+    a("EI")
+    a("RETI")
+    a.label("main")
+    registers(a, (0x04, 0x80, 0xFF, 0xFF, 0xFF, 0xFF, 0xFB, 0x00, 0x00, 0x00, 99))
+    address(a, 32)
+    a("LD B,n", 8)
+    a.label("tile")
+    for v in (0xFF, 0x15, 0, 0):
+        a("LD A,n", v)
+        a("OUT (n),A", DATA)
+    a("DJNZ e", "tile")
+    address(a, 0x3F00)
+    for v in [95] * 8 + [0xD0]:
+        a("LD A,n", v)
+        a("OUT (n),A", DATA)
+    address(a, 0x3F80)
+    for k in range(8):
+        for v in (0x88 + 8 * k, 1):
+            a("LD A,n", v)
+            a("OUT (n),A", DATA)
+    registers(a, (0x14, 0xC0))
+    a("EI")
+    a.label("rest")
+    a("JR e", "rest")
+    a.pad(0x8000)
+    return a.bytes()
+
+
 def codemasters():
     rom = bytearray(board(0x20000, ((0x8000, 5), (0x4000, 6), (0x0000, 0), (0x8000, 1))))
     rom[0x7FE6:0x7FEA] = (0x1234).to_bytes(2, "little") + (0x10000 - 0x1234).to_bytes(2, "little")
@@ -442,6 +561,12 @@ def programs():
         "gear": game_gear(),
         "sg": sg1000(True),
         "sg_plain": sg1000(False),
+        "keeps8": keeps(0x08, 0x8010),
+        "keeps16": keeps(0x08, 0xA010),
+        "keeps32": keeps(0x0C, 0x8010),
+        "switched_off": big(switched_off),
+        "restless": big(restless),
+        "mixed": mixed(),
         "codemasters": codemasters(),
         "msx": made_for(board(0x10000, msx), 0x77EFE84A, 0x1800),
         "nemesis": made_for(board(0x10000, msx, 0xE000), 0xE316C06D, 0x1800),

@@ -2,7 +2,9 @@ For MesenCE b21adf2 (GPL-3.0-or-later, Copyright (C) 2014-2026 Sour, 2026 contri
 The lists of a line's sprites have room for 64, and three things went past their end: with no limit of sprites the ones beyond
 the eighth were counted twice (found by RecompArch's family test with AddressSanitizer: a crash with 37 sprites or more in one line); a
 picture switched on or changed to another mode in the middle of a line goes on with counters of the line before; and tables at the
-very end of the picture chip's memory are then read a little beyond it. With the limit on, nothing changes in a picture.
+very end of the picture chip's memory are then read a little beyond it. A mode changed behind the reading of a line's sprites also led
+past the 16 colours of the old modes: other colours in every run, found with made-up programs. With the limit on, nothing changes in a
+picture of a program that doesn't change the mode there.
 
 diff --git a/Core/SMS/SmsVdp.cpp b/Core/SMS/SmsVdp.cpp
 --- a/Core/SMS/SmsVdp.cpp
@@ -82,3 +84,13 @@ diff --git a/Core/SMS/SmsVdp.cpp b/Core/SMS/SmsVdp.cpp
  		_spriteShifters[_spriteIndex].SpriteX = _videoRam[spriteAddr + _inRangeSprites[_inRangeSpriteIndex] * 4 + 1];
  		uint8_t sprY = _videoRam[spriteAddr + _inRangeSprites[_inRangeSpriteIndex] * 4] + 17;
  		_spriteShifters[_spriteIndex].SpriteRow = (scanline - sprY) >> (uint8_t)_state.EnableDoubleSpriteSize;
+@@ -1186,7 +1204,8 @@
+ 	if(_state.UseMode4) {
+ 		return _internalPaletteRam[0x10 + spritePixelColor];
+ 	} else {
+-		return _activeSgPalette[spritePixelColor];
++		//RecompArch: a sprite read in mode 4 and drawn in another has more than a colour there
++		return _activeSgPalette[spritePixelColor & 0x0F];
+ 	}
+ }
+ 

@@ -66,6 +66,7 @@ static inline uint32_t sms_crc(const uint8_t* bytes, size_t size)
 static inline int sms_is_cart(const uint8_t* bytes, size_t size, int console)
 {
     size_t i;
+    int same = 1, text = 1;
     if (size % 0x400 == SMS_HEADER)
     {
         if (size < SMS_HEADER + SMS_SMALLEST)
@@ -76,10 +77,12 @@ static inline int sms_is_cart(const uint8_t* bytes, size_t size, int console)
         return 0;
     if (bytes[0] == 0xFF || bytes[0] == 0x76) /* RST 38h into nothing, a halt: what empty chips and other files begin with */
         return 0;
-    for (i = 1; i < 256; i++) /* filled with one value */
-        if (bytes[i] != bytes[0])
-            return 1;
-    return 0;
+    for (i = 0; i < 256; i++)
+    {
+        same &= bytes[i] == bytes[0]; /* filled with one value */
+        text &= bytes[i] >= 0x20 || (bytes[i] >= 9 && bytes[i] <= 13); /* a program has other bytes there: addresses, empty places */
+    }
+    return !same && !text;
 }
 
 static inline int sms_board(const uint8_t* rom, size_t size, uint32_t crc)

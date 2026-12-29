@@ -186,6 +186,7 @@ public:
     SmsCpu(SmsConsole* console, SmsMemoryManager* memory);
     void Exec();  // one instruction, a piece of compiled code, or an interrupt
     void PictureDone() { Cpu.limit = 0; }
+    uint64_t Until = UINT64_MAX; // (in cycles) no longer than this for a picture
     size_t AddCode(const SmsBlock* blocks, size_t count);
 
     // asked by the picture chip
@@ -283,7 +284,8 @@ private:
     ConsoleRegion _region;
     SmsControlManager _pads;
     vector<uint8_t> _given; // the cartridge's memory at the start
-    uint32_t _given_size = 0;
+    uint32_t _kept_size = 0; // how much of it the game has used so far, or was given
+    bool _late = false;
     unique_ptr<SmsVdp> _vdp;
     unique_ptr<SmsPsg> _psg;
     unique_ptr<SmsMemoryManager> _memory;

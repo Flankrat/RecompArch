@@ -173,6 +173,8 @@ static void Compiled()
     Same(show_file, show_blocks, SMS_MASTER_SYSTEM, "show");
     Same(gear_file, gear_blocks, SMS_GAME_GEAR, "gear");
     Same(sg_file, sg_blocks, SMS_SG1000, "sg");
+    Same(switched_off_file, switched_off_blocks, SMS_MASTER_SYSTEM, "switched_off");
+    Same(restless_file, restless_blocks, SMS_MASTER_SYSTEM, "restless");
     Same(codemasters_file, codemasters_blocks, SMS_MASTER_SYSTEM, "codemasters");
     Same(msx_file, msx_blocks, SMS_MASTER_SYSTEM, "msx");
     Same(nemesis_file, nemesis_blocks, SMS_MASTER_SYSTEM, "nemesis");
@@ -218,6 +220,31 @@ static void MasterSystem()
     Check(std::fabs(sms_machine_rate(e.m) - 49.70) < 0.01 && std::fabs((double)e.heard.size() / 2 / 300 - (int)SMS_SOUND_RATE / 49.70) < 3, "a European console: 50 pictures a second");
 }
 
+// A program that makes the picture chip miss the end of every picture: they come all the same, at the console's speed
+static void Restless()
+{
+    Console c(File(restless_file));
+    c.Run(10);
+    const uint8_t before = c.Memory(0xC000);
+    const uint64_t cycles = sms_machine_processor(c.m)->cycles;
+    c.heard.clear();
+    c.Run(100);
+    const double each = (double)(sms_machine_processor(c.m)->cycles - cycles) / 100;
+    Check(std::fabs(each - 262 * 228) < 30 && std::fabs((double)c.heard.size() / 2 / 100 - (int)SMS_SOUND_RATE / 59.922) < 4, "pictures that the chip never ends");
+    Check(c.Memory(0xC000) != before && (c.size.height == 192 || c.size.height == 240), "and the program goes on");
+}
+
+// Sprites read in one mode and drawn in another: one of the 16 colours, not whatever lies behind them in the PC's memory
+static void Mixed()
+{
+    Console c(File(mixed_file));
+    c.Run(5);
+    Check(c.Count(0xFF0000FF) >= 40, "a mode changed in the middle of a line");
+    if (c.Count(0xFF0000FF) < 40)
+        for (uint32_t y = 98; y < 104; y++)
+            std::printf("  line %u: %08X %08X\n", y, c.out[y * 256 + 0x90], c.out[y * 256 + 0xC0]);
+}
+
 static void Saves()
 {
     Console c(File(show_file));
@@ -231,6 +258,18 @@ static void Saves()
     again.Run(60);
     kept = again.Kept();
     Check(kept.size() == 0x2000 && kept[0] == 2 && std::count(kept.begin() + 0x100, kept.end(), 2) == 0x1F00, "it is there again after the next start, and a long save arrives whole");
+    // each part of the memory by itself: 8, 16 and 32 KB; and when the game has taken its byte back, the save is there all the same, empty
+    const struct { const Bytes file; size_t size, at; } parts[] = {{File(keeps8_file), 0x2000, 0x10}, {File(keeps16_file), 0x4000, 0x2010}, {File(keeps32_file), 0x8000, 0x4010}};
+    for (const auto& p : parts)
+    {
+        Console k(p.file);
+        k.Run(5);
+        Bytes b = k.Kept();
+        Check(b.size() == p.size && b[p.at] == 0x77, "a save as long as what the game uses");
+        k.Run(70);
+        b = k.Kept();
+        Check(b == Bytes(p.size, 0), "a save the game deletes doesn't disappear: it is empty");
+    }
     Console large(File(show_file), SMS_MASTER_SYSTEM, {}, Bytes(0x8000, 0x55));
     Check(large.Kept() == Bytes(0x8000, 0x55), "a save of 32 KB doesn't shrink");
     Console sg(File(sg_file), SMS_SG1000);
@@ -255,9 +294,13 @@ static void Others()
     Check(j.Memory(0xC002) == 0x80, "a Japanese one says so");
     Check(g.size.width == 160 && g.size.height == 144 && g.size.aspect > 1.33f && g.size.aspect < 1.34f, "the Game Gear's own screen");
     // 12 bits: red 8, green F, blue 4, each through five bits
-    Check(g.Count(0xFF8CFF42) == 160 * 144, "a colour of the Game Gear");
-    if (g.Count(0xFF8CFF42) != 160 * 144)
-        std::printf("  %08X\n", g.out[0]);
+    Check(g.Count(0xFF8CFF42) == 160 * 144 - 64, "a colour of the Game Gear");
+    bool corner = g.Count(0xFFFF0000) == 64;
+    for (uint32_t i = 0; i < 64; i++)
+        corner &= g.out[i / 8 * 160 + i % 8] == 0xFFFF0000;
+    Check(corner, "its screen shows the middle of the picture: a sprite at 48, 24 is in the corner");
+    if (!corner)
+        std::printf("  %zu red points, the first point %08X\n", g.Count(0xFFFF0000), g.out[0]);
     g.Run(200);
     Check(std::fabs(Pitch(g.heard, 0) - 440.4) < 3 && Pitch(g.heard, 1) == 0, "sound on the left side alone");
 
@@ -320,6 +363,11 @@ static void Files()
     Check(refused({}, SMS_MASTER_SYSTEM, "Master System"), "an empty file");
     Check(refused(Bytes(100, 1), SMS_GAME_GEAR, "Game Gear") && refused(Bytes(SMS_HEADER + 100, 1), SMS_GAME_GEAR, "Game Gear"), "a short one");
     Check(refused(Bytes(0x8000, 0), SMS_SG1000, "SG-1000") && refused(Bytes(0x8000, 0xFF), SMS_MASTER_SYSTEM, "isn't"), "one filled with one value");
+    Bytes text;
+    while (text.size() < 0x8000)
+        for (const char c : std::string("This is a text, no game.\r\n"))
+            text.push_back((uint8_t)c);
+    Check(refused(text, SMS_MASTER_SYSTEM, "Master System") && refused(text, SMS_GAME_GEAR, "Game Gear"), "a text");
     Check(refused(File(show_file), SMS_SG1000, "SG-1000"), "one too large for an SG-1000");
     Check(refused(Bytes((size_t)SMS_LARGEST + SMS_HEADER + 1, 1), SMS_MASTER_SYSTEM, "larger"), "one larger than any cartridge");
     char name[64];
@@ -350,6 +398,8 @@ int main(int argc, char** argv)
     Files();
     Compiled();
     MasterSystem();
+    Restless();
+    Mixed();
     Saves();
     Others();
     Boards();

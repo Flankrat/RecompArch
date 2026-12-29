@@ -157,7 +157,8 @@ private:
     // The console with this cartridge, switched on; false: the one before stays
     bool Make(const std::vector<uint8_t>& kept)
     {
-        const bool any = std::any_of(kept.begin(), kept.end(), [](uint8_t v) { return v != 0; });   // (else it is an empty memory's, not a save)
+        // (all of it and empty: what SaveRead gave before the first picture, no save. A smaller empty one is a save the game has deleted)
+        const bool any = !kept.empty() && (kept.size() != SMS_KEPT_SIZE || std::any_of(kept.begin(), kept.end(), [](uint8_t v) { return v != 0; }));
         SmsMachine* m = sms_machine_new(&m_file, kConsole, &m_options, any ? kept.data() : nullptr, any ? (uint32_t)kept.size() : 0);
         if (!m) return false;
         if (m_sms) (void)Code();   // (what the one before noted)

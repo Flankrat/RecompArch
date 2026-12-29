@@ -31,7 +31,7 @@ def found(data):
 
 class Files(unittest.TestCase):
     def test_what_is_no_game(self):
-        for data in (b"", bytes(0x8000), b"\xFF" * 0x8000, b"\1" * 100, b"\1\2" * 0x200001):
+        for data in (b"", bytes(0x8000), b"\xFF" * 0x8000, b"\1" * 100, b"\1\2" * 0x200001, b"This is a text.\r\n" * 3000):
             with self.assertRaises(BadFile):
                 Cart(data)
 
@@ -43,7 +43,8 @@ class Files(unittest.TestCase):
 
     def test_boards(self):
         self.assertEqual({k: Cart(v).board for k, v in make_tests.programs().items()}, {
-            "show": "sega", "busy": "sega", "gear": "none", "sg": "none", "sg_plain": "none", "codemasters": "codemasters",
+            "show": "sega", "busy": "sega", "gear": "none", "sg": "none", "sg_plain": "none",
+            "keeps8": "sega", "keeps16": "sega", "keeps32": "sega", "switched_off": "sega", "restless": "sega", "mixed": "none", "codemasters": "codemasters",
             "msx": "msx", "nemesis": "msx", "korean": "korean", "sega": "sega"})
         nemesis = Cart(make_tests.programs()["nemesis"])
         first = nemesis.entries()[0][1]

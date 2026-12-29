@@ -129,7 +129,7 @@ void SmsCpu::LookAtBanks()
 void SmsCpu::Exec()
 {
     const uint64_t before = Clock;
-    Cpu.limit = UINT64_MAX; // until the picture is done
+    Cpu.limit = Until; // until the picture is done, mostly
     const SmsBlock* b = nullptr;
     const bool waits = Cpu.halted != 0;
     const uint32_t place = waits ? 0 : PlaceOf(Cpu.pc);
@@ -216,7 +216,7 @@ SmsConsole::SmsConsole(const SmsFile& file, int console, const SmsOptions& optio
 {
     vector<uint8_t> bytes(file.bytes, file.bytes + file.size), none;
     if (kept)
-        _given_size = std::min<uint32_t>(kept_size, SMS_KEPT_SIZE), _rest.GetBatteryManager()->Kept.assign(kept, kept + _given_size);
+        _kept_size = std::min<uint32_t>(kept_size, SMS_KEPT_SIZE), _rest.GetBatteryManager()->Kept.assign(kept, kept + _kept_size);
     SetOptions(options);
     SmsFmAudio* no_fm = nullptr; // (never asked: EmuSettings has it switched off)
     _vdp.reset(new SmsVdp());
@@ -248,9 +248,19 @@ void SmsConsole::RunFrame(uint8_t pad1, uint8_t pad2)
     if (_model == SmsModel::Sg) // its button makes the same interrupt as the Master System's, where the picture chip sees to it
         _cpu->SetNmiLevel(_pads.IsPausePressed());
     _rest.GetSoundMixer()->Sound.clear();
+    // A picture is done when the chip comes to the line behind its last one. A program that changes the number of lines at the wrong moments
+    // makes it miss that line every time. So this ends without it as well: at first after the longest time between two pictures (one of
+    // 192 lines, then one of 240), then each time a television's picture has passed. What has been drawn is shown.
     const uint16_t picture = _vdp->GetFrameCount();
-    while (picture == _vdp->GetFrameCount())
+    _cpu->Until = _cpu->Clock + (uint64_t)(_vdp->GetScanlineCount() + (_late ? 0 : 240 - 192 + 1)) * 228;
+    while (picture == _vdp->GetFrameCount() && _cpu->Clock < _cpu->Until)
         _cpu->Exec();
+    _late = picture == _vdp->GetFrameCount();
+    if (_late)
+    {
+        memcpy(_rest.GetVideoDecoder()->Picture.data(), _vdp->GetScreenBuffer(false), SMS_WIDTH * SMS_LINES * sizeof(uint16_t));
+        Lines = _vdp->GetState().VisibleScanlineCount;
+    }
     _psg->Run();
     _psg->PlayQueuedAudio();
 }
@@ -259,7 +269,8 @@ void SmsConsole::ProcessEndOfFrame()
     Lines = _vdp->GetState().VisibleScanlineCount;
     _cpu->PictureDone();
 }
-// The size of the save by which parts were changed, as SmsMemoryManager::SaveBattery has it; one that was there never shrinks
+// The size of the save by which parts were changed, as SmsMemoryManager::SaveBattery has it. It never shrinks: a game that saves and
+// then deletes its save has the memory as it was at the start, and the file still has to hear of it
 const uint8_t* SmsConsole::Kept(uint32_t* used)
 {
     *used = 0;
@@ -268,7 +279,7 @@ const uint8_t* SmsConsole::Kept(uint32_t* used)
     const uint8_t* now = (const uint8_t*)_rest.GetMemory(MemoryType::SmsCartRam).Memory;
     const auto changed = [&](uint32_t from, uint32_t size) { return memcmp(now + from, _given.data() + from, size) != 0; };
     *used = changed(0x4000, 0x4000) ? 0x8000 : changed(0x2000, 0x2000) ? 0x4000 : changed(0, 0x2000) ? 0x2000 : 0;
-    *used = std::max(*used, _given_size);
+    *used = _kept_size = std::max(*used, _kept_size);
     return now;
 }
 

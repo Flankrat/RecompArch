@@ -338,6 +338,29 @@ int Said(const char* what)
     return n;
 }
 
+// A new game saves and deletes its save again: the file follows, and is still empty at the next start
+void Deleted(const fs::path& root)
+{
+    s_hub.settings.clear();
+    s_hub.game = root / "Deleted";
+    const fs::path save = s_hub.game / "saves" / "Deleted.sav";
+    Write(s_hub.game / "game" / kRetroGameFile, Bytes(std::begin(keeps8_file), std::end(keeps8_file)));
+    for (int start = 0; start < 2; start++)
+    {
+        Session s;
+        Check(s.Open(s_hub.game / "game"), "opens");
+        s.Start();
+        WaitPictures(50);   // (written once it is quiet for half a second; taken back after a second)
+        Bytes b = Read(save);
+        Check(b.size() == kSave && b[0x10] == 0x77, "a new save is written");
+        WaitPictures(60);
+        b = Read(save);
+        Check(b == Bytes(kSave, 0), "deleted in the game: deleted in the file too");
+        s.Stop();
+        Check(Read(save) == Bytes(kSave, 0), "also after Stop");
+    }
+}
+
 // The two others: each library is its own console
 void Others(const fs::path& root)
 {
@@ -627,6 +650,7 @@ int main(int argc, char** argv)
     Row();
     Family(root);
     Stopped(root);
+    Deleted(root);
     Others(root);
     std::error_code ec;
     fs::remove_all(root, ec);

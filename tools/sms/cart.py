@@ -46,7 +46,8 @@ class Cart:
             raise BadFile("This file is larger than any cartridge for this console.")
         if len(data) % 0x400 == HEADER:
             data = data[HEADER:]
-        if len(data) < SMALLEST or len(data) > LARGEST or data[0] in (0xFF, 0x76) or data[:256] == data[:1] * 256:
+        if len(data) < SMALLEST or len(data) > LARGEST or data[0] in (0xFF, 0x76) or data[:256] == data[:1] * 256 or \
+                all(b >= 0x20 or 9 <= b <= 13 for b in data[:256]):  # (text)
             raise BadFile("This isn't a Master System, Game Gear or SG-1000 game.")
         self.used, self.crc = len(data), zlib.crc32(data)
         self.board, self.windows, self.registers = _board(data, self.crc)
