@@ -963,8 +963,10 @@ class FamilyTest(unittest.TestCase):
             return float(next(line for line in lines if line.startswith('it took')).split()[2])
         slow = {'RECOMP_TEST_SLOW_GRAPHICS': '20000'}
         image, saves = self.saving_game('stubborn card', ends=False, removes=('save', 'short'))
-        status, lines = self.play('--seconds=2', '--ends-at-stop', image=image, **slow)
+        # (stopped as soon as the half one is there: after a fixed time a busy PC would not have got to it yet)
+        status, lines = self.play('--after=half saved:0', '--ends-at-stop', image=image, **slow)
         self.assertEqual(status, 0, lines)
+        self.assertTrue(any('half saved' in line for line in lines), lines)
         self.assertIn('stop: 0', lines)
         self.assertTrue([line for line in lines if line.startswith('[notice]') and 'The save from before that was kept' in line], lines)
         self.assertEqual(sorted(os.listdir(os.path.dirname(saves))), ['mlc', 'save', 'sdcard'])
@@ -1728,6 +1730,22 @@ class FamilyTest(unittest.TestCase):
         self.assertEqual(told, [], lines)
         self.assertEqual([line for line in said if line.startswith('out')], ['out 0', 'out ffffffff', 'out ffffffff', f'out {1030001:x}', 'out 0', 'out 0'], lines)
         self.assertEqual({line.split()[-1] for line in said if not line.startswith('out')}, {'0'}, lines)      # (every call itself went well)
+
+    def test_the_result_of_going_online_is_no_success(self):
+        # by the C names as by the C++ ones: the call begins, and what it hands out afterwards is a failure (below zero), never 0
+        result = 'GetConnectResult__Q2_2nn2acFPQ2_2nn6Result'
+        for begin, close in (('ConnectAsync__Q2_2nn2acFv', 'Close__Q2_2nn2acFv'), ('ACConnectAsync', 'ACClose')):
+            with self.subTest(begin=begin):
+                said, told, lines = self.answers('result ' + begin, [
+                    ('nn_ac', 'ACInitialize'), ('nn_ac', begin), ('nn_ac', 'GetStatus__Q2_2nn2acFPQ3_2nn2ac6Status', 'out'), ('hex', 'out'),
+                    ('nn_ac', result, 'out'), ('hex', 'out'), ('nn_ac', close),
+                    ('nn_ac', 'GetStatus__Q2_2nn2acFPQ3_2nn2ac6Status', 'out'), ('hex', 'out')], out=b'\x55' * 4)
+                self.assertEqual(told, [], lines)
+                failure = f'{5 << 29 | 13 << 20 | 1:x}'
+                self.assertEqual([line for line in said if line.startswith('out')], ['out ffffffff', 'out ' + failure, 'out 0'], lines)
+                answered = [line.split() for line in said if not line.startswith('out')]
+                self.assertEqual([answer for name, answer in answered if name != result], ['0'] * 5, lines)
+                self.assertEqual([answer for name, answer in answered if name == result], [failure], lines)
 
     def test_the_player_and_the_players_saves(self):
         shutil.rmtree(os.path.join(self.here, 'saves'), ignore_errors=True)
