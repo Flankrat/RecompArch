@@ -106,7 +106,8 @@ bool HubLink_AskRestart()
 {
     if (s_mayEnd && !s_hubAsked) throw ProgramEnds{ true };   // (asked, the hub starts the game, and nobody else)
     printf("FAILED: the program would restart here\n");
-    std::exit(1);
+    fflush(stdout);
+    std::_Exit(1);   // (at once: other threads of the test are waiting, and exit would wait for them)
 }
 // devices other units make (not checked here). /dev/net/kd/request is a device that counts its
 // ioctlv calls and answers 0, so a test can see whether the framework let a request through.
