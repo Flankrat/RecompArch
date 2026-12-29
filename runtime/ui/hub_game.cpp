@@ -171,7 +171,7 @@ void HubGame_Poll()
     // (not once Stop was pressed or the hub closes: the player's last word counts)
     if (std::exchange(s_restartAsked, false) && !s_stopping)
     {
-        LOG_INFO("hub: the game couldn't reset in place; starting it again");
+        LOG_INFO("hub: the game can't reset by itself; starting it again");
         HubGame_Restart();
         return;
     }

@@ -87,6 +87,15 @@ static bool s_mayEnd = false;
     printf("FAILED: the program would end here (%d)\n", code);
     std::exit(1);
 }
+// (there: the hub is asked, and the real one doesn't come back before the program is ended)
+static bool s_hub = false;
+static int s_hubAsked = 0;
+bool HubLink_AskRestart()
+{
+    if (!s_hub) return false;
+    s_hubAsked++;
+    throw ProgramEnds{ true };
+}
 [[noreturn]] void Platform_Restart(bool, bool)
 {
     if (s_mayEnd) throw ProgramEnds{ true };
@@ -786,13 +795,24 @@ static void FinishSavesTests(const fs::path& nand)
         }
         CHECK(ReadHostFile(nand / "shared2" / "stop" / "save") == (restarts ? "HALF!?hole" : "HALF!whole"));
     }
-    s_mayEnd = false;
-    CHECK(ends == 2 && game->Close(open) == FS::ResultCode::Success);
+    // with a hub it is the hub that starts the game again, on Windows (Linux: this process becomes the new one)
+    s_hub = true;
+    CHECK(game->WriteBytesToFile(open, (const u8*)"+", 1).has_value());
+    try { IOS_HotReset(); }
+    catch (const ProgramEnds& e) { ends += e.restarts; }
+#ifdef _WIN32
+    CHECK(s_hubAsked == 1);
+#else
+    CHECK(s_hubAsked == 0);
+#endif
+    CHECK(ReadHostFile(nand / "shared2" / "stop" / "save") == "HALF!?+ole");
+    s_hub = s_mayEnd = false;
+    CHECK(ends == 3 && game->Close(open) == FS::ResultCode::Success);
 
     // a game that hangs in the middle: given up after the limit, the old file stays
     CHECK(game->Delete(0, 0, "/shared2/stop/save") == FS::ResultCode::Success);
     CHECK(!IOS_FinishNandSaves(20));
-    CHECK(ReadHostFile(nand / "shared2" / "stop" / "save") == "HALF!?hole");
+    CHECK(ReadHostFile(nand / "shared2" / "stop" / "save") == "HALF!?+ole");
     CHECK(LogContains("still saving after 20 ms"));
 }
 

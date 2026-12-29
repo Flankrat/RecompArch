@@ -36,6 +36,7 @@
 #include "version_info.h"
 
 #include "../cpu/cpu.h"
+#include "../hub_link.h"
 #include "../hw/hw.h"
 #include "../input/gamepad.h"
 #include "../kernel/memory.h"
@@ -537,5 +538,14 @@ void IOS::HLE::IOS_HotReset()
 {
     LOG_INFO("IOS: the game asked for a reset; starting it again");
     if (s_nand) s_nand->WriteAll();
+#ifdef _WIN32
+    // A program started from here is a new process, which the hub knows nothing of: it would take this one's end for the game's, and
+    // end the new one with it (platform.cpp Platform_ChildDone). So the hub starts the game again. Until it has said "stop" and this
+    // process is gone, this thread goes on writing for whoever waits for that (IOS_FinishNandSaves). (Linux: the new program takes
+    // this process over, with the hub's pipes)
+    if (HubLink_AskRestart())
+        for (;; Platform_SleepMs(5))
+            if (s_nand) s_nand->Settle();
+#endif
     Platform_Restart(false, false);
 }

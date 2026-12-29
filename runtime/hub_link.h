@@ -27,6 +27,9 @@
 void HubLink_Start();
 // The process goes now: the game's end is through (stopped), or took too long. Nothing without a hub
 void HubLink_Ended(bool stopped);
+// The game wants to start anew, and this process can't do that by itself: the hub ends it ("stop") and starts the game again.
+// False: there is no hub
+bool HubLink_AskRestart();
 // The Android app's game menu (the game in the app's own process, no hub): the settings as the
 // game starts them (what a reload compares with), and one of the hub's commands above, run here
 void HubLink_Init();
