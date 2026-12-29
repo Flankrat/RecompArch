@@ -89,6 +89,7 @@ struct Change // of a file's contents, which lie beside it
     bool kept = false;   // by a program that keeps it open: an earlier state of these contents is in its place
     bool empty = false;  // nothing was written yet: the time counts from the first write, not from the opening
     bool over = false;   // it was begun empty, and there is an old one
+    uint64_t old = 0;    // how long that is
     bool whole = false;  // closed, but another program (of the PC) kept it out of its place
 };
 std::map<fs::path, Change, ByName> s_changes;
@@ -468,11 +469,14 @@ uint32_t OpenFile(uint32_t path, uint32_t flags, uint32_t answer)
             if (!old) return kNoAccess;
             std::fclose(old);
         }
-        if (const auto old = s_removed.find(p); old != s_removed.end()) old->second.again = true;
+        // The old one may lie only behind: the game's own, removed a moment ago. It is all there is until the new one is whole, like one in front
+        bool own = false;
+        if (const auto old = s_removed.find(p); old != s_removed.end()) old->second.again = true, own = old->second.behind;
         KeepWhole(p, false);
         if (!BeginChange(p, false)) return kNoAccess;
         s_changes[p] = { Now(), Now() };
-        s_changes[p].empty = true, s_changes[p].over = fs::exists(p, e);
+        s_changes[p].empty = true, s_changes[p].over = own || fs::exists(p, e);
+        if (s_changes[p].over) s_changes[p].old = fs::file_size(fs::exists(p, e) ? p : place.behind, e);
     }
     // opened for both, so that one stream serves; what the program may do is checked here
     o.file = OpenStream(Real(p), fresh ? "w+b" : o.writable ? "r+b" : "rb");
@@ -664,8 +668,10 @@ uint32_t RemoveFile(uint32_t path)
     if (OnlyBehind(place) && !place.disc && fs::is_regular_file(place.behind, e)) // it stays as it was installed; the program doesn't see it any more
     {
         if (IsOpen(place.behind)) return kBusy;
+        if (Gone(p).filename().native().size() > 255) return kIoError; // (no room for the mark: it would come back)
         BringFolders(place);
-        return Hide(p) ? kOk : kIoError;
+        // hidden for good only later (Settle), like one in front: if the program is ended while it writes a new one, this one is there again
+        return s_removed[p] = { Now(), false, true }, kOk;
     }
     if (OnlyBehind(place) || (!p.empty() && place.disc && There(p))) return kReadOnly;
     if (p.empty() || !There(p)) return kNoSuchFile;
@@ -886,7 +892,7 @@ void Files_Tick(uint64_t now)
         const bool slow = change.over && !change.whole;
         if (change.failed || now < (slow ? change.written + kSlowSave : change.begun + kSettled)) continue;
         std::error_code e;
-        if (slow && (fs::file_size(Beside(path), e) < fs::file_size(path, e) || e)) continue;
+        if (slow && (fs::file_size(Beside(path), e) < change.old || e)) continue;
         due.push_back(path);
     }
     for (const fs::path& path : due)

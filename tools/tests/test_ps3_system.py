@@ -17,6 +17,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -484,6 +485,33 @@ class GameTest(unittest.TestCase):
                                     "--", "long"], capture_output=True, timeout=120)
                 self.assertEqual(r.stdout.decode().splitlines(), [f"a long name, changed {want}", f"removed {want}"], r.stderr.decode())
             self.assertEqual((game / "USRDIR" / ("n" * 240)).read_text(), "long")
+
+    def test_removed_to_be_written_anew(self):
+        """The program removes an installed file it never changed and is ended while it writes the new one: the installed one is there again, not a
+        piece of the new one. At once and after nine seconds; the PC's program killed, and stopped."""
+        build_program("gone", self.folder / "gone_anew.elf")
+        for way in ("b", "w"):
+            for stopped in (False, True):
+                with self.subTest(way=way, stopped=stopped), tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
+                    game, disk = pathlib.Path(t) / "game", pathlib.Path(t) / "disk"
+                    (game / "USRDIR").mkdir(parents=True)
+                    (game / "USRDIR/other.txt").write_text("installed")
+                    (disk / "game").mkdir(parents=True)
+                    command = [self.runner, str(self.folder / "gone_anew.elf"), "--interpret", "--folder", f"/dev_hdd0={disk}", "--behind", f"/dev_hdd0/game/TESTOWN01={game}"]
+                    begun = disk / "game/TESTOWN01/USRDIR/begun.txt"
+                    if stopped:
+                        r = subprocess.run([*command, "--until", "12", "--", way], capture_output=True, timeout=120)
+                        self.assertTrue(begun.exists(), r.stderr.decode())
+                    else:
+                        with subprocess.Popen([*command, "--", way], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as p:
+                            try:
+                                while not begun.exists() and p.poll() is None:
+                                    time.sleep(0.02)
+                                self.assertIsNone(p.poll())
+                            finally:
+                                p.kill()
+                    r = subprocess.run([*command, "--", "s"], capture_output=True, timeout=120)
+                    self.assertEqual(r.stdout.decode(), "other.txt [installed]\n", r.stderr.decode())
 
     def test_a_game_and_its_data(self):
         # a disc's folder as a game has it: PS3_GAME/PARAM.SFO and a file of its own; game.txt says what must come

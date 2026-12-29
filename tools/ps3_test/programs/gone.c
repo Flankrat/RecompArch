@@ -62,6 +62,26 @@ static int test(int argc, char** argv)
         call(141, 9000000);
         return 0;
     }
+    if (argc > 1 && argv[1][0] == 's') // what is there now
+    {
+        s32 f = -1;
+        u64 got = 0;
+        const u32 e = call(801, DIR "/other.txt", 0, &f, 0, 0, 0);
+        if (e) return say_hex("other.txt", e), 0;
+        fs_read(f, text, sizeof text - 1, &got);
+        fs_close(f);
+        say("other.txt ["), say(text), say("]\n");
+        return 0;
+    }
+    if (argc > 1 && (argv[1][0] == 'b' || argv[1][0] == 'w')) // removes one and begins to write it anew, but never gets done (w: after a long wait)
+    {
+        s32 f = -1;
+        u64 done;
+        if (call(814, DIR "/other.txt") || call(801, DIR "/other.txt", 01101, &f, 0, 0, 0) || call(803, f, "ne", 2, &done)) return 1;
+        call(141, argv[1][0] == 'w' ? 9000000 : 1000);
+        put(DIR "/begun.txt", 0101, "x"); // (whoever ends this one waits for it)
+        for (;;) call(141, 100000);
+    }
     if (argc > 1)
     {
         look("the next run");
