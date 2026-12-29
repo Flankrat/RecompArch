@@ -9,7 +9,7 @@ The other guides apply here too. This page has only what is different.
 | GameCube, Wii | yes | yes | yes, experimental |
 | Xbox 360 | yes | yes | not in the Android app yet |
 | Xbox | yes | yes, early | not yet |
-| Game Boy, Game Boy Color, Game Boy Advance, NES, SNES, Genesis, Virtual Boy, WonderSwan, TurboGrafx-16, Nintendo DS | yes, experimental | yes, experimental | not yet |
+| Game Boy, Game Boy Color, Game Boy Advance, NES, SNES, Genesis, Master System, Game Gear, SG-1000, Virtual Boy, WonderSwan, TurboGrafx-16, Nintendo DS | yes, experimental | yes, experimental | not yet |
 | PlayStation | experimental, homebrew works | experimental, homebrew works | not yet |
 | Dreamcast | experimental, homebrew only | experimental, homebrew only | not yet |
 | Sega Saturn | yes, experimental | yes, experimental | not yet |

@@ -2,6 +2,7 @@
 // The hub's game folders, scanned in the background (library.h).
 #include "library.h"
 #include "../install/install.h"
+#include "../install/folder_games.h"
 #include "../install/locked_games.h"
 #include "../install/rom_games.h"
 #include "game_art.h"
@@ -18,9 +19,14 @@
 #include <fstream>
 #include <map>
 #include <mutex>
-#include <set>
 #include <sstream>
 #include <thread>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -58,33 +64,39 @@ std::vector<fs::path> s_locked;    // files that couldn't be opened (s_mutex)
 std::string ToUtf8(const fs::path& p) { return PathToUtf8(p); }
 // (the folder list may have been edited by hand and saved in another encoding)
 fs::path FromUtf8(const std::string& s) { return PathFromForeign(s); }
-// A file's name in the cache: the path with the system's own separators, so that a folder written
-// "C:/Games" in the list and "C:\Games" later (Windows takes both) gives the same name. Otherwise a file
-// marked as crashing would be opened again.
-std::string CacheKey(fs::path p) { return ToUtf8(p.make_preferred()); }
-
-// The files the installer takes (install.cpp kInstallImageFilter): disc images, and an Xbox
-// game's executable in its folder
-// (UTF-8, not path::string(): on Windows that converts to the system's code page and throws
-// for a name it can't hold, such as Japanese or an emoji on an English system, which ended
-// the whole program from the scan's thread)
-bool IsGameFile(const fs::path& p)
+// What the cache knows a file by: the same for every way to write its folder in the list, else each image would be opened once more,
+// also one marked as crashing. "C:/Games", "C:\Games", "C:\\Games", "\\?\C:\Games" and "c:\GAMES" are one folder on Windows; elsewhere
+// only doubled separators don't count (Games and GAMES are two folders there). ".." stays: behind a link it leads somewhere else.
+// Only for looking up: on Windows it is in capitals, so the entry has the path itself.
+std::string CacheKey(fs::path p)
 {
-    std::string ext = ToUtf8(p.extension());
-    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return (char)std::tolower(c); });
-    static const char* const kExts[] = { ".iso", ".rvz", ".wia", ".wbfs", ".ciso", ".gcz", ".nfs", ".xiso", ".gcm" };
-    for (const char* e : kExts)
-        if (ext == e) return true;
-    if (Rom_IsFile(p) || LockedGame_Is(p)) return true;   // (a small console's game, readable or encrypted)
-    std::string name = ToUtf8(p.filename());
-    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return (char)std::tolower(c); });
-    if (name == "default.xex" || name == "default.xbe") return true;
-    // a commercial PlayStation 3 game's program or package: listed, so that the player reads why it can't be played (Rom_Instead)
-    return (name == "eboot.bin" || ext == ".pkg") && !Rom_Instead(p).empty();
+    fs::path::string_type all = p.make_preferred().native(), key;
+#ifdef _WIN32
+    if (all.rfind(L"\\\\?\\UNC\\", 0) == 0) all.replace(0, 7, L"\\");   // (\\?\UNC\server\share is \\server\share)
+    else if (all.rfind(L"\\\\?\\", 0) == 0) all.erase(0, 4);
+#endif
+    constexpr auto separator = fs::path::preferred_separator;
+    for (size_t i = 0; i < all.size(); i++)
+    {
+#ifdef _WIN32
+        const bool begins = i == 1;   // (\\server: the two at the start belong there)
+#else
+        const bool begins = false;
+#endif
+        if (all[i] != separator || key.empty() || key.back() != separator || begins) key += all[i];
+    }
+#ifdef _WIN32
+    // (in capitals, as Windows compares names; the same length)
+    std::wstring capitals(key.size(), L'\0');
+    if (!key.empty() && LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_UPPERCASE, key.data(), (int)key.size(), capitals.data(), (int)capitals.size(),
+                                      nullptr, nullptr, 0) == (int)key.size())
+        key = capitals;
+#endif
+    return ToUtf8(fs::path(key));
 }
 
-// What a file was found to be, by path, with the size and time it had then
-struct CacheEntry { uint64_t size; int64_t time; std::string id, title; };
+// What a file was found to be, by CacheKey, with the size and time it had then, and its path
+struct CacheEntry { uint64_t size; int64_t time; std::string id, title, path; };
 
 std::map<std::string, CacheEntry> LoadCache()
 {
@@ -100,8 +112,9 @@ std::map<std::string, CacheEntry> LoadCache()
         // (no ID: the file couldn't be read then, which says nothing about now. Older versions wrote such
         // lines, and a Wii game looked at before its key file was there stayed "Not recognized")
         if (col.size() < 4 || (col[3].empty() && (col.size() < 5 || col[4] != kEndedOnce))) continue;
-        cache[CacheKey(FromUtf8(col[0]))] = { std::strtoull(col[1].c_str(), nullptr, 10), std::strtoll(col[2].c_str(), nullptr, 10), col[3],
-                          col.size() > 4 ? col[4] : "" };
+        CacheEntry& e = cache[CacheKey(FromUtf8(col[0]))];
+        if (e.id == kCrashed) continue;   // (older versions wrote a file once for each way to write its folder: the mark counts)
+        e = { std::strtoull(col[1].c_str(), nullptr, 10), std::strtoll(col[2].c_str(), nullptr, 10), col[3], col.size() > 4 ? col[4] : "", col[0] };
     }
     return cache;
 }
@@ -109,7 +122,7 @@ std::map<std::string, CacheEntry> LoadCache()
 void SaveCache(const std::map<std::string, CacheEntry>& cache)
 {
     std::ostringstream text;
-    for (auto& [path, e] : cache) text << path << '\t' << e.size << '\t' << e.time << '\t' << e.id << '\t' << e.title << '\n';
+    for (auto& [key, e] : cache) text << e.path << '\t' << e.size << '\t' << e.time << '\t' << e.id << '\t' << e.title << '\n';
     // (whole or not at all: a line cut in the middle would give its game half an ID at the next start. When
     // it can't be written, the files are only opened again)
     const std::string s = std::move(text).str();
@@ -124,7 +137,7 @@ void SaveCache(const std::map<std::string, CacheEntry>& cache)
 void NoteEndedScans(std::map<std::string, CacheEntry>& cache)
 {
     std::error_code ec;
-    std::set<std::string> files;   // (a set: two hubs that a power cut ended in the same file are one end, not two)
+    std::map<std::string, std::string> files;   // paths by key (two hubs that a power cut ended in the same file are one end, not two)
     std::vector<fs::path> notes;
     for (fs::directory_iterator it(Platform_UserDir(), ec), end; !ec && it != end; it.increment(ec))
     {
@@ -137,18 +150,18 @@ void NoteEndedScans(std::map<std::string, CacheEntry>& cache)
     }
     for (const fs::path& note : notes)
     {
-        std::string key;
+        std::string path;
         {
             std::ifstream f(note, std::ios::binary);
-            std::getline(f, key);
+            std::getline(f, path);
         }
         fs::remove(note, ec);
-        if (!key.empty()) files.insert(CacheKey(FromUtf8(key)));
+        if (!path.empty()) files[CacheKey(FromUtf8(path))] = path;
     }
     bool changed = false;
-    for (const std::string& key : files)
+    for (const auto& [key, path] : files)
     {
-        const fs::path file = FromUtf8(key);
+        const fs::path file = FromUtf8(path);
         if (!fs::is_regular_file(file, ec)) continue;   // (gone, or a note that a power cut left in pieces)
         const uint64_t size = fs::file_size(file, ec);
         if (ec) continue;
@@ -160,12 +173,12 @@ void NoteEndedScans(std::map<std::string, CacheEntry>& cache)
         changed = true;
         if (!same || it->second.title != kEndedOnce || !it->second.id.empty())
         {
-            cache[key] = { size, time, "", kEndedOnce };
-            LOG_INFO("library: the program ended while {} was being read; it is looked at once more", key);
+            cache[key] = { size, time, "", kEndedOnce, path };
+            LOG_INFO("library: the program ended while {} was being read; it is looked at once more", path);
             continue;
         }
-        cache[key] = { size, time, kCrashed, "" };
-        LOG_WARN("library: the program ended twice while {} was being read; it is skipped from now on", key);
+        cache[key] = { size, time, kCrashed, "", path };
+        LOG_WARN("library: the program ended twice while {} was being read; it is skipped from now on", path);
         // (the file's name only: the folders it is in can name the player)
         CrashReport_Write("crash", "reading a disc image in the game folders ended the program twice (" +
                                        ToUtf8(file.filename()) + ", " + std::to_string(size) + " bytes)");
@@ -185,11 +198,11 @@ public:
         std::error_code ec;
         fs::remove(ProbeFile(), ec);
     }
-    void Set(const std::string& key)
+    void Set(const std::string& path)
     {
         if (!f_.is_open()) f_.open(ProbeFile(), std::ios::binary | std::ios::trunc);
         f_.seekp(0);
-        f_ << key << '\n' << std::flush;   // (only the first line counts: what is left of a longer name stays behind it)
+        f_ << path << '\n' << std::flush;   // (only the first line counts: what is left of a longer name stays behind it)
     }
 private:
     std::ofstream f_;
@@ -208,7 +221,7 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
     auto visit = [&](const fs::directory_entry& de) {
         if (!de.is_regular_file(ec)) return;
         // Asking whether it is a game already reads it: a file that is skipped isn't asked, and the others are noted first
-        std::string key = CacheKey(de.path());
+        const std::string key = CacheKey(de.path()), path = ToUtf8(de.path());
         auto it = cache.find(key);
         if (it != cache.end() && it->second.id == kCrashed && it->second.size == de.file_size(ec) &&
             it->second.time == (int64_t)de.last_write_time(ec).time_since_epoch().count())
@@ -218,8 +231,8 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
             return;
         }
         if (it != cache.end() && it->second.id.empty()) endedOnce = key;
-        probe.Set(key);
-        if (!IsGameFile(de.path()))
+        probe.Set(path);
+        if (!FolderGame_IsGameFile(de.path()))
         {
             // (a game of a console RecompArch can't play yet: nothing here opens it, but the list of found games names it)
             if (!Rom_Unsupported(de.path()).console.empty()) unknown.push_back(de.path());
@@ -240,7 +253,7 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
         else
         {
             // not seen before (or changed): open it for its game ID and header name
-            e = { size, time, Install_GameId(de.path(), nullptr, &s_stop), "" };
+            e = { size, time, Install_GameId(de.path(), nullptr, &s_stop), "", path };
             if (s_stop) return;   // (stopped, perhaps in the middle of this file: nothing is learnt about it)
             if (!e.id.empty()) e.title = Install_GameTitle(de.path());
             else needsKey = Install_NeedsKey(de.path(), e.id, e.title);
@@ -310,6 +323,8 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
                  it.increment(ec))
             {
                 if (s_stop) return;
+                // (what an install that was cut off has left isn't a game, though half of one lies in it)
+                if (std::error_code no; it->is_directory(no) && FolderGame_IsLeftover(it->path())) it.disable_recursion_pending();
                 visitSafely(*it);
             }
         }
@@ -320,6 +335,16 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
                 visitSafely(de);
             }
     }
+    // a game that is a folder of files is one game, whatever else lies in there: a second program, a copy of another version, files that look
+    // like another console's
+    try
+    {
+        FolderGames games;
+        for (const LibraryImage& f : found) games.Add(f.path);
+        std::erase_if(found, [&](const LibraryImage& f) { return games.Holds(f.path); });
+        for (std::vector<fs::path>* list : { &unknown, &locked }) std::erase_if(*list, [&](const fs::path& f) { return games.Holds(f); });
+    }
+    catch (const std::exception& x) { LOG_WARN("library: folder games couldn't be told apart ({})", x.what()); }
     SaveCache(seen);
     LOG_INFO("library: {} game files in {} folders", found.size(), folders.size());
     std::lock_guard lk(s_mutex);

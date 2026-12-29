@@ -40,7 +40,8 @@ uint32 s_out[704 * 576];
 uint32 s_out_width, s_out_height;
 int16 s_sound[2 * 8192];
 uint32 s_bios_call_high;
-int64 s_unsaved[2];	// how long the internal memory and the cartridge have held something that isn't saved
+bool s_unsaved[2];	// the internal memory and the cartridge: something changed since they were last given to Callbacks::save
+uint64 s_save_mark;	// goes up with every frame that changed one of them
 
 uint8* RamByte(uint32 a)
 {
@@ -210,7 +211,7 @@ void Open(const Config& config, const Callbacks& callbacks)
  }
 
  memset(s_out, 0, sizeof(s_out));
- s_unsaved[0] = s_unsaved[1] = 0;
+ s_unsaved[0] = s_unsaved[1] = false;
  s_out_width = 320;
  s_out_height = s_pal ? 288 : 240;
  s_was_interlaced = false;
@@ -271,14 +272,13 @@ void RunFrame(Frame& out)
  es.SoundBufMaxSize = sizeof(s_sound) / sizeof(s_sound[0]) / 2;
 
  Emulate(&es);
- // Mednafen waits 3 seconds after a save's last change; closing the hub's window ends the program at once
- BackupRAM_SaveDelay = std::min<int64>(BackupRAM_SaveDelay, s_master_clock / 4);
- CartNV_SaveDelay = std::min<int64>(CartNV_SaveDelay, s_master_clock / 4);
- // Each change starts that wait anew. A program that changes its memory all the time is saved every two seconds.
- s_unsaved[0] = BackupRAM_SaveDelay > 0 ? s_unsaved[0] + es.MasterCycles : 0;
- s_unsaved[1] = CartNV_SaveDelay > 0 ? s_unsaved[1] + es.MasterCycles : 0;
- if(std::max(s_unsaved[0], s_unsaved[1]) > (int64)2 * s_master_clock)
-  SaveChanges();
+ // Mednafen starts a wait of 3 seconds in every frame that changed a memory, and saves when it is over. When to save is for
+ // whoever runs the console (SaveMark), so the wait only says here that there was a change
+ if(BackupRAM_SaveDelay > 0 || CartNV_SaveDelay > 0)
+  s_save_mark++;
+ s_unsaved[0] |= BackupRAM_SaveDelay > 0;
+ s_unsaved[1] |= CartNV_SaveDelay > 0;
+ BackupRAM_SaveDelay = CartNV_SaveDelay = 0;
 
  // One width for the whole picture: the widest line's. Interlaced: this field's lines go between the last one's
  // (after a change of mode, into them too, so no old picture shows).
@@ -322,13 +322,71 @@ void RunFrame(Frame& out)
 
 void SaveChanges()
 {
- if(BackupRAM_Dirty || BackupRAM_SaveDelay > 0)
+ const bool internal = DropChange(SaveKind::Internal), cartridge = DropChange(SaveKind::Cartridge);
+
+ if(internal)
   SaveBackupRAM();
- if(CART_GetClearNVDirty() || CartNV_SaveDelay > 0)
+ if(cartridge)
   SaveCartNV();
- BackupRAM_Dirty = false;
- BackupRAM_SaveDelay = CartNV_SaveDelay = 0;
- s_unsaved[0] = s_unsaved[1] = 0;
+}
+
+// (what changed outside of a frame, in Start, is only seen by the next one)
+uint64_t SaveMark() { return s_save_mark + (BackupRAM_Dirty || CartNV_SaveDelay > 0); }
+
+bool DropChange(SaveKind kind)
+{
+ bool changed = false;
+
+ if(kind == SaveKind::Internal)
+ {
+  changed = s_unsaved[0] || BackupRAM_Dirty;
+  BackupRAM_Dirty = false;
+  BackupRAM_SaveDelay = 0;
+  s_unsaved[0] = false;
+ }
+ else if(kind == SaveKind::Cartridge)
+ {
+  changed = CART_GetClearNVDirty() || CartNV_SaveDelay > 0 || s_unsaved[1];
+  CartNV_SaveDelay = 0;
+  s_unsaved[1] = false;
+ }
+ return changed;
+}
+
+static uint8* SaveMemoryAt(SaveKind kind, size_t& size)
+{
+ const char* ext = nullptr;
+ void* data = nullptr;
+ bool nv16 = false;
+ uint64 length = 0;
+
+ if(kind == SaveKind::Internal)
+ {
+  size = sizeof(BackupRAM);
+  return BackupRAM;
+ }
+ if(kind == SaveKind::Cartridge)
+  CART_GetNVInfo(&ext, &data, &nv16, &length);
+ size = ext ? (size_t)length : 0;
+ return ext ? (uint8*)data : nullptr;
+}
+
+std::vector<uint8_t> SaveMemory(SaveKind kind)
+{
+ size_t size;
+ const uint8* at = SaveMemoryAt(kind, size);
+
+ return std::vector<uint8_t>(at, at + size);
+}
+
+void PutSaveMemory(SaveKind kind, const std::vector<uint8_t>& bytes)
+{
+ size_t size;
+ uint8* at = SaveMemoryAt(kind, size);
+
+ if(size && bytes.size() == size)
+  memcpy(at, bytes.data(), size);
+ DropChange(kind);
 }
 
 bool MemoryFormatted(SaveKind kind)

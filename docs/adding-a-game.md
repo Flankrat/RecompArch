@@ -847,6 +847,14 @@ compositor as on Linux (`runtime/family/compositor_vulkan.cpp`), in AHardwareBuf
 compositor makes for ReXGlue (patch 0040), or as pixels in memory on a phone whose driver can't
 share timeline semaphores. Not run on a phone yet (batch 12).
 
+**Testing without a game or a key.** `python tools/x360_test/make_program.py <folder>` makes our own
+test program, a `default.xex` that isn't encrypted (recipe `recipes/x360/owntest`). Choose it in the
+hub's **Install a game...**, build it and play it like any game: it shows a moving picture and the four
+controllers, plays a tone, saves with A and ends with Start, and says in the log what it does (lines
+with `owntest:`). With `--auto` it saves and ends by itself; put in `game/OWNTEST_X360` before the build,
+`out/cores/x360/RecompArch_X360Test` is made, and `tools/x360_test/check.py` runs it without a graphics card
+and checks what it says (CI does this on Windows and Linux).
+
 `cores/x360/` and `recipes/x360/` are under the MIT licence (their LICENSE files); while they
 stay MIT they don't take code from `runtime/` or `tools/` (GPL).
 
@@ -971,7 +979,9 @@ Windows (`cmake --preset linux-clang -DRECOMP_BUILD_CORES=ON`, after `cores/xbox
   priority that is ready, as on the console's one CPU. On Windows the system's thread priorities
   do this (patch 0011); a Linux program has none. A running thread notices a more important one at
   its next kernel call or loop (`generate.py` passes `--back-edge-yield` on Linux).
-  `recomparch_xbox_order_check` holds this against a busy PC.
+  `recomparch_xbox_order_check` holds this against a busy PC. A thread that signals decides at once
+  whose the signal is, however late the PC wakes that one (the toolkit's `win32_compat.c`,
+  "Waiting"); `recomparch_xbox_wait_check` compares those waits with a second account of the rules.
 - **Trapped hardware registers** (sound, USB) arrive as SIGSEGV; `boot.c` hands them to the
   emulated chip and passes every other fault on to RecompArch's crash handler.
 - **Pause** gives the processor to none of the game's threads and stops the emulated devices

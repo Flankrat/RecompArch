@@ -64,6 +64,12 @@ class Cartridge:
             return self._superfx_place(bank, low)
         if self.chip == "sa1":
             return self._sa1_place(bank, low)
+        if self.chip == "sdd1":
+            return self._sdd1_place(bank, low)
+        if self.chip == "spc7110":
+            return self._spc7110_place(bank, low)
+        if self.chip == "obc1" and half < 0x40 and 0x6000 <= low < 0x8000 and self.ram_size:
+            return "ram", (low - 0x6000) % self.ram_size
         if self.map == LOROM:
             if low >= 0x8000:
                 return "rom", wrap(half << 15 | low & 0x7FFF, len(self.rom))
@@ -121,6 +127,36 @@ class Cartridge:
         else:
             return None
         return ("rom", wrap((page % pages) << 12 | low & 0xFFF, size)) if pages else None
+
+    def _page(self, page, low):
+        """The program's byte at `low` of its 4 KB page `page`, counted round: see program_page() in snes_cartridge.c."""
+        size = len(self.rom)
+        pages = (1 << (size - 1).bit_length()) >> 12
+        return ("rom", wrap((page % pages) << 12 | low & 0xFFF, size)) if pages else None
+
+    def _sdd1_place(self, bank, low):
+        """The S-DD1's wiring after a reset: see sdd1_place() in snes_cartridge.c."""
+        lower = bank < 0x40 or 0x80 <= bank < 0xC0
+        if self.ram_size and (lower and 0x6000 <= low < 0x8000 or 0x70 <= bank < 0x74):
+            return "ram", ((bank & 0x3F) * 0x2000 + low - 0x6000 if lower else bank - 0x70 << 16 | low) % self.ram_size
+        if lower and low >= 0x8000:
+            return self._page((bank & 0x3F) << 3 | low - 0x8000 >> 12, low)
+        return self._page(bank - 0xC0 << 4 | low >> 12, low) if bank >= 0xC0 else None
+
+    def _spc7110_place(self, bank, low):
+        """The SPC7110's wiring after a reset: see spc7110_place() in snes_cartridge.c."""
+        size, lower = len(self.rom), bank < 0x40 or 0x80 <= bank < 0xC0
+        longer = size >= 0x600000
+        data = max(0, size - (0x200000 if longer else 0x100000)) >> 12
+        if lower and low < 0x8000:
+            return ("ram", ((bank & 0x3F) * 0x2000 + low - 0x6000) % self.ram_size) if low >= 0x6000 and self.ram_size else None
+        if lower or 0xC0 <= bank < 0xD0:
+            return self._page((bank & 0x3F) << 4 | low >> 12, low)
+        if longer and 0x40 <= bank < 0x50:
+            return self._page(0x600 + (bank - 0x40 << 4 | low >> 12), low)
+        if bank < 0xD0 or not data:
+            return None
+        return self._page(0x100 + ((bank >> 4) - 0xD) * 0x100 % data + ((bank & 15) << 4 | low >> 12), low)
 
     def read_byte(self, address):
         at = self.place(address)

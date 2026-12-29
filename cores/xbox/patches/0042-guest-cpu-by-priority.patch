@@ -14,10 +14,15 @@ rule stay in force.
 - xbox_GuestPause(on, ms) holds the whole guest: the CPU goes to nobody, and the timer, USB and
   sound threads stop between two pieces of work (xbox_DeviceWorkBegin / End), so no thread is
   stopped while it holds a host lock.
-- POSIX layer: PulseEvent released nobody (it set and cleared the flag under the lock its waiters
-  need to look at it); now it releases those that wait at that moment, multi-object waits too. So
-  does ResetEvent of an event that is set: SetEvent and ResetEvent one after the other lost the
-  wake in the same way, and the waiter stood still for good.
+- POSIX layer: a wait is a record in the lists of its objects, and the thread that signals decides
+  whose the signal is (src/platform/win32_compat.c, "Waiting", says what is promised and which lock
+  covers what). Before, an event was a flag that the waiters looked at once the PC let them run:
+  PulseEvent, and SetEvent with ResetEvent after it, were over by then and the waiter stood still for
+  good; two SetEvents woke one thread; a thread could take back what it had given; a wait for several
+  objects looked every millisecond, could take another thread's wake, and a wait for all of them took
+  the first ones while it waited for the rest.
+- A wait begins before the CPU is given up for it, both under the scheduler's lock: the next thread
+  may signal for an instant only at the very moment it gets the CPU (kernel_guest_sched.c, host_wait).
 - An asynchronous read or write doesn't give the CPU up; the wait for it does (xbox_SchedDiscWait),
   until the next ready thread has run for a millisecond, though the transfer is over by then: on
   the console the disc is still at it.
@@ -218,7 +223,7 @@ index e119329..959fa91 100644
   * Synchronization (kernel_sync.c)
   * ============================================================================ */
 diff --git a/src/kernel/kernel_bridge.c b/src/kernel/kernel_bridge.c
-index 889a480..5d022df 100644
+index 8bba72f..0d0f7b1 100644
 --- a/src/kernel/kernel_bridge.c
 +++ b/src/kernel/kernel_bridge.c
 @@ -45,6 +45,8 @@
@@ -418,10 +423,10 @@ index 5253fd9..be7105a 100644
          return;
 diff --git a/src/kernel/kernel_guest_sched.c b/src/kernel/kernel_guest_sched.c
 new file mode 100644
-index 0000000..4c8020c
+index 0000000..ee9e28c
 --- /dev/null
 +++ b/src/kernel/kernel_guest_sched.c
-@@ -0,0 +1,764 @@
+@@ -0,0 +1,824 @@
 +/*
 + * kernel_guest_sched.c - the guest CPU given out by priority
 + * (RECOMP_GUEST_LOCK=priority).
@@ -449,11 +454,23 @@ index 0000000..4c8020c
 + *    going, on a busy PC many milliseconds, and the waker would run on in
 + *    the meantime. So the waker marks the thread ready itself (it knows
 + *    which one waits for the object it signals), and gives it the CPU before
-+ *    it runs any more guest code. If the mark was wrong (another host thread
-+ *    took the signal), the CPU is taken back after 100 ms. Where the runtime
-+ *    can see that it was right (POSIX: the signal is still there, so nobody
-+ *    has taken it), the woken thread keeps the CPU however long the host
-+ *    leaves it without time, or its waker would run on before it.
++ *    it runs any more guest code. On POSIX it knows for certain: the host
++ *    wait's own record says that it is satisfied, and the woken thread keeps
++ *    the CPU however long the host leaves it without time, or its waker would
++ *    run on before it. On Windows nobody can see that. There a mark can be
++ *    wrong (another host thread took the signal), and so can the mark of one
++ *    that waits for a thread that is about to end: then the CPU is taken back
++ *    after 100 ms.
++ *  - A thread waits from the moment it gives the CPU up. The next thread may
++ *    run at that very moment and signal the object for an instant only
++ *    (NtPulseEvent, or NtSetEvent and NtClearEvent): on the console that
++ *    releases the waiting one, for its wait was complete before the other ran.
++ *    So the host's wait begins first, under s_lock, and the CPU goes on after
++ *    it, before s_lock is let go (host_wait). A signal of the title's comes
++ *    under s_lock too (xbox_SchedSignalBegin), one of a device's thread at
++ *    any time: each finds the wait begun, or it was there before the wait
++ *    looked. Windows' calls can't be taken apart like that; there the moment
++ *    stays open, and the mode is off (the host's priorities do it).
 + *  - The increment of a wake is the console's: an event, a semaphore or a
 + *    mutant lifts the woken thread over equals until its quantum ends; a
 + *    resume, a timeout and a sleep's end don't.
@@ -492,7 +509,6 @@ index 0000000..4c8020c
 +    int boost;                          /* 1 after a wake, until its quantum ends */
 +    int suspended;                      /* NtSuspendThread by another thread */
 +    int awake;                          /* its host thread runs (not in a host wait) */
-+    HANDLE mark;                        /* the signal it was marked ready for, until it wakes */
 +    int starting;                       /* resumed for the first time: it wakes for certain */
 +    int taken_back;                     /* the CPU was taken from it before it had woken up (look) */
 +    long long seq;                      /* order among equals: lowest first */
@@ -503,6 +519,9 @@ index 0000000..4c8020c
 +    uint64_t first, due;
 +    HANDLE wait[WAITS];                 /* what it waits for; any one wakes it */
 +    int waits;                          /* (kept until its next wait: a wrong mark puts it back to it) */
++#ifndef _WIN32
++    Win32CompatWait *host;              /* the host's record of that wait, while it lasts */
++#endif
 +    CONDITION_VARIABLE cv;
 +} gthread;
 +
@@ -632,7 +651,7 @@ index 0000000..4c8020c
 +#ifdef _WIN32
 +    return 0;   /* (Windows ends the wait at the signal itself: nothing is left to see) */
 +#else
-+    return g->mark && Win32CompatIsSignalled(g->mark);
++    return g->host && Win32CompatWaitSatisfied(g->host) != 0;
 +#endif
 +}
 +
@@ -650,7 +669,6 @@ index 0000000..4c8020c
 +    }
 +    if (!s_run->awake) {
 +        if (will_wake(s_run)) s_run->due = now;
-+        /* (from when its signal was last there: once it has taken that, it still has to get here) */
 +        if (now - s_run->due < WRONG_MARK_NS && now - s_run->first < LOST_MARK_NS) return;
 +        InterlockedIncrement(&s_wrong_marks);
 +        s_run->taken_back = 1;
@@ -725,15 +743,13 @@ index 0000000..4c8020c
 +        InterlockedIncrement(&s_kept_marks);
 +    me->taken_back = 0;
 +    me->starting = 0;
-+    me->mark = NULL;
 +    me->first = 0;
 +}
 +
-+/* The calling thread is about to wait on the host. */
-+static void block(gthread *me, const HANDLE *h, int n)
++/* The calling thread waits from here on, and the CPU goes on (under s_lock). */
++static void give_up(gthread *me, const HANDLE *h, int n)
 +{
 +    int i;
-+    EnterCriticalSection(&s_lock);
 +    if (me->state == GS_RUN && s_run == me) s_run = NULL;
 +    InterlockedCompareExchange(&s_in_call, 0, (LONG)me->tid);
 +    me->state = GS_BLOCKED;
@@ -742,13 +758,23 @@ index 0000000..4c8020c
 +    me->waits = n <= WAITS ? n : 0;
 +    for (i = 0; i < me->waits; i++) me->wait[i] = h[i];
 +    settle();
++}
++
++/* It is about to stand still on the host for something else than a wait for objects. */
++static void block(gthread *me)
++{
++    EnterCriticalSection(&s_lock);
++    give_up(me, NULL, 0);
 +    LeaveCriticalSection(&s_lock);
 +}
 +
-+/* and has waited; meant: for what it waited for. It is ready now, unless its waker already said so. */
++/* It has waited; meant: for what it waited for. It is ready now, unless its waker already said so. */
 +static void unblock(gthread *me, int meant, int boost)
 +{
 +    EnterCriticalSection(&s_lock);
++#ifndef _WIN32
++    me->host = NULL;
++#endif
 +    came_back(me, meant);
 +    me->awake = 1;
 +    if (me->state == GS_BLOCKED) {
@@ -846,10 +872,10 @@ index 0000000..4c8020c
 +         * and the wait for it gives the CPU up (xbox_SchedDiscWait). */
 +        if (xbox_GuestIoQueued())
 +            break;
-+        block(me, NULL, 0);             /* the disc: the console's thread waits */
++        block(me);                      /* the disc: the console's thread waits */
 +        return 1;
 +    case 220: case 237:                 /* NtReadFileScatter, NtWriteFileGather */
-+        block(me, NULL, 0);
++        block(me);
 +        return 1;
 +    case 129: case 130:                 /* KeRaiseIrqlToDpcLevel, KeRaiseIrqlToSynchLevel */
 +    case 160: case 161:                 /* KfRaiseIrql, KfLowerIrql */
@@ -924,7 +950,7 @@ index 0000000..4c8020c
 +void xbox_SchedLockBusy(void)
 +{
 +    if (t_me && !t_held)
-+        block(t_me, NULL, 0);
++        block(t_me);
 +}
 +
 +/* ── For kernel_thread.c ─────────────────────────────────── */
@@ -953,6 +979,35 @@ index 0000000..4c8020c
 +
 +static int on_guest(void) { return t_me != NULL && !t_held; }
 +
++/* The host's wait, with the CPU given up for as long as it lasts. any: of n objects, else all of them. */
++static DWORD host_wait(DWORD n, const HANDLE *h, int any, DWORD ms, BOOL alertable, int boost)
++{
++    gthread *me = t_me;
++    DWORD r;
++    int meant;
++#ifdef _WIN32
++    EnterCriticalSection(&s_lock);
++    give_up(me, h, any ? (int)n : 0);
++    LeaveCriticalSection(&s_lock);
++    r = n == 1 ? WaitForSingleObjectEx(h[0], ms, alertable) : WaitForMultipleObjectsEx(n, h, !any, ms, alertable);
++#else
++    Win32CompatWait w;
++    int over;
++    EnterCriticalSection(&s_lock);
++    over = Win32CompatWaitBegin(&w, n, h, !any, ms, alertable);     /* first this, */
++    if (!over) {
++        me->host = &w;
++        give_up(me, h, any ? (int)n : 0);                           /* then that */
++    }
++    LeaveCriticalSection(&s_lock);
++    r = Win32CompatWaitEnd(&w);
++    if (over) return r;                 /* (signalled a moment ago: it goes on, as any wait that is satisfied) */
++#endif
++    meant = r != WAIT_TIMEOUT && r != WAIT_FAILED && r != WAIT_IO_COMPLETION;
++    unblock(me, meant, meant && boost);
++    return r;
++}
++
 +DWORD xbox_SchedWait(HANDLE h, DWORD ms, BOOL alertable, int boost)
 +{
 +    DWORD r;
@@ -960,25 +1015,17 @@ index 0000000..4c8020c
 +    if (!on_guest()) return WaitForSingleObjectEx(h, ms, alertable);
 +    r = WaitForSingleObjectEx(h, 0, alertable);
 +    if (r != WAIT_TIMEOUT || !ms) return r;
-+    block(t_me, &h, 1);
-+    r = WaitForSingleObjectEx(h, ms, alertable);
-+    unblock(t_me, r == WAIT_OBJECT_0, r == WAIT_OBJECT_0 && boost);
-+    return r;
++    return host_wait(1, &h, 1, ms, alertable, boost);
 +}
 +
 +DWORD xbox_SchedWaitMultiple(DWORD n, const HANDLE *h, BOOL all, DWORD ms, BOOL alertable)
 +{
 +    DWORD r;
-+    int r2;
 +
 +    if (!on_guest()) return WaitForMultipleObjectsEx(n, h, all, ms, alertable);
 +    r = WaitForMultipleObjectsEx(n, h, all, 0, alertable);
 +    if (r != WAIT_TIMEOUT || !ms) return r;
-+    block(t_me, h, all && n > 1 ? 0 : (int)n);
-+    r = WaitForMultipleObjectsEx(n, h, all, ms, alertable);
-+    r2 = r != WAIT_TIMEOUT && r != WAIT_FAILED;
-+    unblock(t_me, r2, r2);
-+    return r;
++    return host_wait(n, h, !all || n == 1, ms, alertable, 1);
 +}
 +
 +DWORD xbox_SchedSleep(DWORD ms, BOOL alertable)
@@ -986,7 +1033,7 @@ index 0000000..4c8020c
 +    DWORD r;
 +
 +    if (!on_guest() || !ms) return SleepEx(ms, alertable);
-+    block(t_me, NULL, 0);
++    block(t_me);
 +    r = SleepEx(ms, alertable);
 +    unblock(t_me, 0, 0);
 +    return r;
@@ -997,7 +1044,7 @@ index 0000000..4c8020c
 +    int i, ran = 0;
 +
 +    if (!on_guest()) return;
-+    block(t_me, NULL, 0);
++    block(t_me);
 +    /* Until the next thread has run for a millisecond: a busy PC may need a
 +     * while to get it going, and handing the CPU back before that would give
 +     * it nothing. Nobody ready: no time is lost. */
@@ -1024,29 +1071,47 @@ index 0000000..4c8020c
 +    if (begun) LeaveCriticalSection(&s_lock);
 +}
 +
-+/* h was signalled: the one guest thread that waits for it is ready, and runs
-+ * before the caller goes on if it is higher. With several waiting only the
-+ * host knows which one it woke: they come by themselves. */
++/* h was signalled: whom that woke is ready, and runs before the caller goes on
++ * if it is higher. */
 +void xbox_SchedSignalled(HANDLE h, int boost)
 +{
-+    int i, k, n = 0;
-+    gthread *g = NULL;
++    int i, n = 0;
 +
 +    if (!s_ready || !h) return;
 +    EnterCriticalSection(&s_lock);
-+    for (i = 0; i < SLOTS && n < 2; i++) {
-+        if (!s_thread[i].tid || s_thread[i].state != GS_BLOCKED) continue;
-+        for (k = 0; k < s_thread[i].waits; k++)
-+            if (s_thread[i].wait[k] == h) {
-+                g = &s_thread[i];
-+                n++;
-+                break;
-+            }
++#ifdef _WIN32
++    {   /* With several waiting only the host knows which one it woke: they come by themselves. */
++        gthread *g = NULL;
++        int k;
++        for (i = 0; i < SLOTS && n < 2; i++) {
++            if (!s_thread[i].tid || s_thread[i].state != GS_BLOCKED) continue;
++            for (k = 0; k < s_thread[i].waits; k++)
++                if (s_thread[i].wait[k] == h) {
++                    g = &s_thread[i];
++                    n++;
++                    break;
++                }
++        }
++        if (n == 1) make_ready(g, boost, 0);
++        else n = 0;
 +    }
-+    if (n == 1) {
-+        InterlockedIncrement(&s_marks);
++#else
++    for (;;) {  /* every one whose wait is satisfied now, in the order in which they were */
++        gthread *g = NULL;
++        unsigned long long no, first = 0;
++        for (i = 0; i < SLOTS; i++) {
++            gthread *b = &s_thread[i];
++            if (!b->tid || b->state != GS_BLOCKED || !b->host) continue;
++            no = Win32CompatWaitSatisfied(b->host);
++            if (no && (!g || no < first)) { g = b; first = no; }
++        }
++        if (!g) break;
 +        make_ready(g, boost, 0);
-+        g->mark = h;
++        n++;
++    }
++#endif
++    if (n) {
++        InterlockedExchangeAdd(&s_marks, n);
 +        settle();
 +    }
 +    LeaveCriticalSection(&s_lock);
@@ -1311,242 +1376,820 @@ index 9e102ec..a83772c 100644
  
  void xbox_GuestThreadResumesDue(void)
 diff --git a/src/platform/win32_compat.c b/src/platform/win32_compat.c
-index da4a002..4d0ca4a 100644
+index da4a002..31b1e9f 100644
 --- a/src/platform/win32_compat.c
 +++ b/src/platform/win32_compat.c
-@@ -271,6 +271,8 @@ typedef struct w32_object {
+@@ -266,7 +266,10 @@ typedef struct w32_object {
+     LONG            refcount;
+     uint32_t        handle_id;   /* its slot in the handle table, (slot+1)*4 */
+     pthread_mutex_t lock;
+-    pthread_cond_t  cond;
++
++    /* Who waits for it, first come first (s_wait_lock, as all that says whether
++     * it is signalled: see "Waiting" below). */
++    Win32CompatWaitNode *waiting, *waiting_last;
+ 
      /* event */
      int             signaled;
-     int             manual_reset;
-+    int             waiters;        /* threads inside wait_single */
-+    int             pulses;         /* wakes a PulseEvent gave them, not taken yet */
+@@ -294,6 +297,7 @@ typedef struct w32_object {
+     PAPCFUNC        apc_func[W32_MAX_APC];
+     ULONG_PTR       apc_data[W32_MAX_APC];
+     int             apc_count;
++    Win32CompatWait *alertable_wait;   /* its own wait that an APC ends */
  
-     /* semaphore */
-     long            sem_count;
-@@ -748,11 +750,18 @@ static DWORD wait_single(w32_object *o, DWORD ms)
+     /* timer-queue timer */
+     int             timer_cancel;
+@@ -403,6 +407,25 @@ static w32_object *obj_from_handle(HANDLE h)
+     return o;
+ }
  
-     pthread_mutex_lock(&o->lock);
-     DWORD result = WAIT_OBJECT_0;
-+    int counted = 0, pulsed = 0;
- 
-     for (;;) {
-         int ready = 0;
-         switch (o->kind) {
--        case K_EVENT:  ready = o->signaled; break;
-+        case K_EVENT:
-+            ready = o->signaled;
-+            if (!ready && counted && o->pulses > 0) {
-+                o->pulses--;            /* a pulse, for those that waited then */
-+                pulsed = ready = 1;
-+            }
-+            break;
-         case K_THREAD: ready = o->exited;   break;
-         case K_SEM:    ready = (o->sem_count > 0); break;
-         case K_MUTEX:
-@@ -762,6 +771,10 @@ static DWORD wait_single(w32_object *o, DWORD ms)
-         default:       ready = 1; break;
-         }
-         if (ready) break;
-+        if (!counted && o->kind == K_EVENT) {
-+            o->waiters++;
-+            counted = 1;
-+        }
- 
-         /* An armed timer has its own deadline. Waiting on the caller's alone
-          * would sleep straight past the due time, so take whichever comes
-@@ -782,7 +795,7 @@ static DWORD wait_single(w32_object *o, DWORD ms)
- 
-     if (result == WAIT_OBJECT_0) {
-         switch (o->kind) {
--        case K_EVENT: if (!o->manual_reset) o->signaled = 0; break;
-+        case K_EVENT: if (!o->manual_reset && !pulsed) o->signaled = 0; break;
-         case K_WAITABLE_TIMER:
-             if (!o->waitable_manual_reset && o->waitable_period_ms > 0) {
-                 /* Periodic synchronization timer: the next expiry is one
-@@ -805,10 +818,40 @@ static DWORD wait_single(w32_object *o, DWORD ms)
-         default: break;
-         }
-     }
-+    if (counted) {
-+        o->waiters--;
-+        if (o->pulses > o->waiters) o->pulses = o->waiters;   /* (one timed out) */
++/* As obj_from_handle, with a reference: a wait keeps its objects until it is
++ * over, also when another thread closes the handle meanwhile. */
++static w32_object *obj_reference(HANDLE h)
++{
++    uintptr_t v = (uintptr_t)h & HTAB_MASK;
++    uint32_t slot = (uint32_t)(v / HTAB_STRIDE) - 1;
++    w32_object *o;
++
++    if (!obj_from_handle(h)) return NULL;
++    pthread_mutex_lock(&s_htab_lock);
++    o = slot < s_htab_len ? s_htab[slot] : NULL;
++    if (o && InterlockedIncrement(&o->refcount) <= 1) {
++        InterlockedDecrement(&o->refcount);     /* (its last handle is just being closed) */
++        o = NULL;
 +    }
-     pthread_mutex_unlock(&o->lock);
++    pthread_mutex_unlock(&s_htab_lock);
++    return o;
++}
++
+ static void obj_unregister(w32_object *o)
+ {
+     uint32_t slot;
+@@ -540,7 +563,6 @@ static w32_object *obj_alloc(w32_kind kind)
+     o->kind     = kind;
+     o->refcount = 1;
+     pthread_mutex_init(&o->lock, NULL);
+-    pthread_cond_init(&o->cond, NULL);
+     pthread_cond_init(&o->gate, NULL);
+     return o;
+ }
+@@ -564,7 +586,6 @@ static void obj_release(w32_object *o)
+      * dangling pointer under a handle that looks live. */
+     obj_unregister(o);
+     pthread_mutex_destroy(&o->lock);
+-    pthread_cond_destroy(&o->cond);
+     pthread_cond_destroy(&o->gate);
+     free(o);
+ }
+@@ -696,35 +717,13 @@ static void deadline_from_ms(DWORD ms, struct timespec *ts)
+     if (ts->tv_nsec >= 1000000000L) { ts->tv_sec++; ts->tv_nsec -= 1000000000L; }
+ }
+ 
+-/* Run any pending user-APCs for the calling thread. Returns count run. */
+-static int drain_apcs(void)
+-{
+-    w32_object *o = t_self_obj;
+-    int run = 0;
+-    if (!o) return 0;
+-    pthread_mutex_lock(&o->lock);
+-    while (o->apc_count > 0) {
+-        PAPCFUNC  f = o->apc_func[0];
+-        ULONG_PTR d = o->apc_data[0];
+-        memmove(o->apc_func, o->apc_func + 1, sizeof(PAPCFUNC) * (o->apc_count - 1));
+-        memmove(o->apc_data, o->apc_data + 1, sizeof(ULONG_PTR) * (o->apc_count - 1));
+-        o->apc_count--;
+-        pthread_mutex_unlock(&o->lock);
+-        f(d);
+-        run++;
+-        pthread_mutex_lock(&o->lock);
+-    }
+-    pthread_mutex_unlock(&o->lock);
+-    return run;
+-}
+-
+ static int timespec_before(const struct timespec *a, const struct timespec *b)
+ {
+     return a->tv_sec != b->tv_sec ? a->tv_sec < b->tv_sec : a->tv_nsec < b->tv_nsec;
+ }
+ 
+ /* Signalled once the due time passes; latched, so a manual-reset timer stays
+- * signalled until it is set or cancelled again. Caller holds o->lock. */
++ * signalled until it is set or cancelled again. Caller holds s_wait_lock. */
+ static int waitable_due(w32_object *o)
+ {
+     struct timespec now;
+@@ -737,160 +736,318 @@ static int waitable_due(w32_object *o)
+ }
+ 
+ /*
+- * Wait on a single object. The object lock must NOT be held.
+- * Returns WAIT_OBJECT_0 / WAIT_TIMEOUT.
++ * Waiting. (RecompArch)
++ *
++ * What Microsoft's documentation of these calls promises, and titles count on:
++ *  - A thread waits from the moment its call finds the object not signalled.
++ *    Looking and beginning to wait are one step: no signal falls in between.
++ *  - PulseEvent, and SetEvent with ResetEvent right after it, release the
++ *    threads that wait at that moment (all for a manual-reset event, one for
++ *    an auto-reset one) and nobody who comes later. A released thread's wait
++ *    is over, whatever becomes of the object before that thread gets to run.
++ *  - What one waiter was given is nobody else's: two SetEvents of an
++ *    auto-reset event release two waiters, and the thread that signals can't
++ *    take the signal back by waiting itself. That goes for semaphore counts,
++ *    mutexes and timers too.
++ *  - One wait is satisfied once. For any of several objects it takes only the
++ *    lowest-numbered one that is signalled; for all of them it takes nothing
++ *    until all are signalled at the same time.
++ *
++ * A flag that the waiters look at once the host runs them keeps none of this:
++ * it is clear again by then, or another thread was faster. Counting waiters
++ * and pulses beside the flag doesn't either: a count doesn't say whose a wake
++ * is, and one thread took what was meant for the other. So the thread that
++ * signals does the whole of it, as a kernel does:
++ *  - A wait is a record (Win32CompatWait) that hangs in the list of each of
++ *    its objects, first come first served.
++ *  - One lock, s_wait_lock, covers whether any object is signalled, who owns
++ *    it, all lists, all records and the threads' APCs. Begin looks at the
++ *    objects and hangs up the record under it. A signal goes through the
++ *    object's list under it, and for each wait that can be satisfied now takes
++ *    what it needs, unhangs the record, writes the result and wakes that
++ *    thread. The time running out and an APC end a wait the same way, so it
++ *    ends once and by one of them.
++ *  - The waiting thread itself only sleeps until its record says "over". How
++ *    long the host leaves it without time changes nothing.
++ *  - A timer isn't signalled by anybody: each thread that waits for one sleeps
++ *    until it is due at most, and then signals it for the first in the list,
++ *    which need not be itself.
++ * Order of locks: a caller's own (the guest scheduler's s_lock), then
++ * s_wait_lock. An object's `lock` (a thread's suspend count) and s_htab_lock
++ * are never taken inside s_wait_lock, nor is any function of a caller's called.
+  */
+-static DWORD wait_single(w32_object *o, DWORD ms)
++static pthread_mutex_t s_wait_lock = PTHREAD_MUTEX_INITIALIZER;
++static unsigned long long s_wait_number;
++
++/* The functions below: caller holds s_wait_lock. */
++
++static int object_ready(w32_object *o, DWORD tid)
+ {
+-    struct timespec ts;
+-    int timed = (ms != INFINITE);
+-    if (timed) deadline_from_ms(ms, &ts);
++    if (!o) return 1;
++    switch (o->kind) {
++    case K_EVENT:  return o->signaled;
++    case K_THREAD: return o->exited;
++    case K_SEM:    return o->sem_count > 0;
++    case K_MUTEX:  return o->mtx_owner == 0 || o->mtx_owner == tid;
++    case K_WAITABLE_TIMER: return waitable_due(o);
++    default:       return 1;
++    }
++}
+ 
+-    pthread_mutex_lock(&o->lock);
+-    DWORD result = WAIT_OBJECT_0;
+-
+-    for (;;) {
+-        int ready = 0;
+-        switch (o->kind) {
+-        case K_EVENT:  ready = o->signaled; break;
+-        case K_THREAD: ready = o->exited;   break;
+-        case K_SEM:    ready = (o->sem_count > 0); break;
+-        case K_MUTEX:
+-            ready = (o->mtx_owner == 0 || o->mtx_owner == GetCurrentThreadId());
+-            break;
+-        case K_WAITABLE_TIMER: ready = waitable_due(o); break;
+-        default:       ready = 1; break;
++static void object_take(w32_object *o, DWORD tid)
++{
++    if (!o) return;
++    switch (o->kind) {
++    case K_EVENT: if (!o->manual_reset) o->signaled = 0; break;
++    case K_WAITABLE_TIMER:
++        if (!o->waitable_manual_reset && o->waitable_period_ms > 0) {
++            /* Periodic synchronization timer: the next expiry is one
++             * period after the last due time (on the grid, catching up
++             * if the waiter was late), and it stays armed. */
++            struct timespec now;
++            clock_gettime(CLOCK_REALTIME, &now);
++            do {
++                long long ns = o->waitable_due_time.tv_nsec + (long long)o->waitable_period_ms * 1000000LL;
++                o->waitable_due_time.tv_sec += (time_t)(ns / 1000000000LL);
++                o->waitable_due_time.tv_nsec = (long)(ns % 1000000000LL);
++            } while (!timespec_before(&now, &o->waitable_due_time));
++            o->waitable_triggered = 0;
++        } else if (!o->waitable_manual_reset) {
++            o->waitable_triggered = 0; o->waitable_armed = 0;
+         }
+-        if (ready) break;
+-
+-        /* An armed timer has its own deadline. Waiting on the caller's alone
+-         * would sleep straight past the due time, so take whichever comes
+-         * first and re-test. */
+-        struct timespec until = ts;
+-        int bounded = timed;
+-        if (o->kind == K_WAITABLE_TIMER && o->waitable_armed &&
+-            (!timed || timespec_before(&o->waitable_due_time, &ts))) {
+-            until = o->waitable_due_time;
+-            bounded = 1;
++        break;
++    case K_SEM:   if (o->sem_count > 0) o->sem_count--; break;
++    case K_MUTEX: o->mtx_owner = tid; o->mtx_recursion++; break;
++    default: break;
++    }
++}
++
++/* Takes what the wait needs if it is all there: 1, and *result. */
++static int wait_try(Win32CompatWait *w, DWORD *result)
++{
++    DWORD i;
++    for (i = 0; i < w->count; i++)
++        if ((object_ready(w->node[i].object, w->tid) != 0) != w->all) break;    /* (one is enough; one is missing) */
++    if (!w->all) {
++        if (i == w->count) return 0;
++        object_take(w->node[i].object, w->tid);
++        *result = WAIT_OBJECT_0 + i;
++        return 1;
++    }
++    if (i < w->count) return 0;
++    for (i = 0; i < w->count; i++) object_take(w->node[i].object, w->tid);
++    *result = WAIT_OBJECT_0;
++    return 1;
++}
++
++static void wait_unhang(Win32CompatWait *w)
++{
++    for (DWORD i = 0; i < w->count; i++) {
++        Win32CompatWaitNode *n = &w->node[i];
++        if (!n->object) continue;
++        if (n->before) n->before->next = n->next; else n->object->waiting = n->next;
++        if (n->next) n->next->before = n->before; else n->object->waiting_last = n->before;
++        n->next = n->before = NULL;
++    }
++    if (w->alertable) w->alertable->alertable_wait = NULL;
++}
++
++/* The end of a wait that hangs in the lists, whoever ends it */
++static void wait_over(Win32CompatWait *w, DWORD result)
++{
++    wait_unhang(w);
++    w->result = result;
++    if (result != WAIT_TIMEOUT && result != WAIT_IO_COMPLETION)
++        __atomic_store_n(&w->number, ++s_wait_number, __ATOMIC_RELEASE);
++    w->over = 1;
++    pthread_cond_signal(&w->cond);
++}
++
++/* o is signalled: those that wait for it, the first first, as long as it is */
++static void release_waiters(w32_object *o)
++{
++    Win32CompatWaitNode *n = o->waiting;
++    while (n) {
++        DWORD result;
++        Win32CompatWait *w = n->wait;
++        if (wait_try(w, &result)) {
++            wait_over(w, result);
++            n = o->waiting;     /* (w may have hung there more than once) */
++        } else {
++            n = n->next;
+         }
+-        int rc = bounded ? pthread_cond_timedwait(&o->cond, &o->lock, &until)
+-                         : pthread_cond_wait(&o->cond, &o->lock);
+-        if (rc == ETIMEDOUT && timed && !timespec_before(&until, &ts)) {
+-            result = WAIT_TIMEOUT; break;
++    }
++}
++
++/* ...and up to here. */
++
++/* Run any pending user-APCs for the calling thread. */
++static void drain_apcs(void)
++{
++    w32_object *o = t_self_obj;
++    if (!o) return;
++    pthread_mutex_lock(&s_wait_lock);
++    while (o->apc_count > 0) {
++        PAPCFUNC  f = o->apc_func[0];
++        ULONG_PTR d = o->apc_data[0];
++        memmove(o->apc_func, o->apc_func + 1, sizeof(PAPCFUNC) * (o->apc_count - 1));
++        memmove(o->apc_data, o->apc_data + 1, sizeof(ULONG_PTR) * (o->apc_count - 1));
++        o->apc_count--;
++        pthread_mutex_unlock(&s_wait_lock);
++        f(d);
++        pthread_mutex_lock(&s_wait_lock);
++    }
++    pthread_mutex_unlock(&s_wait_lock);
++}
++
++static void wait_done_with(Win32CompatWait *w)
++{
++    for (DWORD i = 0; i < w->count; i++) obj_release(w->node[i].object);
++    pthread_cond_destroy(&w->cond);
++}
++
++/* (the waiting thread is cancelled in its sleep, TerminateThread: it has the lock then) */
++static void wait_cancelled(void *p)
++{
++    Win32CompatWait *w = (Win32CompatWait *)p;
++    if (!w->over) wait_unhang(w);
++    pthread_mutex_unlock(&s_wait_lock);
++    wait_done_with(w);
++}
++
++int Win32CompatWaitBegin(Win32CompatWait *w, DWORD count, const HANDLE *handles, BOOL waitAll, DWORD ms, BOOL alertable)
++{
++    DWORD i, bad = count > MAXIMUM_WAIT_OBJECTS || (count && !handles);
++
++    w->count = 0;
++    w->tid = GetCurrentThreadId();
++    w->all = waitAll && count;
++    w->timed = ms != INFINITE;
++    w->alertable = alertable ? t_self_obj : NULL;
++    w->over = 0;
++    w->number = 0;
++    w->result = WAIT_FAILED;
++    pthread_cond_init(&w->cond, NULL);
++    for (i = 0; !bad && i < count; i++) {
++        Win32CompatWaitNode *n = &w->node[i];
++        const HANDLE h = handles[i];
++        n->wait = w;
++        n->next = n->before = NULL;
++        n->object = NULL;
++        if (h && h != PSEUDO_CURRENT_THREAD && h != PSEUDO_CURRENT_PROCESS && !(n->object = obj_reference(h))) bad = 1;
++        w->count++;
++    }
++    if (bad) {
++        SetLastError(ERROR_INVALID_HANDLE);
++        return w->over = 1;
++    }
++    if (w->timed && ms) deadline_from_ms(ms, &w->until);
++
++    pthread_mutex_lock(&s_wait_lock);
++    if (w->alertable && w->alertable->apc_count > 0) {
++        w->result = WAIT_IO_COMPLETION;
++        w->over = 1;
++    } else if (wait_try(w, &w->result)) {
++        __atomic_store_n(&w->number, ++s_wait_number, __ATOMIC_RELEASE);
++        w->over = 1;
++    } else if (!ms) {
++        w->result = WAIT_TIMEOUT;
++        w->over = 1;
++    } else {
++        for (i = 0; i < count; i++) {
++            Win32CompatWaitNode *n = &w->node[i];
++            if (!n->object) continue;
++            n->before = n->object->waiting_last;
++            if (n->before) n->before->next = n; else n->object->waiting = n;
++            n->object->waiting_last = n;
+         }
++        if (w->alertable) w->alertable->alertable_wait = w;
+     }
++    i = (DWORD)w->over;
++    pthread_mutex_unlock(&s_wait_lock);
++    return (int)i;
++}
++
++unsigned long long Win32CompatWaitSatisfied(Win32CompatWait *w)
++{
++    return __atomic_load_n(&w->number, __ATOMIC_ACQUIRE);
++}
+ 
+-    if (result == WAIT_OBJECT_0) {
+-        switch (o->kind) {
+-        case K_EVENT: if (!o->manual_reset) o->signaled = 0; break;
+-        case K_WAITABLE_TIMER:
+-            if (!o->waitable_manual_reset && o->waitable_period_ms > 0) {
+-                /* Periodic synchronization timer: the next expiry is one
+-                 * period after the last due time (on the grid, catching up
+-                 * if the waiter was late), and it stays armed. */
+-                struct timespec now;
+-                clock_gettime(CLOCK_REALTIME, &now);
+-                do {
+-                    long long ns = o->waitable_due_time.tv_nsec + (long long)o->waitable_period_ms * 1000000LL;
+-                    o->waitable_due_time.tv_sec += (time_t)(ns / 1000000000LL);
+-                    o->waitable_due_time.tv_nsec = (long)(ns % 1000000000LL);
+-                } while (!timespec_before(&now, &o->waitable_due_time));
+-                o->waitable_triggered = 0;
+-            } else if (!o->waitable_manual_reset) {
+-                o->waitable_triggered = 0; o->waitable_armed = 0;
++DWORD Win32CompatWaitEnd(Win32CompatWait *w)
++{
++    DWORD i, result;
++
++    pthread_mutex_lock(&s_wait_lock);
++    pthread_cleanup_push(wait_cancelled, w);
++    while (!w->over) {
++        struct timespec until = w->until, now;
++        int bounded = w->timed;
++
++        /* An armed timer has its own deadline. Sleeping until the caller's
++         * alone would go straight past the due time. */
++        for (i = 0; i < w->count; i++) {
++            const w32_object *o = w->node[i].object;
++            if (o && o->kind == K_WAITABLE_TIMER && o->waitable_armed && !o->waitable_triggered
++                && (!bounded || timespec_before(&o->waitable_due_time, &until))) {
++                until = o->waitable_due_time;
++                bounded = 1;
+             }
+-            break;
+-        case K_SEM:   o->sem_count--; break;
+-        case K_MUTEX: o->mtx_owner = GetCurrentThreadId(); o->mtx_recursion++; break;
+-        default: break;
+         }
++        if (bounded) pthread_cond_timedwait(&w->cond, &s_wait_lock, &until);
++        else pthread_cond_wait(&w->cond, &s_wait_lock);
++        for (i = 0; !w->over && i < w->count; i++) {
++            w32_object *o = w->node[i].object;
++            if (o && o->kind == K_WAITABLE_TIMER && waitable_due(o)) release_waiters(o);
++        }
++        if (w->over || !w->timed) continue;
++        clock_gettime(CLOCK_REALTIME, &now);
++        if (!timespec_before(&now, &w->until)) wait_over(w, WAIT_TIMEOUT);
+     }
+-    pthread_mutex_unlock(&o->lock);
++    pthread_cleanup_pop(0);
++    result = w->result;
++    pthread_mutex_unlock(&s_wait_lock);
++    wait_done_with(w);
++    if (result == WAIT_IO_COMPLETION) drain_apcs();
      return result;
  }
  
-+int Win32CompatIsSignalled(HANDLE h)
++static DWORD host_wait(DWORD count, const HANDLE *handles, BOOL waitAll, DWORD ms, BOOL alertable)
 +{
-+    uint32_t v = (uint32_t)(uintptr_t)h, slot = (v & HTAB_MASK) / HTAB_STRIDE - 1;
-+    w32_object *o;
-+    int set = 0;
-+    if ((uintptr_t)h != v || (v & ~HTAB_MASK) != HTAB_TAG || !(v & HTAB_MASK) || v % HTAB_STRIDE) return 0;
-+    /* (the table's lock is kept: an object is only freed once it is out of the table, so it is there
-+     * for the length of this look, also when another thread is closing it) */
-+    pthread_mutex_lock(&s_htab_lock);
-+    o = slot < s_htab_len ? s_htab[slot] : NULL;
-+    if (o && pthread_mutex_trylock(&o->lock) == 0) {
-+        switch (o->kind) {
-+        case K_EVENT:  set = o->signaled || o->pulses > 0; break;
-+        case K_THREAD: set = o->exited; break;
-+        case K_SEM:    set = o->sem_count > 0; break;
-+        case K_MUTEX:  set = o->mtx_owner == 0; break;
-+        default: break;
-+        }
-+        pthread_mutex_unlock(&o->lock);
-+    } else if (o) {
-+        set = 1;    /* somebody is at it right now: not settled yet, the caller looks again */
-+    }
-+    pthread_mutex_unlock(&s_htab_lock);
-+    return set;
++    Win32CompatWait w;
++    Win32CompatWaitBegin(&w, count, handles, waitAll, ms, alertable);
++    return Win32CompatWaitEnd(&w);
 +}
 +
  DWORD WaitForSingleObject(HANDLE h, DWORD ms)
  {
-     if (!h || h == PSEUDO_CURRENT_THREAD || h == PSEUDO_CURRENT_PROCESS)
-@@ -846,10 +889,37 @@ static int wait_handle_ok(HANDLE h)
-     return obj_from_handle(h) != NULL;
+-    if (!h || h == PSEUDO_CURRENT_THREAD || h == PSEUDO_CURRENT_PROCESS)
+-        return WAIT_OBJECT_0;
+-    w32_object *o = obj_from_handle(h);
+-    if (!o) { SetLastError(ERROR_INVALID_HANDLE); return WAIT_FAILED; }
+-    return wait_single(o, ms);
++    return host_wait(1, &h, FALSE, ms, FALSE);
  }
  
-+/* A multi-object wait as a waiter of each of its events (by = 1), or no more
-+ * (-1). */
-+static void multi_wait_count(DWORD count, const HANDLE *handles, int by)
-+{
-+    for (DWORD i = 0; i < count; i++) {
-+        w32_object *o = obj_from_handle(handles[i]);
-+        if (!o || o->kind != K_EVENT) continue;
-+        pthread_mutex_lock(&o->lock);
-+        o->waiters += by;
-+        if (o->pulses > o->waiters) o->pulses = o->waiters;
-+        pthread_mutex_unlock(&o->lock);
-+    }
-+}
-+
-+static int take_pulse(HANDLE h)
-+{
-+    w32_object *o = obj_from_handle(h);
-+    int got;
-+    if (!o || o->kind != K_EVENT) return 0;
-+    pthread_mutex_lock(&o->lock);
-+    got = o->pulses > 0;
-+    if (got) o->pulses--;
-+    pthread_mutex_unlock(&o->lock);
-+    return got;
-+}
-+
+ DWORD WaitForSingleObjectEx(HANDLE h, DWORD ms, BOOL alertable)
+ {
+-    if (alertable && drain_apcs() > 0)
+-        return WAIT_IO_COMPLETION;
+-    return WaitForSingleObject(h, ms);
++    return host_wait(1, &h, FALSE, ms, alertable);
+ }
+ 
+-/*
+- * WaitForMultipleObjects: polling implementation. Adequate for the light
+- * multi-object waits the Xbox kernel HLE issues; not a high-throughput path.
+- */
+ DWORD WaitForMultipleObjects(DWORD count, const HANDLE *handles, BOOL waitAll, DWORD ms)
+ {
+     return WaitForMultipleObjectsEx(count, handles, waitAll, ms, FALSE);
+ }
+ 
+-/* A handle the table knows, or one of the pseudo-handles. NULL is not one:
+- * the single-object wait answers it as signalled, a convenience for callers
+- * that pass an optional event, but Win32 rejects the whole multiple wait for
+- * it -- and the kernel's own regression pins that, because a NULL slot means
+- * the title named an object the runtime did not resolve. */
+-static int wait_handle_ok(HANDLE h)
+-{
+-    if (h == PSEUDO_CURRENT_THREAD || h == PSEUDO_CURRENT_PROCESS)
+-        return 1;
+-    return obj_from_handle(h) != NULL;
+-}
+-
++/* NULL is no handle here: the single-object wait answers it as signalled, a
++ * convenience for callers that pass an optional event, but Win32 rejects the
++ * whole multiple wait for it, as for any other handle that isn't one, before
++ * it waits for any of them -- and the kernel's own regression pins that,
++ * because a NULL slot means the title named an object the runtime did not
++ * resolve. */
  DWORD WaitForMultipleObjectsEx(DWORD count, const HANDLE *handles, BOOL waitAll,
                                 DWORD ms, BOOL alertable)
  {
-     struct timespec ts;
-+    DWORD result = WAIT_TIMEOUT;
-     int timed = (ms != INFINITE);
-     DWORD k;
- 
-@@ -866,10 +936,14 @@ DWORD WaitForMultipleObjectsEx(DWORD count, const HANDLE *handles, BOOL waitAll,
+-    struct timespec ts;
+-    int timed = (ms != INFINITE);
+-    DWORD k;
+-
+-    /* Win32 rejects the whole call when any handle is not one, before waiting
+-     * on any of them. Polling each with a zero timeout instead -- which is how
+-     * the loop below asks -- never reports a bad handle as anything but "not
+-     * signalled", so the call used to sit out its timeout and answer
+-     * STATUS_TIMEOUT where a title expects STATUS_UNSUCCESSFUL. A title that
+-     * reads a timeout as "not yet" retries forever. */
+-    if (!handles && count)
+-        { SetLastError(ERROR_INVALID_HANDLE); return WAIT_FAILED; }
+-    for (k = 0; k < count; k++)
+-        if (!wait_handle_ok(handles[k]))
++    if (!count)
++        { SetLastError(87 /* ERROR_INVALID_PARAMETER */); return WAIT_FAILED; }
++    for (DWORD k = 0; handles && k < count; k++)
++        if (!handles[k])
              { SetLastError(ERROR_INVALID_HANDLE); return WAIT_FAILED; }
- 
-     if (timed) deadline_from_ms(ms, &ts);
-+    /* Between two looks a PulseEvent finds these waits too (o->pulses). */
-+    if (!waitAll) multi_wait_count(count, handles, 1);
- 
-     for (;;) {
+-
+-    if (timed) deadline_from_ms(ms, &ts);
+-
+-    for (;;) {
 -        if (alertable && drain_apcs() > 0)
 -            return WAIT_IO_COMPLETION;
-+        if (alertable && drain_apcs() > 0) {
-+            result = WAIT_IO_COMPLETION;
-+            break;
-+        }
- 
-         if (waitAll) {
-             DWORD got = 0;
-@@ -877,20 +951,30 @@ DWORD WaitForMultipleObjectsEx(DWORD count, const HANDLE *handles, BOOL waitAll,
-                 if (WaitForSingleObject(handles[i], 0) == WAIT_OBJECT_0) got++;
-             if (got == count) return WAIT_OBJECT_0;
-         } else {
+-
+-        if (waitAll) {
+-            DWORD got = 0;
+-            for (DWORD i = 0; i < count; i++)
+-                if (WaitForSingleObject(handles[i], 0) == WAIT_OBJECT_0) got++;
+-            if (got == count) return WAIT_OBJECT_0;
+-        } else {
 -            for (DWORD i = 0; i < count; i++)
 -                if (WaitForSingleObject(handles[i], 0) == WAIT_OBJECT_0)
 -                    return WAIT_OBJECT_0 + i;
-+            DWORD i;
-+            for (i = 0; i < count; i++)
-+                if (WaitForSingleObject(handles[i], 0) == WAIT_OBJECT_0 ||
-+                    take_pulse(handles[i]))
-+                    break;
-+            if (i < count) {
-+                result = WAIT_OBJECT_0 + i;
-+                break;
-+            }
-         }
- 
-         if (timed) {
-             struct timespec now;
-             clock_gettime(CLOCK_REALTIME, &now);
-             if (now.tv_sec > ts.tv_sec ||
+-        }
+-
+-        if (timed) {
+-            struct timespec now;
+-            clock_gettime(CLOCK_REALTIME, &now);
+-            if (now.tv_sec > ts.tv_sec ||
 -                (now.tv_sec == ts.tv_sec && now.tv_nsec >= ts.tv_nsec))
 -                return WAIT_TIMEOUT;
-+                (now.tv_sec == ts.tv_sec && now.tv_nsec >= ts.tv_nsec)) {
-+                result = WAIT_TIMEOUT;
-+                break;
-+            }
-         }
-         usleep(1000);
-     }
-+    if (!waitAll) multi_wait_count(count, handles, -1);
-+    return result;
+-        }
+-        usleep(1000);
+-    }
++    return host_wait(count, handles, waitAll, ms, alertable);
  }
  
  /* ===================================================================== */
-@@ -922,24 +1006,36 @@ BOOL SetEvent(HANDLE h)
-     return TRUE;
- }
- 
-+/* The set of an event that is cleared before those who wait for it have looked:
-+ * all of them are released, or one for an auto-reset event, as on the console.
-+ * Without this they would find it cleared and wait on. Caller holds o->lock. */
-+static void release_waiters(w32_object *o)
-+{
-+    if (o->manual_reset)
-+        o->pulses = o->waiters;
-+    else if (o->pulses < o->waiters)
-+        o->pulses++;
-+}
-+
- BOOL ResetEvent(HANDLE h)
+@@ -915,10 +1072,10 @@ BOOL SetEvent(HANDLE h)
  {
      w32_object *o = obj_from_handle(h);
      if (!o || o->kind != K_EVENT) return FALSE;
-     pthread_mutex_lock(&o->lock);
-+    if (o->signaled) release_waiters(o);
-     o->signaled = 0;
-     pthread_mutex_unlock(&o->lock);
+-    pthread_mutex_lock(&o->lock);
++    pthread_mutex_lock(&s_wait_lock);
+     o->signaled = 1;
+-    pthread_cond_broadcast(&o->cond);
+-    pthread_mutex_unlock(&o->lock);
++    release_waiters(o);
++    pthread_mutex_unlock(&s_wait_lock);
      return TRUE;
  }
  
+@@ -926,21 +1083,22 @@ BOOL ResetEvent(HANDLE h)
+ {
+     w32_object *o = obj_from_handle(h);
+     if (!o || o->kind != K_EVENT) return FALSE;
+-    pthread_mutex_lock(&o->lock);
++    pthread_mutex_lock(&s_wait_lock);
+     o->signaled = 0;
+-    pthread_mutex_unlock(&o->lock);
++    pthread_mutex_unlock(&s_wait_lock);
+     return TRUE;
+ }
+ 
++/* Those that wait at this moment, or one of them, and nobody who comes later. */
  BOOL PulseEvent(HANDLE h)
  {
      w32_object *o = obj_from_handle(h);
      if (!o || o->kind != K_EVENT) return FALSE;
-     pthread_mutex_lock(&o->lock);
--    o->signaled = 1;
+-    pthread_mutex_lock(&o->lock);
++    pthread_mutex_lock(&s_wait_lock);
+     o->signaled = 1;
 -    pthread_cond_broadcast(&o->cond);
 +    release_waiters(o);
      o->signaled = 0;
-+    pthread_cond_broadcast(&o->cond);
-     pthread_mutex_unlock(&o->lock);
+-    pthread_mutex_unlock(&o->lock);
++    pthread_mutex_unlock(&s_wait_lock);
      return TRUE;
  }
+ 
+@@ -966,12 +1124,12 @@ BOOL ReleaseSemaphore(HANDLE h, LONG releaseCount, PLONG previousCount)
+ {
+     w32_object *o = obj_from_handle(h);
+     if (!o || o->kind != K_SEM) return FALSE;
+-    pthread_mutex_lock(&o->lock);
++    pthread_mutex_lock(&s_wait_lock);
+     if (previousCount) *previousCount = (LONG)o->sem_count;
+     o->sem_count += releaseCount;
+     if (o->sem_max && o->sem_count > o->sem_max) o->sem_count = o->sem_max;
+-    pthread_cond_broadcast(&o->cond);
+-    pthread_mutex_unlock(&o->lock);
++    release_waiters(o);
++    pthread_mutex_unlock(&s_wait_lock);
+     return TRUE;
+ }
+ 
+@@ -999,18 +1157,18 @@ BOOL ReleaseMutex(HANDLE h)
+         SetLastError(ERROR_INVALID_HANDLE);
+         return FALSE;
+     }
+-    pthread_mutex_lock(&o->lock);
++    pthread_mutex_lock(&s_wait_lock);
+     if (o->mtx_owner != GetCurrentThreadId()) {
+-        pthread_mutex_unlock(&o->lock);
++        pthread_mutex_unlock(&s_wait_lock);
+         SetLastError(ERROR_NOT_OWNER);
+         return FALSE;
+     }
+     if (--o->mtx_recursion <= 0) {
+         o->mtx_owner = 0;
+         o->mtx_recursion = 0;
+-        pthread_cond_broadcast(&o->cond);
++        release_waiters(o);
+     }
+-    pthread_mutex_unlock(&o->lock);
++    pthread_mutex_unlock(&s_wait_lock);
+     return TRUE;
+ }
+ 
+@@ -1050,6 +1208,15 @@ static DWORD_PTR process_mask_capture(void)
+     return mask;
+ }
+ 
++static void thread_ended(w32_object *o, DWORD exit_code)
++{
++    pthread_mutex_lock(&s_wait_lock);
++    o->exit_code = exit_code;
++    o->exited    = 1;
++    release_waiters(o);
++    pthread_mutex_unlock(&s_wait_lock);
++}
++
+ static void *thread_trampoline(void *arg)
+ {
+     w32_object *o = (w32_object *)arg;
+@@ -1077,12 +1244,7 @@ static void *thread_trampoline(void *arg)
+ 
+     DWORD rc = o->start ? o->start(o->start_param) : 0;
+ 
+-    pthread_mutex_lock(&o->lock);
+-    o->exit_code = rc;
+-    o->exited    = 1;
+-    o->signaled  = 1;
+-    pthread_cond_broadcast(&o->cond);
+-    pthread_mutex_unlock(&o->lock);
++    thread_ended(o, rc);
+ 
+     obj_release(o);   /* drop the trampoline's reference */
+     return NULL;
+@@ -1123,12 +1285,7 @@ VOID ExitThread(DWORD exitCode)
+ {
+     w32_object *o = t_self_obj;
+     if (o) {
+-        pthread_mutex_lock(&o->lock);
+-        o->exit_code = exitCode;
+-        o->exited    = 1;
+-        o->signaled  = 1;
+-        pthread_cond_broadcast(&o->cond);
+-        pthread_mutex_unlock(&o->lock);
++        thread_ended(o, exitCode);
+         obj_release(o);
+     }
+     pthread_exit(NULL);
+@@ -1138,9 +1295,9 @@ BOOL GetExitCodeThread(HANDLE h, LPDWORD exitCode)
+ {
+     w32_object *o = obj_from_handle(h);
+     if (!o || o->kind != K_THREAD || !exitCode) return FALSE;
+-    pthread_mutex_lock(&o->lock);
++    pthread_mutex_lock(&s_wait_lock);
+     *exitCode = o->exited ? o->exit_code : STILL_ACTIVE;
+-    pthread_mutex_unlock(&o->lock);
++    pthread_mutex_unlock(&s_wait_lock);
+     return TRUE;
+ }
+ 
+@@ -1183,12 +1340,7 @@ BOOL TerminateThread(HANDLE h, DWORD exitCode)
+     w32_object *o = obj_from_handle(h);
+     if (!o || o->kind != K_THREAD) return FALSE;
+     pthread_cancel(o->thread);
+-    pthread_mutex_lock(&o->lock);
+-    o->exit_code = exitCode;
+-    o->exited    = 1;
+-    o->signaled  = 1;
+-    pthread_cond_broadcast(&o->cond);
+-    pthread_mutex_unlock(&o->lock);
++    thread_ended(o, exitCode);
+     return TRUE;
+ }
+ 
+@@ -1256,15 +1408,16 @@ DWORD QueueUserAPC(PAPCFUNC func, HANDLE thread, ULONG_PTR data)
+ {
+     w32_object *o = (thread == PSEUDO_CURRENT_THREAD) ? t_self_obj : obj_from_handle(thread);
+     if (!o || o->kind != K_THREAD) return 0;
+-    pthread_mutex_lock(&o->lock);
++    pthread_mutex_lock(&s_wait_lock);
+     DWORD ok = 0;
+     if (o->apc_count < W32_MAX_APC) {
+         o->apc_func[o->apc_count] = func;
+         o->apc_data[o->apc_count] = data;
+         o->apc_count++;
+         ok = 1;
++        if (o->alertable_wait) wait_over(o->alertable_wait, WAIT_IO_COMPLETION);
+     }
+-    pthread_mutex_unlock(&o->lock);
++    pthread_mutex_unlock(&s_wait_lock);
+     return ok;
+ }
+ 
+@@ -1281,12 +1434,12 @@ VOID Sleep(DWORD ms)
+ 
+ DWORD SleepEx(DWORD ms, BOOL alertable)
+ {
+-    if (alertable && drain_apcs() > 0)
+-        return WAIT_IO_COMPLETION;
+-    Sleep(ms);
+-    if (alertable && drain_apcs() > 0)
+-        return WAIT_IO_COMPLETION;
+-    return 0;
++    if (!alertable) {
++        Sleep(ms);
++        return 0;
++    }
++    /* (a wait for no object: the time ends it, or an APC) */
++    return host_wait(0, NULL, FALSE, ms, TRUE) == WAIT_IO_COMPLETION ? WAIT_IO_COMPLETION : 0;
+ }
+ 
+ /* ===================================================================== */
+@@ -1409,7 +1562,7 @@ BOOL SetWaitableTimer(HANDLE h, const LARGE_INTEGER *dueTime, LONG period,
+     w32_object *o = obj_from_handle(h);
+     (void)completion; (void)arg; (void)resume;
+     if (!o || o->kind != K_WAITABLE_TIMER || !dueTime) return FALSE;
+-    pthread_mutex_lock(&o->lock);
++    pthread_mutex_lock(&s_wait_lock);
+     /* Win32 100ns units: negative is relative to now, positive is an absolute
+      * FILETIME. A period re-arms a synchronization timer as its waiter takes
+      * each expiry (wait_single); a periodic manual-reset timer stays
+@@ -1432,8 +1585,10 @@ BOOL SetWaitableTimer(HANDLE h, const LARGE_INTEGER *dueTime, LONG period,
+     o->waitable_period_ms = period > 0 ? period : 0;
+     o->waitable_armed = 1;
+     o->waitable_triggered = 0;
+-    pthread_mutex_unlock(&o->lock);
+-    pthread_cond_broadcast(&o->cond);
++    release_waiters(o);                 /* (due already) */
++    for (Win32CompatWaitNode *n = o->waiting; n; n = n->next)
++        pthread_cond_signal(&n->wait->cond);    /* or due at another time than they sleep until */
++    pthread_mutex_unlock(&s_wait_lock);
+     return TRUE;
+ }
+ 
+@@ -1441,11 +1596,11 @@ BOOL CancelWaitableTimer(HANDLE h)
+ {
+     w32_object *o = obj_from_handle(h);
+     if (!o || o->kind != K_WAITABLE_TIMER) return FALSE;
+-    pthread_mutex_lock(&o->lock);
++    pthread_mutex_lock(&s_wait_lock);
+     o->waitable_triggered = 0;
+     o->waitable_armed = 0;
+     o->waitable_period_ms = 0;
+-    pthread_mutex_unlock(&o->lock);
++    pthread_mutex_unlock(&s_wait_lock);
+     return TRUE;
+ }
+ 
 diff --git a/src/platform/win32_compat.h b/src/platform/win32_compat.h
-index 73d8e2d..5d31ec5 100644
+index 73d8e2d..3acbdca 100644
 --- a/src/platform/win32_compat.h
 +++ b/src/platform/win32_compat.h
-@@ -155,6 +155,8 @@ BOOL   ReleaseMutex(HANDLE h);
+@@ -17,6 +17,8 @@
+ #if !defined(_WIN32)
+ 
+ #include "xbox_winnt.h"
++#include <pthread.h>
++#include <time.h>
+ 
+ #ifdef __cplusplus
+ extern "C" {
+@@ -152,6 +154,31 @@ HANDLE CreateMutexW(LPSECURITY_ATTRIBUTES sa, BOOL initialOwner, LPCWSTR name);
+ BOOL   ReleaseMutex(HANDLE h);
+ 
+ /* ---- Waiting ---------------------------------------------------------- */
++/* Not Win32: a wait in its two halves (win32_compat.c, "Waiting"), for a caller that has something to do
++ * between them which must not come before the wait: giving a guest CPU away. From Begin on the thread counts
++ * as waiting; whatever is signalled after it is this wait's, however late the thread gets to End.
++ * Begin: 1 when the wait is over already. End: always, by the same thread; waits, and returns as
++ * WaitForMultipleObjectsEx does. The record stays where it is, and in being, until End has returned. */
++typedef struct Win32CompatWait Win32CompatWait;
++typedef struct Win32CompatWaitNode {
++    Win32CompatWait *wait;
++    struct w32_object *object;                  /* NULL: always signalled */
++    struct Win32CompatWaitNode *next, *before;  /* among those that wait for the object */
++} Win32CompatWaitNode;
++struct Win32CompatWait {
++    DWORD count, tid, result;
++    int all, timed, over;
++    struct w32_object *alertable;               /* the thread that waits, when an APC may end it */
++    unsigned long long number;          /* satisfied as the how manieth of all waits; 0: it isn't */
++    struct timespec until;
++    pthread_cond_t cond;
++    Win32CompatWaitNode node[MAXIMUM_WAIT_OBJECTS];
++};
++int   Win32CompatWaitBegin(Win32CompatWait *w, DWORD count, const HANDLE *handles, BOOL waitAll, DWORD ms, BOOL alertable);
++DWORD Win32CompatWaitEnd(Win32CompatWait *w);
++/* For another thread, while the record is in being: the wait has been satisfied (its number, in the order in
++ * which waits were) or not (0; also when its time ran out or an APC ended it). */
++unsigned long long Win32CompatWaitSatisfied(Win32CompatWait *w);
  DWORD WaitForSingleObject(HANDLE h, DWORD ms);
  DWORD WaitForSingleObjectEx(HANDLE h, DWORD ms, BOOL alertable);
  DWORD WaitForMultipleObjects(DWORD count, const HANDLE *handles, BOOL waitAll, DWORD ms);
-+/* Not Win32: 1 when a wait for h would end at once, for any thread, or that isn't settled yet. Takes nothing. */
-+int   Win32CompatIsSignalled(HANDLE h);
- DWORD WaitForMultipleObjectsEx(DWORD count, const HANDLE *handles, BOOL waitAll,
-                                DWORD ms, BOOL alertable);
- 
 diff --git a/src/usb/ohci.c b/src/usb/ohci.c
 index c391c50..e34ee8b 100644
 --- a/src/usb/ohci.c

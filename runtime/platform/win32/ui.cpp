@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Windows side of the user interface: the launcher window and the installer's dialogs. They
-// are drawn with ImGui on its Win32 backend inside a plain Win32 window; picking a file and
-// showing install progress use the shell's own COM dialogs (IFileOpenDialog, IProgressDialog).
+// are drawn with ImGui on its Win32 backend inside a plain Win32 window; picking a file uses the
+// shell's own COM dialog (IFileOpenDialog). The progress window: progress_dialog.cpp.
 #include "app_info.h"
 #include "../../cpu/game_dll.h"
 #include "../../install/install.h"
@@ -14,10 +14,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include <windows.h>
 #include <shellapi.h>   // ShellExecuteW
-#include <shlobj.h>     // IProgressDialog
+#include <shlobj.h>
 #include <shobjidl.h>   // IFileOpenDialog
 
 #include <imgui.h>
@@ -61,6 +63,7 @@ HWND s_startupWindow = nullptr;                // the launcher's window (null wh
 HRESULT s_comInit = E_FAIL;               // what CoInitializeEx said in UiWindow_Create
 bool s_quit = false;   // the user closed the launcher window
 uint32_t s_pendingWidth = 0, s_pendingHeight = 0;    // new client size not yet handed to UiWindow_Pump
+std::vector<std::filesystem::path> s_dropped;   // UiWindow_TakeDropped
 const std::wstring s_launcherClass = std::wstring(AppInfo::kNameW) + L"Launcher";   // window class name
 
 // The launcher window's messages. ImGui sees each one first; resizing and closing are only
@@ -87,6 +90,20 @@ LRESULT CALLBACK HandleStartupWindowMessage(HWND hwnd, UINT msg, WPARAM wp, LPAR
         // (Windows allows no window larger than the desktop; a test one may be, UiWindow_Create)
         if (TestWindow_On()) reinterpret_cast<MINMAXINFO*>(lp)->ptMaxTrackSize = { 8192, 8192 };
         break;
+    case WM_DROPFILES:
+    {
+        const HDROP drop = reinterpret_cast<HDROP>(wp);
+        const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+        s_dropped.clear();   // (the newest drop counts)
+        for (UINT i = 0; i < count; i++)
+        {
+            std::wstring name(DragQueryFileW(drop, i, nullptr, 0) + 1, L'\0');   // (+ 1: it writes a zero behind it)
+            name.resize(DragQueryFileW(drop, i, name.data(), (UINT)name.size()));
+            if (!name.empty()) s_dropped.emplace_back(name);
+        }
+        DragFinish(drop);
+        return 0;
+    }
     case WM_CLOSE:
         s_quit = true;   // (the window stays; UiWindow_Destroy removes it)
         return 0;
@@ -129,6 +146,7 @@ void* UiWindow_Create(const char* title, int width, int height)
     // (WS_CLIPCHILDREN: a game may draw in a child window of this one)
     s_startupWindow = CreateWindowExW(TestWindow_ExStyle(), s_launcherClass.c_str(), Widen(title).c_str(),
                                WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, x, y, width, height, nullptr, nullptr, inst, nullptr);
+    DragAcceptFiles(s_startupWindow, TRUE);   // (a game, or its folder: UiWindow_TakeDropped)
     s_quit = false;
     s_pendingWidth = s_pendingHeight = 0;
     return s_startupWindow;
@@ -162,6 +180,10 @@ bool UiWindow_Pump(uint32_t& resizeW, uint32_t& resizeH)
     s_pendingWidth = s_pendingHeight = 0;
     return !s_quit;
 }
+
+bool UiWindow_CloseAsked() { return s_quit; }
+
+std::vector<std::filesystem::path> UiWindow_TakeDropped() { return std::exchange(s_dropped, {}); }
 
 void UiWindow_KeepResponding()
 {
@@ -342,48 +364,4 @@ bool Dialog_PickFigureFile(std::filesystem::path& out, const std::string& title,
     COMDLG_FILTERSPEC sky[] = { { L"Skylander files", L"*.sky;*.bin;*.dmp;*.dump" }, { L"All files", L"*.*" } };
     COMDLG_FILTERSPEC inf[] = { { L"Infinity figure files", L"*.bin" }, { L"All files", L"*.*" } };
     return PickFile(out, infinity ? inf : sky, 2, Widen(title));
-}
-
-// ---------------------------------------------------------------- progress dialog
-// What ProgressDialog::impl points to: COM for the dialog's lifetime, and the dialog (null when
-// it could not be made; Update then just reports "not cancelled")
-struct ProgressDialogImpl
-{
-    ComInitGuard com;
-    IProgressDialog* dialog = nullptr;
-};
-
-ProgressDialog::ProgressDialog(const std::string& title, const std::string& line1, const std::string& line2)
-{
-    auto* d = new ProgressDialogImpl;
-    impl = d;
-    if (FAILED(CoCreateInstance(CLSID_ProgressDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&d->dialog))))
-    {
-        d->dialog = nullptr;
-        return;
-    }
-    d->dialog->SetTitle(Widen(title).c_str());
-    d->dialog->SetLine(1, Widen(line1).c_str(), FALSE, nullptr);
-    d->dialog->SetLine(2, Widen(line2).c_str(), TRUE, nullptr);   // (TRUE: a long path is shortened with "...")
-    // (AUTOTIME: the dialog works out the time left by itself)
-    d->dialog->StartProgressDialog(nullptr, nullptr, PROGDLG_NORMAL | PROGDLG_AUTOTIME, nullptr);
-}
-
-ProgressDialog::~ProgressDialog()
-{
-    auto* d = static_cast<ProgressDialogImpl*>(impl);
-    if (d->dialog)
-    {
-        d->dialog->StopProgressDialog();
-        d->dialog->Release();
-    }
-    delete d;
-}
-
-bool ProgressDialog::Update(uint64_t done, uint64_t total)
-{
-    auto* d = static_cast<ProgressDialogImpl*>(impl);
-    if (!d->dialog) return false;
-    d->dialog->SetProgress64(done, total);
-    return d->dialog->HasUserCancelled() != FALSE;
 }

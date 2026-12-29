@@ -1,7 +1,12 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// The integrated GBA (gba_core.h): Dolphin's HW::GBA::Core (Core/HW/GBACore.cpp,
-// GPL-2.0-or-later) on mGBA, without what RecompArch has no use for yet (save states, NetPlay,
-// the Game Boy Player, e-Reader cards, ROMs inside archives).
+// Copyright 2021 Dolphin Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// The integrated GBA (gba_core.h): a Game Boy Advance emulated with mGBA.
+// Modified for RecompArch from Dolphin (commit 44f6a70), Source/Core/Core/HW/GBACore.cpp (HW::GBA::Core):
+// - left out: save states, NetPlay, the Game Boy Player, e-Reader cards, ROMs inside archives, importing and exporting saves;
+// - RecompArch's: the queue and thread the GBA's work is done on, the picture kept for the renderer, the sound into audio_out.h,
+//   saves through gba_save.h, the paths, a ROM that can't be opened or a save that can't be used only logged, a jump of the
+//   console's time base taken over instead of emulated, and the ports' GBAs (GbaCores).
 #include "gba_core.h"
 #include "gba_save.h"
 #include "../audio/audio_out.h"
@@ -224,6 +229,9 @@ struct GbaCore::Impl
             VFile* sv = GbaSave_Open(fs::u8path(savePath), [who = port + 1, path = savePath](bool written) {
                 if (written) LOG_INFO("GBA{}: the save {} is written again", who, path);
                 else LOG_WARN("GBA{}: the save {} can't be written (is the disk full?); the game goes on, and it is tried again at the next save", who, path);
+            }, [who = port + 1](const SaveFileFound& s) {
+                if (s.state == SaveFileFound::NotUsed) LOG_WARN("GBA{}: a save couldn't be put in its place last time, and the save was changed since; it is kept as {}", who, U8(s.file));
+                else LOG_WARN("GBA{}: another program had the save {} open last time; the newer one is used now", who, U8(s.save));
             });
             if (!sv || !core->loadSave(core, sv))
             {
