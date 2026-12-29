@@ -709,7 +709,13 @@ void Anything()
     Check(sum == SUM_OF_ANYTHING, std::string("graphics, the memory after random packets: ") + text);
     m.pmode = 3, m.dispfb[0] = rng(), m.display[0] = rng(), m.dispfb[1] = CT16 << 15 | 63 << 9, m.display[1] = 639ull << 32 | 223ull << 44;
     (void)Shown(m, 0);
+    m.smode2 = 0; // (the random packets may have left anything)
     Check(Shown(m, 1).pixels.size() == 640 * 224, "graphics, the size of the picture that is shown");
+    // Interlaced: with every second line of a whole picture (1), or with all lines of one that is only half as high (3).
+    m.smode2 = 1, m.display[1] = 639ull << 32 | 447ull << 44;
+    const size_t second = Shown(m, 1).pixels.size();
+    m.smode2 = 3;
+    Check(second == 640 * 448 && Shown(m, 1).pixels.size() == 640 * 224, "graphics, half pictures that are whole in memory, and ones that aren't");
     std::printf("graphics: %llu triangles and %llu pixels of random packets\n", (unsigned long long)m.triangles, (unsigned long long)m.pixels);
 }
 } // namespace

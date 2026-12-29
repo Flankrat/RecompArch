@@ -2,8 +2,10 @@
 #include "game_status.h"
 #include "../game.h"
 #include "../install/tested_games.h"
+#include "../platform/library_check.h"
 
 #include <cstring>
+#include <map>
 
 namespace
 {
@@ -20,8 +22,24 @@ bool GameStatus_TestedFunctional(const std::string& id)
     return t && t->status == TestedStatus::Plays;
 }
 
-GameStatus GameStatus_Installed(const GameInfo* g, const std::string& id, bool built, bool outdated)
+bool GameStatus_LibraryDamaged(const std::filesystem::path& library)
 {
+    struct Seen { uintmax_t size; std::filesystem::file_time_type time; bool damaged; };
+    static std::map<std::filesystem::path, Seen> seen;
+    std::error_code ec, tc;
+    const uintmax_t size = std::filesystem::file_size(library, ec);
+    const auto time = std::filesystem::last_write_time(library, tc);
+    if (ec || tc) return false;   // (not there: not built, which is another answer)
+    const auto it = seen.find(library);
+    if (it != seen.end() && it->second.size == size && it->second.time == time) return it->second.damaged;
+    const bool damaged = !LibraryFile_Problem(library).empty();
+    seen[library] = { size, time, damaged };
+    return damaged;
+}
+
+GameStatus GameStatus_Installed(const GameInfo* g, const std::string& id, bool built, bool outdated, bool damaged)
+{
+    built = built && !damaged;
     GameStatus s;
     s.experimental = g && g->experimental;
     if (!g)
@@ -30,7 +48,7 @@ GameStatus GameStatus_Installed(const GameInfo* g, const std::string& id, bool b
         return s;
     }
     s.ready = built;
-    s.status = !built ? "Not built yet" : outdated ? "Update available" : "Ready";
+    s.status = damaged ? "Rebuild needed" : !built ? "Not built yet" : outdated ? "Update available" : "Ready";
     if (Game_IsExternal(g))
     {
         // (the Xbox and Xbox 360 games are still being brought up: README.md, Games)

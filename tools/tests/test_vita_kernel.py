@@ -19,9 +19,68 @@ sys.path[:0] = [HERE, os.path.join(HERE, '..')]
 from arm import emit_functions, flow, isa  # noqa: E402
 from cxx_compiler import find_cxx  # noqa: E402
 from test_arm_v7_programs import read_elf  # noqa: E402
+from vita_font_file import font  # noqa: E402
 
 RUNTIME = os.path.join(HERE, '..', '..', 'runtime')
 FLAGS = ['-std=c++20', '-O1', '-frounding-math', '-ffp-contract=off', '-I', RUNTIME]
+
+# What vita_font.c says with vita_font_file.py's font: at 18 pixels a hundred of its units are one
+LETTERS = '''library 1, 0
+best 0 1, 0, no other 80460003
+font: 1152 960 -320, 15.00, 7 letters, 10.125 at 128, Rounded M+ 1c
+A: 5 x 7 at 1 7, on 448 1152
+ : 0 x 0 at 0 0, on 320 1152
+x: 3 x 2 at 1 2, on 320 1152
+?: 4 x 2 at 0 0, on 256 1152
+A o B x
+..............................|
+..#####...5c##c5....#####.484.|
+..#####..5######5...#####.484.|
+..#...#..c######c...#...#.....|
+..#...#..########...#...#.....|
+..#...#..########...#...#.....|
+..#####..c######c...#####.....|
+..#####..5######5...#####.....|
+..........5c##c5..............|
+..............................|
+..............................|
+...................####.......|
+edges
+................|
+...........###..|
+................|
+................|
+................|
+................|
+................|
+................|
+................|
+................|
+................|
+###.............|
+###.............|
+..#.............|
+..#.............|
+..#.............|
+half bytes f0 ff ff 00, turned 0f ff ff 00, colours 00ffff0f ffffffff
+nowhere 80460003, lines too short 80460003, no such format 80460003
+another for ?: 3 x 2
+points 16.0
+1 0, 1 0, 0 80460005, [vita] a font in one of the console's own formats: the free one takes its place
+1 0, memory 0 5
+hurt: 1
+closed 0, again 80460003, done 0, font 80460003
+wide: 5 x 4, 1 4, bearing 64 256, on 448; 5 x 4
+font: 1152, 7 letters, Rounded M+ 1c Regular
+pair -96 -1.50, none 0; there 1, not 0
+A
+........|
+........|
+..88888.|
+..#888#.|
+..#...#.|
+..#####.|
+........|'''
 
 
 def run(command, what):
@@ -43,7 +102,7 @@ class Programs(unittest.TestCase):
         cls.addClassCleanup(d.cleanup)
         cls.dir = d.name
         cls.shared = []
-        for source in (*(os.path.join(RUNTIME, 'vita', 'kernel', n) for n in ('vita_kernel.cpp', 'vita_guard.cpp', 'vita_functions.cpp', 'vita_files.cpp', 'vita_devices.cpp', 'vita_sync.cpp', 'vita_clock.cpp', 'vita_more.cpp', 'vita_gxm.cpp', 'vita_gxm_drawing.cpp', 'vita_memory.cpp')), os.path.join(RUNTIME, 'vita', 'cpu', 'vita_code.cpp'),
+        for source in (*(os.path.join(RUNTIME, 'vita', 'kernel', n) for n in ('vita_kernel.cpp', 'vita_guard.cpp', 'vita_functions.cpp', 'vita_files.cpp', 'vita_devices.cpp', 'vita_sync.cpp', 'vita_clock.cpp', 'vita_more.cpp', 'vita_font.cpp', 'vita_gxm.cpp', 'vita_gxm_drawing.cpp', 'vita_memory.cpp')), os.path.join(RUNTIME, 'vita', 'cpu', 'vita_code.cpp'),
                        *(os.path.join(RUNTIME, 'arm', n) for n in ('arm_functions.cpp', 'arm_vfp.cpp')), os.path.join(HERE, '..', 'vita_test', 'vita_run.cpp'), *cls.more_sources):
             made = os.path.join(cls.dir, os.path.basename(source) + '.o')
             run([*cls.cxx, *FLAGS, *cls.more_flags, '-c', source, '-o', made], source)
@@ -81,8 +140,8 @@ class Programs(unittest.TestCase):
         run([*self.cxx, *FLAGS, '-w', os.path.join(d, 'game.cpp'), *(os.path.join(d, n) for n in report.files), *self.shared, *self.more_libraries, '-o', exe], options)
         return d
 
-    def program(self, name, options, player=None, more=(), game=''):
-        """-> the program's text. player: what vita_run's --input says. Each run gets an empty folder for its files. game: the text of g.txt in the game's own"""
+    def program(self, name, options, player=None, more=(), game='', data=None):
+        """-> the program's text. player: what vita_run's --input says. Each run gets an empty folder for its files. game: the text of g.txt in the game's own. data: {name in ux0:data: bytes}"""
         d = self.build(name, options)
         exe = os.path.join(d, 'threads.exe')
         with open(os.path.join(d, 'player.txt'), 'w', encoding='utf-8') as f:
@@ -95,6 +154,10 @@ class Programs(unittest.TestCase):
         for n in range(3):
             folder = os.path.join(d, f'data{n}')
             os.mkdir(folder)
+            for file, content in (data or {}).items():
+                os.makedirs(os.path.join(folder, 'ux0', 'data'), exist_ok=True)
+                with open(os.path.join(folder, 'ux0', 'data', file), 'wb') as f:
+                    f.write(content)
             texts.append(subprocess.run([exe, *more, '--input', os.path.join(d, 'player.txt'), os.path.join(d, 'memory'), own, folder], capture_output=True, text=True, timeout=30).stdout)
         self.last = [exe, os.path.join(d, 'memory')]
         self.assertEqual(len(set(texts)), 1, 'not the same in every run')       # (with the sum over who ran when)
@@ -212,6 +275,20 @@ class KernelTest(Programs):
                     'storm: ended 0 0 0 0, every kind of wait answered 1',
                 ])
                 self.assertRegex(lines[-1], r'^\[end: code 0, ')
+
+    def test_font(self):
+        '''Letters: sizes, pictures, the program's own fonts, and files that are no fonts'''
+        path = os.path.join(self.dir, 'font.ttf')
+        with open(path, 'wb') as f:
+            f.write(font())
+        for options in ('-mthumb -O2', '-marm -O0'):
+            with self.subTest(options):
+                text = self.program('vita_font', options, more=('--font', path), game='no font at all', data={'own.ttf': font()})
+                self.assertEqual(text.splitlines()[:-2], LETTERS.splitlines())
+                self.assertRegex(text.splitlines()[-1], r'^\[end: code 0, ')
+        r = subprocess.run([self.last[0], self.last[1]], capture_output=True, text=True, timeout=30)          # no font at all: it is told, and the program is refused
+        self.assertIn("The free font that takes its place isn't in this copy of RecompArch", r.stdout)
+        self.assertIn('library 0, 80460005', r.stdout)
 
     def test_gxm(self):
         """The graphics library without drawing: memory, sync objects, scenes and the display queue's thread"""
