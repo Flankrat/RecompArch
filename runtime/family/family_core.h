@@ -60,11 +60,13 @@ void Family_SetBeforeReset(bool (*call)());
 void Family_Pause(bool paused);
 void Family_TogglePause();
 bool Family_Paused();
-// Stop: the family saves what it must; the caller ends the process afterwards
-void Family_Stop();
+// Stop: the family saves what it must; the caller ends the process afterwards. False: the family says that it
+// isn't through (its console didn't come to its end in the time it gives it), so it may still be saving
+bool Family_Stop();
 // Stop and the end of the program for a caller that can't wait (the window's thread: the game may
 // need it to finish): Family_Stop on a thread of its own, then `end`, once. A family that hangs
-// in its stop doesn't keep the program open: `end` comes after limitMs at the latest. stopped: whether
+// in its stop doesn't keep the program open: `end` comes after limitMs at the latest. A family whose stop
+// says that it isn't through gets the rest of that time too. stopped: whether
 // the family was through; false when the time ran out, so what it was still saving may be lost.
 void Family_StopThenEnd(void (*end)(bool stopped), uint32_t limitMs);
 // The hub saved settings: the family takes what can change while playing

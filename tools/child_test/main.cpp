@@ -10,6 +10,7 @@
 // arrives, nothing of it is left when it has ended, and when a hub with a build under way is killed
 // outright, the build and what it started end too. It runs in a new folder of its own.
 // It may itself run at a lower priority (a test queue): the checks compare with its own.
+// On Windows also: a program that ends itself makes its threads of idle priority normal first, or a full computer keeps it for seconds.
 // Usage: recomparch_child_test   (exit code 0 when every check passes)
 #include "platform/platform.h"
 
@@ -180,6 +181,48 @@ static int Part(const fs::path& self, const fs::path& dir, const std::string& pa
     return 0;
 }
 
+#ifdef _WIN32
+// A program with a waiting thread of idle priority, as NVIDIA's D3D11 driver has one: says the thread's number, and ends itself at a line
+static int IdleThread(bool outright)
+{
+    std::thread([] {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE);
+        printf("%lu\n", GetCurrentThreadId());
+        fflush(stdout);
+        Sleep(INFINITE);
+    }).detach();
+    if (getchar() == EOF) return 4;
+    if (outright) Platform_Terminate(7);
+    Platform_ExitProcess(7);
+}
+
+// Not how long the end takes (that depends on what else the computer does), but the priority the thread had in the end: a handle still tells it
+static void TestIdleThread(const fs::path& self, const fs::path& dir, const char* how)
+{
+    std::string error, said;
+    PlatformChild* c = Platform_StartChildPiped(self, { how }, dir, error);
+    int code = 0;
+    while (c && said.empty())
+    {
+        for (const std::string& l : Platform_ChildLines(c)) said = l;
+        if (said.empty() && Platform_ChildDone(c, code)) c = nullptr;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    const HANDLE thread = c ? OpenThread(THREAD_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, std::strtoul(said.c_str(), nullptr, 10)) : nullptr;
+    CHECK(thread != nullptr);
+    if (!thread) return;
+    const int before = GetThreadPriority(thread);
+    CHECK(before == THREAD_PRIORITY_IDLE);
+    CHECK(Platform_ChildSend(c, "end"));
+    CHECK(!Wait(c, code) && code == 7);
+    CHECK(WaitForSingleObject(thread, 20000) == WAIT_OBJECT_0);
+    const int after = GetThreadPriority(thread);
+    CHECK(after == THREAD_PRIORITY_NORMAL);
+    printf("%s: its waiting thread's priority %d, in the end %d\n", how, before, after);
+    CloseHandle(thread);
+}
+#endif
+
 static void TestEnds(const fs::path& self, const fs::path& dir)
 {
     // the exit code is the program's own, and nothing of it is left afterwards
@@ -230,6 +273,9 @@ int main(int argc, char** argv)
 #endif
         return std::system(command.c_str()) == 0 ? 0 : 3;
     }
+#ifdef _WIN32
+    if (argc == 2 && (!std::strcmp(argv[1], "--idle-terminate") || !std::strcmp(argv[1], "--idle-exit"))) return IdleThread(!std::strcmp(argv[1], "--idle-terminate"));
+#endif
     // the piped child: says it, and stays until it gets a line
     if (argc == 2 && !std::strcmp(argv[1], "--piped"))
     {
@@ -292,6 +338,10 @@ int main(int argc, char** argv)
     }
     CHECK(Priority() == mine);
     TestEnds(self, dir);
+#ifdef _WIN32
+    TestIdleThread(self, dir, "--idle-terminate");
+    TestIdleThread(self, dir, "--idle-exit");
+#endif
     std::error_code ec;
     fs::remove_all(dir, ec);
     printf("programs the hub starts: %d of %d checks passed\n", s_checks - s_failed, s_checks);

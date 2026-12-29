@@ -14,6 +14,7 @@
 #include <mutex>
 #include <thread>
 #include <timeapi.h>   // timeBeginPeriod (winmm)
+#include <tlhelp32.h>   // the list of threads (RaiseSlowThreads)
 
 namespace fs = std::filesystem;
 
@@ -53,12 +54,32 @@ void Platform_LogHost()
     }
 }
 
+// Before the program ends: its threads of low priority become normal ones. A process is gone only when each of its threads has run once
+// more to end itself, and on a full computer one of idle priority gets no processor for seconds. NVIDIA's D3D11 driver keeps such a thread:
+// the game had saved and ended, and its process was still there 5 s later
+static void RaiseSlowThreads()
+{
+    const HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);   // (every process' threads: it can't be asked for less)
+    if (all == INVALID_HANDLE_VALUE) return;
+    THREADENTRY32 t{ sizeof(t) };
+    for (BOOL more = Thread32First(all, &t); more; more = Thread32Next(all, &t))
+    {
+        if (t.th32OwnerProcessID != GetCurrentProcessId()) continue;
+        const HANDLE h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION | THREAD_SET_LIMITED_INFORMATION, FALSE, t.th32ThreadID);
+        if (!h) continue;
+        if (GetThreadPriority(h) < THREAD_PRIORITY_NORMAL) SetThreadPriority(h, THREAD_PRIORITY_NORMAL);
+        CloseHandle(h);
+    }
+    CloseHandle(all);
+}
+
 // both are the program ending on purpose: no crash report for this session (crash_report.h)
 void Platform_Terminate(int code)
 {
     void NativeReport_Write();
     NativeReport_Write();   // (the session's last native_report.txt, native_report.h)
     CrashReport_SessionEnd();
+    RaiseSlowThreads();
     // kill the process outright (no DLL detach, no static destructors); TerminateProcess
     // returns before the process is gone, so wait here until it is
     TerminateProcess(GetCurrentProcess(), (UINT)code);
@@ -81,6 +102,7 @@ void Platform_ExitProcess(int code)
     void NativeReport_Write();
     NativeReport_Write();   // (the session's last native_report.txt, native_report.h)
     CrashReport_SessionEnd();
+    RaiseSlowThreads();
     ExitProcess((UINT)code);   // the orderly way out
 }
 
