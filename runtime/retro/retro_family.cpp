@@ -206,6 +206,50 @@ struct RaGame
             if (f != fresh) Log(RA_LOG_INFO, "removed what a cut-off write left: " + ToUtf8(f.filename()));
         }
     }
+    // A save of another kind of memory than the game has now (RetroConsole::SaveFits) is never cut or written over: it waits beside the
+    // save as <save>.kept_<its size>_bytes, and is the save again when the game has a memory of that size again
+    fs::path KeptAside(size_t size) const
+    {
+        fs::path p = saveFile;
+        return p += std::format(".kept_{}_bytes", size);
+    }
+    bool PutAside(size_t size, size_t now)
+    {
+        std::error_code ec;
+        const fs::path to = KeptAside(size);
+        fs::path older = to;   // (one that waits there already, if a file was copied in since, makes room: the newest comes back)
+        for (int n = 2; fs::exists(older, ec); n++) older = KeptAside(size) += std::format("_{}", n);
+        if ((older != to && save_file_detail::Rename(to, older, 1000)) || save_file_detail::Rename(saveFile, to, 1000))
+        {
+            Log(RA_LOG_ERROR, "a save that doesn't fit couldn't be put aside, so nothing is written: " + ToUtf8(saveFile));
+            return false;
+        }
+        save_file_detail::FlushFolder(saveFile.parent_path());
+        const std::string text = std::format("The game's save has {} bytes, but its save memory is set to {} bytes. The save is kept as {}, and the game "
+                                             "starts without it. With the right kind of save memory set, it comes back by itself.",
+                                             size, now, ToUtf8(to.filename()));
+        Log(RA_LOG_WARN, text);
+        Notice(RA_NOTICE_WARNING, text);
+        return true;
+    }
+    // No save lies under its name: the one that was put aside, if it is of the memory's size now
+    void TakeKept(size_t now)
+    {
+        std::error_code ec;
+        const fs::path from = KeptAside(now);
+        if (fs::exists(saveFile, ec) || !fs::exists(from, ec)) return;
+        if (save_file_detail::Rename(from, saveFile, 1000))
+        {
+            saveUnread = true;   // (a new save would take its name)
+            Log(RA_LOG_ERROR, "the save that was put aside couldn't be brought back: " + ToUtf8(from));
+            Notice(RA_NOTICE_WARNING, "The game's save, which was put aside, couldn't be brought back: another program may be using it. Nothing is "
+                                      "saved this time. Close that program and start the game again.");
+            return;
+        }
+        save_file_detail::FlushFolder(saveFile.parent_path());
+        Log(RA_LOG_INFO, "the save that was put aside is used again: " + ToUtf8(from.filename()));
+        Notice(RA_NOTICE_INFO, "The game's save that was put aside is used again.");
+    }
     void LoadSave()
     {
         FinishCutOffWrite();
@@ -224,9 +268,27 @@ struct RaGame
             Log(RA_LOG_WARN, text);
             Notice(RA_NOTICE_WARNING, text);
         }
+        TakeKept(have.size());
+        if (saveUnread) return;
         std::vector<uint8_t> data;
         bool there = false;
-        if (!SaveFile_Read(from, data, &there) && there)
+        bool read = SaveFile_Read(from, data, &there);
+        if (read && !data.empty() && !console->SaveFits(data))
+        {
+            // (one that still waits for its place beside a blocked save stays there: nothing is moved then)
+            if (from != saveFile || !PutAside(data.size(), have.size()))
+            {
+                saveUnread = true;
+                Notice(RA_NOTICE_WARNING, "The game's save doesn't fit the kind of save memory that is set, and it couldn't be put aside: another "
+                                          "program may be using it. It is left as it is, and nothing is saved this time.");
+                return;
+            }
+            TakeKept(have.size());
+            if (saveUnread) return;
+            data.clear();
+            read = SaveFile_Read(from, data, &there);
+        }
+        if (!read && there)
         {
             saveUnread = true;
             Log(RA_LOG_ERROR, "the save can't be read, so it isn't written either: " + ToUtf8(saveFile));
@@ -278,9 +340,11 @@ struct RaGame
             return keep;
         }
         backedUp = true;
+        // (only those of this save's size: the backups of another kind of save memory aren't pushed out by it)
+        const std::uintmax_t size = fs::file_size(saveFile, ec);
         std::vector<fs::path> old;
         for (const auto& e : fs::directory_iterator(backups, ec))
-            if (e.is_regular_file(ec) && ToUtf8(e.path().filename()).starts_with(stem)) old.push_back(e.path());
+            if (std::error_code no; e.is_regular_file(no) && ToUtf8(e.path().filename()).starts_with(stem) && e.file_size(no) == size) old.push_back(e.path());
         std::sort(old.begin(), old.end());
         for (size_t i = 0; i + kBackups < old.size(); i++) fs::remove(old[i], ec);
         return {};

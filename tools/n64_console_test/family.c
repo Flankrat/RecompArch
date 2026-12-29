@@ -4,6 +4,7 @@
  *
  * The cartridge's 32 KB of save memory: at 0 how often the program was started, at 4 the pad's answer (buttons, stick), at 8 how
  * many rounds it has saved; from 1024 on every byte is the number of the round, written 1 KB at a time. After each round it rests.
+ * With flash memory (it names itself when asked) only the first 1 KB is kept. At 12 which memory it found: "SRAM" or "FLSH".
  * While Z is held the pad shakes. A and B together: it goes round and round without another look at anything. */
 typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32;
 #define REG(a) (*(volatile u32*)(0xA0000000u | (a)))
@@ -12,7 +13,9 @@ enum { VI = 0x04400000, AI = 0x04500000, PI = 0x04600000, SI = 0x04800000, SAVE 
 __asm__(".globl _start\n.section .start,\"ax\"\n.set noreorder\n_start: lui $29,0x801f\n jal cmain\n nop\n1: b 1b\n nop\n.previous");
 u32 result[4] __attribute__((aligned(16)));
 static u16 screen[320 * 240] __attribute__((aligned(64)));
-static u8 block[1024] __attribute__((aligned(16))), wave[2048] __attribute__((aligned(16)));
+static u8 block[1024] __attribute__((aligned(16)));
+/* (never up to a multiple of 8 KB: the sound chip then plays the next buffer from the wrong place, n64brew.dev "Audio Interface") */
+static u8 wave[2048] __attribute__((aligned(4096)));
 static u32 pif[16] __attribute__((aligned(16)));
 
 static u32 count(void) { u32 c; __asm__ volatile("mfc0 %0,$9\n nop" : "=r"(c)); return c; }
@@ -21,6 +24,32 @@ static void forget(void* p, u32 n) { for (u32 a = (u32)p & ~15u; a < (u32)p + n;
 static void pi_wait(void) { while (REG(PI + 0x10) & 3) ; REG(PI + 0x10) = 2; }
 static void si_wait(void) { while (REG(SI + 0x18) & 3) ; }
 static void keep(u32 at) { write_back(block, 1024); REG(PI) = (u32)block & 0x1FFFFFFF; REG(PI + 4) = SAVE + at; REG(PI + 8) = 1023; pi_wait(); }
+/* Flash memory: commands go to 08010000. E1 asks who it is, F0 reads, 4B and 78 erase 16 KB, B4 and A5 write a page of 128 bytes */
+static void order(u32 command) { REG(SAVE + 0x10000) = command; pi_wait(); }
+static void get(u32 at, u32 size) { REG(PI) = (u32)block & 0x1FFFFFFF; REG(PI + 4) = at; REG(PI + 12) = size - 1; pi_wait(); forget(block, size); }
+/* (in SRAM that address is another name of its first word, so the question goes over that: it is put back) */
+static int is_flash(void)
+{
+    get(SAVE, 8);
+    const u32 first = *(u32*)block;
+    order(0xE1000000); get(SAVE, 8); order(0xF0000000);
+    if (*(u32*)block == 0x11118001) return 1;
+    REG(SAVE) = first; pi_wait();
+    return 0;
+}
+static void rest(u32 milliseconds) { const u32 from = count(); while (count() - from < 46875 * milliseconds) ; }
+static void keep_flash(void)
+{
+    write_back(block, 1024);
+    order(0x4B000000); order(0x78000000); rest(100);
+    for (u32 page = 0; page < 8; page++)
+    {
+        order(0xB4000000);
+        REG(PI) = (u32)block + page * 128 & 0x1FFFFFFF; REG(PI + 4) = SAVE; REG(PI + 8) = 127; pi_wait();
+        order(0xA5000000 | page); rest(5);
+    }
+    order(0xF0000000);
+}
 
 static u32 pad(void)
 {
@@ -57,7 +86,8 @@ static void shake(int on)
 void cmain(void)
 {
     REG(PI + 0x24) = 5; REG(PI + 0x28) = 12; REG(PI + 0x2C) = 13; REG(PI + 0x30) = 2;
-    REG(PI) = (u32)block & 0x1FFFFFFF; REG(PI + 4) = SAVE; REG(PI + 12) = 1023; pi_wait(); forget(block, 1024);
+    const int flash = is_flash();
+    get(SAVE, 1024);
     u32 starts = *(u32*)block, rounds = *(u32*)(block + 8);
     starts = starts == 0xFFFFFFFF ? 1 : starts + 1;
 
@@ -77,8 +107,10 @@ void cmain(void)
         rounds++;
         for (u32 i = 0; i < 1024; i++) block[i] = 0;
         *(u32*)block = starts; *(u32*)(block + 4) = held; *(u32*)(block + 8) = rounds;
-        keep(0);
-        for (u32 at = 1024; at < 32768; at += 1024)
+        *(u32*)(block + 12) = flash ? 0x464C5348 : 0x5352414D;
+        if (flash) keep_flash();
+        else keep(0);
+        for (u32 at = 1024; !flash && at < 32768; at += 1024)
         {
             for (u32 i = 0; i < 1024; i++) block[i] = (u8)rounds;
             keep(at);

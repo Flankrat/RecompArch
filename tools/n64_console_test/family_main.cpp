@@ -295,6 +295,7 @@ void Family(const fs::path& root)
                                                                               : (s_hub.Dot(i * 80 + 40, s_hub.h / 2) >> k & 255) >= 0xF8;
         Check(right, "the coloured bars");
         Check(s_hub.rate == 48000 && s_hub.sound > 150 * 700 && s_hub.loud > 20000, "sound comes with them");
+        if (s_hub.sound <= 150 * 700 || s_hub.loud <= 20000) std::printf("  %llu pairs, %llu loud, %llu pictures\n", (unsigned long long)s_hub.sound, (unsigned long long)s_hub.loud, (unsigned long long)s_hub.pictures);
         s_hub.pad.connected = 1;
     }
     Check(Word(Read(save), 0) == 1 && Read(save).size() == kSave, "the save memory is written once it is quiet: the first start");
@@ -380,6 +381,85 @@ void Family(const fs::path& root)
     char title[21];
     n64_card_title(Game().data(), 0, title);
     Check(!std::strcmp(title, "FAMILY TEST") && n64_card_save(Game().data(), 0) == 3 && n64_card_order(Turned(Game(), 1).data(), 0x4000) == 1, "what the header says");
+}
+
+// The kind of save memory is a setting, and a wrong one never costs a save
+void Kinds(const fs::path& root)
+{
+    s_hub.settings.clear();
+    s_hub.pad = {};
+    const auto play = [&](const char* name, const char* kind) {
+        s_hub.game = root / name;
+        Write(s_hub.game / "game" / kRetroGameFile, Game());
+        s_hub.settings["n64.save"] = kind;
+        s_hub.notices.clear();
+        Environment("RECOMP_RETRO_FAST", "1");
+        Environment("RECOMP_RETRO_PICTURES", "150");
+        {
+            Session s;
+            if (!s.Open(s_hub.game / "game")) std::printf("not opened: %s\n", s.error);
+            else s.family->start(s.game);
+        }
+        Environment("RECOMP_RETRO_FAST", "");
+        Environment("RECOMP_RETRO_PICTURES", "");
+    };
+    constexpr unsigned kFlash = 0x464C5348, kSram = 0x5352414D;   // "FLSH", "SRAM": which one the program found
+    static const struct { const char* kind; size_t size; unsigned found; } kinds[] = { { "3", 0x8000, kSram }, { "4", 0x18000, kSram }, { "5", 0x20000, kFlash }, { "6", 0x20000, kSram } };
+    for (const auto& k : kinds)
+    {
+        const std::string name = std::string("Kind") + k.kind;
+        const fs::path save = root / name / "saves" / (name + ".sav");
+        play(name.c_str(), k.kind);
+        Bytes b = Read(save);
+        Check(b.size() == k.size && Word(b, 12) == k.found && Word(b, 0) == 1, "each kind of save memory is the one that is set, and is written to the file");
+        play(name.c_str(), k.kind);
+        Check(Word(b = Read(save), 0) == 2 && b.size() == k.size, "and is there again at the next start");
+        if (Word(b, 0) != 2 || Word(b, 12) != k.found) std::printf("  kind %s: %zu bytes, %08X, start %u\n", k.kind, b.size(), Word(b, 12), Word(b, 0));
+    }
+
+    // a save of 128 KB, with five backups, and then the wrong kinds
+    const fs::path saves = root / "Wrong" / "saves", save = saves / "Wrong.sav", backups = root / "Wrong" / "game" / "save_backups";
+    Bytes big(0x20000);
+    for (size_t i = 0; i < big.size(); i++) big[i] = (uint8_t)(i * 31 + i / 256);
+    big[0] = big[1] = big[2] = 0, big[3] = 40;
+    Write(save, big);
+    for (int i = 1; i <= 5; i++) Write(backups / ("Wrong_2020010" + std::to_string(i) + "_120000.sav"), big);
+    const auto whole = [&] {
+        int n = 0;
+        std::error_code ec;
+        for (const auto& e : fs::directory_iterator(backups, ec)) n += Read(e.path()) == big;
+        return n;
+    };
+    const fs::path aside = saves / "Wrong.sav.kept_131072_bytes";
+    g_saveFileFailRename = +[](const fs::path&, const fs::path&) { return true; };
+    play("Wrong", "3");
+    g_saveFileFailRename = nullptr;
+    Check(Read(save) == big && !fs::exists(aside) && whole() == 5 && Has(s_hub.notices, "nothing is saved this time"),
+          "a save that doesn't fit and can't be put aside stays as it is");
+    for (int start = 1; start <= 7; start++)
+    {
+        play("Wrong", "3");
+        Check(Read(aside) == big && whole() == 5, "a save of another size is put aside whole, and its backups stay");
+        Check(Has(s_hub.notices, "131072 bytes") == (start == 1) && Has(s_hub.notices, "Wrong.sav.kept_131072_bytes") == (start == 1), "the player hears it, once");
+        Check(Read(save).size() == 0x8000 && Word(Read(save), 0) == (unsigned)start, "and the game keeps a save of its own meanwhile");
+        // (backups are named by the second)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+    }
+    const Bytes small = Read(save);
+    play("Wrong", "4");
+    Check(Read(aside) == big && Read(saves / "Wrong.sav.kept_32768_bytes") == small && Read(save).size() == 0x18000 && Word(Read(save), 0) == 1,
+          "another wrong one: both wait");
+    play("Wrong", "6");
+    Bytes back = Read(save);
+    Check(back.size() == big.size() && Word(back, 0) == 41 && std::equal(back.begin() + 0x8000, back.end(), big.begin() + 0x8000) && !fs::exists(aside)
+              && Has(s_hub.notices, "is used again"), "with the right kind the save is there again");
+    // one of the same size was copied in meanwhile: neither goes
+    Write(aside, small);
+    play("Wrong", "3");
+    Check(Read(aside) == back && Read(saves / "Wrong.sav.kept_131072_bytes_2") == small && Word(Read(save), 0) == 8, "a file that is in the way is moved, not written over");
+    play("Wrong", "none");
+    Check(Read(aside) == back && Word(Read(save), 0) == 8, "without save memory nothing is touched");
+    s_hub.settings.clear();
 }
 
 struct Result
@@ -736,6 +816,7 @@ int main(int argc, char** argv)
     Ended(root);
     Hangs(root);
     Family(root);
+    Kinds(root);
     Library(root);
     FullDisk(root);
     fs::remove_all(root);

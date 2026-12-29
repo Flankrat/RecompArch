@@ -133,6 +133,8 @@ public:
     std::vector<uint8_t> SaveRead() override { return n64core::Save(); }
     // The cartridge is put in with it, so the console is switched on again: this comes before the first picture
     void SaveWrite(const std::vector<uint8_t>& data) override { Restart(data); }
+    // The kind of memory may be a player's guess (n64_settings.h "save")
+    bool SaveFits(const std::vector<uint8_t>& data) override { return data.size() == n64core::Save().size(); }
 
     RetroCounts Counts() const override
     {
