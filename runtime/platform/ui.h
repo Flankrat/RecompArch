@@ -31,6 +31,9 @@ bool UiWindow_Pump(uint32_t& newWidth, uint32_t& newHeight);
 // the window as unresponsive and the hang watchdog says nothing; a resize or close seen here waits for
 // the next Pump.
 void UiWindow_KeepResponding();
+// Whether the user has asked for the window to close, seen while the hub thread is busy (after UiWindow_KeepResponding or a progress window's
+// Update); the next Pump says it too
+bool UiWindow_CloseAsked();
 // The files and folders dropped on the window since the last call, all of one drop at once; empty: none
 std::vector<std::filesystem::path> UiWindow_TakeDropped();
 
