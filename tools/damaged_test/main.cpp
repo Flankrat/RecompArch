@@ -14,6 +14,7 @@
 #include "hw/gci_folder.h"
 #include "install/install.h"
 #include "install/releases.h"
+#include "install/rom_games.h"
 #include "install/room.h"
 #include "install/xbox_disc.h"
 #include "ios/disc.h"
@@ -564,7 +565,8 @@ static void TestLibrary()
     CHECK(found.size() == 2 && s_opened == 3 && of(wii).needsKey.empty() && of(wii).id == "RZZE01" && of(packed).needsKey.empty());
     CHECK(Library_Unknown() == std::vector<fs::path>{ other } && ReadHostFile(cache).find("c.iso") == std::string::npos);
     CHECK(scan().size() == 2 && s_opened == 1 && Library_Crashed() == std::vector<fs::path>{ image });
-    // a game of a console that can't be played yet is listed, without the disc reader; another program's file with the same ending isn't
+    // a damaged disc of a small console (a PSP's here, cut off in the middle of a sector) is listed, so that the player reads what is wrong
+    // with it, without the reader for GameCube and Wii discs; another program's file with the same ending isn't
     const fs::path hidden = dir / "d.bin", others = dir / "e.bin", plain = dir / "f.bin";
     WriteHostFile(hidden, std::string(16 * 2048, '\0') + "\1CD001\1" + std::string(1, '\0') + "PSP GAME                        " + std::string(0x200, '\0'));
     WriteHostFile(others, "SEGA SOMETHING  " + std::string(0x200, '\0'));
@@ -572,7 +574,7 @@ static void TestLibrary()
     CHECK(scan().size() == 2 && s_opened == 1);
     std::vector<fs::path> listed = Library_Unknown();
     std::sort(listed.begin(), listed.end());
-    CHECK(listed == std::vector<fs::path>({ other, hidden }));
+    CHECK(listed == std::vector<fs::path>({ other, hidden }) && Rom_Instead(hidden).find("PSP disc is damaged or cut off") != std::string::npos);
     // an Xbox game's program says nothing about what lies around it, in its own folder or in the scanned one; half an install is no game
     {
         const fs::path box = dir / "box" / "default.xbe", loose = dir / "default.xex";

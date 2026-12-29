@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -58,7 +59,7 @@ inline std::string DiscConsole(const fs::path& file)
         // the volume descriptor (ISO 9660): the system's name at 8, the main folder's sector at 158
         uint8_t volume[190];
         if (GameFile_Read(file, at(16), volume, sizeof(volume)) != sizeof(volume) || std::memcmp(volume, "\1CD001\1", 7)) continue;
-        if (!std::memcmp(volume + 8, "PSP GAME ", 9)) return "PSP disc";
+        if (!std::memcmp(volume + 8, "PSP GAME ", 9)) return "PSP";
         if (std::memcmp(volume + 8, "PLAYSTATION ", 12)) return {};
         // PlayStation and PlayStation 2 discs have the same name there. SYSTEM.CNF in the main folder tells them apart: it
         // names the program to start behind BOOT or BOOT2
@@ -81,11 +82,13 @@ inline std::string DiscConsole(const fs::path& file)
     return {};
 }
 
-// The line of a file with this ending (small letters); disc: the image to look into, for a .cue the one it names. Null: none
-inline const UnsupportedConsole* Find(const fs::path& file, const std::string& ending, const fs::path& disc)
+// The line of a file with this ending (small letters); disc: the image to look into, for a .cue the one it names. Null: none.
+// list: the tests give their own, so that this stays tried while there is no such console
+inline const UnsupportedConsole* Find(const fs::path& file, const std::string& ending, const fs::path& disc,
+                                      std::span<const UnsupportedConsole> list = kUnsupportedConsoles)
 {
     const std::string name = ending == ".iso" || ending == ".bin" || ending == ".cue" ? DiscConsole(disc) : "";
-    for (const UnsupportedConsole& c : kUnsupportedConsoles)
+    for (const UnsupportedConsole& c : list)
         if (name.empty() ? !ending.empty() && std::strstr(c.endings, (" " + ending + " ").c_str()) && EndingFits(ending, file) : name == c.name) return &c;
     return nullptr;
 }

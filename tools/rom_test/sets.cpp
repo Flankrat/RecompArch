@@ -719,6 +719,11 @@ static void Psp(const fs::path& hub)
     CHECK(says(Put(files / "Bad.iso", PspDiscOf("PSP GAME", "EBOOT.BIN;1", Data(64, 7), "X")), "is no PSP program"));
     CHECK(says(Put(files / "Film.iso", PspDiscOf("UMD VIDEO", "OTHER.BIN;1", program, "X")), "film disc"));
     CHECK(says(Put(files / "Cut.iso", Data(one.begin(), one.begin() + 25 * 2048)), "cut off"));
+    // (a .bin can be anything, so it is only a disc by what is on it: a whole one, one cut off between sectors, and one cut off in the middle of one)
+    CHECK(Install_GameId(Put(files / "Own2.bin", one)) == rom.id);
+    CHECK(says(Put(files / "Cut1.bin", Data(one.begin(), one.begin() + 17 * 2048)), "damaged or cut off"));
+    CHECK(says(Put(files / "Cut2.bin", Data(one.begin(), one.begin() + 25 * 2048 + 100)), "this image of a PSP disc is damaged or cut off"));
+    CHECK(!Rom_IsFile(Put(files / "Any.bin", Data(25 * 2048 + 100, 'x'))));
     CHECK(!Rom_IsFile(Put(files / "Other.iso", PspDiscOf("PLAYSTATION", "EBOOT.BIN;1", program, "X"))) || !Rom_Read(files / "Other.iso", rom, error) || std::strcmp(rom.console->console, "psp"));
 
     // a program by itself, and one with its data beside it
