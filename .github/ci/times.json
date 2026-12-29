@@ -1,15 +1,16 @@
 {
  "about": "Seconds on GitHub's machines (4 processors), measured in runs 52269736840 (Dec 28 2026) and 51669657310 (Linux programs, Dec 24). Only for splitting evenly and starting the longest first; what isn't here counts as short. parts: whole minutes of each part, expected.",
  "parts": {
-  "windows-n3ds": 24,
-  "windows-xbox": 23,
-  "windows-hub": 25,
-  "windows-consoles": 28,
-  "windows-small": 20,
-  "linux-n3ds-xbox": 21,
-  "linux-hub": 26,
-  "linux-consoles": 26,
-  "linux-small": 15
+  "windows-n3ds-xbox": 17,
+  "windows-program": 13,
+  "windows-hub": 16,
+  "windows-consoles": 20,
+  "windows-small": 18,
+  "linux-n3ds-xbox": 16,
+  "linux-program": 17,
+  "linux-hub": 14,
+  "linux-consoles": 16,
+  "linux-small": 19
  },
  "linux": {
   "Saturn, compiled SH-2 code against the interpreter": 25,

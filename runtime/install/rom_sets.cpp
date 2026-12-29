@@ -25,6 +25,7 @@ bool RomSet_FullCheck(const std::filesystem::path&, std::atomic<uint64_t>&, std:
 #include "rom_disc.h"
 #include "rom_parts.h"
 #include "room.h"
+#include "unsupported_consoles.h"
 
 #include <algorithm>
 #include <cctype>
@@ -195,7 +196,9 @@ Looked Read(const fs::path& file)
     const std::unique_ptr<DiscSource> disc = DiscImage_Open(file, &why);
     if (!disc)
     {
-        out.error = Rom_IsPlayStationDisc(file) ? Rom_PlayStationDiscSays() : NoStop(why);
+        // (an image that was cut off in the middle of a sector: its first ones can still say whose it is)
+        const std::string whose = OneOf(EndingOf(file), kImages) ? unsupported_consoles::DiscConsole(file) : "";
+        out.error = Rom_IsPlayStationDisc(file) ? Rom_PlayStationDiscSays() : whose.empty() ? NoStop(why) : "this image of a " + whose + " disc is damaged or cut off";
         return out;
     }
     out.files = disc->files();
@@ -323,7 +326,10 @@ bool RomSet_IsDisc(const fs::path& file)
     const std::string ending = EndingOf(file);
     const bool sheet = OneOf(ending, kSheets);
     if ((!sheet && !OneOf(ending, kImages)) || !SomebodyTakesDiscs()) return false;
-    return sheet || (Look(file)->console && (ending == ".iso" || !PartOfASheet(file)));
+    if (sheet) return true;
+    // (an image that can't be opened, but has a console's mark, is a damaged game: it is listed, and says so)
+    const auto what = Look(file);
+    return (what->console || (what->files.empty() && !unsupported_consoles::DiscConsole(file).empty())) && (ending == ".iso" || !PartOfASheet(file));
 }
 
 bool RomSet_ReadDisc(const fs::path& file, RomInfo& out, RomSet* set, std::string& error)

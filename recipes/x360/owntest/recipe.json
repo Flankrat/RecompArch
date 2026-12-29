@@ -1,0 +1,12 @@
+{
+    "_comment": "RecompArch's own Xbox 360 test program, made by tools/x360_test/make_program.py: a program without encryption, so the console can be tested from the hub without a key. Not a game, and not named in the program's lists of supported games (runtime/install/releases.cpp).",
+    "title": "RecompArch test program (Xbox 360)",
+    "console": "x360",
+    "core": "core_x360",
+    "app_name": "RecompArch_X360Test",
+    "app_title": "RecompArch test program (Xbox 360)",
+    "release_names": "made by RecompArch",
+    "releases": [
+        { "id": "OWNTEST_X360", "name": "made by RecompArch", "title_id": "52410001" }
+    ]
+}

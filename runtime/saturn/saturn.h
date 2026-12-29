@@ -77,6 +77,12 @@ void Start(const Program& program);
 void RunFrame(Frame& out);
 void Close();                                                // saves what changed
 void SaveChanges();                                          // the same, at once; the console goes on afterwards
+// A program writes a save byte by byte, and nothing says that it is complete. So RunFrame saves nothing by itself: whoever runs the
+// console looks at SaveMark after every frame and calls SaveChanges when the memories have rested (platform/save_rest.h).
+uint64_t SaveMark();                                         // changes whenever the internal memory or the cartridge does
+std::vector<uint8_t> SaveMemory(SaveKind kind);              // a copy (empty: there is none; the clock has none here either)
+void PutSaveMemory(SaveKind kind, const std::vector<uint8_t>& bytes); // puts such a copy back; that is no change to be saved
+bool DropChange(SaveKind kind);                              // what changed isn't to be saved. False: nothing had
 // Does the running console's backup memory still have its format? If not, the next Start empties it, so what was kept of
 // it has to be put away first. (true for a memory that isn't there, and for the clock)
 bool MemoryFormatted(SaveKind kind);

@@ -95,7 +95,14 @@ template <class F> bool TestWindow_Message(HWND hwnd, UINT msg, WPARAM wp, LPARA
         PostMessageW(hwnd, s_giveBack, 0, lp);   // (not from here: Windows is in the middle of activating it)
     }
     if (msg != s_giveBack || !s_giveBack) return false;
-    if (GetActiveWindow() == hwnd) SetForegroundWindow(TestWindow_Before(hwnd, (HWND)lp));
+    if (GetActiveWindow() == hwnd)
+    {
+        const HWND to = TestWindow_Before(hwnd, (HWND)lp);
+        SetForegroundWindow(to);
+        // (Windows may refuse that to a program that isn't in the foreground itself. Between windows of one thread it needs no leave;
+        // for another program's window this does nothing)
+        if (GetActiveWindow() == hwnd) SetActiveWindow(to);
+    }
     result = 0;
     return true;
 }

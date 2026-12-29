@@ -19,6 +19,7 @@ nothing from a console:
   sa1      an SA-1 cartridge: the SA-1 (a second 65816) runs a small program of ours from the cartridge (see sa1())
   sa1irq, sa1dma, sa1speed, sa1move, sa1size15, sa1size30   more of them: interrupts both ways, the SA-1's own transfers
            and write protection, what its accesses cost, program parts switched under running code, programs of 1.5 and 3 MB
+  sdd1, spc7110, spc7110clock, obc1   cartridges with these chips: what they unpack or calculate, and program parts that move
 And three without sound, run interpreted only: edge_dma, edge_hdma, edge_start move an interrupt one dot a picture past
 the cycle a memory transfer starts in (see edge()).
 """
@@ -616,6 +617,141 @@ def sa1size():
     return sa1_end(r, "RECOMPARCH SA-1 SIZE")
 
 
+def loop(r, title, **chip):
+    """Pictures and pads as picture(), a WAI loop, and the header."""
+    r.put("=blank", 0xAD, 0x12, 0x42, 0x30, "~blank")
+    r.set(0x2100, 0x0F), r.set(0x4200, 0x81)
+    r.put("=loop", 0xCB, 0xE6, 0x16, 0x80, "~loop")
+    return end(r, title, **chip)
+
+
+# How far the S-DD1 trusts its guess, 33 steps: the length of its runs (as a power of two), the next step after a right run and after a wrong one
+# (Andreas Naive's description of the chip, 2003, public domain)
+SDD1_STEPS = [(0, 25, 25), (0, 2, 1), (0, 3, 1), (0, 4, 2), (0, 5, 3), (1, 6, 4), (1, 7, 5), (1, 8, 6), (1, 9, 7), (2, 10, 8), (2, 11, 9), (2, 12, 10),
+              (2, 13, 11), (3, 14, 12), (3, 15, 13), (3, 16, 14), (3, 17, 15), (4, 18, 16), (4, 19, 17), (5, 20, 18), (5, 21, 19), (6, 22, 20), (6, 23, 21),
+              (7, 24, 22), (7, 24, 23), (0, 26, 1), (1, 27, 2), (2, 28, 4), (3, 29, 8), (4, 30, 12), (5, 31, 16), (6, 32, 18), (7, 24, 22)]
+
+
+def sdd1_pack(data):
+    """Packs a picture of four colours the way the S-DD1 unpacks it: bits of the two planes in turn, each guessed from its neighbours
+    above and to the left; what is stored is how often the guesses were right."""
+    before, step, guess, open_runs, codes = [0, 0], [0] * 32, [0] * 32, {}, []
+    for k in range(0, len(data), 2):
+        for x in range(7, -1, -1):
+            for plane in (0, 1):
+                bit = data[k + plane] >> x & 1
+                around = plane << 4 | (before[plane] & 0x1C0) >> 5 | before[plane] & 1
+                wrong, length = bit ^ guess[around], SDD1_STEPS[step[around]][0]
+                if length not in open_runs:
+                    open_runs[length] = [len(codes), 0]
+                    codes.append("0")                       # (what a run that never ends looks like)
+                run = open_runs[length]
+                if wrong:
+                    codes[run[0]] = "1" + "".join(str(~run[1] >> i & 1) for i in range(length))
+                else:
+                    run[1] += 1
+                if wrong or run[1] == 1 << length:
+                    del open_runs[length]
+                    if wrong and step[around] < 2:
+                        guess[around] ^= 1
+                    step[around] = SDD1_STEPS[step[around]][2 if wrong else 1]
+                before[plane] = (before[plane] << 1 | bit) & 0xFFFF
+    bits = "0000" + "".join(codes)                          # (the first four bits: two planes, which neighbours)
+    bits += "0" * (-len(bits) % 8)
+    return [int(bits[k:k + 8], 2) for k in range(0, len(bits), 8)] + [0, 0]
+
+
+UNPACKED = [(k * 5 ^ k >> 2) & 0xFF if 24 <= k < 72 else (0xF0, 0x3C)[k & 1] for k in range(128)]      # flat rows, and a middle that is hard to guess
+
+
+def call(r, bank, to):                                      # JSL bank:9100 (it leaves its number at 71), kept at `to`
+    r.put(0x22, 0x00, 0x91, bank, 0xA5, 0x71, 0x85, to)
+
+
+def numbered(first, step, count):                           # those routines, one in each 1 MB part
+    return [(first + step * k + 0x9100, [0xA9, 0xA0 + k, 0x85, 0x71, 0x6B]) for k in range(count)]
+
+
+def sdd1():
+    """An S-DD1 cartridge of 2 MB. The 65816 reads its save through both windows (40), calls a routine in part 0, 1 and 0 again through
+    C0:9100 while 4804 chooses the part (72, 73, 74), reads 20:8000 with and without the repeating of 00-1F (47, 48), calls 20:9100 both ways (75, 76, 77), and lets transfer
+    0 unpack the 128 bytes of UNPACKED from D0:A000 to 7E:0600: the chip gives the next byte each time that one address is read. 46: the
+    chip's 4801 afterwards, where the transfer's bit is gone."""
+    r = begin()
+    r.put(0xAD, 0x34, 0x72, 0x85, 0x40)                     # LDA 7234, STA 40
+    for part, to in ((0, 0x72), (1, 0x73), (0, 0x74)):
+        r.set(0x4804, part), call(r, 0xC0, to)
+    r.put(0xAF, 0x00, 0x80, 0x20, 0x85, 0x47)               # LDA 20:8000, STA 47
+    r.set(0x4805, 0x81), r.put(0xAF, 0x00, 0x80, 0x20, 0x85, 0x48)
+    here = r.at
+    r.to(0x9100).put(0xA9, 0xB0, 0x85, 0x71, 0x6B).to(here)  # (the routine that 20:9100 is while 00-1F repeat)
+    for repeat, to in ((0x01, 0x75), (0x81, 0x76), (0x01, 0x77)):
+        r.set(0x4805, repeat), call(r, 0x20, to)
+    for k, b in enumerate((0x08, 0x80, 0x00, 0xA0, 0xD0, 128, 0)):          # transfer 0: from one address to 2180
+        r.set(0x4300 + k, b)
+    r.set(0x2181, 0x00), r.set(0x2182, 0x06), r.set(0x2183, 0x00)
+    r.set(0x4800, 0x01), r.set(0x4801, 0x01), r.set(0x420B, 1)
+    r.put(0xAD, 0x01, 0x48, 0x85, 0x46)
+    return loop(r, "RECOMPARCH S-DD1", kind=0x45, wiring=0x32)
+
+
+SDD1_PIECES = [(0x100000, [0x77]), (0x101100, [0xA9, 0xB1, 0x85, 0x71, 0x6B]), (0x10A000, sdd1_pack(UNPACKED)), *numbered(0, 0x100000, 2)]
+
+
+def spc7110(clock=False):
+    """An SPC7110 cartridge of 3 MB, HiROM: 1 MB of program, 2 MB of data. The 65816 keeps a byte at 00:6010 and reads it at 20:6010 (40), reads
+    two bytes of the data one after the other through 4810 (41, 42), multiplies 1234 by -3 with its sign (43-46: FFFFC964), divides
+    100000 by 7 (47-48: 14285, 49: 5), and calls a routine in the part of the data at D0-DF, before 4831 chooses another one, then, and
+    back again (72, 73, 74). With `clock`: sets the clock beside the chip to 12:34:56 on March 1, 1999, a Monday, if it has never been set (its
+    month reads 0), and keeps minutes, hours, month and year (50-57)."""
+    r = begin()
+    r.put(0xA9, 0x5C, 0x8D, 0x10, 0x60, 0xAF, 0x10, 0x60, 0x20, 0x85, 0x40)
+    for reg, v in ((0x4811, 0x00), (0x4812, 0x10), (0x4813, 0x00), (0x4818, 0x00)):
+        r.set(reg, v)
+    r.put(0xAD, 0x10, 0x48, 0x85, 0x41, 0xAD, 0x10, 0x48, 0x85, 0x42)
+    for reg, v in ((0x482E, 1), (0x4820, 0x34), (0x4821, 0x12), (0x4824, 0xFD), (0x4825, 0xFF)):
+        r.set(reg, v)
+    for k in range(4):
+        r.put(0xAD, 0x28 + k, 0x48, 0x85, 0x43 + k)
+    for reg, v in ((0x482E, 0), (0x4820, 0xA0), (0x4821, 0x86), (0x4822, 0x01), (0x4823, 0x00), (0x4826, 7), (0x4827, 0)):
+        r.set(reg, v)
+    r.put(0xAD, 0x28, 0x48, 0x85, 0x47, 0xAD, 0x29, 0x48, 0x85, 0x48, 0xAD, 0x2C, 0x48, 0x85, 0x49)
+    for part, to in ((0, 0x72), (1, 0x73), (0, 0x74)):
+        r.set(0x4831, part), call(r, 0xD0, to)
+    if clock:
+        def ask(what, where):
+            r.set(0x4840, 0), r.set(0x4840, 1), r.set(0x4841, what, where)
+        ask(0x0C, 8)                                        # the month's two digits
+        r.put(0xAD, 0x41, 0x48, 0x0D, 0x41, 0x48, 0xF0, "~new", 0x4C, "known", "=new")
+        ask(0x03, 0)
+        r.set(0x4841, 6, 5, 4, 3, 2, 1, 1, 0, 3, 0, 9, 9, 1, 0, 0, 0)       # seconds, minutes, hours, day, month, year, the weekday; it runs
+        r.put("=known")
+        ask(0x0C, 2)
+        for k in range(10):
+            r.put(0xAD, 0x41, 0x48, 0x85, 0x50 + k)
+    here = r.at
+    r.to(0xFFBF).put(0x00)                                  # which of the rare chips: this one
+    r.to(here)
+    return bytes([0xDB]) * 0x8000 + loop(r, "RECOMPARCH SPC7110", kind=0xF9 if clock else 0xF5, wiring=0x3A)
+
+
+SPC7110_PIECES = [(0x101000, [0x3C, 0xC3]), *numbered(0x100000, 0x100000, 2)]
+
+
+def obc1():
+    """An OBC1 cartridge. The chip is a window for the picture chip's table of 128 moving pictures, kept in the cartridge's RAM: 7FF5 says which of two
+    tables, 7FF6 which entry, 7FF0-7FF3 are its four bytes and 7FF4 its two bits. The 65816 fills entry 3 of the table at 7C00 and
+    reads it back in the RAM (40-43), its two bits (44, among the ones that lay there) and one byte through the window (45)."""
+    r = begin()
+    r.set(0x7FF5, 0), r.set(0x7FF6, 3)
+    for k in range(4):
+        r.set(0x7FF0 + k, 0x11 * (k + 1))
+    r.set(0x7FF4, 2)
+    for k, at in enumerate((0x7C0C, 0x7C0D, 0x7C0E, 0x7C0F, 0x7E00, 0x7FF1)):
+        r.put(0xAD, at & 255, at >> 8, 0x85, 0x40 + k)
+    return loop(r, "RECOMPARCH OBC1", kind=0x25)
+
+
 def sized(size):
     return [(0x80000 * k + 0x9000, [0x10 + k]) for k in range(size >> 19)] + [(size - 0x80000 + 0x9100, [0xA9, 0x5C, 0x85, 0x6F, 0x6B])]
 
@@ -723,20 +859,23 @@ def main():
                               ("fxromdma", fxrom("dma"), []), ("fxromhdma", fxrom("hdma", 5), []), ("sa1", sa1(), []),
                               ("sa1irq", sa1irq(), []), ("sa1dma", sa1dma(), []), ("sa1speed", sa1speed(), []),
                               ("usualsa1", usual("RECOMPARCH SA-1 USUAL", kind=0x35, wiring=0x23), []),
-                              ("usualfx", usual("RECOMPARCH FX USUAL", kind=0x15, chip_ram=5), [])):
+                              ("usualfx", usual("RECOMPARCH FX USUAL", kind=0x15, chip_ram=5), []), ("obc1", obc1(), [])):
         text.append(numbers(name + "_rom", rom))
         if sounds:
             text.append(numbers(name + "_sound", sounds[-1]))
         images = [recompile.sound_file(bytes(0x200) + s + bytes(0x10000 - 0x200 - len(s)), [0x200]) for s in sounds]
         code, _ = recompile.recompile(rom, name, sounds=images)
         text.append(code)
-    text.append("struct Piece { uint32_t at, size; uint8_t code[16]; };\n")
+    text.append("struct Piece { uint32_t at, size; uint8_t code[160]; };\n")
     for name, low, size, pieces in (("sa1move", sa1move(), 0x200000, MOVED), ("sa1size15", sa1size(), 0x180000, sized(0x180000)),
-                                    ("sa1size30", sa1size(), 0x300000, sized(0x300000))):       # 32 KB and a few pieces: Larger() in the test
+                                    ("sa1size30", sa1size(), 0x300000, sized(0x300000)),        # 32 KB and a few pieces: Larger() in the test
+                                    ("sdd1", sdd1(), 0x200000, SDD1_PIECES), ("spc7110", spc7110(), 0x300000, SPC7110_PIECES),
+                                    ("spc7110clock", spc7110(True), 0x300000, SPC7110_PIECES)):
         text.append(numbers(name + "_rom", low))
         text.append("static const Piece %s_pieces[] = {%s};\n" % (name, ", ".join(
             "{0x%X, %d, {%s}}" % (at, len(code), ", ".join(map(str, code))) for at, code in pieces)))
         text.append(recompile.recompile(larger(low, size, pieces), name, sounds=[])[0])
+    text.append(numbers("sdd1_unpacked", bytes(UNPACKED)))
     for kind in ("dma", "hdma", "start"):                   # (interpreted only: the rule is the same for compiled code)
         text.append(numbers("edge_%s_rom" % kind, edge(kind)))
     rows = []

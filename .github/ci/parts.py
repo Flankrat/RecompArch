@@ -48,11 +48,13 @@ GROUPS = [
     ('wiiu', r'wiiu|cafe'),
     ('sony', r'psp|ps1|ps2|ps3|vita|playstation'),
     ('small', r'(^|[_/ ])(gb|gba|nes|snes|m6502|m68k|z80|spc700|w65816|v810|vb|sega|md|genesis|v30mz|ws|pce|dc|nds|smooth4|retro|rom)([_ ,.]|$)|saturn|dreamcast'),
+    # (the program itself and what only makes sense beside it; the hub's test programs need none of it)
+    ('program', r'(?-i:\bRecompArch(?!_))|^(Standalone|Stand-in|Start-up)|kinect|motion|camera|update_test'),
     ('hub', r''),
 ]
 # the parts of each system: groups that share a machine, and on how many machines the Python tests run
-PARTS = {'windows': {'n3ds': ['n3ds'], 'xbox': ['xbox'], 'hub': ['hub'], 'consoles': ['wiiu', 'sony'], 'small': ['small']},
-         'linux': {'n3ds-xbox': ['n3ds', 'xbox'], 'hub': ['hub', 'wiiu'], 'consoles': ['sony'], 'small': ['small']}}
+PARTS = {'windows': {'n3ds-xbox': ['n3ds', 'xbox'], 'program': ['program'], 'hub': ['hub'], 'consoles': ['wiiu', 'sony'], 'small': ['small']},
+         'linux': {'n3ds-xbox': ['n3ds', 'xbox'], 'program': ['program'], 'hub': ['hub'], 'consoles': ['wiiu', 'sony'], 'small': ['small']}}
 PY_MACHINES = {'windows': 3, 'linux': 2}
 PY_SECONDS = 420      # quick: a machine for about every so many seconds of Python tests
 AT_ONCE = 2           # tests side by side on one machine (4 processors)

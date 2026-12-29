@@ -46,6 +46,7 @@ public:
                 note = "the code was made from another file", m_game = nullptr;
         }
         m_file = game.file;
+        m_host = game.host;
         nes_machine_colours(m_colours);
         for (uint32_t& c : m_colours) c |= 0xFF000000u;
         m_code = retro_code_new("nes", nullptr, 0, nullptr, 0);
@@ -82,7 +83,8 @@ public:
     void ApplySettings(const RetroGame& game) override { m_edges = game.Setting("edges") == "1"; }
 
     // The save file: what the battery keeps, nearly always one piece of 8 KB. A cartridge with several (a board's own
-    // memory chips) has them one behind the other, in the order of their names.
+    // memory chips) has them one behind the other, in the order of their names. One that keeps its save in its program chip has a
+    // single part, NES_KEPT_FLASH.
     uint64_t SaveMark() const override
     {
         uint64_t h = 14695981039346656037ull;
@@ -110,8 +112,16 @@ public:
         std::vector<std::pair<std::string, std::vector<uint8_t>>> parts;
         size_t at = 0;
         NesKept k;
+        bool flash = false;
         for (uint32_t part = 0; nes_machine_kept(m_nes, part, &k); part++)
         {
+            if (!std::strcmp(k.name, NES_KEPT_FLASH))   // (as long as it is: how much a game has changed by now says nothing about the file)
+            {
+                flash = true;
+                parts.emplace_back(k.name, std::vector<uint8_t>(data.begin() + (std::ptrdiff_t)at, data.end()));
+                at = data.size();
+                continue;
+            }
             std::vector<uint8_t> bytes(k.bytes, k.bytes + k.size);   // (a shorter file: the rest stays as it is when new)
             const size_t n = std::min(bytes.size(), data.size() - at);
             std::copy_n(data.begin() + (std::ptrdiff_t)at, n, bytes.begin());
@@ -120,6 +130,11 @@ public:
         }
         const char* why = nullptr;
         Make(parts, why);
+        if (!flash || !nes_machine_kept(m_nes, 0, &k) || k.size != kNoChanges || data.size() <= kNoChanges) return;
+        // (the console didn't take it. The kit copies the old file before the game's first save goes over it)
+        const char* text = "The save file isn't this game's, or it is damaged, so the game starts without it. A copy is kept with the backups when the game saves.";
+        if (m_host && m_host->log) m_host->log(m_host, RA_LOG_WARN, "nes", text);
+        if (m_host && m_host->notice) m_host->notice(m_host, RA_NOTICE_WARNING, "NES", text);
     }
 
     RetroCounts Counts() const override
@@ -151,6 +166,7 @@ public:
 
 private:
     static constexpr uint32_t kHiddenLines = 8;
+    static constexpr size_t kNoChanges = 8;   // a NES_KEPT_FLASH that lists nothing
 
     // A console with this cartridge, switched on; false: the one before stays
     bool Make(const std::vector<std::pair<std::string, std::vector<uint8_t>>>& parts, const char*& why)
@@ -186,6 +202,7 @@ private:
     }
 
     NesMachine* m_nes = nullptr;
+    const RaHost* m_host = nullptr;
     const NesGame* m_game = nullptr;
     RetroCode* m_code = nullptr;
     std::vector<uint8_t> m_file;
