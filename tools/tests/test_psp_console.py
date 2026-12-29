@@ -229,7 +229,7 @@ class Console(unittest.TestCase):
         path = os.path.join(self.work, 'short.chd')
         with open(path, 'wb') as f:
             f.write(packed[:60] + struct.pack('>I', 512) + packed[64:])
-        r = subprocess.run([os.path.join(PARTS, 'psp_play' + EXE), path, tempfile.mkdtemp(dir=self.work), os.path.join(PARTS, 'console_files', 'psp'), '10'],
+        r = subprocess.run([os.path.join(PARTS, 'psp_play' + EXE), path, tempfile.mkdtemp(dir=self.work), os.path.join(PARTS, 'console_files', 'psp'), '10', 'log'],
                            capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn('too short for a PSP disc', r.stdout + r.stderr)
