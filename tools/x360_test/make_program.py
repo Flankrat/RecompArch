@@ -12,6 +12,7 @@ What it does on the screen and in the log (its lines begin with "owntest:"):
   pads      one panel for each of the four pads: there or not, buttons, left stick, both triggers
   A         saves: 64 KB in 16 pieces over about a second, each word the save's number, so that a save that was
             cut off is seen. It is read again at the start: "save 3 is whole", "save 3 is BROKEN", "no save"
+  LB, RB    this pad's motors on, off
   Start     ends the program
 
 Everything in it is ours: the code is written in this file with the assembler in ppc_asm.py, the letters are drawn
@@ -46,7 +47,7 @@ IMPORTS = {                  # name: (library, number)
     'VdInitializeRingBuffer': (KERNEL, 0x1C3), 'VdSetGraphicsInterruptCallback': (KERNEL, 0x1D5), 'VdSwap': (KERNEL, 0x25B),
     'XAudioRegisterRenderDriverClient': (KERNEL, 0x1F3), 'XAudioUnregisterRenderDriverClient': (KERNEL, 0x1F4),
     'XAudioSubmitRenderDriverFrame': (KERNEL, 0x1F5),
-    'XamInputGetState': (XAM, 0x191), 'XamLoaderTerminateTitle': (XAM, 0x1A9),
+    'XamInputGetState': (XAM, 0x191), 'XamInputSetState': (XAM, 0x192), 'XamLoaderTerminateTitle': (XAM, 0x1A9),
     'XamContentCreateEx': (XAM, 0x259), 'XamContentClose': (XAM, 0x25A),
 }
 
@@ -113,6 +114,8 @@ def program_data(auto):
     d.words('pads', *[0] * 16)
     d.words('pads before', *[0] * 16)   # (each one's buttons a frame ago, as far apart as the states above)
     d.words('pad colours', *PAD_COLOURS)
+    d.words('motors on', 0x80008000)   # (both at half their strength)
+    d.words('motors off', 0)
     d.words('status', 0, 0)          # (what a file call did: its result, then how many bytes)
     d.at['bytes'] = d['status'] + 4
     d.words('number', 0, 0, 0, 0)
@@ -395,6 +398,12 @@ def program_code(d):
         a.mr(5, 27)
         a.li(3, d.text('owntest: pad %d presses %04X\n'))
         a.bl('DbgPrint')
+        for button, motors in ((0x100, 'motors on'), (0x200, 'motors off')):
+            other = a.new_label()
+            a.andi(3, 27, button)
+            a.beq(other)
+            call('XamInputSetState', r(31), 0, d[motors])
+            a.label(other)
         a.b(next_pad)
         a.label(gone)
         a.cmpwi(5, 0)

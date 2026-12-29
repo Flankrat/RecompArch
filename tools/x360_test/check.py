@@ -65,7 +65,7 @@ def look(name, want, got, tests):
     return not wrong
 
 
-STORIES = ('two', 'second', 'moved', 'keyboard', 'away')   # recomparch_x360_play's
+STORIES = ('two', 'second', 'gap', 'moved', 'keyboard', 'away')   # recomparch_x360_play's
 
 
 def play(host, program, story):
