@@ -10,10 +10,18 @@ from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(TOOLS))
-sys.path.insert(0, str(TOOLS / "sms_test"))
 
+# (other processors' tests have an asm.py and a make_tests.py too: in one run of all tests, this file must get its own ones, and leave
+# none of them for the others)
+_OURS = ("asm", "make_tests")
+_others = {n: sys.modules.pop(n) for n in _OURS if n in sys.modules}
+sys.path.insert(0, str(TOOLS / "sms_test"))
 from asm import Asm  # noqa: E402
 import make_tests  # noqa: E402
+sys.path[:] = [p for p in sys.path if Path(p) != TOOLS / "sms_test"]
+for _n in _OURS:
+    del sys.modules[_n]
+sys.modules.update(_others)
 from sms import recompile  # noqa: E402
 from sms.cart import BadFile, Cart  # noqa: E402
 from sms.flow import find_code  # noqa: E402
