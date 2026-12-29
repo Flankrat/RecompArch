@@ -348,7 +348,8 @@ void TestRandom(const fs::path& at)
             default:
                 if (closes >= 14 || (it != model.end() && it->second == Data{'f'}))
                     break;
-                const Data d = Some(2 + r() % 20000, r());
+                const uint32_t size = 2 + r() % 20000, start = r(); // (drawn one after the other: as arguments the order is the compiler's own)
+                const Data d = Some(size, start);
                 same = (Save(c, path, d, 1 + r() % 5000) == 0) == inside;
                 if (inside)
                 {
