@@ -51,9 +51,37 @@ OTHERS = r'/(_deps|mesen-\w+|blastem-\w+|melonds|mednafen)/[^:]*:'    # emulator
 KNOWN = [
     ('address', r'runtime error: left shift of', 'a number shifted so that its sign changes or bits fall off the top: C++20 says what comes out, and '
                                                  'clang does the same in C'),
-    ('address', OTHERS + r'.*runtime error: (load|store) of misaligned address', 'an emulator reads one number across a boundary: the processors '
+    ('address', OTHERS + r'.*runtime error: (load of|store to) misaligned address', 'an emulator reads one number across a boundary: the processors '
                                                                                  'we build for (x86-64, ARM64) do that in hardware'),
     ('address', OTHERS + r'.*null pointer passed as argument', 'an emulator copies or fills nothing (length 0) at no place: nothing is touched'),
+    ('address', OTHERS + r'.*applying non-zero offset', 'an emulator counts on from no place, only to compare the result: nothing is read there'),
+    ('address', r'/sameboy-\w+/Core/display\.c:1203:.* out of bounds', "SameBoy counts a sprite's place out before it asks whether that is on the "
+                                                                       'picture, and leaves when it is not: nothing is read or written there'),
+    ('address', r'/mgba-src/src/gba/core\.c:726:.* not a valid value for type .bool', 'mGBA names a number it has not set, only to tell the compiler '
+                                                                                      'that it may stay unused: nothing depends on it'),
+    ('address', r'/xdelta3[\w-]*\.[ch]:.*member access within null pointer', 'xdelta3 works out where a list begins from a pointer to its first '
+                                                                             'entry, also for an empty list: nothing is read there'),
+    ('address', r'xbox_renderer_harness\.cpp:', 'test_xbox_renderer_default plants this fault itself, to see that it is noticed'),
+    ('thread', r'signal-unsafe call(.|\n)* (runtime/platform/linux/crash|tools/hub_pipe_test/main)\.cpp', 'the crash report is written inside the signal '
+               'handler, with a watchdog beside it: accepted in crash.cpp, the process ends right after'),
+    ('thread', r'data race(.|\n)*(runtime/save_guard\.cpp:211(.|\n)*tools/save_guard_test/|runtime/platform/save_file\.h:696(.|\n)*tools/saturn_test/)',
+               'the test changes its own switch (a disk that refuses) while the program runs; the program never sets it'),
+    ('thread', r'data race(.|\n)*runtime/ps1/ps1_(machine|reader)\.c', "Beetle PSX's disc reader: a sector is copied without a lock, and its number, read "
+               'again after the copy, says whether it was being changed (cdromif.c explains it); the checker does not know that way'),
+    ('thread', r'data race\n(\S*/cpu/ppc_(context|espresso)\.h:\d+( and )?)+\n', "two of the console's own threads at one address of the console's "
+               'memory, as its program wants it: one load or store on the PC, as there'),
+    ('thread', r'data race(.|\n)*OSUninterruptibleSpinLock_Acquire', "a Wii U thread asks whether a lock is its own already: only it can write its own "
+               'name there, so any other answer is right whenever it is read'),
+    ('thread', r'data race\n\S*(Core/CoreTiming\.cpp:205|Core/HLE/sceIo\.cpp:580) and families/psp/', "PPSSPP's file thread reads the console's time and the "
+               'sign to end without a lock: both only decide when its loop looks again, and it is waited for before anything goes away'),
+    ('thread', r'data race\n\S*invoke\.h:61 and families/psp/psp_base\.cpp:235', "PPSSPP's start says that it is through without a lock: its thread is "
+               'waited for before what it made is used'),
+]
+# Tests that fail with a checker and why that is no fault: (checker, test, what may fail in it, reason). Anything else that fails counts
+EXPLAINED = [
+    ('', 'test_ps2_vu_translate', r'test_two_builds_in_one', 'it counts the names in the compiled code, and the checker adds some'),
+    ('address', 'test_cafe_game_calls', r'test_the_pc_has_no_file_handles_left', 'it uses up all file handles, and the checker needs one'),
+    ('', 'recomparch_nes_family_test', r'and did go on', 'it waits 2 s for the first save, too short for the slower program'),
 ]
 # memory that is only read, or a number: the rest is held back
 OPEN = re.compile(r'data race|lock-order-inversion|signal-unsafe|thread leak|destroy of a locked mutex|unlock of an unlocked|double lock|heap-use-after-free \(race\)|'
@@ -157,9 +185,10 @@ def sort_report(check, text, root):
         # (only read, at a place in the code: a jump into nowhere has none)
         read = re.search(r'^READ of size|caused by a READ', text, re.M) and frames and not re.search(r'use-after|PC is at a non-executable', text)
         held = not (read or OPEN.search(first) and 'SEGV' not in first) or check == 'thread' and bool(re.search(r'use-after-free \(|use-after-free$|SEGV', first))
-    known = next((why for c, pattern, why in KNOWN if c == check and re.search(pattern, first)), None)
+    shown = [f'{a[:120]} {b}' for a, b in ours[:8]]
+    known = next((why for c, pattern, why in KNOWN if c == check and re.search(pattern, '\n'.join([first if check == 'address' else title, *([place] if check == 'thread' else []), *shown]))), None)
     return {'key': f'{title} | {place}', 'title': title[:200], 'place': place, 'held': held, 'known': known,
-            'frames': [f'{a[:120]} {b}' for a, b in ours[:8]]}
+            'frames': shown}
 
 
 class Sweep(parts.Part):
@@ -195,8 +224,9 @@ exec '{f}' {' '.join(self.flags)} "$@"
         # detect_leaks=0: a test program that ends without giving everything back harms nobody, and there are many
         # detect_stack_use_after_return=0: the runtime switches stacks itself (platform/linux/fiber.cpp)
         # exitcode=0 (thread): the test's own result stays visible; the reports are counted from the files
+        # handle_segv=0 (thread): a crash ends the program as without a checker, and doesn't pass because of exitcode=0
         return dict(env, ASAN_OPTIONS=common + ':detect_leaks=0:halt_on_error=0:detect_stack_use_after_return=0:allocator_may_return_null=1:detect_odr_violation=1',
-                    UBSAN_OPTIONS=common + ':print_stacktrace=1', TSAN_OPTIONS=common + ':halt_on_error=0:exitcode=0:second_deadlock_stack=1:history_size=4')
+                    UBSAN_OPTIONS=common + ':print_stacktrace=1', TSAN_OPTIONS=common + ':halt_on_error=0:exitcode=0:second_deadlock_stack=1:history_size=4:handle_segv=0:handle_sigbus=0')
 
     def execute(self, name, script, env=None, seconds=SECONDS):
         return super().execute(name, script, self.checked(name, env or self.env) if self.testing else env, seconds)
@@ -210,8 +240,10 @@ exec '{f}' {' '.join(self.flags)} "$@"
         # (xz refuses a checker together with its command line tool's sandbox; only its library is built here)
         deps = self.root / 'cmake/mod_deps.cmake'
         deps.write_text(deps.read_text('utf-8').replace('-DXZ_NLS=OFF', '-DXZ_NLS=OFF -DXZ_SANDBOX=no'), 'utf-8')
+        # (locked_test has an operator new of its own, and so has the thread checker: the test's counts)
+        more = ' -Wl,--allow-multiple-definition' if self.check == 'thread' else ''
         # (detect_leaks=0: programs that are built and then used in the build itself may end untidily)
-        checked = {'CFLAGS': ' '.join(self.flags), 'CXXFLAGS': ' '.join(self.flags), 'LDFLAGS': self.flags[0], 'ASAN_OPTIONS': 'detect_leaks=0'}
+        checked = {'CFLAGS': ' '.join(self.flags), 'CXXFLAGS': ' '.join(self.flags), 'LDFLAGS': self.flags[0] + more, 'ASAN_OPTIONS': 'detect_leaks=0'}
         self.env.update(checked)
         # (RECOMP_HAVE_SANITIZERS=OFF: the few programs that bring checkers of their own get these instead)
         step = dict(configure, run=configure['run'].replace('-DRECOMP_BUILD_CORES=ON', '-DRECOMP_BUILD_CORES=OFF -DRECOMP_LIBRARIES_APART=ON -DRECOMP_HAVE_SANITIZERS=OFF'))
@@ -230,6 +262,10 @@ exec '{f}' {' '.join(self.flags)} "$@"
         good = self.build([t for t in want if t in self.known])
         for k in checked:
             del self.env[k]
+        # (no report means something only where the checker is in: named in the table where it isn't)
+        mark = b'__tsan_init' if self.check == 'thread' else b'__asan_init'
+        self.res['unchecked'] = sorted(f.name for f in (self.root / 'out').iterdir()
+                                       if f.is_file() and not f.is_symlink() and (d := f.read_bytes())[:4] == b'\x7fELF' and mark not in d)
         self.phase('build', began)
         return self.tests(work + [(f, self.python_script(f), {}) for f in self.part['py']]) and good
 
@@ -252,8 +288,16 @@ exec '{f}' {' '.join(self.flags)} "$@"
         with parts.cf.ThreadPoolExecutor(parts.AT_ONCE) as pool:
             jobs = {pool.submit(self.execute, n, s, dict(self.env, **e)): n for n, s, e in work}
             for f in parts.cf.as_completed(jobs):
-                good = self.note(jobs[f], *f.result()) and good
+                good = self.explained(jobs[f], *f.result()) and good
         return good
+
+    def explained(self, name, code, seconds, log):
+        """as note(); a test that fails only where EXPLAINED says so counts as passed, and is named in the table"""
+        said = re.findall(r'^(?:FAIL|ERROR): (\S+)|^FAILED(?: line \d+)?: (.*)', log.read_text('utf-8', 'replace'), re.M) if code == 1 else []
+        why = [w for c, t, what, w in EXPLAINED if t == name and c in ('', self.check) and said and all(re.fullmatch(what, a or b) for a, b in said)]
+        if why:
+            self.res.setdefault('explained', []).append([name, why[0]])
+        return self.note(name, 0 if why else code, seconds, log)
 
     def collect(self):
         for folder in sorted(self.reports.iterdir()):
@@ -306,6 +350,8 @@ def table(folder, where):
                     f"{r['held']} | {(r['ended'] - r['started']) / 60:.0f} |")
         lines += [f"- **{part['id']}: {s['name']}** failed ({s['exit']}): `{(s.get('why') or ['?'])[0].replace('`', chr(39))}`" for s in bad]
         lines += [f"- {part['id']}: the build has no {', '.join(r['no_target'])}"] if r.get('no_target') else []
+        lines += [f"- {part['id']}: built without the checker: {', '.join(r['unchecked'])}"] if r.get('unchecked') else []
+        lines += [f"- {part['id']}: {a} fails with the checker, no fault: {b}" for a, b in r.get('explained', [])]
         for f in r['faults']:
             row = faults.setdefault((part['check'], f['key']), dict(f, check=part['check'], count=0, tests=[]))
             row['count'] += f['count']
