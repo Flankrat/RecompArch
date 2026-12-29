@@ -31,6 +31,7 @@
 
 #include <chrono>
 #include <cstring>
+#include <cwctype>
 #include <iterator>
 #include <thread>
 #ifdef _WIN32
@@ -480,6 +481,46 @@ static void TestLibrary()
     Library_SetFolders({ dir }, true);
     CHECK(Library_Folders() == std::vector<fs::path>{ dir });
     CHECK(scan().size() == 1 && s_opened == 0);   // (known from the first scan)
+    // the same folder written in other ways is the same folder; for each, a mark that the image ended the program counts too
+    {
+        const fs::path cache = Platform_UserDir() / "library_cache.txt";
+        const fs::path::string_type plain = dir.native(), last = dir.filename().native(), before = dir.parent_path().native();
+        const fs::path::string_type two(2, fs::path::preferred_separator);
+        std::vector<fs::path> ways = { before + two + last, plain + two };
+#ifdef _WIN32
+        std::wstring capitals = before;
+        for (wchar_t& c : capitals) if (c < 128) c = (wchar_t)std::towupper(c);
+        ways.push_back(capitals + L"\\" + last);
+        ways.push_back(before + L"\\POK\x00C9MON");   // (a letter outside ASCII too)
+        ways.push_back(L"\\\\?\\" + plain);
+#endif
+        const std::string known = ReadHostFile(cache);
+        const std::string crashed = PathShown(image) + "\t" + std::to_string(fs::file_size(image)) + "\t" +
+                                    std::to_string((int64_t)fs::last_write_time(image).time_since_epoch().count()) + "\t!crashed\t\n";
+        for (const fs::path& way : ways)
+        {
+            Library_SetFolders({ way }, true);
+            WriteHostFile(cache, known);
+            CHECK(fs::equivalent(way, dir) && scan().size() == 1 && s_opened == 0);
+            WriteHostFile(cache, crashed);
+            CHECK(scan().empty() && s_opened == 0 && Library_Crashed().size() == 1);
+        }
+        // an older version's cache can have it twice: the mark counts, whichever comes last
+        WriteHostFile(cache, crashed + PathShown(ways[0] / image.filename()) + known.substr(known.find('\t')));
+        CHECK(scan().empty() && s_opened == 0 && Library_Crashed().size() == 1);
+#ifdef __linux__
+        // capitals are another name here: two folders, two games
+        const fs::path small = s_root / "case" / "games" / "a.iso", large = s_root / "case" / "GAMES" / "a.iso";
+        for (const fs::path& p : { small, large }) WriteHostFile(p, "GZZE01 made up");
+        fs::last_write_time(large, fs::last_write_time(small));
+        Library_SetFolders({ s_root / "case" }, true);
+        fs::remove(cache);
+        CHECK(scan().size() == 2 && s_opened == 2 && scan().size() == 2 && s_opened == 0);
+        fs::remove_all(s_root / "case");
+#endif
+        WriteHostFile(cache, known);
+        Library_SetFolders({ dir }, true);
+    }
     // what was no game is asked about again, and a list of tracks always: a version that plays more, a track file that came meanwhile
     {
         const fs::path unknown = dir / "Unknown.iso";
