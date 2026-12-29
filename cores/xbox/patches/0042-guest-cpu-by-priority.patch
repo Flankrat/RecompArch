@@ -15,7 +15,9 @@ rule stay in force.
   sound threads stop between two pieces of work (xbox_DeviceWorkBegin / End), so no thread is
   stopped while it holds a host lock.
 - POSIX layer: PulseEvent released nobody (it set and cleared the flag under the lock its waiters
-  need to look at it); now it releases those that wait at that moment, multi-object waits too.
+  need to look at it); now it releases those that wait at that moment, multi-object waits too. So
+  does ResetEvent of an event that is set: SetEvent and ResetEvent one after the other lost the
+  wake in the same way, and the waiter stood still for good.
 - An asynchronous read or write doesn't give the CPU up; the wait for it does (xbox_SchedDiscWait),
   until the next ready thread has run for a millisecond, though the transfer is over by then: on
   the console the disc is still at it.
@@ -1493,19 +1495,40 @@ index da4a002..4d0ca4a 100644
  }
  
  /* ===================================================================== */
-@@ -937,9 +1021,15 @@ BOOL PulseEvent(HANDLE h)
+@@ -922,24 +1006,36 @@ BOOL SetEvent(HANDLE h)
+     return TRUE;
+ }
+ 
++/* The set of an event that is cleared before those who wait for it have looked:
++ * all of them are released, or one for an auto-reset event, as on the console.
++ * Without this they would find it cleared and wait on. Caller holds o->lock. */
++static void release_waiters(w32_object *o)
++{
++    if (o->manual_reset)
++        o->pulses = o->waiters;
++    else if (o->pulses < o->waiters)
++        o->pulses++;
++}
++
+ BOOL ResetEvent(HANDLE h)
+ {
+     w32_object *o = obj_from_handle(h);
+     if (!o || o->kind != K_EVENT) return FALSE;
+     pthread_mutex_lock(&o->lock);
++    if (o->signaled) release_waiters(o);
+     o->signaled = 0;
+     pthread_mutex_unlock(&o->lock);
+     return TRUE;
+ }
+ 
+ BOOL PulseEvent(HANDLE h)
+ {
      w32_object *o = obj_from_handle(h);
      if (!o || o->kind != K_EVENT) return FALSE;
      pthread_mutex_lock(&o->lock);
 -    o->signaled = 1;
 -    pthread_cond_broadcast(&o->cond);
-+    /* Those waiting now are released (all, or one for an auto-reset event)
-+     * and the event ends up not signalled. Setting and clearing the flag
-+     * under the lock released nobody: a waiter only looks at it afterwards. */
-+    if (o->manual_reset)
-+        o->pulses = o->waiters;
-+    else if (o->pulses < o->waiters)
-+        o->pulses++;
++    release_waiters(o);
      o->signaled = 0;
 +    pthread_cond_broadcast(&o->cond);
      pthread_mutex_unlock(&o->lock);
