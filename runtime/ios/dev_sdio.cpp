@@ -11,9 +11,9 @@
 //
 // Modified for RecompArch from Dolphin (commit 44f6a70), Source/Core/Core/IOS/SDIO/SDIOSlot0.cpp and .h (SDIOSlot0Device): the
 // ioctls and SD commands with their names, the replies the SDK's driver expects, the host controller's registers, the status, and
-// the empty slot (the device always opens, the status is CARD_NOT_EXIST, 0, when there is no card). The card's ID (SEND_CID) is
-// that of Dolphin 5.0 (Source/Core/Core/IPC_HLE/WII_IPC_HLE_Device_sdio_slot0.cpp; also Copyright 2008 Dolphin Emulator Project,
-// GPLv2+).
+// the empty slot (the device always opens, the status is CARD_NOT_EXIST, 0, when there is no card). The card's ID (SEND_CID) and
+// the reply to a reset are those of Dolphin 5.0 (Source/Core/Core/IPC_HLE/WII_IPC_HLE_Device_sdio_slot0.cpp; also Copyright 2008
+// Dolphin Emulator Project, GPLv2+).
 // RecompArch's: the image file (none is made when there is none), the capacity register's sums, single block reads and writes,
 // checks that the data lies in guest memory, no write protection, and no card put in or taken out while playing.
 #include "ios.h"

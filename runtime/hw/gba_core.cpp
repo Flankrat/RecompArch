@@ -5,8 +5,8 @@
 // Modified for RecompArch from Dolphin (commit 44f6a70), Source/Core/Core/HW/GBACore.cpp (HW::GBA::Core):
 // - left out: save states, NetPlay, the Game Boy Player, e-Reader cards, ROMs inside archives, importing and exporting saves;
 // - RecompArch's: the queue and thread the GBA's work is done on, the picture kept for the renderer, the sound into audio_out.h,
-//   saves through gba_save.h, the paths, a missing BIOS or ROM only logged, a jump of the console's time base taken over instead
-//   of emulated, and the ports' GBAs (GbaCores).
+//   saves through gba_save.h, the paths, a ROM that can't be opened or a save that can't be used only logged, a jump of the
+//   console's time base taken over instead of emulated, and the ports' GBAs (GbaCores).
 #include "gba_core.h"
 #include "gba_save.h"
 #include "../audio/audio_out.h"

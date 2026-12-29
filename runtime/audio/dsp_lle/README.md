@@ -74,6 +74,6 @@ into a game's library. Both are built against `aot/dll_shim` (an `SDSP` and
 `DSPCore` that work on the program's DSP state through `aot/dsp_aot_view.h`'s `View`).
 
 `dsp_lle.cpp` is adapted from Dolphin and keeps its copyright lines: what the DSP core asks of its
-host (memory, DMA, the interrupt to the CPU), from `HW/DSPLLE/DSPHost.cpp`, and the CPU's side (the
-mailboxes, the control register, the update slices), from `HW/DSPLLE/DSPLLE.cpp`; its header lists
-what is RecompArch's. `dsp_lle.h` is RecompArch's. `runtime/hw/dsp.cpp` sends the DSP's registers here when it is in use.
+host (memory, DMA, the interrupt to the CPU), from `HW/DSPLLE/DSPHost.cpp`, with the DSP's external
+memory from `HW/DSP.cpp` (`DSPManager::ReadARAM`, `WriteARAM`), and the CPU's side (the mailboxes, the
+control register, the update slices), from `HW/DSPLLE/DSPLLE.cpp`; its header lists what is RecompArch's. `dsp_lle.h` is RecompArch's. `runtime/hw/dsp.cpp` sends the DSP's registers here when it is in use.

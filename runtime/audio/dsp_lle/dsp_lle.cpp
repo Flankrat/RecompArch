@@ -4,7 +4,8 @@
 //
 // The DSP emulated at the instruction level with Dolphin's DSP core and interpreter (dsp_lle.h).
 // Modified for RecompArch from Dolphin (commit 44f6a70), Source/Core/Core/HW/DSPLLE/DSPLLE.cpp (2008: the CPU's registers, the
-// update slices) and DSPHost.cpp (2009: what the DSP core asks of its host: memory, DMA, the interrupt to the CPU):
+// update slices) and DSPHost.cpp (2009: what the DSP core asks of its host: memory, DMA, the interrupt to the CPU), and HW/DSP.cpp
+// (2008: DSPManager::ReadARAM and WriteARAM, the DSP's external memory):
 // - no thread of its own, no save states, no DSP JIT, no debugger's symbols; the ROMs are in the program;
 // - RecompArch's: the recompiled microcode (aot/dsp_aot.h) and saving it for the next build, whether the DSP waits
 //   (DSPLLE_Waiting), running ahead in pieces, an interrupt from the CPU kept until the DSP takes it, checks of DMA addresses,
