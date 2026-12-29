@@ -13,8 +13,8 @@
 // - Stop: a program that is writing may go on for a moment (Files_BeingSaved). What is unfinished then is thrown away.
 //
 // A game's own folder is two on the PC (Options::behind): in front the player's, behind it the game as it was installed, which is only
-// read. A file that is only behind comes to the front when the program begins to write to it. It can't remove or rename one there. When it
-// removes or renames one that came to the front, an empty file beside its place (<name>.recomparch-gone) says that the one behind stays hidden.
+// read. A file that is only behind comes to the front when the program begins to write to it. It can't rename one there. When it
+// removes one, or renames one that came to the front, an empty file in its place in front (<name>.recomparch-del) says that the one behind stays hidden.
 #include "lv2.h"
 
 #include "../../platform/save_file.h"
@@ -55,7 +55,7 @@ constexpr uint64_t kSlowSave = 30 * kUnitsPerSecond; // a file written anew over
 constexpr uint64_t kNoSave = 256 << 20;            // larger ones are no saves: a second copy would take the room and the time of a game's data
 
 const char* const kBeside = ".recomparch-new";
-const char* const kGone = ".recomparch-gone";
+const char* const kGone = ".recomparch-del"; // (no longer than kBeside: every name that can be saved can be hidden, too)
 fs::path Beside(fs::path p) { return p += kBeside; }
 fs::path Gone(fs::path p) { return p += kGone; }
 bool IsOurs(const fs::path& p)
@@ -661,6 +661,12 @@ uint32_t RemoveFile(uint32_t path)
     const Place place = Locate(path);
     const fs::path& p = place.front;
     std::error_code e;
+    if (OnlyBehind(place) && !place.disc && fs::is_regular_file(place.behind, e)) // it stays as it was installed; the program doesn't see it any more
+    {
+        if (IsOpen(place.behind)) return kBusy;
+        BringFolders(place);
+        return Hide(p) ? kOk : kIoError;
+    }
     if (OnlyBehind(place) || (!p.empty() && place.disc && There(p))) return kReadOnly;
     if (p.empty() || !There(p)) return kNoSuchFile;
     if (!s_changes.count(p) && fs::is_directory(p, e)) return kIsFolder;

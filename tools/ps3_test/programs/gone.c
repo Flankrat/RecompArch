@@ -4,7 +4,7 @@
 #include "ps3.h"
 
 #define DIR "/dev_hdd0/game/TESTOWN01/USRDIR"
-static const char* const kFiles[] = { DIR "/level.txt", DIR "/other.txt", DIR "/data/deep.txt", DIR "/data/moved.txt" };
+static const char* const kFiles[] = { DIR "/level.txt", DIR "/other.txt", DIR "/data/deep.txt", DIR "/data/moved.txt", DIR "/data/extra.txt" };
 static char text[64];
 static u32 put(const char* path, s32 flags, const char* what)
 {
@@ -23,7 +23,7 @@ static void look(const char* when)
     u32 stat[13];
     say(when);
     say("\n");
-    for (u32 k = 0; k < 4; k++)
+    for (u32 k = 0; k < 5; k++)
     {
         s32 f = -1;
         u64 got = 0;
@@ -53,7 +53,15 @@ static void look(const char* when)
 }
 static int test(int argc, char** argv)
 {
-    (void)argv;
+    if (argc > 1 && argv[1][0] == 'l') // a name of 240 letters: the longest that can be written, with 15 more for the new contents
+    {
+        static char path[sizeof DIR + 241] = DIR "/";
+        memset(path + sizeof DIR, 'n', 240);
+        say_hex("a long name, changed", put(path, 2, "LONG"));
+        say_hex("removed", call(814, path));
+        call(141, 9000000);
+        return 0;
+    }
     if (argc > 1)
     {
         look("the next run");
@@ -64,6 +72,12 @@ static int test(int argc, char** argv)
         look("gone again");
         return 0;
     }
+    s32 f = -1;
+    call(801, DIR "/data/extra.txt", 0, &f, 0, 0, 0);
+    say_hex("never changed, open", call(814, DIR "/data/extra.txt"));
+    call(804, f);
+    say_hex("never changed", call(814, DIR "/data/extra.txt"));
+    say_hex("once more", call(814, DIR "/data/extra.txt"));
     say_hex("changed", put(DIR "/level.txt", 2, "LE"));
     say_hex("changed", put(DIR "/other.txt", 2, "OT"));
     say_hex("changed again", put(DIR "/other.txt", 2, "ot"));

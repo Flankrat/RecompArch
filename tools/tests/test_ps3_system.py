@@ -453,7 +453,7 @@ class GameTest(unittest.TestCase):
         build_program("gone", self.folder / "gone.elf")
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
             game, disk = pathlib.Path(t) / "game", pathlib.Path(t) / "disk"
-            files = {"USRDIR/level.txt": "level one", "USRDIR/other.txt": "other", "USRDIR/data/deep.txt": "a long text", "USRDIR/EBOOT.BIN": ""}
+            files = {"USRDIR/level.txt": "level one", "USRDIR/other.txt": "other", "USRDIR/data/deep.txt": "a long text", "USRDIR/data/extra.txt": "extra", "USRDIR/EBOOT.BIN": ""}
             for name, text in files.items():
                 (game / name).parent.mkdir(parents=True, exist_ok=True)
                 (game / name).write_text(text)
@@ -469,6 +469,21 @@ class GameTest(unittest.TestCase):
             self.assertEqual({p.relative_to(game).as_posix(): p.read_text() for p in game.rglob("*") if p.is_file()}, files)
             for name in files:
                 (game / name).chmod(0o644)  # (or Windows couldn't delete them)
+
+    @unittest.skipUnless(os.name == "posix", "with the folders before it such a name is too long for Windows")
+    def test_the_longest_name_stays_gone(self):
+        """A file whose name has 240 letters is changed and removed. In the next run it has to be gone still."""
+        build_program("gone", self.folder / "gone_long.elf")
+        with tempfile.TemporaryDirectory() as t:
+            game, disk = pathlib.Path(t) / "game", pathlib.Path(t) / "disk"
+            (game / "USRDIR").mkdir(parents=True)
+            (game / "USRDIR" / ("n" * 240)).write_text("long")
+            (disk / "game").mkdir(parents=True)
+            for want in ("00000000", "80010006"):
+                r = subprocess.run([self.runner, str(self.folder / "gone_long.elf"), "--interpret", "--folder", f"/dev_hdd0={disk}", "--behind", f"/dev_hdd0/game/TESTOWN01={game}",
+                                    "--", "long"], capture_output=True, timeout=120)
+                self.assertEqual(r.stdout.decode().splitlines(), [f"a long name, changed {want}", f"removed {want}"], r.stderr.decode())
+            self.assertEqual((game / "USRDIR" / ("n" * 240)).read_text(), "long")
 
     def test_a_game_and_its_data(self):
         # a disc's folder as a game has it: PS3_GAME/PARAM.SFO and a file of its own; game.txt says what must come
