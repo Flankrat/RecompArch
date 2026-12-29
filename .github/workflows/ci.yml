@@ -569,8 +569,11 @@ jobs:
         run: build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_texture_check
 
       # The same renderer's fast way of filling triangles draws what its plain one draws, bit for bit
+      # (and once more with the texture filter setting on Bilinear)
       - name: recomparch_xbox_fill_check
-        run: build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_fill_check
+        run: |
+          build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_fill_check
+          build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_fill_check 5000 2 --bilinear
 
       - name: recomparch_xbox_check
         run: build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_check

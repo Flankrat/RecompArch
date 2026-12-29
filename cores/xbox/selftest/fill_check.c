@@ -4,12 +4,16 @@
  * both ways (and with AVX2, where the processor has it) and compares the picture, the depth and stencil planes and
  * the counts. No game, no files, no window.
  *
- *   recomparch_xbox_fill_check [states] [seed]        (default 20000 states; exit 1 when anything differs) */
+ *   recomparch_xbox_fill_check [states] [seed] [--bilinear]    (default 20000 states; exit 1 when anything differs)
+ *     --bilinear: with the player's texture filter setting on Bilinear
+ *
+ * Behind the picture's and the depth buffer's last byte lies memory that can't be touched: a loop that goes past the
+ * end of a row ends the program. */
 #include "nv2a_pb_exec.c"
+#if !defined(_WIN32)
+#include <sys/mman.h>
+#endif
 
-#ifndef NV_FILL_VECTORS
-int main(void) { printf("this build has no vector fill\n"); return 0; }
-#else
 #define RAM_BYTES (8u << 20)
 static uint8_t *s_ram;
 ptrdiff_t xbox_GetMemoryOffset(void) { return (ptrdiff_t)s_ram; }
@@ -28,6 +32,10 @@ uint32_t xbox_VblankCount(void) { return 0; }
 uint32_t xbox_Nv2aFrameCountersOwned(void) { return 0; }
 volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset) { (void)offset; return NULL; }
 uint64_t xbox_HostNowNs(void) { return 0; }
+
+#ifndef NV_FILL_VECTORS
+int main(void) { printf("this build has no vector fill\n"); return 0; }
+#else
 
 static uint32_t s_rnd;
 static uint32_t rnd(void)
@@ -151,7 +159,7 @@ static void random_state(void)
     surface_swizzle_update();
 }
 
-static void random_vertex(Nv2aVshOutput *v, int kind)
+static void random_vertex(Nv2aVshOutput *v, int kind, int wild)
 {
     int k, s;
     v->pos[0] = kind == 0 ? real(-20.0f, W + 20.0f) : kind == 1 ? (float)below(W) : kind == 2 ? real(-5000.0f, 5000.0f)
@@ -165,15 +173,29 @@ static void random_vertex(Nv2aVshOutput *v, int kind)
         float span = below(3) ? 2.0f : 300.0f;
         for (k = 0; k < 4; k++) v->tex[s][k] = real(-span, span);
         if (below(3)) v->tex[s][3] = 1.0f;
+        if (wild && below(3) == 0) {            /* a matrix gone wrong: coordinates that are no numbers */
+            static const float odd[] = {INFINITY, -INFINITY, NAN, 3e38f, -3e38f, 1e10f, 0.0f};
+            v->tex[s][below(4)] = odd[below(7)];
+        }
     }
 }
 
 typedef struct { uint8_t *surface; float *z; uint8_t *st; uint64_t pixels, fail; uint32_t zpass; } Result;
 #define SURFACE_BYTES (W * H * 4u + 65536u)
 
-typedef void Rows(const XfTri *T, int y0, int y1, XfCount *cnt, FillThread *ft);
+/* `bytes` of zeroes that end where memory that can't be touched begins; bytes: whole pages of 64 KB */
+static uint8_t *guarded(size_t bytes)
+{
+#if defined(_WIN32)
+    uint8_t *p = (uint8_t *)VirtualAlloc(NULL, bytes + 65536, MEM_RESERVE, PAGE_NOACCESS);
+    return p ? (uint8_t *)VirtualAlloc(p, bytes, MEM_COMMIT, PAGE_READWRITE) : NULL;
+#else
+    uint8_t *p = (uint8_t *)mmap(NULL, bytes + 65536, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return p != MAP_FAILED && !mprotect(p, bytes, PROT_READ | PROT_WRITE) ? p : NULL;
+#endif
+}
 
-static void draw(const Nv2aVshOutput *v, int tris, Rows *rows, const uint8_t *before, const float *zb, const uint8_t *sb, Result *r)
+static void draw(const Nv2aVshOutput *v, int tris, FillRows *rows, const uint8_t *before, const float *zb, const uint8_t *sb, Result *r)
 {
     int i;
     float *z = zbuf_current(1);
@@ -193,15 +215,77 @@ static void draw(const Nv2aVshOutput *v, int tris, Rows *rows, const uint8_t *be
     r->pixels = s_gpu.xf_pixels; r->fail = s_gpu.xf_depth_fail; r->zpass = s_gpu.zpass_count;
 }
 
+/* Triangles over the right edge and the last rows of a surface as wide as the depth buffer, both ending at memory that
+ * can't be touched. */
+#define LAST_Y (NV_ZBUF_H - 24)
+static int row_ends(Nv2aVshOutput *v, FillRows *const ways[2])
+{
+    const size_t surface = (size_t)NV_ZBUF_W * NV_ZBUF_H * 4, ram = 8u << 20;
+    uint8_t *was_ram = s_ram, *mine = guarded(ram), *first = malloc(surface);
+    float *z = (float *)guarded(surface), *first_z = malloc(surface);
+    uint8_t *st = guarded((size_t)NV_ZBUF_W * NV_ZBUF_H);
+    int n, k, w, ok = 1;
+
+    if (!mine || !z || !st || !first || !first_z) { printf("no memory for the row ends\n"); return 0; }
+    memcpy(mine + 65536, was_ram + TEXTURES, 1u << 20);
+    s_ram = mine;
+    for (n = 0; n < 300 && ok; n++) {
+        const int tris = 1 + (int)below(3);
+        random_state();
+        for (k = 0; k < 4; k++) {
+            s_gpu.texs[k].offset = 65536; s_gpu.texs[k].width = s_gpu.texs[k].height = 16;
+            s_gpu.texs[k].pitch = 64; s_gpu.texs[k].palette = 65536;
+        }
+        s_gpu.format = 8u | 2u << 4 | 1u << 8;
+        s_gpu.pitch = NV_ZBUF_W * 4;
+        s_gpu.color_offset = (uint32_t)(ram - surface);
+        s_gpu.clip_x = 0; s_gpu.clip_w = NV_ZBUF_W; s_gpu.clip_y = LAST_Y; s_gpu.clip_h = NV_ZBUF_H - LAST_Y;
+        s_gpu.color_mask = 0x01010101u;
+        s_gpu.depth_mask = s_gpu.depth_test = 1;
+        s_gpu.zeta_offset = 0x7F0000;
+        s_zbufs[0].offset = s_gpu.zeta_offset; s_zbufs[0].z = z; s_zbufs[0].s = st;
+        surface_swizzle_update();
+        for (k = 0; k < 3 * tris; k++) {
+            random_vertex(&v[k], 0, 0);
+            v[k].pos[0] = real(NV_ZBUF_W - 40.0f, NV_ZBUF_W + 12.0f);
+            v[k].pos[1] = real(LAST_Y - 4.0f, NV_ZBUF_H + 8.0f);
+        }
+        for (w = -1; w < 2; w++) {
+            if (w >= 0 && !ways[w])
+                continue;
+            memset(mine + s_gpu.color_offset, 0x40, surface);
+            for (k = LAST_Y * NV_ZBUF_W; k < NV_ZBUF_W * NV_ZBUF_H; k++) z[k] = (k & 7) ? 16777215.0f : 8388608.0f;
+            memset(st, 0, (size_t)NV_ZBUF_W * NV_ZBUF_H);
+            s_fill_plain = w < 0;
+            if (w >= 0) s_fill_rows = ways[w];
+            for (k = 0; k < tris; k++)
+                raster_xf_triangle(&v[3 * k], &v[3 * k + 1], &v[3 * k + 2]);
+            xf_queue_flush();
+            if (w < 0) {
+                memcpy(first, mine + s_gpu.color_offset, surface);
+                memcpy(first_z, z, surface);
+            } else if (memcmp(first, mine + s_gpu.color_offset, surface) || memcmp(first_z, z, surface)) {
+                printf("row ends: round %d differs\n", n);
+                ok = 0;
+            }
+        }
+    }
+    memset(s_zbufs, 0, sizeof s_zbufs);
+    s_ram = was_ram;
+    free(first); free(first_z);
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
     uint32_t states = argc > 1 ? (uint32_t)strtoul(argv[1], NULL, 0) : 20000, i, k, w, bad = 0;
+    int threads;
     uint32_t seed = argc > 2 ? (uint32_t)strtoul(argv[2], NULL, 0) : 1;
     uint64_t pixels = 0, drew = 0;
     uint8_t *before = malloc(SURFACE_BYTES), *sb = malloc((size_t)NV_ZBUF_W * (H + 1));
     float *zb = malloc(sizeof(float) * NV_ZBUF_W * (H + 1));
     Result r[2];
-    Rows *ways[2] = {fill_rows, NULL};
+    FillRows *ways[2] = {fill_rows, NULL};
     static const char *const name[2] = {"eight at a time", "with AVX2"};
     static Nv2aVshOutput v[3 * 8];
 
@@ -213,22 +297,47 @@ int main(int argc, char **argv)
         r[i].surface = malloc(SURFACE_BYTES); r[i].z = malloc(sizeof(float) * NV_ZBUF_W * (H + 1));
         r[i].st = calloc((size_t)NV_ZBUF_W, H + 1);
     }
-    s_ram = calloc(1, RAM_BYTES);
+    if (argc > 3 && !strcmp(argv[3], "--bilinear")) {
+#if defined(_WIN32)
+        _putenv_s("RECOMP_TEX_BILINEAR", "1");
+#else
+        setenv("RECOMP_TEX_BILINEAR", "1", 1);
+#endif
+    }
+    s_ram = guarded(RAM_BYTES);
+    if (!s_ram) { printf("no memory\n"); return 1; }
+    threads = raster_pool_size();
+    s_rnd = seed * 2654435761u | 1;
+    for (i = TEXTURES; i < RAM_BYTES; i += 4) { uint32_t x = rnd(); memcpy(s_ram + i, &x, 4); }
     fill_threads();                             /* (sets s_fill_rows) */
     if (s_fill_rows != fill_rows)
         ways[1] = s_fill_rows;
-    s_rnd = seed * 2654435761u | 1;
-    for (i = TEXTURES; i < RAM_BYTES; i += 4) { uint32_t x = rnd(); memcpy(s_ram + i, &x, 4); }
+    if (fill_pick(0, NULL) != fill_rows || fill_pick(0, "1") != fill_rows || fill_pick(1, "0") != fill_rows
+        || fill_pick(1, NULL) == fill_rows) {
+        printf("AVX2 is chosen without asking the processor or the player\n");
+        bad++;
+    }
+    bad += !row_ends(v, ways);
     for (i = 0; i < states && bad < 10; i++) {
         int tris = 1 + (int)below(8), t, kind;
         const uint32_t was = s_rnd;
+        const int wild = below(8) == 0;
         random_state();
+        /* a texture in the surface that is drawn: the plain loop draws it, both times; alone, since even there
+         * the picture hangs on which thread is first */
+        s_pool.n = threads;
+        if (below(16) == 0) {
+            Texture *f = &s_gpu.texs[below(2)];
+            f->offset = SURFACE + below(W * H) * 4;
+            f->valid = 1;
+            s_pool.n = 1;
+        }
         for (k = 0; k < SURFACE_BYTES; k += 4) { uint32_t x = below(4) ? 0xFF336699u : rnd(); memcpy(before + k, &x, 4); }
         for (k = 0; k < NV_ZBUF_W * (H + 1); k++) zb[k] = (k & 7) ? 16777215.0f : 8388608.0f;
         for (k = 0; k < NV_ZBUF_W * (H + 1); k++) sb[k] = (uint8_t)(k * 7 >> 4);
         for (t = 0; t < tris; t++) {
             kind = (int)PICK(0, 0, 0, 1, 1, 2, 3, 4);
-            for (k = 0; k < 3; k++) random_vertex(&v[3 * t + (int)k], kind);
+            for (k = 0; k < 3; k++) random_vertex(&v[3 * t + (int)k], kind, wild);
             if (below(4) == 0) v[3 * t + 1].pos[2] = v[3 * t + 2].pos[2] = v[3 * t].pos[2];
         }
         draw(v, tris, NULL, before, zb, sb, &r[0]);

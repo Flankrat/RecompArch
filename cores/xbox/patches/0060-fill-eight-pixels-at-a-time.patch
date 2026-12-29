@@ -6,10 +6,10 @@ doesn't use either. cores/xbox/selftest/fill_check.c compares the two.
 
 diff --git a/src/kernel/nv2a_fill.h b/src/kernel/nv2a_fill.h
 new file mode 100644
-index 0000000..d8a69ef
+index 0000000..fe04377
 --- /dev/null
 +++ b/src/kernel/nv2a_fill.h
-@@ -0,0 +1,632 @@
+@@ -0,0 +1,674 @@
 +/* SPDX-License-Identifier: MIT */
 +/**
 + * Filling triangles eight pixels at a time (RecompArch patch).
@@ -34,16 +34,20 @@ index 0000000..d8a69ef
 + * cores/xbox/selftest/fill_check.c compares the two. RECOMP_RASTER_PLAIN=1
 + * draws with xf_rows.
 + * What isn't worth a second version stays with xf_rows (fill_begin returns
-+ * 0): batches before the title has set its combiners, and the two opt-in
-+ * texture filters.
++ * 0): batches before the title has set its combiners, the opt-in anisotropic
++ * filter, and a batch that reads the surface it draws into, where the result
++ * hangs on the order of the pixels.
++ *
++ * "The same operations" holds as long as the compiler doesn't join a product
++ * and a sum into one fused operation: which ones it joins differs between the
++ * two loops, and the depth then differs in the last bit. So this is for x86-64
++ * without fused multiply-add only; ARM always has it and keeps xf_rows.
 + */
-+#if defined(__clang__) && (defined(__x86_64__) || defined(__aarch64__))
++#if defined(__clang__) && defined(__x86_64__) && !defined(__FMA__)
 +#define NV_FILL_VECTORS 1
 +/* (vectors are passed only between functions of this file) */
 +#pragma clang diagnostic ignored "-Wpsabi"
-+#if defined(__x86_64__)
 +#include <immintrin.h>
-+#endif
 +#if !defined(_WIN32)
 +#include <sched.h>
 +#endif
@@ -57,8 +61,10 @@ index 0000000..d8a69ef
 +/* One input of a combiner stage: reg, whether .a (or, in the alpha portion,
 + * .b) is read for it, and its mapping (map_in's). */
 +typedef struct { uint8_t reg, alpha, map; } FillIn;
-+/* A product A * B: 0 when a side is the constant zero, 1 when B is the
-+ * constant one (the product is A), 2 when A is, 3 in general. */
++/* A product A * B: 0 when a side is the constant zero and the other can't be
++ * infinite or NaN (times zero that is NaN: a texture read at such coordinates
++ * gives it), 1 when B is the constant one (the product is A), 2 when A is, 3
++ * in general. */
 +typedef struct { FillIn a, b; uint8_t kind, dot; } FillProduct;
 +typedef struct {
 +    FillProduct p[2];                           /* AB, CD */
@@ -113,6 +119,10 @@ index 0000000..d8a69ef
 +    return i.map == 0 || i.map == 6 || i.map == 7 ? 0 : i.map == 1 || i.map == 3 ? 1 : -1;
 +}
 +
++/* Is it finite, whatever is drawn? Zero, c0, c1 and fog are; the others can
++ * hold something made from a texture. */
++static int fill_finite(FillIn i) { return i.reg <= 3; }
++
 +static FillProduct fill_product(uint32_t bytes, int dot)
 +{
 +    FillProduct p;
@@ -121,7 +131,7 @@ index 0000000..d8a69ef
 +    p.b = fill_in(bytes);
 +    p.dot = (uint8_t)dot;
 +    a = fill_const(p.a); b = fill_const(p.b);
-+    p.kind = a == 0 || b == 0 ? 0 : dot ? 3 : b == 1 ? 1 : a == 1 ? 2 : 3;
++    p.kind = (a == 0 && fill_finite(p.b)) || (b == 0 && fill_finite(p.a)) ? 0 : dot ? 3 : b == 1 ? 1 : a == 1 ? 2 : 3;
 +    return p;
 +}
 +
@@ -197,14 +207,46 @@ index 0000000..d8a69ef
 +    return t;
 +}
 +
-+static void fill_texture(int st)
++/* Do n bytes at a and m at b share memory? The window at 0x80000000 is one
++ * memory, main memory with its mirrors the other, 64 MB each. */
++static int fill_overlap(uint32_t a, uint64_t n, uint32_t b, uint64_t m)
++{
++    uint32_t x = a & 0x03FFFFFFu, y = b & 0x03FFFFFFu;
++    return (a >> 31) == (b >> 31) && x < y + m && y < x + n;
++}
++
++/* Does stage `st` read the surface that is being drawn? */
++static int fill_reads_surface(int st)
++{
++    const Texture *t = &s_gpu.texs[st];
++    const uint32_t surface = dma_resolve(s_gpu.color_offset);
++    const uint64_t reach = surface_reach();
++    uint32_t block = d3d8_format_dxt_block_bytes(t->color);
++    uint64_t bytes;
++
++    if (!((s_gpu.rc.stage_program >> (st * 5)) & 0x1F) || !t->valid || !t->width || !t->height)
++        return 0;
++    if (block)
++        bytes = (((uint64_t)t->width + 3) / 4) * ((t->height + 3) / 4) * block;
++    else if (d3d8_format_is_swizzled(t->color))
++        bytes = ((uint64_t)swizzle_offset(t->width - 1, t->height - 1, t->width, t->height) + 1)
++              * tex_texel_bytes(t->color);
++    else
++        bytes = (uint64_t)(t->height - 1) * t->pitch + (uint64_t)t->width * tex_texel_bytes(t->color);
++    if (t->cube)
++        bytes += 5ull * tex_face_stride(t);
++    return fill_overlap(surface, reach, t->offset, bytes)
++        || (t->color == 0x0B && t->palette && fill_overlap(surface, reach, t->palette, 256 * 4));
++}
++
++static void fill_texture(int st, int bilinear)
 +{
 +    const Texture *t = &s_gpu.texs[st];
 +    FillTex *f = &s_fill.t[st];
 +    uint32_t mag = (t->filter >> 24) & 0xF, min = (t->filter >> 16) & 0xFF, fmt;
 +
 +    f->mode = (s_gpu.rc.stage_program >> (st * 5)) & 0x1F;
-+    f->tent = mag == 2 || min == 2 || min == 4 || min == 6;
++    f->tent = bilinear || mag == 2 || min == 2 || min == 4 || min == 6;
 +    f->normalised = tex_size_from_format(t->color);
 +    f->w = t->width; f->h = t->height;
 +    f->cube = t->cube;
@@ -265,8 +307,11 @@ index 0000000..d8a69ef
 +    if (s_fill_plain)
 +        return 0;
 +    tex_filter_config(&bilinear, &aniso);
-+    if (bilinear || aniso)
++    if (aniso)
 +        return 0;
++    for (k = 0; k < 4; k++)
++        if (fill_reads_surface(k))
++            return 0;
 +    if (n > 8) n = 8;
 +    s_fill.nstages = n;
 +    s_fill.r0a_tex = (rc->stage_program & 0x1F) != 0;
@@ -331,7 +376,7 @@ index 0000000..d8a69ef
 +    if (s_fill.r0a_tex)
 +        live |= 1u << (8 + 16);
 +    for (k = 0; k < 4; k++) {
-+        fill_texture(k);
++        fill_texture(k, bilinear);
 +        if (s_fill.t[k].mode == 9 || s_fill.t[k].mode == 17)
 +            live |= 0x0F00u;                    /* dot products read other stages' colours */
 +    }
@@ -349,7 +394,6 @@ index 0000000..d8a69ef
 +#define FILL_PASS
 +#include "nv2a_fill_rows.h"
 +#undef FILL_PASS
-+#if defined(__x86_64__)
 +/* (AVX2 alone, without fused multiply-add: that would round differently) */
 +#pragma clang attribute push(__attribute__((target("avx2"))), apply_to = function)
 +#define FILL_PASS _avx2
@@ -358,20 +402,22 @@ index 0000000..d8a69ef
 +#undef FILL_AVX2
 +#undef FILL_PASS
 +#pragma clang attribute pop
-+#endif
++
++typedef void FillRows(const XfTri *T, int y0, int y1, XfCount *cnt, FillThread *ft);
 +
 +/* Which of the two draws: AVX2 where the processor has it.
-+ * RECOMP_RASTER_AVX2=0 leaves it out. */
-+static void (*s_fill_rows)(const XfTri *T, int y0, int y1, XfCount *cnt, FillThread *ft) = fill_rows;
++ * RECOMP_RASTER_AVX2=0 (`wish`) leaves it out. */
++static FillRows *fill_pick(int has_avx2, const char *wish)
++{
++    return has_avx2 && !(wish && wish[0] == '0') ? fill_rows_avx2 : fill_rows;
++}
++
++static FillRows *s_fill_rows = fill_rows;
 +
 +static void fill_choose(void)
 +{
-+#if defined(__x86_64__)
-+    const char *e = getenv("RECOMP_RASTER_AVX2");
 +    __builtin_cpu_init();
-+    if (__builtin_cpu_supports("avx2") && !(e && e[0] == '0'))
-+        s_fill_rows = fill_rows_avx2;
-+#endif
++    s_fill_rows = fill_pick(__builtin_cpu_supports("avx2"), getenv("RECOMP_RASTER_AVX2"));
 +}
 +
 +/* ---- the drawing threads -------------------------------------------------
@@ -416,11 +462,7 @@ index 0000000..d8a69ef
 +
 +static inline void fill_pause(void)
 +{
-+#if defined(__x86_64__)
 +    __builtin_ia32_pause();
-+#else
-+    __asm__ volatile("yield");
-+#endif
 +}
 +
 +static void fill_lock(void)
