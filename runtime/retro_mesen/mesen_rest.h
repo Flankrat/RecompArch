@@ -26,8 +26,10 @@ extern "C"
 #include "spc700/spc700_state.h"
 #include "w65816/w65816_state.h"
 #include "snes_machine.h"
+#include <chrono>
 #include <unordered_set>
 
+using std::chrono::system_clock; // (Rtc4513.cpp takes it for granted)
 #define LogDebug(message)
 #define LogDebugIf(condition, message)
 
@@ -83,8 +85,19 @@ class Sa1; // MesenCE's own (Core/SNES/Coprocessors/SA1), with RecompArch's 6581
 class BatteryManager // the Super FX's RAM is saved through snes_machine_save() instead
 {
 public:
+    static constexpr uint32_t ClockSize = 24; // what the SPC7110's clock keeps: its 16 registers, and when they were right
     void LoadBattery(const std::string&, uint8_t*, uint32_t) {}
-    void SaveBattery(const std::string&, uint8_t*, uint32_t) {}
+    void SaveBattery(const std::string& name, uint8_t* data, uint32_t size) // (of all that calls this, only the clock has something to keep)
+    {
+        if (Clock && size == ClockSize && name == ".rtc")
+            memcpy(Clock, data, size);
+    }
+    vector<uint8_t> LoadBattery(const std::string&) // only the clock asks like this; nothing (all FF): it was never set
+    {
+        uint8_t* const end = Clock ? Clock + ClockSize : nullptr;
+        return std::all_of(Clock, end, [](uint8_t b) { return b == 0xFF; }) ? vector<uint8_t>() : vector<uint8_t>(Clock, end);
+    }
+    uint8_t* Clock = nullptr; // behind the cartridge's RAM, in the same save
 };
 class Msu1
 {
@@ -353,6 +366,7 @@ private:
 
 // ---- the cartridge: snes_cartridge.c says what lies where ----
 class Gsu;
+class BaseCoprocessor;
 struct SnesGsuSeen;
 class BaseCartridge
 {
@@ -374,11 +388,17 @@ public:
     void RunCoprocessors() {}
     vector<unique_ptr<IMemoryHandler>>& GetPrgRomHandlers() { return _rom; } // the program in 4 KB pages, for the chips
     vector<unique_ptr<IMemoryHandler>>& GetSaveRamHandlers() { return _ram; } // the RAM in 4 KB pages, for the SA-1
+    uint8_t* DebugGetPrgRom() { return Program.data(); } // (the SPC7110 unpacks out of it)
+    uint32_t DebugGetPrgRomSize() { return (uint32_t)Program.size(); }
     uint8_t* DebugGetSaveRam() { return SaveRam.data(); }
     uint32_t DebugGetSaveRamSize() { return (uint32_t)SaveRam.size(); }
-    // An SA-1 game wrote its Super MMC's registers (2220-2223): true while its program isn't where it was after the reset,
-    // which snes_cartridge_place() describes and the main processor's compiled code was checked against
+    // A game wrote the registers that move its program (an SA-1's Super MMC 2220-2223, an S-DD1's 4804-4807, an SPC7110's
+    // 4831-4833): true while it isn't where it was after the reset, which snes_cartridge_place() describes and the main
+    // processor's compiled code was checked against
     void BanksWritten();
+    void ClockWritten(uint32_t addr, uint8_t value); // an SPC7110's clock: 4840, 4841
+    void ClockLoad();  // before the first picture: the save is there by then
+    void ClockSave();  // behind each picture: when the game has set the clock
     bool Banked = false;
     SnesConsole* Console = nullptr; // set by SnesConsole before Init
     void (*GsuWatch)(void*, const struct SnesGsuSeen*) = nullptr; // snes_machine_gsu_watch (tests)
@@ -389,7 +409,11 @@ public:
 private:
     void RunGsu();
     void RunSa1();
+    void Pages(); // the program and the RAM in 4 KB pages, as MesenCE's chips want them
     vector<unique_ptr<IMemoryHandler>> _pages, _rom, _ram;
+    unique_ptr<BaseCoprocessor> _chip; // S-DD1, SPC7110, OBC1: they do something only when they are asked
+    uint8_t _clock_step = 0, _clock_mode = 0;
+    bool _clock_set = false, _clock_loaded = false;
     unique_ptr<Gsu> _gsu;
     unique_ptr<Sa1> _sa1;
 };
