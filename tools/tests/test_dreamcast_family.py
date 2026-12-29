@@ -28,7 +28,7 @@ ROOT = os.path.dirname(TOOLS)
 sys.path[:0] = [TOOLS, os.path.dirname(os.path.abspath(__file__))]
 import build_game_dll                   # noqa: E402
 import build_rom_code                   # noqa: E402
-from cxx_compiler import find_cxx       # noqa: E402
+from cxx_compiler import find_cxx, with_sdk   # noqa: E402
 from dreamcast import program           # noqa: E402
 from dreamcast_test import make_disc    # noqa: E402
 
@@ -396,7 +396,7 @@ class Family(unittest.TestCase):
                 f.write('#include "dreamcast/dc_program.h"\n' + ('__declspec(dllexport) ' if WIN else '') + 'const DcGame* recomp_dc_game(uint32_t abi, const DcHostCalls* host) { '
                         + (f'static const DcGame g = {answer}; return &g;' if answer else 'return 0;') + ' }\n')
             old = os.path.join(self.temp.name, name + ('.dll' if WIN else '.so'))
-            subprocess.run([*cc, '-shared', *([] if WIN else ['-fPIC']), '-I', os.path.join(ROOT, 'runtime'), source, '-o', old], executable=clang, check=True)
+            subprocess.run([*with_sdk(cc), '-shared', *([] if WIN else ['-fPIC']), '-I', os.path.join(ROOT, 'runtime'), source, '-o', old], executable=clang, check=True)
             text = self.play('old ' + name, *end, code=old)
             self.assertIn('it was built for another version of RecompArch', text)
             self.assertIn('bye', text)
