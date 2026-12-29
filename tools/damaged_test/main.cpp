@@ -573,6 +573,18 @@ static void TestLibrary()
     std::vector<fs::path> listed = Library_Unknown();
     std::sort(listed.begin(), listed.end());
     CHECK(listed == std::vector<fs::path>({ other, hidden }));
+    // an Xbox game's program says nothing about what lies around it, in its own folder or in the scanned one; half an install is no game
+    {
+        const fs::path box = dir / "box" / "default.xbe", loose = dir / "default.xex";
+        WriteHostFile(box, "XBOX01"), WriteHostFile(dir / "box" / "movies" / "g.iso", "GMOVIE"), WriteHostFile(dir / "box" / "h.iso", "NOGAME");
+        found = scan();
+        CHECK(found.size() == 4 && of(box).id == "XBOX01" && Library_Unknown().size() == 3);
+        WriteHostFile(dir / "hub" / "game" / "X1.partial" / "half.iso", "GHALF1"), WriteHostFile(dir / "hub" / "game" / "X1.old" / "half.iso", "GHALF1");
+        WriteHostFile(loose, "XBOX02");
+        found = scan();
+        CHECK(found.size() == 5 && of(loose).id == "XBOX02" && of(wii).id == "RZZE01");
+        fs::remove(loose), fs::remove_all(dir / "box"), fs::remove_all(dir / "hub");
+    }
     // thousands of files that aren't games stay cheap to look at each time
     for (int i = 0; i < 3000; i++) WriteHostFile(dir / "many" / (std::to_string(i) + ".iso"), "NOGAME");
     Seconds time;

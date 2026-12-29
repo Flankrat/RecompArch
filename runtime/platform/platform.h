@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -39,6 +40,9 @@ void Platform_LogHost();
 [[noreturn]] void Platform_ExitProcess(int status);
 // Ends the program on the spot, skipping every cleanup step.
 [[noreturn]] void Platform_Terminate(int status);
+// Linux: called once just before either of them ends the program, for what the system doesn't put right by itself
+// (ios/usb/libusb_device.cpp gives real USB devices back). It must not take long.
+inline std::atomic<void (*)()> g_platformAtEnd{ nullptr };
 
 // ---- Child processes ----
 // Opaque handle to a started child.
