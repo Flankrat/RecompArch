@@ -1,0 +1,1665 @@
+RecompArch patch to xboxrecomp 0.18.0 (github.com/sp00nznet/xboxrecomp, MIT), applied by
+cores/xbox/CMakeLists.txt. The software renderer's triangles, eight pixels at a time: src/kernel/nv2a_fill.h
+(new, RecompArch's own, MIT) draws what xf_rows draws, bit for bit, in a fraction of the time, and its threads
+take the rows as they come free. RECOMP_RASTER_PLAIN=1 goes back to xf_rows. The graphics-card renderer
+doesn't use either. cores/xbox/selftest/fill_check.c compares the two.
+
+diff --git a/src/kernel/nv2a_fill.h b/src/kernel/nv2a_fill.h
+new file mode 100644
+index 0000000..d8a69ef
+--- /dev/null
++++ b/src/kernel/nv2a_fill.h
+@@ -0,0 +1,632 @@
++/* SPDX-License-Identifier: MIT */
++/**
++ * Filling triangles eight pixels at a time (RecompArch patch).
++ *
++ * Included by nv2a_pb_exec.c alone, after xf_rows_parallel. xf_rows is the plain
++ * reading of what the NV2A does to a pixel, one pixel at a time: it walks the
++ * triangle's whole bounding box, and for every pixel it decodes the register
++ * combiners' control words, the texture's format and the blend state again.
++ * fill_rows draws the same picture, bit for bit:
++ *
++ *  - what is the same for every pixel of a batch is worked out once, in
++ *    fill_begin: the combiner program without the parts nothing reads, how
++ *    each texture is addressed, the depth and blend state;
++ *  - a row's ends are found from the edges, so the box around a triangle
++ *    costs nothing;
++ *  - eight pixels go through each step together (nv2a_fill_rows.h, which is
++ *    compiled twice: for every processor, and for those with AVX2);
++ *  - the threads share the rows as they come free (the end of this file).
++ *
++ * Every pixel goes through the same float operations in the same order as in
++ * xf_rows, so there is no rounding to excuse: RecompArch's
++ * cores/xbox/selftest/fill_check.c compares the two. RECOMP_RASTER_PLAIN=1
++ * draws with xf_rows.
++ * What isn't worth a second version stays with xf_rows (fill_begin returns
++ * 0): batches before the title has set its combiners, and the two opt-in
++ * texture filters.
++ */
++#if defined(__clang__) && (defined(__x86_64__) || defined(__aarch64__))
++#define NV_FILL_VECTORS 1
++/* (vectors are passed only between functions of this file) */
++#pragma clang diagnostic ignored "-Wpsabi"
++#if defined(__x86_64__)
++#include <immintrin.h>
++#endif
++#if !defined(_WIN32)
++#include <sched.h>
++#endif
++
++typedef float    F8 __attribute__((vector_size(32)));
++typedef int32_t  I8 __attribute__((vector_size(32)));
++typedef uint32_t U8 __attribute__((vector_size(32)));
++
++/* ---- a batch's state, worked out once ----------------------------------- */
++
++/* One input of a combiner stage: reg, whether .a (or, in the alpha portion,
++ * .b) is read for it, and its mapping (map_in's). */
++typedef struct { uint8_t reg, alpha, map; } FillIn;
++/* A product A * B: 0 when a side is the constant zero, 1 when B is the
++ * constant one (the product is A), 2 when A is, 3 in general. */
++typedef struct { FillIn a, b; uint8_t kind, dot; } FillProduct;
++typedef struct {
++    FillProduct p[2];                           /* AB, CD */
++    uint8_t scale, mux;
++    uint8_t to[3];                              /* AB, CD, sum: register, 0 none */
++    uint8_t blue_to_alpha[2];
++    uint8_t live;                               /* anything of it is read */
++} FillPortion;
++typedef struct { FillPortion rgb, a; float c0[4], c1[4]; uint8_t mux_msb; } FillStage;
++
++enum { FILL_TEXEL_GENERAL, FILL_TEXEL_DXT, FILL_TEXEL_32, FILL_TEXEL_X32,
++       FILL_TEXEL_16, FILL_TEXEL_P8, FILL_TEXEL_8 };
++
++typedef struct {
++    uint32_t mode;                              /* SHADER_STAGE_PROGRAM's */
++    int tent, normalised, kind, pow2, cube;
++    uint32_t w, h, face_stride;
++    int32_t wu, wv;                             /* wrap: 1 wrap, 2 mirror, else clamp */
++    const uint8_t *base;
++    const uint32_t *col, *row;                  /* a swizzled texel's index: col[u] | row[v] */
++    uint32_t fmt, pitch, block, blocks_w;
++    const uint32_t *lut;                        /* 16-bit, palette and 8-bit texels as ARGB */
++} FillTex;
++
++static struct {
++    int nstages, final;
++    uint32_t live;                              /* registers read: r for .rgb, r + 16 for .a */
++    uint32_t f0, f1;                            /* the final combiner's words */
++    float fc0[4], fc1[4];
++    FillStage s[8];
++    FillTex t[4];
++    int r0a_tex;                                /* r0.a starts as t0.a */
++} s_fill;
++
++static int s_fill_plain = -1;
++
++/* What a word's byte reads; the zero register with its mapping is a constant. */
++static FillIn fill_in(uint32_t byte)
++{
++    FillIn i;
++    i.reg = byte & 0xF;
++    i.alpha = (byte >> 4) & 1;
++    i.map = (byte >> 5) & 7;
++    return i;
++}
++
++/* 0 or 1 when the input is that constant, else -1. */
++static int fill_const(FillIn i)
++{
++    if (i.reg != 0)
++        return -1;
++    return i.map == 0 || i.map == 6 || i.map == 7 ? 0 : i.map == 1 || i.map == 3 ? 1 : -1;
++}
++
++static FillProduct fill_product(uint32_t bytes, int dot)
++{
++    FillProduct p;
++    int a, b;
++    p.a = fill_in(bytes >> 8);
++    p.b = fill_in(bytes);
++    p.dot = (uint8_t)dot;
++    a = fill_const(p.a); b = fill_const(p.b);
++    p.kind = a == 0 || b == 0 ? 0 : dot ? 3 : b == 1 ? 1 : a == 1 ? 2 : 3;
++    return p;
++}
++
++/* Registers read as bits: r for .rgb (the alpha portion's .b too), r + 16 for .a. */
++static uint32_t fill_reads(FillIn i)
++{
++    if (!i.reg)
++        return 0;
++    return i.alpha ? 1u << (i.reg + 16) : 1u << i.reg;
++}
++
++static uint32_t fill_portion_reads(const FillPortion *p)
++{
++    uint32_t r = 0;
++    int k;
++    for (k = 0; k < 2; k++)
++        if (p->p[k].kind)
++            r |= fill_reads(p->p[k].a) | fill_reads(p->p[k].b);
++    if (p->mux)
++        r |= 1u << (12 + 16);                   /* r0.a picks */
++    return r;
++}
++
++/* Index parts of swizzled texels, one table per pair of sizes that came up.
++ * Made on the executor thread between batches, never freed. */
++static int fill_swizzle(FillTex *t)
++{
++    static uint32_t *tab[13][13][2];
++    uint32_t lw = 0, lh = 0, mx, my, k;
++    while ((1u << lw) < t->w) lw++;
++    while ((1u << lh) < t->h) lh++;
++    if ((1u << lw) != t->w || (1u << lh) != t->h || lw > 12 || lh > 12)
++        return 0;
++    if (!tab[lw][lh][0]) {
++        uint32_t *c = (uint32_t *)malloc(((size_t)t->w + t->h) * sizeof *c);
++        if (!c)
++            return 0;
++        xbox_swizzle_masks(t->w, t->h, &mx, &my);
++        for (k = 0; k < t->w; k++) c[k] = swizzle_deposit(k, mx);
++        for (k = 0; k < t->h; k++) c[t->w + k] = swizzle_deposit(k, my);
++        tab[lw][lh][1] = c + t->w;
++        tab[lw][lh][0] = c;
++    }
++    t->col = tab[lw][lh][0];
++    t->row = tab[lw][lh][1];
++    return 1;
++}
++
++/* Every texel of a format of 16 or 8 bits, as sample_tex decodes it. */
++static const uint32_t *fill_lut(uint32_t fmt)
++{
++    static uint32_t *tab[6];
++    int k = fmt == 0x10 ? 0 : fmt == 0x1C ? 1 : fmt == 0x11 ? 2 : fmt == 0x1D ? 3
++          : fmt == 0x13 ? 4 : 5;
++    uint32_t n = k < 4 ? 65536 : 256, i;
++    uint32_t *t = tab[k];
++    if (t)
++        return t;
++    if (!(t = (uint32_t *)malloc(n * sizeof *t)))
++        return NULL;
++    for (i = 0; i < n; i++)
++        t[i] = k == 0 ? ((i & 0x8000u) ? 0xFF000000u : 0u) | expand((i >> 10) & 0x1F, 5) << 16
++                        | expand((i >> 5) & 0x1F, 5) << 8 | expand(i & 0x1F, 5)
++             : k == 1 ? 0xFF000000u | expand((i >> 10) & 0x1F, 5) << 16
++                        | expand((i >> 5) & 0x1F, 5) << 8 | expand(i & 0x1F, 5)
++             : k == 2 ? 0xFF000000u | expand((i >> 11) & 0x1F, 5) << 16
++                        | expand((i >> 5) & 0x3F, 6) << 8 | expand(i & 0x1F, 5)
++             : k == 3 ? expand((i >> 12) & 0xF, 4) << 24 | expand((i >> 8) & 0xF, 4) << 16
++                        | expand((i >> 4) & 0xF, 4) << 8 | expand(i & 0xF, 4)
++             : k == 4 ? 0xFF000000u | i << 16 | i << 8 | i
++             :          i << 24 | 0x00FFFFFFu;
++    tab[k] = t;
++    return t;
++}
++
++static void fill_texture(int st)
++{
++    const Texture *t = &s_gpu.texs[st];
++    FillTex *f = &s_fill.t[st];
++    uint32_t mag = (t->filter >> 24) & 0xF, min = (t->filter >> 16) & 0xFF, fmt;
++
++    f->mode = (s_gpu.rc.stage_program >> (st * 5)) & 0x1F;
++    f->tent = mag == 2 || min == 2 || min == 4 || min == 6;
++    f->normalised = tex_size_from_format(t->color);
++    f->w = t->width; f->h = t->height;
++    f->cube = t->cube;
++    f->face_stride = t->cube ? tex_face_stride(t) : 0;
++    f->wu = t->addr_u; f->wv = t->addr_v;
++    f->pow2 = t->width && t->height && t->width <= 4096 && t->height <= 4096
++           && !(t->width & (t->width - 1)) && !(t->height & (t->height - 1));
++    f->base = (const uint8_t *)xbox_GetMemoryOffset() + t->offset;
++    f->pitch = t->pitch;
++    f->kind = FILL_TEXEL_GENERAL;
++    f->col = f->row = NULL;
++    f->lut = NULL;
++    if (!t->valid || !f->w || !f->h || f->w > 4096 || f->h > 4096
++        || (t->border_color && (t->addr_u == 4 || t->addr_v == 4)))
++        return;                                 /* sample_tex, a texel at a time */
++    fmt = f->fmt = t->color;
++    if ((f->block = d3d8_format_dxt_block_bytes(fmt)) != 0) {
++        f->blocks_w = (f->w + 3) >> 2;
++        f->kind = FILL_TEXEL_DXT;
++        return;
++    }
++    if (d3d8_format_is_swizzled(fmt)) {
++        if (!fill_swizzle(f))
++            return;
++        fmt = linear_twin(fmt);
++    }
++    switch (fmt) {
++    case 0x12: f->kind = FILL_TEXEL_32; break;
++    case 0x1E: f->kind = FILL_TEXEL_X32; break;
++    case 0x10: case 0x1C: case 0x11: case 0x1D:
++        if ((f->lut = fill_lut(fmt)) != NULL) f->kind = FILL_TEXEL_16;
++        break;
++    case 0x13: case 0x1F:
++        if ((f->lut = fill_lut(fmt)) != NULL) f->kind = FILL_TEXEL_8;
++        break;
++    case 0x0B:
++        if (t->palette) {
++            f->lut = (const uint32_t *)((const uint8_t *)xbox_GetMemoryOffset() + t->palette);
++            f->kind = FILL_TEXEL_P8;
++        }
++        break;
++    default: break;
++    }
++}
++
++/* Takes the state the next run of triangles is drawn with; on the executor
++ * thread, before the workers start. 0: xf_rows draws this one. */
++static int fill_begin(void)
++{
++    const Nv2aCombiner *rc = &s_gpu.rc;
++    uint32_t flags = rc->control >> 8, live;
++    int n = (int)(rc->control & 0xFF), s, k, bilinear, aniso;
++
++    if (s_fill_plain < 0) {
++        const char *e = getenv("RECOMP_RASTER_PLAIN");
++        s_fill_plain = e && e[0] && e[0] != '0';
++    }
++    if (s_fill_plain)
++        return 0;
++    tex_filter_config(&bilinear, &aniso);
++    if (bilinear || aniso)
++        return 0;
++    if (n > 8) n = 8;
++    s_fill.nstages = n;
++    s_fill.r0a_tex = (rc->stage_program & 0x1F) != 0;
++    s_fill.final = rc->final0 || rc->final1;
++    s_fill.f0 = rc->final0; s_fill.f1 = rc->final1;
++    nv2a_rc_unpack(rc->final_c0, s_fill.fc0);
++    nv2a_rc_unpack(rc->final_c1, s_fill.fc1);
++
++    /* what the final combiner reads (everything it might: v1 and r0 for
++     * their sum, E and F) */
++    if (s_fill.final) {
++        live = 0;
++        for (k = 0; k < 4; k++)
++            live |= fill_reads(fill_in(rc->final0 >> (8 * k)));
++        for (k = 8; k < 32; k += 8)
++            live |= fill_reads(fill_in(rc->final1 >> k));
++        if (live & (1u << 14))
++            live |= 1u << 5 | 1u << 12;
++        live |= 1u << 12;                       /* (kept simple: r0 always counts) */
++    } else {
++        live = 1u << 12 | 1u << 28;
++    }
++    for (s = n - 1; s >= 0; s--) {
++        FillStage *f = &s_fill.s[s];
++        uint32_t ocw = rc->color_ocw[s], aocw = rc->alpha_ocw[s], all;
++        uint32_t fl = ocw >> 12, afl = aocw >> 12;
++
++        nv2a_rc_unpack(rc->factor0[(flags & 0x010) ? s : 0], f->c0);
++        nv2a_rc_unpack(rc->factor1[(flags & 0x100) ? s : 0], f->c1);
++        f->mux_msb = flags & 1;
++        f->rgb.p[0] = fill_product(rc->color_icw[s] >> 16, (fl >> 1) & 1);
++        f->rgb.p[1] = fill_product(rc->color_icw[s], fl & 1);
++        f->rgb.mux = (fl >> 2) & 1;
++        f->rgb.scale = fl & 0x38;
++        f->rgb.to[0] = (ocw >> 4) & 0xF; f->rgb.to[1] = ocw & 0xF; f->rgb.to[2] = (ocw >> 8) & 0xF;
++        f->rgb.blue_to_alpha[0] = (fl >> 7) & 1; f->rgb.blue_to_alpha[1] = (fl >> 6) & 1;
++        f->a.p[0] = fill_product(rc->alpha_icw[s] >> 16, 0);
++        f->a.p[1] = fill_product(rc->alpha_icw[s], 0);
++        f->a.mux = (afl >> 2) & 1;
++        f->a.scale = afl & 0x38;
++        f->a.to[0] = (aocw >> 4) & 0xF; f->a.to[1] = aocw & 0xF; f->a.to[2] = (aocw >> 8) & 0xF;
++        f->a.blue_to_alpha[0] = f->a.blue_to_alpha[1] = 0;
++        /* a result nothing reads isn't worked out. Nothing is struck from
++         * `live` for being overwritten here: too much rather than too little. */
++        all = 0;
++        for (k = 0; k < 3; k++) {
++            int d = f->rgb.to[k];
++            if (d && !(live & (1u << d))
++                && !(k < 2 && f->rgb.blue_to_alpha[k] && (live & (1u << (d + 16)))))
++                f->rgb.to[k] = 0;
++            if (f->rgb.to[k]) all |= 1;
++            d = f->a.to[k];
++            if (d && !(live & (1u << (d + 16))))
++                f->a.to[k] = 0;
++            if (f->a.to[k]) all |= 2;
++        }
++        f->rgb.live = all & 1;
++        f->a.live = (all >> 1) & 1;
++        if (f->rgb.live) live |= fill_portion_reads(&f->rgb);
++        if (f->a.live) live |= fill_portion_reads(&f->a);
++    }
++    if (s_fill.r0a_tex)
++        live |= 1u << (8 + 16);
++    for (k = 0; k < 4; k++) {
++        fill_texture(k);
++        if (s_fill.t[k].mode == 9 || s_fill.t[k].mode == 17)
++            live |= 0x0F00u;                    /* dot products read other stages' colours */
++    }
++    s_fill.live = live;
++    return 1;
++}
++
++
++/* A decoded DXT block. */
++#define FILL_BLOCKS 4096
++typedef struct { uintptr_t key; uint64_t raw[2]; uint32_t fmt; uint32_t px[16]; } FillBlock;
++/* What a drawing thread keeps for itself. */
++typedef struct { FillBlock block[FILL_BLOCKS]; U8 brightest; } FillThread;
++
++#define FILL_PASS
++#include "nv2a_fill_rows.h"
++#undef FILL_PASS
++#if defined(__x86_64__)
++/* (AVX2 alone, without fused multiply-add: that would round differently) */
++#pragma clang attribute push(__attribute__((target("avx2"))), apply_to = function)
++#define FILL_PASS _avx2
++#define FILL_AVX2
++#include "nv2a_fill_rows.h"
++#undef FILL_AVX2
++#undef FILL_PASS
++#pragma clang attribute pop
++#endif
++
++/* Which of the two draws: AVX2 where the processor has it.
++ * RECOMP_RASTER_AVX2=0 leaves it out. */
++static void (*s_fill_rows)(const XfTri *T, int y0, int y1, XfCount *cnt, FillThread *ft) = fill_rows;
++
++static void fill_choose(void)
++{
++#if defined(__x86_64__)
++    const char *e = getenv("RECOMP_RASTER_AVX2");
++    __builtin_cpu_init();
++    if (__builtin_cpu_supports("avx2") && !(e && e[0] == '0'))
++        s_fill_rows = fill_rows_avx2;
++#endif
++}
++
++/* ---- the drawing threads -------------------------------------------------
++ *
++ * A run of triangles is cut into bands of rows, and whoever is free takes the
++ * next band: the executor thread, which starts at once, and the workers as
++ * they come. Within a band the triangles are drawn in the order the title
++ * sent them, and a pixel is in one band only, so the picture doesn't depend
++ * on who drew what. Nobody waits for a worker that hasn't woken up, or that
++ * the system has put aside, unless it holds a band: with a fixed share of the
++ * rows for each thread (xf_rows_owned) the slowest one decides every batch,
++ * and a race has several hundred batches a frame.
++ *
++ * s_fill_next holds the run's number in its upper half and the next band in
++ * the lower. A band is taken by adding one to exactly the value that was
++ * read, so a worker that slept through a run can't take a band of the next
++ * one with the old run's data; and having taken one it can read the run's
++ * description, which stays until all its bands are done. A worker that finds
++ * nothing looks on for some microseconds, because the next batch mostly comes
++ * that soon, and then sleeps. */
++#define FILL_MAX_THREADS 16
++#define FILL_WAKE_PIXELS 1024                   /* boxes' pixels worth another thread */
++#define FILL_LOOKS 1500                         /* before a worker sleeps */
++
++static struct {
++    int n, y0, band, bands, ntris;
++    const XfTri *tris;
++    XfCount total;
++#if defined(_WIN32)
++    HANDLE wake;
++    SRWLOCK lock;
++#else
++    pthread_mutex_t lock;
++    pthread_cond_t wake;
++    int tokens;
++#endif
++} s_fillers;
++static _Alignas(64) uint64_t s_fill_next;       /* run << 32 | next band */
++static _Alignas(64) uint32_t s_fill_last;       /* the run's number of bands */
++static _Alignas(64) uint32_t s_fill_done;       /* bands done */
++static _Alignas(64) int32_t s_fill_asleep;
++
++static inline void fill_pause(void)
++{
++#if defined(__x86_64__)
++    __builtin_ia32_pause();
++#else
++    __asm__ volatile("yield");
++#endif
++}
++
++static void fill_lock(void)
++{
++#if defined(_WIN32)
++    AcquireSRWLockExclusive(&s_fillers.lock);
++#else
++    pthread_mutex_lock(&s_fillers.lock);
++#endif
++}
++
++static void fill_unlock(void)
++{
++#if defined(_WIN32)
++    ReleaseSRWLockExclusive(&s_fillers.lock);
++#else
++    pthread_mutex_unlock(&s_fillers.lock);
++#endif
++}
++
++/* Lets n sleeping workers go on, or the next n that lie down. */
++static void fill_wake(int n)
++{
++#if defined(_WIN32)
++    ReleaseSemaphore(s_fillers.wake, n, NULL);
++#else
++    fill_lock();
++    s_fillers.tokens += n;
++    fill_unlock();
++    if (n == 1) pthread_cond_signal(&s_fillers.wake);
++    else        pthread_cond_broadcast(&s_fillers.wake);
++#endif
++}
++
++static void fill_sleep(void)
++{
++#if defined(_WIN32)
++    WaitForSingleObject(s_fillers.wake, INFINITE);
++#else
++    fill_lock();
++    while (!s_fillers.tokens)
++        pthread_cond_wait(&s_fillers.wake, &s_fillers.lock);
++    s_fillers.tokens--;
++    fill_unlock();
++#endif
++}
++
++/* Is there a band to take? */
++static int fill_open(void)
++{
++    uint64_t next = __atomic_load_n(&s_fill_next, __ATOMIC_ACQUIRE);
++    return (uint32_t)next < __atomic_load_n(&s_fill_last, __ATOMIC_ACQUIRE);
++}
++
++/* Draws bands until none is left. */
++static void fill_bands(void)
++{
++    static NV_TLS FillThread ft;
++    XfCount mine = {0};
++    int k;
++
++    ft.brightest = (U8){0};
++    for (;;) {
++        uint64_t next = __atomic_load_n(&s_fill_next, __ATOMIC_ACQUIRE);
++        int i, y0, y1;
++        if ((uint32_t)next >= __atomic_load_n(&s_fill_last, __ATOMIC_ACQUIRE))
++            break;
++        if (!__atomic_compare_exchange_n(&s_fill_next, &next, next + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
++            continue;
++        y0 = s_fillers.y0 + (int)(uint32_t)next * s_fillers.band;
++        y1 = y0 + s_fillers.band;
++        for (i = 0; i < s_fillers.ntris; i++) {
++            const XfTri *T = &s_fillers.tris[i];
++            int a = T->miny > y0 ? T->miny : y0, b = T->maxy < y1 ? T->maxy : y1;
++            if (a < b)
++                s_fill_rows(T, a, b, &mine, &ft);
++        }
++        /* counts go in before the band is called done */
++        fill_lock();
++        s_fillers.total.depth_fail += mine.depth_fail;
++        s_fillers.total.pixels += mine.pixels;
++        s_fillers.total.zpass += mine.zpass;
++        for (k = 0; k < 8; k++)
++            if (ft.brightest[k] > (s_gpu.pixel_max & 0x00FFFFFFu))
++                s_gpu.pixel_max = ft.brightest[k];
++        fill_unlock();
++        mine = (XfCount){0};
++        __atomic_fetch_add(&s_fill_done, 1, __ATOMIC_ACQ_REL);
++    }
++}
++
++#if defined(_WIN32)
++static DWORD WINAPI fill_worker(LPVOID arg)
++#else
++static void *fill_worker(void *arg)
++#endif
++{
++    (void)arg;
++    for (;;) {
++        int looks;
++        for (looks = 0; looks < FILL_LOOKS && !fill_open(); looks++)
++            fill_pause();
++        if (looks < FILL_LOOKS) {
++            fill_bands();
++            continue;
++        }
++        __atomic_fetch_add(&s_fill_asleep, 1, __ATOMIC_SEQ_CST);
++        if (fill_open()) {
++            /* work came just now: up again, unless somebody has already
++             * counted on waking this one; then the wake-up is on its way */
++            int32_t a = __atomic_load_n(&s_fill_asleep, __ATOMIC_SEQ_CST);
++            while (a > 0 && !__atomic_compare_exchange_n(&s_fill_asleep, &a, a - 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {}
++            if (a > 0)
++                continue;
++        }
++        fill_sleep();
++    }
++#if !defined(_WIN32)
++    return NULL;
++#endif
++}
++
++/* Threads that draw, the executor's included: RECOMP_RASTER_THREADS, or all
++ * but four processors (the title and the host have work too), no fewer than
++ * half of them and no more than eight: a race's batches are small, and with
++ * sixteen threads they took longer than with eight (28 processors). */
++static int fill_threads(void)
++{
++    if (!s_fillers.n) {
++        const char *e = getenv("RECOMP_RASTER_THREADS");
++        int cpus, n, k;
++        fill_choose();
++#if defined(_WIN32)
++        SYSTEM_INFO si;
++        GetSystemInfo(&si);
++        cpus = (int)si.dwNumberOfProcessors;
++        InitializeSRWLock(&s_fillers.lock);
++        s_fillers.wake = CreateSemaphoreA(NULL, 0, 0x7FFFFFFF, NULL);
++#else
++        cpus = (int)sysconf(_SC_NPROCESSORS_ONLN);
++        pthread_mutex_init(&s_fillers.lock, NULL);
++        pthread_cond_init(&s_fillers.wake, NULL);
++#endif
++        n = e ? atoi(e) : cpus - 4 > cpus / 2 ? cpus - 4 : cpus / 2;
++        if (!e && n > 8) n = 8;
++        if (n < 1) n = 1;
++        if (n > FILL_MAX_THREADS) n = FILL_MAX_THREADS;
++        for (k = 1; k < n; k++) {               /* fewer than asked for is fine */
++#if defined(_WIN32)
++            HANDLE t = CreateThread(NULL, 0, fill_worker, NULL, 0, NULL);
++            if (!t)
++                break;
++            CloseHandle(t);
++#else
++            pthread_t t;
++            if (pthread_create(&t, NULL, fill_worker, NULL) != 0)
++                break;
++            pthread_detach(t);
++#endif
++        }
++        s_fillers.n = k;
++    }
++    return s_fillers.n;
++}
++
++/* Draws the run and returns when all of it is drawn. */
++static void fill_run(const XfTri *tris, int ntris, long px, XfCount *total)
++{
++    static uint32_t run;
++    int n = fill_threads(), i, y0 = tris[0].miny, y1 = tris[0].maxy, looks = 0;
++    long help = px / FILL_WAKE_PIXELS;
++    int32_t asleep;
++
++    for (i = 1; i < ntris; i++) {
++        if (tris[i].miny < y0) y0 = tris[i].miny;
++        if (tris[i].maxy > y1) y1 = tris[i].maxy;
++    }
++    if (help > n - 1)
++        help = n - 1;
++    s_fillers.tris = tris;
++    s_fillers.ntris = ntris;
++    s_fillers.y0 = y0;
++    s_fillers.band = y1 - y0;
++    if (help) {                                 /* three bands a thread, of 2 to 16 rows */
++        int band = (y1 - y0) / (int)(3 * (help + 1));
++        s_fillers.band = band < 2 ? 2 : band > 16 ? 16 : band;
++    }
++    s_fillers.bands = (y1 - y0 + s_fillers.band - 1) / s_fillers.band;
++    s_fillers.total = (XfCount){0};
++    __atomic_store_n(&s_fill_done, 0, __ATOMIC_RELAXED);
++    /* s_fill_last is 0 between runs, so nothing is taken until it is set,
++     * and it is set after everything else */
++    __atomic_store_n(&s_fill_next, (uint64_t)++run << 32, __ATOMIC_RELEASE);
++    __atomic_store_n(&s_fill_last, (uint32_t)s_fillers.bands, __ATOMIC_SEQ_CST);
++    if (help && s_fillers.bands > 1) {
++        int32_t up;
++        asleep = __atomic_load_n(&s_fill_asleep, __ATOMIC_SEQ_CST);
++        do {
++            up = asleep < (int32_t)help ? asleep : (int32_t)help;
++        } while (up > 0 && !__atomic_compare_exchange_n(&s_fill_asleep, &asleep, asleep - up, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST));
++        if (up > 0)
++            fill_wake(up);
++    }
++    fill_bands();
++    while (__atomic_load_n(&s_fill_done, __ATOMIC_ACQUIRE) != (uint32_t)s_fillers.bands) {
++        if (++looks < 20000) {
++            fill_pause();
++        } else {                                /* its thread was put aside */
++#if defined(_WIN32)
++            SwitchToThread();
++#else
++            sched_yield();
++#endif
++        }
++    }
++    __atomic_store_n(&s_fill_last, 0, __ATOMIC_SEQ_CST);
++    total->depth_fail += s_fillers.total.depth_fail;
++    total->pixels += s_fillers.total.pixels;
++    total->zpass += s_fillers.total.zpass;
++}
++#endif /* NV_FILL_VECTORS */
+diff --git a/src/kernel/nv2a_fill_rows.h b/src/kernel/nv2a_fill_rows.h
+new file mode 100644
+index 0000000..e509034
+--- /dev/null
++++ b/src/kernel/nv2a_fill_rows.h
+@@ -0,0 +1,997 @@
++/* SPDX-License-Identifier: MIT */
++/**
++ * nv2a_fill.h's pixels, eight at a time (RecompArch patch). Included by it
++ * twice, with FILL_PASS the end of this pass's function names.
++ */
++#define FILL_CAT2(a, b) a##b
++#define FILL_CAT(a, b) FILL_CAT2(a, b)
++#define FILL_FN(name) FILL_CAT(name, FILL_PASS)
++#define f8               FILL_FN(f8)
++#define i8               FILL_FN(i8)
++#define u8               FILL_FN(u8)
++#define sel              FILL_FN(sel)
++#define selu             FILL_FN(selu)
++#define load8            FILL_FN(load8)
++#define load8u           FILL_FN(load8u)
++#define toi              FILL_FN(toi)
++#define tof              FILL_FN(tof)
++#define floor8           FILL_FN(floor8)
++#define at_least         FILL_FN(at_least)
++#define at_most          FILL_FN(at_most)
++#define bits8            FILL_FN(bits8)
++#define clamp8           FILL_FN(clamp8)
++#define mask8            FILL_FN(mask8)
++#define channel          FILL_FN(channel)
++#define to_byte          FILL_FN(to_byte)
++#define wrap8            FILL_FN(wrap8)
++#define fill_decode      FILL_FN(fill_decode)
++#define fill_block       FILL_FN(fill_block)
++#define fill_texel       FILL_FN(fill_texel)
++#define fill_fetch_kind  FILL_FN(fill_fetch_kind)
++#define fill_fetch       FILL_FN(fill_fetch)
++#define fill_sample      FILL_FN(fill_sample)
++#define map_in8          FILL_FN(map_in8)
++#define map_out8         FILL_FN(map_out8)
++#define fill_read_rgb    FILL_FN(fill_read_rgb)
++#define fill_read_alpha  FILL_FN(fill_read_alpha)
++#define fill_product_rgb FILL_FN(fill_product_rgb)
++#define fill_product_alpha FILL_FN(fill_product_alpha)
++#define fill_combine     FILL_FN(fill_combine)
++#define fill_factor      FILL_FN(fill_factor)
++#define fill_blend       FILL_FN(fill_blend)
++#define fill_brightest   FILL_FN(fill_brightest)
++#define fill_write       FILL_FN(fill_write)
++#define fill_edge        FILL_FN(fill_edge)
++#define fill_compare     FILL_FN(fill_compare)
++#define fill_alpha       FILL_FN(fill_alpha)
++#define fill_shade       FILL_FN(fill_shade)
++#define fill_stencil     FILL_FN(fill_stencil)
++#define fill_stencil_ops FILL_FN(fill_stencil_ops)
++#define fill_rows        FILL_FN(fill_rows)
++#define FillHalves       FILL_FN(FillHalves)
++#define FI static inline __attribute__((always_inline))
++
++FI F8 f8(float x) { return (F8){x, x, x, x, x, x, x, x}; }
++FI I8 i8(int32_t x) { return (I8){x, x, x, x, x, x, x, x}; }
++FI U8 u8(uint32_t x) { return (U8){x, x, x, x, x, x, x, x}; }
++FI F8 sel(I8 m, F8 a, F8 b) { return (F8)(((I8)a & m) | ((I8)b & ~m)); }
++FI U8 selu(I8 m, U8 a, U8 b) { return (a & (U8)m) | (b & ~(U8)m); }
++FI F8 load8(const float *p) { F8 v; memcpy(&v, p, sizeof v); return v; }
++FI U8 load8u(const uint32_t *p) { U8 v; memcpy(&v, p, sizeof v); return v; }
++/* The C casts of xf_rows: out of range or NaN gives 0x80000000 on x86, which
++ * the packed conversion gives too. */
++FI I8 toi(F8 x) { return __builtin_convertvector(x, I8); }
++FI F8 tof(I8 x) { return __builtin_convertvector(x, F8); }
++FI F8 floor8(F8 x) { return __builtin_elementwise_floor(x); }
++
++/* x < lo ? lo : x, and x > hi ? hi : x; NaN stays NaN, as in clampf. */
++#if defined(FILL_AVX2)
++FI F8 at_least(F8 x, float lo) { return (F8)_mm256_max_ps(_mm256_set1_ps(lo), (__m256)x); }
++FI F8 at_most(F8 x, float hi) { return (F8)_mm256_min_ps(_mm256_set1_ps(hi), (__m256)x); }
++FI int bits8(I8 m) { return _mm256_movemask_ps((__m256)m); }
++#elif defined(__SSE4_1__)
++typedef union { F8 v; __m128 h[2]; } FillHalves;
++FI F8 at_least(F8 x, float lo)
++{
++    FillHalves u = {x};
++    __m128 l = _mm_set1_ps(lo);
++    u.h[0] = _mm_max_ps(l, u.h[0]); u.h[1] = _mm_max_ps(l, u.h[1]);
++    return u.v;
++}
++FI F8 at_most(F8 x, float hi)
++{
++    FillHalves u = {x};
++    __m128 l = _mm_set1_ps(hi);
++    u.h[0] = _mm_min_ps(l, u.h[0]); u.h[1] = _mm_min_ps(l, u.h[1]);
++    return u.v;
++}
++FI int bits8(I8 m)
++{
++    FillHalves u = {(F8)m};
++    return _mm_movemask_ps(u.h[0]) | _mm_movemask_ps(u.h[1]) << 4;
++}
++#else
++FI F8 at_least(F8 x, float lo) { return sel(x < f8(lo), f8(lo), x); }
++FI F8 at_most(F8 x, float hi) { return sel(x > f8(hi), f8(hi), x); }
++FI int bits8(I8 m)
++{
++    int k, b = 0;
++    for (k = 0; k < 8; k++) b |= (m[k] & 1) << k;
++    return b;
++}
++#endif
++FI F8 clamp8(F8 x, float lo, float hi) { return at_most(at_least(x, lo), hi); }
++FI I8 mask8(int bits)
++{
++    I8 b = {1, 2, 4, 8, 16, 32, 64, 128};
++    return (I8)((i8(bits) & b) != 0);
++}
++
++/* A colour byte at bit `sh` of c, as (float)byte / 255.0f. The product is
++ * that quotient, correctly rounded, for each of the 256 bytes (fill_check.c
++ * goes through them), and costs a tenth of a division. */
++FI F8 channel(U8 c, int sh)
++{
++    U8 b = (c >> (uint32_t)sh) & 0xFFu;
++    return tof((I8)(b + b + b)) * f8(0x1.56ac02p-10f);
++}
++
++/* (uint32_t)(clamp(x, 0, 1) * 255 + 0.5): pack_color, one channel. */
++FI U8 to_byte(F8 x)
++{
++    return (U8)toi(clamp8(x, 0.0f, 1.0f) * f8(255.0f) + f8(0.5f)) & 0xFFu;
++}
++
++/* ---- textures ------------------------------------------------------------ */
++
++/* wrap_coord for eight; `n` a power of two. */
++FI I8 wrap8(I8 c, int32_t n, int32_t mode)
++{
++    if (mode == 1)
++        return c & (n - 1);
++    if (mode == 2) {
++        I8 m = c & (2 * n - 1);
++        return (I8)selu((I8)(m < n), (U8)m, (U8)(2 * n - 1 - m));
++    }
++    c = (I8)selu((I8)(c < 0), u8(0), (U8)c);
++    return (I8)selu((I8)(c >= n), u8((uint32_t)n - 1), (U8)c);
++}
++
++/* d3d8_dxt_decode_texel for a whole block. */
++static void fill_decode(uint32_t fmt, const uint8_t *b, uint32_t px[16])
++{
++    uint32_t c[4], c0, c1, idx, i, alpha[16];
++
++    for (i = 0; i < 16; i++)
++        alpha[i] = 255u;
++    if (fmt == 0x0E) {                          /* DXT3 */
++        for (i = 0; i < 16; i++)
++            alpha[i] = expand((b[i >> 1] >> (4 * (i & 1))) & 0xF, 4);
++        b += 8;
++    } else if (fmt != 0x0C) {                   /* DXT5 */
++        uint32_t a0 = b[0], a1 = b[1], a[8];
++        uint64_t bits = 0;
++        for (i = 0; i < 6; i++)
++            bits |= (uint64_t)b[2 + i] << (8 * i);
++        a[0] = a0; a[1] = a1;
++        if (a0 > a1) {
++            for (i = 1; i < 7; i++) a[i + 1] = ((7 - i) * a0 + i * a1) / 7;
++        } else {
++            for (i = 1; i < 5; i++) a[i + 1] = ((5 - i) * a0 + i * a1) / 5;
++            a[6] = 0; a[7] = 255;
++        }
++        for (i = 0; i < 16; i++)
++            alpha[i] = a[(bits >> (3 * i)) & 7];
++        b += 8;
++    }
++    c0 = b[0] | (uint32_t)b[1] << 8;
++    c1 = b[2] | (uint32_t)b[3] << 8;
++    c[0] = expand((c0 >> 11) & 0x1F, 5) << 16 | expand((c0 >> 5) & 0x3F, 6) << 8 | expand(c0 & 0x1F, 5);
++    c[1] = expand((c1 >> 11) & 0x1F, 5) << 16 | expand((c1 >> 5) & 0x3F, 6) << 8 | expand(c1 & 0x1F, 5);
++    c[2] = c[3] = 0;
++    for (i = 0; i < 24; i += 8) {
++        uint32_t m0 = (c[0] >> i) & 0xFF, m1 = (c[1] >> i) & 0xFF;
++        if (c0 > c1 || fmt != 0x0C) {
++            c[2] |= ((2 * m0 + m1) / 3) << i;
++            c[3] |= ((m0 + 2 * m1) / 3) << i;
++        } else {
++            c[2] |= ((m0 + m1) / 2) << i;
++        }
++    }
++    idx = b[4] | (uint32_t)b[5] << 8 | (uint32_t)b[6] << 16 | (uint32_t)b[7] << 24;
++    for (i = 0; i < 16; i++, idx >>= 2) {
++        uint32_t k = idx & 3;
++        px[i] = (fmt == 0x0C && c0 <= c1 && k == 3 ? 0 : alpha[i] << 24) | c[k];
++    }
++}
++
++/* The block with texel (u, v). Like sample_tex's cache it goes by the block's
++ * address and its bytes, so a texture rewritten in place is seen. */
++FI const uint32_t *fill_block(const FillTex *t, const uint8_t *base, FillBlock *cache,
++                              uint32_t u, uint32_t v)
++{
++    const uint8_t *blk = base + ((size_t)(v >> 2) * t->blocks_w + (u >> 2)) * t->block;
++    uintptr_t key = (uintptr_t)blk;
++    FillBlock *c = &cache[((key >> 3) ^ (key >> 15)) & (FILL_BLOCKS - 1)];
++    uint64_t raw0, raw1 = 0;
++    memcpy(&raw0, blk, 8);
++    if (t->block == 16)
++        memcpy(&raw1, blk + 8, 8);
++    if (__builtin_expect(c->key != key || c->fmt != t->fmt || c->raw[0] != raw0 || c->raw[1] != raw1, 0)) {
++        uint64_t raw[2] = {raw0, raw1};
++        fill_decode(t->fmt, (const uint8_t *)raw, c->px);
++        c->key = key; c->fmt = t->fmt; c->raw[0] = raw0; c->raw[1] = raw1;
++    }
++    return c->px;
++}
++
++/* One texel of the other formats, u and v already wrapped. */
++FI uint32_t fill_texel(const FillTex *t, const uint8_t *base, int kind, uint32_t u, uint32_t v)
++{
++    const uint8_t *p = t->col ? base : base + (size_t)v * t->pitch;
++    uint32_t i = t->col ? t->col[u] | t->row[v] : u;
++    switch (kind) {
++    case FILL_TEXEL_32:  return ((const uint32_t *)p)[i];
++    case FILL_TEXEL_X32: return ((const uint32_t *)p)[i] | 0xFF000000u;
++    case FILL_TEXEL_16:  return t->lut[((const uint16_t *)p)[i]];
++    default:             return t->lut[p[i]];   /* P8, 8 bits */
++    }
++}
++
++/* The texels at (u0, v0) of the pixels in `bits`, or with `four` those and
++ * their neighbours in u1 and v1; all wrapped. */
++FI void fill_fetch_kind(const FillTex *t, const uint8_t *base, FillBlock *cache, int kind, int bits,
++                        const uint32_t *u0, const uint32_t *v0, const uint32_t *u1, const uint32_t *v1,
++                        int four, uint32_t px[4][8])
++{
++    for (; bits; bits &= bits - 1) {
++        int l = __builtin_ctz((unsigned)bits);
++        uint32_t a = u0[l], b = v0[l], c, d;
++        if (kind == FILL_TEXEL_DXT) {
++            const uint32_t *p = fill_block(t, base, cache, a, b), *q;
++            px[0][l] = p[(b & 3) * 4 + (a & 3)];
++            if (!four)
++                continue;
++            c = u1[l]; d = v1[l];
++            q = (a ^ c) >> 2 ? fill_block(t, base, cache, c, b) : p;
++            px[1][l] = q[(b & 3) * 4 + (c & 3)];
++            if ((b ^ d) >> 2) {
++                /* (read before the next lookup, which may take its place) */
++                p = fill_block(t, base, cache, a, d);
++                px[2][l] = p[(d & 3) * 4 + (a & 3)];
++                if ((a ^ c) >> 2)
++                    p = fill_block(t, base, cache, c, d);
++                px[3][l] = p[(d & 3) * 4 + (c & 3)];
++            } else {
++                px[3][l] = q[(d & 3) * 4 + (c & 3)];
++                if ((a ^ c) >> 2)
++                    p = fill_block(t, base, cache, a, b);
++                px[2][l] = p[(d & 3) * 4 + (a & 3)];
++            }
++            continue;
++        }
++        px[0][l] = fill_texel(t, base, kind, a, b);
++        if (four) {
++            c = u1[l]; d = v1[l];
++            px[1][l] = fill_texel(t, base, kind, c, b);
++            px[2][l] = fill_texel(t, base, kind, a, d);
++            px[3][l] = fill_texel(t, base, kind, c, d);
++        }
++    }
++}
++
++static void fill_fetch(int st, uint32_t face, FillBlock *cache, int bits, I8 iu, I8 iv, int four, uint32_t px[4][8])
++{
++    const FillTex *t = &s_fill.t[st];
++    const uint8_t *base = t->base + face;
++    _Alignas(32) uint32_t u0[8], v0[8], u1[8], v1[8];
++    int b, l, k;
++
++    if (t->kind == FILL_TEXEL_GENERAL) {
++        memcpy(u0, &iu, sizeof u0);
++        memcpy(v0, &iv, sizeof v0);
++        for (b = bits; b; b &= b - 1) {
++            l = __builtin_ctz((unsigned)b);
++            for (k = 0; k < (four ? 4 : 1); k++)
++                if (!sample_tex(&s_gpu.texs[st], face, u0[l] + (uint32_t)(k & 1),
++                                v0[l] + (uint32_t)(k >> 1), &px[k][l]))
++                    px[k][l] = 0xFFFFFFFFu;     /* nothing there reads white */
++        }
++        return;
++    }
++    if (t->pow2) {
++        I8 w;
++        w = wrap8(iu, (int32_t)t->w, t->wu); memcpy(u0, &w, sizeof u0);
++        w = wrap8(iv, (int32_t)t->h, t->wv); memcpy(v0, &w, sizeof v0);
++        w = wrap8((I8)((U8)iu + 1u), (int32_t)t->w, t->wu); memcpy(u1, &w, sizeof u1);
++        w = wrap8((I8)((U8)iv + 1u), (int32_t)t->h, t->wv); memcpy(v1, &w, sizeof v1);
++    } else {
++        memcpy(u0, &iu, sizeof u0);
++        memcpy(v0, &iv, sizeof v0);
++        for (l = 0; l < 8; l++) {
++            u1[l] = wrap_coord(u0[l] + 1, t->w, (uint32_t)t->wu);
++            v1[l] = wrap_coord(v0[l] + 1, t->h, (uint32_t)t->wv);
++            u0[l] = wrap_coord(u0[l], t->w, (uint32_t)t->wu);
++            v0[l] = wrap_coord(v0[l], t->h, (uint32_t)t->wv);
++        }
++    }
++    switch (t->kind) {
++#define KIND(k) case k: fill_fetch_kind(t, base, cache, k, bits, u0, v0, u1, v1, four, px); return
++    KIND(FILL_TEXEL_DXT);
++    KIND(FILL_TEXEL_32);
++    KIND(FILL_TEXEL_X32);
++    KIND(FILL_TEXEL_16);
++    KIND(FILL_TEXEL_P8);
++    KIND(FILL_TEXEL_8);
++#undef KIND
++    default: break;
++    }
++}
++
++/* rc_texel: the texture of stage `st` at (u, v); r, g, b, a in out, but only
++ * what the combiners read of it. */
++static void fill_sample(int st, uint32_t face, FillBlock *cache, int bits, F8 u, F8 v, F8 out[4])
++{
++    const FillTex *t = &s_fill.t[st];
++    _Alignas(32) uint32_t px[4][8] = {{0}};
++    static const int sh[4] = {16, 8, 0, 24};
++    int k, from = (s_fill.live >> (8 + st)) & 1 ? 0 : 3, to = (s_fill.live >> (24 + st)) & 1 ? 4 : 3;
++    I8 iu, iv;
++    U8 p[4];
++
++    for (k = 0; k < 4; k++)
++        out[k] = f8(0.0f);
++    if (from >= to)
++        return;
++    if (t->normalised) {
++        u = u * f8((float)t->w);
++        v = v * f8((float)t->h);
++    }
++    if (t->tent) {
++        F8 wu, wv, ru, rv;
++        u = u - f8(0.5f); v = v - f8(0.5f);
++        iu = toi(floor8(u)); iv = toi(floor8(v));
++        wu = u - tof(iu); wv = v - tof(iv);
++        ru = f8(1.0f) - wu; rv = f8(1.0f) - wv;
++        fill_fetch(st, face, cache, bits, iu, iv, 1, px);
++        memcpy(p, px, sizeof p);
++        for (k = from; k < to; k++)
++            out[k] = (channel(p[0], sh[k]) * ru + channel(p[1], sh[k]) * wu) * rv
++                   + (channel(p[2], sh[k]) * ru + channel(p[3], sh[k]) * wu) * wv;
++        return;
++    }
++    fill_fetch(st, face, cache, bits, toi(floor8(u)), toi(floor8(v)), 0, px);
++    memcpy(p, px, sizeof p);
++    for (k = from; k < to; k++)
++        out[k] = channel(p[0], sh[k]);
++}
++
++/* ---- the register combiners ---------------------------------------------- */
++
++FI F8 map_in8(F8 x, int map)
++{
++    switch (map) {
++    case 0:  return at_least(x, 0.0f);
++    case 1:  return f8(1.0f) - clamp8(x, 0.0f, 1.0f);
++    case 2:  return f8(2.0f) * at_least(x, 0.0f) - f8(1.0f);
++    case 3:  return f8(-2.0f) * at_least(x, 0.0f) + f8(1.0f);
++    case 4:  return at_least(x, 0.0f) - f8(0.5f);
++    case 5:  return -at_least(x, 0.0f) + f8(0.5f);
++    case 6:  return x;
++    default: return -x;
++    }
++}
++
++FI F8 map_out8(F8 x, int scale)
++{
++    switch (scale) {
++    case 0x08: return x - f8(0.5f);
++    case 0x10: return x * f8(2.0f);
++    case 0x18: return (x - f8(0.5f)) * f8(2.0f);
++    case 0x20: return x * f8(4.0f);
++    case 0x30: return x * f8(0.5f);
++    default:   return x;
++    }
++}
++
++FI void fill_read_rgb(F8 R[16][4], FillIn i, F8 v[3])
++{
++    int k;
++    if (i.alpha)
++        v[0] = v[1] = v[2] = map_in8(R[i.reg][3], i.map);
++    else
++        for (k = 0; k < 3; k++)
++            v[k] = map_in8(R[i.reg][k], i.map);
++}
++
++FI F8 fill_read_alpha(F8 R[16][4], FillIn i)
++{
++    return map_in8(R[i.reg][i.alpha ? 3 : 2], i.map);
++}
++
++FI void fill_product_rgb(F8 R[16][4], const FillProduct *p, F8 out[3])
++{
++    F8 a[3], b[3];
++    int k;
++    switch (p->kind) {
++    case 0:  out[0] = out[1] = out[2] = f8(0.0f); return;
++    case 1:  fill_read_rgb(R, p->a, out); return;
++    case 2:  fill_read_rgb(R, p->b, out); return;
++    default: break;
++    }
++    fill_read_rgb(R, p->a, a);
++    fill_read_rgb(R, p->b, b);
++    if (p->dot)
++        out[0] = out[1] = out[2] = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
++    else
++        for (k = 0; k < 3; k++)
++            out[k] = a[k] * b[k];
++}
++
++FI F8 fill_product_alpha(F8 R[16][4], const FillProduct *p)
++{
++    switch (p->kind) {
++    case 0:  return f8(0.0f);
++    case 1:  return fill_read_alpha(R, p->a);
++    case 2:  return fill_read_alpha(R, p->b);
++    default: return fill_read_alpha(R, p->a) * fill_read_alpha(R, p->b);
++    }
++}
++
++/* nv2a_rc_eval. R comes with fog, v0, v1 and t0 to t3 in it. */
++static void fill_combine(F8 R[16][4], F8 out[4])
++{
++    const F8 zero = f8(0.0f);
++    int s, i, k;
++
++    for (i = 0; i < 4; i++)
++        R[0][i] = R[6][i] = R[7][i] = R[12][i] = R[13][i] = R[14][i] = R[15][i] = zero;
++    R[12][3] = s_fill.r0a_tex ? R[8][3] : f8(1.0f);
++
++    for (s = 0; s < s_fill.nstages; s++) {
++        const FillStage *f = &s_fill.s[s];
++        F8 ab[3], cd[3], sum[3], aab, acd, asum;
++        I8 mux = {0};
++
++        for (i = 0; i < 4; i++) {
++            R[1][i] = f8(f->c0[i]);
++            R[2][i] = f8(f->c1[i]);
++        }
++        if (f->rgb.mux | f->a.mux)
++            mux = f->mux_msb ? (I8)(R[12][3] >= f8(0.5f))
++                             : (I8)((toi(R[12][3] * f8(255.0f)) & 1) != 0);
++        /* both portions read before either writes */
++        if (f->rgb.live) {
++            fill_product_rgb(R, &f->rgb.p[0], ab);
++            fill_product_rgb(R, &f->rgb.p[1], cd);
++            for (i = 0; i < 3; i++)
++                sum[i] = f->rgb.mux ? sel(mux, cd[i], ab[i]) : ab[i] + cd[i];
++        }
++        if (f->a.live) {
++            aab = fill_product_alpha(R, &f->a.p[0]);
++            acd = fill_product_alpha(R, &f->a.p[1]);
++            asum = f->a.mux ? sel(mux, acd, aab) : aab + acd;
++        }
++        if (f->rgb.live) {
++            F8 *from[3];
++            from[0] = ab; from[1] = cd; from[2] = sum;
++            for (k = 0; k < 3; k++) {
++                F8 *d = R[f->rgb.to[k]];
++                if (!f->rgb.to[k])
++                    continue;
++                for (i = 0; i < 3; i++)
++                    d[i] = clamp8(map_out8(from[k][i], f->rgb.scale), -1.0f, 1.0f);
++                if (k < 2 && f->rgb.blue_to_alpha[k])
++                    d[3] = d[2];
++            }
++        }
++        if (f->a.live) {
++            if (f->a.to[0]) R[f->a.to[0]][3] = clamp8(map_out8(aab, f->a.scale), -1.0f, 1.0f);
++            if (f->a.to[1]) R[f->a.to[1]][3] = clamp8(map_out8(acd, f->a.scale), -1.0f, 1.0f);
++            if (f->a.to[2]) R[f->a.to[2]][3] = clamp8(map_out8(asum, f->a.scale), -1.0f, 1.0f);
++        }
++    }
++
++    if (s_fill.final) {
++        uint32_t f0 = s_fill.f0, f1 = s_fill.f1, fl = f1 & 0xFF;
++        F8 A[3], B[3], C[3], D[3], E[3], F[3];
++
++        for (i = 0; i < 4; i++) {
++            R[1][i] = f8(s_fill.fc0[i]);
++            R[2][i] = f8(s_fill.fc1[i]);
++        }
++        for (i = 0; i < 3; i++) {
++            F8 a = (fl & 0x40) ? f8(1.0f) - R[5][i] : R[5][i];
++            F8 b = (fl & 0x20) ? f8(1.0f) - R[12][i] : R[12][i];
++            R[14][i] = (fl & 0x80) ? clamp8(a + b, 0.0f, 1.0f) : a + b;
++        }
++        fill_read_rgb(R, fill_in(f1 >> 24), E);
++        fill_read_rgb(R, fill_in(f1 >> 16), F);
++        for (i = 0; i < 3; i++)
++            R[15][i] = E[i] * F[i];
++        fill_read_rgb(R, fill_in(f0 >> 24), A);
++        fill_read_rgb(R, fill_in(f0 >> 16), B);
++        fill_read_rgb(R, fill_in(f0 >> 8), C);
++        fill_read_rgb(R, fill_in(f0), D);
++        for (i = 0; i < 3; i++)
++            out[i] = D[i] + C[i] * (f8(1.0f) - A[i]) + B[i] * A[i];
++        out[3] = fill_read_alpha(R, fill_in(f1 >> 8));
++    } else {
++        for (i = 0; i < 4; i++)
++            out[i] = R[12][i];
++    }
++    for (i = 0; i < 4; i++)
++        out[i] = clamp8(out[i], 0.0f, 1.0f);
++}
++
++/* ---- blending and writing: put_pixel ------------------------------------- */
++
++FI F8 fill_factor(uint32_t f, const F8 s[4], const F8 d[4], int k)
++{
++#define COLOUR(shift) ((float)((s_gpu.blend_color >> (shift)) & 0xFF) / 255.0f)
++    switch (f) {
++    case 0x0000: return f8(0.0f);
++    case 0x0001: return f8(1.0f);
++    case 0x0300: return s[k];
++    case 0x0301: return f8(1.0f) - s[k];
++    case 0x0302: return s[3];
++    case 0x0303: return f8(1.0f) - s[3];
++    case 0x0304: return d[3];
++    case 0x0305: return f8(1.0f) - d[3];
++    case 0x0306: return d[k];
++    case 0x0307: return f8(1.0f) - d[k];
++    case 0x0308: {
++        F8 r = f8(1.0f) - d[3];
++        return k == 3 ? f8(1.0f) : sel(s[3] < r, s[3], r);
++    }
++    case 0x8001: return f8(COLOUR(k == 3 ? 24 : 16 - 8 * k));
++    case 0x8002: return f8(1.0f - COLOUR(k == 3 ? 24 : 16 - 8 * k));
++    case 0x8003: return f8(COLOUR(24));
++    case 0x8004: return f8(1.0f - COLOUR(24));
++    default:     return f8(1.0f);
++    }
++#undef COLOUR
++}
++
++static U8 fill_blend(U8 src, U8 dst)
++{
++    static const int sh[4] = {16, 8, 0, 24};
++    F8 s[4], d[4];
++    U8 r = {0};
++    int k;
++    /* The usual blend, by alpha: where all eight are solid it gives the
++     * source, where all are clear the picture, to the last bit. */
++    if (s_gpu.blend_sfactor == 0x302 && s_gpu.blend_dfactor == 0x303 && s_gpu.blend_equation != 0x800A
++        && s_gpu.blend_equation != 0x800B && s_gpu.blend_equation != 0x8007 && s_gpu.blend_equation != 0x8008) {
++        const U8 a = src >> 24u;
++        if (bits8((I8)(a == 255u)) == 0xFF)
++            return src;
++        if (bits8((I8)(a == 0u)) == 0xFF)
++            return dst;
++    }
++    for (k = 0; k < 4; k++) {
++        s[k] = channel(src, sh[k]);
++        d[k] = channel(dst, sh[k]);
++    }
++    for (k = 0; k < 4; k++) {
++        F8 a = s[k] * fill_factor(s_gpu.blend_sfactor, s, d, k);
++        F8 b = d[k] * fill_factor(s_gpu.blend_dfactor, s, d, k), o;
++        switch (s_gpu.blend_equation) {
++        case 0x800A: o = a - b; break;
++        case 0x800B: o = b - a; break;
++        case 0x8007: o = sel(s[k] < d[k], s[k], d[k]); break;
++        case 0x8008: o = sel(s[k] > d[k], s[k], d[k]); break;
++        default:     o = a + b; break;
++        }
++        r |= to_byte(o) << (uint32_t)sh[k];
++    }
++    return r;
++}
++
++/* For the report: the brightest value written. */
++FI void fill_brightest(FillThread *ft, U8 argb, I8 m)
++{
++    I8 c = (I8)(argb & 0x00FFFFFFu) & m;
++    ft->brightest = selu((I8)(c > (I8)ft->brightest), (U8)c, ft->brightest);
++}
++
++/* The pixels in `bits` of row y from x on, already coloured. */
++static void fill_write(uint32_t bpp, int x, int y, int bits, U8 argb, FillThread *ft)
++{
++    uint8_t *row = s_surface + (size_t)y * s_gpu.pitch;
++    _Alignas(32) uint32_t c[8], old[8] = {0};
++    uint32_t at[8], keep = 0;
++    int l, b, blend = s_gpu.blend_enable
++                      && !(s_gpu.blend_sfactor == 1 && s_gpu.blend_dfactor == 0);
++
++    if (s_swz_on) {
++        uint32_t w = 1u << ((s_gpu.format >> 16) & 0xF), h = 1u << ((s_gpu.format >> 24) & 0xF);
++        uint32_t my;
++        if ((uint32_t)y >= h)
++            return;
++        my = swizzle_deposit((uint32_t)y, s_swz_my);
++        row = s_surface;
++        for (b = bits; b; b &= b - 1) {
++            l = __builtin_ctz((unsigned)b);
++            if ((uint32_t)(x + l) >= w)
++                bits &= ~(1 << l);
++            else
++                at[l] = swizzle_deposit((uint32_t)(x + l), s_swz_mx) | my;
++        }
++    } else {
++        /* (all eight are written back, also those that keep their colour: a
++         * row is drawn by one thread, and they must all be in it) */
++        if (bpp == 4 && s_gpu.color_mask == 0x01010101u
++            && (bits == 0xFF || (uint32_t)(x + 8) * 4u <= s_gpu.pitch)) {
++            const I8 m = mask8(bits);
++            U8 was = {0};
++            if (blend || bits != 0xFF)
++                was = load8u((const uint32_t *)row + x);
++            if (blend)
++                argb = fill_blend(argb, was);
++            fill_brightest(ft, argb, m);
++            argb = selu(m, argb, was);
++            memcpy((uint32_t *)row + x, &argb, sizeof argb);
++            return;
++        }
++        for (l = 0; l < 8; l++)
++            at[l] = (uint32_t)(x + l);
++    }
++    if (s_gpu.color_mask != 0x01010101u) {
++        if (!(s_gpu.color_mask & 0x01000000u)) keep |= 0xFF000000u;
++        if (!(s_gpu.color_mask & 0x00010000u)) keep |= 0x00FF0000u;
++        if (!(s_gpu.color_mask & 0x00000100u)) keep |= 0x0000FF00u;
++        if (!(s_gpu.color_mask & 0x00000001u)) keep |= 0x000000FFu;
++        if (keep == 0xFFFFFFFFu)
++            return;
++    }
++    if (blend || keep) {
++        for (b = bits; b; b &= b - 1) {
++            l = __builtin_ctz((unsigned)b);
++            old[l] = bpp == 4 ? ((const uint32_t *)row)[at[l]]
++                              : surface_from16(((const uint16_t *)row)[at[l]]);
++        }
++        if (blend)
++            argb = fill_blend(argb, *(U8 *)old);
++        argb = (argb & ~keep) | (*(U8 *)old & keep);
++    }
++    fill_brightest(ft, argb, mask8(bits));
++    memcpy(c, &argb, sizeof c);
++    for (b = bits; b; b &= b - 1) {
++        l = __builtin_ctz((unsigned)b);
++        if (bpp == 4) ((uint32_t *)row)[at[l]] = c[l];
++        else          ((uint16_t *)row)[at[l]] = surface_to16(c[l]);
++    }
++}
++
++/* ---- triangles ----------------------------------------------------------- */
++
++/* Narrows [*x0, *x1) to where edge value r - k * (x + 0.5 - ax), signed by
++ * `sign`, may be >= 0. The pixel loop tests each pixel with the float
++ * operations of xf_rows, so this may keep too many but never too few: `slack`
++ * bounds what those operations can be off by. */
++FI void fill_edge(double r, double k, double ax, double sign, double slack, int *x0, int *x1)
++{
++    double at;
++    r *= sign; k *= sign;
++    if (k == 0.0) {
++        if (r < -slack) *x1 = *x0;
++        return;
++    }
++    /* r - k * d >= -slack, d = x + 0.5 - ax */
++    at = (r + slack) / k + ax - 0.5;
++    if (k > 0.0) {                              /* x <= at */
++        if (at < (double)*x1 - 2.0) *x1 = at < (double)*x0 - 2.0 ? *x0 : (int)floor(at) + 2;
++    } else {                                    /* x >= at */
++        at = (r - (-slack)) / k + ax - 0.5;
++        if (at > (double)*x0 + 2.0) *x0 = at > (double)*x1 + 2.0 ? *x1 : (int)ceil(at) - 2;
++    }
++}
++
++FI I8 fill_compare(uint32_t func, F8 z, F8 stored)
++{
++    switch (func) {                             /* GL enums */
++    case 0x200: return i8(0);
++    case 0x201: return (I8)(z <  stored);
++    case 0x202: return (I8)(z == stored);
++    case 0x203: return (I8)(z <= stored);
++    case 0x204: return (I8)(z >  stored);
++    case 0x205: return (I8)(z != stored);
++    case 0x206: return (I8)(z >= stored);
++    default:    return i8(-1);
++    }
++}
++
++/* alpha_test_pass */
++FI I8 fill_alpha(F8 a)
++{
++    I8 v = toi(a * f8(255.0f) + f8(0.5f)), r = i8((int32_t)(s_gpu.alpha_ref & 0xFF));
++    switch (s_gpu.alpha_func) {
++    case 0x200: return i8(0);
++    case 0x201: return (I8)(v <  r);
++    case 0x202: return (I8)(v == r);
++    case 0x203: return (I8)(v <= r);
++    case 0x204: return (I8)(v >  r);
++    case 0x205: return (I8)(v != r);
++    case 0x206: return (I8)(v >= r);
++    default:    return i8(-1);
++    }
++}
++
++#define LERP3(p, q, r) (l0 * f8(p) + l1 * f8(q) + l2 * f8(r))
++
++/* The colours of the pixels in *bits, packed; takes out of *bits what a clip
++ * plane or the alpha test drops. */
++static U8 fill_shade(const XfTri *T, FillBlock *cache, F8 l0, F8 l1, F8 l2, int *bits)
++{
++    const Nv2aVshOutput *va = T->va, *vb = T->vb, *vc = T->vc;
++    F8 R[16][4], out[4], dot = f8(0.0f);
++    F8 pw = LERP3(T->iw[0], T->iw[1], T->iw[2]);
++    int st, k, live = *bits;
++
++#define READ(reg, k) ((s_fill.live >> ((k) == 3 ? (reg) + 16 : (reg))) & 1)
++    for (k = 0; k < 4; k++) {
++        R[4][k] = READ(4, k) ? LERP3(va->d0[k], vb->d0[k], vc->d0[k]) : f8(0.0f);
++        R[5][k] = READ(5, k) ? LERP3(va->d1[k], vb->d1[k], vc->d1[k]) : f8(0.0f);
++    }
++    for (k = 0; k < 3; k++)
++        R[3][k] = f8(T->fogc[k]);
++    R[3][3] = READ(3, 3) ? LERP3(T->vfog[0], T->vfog[1], T->vfog[2]) : f8(0.0f);
++
++    for (st = 0; st < 4; st++) {
++        const FillTex *t = &s_fill.t[st];
++        F8 *o = R[8 + st], c[4];
++#define TC(j) (LERP3(T->stc[0][st][j], T->stc[1][st][j], T->stc[2][st][j]) / pw)
++        switch (t->mode) {
++        case 0:
++            o[0] = o[1] = o[2] = f8(0.0f); o[3] = f8(1.0f);
++            break;
++        case 1: case 2: {
++            F8 q = TC(3);
++            q = sel(q != f8(0.0f), q, f8(1.0f));
++            fill_sample(st, 0, cache, live, TC(0) / q, TC(1) / q, o);
++            break;
++        }
++        case 3:
++            c[0] = TC(0); c[1] = TC(1);
++            if (!t->cube) {
++                fill_sample(st, 0, cache, live, c[0], c[1], o);
++                break;
++            }
++            {   /* a face can differ from pixel to pixel: each face's pixels together */
++                _Alignas(32) float u[8] = {0}, v[8] = {0}, xyz[3][8];
++                int face[8], left = live, b, l;
++                c[2] = TC(2);
++                memcpy(xyz, c, sizeof xyz);
++                for (b = live; b; b &= b - 1) {
++                    float x, y, z, ax, ay, az, ma, sc, tc;
++                    l = __builtin_ctz((unsigned)b);
++                    x = xyz[0][l]; y = xyz[1][l]; z = xyz[2][l];
++                    ax = fabsf(x); ay = fabsf(y); az = fabsf(z);
++                    if (ax >= ay && ax >= az) {
++                        face[l] = x > 0 ? 0 : 1; ma = ax; sc = x > 0 ? -z : z; tc = -y;
++                    } else if (ay >= az) {
++                        face[l] = y > 0 ? 2 : 3; ma = ay; sc = x; tc = y > 0 ? z : -z;
++                    } else {
++                        face[l] = z > 0 ? 4 : 5; ma = az; sc = z > 0 ? x : -x; tc = -y;
++                    }
++                    if (ma == 0.0f)
++                        ma = 1.0f;
++                    u[l] = (sc / ma + 1.0f) * 0.5f;
++                    v[l] = (tc / ma + 1.0f) * 0.5f;
++                }
++                for (k = 0; k < 4; k++)
++                    o[k] = f8(0.0f);
++                while (left) {
++                    F8 part[4];
++                    int f = face[__builtin_ctz((unsigned)left)], mine = 0;
++                    I8 m;
++                    for (b = left; b; b &= b - 1) {
++                        l = __builtin_ctz((unsigned)b);
++                        if (face[l] == f) mine |= 1 << l;
++                    }
++                    left &= ~mine;
++                    fill_sample(st, (uint32_t)f * t->face_stride, cache, mine, load8(u), load8(v), part);
++                    m = mask8(mine);
++                    for (k = 0; k < 4; k++)
++                        o[k] = sel(m, part[k], o[k]);
++                }
++            }
++            break;
++        case 4:
++            for (k = 0; k < 4; k++)
++                o[k] = clamp8(TC(k), 0.0f, 1.0f);
++            break;
++        case 5:
++            for (k = 0; k < 4; k++) {
++                F8 x = TC(k);
++                int ge = (s_gpu.clip_plane_mode >> (st * 4 + k)) & 1;
++                live &= ~bits8(ge ? (I8)(x >= f8(0.0f)) : (I8)(x < f8(0.0f)));
++                o[k] = f8(0.0f);
++            }
++            if (!live) {
++                *bits = 0;
++                return u8(0);
++            }
++            break;
++        default:
++            for (k = 0; k < 4; k++)
++                o[k] = f8(0.0f);
++            if (nv2a_console_fixes && st && (t->mode == 17 || t->mode == 9)) {
++                /* rc_stage_dot */
++                uint32_t other = s_reg[0x1E78 / 4], map = (s_reg[0x1E74 / 4] >> ((st - 1) * 4)) & 0xF;
++                int from = st == 3 ? (int)((other >> 20) & 3) : st == 2 ? (int)((other >> 16) & 1) : 0;
++                F8 d = f8(0.0f);
++                if (from >= st)
++                    from = 0;
++                for (k = 0; k < 3; k++) {
++                    F8 x = R[8 + from][k];
++                    if (map == 1)
++                        x = (x * f8(255.0f) - f8(128.0f)) / f8(127.0f);
++                    else if (map == 2)
++                        x = (x * f8(255.0f) * f8(2.0f) - f8(255.0f)) / f8(255.0f);
++                    d = d + TC(k) * x;
++                }
++                if (t->mode == 9)
++                    fill_sample(st, 0, cache, live, dot, d, o);
++                dot = d;
++            }
++            break;
++        }
++#undef TC
++    }
++#undef READ
++    fill_combine(R, out);
++    if (s_gpu.alpha_test)
++        live &= bits8(fill_alpha(out[3]));
++    *bits = live;
++    return to_byte(out[3]) << 24 | to_byte(out[0]) << 16 | to_byte(out[1]) << 8 | to_byte(out[2]);
++}
++
++/* The stencil test and its operations, a pixel at a time (shadows use them,
++ * and draw no colour). Returns the pixels that go on. */
++static int fill_stencil(uint8_t *sp, int bits)
++{
++    int b, l;
++    for (b = bits; b; b &= b - 1) {
++        l = __builtin_ctz((unsigned)b);
++        if (!stencil_pass(sp[l])) {
++            stencil_op(&sp[l], s_reg[0x0370 / 4]);
++            bits &= ~(1 << l);
++        }
++    }
++    return bits;
++}
++
++static void fill_stencil_ops(uint8_t *sp, int bits, uint32_t op)
++{
++    for (; bits; bits &= bits - 1)
++        stencil_op(&sp[__builtin_ctz((unsigned)bits)], op);
++}
++
++/* xf_rows, eight pixels at a time: rows y0 to y1 of T. */
++static void fill_rows(const XfTri *T, int y0, int y1, XfCount *cnt, FillThread *ft)
++{
++    const float *a = T->a, *b = T->b, *c = T->c;
++    const int shade = (s_gpu.color_mask & 0x01010101u) || s_gpu.alpha_test;
++    const int colour = (s_gpu.color_mask & 0x01010101u) != 0;
++    const F8 step8 = {0, 1, 2, 3, 4, 5, 6, 7};
++    const F8 inv = f8(T->inv_area);
++    const float dx0 = b[0] - a[0], dy0 = b[1] - a[1];
++    const float dx1 = c[0] - b[0], dy1 = c[1] - b[1];
++    const float dx2 = a[0] - c[0], dy2 = a[1] - c[1];
++    /* The most the three edge values can be off by in single precision: each
++     * takes two differences, two products and a difference, five roundings of
++     * at most 2^-24 each; 2^-21 of the largest term covers them with room. */
++    const double reach_x = fabs((double)a[0]) + fabs((double)b[0]) + fabs((double)c[0]) + T->maxx + 1.0;
++    const double reach_y = fabs((double)a[1]) + fabs((double)b[1]) + fabs((double)c[1]) + T->maxy + 1.0;
++    const double slack = reach_x * reach_y * (4.0 / 2097152.0);
++    const double area = 1.0 / (double)T->inv_area, sign = area > 0.0 ? 1.0 : -1.0;
++    /* a sliver as small as the error can cover pixels with either sign */
++    const int narrow = fabs(area) > 8.0 * slack;
++    int x, y, l;
++
++    for (y = y0; y < y1; y++) {
++        const float py = (float)y + 0.5f;
++        const float r0 = dx0 * (py - a[1]), r1 = dx1 * (py - b[1]), r2 = dx2 * (py - c[1]);
++        int x0 = T->minx, x1 = T->maxx;
++
++        if (narrow) {
++            fill_edge(r0, dy0, a[0], sign, slack, &x0, &x1);
++            fill_edge(r1, dy1, b[0], sign, slack, &x0, &x1);
++            fill_edge(r2, dy2, c[0], sign, slack, &x0, &x1);
++        }
++        for (x = x0; x < x1; x += 8) {
++            F8 px = f8((float)x) + step8 + f8(0.5f), w0, w1, w2, l0, l1, l2, z;
++            float *zp = T->zb ? &T->zb[(size_t)y * NV_ZBUF_W + x] : NULL;
++            uint8_t *sp = T->sb ? &T->sb[(size_t)y * NV_ZBUF_W + x] : NULL;
++            U8 argb = {0};
++            int bits, k;
++
++            w0 = f8(r0) - f8(dy0) * (px - f8(a[0]));
++            w1 = f8(r1) - f8(dy1) * (px - f8(b[0]));
++            w2 = f8(r2) - f8(dy2) * (px - f8(c[0]));
++            bits = bits8(((I8)(w0 >= f8(0.0f)) & (I8)(w1 >= f8(0.0f)) & (I8)(w2 >= f8(0.0f)))
++                       | ((I8)(w0 <= f8(0.0f)) & (I8)(w1 <= f8(0.0f)) & (I8)(w2 <= f8(0.0f))));
++            if (x1 - x < 8)
++                bits &= (1 << (x1 - x)) - 1;
++            if (!bits)
++                continue;
++            l0 = w1 * inv; l1 = w2 * inv; l2 = w0 * inv;
++            z = f8(a[2]) + l1 * f8(b[2] - a[2]) + l2 * f8(c[2] - a[2]);
++            if (sp && !(bits = fill_stencil(sp, bits)))
++                continue;
++            if (zp && s_gpu.depth_test) {
++                int pass;
++                F8 stored;
++                if (x + 8 <= NV_ZBUF_W) {
++                    stored = load8(zp);
++                } else {                        /* (not past the row: another thread's) */
++                    stored = f8(0.0f);
++                    for (l = 0; l < NV_ZBUF_W - x; l++) stored[l] = zp[l];
++                }
++                pass = bits & bits8(fill_compare(s_gpu.depth_func, z, stored));
++                if (pass != bits) {
++                    if (sp)
++                        fill_stencil_ops(sp, bits & ~pass, s_reg[0x0374 / 4]);
++                    cnt->depth_fail += (uint64_t)__builtin_popcount((unsigned)(bits & ~pass));
++                    if (!(bits = pass))
++                        continue;
++                }
++            }
++            if (shade) {
++                argb = fill_shade(T, ft->block, l0, l1, l2, &bits);
++                if (!bits)
++                    continue;
++            }
++            if (zp && s_gpu.depth_mask) {
++                if (x + 8 <= NV_ZBUF_W) {
++                    const F8 now = sel(mask8(bits), z, load8(zp));
++                    memcpy(zp, &now, sizeof now);
++                } else {
++                    for (k = bits; k; k &= k - 1) {
++                        l = __builtin_ctz((unsigned)k);
++                        zp[l] = z[l];
++                    }
++                }
++            }
++            if (sp)
++                fill_stencil_ops(sp, bits, s_reg[0x0378 / 4]);
++            k = __builtin_popcount((unsigned)bits);
++            if (s_gpu.zpass_enable)
++                cnt->zpass += (uint32_t)k;
++            if (!colour)
++                continue;
++            cnt->pixels += (uint64_t)k;
++            fill_write(T->bpp, x, y, bits, argb, ft);
++        }
++    }
++}
++#undef LERP3
++#undef f8
++#undef i8
++#undef u8
++#undef sel
++#undef selu
++#undef load8
++#undef load8u
++#undef toi
++#undef tof
++#undef floor8
++#undef at_least
++#undef at_most
++#undef bits8
++#undef clamp8
++#undef mask8
++#undef channel
++#undef to_byte
++#undef wrap8
++#undef fill_decode
++#undef fill_block
++#undef fill_texel
++#undef fill_fetch_kind
++#undef fill_fetch
++#undef fill_sample
++#undef map_in8
++#undef map_out8
++#undef fill_read_rgb
++#undef fill_read_alpha
++#undef fill_product_rgb
++#undef fill_product_alpha
++#undef fill_combine
++#undef fill_factor
++#undef fill_blend
++#undef fill_brightest
++#undef fill_write
++#undef fill_edge
++#undef fill_compare
++#undef fill_alpha
++#undef fill_shade
++#undef fill_stencil
++#undef fill_stencil_ops
++#undef fill_rows
++#undef FillHalves
++#undef FI
++#undef FILL_FN
++#undef FILL_CAT
++#undef FILL_CAT2
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+index 8b839ea..230a549 100644
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -3273,2 +3273,4 @@ int nv2a_raster_pool_size(void) { return raster_pool_size(); }
+ 
++#include "nv2a_fill.h"        /* the same, eight pixels at a time (RecompArch patch) */
++
+ /* Triangles waiting for the end of their batch.
+@@ -3375,2 +3377,8 @@ static void xf_queue_flush(void)
+         s_xfq_tris[i] = s_xfq[i].t;
++#ifdef NV_FILL_VECTORS
++    if (s_xfq_tris[0].use_rc && fill_begin()) {
++        fill_run(s_xfq_tris, s_xfq_n, s_xfq_px, &cnt);
++        s_gpu.pixels += cnt.pixels;
++    } else
++#endif
+     xf_rows_parallel(s_xfq_tris, s_xfq_n, s_xfq_px, &cnt);
