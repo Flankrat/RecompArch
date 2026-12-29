@@ -52,11 +52,12 @@ constexpr int kDeepest = 4;              // folders below the one that was picke
 constexpr size_t kMostCompared = 12;     // files of which it is asked whether they are the same game
 
 // The names of the tracks that the lists (.cue, .gdi) among these files hold, small letters: those files are no games of their own
-std::set<fs::path> TracksOf(const std::vector<fs::path>& files)
+std::set<fs::path> TracksOf(const std::vector<fs::path>& files, const FolderSearch& watch)
 {
     std::set<fs::path> tracks;
     for (const fs::path& list : files)
     {
+        if (watch.cancel) break;   // (each list is read and compared with every file)
         const std::string ending = EndingOf(list);
         if (ending != ".cue" && ending != ".gdi") continue;
         std::string text(64 << 10, '\0');
@@ -87,15 +88,16 @@ std::string ShownName(const fs::path& file)
 
 // Leaves out the programs that belong to another one's folder: a second one in a game's own subfolder, and, where the main file lies in the
 // picked folder itself (a PSP game's EBOOT.PBP), that console's programs beside it (its .prx files). They are installed with it anyway
-void LeaveOutParts(std::vector<fs::path>& files)
+void LeaveOutParts(std::vector<fs::path>& files, const FolderSearch& watch)
 {
     FolderGames whole;
-    for (const fs::path& f : files) whole.Add(f);
-    std::erase_if(files, [&](const fs::path& f) { return whole.Holds(f); });
+    for (const fs::path& f : files)
+        if (!watch.cancel) whole.Add(f);
+    std::erase_if(files, [&](const fs::path& f) { return !watch.cancel && whole.Holds(f); });
     std::set<fs::path> parts;
     for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
         for (const fs::path& main : files)
-            if (c->folder && HasEnding(*c, EndingOf(main)) && c->folder(main) == 1)
+            if (!watch.cancel && c->folder && HasEnding(*c, EndingOf(main)) && c->folder(main) == 1)
                 for (const fs::path& f : files)
                     if (f != main && f.parent_path() == main.parent_path() && HasEnding(*c, EndingOf(f)) && c->folder(f) <= 0) parts.insert(f);
     std::erase_if(files, [&](const fs::path& f) { return parts.count(f) != 0; });
@@ -104,9 +106,10 @@ void LeaveOutParts(std::vector<fs::path>& files)
 // The one game among a level's game files. 0: there is none; else how many there are (1: `game` is it)
 size_t OneOf(std::vector<fs::path> files, fs::path& game, std::string& names, FolderSearch& watch)
 {
-    const std::set<fs::path> tracks = TracksOf(files);
+    const std::set<fs::path> tracks = TracksOf(files, watch);
     std::erase_if(files, [&](const fs::path& f) { return tracks.count(f) != 0; });
-    LeaveOutParts(files);
+    LeaveOutParts(files, watch);
+    if (watch.cancel) return 0;
     if (files.empty()) return 0;
     game = files.front();
     if (files.size() == 1) return 1;
@@ -127,7 +130,7 @@ size_t OneOf(std::vector<fs::path> files, fs::path& game, std::string& names, Fo
 }
 
 // Why nothing in it can be played, if one of the files tells: `files` are those that lie nearest
-std::string WhyNone(const std::vector<fs::path>& files)
+std::string WhyNone(const std::vector<fs::path>& files, const FolderSearch& watch)
 {
     for (const fs::path& f : files)
         if (NameOf(f) == "system.cnf" || NameOf(f) == "1st_read.bin")
@@ -135,6 +138,7 @@ std::string WhyNone(const std::vector<fs::path>& files)
                    "Take the disc's image instead (.cue, .gdi, .chd, .iso).";
     for (const fs::path& f : files)
     {
+        if (watch.cancel) break;
         std::string why = Rom_Unsupported(f).why;
         if (why.empty()) why = Rom_Instead(f);
         if (why.empty()) continue;
@@ -200,9 +204,9 @@ bool FindIn(const std::vector<fs::path>& given, fs::path& game, std::string& err
         folders = std::move(below);
         if (files.empty() && folders.empty()) break;
     }
-    if (unread.empty()) error = WhyNone(near);
+    if (unread.empty()) error = WhyNone(near, watch);
     else if (near.empty()) error = "This folder can't be read: " + unread + ". Its drive may not answer, or you don't have the right to open it.";
-    else error = WhyNone(near) + " One folder in it can't be read: " + unread + ".";
+    else error = WhyNone(near, watch) + " One folder in it can't be read: " + unread + ".";
     return false;
 }
 }   // namespace
