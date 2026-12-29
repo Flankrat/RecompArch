@@ -58,7 +58,7 @@ def build(job):
     if os.environ.get('RECOMP_CLANG_RESOURCE_DIR'):
         flags += ['-resource-dir', os.environ['RECOMP_CLANG_RESOURCE_DIR']]
     objects, problem = build_library.compile_all(
-        files, objs, lambda source: [*clang, *flags], job.jobs, say=lambda text: print(text, flush=True),
+        files, objs, lambda source: [*clang, *flags], job.jobs, version=job.stamp, say=lambda text: print(text, flush=True),
         progress=lambda done, total: job.progress(2, done, total, "Compiling the game's code"),
         run=lambda command, **k: subprocess.run(command, executable=program, **k))
     if problem:
