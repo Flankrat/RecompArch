@@ -119,6 +119,11 @@ static void ToggleFullscreen(HWND hwnd)
 // The game window's messages (on the window thread)
 static LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
+    LRESULT done = 0;
+    if (TestWindow_Message(hwnd, msg, wp, lp, done, [](DWORD idle) {
+            LOG_WARN("test window: Windows activated the game's window ({} ms after the last key or mouse input), the focus goes back", idle);
+        }))
+        return done;
     switch (msg)
     {
     case WM_CLOSE:

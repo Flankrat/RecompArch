@@ -644,7 +644,7 @@ int main()
             error.clear();
             const std::string why = Install_OpenError(image);
             return Install_Run(image, hub / "games" / "Disc" / "game" / "x", progress, error, true) == InstallResult::OpenFailed && error == why &&
-                   why.find("PlayStation 2 disc") != std::string::npos;
+                   why.find("PlayStation 2 disc") != std::string::npos && (!Shown("ps2") || why.find("nothing on it that can be started") != std::string::npos);
         };
         const fs::path files = hub / "files";
         CHECK(told(Put(files / "Disc A.iso", disc(16 * 2048, "PLAYSTATION"))));

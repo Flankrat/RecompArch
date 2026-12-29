@@ -87,6 +87,61 @@ class LibraryTest(unittest.TestCase):
             self.assertEqual((abi, pieces), (1, 1))
             self.assertGreater(state, 512)  # (32 registers of 16 bytes at least)
 
+    def found(self, *blocks):
+        """A found_code.bin (runtime/ps2/found_code.h): (address, {offset: words}, entries) each."""
+        out = b"PS2F" + struct.pack("<2I", 1, len(blocks))
+        for address, words, entries in blocks:
+            code = bytearray(64 << 10)
+            for at, w in words.items():
+                struct.pack_into(f"<{len(w)}I", code, at, *w)
+            out += struct.pack(f"<{2 + len(entries)}I", address, len(entries), *entries) + code
+        return out
+
+    FIVE, SIX = (0x24020005, 0x03E00008, 0), (0x24020006, 0x03E00008, 0)  # li v0, 5 (6); jr ra; nop
+
+    def test_code_found_while_playing(self):
+        import build_library
+        elf = sample(1).elf()
+        plain, _ = build_library.generate(elf)
+        self.assertIn("{&mips_piece_main}", plain["library.cpp"])
+        # Two blocks side by side: a function that begins in the first runs over into the second. Another version of the second, later.
+        over = (0x24420001, 0x24420001, 0x03E00008, 0)
+        good = self.found((0x200000, {0x100: self.FIVE, 0xFFF8: over[:2]}, (0x200100, 0x20FFF8)), (0x210000, {0: over[2:], 0x40: self.FIVE}, (0x210040,)),
+                          (0x210000, {0x40: self.SIX}, (0x210040,)))
+        files, facts = build_library.generate(elf, good)
+        self.assertIn("{&mips_piece_main, &mips_piece_found0, &mips_piece_found1}", files["library.cpp"])
+        code = "".join(t for n, t in files.items() if n.startswith("found0_code"))
+        for start in ("00200100", "0020FFF8", "00210040"):
+            self.assertIn(f"void mips_found0_{start}(", code)
+        self.assertNotIn("found1_00200100", "".join(files.values()))
+        self.assertEqual(facts["functions found while playing"], 4)
+        # A file that isn't one, or is cut off: as if there were none.
+        for bad in (b"", b"PS2F", b"PS2F" + bytes(8), good[:-1], good[:20], b"PS2F" + struct.pack("<2I", 2, 1), self.found((0x200004, {}, ())), self.found((0x2000000, {}, ())),
+                    b"PS2F" + struct.pack("<4I", 1, 0xFFFFFFFF, 0x200000, 0xFFFFFFFF)):
+            self.assertEqual(build_library.generate(elf, bad), (plain, build_library.generate(elf)[1]))
+        # The hub's build step takes it from beside the list of what was missed.
+        with tempfile.TemporaryDirectory() as d:
+            missed, out = os.path.join(d, "missed_code.txt"), os.path.join(d, "out")
+            os.makedirs(out)
+            with open(os.path.join(d, "found_code.bin"), "wb") as f:
+                f.write(good)
+            for given, there in ((missed, True), (None, False)):
+                files = core_ps2.recompile(elf, out, given)
+                self.assertEqual(any(os.path.basename(f) == "found0_table.cpp" for f in files), there)
+        cxx = clang()
+        if not cxx:
+            self.skipTest("no clang++")
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            rom, more, lib = (os.path.join(d, n) for n in ("rom.bin", "found_code.bin", "game.dll"))
+            for name, data in ((rom, elf), (more, good)):
+                with open(name, "wb") as f:
+                    f.write(data)
+            r = subprocess.run([sys.executable, os.path.join(TOOLS, "ps2", "build_library.py"), rom, lib, "--found", more, "--clang", *cxx], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            get = ctypes.CDLL(lib).recomp_ps2_game
+            get.restype = ctypes.POINTER(ctypes.c_uint32 * 3)
+            self.assertEqual(get(1).contents[2], 3)
+
     def test_stand_ins(self):
         cxx = clang()
         if not cxx:
