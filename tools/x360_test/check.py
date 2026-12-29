@@ -79,7 +79,9 @@ def play(host, program):
             f.write(make_program.make())      # (the one that waits for its controllers)
         done = subprocess.run([os.path.abspath(host), library, make, os.path.join(folder, 'data')], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               timeout=900, cwd=folder)
-        return done.returncode == 0, done.stdout.decode('utf-8', 'replace')
+        said = done.stdout.decode('utf-8', 'replace')
+        # (both: an exit code alone could come from something else than its last step)
+        return done.returncode == 0 and any(line.startswith('ok: ') for line in said.splitlines()), said
     except subprocess.TimeoutExpired as e:
         return False, 'still running after 900 s\n' + (e.stdout or b'').decode('utf-8', 'replace')
     finally:

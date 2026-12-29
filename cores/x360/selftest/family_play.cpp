@@ -30,6 +30,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <io.h>
 #else
 #include <dlfcn.h>
 #include <unistd.h>
@@ -38,6 +39,10 @@
 namespace fs = std::filesystem;
 
 namespace {
+// Where this host writes: its own copy of the standard output, made before the library is loaded. On Windows the
+// library leads the standard output into its log, so a line printed there would never be seen, and would come back
+// through Log as if the program had said it again.
+FILE* g_out = stdout;
 fs::path g_folder;
 std::mutex g_lock;
 std::vector<std::string> g_said;   // the program's lines that no step has looked at yet
@@ -88,15 +93,15 @@ float Action(const RaHost*, const char*) { return 0.0f; }
 void Log(const RaHost*, RaLogLevel level, const char*, const char* text) {
   const char* own = std::strstr(text, "owntest: ");
   if (!own && level < RA_LOG_WARN) return;
-  std::printf("%s\n", text);
-  std::fflush(stdout);
+  std::fprintf(g_out, "%s\n", text);
+  std::fflush(g_out);
   if (!own) return;
   std::lock_guard lock(g_lock);
   g_said.push_back(own + std::strlen("owntest: "));
 }
 
 void CrashNote(const RaHost*, const char*, const char*) {}
-void Notice(const RaHost*, RaNoticeKind, const char* title, const char* text) { std::printf("notice: %s: %s\n", title, text); }
+void Notice(const RaHost*, RaNoticeKind, const char* title, const char* text) { std::fprintf(g_out, "notice: %s: %s\n", title, text); }
 
 void SetPad(int port, bool connected, unsigned buttons = 0) {
   std::lock_guard lock(g_lock);
@@ -105,8 +110,8 @@ void SetPad(int port, bool connected, unsigned buttons = 0) {
 }
 
 [[noreturn]] void End(int code, const std::string& why) {
-  std::printf("%s: %s\n", code ? "FAILED" : "ok", why.c_str());
-  std::fflush(stdout);
+  std::fprintf(g_out, "%s: %s\n", code ? "FAILED" : "ok", why.c_str());
+  std::fflush(g_out);
 #ifdef _WIN32
   TerminateProcess(GetCurrentProcess(), static_cast<UINT>(code));   // (the game's threads may still run: as the hub ends one)
   std::abort();
@@ -176,6 +181,13 @@ int main(int argc, char** argv) {
   const fs::path library = fs::absolute(argv[1]);
   const std::string install = fs::absolute(argv[2]).string(), code = library.string();
   g_folder = fs::absolute(argv[3]);
+#ifdef _WIN32
+  FILE* const own = _fdopen(_dup(_fileno(stdout)), "w");
+#else
+  FILE* const own = fdopen(dup(fileno(stdout)), "w");
+#endif
+  if (!own) End(2, "no copy of the standard output");
+  g_out = own;
 #ifdef _WIN32
   _putenv_s("RECOMP_X360_ARGS", "--gpu.driver=null");
   // (ReXGlue's DLLs lie one folder above the library: as family_host.cpp loads it)
