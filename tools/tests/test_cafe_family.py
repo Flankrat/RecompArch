@@ -1687,6 +1687,17 @@ class FamilyTest(unittest.TestCase):
         self.assertEqual(by_name['WPADGetStatus'], '1')              # (the library is ready, though there is no controller)
         self.assertGreaterEqual(int(by_name['Connect__Q2_2nn2acFv'], 16), 1 << 31)      # (a failure: there is no network)
 
+    def test_going_online_in_the_background_begins_and_then_fails(self):
+        # A game whose call is refused may stop asking, and wait for good at its end (Bayonetta 2)
+        state, error, out = 'GetStatus__Q2_2nn2acFPQ3_2nn2ac6Status', 'GetLastErrorCode__Q2_2nn2acFPUi', ('hex', 'out')
+        said, told, lines = self.answers('goes online', [
+            ('nn_ac', 'Initialize__Q2_2nn2acFv'), ('nn_ac', error, 'out'), out, ('nn_ac', 'ConnectAsync__Q2_2nn2acFv'), ('nn_ac', state, 'out'), out,
+            ('nn_ac', 'GetConnectStatus__Q2_2nn2acFPQ3_2nn2ac6Status', 'out'), out, ('nn_ac', error, 'out'), out,
+            ('nn_ac', 'Close__Q2_2nn2acFv'), ('nn_ac', 'GetCloseStatus__Q2_2nn2acFPQ3_2nn2ac6Status', 'out'), out, ('nn_ac', error, 'out'), out], out=b'\x55' * 4)
+        self.assertEqual(told, [], lines)
+        self.assertEqual([line for line in said if line.startswith('out')], ['out 0', 'out ffffffff', 'out ffffffff', f'out {1030001:x}', 'out 0', 'out 0'], lines)
+        self.assertEqual({line.split()[-1] for line in said if not line.startswith('out')}, {'0'}, lines)      # (every call itself went well)
+
     def test_the_player_and_the_players_saves(self):
         shutil.rmtree(os.path.join(self.here, 'saves'), ignore_errors=True)
         here = ('client a', 'block a')
