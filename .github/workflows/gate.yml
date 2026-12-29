@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # The whole gate before a merge: every step of ci.yml on Windows, Linux and Android, for pull requests merged onto main (or for main
-# itself), split over about 15 of GitHub's standard machines instead of one after the other.
+# itself), split over 16 of GitHub's standard machines instead of one after the other.
 #   gh workflow run gate.yml -R Flankrat/RecompArch -f prs="219=1f0c3e55 206=9a1b2c3d"     (none: main as it is)
 # Each pull request is named with its head, so that what is merged is what was looked at; its branch has to be in this repository.
 # The table at the end fails when a part failed, or when a step, a Python test or a target of ci.yml was run by no part.
