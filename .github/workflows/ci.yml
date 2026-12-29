@@ -438,6 +438,10 @@ jobs:
         run: out/recomparch_pce_machine_test
       - name: recomparch_pce_family_test
         run: out/recomparch_pce_family_test
+      - name: recomparch_n64_console_test
+        run: out/recomparch_n64_console_test
+      - name: recomparch_n64_family_test
+        run: out/recomparch_n64_family_test
       - name: recomparch_sms_machine_test
         run: out/recomparch_sms_machine_test
       - name: recomparch_sms_family_test
