@@ -142,7 +142,7 @@ uint32_t Bring(Machine& h, uint32_t n, uint32_t* out, uint32_t room_words, int64
 }
 void MoveBack(Machine& h) // the graphics chip's pixels to the main processor
 {
-    if (h.back_at == h.back.size() && h.chip.moving == 2)
+    if (h.back_at == h.back.size() && h.chip.hands_out)
         h.back = gs::ReadBack(h.chip), h.back_at = 0;
 }
 bool Backwards(const Machine& h, uint32_t n) { return n == VIF1 && !(h.channel[n].chcr & 1) && (h.vif[1].stat & vif::FDR); }
@@ -156,7 +156,7 @@ int64_t Due(Machine& h, int actor)
     {
         vif::Unit& u = h.vif[actor];
         if (Backwards(h, (uint32_t)actor) && Runs(h, (uint32_t)actor))
-            return h.back_at < h.back.size() || h.chip.moving == 2 ? u.at : NEVER;
+            return h.back_at < h.back.size() || h.chip.hands_out ? u.at : NEVER;
         if (vif::Ready(u))
         {
             if (u.inside && u.wait != vif::Wait::NOTHING) // it has waited until just then
@@ -486,7 +486,7 @@ void Run(Machine& h, int64_t now)
     h.now = now;
     for (; h.blank_at <= now; h.blank = !h.blank)
     {
-        h.chip.work = 0;
+        gs::NextPicture(h.chip);
         h.i_stat |= 1u << (h.blank ? I_VBLANK_END : I_VBLANK);
         if (!h.blank)
             h.csr = (h.csr | CSR_VSINT) ^ CSR_FIELD, h.pictures++;
