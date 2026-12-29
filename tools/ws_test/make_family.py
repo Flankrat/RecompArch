@@ -8,7 +8,7 @@ The game: SRAM word 0 + 1 at every start; then in every picture (it sleeps in be
 address in memory leads to (hidden from the recompiler); it counts how often a loop runs until the next picture's interrupt and shows
 that number as dots of tile 2 (so whoever is late or early by one round shows another picture); and, if SRAM 2 (which the test writes into the save) is 1, SRAM 10h to 7FFFh = the
 low byte of a counter; if 2, it saves as games do: 10h to 7FFFh over 8 pictures, then 56 without a change. With A and B held it hangs, without interrupts. The picture: green, with the tile in the upper left corner red; without colours, black with a white one.
-Channel 1 makes a tone. The cartridge has 32 KB of memory."""
+Channel 1 makes a tone. The cartridge has 32 KB of memory. The one with a clock (second) reads it all the time."""
 import sys
 from pathlib import Path
 
@@ -77,8 +77,8 @@ def cartridge(colour=True, upright=False, save_type=1, second=False):
     p.store(0x1000 + (10 * 32 + 10) * 2, 2 << 9 | 2)   # tile 2, in the middle
     p.fill(0x2000, 0, 8), p.fill(0x2010, 0x00FF, 8), p.fill(0x2020, 0, 8)   # tile 1: colour 1 all over
     p.out8(0x07, 0x02), p.out8(0x00, 1)
-    p.fill(0x0E00, 0xFFFF, 4), p.fill(0x0E08, 0, 4)   # a square wave
-    p.out8(0x8F, 0x0E00 >> 6), p.out16(0x80, 0x700), p.out8(0x88, 0xFF), p.out8(0x90, 1), p.out8(0x91, 0x09)
+    p.fill(0x0E00, 0xFFFF, 4), p.fill(0x0E08, 0, 4)   # a square wave, almost four times as loud on the left
+    p.out8(0x8F, 0x0E00 >> 6), p.out16(0x80, 0x700), p.out8(0x88, 0xF4), p.out8(0x90, 1), p.out8(0x91, 0x09)
     # the address nobody can see beforehand
     p.store(0x0500, (hidden ^ 0x5555)), p.b(0x81, 0x36, word(0x0500), word(0x5555)), p.store(0x0502, SEGMENT)
     p.store(0x46 * 4, 0x0400), p.store(0x46 * 4 + 2, SEGMENT)
@@ -87,6 +87,8 @@ def cartridge(colour=True, upright=False, save_type=1, second=False):
     p.out8(0xB0, 0x40), p.out8(0xB6, 0xFF), p.out8(0xB2, 0x40), p.b(0xFB)
     p.label("loop")
     p.b(0xF4, 0x33, 0xD2)   # hlt; dx = 0
+    if second:   # the cartridge's clock is asked for the time again and again, a byte in a picture: only then it goes on
+        p.b(0xE4, 0xCA, 0xA8, 0x10, 0x75, 4), p.out8(0xCA, 0x15), p.b(0xE4, 0xCB)   # unless it is at work: "date and time"; the next byte
     for select, shift in ((0x40, 8), (0x20, 4), (0x10, 0)):
         p.out8(0xB5, select), p.b(0xE4, 0xB5, 0x25, word(15))
         if shift:

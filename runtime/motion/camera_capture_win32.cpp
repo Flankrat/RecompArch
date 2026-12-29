@@ -222,7 +222,7 @@ std::unique_ptr<CameraCapture> CameraCapture::Open(uint32_t width, uint32_t heig
     ComPtr<IMFMediaSource> source;
     if (FAILED(activators[index]->ActivateObject(IID_PPV_ARGS(source.GetAddressOf()))))
     {
-        why = "the camera is busy or not allowed (Windows Settings > Privacy > Camera): " + chosen;
+        why = "the camera is busy or not allowed (Windows Settings > Privacy > Camera)";
         return nullptr;
     }
     ComPtr<IMFAttributes> readerAttributes;
@@ -233,7 +233,7 @@ std::unique_ptr<CameraCapture> CameraCapture::Open(uint32_t width, uint32_t heig
     if (FAILED(mf.CreateReader(source.Get(), readerAttributes.Get(), reader.GetAddressOf())))
     {
         source->Shutdown();
-        why = "no source reader for " + chosen;
+        why = "it has no source reader";
         return nullptr;
     }
     // BGRA at the size wanted; the reader converts and scales where it can
@@ -254,7 +254,7 @@ std::unique_ptr<CameraCapture> CameraCapture::Open(uint32_t width, uint32_t heig
         FAILED(MFGetAttributeSize(settled.Get(), MF_MT_FRAME_SIZE, &w, &h)))
     {
         source->Shutdown();
-        why = "the camera's picture format isn't one this reads: " + chosen;
+        why = "the camera's picture format isn't one this reads";
         return nullptr;
     }
     // a negative stride is a bottom-up picture, which the converter doesn't take
@@ -262,10 +262,10 @@ std::unique_ptr<CameraCapture> CameraCapture::Open(uint32_t width, uint32_t heig
     if (SUCCEEDED(settled->GetUINT32(MF_MT_DEFAULT_STRIDE, reinterpret_cast<UINT32*>(&stride))) && stride < 0)
     {
         source->Shutdown();
-        why = "the camera's picture is bottom-up: " + chosen;
+        why = "the camera's picture is bottom-up";
         return nullptr;
     }
-    CameraLogf("camera: %s, %ux%u %s\n", chosen.c_str(), w, h,
+    CameraLogf("camera: %ux%u %s\n", w, h,   // (without its name: camera_gate.cpp Opened)
                  format == CameraPixels::bgra ? "bgra" : format == CameraPixels::yuy2 ? "yuy2" : "nv12");
     return std::make_unique<Win32Camera>(std::move(reader), std::move(source), chosen, format, w, h, uint32_t(stride));
 }

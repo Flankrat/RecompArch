@@ -47,4 +47,7 @@ std::string FoundGame_StateText(const FoundGame& game);
 // The same for a game that waits for this console's key file: "Needs your Wii key file", and where the hub takes it
 std::string FoundGame_KeyText(const std::string& console);
 std::string FoundGame_KeyWhy(const std::string& console);
+// The line under an installed game's failed build in Build all: its log, or, when it failed only because the
+// console's key is missing (nothing was built then, so there is no log), where to add the key
+std::string FoundGame_BuildFailedHint(bool keyMissing, const std::string& log);
 const char* FoundGame_Why(FoundGame::State state);

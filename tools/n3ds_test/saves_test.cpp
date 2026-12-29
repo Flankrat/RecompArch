@@ -471,11 +471,15 @@ void KeptOpen(const fs::path& root)
     Check(Within(20s, [&] { return NumberIn(folder / kFiles[3]) == 1; }), "saved");
     const auto file = Open(c.card, "/over.bin", kWrite);
     u32 number = 1;
-    const auto more = [&] { const auto all = Contents(++number); Check(WriteAt(*file, 0, all.data(), kWords * 4, true), "written"); };
+    // (one check for all of them: how many there is time for depends on the disk, and the number of checks this test prints doesn't)
+    bool written = true;
+    const auto more = [&] { const auto all = Contents(++number); written &= WriteAt(*file, 0, all.data(), kWords * 4, true); };
     Check(Within(30s, [&] { more(); return NumberIn(folder / kFiles[3]) > 1; }), "a file that stays open gets its place too");
     more();
     RecompArch::EndSaves(true);
     Check(NumberIn(folder / kFiles[3]) == number, "and once more at the end");
+    Check(written, "all of them were written");
+    std::printf("%u saves into a file that stays open\n", number - 1);
 }
 
 // A program that crashes in the middle of a save: the old one stays. One that ends by itself has it as it left it

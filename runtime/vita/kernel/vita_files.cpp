@@ -647,4 +647,17 @@ void VitaKernel::System::EndFiles(bool keep, bool exited)
 }
 
 std::span<const VitaNamed> VitaFiles() { return kFiles; }
+
+bool VitaReadFile(VitaKernel& k, const std::string& name, size_t most, std::vector<uint8_t>& bytes)
+{
+    const Place place = Find(k, name);
+    FILE* const f = place.IsFile() ? SaveFile_Open(place.Now(), "rb") : nullptr;
+    if (!f) return false;
+    const bool there = Go(f, 0, SEEK_END);
+    const int64_t size = there ? Tell(f) : -1;
+    bool all = size >= 0 && (uint64_t)size <= most && Go(f, 0, SEEK_SET);
+    if (all) bytes.resize((size_t)size), all = std::fread(bytes.data(), 1, bytes.size(), f) == bytes.size();
+    std::fclose(f);
+    return all;
+}
 }   // namespace vita

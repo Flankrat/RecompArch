@@ -241,6 +241,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `runtime/nds/melonds/` (the console: both processors, memory, 2D and 3D pictures, sound, cartridge, touch, clock) | the same names in `src/`, and `freebios/` | taken as they are; in 21 files the parts for the Nintendo DSi, the encryption of cartridges, a real console's wireless calibration, the driver for an SD card, the "SNES Gaussian" sound option or an unused include are left out, or RecompArch's own save chip (`runtime/nds/nds_save.*`) answers. `README.txt` there lists what else is left out. In `ARM.cpp`, `ARMJIT.h`, `CP15.cpp` and `NDS.cpp` a small hook lets code compiled ahead of time (`runtime/nds/nds_code_hook.h`) run in place of the interpreter and hear of writes to code. In `NDS.cpp` the lock on the lower part of the second processor's BIOS isn't applied to the free one, whose division never ended with it |
   | `tools/nds_recomp.py` (the time of each instruction; the cases in which the two processors differ) | `ARM.h`, `ARM.cpp` (`AddCycles_*`) (commit 068ef39) | follows: these times, in code of RecompArch's own |
   | `runtime/nds/nds_platform.cpp` | `Platform.h` | written new to its declarations |
+  | `runtime/nds/melonds/NDSCart/BTSerialPeer.*`, `CarNavi.*`, `CartRetailNavi.*`, the timer for a cartridge in `NDSCart.*`, `tools/nds_test/navi_test.cpp` | the fork [Flankrat/melonDS](https://github.com/Flankrat/melonDS), branch `kuruma-de-ds` (commit 57516c68, GPL-3.0-or-later): the same names in `src/NDSCart/`, `tests/kuruma/main.cpp` | taken as they are, but for two map colours in place of twenty (the test without its patches): the Bluetooth chip in Kuruma de DS's cartridge and the car navigation unit it talks to. The fork builds on Davey-Hughes's keyboard for Typing Adventure (melonDS pull request 2755), and thanks windwakr, kynex7510 (PTSM) and shonumi, whose published findings about these cartridges showed what the chip is asked |
   | `tools/arm/v5te.py` (BKPT raises the undefined instruction exception; LDRD into its own base register keeps the loaded value) | `ARM_InstrTable.h`, `ARMInterpreter_LoadStore.cpp` (`A_LDRD`) (commit 068ef39) | follows: these two behaviours, in code of RecompArch's own |
   | `tools/arm/semantics.py` (LDM with writeback and its base register in the list, on ARMv5TE: the moved address stays if the base is the only register or not the last one) | `ARMInterpreter_LoadStore.cpp` (`A_LDM`) (commit 068ef39) | follows: this one behaviour, in code of RecompArch's own |
 
@@ -331,8 +332,12 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   block that `runtime/ps2/sound.h` and `sound.cpp` answer with. No code is used.
 - **[Play!](https://github.com/jpd002/Play-)** by Jean-Philip Desjardins (BSD 2-clause, commit fcca0c4a):
   `runtime/ps2/iop.h` and `iop.cpp` answer the I/O processor's calls about files, pads and memory cards with
-  code written new; the odd cases games rely on follow Play!'s modules. Its copyright line is in both files
-  and its notice in `data/licenses/play.txt`.
+  code written new; the odd cases games rely on follow Play!'s modules. `runtime/ps2/iop_modules.h`,
+  `iop_modules.cpp` and `iop_library.cpp` run the programs a disc brings for that processor: which functions
+  they find in which library, by which number, their structures in memory and their error numbers follow
+  Play!'s `Source/iop/IopBios.cpp` and the modules beside it, written new. `runtime/ps2/system.cpp`: the idea
+  that the table of system calls has to lie in memory. Its copyright line is in the files of the I/O
+  processor and its notice in `data/licenses/play.txt`.
 - **mymc** by Ross Ridge (public domain): the memory card's
   layout in `runtime/ps2/memory_card.h` and `memory_card.cpp` follows his description and his program;
   the code is written new. The card file is the 8 MB `.ps2` form PCSX2 uses, so players can bring their cards.
@@ -536,7 +541,7 @@ descriptions of those formats. So is `runtime/install/xex_plain.cpp`, which stor
 `default.xex` decrypted with the key file the player supplies; for the layout of the image data it
 follows ReXGlue's `src/filesystem/xex.cpp` (BSD-3-Clause) without its code.
 
-### Game Boy and Game Boy Color (in development, `runtime/gameboy/`, `tools/gameboy/`)
+### Game Boy and Game Boy Color (`runtime/gameboy/`, `tools/gameboy/`)
 
 [SameBoy](https://github.com/LIJI32/SameBoy) by Lior Halphon (1.0.5, commit ea667ad7; Expat licence) is the reference for the
 Game Boy and Game Boy Color, as Dolphin is for GameCube/Wii. Its licence is in
@@ -574,10 +579,10 @@ Where mGBA and the console differ, [NanoBoyAdvance](https://github.com/nba-emu/N
 what the console does; no code of it is used. Checked with [gba-tests](https://github.com/jsmolka/gba-tests) by Julian Smolka (MIT), which
 isn't part of the repository.
 
-### Motorola 68000 (in development, `tools/m68k/`, `runtime/m68k/`)
+### Motorola 68000 (`tools/m68k/`, `runtime/m68k/`)
 
 The 68000 front end (for the Genesis / Mega Drive and the Saturn's sound processor) is written for RecompArch,
-except for the two functions named below. Not in a release yet: the hub's
+except for the two functions named below. The hub's
 Genesis (`core_md`), `recomparch_m68k_test` and `recomparch_sega_test` use it. What an instruction does follows Motorola's
 *M68000 Family Programmer's Reference Manual*; the order and time of its bus accesses, and what an address error
 leaves behind, were worked out and checked with
@@ -622,7 +627,7 @@ compared with [Musashi](https://github.com/kstenerud/Musashi) by Karl Stenerud (
 - [PPSSPP](https://github.com/hrydgard/ppsspp) (GPL-2.0-or-later): one behaviour, that clearing an event flag keeps the bits it is given
   (`Core/HLE/sceKernelEventFlag.cpp`, commit 161d8cf; the PSP's, taken over for the Vita). No code.
 
-### Hitachi SuperH: SH-4 and SH-2 (in development, `tools/superh/`, `runtime/superh/`)
+### Hitachi SuperH: SH-4 and SH-2 (`tools/superh/`, `runtime/superh/`)
 
 The SuperH front end (for the Dreamcast's SH-4 and the Saturn's SH-2) is written for RecompArch; no emulator code is in it.
 The Dreamcast (`runtime/dreamcast`) and the tests use it.
@@ -633,10 +638,10 @@ been read before, and the cycle counts were compared with its table: they agree 
 [SingleStepTests/sh4](https://github.com/SingleStepTests/sh4) (MIT; recorded with the Reicast emulator, not on a console) and
 against [QEMU](https://www.qemu.org/)'s SH-4. None of their code is in the repository.
 
-### Zilog Z80 (in development, `tools/z80/`, `tools/cpu8/`, `runtime/z80/`)
+### Zilog Z80 (`tools/z80/`, `tools/cpu8/`, `runtime/z80/`)
 
 Written for RecompArch like the 68000 (for the Genesis / Mega Drive's sound, Master System and Game Gear); the hub's
-Genesis, `recomparch_z80_test` and `recomparch_sega_test` use it, not in a release yet. The behaviour Zilog's manual leaves out (the WZ and Q registers, undocumented
+Genesis, `recomparch_z80_test` and `recomparch_sega_test` use it. The behaviour Zilog's manual leaves out (the WZ and Q registers, undocumented
 instructions, flags of block instructions) was found out by the emulation community over many years; the code for it is
 written from memory of those published rules. One piece follows a known implementation closely and is marked as derived:
 the flags of INIR and its kin while they repeat (`z80_block_again` in `runtime/z80/z80_ops.h`), from
@@ -740,14 +745,14 @@ that were played while it was made: the examples of [HuDK](https://github.com/Bl
 [240p Test Suite](https://github.com/ArtemioUrbina/240pTestSuite) (Artemio Urbina, GPL-2.0-or-later) and the samples of
 [P.C.Engine](https://github.com/yhzmr442/P.C.Engine) (yhzmr442, GPL-3.0). None of them is in this repository or in a package.
 
-### Sega Genesis / Mega Drive (in development, `runtime/retro_sega/`, `tools/genesis/`, `tools/sega_test/`)
+### Sega Genesis / Mega Drive (`runtime/retro_sega/`, `tools/genesis/`, `tools/sega_test/`)
 
 The console is **[BlastEm](https://www.retrodev.com/blastem/)** by Michael Pavone and contributors (GPL-3.0-or-later): its
 picture and sound chips, bus, controllers and cartridge hardware, and its list of cartridges with unusual hardware. None of
 its files is in this repository: `cmake/blastem.cmake` downloads the ones it lists, unchanged, from commit
 b910633a2564a167939891c1c66b8b8de0c6f22f of [libretro's mirror](https://github.com/libretro/blastem). BlastEm's own
 processors aren't used; RecompArch's 68000 and Z80 take their place. RecompArch itself (the hub's Genesis games, not in
-the Android app), `recomparch_sega_test` and `recomparch_md_family_test` are linked with it; no release has it yet. BlastEm's licence
+the Android app), `recomparch_sega_test` and `recomparch_md_family_test` are linked with it. BlastEm's licence
 text comes with the program in `licenses/`. The test programs were written for RecompArch.
 
 | RecompArch | From BlastEm | How |
@@ -780,7 +785,7 @@ leaves open, the order of accesses and the clocks, `Core/WS/WsCpuPrefetch.cpp` f
 anew as a description that both an interpreter and a recompiler are made from. It is
 compared with MesenCE, and with [SingleStepTests/v20](https://github.com/SingleStepTests/v20) (MIT), outside the repository.
 
-### NEC V810 (in development, `tools/v810/`, `runtime/v810/`)
+### NEC V810 (`tools/v810/`, `runtime/v810/`)
 
 The V810 front end (the Virtual Boy's processor) is written for RecompArch; no emulator code is in it. What an instruction does follows the *Virtual Boy Sacred Tech Scroll* by Guy
 Perfect. Three things it leaves open were settled by reading two emulators, and the comments name the places: how a float
@@ -875,8 +880,8 @@ documentation.
   SPIRV-Tools (Apache-2.0), Teakra (MIT), Vulkan Memory Allocator (MIT), Vulkan-Headers (Apache-2.0 or MIT), Xbyak (BSD-3-Clause), xxHash
   (BSD-2-Clause) and Zstandard (BSD-3-Clause). Code from FAAD2 is copyright (c) Nero AG, www.nero.com
 - [Rounded M+ 1c](https://github.com/google/fonts/tree/main/ofl/mplusrounded1c) by the Rounded M+ Project Authors (SIL Open Font
-  License 1.1, `runtime/cafe/shared_font_LICENSE.txt`): the font Wii U programs get for the console's own, unchanged, fetched by
-  cmake/cafe.cmake. Nothing of a console's own font is in it.
+  License 1.1, `runtime/cafe/shared_font_LICENSE.txt`): the font Wii U and PlayStation Vita programs get for the console's
+  own, unchanged, fetched by cmake/cafe.cmake. Nothing of a console's own font is in it.
 - [GNU Unifont](https://unifoundry.com/unifont/) by Roman Czyborra, Paul Hardy and its contributors (glyphs under the SIL Open Font
   License 1.1, or the GNU GPL 2 or later with the font embedding exception, its `COPYING`; the Japanese glyphs of `izmg16-plane00.hex`
   come from the public-domain Izumi font, its `font/plane00/README`, and Unifont distributes them under the same dual licence): the letters

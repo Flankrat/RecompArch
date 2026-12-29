@@ -55,7 +55,7 @@ These are in the hub and can be played:
 | Sega Saturn | New and experimental: discs (`.cue`, `.chd`, `.iso`) and homebrew programs (`.elf`). No recipe and no BIOS file needed. One bought game tried so far, and it plays. [What works and what doesn't](docs/players/consoles/sega-saturn.md) | Windows, Linux |
 | PlayStation 2 | New and experimental, **homebrew only**: programs (`.elf`) and discs (`.iso`, `.cue`, `.chd`). No recipe and no BIOS file needed. Your own discs can be installed, but don't expect them to run yet. [What works and what doesn't](docs/players/consoles/playstation-2.md) | Windows, Linux |
 | PlayStation 3 | New and experimental, **homebrew only**: readable program files (`.elf`). Your own discs and downloads can be installed with your key file, but don't expect them to run yet. [What works and what doesn't](docs/players/consoles/playstation-3.md) | Windows, Linux |
-| Wii U | New and experimental, **homebrew only**: programs that are one decrypted `.rpx` file. No recipe needed. Your own games can be installed with your key file, but don't expect them to run yet. | Windows, Linux |
+| Wii U | New and experimental. Homebrew that is one `.rpx` file, and your own, legally dumped games as decrypted folders (`code`, `content`, `meta`). No recipe needed, and no key file for these. Twelve games have been tried so far, on Windows and only for their first minutes. Eleven play; the twelfth needs Nintendo's online service. Expect faults. Encrypted games can be installed with your key file; none has been played that way yet. [How to install one](docs/players/setup.md#wii-u) | Windows, Linux |
 | Nintendo 3DS | New and experimental, **homebrew only**: programs that are one `.3dsx` file. No recipe and no system files needed. The mouse is the finger on the lower screen. Your own games can be installed, encrypted ones with your key file, but don't expect them to run yet. [What works and what doesn't](docs/players/consoles/nintendo-3ds.md) | Windows, Linux |
 | PSP | New and experimental, **homebrew only**: programs that are one file (`EBOOT.PBP`, `.prx`, `.elf`). No recipe and no system files needed. No disc games, no games from the PlayStation Store. [What works and what doesn't](docs/players/consoles/psp.md) | Windows, Linux |
 | PlayStation Vita | New and experimental, **homebrew only**: programs that are one `.vpk` file. No recipe and no system files needed. The mouse is the finger on the screen. Your own games can be installed with your key file and the game's licence file, but don't expect them to run yet. [What works and what doesn't](docs/players/consoles/ps-vita.md) | Windows, Linux |
@@ -136,8 +136,8 @@ recipe at all. Pick the file, install it and build its
 code (usually under a minute; a big Game Boy Advance game can take a quarter of an hour). A Nintendo DS game plays right after
 you install it, interpreted. **Use the game's compiled code** in its settings builds its code first, but for a big game that
 takes long, up to half an hour, and it isn't faster yet. Code the build didn't find is interpreted and noted while you
-play, and the hub then offers to build it in. Saves are ordinary `.sav` files in the game's
-`saves/` folder, with backups in `save_backups/`.
+play, and the hub then offers to build it in. Saves are in the game's `saves/` folder, with backups in
+`save_backups/`.
 
 ## Playing
 
@@ -179,8 +179,8 @@ files in `GC/<region>/Card A/`, Wii saves in `Wii/title/00010000/<ID in hex>/dat
 all to a folder...** adds a memory card file per region holding every game's saves
 (`GC/MemoryCardA.<region>.raw`, Dolphin's default 2043-block card), and **To Dolphin** puts a
 game's saves straight into Dolphin's user folder on this computer (onto its memory card file
-and into its GCI folder if it has one; close Dolphin first). A file that would be replaced is
-kept next to it as `.before-export`. On Android, Dolphin's folder belongs to Dolphin, so the
+and into its GCI folder if it has one; close Dolphin first). What would be replaced (a file, or a
+Wii save's whole `data` folder) is kept next to it as `.before-export`. On Android, Dolphin's folder belongs to Dolphin, so the
 Save Manager exports to a folder you pick. A memory card file from an
 earlier version (`nand/memcard/<game ID>_A.raw`) has its saves moved into the folder on the
 next start and is renamed to `<game ID>_A.raw.converted`.
@@ -199,9 +199,8 @@ caches, and an Xbox 360 game's downloaded packages, are no saves and are left ou
 only kept once it has been read back and compared, so a full disk or a crash leaves none that is
 cut short.
 
-1. Start `RecompArch.exe`. On the first start its launcher asks for your disc image; pick it
-   wherever it is, nothing needs copying (to add another game later: **Install from a disc
-   image...**):
+1. Start `RecompArch.exe`. On the first start it asks where your games are: a folder of them, or
+   one game. Nothing needs copying (to add another game later: **Install a game...**):
    * GameCube and Wii: ISO, RVZ, WIA, WBFS, CISO or GCZ. Wii discs are encrypted, so the first
      Wii game you install needs the Wii common key (a key file, or the key typed as 32 hex
      digits; see [Key files](#key-files)). GameCube discs need no key.
@@ -377,7 +376,7 @@ Xbox title picture; made at build time from your installed game by `tools/game_i
 
 Settings lie in three layers, and the nearest one wins: what every game shares is on the first pages
 of Options > Settings (`config.ini` next to the exe), what is for one console on its page there
-(`consoles/<console>.ini`: gc, wii, x360, xbox, gb, gbc, md), what is for one game in its Properties
+(`consoles/<console>.ini`, such as `gc.ini`, `wii.ini` or `x360.ini`), what is for one game in its Properties
 (`games/<game>/config.ini`). A value says when it is the game's or the console's own, with a
 button that puts back the one below it. The last two files hold only what differs, and there is
 none for a console until something is set for it.
@@ -696,7 +695,7 @@ Details for every core, and how to add a game, are in
 | `core_ps1` | PlayStation (R3000A), discs and programs | RecompArch's own recompiler, on the hardware of [Beetle PSX](https://github.com/libretro/beetle-psx-libretro) | `tools/ps1/`, `tools/mips/`, `runtime/ps1/` |
 | `core_saturn` (new) | Saturn (two SH-2) | RecompArch's own recompiler, runtime library `recomparch_saturn` beside the program | `tools/saturn_sh2.py`, `runtime/saturn/` |
 | `core_dc` (new, homebrew only) | Dreamcast (SH-4) | RecompArch's own recompiler, runtime library `recomparch_dreamcast` beside the program | `tools/dreamcast/`, `runtime/dreamcast/` |
-| `core_ps2` (new, hidden until finished) | PS2 (Emotion Engine, vector units) | RecompArch's own recompiler, runtime library `recomparch_ps2` beside the program | `tools/ps2/`, `runtime/ps2/` |
+| `core_ps2` (new, homebrew only) | PS2 (Emotion Engine, vector units) | RecompArch's own recompiler, runtime library `recomparch_ps2` beside the program | `tools/ps2/`, `runtime/ps2/` |
 | `core_ws` | WonderSwan, WonderSwan Color (V30MZ) | RecompArch's own recompiler, on the picture and sound chips of [MesenCE](https://github.com/nesdev-org/MesenCE), runtime library `recomparch_ws` | `tools/ws/`, `tools/v30mz/`, `runtime/retro_mesen/ws_*` |
 | `core_pce` | TurboGrafx-16 / PC Engine, SuperGrafx (HuC6280) | RecompArch's own recompiler, on the picture chips and sound chip of [MesenCE](https://github.com/nesdev-org/MesenCE), runtime library `recomparch_pce` | `tools/pce/`, `tools/huc6280/`, `runtime/retro_mesen/pce_*` |
 | `core_psp` (new, homebrew only) | PSP (Allegrex) | RecompArch's own recompiler, on the system, picture and sound of [PPSSPP](https://github.com/hrydgard/ppsspp), runtime library `recomparch_psp` | `tools/psp/`, `tools/mips/`, `families/psp/`, `runtime/psp/` |
@@ -771,8 +770,8 @@ pipeline and runtime (kernel, graphics chip, xemu's sound chip, input).
 ## Testing
 
 * `out/recomparch_mods_test.exe`, `recomparch_pad_test`, `recomparch_config_test`,
-  `recomparch_gecko_test`, `recomparch_wiimote_test`, `recomparch_ps2_test`: unit tests that need no game. CI
-  runs them on Windows and Linux on every push, with stand-in game code.
+  `recomparch_gecko_test`, `recomparch_wiimote_test`, `recomparch_ps2_test`: unit tests that need no game. They run
+  on Windows and Linux before a pull request is merged, and in CI (started by hand), with stand-in game code.
 * `python -m pytest tools/tests`: the build tools' tests.
 * `tools/smoke_test.ps1`, `tools/tas_run.ps1` and `tools/gen_soak.py`: scripted-input runs
   with log, frame-rate and screenshot checks (see [docs/tas.md](docs/tas.md)).

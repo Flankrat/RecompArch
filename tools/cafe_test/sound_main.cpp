@@ -397,8 +397,13 @@ GUEST(Mixer)
 }
 
 // One game from its start to its end, with one thread
+// (what the mixer hands on to a host: every block of the television's, and no other)
+static uint64_t s_mixed = 0;
 static void Game(PPCFunc function, bool sideBySide, uint64_t seed)
 {
+    static cafe::SoundMixer mixer;
+    mixer.Set(cafe::PadSound::Mixed);
+    s_mixed = 0;
     cafe::SchedulerSettings settings;
     settings.realTime = false;
     settings.sideBySide = sideBySide;
@@ -407,6 +412,7 @@ static void Game(PPCFunc function, bool sideBySide, uint64_t seed)
     s_dropped = 0;
     const auto before = std::chrono::steady_clock::now();
     cafe::SetSoundSink([](int device, const int16_t* samples, uint32_t frames, uint32_t channels) {
+        mixer.Take(device, samples, frames, channels, [&](int, const int16_t*, uint32_t count, uint32_t) { s_mixed += count; });
         if (device != cafe::kTelevision) return;
         s_heard += frames;
         for (uint32_t i = 0; i < frames; i++)
@@ -427,6 +433,7 @@ static void Game(PPCFunc function, bool sideBySide, uint64_t seed)
     cafe::ReleaseSoundLibraries();
     CHECK(s_heard > 0);
     CHECK(s_heard == cafe::SoundFrames(cafe::kTelevision));      // what the library says it made is what arrived
+    CHECK(s_mixed <= s_heard && s_mixed + 144 >= s_heard);       // (the last block may still wait for the GamePad's)
     std::printf("  %s, seed %d: %d voices taken away, %llu frames, %.0f ms\n", sideBySide ? "side by side" : "taking turns", (int)seed, s_dropped, (unsigned long long)s_heard,
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - before).count());
     std::fflush(stdout);

@@ -33,6 +33,12 @@ int DcCalls::Start(const DcBiosProgram* program)
     m_.PrepareBios();                               // (after the program: this has recompiled pieces looked at again)
     m_.stopped = why != DC_START_OK;
     if (m_.stopped) return why;
+    // What the console's own start-up sound leaves in the sound chip: timer A counts and asks its processor for a fast interrupt of
+    // level 2. KallistiOS's sound driver relied on that until June 2026 (its commit 8690c6dd, which sets the same itself, says so):
+    // without it the driver waits for its clock for ever, and every program built before then is silent.
+    constexpr uint32_t SOUND = 0xA0700000;
+    m_.Write(SOUND + 0x28A8, 0x18, 4), m_.Write(SOUND + 0x28AC, 0x50, 4), m_.Write(SOUND + 0x28B0, 0x08, 4);
+    m_.Write(SOUND + 0x2890, 0xF6, 4), m_.Write(SOUND + 0x289C, 0x40, 4);
     // The other register bank is empty after Reset(), so there is nothing to swap; the PC's rounding follows in Run()
     std::copy(regs.r, regs.r + 16, m_.cpu.r);
     m_.cpu.sr = regs.sr & SH4_SR_MASK, m_.cpu.t = regs.sr & 1;
