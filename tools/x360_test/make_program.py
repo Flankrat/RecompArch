@@ -701,6 +701,8 @@ def pe_header(code, data, pdata):
     """The first page: what a Windows program of 32 bits begins with, as every Xbox 360 image does (little-endian)"""
     sections = [(b'.pdata', PDATA, len(pdata), 0x40000040), (b'.text', CODE, len(code), 0x60000020), (b'.data', DATA, 3 * PAGE, 0xC0000040)]
     dos = b'MZ\x90\0'.ljust(0x3C, b'\0') + struct.pack('<I', 0x40)
+    # 0x01F2 is the machine an Xbox 360 image names: ReXGlue's loader (src/filesystem/xex.cpp) takes no other. Microsoft's
+    # public list of machines (learn.microsoft.com, "PE Format") ends for PowerPC at 0x1F0 and 0x1F1 and doesn't have it
     file_header = b'PE\0\0' + struct.pack('<HHIIIHH', 0x01F2, len(sections), 0, 0, 0, 0xE0, 0x0102)
     optional = struct.pack('<HBBIIIIII', 0x10B, 0, 0, len(code), len(data), 0, CODE - IMAGE, CODE - IMAGE, DATA - IMAGE)
     optional += struct.pack('<III6HIIIIHHIIIIII', IMAGE, PAGE, 0x200, 0, 0, 0, 0, 0, 0, 0, 5 * PAGE, 0x400, 0, 14, 0, 0x40000, 0x1000, 0x100000, 0x1000, 0, 16)
