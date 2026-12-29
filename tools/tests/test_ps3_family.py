@@ -347,7 +347,8 @@ class FamilyTest(unittest.TestCase):
         self.assertEqual({p: p.read_bytes() if p.is_file() else None for p in installed.rglob("*")}, before)
         own = self.saves / "ps3/dev_hdd0/game/TESTOWN01/USRDIR"
         self.assertEqual({p.relative_to(own).as_posix(): p.read_text() for p in own.rglob("*") if p.is_file()},
-                         {"level.txt": "LEvel one", "data/deep.txt": "anew", "data/own.txt": "own"})
+                         {"level.txt": "LEvel one", "data/deep.txt": "anew", "data/own.txt": "own",
+                          "other.txt.recomparch-del": ""})  # (the installed one, which it removed, is hidden)
         # the second time it finds what it wrote
         status, lines = self.play(program=installed / "USRDIR/EBOOT.BIN", code="-")
         self.assertEqual(self.said(lines)[1:3], [want[1].replace("level one", "LEvel one"), want[2]])

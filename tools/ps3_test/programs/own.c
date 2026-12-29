@@ -75,9 +75,10 @@ static int test(int argc, char** argv)
     say_hex("folder there", call(811, DIR "/USRDIR/data", 0777));
     say_hex("folder in it", call(811, DIR "/USRDIR/more/new", 0777));
     list(DIR "/USRDIR/more");
-    say_hex("remove the game's", call(814, DIR "/USRDIR/other.txt"));
     say_hex("rename the game's", call(812, DIR "/USRDIR/other.txt", DIR "/USRDIR/x.txt"));
     say_hex("rename over it", call(812, DIR "/USRDIR/score.txt", DIR "/USRDIR/other.txt"));
+    say_hex("remove the game's", call(814, DIR "/USRDIR/other.txt")); // (its own folder stays as it is: the PC's side looks)
+    show(DIR "/USRDIR/other.txt");
     say_hex("rename its own", call(812, DIR "/USRDIR/score.txt", DIR "/USRDIR/more/score.txt"));
     show(DIR "/USRDIR/more/score.txt");
     say_hex("remove its own", call(814, DIR "/USRDIR/more/score.txt"));

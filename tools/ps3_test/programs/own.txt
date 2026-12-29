@@ -18,9 +18,10 @@ write /dev_hdd0/game/TESTOWN01/USRDIR/other.txt 80010014
 folder there 80010014
 folder in it 00000000
 /dev_hdd0/game/TESTOWN01/USRDIR/more folder:. folder:.. folder:new
-remove the game's 80010026
 rename the game's 80010026
 rename over it 80010014
+remove the game's 00000000
+/dev_hdd0/game/TESTOWN01/USRDIR/other.txt 80010006
 rename its own 00000000
 /dev_hdd0/game/TESTOWN01/USRDIR/more/score.txt [100]
 remove its own 00000000
