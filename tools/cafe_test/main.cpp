@@ -334,55 +334,112 @@ GUEST(Sharer)
     }
 }
 GUEST(Below) { st32n(base, kShared + 28, ld32n(base, kShared + 20) + ld32n(base, kShared + 24)); }
-// Mario Kart 8's loading screen on a slow PC: one thread holds a fast mutex whenever it waits, and takes it again right after
-// giving it back; another of lower priority on the same core wants it too. It gets it, but not before it was passed over for long.
-static constexpr uint32 kKeeperRounds = 1000;
-GUEST(Keeper)
+// Mario Kart 8's loading screen on a slow PC: one thread (the keeper) holds a fast mutex whenever it waits, and takes it again right
+// after giving it back; another of lower priority on the same core wants it too. It gets it, though not before it was passed over
+// for long, and then more quickly the next times. Nobody else is held up by that: not when the one passed over is suspended, not
+// for more than a few milliseconds when it can't run for another reason, and not where the keeper only tries.
+static constexpr uint32 kMillisecond = 62156, kKeeperRounds = 1000;
+static uint32 s_keeperRounds;
+static OSThread_t* s_wanter;
+static std::atomic<uint32> s_turns, s_wantersDone, s_keptFor, s_longestWait, s_inside;
+static uint32 s_suspendAt;
+static void Inside(uint32 cycles) { CHECK_EQ(s_inside++, 0u); if (cycles) OSSleepTicks(cycles); CHECK_EQ(--s_inside, 0u); }
+GUEST(Keeper)       // argument: how many it waits for; more than 15: with TryLock
 {
+    (void)base;
+    const uint32 wanters = ctx.r[3] & 15;
+    const bool tries = ctx.r[3] > 15;
     uint32 round = 0;
     OSFastMutex_Lock(s_fastMutex);
-    for (; round < kKeeperRounds && ld32n(base, kShared + 44) < 3; round++)
+    for (; round < kKeeperRounds && s_wantersDone < wanters; round++)
     {
-        st32n(base, kShared + 48, 1);
-        OSSleepTicks(62156);         // (a millisecond)
-        CHECK_EQ(ld32n(base, kShared + 48), 1u);
+        Inside(kMillisecond);
+        const bool suspends = s_suspendAt && round == s_suspendAt;
+        if (suspends) OSSuspendThread(s_wanter);
         OSFastMutex_Unlock(s_fastMutex);
         WORK(1000);
-        OSFastMutex_Lock(s_fastMutex);
+        const uint64 before = cafe::Cycles();
+        if (tries) CHECK(OSFastMutex_TryLock(s_fastMutex));       // (nobody else had this core since)
+        else OSFastMutex_Lock(s_fastMutex);
+        const uint32 took = (uint32)(cafe::Cycles() - before);
+        s_longestWait = std::max(s_longestWait.load(), took);
+        if (suspends)
+        {
+            s_keptFor = took;
+            Inside(20 * kMillisecond);
+            OSResumeThread(s_wanter);
+        }
     }
     OSFastMutex_Unlock(s_fastMutex);
-    st32n(base, kShared + 52, round);
+    s_keeperRounds = round;
 }
-GUEST(Wanter)
+GUEST(Wanter)       // argument: how many times
 {
-    OSSleepTicks(62156 / 2);
-    for (uint32 i = 1; i <= 3; i++)
+    (void)base;
+    OSSleepTicks(kMillisecond / 2);
+    for (uint32 i = ctx.r[3]; i; i--)
     {
-        const uint64 before = cafe::Cycles();
         OSFastMutex_Lock(s_fastMutex);
-        if (i == 1) st32n(base, kShared + 56, (uint32)((cafe::Cycles() - before) / 1243125));
         OSFastMutex_Lock(s_fastMutex);                  // (it is really its own: it can be taken twice)
-        st32n(base, kShared + 48, 2);
         OSFastMutex_Unlock(s_fastMutex);
-        OSSleepTicks(62156);
-        CHECK_EQ(ld32n(base, kShared + 48), 2u);
-        st32n(base, kShared + 44, i);
+        Inside(i % 4 ? 0 : kMillisecond / 8);
+        s_turns++;
         OSFastMutex_Unlock(s_fastMutex);
         CHECK(s_fastMutex->owner != OSGetCurrentThread());
+        WORK(500);
     }
+    s_wantersDone++;
+}
+GUEST(Between)      // while the keeper has the mutex and the wanter waits for it: works for 100 ms, so that the wanter can't run
+{
+    (void)base;
+    OSSleepTicks(60 * kMillisecond);
+    while (s_fastMutex->owner.IsNull() || s_fastMutex->owner == s_wanter || s_wanter->state != OSThread_t::THREAD_STATE::STATE_WAITING || s_wanter->waitingForFastMutex != s_fastMutex)
+        OSSleepTicks(kMillisecond / 3);
+    WORK(100 * 1243125);
+    s_wantersDone++;
+}
+static uint32 KeepAndWant(uint32 keeper, std::initializer_list<std::pair<int, uint32>> wanters)    // the keeper's rounds
+{
+    Begin();
+    s_turns = s_wantersDone = s_keptFor = s_longestWait = s_inside = 0;
+    OSFastMutex_Init(s_fastMutex = Make<OSFastMutex>(), nullptr);
+    MakeThread(1, 16, Keeper, keeper + (uint32)wanters.size());
+    for (const auto& [priority, turns] : wanters)
+        if (turns) s_wanter = MakeThread(1, priority, Wanter, turns);
+        else MakeThread(1, priority, Between);
+    Run();
+    CHECK(s_fastMutex->owner == nullptr && s_fastMutex->lockCount == 0 && s_fastMutex->threadQueueSmall.isEmpty());
+    CHECK_EQ(s_wantersDone.load(), (uint32)wanters.size());
+    End();
+    return s_keeperRounds;
 }
 static void PassedOver()
 {
-    Begin();
-    OSFastMutex_Init(s_fastMutex = Make<OSFastMutex>(), nullptr);
-    MakeThread(1, 16, Keeper);
-    MakeThread(1, 17, Wanter);
-    Run();
-    CHECK_EQ(Word(11), 3u);
-    CHECK(Word(13) >= 40 && Word(13) < kKeeperRounds / 2);
-    CHECK(Word(14) >= 40 && Word(14) < 100);                // milliseconds
-    CHECK(s_fastMutex->owner == nullptr && s_fastMutex->lockCount == 0);
-    End();
+    s_suspendAt = 0;
+    uint32 rounds = KeepAndWant(0, { { 17, 1 } });
+    CHECK(rounds >= 40 && rounds < 70);                                  // (a round is about a millisecond)
+    rounds = KeepAndWant(0, { { 17, 100 } });
+    CHECK_EQ(s_turns.load(), 100u);
+    CHECK(rounds >= 40 && rounds < 400);
+    // three of them, one with a higher priority than the others: all get their turns
+    rounds = KeepAndWant(0, { { 18, 20 }, { 17, 20 }, { 18, 20 } });
+    CHECK_EQ(s_turns.load(), 60u);
+    CHECK(rounds < 600);
+    // suspended by the keeper, at any moment: the mutex is free then, and the keeper gets it at once
+    for (s_suspendAt = 45; s_suspendAt < 65; s_suspendAt++)
+    {
+        rounds = KeepAndWant(0, { { 17, 5 } });
+        CHECK(rounds < 200);
+        CHECK(s_keptFor < 1243125 / 2);
+    }
+    s_suspendAt = 0;
+    // ready to run, but there is always something more important to do: the keeper waits for it a little, once
+    rounds = KeepAndWant(0, { { 17, 0 }, { 18, 5000 } });
+    CHECK(s_longestWait > 1243125 && s_longestWait < 8 * 1243125);
+    // the keeper only tries: it gets it each time, as ever
+    rounds = KeepAndWant(16, { { 17, 1 } });
+    CHECK_EQ(rounds, kKeeperRounds);
 }
 static void Starvation()
 {
