@@ -200,11 +200,9 @@ exec '{f}' {' '.join(self.flags)} "$@"
         _, configure, _, tests = parts.split_steps(self.job)
         tests = {s['name']: s for s in tests}
         began = time.time()
-        # (a shared library that insists on having every name itself cannot be linked with a checker, whose names are in the program)
-        for f in [*self.root.glob('cmake/*.cmake'), self.root / 'CMakeLists.txt']:
-            text = f.read_text('utf-8')
-            if ' -Wl,--no-undefined' in text:
-                f.write_text(text.replace(' -Wl,--no-undefined', ''), 'utf-8')
+        # (xz refuses a checker together with its command line tool's sandbox; only its library is built here)
+        deps = self.root / 'cmake/mod_deps.cmake'
+        deps.write_text(deps.read_text('utf-8').replace('-DXZ_NLS=OFF', '-DXZ_NLS=OFF -DXZ_SANDBOX=no'), 'utf-8')
         # (detect_leaks=0: programs that are built and then used in the build itself may end untidily)
         checked = {'CFLAGS': ' '.join(self.flags), 'CXXFLAGS': ' '.join(self.flags), 'LDFLAGS': self.flags[0], 'ASAN_OPTIONS': 'detect_leaks=0'}
         self.env.update(checked)
@@ -212,6 +210,9 @@ exec '{f}' {' '.join(self.flags)} "$@"
         step = dict(configure, run=configure['run'].replace('-DRECOMP_BUILD_CORES=ON', '-DRECOMP_BUILD_CORES=OFF -DRECOMP_LIBRARIES_APART=ON -DRECOMP_HAVE_SANITIZERS=OFF'))
         if not self.in_a_row(step):
             return False
+        # (a shared library that insists on having every name itself cannot be linked with a checker, whose names are in the program)
+        ninja = self.root / 'build' / self.job['matrix']['preset'] / 'build.ninja'
+        ninja.write_text(ninja.read_text('utf-8').replace('-Wl,--no-undefined', ''), 'utf-8')
         self.phase('configure', began)
         began = time.time()
         self.targets()
