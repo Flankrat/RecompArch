@@ -55,8 +55,9 @@ OLD, NEW = b'the save from before', b'half of'
 PIECES = 10
 
 
-def game_file(slow=False, restless=False):
-    """slow: when it is asked to save, it takes three seconds. restless: it draws one picture after the other, without a pause."""
+def game_file(slow=False, restless=False, tidy=False):
+    """slow: when it is asked to save, it takes three seconds. restless: it draws one picture after the other, without a pause.
+    tidy: told to end, it takes 2.2 seconds to give back what it has."""
     a = game.Assembler()
     if slow:
         a.data('client a', b'\0' * 0x1700, 64)
@@ -155,6 +156,9 @@ def game_file(slow=False, restless=False):
     a.label('leave')
     a.address(3, 'left')
     a.call('OSReport')
+    if tidy:
+        a.code(m.li(3, 0), m.lis(4, 0x827))
+        a.call('OSSleepTicks')
     a.call('ProcUIShutdown', 'proc_ui')
     a.code(m.li(3, 5))
     a.call('exit')
@@ -952,6 +956,24 @@ class FamilyTest(unittest.TestCase):
                 self.assertTrue(any('half saved' in line for line in lines), lines)
                 self.check_saves(saves, save=OLD, short=NEW)
 
+    def test_saves_do_not_wait_for_a_busy_graphics_card(self):
+        # Giving back the graphics takes 20 seconds here, and the program is ended when Stop answers. What there is to do for the
+        # saves is done by then: the half one is gone, the old one back, and the player knows
+        def took(lines):
+            return float(next(line for line in lines if line.startswith('it took')).split()[2])
+        slow = {'RECOMP_TEST_SLOW_GRAPHICS': '20000'}
+        image, saves = self.saving_game('stubborn card', ends=False, removes=('save', 'short'))
+        status, lines = self.play('--seconds=2', '--ends-at-stop', image=image, **slow)
+        self.assertEqual(status, 0, lines)
+        self.assertIn('stop: 0', lines)
+        self.assertTrue([line for line in lines if line.startswith('[notice]') and 'The save from before that was kept' in line], lines)
+        self.assertEqual(sorted(os.listdir(os.path.dirname(saves))), ['mlc', 'save', 'sdcard'])
+        self.check_saves(saves, save=OLD, short=NEW)
+        self.assertLess(took(lines), 15, lines)
+        # a game that leaves by itself doesn't keep the player waiting for the card either
+        lines = self.quickest(3, lambda: self.play('--seconds=1', '--ends-at-stop', **slow)[1])
+        self.assertIn('stop: 0', lines)
+
     def test_a_first_save_cut_off_is_not_said_to_be_kept(self):
         image, saves = self.saving_game('beginner', ends=False, before=False)
         self.cut_off(image, saves, 'there was no save of that name before')
@@ -1293,6 +1315,15 @@ class FamilyTest(unittest.TestCase):
         self.assertEqual(status, 0, lines)
         self.assertIn('[info] the game ended itself (5)', lines)
         self.check_saves(os.path.join(self.here, 'saves', 'wiiu', 'save'), save=OLD * PIECES)
+
+    def test_a_game_that_takes_long_to_give_everything_back_ends_by_itself(self):
+        # it saves nothing in that time, but it gave up the screen: it is leaving
+        with open(os.path.join(self.here, 'tidy.rpx'), 'wb') as out:
+            out.write(game_file(tidy=True))
+        build_cafe_game.main([os.path.join(self.here, 'tidy.rpx'), '--out', os.path.join(self.here, 'tidy')])
+        status, lines = self.play('--seconds=1', image=os.path.join(self.here, 'tidy', 'cafe_image.bin'))
+        self.assertEqual(status, 0, lines)
+        self.assertIn('[info] the game ended itself (5)', lines)
 
     def test_a_full_disk_is_told_and_the_old_save_stays(self):
         image, saves = self.saving_game('full disk', ends=True)
