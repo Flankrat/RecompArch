@@ -8,6 +8,7 @@
 #include "log.h"
 #include "platform/embed.h"
 #include "platform/second_window.h"
+#include "platform/ui.h"
 #include "platform/window.h"
 
 #include <atomic>
@@ -286,6 +287,47 @@ static void FocusChecks(HDESK desk)
     CHECK(TestWindow_Before(quiet, minimized) == ordinary && TestWindow_Before(quiet, other) == ordinary);
     for (HWND w : { quiet, other, minimized, ordinary }) DestroyWindow(w);
 }
+
+// A test run's progress window (platform/win32/progress_dialog.cpp): on the second monitor, never active, and its Cancel button works.
+// On the same hidden desktop
+static void ProgressChecks(HDESK desk)
+{
+    CHECK(SetThreadDesktop(desk));
+    const HWND ordinary = CreateWindowExW(0, L"STATIC", L"ordinary", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 200, 100, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    SetActiveWindow(ordinary);
+    const auto pump = [] {
+        for (MSG m; PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE);) DispatchMessageW(&m);
+    };
+    {
+        ProgressDialog progress("Made up", "Looking...", "C:\\a folder\\" + std::string(200, 'x') + "\\the end");
+        pump();
+        struct Seen { HWND ordinary, window = nullptr; int count = 0; } seen{ ordinary };
+        EnumDesktopWindows(desk, [](HWND w, LPARAM p) -> BOOL {
+            auto* s = reinterpret_cast<Seen*>(p);
+            wchar_t title[64] = {};
+            GetWindowTextW(w, title, 63);
+            if (w != s->ordinary && IsWindowVisible(w) && title[0]) s->window = w, s->count++;
+            return TRUE;
+        }, (LPARAM)&seen);
+        CHECK(seen.count == 1);
+        const HMONITOR on = MonitorFromWindow(seen.window, MONITOR_DEFAULTTONULL);   // (none: beside the desktop, with one monitor)
+        CHECK(on != MonitorFromPoint({ 0, 0 }, MONITOR_DEFAULTTOPRIMARY) && (on != nullptr) == (GetSystemMetrics(SM_CMONITORS) > 1));
+        CHECK((GetWindowLongW(seen.window, GWL_EXSTYLE) & WS_EX_NOACTIVATE) && GetActiveWindow() == ordinary);
+        CHECK(!progress.Update(1, 2) && !progress.Update(5, 0));
+        SendMessageW(GetDlgItem(seen.window, IDCANCEL), BM_CLICK, 0, 0);
+        pump();
+        CHECK(progress.Update(1, 2) && GetActiveWindow() == ordinary);
+    }
+    {
+        ProgressDialog again("Made up", "", "");
+        CHECK(!again.Update(0, 1));
+        SendMessageW(FindWindowW(L"RecompArchTestProgress", nullptr), WM_CLOSE, 0, 0);
+        CHECK(again.Update(0, 1));
+    }
+    pump();
+    CHECK(!FindWindowW(L"RecompArchTestProgress", nullptr));
+    DestroyWindow(ordinary);
+}
 #endif
 
 int main()
@@ -296,6 +338,7 @@ int main()
     HDESK desk = CreateDesktopW(L"recomparch_focus_test", nullptr, nullptr, 0, GENERIC_ALL, nullptr);
     CHECK(desk != nullptr);
     if (desk) std::thread(FocusChecks, desk).join();
+    if (desk) std::thread(ProgressChecks, desk).join();
     if (desk) CloseDesktop(desk);
 #else
     SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
