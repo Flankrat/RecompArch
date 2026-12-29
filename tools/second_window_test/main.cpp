@@ -270,6 +270,17 @@ static void FocusChecks(HDESK desk)
     const HWND minimized = make(L"focus_minimized", DefWindowProcW, 0, SW_SHOWMINNOACTIVE);
     const HWND other = make(L"focus_quiet", Quiet, TestWindow_ExStyle(), -1);          // (a second test run's)
     const HWND quiet = make(L"focus_quiet", Quiet, TestWindow_ExStyle(), -1);
+    // what Windows itself does here, with two windows that have none of our code: whether SetForegroundWindow is allowed differs
+    // from one computer to the next (said in the log; the checks below have to pass either way)
+    {
+        const HWND plain = make(L"focus_plain", DefWindowProcW, 0, SW_SHOW);
+        SetActiveWindow(plain);
+        const BOOL allowed = SetForegroundWindow(ordinary);
+        pump();
+        printf("SetForegroundWindow between two plain windows: %s, the focus %s\n", allowed ? "allowed" : "refused",
+               GetActiveWindow() == ordinary ? "went back" : "did not go back");
+        DestroyWindow(plain);
+    }
     SetActiveWindow(ordinary);
     pump();
     CHECK(GetActiveWindow() == ordinary && s_activated == 0);                           // (shown without being activated)

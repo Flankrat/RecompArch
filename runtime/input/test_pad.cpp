@@ -28,6 +28,7 @@ struct ScriptStep
     long long ms;
     unsigned buttons;
     int lx, ly, lt, rx, ry, rt;
+    bool unplugged;   // ("<ms> -")
 };
 
 const std::chrono::steady_clock::time_point& Start()
@@ -46,8 +47,10 @@ std::vector<ScriptStep> ReadScript(const char* path)
         {
             ScriptStep st{};
             if (line[0] == '#') continue;
-            if (std::sscanf(line, "%lld %x %d %d %d %d %d %d", &st.ms, &st.buttons, &st.lx, &st.ly, &st.lt, &st.rx, &st.ry,
-                            &st.rt) >= 2)
+            char dash = 0;
+            st.unplugged = std::sscanf(line, "%lld %c", &st.ms, &dash) == 2 && dash == '-';
+            if (st.unplugged || std::sscanf(line, "%lld %x %d %d %d %d %d %d", &st.ms, &st.buttons, &st.lx, &st.ly, &st.lt, &st.rx, &st.ry,
+                                            &st.rt) >= 2)
                 v.push_back(st);
         }
         std::fclose(f);
@@ -73,6 +76,7 @@ bool ScriptPad(int port, XboxPadState& s)
     for (const ScriptStep& st : port == 0 ? steps : steps2)
     {
         if (st.ms > now) break;
+        s.connected = !st.unplugged;
         s.buttons = (uint16_t)st.buttons;
         s.lx = (int16_t)st.lx;
         s.ly = (int16_t)st.ly;
