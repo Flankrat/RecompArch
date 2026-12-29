@@ -79,7 +79,7 @@ def parse_header(data):
         return data[start:end].decode('latin-1').replace('\0', ' ').strip()
     # "CD-1/2": disc 1 of 2. Some discs write other things here; then it is the only disc.
     numbers = text(0x38, 0x40).rpartition('-')[2].split('/')
-    disc, discs = (int(n) for n in numbers) if len(numbers) == 2 and all(n.isdigit() for n in numbers) else (1, 1)
+    disc, discs = (int(n) for n in numbers) if len(numbers) == 2 and all(n.isascii() and n.isdigit() for n in numbers) else (1, 1)
     master, slave, first, size = struct.unpack('>4I', data[0xE8:0xF8])
     return Header(maker=text(0x10, 0x20), product=text(0x20, 0x2A), version=text(0x2A, 0x30), date=text(0x30, 0x38),
                   disc=disc, discs=discs,

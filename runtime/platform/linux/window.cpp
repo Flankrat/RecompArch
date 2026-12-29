@@ -173,7 +173,7 @@ void Window_GLSetSwapInterval(int interval) { SDL_GL_SetSwapInterval(interval); 
 
 // A context sharing the main one's objects (SDL makes a new context current where it is made, so
 // the main one is made current again). On its worker it is made current without a surface where
-// SDL allows that (it refuses on X11, for GLX and EGL alike: rev-198), else on the game window,
+// SDL allows that (it does with EGL and refuses with GLX, X11's usual way), else on the game window,
 // but only with GLX, which lets a window be current in two threads with two contexts. EGL forbids
 // that (eglMakeCurrent: EGL_BAD_ACCESS, though Mesa takes it), so with EGL and no surfaceless
 // context the worker isn't used and shaders are made on the drawing thread as before. The log

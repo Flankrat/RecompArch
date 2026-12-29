@@ -607,7 +607,7 @@ class FoldersTest(unittest.TestCase):
 CARD_RUN = pathlib.Path(os.environ.get("RECOMP_PS3_CARD_RUN") or ROOT / "out" / ("recomparch_ps3_card_run" + (".exe" if os.name == "nt" else "")))
 
 
-@unittest.skipUnless(CARD_RUN.is_file() and (GCC or os.environ.get("RECOMP_PS3_TRIANGLES")), "needs recomparch_ps3_card_run and powerpc64-linux-gnu-gcc (or triangles.elf in $RECOMP_PS3_TRIANGLES)")
+@unittest.skipUnless(CARD_RUN.is_file() and (GCC or os.environ.get("RECOMP_PS3_TRIANGLES")), "recomparch_ps3_card_run is not built, or no powerpc64-linux-gnu-gcc (or triangles.elf in $RECOMP_PS3_TRIANGLES)")
 class CardTest(unittest.TestCase):
     """The same triangles with the PC's graphics card: against what they are meant to be, and each drawing against the processor's."""
 

@@ -15,7 +15,7 @@
     You should have received a copy of the GNU General Public License along
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
-// Modified for RecompArch (Dec 2026): the DSi and encryption parts are left out.
+// Modified for RecompArch (Dec 2026): the DSi and encryption parts are left out; the timer for a cartridge is from github.com/Flankrat/melonDS.
 
 #ifndef NDSCART_H
 #define NDSCART_H
@@ -142,7 +142,16 @@ public:
 
     void RaiseCardIRQ();
 
+    /// A scheduler event for carts that act on their own (CartRetailNavi).
+    /// Only the first slot has one; scheduling replaces a pending one.
+    void ScheduleCartTimer(s32 delayCycles, u32 param) noexcept;
+    void CancelCartTimer() noexcept;
+    /// Cycles until the scheduled event.
+    [[nodiscard]] s32 CartTimerRemaining() const noexcept;
+
 private:
+    void CartTimer(u32 param);
+
     friend class CartCommon;
     melonDS::NDS& NDS;
     u8 Num;
