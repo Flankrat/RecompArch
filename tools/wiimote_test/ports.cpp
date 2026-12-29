@@ -155,5 +155,64 @@ int PortsTest(void (*check)(bool, const char*))
     PadPorts_TakeOver("");
     air({ "b" });
     check(players(0b0001) && lights("b") == 1, "real remotes: there one alone is player 1");
+
+    // a new one isn't one of those that left, though it is the same model
+    air({ "b", "a" });
+    check(players(0b0011) && lights("a") == 2, "real remotes: a second one is player 2");
+    air({});
+    check(players(0), "real remotes: both are gone");
+    air({ "new" });
+    check(players(0b0001) && lights("new") == 1, "real remotes: another one is player 1, not the one who left last");
+
+    // another remote is switched on while the game starts, and the system lists it first
+    air({});
+    check(players(0), "real remotes: the hub begins again");
+    PadPorts_TakeOver("");
+    air({ "b" });
+    check(players(0b0001), "real remotes: the hub has one, player 1");
+    const std::string one = PadPorts_HandOver();
+    air({});
+    check(players(0), "real remotes: its game begins");
+    PadPorts::s_waitMs = 1000000000;        // (the test says when it has waited long enough)
+    PadPorts_TakeOver(one);
+    air({ "a", "b" });
+    check(players(0b0011) && lights("b") == 1 && lights("a") == 2, "real remotes: the hub's stays player 1, the new one is player 2");
+    air({});
+    check(players(0), "real remotes: a game for one player begins");
+    types(REAL, NONE, NONE, NONE);
+    PadPorts_TakeOver(one);
+    air({ "a", "b" });
+    check(players(0b0001) && lights("b") == 1 && lights("a") == 0, "real remotes: with one player it is the hub's remote, not the new one");
+    air({});
+    check(players(0), "real remotes: a game begins, and the hub's remote went meanwhile");
+    PadPorts_TakeOver(one);
+    air({ "a" });
+    check(players(0), "real remotes: the new one waits, as the other may still come");
+    PadPorts::s_waitMs = 0;
+    check(players(0b0001) && lights("a") == 1, "real remotes: then the new one is player 1");
+
+    // the hub lets go of its remotes for its game, and has the game's numbers afterwards
+    types(REAL, REAL, REAL, NONE);
+    air({});
+    check(players(0), "real remotes: the hub begins once more");
+    PadPorts_TakeOver("");
+    WiimoteReal_SetHubMode();
+    air({ "a" });
+    check(players(0b0001), "real remotes: the hub's first");
+    air({ "a", "b" });
+    check(players(0b0011), "real remotes: the hub's second");
+    const std::string both = PadPorts_HandOver();
+    WiimoteReal_HubRelease(true);
+    check(PadPorts_HandOver() == both, "real remotes: those the hub lets go of are still there for the next game");
+    PadPorts::s_waitMs = 1000000000;
+    PadPorts game;                          // player 1's went while it played, and two others came
+    game.Take(g_remotePorts.Text());
+    game.Arrive("Wii Remote\n\na"), game.Arrive("Wii Remote\n\nb");
+    game.Leave("Wii Remote\n\na");
+    game.Arrive("Wii Remote\n\nd"), game.Arrive("Wii Remote\n\nc");
+    g_remotePorts.Take(game.Text());
+    air({ "c", "b", "d" });
+    WiimoteReal_HubRelease(false);
+    check(players(0b0111) && lights("d") == 1 && lights("b") == 2 && lights("c") == 3, "real remotes: the hub has its game's numbers");
     return 0;
 }

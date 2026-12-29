@@ -11,6 +11,8 @@
 #include "../../input/pad_ports.h"
 #include "../../log.h"
 #include <mutex>
+#include <utility>
+#include <vector>
 
 namespace
 {
@@ -19,6 +21,50 @@ namespace
 std::mutex s_padLock;
 SDL_Gamepad* s_openControllers[4] = {};
 std::string s_ids[4];     // SdlGamepad_Id of each
+std::vector<SDL_Gamepad*> s_waiting;   // opened ones without a slot: all are taken, or it has to wait (input/pad_ports.h)
+
+// Gives the waiting gamepads the slots they may have; the hub's go to those its game says first
+// (PadPorts::Take). s_padLock held; cheap when there is nothing to do.
+void GiveSlots()
+{
+    static unsigned seen = 0;
+    if (const unsigned moves = g_padPorts.Moves(); seen != moves)
+    {
+        seen = moves;
+        SDL_Gamepad* pads[4];
+        std::string ids[4];
+        for (int i = 0; i < 4; i++) pads[i] = std::exchange(s_openControllers[i], nullptr), ids[i].swap(s_ids[i]);
+        for (int i = 0; i < 4; i++)
+        {
+            if (!pads[i]) continue;
+            const int slot = g_padPorts.PortOf(ids[i]);
+            if (slot < 0)
+            {
+                s_waiting.push_back(pads[i]);
+                continue;
+            }
+            s_openControllers[slot] = pads[i];
+            s_ids[slot] = ids[i];
+            if (slot != i) LOG_INFO("controller in slot {} has slot {} in the game, and here now", i + 1, slot + 1);
+        }
+    }
+    for (size_t k = 0; k < s_waiting.size();)
+    {
+        SDL_Gamepad* pad = s_waiting[k];
+        const std::string which = SdlGamepad_Id(pad);
+        const int i = g_padPorts.Arrive(which);
+        if (i < 0)
+        {
+            k++;
+            continue;
+        }
+        s_waiting.erase(s_waiting.begin() + (std::ptrdiff_t)k);
+        s_openControllers[i] = pad;
+        s_ids[i] = which;
+        const char* name = SDL_GetGamepadName(pad);
+        LOG_INFO("controller in slot {}: {}", i + 1, name ? name : "?");
+    }
+}
 
 // A gamepad was connected: put it in its slot (unless it already has one).
 void OpenIntoFreeSlot(SDL_JoystickID id)
@@ -26,16 +72,12 @@ void OpenIntoFreeSlot(SDL_JoystickID id)
     std::lock_guard<std::mutex> lock(s_padLock);
     for (SDL_Gamepad* p : s_openControllers)
         if (p && SDL_GetGamepadID(p) == id) return;   // already in a slot
-    if (s_openControllers[0] && s_openControllers[1] && s_openControllers[2] && s_openControllers[3])
-        return;   // all four slots are taken: this one is not used
-    SDL_Gamepad* pad = SDL_OpenGamepad(id);
-    if (!pad) return;
-    const std::string which = SdlGamepad_Id(pad);
-    const int i = g_padPorts.Arrive(which);
-    s_openControllers[i] = pad;
-    s_ids[i] = which;
-    const char* name = SDL_GetGamepadName(pad);
-    LOG_INFO("controller in slot {}: {}", i + 1, name ? name : "?");
+    for (SDL_Gamepad* p : s_waiting)
+        if (SDL_GetGamepadID(p) == id) return;
+    if (SDL_Gamepad* pad = SDL_OpenGamepad(id)) s_waiting.push_back(pad);
+    GiveSlots();
+    // (SDL reports all that are plugged in at once when it starts: the others' events are right behind)
+    g_padPorts.Looked();
 }
 
 // A gamepad was disconnected: free every slot that held it.
@@ -52,6 +94,17 @@ void CloseAndFreeSlot(SDL_JoystickID id)
             LOG_INFO("controller in slot {} was disconnected", i + 1);
         }
     }
+    for (size_t k = 0; k < s_waiting.size();)
+    {
+        if (SDL_GetGamepadID(s_waiting[k]) != id)
+        {
+            k++;
+            continue;
+        }
+        SDL_CloseGamepad(s_waiting[k]);
+        s_waiting.erase(s_waiting.begin() + (std::ptrdiff_t)k);
+    }
+    GiveSlots();
 }
 
 // The SDL scancode for a Windows virtual-key code (SDL_SCANCODE_UNKNOWN if none).
@@ -131,6 +184,7 @@ bool Pad_PlayStation(int port)
 bool Pad_Read(int port, PadState& snapshot)
 {
     std::lock_guard<std::mutex> lock(s_padLock);
+    GiveSlots();
     if (port < 0 || port >= 4 || !s_openControllers[port]) return false;
     SdlGamepad_Read(s_openControllers[port], snapshot);
     return true;

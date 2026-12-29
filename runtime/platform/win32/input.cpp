@@ -9,6 +9,7 @@
 #include <imgui.h>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 #include <windows.h>
 #include <Xinput.h>
@@ -50,6 +51,10 @@ bool QuerySlotState(int slot, XINPUT_STATE& state, bool force)
 std::recursive_mutex s_sdlLock;              // guards everything below, and who has which player slot
 std::atomic<int> s_userIn[4] = { -1, -1, -1, -1 };   // the XInput user in each player slot, -1: none
 std::atomic<ULONGLONG> s_xinputNextScan{ 0 };
+bool s_xinputWaits = false;                  // one of its pads has no slot: all are taken, or it has to wait
+// What input/pad_ports.h knows an XInput pad by: XInput's number is all that it says about one
+std::string XInputId(int user) { return "XInput\n" + std::to_string(user) + "\n"; }
+void TakeMoves();
 
 // Gives XInput's pads their player slots, at most every 250 ms. User 0 is always asked, so that
 // player 1's pad is found soon.
@@ -60,9 +65,11 @@ void XInputScan()
     std::lock_guard<std::recursive_mutex> lock(s_sdlLock);
     if (now < s_xinputNextScan) return;
     s_xinputNextScan = now + 250;
+    TakeMoves();
+    s_xinputWaits = false;
     for (int user = 0; user < 4; user++)
     {
-        const std::string id = "XInput\n\n" + std::to_string(user);
+        const std::string id = XInputId(user);
         XINPUT_STATE state;
         const bool there = QuerySlotState(user, state, user == 0);
         const int had = g_padPorts.PortOf(id);
@@ -70,7 +77,11 @@ void XInputScan()
         if (there)
         {
             const int slot = g_padPorts.Arrive(id);
-            if (slot < 0) continue;
+            if (slot < 0)
+            {
+                s_xinputWaits = true;
+                continue;
+            }
             s_userIn[slot] = user;
             LOG_INFO("Controller {} connected through XInput (its number {})", slot + 1, user + 1);
         }
@@ -164,11 +175,43 @@ void SdlClose(SDL_Gamepad* pad, int slot)
     SDL_CloseGamepad(pad);
 }
 
+// The hub took its game's numbers (PadPorts::Take): everybody goes to the slot they say
+// (s_sdlLock held)
+void TakeMoves()
+{
+    static unsigned seen = 0;
+    const unsigned moves = g_padPorts.Moves();
+    if (seen == moves) return;
+    seen = moves;
+    for (auto& user : s_userIn) user = -1;
+    for (int user = 0; user < 4; user++)
+        if (const int slot = g_padPorts.PortOf(XInputId(user)); slot >= 0) s_userIn[slot] = user;
+    SDL_Gamepad* pads[4];
+    std::string ids[4];
+    for (int i = 0; i < 4; i++) pads[i] = std::exchange(s_sdlSlot[i], nullptr), ids[i].swap(s_sdlId[i]);
+    for (int i = 0; i < 4; i++)
+    {
+        if (!pads[i]) continue;
+        const int slot = g_padPorts.PortOf(ids[i]);
+        if (slot < 0)
+        {
+            s_sdlWaiting.push_back(pads[i]);
+            continue;
+        }
+        s_sdlSlot[slot] = pads[i];
+        s_sdlId[slot] = ids[i];
+        if (slot == i) continue;
+        SDL_SetGamepadPlayerIndex(pads[i], slot);
+        LOG_INFO("Controller {} is controller {} in the game, and here now: {}", i + 1, slot + 1, SdlName(pads[i]));
+    }
+}
+
 // Looks for pads that were plugged in or pulled out, and gives the player slots that are free
 // to SDL pads.
 void SdlScan()
 {
     XInputScan();   // (its pads first)
+    TakeMoves();
 
     // drop pads that are no longer there
     for (int i = 0; i < 4; i++)
@@ -201,18 +244,29 @@ void SdlScan()
         SDL_free(ids);
     }
 
-    // fill the free slots from the front of the waiting list
-    while (!s_sdlWaiting.empty())
+    // fill the free slots from the front of the waiting list (one that has to wait doesn't hold up
+    // the others: they may be the ones it waits for)
+    for (size_t k = 0; k < s_sdlWaiting.size();)
     {
-        SDL_Gamepad* pad = s_sdlWaiting.front();
+        SDL_Gamepad* pad = s_sdlWaiting[k];
         const std::string id = SdlGamepad_Id(pad);
         const int i = g_padPorts.Arrive(id);
-        if (i < 0) break;
-        s_sdlWaiting.erase(s_sdlWaiting.begin());
+        if (i < 0)
+        {
+            k++;
+            continue;
+        }
+        s_sdlWaiting.erase(s_sdlWaiting.begin() + (std::ptrdiff_t)k);
         s_sdlSlot[i] = pad;
         s_sdlId[i] = id;
         SDL_SetGamepadPlayerIndex(pad, i);   // (lights the matching player LED, where the pad has them)
         LOG_INFO("Controller {} connected through SDL: {}", i + 1, SdlName(pad));
+    }
+    g_padPorts.Looked();
+    if (s_xinputWaits)   // (whom it waited for may have been found just now)
+    {
+        s_xinputNextScan = 0;
+        XInputScan();
     }
 }
 
@@ -220,7 +274,11 @@ void SdlScan()
 // 2 ms and looks for added/removed pads at most every 250 ms. False when SDL isn't available.
 bool SdlUpdate()
 {
-    if (!SdlStart()) return false;
+    if (!SdlStart())
+    {
+        g_padPorts.Looked();   // (XInput's are all there are)
+        return false;
+    }
     ULONGLONG now = GetTickCount64();
     if (now - s_sdlUpdatedAt >= 2)
     {

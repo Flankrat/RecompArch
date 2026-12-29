@@ -402,6 +402,33 @@ int main()
         CHECK(s_embedArg == embed && !s_padPorts.empty() && s_padPorts.find_first_not_of("0123456789abcdef,/") == std::string::npos);
         End();
     }
+    // the numbers of the game are the hub's, and the next game's
+    Start();
+    CHECK(s_padPorts == PadPorts_HandOver());
+    PadPorts game;
+    const std::string three = "Pad three\n\nusb/3";
+    game.Take(s_padPorts.substr(0, s_padPorts.find('/')));
+    CHECK(!game.Settled() && game.Arrive(three) == 0 && game.Arrive(two) == 1 && game.Settled());
+    game.Leave(two);
+    CHECK(g_padPorts.Arrive("Pad four\n\nusb/4") == 0);     // (what the hub saw first)
+    s_said.push_back("@@hub pads " + game.Text());
+    s_said.push_back("@@hub remotes ,,1" + g_remotePorts.Text().substr(4));
+    HubGame_Poll();
+    CHECK(g_padPorts.PortOf("Pad four\n\nusb/4") >= 1 && g_padPorts.Arrive(three) == 0);
+    CHECK(g_remotePorts.PortOf(remote) == 2);
+    const std::string now = PadPorts_HandOver();
+    End();
+    Start();
+    CHECK(s_padPorts == now);
+    End();
+    for (const std::string& id : { std::string("Pad four\n\nusb/4"), three, two }) g_padPorts.Leave(id);
+    PadPorts_TakeOver("");
+    CHECK(g_padPorts.Arrive(one) == 0 && g_padPorts.Arrive(two) == 1);
+    g_padPorts.Leave(one), g_remotePorts.Leave(remote);
+    PadPorts_TakeOver("");
+    CHECK(g_remotePorts.Arrive(remote, 0b1000) == 3);
+    Start();
+    End();
     g_padPorts.Leave(two), g_remotePorts.Leave(remote);
     PadPorts_TakeOver("");
     CHECK(PadPorts_HandOver().empty() && g_padPorts.Arrive(two) == 0);      // a game without a hub: from 1

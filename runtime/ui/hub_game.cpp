@@ -79,6 +79,8 @@ void Handle(const std::string& line)
             s_gaveUp = rest == "state gave-up";
             s_quietMs = 0;
         }
+        else if (rest.rfind("pads ", 0) == 0) g_padPorts.Take(rest.substr(5));   // (input/pad_ports.h)
+        else if (rest.rfind("remotes ", 0) == 0) g_remotePorts.Take(rest.substr(8));
         else if (rest.rfind("scan ", 0) == 0) s_scan = rest.substr(5);
         else if (rest == "fullscreen 1" || rest == "fullscreen 0") s_fullscreenRequest = rest.back() == '1';
         else if (rest == "ontop 1" || rest == "ontop 0") s_onTop = rest.back() == '1';

@@ -136,7 +136,6 @@ void PortsTests(void (*check)(bool, int, const char*))
     CHECK(Slots() == "----");
     Plug(c, 5);
     CHECK(Slots() == "--C-");                 // back before the others: still player 3
-    b.path = "p9";                                  // plugged in somewhere else: its model tells
     Plug(b, 6);
     CHECK(Slots() == "-BC-");
     Plug(same, 7);
@@ -145,12 +144,21 @@ void PortsTests(void (*check)(bool, int, const char*))
     CHECK(Slots() == "CBCE");
     Plug(a, 9);
     CHECK(Slots() == "CBCE");                 // a fifth one waits
-    Pull(same), Pull(last), Pull(a);
+    Pull(last);
+    CHECK(Slots() == "CBCA");                 // until there is a free one
+    Pull(same), Pull(a);
     CHECK(Slots() == "-BC-");
     Pull(b), Pull(c);
+    CHECK(Slots() == "----");
+    a.path = "p8";                                  // plugged in somewhere else: its number tells
+    Plug(a, 12);
+    CHECK(Slots() == "---A");
+    Pull(a);
 
     // a game: a program of its own, with the numbers the hub hands over ("" without a hub) and what is plugged in then
-    const auto begins = [](const std::string& numbers) { PadPorts_TakeOver(numbers); };
+    // (it waits for the hub's as long as the test wants: gives() ends that)
+    const auto begins = [](const std::string& numbers) { PadPorts::s_waitMs = 1000000000, PadPorts_TakeOver(numbers); };
+    const auto gives = [] { PadPorts::s_waitMs = 0; };
     const auto over = [&] {
         for (SDL_Gamepad* p : g_pads)
             if (p->there) Pull(*p);
@@ -186,7 +194,97 @@ void PortsTests(void (*check)(bool, int, const char*))
     Plug(last, 28);
     CHECK(Slots() == "EB--");                       // a new one: the lowest free number
     CHECK(over());
+
+    // several ports are free, and a new one comes that is only the same model as somebody who left: the lowest free
+    // number, not that one's
+    static SDL_Gamepad d1{ 0, "D pad", "71", "q1", false }, d2{ 0, "D pad", "72", "q2", false }, d3{ 0, "D pad", "73", "q3", false },
+        n1{ 0, "N pad", nullptr, "r1", false }, n2{ 0, "N pad", nullptr, "r2", false };
+    begins("");
+    Plug(a, 40), Slots(), Plug(d1, 41), Slots(), Plug(d2, 42);
+    CHECK(Slots() == "ADD-");
+    Pull(a), Slots(), Pull(d1), Slots(), Pull(d2);
+    CHECK(Slots() == "----");
+    Plug(d3, 43);
+    CHECK(Slots() == "D---");
+    CHECK(over());
+    begins("");
+    Plug(a, 44), Slots(), Plug(n1, 45);             // (no serial number: the place where it was plugged in)
+    CHECK(Slots() == "AN--");
+    Pull(a), Slots(), Pull(n1);
+    CHECK(Slots() == "----");
+    Plug(n2, 46);
+    CHECK(Slots() == "N---");
+    Plug(n1, 47);
+    CHECK(Slots() == "NN--");
+    CHECK(over());
+
+    // another one is switched on while the game starts, and the game finds it first
+    begins("");
+    Plug(b, 50);
+    CHECK(Slots() == "B---");
+    hub = PadPorts_HandOver();
+    Plug(last, 51);
+    CHECK(Slots() == "BE--");                       // what the hub says
+    CHECK(over());
+    begins(hub);
+    Plug(last, 52), Plug(b, 53);
+    CHECK(Slots() == "BE--");                       // and what the game says
+    CHECK(over());
+    begins(hub);
+    Plug(last, 54), Slots(), Plug(b, 55);           // the one the hub knows takes a moment longer
+    CHECK(Slots() == "BE--");
+    CHECK(over());
+    begins(hub);                                    // it was unplugged while the game started: the port is free
+    Plug(last, 56);
+    CHECK(Slots() == "----");                       // (it may still come)
+    gives();
+    CHECK(Slots() == "E---");
+
+    // the hub takes the numbers of its game, whatever it had itself
+    CHECK(over());
+    begins("");
+    Plug(a, 60), Slots(), Plug(b, 61), Slots(), Plug(last, 62);
+    CHECK(Slots() == "ABE-");
+    const std::string game = PadPorts_HandOver();
+    CHECK(over());
+    begins("");
+    Plug(last, 63), Slots(), Plug(b, 64), Slots(), Plug(a, 65), Slots(), Plug(c, 66);
+    CHECK(Slots() == "EBAC");
+    PadPorts_TakeOver(game);
+    CHECK(Slots() == "ABEC");                       // (the game hasn't seen C yet: it keeps its number)
+    CHECK(PadPorts_HandOver().substr(0, game.size() - 2) == game.substr(0, game.size() - 2));
+    CHECK(over());
 #ifdef _WIN32
+    begins("");
+    Plug(b, 70);                                    // (the same with an Xbox controller: XInput's come first)
+    CHECK(Slots() == "B---");
+    hub = PadPorts_HandOver();
+    g_xinput[0] = true;
+    CHECK(Slots() == "B0--");
+    CHECK(over());
+    begins(hub);
+    g_xinput[0] = true, Plug(b, 71);
+    CHECK(Slots() == "B0--");
+    PadPorts_TakeOver([] {                          // the hub takes a game's numbers that has them the other way round
+        PadPorts other;
+        other.Arrive("XInput\n0\n"), other.Arrive("B pad\n\np2");
+        return other.Text();
+    }());
+    CHECK(Slots() == "0B--");
+    CHECK(over());
+    begins(hub);                                    // B went while the game started
+    g_xinput[0] = true;
+    CHECK(Slots() == "----");
+    gives();
+    CHECK(Slots() == "0---");
+    CHECK(over());
+    begins("");                                     // XInput's numbers 1 and 2 left; its number 3 is neither of them
+    Plug(a, 72), Slots(), g_xinput[0] = true, Slots(), g_xinput[1] = true;
+    CHECK(Slots() == "A01-");
+    CHECK(over());
+    g_xinput[2] = true;
+    CHECK(Slots() == "2---");
+    CHECK(over());
     begins("");
     g_xinput[1] = true;
     CHECK(Slots() == "1---");                       // one alone is player 1, whatever number XInput gives it
