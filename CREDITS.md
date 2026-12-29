@@ -485,8 +485,8 @@ The Linux release carries the Xbox 360 core's part of that: ReXGlue's SDK as the
 made it (its `.so` files and static libraries, headers and codegen tool, from the same source and
 patches, with the same libraries bundled and the same licence terms) and `cores/x360`, with
 `licenses/rexglue/` (and its `SOURCE.txt`, the corresponding source of the LGPL parts) and
-`licenses/RecompArch-cores-x360-LICENSE.txt`; xboxrecomp and capstone are not in it (the
-original Xbox core is not on Linux yet), and neither are their licence files.
+`licenses/RecompArch-cores-x360-LICENSE.txt`; and, as on Windows, `cores/xbox` with xboxrecomp's
+patched source and capstone (its Linux library), with their licence files.
 An Android app built with the Xbox 360 build kit (`tools/package_android.sh -x`; not in releases
 yet) builds an Xbox 360 game's library on the phone and carries, besides ReXGlue's Android
 libraries and codegen tool (as above, `licenses/rexglue/` with `SOURCE.txt`):
@@ -521,25 +521,32 @@ licences: `0001-raster-depth-plane`, `0002-self-suspend-early-resume`, `0003-ras
 `0006-present-hook`, `0008-kernel-log-path`, `0009-posix-get-thread-id` (the thread ID on
 Linux, batch 11), `0010-mingw-xaudio2-default-library` (the MinGW-w64 build's link),
 `0011-guest-priorities-above-the-host-s-ordinary-threads` (a title's workers get the processor on
-a busy PC), `0020-frame-capture-and-times`, `0021-raw-render-back-end` (what RecompArch's own
+a busy PC), `0012-posix-hosted-build` (on Linux the host program supplies pictures, sound and
+pads), `0014-posix-x86-64-trapped-registers` (Linux: more instructions that touch the hardware),
+`0015-hidden-thread-local-registers` (Linux: the game's registers found faster),
+`0020-frame-capture-and-times`, `0021-raw-render-back-end` (what RecompArch's own
 graphics-card renderer, `cores/xbox/gpu/`, is given), `0022-show-a-frame-when-it-is-finished`,
 `0023-answer-kickoffs-at-every-command`, `0025-blend-skinned-vertices` (fixed-function meshes
 that bend, D3D's vertex blending; for both renderers, not behind the console-fixes switch),
 `0026-read-the-other-channel-orders`, `0027-dot-product-texture-coordinates`,
 `0028-two-dimensional-copies`, `0029-surfaces-of-five-bits-a-colour`,
 `0030-leave-out-what-no-game-uses`, `0031-textures-outside-memory`,
+`0032-keep-the-gpu-s-done-until-its-place-is-known` (a game never waits for a lost signal),
 `0040-waking-waiting-and-timing-out-in-the-console-s-order` (threads and USB),
 `0041-scan-the-whole-lap-at-a-ring-wrap` (no commands lost where the title's pushbuffer ring wraps;
 for both renderers, not behind the console-fixes switch),
+`0042-guest-cpu-by-priority` (Linux: the order of a title's threads kept by the runtime),
+`0043-drawing-threads-count-apart` (software drawing: threads no longer wait for each other),
 `0050-ask-our-own-kernel-functions-first`, `0051-directory-object-argument-sizes`,
 `0052-tell-what-guest-memory-is-there`, `0053-tell-whether-the-physical-window-is-there`,
 `0054-hold-the-physical-window-with-the-ram` and `0060-fill-eight-pixels-at-a-time` (the software
 renderer's triangles in vectors; its new files `nv2a_fill.h` and `nv2a_fill_rows.h` are RecompArch's own, MIT too) change
 xboxrecomp's own files (MIT), and so do the single comment lines in `cores/xbox/toolkit-edits.json`;
-`0004-mute-opens-no-audio-device`, `0005-meter-the-final-mix` and `0007-apu-mix-sink` change
-`src/apu/apu_core.c`, which comes from xemu, so those patches are under LGPL-2.1-or-later like
-the file they change; `0024-load-the-encode-processors-program` changes `src/apu/apu_dsp.c` and is
-under LGPL-2.1-or-later for the same reason.
+`0004-mute-opens-no-audio-device`, `0005-meter-the-final-mix`, `0007-apu-mix-sink` and the parts of
+0012 and 0042 in `src/apu/` change `src/apu/apu_core.c` and the other sound files, which come from
+xemu, so those are under LGPL-2.1-or-later like the files they change;
+`0024-load-the-encode-processors-program` changes `src/apu/apu_dsp.c` and is under
+LGPL-2.1-or-later for the same reason.
 Our own Xbox 360 test program (`tools/x360_test/`) is written from ReXGlue's and Xenia's description of
 the console's file format and system calls (headers under `include/rex/kernel/types/`, `include/rex/xenos/`,
 `src/kernel/`, BSD-3-Clause); no code of theirs, and nothing of the console's maker, is in it.
