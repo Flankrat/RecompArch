@@ -52,6 +52,7 @@ uint32_t s_code_word = 0;
 Four s_now[16]; // an input that no array feeds has this value
 uint32_t s_kind = 0; // what is being drawn; 0: nothing. 1 points, 2 lines, 3 a loop of them, 4 a strip; from 5 on triangles
 int Shape() { return s_kind == 1 ? 1 : s_kind < 5 ? 2 : 3; } // how many corners each has
+float PointSize(float v) { return v >= 1 ? std::min(v, 8192.f) : 1; } // (what is no number is 1, too)
 float LineWidth() { return std::max(float(R(kLineWidth) & 0x1FF) / 8, 1.f); } // (eighths of a pixel; 0 before a program sets it)
 bool PointsHaveSizes() { return R(kOutputs) >> 5 & 1; } // the vertex program says how large each one is
 struct Corner
@@ -776,8 +777,7 @@ void Point(const Seen& a)
     int count = 1, now = 0;
     corners[0][0] = a;
     if (!Cut(corners, count, now, p)) return;
-    float size = PointsHaveSizes() ? a.out[6][0] : F(kPointSize);
-    size = size >= 1 ? std::min(size, 8192.f) : 1;
+    const float size = PointSize(PointsHaveSizes() ? a.out[6][0] : F(kPointSize));
     const int64_t half = int64_t(std::lround(size * 128));
     d.sprite_left = float(double(p[0].x - half) / 256), d.sprite_top = float(double(p[0].y - half) / 256), d.sprite_size = size;
     const auto beside = [&](int x, int y) { return Place{ p[0].x + x * half, p[0].y + y * half, p[0].z, p[0].one_over_w }; };
@@ -934,8 +934,11 @@ void Gather(CardDrawing& c, Kind kind) // all but the corners
     }
     for (uint32_t k = 0; k < 3; k++) c.stretch[k] = F(kStretch + 4 * k), c.move[k] = F(kMove + 4 * k);
     c.near_ = std::min(d.near_, d.far_), c.far_ = std::max(d.near_, d.far_);
-    c.clamp_depth = R(kDepthControl) >> 4 & 1, c.two_sides = R(kTwoSides) & 1, c.flat = R(kFlat) == 0x1D00, c.front_clockwise = R(kFrontIs) == 0x900;
-    c.shape = Shape(), c.line_width = LineWidth(), c.point_size = std::max(F(kPointSize), 1.f), c.point_sizes = PointsHaveSizes(), c.sprites = d.sprites;
+    c.clamp_depth = R(kDepthControl) >> 4 & 1;
+    // (a depth is stored from 0 to 1, so ends further out hold nothing back; Vulkan wants them inside)
+    if (c.clamp_depth) c.near_ = std::clamp(c.near_, 0.f, 1.f), c.far_ = std::clamp(c.far_, 0.f, 1.f);
+    c.two_sides = R(kTwoSides) & 1, c.flat = R(kFlat) == 0x1D00, c.front_clockwise = R(kFrontIs) == 0x900;
+    c.shape = Shape(), c.line_width = LineWidth(), c.point_size = PointSize(F(kPointSize)), c.point_sizes = PointsHaveSizes(), c.sprites = d.sprites;
     if (R(kCull) & 1 && c.shape == 3) c.cull_front = R(kCullWhich) == 0x408 || R(kCullWhich) == 0x404, c.cull_back = R(kCullWhich) == 0x408 || R(kCullWhich) == 0x405;
     c.planes = R(kCutPlanes);
     c.push = R(kPushFill) & 1 && c.shape == 3, c.push_slope = F(kPushSlope), c.push_steps = F(kPushSteps);
@@ -1069,6 +1072,15 @@ void Draw()
     bool floats = d.colours && d.colour_format == 11;
     for (uint32_t n = 0; n < 16; n++) floats = floats || (d.program.units >> n & 1 && s_textures[n].there && HasFloats(s_textures[n].format));
 
+    // Nor does a card get numbers that are none, or endless: Vulkan doesn't say what comes of them
+    const auto no_number = [](uint32_t method, uint32_t count) {
+        for (uint32_t k = 0; k < count; k++)
+            if (!std::isfinite(F(method + 4 * k))) return true;
+        return false;
+    };
+    const bool here = floats || no_number(kDepthNear, 1) || no_number(kDepthFar, 1) || no_number(kStretch, 3) || no_number(kMove, 3)
+                      || (R(kPushFill) & 1 && (no_number(kPushSlope, 1) || no_number(kPushSteps, 1)));
+
     static CardDrawing card, before; // (their lists keep their memory)
     bool by_card = false;
     if (g_card || g_keep)
@@ -1085,7 +1097,7 @@ void Draw()
             },
             [&](uint32_t a, uint32_t b, uint32_t c) { card.triangles.insert(card.triangles.end(), { a, b, c }); });
         if (fine && card.triangles.empty()) return;
-        if (fine && g_keep && !floats && Places(card))
+        if (fine && g_keep && !here && Places(card))
         {
             Gather(card, kNamed);
             if (g_keep->draw(card)) return;
@@ -1104,7 +1116,7 @@ void Draw()
             if (d.depth_at) take(d.depth_at, d.depth_pitch, d.deep ? 4 : 2);
             g_memory_changes++;
         }
-        if (fine && g_card && !floats)
+        if (fine && g_card && !here)
         {
             Gather(card, kWithPictures);
             for (int t = 0; t < card.colours; t++) before.colour[t].pixels = card.colour[t].pixels;

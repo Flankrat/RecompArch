@@ -65,10 +65,12 @@ bool TooMuch(uint64_t width, uint64_t height)
     return true;
 }
 
-Area Drawable() // the target's area, cut to the scissor
+// The target's area, cut to the scissor. No target is larger than 4096 x 4096, whatever the registers say: what lies further out is nowhere
+// (a line's pixels would come out in the next line, and the graphics card would be told to clear a rectangle of less than nothing)
+Area Drawable()
 {
     const auto cut = [](uint32_t a, uint32_t b) {
-        const uint32_t from = std::max(a & 0xFFFF, b & 0xFFFF), to = std::min((a & 0xFFFF) + (a >> 16), (b & 0xFFFF) + (b >> 16));
+        const uint32_t from = std::max(a & 0xFFFF, b & 0xFFFF), to = std::min({ (a & 0xFFFF) + (a >> 16), (b & 0xFFFF) + (b >> 16), 4096u });
         return std::pair(from, std::max(from, to));
     };
     const auto [left, right] = cut(Reg(0, kWidth), Reg(0, kScissorX));

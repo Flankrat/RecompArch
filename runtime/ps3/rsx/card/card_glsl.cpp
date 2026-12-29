@@ -343,6 +343,7 @@ struct PixelWriter
     // twice four. Only those used in both are kept as bits.
     uint32_t full[2] = {}, half[2] = {}; // a bit per register
     uint32_t written = 0;                // instructions, so that programs that jump about cleverly don't grow without end
+    static constexpr uint64_t kEndless = 1ull << 48; // counted no further: loops in each other would come round to a small number
     int loops = 0;
     bool together = true; // all four neighbours are here: the card may compare them
 
@@ -547,7 +548,7 @@ struct PixelWriter
                     if (!Block(at + 1, after, depth + 1, once)) return false;
                     loops--;
                     to += "}\n";
-                    work += once * i.count;
+                    work = std::min(work + once * i.count, kEndless);
                     if (before && !loops) together = true;
                     at = after;
                     break;

@@ -523,6 +523,7 @@ bool Prepare(CardDrawing& c, Ready& r)
     std::string vertex_text;
     if (!VertexText(*c.vertex, c.planes, cut_depth, c.shape != 1 ? Points::None : c.point_sizes ? Points::OwnSizes : Points::OneSize, vertex_text)) return Missing("a vertex program the graphics card can't have (the processor draws it)"), false;
     if (!Translate(c, r.pixel)) return Missing("a pixel program the graphics card can't have (the processor draws it)"), false;
+    if (sizeof(PixelBlock) + r.pixel.constants.size() * sizeof(Four) > most.maxUniformBufferRange) return Missing("a small program with this many numbers of its own on the graphics card (the processor draws it)"), false;
     // A card that doesn't answer for seconds is taken away from the program. The processor stops at a set amount of work (Work)
     const uint64_t squares = uint64_t(c.area.right - c.area.left) * (c.area.bottom - c.area.top) / 4 + 1;
     if (r.pixel.work > (1ull << 34) / squares) return Missing("a small program with this many turns on the graphics card (the processor draws it)"), false;
