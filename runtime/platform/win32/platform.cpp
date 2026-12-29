@@ -56,23 +56,31 @@ void Platform_LogHost()
     }
 }
 
-// Before the program ends: its threads of low priority become normal ones. A process is gone only when each of its threads has run once
-// more to end itself, and on a full computer one of idle priority gets no processor for seconds. NVIDIA's D3D11 driver keeps such a thread:
-// the game had saved and ended, and its process was still there 5 s later
+static std::atomic<bool> s_ending{ false };   // the program ends: no thread makes itself slower any more (Thread_SetPriority)
+
+// Before the program ends: each of its threads below normal priority becomes a normal one. A process is gone only when each of its threads
+// has run once more to end itself, and on a full computer one below normal gets no processor for seconds. NVIDIA's D3D11 driver keeps one of
+// idle priority, and our own that build shaders are below normal (gx/renderer.cpp): the game had saved and ended, and its process was still
+// there 5 s later. Looked through again until none is left, because one can be made meanwhile
 static void RaiseSlowThreads()
 {
-    const HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);   // (every process' threads: it can't be asked for less)
-    if (all == INVALID_HANDLE_VALUE) return;
-    THREADENTRY32 t{ sizeof(t) };
-    for (BOOL more = Thread32First(all, &t); more; more = Thread32Next(all, &t))
+    s_ending = true;
+    for (int pass = 0, raised = 1; raised && pass < 10; pass++)
     {
-        if (t.th32OwnerProcessID != GetCurrentProcessId()) continue;
-        const HANDLE h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION | THREAD_SET_LIMITED_INFORMATION, FALSE, t.th32ThreadID);
-        if (!h) continue;
-        if (GetThreadPriority(h) < THREAD_PRIORITY_NORMAL) SetThreadPriority(h, THREAD_PRIORITY_NORMAL);
-        CloseHandle(h);
+        raised = 0;
+        const HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);   // (every process' threads: it can't be asked for less)
+        if (all == INVALID_HANDLE_VALUE) return;
+        THREADENTRY32 t{ sizeof(t) };
+        for (BOOL more = Thread32First(all, &t); more; more = Thread32Next(all, &t))
+        {
+            if (t.th32OwnerProcessID != GetCurrentProcessId()) continue;
+            const HANDLE h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION | THREAD_SET_LIMITED_INFORMATION, FALSE, t.th32ThreadID);
+            if (!h) continue;
+            if (GetThreadPriority(h) < THREAD_PRIORITY_NORMAL && SetThreadPriority(h, THREAD_PRIORITY_NORMAL)) raised++;
+            CloseHandle(h);
+        }
+        CloseHandle(all);
     }
-    CloseHandle(all);
 }
 
 // both are the program ending on purpose: no crash report for this session (crash_report.h)
@@ -680,6 +688,7 @@ void Thread_SetName(const char* name)
 
 void Thread_SetPriority(ThreadPriority p)
 {
+    if (s_ending && p != ThreadPriority::TimeCritical) return;   // (RaiseSlowThreads)
     SetThreadPriority(GetCurrentThread(),
                       p == ThreadPriority::TimeCritical ? THREAD_PRIORITY_TIME_CRITICAL : THREAD_PRIORITY_BELOW_NORMAL);
 }

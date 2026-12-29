@@ -85,7 +85,7 @@ class FamilyTest(unittest.TestCase):
         if not os.path.exists(cls.family):
             objects = [path(os.path.basename(name) + '.o') for name in LIBRARY]
             with ThreadPoolExecutor(4) as pool:
-                list(pool.map(lambda name, made: run([*flags, *([] if windows else ['-fPIC']), '-frounding-math', '-ffp-contract=off', '-DNOMINMAX', '-c',
+                list(pool.map(lambda name, made: run([*flags, *([] if windows else ['-fPIC']), '-frounding-math', '-ffp-contract=off', '-DNOMINMAX', '-DVITA_CHECKS', '-c',
                                                       os.path.join(RUNTIME, *name.split('/')), '-o', made], name), LIBRARY, objects))
             run([*cls.cxx, '-shared', *objects, '-o', cls.family, *(['-luser32'] if windows else ['-ldl', '-lpthread'])], 'the family')
         cls.play_exe, cls.look_exe = path('vita_play.exe'), path('look.exe')
@@ -229,6 +229,11 @@ class FamilyTest(unittest.TestCase):
             for name in ('slow.bin', 'anew.bin') if slow and n > 2 else () if slow else ('whole.bin', 'place.bin'):
                 self.assertTrue(os.path.exists(self.place(name)), (n, name, lines))
             self.assertFalse(os.path.exists(os.path.join(self.folder, 'saves', 'vita', '.unfinished')))
+
+    def test_stop_does_not_wait_for_the_graphics_card(self):
+        """Putting the card away takes six seconds here. Stop still says in time that the game is through (play: else 'stop() took too long')"""
+        lines = self.play(f'pad 5 {DOWN:x}\nstop 12\n', env={**os.environ, 'RECOMP_TEST_SLOW_GRAPHICS': '6000'})
+        self.assertTrue(any(line.startswith('stopped in') for line in lines), lines)
 
     def test_killed_while_saving(self):
         """The same when the whole process is ended from outside, as when the PC goes off"""

@@ -418,6 +418,9 @@ void Play()
         s_game->changed.notify_all();
     }
     // (only now: the saves are through, and on a full computer the driver can take seconds to put the card away. Stop doesn't wait for that)
+#ifdef VITA_CHECKS
+    if (const char* slow = std::getenv("RECOMP_TEST_SLOW_GRAPHICS")) std::this_thread::sleep_for(std::chrono::milliseconds(std::atoi(slow)));
+#endif
     s_game->card.reset();
 }
 

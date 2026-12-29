@@ -11,7 +11,7 @@
 // outright, the build and what it started end too. And a game that starts itself again (Platform_Restart)
 // has the arguments it had, with the controllers' numbers of that moment. It runs in a new folder of its own.
 // It may itself run at a lower priority (a test queue): the checks compare with its own.
-// On Windows also: a program that ends itself makes its threads of idle priority normal first, or a full computer keeps it for seconds.
+// On Windows also: a program that ends itself makes its threads below normal priority normal ones first, or a full computer keeps it for seconds.
 // Usage: recomparch_child_test   (exit code 0 when every check passes)
 #include "input/pad_ports.h"
 #include "platform/platform.h"
@@ -46,7 +46,11 @@ void Log_Write(int, const std::string& text) { printf("log: %s\n", text.c_str())
     std::exit(5);
 }
 void NativeReport_Write() {}
+#ifdef _WIN32
+void CrashReport_SessionEnd();   // (starts a thread in the middle of the end, for TestSlowThreads)
+#else
 void CrashReport_SessionEnd() {}
+#endif
 void Gamepad_StopRumble() {}
 #ifndef _WIN32
 void Window_RunEventLoop() {}
@@ -184,44 +188,74 @@ static int Part(const fs::path& self, const fs::path& dir, const std::string& pa
 }
 
 #ifdef _WIN32
-// A program with a waiting thread of idle priority, as NVIDIA's D3D11 driver has one: says the thread's number, and ends itself at a line
-static int IdleThread(bool outright)
+static bool s_lateThread = false;
+static bool GetLine()
 {
-    std::thread([] {
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE);
+    char line[64];
+    return fgets(line, sizeof line, stdin) != nullptr;
+}
+static void SlowThread(int priority)
+{
+    std::thread([priority] {
+        SetThreadPriority(GetCurrentThread(), priority);
         printf("%lu\n", GetCurrentThreadId());
         fflush(stdout);
         Sleep(INFINITE);
     }).detach();
-    if (getchar() == EOF) return 4;
+}
+// (the program calls it in its end, before the threads are raised)
+void CrashReport_SessionEnd()
+{
+    if (!s_lateThread) return;
+    SlowThread(THREAD_PRIORITY_BELOW_NORMAL);
+    GetLine();   // ("go on": the test has its handle)
+}
+// A program with waiting threads of low priority: an idle one, as NVIDIA's D3D11 driver has, and one below normal, as those that build our shaders
+// (gx/renderer.cpp). Says their numbers and ends itself at a line. In the middle of its end comes a third one (CrashReport_SessionEnd above)
+static int SlowThreads(bool outright)
+{
+    SlowThread(THREAD_PRIORITY_IDLE);
+    SlowThread(THREAD_PRIORITY_BELOW_NORMAL);
+    if (!GetLine()) return 4;
+    s_lateThread = true;
     if (outright) Platform_Terminate(7);
     Platform_ExitProcess(7);
 }
 
-// Not how long the end takes (that depends on what else the computer does), but the priority the thread had in the end: a handle still tells it
-static void TestIdleThread(const fs::path& self, const fs::path& dir, const char* how)
+// Not how long the end takes (that depends on what else the computer does), but the priority the threads had in the end: a handle still tells it
+static void TestSlowThreads(const fs::path& self, const fs::path& dir, const char* how)
 {
-    std::string error, said;
+    std::string error;
     PlatformChild* c = Platform_StartChildPiped(self, { how }, dir, error);
+    CHECK(c != nullptr);
     int code = 0;
-    while (c && said.empty())
+    std::vector<HANDLE> threads;
+    std::string before, after;
+    const auto open = [&](size_t count) {
+        while (c && threads.size() < count)
+        {
+            for (const std::string& l : Platform_ChildLines(c))
+                if (const HANDLE h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, std::strtoul(l.c_str(), nullptr, 10)))
+                    before += " " + std::to_string(GetThreadPriority(h)), threads.push_back(h);
+            if (threads.size() < count && Platform_ChildDone(c, code)) c = nullptr;   // (it ended too early)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    };
+    open(2);
+    CHECK(before == " -15 -1" || before == " -1 -15");
+    CHECK(c && Platform_ChildSend(c, "end"));
+    open(3);                                                    // (the one made meanwhile)
+    CHECK(before.ends_with(" -1") && threads.size() == 3);
+    CHECK(c && Platform_ChildSend(c, "go on"));
+    CHECK(c && !Wait(c, code) && code == 7);
+    for (const HANDLE h : threads)
     {
-        for (const std::string& l : Platform_ChildLines(c)) said = l;
-        if (said.empty() && Platform_ChildDone(c, code)) c = nullptr;
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        CHECK(WaitForSingleObject(h, 20000) == WAIT_OBJECT_0);
+        after += " " + std::to_string(GetThreadPriority(h));
+        CloseHandle(h);
     }
-    const HANDLE thread = c ? OpenThread(THREAD_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, std::strtoul(said.c_str(), nullptr, 10)) : nullptr;
-    CHECK(thread != nullptr);
-    if (!thread) return;
-    const int before = GetThreadPriority(thread);
-    CHECK(before == THREAD_PRIORITY_IDLE);
-    CHECK(Platform_ChildSend(c, "end"));
-    CHECK(!Wait(c, code) && code == 7);
-    CHECK(WaitForSingleObject(thread, 20000) == WAIT_OBJECT_0);
-    const int after = GetThreadPriority(thread);
-    CHECK(after == THREAD_PRIORITY_NORMAL);
-    printf("%s: its waiting thread's priority %d, in the end %d\n", how, before, after);
-    CloseHandle(thread);
+    CHECK(after == " 0 0 0");
+    printf("%s: its waiting threads' priorities%s, in the end%s\n", how, before.c_str(), after.c_str());
 }
 #endif
 
@@ -315,7 +349,7 @@ int main(int argc, char** argv)
         return std::system(command.c_str()) == 0 ? 0 : 3;
     }
 #ifdef _WIN32
-    if (argc == 2 && (!std::strcmp(argv[1], "--idle-terminate") || !std::strcmp(argv[1], "--idle-exit"))) return IdleThread(!std::strcmp(argv[1], "--idle-terminate"));
+    if (argc == 2 && (!std::strcmp(argv[1], "--slow-terminate") || !std::strcmp(argv[1], "--slow-exit"))) return SlowThreads(!std::strcmp(argv[1], "--slow-terminate"));
 #endif
     // the piped child: says it, and stays until it gets a line
     if (argc == 2 && !std::strcmp(argv[1], "--piped"))
@@ -381,8 +415,8 @@ int main(int argc, char** argv)
     TestRestart(self, dir);
     TestEnds(self, dir);
 #ifdef _WIN32
-    TestIdleThread(self, dir, "--idle-terminate");
-    TestIdleThread(self, dir, "--idle-exit");
+    TestSlowThreads(self, dir, "--slow-terminate");
+    TestSlowThreads(self, dir, "--slow-exit");
 #endif
     std::error_code ec;
     fs::remove_all(dir, ec);

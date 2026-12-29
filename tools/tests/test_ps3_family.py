@@ -40,7 +40,7 @@ class FamilyTest(unittest.TestCase):
         objects = []
         for s in sources:
             objects.append(str(cls.here / (s.stem + ".o")))
-            subprocess.run([*system.CXX, *system.CXX_OPTIONS, *shared, "-c", "-o", objects[-1], str(s)], check=True)
+            subprocess.run([*system.CXX, *system.CXX_OPTIONS, *shared, "-DPS3_CHECKS", "-c", "-o", objects[-1], str(s)], check=True)
         cls.library = str(cls.here / ("recomparch_ps3.dll" if WINDOWS else "recomparch_ps3.so"))
         subprocess.run([*system.CXX, "-shared", "-o", cls.library, *objects, *(["-luser32"] if WINDOWS else ["-pthread", "-ldl"])], check=True)
         cls.hub = str(cls.here / "hub.exe")
@@ -58,8 +58,8 @@ class FamilyTest(unittest.TestCase):
         (self.saves / "ps3" / "app_home").mkdir(parents=True, exist_ok=True)
         (self.saves / "ps3" / "app_home" / name).write_bytes(b"")
 
-    def play(self, *options, program=None, code=None):
-        r = subprocess.run([self.hub, self.library, str(program or self.program), str(code or self.code), str(self.saves), *options], capture_output=True, timeout=300)
+    def play(self, *options, program=None, code=None, **environment):
+        r = subprocess.run([self.hub, self.library, str(program or self.program), str(code or self.code), str(self.saves), *options], capture_output=True, timeout=300, env={**os.environ, **environment})
         return r.returncode, r.stdout.decode().splitlines()
 
     def said(self, lines):
@@ -336,6 +336,15 @@ class FamilyTest(unittest.TestCase):
         status, lines = self.play("--stop-early")
         self.assertEqual(status, 0, lines)
         self.assertEqual(lines, ["stop: 0", "pictures: 0, last 0 x 0 00000000, red 0", "sound: 0 blocks, loudest 0.00 0.00, 0 changes of sign"])
+
+    def test_stop_does_not_wait_for_the_graphics_card(self):
+        """Putting the card away takes a minute here. Stop still says that the game is through, and the process may end there: its save is whole."""
+        began = time.monotonic()
+        status, lines = self.play("--seconds=1", "--leave", RECOMP_TEST_SLOW_GRAPHICS="60000")
+        self.assertEqual(status, 0, lines)
+        self.assertIn("stop: 0", lines)
+        self.assertLess(time.monotonic() - began, 55, lines)
+        self.assertEqual((self.saves / "ps3" / "dev_hdd0" / "game" / "FAMILY001" / "save").read_bytes(), b"\0\0\0\1")
 
     def test_a_fault_is_told(self):
         self.flag("fault")

@@ -86,6 +86,7 @@ struct RaGame
     bool compiled = false;                  // `code` holds this program
     std::atomic<bool> paused{ false }, running{ false }, stopping{ false }, over{ false };
     std::atomic<bool> atOnce{ false };      // (with stopping:) not even a save is waited for
+    bool saved = false;                     // under lock: the program is over and its saves are settled; the console is only switched off yet
     n3ds::StuckRule stuck;
     std::atomic<uint32_t> percent{ 0 };     // of the console's speed, over the last second
     std::mutex lock;
@@ -104,6 +105,14 @@ void Tell(const char* title, const std::string& text)
 {
     Say(RA_LOG_WARN, std::format("{}: {}", title, text));
     s_game->host->notice(s_game->host, RA_NOTICE_WARNING, title, text.c_str());
+}
+
+// The saves are settled (after RecompArch::EndSaves): Stop needn't wait for what is left
+void SavesAreThrough()
+{
+    std::lock_guard lock(s_game->lock);
+    s_game->saved = true;
+    s_game->changed.notify_all();
 }
 
 // ------------------------------------------------------------------ the player's controls
@@ -633,7 +642,11 @@ void RunConsole()
     std::atexit([] {
         if (s_game->over || s_game->here()) return;
         s_game->atOnce = true;
+        const auto end = Clock::now() + std::chrono::seconds(4);
         Stop(s_game);
+        // (Stop answers when the saves are through. Here the parts are destroyed next, so the console has to be off as well)
+        std::unique_lock lock(s_game->lock);
+        s_game->changed.wait_until(lock, end, [] { return s_game->over.load(); });
     });
     std::vector<std::shared_ptr<n3ds::CompiledCpu>> cores;
     // The console can start again, with this program or with another one, which must not run this one's code
@@ -667,6 +680,7 @@ void RunConsole()
         {
             if (!system.IsPoweredOn()) return;
             RecompArch::EndSaves(true);
+            SavesAreThrough();
             try { system.Shutdown(); }
             catch (const std::exception& e) { Say(RA_LOG_WARN, std::format("switching off: {}", e.what())); }
         }
@@ -713,6 +727,7 @@ void RunConsole()
     if (status != Core::System::ResultStatus::Success && status != Core::System::ResultStatus::ShutdownRequested)
         Tell("The game stopped", Sentence(status, system.GetStatusDetails()));
     RecompArch::EndSaves(n3ds::OldSavesStay(game.stopping, status));
+    SavesAreThrough();
     system.Shutdown();
 }
 
@@ -876,14 +891,19 @@ RaRunState State(RaGame* game)
     return game->paused ? RA_STATE_PAUSED : RA_STATE_RUNNING;
 }
 // Nothing is asked of the program: the console is switched off between two of its steps, and not in the middle of a
-// save, if that ends soon (RunConsole). (The host ends the process 5 seconds after its own request.)
+// save, if that ends soon (RunConsole). (The host ends the process 5 seconds after its own request.) Once the saves are
+// settled the answer is yes. Switching off gets a second more: it puts the graphics card away, which can take the driver
+// far longer on a full computer, and keeps the driver's compiled shaders for the next time. A program that hasn't begun
+// (the driver can take seconds to start, too) has nothing to save, and doesn't begin any more
 int Stop(RaGame* game)
 {
     std::unique_lock lock(game->lock);
     game->stuck.Asked(Clock::now());
     game->stopping = true;
     game->changed.notify_all();
-    return game->changed.wait_for(lock, std::chrono::seconds(4), [&] { return game->over.load(); }) ? RA_OK : RA_ERR_FAILED;
+    if (!game->changed.wait_for(lock, std::chrono::seconds(4), [&] { return game->saved || game->over || !game->running; })) return RA_ERR_FAILED;
+    game->changed.wait_for(lock, std::chrono::seconds(1), [&] { return game->over.load(); });
+    return RA_OK;
 }
 int Status(RaGame* game, char* out, size_t size)
 {
