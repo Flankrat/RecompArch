@@ -46,7 +46,10 @@ bool Ready(State& s, uint32_t i, bool to_handover)
         return s.trap(s, Trap::Unimplemented, i), false;
     // The whole machine first: VIF0 may have started a program meanwhile, which this instruction must see,
     // or stepped and compiled code read different values (how often somebody looks must make no difference).
-    CatchUp(s, *s.vu[0]);
+    // A game does its sums with these instructions, one after the other: mostly there is nobody who could have done anything to the unit, and
+    // then the rest of the machine isn't cut into slices of a few cycles, in which no block of a built program of unit 1 fits.
+    if (s.vu[0]->running || !s.bus.vu0_alone || !s.bus.vu0_alone(s.bus.user))
+        CatchUp(s, *s.vu[0]);
     return !(i & 1) || WaitForVu0(s, i, to_handover);
 }
 void StartUnit(State& s, vu::Machine& m, uint32_t address) { vu::StartAt(m, address, s.cycles); }

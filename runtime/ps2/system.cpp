@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "mips/mips_code.h"
+#include "ps2/vu_built.h"
 
 using namespace ee;
 
@@ -46,9 +47,9 @@ System::System() : ram_(RAM_SIZE), scratch_(SCRATCH_SIZE), hardware_(0x10000), v
     vu::Reset(vu_[1], 1, &vu_memory_[0xC000], &vu_memory_[0x8000]);
     vu_[0].other = &vu_[1];
     vu_[0].user = vu_[1].user = this;
-    vu_[0].unbuilt = vu_[1].unbuilt = Unbuilt;
+    vu_[0].unbuilt = vu_[1].unbuilt = Unbuilt, vu_[0].jumped = vu_[1].jumped = Jumped;
     s_.vu[0] = &vu_[0], s_.vu[1] = &vu_[1];
-    s_.bus = {ram_.data(), scratch_.data(), this, ReadHardware, WriteHardware, CatchUp};
+    s_.bus = {ram_.data(), scratch_.data(), this, ReadHardware, WriteHardware, CatchUp, [](void* user) { return hw::Vu0Alone(((System*)user)->hw_); }};
     s_.cop0[COP0_STATUS] = STATUS_EIE | STATUS_IE;
     hw::Reset(hw_, ram_.data(), scratch_.data(), &vu_[0], &vu_[1]);
     hw_.d_ctrl = 1; // (the console's kernel has switched the transfers on before a program starts)
@@ -133,14 +134,6 @@ void System::WriteHardware(void* user, uint32_t address, const void* in, uint32_
     }
     if (p >= 0x10000000 && p - 0x10000000 + size <= m.hardware_.size())
         std::memcpy(&m.hardware_[p - 0x10000000], in, size);
-    if (p == 0x10002000 && size >= 4)
-    {
-        // An order for the film decoder. Those that read the film's data (blocks of a picture, single bits) never get any here.
-        uint32_t order = 0;
-        std::memcpy(&order, in, 4);
-        if (order >>= 28; order == 1 || order == 2 || order == 4)
-            m.io.Miss(NO_FILMS);
-    }
     if (p >= 0x11000000 && p < 0x11010000)
     {
         const uint32_t at = VuAt(p);
@@ -150,9 +143,23 @@ void System::WriteHardware(void* user, uint32_t address, const void* in, uint32_
             vu::Upload(m.vu_[at >> 15], at & 0x3FFF, in, size);
     }
 }
+vu::Library System::Together(std::span<const vu::Library* const> parts, std::vector<const vu::Piece*>& all)
+{
+    all.clear();
+    for (const vu::Library* l : parts)
+        all.insert(all.end(), l->pieces, l->pieces + l->count);
+    return {all.data(), (uint32_t)all.size()};
+}
+void System::Jumped(vu::Machine& m, uint32_t start, uint32_t to)
+{
+    if (auto& t = *(System*)m.user; t.found)
+        t.found->NoteVu(&m == &t.vu_[1], start, m.code, to);
+}
 void System::Unbuilt(vu::Machine& m, uint32_t start)
 {
     auto& t = *(System*)m.user;
+    if (t.found)
+        t.found->NoteVu(&m == &t.vu_[1], start, m.code);
     if (t.collect)
         t.vu_started.insert({{&m == &t.vu_[1], start}, std::vector<uint8_t>(m.code, m.code + m.code_mask + 1)});
 }

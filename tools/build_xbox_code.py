@@ -37,7 +37,7 @@ What it builds with:
     library matches. The library uses the C runtime Windows carries (the UCRT). A development
     checkout uses the toolchain cache's sysroot (tools/fetch_toolchain.py --mingw) and a CMake and
     Ninja on the PATH (or RECOMP_CMAKE / RECOMP_NINJA).
-  - Linux (Xbox 360 games only; the original Xbox isn't built on Linux yet): the system's own C++
+  - Linux: the system's own C++
     library and headers (Debian/Ubuntu package g++), CMake and Ninja, found on the PATH. The kit
     has the same clang and lld, ReXGlue's SDK (cores/x360/sdk/: lib/ with its .so files, bin/rexglue,
     include/) and cores/x360. The game's library gets a run path to the kit's SDK relative to where
@@ -94,7 +94,7 @@ WINDOWS = os.name == 'nt'
 EXE = '.exe' if WINDOWS else ''
 NO_KIT = ('This program\'s build kit is incomplete (it brings everything Xbox and Xbox 360 games are '
           'built with: tools/mingw, tools/cmake, tools/ninja): update or reinstall the program, then build again')
-NO_LINUX_TOOLS = ('Xbox 360 games are built with your system\'s C++ library, CMake and Ninja, which this program '
+NO_LINUX_TOOLS = ('Xbox and Xbox 360 games are built with your system\'s C++ library, CMake and Ninja, which this program '
                   'can\'t bring with it: install them (Debian / Ubuntu: sudo apt install g++ cmake ninja-build; '
                   'Fedora: sudo dnf install gcc-c++ cmake ninja-build), then build again')
 
@@ -598,7 +598,7 @@ def main(argv=None):
         llvm = find_llvm()
         tools = {'cmake': shutil.which('cmake'), 'ninja': shutil.which('ninja'),
                  'C++ library': find_cxx_headers(), 'llvm': llvm,
-                 'ReXGlue SDK': find_rexglue_sdk()}
+                 'ReXGlue SDK': find_rexglue_sdk(), 'xboxrecomp': find_xboxrecomp()}
     if a.find_tools:
         for k, v in tools.items():
             print(f'{k}: {v or "(not found)"}')
@@ -649,8 +649,8 @@ def main(argv=None):
         if missing:
             return b.fail(NO_KIT + f' (missing: {", ".join(missing)})')
     elif sys.platform.startswith('linux'):
-        if not x360:
-            return b.fail("the original Xbox isn't built on Linux yet (only Xbox 360 games are)")
+        # (the original Xbox's code is C: of the g++ package it needs the C library's headers and
+        # start files, which come with it)
         missing = [k for k in ('cmake', 'ninja', 'C++ library') if not tools[k]]
         if missing:
             return b.fail(NO_LINUX_TOOLS + f' (missing: {", ".join(missing)})')
@@ -840,13 +840,22 @@ def main(argv=None):
             forget(mark)   # (a run stopped half way must not count as done)
             # (UTF-8 output: the pipeline prints arrows and the like, which a redirected Windows
             # console's code page can't encode, and it stopped on the first one)
-            if not b.run(gen, {**os.environ, 'PYTHONUTF8': '1', 'PYTHONIOENCODING': 'utf-8'}, "Reading the game's code"):
+            gen_env = {**os.environ, 'PYTHONUTF8': '1', 'PYTHONIOENCODING': 'utf-8'}
+            if not WINDOWS and os.path.isdir(os.path.join(ROOT, 'python', 'capstone')):
+                # (the kit's disassembler package, python/capstone/: Windows' embeddable Python finds
+                # it there by its ._pth file, this one is told)
+                gen_env['PYTHONPATH'] = os.path.join(ROOT, 'python')
+            if not b.run(gen, gen_env, "Reading the game's code"):
                 return False
             drop_unread(os.path.join(gen_root, a.game))
             replace_text(mark, want + '\n')
             return True
         bld = os.path.join(work, 'xbox-build')
-        configure = [cmake, '-S', src, '-B', bld] + common + mingw + [
+        tool_args = mingw if WINDOWS else [
+            f'-DCMAKE_C_COMPILER={os.path.join(bins, "clang")}', f'-DCMAKE_CXX_COMPILER={os.path.join(bins, "clang++")}',
+            '-DCMAKE_C_FLAGS=' + ' '.join(gnu_flags), '-DCMAKE_CXX_FLAGS=' + ' '.join(gnu_flags),
+            '-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld', '-DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld']
+        configure = [cmake, '-S', src, '-B', bld] + common + tool_args + [
             f'-DXBOXRECOMP_DIR={fwd(toolkit)}', f'-DRECOMP_XBOX_GEN_ROOT={fwd(gen_root)}',
             f'-DRECOMP_XBOX_OUT_DIR={fwd(output_folder(work, "xbox"))}']
         inputs = Inputs(bld=bld, gen_dir=os.path.join(gen_root, a.game, 'gen'), configure=configure,
@@ -860,7 +869,7 @@ def main(argv=None):
             print('build_xbox_code: the game\'s code was read from these same files before: not read again', flush=True)
         elif not read_again():
             return b.fail('reading the game\'s code failed (see the log)')
-        fresh_build_dir(bld, src, os.path.join(bins, 'clang.exe'), toolchain)
+        fresh_build_dir(bld, src, os.path.join(bins, 'clang' + EXE), toolchain)
         # (as the Xbox 360 build above: a folder the same command set up isn't set up again, and
         # generate.py leaves the files it wrote the same as before untouched, so Ninja compiles
         # only what changed or was left: a stopped build goes on, as a GameCube/Wii one does)

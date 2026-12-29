@@ -148,7 +148,7 @@ void MoveBack(Machine& h) // the graphics chip's pixels to the main processor
 bool Backwards(const Machine& h, uint32_t n) { return n == VIF1 && !(h.channel[n].chcr & 1) && (h.vif[1].stat & vif::FDR); }
 
 // --- who does something when ---
-enum Actor { A_VIF0, A_VIF1, A_GIF, A_FROM, A_TO, ACTORS };
+enum Actor { A_VIF0, A_VIF1, A_GIF, A_FROM, A_TO, A_FILM, A_FROM_FILM, A_TO_FILM, ACTORS };
 bool CanBring(const Machine& h, uint32_t n, uint32_t room_words) { return Runs(h, n) && room_words >= 4; }
 int64_t Due(Machine& h, int actor)
 {
@@ -170,6 +170,12 @@ int64_t Due(Machine& h, int actor)
         }
         return CanBring(h, (uint32_t)actor, vif::Room(u)) ? u.at : NEVER;
     }
+    if (actor == A_FILM)
+        return h.film.busy && !h.film.waits ? h.film_at : NEVER;
+    if (actor == A_FROM_FILM)
+        return Runs(h, FROM_IPU) && ipu::Ready(h.film) ? h.channel[FROM_IPU].at : NEVER;
+    if (actor == A_TO_FILM)
+        return CanBring(h, TO_IPU, ipu::Room(h.film) * 4) ? h.channel[TO_IPU].at : NEVER;
     Channel& c = h.channel[actor == A_GIF ? GIF : actor == A_FROM ? FROM_SPR : TO_SPR];
     if (actor != A_GIF)
         return Runs(h, actor == A_FROM ? FROM_SPR : TO_SPR) ? c.at : NEVER;
@@ -214,8 +220,42 @@ void MoveFast(Machine& h, uint32_t n) // to and from the fast memory
     if (!c.qwc && c.last && (c.chcr & STR))
         End(h, n);
 }
+// The film decoder and its two transfers. Each one's step may be what another waits for, so the others don't begin before it.
+void ActFilm(Machine& h, int actor)
+{
+    Channel &in = h.channel[TO_IPU], &out = h.channel[FROM_IPU];
+    if (actor == A_FILM)
+    {
+        h.film_at += ipu::Step(h.film, in.chcr & STR);
+        if (!h.film.busy)
+            h.i_stat |= 1u << I_IPU;
+        in.at = std::max(in.at, h.film_at), out.at = std::max(out.at, h.film_at);
+        return;
+    }
+    uint8_t groups[8 * 16];
+    if (actor == A_TO_FILM)
+    {
+        uint32_t words[8 * 4];
+        const uint32_t got = Bring(h, TO_IPU, words, std::min(ipu::Room(h.film), 8u) * 4, in.at) / 4;
+        std::memcpy(groups, words, got * 16);
+        ipu::Put(h.film, groups, got); // (also when that was all: some orders end differently then)
+        in.at += got * 2, h.film_at = std::max(h.film_at, in.at);
+        return;
+    }
+    const uint32_t some = ipu::Take(h.film, groups, std::min(out.qwc, 8u));
+    for (uint32_t n = 0; n < some; n++, out.madr += 16)
+        if (const uint8_t* const to = From(h, out.madr))
+            std::memcpy(const_cast<uint8_t*>(to), groups + n * 16, 16);
+    out.qwc -= some, out.at += some * 2, h.film_at = std::max(h.film_at, out.at);
+    if ((h.d_ctrl & 0x30) == 0x30)
+        h.d_stadr = out.madr; // (how far it is, for a transfer that waits for this one)
+    if (!out.qwc)
+        End(h, FROM_IPU);
+}
 void Act(Machine& h, int actor)
 {
+    if (actor >= A_FILM)
+        return ActFilm(h, actor);
     if (actor > A_GIF)
         return MoveFast(h, actor == A_FROM ? FROM_SPR : TO_SPR);
     uint32_t words[64];
@@ -268,6 +308,8 @@ void Kicked(vu::Unit& u, uint32_t address)
 void Start(Machine& h, uint32_t n, uint32_t v)
 {
     Channel& c = h.channel[n];
+    if (n == TO_IPU) // (whether more is to come makes a difference for an order that waits)
+        h.film.waits = false, h.film_at = std::max(h.film_at, h.now);
     if (c.chcr & STR) // it runs: it can only be stopped
     {
         if (!(v & STR))
@@ -277,14 +319,16 @@ void Start(Machine& h, uint32_t n, uint32_t v)
     c.chcr = (v & 0xC) == 0xC ? v & ~8u : v; // (mode 3 doesn't exist; PCSX2 takes it as a list, for Final Fantasy XII)
     if (!(v & STR))
         return;
+    if (n == FROM_IPU && !c.qwc) // it asks for nothing: over at once (every other one takes 0 as 65,536)
+        return End(h, n);
     const bool list = (c.chcr >> 2 & 3) == 1;
     if (!list && !c.qwc)
         c.qwc = 0x10000;
     c.last = !list || (c.qwc && LastTag(c));
     c.stretch = 0;
     (n <= VIF1 ? h.vif[n].at : c.at) = std::max(n <= VIF1 ? h.vif[n].at : c.at, h.now);
-    if ((h.d_ctrl & 0xC) || ((h.d_ctrl & 0x30) && (h.d_ctrl & 0xC0)) || (n >= FROM_IPU && n <= SIF2))
-        h.left_out++; // the ring in memory, waiting for one another, the film decoder
+    if ((h.d_ctrl & 0xC) || ((h.d_ctrl & 0x30) && (h.d_ctrl & 0xC0)))
+        h.left_out++; // the ring in memory, waiting for one another
 }
 
 // --- the four timers ---
@@ -399,6 +443,7 @@ void Reset(Machine& h, uint8_t* ram, uint8_t* scratch, vu::Machine* vu0, vu::Mac
     gs::Reset(h.chip);
     h.chip.limit = FIELD_PIXELS;
     gif::Reset(h.gif, &h.chip);
+    ipu::Reset(h.film);
     vif::Reset(h.vif[0], 0, vu0, nullptr);
     vif::Reset(h.vif[1], 1, vu1, &h.gif);
     vu1->kick = Kicked, vu1->kick_user = &h.gif;
@@ -460,6 +505,11 @@ void Run(Machine& h, int64_t now)
         first = std::min(first, TimerDue(h, n));
     h.quiet_until = first;
 }
+bool Vu0Alone(const Machine& h)
+{
+    auto& m = const_cast<Machine&>(h);
+    return !h.ask_anew && !h.vu[0]->running && !Runs(m, VIF0) && Due(m, A_VIF0) == NEVER && Due(m, A_FROM) == NEVER;
+}
 int64_t Next(const Machine& h)
 {
     int64_t first = h.blank_at;
@@ -471,9 +521,10 @@ int64_t Next(const Machine& h)
         if (u.inside && u.wait != vif::Wait::NOTHING && u.vu->running)
             first = std::min(first, h.now + 256);
     // A running program of unit 1 may kick a list with SIGNAL or FINISH at any cycle, and nobody knows when before:
-    // look again at once, or a caller that follows Next sees the chip's interrupt up to a whole block (or picture) late.
+    // look again at once, or a caller that follows Next sees the chip's interrupt up to a whole block (or picture) late. Most games switch these
+    // interrupts off (whoever asks the chip itself gets the answer of that very cycle). Then it is enough to look as often as for a program's end.
     if (h.vu[1] && h.vu[1]->running)
-        first = h.now + 1;
+        first = std::min(first, h.now + (~h.imr >> 8 & 3 && h.i_mask >> I_GS & 1 ? 1 : 256));
     // The start of the next line, when HSINT is wanted.
     if (!(h.imr >> 8 & CSR_HSINT))
         first = std::min(first, (h.now / LINE_CYCLES + 1) * LINE_CYCLES);
@@ -562,7 +613,7 @@ uint32_t ReadWord(Machine& h, uint32_t address)
 }
 bool Mine(uint32_t address)
 {
-    return IsTimer(address) || (address >= 0x10003000 && address < 0x10007000) || ChannelAt(address) < CHANNELS || (address >= 0x1000E000 && address < 0x1000E070) ||
+    return IsTimer(address) || (address >= 0x10002000 && address < 0x10008000) || ChannelAt(address) < CHANNELS || (address >= 0x1000E000 && address < 0x1000E070) ||
            (address & ~0x1Fu) == 0x1000F000 || (address & ~15u) == 0x1000F520 || (address & ~15u) == 0x1000F590 || address >> 16 == 0x1200;
 }
 void GoOn(Machine& h) // transfers that were held up don't make up for lost time
@@ -571,6 +622,7 @@ void GoOn(Machine& h) // transfers that were held up don't make up for lost time
         c.at = std::max(c.at, h.now);
     for (vif::Unit& u : h.vif)
         u.at = std::max(u.at, h.now);
+    h.film_at = std::max(h.film_at, h.now);
 }
 void WriteWord(Machine& h, uint32_t address, uint32_t v)
 {
@@ -601,6 +653,16 @@ void WriteWord(Machine& h, uint32_t address, uint32_t v)
     }
     switch (address)
     {
+    case 0x10002000: // IPU_CMD. Decoding squares takes a while to begin: some games change the transfer just after the order.
+        if (ipu::Order(h.film, v))
+            h.i_stat |= 1u << I_IPU;
+        h.film_at = std::max(h.film_at, h.now) + (v >> 28 == 1 || v >> 28 == 2 ? 512 : 16);
+        break;
+    case 0x10002010: // IPU_CTRL
+        if (v >> 30 & 1)
+            ipu::Reset(h.film), h.i_stat |= 1u << I_IPU;
+        ipu::Set(h.film, v);
+        break;
     case 0x10003000: // GIF_CTRL
         if (v & 1)
             gif::Reset(h.gif, &h.chip), h.stored = 0;
@@ -667,12 +729,12 @@ uint64_t ReadChip(const Machine& h, uint32_t address)
         return h.chip.signal | (uint64_t)h.chip.label << 32;
     return Csr(h) | CSR_WHO; // (all others show CSR)
 }
-void WriteStore(Machine& h, uint32_t which, const void* in) // 16 bytes straight into a store: 0, 1 the data units', 2 way 3's
+void WriteStore(Machine& h, uint32_t which, const void* in) // 16 bytes straight into a store: 0, 1 the data units', 2 way 3's, 3 the film decoder's
 {
     uint32_t w[4];
     std::memcpy(w, in, 16);
     // The processor waits until there is room, and its time goes on (`now` afterwards).
-    for (int64_t from = h.now, wait = from; (which == 2 ? h.stored + 16 > sizeof h.store : vif::Room(h.vif[which]) < 4); wait += 64)
+    for (int64_t from = h.now, wait = from; (which == 3 ? !ipu::Room(h.film) : which == 2 ? h.stored + 16 > sizeof h.store : vif::Room(h.vif[which]) < 4); wait += 64)
     {
         if (wait > from + 1000000) // the console would hang
         {
@@ -682,7 +744,9 @@ void WriteStore(Machine& h, uint32_t which, const void* in) // 16 bytes straight
         Run(h, wait);
     }
     h.quiet_until = 0; // (Run has worked it out without what comes now)
-    if (which == 2)
+    if (which == 3)
+        ipu::Put(h.film, w, 1), h.film_at = std::max(h.film_at, h.now);
+    else if (which == 2)
         std::memcpy(h.store + h.stored, w, 16), h.stored += 16, h.channel[GIF].at = std::max(h.channel[GIF].at, h.now);
     else
         vif::Put(h.vif[which], w, 4), h.vif[which].at = std::max(h.vif[which].at, h.now);
@@ -706,6 +770,17 @@ bool Read(Machine& h, uint32_t address, void* out, uint32_t size)
         if (h.back_at < h.back.size())
             std::memcpy(line, &h.back[h.back_at], 16), h.back_at += 16;
     }
+    else if (address >> 12 == 0x10007) // squares of a film
+    {
+        h.quiet_until = 0;
+        if (!(address & 0x10) && ipu::Take(h.film, line, 1))
+            h.film_at = std::max(h.film_at, h.now);
+    }
+    else if (address >> 12 == 0x10002)
+    {
+        const uint64_t v = ipu::Read(h.film, address >> 4 & 3);
+        std::memcpy(line, &v, 8);
+    }
     else
     {
         const uint32_t v = ReadWord(h, address & ~15u);
@@ -720,9 +795,9 @@ bool Write(Machine& h, uint32_t address, const void* in, uint32_t size)
         return false;
     h.quiet_until = 0, h.seen_at = 0;
     const uint32_t place = address & 15, line = address & ~15u, all = std::min(size, 16 - place);
-    if (address >= 0x10004000 && address < 0x10007000)
+    if (address >= 0x10004000 && address < 0x10008000)
     {
-        if (size == 16)
+        if (size == 16 && (address < 0x10007000 || (address & 0x10)))
             WriteStore(h, (address >> 12) - 0x10004, in);
         return true;
     }
