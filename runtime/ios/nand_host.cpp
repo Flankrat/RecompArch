@@ -310,6 +310,7 @@ bool NandHostFileSystem::Commit(const std::string& key)
 {
     const auto it = m_pending.find(key);
     if (it == m_pending.end()) return true;
+    const SaveWriting writing;   // (platform/save_gate.h)
     Pending& p = it->second;
     bool ok = false;
     if (p.exists) ok = WriteFile(p.nandPath, p.data);

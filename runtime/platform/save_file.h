@@ -41,6 +41,8 @@
 // program was ended just then. Without `keep` nobody would bring it back, so the save is refused while the program has it open.
 #pragma once
 
+#include "save_gate.h"
+
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
@@ -614,6 +616,7 @@ inline bool SaveFile_Commit(const std::filesystem::path& written, const std::fil
                             const SaveFileOptions& options = {})
 {
     using namespace save_file_detail;
+    const SaveWriting writing;   // (nobody ends the program on purpose meanwhile)
     const fs::path from = Long(written);
     RemoveLeftOvers(Real(path), from);
     const std::error_code ec = FlushClosed(from, options.wait_ms);
@@ -631,6 +634,7 @@ inline bool SaveFile_Commit(const std::filesystem::path& written, const std::fil
 inline bool SaveFile_TakePlace(const std::filesystem::path& written, const std::filesystem::path& path, std::string* error = nullptr, int wait_ms = 1000)
 {
     using namespace save_file_detail;
+    const SaveWriting writing;   // (nobody ends the program on purpose meanwhile)
     const fs::path from = Long(written), to = Real(path);
     RemoveLeftOvers(to, from);
     std::error_code ec = FlushClosed(from, wait_ms);
@@ -656,6 +660,7 @@ inline bool SaveFile_TakePlace(const std::filesystem::path& written, const std::
 inline bool SaveFile_Rename(const std::filesystem::path& from, const std::filesystem::path& to, std::string* error = nullptr, int wait_ms = 1000)
 {
     using namespace save_file_detail;
+    const SaveWriting writing;   // (nobody ends the program on purpose meanwhile)
     const fs::path a = Long(from), b = Long(to);
     std::error_code any;
     const fs::file_status there = fs::symlink_status(b, any);
@@ -679,6 +684,7 @@ inline bool SaveFile_Replace(const std::filesystem::path& path, const void* byte
                              const SaveFileOptions& options = {})
 {
     using namespace save_file_detail;
+    const SaveWriting writing;   // (nobody ends the program on purpose meanwhile)
     const fs::path to = Real(path);
     fs::path tmp;
     std::FILE* f = CreateBeside(to, tmp);
@@ -724,6 +730,7 @@ inline std::vector<SaveFileFound> SaveFile_RecoverFolder(const std::filesystem::
                                                          int wait_ms = 1000)
 {
     using namespace save_file_detail;
+    const SaveWriting writing;   // (nobody ends the program on purpose meanwhile)
     struct Kept { fs::path::string_type name, save, which; };
     std::vector<SaveFileFound> out;
     std::vector<Kept> kept;

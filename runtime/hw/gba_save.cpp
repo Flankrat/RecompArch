@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // See gba_save.h.
 #include "gba_save.h"
+#include "platform/save_gate.h"
 
 #ifdef RECOMP_HAS_MGBA
 
@@ -68,6 +69,7 @@ struct SaveFile : VFile
     // On any failure the .tmp is removed and the old save stays as it was.
     bool Write() const
     {
+        const SaveWriting writing;   // (platform/save_gate.h)
         fs::path beside = path;
         beside += ".tmp";
         std::error_code ec;

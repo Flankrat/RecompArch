@@ -144,6 +144,7 @@ struct Guard
     Clock::time_point looked, nextCopy;
 };
 Guard* s_guard = nullptr;
+std::atomic<bool> s_busy{ false };   // SaveGuard_Busy
 std::mutex s_lock;
 
 // `session` says whether a save is in work. (Not flushed: it is for a program that ends, and is only a hint after a power cut)
@@ -190,7 +191,7 @@ void Step(Guard& g)
         busy |= rest < (f.gone ? kGoneMs : kRestMs);
         saving |= rest < (f.gone ? kGoneMs : kQuietMs) && !Often(g, f);
     }
-    g.busy = busy;
+    g.busy = s_busy = busy;
     if (saving != std::exchange(g.saving, saving)) Mark(g, saving);
 }
 
@@ -324,6 +325,8 @@ bool SaveGuard_Wait()
     return whole;
 }
 
+bool SaveGuard_Busy() { return s_busy; }
+
 void SaveGuard_Ended()
 {
     std::lock_guard lk(s_lock);
@@ -331,5 +334,6 @@ void SaveGuard_Ended()
     if (!g) return;
     g->end = true;
     g->watcher.join();
+    s_busy = false;
     if (!g->cut) Mark(*g, false);
 }

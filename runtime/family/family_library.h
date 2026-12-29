@@ -3,6 +3,7 @@
 // Loading a console family from a library (family.h, RA_FAMILY_GET_NAME), without the rest of the runtime:
 // recomparch_library_console_test uses it as it is, the program through family_host.h.
 #include "family/family.h"
+#include "platform/save_gate.h"
 
 #include <filesystem>
 #include <string>
@@ -14,6 +15,7 @@ struct FamilyLibrary
     FamilyLibraryProblem problem = FamilyLibraryProblem::None;
     std::string why;     // "<file> is not there", ...
     std::string build;   // the version of the program it was built with; "" when it doesn't say (family/library_build.cpp)
+    SaveGate* saves = nullptr;   // whether it is writing a save (platform/save_gate.h); null when it doesn't say
 };
 // global (Linux): into the global scope, which ReXGlue's libraries need (family_library.cpp says why). A console's own library
 // (install/library_consoles.h) is kept to itself, so that nothing it brings along can take the place of another library's.
