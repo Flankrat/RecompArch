@@ -304,7 +304,7 @@ exec '{f}' {' '.join(self.flags)} "$@"
 
     def explained(self, name, code, seconds, log):
         """as note(); a test that fails only where EXPLAINED says so counts as passed, and is named in the table"""
-        said = re.findall(r'^(?:FAIL|ERROR): (\S+)|^FAILED(?: line \d+:|:)? (.*)', log.read_text('utf-8', 'replace'), re.M) if code == 1 else []
+        said = re.findall(r'^(?:FAIL|ERROR): (\S+)|^FAILED(?: line \d+:|:)? (?!\((?:failures|errors|skipped)=)(.*)', log.read_text('utf-8', 'replace'), re.M) if code == 1 else []
         why = [w for c, t, what, w in EXPLAINED if t == name and c in ('', self.check) and said and all(re.fullmatch(what, a or b) for a, b in said)]
         if why:
             self.res.setdefault('explained', []).append([name, why[0]])
