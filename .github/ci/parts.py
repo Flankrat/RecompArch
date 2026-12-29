@@ -20,6 +20,7 @@ Settings of plan (never part of a shell line):
 Nothing about the tests is written down here: the steps, their order and their arguments come from the tested tree's own ci.yml, the
 Python tests from its tools/tests, the programs from its build. A name decides which part a target or a step belongs to (GROUPS); what
 no pattern takes belongs to `hub`. So a new test or program always has a part, and `table` fails if one was built or run by none.
+A part that ran no test counts as failed.
 A test that fails is repeated alone, twice at most. If it passes then it counts as passed, and the table names it all the same.
 """
 import concurrent.futures as cf
@@ -69,6 +70,23 @@ CACHES = 6            # as many as parts.yml has places for
 RUNNERS = re.compile(r'ubuntu-\d\d\.\d\d|windows-20\d\d')
 CCACHE = {'linux': ('ccache-4.14.3-linux-x86_64-musl-static.tar.gz', 'e4583fd653b794a480b9915358679a75cdd7a7010dd865eaf4cbdc61e665a3f0'),
           'windows': ('ccache-4.14.3-windows-x86_64.zip', 'c845c3d65be81954c75659145a522a793a27586bf940c5dcfe18af33fa1a67dd')}
+
+# Put before a script that installs Ubuntu's packages. All of them together come in 10 to 30 seconds, but now and then the nearest server
+# (azure.archive.ubuntu.com) sends 100 kB a second, to new connections too, and the step takes over 20 minutes (run 52466824754). So the
+# packages are fetched first, for a minute at most; then again without that server, from the others of the machine's own list, going on
+# with what is there already. Only fetching has a time limit: nothing is ever stopped while it installs. apt checks every package's
+# signature and checksum, whichever server it came from. The last line is the step's own command, without a limit.
+PACKAGES = r'''sudo() {
+  if [ "$1 $2" != "apt-get install" ]; then command sudo "$@"; return; fi
+  shift 2
+  if ! command sudo timeout -k 10 60 apt-get install --download-only "$@"; then
+    echo "The packages did not come within a minute; once more, from another server"
+    if grep -v '//azure\.' /etc/apt/apt-mirrors.txt | grep -q '^http'; then command sudo sed -i '\,//azure\.,d' /etc/apt/apt-mirrors.txt; fi
+    command sudo timeout -k 10 300 apt-get install --download-only "$@" || true
+  fi
+  command sudo apt-get install "$@"
+}
+'''
 
 
 def stop(text):
@@ -345,6 +363,8 @@ class Part:
             n = self.n
         log = self.logs / f"{n:03}_{re.sub(r'[^A-Za-z0-9]+', '_', name)[:60]}.log"
         file, own = self.tmp / f'step{n}.sh', self.tmp / f't{n}'
+        if 'sudo apt-get install' in script:
+            script = PACKAGES + script
         file.write_bytes(script.encode())
         own.mkdir(exist_ok=True)   # (a temporary folder of its own: programs that share one can break each other)
         env = dict(env or self.env, TMPDIR=str(own), TEMP=str(own), TMP=str(own))
@@ -585,6 +605,8 @@ class Part:
                     self.phase('tests', began)
                 elif good:
                     good = self.cpp()
+            if good and all(s['name'] == 'Build' for s in self.res['steps']):   # (nothing failed because nothing ran)
+                self.res['steps'].append({'name': 'no test ran', 'ok': False, 'exit': 1, 'seconds': 0, 'why': ['this part ran no test at all'], 'tail': []})
             self.res['ok'] = good and all(s['ok'] for s in self.res['steps'])
         finally:
             self.res['ended'] = time.time()
