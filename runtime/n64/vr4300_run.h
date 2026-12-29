@@ -3,8 +3,9 @@
  *
  *   n64_run(&cpu, pieces, count, n)    n instructions, exactly: when fewer are left than the next block has, its first
  *                                      ones are interpreted. Fewer only after n64_stop.
- *   n64_stop(&cpu)                     from io_read, io_write, cop0_read or cop0_write, as often as you like: n64_run returns
- *                                      after this block
+ *   n64_stop(&cpu)                     from io_read, io_write or cop0_write, as often as you like: n64_run returns after the
+ *                                      instruction at work (one in a delay slot: after the jump), translated or interpreted.
+ *                                      From cop0_read: after this block
  *   n64_now(&cpu)                      how many instructions n64_run has done so far, all calls together
  *   n64_step(&cpu)                     one instruction, interpreted
  *
@@ -22,7 +23,9 @@
  * When the program writes Count or Compare, cop0_write calls n64_stop, and the console works out anew how far to run.
  * Writing Compare has cleared bit 15 by then. tools/tests/test_n64_emit.py has such a console (class Timer).
  * Any other device that asks for an interrupt while it is read or written sets its bit in Cause and calls n64_stop:
- * translated code looks for interrupts only where it is entered. */
+ * translated code looks for interrupts only where it is entered.
+ * So a program runs instruction for instruction the same, translated or not: a device sees the same time, an interrupt comes
+ * at the same place. */
 #ifndef N64_VR4300_RUN_H
 #define N64_VR4300_RUN_H
 #include "vr4300_ops.h"
@@ -46,14 +49,17 @@ int n64_step(N64Cpu* c);                                                        
 /* An instruction that can raise an exception; left: those of the block after it, already counted. */
 #define N64_TRY(c, call, pc_, slot, left) do { if (N64_UNLIKELY(call)) { (c)->budget += (left); n64_raise(c, SX(pc_), slot); return; } } while (0)
 
+/* After an instruction in which the console may have called n64_stop: leave before the next one, if it has. */
+#define N64_STOPPED(c, next, left) do { if (N64_UNLIKELY((c)->stop)) { (c)->pc = SX(next); (c)->budget += (left); return; } } while (0)
+
 /* Inside translated code: a jump whose delay slot can't be translated. Both are interpreted; both have been counted. */
 #define N64_STEP_JUMP(c, pc_) do { (c)->pc = SX(pc_); if (n64_step(c) || !(c)->in_branch) (c)->budget += 1; else n64_step(c); return; } while (0)
 
 /* (what is left goes to `held`, so that the next block finds nothing. Called again, it adds what has come back since) */
 static inline void n64_stop(N64Cpu* c) { c->held = (c->stop ? c->held : 0) + c->budget; c->budget = 0; c->stop = 1; }
 static inline void n64_code_changed(N64Cpu* c) { c->code_changed = 1; }
-/* Not counting the instruction at work. Exact in cop0_read and cop0_write. In io_read and io_write, called from translated
- * code, up to the rest of a block too high: it is counted at its beginning. */
+/* Not counting the instruction at work. Exact in all four: translated code counts a block at its beginning, and says in `ahead`
+ * how much of it is still to come. */
 static inline int64_t n64_now(const N64Cpu* c)
 {
     return c->ran + (c->asked ? c->asked - c->budget - (c->stop ? c->held : 0) - c->ahead - 1 : 0);

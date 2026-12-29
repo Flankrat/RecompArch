@@ -393,21 +393,13 @@ class Emit(SideBySide):
         self.assertEqual(x.cpu.interpreted, 0)
 
     def test_stop(self):
-        # a store that ends the run: the number that comes back is what was run, translated or not
+        # a store that ends the run: it ends right behind the store, translated or not, and the number that comes back says so
         words = [addiu(V0, V0, 1), sw(0, 0, S0), addiu(V0, V0, 1), beq(0, 0, 1), addiu(V0, V0, 1), NOP, addiu(V0, V0, 1), beq(0, 0, -8), addiu(V0, V0, 1)]
         lib = build([('a', by_hand(words, 0x80002000))])
 
         def ends(at, chunk):
-            """How far it has to get from the at-th word: to the end of the block with the store (blocks of 5 and 4), or,
-            where single instructions are interpreted, to right behind the store."""
-            n = 0
-            while n < chunk:
-                size = {0: 5, 5: 4}.get(at, 1)
-                size = size if size <= chunk - n else 1
-                n, stopped, at = n + size, at <= 1 < at + size, (at + size) % 9
-                if stopped:
-                    break
-            return n
+            """How far it has to get from the at-th word."""
+            return min(chunk, (1 - at) % 9 + 1)
         for stops in (1, 2, 5):
             for chunk in (1, 2, 3, 6, 100, 100000):
                 x = self.stopped(lib, words, chunk, stops, lambda pc, k: self.assertEqual(k, ends((pc & 0xFFF) // 4, chunk), (chunk, stops)))
@@ -430,18 +422,19 @@ class Emit(SideBySide):
         return seen
 
     def test_several_stops_in_one_block(self):
-        # three stores to the device in one block. Then what gives instructions back that were counted and not run: the slot
-        # of a likely branch that isn't taken (behind it a long block, or one of a single instruction), an exception
+        # three stores to the device in one block, each of which ends the run. Then what gives instructions back that were counted
+        # and not run: the slot of a likely branch that isn't taken (behind it a long block, or one of a single instruction), an
+        # exception
         store, more = [addiu(V0, V0, 1), sw(0, 0, S0)] * 3, [addiu(V0, V0, 1)] * 3
         for name, words, blocks in (
-                ('plain', store + [beq(0, 0, -7), addiu(V0, V0, 1)], (8,)),
-                ('likely', store + [bnel(0, 0, 9), addiu(V0, V0, 1)] + more + [beq(0, 0, -12), addiu(V0, V0, 1)], (7, 12)),
-                ('likely, short', store + [bnel(0, 0, 9), addiu(V0, V0, 1), bnel(0, 0, 9), NOP, beq(0, 0, -11), NOP], (7, 10)),
-                ('exception', store + [lw(V0, 1, S0)] + more + [beq(0, 0, -11), addiu(V0, V0, 1)], (7, 17))):
+                ('plain', store + [beq(0, 0, -7), addiu(V0, V0, 1)], (2, 4)),
+                ('likely', store + [bnel(0, 0, 9), addiu(V0, V0, 1)] + more + [beq(0, 0, -12), addiu(V0, V0, 1)], (2, 8)),
+                ('likely, short', store + [bnel(0, 0, 9), addiu(V0, V0, 1), bnel(0, 0, 9), NOP, beq(0, 0, -11), NOP], (2, 6)),
+                ('exception', store + [lw(V0, 1, S0)] + more + [beq(0, 0, -11), addiu(V0, V0, 1)], (2, 13))):
             lib = build([('a', by_hand(words, 0x80002000))])
             for chunk in (100, 100000, 200000000):
                 seen = self.stopped(lib, words, chunk, 1, lambda pc, k: self.assertIn(k, blocks, (name, chunk)))
-                self.assertEqual(seen, 24, name)
+                self.assertEqual(seen, 8, name)
 
     def test_interrupt_from_a_device_before_a_long_block(self):
         # the store in the first block's last place asks for it; the next block is longer than what is left
@@ -1079,10 +1072,10 @@ class System(SideBySide):
         self.assertEqual([t[1] for t in timer.told if t[0] == 'read'], [1, 9])
 
     def test_the_time_in_a_device(self):
-        # exact when interpreted; from translated code at most the rest of the block too high
+        # exact, interpreted or translated
         words = [addiu(V0, V0, 1), sw(V0, 0, S0), lw(V1, 0, S0), addiu(V0, V0, 1), addiu(V0, V0, 1), beq(0, 0, -6), NOP]
         lib = build([('a', by_hand(words, 0x80002000))])
-        for run, late, halts in ((lib.test_run_interpreted, 0, 0), (lib.test_run, 5, 0), (lib.test_run_interpreted, 0, 1), (lib.test_run, 5, 1), (lib.test_run, 5, 2)):
+        for run, halts in ((lib.test_run_interpreted, 0), (lib.test_run, 0), (lib.test_run_interpreted, 1), (lib.test_run, 1), (lib.test_run, 2)):
             m, seen, total = self.machine({0x80002000: words}), [], 0
             m.r[16] = model.wide(0xBFFFFFF0)
             x = Native(m)
@@ -1098,8 +1091,7 @@ class System(SideBySide):
                 total += run(x.cpu, 70 - total)
             self.assertEqual(total, 70)
             true = [7 * k + n for k in range(10) for n in (1, 2)]
-            self.assertEqual(len(seen), 20)
-            self.assertTrue(all(0 <= a - b <= late for a, b in zip(seen, true)), (late, halts, seen))
+            self.assertEqual(seen, true, halts)
             self.assertEqual(lib.test_now(x.cpu), 70)
 
     def test_code_in_a_device_that_stops_the_run(self):

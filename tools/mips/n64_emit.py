@@ -71,8 +71,13 @@ def can_raise(row):
 
 
 def calls_the_console(i):
-    """cop0_read or cop0_write (vr4300_ops.h): time may be asked for."""
-    return i.op in ('mtc0', 'dmtc0', 'tlbwr') or i.op in ('mfc0', 'dmfc0') and i.rd in (1, 9)
+    """io_read, io_write, cop0_read or cop0_write (vr4300_ops.h): time may be asked for."""
+    return i.row.mem is not None or i.op in ('mtc0', 'dmtc0', 'tlbwr') or i.op in ('mfc0', 'dmfc0') and i.rd in (1, 9)
+
+
+def may_stop(i):
+    """The console may call n64_stop in there. (After Count or Random is read nothing has to be worked out anew.)"""
+    return i.row.mem is not None or i.op in ('mtc0', 'dmtc0')
 
 
 class Writer:
@@ -92,6 +97,8 @@ class Writer:
         out = [f'N64_TRY(c, {what}, {hexu(i.pc)}, {slot}, {left});']
         if left and calls_the_console(i):   # (n64_now has to be exact in there)
             out = [f'c->ahead = {left};', *out, 'c->ahead = 0;']
+            if may_stop(i):                 # (left == 0: the next block finds nothing left)
+                out.append(f'N64_STOPPED(c, {hexu(i.pc + 4)}, {left});')
         return out
 
     def go(self, address, block):
