@@ -19,6 +19,7 @@
 #include "found_games.h"
 #include "../external.h"
 #include "../gecko/gecko.h"
+#include "../install/folder_games.h"
 #include "../install/install.h"
 #include "../install/local_games.h"
 #include "../install/verify.h"
@@ -81,6 +82,7 @@ void ImGui_ImplDX11_SetSwapChainDescs(const DXGI_SWAP_CHAIN_DESC* desc_templates
 #endif
 #include <algorithm>
 #include <map>
+#include <memory>
 #include <set>
 #include <chrono>
 #include <cstring>
@@ -508,6 +510,71 @@ void RunInstall(State& st, const std::string& isoPath, bool newInstall, const fs
         st.keyMsg.clear();
     }
     Rescan(st);
+}
+
+bool Building(const State& st);
+static std::string PathUtf8(const fs::path& p);
+// FolderGame_Find on a thread of its own, so that the window goes on answering, and the player can stop it: a folder can have thousands of
+// images in it, or lie on a drive that doesn't answer. Stopped, it is left to itself; it ends once the drive answers, and nobody asks any more.
+// Closing the hub stops it too: false then, and nothing is installed.
+bool FindGiven(const std::vector<fs::path>& given, fs::path& game, std::string& why)
+{
+    struct Search
+    {
+        FolderSearch watch;
+        std::atomic<bool> done{ false };
+        bool found = false;
+        fs::path game;
+        std::string why;
+    };
+    const auto s = std::make_shared<Search>();
+    std::thread([s, given] {
+        s->found = FolderGame_Find(given, s->game, s->why, &s->watch);
+        s->done = true;
+    }).detach();
+    std::unique_ptr<ProgressDialog> dialog;   // (only when it takes a moment)
+    for (const uint64_t from = Platform_TickMs(); !s->done;)
+    {
+        UiWindow_KeepResponding();
+        Platform_SleepMs(10);
+        if (!dialog && Platform_TickMs() - from > 500) dialog = std::make_unique<ProgressDialog>(AppInfo::kTitle, "Looking for the game in this folder...", PathUtf8(given.front()));
+        const bool stopped = dialog && dialog->Update(std::min(s->watch.looked.load(), kFolderGameMostLooked), kFolderGameMostLooked);
+        const bool closed = UiWindow_CloseAsked();
+        if (stopped || closed)
+        {
+            s->watch.cancel = true;
+            LOG_INFO("hub: the search for a game in {} was stopped{}", PathUtf8(given.front()), closed ? " (the hub closes)" : "");
+            // (the program ends now: the search gets a moment to end first, unless a drive holds it up)
+            for (int i = 0; closed && !s->done && i < 100; i++) Platform_SleepMs(10);
+            return false;
+        }
+    }
+    if (UiWindow_CloseAsked()) return false;   // (in the last moment)
+    game = s->game, why = s->why;
+    return s->found;
+}
+// Installs the game in what the player picked or dropped: a file, or a folder with its files (folder_games.h)
+// (box: off for the hub test's drop step, which reads the log instead)
+void InstallGiven(State& st, const std::string& isoPath, const std::vector<fs::path>& given, bool box = true)
+{
+    fs::path game;
+    std::string why;
+    if (given.empty()) return;
+    if (st.verifying || Building(st))
+        why = "RecompArch is building or checking a game right now. Install this one when that is done.";
+    else if (FindGiven(given, game, why))
+    {
+        LOG_INFO("hub: installing from what was given: {}", PathUtf8(game));
+        return RunInstall(st, isoPath, true, game);
+    }
+    if (why.empty()) return;   // (the player stopped it)
+    LOG_WARN("hub: nothing to install in {}: {}", PathUtf8(given.front()), why);
+    if (box) Platform_MessageBox(AppInfo::kTitle, PathUtf8(given.front().has_filename() ? given.front().filename() : given.front()) + "\n\n" + why, MsgButtons::Ok, MsgIcon::Info);
+}
+void PickGameFolder(State& st, const std::string& isoPath)
+{
+    fs::path folder;
+    if (Dialog_PickFolder(folder, "Pick the game's folder")) InstallGiven(st, isoPath, { folder });
 }
 
 // Starts the Game menu's "Verify game files": hashes every installed file on a background thread.
@@ -2059,6 +2126,7 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
     {
         if (ImGui::MenuItem(hub ? "Install a game..." : st.status == DataStatus::Missing ? "Install from a disc image..." : "Reinstall from a disc image...", nullptr, false, !busy))
             RunInstall(st, isoPath, hub || st.status == DataStatus::Missing);
+        if (hub && ImGui::MenuItem("Install a game's folder...", nullptr, false, !busy)) PickGameFolder(st, isoPath);
         if (hub && ImGui::MenuItem("Game folders...")) st.foldersOpen = true;
         if (hub && ImGui::MenuItem("Refresh game list", "F5", false, !busy))
         {
@@ -2778,6 +2846,12 @@ void DrawWelcome(State& st, const std::string& isoPath)
     {
         ImGui::CloseCurrentPopup();
         RunInstall(st, isoPath, true);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Install a game's folder..."))
+    {
+        ImGui::CloseCurrentPopup();
+        PickGameFolder(st, isoPath);
     }
     ImGui::SameLine();
     if (ImGui::Button("Not now")) ImGui::CloseCurrentPopup();
@@ -4531,6 +4605,9 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             RunInstall(st, isoPath, st.status == DataStatus::Missing);
         }
 
+        // files or a folder dropped on the window (the hub; a one-game program has its own game only)
+        if (const std::vector<fs::path> dropped = UiWindow_TakeDropped(); kGameCount > 1) InstallGiven(st, isoPath, dropped);
+
         PollBuild(st);
         PollReportSend(st);
 #ifndef __ANDROID__
@@ -4826,6 +4903,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             else if (w == "stop") HubGame_Stop();
             else if (w.rfind("bios:", 0) == 0) st.biosTest = w.substr(5);   // (with RECOMP_UI_BIOSASK: the answer to its question)
             else if (w == "reset") HubGame_Reset();
+            else if (w.rfind("drop:", 0) == 0) InstallGiven(st, isoPath, { fs::path(std::u8string(w.begin() + 5, w.end())) }, false);   // (as if dropped on the window)
             else if (w == "quit") s_quit = true;
             else if (w == "shot") hubShotNow = true;
             else if (w == "fullscreen") ToggleGameFullscreen();

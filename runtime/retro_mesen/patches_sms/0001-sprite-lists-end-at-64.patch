@@ -1,0 +1,96 @@
+For MesenCE b21adf2 (GPL-3.0-or-later, Copyright (C) 2014-2026 Sour, 2026 contributors), changed for RecompArch, same licence.
+The lists of a line's sprites have room for 64, and three things went past their end: with no limit of sprites the ones beyond
+the eighth were counted twice (found by RecompArch's family test with AddressSanitizer: a crash with 37 sprites or more in one line); a
+picture switched on or changed to another mode in the middle of a line goes on with counters of the line before; and tables at the
+very end of the picture chip's memory are then read a little beyond it. A mode changed behind the reading of a line's sprites also led
+past the 16 colours of the old modes: other colours in every run, found with made-up programs. With the limit on, nothing changes in a
+picture of a program that doesn't change the mode there.
+
+diff --git a/Core/SMS/SmsVdp.cpp b/Core/SMS/SmsVdp.cpp
+--- a/Core/SMS/SmsVdp.cpp
++++ b/Core/SMS/SmsVdp.cpp
+@@ -40,7 +40,9 @@
+ 	//Offset VDP from CPU clock - passes VDPTest "HCounter correct"
+ 	_state.Cycle = 1;
+ 
+-	_videoRam = new uint8_t[0x4000];
++	//RecompArch: 512 bytes more, always 0. Tables at the very end that change in the middle of a line are read a little beyond it
++	_videoRam = new uint8_t[0x4200];
++	memset(_videoRam, 0, 0x4200);
+ 	console->InitializeRam(_videoRam, 0x4000);
+ 	_emu->RegisterMemory(MemoryType::SmsVideoRam, _videoRam, 0x4000);
+ 
+@@ -739,6 +741,11 @@
+ 	}
+ 
+ 	if(scanline >= sprY && scanline < sprY + spriteHeight) {
++		//RecompArch: a picture switched on in the middle of a line goes on counting from where it was
++		if(_inRangeSpriteCount >= 64 || i >= 64) {
++			return;
++		}
++
+ 		if(!_state.UseMode4) {
+ 			if(_inRangeSpriteCount >= 4) {
+ 				if(!_spriteOverflowPending) {
+@@ -779,6 +786,10 @@
+ 
+ 	//Cycles 264 to 325
+ 	uint16_t cycle = _state.Cycle - 264;
++	if(cycle < 56 && _spriteCount > 62) {
++		//RecompArch: the picture was switched on behind cycle 0, which begins the count
++		_spriteCount = 0;
++	}
+ 	switch(cycle) {
+ 		case 0:
+ 		case 12:
+@@ -890,7 +901,7 @@
+ 		_spriteShifters[i].TileData[2] = _videoRam[sprTileAddr + 2];
+ 		_spriteShifters[i].TileData[3] = _videoRam[sprTileAddr + 3];
+ 		_spriteShifters[i].HardwareSprite = false;
+-		_spriteCount++;
++		//RecompArch: they are in _spriteCount already. Counted twice, up to 120 of 64 were drawn
+ 
+ 		if(_state.ShiftSpritesLeft) {
+ 			//Shift all sprites to the left by 8 pixels
+@@ -910,6 +921,12 @@
+ 
+ 	//Cycles 264 to 325
+ 	uint16_t cycle = _state.Cycle - 264;
++	if(cycle < 56 && (_spriteIndex > 62 || _inRangeSpriteIndex > 63 || _spriteCount > 62)) {
++		//RecompArch: the picture was switched on behind cycle 0, which begins the counts
++		_spriteCount = 0;
++		_spriteIndex = 0;
++		_inRangeSpriteIndex = 0;
++	}
+ 	switch(cycle) {
+ 		case 0:
+ 		case 12:
+@@ -1001,7 +1018,7 @@
+ 			_inRangeSpriteIndex++;
+ 			if(_inRangeSpriteCount > 0) {
+ 				_inRangeSpriteCount--;
+-				_spriteCount += _state.UseLargeSprites ? 2 : 1;
++				_spriteCount = std::min(64, _spriteCount + (_state.UseLargeSprites ? 2 : 1));
+ 			}
+ 
+ 			if(cycle == 56 && _inRangeSpriteCount > 0 && _removeSpriteLimit) {
+@@ -1031,7 +1048,8 @@
+ 		scanline -= _scanlineCount;
+ 	}
+ 
+-	for(int i = 0; i < _inRangeSpriteCount; i++) {
++	//RecompArch: more than 32 can be left from before the mode was changed
++	for(int i = 0; i < _inRangeSpriteCount && _spriteIndex <= 62 && _spriteCount <= 62 && _inRangeSpriteIndex < 64; i++) {
+ 		_spriteShifters[_spriteIndex].SpriteX = _videoRam[spriteAddr + _inRangeSprites[_inRangeSpriteIndex] * 4 + 1];
+ 		uint8_t sprY = _videoRam[spriteAddr + _inRangeSprites[_inRangeSpriteIndex] * 4] + 17;
+ 		_spriteShifters[_spriteIndex].SpriteRow = (scanline - sprY) >> (uint8_t)_state.EnableDoubleSpriteSize;
+@@ -1186,7 +1204,8 @@
+ 	if(_state.UseMode4) {
+ 		return _internalPaletteRam[0x10 + spritePixelColor];
+ 	} else {
+-		return _activeSgPalette[spritePixelColor];
++		//RecompArch: a sprite read in mode 4 and drawn in another has more than a colour there
++		return _activeSgPalette[spritePixelColor & 0x0F];
+ 	}
+ }
+ 

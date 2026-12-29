@@ -166,6 +166,7 @@ static void EveryConsole()
 }
 
 void DiscsAndFolders(const fs::path& hub, int& checks, int& failed);   // sets.cpp
+void FolderGamesTest(const fs::path& hub, int& checks, int& failed);   // folders.cpp
 
 int main()
 {
@@ -693,6 +694,7 @@ int main()
     }
 
     DiscsAndFolders(hub, s_checks, s_failed);
+    FolderGamesTest(hub, s_checks, s_failed);
 
     // ---- a console that can't be played yet is named (Rom_Unsupported), from made-up files with nothing but the marks. Each one
     // is then tried with a mistake in its mark, and must not be given a console any more
