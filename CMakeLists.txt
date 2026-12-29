@@ -659,7 +659,7 @@ if(WIN32 OR LINUX)
                                        tools/ps2_test/gs_test.cpp tools/ps2_test/hw_test.cpp tools/ps2_test/card_test.cpp
                                        tools/ps2_test/module_test.cpp runtime/ps2/iop_modules.cpp runtime/ps2/iop_library.cpp runtime/ps2/spu2.cpp runtime/ps2/found_code.cpp
                                        tools/ps2_test/iop_test.cpp runtime/ps2/iop.cpp runtime/ps2/iop_disc.cpp runtime/ps2/sound.cpp runtime/ps2/memory_card.cpp runtime/ps2/gs.cpp runtime/ps2/gif.cpp
-                                       runtime/ps2/vif.cpp runtime/ps2/hardware.cpp runtime/ps2/ee_interp.cpp runtime/ps2/ee_vu.cpp runtime/ps2/vu.cpp
+                                       tools/ps2_test/ipu_test.cpp runtime/ps2/ipu.cpp runtime/ps2/vif.cpp runtime/ps2/hardware.cpp runtime/ps2/ee_interp.cpp runtime/ps2/ee_vu.cpp runtime/ps2/vu.cpp
                                        runtime/ps2/ps2_elf.cpp)
     target_include_directories(recomparch_ps2_test PRIVATE runtime tools/ps2_test)
     if(MSVC_FRONTEND)

@@ -758,24 +758,25 @@ gs::Picture FirstPicture()
 static void TestRows()
 {
     uint64_t pixels = 0;
-    bool same = true;
-    Machine a, b;
+    bool same = true, same_c = true;
+    Machine a, b, c; // (c: over several threads, gs_crew.h)
     b.one_by_one = true;
+    Share(c, 3);
     constexpr uint32_t ANYWHERE = 100, NEAR = 60; // (NEAR: picture, depth and texture lie 0 to 8 pages apart, and boxes fill their pages up to the edge)
     for (uint32_t scene = 0; scene < ANYWHERE + NEAR && same; scene++)
     {
         std::mt19937_64 r(scene);
         const auto pick = [&](std::initializer_list<uint64_t> l) { return l.begin()[r() % l.size()]; };
-        const auto put = [&](uint32_t reg, uint64_t v) { Write(a, reg, v), Write(b, reg, v); };
+        const auto put = [&](uint32_t reg, uint64_t v) { Write(a, reg, v), Write(b, reg, v), Write(c, reg, v); };
         const auto real = [](float f) { uint32_t v; std::memcpy(&v, &f, 4); return (uint64_t)v; };
-        Reset(a), Reset(b);
-        a.limit = b.limit = r() % 4 ? 1u << 24 : r() % 200000;
+        Reset(a), Reset(b), Reset(c);
+        a.limit = b.limit = c.limit = r() % 4 ? 1u << 24 : r() % 200000;
         for (size_t n = 0; n < MEMORY; n += 8)
         {
             const uint64_t v = r();
             std::memcpy(&a.memory[n], &v, 8);
         }
-        b.memory = a.memory;
+        b.memory = a.memory, std::copy(a.memory.begin(), a.memory.end(), c.memory.begin());
         put(TEXA, r()), put(FOGCOL, r()), put(PABE, r() % 8 == 0), put(COLCLAMP, r() % 4 != 0);
         const uint64_t home = r() % 512;
         for (int shape = 0; scene >= ANYWHERE && shape < 40 && same; shape++)
@@ -799,6 +800,8 @@ static void TestRows()
                 const uint64_t x = r() % 60;
                 put(RGBAQ, r() & 0xFFFFFFFF), put(XYZ2, x * 16 | (y + k * 5) * 16 << 16 | (r() & 0xFFFFFFFF) << 32), put(XYZ2, (x + 1 + r() % 60) * 16 | (y + k * 5 + 4) * 16 << 16 | (r() & 0xFFFFFFFF) << 32);
             }
+            if (r() % 4 == 0)
+                Finish(c), same_c = same_c && a.memory == c.memory;
             same = a.memory == b.memory;
         }
         for (int shape = 0; scene < ANYWHERE && shape < 14; shape++)
@@ -828,7 +831,7 @@ static void TestRows()
                     const uint64_t tag[2] = {some | 1 << 15 | 2ull << 58, 0};
                     std::memcpy(data.data(), tag, 16);
                     const size_t cut = r() % 2 ? data.size() : 16 * (1 + r() % (some + 1)); // (a packet may come in two halves)
-                    for (Machine* m : {&a, &b})
+                    for (Machine* m : {&a, &b, &c})
                         Check(Packet(*m, 2, data.data(), cut) == cut && Packet(*m, 2, data.data() + cut, data.size() - cut) == data.size() - cut, "all of a packet is used");
                     left -= some;
                 }
@@ -846,6 +849,10 @@ static void TestRows()
             }
         }
         same = a.memory == b.memory && a.pixels == b.pixels && a.work == b.work && a.left_out == b.left_out && a.moving == b.moving && a.at_x == b.at_x && a.at_y == b.at_y;
+        Finish(c);
+        same_c = same_c && a.memory == c.memory && a.pixels == c.pixels && a.work == c.work && a.left_out == c.left_out && a.moving == c.moving && a.at_x == c.at_x && a.at_y == c.at_y;
+        Check(same_c, "several threads draw the same, scene " + std::to_string(scene));
+        same_c = true;
         Check(same, "rows and single pixels draw the same, scene " + std::to_string(scene));
         pixels += a.pixels;
     }
@@ -905,9 +912,64 @@ static void TestRows()
         right = p.pixels[n] == (0xFF000000 | (((1900 + n % 300) & 2047) + n / 300 * 5000));
     Check(right, "a picture that goes round the edge");
 }
+// A shape waits to be drawn (gs_crew.h), and a transfer comes to memory it has to do with: its picture, its depth or its texture. The shape has to be drawn
+// first. Every time the memory must be what it is without threads.
+static void TestWaiting()
+{
+    Machine plain, crew;
+    Share(crew, 3);
+    constexpr uint64_t PICTURE = 0, DEPTH = 64, TEXELS = 128; // pages; each is two pages wide
+    int tried = 0;
+    const auto run = [&](const char* what, uint64_t to, uint32_t format, uint32_t left, uint32_t top, uint32_t x, uint32_t y, bool between, bool waits) {
+        for (Machine* m : {&plain, &crew})
+        {
+            Reset(*m);
+            const auto put = [&](uint32_t reg, uint64_t v) { Write(*m, reg, v); };
+            const auto box = [&](uint32_t colour) {
+                put(PRIM, SPRITE | TEXTURE | BY_UV), put(RGBAQ, colour), put(UV, 0), put(XYZ2, left * 16 | top * 16 << 16 | 0x1234ull << 32);
+                put(UV, 32 * 16 | 32 * 16 << 16), put(XYZ2, (left + 32) * 16 | (top + 16) * 16 << 16 | 0x1234ull << 32);
+            };
+            for (uint32_t n = 0; n < 128 * 64; n++)
+                WritePixel(*m, TEXELS * 32, 2, CT32, n % 128, n / 128, n * 0x01010101u | 0x80000000);
+            put(FRAME_1, PICTURE | 2 << 16), put(ZBUF_1, DEPTH), put(TEST_1, 1 << 16 | 1 << 17), put(SCISSOR_1, 127ull << 16 | 127ull << 48);
+            put(TEX0_1, TEXELS * 32 | 2 << 14 | 7ull << 26 | 6ull << 30 | 1ull << 34 | 1ull << 35);
+            // 32 x 16 pixels come in, in two halves; with `between` the shape comes between them, when the first half was free to go.
+            put(BITBLTBUF, (to * 32) << 32 | 2ull << 48 | (uint64_t)format << 56), put(TRXPOS, (uint64_t)x << 32 | (uint64_t)y << 48), put(TRXREG, 32 | 16ull << 32);
+            if (!between)
+                box(0x80808080);
+            put(TRXDIR, 0);
+            for (int half = 0; half < 2; half++)
+            {
+                uint64_t packet[2 + 128] = {64 | 1 << 15 | 2ull << 58, 0};
+                std::fill(packet + 2, packet + 130, 0x5555555500000000ull * (half + 1) | 0x77);
+                Check(Packet(*m, 2, (const uint8_t*)packet, sizeof packet) == sizeof packet, "all of a transfer is used");
+                if (between && !half)
+                    box(0x80808080);
+            }
+            Finish(*m);
+        }
+        const std::string which = std::string(what) + " at " + std::to_string(x) + ", " + std::to_string(y) + (between ? ", the shape between two halves" : "");
+        Check(plain.memory == crew.memory, "a transfer to " + which + " waits for the shape");
+        // (and is the case one at all: does the order matter here?)
+        uint32_t still = 0;
+        for (uint32_t n = 0; n < 32 * 16; n++)
+            still += ReadPixel(plain, (uint32_t)to * 32, 2, format, x + n % 32, y + n / 32) == 0x77;
+        Check((still > 0) == waits, "what the transfer brought, " + which + ": " + std::to_string(still)), tried++;
+    };
+    for (const bool between : {false, true})
+        for (const uint32_t left : {8u, 80u}) // in the first and the second page of a row, and in the second row of pages
+            for (const uint32_t top : {4u, 40u})
+            {
+                run("its picture", PICTURE, CT32, left, top, left, top, between, true);
+                run("its depth", DEPTH, Z32, left, top, left, top, between, true);
+                run("its texture", TEXELS, CT32, left, top, 0, 0, between, true);
+            }
+    std::printf("graphics: %d transfers to where a shape waits\n", tried);
+}
 void TestGraphics()
 {
     TestRows();
+    TestWaiting();
     Memory();
     Shapes();
     PixelTests();

@@ -77,6 +77,12 @@ struct Machine : Unit
     // Told when a program starts that isn't built, once for each change of the program memory: so a build can
     // learn what a game starts. Or nullptr.
     void (*unbuilt)(Machine& m, uint32_t start);
+    // Told when a program jumps to an address from a register and nothing is built there (`start`: where the program began), once for each
+    // such place while the same program runs: from the code alone nobody can see where such a jump goes. Or nullptr.
+    void (*jumped)(Machine& m, uint32_t start, uint32_t to);
+    uint32_t start;            // of the program that runs
+    bool by_register, was_built; // the branch on its way is such a jump; the pair before was built code's
+    uint64_t told[32];         // the places it has told, a bit for each pair
     int64_t pairs_built, pairs_stepped;
 };
 void Reset(Machine& m, int unit, uint8_t* mem, uint8_t* code); // unit 0 or 1
