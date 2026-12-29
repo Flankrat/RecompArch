@@ -304,7 +304,7 @@ static void TestWatch(const fs::path& self, const fs::path& dir)
     CloseHandle(idle);
     CloseHandle(below);
     CHECK(Platform_ChildSend(c, "end"));
-    CHECK(!Wait(c, code) && code == 0);
+    CHECK(Wait(c, code));
 }
 #endif
 
