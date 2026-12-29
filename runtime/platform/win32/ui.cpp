@@ -14,6 +14,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include <windows.h>
 #include <shellapi.h>   // ShellExecuteW
@@ -61,6 +63,7 @@ HWND s_startupWindow = nullptr;                // the launcher's window (null wh
 HRESULT s_comInit = E_FAIL;               // what CoInitializeEx said in UiWindow_Create
 bool s_quit = false;   // the user closed the launcher window
 uint32_t s_pendingWidth = 0, s_pendingHeight = 0;    // new client size not yet handed to UiWindow_Pump
+std::vector<std::filesystem::path> s_dropped;   // UiWindow_TakeDropped
 const std::wstring s_launcherClass = std::wstring(AppInfo::kNameW) + L"Launcher";   // window class name
 
 // The launcher window's messages. ImGui sees each one first; resizing and closing are only
@@ -87,6 +90,20 @@ LRESULT CALLBACK HandleStartupWindowMessage(HWND hwnd, UINT msg, WPARAM wp, LPAR
         // (Windows allows no window larger than the desktop; a test one may be, UiWindow_Create)
         if (TestWindow_On()) reinterpret_cast<MINMAXINFO*>(lp)->ptMaxTrackSize = { 8192, 8192 };
         break;
+    case WM_DROPFILES:
+    {
+        const HDROP drop = reinterpret_cast<HDROP>(wp);
+        const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+        s_dropped.clear();   // (the newest drop counts)
+        for (UINT i = 0; i < count; i++)
+        {
+            std::wstring name(DragQueryFileW(drop, i, nullptr, 0) + 1, L'\0');   // (+ 1: it writes a zero behind it)
+            name.resize(DragQueryFileW(drop, i, name.data(), (UINT)name.size()));
+            if (!name.empty()) s_dropped.emplace_back(name);
+        }
+        DragFinish(drop);
+        return 0;
+    }
     case WM_CLOSE:
         s_quit = true;   // (the window stays; UiWindow_Destroy removes it)
         return 0;
@@ -129,6 +146,7 @@ void* UiWindow_Create(const char* title, int width, int height)
     // (WS_CLIPCHILDREN: a game may draw in a child window of this one)
     s_startupWindow = CreateWindowExW(TestWindow_ExStyle(), s_launcherClass.c_str(), Widen(title).c_str(),
                                WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, x, y, width, height, nullptr, nullptr, inst, nullptr);
+    DragAcceptFiles(s_startupWindow, TRUE);   // (a game, or its folder: UiWindow_TakeDropped)
     s_quit = false;
     s_pendingWidth = s_pendingHeight = 0;
     return s_startupWindow;
@@ -162,6 +180,8 @@ bool UiWindow_Pump(uint32_t& resizeW, uint32_t& resizeH)
     s_pendingWidth = s_pendingHeight = 0;
     return !s_quit;
 }
+
+std::vector<std::filesystem::path> UiWindow_TakeDropped() { return std::exchange(s_dropped, {}); }
 
 void UiWindow_KeepResponding()
 {

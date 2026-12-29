@@ -79,6 +79,9 @@ struct RomConsole
     // "": a game's code is built before it is played. Else a yes-or-no setting of its family ("nds.compiled"): while it is off,
     // its games play right after they are installed, interpreted, and nothing asks for a build (cpu/rom_build.h RomBuild_Wanted)
     const char* compiledSetting = "";
+    // For a console with `folder`, when a game's folder can hold several programs: the one the game starts with, whichever of them is given, so
+    // that it is one game with one ID (and is listed once). nullptr: a game has one main file
+    std::filesystem::path (*program)(const std::filesystem::path& file) = nullptr;
     // For a console with `folder`, when a game's main file is installed by itself although it may need more: what the player should know then, whole
     // sentences for RomSet::note. "" or nullptr: nothing
     std::string (*note)(const std::filesystem::path& file) = nullptr;
