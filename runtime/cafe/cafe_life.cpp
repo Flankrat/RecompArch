@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "cafe_life.h"
 
+#include <atomic>
+#include <chrono>
+
 #include "coreinit/coreinit_MessageQueue.h"
 #include "coreinit/coreinit_Thread.h"
 
@@ -10,6 +13,7 @@ namespace
 {
 uint64 s_title;
 bool s_homeMenu, s_leaving;
+std::atomic<bool> s_gaveUp{false};
 bool s_ready = false, s_asked = false;     // (under the scheduler lock) it can be told; it is to be told once it can
 
 void Tell(coreinit::SysMessageId what, uint32 value)
@@ -20,6 +24,8 @@ void Tell(coreinit::SysMessageId what, uint32 value)
     message->data1 = value;
     coreinit::OSSendMessage(coreinit::OSGetSystemMessageQueue(), message.GetPointer(), 0);
 }
+// How far it has come with leaving, in the log: a game that doesn't leave shows there where it stands
+std::chrono::steady_clock::time_point s_since;
 CafeStaticVar<OSThread_t> s_thread{coreinit::g_coreinitStaticData};
 CafeStaticVar<uint8, 0x4000> s_stack{coreinit::g_coreinitStaticData};
 CafeStaticVar<coreinit::OSSemaphore> s_toDo{coreinit::g_coreinitStaticData};
@@ -29,8 +35,12 @@ void SystemThread(PPCContext& __restrict, uint8_t* __restrict)
 {
     coreinit::OSWaitSemaphore(s_toDo.GetPtr());
     s_leaving = true;
+    s_since = std::chrono::steady_clock::now();
+    Step("asked to give up the screen");
     Tell(coreinit::SysMessageId::MsgReleaseForeground, 1);
     coreinit::OSWaitSemaphore(s_toDo.GetPtr());     // (it has given up the screen)
+    s_gaveUp = true;
+    Step("it gave up the screen; told to end");
     Tell(coreinit::SysMessageId::MsgExit, 0);
 }
 void Signal(void*) { coreinit::OSSignalSemaphoreInternal(s_toDo.GetPtr(), false); }
@@ -43,11 +53,18 @@ uint32 SYSRelaunchTitle(uint32, void*)
 }
 }
 
+bool GaveUpScreen() { return s_gaveUp; }
+void Step(const char* what)
+{
+    if (s_leaving) LOG_INFO("leaving: {} ({} ms)", what, std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - s_since).count());
+}
+
 void InitializeLife(const GameSetup& setup)
 {
     s_title = setup.title;
     s_homeMenu = true;
     s_leaving = false;
+    s_gaveUp = false;
     coreinit::OSInitSemaphore(s_toDo.GetPtr(), 0);
     coreinit::OSCreateThreadType(s_thread.GetPtr(), MakeCallable(SystemThread), 0, nullptr, s_stack.GetPtr() + s_stack.GetByteSize(),
                                  (sint32)s_stack.GetByteSize(), 1, 7, OSThread_t::THREAD_TYPE::TYPE_IO);
