@@ -436,7 +436,39 @@ void NesConsole::RunFrame()
 struct NesMachine
 {
     unique_ptr<NesConsole> console;
+    bool flash = false; // it keeps its save in its own program chip
 };
+// A list of changes (IPS) from first to last byte, all of them inside the chip. Asked before MesenCE's reader gets it, which believes
+// what a file says: a list cut off or one that shortens the chip would make it read past the end of its memory.
+static bool whole_list(const uint8_t* p, size_t size, size_t chip)
+{
+    static const char begin[] = "PATCH", end[] = "EOF";
+    if (size < 8 || memcmp(p, begin, 5))
+        return false;
+    size_t at = 5;
+    while (size - at >= 5) // (a change is 6 bytes or more; the end is 3)
+    {
+        const size_t where = (size_t)p[at] << 16 | (size_t)p[at + 1] << 8 | p[at + 2];
+        size_t count = (size_t)p[at + 3] << 8 | p[at + 4];
+        at += 5;
+        if (count)
+        {
+            if (size - at < count)
+                return false;
+            at += count;
+        }
+        else // so often the same byte
+        {
+            if (size - at < 3)
+                return false;
+            count = (size_t)p[at] << 8 | p[at + 1];
+            at += 3;
+        }
+        if (where + count > chip)
+            return false;
+    }
+    return size - at == 3 && !memcmp(p + at, end, 3);
+}
 static RomInfo no_file;
 RomInfo& Emulator::GetRomInfo() { return no_file; }
 
@@ -488,7 +520,10 @@ NesMachine* nes_machine_new(const uint8_t* file, size_t length, const NesKept* k
     for (uint32_t k = 0; kept && k < parts; k++)   // (a part without a name, or without bytes, is left out)
         if (kept[k].name && (kept[k].bytes || !kept[k].size))
             had[kept[k].name].assign(kept[k].bytes, kept[k].bytes + kept[k].size);
+    if (const auto list = had.find(NES_KEPT_FLASH); list != had.end() && !whole_list(list->second.data(), list->second.size(), data.PrgRom.size()))
+        had.erase(list);
     auto m = std::make_unique<NesMachine>();
+    m->flash = data.Info.MapperID == 111 || (data.Info.MapperID == 30 && data.Info.HasBattery);
     m->console.reset(new NesConsole(std::move(board), data, had));
     return m.release();
 }
@@ -513,7 +548,15 @@ int nes_machine_kept(NesMachine* m, uint32_t part, NesKept* kept)
 {
     auto& parts = m->console->GetEmulator()->GetBatteryManager()->Kept;
     if (!part)
+    {
+        // MesenCE hands over a list only when something differs from the file. So the one from before goes first (a save that the game
+        // deleted would stay in it), and an empty one is a list too: with none the family would take the game for one that keeps nothing
+        if (m->flash)
+            parts.erase(NES_KEPT_FLASH);
         m->console->GetMapper()->SaveBattery();
+        if (m->flash && parts.empty())
+            parts[NES_KEPT_FLASH] = {'P', 'A', 'T', 'C', 'H', 'E', 'O', 'F'};
+    }
     for (auto& p : parts)
         if (!part--)
             return *kept = {p.first.c_str(), p.second.data(), (uint32_t)p.second.size()}, 1;

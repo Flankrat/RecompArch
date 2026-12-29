@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# mesen_change(<list of .cpp files> <out> <name> <folder with patches> <file>...): some of MesenCE's files are used with RecompArch's
+# changes. The fetched ones stay as they are: copies of <file>... get the folder's patches, in order, in a folder of their own, whose
+# path is put into <out>. It is named after the patches' text and the files, so a changed patch makes new copies. The .cpp files among
+# them take their originals' places in the list.
+# Only building RecompArch itself needs git for this: the code that is built on a player's PC (tools/build_rom_code.py) has none of
+# these files in it.
+function(mesen_change list out name folder)
+    file(GLOB patches CONFIGURE_DEPENDS ${folder}/*.patch)
+    list(SORT patches)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${patches})
+    set(key "${ARGN}")
+    foreach(patch IN LISTS patches)
+        file(SHA256 ${patch} sum)
+        string(APPEND key ${sum})
+    endforeach()
+    string(SHA256 key "${key}")
+    string(SUBSTRING ${key} 0 10 key)
+    set(own ${MESEN_DIR}/${name}-${key})
+    if(NOT EXISTS ${own}/done)
+        find_program(MESEN_GIT git)
+        mark_as_advanced(MESEN_GIT)
+        if(NOT MESEN_GIT)
+            message(FATAL_ERROR "git is needed: it puts RecompArch's changes into some of MesenCE's files")
+        endif()
+        file(REMOVE_RECURSE ${own})
+        foreach(file IN LISTS ARGN)
+            get_filename_component(to ${own}/${file} DIRECTORY)
+            file(COPY ${MESEN_DIR}/${file} DESTINATION ${to})
+        endforeach()
+        foreach(patch IN LISTS patches)
+            # (GIT_CEILING_DIRECTORIES: the build folder usually lies in RecompArch's own repository, where git would take the paths from)
+            execute_process(COMMAND ${CMAKE_COMMAND} -E env --unset=GIT_DIR --unset=GIT_WORK_TREE --unset=GIT_INDEX_FILE GIT_CEILING_DIRECTORIES=${MESEN_DIR}
+                                    ${MESEN_GIT} -c core.autocrlf=false apply --whitespace=nowarn ${patch}
+                            WORKING_DIRECTORY ${own} RESULT_VARIABLE failed ERROR_VARIABLE why)
+            if(failed)
+                message(FATAL_ERROR "${patch} doesn't fit MesenCE's files: ${why}")
+            endif()
+        endforeach()
+        file(TOUCH ${own}/done)
+    endif()
+    set(files ${${list}})
+    foreach(file IN LISTS ARGN)
+        if(file MATCHES "\\.cpp$")
+            list(REMOVE_ITEM files ${MESEN_DIR}/${file})
+            list(APPEND files ${own}/${file})
+            set_source_files_properties(${own}/${file} PROPERTIES COMPILE_OPTIONS "-w") # (as for the unchanged ones)
+        endif()
+    endforeach()
+    set(${list} ${files} PARENT_SCOPE)
+    set(${out} ${own} PARENT_SCOPE)
+endfunction()

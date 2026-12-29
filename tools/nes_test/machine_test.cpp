@@ -295,6 +295,76 @@ static void Boards()
     }
 }
 
+// ---- saves in the program's own chip (make_machine.py flash_game): boards 111 and 30. What is kept is a list of what differs from the file
+static const uint32_t flash_at[2] = {0x8000, 0x4000};
+struct Found
+{
+    int number = -1, zeros = -1; // what the program found when it was started
+    Bytes kept;                  // what is to be kept afterwards
+};
+static Found FlashStart(int which, const Bytes* had, uint8_t held = 0)
+{
+    const char* why = "";
+    const NesKept part = {".ips", had ? had->data() : nullptr, had ? (uint32_t)had->size() : 0};
+    NesMachine* m = nes_machine_new(flash_games[which], sizeof flash_games[which], had ? &part : nullptr, had ? 1 : 0, &why);
+    Found f;
+    CHECK(m, "flash game %d: %s", which, why ? why : "");
+    if (!m)
+        return f;
+    const uint8_t pads[2] = {held, 0};
+    for (int k = 0; k < 8; k++)
+        nes_machine_frame(m, pads);
+    CHECK(nes_machine_peek(m, 0x26) == 0x5A, "flash game %d didn't get to its end", which);
+    f.number = nes_machine_peek(m, 0x20), f.zeros = nes_machine_peek(m, 0x21) | nes_machine_peek(m, 0x22) << 8;
+    NesKept k = {}, more;
+    if (nes_machine_kept(m, 0, &k))
+        f.kept.assign(k.bytes, k.bytes + k.size), CHECK(!strcmp(k.name, ".ips") && !nes_machine_kept(m, 1, &more), "%s", k.name);
+    nes_machine_free(m);
+    return f;
+}
+static void Flash()
+{
+    const char* why = "";
+    for (int which = 0; which < 2; which++)
+    {
+        // before it has saved: something, not nothing, or the family wouldn't look for the player's file
+        NesMachine* fresh = nes_machine_new(flash_games[which], sizeof flash_games[which], nullptr, 0, &why);
+        NesKept k = {};
+        CHECK(fresh && nes_machine_kept(fresh, 0, &k) && k.size == 8 && !memcmp(k.bytes, "PATCHEOF", 8), "flash game %d: a new one keeps %u bytes", which, k.size);
+        nes_machine_free(fresh);
+        const Found one = FlashStart(which, nullptr), two = FlashStart(which, &one.kept), three = FlashStart(which, &two.kept);
+        CHECK(one.number == 0xFF && one.zeros == 0, "flash game %d: new: %d, %d zeros", which, one.number, one.zeros);
+        CHECK(two.number == 1 && three.number == 2, "flash game %d: its starts: %d, %d", which, two.number, three.number);
+        CHECK(two.zeros == 300 && three.zeros == 300, "flash game %d: %d and %d of 300 equal bytes came back", which, two.zeros, three.zeros);
+        // the save deleted by the game: the chip is as in the file again, and the old save mustn't come back
+        const Found gone = FlashStart(which, &three.kept, NES_A), after = FlashStart(which, &gone.kept);
+        CHECK(gone.number == 3 && after.number == 0xFF, "flash game %d: a deleted save: %d, then %d", which, gone.number, after.number);
+        // files from elsewhere: whatever isn't whole and inside the chip is left out
+        const Bytes& good = two.kept;
+        const auto left_out = [&](const Bytes& bad, const char* what, int n) {
+            const Found f = FlashStart(which, &bad);
+            CHECK(f.number == 0xFF && f.zeros == 0, "flash game %d: %s (%d): %d", which, what, n, f.number);
+        };
+        for (size_t n = 0; n < good.size(); n++)
+            left_out(Bytes(good.begin(), good.begin() + (std::ptrdiff_t)n), "cut off", (int)n);
+        const uint8_t at = (uint8_t)(flash_at[which] >> 8);
+        const Bytes begin = {'P', 'A', 'T', 'C', 'H', 0, at, 0, 0, 1, 9}, end = {'E', 'O', 'F'};
+        const std::pair<const char*, Bytes> more[] = {{"the last byte and one more", {0, 0xFF, 0xFF, 0, 2, 1, 1}}, {"a run over the end", {0, 0xFF, 0, 0, 0, 0x01, 0x01, 1}}, {"far outside", {0xFF, 0, 0, 0, 1, 1}}};
+        for (const auto& [what, record] : more)
+        {
+            Bytes bad = begin;
+            bad.insert(bad.end(), record.begin(), record.end()), bad.insert(bad.end(), end.begin(), end.end());
+            left_out(bad, what, 0);
+        }
+        Bytes shorter = begin;
+        shorter.insert(shorter.end(), {'E', 'O', 'F', 0, 0, 16}); // ("the file is 16 bytes long now")
+        left_out(shorter, "one that shortens the chip", 0);
+        Bytes edge = begin;
+        edge.insert(edge.end(), {0, 0xFF, 0xFF, 0, 1, 0xE0, 'E', 'O', 'F'}); // the chip's very last byte
+        CHECK(FlashStart(which, &edge).number == 9, "flash game %d: a list up to the chip's last byte", which);
+    }
+}
+
 // ---- old headers: a file whose program and tiles have the checksum of a known cartridge (nes_old_headers.h)
 static uint32_t Crc(const uint8_t* p, size_t n, uint32_t crc = ~0u)
 {
@@ -432,6 +502,7 @@ int main()
 
     Timing();
     Boards();
+    Flash();
     OldHeaders();
 
     // files that aren't games, boards nobody knows, and any bytes as a program
