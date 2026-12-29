@@ -93,7 +93,7 @@ const char* SnesRefuse(const uint8_t* rom, size_t size)
     SnesCartridge cart;
     if (!snes_cartridge_read(rom, size, &cart) || snes_cartridge_known(&cart)) return nullptr;
     // (as retro_mesen/snes_machine.cpp says it)
-    return cart.chip == SNES_CHIP_SUPERFX || cart.chip == SNES_CHIP_SA1
+    return snes_chip_known(cart.chip)
                ? "RecompArch knows the extra chip in this SNES game's cartridge, but not a cartridge like this one: the game's size or "
                  "the chip's memory is unusual."
                : "This SNES game's cartridge has an extra chip that RecompArch doesn't know yet.";

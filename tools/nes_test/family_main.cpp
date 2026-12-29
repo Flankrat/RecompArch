@@ -257,6 +257,52 @@ void Family(const fs::path& root)
     Check(!bad.Open(root / "None") && std::strstr(bad.error, "can't be read"), "no file at all");
 }
 
+// Saves in the cartridge's own program chip (make_machine.py flash_game): the file lists what differs from the game file. A new cartridge
+// has nothing to list, and the save has to be loaded all the same.
+void Flash(const fs::path& root)
+{
+    static const char* const names[2] = { "Flash111", "Flash30" };
+    for (int which = 0; which < 2; which++)
+    {
+        s_hub.game = root / names[which];
+        const fs::path install = s_hub.game / "game", save = s_hub.game / "saves" / (std::string(names[which]) + ".sav");
+        const uint8_t at = which ? 0x40 : 0x80;
+        Write(install / kRetroGameFile, Bytes(flash_games[which], flash_games[which] + sizeof flash_games[which]));
+        const auto start = [&](uint16_t buttons = 0) {   // plays a moment; the number of starts in the file afterwards, 0: none, -1: another kind of file
+            {
+                std::lock_guard g(s_hub.lock);
+                s_hub.pad[0] = {}, s_hub.pad[1] = {};
+                s_hub.pad[0].connected = 1, s_hub.pad[0].buttons = buttons;
+                s_hub.log.clear();
+            }
+            Session s;
+            if (!s.Open(install)) return -2;
+            s.Start();
+            WaitPictures(10);
+            s.Stop();
+            const Bytes b = Read(save);
+            if (b.empty() || std::string(b.begin(), b.end()) == "PATCHEOF") return 0;
+            const Bytes head = { 'P', 'A', 'T', 'C', 'H', 0, at, 0, 0, 1 };
+            return b.size() > 14 && std::equal(head.begin(), head.end(), b.begin()) ? (int)b[10] : -1;
+        };
+        Check(start() == 1, "a save in the program's chip is written");
+        Check(start() == 2 && start() == 3, "and loaded at the next start, not begun anew");
+        Check(s_hub.log.find("save loaded") != std::string::npos && s_hub.log.find("isn't this game's") == std::string::npos, "the log says so");
+        // a file as RecompArch wrote it before it could load them
+        Write(save, Bytes{ 'P', 'A', 'T', 'C', 'H', 0, at, 0, 0, 1, 7, 'E', 'O', 'F' });
+        Check(start() == 8, "a file from before that is loaded too");
+        Check(start(0x1000) == 0 && start() == 1, "a save that the game deleted stays deleted");
+        const Bytes strange(100, 0x33);
+        Write(save, strange);
+        Check(start() == 1 && s_hub.log.find("isn't this game's") != std::string::npos, "a file of another kind isn't used, and the player hears it");
+        bool kept = false;
+        for (const auto& e : fs::recursive_directory_iterator(s_hub.game)) kept = kept || (e.is_regular_file() && Read(e.path()) == strange);
+        Check(kept, "a copy of it is kept");
+    }
+    std::lock_guard g(s_hub.lock);
+    s_hub.pad[0] = {};
+}
+
 #ifdef __linux__
 // The disk is full: the system takes no more than 4 KB a file, so the new save (8 KB) is cut off, whatever the kit calls it while
 // it is being written. The old save stays, and the player hears it.
@@ -377,9 +423,11 @@ int main(int argc, char** argv)
 #ifdef __linux__
     Ended(root); // (before there are threads: it forks)
     Family(root);
+    Flash(root);
     FullDisk(root);
 #else
     Family(root);
+    Flash(root);
 #endif
     fs::remove_all(root);
     std::printf(s_failed ? "%d of %d checks FAILED\n" : "all NES family tests passed\n", s_failed, s_checks);

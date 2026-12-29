@@ -1,0 +1,17 @@
+For MesenCE b21adf2 (GPL-3.0-or-later, Copyright (C) 2014-2026 Sour, 2026 contributors), changed for RecompArch, same licence.
+Boards 30 and 111 keep a save as a list of what the game changed in its program chip. Equal bytes in a row are written as one entry with their
+number, counted in 8 bits here, though the file has 16 for it: of 300 zeros 242 were missing from the list, so they were lost at the next start.
+
+diff --git a/Utilities/Patches/IpsPatcher.cpp b/Utilities/Patches/IpsPatcher.cpp
+index 50a9ec9..c814773 100644
+--- a/Utilities/Patches/IpsPatcher.cpp
++++ b/Utilities/Patches/IpsPatcher.cpp
+@@ -151,7 +151,7 @@ vector<uint8_t> IpsPatcher::CreatePatch(uint8_t* originalData, uint8_t* newData,
+ 		if(i < len) {
+ 			IpsRecord patchRecord;
+ 			uint8_t rleByte = newData[i];
+-			uint8_t rleCount = 0;
++			uint16_t rleCount = 0; //(RecompArch: was uint8_t, and began again at 0 after 255 equal bytes)
+ 			bool createRleRecord = false;
+ 			patchRecord.Address = (uint32_t)i;
+ 			patchRecord.Length = 0;

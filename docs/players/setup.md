@@ -150,8 +150,8 @@ number of rare ones. A game on a board it doesn't know installs, but says so whe
 and doesn't start. Famicom Disk System games, light gun games and arcade (VS. System) versions don't
 work yet.
 
-Many **SNES** cartridges have an extra chip inside. RecompArch has the Super FX and the SA-1 so far. A game
-with another one (DSP, S-DD1 and so on) isn't installed, and the hub says why. The mouse, the Super Scope and
+Many **SNES** cartridges have an extra chip inside. RecompArch has the Super FX, SA-1, S-DD1, SPC7110
+and OBC1 so far. A game with another one (DSP, Cx4 and so on) isn't installed, and the hub says why. The mouse, the Super Scope and
 adapters for more than two players don't work yet.
 
 **Virtual Boy** games show the left eye's picture in red at first. Settings has a grey picture, both eyes side by

@@ -14,7 +14,10 @@ extern "C" {
 
 typedef struct NesMachine NesMachine;
 
-/* Memory a battery keeps. Most cartridges have one, called ".sav"; some have several. */
+/* Memory a battery keeps. Most cartridges have one, called ".sav"; some have several.
+ * Boards 111 and 30 (this one with the battery's mark) have none: the game writes into its own program chip. What is kept of them is one
+ * part, NES_KEPT_FLASH, of changing size: the list of what differs from the file, as an IPS patch ("PATCHEOF" when nothing does). */
+#define NES_KEPT_FLASH ".ips"
 typedef struct NesKept
 {
     const char* name;
@@ -23,6 +26,7 @@ typedef struct NesKept
 } NesKept;
 
 /* kept: what nes_machine_kept gave when the game was played before, `parts` of them.
+ * A NES_KEPT_FLASH that isn't whole, or reaches outside the chip, is left out: the game begins without it.
  * NULL: *why says, in a sentence for the player, what is wrong with this file. */
 NesMachine* nes_machine_new(const uint8_t* file, size_t length, const NesKept* kept, uint32_t parts, const char** why);
 void nes_machine_free(NesMachine* m);
