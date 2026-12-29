@@ -1164,10 +1164,12 @@ static void UnpinnedRules(const fs::path& tmp)
     }
     // settings_version 6 (the Wii U's cores: Automatic by default): the old default, turns, in a hub file from before it moves once,
     // also from version 5; what else was chosen stays, and so do turns chosen after the move and those of a game's own file
+    // (a program without the Wii U, as a Mac's, doesn't know the setting)
     int coresRun = 0;
     for (const char* version : { "", "settings_version = 4\n", "settings_version = 5\n" })
         for (const char* chosen : { "turns", "side" })
         {
+            if (!LibraryConsole_Find("wiiu")) continue;
             fs::path dir = tmp / ("WiiUCores" + std::to_string(coresRun++)), game = dir / "games" / "G";
             fs::create_directories(game);
             const std::string after = std::string(chosen) == "side" ? "side" : "auto";
