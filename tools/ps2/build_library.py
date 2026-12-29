@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Builds a PlayStation 2 program's own code library, for the console family (runtime/ps2/ps2_family.cpp). In the hub
-tools/build_rom_code.py does it (tools/library_cores/core_ps2.py, with this file's generate); this is the same by hand:
+tools/build_rom_code.py does it (tools/library_cores/core_ps2.py, with this file's generate and compile_all); this is the same by hand:
 
   1. ee_translate.py turns the program file into C++
   2. clang compiles that, with the few files of runtime/ps2 the translated code calls (what it can't do itself goes to the interpreter and
@@ -12,15 +12,24 @@ The library holds the program itself, translated: it is for the player who owns 
 
 Code that isn't in the program's file (runtime/ps2/found_code.h) comes from found_code.bin, which playing the game wrote: --found.
 
+How large that is only the game knows, so the build must stand any size. The compiler keeps a whole file in memory, so files are filled by how much
+is in them. As many are compiled at once as there are jobs AND memory: that is looked at again before each one starts. And found code that
+can't be compiled is left out, with a line in the log; it is interpreted until a later build gets it done. Only the program itself has to work.
+
 Usage:
   python tools/ps2/build_library.py PROGRAM.ELF OUT.dll|OUT.so [--found found_code.bin] [--work FOLDER] [--jobs N] [--clang PATH]
 """
 import argparse
+import ctypes
+import hashlib
 import os
+import re
 import shutil
 import struct
 import subprocess
 import sys
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -90,7 +99,12 @@ EXPORT const Ps2Library* recomp_ps2_game(uint32_t) { return ps2_library(); }
 
 
 FOUND_BLOCK = 64 << 10
-VU_IN_A_FILE = 8  # programs: so that several files can be compiled at once
+# The vector units' bodies (vu_translate.py) are put into files by their pairs: a file is closed at a body whose name says so, and in any case at
+# the most. So a body that is new changes one file, and the others needn't be compiled again.
+VU_LEAST, VU_MOST, VU_CLOSES = 250, 900, 48
+VU_PARTS = 4             # a file can be compiled in parts (vu_translate.write_bodies)
+VU_TABLES = 4000         # blocks in one file of tables
+VU_FAR_TOO_MANY = 250000  # pairs in different bodies, about 50 times a real game's. No limit for games: against a damaged file
 
 
 def _found_blocks(data):
@@ -132,14 +146,53 @@ def read_found_vu(data):
 
 def vu_programs(found):
     """[vu_translate.Program]: each program that can be translated, once."""
-    programs = {}
+    programs, seen, pairs = {}, set(), 0
     for unit, start, memory, jumps in read_found_vu(found):
         try:
             p = vu_translate.Program(memory, unit, start, jumps)
         except vu_translate.VuError:
             continue  # (it stays with the stepper)
-        programs.setdefault(p.key(), p)
+        if p.key() in programs:
+            continue
+        programs[p.key()] = p
+        for text, n in vu_translate.bodies([p]).items():
+            if text not in seen:
+                seen.add(text)
+                pairs += n
+        if pairs > VU_FAR_TOO_MANY:
+            break
     return list(programs.values())
+
+
+def vu_files(programs):
+    """({file name: text}, [name of a vu::Library]): the programs' bodies, and their tables."""
+    files, where, groups, group, size = {}, {}, [], [], 0
+    for text, pairs in vu_translate.bodies(programs).items():
+        if size + pairs > VU_MOST:
+            groups.append(group)
+            group, size = [], 0
+        group.append(text)
+        size += pairs
+        if size >= VU_LEAST and int(hashlib.sha1(text.encode()).hexdigest(), 16) % VU_CLOSES == 0:
+            groups.append(group)
+            group, size = [], 0
+    names = []
+    for some in filter(None, [*groups, group]):
+        name = f"vu_bodies_{hashlib.sha1(some[0].encode()).hexdigest()[:12]}"
+        names.append(name)
+        files[f"{name}.cpp"] = WIDE[0] + "\n".join(vu_translate.HEAD) + "\n" + vu_translate.write_bodies(some, name, VU_PARTS) + WIDE[1]
+        where.update({text: f"&{name}[{n}]" for n, text in enumerate(some)})
+    tables, some, blocks = [], [], 0
+    for p in programs:
+        some.append(p)
+        blocks += len(p.blocks)
+        if blocks >= VU_TABLES or p is programs[-1]:
+            name = f"vu_programs{len(tables)}"
+            used = sorted({where[text][1:].split("[")[0] for text in vu_translate.bodies(some)})
+            files[f"{name}.cpp"] = WIDE[0] + "\n".join([*vu_translate.HEAD, *(f"extern const Body {n}[];" for n in used)]) + "\n" + vu_translate.write_library(some, name, where) + WIDE[1]
+            tables.append(name)
+            some, blocks = [], 0
+    return files, tables
 
 
 def read_found(data):
@@ -182,15 +235,17 @@ def generate(data, found=b""):
         files.update(emit.write(prog, names[-1], bus="ps2/ee_mips.h", suffix=".cpp"))
         facts["functions found while playing"] = facts.get("functions found while playing", 0) + len(prog.functions)
     programs = vu_programs(found)
-    parts = [programs[n:n + VU_IN_A_FILE] for n in range(0, len(programs), VU_IN_A_FILE)]
-    for n, part in enumerate(parts):
-        files[f"vu_programs{n}.cpp"] = WIDE[0] + vu_translate.translate(part, f"vu_programs{n}") + WIDE[1]
+    more, parts = vu_files(programs)
+    files.update(more)
     if programs:
         facts["vector unit programs found while playing"] = len(programs)
-    vu = "\n".join(f"extern const vu::Library vu_programs{n};" for n in range(len(parts)))
+    vu = "\n".join(f"extern const vu::Library {n};" for n in parts)
     if parts:
-        vu += "\nstatic const vu::Library* const vu_parts[] = {" + ", ".join(f"&vu_programs{n}" for n in range(len(parts))) + "};"
-    text = LIBRARY.replace("@VU@\n", vu + "\n" if vu else "").replace("@VU_COUNT@", str(len(parts))).replace("@VU_LIST@", "vu_parts" if parts else "nullptr").replace("@INCLUDES@", "\n".join(f'#include "{n}_functions.h"' for n in names)).replace("@PIECES@", ", ".join(f"&mips_piece_{n}" for n in names))
+        vu += "\nstatic const vu::Library* const vu_parts[] = {" + ", ".join(f"&{n}" for n in parts) + "};"
+    def unless(name, text):  # (compile_all leaves a piece out that way)
+        return text if name == "main" else f"\n#ifndef WITHOUT_{name}\n{text}\n#endif\n"
+    text = LIBRARY.replace("@VU@\n", vu + "\n" if vu else "").replace("@VU_COUNT@", str(len(parts))).replace("@VU_LIST@", "vu_parts" if parts else "nullptr")
+    text = text.replace("@INCLUDES@", "\n".join(unless(n, f'#include "{n}_functions.h"') for n in names)).replace("@PIECES@", " ".join(unless(n, f"&mips_piece_{n},") for n in names))
     return {**files, "library.cpp": text}, facts
 
 
@@ -212,6 +267,148 @@ def find_clang(given):
                 return [path]
     path = shutil.which("clang++")
     return [path] if path else None
+
+
+class _MemoryStatus(ctypes.Structure):  # Windows' MEMORYSTATUSEX
+    _fields_ = [("size", ctypes.c_uint32), ("load", ctypes.c_uint32)] + [(n, ctypes.c_uint64) for n in ("all", "free", "all_paged", "free_paged", "all_virtual", "free_virtual", "more")]
+
+
+def free_memory():
+    """Bytes that programs can still have now, or None when the system doesn't say."""
+    try:
+        if os.name == "nt":
+            m = _MemoryStatus(size=ctypes.sizeof(_MemoryStatus))
+            return min(m.free, m.free_paged) if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)) else None
+        with open("/proc/meminfo", encoding="ascii") as f:
+            return next(int(line.split()[1]) * 1024 for line in f if line.startswith("MemAvailable:"))
+    except (OSError, StopIteration, ValueError, AttributeError):
+        return None
+
+
+class Turns:
+    """Who may start now: one always, another as long as its memory is there. free: a function, asked before each start."""
+    SPARE = 512 << 20  # stays free for whatever else runs on the PC
+    GROWS = 4          # seconds after its start in which a compile's memory isn't seen in the system's number yet
+
+    def __init__(self, free=free_memory, clock=time.monotonic):
+        self.free, self.clock, self.running, self.changed, self.most = free, clock, {}, threading.Condition(), 0
+
+    def fits(self, need):
+        there = self.free()
+        coming = sum(n for since, n in self.running.values() if self.clock() - since < self.GROWS)
+        return there is None or there - coming >= need + self.SPARE
+
+    def begin(self, who, need):
+        with self.changed:
+            while self.running and not self.fits(need):
+                self.changed.wait(0.25)
+            self.running[who] = (self.clock(), need)
+            self.most = max(self.most, len(self.running))
+
+    def end(self, who):
+        with self.changed:
+            del self.running[who]
+            self.changed.notify_all()
+
+
+def memory_for(source):
+    """About what the compiler needs for a file, from its length (measured: the bodies are short texts that become much)."""
+    return (100 << 20) + (420 if optional(source) == "vu" else 40) * os.path.getsize(source)
+
+
+def optional(source):
+    """The part of the library a file belongs to that it can do without, or None."""
+    name = os.path.basename(source)
+    return "vu" if name.startswith("vu_bodies_") else re.match(r"found\d+(?=_)", name)[0] if re.match(r"found\d+_", name) else None
+
+
+def compile_all(sources, objs, command, jobs, say=print, progress=lambda done, total: None, turns=None, run=subprocess.run):
+    """(objects, None), or (None, what went wrong). sources: library.cpp among them. command(source): the compiler with its options, without -c and -o.
+    What is there and up to date in the folder objs is kept, so a build that was stopped goes on where it was."""
+    import build_game_dll as dll
+    os.makedirs(objs, exist_ok=True)
+    turns = turns or Turns()
+    signature = hashlib.sha1("\n".join(command("")).encode()).hexdigest()
+    noted = os.path.join(objs, "flags.sha1")
+    try:
+        with open(noted, encoding="ascii") as f:
+            same = f.read() == signature
+    except OSError:
+        same = False
+    if not same:  # (from now on: an object that is there was compiled this way)
+        for n in os.listdir(objs):
+            if n.endswith((".o", ".d")):
+                os.remove(os.path.join(objs, n))
+        with open(noted, "w", encoding="ascii") as f:
+            f.write(signature)
+
+    def obj_of(source):
+        return os.path.join(objs, os.path.basename(source) + ".o")
+
+    def once(source, extra=()):
+        obj = obj_of(source)
+        turns.begin(source, memory_for(source))
+        try:
+            for attempt in range(3):  # (a compiler that crashed is tried again: build_game_dll.py)
+                r = run([*command(source), *extra, "-MD", "-MF", obj + ".d", "-c", source, "-o", obj + ".new"], capture_output=True, text=True, errors="replace")
+                if not dll.compiler_crashed(r.returncode, r.stderr) or attempt == 2:
+                    break
+        finally:
+            turns.end(source)
+        if r.returncode == 0:
+            os.replace(obj + ".new", obj)  # (never half of one)
+        return r
+
+    def forget(source):  # so that the next build tries again to do it properly
+        for end in ("", ".d", ".new"):
+            if os.path.exists(obj_of(source) + end) and (end or optional(source) != "vu"):
+                os.remove(obj_of(source) + end)
+
+    def one(source, extra=()):
+        """(whether there is an object, what the compiler said)"""
+        r = once(source, extra)
+        if r.returncode == 0 or not optional(source):
+            return r.returncode == 0, r.stderr
+        why = (r.stderr.strip().split("\n") or [""])[0][:300] or f"it ended with {r.returncode}"
+        # Smaller: half of a file's bodies, then none; what the main processor runs with less work on it.
+        half = (1 << VU_PARTS // 2) - 1
+        ways = [([f"-DVU_PARTS={half}"], "half of it"), ([f"-DVU_PARTS={half << VU_PARTS // 2}"], "half of it"), (["-DVU_PARTS=0"], "all of it")] if optional(source) == "vu" else [(["-O1"], "")]
+        for more, what in ways:
+            if once(source, more).returncode == 0:
+                say(f"{os.path.basename(source)}: the compiler couldn't do it at once ({why}). " + (f"Left out until the next build, and interpreted: {what}" if what else "It worked with -O1"))
+                forget(source)
+                return True, ""
+        forget(source)
+        say(f"{os.path.basename(source)}: the compiler couldn't do it ({why})")
+        return False, r.stderr
+
+    last = [s for s in sources if os.path.basename(s) == "library.cpp"]
+    rest = sorted((s for s in sources if s not in last), key=os.path.getsize, reverse=True)
+    todo = [s for s in rest if dll.stale(s, obj_of(s), obj_of(s) + ".d")]
+    say(f"compiling {len(todo)} of {len(rest)} files")
+    progress(0, len(todo) + 1)
+    bad, wrong = set(), []
+    with ThreadPoolExecutor(max(1, jobs)) as pool:
+        for n, (source, (good, text)) in enumerate(zip(todo, pool.map(one, todo)), 1):
+            progress(n, len(todo) + 1)
+            if good:
+                continue
+            if optional(source) in (None, "vu"):
+                wrong.append(f"{source}:\n{text[:3000] or 'the compiler ended without a word'}")
+            else:
+                bad.add(optional(source))
+    if wrong:
+        return None, f"{len(wrong)} files failed to compile\n" + "\n".join(wrong[:3])
+    for piece in sorted(bad):
+        say(f"{piece}: left out until the next build, and interpreted")
+    for s in last:
+        good, text = one(s, [f"-DWITHOUT_{piece}" for piece in sorted(bad)])
+        if not good:
+            return None, text[:3000]
+    progress(len(todo) + 1, len(todo) + 1)
+    if turns.most < min(jobs, len(todo)):
+        say(f"at most {turns.most} files at once, for the memory that was free")
+    return [obj_of(s) for s in sources if optional(s) not in bad], None
 
 
 def build(program, out, work, jobs, clang, found=None):
@@ -239,17 +436,9 @@ def build(program, out, work, jobs, clang, found=None):
              "-I", os.path.join(ROOT, "runtime", "ps2", "kit"), "-I", work]
     if os.name != "nt":
         flags += ["-fPIC", "-fvisibility=hidden"]
-
-    def one(source):
-        obj = os.path.join(work, os.path.basename(source) + ".o")
-        return obj, subprocess.run([*clang, *flags, "-c", source, "-o", obj], capture_output=True, text=True)
-
-    objects = []
-    with ThreadPoolExecutor(max(1, jobs)) as pool:
-        for obj, r in pool.map(one, sources):
-            if r.returncode:
-                return r.stderr[-3000:] or f"the compiler ended with {r.returncode}"
-            objects.append(obj)
+    objects, problem = compile_all(sources, os.path.join(work, "objs"), lambda source: [*clang, *flags], jobs)
+    if problem:
+        return problem
     fresh = out + ".new"  # (a library that is in use, or half written, is never left in its place)
     link = ["-nostdlib", *(["-Wl,/noentry"] if os.name == "nt" else ["-Wl,-z,defs"])]
     r = subprocess.run([*clang, "-shared", *objects, *link, "-o", fresh], capture_output=True, text=True)

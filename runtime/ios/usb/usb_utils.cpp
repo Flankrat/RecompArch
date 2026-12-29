@@ -5,6 +5,7 @@
 
 #include "usb_utils.h"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cwchar>
@@ -365,6 +366,11 @@ std::vector<DeviceInfo> ListDevices(const std::function<bool(const DeviceInfo&)>
   });
 }
 #endif
+
+bool IsSantrollerChosen(const std::set<DeviceInfo>& whitelist)
+{
+  return std::ranges::any_of(whitelist, [](const DeviceInfo& d) { return d == SANTROLLER || d.vid == 0x1bad; });
+}
 }  // namespace USBUtils
 
 namespace DolphinConfig

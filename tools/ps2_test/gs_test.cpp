@@ -972,9 +972,64 @@ static void TestRows()
         right = p.pixels[n] == (0xFF000000 | (((1900 + n % 300) & 2047) + n / 300 * 5000));
     Check(right, "a picture that goes round the edge");
 }
+// A shape waits to be drawn (gs_crew.h), and a transfer comes to memory it has to do with: its picture, its depth or its texture. The shape has to be drawn
+// first. Every time the memory must be what it is without threads.
+static void TestWaiting()
+{
+    Machine plain, crew;
+    Share(crew, 3);
+    constexpr uint64_t PICTURE = 0, DEPTH = 64, TEXELS = 128; // pages; each is two pages wide
+    int tried = 0;
+    const auto run = [&](const char* what, uint64_t to, uint32_t format, uint32_t left, uint32_t top, uint32_t x, uint32_t y, bool between, bool waits) {
+        for (Machine* m : {&plain, &crew})
+        {
+            Reset(*m);
+            const auto put = [&](uint32_t reg, uint64_t v) { Write(*m, reg, v); };
+            const auto box = [&](uint32_t colour) {
+                put(PRIM, SPRITE | TEXTURE | BY_UV), put(RGBAQ, colour), put(UV, 0), put(XYZ2, left * 16 | top * 16 << 16 | 0x1234ull << 32);
+                put(UV, 32 * 16 | 32 * 16 << 16), put(XYZ2, (left + 32) * 16 | (top + 16) * 16 << 16 | 0x1234ull << 32);
+            };
+            for (uint32_t n = 0; n < 128 * 64; n++)
+                WritePixel(*m, TEXELS * 32, 2, CT32, n % 128, n / 128, n * 0x01010101u | 0x80000000);
+            put(FRAME_1, PICTURE | 2 << 16), put(ZBUF_1, DEPTH), put(TEST_1, 1 << 16 | 1 << 17), put(SCISSOR_1, 127ull << 16 | 127ull << 48);
+            put(TEX0_1, TEXELS * 32 | 2 << 14 | 7ull << 26 | 6ull << 30 | 1ull << 34 | 1ull << 35);
+            // 32 x 16 pixels come in, in two halves; with `between` the shape comes between them, when the first half was free to go.
+            put(BITBLTBUF, (to * 32) << 32 | 2ull << 48 | (uint64_t)format << 56), put(TRXPOS, (uint64_t)x << 32 | (uint64_t)y << 48), put(TRXREG, 32 | 16ull << 32);
+            if (!between)
+                box(0x80808080);
+            put(TRXDIR, 0);
+            for (int half = 0; half < 2; half++)
+            {
+                uint64_t packet[2 + 128] = {64 | 1 << 15 | 2ull << 58, 0};
+                std::fill(packet + 2, packet + 130, 0x5555555500000000ull * (half + 1) | 0x77);
+                Check(Packet(*m, 2, (const uint8_t*)packet, sizeof packet) == sizeof packet, "all of a transfer is used");
+                if (between && !half)
+                    box(0x80808080);
+            }
+            Finish(*m);
+        }
+        const std::string which = std::string(what) + " at " + std::to_string(x) + ", " + std::to_string(y) + (between ? ", the shape between two halves" : "");
+        Check(plain.memory == crew.memory, "a transfer to " + which + " waits for the shape");
+        // (and is the case one at all: does the order matter here?)
+        uint32_t still = 0;
+        for (uint32_t n = 0; n < 32 * 16; n++)
+            still += ReadPixel(plain, (uint32_t)to * 32, 2, format, x + n % 32, y + n / 32) == 0x77;
+        Check((still > 0) == waits, "what the transfer brought, " + which + ": " + std::to_string(still)), tried++;
+    };
+    for (const bool between : {false, true})
+        for (const uint32_t left : {8u, 80u}) // in the first and the second page of a row, and in the second row of pages
+            for (const uint32_t top : {4u, 40u})
+            {
+                run("its picture", PICTURE, CT32, left, top, left, top, between, true);
+                run("its depth", DEPTH, Z32, left, top, left, top, between, true);
+                run("its texture", TEXELS, CT32, left, top, 0, 0, between, true);
+            }
+    std::printf("graphics: %d transfers to where a shape waits\n", tried);
+}
 void TestGraphics()
 {
     TestRows();
+    TestWaiting();
     Memory();
     Shapes();
     PixelTests();

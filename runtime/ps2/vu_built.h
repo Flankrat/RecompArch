@@ -13,6 +13,9 @@
 // of the divider? That depends only on the pairs before, so the translator works it out once. Where a block
 // can be entered with different things on their way, it is built once for each such MOMENT.
 //
+// What a block does is a function, its BODY. Blocks that do the same share one, also between programs: a game sends many variants of one
+// program. A program is then a table (Built), and RunBlocks goes through it.
+//
 // Built code and the stepper (vu.cpp) can take over from each other between any two blocks, and both give the
 // same answer at every cycle. This header is what the two share.
 #pragma once
@@ -47,6 +50,24 @@ struct Stretch // some of the program's words, as they were when it was built
     uint32_t address, bytes;
     const uint32_t* words;
 };
+// What a block does, all but its time. `beside`: a Beside (below); pc: where the block lies. The answer: does the program go to the branch's target?
+typedef bool (*Body)(Machine& __restrict m, void* beside, uint32_t pc);
+struct Built // a block
+{
+    const Body* body;    // it may hold nullptr: the compiler couldn't do it, the stepper does
+    uint32_t single;     // the same place's first pair alone: its row in Piece::singles, or NONE
+    uint32_t to, behind; // moments: where it goes on, and where when the branch isn't taken. REGISTER: its first row in Piece::ways, how many more
+    uint16_t last, cycles; // when its last pair runs, and when it is over
+    uint8_t pairs;
+    enum Kind : uint8_t { GO, EITHER, REGISTER, END } kind;
+    bool hand, jumps;    // it ends with an M bit; with a branch
+    static constexpr uint32_t NONE = ~0u;
+};
+struct Way // where a jump by a register can go on: the first of them is for everywhere else
+{
+    uint16_t pc;
+    uint32_t moment;
+};
 // Everything that can be reached from one start address, built.
 struct Piece
 {
@@ -59,9 +80,12 @@ struct Piece
     const uint16_t* entry_at; // for each pair from first_pair on: its first moment, or NONE
     uint32_t first_pair, pairs;
     const Late* late;
+    const Built* blocks; // as many as `entries`: a whole block, or where only the way on from inside one begins, a single pair
+    const Built* singles;
+    const Way* ways;
     // Runs from moment `at` on, as long as whole blocks fit before `until` (and with to_handover no longer than
     // to the next M bit). Writes back into the machine what is on its way then.
-    void (*run)(Machine& m, uint32_t at, int64_t until, bool to_handover);
+    void (*run)(Machine& m, const Piece& p, uint32_t at, int64_t until, bool to_handover);
     static constexpr uint16_t NONE = 0xFFFF;
 };
 struct Library
@@ -137,7 +161,6 @@ struct Beside
     CalcFlags last;         // of the latest calculation, shown or not
     CalcFlags calc[4];      // on their way, oldest first; which parts count says the Moment
     uint32_t status_set[4], clip[4];
-    uint32_t at;            // the moment it was left at (large programs, whose blocks are functions of their own)
 };
 inline __attribute__((always_inline)) void Enter(const Machine& m, Beside& b)
 {
@@ -175,6 +198,56 @@ inline void Leave(Machine& m, const Moment& t, const Late* late, const Beside& b
     m.old_left = t.old_left;
     if (t.old_left)
         m.old_reg = t.old_reg;
+}
+// How each body begins.
+#define BODY(unit) [[maybe_unused]] Beside& __restrict b = *(Beside*)beside;
+inline void RunBlocks(Machine& __restrict m, const Piece& p, uint32_t at, int64_t until, bool to_handover)
+{
+    const Built* const blocks = p.blocks;
+    const Moment* const moments = p.moments;
+    const uint32_t entries = p.entries;
+    Beside b;
+    Enter(m, b);
+    while (at < entries)
+    {
+        const Built* row = &blocks[at];
+        if (m.cycles + row->last >= until || !*row->body) // (at the end of a slice as much of the block as still fits, pair by pair)
+        {
+            if (row->single == Built::NONE)
+                break;
+            row = &p.singles[row->single];
+            if (m.cycles + row->last >= until || !*row->body)
+                break;
+        }
+        const Built& k = *row;
+        const Body body = *k.body;
+        const bool go = body(m, &b, moments[at].pc);
+        m.cycles += k.cycles, m.pairs_built += k.pairs;
+        if (k.kind == Built::END)
+        {
+            m.running = false, at = k.to;
+            break;
+        }
+        if (k.jumps)
+            m.branch = 0;
+        if (k.kind == Built::REGISTER)
+        {
+            m.pc = m.target;
+            const Way* const ways = p.ways + k.to;
+            at = ways[0].moment;
+            for (uint32_t n = 1; n <= k.behind && !(k.hand && to_handover); n++)
+                if (ways[n].pc == m.pc)
+                {
+                    at = ways[n].moment;
+                    break;
+                }
+        }
+        else
+            at = k.kind == Built::GO || go ? k.to : k.behind;
+        if (k.hand && to_handover)
+            break;
+    }
+    m.left = at, Leave(m, moments[at], p.late, b);
 }
 } // namespace
 } // namespace vu

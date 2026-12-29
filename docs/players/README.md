@@ -22,6 +22,7 @@ For people who want to play, not program. Start at the top if you have never use
 * [NES](consoles/nes.md)
 * [SNES](consoles/snes.md)
 * [Genesis / Mega Drive](consoles/genesis.md)
+* [Master System, Game Gear and SG-1000](consoles/master-system.md)
 * [Virtual Boy](consoles/virtual-boy.md)
 * [WonderSwan and WonderSwan Color](consoles/wonderswan.md)
 * [TurboGrafx-16 / PC Engine](consoles/turbografx-16.md) (cards, and CD games with your own System Card file)

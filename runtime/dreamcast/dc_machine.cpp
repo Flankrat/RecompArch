@@ -398,12 +398,13 @@ bool DcMachine::TakeInterrupt()
     for (int wire = 0; wire < 3; wire++)            // mask[0]: the strongest
         for (int r = 0; r < 3; r++)
             if (irq_state[r] & irq_mask[wire][r]) offer(6 - wire * 2, 0x320 + uint32_t(wire) * 0x40);
-    for (int i = 0; i < 3; i++)
-        if ((timer[i].control & 0x120) == 0x120) offer(ipr[0] >> (12 - i * 4) & 15, 0x400 + uint32_t(i) * 0x20);
+    // of several with the same level the first one here (the SH7750 manual, table 19.5)
     for (int i = 0; i < 4; i++)
         if ((dma[i].control & 6) == 6) offer(ipr[2] >> 8 & 15, 0x640 + uint32_t(i) * 0x20);
-    if ((watch_control & 0x48) == 8) offer(ipr[1] >> 12 & 15, 0x560);
+    for (int i = 0; i < 3; i++)
+        if ((timer[i].control & 0x120) == 0x120) offer(ipr[0] >> (12 - i * 4) & 15, 0x400 + uint32_t(i) * 0x20);
     if (scif_control & 0x80) offer(ipr[2] >> 4 & 15, 0x760);     // serial port: always ready to send
+    if ((watch_control & 0x48) == 8) offer(ipr[1] >> 12 & 15, 0x560);
     if (level <= int(cpu.sr >> 4 & 15) || (cpu.sr & SH_SR_BL && !sleeping)) return false;
     sleeping = false;
     interrupts++;

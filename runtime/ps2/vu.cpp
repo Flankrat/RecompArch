@@ -302,7 +302,7 @@ bool RunBuilt(Machine& m, int64_t until, bool to_handover)
     std::rotate(m.flags_coming, m.flags_coming + m.flags_first, m.flags_coming + 4);
     m.flags_first = 0;
     const int64_t before = m.cycles;
-    p.run(m, n, until, to_handover);
+    p.run(m, p, n, until, to_handover);
     return m.was_built = m.cycles != before;
 }
 } // namespace

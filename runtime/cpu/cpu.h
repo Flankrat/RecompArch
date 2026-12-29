@@ -25,6 +25,15 @@ inline bool g_mmuGame = false;
 inline bool g_lowDcbz = false;
 inline bool g_mmuDolphin = false;   // Dolphin's settings say MMU (main.cpp); g_mmuGame can also come from SDR1
 
+// Where the bytes at ea (at most a page's) are reached now, without running any of the game's code:
+// directly (the BAT areas), or in a paging game through its BATs and page table as they stand
+// (mmu_lookup.h). False: the page isn't in, or this game doesn't page. For the native layers: a page
+// fault runs the game's pager, which can put another page out and let other threads run, so a
+// native function looks up everything it touches before it does anything, and leaves the
+// call to the game's own code, whose accesses fault where the game expects it, when a page is
+// missing. What it returns holds until game code runs again.
+bool Cpu_MmuLookup(const PPCContext& ctx, uint32_t ea, uint32_t bytes, bool write, uint32_t& at);
+
 // Builds the function tables of the selected release's code and starts the time base (main.cpp)
 void Cpu_Init();
 // addr is in the code of a module that is linked now and runs recompiled (tools/rel_modules.py)

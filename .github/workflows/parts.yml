@@ -1,0 +1,261 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The tests of ci.yml, split over several machines. Not started by itself: quick.yml (a few named tests) and gate.yml
+# (everything) call it. What runs where is worked out by .github/ci/parts.py from the tested tree's own ci.yml; its head
+# comment explains it. This file and parts.py come from the branch the run was started on, the tests from the tested tree.
+#
+# Every part is a job of its own and builds only what its own tests need, so nothing waits in a row but: plan (under a
+# minute), then in each part set-up, configure, build, tests; and at the end the table.
+#
+# Caches: ci.yml's own ones (the pinned compiler and toolkits; a key holds the version and a checksum). They and the compiler's
+# cache are only ever written by a run that tests main itself, so what a branch did can't reach another run through them.
+# A gate compiles everything anew; only quick takes compiled objects from the cache.
+name: Parts (called by Quick test and Gate)
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        type: string
+        required: true
+      ref:
+        type: string
+        default: ''
+      systems:
+        type: string
+        default: both
+      cpp:
+        type: string
+        default: ''
+      py:
+        type: string
+        default: ''
+      prs:
+        type: string
+        default: ''
+      fresh:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      base: ${{ steps.plan.outputs.base }}
+      main: ${{ steps.plan.outputs.main }}
+      ccache: ${{ steps.plan.outputs.ccache }}
+    steps:
+      # (the whole history: merges need it, and only commits on a branch of this repository are tested)
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - name: Plan
+        id: plan
+        env:
+          PARTS_MODE: ${{ inputs.mode }}
+          PARTS_REF: ${{ inputs.ref }}
+          PARTS_SYSTEMS: ${{ inputs.systems }}
+          PARTS_CPP: ${{ inputs.cpp }}
+          PARTS_PY: ${{ inputs.py }}
+          PARTS_PRS: ${{ inputs.prs }}
+          PARTS_FRESH: ${{ inputs.fresh }}
+        run: |
+          python -m pip install --quiet --disable-pip-version-check pyyaml==6.0.3
+          python .github/ci/parts.py plan "$RUNNER_TEMP/plan"
+          cp .github/ci/parts.py .github/ci/times.json "$RUNNER_TEMP/plan/"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plan
+          path: ${{ runner.temp }}/plan
+          retention-days: 5
+
+  part:
+    name: ${{ matrix.id }}
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    # (parts.py lets only GitHub's standard ubuntu-NN.NN and windows-20NN through)
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      # as in ci.yml: where tools/fetch_toolchain.py keeps the pinned LLVM and the toolkits
+      RECOMP_TOOLCHAIN_CACHE: ${{ github.workspace }}/../llvm-cache
+      PARTS_CCACHE_DIR: ${{ github.workspace }}/../ccache
+    steps:
+      # (no token is left in the checkout: tested code runs here)
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.base }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: plan
+          path: ${{ runner.temp }}/plan
+
+      - name: The tested tree
+        run: python "$RUNNER_TEMP/plan/parts.py" checkout "$RUNNER_TEMP/plan"
+
+      - name: Caches (keys, from ci.yml)
+        id: keys
+        env:
+          PART: ${{ matrix.id }}
+        run: python "$RUNNER_TEMP/plan/parts.py" keys "$RUNNER_TEMP/plan" "$PART"
+
+      # (places for as many as ci.yml's jobs have: CACHES in parts.py)
+      - uses: actions/cache/restore@v4
+        if: steps.keys.outputs.key1 != ''
+        id: cache1
+        with:
+          path: ${{ steps.keys.outputs.path1 }}
+          key: ${{ steps.keys.outputs.key1 }}
+      - uses: actions/cache/restore@v4
+        if: steps.keys.outputs.key2 != ''
+        id: cache2
+        with:
+          path: ${{ steps.keys.outputs.path2 }}
+          key: ${{ steps.keys.outputs.key2 }}
+      - uses: actions/cache/restore@v4
+        if: steps.keys.outputs.key3 != ''
+        id: cache3
+        with:
+          path: ${{ steps.keys.outputs.path3 }}
+          key: ${{ steps.keys.outputs.key3 }}
+      - uses: actions/cache/restore@v4
+        if: steps.keys.outputs.key4 != ''
+        id: cache4
+        with:
+          path: ${{ steps.keys.outputs.path4 }}
+          key: ${{ steps.keys.outputs.key4 }}
+      - uses: actions/cache/restore@v4
+        if: steps.keys.outputs.key5 != ''
+        id: cache5
+        with:
+          path: ${{ steps.keys.outputs.path5 }}
+          key: ${{ steps.keys.outputs.key5 }}
+      - uses: actions/cache/restore@v4
+        if: steps.keys.outputs.key6 != ''
+        id: cache6
+        with:
+          path: ${{ steps.keys.outputs.path6 }}
+          key: ${{ steps.keys.outputs.key6 }}
+
+      # quick reads what the last gate on main compiled for the same group; the newest one that fits
+      - name: Compiler's cache (read)
+        if: needs.plan.outputs.ccache == 'read' && matrix.kind == 'cpp'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ github.workspace }}/../ccache
+          key: ccache-${{ matrix.system }}-${{ matrix.group }}-none
+          restore-keys: |
+            ccache-${{ matrix.system }}-${{ matrix.group }}-
+
+      - uses: actions/setup-java@v4
+        if: matrix.kind == 'android'
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Visual Studio developer environment (Windows)
+        if: matrix.system == 'windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Build and test
+        env:
+          PART: ${{ matrix.id }}
+        run: python "$RUNNER_TEMP/plan/parts.py" run "$RUNNER_TEMP/plan" "$PART"
+
+      # what main needed and no cache had yet
+      - uses: actions/cache/save@v4
+        if: needs.plan.outputs.main == 'true' && steps.keys.outputs.key1 != '' && steps.cache1.outputs.cache-hit != 'true'
+        continue-on-error: true
+        with:
+          path: ${{ steps.keys.outputs.path1 }}
+          key: ${{ steps.keys.outputs.key1 }}
+      - uses: actions/cache/save@v4
+        if: needs.plan.outputs.main == 'true' && steps.keys.outputs.key2 != '' && steps.cache2.outputs.cache-hit != 'true'
+        continue-on-error: true
+        with:
+          path: ${{ steps.keys.outputs.path2 }}
+          key: ${{ steps.keys.outputs.key2 }}
+      - uses: actions/cache/save@v4
+        if: needs.plan.outputs.main == 'true' && steps.keys.outputs.key3 != '' && steps.cache3.outputs.cache-hit != 'true'
+        continue-on-error: true
+        with:
+          path: ${{ steps.keys.outputs.path3 }}
+          key: ${{ steps.keys.outputs.key3 }}
+      - uses: actions/cache/save@v4
+        if: needs.plan.outputs.main == 'true' && steps.keys.outputs.key4 != '' && steps.cache4.outputs.cache-hit != 'true'
+        continue-on-error: true
+        with:
+          path: ${{ steps.keys.outputs.path4 }}
+          key: ${{ steps.keys.outputs.key4 }}
+      - uses: actions/cache/save@v4
+        if: needs.plan.outputs.main == 'true' && steps.keys.outputs.key5 != '' && steps.cache5.outputs.cache-hit != 'true'
+        continue-on-error: true
+        with:
+          path: ${{ steps.keys.outputs.path5 }}
+          key: ${{ steps.keys.outputs.key5 }}
+      - uses: actions/cache/save@v4
+        if: needs.plan.outputs.main == 'true' && steps.keys.outputs.key6 != '' && steps.cache6.outputs.cache-hit != 'true'
+        continue-on-error: true
+        with:
+          path: ${{ steps.keys.outputs.path6 }}
+          key: ${{ steps.keys.outputs.key6 }}
+
+      - name: Compiler's cache (write, only main)
+        if: needs.plan.outputs.ccache == 'write' && matrix.kind == 'cpp'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ github.workspace }}/../ccache
+          key: ccache-${{ matrix.system }}-${{ matrix.group }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-${{ matrix.id }}
+          path: |
+            ${{ runner.temp }}/plan/result-*.json
+            ${{ runner.temp }}/plan/logs-*
+          retention-days: 5
+          overwrite: true
+
+  table:
+    needs: [plan, part]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/all
+
+      - name: Table
+        run: python3 "$RUNNER_TEMP/all/plan/parts.py" table "$RUNNER_TEMP/all/plan" "$RUNNER_TEMP/all"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: summary
+          path: ${{ runner.temp }}/all/plan/summary.json
+          retention-days: 30
+          overwrite: true

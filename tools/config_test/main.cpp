@@ -16,6 +16,7 @@
 #include "ui/found_games.h"
 #include "ui/game_status.h"
 #include "input/press_mode.h"
+#include "platform/text_end.h"
 #include "family/family_settings.h"
 #include "install/library_consoles.h"
 #include "../test_harness/half_library.h"
@@ -177,6 +178,18 @@ static void FoundGames()
                                                      { games1 + "/document/primary%3AGames%2Fx.iso" }, {}, {},
                                                      { { "RBBE01", "Moth", "Wii", games1 + "/document/primary%3AGames%2Fmoth.rvz", false, false } });
     CHECK(u.size() == 2 && u[0].state == S::Ready && u[1].state == S::Unknown);
+}
+
+// ---- a path in the progress window (runtime/platform/text_end.h)
+static void TextEnds()
+{
+    const std::string path = "/home/someone/a folder/" + std::string(60, 'x') + "/the game";
+    const std::string cut = Text_End(path, 49);
+    CHECK(cut.size() == 49 && cut.substr(0, 3) == "..." && cut.ends_with("x/the game"));
+    CHECK(Text_End("/short", 49) == "/short" && Text_End(std::string(49, 'a'), 49) == std::string(49, 'a') && Text_End(std::string(50, 'a'), 49) == "..." + std::string(46, 'a'));
+    // letters of several bytes count as one, and none is cut in two
+    CHECK(Text_End("\xE3\x82\xB2\xE3\x83\xBC\xE3\x83\xA0", 3) == "\xE3\x82\xB2\xE3\x83\xBC\xE3\x83\xA0");
+    CHECK(Text_End("aaa\xE3\x82\xB2\xC3\xA9z", 5) == "...\xC3\xA9z" && Text_End("abcdef", 2) == ".." && Text_End("", 0).empty());
 }
 
 // ---- what a list says about a game (runtime/ui/game_status.h)
@@ -2229,6 +2242,7 @@ int main()
     ConsoleTable();
     CreditsText();
     FoundGames();
+    TextEnds();
     GameStatuses();
     GameFiles(tmp);
     PressModes();

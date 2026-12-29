@@ -14,6 +14,7 @@
 #include "hw/gci_folder.h"
 #include "install/install.h"
 #include "install/releases.h"
+#include "install/rom_games.h"
 #include "install/room.h"
 #include "install/xbox_disc.h"
 #include "ios/disc.h"
@@ -31,6 +32,7 @@
 
 #include <chrono>
 #include <cstring>
+#include <cwctype>
 #include <iterator>
 #include <thread>
 #ifdef _WIN32
@@ -261,12 +263,21 @@ static void InChild(const fs::path& file)
     _exit(4);
 }
 static int s_opened = 0;   // how many images the scan opened
+static int s_small = 0;    // how many of them went to the small consoles' reader, not to the one for GameCube and Wii discs
 static std::atomic<bool> s_long{ false }, s_reading{ false };   // a file of gigabytes: read until it is canceled
 static bool s_haveKey = false;   // whether the made-up "WII" files can be read
 std::string Install_GameId(const fs::path& image)
 {
     s_opened++;
     InChild(image);
+    // (a small console's file, as the real one does it: that reader says whether it is a game. The first letters below would make a damaged one a game)
+    if (Rom_IsFile(image))
+    {
+        s_small++;
+        RomInfo rom;
+        std::string why;
+        return Rom_Read(image, rom, why) ? rom.id : std::string();
+    }
     const std::string s = ReadHostFile(image);
     if (s.rfind("NOGAME", 0) == 0 || (s.rfind("WII", 0) == 0 && !s_haveKey)) return "";
     return s.rfind("WII", 0) == 0 ? "RZZE01" : s.substr(0, 6);
@@ -455,7 +466,7 @@ static void TestEndedSearch()
 static void TestLibrary()
 {
     auto scan = [] {
-        s_opened = 0;
+        s_opened = s_small = 0;
         Library_StartScan();
         while (Library_Scanning()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
         std::vector<LibraryImage> found;
@@ -480,6 +491,46 @@ static void TestLibrary()
     Library_SetFolders({ dir }, true);
     CHECK(Library_Folders() == std::vector<fs::path>{ dir });
     CHECK(scan().size() == 1 && s_opened == 0);   // (known from the first scan)
+    // the same folder written in other ways is the same folder; for each, a mark that the image ended the program counts too
+    {
+        const fs::path cache = Platform_UserDir() / "library_cache.txt";
+        const fs::path::string_type plain = dir.native(), last = dir.filename().native(), before = dir.parent_path().native();
+        const fs::path::string_type two(2, fs::path::preferred_separator);
+        std::vector<fs::path> ways = { before + two + last, plain + two };
+#ifdef _WIN32
+        std::wstring capitals = before;
+        for (wchar_t& c : capitals) if (c < 128) c = (wchar_t)std::towupper(c);
+        ways.push_back(capitals + L"\\" + last);
+        ways.push_back(before + L"\\POK\x00C9MON");   // (a letter outside ASCII too)
+        ways.push_back(L"\\\\?\\" + plain);
+#endif
+        const std::string known = ReadHostFile(cache);
+        const std::string crashed = PathShown(image) + "\t" + std::to_string(fs::file_size(image)) + "\t" +
+                                    std::to_string((int64_t)fs::last_write_time(image).time_since_epoch().count()) + "\t!crashed\t\n";
+        for (const fs::path& way : ways)
+        {
+            Library_SetFolders({ way }, true);
+            WriteHostFile(cache, known);
+            CHECK(fs::equivalent(way, dir) && scan().size() == 1 && s_opened == 0);
+            WriteHostFile(cache, crashed);
+            CHECK(scan().empty() && s_opened == 0 && Library_Crashed().size() == 1);
+        }
+        // an older version's cache can have it twice: the mark counts, whichever comes last
+        WriteHostFile(cache, crashed + PathShown(ways[0] / image.filename()) + known.substr(known.find('\t')));
+        CHECK(scan().empty() && s_opened == 0 && Library_Crashed().size() == 1);
+#ifdef __linux__
+        // capitals are another name here: two folders, two games
+        const fs::path small = s_root / "case" / "games" / "a.iso", large = s_root / "case" / "GAMES" / "a.iso";
+        for (const fs::path& p : { small, large }) WriteHostFile(p, "GZZE01 made up");
+        fs::last_write_time(large, fs::last_write_time(small));
+        Library_SetFolders({ s_root / "case" }, true);
+        fs::remove(cache);
+        CHECK(scan().size() == 2 && s_opened == 2 && scan().size() == 2 && s_opened == 0);
+        fs::remove_all(s_root / "case");
+#endif
+        WriteHostFile(cache, known);
+        Library_SetFolders({ dir }, true);
+    }
     // what was no game is asked about again, and a list of tracks always: a version that plays more, a track file that came meanwhile
     {
         const fs::path unknown = dir / "Unknown.iso";
@@ -564,19 +615,33 @@ static void TestLibrary()
     CHECK(found.size() == 2 && s_opened == 3 && of(wii).needsKey.empty() && of(wii).id == "RZZE01" && of(packed).needsKey.empty());
     CHECK(Library_Unknown() == std::vector<fs::path>{ other } && ReadHostFile(cache).find("c.iso") == std::string::npos);
     CHECK(scan().size() == 2 && s_opened == 1 && Library_Crashed() == std::vector<fs::path>{ image });
-    // a game of a console that can't be played yet is listed, without the disc reader; another program's file with the same ending isn't
+    // a damaged disc of a small console (a PSP's here, cut off in the middle of a sector) is listed, so that the player reads what is wrong
+    // with it, and its own console's reader is asked, not the one for GameCube and Wii discs; another program's file with the same ending
+    // isn't opened at all. (Like c.iso it is no game that could be noted: opened once at each search, as it may be whole the next time)
     const fs::path hidden = dir / "d.bin", others = dir / "e.bin", plain = dir / "f.bin";
     WriteHostFile(hidden, std::string(16 * 2048, '\0') + "\1CD001\1" + std::string(1, '\0') + "PSP GAME                        " + std::string(0x200, '\0'));
     WriteHostFile(others, "SEGA SOMETHING  " + std::string(0x200, '\0'));
     WriteHostFile(plain, std::string(0x9000, 'x'));
-    CHECK(scan().size() == 2 && s_opened == 1);
+    for (int again = 0; again < 2; again++) CHECK(scan().size() == 2 && s_opened == 2 && s_small == 1);
     std::vector<fs::path> listed = Library_Unknown();
     std::sort(listed.begin(), listed.end());
-    CHECK(listed == std::vector<fs::path>({ other, hidden }));
+    CHECK(listed == std::vector<fs::path>({ other, hidden }) && Rom_Instead(hidden).find("PSP disc is damaged or cut off") != std::string::npos);
+    // an Xbox game's program says nothing about what lies around it, in its own folder or in the scanned one; half an install is no game
+    {
+        const fs::path box = dir / "box" / "default.xbe", loose = dir / "default.xex";
+        WriteHostFile(box, "XBOX01"), WriteHostFile(dir / "box" / "movies" / "g.iso", "GMOVIE"), WriteHostFile(dir / "box" / "h.iso", "NOGAME");
+        found = scan();
+        CHECK(found.size() == 4 && of(box).id == "XBOX01" && Library_Unknown().size() == 3);
+        WriteHostFile(dir / "hub" / "game" / "X1.partial" / "half.iso", "GHALF1"), WriteHostFile(dir / "hub" / "game" / "X1.old" / "half.iso", "GHALF1");
+        WriteHostFile(loose, "XBOX02");
+        found = scan();
+        CHECK(found.size() == 5 && of(loose).id == "XBOX02" && of(wii).id == "RZZE01");
+        fs::remove(loose), fs::remove_all(dir / "box"), fs::remove_all(dir / "hub");
+    }
     // thousands of files that aren't games stay cheap to look at each time
     for (int i = 0; i < 3000; i++) WriteHostFile(dir / "many" / (std::to_string(i) + ".iso"), "NOGAME");
     Seconds time;
-    CHECK(scan().size() == 2 && s_opened == 3001);
+    CHECK(scan().size() == 2 && s_opened == 3002 && s_small == 1);   // (c.iso and d.bin are still there)
     printf("library: 3001 files that aren't games looked at in %.2f s\n", time.Now());
     CHECK(time.Now() < 60);
     fs::remove_all(dir / "many");

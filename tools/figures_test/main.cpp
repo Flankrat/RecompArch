@@ -3,7 +3,8 @@
 // Infinity base (runtime/ios/usb/figures.h), with made-up files: they go on with the hub's commands, the
 // game reads them as they are, only what the game writes changes them, and they come off again. The
 // game's side is the portal's and base's own answers to its block requests, without its USB transfers.
-// Then the player's own names for Infinity figures (figure_names.h).
+// Then the player's own names for Infinity figures (figure_names.h), and a real portal or base in place of
+// the emulated one (real_portal.h), with a made-up one plugged in.
 //
 // Usage: recomparch_figures_test (no arguments; it starts itself with --write-until-killed). Prints each failed check; exits non-zero if any failed.
 #include "cpu/cpu.h"
@@ -11,10 +12,18 @@
 #include "ios/usb/emulated/skylander.h"
 #include "ios/usb/figure_names.h"
 #include "ios/usb/figures.h"
+#include "ios/usb/libusb_device.h"
+#include "ios/usb/real_portal.h"
 #include "ios/usb/usb_compat.h"
+#include "ios/usb/usb_utils.h"
+
 #include "kernel/pause_gate.h"
 #include "notices.h"
+#include "platform/platform.h"
+#include "platform/usb.h"
+#include "made_up_libusb.h"
 #include "../test_harness/test_harness.h"
+#include <libusb.h>
 
 #include <algorithm>
 #include <atomic>
@@ -32,6 +41,7 @@
 #include <windows.h>
 #else
 #include <csignal>
+#include <unistd.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -46,6 +56,20 @@ fs::path Platform_UserDir() { return s_dir; }
 void AudioOut_PushPortal(const int16_t*, uint32_t, uint32_t) {}
 static std::vector<std::string> s_notices;   // what the player was told over the game
 void Notice_Post(NoticeKind, const std::string& title, const std::string& text) { s_notices.push_back(title + ": " + text); }
+static std::vector<UsbDeviceInfo> s_usb;  // Windows: the made-up devices, and the IDs last asked for
+static std::pair<uint16_t, uint16_t> s_usbAsked;
+std::vector<UsbDeviceInfo> Usb_Enumerate(uint16_t vendor, uint16_t product)
+{
+    s_usbAsked = { vendor, product };
+    return s_usb;
+}
+static bool s_usbDk = false;
+bool Usb_HasUsbDk() { return s_usbDk; }
+namespace DolphinConfig
+{
+const Info<bool> MAIN_USB_PASSTHROUGH_DISGUISE_PLAYSTATION_AS_WII{ [](int) { return true; }, 0 };
+}
+
 std::atomic<bool> g_pauseRequested{ false };
 static std::atomic<uint32_t> s_speed{ 100 };   // the game's speed in percent
 uint32_t Timebase_Speed() { return s_speed; }
@@ -798,6 +822,153 @@ static void NameTests()
     CHECK(!LogContains("by hand") && !LogContains("Gro"));
 }
 
+// ---- a real portal or base (real_portal.h)
+static bool Has(const std::string& text, const char* part) { return text.find(part) != std::string::npos; }
+static void Attribute(const fs::path& device, const char* name, const char* text) { WriteHostFile(device / name, std::string(text) + "\n"); }
+
+static void RealPortalTests()
+{
+    using namespace RealPortal;
+    CHECK(FromIds(0x1430, 0x0150) == Toy::Skylanders && FromIds(0x0e6f, 0x0129) == Toy::Infinity);
+    CHECK(!FromIds(0x1430, 0x1f17) && !FromIds(0x0e6f, 0x0150));   // (an Xbox 360 portal, and the two mixed up)
+
+    // using it: on the list, and the emulated one goes off; the other toy and other devices stay as they are
+    std::string devices = "057e:0308";
+    bool sky = true, inf = true;
+    SetReal(Toy::Skylanders, true, devices, sky);
+    CHECK(devices == "057e:0308,1430:0150" && !sky && inf);
+    CHECK(InUse(Toy::Skylanders, devices) && !InUse(Toy::Infinity, devices));
+    SetReal(Toy::Infinity, true, devices, inf);
+    CHECK(!inf && InUse(Toy::Infinity, devices) && InUse(Toy::Skylanders, devices));
+    // letting it go turns nothing else on
+    SetReal(Toy::Skylanders, false, devices, sky);
+    CHECK(!sky && !InUse(Toy::Skylanders, devices) && InUse(Toy::Infinity, devices) && Has(devices, "057e:0308"));
+    // the emulated one on: the real one is let go; off: a real one in use stays
+    SetEmulated(Toy::Infinity, true, devices, inf);
+    CHECK(inf && devices == "057e:0308");
+    SetReal(Toy::Skylanders, true, devices, sky);
+    SetEmulated(Toy::Skylanders, false, devices, sky);
+    CHECK(!sky && InUse(Toy::Skylanders, devices));
+    // a list written by hand is only rewritten when it has to change
+    devices = "057E:0308 , 1430:0150";
+    sky = true;
+    SetReal(Toy::Skylanders, true, devices, sky);
+    CHECK(devices == "057E:0308 , 1430:0150" && !sky);
+
+    // what the player reads: nothing when none is there or it is ready
+    CHECK(Advice(Toy::Skylanders, {}).empty());
+    CHECK(Advice(Toy::Skylanders, { true, true, "WinUSB" }).empty());
+#ifdef _WIN32
+    s_usb = { { "", "HidUsb" } };
+    Found f = Look(Toy::Skylanders);
+    CHECK(f.plugged && !f.ready && f.driver == "HidUsb");
+    CHECK(s_usbAsked == std::make_pair(uint16_t(0x1430), uint16_t(0x0150)));
+    CHECK(Has(Advice(Toy::Skylanders, f), "has the HidUsb driver") && Has(Advice(Toy::Skylanders, f), "isn't tested with RecompArch"));
+    s_usb = { { "", "HidUsb" }, { "path", "WINUSB" } };
+    f = Look(Toy::Infinity);
+    CHECK(f.plugged && f.ready && s_usbAsked == std::make_pair(uint16_t(0x0e6f), uint16_t(0x0129)));
+    s_usb = { { "", "" } };
+    CHECK(Has(Advice(Toy::Infinity, Look(Toy::Infinity)), "Disney Infinity base has no driver"));
+    // (the drivers libusb can use; UsbDk works beside any)
+    s_usb = { { "", "libusbK" } };
+    CHECK(Look(Toy::Skylanders).ready);
+    s_usb = { { "", "HidUsb" } };
+    s_usbDk = true;
+    CHECK(Look(Toy::Skylanders).ready && Advice(Toy::Skylanders, Look(Toy::Skylanders)).empty());
+    s_usbDk = false;
+    CHECK(!Look(Toy::Skylanders).ready);
+    s_usb.clear();
+    CHECK(!Look(Toy::Skylanders).plugged);
+    s_usb = { { "", "HidUsb" } };   // (for the notices below)
+    const char* says = "WinUSB";
+#else
+    // the system's folders, made up: a mouse, a hub's interface without IDs, and a portal as the 12th device of bus 3
+    const fs::path sys = s_dir / "usb" / "devices", nodes = s_dir / "usb" / "nodes";
+    CHECK(!LookIn(Toy::Skylanders, sys, nodes).plugged);   // (no such folder)
+    Attribute(sys / "1-1", "idVendor", "046d"), Attribute(sys / "1-1", "idProduct", "0150");
+    fs::create_directories(sys / "1-0:1.0");
+    CHECK(!LookIn(Toy::Skylanders, sys, nodes).plugged);
+    Attribute(sys / "3-2", "idVendor", "1430"), Attribute(sys / "3-2", "idProduct", "0150");
+    Attribute(sys / "3-2", "busnum", "3"), Attribute(sys / "3-2", "devnum", "12");
+    CHECK(LookIn(Toy::Skylanders, sys, nodes).plugged && !LookIn(Toy::Skylanders, sys, nodes).ready);   // (no node to open)
+    CHECK(Has(Advice(Toy::Skylanders, LookIn(Toy::Skylanders, sys, nodes)), "udev rule"));
+    WriteHostFile(nodes / "003" / "012", "");
+    CHECK(LookIn(Toy::Skylanders, sys, nodes).ready);
+    CHECK(!LookIn(Toy::Infinity, sys, nodes).plugged);
+    if (geteuid() != 0)   // (root may open everything)
+    {
+        fs::permissions(nodes / "003" / "012", fs::perms::owner_read);
+        CHECK(LookIn(Toy::Skylanders, sys, nodes).plugged && !LookIn(Toy::Skylanders, sys, nodes).ready);
+    }
+    fs::remove(nodes / "003" / "012");
+    setenv("RECOMP_USB_FOLDER", (s_dir / "usb").c_str(), 1);   // (never the computer's own devices)
+    const char* says = "udev rule";
+#endif
+
+    // the game's side: a device is opened when the game asks for it. The first failure of each toy is told, once
+    s_notices.clear();
+    auto device = [](uint16_t vendor, uint16_t product) {
+        g_usb.vendor = vendor, g_usb.product = product;
+        g_usb.calls.clear();
+        libusb_device_descriptor d;
+        libusb_get_device_descriptor(MadeUpUsb_Device(), &d);
+        return std::make_unique<LibusbDevice>(MadeUpUsb_Device(), d);
+    };
+    g_usb.openFails = LIBUSB_ERROR_ACCESS;
+    CHECK(!device(0x057e, 0x0308)->Attach());
+    CHECK(s_notices.empty());              // (nothing about other devices)
+    CHECK(!device(0x1430, 0x0150)->Attach());
+    CHECK(s_notices.size() == 1 && Has(s_notices[0], "Skylanders portal") && Has(s_notices[0], says) && Has(s_notices[0], kGuide));
+    CHECK(!device(0x1430, 0x0150)->Attach());
+    CHECK(s_notices.size() == 1);
+    g_usb.openFails = 0;
+#ifdef _WIN32
+    s_usb = { { "path", "WinUSB" } };
+#endif
+    g_usb.claimFails = LIBUSB_ERROR_BUSY;  // (opened, but another program has it: ready, so another reason)
+    CHECK(!device(0x0e6f, 0x0129)->Attach());
+    CHECK(s_notices.size() == 2 && Has(s_notices[1], "Disney Infinity base couldn't be opened. Close other programs"));
+    CHECK(g_usb.calls == std::vector<std::string>({ "open", "detach 0", "attach 0", "close" }));   // (and it is given back)
+    g_usb.claimFails = 0;
+
+    // opened, and given back when nobody holds it any more: the system's driver after the claims are gone
+    g_usb.interfaces = 2;
+    {
+        auto d = device(0x1430, 0x0150);
+        CHECK(g_usb.calls.empty());        // (found, not opened)
+        CHECK(d->Attach() && d->Attach());
+        CHECK(g_usb.calls == std::vector<std::string>({ "open", "detach 0", "claim 0", "detach 1", "claim 1" }));
+        g_usb.calls.clear();
+    }
+    CHECK(g_usb.calls == std::vector<std::string>({ "release 0", "release 1", "attach 0", "attach 1", "close" }));
+    // no driver was on it: none is put on
+    g_usb.systemDriver = false;
+    {
+        auto d = device(0x1430, 0x0150);
+        CHECK(d->Attach());
+        g_usb.calls.clear();
+    }
+    CHECK(g_usb.calls == std::vector<std::string>({ "release 0", "release 1", "close" }));
+    g_usb.systemDriver = true;
+#ifdef __linux__
+    // Stop ends the program without closing anything: the last thing it does gives the device back
+    {
+        auto d = device(0x1430, 0x0150);
+        CHECK(d->Attach());
+        g_usb.calls.clear();
+        void (*last)() = g_platformAtEnd.exchange(nullptr);
+        CHECK(last != nullptr);
+        if (last) last();
+        CHECK(g_usb.calls == std::vector<std::string>({ "release 0", "attach 0", "release 1", "attach 1" }));
+    }
+    LibusbDevice::GiveAllBack();           // (nothing is open: nothing to do)
+#endif
+
+    // a Santroller is only touched when it, or a Wii instrument it turns into, was chosen
+    CHECK(!USBUtils::IsSantrollerChosen({}) && !USBUtils::IsSantrollerChosen({ { 0x1430, 0x0150 }, { 0x057e, 0x0308 } }));
+    CHECK(USBUtils::IsSantrollerChosen({ { 0x1209, 0x2882 } }) && USBUtils::IsSantrollerChosen({ { 0x1bad, 0x3010 } }));
+}
+
 int main(int argc, char** argv)
 {
     if (argc == 4 && std::string(argv[1]) == "--write-until-killed")
@@ -819,6 +990,7 @@ int main(int argc, char** argv)
     KillTests(argv[0]);
     ThreadTests();
     NameTests();
+    RealPortalTests();
     CHECK(!Figures_Command("skylander-create 0 x"));   // (only on and off)
     // what the log has of a command: no name or folder of a file
     CHECK(Figures_ForLog("skylander-load 12 C:\\my toys\\a b.sky") == "skylander-load 12 <file>");

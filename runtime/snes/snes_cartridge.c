@@ -132,6 +132,7 @@ int snes_cartridge_read(const uint8_t* file, size_t length, SnesCartridge* out)
     out->ram_size = (h[KIND] & 15) == 0 || h[RAM] == 0 || h[RAM] > 9 ? 0 : 1024u << h[RAM];
     if (out->chip == SNES_CHIP_SUPERFX) /* the Super FX's own RAM, which is also the save: as MesenCE, the size at 00FFBD, else 64 KB */
         out->ram_size = h[-3] >= 1 && h[-3] <= 7 ? 1024u << h[-3] : 0x10000;
+    out->clock = out->chip == SNES_CHIP_SPC7110 && (h[KIND] & 15) == 9;
     out->fast = (h[MAP] & 0xF0) == 0x30;
     out->region = h[REGION];
     out->pal = (h[REGION] >= 2 && h[REGION] <= 12) || h[REGION] == 17;
@@ -145,6 +146,12 @@ int snes_cartridge_read(const uint8_t* file, size_t length, SnesCartridge* out)
     return 1;
 }
 
+int snes_chip_known(SnesChip chip)
+{
+    return chip == SNES_CHIP_NONE || chip == SNES_CHIP_SUPERFX || chip == SNES_CHIP_SA1 || chip == SNES_CHIP_SDD1 || chip == SNES_CHIP_SPC7110 ||
+           chip == SNES_CHIP_OBC1;
+}
+
 int snes_cartridge_known(const SnesCartridge* cart)
 {
     /* Super FX: LoROM-wired, at least one 4 KB page of its RAM (MesenCE's handlers need it), and a program whose length is a
@@ -155,12 +162,67 @@ int snes_cartridge_known(const SnesCartridge* cart)
      * and its handlers need one), and a program of at least 32 KB in one chip or two: a power of two, or the sum of two
      * (1.5 MB and 3 MB games exist). In the second case the smaller chip repeats, see wrap(). A length of three or more
      * chips is refused, as nobody has said how such a cartridge would be wired. */
+    /* S-DD1 and SPC7110: the same about the program's length (Star Ocean has 6 MB, Far East of Eden Zero 5), RAM none or whole
+     * 4 KB pages. The SPC7110 is HiROM-wired, and behind the first 1 MB of its program lies what it unpacks. OBC1: it keeps its
+     * table in the last KB of 8 KB of RAM. */
     const uint32_t rest = cart->size & (cart->size - 1); /* without the smaller chip */
+    const int two_chips = (cart->size & 0x7FFF) == 0 && (rest & (rest - 1)) == 0, whole_ram = !cart->ram_size || cart->ram_size >= 0x1000;
     return cart->chip == SNES_CHIP_NONE ||
            (cart->chip == SNES_CHIP_SUPERFX && cart->map == SNES_MAP_LOROM && cart->ram_size >= 0x1000 && cart->size >= 0x1000 &&
             (cart->size & (cart->size - 1)) == 0) ||
            (cart->chip == SNES_CHIP_SA1 && cart->map == SNES_MAP_LOROM && cart->ram_size >= 0x1000 && cart->size >= 0x8000 &&
-            (cart->size & 0x7FFF) == 0 && (rest & (rest - 1)) == 0);
+            two_chips) ||
+           (cart->chip == SNES_CHIP_SDD1 && cart->map == SNES_MAP_LOROM && cart->size >= 0x8000 && two_chips && whole_ram) ||
+           (cart->chip == SNES_CHIP_SPC7110 && cart->map == SNES_MAP_HIROM && cart->size > 0x100000 && two_chips && whole_ram) ||
+           (cart->chip == SNES_CHIP_OBC1 && cart->map == SNES_MAP_LOROM && cart->ram_size >= 0x2000);
+}
+
+/* The program's byte at `low` of its 4 KB page `page`. The pages are counted round, as MesenCE's MemoryMappings::RegisterHandler does; a
+ * program of two chips ends where the smaller one, repeated, is as long as the large one. */
+static SnesPlace program_page(const SnesCartridge* cart, uint32_t page, uint32_t low, uint32_t* offset)
+{
+    const uint32_t pages = whole_of(cart->size) >> 12;
+    if (!pages)
+        return SNES_PLACE_NONE;
+    *offset = wrap((page % pages) << 12 | (low & 0xFFF), cart->size);
+    return SNES_PLACE_ROM;
+}
+
+/* The S-DD1's wiring after a reset, as MesenCE's Sdd1 maps it (Core/SNES/Coprocessors/SDD1/Sdd1.cpp, Sdd1Mmc.cpp, b21adf2): the program
+ * LoROM-wise in 00-3F and 80-BF, its RAM at 6000-7FFF there and in 70-73, the chip's registers at 4800-4807, and in C0-FF four parts of
+ * 1 MB, whole, which registers 4804-4807 choose (after a reset 0, 1, 2, 3). Nothing at 40-6F and 74-7D. */
+static SnesPlace sdd1_place(const SnesCartridge* cart, uint32_t bank, uint32_t low, uint32_t* offset)
+{
+    const int lower = bank < 0x40 || (bank >= 0x80 && bank < 0xC0);
+    if (cart->ram_size && ((lower && low >= 0x6000 && low < 0x8000) || (bank >= 0x70 && bank < 0x74)))
+        return *offset = (lower ? (bank & 0x3F) * 0x2000 + low - 0x6000 : (bank - 0x70) << 16 | low) % cart->ram_size, SNES_PLACE_RAM;
+    if (lower && low >= 0x8000)
+        return program_page(cart, (bank & 0x3F) << 3 | (low - 0x8000) >> 12, low, offset);
+    return bank >= 0xC0 ? program_page(cart, (bank - 0xC0) << 4 | low >> 12, low, offset) : SNES_PLACE_NONE;
+}
+
+/* The SPC7110's wiring after a reset, as MesenCE's Spc7110 maps it (Core/SNES/Coprocessors/SPC7110/Spc7110.cpp, b21adf2): the program
+ * HiROM-wise at 8000-FFFF of 00-3F and 80-BF, its RAM at 6000-7FFF there, its first 1 MB whole in C0-CF, and in D0-DF, E0-EF and F0-FF a
+ * 1 MB part each of what lies behind (registers 4831-4833, after a reset 0, 1, 2). Programs of 6 MB and more, which are games made longer
+ * by their translators, have the part from 6 MB on in 40-4F as well. The chip's registers are at 4800-4842 and all over 50 and 58. */
+static SnesPlace spc7110_place(const SnesCartridge* cart, uint32_t bank, uint32_t low, uint32_t* offset)
+{
+    const int lower = bank < 0x40 || (bank >= 0x80 && bank < 0xC0), longer = cart->size >= 0x600000;
+    const uint32_t first = longer ? 0x200000 : 0x100000, data = cart->size > first ? (cart->size - first) >> 12 : 0;
+    if (lower && low < 0x8000)
+    {
+        if (low < 0x6000 || !cart->ram_size)
+            return SNES_PLACE_NONE;
+        *offset = ((bank & 0x3F) * 0x2000 + low - 0x6000) % cart->ram_size;
+        return SNES_PLACE_RAM;
+    }
+    if (lower || (bank >= 0xC0 && bank < 0xD0))
+        return program_page(cart, (bank & 0x3F) << 4 | low >> 12, low, offset);
+    if (longer && bank >= 0x40 && bank < 0x50)
+        return program_page(cart, 0x600 + ((bank - 0x40) << 4 | low >> 12), low, offset);
+    if (bank < 0xD0 || !data)
+        return SNES_PLACE_NONE;
+    return program_page(cart, 0x100 + (((bank >> 4) - 0xD) * 0x100) % data + ((bank & 15) << 4 | low >> 12), low, offset);
 }
 
 /* The SA-1's wiring as the main processor sees it after a reset, as MesenCE's Sa1 maps it (Core/SNES/Coprocessors/SA1/Sa1.cpp,
@@ -243,6 +305,12 @@ SnesPlace snes_cartridge_place(const SnesCartridge* cart, uint32_t address, uint
         return superfx_place(cart, bank, low, offset);
     if (cart->chip == SNES_CHIP_SA1)
         return sa1_place(cart, bank, low, offset);
+    if (cart->chip == SNES_CHIP_SDD1)
+        return sdd1_place(cart, bank, low, offset);
+    if (cart->chip == SNES_CHIP_SPC7110)
+        return spc7110_place(cart, bank, low, offset);
+    if (cart->chip == SNES_CHIP_OBC1 && half < 0x40 && low >= 0x6000 && low < 0x8000 && cart->ram_size)
+        return *offset = (low - 0x6000) % cart->ram_size, SNES_PLACE_RAM; /* (7FF0-7FF7 lead to other places of it: data all the same) */
     if (cart->map == SNES_MAP_LOROM)
     {
         if (low < 0x8000)
