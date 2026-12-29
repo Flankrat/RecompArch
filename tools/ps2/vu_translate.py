@@ -19,6 +19,11 @@ or a folder of such memories, each named uUNIT_START_ANYTHING.bin (START in hexa
 What comes out is one function per start address, for runtime/ps2/vu_built.h (read its beginning first), and a
 vu::Library of them all with the name NAME (default: vu_programs).
 
+What a block does is one C++ function, a "body". A game sends many variants of the same program, and one stretch of code is often entered in several
+states, so the same body turns up again and again (in the first fight we looked at, 4,534 blocks were 802 bodies): each is written once, whatever
+program it belongs to and wherever it lies. A program itself is only a table that says which body comes when, and after how many cycles
+(vu::Built), and one loop in vu_built.h goes through it.
+
 How it works. The pairs are followed from the start address on, through every branch. The code is cut into
 blocks where a branch lands. Then each block is gone through with what is on its way when it is entered
 ("State" below; at the start: nothing), exactly as the stepper in runtime/ps2/vu.cpp does it, but counting
@@ -28,11 +33,12 @@ once per state, at most MAX_STATES times.
 
 What isn't translated is left to the stepper: a pair that is no instruction, a branch or an end bit in the pair
 behind another one, states beyond MAX_STATES, and register jumps to a place no call of the program comes
-back to.
+back to and nobody has seen them go (`jumps`: where they went while the game was played).
 
 The files hold the program itself, translated: they are for the player who owns it, not to publish.
 """
 import argparse
+import hashlib
 import os
 import re
 import struct
@@ -137,7 +143,8 @@ class Pair:
 class Flow:
     """What is on its way, pair by pair: the stepper of runtime/ps2/vu.cpp without the numbers."""
 
-    def __init__(self, state):
+    def __init__(self, state, head=0, mask=0x3FFF):
+        self.head, self.mask = head, mask   # where the block begins
         self.now = 0
         self.late = dict(state.late)   # (register, lane) -> cycle; whole-number registers: (32 + n, 0)
         # (cycle, which, the C++ names of: the calculation's flags, FSSET's number, the clip judgements)
@@ -284,7 +291,7 @@ class Flow:
             if sets or p.branch:
                 before = f"m.old_left = {self.old[1]};" + (f" m.old_reg = {self.old[0]};" if self.old[1] else "")
             if p.branch:
-                before += f" m.pc = 0x{p.at + 8:04X}; m.branch = 0;"
+                before += f" m.pc = (pc + {p.at - self.head & self.mask} & m.code_mask) + 8; m.branch = 0;"  # (not the address itself: the same code elsewhere is the same text)
             if l.pipe == "KICK":  # (whoever takes the list may look at the clock)
                 before += f" m.cycles += {self.now};"
             do = f"{before} op_{l.name}(m, 0x{lo:08X});".strip()
@@ -339,13 +346,14 @@ class Flow:
 class Program:
     """Everything that can be reached from one start address."""
 
-    def __init__(self, memory, unit, start):
+    def __init__(self, memory, unit, start, jumps=()):
         size = SIZES[unit]
         if len(memory) > size:
             raise VuError(f"vector unit {unit} has {size} bytes of program memory, not {len(memory)}")
         if start < 0 or start >= size or start & 7:
             raise VuError(f"0x{start:x} is no start address")
         self.unit, self.start, self.mask = unit, start, size - 1
+        self.jumps = sorted({at for at in jumps if 0 <= at < size and not at & 7})  # where jumps by a register were seen to go
         words = struct.unpack(f"<{size // 4}I", bytes(memory) + bytes(size - len(memory)))
         self.pairs = [Pair(n * 8, words[2 * n], words[2 * n + 1]) for n in range(size // 8)]
         self._find()
@@ -377,8 +385,9 @@ class Program:
         return ([p.target(self.mask)] if p.branch in ("b", "bal") else [p.target(self.mask), behind]), True
 
     def _find(self):
-        self.heads, self.reached, self.returns = {self.start}, set(), set()
-        todo = [self.start]
+        self.jumps = [at for at in self.jumps if self.built(at)]
+        self.heads, self.reached, self.returns = {self.start, *self.jumps}, set(), set(self.jumps)
+        todo = [self.start, *self.jumps]
         while todo:
             at = todo.pop()
             if at in self.reached or not self.built(at):
@@ -418,7 +427,7 @@ class Program:
                 go(to, block.state)
 
     def _block(self, head, state):
-        flow, lines, n, at = Flow(state), [], 0, head
+        flow, lines, n, at = Flow(state, head, self.mask), [], 0, head
         while True:
             p, last = self.pairs[at >> 3], flow.now
             lines += flow.pair(p)
@@ -470,49 +479,39 @@ class Program:
 
     def key(self):
         """The same for two programs that are built the same."""
-        return self.unit, self.start, tuple((at, self.pairs[at >> 3].lo, self.pairs[at >> 3].up) for at in self.read())
+        return self.unit, self.start, tuple(self.jumps), tuple((at, self.pairs[at >> 3].lo, self.pairs[at >> 3].up) for at in self.read())
 
     # --- writing ---
-    def write(self, name):
+    def body(self, at, state):
+        """What a block does, as the text of a C++ function without its name. The text is what two blocks are compared by, so everything that decides
+        what the function does stands in it: the unit, the instruction words, which flags are on their way and which are looked at, the cycle of a
+        list's handing over. What differs without changing it is in the table (vu::Built) or comes in as `pc`: where the block lies, how many cycles it takes."""
+        b, out = self.blocks[at, state], []
+        for n, (_, which) in enumerate(state.flags):
+            out += [f"const CalcFlags calc{n} = b.calc[{n}];"] * bool(which & (MAC | STATUS))
+            out += [f"const uint32_t set{n} = b.status_set[{n}];"] * bool(which & STATUS)
+            out += [f"const uint32_t clip{n} = b.clip[{n}];"] * bool(which & CLIP)
+        out += [*b.lines, *b.keep, f"return {'go' if b.kind == 'either' else 'false'};"]
+        return f"(Machine& __restrict m, void* beside, [[maybe_unused]] uint32_t pc) // unit {self.unit}, {b.pairs} pairs\n{{\n    BODY({self.unit})\n    " + "\n    ".join(out) + "\n}\n"
+
+    def write(self, name, where):
+        """The table. where: {a body's text: the C++ expression that points to it}"""
         entries = sorted(self.blocks, key=lambda k: (k[0], k[1] != NOTHING))  # (stable: found first, first)
         moments = {k: n for n, k in enumerate(entries)}
         def moment(at, state):
             return moments.setdefault((at, state), len(moments))
-        body = []
-        for number, (at, state) in enumerate(entries):
+        built, ways = [], []
+        for at, state in entries:
             b = self.blocks[at, state]
-            body.append(f"L{number}: // 0x{at:04X}, {b.pairs} pairs, {b.cycles} cycles")
-            body.append(f"    if (m.cycles + {b.last} >= until) {{ at = {number}; goto out; }}")
-            body.append("    {")
-            for n, (_, which) in enumerate(state.flags):
-                body += [f"        const CalcFlags calc{n} = b.calc[{n}];"] * bool(which & (MAC | STATUS))
-                body += [f"        const uint32_t set{n} = b.status_set[{n}];"] * bool(which & STATUS)
-                body += [f"        const uint32_t clip{n} = b.clip[{n}];"] * bool(which & CLIP)
-            body += ["        " + line for line in b.lines]
-            body += ["        " + line for line in b.keep]
-            body.append(f"        m.cycles += {b.cycles}; m.pairs_built += {b.pairs};")
-            def leave(to):
-                return f"{{ at = {moment(to, b.state)}; goto out; }}"
-            def go(to):
-                return f"goto L{moments[to, b.state]};" if (to, b.state) in self.blocks else leave(to)
             if b.kind == "end":
-                body += ["        m.running = false;", "        " + leave(b.behind)]
+                to, behind = moment(b.behind, b.state), 0
             elif b.kind == "register":
-                body.append("        m.pc = m.target; m.branch = 0;")
-                if b.hand:
-                    body.append(f"        if (to_handover) {leave(None)}")
-                body += [f"        if (m.pc == 0x{to:04X}) {go(to)}" for to in b.to if (to, b.state) in self.blocks]
-                body.append("        " + leave(None))
+                to, there = len(ways), [k for k in b.to if (k, b.state) in self.blocks]
+                ways += [f"{{Moment::ANYWHERE, {moment(None, b.state)}}}"] + [f"{{0x{k:04X}, {moments[k, b.state]}}}" for k in there]
+                behind = len(there)
             else:
-                if b.jumps:
-                    body.append("        m.branch = 0;")
-                for n, to in enumerate(b.to):
-                    when = "if (go) " if b.kind == "either" and n == 0 else ""
-                    if b.hand:
-                        body.append(f"        {when}{{ if (to_handover) {leave(to)} {go(to)} }}")
-                    else:
-                        body.append(f"        {when}{go(to)}")
-            body.append("    }")
+                to, behind = moment(b.to[0], b.state), moment(b.to[-1], b.state)
+            built.append(f"    {{{where[self.body(at, state)]}, {to}, {behind}, {b.last}, {b.cycles}, {b.pairs}, Built::{b.kind.upper()}, {int(b.hand)}, {int(b.jumps)}}}, // 0x{at:04X}")
         rows, table = [], []
         for (at, state), _ in sorted(moments.items(), key=lambda x: x[1]):
             regs = {}
@@ -542,11 +541,10 @@ class Program:
         out.append(f"const Late {name}_late[] = {{{_wrap(rows or ['{}'])}}};")
         out += [f"const Moment {name}_moments[] = {{", *table, "};"]
         out.append(f"const uint16_t {name}_entry[] = {{{_wrap(entry_at)}}};")
-        out += [f"void {name}_run(Machine& __restrict m, uint32_t at, int64_t until, bool to_handover)", "{", "    Beside b;", "    Enter(m, b);", "    switch (at)", "    {"]
-        out += [f"    case {n}: goto L{n};" for n in range(len(entries))]
-        out += ["    default: return;", "    }", *body, "out:", f"    Leave(m, {name}_moments[at], {name}_late, b);", "    (void)to_handover;", "}"]
+        out.append(f"const Way {name}_ways[] = {{{_wrap(ways or ['{}'])}}};")
+        out += [f"const Built {name}_blocks[] = {{", *built, "};"]
         out.append(f"const Piece {name} = {{{self.unit}, 0x{self.start:04X}, {name}_code, {len(stretches)}, {name}_moments, {len(entries)}, "
-                   f"{name}_entry, {first}, {len(entry_at)}, {name}_late, {name}_run}};")
+                   f"{name}_entry, {first}, {len(entry_at)}, {name}_late, {name}_blocks, {name}_ways, RunBlocks}};")
         return out
 
 
@@ -555,19 +553,55 @@ def _wrap(items):
     return lines[0] if len(lines) == 1 else "\n    " + ",\n    ".join(lines)
 
 
-def translate(programs, name="vu_programs"):
-    """C++ text of [Program], as one vu::Library."""
+HEAD = ["// Made by tools/ps2/vu_translate.py from the player's own game. Not to be published.", '#include "ps2/vu_built.h"', "", "using namespace vu;"]
+
+
+def bodies(programs):
+    """{text of a body: pairs in it}: what the blocks of [Program] do, each once, in the order they are met."""
+    out = {}
+    for p in programs:
+        for (at, state), b in p.blocks.items():
+            out.setdefault(p.body(at, state), b.pairs)
+    return out
+
+
+def write_bodies(some, name, parts=1):
+    """C++ text: bodies as an array `name`. With parts it can be compiled with -DVU_PARTS=n, a bit for each part: the bodies of the others are missing then
+    (their blocks are stepped). For a compiler that can't do all of it."""
+    if not some:
+        return f"extern const Body {name}[];\nconst Body {name}[] = {{nullptr}};\n"
+    out, table, each = [], [], -(-len(some) // parts)
+    for part in range(0, len(some), each):
+        texts = some[part:part + each]
+        names = [f"{name}_{hashlib.sha1(t.encode()).hexdigest()[:16]}" for t in texts]
+        code = "".join(f"static bool {n}{t}" for n, t in zip(names, texts))
+        row = _wrap(names)
+        if parts > 1:
+            when = f"#if !defined(VU_PARTS) || (VU_PARTS & {1 << part // each})\n"
+            code, row = f"{when}{code}#endif\n", f"\n{when}{row}\n#else\n{_wrap(['nullptr'] * len(texts))}\n#endif\n"
+        out.append(code)
+        table.append(row)
+    return "".join(out) + f"extern const Body {name}[];\nconst Body {name}[] = {{{', '.join(table)}}};\n"
+
+
+def write_library(programs, name, where):
+    """C++ text: the programs' tables as a vu::Library `name`. where: as in Program.write"""
     if not re.fullmatch(r"[A-Za-z_]\w*", name):
         raise VuError(f"{name} is no name")
-    out = ["// Made by tools/ps2/vu_translate.py from the player's own game. Not to be published.",
-           '#include "ps2/vu_built.h"', "", "using namespace vu;", "namespace", "{"]
-    names = []
+    out, names = ["namespace", "{"], []
     for n, p in enumerate(programs):
         names.append(f"p{n}_u{p.unit}_{p.start:04x}")
-        out += p.write(names[-1]) + [""]
+        out += p.write(names[-1], where) + [""]
     out += [f"const Piece* const pieces[] = {{{', '.join('&' + n for n in names)}}};", "} // namespace",
             f"extern const vu::Library {name};", f"const vu::Library {name} = {{pieces, {len(names)}}};"]
     return "\n".join(out) + "\n"
+
+
+def translate(programs, name="vu_programs"):
+    """C++ text of [Program], as one vu::Library in one file."""
+    some = list(bodies(programs))
+    library = write_library(programs, name, {t: f"&bodies[{n}]" for n, t in enumerate(some)})
+    return "\n".join(HEAD) + "\nnamespace\n{\n" + write_bodies(some, "bodies").replace("extern const Body bodies[];\n", "") + "} // namespace\n" + library
 
 
 def read_memory(path, unit):

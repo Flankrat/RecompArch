@@ -17,6 +17,7 @@
 #include <functional>
 #include <map>
 #include <set>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -29,7 +30,6 @@
 
 namespace ps2
 {
-inline constexpr const char* NO_FILMS = "the film decoder"; // (in Side::missing)
 class System
 {
 public:
@@ -47,6 +47,7 @@ public:
     // The vector units' programs, built by tools/ps2/vu_translate.py, or nullptr. `vu_started`: every program
     // that was started and isn't built: the unit, where it starts and what its memory held.
     void UseVuPrograms(const vu::Library* library) { vu_[0].library = vu_[1].library = library; }
+    static vu::Library Together(std::span<const vu::Library* const> parts, std::vector<const vu::Piece*>& all); // several as one; `all` has to stay
     std::set<std::pair<std::pair<int, uint32_t>, std::vector<uint8_t>>> vu_started;
     int64_t VuPairs(bool built) const { return built ? vu_[0].pairs_built + vu_[1].pairs_built : vu_[0].pairs_stepped + vu_[1].pairs_stepped; }
 
@@ -65,6 +66,7 @@ public:
     // For tests. AskAnew: registers that are read again and again are worked out every time (the result must be the same). `collect`: `missed` and
     // `vu_started` are filled; they grow with the program, so whoever only plays one switches it off.
     void AskAnew(bool on) { hw_.ask_anew = on; }
+    void Threads(int helpers) { gs::Share(hw_.chip, helpers); } // draws with so many threads more; what comes out is the same
     bool collect = true;
     FoundCode* found = nullptr; // where the interpreter begins is noted there, with the code
     uint64_t interpreted = 0, instructions = 0;
@@ -103,6 +105,7 @@ private:
     };
 
     static void Unbuilt(vu::Machine& m, uint32_t start);
+    static void Jumped(vu::Machine& m, uint32_t start, uint32_t to);
     static void Trapped(ee::State& s, ee::Trap what, uint32_t word);
     static void ReadHardware(void* user, uint32_t address, void* out, uint32_t size);
     static void WriteHardware(void* user, uint32_t address, const void* in, uint32_t size);

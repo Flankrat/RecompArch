@@ -34,6 +34,7 @@
 #include "coreinit/coreinit_Thread.h"
 #include "coreinit/coreinit_Time.h"
 
+#include <thread>
 #include <utility>
 
 std::optional<CoreinitSharedData> gCoreinitData;
@@ -214,9 +215,19 @@ GameEnd RunGame(const GameSetup& setup)
             std::lock_guard lock(s_endLock);
             if (s_end.how == GameEnd::Waits) s_cutOff = true;     // (else the first reason counts)
         }
-#ifndef CAFE_NO_GRAPHICS         // (tests of the threads and the system: no Vulkan needed)
+        Step("it is over");
         FinishHostWork();        // (it may be about to start the graphics)
+        // The saves before anything that waits for the graphics card: when that is busy with something else its thread can take
+        // seconds to end, and the program doesn't wait for ever
+        ResetFiles(s_cutOff);
+        Step("its saves are settled");
+        if (setup.saved) setup.saved();
+#ifdef CAFE_CHECKS
+        if (const char* slow = std::getenv("RECOMP_TEST_SLOW_GRAPHICS")) std::this_thread::sleep_for(std::chrono::milliseconds(std::atoi(slow)));
+#endif
+#ifndef CAFE_NO_GRAPHICS         // (tests of the threads and the system: no Vulkan needed)
         EndGraphics();
+        Step("the graphics have ended");
         ReleaseGraphicsLibraries();
 #endif
     }
@@ -229,7 +240,6 @@ GameEnd RunGame(const GameSetup& setup)
     ForgetFilms();
     proc_ui::ReleaseMemory();
     EndLife();
-    ResetFiles(s_cutOff);
     TellMissing();
     s_tell = nullptr;
     gCoreinitData.reset();

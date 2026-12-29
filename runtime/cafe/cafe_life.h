@@ -9,6 +9,8 @@ void InitializeLife(const GameSetup& setup);
 // Tells the game to leave the way the HOME menu does: it is asked to give up the screen, then to end.
 // From any thread of the PC, also while it is still being loaded: then it is the first thing it hears.
 void AskToLeave();
+bool GaveUpScreen();                 // it did what it was asked: it is leaving. From any thread
+void Step(const char* what);          // into the log, with its time: how far a game that was told to leave has come
 void EndLife();                      // after it has ended
 void InitializeOffline();            // the functions for going online: there is no network (cafe_offline.cpp)
 void InitializeSaves();              // who plays, and that player's saves (cafe_saves.cpp)

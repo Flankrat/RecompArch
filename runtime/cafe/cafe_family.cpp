@@ -46,6 +46,7 @@ struct RaGame
     cafe::GameSetup setup;
     std::atomic<bool> paused{ false }, over{ false }, stopping{ false };
     std::atomic<bool> running{ false };
+    bool saved = false;              // under lock: the game is over and its saves are settled (GameSetup::saved)
     int stops = 0;                   // how many calls of Stop are at work
     std::mutex lock;
     std::condition_variable changed;
@@ -267,6 +268,11 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* error, size_t err
     game->setup.font = font ? font : PathToUtf8(ConsoleFiles() / "shared_font.ttf");
     game->setup.console = storage ? storage : PathToUtf8(ConsoleFiles() / "mlc");
     game->setup.tell = [host](const std::string& title, const std::string& text) { host->notice(host, RA_NOTICE_WARNING, title.c_str(), text.c_str()); };
+    game->setup.saved = [game = game.get()] {
+        std::lock_guard lock(game->lock);
+        game->saved = true;
+        game->changed.notify_all();
+    };
     s_game = game.get();
     // (nothing recompiled is found then, so everything goes through the interpreter; the console's own functions stay ours)
     if (const std::string compiled = Setting("wiiu.compiled"); compiled == "0" || compiled == "false")
@@ -344,6 +350,10 @@ RaRunState State(RaGame* game)
 // The game is asked to leave, as the HOME menu does it, so that it can save. If it doesn't, it is ended after
 // kPatience, counted from its last change to a save; at the latest after kLongest. A save cut off by that goes back to the
 // one before (cafe_unfinished.h).
+// A game that gave up the screen has heard it and is on its way out: it gives back all it has, piece by piece, which takes some
+// games two seconds and more. It gets kLongest. (kPatience is for one that hangs, or never asks what the console wants.)
+// The answer says that the saves are settled: the host ends the program then. What is left after them only gives back the graphics
+// and memory. It gets kLastThings (it also writes down the shaders it made); a graphics card that is busy may take far longer.
 int StopNow(RaGame* game);
 int Stop(RaGame* game)
 {
@@ -360,7 +370,8 @@ int Stop(RaGame* game)
 int StopNow(RaGame* game)
 {
     using Clock = std::chrono::steady_clock;
-    constexpr std::chrono::milliseconds kPatience{ 1500 }, kLongest{ 4000 }, kStep{ 20 };     // (cafe_unfinished.cpp needs some of 2 s too)
+    constexpr std::chrono::milliseconds kPatience{ 1500 }, kLongest{ 4000 }, kStep{ 20 },     // (cafe_unfinished.cpp needs some of 2 s too)
+        kLastThings{ 1000 }, kAll{ 5500 };        // (all of it within what the host allows: family_core.h kFamilyStopLimitMs)
     {
         std::lock_guard lock(game->lock);
         game->stopping = true;
@@ -374,12 +385,20 @@ int StopNow(RaGame* game)
     const Clock::time_point asked = cafe::unfinished::Now();        // (in the game's time, as its last change)
     std::unique_lock lock(game->lock);
     const auto over = [&] { return game->over.load(); };
-    while (cafe::unfinished::Now() < std::min(asked + kLongest, std::max(asked, cafe::unfinished::LastChange()) + kPatience))
-        if (game->changed.wait_for(lock, kStep, over)) return RA_OK;
+    const auto saved = [&] { return game->saved || game->over; };
+    const Clock::time_point end = Clock::now() + kAll;
+    const auto lastThings = [&] { game->changed.wait_until(lock, std::min(end, Clock::now() + kLastThings), over); return RA_OK; };
+    const auto limit = [&] {
+        if (cafe::GaveUpScreen()) return asked + kLongest;
+        return std::min(asked + kLongest, std::max(asked, cafe::unfinished::LastChange()) + kPatience);
+    };
+    while (cafe::unfinished::Now() < limit())
+        if (game->changed.wait_for(lock, kStep, saved)) return lastThings();
     lock.unlock();
+    if (std::getenv("RECOMP_WIIU_DEBUG")) cafe::SayThreads([](const char* line) { Say(RA_LOG_INFO, line); });
     cafe::StopGame();
     lock.lock();
-    return game->changed.wait_for(lock, kPatience, over) ? RA_OK : RA_ERR_FAILED;
+    return game->changed.wait_for(lock, kPatience, saved) ? lastThings() : RA_ERR_FAILED;
 }
 }
 

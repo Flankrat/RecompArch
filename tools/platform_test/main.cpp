@@ -6,6 +6,7 @@
 //    headers, our own definitions of SDL_GetGamepadButton / Axis / Type): every SDL button alone, all
 //    buttons, every axis over its whole range (sticks pass through, left/right Y are flipped with
 //    -1 - v, triggers are scaled with v * 255 / 32767 and clipped at 0), and the Sony pad types;
+//  * which player slot each PC controller has (ports_test.cpp: the system's own input.cpp on made-up controllers);
 //  * the SHA-1 / MD5 wrappers (platform/sha1.h, md5.h; Windows: CNG, Linux: portable code and
 //    rcheevos' MD5) against the FIPS 180-4 and RFC 1321 example digests, pieces of every size, zero-length
 //    updates, files around the 1 MiB read buffer, and the files that cannot be hashed (missing, a folder);
@@ -535,11 +536,14 @@ static void AppBundleTests()
         CHECK(AppBundle_Resources(no).empty());
 }
 
+void PortsTests(void (*check)(bool, int, const char*));   // ports_test.cpp
+
 int main()
 {
     const fs::path base = FreshTestRoot("recomparch_platform_test");
     SdlGamepadTests();
     AppBundleTests();
+    PortsTests(test_harness_detail::Check);
     HashTests(base / "hash");
 #ifndef _WIN32
     const std::string w = (base / "compat").string();

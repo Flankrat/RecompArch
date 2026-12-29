@@ -189,6 +189,11 @@ def main():
               '--disasm-dir', d_disasm, '--identified', kinds, '--abi-dir', d_abi]
     if os.path.exists(sites_db):
         recomp += ['--icall-sites', sites_db]
+    if os.name != 'nt':
+        # Linux: the runtime itself decides which of the title's threads runs (one at a time, by
+        # priority: RECOMP_GUEST_LOCK=priority, host/boot.c), so a running one has to look, at
+        # every loop, whether a more important one is waiting. On Windows the system stops it.
+        recomp += ['--back-edge-yield']
     run(a.toolkit, recomp)
     print(f'recompiled code in {gen}; now build cores/xbox')
 

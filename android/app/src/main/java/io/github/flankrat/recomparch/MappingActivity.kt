@@ -61,6 +61,7 @@ class MappingActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         CrashLog.install(this)
         NativeLibrary.setAppDir(filesDir.absolutePath)
+        GamepadInput.usePorts(filesDir)
         kind = intent.getStringExtra(EXTRA_KIND) ?: "GCPad"
         port = intent.getIntExtra(EXTRA_PORT, 0)
         motion = MotionSensors(this)

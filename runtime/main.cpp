@@ -26,9 +26,11 @@
 #include "external.h"
 #include "family/family_core.h"
 #include "family/family_host.h"
+#include "family/family_library.h"
 #include "family/gc_wii_family.h"
 #include "game.h"
 #include "game_folder.h"
+#include "input/pad_ports.h"
 #include "input/test_pad.h"
 #include "install/local_games.h"
 #include "install/releases.h"
@@ -395,6 +397,7 @@ int main(int argc, char** argv)
             hubChild = true;
             g_noMessageBox = true;
         }
+        else if (a == "--pad-ports" && left >= 1) PadPorts_TakeOver(argv[++i]);   // the hub's controller numbers
         else if (a == "--embed" && left >= 1)
         {
             EmbedShared* block = nullptr;
@@ -558,7 +561,7 @@ int main(int argc, char** argv)
         std::string why, note;
         if (!Xex_PrepareInstall(dataDir, why, &note)) RefuseGame(std::format("{} can't be played: {}", info.title, why), hubChild);
         if (!note.empty()) LOG_WARN("{}: {}", info.title, note);
-        libraryFamily = FamilyHost_LoadLibrary(External_FamilyPath(info), External_CoreDir(info), why);
+        libraryFamily = FamilyHost_LoadLibrary(External_FamilyPath(info), External_CoreDir(info), why, FamilyLibrary_Global(info.core));
         if (!libraryFamily)
             RefuseGame(std::format("{} can't be played: its game library {}. Build the game again (Build in the hub's game list, or "
                                    "cores/{} in docs/adding-a-game.md).",

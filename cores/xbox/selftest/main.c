@@ -35,6 +35,7 @@ recomp_func_t recomp_lookup(uint32_t xbox_va)
 recomp_func_t recomp_lookup_manual(uint32_t xbox_va) { (void)xbox_va; return 0; }
 
 static int s_failed;
+int trapped_registers(void);   /* mmio.c */
 
 static void check(int ok, const char *what)
 {
@@ -720,6 +721,13 @@ static void time_outs(void)
     CloseHandle(s_done);
 }
 
+#ifndef _WIN32
+/* (the program that hosts the runtime defines these: patch 0012; a game's library does in
+ * host/family_posix.c) */
+DWORD XInputGetState(DWORD i, XINPUT_STATE *s) { (void)i; (void)s; return ERROR_DEVICE_NOT_CONNECTED; }
+DWORD XInputSetState(DWORD i, XINPUT_VIBRATION *v) { (void)i; (void)v; return ERROR_DEVICE_NOT_CONNECTED; }
+#endif
+
 static void print_line(const char *text) { puts(text); }
 
 int main(int argc, char **argv)
@@ -757,5 +765,5 @@ int main(int argc, char **argv)
     printf("RecompArch Xbox core: guest thread priorities %s\n", s_failed ? "FAILED" : "OK");
     if (seam_failed) s_failed = 1;
     printf("RecompArch Xbox core: kernel seam %s\n", s_failed ? "FAILED" : "OK");
-    return s_failed;
+    return trapped_registers() | s_failed;
 }

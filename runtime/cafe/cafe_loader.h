@@ -55,6 +55,7 @@ struct GameSetup
     uint64 leaveAfter = 0;           // milliseconds of guest time after which it is told to leave (0: never)
     SchedulerSettings threads;
     std::function<void(const std::string& title, const std::string& text)> tell;   // something the player should know; from any thread
+    std::function<void()> saved;     // the game is over and its saves are as they stay: the program may end now. Before RunGame returns
 };
 // Loads the game, runs it to its end on the PC's threads and gives everything back.
 GameEnd RunGame(const GameSetup& setup);
