@@ -502,6 +502,7 @@ bool Building(const State& st);
 static std::string PathUtf8(const fs::path& p);
 // FolderGame_Find on a thread of its own, so that the window goes on answering, and the player can stop it: a folder can have thousands of
 // images in it, or lie on a drive that doesn't answer. Stopped, it is left to itself; it ends once the drive answers, and nobody asks any more.
+// Closing the hub stops it too: false then, and nothing is installed.
 bool FindGiven(const std::vector<fs::path>& given, fs::path& game, std::string& why)
 {
     struct Search
@@ -523,13 +524,18 @@ bool FindGiven(const std::vector<fs::path>& given, fs::path& game, std::string& 
         UiWindow_KeepResponding();
         Platform_SleepMs(10);
         if (!dialog && Platform_TickMs() - from > 500) dialog = std::make_unique<ProgressDialog>(AppInfo::kTitle, "Looking for the game in this folder...", PathUtf8(given.front()));
-        if (dialog && dialog->Update(std::min(s->watch.looked.load(), kFolderGameMostLooked), kFolderGameMostLooked))
+        const bool stopped = dialog && dialog->Update(std::min(s->watch.looked.load(), kFolderGameMostLooked), kFolderGameMostLooked);
+        const bool closed = UiWindow_CloseAsked();
+        if (stopped || closed)
         {
             s->watch.cancel = true;
-            LOG_INFO("hub: the search for a game in {} was stopped", PathUtf8(given.front()));
+            LOG_INFO("hub: the search for a game in {} was stopped{}", PathUtf8(given.front()), closed ? " (the hub closes)" : "");
+            // (the program ends now: the search gets a moment to end first, unless a drive holds it up)
+            for (int i = 0; closed && !s->done && i < 100; i++) Platform_SleepMs(10);
             return false;
         }
     }
+    if (UiWindow_CloseAsked()) return false;   // (in the last moment)
     game = s->game, why = s->why;
     return s->found;
 }

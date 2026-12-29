@@ -3,7 +3,10 @@
 // pictures and sound and takes pads and settings from it. It plays discs (disc.h) and program files (saturn.h, ReadProgram).
 #include "family/family.h"
 #include "platform/library_check.h"
+#include "platform/save_file.h"
+#include "platform/save_rest.h"
 #include "saturn.h"
+#include "bios.h"
 #include "saturn_settings.h"
 #include "disc.h"
 #include "sh2_code.h"
@@ -45,14 +48,24 @@ struct SaveFile
     std::string due;        // what couldn't be written yet
     bool told = false;      // the player knows
     bool spoiled = false;   // the game itself destroyed the memory while it ran
+    // While the game runs, its memory may be without a format: destroyed, or the game is formatting it itself and slowly. Nothing is
+    // written then (WriteMemories)
+    bool broken = false, told_broken = false;
+    std::chrono::steady_clock::time_point broken_since{};
+    bool anew = false;      // the memory has a format again, the file is from before that: it gets another name first
+    std::vector<uint8_t> good; // the memory as it was last loaded or saved (not the clock's)
 };
 
 struct RaGame
 {
     const RaHost* host = nullptr;
     saturn::Program program;
-    fs::path saves;
+    fs::path saves, backups;
     SaveFile files[saturn::kSaveKinds];
+    // When the memories are written: after half a second of quiet. One the game never leaves alone: after 20 seconds, then every five,
+    // because a long save looks the same at first, and what is written earlier would be half of it. (As the small consoles')
+    SaveWatch watch{ 1200, 300 };
+    SavePatience patience; // how long a write may wait for another program that has the file open
     std::chrono::steady_clock::time_point next_try{};
     std::atomic<bool> stop{ false }, paused{ false }, reset{ false };
     std::atomic<int> state{ RA_STATE_STARTING };
@@ -116,7 +129,19 @@ void Tell(RaGame* g, const std::string& text)
 bool ReadSave(RaGame* g, saturn::SaveKind kind)
 {
     SaveFile& f = g->files[int(kind)];
-    const fs::path file = g->saves / SaveName(kind);
+    fs::path file = g->saves / SaveName(kind);
+    // (a save that couldn't take its place last time, because another program had the old one open)
+    bool waiting = false;
+    for (const SaveFileFound& s : SaveFile_Recover(file))
+    {
+        const std::u8string name = s.file.filename().u8string();
+        const std::string text = s.state == SaveFileFound::NotUsed
+                                     ? std::string("A save couldn't be put in its place last time, and ") + SaveName(kind) + " was changed since. The changed file is used; the other is now " + std::string(name.begin(), name.end()) + "."
+                                     : std::string("Another program had ") + SaveName(kind) + " open last time. The newer save it kept from its place is used now.";
+        Say(g, RA_LOG_WARN, text.c_str());
+        if (kind != saturn::SaveKind::Clock) Tell(g, text);
+        if (s.state == SaveFileFound::Waiting) file = s.file, waiting = true;
+    }
     for (int tries = 0; tries < 10; tries++)
     {
         if (tries) std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -132,8 +157,12 @@ bool ReadSave(RaGame* g, saturn::SaveKind kind)
         if (ec) continue;
         // (a file far too big is no save of ours; its start is enough to see that)
         std::string bytes(size_t(std::min<uintmax_t>(size, 1u << 20)), '\0');
-        std::ifstream in(file, std::ios::binary);
-        if (!in || !in.read(bytes.data(), std::streamsize(bytes.size()))) continue;
+        std::FILE* in = SaveFile_Open(file, "rb");
+        if (!in) continue;
+        const bool whole = std::fread(bytes.data(), 1, bytes.size(), in) == bytes.size();
+        std::fclose(in);
+        if (!whole) continue;
+        if (waiting) f.due = bytes; // (it still has to get to its place)
         f.kept = std::move(bytes);
         f.there = true;
         return true;
@@ -151,17 +180,19 @@ bool SetAside(RaGame* g, saturn::SaveKind kind)
     if (fs::symlink_status(file, ec).type() == fs::file_type::not_found) { f.keep_first = false; return true; }
     for (int n = 1; n < 1000; n++)
     {
-        const fs::path to = g->saves / (file.stem().string() + ".damaged" + std::to_string(n) + file.extension().string());
+        const fs::path to = g->saves / (file.stem().string() + (f.anew ? ".before" : ".damaged") + std::to_string(n) + file.extension().string());
         const fs::file_type there = fs::symlink_status(to, ec).type();
         if (there == fs::file_type::none) return false; // (the folder can't be asked)
         if (there != fs::file_type::not_found) continue;
-        fs::rename(file, to, ec);
-        if (ec) return false;
+        if (!SaveFile_Rename(file, to, nullptr, g->patience.Wait(f.told))) return false;
         f.keep_first = false;
-        const std::string text = f.spoiled ? std::string("The game has damaged its saves' memory, which is empty after the reset. The file with the saves (")
+        const std::string text = f.anew ? std::string("The game's save memory was without a format for a while. The file with the saves from before that (") + SaveName(kind)
+                                              + ") is kept as " + to.filename().string() + "."
+                                 : f.spoiled ? std::string("The game has damaged its saves' memory, which is empty after the reset. The file with the saves (")
                                                  + SaveName(kind) + ") is kept as " + to.filename().string() + "."
                                            : std::string("The file with this game's saves (") + SaveName(kind) + ") is damaged and can't be used. It is kept as "
                                                  + to.filename().string() + "; the game starts with an empty memory.";
+        f.anew = false;
         Say(g, RA_LOG_WARN, text.c_str());
         if (kind != saturn::SaveKind::Clock) Tell(g, text); // (the clock's holds nothing of the player's)
         return true;
@@ -191,6 +222,7 @@ bool LoadSave(void* user, saturn::SaveKind kind, void* data, size_t size)
         std::memcpy(data, kept.data(), size);
         return true;
     }
+    f.due.clear();
     f.keep_first = true;
     PutAway(g, kind);
     return false;
@@ -202,33 +234,23 @@ void KeepSpoiled(RaGame* g)
     for (const saturn::SaveKind kind : { saturn::SaveKind::Internal, saturn::SaveKind::Cartridge })
     {
         if (saturn::MemoryFormatted(kind)) continue;
-        g->files[int(kind)].spoiled = g->files[int(kind)].keep_first = true;
+        SaveFile& f = g->files[int(kind)];
+        f.spoiled = f.keep_first = true;
+        f.broken = f.anew = false;
         PutAway(g, kind);
     }
 }
 
-// Writes what is due. It is written beside the old file first, so that a crash or a full disk never leaves half a save.
-// What can't be written stays due.
+// Writes what is due, whole or not at all (platform/save_file.h). What can't be written stays due; what another program blocks is also
+// kept beside the old file, for the next start.
 void WriteDue(RaGame* g, saturn::SaveKind kind)
 {
     SaveFile& f = g->files[int(kind)];
     if (f.due.empty()) return;
-    fs::path file = g->saves / SaveName(kind);
-    std::error_code ec;
-    if (f.keep_first && !SetAside(g, kind)) ec = std::make_error_code(std::errc::permission_denied);
-    std::error_code none;
-    if (!ec && fs::is_symlink(fs::symlink_status(file, none))) file = fs::canonical(file, ec); // (the file it leads to, not the link)
-    fs::path fresh = file;
-    fresh += ".new";
-    if (!ec)
-    {
-        std::ofstream out(fresh, std::ios::binary | std::ios::trunc);
-        out.write(f.due.data(), std::streamsize(f.due.size()));
-        out.close();
-        if (!out) ec = std::make_error_code(std::errc::io_error);
-    }
-    if (!ec) fs::rename(fresh, file, ec);
-    if (!ec)
+    std::string why = "the file from before can't be renamed";
+    // (the game stands still while another program is waited for: only the first time for long)
+    if ((!f.keep_first || SetAside(g, kind)) &&
+        SaveFile_Replace(g->saves / SaveName(kind), f.due.data(), f.due.size(), &why, { .keep = true, .wait_ms = g->patience.Wait(f.told) }))
     {
         f.due.clear();
         if (f.told) Say(g, RA_LOG_INFO, (std::string(SaveName(kind)) + " is written now").c_str());
@@ -241,9 +263,9 @@ void WriteDue(RaGame* g, saturn::SaveKind kind)
     g->next_try = std::chrono::steady_clock::now() + std::chrono::seconds(1);
     if (f.told) return;
     f.told = true;
-    Say(g, RA_LOG_ERROR, (std::string("the console's memory could not be saved to ") + SaveName(kind) + " (tried again every second): " + ec.message()).c_str());
+    Say(g, RA_LOG_ERROR, (std::string("the console's memory could not be saved to ") + SaveName(kind) + " (tried again every second): " + why).c_str());
     if (kind != saturn::SaveKind::Clock)
-        Tell(g, std::string("This game's saves can't be written to ") + SaveName(kind) + ". Is the disk full, or the folder locked? RecompArch keeps trying while the game runs.");
+        Tell(g, std::string("This game's saves can't be written to ") + SaveName(kind) + ": " + why + ". RecompArch keeps trying while the game runs.");
 }
 
 void WriteAllDue(RaGame* g)
@@ -254,17 +276,19 @@ void WriteAllDue(RaGame* g)
 void StoreSave(void* user, saturn::SaveKind kind, const void* data, size_t size)
 {
     RaGame* g = static_cast<RaGame*>(user);
-    g->files[int(kind)].due.assign(static_cast<const char*>(data), size);
+    SaveFile& f = g->files[int(kind)];
+    f.due.assign(static_cast<const char*>(data), size);
+    if (kind != saturn::SaveKind::Clock) f.good.assign(static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data) + size);
     WriteDue(g, kind);
 }
 
-// The game is over: the last tries, for up to two seconds.
+// The game is over: the last tries, in what is left of its two seconds.
 void WriteLast(RaGame* g)
 {
     const auto open = [&] { return std::any_of(std::begin(g->files), std::end(g->files), [](const SaveFile& f) { return !f.due.empty(); }); };
-    for (int tries = 0; tries < 8 && open(); tries++)
+    while (open() && g->patience.Left())
     {
-        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        std::this_thread::sleep_for(std::chrono::milliseconds(std::min(100, g->patience.Left())));
         WriteAllDue(g);
     }
     for (int k = 0; k < saturn::kSaveKinds; k++)
@@ -325,6 +349,89 @@ uint16_t Buttons(const RaPad& p)
     return b;
 }
 
+// Both memories behind each other, for the watch: a game may use either
+std::vector<uint8_t> Memories()
+{
+    std::vector<uint8_t> all = saturn::SaveMemory(saturn::SaveKind::Internal);
+    const std::vector<uint8_t> cartridge = saturn::SaveMemory(saturn::SaveKind::Cartridge);
+    all.insert(all.end(), cartridge.begin(), cartridge.end());
+    return all;
+}
+
+// Is there anything behind the format's name in this memory?
+bool HoldsSaves(saturn::SaveKind kind, const std::vector<uint8_t>& memory)
+{
+    const size_t block = kind == saturn::SaveKind::Internal ? saturn::kInternalBlock : saturn::kCartridgeBlock;
+    return memory.size() > block && std::any_of(memory.begin() + ptrdiff_t(block), memory.end(), [](uint8_t b) { return b != 0; });
+}
+
+// Says that a memory without a format isn't written, once it has been so for a while: a game that formats it itself is soon through
+void TellBroken(RaGame* g, std::chrono::seconds after)
+{
+    for (const saturn::SaveKind kind : { saturn::SaveKind::Internal, saturn::SaveKind::Cartridge })
+    {
+        SaveFile& f = g->files[int(kind)];
+        if (!f.broken || f.told_broken || std::chrono::steady_clock::now() - f.broken_since < after || saturn::MemoryFormatted(kind)) continue;
+        f.told_broken = true;
+        std::string text = std::string("The game's save memory (") + SaveName(kind) + ") has no format that a later start could use, so it isn't written now.";
+        if (HoldsSaves(kind, f.good)) text += " The file with the saves from before stays as it is.";
+        Say(g, RA_LOG_WARN, text.c_str());
+        Tell(g, text);
+    }
+}
+
+// A memory without a format isn't written: no start could use it, and the file still holds the player's saves. When it has one again, the
+// file from before gets another name first: the game may have formatted the memory, and then nothing in it is the player's.
+void WriteMemories(RaGame* g)
+{
+    for (const saturn::SaveKind kind : { saturn::SaveKind::Internal, saturn::SaveKind::Cartridge })
+    {
+        SaveFile& f = g->files[int(kind)];
+        if (!saturn::MemoryFormatted(kind))
+        {
+            saturn::DropChange(kind);
+            if (!f.broken) f.broken_since = std::chrono::steady_clock::now();
+            f.broken = true;
+        }
+        else if (f.broken)
+        {
+            f.broken = f.told_broken = false;
+            if (HoldsSaves(kind, f.good) && saturn::SaveMemory(kind) != f.good) f.keep_first = f.anew = true;
+        }
+    }
+    saturn::SaveChanges();
+    g->watch.Written(saturn::SaveMark());
+}
+
+// The game ends or is reset, maybe in the middle of a save: the console runs on, unseen and silent, until that is through, for two seconds
+// at most. What isn't through then is not put over the good file but kept beside the backups, and the memory is again what the file holds.
+// run_on: false after an error, when the console can't. reset: the player isn't told here of a memory without a format, KeepSpoiled comes
+// next and says what becomes of the file.
+void Settle(RaGame* g, bool run_on, bool reset)
+{
+    g->patience.Ending();
+    for (uint32_t port = 0; port < 2; port++) // (connected as they are, but no button held)
+    {
+        RaPad pad{};
+        pad.struct_size = sizeof(pad);
+        saturn::SetPad(port, g->host->pad(g->host, port, &pad) == RA_OK && pad.connected, 0);
+    }
+    const SaveWatch::End end = g->watch.Rest(saturn::SaveMark, Memories, [] { saturn::Frame f; saturn::RunFrame(f); }, run_on ? g->patience.Left() : 0);
+    if (end == SaveWatch::End::Unfinished)
+        Say(g, RA_LOG_WARN, "the game was still changing its saves after two seconds: the last whole ones stay");
+    for (const saturn::SaveKind kind : { saturn::SaveKind::Internal, saturn::SaveKind::Cartridge })
+    {
+        if (end != SaveWatch::End::Unfinished) continue;
+        SaveFile& f = g->files[int(kind)];
+        const std::vector<uint8_t> memory = saturn::SaveMemory(kind);
+        if (memory != f.good) Tell(g, SaveUnfinished_Keep(g->backups, g->saves / SaveName(kind), memory));
+        saturn::PutSaveMemory(kind, f.good);
+    }
+    WriteMemories(g);
+    if (!reset) TellBroken(g, std::chrono::seconds(0));
+    if (end == SaveWatch::End::Unfinished) g->watch.Begin(saturn::SaveMark());
+}
+
 void Play(RaGame* g)
 {
     using Clock = std::chrono::steady_clock;
@@ -337,7 +444,9 @@ void Play(RaGame* g)
     {
         if (g->paused)
         {
-            saturn::SaveChanges(); // (a paused program may be ended without a word: Android does)
+            // (a paused program may be ended without a word: Android does. So what has rested is written now, and what hasn't when the
+            // game goes on or ends: it isn't run on here, because the player is still in it)
+            if (g->watch.Rest(saturn::SaveMark, Memories, [] {}, 0) == SaveWatch::End::Write) WriteMemories(g);
             std::unique_lock<std::mutex> l(g->lock);
             g->state = RA_STATE_PAUSED;
             g->changed.notify_all();
@@ -353,6 +462,9 @@ void Play(RaGame* g)
         }
         if (g->reset.exchange(false))
         {
+            Settle(g, true, true);
+            if (g->stop) break; // (with what is left of the two seconds)
+            g->patience.GoesOn();
             KeepSpoiled(g);
             saturn::Start(g->program);
             g->frames = 0; // (Start counts the instructions from 0 again)
@@ -368,6 +480,10 @@ void Play(RaGame* g)
         saturn::RunFrame(f);
         if (g->compiled && saturn_family::ShareDue(++g->frames)) SayCompiled(g); // (closing the hub's window ends the program before Start can say it)
         if (Clock::now() >= g->next_try) WriteAllDue(g);
+        const uint64_t mark = saturn::SaveMark();
+        g->watch.Look(mark, Memories);
+        if (g->watch.Due(mark)) WriteMemories(g);
+        TellBroken(g, std::chrono::seconds(10));
 
         RaAudioBlock sound{};
         sound.struct_size = sizeof(sound);
@@ -396,6 +512,7 @@ void Play(RaGame* g)
         if (due > now + std::chrono::milliseconds(2)) std::this_thread::sleep_until(due - std::chrono::milliseconds(2));
         while (Clock::now() < due) std::this_thread::yield();
     }
+    Settle(g, true, false);
 }
 
 // ---- the table's functions ----------------------------------------------------------------------
@@ -476,6 +593,7 @@ RaGame* Open(const RaHost* host, const RaGameInfo* game, char* err, size_t err_s
     char saves[4096];
     if (host->path(host, RA_PATH_SAVES, saves, sizeof saves) != RA_OK) return fail("there is no folder for saves");
     g->saves = Utf8(saves);
+    g->backups = (host->path(host, RA_PATH_GAME, saves, sizeof saves) == RA_OK && *saves ? Utf8(saves) : g->saves) / "save_backups";
 
     saturn::Config config;
     if (!Configure(g.get(), disc ? &start : nullptr, config, error)) return fail(error);
@@ -493,6 +611,8 @@ RaGame* Open(const RaHost* host, const RaGameInfo* game, char* err, size_t err_s
     try { saturn::Open(config, calls); }
     catch (const std::exception& e) { return fail(e.what()); }
     s_opened = true;
+    for (const saturn::SaveKind kind : { saturn::SaveKind::Internal, saturn::SaveKind::Cartridge }) g->files[int(kind)].good = saturn::SaveMemory(kind);
+    g->watch.Begin(saturn::SaveMark());
     if (disc)
     {
         try { saturn::InsertDisc(disc); }
@@ -520,7 +640,11 @@ int Start(RaGame* g)
 {
     std::thread console([g] {
         try { Play(g); }
-        catch (const std::exception& e) { Say(g, RA_LOG_ERROR, e.what()); }
+        catch (const std::exception& e)
+        {
+            Say(g, RA_LOG_ERROR, e.what());
+            Settle(g, false, false); // (a save it was in the middle of isn't whole)
+        }
         if (g->compiled) SayCompiled(g);
         saturn::Close();
         saturn::RemoveDisc();

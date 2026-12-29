@@ -104,6 +104,13 @@ if(NOT RECOMP_CORE_PLAYER_BUILD)
     target_link_libraries(recomparch_x360_check PRIVATE rex::sdk)
     target_include_directories(recomparch_x360_check PRIVATE host)
     rexglue_configure_target(recomparch_x360_check)
+    # Plays our own test program (tools/x360_test) from its console family library, as the hub does, without a
+    # window or a graphics card (selftest/family_play.cpp). It needs nothing of ReXGlue's: only family.h
+    add_executable(recomparch_x360_play selftest/family_play.cpp)
+    target_compile_features(recomparch_x360_play PRIVATE cxx_std_20)
+    target_include_directories(recomparch_x360_play PRIVATE "${RECOMPARCH_ROOT}/runtime/family")
+    find_package(Threads REQUIRED)
+    target_link_libraries(recomparch_x360_play PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
     # No game needed either: the console family's shared code (host/x360_family.cpp, batch 7)
     # compiles against this SDK and family.h, also where no game is installed (CI). Each game's
     # library (templates/family.cpp.in) links the same file with its recompiled code.

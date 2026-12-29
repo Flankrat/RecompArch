@@ -155,6 +155,25 @@ static void SetFifo(uint32_t base, uint32_t size, uint32_t wptr)
     Control(s_enable | 0x14);   // linked, overflow interrupt on
     Control(s_enable | 0x1);    // GP reads on
 }
+// Another FIFO for the CPU and the GP, with its pointers as they were saved (GXSetCPUFifo, GXSetGPFifo);
+// bp: the breakpoint's address, written before the GP reads on (0: left as it is)
+static void SwitchFifo(uint32_t base, uint32_t size, uint32_t rptr, uint32_t wptr, uint32_t bp = 0)
+{
+    s_base = base;
+    s_end = base + size - 4;
+    s_piBase = base;
+    s_piEnd = s_end & 0x1FFFFFE0;
+    s_piWptr = wptr;
+    Control(s_enable & ~0x1);
+    Register32(0x20, base);
+    Register32(0x24, s_end);
+    Register32(0x30, wptr - rptr);
+    Register32(0x34, wptr);
+    Register32(0x38, rptr);
+    Control(s_enable | 0x10);
+    if (bp) Register32(0x3C, bp);
+    Control(s_enable | 0x1);
+}
 static void EnableBreakPt(uint32_t bp)
 {
     Control(s_enable & ~0x1);
@@ -188,6 +207,8 @@ static uint32_t ReadWritePointer()
     return s_piWptr;
 }
 static bool ReadIdle() { return (CP_Read16(0x00) & 0x4) != 0; }
+// Where in the stream the GP stands: the commands it has run (each is one byte here)
+static int64_t GpAt() { return s_fifoAppended - (int64_t)(s_unparsedBytes.size() - s_parseOffset); }
 static bool BreakPointHit() { return (CP_Read16(0x00) & 0x10) != 0; }
 // FIFO bytes from the write pointer forwards to an address
 static uint32_t UpTo(uint32_t address)
@@ -393,6 +414,234 @@ static void SameAddressReadAgain()
     CHECK(ReadIdle());
 }
 
+// Call of Duty 2's frame loop in a level: the GP is held at a frame's end while the CPU writes the next
+// one, then moved on by moving the breakpoint, never by turning it off: to the new frame's first
+// marker, and from there to its last. With more than half the FIFO between the first marker and the write
+// pointer the breakpoint was taken for one ahead of the write pointer, a lap later: the GP ran through the
+// frame's markers, the game waited a second for each and started graphics again (3 fps)
+// inList: the breakpoint moves (from an interrupt) while the CPU records a display list
+static void FramesHandedOverByMovingTheBreakPoint(uint32_t frame, bool inList = false)
+{
+    const auto list = [&](bool on) {   // (GXBeginDisplayList, GXEndDisplayList: the CPU's FIFO alone)
+        static uint32_t wptr = 0;
+        if (!inList) return;
+        if (on) wptr = s_piWptr;
+        s_piBase = on ? 0x00900000 : s_base;
+        s_piEnd = on ? 0x0090FFE0 : s_end & 0x1FFFFFE0;
+        s_piWptr = on ? 0x00900000 : wptr;
+        Control(on ? s_enable & ~0x10 : s_enable | 0x10);
+        if (on) Put(0x40);
+    };
+    const uint32_t base = 0x00A00000, size = 0x63C00;   // (its FIFO's size)
+    s_enable = 0;
+    GX_ResetFifo();   // (the level's start: GXAbortFrame, nothing let go since)
+    SetFifo(base, size, base);
+    Put(0x1000);
+    EnableBreakPt(ReadWritePointer());
+    CHECK(BreakPointHit());
+    BreakPointInterrupt();
+    for (int i = 0; i < 12; i++)   // (several times round the FIFO)
+    {
+        if (i % 3 == 1) Put(22);   // (part of a burst: the write pointer trails it)
+        Put(0x40);
+        const uint32_t first = ReadWritePointer();
+        const int64_t firstAt = s_streamW.load() - s_burstBytesCollected;
+        Put(frame - 0x80);
+        const uint32_t last = ReadWritePointer();
+        const int64_t lastAt = s_streamW.load() - s_burstBytesCollected;
+        Put(0x40);
+        list(true);
+        EnableBreakPt(first);
+        // (the status says read idle while a list is recorded: HeldDistance)
+        CHECK(BreakPointHit() && s_cpInterrupt && (inList || !ReadIdle()));
+        CHECK(s_gpStopAt.load() == firstAt && GpAt() == firstAt);
+        BreakPointInterrupt();
+        EnableBreakPt(last);
+        CHECK(BreakPointHit() && s_cpInterrupt && (inList || !ReadIdle()));
+        CHECK(s_gpStopAt.load() == lastAt && GpAt() == lastAt);
+        BreakPointInterrupt();
+        list(false);
+    }
+    // and one ahead of the write pointer is still ahead of it, with the GP held or on its way there
+    const uint32_t ahead = base + (s_piWptr + 0x400 - base) % size;
+    for (int again = 0; again < 2; again++)
+    {
+        EnableBreakPt(ahead);
+        CHECK(!BreakPointHit() && ReadIdle());
+    }
+    CHECK(GpAt() == s_streamW.load());
+    Put(0x400);
+    CHECK(BreakPointHit());
+    DisableBreakPt();
+    CHECK(ReadIdle());
+}
+
+constexpr uint32_t kList = 0x00900000;   // a display list's buffer
+// The CPU's pipe to a display list and back, the GP's FIFO as it is
+static void RecordList(bool on)
+{
+    static uint32_t wptr = 0;
+    if (on) wptr = s_piWptr;
+    s_piBase = on ? kList : s_base;
+    s_piEnd = on ? kList + 0xFFE0 : s_end & 0x1FFFFFE0;
+    s_piWptr = on ? kList : wptr;
+    Control(on ? s_enable & ~0x10 : s_enable | 0x10);
+    if (on) Put(0x40);
+}
+
+// The GP held in one FIFO, and the game goes on in another it had used before, the breakpoint moved to
+// an address there, a little ahead of its write pointer: the stop in the first FIFO is in the stream
+// before that place, but says nothing about it
+static void StopInAnotherFifo()
+{
+    const uint32_t a = 0x00A00000, b = 0x00C80000, size = 0x10000;
+    s_enable = 0;
+    GX_ResetFifo();
+    SetFifo(b, size, b);
+    Put(0x3000);
+    const uint32_t saved = ReadWritePointer();
+    SetFifo(a, 0x63C00, a);
+    Put(0x100);
+    EnableBreakPt(ReadWritePointer());
+    CHECK(BreakPointHit());
+    BreakPointInterrupt();
+    Put(0x20000);
+    SwitchFifo(b, size, saved - 0x20, saved, saved + 0x400);
+    CHECK(!BreakPointHit() && GpAt() == s_streamW.load());
+    const int64_t at = s_streamW.load() + 0x400;
+    Put(0x1000);
+    CHECK(BreakPointHit() && s_gpStopAt.load() == at && GpAt() == at);
+    DisableBreakPt();
+    CHECK(GpAt() == s_streamW.load());
+}
+
+// FIFOs the CPU fills in RAM and hands over (never linked: Pokemon XD). The GP is held in one, and the
+// game hands the same one over again with the read pointer further on, past the breakpoint it left on:
+// the GP goes on from there and comes to that address a lap later
+static void HandedOverPastTheStop()
+{
+    const uint32_t base = 0x00D00000, size = 0x10000;
+    s_enable = 0;
+    GX_ResetFifo();
+    const auto fill = [&](uint32_t from, uint32_t bytes) {   // (the CPU alone in it)
+        s_piBase = base;
+        s_piEnd = base + size - 0x20;
+        s_piWptr = base + from;
+        Control(s_enable & ~0x10);
+        Put(bytes);
+        s_piBase = kList;   // (and off to another one)
+        s_piEnd = kList + 0xFFE0;
+        s_piWptr = kList;
+    };
+    const auto handOver = [&](uint32_t rptr, uint32_t wptr) {
+        Control(s_enable & ~0x1);
+        Register32(0x20, base);
+        Register32(0x24, base + size - 4);
+        Register32(0x34, base + wptr);
+        Register32(0x38, base + rptr);
+        Control(s_enable | 0x1);
+    };
+    Register32(0x20, base);   // (the GP has it, and reads nothing yet)
+    fill(0, 0xF000);
+    handOver(0, 0xF000);
+    const int64_t start = s_streamW.load() - 0xF000;
+    EnableBreakPt(base + 0x8000);
+    CHECK(BreakPointHit() && s_gpStopAt.load() == start + 0x8000);
+    BreakPointInterrupt();
+    fill(0xF000, 0x1400);
+    handOver(0xF000, 0x400);
+    CHECK(s_streamW.load() == start + 0x10400);
+    CHECK(!BreakPointHit() && s_gpStopAt.load() == start + 0x18000);
+    DisableBreakPt();
+}
+
+// Let go once, then most of a lap written, and the breakpoint armed a little ahead of the write pointer
+// from an interrupt that came while a display list is recorded: a lap has passed since the GP was let
+// go, so that address is still ahead
+static void AheadWhileInList()
+{
+    const uint32_t base = 0x00A00000, size = 0x63C00;
+    s_enable = 0;
+    GX_ResetFifo();
+    SetFifo(base, size, base);
+    Put(0x1000);
+    EnableBreakPt(ReadWritePointer());
+    BreakPointInterrupt();
+    DisableBreakPt();
+    Put(size);
+    const uint32_t ahead = s_piWptr + 0x400;
+    const int64_t at = s_streamW.load() + 0x400;
+    RecordList(true);
+    EnableBreakPt(ahead);
+    CHECK(!BreakPointHit() && s_gpStopAt.load() == at);
+    RecordList(false);
+    Put(0x1000);
+    CHECK(BreakPointHit() && GpAt() == at);
+    DisableBreakPt();
+}
+
+// The read pointer put back before the breakpoint the GP was let go from: hit again at once. That stop
+// is in this FIFO too, although the last one armed was in another: moved on from there, while a list is
+// recorded, to a marker with over half the FIFO written after it
+static void ReadAgainThenMovedOn()
+{
+    const uint32_t a = 0x00A00000, size = 0x63C00;
+    s_enable = 0;
+    GX_ResetFifo();
+    SetFifo(a, size, a);
+    Put(0x4000);
+    const uint32_t end = ReadWritePointer();
+    EnableBreakPt(end);
+    CHECK(BreakPointHit());
+    DisableBreakPt();
+    SetFifo(0x00C80000, 0x10000, 0x00C80000);
+    EnableBreakPt(0x00C80800);   // (ahead, never reached)
+    CHECK(!BreakPointHit());
+    Control(s_enable & ~0x1);
+    Control(s_enable & ~0x22);
+    SwitchFifo(a, size, end - 0x40, end);   // (and back; that stop is outside this one)
+    CHECK(s_gpStopAt.load() == -1);
+    Register32(0x3C, end);
+    Register32(0x38, end - 0x40);
+    Control(s_enable | 0x22);   // (armed once: GP reads were on)
+    CHECK(BreakPointHit());
+    BreakPointInterrupt();
+    Put(0x40);
+    const uint32_t first = ReadWritePointer();
+    const int64_t firstAt = s_streamW.load();
+    Put(0x40000);
+    RecordList(true);
+    EnableBreakPt(first);
+    CHECK(BreakPointHit() && s_gpStopAt.load() == firstAt && GpAt() == firstAt);
+    RecordList(false);
+    DisableBreakPt();
+}
+
+// The GP held with `filled` bytes written after it, and the breakpoint moved to an address `back`
+// before the one it stands at: it has read that, and gets there only when the CPU has written up to it
+// a lap later
+static void MovedBack(uint32_t filled, uint32_t back)
+{
+    const uint32_t base = 0x00A00000, size = 0x63C00;
+    s_enable = 0;
+    GX_ResetFifo();
+    SetFifo(base, size, base);
+    Put(0x4000);
+    const uint32_t held = ReadWritePointer();
+    const int64_t heldAt = s_streamW.load();
+    EnableBreakPt(held);
+    CHECK(BreakPointHit() && GpAt() == heldAt);
+    BreakPointInterrupt();
+    Put(filled);
+    CHECK(GpAt() == heldAt);
+    EnableBreakPt(held - back);
+    CHECK(!BreakPointHit() && ReadIdle() && GpAt() == s_streamW.load());
+    Put(size - filled - back + 0x40);
+    CHECK(BreakPointHit() && GpAt() == heldAt + size - back);
+    DisableBreakPt();
+    CHECK(ReadIdle() && GpAt() == s_streamW.load());
+}
+
 // ---------------------------------------------------------------- with the GX thread (last)
 // Waits for something another thread does; false when it hasn't after a minute. Threads that wait
 // for each other are the fault these tests look for, so the wait must end; however busy the
@@ -540,6 +789,14 @@ int main()
     SpiderMan2(false);
     SpiderMan2(true);
     SameAddressReadAgain();
+    for (uint32_t frame : { 0x8000u, 0x31000u, 0x32000u, 0x48000u, 0x60000u }) FramesHandedOverByMovingTheBreakPoint(frame);
+    for (uint32_t frame : { 0x8000u, 0x31000u, 0x32000u, 0x48000u, 0x60000u }) FramesHandedOverByMovingTheBreakPoint(frame, true);
+    for (uint32_t filled : { 0x32000u, 0x48000u, 0x60000u })
+        for (uint32_t back : { 0x20u, 0x40u, 0x1000u }) MovedBack(filled, back);
+    StopInAnotherFifo();
+    HandedOverPastTheStop();
+    AheadWhileInList();
+    ReadAgainThenMovedOn();
     TestIdleHandOver();
     // (each needs the GX thread the one before left working: a broken one could hold this one up)
     if (!g_fails) TestContextWhileWaitingForTheGp();

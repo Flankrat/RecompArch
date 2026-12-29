@@ -18,6 +18,7 @@ finding any of those.
 | Game Boy, Game Boy Color | A ROM file (GB, GBC) | None |
 | Game Boy Advance | A ROM file (GBA) | None |
 | Genesis | A ROM file (MD, GEN, BIN) | None |
+| Master System, Game Gear, SG-1000 | A ROM file (SMS, GG, SG) | None |
 | NES | A ROM file (NES) | None |
 | SNES | A ROM file (SFC, SMC) | None |
 | Virtual Boy | A ROM file (VB) | None |
