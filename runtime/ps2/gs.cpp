@@ -5,8 +5,14 @@
 #include "gs.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
+#include <deque>
+#include <mutex>
+#include <system_error>
+#include <thread>
 #include <utility>
 
 namespace gs
@@ -157,10 +163,9 @@ bool Known(uint32_t format)
 uint32_t From16(uint32_t v) { return (v & 0x1F) << 3 | (v & 0x3E0) << 6 | (v & 0x7C00) << 9; }
 uint32_t To16(uint32_t c) { return (c >> 3 & 0x1F) | (c >> 6 & 0x3E0) | (c >> 9 & 0x7C00) | (c >> 16 & 0x8000); }
 uint32_t ColorsOf(uint32_t format) { return format >= Z32 ? format & 15 : format; } // a depth format holds the same colours as the one without Z
-uint32_t FromTexture(const Machine& m, uint32_t v, uint32_t format) // the alpha that isn't stored comes from TEXA
+uint32_t FromTexture(uint64_t texa, uint32_t v, uint32_t format) // the alpha that isn't stored comes from TEXA
 {
     format = ColorsOf(format);
-    const uint64_t texa = m.reg[TEXA];
     const bool black_is_clear = texa >> 15 & 1;
     if (format == CT24)
         return (v & 0xFFFFFF) | (black_is_clear && !(v & 0xFFFFFF) ? 0 : Bits(texa, 0, 8)) << 24;
@@ -173,6 +178,7 @@ uint32_t FromTexture(const Machine& m, uint32_t v, uint32_t format) // the alpha
 // places behind the lower one. CSA, in steps of 16, says where a table begins, so that several fit (PCSX2's GSClut.cpp).
 bool ByTable(uint32_t format) { return (format & 7) == 3 || (format & 7) == 4; }
 bool Whole(uint32_t colors) { return colors == CT32 || colors == CT24; } // (a table of 24 bits is one of 32: nothing is cut off)
+void BeforeRead(Machine& m, uint32_t from, uint32_t pages); // what waits to be drawn there is drawn
 void LoadTable(Machine& m, uint64_t tex0)
 {
     const uint32_t base = Bits(tex0, 37, 14), format = Bits(tex0, 51, 4), load = Bits(tex0, 61, 3), texture = Bits(tex0, 20, 6);
@@ -184,6 +190,7 @@ void LoadTable(Machine& m, uint64_t tex0)
     const bool whole = Whole(format), row = tex0 >> 55 & 1; // row: the colours lie side by side, at the place in TEXCLUT
     if (!whole && format != CT16 && format != CT16S)
         return;
+    BeforeRead(m, base / 32, row ? 512 : 2);
     m.table_changes++;
     const uint32_t count = (texture & 7) == 3 ? 256 : 16, first = Bits(tex0, 56, whole ? 4 : 5) * 16;
     for (uint32_t n = 0; n < count; n++)
@@ -216,7 +223,7 @@ uint32_t Size(uint32_t power) { return power > 10 ? 1 : 1u << power; } // (more 
 uint32_t TableColor(const Machine& m, uint32_t first, uint32_t colors, uint32_t p) // the table begins at `first`; p is what the texture holds
 {
     if (!Whole(colors))
-        return FromTexture(m, m.table[(first + p) & 511], colors);
+        return FromTexture(m.reg[TEXA], m.table[(first + p) & 511], colors);
     const uint32_t at = std::min((first & 0xF0) + (p & 0xF0), 240u) + (p & 15); // (the last 16 again and again, not the first ones)
     return m.table[at] | (uint32_t)m.table[at + 256] << 16;
 }
@@ -228,7 +235,7 @@ uint32_t Texel(const Machine& m, uint32_t context, int32_t u, int32_t v)
     v = Wrap(v, Bits(c, 2, 2), Size(Bits(t, 30, 4)), Bits(c, 24, 10), Bits(c, 34, 10));
     const uint32_t p = ReadPixel(m, Bits(t, 0, 14), Bits(t, 14, 6), format, (uint32_t)u, (uint32_t)v);
     if (!ByTable(format))
-        return FromTexture(m, p, format);
+        return FromTexture(m.reg[TEXA], p, format);
     return TableColor(m, Bits(t, 56, 5) * 16, Bits(t, 51, 4), p);
 }
 
@@ -446,6 +453,17 @@ bool Spend(Machine& m, uint64_t pixels)
     m.left_out++;
     return false;
 }
+// The same for a whole shape: how many of its rows may be drawn.
+int32_t Allowed(Machine& m, uint64_t row, int32_t rows)
+{
+    if (rows <= 0 || (m.stop && m.stop(m.stop_user)))
+        return 0;
+    if (!m.limit || m.work + row * (uint64_t)rows <= m.limit)
+        return m.work += row * (uint64_t)rows, rows;
+    const int32_t some = row && m.work <= m.limit ? (int32_t)((m.limit - m.work) / row) : 0;
+    m.work += row * (uint64_t)(some + 1), m.left_out++;
+    return some;
+}
 int32_t Up(int32_t v) { return (v + 15) >> 4; } // the first whole pixel from here on
 struct Area { int32_t x0, y0, x1, y1; };
 Area Inside(const Attributes& a, int32_t x0, int32_t y0, int32_t x1, int32_t y1) // (x1, y1: not any more)
@@ -453,6 +471,22 @@ Area Inside(const Attributes& a, int32_t x0, int32_t y0, int32_t x1, int32_t y1)
     return {std::max(Up(x0), a.left), std::max(Up(y0), a.top), std::min(Up(x1), a.right + 1), std::min(Up(y1), a.bottom + 1)};
 }
 #include "gs_rows.h" // triangles and boxes by whole rows
+#include "gs_crew.h" // and by several threads
+void BeforeRead(Machine& m, uint32_t from, uint32_t pages)
+{
+    if (m.crew && !m.crew->Free(from, pages, false))
+        Finish(m);
+}
+void DrawJob(Machine& m, Job& j, uint64_t pixels) // now, or by the threads
+{
+    const int32_t rows = Allowed(m, (uint64_t)(j.r.x1 - j.r.x0), j.r.y1 - j.r.y0);
+    if (!rows)
+        return;
+    if (m.crew)
+        return m.crew->Add(m, j, j.r.y0, j.r.y0 + rows, pixels);
+    Drawn d{m.memory.data()};
+    Rows(d, j, j.r.y0, j.r.y0 + rows), m.pixels += d.pixels;
+}
 
 void Triangle(Machine& m, const Attributes& a, const Vertex& p0, const Vertex& p1, const Vertex& p2)
 {
@@ -477,15 +511,17 @@ void Triangle(Machine& m, const Attributes& a, const Vertex& p0, const Vertex& p
         step[n] = -dy * 16, least[n] = dy < 0 || (dy == 0 && dx > 0) ? 0 : 1;
         first[n] = dx * (r.y0 * 16 - from.y) - dy * (r.x0 * 16 - from.x), down[n] = dx * 16;
     }
-    Shape s{a};
-    if (Prepare(m, s, r))
+    Job j;
+    j.s.a = a, j.r = r;
+    if (Prepare(m, j.s, r))
     {
-        if (!s.nothing)
-            return TriangleRows(m, s, r, v, p2, area, first, step, down, least);
-        for (int32_t y = r.y0; y < r.y1 && Spend(m, row); y++) // (it takes its time all the same)
-            ;
-        return;
+        if (j.s.nothing)
+            return (void)Allowed(m, row, r.y1 - r.y0); // (it takes its time all the same)
+        std::copy_n(first, 3, j.first), std::copy_n(step, 3, j.right), std::copy_n(down, 3, j.down), std::copy_n(least, 3, j.least);
+        SetTriangle(j, v, p2, area);
+        return DrawJob(m, j, (uint64_t)area / 512);
     }
+    Finish(m);
     const Weights w(area);
     for (int32_t y = r.y0; y < r.y1 && Spend(m, row); y++)
     {
@@ -505,15 +541,16 @@ void Sprite(Machine& m, const Attributes& a, const Vertex& p0, const Vertex& p1)
     const Area r = Inside(a, std::min(p0.x, p1.x), std::min(p0.y, p1.y), std::max(p0.x, p1.x), std::max(p0.y, p1.y));
     const int64_t w = p1.x - p0.x, h = p1.y - p0.y; // (never 0 below: there would be no pixel)
     const uint64_t row = (uint64_t)std::max(0, r.x1 - r.x0);
-    Shape s{a};
-    if (Prepare(m, s, r))
+    Job j;
+    j.s.a = a, j.r = r;
+    if (Prepare(m, j.s, r))
     {
-        if (!s.nothing)
-            return SpriteRows(m, s, r, p0, p1);
-        for (int32_t y = r.y0; y < r.y1 && Spend(m, row); y++)
-            ;
-        return;
+        if (j.s.nothing)
+            return (void)Allowed(m, row, r.y1 - r.y0);
+        SetBox(j, p0, p1);
+        return DrawJob(m, j, row * (uint64_t)(r.y1 - r.y0));
     }
+    Finish(m);
     for (int32_t y = r.y0; y < r.y1 && Spend(m, row); y++)
         for (int32_t x = r.x0; x < r.x1; x++)
         {
@@ -539,6 +576,7 @@ void Line(Machine& m, const Attributes& a, const Vertex& p0, const Vertex& p1)
     const int32_t dx = p1.x - p0.x, dy = p1.y - p0.y, steps = (std::max(std::abs(dx), std::abs(dy)) + 15) >> 4;
     if (!steps)
         return;
+    Finish(m);
     const Weights w(steps);
     for (int32_t n = 0; n < steps && Spend(m, 1); n++) // (the last pixel is the next line's first)
     {
@@ -582,6 +620,7 @@ void Kick(Machine& m, bool draw)
         {
             const Vertex* const v[1] = {&p[0]};
             const int64_t by[1] = {1};
+            Finish(m);
             Draw(m, a, (p[0].x + 8) >> 4, (p[0].y + 8) >> 4, Mix(v, by, 1, Weights(1), p[0], a));
         }
     }
@@ -616,6 +655,8 @@ void Receive(Machine& m, const uint8_t* data, size_t size)
     Lines lines{};
     if (rows)
         lines.Set(t.to, t.to_width, t.to_format);
+    if (m.crew && !m.crew->FreeForTransfer(m, t.to, t.to_width, LayoutOf(t.to_format).page_x, LayoutOf(t.to_format).page_y, t.to_x, t.to_y, t.width, t.height))
+        Finish(m);
     while (size && m.moving == 1)
     {
         const uint32_t x = (t.to_x + m.at_x) & 2047, y = (t.to_y + m.at_y) & 2047;
@@ -623,7 +664,7 @@ void Receive(Machine& m, const uint8_t* data, size_t size)
         {
             uint32_t v[CHUNK];
             if (bits == 8)
-                InPages(m, lines, (int32_t)x, (int32_t)y, n, [&](uint8_t* p, const uint16_t* row, uint32_t, int some, int done) {
+                InPages(m.memory.data(), lines, (int32_t)x, (int32_t)y, n, [&](uint8_t* p, const uint16_t* row, uint32_t, int some, int done) {
                     for (int i = 0; i < some; i++)
                         p[row[i] >> 3] = data[done + i];
                 });
@@ -634,7 +675,7 @@ void Receive(Machine& m, const uint8_t* data, size_t size)
                 else
                     for (int i = 0; i < n; i++)
                         v[i] = data[i * 2] | (uint32_t)data[i * 2 + 1] << 8;
-                WriteRow(m, lines, (int32_t)x, (int32_t)y, n, v);
+                WriteRow(m.memory.data(), lines, (int32_t)x, (int32_t)y, n, v);
             }
             data += (uint32_t)n * step, size -= (uint32_t)n * step;
             if ((m.at_x += (uint32_t)n) == t.width)
@@ -677,6 +718,7 @@ void StartTransfer(Machine& m)
         m.moving = kind + 1;
         return;
     }
+    Finish(m);
     const uint32_t order = Bits(m.transfer[1], 59, 2); // from which corner, for areas that overlap
     for (uint32_t row = 0; row < t.height && Spend(m, t.width); row++)
         for (uint32_t col = 0; col < t.width; col++)
@@ -727,20 +769,37 @@ void WritePixel(Machine& m, uint32_t base, uint32_t width, uint32_t format, uint
     Put(m, PlaceOf(base, width, format, x, y), v);
 }
 
+void Share(Machine& m, int helpers)
+{
+    Finish(m);
+    m.crew = helpers > 0 ? std::make_shared<Crew>(helpers) : nullptr;
+    if (m.crew)
+        m.crew->Memory(m.memory.data());
+}
+void Finish(Machine& m)
+{
+    if (m.crew)
+        m.crew->Finish(m);
+}
 void Reset(Machine& m)
 {
+    Finish(m);
     m.memory.assign(MEMORY, 0);
+    if (m.crew)
+        m.crew->Memory(m.memory.data());
     ResetRegisters(m);
 }
 void ResetRegisters(Machine& m)
 {
+    Finish(m);
+    const std::shared_ptr<Crew> crew = m.crew;
     std::vector<uint8_t> memory = std::move(m.memory);
     const uint64_t limit = m.limit;
     const auto stop = m.stop;
     const void* const user = m.stop_user;
     const bool one_by_one = m.one_by_one;
     m = {};
-    m.memory = std::move(memory), m.limit = limit, m.stop = stop, m.stop_user = user, m.one_by_one = one_by_one;
+    m.memory = std::move(memory), m.limit = limit, m.stop = stop, m.stop_user = user, m.one_by_one = one_by_one, m.crew = crew;
     m.reg[PRMODECONT] = 1;
     m.moving = 3;
     m.q = 1;
@@ -849,6 +908,7 @@ std::vector<uint8_t> ReadBack(Machine& m)
     m.moving = 3;
     const Transfer t = TransferOf(m);
     const uint32_t bits = BitsSent(t.from_format);
+    Finish(m);
     const uint32_t count = t.width * t.height;
     const bool enough = Spend(m, count);
     if (!enough)
@@ -884,11 +944,13 @@ Picture Shown(const Machine& m, uint32_t circuit)
     Lines lines;
     if (rows)
         lines.Set(base, width, format);
+    Finish(const_cast<Machine&>(m)); // (what waits to be drawn belongs to it)
+    uint8_t* const memory = const_cast<uint8_t*>(m.memory.data()); // (it is only read)
     for (uint32_t y = 0; y < p.height; y++)
     {
         uint32_t* const to = p.pixels.data() + (size_t)y * p.width; // (a program can ask for a width of 0: there are no pixels then)
         if (rows)
-            ReadRow(const_cast<Machine&>(m), lines, (int32_t)x0, (int32_t)((y0 + y) & 2047), (int)p.width, to);
+            ReadRow(memory, lines, (int32_t)x0, (int32_t)((y0 + y) & 2047), (int)p.width, to);
         for (uint32_t x = 0; !rows && x < p.width; x++)
             to[x] = ReadPixel(m, base, width, format, (x0 + x) & 2047, (y0 + y) & 2047);
         for (uint32_t x = 0; x < p.width; x++)

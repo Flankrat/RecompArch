@@ -68,6 +68,8 @@
 #include <fcntl.h>
 #include <io.h>
 #else
+#include "full_sync.h"
+
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -171,7 +173,7 @@ inline bool Busy(const std::error_code& ec) { return ec.value() == EBUSY || ec.v
 inline bool WriteProtected(const fs::path&) { return false; }   // (doesn't matter there: a rename needs the folder's permission)
 inline bool FlushHandle(int fd)
 {
-    while (fsync(fd))
+    while (FullSync(fd))
         if (errno != EINTR) return errno == EINVAL || errno == ENOTSUP;   // (a file system that can't has nothing more to give)
     ++g_saveFileFlushes;
     return true;
@@ -307,7 +309,7 @@ inline void FlushFolder(const fs::path& folder)
 #ifndef _WIN32
     const int fd = ::open(folder.empty() ? "." : folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) return;
-    if (!fsync(fd)) ++g_saveFileFolderFlushes;
+    if (!FullSync(fd)) ++g_saveFileFolderFlushes;
     ::close(fd);
 #else
     (void)folder;

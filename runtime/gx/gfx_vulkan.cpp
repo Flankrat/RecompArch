@@ -2350,6 +2350,27 @@ bool HasExtension(const std::vector<VkExtensionProperties>& list, const char* na
     return false;
 }
 
+// A Vulkan loader hides drivers that run on another API and lack a few features (MoltenVK, on
+// Apple's Metal) unless the program says it knows about them (VK_KHR_portability_enumeration).
+// Everything such a driver may lack here is asked for before it is used (CreateDevice's features).
+void AskForPortabilityDrivers(VkInstanceCreateInfo& ici, std::vector<const char*>& extensions, PFN_vkGetInstanceProcAddr gipa)
+{
+#ifdef __APPLE__
+    auto list = (PFN_vkEnumerateInstanceExtensionProperties)gipa(VK_NULL_HANDLE, "vkEnumerateInstanceExtensionProperties");
+    uint32_t n = 0;
+    if (!list || list(nullptr, &n, nullptr) != VK_SUCCESS) return;
+    std::vector<VkExtensionProperties> have(n);
+    list(nullptr, &n, have.data());
+    if (!HasExtension(have, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)) return;
+    extensions.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+    ici.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+    ici.enabledExtensionCount = (uint32_t)extensions.size();
+    ici.ppEnabledExtensionNames = extensions.data();
+#else
+    (void)ici, (void)extensions, (void)gipa;
+#endif
+}
+
 bool CreateDevice()
 {
     vkGetInstanceProcAddr = (PFN_vkGetInstanceProcAddr)Window_VulkanGetInstanceProcAddr();
@@ -2384,6 +2405,7 @@ bool CreateDevice()
         ici.enabledLayerCount = 1;
         ici.ppEnabledLayerNames = &layer;
     }
+    AskForPortabilityDrivers(ici, extensions, vkGetInstanceProcAddr);
     VkResult r = vkCreateInstance(&ici, nullptr, &s_instance);
     if (r != VK_SUCCESS && ici.enabledLayerCount)
     {
@@ -2638,6 +2660,16 @@ bool CreateDevice()
     if (s_hub) devExts.insert(devExts.end(), { VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME, VK_KHR_WIN32_KEYED_MUTEX_EXTENSION_NAME });
     else if (Embed_Active()) LOG_INFO("Vulkan: {} can't take the hub's shared textures (VK_KHR_external_memory_win32 and VK_KHR_win32_keyed_mutex on the hub's GPU)", std::string_view(s_props.deviceName));
 #endif
+#ifdef __APPLE__
+    // (Vulkan's rule: a device that offers this extension wants to hear that its limits are known)
+    {
+        uint32_t en = 0;
+        vkEnumerateDeviceExtensionProperties(s_gpu, nullptr, &en, nullptr);
+        std::vector<VkExtensionProperties> exts(en);
+        vkEnumerateDeviceExtensionProperties(s_gpu, nullptr, &en, exts.data());
+        if (HasExtension(exts, "VK_KHR_portability_subset")) devExts.push_back("VK_KHR_portability_subset");
+    }
+#endif
     VkDeviceCreateInfo dci{ VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &use };
     dci.queueCreateInfoCount = s_presentFamily != s_queueFamily ? 2 : 1;
     dci.pQueueCreateInfos = qis;
@@ -2827,6 +2859,8 @@ bool Probe(std::string& why)
     app.apiVersion = VK_API_VERSION_1_3;
     VkInstanceCreateInfo ici{ VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO };
     ici.pApplicationInfo = &app;
+    std::vector<const char*> extensions;
+    AskForPortabilityDrivers(ici, extensions, gipa);
     VkInstance inst = VK_NULL_HANDLE;
     if (createInstance(&ici, nullptr, &inst) != VK_SUCCESS)
     {

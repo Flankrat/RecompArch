@@ -5,10 +5,12 @@
 #include "../platform.h"
 #include "../../log.h"
 #include "../../crash_report.h"
+#include "../../input/pad_ports.h"
 
 #include <algorithm>
 #include <atomic>
 #include <windows.h>
+#include <shellapi.h>   // CommandLineToArgvW
 #include <string>
 #include <vector>
 #include <mutex>
@@ -84,11 +86,23 @@ void Platform_ExitProcess(int code)
     ExitProcess((UINT)code);   // the orderly way out
 }
 
+static std::wstring QuoteArg(const std::wstring& a);
+
 void Platform_Restart(bool skipLauncher, bool terminate)
 {
-    // the same command line this process got, plus --skip-launcher if asked for and missing
-    std::wstring cmd = GetCommandLineW();
-    if (skipLauncher && cmd.find(L"--skip-launcher") == std::wstring::npos) cmd += L" --skip-launcher";
+    // the same command line this process got, plus --skip-launcher if asked for and missing, and with
+    // the controllers' numbers as they are now (every controller stays the player it is)
+    std::vector<std::wstring> args;
+    int count = 0;
+    if (wchar_t** list = CommandLineToArgvW(GetCommandLineW(), &count))
+    {
+        args.assign(list, list + count);
+        LocalFree(list);
+    }
+    if (skipLauncher && std::find(args.begin(), args.end(), L"--skip-launcher") == args.end()) args.push_back(L"--skip-launcher");
+    PadPorts_IntoArgs(args);
+    std::wstring cmd;
+    for (const std::wstring& a : args) cmd += (cmd.empty() ? L"" : L" ") + QuoteArg(a);
     std::wstring exe = Platform_ExePath().wstring();
     STARTUPINFOW si{ sizeof(si) };
     PROCESS_INFORMATION pi{};

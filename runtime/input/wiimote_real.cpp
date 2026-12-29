@@ -12,6 +12,7 @@
 #include "wiimote_report.h"
 #include "gamepad.h"
 #include "motion.h"
+#include "pad_ports.h"
 #include "../kernel/memory.h"
 #include "../log.h"
 #include "../config.h"
@@ -20,6 +21,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cstring>
 #include <format>
@@ -35,7 +37,7 @@ namespace
 {
 struct Remote
 {
-    std::string path;
+    std::string path, serial;
     HidDevice* dev = nullptr;
     std::thread thread;
     std::atomic<bool> ready{ false };   // set up and reporting
@@ -58,7 +60,7 @@ struct Remote
 // Dolphin does from the moment one connects (its player LED lit, so it stays connected), and
 // lets go of them while its game plays (WiimoteReal_HubRelease), when the game's process
 // drives them and the hub shows what the game reports about them, per player.
-bool s_hubMode = false;
+std::atomic<bool> s_hubMode{ false };
 std::atomic<bool> s_hubReleased{ false };
 std::atomic<int> s_reportedBattery[4] = { -1, -1, -1, -1 }, s_reportedExt[4] = {};
 bool HubReleased() { return s_hubMode && s_hubReleased; }
@@ -309,17 +311,26 @@ void RemoteThread(std::shared_ptr<Remote> rp)
 }
 
 // ---------------------------------------------------------------- manager
-int WantedRemotes(int* playerOfRemote)
+// The players set to Real Wii Remote, a bit each
+unsigned RealPlayers()
 {
-    // the n-th player set to Real Wii Remote uses the n-th remote
-    int n = 0;
+    unsigned players = 0;
     for (int c = 0; c < 4; c++)
-        if (Gamepad_Type(c) == PadType::RealWiiRemote)
-        {
-            if (playerOfRemote) playerOfRemote[n] = c;
-            n++;
-        }
-    return n;
+        if (Gamepad_Type(c) == PadType::RealWiiRemote) players |= 1u << c;
+    return players;
+}
+
+std::string PortId(const std::string& serial, const std::string& path) { return "Wii Remote\n" + serial + "\n" + path; }
+std::string PortId(const Remote& r) { return PortId(r.serial, r.path); }
+
+// Gives every remote without a player one of `players` (s_lock held; input/pad_ports.h). It keeps that one until it goes,
+// or until the player is set to something else: the first remote found is the first such player's, and nobody moves up later.
+void GivePlayers(unsigned players)
+{
+    for (auto& r : s_remotes)
+        if (r->player >= 0 && !(players >> r->player & 1)) g_remotePorts.Leave(PortId(*r)), r->player = -1;
+    for (auto& r : s_remotes)
+        if (r->player < 0) r->player = g_remotePorts.Arrive(PortId(*r), players);
 }
 
 void ManagerThread()
@@ -328,9 +339,9 @@ void ManagerThread()
     int tick = 0;
     for (;;)
     {
-        int playerOf[4] = { -1, -1, -1, -1 };
         // (the hub while a game plays: the game drives the remotes, the hub opens none)
-        int wanted = HubReleased() ? 0 : WantedRemotes(playerOf);
+        const unsigned players = HubReleased() ? 0 : RealPlayers();
+        const int wanted = std::popcount(players);
         // drop remotes that stopped answering: taken off the list under the lock, their threads
         // joined and devices closed after it. The game's input reads the list every frame
         // (RemoteFor), and a remote thread can still be in a write to a remote that went away
@@ -343,12 +354,13 @@ void ManagerThread()
             {
                 if ((*it)->dead)
                 {
+                    g_remotePorts.Leave(PortId(**it));
                     gone.push_back(*it);
                     it = s_remotes.erase(it);
                 }
                 else ++it;
             }
-            for (size_t i = 0; i < s_remotes.size(); i++) s_remotes[i]->player = i < 4 ? playerOf[i] : -1;
+            GivePlayers(players);
         }
         for (auto& r : gone)
         {
@@ -360,6 +372,8 @@ void ManagerThread()
         {
             std::lock_guard<std::mutex> g(s_lock);
             open = s_remotes.size();
+            // (one that waits for its number doesn't fill a place: who it waits for is still to be opened)
+            if (!g_remotePorts.Settled()) open = (size_t)std::count_if(s_remotes.begin(), s_remotes.end(), [](auto& r) { return r->player >= 0; });
         }
         // Continuous Scanning: the PC looks for remotes in pairing mode every few seconds while
         // a player still has none (a scan slows the connected remotes' reports, so only then)
@@ -369,7 +383,10 @@ void ManagerThread()
         if ((int)open < wanted)
         {
             std::lock_guard<std::mutex> opening(s_openLock);
-            for (const HidDeviceInfo& d : Hid_Enumerate(kVendor, 0))
+            // (no more are opened than needed: those that have a number first)
+            std::vector<HidDeviceInfo> there = Hid_Enumerate(kVendor, 0);
+            std::stable_partition(there.begin(), there.end(), [](const HidDeviceInfo& d) { return g_remotePorts.Knows(PortId(d.serial, d.path)); });
+            for (const HidDeviceInfo& d : there)
             {
                 if (d.product != kProductOld && d.product != kProductTR) continue;
                 if (failed.count(d.path)) continue;
@@ -388,14 +405,17 @@ void ManagerThread()
                 }
                 auto r = std::make_shared<Remote>();
                 r->path = d.path;
+                r->serial = d.serial;
                 r->dev = dev;
                 LOG_INFO("Wii Remote found: {} ({:04x}:{:04x})", d.name.empty() ? "unnamed" : d.name, d.vendor, d.product);
                 std::lock_guard<std::mutex> g(s_lock);
                 r->thread = std::thread(RemoteThread, r);
                 s_remotes.push_back(r);
+                GivePlayers(players);
                 if ((int)s_remotes.size() >= wanted) break;
             }
         }
+        if (players && !HubReleased()) g_remotePorts.Looked();
         std::this_thread::sleep_for(std::chrono::seconds(1));
     }
 }
@@ -410,13 +430,10 @@ std::shared_ptr<Remote> RemoteFor(int chan)
 {
     EnsureStarted();
     if (chan < 0 || chan > 3 || Gamepad_Type(chan) != PadType::RealWiiRemote) return nullptr;
-    int idx = 0;
-    for (int c = 0; c < chan; c++)
-        if (Gamepad_Type(c) == PadType::RealWiiRemote) idx++;
     std::lock_guard<std::mutex> g(s_lock);
-    if (idx >= (int)s_remotes.size()) return nullptr;
-    auto r = s_remotes[idx];
-    return (r->ready && !r->dead) ? r : nullptr;
+    for (auto& r : s_remotes)
+        if (r->player == chan) return r->ready && !r->dead ? r : nullptr;
+    return nullptr;
 }
 }   // namespace
 
@@ -451,6 +468,7 @@ void WiimoteReal_HubRelease(bool release)
     std::vector<std::shared_ptr<Remote>> held;
     {
         std::lock_guard<std::mutex> g(s_lock);
+        for (auto& r : s_remotes) g_remotePorts.Leave(PortId(*r), true);
         held.swap(s_remotes);
     }
     for (auto& r : held) r->dead = true;

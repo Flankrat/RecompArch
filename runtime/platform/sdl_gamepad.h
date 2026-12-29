@@ -2,7 +2,9 @@
 #pragma once
 #include "input.h"
 #include "../input/gamepad.h"
+#include "../input/pad_ports.h"
 #include <SDL3/SDL.h>
+#include <string>
 
 // Shared by the Linux backend and the Windows path that does not use XInput:
 // turns an SDL gamepad into the XInput-style PadState / checks its brand.
@@ -13,6 +15,16 @@ inline bool SdlGamepad_PlayStation(SDL_Gamepad* device)
     const auto reportedType = SDL_GetGamepadType(device);
     return reportedType == SDL_GAMEPAD_TYPE_PS5 || reportedType == SDL_GAMEPAD_TYPE_PS4 ||
            reportedType == SDL_GAMEPAD_TYPE_PS3;
+}
+
+// What g_padPorts knows an SDL pad by (input/pad_ports.h). Never what a pad there has now, should
+// two say the same about themselves.
+inline std::string SdlGamepad_Id(SDL_Gamepad* device)
+{
+    const auto text = [](const char* s) { return std::string(s ? s : ""); };
+    std::string id = text(SDL_GetGamepadName(device)) + "\n" + text(SDL_GetGamepadSerial(device)) + "\n" + text(SDL_GetGamepadPath(device));
+    while (g_padPorts.PortOf(id) >= 0) id += '+';
+    return id;
 }
 
 // Takes a fresh reading of device into target, in XInput's layout and ranges.

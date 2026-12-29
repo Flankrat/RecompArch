@@ -166,13 +166,51 @@ class InstallTest(unittest.TestCase):
 
 
 
+class TargetTest(unittest.TestCase):
+    """What each target's library is called and linked with (nothing is run)."""
+
+    def test_file_endings(self):
+        self.assertEqual({t: b.lib_ext(t) for t in b.TARGET},
+                         {'windows': '.dll', 'linux': '.so', 'android': '.so', 'macos': '.dylib'})
+
+    def test_macos_link(self):
+        cmd, linker = b.link_command('llvm', 'macos', os.path.join('d', 'xgtst.dylib.tmp'), ['@link.rsp'])
+        self.assertEqual(os.path.basename(linker).split('.exe')[0], 'ld64.lld')
+        # signed by the linker (Apple silicon loads nothing unsigned), named for its final file, and
+        # neither the SDK nor any system library
+        self.assertIn('-adhoc_codesign', cmd)
+        self.assertEqual(cmd[cmd.index('-install_name') + 1], '@rpath/xgtst.dylib')
+        self.assertFalse([c for c in cmd if c.startswith(('-l', '-syslibroot', '-F'))])
+
+    def test_macos_version_is_the_programs(self):
+        # (a library for a newer macOS than the program's oldest wouldn't load there)
+        with open(os.path.join(b.REPO, 'CMakeLists.txt'), encoding='utf-8') as f:
+            self.assertIn(f'CMAKE_OSX_DEPLOYMENT_TARGET "{b.MACOS_MIN}"', f.read())
+        self.assertIn(f'--target=arm64-apple-macos{b.MACOS_MIN}', b.TARGET['macos'])
+
+    def test_elf_link_unchanged(self):
+        # (no output option: run_linker adds it, in the library's folder)
+        cmd, _ = b.link_command('llvm', 'linux', 'o.so', ['a.o'])
+        self.assertEqual(cmd[1:], ['-shared', '-z', 'defs', '-z', 'now', 'a.o'])
+        cmd, _ = b.link_command('llvm', 'android', 'o.so', ['a.o'])
+        self.assertEqual(cmd[1:], ['-shared', '-z', 'defs', '-z', 'now', '-z', 'max-page-size=16384',
+                                   '--hash-style=both', 'a.o'])
+        cmd, _ = b.link_command('llvm', 'windows', 'o.dll', ['a.o'])
+        self.assertEqual(cmd[1:], ['/dll', '/noentry', '/nodefaultlib', '/noimplib', 'a.o'])
+        # run_linker tells lld-link from the others by /dll: ld64.lld gets -o too
+        cmd, _ = b.link_command('llvm', 'macos', 'o.dylib', ['a.o'])
+        self.assertNotIn('/dll', cmd)
+        self.assertFalse([c for c in cmd if c == '-o' or c.startswith('/out:')])
+
+
 def real_llvm():
     """The folder with a clang and lld for this computer's libraries, or None."""
     try:
         llvm = b.find_llvm(None)
     except SystemExit:
         return None
-    return llvm if os.path.exists(os.path.join(llvm, b.exe('lld-link' if os.name == 'nt' else 'ld.lld'))) else None
+    linker = {'windows': 'lld-link', 'macos': 'ld64.lld'}.get(b.host_target(), 'ld.lld')   # (this computer's)
+    return llvm if os.path.exists(os.path.join(llvm, b.exe(linker))) else None
 
 
 @unittest.skipUnless(real_llvm(), 'no clang and lld here')
@@ -185,7 +223,7 @@ class PercentFolderTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.env = dict(os.environ, RECOMP_LLVM=real_llvm())
-        self.ext = '.dll' if os.name == 'nt' else '.so'
+        self.ext = b.lib_ext(b.host_target())
 
     def folder(self, name):
         d = os.path.join(self.tmp.name, name)
@@ -219,15 +257,16 @@ class PercentFolderTest(unittest.TestCase):
     def test_probe_and_piece(self):
         # the processor probe, and a piece of code found while playing (tools/hot_entry.py)
         import hot_entry
-        target = 'windows' if os.name == 'nt' else 'linux'
+        target = b.host_target()
         cpu = os.path.join(b.REPO, 'runtime', 'cpu')
         clang_cmd, clang = b.tool(real_llvm(), 'clang++')
         for name in self.FOLDERS:
             with self.subTest(folder=name):
                 d = self.folder(name)
                 probe, piece = os.path.join(d, 'probe' + self.ext), os.path.join(d, 'piece' + self.ext)
-                self.assertIsNone(b.build_probe(clang_cmd, clang, real_llvm(), target, cpu, probe))
-                self.assertTrue(os.path.exists(probe))
+                if b.own_target():   # (the processor probe is built on x86-64 PCs only: choose_variant)
+                    self.assertIsNone(b.build_probe(clang_cmd, clang, real_llvm(), target, cpu, probe))
+                    self.assertTrue(os.path.exists(probe))
                 src = os.path.join(d, 'piece.cpp')
                 with open(src, 'w') as f:
                     f.write('#include "ppc_context.h"\n'
