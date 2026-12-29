@@ -198,6 +198,106 @@ def family_game():
     return head + bytes(0x6000) + code, busy
 
 
+def flash_game(board):
+    """A cartridge without a battery's memory that keeps its save in its own program chip, as today's homebrew does: board 111, or board
+    30 with the battery's mark. Its program runs in the console's memory, because the chip can't be read while it is written.
+    It leaves at 20 the first byte of the save's 4 KB as found (how often it was started; FF: never), at 21 and 22 how many of the 300
+    bytes behind it at 100 are 0; then it erases the 4 KB and, unless A is held on the first pad, writes the next number and 300 zeros.
+    26 is 5A at the end. The save lies at 8000 in the file on board 111, at 4000 on board 30."""
+    r = Program(0x0300)
+    bank = 0x5000 if board == 111 else 0xC000
+
+    def command(value):  # (the chip wants AA at 5555, 55 at 2AAA and the command at 5555 of its own addresses)
+        if board == 111:
+            r.store((0xD555, 0xAA), (0xAAAA, 0x55), (0xD555, value))
+        else:
+            r.store((bank, 1), (0x9555, 0xAA), (bank, 0), (0xAAAA, 0x55), (bank, 1), (0x9555, value))
+
+    r.store((bank, 1))
+    r("LDA", "abs", 0x8000)
+    r("STA", "zp", 0x20)
+    r("LDA", "#", 0)
+    r("STA", "zp", 0x21)
+    r("STA", "zp", 0x22)
+    for page, size in ((0x8100, 0), (0x8200, 44)):
+        r("LDX", "#", 0)
+        r.label("look%X" % page)
+        r("LDA", "absx", page)
+        r("BNE", "rel", "other%X" % page)
+        r("INC", "zp", 0x21)
+        r("BNE", "rel", "other%X" % page)
+        r("INC", "zp", 0x22)
+        r.label("other%X" % page)
+        r("INX")
+        r("CPX", "#", size)
+        r("BNE", "rel", "look%X" % page)
+    r.store((0x4016, 1), (0x4016, 0))
+    r("LDA", "abs", 0x4016)
+    r("AND", "#", 1)
+    r("STA", "zp", 0x23)
+    command(0x80)  # erase: AA and 55 once more, then 30 at the 4 KB themselves
+    r.store(*(((0xD555, 0xAA), (0xAAAA, 0x55)) if board == 111 else ((bank, 1), (0x9555, 0xAA), (bank, 0), (0xAAAA, 0x55), (bank, 1))))
+    r.store((0x8000, 0x30))
+    r("LDA", "zp", 0x23)
+    r("BNE", "rel", "near")
+    r("LDX", "zp", 0x20)
+    r("INX")
+    r("BNE", "rel", "number")
+    r("INX")
+    r.label("number")
+    r("STX", "zp", 0x24)
+    command(0xA0)
+    r("LDA", "zp", 0x24)
+    r("STA", "abs", 0x8000)
+    r("JMP", "abs", "zeros")
+    r.label("near")
+    r("JMP", "abs", "done")
+    r.label("zeros")
+    for page, size in ((0x8100, 0), (0x8200, 44)):
+        r("LDX", "#", 0)
+        r.label("write%X" % page)
+        command(0xA0)
+        r("LDA", "#", 0)
+        r("STA", "absx", page)
+        r("INX")
+        r("CPX", "#", size)
+        r("BNE", "rel", "write%X" % page)
+    r.label("done")
+    r("LDA", "#", 0x5A)
+    r("STA", "zp", 0x26)
+    r.label("rest")
+    r("JMP", "abs", "rest")
+    run = r.done()
+    assert len(run) <= 0x200
+
+    p = Program(0xE000)
+    p("SEI")
+    p("CLD")
+    p("LDX", "#", 0xFF)
+    p("TXS")
+    p.store((0x4017, 0x40), (0x2000, 0), (0x2001, 0))
+    for name in ("first", "second"):  # (the console looks at the pads once a picture: in the first there is nothing held yet)
+        p.label(name)
+        p("BIT", "abs", 0x2002)
+        p("BPL", "rel", name)
+    p("LDX", "#", 0)
+    p.label("copy")
+    for page in (0, 0x100):
+        p("LDA", "absx", 0xE100 + page)
+        p("STA", "absx", 0x0300 + page)
+    p("INX")
+    p("BNE", "rel", "copy")
+    p("JMP", "abs", 0x0300)
+    top = (p.done().ljust(0x100, b"\xFF") + run).ljust(0x1FFA, b"\xFF") + (0xE000).to_bytes(2, "little") * 3
+    half = b"\xFF" * 0x6000 + top  # (the same in both halves: on board 111 the reset button leaves the one with the save in place)
+    return b"NES\x1A" + bytes([4, 0, (board & 15) << 4 | 2, board & 0xF0]) + bytes(8) + half * 2
+
+
+def flash_games():
+    games = [flash_game(111), flash_game(30)]
+    return "[[maybe_unused]] static const unsigned char flash_games[2][%d] = {\n%s};\n" % (len(games[0]), ",\n".join("{" + rows_of(g) + "}" for g in games))
+
+
 def game():
     banks = [other_bank(0x40), other_bank(0x80), other_bank(0), main_bank()]
     head = b"NES\x1A" + bytes([2, 0, 0x42, 0]) + bytes(8)  # 32 KB of program, memory for tiles, board 4, battery
@@ -361,7 +461,7 @@ def rows_of(data):
 def main():
     if sys.argv[1] == "--family":
         data, busy = family_game()
-        Path(sys.argv[2]).write_text("static const unsigned char family_game[%d] = {\n%s};\nstatic const int family_game_busy = %d;\n" % (len(data), rows_of(data), busy),
+        Path(sys.argv[2]).write_text("static const unsigned char family_game[%d] = {\n%s};\nstatic const int family_game_busy = %d;\n" % (len(data), rows_of(data), busy) + flash_games(),
                                      encoding="utf-8", newline="\n")
         return
     data = game()
@@ -370,6 +470,7 @@ def main():
     rows = ",\n".join("    " + ",".join(map(str, data[i:i + 32])) for i in range(0, len(data), 32))
     timed = [timing_game(kind) for kind in ("address", "data", "sprites")] + [sample_game()]
     more = "static const unsigned char timing_games[%d][%d] = {\n%s};\n" % (len(timed), len(timed[0]), ",\n".join("{" + rows_of(d) + "}" for d in timed))
+    more += flash_games()
     Path(sys.argv[1]).write_text("static const unsigned char test_game[%d] = {\n%s};\n%s#ifdef NES_CODE\n%s#endif\n" % (len(data), rows_of(data), more, text),
                                  encoding="utf-8", newline="\n")
     print("NES machine test: %d bytes, %d instructions recompiled" % (len(data), len(code.insns)))

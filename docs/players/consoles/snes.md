@@ -6,7 +6,7 @@
 | **Your game as** | One file, `.sfc` or `.smc` |
 | **Key or system file** | None |
 | **Building** | Under a minute for small games, longer for big ones. Once |
-| **New games** | Any game can be tried, if its cartridge has no extra chip, or a Super FX or SA-1 |
+| **New games** | Any game can be tried, if its cartridge has no extra chip, or one of those named below |
 
 This console is new in RecompArch and still experimental, tested mostly with free homebrew games. If a
 game does something odd, please [send a report](../problems.md).
@@ -32,8 +32,8 @@ into `save_backups` in the game's folder and keeps the newest five.
 
 * The settings named here are this console's own: right-click the game, **Properties**, **Settings**, under
   **SNES only**.
-* Many SNES cartridges have an extra chip inside. RecompArch has the Super FX and the SA-1 so
-  far. A game with another one isn't installed, and the hub says why.
+* Many SNES cartridges have an extra chip inside. RecompArch has the Super FX, SA-1, S-DD1,
+  SPC7110 and OBC1 so far. A game with another one (most often a DSP) isn't installed, and the hub says why.
 * The mouse, the Super Scope and adapters for more than two players don't work yet.
 * **Show the picture's edges** shows all 239 lines the console can draw. Most games
   only fill 224, so you get black bars. It is off at first.

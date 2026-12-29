@@ -674,13 +674,14 @@ the points and the look at the title are RecompArch's own.
 
 The SNES (`runtime/retro_mesen`) runs on the picture chip, memory transfers, timers and sound chip of
 [MesenCE](https://github.com/nesdev-org/MesenCE) (b21adf2, GPL-3.0-or-later, Copyright (C) 2014-2026 Sour, 2026 contributors), and on its Super FX
-(`Core/SNES/Coprocessors/GSU/`, with `BaseCoprocessor.h`) and its SA-1 (`Core/SNES/Coprocessors/SA1/`, without its `Sa1Cpu`) for cartridges that
-have one: the build downloads the 68 files listed in `cmake/mesen.cmake`, unchanged. With them come miniz (public domain, unlicense.org) and
+(`Core/SNES/Coprocessors/GSU/`, with `BaseCoprocessor.h`) and its SA-1 (`Core/SNES/Coprocessors/SA1/`, without its `Sa1Cpu`), S-DD1 (`SDD1/`; the unpacker is by Andreas Naive, public domain), SPC7110 with
+its clock (`SPC7110/`; the unpacker is based on bsnes' by byuu, neviksti and talarubi) and OBC1 (`OBC1/`) for cartridges that
+have one: the build downloads the 84 files listed in `cmake/mesen.cmake`, unchanged but for the SPC7110's clock (`runtime/retro_mesen/patches/snes`). With them come miniz (public domain, unlicense.org) and
 magic_enum (MIT, Daniil Goncharov). `snes_machine.cpp` is derived from MesenCE's `Core/SNES/SnesConsole.cpp`, `SnesCpu.cpp`, `Spc.cpp`,
 `SnesControlManager.cpp`, `Input/SnesController.cpp`, for the Super FX's and SA-1's pages and clock `BaseCartridge.cpp`, and for the SA-1's
 processor (RecompArch's 65816) the accesses, their cost and the state after a reset of `Coprocessors/SA1/Sa1Cpu.cpp` and `SnesCpu.Shared.h`;
-`mesen_rest.h` gives MesenCE's names to parts written for RecompArch. The Super FX's and SA-1's wiring in `runtime/snes/snes_cartridge.c` and
-`tools/snes/cartridge.py` follows the mappings of MesenCE's `Gsu.cpp` and `Sa1.cpp`, and the RAM size and battery rule those of
+`mesen_rest.h` gives MesenCE's names to parts written for RecompArch. The chips' wiring in `runtime/snes/snes_cartridge.c` and
+`tools/snes/cartridge.py` follows the mappings of MesenCE's `Gsu.cpp`, `Sa1.cpp`, `Sdd1.cpp`, `Sdd1Mmc.cpp`, `Spc7110.cpp` and `Obc1.cpp`, and the RAM size and battery rule those of
 `BaseCartridge.cpp`; how the smaller chip of a 1.5 or 3 MB SA-1 program repeats follows [bsnes](https://github.com/bsnes-emu/bsnes)
 (`Bus::mirror`, GPL-3.0-or-later). The Super FX recompiler (`tools/gsu/emit_blocks.py`,
 `runtime/gsu/gsu_blocks.h`) is written for RecompArch from the chip's published description; what each instruction does to the registers, flags
@@ -696,11 +697,13 @@ the same licence texts as for the NES below.
 
 The NES (`nes_machine.h`) runs on the picture chip, sound chip and cartridge boards of [MesenCE](https://github.com/nesdev-org/MesenCE)
 (b21adf2, GPL-3.0-or-later, Copyright (C) 2014-2026 Sour, 2026 contributors): the build downloads the files listed in
-`cmake/mesen_nes.cmake`, unchanged but for three files that get RecompArch's `runtime/retro_mesen/patches` (sample timer, sprite memory, background
+`cmake/mesen_nes.cmake`, unchanged but for four files that get RecompArch's `runtime/retro_mesen/patches` (the list of changes to a program chip; sample timer, sprite memory, background
 reads, as [AccuracyCoin](https://github.com/100thCoin/AccuracyCoin) by Chris Siebert, MIT, describes them; none of its code is here). With them come blip_buf (Shay Green, LGPL-2.1-or-later), miniz (public domain, unlicense.org)
 and magic_enum (MIT, Daniil Goncharov). `nes_machine.cpp` and `nes_boards.cpp` are derived from MesenCE's `Core/NES/NesConsole.cpp`,
 `NesCpu.cpp`, `NesSoundMixer.cpp`, `NesControlManager.cpp`, `Input/NesController.h` and `MapperFactory.cpp`; `mesen_shared.h`, `nes_rest.h`
-and `nes_left_out.h` give MesenCE's names to parts written for RecompArch. The colours are calculated from the signal's measured
+and `nes_left_out.h` give MesenCE's names to parts written for RecompArch. `nes_old_headers.h` holds facts from MesenCE's game database
+(`UI/Dependencies/MesenNesDB.txt`), which was made from NewRisingSun's NES 2.0 header database, NesCartDB and Nestopia UE's database: the
+checksums of some 650 cartridges with "European" or the variant of their board. The colours are calculated from the signal's measured
 heights ([NESdev wiki](https://www.nesdev.org/wiki/NTSC_video)). MesenCE's processor and palettes aren't used, and its files with data out of a
 console or a cartridge's chip are never downloaded.
 
