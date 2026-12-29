@@ -117,6 +117,25 @@ When it installs the game, RecompArch stores the program already decrypted, so b
 never need the key. A game that an older version of RecompArch installed may ask for the key one
 time, to store its program that way. More in the [Xbox 360 guide](consoles/xbox-360.md).
 
+### A game that is a folder
+
+Some games are a folder full of files instead of one file. You don't have to know which file in it is the right one: drag
+the folder onto RecompArch's window, or use **File > Install a game's folder...** and pick it. Everything in it is
+installed, and your own folder isn't changed. This works for:
+
+- **Wii U**: a decrypted game (`code`, `content` and `meta`), or a downloaded title with its `title.tmd`
+- **PlayStation 3**: a disc's folder (with `PS3_GAME` in it) or a download's (with `USRDIR` in it)
+- **PlayStation Vita**: a folder with `eboot.bin` and `sce_sys`
+- **Xbox and Xbox 360**: an unpacked game with `default.xbe` or `default.xex`
+- **GameCube and Wii**: a disc that Dolphin has unpacked (**Extract Entire Disc...**, a folder with `sys` and `files`, for
+  the Wii inside `DATA`)
+
+A folder with one game's file or disc image in it works as well, also with all its tracks or discs. The game folders are
+searched for all of these too, and such a game is in the list once, even if its folder holds several programs.
+
+Unpacked files of a PlayStation, PlayStation 2, Saturn or Dreamcast disc can't be played: the game asks for the places
+they had on the disc, and those are lost. Use the disc's image there.
+
 ### Game Boy, NES, Genesis and other cartridge consoles
 
 Just the ROM file. No BIOS, no key.
