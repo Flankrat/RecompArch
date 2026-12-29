@@ -30,7 +30,7 @@ finding any of those.
 | Sega Saturn | A disc image (CUE with its BIN files, CHD, ISO), or a homebrew program (ELF) | None |
 | PlayStation 2 | A homebrew program (ELF), or a disc image (ISO, CUE with its BIN file, CHD) | None |
 | PlayStation 3 | A homebrew program (ELF); or a game's `EBOOT.BIN` in its folder, or a disc's ISO. Don't expect bought games to run yet | The PlayStation 3 key file, only if the game is encrypted. A download also needs its licence file, an encrypted ISO its disc key |
-| PSP | A homebrew program that is one file (EBOOT.PBP, PRX, ELF). Discs and games from the PlayStation Store can't be installed | None. The PSP key file, only if the program is encrypted |
+| PSP | A homebrew program (EBOOT.PBP with its folder, PRX, ELF) or a homebrew disc (ISO, CSO, CHD). Bought games, which are encrypted, can't be installed | None. The PSP key file, only if the program is encrypted |
 | Wii U | A homebrew program (RPX); a decrypted game's RPX in its `code` folder; or a disc image (WUD, WUX), or `title.tmd` in a game's folder | The Wii U key file, only if the game is encrypted. A disc image also needs its disc key |
 | Nintendo 3DS | A homebrew program (3DSX); or a game file (CXI, 3DS, CCI, CIA). Don't expect bought games to run yet | The 3DS key file, only if the game is encrypted |
 | PlayStation Vita | A homebrew program (VPK); or `eboot.bin` in a game's folder. Don't expect bought games to run yet | The Vita key file and the game's own licence file, only if the game is encrypted |
@@ -240,10 +240,13 @@ the [Nintendo 3DS guide](consoles/nintendo-3ds.md).
 
 ### PSP
 
-Homebrew that is one file: an `EBOOT.PBP`, `.prx` or `.elf`. Nothing from a console is needed, and no key.
+Homebrew: an `EBOOT.PBP`, `.prx` or `.elf`, or a disc (`.iso`, `.cso`, `.chd`). Nothing from a console is needed, and no key.
 
-If a program is encrypted, RecompArch asks for your PSP key file once; the installed copy is decrypted. Disc games
-(`.iso`, `.cso`) and games from the PlayStation Store can't be installed. More in the [PSP guide](consoles/psp.md).
+Many programs come as a folder: the `EBOOT.PBP` with its data beside it. Unpack the whole folder, keep it together and
+pick the `EBOOT.PBP` in it; the rest is installed with it.
+
+If a program is encrypted, RecompArch asks for your PSP key file once; the installed copy is decrypted. Bought
+disc games and games from the PlayStation Store are encrypted and can't be installed. More in the [PSP guide](consoles/psp.md).
 
 ### PlayStation Vita
 

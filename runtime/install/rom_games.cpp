@@ -433,6 +433,7 @@ static bool ReadRom(const fs::path& file, RomInfo& out, std::string& error, std:
         const int up = c->folder ? c->folder(file) : 0;
         if (up > 0 && c->program)
             if (const fs::path first = c->program(file); first.filename() != file.filename()) return ReadRom(first, out, error, contents, wantId, set, done, cancel);
+        if (set && c->note && !up) set->note = c->note(file);
         if (wantId || up > 0 || (out.title.empty() && header.empty()))
         {
             const bool large = size > rom.size() && !noTime;

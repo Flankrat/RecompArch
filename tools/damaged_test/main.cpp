@@ -14,6 +14,7 @@
 #include "hw/gci_folder.h"
 #include "install/install.h"
 #include "install/releases.h"
+#include "install/rom_games.h"
 #include "install/room.h"
 #include "install/xbox_disc.h"
 #include "ios/disc.h"
@@ -261,12 +262,21 @@ static void InChild(const fs::path& file)
     _exit(4);
 }
 static int s_opened = 0;   // how many images the scan opened
+static int s_small = 0;    // how many of them went to the small consoles' reader, not to the one for GameCube and Wii discs
 static std::atomic<bool> s_long{ false }, s_reading{ false };   // a file of gigabytes: read until it is canceled
 static bool s_haveKey = false;   // whether the made-up "WII" files can be read
 std::string Install_GameId(const fs::path& image)
 {
     s_opened++;
     InChild(image);
+    // (a small console's file, as the real one does it: that reader says whether it is a game. The first letters below would make a damaged one a game)
+    if (Rom_IsFile(image))
+    {
+        s_small++;
+        RomInfo rom;
+        std::string why;
+        return Rom_Read(image, rom, why) ? rom.id : std::string();
+    }
     const std::string s = ReadHostFile(image);
     if (s.rfind("NOGAME", 0) == 0 || (s.rfind("WII", 0) == 0 && !s_haveKey)) return "";
     return s.rfind("WII", 0) == 0 ? "RZZE01" : s.substr(0, 6);
@@ -455,7 +465,7 @@ static void TestEndedSearch()
 static void TestLibrary()
 {
     auto scan = [] {
-        s_opened = 0;
+        s_opened = s_small = 0;
         Library_StartScan();
         while (Library_Scanning()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
         std::vector<LibraryImage> found;
@@ -564,15 +574,17 @@ static void TestLibrary()
     CHECK(found.size() == 2 && s_opened == 3 && of(wii).needsKey.empty() && of(wii).id == "RZZE01" && of(packed).needsKey.empty());
     CHECK(Library_Unknown() == std::vector<fs::path>{ other } && ReadHostFile(cache).find("c.iso") == std::string::npos);
     CHECK(scan().size() == 2 && s_opened == 1 && Library_Crashed() == std::vector<fs::path>{ image });
-    // a game of a console that can't be played yet is listed, without the disc reader; another program's file with the same ending isn't
+    // a damaged disc of a small console (a PSP's here, cut off in the middle of a sector) is listed, so that the player reads what is wrong
+    // with it, and its own console's reader is asked, not the one for GameCube and Wii discs; another program's file with the same ending
+    // isn't opened at all. (Like c.iso it is no game that could be noted: opened once at each search, as it may be whole the next time)
     const fs::path hidden = dir / "d.bin", others = dir / "e.bin", plain = dir / "f.bin";
     WriteHostFile(hidden, std::string(16 * 2048, '\0') + "\1CD001\1" + std::string(1, '\0') + "PSP GAME                        " + std::string(0x200, '\0'));
     WriteHostFile(others, "SEGA SOMETHING  " + std::string(0x200, '\0'));
     WriteHostFile(plain, std::string(0x9000, 'x'));
-    CHECK(scan().size() == 2 && s_opened == 1);
+    for (int again = 0; again < 2; again++) CHECK(scan().size() == 2 && s_opened == 2 && s_small == 1);
     std::vector<fs::path> listed = Library_Unknown();
     std::sort(listed.begin(), listed.end());
-    CHECK(listed == std::vector<fs::path>({ other, hidden }));
+    CHECK(listed == std::vector<fs::path>({ other, hidden }) && Rom_Instead(hidden).find("PSP disc is damaged or cut off") != std::string::npos);
     // an Xbox game's program says nothing about what lies around it, in its own folder or in the scanned one; half an install is no game
     {
         const fs::path box = dir / "box" / "default.xbe", loose = dir / "default.xex";
@@ -588,7 +600,7 @@ static void TestLibrary()
     // thousands of files that aren't games stay cheap to look at each time
     for (int i = 0; i < 3000; i++) WriteHostFile(dir / "many" / (std::to_string(i) + ".iso"), "NOGAME");
     Seconds time;
-    CHECK(scan().size() == 2 && s_opened == 3001);
+    CHECK(scan().size() == 2 && s_opened == 3002 && s_small == 1);   // (c.iso and d.bin are still there)
     printf("library: 3001 files that aren't games looked at in %.2f s\n", time.Now());
     CHECK(time.Now() < 60);
     fs::remove_all(dir / "many");
