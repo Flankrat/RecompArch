@@ -322,6 +322,25 @@ bool WriteDown(const RaGame& g, uint32_t address)
     return (bool)out;
 }
 
+// The free font that takes the place of the console's own: the Wii U's (cmake/cafe.cmake), which lies beside this library
+std::string FontFile()
+{
+    if (const char* const other = std::getenv("RECOMP_VITA_FONT")) return other;        // (for tests)
+    fs::path here;
+#ifdef _WIN32
+    HMODULE me = nullptr;
+    std::vector<wchar_t> name(32768);
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<const wchar_t*>(&FontFile), &me);
+    if (!GetModuleFileNameW(me, name.data(), (DWORD)name.size())) return "";
+    here = name.data();
+#else
+    Dl_info me{};
+    if (!dladdr(reinterpret_cast<const void*>(&FontFile), &me) || !me.dli_fname) return "";
+    here = me.dli_fname;
+#endif
+    return Text(here.parent_path() / "console_files" / "wiiu" / "shared_font.ttf");
+}
+
 void RunConsole()
 {
     RaGame& g = *s_game;
@@ -330,6 +349,7 @@ void RunConsole()
     System& sys = g.kernel->Sys();
     sys.gameFolder = Text(g.files);
     sys.dataFolder = Text(g.saves);
+    sys.fontFile = FontFile();
     sys.zone = MinutesFromUtc();
     sys.random = (uint64_t)std::chrono::system_clock::now().time_since_epoch().count();
     sys.clock = [] { return (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count(); };

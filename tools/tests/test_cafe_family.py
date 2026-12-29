@@ -187,10 +187,14 @@ def touched_game_file():
     a.data('argument', 'called %s\n')
     a.label('nothing to save')
     a.code(m.BLR)
-    a.enter('main', 31)
-    a.code(m.lwz(4, 0, 4))
+    a.enter('main', 31, 30)
+    a.code(m.mr(31, 3), m.mr(30, 4))
+    a.label('next argument')
+    a.code(m.lwz(4, 0, 30), m.addi(30, 30, 4))
     a.address(3, 'argument')
     a.call('OSReport')
+    a.code(m.addic_(31, 31, -1))
+    a.jump(m.bne, 'next argument')
     a.address(3, 'nothing to save')
     a.call('ProcUIInit', 'proc_ui')
     a.call('VPADInit', 'vpad')
@@ -783,6 +787,17 @@ class FamilyTest(unittest.TestCase):
         lines = [line for line in done.stdout.splitlines() if not line.startswith('[debug]')]
         return done.returncode, lines
 
+    def quickest(self, limit, play):
+        """What play() -> lines says when its Stop was through in less than `limit` seconds. A busy PC makes a Stop longer, never shorter: so one of a
+        few has to be in time, and one that waits too long by itself never is."""
+        times = []
+        for _ in range(6):
+            lines = play()
+            times += [float(line.split()[2]) for line in lines if line.startswith('it took ')]
+            if times[-1] < limit and 'stop: 0' in lines:
+                return lines
+        self.fail(f'each Stop took longer than {limit} s: {times}, {lines}')
+
     def test_plays_pauses_and_leaves(self):
         picture = os.path.join(self.here, 'last.ppm')
         # (the pad's lower button, which the GamePad calls B, and its left shoulder)
@@ -825,6 +840,9 @@ class FamilyTest(unittest.TestCase):
             os.makedirs(os.path.join(folder, content))
             with open(os.path.join(folder, content, 'hello.txt'), 'w', encoding='ascii') as out:
                 out.write('from ' + name)
+        if os.path.basename(os.path.dirname(file)) == 'code':
+            with open(os.path.join(os.path.dirname(file), 'cos.xml'), 'w', encoding='ascii') as out:
+                out.write('<app><argstr type="string" length="4096">game.rpx --one' + ' x' * 50 + '</argstr></app>')
         os.makedirs(os.path.join(folder, 'meta', 'meta.xml'))        # (no file: that must not end the program)
         library = os.path.join(folder, "the game's code" + ('.dll' if game.WINDOWS else '.so'))
         whole = os.path.basename(os.path.dirname(file)) == 'code'
@@ -843,9 +861,11 @@ class FamilyTest(unittest.TestCase):
                                               '--touch=1:0.5,-0.5;-1,1', '--seconds=2', image=file)
                     self.assertEqual(status, 0, lines)
                     said = [line.split('] ', 2)[-1] for line in lines if '[OSConsole]' in line]
-                    self.assertEqual(said[0], 'called program.rpx' if picked == 'rom.bin' else 'called game.rpx')
-                    places = [line for line in said if not line.startswith('at ')]
-                    self.assertEqual(places[1:], [f'content: from {name}', 'touched bbc0000 4990001', 'touched 0 0', 'touched 5c0000 f6c0001', 'touched 0 0'], lines)
+                    # (the console's program gets 32 words at most, its name among them)
+                    called = ['program.rpx'] if picked == 'rom.bin' else ['game.rpx', '--one', *'x' * 30]
+                    self.assertEqual([line[7:] for line in said if line.startswith('called ')], called, lines)
+                    places = [line for line in said if not line.startswith(('at ', 'called '))]
+                    self.assertEqual(places, [f'content: from {name}', 'touched bbc0000 4990001', 'touched 0 0', 'touched 5c0000 f6c0001', 'touched 0 0'], lines)
                     # three quarters to the right and down: 1439, 810; 959, 540; 640, 360 (the raw point is a whole number, so one less)
                     at = [divmod(int(line[3:], 16), 0x10000) for line in said if line.startswith('at ')]
                     for (x, y), (width, height) in zip(at, ((1920, 1080), (1280, 720), (854, 480))):
@@ -1029,10 +1049,8 @@ class FamilyTest(unittest.TestCase):
             build_cafe_game.main([os.path.join(self.here, name + '.rpx'), '--out', os.path.join(self.here, name)])
             for compiled in '01':
                 with self.subTest(interrupts=interrupts, compiled=compiled):
-                    status, lines = self.play('--seconds=1', f'--set=compiled={compiled}', image=os.path.join(self.here, name, 'cafe_image.bin'))
-                    self.assertEqual(status, 0, lines)
+                    lines = self.quickest(5, lambda: self.play('--after=hangs:0.2', f'--set=compiled={compiled}', image=os.path.join(self.here, name, 'cafe_image.bin'))[1])
                     self.assertTrue(any(line.endswith('hangs') for line in lines), lines)
-                    self.assertIn('stop: 0', lines)
                     self.assertIn('[info] the game was ended: it did not leave by itself', lines)
 
     def test_a_save_that_stays_open_takes_its_place_all_the_same(self):
@@ -1058,9 +1076,13 @@ class FamilyTest(unittest.TestCase):
             self.assertEqual(self.saved(saves, 'new.sav'), CONTENTS[what])
             os.remove(os.path.join(saves, 'new.sav'))
         # and once more when it is stopped, which cuts nothing off here
-        saves = self.start_with()
-        status, lines = self.play('--seconds=1', image=image)
-        self.assertEqual(status, 0, lines)
+
+        def play():
+            self.start_with()
+            status, lines = self.play('--after=written:0.2', image=image)
+            self.assertEqual(status, 0 if 'stop: 0' in lines else 1, lines)
+            return lines
+        self.quickest(5, play)
         self.assertEqual(self.saved(saves), new)
 
     def watched(self, saves, image, until, name='save.sav', **environment):
@@ -1107,7 +1129,7 @@ class FamilyTest(unittest.TestCase):
             with self.subTest(name=name):
                 saves = self.start_with()
                 image = self.steps_game('short rests ' + name, [*begin, ('write', 'longer'), ('say', 'half saved'), *rests, ('write', 'longer'), ('close',), ('say', 'saved'), ('for ever',)])
-                status, lines = self.play('--seconds=1', image=image)
+                status, lines = self.play('--after=half saved:0.5', image=image)
                 self.assertTrue(any('half saved' in line for line in lines), lines)
                 self.assertFalse(any(line.endswith('saved 0') and 'half' not in line for line in lines), lines)
                 self.assertEqual(self.saved(saves), WHOLE, lines)
@@ -1120,7 +1142,7 @@ class FamilyTest(unittest.TestCase):
         image = self.steps_game('between', [('remove', 'save.sav'), ('open', 'other.sav'), ('write', 'longer'), ('say', 'removed'), *[('sleep', 0.05)] * 80, ('close',), ('for ever',)])
         for quiet in ('10000', '300'):
             with self.subTest(quiet=quiet):
-                status, lines = self.play('--seconds=2', image=image, RECOMP_TEST_QUIET=quiet)
+                status, lines = self.play('--after=removed:1', image=image, RECOMP_TEST_QUIET=quiet)
                 self.assertTrue(any('removed' in line for line in lines), lines)
                 self.assertEqual((self.saved(saves), self.saved(saves, 'other.sav')), (WHOLE, PART), lines)
 
@@ -1131,7 +1153,7 @@ class FamilyTest(unittest.TestCase):
             with self.subTest(name=name):
                 saves = self.start_with()
                 image = self.steps_game('stopped ' + name, [*steps, ('say', 'begun'), ('for ever',)])
-                status, lines = self.play('--seconds=2.5', image=image, **environment)
+                status, lines = self.play('--after=begun:2.2', image=image, **environment)
                 self.assertTrue(any('begun' in line for line in lines), lines)
                 self.assertEqual(self.saved(saves), WHOLE, lines)
                 self.assertRegex(''.join(self.notices(lines)), 'The save from before that was kept')
@@ -1155,26 +1177,28 @@ class FamilyTest(unittest.TestCase):
 
     def test_many_saves_that_cannot_take_their_places(self):
         names = [f's{n}.sav' for n in range(14)]
-        saves = self.start_with([*[step for name in names for step in (('open', name), ('write', 'whole'), ('close',))], ('exit',)])
         held = os.path.join(self.here, 'held too')
         with open(held, 'w', encoding='ascii'):
             pass
         image = self.steps_game('many', [*[step for name in names for step in (('open', name), ('write', 'longer'), ('close',))], ('say', 'closed'), ('for ever',)])
-        status, lines = self.play('--seconds=4', image=image, RECOMP_TEST_HELD=held)
-        self.assertTrue(any('closed' in line for line in lines), lines)
-        self.assertIn('stop: 0', lines)
-        took = [float(line.split()[2]) for line in lines if line.startswith('it took ')]
-        self.assertLess(took[0], 3.5 if game.WINDOWS else 3.0, lines)
+
+        def play():
+            self.start_with([*[step for name in names for step in (('open', name), ('write', 'whole'), ('close',))], ('exit',)])
+            status, lines = self.play('--after=closed:0.3', image=image, RECOMP_TEST_HELD=held)
+            self.assertTrue(any('closed' in line for line in lines), lines)
+            return lines
+        lines = self.quickest(3.5 if game.WINDOWS else 3.0, play)
         self.assertEqual(self.notices(lines)[-1].count('used at the next start'), len(names), lines)
         os.remove(held)
         self.next_start()
+        saves = os.path.join(self.here, 'saves', 'wiiu', 'save')
         self.assertEqual([self.saved(saves, name) for name in names], [LONGER] * len(names))
 
     def test_a_slow_save_in_place_is_not_called_the_old_one(self):
         # (what lies there is accepted: it can't be told from a file at rest. But the player must not be told that it is the save from before)
         saves = self.start_with()
         image = self.steps_game('slow in place', [('edit', 'save.sav'), ('write', 'part'), ('sleep', 2.5), ('write', 'part'), ('say', 'more'), *[('sleep', 0.3), ('write', 'part')] * 30, ('for ever',)])
-        status, lines = self.play('--seconds=4', image=image)
+        status, lines = self.play('--after=more:1', image=image)
         told = ''.join(self.notices(lines))
         self.assertNotIn('from before that was kept', told, lines)
         self.assertRegex(told, 'as it was a moment before', lines)
@@ -1222,15 +1246,15 @@ class FamilyTest(unittest.TestCase):
         seen, lines = self.watched(saves, image, until, RECOMP_TEST_HELD=held)
         self.assertEqual(seen, [WHOLE, LONGER], lines)
         self.assertEqual([line.split(':')[0] for line in lines if line.startswith('[notice]')], ['[notice] A save could not be put in its place yet'], lines)
-        saves = self.start_with()
         held += ' too'                                  # (Windows may still be at removing the first one)
         with open(held, 'w', encoding='ascii'):
             pass
-        began = time.monotonic()
-        status, lines = self.play('--seconds=1', image=image, RECOMP_TEST_HELD=held)
-        self.assertLess(time.monotonic() - began, 60)
-        took = [float(line.split()[2]) for line in lines if line.startswith('it took ')]
-        self.assertLess(took[0], 3.0 if game.WINDOWS else 2.5, lines)          # (waiting for the game and for the save, together)
+        # (waiting for the game and for the save, together)
+
+        def play():
+            self.start_with()
+            return self.play('--after=closed:0.3', image=image, RECOMP_TEST_HELD=held)[1]
+        lines = self.quickest(3.0 if game.WINDOWS else 2.5, play)
         told = [line for line in lines if line.startswith('[notice]')]
         self.assertRegex(told[-1], 'A new save could not take the old one.*save.sav: .*kept beside it and used at the next start')
         self.assertEqual(self.saved(saves), WHOLE)

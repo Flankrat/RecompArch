@@ -76,7 +76,7 @@ struct Machine // `Reset` comes first: it makes the memory
     uint32_t table_changes, colors[256];
     uint64_t colors_for[2];
     // The registers of the picture's output, which the main processor writes itself.
-    uint64_t pmode, dispfb[2], display[2];
+    uint64_t pmode, smode2, dispfb[2], display[2];
     // What the chip tells the main processor: bits 0 SIGNAL and 1 FINISH, as in CSR, and the two marks beside them. A
     // second SIGNAL before the first was answered holds the chip up.
     uint32_t told, signal, label;

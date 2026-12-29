@@ -128,7 +128,12 @@ void TestModules(const fs::path& at)
     const uint32_t l = b.Bind(LOADER);
     const auto load = [&](const char* name) { return (int32_t)b.Call(l, 0, Sent({0, 0}, name, 512)); };
     Check(load("rom0:SIO2MAN") > 0 && load("rom0:PADMAN") > 0 && b.Bind(OLD_PAD) && b.Bind(0x8000011F) && !b.Bind(PAD), "the older pad module");
-    Check(load("rom0:XPADMAN") > 0 && b.Bind(PAD) && b.Bind(0x80000101), "the newer one");
+    const auto there = [&](const char* name) { return (int32_t)b.Call(l, 9, Sent({0, 0}, name, 260)); };
+    const bool early = there("xpadman") >= 0;
+    const int32_t newer = load("rom0:XPADMAN");
+    Check(newer > 0 && b.Bind(PAD) && b.Bind(0x80000101), "the newer one");
+    // (a bought game asks for the cards' module by its name, and never starts its card library when the answer is no)
+    Check(!early && there("xpadman") == newer && there("sio2man") >= 0 && there("sio2man") != newer && there("mcserv") < 0, "a module of the console's own is found by its name once it is loaded, not before");
     Check(load("rom0:NOSUCH") == -203 && load("host:none.irx") == -203 && load("host:text.txt") == -200, "modules that aren't there, or aren't modules");
     Check(std::count(b.io.missing.begin(), b.io.missing.end(), "module rom0:NOSUCH") == 1, "a module we don't know is written down");
     {   // review of #159, 1: a file loaded from the card is read whole and its card file closed again (a card has only five)
@@ -178,7 +183,7 @@ void TestFiles(const fs::path& at)
     fs::create_symlink(at / "game" / "a.txt", at / "game" / "inside.txt");
     Check(open("host:link.txt") == -2 && open("host:way/secret.txt") == -2 && open("host:inside.txt") >= 0, "links don't lead out");
 #endif
-    Check(open("host:new.txt", 0x202) == -30 && open("host:a.txt", 3) == -30 && !fs::exists(at / "game" / "new.txt") && b.Call(f, 6, Sent({}, "host:a.txt", 256)) == Minus(30) && fs::exists(at / "game" / "a.txt"), "the folder is only read");
+    Check(open("host:new.txt", 0x202) == -30 && open("host:a.txt", 3) == -30 && open("host:a.txt", 0x201) == -30 && open("host:a.txt", 0x401) == -30 && !fs::exists(at / "game" / "new.txt") && b.Call(f, 6, Sent({}, "host:a.txt", 256)) == Minus(30) && fs::exists(at / "game" / "a.txt"), "the folder is only read");
     Check(open("host:Data") == -21 && open("usb0:x") == -19 && open("mc5:x") == -19 && b.io.missing == std::vector<std::string>{"device usb", "device mc"}, "folders and devices");
     // The version text: ours, with the region asked for.
     b.io.region = 'E';
@@ -338,7 +343,7 @@ void TestDisc(const fs::path& at)
     Check(b.Call(s, 3, {}) == 0x13 && read(2, 401, 2, 0) == 0 && b.main[0x10000] == (uint8_t)(401 * 3) && b.main[0x10000 + 2352] == (uint8_t)(402 * 3), "drive: music");
     read(1, 0xFFFFFF, 1, 0);
     b.Send({64, 0, 0x80000003, 0, 13, 0, 0x4F493A30, 0x50525F, 0});
-    Check(!b.io.foreign.empty() && b.Bind(NCMD) != 0 && b.Call(b.Bind(SCMD), 4, {}) == 0, "drive: there after a restart, and the set of modules is remembered: " + b.io.foreign);
+    Check(b.io.foreign.empty() && b.Bind(NCMD) != 0 && b.Call(b.Bind(SCMD), 4, {}) == 0, "drive: there after a restart with a set of modules");
     b.io.disc = nullptr;
     Check(b.Call(b.Bind(SCMD), 3, {}) == 0 && b.Call(b.Bind(0x8000059A), 0, Sent({1})) == 6 && b.Call(b.Bind(NCMD), 0x0E, {}) == 6 && (b.Call(b.Bind(NCMD), 1, Sent({0, 1, 0x10000, 0, 0, 0}), 0), b.Call(b.Bind(SCMD), 4, {}) == 0x12), "drive: without a disc");
 }
@@ -581,12 +586,12 @@ void TestSound(const fs::path& at)
           "with LIBSD it starts (its name in the code or in the header); another sound module would have to run");
     {   // PS2SDK's file driver for discs, from the disc: the device "cdfs" is there once it is loaded, and gone with a restart
         Bench d;
-        d.io.disc = std::make_shared<ps2_disc::Disc>(ps2_disc::Iso({{"CDFS.IRX;1", Module("cdfs_driver", "")}, {"OTHER.IRX;1", Module("othersnd", "")}, {"A/B.TXT;1", ps2_disc::Text("over cdfs")}}));
+        d.io.disc = std::make_shared<ps2_disc::Disc>(ps2_disc::Iso({{"CDFS.IRX;1", Module("cdfs_driver", "")}, {"OTHER.IRX;1", Module("othersnd", "nowhere")}, {"A/B.TXT;1", ps2_disc::Text("over cdfs")}}));
         const auto open = [&] { return (int32_t)d.Call(d.Bind(FILES), 0, Sent({1}, "cdfs:/A/B.TXT", 260)); };
         const auto from_disc = [&](const char* name) { return (int32_t)d.Call(d.Bind(LOADER), 0, Sent({0, 0}, name, 512)); };
         const int32_t before = open(), driver = from_disc("cdrom0:\\CDFS.IRX;1"), f = open();
         Check(before == -19 && driver > 0 && f >= 3 && d.Call(d.Bind(FILES), 2, Sent({(uint32_t)f, 0x1000, 99, 0})) == 9 && !std::memcmp(&d.main[0x1000], "over cdfs", 9) && d.io.foreign.empty(), "cdfs: " + std::to_string(driver));
-        Check(from_disc("cdrom0:\\OTHER.IRX;1") == -200 && d.io.foreign == "othersnd", "a module that would have to run is remembered: " + d.io.foreign);
+        Check(from_disc("cdrom0:\\OTHER.IRX;1") == -200 && d.io.foreign == "othersnd", "a module that can't run is remembered: " + d.io.foreign);
         d.Send({64, 0, 0x80000003, 0, 0, 0});
         Check(open() == -19, "cdfs: gone with a restart");
     }

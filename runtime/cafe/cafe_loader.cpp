@@ -251,7 +251,17 @@ MPTR ProgramExport(const char* name)
     return it == s_modules[0].functions.end() ? 0 : it->second;
 }
 const std::vector<std::string>& ProgramArguments() { return s_arguments; }
-void AddArguments(const std::vector<std::string>& arguments) { s_arguments.insert(s_arguments.end(), arguments.begin(), arguments.end()); }
+// (as many as coreinit_Init.cpp has room for: 32 words, 4 KB; they come from a file of the player's)
+void AddArguments(const std::vector<std::string>& arguments)
+{
+    size_t used = s_arguments[0].size() + 1;
+    for (const std::string& one : arguments)
+    {
+        used += one.size() + 1;
+        if (s_arguments.size() == 32 || used > 0x1000) return;
+        s_arguments.push_back(one);
+    }
+}
 }
 
 using namespace cafe;

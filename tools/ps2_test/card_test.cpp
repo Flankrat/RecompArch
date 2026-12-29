@@ -348,7 +348,8 @@ void TestRandom(const fs::path& at)
             default:
                 if (closes >= 14 || (it != model.end() && it->second == Data{'f'}))
                     break;
-                const Data d = Some(2 + r() % 20000, r());
+                const uint32_t size = 2 + r() % 20000, start = r(); // (drawn one after the other: as arguments the order is the compiler's own)
+                const Data d = Some(size, start);
                 same = (Save(c, path, d, 1 + r() % 5000) == 0) == inside;
                 if (inside)
                 {
@@ -819,6 +820,28 @@ void TestBrokenEntries(const fs::path& at)
         Card again;
         Check(done && again.Insert(file, why) && Load(again, "/G/keep") == Some(4, 6) && Load(again, "/new") == Some(3000, 8),
               "a link into the root's piece ends the chain: the root stays" + way + ": " + why);
+    }
+    {   // a file whose piece names itself as the next: deleted, each piece is given back once, and the card's free room is right
+        const fs::path file = at / "circle.ps2";
+        {
+            Card c;
+            c.Insert(file, why), c.Open("/G", Card::NEW_FOLDER), Save(c, "/G/f", Some(4, 5));
+        }
+        Data d = FileOf(file);
+        const auto byte = [](uint32_t cluster, uint32_t offset) { return (size_t)(cluster * 2 + offset / 512) * RAW + offset % 512; };
+        const auto u32 = [&](size_t a) { uint32_t v; std::memcpy(&v, &d[a], 4); return v; };
+        uint32_t first = ~0u;
+        for (size_t p = 0; p + RAW <= d.size(); p += RAW)
+            if ((u32(p) & 0x8010) == 0x8010 && !std::strncmp((const char*)&d[p + 64], "f", 32))
+                first = u32(p + 16);
+        const uint32_t table = u32(byte(u32(0x50), 0)), link = 0x80000000 | first;
+        if (first < 256)
+            std::memcpy(&d[byte(table, first * 4)], &link, 4);
+        PutFile(file, d);
+        Card c;
+        const uint32_t before = first < 256 && c.Insert(file, why) ? c.Free() : 0;
+        Check(before && c.Delete("/G/f") == Card::OK && c.Free() == before + 1 && Save(c, "/G/new", Some(3000, 6)) == Card::OK,
+              "a chain in a circle: deleted, the card has its room back: " + why);
     }
     {   // a piece given out again after a delete reads as zeros where nothing was written (Take zeroes it)
         Card c;

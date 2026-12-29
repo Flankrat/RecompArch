@@ -80,6 +80,7 @@ public:
     virtual std::vector<uint8_t> SaveDropped() = 0;    // notes with what the game wrote after misreading its save, once; or nothing
     // saveFile: what is on the disk; own: written by RecompArch. Empty: too much
     virtual std::vector<uint8_t> SaveNotes(const std::vector<uint8_t>& saveFile, bool own = false) const = 0;
+    virtual bool SaveNotesJoin() const = 0;            // several notes one after the other say "one of these saves": for the moment in which one replaces the other
     enum class Notes { None, Used, UsedAndOwn };       // the ones given to Open(): not for this save; taken over; and it was RecompArch that wrote the save
     virtual Notes NotesTaken() const = 0;
     virtual int SaveKindChanges() const = 0;           // how often the save memory turned out to be another kind

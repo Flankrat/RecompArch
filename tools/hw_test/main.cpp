@@ -55,8 +55,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
+#include <mutex>
 #include <format>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <map>
 #include <random>
@@ -315,12 +318,46 @@ void GcAdapter_SetRumble(int, bool) {}
 bool GcMapping_Override(int, uint8_t[12]) { return false; }
 bool GcMapping_PortConnected(int port) { return port == 2; }
 void Pad_SetRumble(int, uint16_t, uint16_t) {}
-TcpListener* Tcp_Listen(uint16_t) { return nullptr; }
-TcpSocket* Tcp_Accept(TcpListener*) { return nullptr; }
-void Tcp_Close(TcpSocket*) {}
-void Tcp_CloseListener(TcpListener*) {}
-int Tcp_Recv(TcpSocket*, void*, size_t, int) { return -1; }
-int Tcp_Send(TcpSocket*, const void*, size_t) { return -1; }
+// ---- the link cable's network, made up (TestGbaLink): who connects next to the first port, and what they
+// answer. The calls come from the program's waiting thread and from the test's.
+struct TcpListener { bool clock; };
+struct TcpSocket { bool gone; std::string answer; };   // gone: it has closed its end again
+static std::mutex s_netLock;
+static std::deque<TcpSocket> s_netCallers;
+static int s_netOpen = 0, s_netTaken = 0;
+TcpListener* Tcp_Listen(uint16_t port) { return new TcpListener{ port == 0xc10c }; }
+void Tcp_CloseListener(TcpListener* l) { delete l; }
+TcpSocket* Tcp_Accept(TcpListener* l)
+{
+    std::lock_guard g(s_netLock);
+    if (l->clock || s_netCallers.empty()) return nullptr;
+    auto* s = new TcpSocket(s_netCallers.front());
+    s_netCallers.pop_front();
+    s_netOpen++, s_netTaken++;
+    return s;
+}
+void Tcp_Close(TcpSocket* s)
+{
+    std::lock_guard g(s_netLock);
+    s_netOpen -= s != nullptr;
+    delete s;
+}
+int Tcp_Recv(TcpSocket* s, void* buf, size_t size, int)
+{
+    std::lock_guard g(s_netLock);
+    if (s->gone) return -1;
+    const size_t n = std::min(size, s->answer.size());
+    std::memcpy(buf, s->answer.data(), n);
+    s->answer.erase(0, n);
+    return (int)n;
+}
+int Tcp_Send(TcpSocket* s, const void*, size_t)
+{
+    std::lock_guard g(s_netLock);
+    if (s->gone) return -1;
+    s->answer = std::string("\x00\x04\x00", 3);   // (a GBA's ID and status)
+    return 1;
+}
 // The integrated GBA (hw/gba_core.h): none, unless the SI test turns on its stand-in, a GBA
 // that counts the link cable commands it gets and answers each with a GBA's ID and status
 struct GbaCore::Impl {};
@@ -1220,10 +1257,26 @@ static void TestCardStop()
     std::printf("EXI: the memory card's last save when the program ends\n");
     constexpr uint32_t kLong = 30'000;   // (a limit a busy computer doesn't reach either)
     g_config.gcSlotA = g_config.gcSlotB = 1;
-    EXI_Write32(0x00, 1u << 7);   // (the card is opened by its first use)
+    // a card file from before saves were .gci files, whose save can't be written at first
+    // (platform/save_file.h: as on a full disk): the file keeps its name, since it is the only place
+    // that save is in, and the next start would read it again
+    const std::filesystem::path raw = std::filesystem::path(IOS_NandRoot()) / "memcard" / "ZHBE01_A.raw", moved = raw.string() + ".converted";
+    std::filesystem::create_directories(raw.parent_path());
+    const std::vector<uint8_t> before = TestCard('r');
+    std::ofstream(raw, std::ios::binary).write((const char*)before.data(), (std::streamsize)before.size());
+    const auto kept = [&] { return std::filesystem::exists(raw) && !std::filesystem::exists(moved) && OnDisk() == ""; };
+    g_saveFileFailClose = [](const std::filesystem::path&) { return true; };
+    EXI_Write32(0x00, 1u << 7);   // (the cards are opened by their first use)
     EXI_Write32(0x00, 0);
     CHECK(s_pollHook != nullptr);
     if (!s_pollHook) return;
+    CHECK(kept());
+    CHECK(!StopWhileGameRuns(kLong));   // (tried again, and still not possible)
+    CHECK(kept());
+    g_saveFileFailClose = nullptr;
+    CHECK(StopWhileGameRuns(kLong));
+    CHECK(OnDisk() == "rr" && !std::filesystem::exists(raw) && std::filesystem::exists(moved));
+    g_pauseLifted = false;
     const auto write = [](const std::vector<uint8_t>& card, uint32_t from, uint32_t to) {
         for (uint32_t at = from; at < to; at += 512) CardPage(at, card.data() + at);
     };
@@ -1237,7 +1290,7 @@ static void TestCardStop()
 
     // a save, then Stop at once
     write(TestCard('a'), 0, kEnd);
-    CHECK(OnDisk() == "");
+    CHECK(OnDisk() == "rr");
     CHECK(StopWhileGameRuns(kLong));
     CHECK(OnDisk() == "aa");
 
@@ -1742,6 +1795,52 @@ static void TestSi()
     g_config.controllerType[1] = typeBefore;
 }
 
+// The link cable's TCP ports: many connections leave a few open, and one that has gone again doesn't take
+// the place of a real GBA behind it
+static void TestGbaLink()
+{
+    std::printf("SI: GBA link cable over TCP\n");
+    const int typeBefore = g_config.controllerType[1];
+    g_config.controllerType[1] = 6;   // ("gba")
+    const uint32_t xfer = (1u << 1) | (3u << 8) | (1u << 16) | 1;
+    const auto status = [&] {   // the status command to port 2; whether something answered
+        SI_Write32(0x80, 0x00000000);
+        SI_Write32(0x34, xfer);
+        RunFor(TB_FREQ / 1000);
+        const bool answered = !(SI_Read32(0x34) & (1u << 29));   // (COMERR)
+        SI_Write32(0x34, 1u << 31);
+        return answered;
+    };
+    const auto call = [](int count, bool gone) {
+        std::unique_lock g(s_netLock);
+        const int until = s_netTaken + count;
+        s_netCallers.insert(s_netCallers.end(), (size_t)count, TcpSocket{ gone, {} });
+        for (int i = 0; i < 6000 && s_netTaken < until; i++)
+        {
+            g.unlock();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            g.lock();
+        }
+        CHECK(s_netTaken == until);
+    };
+    CHECK(!status());   // (nobody there; the ports are open from here on)
+    call(2000, false);
+    call(1, true);      // (after it the 2000th is in the queue as well)
+    {
+        std::lock_guard g(s_netLock);
+        CHECK(s_netOpen <= 5);   // (four waiting, one perhaps about to be closed)
+    }
+    call(3, true);
+    call(1, false);     // three that have gone again, then a real one
+    CHECK(status());
+    CHECK(SI_Read32(0x80) == 0x00040000);
+    {
+        std::lock_guard g(s_netLock);
+        CHECK(s_netOpen == 1);   // (those that had gone were let go of)
+    }
+    g_config.controllerType[1] = typeBefore;
+}
+
 // ================================================================== XFB YUYV (follow-up 156)
 // A frame the CPU wrote into the XFB, turned to RGBA: even and odd widths. The output sits in a
 // buffer of exactly w * h words with a guard word after it; an odd width must not write past the
@@ -1854,8 +1953,23 @@ static void TestCodeShape()
     for (const CodeShape& s : shapes) CHECK(CodeIs(at, s));
 }
 
-int main()
+// A card in slot B alone uses the folder "Card A", and it takes the old card file too. The cards are opened once per
+// program, so this is a run of its own (main starts it)
+static void TestCardAloneInB()
 {
+    g_config.gcSlotB = 1;
+    const std::filesystem::path raw = std::filesystem::path(IOS_NandRoot()) / "memcard" / "ZHBE01_A.raw";
+    std::filesystem::create_directories(raw.parent_path());
+    const std::vector<uint8_t> before = TestCard('r');
+    std::ofstream(raw, std::ios::binary).write((const char*)before.data(), (std::streamsize)before.size());
+    EXI_Write32(0x14, 1u << 7);
+    EXI_Write32(0x14, 0);
+    CHECK(OnDisk() == "rr" && !std::filesystem::exists(raw) && std::filesystem::exists(raw.string() + ".converted"));
+}
+
+int main(int argc, char** argv)
+{
+    const bool aloneInB = argc == 2 && std::string(argv[1]) == "--card-alone-in-b";
     // guest memory: MEM1 and MEM2 in a 4 GiB reservation, as the program has it
 #ifndef _WIN32
     void* m = mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -1876,6 +1990,19 @@ int main()
     g_config.gcSlotB = 0;
 
     HW_Init();
+    if (aloneInB)
+    {
+        TestCardAloneInB();
+        std::error_code ec;
+        std::filesystem::remove_all(IOS_NandRoot(), ec);
+        return TestSummary();
+    }
+    std::string alone = "\"" + std::string(argv[0]) + "\" --card-alone-in-b";
+#ifdef _WIN32
+    alone = "\"" + alone + "\"";
+#endif
+    std::fflush(stdout);
+    CHECK(std::system(alone.c_str()) == 0);
     TestCardStop();   // (first: the cards are opened once, as the settings are then)
     TestViInit();
     TestDspMail();
@@ -1893,6 +2020,7 @@ int main()
     TestHollywood();
     TestMmio();
     TestSi();
+    TestGbaLink();
     TestXfbYuyv();
     TestCodeShape();
     std::error_code ec;
