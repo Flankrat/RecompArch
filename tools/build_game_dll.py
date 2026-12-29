@@ -12,8 +12,9 @@ Microsoft or system headers, and the library imports nothing. The program hands 
 functions when it loads it (ppc_context.h PPCHostApi).
 
 Incremental: a source is compiled again only when it or a header it uses changed (clang's
-dependency files) or the compile flags did. Prints "progress <done> <total>" lines for the
-launcher's progress bar, then "built <library> in <s> s".
+dependency files; the runtime's by their content, files_used) or the compile flags did. A build
+that was stopped goes on with what it had compiled. Prints "progress <done> <total>" lines for
+the launcher's progress bar, then "built <library> in <s> s".
 
 Usage:
   python tools/build_game_dll.py --game brawl --out <user dir>/game_code/brawl.dll
@@ -195,6 +196,46 @@ def stale(src, obj, depfile):
         except OSError:
             return True                            # a header that went away
     return False
+
+
+def files_used(depfile, gen, known):
+    """One hash over the files outside the generated code that a compile used: the runtime's and clang's own headers. Their
+    dates don't tell whether they changed: an update's files can be older than the objects a player's PC made before it
+    (unpacked by hand they have the day they were packed, through the hub the minute they were downloaded). The generated
+    code and the stamp file beside the objects are written on this PC, only where they changed: their dates do.
+    known: {path: hash} of the files read so far."""
+    h, written_here = hashlib.sha1(), tuple(os.path.join(os.path.abspath(d), '') for d in (gen, os.path.dirname(depfile)))
+    for path in deps(depfile) or ():
+        path = os.path.abspath(path)
+        if path.startswith(written_here):
+            continue
+        if path not in known:
+            try:
+                with open(path, 'rb') as f:
+                    known[path] = hashlib.sha1(f.read()).hexdigest()
+            except OSError:
+                known[path] = 'missing'
+        h.update(f'{os.path.basename(path)}\0{known[path]}\0'.encode())
+    return h.hexdigest()
+
+
+USED = '.used'   # <object>.used: files_used when it was compiled
+
+
+def of_other_files(obj, gen, same_runtime, known):
+    """Whether an object was compiled against other files than there are now. One without the note is from before there were
+    notes (or its build was stopped just then): same_runtime, whether the stamp its folder was last built for names the
+    runtime files of now, decides."""
+    try:
+        with open(obj + USED, encoding='utf-8') as f:
+            return f.read() != files_used(obj + '.d', gen, known)
+    except (OSError, ValueError):
+        return not same_runtime
+
+
+def note_used(obj, gen, known):
+    with open(obj + USED, 'w', encoding='utf-8') as f:
+        f.write(files_used(obj + '.d', gen, known))
 
 
 VERIFIED = '.verified'   # <library>.verified (see the top)
@@ -438,8 +479,7 @@ def main():
     variant, why = choose_variant(a.target, forced, lambda: probe_cpu(llvm, a.target, a.runtime, objs))
     print(f'code variant: {variant} ({why})', flush=True)
     flags += code_stamp.VARIANTS[variant]
-    # (--plan: the stamp file isn't written, it would make itself look changed)
-    stamp_path = os.path.join(objs, 'code_stamp.cpp') if a.plan else write_stamp(gen, a.runtime, objs, variant)
+    stamp_path = os.path.join(objs, 'code_stamp.cpp')
     srcs = sources(gen) + [os.path.join(cpu, 'game_dll_support.cpp'), stamp_path]
 
     # flags changed (another compiler, another runtime folder): everything again
@@ -447,17 +487,38 @@ def main():
     sig_file = os.path.join(objs, 'flags.sha1')
     same_flags = os.path.exists(sig_file) and open(sig_file).read() == sig
 
+    # objects made from other files than there are now go before anything is noted about this build, so a
+    # build that is stopped finds what it had compiled itself, and nothing older
+    known = {}
+    lib = f' lib:{code_stamp.lib_part(os.path.dirname(os.path.abspath(a.runtime)))} '
+    same_runtime = lib in (built_stamp(objs) or '') + ' '
+    outdated = {o for o in (os.path.join(objs, n) for n in os.listdir(objs) if n.endswith('.o'))
+                if not same_flags or of_other_files(o, gen, same_runtime, known)}
+    if not a.plan:   # (which changes nothing; the stamp file would make itself look changed)
+        for o in outdated:
+            os.remove(o)
+        for o in (os.path.join(objs, n) for n in os.listdir(objs) if n.endswith('.o')):
+            if not os.path.exists(o + USED):
+                note_used(o, gen, known)
+        with open(sig_file, 'w') as f:
+            f.write(sig)
+        write_stamp(gen, a.runtime, objs, variant)
+
     def obj_of(src):
         rel = os.path.relpath(src, gen) if src.startswith(gen) else 'runtime_' + os.path.basename(src)
         return os.path.join(objs, rel.replace(os.sep, '_').replace('/', '_') + '.o')
 
-    todo = [s for s in srcs if not same_flags or stale(s, obj_of(s), obj_of(s) + '.d')]
+    todo = [s for s in srcs if obj_of(s) in outdated or stale(s, obj_of(s), obj_of(s) + '.d')]
     if a.plan:
         write_plan(a.plan, a.out, gen, objs, srcs, todo, stamp_path, same_flags, new_stamp(gen, a.runtime, variant))
         return
 
     def compile_one(src):
         obj = obj_of(src)
+        # (an old object must not stand beside a new list of the files used, when this is stopped in between)
+        for old in (obj, obj + USED):
+            if os.path.exists(old):
+                os.remove(old)
         # the support file's own memcpy/memset must stay loops, not calls to themselves
         extra = ['-fno-builtin'] if src.endswith('game_dll_support.cpp') else []
         # recompiled DSP microcode (tools/build_generated.py dsp_microcode): the DSP interpreter's
@@ -476,6 +537,8 @@ def main():
             if not compiler_crashed(r.returncode, r.stderr) or attempt == 2:
                 break
             print(f'{os.path.basename(src)}: the compiler crashed (exit {r.returncode:#x}); trying again', flush=True)
+        if r.returncode == 0:
+            note_used(obj, gen, known)
         return src, r.returncode, r.stderr
 
     total, done, failed = len(todo), 0, []
@@ -491,8 +554,6 @@ def main():
             print(f'progress {done} {total}', flush=True)
     if failed:
         sys.exit(f'build_game_dll: {len(failed)} files failed to compile')
-    with open(sig_file, 'w') as f:
-        f.write(sig)
 
     # link: no C library, no entry point; the only export is RecompGame_Init
     rsp = os.path.join(objs, 'link.rsp')
