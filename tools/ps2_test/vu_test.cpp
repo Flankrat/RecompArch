@@ -698,6 +698,9 @@ void MainProcessor()
         for (const uint32_t to : {0x80u, 0x100u, 0x80u})
             b.m.vi[3] = to / 8, vu::Start(b.m, 8), vu::Run(b.m, 1000);
         Check(!b.m.running && told == std::vector<uint32_t>{8, 0x80, 8, 0x100}, "jumps by a register are told once for each place: " + std::to_string(told.size()));
+        // The memory changes, somewhere: that may be another program now, though it starts at the same place.
+        vu::Upload(b.m, 0x200, end, 8), vu::Start(b.m, 8), vu::Run(b.m, 1000);
+        Check(!b.m.running && told == std::vector<uint32_t>{8, 0x80, 8, 0x100, 8, 0x80}, "and again after a change: " + std::to_string(told.size()));
     }
 }
 
