@@ -110,9 +110,8 @@ extern "C" {
  *      RA_HANDLE_AHARDWAREBUFFER (Android)
  *   5  batch 14: RA_BODY_CAMERA (RaMotionOut.source for a webcam player)
  *   6  consoles with two screens and touch: RaHost.set_screens, present_screens, touch
- *      (RaScreenInfo, RaScreenFrame, RaTouch)
- *   7  RaMotionTick.pad_port: which port's pad moves which player                   */
-#define RA_FAMILY_REVISION 7
+ *      (RaScreenInfo, RaScreenFrame, RaTouch)                                        */
+#define RA_FAMILY_REVISION 6
 
 /* What most calls return. Below zero: it didn't happen. */
 #define RA_OK 0
@@ -571,7 +570,6 @@ typedef enum RaMotionScene
 #define RA_MOTION_EVENT_SKIP_HOLD 0x080      /* START held in a story scene: hand to the SKIP button */
 #define RA_MOTION_EVENT_SKIP_RELEASE 0x100   /* START let go: the hand goes back */
 
-#define RA_MOTION_NO_PAD 0xFFFFFFFFu
 typedef struct RaMotionTick
 {
     uint32_t struct_size;
@@ -579,9 +577,6 @@ typedef struct RaMotionTick
     uint32_t players;                     /* local players the game has: 1 or 2 (more counts as 2) */
     uint32_t events[RA_MOTION_PLAYERS];   /* RA_MOTION_EVENT_* bits per player                     */
     float seconds;                        /* since the last tick; 0: one sensor frame (1/30 s)      */
-    /* revision 7: the port whose pad moves each player, counted from 1 (RA_MOTION_NO_PAD: nobody's);
-     * 0, or a family built before this field: the port of the player's own number */
-    uint32_t pad_port[RA_MOTION_PLAYERS];
 } RaMotionTick;
 
 /* One player's race actions this frame, in the game's terms but not in its bits (the hook

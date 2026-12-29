@@ -4,15 +4,7 @@
 // driver), two controllers that are plugged, unplugged and pressed here. It waits for what the program says in its log
 // ("owntest: ...") before each next step, so a slow computer only takes longer.
 //
-//   recomparch_x360_play <family library> <folder with default.xex> <empty folder for saves and logs> [story]
-//
-// The stories (which port is which player: host/pad_players.h has the rule):
-//   two       controllers 1 and 2 from the start, each unplugged and back, a save, the tone (without a name: this one)
-//   second    only controller 2; then one comes to port 1, while controller 2's motors run
-//   gap       only controllers 2 and 3; then one comes to port 1
-//   moved     controller 1 goes on at port 2
-//   keyboard  port 1 always has a controller (mapped to the keyboard), and the first to press is controller 2
-//   away      controller 1 is away longer than a moment
+//   recomparch_x360_play <family library> <folder with default.xex> <empty folder for saves and logs>
 //
 // Exit code 0 when every step came, the tone had its level, and the game ended by itself with Start.
 #include <algorithm>
@@ -55,7 +47,6 @@ fs::path g_folder;
 std::mutex g_lock;
 std::vector<std::string> g_said;   // the program's lines that no step has looked at yet
 RaPad g_pads[4];
-std::atomic<int> g_motors[4];   // how strong each port's motors run
 std::atomic<float> g_peak{0.0f};
 
 int Path(const RaHost*, RaPathKind kind, char* out, size_t size) {
@@ -94,11 +85,7 @@ int Pad(const RaHost*, uint32_t port, RaPad* out) {
   return RA_OK;
 }
 
-int Rumble(const RaHost*, uint32_t port, uint16_t low, uint16_t high) {
-  if (port >= 4) return RA_ERR_FAILED;
-  g_motors[port] = low + high;
-  return RA_OK;
-}
+int Rumble(const RaHost*, uint32_t, uint16_t, uint16_t) { return RA_OK; }
 int Pointer(const RaHost*, uint32_t, RaPointer*) { return RA_ERR_FAILED; }
 int Body(const RaHost*, RaBodyFrame*) { return RA_ERR_FAILED; }
 float Action(const RaHost*, const char*) { return 0.0f; }
@@ -134,8 +121,8 @@ void SetPad(int port, bool connected, unsigned buttons = 0) {
 }
 
 // Waits for a line of the program that begins and ends like this
-void Expect(const char* step, const std::string& begin, const std::string& end = "", int seconds = 90) {
-  const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+void Expect(const char* step, const std::string& begin, const std::string& end = "") {
+  const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(90);
   while (std::chrono::steady_clock::now() < until) {
     {
       std::lock_guard lock(g_lock);
@@ -153,118 +140,22 @@ void Expect(const char* step, const std::string& begin, const std::string& end =
   End(1, std::string(step) + ": the program never said \"" + begin + " ..." + end + "\"");
 }
 
-// Presses a button of a port's controller (port 1: X, port 2: B, port 3: Y) and waits until the program hears it from this pad:
-// 8 seconds, less than pad_players.h's moment, after which a held button makes any controller player 1
-void Hear(const char* step, int port, int player) {
-  const char* const names[] = {"4000", "2000", "8000"};
-  SetPad(port, true, static_cast<unsigned>(std::stoul(names[port], nullptr, 16)));
-  Expect(step, "pad " + std::to_string(player) + " presses " + names[port], "", 8);
+// Presses a button of a port's controller (port 1: X, port 2: B): the program hears it from the pad of that number
+void Hear(const char* step, int port) {
+  SetPad(port, true, port == 0 ? 0x4000 : 0x2000);
+  Expect(step, port == 0 ? "pad 1 presses 4000" : "pad 2 presses 2000");
   SetPad(port, true);
-  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));   // (the program sees it let go)
 }
 
 void Rest() { std::this_thread::sleep_for(std::chrono::milliseconds(500)); }
 
-std::string g_story = "two";
-std::atomic<bool> g_ending{false};
-
-void Finish(int port) {
-  g_ending = true;
-  SetPad(port, true, 0x10);
-  Expect("Start", "ends after");
-  std::this_thread::sleep_for(std::chrono::seconds(60));
-  End(1, "the game said it ends, but its library never came back");
-}
-
-void Second() {
-  Hear("controller 2 alone is player 1", 1, 1);
-  SetPad(1, false);
-  Rest();
-  SetPad(1, true);
-  Rest();
-  Hear("it was unplugged and is player 1 again", 1, 1);
-  SetPad(1, true, 0x100);   // (LB: the program turns this controller's motors on, and never off)
-  Expect("LB", "pad 1 presses 0100", "", 8);
-  SetPad(1, true);
-  Rest();
-  if (!g_motors[1] || g_motors[0]) End(1, "the motors of controller 2 don't run");
-  SetPad(0, true);
-  Rest();
-  Hear("controller 1 is there but wasn't used", 1, 1);
-  Hear("controller 1 is used", 0, 1);
-  if (g_motors[1]) End(1, "controller 2 isn't player 1 any more, but its motors go on");
-  Hear("now controller 2 is player 2", 1, 2);
-  Finish(0);
-}
-
-void Gap() {
-  Expect("two controllers", "pad 2 is there");
-  Hear("controller 3 is player 2", 2, 2);
-  Hear("controller 2 is player 1", 1, 1);
-  SetPad(0, true);
-  Rest();
-  Hear("controller 1 is there but wasn't used", 1, 1);
-  Hear("controller 1 is used", 0, 1);
-  Hear("controller 3 keeps its place", 2, 2);
-  Hear("controller 2 gets the next free one", 1, 3);
-  Finish(0);
-}
-
-void Moved() {
-  Hear("controller 1", 0, 1);
-  SetPad(0, false);
-  Rest();
-  SetPad(1, true);
-  Rest();
-  Hear("it moved to port 2", 1, 1);
-  SetPad(1, false);
-  Rest();
-  SetPad(0, true);
-  Rest();
-  Hear("and back to port 1", 0, 1);
-  Finish(0);
-}
-
-void Keyboard() {
-  Expect("two controllers", "pad 2 is there");
-  Hear("controller 2 beside the keyboard", 1, 2);
-  Hear("the keyboard", 0, 1);
-  Hear("controller 2 again", 1, 2);
-  Finish(1);
-}
-
-void Away() {
-  Expect("two controllers", "pad 2 is there");
-  Hear("controller 1", 0, 1);
-  SetPad(0, false);
-  Rest();
-  Hear("controller 1 is away for a moment", 1, 2);
-  std::this_thread::sleep_for(std::chrono::seconds(16));
-  Hear("controller 1 is away for long", 1, 1);
-  SetPad(0, true);
-  Rest();
-  Hear("controller 1 is back", 0, 1);
-  Hear("controller 2 is player 2 again", 1, 2);
-  Finish(0);
-}
-
 // The steps, beside the game (which runs on the main thread, as in the hub)
 void Play() {
   Expect("the start", "no save");
-  if (g_story == "second") Second();
-  if (g_story == "gap") Gap();
-  if (g_story == "moved") Moved();
-  if (g_story == "keyboard") Keyboard();
-  if (g_story == "away") Away();
   Expect("two controllers", "pad 2 is there");
-  Hear("controller 1", 0, 1);
-  Hear("controller 2", 1, 2);
-  SetPad(0, false);
-  Rest();
-  Hear("controller 1 unplugged: controller 2 is still player 2", 1, 2);
-  SetPad(0, true);
-  Rest();
-  Hear("controller 1 back", 0, 1);
+  Hear("controller 1 beside 2", 0);
+  Hear("controller 2 beside 1", 1);
   SetPad(1, false);
   Expect("controller 2 unplugged", "pad 2 is gone");
   // Controller 2 comes back while controller 1 is away: it is still player 2, not the first free place
@@ -272,6 +163,7 @@ void Play() {
   Rest();
   SetPad(1, true);
   Expect("controller 2 back, controller 1 away", "pad 2 is there");
+  Hear("controller 2 alone is still player 2", 1);
   SetPad(0, true);
   Rest();
   SetPad(1, true, 0x1000);
@@ -285,14 +177,16 @@ void Play() {
   if (bytes != 0x10000) End(1, "the save isn't in the host's saves folder");
   const float peak = g_peak;
   if (peak < 0.24f || peak > 0.26f) End(1, "the tone's level is " + std::to_string(peak) + ", not 0.25");
-  Finish(0);
+  SetPad(0, true, 0x10);
+  Expect("Start on controller 1", "ends after");
+  std::this_thread::sleep_for(std::chrono::seconds(60));
+  End(1, "the game said it ends, but its library never came back");
 }
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc == 5) g_story = argv[4];
-  if (argc < 4 || argc > 5 || (g_story != "two" && g_story != "second" && g_story != "gap" && g_story != "moved" && g_story != "keyboard" && g_story != "away")) {
-    std::printf("recomparch_x360_play <family library> <folder with default.xex> <empty folder for saves and logs> [two|second|gap|moved|keyboard|away]\n");
+  if (argc != 4) {
+    std::printf("recomparch_x360_play <family library> <folder with default.xex> <empty folder for saves and logs>\n");
     return 2;
   }
   const fs::path library = fs::absolute(argv[1]);
@@ -321,9 +215,8 @@ int main(int argc, char** argv) {
   const RaFamily* family = get ? get(RA_FAMILY_ABI) : nullptr;
   if (!family) End(2, "the library has no family for this host");
   for (RaPad& p : g_pads) p.struct_size = sizeof(p);
-  SetPad(0, g_story != "second" && g_story != "gap");
-  SetPad(1, g_story != "moved");
-  SetPad(2, g_story == "gap");
+  SetPad(0, true);
+  SetPad(1, true);
   RaHost host{};
   host.struct_size = sizeof(host);
   host.abi = RA_FAMILY_ABI;
@@ -340,7 +233,11 @@ int main(int argc, char** argv) {
   if (!running) End(1, why);
   std::thread(Play).detach();
   const int result = family->start(running);   // (until the game ends)
-  const bool ended = g_ending;
+  bool ended = false;
+  {
+    std::lock_guard lock(g_lock);
+    ended = g_pads[0].buttons == 0x10;
+  }
   if (result != RA_OK || !ended) End(1, "the game ended with " + std::to_string(result) + (ended ? "" : " before its time"));
-  End(0, g_story == "two" ? "two controllers, a save, the tone and the end, as they should be" : "which controller is which player (" + g_story + ")");
+  End(0, "two controllers, a save, the tone and the end, as they should be");
 }

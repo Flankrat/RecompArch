@@ -15,17 +15,6 @@ inline uint32_t FramesSince(uint32_t now, uint32_t noted) {
   return int32_t(now - noted) < 0 ? 0 : now - noted;
 }
 
-// Whose controller moves which of the game's two players, for the host's motion frame: `portOf(player)` is the port
-// (0..3) that is this player (cores/x360/host/game_host.h PlayerPort), or -1.
-template <class Tick, class PortOf>
-void SetPadPorts(Tick& tick, const PortOf& portOf) {
-  int player = 0;
-  for (auto& to : tick.pad_port) {
-    const int port = portOf(player++);
-    to = port < 0 ? 0xFFFFFFFFu : uint32_t(port) + 1;   // (family.h RA_MOTION_NO_PAD)
-  }
-}
-
 // The menu page: the menu manager's list (+80 .. +84, 8 bytes each) holds the picture's parts;
 // the page itself is the (first) one of type 6 (+344). 0: none now.
 template <class Mem>

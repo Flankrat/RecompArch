@@ -45,7 +45,7 @@ void MotionService::SetPointer(uint32_t port, const Pointer& pointer)
 
 int MotionService::Tick(const RaMotionTick& tick, RaMotionOut& out)
 {
-    if (tick.struct_size < offsetof(RaMotionTick, pad_port) || out.struct_size < sizeof(RaMotionOut)) return RA_ERR_ARGS;
+    if (tick.struct_size < sizeof(RaMotionTick) || out.struct_size < sizeof(RaMotionOut)) return RA_ERR_ARGS;
     std::lock_guard g(m_lock);
     const float seconds = tick.seconds > 0 ? std::min(tick.seconds, 0.5f) : 1.0f / 30.0f;
     const uint32_t players = std::clamp<uint32_t>(tick.players, 1, RA_MOTION_PLAYERS);
@@ -64,9 +64,7 @@ int MotionService::Tick(const RaMotionTick& tick, RaMotionOut& out)
     {
         Player& p = m_players[i];
         Pad pad;
-        // (an Xbox 360 game's players needn't be the ports of their numbers: cores/x360/host/pad_players.h)
-        const uint32_t from = RA_HAS_FIELD(RaMotionTick, &tick, pad_port) && tick.pad_port[i] ? tick.pad_port[i] - 1 : i;
-        if (i >= players || !m_pads || !m_pads(from, pad)) pad = Pad{};
+        if (i >= players || !m_pads || !m_pads(i, pad)) pad = Pad{};
         const uint32_t ev = tick.events[i];
 
         // what the game says happened

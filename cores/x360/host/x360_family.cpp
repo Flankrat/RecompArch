@@ -623,10 +623,15 @@ void MixSink(const float* samples, uint32_t frames, uint32_t channels, uint32_t 
 }
 
 // ---------------------------------------------------------------- controllers
+bool ReadPad(unsigned port, RaPad& p) {
+  p = RaPad{};
+  p.struct_size = sizeof(p);
+  return g_host && port < 4 && g_host->pad(g_host, port, &p) == RA_OK && p.connected;
+}
+
 // The four ports of the host's Xbox controller mappings (Options > Controllers > Xbox
 // Controllers), and its test pads (runtime/input/test_pad.h), as ReXGlue's
-// input driver "recomparch" (the name the pad bridge's driver had until batch 8). ReXGlue sees players, not ports:
-// device n is player n for good, and which port plays as that player is pad_players.h's rule (game_host.h LookAtPads).
+// input driver "recomparch" (the name the pad bridge's driver had until batch 8)
 class HostPadDriver final : public rex::hid::IInputDriver {
  public:
   std::string_view GetName() const override { return "recomparch"; }
@@ -641,7 +646,7 @@ class HostPadDriver final : public rex::hid::IInputDriver {
   }
 
   rex::u64 GetDeviceRevision() const override {
-    const unsigned mask = LookAtPads();
+    const unsigned mask = Mask();
     if (mask != mask_) {
       mask_ = mask;
       revision_++;
@@ -651,22 +656,23 @@ class HostPadDriver final : public rex::hid::IInputDriver {
 
   void EnumerateDevices(std::vector<rex::hid::PadDevice>& out) override {
     out.clear();
-    const unsigned mask = LookAtPads();
-    for (unsigned player = 0; player < 4; player++) {
-      if (!(mask & (1u << player))) continue;
+    const unsigned mask = Mask();
+    for (unsigned port = 0; port < 4; port++) {
+      if (!(mask & (1u << port))) continue;
       rex::hid::PadDevice d;
-      d.id = rex::hid::PadDeviceID{player + 1};   // (0 is no pad)
-      d.name = "RecompArch controller " + std::to_string(player + 1);
+      d.id = rex::hid::PadDeviceID{port + 1};   // (0 is no pad)
+      d.name = "RecompArch controller " + std::to_string(port + 1);
       d.info.type = rex::hid::PadType::kX360;
-      // (without it ReXGlue gives each new pad the first free place)
-      d.identity.xinput_slot = static_cast<rex::i32>(player);
+      // A controller is the player its port says, always: also alone on port 2, or back there while port 1's is away
+      // (the player chooses the ports in the settings). Without this ReXGlue gives each new pad the first free place.
+      d.identity.xinput_slot = static_cast<rex::i32>(port);
       out.push_back(std::move(d));
     }
   }
 
   rex::Result<rex::hid::PadState> GetDeviceState(rex::hid::PadDeviceID id) override {
     RaPad s;
-    if (!ReadPlayer(id, s))
+    if (id.value < 1 || !ReadPad((unsigned)id.value - 1, s))
       return rex::Err<rex::hid::PadState>(rex::ErrorCategory::kNotFound, "recomparch: pad gone");
     rex::hid::PadState p;
     p.buttons = s.buttons;
@@ -681,7 +687,7 @@ class HostPadDriver final : public rex::hid::IInputDriver {
 
   rex::Result<rex::hid::PadCapabilities> GetDeviceCapabilities(rex::hid::PadDeviceID id) override {
     RaPad s;
-    if (!ReadPlayer(id, s))
+    if (id.value < 1 || !ReadPad((unsigned)id.value - 1, s))
       return rex::Err<rex::hid::PadCapabilities>(rex::ErrorCategory::kNotFound, "recomparch: pad gone");
     // a standard wired Xbox 360 controller: every button and axis, both motors
     rex::hid::PadCapabilities c;
@@ -694,15 +700,19 @@ class HostPadDriver final : public rex::hid::IInputDriver {
   }
 
   rex::Result<void> SetDeviceVibration(rex::hid::PadDeviceID id, const rex::hid::PadVibration& v) override {
-    const int port = PlayerPort(Player(id));
-    if (port < 0) return rex::Err(rex::ErrorCategory::kNotFound, "recomparch: no such pad");
-    g_host->rumble(g_host, (uint32_t)port, v.left_motor, v.right_motor);
+    if (id.value < 1 || id.value > 4) return rex::Err(rex::ErrorCategory::kNotFound, "recomparch: no such pad");
+    g_host->rumble(g_host, (uint32_t)id.value - 1, v.left_motor, v.right_motor);
     return rex::Ok();
   }
 
  private:
-  static int Player(rex::hid::PadDeviceID id) { return id.value < 1 || id.value > 4 ? -1 : (int)id.value - 1; }
-  static bool ReadPlayer(rex::hid::PadDeviceID id, RaPad& s) { return PlayerPad(Player(id), s); }
+  static unsigned Mask() {
+    unsigned mask = 0;
+    RaPad s;
+    for (unsigned port = 0; port < 4; port++)
+      if (ReadPad(port, s)) mask |= 1u << port;
+    return mask;
+  }
   mutable unsigned mask_ = 0;
   mutable rex::u64 revision_ = 1;
 };

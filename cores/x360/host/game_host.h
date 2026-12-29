@@ -24,14 +24,6 @@ const RaHost* GameMotionHost();
 // (x360_family.cpp, FamilyOpen) the host the game's hooks use from now on
 void SetGameHost(const RaHost* host);
 
-// The controllers as the game's players have them: which port is which player is pad_players.h's rule, one for ReXGlue's
-// input driver (x360_family.cpp) and for a game's hooks. LookAtPads reads the four ports now; a bit for each player who
-// has a controller. PlayerPort: the port (0..3) that was this player (0 is player 1) at the last look, or -1.
-// PlayerPad: that port's state now; false when there is none. Without a host nobody has a controller.
-unsigned LookAtPads();
-int PlayerPort(int player);
-bool PlayerPad(int player, RaPad& pad);
-
 // Writes a line to the host's log under "x360" (nothing without a host).
 void GameLog(RaLogLevel level, const char* text);
 

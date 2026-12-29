@@ -13,7 +13,6 @@
 #include "motion/motion_slots.h"
 #include "motion/motion_smooth.h"
 #include "motion/motion_voice.h"
-#include "../../cores/x360/host/pad_players.h"
 #include "../../recipes/x360/freeriders/hooks/menu_rules.h"
 
 #include <algorithm>
@@ -746,51 +745,6 @@ void TestFreeRidersMenus()
     }
 }
 
-// ---- which controller moves which player (RaMotionTick.pad_port), as Free Riders' hook fills it in by the Xbox 360
-// core's rule (cores/x360/host/pad_players.h)
-void TestPadPorts()
-{
-    recomparch::PadPlayers players;
-    MotionService s = MakeService();
-    const auto play = [&](unsigned there, uint32_t count, int jumps) {   // (a bit for each port; the port that jumps)
-        for (int p = 0; p < 4; p++) s_pads[p] = Pad{}, s_pads[p].connected = there >> p & 1u;
-        RaMotionOut o = Run(s, RA_MOTION_RACE, 3, count);
-        for (int i = 0; i < 12; i++)
-        {
-            s_pads[jumps].buttons = i >= 2 && i < 6 ? 0x1000 : 0;   // (held, then let go: a jump at one of the two)
-            players.Update(there, s_pads[jumps].buttons ? 1u << jumps : 0, 0);
-            RaMotionTick t = Tick(RA_MOTION_RACE, count);
-            fr::SetPadPorts(t, [&](int player) { return players.PortOf(player); });
-            RaMotionOut now = NewOut();
-            Check(s.Tick(t, now) == RA_OK, "tick with ports ok");
-            for (int k = 0; k < 2; k++) o.race[k].jump |= now.race[k].jump, o.race[k].crouch |= now.race[k].crouch;
-        }
-        return (o.race[0].jump || o.race[0].crouch ? 1 : 0) | (o.race[1].jump || o.race[1].crouch ? 2 : 0);
-    };
-    Check(play(0b0010, 1, 1) == 1, "a controller only on port 2 moves player 1");
-    Check(play(0b0110, 2, 1) == 1 && play(0b0110, 2, 2) == 2, "controllers on ports 2 and 3 move players 1 and 2");
-    players = {};
-    Check(play(0b0011, 2, 0) == 1 && play(0b0011, 2, 1) == 2, "controllers on ports 1 and 2 move players 1 and 2");
-    players = {};
-    Check(play(0b0010, 2, 1) == 1, "nobody's controller moves player 2, not player 1's");
-    // a family built before the field: the port of the player's number, whatever lies behind its struct
-    RaMotionTick old = Tick(RA_MOTION_RACE);
-    old.struct_size = offsetof(RaMotionTick, pad_port);
-    old.pad_port[0] = 3;
-    ResetPads();
-    s_pads[0].buttons = 0x1000;
-    RaMotionOut o = NewOut();
-    bool moved = false;
-    for (int i = 0; i < 12; i++)
-    {
-        if (i == 6) s_pads[0].buttons = 0;
-        Check(s.Tick(old, o) == RA_OK, "a tick of an older family is taken");
-        moved |= o.race[0].jump || o.race[0].crouch;
-    }
-    Check(moved, "an older family's player 1 is port 1");
-    ResetPads();
-}
-
 int main(int, char** argv)
 {
     TestLayout();
@@ -803,7 +757,6 @@ int main(int, char** argv)
     TestSmoothing();
     TestDepth();
     TestFreeRidersMenus();
-    TestPadPorts();
     TestSensors(Check, argv[0]);   // (sensor_test.cpp: a real Kinect's side, batch 13)
     std::printf("%s: %d checks, %d failed\n", s_failures ? "FAILED" : "PASSED", s_checks, s_failures);
     return s_failures ? 1 : 0;

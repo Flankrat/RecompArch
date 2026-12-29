@@ -337,11 +337,12 @@ std::atomic<bool> g_ownerIdentified{false};
 std::atomic<u32> g_menuFrame{0};     // the game frame the menus or the title last ran
 bool g_skipHeld[RA_MOTION_PLAYERS] = {};
 bool StoryScene(u8* base) { return !Racing(base) && FramesSince(GameFrame(), g_menuFrame.load()) > 30; }
-void SkipEvents(u8* base, u32 players) {
+void SkipEvents(u8* base, const RaHost* h, u32 players) {
   const bool story = StoryScene(base);
   for (u32 i = 0; i < RA_MOTION_PLAYERS; i++) {
     RaPad p{};
-    const bool held = story && i < players && recomparch::x360::PlayerPad(int(i), p) && (p.buttons & 0x0010);
+    p.struct_size = sizeof(p);
+    const bool held = story && i < players && h->pad(h, i, &p) == RA_OK && p.connected && (p.buttons & 0x0010);
     if (held == g_skipHeld[i]) continue;
     g_skipHeld[i] = held;
     AddEvent(i, held ? RA_MOTION_EVENT_SKIP_HOLD : RA_MOTION_EVENT_SKIP_RELEASE);
@@ -384,21 +385,23 @@ u32 SeatedSkeleton(u8* base, u32 slot) {
 // one spot it was the second controller's: player 2 had the left half of the screen, the profile's
 // owner was "player 2" and nothing was saved. So the second skeleton comes only once the first is
 // the game's first player, and steps back if it ever has that place itself.
-u32 ConnectedPlayers();
-u32 Players(u8* base) {
+u32 ConnectedPlayers(const RaHost* h);
+u32 Players(u8* base, const RaHost* h) {
   static bool firstSeated = false;
   const u32 first = SeatedSkeleton(base, 0);
   if (first) firstSeated = first != 2;
-  const u32 n = ConnectedPlayers();
+  const u32 n = ConnectedPlayers(h);
   return n == 2 && firstSeated ? 2 : 1;
 }
-u32 ConnectedPlayers() {
+u32 ConnectedPlayers(const RaHost* h) {
   static const int forced = [] {
     const char* v = std::getenv("RECOMP_FR_PLAYERS");
     return v && (*v == '1' || *v == '2') ? *v - '0' : 0;
   }();
   if (forced) return u32(forced);
-  return recomparch::x360::PlayerPort(1) >= 0 ? 2 : 1;
+  RaPad p{};
+  p.struct_size = sizeof(p);
+  return h->pad(h, 1, &p) == RA_OK && p.connected ? 2 : 1;
 }
 
 // The game's skeleton frame (big-endian) from the host's (host byte order): every 4-byte word
@@ -486,13 +489,11 @@ REX_HOOK_RAW(sub_827707B0) {
 
   RaMotionTick tick{};
   tick.struct_size = sizeof(tick);
-  recomparch::x360::LookAtPads();   // (which controller is which player, for this frame)
-  SetPadPorts(tick, recomparch::x360::PlayerPort);
   RelayTick(base, h);
-  tick.players = RelayMode(base) ? 1 : Players(base);
+  tick.players = RelayMode(base) ? 1 : Players(base, h);
   const bool twoPlayerMenu = tick.players == 2 && !Racing(base) && Load8(base, kTwoPlayerMenu);
   tick.scene = Racing(base) ? RA_MOTION_RACE : twoPlayerMenu ? RA_MOTION_TWO_PLAYER_MENU : RA_MOTION_MENU;
-  SkipEvents(base, tick.players);
+  SkipEvents(base, h, tick.players);
   PageEvents(base);
   for (u32 i = 0; i < RA_MOTION_PLAYERS; i++) tick.events[i] = g_events[i].exchange(0);
   tick.seconds = seconds > 0.25f ? 0.0f : seconds;   // (a long gap: one plain sensor frame)
@@ -1019,8 +1020,8 @@ REX_HOOK_RAW(sub_8244C7A8) {
   if (h && logos) {
     const u32 step = Load32(base, logos + 20);
     RaPad p{};
-    recomparch::x360::LookAtPads();
-    if (step >= 2 && step <= 5 && recomparch::x360::PlayerPad(0, p) && (p.buttons & 0x3030))
+    p.struct_size = sizeof(p);
+    if (step >= 2 && step <= 5 && h->pad(h, 0, &p) == RA_OK && p.connected && (p.buttons & 0x3030))
       Store32(base, logos + 20, 0);   // (0x1000 A, 0x2000 B, 0x0010 START, 0x0020 BACK)
   }
   __imp__sub_8244C7A8(ctx, base);

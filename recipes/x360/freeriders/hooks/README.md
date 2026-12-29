@@ -25,10 +25,6 @@ cores/x360/game.cmake): Kinect without a sensor (batch 9 of the Xbox cores plan)
   game's own program too. RECOMP_FR_STARTUP_WAIT=0 turns the wait off,
   RECOMP_FR_STARTUP_TRACE=1 logs each worker's slot.
 
-Which controller is which player is the same rule as for every Xbox 360 game
-(cores/x360/host/pad_players.h, through game_host.h): "controller 1" and "controller 2" here are the
-players' controllers, not always the hub's ports 1 and 2.
-
 Switches (environment): RECOMP_FR_KINECT=0 (every hook runs the game's original), RECOMP_FR_RACE,
 RECOMP_FR_DEPTH=0 (no depth camera), RECOMP_FR_PROFILE=0 (the first player is a guest too: nothing
 is saved), RECOMP_FR_PLAYERS=1|2 (else a second skeleton while a
