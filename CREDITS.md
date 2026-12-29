@@ -503,13 +503,18 @@ that bend, D3D's vertex blending; for both renderers, not behind the console-fix
 `0041-scan-the-whole-lap-at-a-ring-wrap` (no commands lost where the title's pushbuffer ring wraps;
 for both renderers, not behind the console-fixes switch),
 `0050-ask-our-own-kernel-functions-first`, `0051-directory-object-argument-sizes`,
-`0052-tell-what-guest-memory-is-there`, `0053-tell-whether-the-physical-window-is-there` and
-`0054-hold-the-physical-window-with-the-ram` change
+`0052-tell-what-guest-memory-is-there`, `0053-tell-whether-the-physical-window-is-there`,
+`0054-hold-the-physical-window-with-the-ram` and `0060-fill-eight-pixels-at-a-time` (the software
+renderer's triangles in vectors; its new files `nv2a_fill.h` and `nv2a_fill_rows.h` are RecompArch's own, MIT too) change
 xboxrecomp's own files (MIT), and so do the single comment lines in `cores/xbox/toolkit-edits.json`;
 `0004-mute-opens-no-audio-device`, `0005-meter-the-final-mix` and `0007-apu-mix-sink` change
 `src/apu/apu_core.c`, which comes from xemu, so those patches are under LGPL-2.1-or-later like
 the file they change; `0024-load-the-encode-processors-program` changes `src/apu/apu_dsp.c` and is
 under LGPL-2.1-or-later for the same reason.
+Our own Xbox 360 test program (`tools/x360_test/`) is written from ReXGlue's and Xenia's description of
+the console's file format and system calls (headers under `include/rex/kernel/types/`, `include/rex/xenos/`,
+`src/kernel/`, BSD-3-Clause); no code of theirs, and nothing of the console's maker, is in it.
+
 The patches in `cores/x360/patches/rexglue/` are changes to ReXGlue's files and stay under
 ReXGlue's licence, BSD-3-Clause (written by RecompArch's contributors):
 `0001-gpu-frame-export-hand-each-title-frame-to-the-host-p.patch` (the frame export: each

@@ -404,7 +404,8 @@ if(WIN32 OR LINUX)
                               runtime/install/local_games.cpp runtime/install/title_db.cpp runtime/install/xbox_disc.cpp
                               runtime/install/rom_games.cpp runtime/install/rom_sets.cpp runtime/install/library_consoles.cpp
                               runtime/install/wii_key.cpp runtime/install/player_key.cpp runtime/install/key_setup.cpp runtime/install/xex_plain.cpp
-                              runtime/install/player_bios.cpp runtime/install/player_key_named.cpp runtime/install/tested_games.cpp runtime/install/game_file.cpp ${GAME_REGISTRY})
+                              runtime/install/player_bios.cpp runtime/install/player_key_named.cpp runtime/install/tested_games.cpp runtime/install/game_file.cpp
+                              runtime/install/folder_games.cpp ${GAME_REGISTRY})
     # encrypted games of the library consoles, made readable while they are installed (runtime/install/locked_games.h). Each console's
     # module says what a file is in every build; the decryption itself is only in one with RECOMP_PLAYER_KEYS
     target_sources(recomp_installer PRIVATE runtime/install/locked_games.cpp runtime/install/game_licence.cpp runtime/install/ps3_plain.cpp
@@ -601,7 +602,7 @@ if(WIN32 OR LINUX)
 
     # recomparch_rom_test: the small consoles' game files (runtime/install/rom_games.h) from file to
     # installed game, with made-up files
-    add_executable(recomparch_rom_test tools/rom_test/main.cpp tools/rom_test/sets.cpp)
+    add_executable(recomparch_rom_test tools/rom_test/main.cpp tools/rom_test/sets.cpp tools/rom_test/folders.cpp)
     target_link_libraries(recomparch_rom_test PRIVATE recomp_installer)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_rom_test PRIVATE /EHsc /utf-8 /std:c++latest)
@@ -813,20 +814,29 @@ if(WIN32 OR LINUX)
                                                 RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
     # recomparch_figures_test: a player's own figure files on the emulated Skylanders portal and
-    # Disney Infinity base, with made-up files (tools/figures_test)
-    add_executable(recomparch_figures_test tools/figures_test/main.cpp runtime/ios/usb/figures.cpp
+    # Disney Infinity base, with made-up files, and the choice of a real one (tools/figures_test)
+    add_executable(recomparch_figures_test tools/figures_test/main.cpp tools/figures_test/made_up_libusb.cpp
+                                           runtime/ios/usb/figures.cpp runtime/ios/usb/libusb_device.cpp
+                                           runtime/ios/usb/libusb_utils.cpp
+                                           runtime/ios/usb/real_portal.cpp
+                                           runtime/ios/usb/usb_utils.cpp
                                            runtime/ios/usb/figure_names.cpp
                                            runtime/ios/usb/figure_file.cpp runtime/ios/usb/usb_common.cpp
                                            runtime/ios/usb/emulated/skylander.cpp
                                            runtime/ios/usb/emulated/skylander_figure.cpp
                                            runtime/ios/usb/emulated/infinity.cpp)
-    target_include_directories(recomparch_figures_test PRIVATE runtime)
+    # (libusb's header only: its functions are the test's own; cmake/libusb.cmake, read further down)
+    target_include_directories(recomparch_figures_test PRIVATE runtime $<TARGET_PROPERTY:usb,INTERFACE_INCLUDE_DIRECTORIES>)
+    target_compile_definitions(recomparch_figures_test PRIVATE __LIBUSB__)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_figures_test PRIVATE /EHsc /utf-8 /std:c++latest)
         target_compile_definitions(recomparch_figures_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
     else()
         target_compile_options(recomparch_figures_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
         target_link_options(recomparch_figures_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    if(WIN32)
+        target_link_libraries(recomparch_figures_test PRIVATE cfgmgr32)   # (USB device names: usb_utils.cpp)
     endif()
     set_target_properties(recomparch_figures_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
@@ -1761,7 +1771,8 @@ if(WIN32 OR LINUX)
                               runtime/mods/patch_apply.cpp runtime/ios/disc.cpp ${RECOMP_PLATFORM_DIR}/sha1.cpp)
     # (library.cpp asks rom_games.cpp whether a file is a small console's game)
     add_executable(recomparch_damaged_test tools/damaged_test/main.cpp runtime/ui/library.cpp
-                                           runtime/install/rom_games.cpp runtime/install/rom_sets.cpp runtime/install/library_consoles.cpp ${RECOMP_READER_SOURCES})
+                                           runtime/install/rom_games.cpp runtime/install/rom_sets.cpp runtime/install/library_consoles.cpp
+                                           runtime/install/folder_games.cpp ${RECOMP_READER_SOURCES})
     target_link_libraries(recomparch_damaged_test PRIVATE recomp_snes_cartridge recomp_disc)
     add_executable(recomparch_fuzz tools/fuzz/fuzz.cpp tools/fuzz/archive.cpp tools/fuzz/disc_image.cpp ${RECOMP_READER_SOURCES}
                                    runtime/gx/hires.cpp runtime/mods/mods.cpp runtime/mods/mod_install.cpp
@@ -2045,8 +2056,9 @@ endif()
 # read back, pressed and closed (tools/second_window_test)
 if(WIN32 OR LINUX)
     if(WIN32)
-        add_executable(recomparch_second_window_test tools/second_window_test/main.cpp runtime/platform/win32/second_window.cpp)
-        target_link_libraries(recomparch_second_window_test PRIVATE d2d1 d3d11 dxgi dxguid user32 gdi32)
+        add_executable(recomparch_second_window_test tools/second_window_test/main.cpp runtime/platform/win32/second_window.cpp
+                                                     runtime/platform/win32/progress_dialog.cpp)
+        target_link_libraries(recomparch_second_window_test PRIVATE d2d1 d3d11 dxgi dxguid user32 gdi32 ole32 uuid)
     else()
         add_executable(recomparch_second_window_test tools/second_window_test/main.cpp runtime/platform/linux/second_window.cpp)
         target_link_libraries(recomparch_second_window_test PRIVATE SDL3::SDL3 pthread)

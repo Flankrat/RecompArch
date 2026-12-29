@@ -13,6 +13,8 @@
 namespace
 {
 const GameInfo* s_game = nullptr;   // the game being played (Region_Select)
+// Our own Xbox 360 test program (tools/x360_test) has a recipe like a game's, but isn't one: no list of games names it
+bool IsOwnTest(const GameInfo* g) { return strcmp(g->id, "owntest") == 0; }
 }   // namespace
 
 const GameInfo* Game_Current() { return s_game; }
@@ -32,7 +34,7 @@ std::string Game_SupportedList()
     // the games with a recipe (an experimental game is any other GameCube or Wii disc)
     std::string s;
     for (size_t i = 0; i < kGameCount; i++)
-        s += std::string(i ? "; " : "") + kGames[i]->title + " (" + kGames[i]->releaseNames + ")";
+        if (!IsOwnTest(kGames[i])) s += std::string(s.empty() ? "" : "; ") + kGames[i]->title + " (" + kGames[i]->releaseNames + ")";
     return s;
 }
 
@@ -44,7 +46,7 @@ std::string Game_XboxList()
     for (size_t i = 0; i < kGameCount; i++)
     {
         const GameInfo* g = kGames[i];
-        if (!Game_IsExternal(g)) continue;   // a GameCube/Wii game, not listed here
+        if (!Game_IsExternal(g) || IsOwnTest(g)) continue;   // a GameCube/Wii game, not listed here
         if (!out.empty()) out += "; ";       // separator only between entries
         out += g->title;
         out += " (";

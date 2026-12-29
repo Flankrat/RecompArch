@@ -22,6 +22,8 @@
 // (releases.h) records the release ID and the disc's title ID.
 // A small console's game (rom_games.h) is copied unchanged, with a kReleaseMarker file: one file, or a disc
 // image's or a game folder's files (rom_sets.h).
+// An unpacked GameCube or Wii disc (its sys/main.dol, as Dolphin writes it: disc_folder.h) gives the same install as its image, without
+// ra_hash.txt and source_image.txt.
 // Either way the output goes to "<dest>.partial" beside dest first. Only a finished copy takes
 // dest's place (a previous install is first renamed out of the way, then deleted), so an
 // install that fails or is cancelled can never leave a partly written game in dest.
