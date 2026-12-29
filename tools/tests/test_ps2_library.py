@@ -148,8 +148,8 @@ class LibraryTest(unittest.TestCase):
         def file(*programs, blocks=0):
             head = self.found((0x200000, {0x100: self.FIVE}, (0x200100,))) if blocks else self.found()
             head = head[:4] + struct.pack("<I", 2) + head[8:] + struct.pack("<I", len(programs))
-            return head + b"".join(struct.pack("<3I", unit, start, len(spans)) + b"".join(struct.pack("<2I", a, len(d)) for a, d in spans) + b"".join(d for _, d in spans)
-                                   for unit, start, spans in programs)
+            return head + b"".join(struct.pack("<4I", unit, start, len(spans), len(jumps)) + b"".join(struct.pack("<2I", a, len(d)) for a, d in spans) + struct.pack(f"<{len(jumps)}I", *jumps) + b"".join(d for _, d in spans)
+                                   for unit, start, spans, *jumps in programs)
         two = [(1, 0x40, [(0x40, code)]), (0, 0x80, [(0x80, code[:8]), (0x88, code[8:])])]
         for blocks in (0, 1):
             files, facts = build_library.generate(elf, file(*two, two[0], (1, 0, [(0, b"\xff" * 16)]), blocks=blocks))  # (one twice, one that is no program)
@@ -159,6 +159,11 @@ class LibraryTest(unittest.TestCase):
             self.assertIn("{&vu_programs0}", files["library.cpp"])
         many = build_library.generate(elf, file(*[(1, 8 * n, [(8 * n, code)]) for n in range(20)]))[0]
         self.assertEqual(sorted(n for n in many if n.startswith("vu_")), ["vu_programs0.cpp", "vu_programs1.cpp", "vu_programs2.cpp"])
+        # Where a jump by a register goes: nothing says it but what was seen while playing.
+        far = [(0x40, struct.pack("<4I", 0x48000000 | 3 << 11, 0x2FF, *nop)), (0x200, code)]
+        for jumps, there in (((), False), ((0x200,), True)):
+            text = build_library.generate(elf, file((1, 0x40, far, *jumps)))[0]["vu_programs0.cpp"]
+            self.assertEqual("if (m.pc == 0x0200) goto" in text, there)
         good = file(*two)
         for bad in (good[:-1], good[:30], file((2, 0, [(0, code)])), file((0, 0, [(0xFF8, code)])), file((1, 0, []))):
             self.assertFalse("vu_programs0.cpp" in build_library.generate(elf, bad)[0])

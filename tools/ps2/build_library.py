@@ -42,8 +42,41 @@ LIBRARY = """// written by tools/ps2/build_library.py
 static const MipsPiece* const pieces[] = {@PIECES@};
 @VU@
 static const Ps2Library library = {PS2_LIBRARY_ABI, (uint32_t)sizeof(ee::State), sizeof pieces / sizeof *pieces, pieces, (uint32_t)sizeof(vu::Machine), @VU_COUNT@, @VU_LIST@};
+#if defined(__x86_64__)
+// The vector units' programs are built with AVX2 (every PC since about 2013). On another PC they are left out, and the units are stepped: slower, the same.
+static bool HasAvx2()
+{
+    unsigned a, b, c, d;
+    __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(0u), "c"(0u));
+    if (a < 7)
+        return false;
+    __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1u), "c"(0u));
+    if ((c >> 27 & 3) != 3) // (the system keeps these registers, and there is AVX)
+        return false;
+    __asm__ volatile("xgetbv" : "=a"(a), "=d"(d) : "c"(0u));
+    if ((a & 6) != 6)
+        return false;
+    __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(7u), "c"(0u));
+    return b >> 5 & 1;
+}
+static const Ps2Library without = {PS2_LIBRARY_ABI, (uint32_t)sizeof(ee::State), sizeof pieces / sizeof *pieces, pieces, (uint32_t)sizeof(vu::Machine), 0, nullptr};
+extern "C" const Ps2Library* ps2_library(void) { return !library.vu_count || HasAvx2() ? &library : &without; }
+#else
 extern "C" const Ps2Library* ps2_library(void) { return &library; }
+#endif
 """
+# Around a file of vector unit programs: four lanes of 64 bits at once (runtime/ps2/ee_wide.h), whatever the rest of the library is built for.
+WIDE = ("""#if defined(__x86_64__)
+#include <immintrin.h>
+#ifndef __AVX2__
+#define __AVX2__ 1
+#endif
+#pragma clang attribute push(__attribute__((target("avx2"))), apply_to = function)
+#endif
+""", """#if defined(__x86_64__)
+#pragma clang attribute pop
+#endif
+""")
 EXPORT = """// written by tools/ps2/build_library.py (in the hub: library.c, by tools/build_rom_code.py)
 #include "ps2/ps2_game.h"
 #if defined(_WIN32)
@@ -68,7 +101,7 @@ def _found_blocks(data):
 
 
 def read_found_vu(data):
-    """[(unit, start, program memory)]: the vector units' programs of a found_code.bin (runtime/ps2/found_code.h). [] when there are none or something is wrong."""
+    """[(unit, start, program memory, where jumps by a register went)]: the vector units' programs of a found_code.bin (runtime/ps2/found_code.h). [] when there are none or something is wrong."""
     head = _found_blocks(data)
     if not head or data[4] != 2 or (head[0] and not read_found(data)):
         return []
@@ -79,18 +112,19 @@ def read_found_vu(data):
         count, = struct.unpack_from("<I", data, at)
         at += 4
         for _ in range(count):
-            unit, start, stretches = struct.unpack_from("<3I", data, at)
-            if unit > 1 or not stretches or stretches > vu_translate.SIZES[unit] // 8:
+            unit, start, stretches, jumps = struct.unpack_from("<4I", data, at)
+            if unit > 1 or not stretches or max(stretches, jumps) > vu_translate.SIZES[unit] // 8:
                 return []
-            spans = [struct.unpack_from("<2I", data, at + 12 + 8 * n) for n in range(stretches)]
-            at += 12 + 8 * stretches
+            spans = [struct.unpack_from("<2I", data, at + 16 + 8 * n) for n in range(stretches)]
+            to = struct.unpack_from(f"<{jumps}I", data, at + 16 + 8 * stretches)
+            at += 16 + 8 * stretches + 4 * jumps
             memory = bytearray(vu_translate.SIZES[unit])
             for address, size in spans:
                 if address + size > len(memory) or at + size > len(data):
                     return []
                 memory[address:address + size] = data[at:at + size]
                 at += size
-            out.append((unit, start, bytes(memory)))
+            out.append((unit, start, bytes(memory), to))
     except struct.error:
         return []
     return out
@@ -99,9 +133,9 @@ def read_found_vu(data):
 def vu_programs(found):
     """[vu_translate.Program]: each program that can be translated, once."""
     programs = {}
-    for unit, start, memory in read_found_vu(found):
+    for unit, start, memory, jumps in read_found_vu(found):
         try:
-            p = vu_translate.Program(memory, unit, start)
+            p = vu_translate.Program(memory, unit, start, jumps)
         except vu_translate.VuError:
             continue  # (it stays with the stepper)
         programs.setdefault(p.key(), p)
@@ -150,7 +184,7 @@ def generate(data, found=b""):
     programs = vu_programs(found)
     parts = [programs[n:n + VU_IN_A_FILE] for n in range(0, len(programs), VU_IN_A_FILE)]
     for n, part in enumerate(parts):
-        files[f"vu_programs{n}.cpp"] = vu_translate.translate(part, f"vu_programs{n}")
+        files[f"vu_programs{n}.cpp"] = WIDE[0] + vu_translate.translate(part, f"vu_programs{n}") + WIDE[1]
     if programs:
         facts["vector unit programs found while playing"] = len(programs)
     vu = "\n".join(f"extern const vu::Library vu_programs{n};" for n in range(len(parts)))

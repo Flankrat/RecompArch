@@ -136,6 +136,7 @@ struct Beside
     CalcFlags last;         // of the latest calculation, shown or not
     CalcFlags calc[4];      // on their way, oldest first; which parts count says the Moment
     uint32_t status_set[4], clip[4];
+    uint32_t at;            // the moment it was left at (large programs, whose blocks are functions of their own)
 };
 inline __attribute__((always_inline)) void Enter(const Machine& m, Beside& b)
 {

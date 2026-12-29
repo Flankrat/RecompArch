@@ -104,8 +104,23 @@ void ShowEverything(Machine& m)
     m.old_left = 0;
 }
 
+bool IsBuilt(const Piece& p, uint32_t pc)
+{
+    const uint32_t pair = pc / 8 - p.first_pair;
+    return pair < p.pairs && p.entry_at[pair] != Piece::NONE;
+}
+// A jump by a register has come to m.pc, and nothing is built there.
+void Jumped(Machine& m)
+{
+    const uint32_t pair = (m.pc & m.code_mask) / 8;
+    if (!m.jumped || (m.told[pair / 64] >> pair % 64 & 1))
+        return;
+    m.told[pair / 64] |= 1ull << pair % 64;
+    m.jumped(m, m.start, pair * 8);
+}
 void Pair(Machine& m)
 {
+    m.was_built = false;
     m.pc &= m.code_mask;
     uint32_t word[2]; // lower, upper
     __builtin_memcpy(word, m.code + m.pc, 8);
@@ -137,7 +152,10 @@ void Pair(Machine& m)
         if (l->pipe == Pipe::EFU && m.p_coming) // (freed one cycle before its result would show)
             m.cycles = std::max(m.cycles, --m.p_at);
         if (l->pipe == Pipe::BRANCH)
+        {
             m.cycles = std::max({m.cycles, m.vi_ready[IS(lo)], l->run == op_ibeq || l->run == op_ibne ? m.vi_ready[IT(lo)] : 0});
+            m.by_register = l->run == op_jr || l->run == op_jalr;
+        }
     }
     ShowWhatIsReady(m);
     if (m.old_left > 0)
@@ -189,6 +207,8 @@ void Pair(Machine& m)
         m.pc = m.target;
         if (m.again)
             m.branch = 1, m.target = m.next_target, m.again = false;
+        else if (m.by_register && (!m.piece || !IsBuilt(*m.piece, m.pc & m.code_mask)))
+            Jumped(m);
     }
     if (m.ending && m.ending-- == 1)
     {
@@ -261,8 +281,14 @@ bool RunBuilt(Machine& m, int64_t until, bool to_handover)
 {
     const Piece& p = *m.piece;
     const uint32_t pc = m.pc & m.code_mask, pair = pc / 8 - p.first_pair;
-    if (pair >= p.pairs || m.branch || m.ending)
+    if (m.branch || m.ending)
         return false;
+    if (pair >= p.pairs || p.entry_at[pair] == Piece::NONE)
+    {
+        if (m.was_built) // (built code comes to such a place by a register, or because nobody could build it: noting that one once does no harm)
+            Jumped(m);
+        return false;
+    }
     for (uint32_t n = p.entry_at[pair]; n < p.entries && p.moments[n].pc == pc; n++)
         if (Matches(m, p, p.moments[n]))
         {
@@ -270,7 +296,7 @@ bool RunBuilt(Machine& m, int64_t until, bool to_handover)
             m.flags_first = 0;
             const int64_t before = m.cycles;
             p.run(m, n, until, to_handover);
-            return m.cycles != before;
+            return m.was_built = m.cycles != before;
         }
     return false;
 }
@@ -305,7 +331,10 @@ void Start(Machine& m, uint32_t address)
     m.pc = address & m.code_mask & ~7u; // (a pair is eight bytes)
     m.problem = nullptr;
     m.problem_told = false;
+    if (m.start != m.pc)
+        m.start = m.pc, __builtin_memset(m.told, 0, sizeof m.told);
     m.piece = m.library || m.unbuilt ? Find(m, m.pc) : nullptr;
+    m.was_built = m.by_register = false;
     m.branch = 0;
     m.again = false;
     m.ending = 0;
@@ -332,6 +361,7 @@ void Upload(Machine& m, uint32_t address, const void* data, uint32_t size)
             __builtin_memcpy(m.code + at, from, now);
             m.piece = nullptr; // (the rest of a program that runs is stepped)
             m.found_count = m.found_next = 0;
+            __builtin_memset(m.told, 0, sizeof m.told);
         }
         address += now, from += now, size -= now;
     }

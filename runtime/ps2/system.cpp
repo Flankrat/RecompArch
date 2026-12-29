@@ -47,9 +47,9 @@ System::System() : ram_(RAM_SIZE), scratch_(SCRATCH_SIZE), hardware_(0x10000), v
     vu::Reset(vu_[1], 1, &vu_memory_[0xC000], &vu_memory_[0x8000]);
     vu_[0].other = &vu_[1];
     vu_[0].user = vu_[1].user = this;
-    vu_[0].unbuilt = vu_[1].unbuilt = Unbuilt;
+    vu_[0].unbuilt = vu_[1].unbuilt = Unbuilt, vu_[0].jumped = vu_[1].jumped = Jumped;
     s_.vu[0] = &vu_[0], s_.vu[1] = &vu_[1];
-    s_.bus = {ram_.data(), scratch_.data(), this, ReadHardware, WriteHardware, CatchUp};
+    s_.bus = {ram_.data(), scratch_.data(), this, ReadHardware, WriteHardware, CatchUp, [](void* user) { return hw::Vu0Alone(((System*)user)->hw_); }};
     s_.cop0[COP0_STATUS] = STATUS_EIE | STATUS_IE;
     hw::Reset(hw_, ram_.data(), scratch_.data(), &vu_[0], &vu_[1]);
     hw_.d_ctrl = 1; // (the console's kernel has switched the transfers on before a program starts)
@@ -149,6 +149,11 @@ vu::Library System::Together(std::span<const vu::Library* const> parts, std::vec
     for (const vu::Library* l : parts)
         all.insert(all.end(), l->pieces, l->pieces + l->count);
     return {all.data(), (uint32_t)all.size()};
+}
+void System::Jumped(vu::Machine& m, uint32_t start, uint32_t to)
+{
+    if (auto& t = *(System*)m.user; t.found)
+        t.found->NoteVu(&m == &t.vu_[1], start, m.code, to);
 }
 void System::Unbuilt(vu::Machine& m, uint32_t start)
 {

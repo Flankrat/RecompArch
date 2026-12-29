@@ -28,7 +28,7 @@ once per state, at most MAX_STATES times.
 
 What isn't translated is left to the stepper: a pair that is no instruction, a branch or an end bit in the pair
 behind another one, states beyond MAX_STATES, and register jumps to a place no call of the program comes
-back to.
+back to and nobody has seen them go (`jumps`: where they went while the game was played).
 
 The files hold the program itself, translated: they are for the player who owns it, not to publish.
 """
@@ -43,6 +43,8 @@ ISA = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 CALC = 4          # vu_built.h, CALC_CYCLES
 MAX_STATES = 8    # how often one block is written at most
 MAC, STATUS, CLIP = 1, 2, 4
+MOST_TOGETHER = 48  # blocks in one function. With more of them the compiler's time grows out of hand (a game's program of 300 blocks: minutes),
+                  # so each becomes a function that ends in a jump to the next; what is kept beside the machine then lies in memory
 LONGEST = 12      # pairs of a block: it only runs when all of it fits into the time that is left, and the main
                   # processor may look at a unit after a few cycles; from a block's start on the rest runs built again
 SIZES = {0: 0x1000, 1: 0x4000}
@@ -339,13 +341,14 @@ class Flow:
 class Program:
     """Everything that can be reached from one start address."""
 
-    def __init__(self, memory, unit, start):
+    def __init__(self, memory, unit, start, jumps=()):
         size = SIZES[unit]
         if len(memory) > size:
             raise VuError(f"vector unit {unit} has {size} bytes of program memory, not {len(memory)}")
         if start < 0 or start >= size or start & 7:
             raise VuError(f"0x{start:x} is no start address")
         self.unit, self.start, self.mask = unit, start, size - 1
+        self.jumps = sorted({at for at in jumps if 0 <= at < size and not at & 7})  # where jumps by a register were seen to go
         words = struct.unpack(f"<{size // 4}I", bytes(memory) + bytes(size - len(memory)))
         self.pairs = [Pair(n * 8, words[2 * n], words[2 * n + 1]) for n in range(size // 8)]
         self._find()
@@ -377,8 +380,9 @@ class Program:
         return ([p.target(self.mask)] if p.branch in ("b", "bal") else [p.target(self.mask), behind]), True
 
     def _find(self):
-        self.heads, self.reached, self.returns = {self.start}, set(), set()
-        todo = [self.start]
+        self.jumps = [at for at in self.jumps if self.built(at)]
+        self.heads, self.reached, self.returns = {self.start, *self.jumps}, set(), set(self.jumps)
+        todo = [self.start, *self.jumps]
         while todo:
             at = todo.pop()
             if at in self.reached or not self.built(at):
@@ -470,7 +474,7 @@ class Program:
 
     def key(self):
         """The same for two programs that are built the same."""
-        return self.unit, self.start, tuple((at, self.pairs[at >> 3].lo, self.pairs[at >> 3].up) for at in self.read())
+        return self.unit, self.start, tuple(self.jumps), tuple((at, self.pairs[at >> 3].lo, self.pairs[at >> 3].up) for at in self.read())
 
     # --- writing ---
     def write(self, name):
@@ -478,11 +482,15 @@ class Program:
         moments = {k: n for n, k in enumerate(entries)}
         def moment(at, state):
             return moments.setdefault((at, state), len(moments))
-        body = []
+        body, apart = [], len(entries) > MOST_TOGETHER
+        ways = "(Machine& __restrict m, Beside& __restrict b, int64_t until, bool to_handover)"
+        def out_at(number):
+            return f"{{ b.at = {number}; return; }}" if apart else f"{{ at = {number}; goto out; }}"
         for number, (at, state) in enumerate(entries):
             b = self.blocks[at, state]
-            body.append(f"L{number}: // 0x{at:04X}, {b.pairs} pairs, {b.cycles} cycles")
-            body.append(f"    if (m.cycles + {b.last} >= until) {{ at = {number}; goto out; }}")
+            body.append(f"{f'void {name}_{number}{ways}' if apart else f'L{number}:'} // 0x{at:04X}, {b.pairs} pairs, {b.cycles} cycles")
+            body += ["{"] * apart
+            body.append(f"    if (m.cycles + {b.last} >= until) {out_at(number)}")
             body.append("    {")
             for n, (_, which) in enumerate(state.flags):
                 body += [f"        const CalcFlags calc{n} = b.calc[{n}];"] * bool(which & (MAC | STATUS))
@@ -492,9 +500,11 @@ class Program:
             body += ["        " + line for line in b.keep]
             body.append(f"        m.cycles += {b.cycles}; m.pairs_built += {b.pairs};")
             def leave(to):
-                return f"{{ at = {moment(to, b.state)}; goto out; }}"
+                return out_at(moment(to, b.state))
             def go(to):
-                return f"goto L{moments[to, b.state]};" if (to, b.state) in self.blocks else leave(to)
+                if (to, b.state) not in self.blocks:
+                    return leave(to)
+                return f"[[clang::musttail]] return {name}_{moments[to, b.state]}(m, b, until, to_handover);" if apart else f"goto L{moments[to, b.state]};"
             if b.kind == "end":
                 body += ["        m.running = false;", "        " + leave(b.behind)]
             elif b.kind == "register":
@@ -513,6 +523,7 @@ class Program:
                     else:
                         body.append(f"        {when}{go(to)}")
             body.append("    }")
+            body += ["}"] * apart
         rows, table = [], []
         for (at, state), _ in sorted(moments.items(), key=lambda x: x[1]):
             regs = {}
@@ -542,9 +553,15 @@ class Program:
         out.append(f"const Late {name}_late[] = {{{_wrap(rows or ['{}'])}}};")
         out += [f"const Moment {name}_moments[] = {{", *table, "};"]
         out.append(f"const uint16_t {name}_entry[] = {{{_wrap(entry_at)}}};")
-        out += [f"void {name}_run(Machine& __restrict m, uint32_t at, int64_t until, bool to_handover)", "{", "    Beside b;", "    Enter(m, b);", "    switch (at)", "    {"]
-        out += [f"    case {n}: goto L{n};" for n in range(len(entries))]
-        out += ["    default: return;", "    }", *body, "out:", f"    Leave(m, {name}_moments[at], {name}_late, b);", "    (void)to_handover;", "}"]
+        run = [f"void {name}_run(Machine& __restrict m, uint32_t at, int64_t until, bool to_handover)", "{"]
+        if apart:
+            out += [f"void {name}_{n}{ways};" for n in range(len(entries))] + body
+            out.append(f"void (*const {name}_blocks[]){ways} = {{{_wrap([f'{name}_{n}' for n in range(len(entries))])}}};")
+            out += [*run, f"    if (at >= {len(entries)})", "        return;", "    Beside b;", "    Enter(m, b);", f"    {name}_blocks[at](m, b, until, to_handover);",
+                    f"    Leave(m, {name}_moments[b.at], {name}_late, b);", "}"]
+        else:
+            out += [*run, "    Beside b;", "    Enter(m, b);", "    switch (at)", "    {", *[f"    case {n}: goto L{n};" for n in range(len(entries))],
+                    "    default: return;", "    }", *body, "out:", f"    Leave(m, {name}_moments[at], {name}_late, b);", "    (void)to_handover;", "}"]
         out.append(f"const Piece {name} = {{{self.unit}, 0x{self.start:04X}, {name}_code, {len(stretches)}, {name}_moments, {len(entries)}, "
                    f"{name}_entry, {first}, {len(entry_at)}, {name}_late, {name}_run}};")
         return out

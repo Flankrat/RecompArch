@@ -18,46 +18,69 @@ constexpr uint32_t FORMAT = 2, MOST_ENTRIES = FoundCode::BLOCK / 4;
 constexpr uint32_t VU_SIZES[2] = {0x1000, 0x4000};
 } // namespace
 
-void FoundCode::NoteVu(uint32_t unit, uint32_t start, const uint8_t* code)
+// Everything the program can reach from its start and from where jumps by a register have gone.
+void FoundCode::VuProgram::Walk(const uint8_t* code)
 {
-    if (unit > 1 || programs_.size() >= MOST_PROGRAMS)
-        return;
     const uint32_t size = VU_SIZES[unit], mask = size - 1;
     std::vector<uint8_t> reached(size / 8);
-    std::vector<uint32_t> todo{start & mask & ~7u};
+    std::vector<uint32_t> todo(jumps.begin(), jumps.end());
+    todo.push_back(start);
     while (!todo.empty())
     {
         const uint32_t at = todo.back();
         todo.pop_back();
-        if (std::exchange(reached[at / 8], 1))
+        if (reached[at / 8] & 1)
             continue;
+        reached[at / 8] |= 1;
         uint32_t low, high;
         std::memcpy(&low, code + at, 4), std::memcpy(&high, code + at + 4, 4);
         const uint32_t next = (at + 8) & mask, behind = (at + 16) & mask, kind = high >> 31 ? 0 : low >> 25; // (bit 31: the lower half is a number)
-        const bool jumps = kind >= 0x20 && kind <= 0x2F && kind != 0x22 && kind != 0x23 && kind != 0x26 && kind != 0x27 && kind != 0x2A && kind != 0x2B, by_register = kind == 0x24 || kind == 0x25;
-        if (!jumps && !(high >> 30 & 1))
+        const bool jumps_on = kind >= 0x20 && kind <= 0x2F && kind != 0x22 && kind != 0x23 && kind != 0x26 && kind != 0x27 && kind != 0x2A && kind != 0x2B, by_register = kind == 0x24 || kind == 0x25;
+        if (!jumps_on && !(high >> 30 & 1))
         {
             todo.push_back(next);
             continue;
         }
         reached[next / 8] |= 2; // (the pair behind a branch or an end runs too, but doesn't lead on)
-        if (jumps && !by_register)
+        if (jumps_on && !by_register)
             todo.push_back((at + 8 + ((low & 0x7FF) ^ 0x400) * 8 - 0x400 * 8) & mask);
-        if (jumps && kind != 0x20 && kind != 0x24) // (a call comes back, a question may be answered with no; 0x24 goes back)
+        if (jumps_on && kind != 0x20 && kind != 0x24) // (a call comes back, a question may be answered with no; 0x24 goes back)
             todo.push_back(behind);
     }
-    VuProgram p{unit, start & mask & ~7u, {}, {}};
+    stretches.clear(), bytes.clear();
     for (uint32_t at = 0; at < size; at += 8)
         if (reached[at / 8])
         {
             if (at && reached[at / 8 - 1])
-                p.stretches.back() += 8;
+                stretches.back() += 8;
             else
-                p.stretches.push_back(at), p.stretches.push_back(8);
-            p.bytes.insert(p.bytes.end(), code + at, code + at + 8);
+                stretches.push_back(at), stretches.push_back(8);
+            bytes.insert(bytes.end(), code + at, code + at + 8);
         }
-    if (std::find(programs_.begin(), programs_.end(), p) == programs_.end())
-        programs_.push_back(std::move(p)), grown_ = true;
+}
+bool FoundCode::VuProgram::Same(const uint8_t* code) const
+{
+    size_t from = 0;
+    for (size_t n = 0; n < stretches.size(); from += stretches[n + 1], n += 2)
+        if (std::memcmp(code + stretches[n], &bytes[from], stretches[n + 1]))
+            return false;
+    return true;
+}
+void FoundCode::NoteVu(uint32_t unit, uint32_t start, const uint8_t* code, uint32_t jump)
+{
+    if (unit > 1)
+        return;
+    start &= (VU_SIZES[unit] - 1) & ~7u;
+    auto p = std::find_if(programs_.begin(), programs_.end(), [&](const VuProgram& x) { return x.unit == unit && x.start == start && x.Same(code); });
+    if (p == programs_.end())
+    {
+        if (programs_.size() >= MOST_PROGRAMS)
+            return;
+        p = programs_.insert(p, {unit, start, {}, {}, {}});
+        p->Walk(code), grown_ = true;
+    }
+    if (jump != NO_JUMP && p->jumps.insert(jump & (VU_SIZES[unit] - 1) & ~7u).second)
+        p->Walk(code), grown_ = true;
 }
 void FoundCode::Look(uint32_t at, const uint8_t* ram)
 {
@@ -119,9 +142,9 @@ bool FoundCode::Read(const std::filesystem::path& file)
         return false;
     for (uint32_t n = 0; n < programs; n++)
     {
-        VuProgram p{word(), word(), {}, {}};
-        const uint32_t stretches = word();
-        if (!in || p.unit > 1 || p.start >= VU_SIZES[p.unit] || (p.start & 7) || !stretches || stretches > VU_SIZES[p.unit] / 8)
+        VuProgram p{word(), word(), {}, {}, {}};
+        const uint32_t stretches = word(), jumps = word();
+        if (!in || p.unit > 1 || p.start >= VU_SIZES[p.unit] || (p.start & 7) || !stretches || stretches > VU_SIZES[p.unit] / 8 || jumps > VU_SIZES[p.unit] / 8)
             return false;
         uint32_t bytes = 0, end = 0;
         for (uint32_t k = 0; k < stretches; k++)
@@ -131,6 +154,11 @@ bool FoundCode::Read(const std::filesystem::path& file)
                 return false;
             p.stretches.push_back(at), p.stretches.push_back(some), bytes += some, end = at + some;
         }
+        for (uint32_t k = 0; k < jumps; k++)
+            if (const uint32_t to = word(); !in || (to & 7) || to >= VU_SIZES[p.unit])
+                return false;
+            else
+                p.jumps.insert(to);
         p.bytes.resize(bytes);
         if (!in.read((char*)p.bytes.data(), bytes))
             return false;
@@ -159,8 +187,10 @@ bool FoundCode::Write(const std::filesystem::path& file) const
         word((uint32_t)programs_.size());
         for (const VuProgram& p : programs_)
         {
-            word(p.unit), word(p.start), word((uint32_t)p.stretches.size() / 2);
+            word(p.unit), word(p.start), word((uint32_t)p.stretches.size() / 2), word((uint32_t)p.jumps.size());
             for (const uint32_t v : p.stretches)
+                word(v);
+            for (const uint32_t v : p.jumps)
                 word(v);
             out.write((const char*)p.bytes.data(), (std::streamsize)p.bytes.size());
         }
@@ -178,13 +208,13 @@ bool FoundCode::Write(const std::filesystem::path& file) const
 std::string FoundCode::List() const
 {
     std::string t;
-    char line[60];
+    char line[80];
     for (const auto& [block, versions] : blocks_)
         for (size_t n = 0; n < versions.size(); n++)
             for (const uint32_t at : versions[n].entries)
                 std::snprintf(line, sizeof line, "start %08X %u\n", at, (unsigned)n), t += line;
     for (const VuProgram& p : programs_)
-        std::snprintf(line, sizeof line, "vector unit %u start %04X %u bytes\n", p.unit, p.start, (unsigned)p.bytes.size()), t += line;
+        std::snprintf(line, sizeof line, "vector unit %u start %04X %u bytes %u jumps\n", p.unit, p.start, (unsigned)p.bytes.size(), (unsigned)p.jumps.size()), t += line;
     return t;
 }
 } // namespace ps2

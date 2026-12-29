@@ -72,6 +72,7 @@ struct Machine
 };
 void Reset(Machine& h, uint8_t* ram, uint8_t* scratch, vu::Machine* vu0, vu::Machine* vu1);
 void Run(Machine& h, int64_t now);
+bool Vu0Alone(const Machine& h); // nothing of this can do something to vector unit 0, neither now nor later, unless the processor begins it
 int64_t Next(const Machine& h); // when something is due next: compiled code should look up by then
 // Registers. False: not one of these. Addresses without the upper three bits; call Run first.
 bool Read(Machine& h, uint32_t address, void* out, uint32_t size);

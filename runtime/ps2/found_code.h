@@ -16,7 +16,7 @@
 // Memory is kept in blocks of 64 KB. A block has several versions when other code came to the same place later.
 //
 // The file, all in words of 32 bits: "PS2F", 2, how many blocks; for each: its address, how many entries, the entries (addresses), its 64 KB. Then how many vector
-// unit programs; for each: which unit, its start, how many stretches; for each of these its address and bytes; then the stretches themselves. (1: without those.)
+// unit programs; for each: which unit, its start, how many stretches, how many jumps; for each stretch its address and bytes; where the jumps go; then the stretches themselves. (1: without those.)
 #pragma once
 #include <cstdint>
 #include <filesystem>
@@ -42,8 +42,10 @@ public:
         if (uint8_t& s = seen_[at / 4]; s != (uint8_t)(time % 255 + 1))
             s = (uint8_t)(time % 255 + 1), Look(at, ram);
     }
-    // A program of vector unit 0 or 1 that nobody has built begins at `start`; `code`: the unit's program memory.
-    void NoteVu(uint32_t unit, uint32_t start, const uint8_t* code);
+    // A program of vector unit 0 or 1 that nobody has built begins at `start`; `code`: the unit's program memory. Or: the one that began there has
+    // jumped by a register to `jump`, where nothing is built (its code alone doesn't say where such a jump goes).
+    static constexpr uint32_t NO_JUMP = ~0u;
+    void NoteVu(uint32_t unit, uint32_t start, const uint8_t* code, uint32_t jump = NO_JUMP);
     // False: there is none, or it isn't one of ours (then nothing is taken from it).
     bool Read(const std::filesystem::path& file);
     bool Write(const std::filesystem::path& file) const; // beside it, then in its place
@@ -61,7 +63,9 @@ private:
         uint32_t unit, start;
         std::vector<uint32_t> stretches; // address, bytes, address, bytes ...
         std::vector<uint8_t> bytes;
-        bool operator==(const VuProgram&) const = default;
+        std::set<uint32_t> jumps; // where jumps by a register went
+        void Walk(const uint8_t* code);
+        bool Same(const uint8_t* code) const;
     };
     static constexpr size_t MOST_VERSIONS = 8, MOST_BLOCKS = 1024, MOST_PROGRAMS = 1000;
     std::vector<VuProgram> programs_;

@@ -505,6 +505,11 @@ void Run(Machine& h, int64_t now)
         first = std::min(first, TimerDue(h, n));
     h.quiet_until = first;
 }
+bool Vu0Alone(const Machine& h)
+{
+    auto& m = const_cast<Machine&>(h);
+    return !h.ask_anew && !h.vu[0]->running && !Runs(m, VIF0) && Due(m, A_VIF0) == NEVER && Due(m, A_FROM) == NEVER;
+}
 int64_t Next(const Machine& h)
 {
     int64_t first = h.blank_at;

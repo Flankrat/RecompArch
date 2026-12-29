@@ -1015,6 +1015,19 @@ void TestPlantedFaults()
         for (const uint32_t off : {0x7E00u, 0x7D00u})
             b.Put(0x12001010, off), Check(b.h.vu[1]->running && ahead() == 1, "one of them is wanted: " + std::to_string(ahead()));
     }
+    {   // is there anybody who can do something to unit 0? A transfer to VIF0, its program, a transfer out of the fast memory; not what unit 1 does
+        Bench b;
+        const auto until = [&](auto what) { for (int k = 0; k < 1000 && !what(); k++) b.Wait(10); return what(); };
+        Check(hw::Vu0Alone(b.h), "unit 0: nobody");
+        start(b, 1, Together({Program(Words(250, L_NOP)), {Mscal(0)}}));
+        Check(until([&] { return b.h.vu[1]->running; }) && hw::Vu0Alone(b.h), "unit 0: unit 1 runs");
+        start(b, 0, Together({Program(Words(250, L_NOP)), {Mscal(0)}}));
+        Check(!hw::Vu0Alone(b.h), "unit 0: a transfer to its data unit");
+        Check(until([&] { return b.h.vu[0]->running; }) && !hw::Vu0Alone(b.h), "unit 0: its program");
+        Check(until([&] { vu::CatchUp(*b.h.vu[0], b.now); return hw::Vu0Alone(b.h); }) && !b.h.vu[0]->running, "unit 0: nobody again");
+        b.Put(0x1000D010, 0x1000), b.Put(0x1000D080, 0), b.Put(0x1000D020, 64), b.Put(0x1000D000, 0x100);
+        Check(!hw::Vu0Alone(b.h), "unit 0: a transfer out of the fast memory");
+    }
     {   // a reset of the chip (CSR bit 9) leaves its memory alone
         Bench b;
         b.h.chip.memory[0x1234] = 0x5A;

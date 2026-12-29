@@ -1406,9 +1406,13 @@ void TestFoundCode()
         vu.NoteVu(1, 0x100, memory.data());
         const std::string one = vu.List();
         pair(0x138, 5), pair(0x98, 6), pair(0x3000, 7), vu.NoteVu(1, 0x100, memory.data());
-        Check(vu.Grown() && one == "vector unit 1 start 0100 104 bytes\n" && vu.List() == one, "found code: a vector unit's program: " + vu.List());
+        Check(vu.Grown() && one == "vector unit 1 start 0100 104 bytes 0 jumps\n" && vu.List() == one, "found code: a vector unit's program: " + vu.List());
         pair(0x210, nop, 0x3FF), vu.NoteVu(1, 0x100, memory.data()), vu.NoteVu(0, 0x100, memory.data()), vu.NoteVu(2, 0x100, memory.data());
-        found.NoteVu(1, 0x100, memory.data());
+        pair(0x300, nop), pair(0x308, 0x48000000 | 14 << 11), pair(0x310, nop); // a jump by a register went there (and one goes on from there, nobody knows where)
+        vu.NoteVu(1, 0x100, memory.data(), 0x300), vu.NoteVu(1, 0x100, memory.data(), 0x300);
+        const std::string jumped = vu.List();
+        Check(jumped.find("vector unit 1 start 0100 128 bytes 1 jumps\n") != std::string::npos, "found code: where a jump by a register went: " + jumped);
+        found.NoteVu(1, 0x100, memory.data(), 0x300);
         Check(vu.VuPrograms() == 3, "found code: one that differs, and the other unit's: " + std::to_string(vu.VuPrograms()));
     }
     list = found.List();

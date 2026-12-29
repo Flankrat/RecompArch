@@ -105,6 +105,7 @@ private:
     };
 
     static void Unbuilt(vu::Machine& m, uint32_t start);
+    static void Jumped(vu::Machine& m, uint32_t start, uint32_t to);
     static void Trapped(ee::State& s, ee::Trap what, uint32_t word);
     static void ReadHardware(void* user, uint32_t address, void* out, uint32_t size);
     static void WriteHardware(void* user, uint32_t address, const void* in, uint32_t size);

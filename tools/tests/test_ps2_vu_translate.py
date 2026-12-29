@@ -18,10 +18,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(TOOLS)
 sys.path[:0] = [os.path.join(TOOLS, "ps2"), TOOLS, os.path.join(TOOLS, "tests")]
+import build_library  # noqa: E402
 import vu_find  # noqa: E402
 import vu_translate as vt  # noqa: E402
 from cxx_compiler import find_cxx  # noqa: E402
@@ -608,10 +610,14 @@ class RunTest(unittest.TestCase):
                     programs.append(vt.Program(moved(random_program(rng, unit), by), unit, by))
                 except vt.VuError:
                     pass   # (it begins with something for the stepper)
+            # Both ways to write a program: its blocks together, and each a function of its own as in large ones.
+            with unittest.mock.patch.object(vt, "MOST_TOGETHER", 0 if seed // 2 % 2 else 10000):
+                text = vt.translate(programs)
+            self.assertEqual("musttail" in text, seed // 2 % 2 == 1)
             with tempfile.TemporaryDirectory() as d:
-                for name, text in (("p.cpp", vt.translate(programs)), ("driver.cpp", HAS_AVX2 + DRIVER)):
+                for name, what in (("p.cpp", text), ("driver.cpp", HAS_AVX2 + DRIVER)):
                     with open(os.path.join(d, name), "w", encoding="utf-8") as f:
-                        f.write(text)
+                        f.write(what)
                 exe, inc = os.path.join(d, "t.exe"), os.path.join(ROOT, "runtime")
                 def build(*extra):
                     r = self.start(cxx + ["-std=c++20", "-O1", "-w", "-I", inc, *extra, "-c", os.path.join(d, "p.cpp"), "-o", os.path.join(d, "p.o")])
@@ -623,7 +629,9 @@ class RunTest(unittest.TestCase):
                 build(*flags)
                 # Every other time with the widened numbers of ee_wide.h, where the machine has what they need.
                 if seed % 2 == 0 and self.start([exe]).returncode == 0:
-                    build(*flags, "-mavx2")
+                    with open(os.path.join(d, "p.cpp"), "w", encoding="utf-8") as f:   # (as in a game's library)
+                        f.write(build_library.WIDE[0] + text + build_library.WIDE[1])
+                    build(*flags, "-ffreestanding", "-nostdlibinc", "-nostdinc++", "-I", os.path.join(inc, "ps2", "kit"))
                 for args in ((seed, 3000, 8), (seed, 1500, 100), (seed, 300, 3000), (seed, 300, 300, "change")):
                     r = self.start([exe, *map(str, args)])
                     self.assertEqual(r.returncode, 0, f"seed {seed}, {args}: {r.stdout}{r.stderr}")
