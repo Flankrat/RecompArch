@@ -5,7 +5,7 @@
 | **Works on** | Windows and Linux. Not on Android yet |
 | **Your game as** | A homebrew program, `.elf`, or a disc image: `.iso`, `.cue` with its `.bin` file, or `.chd` |
 | **Key or system file** | None. RecompArch has its own stand-in for the console's system software |
-| **Building** | Usually under a minute, once |
+| **Building** | Homebrew: usually under a minute, once. A bought game takes a few minutes when you build it again after playing (see below) |
 | **New games** | Homebrew. **Bought games only begin to work** |
 
 This console is new in RecompArch and still experimental. **Don't expect to play a bought game at full speed yet.** You can

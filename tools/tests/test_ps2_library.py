@@ -66,6 +66,10 @@ def clang():
     return None if not cxx or "g++" in os.path.basename(cxx[0]).replace("clang++", "") else cxx
 
 
+class PS2Library(ctypes.Structure):  # (the beginning of runtime/ps2/ps2_game.h's)
+    _fields_ = [("abi", ctypes.c_uint32), ("state", ctypes.c_uint32), ("count", ctypes.c_uint32), ("pieces", ctypes.c_void_p), ("unit", ctypes.c_uint32), ("parts", ctypes.c_uint32)]
+
+
 class LibraryTest(unittest.TestCase):
     def test_built_from_its_own_files_alone(self):
         cxx = clang()
@@ -148,16 +152,61 @@ class LibraryTest(unittest.TestCase):
             get.restype = ctypes.POINTER(ctypes.c_uint32 * 3)
             self.assertEqual(get(1).contents[2], 3)
 
+    def found_with_programs(self, *programs, blocks=0):
+        """The same with vector unit programs: (unit, start, [(address, bytes)], where jumps by a register went ...) each."""
+        head = self.found((0x200000, {0x100: self.FIVE}, (0x200100,))) if blocks else self.found()
+        head = head[:4] + struct.pack("<I", 2) + head[8:] + struct.pack("<I", len(programs))
+        return head + b"".join(struct.pack("<4I", unit, start, len(spans), len(jumps)) + b"".join(struct.pack("<2I", a, len(d)) for a, d in spans) + struct.pack(f"<{len(jumps)}I", *jumps) + b"".join(d for _, d in spans)
+                               for unit, start, spans, *jumps in programs)
+
+    def test_the_hubs_way(self):
+        """tools/build_rom_code.py from the program file to the library: without found code, again, with found code of both kinds, and with a program more."""
+        import build_game_dll
+        import build_rom_code
+        try:
+            llvm = build_game_dll.find_llvm(None)
+        except SystemExit:
+            self.skipTest("no clang")
+        if not all(os.path.exists(build_game_dll.tool(llvm, t)[1]) for t in ("clang", "lld-link" if os.name == "nt" else "ld.lld")):
+            self.skipTest("no clang and lld")
+        nop, end = (0x8000033C, 0x2FF), (0x8000033C, 0x400002FF)
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:  # (Windows keeps a loaded library's file)
+            rom, missed, found, status = (os.path.join(d, n) for n in ("rom.bin", "missed_code.txt", "found_code.bin", "status"))
+            with open(rom, "wb") as f:
+                f.write(sample(1).elf())
+            open(missed, "w").close()
+            def go(name):
+                """How many files were compiled, how many pieces and vector unit libraries it holds. (Another name each time: a loaded library stays loaded.)"""
+                out = os.path.join(d, name)
+                r = subprocess.run([sys.executable, os.path.join(TOOLS, "build_rom_code.py"), "--core", "core_ps2", "--rom", rom, "--out", out, "--missed", missed, "--work", os.path.join(d, "work"),
+                                    "--status", status, "--llvm", llvm], capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                with open(status, encoding="utf-8") as f:
+                    self.assertTrue(f.read().startswith("ok "))
+                self.assertTrue(build_rom_code.holds_stamp(out, "core_ps2"))
+                get = ctypes.CDLL(out).recomp_ps2_game
+                get.restype = ctypes.POINTER(PS2Library)
+                return int(re.search(r"compiling (\d+) of", r.stdout)[1]), get(0).contents.count, get(0).contents.parts
+            files, pieces, parts = go("a.dll")
+            self.assertTrue(files > 3 and (pieces, parts) == (1, 0))
+            self.assertEqual(go("b.dll"), (0, 1, 0))
+            programs = [(1, 0, [(0, struct.pack("<6I", *nop, *end, *nop))])]
+            with open(found, "wb") as f:
+                f.write(self.found_with_programs(*programs, blocks=1))
+            more, pieces, parts = go("c.dll")
+            self.assertEqual(pieces, 2)
+            self.assertIn(parts, (0, 1))  # (0: a PC without AVX2)
+            programs.append((1, 0x100, [(0x100, struct.pack("<8I", *nop, *nop, *end, *nop))]))
+            with open(found, "wb") as f:
+                f.write(self.found_with_programs(*programs, blocks=1))
+            self.assertLessEqual(go("d.dll")[0], 2)  # the bodies and the tables; the found piece is as it was
+
     def test_vector_unit_programs(self):
         import build_library
         elf = sample(1).elf()
         nop, end = (0x8000033C, 0x2FF), (0x8000033C, 0x400002FF)
         code = struct.pack("<6I", *nop, *end, *nop)
-        def file(*programs, blocks=0):
-            head = self.found((0x200000, {0x100: self.FIVE}, (0x200100,))) if blocks else self.found()
-            head = head[:4] + struct.pack("<I", 2) + head[8:] + struct.pack("<I", len(programs))
-            return head + b"".join(struct.pack("<4I", unit, start, len(spans), len(jumps)) + b"".join(struct.pack("<2I", a, len(d)) for a, d in spans) + struct.pack(f"<{len(jumps)}I", *jumps) + b"".join(d for _, d in spans)
-                                   for unit, start, spans, *jumps in programs)
+        file = self.found_with_programs
         two = [(1, 0x40, [(0x40, code)]), (0, 0x80, [(0x80, code[:8]), (0x88, code[8:])])]
         for blocks in (0, 1):
             files, facts = build_library.generate(elf, file(*two, two[0], (1, 0, [(0, b"\xff" * 16)]), blocks=blocks))  # (one twice, one that is no program)
@@ -185,10 +234,8 @@ class LibraryTest(unittest.TestCase):
                     f.write(data)
             r = subprocess.run([sys.executable, os.path.join(TOOLS, "ps2", "build_library.py"), rom, lib, "--found", more, "--clang", *cxx], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            class Library(ctypes.Structure):
-                _fields_ = [("abi", ctypes.c_uint32), ("state", ctypes.c_uint32), ("count", ctypes.c_uint32), ("pieces", ctypes.c_void_p), ("unit", ctypes.c_uint32), ("parts", ctypes.c_uint32)]
             get = ctypes.CDLL(lib).recomp_ps2_game
-            get.restype = ctypes.POINTER(Library)
+            get.restype = ctypes.POINTER(PS2Library)
             self.assertEqual((get(2).contents.abi, get(2).contents.parts), (2, 1))
 
     @staticmethod
