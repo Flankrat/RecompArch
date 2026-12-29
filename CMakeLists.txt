@@ -2532,7 +2532,7 @@ list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/retro_vb/")
 # (consoles in preparation: only the tests use these files today. A folder that isn't there yet does no harm.
 # A console that gets a library of its own stays in this list: its own .cmake file names its files, and
 # without the line here they would be built into the program as well)
-foreach(console arm dreamcast n3ds ps2 ps3 psp vita)
+foreach(console arm dreamcast n3ds n64 ps2 ps3 psp vita)
     list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/${console}/")
 endforeach()
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/(install|platform)/")
