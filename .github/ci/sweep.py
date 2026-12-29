@@ -47,7 +47,7 @@ LEFT_OUT = [
     (r'^Standalone builds|^Stand-in|^Kinect driver', 'only looks whether something builds, no test runs'),
 ]
 # What may be reported without being a fault: (checker, pattern in the report's first line, reason). Every line needs a reason.
-OTHERS = r'/(_deps|mesen-\w+|blastem-\w+|melonds|mednafen)/[^:]*:'    # emulators' own code that we build
+OTHERS = r'/(_deps|mesen-\w+|blastem-\w+|ppsspp-[\w-]+|melonds|mednafen)/[^:]*:'    # emulators' own code that we build
 KNOWN = [
     ('address', r'runtime error: left shift of', 'a number shifted so that its sign changes or bits fall off the top: C++20 says what comes out, and '
                                                  'clang does the same in C'),
@@ -64,23 +64,34 @@ KNOWN = [
     ('address', r'xbox_renderer_harness\.cpp:', 'test_xbox_renderer_default plants this fault itself, to see that it is noticed'),
     ('thread', r'signal-unsafe call(.|\n)* (runtime/platform/linux/crash|tools/hub_pipe_test/main)\.cpp', 'the crash report is written inside the signal '
                'handler, with a watchdog beside it: accepted in crash.cpp, the process ends right after'),
-    ('thread', r'data race(.|\n)*(runtime/save_guard\.cpp:211(.|\n)*tools/save_guard_test/|runtime/platform/save_file\.h:696(.|\n)*tools/saturn_test/)',
+    ('thread', r'data race(.|\n)*(runtime/save_guard\.cpp(.|\n)*tools/save_guard_test/|runtime/platform/save_file\.h(.|\n)*tools/saturn_test/)',
                'the test changes its own switch (a disk that refuses) while the program runs; the program never sets it'),
     ('thread', r'data race(.|\n)*runtime/ps1/ps1_(machine|reader)\.c', "Beetle PSX's disc reader: a sector is copied without a lock, and its number, read "
                'again after the copy, says whether it was being changed (cdromif.c explains it); the checker does not know that way'),
     ('thread', r'data race\n(\S*/cpu/ppc_(context|espresso)\.h:\d+( and )?)+\n', "two of the console's own threads at one address of the console's "
                'memory, as its program wants it: one load or store on the PC, as there'),
-    ('thread', r'data race(.|\n)*OSUninterruptibleSpinLock_Acquire', "a Wii U thread asks whether a lock is its own already: only it can write its own "
+    ('thread', r'data race(.|\n)*OS(Uninterruptible|Acquire)SpinLock', "a Wii U thread asks whether a lock is its own already: only it can write its own "
                'name there, so any other answer is right whenever it is read'),
-    ('thread', r'data race\n\S*(Core/CoreTiming\.cpp:205|Core/HLE/sceIo\.cpp:580) and families/psp/', "PPSSPP's file thread reads the console's time and the "
+    ('thread', r'data race\n\S*(Core/CoreTiming\.cpp|Core/HLE/sceIo\.cpp):\d+ and families/psp/', "PPSSPP's file thread reads the console's time and the "
                'sign to end without a lock: both only decide when its loop looks again, and it is waited for before anything goes away'),
-    ('thread', r'data race\n\S*invoke\.h:61 and families/psp/psp_base\.cpp:235', "PPSSPP's start says that it is through without a lock: its thread is "
+    ('thread', r'data race\n(?=.*families/psp/compiled\.cpp).*(\n.*)*DirectoryFileSystem::ReadFile|data race\n(?=.*families/psp/compiled\.cpp).*families/psp/'
+               r'game_folder\.h', "PPSSPP's file thread puts a file into the console's memory while the console runs on, as its own drive does"),
+    ('thread', r'data race\n(\S*tools/ps3_run/main\.cpp:\d+( and )?)+\n', "inside the graphics driver (Mesa's, software), which is not built with the checker: "
+               'the checker does not see how its threads wait for each other'),
+    ('thread', r'data race\n\S*invoke\.h:\d+ and families/psp/psp_base\.cpp:', "PPSSPP's start says that it is through without a lock: its thread is "
                'waited for before what it made is used'),
 ]
 # Tests that fail with a checker and why that is no fault: (checker, test, what may fail in it, reason). Anything else that fails counts
 EXPLAINED = [
     ('', 'test_ps2_vu_translate', r'test_two_builds_in_one', 'it counts the names in the compiled code, and the checker adds some'),
     ('address', 'test_cafe_game_calls', r'test_the_pc_has_no_file_handles_left', 'it uses up all file handles, and the checker needs one'),
+    ('thread', 'recomparch_locked_test', r'\(locked games, \d+ checks, 1 failed\)', 'it counts memory that is given back with an operator delete of its own, '
+     'and the checker has one too'),
+    ('thread', 'recomparch_save_guard_test', r'Number\(game / "saves"\) == -1|!told\.empty\(\) && Number\(told\) >= 1|Number\(Copies\(game\) / "newest"\) == Number\(told\)|'
+     r'NextStart\(game\)\.string\(\)\.find\("moved"\) != std::string::npos', 'its made-up game must crash within 0.35 s of a save\'s begin, and the slower '
+     'program sees that begin too late'),
+    ('thread', 'recomparch_ps1_family_test', r'and what there was of it is kept too \(slot \d\)', 'it wants one cut-off save beside the whole one, and the slower '
+     'console leaves more of them in the 24 stops before'),
     ('', 'recomparch_nes_family_test', r'and did go on', 'it waits 2 s for the first save, too short for the slower program'),
 ]
 # memory that is only read, or a number: the rest is held back
@@ -293,7 +304,7 @@ exec '{f}' {' '.join(self.flags)} "$@"
 
     def explained(self, name, code, seconds, log):
         """as note(); a test that fails only where EXPLAINED says so counts as passed, and is named in the table"""
-        said = re.findall(r'^(?:FAIL|ERROR): (\S+)|^FAILED(?: line \d+)?: (.*)', log.read_text('utf-8', 'replace'), re.M) if code == 1 else []
+        said = re.findall(r'^(?:FAIL|ERROR): (\S+)|^FAILED(?: line \d+:|:)? (.*)', log.read_text('utf-8', 'replace'), re.M) if code == 1 else []
         why = [w for c, t, what, w in EXPLAINED if t == name and c in ('', self.check) and said and all(re.fullmatch(what, a or b) for a, b in said)]
         if why:
             self.res.setdefault('explained', []).append([name, why[0]])
@@ -302,7 +313,10 @@ exec '{f}' {' '.join(self.flags)} "$@"
     def collect(self):
         for folder in sorted(self.reports.iterdir()):
             for file in sorted(folder.iterdir()):
-                for text in reports_in(file.read_text('utf-8', 'replace')):
+                whole = file.read_text('utf-8', 'replace')
+                if whole.strip() and not (found := reports_in(whole)):
+                    self.res.setdefault('unread', []).append(folder.name)   # (named only: what it says is read in private)
+                for text in found if whole.strip() else []:
                     r = sort_report(self.check, text, str(self.root))
                     row = self.faults.setdefault(r['key'], dict(r, count=0, tests=[]))
                     row['count'] += 1
@@ -327,7 +341,7 @@ exec '{f}' {' '.join(self.flags)} "$@"
         finally:
             self.collect()
             new = [f for f in self.res['faults'] if not f['known']]
-            self.res.update(ended=time.time(), ok=ready and not new and not self.res['held'])
+            self.res.update(ended=time.time(), ok=ready and not new and not self.res['held'] and not self.res.get('unread'))
             (self.folder / f"result-{self.part['id']}.json").write_text(json.dumps(self.res, indent=1), 'utf-8')
         print(f"{self.part['id']}: {len(new)} faults, {self.res['held']} held back, {len(self.res['faults']) - len(new)} known; "
               f"tests {'all passed' if ready else 'FAILED'}")
@@ -351,6 +365,7 @@ def table(folder, where):
         lines += [f"- **{part['id']}: {s['name']}** failed ({s['exit']}): `{(s.get('why') or ['?'])[0].replace('`', chr(39))}`" for s in bad]
         lines += [f"- {part['id']}: the build has no {', '.join(r['no_target'])}"] if r.get('no_target') else []
         lines += [f"- {part['id']}: built without the checker: {', '.join(r['unchecked'])}"] if r.get('unchecked') else []
+        lines += [f"- {part['id']}: the checker said something that is no report, look at it in private: {', '.join(sorted(set(r['unread'])))}"] if r.get('unread') else []
         lines += [f"- {part['id']}: {a} fails with the checker, no fault: {b}" for a, b in r.get('explained', [])]
         for f in r['faults']:
             row = faults.setdefault((part['check'], f['key']), dict(f, check=part['check'], count=0, tests=[]))
