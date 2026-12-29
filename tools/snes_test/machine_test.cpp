@@ -2,6 +2,7 @@
 // recomparch_snes_machine_test: a whole SNES (runtime/retro_mesen) with two programs of our own, one for each
 // processor (tools/snes_test/make_machine.py): picture, memory transfer, interrupt, pad, save, time and sound. No game file, no
 // file from a console. Sound programs arrive as games send them; "talk" gets its own directly (snes_machine_load_sound).
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -602,7 +603,7 @@ static void Clock()
     const std::vector<uint8_t> rom = Larger(spc7110clock_rom, 0x300000, spc7110clock_pieces);
     const uint16_t none[2] = {0, 0};
     const char* why = nullptr;
-    std::vector<uint8_t> kept;
+    std::vector<uint8_t> kept, first;
     for (int start = 0; start < 3; start++)
     {
         const char* how = start == 0 ? "never set" : start == 1 ? "kept" : "an hour later";
@@ -629,6 +630,8 @@ static void Clock()
         else
             CHECK(after == kept, "clock: the save changed though nobody set the clock (%s)", how);
         kept = after;
+        if (start == 0)
+            first = after;
         if (start < 2)
             LookClock(m, "clock", how);
         else
@@ -636,7 +639,27 @@ static void Clock()
         LookSpc7110(m, "spc7110clock", how);
         snes_machine_free(m);
     }
-    printf("clock: set, kept and gone on\n");
+    // The PC's clock was put back since: by a minute (a second would be over before a slow
+    // test asks) and by a year. The game's clock
+    // goes on from where it was; it used to jump 136 years
+    for (const uint64_t ahead : {60ull, 31536000ull})
+    {
+        SnesMachine* m = snes_machine_new(rom.data(), rom.size(), &why);
+        if (!m)
+            return;
+        uint32_t size;
+        uint8_t* save = snes_machine_save(m, &size);
+        std::vector<uint8_t> later = first;
+        const uint64_t when = (uint64_t)std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count() + ahead;
+        for (int k = 0; k < 8; k++)
+            later[0x2000 + 16 + k] = (uint8_t)(when >> 8 * (7 - k));
+        std::copy(later.begin(), later.end(), save);
+        for (int k = 0; k < 12; k++)
+            snes_machine_frame(m, none);
+        LookClock(m, "clock", "the PC's clock put back");
+        snes_machine_free(m);
+    }
+    printf("clock: set, kept, gone on, and calm when the PC's is put back\n");
 }
 #define ALL(name) {name##_rom, name##_rom + sizeof name##_rom}, name##_blocks, name##_sound_blocks
 static void MoreChips()
