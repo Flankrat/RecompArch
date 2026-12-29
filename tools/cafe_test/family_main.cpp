@@ -199,7 +199,7 @@ int main(int argc, char** argv)
         std::puts("usage: <library> <cafe_image.bin> <folder for saves> [options]");
         return 1;
     }
-    bool endsLikeMain = false;
+    bool endsLikeMain = false, endsAtStop = false;     // (endsAtStop: as the program does when the player ends a game, family_host.cpp)
     double seconds = 0, after = 0, pause = 0, press = 0, each = 0, stopPaused = 0;
     RaPad button{};
     std::vector<RaPad> pads;
@@ -251,6 +251,7 @@ int main(int argc, char** argv)
             laterValue = a.substr(equals + 1);
         }
         else if (a == "--ends-like-main") endsLikeMain = true;
+        else if (a == "--ends-at-stop") endsAtStop = true;
         else if (a.starts_with("--code=")) code = a.substr(7);
         else if (a.starts_with("--picture=")) picture = a.substr(10);
         else if (a.starts_with("--seen=")) { seen = a.substr(7); s_lists = true; }
@@ -291,6 +292,14 @@ int main(int argc, char** argv)
         std::printf("stop: %d\n", stopped);
         std::printf("it took %.1f s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - asked).count());
         bad += stopped != RA_OK;
+        if (endsAtStop)
+        {
+            std::fflush(stdout);
+#ifdef _WIN32
+            TerminateProcess(GetCurrentProcess(), (UINT)bad);     // (as platform.cpp: _Exit would tell the library to clean up under the game)
+#endif
+            std::_Exit(bad);
+        }
     };
     if (early == "before") stop();
     std::thread player([&] {
