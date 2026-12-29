@@ -1427,14 +1427,16 @@ static void TestCardStop()
     s_testSlot = 1;
     write(TestCard('k'), 0, kEnd);
     static std::unique_ptr<EndAsked> s_end;
-    g_saveFileFailRename = [](const std::filesystem::path&, const std::filesystem::path&) {
+    static int s_heldUp = -1;
+    g_saveFileFailRename = [](const std::filesystem::path&, const std::filesystem::path& to) {
         if (!s_end) s_end = std::make_unique<EndAsked>();
+        else if (to.parent_path().filename() == "Card B") s_heldUp = s_end->HeldUp();   // (and the test's game goes on)
         return false;
     };
     CHECK(StopWhileGameRuns(kLong));
     g_saveFileFailRename = nullptr;
-    CHECK(s_end && !s_end->HeldUp());
     s_end.reset();
+    CHECK(s_heldUp == 0);
     CHECK(OnDisk() == "kk");
     s_testSlot = 0;
     CHECK(OnDisk() == "jj");

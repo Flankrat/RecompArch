@@ -45,6 +45,7 @@
 #include "dreamcast/dc_saves.h"
 #include "dreamcast/dc_settings.h"
 #include "family/family.h"
+#include "platform/save_gate.h"
 
 namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
