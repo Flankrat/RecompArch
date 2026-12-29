@@ -531,6 +531,17 @@ def stencil_and_depth(t):
         t.box(*at, inputs=((3, green),))
         t.colour(f"pushed by {push}, range 0.25 to 0.75, control {control:#x}", at, (0, 255, 0, 255))
         t.depths.append((f"depth pushed by {push}, range 0.25 to 0.75, control {control:#x}", *at, None, want))
+    # A range that goes beyond what can be stored holds nothing back. One that has no beginning lets nothing through, and a push that is no
+    # number ends at 0: what the console makes of these two isn't known; they are here so that card and processor do the same
+    t.floats(0xA78, 0.0, 0.0)
+    for control, near, far, push, want in ((0x10, -1.0, 2.0, 0.0, 0.5), (0x10, -3.0, 1.0, 0.0, 0.5), (0x10, 0.0, 4.0, 0.0, 0.5), (1, NAN, 1.0, 0.0, None), (1, 0.0, 1.0, NAN, 0.0)):
+        at, = t.next()
+        t.one(0xA68, 0), t.one(0x1D78, 1), t.floats(0x394, 0.0, 1.0), t.box(*at, z=1.0, inputs=((3, red),))
+        t.one(0xA68, 1), t.one(0x1D78, control), t.floats(0x394, near, far), t.floats(0xA78, 0.0, push)
+        t.box(*at, inputs=((3, green),))
+        name = f"range {near} to {far}, pushed by {push}, control {control:#x}"
+        t.colour(name, at, (255, 0, 0, 255) if want is None else (0, 255, 0, 255))
+        t.depths.append((f"depth, {name}", *at, None, 1.0 if want is None else want))
     t.floats(0x394, 0.0, 1.0)
     t.one(0xA68, 0), t.floats(0xA78, 0.0, 0.0)
     t.one(0x1D78, 0x10)  # held instead of cut
@@ -855,6 +866,11 @@ def points_and_lines(t):
     t.floats(0x1EE0, 4.0)
     draw(1, (68, 4))
     seen("a point four pixels wide", [(x, y) for x in range(66, 70) for y in range(2, 6)], (65, 3), (70, 3), (67, 1), (67, 6))
+    # a size that is none, or less than a pixel: one pixel
+    for n, size in enumerate((NAN, -4.0, 0.0)):
+        t.floats(0x1EE0, size)
+        draw(1, (100.5 + 8 * n, 2.5))
+        seen(f"a point of size {size}", [(100 + 8 * n, 2)], (99 + 8 * n, 2), (101 + 8 * n, 2), (100 + 8 * n, 1), (100 + 8 * n, 3))
     # its size from the corner program
     t.one(0x1FF4, 0x3FFFFF)
     t.corner_program([*PASS[:2], corner(1, a=source(IN, 0, "xxxx"), reads=8, out=6, out_four=True), corner(1, a=source(IN), reads=8, out=7, out_four=True, last=True)])
@@ -975,6 +991,30 @@ def clearing_swizzled(t):
             t.colour(f"cleared, pixel {x} {y}", at, (0x33, 0x66, 0x99, 255) if 2 <= x < 5 and 1 <= y < 5 else (2, 3, 4, 1))
 
 
+def beyond_the_largest(t):
+    """No target is larger than 4096 x 4096. A clearing that begins there or further out does nothing, one that reaches there ends there."""
+    plain(t)
+    flat, tall, pitch = 0x900000, 0x940000, 4096 * 4  # 4096 x 3 and 16 x 4100 pixels; what lies too far right would be in the next line
+    t.store(flat, [0x01020304] * (4096 * 3)), t.store(tall + 64 * 4090, [0x01020304] * (16 * 12))
+    t.one(0x1D90, 0xFF336699)
+    for place, line, wide, high, cut_x, cut_y in ((flat, pitch, (0, 8192), (0, 2), (4200, 100), (0, 2)), (flat, pitch, (0, 8192), (0, 2), (4096, 50), (0, 2)), (flat, pitch, (4096, 60), (0, 2), (0, 8192), (0, 2)),
+                                                  (flat, pitch, (0, 8192), (0, 2), (4090, 100), (0, 1)), (tall, 64, (0, 16), (0, 8192), (0, 16), (4097, 2)), (tall, 64, (0, 16), (0, 8192), (3, 2), (4094, 4))):
+        t.one(0x208, 1 << 8 | 2 << 5 | 8, line, place)
+        t.one(0x200, wide[1] << 16 | wide[0], high[1] << 16 | high[0]), t.one(0x8C0, cut_x[1] << 16 | cut_x[0], cut_y[1] << 16 | cut_y[0])
+        t.one(0x1D94, 0xF0)
+    t.one(0x200, WIDE << 16, HIGH << 16), t.one(0x8C0, WIDE << 16, HIGH << 16)
+    t.one(0x208, 1 << 8 | 2 << 5 | 8, WIDE * 4, COLOUR[0])
+    t.pixel_program([pixel(0x17, 0, a=pixel_source(PIN), reads=4, last=True)])
+    for name, place, size, line, looks, cleared in (
+            ("flat", flat, (4096, 3), pitch, ((0, 0), (3, 1), (104, 1), (120, 2), (4089, 0), (4090, 0), (4095, 0), (0, 1), (93, 1), (4090, 1), (0, 2)), {(4090, 0), (4095, 0)}),
+            ("tall", tall + 64 * 4090, (16, 12), 64, ((3, 3), (2, 4), (3, 4), (4, 5), (5, 5), (3, 6), (4, 7), (3, 8), (0, 8)), {(3, 4), (4, 5)})):
+        open_texture(t, place, 5, size, line)
+        for x, y in looks:
+            at, = t.next()
+            t.box(*at, inputs=((8, ((x + .5) / size[0], (y + .5) / size[1], 0.0, 1.0)),))
+            t.colour(f"cleared beyond the largest, {name}, pixel {x} {y}", at, (0x33, 0x66, 0x99, 255) if (x, y) in cleared else (2, 3, 4, 1))
+
+
 def edges_of_memory(t):
     """A pixel program that ends with the last byte of the graphics memory."""
     t.targets(False)
@@ -987,7 +1027,25 @@ def edges_of_memory(t):
         t.colour(f"a program {spare} bytes before the end of memory", at, (51, 255, 255, 255))
 
 
-def make(loose=0):
+def too_many_turns(t):
+    """Nine loops in each other of 128 turns each. Counted in 64 bits, so many instructions come round to a single one: nobody can draw this, and a card must not try."""
+    plain(t)
+    words = []
+    for idle in (0, 126, *[125] * 7):
+        words += [[0x3E << 24, 0, 0, 0]] * idle + [None]
+    end = 4 * (len(words) + 2)
+    words = [w or [3 << 24, ALWAYS << 18 | swizzle("xyzw", True) << 21, 1 << 31 | 128 << 2, end] for w in words]
+    t.pixel_program([*words, pixel(3, 0, a=pixel_source(REG), b=pixel_source(PIN), reads=1), pixel(1, 0, a=pixel_source(REG), last=True)])
+    at, = t.next()
+    t.box(*at, inputs=((3, (1.0, 1.0, 1.0, 1.0)),))
+    t.colour("a drawing without an end", at, (0, 0, 0, 0))
+
+
+PARTS = (corner_operations, pixel_operations, pixel_packing, conditions, stencil_and_depth, mixing, textures, corners, points_and_lines, one_other_target, numbers_with_a_point,
+         clearing_swizzled, beyond_the_largest, edges_of_memory)
+
+
+def make(loose=0, parts=PARTS):
     t = Table(loose)
     for m in (0x194, 0x198, 0x18C):
         t.one(m, 0xFEED0000)
@@ -1005,7 +1063,7 @@ def make(loose=0):
     for place in COLOUR:
         t.store(place, [0] * (WIDE * HIGH))
     t.store(DEPTH, [0xFFFFFF00] * (WIDE * HIGH))
-    for part in (corner_operations, pixel_operations, pixel_packing, conditions, stencil_and_depth, mixing, textures, corners, points_and_lines, one_other_target, numbers_with_a_point, clearing_swizzled, edges_of_memory):
+    for part in parts:
         part(t)
     for place in (*COLOUR, DEPTH):
         t.words += [3, place, WIDE * HIGH]
@@ -1053,9 +1111,9 @@ def check(t, result, close=1.0):
     return wrong
 
 
-def run(command, folder, close=1.0, timeout=300):
+def run(command, folder, close=1.0, timeout=300, parts=PARTS):
     """Draws the whole table: command is ps3_run and its program, list.elf; more options may follow. Gives what is wrong, and what it said."""
-    table, data = make()
+    table, data = make(parts=parts)
     folder = pathlib.Path(folder)
     (folder / "list").write_bytes(data)
     r = subprocess.run([*map(str, command), "--folder", f"/dev_hdd0={folder}"], capture_output=True, timeout=timeout)

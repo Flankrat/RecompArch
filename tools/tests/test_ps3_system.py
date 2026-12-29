@@ -665,6 +665,31 @@ class CardTest(unittest.TestCase):
             for name in ("first", "third", "each"):
                 self.assertTrue(pictures[name][4] == pictures["processor"][4], name)
 
+    def table(self, parts, *options):
+        """Parts of ps3_drawings.py's table, with the card: what is wrong, and what was said."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
+            elf = pathlib.Path(t) / "list.elf"
+            build_program("list", elf)
+            r = subprocess.run([str(CARD_RUN), str(elf), "--card"], capture_output=True, timeout=120)  # (without a table it ends at once)
+            if r.returncode == 3:
+                self.skipTest(r.stderr.decode().strip())
+            wrong, said, _ = ps3_drawings.run([CARD_RUN, elf, *options], t, close=300, parts=parts)
+        return wrong, said
+
+    @unittest.skipUnless(GCC, "needs powerpc64-linux-gnu-gcc")
+    def test_numbers_a_card_must_not_get(self):
+        """Clearings beyond the largest target, points and depths whose numbers are none: the same as the processor makes of them."""
+        for how in ("--card", "--card-each"):
+            wrong, said = self.table((ps3_drawings.stencil_and_depth, ps3_drawings.points_and_lines, ps3_drawings.beyond_the_largest), how)
+            self.assertEqual(wrong, [], (how, said))
+
+    @unittest.skipUnless(GCC, "needs powerpc64-linux-gnu-gcc")
+    def test_too_many_turns_for_a_card(self):
+        for how in ("--card", "--card-each"):
+            wrong, said = self.table((ps3_drawings.too_many_turns,), "--most-work", "100000", how)
+            self.assertEqual(wrong, [], (how, said))
+            self.assertIn("with this many turns on the graphics card", said)
+
     def run_card(self, how, folder):
         elf = os.environ.get("RECOMP_PS3_TRIANGLES")
         if not elf:
