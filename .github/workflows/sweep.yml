@@ -9,9 +9,6 @@ name: Checkers
 run-name: "Checkers: ${{ inputs.ref || 'main' }} (${{ inputs.checks || 'both' }})"
 
 on:
-  # FOR THE TRIALS ONLY, goes out before the pull request is ready
-  push:
-    branches: [ci/sweep]
   workflow_dispatch:
     inputs:
       ref:
@@ -61,7 +58,7 @@ jobs:
           SWEEP_REF: ${{ inputs.ref }}
           SWEEP_CHECKS: ${{ inputs.checks || 'both' }}
           SWEEP_PARTS: ${{ inputs.parts }}
-          SWEEP_ONLY: ${{ inputs.only || 'locked_test save_guard_test second_window_test ps1_family_test test_cafe_game_calls test_vita_family gb_test' }}
+          SWEEP_ONLY: ${{ inputs.only }}
         run: |
           python -m pip install --quiet --disable-pip-version-check pyyaml==6.0.3
           python .github/ci/sweep.py plan "$RUNNER_TEMP/plan"

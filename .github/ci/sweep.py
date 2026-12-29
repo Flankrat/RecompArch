@@ -92,6 +92,8 @@ EXPLAINED = [
      'program sees that begin too late'),
     ('thread', 'recomparch_ps1_family_test', r'and what there was of it is kept too \(slot \d\)', 'it wants one cut-off save beside the whole one, and the slower '
      'console leaves more of them in the 24 stops before'),
+    ('thread', 'test_dreamcast', r'test_machine', 'the console\'s own check has 300 s, too short for the slower program'),
+    ('thread', 'test_dreamcast_family', 'time', 'it plays a console more than a hundred times: not through in the time a test has here'),
     ('', 'recomparch_nes_family_test', r'and did go on', 'it waits 2 s for the first save, too short for the slower program'),
 ]
 # memory that is only read, or a number: the rest is held back
@@ -233,10 +235,13 @@ exec '{f}' {' '.join(self.flags)} "$@"
         folder.mkdir(exist_ok=True)
         common = f"log_path={folder}/r:symbolize=1:external_symbolizer_path={self.env['LLVM_BIN']}/llvm-symbolizer"
         # detect_leaks=0: a test program that ends without giving everything back harms nobody, and there are many
-        # detect_stack_use_after_return=0: the runtime switches stacks itself (platform/linux/fiber.cpp)
+        # detect_stack_use_after_return=0: the runtime switches stacks itself (platform/linux/fiber.cpp). Not for the Python tests: the
+        # Vita's console leaves a signal handler with siglongjmp, and without this the checker takes its own old marks on the stack for a
+        # fault then (it says so itself: "False positive error reports may follow")
         # exitcode=0 (thread): the test's own result stays visible; the reports are counted from the files
         # handle_segv=0 (thread): a crash ends the program as without a checker, and doesn't pass because of exitcode=0
-        return dict(env, ASAN_OPTIONS=common + ':detect_leaks=0:halt_on_error=0:detect_stack_use_after_return=0:allocator_may_return_null=1:detect_odr_violation=1',
+        return dict(env, ASAN_OPTIONS=common + ':detect_leaks=0:halt_on_error=0:allocator_may_return_null=1:detect_odr_violation=1' +
+                    (':detect_stack_use_after_return=0' if self.part['kind'] == 'cpp' else ''),
                     UBSAN_OPTIONS=common + ':print_stacktrace=1', TSAN_OPTIONS=common + ':halt_on_error=0:exitcode=0:second_deadlock_stack=1:history_size=4:handle_segv=0:handle_sigbus=0')
 
     def execute(self, name, script, env=None, seconds=SECONDS):
@@ -285,6 +290,8 @@ exec '{f}' {' '.join(self.flags)} "$@"
         self.env['RECOMP_LLVM'] = self.compiler()
         seconds = json.loads((parts.HERE / 'times.json').read_text('utf-8')).get('linux', {})
         work.sort(key=lambda w: -seconds.get(w[0], 1))
+        if self.check == 'thread':   # (56 busy threads that all ask for one flag keep the checker's own lock from the one that wants to set it: for ever)
+            work = [(n, re.sub(r'(out/recomparch_cafe_test)\b', r'\1 --load=2', s), e) for n, s, e in work]
         self.testing = True
         try:
             good = self.side_by_side(work)
@@ -305,7 +312,7 @@ exec '{f}' {' '.join(self.flags)} "$@"
     def explained(self, name, code, seconds, log):
         """as note(); a test that fails only where EXPLAINED says so counts as passed, and is named in the table"""
         said = re.findall(r'^(?:FAIL|ERROR): (\S+)|^FAILED(?: line \d+:|:)? (?!\((?:failures|errors|skipped)=)(.*)', log.read_text('utf-8', 'replace'), re.M) if code == 1 else []
-        why = [w for c, t, what, w in EXPLAINED if t == name and c in ('', self.check) and said and all(re.fullmatch(what, a or b) for a, b in said)]
+        why = [w for c, t, what, w in EXPLAINED if t == name and c in ('', self.check) and (said and all(re.fullmatch(what, a or b) for a, b in said) or code == 'time' and what == 'time')]
         if why:
             self.res.setdefault('explained', []).append([name, why[0]])
         return self.note(name, 0 if why else code, seconds, log)
@@ -313,7 +320,9 @@ exec '{f}' {' '.join(self.flags)} "$@"
     def collect(self):
         for folder in sorted(self.reports.iterdir()):
             for file in sorted(folder.iterdir()):
-                whole = file.read_text('utf-8', 'replace')
+                # (three lines that only say what the checker leaves out after the Vita's jump out of a signal handler)
+                whole = re.sub(r'(?m)^==\d+==WARNING: ASan is ignoring requested __asan_handle_no_return.*\n(False positive.*\n)?(For details see.*\n?)?', '',
+                               file.read_text('utf-8', 'replace'))
                 if whole.strip() and not (found := reports_in(whole)):
                     self.res.setdefault('unread', []).append(folder.name)   # (named only: what it says is read in private)
                 for text in found if whole.strip() else []:
