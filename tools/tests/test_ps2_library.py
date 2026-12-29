@@ -90,7 +90,7 @@ class LibraryTest(unittest.TestCase):
             get = ctypes.CDLL(out).recomp_ps2_game
             get.restype = ctypes.POINTER(ctypes.c_uint32 * 3)
             abi, state, pieces = get(1).contents
-            self.assertEqual((abi, pieces), (2, 1))
+            self.assertEqual((abi, pieces), (3, 1))
             self.assertGreater(state, 512)  # (32 registers of 16 bytes at least)
 
     def found(self, *blocks):
@@ -201,6 +201,22 @@ class LibraryTest(unittest.TestCase):
                 f.write(self.found_with_programs(*programs, blocks=1))
             self.assertLessEqual(go("d.dll")[0], 2)  # the bodies and the tables; the found piece is as it was
 
+    def test_the_hub_says_which_version(self):
+        """The hub's build step hands over the stamp of its files, so that an update compiles everything again."""
+        import build_library
+        import build_rom_code
+        seen = []
+        def compile_all(sources, objs, command, jobs, version="", **_):
+            seen.append(version)
+            return None, "stop here"
+        with tempfile.TemporaryDirectory() as d, unittest.mock.patch.object(build_library, "compile_all", compile_all):
+            rom = os.path.join(d, "rom.bin")
+            with open(rom, "wb") as f:
+                f.write(sample(1).elf())
+            for stamp in ("one", "two"):
+                core_ps2.build(build_rom_code.Job(rom, os.path.join(d, "out"), os.path.join(d, "work"), None, d, "linux", 1, lambda *a: None, stamp))
+        self.assertEqual(seen, ["one", "two"])
+
     def test_vector_unit_programs(self):
         import build_library
         elf = sample(1).elf()
@@ -236,7 +252,7 @@ class LibraryTest(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             get = ctypes.CDLL(lib).recomp_ps2_game
             get.restype = ctypes.POINTER(PS2Library)
-            self.assertEqual((get(2).contents.abi, get(2).contents.parts), (2, 1))
+            self.assertEqual((get(3).contents.abi, get(3).contents.parts), (3, 1))
 
     @staticmethod
     def large_programs(count, seed=0):
@@ -330,9 +346,9 @@ class LibraryTest(unittest.TestCase):
                     f.write(f"x: {source}")
                 return subprocess.CompletedProcess(command, 0, "", "")
             said = []
-            def go():
+            def go(version="1"):
                 calls.clear(), said.clear()
-                objects, problem = build_library.compile_all(sources, objs, lambda source: ["cc"], 3, said.append, run=run)
+                objects, problem = build_library.compile_all(sources, objs, lambda source: ["cc"], 3, version, said.append, run=run)
                 return problem or sorted(os.path.basename(o)[:-6] for o in objects)
             names = sorted(os.path.basename(s)[:-4] for s in sources)
             everything = ("-DVU_PARTS=3", "-DVU_PARTS=12", "-DVU_PARTS=0")
@@ -346,9 +362,13 @@ class LibraryTest(unittest.TestCase):
             breaks = lambda name, extra: False
             self.assertEqual(go(), names)
             self.assertEqual(sorted(calls), [("found0_code_0.cpp",), ("library.cpp",), ("vu_bodies_1.cpp",), ("vu_bodies_2.cpp",)])
+            # Another version of RecompArch: nothing is kept, however old its files are. Then the same version again: only library.cpp.
+            self.assertEqual(go("2"), names)
+            self.assertEqual(len(calls), len(sources))
+            self.assertEqual((go("2"), calls), (names, [("library.cpp",)]))
             breaks = lambda name, extra: name == "main_code_0.cpp"
             os.remove(os.path.join(objs, "main_code_0.cpp.o"))
-            self.assertIn("out of memory", go())
+            self.assertIn("out of memory", go("2"))
 
     def test_left_out_bodies_are_holes(self):
         """A file of bodies compiled in parts still offers all of its table; where a body is missing there is a hole, and vu_built.h steps the block."""

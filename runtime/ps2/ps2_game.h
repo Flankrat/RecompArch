@@ -9,7 +9,7 @@
 
 /* Counted up when the translated code and the runtime no longer fit each other. `state_size` is the size of the processor's state as the
  * library was built with it: a library from another version is told apart by it even when nobody counted. */
-#define PS2_LIBRARY_ABI 2u
+#define PS2_LIBRARY_ABI 3u
 #define PS2_LIBRARY_EXPORT "recomp_ps2_game"
 
 struct MipsPiece;

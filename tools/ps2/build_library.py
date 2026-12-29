@@ -322,13 +322,14 @@ def optional(source):
     return "vu" if name.startswith("vu_bodies_") else re.match(r"found\d+(?=_)", name)[0] if re.match(r"found\d+_", name) else None
 
 
-def compile_all(sources, objs, command, jobs, say=print, progress=lambda done, total: None, turns=None, run=subprocess.run):
+def compile_all(sources, objs, command, jobs, version="", say=print, progress=lambda done, total: None, turns=None, run=subprocess.run):
     """(objects, None), or (None, what went wrong). sources: library.cpp among them. command(source): the compiler with its options, without -c and -o.
-    What is there and up to date in the folder objs is kept, so a build that was stopped goes on where it was."""
+    What is there and up to date in the folder objs is kept, so a build that was stopped goes on where it was. version: what the console's files are
+    now (the stamp); of another version nothing is kept. Times alone don't say it: an update may bring files that are older than the player's objects."""
     import build_game_dll as dll
     os.makedirs(objs, exist_ok=True)
     turns = turns or Turns()
-    signature = hashlib.sha1("\n".join(command("")).encode()).hexdigest()
+    signature = hashlib.sha1("\n".join([version, *command("")]).encode()).hexdigest()
     noted = os.path.join(objs, "flags.sha1")
     try:
         with open(noted, encoding="ascii") as f:
