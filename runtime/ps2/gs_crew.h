@@ -6,6 +6,7 @@
 // A picture is made of thousands of shapes, and each may lie on top of the ones before, so they can't simply be shared out. But what happens in one line of
 // the picture has nothing to do with the other lines. So shapes are collected with everything they need, the picture is cut into bands of 16 lines, and
 // each thread takes a band and draws what every shape has in it, in the order they came. The memory ends up the same to the bit, however many threads there are.
+// Shapes are handed over in batches. A band's part of a batch waits only for the same band's part of the one before, not for the whole of it.
 //
 // Meanwhile the program goes on. That is only right as long as nobody looks at what isn't drawn yet, or changes what is still to be read: for each of the
 // memory's 512 pages it is written down whether somebody waiting draws there (and as which picture) or reads there. A shape or a transfer that doesn't
@@ -18,10 +19,10 @@ struct Batch
     std::vector<int> used;             // the bands with something in them
     std::deque<std::array<uint32_t, 256>> tables;
     uint64_t pixels = 0;               // about how many
-    size_t next = 0, left = 0;         // (under the crew's lock)
+    size_t left = 0;                   // bands that aren't drawn yet (under the crew's lock)
     void Clear()
     {
-        jobs.clear(), tables.clear(), pixels = 0, next = left = 0;
+        jobs.clear(), tables.clear(), pixels = 0, left = 0;
         for (const int b : used)
             band[b].clear();
         used.clear();
@@ -194,18 +195,22 @@ private:
     void Queue(std::unique_lock<std::mutex>&)
     {
         now_->left = now_->used.size();
+        for (const int b : now_->used)
+            if (waits_[b].push_back(now_.get()); waits_[b].size() == 1)
+                ready_.push_back(b);
         queue_.push_back(std::move(now_)), busy_ = true;
         if (spare_.empty())
             now_ = std::make_unique<Batch>();
         else
             now_ = std::move(spare_.back()), spare_.pop_back();
     }
-    bool Take(std::unique_lock<std::mutex>& lock, Drawn& d) // draws one band of the first batch; false: none is left to take
+    bool Take(std::unique_lock<std::mutex>& lock, Drawn& d) // draws a band's part of one batch; false: there is none that could be drawn now
     {
-        if (queue_.empty() || queue_.front()->next >= queue_.front()->used.size())
+        if (ready_.empty())
             return false;
-        Batch& b = *queue_.front();
-        const int band = b.used[b.next++];
+        const int band = ready_.front();
+        ready_.pop_front();
+        Batch& b = *waits_[band].front();
         lock.unlock();
         for (const uint32_t n : b.band[band])
         {
@@ -213,11 +218,15 @@ private:
             Rows(d, j, std::max(j.r_from, band * BAND), std::min(j.r_to, (band + 1) * BAND));
         }
         lock.lock();
-        if (!--b.left) // the next batch may lie on top of this one, so it begins only now
+        waits_[band].pop_front(); // (until here nobody else took this band)
+        if (!waits_[band].empty())
+            ready_.push_front(band), wake_.notify_one();
+        if (!--b.left)
         {
             b.Clear();
-            spare_.push_back(std::move(queue_.front())), queue_.pop_front();
-            wake_.notify_all(), done_.notify_all();
+            const auto at = std::find_if(queue_.begin(), queue_.end(), [&](const auto& q) { return q.get() == &b; });
+            spare_.push_back(std::move(*at)), queue_.erase(at);
+            done_.notify_all();
         }
         return true;
     }
@@ -231,7 +240,7 @@ private:
             if (Take(lock, d))
                 others_ += std::exchange(d.pixels, 0);
             else
-                wake_.wait(lock, [this] { return end_ || (!queue_.empty() && queue_.front()->next < queue_.front()->used.size()); });
+                wake_.wait(lock, [this] { return end_ || !ready_.empty(); });
         }
     }
 
@@ -246,7 +255,9 @@ private:
     // Under the lock
     std::mutex mutex_;
     std::condition_variable wake_, done_;
-    std::deque<std::unique_ptr<Batch>> queue_;
+    std::deque<std::unique_ptr<Batch>> queue_; // not drawn yet
+    std::deque<Batch*> waits_[BANDS];          // of these, each band's, oldest first
+    std::deque<int> ready_;                    // bands whose oldest part nobody has taken
     std::vector<std::unique_ptr<Batch>> spare_;
     uint64_t others_ = 0;
     bool end_ = false;
