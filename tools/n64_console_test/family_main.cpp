@@ -525,11 +525,11 @@ void Library(const fs::path& root)
     s_hub.settings.clear();
     s_hub.pad = {};
     const Result plain = Fast(root, Game(), "", 300), quick = Fast(root, Game(), N64_TEST_LIBRARY, 300);
-    // (a waiting loop may go round once more or less: n64_console_test says why)
-    Check(plain.pictures == 300 && plain.seen == quick.seen && plain.sound > 200000 && std::max(plain.sound, quick.sound) - std::min(plain.sound, quick.sound) < 100,
+    Check(plain.pictures == 300 && plain.seen == quick.seen && plain.sound > 200000 && plain.sound == quick.sound,
           "compiled code gives the same picture and as much sound as the interpreter");
     Check(plain.save.size() == kSave && plain.save == quick.save, "and the same save");
-    Check(quick.notices.empty(), "and nobody says it isn't used");
+    // (a PC without Vulkan says that too: it isn't about the compiled code)
+    Check(Has(plain.notices, "Playing without its compiled code") && !Has(quick.notices, "Playing without its compiled code"), "and nobody says it isn't used");
     Check(Share(quick.status) > 98, "nearly everything ran compiled");
     if (Share(quick.status) <= 98) std::printf("  %s\n%s", quick.status.c_str(), quick.log.c_str());
     Check(plain.status == "compiled 0.0 %", "without a library nothing");
