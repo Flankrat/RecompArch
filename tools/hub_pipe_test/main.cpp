@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // recomparch_hub_pipe_test: the hub and the game it plays as two real processes with the real pipes
-// (runtime/platform/<os>/platform.cpp, runtime/log.cpp): a hub that crashes doesn't take the game along
-// before it has saved, a game's own text is no word to the hub, a program started at the same moment
+// (runtime/platform/<os>/platform.cpp, runtime/log.cpp, runtime/hub_link.cpp, runtime/hub_gone.cpp): a hub that crashes doesn't
+// take the game along before it has saved, a game that hangs then doesn't stay for ever, the same game started again waits for it, a game's own text is no word to the hub, a program started at the same moment
 // doesn't keep the hub waiting at the game's end, a log has an end, and (Linux: platform/linux/crash.cpp) a
 // second thread that crashes doesn't cost the report of the first.
 // Usage: recomparch_hub_pipe_test (it starts itself again with --hub, --game...). Exits non-zero if a check failed.
 #include "log.h"
 #include "app_rename.h"
 #include "crash_report.h"
+#include "family/family_host.h"
+#include "hub_gone.h"
+#include "hub_link.h"
 #include "platform/platform.h"
 
 #define Log_Write TestLog_Write   // (the program's own log is what is tested here, not the harness' stand-in)
@@ -86,36 +89,80 @@ static bool Wait(const std::function<bool()>& done)   // (up to a minute: a busy
     return false;
 }
 
-// The game: it writes its log all the time and saves when the hub is gone, which takes it a moment
+// ---- the game: runtime/hub_link.cpp and hub_gone.cpp as they are, and a made-up console (fakes.cpp)
+static bool s_hangs = false;                 // "--hangs": the game hangs, and the thread that listens to the hub with it
+static std::atomic<bool> s_saving{ false };
+bool FamilyHost_Ending() { return s_saving; }
+void FamilyHost_EndGame()                    // it saves, which takes a moment, and ends
+{
+    if (s_saving.exchange(true)) return;
+    std::thread([] {
+        for (int i = 0; i < 30; i++)
+        {
+            LOG_INFO("saving");
+            Platform_SleepMs(10);
+        }
+        WriteHostFile("saved", "all of it");
+        Platform_Terminate(0);
+    }).detach();
+}
+void Family_Pause(bool)
+{
+    if (!s_hangs) return;
+    WriteHostFile("hangs", "");
+    for (;;) Platform_SleepMs(1000);
+}
+
+// It writes its log all the time and saves when the hub is gone
 static int Game()
 {
-    Platform_ParentLines();   // (from here on it listens)
+    g_hubGoneLimitMs = 600'000;   // (it ends by itself: hub_link.cpp sees that the hub has gone. The other way out is --hangs')
+    HubLink_Start();
     WriteHostFile("playing", "");
-    for (int i = 0; i < 6000 && !Platform_ParentGone(); i++)
+    for (int i = 0; i < 9000; i++)
     {
         LOG_INFO("status: 60.0 fps");
         Platform_SleepMs(10);
     }
-    if (!Platform_ParentGone()) return 1;
-    for (int i = 0; i < 30; i++)
-    {
-        LOG_INFO("saving");
-        Platform_ParentSend("@@hub state ending");   // (as hub_link.cpp goes on telling it, whoever listens)
-        Platform_SleepMs(10);
-    }
-    WriteHostFile("saved", "all of it");
-    return 0;
+    return 1;
+}
+
+// It hangs, but one of its threads is in the middle of a save when the time is up
+static int Hangs()
+{
+    s_hangs = true;
+    g_hubGoneLimitMs = 1000;
+    HubGone_SetFolder(fs::current_path());
+    HubLink_Start();
+    WriteHostFile("playing", "");
+    std::thread([] {
+        while (!Platform_ParentGone()) Platform_SleepMs(1);
+        {
+            const SaveWriting writing;
+            WriteHostFile("save", "half a");
+            Platform_SleepMs(4000);
+            WriteHostFile("save", "a whole save");
+        }
+        Platform_SleepMs(5000);
+        const SaveWriting writing;
+        WriteHostFile("save", "half another");
+        Platform_SleepMs(100'000);
+    }).detach();
+    Platform_SleepMs(150'000);
+    WriteHostFile("save", "it never ended");
+    return 1;
 }
 
 // The hub: it plays the game until it is ended from outside
-static int Hub()
+static int Hub(const char* game, bool pause)
 {
     std::string error;
-    PlatformChild* game = Platform_StartChildPiped(Platform_ExePath(), { "--game" }, fs::current_path(), error);
-    if (!game) return 1;
+    PlatformChild* child = Platform_StartChildPiped(Platform_ExePath(), { game }, fs::current_path(), error);
+    if (!child) return 1;
+    if (pause) Platform_ChildSend(child, "pause");
     for (;;)
     {
-        Platform_ChildLines(game);
+        Platform_ChildLines(child);
         Platform_SleepMs(10);
     }
 }
@@ -133,7 +180,9 @@ int main(int argc, char** argv)
     Platform_Init(argc, argv);
     const std::string role = argc > 1 ? argv[1] : "";
     if (role == "--game") return Game();
-    if (role == "--hub") return Hub();
+    if (role == "--hangs") return Hangs();
+    if (role == "--hub") return Hub("--game", false);
+    if (role == "--hub-hangs") return Hub("--hangs", true);
     if (role == "--talk") return Talk();
     if (role == "--quick") return 0;
 #ifdef __linux__
@@ -153,6 +202,20 @@ int main(int argc, char** argv)
         CHECK(Wait([&] { return fs::exists(root / "playing"); }));
         hub.End();
         CHECK(Wait([&] { return ReadHostFile(root / "saved") == "all of it"; }));
+    }
+
+    std::printf("the hub crashes and the game hangs: it is ended, but not in the middle of a save, and a second start waits for it\n");
+    {
+        const fs::path dir = FreshTestRoot("hub_pipe_test_hangs");
+        CHECK(HubGone_WaitForLast(dir, 0));   // (nobody there)
+        SecondSelf hub("--hub-hangs", dir);
+        CHECK(Wait([&] { return fs::exists(dir / "playing") && fs::exists(dir / "hangs"); }));
+        CHECK(HubGone_WaitForLast(dir, 0));   // (a game that has its hub keeps nobody waiting)
+        hub.End();
+        CHECK(Wait([&] { return !HubGone_WaitForLast(dir, 0); }));
+        CHECK(HubGone_WaitForLast(dir, 60'000));
+        CHECK(ReadHostFile(dir / "save") == "a whole save");
+        CHECK(!fs::exists(dir / ".ending-without-hub"));
     }
 
     std::printf("a game's own text is no word to the hub\n");

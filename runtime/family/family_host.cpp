@@ -25,6 +25,7 @@
 #include "audio/audio_out.h"
 #include "config.h"
 #include "game_folder.h"
+#include "hub_gone.h"
 #include "hub_link.h"
 #include "log.h"
 #include "notices.h"
@@ -648,6 +649,7 @@ void FamilyHost_EndGame()
     uint64_t none = 0;
     if (!s_endAsked.compare_exchange_strong(none, std::max<uint64_t>(Platform_TickMs(), 1))) return;
     Family_StopThenEnd([](bool stopped) {
+        HubGone_FinishSaves();   // (also when the game hangs in its end: another thread may be writing a save)
         const uint64_t ms = Platform_TickMs() - s_endAsked;
         if (stopped) LOG_INFO("hub: stop: the game is ready to end ({} ms)", ms);
         else LOG_WARN("hub: stop: the game hangs in its end; the program ends without it ({} ms). What it hadn't saved is lost", ms);
@@ -686,6 +688,7 @@ void FamilyHost_BackUpSaves(const RaFamily* family, const fs::path& install, con
                             std::string(where.begin(), where.end()) + ".");
         }
         Family_SetBeforeStop([] { SaveGuard_Wait(); });
+        HubGone_AlsoBusy(SaveGuard_Busy);
         Family_SetBeforeReset(SaveGuard_Wait);
     }
     std::vector<SavePart> parts;
@@ -702,6 +705,7 @@ const RaFamily* FamilyHost_LoadLibrary(const fs::path& file, const fs::path& cor
     error = l.why;
     if (!l.family) return nullptr;
     LOG_INFO("console family {} ({}) loaded from {}", l.family->name, l.family->id, file.string());
+    HubGone_AlsoSaves(l.saves);
     s_libraryFamily = true;
     return l.family;
 }
@@ -716,6 +720,7 @@ const RaFamily* FamilyHost_LoadConsole(const RomConsole& console, const std::str
         return nullptr;
     }
     LOG_INFO("console family {} ({}) loaded from {}", l.family->name, l.family->id, (folder / FamilyLibrary_FileName(console.library)).string());
+    HubGone_AlsoSaves(l.saves);
     if (l.build != (const char*)g_version)
         LOG_WARN("{} was built with version {} of this program, which is {}: the files are from two versions", FamilyLibrary_FileName(console.library),
                  l.build.empty() ? "?" : l.build, (const char*)g_version);

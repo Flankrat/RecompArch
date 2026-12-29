@@ -2140,13 +2140,15 @@ if(WIN32 OR LINUX)
 endif()
 
 # recomparch_hub_pipe_test: the hub and its game as two real processes with the real pipes (runtime/platform/<os>/
-# platform.cpp, runtime/log.cpp): a hub that crashes doesn't take the game along before it has saved (tools/hub_pipe_test)
+# platform.cpp, runtime/log.cpp, runtime/hub_link.cpp, runtime/hub_gone.cpp): a hub that crashes doesn't take the game along before it
+# has saved, and a game that hangs then is ended, but never in the middle of a save (tools/hub_pipe_test)
 if(WIN32 OR LINUX)
+    set(HUB_PIPE_TEST tools/hub_pipe_test/main.cpp tools/hub_pipe_test/fakes.cpp runtime/log.cpp runtime/hub_link.cpp runtime/hub_gone.cpp)
     if(WIN32)
-        add_executable(recomparch_hub_pipe_test tools/hub_pipe_test/main.cpp runtime/log.cpp runtime/platform/win32/platform.cpp)
+        add_executable(recomparch_hub_pipe_test ${HUB_PIPE_TEST} runtime/platform/win32/platform.cpp)
         target_link_libraries(recomparch_hub_pipe_test PRIVATE user32 shell32 winmm)
     else()
-        add_executable(recomparch_hub_pipe_test tools/hub_pipe_test/main.cpp runtime/log.cpp runtime/platform/linux/platform.cpp
+        add_executable(recomparch_hub_pipe_test ${HUB_PIPE_TEST} runtime/platform/linux/platform.cpp
                                                 runtime/platform/linux/crash.cpp)
         target_link_libraries(recomparch_hub_pipe_test PRIVATE SDL3::SDL3 pthread)
         target_compile_options(recomparch_hub_pipe_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
