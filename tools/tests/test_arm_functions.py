@@ -455,6 +455,51 @@ class ArmFunctions(unittest.TestCase):
         f = flow.discover(flow.Image(code), [(0x1000, True)], isa.V7A).functions[0x1000, True]
         self.assertEqual((f.tables, f.unknown), ({0x100A: list(range(0x100C, 0x120D, 16))}, set()))
 
+    def test_a_table_branch_past_another_start(self):
+        """cmp r0, #3; bhi 1020; tbh [pc, r0, lsl #1]: something calls the first case, so a function begins there, and every case lies behind it"""
+        halves = (0x2803, 0xD80D, 0xE8DF, 0xF010, 8, 4, 10, 6,                      # the table's distances, in halfwords from 1008
+                  *(h for n in range(4) for h in (0x200A + n, 0x4770)),             # 1010: movs r0, #10 + n; bx lr
+                  0x2063, 0x4770, 0xB510, 0xF7FF, 0xFFF3, 0xBD10)                   # 1020: movs r0, #99; bx lr; 1024: push {r4, lr}; bl 1010; pop {r4, pc}
+        code = [flow.Segment(0x1000, b''.join(h.to_bytes(2, 'little') for h in halves), code=True), flow.Segment(0x2000, (0x1025).to_bytes(4, 'little'))]
+        program, _ = recompile(0x1001, code, arch=isa.V7A)
+        f = program.functions[0x1000, True]
+        self.assertIn((0x1010, True), program.functions)
+        self.assertEqual((sorted(f.cuts[0x1004]), f.unknown), ([(a, True) for a in (0x1010, 0x1014, 0x1018, 0x101C)], set()))
+        self.run_it(0x1001, code, [(0, 0, 12), (1, 0, 10), (2, 0, 13), (3, 0, 11), (4, 0, 99)], arch=isa.V7A)
+
+    def test_a_switch_whose_limit_is_in_a_register(self):
+        """A number that doesn't fit into the instruction: movw r5, #4; movw r1, #0x2000; cmp r0, r5; bhi 101c; add r0, r0, r0;
+        ldrh r0, [r1, r0]; add pc, pc, r0, lsl #2. What follows the table looks like two more entries"""
+        words = (0xE3005004, 0xE3021000, 0xE1500005, 0x8A000002, 0xE0800000, 0xE19100B0, 0xE08FF100, 0xE12FFF1E,      # 101c: bx lr
+                 *(w for n in range(7) for w in (0xE3A0000A + n, 0xE12FFF1E)))                                      # 1020: mov r0, #10 + n; bx lr
+        code = [arm_words(0x1000, *words), flow.Segment(0x2000, b''.join(n.to_bytes(2, 'little') for n in (8, 2, 4, 6, 0, 10, 12, 0)), constant=True)]
+        program, _ = recompile(0x1000, code, arch=isa.V7A)
+        f = program.functions[0x1000, False]
+        self.assertEqual((sorted(f.tables[0x1018]), f.guesses, f.unknown), ([0x1020, 0x1028, 0x1030, 0x1038, 0x1040], {}, set()))
+        self.run_it(0x1000, code, [(0, 0, 14), (1, 0, 11), (2, 0, 12), (3, 0, 13), (4, 0, 10), (5, 0, 5)], arch=isa.V7A)
+
+    def test_a_row_of_steps_with_a_false_start_in_it(self):
+        """libgcc's division, 32 steps long, in a program where numbers look like pointers into it and other code jumps to one of them, so that
+        a function really begins there: the jump still knows every step. If the steps differ, it is another function and the jump stays open"""
+        step = (0x3001, *(0xBF00,) * 7)
+        for odd in False, True:
+            halves = [0xF1C1, 0x0120, 0xA201, 0xEB02, 0x1101, 0x468F, *step * 32, 0x4602, 0x4610, 0x4770, 0xBF00]     # ...; mov r2, r0; mov r0, r2; bx lr
+            other = 0x1000 + 2 * len(halves)
+            halves += [0xB510, 0xE000 | (0x110C - other - 6) // 2 & 0x7FF]                                         # other: push {r4, lr}; b 110c
+            if odd:
+                halves[6 + 8 * 20] = 0x4249                                                                         # step 20: rsbs r1, r1, #0
+            code = flow.Segment(0x1000, b''.join(h.to_bytes(2, 'little') for h in halves), code=True)
+            data = flow.Segment(0x2000, (0x110D).to_bytes(4, 'little') + (0x115D).to_bytes(4, 'little') + (other + 1).to_bytes(4, 'little'))
+            program, _ = recompile(0x1001, [code, data], arch=isa.V7A)
+            f = program.functions[0x1000, True]
+            if odd:
+                self.assertEqual((f.tables, f.unknown), ({}, {0x100A}))
+                continue
+            self.assertIn((0x110C, True), program.functions)
+            everywhere = sorted(f.tables[0x100A] + [a for a, _ in f.cuts.get(0x100A, [])])
+            self.assertEqual((everywhere, f.unknown), (list(range(0x100C, 0x120D, 16)), set()))
+            self.run_it(0x1001, [code, data], [(100, n, 100 + n) for n in range(33)], arch=isa.V7A)
+
     def test_a_function_in_pieces(self):
         """A number in the data that looks like a pointer into a function: still one function, switch and all"""
         words = (0xE92D4010, 0xEB00000C, 0xE8BD8010,                    # push {r4, lr}; bl 1f; pop {r4, pc}

@@ -830,6 +830,9 @@ class Finder:
             targets, cut = self._targets(f, history, limit, starts, self.known.get(at))
             if targets:
                 break
+            if cut and history[-1][1].op in ('TBB', 'TBH'):         # (all of its places lie behind another function's start)
+                f.cuts[at] = [(t, f.thumb) for t in cut]
+                return True
         else:
             if call:
                 return False
@@ -837,7 +840,7 @@ class Finder:
             targets, cut = self._unlimited(f, history, starts)
             if not targets:
                 guess = 'a jump into a row of steps'
-                targets, cut = self._row(f, history, starts, limited), []
+                targets, cut = self._parted(f, self._row(f, history, starts, limited) or (), starts)
             if not targets and f.key in self.labels:
                 guess = 'a table of labels'
                 if f.key in self.borrowed:      # (its places are followed, but this jump's own table hasn't been found)
@@ -879,11 +882,15 @@ class Finder:
             if cond is None and insn.flow in ('jump', 'return') and insn.cond != ALWAYS and taken is not None:
                 cond = insn.cond if taken else insn.cond ^ 1
             elif getattr(insn, 'sets_flags', False):
-                if insn.op != 'CMP' or insn.imm is None or cond is None:
-                    if cond is not None:
-                        return None
+                if cond is None:
                     continue
-                count = {9: insn.imm + 1, 3: insn.imm}.get(cond)        # LS: up to and with it, CC: below it
+                most = insn.imm if insn.op == 'CMP' else None
+                if insn.op == 'CMP' and most is None and insn.rm is not None and not getattr(insn, 'shift', None):
+                    # (a number that doesn't fit into the instruction: MOVW r5, #1003; CMP r0, r5)
+                    most = self._run(history[:k], history[k][0]).r[insn.rm]
+                if most is None:
+                    return None
+                count = {9: most + 1, 3: most}.get(cond)        # LS: up to and with it, CC: below it
                 if count is None or not 0 < count <= MAX_TABLE:
                     return None
                 return k, insn.rn, range(count), False
@@ -944,7 +951,8 @@ class Finder:
             read |= self.tables_read
             targets.append(to[0])
         inside, cut = self._parted(f, targets, starts)
-        if inside:                              # (else a table of functions, which is no switch)
+        # (else a table of functions, which is no switch. TBB and TBH go by distances, so theirs is one wherever a function seems to begin)
+        if inside or cut and history[-1][1].op in ('TBB', 'TBH'):
             f.data |= read
         return inside, cut
 
@@ -1004,7 +1012,9 @@ class Finder:
 
     def _far_row(self, f, history, starts):
         """The same by way of a register, as libgcc divides in Thumb: ADR r2, first; ADD r3, r2, r3, LSL #4; MOV PC, r3. The
-        number of the step comes from arithmetic, not from memory; its steps go on to the first jump or return"""
+        number of the step comes from arithmetic, not from memory; its steps go on to the first jump or return.
+        In a large program some number looks like a pointer into the row, and a function seems to begin there. A row whose
+        32 steps are all alike goes on all the same: the places behind such a start are given back too (_parted())"""
         jump = history[-1][1]
         if jump.rm in (None, PC) or jump.shift or jump.cond != ALWAYS:
             return None
@@ -1018,14 +1028,23 @@ class Finder:
             return None
         # (a step for each bit of a number, at most, and behind the last one what brings the result back)
         to, end, size = first, first + (32 << add.shift[1]) + 16, 1 << add.shift[1]
-        while to <= end and not self._leaves(starts, f.entry, to):
+        step, alike, parted = {}, True, False
+        while to <= end:
             insn = self.at(to, f.thumb)
             if insn is None or not _is_ordinary(insn):
                 return None
+            place = to - first
+            if place < size:
+                step[place] = insn.op
+            elif place < 32 * size:
+                alike = alike and step.get(place % size) == insn.op
+            parted = parted or self._leaves(starts, f.entry, to)
             to += insn.size
             if insn.flow:
                 break
         else:
+            return None
+        if parted and (not alike or to - first <= 32 * size):
             return None
         return [t for t in range(first, to, size)] if to - first >= 2 * size else None
 

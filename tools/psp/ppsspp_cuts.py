@@ -344,6 +344,27 @@ CUTS = [
     #     vrot looked for its angle among four places of the result, also those a pair or triple doesn't have; they are 0,
     #     which is register S000: an angle from there gave a cosine of 1 (a free ray tracer's picture showed it)
     ('Core/MIPS/InterpreterVFPU.cpp', '\t\t\tbool written = false;', '\t\t\tfor (int i = 0;', '\t\t\tbool written = false;\n\t\t\tfor (int i = 0; i < GetNumVectorElements(sz); i++) {     // RecompArch\n'),
+    # --- the console's memory: PPSSPP looks for free room, gives it back and then puts the memory there. In between another
+    #     thread can have taken a piece of it. On Windows the console then didn't start ("not enough memory", once in many
+    #     starts on a full PC); on Linux the other thread's memory was replaced without a word. Now a taken place is noticed
+    #     on both, and another one is looked for
+    ('Core/MemMap.cpp', '\t// Should return true...', '\treturn Memory_TryBase(flags);', """\tfor (int tries = 1; !Memory_TryBase(flags); tries++) {     // RecompArch
+\t\tif (tries == 100 || !(base = g_arena.Find4GBBase())) {
+\t\t\treturn false;
+\t\t}
+\t}
+\treturn true;
+"""),
+    ('Common/MemArenaPosix.cpp', '\t\t((base == 0) ? 0 : MAP_FIXED), fd, offset);', '\t\t((base', """#if defined(MAP_FIXED_NOREPLACE)     // RecompArch
+\t\t((base == 0) ? 0 : MAP_FIXED_NOREPLACE), fd, offset);
+\tif (retval != MAP_FAILED && base && retval != base) {     // (a kernel that doesn't know it puts it elsewhere)
+\t\tmunmap(retval, size);
+\t\treturn 0;
+\t}
+#else
+\t\t((base == 0) ? 0 : MAP_FIXED), fd, offset);
+#endif
+"""),
     # --- the game's recompiled code (families/psp/compiled.cpp): our loop in place of the interpreter's, and it hears of every
     #     module that is loaded and of all new code
     ('Core/MIPS/MIPS.cpp', '#include "Core/MIPS/Interpreter.h"', '#include', '#include "Core/MIPS/Interpreter.h"\n#include "compiled.h"\n'),
