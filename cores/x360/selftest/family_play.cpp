@@ -128,8 +128,8 @@ void SetPad(int port, bool connected, unsigned buttons = 0) {
 }
 
 // Waits for a line of the program that begins and ends like this
-void Expect(const char* step, const std::string& begin, const std::string& end = "") {
-  const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(90);
+void Expect(const char* step, const std::string& begin, const std::string& end = "", int seconds = 90) {
+  const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
   while (std::chrono::steady_clock::now() < until) {
     {
       std::lock_guard lock(g_lock);
@@ -147,11 +147,12 @@ void Expect(const char* step, const std::string& begin, const std::string& end =
   End(1, std::string(step) + ": the program never said \"" + begin + " ..." + end + "\"");
 }
 
-// Presses a button of a port's controller (port 1: X, port 2: B) and waits until the program hears it from this pad
+// Presses a button of a port's controller (port 1: X, port 2: B) and waits until the program hears it from this pad:
+// 8 seconds, less than pad_players.h's moment, after which a held button makes any controller player 1
 void Hear(const char* step, int port, int player) {
   const unsigned button = port == 0 ? 0x4000 : 0x2000;
   SetPad(port, true, button);
-  Expect(step, "pad " + std::to_string(player) + " presses " + (port == 0 ? "4000" : "2000"));
+  Expect(step, "pad " + std::to_string(player) + " presses " + (port == 0 ? "4000" : "2000"), "", 8);
   SetPad(port, true);
   std::this_thread::sleep_for(std::chrono::milliseconds(200));
 }
