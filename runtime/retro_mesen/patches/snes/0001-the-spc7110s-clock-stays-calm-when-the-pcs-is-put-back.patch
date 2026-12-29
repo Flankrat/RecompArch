@@ -1,0 +1,20 @@
+For MesenCE b21adf2 (GPL-3.0-or-later, Copyright (C) 2014-2026 Sour, 2026 contributors), changed for RecompArch, same licence.
+The clock goes on by the time passed on the PC since it was last right. When the PC's clock was put back in between (by its owner, or by a second
+when it is set by the internet), that is less than nothing, which as a number without a sign is 136 years. Now the clock goes on from where it was.
+
+diff --git a/Core/SNES/Coprocessors/SPC7110/Rtc4513.cpp b/Core/SNES/Coprocessors/SPC7110/Rtc4513.cpp
+index e30d862..70b7714 100644
+--- a/Core/SNES/Coprocessors/SPC7110/Rtc4513.cpp
++++ b/Core/SNES/Coprocessors/SPC7110/Rtc4513.cpp
+@@ -61,6 +61,11 @@ void Rtc4513::UpdateTime()
+ 	}
+ 
+ 	uint64_t currentTime = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
++	if(currentTime < _lastTime) {
++		//(RecompArch: the PC's clock was put back: go on from here)
++		_lastTime = currentTime;
++		return;
++	}
+ 	uint32_t elapsedSeconds = (uint32_t)(currentTime - _lastTime);
+ 	if(elapsedSeconds <= 0) {
+ 		return;

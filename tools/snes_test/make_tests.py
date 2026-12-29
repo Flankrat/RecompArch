@@ -83,6 +83,24 @@ def sa1_recipes():
         yield 512 * (n % 2), size, 0x7FC0, sorted(f.items())
 
 
+CHIP_CARTRIDGES = 36
+
+
+def chip_recipes():
+    """S-DD1 (kinds 43, 45), SPC7110 (F5, and F9 with its clock) and OBC1 (25) cartridges, twelve each: sizes of one chip and of two,
+    RAM or none. Their own random numbers, as above."""
+    rng = random.Random(79)
+    for n in range(CHIP_CARTRIDGES):
+        hirom = n % 3 == 1
+        size = rng.choice(((0x100000, 0x400000, 0x600000, 0x180000), (0x200000, 0x300000, 0x500000, 0x600000), (0x100000, 0x200000))[n % 3])
+        at = cartridge.HEADER[1 if hirom else 0]
+        f = {k: 0x41 for k in range(21)}
+        f.update({-1: 0, 0x15: (0x32, 0x3A, 0x30)[n % 3], 0x16: rng.choice(((0x43, 0x45), (0xF5, 0xF9), (0x25,))[n % 3]), 0x17: 9,
+                  0x18: rng.choice((0, 3, 3, 5)), 0x19: 0, 0x1A: 0x33, 0x1B: 0, 0x3C: 0, 0x3D: 0x80, -(at & 0x7FFF): 0x78})
+        f.update({0x1C: 0xFF, 0x1D: 0xFF, 0x1E: 0, 0x1F: 0})
+        yield 512 * (n % 2), size, at, sorted(f.items())
+
+
 LIKED, PLAIN = 0x78, 0xEA                            # a first instruction that counts for a header, one that says nothing
 
 
@@ -143,8 +161,8 @@ def main():
     rng = random.Random(a.seed)
     out, table, good = ["/* Made by tools/snes_test/make_tests.py */"], [], 0
     made = [*recipes(rng), *contest_recipes()]
-    many = set(range(72)) | set(range(len(made), len(made) + 24 + SA1_CARTRIDGES))      # the random ones, the Super FX and SA-1 ones: 200 places
-    for n, (skip, size, at, fields) in enumerate([*made, *superfx_recipes(), *sa1_recipes()]):
+    many = set(range(72)) | set(range(len(made), len(made) + 24 + SA1_CARTRIDGES + CHIP_CARTRIDGES))      # the random ones and those with a chip: 200 places
+    for n, (skip, size, at, fields) in enumerate([*made, *superfx_recipes(), *sa1_recipes(), *chip_recipes()]):
         cart = cartridge.read(make(skip, size, at, fields))
         out.append("static const int f%d[] = {%s};" % (n, ", ".join("%d, %d" % f for f in fields)))
         places = []
