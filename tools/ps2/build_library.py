@@ -188,7 +188,7 @@ def vu_files(programs):
         blocks += len(p.blocks)
         if blocks >= VU_TABLES or p is programs[-1]:
             name = f"vu_programs{len(tables)}"
-            used = sorted({where[p.body(*k)][1:].split("[")[0] for p in some for k in p.blocks})
+            used = sorted({where[text][1:].split("[")[0] for text in vu_translate.bodies(some)})
             files[f"{name}.cpp"] = WIDE[0] + "\n".join([*vu_translate.HEAD, *(f"extern const Body {n}[];" for n in used)]) + "\n" + vu_translate.write_library(some, name, where) + WIDE[1]
             tables.append(name)
             some, blocks = [], 0

@@ -66,7 +66,7 @@ def build(job):
         return problem.split('\n')[0] + ' (see the log)'
     import code_stamp
     # (a check for a checkout: from a player's kit the header was there and the library is good)
-    missing = () if code_stamp.kit_files(ROOT) else build_rom_code.unlisted_headers('ps2', [o + '.d' for o in objects])
+    missing = () if code_stamp.kit_files(ROOT) else build_rom_code.unlisted_headers('core_ps2', [o + '.d' for o in objects])
     if missing:
         return f"CORE lacks {', '.join(missing)} (tools/library_cores/core_ps2.py)"
     rsp = os.path.join(objs, 'link.rsp')
