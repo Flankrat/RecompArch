@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include "platform/win32_compat.h"
 
@@ -27,6 +28,18 @@ static uint32_t rnd(uint64_t *s)    /* splitmix64 (public domain, Vigna) */
     z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
     return (uint32_t)((z ^ (z >> 31)) >> 16);
 }
+
+#ifdef WAITS_HAVE_A_CLOCK
+/* The clock the layer looks at, which can be put forward (the linker sends its calls here) */
+static int s_ahead;
+int __real_clock_gettime(clockid_t which, struct timespec *t);
+int __wrap_clock_gettime(clockid_t which, struct timespec *t)
+{
+    const int r = __real_clock_gettime(which, t);
+    t->tv_sec += __atomic_load_n(&s_ahead, __ATOMIC_ACQUIRE);
+    return r;
+}
+#endif
 
 /* ---- the model */
 enum { MANUAL, AUTO, SEM };
@@ -285,6 +298,17 @@ static DWORD WINAPI wants_mutex(LPVOID p)
     ReleaseMutex(s_mutex);
     return r;
 }
+static DWORD WINAPI ends_with(LPVOID p) { return (DWORD)(uintptr_t)p; }
+static DWORD WINAPI leaves_with(LPVOID p) { ExitThread((DWORD)(uintptr_t)p); return 0; }
+static long mapped_kb(void)     /* all memory this program has mapped, or -1 */
+{
+    char line[256];
+    long kb = -1;
+    FILE *f = fopen("/proc/self/status", "r");
+    while (f && fgets(line, sizeof line, f)) if (sscanf(line, "VmSize: %ld", &kb) == 1) break;
+    if (f) fclose(f);
+    return kb;
+}
 static DWORD WINAPI waits_for(LPVOID p) { return WaitForSingleObject((HANDLE)p, 60000); }
 static DWORD WINAPI waits_for_two(LPVOID p)
 {
@@ -380,6 +404,55 @@ int main(int argc, char **argv)
         b = code(th[1]);
         check((a == WAIT_OBJECT_0 || a == WAIT_FAILED) && (b == WAIT_OBJECT_0 + 1 || b == WAIT_FAILED), "a thread's end wakes all that wait for it, also when its handle is closed");
     }
+    {   /* what is left of an ended thread: its end and its exit code, for as long as there is a handle, and no stack */
+        enum { MANY = 200 };
+        int bad = 0, k, n;
+        long before = 0, after;
+        for (n = 0; n < 2; n++) {       /* (the first round brings what is only needed once) */
+            HANDLE many[MANY];
+            before = mapped_kb();
+            for (k = 0; k < MANY; k++) {
+                many[k] = start(k & 1 ? leaves_with : ends_with, (void *)(uintptr_t)(1000 + k));
+                if (WaitForSingleObject(many[k], 60000) != WAIT_OBJECT_0) bad++;
+            }
+            for (k = 0; k < MANY; k++) {
+                DWORD c = 0;
+                if (WaitForSingleObject(many[k], 0) != WAIT_OBJECT_0 || !GetExitCodeThread(many[k], &c) || c != (DWORD)(1000 + k)) bad++;
+                if (!SetThreadAffinityMask(many[k], 1) || !TerminateThread(many[k], 5)) bad++;     /* (harmless by now) */
+                if (!GetExitCodeThread(many[k], &c) || c != (DWORD)(1000 + k)) bad++;
+            }
+            after = mapped_kb();
+            for (k = 0; k < MANY; k++) CloseHandle(many[k]);
+        }
+        check(!bad, "an ended thread can still be waited for, and its exit code read");
+        printf("    (%ld KB more mapped after %d threads)\n", after - before, MANY);
+        check(before < 0 || after - before < MANY * 1024L, "and its stack isn't kept");      /* (a stack is 8 MB as a rule) */
+    }
+    {   /* a thread that is ended from outside while it waits */
+        DWORD c = 0;
+        th[0] = start(waits_for, s_no);
+        Sleep(20);
+        check(TerminateThread(th[0], 77) && WaitForSingleObject(th[0], 60000) == WAIT_OBJECT_0 && GetExitCodeThread(th[0], &c) && c == 77
+              && WaitForSingleObject(s_no, 0) == WAIT_TIMEOUT, "a thread ended from outside has the exit code it was given, and leaves the waits in order");
+        CloseHandle(th[0]);
+    }
+#ifdef WAITS_HAVE_A_CLOCK
+    {   /* the thread wakes when its time has long run out, but the signal came first */
+        int late = 0, k;
+        for (k = 0; k < 10; k++) {
+            s_e = CreateEventA(NULL, k & 1, FALSE, NULL);
+            th[0] = start(k & 2 ? waits_for_two : waits_for, s_e);
+            Sleep(20);                                      /* (it sleeps) */
+            __atomic_store_n(&s_ahead, 3600, __ATOMIC_RELEASE);
+            SetEvent(s_e);
+            if (code(th[0]) != WAIT_OBJECT_0 + (k & 2 ? 1 : 0)) late++;
+            __atomic_store_n(&s_ahead, 0, __ATOMIC_RELEASE);
+            CloseHandle(s_e);
+        }
+        printf("    (%d of 10 wakes taken for a time that ran out)\n", late);
+        check(!late, "a wake that came before the time ran out counts, however late the thread sees it");
+    }
+#endif
     {   /* timers */
         HANDLE t = CreateWaitableTimerW(NULL, FALSE, NULL);
         LARGE_INTEGER due;

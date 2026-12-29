@@ -749,6 +749,87 @@ static DWORD holds(void)
     return 0;
 }
 
+/* ---- a thread that sleeps isn't waiting for anything any more: what satisfied its last wait doesn't wake it again when
+ * a lower one signals something else */
+static HANDLE s_done_with, s_unrelated;
+static volatile int s_naps, s_nap_over, s_nap_rounds, s_nap_kept, s_nap_end;
+static DWORD naps_after_a_wait(void)
+{
+    LARGE_INTEGER t;
+    t.QuadPart = -300 * 10000;
+    for (;;) {
+        CALL(233, xbox_NtWaitForSingleObject(s_done_with, FALSE, NULL));
+        if (s_nap_end) return 0;
+        s_naps++;
+        CALL(99, xbox_KeDelayExecutionThread(0, FALSE, &t));
+        s_nap_over++;
+    }
+}
+static DWORD signals_something_else(void)
+{
+    int i;
+    for (i = 0; i < 20 && s_nap_rounds < 3; i++) {
+        const int over = s_nap_over;
+        const uint64_t since = xbox_HostNowNs();
+        CALL(225, xbox_NtSetEvent(s_done_with, NULL));      /* (it wakes, and naps for 300 ms) */
+        CALL(225, xbox_NtSetEvent(s_unrelated, NULL));
+        if (s_nap_over != over) s_nap_kept++;               /* the CPU came back only when the nap was over */
+        if (xbox_HostNowNs() - since < 200000000ull) s_nap_rounds++;    /* (or the PC was that slow) */
+        while (s_nap_over == over) doze();
+        if (s_nap_kept == i + 1 && i >= 4) break;           /* (every time: no use in going on) */
+    }
+    s_nap_end = 1;
+    CALL(225, xbox_NtSetEvent(s_done_with, NULL));
+    return 0;
+}
+
+/* ---- an interrupt routine, on a host thread beside the title's, holds the running thread: that one stops at its next
+ * loop or kernel call, not at its next wait, and goes on when it is let go; a lower one runs meanwhile */
+static HANDLE s_runner;
+static volatile long long s_run_loops, s_run_below;
+static volatile int s_run_calls, s_run_end;
+static DWORD runs_on(void)
+{
+    LARGE_INTEGER now;
+    while (!s_run_end) {
+        if (s_run_calls) CALL(128, QueryPerformanceCounter(&now)); else BACK_EDGE();
+        s_run_loops++;
+    }
+    return 0;
+}
+static DWORD runs_below(void)
+{
+    while (!s_run_end) { BACK_EDGE(); s_run_below++; }
+    return 0;
+}
+/* Rounds in which it ran on although it was held (the caller is no guest thread) */
+static int held_from_outside(int rounds, int below)
+{
+    int i, k, ran_on = 0;
+    for (i = 0; i < rounds && !ran_on; i++) {
+        long long at, was;
+        ULONG count = 9;
+        s_run_calls = i & 1;
+        xbox_DeviceWorkBegin();
+        xbox_NtSuspendThread(s_runner, &count);
+        xbox_DeviceWorkEnd();
+        /* It stands still once two looks 50 ms apart find the same. On a full PC the first ones may just find it without time,
+         * so it has to stay so; and it is given ten seconds to stop */
+        for (k = 0, at = -1; k < 200 && s_run_loops != at; k++) { at = s_run_loops; Sleep(50); }
+        was = s_run_below;
+        Sleep(100);
+        if (s_run_loops != at || count != 0) ran_on++;
+        if (below) UNTIL(s_run_below != was);
+        if (below && s_run_below == was) ran_on++;
+        xbox_DeviceWorkBegin();
+        xbox_NtResumeThread(s_runner, NULL);
+        xbox_DeviceWorkEnd();
+        UNTIL(s_run_loops != at);
+        if (s_run_loops == at) ran_on++;
+    }
+    return ran_on;
+}
+
 /* ---- a thread whose time has run out has the CPU from then on, not only when it is back in the title's code: the pass for
  * a late device, which it makes first, isn't run beside a lower thread */
 static volatile long long s_lower_loops;
@@ -1213,6 +1294,29 @@ int main(int argc, char **argv)
     finish(th, 3);
     printf("    (%d signals for two, %d times the waker went on too early)\n", s_pair_measured, s_pair_late);
     check(s_pair_measured > 0 && !s_pair_late, "all that a signal wakes run before the waker goes on");
+
+    s_done_with = CreateEventA(NULL, FALSE, FALSE, NULL);
+    s_unrelated = CreateEventA(NULL, FALSE, FALSE, NULL);
+    th[0] = guest(naps_after_a_wait, 1);
+    th[1] = guest(signals_something_else, -1);
+    finish(th, 2);
+    printf("    (%d signals beside a sleeping thread, %d that gave it the CPU)\n", s_nap_rounds, s_nap_kept);
+    check(s_nap_rounds > 0, "a signal doesn't wake a thread that sleeps, for its last wait's sake");
+
+    for (i = 0; i < 2; i++) {           /* 0: the only one there is, 1: with a lower one beside it */
+        int bad;
+        s_run_end = 0;
+        th[0] = guest(runs_on, 0);
+        th[1] = guest(runs_below, -1);
+        DuplicateHandle(GetCurrentProcess(), th[0], GetCurrentProcess(), &s_runner, 0, FALSE, DUPLICATE_SAME_ACCESS);
+        xbox_NtResumeThread(th[0], NULL);
+        if (i) xbox_NtResumeThread(th[1], NULL);
+        { const long long at = s_run_loops; UNTIL(s_run_loops != at); }
+        bad = held_from_outside(10, i);
+        s_run_end = 1;
+        finish(th, 2);
+        check(!bad, i ? "and a lower one runs meanwhile" : "a running thread that an interrupt routine holds stops at its next loop or call");
+    }
 
     s_held_event = CreateEventA(NULL, TRUE, FALSE, NULL);
     th[0] = guest(is_held, -1);
