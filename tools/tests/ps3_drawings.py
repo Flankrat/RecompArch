@@ -534,7 +534,7 @@ def stencil_and_depth(t):
     # A range that goes beyond what can be stored holds nothing back. One that has no beginning lets nothing through, and a push that is no
     # number ends at 0: what the console makes of these two isn't known; they are here so that card and processor do the same
     t.floats(0xA78, 0.0, 0.0)
-    for control, near, far, push, want in ((0x10, -1.0, 2.0, 0.0, 0.5), (0x10, -3.0, 1.0, 0.0, 0.5), (0x10, 0.0, 4.0, 0.0, 0.5), (1, NAN, 1.0, 0.0, None), (1, 0.0, 1.0, NAN, 0.0)):
+    for control, near, far, push, want in ((0x10, -1.0, 2.0, 0.0, 0.5), (0x10, -3.0, 1.0, 0.0, 0.5), (0x10, 0.0, 4.0, 0.0, 0.5), (1, NAN, 1.0, 0.0, None), (1, 0.0, NAN, 0.0, None), (1, 0.0, INF, 0.0, 0.5), (1, -INF, 1.0, 0.0, 0.5), (1, 0.0, 1.0, NAN, 0.0)):
         at, = t.next()
         t.one(0xA68, 0), t.one(0x1D78, 1), t.floats(0x394, 0.0, 1.0), t.box(*at, z=1.0, inputs=((3, red),))
         t.one(0xA68, 1), t.one(0x1D78, control), t.floats(0x394, near, far), t.floats(0xA78, 0.0, push)
@@ -542,8 +542,24 @@ def stencil_and_depth(t):
         name = f"range {near} to {far}, pushed by {push}, control {control:#x}"
         t.colour(name, at, (255, 0, 0, 255) if want is None else (0, 255, 0, 255))
         t.depths.append((f"depth, {name}", *at, None, 1.0 if want is None else want))
-    t.floats(0x394, 0.0, 1.0)
     t.one(0xA68, 0), t.floats(0xA78, 0.0, 0.0)
+    # Cut at a range that goes beyond 0 to 1: what lies between is drawn, and stored as 0 or 1. Held to a range of next to nothing: all is there
+    for control, near, far, z, want in ((1, -1.0, 2.0, 1.4, 1.0), (1, -1.0, 2.0, -1.4, 0.0), (1, -1.0, 2.0, 4.0, None), (1, -1.0, 2.0, -5.0, None), (1, 0.0, 2.0, 1.4, 1.0), (1, 0.0, 2.0, -1.4, None),
+                                        (1, -1.0, 1.0, -1.4, 0.0), (1, -1.0, 1.0, 1.4, None), (1, 0.5, 2.0, -0.5, None), (1, 0.5, 2.0, 1.4, 1.0), (1, -3e38, 3e38, 1.4, 1.0), (1, -3e38, 3e38, -0.5, 0.25),
+                                        (0x10, 0.0, 2e-39, 1.0, 0.0), (0x10, 0.0, 2e-39, -1.0, 0.0), (0x10, 0.5, 0.5, 1.0, 0.5)):
+        at, = t.next()
+        t.one(0x1D78, 1), t.floats(0x394, 0.0, 1.0), t.box(*at, z=0.5, inputs=((3, red),))
+        t.one(0x1D78, control), t.floats(0x394, near, far), t.box(*at, z=z, inputs=((3, green),))
+        name = f"range {near} to {far}, control {control:#x}, at {z}"
+        t.colour(name, at, (255, 0, 0, 255) if want is None else (0, 255, 0, 255))
+        t.depths.append((f"depth, {name}", *at, None, 0.75 if want is None else want))
+    t.floats(0x394, 0.0, 1.0), t.one(0x1D78, 1)
+    # a place on the screen that is no number: nothing is drawn
+    for method, usual in ((0xA20, WIDE / 2), (0xA24, HIGH / 2), (0xA28, .5), (0xA30, WIDE / 2), (0xA34, -HIGH / 2), (0xA38, .5)):
+        at, = t.next()
+        t.box(*at, z=0.5, inputs=((3, red),))
+        t.floats(method, NAN), t.box(*at, inputs=((3, green),)), t.floats(method, usual)
+        t.colour(f"no number in {method:#x}", at, (255, 0, 0, 255))
     t.one(0x1D78, 0x10)  # held instead of cut
     for z, want in ((1.5, 1.0), (-1.5, 0.0)):
         at, = t.next()
@@ -1015,6 +1031,27 @@ def beyond_the_largest(t):
             t.colour(f"cleared beyond the largest, {name}, pixel {x} {y}", at, (0x33, 0x66, 0x99, 255) if (x, y) in cleared else (2, 3, 4, 1))
 
 
+def lines_longer_than_their_pitch(t):
+    """Scaling in 2D: a line that begins before a target and ends in it, while the way to the next line is shorter. A card that has the target must hear of it."""
+    plain(t)
+    place, source_at = 0xA00000, 0xA10000
+    t.store(source_at, [0xFFAA5500] * 64)
+    t.one(0x200, 64 << 16, 2 << 16), t.one(0x8C0, 64 << 16, 2 << 16)
+    t.one(0x208, 1 << 8 | 2 << 5 | 8, 256, place), t.one(0x1D90, 0xFF336699), t.one(0x1D94, 0xF0)
+    t.one(0x200, WIDE << 16, HIGH << 16), t.one(0x8C0, WIDE << 16, HIGH << 16)
+    t.one(0x208, 1 << 8 | 2 << 5 | 8, WIDE * 4, COLOUR[0])
+    flat, scaled = 3 << 13, 6 << 13  # the units: a flat target, and pictures scaled into it
+    t.one(flat | 0x184, 0xFEED0000, 0xFEED0000), t.one(flat | 0x300, 0xA, 64 << 16 | 64, 0, place - 128)
+    t.one(scaled | 0x184, 0xFEED0000), t.one(scaled | 0x198, 0x313371C3), t.one(scaled | 0x300, 3, 3, 0, 1 << 16 | 64, 0, 1 << 16 | 64, 1 << 20, 1 << 20)
+    t.one(scaled | 0x400, 1 << 16 | 64, 2 << 16 | 64, source_at, 0)
+    t.pixel_program([pixel(0x17, 0, a=pixel_source(PIN), reads=4, last=True)])
+    open_texture(t, place, 5, (64, 2), 256)
+    for x, y in ((0, 0), (31, 0), (32, 0), (63, 0), (0, 1)):
+        at, = t.next()
+        t.box(*at, inputs=((8, ((x + .5) / 64, (y + .5) / 2, 0.0, 1.0)),))
+        t.colour(f"a line longer than its pitch, pixel {x} {y}", at, (0xAA, 0x55, 0, 255) if y == 0 and x < 32 else (0x33, 0x66, 0x99, 255))
+
+
 def edges_of_memory(t):
     """A pixel program that ends with the last byte of the graphics memory."""
     t.targets(False)
@@ -1041,8 +1078,17 @@ def too_many_turns(t):
     t.colour("a drawing without an end", at, (0, 0, 0, 0))
 
 
+def many_numbers(t):
+    """A pixel program with 4,090 numbers of its own: more than the block of 64 KiB that most cards have for them."""
+    plain(t)
+    t.pixel_program([pixel(1, 0, a=pixel_source(PK), constant=(.2, .4, .6, .8))] * 4089 + [pixel(1, 0, a=pixel_source(PK), constant=(1.0, 0.0, 1.0, 1.0), last=True)])
+    at, = t.next()
+    t.box(*at)
+    t.colour("a program with many numbers", at, (255, 0, 255, 255))
+
+
 PARTS = (corner_operations, pixel_operations, pixel_packing, conditions, stencil_and_depth, mixing, textures, corners, points_and_lines, one_other_target, numbers_with_a_point,
-         clearing_swizzled, beyond_the_largest, edges_of_memory)
+         clearing_swizzled, beyond_the_largest, lines_longer_than_their_pitch, edges_of_memory)
 
 
 def make(loose=0, parts=PARTS):

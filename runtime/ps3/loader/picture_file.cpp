@@ -353,7 +353,7 @@ struct Jpeg
     {
         if (!progressive || (from == 0 && high == 0))
         {
-            if (from == 0) c.before += Signed(Symbol(dc[c.dc]) & 15), b[0] = int16_t(c.before * (1 << low));
+            if (from == 0) c.before = int(uint32_t(c.before) + uint32_t(Signed(Symbol(dc[c.dc]) & 15))), b[0] = int16_t(uint32_t(c.before) << low); // (a damaged file may add up without end: it wraps)
             if (progressive) return; // (of the first number and the others one pass has only the one kind)
         }
         else if (from == 0)

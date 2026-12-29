@@ -136,6 +136,13 @@ static void numbers(void)
     console_write("ut\nnot this", 3);
 }
 
+static const u8 *first_of_all, *behind_all;
+static u32 strayed;
+static int by_first(const u8* a, const u8* b)
+{
+    if (a < first_of_all || b < first_of_all || a >= behind_all || b >= behind_all) strayed = 1;
+    return a[0] - b[0];
+}
 static s32 by_value(const u32* a, const u32* b) { return *a < *b ? -1 : *a > *b; }
 static void memory(void)
 {
@@ -168,6 +175,26 @@ static void memory(void)
     u32 sorted = 1;
     for (u32 k = 1; k < 1000; k++) sorted &= v[k - 1] <= v[k];
     say_number("sorted", sorted);
+    // every order of up to four things of three bytes; what lies before and behind them has to stay, and isn't looked at
+    static u8 few[18];
+    u32 good = 1;
+    const Function g = function_of((void*)by_first);
+    for (u32 n = 0; n <= 4; n++)
+        for (u32 way = 0; way < 1u << 2 * n; way++)
+        {
+            u32 before = 0, after = 0;
+            memset(few, 255, sizeof few);
+            first_of_all = few + 3, behind_all = few + 3 + 3 * n;
+            for (u32 k = 0; k < n; k++) few[3 + 3 * k] = way >> 2 * k & 3, few[4 + 3 * k] = few[3 + 3 * k] + 7, before += 1u << 4 * few[3 + 3 * k];
+            sys_qsort(few + 3, n, 3, g.w);
+            for (u32 k = 0; k < n; k++)
+            {
+                after += 1u << 4 * (few[3 + 3 * k] & 3);
+                if (few[4 + 3 * k] != few[3 + 3 * k] + 7 || (k && few[3 * k] > few[3 + 3 * k])) good = 0;
+            }
+            if (before != after || few[0] != 255 || few[3 + 3 * n] != 255) good = 0;
+        }
+    say_number("few sorted", good && !strayed);
     u8 r[32] = { 0 };
     say_hex("random", (u32)sys_random(r, 32));
     u32 different = 0;

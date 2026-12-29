@@ -54,7 +54,9 @@ static Function f_status, f_file, f_list, f_fixed, f_done;
 static const char* folder;  // the one the game chooses
 static const char* title;
 static char content[4096];
-static u32 length, step, quiet, with_icon, again, answer, focus, offered, user_seen;
+static u32 length, step, quiet, with_icon, again, answer, focus, offered, user_seen, at_once;
+static const char* file = "DATA.BIN";
+static void second_one(void);
 static u32 length_of(const char* t)
 {
     u32 n = 0;
@@ -67,6 +69,7 @@ static void on_status(Result* r, const u32* in, u32* out)
 {
     static Texts texts;
     user_seen = r->user;
+    if (at_once) second_one();
     if (!quiet)
     {
         say(in[1] ? "  new " : "  there ");
@@ -115,7 +118,7 @@ static void on_save(Result* r, const u32* in, FileWish* w)
     {
         step = 1;
         w->type = 0; // a protected one
-        w->name = (u32)(u64)"DATA.BIN";
+        w->name = (u32)(u64)file;
         w->memory = (u32)(u64)content, w->size = w->room = length;
     }
     else r->result = 1;
@@ -128,6 +131,11 @@ static void on_load(Result* r, const u32* in, FileWish* w)
     w->type = 0;
     w->name = (u32)(u64)"DATA.BIN";
     w->memory = (u32)(u64)content, w->room = sizeof content;
+}
+static void second_one(void) // while the first isn't through yet
+{
+    at_once = 0;
+    say_hex("  a second at once", (u32)auto_save2(0, "TEST00001-E", 0, &buffer, f_status.w, f_file.w, 0, 0));
 }
 static void on_list(Result* r, const u32* in, u32* out) // (all of them, for the player to choose)
 {
@@ -221,6 +229,14 @@ static void every_way(void)
     answer = 0;
     SAVE("..", "never", "x", "auto_save2", auto_save2(0, "..", 0, &buffer, f_status.w, f_file.w, 0, 0));
     SAVE("a/b", "never", "x", "auto_save2", auto_save2(0, "a/b", 0, &buffer, f_status.w, f_file.w, 0, 0));
+    SAVE(".TEST", "never", "x", "auto_save2", auto_save2(0, ".TEST", 0, &buffer, f_status.w, f_file.w, 0, 0)); // names with a dot in front, behind, in the middle
+    SAVE("TEST.", "never", "x", "auto_save2", auto_save2(0, "TEST.", 0, &buffer, f_status.w, f_file.w, 0, 0));
+    SAVE("TE.ST", "never", "x", "auto_save2", auto_save2(0, "TE.ST", 0, &buffer, f_status.w, f_file.w, 0, 0));
+    file = ".DATA";
+    SAVE(a, "never", 0, "auto_save2", auto_save2(0, a, 0, &buffer, f_status.w, f_file.w, 0, 0));
+    file = "DATA.";
+    SAVE(a, "never", 0, "auto_save2", auto_save2(0, a, 0, &buffer, f_status.w, f_file.w, 0, 0));
+    file = "DATA.BIN", at_once = 1;
     SAVE("TEST00001-D", "never", 0, "auto_save2", auto_save2(0, "TEST00001-D", 0, &buffer, f_status.w, f_file.w, 0, 0)); // a new one without texts
     LOAD(a, "auto_load2", auto_load2(0, a, 0, &buffer, f_status.w, f_file.w, 0, 0));
     folder = c;

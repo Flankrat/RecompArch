@@ -167,6 +167,7 @@ int main(int argc, char** argv)
             const bool there = rsx::card::Start(what);
             std::fprintf(stderr, "card: %s\n", what.c_str());
             if (!there) return 3;
+            std::fprintf(stderr, "card-check: a small program may have %u numbers of its own\n", rsx::card::MostNumbers());
             rsx::g_card = Card;
             static rsx::CardKeep keep;
             keep = *rsx::card::Keep(), keep.draw = CardKept, keep.clear = ClearKept;

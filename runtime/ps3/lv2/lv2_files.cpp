@@ -13,7 +13,8 @@
 // - Stop: a program that is writing may go on for a moment (Files_BeingSaved). What is unfinished then is thrown away.
 //
 // A game's own folder is two on the PC (Options::behind): in front the player's, behind it the game as it was installed, which is only
-// read. A file that is only behind comes to the front when the program begins to write to it. It can't remove or rename one there.
+// read. A file that is only behind comes to the front when the program begins to write to it. It can't remove or rename one there. When it
+// removes or renames one that came to the front, an empty file beside its place (<name>.recomparch-gone) says that the one behind stays hidden.
 #include "lv2.h"
 
 #include "../../platform/save_file.h"
@@ -54,8 +55,14 @@ constexpr uint64_t kSlowSave = 30 * kUnitsPerSecond; // a file written anew over
 constexpr uint64_t kNoSave = 256 << 20;            // larger ones are no saves: a second copy would take the room and the time of a game's data
 
 const char* const kBeside = ".recomparch-new";
+const char* const kGone = ".recomparch-gone";
 fs::path Beside(fs::path p) { return p += kBeside; }
-bool IsOurs(const fs::path& p) { return p.filename().native().find(fs::path(kBeside).native()) != fs::path::string_type::npos || SaveFile_IsHelper(p); }
+fs::path Gone(fs::path p) { return p += kGone; }
+bool IsOurs(const fs::path& p)
+{
+    const auto has = [&](const char* what) { return p.filename().native().find(fs::path(what).native()) != fs::path::string_type::npos; };
+    return has(kBeside) || has(kGone) || SaveFile_IsHelper(p);
+}
 bool SameFile(const fs::path& a, const fs::path& b)
 {
 #ifdef _WIN32
@@ -89,6 +96,7 @@ struct Removed
 {
     uint64_t since = 0;
     bool again = false; // the program began to write a new one here. Until one is whole, the old one is all there is
+    bool behind = false; // the game's own lies behind it, and must not show again
 };
 std::map<fs::path, Removed, ByName> s_removed; // files and folders that are gone for the program only
 std::set<fs::path, ByName> s_kept; // whole files that wait for the next start: KeepWhole
@@ -243,6 +251,12 @@ void LookFor(const fs::path& folder)
         if (!e) s_changes[f.save] = {}, s_changes[f.save].whole = true;
     }
 }
+// From now on the game's own file behind this place stays hidden, in later runs, too. (Where there is one in front, that counts all the same.)
+bool Hide(const fs::path& p)
+{
+    std::FILE* const f = OpenStream(Gone(p), "wb");
+    return f && std::fclose(f) == 0;
+}
 // What the program removed in this place goes for good. false: something is still there
 bool Settle(const fs::path& p)
 {
@@ -253,6 +267,11 @@ bool Settle(const fs::path& p)
     bool all = true;
     for (const fs::path& path : gone)
     {
+        if (s_removed.at(path).behind && !Hide(path)) // (first, so that at no moment the one behind shows)
+        {
+            all = false;
+            continue;
+        }
         std::error_code e;
         if (fs::is_directory(path, e))
             for (const auto& entry : fs::directory_iterator(path, e)) // (left by a program that was ended while it saved)
@@ -325,7 +344,7 @@ Place OnThePc(const std::string& path)
 bool OnlyBehind(const Place& p) // the game's own file, which the program has never changed
 {
     std::error_code e;
-    return !p.behind.empty() && !There(p.front) && !s_removed.count(p.front) && fs::exists(p.behind, e);
+    return !p.behind.empty() && !There(p.front) && !s_removed.count(p.front) && fs::exists(p.behind, e) && !fs::exists(Gone(p.front), e);
 }
 // The folders above it, if so far they are only behind
 void BringFolders(const Place& p)
@@ -421,6 +440,7 @@ uint32_t OpenFile(uint32_t path, uint32_t flags, uint32_t answer)
             BringFolders(place);
             std::string why;
             fs::copy_file(place.behind, Beside(p), fs::copy_options::overwrite_existing, e);
+            if (!e) fs::permissions(Beside(p), fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::add, e); // (the installed one may be read-only: a copy is, too)
             if (e || !SaveFile_TakePlace(Beside(p), p, &why, 200)) return RemoveBeside(p), kNoAccess;
         }
     }
@@ -646,9 +666,12 @@ uint32_t RemoveFile(uint32_t path)
     if (!s_changes.count(p) && fs::is_directory(p, e)) return kIsFolder;
     if (IsOpen(p)) return kBusy; // (Windows can't, so nobody can)
     if (s_changes.count(p)) KeepRemoved(p); // (closed, but it couldn't be put in its place)
-    if (!fs::exists(p, e)) return kOk;
+    const bool behind = !place.behind.empty() && fs::is_regular_file(place.behind, e);
+    const bool there = fs::exists(p, e);
+    if (behind && (!there || fs::file_size(p, e) > kNoSave) && !Hide(p)) return kIoError;
+    if (!there) return kOk;
     if (fs::file_size(p, e) > kNoSave) return fs::remove(p, e) ? kOk : ErrorOf(e);
-    s_removed[p] = { Now() };
+    s_removed[p] = { Now(), false, behind };
     return kOk;
 }
 uint32_t Rename(uint32_t from, uint32_t to)
@@ -663,6 +686,7 @@ uint32_t Rename(uint32_t from, uint32_t to)
     if (a.empty() || b.empty() || !There(a) || !There(b.parent_path())) return kNoSuchFile;
     if (a_itself || b_itself) return kNotAllowed;
     if (There(b)) return kExists;
+    if (!source.behind.empty() && fs::is_directory(source.behind, e)) return kReadOnly; // (the game's own files are in it, and stay where they are)
     for (const auto& [number, o] : s_open) // the file itself, or one somewhere in the folder (Windows can't, so nobody can)
         if (!o.folder && std::mismatch(a.begin(), a.end(), o.path.begin(), o.path.end()).first == a.end()) return kBusy;
     std::vector<fs::path> unplaced; // closed, but they couldn't be put in their place yet
@@ -677,6 +701,7 @@ uint32_t Rename(uint32_t from, uint32_t to)
         std::string why;
         return SaveFile_Rename(a, b, &why, 200) ? (s_moved = Now(), s_any_moved = true, kOk) : (Log("a folder couldn't get its new name, " + PathShown(b) + ": " + why), kBusy);
     }
+    if (!source.behind.empty() && fs::is_regular_file(source.behind, e) && !Hide(a)) return kIoError; // (else the game's own would show again under the old name)
     if (std::string why; !SaveFile_TakePlace(a, b, &why, 200))
     {
         // Another program holds the one that was there until a moment ago: this one waits beside it, as if it had been written there
@@ -717,7 +742,7 @@ uint32_t OpenFolder(uint32_t path, uint32_t answer)
         for (const auto& entry : fs::directory_iterator(place.behind, e))
         {
             const fs::path front = p / entry.path().filename();
-            if (!There(front) && !s_removed.count(front)) o.names.emplace_back(PathToUtf8(entry.path().filename()), uint8_t(entry.is_directory() ? 1 : 2));
+            if (!There(front) && !s_removed.count(front) && !fs::exists(Gone(front), e)) o.names.emplace_back(PathToUtf8(entry.path().filename()), uint8_t(entry.is_directory() ? 1 : 2));
         }
     std::sort(o.names.begin(), o.names.end()); // the same order on every PC
     o.names.insert(o.names.begin(), { { ".", 1 }, { "..", 1 } });

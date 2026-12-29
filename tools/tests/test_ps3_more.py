@@ -218,6 +218,31 @@ class MoreTest(unittest.TestCase):
         # 32 times 2^61 is 0 in 64 bits: the lines would seem to fit
         self.assertEqual(self.run_program("shown", arguments=["ap:x.png", "ap:x.jpg"])[0], "ap:x.png 80611203\nap:x.jpg 80611103\n")
 
+    def test_jpeg_tables_that_are_too_long(self):
+        """A table of codes holds 256 at most, and no more than its piece of the file has. Behind the wrong one come right ones: they don't mend it."""
+        good = Jpeg(45, 37, self.colour).file()
+        at = good.index(b"\xff\xc4")
+        table = lambda first, second, there: struct.pack(">BBH", 255, 0xC4, 19 + there) + b"\x03" + bytes([0] * 7 + [first] + [0] * 7 + [second]) + bytes(there)  # noqa: E731
+        for name, piece in (("full", table(200, 56, 256)), ("long", table(200, 57, 257)), ("longest", table(255, 255, 510)), ("short", table(200, 56, 255))):
+            (self.disk / f"{name}.jpg").write_bytes(good[:at] + piece + good[at:])
+        (self.disk / "good.jpg").write_bytes(good)
+        text = self.run_program("shown", arguments=["am:good.jpg", "am:full.jpg", "am:long.jpg", "am:longest.jpg", "am:short.jpg"])[0].splitlines()
+        self.assertEqual(text[1].replace("full", "good"), text[0])
+        self.assertNotIn(" 8061", text[0])
+        for line in text[2:]:
+            self.assertRegex(line, r"^am:\w+\.jpg 8061")
+
+    def test_jpeg_whose_brightness_adds_up(self):
+        """Each square says how much brighter it is than the last. 70,000 times the most is more than 32 bits hold: no crash (a checker for such sums looks here)."""
+        frame = struct.pack(">BHHB", 8, 2240, 2000, 1) + bytes([1, 0x11, 0])
+        counts = bytes([0, 1] + [0] * 14)
+        out = b"\xff\xd8"
+        for name, data in ((0xDB, bytes([0]) + b"\1" * 64), (0xC0, frame), (0xC4, b"\x00" + counts + b"\x0f"), (0xC4, b"\x10" + counts + b"\0"), (0xDA, bytes([1, 1, 0, 0, 63, 0]))):
+            out += struct.pack(">BBH", 255, name, len(data) + 2) + data
+        bits = int(("00" + "1" * 15 + "00") * 8, 2).to_bytes(19, "big") * (70000 // 8)  # 15 ones: 32767 more; nothing else in the square
+        (self.disk / "sum.jpg").write_bytes(out + bits.replace(b"\xff", b"\xff\0") + b"\xff\xd9")
+        self.assertRegex(self.run_program("shown", arguments=["am:sum.jpg"])[0], r"^am:sum\.jpg \w+")
+
     def test_jpeg_with_too_many_scans(self):
         """Scans without anything in them cost a few bytes each and go over the whole picture: after 100 it is enough."""
         good = Jpeg(45, 37, self.colour, progressive=True).file()
@@ -358,6 +383,22 @@ class MoreTest(unittest.TestCase):
             self.assertIn("read: one\n", self.saves("load")[0])
         self.assertIn("auto_save2 00000000\n", self.saves("save", "two")[0])  # and now it can
         self.assertIn("read: two\n", self.saves("load")[0])
+
+    @unittest.skipIf(os.name == "nt", "Windows has no simple way to keep a folder from being listed")
+    def test_a_save_whose_folder_cannot_be_listed(self):
+        """What wasn't seen would be missing in the new save: the older one stays."""
+        self.saves("save", "one")
+        save = self.disk / "home/00000001/savedata/TEST00001-K"
+        save.chmod(0o300)  # what is in it can be used, but not listed
+        try:
+            if os.access(save, os.R_OK):
+                self.skipTest("root lists everything")
+            text, said, _ = self.saves("save", "two")
+        finally:
+            save.chmod(0o700)
+        self.assertIn("auto_save2 8002B402\n", text, said)
+        self.assertRegex(said, r"told the player: The game couldn't save: TEST00001-K .*\(its folder: ")
+        self.assertIn("read: one\n", self.saves("load")[0])
 
     def test_a_file_that_cannot_be_written(self):
         """The disk is full at a file of the game, or at PARAM.SFO: no error may be passed over."""

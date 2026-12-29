@@ -68,6 +68,14 @@ user_list_load read: 10
 auto_save2 8002B401
 auto_save2 8002B404
 auto_save2 8002B404
+auto_save2 8002B404
+auto_save2 8002B404
+auto_save2 8002B404
+  there TEST00001-A "The seventh" DATA.BIN:0,7
+auto_save2 8002B404
+  there TEST00001-A "The seventh" DATA.BIN:0,7
+auto_save2 8002B404
+  a second at once 8002B408
   new TEST00001-D
 auto_save2 8002B404
   there TEST00001-A "The seventh" DATA.BIN:0,7

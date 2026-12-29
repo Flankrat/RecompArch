@@ -41,6 +41,7 @@ struct PixelText
 };
 bool Translate(const CardDrawing& drawing, PixelText& to);
 
+uint32_t MostNumbers(); // so many of its own (PixelText::constants) a small program may have on this card
 bool Start(std::string& what); // false: no Vulkan here. "what": the card's name, or why not
 void Stop();
 // The card has failed, or doesn't answer: called once. From then on it does nothing any more, and the processor draws

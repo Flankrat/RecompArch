@@ -29,6 +29,7 @@ pieces 1
 used again 1
 too large 0
 sorted 1
+few sorted 1
 random 00000000
 all sorts of 1
 on the stack 10

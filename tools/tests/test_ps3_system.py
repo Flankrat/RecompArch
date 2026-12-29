@@ -448,6 +448,28 @@ class GameTest(unittest.TestCase):
             self.assertEqual({p.name for p in disc.iterdir()}, {"PS3_GAME", "disc.txt"})
             self.assertEqual((disc / "disc.txt").read_text(), "on the disc")
 
+    def test_what_is_removed_stays_gone(self):
+        """The program changes files of its installed folder, then removes and renames them. They are read-only there, as copied from a disc, and stay as they are."""
+        build_program("gone", self.folder / "gone.elf")
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
+            game, disk = pathlib.Path(t) / "game", pathlib.Path(t) / "disk"
+            files = {"USRDIR/level.txt": "level one", "USRDIR/other.txt": "other", "USRDIR/data/deep.txt": "a long text", "USRDIR/EBOOT.BIN": ""}
+            for name, text in files.items():
+                (game / name).parent.mkdir(parents=True, exist_ok=True)
+                (game / name).write_text(text)
+                (game / name).chmod(0o444)
+            (disk / "game").mkdir(parents=True)
+            said = ""
+            for run in ((), ("--", "again")):
+                r = subprocess.run([self.runner, str(self.folder / "gone.elf"), "--interpret", "--folder", f"/dev_hdd0={disk}", "--behind", f"/dev_hdd0/game/TESTOWN01={game}", *run],
+                                   capture_output=True, timeout=120)
+                self.assertRegex(r.stderr.decode(), r"ended exited code 0 ")
+                said += r.stdout.decode()
+            self.assertEqual(said.splitlines(), (PROGRAMS / "gone.txt").read_text().splitlines(), r.stderr.decode())
+            self.assertEqual({p.relative_to(game).as_posix(): p.read_text() for p in game.rglob("*") if p.is_file()}, files)
+            for name in files:
+                (game / name).chmod(0o644)  # (or Windows couldn't delete them)
+
     def test_a_game_and_its_data(self):
         # a disc's folder as a game has it: PS3_GAME/PARAM.SFO and a file of its own; game.txt says what must come
         for how in ((), ("--interpret",)):
@@ -629,11 +651,11 @@ class FoldersTest(unittest.TestCase):
 CARD_RUN = pathlib.Path(os.environ.get("RECOMP_PS3_CARD_RUN") or ROOT / "out" / ("recomparch_ps3_card_run" + (".exe" if os.name == "nt" else "")))
 
 
-@unittest.skipUnless(CARD_RUN.is_file() and (GCC or os.environ.get("RECOMP_PS3_TRIANGLES")), "recomparch_ps3_card_run is not built, or no powerpc64-linux-gnu-gcc (or triangles.elf in $RECOMP_PS3_TRIANGLES)")
+@unittest.skipUnless(CARD_RUN.is_file() and (GCC or gcc_in_wsl() or os.environ.get("RECOMP_PS3_TRIANGLES")), "recomparch_ps3_card_run is not built, or no powerpc64-linux-gnu-gcc (or triangles.elf in $RECOMP_PS3_TRIANGLES)")
 class CardTest(unittest.TestCase):
     """The same triangles with the PC's graphics card: against what they are meant to be, and each drawing against the processor's."""
 
-    @unittest.skipUnless(GCC, "needs powerpc64-linux-gnu-gcc")
+    @unittest.skipUnless(GCC or gcc_in_wsl(), "needs powerpc64-linux-gnu-gcc (Windows: in WSL)")
     def test_memory_that_changes_hands(self):
         """A picture the card still holds must not come back into memory that belongs to somebody else by now, or to nobody."""
         want = (PROGRAMS / "held.txt").read_text()
@@ -646,7 +668,7 @@ class CardTest(unittest.TestCase):
                     self.skipTest(r.stderr.decode().strip())
                 self.assertEqual((r.returncode, r.stdout.decode()), (0, want), (how, r.stderr.decode()))
 
-    @unittest.skipUnless(GCC, "needs powerpc64-linux-gnu-gcc")
+    @unittest.skipUnless(GCC or gcc_in_wsl(), "needs powerpc64-linux-gnu-gcc (Windows: in WSL)")
     def test_a_card_that_fails(self):
         """The processor goes on: the pictures after the failure are its own, to the byte."""
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
@@ -676,20 +698,30 @@ class CardTest(unittest.TestCase):
             wrong, said, _ = ps3_drawings.run([CARD_RUN, elf, *options], t, close=300, parts=parts)
         return wrong, said
 
-    @unittest.skipUnless(GCC, "needs powerpc64-linux-gnu-gcc")
+    @unittest.skipUnless(GCC or gcc_in_wsl(), "needs powerpc64-linux-gnu-gcc (Windows: in WSL)")
     def test_numbers_a_card_must_not_get(self):
         """Clearings beyond the largest target, points and depths whose numbers are none: the same as the processor makes of them."""
         for how in ("--card", "--card-each"):
-            wrong, said = self.table((ps3_drawings.stencil_and_depth, ps3_drawings.points_and_lines, ps3_drawings.beyond_the_largest), how)
+            wrong, said = self.table((ps3_drawings.stencil_and_depth, ps3_drawings.points_and_lines, ps3_drawings.beyond_the_largest,
+                                     ps3_drawings.lines_longer_than_their_pitch), how)
             self.assertEqual(wrong, [], (how, said))
             self.assertNotIn("no card may get", said)  # (some cards make the right thing of a size that is none)
 
-    @unittest.skipUnless(GCC, "needs powerpc64-linux-gnu-gcc")
+    @unittest.skipUnless(GCC or gcc_in_wsl(), "needs powerpc64-linux-gnu-gcc (Windows: in WSL)")
     def test_too_many_turns_for_a_card(self):
         for how in ("--card", "--card-each"):
             wrong, said = self.table((ps3_drawings.too_many_turns,), "--most-work", "100000", how)
             self.assertEqual(wrong, [], (how, said))
             self.assertIn("with this many turns on the graphics card", said)
+
+    @unittest.skipUnless(GCC or gcc_in_wsl(), "needs powerpc64-linux-gnu-gcc (Windows: in WSL)")
+    def test_too_many_numbers_for_a_card(self):
+        for how in ("--card", "--card-each"):
+            wrong, said = self.table((ps3_drawings.many_numbers,), how)
+            self.assertEqual(wrong, [], (how, said))
+            most = int(re.search(r"a small program may have (\d+) numbers of its own", said).group(1))
+            self.assertGreater(most, 900, said)  # (every Vulkan card has 16 KiB)
+            self.assertEqual("this many numbers of its own on the graphics card" in said, most < 4090, said)
 
     def run_card(self, how, folder):
         elf = os.environ.get("RECOMP_PS3_TRIANGLES")

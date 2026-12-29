@@ -234,10 +234,11 @@ void Scale()
     // "centre": a pixel's place is its middle, so half a step is added
     const int64_t half_x = origin == 1 ? step_x / 2 : 0, half_y = origin == 1 ? step_y / 2 : 0;
     if (TooMuch(uint64_t(std::min(out_w, clip_w)), uint64_t(std::min(out_h, clip_h)))) return;
-    TakeAt(Reg(6, 0x184), Reg(6, 0x408), uint64_t(pitch) * uint32_t(in_h) + 1, true);
-    TakeAt(Reg(3, 0x188), Reg(3, 0x30C), uint64_t(to_pitch) * uint32_t(std::max({ std::min(out_y + out_h, clip_y + clip_h), 0 })) + 1);
-    const int32_t left = std::max({ out_x, clip_x, 0 }), right = std::min(out_x + out_w, clip_x + clip_w);
-    if (left >= right) return;
+    const int32_t left = std::max({ out_x, clip_x, 0 }), right = std::min(out_x + out_w, clip_x + clip_w), bottom = std::min(out_y + out_h, clip_y + clip_h);
+    if (left >= right || bottom <= 0) return;
+    // (to the end of the last line: a line may be longer than the way to the next one)
+    TakeAt(Reg(6, 0x184), Reg(6, 0x408), uint64_t(pitch) * uint32_t(std::max(in_h, 1) - 1) + uint64_t(std::max(in_w, 1)) * size_in, true);
+    TakeAt(Reg(3, 0x188), Reg(3, 0x30C), uint64_t(to_pitch) * uint32_t(bottom - 1) + uint64_t(right) * size_out);
     const uint32_t wide = uint32_t(right - left);
     static std::vector<uint32_t> places; // for each pixel of a line, which one of the picture's it shows
     static std::vector<uint8_t> line;    // as it goes to memory
@@ -262,7 +263,7 @@ void Scale()
         else p = Swap(p), std::memcpy(to, &p, 4);
     };
     int32_t made = -1; // which of the picture's lines "line" shows
-    for (int32_t y = std::max({ out_y, clip_y, 0 }); y < std::min(out_y + out_h, clip_y + clip_h); y++)
+    for (int32_t y = std::max({ out_y, clip_y, 0 }); y < bottom; y++)
     {
         const int32_t v = std::clamp(int32_t((in_y + half_y + (y - out_y) * step_y) >> 20), 0, std::max(in_h - 1, 0));
         const uint32_t line_in = Reg(6, 0x408) + uint32_t(v) * pitch, line_out = Reg(3, 0x30C) + uint32_t(y) * to_pitch + uint32_t(left) * size_out;
