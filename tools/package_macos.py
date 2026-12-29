@@ -46,7 +46,7 @@ PLAYERS_FILES = {'config.ini', 'update_state.json', '.ds_store'}
 PLAYERS_ENDINGS = ('.key', '.keys', '.iso', '.gcm', '.rvz', '.wbfs', '.wia', '.gcz', '.ciso', '.nkit', '.wad', '.gci', '.sav', '.srm',
                    '.dol', '.rel', '.rpx', '.rpl', '.xex', '.xbe', '.nds', '.3ds', '.cia', '.gb', '.gbc', '.gba', '.nes', '.sfc',
                    '.smc', '.md', '.ws', '.wsc', '.vb', '.pce', '.chd', '.cue', '.gdi', '.cdi', '.pbp', '.cso', '.pkg', '.vpk', '.wud',
-                   '.wux', '.cci', '.cxi', '.3dsx', '.tik', '.rap', '.rif', '.dkey')
+                   '.sms', '.gg', '.sg', '.wux', '.cci', '.cxi', '.3dsx', '.tik', '.rap', '.rif', '.dkey')
 # (.md is a Genesis game's ending, and a text's: ours are named, and Python brings some)
 TEXTS = ('README.md', 'CREDITS.md')
 # where libraries may lie: ours, and the kit's own

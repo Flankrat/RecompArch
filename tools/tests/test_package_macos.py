@@ -145,7 +145,7 @@ class PackageMacosTest(unittest.TestCase):
                     'Contents/Resources/a.wbfs', 'Contents/Resources/save.gci', 'Contents/Resources/brawl.dylib',
                     'Contents/Frameworks/other.dylib', 'Contents/Resources/config.ini', 'Contents/Resources/controllers/Wiimote1.ini', 'Contents/Resources/update_state.json',
                     'Contents/Resources/.DS_Store', 'Contents/MacOS/libSDL3.0.dylib',
-                    *(f'Contents/Resources/game{e}' for e in ('.nes', '.sfc', '.md', '.ws', '.vb', '.pce', '.chd', '.cue', '.gdi', '.pkg', '.vpk', '.wud', '.3dsx', '.rap'))):
+                    *(f'Contents/Resources/game{e}' for e in ('.nes', '.sfc', '.md', '.sms', '.gg', '.sg', '.ws', '.vb', '.pce', '.chd', '.cue', '.gdi', '.pkg', '.vpk', '.wud', '.3dsx', '.rap'))):
             with self.subTest(rel):
                 path = os.path.join(self.app, *rel.split('/'))
                 made = os.path.dirname(path)
