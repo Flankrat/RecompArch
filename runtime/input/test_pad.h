@@ -11,7 +11,8 @@
 //                                                    "<ms> <buttons hex> [<lx> <ly> <lt>]" sets it
 //                                                    from that many milliseconds after the game
 //                                                    started until the next line ("0 0" releases
-//                                                    all; blank lines and "#" comments skipped)
+//                                                    all; blank lines and "#" comments skipped;
+//                                                    "<ms> -" unplugs the controller until the next line)
 //
 //   RECOMP_TEST_PAD_SCRIPT2=<file>                   the same for port 2 (a second player)
 //   RECOMP_TEST_PAD_LIVE=<file>                      ports 1 and 2 play the lines added to the file

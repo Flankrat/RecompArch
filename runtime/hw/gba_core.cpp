@@ -224,6 +224,9 @@ struct GbaCore::Impl
             VFile* sv = GbaSave_Open(fs::u8path(savePath), [who = port + 1, path = savePath](bool written) {
                 if (written) LOG_INFO("GBA{}: the save {} is written again", who, path);
                 else LOG_WARN("GBA{}: the save {} can't be written (is the disk full?); the game goes on, and it is tried again at the next save", who, path);
+            }, [who = port + 1](const SaveFileFound& s) {
+                if (s.state == SaveFileFound::NotUsed) LOG_WARN("GBA{}: a save couldn't be put in its place last time, and the save was changed since; it is kept as {}", who, U8(s.file));
+                else LOG_WARN("GBA{}: another program had the save {} open last time; the newer one is used now", who, U8(s.save));
             });
             if (!sv || !core->loadSave(core, sv))
             {

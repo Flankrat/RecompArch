@@ -196,7 +196,10 @@ jobs:
       # Configure and build download their dependencies from GitHub release pages, which
       # sometimes fail on the runners (HTTP 618). Each try only redoes what failed.
       # (RECOMP_BUILD_CORES: the Xbox cores too, cmake/cores.cmake; no game data on the runners,
-      # so they build their self-tests and toolkits only)
+      # so they build their self-tests and toolkits, and our own Xbox 360 test program as a game)
+      - name: Our Xbox 360 test program
+        run: python tools/x360_test/make_program.py game/OWNTEST_X360 --auto
+
       - name: Configure
         run: |
           for try in 1 2 3 4; do
@@ -439,6 +442,10 @@ jobs:
         run: out/recomparch_n64_console_test
       - name: recomparch_n64_family_test
         run: out/recomparch_n64_family_test
+      - name: recomparch_sms_machine_test
+        run: out/recomparch_sms_machine_test
+      - name: recomparch_sms_family_test
+        run: out/recomparch_sms_family_test
 
       # The PSP's console with our own programs: saves whole after stops and kills, code that changes itself
       - name: PSP console test
@@ -555,6 +562,16 @@ jobs:
           echo "$out"
           echo "$out" | grep -q "ReXGlue SDK 0.15.0"
 
+      # Our own Xbox 360 program (tools/x360_test), recompiled and run without a graphics card: its system
+      # calls, its sound's level, a save written, read again and cut off; then its library, as the hub plays it,
+      # with two controllers that come and go
+      - name: Xbox 360 test program runs
+        shell: bash
+        run: |
+          [ "$RUNNER_OS" = Windows ] && exe=.exe
+          python tools/x360_test/check.py out/cores/x360/RecompArch_X360Test$exe game/OWNTEST_X360 \
+            --play build/${{ matrix.preset }}/cores/x360-build/recomparch_x360_play$exe
+
       # ReXGlue as built here holds no key of the console (tools/fetch_cores.py cuts them out): the
       # libraries and the tool that read an Xbox 360 executable, byte by byte
       - name: No console key in the built ReXGlue
@@ -567,6 +584,13 @@ jobs:
       # The original Xbox's software renderer with textures outside the console's memory: none may end the program
       - name: recomparch_xbox_texture_check
         run: build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_texture_check
+
+      # The same renderer's fast way of filling triangles draws what its plain one draws, bit for bit
+      # (and once more with the texture filter setting on Bilinear)
+      - name: recomparch_xbox_fill_check
+        run: |
+          build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_fill_check
+          build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_fill_check 5000 2 --bilinear
 
       - name: recomparch_xbox_check
         run: build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_check

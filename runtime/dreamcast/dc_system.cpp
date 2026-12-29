@@ -49,11 +49,17 @@ void DcMachine::SystemWrite(uint32_t a, uint32_t v)
     if (!(v & 1)) return;
     // A transfer that runs can't be started again before its end, also not by its own words when its target
     // is these registers. That is why each one below sets its end first and moves the bytes after that.
+    // One that is switched off doesn't start, and its register says so: programs wait there for a 0.
     if (a == SB_CH2_GO) Channel2();
-    else if (a == SB_MAPLE_GO && (sb[SB_MAPLE_ON / 4] & 1)) Maple();
-    else if (a == SB_PVR_DMA + 0x18 && (sb[(SB_PVR_DMA + 0x14) / 4] & 1))
+    else if (a == SB_MAPLE_GO)
+    {
+        if (sb[SB_MAPLE_ON / 4] & 1) Maple();
+        else if (!Running(DC_EV_MAPLE)) sb[a / 4] = 0;
+    }
+    else if (a == SB_PVR_DMA + 0x18)
     {
         if (Running(DC_EV_PVR_DMA)) return;
+        if (!(sb[(SB_PVR_DMA + 0x14) / 4] & 1)) { sb[a / 4] = 0; return; }
         uint32_t video = sb[SB_PVR_DMA / 4], memory = sb[(SB_PVR_DMA + 4) / 4], n = sb[(SB_PVR_DMA + 8) / 4] & 0xFFFFE0;
         const bool to_memory = sb[(SB_PVR_DMA + 12) / 4] & 1;
         Schedule(DC_EV_PVR_DMA, now() + n);
