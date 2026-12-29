@@ -2,6 +2,7 @@
 // The hub's game folders, scanned in the background (library.h).
 #include "library.h"
 #include "../install/install.h"
+#include "../install/folder_games.h"
 #include "../install/locked_games.h"
 #include "../install/rom_games.h"
 #include "game_art.h"
@@ -62,26 +63,6 @@ fs::path FromUtf8(const std::string& s) { return PathFromForeign(s); }
 // "C:/Games" in the list and "C:\Games" later (Windows takes both) gives the same name. Otherwise a file
 // marked as crashing would be opened again.
 std::string CacheKey(fs::path p) { return ToUtf8(p.make_preferred()); }
-
-// The files the installer takes (install.cpp kInstallImageFilter): disc images, and an Xbox
-// game's executable in its folder
-// (UTF-8, not path::string(): on Windows that converts to the system's code page and throws
-// for a name it can't hold, such as Japanese or an emoji on an English system, which ended
-// the whole program from the scan's thread)
-bool IsGameFile(const fs::path& p)
-{
-    std::string ext = ToUtf8(p.extension());
-    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return (char)std::tolower(c); });
-    static const char* const kExts[] = { ".iso", ".rvz", ".wia", ".wbfs", ".ciso", ".gcz", ".nfs", ".xiso", ".gcm" };
-    for (const char* e : kExts)
-        if (ext == e) return true;
-    if (Rom_IsFile(p) || LockedGame_Is(p)) return true;   // (a small console's game, readable or encrypted)
-    std::string name = ToUtf8(p.filename());
-    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return (char)std::tolower(c); });
-    if (name == "default.xex" || name == "default.xbe") return true;
-    // a commercial PlayStation 3 game's program or package: listed, so that the player reads why it can't be played (Rom_Instead)
-    return (name == "eboot.bin" || ext == ".pkg") && !Rom_Instead(p).empty();
-}
 
 // What a file was found to be, by path, with the size and time it had then
 struct CacheEntry { uint64_t size; int64_t time; std::string id, title; };
@@ -219,7 +200,7 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
         }
         if (it != cache.end() && it->second.id.empty()) endedOnce = key;
         probe.Set(key);
-        if (!IsGameFile(de.path()))
+        if (!FolderGame_IsGameFile(de.path()))
         {
             // (a game of a console RecompArch can't play yet: nothing here opens it, but the list of found games names it)
             if (!Rom_Unsupported(de.path()).console.empty()) unknown.push_back(de.path());
@@ -310,6 +291,8 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
                  it.increment(ec))
             {
                 if (s_stop) return;
+                // (what an install that was cut off has left isn't a game, though half of one lies in it)
+                if (std::error_code no; it->is_directory(no) && FolderGame_IsLeftover(it->path())) it.disable_recursion_pending();
                 visitSafely(*it);
             }
         }
@@ -320,6 +303,16 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
                 visitSafely(de);
             }
     }
+    // a game that is a folder of files is one game, whatever else lies in there: a second program, a copy of another version, files that look
+    // like another console's
+    try
+    {
+        FolderGames games;
+        for (const LibraryImage& f : found) games.Add(f.path);
+        std::erase_if(found, [&](const LibraryImage& f) { return games.Holds(f.path); });
+        for (std::vector<fs::path>* list : { &unknown, &locked }) std::erase_if(*list, [&](const fs::path& f) { return games.Holds(f); });
+    }
+    catch (const std::exception& x) { LOG_WARN("library: folder games couldn't be told apart ({})", x.what()); }
     SaveCache(seen);
     LOG_INFO("library: {} game files in {} folders", found.size(), folders.size());
     std::lock_guard lk(s_mutex);

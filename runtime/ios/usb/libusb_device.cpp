@@ -10,21 +10,29 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstring>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <utility>
 #include <vector>
 
 #include <libusb.h>
 
+#include "../../platform/platform.h"
+#include "real_portal.h"
 #include "usb_compat.h"
 
 namespace IOS::HLE::USB
 {
+// (RecompArch: the open devices, for GiveAllBack)
+static std::timed_mutex s_open_mutex;
+static std::set<LibusbDevice*> s_open;
+
 LibusbDevice::LibusbDevice(libusb_device* device, const libusb_device_descriptor& descriptor)
     : m_device(device)
 {
@@ -54,7 +62,10 @@ LibusbDevice::~LibusbDevice()
 {
   if (m_handle != nullptr)
   {
+    std::lock_guard lock(s_open_mutex);
+    s_open.erase(this);
     ReleaseAllInterfacesForCurrentConfig();
+    GiveBack();
     libusb_close(m_handle);
   }
   libusb_unref_device(m_device);
@@ -151,11 +162,20 @@ bool LibusbDevice::Attach()
       ERROR_LOG_FMT(IOS_USB, "[{:04x}:{:04x}] Failed to open: {}", m_vid, m_pid,
                     LibusbUtils::ErrorWrap(ret));
       m_handle = nullptr;
+      RealPortal::OpenFailed(m_vid, m_pid);  // (tells the player what to do)
       return false;
     }
+#ifdef __linux__
+    std::lock_guard lock(s_open_mutex);
+    s_open.insert(this);
+    g_platformAtEnd = &LibusbDevice::GiveAllBack;
+#endif
   }
   if (ClaimAllInterfaces(DEFAULT_CONFIG_NUM) < LIBUSB_SUCCESS)
+  {
+    RealPortal::OpenFailed(m_vid, m_pid);
     return false;
+  }
   m_device_attached = true;
   return true;
 }
@@ -544,7 +564,32 @@ static int DoForEachInterface(const Configs& configs, u8 config_num, Function ac
   return ret;
 }
 
-int LibusbDevice::ClaimAllInterfaces(u8 config_num) const
+void LibusbDevice::GiveBack()
+{
+  const u32 taken = m_driver_taken_off.exchange(0);
+  for (u8 i = 0; i < 32; ++i)
+  {
+    if (!(taken & (1u << i)))
+      continue;
+    libusb_release_interface(m_handle, i);  // (the system's driver can't have it while we do)
+    const int ret = libusb_attach_kernel_driver(m_handle, i);
+    if (ret < LIBUSB_SUCCESS && ret != LIBUSB_ERROR_NO_DEVICE)
+      WARN_LOG_FMT(IOS_USB, "[{:04x}:{:04x}] Failed to give interface {} back to the system: {}", m_vid, m_pid, i,
+                   LibusbUtils::ErrorWrap(ret));
+  }
+}
+
+void LibusbDevice::GiveAllBack()
+{
+  // (a device that is being closed right now is given back by that)
+  std::unique_lock lock(s_open_mutex, std::chrono::milliseconds(500));
+  if (!lock)
+    return;
+  for (LibusbDevice* device : s_open)
+    device->GiveBack();
+}
+
+int LibusbDevice::ClaimAllInterfaces(u8 config_num)
 {
   const int ret = DoForEachInterface(m_config_descriptors, config_num, [this](u8 i) {
   // On macos detaching would fail without root or entitlement.
@@ -558,6 +603,8 @@ int LibusbDevice::ClaimAllInterfaces(u8 config_num) const
                     LibusbUtils::ErrorWrap(ret2));
       return ret2;
     }
+    if (ret2 == LIBUSB_SUCCESS && i < 32)
+      m_driver_taken_off |= 1u << i;
 #endif
     return libusb_claim_interface(m_handle, i);
   });

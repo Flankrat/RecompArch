@@ -11,10 +11,14 @@
 #include <filesystem>
 #include <functional>
 
+#include "platform/save_file.h"
+
 struct VFile;
 
 // A save for mCore::loadSave, which closes it. No file yet: an empty one, written when there is
 // something to save. nullptr: there is one that can't be read, or that is no save by its size
 // (over 1 MB); it's left alone.
 // told: called when writing fails (false), and when it works again (true).
-VFile* GbaSave_Open(const std::filesystem::path& path, std::function<void(bool written)> told = {});
+// found: called when an earlier session left a newer save that another program had kept from its place.
+VFile* GbaSave_Open(const std::filesystem::path& path, std::function<void(bool written)> told = {},
+                    std::function<void(const SaveFileFound&)> found = {});

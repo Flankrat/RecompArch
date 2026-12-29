@@ -11,9 +11,9 @@
 Support for this console is at an early stage. If a game in your game folders isn't supported, its
 Properties list the ones that are.
 
-**Controls.** Your controller works as an Xbox 360 controller. To change buttons, use **Options >
-Controllers...**, under **Xbox Controllers**. Kinect games are played with the controller too, or with
-a webcam or a real Kinect if you choose so: see [Kinect games](../controllers.md#kinect-games).
+**Controls.** Your controller works as an Xbox 360 controller, and its port decides the player: port 1 is
+player 1. To change ports or buttons, use **Options > Controllers...**, under **Xbox Controllers**.
+Kinect games are played with the controller too, or with a webcam or a real Kinect if you choose so: see [Kinect games](../controllers.md#kinect-games).
 
 **Saves.** Choose the game, then **Game > Open save folder**. They are
 [backed up for you](../saves.md#automatic-backups).

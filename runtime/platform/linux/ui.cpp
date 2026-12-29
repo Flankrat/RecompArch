@@ -6,6 +6,7 @@
 #include "../ui.h"
 #include "../window.h"
 #include "../platform.h"
+#include "../text_end.h"
 #include "../../log.h"
 #include "app_info.h"
 #include "file_picker.h"
@@ -18,6 +19,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <string>
+#include <utility>
 #include <vector>
 
 void UiBackend_Init(void* nativeWindow)
@@ -31,6 +33,7 @@ void UiBackend_NewFrame() { ImGui_ImplSDL3_NewFrame(); }
 void UiBackend_Shutdown() { ImGui_ImplSDL3_Shutdown(); }
 
 static SDL_Window* s_startupWindow = nullptr;   // the launcher's window (null when there is none)
+static bool s_closeAsked = false;               // the player closed it while a progress window took the events
 
 void* UiWindow_Create(const char* caption, int pixelsWide, int pixelsHigh)
 {
@@ -41,6 +44,7 @@ void* UiWindow_Create(const char* caption, int pixelsWide, int pixelsHigh)
         pixelsWide = std::min(pixelsWide, usable.w * 9 / 10);
         pixelsHigh = std::min(pixelsHigh, usable.h * 9 / 10);
     }
+    s_closeAsked = false;
     // Hidden until the first frame is drawn (UiWindow_Show).
     s_startupWindow = SDL_CreateWindow(caption, pixelsWide, pixelsHigh,
                                   SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
@@ -60,10 +64,28 @@ void UiWindow_Show()
 // desktop sees a window that answers)
 void UiWindow_KeepResponding() { SDL_PumpEvents(); }
 
+static bool ClosesLauncher(const SDL_Event& e)
+{
+    return e.type == SDL_EVENT_QUIT || (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && s_startupWindow && e.window.windowID == SDL_GetWindowID(s_startupWindow));
+}
+
+// (still in the queue, or taken out of it by the progress window)
+bool UiWindow_CloseAsked()
+{
+    if (s_closeAsked || SDL_HasEvent(SDL_EVENT_QUIT)) return true;
+    SDL_Event waiting[16];
+    const int count = SDL_PeepEvents(waiting, 16, SDL_PEEKEVENT, SDL_EVENT_WINDOW_CLOSE_REQUESTED, SDL_EVENT_WINDOW_CLOSE_REQUESTED);
+    return std::any_of(waiting, waiting + std::max(count, 0), ClosesLauncher);
+}
+
+// What was dropped on the window: SDL tells file by file, between a begin and a complete
+static std::vector<std::filesystem::path> s_dropping, s_dropped;
+std::vector<std::filesystem::path> UiWindow_TakeDropped() { return std::exchange(s_dropped, {}); }
+
 bool UiWindow_Pump(uint32_t& newWidth, uint32_t& newHeight)
 {
     newWidth = newHeight = 0;
-    bool open = true;
+    bool open = !s_closeAsked;
     SDL_Event e;
     while (SDL_PollEvent(&e))
     {
@@ -76,6 +98,9 @@ bool UiWindow_Pump(uint32_t& newWidth, uint32_t& newHeight)
         if (ImGui::GetCurrentContext()) ImGui_ImplSDL3_ProcessEvent(&e);
         if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
             open = false;
+        else if (e.type == SDL_EVENT_DROP_BEGIN) s_dropping.clear();
+        else if (e.type == SDL_EVENT_DROP_FILE && e.drop.data) s_dropping.emplace_back(e.drop.data);
+        else if (e.type == SDL_EVENT_DROP_COMPLETE) s_dropped = std::exchange(s_dropping, {});
         else if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED)
         {
             newWidth = (uint32_t)std::max(1, (int)e.window.data1);
@@ -218,7 +243,7 @@ bool Dialog_PickDiscImage(std::filesystem::path& out)
     // (Xbox game folders only in a build with those cores; the small consoles' endings only of those the hub shows, as
     // install.cpp kInstallImageFilter)
     static const std::string pattern = [] {
-        std::string p = "iso;rvz;wia;wbfs;ciso;gcz;nfs;xiso;xex;xbe";
+        std::string p = "iso;rvz;wia;wbfs;ciso;gcz;nfs;xiso;xex;xbe;dol";
         for (const std::string& e : Install_Endings()) p += ";" + e;
         return p;
     }();
@@ -274,8 +299,11 @@ bool Dialog_PickFigureFile(std::filesystem::path& out, const std::string& title,
                              : "Copy the figure file into the skylanders folder instead.");
 }
 
-// The progress window's size.
-static constexpr int kProgressW = 560, kProgressH = 170;
+// The progress window's size. Its text is SDL's debug font, 8 dots a letter, drawn at 1.5 times the size: that many letters fit between the
+// margins, and the longest first line there is (install_ui.cpp) has 48.
+static constexpr int kProgressW = 640, kProgressH = 170, kProgressMargin = 21;
+static constexpr float kProgressTextScale = 1.5f;
+static constexpr int kProgressLetters = (int)((kProgressW - 2 * kProgressMargin) / (SDL_DEBUG_TEXT_FONT_CHARACTER_SIZE * kProgressTextScale));
 
 // What ProgressDialog::impl points at.
 struct ProgressState
@@ -292,8 +320,7 @@ ProgressDialog::ProgressDialog(const std::string& caption, const std::string& up
     ProgressState* st = new ProgressState;
     impl = st;
     st->line1 = upperLine;
-    // A long second line (a path) keeps its end, which says the most.
-    st->line2 = lowerLine.size() > 64 ? "..." + lowerLine.substr(lowerLine.size() - 61) : lowerLine;
+    st->line2 = Text_End(lowerLine, kProgressLetters);   // (a path)
     if (!SDL_CreateWindowAndRenderer(caption.c_str(), kProgressW, kProgressH, 0, &st->window, &st->renderer))
         LOG_WARN("the progress window could not be created: {}", SDL_GetError());
     st->button = SDL_FRect{(float)(kProgressW - 110), (float)(kProgressH - 46), 90.0f, 30.0f};
@@ -316,6 +343,9 @@ bool ProgressDialog::Update(uint64_t completed, uint64_t overall)
     SDL_Event pendingEvent;
     while (SDL_PollEvent(&pendingEvent))
     {
+        // (closed while this window is up: whoever shows it asks UiWindow_CloseAsked, and the next UiWindow_Pump says it)
+        s_closeAsked = s_closeAsked || ClosesLauncher(pendingEvent);
+
         // With the launcher open, window events of any other window are dropped untouched.
         if (s_startupWindow && pendingEvent.type >= SDL_EVENT_WINDOW_FIRST && pendingEvent.type <= SDL_EVENT_WINDOW_LAST)
         {
@@ -346,8 +376,8 @@ bool ProgressDialog::Update(uint64_t completed, uint64_t overall)
     if (drawTarget)
     {
         // Text is drawn at 1.5 times the size, so its positions are given divided by that.
-        constexpr float kLineScale = 1.5f;
-        constexpr float kLineLeft = 21.0f / kLineScale;
+        constexpr float kLineScale = kProgressTextScale;
+        constexpr float kLineLeft = kProgressMargin / kLineScale;
         constexpr float kFirstLineTop = 21.0f / kLineScale;
         constexpr float kSecondLineTop = 45.0f / kLineScale;
 

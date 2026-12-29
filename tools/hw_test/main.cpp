@@ -45,6 +45,7 @@
 #include "gx/video.h"
 #include "gx/xfb_yuyv.h"
 #include "hw/gci_folder.h"
+#include "hw/old_card.h"
 #include "kernel/memory.h"
 #include "kernel/pause_gate.h"
 #include "kernel/scheduler.h"
@@ -1274,8 +1275,31 @@ static void TestCardStop()
     CHECK(!StopWhileGameRuns(kLong));   // (tried again, and still not possible)
     CHECK(kept());
     g_saveFileFailClose = nullptr;
+    // now the save is written, but another program has the card file open, so it keeps its name for now: noted beside it (old_card.h),
+    // and tried again after 5 of the console's seconds, then after 10
+    const std::filesystem::path noted = raw.string() + ".moved";
+    static int renames;
+    renames = 0;
+    g_saveFileFailRename = [](const std::filesystem::path&, const std::filesystem::path& to) {
+        const bool ours = to.extension() == ".converted";
+        renames += ours;
+        return ours;
+    };
     CHECK(StopWhileGameRuns(kLong));
-    CHECK(OnDisk() == "rr" && !std::filesystem::exists(raw) && std::filesystem::exists(moved));
+    CHECK(OnDisk() == "rr" && std::filesystem::exists(raw) && !std::filesystem::exists(moved) && std::filesystem::exists(noted) && renames == 1);
+    const auto pass = [](uint32_t seconds) {
+        s_now += (uint64_t)TB_FREQ * seconds;
+        s_pollHook();
+    };
+    pass(3);
+    CHECK(renames == 1);
+    pass(3);
+    CHECK(renames == 2);
+    g_saveFileFailRename = nullptr;
+    pass(6);
+    CHECK(std::filesystem::exists(raw));
+    pass(5);
+    CHECK(OnDisk() == "rr" && !std::filesystem::exists(raw) && std::filesystem::exists(moved) && !std::filesystem::exists(noted));
     g_pauseLifted = false;
     const auto write = [](const std::vector<uint8_t>& card, uint32_t from, uint32_t to) {
         for (uint32_t at = from; at < to; at += 512) CardPage(at, card.data() + at);
@@ -1300,6 +1324,16 @@ static void TestCardStop()
     g_pauseRequested = true;
     CHECK(StopWhileGameRuns(kLong));
     CHECK(OnDisk() == "bb");
+
+    // the clock stands still between a write and the look at it, on an even and on an odd tick: half a save isn't written out
+    write(TestCard('x'), 0, kFirst);
+    s_now &= ~1ull;
+    for (int i = 0; i < 2; i++, s_now++)
+    {
+        write(TestCard('x'), 0, kFirst);
+        s_pollHook();
+        CHECK(OnDisk() == "bb");
+    }
 
     // Stop (and a pause) in the middle of a save, whose tables and first block are on the card:
     // the game writes the rest, and only the whole save goes to the disk
@@ -1337,6 +1371,22 @@ static void TestCardStop()
         if (whole < 0 && OnDisk() == "ee") whole = i;
     }));
     CHECK(whole >= 0 && whole < 1000);
+
+    write(TestCard('e'), 0, kEnd);
+    CHECK(StopWhileGameRuns(kLong));
+    // a clock that is far back: the half second begins anew, nothing half is written and nothing is held
+    s_now += 7200ull * TB_FREQ;
+    write(TestCard('t'), 0, kFirst);
+    s_now -= 3600ull * TB_FREQ;
+    s_pollHook();
+    CHECK(OnDisk() == "ee");
+    write(TestCard('t'), kFirst, kEnd);
+    s_now -= 3000ull * TB_FREQ;
+    s_pollHook();
+    CHECK(OnDisk() == "ee");
+    s_now += TB_FREQ;   // (while the game goes on, not only at Stop)
+    s_pollHook();
+    CHECK(OnDisk() == "tt");
 
     // a slowed-down game: the half second is the console's, so it would take 2 and 5 real ones
     g_pauseLifted = false;
@@ -1967,9 +2017,31 @@ static void TestCardAloneInB()
     CHECK(OnDisk() == "rr" && !std::filesystem::exists(raw) && std::filesystem::exists(raw.string() + ".converted"));
 }
 
+// An old card file whose saves were moved by an earlier start, which couldn't rename it (hw/old_card.h): renamed now, and the save the
+// game has deleted meanwhile doesn't come back. A run of its own too
+static void TestCardMovedBefore()
+{
+    g_config.gcSlotA = 1;
+    const std::filesystem::path raw = std::filesystem::path(IOS_NandRoot()) / "memcard" / "ZHBE01_A.raw";
+    std::filesystem::create_directories(raw.parent_path());
+    std::vector<uint8_t> card = TestCard('r');
+    std::ofstream(raw, std::ios::binary).write((const char*)card.data(), (std::streamsize)card.size());
+    {
+        gci::OldCard earlier;
+        std::vector<std::string> notes;
+        g_saveFileFailRename = [](const std::filesystem::path&, const std::filesystem::path& to) { return to.extension() == ".converted"; };
+        CHECK(earlier.Open(raw, card, notes) && !earlier.Finish(notes, 0) && std::filesystem::exists(raw.string() + ".moved"));
+        g_saveFileFailRename = nullptr;
+    }
+    EXI_Write32(0x00, 1u << 7);
+    EXI_Write32(0x00, 0);
+    CHECK(OnDisk() == "" && !std::filesystem::exists(raw) && std::filesystem::exists(raw.string() + ".converted") && !std::filesystem::exists(raw.string() + ".moved"));
+}
+
 int main(int argc, char** argv)
 {
     const bool aloneInB = argc == 2 && std::string(argv[1]) == "--card-alone-in-b";
+    const bool movedBefore = argc == 2 && std::string(argv[1]) == "--card-moved-before";
     // guest memory: MEM1 and MEM2 in a 4 GiB reservation, as the program has it
 #ifndef _WIN32
     void* m = mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -1990,19 +2062,23 @@ int main(int argc, char** argv)
     g_config.gcSlotB = 0;
 
     HW_Init();
-    if (aloneInB)
+    if (aloneInB || movedBefore)
     {
-        TestCardAloneInB();
+        if (aloneInB) TestCardAloneInB();
+        else TestCardMovedBefore();
         std::error_code ec;
         std::filesystem::remove_all(IOS_NandRoot(), ec);
         return TestSummary();
     }
-    std::string alone = "\"" + std::string(argv[0]) + "\" --card-alone-in-b";
+    for (const char* run : { "--card-alone-in-b", "--card-moved-before" })
+    {
+        std::string alone = "\"" + std::string(argv[0]) + "\" " + run;
 #ifdef _WIN32
-    alone = "\"" + alone + "\"";
+        alone = "\"" + alone + "\"";
 #endif
-    std::fflush(stdout);
-    CHECK(std::system(alone.c_str()) == 0);
+        std::fflush(stdout);
+        CHECK(std::system(alone.c_str()) == 0);
+    }
     TestCardStop();   // (first: the cards are opened once, as the settings are then)
     TestViInit();
     TestDspMail();
