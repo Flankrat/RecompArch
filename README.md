@@ -790,7 +790,8 @@ any later version (GPL-3.0-or-later); see [LICENSE](LICENSE). The project began 
 yunophilia's BlackKnightRecomp (GPL-2.0-only); that code has since been replaced by
 clean-room rewrites, which let RecompArch move to GPL-2.0-or-later on 18 December 2026 and
 then to GPL-3.0-or-later, as the [licence history](docs/licence-history.md) describes.
-The last commit under GPL-2.0-or-later is tagged `last-gpl2-or-later`.
+The last commit under GPL-2.0-or-later is `a3b07d8c2cdc81e1ceabe6cf4939b2944eef6fbe`
+(18 December 2026).
 
 Why version 3: RecompArch is meant to become one program for several console families, and
 the code it needs for that is not all compatible with version 2 of the GPL. Apache-2.0 code
