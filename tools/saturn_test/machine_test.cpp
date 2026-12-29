@@ -1122,6 +1122,76 @@ void TestFamilySaves()
         PlayFamily(destroyer, [] { return g_pictures > 60; });
         Check(Bytes(file) == good && !fs::exists(first), "format destroyed, then the game is stopped: the file stays as it was");
         Check(Told().find("stays as it is") != std::string::npos, "format destroyed, then the game is stopped: the player is told: " + Told());
+        const auto times = [](const char* what) { int n = 0; const std::string all = Told(); for (size_t at = 0; (at = all.find(what, at)) != std::string::npos; at++) n++; return n; };
+        // the same with the cartridge's memory, and it stays so while the game goes on writing: said once, after ten seconds
+        const fs::path cart = g_folder / "cartridge.bcr";
+        fs::remove(file, ec); fs::remove(cart, ec);
+        PlayFamily(idle, at_once);
+        const std::string empty = Bytes(file);
+        std::string cart_good;               // (an untouched cartridge has no file)
+        for (int i = 0; i < 32; i++) cart_good += "BackUpRam Format";
+        cart_good.resize(0x80000);
+        cart_good[0x1000] = 0x41;
+        const auto put_cart = [&] { std::ofstream(cart, std::ios::binary | std::ios::trunc).write(cart_good.data(), std::streamsize(cart_good.size())); };
+        // destroys a memory's format, then writes one place in it without end, or (device: 0 or 1) formats it with the BIOS after a second
+        const auto breaker = [](bool of_cartridge, bool formats) {
+            Code b;
+            b.Const(4, 0x06025000); b.Const(5, kLibrary); b.Const(6, kConfig); b.Service(0x06000358);
+            b.PoolHere();
+            b.Const(1, of_cartridge ? 0x24000001 : 0x20180001); b.Set(0, 0x55); b.Const(2, of_cartridge ? 512 : 64);
+            const uint32_t wreck = b.pc;
+            b.StoreB(1, 0); b.Add(1, 2); b.Op(0x4210); b.BranchBack(false, wreck);
+            b.PoolHere();
+            if (formats)
+            {
+                b.Const(2, 9000000);
+                b.PoolHere();
+                const uint32_t wait = b.pc;
+                b.Op(0x4210); b.BranchBack(false, wait);
+                b.Set(4, of_cartridge); b.Bup(2);
+                b.PoolHere();
+                const uint32_t end = b.pc;
+                b.Bra(end); b.Nop();
+            }
+            else
+            {
+                b.Const(1, (of_cartridge ? 0x24000001 : 0x20180001) + 0x7FFF * 2); b.Set(0, 0);
+                b.PoolHere();
+                const uint32_t on = b.pc;
+                b.StoreB(1, 0); b.Add(0, 1);
+                b.Const(2, 7000000);         // (a second or so: each of these rests)
+                b.PoolHere();
+                const uint32_t wait = b.pc;
+                b.Op(0x4210); b.BranchBack(false, wait);
+                b.Bra(on); b.Nop();
+            }
+            return b.Done().parts[0].data;
+        };
+        put_cart();
+        int early = -1;
+        PlayFamily(breaker(true, false), [&] { if (g_pictures > 300 && early < 0) early = times("no format"); return g_pictures > 900; });
+        Check(Bytes(cart) == cart_good && early == 0 && times("no format") == 1 && times("cartridge.bcr") == 1, "cartridge's format destroyed for good: the file stays, said once and not at once: " + Told());
+        PlayFamily(breaker(true, false), [] { return g_pictures > 60; });
+        Check(Bytes(cart) == cart_good && times("no format") == 1, "cartridge's format destroyed, then Stop: the file stays, and it is said: " + Told());
+        // the game formats a memory itself, slowly: the player's saves go under another name before the empty one is written
+        for (const bool of_cartridge : { false, true })
+        {
+            const std::string what = of_cartridge ? "cartridge formatted by the game: " : "memory formatted by the game: ";
+            const fs::path here = of_cartridge ? cart : file, kept = g_folder / (of_cartridge ? "cartridge.before1.bcr" : "backup.before1.bkr");
+            const std::string& old = of_cartridge ? cart_good : good;
+            put(good); put_cart();
+            PlayFamily(breaker(of_cartridge, true), [&] { return fs::exists(kept) && fs::exists(here); });
+            Check(Bytes(kept) == old, what + "the saves from before are kept");
+            Check(Bytes(here).starts_with("BackUpRam Format") && Bytes(here).size() == old.size() && Bytes(here) != old, what + "the new memory is the file");
+            Check(times("before1") == 1 && times("no format") == 0 && times("damaged") == 0, what + "said as it is: " + Told());
+            fs::remove(kept, ec);
+        }
+        // the same in a new game, which has no saves to lose: nothing is kept and nothing said
+        fs::remove(cart, ec);
+        put(empty);
+        PlayFamily(breaker(false, true), [] { return g_pictures > 200; });
+        Check(Bytes(file) == empty && !fs::exists(g_folder / "backup.before1.bkr") && Told().empty(), "memory formatted by a new game: nothing is said: " + Told());
+        put(good);
         bool reset = false;
         int then = 0;
         PlayFamily(destroyer, [&] {

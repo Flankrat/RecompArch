@@ -6,6 +6,7 @@
 #include "platform/save_file.h"
 #include "platform/save_rest.h"
 #include "saturn.h"
+#include "bios.h"
 #include "saturn_settings.h"
 #include "disc.h"
 #include "sh2_code.h"
@@ -47,7 +48,11 @@ struct SaveFile
     std::string due;        // what couldn't be written yet
     bool told = false;      // the player knows
     bool spoiled = false;   // the game itself destroyed the memory while it ran
-    bool told_spoiled = false; // the player knows that
+    // While the game runs, its memory may be without a format: destroyed, or the game is formatting it itself and slowly. Nothing is
+    // written then (WriteMemories)
+    bool broken = false, told_broken = false;
+    std::chrono::steady_clock::time_point broken_since{};
+    bool anew = false;      // the memory has a format again, the file is from before that: it gets another name first
     std::vector<uint8_t> good; // the memory as it was last loaded or saved (not the clock's)
 };
 
@@ -175,16 +180,19 @@ bool SetAside(RaGame* g, saturn::SaveKind kind)
     if (fs::symlink_status(file, ec).type() == fs::file_type::not_found) { f.keep_first = false; return true; }
     for (int n = 1; n < 1000; n++)
     {
-        const fs::path to = g->saves / (file.stem().string() + ".damaged" + std::to_string(n) + file.extension().string());
+        const fs::path to = g->saves / (file.stem().string() + (f.anew ? ".before" : ".damaged") + std::to_string(n) + file.extension().string());
         const fs::file_type there = fs::symlink_status(to, ec).type();
         if (there == fs::file_type::none) return false; // (the folder can't be asked)
         if (there != fs::file_type::not_found) continue;
         if (!SaveFile_Rename(file, to, nullptr, g->patience.Wait(f.told))) return false;
         f.keep_first = false;
-        const std::string text = f.spoiled ? std::string("The game has damaged its saves' memory, which is empty after the reset. The file with the saves (")
+        const std::string text = f.anew ? std::string("The game's save memory was without a format for a while. The file with the saves from before that (") + SaveName(kind)
+                                              + ") is kept as " + to.filename().string() + "."
+                                 : f.spoiled ? std::string("The game has damaged its saves' memory, which is empty after the reset. The file with the saves (")
                                                  + SaveName(kind) + ") is kept as " + to.filename().string() + "."
                                            : std::string("The file with this game's saves (") + SaveName(kind) + ") is damaged and can't be used. It is kept as "
                                                  + to.filename().string() + "; the game starts with an empty memory.";
+        f.anew = false;
         Say(g, RA_LOG_WARN, text.c_str());
         if (kind != saturn::SaveKind::Clock) Tell(g, text); // (the clock's holds nothing of the player's)
         return true;
@@ -226,7 +234,9 @@ void KeepSpoiled(RaGame* g)
     for (const saturn::SaveKind kind : { saturn::SaveKind::Internal, saturn::SaveKind::Cartridge })
     {
         if (saturn::MemoryFormatted(kind)) continue;
-        g->files[int(kind)].spoiled = g->files[int(kind)].keep_first = true;
+        SaveFile& f = g->files[int(kind)];
+        f.spoiled = f.keep_first = true;
+        f.broken = f.anew = false;
         PutAway(g, kind);
     }
 }
@@ -348,19 +358,46 @@ std::vector<uint8_t> Memories()
     return all;
 }
 
-// A memory whose format the game has destroyed isn't written: no start could use it, and the file still holds the player's saves.
-// reset: the player isn't told here, KeepSpoiled comes next and says what becomes of the file
-void WriteMemories(RaGame* g, bool reset = false)
+// Is there anything behind the format's name in this memory?
+bool HoldsSaves(saturn::SaveKind kind, const std::vector<uint8_t>& memory)
+{
+    const size_t block = kind == saturn::SaveKind::Internal ? saturn::kInternalBlock : saturn::kCartridgeBlock;
+    return memory.size() > block && std::any_of(memory.begin() + ptrdiff_t(block), memory.end(), [](uint8_t b) { return b != 0; });
+}
+
+// Says that a memory without a format isn't written, once it has been so for a while: a game that formats it itself is soon through
+void TellBroken(RaGame* g, std::chrono::seconds after)
 {
     for (const saturn::SaveKind kind : { saturn::SaveKind::Internal, saturn::SaveKind::Cartridge })
     {
         SaveFile& f = g->files[int(kind)];
-        if (saturn::MemoryFormatted(kind) || !saturn::DropChange(kind) || reset || f.told_spoiled) continue;
-        f.told_spoiled = true;
-        const std::string text = std::string("The game has damaged its saves' memory. The file with the saves from before (") + SaveName(kind)
-                                 + ") stays as it is, and what the game saves now isn't kept.";
+        if (!f.broken || f.told_broken || std::chrono::steady_clock::now() - f.broken_since < after || saturn::MemoryFormatted(kind)) continue;
+        f.told_broken = true;
+        std::string text = std::string("The game's save memory (") + SaveName(kind) + ") has no format that a later start could use, so it isn't written now.";
+        if (HoldsSaves(kind, f.good)) text += " The file with the saves from before stays as it is.";
         Say(g, RA_LOG_WARN, text.c_str());
         Tell(g, text);
+    }
+}
+
+// A memory without a format isn't written: no start could use it, and the file still holds the player's saves. When it has one again, the
+// file from before gets another name first: the game may have formatted the memory, and then nothing in it is the player's.
+void WriteMemories(RaGame* g)
+{
+    for (const saturn::SaveKind kind : { saturn::SaveKind::Internal, saturn::SaveKind::Cartridge })
+    {
+        SaveFile& f = g->files[int(kind)];
+        if (!saturn::MemoryFormatted(kind))
+        {
+            saturn::DropChange(kind);
+            if (!f.broken) f.broken_since = std::chrono::steady_clock::now();
+            f.broken = true;
+        }
+        else if (f.broken)
+        {
+            f.broken = f.told_broken = false;
+            if (HoldsSaves(kind, f.good) && saturn::SaveMemory(kind) != f.good) f.keep_first = f.anew = true;
+        }
     }
     saturn::SaveChanges();
     g->watch.Written(saturn::SaveMark());
@@ -368,7 +405,8 @@ void WriteMemories(RaGame* g, bool reset = false)
 
 // The game ends or is reset, maybe in the middle of a save: the console runs on, unseen and silent, until that is through, for two seconds
 // at most. What isn't through then is not put over the good file but kept beside the backups, and the memory is again what the file holds.
-// run_on: false after an error, when the console can't. reset: as in WriteMemories.
+// run_on: false after an error, when the console can't. reset: the player isn't told here of a memory without a format, KeepSpoiled comes
+// next and says what becomes of the file.
 void Settle(RaGame* g, bool run_on, bool reset)
 {
     g->patience.Ending();
@@ -389,7 +427,8 @@ void Settle(RaGame* g, bool run_on, bool reset)
         if (memory != f.good) Tell(g, SaveUnfinished_Keep(g->backups, g->saves / SaveName(kind), memory));
         saturn::PutSaveMemory(kind, f.good);
     }
-    WriteMemories(g, reset);
+    WriteMemories(g);
+    if (!reset) TellBroken(g, std::chrono::seconds(0));
     if (end == SaveWatch::End::Unfinished) g->watch.Begin(saturn::SaveMark());
 }
 
@@ -444,6 +483,7 @@ void Play(RaGame* g)
         const uint64_t mark = saturn::SaveMark();
         g->watch.Look(mark, Memories);
         if (g->watch.Due(mark)) WriteMemories(g);
+        TellBroken(g, std::chrono::seconds(10));
 
         RaAudioBlock sound{};
         sound.struct_size = sizeof(sound);
