@@ -241,6 +241,7 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `runtime/nds/melonds/` (the console: both processors, memory, 2D and 3D pictures, sound, cartridge, touch, clock) | the same names in `src/`, and `freebios/` | taken as they are; in 21 files the parts for the Nintendo DSi, the encryption of cartridges, a real console's wireless calibration, the driver for an SD card, the "SNES Gaussian" sound option or an unused include are left out, or RecompArch's own save chip (`runtime/nds/nds_save.*`) answers. `README.txt` there lists what else is left out. In `ARM.cpp`, `ARMJIT.h`, `CP15.cpp` and `NDS.cpp` a small hook lets code compiled ahead of time (`runtime/nds/nds_code_hook.h`) run in place of the interpreter and hear of writes to code. In `NDS.cpp` the lock on the lower part of the second processor's BIOS isn't applied to the free one, whose division never ended with it |
   | `tools/nds_recomp.py` (the time of each instruction; the cases in which the two processors differ) | `ARM.h`, `ARM.cpp` (`AddCycles_*`) (commit 068ef39) | follows: these times, in code of RecompArch's own |
   | `runtime/nds/nds_platform.cpp` | `Platform.h` | written new to its declarations |
+  | `runtime/nds/melonds/NDSCart/BTSerialPeer.*`, `CarNavi.*`, `CartRetailNavi.*`, the timer for a cartridge in `NDSCart.*`, `tools/nds_test/navi_test.cpp` | the fork [Flankrat/melonDS](https://github.com/Flankrat/melonDS), branch `kuruma-de-ds` (commit 57516c68, GPL-3.0-or-later): the same names in `src/NDSCart/`, `tests/kuruma/main.cpp` | taken as they are, but for two map colours in place of twenty (the test without its patches): the Bluetooth chip in Kuruma de DS's cartridge and the car navigation unit it talks to. The fork builds on Davey-Hughes's keyboard for Typing Adventure (melonDS pull request 2755), and thanks windwakr, kynex7510 (PTSM) and shonumi, whose published findings about these cartridges showed what the chip is asked |
   | `tools/arm/v5te.py` (BKPT raises the undefined instruction exception; LDRD into its own base register keeps the loaded value) | `ARM_InstrTable.h`, `ARMInterpreter_LoadStore.cpp` (`A_LDRD`) (commit 068ef39) | follows: these two behaviours, in code of RecompArch's own |
   | `tools/arm/semantics.py` (LDM with writeback and its base register in the list, on ARMv5TE: the moved address stays if the base is the only register or not the last one) | `ARMInterpreter_LoadStore.cpp` (`A_LDM`) (commit 068ef39) | follows: this one behaviour, in code of RecompArch's own |
 
@@ -331,8 +332,12 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   block that `runtime/ps2/sound.h` and `sound.cpp` answer with. No code is used.
 - **[Play!](https://github.com/jpd002/Play-)** by Jean-Philip Desjardins (BSD 2-clause, commit fcca0c4a):
   `runtime/ps2/iop.h` and `iop.cpp` answer the I/O processor's calls about files, pads and memory cards with
-  code written new; the odd cases games rely on follow Play!'s modules. Its copyright line is in both files
-  and its notice in `data/licenses/play.txt`.
+  code written new; the odd cases games rely on follow Play!'s modules. `runtime/ps2/iop_modules.h`,
+  `iop_modules.cpp` and `iop_library.cpp` run the programs a disc brings for that processor: which functions
+  they find in which library, by which number, their structures in memory and their error numbers follow
+  Play!'s `Source/iop/IopBios.cpp` and the modules beside it, written new. `runtime/ps2/system.cpp`: the idea
+  that the table of system calls has to lie in memory. Its copyright line is in the files of the I/O
+  processor and its notice in `data/licenses/play.txt`.
 - **mymc** by Ross Ridge (public domain): the memory card's
   layout in `runtime/ps2/memory_card.h` and `memory_card.cpp` follows his description and his program;
   the code is written new. The card file is the 8 MB `.ps2` form PCSX2 uses, so players can bring their cards.
@@ -875,8 +880,8 @@ documentation.
   SPIRV-Tools (Apache-2.0), Teakra (MIT), Vulkan Memory Allocator (MIT), Vulkan-Headers (Apache-2.0 or MIT), Xbyak (BSD-3-Clause), xxHash
   (BSD-2-Clause) and Zstandard (BSD-3-Clause). Code from FAAD2 is copyright (c) Nero AG, www.nero.com
 - [Rounded M+ 1c](https://github.com/google/fonts/tree/main/ofl/mplusrounded1c) by the Rounded M+ Project Authors (SIL Open Font
-  License 1.1, `runtime/cafe/shared_font_LICENSE.txt`): the font Wii U programs get for the console's own, unchanged, fetched by
-  cmake/cafe.cmake. Nothing of a console's own font is in it.
+  License 1.1, `runtime/cafe/shared_font_LICENSE.txt`): the font Wii U and PlayStation Vita programs get for the console's
+  own, unchanged, fetched by cmake/cafe.cmake. Nothing of a console's own font is in it.
 - [GNU Unifont](https://unifoundry.com/unifont/) by Roman Czyborra, Paul Hardy and its contributors (glyphs under the SIL Open Font
   License 1.1, or the GNU GPL 2 or later with the font embedding exception, its `COPYING`; the Japanese glyphs of `izmg16-plane00.hex`
   come from the public-domain Izumi font, its `font/plane00/README`, and Unifont distributes them under the same dual licence): the letters

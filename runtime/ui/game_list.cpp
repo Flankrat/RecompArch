@@ -214,8 +214,11 @@ std::vector<GameListEntry> GameList_Build(const std::vector<fs::path>& installs,
         // its code is (whether for this program version shows once it is chosen: launcher.cpp Check
         // loads it and updates the entry)
         const bool external = g && Game_IsExternal(g);
-        const bool built = external ? External_Built(*g) : g && (fs::exists(GameDll_Path(*g), ec) || !RomBuild_Wanted(*g));
-        TakeStatus(e, GameStatus_Installed(g, e.id, built, external && built && External_Outdated(*g)));
+        const bool wanted = g && (external ? !External_DevProgram(*g) : RomBuild_Wanted(*g));   // (else it plays without a library of its own)
+        const bool built = external ? External_Built(*g) : g && (!wanted || fs::exists(GameDll_Path(*g), ec));
+        // (half a library doesn't play, though it is there: its headers tell, without loading it)
+        const bool damaged = built && wanted && GameStatus_LibraryDamaged(external ? External_BuiltPath(*g) : GameDll_Path(*g));
+        TakeStatus(e, GameStatus_Installed(g, e.id, built, external && built && External_Outdated(*g), damaged));
         // its picture: the disc banner / channel icon / title image tools/game_icon.py made
         // when its code or program was built (next to the library, as the window icon uses)
         // (test aid: RECOMP_UI_DISC_ART=1 shows every game's disc picture, game_art.h, instead)
