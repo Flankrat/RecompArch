@@ -90,7 +90,7 @@ class LibraryTest(unittest.TestCase):
             get = ctypes.CDLL(out).recomp_ps2_game
             get.restype = ctypes.POINTER(ctypes.c_uint32 * 3)
             abi, state, pieces = get(1).contents
-            self.assertEqual((abi, pieces), (2, 1))
+            self.assertEqual((abi, pieces), (3, 1))
             self.assertGreater(state, 512)  # (32 registers of 16 bytes at least)
 
     def found(self, *blocks):
@@ -236,7 +236,7 @@ class LibraryTest(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             get = ctypes.CDLL(lib).recomp_ps2_game
             get.restype = ctypes.POINTER(PS2Library)
-            self.assertEqual((get(2).contents.abi, get(2).contents.parts), (2, 1))
+            self.assertEqual((get(3).contents.abi, get(3).contents.parts), (3, 1))
 
     @staticmethod
     def large_programs(count, seed=0):
