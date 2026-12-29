@@ -92,7 +92,7 @@ static std::string Slots()
         PadState s;
         const bool there = Pad_Read(i, s);
 #ifdef _WIN32
-        out += !there ? '-' : s_userIn[i] >= 0 ? char('0' + (s.buttons & 3)) : s_sdlSlot[i]->name[0];
+        out += !there ? '-' : s_sdlSlot[i] ? s_sdlSlot[i]->name[0] : char('0' + (s.buttons & 3));
 #else
         out += there ? s_openControllers[i]->name[0] : '-';
 #endif
@@ -140,7 +140,9 @@ void PortsTests(void (*check)(bool, int, const char*))
     CHECK(Slots() == "-BC-");
     Plug(same, 7);
     CHECK(Slots() == "CBC-");                 // another one that says the same number about itself
-    Plug(last, 8), Plug(a, 9);
+    Plug(last, 8);
+    CHECK(Slots() == "CBCE");
+    Plug(a, 9);
     CHECK(Slots() == "CBCE");                 // a fifth one waits
     Pull(same), Pull(last), Pull(a);
     CHECK(Slots() == "-BC-");
