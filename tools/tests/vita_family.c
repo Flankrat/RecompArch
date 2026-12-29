@@ -30,7 +30,7 @@ SYSTEM(sceIoRemove, const char*)
 SYSTEM(sceIoRename, const char*, const char*)
 SYSTEM(sceKernelWaitSema, int, int, void*)
 SYSTEM(sceKernelCreateSema, const char*, int, int, int, void*)
-SYSTEM(sceFontClose, int)
+SYSTEM(sceAvPlayerInit, int)
 
 __attribute__((used, aligned(16))) const char module_space[0x800] = "MODULESPACE";
 
@@ -178,7 +178,7 @@ __attribute__((used)) void start(void)
         if (fresh & 0x1000) *(volatile u32*)0x12345678 = 1;                                                   /* triangle */
         if (fresh & 0x8000) sceClibPrintf("far away: %d\n", far_away());                                      /* square */
         if (fresh & 0x100) sceClibPrintf("far away in Thumb: %d\n", far_thumb());                             /* L */
-        if (fresh & 0x200) sceFontClose(1), sceKernelWaitSema(sceKernelCreateSema("nobody", 0, 0, 1, 0), 1, 0);   /* R: a function we haven't got */
+        if (fresh & 0x200) sceAvPlayerInit(1), sceKernelWaitSema(sceKernelCreateSema("nobody", 0, 0, 1, 0), 1, 0);   /* R: a function we haven't got */
         if (fresh & 0x80) log = sceIoOpen("ux0:data/log.bin", 0x602, 0777);                                   /* left: never closed, written at each picture */
         if (log) lines++, sceIoWrite(log, &lines, 4);
         if (fresh & 0x20)                                                                                     /* right: read and left open, then saved anew */

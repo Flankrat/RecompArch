@@ -450,8 +450,10 @@ class WholeProgramTest(unittest.TestCase):
 @unittest.skipUnless(CXX, "needs a C++ compiler")
 class LibraryTest(unittest.TestCase):
     """What every program's code library brings along (runtime/ps3/ppu/ppu_library.cpp and kit) and how it is loaded (lv2_code.cpp): each
-    instruction calculates there as in the interpreter, which ppu_cases compares with the referee. On every system."""
+    instruction calculates there as in the interpreter, which ppu_cases compares with the referee. On every system the
+    PS3 is built for."""
 
+    @unittest.skipIf(sys.platform == "darwin", "the PS3 isn't built for a Mac, and tools/ps3/build_game.py makes no library for one")
     def test_every_instruction(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
             t = pathlib.Path(folder)

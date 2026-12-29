@@ -178,7 +178,9 @@ int main()
     unsetenv("RECOMP_UNFINISHED_CONSOLES");
 #endif
     CHECK(Shown("vb"));
+#ifndef __APPLE__   // (the consoles with a library of their own aren't built for a Mac: cmake/library_consoles.cmake)
     CHECK(Shown("saturn") && Shown("ps2"));
+#endif
     // (every console that players can use, one by one: a row hidden by mistake is noticed here. One that this program was built
     // without isn't looked for, and a new console's name comes in here when it is shown)
     for (const char* c : { "saturn", "ps2", "ps3", "psp", "vita", "wiiu", "n3ds", "dc", "pce", "ws" })
@@ -644,7 +646,7 @@ int main()
             error.clear();
             const std::string why = Install_OpenError(image);
             return Install_Run(image, hub / "games" / "Disc" / "game" / "x", progress, error, true) == InstallResult::OpenFailed && error == why &&
-                   why.find("PlayStation 2 disc") != std::string::npos;
+                   why.find("PlayStation 2 disc") != std::string::npos && (!Shown("ps2") || why.find("nothing on it that can be started") != std::string::npos);
         };
         const fs::path files = hub / "files";
         CHECK(told(Put(files / "Disc A.iso", disc(16 * 2048, "PLAYSTATION"))));

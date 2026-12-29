@@ -697,6 +697,7 @@ if(WIN32 OR LINUX OR MACOS)
     # processor's and the vector units' instructions and floating point, the readers of its program files
     add_executable(recomparch_ps2_test tools/ps2_test/main.cpp runtime/ps2/system.cpp tools/ps2_test/vu_test.cpp
                                        tools/ps2_test/gs_test.cpp tools/ps2_test/hw_test.cpp tools/ps2_test/card_test.cpp
+                                       tools/ps2_test/module_test.cpp runtime/ps2/iop_modules.cpp runtime/ps2/iop_library.cpp runtime/ps2/spu2.cpp runtime/ps2/found_code.cpp
                                        tools/ps2_test/iop_test.cpp runtime/ps2/iop.cpp runtime/ps2/iop_disc.cpp runtime/ps2/sound.cpp runtime/ps2/memory_card.cpp runtime/ps2/gs.cpp runtime/ps2/gif.cpp
                                        runtime/ps2/vif.cpp runtime/ps2/hardware.cpp runtime/ps2/ee_interp.cpp runtime/ps2/ee_vu.cpp runtime/ps2/vu.cpp
                                        runtime/ps2/ps2_elf.cpp)
@@ -970,6 +971,7 @@ if(WIN32 OR LINUX OR MACOS)
     # instructions and the game file loader, on made-up files (tools/n3ds_test). Nothing in
     # RecompArch uses runtime/n3ds yet
     add_executable(recomparch_n3ds_test tools/n3ds_test/main.cpp tools/n3ds_test/cpu_test.cpp tools/n3ds_test/loader_test.cpp
+                                        tools/n3ds_test/rules_test.cpp runtime/arm/arm_functions.cpp
                                         runtime/arm/arm_vfp.cpp runtime/n3ds/cpu/arm11_execute.cpp
                                         runtime/n3ds/loader/n3ds_program.cpp)
     target_include_directories(recomparch_n3ds_test PRIVATE runtime)
@@ -1600,8 +1602,8 @@ if(WIN32 OR LINUX OR MACOS)
     # for it: answers, pictures, sound, saves, damaged files, the family on a made-up host (tools/nds_test)
     include(cmake/nds.cmake)
     add_executable(recomparch_nds_test tools/nds_test/main.cpp tools/nds_test/save_test.cpp)
-    # (view_test.cpp reads melonDS's headers: built as runtime/nds needs them)
-    recomp_nds_code(recomp_nds_test_view tools/nds_test/view_test.cpp)
+    # (view_test.cpp and navi_test.cpp read melonDS's headers: built as runtime/nds needs them)
+    recomp_nds_code(recomp_nds_test_view tools/nds_test/view_test.cpp tools/nds_test/navi_test.cpp)
     # (where runtime/nds/library is, whatever folder the test is started from: Ninja passes __FILE__ as a relative path)
     target_compile_definitions(recomp_nds_test_view PRIVATE RECOMPARCH_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
     target_link_libraries(recomparch_nds_test PRIVATE recomp_nds recomp_nds_test_view)

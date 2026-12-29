@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # The PlayStation Vita family's library (runtime/vita/vita_family.cpp), which the program loads (cmake/library_consoles.cmake).
-# Nothing is fetched for it. Its graphics want Vulkan's headers, which the program has; Vulkan itself is loaded while running
+# Nothing is fetched for it: programs that write with the console's own font get the Wii U's free one (cmake/cafe.cmake). Its graphics want Vulkan's headers, which the program has; Vulkan itself is loaded while running
 option(RECOMP_VITA "Build the PlayStation Vita family's library" ON)
 if(NOT RECOMP_VITA)
     return()

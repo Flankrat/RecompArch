@@ -262,9 +262,9 @@ void Thread()
 }   // namespace
 
 static std::atomic<bool> s_started{ false };
-void HubLink_Ended()
+void HubLink_Ended(bool stopped)
 {
-    if (s_started) Platform_ParentSend("@@hub state ended");
+    if (s_started) Platform_ParentSend(stopped ? "@@hub state ended" : "@@hub state gave-up");
 }
 
 void HubLink_Start()

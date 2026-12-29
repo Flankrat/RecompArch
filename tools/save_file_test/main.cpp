@@ -179,7 +179,8 @@ Bytes Own(uint32_t number) { return Bytes(100000 + 70000 * (size_t)number, (uint
 int SaveMany(const fs::path& file, uint32_t number, int times)
 {
     int refused = 0;
-    for (int i = 0; i < times; i++) refused += !SaveFile_Replace(file, Own(number), nullptr, { .wait_ms = 60000 });
+    for (int i = 0; i < times; i++)
+        if (std::string why; !SaveFile_Replace(file, Own(number), &why, { .wait_ms = 60000 })) refused++, std::printf("program %u, save %d refused: %s\n", number, i + 1, why.c_str());
     return refused != 0;
 }
 

@@ -60,6 +60,8 @@ struct RaGame
     bool leaving = false, stood = false;
     size_t missing = 0; // how much of what isn't there has been said
     bool told_foreign = false;
+    fs::path found_file, missed_file; // code that isn't in the program's file, for the next build
+    ps2::FoundCode found;
     std::string line, told; // what the program prints, until a line is full; the last trouble with the card
     double run_s = 0, show_s = 0; // time spent on running the console and on its pictures, for the log
     uint64_t fields = 0;
@@ -163,6 +165,7 @@ std::unique_ptr<ps2::System> Begin(RaGame* g)
     auto console = std::make_unique<ps2::System>();
     ps2::System& c = *console;
     c.collect = false;
+    c.found = g->found_file.empty() ? nullptr : &g->found;
     c.io.folder = g->folder, c.io.disc = g->disc, c.io.region = g->region, c.name = g->name, g->missing = 0;
     c.io.clock = [] { // the console's clock runs on Japan's time, nine hours before UTC
         using namespace std::chrono;
@@ -236,15 +239,19 @@ void CardTrouble(RaGame* g, ps2::System& c)
         Tell(g, "Saves", c.io.card[0].kept ? "The memory card's file can't be replaced at the moment: " + now + ". The new card is kept beside it and takes its place as soon as that works."
                                            : "The memory card couldn't be written: " + now + ". What was saved last is not kept.");
 }
-// What the program asked for and isn't there, as soon as it asks. A disc that needs programs of its own on the second processor: the player hears why
+// What the program asked for and isn't there, as soon as it asks. A disc whose own programs for the second processor can't start: the player hears why
 // it stands still or stays silent. (A program file goes on without them, as most homebrew does.)
 void SayMissing(RaGame* g, const ps2::System& c)
 {
     for (; g->missing < c.io.missing.size(); g->missing++)
+    {
         Say(g, RA_LOG_WARN, "not there: " + c.io.missing[g->missing]);
+        if (c.io.missing[g->missing] == ps2::NO_FILMS)
+            Tell(g, "PlayStation 2", "This game wants to play a film, and RecompArch can't do that yet for PlayStation 2. The game may stand still here with a black picture.");
+    }
     if (g->disc && !g->told_foreign && !c.io.foreign.empty())
-        g->told_foreign = true, Tell(g, "PlayStation 2", "This disc brings programs of its own for the console's second processor (" + c.io.foreign +
-                                     "), which RecompArch can't run yet. What needs them doesn't work: sound, or the whole game.");
+        g->told_foreign = true, Tell(g, "PlayStation 2", "A program that this disc brings for the console's second processor (" + c.io.foreign +
+                                     ") needs something RecompArch doesn't have yet. What needs it doesn't work: sound, or the whole game.");
 }
 // Takes the card out. `cut`: the program was ended in the middle, so what it hadn't finished saving is dropped.
 void TakeCard(RaGame* g, ps2::System& c, bool cut)
@@ -266,6 +273,31 @@ void SayCompiled(RaGame* g, const ps2::System& c)
                   c.instructions ? 100.0 - 100.0 * (double)c.interpreted / (double)c.instructions : 0.0, (unsigned long long)c.instructions,
                   g->run_s * 1000 / n, g->show_s * 1000 / n);
     Say(g, RA_LOG_INFO, text);
+}
+
+// Code the build couldn't see (found_code.h): kept beside the game, and the hub offers to build it again.
+void KeepFound(RaGame* g)
+{
+    if (g->found_file.empty() || !g->found.Grown())
+        return;
+    fs::path fresh = g->missed_file;
+    fresh += ".new";
+    std::error_code ec;
+    if (g->found.Write(g->found_file))
+    {
+        std::ofstream out(fresh, std::ios::binary | std::ios::trunc);
+        if (out << g->found.List(), !out.flush())
+            ec = std::make_error_code(std::errc::io_error);
+        out.close();
+        if (!ec)
+            fs::rename(fresh, g->missed_file, ec);
+    }
+    else
+        ec = std::make_error_code(std::errc::io_error);
+    if (ec)
+        Say(g, RA_LOG_WARN, "the code that was found while playing couldn't be written down for the next build");
+    else
+        Say(g, RA_LOG_INFO, "code found while playing: " + std::to_string(g->found.Entries()) + " places; it is translated too when the game is built again");
 }
 
 void Play(RaGame* g)
@@ -322,6 +354,7 @@ void Play(RaGame* g)
     else if (!console->Stopped())
         Say(g, RA_LOG_INFO, "the program has ended by itself");
     TakeCard(g, *console, console->Stopped() || !console->problem.empty());
+    KeepFound(g);
 }
 
 // Whether a file is a disc's image. An installed program is called rom.bin, so what it begins with goes first.
@@ -408,6 +441,13 @@ RaGame* Open(const RaHost* host, const RaGameInfo* game, char* err, size_t err_s
         g->code = LoadCode(game->game_code_lib, why);
         if (!g->code)
             Say(g.get(), RA_LOG_WARN, "the program's compiled code can't be used (" + why + "). Build it again; until then it runs interpreted, which is much slower");
+        // (only with compiled code: without, everything would count as missing)
+        char folder[4096];
+        if (g->code && host->path(host, RA_PATH_GAME, folder, sizeof folder) == RA_OK)
+        {
+            g->missed_file = Utf8(folder) / "missed_code.txt", g->found_file = Utf8(folder) / "found_code.bin";
+            g->found.Read(g->found_file);
+        }
     }
     return g.release();
 }

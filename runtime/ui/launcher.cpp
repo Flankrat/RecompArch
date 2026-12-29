@@ -452,7 +452,7 @@ void Check(State& st)
         {
             if (st.status == DataStatus::Corrupt) { e.status = "Damaged"; e.ready = false; }
             else if (st.status == DataStatus::OtherVersion) { e.status = "Unsupported version"; e.ready = false; }
-            else if (st.canBuild) { e.status = e.ready && !UiRom() ? "Rebuild needed" : "Not built yet"; e.ready = false; }
+            else if (st.canBuild) { e.status = st.damaged || (e.ready && !UiRom()) || e.status == "Rebuild needed" ? "Rebuild needed" : "Not built yet"; e.ready = false; }
             else if (!st.unplayableReason.empty()) { e.status = "Can't play"; e.ready = false; }
             else if (st.outdated) e.status = "Update available";
             else if (st.status == DataStatus::Ok && Release_Find(Release_InstalledId(st.data)) &&
@@ -1961,7 +1961,7 @@ void DrawSharedGame(ImVec2 at, ImVec2 size, HWND hwnd)
     // stuck; the hub itself goes on, and Stop ends it)
     if (frame && (HubGame_Ending() || (!HubGame_Paused() && EmbedView_SecondsSinceFrame() > 3)))
     {
-        const char* text = HubGame_Ending() ? "The game saves and ends..."
+        const char* text = HubGame_Ending() ? "Waiting for the game to save and end..."
                                             : "The game hasn't drawn anything for a while (busy or stuck). Stop ends it.";
         ImVec2 ts = ImGui::CalcTextSize(text);
         ImVec2 p0(at.x + (size.x - ts.x) / 2 - 12, at.y + 16), p1(p0.x + ts.x + 24, p0.y + ts.y + 12);
@@ -2239,7 +2239,7 @@ void DrawToolbar(State& st, bool& play, const std::string& isoPath)
             ImGui::EndDisabled();
             ImGui::SameLine();
             ImGui::AlignTextToFramePadding();
-            ImGui::TextUnformatted(next ? "The game saves and ends; then it starts." : "The game saves and ends...");
+            ImGui::TextUnformatted(next ? "Waiting for the game to save and end; then it starts." : "Waiting for the game to save and end...");
         }
         else if (HubGame_Running())
         {
@@ -3969,13 +3969,13 @@ void DrawStatusBar(State& st)
         ImGui::TextDisabled("  |");
         ImGui::SameLine();
     }
-    // the last game hung and was ended by force: said until the player has seen it, also while the next one plays
+    // a game hung in its end and was closed: said until the player has seen it, also while the next one plays
     if (!HubGame_Forced().empty())
     {
         std::string title = HubGame_Forced().filename().string();
         for (const GameListEntry& e : st.list)
             if (!e.data.empty() && e.data == HubGame_Forced()) title = e.title;
-        ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.30f, 1), "%s didn't answer, so it was ended. What it hadn't saved is lost.", title.c_str());
+        ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.30f, 1), "%s didn't end in time, so it was closed. What it hadn't saved is lost.", title.c_str());
         ImGui::SameLine();
         if (ImGui::SmallButton("OK##forced")) HubGame_ForcedSeen();
         ImGui::SameLine();
@@ -4124,7 +4124,7 @@ bool DrawClosing()
     ImGui::SetNextWindowSize(vp->Size);
     ImGui::SetNextWindowViewport(vp->ID);
     ImGui::Begin("closing", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
-    const char* text = "The game saves and ends. This window closes by itself after that.";
+    const char* text = "Waiting for the game to save and end. This window closes by itself after that.";
     const ImVec2 size = ImGui::CalcTextSize(text), room = ImGui::GetWindowSize();
     ImGui::SetCursorPos(ImVec2(std::max(0.0f, (room.x - size.x) / 2), std::max(0.0f, (room.y - size.y) / 2)));
     ImGui::TextUnformatted(text);

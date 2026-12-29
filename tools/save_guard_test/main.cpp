@@ -389,6 +389,9 @@ int main(int argc, char** argv)
             fs::remove_all(game, ec);
             const Process p = Begin(game, "saves");
             for (int k = 0; k < 20000 && Number(game / "saves") >= 0; k++) SleepMs(2);
+            // (each time further into the save. Stop has 1.7 s for what is left of it and the second of rest after it: on a
+            // slow PC, whose sleeps are longer than asked for, that is too short for a whole save)
+            SleepMs(i % 10 * 30);
             WriteText(game / "pause", "");
             SleepMs(i ? 1500 : 11500);
             const bool half = Number(game / "saves") < 0;
@@ -478,6 +481,7 @@ int main(int argc, char** argv)
     for (const bool log : { true, false })
         in(log ? "a log" : "statistics", Header(1), [&](const fs::path& game, const fs::path& save) {
             std::atomic<bool> end{ false };
+            std::atomic<int> written{ 0 };
             const fs::path other = save.parent_path() / "log.txt";
             std::thread writer([&] {
                 std::ofstream f;
@@ -486,10 +490,13 @@ int main(int argc, char** argv)
                 {
                     if (log) f << "a line of the log\n" << std::flush;
                     else WriteText(other, std::to_string(n));
-                    for (int i = 0; i < (log ? 150 : 30) && !end; i++) SleepMs(10);
+                    written++;
+                    // (by the clock: 150 short sleeps are 5 s and more on a slow PC, and five lines in 30 s make a log)
+                    for (const auto t = Clock::now(); Since(t) < (log ? 1500 : 300) && !end;) SleepMs(10);
                 }
             });
-            SleepMs(16000);   // (five lines at least, also on a full PC)
+            SleepMs(16000);
+            for (int i = 0; i < 6000 && written < 8; i++) SleepMs(5);   // (a full PC)
             WriteText(save, Header(2));
             CHECK(copied(game, Header(2)));
             const auto t = Clock::now();

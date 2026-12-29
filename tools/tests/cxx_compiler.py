@@ -31,7 +31,7 @@ def _in_folder(folder):
     return None
 
 
-def _with_sdk(command):
+def with_sdk(command):
     """command with macOS's SDK named, when there is one; elsewhere as it is."""
     if sys.platform != 'darwin':
         return command
@@ -55,7 +55,7 @@ def find_cxx():
     for folder in candidates:
         found = _in_folder(folder)
         if found:
-            return _with_sdk(found)
+            return with_sdk(found)
     for name in ('clang++', 'g++'):
         path = shutil.which(name)
         if path:
