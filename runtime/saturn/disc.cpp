@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // The disc in the running console (disc.h), as Mednafen's drive (mednafen/ss/cdb.cpp) wants it: a CDInterface.
-// Written for RecompArch; the interface and the TOC's form are Mednafen's (cdrom/CDInterface.h, CDUtility.h).
+//
+// These parts, and only these, are from Mednafen 1.32.1 (src/), GPL-2.0-or-later:
+// - the three small definitions of CDInterface below (constructor, destructor, NonDeterministic_CheckSectorReady):
+//   cdrom/CDInterface.cpp, Copyright (C) 2009-2018 Mednafen Team;
+// - in Drive::ReadRawSectorPWOnly, the packing of the Q channel's bits with the pause bit, and the count down to a track's start:
+//   cdrom/CDAccess_Image.cpp, CDAccess_Image::MakeSubPQ (Mednafen - Multi-system Emulator; that file names no holder and no year);
+// - in NeedsOf, how the game number is trimmed: ss/ss.cpp, CalcGameID, Copyright (C) 2015-2023 Mednafen Team.
+// The interface and the form of the table of contents are Mednafen's too, in its own headers (cdrom/CDInterface.h, CDUtility.h).
+// The rest is written for RecompArch.
 #include <mednafen/mednafen.h>
 #include <mednafen/cdrom/CDInterface.h>
 #include <mednafen/endian.h>
