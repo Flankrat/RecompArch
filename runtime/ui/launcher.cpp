@@ -3611,19 +3611,7 @@ void DrawUpdate(State& st)
         if (ImGui::Button("Release page") && u.pageUrl.rfind("https://", 0) == 0) Shell_OpenUrl(u.pageUrl);
         ImGui::SameLine();
     }
-    if (us == UpdateState::Failed && !Updater_Unfinished().empty())
-    {
-        // an update that was cut off, and that finishing by itself didn't work for
-        for (const bool install : { true, false })
-        {
-            if (!install && !Updater_CanPutBack()) continue;
-            ImGui::BeginDisabled(HubGame_Running());
-            if (ImGui::Button(install ? "Try again" : "Don't install it") && !Updater_Finish(install, st.updateError)) LOG_WARN("launcher: {}", st.updateError);
-            ImGui::EndDisabled();
-            ImGui::SameLine();
-        }
-    }
-    else if (us == UpdateState::Failed && !u.version.empty())
+    if (us == UpdateState::Failed && !u.version.empty())
     {
         if (ImGui::Button("Check again")) Updater_StartCheck(true);
         ImGui::SameLine();

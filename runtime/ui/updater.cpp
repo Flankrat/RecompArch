@@ -71,8 +71,7 @@ std::string s_error;
 bool s_attention = false;  // Updater_NeedsAttention
 std::string s_installed;   // the version RecompArch-Updater installed at this start
 bool s_wasCutOff = false;  // Updater_WasCutOff
-std::string s_unfinished;  // Updater_Unfinished: why
-bool s_canPutBack = false;
+std::string s_unfinished;  // why an update that was cut off isn't finished yet
 HttpProgress s_progress;
 std::atomic<bool> s_busy{ false };
 
@@ -689,7 +688,7 @@ void InstallWorker(UpdateInfo info)
     };
     // only one program prepares an update here, and only when no other one is unfinished (the lock is
     // held until RecompArch-Updater takes over)
-    if (!Updater_Unfinished().empty()) return fail(Updater_Unfinished());
+    if (!s_unfinished.empty()) return fail(s_unfinished);
     const update::Lock::State lock = g_updateLock.Take(Platform_ExeDir(), false);
     if (lock == update::Lock::State::Impossible) return fail("cannot write to " + U8(Platform_ExeDir()));
     if (lock != update::Lock::State::Ours) return fail("another RecompArch is installing an update; close it first");
@@ -819,13 +818,25 @@ long OwnPid()
 }
 
 // Starts RecompArch-Updater to finish the update that was cut off (the lock is ours), and ends this program.
-// Returns only when that isn't possible, with the reason
-std::string StartFinishing(update::Journal& j)
+// Returns only when that isn't possible, with the reason. After three tries the old version goes back. If that
+// doesn't work either (a file held for good), every second start tries it again and the others start the program: so
+// nobody is locked out, also where the updater doesn't run at all.
+std::string StartFinishing(update::Journal& j, bool canGoBack)
 {
     const fs::path root = Platform_ExeDir(), updater = root / update::kOurFolder / kUpdaterFile;
     std::string error;
     if (HashOf(updater) != j.updater) return "the program that finishes it is missing or damaged." + std::string(kByHand);
     j.tries++;
+    if (j.tries > 4 && j.tries % 2)
+    {
+        update::WriteJournal(root, j);
+        return "neither finishing it nor putting the old version back has worked yet. Is a file in use, or the disk full? The next start tries it again.";
+    }
+    if (j.tries > 3 && j.forwards && canGoBack)
+    {
+        j.forwards = j.finished = false;
+        j.why = "finishing it didn't work three times";
+    }
     if (!update::WriteJournal(root, j)) return "nothing can be written to " + U8(root) + " (is the disk full?).";
     LOG_INFO("update: the update to {} was cut off: starting {} (try {})", j.version, U8(updater), j.tries);
     if (Platform_ExecProgram(updater, { "--dir", U8(root), "--pid", std::to_string(OwnPid()), "--finish" }, root, error)) return {};
@@ -937,7 +948,6 @@ bool Updater_AtStart()
     const fs::path root = Platform_ExeDir();
     std::error_code ec;
     s_unfinished.clear();
-    s_canPutBack = false;
     if (!fs::exists(root / update::kOurFolder, ec)) return true;
     // an updater at work starts this program itself when it is done (it may be about to)
     State state = g_updateLock.Take(root, false);
@@ -957,38 +967,12 @@ bool Updater_AtStart()
     else if (!update::ReadJournal(root, j)) why = update::WholeRelease(root) ? "" : std::string("its notes can't be read.") + kByHand;
     else if (const update::View v = update::LookAt(root, j); !update::Settled(root, j, v))
     {
-        s_canPutBack = v.canOld;
         if (!v.canNew && !v.canOld) why = std::string("files it needs are missing or damaged.") + kByHand;
-        else if (j.tries >= 3) why = "finishing it didn't work three times.";
-        else if (why = StartFinishing(j); why.empty()) return true;
+        else if (why = StartFinishing(j, v.canOld); why.empty()) return true;
     }
     if (!why.empty()) s_unfinished = "An update was cut off, and " + why + kSafe;
     g_updateLock.Drop();
     return true;
-}
-
-std::string Updater_Unfinished() { return s_unfinished; }
-bool Updater_CanPutBack() { return s_canPutBack; }
-
-bool Updater_Finish(bool install, std::string& error)
-{
-    const fs::path root = Platform_ExeDir();
-    update::Journal j;
-    if (g_updateLock.Take(root, false) != update::Lock::State::Ours) error = "another RecompArch is installing an update";
-    else if (!update::ReadJournal(root, j)) error = "the notes of the update can't be read";
-    else
-    {
-        j.tries = 0;
-        if (!install)
-        {
-            j.forwards = j.finished = false;
-            j.why = "you chose not to install it";
-        }
-        error = StartFinishing(j);
-        if (error.empty()) return true;
-    }
-    g_updateLock.Drop();
-    return false;
 }
 
 std::string Updater_CleanUp()

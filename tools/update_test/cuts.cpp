@@ -20,6 +20,7 @@
 #include <thread>
 
 namespace fs = std::filesystem;
+using update::Report;
 using update::Result;
 
 extern std::vector<std::string> s_started;   // main.cpp: what the hub started in its place
@@ -190,7 +191,7 @@ void Hooks()
     update::g_applyMayWrite = [] { return !s_fullFrom || ++s_writes < s_fullFrom; };
 }
 
-void Updater(bool finishOnly)
+Report Work(bool finishOnly)
 {
     update::Lock lock;
     MUST(lock.Take(Root(), true) == update::Lock::State::Ours);
@@ -200,6 +201,11 @@ void Updater(bool finishOnly)
     const update::Report o = update::Apply(Root(), Root() / (finishOnly ? "updating" : "update/files") / update::kUpdaterFile, finishOnly, [](const std::string& s) {
         if (std::getenv("UPDATE_TEST_LOG")) std::printf("    %s\n", s.c_str());
     });
+    return o;
+}
+void Updater(bool finishOnly)
+{
+    const Report o = Work(finishOnly);
     const Tree t = Load();
     // (on a full disk nothing can be added to a list of shader keys: that is done at the next start)
     Tree keys = t;
@@ -281,7 +287,7 @@ std::pair<int, int> TestCuts()
     const int every = 1, rounds = 600;
 #endif
 
-    int changes = 0;
+    int changes = 0, left = 0;
     for (const bool oldHub : { false, true })
     {
         const std::string hub = oldHub ? " (first program v0.1.66)" : "";
@@ -299,6 +305,8 @@ std::pair<int, int> TestCuts()
             MUST(Session(true, oldHub, n));
             const Tree after = Load();
             if (!EndsWell(oldHub)) continue;
+            // (v0.1.66's hub doesn't clear up updating/: the copies are there only for the few changes around the journal)
+            if (const Tree t = Load(); oldHub && IsOld(t)) left += t.count("updating/new/RecompArch");
             for (int m = 1 + n % every;; m += every)
             {
                 Case("cuts" + N(n) + N(m) + hub);
@@ -320,6 +328,9 @@ std::pair<int, int> TestCuts()
             EndsWell(oldHub);
         }
     }
+
+    Case("copies left by a cut before the new program is there");
+    MUST(left > 0 && left <= 6);
 
     // What the disk had not written yet when the PC went off: some of the files in place are as they were at an earlier
     // moment (their renames are lost, in any order), or have their new name and length but only zeros in them
@@ -381,7 +392,7 @@ std::pair<int, int> TestCuts()
             {
                 Case("a new file, " + name + N(what) + N(n));
                 Restore(s_ready);
-                const std::vector<fs::path> places = { Root() / "update/files" / name, Root() / "updating/new" / name };
+                const std::vector<fs::path> places = { Root() / "update/files" / name, Root() / "update/copies/new" / name, Root() / "updating/new" / name };
                 auto spoil = [&] {
                     for (const fs::path& p : places)
                     {
@@ -416,6 +427,39 @@ std::pair<int, int> TestCuts()
             s_fullFrom = 0;
             EndsWell(false);
         }
+
+    // Going back with room for the journal, but not for a copy: the backup itself goes in. Cut there, it is still known
+    for (int n = (int)begun + 2; n < (int)finished; n++)
+        for (int m = 0; m <= 16; m += every == 1 ? 1 : 3)
+        {
+            Case("back without room" + N(n) + N(m));
+            Restore(s_ready);
+            Session(true, false, n);
+            fs::remove(Root() / "updating/new/zz/new.txt");
+            if (fs::exists(Root() / "zz/new.txt")) break;   // (in place already: it goes forwards)
+            s_fullFrom = 3;   // (the try and the direction are written)
+            Session(false, false, m);
+            s_fullFrom = 0;
+            if (!m) MUST(IsOld(Load()));
+            EndsWell(false);
+            MUST(IsOld(Load()));
+        }
+    // ... the same for a file that the new release removes: it went already, and comes back
+    for (int m = 0; m <= 40; m += every)
+    {
+        Case("back without room, a removed file" + N(m));
+        Restore(s_ready);
+        Session(true, false, (int)finished);   // (up to just before the journal says that all is done)
+        fs::remove(Root() / "updating/new/zz/new.txt");
+        fs::remove(Root() / "zz/new.txt");
+        s_takenLate = true;
+        s_fullFrom = 3;
+        Session(false, false, m);
+        s_fullFrom = 0;
+        EndsWell(false);
+        MUST(IsOld(Load()));
+        s_takenLate = false;
+    }
 
     // Another release is unpacked over what a cut left: it stays, to the last byte
     Tree newer = s_new;
@@ -483,6 +527,37 @@ std::pair<int, int> TestCuts()
         for (const auto& [name, f] : Load()) kept |= name.starts_with("updating/aside/") && f.body == "changed by somebody";
         MUST(kept);
     }
+    // ... where the release has a new file, too: that is no sign of another release
+    Case("a folder in the way of a new file");
+    t = s_ready;
+    t["zz/new.txt/mine.txt"] = { "mine" };
+    Restore(t);
+    Session(true, false, 0);
+    t = Load();
+    MUST(IsNew(t) && !update::JournalThere(Root()));
+    kept = false;
+    for (const auto& [name, f] : t) kept |= name.starts_with("updating/aside/") && f.body == "mine";
+    MUST(kept);
+    // What is in place can't be replaced (as a file in use on Windows: here a folder that comes at that moment), is moved
+    // out of the way, and then the new file is lost: it comes back at once
+    Case("a swap that fails halfway");
+    Restore(s_ready);
+    bool came = false, lost = false, undone = false;
+    s_meanwhile = [&] {
+        const fs::path place = Root() / "tools/build.py", beside = Root() / "tools/build.py.recomparch-new";
+        if (!came && fs::exists(beside))
+        {
+            fs::remove(place);
+            Write(place / "mine.txt", { "mine" });
+            came = true;
+        }
+        else if (came && !lost && !fs::exists(place) && fs::exists(beside)) lost = fs::remove(beside);
+        else undone |= lost && fs::is_directory(place);
+    };
+    Work(false);
+    s_meanwhile = {};
+    MUST(lost && undone);
+    s_cases += 2;
     Case("a file in the way");
     t = s_ready;
     t["zz"] = { "mine" };
@@ -507,32 +582,109 @@ std::pair<int, int> TestCuts()
     s_old.erase("zz/new.txt");
     s_cases += 3;
 
-    // The updater doesn't work on this PC: three tries, then the program starts every time and says so
-    for (const int choice : { 0, 1, 2 })
+    // A file is taken from its place every time, not its copy: the old ones go back, and the player reads which it was
+    Case("taken from its place");
+    Restore(s_ready);
+    s_meanwhile = [] {
+        if (Read(Root() / "tools/build.py") == "new tool") fs::remove(Root() / "tools/build.py");
+    };
+    Session(true, false, 0, &shown);
+    s_meanwhile = {};
+    MUST(IsOld(Load()) && shown.find("tools/build.py") != std::string::npos);
+    // It was going back, and now an old file is lost, but no new one: forwards, not a mix
+    Case("an old file is lost while it goes back");
+    Restore(s_ready);
+    Session(true, false, (int)begun + 8);
     {
-        Case("the updater doesn't work" + N(choice));
+        const fs::path journal = Root() / "updating/journal.json";
+        std::string text = Read(journal);
+        const size_t at = text.find("\"forwards\": true");
+        MUST(at != std::string::npos && Read(Root() / "usb.dll") == "library two");
+        Write(journal, { text.replace(at, 16, "\"forwards\": false") });
+        fs::remove(Root() / "updating/backup/usb.dll");
+    }
+    EndsWell(false);
+    MUST(IsNew(Load()));
+    // An update that was cut off comes before a new plan, which was made for a folder that was whole
+    for (int n = (int)begun + 4; n < (int)finished; n += 4)
+    {
+        Case("a new plan on top of a cut" + N(n));
+        Restore(s_ready);
+        Session(true, false, n);
+        s_meanwhile = vanishes;
+        Work(false);
+        s_meanwhile = {};
+        EndsWell(false);
+    }
+    // A program that lost its right to run gets it back
+    if (kExec)
+    {
+        Case("the right to run");
+        Restore(s_ready);
+        Session(true, false, (int)finished - 1);
+        MUST(Read(Root() / "usb.dll") == "library two");
+        fs::permissions(Root() / "usb.dll", fs::perms(0644));
+        EndsWell(false);
+        MUST(IsNew(Load()));
+        s_cases++;
+    }
+    // What the new release removes stays when the player changed it, or when it is there under other capitals (on
+    // Windows that is the same file)
+    Case("changed, and removed by the release");
+    t = s_ready;
+    t["gone.txt"] = { "changed by the player" };
+    Restore(t);
+    MUST(Work(false).result == Result::Installed && Load()["gone.txt"].body == "changed by the player");
+    Case("other capitals");
+    t = s_ready;
+    {
+        Tree renamed = s_new;
+        renamed.erase(kList);
+        renamed[kKeys] = { "key2 " };
+        renamed["old/name.txt"] = renamed["old/Name.txt"];
+        renamed.erase("old/Name.txt");
+        t["update/files/" + kList] = ListOf(renamed, "v1.1.0");
+        std::string& plan = t["update/plan.txt"].body;
+        plan.insert(plan.find("remove\t"), "remove\told/Name.txt\n");
+    }
+    Restore(t);
+    MUST(Work(false).result == Result::Installed && Read(Root() / "old/Name.txt") == "a name" && !fs::exists(Root() / "gone.txt"));
+    s_cases += 5;
+
+    // The updater doesn't work on this PC: three tries, one to go back, then the program starts every second time and
+    // says so. As soon as the updater works, the old version is back, and the player reads why
+    for (const int starts : { 3, 4, 9 })
+    {
+        Case("the updater doesn't work" + N(starts));
         Restore(s_ready);
         Session(true, false, (int)begun + 8);
         std::string seen;
-        for (int i = 0; i < 8; i++)
+        for (int i = 0; i < starts; i++)
         {
             s_started.clear();
             MUST(Updater_AtStart());
             g_updateLock.Drop();
             seen += s_started.empty() ? 'p' : 'u';
-            if (s_started.empty()) MUST(Updater_CleanUp().find("three times") != std::string::npos && Updater_CanPutBack());
+            if (s_started.empty()) MUST(Updater_CleanUp().find("next start tries it again") != std::string::npos);
         }
-        MUST(seen == "uuuppppp" && fs::exists(Root() / "updating/backup/RecompArch"));
-        s_cases++;
-        if (!choice) continue;
-        std::string error;
-        s_started.clear();
-        MUST(Updater_Finish(choice == 1, error) && !s_started.empty());
-        g_updateLock.Drop();
-        Updater(true);
+        MUST(seen == std::string("uuuupupup").substr(0, starts) && fs::exists(Root() / "updating/backup/RecompArch"));
         Session(false, false, 0, &shown);
-        MUST(choice == 1 ? IsNew(Load()) : IsOld(Load()) && shown.find("you chose") != std::string::npos);
+        if (starts == 4) Session(false, false, 0, &shown);   // (that one was a start of the program)
+        MUST(IsOld(Load()) && shown.find("three times") != std::string::npos && !update::JournalThere(Root()));
+        s_cases++;
     }
+    // ... with an old file lost there is no way back: it goes on forwards
+    Case("the updater doesn't work, and no way back");
+    Restore(s_ready);
+    Session(true, false, (int)begun + 8);
+    fs::remove(Root() / "updating/backup/usb.dll");
+    for (int i = 0; i < 5; i++)
+    {
+        MUST(Updater_AtStart());
+        g_updateLock.Drop();
+    }
+    EndsWell(false);
+    MUST(IsNew(Load()));
     // ... a try can't be counted (a full disk): the program starts at once, and next time it is finished
     Case("a try can't be counted");
     Restore(s_ready);
@@ -561,7 +713,7 @@ std::pair<int, int> TestCuts()
         MUST(fs::exists(ours / "backup/usb.dll") && update::JournalThere(Root()));
         for (const auto& [name, f] : newer) Write(Root() / name, f);
         Session(false, false, 0);
-        MUST(!update::JournalThere(Root()) && Updater_Unfinished().empty() && Load()["RecompArch"].body == "program three");
+        MUST(!update::JournalThere(Root()) && Updater_CleanUp().empty() && Load()["RecompArch"].body == "program three");
         s_cases++;
     }
     // an installed file goes away just before the copies would: they stay, and the next start puts it right

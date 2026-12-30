@@ -1077,6 +1077,11 @@ void TestCutOff(const char* finisher)
     SetEnv("RECOMP_UPDATER_FULL", "");
     CHECK(StartHub().find("disk full") != std::string::npos && s_started.empty() && IsOld());
 
+    // the hub installs nothing over an update that isn't finished
+    Copy(ready, s_root);
+    CHECK(RunUpdater(first, 28) == 9 && JournalThere(s_root));
+    CHECK(CheckNow() == UpdateState::Available && Install() == UpdateState::Failed && Said("hasn't been finished") && JournalThere(s_root));
+
     // started by hand in the program's folder, on what a cut left: it finishes that; and with nothing to do it says so
     Copy(ready, s_root);
     CHECK(RunUpdater(first, 28) == 9 && JournalThere(s_root) && !IsNew());
@@ -1155,7 +1160,7 @@ long StartWaiting(const char* self, int seconds)
 void Vanish(const std::string& name)
 {
     std::error_code ec;
-    for (const char* folder : { "update/files", "updating/new" }) fs::remove(s_root / folder / name, ec);
+    for (const char* folder : { "update/files", "update/copies/new", "updating/new" }) fs::remove(s_root / folder / name, ec);
 }
 // The program is started, and the updater when it asks for it, until nothing is left to do
 void StartUntilDone()
@@ -1226,13 +1231,13 @@ void TestFaults(const char* self)
         if (!CHECK(changed == 0)) std::printf("    unpacked by hand: %d of %zu files changed\n", changed, byHand.size());
     }
 
-    // 4. the updater can't run on this PC: three tries, then the program starts every time, with a message
+    // 4. the updater can't run on this PC: three tries, one to go back, then the program starts every second time
     {
         Copy(ready, s_root);
         CHECK(RunUpdater(first, 900) == 9 && Read(s_root / "RecompArch") == "program two" && Read(s_root / "tools/build.py") == "old tool");
         std::string seen;
         for (int i = 0; i < 9; i++) seen += StartHub().empty() && !s_started.empty() ? 'u' : 'p';
-        if (!CHECK(seen == "uuupppppp")) std::printf("    starts: %s\n", seen.c_str());
+        if (!CHECK(seen == "uuuupupup")) std::printf("    starts: %s\n", seen.c_str());
     }
 
     // 5. the program started again after the updater was, and before that changed anything: the folder stays

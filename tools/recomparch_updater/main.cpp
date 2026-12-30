@@ -24,6 +24,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <optional>
 #include <thread>
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -93,6 +94,42 @@ void WaitForExit(long pid)
 #endif
 }
 
+// Windows: a small window meanwhile, so that nobody starts the program again because nothing seems to happen. It
+// takes no focus, and tests don't show it
+class Notice
+{
+#ifdef _WIN32
+public:
+    Notice()
+    {
+        if (TestAid("RECOMP_UPDATER_QUIET") || TestAid("RECOMP_TEST_WINDOW")) return;
+        m_thread = CreateThread(nullptr, 0, Show, nullptr, 0, &m_id);
+    }
+    ~Notice()
+    {
+        if (!m_thread) return;
+        // (until its thread has a message queue)
+        while (WaitForSingleObject(m_thread, 20) == WAIT_TIMEOUT) PostThreadMessageW(m_id, WM_QUIT, 0, 0);
+        CloseHandle(m_thread);
+    }
+
+private:
+    static DWORD WINAPI Show(void*)
+    {
+        const int w = 380, h = 110;
+        const HWND window = CreateWindowExW(0, L"STATIC", L"RecompArch is being updated...", WS_CAPTION | SS_CENTER | SS_CENTERIMAGE, (GetSystemMetrics(SM_CXSCREEN) - w) / 2,
+                                            (GetSystemMetrics(SM_CYSCREEN) - h) / 2, w, h, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        ShowWindow(window, SW_SHOWNOACTIVATE);
+        UpdateWindow(window);
+        for (MSG m; GetMessageW(&m, nullptr, 0, 0) > 0;) DispatchMessageW(&m);
+        DestroyWindow(window);
+        return 0;
+    }
+    HANDLE m_thread = nullptr;
+    DWORD m_id = 0;
+#endif
+};
+
 bool Start(const fs::path& exe)
 {
 #ifdef _WIN32
@@ -141,6 +178,7 @@ int Run(long pid, bool finishOnly)
     g_log.open(g_dir / update::kOurFolder / "updater.log", finishOnly ? std::ios::app : std::ios::trunc);
     Log("RecompArch-Updater: " + U8(g_dir) + (finishOnly ? ", to finish an update" : ""));
     if (pid) WaitForExit(pid);
+    std::optional<Notice> notice(std::in_place);
 
     static int changes = 0;
     static const int stop = TestAid("RECOMP_UPDATER_STOP") ? atoi(getenv("RECOMP_UPDATER_STOP")) : 0;
@@ -161,6 +199,7 @@ int Run(long pid, bool finishOnly)
     fs::create_directories(g_dir / "update", ec);
     if (ok || o.result == update::Result::Unchanged || o.result == update::Result::PutBack)
         std::ofstream(g_dir / "update" / "result.txt", std::ios::binary | std::ios::trunc) << (ok ? "ok\t" + o.version : "failed\t" + o.why) << '\n';
+    notice.reset();
     lock.Drop();   // (the hub mustn't take this program for one that is still at work)
 #ifdef _WIN32
     const fs::path program = g_dir / (o.start.empty() ? "RecompArch.exe" : o.start);

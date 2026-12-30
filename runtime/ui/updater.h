@@ -79,14 +79,9 @@ void Updater_Cancel();
 bool Updater_FinishAndRestart(std::string& error);
 // The very first thing the hub does (runtime/main.cpp), before it reads or shows anything: an update that was
 // cut off is finished. This starts RecompArch-Updater and ends this program; when that isn't possible it
-// returns, and Updater_Unfinished says why. False: the updater is at work, so this program should end (the
+// returns, and Updater_CleanUp says why. False: the updater is at work, so this program should end (the
 // updater starts it when it is done).
 bool Updater_AtStart();
-// Why an update that was cut off isn't finished, or empty. The player chooses: Updater_Finish tries again
-// (install), or puts the old files back if Updater_CanPutBack. It ends this program, or gives the error.
-std::string Updater_Unfinished();
-bool Updater_CanPutBack();
-bool Updater_Finish(bool install, std::string& error);
 // Once the hub is there: what RecompArch-Updater did last time (a failed update: the message to show, and the
 // state is Failed); then what it left is removed.
 std::string Updater_CleanUp();

@@ -197,6 +197,19 @@ bool Right(const std::string& hash, const std::string& want, const fs::path& pla
 #endif
 }
 
+fs::path Beside(const fs::path& place)
+{
+    fs::path p = place;
+    p += kBeside;
+    return p;
+}
+
+// The old file is kept in backup/, or beside its place: going back without room for a copy (PutRight) was cut off there
+bool HasOld(const fs::path& root, const std::string& path, const std::string& hash)
+{
+    return HashOf(Ours(root) / "backup" / Of(path)) == hash || HashOf(Beside(root / Of(path))) == hash;
+}
+
 // One entry as the new release (or, going back, the old one) has it
 bool PutRight(const fs::path& root, const Journal::Entry& e, bool forwards, std::string& why)
 {
@@ -204,8 +217,8 @@ bool PutRight(const fs::path& root, const Journal::Entry& e, bool forwards, std:
     const fs::path place = root / Of(e.path), good = Ours(root) / (forwards ? "new" : "backup") / Of(e.path);
     why = (want.empty() ? "cannot remove " : "cannot write ") + e.path;
     if (want.empty()) return TakeAway(root, place);
-    fs::path beside = place;
-    beside += kBeside;
+    const fs::path beside = Beside(place);
+    if (!forwards && HashOf(good) != want && HashOf(beside) == want) return PutIn(root, beside, place);   // (the backup itself, see below)
     if (!Copy(good, beside, forwards ? e.exec : e.execBefore))
     {
         std::error_code ec;
@@ -237,7 +250,8 @@ int Rank(const std::string& path, const std::string& start)
 // nothing in the program's folder was changed.
 bool Prepare(const fs::path& root, const fs::path& self, Journal& j, std::string& why)
 {
-    const fs::path files = root / "update" / "files", ours = Ours(root);
+    // (the copies are made in update/, which every hub removes, also v0.1.66's: cut off early, nothing of them stays)
+    const fs::path files = root / "update" / "files", ours = Ours(root), copies = root / "update" / "copies";
     auto no = [&](const std::string& s) {
         why = s;
         return false;
@@ -266,7 +280,8 @@ bool Prepare(const fs::path& root, const fs::path& self, Journal& j, std::string
     list[kListFile] = { listText.size(), TextHash(listText), false };
 
     std::error_code ec;
-    for (const char* folder : { "new", "backup" }) fs::remove_all(ours / folder, ec);
+    fs::remove_all(copies, ec);
+    for (const char* folder : { "new", "backup" }) fs::create_directories(copies / folder, ec);
     for (const auto& [key, path] : steps)
     {
         const fs::path place = root / Of(path);
@@ -276,7 +291,7 @@ bool Prepare(const fs::path& root, const fs::path& self, Journal& j, std::string
             const bool renamed = std::any_of(list.begin(), list.end(), [&](const auto& f) { return SameButForCapitals(f.first, path); });
             const auto old = own.find(path);
             if (renamed || old == own.end() || HashOf(place) != old->second.sha256) continue;
-            const fs::path backup = ours / "backup" / Of(path);
+            const fs::path backup = copies / "backup" / Of(path);
             if (!Copy(place, backup, MayRun(place)) || HashOf(backup) != old->second.sha256) return no("cannot write " + U8(backup) + " (is the disk full?)");
             j.removed.push_back({ path, old->second.sha256 });
             continue;
@@ -284,7 +299,7 @@ bool Prepare(const fs::path& root, const fs::path& self, Journal& j, std::string
         const auto want = list.find(path);
         if (want == list.end()) return no("the new release's list of files doesn't have " + path);
         Journal::Entry e{ path, "", want->second.sha256, want->second.exec, false };
-        const fs::path copy = ours / "new" / Of(path);
+        const fs::path copy = copies / "new" / Of(path);
         if (HashOf(files / Of(path)) != e.after) return no("the new " + path + " is missing or damaged");
         if (!Copy(files / Of(path), copy, e.exec) || HashOf(copy) != e.after) return no("cannot write " + U8(copy) + " (is the disk full?)");
 #ifndef _WIN32
@@ -297,7 +312,7 @@ bool Prepare(const fs::path& root, const fs::path& self, Journal& j, std::string
         }
         if (TypeOf(place) == fs::file_type::regular)   // (a folder that is in the way is moved aside later)
         {
-            const fs::path backup = ours / "backup" / Of(path);
+            const fs::path backup = copies / "backup" / Of(path);
             for (int i = 0; (e.before = HashOf(place)) == kUnread; i++)
             {
                 if (i >= g_applyTries) return no("cannot read " + path + ": is a program using it?");
@@ -311,13 +326,21 @@ bool Prepare(const fs::path& root, const fs::path& self, Journal& j, std::string
     std::stable_sort(j.files.begin(), j.files.end(), [&](const auto& x, const auto& y) { return Rank(x.path, j.start) < Rank(y.path, j.start); });
     // the updater that will know how to go on is this one
     j.updater = HashOf(self);
-    if (!Copy(self, ours / kUpdaterFile, true) || HashOf(ours / kUpdaterFile) != j.updater) return no("cannot write " + U8(ours / kUpdaterFile));
-    for (const char* folder : { "new", "backup" })
+    if (!Copy(self, copies / kUpdaterFile, true) || HashOf(copies / kUpdaterFile) != j.updater) return no("cannot write " + U8(copies / kUpdaterFile));
+    Flush(copies);
+    for (fs::recursive_directory_iterator it(copies, ec), end; !ec && it != end; it.increment(ec))
+        if (std::error_code none; it->is_directory(none)) Flush(it->path());
+    // (without a journal they are only rubbish in updating/, so a cut between these does nothing)
+    for (const char* name : { "new", "backup", kUpdaterFile })
     {
-        Flush(ours / folder);
-        for (fs::recursive_directory_iterator it(ours / folder, ec), end; !ec && it != end; it.increment(ec))
-            if (std::error_code none; it->is_directory(none)) Flush(it->path());
+        fs::remove_all(ours / name, ec);
+        for (int i = 0; !Rename(copies / name, ours / name); i++)
+        {
+            if (i >= g_applyTries) return no("cannot write " + U8(ours / name));
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
     }
+    Flush(ours);
     return WriteJournal(root, j) || no("cannot write " + U8(JournalFile(root)));
 }
 
@@ -358,11 +381,21 @@ void FinishBack(const fs::path& root, Journal& j, const LogFn& log)
 {
     for (const auto& [path, hash] : j.removed)
     {
-        const fs::path backup = Ours(root) / "backup" / Of(path);
         std::string why;
-        if (Nothing(root / Of(path)) && HashOf(backup) == hash && !PutRight(root, { path, hash, "", false, MayRun(backup) }, false, why)) log(why);
+        if (Nothing(root / Of(path)) && HasOld(root, path, hash) && !PutRight(root, { path, hash, "", false, MayRun(Ours(root) / "backup" / Of(path)) }, false, why))
+            log(why);
     }
     WriteFinished(root, j, log);
+}
+
+// Somebody unpacked another release here: a whole one, and the list that lies there is neither the old nor the new
+// one. (A folder in the way of a new file is no sign of that)
+bool AnotherRelease(const fs::path& root, const Journal& j)
+{
+    const std::string list = HashOf(root / kListFile);
+    for (const Journal::Entry& e : j.files)
+        if (e.path == kListFile && (list == e.before || list == e.after)) return false;
+    return WholeRelease(root);
 }
 
 // Looks at every file, puts right what isn't, looks again
@@ -372,7 +405,7 @@ Report Resolve(const fs::path& root, Journal& j, const LogFn& log)
     for (int round = 0; round < 6; round++)
     {
         const View v = LookAt(root, j);
-        if (v.unknown && WholeRelease(root))
+        if (v.unknown && AnotherRelease(root, j))
         {
             log("the folder is another whole release: it stays as it is");
             o.result = Result::Dropped;
@@ -395,6 +428,8 @@ Report Resolve(const fs::path& root, Journal& j, const LogFn& log)
         if (!v.canNew && !v.canOld) return o;
         if (j.forwards && v.canOld && (!v.canNew || round >= 2))
         {
+            for (size_t i = 0; o.why.empty() && i < j.files.size(); i++)
+                if (v.now[i] != j.files[i].after) o.why = j.files[i].path + " doesn't stay in its place: a virus scanner may have removed it";
             // written down before the first file goes back: from now on it is only back
             log("turning back: " + o.why);
             j.forwards = j.finished = false;
@@ -621,7 +656,7 @@ View LookAt(const fs::path& root, const Journal& j)
             v.canNew = false;
             v.lost = e.path;
         }
-        if (!isOld && !e.before.empty() && HashOf(Ours(root) / "backup" / Of(e.path)) != e.before) v.canOld = false;
+        if (!isOld && !e.before.empty() && !HasOld(root, e.path, e.before)) v.canOld = false;
         v.unknown |= !now.empty() && now != e.after && now != e.before;
     }
     return v;
@@ -639,7 +674,7 @@ bool WholeRelease(const fs::path& root)
 
 bool Settled(const fs::path& root, const Journal& j, const View& v)
 {
-    return (j.finished && (v.allNew || (v.allOld && !j.forwards))) || (v.unknown && WholeRelease(root));
+    return (j.finished && (v.allNew || (v.allOld && !j.forwards))) || (v.unknown && AnotherRelease(root, j));
 }
 
 Report Apply(const fs::path& root, const fs::path& self, bool finishOnly, const LogFn& log)
@@ -672,6 +707,8 @@ Report Apply(const fs::path& root, const fs::path& self, bool finishOnly, const 
         log("nothing was changed: " + o.why);
         o.version = j.version;
         o.start = j.start;
+        std::error_code ec;
+        fs::remove_all(root / "update" / "copies", ec);
         ClearUp(root);
         return o;
     }
@@ -690,12 +727,7 @@ void ClearUp(const fs::path& root)
     std::vector<std::string> paths;
     for (const Journal::Entry& e : j.files) paths.push_back(e.path);
     for (const auto& [path, hash] : j.removed) paths.push_back(path);
-    for (const std::string& path : paths)
-    {
-        fs::path beside = root / Of(path);
-        beside += kBeside;
-        fs::remove(beside, ec);
-    }
+    for (const std::string& path : paths) fs::remove(Beside(root / Of(path)), ec);
     std::vector<fs::path> aside;
     for (fs::directory_iterator it(Ours(root) / "aside", ec), end; !ec && it != end; it.increment(ec)) aside.push_back(it->path());
     for (const fs::path& p : aside)
