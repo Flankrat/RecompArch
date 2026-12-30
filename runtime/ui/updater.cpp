@@ -821,7 +821,7 @@ long OwnPid()
 // Returns only when that isn't possible, with the reason. After three tries the old version goes back. If that
 // doesn't work either (a file held for good), every second start tries it again and the others start the program: so
 // nobody is locked out, also where the updater doesn't run at all.
-std::string StartFinishing(update::Journal& j, bool canGoBack)
+std::string StartFinishing(update::Journal& j)
 {
     const fs::path root = Platform_ExeDir(), updater = root / update::kOurFolder / kUpdaterFile;
     std::string error;
@@ -832,7 +832,7 @@ std::string StartFinishing(update::Journal& j, bool canGoBack)
         update::WriteJournal(root, j);
         return "neither finishing it nor putting the old version back has worked yet. Is a file in use, or the disk full? The next start tries it again.";
     }
-    if (j.tries > 3 && j.forwards && canGoBack)
+    if (j.tries > 3 && j.forwards)   // (with an old file lost it goes forwards all the same: update/apply.cpp)
     {
         j.forwards = j.finished = false;
         j.why = "finishing it didn't work three times";
@@ -968,7 +968,7 @@ bool Updater_AtStart()
     else if (const update::View v = update::LookAt(root, j); !update::Settled(root, j, v))
     {
         if (!v.canNew && !v.canOld) why = std::string("files it needs are missing or damaged.") + kByHand;
-        else if (why = StartFinishing(j, v.canOld); why.empty()) return true;
+        else if (why = StartFinishing(j); why.empty()) return true;
     }
     if (!why.empty()) s_unfinished = "An update was cut off, and " + why + kSafe;
     g_updateLock.Drop();
