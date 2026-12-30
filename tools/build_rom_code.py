@@ -130,7 +130,8 @@ def nintendo_ds(rom, out_dir, missed):
 #   'std'    'gnu++20': only the console's files that end with .cpp are C++, of that kind. There is no C++ library (the console's own
 #            kit folder, in 'flags', has stand-ins for the headers it includes), no exceptions, no code that runs at load
 #   'build'  function(Job) instead of 'recompile': builds the library its own way; None, or a sentence that says what is wrong.
-#            The library must hold Job.stamp in a string it exports as recomp_rom_stamp
+#            The library must hold Job.stamp in a string it exports as recomp_rom_stamp. Its objects lie in one of OBJECTS in
+#            Job.work, not in folders below: there keep_only removes another version's
 CORES = {
     'core_gb': {
         'recompile': game_boy,
@@ -214,6 +215,7 @@ CORES = {
 }
 OWN = 'tools/build_rom_code.py'
 LIBRARY_CORES = 'tools/library_cores'
+OBJECTS = ('objs', 'objects')
 # What an entry's own 'build' gets: the game file, the library to write, a folder of its own that is kept, the list of missed code
 # or None, the folder with clang and lld, 'windows' or 'linux', how many compiles at once, progress(step 1 or 2, done, total, text)
 Job = namedtuple('Job', 'rom out work missed llvm target jobs progress stamp')
@@ -347,22 +349,26 @@ def holds_stamp(library, core):
         return False
 
 
-def keep_only(folder, name, now):
-    """Objects compiled for something else than `now` go: the text of the file `name` in the folder says what those in it and below
-    are for. Their dates alone don't tell: an update's files can be older than the objects a player's PC made before it (unpacked by
+def keep_only(note, now, *folders):
+    """Objects compiled for something else than `now` go: the text of the file `note` says what those in the folders are for.
+    Their dates alone don't tell: an update's files can be older than the objects a player's PC made before it (unpacked by
     hand they have the day they were packed, through the hub the minute they were downloaded). The note is changed last, so a
-    build that is stopped here begins with this again, and one that is stopped later finds what it had compiled."""
-    note = os.path.join(folder, name)
+    build that is stopped here begins with this again, and one that is stopped later finds what it had compiled.
+    Only the folders' own files: whatever a link or a junction in them leads to isn't ours. A folder that is one itself is where
+    the build puts its objects."""
     try:
         with open(note, encoding='utf-8') as f:
             if f.read() == now:
                 return
     except (OSError, ValueError):   # (none yet, or a damaged one)
         pass
-    for where, _, names in os.walk(folder):
-        for n in names:
-            if n.endswith(('.o', '.o.d')):
-                os.remove(os.path.join(where, n))
+    for folder in filter(os.path.isdir, folders):
+        for name in os.listdir(folder):
+            if name.endswith(('.o', '.o.d')):
+                try:
+                    os.remove(os.path.join(folder, name))
+                except FileNotFoundError:   # (another build of the same game was faster)
+                    pass
     with open(note, 'w', encoding='utf-8') as f:
         f.write(now)
 
@@ -382,7 +388,8 @@ def build(a, progress):
     gen, objs = os.path.join(work, 'generated'), os.path.join(work, 'objs')
     os.makedirs(gen, exist_ok=True)
     os.makedirs(objs, exist_ok=True)
-    keep_only(work, 'version.txt', stamp(a.core))   # (for the consoles that build by themselves too: this is their folder)
+    # (for the consoles that build by themselves too: OBJECTS are in this folder of theirs)
+    keep_only(os.path.join(work, 'version.txt'), stamp(a.core), *(os.path.join(work, n) for n in OBJECTS))
     progress(1, 0, 0, "Reading the game's code")
     missed = a.missed if a.missed and os.path.exists(a.missed) else None
     if 'build' in core:
@@ -407,7 +414,7 @@ def build(a, progress):
     std = core.get('std')
     cxx_flags = [*(f for f in flags if f != '-std=gnu11'), f'-std={std}', '-nostdinc++', '-fno-exceptions', '-fno-rtti', '-fno-threadsafe-statics']
     signature = hashlib.sha1('\n'.join([clang, *flags, *(cxx_flags if std else ())]).encode()).hexdigest()
-    keep_only(objs, 'flags.sha1', signature)
+    keep_only(os.path.join(objs, 'flags.sha1'), signature, objs)
 
     def obj_of(src):
         return os.path.join(objs, os.path.basename(src) + '.o')
