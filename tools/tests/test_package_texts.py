@@ -134,6 +134,23 @@ class PackageTextsTest(unittest.TestCase):
                 self.assertRegex(f.read(), rf'<{re.escape(pt.PROJECT)}/tree/[0-9a-f]{{40}}>')
             self.assertTrue(os.path.getsize(os.path.join(tmp, 'licenses', 'SOURCE.txt')))
 
+    def test_a_package_as_a_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in package('macos'):
+                path = os.path.join(tmp, *name.split('/'))
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, 'wb') as f:
+                    f.write(b'text')
+            self.assertEqual(cp.folders_and_texts(os.path.join(tmp, 'RecompArch.app')), [])
+            resources = os.path.join(tmp, 'RecompArch.app', 'Contents', 'Resources')
+            os.remove(os.path.join(resources, 'licenses', 'python-parts.txt'))
+            with open(os.path.join(resources, 'python', 'x'), 'wb') as f:
+                f.write(b'\xcf\xfa\xed\xfe OpenSSL 3.5.9 29 Sep 2026\0/Users/jane/a')
+            found = cp.folders_and_texts(os.path.join(tmp, 'RecompArch.app'))
+            self.assertEqual(found[0], 'FOLDER: Contents/Resources/python/x names the folder of the user jane')
+            self.assertEqual(found[1:], ['TEXT: licenses/python-parts.txt is missing',
+                                         'TEXT: the licence of OpenSSL, which is in Contents/Resources/python/x is missing'])
+
     def test_packages_are_built_without_the_builders_folders(self):
         self.assertNotIn('CMAKE_SOURCE_DIR', read('cmake', 'app_info.h.in'))   # (a program would hold it)
         for name in ('package_all.ps1', 'package_linux_hub.sh', 'package_android.sh'):

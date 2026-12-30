@@ -28,6 +28,9 @@ import subprocess
 import sys
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, TOOLS)
+import check_packages  # noqa: E402
+import package_texts  # noqa: E402
 REPO = os.path.dirname(TOOLS)
 APP = 'RecompArch'
 IDENTIFIER = 'io.github.flankrat.RecompArch'
@@ -146,8 +149,9 @@ def stage(build_out, app, version, kit):
     os.chmod(os.path.join(contents, 'MacOS', APP), 0o755)
     for lib in LIBRARIES:
         copy(os.path.join(build_out, lib), os.path.join(contents, 'Frameworks'))
-    for rel in ('LICENSE', 'README.md', 'CREDITS.md', 'data/icons/recomparch.png'):
+    for rel in ('LICENSE', 'CREDITS.md', 'data/icons/recomparch.png'):
         copy(os.path.join(REPO, *rel.split('/')), resources)
+    package_texts.stamp(resources)   # README.md, with the address of this build's source
 
     licences = os.path.join(build_out, 'licenses')
     for name in NEEDED_LICENCES:
@@ -257,6 +261,9 @@ def main():
     stage(os.path.abspath(a.build_out), app, version, kit=not a.layout_only)
     check(app)
     if not a.layout_only:
+        wrong = check_packages.folders_and_texts(app)
+        if wrong:
+            fail('\n  '.join(['the app is not fit to be packed:', *wrong]))
         sign(app)
     print(app)
     if a.zip:

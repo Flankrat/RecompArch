@@ -256,6 +256,23 @@ def check(sources, keys, exe, jobs, package=False):
         return sorted(set(found)), len(listing), sum(sizes.values())
 
 
+def folders_and_texts(top):
+    """What the folder of a finished package has of users' folders and lacks of licence texts, without the search for keys (which takes
+    hours without a processor with SHA instructions: tools/package_macos.py)."""
+    found, names, libraries = [], [], []
+    for root, _, files in os.walk(top):
+        for path in (os.path.join(root, f) for f in files):
+            if os.path.islink(path):
+                continue
+            names.append(os.path.relpath(path, top).replace(os.sep, '/'))
+            with open(path, 'rb') as f:
+                data = f.read()
+            found += [f'FOLDER: {names[-1]} names the folder of the user {u}' for u in user_folders(data)]
+            if data.startswith(package_texts.BINARY):
+                libraries += [(library, names[-1]) for library in package_texts.inside(data)]
+    return found + [f'TEXT: {text} is missing' for text in package_texts.missing(names, found=libraries)]
+
+
 # ---- the self-test
 def zipped(files, method=zipfile.ZIP_DEFLATED):
     b = io.BytesIO()

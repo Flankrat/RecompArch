@@ -43,7 +43,8 @@ pin of its own (`LLVM_VERSION_MACOS` in `tools/fetch_toolchain.py`), of the same
 ## The app
 
 `python3 tools/package_macos.py --zip` makes `dist/publish-macos/RecompArch.app` of a finished build and
-packs it. It carries everything that builds the games' code, so a player installs nothing else.
+packs it. It carries everything that builds the games' code, so a player installs nothing else. An app for others is
+made of a build with `-DRECOMP_SHORT_PATHS=ON`: the script stops when a file names a user's folder or a licence text is missing.
 
 - **Games, saves and settings** are in `~/Library/Application Support/RecompArch`, never inside the
   app: its signature covers every file in it, and an update replaces the whole app. (A program that

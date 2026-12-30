@@ -49,7 +49,7 @@ class PackageMacosTest(unittest.TestCase):
             self.assertIn(name, res)
         self.assertNotIn('games', res)
         self.assertEqual(sorted(os.listdir(os.path.join(c, 'Resources', 'licenses'))),
-                         sorted([*pm.NEEDED_LICENCES, 'other.txt']))
+                         sorted([*pm.NEEDED_LICENCES, 'other.txt', 'SOURCE.txt']))
         with open(os.path.join(c, 'Info.plist'), 'rb') as f:
             info = plistlib.load(f)
         self.assertEqual(info['CFBundleShortVersionString'], '1.2.3')
@@ -122,7 +122,7 @@ class PackageMacosTest(unittest.TestCase):
         r = self.package()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(sorted(os.listdir(os.path.join(self.app, 'Contents', 'Resources', 'licenses'))),
-                         sorted([*pm.NEEDED_LICENCES, 'other.txt']))
+                         sorted([*pm.NEEDED_LICENCES, 'other.txt', 'SOURCE.txt']))
         self.assertEqual(r.stdout.count('left out'), 5 if linked else 4)
 
     def link(self, target, path):
