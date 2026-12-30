@@ -9,6 +9,8 @@
 //    with the right arguments (ioctl fields, in/io vector split, a 32-bit vector count that wraps),
 //    buffer checks on read, write and ioctl, the three reply words, and what opening /dev/ and
 //    /dev/usb/ paths and a path outside /dev/ answers;
+//  * which devices a Wii has, as Dolphin's IOS answers: both SD hosts open, and names only a changed
+//    IOS has answer IPC_ENOENT (-6) after 3700 ticks;
 //  * the buffer checks: an ioctlv with 65 vectors in all, or with a vector outside RAM, answers
 //    IPC_EINVAL (-4) without reaching the device; so does one whose vector table lies outside
 //    RAM or runs past the end of MEM1 or MEM2; a request block outside RAM is ignored;
@@ -729,6 +731,34 @@ static void RequestFrameworkTests()
     CheckGoldenLines("request framework", kRequestGolden, s_probeOut);   // (one line per request, 32 in all)
 }
 
+// ---- which devices are there. The outside source is Dolphin's IOS.cpp (commit 44f6a70):
+// AddStaticDevices (both SD hosts; the second one a DeviceStub, whose ioctls succeed) and
+// OpenDevice (a name IOS doesn't have: IPC_ENOENT after 3700 ticks)
+static void DeviceListTests()
+{
+    const uint32_t b = 0x15000, buf = 0x22000;
+    for (const char* path : {"/dev/sdio/slot0", "/dev/sdio/slot1"})
+    {
+        const int32_t fd = Open(b, path, 0);
+        CHECK(fd >= 0 && fd < 32);
+        if (fd < 0) continue;
+        Block(b, 6, (uint32_t)fd, {0x0B, buf, 0, buf + 0x20, 4});
+        CHECK(Send(b) == IPC_SUCCESS);
+        Block(b, 2, (uint32_t)fd, {});
+        CHECK(Send(b) == IPC_SUCCESS);
+    }
+    for (const char* path : {"/dev/sdio/slot2", "/dev/sdio/sdhc", "/dev/mload", "/dev/usb2", "/dev/usb123", "/dev/flash"})
+    {
+        PutString(b + 0x40, path);
+        Block(b, 1, 0, {b + 0x40, 0});
+        const uint64_t sent = s_now;
+        const size_t before = s_delivered.size();
+        CHECK(Send(b) == IPC_ENOENT);
+        CHECK(s_delivered.size() == before + 1);
+        CHECK(s_delivered.back().at - sent == 500 + 3700);   // (500: until IOS takes the request)
+    }
+}
+
 // ---- the program ends while a game saves (ios.cpp IOS_FinishNandSaves, the family's Stop): this
 // thread is the game's, which is paused and slowed down; another one ends the program
 static void FinishSavesTests(const fs::path& nand)
@@ -825,6 +855,7 @@ int main()
     FdTests();
     BufferTests();
     RequestFrameworkTests();
+    DeviceListTests();
     ESTests(base / "nand");
     ReloadTests(base / "nand");
     DIBackendTests();
