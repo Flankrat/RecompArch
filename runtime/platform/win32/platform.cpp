@@ -15,7 +15,7 @@
 #include <vector>
 #include <mutex>
 #include <thread>
-#include <processsnapshot.h>   // the list of this program's threads (OwnThreads)
+#include <processsnapshot.h>   // the list of this program's threads (ThreadsOfSnapshot)
 #include <timeapi.h>   // timeBeginPeriod (winmm)
 #include <tlhelp32.h>   // the list of all programs' threads (OwnThreads)
 
@@ -24,21 +24,36 @@ namespace fs = std::filesystem;
 void Gamepad_StopRumble();   // platform/win32/input.cpp: no pad keeps shaking after we exit
 
 static std::atomic<bool> s_listIsSlow{ false };   // (OwnThreads had to go through all programs' threads)
+bool g_noThreadSnapshot = false;                  // (tests: as where Windows' snapshot isn't there)
+
+// The numbers of this program's threads from a snapshot of it that holds nothing else. Empty: it can't be made. The functions are asked
+// for by name: Windows has them since 8.1, Wine 10 has none of them and wouldn't start a program that is linked with them, and newer
+// ones have some and refuse
+static std::vector<DWORD> ThreadsOfSnapshot()
+{
+    std::vector<DWORD> ids;
+    const HMODULE k = GetModuleHandleW(L"kernel32.dll");
+    static const auto capture = (decltype(&PssCaptureSnapshot))GetProcAddress(k, "PssCaptureSnapshot");
+    static const auto release = (decltype(&PssFreeSnapshot))GetProcAddress(k, "PssFreeSnapshot");
+    static const auto begin = (decltype(&PssWalkMarkerCreate))GetProcAddress(k, "PssWalkMarkerCreate");
+    static const auto end = (decltype(&PssWalkMarkerFree))GetProcAddress(k, "PssWalkMarkerFree");
+    static const auto next = (decltype(&PssWalkSnapshot))GetProcAddress(k, "PssWalkSnapshot");
+    HPSS list{};
+    if (g_noThreadSnapshot || !capture || !release || !begin || !end || !next || capture(GetCurrentProcess(), PSS_CAPTURE_THREADS, 0, &list) != ERROR_SUCCESS) return ids;
+    if (HPSSWALK place{}; begin(nullptr, &place) == ERROR_SUCCESS)
+    {
+        for (PSS_THREAD_ENTRY t{}; next(list, PSS_WALK_THREADS, place, &t, sizeof(t)) == ERROR_SUCCESS;) ids.push_back(t.ThreadId);
+        end(place);
+    }
+    release(GetCurrentProcess(), list);
+    return ids;
+}
 
 // The numbers of this program's threads
 static std::vector<DWORD> OwnThreads()
 {
-    std::vector<DWORD> ids;
-    if (HPSS list{}; PssCaptureSnapshot(GetCurrentProcess(), PSS_CAPTURE_THREADS, 0, &list) == ERROR_SUCCESS)
-    {
-        if (HPSSWALK place{}; PssWalkMarkerCreate(nullptr, &place) == ERROR_SUCCESS)
-        {
-            for (PSS_THREAD_ENTRY t{}; PssWalkSnapshot(list, PSS_WALK_THREADS, place, &t, sizeof(t)) == ERROR_SUCCESS;) ids.push_back(t.ThreadId);
-            PssWalkMarkerFree(place);
-        }
-        PssFreeSnapshot(GetCurrentProcess(), list);
-        if (!ids.empty()) return ids;      // (this thread at least is always there)
-    }
+    std::vector<DWORD> ids = ThreadsOfSnapshot();
+    if (!ids.empty()) return ids;          // (this thread at least is always there)
     // Where that isn't possible: the threads of all programs, gone through for ours. A hundred times slower on a PC with 7,000 threads
     s_listIsSlow = true;
     const HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
@@ -56,7 +71,7 @@ static bool RaiseThreads(int upTo)
     bool raised = false;
     for (const DWORD id : OwnThreads())
     {
-        const HANDLE h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION | THREAD_SET_LIMITED_INFORMATION, FALSE, id);
+        const HANDLE h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION | THREAD_SET_INFORMATION, FALSE, id);   // (Wine wants the whole right to set)
         if (!h) continue;
         if (GetThreadPriority(h) <= upTo && SetThreadPriority(h, THREAD_PRIORITY_NORMAL)) raised = true;
         CloseHandle(h);

@@ -264,8 +264,10 @@ static void TestSlowThreads(const fs::path& self, const fs::path& dir, const cha
 
 #ifdef _WIN32
 // A running program with a waiting thread of idle priority and one below normal: says their numbers, and stays until it gets a line
+extern bool g_noThreadSnapshot;             // (platform/win32/platform.cpp)
 static int WatchedThreads(int argc, char** argv)
 {
+    g_noThreadSnapshot = !std::strcmp(argv[1], "--watched-list");
     Platform_Init(argc, argv);              // (as the program does first of all: from here on it looks after them)
     for (const int priority : { THREAD_PRIORITY_IDLE, THREAD_PRIORITY_BELOW_NORMAL })
     {
@@ -279,11 +281,12 @@ static int WatchedThreads(int argc, char** argv)
 }
 
 // The priorities are read, not how long anything takes: a full computer isn't needed
-static void TestWatch(const fs::path& self, const fs::path& dir)
+// how: --watched, or --watched-list: with the list of all programs' threads, as where the snapshot can't be made (Wine)
+static void TestWatch(const fs::path& self, const fs::path& dir, const char* how)
 {
     std::string error;
     std::vector<std::string> said;
-    PlatformChild* c = Platform_StartChildPiped(self, { "--watched" }, dir, error);
+    PlatformChild* c = Platform_StartChildPiped(self, { how }, dir, error);
     int code = 0;
     while (c && said.size() < 2)
     {
@@ -291,7 +294,7 @@ static void TestWatch(const fs::path& self, const fs::path& dir)
         if (said.size() < 2 && Platform_ChildDone(c, code)) c = nullptr;
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    const auto open = [&](size_t i) { return c ? OpenThread(THREAD_QUERY_LIMITED_INFORMATION | THREAD_SET_LIMITED_INFORMATION, FALSE, std::strtoul(said[i].c_str(), nullptr, 10)) : nullptr; };
+    const auto open = [&](size_t i) { return c ? OpenThread(THREAD_QUERY_LIMITED_INFORMATION | THREAD_SET_INFORMATION, FALSE, std::strtoul(said[i].c_str(), nullptr, 10)) : nullptr; };
     const HANDLE idle = open(0), below = open(1);
     CHECK(idle && below);
     if (!idle || !below) return;
@@ -401,7 +404,7 @@ int main(int argc, char** argv)
     }
 #ifdef _WIN32
     if (argc == 2 && (!std::strcmp(argv[1], "--slow-terminate") || !std::strcmp(argv[1], "--slow-exit"))) return SlowThreads(!std::strcmp(argv[1], "--slow-terminate"));
-    if (argc == 2 && !std::strcmp(argv[1], "--watched")) return WatchedThreads(argc, argv);
+    if (argc == 2 && (!std::strcmp(argv[1], "--watched") || !std::strcmp(argv[1], "--watched-list"))) return WatchedThreads(argc, argv);
 #endif
     // the piped child: says it, and stays until it gets a line
     if (argc == 2 && !std::strcmp(argv[1], "--piped"))
@@ -469,7 +472,8 @@ int main(int argc, char** argv)
 #ifdef _WIN32
     TestSlowThreads(self, dir, "--slow-terminate");
     TestSlowThreads(self, dir, "--slow-exit");
-    TestWatch(self, dir);
+    TestWatch(self, dir, "--watched");
+    TestWatch(self, dir, "--watched-list");
 #endif
     std::error_code ec;
     fs::remove_all(dir, ec);
