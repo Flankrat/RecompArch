@@ -7,6 +7,7 @@ The programs in tools/ps3_test/programs are compiled for the console with a 64-b
 should print was worked out from what each line means and stands in the .txt files. Most need Linux; the game's
 (GameTest) runs on Windows too, and FoldersTest needs no such compiler: its programs are made here from
 instruction words."""
+import atexit
 import functools
 import math
 import os
@@ -39,11 +40,8 @@ SOURCES = [ROOT / "tools/ps3_run/main.cpp", *sorted((ROOT / "runtime/ps3/lv2").g
              else [ROOT / "runtime/platform/linux/fiber.cpp"])]
 CXX_OPTIONS = ["-std=c++20", "-O1", "-ffp-contract=off", *(["-DNOMINMAX", "-DWIN32_LEAN_AND_MEAN", "-D_CRT_SECURE_NO_WARNINGS"] if os.name == "nt" else [])]
 RUN = ".exe" if os.name == "nt" else ".run"
-s_built = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)  # ps3_run's object files, for all classes in here
-
-
-def tearDownModule():
-    s_built.cleanup()
+s_built = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)  # ps3_run's object files, for all classes in here and in test_ps3_more.py
+atexit.register(s_built.cleanup)  # (not at a module's end: the other module may come after it in the same run)
 
 
 @functools.cache
