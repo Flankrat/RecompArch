@@ -187,6 +187,9 @@ if(RECOMP_CORES_MINGW)
 else()
     set(_cores_mode "default")
 endif()
+if(RECOMP_PATH_FLAGS)   # (such flags are taken only when a build folder is first set up)
+    string(APPEND _cores_mode " short-paths")
+endif()
 # The sub-builds of the other mode can't be reused (another compiler target and C++ library, which
 # CMake fixes when a build folder is first set up): a change of mode starts them afresh.
 if(EXISTS "${_cores}/toolchain.txt")
@@ -225,16 +228,19 @@ if(ANDROID)
         "-DANDROID_ABI=${ANDROID_ABI}"
         "-DANDROID_PLATFORM=${ANDROID_PLATFORM}"
         -DANDROID_STL=c++_shared)
+    if(RECOMP_PATH_FLAGS)
+        list(APPEND _x360_args "-DCMAKE_C_FLAGS=${RECOMP_PATH_FLAGS}" "-DCMAKE_CXX_FLAGS=${RECOMP_PATH_FLAGS}")
+    endif()
 elseif(RECOMP_CORES_MINGW)
     # (the toolchain file takes the flags this way: CMAKE_CXX_FLAGS would replace its -stdlib=libc++)
-    set(_x360_args ${_mingw_args} -DRECOMP_MINGW_FLAGS=-march=x86-64-v2)
+    set(_x360_args ${_mingw_args} "-DRECOMP_MINGW_FLAGS=-march=x86-64-v2${RECOMP_PATH_FLAGS}")
 else()
     set(_x360_args
         -DCMAKE_BUILD_TYPE=Release
         "-DCMAKE_C_COMPILER=${_llvm}/clang${_exe}"
         "-DCMAKE_CXX_COMPILER=${_llvm}/clang++${_exe}"
-        -DCMAKE_C_FLAGS=-march=x86-64-v2
-        -DCMAKE_CXX_FLAGS=-march=x86-64-v2
+        "-DCMAKE_C_FLAGS=-march=x86-64-v2${RECOMP_PATH_FLAGS}"
+        "-DCMAKE_CXX_FLAGS=-march=x86-64-v2${RECOMP_PATH_FLAGS}"
         -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld
         -DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld
         -DCMAKE_MODULE_LINKER_FLAGS=-fuse-ld=lld)

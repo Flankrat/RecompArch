@@ -85,7 +85,7 @@ EOF
     cmake -S "$root" -B "$bin" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
         "-DCMAKE_TOOLCHAIN_FILE=$root/cmake/llvm-toolchain.cmake" "-DRECOMP_LLVM_DIR=${llvm%/bin}" "-DCMAKE_C_COMPILER=$llvm/clang" \
         "-DCMAKE_CXX_COMPILER=$llvm/clang++" "-DCMAKE_AR=$llvm/llvm-ar" "-DCMAKE_RANLIB=$llvm/llvm-ranlib" \
-        -DRECOMP_REQUIRE_PINNED_LLVM=ON -DRECOMP_BUILD_GAME_CODE=OFF -DRECOMP_BUILD_CORES=ON "-DRECOMP_GAMES=$games" $n3ds \
+        -DRECOMP_REQUIRE_PINNED_LLVM=ON -DRECOMP_SHORT_PATHS=ON -DRECOMP_BUILD_GAME_CODE=OFF -DRECOMP_BUILD_CORES=ON "-DRECOMP_GAMES=$games" $n3ds \
         -DRECOMP_APP_NAME=RecompArch -DRECOMP_APP_TITLE= "-DRECOMP_OUT_DIR=$bin/out" > "$bin.log" 2>&1 || { grep -A4 "CMake Error" "$bin.log"; echo "configure failed (log: $bin.log)"; exit 1; }
     cmake --build "$bin" >> "$bin.log" 2>&1 || { echo "build failed (log: $bin.log)"; exit 1; }
 fi
@@ -133,13 +133,13 @@ if [ -f "$out/library_consoles.txt" ]; then
         fi
     done < "$out/library_consoles.txt"
 fi
-cp "$root/README.md" "$root/LICENSE" "$root/CREDITS.md" "$dist/"   # (README.md links to CREDITS.md)
+cp "$root/LICENSE" "$root/CREDITS.md" "$dist/"
+# README.md (it links to CREDITS.md) with the address of this build's source, and licenses/SOURCE.txt
+"$python" "$root/tools/package_texts.py" --stamp "$dist"
 cp "$root/data/icons/recomparch.png" "$dist/"               # the window's icon (platform/linux/app_icon.cpp)
 cp "$root/data/linux/recomparch.desktop" "$dist/"           # for a menu entry, if the player wants one
 cp "$out"/licenses/* "$dist/licenses/"
 cp "$root/data/linux/licenses/dxvk.txt" "$dist/licenses/dxvk-LICENSE.txt"
-# vkd3d-2.1 is the PREFIX of ExternalProject_Add(vkd3d_build ...) in CMakeLists.txt: change both together
-cp "$bin/vkd3d-2.1/src/vkd3d_build/LICENSE" "$dist/licenses/vkd3d-shader-LICENSE.txt"
 
 # what builds the game's code on the player's PC
 "$python" "$root/tools/stage_build_kit.py" --dest "$dist" --app RecompArch --platform linux --cores-build "$bin"

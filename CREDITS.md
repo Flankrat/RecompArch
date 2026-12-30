@@ -430,6 +430,13 @@ Not used, downloaded or shipped: the console's start-up programs and the lock-ou
 | [SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) (vulkan-sdk-1.4.341.0; core, GLSL and HLSL writers) | turning those shaders into HLSL/GLSL for each backend | MIT option of its Apache-2.0 OR MIT licence |
 | [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers), [SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers) (build; Vulkan's C headers also ship in the Windows build kit, for the original Xbox's graphics-card renderer) | headers | MIT option of their dual licence; Vulkan's C headers name Apache-2.0 only, and ship with its text |
 
+The kit that builds a game's code on the player's computer brings these, as programs of their own:
+
+| Library | Used for | Licence |
+|---|---|---|
+| [LLVM](https://llvm.org)'s clang and lld (Windows, Linux: LLVM's own releases; Android: built with `tools/build_android_toolchain.sh`) | compiling a game's code | Apache-2.0 WITH LLVM-exception; what its releases contain: zlib, Zstandard, rpmalloc, libxml2 (`licenses/README-tools.txt`) |
+| [CPython](https://www.python.org) (Linux: as built by [python-build-standalone](https://github.com/astral-sh/python-build-standalone)) | running the build's scripts | PSF-2.0; the libraries in it (OpenSSL, libffi, SQLite and others) keep their own licences: `licenses/python-parts.txt`, on Windows `licenses/Python-LICENSE.txt` |
+
 The Android app (`android/`) also has these, from Google's Maven repository:
 
 | Library | Used for | Licence |
