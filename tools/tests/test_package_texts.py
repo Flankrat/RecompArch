@@ -64,6 +64,19 @@ class PackageTextsTest(unittest.TestCase):
         self.assertEqual(pt.missing([*names, 'RecompArch/librecomparch_ps2.so']), ['licenses/play.txt'])
         self.assertEqual(pt.missing(['some/folder/a.txt']), [])   # (no package of the program)
 
+    def test_a_library_within_another_needs_its_text_too(self):
+        names, lib = package('android'), 'lib/arm64-v8a/libcrypto_python.so'
+        found = [(name, lib) for name in pt.inside(b'\0OpenSSL 3.5.9 29 Sep 2026\0deflate 1.3.2 Copyright 1995-2026')]
+        self.assertEqual([n for n, _ in found], ['OpenSSL', 'zlib'])
+        self.assertEqual(pt.missing(names, found=found), [])
+        less = [n for n in names if not n.endswith('/python-parts.txt')]
+        # (Python's own licence doesn't have OpenSSL's, but on Windows)
+        self.assertEqual(pt.missing(less, found=found), ['licenses/python-parts.txt', f'the licence of OpenSSL, which is in {lib}'])
+        self.assertEqual(pt.missing(package('windows'), found=[('OpenSSL', 'python/libcrypto-3.dll')]), [])
+        self.assertIn('nothing may bring Berkeley DB', pt.missing(names, found=[('Berkeley DB', 'a.so')])[0])
+        # words that only name a library are not the library
+        self.assertEqual(pt.inside(b'libusb_device libxml2 OpenSSL 3.0.0 and newer libavcodec.so. lz4 SDL'), [])
+
     def test_every_library_of_the_credits(self):
         covered = [c for _, _, credits, *_ in pt.TEXTS for c in credits]
         rows, header = [], ''

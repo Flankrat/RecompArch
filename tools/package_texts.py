@@ -9,7 +9,8 @@
 
 TEXTS below says which text stands for what, and in which packages. tools/check_packages.py looks for them in every
 finished package; tools/tests/test_package_texts.py compares the list with CREDITS.md, data/licenses/ and the build. A new
-library, or code with a notice of its own, gets a row in CREDITS.md and one here.
+library, or code with a notice of its own, gets a row in CREDITS.md and one here. INSIDE finds the libraries that come within
+others (OpenSSL in Python): what each leaves in a program it is built into, and the texts of which one has to be there.
 """
 import argparse
 import os
@@ -116,6 +117,46 @@ TEXTS = [
     # the app's own libraries
     ('androidx-material-kotlin-LICENSE.txt', A, ('AndroidX', 'Material Components', 'Kotlin standard library')),
 ]
+# What is in a program or library, by words it leaves there (its version, its messages), and the texts that cover it: one of them must be
+# in the package. No text at all: it doesn't belong in a package. (Python-LICENSE.txt has Python's libraries on Windows only)
+PYTHON = ('python-parts.txt', 'Python-LICENSE.txt')
+INSIDE = [(name, re.compile(words), texts) for name, words, texts in (
+    ('OpenSSL', rb'OpenSSL \d\.\d+\.\d+\w* +\d+ [A-Z][a-z]{2} \d{4}', PYTHON),
+    ('Expat', rb'expat_\d+\.\d+\.\d+', PYTHON),
+    ('libffi', rb'ffi_prep_cif', PYTHON),
+    ('libmpdec', rb'libmpdec', PYTHON),
+    ('bzip2', rb'bzip2/libbzip2: internal error', PYTHON),
+    ('ncurses', rb'ncurses \d\.\d', PYTHON),
+    ('libedit', rb'EditLine \*', PYTHON),
+    ('Berkeley DB', rb'Berkeley DB \d', ()),
+    ('GNU Readline', rb'GNU Readline', ()),
+    ('zlib', rb'(?:de|in)flate \d[\d.]+ Copyright 1995', ('zlib-LICENSE.txt',)),
+    ('Zstandard', rb'Frame requires too much memory for decoding', ('zstd-LICENSE.txt', 'nod-crates.txt', 'python-parts.txt')),
+    ('LZ4', rb'LZ4_(?:versionNumber|initStream)', ('small-parts.txt',)),
+    ('miniz', rb'miniz_def_alloc_func', ('libchdr-LICENSES.txt',)),
+    ('libarchive', rb'libarchive \d+\.\d+', ('libarchive-COPYING.txt',)),
+    ('libcurl', rb'libcurl/\d', ('cmake/cmcurl/COPYING',)),
+    ('libxml2', rb'xmlParse(?:PI|CharEncoding)', ('libxml2-Copyright.txt',)),
+    ('libpng', rb'libpng (?:version \d|error: )', ('PPSSPP-libraries.txt',)),
+    ('libjpeg-turbo', rb'libjpeg-turbo library', ('onnxruntime-ThirdPartyNotices.txt',)),
+    ('Protocol Buffers', rb'google/protobuf/', ('onnxruntime-ThirdPartyNotices.txt',)),
+    ('Mbed TLS', rb'mbedTLS: ', ('onnxruntime-ThirdPartyNotices.txt',)),
+    ('LLVM', rb'LLVM ERROR: ', ('LLVM-LICENSE.txt',)),
+    ('rpmalloc', rb'rpmalloc_finalize', ('rpmalloc-LICENSE.txt',)),
+    ('Tracy', rb'TracyClient|tracy::|_ZN5tracy', ('rexglue/tracy/LICENSE',)),
+    ('FFmpeg', rb'libavcodec/\w+\.c', ('rexglue/FFmpeg/COPYING.LGPLv2.1',)),
+    ('libmspack', rb'mspack_(?:system|file)', ('rexglue/libmspack/COPYING.LIB',)),
+    ('SoundTouch', rb'SoundTouch Version', ('3ds-soundtouch-COPYING.txt',)),
+    ('FAAD2', rb'FAAD2 ', ('3ds-faad2-COPYING.txt',)),
+    ('vkd3d-shader', rb'VKD3D_SHADER_DEBUG', ('vkd3d-shader-COPYING.txt',)),
+    ('libusb', rb'LIBUSB_DEBUG\0', ('libusb-COPYING.txt',)),
+    ('Dear ImGui', rb'ImGuiDebugLogFlags|Dear ImGui', ('imgui-LICENSE.txt',)),
+    ('SDL', rb'SDL_VIDEO_DRIVER', ('SDL3-LICENSE.txt',)),
+    ('glslang', rb'glslang Khronos|glslang7TShader', ('glslang-LICENSE.txt',)),
+    ('SPIRV-Cross', rb'SPIRV-Cross: |spirv_cross', ('SPIRV-Cross-LICENSE-MIT.txt',)),
+    ('capstone', rb'cs_disasm', ('capstone-LICENSE.txt',)),
+)]
+BINARY = (b'MZ', b'\x7fELF', b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe')
 # Rows of CREDITS.md's lists of libraries that need no text of their own in a package, and why
 NO_TEXT = {
     'MD5': "rcheevos' file, under zlib-like terms that ask nothing of a program",
@@ -141,8 +182,14 @@ def platform_of(names):
     return None
 
 
-def missing(names, platform=None):
-    """What a package with these files lacks (names as check_packages.py has them: / and ! between folders and archives)."""
+def inside(data):
+    """The libraries of INSIDE that a piece of a program or library holds."""
+    return [name for name, words, _ in INSIDE if words.search(data)]
+
+
+def missing(names, platform=None, found=()):
+    """What a package with these files lacks (names as check_packages.py has them: / and ! between folders and archives). found: what
+    inside() said of its programs and libraries, as (name of the library, file)."""
     platform = platform or platform_of(names)
     if not platform:
         return []
@@ -156,6 +203,12 @@ def missing(names, platform=None):
             lack.append(f'licenses/{file}')
     if 'SOURCE.txt' not in have:
         lack.append('licenses/SOURCE.txt')
+    if platform != 'windows':
+        have.discard('Python-LICENSE.txt')   # (Python's own licence alone)
+    texts = {name: files for name, _, files in INSIDE}
+    for name, file in sorted(set(found)):
+        if not have.intersection(texts[name]):
+            lack.append(f'the licence of {name}, which is in {file}' if texts[name] else f'(nothing may bring {name}, but it is in {file}): its licence')
     return lack
 
 

@@ -198,12 +198,13 @@ def look_python(job):
 
 
 def look_text(job):
-    """The keys written out as text in a file, by their numbers, and the users whose folders it names."""
+    """The keys written out as text in a file, by their numbers, the users whose folders it names, and the libraries in it when it is a program."""
     path, start, keys = job
     with open(path, 'rb') as f:
+        binary = f.read(4).startswith(package_texts.BINARY)
         f.seek(start)
         data = f.read(TEXT_STEP + TEXT_OVER)
-    return path, sorted({keys[h] for h in (hashlib.sha256(c).digest() for c in set(known.candidates(data))) if h in keys}), user_folders(data)
+    return path, sorted({keys[h] for h in (hashlib.sha256(c).digest() for c in set(known.candidates(data))) if h in keys}), user_folders(data), package_texts.inside(data) if binary else []
 
 
 def check(sources, keys, exe, jobs, package=False):
@@ -246,10 +247,12 @@ def check(sources, keys, exe, jobs, package=False):
                 results = pool.imap_unordered(look_python, [(p, at, number) for p in paths for at in range(0, sizes[p], STEP)])
             for hits in results:
                 found += [f'KEY {names[k]}: {name_of[p]} at offset {at:#x} ({form})' for p, k, at, form in hits]
-            for p, ks, users in pool.imap_unordered(look_text, [(p, at, number) for p in paths for at in range(0, max(sizes[p], 1), TEXT_STEP)], 8):
+            libraries = []
+            for p, ks, users, held in pool.imap_unordered(look_text, [(p, at, number) for p in paths for at in range(0, max(sizes[p], 1), TEXT_STEP)], 8):
                 found += [f'KEY {names[k]}: {name_of[p]}, written out as text' for k in ks]
                 found += [f'FOLDER: {name_of[p]} names the folder of the user {u}' for u in users]
-        found += [f'TEXT: {text} is missing' for text in package_texts.missing(listing)]
+                libraries += [(library, name_of[p]) for library in held]
+        found += [f'TEXT: {text} is missing' for text in package_texts.missing(listing, found=libraries)]
         return sorted(set(found)), len(listing), sum(sizes.values())
 
 
@@ -308,9 +311,10 @@ def self_test(exe, jobs, say=print):
     missed = [what for what in cases if not any(f.startswith('KEY made up') and f': test!{what}!' in f for f in found)]
     missed += [] if any(f.startswith(f'KEY CODE: test!{code}') for f in found) else ['source code that decrypts']
     folders = {'w': rb'x C:\Users\Made.Up\src\a.cpp', 'l': b'-I/home/made-up/src', 'm': b'\0/Users/made_up/a', 'u': 'C:\\Users\\MadeUp\\a'.encode('utf-16-le')}
-    named = check([('test', zipped({'f.zip': zipped({k: noise(999, k) + v for k, v in folders.items()}), 'RecompArch.exe': b''}))], keys, exe, jobs)[0]
+    named = check([('test', zipped({'f.zip': zipped({k: noise(999, k) + v for k, v in folders.items()}), 'RecompArch.exe': b'', 'lib.dll': b'MZ' + noise(999, 'v') + b'OpenSSL 3.0.1 14 Dec 2021'}))], keys, exe, jobs)[0]
     missed += [f'a user\'s folder: {k}' for k in folders if not any(f.startswith(f'FOLDER: test!f.zip!{k} ') for f in named)]
     missed += [] if 'TEXT: licenses/zlib-LICENSE.txt is missing' in named else ['a missing licence text']
+    missed += [] if 'TEXT: the licence of OpenSSL, which is in test!lib.dll is missing' in named else ['a library within another']
     # (made up: sixteen times the same instruction, then nothing; and the line in the middle of a larger file)
     bios = b'\1\0\x08\x3c' * 16
     bios += bytes(BIOS_SIZE - len(bios))
