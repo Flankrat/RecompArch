@@ -52,6 +52,8 @@
 #ifdef _WIN32
 #include "platform/quiet_load.h"
 extern "C" int __cdecl _set_FMA3_enable(int);
+#else
+#include "platform/self_path.h"
 #endif
 
 namespace fs = std::filesystem;
@@ -147,7 +149,7 @@ static void WholeFile()
     wchar_t self[MAX_PATH] = {};
     GetModuleFileNameW(nullptr, self, MAX_PATH);
 #else
-    const char* self = "/proc/self/exe";
+    const fs::path self = Platform_SelfPath();
 #endif
     std::ifstream in(fs::path(self), std::ios::binary);
     const std::string whole((std::istreambuf_iterator<char>(in)), {});
@@ -168,6 +170,9 @@ static void WholeFile()
     uint32_t pe = 0;
     std::memcpy(&pe, &whole[0x3C], 4);
     other[pe + 4] ^= 0x55;
+#elif defined(__APPLE__)
+    other[4] ^= 0x55;
+    CHECK(problem(whole.substr(0, whole.size() - 1)) != "");
 #else
     other[18] ^= 0x55;
     CHECK(problem(whole.substr(0, whole.size() - 1)) != "");
@@ -190,6 +195,8 @@ static void WholeFile()
 #ifdef _WIN32
     const size_t table = pe + 24 + (uint8_t)whole[pe + 20] + 256 * (uint8_t)whole[pe + 21];   // the first section
     number(memory, table + 8, 0x40000000, 4);
+#elif defined(__APPLE__)
+    (void)number;   // (WholeMacFile has these)
 #else
     uint64_t part = 0;
     std::memcpy(&part, &whole[32], 8);
@@ -217,6 +224,40 @@ static void WholeFile()
         problem(bad);
     }
     printf("whole and damaged library files: %s\n", s_failed == before ? "ok" : "FAILED");
+}
+
+// macOS' kind of library, made up here so that every system checks it: a header, two parts of the memory and the signature
+static void WholeMacFile()
+{
+    const int before = s_failed;
+    const fs::path file = s_base / "whole.dylib";
+    auto problem = [&](const std::string& data) {
+        std::ofstream(file, std::ios::binary | std::ios::trunc).write(data.data(), (std::streamsize)data.size());
+        return LibraryFile_MachOProblem(file);
+    };
+    const auto number = [](std::string& s, size_t at, uint64_t v, size_t bytes) { std::memcpy(&s[at], &v, bytes); };
+    std::string whole(12288, '\x90');
+    std::fill(whole.begin(), whole.begin() + 256, '\0');
+    const size_t first = 32, second = first + 72, signature = second + 72;
+    number(whole, 0, 0xFEEDFACF, 4), number(whole, 4, 0x0100000C, 4), number(whole, 16, 3, 4), number(whole, 20, 72 + 72 + 16, 4);
+    number(whole, first, 0x19, 4), number(whole, first + 4, 72, 4), number(whole, first + 40, 0, 8), number(whole, first + 48, 8192, 8);
+    number(whole, second, 0x19, 4), number(whole, second + 4, 72, 4), number(whole, second + 40, 8192, 8), number(whole, second + 48, 2048, 8);
+    number(whole, signature, 0x1D, 4), number(whole, signature + 4, 16, 4), number(whole, signature + 8, 10240, 4), number(whole, signature + 12, 2048, 4);
+    CHECK(problem(whole) == "");
+    CHECK(problem("") == "the file is empty");
+    for (size_t left : { size_t(1), size_t(31), size_t(32), size_t(33), size_t(100), size_t(191), size_t(4096), size_t(10239), size_t(10241), size_t(12287) })
+        CHECK(problem(whole.substr(0, left)) == "part of the file is missing");
+    CHECK(problem(std::string(5000, 'x')) == "it isn't a library file");
+    const auto with = [&](size_t at, uint64_t v, size_t bytes) { std::string s = whole; number(s, at, v, bytes); return problem(s); };
+    CHECK(with(4, 0x01000007, 4) == "it was made for another kind of processor");   // (an Intel Mac's)
+    CHECK(with(0, 0xBEBAFECA, 4) == "");                                            // (for several processors: the system's matter)
+    CHECK(with(first + 32, uint64_t(1) << 40, 8) == "");                            // more memory than the file has bytes is normal
+    CHECK(with(second + 40, ~uint64_t(0) - 1023, 8) != "");                         // a place and a size whose sum runs over 64 bits
+    CHECK(with(second + 4, 0, 4) != "");                                            // a command without a size leads nowhere
+    CHECK(with(second + 4, 0xFFFFFFF8, 4) != "");
+    CHECK(with(16, 0xFFFFFFFF, 4) != "");                                           // more commands than there are
+    CHECK(LibraryFile_MachOProblem(s_base / "missing.dylib") == "");
+    printf("whole and damaged macOS library files: %s\n", s_failed == before ? "ok" : "FAILED");
 }
 
 // the version the library at path says it is, opened as the program opens a game's (0: it didn't open)
@@ -358,6 +399,7 @@ int main(int, char** argv)
     fs::create_directories(s_base);
     const size_t B = GAME_DLL_STAMP_BLOCK;
     WholeFile();
+    WholeMacFile();
 
     // one stamp
     CHECK(GameDll_FileVariant(Lib(4096, { { 1000, Stamp("fma3.7a0a5745") } })) == "fma3");

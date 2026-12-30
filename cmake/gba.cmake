@@ -44,7 +44,7 @@ function(recomp_gba_family_test out_dir)
     target_link_libraries(recomparch_gba_family_test PRIVATE recomp_gba mgba)
     recomp_retro_options(recomparch_gba_family_test)
     if(NOT MSVC)
-        target_link_options(recomparch_gba_family_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_gba_family_test PRIVATE ${RECOMP_STATIC_CXX})
         target_link_libraries(recomparch_gba_family_test PRIVATE pthread dl)
     endif()
     set_target_properties(recomparch_gba_family_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${out_dir}

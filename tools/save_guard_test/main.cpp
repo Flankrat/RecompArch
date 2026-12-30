@@ -27,6 +27,8 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include "platform/self_path.h"
+
 #include <csignal>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -116,10 +118,23 @@ static int Done(const fs::path& game) { return std::atoi(ReadText(game / "done")
 // ---- the game
 static std::atomic<bool> s_still{ false };   // paused
 static std::atomic<Clock::time_point> s_begun{};   // when its last save began
+static std::atomic<int> s_longest{ 0 };      // ms of its longest save
+constexpr int kSteps = 13;                   // rests in one save, the last one while its header is gone
+static std::atomic<int> s_pauseAt{ 0 }, s_hangAt{ 0 };   // it is paused, or gets no further, at this rest of a save (0: never)
+static int s_step = 0;
+static Clock::time_point s_next;
+// A rest. By the clock: where sleeps are longer than asked for (a full PC; GitHub's Macs), the next rests are shorter, so that a
+// save stays about as long as it is meant to be
 static void Turn(int ms)
 {
-    do SleepMs(ms);
-    while (s_still);
+    s_next += std::chrono::milliseconds(ms);
+    std::this_thread::sleep_until(s_next);
+    s_step++;
+    while (s_step == s_hangAt) SleepMs(50);
+    if (s_step == s_pauseAt.load()) s_pauseAt = 0, s_still = true;
+    if (!s_still) return;
+    while (s_still) SleepMs(2);
+    s_next = Clock::now();
 }
 
 // Saves for ever: about 0.35 s for a save, then `rest` ms without one. The file "done" (not one of the saves) says the
@@ -137,7 +152,8 @@ static void SaveAllTheTime(const fs::path& game, int rest)
     for (;;)
     {
         n++;
-        s_begun = Clock::now();
+        s_step = 0;
+        s_begun = s_next = Clock::now();
         {
             std::ofstream f(s / kAnew, std::ios::binary | std::ios::trunc);
             for (int i = 0; i < kBlocks; i++)
@@ -165,6 +181,7 @@ static void SaveAllTheTime(const fs::path& game, int rest)
         Turn(25);
         WriteText(s / kHeader, Header(n));
         WriteText(game / "done", std::to_string(n));
+        s_longest = std::max(s_longest.load(), Since(s_begun));
         Turn(rest);
     }
 }
@@ -188,19 +205,23 @@ static SaveGuardGame Game(const fs::path& game)
 }
 
 // The game's program: "saves", "always" (it never rests), "half" (one whole save, half a one, then a crash) or "quits" (one
-// save, then it ends by itself). It stops when the file "stop" appears, and is paused when "pause" does
+// save, then it ends by itself). It stops when the file "stop" appears. The file "pause" says at which rest of a save it is
+// paused; it answers with the file "still"
 static int Child(const fs::path& game, const std::string& mode)
 {
     WriteText(game / "told", SaveGuard_Start(game, Game(game)).string());
     WriteText(game / "up", "1");
     const int first = Done(game);
+    int asked = 0;
     std::error_code ec;
     if (mode == "start only") EndNow(9);
     std::thread([&] { SaveAllTheTime(game, mode == "always" ? 0 : mode == "quits" ? 60000 : 3000); }).detach();
     for (;;)
     {
         SleepMs(5);
-        if (mode == "half" && Number(Copies(game) / "newest") > 0 && Number(game / "saves") < 0)
+        // (its next save gets no further than its middle, however late this thread looks)
+        if (mode == "half" && !s_hangAt && Number(Copies(game) / "newest") > 0) s_hangAt = kSteps / 2;
+        if (s_hangAt && Number(game / "saves") < 0)
         {
             SleepMs(200);   // (two looks)
             EndNow(3);
@@ -221,10 +242,11 @@ static int Child(const fs::path& game, const std::string& mode)
             s_still = true;
             // (a save that began with the answer or after it: nobody can wait for that one)
             const bool late = s_begun.load() > answer - std::chrono::milliseconds(150);
-            WriteText(game / "stopped", std::format("{} {}", whole && !late ? 1 : 0, ms));
+            WriteText(game / "stopped", std::format("{} {} {}", whole && !late ? 1 : 0, ms, s_longest.load()));
             EndNow(0);
         }
-        if (fs::exists(game / "pause", ec) && !s_still) s_still = true;
+        if (!asked && (asked = std::atoi(ReadText(game / "pause").c_str())) > 0) s_pauseAt = asked;
+        if (s_still && !fs::exists(game / "still", ec)) WriteText(game / "still", "1");
     }
 }
 
@@ -239,7 +261,7 @@ static Process Begin(const fs::path& game, const char* mode)
 {
     std::error_code ec;
     fs::create_directories(game);
-    for (const char* f : { "up", "stop", "stopped", "pause", "told" }) fs::remove(game / f, ec);
+    for (const char* f : { "up", "stop", "stopped", "pause", "still", "told" }) fs::remove(game / f, ec);
     Process p{};
 #ifdef _WIN32
     std::wstring line = L"\"" + s_self.wstring() + L"\" --game \"" + game.wstring() + L"\" \"" + fs::path(mode).wstring() + L"\"";
@@ -284,10 +306,12 @@ static fs::path NextStart(const fs::path& game)
     CHECK(All(game / "saves") == before);
     return ReadText(game / "told");
 }
+static int s_longestSave = 0;   // ms, of all games that were stopped
 static bool Stopped(const fs::path& game, int& ms)   // what SaveGuard_Wait said, and how long it took
 {
-    int whole = -1;
-    std::sscanf(ReadText(game / "stopped").c_str(), "%d %d", &whole, &ms);
+    int whole = -1, longest = 0;
+    std::sscanf(ReadText(game / "stopped").c_str(), "%d %d %d", &whole, &ms, &longest);
+    s_longestSave = std::max(s_longestSave, longest);
     CHECK(whole >= 0);
     return whole == 1;
 }
@@ -307,12 +331,23 @@ int main(int argc, char** argv)
     GetModuleFileNameW(nullptr, me, 4095);
     s_self = me;
 #else
-    s_self = fs::read_symlink("/proc/self/exe", ec);
+    s_self = Platform_SelfPath();
 #endif
     std::random_device seed;
     const fs::path root = fs::temp_directory_path() / std::format("recomparch save guard {}", seed());
     if (!fs::create_directory(root)) { printf("FAILED: no new folder in the temporary one\n"); return 1; }
     std::mt19937 dice(seed());
+    {
+        int most = 0;
+        const auto t = Clock::now();
+        for (int i = 0; i < 40; i++)
+        {
+            const auto one = Clock::now();
+            SleepMs(25);
+            most = std::max(most, Since(one));
+        }
+        printf("a sleep of 25 ms takes %d ms here, %d at most\n", Since(t) / 40, most);
+    }
 
     // 1. Stop at any moment: the save in work is ended. Nobody is told anything afterwards
     {
@@ -336,7 +371,7 @@ int main(int argc, char** argv)
             inSave += torn, longest = std::max(longest, ms), notThrough += !whole;
         }
         CHECK(notThrough <= rounds / 4);
-        printf("%d stops, %d in the middle of a save; Stop took %d ms at most, %d saves were not through by then\n", rounds, inSave, longest, notThrough);
+        printf("%d stops, %d in the middle of a save; Stop took %d ms at most, %d saves were not through by then; the longest save %d ms\n", rounds, inSave, longest, notThrough, s_longestSave);
     }
     // 2. Killed at any moment: the saves stay exactly as the game left them. What is told points at a whole copy
     {
@@ -381,25 +416,28 @@ int main(int argc, char** argv)
     // save is through
     {
         const fs::path game = root / "paused";
-        bool torn = false, whole = false;
+        bool whole = false;
         for (int i = 0; i < 20 && !whole; i++)
         {
             fs::remove_all(game, ec);
             const Process p = Begin(game, "saves");
-            for (int k = 0; k < 20000 && Number(game / "saves") >= 0; k++) SleepMs(2);
-            WriteText(game / "pause", "");
+            // (in the middle of a save, then each time a rest further into it. Stop has 1.7 s for two looks, what is left of the
+            // save and the second of rest after it: on a slow PC, whose sleeps are longer than asked for, that can be too short)
+            WriteText(game / "pause", std::to_string(std::min(kSteps / 2 + i, kSteps)));
+            for (int k = 0; k < 12000 && !fs::exists(game / "still", ec); k++) SleepMs(5);
             SleepMs(i ? 1500 : 11500);
-            const bool half = Number(game / "saves") < 0;
-            CHECK(!half || Number(Copies(game) / "newest") >= 0);   // (no copy of the half one)
+            CHECK(Number(game / "saves") < 0);
+            CHECK(Number(Copies(game) / "newest") >= 0);   // (no copy of the half one)
             fs::remove(game / "pause", ec);
             WriteText(game / "stop", "");
             End(p, false);
             int ms = 0;
             const bool through = Stopped(game, ms);
-            if (half && through) CHECK(Number(game / "saves") >= 1);
-            torn |= half, whole |= half && through;
+            if (through) CHECK(Number(game / "saves") >= 1);
+            else printf("paused at rest %d of %d: not through after %d ms\n", std::min(kSteps / 2 + i, kSteps), kSteps, ms);
+            whole = through;
         }
-        CHECK(torn && whole);
+        CHECK(whole);
     }
     // 5. A game that never rests: Stop ends all the same
     {
@@ -430,6 +468,9 @@ int main(int argc, char** argv)
         const fs::path game = root / name, save = game / "saves" / kHeader;
         if (!first.empty()) WriteText(save, first);
         CHECK(SaveGuard_Start(game, Game(game)).empty());
+        // (a file's time goes in steps of some ms on Linux before 6.13: a save of the same size, written right after the first
+        // look, could have the very time of the one before it, and nobody could see that it changed)
+        SleepMs(20);
         play(game, save);
         const auto left = All(game / "saves");
         SaveGuard_Ended();
@@ -460,7 +501,7 @@ int main(int argc, char** argv)
                 }
                 std::fstream f(save, std::ios::binary | std::ios::in | std::ios::out);
                 f << "SAV" << std::flush;
-                for (int i = 0; i < 35; i++) SleepMs(20);
+                for (const auto began = Clock::now(); Since(began) < 700;) SleepMs(20);
                 f << "ED" << std::flush;
             });
             SleepMs(200);
@@ -476,6 +517,7 @@ int main(int argc, char** argv)
     for (const bool log : { true, false })
         in(log ? "a log" : "statistics", Header(1), [&](const fs::path& game, const fs::path& save) {
             std::atomic<bool> end{ false };
+            std::atomic<int> written{ 0 };
             const fs::path other = save.parent_path() / "log.txt";
             std::thread writer([&] {
                 std::ofstream f;
@@ -484,10 +526,13 @@ int main(int argc, char** argv)
                 {
                     if (log) f << "a line of the log\n" << std::flush;
                     else WriteText(other, std::to_string(n));
-                    for (int i = 0; i < (log ? 150 : 30) && !end; i++) SleepMs(10);
+                    written++;
+                    // (by the clock: 150 short sleeps are 5 s and more on a slow PC, and five lines in 30 s make a log)
+                    for (const auto t = Clock::now(); Since(t) < (log ? 1500 : 300) && !end;) SleepMs(10);
                 }
             });
-            SleepMs(16000);   // (five lines at least, also on a full PC)
+            SleepMs(16000);
+            for (int i = 0; i < 6000 && written < 8; i++) SleepMs(5);   // (a full PC)
             WriteText(save, Header(2));
             CHECK(copied(game, Header(2)));
             const auto t = Clock::now();

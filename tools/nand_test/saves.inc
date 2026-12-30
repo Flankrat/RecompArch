@@ -726,12 +726,13 @@ static Program Start(const std::vector<std::string>& args)
     std::vector<std::string> copy = args;
     for (std::string& a : copy) argv.push_back(a.data());
     argv.push_back(nullptr);
+    const fs::path self = Platform_SelfPath();
     fflush(nullptr);
     p.pid = fork();
     if (p.pid == 0)
     {
         freopen("/dev/null", "w", stdout);
-        execv("/proc/self/exe", argv.data());
+        execv(self.c_str(), argv.data());
         _exit(127);
     }
 #endif

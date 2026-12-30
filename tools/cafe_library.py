@@ -39,6 +39,11 @@ FILES = (*(f'tools/{name}.py' for name in ('cafe_library', 'cafe_recomp', 'rpx',
 IMAGE = '''// Made by tools/cafe_library.py from the player's program; not to be shared
 // cafe_image.bin of {digest}
 #include <stdint.h>
+#ifdef __APPLE__
+// (Mach-O: other section names, a _ before every name of C, and the end has to stay behind the picture)
+__asm__(".section __TEXT,__const\\n.balign 16\\n.globl _g_cafeImage\\n_g_cafeImage:\\n.incbin \\"{path}\\"\\n"
+        ".globl _g_cafeImageEnd\\n.alt_entry _g_cafeImageEnd\\n_g_cafeImageEnd:\\n.byte 0\\n.text\\n");
+#else
 __asm__(
 #ifdef _WIN32
     ".section .rdata,\\"dr\\"\\n"
@@ -46,6 +51,7 @@ __asm__(
     ".section .rodata,\\"a\\",@progbits\\n"
 #endif
     ".balign 16\\n.globl g_cafeImage\\ng_cafeImage:\\n.incbin \\"{path}\\"\\n.globl g_cafeImageEnd\\ng_cafeImageEnd:\\n.byte 0\\n.text\\n");
+#endif
 #ifdef _WIN32
 #define HIDDEN
 #define EXPORT extern "C" __declspec(dllexport)

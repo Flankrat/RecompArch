@@ -116,6 +116,8 @@ static bool Runs(int pid)
     const bool runs = h && WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
     if (h) CloseHandle(h);
     return runs;
+#elif defined(__APPLE__)
+    return pid > 0 && kill(pid, 0) == 0;   // (no /proc there)
 #else
     // (one that has ended and that nobody has asked about yet still has its number, but no command line)
     return pid > 0 && !ReadLine("/proc/" + std::to_string(pid) + "/cmdline").empty();

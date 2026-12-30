@@ -2,12 +2,14 @@
 #include "../../kernel/memory.h"
 #include "../../log.h"
 #include <cerrno>
+#include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
 #include <cstring>
 
 // Guest memory: a 4 GiB reservation in which shared-memory files are mapped several times, so
-// the cached, uncached and physical windows of the console all see the same bytes.
+// the cached, uncached and physical windows of the console all see the same bytes. (Every view
+// starts and ends on a multiple of 64 KiB, so Apple silicon's 16 KiB pages fit as 4 KiB ones do.)
 
 uint8_t* g_base = nullptr;
 
@@ -16,7 +18,16 @@ namespace
 // An anonymous memory file of `size` bytes, or -1 (with an error logged).
 int MakeMemFile(const char* label, size_t size)
 {
+#ifdef __APPLE__
+    // (macOS has no memfd_create: a named shared memory object whose name is taken away again at
+    // once, so nothing else can open it and nothing is left behind. Names hold 31 characters.)
+    char name[32];
+    snprintf(name, sizeof(name), "/ra%d.%.20s", (int)getpid(), label);
+    int fd = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
+    if (fd >= 0) shm_unlink(name);
+#else
     int fd = memfd_create(label, MFD_CLOEXEC);
+#endif
     if (fd < 0)
     {
         LOG_ERROR("guest memory: could not create the memory file {}: {}", label, strerror(errno));

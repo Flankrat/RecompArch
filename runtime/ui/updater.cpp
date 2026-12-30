@@ -55,6 +55,10 @@ constexpr const char* kReleasesApi = "https://api.github.com/repos/Flankrat/Reco
 constexpr const char* kFilesSuffix = "-windows-x64-files.json";
 constexpr const char* kZipSuffix = "-windows-x64.zip";
 constexpr const char* kUpdaterName = "RecompArch-Updater.exe";
+#elif defined(__APPLE__)
+constexpr const char* kFilesSuffix = "-macos-arm64-files.json";
+constexpr const char* kZipSuffix = "-macos-arm64-update.zip";
+constexpr const char* kUpdaterName = "RecompArch-Updater";
 #else
 constexpr const char* kFilesSuffix = "-linux-x86_64-files.json";
 constexpr const char* kZipSuffix = "-linux-x86_64-update.zip";

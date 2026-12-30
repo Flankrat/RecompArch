@@ -245,7 +245,7 @@ static void UnderMgba(const fs::path& dir)
 int main()
 {
     const fs::path dir = fs::temp_directory_path() / ("recomparch-gba-save-test-" + std::to_string((uintptr_t)&s_checks ^ (uintptr_t)std::rand()) + "-" +
-                                                      std::to_string(fs::file_time_type::clock::now().time_since_epoch().count()));
+                                                      std::to_string((long long)fs::file_time_type::clock::now().time_since_epoch().count()));   // (libc++: a 128-bit count)
     fs::create_directories(dir);
     Alone(dir);
     UnderMgba(dir);
