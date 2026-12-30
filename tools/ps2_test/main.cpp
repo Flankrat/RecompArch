@@ -1015,7 +1015,7 @@ void TestLimits()
         TestMachine m;
         static int asked;
         asked = 0;
-        m.Ask([](const void*) { return ++asked > 6000000; }, nullptr); // (a half picture is about 2.5 million loops)
+        m.Ask([](const void*) { return ++asked > 6000000; }, nullptr, nullptr); // (a half picture is about 2.5 million loops)
         const bool ran = run(code, {0x1000FFFF, 0}, m, 100000000);
         Check(ran && m.Stopped() && m.problem.empty(), std::string("limits: ended inside ") + (handler ? "a handler" : "a call of its own") + ": " + m.problem);
     }

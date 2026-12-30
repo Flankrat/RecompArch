@@ -82,6 +82,7 @@ struct Machine : Unit
     void (*jumped)(Machine& m, uint32_t start, uint32_t to);
     uint32_t start;            // of the program that runs
     bool by_register, was_built; // the branch on its way is such a jump; the pair before was built code's
+    uint32_t left;             // when that is so: at which of its moments it was left
     uint64_t told[32];         // the places it has told, a bit for each pair
     int64_t pairs_built, pairs_stepped;
 };

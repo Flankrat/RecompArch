@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <condition_variable>
 #include <cstring>
@@ -17,6 +18,9 @@
 
 namespace gs
 {
+static void Settle(Machine& m);                                // everything the crew has is drawn
+static void Set(Machine& m, uint32_t number, uint64_t value);  // `Write`, for whoever does the chip's work just now
+static size_t Take(Machine& m, Path& p, const uint8_t* data, size_t size); // `Packet`, the same
 namespace
 {
 constexpr uint32_t Bits(uint64_t v, uint32_t at, uint32_t count) { return (uint32_t)(v >> at & ((1ull << count) - 1)); }
@@ -475,7 +479,7 @@ Area Inside(const Attributes& a, int32_t x0, int32_t y0, int32_t x1, int32_t y1)
 void BeforeRead(Machine& m, uint32_t from, uint32_t pages)
 {
     if (m.crew && !m.crew->Free(from, pages, false))
-        Finish(m);
+        Settle(m);
 }
 void DrawJob(Machine& m, Job& j, uint64_t pixels) // now, or by the threads
 {
@@ -521,7 +525,7 @@ void Triangle(Machine& m, const Attributes& a, const Vertex& p0, const Vertex& p
         SetTriangle(j, v, p2, area);
         return DrawJob(m, j, (uint64_t)area / 512);
     }
-    Finish(m);
+    Settle(m);
     const Weights w(area);
     for (int32_t y = r.y0; y < r.y1 && Spend(m, row); y++)
     {
@@ -550,7 +554,7 @@ void Sprite(Machine& m, const Attributes& a, const Vertex& p0, const Vertex& p1)
         SetBox(j, p0, p1);
         return DrawJob(m, j, row * (uint64_t)(r.y1 - r.y0));
     }
-    Finish(m);
+    Settle(m);
     for (int32_t y = r.y0; y < r.y1 && Spend(m, row); y++)
         for (int32_t x = r.x0; x < r.x1; x++)
         {
@@ -576,7 +580,7 @@ void Line(Machine& m, const Attributes& a, const Vertex& p0, const Vertex& p1)
     const int32_t dx = p1.x - p0.x, dy = p1.y - p0.y, steps = (std::max(std::abs(dx), std::abs(dy)) + 15) >> 4;
     if (!steps)
         return;
-    Finish(m);
+    Settle(m);
     const Weights w(steps);
     for (int32_t n = 0; n < steps && Spend(m, 1); n++) // (the last pixel is the next line's first)
     {
@@ -620,7 +624,7 @@ void Kick(Machine& m, bool draw)
         {
             const Vertex* const v[1] = {&p[0]};
             const int64_t by[1] = {1};
-            Finish(m);
+            Settle(m);
             Draw(m, a, (p[0].x + 8) >> 4, (p[0].y + 8) >> 4, Mix(v, by, 1, Weights(1), p[0], a));
         }
     }
@@ -656,7 +660,7 @@ void Receive(Machine& m, const uint8_t* data, size_t size)
     if (rows)
         lines.Set(t.to, t.to_width, t.to_format);
     if (m.crew && !m.crew->FreeForTransfer(m, t.to, t.to_width, LayoutOf(t.to_format).page_x, LayoutOf(t.to_format).page_y, t.to_x, t.to_y, t.width, t.height))
-        Finish(m);
+        Settle(m);
     while (size && m.moving == 1)
     {
         const uint32_t x = (t.to_x + m.at_x) & 2047, y = (t.to_y + m.at_y) & 2047;
@@ -718,7 +722,7 @@ void StartTransfer(Machine& m)
         m.moving = kind + 1;
         return;
     }
-    Finish(m);
+    Settle(m);
     const uint32_t order = Bits(m.transfer[1], 59, 2); // from which corner, for areas that overlap
     for (uint32_t row = 0; row < t.height && Spend(m, t.width); row++)
         for (uint32_t col = 0; col < t.width; col++)
@@ -737,25 +741,25 @@ void Packed(Machine& m, uint32_t number, const uint8_t* p) // 16 bytes for one r
     const uint64_t lo = Low(p), hi = Low(p + 8);
     switch (number)
     {
-    case PRIM: return Write(m, PRIM, lo & 0x7FF);
+    case PRIM: return Set(m, PRIM, lo & 0x7FF);
     case RGBAQ:
     {
         uint32_t q;
         std::memcpy(&q, &m.q, 4);
-        return Write(m, RGBAQ, (lo & 0xFF) | (lo >> 24 & 0xFF00) | (hi & 0xFF) << 16 | (hi >> 32 & 0xFF) << 24 | (uint64_t)q << 32);
+        return Set(m, RGBAQ, (lo & 0xFF) | (lo >> 24 & 0xFF00) | (hi & 0xFF) << 16 | (hi >> 32 & 0xFF) << 24 | (uint64_t)q << 32);
     }
     case ST:
         std::memcpy(&m.q, p + 8, 4);
-        return Write(m, ST, lo);
-    case UV: return Write(m, UV, (lo & 0x3FFF) | (lo >> 32 & 0x3FFF) << 16);
+        return Set(m, ST, lo);
+    case UV: return Set(m, UV, (lo & 0x3FFF) | (lo >> 32 & 0x3FFF) << 16);
     case XYZF2: case XYZF3:
-        return Write(m, number == XYZF3 || (hi >> 47 & 1) ? XYZF3 : XYZF2, (lo & 0xFFFF) | (lo >> 32 & 0xFFFF) << 16 | (hi >> 4 & 0xFFFFFF) << 32 | (hi >> 36 & 0xFF) << 56);
+        return Set(m, number == XYZF3 || (hi >> 47 & 1) ? XYZF3 : XYZF2, (lo & 0xFFFF) | (lo >> 32 & 0xFFFF) << 16 | (hi >> 4 & 0xFFFFFF) << 32 | (hi >> 36 & 0xFF) << 56);
     case XYZ2: case XYZ3:
-        return Write(m, number == XYZ3 || (hi >> 47 & 1) ? XYZ3 : XYZ2, (lo & 0xFFFF) | (lo >> 32 & 0xFFFF) << 16 | (hi & 0xFFFFFFFF) << 32);
-    case FOG: return Write(m, FOG, (hi >> 36 & 0xFF) << 56);
-    case AD: return Write(m, (uint32_t)hi & 0x7F, lo);
+        return Set(m, number == XYZ3 || (hi >> 47 & 1) ? XYZ3 : XYZ2, (lo & 0xFFFF) | (lo >> 32 & 0xFFFF) << 16 | (hi & 0xFFFFFFFF) << 32);
+    case FOG: return Set(m, FOG, (hi >> 36 & 0xFF) << 56);
+    case AD: return Set(m, (uint32_t)hi & 0x7F, lo);
     case NOP: return;
-    default: return Write(m, number, lo);
+    default: return Set(m, number, lo);
     }
 }
 } // namespace
@@ -769,17 +773,28 @@ void WritePixel(Machine& m, uint32_t base, uint32_t width, uint32_t format, uint
     Put(m, PlaceOf(base, width, format, x, y), v);
 }
 
-void Share(Machine& m, int helpers)
-{
-    Finish(m);
-    m.crew = helpers > 0 ? std::make_shared<Crew>(helpers) : nullptr;
-    if (m.crew)
-        m.crew->Memory(m.memory.data());
-}
-void Finish(Machine& m)
+#include "gs_behind.h" // and the chip on a thread of its own
+void Settle(Machine& m)
 {
     if (m.crew)
         m.crew->Finish(m);
+}
+void Share(Machine& m, int helpers, bool apart)
+{
+    Finish(m);
+    m.behind = nullptr;
+    m.crew = helpers > 0 ? std::make_shared<Crew>(helpers) : nullptr;
+    if (m.crew)
+        m.crew->Memory(m.memory.data());
+    if (apart)
+        try { m.behind = std::make_shared<Behind>(); }
+        catch (const std::system_error&) {} // the PC gives no more threads: the program does it itself
+}
+void Finish(Machine& m)
+{
+    if (m.behind)
+        m.behind->Wait(m);
+    Settle(m);
 }
 void Reset(Machine& m)
 {
@@ -793,26 +808,40 @@ void ResetRegisters(Machine& m)
 {
     Finish(m);
     const std::shared_ptr<Crew> crew = m.crew;
+    const std::shared_ptr<Behind> behind = m.behind;
     std::vector<uint8_t> memory = std::move(m.memory);
     const uint64_t limit = m.limit;
     const auto stop = m.stop;
     const void* const user = m.stop_user;
     const bool one_by_one = m.one_by_one;
     m = {};
-    m.memory = std::move(memory), m.limit = limit, m.stop = stop, m.stop_user = user, m.one_by_one = one_by_one, m.crew = crew;
+    m.memory = std::move(memory), m.limit = limit, m.stop = stop, m.stop_user = user, m.one_by_one = one_by_one, m.crew = crew, m.behind = behind;
     m.reg[PRMODECONT] = 1;
     m.moving = 3;
     m.q = 1;
 }
+void NextPicture(Machine& m)
+{
+    if (m.behind)
+        m.behind->NextPicture(m);
+    else
+        m.work = 0;
+}
 void Answer(Machine& m, uint32_t bits)
 {
+    Finish(m);
     m.told &= ~bits;
     if (!(bits & 1) || !m.halted)
         return;
     m.halted = false;
-    Write(m, SIGNAL, m.held); // the one that had to wait
+    Set(m, SIGNAL, m.held); // the one that had to wait
 }
 void Write(Machine& m, uint32_t number, uint64_t value)
+{
+    Finish(m);
+    Set(m, number, value);
+}
+void Set(Machine& m, uint32_t number, uint64_t value)
 {
     number &= 0x7F;
     m.reg[number] = value;
@@ -842,7 +871,11 @@ void Write(Machine& m, uint32_t number, uint64_t value)
         LoadTable(m, tex0);
         break;
     }
-    case TRXDIR: StartTransfer(m); break;
+    case TRXDIR:
+        StartTransfer(m);
+        if (m.hands_out != (m.moving == 2)) // (only written when it changes: the program may be reading it. When it does change, the program waits)
+            m.hands_out = !m.hands_out;
+        break;
     case HWREG: Receive(m, (const uint8_t*)&value, 8); break;
     case SIGNAL:
         if (m.told & 1)
@@ -858,9 +891,8 @@ void Write(Machine& m, uint32_t number, uint64_t value)
     default: break;
     }
 }
-size_t Packet(Machine& m, uint32_t number, const uint8_t* data, size_t size)
+size_t Take(Machine& m, Path& p, const uint8_t* data, size_t size)
 {
-    Path& p = m.path[number % 3];
     size_t used = 0;
     while (size - used >= 16 && !m.halted)
     {
@@ -878,7 +910,7 @@ size_t Packet(Machine& m, uint32_t number, const uint8_t* data, size_t size)
             p.loops = Bits(p.tag, 0, 15), p.field = 0, p.inside = true;
             m.q = 1;
             if (p.loops && (p.tag >> 46 & 1) && Bits(p.tag, 58, 2) == 0)
-                Write(m, PRIM, Bits(p.tag, 47, 11));
+                Set(m, PRIM, Bits(p.tag, 47, 11));
         }
         else if (kind >= 2) // a picture
         {
@@ -890,7 +922,7 @@ size_t Packet(Machine& m, uint32_t number, const uint8_t* data, size_t size)
         else
             for (int n = 0; n < 2 && p.loops; n++, step())
                 if (const uint32_t to = next(); to != AD && to != NOP)
-                    Write(m, to, Low(q + n * 8));
+                    Set(m, to, Low(q + n * 8));
         if (!p.loops)
         {
             p.inside = false;
@@ -900,15 +932,72 @@ size_t Packet(Machine& m, uint32_t number, const uint8_t* data, size_t size)
     }
     return used;
 }
+// Follows a packet without doing what it says: how far it is taken, and where the way is then. False: it may do something that the program can notice at once
+// (SIGNAL, FINISH and LABEL, or pixels for the main processor), so it can't be left for later.
+bool Follow(Path& p, const uint8_t* data, size_t size, size_t& used)
+{
+    for (used = 0; size - used >= 16;)
+    {
+        const uint32_t kind = Bits(p.tag, 58, 2), fields = Bits(p.tag, 60, 4) ? Bits(p.tag, 60, 4) : 16;
+        if (!p.inside)
+        {
+            p.tag = Low(data + used), p.registers = Low(data + used + 8), used += 16;
+            p.loops = Bits(p.tag, 0, 15), p.field = 0, p.inside = true;
+        }
+        else
+        {
+            const uint64_t left = kind >= 2 ? p.loops : (uint64_t)p.loops * fields - p.field, groups = std::min<uint64_t>((size - used) / 16, kind == 1 ? (left + 1) / 2 : left);
+            if (kind == 0)
+                for (uint32_t n = 0; n < fields; n++)
+                    if ((p.registers >> (n * 4) & 15) == AD) // (every so many groups there is one that names its register itself)
+                        for (uint64_t g = (n + fields - p.field) % fields; g < groups; g += fields)
+                        {
+                            const uint8_t* const q = data + used + g * 16;
+                            if (const uint32_t to = q[8] & 0x7F; (to >= SIGNAL && to <= LABEL) || (to == TRXDIR && (q[0] & 3) == 1))
+                                return false;
+                        }
+            used += (size_t)groups * 16;
+            if (kind >= 2)
+                p.loops -= (uint32_t)groups;
+            else
+            {
+                const uint64_t done = std::min<uint64_t>(left, kind == 1 ? groups * 2 : groups) + p.field;
+                p.loops -= (uint32_t)(done / fields), p.field = (uint32_t)(done % fields);
+            }
+        }
+        if (!p.loops)
+        {
+            p.inside = false;
+            if (p.tag >> 15 & 1)
+                break;
+        }
+    }
+    return true;
+}
+size_t Packet(Machine& m, uint32_t number, const uint8_t* data, size_t size)
+{
+    Path& p = m.path[number % 3];
+    if (!m.behind || m.halted)
+        return Take(m, p, data, size);
+    Path to = p;
+    size_t used = 0;
+    if (m.hands_out || !Follow(to, data, size, used))
+    {
+        m.behind->Wait(m);
+        return Take(m, p, data, size);
+    }
+    m.behind->Add(m, p, data, used), p = to;
+    return used;
+}
 std::vector<uint8_t> ReadBack(Machine& m)
 {
     std::vector<uint8_t> out;
-    if (m.moving != 2)
+    if (!m.hands_out)
         return out;
-    m.moving = 3;
+    Finish(m);
+    m.moving = 3, m.hands_out = false;
     const Transfer t = TransferOf(m);
     const uint32_t bits = BitsSent(t.from_format);
-    Finish(m);
     const uint32_t count = t.width * t.height;
     const bool enough = Spend(m, count);
     if (!enough)

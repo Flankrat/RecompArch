@@ -57,9 +57,12 @@ struct RaGame
     std::condition_variable changed; // paused, stop, ended
     bool ended = false;
     int result = RA_OK;
-    // On the console's thread only: the console, when it was first asked to end (`leaving`), and that it has just stood still.
+    // For the graphics chip's own thread, which may look at nothing else in here (Cut): since when the program is to end (the clock's count; 0: nobody
+    // has asked), whether the memory card was quiet when the console last looked, and that it is over, whoever of the two said so.
+    std::atomic<int64_t> asked{0};
+    std::atomic<bool> quiet{false}, over{false};
+    // On the console's thread only: the console, that it knows it is to end (`leaving`), and that it has just stood still.
     ps2::System* console = nullptr;
-    std::chrono::steady_clock::time_point leaving_since;
     bool leaving = false, stood = false;
     size_t missing = 0; // how much of what isn't there has been said
     bool told_foreign = false;
@@ -137,6 +140,17 @@ const Ps2Library* LoadCode(const char* file, std::string& why)
 }
 
 bool Leaving(const RaGame* g) { return g->stop || g->reset; }
+constexpr std::chrono::milliseconds FOR_SAVING{2000}; // how long a program that is just saving may go on: the host waits five seconds for Stop
+void AskToEnd(RaGame* g) // the first one counts; then come `stop` or `reset`
+{
+    int64_t nobody = 0;
+    g->asked.compare_exchange_strong(nobody, Clock::now().time_since_epoch().count());
+}
+Clock::duration Since(const RaGame* g) // since it was asked to end
+{
+    const int64_t at = g->asked;
+    return at ? Clock::now().time_since_epoch() - Clock::duration(at) : Clock::duration(0);
+}
 void StandStill(RaGame* g) // until the player goes on, or ends it
 {
     // (What the memory card hasn't written yet waits as well: a program that is ended while it is paused loses nothing it had saved.)
@@ -149,18 +163,37 @@ void StandStill(RaGame* g) // until the player goes on, or ends it
     g->state = RA_STATE_RUNNING;
     g->stood = true;
 }
-// The console asks this all the time, wherever the program is (System::Ask). True: end it here. A program that is just saving may go on until the
-// memory card is quiet, but not longer than two seconds: the host waits five for Stop.
+// The console asks this all the time, wherever the program is (System::Ask), and always on its own thread. True: end it here. A program that is just
+// saving may go on until the memory card is quiet, but not longer than FOR_SAVING.
 bool End(const void* user)
 {
     RaGame* const g = static_cast<RaGame*>(const_cast<void*>(user));
     if (g->paused && !g->stop)
         StandStill(g);
+    ps2::MemoryCard& card = g->console->io.card[0];
+    const bool quiet = card.Quiet();
+    if (g->quiet != quiet)
+        g->quiet = quiet;
     if (!Leaving(g))
         return false;
     if (!g->leaving)
-        g->leaving = true, g->leaving_since = Clock::now(), g->console->io.card[0].ending = true;
-    return g->console->io.card[0].Quiet() || Clock::now() - g->leaving_since > std::chrono::seconds(2);
+        AskToEnd(g), g->leaving = true, card.ending = true; // (Reset sets no time: the program may be standing still)
+    if (quiet || Since(g) > FOR_SAVING)
+        g->over = true;
+    return g->over;
+}
+// The graphics chip asks this for every shape, mostly on a thread of its own, while the console may be at anything, also waiting for the chip. So it
+// only looks at what is atomic, and a pause is none of its business: it draws what it has, and the console stands still by itself. While a
+// save is being finished it goes on drawing too, because what is saved may be a picture of the game. Once nothing more is drawn the program may
+// not go on either (`over`): it could save what isn't there.
+bool Cut(const void* user)
+{
+    RaGame* const g = static_cast<RaGame*>(const_cast<void*>(user));
+    if (g->over)
+        return true;
+    if (!Leaving(g) || !(g->quiet || Since(g) > FOR_SAVING))
+        return false;
+    return g->over = true;
 }
 
 std::unique_ptr<ps2::System> Begin(RaGame* g)
@@ -209,8 +242,8 @@ std::unique_ptr<ps2::System> Begin(RaGame* g)
         c.UseVuPrograms(&g->vu_programs);
     if (!c.Load(g->program, g->code ? g->code->pieces : nullptr, g->code ? g->code->count : 0))
         Say(g, RA_LOG_ERROR, c.problem);
-    g->console = console.get(), g->leaving = false;
-    c.Ask(End, g);
+    g->console = console.get(), g->leaving = false, g->asked = 0, g->quiet = false, g->over = false; // (the chip has nothing to do yet)
+    c.Ask(End, Cut, g);
     return console;
 }
 
@@ -259,8 +292,8 @@ void SayMissing(RaGame* g, const ps2::System& c)
 void TakeCard(RaGame* g, ps2::System& c, bool cut)
 {
     ps2::MemoryCard& card = c.io.card[0];
-    // (all waiting together stays within the two seconds of Leave)
-    const auto left = std::chrono::milliseconds(2000) - std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - g->leaving_since);
+    // (all waiting together stays within FOR_SAVING)
+    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(FOR_SAVING - Since(g));
     const bool ok = card.Eject(cut, g->leaving ? (int)std::clamp<int64_t>(left.count(), 100, 1000) : 500);
     if (card.dropped)
         Tell(g, "Saves", "The program was ended while it was changing the memory card. The card is as it was before that.");
@@ -510,6 +543,7 @@ int Reset(RaGame* g) { return g->reset = true, RA_OK; }
 int Stop(RaGame* g)
 {
     std::unique_lock<std::mutex> l(g->lock);
+    AskToEnd(g);
     g->stop = true;
     g->changed.notify_all();
     if (g->state == RA_STATE_STARTING)

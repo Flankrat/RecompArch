@@ -92,7 +92,7 @@ class LibraryTest(unittest.TestCase):
             get = ctypes.CDLL(out).recomp_ps2_game
             get.restype = ctypes.POINTER(ctypes.c_uint32 * 3)
             abi, state, pieces = get(1).contents
-            self.assertEqual((abi, pieces), (3, 1))
+            self.assertEqual((abi, pieces), (4, 1))
             self.assertGreater(state, 512)  # (32 registers of 16 bytes at least)
 
     def found(self, *blocks):
@@ -236,7 +236,7 @@ class LibraryTest(unittest.TestCase):
             self.assertIn("Piece p1_u0_0080 =", files["vu_programs0.cpp"])
             self.assertIn("{&vu_programs0}", files["library.cpp"])
         many = build_library.generate(elf, file(*[(1, 8 * n, [(8 * n, code)]) for n in range(20)]))[0]
-        self.assertEqual("".join(t for n, t in many.items() if n.startswith("vu_bodies")).count("static bool"), 1)  # (twenty times the same, elsewhere)
+        self.assertEqual("".join(t for n, t in many.items() if n.startswith("vu_bodies")).count("static bool"), 3)  # (twenty times the same, elsewhere: the block, and its two parts alone)
         # Where a jump by a register goes: nothing says it but what was seen while playing.
         far = [(0x40, struct.pack("<4I", 0x48000000 | 3 << 11, 0x2FF, *nop)), (0x200, code)]
         for jumps, there in (((), False), ((0x200,), True)):
@@ -259,7 +259,7 @@ class LibraryTest(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             get = ctypes.CDLL(lib).recomp_ps2_game
             get.restype = ctypes.POINTER(PS2Library)
-            self.assertEqual((get(3).contents.abi, get(3).contents.parts), (3, 1))
+            self.assertEqual((get(4).contents.abi, get(4).contents.parts), (4, 1))
 
     @staticmethod
     def large_programs(count, seed=0):

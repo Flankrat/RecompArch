@@ -445,6 +445,16 @@ class ReadTest(unittest.TestCase):
         p = vt.Program(memory([(NOP, IDLE)] * 40 + [(NOP | END, IDLE), (NOP, IDLE)]), 1, 0)
         self.assertEqual([at // 8 for at, _ in p.blocks], [0, vt.LONGEST, 2 * vt.LONGEST, 3 * vt.LONGEST])
 
+    def test_blocks_in_single_pairs(self):
+        """For the end of a slice in which no whole block fits: every place inside a block can be gone on from, a branch only with the pair behind it."""
+        p = vt.Program(memory([(NOP, IDLE)] * 5 + [(NOP, low("b", imm=3)), (NOP, IDLE)] + [(NOP, IDLE)] * 2 + [(NOP | END, IDLE), (NOP, IDLE)]), 1, 0)
+        self.assertEqual({at // 8: b.pairs for (at, _), b in p.blocks.items()}, {0: 7, 9: 2})
+        self.assertEqual({at // 8: b.pairs for (at, _), b in p.singles.items()}, {0: 1, 1: 1, 2: 1, 3: 1, 4: 1, 5: 2})
+        for (at, state), b in p.singles.items():
+            if at < 5 * 8:
+                self.assertIn((b.behind, b.state), p.singles)
+        self.assertEqual(vt.translate([p]).split("_singles[] = {\n")[1].split("};")[0].count("&bodies["), 1)  # (the others are rows of the first table: no whole block begins there)
+
     def test_bodies_are_shared(self):
         """What a block does is written once for all blocks that do the same, and never for two of which one does something else."""
         add, ends = special("addx") | 15 << 21 | 1 << 11 | 1 << 6, [(NOP | END, IDLE), (NOP, IDLE)]
