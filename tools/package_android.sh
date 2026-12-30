@@ -68,7 +68,7 @@ ndk=$(ls -d "$sdk"/ndk/* | sort -V | tail -1)
 build=$root/build/android
 if [ $skipBuild = 0 ]; then
     cmake -S "$root" -B "$build" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
-        -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-33 -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+        -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-33 -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=RelWithDebInfo -DRECOMP_SHORT_PATHS=ON \
         -DRECOMP_OUT_DIR="$build/out" -DRECOMP_NOD_ANDROID="$nod" -DRECOMP_BUILD_CORES=$([ $x360 = 1 ] && echo ON || echo OFF)
     RECOMP_VERSION="$version" cmake --build "$build" --target RecompArch $([ $x360 = 1 ] && echo cores)
 fi
@@ -149,6 +149,10 @@ if [ -x "$toolchain/llvm" ]; then
     # and the app's own Apache-2.0 libraries (AndroidX, Material Components, the Kotlin standard
     # library), compiled into the APK by Gradle
     cp "$root/data/android/licenses/"* "$kit/licenses/"
+    # those of the kit's compiler and Python, and where the source of all this is (licenses/SOURCE.txt)
+    python3 "$root/tools/fetch_toolchain.py" --android-licences "$kit/licenses" --cache "$cache"
+    cp "$kit/python/lib/python$pymm/LICENSE.txt" "$kit/licenses/Python-LICENSE.txt"
+    python3 "$root/tools/package_texts.py" --stamp "$kit" --licences-only
     # compiled shaders for every key in data/shadercache (the shader states seen in testing, across
     # games): the phone then skips the HLSL compile of those (renderer.cpp ShippedShaderCacheDir).
     # The code is DXBC, the same on every device; compiled here by a Linux build of the program

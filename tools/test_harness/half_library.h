@@ -11,9 +11,12 @@
 #ifdef _WIN32
 // (declared here, so that a test needn't bring all of windows.h)
 extern "C" __declspec(dllimport) unsigned long __stdcall GetModuleFileNameW(struct HINSTANCE__*, wchar_t*, unsigned long);
-#elif defined(__linux__)
+#else
+#include "../../runtime/platform/self_path.h"
+#ifdef __linux__
 #include <cstdlib>
 #include <dlfcn.h>
+#endif
 #endif
 
 // This program's own file: whole, and of the same format as a library
@@ -24,18 +27,17 @@ inline std::filesystem::path ThisProgram()
     GetModuleFileNameW(nullptr, name, 2047);
     return name;
 #else
-    std::error_code ec;
-    return std::filesystem::read_symlink("/proc/self/exe", ec);
+    return Platform_SelfPath();
 #endif
 }
 
-// true: the file is written. false: not on this system (macOS), or it couldn't be made.
+// true: the file is written. false: it couldn't be made.
 inline bool HalfLibrary(const std::filesystem::path& to)
 {
     std::filesystem::path from;
-#ifdef _WIN32
-    from = ThisProgram();
-#elif defined(__linux__)
+#ifndef __linux__
+    from = ThisProgram();   // (macOS: its C library is no file of its own)
+#else
     Dl_info library{};
     if (dladdr((void*)&std::strtol, &library) && library.dli_fname) from = library.dli_fname;   // (the C library)
 #endif

@@ -21,7 +21,7 @@ now its own project; see [CREDITS.md](CREDITS.md) and the
 
 RecompArch comes with no games, no BIOS or firmware and no console keys, and it never downloads
 any of them. You use your own copy: your disc image or game file, and for the consoles that encrypt
-their games, your own key file (see [Key files](#key-files)). The game's code is built on your PC
+their games, a key file that you supply (see [Key files](#key-files)). The game's code is built on your PC
 from that copy. That also means the RecompArch folder ends up holding files from your games, so
 keep it to yourself.
 
@@ -106,13 +106,13 @@ checked is in [docs/signed-updates.md](docs/signed-updates.md).
 
 Some consoles encrypt their games. Of the ones in the hub today that's the Wii, the Xbox 360, the
 PlayStation 3, the Wii U, the Nintendo 3DS and the PlayStation Vita, and an encrypted PSP program needs one too; games for the others need no key, and neither does a game that is already
-decrypted. For those that need one, RecompArch asks for your own key file by name, checks it and keeps it in its `keys` folder. Which file each console needs, where it goes and how
+decrypted. For those that need one, RecompArch asks for a key file that you supply, by name. It checks the file's form (and, for the Wii and Xbox 360, that it is the right key) and keeps it in its `keys` folder. Which file each console needs, where it goes and how
 the first-start page and Settings > Program > **Key files...** work is in the
 [setup guide](docs/players/setup.md).
 
-RecompArch ships without console keys. Every release's packages are searched for the known Wii and
-Xbox 360 ones before they are published (`tools/check_packages.py`, which knows them only by their
-hashes). Yours is only used to decrypt a game, normally once while it installs. It never leaves your
+The current packages contain no console keys that we know of. Before a release they are searched for the known
+Wii and Xbox 360 keys (`tools/check_packages.py`, which knows them only by their hashes). There is no such search
+yet for the keys of the PlayStation 3, PSP, PlayStation Vita, Nintendo 3DS and Wii U. Yours is only used to decrypt a game, normally once while it installs. It never leaves your
 PC or ends up in a log or crash report. We can't help you find one.
 
 ## Trying a GameCube or Wii game nobody has added
@@ -214,8 +214,8 @@ cut short.
 2. The launcher installs the game into its folder, `games/<game>/game/<game ID>/` (a minute
    or two, a few GB). The image isn't needed afterwards.
 3. GameCube and Wii games: press **Build the game's code**. The launcher makes the game's
-   code from the installed disc and compiles it into `games/<game>/game_code/` (a few minutes,
-   once, with a progress bar; nothing is downloaded or installed), then opens again. After
+   code from the installed disc and compiles it into `games/<game>/game_code/` (most games take a few
+   minutes, the largest can take an hour; once, with a progress bar; nothing is downloaded or installed), then opens again. After
    an update of the program it may say the code was built by an older version and offer
    **Build it again**; the game still plays meanwhile.
    Xbox and Xbox 360 games (Windows): the same **Build the game's code** makes the game's
@@ -301,7 +301,7 @@ The same hub as an Android app (64-bit ARM, Android 13+, Vulkan; tested on a Sna
 phone so far): install `RecompArch-<version>-android-arm64.apk` (Android asks to allow
 installing an app from outside the Play Store), install a game from your disc image, then
 **Build game code**: the phone makes the game's code itself, with the Python and compiler
-inside the app (a few minutes). It plays with a gamepad or the on-screen controls, and has
+inside the app (longer than on a PC). It plays with a gamepad or the on-screen controls, and has
 the game list, per-game settings, mods, controller mapping, RetroAchievements and crash
 reports. A newer APK installs over the old one; the app checks the Releases page for one.
 
@@ -529,7 +529,7 @@ are, but like any website the service sees the internet address a report comes f
   (`game_code/<game>.dll`). Put the mod's folder in `mods/` and press **Rebuild with code
   mods** in the launcher's Mods tab, or run `tools/build_game_code.py --game <recipe> --out
   <library> --mod <folder>` yourself (repeat `--mod` for several, in load order). The button
-  builds the library again with the code mods that are on (a few minutes, with a progress
+  builds the library again with the code mods that are on (usually a few minutes, with a progress
   bar; nothing to install: it uses the build tools shipped with the program), then the
   launcher opens again with the new code. Each set of code mods gets a library of its own
   (`game_code/<game>-<12 hex digits>.dll`, named after the mods that are on, their order and
@@ -701,7 +701,7 @@ Details for every core, and how to add a game, are in
 | `core_ws` | WonderSwan, WonderSwan Color (V30MZ) | RecompArch's own recompiler, on the picture and sound chips of [MesenCE](https://github.com/nesdev-org/MesenCE), runtime library `recomparch_ws` | `tools/ws/`, `tools/v30mz/`, `runtime/retro_mesen/ws_*` |
 | `core_pce` | TurboGrafx-16 / PC Engine, SuperGrafx (HuC6280) | RecompArch's own recompiler, on the picture chips and sound chip of [MesenCE](https://github.com/nesdev-org/MesenCE), runtime library `recomparch_pce` | `tools/pce/`, `tools/huc6280/`, `runtime/retro_mesen/pce_*` |
 | `core_psp` (new, homebrew only) | PSP (Allegrex) | RecompArch's own recompiler, on the system, picture and sound of [PPSSPP](https://github.com/hrydgard/ppsspp), runtime library `recomparch_psp` | `tools/psp/`, `tools/mips/`, `families/psp/`, `runtime/psp/` |
-| `core_ps3` | PS3 (the main processor; no SPUs yet) | RecompArch's own recompiler and its own version of the console's system, runtime library `recomparch_ps3` | `tools/ps3/`, `runtime/ps3/` |
+| `core_ps3` | PS3 (the main processor; the SPUs are interpreted) | RecompArch's own recompiler and its own version of the console's system, runtime library `recomparch_ps3` | `tools/ps3/`, `runtime/ps3/` |
 | `core_vita` (new, homebrew only) | PS Vita (Cortex-A9) | RecompArch's own recompiler and its own version of the console's system, runtime library `recomparch_vita` | `tools/vita/`, `tools/arm/`, `runtime/vita/` |
 | `core_wiiu` | Wii U (Espresso) | RecompArch's own recompiler, on the graphics and system parts of [Cemu](https://github.com/cemu-project/Cemu), runtime library `recomparch_wiiu` | `tools/cafe_library.py`, `runtime/cafe/` |
 | `core_n3ds` (new, homebrew only) | Nintendo 3DS (ARM11) | RecompArch's own recompiler, on the system, graphics and sound of [Azahar](https://github.com/azahar-emu/azahar) ([our changed copy](https://github.com/Flankrat/recomparch-azahar)), runtime library `recomparch_n3ds` | `tools/n3ds/`, `tools/arm/`, `runtime/n3ds/` |
@@ -790,7 +790,8 @@ any later version (GPL-3.0-or-later); see [LICENSE](LICENSE). The project began 
 yunophilia's BlackKnightRecomp (GPL-2.0-only); that code has since been replaced by
 clean-room rewrites, which let RecompArch move to GPL-2.0-or-later on 18 December 2026 and
 then to GPL-3.0-or-later, as the [licence history](docs/licence-history.md) describes.
-The last commit under GPL-2.0-or-later is tagged `last-gpl2-or-later`.
+The last commit under GPL-2.0-or-later is `a3b07d8c2cdc81e1ceabe6cf4939b2944eef6fbe`
+(18 December 2026).
 
 Why version 3: RecompArch is meant to become one program for several console families, and
 the code it needs for that is not all compatible with version 2 of the GPL. Apache-2.0 code

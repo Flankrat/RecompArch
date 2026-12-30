@@ -311,7 +311,7 @@ NATIVE(jboolean, gameStop)(JNIEnv*, jclass)
 {
     if (!FamilyHost_LibraryFamily()) return false;
     LOG_INFO("Android: quit: the family stops");
-    Family_Stop();
+    if (!Family_Stop()) LOG_WARN("Android: quit: the game hangs in its end. What it hadn't saved is lost");
     return true;
 }
 

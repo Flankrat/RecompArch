@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The PlayStation 3 as a console family (../family/family.h): a library beside the program, which shows its
-// pictures, plays its sound and gives it the player's pads and settings. A game is one readable program file (.elf)
-// and the library of its compiled code (tools/ps3/build_game.py).
+// pictures, plays its sound and gives it the player's pads and settings. A game is one readable program file (.elf),
+// or a folder with one in it (USRDIR/EBOOT.BIN), and the library of its compiled code (tools/ps3/build_game.py).
 //
 // The console's disk is the folder ps3/dev_hdd0 among the player's saves; the place a homebrew program was started
-// from (/app_home) is the folder ps3/app_home beside it. A program can write nowhere else.
+// from (/app_home) is the folder ps3/app_home beside it. A program can write nowhere else: a game's own folder is only
+// read, and what the game changes in it lies in dev_hdd0/game/<its ID>, in front of it (lv2::Options::behind).
 //
 // Threads: the console runs on one thread of its own (lv2.h), another one shows its pictures, so that a slow
 // display never holds it up; the program's thread waits for the end.
 #include "../family/family.h"
 #include "../platform/utf8_path.h"
+#include "loader/sfo.h"
 #include "lv2/lv2.h"
 #include "ps3_settings.h"
 #ifdef PS3_CARD
@@ -45,6 +47,7 @@ struct RaGame
     std::mutex lock;
     std::condition_variable changed;
     bool running = false, paused = false, stopping = false, over = false; // under lock
+    bool saved = false;                                                   // under lock: the program is over and its saves are settled
     // the newest picture that wasn't shown yet (blue, green, red, unused); under lock
     std::vector<uint32_t> picture;
     int width = 0, height = 0;
@@ -207,6 +210,25 @@ void ShowPictures(RaGame* game)
 
 void Play(RaGame* game)
 {
+    // (the card first: its driver can take seconds to start on a full computer, and until the program runs Stop has nothing to wait for)
+#ifdef PS3_CARD
+    const char* const how = game->host->setting(game->host, "ps3.graphics");
+    if (!how || std::strcmp(how, "processor") != 0)
+    {
+        std::string what;
+        if (ps3::rsx::card::Start(what))
+        {
+            Say(RA_LOG_INFO, "drawing with the graphics card: " + what);
+            ps3::rsx::g_keep = ps3::rsx::card::Keep(), ps3::rsx::g_card = ps3::rsx::card::Draw;
+            ps3::rsx::card::g_lost = [] {
+                Say(RA_LOG_ERROR, "the graphics card stopped answering: the processor draws from now on");
+                s_game->host->notice(s_game->host, RA_NOTICE_WARNING, "The graphics card stopped answering",
+                                     "The game goes on, but the PC's processor draws it, which is slow. Save, and start the game again.");
+            };
+        }
+        else Say(RA_LOG_WARN, "drawing with the processor, which is slow: " + what);
+    }
+#endif
     bool runs;
     {
         std::lock_guard lock(game->lock);
@@ -214,32 +236,15 @@ void Play(RaGame* game)
     }
     if (runs)
     {
-#ifdef PS3_CARD
-        const char* const how = game->host->setting(game->host, "ps3.graphics");
-        if (!how || std::strcmp(how, "processor") != 0)
-        {
-            std::string what;
-            if (ps3::rsx::card::Start(what))
-            {
-                Say(RA_LOG_INFO, "drawing with the graphics card: " + what);
-                ps3::rsx::g_keep = ps3::rsx::card::Keep(), ps3::rsx::g_card = ps3::rsx::card::Draw;
-                ps3::rsx::card::g_lost = [] {
-                    Say(RA_LOG_ERROR, "the graphics card stopped answering: the processor draws from now on");
-                    s_game->host->notice(s_game->host, RA_NOTICE_WARNING, "The graphics card stopped answering",
-                                         "The game goes on, but the PC's processor draws it, which is slow. Save, and start the game again.");
-                };
-            }
-            else Say(RA_LOG_WARN, "drawing with the processor, which is slow: " + what);
-        }
-#endif
         ps3::g_ppu_missed = game->missed_list.empty() ? nullptr : [](uint32_t at) { s_game->missed.insert(at); };
         const ps3::lv2::Outcome r = ps3::lv2::RunProgram(game->program, game->options);
         ps3::g_ppu_missed = nullptr;
+        {
+            std::lock_guard lock(game->lock);
+            game->saved = true;
+        }
+        game->changed.notify_all();
         if (!game->text.empty()) Print(0, "\n", 1);
-#ifdef PS3_CARD
-        ps3::rsx::g_keep = nullptr, ps3::rsx::g_card = nullptr;
-        ps3::rsx::card::Stop();
-#endif
         for (int port = 0; port < 4; port++) Rumble(port, false, 0);
         if (r.end == End::Exited) Say(RA_LOG_INFO, r.stopped ? "the program was ended: it did not leave by itself" : "the program ended itself (" + std::to_string(r.code) + ")");
         else
@@ -251,6 +256,14 @@ void Play(RaGame* game)
         Say(RA_LOG_INFO, "instructions interpreted: " + std::to_string(ps3::g_ppu_interpreted.load()));
         WriteMissed(*game);
     }
+    // (the card last: on a full computer its driver can take seconds, and Stop waits only for the saves)
+#ifdef PS3_CHECKS
+    if (const char* slow = std::getenv("RECOMP_TEST_SLOW_GRAPHICS")) std::this_thread::sleep_for(std::chrono::milliseconds(std::atoi(slow)));
+#endif
+#ifdef PS3_CARD
+    ps3::rsx::g_keep = nullptr, ps3::rsx::g_card = nullptr;
+    ps3::rsx::card::Stop();
+#endif
     {
         std::lock_guard lock(game->lock);
         game->over = true;
@@ -259,6 +272,45 @@ void Play(RaGame* game)
 }
 
 // ---------------------------------------------------------------- the table's functions
+// A game that is a folder, as the hub installs it (install/locked_games.cpp) and as a disc or the console's disk has it: the program is
+// <folder>/USRDIR/EBOOT.BIN, beside USRDIR lies PARAM.SFO. false: a program on its own
+bool SameWord(const fs::path& name, const char* word)
+{
+    std::string text = PathToUtf8(name);
+    for (char& ch : text)
+        if (ch >= 'a' && ch <= 'z') ch = char(ch - 32);
+    return text == word;
+}
+bool SetGameFolder(const fs::path& program, const fs::path& own, ps3::lv2::Options& o)
+{
+    const fs::path usrdir = program.parent_path(), folder = usrdir.parent_path();
+    if (!SameWord(program.filename(), "EBOOT.BIN") || !SameWord(usrdir.filename(), "USRDIR")) return false;
+    std::ifstream f(folder / "PARAM.SFO", std::ios::binary);
+    const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)), {});
+    ps3::Sfo sfo;
+    std::string why;
+    if (!ps3::Sfo_Read(bytes.data(), bytes.size(), sfo, &why)) return Say(RA_LOG_WARN, "it plays as a program on its own, its PARAM.SFO can't be read: " + why), false;
+    o.behind.emplace_back("/app_home", usrdir);
+    if (SameWord(folder.filename(), "PS3_GAME"))
+    {
+        o.game_type = 1;
+        o.folders.emplace_back("/dev_bdvd", folder.parent_path());
+        o.discs = { "/dev_bdvd" };
+        o.arguments = { "/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN" };
+        return true;
+    }
+    // the folder's name on the console's disk is the game's ID: many homebrew programs have it written into them
+    std::string id = sfo.Text("TITLE_ID");
+    if (id.empty() || id.size() > 31 || !std::all_of(id.begin(), id.end(), [](char c) { return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '-' || c == '_'; })) id = "GAME00001";
+    std::error_code e;
+    fs::create_directories(own / "dev_hdd0" / "game" / id / "USRDIR", e);
+    o.game_type = 2;
+    o.game_folder = id;
+    o.behind.emplace_back("/dev_hdd0/game/" + id, folder);
+    o.arguments = { "/dev_hdd0/game/" + id + "/USRDIR/EBOOT.BIN" };
+    return true;
+}
+
 int Probe(const RaHost*, const RaGameInfo* info) { return info->console && !std::strcmp(info->console, "ps3"); }
 
 RaGame* Open(const RaHost* host, const RaGameInfo* info, char* error, size_t error_size)
@@ -312,7 +364,15 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* error, size_t err
         o.folders.emplace_back(std::string("/") + name, own / name);
     }
     fs::create_directories(own / "dev_hdd0" / "game", e);
+    // the console's second part of the disk: only what games can make again. Without it they go on as well
+    if (char cache[4096]; host->path(host, RA_PATH_CACHE, cache, sizeof cache) == RA_OK)
+    {
+        const fs::path second = PathFromUtf8(cache) / "ps3_dev_hdd1";
+        fs::create_directories(second, e);
+        if (!e) o.folders.emplace_back("/dev_hdd1", second);
+    }
     o.arguments = { "/app_home/program.self" };
+    if (SetGameFolder(file, own, o)) Say(host, RA_LOG_INFO, "a game's folder: the program is " + o.arguments[0]);
     o.real_time = true;
     o.pad = ReadPad;
     o.rumble = Rumble;
@@ -320,6 +380,7 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* error, size_t err
     o.picture = Picture;
     o.print = Print;
     o.log = [](const std::string& text) { Say(RA_LOG_WARN, text); };
+    o.notice = [](const std::string& title, const std::string& text) { s_game->host->notice(s_game->host, RA_NOTICE_WARNING, title.c_str(), text.c_str()); };
     o.unsaved = [](const fs::path& file, const std::string& why) {
         const std::string what = PathShown(file.filename()) + ": " + why;
         Say(RA_LOG_ERROR, "the last save couldn't be put in its place, " + PathShown(file) + ": " + why);
@@ -370,20 +431,25 @@ RaRunState State(RaGame* game)
 }
 // The program is asked to leave, as the console's menu does it, so that it can save. Many never listen: if nobody has
 // taken the message after kNobody, or the program is still there after kPatience, it is ended. The host waits 5 seconds.
+// Once its saves are settled the answer is yes: what is left (the graphics card is put away) gets kLastThings and no more.
 int Stop(RaGame* game)
 {
-    constexpr std::chrono::milliseconds kNobody{ 500 }, kPatience{ 2500 }, kAll{ 4900 }; // (after StopProgram it may finish a file first; a busy PC needs all the time there is)
+    constexpr std::chrono::milliseconds kNobody{ 500 }, kPatience{ 2500 }, kLastThings{ 1000 }, kAll{ 4900 }; // (after StopProgram it may finish a file first; a busy PC needs all the time there is)
     const auto end = std::chrono::steady_clock::now() + kAll;
     std::unique_lock lock(game->lock);
     game->stopping = true;
     if (!game->running || game->over) return RA_OK;
     ps3::lv2::RequestExit();
     ps3::lv2::HoldProgram(false);
-    const auto over = [&] { return game->over; };
-    if (game->changed.wait_for(lock, kNobody, over)) return RA_OK;
-    if (!ps3::lv2::ExitWaits() && game->changed.wait_for(lock, kPatience - kNobody, over)) return RA_OK;
+    const auto saved = [&] { return game->saved || game->over; };
+    const auto lastThings = [&] {
+        game->changed.wait_until(lock, std::min(end, std::chrono::steady_clock::now() + kLastThings), [&] { return game->over; });
+        return RA_OK;
+    };
+    if (game->changed.wait_for(lock, kNobody, saved)) return lastThings();
+    if (!ps3::lv2::ExitWaits() && game->changed.wait_for(lock, kPatience - kNobody, saved)) return lastThings();
     ps3::lv2::StopProgram();
-    return game->changed.wait_until(lock, end, over) ? RA_OK : RA_ERR_FAILED;
+    return game->changed.wait_until(lock, end, saved) ? lastThings() : RA_ERR_FAILED;
 }
 } // namespace
 

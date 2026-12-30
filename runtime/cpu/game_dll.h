@@ -11,7 +11,7 @@
 
 #include <vector>
 
-// Where the game's library is: <game folder>/game_code/<game id>.dll (.so on Linux) for the
+// Where the game's library is: <game folder>/game_code/<game id>.dll (.so on Linux, .dylib on macOS) for the
 // plain game; built with code mods (in load order), <game id>-<profile>.dll, one library per
 // set of code mods (mods/code_mods.h CodeMods_ProfileId), so a set built before is used again
 // without a rebuild

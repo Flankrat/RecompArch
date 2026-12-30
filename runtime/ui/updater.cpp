@@ -57,6 +57,10 @@ constexpr const char* kReleasesApi = "https://api.github.com/repos/Flankrat/Reco
 constexpr const char* kFilesSuffix = "-windows-x64-files.json";
 constexpr const char* kZipSuffix = "-windows-x64.zip";
 constexpr const char* kUpdaterName = "RecompArch-Updater.exe";
+#elif defined(__APPLE__)
+constexpr const char* kFilesSuffix = "-macos-arm64-files.json";
+constexpr const char* kZipSuffix = "-macos-arm64-update.zip";
+constexpr const char* kUpdaterName = "RecompArch-Updater";
 #else
 constexpr const char* kFilesSuffix = "-linux-x86_64-files.json";
 constexpr const char* kZipSuffix = "-linux-x86_64-update.zip";
@@ -212,7 +216,8 @@ std::string OwnChanges(const std::string& notes, const std::string& tag)
 }
 
 // ------------------------------------------------------------ check
-fs::path StateFile() { return Platform_ExeDir() / "update_state.json"; }
+// (the program's own data folder: beside the program where that can be written to, never in an app bundle)
+fs::path StateFile() { return Platform_UserDir() / "update_state.json"; }
 
 // When this program was packaged, from its own list of files (tools/make_update_files.py); 0:
 // not known (a development build, or a release from before the lists said it)

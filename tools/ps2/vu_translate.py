@@ -425,8 +425,23 @@ class Program:
             self.blocks[at, state] = block = self._block(at, state)
             for to in block.to:
                 go(to, block.state)
+        # The same once more in single pairs (a branch or an end with the pair behind it), for the last cycles of a slice in which no whole block
+        # fits, and for the way on from there to the next block's start.
+        self.singles = {}
+        for (at, state), block in self.blocks.items():
+            left = block.pairs
+            while (at, state) not in self.singles:
+                one = self._block(at, state, 1)
+                if one.pairs == block.pairs:
+                    break
+                self.singles[at, state] = one
+                left -= one.pairs
+                if not left:
+                    break
+                at, state = one.behind, one.state
 
-    def _block(self, head, state):
+    def _block(self, head, state, longest=None):
+        longest = longest or LONGEST
         flow, lines, n, at = Flow(state, head, self.mask), [], 0, head
         while True:
             p, last = self.pairs[at >> 3], flow.now
@@ -450,7 +465,7 @@ class Program:
             hand = p.hand
             if hand:
                 lines.append("m.handover = true;")
-            if hand or n >= LONGEST or behind in self.heads or not self.built(behind):
+            if hand or n >= longest or behind in self.heads or not self.built(behind):
                 break
             at = behind
         if p.end:
@@ -482,11 +497,11 @@ class Program:
         return self.unit, self.start, tuple(self.jumps), tuple((at, self.pairs[at >> 3].lo, self.pairs[at >> 3].up) for at in self.read())
 
     # --- writing ---
-    def body(self, at, state):
+    def body(self, at, state, b=None):
         """What a block does, as the text of a C++ function without its name. The text is what two blocks are compared by, so everything that decides
         what the function does stands in it: the unit, the instruction words, which flags are on their way and which are looked at, the cycle of a
         list's handing over. What differs without changing it is in the table (vu::Built) or comes in as `pc`: where the block lies, how many cycles it takes."""
-        b, out = self.blocks[at, state], []
+        b, out = b or self.blocks[at, state], []
         for n, (_, which) in enumerate(state.flags):
             out += [f"const CalcFlags calc{n} = b.calc[{n}];"] * bool(which & (MAC | STATUS))
             out += [f"const uint32_t set{n} = b.status_set[{n}];"] * bool(which & STATUS)
@@ -496,22 +511,30 @@ class Program:
 
     def write(self, name, where):
         """The table. where: {a body's text: the C++ expression that points to it}"""
-        entries = sorted(self.blocks, key=lambda k: (k[0], k[1] != NOTHING))  # (stable: found first, first)
+        entries = sorted([*self.blocks, *(k for k in self.singles if k not in self.blocks)], key=lambda k: (k[0], k[1] != NOTHING))  # (stable: found first, first)
         moments = {k: n for n, k in enumerate(entries)}
         def moment(at, state):
             return moments.setdefault((at, state), len(moments))
-        built, ways = [], []
-        for at, state in entries:
-            b = self.blocks[at, state]
+        ways, singles = [], []
+        def row(at, state, b, single):
             if b.kind == "end":
                 to, behind = moment(b.behind, b.state), 0
             elif b.kind == "register":
                 to, there = len(ways), [k for k in b.to if (k, b.state) in self.blocks]
-                ways += [f"{{Moment::ANYWHERE, {moment(None, b.state)}}}"] + [f"{{0x{k:04X}, {moments[k, b.state]}}}" for k in there]
+                ways.extend([f"{{Moment::ANYWHERE, {moment(None, b.state)}}}"] + [f"{{0x{k:04X}, {moments[k, b.state]}}}" for k in there])
                 behind = len(there)
             else:
                 to, behind = moment(b.to[0], b.state), moment(b.to[-1], b.state)
-            built.append(f"    {{{where[self.body(at, state)]}, {to}, {behind}, {b.last}, {b.cycles}, {b.pairs}, Built::{b.kind.upper()}, {int(b.hand)}, {int(b.jumps)}}}, // 0x{at:04X}")
+            return f"    {{{where[self.body(at, state, b)]}, {single}, {to}, {behind}, {b.last}, {b.cycles}, {b.pairs}, Built::{b.kind.upper()}, {int(b.hand)}, {int(b.jumps)}}}, // 0x{at:04X}"
+        built = []
+        for k in entries:
+            if k not in self.blocks:
+                built.append(row(*k, self.singles[k], "Built::NONE"))
+            elif k not in self.singles:
+                built.append(row(*k, self.blocks[k], "Built::NONE"))
+            else:
+                built.append(row(*k, self.blocks[k], len(singles)))
+                singles.append(row(*k, self.singles[k], "Built::NONE"))
         rows, table = [], []
         for (at, state), _ in sorted(moments.items(), key=lambda x: x[1]):
             regs = {}
@@ -520,7 +543,7 @@ class Program:
             flags = list(state.flags) + [(0, 0)] * (4 - len(state.flags))
             old = state.old or (0, 0)
             table.append(f"    {{{'Moment::ANYWHERE' if at is None else f'0x{at:04X}'}, {len(rows)}, {len(regs)}, {len(state.late)}, {len(state.flags)}, "
-                         f"{{{', '.join(str(f[0]) for f in flags)}}}, {{{', '.join(str(f[1]) for f in flags)}}}, {state.q}, {state.p}, {old[0]}, {old[1]}}},")
+                         f"{{{', '.join(str(f[0]) for f in flags)}}}, {{{', '.join(str(f[1]) for f in flags)}}}, {state.q}, {state.p}, {old[0]}, {old[1]}, {int((at, state) in self.blocks)}}},")
             rows += [f"{{{reg}, {lanes}, {cycles}}}" for (reg, cycles), lanes in regs.items()]
         first = entries[0][0] >> 3
         entry_at = ["Piece::NONE"] * ((entries[-1][0] >> 3) - first + 1)
@@ -542,9 +565,9 @@ class Program:
         out += [f"const Moment {name}_moments[] = {{", *table, "};"]
         out.append(f"const uint16_t {name}_entry[] = {{{_wrap(entry_at)}}};")
         out.append(f"const Way {name}_ways[] = {{{_wrap(ways or ['{}'])}}};")
-        out += [f"const Built {name}_blocks[] = {{", *built, "};"]
+        out += [f"const Built {name}_blocks[] = {{", *built, "};", f"const Built {name}_singles[] = {{", *(singles or ["{}"]), "};"]
         out.append(f"const Piece {name} = {{{self.unit}, 0x{self.start:04X}, {name}_code, {len(stretches)}, {name}_moments, {len(entries)}, "
-                   f"{name}_entry, {first}, {len(entry_at)}, {name}_late, {name}_blocks, {name}_ways, RunBlocks}};")
+                   f"{name}_entry, {first}, {len(entry_at)}, {name}_late, {name}_blocks, {name}_singles, {name}_ways, RunBlocks}};")
         return out
 
 
@@ -560,8 +583,8 @@ def bodies(programs):
     """{text of a body: pairs in it}: what the blocks of [Program] do, each once, in the order they are met."""
     out = {}
     for p in programs:
-        for (at, state), b in p.blocks.items():
-            out.setdefault(p.body(at, state), b.pairs)
+        for (at, state), b in [*p.blocks.items(), *p.singles.items()]:
+            out.setdefault(p.body(at, state, b), b.pairs)
     return out
 
 

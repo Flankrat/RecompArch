@@ -126,6 +126,8 @@ private:
     void CallBack(uint32_t func, uint32_t gp, uint32_t a0, uint32_t a1 = 0, uint32_t a2 = 0, std::function<void(uint32_t)> after = {});
     bool BeginCall();                     // an interrupt's handler begins, when one waits and it may
     void Due();                           // everything whose time has come
+    int64_t NextDue() const;              // when that is the next time, whether somebody runs or not
+    bool Idle() const;                    // nobody runs or could
     int64_t TimerTick(const Timer& t) const;
     uint32_t TimerCount(const Timer& t) const;
     int64_t TimerDue(const Timer& t, bool* end) const;
@@ -172,7 +174,7 @@ private:
 
     Side& side_;
     std::unique_ptr<Processor> cpu_;
-    int64_t limit_ = 0;
+    int64_t limit_ = 0, quiet_until_ = 0; // (the second: everybody waits, and nothing is due before)
     std::vector<Thread> threads_;                // by number; 0 unused
     std::map<uint32_t, std::deque<uint32_t>> ready_;
     uint32_t current_ = 0;

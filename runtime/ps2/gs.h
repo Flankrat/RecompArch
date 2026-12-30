@@ -57,7 +57,8 @@ struct Path // one of the three ways into the chip; a packet may come in parts
     uint32_t loops, field; // still to come: rows, and which register of a row is next
     bool inside;
 };
-class Crew; // several threads that draw (gs_crew.h)
+class Crew;   // several threads that draw (gs_crew.h)
+class Behind; // the chip on a thread of its own (gs_behind.h)
 struct Machine // `Reset` comes first: it makes the memory
 {
     std::vector<uint8_t> memory;
@@ -83,20 +84,25 @@ struct Machine // `Reset` comes first: it makes the memory
     // second SIGNAL before the first was answered holds the chip up.
     uint32_t told, signal, label;
     bool halted;
+    bool hands_out; // a transfer to the main processor has begun and hasn't been fetched (moving == 2; this is what the program's side may ask)
     uint64_t held;
     uint64_t left_out, triangles, pixels;
     // A way to stop: `work` counts the pixels that were looked at. Beyond `limit` (0: none; `Reset` keeps it) nothing is drawn or
     // moved any more, and `left_out` counts what was asked for, until somebody sets `work` back, for example with every picture.
     uint64_t work, limit = 0;
     // Once this answers true nothing is drawn any more, so that whoever waits for the end waits no longer than needed (`Reset` keeps it).
+    // With `Share(..., apart)` it is the chip's own thread that asks.
     bool (*stop)(const void* user) = nullptr;
     const void* stop_user = nullptr;
     bool one_by_one = false; // for tests: every shape is drawn pixel by pixel, none by rows (`Reset` keeps it)
     std::shared_ptr<Crew> crew; // see `Share`; the last one here: it ends before the memory does (`Reset` keeps it)
+    std::shared_ptr<Behind> behind; // the same; it ends before the crew
 };
 // Draws over `helpers` threads more from now on (0: none). The memory comes out the same to the bit, but only after `Finish` is everything in it that was asked for,
 // and `pixels` counts it. Whatever reads the memory itself calls it first; everything here does.
-void Share(Machine& m, int helpers);
+// `apart`: the packets are worked off by a thread of their own as well; `path`, `hands_out`, `told`, `signal`, `label`, `halted` and `held` are always as they should be.
+void Share(Machine& m, int helpers, bool apart = false);
+void NextPicture(Machine& m); // `work` counts from 0 again
 void Finish(Machine& m);
 void Reset(Machine& m);
 void ResetRegisters(Machine& m); // the memory stays as it is

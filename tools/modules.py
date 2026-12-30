@@ -48,6 +48,7 @@ if __name__ == '__main__' and ('-h' in sys.argv or '--help' in sys.argv):
     sys.exit(0)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from dol import Section                                          # noqa: E402
+import analyze                                                    # noqa: E402
 from analyze import find_functions                                # noqa: E402
 from rso import Image, fnv1a64                                    # noqa: E402
 import rel_link                                                   # noqa: E402
@@ -76,7 +77,8 @@ def write_module(region, begin, img, data, extra, outdir=None, starts=()):
         fp.write(img)
     with open(path('functions.json'), 'w') as fp:
         json.dump([f.to_json() for f in funcs], fp)
-    info = {'text': begin, 'size': len(img), 'hash': fnv1a64(img), 'data': [[a, len(d)] for a, d in data]}
+    # (analysis: a newer finder makes the module again, tools/rel_modules.py, tools/build_generated.py)
+    info = {'text': begin, 'size': len(img), 'hash': fnv1a64(img), 'analysis': analyze.VERSION, 'data': [[a, len(d)] for a, d in data]}
     info.update(extra)
     with open(path('info.json'), 'w') as fp:
         json.dump(info, fp)
@@ -199,13 +201,21 @@ def module_dir(region, name):
     return region.out('modules', name)
 
 
-def up_to_date(region, spec):
-    """The module of one of several entries is already in out/<id>/modules/<name>/ with its hash."""
-    info = os.path.join(module_dir(region, spec['name']), 'info.json')
-    if not os.path.exists(info):
+def is_current(info_path, code_hash):
+    """Whether the module an info.json belongs to was built from the recipe, from the code the
+    recipe's hash names, and with this version of the finder (a file cut off counts as none)."""
+    try:
+        with open(info_path, encoding='utf-8') as fp:
+            cur = json.load(fp)
+    except (OSError, ValueError, RecursionError):
         return False
-    cur = json.load(open(info))
-    return cur.get('source') == 'recipe' and f'{cur.get("hash", 0):016x}' == spec['code_hash'].lower()
+    return (isinstance(cur, dict) and cur.get('source') == 'recipe' and cur.get('analysis') == analyze.VERSION
+            and f'{cur.get("hash", 0):016x}' == code_hash.lower())
+
+
+def up_to_date(region, spec):
+    """The module of one of several entries is already in out/<id>/modules/<name>/ (is_current)."""
+    return is_current(os.path.join(module_dir(region, spec['name']), 'info.json'), spec['code_hash'])
 
 
 def rel_entries(region, base, bss, folder):

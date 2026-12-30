@@ -57,6 +57,7 @@
 #endif
 
 #include "family/family.h"
+#include "platform/save_gate.h"
 #include "platform/utf8_path.h"
 #include "n3ds/loader/n3ds_program.h"
 #include "n3ds/loader/sha256.h"
@@ -86,6 +87,7 @@ struct RaGame
     bool compiled = false;                  // `code` holds this program
     std::atomic<bool> paused{ false }, running{ false }, stopping{ false }, over{ false };
     std::atomic<bool> atOnce{ false };      // (with stopping:) not even a save is waited for
+    bool saved = false;                     // under lock: the program is over and its saves are settled; the console is only switched off yet
     n3ds::StuckRule stuck;
     std::atomic<uint32_t> percent{ 0 };     // of the console's speed, over the last second
     std::mutex lock;
@@ -104,6 +106,24 @@ void Tell(const char* title, const std::string& text)
 {
     Say(RA_LOG_WARN, std::format("{}: {}", title, text));
     s_game->host->notice(s_game->host, RA_NOTICE_WARNING, title, text.c_str());
+}
+
+// The saves are settled (after RecompArch::EndSaves): Stop needn't wait for what is left
+void SavesAreThrough()
+{
+    std::lock_guard lock(s_game->lock);
+    s_game->saved = true;
+    s_game->changed.notify_all();
+}
+
+// Every end of the saves goes through here: the console's own, and Stop's when the console doesn't come back. What is finished goes to
+// its place, all files of a save, before the program may end (platform/save_gate.h)
+std::mutex s_savesLock;
+void EndSaves(bool stopped)
+{
+    std::lock_guard g(s_savesLock);
+    const SaveWriting writing;
+    RecompArch::EndSaves(stopped);          // (a second time it does nothing)
 }
 
 // ------------------------------------------------------------------ the player's controls
@@ -622,9 +642,10 @@ void RunConsole()
     // core/recomparch/saving.h). However this function ends, a save that isn't whole is thrown away then
     const n3ds::UnfinishedFolder unfinished(PathFromUtf8(game.user));
     if (unfinished.Path().empty()) Say(RA_LOG_WARN, "no folder for unfinished saves: they are written where they are");
-    else RecompArch::StartSaves(PathToUtf8(unfinished.Path()), [](const std::string& text) { Tell("Saving failed", text); });
+    else if (std::lock_guard g(s_savesLock); true)
+        RecompArch::StartSaves(PathToUtf8(unfinished.Path()), [](const std::string& text) { Tell("Saving failed", text); });
     RecompArch::ConsoleTime(std::chrono::microseconds(0));
-    const struct EndOfSaves { ~EndOfSaves() { RecompArch::EndSaves(true); } } end;
+    const struct EndOfSaves { ~EndOfSaves() { EndSaves(true); } } end;
     PutSoundStandIn(game.user);
     Core::System& system = Core::System::GetInstance();
     // (whoever ends the process with exit(), as the X library does when its server is gone: the console stops before
@@ -633,7 +654,11 @@ void RunConsole()
     std::atexit([] {
         if (s_game->over || s_game->here()) return;
         s_game->atOnce = true;
+        const auto end = Clock::now() + std::chrono::seconds(4);
         Stop(s_game);
+        // (Stop answers when the saves are through. Here the parts are destroyed next, so the console has to be off as well)
+        std::unique_lock lock(s_game->lock);
+        s_game->changed.wait_until(lock, end, [] { return s_game->over.load(); });
     });
     std::vector<std::shared_ptr<n3ds::CompiledCpu>> cores;
     // The console can start again, with this program or with another one, which must not run this one's code
@@ -666,7 +691,8 @@ void RunConsole()
         ~Off()
         {
             if (!system.IsPoweredOn()) return;
-            RecompArch::EndSaves(true);
+            EndSaves(true);
+            SavesAreThrough();
             try { system.Shutdown(); }
             catch (const std::exception& e) { Say(RA_LOG_WARN, std::format("switching off: {}", e.what())); }
         }
@@ -712,7 +738,8 @@ void RunConsole()
     }
     if (status != Core::System::ResultStatus::Success && status != Core::System::ResultStatus::ShutdownRequested)
         Tell("The game stopped", Sentence(status, system.GetStatusDetails()));
-    RecompArch::EndSaves(n3ds::OldSavesStay(game.stopping, status));
+    EndSaves(n3ds::OldSavesStay(game.stopping, status));
+    SavesAreThrough();
     system.Shutdown();
 }
 
@@ -876,14 +903,25 @@ RaRunState State(RaGame* game)
     return game->paused ? RA_STATE_PAUSED : RA_STATE_RUNNING;
 }
 // Nothing is asked of the program: the console is switched off between two of its steps, and not in the middle of a
-// save, if that ends soon (RunConsole). (The host ends the process 5 seconds after its own request.)
+// save, if that ends soon (RunConsole). (The host ends the process 5 seconds after its own request.) Once the saves are
+// settled the answer is yes. Switching off gets a second more: it puts the graphics card away, which can take the driver
+// far longer on a full computer, and keeps the driver's compiled shaders for the next time. A program that hasn't begun
+// (the driver can take seconds to start, too) has nothing to save, and doesn't begin any more
 int Stop(RaGame* game)
 {
     std::unique_lock lock(game->lock);
     game->stuck.Asked(Clock::now());
     game->stopping = true;
     game->changed.notify_all();
-    return game->changed.wait_for(lock, std::chrono::seconds(4), [&] { return game->over.load(); }) ? RA_OK : RA_ERR_FAILED;
+    if (game->changed.wait_for(lock, std::chrono::seconds(4), [&] { return game->saved || game->over || !game->running; }))
+    {
+        game->changed.wait_for(lock, std::chrono::seconds(1), [&] { return game->over.load(); });
+        return RA_OK;
+    }
+    lock.unlock();
+    // (the console hangs, and the program ends without it: what it had finished before that still goes to its place)
+    if (!game->here()) EndSaves(true);
+    return RA_ERR_FAILED;
 }
 int Status(RaGame* game, char* out, size_t size)
 {

@@ -378,7 +378,8 @@ def stage_cores(dest, cores_build, platform='windows', ndk=None, android_toolcha
     android = platform == 'android'
     native = []
     for root, dirs, files in os.walk(sdk):
-        dirs[:] = [d for d in dirs if d != 'logs']   # (ReXGlue's own log folder, from a run of its tool)
+        # (logs: ReXGlue's own, from a run of its tool; pkgconfig: names this build's folder, and nothing reads it)
+        dirs[:] = [d for d in dirs if d not in ('logs', 'pkgconfig')]
         for f in files:
             if f.endswith('.pdb'):
                 continue

@@ -67,6 +67,13 @@ static void Alone(const fs::path& dir)
     Bytes want(0x8000, 0xFF);
     want[5] = 1;
     Check(File(p) == want, "what the game wrote is in the file");
+    // (held from the comparison to what is remembered, not only while the file is written: platform/save_gate.h)
+    static int s_held;
+    s_held = 0;
+    g_saveFileFailRename = +[](const fs::path&, const fs::path&) { s_held = t_saveDepth; return false; };
+    m[6] = 1, want[6] = 1;
+    Check(vf->sync(vf, m, 0x8000) && File(p) == want && s_held == 2 && g_saveGate == 0, "the program can't be ended in the middle of a save");
+    Blocked(false);
 
     // Nothing can be written
     Full(true);
@@ -245,7 +252,7 @@ static void UnderMgba(const fs::path& dir)
 int main()
 {
     const fs::path dir = fs::temp_directory_path() / ("recomparch-gba-save-test-" + std::to_string((uintptr_t)&s_checks ^ (uintptr_t)std::rand()) + "-" +
-                                                      std::to_string(fs::file_time_type::clock::now().time_since_epoch().count()));
+                                                      std::to_string((long long)fs::file_time_type::clock::now().time_since_epoch().count()));   // (libc++: a 128-bit count)
     fs::create_directories(dir);
     Alone(dir);
     UnderMgba(dir);

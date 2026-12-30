@@ -20,7 +20,8 @@ struct VertexBlock // as GLSL's std140 lays it out
     Four constants[512];
     Four stretch, move; // to Vulkan's screen, from -1 to 1 (0 to 1 for the depth)
     float near_, far_;
-    uint32_t booleans, unused;
+    uint32_t booleans;
+    float point_size;
 };
 struct PixelBlock // its constants follow, four floats each
 {
@@ -30,7 +31,8 @@ struct PixelBlock // its constants follow, four floats each
     uint32_t alpha_order, alpha_limit, unused[2];
 };
 // Both: false if something in the program isn't translated
-bool VertexText(const VertexUnit& unit, uint32_t planes, bool cut_depth, std::string& text);
+enum class Points { None, OneSize, OwnSizes };
+bool VertexText(const VertexUnit& unit, uint32_t planes, bool cut_depth, Points points, std::string& text);
 struct PixelText
 {
     std::string text;
@@ -39,6 +41,7 @@ struct PixelText
 };
 bool Translate(const CardDrawing& drawing, PixelText& to);
 
+uint32_t MostNumbers(); // so many of its own (PixelText::constants) a small program may have on this card
 bool Start(std::string& what); // false: no Vulkan here. "what": the card's name, or why not
 void Stop();
 // The card has failed, or doesn't answer: called once. From then on it does nothing any more, and the processor draws

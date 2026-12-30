@@ -14,6 +14,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.dirname(HERE), HERE]
 sys.path.insert(1, os.path.join(os.path.dirname(HERE), 'library_cores'))
+import build_game_dll                                   # noqa: E402
 import cafe_library                                     # noqa: E402
 import core_wiiu                                        # noqa: E402
 import make_rpx as m                                    # noqa: E402
@@ -110,6 +111,27 @@ print(core_wiiu.CORE['build'](types.SimpleNamespace(rom=rom, out=out, work=work,
             self.assertIn(b'rom:core_wiiu:1\0', f.read())
 
     @unittest.skipUnless(game.CXX, 'no C++ compiler on PATH')
+    def test_the_memory_is_in_the_library_of_every_system(self):
+        # (each has its own way to say where bytes go, and its own names for them; no system's own files are needed to build one)
+        rom, llvm = self.put('install/rom.bin', program()), build_game_dll.find_llvm(None)
+        if os.name != 'nt' and os.path.exists(os.path.join(llvm, 'lld')) and not os.path.exists(os.path.join(llvm, 'ld64.lld')):
+            # (lld links for a Mac when it is started by this name, which only a Mac's own LLVM gives it)
+            named = os.path.join(self.here, 'llvm')
+            os.mkdir(named)
+            for name in os.listdir(llvm):
+                os.symlink(os.path.join(llvm, name), os.path.join(named, name))
+            os.symlink(os.path.join(llvm, 'lld'), os.path.join(named, 'ld64.lld'))
+            llvm = named
+        for target, linker in ('windows', 'lld-link'), ('linux', 'ld.lld'), ('macos', 'ld64.lld'):
+            with self.subTest(target=target):
+                if not os.path.exists(os.path.join(llvm, build_game_dll.exe(linker))):
+                    self.skipTest(f'no {linker} here')
+                library, work = os.path.join(self.here, target + '.library'), os.path.join(self.here, 'work ' + target)
+                self.assertIsNone(cafe_library.build(rom, library, work, stamp='made by a test', llvm=llvm, target=target))
+                with open(library, 'rb') as built, open(os.path.join(work, 'generated', 'cafe_image.bin'), 'rb') as image:
+                    self.assertIn(image.read() + b'\0', built.read())
+
+    @unittest.skipUnless(game.CXX, 'no C++ compiler on PATH')
     def test_the_same_in_cpp(self):
         source, tool = self.put('look.cpp', LOOK.replace('../../runtime', os.path.join(game.ROOT, 'runtime').replace('\\', '/')).encode()), os.path.join(self.here, 'look.exe')
         subprocess.run([*game.CXX, '-std=c++20', '-o', tool, source], check=True)
@@ -117,8 +139,9 @@ print(core_wiiu.CORE['build'](types.SimpleNamespace(rom=rom, out=out, work=work,
         self.put('game/code/app.xml', b'<?xml version="1.0"?>\n<app type="complex"><os_version type="hexBinary">0</os_version><title_id type="hexBinary" length="8">0005000F12345678</title_id></app>')
         self.put('game/Content/x', b'')
         self.put('game/meta/meta.xml', b'<menu><longname_ja type="string">No</longname_ja><longname_en type="string" length="512">Salt &amp;\nPepper</longname_en></menu>')
-        # (Windows finds it by the name asked for)
-        whole = f"|code|{'content' if game.WINDOWS else 'Content'}|5000f12345678|Salt & Pepper"
+        # (a disk that doesn't tell the two apart, as Windows' and most Macs', finds it by the name asked for)
+        found = 'content' if os.path.exists(os.path.join(self.here, 'game', 'content')) else 'Content'
+        whole = f"|code|{found}|5000f12345678|Salt & Pepper"
         looked = [(file, '1|' + whole), (os.path.dirname(file), '0|' + whole), (os.path.join(self.here, 'game'), '0|' + whole),
                   (self.put('alone/library.rpl', program(False)), '0|a library of a program (.rpl), not the program itself (.rpx)|||0|'),
                   (self.put('alone/cut.rpx', program()[:0x40]), '0|a library of a program (.rpl), not the program itself (.rpx)|||0|'),

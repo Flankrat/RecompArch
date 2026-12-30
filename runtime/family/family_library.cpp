@@ -21,7 +21,7 @@ namespace fs = std::filesystem;
 
 FamilyLibrary FamilyLibrary_Load(const fs::path& file, const fs::path& coreDir, bool global)
 {
-    const auto failed = [](FamilyLibraryProblem p, std::string why) { return FamilyLibrary{ nullptr, p, std::move(why), {} }; };
+    const auto failed = [](FamilyLibraryProblem p, std::string why) { return FamilyLibrary{ nullptr, p, std::move(why), {}, nullptr }; };
     std::error_code ec;
     if (!fs::is_regular_file(file, ec)) return failed(FamilyLibraryProblem::Missing, file.string() + " is not there");
     // (Linux' loader takes a library cut short without a word: library_check.h)
@@ -83,6 +83,7 @@ FamilyLibrary FamilyLibrary_Load(const fs::path& file, const fs::path& coreDir, 
     FamilyLibrary out;
     out.family = f;
     if (void* build = find("ra_family_build")) out.build = reinterpret_cast<const char* (*)()>(build)();
+    if (void* saves = find("ra_family_saves")) out.saves = reinterpret_cast<SaveGate* (*)()>(saves)();
     return out;
 }
 
@@ -92,6 +93,8 @@ std::string FamilyLibrary_FileName(const char* library)
 {
 #ifdef _WIN32
     return std::string(library) + ".dll";
+#elif defined(__APPLE__)
+    return std::string("lib") + library + ".dylib";
 #else
     return std::string("lib") + library + ".so";
 #endif

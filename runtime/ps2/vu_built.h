@@ -43,6 +43,7 @@ struct Moment
     uint8_t flags, at[4], which[4]; // flags on their way, oldest first
     uint8_t q, p;                // cycles until the result shows, 0: none on its way
     uint8_t old_reg, old_left;   // the register of which the next branch still sees the old value
+    bool head;                   // a block's start; otherwise a place inside one
 };
 struct Stretch // some of the program's words, as they were when it was built
 {
@@ -54,11 +55,13 @@ typedef bool (*Body)(Machine& __restrict m, void* beside, uint32_t pc);
 struct Built // a block
 {
     const Body* body;    // it may hold nullptr: the compiler couldn't do it, the stepper does
+    uint32_t single;     // the same place's first pair alone: its row in Piece::singles, or NONE
     uint32_t to, behind; // moments: where it goes on, and where when the branch isn't taken. REGISTER: its first row in Piece::ways, how many more
     uint16_t last, cycles; // when its last pair runs, and when it is over
     uint8_t pairs;
     enum Kind : uint8_t { GO, EITHER, REGISTER, END } kind;
     bool hand, jumps;    // it ends with an M bit; with a branch
+    static constexpr uint32_t NONE = ~0u;
 };
 struct Way // where a jump by a register can go on: the first of them is for everywhere else
 {
@@ -77,7 +80,8 @@ struct Piece
     const uint16_t* entry_at; // for each pair from first_pair on: its first moment, or NONE
     uint32_t first_pair, pairs;
     const Late* late;
-    const Built* blocks; // as many as `entries`
+    const Built* blocks; // as many as `entries`: a whole block, or where only the way on from inside one begins, a single pair
+    const Built* singles;
     const Way* ways;
     // Runs from moment `at` on, as long as whole blocks fit before `until` (and with to_handover no longer than
     // to the next M bit). Writes back into the machine what is on its way then.
@@ -162,7 +166,7 @@ inline __attribute__((always_inline)) void Enter(const Machine& m, Beside& b)
 {
     b.acc = WidenAcc(m.acc.v, m.acc_over);
     b.last = FromMac(m.mac_new);
-    for (uint32_t n = 0; n < 4; n++)
+    for (uint32_t n = 0; n < m.flags_count; n++) // (what isn't on its way nobody asks for: the moment says how many there are)
         b.calc[n] = FromMac(m.flags_coming[n].mac), b.status_set[n] = m.flags_coming[n].status_set, b.clip[n] = m.flags_coming[n].clip;
 }
 // Writes down what is on its way, and what was kept beside the machine.
@@ -186,7 +190,8 @@ inline void Leave(Machine& m, const Moment& t, const Late* late, const Beside& b
     m.flags_first = 0;
     m.flags_count = t.flags;
     for (uint32_t n = 0; n < t.flags; n++)
-        m.flags_coming[n] = {m.cycles + t.at[n], MacBits(b.calc[n]), b.status_set[n], b.clip[n], t.which[n]};
+        m.flags_coming[n] = {m.cycles + t.at[n], (t.which[n] & (SETS_MAC | SETS_STATUS)) ? MacBits(b.calc[n]) : 0, (t.which[n] & SETS_STATUS) ? b.status_set[n] : 0,
+                             (t.which[n] & SETS_CLIP) ? b.clip[n] : 0, t.which[n]};
     m.q_coming = t.q != 0;
     m.q_at = m.cycles + t.q;
     m.p_coming = t.p != 0;
@@ -206,10 +211,17 @@ inline void RunBlocks(Machine& __restrict m, const Piece& p, uint32_t at, int64_
     Enter(m, b);
     while (at < entries)
     {
-        const Built& k = blocks[at];
+        const Built* row = &blocks[at];
+        if (m.cycles + row->last >= until || !*row->body) // (at the end of a slice as much of the block as still fits, pair by pair)
+        {
+            if (row->single == Built::NONE)
+                break;
+            row = &p.singles[row->single];
+            if (m.cycles + row->last >= until || !*row->body)
+                break;
+        }
+        const Built& k = *row;
         const Body body = *k.body;
-        if (m.cycles + k.last >= until || !body)
-            break;
         const bool go = body(m, &b, moments[at].pc);
         m.cycles += k.cycles, m.pairs_built += k.pairs;
         if (k.kind == Built::END)
@@ -236,7 +248,7 @@ inline void RunBlocks(Machine& __restrict m, const Piece& p, uint32_t at, int64_
         if (k.hand && to_handover)
             break;
     }
-    Leave(m, moments[at], p.late, b);
+    m.left = at, Leave(m, moments[at], p.late, b);
 }
 } // namespace
 } // namespace vu

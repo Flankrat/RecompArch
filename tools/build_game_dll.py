@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Compiles a game's recompiled code (generated/<game>/, from tools/build_generated.py) into
 the library the program loads (runtime/cpu/game_dll.cpp): <game>.dll on Windows, <game>.so on
-Linux and Android (--target android: the Android app's, built on a PC or on the phone). This
+Linux and Android (--target android: the Android app's, built on a PC or on the phone),
+<game>.dylib on macOS (Apple silicon). This
 is how the game's code is made on the player's PC from their own disc, so the published
 program holds none of it; developers use it too.
 
@@ -12,13 +13,14 @@ Microsoft or system headers, and the library imports nothing. The program hands 
 functions when it loads it (ppc_context.h PPCHostApi).
 
 Incremental: a source is compiled again only when it or a header it uses changed (clang's
-dependency files) or the compile flags did. Prints "progress <done> <total>" lines for the
-launcher's progress bar, then "built <library> in <s> s".
+dependency files; the runtime's by their content, files_used) or the compile flags did. A build
+that was stopped goes on with what it had compiled. Prints "progress <done> <total>" lines for
+the launcher's progress bar, then "built <library> in <s> s".
 
 Usage:
   python tools/build_game_dll.py --game brawl --out <user dir>/game_code/brawl.dll
       [--generated generated/brawl] [--runtime runtime] [--objs <folder>]
-      [--llvm <folder with clang and lld>] [--jobs N] [--target windows|linux|android]
+      [--llvm <folder with clang and lld>] [--jobs N] [--target windows|linux|android|macos]
       [--call-counts]   (counts calls to every function, for the TAS "calls" command)
       [--force-plain]   (also RECOMP_GAME_DLL_PLAIN=1: the plain variant even on a processor
                          with FMA3; see below)
@@ -31,7 +33,7 @@ Usage:
 The variant (tools/code_stamp.py VARIANTS; the stamp's "cpu:" part) follows the PC that builds:
 an x86-64 library built for this PC's own system on a processor with FMA3 computes fused
 multiply-adds with that instruction (fma3: same results, faster); otherwise, and for any other
-target, it is plain (arm64 for Android). The scripts ask the processor through a tiny probe
+target, it is plain (arm64 for Android and macOS). The scripts ask the processor through a tiny probe
 library compiled once with the same clang into the objects folder (cpu_probe-*.dll / .so) and
 loaded here; if that fails the build is plain and says why. The program refuses an fma3
 library on a processor without FMA3 before running any of it, and the launcher then builds it
@@ -71,6 +73,7 @@ import code_stamp  # noqa: E402  (what the library is made from)
 COMMON = ['-ffreestanding', '-nostdlibinc', '-fno-math-errno', '-fno-strict-aliasing',
           '-fasynchronous-unwind-tables', '-fno-stack-protector', '-fno-exceptions', '-fno-rtti',
           '-O2', '-std=c++20', '-DPPC_GAME_DLL', '-w']
+MACOS_MIN = '14.0'
 TARGET = {
     # stack probes on (the compiler's default): a function whose frame is over a page calls
     # __chkstk first, which the library has itself (runtime/cpu/game_dll_stack_probe.h: no C
@@ -88,6 +91,12 @@ TARGET = {
     # on the console's compilers, unsigned on ARM64 by default
     'android': ['--target=aarch64-linux-android33', '-fPIC', '-fvisibility=hidden', '-ffp-contract=off',
                 '-fsigned-char'],
+    # macOS on Apple silicon: ARM64 with the same two switches as Android, in Apple's format
+    # (Mach-O). Nothing of Apple's SDK is used, so a player needs no Xcode and no command line
+    # tools. MACOS_MIN is the oldest macOS the library loads on: keep it equal to the program's
+    # (CMakeLists.txt CMAKE_OSX_DEPLOYMENT_TARGET)
+    'macos': [f'--target=arm64-apple-macos{MACOS_MIN}', '-fPIC', '-fvisibility=hidden', '-ffp-contract=off',
+              '-fsigned-char'],
 }
 # The variant's own compile options (fma3: ppc_context.h's fused step as the compiler's fused
 # multiply-add builtin) are in tools/code_stamp.py VARIANTS, next to the stamp part naming it.
@@ -97,6 +106,40 @@ LINK = {
     'linux': [],
     'android': ['-z', 'max-page-size=16384', '--hash-style=both'],
 }
+
+
+def lib_ext(target):
+    """The library's file ending (runtime/cpu/game_dll.cpp GameDll_PathFor has the same)."""
+    return {'windows': '.dll', 'macos': '.dylib'}.get(target, '.so')
+
+
+def host_target():
+    """The target of the computer this runs on."""
+    if os.name == 'nt':
+        return 'windows'
+    return {'android': 'android', 'darwin': 'macos'}.get(sys.platform, 'linux')
+
+
+def link_command(llvm, target, out, inputs):
+    """(command, the program to start it with) that links objects (or an @response file; full paths)
+    into a library without a C library and with every name in it defined. Without the output option:
+    run_linker adds it, in the library's folder. out is the file the linker writes (macOS names the
+    library after it)."""
+    if target == 'windows':
+        # (no import library: nothing links against it, the program finds RecompGame_Init itself)
+        cmd, linker = tool(llvm, 'lld-link')
+        cmd += ['/dll', '/noentry', '/nodefaultlib', '/noimplib', *inputs]
+    elif target == 'macos':
+        # Apple silicon runs only signed code; -adhoc_codesign makes lld write a signature without
+        # an identity (a checksum of every page), which is all macOS asks of a library made on the
+        # Mac that loads it
+        cmd, linker = tool(llvm, 'ld64.lld')
+        cmd += ['-dylib', '-arch', 'arm64', '-platform_version', 'macos', MACOS_MIN, MACOS_MIN, '-adhoc_codesign',
+                '-install_name', '@rpath/' + os.path.basename(out).removesuffix('.tmp'), *inputs]
+    else:
+        cmd, linker = tool(llvm, 'ld.lld')
+        cmd += ['-shared', '-z', 'defs', '-z', 'now', *LINK[target], *inputs]
+    return cmd, linker
 
 
 def exe(name):
@@ -197,6 +240,55 @@ def stale(src, obj, depfile):
     return False
 
 
+def files_used(depfile, gen, known):
+    """One hash over the files outside the generated code that a compile used: the runtime's and clang's own headers. Their
+    dates don't tell whether they changed: an update's files can be older than the objects a player's PC made before it
+    (unpacked by hand they have the day they were packed, through the hub the minute they were downloaded). The generated
+    code and the stamp file beside the objects are written on this PC, only where they changed: their dates do.
+    known: {path: hash} of the files read so far."""
+    h, written_here = hashlib.sha1(), tuple(os.path.join(os.path.abspath(d), '') for d in (gen, os.path.dirname(depfile)))
+    for path in deps(depfile) or ():
+        path = os.path.abspath(path)
+        if path.startswith(written_here):
+            continue
+        if path not in known:
+            try:
+                with open(path, 'rb') as f:
+                    known[path] = hashlib.sha1(f.read()).hexdigest()
+            except OSError:
+                known[path] = 'missing'
+        h.update(f'{os.path.basename(path)}\0{known[path]}\0'.encode())
+    return h.hexdigest()
+
+
+USED = '.used'   # <object>.used: files_used when it was compiled
+
+
+def of_other_files(obj, gen, same_runtime, known):
+    """Whether an object was compiled against other files than there are now. One without the note is from before there were
+    notes (or its build was stopped just then): same_runtime, whether the stamp its folder was last built for names the
+    runtime files of now, decides."""
+    try:
+        with open(obj + USED, encoding='utf-8') as f:
+            return f.read() != files_used(obj + '.d', gen, known)
+    except (OSError, ValueError):
+        return not same_runtime
+
+
+def forget(obj):
+    """An object and its note go, if they are there (another build of the same game may be faster)."""
+    for path in (obj, obj + USED):
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+
+
+def note_used(obj, gen, known):
+    with open(obj + USED, 'w', encoding='utf-8') as f:
+        f.write(files_used(obj + '.d', gen, known))
+
+
 VERIFIED = '.verified'   # <library>.verified (see the top)
 
 # the switches of the variant choice (see the top)
@@ -226,7 +318,7 @@ def choose_variant(target, force_plain, ask_cpu):
     """(variant, why) for a library of this target (tools/code_stamp.py VARIANTS). force_plain:
     the reason it is forced plain, or None. ask_cpu() runs the processor rule on this PC:
     (True or False, None) or (None, why it couldn't)."""
-    if target == 'android':
+    if target in ('android', 'macos'):
         return 'arm64', 'ARM64 target (its fused multiply-add always exists)'
     if force_plain:
         return 'plain', f'forced plain ({force_plain})'
@@ -294,12 +386,7 @@ def build_probe(clang_cmd, clang, llvm, target, cpu, lib):
                            executable=clang, capture_output=True, text=True)
         if r.returncode:
             return f'compiling it failed: {(r.stdout + r.stderr).strip()[:300]}'
-        if target == 'windows':
-            cmd, linker = tool(llvm, 'lld-link')
-            cmd += ['/dll', '/noentry', '/nodefaultlib', '/noimplib', os.path.abspath(obj)]
-        else:
-            cmd, linker = tool(llvm, 'ld.lld')
-            cmd += ['-shared', '-z', 'defs', '-z', 'now', os.path.abspath(obj)]
+        cmd, linker = link_command(llvm, target, tmp, [os.path.abspath(obj)])
         r = run_linker(cmd, linker, tmp)
         if r.returncode:
             return f'linking it failed: {(r.stdout + r.stderr).strip()[:300]}'
@@ -378,7 +465,7 @@ def compiler_crashed(returncode, stderr):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--game', required=True, help='recipe name, e.g. brawl')
-    ap.add_argument('--out', required=True, help='the library to write (.dll / .so)')
+    ap.add_argument('--out', required=True, help='the library to write (.dll / .so / .dylib)')
     ap.add_argument('--generated', help='the generated code (default generated/<game>)')
     ap.add_argument('--runtime', default=os.path.join(REPO, 'runtime'), help='the runtime sources (ppc_context.h)')
     ap.add_argument('--objs', help='object files folder (default <out>.objs)')
@@ -387,8 +474,7 @@ def main():
     # and a phone that runs short ends the app)
     ap.add_argument('--jobs', type=int, default=max(1, min(4, (os.cpu_count() or 2) // 2)) if sys.platform == 'android'
                     else os.cpu_count() or 4)
-    ap.add_argument('--target', choices=sorted(TARGET),
-                    default='windows' if os.name == 'nt' else 'android' if sys.platform == 'android' else 'linux')
+    ap.add_argument('--target', choices=sorted(TARGET), default=host_target())
     ap.add_argument('--call-counts', action='store_true',
                     help='count calls to every main.dol function, for the TAS "calls" command (docs/tas.md)')
     ap.add_argument('--plan', metavar='FILE',
@@ -438,8 +524,7 @@ def main():
     variant, why = choose_variant(a.target, forced, lambda: probe_cpu(llvm, a.target, a.runtime, objs))
     print(f'code variant: {variant} ({why})', flush=True)
     flags += code_stamp.VARIANTS[variant]
-    # (--plan: the stamp file isn't written, it would make itself look changed)
-    stamp_path = os.path.join(objs, 'code_stamp.cpp') if a.plan else write_stamp(gen, a.runtime, objs, variant)
+    stamp_path = os.path.join(objs, 'code_stamp.cpp')
     srcs = sources(gen) + [os.path.join(cpu, 'game_dll_support.cpp'), stamp_path]
 
     # flags changed (another compiler, another runtime folder): everything again
@@ -447,17 +532,36 @@ def main():
     sig_file = os.path.join(objs, 'flags.sha1')
     same_flags = os.path.exists(sig_file) and open(sig_file).read() == sig
 
+    # objects made from other files than there are now go before anything is noted about this build, so a
+    # build that is stopped finds what it had compiled itself, and nothing older
+    known = {}
+    lib = f' lib:{code_stamp.lib_part(os.path.dirname(os.path.abspath(a.runtime)))} '
+    same_runtime = lib in (built_stamp(objs) or '') + ' '
+    outdated = {o for o in (os.path.join(objs, n) for n in os.listdir(objs) if n.endswith('.o'))
+                if not same_flags or of_other_files(o, gen, same_runtime, known)}
+    if not a.plan:   # (which changes nothing; the stamp file would make itself look changed)
+        for o in outdated:
+            forget(o)
+        for o in (os.path.join(objs, n) for n in os.listdir(objs) if n.endswith('.o')):
+            if not os.path.exists(o + USED):
+                note_used(o, gen, known)
+        with open(sig_file, 'w') as f:
+            f.write(sig)
+        write_stamp(gen, a.runtime, objs, variant)
+
     def obj_of(src):
         rel = os.path.relpath(src, gen) if src.startswith(gen) else 'runtime_' + os.path.basename(src)
         return os.path.join(objs, rel.replace(os.sep, '_').replace('/', '_') + '.o')
 
-    todo = [s for s in srcs if not same_flags or stale(s, obj_of(s), obj_of(s) + '.d')]
+    todo = [s for s in srcs if obj_of(s) in outdated or stale(s, obj_of(s), obj_of(s) + '.d')]
     if a.plan:
         write_plan(a.plan, a.out, gen, objs, srcs, todo, stamp_path, same_flags, new_stamp(gen, a.runtime, variant))
         return
 
     def compile_one(src):
         obj = obj_of(src)
+        # (an old object must not stand beside a new list of the files used, when this is stopped in between)
+        forget(obj)
         # the support file's own memcpy/memset must stay loops, not calls to themselves
         extra = ['-fno-builtin'] if src.endswith('game_dll_support.cpp') else []
         # recompiled DSP microcode (tools/build_generated.py dsp_microcode): the DSP interpreter's
@@ -476,6 +580,8 @@ def main():
             if not compiler_crashed(r.returncode, r.stderr) or attempt == 2:
                 break
             print(f'{os.path.basename(src)}: the compiler crashed (exit {r.returncode:#x}); trying again', flush=True)
+        if r.returncode == 0:
+            note_used(obj, gen, known)
         return src, r.returncode, r.stderr
 
     total, done, failed = len(todo), 0, []
@@ -491,8 +597,6 @@ def main():
             print(f'progress {done} {total}', flush=True)
     if failed:
         sys.exit(f'build_game_dll: {len(failed)} files failed to compile')
-    with open(sig_file, 'w') as f:
-        f.write(sig)
 
     # link: no C library, no entry point; the only export is RecompGame_Init
     rsp = os.path.join(objs, 'link.rsp')
@@ -501,13 +605,7 @@ def main():
         f.write('\n'.join('"' + os.path.abspath(obj_of(s)).replace('\\', '/') + '"' for s in srcs))
     tmp = a.out + '.tmp'
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)   # (the linker writes there)
-    if a.target == 'windows':
-        # (no import library: nothing links against it, the program finds RecompGame_Init itself)
-        cmd, linker = tool(llvm, 'lld-link')
-        cmd += ['/dll', '/noentry', '/nodefaultlib', '/noimplib', '@' + os.path.abspath(rsp)]
-    else:
-        cmd, linker = tool(llvm, 'ld.lld')
-        cmd += ['-shared', '-z', 'defs', '-z', 'now', *LINK[a.target], '@' + os.path.abspath(rsp)]
+    cmd, linker = link_command(llvm, a.target, tmp, ['@' + os.path.abspath(rsp)])
     r = run_linker(cmd, linker, tmp)
     if r.returncode:
         sys.exit(f'build_game_dll: link failed:\n{(r.stdout + r.stderr)[:4000]}')

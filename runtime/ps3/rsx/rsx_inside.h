@@ -116,6 +116,10 @@ struct CardDrawing
     const PixelProgram* pixel = nullptr;
     std::vector<std::array<Four, 16>> corners; // the 16 inputs of each
     std::vector<uint32_t> triangles;           // three of them each; the last one's colour counts where colours are flat
+    int shape = 3;                             // 2: lines, whose third corner is the second again; 1: points, all three the same
+    float line_width = 1, point_size = 1;      // in pixels
+    bool point_sizes = false;                  // the vertex program says it for each (output 6, x)
+    uint32_t sprites = 0;                      // which inputs of the pixel program say where in a point it is
 
     uint32_t width = 0, height = 0; // of the targets
     Area area{};                    // where may be drawn
@@ -165,7 +169,9 @@ struct CardKeep
     bool (*known)(const std::string& name); // a texture the card has
 };
 extern const CardKeep* g_keep;
-extern uint64_t g_memory_changes; // counts how often pictures in memory may have changed
+extern uint64_t g_memory_changes;
+extern uint64_t g_drawn; // how many drawings there were that could be seen
+uint32_t Swizzled(uint32_t x, uint32_t y, uint32_t width, uint32_t height); // which pixel of a swizzled picture lies there // counts how often pictures in memory may have changed
 void TakeAt(uint32_t location, uint32_t offset, uint64_t size, bool only_look = false); // CardKeep's, for memory as commands name it
 // For tests: each drawing is done by both, and this gets both results. The processor's stays in memory
 extern void (*g_card_check)(const CardDrawing& card, const CardDrawing& processor);

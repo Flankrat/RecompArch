@@ -15,8 +15,11 @@
     You should have received a copy of the GNU General Public License along
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
+// Modified for RecompArch (Dec 2026): how the thread that draws the 3D picture and the console wait for each other; Reset clears the shadows' stencil too.
 
 #include "GPU3D_Soft.h"
+
+#include <system_error>
 
 #include <algorithm>
 #include <stdio.h>
@@ -30,102 +33,66 @@ namespace melonDS
 void RenderThreadFunc();
 
 
+// (RecompArch) melonDS counts drawn lines with a semaphore: one up for each line drawn, one down for each line asked for. A
+// game that writes to the line counter has the console ask for a line twice, or leave some out, and then it waits for ever or gets
+// lines that aren't drawn yet. Here the thread says how many lines are done, and whoever needs a line waits for that one.
+// The rule for everything else: what the thread reads (the Render... registers, the polygons and vertices of the picture, the
+// flat copy of the textures) is only changed after WaitUntilDrawn(192).
+void SoftRenderer3D::WaitUntilDrawn(int lines) noexcept
+{
+    for (int done = LinesDone.load(std::memory_order_acquire); done < lines; done = LinesDone.load(std::memory_order_acquire))
+        LinesDone.wait(done, std::memory_order_acquire);
+}
+
 void SoftRenderer3D::StopRenderThread()
 {
-    if (RenderThreadRunning.load(std::memory_order_relaxed))
-    {
-        // Tell the render thread to stop drawing new frames, and finish up the current one.
-        RenderThreadRunning = false;
-
-        Platform::Semaphore_Post(Sema_RenderStart);
-
-        Platform::Thread_Wait(RenderThread);
-        Platform::Thread_Free(RenderThread);
-        RenderThread = nullptr;
-    }
+    if (!RenderThread) return;
+    WaitUntilDrawn(192);
+    RenderThreadRunning = false;
+    Platform::Semaphore_Post(Sema_RenderStart);
+    Platform::Thread_Wait(RenderThread);
+    Platform::Thread_Free(RenderThread);
+    RenderThread = nullptr;
 }
 
 void SoftRenderer3D::SetupRenderThread()
 {
-    if (Threaded)
+    if (!Threaded) return StopRenderThread();
+    WaitUntilDrawn(192);
+    if (RenderThread) return;
+    RenderThreadRunning = true;
+    try
     {
-        if (!RenderThreadRunning.load(std::memory_order_relaxed))
-        { // If the render thread isn't already running...
-            RenderThreadRunning = true; // "Time for work, render thread!"
-            RenderThread = Platform::Thread_Create([this]() {
-                RenderThreadFunc();
-            });
-        }
-
-        // "Be on standby, but don't start rendering until I tell you to!"
-        Platform::Semaphore_Reset(Sema_RenderStart);
-
-        // "Oh, sorry, were you already in the middle of a frame from the last iteration?"
-        if (RenderThreadRendering)
-            // "Tell me when you're done, I'll wait here."
-            Platform::Semaphore_Wait(Sema_RenderDone);
-
-        // "All good? Okay, let me give you your training."
-        // "(Maybe you're still the same thread, but I have to tell you this stuff anyway.)"
-
-        // "This is the signal you'll send when you're done with a frame."
-        // "I'll listen for it when I need to show something to the frontend."
-        Platform::Semaphore_Reset(Sema_RenderDone);
-
-        // "This is the signal I'll send when I want you to start rendering."
-        // "Don't do anything until you get the message."
-        Platform::Semaphore_Reset(Sema_RenderStart);
-
-        // "This is the signal you'll send every time you finish drawing a line."
-        // "I might need some of your scanlines before you finish the whole buffer,"
-        // "so let me know as soon as you're done with each one."
-        Platform::Semaphore_Reset(Sema_ScanlineCount);
+        RenderThread = Platform::Thread_Create([this]() { RenderThreadFunc(); });
     }
-    else
-    {
-        StopRenderThread();
-    }
-}
-
-void SoftRenderer3D::EnableRenderThread()
-{
-    if (Threaded && Sema_RenderStart)
-    {
-        Platform::Semaphore_Post(Sema_RenderStart);
-    }
+    catch (const std::system_error&) {}   // (no more threads to be had: RenderFrame draws by itself, as without one)
 }
 
 SoftRenderer3D::SoftRenderer3D(melonDS::GPU3D& gpu3D, SoftRenderer& parent) noexcept
     : Renderer3D(gpu3D), Parent(parent)
 {
     Sema_RenderStart = Platform::Semaphore_Create();
-    Sema_RenderDone = Platform::Semaphore_Create();
-    Sema_ScanlineCount = Platform::Semaphore_Create();
-
-    RenderThreadRunning = false;
-    RenderThreadRendering = false;
-    RenderThread = nullptr;
 }
 
 SoftRenderer3D::~SoftRenderer3D()
 {
     StopRenderThread();
-
     Platform::Semaphore_Free(Sema_RenderStart);
-    Platform::Semaphore_Free(Sema_RenderDone);
-    Platform::Semaphore_Free(Sema_ScanlineCount);
 }
 
 void SoftRenderer3D::Reset()
 {
+    WaitUntilDrawn(192);
     memset(ColorBuffer, 0, BufferSize * 2 * 4);
     memset(DepthBuffer, 0, BufferSize * 2 * 4);
     memset(AttrBuffer, 0, BufferSize * 2 * 4);
 
+    // (RecompArch: a shadow drawn before any shadow mask read whatever lay in this memory, another picture each time)
+    memset(StencilBuffer, 0, sizeof(StencilBuffer));
+
     PrevIsShadowMask = false;
 
     SetupRenderThread();
-    EnableRenderThread();
 }
 
 void SoftRenderer3D::SetThreaded(bool threaded) noexcept
@@ -134,7 +101,6 @@ void SoftRenderer3D::SetThreaded(bool threaded) noexcept
     {
         Threaded = threaded;
         SetupRenderThread();
-        EnableRenderThread();
     }
 }
 
@@ -1725,26 +1691,38 @@ void SoftRenderer3D::RenderPolygons(bool threaded, Polygon** polygons, int npoly
         RenderScanline(y, j);
         ScanlineFinalPass(y-1);
 
-        if (threaded)
-            // Notify the main thread that we're done with a scanline.
-            Platform::Semaphore_Post(Sema_ScanlineCount);
+        if (threaded) SetLinesDone(y);   // (lines 0 to y-1: line y still waits for what the next one does to its edges)
     }
 
     ScanlineFinalPass(191);
 
-    if (threaded)
-        // If this renderer is threaded, notify the main thread that we're done with the frame.
-        Platform::Semaphore_Post(Sema_ScanlineCount);
+    if (threaded) SetLinesDone(192);
 }
 
 void SoftRenderer3D::FinishRendering()
 {
-    if (RenderThreadRunning.load(std::memory_order_relaxed) && !GPU3D.AbortFrame)
-        Platform::Semaphore_Wait(Sema_RenderDone);
+    WaitUntilDrawn(192);
+}
+
+// (RecompArch) The console collects the next picture's polygons in one half of its memory while the other half is drawn. A strip
+// that goes on after the halves were exchanged breaks that: its next polygon shares two corners with the one before, and
+// those lie in the half the console now writes over. Such a picture is drawn at once.
+bool SoftRenderer3D::DrawnFromBeingWritten() const noexcept
+{
+    const Vertex* vertices = GPU3D.CurVertexRAM;
+    for (u32 i = 0; i < GPU3D.RenderNumPolygons; i++)
+    {
+        const Polygon* polygon = GPU3D.RenderPolygonRAM[i];
+        for (u32 j = 0; j < polygon->NumVertices; j++)
+            if (polygon->Vertices[j] >= vertices && polygon->Vertices[j] < vertices + 6144) return true;
+    }
+    return false;
 }
 
 void SoftRenderer3D::RenderFrame()
 {
+    WaitUntilDrawn(192);
+
     auto textureDirty = GPU.VRAMDirty_Texture.DeriveState(GPU.VRAMMap_Texture, GPU);
     auto texPalDirty = GPU.VRAMDirty_TexPal.DeriveState(GPU.VRAMMap_TexPal, GPU);
 
@@ -1753,12 +1731,13 @@ void SoftRenderer3D::RenderFrame()
 
     FrameIdentical = !(textureChanged || texPalChanged) && GPU3D.RenderFrameIdentical;
 
-    if (RenderThreadRunning.load(std::memory_order_relaxed))
+    if (FrameIdentical) return;
+    if (RenderThread && !DrawnFromBeingWritten())
     {
-        // "Render thread, you're up! Get moving."
+        LinesDone.store(0, std::memory_order_relaxed);
         Platform::Semaphore_Post(Sema_RenderStart);
     }
-    else if (!FrameIdentical)
+    else
     {
         ClearBuffers();
         RenderPolygons(false, &GPU3D.RenderPolygonRAM[0], GPU3D.RenderNumPolygons);
@@ -1767,40 +1746,17 @@ void SoftRenderer3D::RenderFrame()
 
 void SoftRenderer3D::RestartFrame()
 {
-    SetupRenderThread();
-    EnableRenderThread();
+    // (RecompArch: nothing to do again, a picture once begun is drawn to its end)
 }
 
 void SoftRenderer3D::RenderThreadFunc()
 {
     for (;;)
     {
-        // Wait for a notice from the main thread to start rendering (or to stop entirely).
         Platform::Semaphore_Wait(Sema_RenderStart);
         if (!RenderThreadRunning) return;
-
-        // Protect the GPU state from the main thread.
-        // Some melonDS frontends (though not ours)
-        // will repeatedly save or load states;
-        // if they do so while the render thread is busy here,
-        // the ensuing race conditions may cause a crash
-        // (since some of the GPU state includes pointers).
-        RenderThreadRendering = true;
-        if (FrameIdentical)
-        { // If no rendering is needed, just say we're done.
-            Platform::Semaphore_Post(Sema_ScanlineCount, 192);
-        }
-        else
-        {
-            ClearBuffers();
-            RenderPolygons(true, &GPU3D.RenderPolygonRAM[0], GPU3D.RenderNumPolygons);
-        }
-
-        // Tell the main thread that we're done rendering
-        // and that it's safe to access the GPU state again.
-        Platform::Semaphore_Post(Sema_RenderDone);
-
-        RenderThreadRendering = false;
+        ClearBuffers();
+        RenderPolygons(true, &GPU3D.RenderPolygonRAM[0], GPU3D.RenderNumPolygons);
     }
 }
 
@@ -1813,14 +1769,7 @@ u32* SoftRenderer3D::GetLine(int line)
         return ScrolledLine;
     }
 
-    if (RenderThreadRunning.load(std::memory_order_relaxed))
-    {
-        if (line < 192)
-            // We need a scanline, so let's wait for the render thread to finish it.
-            // (both threads process scanlines from top-to-bottom,
-            // so we don't need to wait for a specific row)
-            Platform::Semaphore_Wait(Sema_ScanlineCount);
-    }
+    if (line < 192) WaitUntilDrawn(line + 1);
 
     u32* rawline = &ColorBuffer[(line * ScanlineWidth) + FirstPixelOffset];
     u16 xpos = GPU3D.RenderXPos;

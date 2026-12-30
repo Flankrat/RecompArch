@@ -266,16 +266,19 @@ VkRenderPass Pass(const CardDrawing& c, VkFormat depth)
 }
 template <class T> void Key(std::string& key, const T& value) { key.append(reinterpret_cast<const char*>(&value), sizeof value); }
 
+// Cut at ends beyond 0 and 1: the card would cut at 0 and 1 by itself. So it is told to hold depths there instead, and the vertex program cuts
+bool CutBeyond(const CardDrawing& c) { return !c.clamp_depth && (c.near_ < 0 || c.far_ > 1); }
+
 VkPipeline Pipeline(const CardDrawing& c, VkShaderModule vertex, VkShaderModule pixel, VkRenderPass pass)
 {
     std::string key;
     Key(key, vertex), Key(key, pixel), Key(key, pass);
     VkPipelineRasterizationStateCreateInfo r{ VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO };
-    r.polygonMode = VK_POLYGON_MODE_FILL, r.lineWidth = 1;
+    r.polygonMode = VK_POLYGON_MODE_FILL, r.lineWidth = c.shape == 2 ? c.line_width : 1;
     r.cullMode = VkCullModeFlags(c.cull_front ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_NONE) | VkCullModeFlags(c.cull_back ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE);
     r.frontFace = c.front_clockwise ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
-    r.depthBiasEnable = c.push, r.depthClampEnable = c.clamp_depth;
-    Key(key, r.cullMode), Key(key, r.frontFace), Key(key, r.depthBiasEnable), Key(key, r.depthClampEnable);
+    r.depthBiasEnable = c.push, r.depthClampEnable = c.clamp_depth || CutBeyond(c);
+    Key(key, c.shape), Key(key, r.lineWidth), Key(key, r.cullMode), Key(key, r.frontFace), Key(key, r.depthBiasEnable), Key(key, r.depthClampEnable);
     VkPipelineDepthStencilStateCreateInfo d{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
     d.depthTestEnable = c.depth_test, d.depthWriteEnable = c.depth_write, d.depthCompareOp = VkCompareOp(c.depth_order), d.stencilTestEnable = c.stencil;
     Key(key, d.depthTestEnable), Key(key, d.depthWriteEnable), Key(key, d.depthCompareOp), Key(key, d.stencilTestEnable);
@@ -309,7 +312,7 @@ VkPipeline Pipeline(const CardDrawing& c, VkShaderModule vertex, VkShaderModule 
     VkPipelineVertexInputStateCreateInfo i{ VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
     i.vertexBindingDescriptionCount = 1, i.pVertexBindingDescriptions = &binding, i.vertexAttributeDescriptionCount = 16, i.pVertexAttributeDescriptions = inputs;
     VkPipelineInputAssemblyStateCreateInfo a{ VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
-    a.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    a.topology = c.shape == 1 ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST : c.shape == 2 ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     VkPipelineViewportStateCreateInfo w{ VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO };
     w.viewportCount = w.scissorCount = 1;
     VkPipelineMultisampleStateCreateInfo m{ VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
@@ -384,6 +387,7 @@ bool GiveUp() // in the middle of a drawing: textures noted as here may not have
 void (*g_lost)() = nullptr;
 int g_fail_after = 0;
 
+uint32_t MostNumbers() { return uint32_t((v.properties.limits.maxUniformBufferRange - sizeof(PixelBlock)) / sizeof(Four)); }
 bool Start(std::string& what)
 {
     if (s_lost) return what = "the graphics card has stopped answering", false;
@@ -449,6 +453,7 @@ bool Start(std::string& what)
     q.queueFamilyIndex = family, q.queueCount = 1, q.pQueuePriorities = &one;
     VkPhysicalDeviceFeatures features{};
     features.shaderClipDistance = v.features.shaderClipDistance, features.depthClamp = v.features.depthClamp, features.independentBlend = v.features.independentBlend;
+    features.wideLines = v.features.wideLines, features.largePoints = v.features.largePoints;
     VkDeviceCreateInfo d{ VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
     d.queueCreateInfoCount = 1, d.pQueueCreateInfos = &q, d.pEnabledFeatures = &features;
     if (v.custom_border) d.pNext = &border, d.enabledExtensionCount = 1, d.ppEnabledExtensionNames = wanted;
@@ -507,18 +512,22 @@ VkDeviceSize Round(VkDeviceSize v_) { return (v_ + 255) & ~VkDeviceSize(255); }
 bool Prepare(CardDrawing& c, Ready& r)
 {
     if (s_lost || !v.device || !c.width || !c.height || std::max(c.width, c.height) > v.properties.limits.maxImageDimension2D) return false;
-    if ((c.planes & 0x333333 && !v.features.shaderClipDistance) || (c.clamp_depth && !v.features.depthClamp)) return false;
+    if ((c.planes & 0x333333 && !v.features.shaderClipDistance) || ((c.clamp_depth || CutBeyond(c)) && !v.features.depthClamp)) return false;
     bool same = true;
     for (int t = 1; t < c.colours; t++) same = same && c.colour[t].mask == c.colour[0].mask && c.colour[t].blend == c.colour[0].blend;
     if (!same && !v.features.independentBlend) return false;
-    const bool cut_depth = !c.clamp_depth && (c.near_ > 0 || c.far_ < 1);
+    const VkPhysicalDeviceLimits& most = v.properties.limits;
+    if (c.shape == 2 && c.line_width > 1 && (!v.features.wideLines || c.line_width > most.lineWidthRange[1])) return false;
+    if (c.shape == 1 && (c.point_sizes || c.point_size > 1) && (!v.features.largePoints || c.point_size > most.pointSizeRange[1])) return false;
+    const bool cut_depth = CutBeyond(c) || (!c.clamp_depth && (c.near_ > 0 || c.far_ < 1));
     if (cut_depth && !v.features.shaderClipDistance) return false;
     for (const CardTexture& t : c.texture)
         if (t.there && t.levels.size() > 1 && std::max(t.wrap[0], t.wrap[1]) >= 7) return Missing("mirrored once, with a border and smaller versions (the processor draws it)"), false;
 
     std::string vertex_text;
-    if (!VertexText(*c.vertex, c.planes, cut_depth, vertex_text)) return Missing("a vertex program the graphics card can't have (the processor draws it)"), false;
+    if (!VertexText(*c.vertex, c.planes, cut_depth, c.shape != 1 ? Points::None : c.point_sizes ? Points::OwnSizes : Points::OneSize, vertex_text)) return Missing("a vertex program the graphics card can't have (the processor draws it)"), false;
     if (!Translate(c, r.pixel)) return Missing("a pixel program the graphics card can't have (the processor draws it)"), false;
+    if (r.pixel.constants.size() > MostNumbers()) return Missing("a small program with this many numbers of its own on the graphics card (the processor draws it)"), false;
     // A card that doesn't answer for seconds is taken away from the program. The processor stops at a set amount of work (Work)
     const uint64_t squares = uint64_t(c.area.right - c.area.left) * (c.area.bottom - c.area.top) / 4 + 1;
     if (r.pixel.work > (1ull << 34) / squares) return Missing("a small program with this many turns on the graphics card (the processor draws it)"), false;
@@ -564,17 +573,24 @@ VkDeviceSize Place(const CardDrawing& c, Ready& r, VkDeviceSize at)
 void Fill(const CardDrawing& c, const Ready& r) // the shared memory
 {
     std::memcpy(v.bytes + r.corners, c.corners.data(), c.corners.size() * sizeof c.corners[0]);
-    for (size_t k = 0; k + 2 < c.triangles.size(); k += 3) // (for flat colours Vulkan takes the first corner, the RSX the last: turned by one)
+    for (size_t k = 0; c.shape < 3 && k + 2 < c.triangles.size(); k += 3) // points and lines have fewer corners
+    {
+        const uint32_t* const from = &c.triangles[k];
+        const uint32_t two[2] = { from[c.shape == 2 && c.flat], from[c.shape == 2 && !c.flat] };
+        std::memcpy(v.bytes + r.triangles + 4 * (k / 3 * size_t(c.shape)), two, 4 * size_t(c.shape));
+    }
+    for (size_t k = 0; c.shape == 3 && k + 2 < c.triangles.size(); k += 3) // (for flat colours Vulkan takes the first corner, the RSX the last: turned by one)
     {
         const uint32_t turned[3] = { c.triangles[k + 2], c.triangles[k], c.triangles[k + 1] };
         std::memcpy(v.bytes + r.triangles + 4 * k, turned, sizeof turned);
     }
     VertexBlock& vb = *reinterpret_cast<VertexBlock*>(v.bytes + r.vertex_block);
     std::copy(std::begin(c.vertex->constants), std::end(c.vertex->constants), vb.constants);
-    const float wide = 2 / float(c.width), high = 2 / float(c.height), deep = c.clamp_depth && c.far_ > c.near_ ? 1 / (c.far_ - c.near_) : 1, from = c.clamp_depth ? c.near_ : 0;
+    const float wide = 2 / float(c.width), high = 2 / float(c.height), deep = c.clamp_depth && c.far_ - c.near_ > 1e-9f ? 1 / (c.far_ - c.near_) : 1, from = c.clamp_depth ? c.near_ : 0;
     vb.stretch = { c.stretch[0] * wide, c.stretch[1] * high, c.stretch[2] * deep, c.stretch[2] };
     vb.move = { c.move[0] * wide - 1, c.move[1] * high - 1, (c.move[2] - from) * deep, c.move[2] };
-    vb.near_ = c.near_, vb.far_ = c.far_, vb.booleans = c.vertex->booleans;
+    vb.near_ = std::max(c.near_, -1e20f), vb.far_ = std::min(c.far_, 1e20f); // (the program multiplies them)
+    vb.booleans = c.vertex->booleans, vb.point_size = c.point_size;
     PixelBlock& pb = *reinterpret_cast<PixelBlock*>(v.bytes + r.pixel_block);
     for (uint32_t n = 0; n < kTextures; n++)
     {
@@ -650,7 +666,7 @@ void Strokes(const CardDrawing& c, const Ready& r, VkDescriptorSet set) // insid
     }
     vkCmdBindVertexBuffers(v.list, 0, 1, &v.shared, &r.corners);
     vkCmdBindIndexBuffer(v.list, v.shared, r.triangles, VK_INDEX_TYPE_UINT32);
-    vkCmdDrawIndexed(v.list, uint32_t(c.triangles.size()), 1, 0, 0, 0);
+    vkCmdDrawIndexed(v.list, uint32_t(c.triangles.size() / 3 * size_t(c.shape)), 1, 0, 0, 0);
 }
 
 // ---------------------------------------------------------------- many commands in one list, handed over when somebody has to see what comes of them

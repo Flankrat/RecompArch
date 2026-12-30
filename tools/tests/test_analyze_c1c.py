@@ -259,7 +259,8 @@ def make_sel(exports):
 
 # --------------------------------------------------------------------------- helpers
 def run(prog, seeds=(), log=None):
-    return analyze.find_functions(prog, seeds, log)
+    # the plain cutting rules alone; what CodeFinder adds to them: test_code_finder.py
+    return analyze.find_functions(prog, seeds, log, analysis_class=analyze.BoundaryAnalysis)
 
 
 def rng(funcs):
@@ -414,8 +415,8 @@ def S(*pairs):
 
 # =========================================================================== 1 interface
 class TestInterface(Base):
-    def test_I_version_is_4(self):
-        self.assertEqual(analyze.VERSION, 4)
+    def test_I_version_is_5(self):
+        self.assertEqual(analyze.VERSION, 6)
         self.assertIs(type(analyze.VERSION), int)
 
     def test_I_terminators(self):
@@ -611,6 +612,27 @@ class TestGetPC(Base):
         a.b(BASE + 0x10)            # inline word that also branches to the target
         a.emit(0x12345678, 0x12345678, mflr(25), BLR)
         self.check(image(a), S((0, 8), (8, 0x10), (0x10, 0x18)))
+
+    def test_data_of_another_pair_does_not_break_a_pair(self):
+        # the first pair's data holds a word that reads as a branch to the second pair's target
+        for word in (enc_b(BASE + 4, BASE + 0x1C), enc_bc(BASE + 4, 12, 2, BASE + 0x1C), enc_b(BASE + 4, BASE + 0x1C, lk=1)):
+            a = Asm()
+            a.bl(BASE + 0xC)
+            a.emit(word, 0x12345678, mflr(25), BLR)
+            a.bl(BASE + 0x1C)
+            a.emit(0x12345678, mflr(26), BLR)
+            self.check(image(a), S((0, 0x14), (0x14, 0x24)))
+
+    def test_no_function_starts_in_data_the_code_steps_over(self):
+        # data after a function's end (no pair) reads as a branch into the pair's data: the function
+        # with the pair stays whole, whatever kind of branch it is
+        for lk in (0, 1):
+            a = Asm()
+            a.emit(stwu(1, 1, -16))
+            a.bl(BASE + 0x14)
+            a.emit(0x12345678, 0x12345678, 0x12345678, mflr(25), BLR)
+            a.emit(LI1, enc_bc(BASE + 0x20, 12, 2, BASE + 0x10) | lk, BLR)
+            self.check(image(a), S((0, 0x1C), (0x1C, 0x28)))
 
     def test_T2_getpc_distance_edges(self):
         self.check(getpc_prog(4), S((0, 12)))                       # bl to next word: no pair, no start
@@ -1865,7 +1887,7 @@ class TestRealGames(unittest.TestCase):
                 if gid not in self.TOTALS or not os.path.isfile(dolp):
                     continue
                 with self.subTest(game=gid):
-                    _, fs = analyze.find_functions(Dol(dolp), ())
+                    _, fs = run(Dol(dolp))
                     tables = sum(len(f.to_json().get('jt', {})) for f in fs)
                     self.assertEqual((len(fs), tables), self.TOTALS[gid])
                 seen += 1

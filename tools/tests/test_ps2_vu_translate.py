@@ -188,6 +188,41 @@ int main(int argc, char** argv)
         if ((FDigits<false>(a, b) != Digits(a, b, false) || FDigits<true>(c, 0) != Digits(c, 0, true)) && ++bad < 4)
             std::printf("divider: %08x %08x, root %08x\\n", a, b, c);
     }
+    // The multiplier's missing carry alone: products with next to nothing below the bits that are kept, four different ones at a time.
+    int missing = 0, close = 0;
+    for (int n = 0; n < rounds / 30; n++)
+    {
+        U4 a, b, want;
+        for (int k = 0; k < 4; k++)
+        {
+            do
+                a[k] = Number(), b[k] = Number();
+            while (FIsZero(a[k]) || FIsZero(b[k]) || (((uint64_t)FMantissa(a[k]) * FMantissa(b[k]) & 0x7FFFFF) >= 0x8000 && (k != n % 5)));
+            const uint32_t ma = FMantissa(a[k]), mb = FMantissa(b[k]);
+            const uint64_t full = (uint64_t)ma * mb, real = FMulMantissa(ma, mb);
+            close += (full & 0x7FFFFF) < 0x8000, missing += real != full;
+            want[k] = FMul(a[k], b[k]).v;
+        }
+        const wide::Out o = wide::Mul(wide::Widen(a), wide::Widen(b));
+        if (Any4(wide::Narrow(o.v) ^ want) && ++bad < 4)
+            for (int k = 0; k < 4; k++)
+                std::printf("carry: %08x %08x: %08x, wanted %08x\n", a[k], b[k], wide::Narrow(o.v)[k], want[k]);
+    }
+    std::printf("%d products with nearly nothing below, in %d the carry is missing\n", close, missing);
+    if (missing < close / 20 || missing > close * 19 / 20)
+        bad++;
+    // Round first numbers have an answer of their own: every lower half of the second, with 1 and three others whose lowest 15 bits are 0. And the ones
+    // that just miss it: only the highest of those bits is set.
+    for (uint32_t n = 0; n < 0x20000; n++)
+    {
+        const uint32_t low = n & 0xFFFF, not_quite = n >> 16 << 14, some = (uint32_t)rng();
+        const U4 a{0x3F800000 | not_quite, 0x3F800000 | (some & 0xFF8000 & 0x7FFFFF) | not_quite, 0xBF400000 | not_quite, low & 1 ? 0u : 0x80000000u}, b{0x3F800000 | low, 0x40000000 | (some & 0x7F) << 16 | low, 0xC2550000 ^ low, 0x3F810000 | low};
+        U4 want;
+        for (int k = 0; k < 4; k++)
+            want[k] = FMul(a[k], b[k]).v;
+        if (const wide::Out o = wide::Mul(wide::Widen(a), wide::Widen(b)); Any4(wide::Narrow(o.v) ^ want) && ++bad < 4)
+            std::printf("round: %08x: %08x %08x %08x %08x\n", n, wide::Narrow(o.v)[0], wide::Narrow(o.v)[1], wide::Narrow(o.v)[2], wide::Narrow(o.v)[3]);
+    }
     for (int n = 0; n < rounds; n++)
     {
         const uint32_t op = rng() % 10;
@@ -445,6 +480,16 @@ class ReadTest(unittest.TestCase):
         p = vt.Program(memory([(NOP, IDLE)] * 40 + [(NOP | END, IDLE), (NOP, IDLE)]), 1, 0)
         self.assertEqual([at // 8 for at, _ in p.blocks], [0, vt.LONGEST, 2 * vt.LONGEST, 3 * vt.LONGEST])
 
+    def test_blocks_in_single_pairs(self):
+        """For the end of a slice in which no whole block fits: every place inside a block can be gone on from, a branch only with the pair behind it."""
+        p = vt.Program(memory([(NOP, IDLE)] * 5 + [(NOP, low("b", imm=3)), (NOP, IDLE)] + [(NOP, IDLE)] * 2 + [(NOP | END, IDLE), (NOP, IDLE)]), 1, 0)
+        self.assertEqual({at // 8: b.pairs for (at, _), b in p.blocks.items()}, {0: 7, 9: 2})
+        self.assertEqual({at // 8: b.pairs for (at, _), b in p.singles.items()}, {0: 1, 1: 1, 2: 1, 3: 1, 4: 1, 5: 2})
+        for (at, state), b in p.singles.items():
+            if at < 5 * 8:
+                self.assertIn((b.behind, b.state), p.singles)
+        self.assertEqual(vt.translate([p]).split("_singles[] = {\n")[1].split("};")[0].count("&bodies["), 1)  # (the others are rows of the first table: no whole block begins there)
+
     def test_bodies_are_shared(self):
         """What a block does is written once for all blocks that do the same, and never for two of which one does something else."""
         add, ends = special("addx") | 15 << 21 | 1 << 11 | 1 << 6, [(NOP | END, IDLE), (NOP, IDLE)]
@@ -565,6 +610,8 @@ class RunTest(unittest.TestCase):
                 self.make(d, "-O2", *flags, "numbers.cpp", "-o", "numbers.exe")
                 r = self.start([os.path.join(d, "numbers.exe"), os.environ.get("RECOMP_PS2_SEEDS", "1").split("-")[0], "600000"])
                 self.assertEqual(r.returncode, 0, f"{flags}: {r.stdout}{r.stderr}")
+                if os.environ.get("RECOMP_PS2_SEEDS"):
+                    print(flags, r.stdout.strip())
 
     def test_two_builds_in_one(self):
         """Each build has its own copy of every function: what another processor needs must not end up in the plain code."""

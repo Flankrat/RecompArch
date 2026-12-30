@@ -195,21 +195,24 @@ void Family_TogglePause() { Family_Pause(!Family_Paused()); }
 void Family_SetBeforeStop(void (*call)()) { s_beforeStop = call; }
 void Family_SetBeforeReset(bool (*call)()) { s_beforeReset = call; }
 
-void Family_Stop()
+bool Family_Stop()
 {
     s_stopsRunning++;
     if (void (*call)() = s_beforeStop) call();
-    if (const RaFamily* f = Target()) f->stop(s_game);
+    const RaFamily* f = Target();
+    const bool through = !f || f->stop(s_game) == RA_OK;
     s_stopsRunning--;
+    return through;
 }
 
 void Family_StopThenEnd(void (*end)(bool stopped), uint32_t limitMs)
 {
     const auto ended = std::make_shared<std::atomic<bool>>(false);
     const auto endOnce = [ended, end](bool stopped) { if (!ended->exchange(true)) end(stopped); };
+    // (not through: it isn't ended now, as it may be in the middle of a save. Either its start() comes back after all, and the
+    // program ends as after any game, or the time runs out below)
     std::thread([endOnce] {
-        Family_Stop();
-        endOnce(true);
+        if (Family_Stop()) endOnce(true);
     }).detach();
     std::thread([endOnce, limitMs] {
         std::this_thread::sleep_for(std::chrono::milliseconds(limitMs));

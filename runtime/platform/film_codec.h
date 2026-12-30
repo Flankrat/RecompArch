@@ -3,7 +3,7 @@
 // H.264 video into pictures, by the decoder the player's own system has. RecompArch ships none: the format is patented (in the
 // United States until about the end of 2027), and the makers of these systems have licensed theirs.
 // Windows: Media Foundation (win32/film_codec.cpp; the N editions have it only with the Media Feature Pack). Android: MediaCodec
-// (android/film_codec.cpp). Linux: the FFmpeg the system has installed, opened when the first film plays (linux/film_codec.cpp).
+// (android/film_codec.cpp). Linux: the FFmpeg the system has installed (linux/film_codec.cpp).
 // Any thread, but one at a time for each FilmCodec.
 #include <cstddef>
 #include <cstdint>
@@ -37,7 +37,8 @@ public:
     virtual bool Broken() const { return false; }
 };
 
-// Null when this system can decode, else a sentence for the player: what is missing and how to get it
+// Null when this system can decode, else a sentence for the player: what is missing and how to get it. The first call loads the
+// decoder, which can take long on a full computer: better before a game runs than in the middle of it
 const char* FilmCodec_WhyNone();
 // Whether it shows pictures in the order they are stored when the stream says that none is held back, whatever order they are
 // meant to be shown in. (FFmpeg drops those that come too late then: it has to be left to bring them into order.)

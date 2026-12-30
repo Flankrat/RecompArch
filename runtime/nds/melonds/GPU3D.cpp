@@ -15,6 +15,7 @@
     You should have received a copy of the GNU General Public License along
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
+// Modified for RecompArch (Dec 2026): SetEnabled waits for the thread that draws.
 
 #include <stdio.h>
 #include <string.h>
@@ -551,7 +552,11 @@ void GPU3D::SetEnabled(bool geometry, bool rendering) noexcept
     GeometryEnabled = geometry;
     RenderingEnabled = rendering;
 
-    if (!rendering) ResetRenderingState();
+    if (!rendering)
+    {
+        GPU.GetRenderer().Finish3DRendering();   // (RecompArch: its thread reads what is reset here)
+        ResetRenderingState();
+    }
 }
 
 

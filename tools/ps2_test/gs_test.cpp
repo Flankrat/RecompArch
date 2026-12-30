@@ -3,6 +3,7 @@
 // The graphics chip (runtime/ps2/gs.h) on packets put together here: where pixels lie in its memory, what
 // each test and mixing step does to a pixel, and first whole pictures. The expected values follow from the rules; the numbers
 // of the memory's layout are single entries of PCSX2's tables (pcsx2/GS/GSTables.cpp, GPL-3.0+).
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <random>
@@ -617,6 +618,31 @@ void TransferRules()
     Check(ReadPixel(s.m, TO_BLOCK, 1, CT32, 3, 0) == 0x11111111 && ReadPixel(s.m, TO_BLOCK, 1, CT32, 7, 1) == 0x22222222 && s.m.moving == 3, "graphics, registers changed in the middle of a transfer");
 }
 
+// What somebody asks right after a packet, by himself or with the chip on a thread of its own.
+void AskedAtOnce()
+{
+    for (const bool apart : {false, true})
+    {
+        const std::string how = apart ? ", the chip on a thread of its own" : "";
+        Screen s;
+        Share(s.m, apart ? 2 : 0, apart);
+        s.m.pmode = 1, s.m.dispfb[0] = 1 << 9, s.m.display[0] = 63ull << 32 | 63ull << 44, s.m.smode2 = 0;
+        for (const uint32_t c : {RED, GREEN, BLUE})
+        {
+            s.Box(c, 0, 0, 64, 64); // (so little that nobody has begun with it)
+            const Picture p = Shown(s.m, 0);
+            Check(p.pixels.size() == 64 * 64 && std::all_of(p.pixels.begin(), p.pixels.end(), [&](uint32_t v) { return v == (c | 0xFF000000); }), "graphics, what is shown has everything that was sent before" + how);
+        }
+        for (const uint64_t next : {0, 2}) // a transfer to the main processor that nobody fetched, and then another one
+        {
+            s.Set(BITBLTBUF, 1 << 16 | 1024ull << 32 | 1ull << 48), s.Set(TRXPOS, 0), s.Set(TRXREG, 8 | 2ull << 32), s.Set(TRXDIR, 1), s.Send();
+            const bool was = s.m.hands_out;
+            s.Set(TRXDIR, next), s.Send();
+            Check(was && !s.m.hands_out && ReadBack(s.m).empty(), "graphics, pixels that nobody fetched are gone with the next transfer" + how);
+        }
+    }
+}
+
 // A few bytes can ask for millions of pixels: whoever runs the chip can say when it is enough.
 void Limit()
 {
@@ -697,6 +723,56 @@ void Anything()
     std::vector<uint8_t> junk(1 << 16);
     for (auto& b : junk)
         b = (uint8_t)rng();
+    // The same junk to one whose chip works on a thread of its own, once with an answer after every packet and once with hardly any: what the
+    // program can see is the same after each.
+    for (const int seldom : {1, 7})
+    {
+        Machine here, apart;
+        Reset(here), Reset(apart), Share(apart, 2, true);
+        here.limit = apart.limit = 3u << 20;
+        std::mt19937_64 parts(seldom);
+        const auto same = [&] {
+            bool yes = here.told == apart.told && here.signal == apart.signal && here.label == apart.label && here.halted == apart.halted && here.hands_out == apart.hands_out;
+            for (int n = 0; n < 3; n++)
+                yes &= here.path[n].tag == apart.path[n].tag && here.path[n].registers == apart.path[n].registers && here.path[n].loops == apart.path[n].loops &&
+                       here.path[n].field == apart.path[n].field && here.path[n].inside == apart.path[n].inside;
+            return yes;
+        };
+        bool all = true;
+        int marks = 0;
+        for (int n = 0; n < 3000 && all; n++)
+        {
+            // Packets of the usual shapes with anything in them, cut anywhere; now and then a register that the program notices.
+            std::vector<uint64_t> p;
+            const uint64_t kind = parts() % 8 == 0 ? parts() % 4 : parts() % 3, fields = 1 + parts() % 16, loops = parts() % 12;
+            p.push_back(loops | (parts() % 4 ? 1ull << 15 : 0) | (parts() % 2) << 46 | (parts() % 0x7FF) << 47 | kind << 58 | (fields & 15) << 60), p.push_back(parts());
+            const uint64_t groups = kind >= 2 ? loops : kind == 1 ? (loops * fields + 1) / 2 : loops * fields;
+            for (uint64_t g = 0; g < groups; g++)
+            {
+                constexpr uint64_t some[8] = {0x60, 0x61, 0x62, TRXDIR, TRXDIR, BITBLTBUF, TRXREG, 0x3F};
+                const uint64_t to = parts() % 4 ? parts() % 0x4C : some[parts() % 8];
+                p.push_back(to == TRXREG ? parts() & 0x3F0000003F : to >= SCISSOR_1 && to <= SCISSOR_1 + 1 ? 63ull << 16 | 63ull << 48 : parts()), p.push_back(to);
+            }
+            const uint8_t* const data = (const uint8_t*)p.data();
+            const uint32_t way = (uint32_t)(parts() % 3);
+            for (size_t at = 0; at < p.size() * 8 && all;)
+            {
+                const size_t part = std::min<size_t>(p.size() * 8 - at, 16 * (1 + parts() % 40)), used = Packet(here, way, data + at, part);
+                all = Packet(apart, way, data + at, part) == used && same();
+                marks += here.told != 0;
+                at += used;
+                if (!used || parts() % seldom == 0)
+                    Answer(here, 3), Answer(apart, 3), all &= same();
+                if (here.hands_out && parts() % 2)
+                    all &= ReadBack(here) == ReadBack(apart);
+            }
+            if (parts() % 50 == 0)
+                NextPicture(here), NextPicture(apart);
+        }
+        Finish(apart);
+        Check(all && marks > 100 && here.memory == apart.memory && here.work == apart.work && here.triangles == apart.triangles && here.pixels == apart.pixels && !std::memcmp(here.reg, apart.reg, sizeof here.reg),
+              "the chip on a thread of its own, " + std::to_string(marks) + " marks");
+    }
     for (size_t at = 0; at < junk.size();)
         at += Packet(m, 1, &junk[at], junk.size() - at), Answer(m, 3); // (or a second SIGNAL would hold it up for ever)
     // Every kind of drawing in every kind of picture has left something here. The number is what the plain, slow way of drawing gave (each
@@ -759,15 +835,24 @@ static void TestRows()
 {
     uint64_t pixels = 0;
     bool same = true, same_c = true;
-    Machine a, b, c; // (c: over several threads, gs_crew.h)
+    Machine a, b, c; // (c: over several threads, gs_crew.h, and with the chip on one of its own, gs_behind.h: that gets everything in packets)
     b.one_by_one = true;
-    Share(c, 3);
+    Share(c, 3, true);
+    std::vector<uint64_t> packet;
+    const auto send = [&] {
+        if (packet.empty())
+            return;
+        const uint64_t tag[2] = {packet.size() / 2 | 1 << 15 | 1ull << 60, 14}; // (each group names its register itself)
+        packet.insert(packet.begin(), tag, tag + 2);
+        Check(Packet(c, 0, (const uint8_t*)packet.data(), packet.size() * 8) == packet.size() * 8, "all of a packet of registers is used");
+        packet.clear();
+    };
     constexpr uint32_t ANYWHERE = 100, NEAR = 60; // (NEAR: picture, depth and texture lie 0 to 8 pages apart, and boxes fill their pages up to the edge)
     for (uint32_t scene = 0; scene < ANYWHERE + NEAR && same; scene++)
     {
         std::mt19937_64 r(scene);
         const auto pick = [&](std::initializer_list<uint64_t> l) { return l.begin()[r() % l.size()]; };
-        const auto put = [&](uint32_t reg, uint64_t v) { Write(a, reg, v), Write(b, reg, v), Write(c, reg, v); };
+        const auto put = [&](uint32_t reg, uint64_t v) { Write(a, reg, v), Write(b, reg, v), packet.push_back(v), packet.push_back(reg); };
         const auto real = [](float f) { uint32_t v; std::memcpy(&v, &f, 4); return (uint64_t)v; };
         Reset(a), Reset(b), Reset(c);
         a.limit = b.limit = c.limit = r() % 4 ? 1u << 24 : r() % 200000;
@@ -801,7 +886,7 @@ static void TestRows()
                 put(RGBAQ, r() & 0xFFFFFFFF), put(XYZ2, x * 16 | (y + k * 5) * 16 << 16 | (r() & 0xFFFFFFFF) << 32), put(XYZ2, (x + 1 + r() % 60) * 16 | (y + k * 5 + 4) * 16 << 16 | (r() & 0xFFFFFFFF) << 32);
             }
             if (r() % 4 == 0)
-                Finish(c), same_c = same_c && a.memory == c.memory;
+                send(), Finish(c), same_c = same_c && a.memory == c.memory;
             same = a.memory == b.memory;
         }
         for (int shape = 0; scene < ANYWHERE && shape < 14; shape++)
@@ -831,6 +916,7 @@ static void TestRows()
                     const uint64_t tag[2] = {some | 1 << 15 | 2ull << 58, 0};
                     std::memcpy(data.data(), tag, 16);
                     const size_t cut = r() % 2 ? data.size() : 16 * (1 + r() % (some + 1)); // (a packet may come in two halves)
+                    send();
                     for (Machine* m : {&a, &b, &c})
                         Check(Packet(*m, 2, data.data(), cut) == cut && Packet(*m, 2, data.data() + cut, data.size() - cut) == data.size() - cut, "all of a packet is used");
                     left -= some;
@@ -849,7 +935,7 @@ static void TestRows()
             }
         }
         same = a.memory == b.memory && a.pixels == b.pixels && a.work == b.work && a.left_out == b.left_out && a.moving == b.moving && a.at_x == b.at_x && a.at_y == b.at_y;
-        Finish(c);
+        send(), Finish(c);
         same_c = same_c && a.memory == c.memory && a.pixels == c.pixels && a.work == c.work && a.left_out == c.left_out && a.moving == c.moving && a.at_x == c.at_x && a.at_y == c.at_y;
         Check(same_c, "several threads draw the same, scene " + std::to_string(scene));
         same_c = true;
@@ -978,6 +1064,7 @@ void TestGraphics()
     PixelRules();
     TextureRules();
     TransferRules();
+    AskedAtOnce();
     Limit();
     Quick();
     Anything();

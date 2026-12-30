@@ -60,13 +60,15 @@ public:
     iop::Side io; // set its folder (or disc), cards and pads before Run
     std::string name; // what the program was started as ("cdrom0:\\MAIN.ELF;1"): its first argument, by which it knows where its files are. "": none
     std::string output, problem;
-    // Asked again and again, wherever the program is, also inside an interrupt handler or a long drawing: true ends the program there (`Stopped`).
-    void Ask(bool (*end)(const void* user), const void* user) { ask_ = end, ask_user_ = user, hw_.chip.stop = end, hw_.chip.stop_user = user; }
+    // `end` is asked again and again, wherever the program is, also inside an interrupt handler: true ends the program there (`Stopped`). Always from
+    // the thread that runs the console. `cut` is for the graphics chip in the middle of a long drawing: true, and nothing more is drawn. The chip
+    // may have a thread of its own (Threads), so `cut` may only look at what several threads may look at, and never wait. nullptr: it draws to the end.
+    void Ask(bool (*end)(const void* user), bool (*cut)(const void* user), const void* user) { ask_ = end, ask_user_ = user, hw_.chip.stop = cut, hw_.chip.stop_user = user; }
     bool Stopped() const { return stopped_; }
     // For tests. AskAnew: registers that are read again and again are worked out every time (the result must be the same). `collect`: `missed` and
     // `vu_started` are filled; they grow with the program, so whoever only plays one switches it off.
     void AskAnew(bool on) { hw_.ask_anew = on; }
-    void Threads(int helpers) { gs::Share(hw_.chip, helpers); } // draws with so many threads more; what comes out is the same
+    void Threads(int helpers) { gs::Share(hw_.chip, helpers > 1 ? helpers - 1 : helpers, helpers > 1); } // the graphics chip gets so many threads more; what comes out is the same
     bool collect = true;
     FoundCode* found = nullptr; // where the interpreter begins is noted there, with the code
     uint64_t interpreted = 0, instructions = 0;

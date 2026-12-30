@@ -39,3 +39,7 @@ foreach(t ${PS2_TARGETS})
     set_target_properties(${t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR} RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
         RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR} LIBRARY_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR})
 endforeach()
+# whose work it follows (Play!: runtime/ps2/iop.cpp, ipu.cpp), beside the program's other licences
+add_custom_command(TARGET recomparch_ps2 POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${RECOMP_OUT_DIR}/licenses
+    COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_LIST_DIR}/../data/licenses/play.txt ${RECOMP_OUT_DIR}/licenses/ VERBATIM)

@@ -66,6 +66,13 @@ void stopping(bool ended);
 // because of the time, and all waiting for other programs together takes no longer than this
 void hurry(int ms);
 void stopped();                                 // (after the last one is closed)
+// While one of these lives, all files that are closed are one save: the program doesn't end between two of them (platform/save_gate.h)
+struct Together {
+	Together();
+	~Together();
+	Together(const Together &) = delete;
+	Together &operator=(const Together &) = delete;
+};
 
 // What the player should know, oldest first. False: nothing more
 bool tell(std::string &text, bool &warning);

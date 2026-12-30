@@ -463,11 +463,14 @@ void Modules::Due()
             Interrupt(n < 7 ? 0x20 + n : 0x21 + n);
         }
 }
-int64_t Modules::Next() const
+bool Modules::Idle() const
+{
+    return !in_call_ && !current_ && calls_.empty() && std::none_of(ready_.begin(), ready_.end(), [](const auto& q) { return !q.second.empty(); });
+}
+int64_t Modules::Next() const { return Idle() ? NextDue() : cpu_->s.cycles; }
+int64_t Modules::NextDue() const
 {
     const int64_t now = cpu_->s.cycles;
-    if (in_call_ || current_ || !calls_.empty() || std::any_of(ready_.begin(), ready_.end(), [](const auto& q) { return !q.second.empty(); }))
-        return now;
     int64_t due = drive_due_ ? drive_due_ : FOREVER;
     for (const Thread& t : threads_)
         if ((t.status & WAIT) && t.why == DELAY)
@@ -485,6 +488,12 @@ void Modules::Run(int64_t until)
     MipsState& s = cpu_->s;
     if (!Any() || busy_)
         return void(s.cycles = std::max(s.cycles, until));
+    // Most of the time everybody waits, and this is asked every few cycles. What is due then only changes when somebody runs.
+    if (until <= quiet_until_ && Idle())
+    {
+        ready_.clear(); // (only empty rows)
+        return void(s.cycles = std::max(s.cycles, until));
+    }
     busy_ = true;
     while (s.cycles < until)
     {
@@ -492,15 +501,8 @@ void Modules::Run(int64_t until)
         if (!BeginCall())
             Schedule();
         const bool idle = !current_ && !in_call_;
-        // (What is due while a thread runs: the same list, asked as if nobody ran.)
-        const uint32_t was = std::exchange(current_, 0);
-        const bool call = std::exchange(in_call_, false);
-        std::deque<Call> calls;
-        calls.swap(calls_);
-        std::map<uint32_t, std::deque<uint32_t>> ready;
-        ready.swap(ready_);
-        const int64_t next = Next();
-        current_ = was, in_call_ = call, calls_.swap(calls), ready_.swap(ready);
+        const int64_t next = NextDue();
+        quiet_until_ = idle ? next : 0;
         if (idle)
         {
             s.cycles = std::min(until, std::max(next, s.cycles + 1));

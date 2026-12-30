@@ -9,6 +9,8 @@
 //    with the right arguments (ioctl fields, in/io vector split, a 32-bit vector count that wraps),
 //    buffer checks on read, write and ioctl, the three reply words, and what opening /dev/ and
 //    /dev/usb/ paths and a path outside /dev/ answers;
+//  * which devices a Wii has, as Dolphin's IOS answers: both SD hosts open, and names only a changed
+//    IOS has answer IPC_ENOENT (-6) after 3700 ticks;
 //  * the buffer checks: an ioctlv with 65 vectors in all, or with a vector outside RAM, answers
 //    IPC_EINVAL (-4) without reaching the device; so does one whose vector table lies outside
 //    RAM or runs past the end of MEM1 or MEM2; a request block outside RAM is ignored;
@@ -20,7 +22,9 @@
 //  * ES: ticket views are 0xd8 bytes, the TMD view size of a made-up TMD is Dolphin's, title and
 //    ticket folders with names that aren't title IDs (or that the Windows code page can't hold)
 //    are skipped;
-//  * the DI backend schedules one reply event per due time, however often it is polled.
+//  * the DI backend schedules one reply event per due time, however often it is polled;
+//  * an SD card (dev_sdio.cpp): what the game writes is in the card's file when it is answered, without a close, and
+//    nothing is written any more once the program has begun to end (platform/save_gate.h).
 // Usage: recomparch_ios_test (no arguments). Prints each failed check; exits non-zero if any failed.
 #include "ios/device.h"
 #include "ios/di_backend.h"
@@ -36,6 +40,8 @@
 #include "kernel/scheduler.h"
 #include "kernel/threads.h"
 #include "notices.h"
+#include "platform/save_gate.h"
+#include "platform/save_file.h"
 #include "region.h"
 #include "../test_harness/test_harness.h"
 
@@ -87,11 +93,23 @@ static bool s_mayEnd = false;
     printf("FAILED: the program would end here (%d)\n", code);
     std::exit(1);
 }
+// (there: the hub is asked, and a minute of the console's time goes by before it ends the program)
+static bool s_hub = false;
+static int s_hubAsked = 0;
+extern void (*s_whenAsked)();
+bool HubLink_AskRestart()
+{
+    if (!s_hub) return false;
+    s_hubAsked++;
+    s_whenAsked();
+    return true;
+}
 [[noreturn]] void Platform_Restart(bool, bool)
 {
-    if (s_mayEnd) throw ProgramEnds{ true };
+    if (s_mayEnd && !s_hubAsked) throw ProgramEnds{ true };   // (asked, the hub starts the game, and nobody else)
     printf("FAILED: the program would restart here\n");
-    std::exit(1);
+    fflush(stdout);
+    std::_Exit(1);   // (at once: other threads of the test are waiting, and exit would wait for them)
 }
 // devices other units make (not checked here). /dev/net/kd/request is a device that counts its
 // ioctlv calls and answers 0, so a test can see whether the framework let a request through.
@@ -147,7 +165,6 @@ public:
 };
 std::shared_ptr<IOSDevice> MakeKDRequest() { return std::make_shared<CountingDevice>(); }
 std::shared_ptr<IOSDevice> MakeKDTime() { return MakeStubDevice("/dev/net/kd/time"); }
-std::shared_ptr<IOSDevice> MakeSDIODevice() { return MakeStubDevice("/dev/sdio/slot0"); }
 namespace IOS::HLE
 {
 std::shared_ptr<IOSDevice> OpenUsbDevice(const std::string&, int32_t* err)
@@ -176,6 +193,7 @@ bool Disc_ReadRaw(uint64_t, uint32_t len, uint8_t* out)
 
 // ---- a made-up timebase and scheduler: events run in time order when the test advances time
 static uint64_t s_now = 1'000'000;
+void (*s_whenAsked)() = [] { s_now += 60ull * TB_FREQ; };
 uint64_t Timebase_Now() { return s_now; }
 static std::atomic<uint32_t> s_speed{ 100 };
 uint32_t Timebase_Speed() { return s_speed; }
@@ -729,6 +747,34 @@ static void RequestFrameworkTests()
     CheckGoldenLines("request framework", kRequestGolden, s_probeOut);   // (one line per request, 32 in all)
 }
 
+// ---- which devices are there. The outside source is Dolphin's IOS.cpp (commit 44f6a70):
+// AddStaticDevices (both SD hosts; the second one a DeviceStub, whose ioctls succeed) and
+// OpenDevice (a name IOS doesn't have: IPC_ENOENT after 3700 ticks)
+static void DeviceListTests()
+{
+    const uint32_t b = 0x15000, buf = 0x22000;
+    for (const char* path : {"/dev/sdio/slot0", "/dev/sdio/slot1"})
+    {
+        const int32_t fd = Open(b, path, 0);
+        CHECK(fd >= 0 && fd < 32);
+        if (fd < 0) continue;
+        Block(b, 6, (uint32_t)fd, {0x0B, buf, 0, buf + 0x20, 4});
+        CHECK(Send(b) == IPC_SUCCESS);
+        Block(b, 2, (uint32_t)fd, {});
+        CHECK(Send(b) == IPC_SUCCESS);
+    }
+    for (const char* path : {"/dev/sdio/slot2", "/dev/sdio/sdhc", "/dev/mload", "/dev/usb2", "/dev/usb123", "/dev/flash"})
+    {
+        PutString(b + 0x40, path);
+        Block(b, 1, 0, {b + 0x40, 0});
+        const uint64_t sent = s_now;
+        const size_t before = s_delivered.size();
+        CHECK(Send(b) == IPC_ENOENT);
+        CHECK(s_delivered.size() == before + 1);
+        CHECK(s_delivered.back().at - sent == 500 + 3700);   // (500: until IOS takes the request)
+    }
+}
+
 // ---- the program ends while a game saves (ios.cpp IOS_FinishNandSaves, the family's Stop): this
 // thread is the game's, which is paused and slowed down; another one ends the program
 static void FinishSavesTests(const fs::path& nand)
@@ -745,6 +791,18 @@ static void FinishSavesTests(const fs::path& nand)
     s_speed = 25;
     CHECK(IOS_FinishNandSaves(60'000));
     CHECK(!g_pauseLifted && s_speed == 25);
+
+    // a folder gets another name in several steps: none of them once the program has begun to end
+    CHECK(game->CreateDirectory(0, 0, "/shared2/was", 0, rw) == FS::ResultCode::Success);
+    CHECK(SaveGate_Close(g_saveGate));
+    std::atomic<bool> renamed{ false };
+    std::thread rename([&] { renamed = game->Rename(0, 0, "/shared2/was", "/shared2/is") == FS::ResultCode::Success; });
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(!renamed && fs::exists(nand / "shared2" / "was") && !fs::exists(nand / "shared2" / "is"));
+    SaveGate_Open(g_saveGate);
+    rename.join();
+    CHECK(renamed && fs::exists(nand / "shared2" / "is") && game->Delete(0, 0, "/shared2/is") == FS::ResultCode::Success);
+    pass(5000);
 
     CHECK(game->CreateDirectory(0, 0, "/shared2/stop", 0, rw) == FS::ResultCode::Success);
     CHECK(game->CreateFile(0, 0, "/shared2/stop/save", 0, rw) == FS::ResultCode::Success);
@@ -786,14 +844,97 @@ static void FinishSavesTests(const fs::path& nand)
         }
         CHECK(ReadHostFile(nand / "shared2" / "stop" / "save") == (restarts ? "HALF!?hole" : "HALF!whole"));
     }
-    s_mayEnd = false;
-    CHECK(ends == 2 && game->Close(open) == FS::ResultCode::Success);
+    // with a hub it is the hub that starts the game again, on Windows (Linux: this process becomes the new one)
+    // Until the program is ended the game's thread goes on writing: here a file that another program blocks at the reset, and no longer
+    // a minute after it
+    CHECK(game->WriteBytesToFile(open, (const u8*)"+", 1).has_value());
+    s_hub = true;
+#ifdef _WIN32
+    static fs::path s_save;
+    static std::string s_atTheReset;
+    s_save = nand / "shared2" / "stop" / "save";
+    g_saveFileFailRename = [](const fs::path&, const fs::path& to) -> bool {
+        if (to.filename() != "save") return false;
+        if (s_hubAsked) throw ProgramEnds{ true };   // (the hub ends the program while it writes)
+        return true;
+    };
+    const auto later = s_whenAsked;
+    s_whenAsked = [] {
+        s_atTheReset = ReadHostFile(s_save);
+        s_now += 60ull * TB_FREQ;
+    };
+    std::atomic<bool> ended{ false };
+    std::thread watch([&] {
+        for (int i = 0; i < 6000 && !ended; i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        if (ended) return;
+        printf("FAILED: nothing is written while the game waits for its hub\n");
+        fflush(stdout);
+        std::_Exit(1);
+    });
+#endif
+    try { IOS_HotReset(); }
+    catch (const ProgramEnds& e) { ends += e.restarts; }
+#ifdef _WIN32
+    ended = true;
+    watch.join();
+    g_saveFileFailRename = nullptr;
+    s_whenAsked = later;
+    CHECK(s_hubAsked == 1 && s_atTheReset == "HALF!?hole");
+    pass(1000);   // (the test goes on, and the file isn't blocked any more)
+#else
+    CHECK(s_hubAsked == 0);
+#endif
+    CHECK(ReadHostFile(nand / "shared2" / "stop" / "save") == "HALF!?+ole");
+    s_hub = s_mayEnd = false;
+    s_hubAsked = 0;
+    CHECK(ends == 3 && game->Close(open) == FS::ResultCode::Success);
 
     // a game that hangs in the middle: given up after the limit, the old file stays
     CHECK(game->Delete(0, 0, "/shared2/stop/save") == FS::ResultCode::Success);
     CHECK(!IOS_FinishNandSaves(20));
-    CHECK(ReadHostFile(nand / "shared2" / "stop" / "save") == "HALF!?hole");
+    CHECK(ReadHostFile(nand / "shared2" / "stop" / "save") == "HALF!?+ole");
     CHECK(LogContains("still saving after 20 ms"));
+}
+
+// ---- an SD card. The program ends without closing the card's file, so a write that is answered must have left the program
+static void SdCardTests(const fs::path& data)
+{
+    const fs::path file = data / "sd.raw";
+    std::ofstream(file, std::ios::binary) << std::string(0x10000, '\0');
+    const auto onDisk = [&](size_t at, size_t size) {
+        std::ifstream f(file, std::ios::binary);
+        std::string s(size, '?');
+        f.seekg((std::streamoff)at);
+        f.read(s.data(), (std::streamsize)size);
+        return s;
+    };
+    const uint32_t b = 0x14000, table = 0x14200, command = 0x14300, out = 0x14400, data1 = 0x20000;
+    const int32_t fd = Open(b, "/dev/sdio/slot0", 0);
+    CHECK(fd >= 0);
+    // SENDCMD (7) with command 25, "write blocks": the card's address, how many, their size, the address in memory
+    const auto write = [&](uint32_t to, uint32_t blocks, char with) {
+        std::memset(PhysPtr(data1), with, 512 * blocks);
+        const uint32_t words[9] = { 25, 3, 1, to, blocks, 512, data1, 1, 0 };
+        for (uint32_t i = 0; i < 9; i++) W32(command + 4 * i, words[i]);
+        return Ioctlv(b, (uint32_t)fd, 7, table, { { command, 36 }, { data1, 512 * blocks } }, { { out, 16 } });
+    };
+    CHECK(write(0x200, 1, 'a') == 0);
+    CHECK(onDisk(0x200, 512) == std::string(512, 'a') && onDisk(0, 512) == std::string(512, '\0'));
+    CHECK(write(0x1000, 9, 'b') == 0);
+    CHECK(onDisk(0x1000, 9 * 512) == std::string(9 * 512, 'b'));
+
+    CHECK(SaveGate_Close(g_saveGate));
+    std::atomic<bool> through{ false };
+    std::thread late([&] { write(0x200, 1, 'c'); through = true; });
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(!through && onDisk(0x200, 512) == std::string(512, 'a'));
+    SaveGate_Open(g_saveGate);
+    late.join();
+    CHECK(onDisk(0x200, 512) == std::string(512, 'c'));
+    Block(b, 2, (uint32_t)fd, {});
+    CHECK(Send(b) == 0);
+    std::error_code ec;
+    fs::remove(file, ec);
 }
 
 int main()
@@ -825,9 +966,11 @@ int main()
     FdTests();
     BufferTests();
     RequestFrameworkTests();
+    DeviceListTests();
     ESTests(base / "nand");
     ReloadTests(base / "nand");
     DIBackendTests();
+    SdCardTests(base / "data");
     FinishSavesTests(base / "nand");   // (last: it ends the program for the NAND)
 
     IOS::HLE::EmulationKernel::Get().SetFS(nullptr);

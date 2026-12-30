@@ -142,6 +142,8 @@ $cl = (Join-Path $llvm 'clang-cl.exe') -replace '\\', '/'
 $compiler = "`"-DCMAKE_C_COMPILER=$cl`" `"-DCMAKE_CXX_COMPILER=$cl`" " +
             "`"-DCMAKE_LINKER=$((Join-Path $llvm 'lld-link.exe') -replace '\\', '/')`" " +
             "`"-DCMAKE_MT=$((Join-Path $llvm 'llvm-mt.exe') -replace '\\', '/')`" -DRECOMP_REQUIRE_PINNED_LLVM=ON"
+# a folder to publish: the programs don't name the folders of this PC (cmake\build_paths.cmake)
+$shortPaths = if ($Publish) { '-DRECOMP_SHORT_PATHS=ON' } else { '' }
 
 $failed = @()
 foreach ($json in Get-ChildItem (Join-Path $root 'recipes\*\*\recipe.json') | Sort-Object FullName) {
@@ -169,7 +171,7 @@ foreach ($json in Get-ChildItem (Join-Path $root 'recipes\*\*\recipe.json') | So
     New-Item -ItemType Directory -Force $bin | Out-Null
     $log = Join-Path $bin 'package.log'
     # cmd does the redirection: the log gets the tools' own bytes, and stderr isn't an error
-    cmd /d /c "$versionEnv cmake -S `"$root`" -B `"$bin`" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo $compiler $gameCode -DRECOMP_GAMES=$game -DRECOMP_APP_NAME= -DRECOMP_APP_TITLE= `"-DRECOMP_OUT_DIR=$bin\out`" $vkd3dArg > `"$log`" 2>&1 && cmake --build `"$bin`" >> `"$log`" 2>&1"
+    cmd /d /c "$versionEnv cmake -S `"$root`" -B `"$bin`" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo $shortPaths $compiler $gameCode -DRECOMP_GAMES=$game -DRECOMP_APP_NAME= -DRECOMP_APP_TITLE= `"-DRECOMP_OUT_DIR=$bin\out`" $vkd3dArg > `"$log`" 2>&1 && cmake --build `"$bin`" >> `"$log`" 2>&1"
     if ($LASTEXITCODE -ne 0) { "   build FAILED (log: $log)"; $failed += $game; continue }
     $pkg = Join-Path $PSScriptRoot 'package.ps1'
     if ($Publish) {
@@ -218,7 +220,7 @@ if ($Publish -and $Hub) {
             else { '-DRECOMP_N3DS=ON -DRECOMP_REQUIRE_N3DS=ON -DRECOMP_REQUIRE_WIIU_FONT=ON' }
     if ($failed -notcontains 'hub') {
         # ($versionEnv: with -Release, the release's version for both cmake calls; tools\version.cmake reads it)
-        cmd /d /c "$versionEnv cmake -S `"$root`" -B `"$bin`" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo $toolchain $compiler -DRECOMP_BUILD_GAME_CODE=OFF -DRECOMP_BUILD_CORES=ON $n3ds `"-DRECOMP_GAMES=$($hubGames -join ';')`" -DRECOMP_APP_NAME=RecompArch -DRECOMP_APP_TITLE= `"-DRECOMP_OUT_DIR=$bin\out`" $vkd3dArg >> `"$log`" 2>&1 && cmake --build `"$bin`" >> `"$log`" 2>&1"
+        cmd /d /c "$versionEnv cmake -S `"$root`" -B `"$bin`" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo $shortPaths $toolchain $compiler -DRECOMP_BUILD_GAME_CODE=OFF -DRECOMP_BUILD_CORES=ON $n3ds `"-DRECOMP_GAMES=$($hubGames -join ';')`" -DRECOMP_APP_NAME=RecompArch -DRECOMP_APP_TITLE= `"-DRECOMP_OUT_DIR=$bin\out`" $vkd3dArg >> `"$log`" 2>&1 && cmake --build `"$bin`" >> `"$log`" 2>&1"
         if ($LASTEXITCODE -ne 0) { "   build FAILED (log: $log)"; $failed += 'hub' }
     }
     if ($failed -notcontains 'hub') {

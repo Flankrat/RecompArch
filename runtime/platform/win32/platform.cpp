@@ -15,14 +15,91 @@
 #include <vector>
 #include <mutex>
 #include <thread>
+#include <processsnapshot.h>   // the list of this program's threads (ThreadsOfSnapshot)
 #include <timeapi.h>   // timeBeginPeriod (winmm)
+#include <tlhelp32.h>   // the list of all programs' threads (OwnThreads)
 
 namespace fs = std::filesystem;
 
 void Gamepad_StopRumble();   // platform/win32/input.cpp: no pad keeps shaking after we exit
 
+static std::atomic<bool> s_listIsSlow{ false };   // (OwnThreads had to go through all programs' threads)
+bool g_noThreadSnapshot = false;                  // (tests: as where Windows' snapshot isn't there)
+
+// The numbers of this program's threads from a snapshot of it that holds nothing else. Empty: it can't be made. The functions are asked
+// for by name: Windows has them since 8.1, Wine 10 has none of them and wouldn't start a program that is linked with them, and newer
+// ones have some and refuse
+static std::vector<DWORD> ThreadsOfSnapshot()
+{
+    std::vector<DWORD> ids;
+    const HMODULE k = GetModuleHandleW(L"kernel32.dll");
+    static const auto capture = (decltype(&PssCaptureSnapshot))GetProcAddress(k, "PssCaptureSnapshot");
+    static const auto release = (decltype(&PssFreeSnapshot))GetProcAddress(k, "PssFreeSnapshot");
+    static const auto begin = (decltype(&PssWalkMarkerCreate))GetProcAddress(k, "PssWalkMarkerCreate");
+    static const auto end = (decltype(&PssWalkMarkerFree))GetProcAddress(k, "PssWalkMarkerFree");
+    static const auto next = (decltype(&PssWalkSnapshot))GetProcAddress(k, "PssWalkSnapshot");
+    HPSS list{};
+    if (g_noThreadSnapshot || !capture || !release || !begin || !end || !next || capture(GetCurrentProcess(), PSS_CAPTURE_THREADS, 0, &list) != ERROR_SUCCESS) return ids;
+    if (HPSSWALK place{}; begin(nullptr, &place) == ERROR_SUCCESS)
+    {
+        for (PSS_THREAD_ENTRY t{}; next(list, PSS_WALK_THREADS, place, &t, sizeof(t)) == ERROR_SUCCESS;) ids.push_back(t.ThreadId);
+        end(place);
+    }
+    release(GetCurrentProcess(), list);
+    return ids;
+}
+
+// The numbers of this program's threads
+static std::vector<DWORD> OwnThreads()
+{
+    std::vector<DWORD> ids = ThreadsOfSnapshot();
+    if (!ids.empty()) return ids;          // (this thread at least is always there)
+    // Where that isn't possible: the threads of all programs, gone through for ours. A hundred times slower on a PC with 7,000 threads
+    s_listIsSlow = true;
+    const HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (all == INVALID_HANDLE_VALUE) return ids;
+    THREADENTRY32 t{ sizeof(t) };
+    for (BOOL more = Thread32First(all, &t); more; more = Thread32Next(all, &t))
+        if (t.th32OwnerProcessID == GetCurrentProcessId()) ids.push_back(t.th32ThreadID);
+    CloseHandle(all);
+    return ids;
+}
+
+// This program's threads at or below a priority become normal ones, once through all of them. Whether there was one
+static bool RaiseThreads(int upTo)
+{
+    bool raised = false;
+    for (const DWORD id : OwnThreads())
+    {
+        const HANDLE h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION | THREAD_SET_INFORMATION, FALSE, id);   // (Wine wants the whole right to set)
+        if (!h) continue;
+        if (GetThreadPriority(h) <= upTo && SetThreadPriority(h, THREAD_PRIORITY_NORMAL)) raised = true;
+        CloseHandle(h);
+    }
+    return raised;
+}
+
+// While the program runs: no thread of its own stays at idle priority. A thread that begins or ends holds Windows' lock for loading
+// libraries for a moment, and on a full computer one of idle priority gets no processor for that moment, for seconds or for good.
+// NVIDIA's driver begins a dozen of them with the graphics card: whatever loaded a library then stood still (a Wii U game's start took
+// up to a minute, and a film in the middle of a game could stop it). Ours that are below normal on purpose stay so.
+// It has to look again and again, because the driver doesn't say when it begins one: ten times a second in the first half minute, when
+// nearly all of them begin, then once a second (and only that where the list is slow to get).
+static void WatchIdleThreads()
+{
+    std::thread([] {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+        for (int n = 0;; n++)
+        {
+            RaiseThreads(THREAD_PRIORITY_IDLE);
+            Sleep(n < 300 && !s_listIsSlow ? 100 : 1000);
+        }
+    }).detach();
+}
+
 void Platform_Init(int, char**)
 {
+    WatchIdleThreads();   // (first: once it runs, no other thread can keep it from beginning)
     // ask Windows not to slow this process down to save power: neither its execution speed
     // (efficiency mode) nor its timer resolution (coarse timers while minimised)
     PROCESS_POWER_THROTTLING_STATE state{};
@@ -55,12 +132,25 @@ void Platform_LogHost()
     }
 }
 
+static std::atomic<bool> s_ending{ false };   // the program ends: no thread makes itself slower any more (Thread_SetPriority)
+
+// Before the program ends: each of its threads below normal priority becomes a normal one. A process is gone only when each of its threads
+// has run once more to end itself, and on a full computer one below normal gets no processor for seconds. NVIDIA's D3D11 driver keeps one of
+// idle priority, and our own that build shaders are below normal (gx/renderer.cpp): the game had saved and ended, and its process was still
+// there 5 s later. Looked through again until none is left, because one can be made meanwhile
+static void RaiseSlowThreads()
+{
+    s_ending = true;
+    for (int pass = 0; pass < 10 && RaiseThreads(THREAD_PRIORITY_BELOW_NORMAL); pass++) {}
+}
+
 // both are the program ending on purpose: no crash report for this session (crash_report.h)
 void Platform_Terminate(int code)
 {
     void NativeReport_Write();
     NativeReport_Write();   // (the session's last native_report.txt, native_report.h)
     CrashReport_SessionEnd();
+    RaiseSlowThreads();
     // kill the process outright (no DLL detach, no static destructors); TerminateProcess
     // returns before the process is gone, so wait here until it is
     TerminateProcess(GetCurrentProcess(), (UINT)code);
@@ -83,6 +173,7 @@ void Platform_ExitProcess(int code)
     void NativeReport_Write();
     NativeReport_Write();   // (the session's last native_report.txt, native_report.h)
     CrashReport_SessionEnd();
+    RaiseSlowThreads();
     ExitProcess((UINT)code);   // the orderly way out
 }
 
@@ -344,7 +435,7 @@ std::atomic<bool> s_parentGone{ false };
 
 bool Platform_ParentGone() { return s_parentGone; }
 
-std::vector<std::string> Platform_ParentLines()
+void Platform_ParentListen()
 {
     static std::once_flag once;
     std::call_once(once, [] {
@@ -356,6 +447,11 @@ std::vector<std::string> Platform_ParentLines()
             if (pipe) s_parentGone = true;
         }).detach();
     });
+}
+
+std::vector<std::string> Platform_ParentLines()
+{
+    Platform_ParentListen();
     std::lock_guard g(s_parentMutex);
     std::vector<std::string> out;
     out.swap(s_parentLines);
@@ -658,6 +754,7 @@ void Thread_SetName(const char* name)
 
 void Thread_SetPriority(ThreadPriority p)
 {
+    if (s_ending && p != ThreadPriority::TimeCritical) return;   // (RaiseSlowThreads)
     SetThreadPriority(GetCurrentThread(),
                       p == ThreadPriority::TimeCritical ? THREAD_PRIORITY_TIME_CRITICAL : THREAD_PRIORITY_BELOW_NORMAL);
 }

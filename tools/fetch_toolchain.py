@@ -28,8 +28,8 @@ and linux-clang presets) uses.
 
 Usage:
   python tools/fetch_toolchain.py --dest <folder> [--cache build/toolchain-cache]
-      [--platform windows|linux]
-  python tools/fetch_toolchain.py --developer [--cache ...] [--platform windows|linux]
+      [--platform windows|linux|macos]
+  python tools/fetch_toolchain.py --developer [--cache ...] [--platform windows|linux|macos]
   python tools/fetch_toolchain.py --print-developer-dir [--cache ...] [--platform ...]
   python tools/fetch_toolchain.py --mingw [--cache ...]          (Windows, after --developer)
   python tools/fetch_toolchain.py --print-mingw-dir [--cache ...]
@@ -57,6 +57,10 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 LLVM_VERSION = '23.1.7'
 LLVM_MAJOR = LLVM_VERSION.split('.')[0]
+# macOS: LLVM's project publishes no macOS build of 23.1.7 (its last one is 23.1.5, looked up Dec 22
+# 2026), so the Mac uses that one: the same release series, two bug-fix releases older. Drop this
+# line when a pin exists for all systems again.
+LLVM_VERSION_MACOS = '23.1.5'
 PYTHON_VERSION = '3.15.2'
 # the Android app's CMake and Ninja (built for the phone from their source with the patches in
 # tools/android-toolchain/, tools/build_android_toolchain.sh): the Xbox 360 build kit's
@@ -86,7 +90,23 @@ FILES = {
                    f'cpython-{PYTHON_VERSION}%2B20261201-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz',
                    '45b4e4173efa8ffffa57af181517e4d62fed031c26e6dcff7962b356a0e34e21'),
     },
+    # macOS on Apple silicon: the same two sources as Linux. (SHA-256s as GitHub lists them.)
+    'macos': {
+        'llvm': (f'https://github.com/llvm/llvm-project/releases/download/llvmorg-{LLVM_VERSION_MACOS}/'
+                 f'LLVM-{LLVM_VERSION_MACOS}-macOS-ARM64.tar.zst',
+                 '503de30ef90311e0b143623801b19af2250adac6d69faed65ad0051170202e3b'),
+        'python': ('https://github.com/astral-sh/python-build-standalone/releases/download/20261201/'
+                   f'cpython-{PYTHON_VERSION}%2B20261201-aarch64-apple-darwin-install_only_stripped.tar.gz',
+                   'ac90c9e182067ede2a0d1d7009002a10863d3c3ae2ed1a6bf89335c5b055455c'),
+    },
 }
+
+
+def llvm_version(platform):
+    """The LLVM release a platform uses: the one pin, except on macOS (LLVM_VERSION_MACOS)."""
+    return LLVM_VERSION_MACOS if platform == 'macos' else LLVM_VERSION
+
+
 
 # Licence texts shipped with them (licenses/<name>): LLVM's own (its Windows release has none
 # at the top), and the libraries LLVM's binaries link in: zlib and zstd (both), rpmalloc
@@ -111,8 +131,8 @@ LICENSES = {
 README = f"""The tools in tools/llvm and python/ are separate programs that {{app}} runs to build the
 game's code on this PC from your own disc. They are not part of {{app}} itself.
 
-tools/llvm: clang and lld from LLVM {LLVM_VERSION} (https://github.com/llvm/llvm-project/releases/tag/llvmorg-{LLVM_VERSION}),
-  unchanged (on Linux with their symbol tables stripped), with clang's headers. Licence: Apache-2.0 WITH LLVM-exception (LLVM-LICENSE.txt,
+tools/llvm: clang and lld from LLVM {{llvm}} (https://github.com/llvm/llvm-project/releases/tag/llvmorg-{{llvm}}),
+  unchanged (on Linux and macOS with their symbol tables stripped), with clang's headers. Licence: Apache-2.0 WITH LLVM-exception (LLVM-LICENSE.txt,
   clang-LICENSE.txt, lld-LICENSE.txt). They contain zlib (zlib-LICENSE.txt), zstd
   (zstd-LICENSE.txt), rpmalloc (rpmalloc-LICENSE.txt) and libxml2 (libxml2-Copyright.txt).
 {{python}}
@@ -126,14 +146,16 @@ PYTHON_README = {
   unchanged.
   Licence: Python-LICENSE.txt (PSF License Agreement and the licences of what it contains).""",
 }
+PYTHON_README['macos'] = PYTHON_README['linux']   # (the same project's build, without the same parts)
 
 # the LLVM files the game-code build uses (paths inside the release, after its top folder),
 # each with the name it gets. In the Linux release bin/clang and bin/ld.lld are symbolic links
 # (to clang-<major> and lld): the files they point to are taken under the links' names (lld
-# picks what it links for by the name it is started as, ld.lld: ELF)
+# picks what it links for by the name it is started as, ld.lld: ELF, ld64.lld: macOS's Mach-O)
 LLVM_KEEP = {
     'windows': {'bin/clang.exe': 'bin/clang.exe', 'bin/lld-link.exe': 'bin/lld-link.exe'},
     'linux': {f'bin/clang-{LLVM_MAJOR}': 'bin/clang', 'bin/lld': 'bin/ld.lld'},
+    'macos': {f'bin/clang-{LLVM_MAJOR}': 'bin/clang', 'bin/lld': 'bin/ld64.lld'},
 }
 
 # --developer: the programs the program's own build uses, by the name each is started as, with
@@ -144,7 +166,7 @@ LLVM_KEEP = {
 # On Windows the release has them as separate identical files, on Linux as symbolic links.
 DEV_TOOLS = {   # program: (other names, required on windows, required on linux)
     'clang': (('clang++', 'clang-cl', 'clang-cpp'), True, True),
-    'lld': (('lld-link', 'ld.lld'), True, True),
+    'lld': (('lld-link', 'ld.lld', 'ld64.lld'), True, True),
     'llvm-ar': (('llvm-ranlib', 'llvm-lib', 'llvm-dlltool'), True, True),
     'llvm-mt': ((), True, False),          # the Windows manifest tool (CMAKE_MT)
     # resource compilers (the program's build uses the SDK's rc.exe; llvm-windres, llvm-rc's GNU
@@ -229,12 +251,12 @@ def default_cache():
 
 
 def host_platform():
-    return 'windows' if os.name == 'nt' else 'linux'
+    return 'windows' if os.name == 'nt' else 'macos' if sys.platform == 'darwin' else 'linux'
 
 
 def developer_dir(cache, platform):
     """Where --developer puts the compiler set of this pin: changing LLVM_VERSION moves it."""
-    return os.path.join(os.path.abspath(cache), f'llvm-{LLVM_VERSION}-{platform}-dev')
+    return os.path.join(os.path.abspath(cache), f'llvm-{llvm_version(platform)}-{platform}-dev')
 
 
 def extract_llvm_developer(archive, out, platform, want_sha):
@@ -245,7 +267,7 @@ def extract_llvm_developer(archive, out, platform, want_sha):
     mark = os.path.join(out, DEV_MARK)
     stamp = f'{os.path.basename(archive)} {want_sha}\n'
     if os.path.exists(mark) and open(mark, encoding='utf-8').read() == stamp:
-        print(f'LLVM {LLVM_VERSION} developer tools: {out} (already there)')
+        print(f'LLVM {llvm_version(platform)} developer tools: {out} (already there)')
         return out
     if os.path.exists(out):
         sys.exit(f'fetch_toolchain: {out} exists but is not a complete copy of {os.path.basename(archive)}: '
@@ -292,7 +314,7 @@ def extract_llvm_developer(archive, out, platform, want_sha):
             os.makedirs(os.path.dirname(target), exist_ok=True)
             with t.extractfile(m) as src, open(target, 'wb') as dst:
                 shutil.copyfileobj(src, dst, 1 << 20)
-            if platform == 'linux' and rel.startswith('bin/'):
+            if platform != 'windows' and rel.startswith('bin/'):
                 os.chmod(target, 0o755)
             copied += 1
     if not os.path.isdir(os.path.join(tmp, *res.split('/'), 'include')):
@@ -309,7 +331,7 @@ def extract_llvm_developer(archive, out, platform, want_sha):
     with open(os.path.join(tmp, DEV_MARK), 'w', encoding='utf-8', newline='\n') as f:
         f.write(stamp)
     os.replace(tmp, out)
-    print(f'LLVM {LLVM_VERSION} developer tools: {copied} files in {out}')
+    print(f'LLVM {llvm_version(platform)} developer tools: {copied} files in {out}')
     return out
 
 
@@ -589,36 +611,45 @@ def extract_llvm(archive, dest, platform):
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 with t.extractfile(m) as src, open(target, 'wb') as dst:
                     shutil.copyfileobj(src, dst, 1 << 20)
-                if platform == 'linux' and rel.startswith('bin/'):
+                if platform != 'windows' and rel.startswith('bin/'):
                     os.chmod(target, 0o755)
                 found.add(rel)
     missing = set(keep) - found
     if missing or not any(f.startswith(inc) for f in found):
         sys.exit(f'fetch_toolchain: the LLVM release lacks {sorted(missing) or "clang headers"}')
-    if platform == 'linux':
-        strip_symbols([os.path.join(out, *keep[rel].split('/')) for rel in keep])
-    print(f'LLVM {LLVM_VERSION}: {len(found)} files in {out}')
+    if platform != 'windows':
+        strip_symbols([os.path.join(out, *keep[rel].split('/')) for rel in keep], platform)
+    print(f'LLVM {llvm_version(platform)}: {len(found)} files in {out}')
 
 
-def strip_symbols(files):
+def strip_symbols(files, platform):
     """LLVM's Linux release keeps its symbol tables in clang and ld.lld ("not stripped"): names
     only someone debugging LLVM itself needs, 36 MB of clang and 68 MB of lld. The Windows
     release keeps them in separate .pdb files that aren't shipped. strip takes them out; the
     code is the same. (Without a strip command they stay: bigger, nothing else changes.)"""
+    # (the Mac's: strip changes the file, so its signature no longer fits, and Apple silicon runs
+    # nothing without a valid one. Apple's strip signs a linker-signed file again by itself; the
+    # codesign after it is for every other case. Both come with macOS's developer tools: packaging
+    # happens on a machine that has them, never on a player's)
+    flags = ['-x'] if platform == 'macos' else ['--strip-all']
     tool = shutil.which('strip')
+    if platform == 'macos' and sys.platform != 'darwin':
+        tool = None
     if not tool:
         print('note: no strip command: clang and ld.lld keep their symbol tables')
         return
     for f in files:
         before = os.path.getsize(f)
-        subprocess.run([tool, '--strip-all', f], check=True)
+        subprocess.run([tool, *flags, f], check=True)
+        if platform == 'macos':
+            subprocess.run(['codesign', '--force', '--sign', '-', f], check=True)
         print(f'stripped {os.path.basename(f)}: {before >> 20} -> {os.path.getsize(f) >> 20} MB')
 
 
 # What the Linux Python leaves out (paths inside it, after python/): the Tk GUI toolkit (Tcl/Tk
 # and tkinter), headers and build files (include/, share/, pkgconfig, the config-* folder with
 # a static libpython), Python's own tests and test modules, IDLE, the turtle demo, pip with
-# its installer (ensurepip), venv and pydoc's topic data: the build scripts (tools/*.py) use
+# its installer (ensurepip), venv, pydoc's topic data and _dbm (with Berkeley DB in it): the build scripts (tools/*.py) use
 # none of them. That is about 70 of its 113 MB. (The Windows embeddable package has none of
 # these to begin with.)
 _PY = 'lib/python' + PYTHON_VERSION.rsplit('.', 1)[0]
@@ -628,7 +659,7 @@ PYTHON_SKIP = (
     f'{_PY}/test/', f'{_PY}/idlelib/', f'{_PY}/tkinter/', f'{_PY}/turtledemo/', f'{_PY}/turtle.py',
     f'{_PY}/ensurepip/', f'{_PY}/venv/', f'{_PY}/pydoc_data/', f'{_PY}/__phello__/',
     f'{_PY}/site-packages/pip', f'{_PY}/config-', f'{_PY}/lib-dynload/_tkinter',
-    f'{_PY}/lib-dynload/_test', f'{_PY}/lib-dynload/xxlimited', f'{_PY}/lib-dynload/_xxtestfuzz',
+    f'{_PY}/lib-dynload/_dbm.', f'{_PY}/lib-dynload/_test', f'{_PY}/lib-dynload/xxlimited', f'{_PY}/lib-dynload/_xxtestfuzz',
 )
 
 
@@ -637,6 +668,20 @@ def python_skipped(member):
     in the archive (python/...)."""
     rel = member.split('/', 1)[1] if '/' in member else ''
     return rel.startswith(PYTHON_SKIP) or (rel.startswith('bin/python') and rel.endswith('-config'))
+
+
+def copy_python_parts(lic):
+    """The licences of the libraries built into Python (OpenSSL, libffi ...): its own LICENSE.txt doesn't have them."""
+    shutil.copyfile(os.path.join(REPO, *'data/licenses/python-parts.txt'.split('/')), os.path.join(lic, 'python-parts.txt'))
+
+
+def android_licences(lic, cache):
+    """The licences of the tools in the Android app's build kit, which come from elsewhere (tools/package_android.sh): LLVM's, built
+    without the libraries its own releases have in them, and Python's libraries."""
+    os.makedirs(lic, exist_ok=True)
+    for name in ('LLVM-LICENSE.txt', 'clang-LICENSE.txt', 'lld-LICENSE.txt'):
+        shutil.copyfile(fetch(*LICENSES[name], os.path.join(cache, 'licenses', name)), os.path.join(lic, name))
+    copy_python_parts(lic)
 
 
 def extract_python(archive, dest):
@@ -662,6 +707,8 @@ def extract_python(archive, dest):
             t.extractall(dest, members=kept, filter='tar')
         licence = os.path.join(out, 'lib', f'python{PYTHON_VERSION.rsplit(".", 1)[0]}', 'LICENSE.txt')
     os.makedirs(os.path.join(dest, 'licenses'), exist_ok=True)
+    if not archive.endswith('.zip'):   # (the Windows one's LICENSE.txt has them)
+        copy_python_parts(os.path.join(dest, 'licenses'))
     shutil.copyfile(licence, os.path.join(dest, 'licenses', 'Python-LICENSE.txt'))
     print(f'Python {PYTHON_VERSION}: {out}')
 
@@ -684,7 +731,11 @@ def main():
                          "into the cache's mingw-<pins> folder, and compiler-rt's builtins and llvm-windres into "
                          "the --developer LLVM folder (run --developer first); prints the folder")
     ap.add_argument('--print-mingw-dir', action='store_true', help='print where --mingw puts it and stop')
+    ap.add_argument('--android-licences', metavar='FOLDER', help="only the licences of the tools in the Android app's build kit")
     a = ap.parse_args()
+    if a.android_licences:
+        android_licences(a.android_licences, a.cache)
+        return
     if a.print_mingw_dir:
         print(mingw_dir(a.cache))
         return
@@ -702,7 +753,7 @@ def main():
         name = urllib.parse.unquote(url.rsplit('/', 1)[1])
         if os.path.exists(mark) and open(mark, encoding='utf-8').read() == f'{name} {want}\n':
             # complete already: the archive itself isn't needed (CI caches only this folder)
-            print(f'LLVM {LLVM_VERSION} developer tools: {out} (already there)')
+            print(f'LLVM {llvm_version(platform)} developer tools: {out} (already there)')
             return
         extract_llvm_developer(fetch(url, want, a.cache), out, platform, want)
         return
@@ -721,7 +772,7 @@ def main():
     for name, (url, want) in LICENSES.items():
         shutil.copyfile(fetch(url, want, os.path.join(a.cache, 'licenses', name)), os.path.join(lic, name))
     with open(os.path.join(lic, 'README-tools.txt'), 'w', newline='\n') as f:
-        f.write(README.format(app=a.app, python=PYTHON_README[a.platform]))
+        f.write(README.format(app=a.app, llvm=llvm_version(a.platform), python=PYTHON_README[a.platform]))
     print(f'licences: {lic}')
 
 

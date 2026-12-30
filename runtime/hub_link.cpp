@@ -2,6 +2,7 @@
 // A game the hub plays, talking to it (hub_link.h).
 #include "hub_link.h"
 #include "config.h"
+#include "hub_gone.h"
 #include "log.h"
 #include "cpu/cpu.h"
 #include "family/family_core.h"
@@ -212,7 +213,7 @@ void Thread()
     {
         for (const std::string& cmd : Platform_ParentLines()) Command(cmd);
         // the hub is gone without a "stop" (it crashed or was ended from outside): nobody shows this
-        // game or can stop it any more, so it saves and ends, as at Stop
+        // game or can stop it any more, so it saves and ends, as at Stop (if this thread hangs: hub_gone.h)
         if (Platform_ParentGone() && !FamilyHost_Ending())
         {
             LOG_WARN("hub: the hub has gone; the game saves and ends");
@@ -280,10 +281,17 @@ void HubLink_Ended(bool stopped)
     if (s_started) Platform_ParentSend(stopped ? "@@hub state ended" : "@@hub state gave-up");
 }
 
+bool HubLink_AskRestart()
+{
+    if (s_started) Platform_ParentSend("@@hub reset-failed");
+    return s_started;
+}
+
 void HubLink_Start()
 {
     s_started = true;
     HubLink_Init();
+    HubGone_Watch();
     LOG_INFO("hub: playing for the hub (commands on the input)");
     std::thread(Thread).detach();
 }

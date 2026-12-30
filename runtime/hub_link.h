@@ -20,7 +20,7 @@
 //                @@hub camera 1 <name> | @@hub camera 0 (a webcam is open for the game / closed:
 //                the hub's "Camera on" indicator; motion/camera_gate.h)
 //   The hub's end of the pipe closed without a "stop": the hub crashed or was ended from outside.
-//   The game saves and ends itself, as at "stop".
+//   The game saves and ends itself, as at "stop"; and if it hangs, another thread ends it (hub_gone.h).
 #pragma once
 
 #include <string>
@@ -29,6 +29,9 @@
 void HubLink_Start();
 // The process goes now: the game's end is through (stopped), or took too long. Nothing without a hub
 void HubLink_Ended(bool stopped);
+// The game wants to start anew, and this process can't do that by itself: the hub ends it ("stop") and starts the game again.
+// False: there is no hub
+bool HubLink_AskRestart();
 // The Android app's game menu (the game in the app's own process, no hub): the settings as the
 // game starts them (what a reload compares with), and one of the hub's commands above, run here
 void HubLink_Init();

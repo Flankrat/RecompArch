@@ -387,6 +387,17 @@ void TestWays()
             same &= got[n] == 0x11110000 + n;
         Check(same && !(b.Get(ChannelAt(1)) & 0x100), "pixels come back as they were sent");
     }
+    {   // the film decoder's two transfers while it rests itself: 8 groups go in before any order, and the last 8 come out after it is done
+        constexpr uint32_t FILM = 0x10002000, OUT = 0x1000B000, IN = 0x1000B400;
+        Bench b;
+        b.Put(IN + 0x10, 0x100000), b.Put(IN + 0x20, 8), b.Put(IN, 0x101), b.Wait();
+        Check(!(b.Get(IN) & 0x100) && !b.Get(IN + 0x20) && (b.Get(FILM + 0x20) >> 8 & 15) == 8, "a resting film decoder's store is filled");
+        b.Put(IN + 0x10, 0x100080), b.Put(IN + 0x20, 16), b.Put(IN, 0x101); // the rest of one square, which becomes 32 groups of 16-bit colours
+        b.Put(FILM, 7u << 28 | 1u << 27 | 1), b.Put(OUT + 0x10, 0x200000), b.Put(OUT + 0x20, 24), b.Put(OUT, 0x100), b.Wait();
+        Check(!(b.Get(OUT) & 0x100) && !b.h.film.busy, "all but the last 8 groups are fetched, and it rests");
+        b.Put(OUT + 0x20, 8), b.Put(OUT, 0x100), b.Wait();
+        Check(!(b.Get(OUT) & 0x100) && !b.Get(OUT + 0x20), "and those are fetched from it while it rests");
+    }
 }
 
 void TestLists()

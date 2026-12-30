@@ -4,7 +4,8 @@
 a checked texture on a tilted quad drawn by a vertex program, a blended triangle over it, a
 stencil-masked quad, a render target used as a texture, and a texture drawn small, with its mip levels in
 other colours, and a square whose texel is found by two dot products, and a
-2D copy of the picture, part of which is drawn beside it, and a
+2D copy of the picture, part of which is drawn beside it, a square with
+a texture of another channel order, a square moved by two bones (fixed function, vertex blending), a
 square whose vertices, surface, 2D copy and texture all lie in RAM's first mirror, one whose palette does, one drawn
 into a surface by its name in the tiled aperture and read by the other name, and a
 square drawn into a surface of 5:5:5 bits and from there into the picture. A visibility test counts a quad of 60x40 pixels half behind another (GET_REPORT at 80B00000:
@@ -26,7 +27,7 @@ import sys
 out = bytearray()
 u32 = lambda *v: out.extend(struct.pack('<%dI' % len(v), *v))
 f2u = lambda f: struct.unpack('<I', struct.pack('<f', f))[0]
-FB, ZB, TEX, VB, RT, REPORT, MIP, ONE, COPY, FIVE = 0x80100000, 0x80400000, 0x80800000, 0x80900000, 0x80A00000, 0x80B00000, 0x04B10000, 0x80B20000, 0x80C00000, 0x80E00000
+FB, ZB, TEX, VB, RT, REPORT, MIP, ONE, COPY, FIVE, SKIN = 0x80100000, 0x80400000, 0x80800000, 0x80900000, 0x80A00000, 0x80B00000, 0x04B10000, 0x80B20000, 0x80C00000, 0x80E00000, 0x80910000
 P = 0x7FFFFFFF
 # named by RAM's first mirror, as MmGetPhysicalAddress names memory from a game's heap: MIP above and these
 VERTS2, RT2, COPY2, PALETTE = 0x04920000, 0x04E40000, 0x04E80000, 0x04EC0000
@@ -78,11 +79,14 @@ verts += [V(500, 20, .1 * Z, 1, 0xFFFFFFFF, 0, 0), V(516, 20, .1 * Z, 1, 0xFFFFF
           V(460, 20, .1 * Z, 1, 0xFFFFFFFF, 0, 0), V(480, 20, .1 * Z, 1, 0xFFFFFFFF, 1, 0), V(480, 40, .1 * Z, 1, 0xFFFFFFFF, 1, 1), V(460, 40, .1 * Z, 1, 0xFFFFFFFF, 0, 1),
           V(420, 20, .1 * Z, 1, 0xFFFFFFFF, 460, 20), V(440, 20, .1 * Z, 1, 0xFFFFFFFF, 480, 20), V(440, 40, .1 * Z, 1, 0xFFFFFFFF, 480, 40), V(420, 40, .1 * Z, 1, 0xFFFFFFFF, 460, 40),
           V(0, 0, .1 * Z, 1, 0xFF20C840, 0, 0), V(64, 0, .1 * Z, 1, 0xFF20C840, 0, 0), V(64, 64, .1 * Z, 1, 0xFF20C840, 0, 0), V(0, 64, .1 * Z, 1, 0xFF20C840, 0, 0),
-          V(380, 20, .1 * Z, 1, 0xFFFFFFFF, 0, 0), V(400, 20, .1 * Z, 1, 0xFFFFFFFF, 20, 0), V(400, 40, .1 * Z, 1, 0xFFFFFFFF, 20, 20), V(380, 40, .1 * Z, 1, 0xFFFFFFFF, 0, 20)]
+          V(380, 20, .1 * Z, 1, 0xFFFFFFFF, 0, 0), V(400, 20, .1 * Z, 1, 0xFFFFFFFF, 20, 0), V(400, 40, .1 * Z, 1, 0xFFFFFFFF, 20, 20), V(380, 40, .1 * Z, 1, 0xFFFFFFFF, 0, 20),
+          V(340, 20, .1 * Z, 1, 0xFFFFFFFF, 0, 0), V(360, 20, .1 * Z, 1, 0xFFFFFFFF, 1, 0), V(360, 40, .1 * Z, 1, 0xFFFFFFFF, 1, 1), V(340, 40, .1 * Z, 1, 0xFFFFFFFF, 0, 1)]
 LINES = len(verts)
 verts += [V(20.5 + 30 * k, 20.5, .01 * Z, 1, 0xFFFFFF00, 0, 0) for k in range(4)] + [V(20, 60 + 10 * k + .5, .01 * Z, 1, 0xFF00FF00, 0, 0) if s == 0 else V(120, 60 + 10 * k + .5, .01 * Z, 1, 0xFF00FF00, 0, 0) for k in range(3) for s in range(2)]
 verts += [V(20, 100.5, .01 * Z, 1, 0xFF00FFFF, 0, 0), V(60, 130.5, .01 * Z, 1, 0xFF00FFFF, 0, 0), V(100, 100.5, .01 * Z, 1, 0xFF00FFFF, 0, 0), V(140, 130.5, .01 * Z, 1, 0xFF00FFFF, 0, 0)]
 page(VB, b''.join(verts))
+# position, weight of the first bone, colour
+page(SKIN, b''.join(struct.pack('<4fI', x, y, .1 * Z, .5, 0xFFC800C8) for x, y in ((0, 0), (20, 0), (20, 20), (0, 20))))
 page(VERTS2, b''.join(V(x, y, .1 * Z, 1, 0xFFE0A020, 0, 0) for x, y in ((0, 0), (64, 0), (64, 64), (0, 64)))
      + b''.join(V(300 + x, 42 + y, .1 * Z, 1, 0xFFFFFFFF, x, y) for x, y in ((0, 0), (12, 0), (12, 12), (0, 12))))
 page(RT2, bytes(64 * 256))
@@ -114,7 +118,8 @@ def quad(first, scale=None):
 
 common = [(0x1E94, 2), (0x1EA0, 0), (0x358, 0x01010101), (0x30C, 1), (0x354, 0x203), (0x35C, 1), (0x300, 0), (0x304, 0), (0x32C, 0), (0x308, 0)]
 stride = 28
-common += [(0x1720, VB & P), (0x1760, 2 | 4 << 4 | stride << 8), (0x172C, (VB & P) + 16), (0x176C, 0 | 4 << 4 | stride << 8), (0x1744, (VB & P) + 20), (0x1784, 2 | 2 << 4 | stride << 8)]
+arrays = [(0x1720, VB & P), (0x1760, 2 | 4 << 4 | stride << 8), (0x172C, (VB & P) + 16), (0x176C, 0 | 4 << 4 | stride << 8), (0x1744, (VB & P) + 20), (0x1784, 2 | 2 << 4 | stride << 8)]
+common += arrays
 # one combiner stage: r0 = t0 * v0 (colour and alpha); final: r0
 common += [(0xAC0, 8 << 24 | 4 << 16), (0x260, 0x18 << 24 | 0x14 << 16), (0x1E40, 0xC << 4), (0xAA0, 0xC << 4), (0x1E60, 1), (0x1E70, 1),
            (0x288, 0x0000000C), (0x28C, 0x00001C00)]
@@ -185,6 +190,14 @@ for frame in range(2):
     # a square of (32, 200, 64), all of it whole fives of bits, into X1R5G5B5, then drawn from there
     m += [(0x200, 64 << 16), (0x204, 64 << 16), (0x20C, 128), (0x210, FIVE & P), (0x214, ZB & P), (0x208, 0x121), (0x30C, 0), (0x35C, 0), (0x1E70, 0), (0xAC0, 4 << 24 | 0x20 << 16)] + quad(35)
     m += surface(FB, 640, 480, 2560) + texture(FIVE, 64, 64, 128, 3) + [(0x1B04, 0x1C << 8 | 1 << 16), (0x1E70, 1), (0xAC0, 8 << 24 | 0x20 << 16)] + quad(39)
+    # FFFF0000 read as A8B8G8R8 (swizzled) is blue
+    m += texture(MIP, 64, 64, 256) + [(0x1B04, 0x3A << 8 | 1 << 16 | 6 << 20 | 6 << 24)] + quad(43)
+    # two bones, half each: one moves the square 240 to the right, the other 360; so it lies at 300. The composite matrix
+    # holds only the projection then (here: nothing), so without the blending the square stays in the corner
+    matrix = lambda at, dx, dy: [(at + 4 * k, f2u(v)) for k, v in enumerate((1, 0, 0, dx, 0, 1, 0, dy, 0, 0, 1, 0, 0, 0, 0, 1))]
+    m += matrix(0x480, 240, 20) + matrix(0x4C0, 360, 20) + matrix(0x680, 0, 0) + [(0x1E94, 0), (0x328, 1), (0x1E70, 0), (0xAC0, 0x20 << 24 | 4 << 16), (0x260, 0x30 << 24 | 0x14 << 16)]
+    m += [(0x1720, SKIN & P), (0x1760, 2 | 3 << 4 | 20 << 8), (0x1724, (SKIN & P) + 12), (0x1764, 2 | 1 << 4 | 20 << 8), (0x172C, (SKIN & P) + 16), (0x176C, 0 | 4 << 4 | 20 << 8), (0x1784, 2)]
+    m += quad(0) + [(0x1E94, 2), (0x328, 0), (0x1764, 2)] + arrays
     m += [(0x1E70, 0), (0xAC0, 0x20 << 24 | 4 << 16), (0x260, 0x30 << 24 | 0x14 << 16), (0x30C, 1), (0x35C, 1)] + quad(19)
     m += [(0x17C8, 1), (0x17CC, 1)] + quad(23) + [(0x17CC, 0), (0x17D0, 1 << 24 | REPORT & 0xFFFFFF)]
     if '--lines' in sys.argv:

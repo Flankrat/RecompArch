@@ -1430,12 +1430,14 @@ class FuncGen:
     # ---------------------------------------------------------------- jumps, calls and returns
 
     def _jump_to_function_address(self, source, target):
-        """Control goes on at target: its label (an interrupt check first when the jump goes
-        backwards), else a tail call (R4.6.1)."""
+        """Control goes on at target: its label, else a tail call (R4.6.1); an interrupt check
+        first when the jump goes backwards. (Also into another function: a loop can be spread
+        over several, and one of its jumps goes backwards. One that waits for what an interrupt
+        handler writes would never end.)"""
+        check = ['PPC_CHECK_IRQ();'] if target <= source else []
         if self._inside_function(target):
-            check = ['PPC_CHECK_IRQ();'] if target <= source else []
             return check + [f'goto {self._label(target)};']
-        return self._tail_call_lines(target)
+        return check + self._tail_call_lines(target)
 
     def _jump_lines(self, site, target):
         """A branch without link to target, from the function or from an inserted code."""

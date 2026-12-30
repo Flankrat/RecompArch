@@ -345,6 +345,7 @@ std::error_code Remove(const fs::path& path)
 }
 std::error_code Rename(const fs::path& from, const fs::path& to)
 {
+    const SaveWriting writing;   // (the file's new contents, then its new name)
     std::error_code e;
     if (!fs::is_directory(to.parent_path(), e) || IsGone(to.parent_path())) return std::make_error_code(std::errc::no_such_file_or_directory);
     // (a folder never takes a file's place, nor a file a folder's: Windows would delete the file)
@@ -434,6 +435,7 @@ bool Within(const fs::path& file, const fs::path& folder) { return IsWithin(file
 Ended End(bool cutOff, std::string& why)
 {
     if (s_folders.empty()) return Ended::Whole;
+    const SaveWriting writing;   // (all files of a save, not only each: platform/save_gate.h)
     if (cutOff) Settle();
     std::error_code e;
     Ended how = Ended::Whole;

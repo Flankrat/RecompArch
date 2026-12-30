@@ -57,7 +57,9 @@ endfunction()
 set(RECOMP_POSE_INCLUDE "")
 set(RECOMP_POSE_DIR ${RECOMP_OUT_DIR}/pose)
 set(_ort_ok FALSE)
-if(WIN32)
+if(MACOS)
+    # (no camera backend there yet, so no pose model either: nothing is downloaded)
+elseif(WIN32)
     recomp_pose_fetch(onnxruntime-win-x64-${_ort_version}.zip
         c6ba983baf5681af108599675d2a89c2d145512d02de28aed0bff177cd0ba949
         https://github.com/microsoft/onnxruntime/releases/download/v${_ort_version}/onnxruntime-win-x64-${_ort_version}.zip
@@ -84,6 +86,7 @@ else()
         endif()
     endif()
 endif()
+if(NOT MACOS)
 recomp_pose_fetch(pose_estimation_mediapipe_2023mar.onnx
     9d89c599319a18fb7d2e28451a883476164543182bafca5f09eb2cf767ed2f3f
     ${_zoo}/pose_estimation_mediapipe/pose_estimation_mediapipe_2023mar.onnx)
@@ -93,6 +96,7 @@ recomp_pose_fetch(person_detection_mediapipe_2023mar.onnx
 recomp_pose_fetch(mediapipe-LICENSE
     58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd
     ${_zoo_raw}/pose_estimation_mediapipe/LICENSE)
+endif()
 
 if(_ort_ok AND pose_estimation_mediapipe_2023mar.onnx_OK AND person_detection_mediapipe_2023mar.onnx_OK AND mediapipe-LICENSE_OK)
     # unpacked once per archive (the folder named after it)

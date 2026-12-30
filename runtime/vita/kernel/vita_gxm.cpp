@@ -3,7 +3,7 @@
 // Names, numbers and structures: VitaSDK's public headers. Which errors come when, the two workers' order and the places of shader code are
 // what Vita3K found out (modules/SceGxm/SceGxm.cpp, 187b09e, GPL-2.0-or-later); the code is ours.
 //
-// Assumed: a scene is drawn the moment the graphics processor gets to it, it takes no time; a render target needs 256 KB; only whole blocks
+// Assumed: how long a scene takes (SceneTime); what it needs is read the moment the graphics processor gets to it; a render target needs 256 KB; only whole blocks
 // of our own are where handles point to, so a program that looks into one sees zeros.
 #include <algorithm>
 #include <cstring>
@@ -29,6 +29,27 @@ void VitaGraphics::Happened(uint32_t sync, uint64_t event)
 {
     if (const auto it = syncs.find(sync); it != syncs.end()) it->second.done = std::max(it->second.done, event);
 }
+// How long the graphics processor works on a scene, in the console's cycles: 2 ns for each pixel of the scene's valid region (half a billion pixels a second),
+// a millisecond for a whole screen. A guess on the slow side: no public measurement is known, and specifications give 0.8 to 4 billion pixels a second. What
+// is drawn in the scene isn't counted, so an empty one costs as much as a full one: its picture is fetched and stored all the same. That it is something at
+// all matters: a program that never waits for the screen (SDL 3 does that unless it is told otherwise) is held back by nothing else. With no time at all it
+// made hundreds of pictures between two of the screen's beats, and the PC had to draw every one of them
+uint64_t VitaGraphics::SceneTime(const Scene& s) const { return std::max<uint64_t>(s.pixels * 2 * VitaKernel::kCyclesPerUs / 1000, 1); }
+// The scenes the graphics processor is through with by now
+void VitaGraphics::Finish(VitaKernel& k)
+{
+    while (!working.empty() && working.front().until <= k.Cycles())
+    {
+        const Working w = working.front();
+        working.pop_front();
+        Happened(w.sync, w.mark);
+        for (const Notification& n : {w.vertex, w.fragment})
+            if (n.address) k.memory.Write(n.address, n.value);
+        // Those who wait for this scene's notification are asked now, before the next scene may write another value to the same word
+        if (w.vertex.address || w.fragment.address)
+            if (VitaKernel::Object* const o = k.FindObject(moment, VitaKernel::Object::Moment)) k.Look(*o);
+    }
+}
 void VitaGraphics::Go(VitaKernel& k)
 {
     for (uint64_t before = ~0ull; before != picturesGiven;)      // again when a thread that waited for a place in the display queue got one
@@ -40,12 +61,9 @@ void VitaGraphics::Go(VitaKernel& k)
             scenes.pop_front();
             if (draw) draw(s);
             scenesDrawn++;
-            Happened(s.sync, s.mark);
-            for (const Notification& n : {s.vertex, s.fragment})
-                if (n.address) k.memory.Write(n.address, n.value);
-            // Those who wait for this scene's notification are asked now, before the next scene may write another value to the same word
-            if (s.vertex.address || s.fragment.address)
-                if (VitaKernel::Object* const o = k.FindObject(moment, VitaKernel::Object::Moment)) k.Look(*o);
+            // (its picture is there at once, which no program can count on; that it is done is told when its time is over, one scene after the other)
+            busyUntil = std::max(busyUntil, k.Cycles()) + SceneTime(s);
+            working.push_back({s.sync, s.mark, busyUntil, s.vertex, s.fragment});
         }
         if (!showing && !queue.empty() && Has(queue.front().before, queue.front().beforeAt) && Has(queue.front().next, queue.front().nextAt))
             if (VitaKernel::Thread* const t = k.FindThread(thread); t && !k.StartThread(*t, 0, 0))
@@ -56,10 +74,19 @@ void VitaGraphics::Go(VitaKernel& k)
         if (VitaKernel::Object* const o = k.FindObject(moment, VitaKernel::Object::Moment)) k.Look(*o);
     }
     GiveBack();
+    if (!working.empty())
+        k.At(working.front().until, [&k]
+        {
+            VitaGraphics& g = *k.Sys().graphics;
+            g.Finish(k);
+            g.Go(k);
+        });
 }
 bool VitaGraphics::Named(uint32_t sync) const
 {
     if (held.count(sync)) return true;
+    for (const Working& w : working)
+        if (w.sync == sync) return true;
     for (const Scene& s : scenes)
         if (s.sync == sync) return true;
     for (const auto& [at, c] : contexts)
@@ -164,7 +191,7 @@ uint32_t Terminate(K& k, C&)
     return k.WaitUntil(*k.FindObject(Of(k).moment, K::Object::Moment), [&k]
     {
         G& g = Of(k);
-        if (!g.queue.empty() || !g.scenes.empty()) return false;
+        if (!g.queue.empty() || !g.Idle()) return false;
         if (K::Thread* const t = g.thread ? k.FindThread(g.thread) : nullptr) k.DeleteThread(*t);
         k.memory.Take(g.driver, G::kDriver);
         auto hooks = std::move(g.draw);
@@ -340,7 +367,7 @@ uint32_t FinishContext(K& k, C& c)
     G& g = Of(k);
     if (!g.contexts.count(c.r[0])) return kPointer;
     if (k.Current().id == g.thread) return 0x805B0018;      // INVALID_THREAD, as Vita3K has it
-    return k.WaitUntil(*k.FindObject(g.moment, K::Object::Moment), [&k] { return Of(k).scenes.empty(); });
+    return k.WaitUntil(*k.FindObject(g.moment, K::Object::Moment), [&k] { return Of(k).Idle(); });
 }
 // flags, width and height, scenes and multisampling, its places, memory block
 uint32_t CheckTarget(K& k, uint32_t from, uint32_t (&p)[5])
@@ -371,7 +398,7 @@ uint32_t CreateTarget(K& k, C& c)
         if (const auto it = k.Sys().blocks.find((int)p[4]); it == k.Sys().blocks.end() || it->second.size < 0x40000) return kValue;
     const uint32_t h = g.NewHandle();
     if (!h) return kNoMemory;
-    g.targets[h] = {(uint16_t)p[1], (uint16_t)(p[1] >> 16), (int)p[4]};
+    g.targets[h] = {(uint16_t)p[1], (uint16_t)(p[1] >> 16), (int)p[4], p[2] >> 16};
     k.memory.Write(c.r[1], h);
     return 0;
 }
@@ -402,6 +429,8 @@ uint32_t BeginScene(K& k, C& c)
     uint32_t region[2] = {target->second.width - 1u, target->second.height - 1u};
     if ((c.r[3] && !ReadWords(k, c.r[3], region)) || (color && !ReadWords(k, color, s.colorSurface)) || (depth && !ReadWords(k, depth, s.depthSurface))) return kPointer;
     s.target = c.r[2];
+    // (the largest x and y that count; a region larger than the target counts as the whole target)
+    s.pixels = std::min<uint64_t>(region[0] + 1ull, target->second.width) * std::min<uint64_t>(region[1] + 1ull, target->second.height), s.samples = target->second.samples;
     s.sync = sync;
     s.after = sync ? g.syncs[sync].shown : 0;
     s.color = color, s.depth = depth;
@@ -441,6 +470,10 @@ uint32_t EndScene(K& k, C& c)
     it->second.scene = {};
     it->second.inScene = false;
     g.Go(k);
+    // Too many on their way: the program goes on when the graphics processor has caught up (kMostScenes). Not the display queue's own thread: the scenes may
+    // wait for the very picture that it is about to show. (The scene is given in any case, so a thread that may not wait gets no error)
+    if (k.Current().id == g.thread) return 0;
+    k.WaitUntil(*k.FindObject(g.moment, K::Object::Moment), [&k] { return Of(k).scenes.size() + Of(k).working.size() <= G::kMostScenes; });
     return 0;
 }
 

@@ -71,6 +71,8 @@ class PS2Library(ctypes.Structure):  # (the beginning of runtime/ps2/ps2_game.h'
 
 
 class LibraryTest(unittest.TestCase):
+    @unittest.skipIf(sys.platform == "darwin", "the PlayStation 2 isn't in the program on macOS yet (cmake/library_consoles.cmake), and Apple's linker "
+                     "takes no -z defs")
     def test_built_from_its_own_files_alone(self):
         cxx = clang()
         if not cxx:
@@ -90,7 +92,7 @@ class LibraryTest(unittest.TestCase):
             get = ctypes.CDLL(out).recomp_ps2_game
             get.restype = ctypes.POINTER(ctypes.c_uint32 * 3)
             abi, state, pieces = get(1).contents
-            self.assertEqual((abi, pieces), (3, 1))
+            self.assertEqual((abi, pieces), (4, 1))
             self.assertGreater(state, 512)  # (32 registers of 16 bytes at least)
 
     def found(self, *blocks):
@@ -138,6 +140,8 @@ class LibraryTest(unittest.TestCase):
             for given, there in ((missed, True), (None, False)):
                 files = core_ps2.recompile(elf, out, given)
                 self.assertEqual(any(os.path.basename(f) == "found0_table.cpp" for f in files), there)
+        if sys.platform == "darwin":
+            self.skipTest("no PlayStation 2 library on macOS (as above)")
         cxx = clang()
         if not cxx:
             self.skipTest("no clang++")
@@ -159,6 +163,7 @@ class LibraryTest(unittest.TestCase):
         return head + b"".join(struct.pack("<4I", unit, start, len(spans), len(jumps)) + b"".join(struct.pack("<2I", a, len(d)) for a, d in spans) + struct.pack(f"<{len(jumps)}I", *jumps) + b"".join(d for _, d in spans)
                                for unit, start, spans, *jumps in programs)
 
+    @unittest.skipIf(sys.platform == "darwin", "no PlayStation 2 library on macOS (as above)")
     def test_the_hubs_way(self):
         """tools/build_rom_code.py from the program file to the library: without found code, again, with found code of both kinds, and with a program more."""
         import build_game_dll
@@ -231,7 +236,7 @@ class LibraryTest(unittest.TestCase):
             self.assertIn("Piece p1_u0_0080 =", files["vu_programs0.cpp"])
             self.assertIn("{&vu_programs0}", files["library.cpp"])
         many = build_library.generate(elf, file(*[(1, 8 * n, [(8 * n, code)]) for n in range(20)]))[0]
-        self.assertEqual("".join(t for n, t in many.items() if n.startswith("vu_bodies")).count("static bool"), 1)  # (twenty times the same, elsewhere)
+        self.assertEqual("".join(t for n, t in many.items() if n.startswith("vu_bodies")).count("static bool"), 3)  # (twenty times the same, elsewhere: the block, and its two parts alone)
         # Where a jump by a register goes: nothing says it but what was seen while playing.
         far = [(0x40, struct.pack("<4I", 0x48000000 | 3 << 11, 0x2FF, *nop)), (0x200, code)]
         for jumps, there in (((), False), ((0x200,), True)):
@@ -240,6 +245,8 @@ class LibraryTest(unittest.TestCase):
         good = file(*two)
         for bad in (good[:-1], good[:30], file((2, 0, [(0, code)])), file((0, 0, [(0xFF8, code)])), file((1, 0, []))):
             self.assertFalse("vu_programs0.cpp" in build_library.generate(elf, bad)[0])
+        if sys.platform == "darwin":
+            self.skipTest("no PlayStation 2 library on macOS (as above)")
         cxx = clang()
         if not cxx:
             self.skipTest("no clang++")
@@ -252,7 +259,7 @@ class LibraryTest(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             get = ctypes.CDLL(lib).recomp_ps2_game
             get.restype = ctypes.POINTER(PS2Library)
-            self.assertEqual((get(3).contents.abi, get(3).contents.parts), (3, 1))
+            self.assertEqual((get(4).contents.abi, get(4).contents.parts), (4, 1))
 
     @staticmethod
     def large_programs(count, seed=0):
@@ -322,7 +329,10 @@ class LibraryTest(unittest.TestCase):
         t.join()
         turns.free = lambda: None  # (a system that doesn't say: as many as there are jobs)
         self.assertTrue(turns.fits(1 << 60))
-        self.assertGreater(build_library.free_memory(), 1 << 20)
+        if sys.platform == "darwin":  # (it doesn't say)
+            self.assertIsNone(build_library.free_memory())
+        else:
+            self.assertGreater(build_library.free_memory(), 1 << 20)
 
     def test_what_fails_is_left_out(self):
         """Found code the compiler can't do never fails the build; the program's own code does. What was done isn't done again, what was left out is."""

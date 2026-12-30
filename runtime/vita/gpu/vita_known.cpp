@@ -9,7 +9,9 @@
 // in shader_src beside it. The names, kinds and places each file lists of its parameters are those of the source named here.
 #include "vita_known.h"
 
+#include <algorithm>
 #include <cstddef>
+#include <iterator>
 
 namespace vita
 {
@@ -39,6 +41,10 @@ const KnownShader kKnown[] = {
 }   // namespace
 
 std::span<const KnownShader> KnownShaders() { return kKnown; }
+const KnownShader& PlainTexture(bool fragment)
+{
+    return *std::find_if(std::begin(kKnown), std::end(kKnown), [&](const KnownShader& k) { return k.spirv.data() == (fragment ? kTEXTURE_F : kTEXTURE3_V); });
+}
 const KnownShader* (*KnownForTest)(std::span<const uint8_t> file) = nullptr;
 
 const KnownShader* FindKnownShader(std::span<const uint8_t> file)

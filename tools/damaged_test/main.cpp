@@ -23,6 +23,7 @@
 #include "n3ds/n3ds_console.h"
 #include "platform/platform.h"
 #include "platform/save_file.h"
+#include "platform/self_path.h"
 #include "platform/utf8_path.h"
 #include "ios/host_utf8.h"
 #include "region.h"
@@ -187,9 +188,10 @@ static void TestNames()
     PutDirectory(image, 35, { { "\xFC.bin", 36, 5, false } });
     memcpy(&image[36 * kSector], "hello", 5);
     Put(iso, image);
-    // the name a file gets: on Windows the text its bytes stand for, elsewhere the bytes themselves
+    // the name a file gets: on Windows and macOS (whose disks take UTF-8 names only) the text its bytes
+    // stand for, on Linux the bytes themselves
     auto onPc = [](const char* name) {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
         return PathFromUtf8(Utf8_FromForeign(name));
 #else
         return fs::path(name);
@@ -329,7 +331,7 @@ public:
         STARTUPINFOW si{ sizeof si };
         started_ = CreateProcessW(self, line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi_);
 #else
-        const std::string self = fs::read_symlink("/proc/self/exe").string(), root = s_root.string(), name = file.string();
+        const std::string self = Platform_SelfPath().string(), root = s_root.string(), name = file.string();
         const char* args[] = { self.c_str(), "--search", does, root.c_str(), name.c_str(), nullptr };
         started_ = posix_spawn(&pid_, self.c_str(), nullptr, nullptr, (char**)args, environ) == 0;
 #endif
@@ -474,10 +476,13 @@ static void TestLibrary()
         return found;
     };
     // On Windows the folder's name is text, and the list has it as an old editor saves it. Elsewhere
-    // the byte is the name: the folder must be looked for by exactly that.
+    // the byte is the name: the folder must be looked for by exactly that. (A Mac's disk takes only UTF-8
+    // names: there, as on Windows, the folder is the letter the byte stands for.)
     const std::string name = "Pok\xE9mon";
 #ifdef _WIN32
     const fs::path dir = s_root / "library" / L"Pok\x00E9mon";
+#elif defined(__APPLE__)
+    const fs::path dir = s_root / "library" / PathFromUtf8("Pok\xC3\xA9mon");
 #else
     const fs::path dir = s_root / "library" / name;
 #endif

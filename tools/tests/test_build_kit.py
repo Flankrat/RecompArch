@@ -265,6 +265,8 @@ class KitFilesTest(unittest.TestCase):
         # (a console that isn't here: its own test builds in the checkout, where build_rom_code.py stops when
         # its list, which is what the kit gets, lacks a header)
         for core, data in roms.items():
+            if build_game_dll.host_target() not in build_rom_code.CORES[core].get('targets', (build_game_dll.host_target(),)):
+                continue   # (the DS on macOS: its games play interpreted there)
             with self.subTest(core=core):
                 rom = os.path.join(self.dir, core + '.bin')
                 with open(rom, 'wb') as f:
@@ -273,6 +275,34 @@ class KitFilesTest(unittest.TestCase):
                 self.run_kit('build_rom_code.py', '--core', core, '--rom', rom, '--out', out, '--llvm', LLVM)
                 with open(out, 'rb') as f:
                     self.assertIn(build_rom_code.stamp(core).encode(), f.read())
+
+    @unittest.skipUnless(LLVM, 'no clang and lld here')
+    def test_an_update_with_older_files(self):
+        """The files of an update can be older than the objects a player's PC made before it. Nothing of the old version may be left in the
+        new library: here a header says another word, with its old date."""
+        sys.path.insert(0, os.path.join(TOOLS, 'tests'))
+        import test_build_rom_code as rom_test
+        rom, work = os.path.join(self.dir, 'update.bin'), os.path.join(self.dir, 'update')
+        header = os.path.join(self.dir, 'runtime', 'retro', 'retro_abi.h')
+        with open(rom, 'wb') as f:
+            f.write(rom_test.program())
+        with open(header, encoding='utf-8') as f:
+            text = f.read()
+        date = os.stat(header)
+
+        def put(more):
+            with open(header, 'w', encoding='utf-8', newline='\n') as f:
+                f.write(text + more)
+            os.utime(header, ns=(date.st_atime_ns, date.st_mtime_ns))
+        self.addCleanup(put, '')
+        for n, word in enumerate(('the first version', 'the second version')):
+            put(f'#ifndef WORD\n#define WORD\nstatic const char s_word[] __attribute__((used)) = "{word}";\n#endif\n')
+            out = os.path.join(self.dir, 'game_code', f'update{n}' + ('.dll' if os.name == 'nt' else '.so'))
+            log = self.run_kit('build_rom_code.py', '--core', 'core_gb', '--rom', rom, '--out', out, '--work', work, '--llvm', LLVM)
+            self.assertIn('compiling 3 of 3 files', log)
+            with open(out, 'rb') as f:
+                data = f.read()
+            self.assertEqual([w in data for w in (b'the first version', b'the second version')], [n == 0, n == 1])
 
 
 if __name__ == '__main__':

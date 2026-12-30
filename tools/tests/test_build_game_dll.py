@@ -1,11 +1,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """tools/build_game_dll.py: the source list and the incremental check (clang dependency files)."""
+import contextlib
+import io
+import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 import build_game_dll as b  # noqa: E402
@@ -166,13 +171,51 @@ class InstallTest(unittest.TestCase):
 
 
 
+class TargetTest(unittest.TestCase):
+    """What each target's library is called and linked with (nothing is run)."""
+
+    def test_file_endings(self):
+        self.assertEqual({t: b.lib_ext(t) for t in b.TARGET},
+                         {'windows': '.dll', 'linux': '.so', 'android': '.so', 'macos': '.dylib'})
+
+    def test_macos_link(self):
+        cmd, linker = b.link_command('llvm', 'macos', os.path.join('d', 'xgtst.dylib.tmp'), ['@link.rsp'])
+        self.assertEqual(os.path.basename(linker).split('.exe')[0], 'ld64.lld')
+        # signed by the linker (Apple silicon loads nothing unsigned), named for its final file, and
+        # neither the SDK nor any system library
+        self.assertIn('-adhoc_codesign', cmd)
+        self.assertEqual(cmd[cmd.index('-install_name') + 1], '@rpath/xgtst.dylib')
+        self.assertFalse([c for c in cmd if c.startswith(('-l', '-syslibroot', '-F'))])
+
+    def test_macos_version_is_the_programs(self):
+        # (a library for a newer macOS than the program's oldest wouldn't load there)
+        with open(os.path.join(b.REPO, 'CMakeLists.txt'), encoding='utf-8') as f:
+            self.assertIn(f'CMAKE_OSX_DEPLOYMENT_TARGET "{b.MACOS_MIN}"', f.read())
+        self.assertIn(f'--target=arm64-apple-macos{b.MACOS_MIN}', b.TARGET['macos'])
+
+    def test_elf_link_unchanged(self):
+        # (no output option: run_linker adds it, in the library's folder)
+        cmd, _ = b.link_command('llvm', 'linux', 'o.so', ['a.o'])
+        self.assertEqual(cmd[1:], ['-shared', '-z', 'defs', '-z', 'now', 'a.o'])
+        cmd, _ = b.link_command('llvm', 'android', 'o.so', ['a.o'])
+        self.assertEqual(cmd[1:], ['-shared', '-z', 'defs', '-z', 'now', '-z', 'max-page-size=16384',
+                                   '--hash-style=both', 'a.o'])
+        cmd, _ = b.link_command('llvm', 'windows', 'o.dll', ['a.o'])
+        self.assertEqual(cmd[1:], ['/dll', '/noentry', '/nodefaultlib', '/noimplib', 'a.o'])
+        # run_linker tells lld-link from the others by /dll: ld64.lld gets -o too
+        cmd, _ = b.link_command('llvm', 'macos', 'o.dylib', ['a.o'])
+        self.assertNotIn('/dll', cmd)
+        self.assertFalse([c for c in cmd if c == '-o' or c.startswith('/out:')])
+
+
 def real_llvm():
     """The folder with a clang and lld for this computer's libraries, or None."""
     try:
         llvm = b.find_llvm(None)
     except SystemExit:
         return None
-    return llvm if os.path.exists(os.path.join(llvm, b.exe('lld-link' if os.name == 'nt' else 'ld.lld'))) else None
+    linker = {'windows': 'lld-link', 'macos': 'ld64.lld'}.get(b.host_target(), 'ld.lld')   # (this computer's)
+    return llvm if os.path.exists(os.path.join(llvm, b.exe(linker))) else None
 
 
 @unittest.skipUnless(real_llvm(), 'no clang and lld here')
@@ -185,7 +228,7 @@ class PercentFolderTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.env = dict(os.environ, RECOMP_LLVM=real_llvm())
-        self.ext = '.dll' if os.name == 'nt' else '.so'
+        self.ext = b.lib_ext(b.host_target())
 
     def folder(self, name):
         d = os.path.join(self.tmp.name, name)
@@ -219,15 +262,16 @@ class PercentFolderTest(unittest.TestCase):
     def test_probe_and_piece(self):
         # the processor probe, and a piece of code found while playing (tools/hot_entry.py)
         import hot_entry
-        target = 'windows' if os.name == 'nt' else 'linux'
+        target = b.host_target()
         cpu = os.path.join(b.REPO, 'runtime', 'cpu')
         clang_cmd, clang = b.tool(real_llvm(), 'clang++')
         for name in self.FOLDERS:
             with self.subTest(folder=name):
                 d = self.folder(name)
                 probe, piece = os.path.join(d, 'probe' + self.ext), os.path.join(d, 'piece' + self.ext)
-                self.assertIsNone(b.build_probe(clang_cmd, clang, real_llvm(), target, cpu, probe))
-                self.assertTrue(os.path.exists(probe))
+                if b.own_target():   # (the processor probe is built on x86-64 PCs only: choose_variant)
+                    self.assertIsNone(b.build_probe(clang_cmd, clang, real_llvm(), target, cpu, probe))
+                    self.assertTrue(os.path.exists(probe))
                 src = os.path.join(d, 'piece.cpp')
                 with open(src, 'w') as f:
                     f.write('#include "ppc_context.h"\n'
@@ -237,6 +281,172 @@ class PercentFolderTest(unittest.TestCase):
                             'extern "C" const PPCHostOverride g_ppcHostOverrides[] = { { nullptr, nullptr } };\n')
                 hot_entry.build(src, piece, d, target, real_llvm())
                 self.assertTrue(os.path.exists(piece))
+
+
+@unittest.skipUnless(real_llvm(), 'no clang and lld here')
+class UpdateTest(unittest.TestCase):
+    """An update of the program whose files are older than the objects a player's PC made before it. Real builds of a made-up
+    library against a copy of the runtime files it uses."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+        self.ext = '.dll' if os.name == 'nt' else '.so'
+        for rel in b.code_stamp.LIB_FILES:
+            os.makedirs(os.path.dirname(self.at(rel)), exist_ok=True)
+            shutil.copyfile(os.path.join(b.REPO, *rel.split('/')), self.at(rel))
+            os.utime(self.at(rel), (1e9, 1e9))
+        self.other = 'runtime/audio/other.h'   # (one that the stamp doesn't cover, as the recompiled DSP microcode's)
+        self.change(self.other, 'the first version')
+        os.makedirs(self.at('gen'))
+        for name, text in (('sources.txt', 'ppc_regions.cpp\nsound.cpp\n'), ('stamp.txt', '0123456789abcdef\n'),
+                           ('ppc_regions.cpp', '#include "ppc_context.h"\n'
+                            'extern "C" const PPCRegionCode* const g_ppcGameCodes[] = { nullptr };\n'
+                            'extern "C" const PPCHostOverride g_ppcHostOverrides[] = { { nullptr, nullptr } };\n'),
+                           ('sound.cpp', '#include "audio/other.h"\n')):
+            with open(self.at('gen/' + name), 'w') as f:
+                f.write(text)
+
+    def at(self, rel):
+        return os.path.join(self.dir, *rel.split('/'))
+
+    def change(self, rel, word):
+        """Another version of a runtime file, which says a word in what is compiled with it. Always of the same old date"""
+        path, text = self.at(rel), ''
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if os.path.exists(path):
+            with open(path, encoding='utf-8') as f:
+                text = f.read().split('// (a test)')[0]
+        name = os.path.basename(rel).split('.')[0]
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(f'{text}// (a test)\n#ifndef WORD_{name}\n#define WORD_{name}\n'
+                    f'static const char s_word_{name}[] __attribute__((used)) = "{word}";\n#endif\n')
+        os.utime(path, (1e9, 1e9))
+
+    def command(self):
+        return [os.path.abspath(b.__file__), '--game', 'made_up', '--generated', self.at('gen'), '--runtime', self.at('runtime'),
+                '--objs', self.at('objs'), '--out', self.at('game' + self.ext), '--llvm', real_llvm()]
+
+    def build(self, *more, code=0):
+        r = subprocess.run([sys.executable, *self.command(), *more], capture_output=True, text=True)
+        self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+        return r.stdout
+
+    def plan(self):
+        import build_game_code
+        self.build('--plan', self.at('plan'))
+        with open(self.at('plan'), encoding='utf-8') as f:
+            plan = json.load(f)
+        return sorted(plan['compile']), build_game_code.unchanged(plan)
+
+    def words(self):
+        with open(self.at('game' + self.ext), 'rb') as f:
+            data = f.read()
+        return [w for w in ('the first version', 'the second version', 'the third version') if w.encode() in data]
+
+    def notes(self):
+        return [n for n in os.listdir(self.at('objs')) if n.endswith(b.USED)]
+
+    def test_only_what_uses_a_changed_file(self):
+        self.assertIn('compiling 4 of 4 files', self.build())
+        self.assertIn('compiling 0 of 4 files', self.build())
+        self.assertEqual(self.plan(), ([], True))
+        self.change(self.other, 'the second version')
+        self.assertEqual(self.plan(), (['sound.cpp'], False))
+        self.assertIn('compiling 1 of 4 files', self.build())
+        self.assertEqual(self.words(), ['the second version'])
+        self.change('runtime/cpu/ppc_context.h', 'the third version')
+        self.assertEqual(self.plan(), (['game_dll_support.cpp', 'ppc_regions.cpp'], False))
+        self.assertEqual(self.words(), ['the second version'])   # (a plan changes nothing)
+        self.assertIn('compiling 3 of 4 files', self.build())    # (and the new stamp)
+        self.assertEqual(self.words(), ['the second version', 'the third version'])
+        self.assertIn('compiling 0 of 4 files', self.build())
+
+    def test_objects_from_before_there_were_notes(self):
+        # they stay while the folder's stamp names the same runtime files: no game is built again only for the notes
+        self.build()
+        for n in self.notes():
+            os.remove(self.at('objs/' + n))
+        self.assertEqual(self.plan(), ([], True))
+        self.assertEqual(self.notes(), [])
+        self.assertIn('compiling 0 of 4 files', self.build())
+        self.assertEqual(len(self.notes()), 4)
+        # another runtime: which of them it reaches nobody noted
+        for n in self.notes():
+            os.remove(self.at('objs/' + n))
+        self.change('runtime/cpu/game_dll_stack_probe.h', 'the second version')
+        self.assertEqual(self.plan(), (['game_dll_support.cpp', 'ppc_regions.cpp', 'sound.cpp'], False))
+        self.assertIn('compiling 4 of 4 files', self.build())
+
+    def test_a_build_that_was_stopped(self):
+        # (stopped: one file can't be compiled, the others are) Its first one goes on, and so does one after an update, with nothing
+        # of the version before, whether that left notes or not
+        def broken(text):
+            with open(self.at('gen/ppc_regions.cpp'), 'r+') as f:
+                old = f.read()
+                f.seek(0)
+                f.truncate()
+                f.write(text or old.replace('#error\n', ''))
+            return '#error\n' + old
+        whole = broken('#error\n')[len('#error\n'):]
+        self.build(code=1)
+        broken(whole)
+        self.assertIn('compiling 1 of 4 files', self.build())
+        for with_notes, word in ((True, 'the second version'), (False, 'the third version')):
+            with self.subTest(with_notes=with_notes):
+                for n in () if with_notes else self.notes():
+                    os.remove(self.at('objs/' + n))
+                self.change('runtime/cpu/ppc_context.h', word)
+                broken('#error\n')
+                self.build(code=1)
+                os.utime(self.at('gen/ppc_regions.cpp'), (1e9, 1e9))
+                broken(whole)
+                os.utime(self.at('gen/ppc_regions.cpp'), (1e9, 1e9))   # (only the object that isn't there tells)
+                self.assertIn('compiling 1 of 4 files', self.build())
+                self.assertEqual(self.words(), ['the first version', word])
+
+    def test_its_objects_on_another_disk(self):
+        # the folder itself may be a link (a junction on Windows); what a link in it leads to isn't the build's
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from test_build_rom_code import link_folder
+        for name in ('another disk', 'elsewhere'):
+            os.makedirs(self.at(name))
+        open(self.at('elsewhere/mine.o'), 'w').close()
+        link_folder(self.at('objs'), self.at('another disk'))
+        link_folder(self.at('objs/link'), self.at('elsewhere'))
+        self.build()
+        self.change('runtime/cpu/ppc_context.h', 'the second version')
+        self.assertIn('compiling 3 of 4 files', self.build())
+        self.assertEqual(self.words(), ['the first version', 'the second version'])
+        self.assertTrue(os.path.exists(self.at('elsewhere/mine.o')))
+
+    def test_two_builds_at_once(self):
+        # the other one always removes a file a little faster
+        self.build()
+        self.change('runtime/cpu/ppc_context.h', 'the second version')
+        real = os.remove
+
+        def remove(path):
+            real(path)
+            real(path)
+        with mock.patch.object(b.os, 'remove', remove), mock.patch.object(sys, 'argv', self.command()), \
+                contextlib.redirect_stdout(io.StringIO()) as said:
+            b.main()
+        self.assertIn('compiling 3 of 4 files', said.getvalue())
+        self.assertEqual(self.words(), ['the first version', 'the second version'])
+
+    def test_stopped_before_the_first_file(self):
+        # what is noted about the new build must not vouch for the old objects
+        self.build()
+        for n in self.notes():
+            os.remove(self.at('objs/' + n))
+        self.change('runtime/cpu/ppc_context.h', 'the second version')
+        with mock.patch.object(b, 'ThreadPoolExecutor', side_effect=KeyboardInterrupt), mock.patch.object(sys, 'argv', self.command()), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertRaises(KeyboardInterrupt, b.main)
+        self.assertIn('compiling 4 of 4 files', self.build())
+        self.assertEqual(self.words(), ['the first version', 'the second version'])
 
 
 class CompilerCrashedTest(unittest.TestCase):

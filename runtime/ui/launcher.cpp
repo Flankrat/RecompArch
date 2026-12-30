@@ -9,7 +9,9 @@
 #include "app_info.h"
 #include "game.h"
 #include "ui_image.h"
+#ifndef RECOMP_UI_SDL
 #include "ui_shot.h"
+#endif
 #include "ui_console.h"
 #include "../config.h"
 #include "../consoles.h"
@@ -60,9 +62,14 @@
 
 #include <imgui.h>
 #include <imgui_internal.h>   // (ImGui::GetFocusID: where the keyboard's cursor is)
-#include <imgui_impl_dx11.h>
 #include <atomic>
 #include <cfloat>
+#include "ui_gfx.h"
+#ifdef RECOMP_UI_SDL   // (macOS: no Direct3D, ui_gfx.h; these two only as names for a pointer)
+using HWND = void*;
+using HANDLE = void*;
+#else
+#include <imgui_impl_dx11.h>
 #include <d3d11.h>
 #include <dxgi.h>
 #ifdef _WIN32
@@ -72,6 +79,7 @@
 // the swap chains of ImGui's windows of their own: its DX11 backend defines this but leaves
 // it out of the header for now (its comment asks for the declaration to be copied)
 void ImGui_ImplDX11_SetSwapChainDescs(const DXGI_SWAP_CHAIN_DESC* desc_templates, int desc_templates_count);
+#endif
 #include <algorithm>
 #include <map>
 #include <memory>
@@ -83,6 +91,10 @@ void ImGui_ImplDX11_SetSwapChainDescs(const DXGI_SWAP_CHAIN_DESC* desc_templates
 #include <format>
 #include <thread>
 #include <utility>
+
+// What the hub says about the time a GameCube or Wii game's build takes: Melee takes under a minute on a fast PC,
+// Call of Duty 2: Big Red One 40 minutes and more.
+#define HOW_LONG "most games take a few minutes, the largest can take an hour"
 
 namespace fs = std::filesystem;
 
@@ -174,6 +186,9 @@ void PressShotKeys()
     }
 }
 
+#ifdef RECOMP_UI_SDL
+UiDevice* s_graphicsDevice = nullptr;   // the launcher's own renderer (ui_gfx.h)
+#else
 // the launcher's own Direct3D 11 device, its immediate context and the window's swap chain
 ID3D11Device* s_graphicsDevice = nullptr;
 ID3D11DeviceContext* s_deviceContext = nullptr;
@@ -187,6 +202,7 @@ UINT s_swapFlags = 0;
 // with VSync off is shown at once (ui/embed_view.h), as its own swap chain did
 bool s_tearing = false;
 ID3D11RenderTargetView* s_backBufferRTV = nullptr;   // the back buffer, as a render target
+#endif
 bool s_quit = false;                       // leave the launcher's loop
 bool s_quitAtStart = false;   // (test aid: RECOMP_UI_UPDATE=install, after the update)
 
@@ -208,6 +224,7 @@ bool UiWait(HANDLE handle, uint32_t ms)
 #endif
 }
 
+#ifndef RECOMP_UI_SDL
 // The render target view of the swap chain's back buffer (again after each resize)
 void MakeTargetView()
 {
@@ -216,6 +233,7 @@ void MakeTargetView()
     s_graphicsDevice->CreateRenderTargetView(back, nullptr, &s_backBufferRTV);
     back->Release();   // (the view holds on to it)
 }
+#endif
 
 // Everything the launcher shows and remembers between frames
 struct State
@@ -647,7 +665,11 @@ void OfferGameReport(State& st, std::chrono::system_clock::time_point started)
     std::error_code ec;
     auto written = fs::last_write_time(st.reports.front().dir / "report.txt", ec);
     if (ec) return;
+#ifdef __APPLE__   // (its C++ library has no clock_cast yet; the file clock converts by itself)
+    auto when = decltype(written)::clock::to_sys(written);
+#else
     auto when = std::chrono::clock_cast<std::chrono::system_clock>(written);
+#endif
     if (when + std::chrono::seconds(2) >= started)
     {
         LOG_INFO("hub: the game wrote a report ({}): offered", st.reports.front().dir.filename().string());
@@ -875,21 +897,22 @@ void DrawBuild(State& st)
         ImGui::ProgressBar(frac, ImVec2(width, 0), b.total ? nullptr : "");
         ImGui::SameLine();
         if (ImGui::Button("Cancel")) GameBuild_Cancel();
-        ImGui::TextDisabled("This takes a few minutes. The game can be played as soon as it is done.");
+        ImGui::TextDisabled("Most games take a few minutes, the largest can take an hour. The game can be played as soon as it is done.");
     }
     else if (st.moduleDump && !st.outdated)
     {
         // it plays as it is; part of its code ran in the slower interpreter
         ImGui::TextColored(amber, "Some of this game's code isn't built yet, so parts of it may run slower.");
         ImGui::TextWrapped("The game loads that code while it runs. What's needed was kept from your last session: "
-                           "building again adds it (a few minutes; nothing is downloaded).");
+                           "building again adds it (usually a few minutes; nothing is downloaded).");
     }
     else if (st.outdated)
     {
         // it plays as it is; the newer build has this version's fixes to the game's code
         ImGui::TextColored(amber, "The game's code was built by an older version of this program.");
         ImGui::TextWrapped("The game still plays, but building its code again gives you this version's fixes "
-                           "(a few minutes, from your installed disc; nothing is downloaded).");
+                           "(" HOW_LONG "). It uses your "
+                           "installed disc; nothing is downloaded.");
     }
     else if (const RomConsole* rom = rel ? RomConsole_Of(rel->gameInfo) : nullptr)
     {
@@ -908,8 +931,8 @@ void DrawBuild(State& st)
         // a disc without a recipe here that we have tested (functional): the build makes one first
         ImGui::TextColored(ImVec4(0.45f, 0.80f, 0.40f, 1), "Functional: this game works in our tests.");
         if (const TestedGame* t = TestedGames_Find(rel->gameId); t && *t->note) ImGui::TextWrapped("%s", t->note);
-        ImGui::TextWrapped("Building works out the game's code from your installed disc, on this PC (several "
-                           "minutes; nothing is downloaded). If anything goes wrong while you play, the crash "
+        ImGui::TextWrapped("Building works out the game's code from your installed disc, on this PC (" HOW_LONG "; "
+                           "nothing is downloaded). If anything goes wrong while you play, the crash "
                            "report it makes helps us fix it.");
         ImGui::TextDisabled("(%s)", st.unplayableReason.c_str());
     }
@@ -921,7 +944,7 @@ void DrawBuild(State& st)
         ImGui::TextColored(amber, "Another version of %s: revision %d of the disc.", base->gameInfo->title, revision);
         ImGui::TextWrapped("RecompArch was made for another revision of this game, so this one is built like a game "
                            "that isn't supported yet: its code is worked out from your disc on this PC, and what we "
-                           "know about the supported version is used wherever the code is the same (several minutes; "
+                           "know about the supported version is used wherever the code is the same (" HOW_LONG "; "
                            "nothing is downloaded). It may not build or may not run right; if so, the report it makes "
                            "helps us add this version properly.");
         ImGui::TextDisabled("(%s)", st.unplayableReason.c_str());
@@ -934,8 +957,8 @@ void DrawBuild(State& st)
         ImGui::TextColored(amber, problem ? "This game isn't supported yet, and it had a problem in our tests."
                                           : "This game isn't supported yet, but it started in our tests.");
         ImGui::TextWrapped("%s", TestedGames_Text(*tested).c_str());
-        ImGui::TextWrapped("Building works out the game's code from your installed disc, on this PC (several "
-                           "minutes; nothing is downloaded). If anything goes wrong, the crash report it makes "
+        ImGui::TextWrapped("Building works out the game's code from your installed disc, on this PC (" HOW_LONG "; "
+                           "nothing is downloaded). If anything goes wrong, the crash report it makes "
                            "helps us fix it.");
         ImGui::TextDisabled("(%s)", st.unplayableReason.c_str());
     }
@@ -944,7 +967,7 @@ void DrawBuild(State& st)
         // a disc without a recipe here (install/local_games.h): the build makes one first
         ImGui::TextColored(amber, "This game isn't supported yet: you can try it (experimental).");
         ImGui::TextWrapped("Building works out the game's code from your installed disc, on this PC, with nobody "
-                           "having checked it (several minutes; nothing is downloaded). It may not build, may not "
+                           "having checked it (" HOW_LONG "; nothing is downloaded). It may not build, may not "
                            "start, or may crash or look wrong while playing. If it does, the crash report it makes "
                            "helps us add the game properly.");
         ImGui::TextDisabled("(%s)", st.unplayableReason.c_str());
@@ -974,7 +997,7 @@ void DrawBuild(State& st)
     {
         ImGui::TextColored(amber, "The game's code needs to be built on this PC first.");
         ImGui::TextWrapped("Build step on this machine turns your own disc data into PC code. "
-                           "This happens once and takes a few minutes, and nothing is downloaded. "
+                           "This happens once: " HOW_LONG ". Nothing is downloaded. "
                            "It is redone only when the program is updated or another game release replaces the installed one.");
         ImGui::TextDisabled("(%s)", st.unplayableReason.c_str());
     }
@@ -1904,7 +1927,7 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         {
-            if (can) ImGui::SetTooltip("Builds the game's code again from the installed disc. Takes a few minutes; nothing is downloaded.");
+            if (can) ImGui::SetTooltip("Builds the game's code again from the installed disc; nothing is downloaded.\nMost games take a few minutes, the largest can take an hour.");
             else if (!available) ImGui::SetTooltip("It can't be built here: %s", why.c_str());
             else ImGui::SetTooltip("Build all games is running.");
         }
@@ -1993,7 +2016,7 @@ void DrawSharedGame(ImVec2 at, ImVec2 size, HWND hwnd)
     s_gameAt = at;
     s_gameSize = size;
     int w = 0, h = 0;
-    ID3D11ShaderResourceView* frame = EmbedView_Frame(w, h);
+    auto* frame = EmbedView_Frame(w, h);
     ImGui::SetCursorScreenPos(at);
     if (frame) ImGui::Image((ImTextureID)(intptr_t)frame, size);
     else
@@ -3762,7 +3785,7 @@ void DrawBuildAll(State& st)
                     ImGui::TextColored(green, "Updated to %s: games built by the older version are built again for it.",
                                        Updater_JustInstalled().c_str());
                 ImGui::TextWrapped("These games' code needs building on this PC. They are built one after another from "
-                                   "your installed discs (a few minutes each, longer for big games; nothing is "
+                                   "your installed discs (most take a few minutes each, the largest can take an hour; nothing is "
                                    "downloaded). One that fails doesn't stop the others.");
                 // one console's games or all: only what is shown here is built
                 const std::set<std::string> consoles(st.buildAllConsoles.begin(), st.buildAllConsoles.end());
@@ -4165,11 +4188,16 @@ void DrawStatusBar(State& st)
 // a click. Drawn once and then left there, so that nothing more waits for the desktop. False: not now, ask again
 bool DrawClosing()
 {
+#ifdef RECOMP_UI_SDL
+    if (!s_graphicsDevice || !UiGfx_Seen(s_graphicsDevice)) return true;   // (for a window nobody sees, drawing could wait: Launcher_Run)
+    UiGfx_NewFrame();
+#else
     if (!s_backBufferRTV || !s_windowSwapChain) return true;
 #ifdef _WIN32
     if (s_frameWait && !UiWait(s_frameWait, 20)) return false;   // (Present would wait for the desktop to take a picture)
 #endif
     ImGui_ImplDX11_NewFrame();
+#endif
     UiBackend_NewFrame();
     ImGui::NewFrame();
     const ImGuiViewport* vp = ImGui::GetMainViewport();
@@ -4184,6 +4212,11 @@ bool DrawClosing()
     ImGui::End();
     ImGui::Render();
     const float clear[4] = { 0.035f, 0.04f, 0.05f, 1.0f };
+#ifdef RECOMP_UI_SDL
+    UiGfx_Draw(s_graphicsDevice, clear);
+    if (const char* base = getenv("RECOMP_UI_HUBTEST_SHOT")) UiGfx_Save(s_graphicsDevice, (std::string(base) + "closing.bmp").c_str());
+    UiGfx_Present(s_graphicsDevice);
+#else
     s_deviceContext->OMSetRenderTargets(1, &s_backBufferRTV, nullptr);
     s_deviceContext->ClearRenderTargetView(s_backBufferRTV, clear);
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
@@ -4191,6 +4224,7 @@ bool DrawClosing()
     // (test aid, as in the loop: what the player sees)
     if (const char* base = getenv("RECOMP_UI_HUBTEST_SHOT")) UI_SaveBoundTarget(s_graphicsDevice, s_deviceContext, (std::string(base) + "closing.bmp").c_str());
     s_windowSwapChain->Present(0, 0);
+#endif
     LOG_INFO("launcher: closing; the window says that the game saves");
     return true;
 }
@@ -4216,6 +4250,14 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         return true;
     }
     Crash_WatchWindowThread(hwnd, "hub");
+#ifdef RECOMP_UI_SDL
+    s_graphicsDevice = UiGfx_Start(hwnd);
+    if (!s_graphicsDevice)
+    {
+        UiWindow_Destroy();
+        return true;
+    }
+#else
     // two back buffers in the flip model, drawn to as render targets
     DXGI_SWAP_CHAIN_DESC sd = {};
     sd.BufferCount = 2;
@@ -4263,6 +4305,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         swap2->Release();
     }
 #endif
+#endif   // RECOMP_UI_SDL
     UiWindow_Show();
     IMGUI_CHECKVERSION();   // (debug builds: the ImGui headers match the compiled library)
     ImGui::CreateContext();
@@ -4284,6 +4327,9 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     SettingsUI_AddFallbackFonts();
     SettingsUI_ApplyStyle();
     UiBackend_Init(hwnd);
+#ifdef RECOMP_UI_SDL
+    UiGfx_StartImGui(s_graphicsDevice);
+#else
     ImGui_ImplDX11_Init(s_graphicsDevice, s_deviceContext);
     // the windows of their own get flip-model swap chains, as this window's. ImGui's default
     // for them is the old blit model (DXGI_SWAP_EFFECT_DISCARD), and on Windows 11 its
@@ -4300,6 +4346,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         vsd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
         ImGui_ImplDX11_SetSwapChainDescs(&vsd, 1);
     }
+#endif
     UiImage_SetDevice(s_graphicsDevice);   // (thumbnails and covers become textures of this device)
     State st;
     st.gameDir = installDest;
@@ -4485,6 +4532,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         uint32_t newW = 0, newH = 0;
         if (!UiWindow_Pump(newW, newH)) s_quit = true;
         if (s_quit) break;
+#ifndef RECOMP_UI_SDL   // (SDL's renderer follows the window by itself)
         if (newW && newH)
         {
             if (s_backBufferRTV)
@@ -4495,6 +4543,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             s_windowSwapChain->ResizeBuffers(0, newW, newH, DXGI_FORMAT_UNKNOWN, s_swapFlags);
             MakeTargetView();
         }
+#endif
         // Never wait long to show a frame: a hub stuck in Present stops answering its window
         // ("Not responding"). That happened with a menu open and the player tabbing away: the
         // desktop stopped taking the hub's frames, so Present waited for a buffer to come back
@@ -4507,6 +4556,8 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         //   this frame is skipped and the window's messages are answered again first.
         //   (Not while a game plays inside this window: its window covers this one's picture,
         //   but the hub's dialogs, windows of their own then, still have to be drawn.)
+        // (macOS: where the frame is drawn, below)
+#ifndef RECOMP_UI_SDL
         static bool occluded = false;
         if (occluded && !HubGame_Embedded())
         {
@@ -4517,6 +4568,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             }
             occluded = false;
         }
+#endif
 #ifdef _WIN32
         // a game drawn here through shared textures: draw when its next frame is ready (so it
         // is presented at once, not up to a refresh later), or after a frame's time without one
@@ -4642,15 +4694,21 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         // the game inside has Keep window on top: this window is, while it plays
         static bool onTop = false;
         if (HubGame_OnTop() != onTop) UiWindow_SetOnTop(onTop = HubGame_OnTop());
+#ifdef RECOMP_UI_SDL
+        UiGfx_NewFrame();
+#else
         ImGui_ImplDX11_NewFrame();
+#endif
         UiBackend_NewFrame();
         if (shot)
         {
             PressShotKeys();
+#ifndef RECOMP_UI_SDL
             // Lay out by the back buffer's size, not the client area: a test may run with the window minimised.
             DXGI_SWAP_CHAIN_DESC now;
             if (SUCCEEDED(s_windowSwapChain->GetDesc(&now)))
                 io.DisplaySize = ImVec2((float)now.BufferDesc.Width, (float)now.BufferDesc.Height);
+#endif
         }
         ImGui::NewFrame();
         // the launcher's main window fills the whole main viewport
@@ -4743,6 +4801,16 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         // draw: the back buffer cleared to near black, then the UI over it
         ImGui::Render();
         const float clear[4] = { 0.035f, 0.04f, 0.05f, 1.0f };
+#ifdef RECOMP_UI_SDL
+        // A window nobody can see isn't drawn, so nothing waits for the screen and the hub goes on
+        // answering ("Never wait long to show a frame", above); all else in this loop still runs, a
+        // few times a second. The first frames are always drawn (the window is shown after one), and
+        // those a test takes a picture of.
+        const bool drawn = frames < 5 || shot || hubShotNow || UiGfx_Seen(s_graphicsDevice);
+        if (drawn) UiGfx_Draw(s_graphicsDevice, clear);
+        auto saveShot = [](const char* path) { return UiGfx_Save(s_graphicsDevice, path); };
+#else
+        auto saveShot = [](const char* path) { return UI_SaveBoundTarget(s_graphicsDevice, s_deviceContext, path); };
         s_deviceContext->OMSetRenderTargets(1, &s_backBufferRTV, nullptr);
         s_deviceContext->ClearRenderTargetView(s_backBufferRTV, clear);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
@@ -4753,20 +4821,25 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             ImGui::RenderPlatformWindowsDefault();
             s_deviceContext->OMSetRenderTargets(1, &s_backBufferRTV, nullptr);   // (they bound their own targets)
         }
+#endif
         if (hubShotNow)
         {
             hubShotNow = false;
             const char* base = getenv("RECOMP_UI_HUBTEST_SHOT");
-            if (base) UI_SaveBoundTarget(s_graphicsDevice, s_deviceContext, (std::string(base) + std::to_string(++hubShots) + ".bmp").c_str());
+            if (base) saveShot((std::string(base) + std::to_string(++hubShots) + ".bmp").c_str());
         }
         frames++;
         // test aid: the screenshot, once a few frames are drawn and the wait is over; then quit
         if (shot && frames > 5 && Platform_TickMs() >= shotDeadlineMs)
         {
-            bool saved = UI_SaveBoundTarget(s_graphicsDevice, s_deviceContext, shot);
+            bool saved = saveShot(shot);
             LOG_INFO("launcher: screenshot {} {}", shot, saved ? "saved" : "could not be saved");
             s_quit = true;
         }
+#ifdef RECOMP_UI_SDL
+        if (drawn) UiGfx_Present(s_graphicsDevice);
+        else UiWait(nullptr, 50);
+#else
         // (a game drawn here: its VSync setting, ui/embed_view.h; off shows the frame at once)
         int vsync = HubGame_Embedded() ? EmbedView_VSync() : 1;
         HRESULT presented = s_windowSwapChain->Present(vsync ? 1 : 0, !vsync && s_tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
@@ -4778,6 +4851,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             seen.push_back(presented);
             LOG_INFO("launcher: Present answered {:08x}", (uint32_t)presented);
         }
+#endif
         // Play while the last game still saves and ends: this one starts as soon as that is gone, if
         // it is still the chosen one then. (Play while a game plays: nothing, as before)
         // (a PlayStation disc without a BIOS file: the question first, then Play again. A scripted hub, RECOMP_UI_HUBTEST, never waits
@@ -4906,6 +4980,13 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     BuildQueue_Cancel();   // (Build all: the build under way stops with the hub)
     // tear down in the reverse order: textures, ImGui's backends and context, then D3D11
     UiImage_SetDevice(nullptr);
+#ifdef RECOMP_UI_SDL
+    UiGfx_StopImGui();
+    UiBackend_Shutdown();
+    ImGui::DestroyContext();
+    UiGfx_Stop(s_graphicsDevice);
+    s_graphicsDevice = nullptr;
+#else
     ImGui_ImplDX11_Shutdown();
     UiBackend_Shutdown();
     ImGui::DestroyContext();
@@ -4921,6 +5002,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     s_deviceContext = nullptr;
     s_graphicsDevice = nullptr;
     s_backBufferRTV = nullptr;
+#endif
     UiWindow_Destroy();
     (void)dataDir;   // (the games play in their own process now: this one never becomes a game)
     LOG_INFO("launcher: quit");

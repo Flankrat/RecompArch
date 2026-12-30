@@ -520,6 +520,8 @@ jobs:
         run: out/recomparch_irq_time_test
       - name: recomparch_hot_code_test
         run: out/recomparch_hot_code_test
+      - name: recomparch_module_code_test
+        run: out/recomparch_module_code_test
 
       - name: recomparch_gx_fifo_test
         run: out/recomparch_gx_fifo_test
@@ -600,6 +602,8 @@ jobs:
       - name: recomparch_xbox_check
         run: |
           build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_check
+          build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_check --frames
+          build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_fixes_check
           build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_order_check
           if [ "$RUNNER_OS" = Linux ]; then build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_wait_check; fi
 

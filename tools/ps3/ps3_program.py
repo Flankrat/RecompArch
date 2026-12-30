@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Reads a PlayStation 3 program that is already a plain ELF file, for the build tools.
 
-Protected files are refused: RecompArch has no keys and no code that opens them. The rules are those of
+Protected files are refused here: this tool has no keys and doesn't open them. The rules are those of
 runtime/ps3/loader/ps3_file.h; what's here on top is finding where functions start. That a module's first
 program header names the place of its description (module_info) is from PSL1GHT's tools/prxgen (MIT)."""
 import collections

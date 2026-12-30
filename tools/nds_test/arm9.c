@@ -150,6 +150,83 @@ static u32 divisions(void)
     return s;
 }
 void program(void) { OUT[3] = divisions(); while (SHARED[7] != 0x39) {} OUT[2] = SHARED[8]; done(2); for (;;) {} }
+#elif TEST == 12
+/* 3D pictures by chance, and everything that touches a picture while it is drawn: scroll of single lines, drawing switched off and
+   on, the line counter written, textures changed, the 3D picture captured and read back, screens exchanged, a strip that goes on
+   over the exchange, an exchange while drawing is off. The buttons held change the course */
+static u32 seed = 1;
+static u32 chance(u32 n) { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; return (seed >> 16) * n >> 16; }
+static void corner(void)
+{
+    R32(0x04000480) = chance(0x8000); R32(0x04000488) = chance(0x400) << 4 | chance(0x400) << 20;
+    int z = (int)chance(0x1C00) - 0xE00;
+    R32(0x0400048C) = ((chance(0x2800) - 0x1400) & 0xFFFF) | (chance(0x2800) - 0x1400) << 16; R32(0x0400048C) = z & 0xFFFF;
+}
+static void shape(int kind, int corners, int close)
+{
+    R32(0x040004A4) = chance(4) << 4 | 0xC0 | chance(2) << 11 | chance(2) << 14 | chance(2) << 15 | (chance(3) ? 31 : chance(32)) << 16 | chance(64) << 24;
+    R32(0x040004A8) = chance(4) << 13 | chance(16) << 16 | chance(4) << 20 | chance(4) << 23 | chance(8) << 26 | chance(2) << 29 | 1u << 30;
+    R32(0x040004AC) = chance(0x200);
+    R32(0x04000500) = kind; while (corners--) corner();
+    if (close) R32(0x04000504) = 0;
+}
+static void textures(int words)
+{
+    R8(0x04000240) = 0x80; R8(0x04000244) = 0x80;                             /* A and E to the processor, some new words, and back */
+    while (words--) { R32(0x06800000 + chance(0x8000) * 4) = seed * 0x9E3779B9; R16(0x06880000 + chance(0x2000) * 2) = seed; }
+    R8(0x04000240) = 0x83; R8(0x04000244) = 0x83;
+}
+static u32 line(void) { return R16(0x04000006); }
+void program(void)
+{
+    u32 power = 0x820F, sum = 0, strip = 0;
+    R16(0x04000304) = power; R16(0x04000008) = 0; R32(0x04000580) = 0xBFFF0000;
+    R8(0x04000242) = 0x80; textures(6000);
+    R32(0x04001000) = 0x00010405; R16(0x0400100C) = 0x4084; R16(0x04001020) = 256; R16(0x04001022) = 0; R16(0x04001024) = 0; R16(0x04001026) = 256;
+    for (u32 n = 1;; n++)
+    {
+        seed ^= R16(0x04000130) << 4; if (!seed) seed = 1;
+        if (strip) { for (u32 i = 1 + chance(4); i--;) corner(); R32(0x04000504) = 0; strip = 0; }
+        for (int m = 0; m < 4; m++) { R32(0x04000440) = m; R32(0x04000454) = 0; }
+        for (u32 i = chance(4) ? chance(24) : chance(160); i--;) { int kind = chance(4); shape(kind, (kind & 1 ? 4 : 3) + (kind & 2 ? chance(4) * 2 : 0), 1); }
+        if (!chance(4)) R16(0x04000060) = chance(0x100) | chance(16) << 8 | (chance(4) ? 0 : 0x4000);
+        if (!chance(4)) R16(0x04000340) = chance(8);
+        if (!chance(4)) { R32(0x04000350) = chance(0x8000) | chance(32) << 16 | chance(64) << 24 | chance(2) << 15; R16(0x04000354) = 0x7FFF - chance(3) * 0x1000; R16(0x04000356) = chance(0x10000); }
+        if (!chance(4)) { R32(0x04000358) = chance(0x8000) | chance(32) << 16; R16(0x0400035C) = chance(0x8000); for (int i = 0; i < 32; i += 4) R32(0x04000360 + i) = seed & 0x7F7F7F7F, chance(2); }
+        if (!chance(4)) for (int i = 0; i < 64; i += 2) R16(0x04000380 + i) = chance(0x8000);
+        if (!chance(4)) for (int i = 0; i < 16; i += 2) R16(0x04000330 + i) = chance(0x8000);
+        if (!chance(8)) { strip = 1; shape(2 + chance(2), 6, 0); }
+        if (chance(8)) R32(0x04000540) = chance(4);                           /* (else the last picture stays) */
+        R32(0x04000000) = chance(6) ? 0x00010108 : 0x000A0108;                /* (now and then what was captured is shown in place of it) */
+        R32(0x04000064) = 0x80320010 | chance(2) << 24 | chance(3) << 29;     /* capture into C, 256 x 192 */
+        while (line() < 192) {}
+        R32(0x0400006C) = 0;
+        if (!chance(3)) { while (line() < 200 + chance(60)) {} textures(1 + chance(40)); }
+        if (!chance(6)) { while (line() < 214 + chance(40)) {} R16(0x04000304) = power & ~(chance(2) ? 4 : 0xC); }
+        if (!chance(8)) { while (line() < 200) {} R16(0x04000006) = 202 + chance(12); }
+        while (line() >= 192) {}
+        int at = 0, odd = !chance(8);
+        for (int k = 0; k < 12; k++)
+        {
+            at += 1 + chance(16); if (at > 188) break;
+            while (line() < (u32)at) {}
+            switch (chance(6))
+            {
+            case 0: case 1: R16(0x04000010) = chance(0x200); break;
+            case 2: R16(0x04000304) = power; break;
+            case 3: if (!chance(4)) R16(0x04000304) = power & ~(chance(2) ? 4 : 0xC); break;
+            case 4: textures(1 + chance(8)); break;
+            case 5: if (odd) { odd = 0; at = chance(180); R16(0x04000006) = at; while (line() < (u32)at) {} } break;
+            }
+        }
+        while (line() < 192) {}
+        if (chance(8)) R16(0x04000304) = power; else R16(0x04000304) = power & ~4;
+        if (!chance(3)) power ^= 0x8000;
+        for (int i = 0; i < 64; i++) sum = (sum << 5 | sum >> 27) ^ R32(0x06840000 + chance(0x6000) * 4);
+        R8(0x04000242) = n & 1 ? 0x84 : 0x80;                                 /* C is shown below for a picture, and captured into for the next */
+        OUT[2] = n; OUT[3] = sum; if (n == 40) done(2);
+    }
+}
 #elif TEST == 10
 /* Saving without end: the second processor's */
 void program(void) { done(0); for (;;) {} }

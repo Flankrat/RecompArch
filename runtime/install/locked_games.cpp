@@ -967,7 +967,7 @@ bool LockedGame_NeedsKey(const fs::path& file, PlayerKey& which)
         const std::string id = c->id, ending = EndingOf(file);
         Bytes all;
         // (each console's "Mine" above takes readable files of these kinds too)
-        if (id == "ps3" && ending != ".iso" && Whole(file, kProgramMost, all) && Ps3Plain_Kind(all) == Ps3FileKind::FakeSelf) return false;
+        if (id == "ps3" && ending != ".iso" && Whole(file, kProgramMost, all) && (Ps3Plain_Kind(all) == Ps3FileKind::FakeSelf || Ps3Plain_Kind(all) == Ps3FileKind::PlainElf)) return false;
         if (id == "vita" && ending == ".bin" && Whole(file, kProgramMost, all) && !VitaPlain_IsEncrypted(all)) return false;
         if (id == "n3ds")
         {

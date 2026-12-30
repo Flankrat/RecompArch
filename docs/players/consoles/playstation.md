@@ -16,7 +16,7 @@ please [send a report](../problems.md).
 **Discs.** With a `.cue`, keep its `.bin` files beside it and pick the `.cue`. For a game of several discs, put them
 beside each other with the number in brackets: `Game (Disc 1).cue`, `Game (Disc 2).cue`. They are installed together,
 but **you can't change the disc while a game runs yet**, so such a game can't go past its first disc. RecompArch
-doesn't get round copy protection: a game that looks for its original disc may stop. A homebrew disc without the
+has nothing that gets a PlayStation game past a check for its original disc, so such a game may stop. A homebrew disc without the
 PlayStation's licence text starts, but can't read more files from the disc, just as in a real console.
 
 **BIOS file.** Not strictly required, but most bought games need a PlayStation BIOS file to start. RecompArch asks for it when

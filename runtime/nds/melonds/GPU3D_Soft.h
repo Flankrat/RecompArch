@@ -15,6 +15,7 @@
     You should have received a copy of the GNU General Public License along
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
+// Modified for RecompArch (Dec 2026): see GPU3D_Soft.cpp.
 
 #pragma once
 
@@ -37,6 +38,7 @@ public:
 
     void SetThreaded(bool threaded) noexcept;
     [[nodiscard]] bool IsThreaded() const noexcept { return Threaded; }
+    [[nodiscard]] bool HasThread() const noexcept { return RenderThread; }   // (RecompArch)
 
     void RenderFrame() override;
     void FinishRendering() override;
@@ -45,7 +47,6 @@ public:
     u32* GetLine(int line) override;
 
     void SetupRenderThread();
-    void EnableRenderThread();
     void StopRenderThread();
 
 private:
@@ -496,19 +497,22 @@ private:
 
     // threading
 
+    void WaitUntilDrawn(int lines) noexcept;
+    void SetLinesDone(int lines) noexcept
+    {
+        LinesDone.store(lines, std::memory_order_release);
+        LinesDone.notify_one();
+    }
+    bool DrawnFromBeingWritten() const noexcept;
+
     bool Threaded = false;
-    Platform::Thread* RenderThread;
-    std::atomic_bool RenderThreadRunning;
-    std::atomic_bool RenderThreadRendering;
+    Platform::Thread* RenderThread = nullptr;
+    std::atomic_bool RenderThreadRunning = false;
 
     // Used by the main thread to tell the render thread to start rendering a frame
     Platform::Semaphore* Sema_RenderStart;
 
-    // Used by the render thread to tell the main thread that it's done rendering a frame
-    Platform::Semaphore* Sema_RenderDone;
-
-    // Used to allow the main thread to read some scanlines
-    // before (the 3D portion of) the entire frame is rasterized.
-    Platform::Semaphore* Sema_ScanlineCount;
+    // (RecompArch) How many lines of the picture asked for last are drawn: 192 while there is nothing to do
+    std::atomic<int> LinesDone = 192;
 };
 }

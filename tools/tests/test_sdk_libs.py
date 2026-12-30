@@ -68,6 +68,28 @@ MADE_UP = {
 }
 
 
+class DeadWordsTest(unittest.TestCase):
+    def test_named_without_the_word_nothing_runs(self):
+        funcs = [(0x80001000, [1, 2, 0x48000100, 0x4E800020]),    # b away; blr
+                 (0x80002000, [3, 4, 0x4C000064, 0x60000000]),    # rfi; nop
+                 (0x80003000, [5, 6, 7, 0x4E800020])]             # a return of its own
+        pack = {sdk_libs.sdk_find.code_hash(w[:-1]): n for n, (_, w) in zip('ABC', funcs)}
+        g = fake_game(funcs)
+        g.words = dict(funcs).get
+        g.key_count = lambda k: 0
+        self.assertEqual(sdk_libs._without_dead_word(g, pack, set()), {0x80001000: 'A', 0x80002000: 'B'})
+        self.assertEqual(sdk_libs._without_dead_word(g, pack, {'A', 'B'}), {})
+
+    def test_exact_length_without_the_word_nothing_runs(self):
+        body = made_up(7, 5) + [0x48000100]
+        real, sdk_libs.EXACT = sdk_libs.EXACT, {'OSReport': (CodeShape.of(body),)}
+        try:
+            self.assertEqual(sdk_libs._exact(fake_game([(0x80001000, body + [0x4E800020])]), set()), {0x80001000: 'OSReport'})
+            self.assertEqual(sdk_libs._exact(fake_game([(0x80001000, body + [9])]), set()), {})
+        finally:
+            sdk_libs.EXACT = real
+
+
 class ExactTest(unittest.TestCase):
     def setUp(self):
         patched = mock.patch.object(sdk_libs, 'EXACT', MADE_UP)

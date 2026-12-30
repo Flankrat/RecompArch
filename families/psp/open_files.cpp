@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <list>
 #include <map>
+#include <memory>
 #include <set>
 #include <system_error>
 
@@ -237,6 +238,10 @@ void put_so_far(Change &c)
 }
 
 std::recursive_mutex &lock() { return g_lock; }
+
+static std::vector<std::unique_ptr<SaveWriting>> g_together;    // (with the lock, so all of one thread's)
+Together::Together() { g_lock.lock(); g_together.push_back(std::make_unique<SaveWriting>()); }
+Together::~Together() { g_together.pop_back(); g_lock.unlock(); }
 
 bool same_name(const std::string &a, const std::string &b)
 {
@@ -470,6 +475,7 @@ void tick()
 		for (Deleted &d : g_deleted) d.age++;
 		return;
 	}
+	const SaveWriting writing;                              // (all that is due now, not only each file)
 	std::vector<fs::path> placed;
 	for (Change &c : g_changes)
 	{

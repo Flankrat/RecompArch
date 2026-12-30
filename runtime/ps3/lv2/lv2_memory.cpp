@@ -34,7 +34,13 @@ constexpr uint32_t kUserMemory = 0x0D500000;
 struct Piece
 {
     uint32_t size;
+    uint32_t container = 0; // which one it was taken from; 0: the program's memory
 };
+struct Container // a part of the program's memory that is put aside, for a library to use
+{
+    uint32_t size, used;
+};
+std::map<uint32_t, Container> s_containers;
 std::map<uint32_t, Piece> s_allocated, s_addresses, s_stacks;
 struct Shared // memory without an address yet
 {
@@ -143,16 +149,37 @@ uint32_t PageSize(uint64_t flags) // 0: neither of the two there are
     return size == 0x400 || size == 0 ? kMegabyte : size == 0x200 ? kPage : 0;
 }
 
-uint32_t Allocate(uint32_t size, uint64_t flags, uint32_t answer)
+uint32_t AllocateFrom(uint32_t size, uint32_t container, uint64_t flags, uint32_t answer)
 {
     const uint32_t page = PageSize(flags);
     if (page == 0 || size == 0 || size % page) return kInvalid;
-    if (size > kUserMemory - s_used) return kNoMemory;
+    const auto from = s_containers.find(container);
+    if (container && from == s_containers.end()) return kNoSuchId;
+    if (size > (container ? from->second.size - from->second.used : kUserMemory - s_used)) return kNoMemory;
     const uint32_t at = FindGap(s_allocated, kFreeFirst, kFreeEnd, size, page);
     if (at == 0 || !Memory_Take(at, size)) return kNoMemory;
-    s_allocated[at] = { size };
-    s_used += size;
+    s_allocated[at] = { size, container };
+    (container ? from->second.used : s_used) += size;
     Write<uint32_t>(answer, at);
+    return kOk;
+}
+uint32_t Allocate(uint32_t size, uint64_t flags, uint32_t answer) { return AllocateFrom(size, 0, flags, answer); }
+uint32_t NewContainer(uint32_t answer, uint32_t size)
+{
+    size = size / kMegabyte * kMegabyte; // whole MiB (that it is rounded down is unsettled)
+    if (size == 0 || size > kUserMemory - s_used) return kNoMemory;
+    s_used += size;
+    s_containers[s_next_id] = { size, 0 };
+    Write<uint32_t>(answer, s_next_id++);
+    return kOk;
+}
+uint32_t EndContainer(uint32_t id)
+{
+    const auto c = s_containers.find(id);
+    if (c == s_containers.end()) return kNoSuchId;
+    if (c->second.used) return kBusy;
+    s_used -= c->second.size;
+    s_containers.erase(c);
     return kOk;
 }
 uint32_t Free(uint32_t address)
@@ -160,7 +187,7 @@ uint32_t Free(uint32_t address)
     const auto piece = s_allocated.find(address);
     if (piece == s_allocated.end()) return kInvalid;
     Memory_Give(address, piece->second.size);
-    s_used -= piece->second.size;
+    (piece->second.container ? s_containers[piece->second.container].used : s_used) -= piece->second.size;
     s_allocated.erase(piece);
     return kOk;
 }
@@ -257,7 +284,8 @@ uint32_t UserMemorySize(uint32_t answer)
 
 void Memory_AddCalls()
 {
-    AddCalls({ { 348, LV2_CALL(Allocate) }, { 349, LV2_CALL(Free) }, { 330, LV2_CALL(AllocateAddress) }, { 331, LV2_CALL(FreeAddress) },
+    AddCalls({ { 348, LV2_CALL(Allocate) }, { 349, LV2_CALL(Free) }, { 324, LV2_CALL(NewContainer) }, { 325, LV2_CALL(EndContainer) },
+               { 350, LV2_CALL(AllocateFrom) }, { 330, LV2_CALL(AllocateAddress) }, { 331, LV2_CALL(FreeAddress) },
                { 337, LV2_CALL(SearchAndMap) }, { 352, LV2_CALL(UserMemorySize) } });
     AddLibrary({ { "sysPrxForUser", 0xB257540B, LV2_CALL(AllocateShared) }, { "sysPrxForUser", 0x409AD939, LV2_CALL(FreeShared) },
                  { "sysPrxForUser", 0xDC578057, LV2_CALL(Map) }, { "sysPrxForUser", 0x4643BA6E, LV2_CALL(Unmap) } });

@@ -247,6 +247,7 @@ void WriteDue(RaGame* g, saturn::SaveKind kind)
 {
     SaveFile& f = g->files[int(kind)];
     if (f.due.empty()) return;
+    const SaveWriting writing;   // (the old file aside and the new one in its place belong together: platform/save_gate.h)
     std::string why = "the file from before can't be renamed";
     // (the game stands still while another program is waited for: only the first time for long)
     if ((!f.keep_first || SetAside(g, kind)) &&
@@ -270,6 +271,7 @@ void WriteDue(RaGame* g, saturn::SaveKind kind)
 
 void WriteAllDue(RaGame* g)
 {
+    const SaveWriting writing;
     for (int k = 0; k < saturn::kSaveKinds; k++) WriteDue(g, saturn::SaveKind(k));
 }
 
@@ -384,6 +386,7 @@ void TellBroken(RaGame* g, std::chrono::seconds after)
 // file from before gets another name first: the game may have formatted the memory, and then nothing in it is the player's.
 void WriteMemories(RaGame* g)
 {
+    const SaveWriting writing;   // (the console's memory and the cartridge's)
     for (const saturn::SaveKind kind : { saturn::SaveKind::Internal, saturn::SaveKind::Cartridge })
     {
         SaveFile& f = g->files[int(kind)];
@@ -419,6 +422,7 @@ void Settle(RaGame* g, bool run_on, bool reset)
     const SaveWatch::End end = g->watch.Rest(saturn::SaveMark, Memories, [] { saturn::Frame f; saturn::RunFrame(f); }, run_on ? g->patience.Left() : 0);
     if (end == SaveWatch::End::Unfinished)
         Say(g, RA_LOG_WARN, "the game was still changing its saves after two seconds: the last whole ones stay");
+    const SaveWriting writing;   // (what is kept beside the backups, and the memories)
     for (const saturn::SaveKind kind : { saturn::SaveKind::Internal, saturn::SaveKind::Cartridge })
     {
         if (end != SaveWatch::End::Unfinished) continue;

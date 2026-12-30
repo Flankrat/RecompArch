@@ -2,4 +2,4 @@
 // the runtime and the recompiler use, one column per release. Do not edit.
 //
 //        name, kind, RSBE01,     RSBEPP
-GAME_ADDR(Link, FUNC, 0x801DD964, 0x801DD964)   // the SDK's static Link() of OSLink.c (OSLink/OSLinkFixed call it), from the decompilation's symbols (symbols/main.txt)
+GAME_ADDR(Link, FUNC, 0x801DD964, 0x801DD964)   // found by its code with tools/code_patterns.py

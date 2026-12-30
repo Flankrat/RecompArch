@@ -209,7 +209,7 @@ bool GameBuild_Start(const GameInfo& game, std::string& error, const std::vector
 #ifdef _WIN32
         fs::path self = Platform_ExeDir() / (std::string(AppInfo::kName) + ".exe");
 #else
-        fs::path self = Platform_ExeDir() / AppInfo::kName;
+        fs::path self = Platform_ExePath();   // (not ExeDir: in a macOS app bundle that is another folder)
 #endif
 #ifndef __ANDROID__   // (the app has no program to try it with: no probe there)
         args.insert(args.end(), { "--probe-exe", Utf8(self) });
@@ -440,7 +440,7 @@ void GameBuild_Cancel()
 // (9: OSFatal by its shape: Xenoblade Chronicles got a Shift-JIS font converter by position)
 // (10: SDK masters per SDK build from hub games; a same-build position decides: the old
 // GameCube games' PADReset, PADInit/PADRead of Collector's Edition's programs)
-static constexpr int kSdkFinderVersion = 10;
+static constexpr int kSdkFinderVersion = 11;
 
 bool GameBuild_RecipeOutdated(const GameInfo& game)
 {

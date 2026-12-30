@@ -49,7 +49,7 @@ bool AddressAllowed(const std::string& url);
 
 struct FileRecord
 {
-    std::string platform;   // "windows-x64", "linux-x86_64", "android-arm64"
+    std::string platform;   // "windows-x64", "linux-x86_64", "android-arm64", "macos-arm64" (none released yet)
     std::string kind;       // "list" (the list of files), "zip" (the updater's), "apk", "download"
     std::string name;
     uint64_t size = 0;

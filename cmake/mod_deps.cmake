@@ -35,6 +35,10 @@ if(ANDROID)
     list(APPEND RECOMP_DEPS_ARGS -DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE} -DANDROID_ABI=${ANDROID_ABI}
                               -DANDROID_PLATFORM=${ANDROID_PLATFORM} -DANDROID_STL=${ANDROID_STL})
 endif()
+if(MACOS)   # the same SDK and oldest macOS, and Apple's framework folders left alone
+    list(APPEND RECOMP_DEPS_ARGS -DCMAKE_OSX_SYSROOT=${CMAKE_OSX_SYSROOT} -DCMAKE_OSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}
+                              -DCMAKE_FIND_FRAMEWORK=LAST)
+endif()
 # on Linux they are static lib*.a files in lib/ (never lib64/), built position-independent so
 # they link into the PIE program
 if(WIN32)

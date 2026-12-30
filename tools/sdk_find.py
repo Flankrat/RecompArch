@@ -206,7 +206,24 @@ def stops_the_machine(tgt, a):
     return False
 
 
+def returns_a_channel_byte(tgt, a):
+    """Whether the function does what WPADGetRadioSensitivity does in every SDK the references have:
+    two calls (interrupts off and back on) and between them one byte read from the channel's own
+    state, stored nowhere. The function after it reads a byte of small data (r13) the same way, and
+    one of a newer SDK before it copies an address out: by position alone, Super Mario Galaxy 2
+    and Wii Sports' updater got one or the other."""
+    ws = tgt.words(a)
+    calls = [i for i, w in enumerate(ws) if is_bl(w)]
+    if len(calls) != 2:
+        return False
+    between = ws[calls[0] + 1:calls[1]]
+    return (sum(w >> 26 == 34 for w in ws) == 1
+            and any(w >> 26 == 34 and (w >> 16) & 31 not in (0, 1, 2, 13) for w in between)
+            and not any(36 <= w >> 26 <= 45 and (w >> 26 < 40 or w >> 26 > 43) and (w >> 16) & 31 != 1 for w in ws))
+
+
 SHAPES = {
+    'WPADGetRadioSensitivity': returns_a_channel_byte,
     'VIGetRetraceCount': lambda tgt, a: retrace_getter_off(tgt, a) is not None,
     'PADControlMotor': shifts_by_first_arg,
     'OSFatal': stops_the_machine,
@@ -237,9 +254,11 @@ GROUPS = (('PAD', None), ('WPAD', 'wii'), ('KPAD', 'wii'))
 # the sound as it does (Xenoblade Chronicles got a Shift-JIS font converter by position)
 # 10: the SDK masters made from hub games, which vote only for games of their own SDK build,
 # where their position decides (SAME_BUILD_EV); anchors are no conflict for other evidence
+# 11: WPADGetRadioSensitivity's shape (returns_a_channel_byte); a Wii game's PAD library only when
+# one of its functions is recognised by its code (recognised); the analysis' version 5
 # (runtime/cpu/game_build.cpp kSdkFinderVersion is the same number: the hub offers to build an
 # experimental game again when its recipe is older; raise both together)
-VERSION = 10
+VERSION = 11
 
 ADDR_IMM_OPS = {14, 15, 24, 25} | set(range(32, 56))   # addi addis ori oris, loads/stores
 POSITION_REACH = 12   # how many functions away a neighbour may be
@@ -969,6 +988,16 @@ def one_name_per_function(rows, dec=decide):
             return
 
 
+def recognised(rows, group):
+    """Whether any of a library's functions (names starting with group) was found by what it is, its
+    signature, the same code or its own name, and not only by where it is. A Wii game may not
+    link the GameCube pad library at all, and places alone vouch for each other: Super Mario
+    Galaxy's three WPAD helpers of about the right sizes became PADRecalibrate, PADInit and
+    PADRead (the middle one is WPADiCheckContInputs)."""
+    return any(e in ('+signature', NAMES_ITSELF_EV) or e.startswith('+') and 'same code' in e
+               for name, ((addr, _, _), votes) in rows.items() if name.startswith(group) for e in votes.get(addr, ()))
+
+
 def find_all(tgt, refs, console, with_strength=False):
     """[(name, kind, address or None, how, active)] for every SDK name the references list.
 
@@ -1038,7 +1067,8 @@ def find_all(tgt, refs, console, with_strength=False):
             votes.setdefault(a, []).append(KPAD_STATUS_EV)
             rows['WPADGetStatus'] = (dec(votes), votes)
     drop = set()
-    if not sure('PADRead'):   # Super Paper Mario has the PAD code but doesn't use it
+    if not sure('PADRead') or console == 'wii' and not recognised(rows, 'PAD'):
+        # Super Paper Mario has the PAD code but doesn't use it
         drop.add('PAD')
     if console != 'wii' or not any(found(n) for n in names if n.startswith('WPAD')):
         drop |= {'WPAD', 'KPAD'}

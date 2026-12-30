@@ -105,6 +105,7 @@ void Log_Write(int level, const std::string& text)
     if (level > 1 && getenv("UPDATE_TEST_LOG")) std::printf("    log: %s\n", text.c_str());
 }
 fs::path Platform_ExeDir() { return s_root; }
+fs::path Platform_UserDir() { return s_root; }
 fs::path Platform_ExePath() { return s_root / "RecompArch"; }
 struct Ended {};
 void Platform_ExitProcess(int) { throw Ended(); }   // (the test goes on)
@@ -937,11 +938,11 @@ void TestUpdater(const char* finisher)
     const std::vector<PublicKey> keys = s_keys;
     s_keys.clear();
     const std::string zip = s_web[kAt1 + kZip].body, list = s_web[kAt1 + kList].body;
-    // (their names end in the platform's suffixes: on Linux the updater's zip is ...-update.zip)
+    // (their names end in the platform's suffixes: on Linux and macOS the updater's zip is ...-update.zip)
 #ifdef _WIN32
     const std::string zipName = kZip;
 #else
-    const std::string zipName = "RecompArch-v1.1.0-linux-x86_64-update.zip";
+    const std::string zipName = std::string("RecompArch-v1.1.0-") + kPlatform + "-update.zip";
 #endif
     s_web[kAt1 + zipName] = { zip };
     auto asset = [](const std::string& name, const std::string& body) {
