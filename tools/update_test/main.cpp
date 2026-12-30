@@ -970,8 +970,12 @@ const std::string kKeys = "shadercache/a_keys.bin";
 Files s_cutOld, s_cutNew;
 
 // Starts RecompArch-Updater (path and arguments), ended after its stop-th change on the disk (0: not); its exit code
-int RunUpdater(const std::vector<std::string>& command, int stop)
+// (The copy the hub makes is compared with it in Resumes. Started is the one that was built: on Windows the
+// virus scanner looks at each new program for a second or two, and there are hundreds of runs.)
+std::string s_finisher;
+int RunUpdater(std::vector<std::string> command, int stop, bool copy = false)
 {
+    if (!copy) command[0] = s_finisher;
     std::string cmd;
     for (const std::string& part : command) cmd += (cmd.empty() ? "\"" : " \"") + part + "\"";
     SetEnv("RECOMP_UPDATER_STOP", stop ? std::to_string(stop) : "");
@@ -1032,10 +1036,12 @@ void Damage(const std::string& name)
 
 void TestCutOff(const char* finisher)
 {
+    s_finisher = finisher;
     const std::string updater = Read(finisher);
-    s_cutOld = { { "RecompArch", "program one" }, { "README.md", "read me" }, { "gone.txt", "gone" }, { "usb.dll", "library one" },
+    // (CREDITS.md stands before the program in the list, tools/ after it)
+    s_cutOld = { { "CREDITS.md", "old credits" }, { "RecompArch", "program one" }, { "README.md", "read me" }, { "gone.txt", "gone" }, { "usb.dll", "library one" },
                  { kUpdater, "an old updater" }, { kKeys, "key1 " }, { "tools/build.py", "old tool" } };
-    s_cutNew = { { "RecompArch", "program two" }, { "README.md", "read me" }, { "zz/new.txt", "new" }, { "usb.dll", "library two" },
+    s_cutNew = { { "CREDITS.md", "new credits" }, { "RecompArch", "program two" }, { "README.md", "read me" }, { "zz/new.txt", "new" }, { "usb.dll", "library two" },
                  { kUpdater, updater }, { kKeys, "key2 " }, { "tools/build.py", "new tool" } };
     s_old = &s_cutOld;
     s_new = &s_cutNew;
@@ -1048,7 +1054,13 @@ void TestCutOff(const char* finisher)
     Copy(s_root, ready);
     const std::vector<std::string> first = { finisher, "--dir", s_root.string(), "--pid", "999999999" };
 
-    // cut off after each step of the first run, and after each step of the second
+    // cut off after each step of the first run, and after each step of the second (Windows, where starting a
+    // program takes longer: after every third, others for each first cut)
+#ifdef _WIN32
+    const int every = 3;
+#else
+    const int every = 1;
+#endif
     int steps = 0, pairs = 0;
     for (int n = 1;; n++)
     {
@@ -1066,10 +1078,11 @@ void TestCutOff(const char* finisher)
         steps = n;
         CHECK(CanStart() && fs::exists(s_root / "update/result.txt"));
         // (the program before the rest: the old one may be from before it could finish an update)
-        CHECK(Read(s_root / "RecompArch") == "program two" || (Read(s_root / "tools/build.py") == "old tool" && fs::exists(s_root / "gone.txt")));
+        CHECK(Read(s_root / "RecompArch") == "program two" || (Read(s_root / "CREDITS.md") == "old credits" && Read(s_root / "tools/build.py") == "old tool" &&
+                                                                 fs::exists(s_root / "gone.txt")));
         Copy(s_root, cut);
         for (const bool back : { false, true })
-            for (int m = 1; m < 100; m++)
+            for (int m = 1 + n % every; m < 100; m += every)
             {
                 Copy(cut, s_root);
                 if (back) Damage("tools/build.py");
@@ -1193,13 +1206,13 @@ void TestCutOff(const char* finisher)
     try { StartHub(); }
     catch (const Ended&) { ended = true; }
     SetEnv("RECOMP_UPDATE_AS", "");
-    CHECK(ended && s_started.empty() && RunUpdater(first, 0) == 3 && fs::exists(s_root / "update/backup"));
+    CHECK(ended && s_started.empty() && RunUpdater(first, 0, true) == 3 && fs::exists(s_root / "update/backup"));
 #ifdef _WIN32
     CloseHandle(lock);
 #else
     close(lock);
 #endif
-    CHECK(Resumes(false) && RunUpdater(s_started, 0) == 0 && IsNew());
+    CHECK(Resumes(false) && RunUpdater(s_started, 0, true) == 0 && IsNew());   // (the hub's copy itself)
 
     std::printf("cut off: %d steps, %d pairs of cuts\n", steps, pairs);
     std::error_code ec;
