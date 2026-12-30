@@ -140,12 +140,12 @@ class EspressoGen(recomp.FuncGen):
     def _jump_to_function_address(self, source, target):
         # (also when target is another function: a loop can be spread over several, and one of its
         # jumps goes backwards)
-        lines = super()._jump_to_function_address(source, target)
         if target > source:
-            return lines
+            return super()._jump_to_function_address(source, target)
         inside = self._inside_function(target)
+        lines = [f'goto {self._label(target)};'] if inside else self._tail_call_lines(target)
         waits = inside and only_waits(self._word_at, target, source)
-        return [f'ESPRESSO_{"WAIT" if waits else "SPEND"}({(source - target) // 4 + 1 if inside else 1});'] + (lines[-1:] if inside else lines)
+        return [f'ESPRESSO_{"WAIT" if waits else "SPEND"}({(source - target) // 4 + 1 if inside else 1});'] + lines
 
     def find_lr_jumps(self):
         return frozenset()   # (needn't be found: ESPRESSO_CAME_BACK notices each where it happens)
