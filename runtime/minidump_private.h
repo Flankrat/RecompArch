@@ -24,7 +24,7 @@
 // numbers.
 //
 // A text can change its length, so there the user folder becomes "~", a work OneDrive's organisation "<org>"
-// and every other name "<user>": the same folders and names as above, in any letter case, and the folder of
+// (and of a Bluetooth address only the last part stays: platform/bt_address.h) and every other name "<user>": the same folders and names as above, in any letter case, and the folder of
 // anybody under Users, Documents and Settings, home or media, whatever stands before it (C:\,
 // \Device\HarddiskVolume3\, \\PC\, /c/, /mnt/c/, /run/) and also as an address writes it (C%3A%5CUsers%5C).
 // What stays: names that name nobody and are ordinary words in a log ("user", "deck"), a

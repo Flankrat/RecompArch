@@ -3,6 +3,7 @@
 // (LoadSkyfilePath, ClearSlot) and InfinityBaseWindow (LoadFigurePath, ClearFigure) do it
 // (DolphinQt, GPL-2.0-or-later).
 #include "figures.h"
+#include "../../platform/save_gate.h"
 #include "figure_file.h"
 #include "usb_compat.h"
 #include "emulated/skylander.h"
@@ -207,6 +208,7 @@ void Figures_FinishSaves(uint32_t limitMs)
            std::any_of(files.begin(), files.end(), [&](const auto& f) { return f->WrittenWithin(kQuiet); }))
         std::this_thread::sleep_for(milliseconds(10));
     // (this also waits for a block being written right now)
+    const SaveWriting writing;   // (all figures: platform/save_gate.h)
     for (const auto& f : files) f->Save();
 }
 

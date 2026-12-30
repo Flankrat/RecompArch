@@ -310,6 +310,7 @@ bool NandHostFileSystem::Commit(const std::string& key)
 {
     const auto it = m_pending.find(key);
     if (it == m_pending.end()) return true;
+    const SaveWriting writing;   // (platform/save_gate.h)
     Pending& p = it->second;
     bool ok = false;
     if (p.exists) ok = WriteFile(p.nandPath, p.data);
@@ -383,6 +384,7 @@ void NandHostFileSystem::TellPlayer()
 void NandHostFileSystem::Settle()
 {
     if (!m_busy) return;
+    const SaveWriting writing;   // (all that is due now, not only each file: platform/save_gate.h)
     const u64 now = Now(), rest = now - m_lastChange;
     if (m_ending && !m_endingSince) m_endingSince = now + 1;   // (+ 1: 0 stands for "not ending")
     const bool endingLong = m_endingSince && now + 1 - m_endingSince >= kEndingLongest;
@@ -452,6 +454,7 @@ void NandHostFileSystem::UpdateState()
 
 void NandHostFileSystem::WriteAll()
 {
+    const SaveWriting writing;   // (all files, not only each)
     // (what is only begun doesn't replace an older file: see Settle)
     const auto begun = [&](const std::string& key) {
         const auto p = m_pending.find(key);
@@ -740,6 +743,7 @@ ResultCode NandHostFileSystem::Rename(Uid caller_uid, Gid, const std::string& ol
     std::error_code ec;
     // On a host that ignores letter case (Windows, macOS) a rename that only changes case sees its
     // own source at the new name
+    const SaveWriting writing;   // (between the two renames no folder has the new name: platform/save_gate.h)
     const bool replaces = Exists(to) && !fs::equivalent(from, to, ec);
     fs::path aside;
     if (replaces && !(kind == Kind::File && IsFile(to)))

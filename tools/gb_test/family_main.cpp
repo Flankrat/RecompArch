@@ -238,11 +238,12 @@ void Fast(bool on)
 }
 // a save write that fails on purpose at one step ("close", "rename", or "rename+back": the last rename and putting the old save
 // back; "" for none): platform/save_file.h, and retro_family.cpp WriteFile() for a save without a backup
+int s_notHeld = 0;   // renames of a save during which the program could have been ended (platform/save_gate.h)
 void Fault(const char* step, bool backup = false)
 {
     g_saveFileFailClose = backup && !std::strcmp(step, "close") ? +[](const fs::path&) { return true; } : nullptr;
     // ("rename+back": nor does a later try get there, which finds no save under its name and so nothing to move aside)
-    g_saveFileFailRename = (backup && !std::strcmp(step, "rename")) || !std::strcmp(step, "rename+back") ? +[](const fs::path&, const fs::path& to) { return to.extension() == ".sav"; } : nullptr;
+    g_saveFileFailRename = (backup && !std::strcmp(step, "rename")) || !std::strcmp(step, "rename+back") ? +[](const fs::path&, const fs::path& to) { s_notHeld += g_saveGate < 1; return to.extension() == ".sav"; } : nullptr;
 #ifdef _WIN32
     _putenv_s("RECOMP_RETRO_SAVE_FAULT", step);
 #else
@@ -501,7 +502,9 @@ void Family()
         const std::vector<uint8_t> before = Read(often);
         Fault("rename+back");
         s_hub.log.clear();
+        s_notHeld = 0;
         play();
+        Check(s_notHeld == 0, "the program can't be ended between the old save's new name and the new save's");
         Fault("");
         const std::vector<fs::path> o = olds();
         fs::path pair = o.empty() ? fs::path() : o[0];

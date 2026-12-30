@@ -435,6 +435,7 @@ void Folder::Keep(const File& save, std::vector<std::string>& notes)
 
 void Folder::Sync(const uint8_t* card, size_t size, std::vector<std::string>& notes)
 {
+    const SaveWriting writing;   // (all files of the card, not only each: platform/save_gate.h)
     std::vector<File> files;
     // (a save the card still lists but can't be read whole isn't a deleted one: its file stays as
     // it is. It used to be removed, right after the note that the save was "not written out")

@@ -201,6 +201,7 @@ struct Game
     // False: a copy that is due couldn't be made, or the save couldn't be written; then what is there is untouched
     bool WriteBoth()
     {
+        const SaveWriting writing;   // (the copies, the notes and the save: platform/save_gate.h)
         std::vector<uint8_t> data = console->Save(), disk, notes;
         std::error_code ec;
         fs::path copy;

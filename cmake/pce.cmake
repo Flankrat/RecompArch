@@ -117,7 +117,7 @@ target_link_libraries(recomparch_pce PRIVATE retro_mesen_pce recomp_disc ${CMAKE
 if(LINUX)
     target_link_libraries(recomparch_pce PRIVATE pthread)
     # (the C++ library's templates would be seen outside otherwise, whatever the compiler is told)
-    file(CONFIGURE OUTPUT ${PCE_GEN}/exports.map CONTENT "{ global: ra_family_get; ra_family_build; local: *; };\n" @ONLY)
+    file(CONFIGURE OUTPUT ${PCE_GEN}/exports.map CONTENT "{ global: ra_family_get; ra_family_build; ra_family_saves; local: *; };\n" @ONLY)
     target_link_options(recomparch_pce PRIVATE -static-libstdc++ -static-libgcc -Wl,--exclude-libs,ALL -Wl,--version-script=${PCE_GEN}/exports.map)
 endif()
 set_target_properties(recomparch_pce PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR} RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}

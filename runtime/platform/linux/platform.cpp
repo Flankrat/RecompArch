@@ -459,7 +459,7 @@ std::atomic<bool> s_parentGone{ false };
 
 bool Platform_ParentGone() { return s_parentGone; }
 
-std::vector<std::string> Platform_ParentLines()
+void Platform_ParentListen()
 {
     static std::once_flag once;
     std::call_once(once, [] {
@@ -470,6 +470,11 @@ std::vector<std::string> Platform_ParentLines()
             if (pipe) s_parentGone = true;
         }).detach();
     });
+}
+
+std::vector<std::string> Platform_ParentLines()
+{
+    Platform_ParentListen();
     std::lock_guard g(s_parentMutex);
     std::vector<std::string> out;
     out.swap(s_parentLines);

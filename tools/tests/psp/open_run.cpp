@@ -7,6 +7,7 @@
 //     tick:N              N pictures go by
 //     hurry:MS            all waiting together takes no longer
 //     off / ended         the console is switched off, by the player or by the program: what is open is closed
+//     asked               as ended, but the program has been asked to end before the first file is closed (platform/save_gate.h)
 //     remove:NAME  rename:NAME:NEW    print 1 or 0
 //     writing  exists:NAME   print 1 or 0      list   the stick's files as the program sees them, with their sizes
 //     read:NAME           what the program would find in it     more:H   the rest of the open file H
@@ -98,6 +99,12 @@ int main(int argc, char **argv)
 		else if (what == "tick") for (unsigned n = 0; n < h; n++) psp_files::tick();
 		else if (what == "hurry") psp_files::hurry((int)h);
 		else if (what == "off" || what == "ended") off(what == "ended");
+		else if (what == "asked")
+		{
+			const psp_files::Together together;
+			SaveGate_Close(g_saveGate);
+			off(true);
+		}
 		else if (what == "writing") puts(psp_files::writing() ? "1" : "0");
 		else if (what == "remove")
 		{

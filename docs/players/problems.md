@@ -76,7 +76,8 @@ computer and stops asking, and **Open the folder** lets you read it.
 
 * No game files, no saves and no keys.
 * RecompArch takes out your name where it finds it: your user folder is written as `~`, and in the memory
-  snapshot your user name is blanked. A cut-off piece of it could remain there.
+  snapshot your user name is blanked. A cut-off piece of it could remain there. Of a Wii Remote's Bluetooth
+  address only the last two characters stay in the texts.
 
 Reports go to Sentry, the service the project uses for them. Like any website, it sees the internet
 address the report comes from. The [README](../../README.md#crash-reports) has every detail.

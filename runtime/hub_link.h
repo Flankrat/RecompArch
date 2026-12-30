@@ -20,7 +20,7 @@
 //                @@hub camera 1 <name> | @@hub camera 0 (a webcam is open for the game / closed:
 //                the hub's "Camera on" indicator; motion/camera_gate.h)
 //   The hub's end of the pipe closed without a "stop": the hub crashed or was ended from outside.
-//   The game saves and ends itself, as at "stop".
+//   The game saves and ends itself, as at "stop"; and if it hangs, another thread ends it (hub_gone.h).
 #pragma once
 
 #include <string>
