@@ -1065,6 +1065,8 @@ void TestCutOff(const char* finisher)
         }
         steps = n;
         CHECK(CanStart() && fs::exists(s_root / "update/result.txt"));
+        // (the program before the rest: the old one may be from before it could finish an update)
+        CHECK(Read(s_root / "RecompArch") == "program two" || (Read(s_root / "tools/build.py") == "old tool" && fs::exists(s_root / "gone.txt")));
         Copy(s_root, cut);
         for (const bool back : { false, true })
             for (int m = 1; m < 100; m++)
