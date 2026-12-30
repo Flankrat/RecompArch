@@ -3,6 +3,8 @@
 // answers whose cable is out. Programs built with wut call them at their start without being asked to.
 #include "cafe_life.h"
 
+#include <atomic>
+
 #include "coreinit/coreinit_Thread.h"
 
 namespace cafe
@@ -15,20 +17,27 @@ constexpr sint32 kNoSuchNetwork = 0x21;      // what socketlasterr says (Cemu, n
 constexpr sint32 kNoSocket = 0x9;            // (WU_SO_ENOTCONN)
 sint32 s_error = 0;                          // (one for all threads: there is never a socket)
 
-sint32 ACInitialize() { return kFine; }
-sint32 ACFinalize() { return kFine; }
 sint32 ACConnect() { return kNotConnected; }
-sint32 ACConnectAsync() { return kNotConnected; }
-sint32 ACClose() { return kFine; }
 sint32 ACIsApplicationConnected(uint32be* connected)
 {
     if (connected) *connected = 0;
     return kFine;
 }
 
+// Going online in the background: the call itself is fine, for it only begins. That there is no network is what the game hears when it
+// asks how far it is: the state (as Bayonetta 2 reads it: 0 connected, -1 failed, else still at it) and the last error, for which any
+// number but 0 will do; the first three digits are those of going online. A game may take a refused call for a fault of its own:
+// Bayonetta 2 then ended the thread that does this, and at its end waited for that thread for good.
+constexpr sint32 kFailedState = -1, kNoNetworkError = 1030001;
+std::atomic<bool> s_tried{false};
+sint32 Begin() { s_tried = false; return kFine; }                 // (Initialize, Finalize, Close)
+sint32 BeginToConnect() { s_tried = true; return kFine; }
+sint32 GetStatus(uint32be* state) { if (state) *state = s_tried ? (uint32)kFailedState : 0; return kFine; }
+sint32 GetConnectResult(uint32be* result) { if (result) *result = (uint32)kNotConnected; return kNotConnected; }      // (a game may look at either)
+sint32 GetLastErrorCode(uint32be* number) { if (number) *number = s_tried ? (uint32)kNoNetworkError : 0; return kFine; }
 // (the same by their C++ names, which games call; the flag there is one byte)
 sint32 IsConnected(uint8* connected) { if (connected) *connected = 0; return kFine; }
-sint32 NoNumber(uint32be* number) { if (number) *number = 0; return kFine; }         // (the last error: none; the state: not connected)
+sint32 NoNumber(uint32be* number) { if (number) *number = 0; return kFine; }         // (the state of closing: done)
 sint32 NoAddress(uint32be* address) { if (address) *address = 0; return kNotConnected; }
 
 sint32 socket_lib_init() { s_error = 0; return 0; }
@@ -46,19 +55,19 @@ uint32 SameShort(uint32 value) { return value & 0xFFFF; }
 
 void InitializeOffline()
 {
-    cafeExportRegister("nn_ac", ACInitialize, 0);
-    cafeExportRegister("nn_ac", ACFinalize, 0);
     cafeExportRegister("nn_ac", ACConnect, 0);
-    cafeExportRegister("nn_ac", ACConnectAsync, 0);
-    cafeExportRegister("nn_ac", ACClose, 0);
     cafeExportRegister("nn_ac", ACIsApplicationConnected, 0);
-    for (const char* name : { "Initialize__Q2_2nn2acFv", "Finalize__Q2_2nn2acFv", "Close__Q2_2nn2acFv" }) cafeExportRegisterFunc(ACInitialize, "nn_ac", name, 0);
-    for (const char* name : { "Connect__Q2_2nn2acFv", "ConnectAsync__Q2_2nn2acFv" }) cafeExportRegisterFunc(ACConnect, "nn_ac", name, 0);
+    for (const char* name : { "Initialize__Q2_2nn2acFv", "Finalize__Q2_2nn2acFv", "Close__Q2_2nn2acFv", "ACInitialize", "ACFinalize", "ACClose" })
+        cafeExportRegisterFunc(Begin, "nn_ac", name, 0);
+    cafeExportRegisterFunc(ACConnect, "nn_ac", "Connect__Q2_2nn2acFv", 0);
+    for (const char* name : { "ConnectAsync__Q2_2nn2acFv", "ACConnectAsync" }) cafeExportRegisterFunc(BeginToConnect, "nn_ac", name, 0);
+    cafeExportRegisterFunc(GetConnectResult, "nn_ac", "GetConnectResult__Q2_2nn2acFPQ2_2nn6Result", 0);
     cafeExportRegisterFunc(IsConnected, "nn_ac", "IsApplicationConnected__Q2_2nn2acFPb", 0);
-    for (const char* name : { "GetLastErrorCode__Q2_2nn2acFPUi", "GetStatus__Q2_2nn2acFPQ3_2nn2ac6Status", "GetConnectStatus__Q2_2nn2acFPQ3_2nn2ac6Status",
-                              "GetCloseStatus__Q2_2nn2acFPQ3_2nn2ac6Status" })
-        cafeExportRegisterFunc(NoNumber, "nn_ac", name, 0);
-    for (const char* name : { "GetConnectResult__Q2_2nn2acFPQ2_2nn6Result", "GetAssignedAddress__Q2_2nn2acFPUl", "GetAssignedSubnet__Q2_2nn2acFPUl", "GetAssignedGateway__Q2_2nn2acFPUl",
+    cafeExportRegisterFunc(GetLastErrorCode, "nn_ac", "GetLastErrorCode__Q2_2nn2acFPUi", 0);
+    for (const char* name : { "GetStatus__Q2_2nn2acFPQ3_2nn2ac6Status", "GetConnectStatus__Q2_2nn2acFPQ3_2nn2ac6Status" })
+        cafeExportRegisterFunc(GetStatus, "nn_ac", name, 0);
+    cafeExportRegisterFunc(NoNumber, "nn_ac", "GetCloseStatus__Q2_2nn2acFPQ3_2nn2ac6Status", 0);
+    for (const char* name : { "GetAssignedAddress__Q2_2nn2acFPUl", "GetAssignedSubnet__Q2_2nn2acFPUl", "GetAssignedGateway__Q2_2nn2acFPUl",
                               "GetAssignedPreferedDns__Q2_2nn2acFPUl", "GetAssignedAlternativeDns__Q2_2nn2acFPUl" })
         cafeExportRegisterFunc(NoAddress, "nn_ac", name, 0);
 

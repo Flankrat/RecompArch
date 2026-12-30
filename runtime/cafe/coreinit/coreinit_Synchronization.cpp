@@ -5,7 +5,8 @@
 //
 // From Cemu, src/Cafe/OS/libs/coreinit/coreinit_Synchronization.cpp, commit cf79c58637cd.
 // Modified for RecompArch: the fast mutexes and fast condition variables use the scheduler lock like the rest instead of a second
-// lock of their own, so that a waiter can't miss its wake-up between the two; magic numbers big-endian.
+// lock of their own, so that a waiter can't miss its wake-up between the two; magic numbers big-endian; a thread that others keep
+// from a fast mutex for too long goes first (s_hogged).
 #include "../cafe_base.h"
 #include "coreinit_Thread.h"
 #include "coreinit_Alarm.h"
@@ -463,8 +464,13 @@ namespace coreinit
 
 	/************* OSFastMutex ************/
 
+	static void ForgetHogged(OSFastMutex* fastMutex);
+
 	void OSFastMutex_Init(OSFastMutex* fastMutex, void* userData)
 	{
+		__OSLockScheduler();
+		ForgetHogged(fastMutex);	// (of another one that lay there)
+		__OSUnlockScheduler();
 		fastMutex->magic = 0x664d7458;
 		fastMutex->userData = userData;
 		fastMutex->owner = nullptr;
@@ -488,11 +494,118 @@ namespace coreinit
 		__OSUnlockScheduler(fastMutex);
 	}
 
+	// Giving back a mutex only wakes a waiter: by the time it runs, another thread may have the mutex again. Mario Kart 8 depends
+	// on its threads' timing here: the thread that draws holds one all the time but for its wait for the next picture of the
+	// screen, and leaves that wait out when the graphics chip was late. On a PC that is too slow for it, always: the thread that
+	// loads never got the mutex, and the loading screen stayed for ever.
+	// So a thread that woke up in vain several times, for about three pictures long, is noted here. When the mutex is free again, a
+	// thread that asks for it anew (OSFastMutex_Lock) lets the noted one go first: it sleeps for moments until that one has had the
+	// mutex, a few milliseconds at most. Nothing else changes: the mutex is free meanwhile, whoever woke up or tries
+	// (OSFastMutex_TryLock) gets it as ever, and a noted thread that can't run (suspended, ended) holds nobody up.
+	struct Hogged
+	{
+		OSFastMutex* mutex;
+		OSThread_t* starved;	// the one that waits for so long; null: none now
+		bool isKept;			// from when it is given back until somebody has it
+		uint64 helped;			// when a starved one last got it; 0: never yet
+	};
+	static std::vector<Hogged> s_hogged;	// (scheduler lock)
+	static constexpr uint32 kInVain = 3;
+	static constexpr uint64 kPassedOverFor = Espresso::CORE_CLOCK / 20;
+	static constexpr uint64 kLetsGoFirstFor = Espresso::CORE_CLOCK / 200;
+	static constexpr uint64 kStillHogged = Espresso::CORE_CLOCK;	// (so long after that, the first wake-up in vain is enough)
+	static constexpr uint32 kMoment = Espresso::TIMER_CLOCK / 50000;
+
+	static uint64 CyclesSince(uint64 then)
+	{
+		const uint64 now = cafe::Cycles();
+		return now > then ? now - then : 0;		// (another core's clock may be a little behind)
+	}
+	static Hogged* FindHogged(OSFastMutex* fastMutex)
+	{
+		for (Hogged& one : s_hogged)
+			if (one.mutex == fastMutex)
+				return &one;
+		return nullptr;
+	}
+	static void ForgetHogged(OSFastMutex* fastMutex)
+	{
+		std::erase_if(s_hogged, [&](const Hogged& one) { return one.mutex == fastMutex; });
+	}
+	static bool WantsAndMayRun(const OSThread_t* thread, const OSFastMutex* fastMutex)
+	{
+		if (thread->waitingForFastMutex != fastMutex || thread->suspendCounter != 0)
+			return false;
+		if (thread->state == OSThread_t::THREAD_STATE::STATE_WAITING)
+			return thread->currentWaitQueue == &fastMutex->threadQueueSmall;	// (one begun anew may wait elsewhere)
+		return thread->state == OSThread_t::THREAD_STATE::STATE_READY || thread->state == OSThread_t::THREAD_STATE::STATE_RUNNING;
+	}
+	// Whether it is noted now
+	static bool NoteStarved(OSFastMutex* fastMutex, OSThread_t* thread)
+	{
+		std::erase_if(s_hogged, [](const Hogged& one) { return !one.starved && CyclesSince(one.helped) >= kStillHogged; });
+		Hogged* one = FindHogged(fastMutex);
+		if (!one)
+			one = &s_hogged.emplace_back(Hogged{fastMutex, nullptr, false, 0});
+		// (one at a time: the one of higher priority)
+		if (one->starved && one->starved->effectivePriority <= thread->effectivePriority && WantsAndMayRun(one->starved, fastMutex))
+			return false;
+		one->starved = thread;
+		one->isKept = false;
+		return true;
+	}
+	// The mutex has a new owner
+	static void TookFastMutex(OSFastMutex* fastMutex, OSThread_t* thread)
+	{
+		Hogged* const one = FindHogged(fastMutex);
+		if (!one)
+			return;
+		one->isKept = false;
+		if (one->starved != thread)
+			return;
+		one->starved = nullptr;
+		one->helped = cafe::Cycles();
+	}
+	// The mutex is free, and a waiter was woken if there is one
+	static void KeepForStarved(OSFastMutex* fastMutex)
+	{
+		Hogged* const one = FindHogged(fastMutex);
+		if (!one || !one->starved || !WantsAndMayRun(one->starved, fastMutex))
+			return;
+		// (woken too if another one was first in the queue: that one has a higher priority, and still comes first where both can run)
+		if (one->starved->state == OSThread_t::THREAD_STATE::STATE_WAITING)
+			fastMutex->threadQueueSmall.cancelWait(one->starved);
+		one->isKept = true;
+	}
+	static void LetStarvedGoFirst(OSFastMutex* fastMutex, OSThread_t* currentThread)
+	{
+		// (counted from here, not from when the mutex was given back: a third thread may take it and give it back all the while)
+		const uint64 since = cafe::Cycles();
+		while (const Hogged* const one = FindHogged(fastMutex))
+		{
+			if (!one->isKept || one->starved == currentThread || !fastMutex->owner.IsNull() || !OSIsInterruptEnabled())
+				return;
+			if (!WantsAndMayRun(one->starved, fastMutex) || CyclesSince(since) >= kLetsGoFirstFor)
+			{
+				ForgetHogged(fastMutex);	// (it starts over, so that a thread that can't come costs the others little)
+				return;
+			}
+			_OSFastMutex_ReleaseContention(fastMutex);
+			OSSleepTicks(kMoment);
+			_OSFastMutex_AcquireContention(fastMutex);
+		}
+	}
+
 	void OSFastMutex_LockInternal(OSFastMutex* fastMutex)
 	{
 		cemu_assert_debug(!__OSHasSchedulerLock());
 		OSThread_t* currentThread = OSGetCurrentThread();
+		uint32 inVain = 0;
+		uint64 since = 0;
+		bool isNoted = false;
 		_OSFastMutex_AcquireContention(fastMutex);
+		if (!s_hogged.empty())
+			LetStarvedGoFirst(fastMutex, currentThread);
 		while (true)
 		{
 			if (fastMutex->owner.atomic_compare_exchange(nullptr, currentThread))//(fastMutex->owner == nullptr)
@@ -501,6 +614,7 @@ namespace coreinit
 				cemu_assert_debug(fastMutex->owner == currentThread);
 				cemu_assert_debug(fastMutex->lockCount == 0);
 				fastMutex->lockCount = 1;
+				TookFastMutex(fastMutex, currentThread);
 
 				// todo - add to thread owned fast mutex queue
 				break;
@@ -512,6 +626,16 @@ namespace coreinit
 			}
 			else
 			{
+				const Hogged* const one = FindHogged(fastMutex);
+				if (!inVain || (isNoted && !(one && one->starved == currentThread)))
+				{
+					inVain = 0;
+					since = cafe::Cycles();
+					isNoted = false;
+				}
+				else if (!isNoted && ((one && one->helped && CyclesSince(one->helped) < kStillHogged) || (inVain >= kInVain && CyclesSince(since) >= kPassedOverFor)))
+					isNoted = NoteStarved(fastMutex, currentThread);
+				inVain++;
 				currentThread->waitingForFastMutex = fastMutex;
 				fastMutex->threadQueueSmall.queueAndWait(currentThread);
 				currentThread->waitingForFastMutex = nullptr;
@@ -536,6 +660,7 @@ namespace coreinit
 			cemu_assert_debug(fastMutex->owner == currentThread);
 			cemu_assert_debug(fastMutex->lockCount == 0);
 			fastMutex->lockCount = 1;
+			TookFastMutex(fastMutex, currentThread);
 
 			// todo - add to thread owned fast mutex queue
 		}
@@ -575,6 +700,7 @@ namespace coreinit
 			}
 			if (!fastMutex->threadQueueSmall.isEmpty())
 				fastMutex->threadQueueSmall.wakeupSingleThreadWaitQueue(false);
+			KeepForStarved(fastMutex);
 		}
 		_OSFastMutex_ReleaseContention(fastMutex);
 	}

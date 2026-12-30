@@ -3,7 +3,7 @@
 A console game is written for the console's processor, which your computer can't run directly.
 RecompArch translates the game's code into code for your own computer. That is **building**. It
 happens on your computer, from the game you installed. Nothing is downloaded, and the tools it needs
-come with the program (on Linux, Xbox 360 games need [a few more](linux-and-android.md)).
+come with the program (on Linux, Xbox and Xbox 360 games need [a few more](linux-and-android.md)).
 
 You build a game once. After that you only press **Play**.
 

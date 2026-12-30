@@ -40,7 +40,7 @@ These are in the hub and can be played:
 |---|---|---|
 | GameCube, Wii | The furthest along. Sonic and the Black Knight plays from start to end, many other games start and run, and any GameCube or Wii disc can be tried. | Windows, Linux, Android (experimental) |
 | Xbox 360 | Early. One game so far, Sonic Free Riders, which plays with controllers. | Windows, Linux. The Xbox 360 isn't in the Android app yet |
-| Xbox (the original) | Early. Only games that have been added, Sonic Riders so far. | Windows |
+| Xbox (the original) | Early. Only games that have been added, Sonic Riders so far. | Windows, Linux |
 | Game Boy, Game Boy Color | Experimental. Any `.gb` or `.gbc` file, no recipe needed. | Windows, Linux |
 | Game Boy Advance | New and experimental, tested mostly with homebrew. Any `.gba` file, no recipe and no BIOS file needed. | Windows, Linux |
 | Genesis / Mega Drive | New and experimental. | Windows, Linux |
@@ -68,8 +68,7 @@ Other consoles are still being worked on. The hub doesn't show them, and their g
 Windows 10 and 11 (x64) run every console in the table above.
 
 Linux (x86-64) and the Steam Deck get the same hub as a native program, with every console in the
-table but the original Xbox, whose games don't build on Linux yet. The Windows build also runs
-under Proton or Wine. Details in [docs/linux.md](docs/linux.md).
+table. The Windows build also runs under Proton or Wine. Details in [docs/linux.md](docs/linux.md).
 
 Android 13 or newer, on a 64-bit ARM phone with Vulkan, has the hub as an app. It's experimental:
 GameCube and Wii games work. The Xbox 360 isn't in the Android app yet, and neither are the other
@@ -224,10 +223,10 @@ cut short.
    Xbox: a few). Nothing has to be installed for it either: the program brings what these games'
    C++ code is built with (its clang, the MinGW-w64 headers and libraries, LLVM's libc++, CMake and
    Ninja in `tools/`, ReXGlue's SDK in `cores/x360/sdk/`); see `licenses/README-build-kit.txt`.
-   Xbox 360 games (Linux; the original Xbox's are not built on Linux yet): the same button, with
+   Xbox and Xbox 360 games on Linux: the same button, with
    your system's C++ library, CMake and Ninja (Debian / Ubuntu:
    `sudo apt install g++ cmake ninja-build`; the launcher says so if they are missing); the
-   release brings ReXGlue's SDK in `cores/x360/sdk/`.
+   release brings ReXGlue's SDK in `cores/x360/sdk/` and xboxrecomp in `cores/xbox/`.
 4. Press **Play**.
 
 What the build uses comes with the program, in its folder: `tools/` (the build scripts),
@@ -240,8 +239,7 @@ The build keeps its intermediate files (about 1 GB for Brawl) so that rebuilding
 turning on a code mod, takes seconds; the launcher shows how much that is and can remove
 them.
 
-GameCube and Wii games run inside that exe. An Xbox or Xbox 360 game runs inside it too
-(the original Xbox on Windows only for now): its console's code is a library built for the game
+GameCube and Wii games run inside that exe. An Xbox or Xbox 360 game runs inside it too: its console's code is a library built for the game
 from your disc (`games/<game>/game_code/`, with the console's runtime in the folder's `cores/`),
 which the game's process loads. On Windows it's drawn inside the hub's window; on Linux it gets its
 own. It plays its sound through the hub's output and is paused, reset and stopped from the hub like
@@ -288,9 +286,9 @@ Linux program (SDL3; Direct3D 11 through dxvk-native, Vulkan or OpenGL), with it
 kit: **Build the game's code** makes the game's `.so` library on Linux itself. Installed
 games, saves and settings stay in its folder, as on Windows. The Windows build also runs
 under Proton or Wine. Requirements, the Steam Deck setup and troubleshooting are in
-[docs/linux.md](docs/linux.md). Xbox 360 games play on Linux too (the release has the core;
-their library is built from your disc, see "Build the game's code" above), in a window of their
-own drawn with Vulkan; the original Xbox core is Windows-only so far.
+[docs/linux.md](docs/linux.md). Xbox and Xbox 360 games play on Linux too (the release has the
+cores; the games' library is built from your disc, see "Build the game's code" above), in a window
+of their own drawn with Vulkan.
 
 **Game > Add to Steam** (Windows and Linux) puts the chosen game in your Steam library as a
 non-Steam game, with its box art: starting it from Steam (Big Picture, the Steam Deck's Game
@@ -676,7 +674,8 @@ game the build makes the cores' self-tests (`recomparch_x360_check`, `recomparch
 `out/cores/x360/<program>_family/recomparch_x360.so` next to ReXGlue's `.so` files, and the hub
 plays it in its game process with the frames shown in a window of the game's own (Vulkan: frames
 imported from ReXGlue when the graphics card can share them, else copied through memory, as on
-Mesa's software lavapipe). The original Xbox core's programs are Windows programs for now.
+Mesa's software lavapipe). The original Xbox core builds there as well (`out/cores/xbox/<program>_family/recomparch_xbox.so`,
+a library for the hub; the game's own program is Windows only).
 Details for every core, and how to add a game, are in
 [docs/adding-a-game.md](docs/adding-a-game.md).
 

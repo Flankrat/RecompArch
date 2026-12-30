@@ -54,6 +54,7 @@ void TestHardware();    // hw_test.cpp
 void TestCards();       // card_test.cpp
 void TestIoSide();      // iop_test.cpp
 void TestModulesRun();  // module_test.cpp
+void TestIpu();         // ipu_test.cpp
 
 namespace
 {
@@ -1343,7 +1344,6 @@ void TestLibraryStart()
     add({0x40000000 | T0 << 16 | 12 << 11, Sw(T0, 20, S0)});
     add({Li(V1, 24), Li(A0, 100), Lui(A1, 0x10), Ori(A1, A1, 0x440), Li(A2, 0x77), 0x40000000 | T0 << 16 | 9 << 11, Sw(T0, 24, S0), SYSCALL, Sw(V0, 28, S0)}); // SetAlarm
     add({Li(V1, 115), Addiu(A0, S0, 32), Addiu(A1, S0, 36), SYSCALL});                                     // SetVSyncFlag
-    add({Lui(T0, 0x1000), Ori(T0, T0, 0x2000), Sw(0, 0, T0), Lui(T1, 0x4000), Sw(T1, 0, T0), Sw(T1, 0, T0)}); // the film decoder: forget all, then 32 bits, twice
     add({Lw(T0, 32, S0), Lw(T1, 40, S0), 0x10000000 | T0 << 21 | 0xFFFD, 0, 0x10000000 | T1 << 21 | 0xFFFB, 0, Li(V1, 4), SYSCALL}); // until both have come
     code.resize((ONE - START) / 4);
     add({Li(V0, 0), JR_RA, 0}), code.resize((TWO - START) / 4);
@@ -1367,7 +1367,6 @@ void TestLibraryStart()
     const uint32_t after = n[10] - n[6];
     Check(n[7] && n[11] == n[7] && n[12] == 100 && n[13] == 0x77 && after > 1870000 && after < 1980000, "a library's start: an alarm after 100 lines: " + std::to_string(after) + ": " + got);
     Check(n[8] == 1 && (n[9] & 8), "a library's start: a note at the picture's pause: " + got);
-    Check(std::count(m.io.missing.begin(), m.io.missing.end(), ps2::NO_FILMS) == 1, "a film that can't be shown is written down once");
 }
 // Code that isn't in the program's file (runtime/ps2/found_code.h): the program writes a function into memory, says so and calls it, then writes another
 // one to the same place.
@@ -1390,9 +1389,33 @@ void TestFoundCode()
     TestMachine m;
     m.found = &found;
     const bool ran = m.Run(program, nullptr, 10000);
-    const std::string list = found.List();
+    std::string list = found.List();
     Check(ran && found.Grown() && list.find("start 00230040 0\n") != std::string::npos && list.find("start 00230040 1\n") != std::string::npos && list.find("start 00230040 2\n") == std::string::npos,
           "found code: two functions that took turns at one place: " + m.problem + list);
+    {   // Vector unit programs: only what can be reached counts, so the same one beside other things is known. A branch, a call that comes back, the pair behind the end.
+        std::vector<uint8_t> memory(0x4000);
+        const auto pair = [&](uint32_t address, uint32_t low, uint32_t high = 0x2FF) { std::memcpy(&memory[address], &low, 4), std::memcpy(&memory[address + 4], &high, 4); };
+        const uint32_t nop = 0x8000033C;
+        for (uint32_t at = 0; at < 0x4000; at += 8)
+            pair(at, 0x40000000 + at); // (a jump at every place nobody comes to)
+        pair(0x100, nop), pair(0x108, 0x52000000 | (0x200 - 0x110) / 8), pair(0x110, nop); // ibne, to 0x200
+        pair(0x118, 0x42000000 | 15 << 16 | ((0x80 - 0x120) / 8 & 0x7FF)), pair(0x120, nop), pair(0x128, nop, 0x400002FF), pair(0x130, nop); // bal, back to 0x80; behind it the end
+        pair(0x80, nop), pair(0x88, 0x48000000 | 15 << 11), pair(0x90, nop); // jr
+        pair(0x200, 0x40000001, 0x800002FF), pair(0x208, nop, 0x400002FF), pair(0x210, nop); // (a number that looks like a jump); the end
+        ps2::FoundCode vu;
+        vu.NoteVu(1, 0x100, memory.data());
+        const std::string one = vu.List();
+        pair(0x138, 5), pair(0x98, 6), pair(0x3000, 7), vu.NoteVu(1, 0x100, memory.data());
+        Check(vu.Grown() && one == "vector unit 1 start 0100 104 bytes 0 jumps\n" && vu.List() == one, "found code: a vector unit's program: " + vu.List());
+        pair(0x210, nop, 0x3FF), vu.NoteVu(1, 0x100, memory.data()), vu.NoteVu(0, 0x100, memory.data()), vu.NoteVu(2, 0x100, memory.data());
+        pair(0x300, nop), pair(0x308, 0x48000000 | 14 << 11), pair(0x310, nop); // a jump by a register went there (and one goes on from there, nobody knows where)
+        vu.NoteVu(1, 0x100, memory.data(), 0x300), vu.NoteVu(1, 0x100, memory.data(), 0x300);
+        const std::string jumped = vu.List();
+        Check(jumped.find("vector unit 1 start 0100 128 bytes 1 jumps\n") != std::string::npos, "found code: where a jump by a register went: " + jumped);
+        found.NoteVu(1, 0x100, memory.data(), 0x300);
+        Check(vu.VuPrograms() == 3, "found code: one that differs, and the other unit's: " + std::to_string(vu.VuPrograms()));
+    }
+    list = found.List();
     namespace fs = std::filesystem;
     const fs::path file = fs::temp_directory_path() / ("recomparch_ps2_found_" + std::to_string((uintptr_t)&found) + ".bin");
     ps2::FoundCode again;
@@ -1412,7 +1435,7 @@ void TestFoundCode()
     bool all = whole.size() > 65536;
     for (const size_t size : {size_t(0), size_t(3), size_t(11), size_t(17), size_t(70), whole.size() - 1})
         std::ofstream(file, std::ios::binary).write((const char*)whole.data(), (std::streamsize)size), all &= !again.Read(file);
-    for (const auto& [at, v] : {std::pair{4u, 2u}, {8u, 5000u}, {12u, 0x4u}, {12u, 0x2000000u}, {12u, 0u}, {16u, 0xFFFFFFFFu}, {20u, 0x300000u}})
+    for (const auto& [at, v] : {std::pair{4u, 3u}, {8u, 5000u}, {12u, 0x4u}, {12u, 0x2000000u}, {12u, 0u}, {16u, 0xFFFFFFFFu}, {20u, 0x300000u}})
     {
         std::vector<uint8_t> odd = whole;
         std::memcpy(&odd[at], &v, 4);
@@ -1598,6 +1621,7 @@ int main(int argc, char** argv)
     TestCards();
     TestIoSide();
     TestModulesRun();
+    TestIpu();
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }

@@ -70,6 +70,7 @@ struct Bus
     void (*read)(void* user, uint32_t address, void* out, uint32_t size) = nullptr;
     void (*write)(void* user, uint32_t address, const void* in, uint32_t size) = nullptr;
     void (*catch_up)(void* user) = nullptr; // the rest of the machine does what it has to until the processor's time
+    bool (*vu0_alone)(void* user) = nullptr; // true: nothing in the rest of the machine can touch vector unit 0 before the processor does something
 };
 inline constexpr uint32_t RAM_SIZE = 32u << 20, SCRATCH_SIZE = 16u << 10;
 
