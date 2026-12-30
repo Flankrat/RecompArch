@@ -13,6 +13,11 @@ void Log(const std::string& text)
 {
     if (g_options.log) g_options.log(text);
 }
+void TellPlayer(const std::string& title, const std::string& text)
+{
+    Log("told the player: " + title + ": " + text);
+    if (g_options.notice) g_options.notice(title, text);
+}
 // lv2_threads.cpp
 void Threads_SetTls(uint32_t address, uint32_t file_size, uint32_t size);
 void Threads_AfterCall();
@@ -198,6 +203,7 @@ Outcome RunProgram(const std::vector<uint8_t>& file, const Options& options)
     Memory_AddCalls();
     Threads_Start();
     Sync_Start();
+    Spu_Start();
     Files_Start();
     Pads_Start();
     Audio_Start();
@@ -205,6 +211,11 @@ Outcome RunProgram(const std::vector<uint8_t>& file, const Options& options)
     Keyboard_Start();
     Graphics_Start();
     Modules_Start();
+    Pictures_Start();
+    Saves_Start();
+    Basics_Start();
+    NothingThere_Start();
+    Dialogs_Start();
     Game_Start();
     if (!FillImports(imports, imports_end)) return Refuse("This program is damaged: its list of system functions.");
     g_ppu_system_call = SystemCall;

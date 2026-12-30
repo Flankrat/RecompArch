@@ -4,6 +4,7 @@
 #include "../lv2/lv2.h"
 
 #include <atomic>
+#include <deque>
 #include <map>
 
 namespace ps3::lv2
@@ -36,6 +37,7 @@ struct Callback
 };
 Callback s_callbacks[4];
 std::atomic<bool> s_exit_wanted{ false };
+std::deque<uint32_t> s_news; // what else there is to tell
 
 uint32_t Register(uint32_t slot, uint32_t function, uint64_t argument)
 {
@@ -54,6 +56,14 @@ void Check(Ppu& c)
     if (s_exit_wanted.exchange(false))
         for (const Callback& f : s_callbacks)
             if (f.function) CallProgram(c, f.function, { 0x0101, 0, f.argument });
+    for (; !s_news.empty();)
+    {
+        const uint32_t what = s_news.front();
+        s_news.pop_front();
+        for (const Callback& f : s_callbacks)
+            if (f.function) CallProgram(c, f.function, { what, 0, f.argument });
+    }
+    Dialogs_Check(c);
     AnswerError(c, kOk);
 }
 uint32_t Parameter(uint32_t which, uint32_t answer)
@@ -65,11 +75,13 @@ uint32_t Parameter(uint32_t which, uint32_t answer)
 }
 } // namespace
 
+void Modules_Tell(uint32_t what) { s_news.push_back(what); }
 void RequestExit() { s_exit_wanted = true; }
 bool ExitWaits() { return s_exit_wanted; }
 
 void Modules_Start()
 {
+    s_news.clear();
     AddLibrary({ { "cellSysmodule", 0x63FF6FF9, LV2_CALL(Nothing) }, { "cellSysmodule", 0x96C07ADF, LV2_CALL(Nothing) }, { "cellSysmodule", 0x32267A31, LV2_CALL(LoadModule) },
                  { "cellSysmodule", 0x112A5EE9, LV2_CALL(UnloadModule) }, { "cellSysmodule", 0x5A59E258, LV2_CALL(IsLoaded) },
                  { "cellSysutil", 0x9D98AFA0, LV2_CALL(Register) }, { "cellSysutil", 0x02FF3C1B, LV2_CALL(Unregister) }, { "cellSysutil", 0x189A74DA, Check },

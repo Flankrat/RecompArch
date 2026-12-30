@@ -1,0 +1,35 @@
+/dev_hdd0/game/TESTOWN01/USRDIR/EBOOT.BIN
+/dev_hdd0/game/TESTOWN01/USRDIR/level.txt [level one]
+/app_home/level.txt [level one]
+/dev_hdd0/game/TESTOWN01/USRDIR folder:. folder:.. EBOOT.BIN folder:data level.txt folder:more other.txt
+stat 00000000
+a folder 00000004
+write /dev_hdd0/game/TESTOWN01/USRDIR/level.txt 00000000
+/dev_hdd0/game/TESTOWN01/USRDIR/level.txt [LEvel one]
+write /dev_hdd0/game/TESTOWN01/USRDIR/score.txt 00000000
+/dev_hdd0/game/TESTOWN01/USRDIR/score.txt [100]
+write /dev_hdd0/game/TESTOWN01/USRDIR/data/deep.txt 00000000
+/dev_hdd0/game/TESTOWN01/USRDIR/data/deep.txt [anew]
+write /dev_hdd0/game/TESTOWN01/USRDIR/data/own.txt 00000000
+/dev_hdd0/game/TESTOWN01/USRDIR/data folder:. folder:.. deep.txt own.txt
+/dev_hdd0/game/TESTOWN01/USRDIR folder:. folder:.. EBOOT.BIN folder:data level.txt folder:more other.txt score.txt
+write /dev_hdd0/game/TESTOWN01/USRDIR/data/deep.txt 80010014
+write /dev_hdd0/game/TESTOWN01/USRDIR/other.txt 80010014
+folder there 80010014
+folder in it 00000000
+/dev_hdd0/game/TESTOWN01/USRDIR/more folder:. folder:.. folder:new
+rename the game's 80010026
+rename over it 80010014
+remove the game's 00000000
+/dev_hdd0/game/TESTOWN01/USRDIR/other.txt 80010006
+rename its own 00000000
+/dev_hdd0/game/TESTOWN01/USRDIR/more/score.txt [100]
+remove its own 00000000
+remove the game's folder 80010036
+/dev_hdd0/game/TESTOWN01/USRDIR/nothing.txt 80010006
+/dev_bdvd/disc.txt [on the disc]
+write /dev_bdvd/disc.txt 80010026
+write /dev_bdvd/new.txt 80010026
+folder on the disc 80010026
+remove from the disc 80010026
+rename on the disc 80010026

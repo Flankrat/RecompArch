@@ -68,14 +68,20 @@ void PutSize(uint32_t address, int32_t size_kb)
     Write<int32_t>(address + 4, size_kb);
     Write<int32_t>(address + 8, 0); // what the system adds for its own files (unsettled)
 }
-int32_t SizeKB(const fs::path& p)
+int32_t SizeKB(const std::string& folder)
 {
-    std::error_code e;
     uint64_t bytes = 0, files = 0;
-    for (fs::recursive_directory_iterator it(p, fs::directory_options::skip_permission_denied, e), end; !e && it != end; it.increment(e))
+    const fs::path front = Pc(folder), behind = Files_Behind(folder); // (the player's files of a game and the game's own)
+    for (const fs::path& p : { front, behind == front ? fs::path() : behind })
     {
-        if (++files > 200000) break; // a folder that big is counted no further
-        if (it->is_regular_file(e)) bytes += (it->file_size(e) + 1023) / 1024 * 1024;
+        std::error_code e;
+        if (p.empty()) continue;
+        for (fs::recursive_directory_iterator it(p, fs::directory_options::skip_permission_denied, e), end; !e && it != end; it.increment(e))
+        {
+            if (++files > 200000) break; // a folder that big is counted no further
+            std::error_code none;
+            if (it->is_regular_file(e) && (p == front || !fs::exists(front / it->path().lexically_relative(p), none))) bytes += (it->file_size(e) + 1023) / 1024 * 1024;
+        }
     }
     return int32_t(std::min<uint64_t>(bytes / 1024, 0x7FFFFFFF));
 }
@@ -114,7 +120,7 @@ uint32_t BootCheck(uint32_t type, uint32_t attributes, uint32_t size, uint32_t d
     if (!s_now.exists) return kBadFile; // a game without a readable PARAM.SFO (unsettled)
     Write<uint32_t>(type, booted);
     Write<uint32_t>(attributes, 0);
-    PutSize(size, booted == kTypeDisc ? kNotCounted : SizeKB(Pc(s_now.folder)));
+    PutSize(size, booted == kTypeDisc ? kNotCounted : SizeKB(s_now.folder));
     PutText(dir, s_now.dir, kDirRoom); // the disc has no folder name (unsettled)
     return kOk;
 }
@@ -129,7 +135,7 @@ uint32_t DataCheck(uint32_t type, uint32_t dir, uint32_t size)
     else if (type != kTypeDisc) return kInvalid;
     Begin(type, name);
     if (type == kTypeDisc && g_options.game_type != int(kTypeDisc)) s_now.exists = false;
-    PutSize(size, !s_now.exists ? 0 : type == kTypeDisc ? kNotCounted : SizeKB(Pc(s_now.folder)));
+    PutSize(size, !s_now.exists ? 0 : type == kTypeDisc ? kNotCounted : SizeKB(s_now.folder));
     return s_now.exists ? kOk : kNoneYet;
 }
 // The paths the program may use from now on; for data that doesn't exist (and wasn't made): empty (unsettled)
@@ -220,7 +226,7 @@ uint32_t SetParamString(uint32_t id, uint32_t text)
 uint32_t GetSizeKB(uint32_t to)
 {
     if (!Open() || !s_now.exists) return kInvalid;
-    Write<int32_t>(to, s_now.type == kTypeDisc ? kNotCounted : SizeKB(Pc(s_now.folder)));
+    Write<int32_t>(to, s_now.type == kTypeDisc ? kNotCounted : SizeKB(s_now.folder));
     return kOk;
 }
 // Only game data goes: never the game that runs, never another installed game (each may hold the player's saves)
@@ -282,6 +288,36 @@ uint32_t SystemText(uint32_t id, uint32_t to, uint32_t room)
     PutText(to, "Player", room);
     return kOk;
 }
+// A folder of its own for each game, for things it can make again: what lies there stays until the game asks for another one.
+// (sysutil/cache.h: a name of 32 letters, then room for the path)
+constexpr uint32_t kCacheCleared = 0, kCacheKept = 1, kCacheBad = 0x8002BC03, kCacheNone = 0x8002BC04, kCacheFailed = 0x8002BC02;
+std::string s_cache;
+uint32_t CacheMount(uint32_t at)
+{
+    if (!Memory_Usable(at, 32 + 1055)) return kCacheBad;
+    std::string name = ReadText(at, kDirRoom);
+    if (name.empty()) name = "CACHE"; // (the one of this program: unsettled)
+    if (!GoodDir(name)) return kCacheBad;
+    const std::string folder = "/dev_hdd1/caches/" + name;
+    const fs::path p = Pc(folder);
+    std::error_code e;
+    const bool there = !p.empty() && fs::is_directory(p, e);
+    if (p.empty() || (!there && !fs::create_directories(p, e))) return Log("no place for the game's cache"), kCacheFailed;
+    s_cache = folder;
+    PutText(at + 32, folder, 1055);
+    return there ? kCacheKept : kCacheCleared;
+}
+uint32_t CacheClear()
+{
+    if (s_cache.empty()) return kCacheNone;
+    std::error_code e;
+    for (fs::directory_iterator it(Pc(s_cache), e), end; !e && it != end; it.increment(e))
+    {
+        std::error_code none;
+        fs::remove_all(it->path(), none);
+    }
+    return e ? kCacheFailed : kOk;
+}
 // The disc never changes here: the callbacks are kept, never called
 uint32_t DiscCallbacks(uint32_t eject, uint32_t insert)
 {
@@ -300,6 +336,9 @@ void Game_Start()
     s_now = {};
     s_exit_value = 0;
     s_disc_eject = s_disc_insert = 0;
+    s_cache.clear();
+    AddLibrary({ { "cellSysutil", 0x1E7BFF94, LV2_CALL(CacheMount) }, { "cellSysutil", 0x744C1544, LV2_CALL(CacheClear) },
+                 { "cellSysutil", 0xDFDD302E, LV2_CALL(DiscCallbacks) }, { "cellSysutil", 0xEDC34E1A, LV2_CALL(NoDiscCallbacks) } });
     AddLibrary({ { "cellGame", 0xF52639EA, LV2_CALL(BootCheck) }, { "cellGame", 0xDB9819F3, LV2_CALL(DataCheck) },
                  { "cellGame", 0x70ACEC67, LV2_CALL(ContentPermit) }, { "cellGame", 0x42A2E133, LV2_CALL(CreateGameData) },
                  { "cellGame", 0x3A5D726A, LV2_CALL(GetParamString) }, { "cellGame", 0xB7A45CAF, LV2_CALL(GetParamInt) },

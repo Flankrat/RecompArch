@@ -4,8 +4,10 @@
 //   ps3_run --game GAME-FOLDER [PROGRAM] [the same options]
 // --game: a disc's folder (with PS3_GAME/PARAM.SFO; it becomes /dev_bdvd) or a game's folder from the console's disk
 // (with PARAM.SFO; it becomes /dev_hdd0/game/<its name>); the program is then its USRDIR/EBOOT.BIN unless one is named.
+// --behind /console/folder=FOLDER: what isn't in that console folder is looked for in here, and nothing in here is changed (lv2::Options::behind).
 // It must be readable as it is: a locked one is refused. A game's folder needs a name: the top of a drive has none.
 // [--pads SCRIPT] [--sound FILE] [--pictures FOLDER] [--seed N] [--most-work N] [--until SECONDS] [--real-time] [--interpret] [--card] [--card-each] [--card-check] [-- ARGUMENTS]
+// --fail-write NAME: writing files whose name begins so "fails" at the end, as on a full disk (only what goes through SaveFile_Replace).
 // --until: stops the program at that time of its own clock, so that two runs of one that never ends can be compared.
 // --pads: lines "milliseconds buttons left-x left-y right-x right-y [exit]" (buttons in hex, as lv2::Pad has them): the first
 // controller from that moment on. --sound: what is played, as raw 32-bit floats, left and right. --pictures: every picture shown, as 0.ppm, 1.ppm and so on.
@@ -17,6 +19,7 @@
 // how far apart they are ("card-check 3 colour: ..." for each drawing, "card-check all: ..." at the end). What programs see is the processor's then.
 // --card-fails N: the card "fails" at the Nth list it is given, for the test that the processor goes on.
 // Built with PS3_TRANSLATED and a program's translated code (tools/ps3/ppu_translate.py), it uses that.
+#include "../../runtime/platform/save_file.h"
 #include "../../runtime/platform/utf8_path.h"
 #include "../../runtime/ps3/lv2/lv2.h"
 #include "../../runtime/ps3/rsx/rsx.h"
@@ -26,6 +29,7 @@
 #endif
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -54,15 +58,30 @@ extern const size_t g_translated_count;
 namespace
 {
 uint64_t s_drawings = 0, s_by_processor = 0, s_looked_at = 0, s_off_by_one = 0, s_further = 0, s_depth_further = 0;
+// Areas outside the target and numbers that are none: Vulkan doesn't say what comes of them, so what this PC's card makes of them proves nothing
+void Proper(const ps3::rsx::CardDrawing& c)
+{
+    const auto numbers = [](auto... v) { return (std::isfinite(v) && ...); };
+    if (!(c.area.left < c.area.right && c.area.right <= c.width && c.area.top < c.area.bottom && c.area.bottom <= c.height))
+        std::fprintf(stderr, "card-check: an area no card may get: %u to %u, %u to %u of %u x %u\n", c.area.left, c.area.right, c.area.top, c.area.bottom, c.width, c.height);
+    if (!numbers(c.point_size, c.near_, c.far_, c.stretch[0], c.stretch[1], c.stretch[2], c.move[0], c.move[1], c.move[2]) || (c.push && !numbers(c.push_slope, c.push_steps))
+        || c.point_size < 1 || (c.clamp_depth && (c.near_ < 0 || c.far_ > 1)))
+        std::fprintf(stderr, "card-check: numbers no card may get: points of %g, depths from %g to %g, pushed by %g and %g\n", c.point_size, c.near_, c.far_, c.push_slope, c.push_steps);
+}
 bool Card(ps3::rsx::CardDrawing& c)
 {
     s_drawings++;
+    Proper(c);
     const bool drawn = ps3::rsx::card::Draw(c);
     if (!drawn) s_by_processor++, std::fprintf(stderr, "card-check %llu: drawn by the processor only\n", (unsigned long long)s_drawings);
     return drawn;
 }
 // (those that can't stay on the card come to Card next)
-bool CardKept(ps3::rsx::CardDrawing& c) { return ps3::rsx::card::Keep()->draw(c) && ++s_drawings; }
+bool CardKept(ps3::rsx::CardDrawing& c) { return Proper(c), ps3::rsx::card::Keep()->draw(c) && ++s_drawings; }
+bool ClearKept(const ps3::rsx::CardDrawing& c, uint32_t colour, uint32_t depth, bool clear_depth, bool clear_stencil)
+{
+    return Proper(c), ps3::rsx::card::Keep()->clear(c, colour, depth, clear_depth, clear_stencil);
+}
 void Check(const ps3::rsx::CardDrawing& card, const ps3::rsx::CardDrawing& processor)
 {
     const auto at = [&](size_t k) { return std::to_string(k % card.width) + " " + std::to_string(k / card.width); };
@@ -131,6 +150,11 @@ int main(int argc, char** argv)
         else if (a == "--seed" && k + 1 < argc) o.seed = std::strtoull(argv[++k], nullptr, 10);
         else if (a == "--most-work" && k + 1 < argc) rsx::g_most_work = std::strtoull(argv[++k], nullptr, 10); // for the test that a drawing is ended
         else if (a == "--until" && k + 1 < argc) o.until = std::atof(argv[++k]);
+        else if (a == "--fail-write" && k + 1 < argc)
+        {
+            static std::string name = argv[++k];
+            g_saveFileFailClose = [](const std::filesystem::path& file) { return PathToUtf8(file.filename()).rfind(name, 0) == 0; };
+        }
 #ifdef PS3_CARD
         else if (a == "--card-fails" && k + 1 < argc)
         {
@@ -143,9 +167,10 @@ int main(int argc, char** argv)
             const bool there = rsx::card::Start(what);
             std::fprintf(stderr, "card: %s\n", what.c_str());
             if (!there) return 3;
+            std::fprintf(stderr, "card-check: a small program may have %u numbers of its own\n", rsx::card::MostNumbers());
             rsx::g_card = Card;
             static rsx::CardKeep keep;
-            keep = *rsx::card::Keep(), keep.draw = CardKept;
+            keep = *rsx::card::Keep(), keep.draw = CardKept, keep.clear = ClearKept;
             if (a == "--card") rsx::g_keep = &keep;
             if (a == "--card-check") rsx::g_card_check = Check;
         }
@@ -202,6 +227,13 @@ int main(int argc, char** argv)
             if (at == std::string::npos) return std::fprintf(stderr, "--folder needs /console/folder=FOLDER\n"), 2;
             o.folders.emplace_back(f.substr(0, at), f.substr(at + 1));
         }
+        else if (a == "--behind" && k + 1 < argc)
+        {
+            const std::string f = argv[++k];
+            const size_t at = f.find('=');
+            if (at == std::string::npos) return std::fprintf(stderr, "--behind needs /console/folder=FOLDER\n"), 2;
+            o.behind.emplace_back(f.substr(0, at), f.substr(at + 1));
+        }
         else if (a == "--game" && k + 1 < argc) game = argv[++k];
         else if (a == "--code" && k + 1 < argc) code = argv[++k];
         else if (program.empty() && a[0] != '-') program = a;
@@ -218,6 +250,7 @@ int main(int argc, char** argv)
         {
             o.game_type = 1;
             o.folders.emplace_back("/dev_bdvd", g);
+            o.discs = { "/dev_bdvd" };
             o.folders.emplace_back("/app_home", g / "PS3_GAME" / "USRDIR");
             self = "/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN";
             if (program.empty()) program = g / "PS3_GAME" / "USRDIR" / "EBOOT.BIN";

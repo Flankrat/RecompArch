@@ -359,7 +359,7 @@ static void more_fields(u32 colour, u32 picture, u32 shown)
     for (u32 k = 0; k < 2; k++) corner(left, top, 0, 1, 0, 0), corner(left + 20, top, 0, 1, 0, 0), corner(left + 20, top + 20, 0, 1, 0, 0), corner(left, top + 20, 0, 1, 0, 0);
     end();
     field(32); // one drawing into four pictures, the others 30 pixels to the right each; in the last only red may be written
-    MANY(0, 0x218, shown + 120, PITCH, 15);
+    MANY(0, 0x218, shown + 120, PITCH, 0x1F); // (0x10: each gets a colour of its own)
     MANY(0, 0x280, PITCH, PITCH, shown + 240, shown + 360);
     one(0, 0x18C, 0xFEED0000);
     MANY(0, 0x1B4, 0xFEED0000, 0xFEED0000);

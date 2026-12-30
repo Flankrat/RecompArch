@@ -17,6 +17,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -33,7 +34,7 @@ CXX = cxx_compiler.find_cxx()
 PROGRAMS = ROOT / "tools" / "ps3_test" / "programs"
 SOURCES = [ROOT / "tools/ps3_run/main.cpp", *sorted((ROOT / "runtime/ps3/lv2").glob("*.cpp")), *sorted((ROOT / "runtime/ps3/libs").glob("*.cpp")),
            *sorted((ROOT / "runtime/ps3/rsx").glob("*.cpp")), ROOT / "runtime/ps3/loader/ps3_file.cpp", ROOT / "runtime/ps3/loader/sfo.cpp",
-           ROOT / "runtime/ps3/ppu/ppu_run.cpp",
+           ROOT / "runtime/ps3/loader/picture_file.cpp", ROOT / "runtime/ps3/ppu/ppu_run.cpp",
            *([ROOT / "runtime/platform/win32/fiber.cpp", ROOT / "runtime/platform/win32/stack_reserve.cpp"] if os.name == "nt"
              else [ROOT / "runtime/platform/linux/fiber.cpp"])]
 CXX_OPTIONS = ["-std=c++20", "-O1", "-ffp-contract=off", *(["-DNOMINMAX", "-DWIN32_LEAN_AND_MEAN", "-D_CRT_SECURE_NO_WARNINGS"] if os.name == "nt" else [])]
@@ -426,6 +427,92 @@ class GameTest(unittest.TestCase):
             self.assertEqual(r.stdout.decode(), (PROGRAMS / "files.txt").read_text(), r.stderr.decode())
             self.assertEqual(os.listdir(disk), [])
 
+    def test_a_folder_behind_another(self):
+        build_program("own", self.folder / "own.elf")
+        want = (PROGRAMS / "own.txt").read_text()
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
+            game, disk = pathlib.Path(t) / "game", pathlib.Path(t) / "disk"
+            files = {"USRDIR/level.txt": "level one", "USRDIR/other.txt": "other", "USRDIR/data/deep.txt": "a long text", "USRDIR/EBOOT.BIN": "", "PARAM.SFO": ""}
+            for name, text in files.items():
+                (game / name).parent.mkdir(parents=True, exist_ok=True)
+                (game / name).write_text(text)
+            (game / "USRDIR/more").mkdir()
+            disc = pathlib.Path(t) / "disc"
+            (disc / "PS3_GAME/USRDIR").mkdir(parents=True)
+            (disc / "PS3_GAME/PARAM.SFO").write_bytes(make_sfo(DISC_SFO))
+            (disc / "disc.txt").write_text("on the disc")
+            (disk / "game/TESTOWN01/USRDIR").mkdir(parents=True)
+            r = subprocess.run([self.runner, str(self.folder / "own.elf"), "--interpret", "--game", str(disc), "--folder", f"/dev_hdd0={disk}", "--behind", f"/dev_hdd0/game/TESTOWN01={game}",
+                                "--behind", f"/app_home={game / 'USRDIR'}"], capture_output=True, timeout=120)
+            self.assertEqual(r.stdout.decode().splitlines()[1:], want.splitlines()[1:], r.stderr.decode())
+            self.assertEqual({p.relative_to(game).as_posix(): p.read_text() for p in game.rglob("*") if p.is_file()}, files)
+            self.assertEqual({p.name for p in disc.iterdir()}, {"PS3_GAME", "disc.txt"})
+            self.assertEqual((disc / "disc.txt").read_text(), "on the disc")
+
+    def test_what_is_removed_stays_gone(self):
+        """The program changes files of its installed folder, then removes and renames them. They are read-only there, as copied from a disc, and stay as they are."""
+        build_program("gone", self.folder / "gone.elf")
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
+            game, disk = pathlib.Path(t) / "game", pathlib.Path(t) / "disk"
+            files = {"USRDIR/level.txt": "level one", "USRDIR/other.txt": "other", "USRDIR/data/deep.txt": "a long text", "USRDIR/data/extra.txt": "extra", "USRDIR/EBOOT.BIN": ""}
+            for name, text in files.items():
+                (game / name).parent.mkdir(parents=True, exist_ok=True)
+                (game / name).write_text(text)
+                (game / name).chmod(0o444)
+            (disk / "game").mkdir(parents=True)
+            said = ""
+            for run in ((), ("--", "again")):
+                r = subprocess.run([self.runner, str(self.folder / "gone.elf"), "--interpret", "--folder", f"/dev_hdd0={disk}", "--behind", f"/dev_hdd0/game/TESTOWN01={game}", *run],
+                                   capture_output=True, timeout=120)
+                self.assertRegex(r.stderr.decode(), r"ended exited code 0 ")
+                said += r.stdout.decode()
+            self.assertEqual(said.splitlines(), (PROGRAMS / "gone.txt").read_text().splitlines(), r.stderr.decode())
+            self.assertEqual({p.relative_to(game).as_posix(): p.read_text() for p in game.rglob("*") if p.is_file()}, files)
+            for name in files:
+                (game / name).chmod(0o644)  # (or Windows couldn't delete them)
+
+    @unittest.skipUnless(os.name == "posix", "with the folders before it such a name is too long for Windows")
+    def test_the_longest_name_stays_gone(self):
+        """A file whose name has 240 letters is changed and removed. In the next run it has to be gone still."""
+        build_program("gone", self.folder / "gone_long.elf")
+        with tempfile.TemporaryDirectory() as t:
+            game, disk = pathlib.Path(t) / "game", pathlib.Path(t) / "disk"
+            (game / "USRDIR").mkdir(parents=True)
+            (game / "USRDIR" / ("n" * 240)).write_text("long")
+            (disk / "game").mkdir(parents=True)
+            for want in ("00000000", "80010006"):
+                r = subprocess.run([self.runner, str(self.folder / "gone_long.elf"), "--interpret", "--folder", f"/dev_hdd0={disk}", "--behind", f"/dev_hdd0/game/TESTOWN01={game}",
+                                    "--", "long"], capture_output=True, timeout=120)
+                self.assertEqual(r.stdout.decode().splitlines(), [f"a long name, changed {want}", f"removed {want}"], r.stderr.decode())
+            self.assertEqual((game / "USRDIR" / ("n" * 240)).read_text(), "long")
+
+    def test_removed_to_be_written_anew(self):
+        """The program removes an installed file it never changed and is ended while it writes the new one: the installed one is there again, not a
+        piece of the new one. At once and after nine seconds; the PC's program killed, and stopped."""
+        build_program("gone", self.folder / "gone_anew.elf")
+        for way in ("b", "w"):
+            for stopped in (False, True):
+                with self.subTest(way=way, stopped=stopped), tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
+                    game, disk = pathlib.Path(t) / "game", pathlib.Path(t) / "disk"
+                    (game / "USRDIR").mkdir(parents=True)
+                    (game / "USRDIR/other.txt").write_text("installed")
+                    (disk / "game").mkdir(parents=True)
+                    command = [self.runner, str(self.folder / "gone_anew.elf"), "--interpret", "--folder", f"/dev_hdd0={disk}", "--behind", f"/dev_hdd0/game/TESTOWN01={game}"]
+                    begun = disk / "game/TESTOWN01/USRDIR/begun.txt"
+                    if stopped:
+                        r = subprocess.run([*command, "--until", "12", "--", way], capture_output=True, timeout=120)
+                        self.assertTrue(begun.exists(), r.stderr.decode())
+                    else:
+                        with subprocess.Popen([*command, "--", way], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as p:
+                            try:
+                                while not begun.exists() and p.poll() is None:
+                                    time.sleep(0.02)
+                                self.assertIsNone(p.poll())
+                            finally:
+                                p.kill()
+                    r = subprocess.run([*command, "--", "s"], capture_output=True, timeout=120)
+                    self.assertEqual(r.stdout.decode(), "other.txt [installed]\n", r.stderr.decode())
+
     def test_a_game_and_its_data(self):
         # a disc's folder as a game has it: PS3_GAME/PARAM.SFO and a file of its own; game.txt says what must come
         for how in ((), ("--interpret",)):
@@ -607,11 +694,11 @@ class FoldersTest(unittest.TestCase):
 CARD_RUN = pathlib.Path(os.environ.get("RECOMP_PS3_CARD_RUN") or ROOT / "out" / ("recomparch_ps3_card_run" + (".exe" if os.name == "nt" else "")))
 
 
-@unittest.skipUnless(CARD_RUN.is_file() and (GCC or os.environ.get("RECOMP_PS3_TRIANGLES")), "recomparch_ps3_card_run is not built, or no powerpc64-linux-gnu-gcc (or triangles.elf in $RECOMP_PS3_TRIANGLES)")
+@unittest.skipUnless(CARD_RUN.is_file() and (GCC or gcc_in_wsl() or os.environ.get("RECOMP_PS3_TRIANGLES")), "recomparch_ps3_card_run is not built, or no powerpc64-linux-gnu-gcc (or triangles.elf in $RECOMP_PS3_TRIANGLES)")
 class CardTest(unittest.TestCase):
     """The same triangles with the PC's graphics card: against what they are meant to be, and each drawing against the processor's."""
 
-    @unittest.skipUnless(GCC, "needs powerpc64-linux-gnu-gcc")
+    @unittest.skipUnless(GCC or gcc_in_wsl(), "needs powerpc64-linux-gnu-gcc (Windows: in WSL)")
     def test_memory_that_changes_hands(self):
         """A picture the card still holds must not come back into memory that belongs to somebody else by now, or to nobody."""
         want = (PROGRAMS / "held.txt").read_text()
@@ -624,7 +711,7 @@ class CardTest(unittest.TestCase):
                     self.skipTest(r.stderr.decode().strip())
                 self.assertEqual((r.returncode, r.stdout.decode()), (0, want), (how, r.stderr.decode()))
 
-    @unittest.skipUnless(GCC, "needs powerpc64-linux-gnu-gcc")
+    @unittest.skipUnless(GCC or gcc_in_wsl(), "needs powerpc64-linux-gnu-gcc (Windows: in WSL)")
     def test_a_card_that_fails(self):
         """The processor goes on: the pictures after the failure are its own, to the byte."""
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
@@ -642,6 +729,42 @@ class CardTest(unittest.TestCase):
                 pictures[name] = [(t / name / f"{n}.ppm").read_bytes() for n in range(5)]
             for name in ("first", "third", "each"):
                 self.assertTrue(pictures[name][4] == pictures["processor"][4], name)
+
+    def table(self, parts, *options):
+        """Parts of ps3_drawings.py's table, with the card: what is wrong, and what was said."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
+            elf = pathlib.Path(t) / "list.elf"
+            build_program("list", elf)
+            r = subprocess.run([str(CARD_RUN), str(elf), "--card"], capture_output=True, timeout=120)  # (without a table it ends at once)
+            if r.returncode == 3:
+                self.skipTest(r.stderr.decode().strip())
+            wrong, said, _ = ps3_drawings.run([CARD_RUN, elf, *options], t, close=300, parts=parts)
+        return wrong, said
+
+    @unittest.skipUnless(GCC or gcc_in_wsl(), "needs powerpc64-linux-gnu-gcc (Windows: in WSL)")
+    def test_numbers_a_card_must_not_get(self):
+        """Clearings beyond the largest target, points and depths whose numbers are none: the same as the processor makes of them."""
+        for how in ("--card", "--card-each"):
+            wrong, said = self.table((ps3_drawings.stencil_and_depth, ps3_drawings.points_and_lines, ps3_drawings.beyond_the_largest,
+                                     ps3_drawings.lines_longer_than_their_pitch), how)
+            self.assertEqual(wrong, [], (how, said))
+            self.assertNotIn("no card may get", said)  # (some cards make the right thing of a size that is none)
+
+    @unittest.skipUnless(GCC or gcc_in_wsl(), "needs powerpc64-linux-gnu-gcc (Windows: in WSL)")
+    def test_too_many_turns_for_a_card(self):
+        for how in ("--card", "--card-each"):
+            wrong, said = self.table((ps3_drawings.too_many_turns,), "--most-work", "100000", how)
+            self.assertEqual(wrong, [], (how, said))
+            self.assertIn("with this many turns on the graphics card", said)
+
+    @unittest.skipUnless(GCC or gcc_in_wsl(), "needs powerpc64-linux-gnu-gcc (Windows: in WSL)")
+    def test_too_many_numbers_for_a_card(self):
+        for how in ("--card", "--card-each"):
+            wrong, said = self.table((ps3_drawings.many_numbers,), how)
+            self.assertEqual(wrong, [], (how, said))
+            most = int(re.search(r"a small program may have (\d+) numbers of its own", said).group(1))
+            self.assertGreater(most, 900, said)  # (every Vulkan card has 16 KiB)
+            self.assertEqual("this many numbers of its own on the graphics card" in said, most < 4090, said)
 
     def run_card(self, how, folder):
         elf = os.environ.get("RECOMP_PS3_TRIANGLES")

@@ -30,6 +30,8 @@ ALLOWED = {
     'tools/ps2_test/fpu_pcsx2.inc': 'operands and results of the PlayStation 2\'s arithmetic, worked out with PCSX2\'s exact floats (GPL-3.0-or-later)',
     'tools/ps2_test/vu_hardware.inc': 'operands and results of the vector units\' functions, recorded on a console by ps2autotests (ISC)',
     'tools/tests/data/psp_golden.json': 'checksums of made-up instructions run in PPSSPP (tools/tests/psp_vfpu_cases.py); some read as code by chance',
+    'tools/ps3_test/programs/spus_code.h': 'our own test program for the PlayStation 3\'s helper processors, compiled from '
+                                           'spus_code.c beside it; some SPU instructions read as PowerPC by chance',
     'tools/tests/test_analysis_stamp.py': 'a small function with a jump table, written for the test',
 }
 SKIP_TYPES = ('.png', '.jpg', '.ico', '.bin', '.dsy', '.ttf', '.ppm', '.rar', '.svg', '.bmp', '.zip', '.gz')

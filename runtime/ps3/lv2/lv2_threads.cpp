@@ -18,7 +18,9 @@ namespace ps3::lv2
 {
 namespace
 {
-constexpr int kCores = 2;            // the processor's two threads
+constexpr int kPpuCores = 2;         // the main processor's two threads
+constexpr int kCores = kPpuCores + 6; // and the six helper processors (SPUs), which only take threads of their own kind
+constexpr int kSpuTurns = 160;       // so many turns (about a millisecond) an SPU thread keeps its processor while others wait for one
 constexpr uint32_t kThreadStop = 0xFFFFFFF0; // where a thread's first function returns to
 constexpr size_t kHostStack = 8 << 20;       // for the C++ calls the program's calls become; only touched pages cost memory
 
@@ -61,7 +63,11 @@ void ThreadMain(void* argument)
 }
 
 // A better thread is ready than the one whose turn it is
-bool ShouldGiveWay() { return !s_ready.empty() && s_ready.front()->priority < s_self->priority; }
+bool ShouldGiveWay()
+{
+    const auto first = std::find_if(s_ready.begin(), s_ready.end(), [](const Thread* t) { return !t->spu; });
+    return first != s_ready.end() && (*first)->priority < s_self->priority;
+}
 void OutOfTime(Ppu&) { Switch(); }
 
 // The slice is over or the thread waits: back to the scheduler, which comes back here in time
@@ -146,7 +152,7 @@ void PickThreads()
         for (Thread* t : s_ready)
         {
             if (std::find(s_next, s_next + kCores, t) != s_next + kCores) continue;
-            for (int core = 0; core < kCores; core++)
+            for (int core = t->spu ? kPpuCores : 0; core < (t->spu ? kCores : kPpuCores); core++)
             {
                 if (s_running[core] || s_next[core]) continue;
                 const uint64_t at = std::max(s_pace.Clock(core), t->ready_at + (t->core == core ? 0 : s_pace.Get().wakeDelay));
@@ -233,8 +239,20 @@ void HandOutTurns()
                 if (!t.joinable) std::erase_if(s_threads, [&](const auto& p) { return p.get() == &t; });
             }
         }
-        else if (!std::count(s_running, s_running + kCores, nullptr) && std::any_of(s_ready.begin(), s_ready.end(), [&](const Thread* r) {
-                     return r->priority < t.priority && r->ready_at <= s_pace.Clock(core);
+        else if (t.spu)
+        {
+            // all six are busy and another one has been waiting: after a while they take turns
+            if (++t.turns < kSpuTurns || std::count(s_running + kPpuCores, s_running + kCores, nullptr) ||
+                std::none_of(s_ready.begin(), s_ready.end(), [&](const Thread* r) { return r->spu && r->priority <= t.priority && r->ready_at <= s_pace.Clock(core); }))
+                continue;
+            s_running[core] = nullptr;
+            s_pace.Idle(core);
+            t.turns = 0;
+            t.ready_at = s_pace.Clock(core);
+            Insert(t, false);
+        }
+        else if (!std::count(s_running, s_running + kPpuCores, nullptr) && std::any_of(s_ready.begin(), s_ready.end(), [&](const Thread* r) {
+                     return !r->spu && r->priority < t.priority && r->ready_at <= s_pace.Clock(core);
                  }))
         {
             s_running[core] = nullptr;
@@ -275,7 +293,7 @@ void Yield()
     Thread& t = *s_self;
     uint64_t at = Now();
     for (const Thread* r : s_ready)
-        if (r->priority <= t.priority) at = std::max(at, r->ready_at + (r->core == t.core ? 0 : s_pace.Get().wakeDelay));
+        if (r->spu == t.spu && r->priority <= t.priority) at = std::max(at, r->ready_at + (r->core == t.core ? 0 : s_pace.Get().wakeDelay));
     MakeReady(t, at);
     Switch();
 }
@@ -329,6 +347,35 @@ Thread* NewThread(uint32_t code, uint32_t toc, uint64_t argument, int priority, 
     return made;
 }
 
+Thread* NewSpuThread(void (*main)(void*), void* argument, int priority, const std::string& name)
+{
+    auto t = std::make_unique<Thread>();
+    t->id = s_next_id++;
+    t->name = name;
+    t->priority = priority;
+    t->spu = t->ours = true;
+    t->fiber = Fiber_Create(1 << 20, main, argument);
+    if (!t->fiber) return nullptr;
+    Thread* const made = t.get();
+    s_threads.push_back(std::move(t));
+    MakeReady(*made, Now());
+    return made;
+}
+void SliceOver() { Switch(); }
+void KillThread(Thread& t)
+{
+    if (t.list) std::erase(*t.list, &t);
+    std::erase(s_ready, &t);
+    for (int core = 0; core < kCores; core++)
+        if (s_running[core] == &t)
+        {
+            s_running[core] = nullptr;
+            s_pace.Idle(core);
+        }
+    Fiber_Delete(t.fiber);
+    std::erase_if(s_threads, [&](const auto& p) { return p.get() == &t; });
+}
+
 void EndThread(uint64_t value)
 {
     Thread& t = *s_self;
@@ -372,7 +419,7 @@ namespace
 Thread* Find(uint64_t id)
 {
     for (const auto& t : s_threads)
-        if (t->id == id) return t.get();
+        if (t->id == id && !t->spu) return t.get();
     return nullptr;
 }
 uint32_t Create(uint32_t answer, uint32_t descriptor, uint64_t argument, int32_t priority, uint64_t stack_size, uint64_t flags, uint32_t name)

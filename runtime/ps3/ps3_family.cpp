@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The PlayStation 3 as a console family (../family/family.h): a library beside the program, which shows its
-// pictures, plays its sound and gives it the player's pads and settings. A game is one readable program file (.elf)
-// and the library of its compiled code (tools/ps3/build_game.py).
+// pictures, plays its sound and gives it the player's pads and settings. A game is one readable program file (.elf),
+// or a folder with one in it (USRDIR/EBOOT.BIN), and the library of its compiled code (tools/ps3/build_game.py).
 //
 // The console's disk is the folder ps3/dev_hdd0 among the player's saves; the place a homebrew program was started
-// from (/app_home) is the folder ps3/app_home beside it. A program can write nowhere else.
+// from (/app_home) is the folder ps3/app_home beside it. A program can write nowhere else: a game's own folder is only
+// read, and what the game changes in it lies in dev_hdd0/game/<its ID>, in front of it (lv2::Options::behind).
 //
 // Threads: the console runs on one thread of its own (lv2.h), another one shows its pictures, so that a slow
 // display never holds it up; the program's thread waits for the end.
 #include "../family/family.h"
 #include "../platform/utf8_path.h"
+#include "loader/sfo.h"
 #include "lv2/lv2.h"
 #include "ps3_settings.h"
 #ifdef PS3_CARD
@@ -270,6 +272,45 @@ void Play(RaGame* game)
 }
 
 // ---------------------------------------------------------------- the table's functions
+// A game that is a folder, as the hub installs it (install/locked_games.cpp) and as a disc or the console's disk has it: the program is
+// <folder>/USRDIR/EBOOT.BIN, beside USRDIR lies PARAM.SFO. false: a program on its own
+bool SameWord(const fs::path& name, const char* word)
+{
+    std::string text = PathToUtf8(name);
+    for (char& ch : text)
+        if (ch >= 'a' && ch <= 'z') ch = char(ch - 32);
+    return text == word;
+}
+bool SetGameFolder(const fs::path& program, const fs::path& own, ps3::lv2::Options& o)
+{
+    const fs::path usrdir = program.parent_path(), folder = usrdir.parent_path();
+    if (!SameWord(program.filename(), "EBOOT.BIN") || !SameWord(usrdir.filename(), "USRDIR")) return false;
+    std::ifstream f(folder / "PARAM.SFO", std::ios::binary);
+    const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)), {});
+    ps3::Sfo sfo;
+    std::string why;
+    if (!ps3::Sfo_Read(bytes.data(), bytes.size(), sfo, &why)) return Say(RA_LOG_WARN, "it plays as a program on its own, its PARAM.SFO can't be read: " + why), false;
+    o.behind.emplace_back("/app_home", usrdir);
+    if (SameWord(folder.filename(), "PS3_GAME"))
+    {
+        o.game_type = 1;
+        o.folders.emplace_back("/dev_bdvd", folder.parent_path());
+        o.discs = { "/dev_bdvd" };
+        o.arguments = { "/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN" };
+        return true;
+    }
+    // the folder's name on the console's disk is the game's ID: many homebrew programs have it written into them
+    std::string id = sfo.Text("TITLE_ID");
+    if (id.empty() || id.size() > 31 || !std::all_of(id.begin(), id.end(), [](char c) { return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '-' || c == '_'; })) id = "GAME00001";
+    std::error_code e;
+    fs::create_directories(own / "dev_hdd0" / "game" / id / "USRDIR", e);
+    o.game_type = 2;
+    o.game_folder = id;
+    o.behind.emplace_back("/dev_hdd0/game/" + id, folder);
+    o.arguments = { "/dev_hdd0/game/" + id + "/USRDIR/EBOOT.BIN" };
+    return true;
+}
+
 int Probe(const RaHost*, const RaGameInfo* info) { return info->console && !std::strcmp(info->console, "ps3"); }
 
 RaGame* Open(const RaHost* host, const RaGameInfo* info, char* error, size_t error_size)
@@ -323,7 +364,15 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* error, size_t err
         o.folders.emplace_back(std::string("/") + name, own / name);
     }
     fs::create_directories(own / "dev_hdd0" / "game", e);
+    // the console's second part of the disk: only what games can make again. Without it they go on as well
+    if (char cache[4096]; host->path(host, RA_PATH_CACHE, cache, sizeof cache) == RA_OK)
+    {
+        const fs::path second = PathFromUtf8(cache) / "ps3_dev_hdd1";
+        fs::create_directories(second, e);
+        if (!e) o.folders.emplace_back("/dev_hdd1", second);
+    }
     o.arguments = { "/app_home/program.self" };
+    if (SetGameFolder(file, own, o)) Say(host, RA_LOG_INFO, "a game's folder: the program is " + o.arguments[0]);
     o.real_time = true;
     o.pad = ReadPad;
     o.rumble = Rumble;
@@ -331,6 +380,7 @@ RaGame* Open(const RaHost* host, const RaGameInfo* info, char* error, size_t err
     o.picture = Picture;
     o.print = Print;
     o.log = [](const std::string& text) { Say(RA_LOG_WARN, text); };
+    o.notice = [](const std::string& title, const std::string& text) { s_game->host->notice(s_game->host, RA_NOTICE_WARNING, title.c_str(), text.c_str()); };
     o.unsaved = [](const fs::path& file, const std::string& why) {
         const std::string what = PathShown(file.filename()) + ": " + why;
         Say(RA_LOG_ERROR, "the last save couldn't be put in its place, " + PathShown(file) + ": " + why);

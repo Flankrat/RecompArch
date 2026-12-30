@@ -1,0 +1,63 @@
+put aside 00000000
+taken 00400000
+from it 00000000
+small pages 00000000
+too much 80010004
+no such one 80010005
+in use 8001000A
+free 00000000
+away 00000000
+really 80010005
+less than one 80010004
+more than all 80010004
+all back 1
+ok 00000000
+one at a time 8001000A
+answer 00000001
+argument 1
+yes 00000001
+no 00000002
+error 00000000
+seen 00000001
+bar 00000000
+no second 80010002
+nobody answers 00000063
+closed 00000000
+no button FFFFFFFF
+closed already 80010002
+abort 00000000
+aborted already 80010002
+nobody is told 00000063
+ways to begin 00000000
+tiled 00000200
+tiled 00000200
+tiled 00000300
+tiled 00000600
+tiled 00000C00
+tiled 00000A00
+tiled 00001400
+tiled 00010000
+tiled 00000000
+tiled 00000D00
+nothing to do 00000000
+field 0
+its memory C0000000
+open 00000000
+there 00000000
+closed 00000000
+gone 80010002
+by offset 00000000
+not twice 80010002
+reserved 00100000
+and back 1
+two thousandths of a second
+nothing seen 0
+the same 1
+the usual list 1
+when it is time 00000000
+not yet 1
+now 1
+and the other 00000000
+shown 1
+no such picture 80010002
+a beat

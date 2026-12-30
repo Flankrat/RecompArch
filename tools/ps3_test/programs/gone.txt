@@ -1,0 +1,53 @@
+never changed, open 8001000A
+never changed 00000000
+once more 80010006
+changed 00000000
+changed 00000000
+changed again 00000000
+changed 00000000
+removed 00000000
+renamed 00000000
+at once
+level.txt stat 80010006
+other.txt [other]
+data/deep.txt stat 80010006
+data/moved.txt [anew]
+data/extra.txt stat 80010006
+in it: . .. EBOOT.BIN data other.txt
+in it: . .. moved.txt
+after nine seconds
+level.txt stat 80010006
+other.txt [other]
+data/deep.txt stat 80010006
+data/moved.txt [anew]
+data/extra.txt stat 80010006
+in it: . .. EBOOT.BIN data other.txt
+in it: . .. moved.txt
+the game's folder 80010026
+removed 00000000
+the next run
+level.txt stat 80010006
+other.txt stat 80010006
+data/deep.txt stat 80010006
+data/moved.txt [anew]
+data/extra.txt stat 80010006
+in it: . .. EBOOT.BIN data
+in it: . .. moved.txt
+not made if there is one 00000000
+a new one
+level.txt [new]
+other.txt stat 80010006
+data/deep.txt stat 80010006
+data/moved.txt [anew]
+data/extra.txt stat 80010006
+in it: . .. EBOOT.BIN data level.txt
+in it: . .. moved.txt
+removed 00000000
+gone again
+level.txt stat 80010006
+other.txt stat 80010006
+data/deep.txt stat 80010006
+data/moved.txt [anew]
+data/extra.txt stat 80010006
+in it: . .. EBOOT.BIN data
+in it: . .. moved.txt

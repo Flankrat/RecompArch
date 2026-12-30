@@ -291,24 +291,30 @@ uint32_t QueueDestroy(uint32_t id, int32_t mode)
     s_queues.all.erase(id);
     return kOk;
 }
-void QueueReceive(Ppu& c) // the event comes back in registers 4 to 7
+} // namespace
+uint32_t ReceiveEvent(uint32_t queue, uint64_t deadline, uint64_t (&event)[4])
 {
-    Queue* const q = s_queues.Find(uint32_t(c.r[3]));
-    if (!q) return AnswerError(c, kNoSuchId);
-    Event e{};
-    uint32_t result = kOk;
+    Queue* const q = s_queues.Find(queue);
+    if (!q) return kNoSuchId;
     if (!q->events.empty())
     {
-        e = q->events.front();
+        std::copy(q->events.front().v, q->events.front().v + 4, event);
         q->events.pop_front();
+        return kOk;
     }
-    else
-    {
-        result = Wait(q->waiting, After(c.r[5]));
-        if (result == kOk) std::copy(Self().note, Self().note + 4, e.v);
-    }
+    if (!deadline) return kBusy;
+    const uint32_t result = Wait(q->waiting, deadline);
+    if (result == kOk) std::copy(Self().note, Self().note + 4, event);
+    return result;
+}
+namespace
+{
+void QueueReceive(Ppu& c) // the event comes back in registers 4 to 7
+{
+    uint64_t e[4] = {};
+    const uint32_t result = ReceiveEvent(uint32_t(c.r[3]), After(c.r[5]), e);
     AnswerError(c, result);
-    if (result == kOk) std::copy(e.v, e.v + 4, c.r + 4);
+    if (result == kOk) std::copy(e, e + 4, c.r + 4);
 }
 uint32_t QueueDrain(uint32_t id)
 {
@@ -492,6 +498,14 @@ uint32_t LightCondSignal(uint32_t at)
     if (Thread* const t = First(c->waiting, LightOrder(at))) Wake(*t);
     return kOk;
 }
+uint32_t LightCondSignalTo(uint32_t at, uint64_t thread)
+{
+    Condition* const c = LightCondition(at);
+    if (!c) return kNoSuchId;
+    for (Thread* const t : c->waiting)
+        if (t->id == thread) return Wake(*t), kOk;
+    return kNotAllowed; // (as the system call does: it doesn't wait here)
+}
 uint32_t LightCondSignalAll(uint32_t at)
 {
     Condition* const c = LightCondition(at);
@@ -533,7 +547,7 @@ void Sync_Start()
                  { "sysPrxForUser", 0x1573DC3F, LV2_CALL(LightLock) }, { "sysPrxForUser", 0xAEB78725, LV2_CALL(LightTryLock) },
                  { "sysPrxForUser", 0x1BC200F4, LV2_CALL(LightUnlock) }, { "sysPrxForUser", 0xDA0EB71A, LV2_CALL(LightCondCreate) },
                  { "sysPrxForUser", 0x1C9A942C, LV2_CALL(LightCondDestroy) }, { "sysPrxForUser", 0x2A6D9D51, LV2_CALL(LightCondWait) },
-                 { "sysPrxForUser", 0xEF87A695, LV2_CALL(LightCondSignal) }, { "sysPrxForUser", 0xE9A1BD84, LV2_CALL(LightCondSignalAll) },
+                 { "sysPrxForUser", 0xEF87A695, LV2_CALL(LightCondSignal) }, { "sysPrxForUser", 0xE9A1BD84, LV2_CALL(LightCondSignalAll) }, { "sysPrxForUser", 0x52AADADF, LV2_CALL(LightCondSignalTo) },
                  { "sysPrxForUser", 0x8C2BB498, LV2_CALL(SpinInitialize) }, { "sysPrxForUser", 0xA285139D, LV2_CALL(SpinLock) },
                  { "sysPrxForUser", 0x722A0254, LV2_CALL(SpinTryLock) }, { "sysPrxForUser", 0x5267CB35, LV2_CALL(SpinInitialize) } });
 }
