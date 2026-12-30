@@ -51,16 +51,33 @@ class Model:
         self.order, self.write, self.cull = LESS_EQUAL, True, 0
         self.textures, self.slack = {}, 0               # slack: how many steps a painted pixel may be off (filtered texels)
 
-    def scene(self, y, width=64, height=48, form=0, first=None, poke=()):
+    def scene(self, y, width=64, height=48, form=0, first=None, poke=(), samples=0):
         """poke: (word, value) pairs the program writes into its surface's description after sceGxmColorSurfaceInit"""
         self.at, self.width, self.height, self.form = WIDTH * y, width, height, form
         self.depth = [F(1 if first is None else first)] * (width * height)
         self.view = [F(width, 2), F(width, 2), F(height, 2), F(-height, 2), F(1, 2), F(1, 2)]
         self.clip = (0, 0, width - 1, height - 1)
-        self.list += [1, 4 * self.at, form, width, height, WIDTH, first is not None, bits(float(first or 0)), len(poke), *(w for pair in poke for w in pair)]
+        self.points = {}
+        self.list += [1, 4 * self.at, form, width, height, WIDTH, first is not None, bits(float(first or 0)), samples, len(poke), *(w for pair in poke for w in pair)]
 
     def end(self):
         self.list.append(3)
+        places = (0, 8, 16, 24) if not self.form else (16, 8, 0, 24)
+        for at, points in self.points.items():          # (of a scene with four samples a pixel: the average of each pixel that something was drawn into)
+            self.memory[at] = sum(int(F(sum(color[k] for color, _ in points), 4) + F(1, 2)) << p for k, p in enumerate(places))
+            self.near[at] = 1
+
+    def box(self, left, top, right, bottom, z, color):
+        """A rectangle in a scene with four samples a pixel (depth order LESS_EQUAL), each sample by itself, where Vulkan's standard has them"""
+        self.draw([(left, top, z), (right, top, z), (left, bottom, z), (right, bottom, z)], color, shape=STRIP, there=False)
+        places = (0, 8, 16, 24) if not self.form else (16, 8, 0, 24)
+        for y in range(int(top), min(int(bottom) + 1, self.height)):
+            for x in range(int(left), min(int(right) + 1, self.width)):
+                at = self.at + WIDTH * y + x
+                inside = [left < x + F(i, 8) < right and top < y + F(j, 8) < bottom for i, j in ((3, 1), (7, 3), (1, 5), (5, 7))]
+                if any(inside):
+                    points = self.points.setdefault(at, [([self.memory[at] >> p & 255 for p in places], F(1))] * 4)
+                    self.points[at] = [(color, F(z)) if within and z <= old[1] else old for within, old in zip(inside, points)]
 
     def depth_order(self, order, write=True):
         self.order, self.write = order, write
@@ -390,6 +407,29 @@ class PictureTest(kernel.Programs):
         for k, at in enumerate(places):
             x, y = 16 * (k % 4), 12 * (k // 4)
             m.draw([(x + 1, y + 1, 0), (x + 15, y + 2, 0), (x + 4, y + 11, 0)], None, shader=shader, at=at)
+
+    def test_samples(self):
+        """Four samples a pixel: edges that go through pixels, one shape behind another that covers only a part of the pixel (each sample has its own depth),
+        and what was there before stays, bit by bit, where nothing is drawn. Two samples a pixel: a pixel half covered is half of each color"""
+        m = Model(48 * 3)
+        for y, form in ((0, 0), (48, 0x00100000)):
+            m.scene(y, 64 if not y else 40, 48 if not y else 30, form, first=1, samples=2)
+            m.box(F(21, 2), F(17, 4), F(131, 4), F(41, 2), F(1, 4), (200, 100, 40, 255))
+            m.box(F(33, 4), F(31, 2), F(75, 2), F(111, 4), F(1, 2), (10, 60, 240, 128))
+            m.box(F(61, 2), 2, F(143, 4), F(77, 4), F(1, 8), (255, 255, 255, 0))
+            m.end()
+        m.scene(96, samples=1)
+        m.box(F(9, 2), 4, F(81, 2), 40, F(1, 2), (0, 80, 160, 240))
+        m.end()
+        self.check(m)
+
+    def test_samples_each_kept(self):
+        """A target with four samples a pixel, but a surface that would keep each of them (no averaging): drawn with one, and said"""
+        m = Model(48)
+        m.scene(0, samples=2, poke=((2, 0x80000000),))
+        m.draw([(2, 2, 0), (60, 3, 0), (31, 44, 0)], (9, 8, 7, 6))
+        m.end()
+        self.check(m, ['several samples a pixel, each kept by itself (drawn with one)'])
 
     def test_textures(self):
         """Texels fetched by our own sampling instruction (the stand-in sampler layout, vita_shader.h): a linear texture and a strided one, every way of

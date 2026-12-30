@@ -18,6 +18,8 @@ struct KnownShader
 };
 // Null: not one of them
 const KnownShader* FindKnownShader(std::span<const uint8_t> file);
+// vita2d's pair that puts a texture on the screen as it is: the renderer lays out a picture with it, too
+const KnownShader& PlainTexture(bool fragment);
 // For tests (tools/vita_test/vita_known.cpp): all of them, and who is asked first, so that a made-up file can stand for one of them
 std::span<const KnownShader> KnownShaders();
 extern const KnownShader* (*KnownForTest)(std::span<const uint8_t> file);

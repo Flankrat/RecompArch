@@ -129,6 +129,14 @@ VitaKernel::End VitaKernel::Run()
             if (!m_cores[k].thread && !Pick(k, &start)) continue;
             if (start < begin) begin = start, next = k;
         }
+        if (m_alarmAt != kNever && m_alarmAt <= begin)
+        {
+            const uint64_t at = std::exchange(m_alarmAt, kNever);
+            if (!PaceTo(at)) break;
+            m_core = kCores, m_cores[kCores].clock = at;        // (whoever is woken now is woken at that moment)
+            std::exchange(m_alarm, nullptr)();
+            continue;
+        }
         if (next < 0)
         {
             // (with a player before the screen that is no end: the last picture stays until he stops the program)
@@ -247,7 +255,7 @@ void VitaKernel::TimeUp(VitaCpu& cpu)
     PayTime();
     // Alone in the world: on it goes, no need to leave all functions and come back
     const bool alone = std::none_of(m_threads.begin(), m_threads.end(), [&](const auto& p) { return p.second.get() != m_current && ((p.second->state != Thread::Dormant && p.second->readyAt != kNever) || p.second->state == Thread::Running); });
-    if (alone && !(m_system->pace && m_cores[m_core].clock >= m_nextBeat)) m_given = cpu.ticks = (int32_t)kSlice;
+    if (alone && m_cores[m_core].clock < m_alarmAt && !(m_system->pace && m_cores[m_core].clock >= m_nextBeat)) m_given = cpu.ticks = (int32_t)kSlice;
     else cpu.leave = 1;
 }
 void VitaKernel::Undefined(VitaCpu&, uint32_t instruction, uint32_t address)

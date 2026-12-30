@@ -199,6 +199,8 @@ public:
     uint32_t WaitUntil(Object& moment, std::function<bool()> ready);
     uint32_t WaitFor(Object& moment, std::function<bool(uint32_t& result)> ready);      // the same, but ready() may set what the call returns (an error: it ended without its work)
     void Look(Object& moment);
+    // Once, at this moment of the clock (or as soon after it as the cores have got there), with no thread running. A new one takes the old one's place
+    void At(uint64_t cycles, std::function<void()> what) { m_alarmAt = cycles, m_alarm = std::move(what); }
     std::map<uint32_t, int> lightObjects;   // address of the program's work area -> object
 
     int NewCallback(const std::string& name, uint32_t function, uint32_t common);   // the current thread's
@@ -256,8 +258,10 @@ private:
     std::function<void()> m_after;          // to be done when the running thread has been put away
     bool m_interrupt = false;               // the running thread's callbacks are due when its registers have been put away
     bool m_moves = false;                   // the running thread may no longer be on this core
-    Core m_cores[kCores];
+    Core m_cores[kCores + 1];               // the last one is the system's: only its clock counts, while an alarm (At) is dealt with
     int m_core = 0;
+    uint64_t m_alarmAt = kNever;            // see At
+    std::function<void()> m_alarm;
     uint64_t m_nextBeat = kBeat;            // the first beat the host wasn't told of yet
     Thread* m_current = nullptr;
     VitaCpu m_cpu;

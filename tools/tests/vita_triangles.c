@@ -154,7 +154,7 @@ static float number(void)
     union { u32 u; float f; } v = { word() };
     return v.f;
 }
-static u32 g_context, g_patcher, g_vertexId, g_fragmentId[8], g_texture[16][4], g_frame, g_room, g_host[0x800 / 4], g_rings[2][64], g_color[12], g_depth[5];
+static u32 g_context, g_patcher, g_vertexId, g_fragmentId[8], g_texture[16][4], g_frame, g_room, g_samples, g_host[0x800 / 4], g_rings[2][64], g_color[12], g_depth[5];
 
 FAR void draw(void)
 {
@@ -163,7 +163,7 @@ FAR void draw(void)
     u32 vertex = 0, fragment = 0, *uniforms = 0;
     const u16 attribute[4] = { 0, (u16)offset, (u16)format, 0 }, stream[2] = { (u16)stride, 0 };
     sceGxmShaderPatcherCreateVertexProgram(g_patcher, g_vertexId, attribute, 1, stream, 1, &vertex);
-    sceGxmShaderPatcherCreateFragmentProgram(g_patcher, g_fragmentId[shader], 0, 0, blends ? &blend : 0, &g_vertex, &fragment);
+    sceGxmShaderPatcherCreateFragmentProgram(g_patcher, g_fragmentId[shader], 0, g_samples, blends ? &blend : 0, &g_vertex, &fragment);
     sceGxmSetVertexProgram(g_context, vertex);
     sceGxmSetFragmentProgram(g_context, fragment);
     sceGxmReserveFragmentDefaultUniformBuffer(g_context, &uniforms);
@@ -203,14 +203,15 @@ int start(void)
     sceGxmShaderPatcherRegisterProgram(g_patcher, &g_vertex, &g_vertexId);
     for (int i = 0; i < 8; i++) sceGxmShaderPatcherRegisterProgram(g_patcher, &g_fragment[i], &g_fragmentId[i]);
     for (u32 what; (what = word()) != 0;)
-        if (what == 1)          /* a scene: where, form, width, height, stride, whether there is depth, with what it begins, words of the surface changed */
+        if (what == 1)          /* a scene: where, form, width, height, stride, whether there is depth, with what it begins, samples a pixel, words of the surface changed */
         {
             const u32 at = word(), form = word(), width = word(), height = word(), stride = word(), depth = word();
             const float begins = number();
-            const u32 target_is[5] = { 0, height << 16 | width, 1, 0, 0xFFFFFFFF };
+            g_samples = word();
+            const u32 target_is[5] = { 0, height << 16 | width, g_samples << 16 | 1, 0, 0xFFFFFFFF };
             u32 target = 0;
             sceGxmCreateRenderTarget(target_is, &target);
-            sceGxmColorSurfaceInit(g_color, form, 0, 0, 0, width, height, stride, g_frame + at);
+            sceGxmColorSurfaceInit(g_color, form, 0, g_samples != 0, 0, width, height, stride, g_frame + at);
             sceGxmDepthStencilSurfaceInit(g_depth, 0x00044000, 0, 64, g_host, 0);
             sceGxmDepthStencilSurfaceSetBackgroundDepth(g_depth, begins);
             for (u32 n = word(); n; n--)        /* words of the surface the program writes over itself, after its set-up was checked */
