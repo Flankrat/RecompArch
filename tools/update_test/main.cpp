@@ -6,6 +6,7 @@
 //   - runtime/ui/updater.cpp as it is, from the check to the files in place: a made-up internet
 //     (the Http_ functions below) whose addresses can be down, cut downloads or change files, a
 //     made-up installed program in a temporary folder, and the real RecompArch-Updater
+//   - an update cut off after every single step, and cut off again while it is being finished
 // Every key is made at the start of the run and forgotten at its end: none is in the repository.
 // Usage: recomparch_update_test [path of RecompArch-Updater]   (without it that last step is left out)
 #include "../update_sign/signing.h"
@@ -30,6 +31,17 @@
 #include <map>
 #include <set>
 #include <thread>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 namespace fs = std::filesystem;
 using namespace update;
@@ -94,11 +106,15 @@ void Log_Write(int level, const std::string& text)
 }
 fs::path Platform_ExeDir() { return s_root; }
 fs::path Platform_ExePath() { return s_root / "RecompArch"; }
+struct Ended {};
+void Platform_ExitProcess(int) { throw Ended(); }   // (the test goes on)
 std::vector<std::string> s_started;
 bool Platform_ExecProgram(const fs::path& target, const std::vector<std::string>& args, const fs::path&, std::string&)
 {
     s_started = args;
     s_started.insert(s_started.begin(), target.string());
+    for (size_t i = 0; i + 1 < s_started.size(); i++)   // (this process goes on, and the updater would wait for its end)
+        if (s_started[i] == "--pid") s_started[i + 1] = "999999999";
     return true;
 }
 bool Http_Get(const std::string& url, std::string& body, std::string& error, HttpProgress*)
@@ -601,17 +617,19 @@ const Files kNew = { { "RecompArch", "program two" }, { "README.md", "read me" }
                      { "big2.dat", Bulk('k', 700000) } };
 const std::string kList = std::string("RecompArch-v1.1.0-") + kPlatform + "-files.json", kZip = std::string("RecompArch-v1.1.0-") + kPlatform + ".zip";
 
+const Files *s_old = &kOld, *s_new = &kNew;
+
 // The installed program v1.0.0 with a player's file, and v1.1.0 at both addresses
 void Setup(const std::function<void(Manifest&)>& change = {}, const std::vector<const signing::PrivateKey*>& keys = { &s_main })
 {
     fs::remove_all(s_root);
     fs::create_directories(s_root);
-    for (const auto& [name, body] : kOld) Write(s_root / name, body);
-    Write(s_root / "update_files.json", ListOf(kOld, "v1.0.0", kNow - 9000));
+    for (const auto& [name, body] : *s_old) Write(s_root / name, body);
+    Write(s_root / "update_files.json", ListOf(*s_old, "v1.0.0", kNow - 9000));
     Write(s_root / "saves/mine.sav", "a player's save");
-    const std::string list = ListOf(kNew, "v1.1.0", kNow - 1000);
+    const std::string list = ListOf(*s_new, "v1.1.0", kNow - 1000);
     Zip z;
-    for (const auto& [name, body] : kNew) z.Add("RecompArch/" + name, body);
+    for (const auto& [name, body] : *s_new) z.Add("RecompArch/" + name, body);
     const std::string zip = z.Done();
     Manifest m = Sample();
     m.files = { { kPlatform, "list", kList, list.size(), Sha256Hex(list), kNow - 1000 }, { kPlatform, "zip", kZip, zip.size(), Sha256Hex(zip), kNow - 1000 } };
@@ -698,7 +716,9 @@ void TestUpdater(const char* finisher)
         CHECK(r == 0);
         for (const auto& [name, body] : kNew) CHECK(Read(s_root / name) == body);
         CHECK(!fs::exists(s_root / "gone.txt") && Read(s_root / "saves/mine.sav") == "a player's save");
-        CHECK(Updater_CleanUp().empty() && Updater_JustInstalled() == "v1.1.0" && !fs::exists(s_root / "update"));
+        SetEnv("RECOMP_UPDATE_AS", "v1.1.0");   // (the new program looks)
+        CHECK(Updater_CleanUp().empty() && Updater_JustInstalled() == "v1.1.0" && !Updater_WasCutOff() && !fs::exists(s_root / "update"));
+        SetEnv("RECOMP_UPDATE_AS", "");
     }
 
     // GitHub's files changed (a taken-over account), the list or the zip: the second address has the right ones
@@ -939,6 +959,253 @@ void TestUpdater(const char* finisher)
     CHECK(CheckNow() == UpdateState::Available && Install() == UpdateState::Failed && Said("no checksum"));
     s_keys = keys;
 }
+
+// ---- an update that is cut off
+#ifdef _WIN32
+const std::string kUpdater = "RecompArch-Updater.exe";
+#else
+const std::string kUpdater = "RecompArch-Updater";
+#endif
+const std::string kKeys = "shadercache/a_keys.bin";
+Files s_cutOld, s_cutNew;
+
+// Starts RecompArch-Updater (path and arguments), ended after its stop-th change on the disk (0: not); its exit code
+int RunUpdater(const std::vector<std::string>& command, int stop)
+{
+    std::string cmd;
+    for (const std::string& part : command) cmd += (cmd.empty() ? "\"" : " \"") + part + "\"";
+    SetEnv("RECOMP_UPDATER_STOP", stop ? std::to_string(stop) : "");
+#ifdef _WIN32
+    const int r = std::system(("\"" + cmd + "\"").c_str());
+#else
+    const int status = std::system(cmd.c_str()), r = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+#endif
+    SetEnv("RECOMP_UPDATER_STOP", "");
+    return r;
+}
+void Copy(const fs::path& from, const fs::path& to)
+{
+    fs::remove_all(to);
+    fs::copy(from, to, fs::copy_options::recursive);
+}
+// The updater came to its end: the marker is filled
+bool Filled() { return !Read(s_root / "update/result.txt").empty(); }
+// Every file as this release has it, the player's key list with what he added, and nothing else gone
+bool Whole(const Files& files, const std::string& keys)
+{
+    for (const auto& [name, body] : files)
+        if (Read(s_root / name) != (name == kKeys ? keys : body)) return false;
+    return Read(s_root / "saves/mine.sav") == "a player's save" && fs::exists(s_root / "gone.txt") == (files.count("gone.txt") > 0) &&
+           fs::exists(s_root / "zz/new.txt") == (files.count("zz/new.txt") > 0) &&
+           Read(s_root / "update_files.json").find(&files == &s_cutNew ? "\"v1.1.0\"" : "\"v1.0.0\"") != std::string::npos;
+}
+bool IsNew() { return Whole(s_cutNew, "key1 mine key2 "); }
+bool IsOld() { return Whole(s_cutOld, "key1 mine "); }
+// The program can be started at any moment, and so is what it needs for that
+bool CanStart()
+{
+    const std::string program = Read(s_root / "RecompArch"), library = Read(s_root / "usb.dll");
+    return (program == "program one" || program == "program two") && (library == "library one" || library == "library two");
+}
+// The hub starts, the old or the new program, whichever is there: what it shows, and s_started
+std::string StartHub()
+{
+    SetEnv("RECOMP_UPDATE_AS", Read(s_root / "RecompArch") == "program two" ? "v1.1.0" : "v1.0.0");
+    s_started.clear();
+    const std::string shown = Updater_CleanUp();
+    SetEnv("RECOMP_UPDATE_AS", "");
+    return shown;
+}
+bool Resumes(bool back)
+{
+    return StartHub().empty() && s_started.size() == (back ? 6u : 5u) && s_started[0] == (s_root / "update/run" / kUpdater).string() &&
+           (!back || s_started.back() == "--back") && Read(s_started[0]) == s_cutNew[kUpdater];
+}
+void Damage(const std::string& name)
+{
+    const fs::path waits = s_root / "update/files" / name, p = fs::exists(waits) ? waits : s_root / name;
+    std::string body = Read(p);
+    body[0] ^= 1;
+    fs::remove(p);   // (not through the second name of the kept one)
+    Write(p, body);
+}
+
+void TestCutOff(const char* finisher)
+{
+    const std::string updater = Read(finisher);
+    s_cutOld = { { "RecompArch", "program one" }, { "README.md", "read me" }, { "gone.txt", "gone" }, { "usb.dll", "library one" },
+                 { kUpdater, "an old updater" }, { kKeys, "key1 " }, { "tools/build.py", "old tool" } };
+    s_cutNew = { { "RecompArch", "program two" }, { "README.md", "read me" }, { "zz/new.txt", "new" }, { "usb.dll", "library two" },
+                 { kUpdater, updater }, { kKeys, "key2 " }, { "tools/build.py", "new tool" } };
+    s_old = &s_cutOld;
+    s_new = &s_cutNew;
+    Setup();
+    Write(s_root / kKeys, "key1 mine ");
+    CHECK(CheckNow() == UpdateState::Available && Install() == UpdateState::Ready && IsOld());
+    fs::path ready = s_root, cut = s_root;
+    ready += "_ready";
+    cut += "_cut";
+    Copy(s_root, ready);
+    const std::vector<std::string> first = { finisher, "--dir", s_root.string(), "--pid", "999999999" };
+
+    // cut off after each step of the first run, and after each step of the second
+    int steps = 0, pairs = 0;
+    for (int n = 1;; n++)
+    {
+        Copy(ready, s_root);
+        if (const int r = RunUpdater(first, n); r != 9)
+        {
+            CHECK(r == 0 && IsNew());
+            break;
+        }
+        if (Filled())   // (cut off after the very last step)
+        {
+            CHECK(IsNew() && StartHub().empty() && s_started.empty());
+            continue;
+        }
+        steps = n;
+        CHECK(CanStart() && fs::exists(s_root / "update/result.txt"));
+        Copy(s_root, cut);
+        for (const bool back : { false, true })
+            for (int m = 1; m < 100; m++)
+            {
+                Copy(cut, s_root);
+                if (back) Damage("tools/build.py");
+                if (!CHECK(Resumes(back))) break;
+                const int r = RunUpdater(s_started, m);
+                pairs++;
+                if (r == 9 && !Filled())
+                {
+                    CHECK(CanStart());
+                    // (putting back goes on as such while the damaged file is there)
+                    if (!CHECK(StartHub().empty() && s_started.size() >= 5)) break;
+                    RunUpdater(s_started, 0);
+                }
+                if (!CHECK(back ? IsOld() : IsNew())) std::printf("    after step %d, then %d%s\n", n, m, back ? " back" : "");
+                const std::string shown = StartHub();
+                CHECK(s_started.empty() && !fs::exists(s_root / "update"));
+                CHECK(back ? shown.find("put back as it was") != std::string::npos
+                           : shown.empty() && Updater_JustInstalled() == "v1.1.0" && Updater_WasCutOff());
+                if (r != 9) break;
+            }
+    }
+    CHECK(steps >= 15);
+
+    // a drive without second names: the same with copies
+    SetEnv("RECOMP_UPDATER_COPY", "1");
+    for (int n = 1;; n++)
+    {
+        Copy(ready, s_root);
+        const int r = RunUpdater(first, n);
+        CHECK(CanStart());
+        if (r == 9 && !Filled() && CHECK(Resumes(false))) RunUpdater(s_started, 0);
+        CHECK(IsNew());
+        if (r != 9) break;
+    }
+    SetEnv("RECOMP_UPDATER_COPY", "");
+
+    // a full disk, from the start or once the update goes on: whole again, the old one or the new one, and it says which
+    for (int n = 0; n <= steps; n++)
+    {
+        Copy(ready, s_root);
+        if (n) RunUpdater(first, n);
+        if (n && !CHECK(Resumes(false))) continue;
+        SetEnv("RECOMP_UPDATER_FULL", "1");
+        RunUpdater(n ? s_started : first, 0);
+        SetEnv("RECOMP_UPDATER_FULL", "");
+        const bool ok = Read(s_root / "update/result.txt").starts_with("ok\t");
+        CHECK((n || !ok) && (ok ? IsNew() : IsOld() && StartHub().find("disk full") != std::string::npos));
+    }
+
+    // a file that can't be put in place: a file is where a folder belongs, and on Windows one that is held open
+    Copy(ready, s_root);
+    Write(s_root / "zz", "in the way");
+    CHECK(RunUpdater(first, 0) == 1 && Read(s_root / "zz") == "in the way");
+    fs::remove(s_root / "zz");
+    CHECK(IsOld() && StartHub().find("put back as it was") != std::string::npos);
+#ifdef _WIN32
+    for (const char* name : { "tools/build.py", "RecompArch" })
+        for (const int n : { 0, 4 })
+        {
+            Copy(ready, s_root);
+            if (n) RunUpdater(first, n);
+            if (n && !CHECK(Resumes(false))) continue;
+            const HANDLE held = CreateFileW((s_root / name).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+            CHECK(held != INVALID_HANDLE_VALUE);
+            const std::vector<std::string> command = n ? s_started : first;
+            const int r = RunUpdater(command, 0);
+            const bool begun = Read(s_root / "update/result.txt").empty();
+            CloseHandle(held);
+            // (held while it is put back too: the marker stays empty, and the next start does it)
+            if (r && begun && CHECK(Resumes(false))) RunUpdater(s_started, 0);
+            CHECK(CanStart() && (r && !begun ? IsOld() : IsNew()));
+        }
+    // a write-protected file is replaced all the same
+    Copy(ready, s_root);
+    SetFileAttributesW((s_root / "tools/build.py").c_str(), FILE_ATTRIBUTE_READONLY);
+    CHECK(RunUpdater(first, 0) == 0 && IsNew());
+#endif
+
+    // the update folder is gone after the program was replaced: said, and the same version is offered to repair it
+    Copy(ready, s_root);
+    RunUpdater(first, 6);
+    CHECK(Read(s_root / "RecompArch") == "program two" && Read(s_root / "tools/build.py") == "old tool");
+    fs::remove_all(s_root / "update");
+    CHECK(StartHub().find("still the old ones") != std::string::npos && Updater_State() == UpdateState::Failed);
+    SetEnv("RECOMP_UPDATE_AS", "v1.1.0");
+    CHECK(CheckNow() == UpdateState::Available && Updater_Info().repair && Updater_Info().sameVersion && Install() == UpdateState::Ready);
+    CHECK(RunUpdater(first, 0) == 0 && Read(s_root / "tools/build.py") == "new tool" && !fs::exists(s_root / "gone.txt"));
+    CHECK(Updater_CleanUp().empty() && CheckNow() == UpdateState::UpToDate);
+    SetEnv("RECOMP_UPDATE_AS", "");
+
+    // what is needed to go on is damaged: nothing from the folder is run, nothing in it is deleted, and it is said
+    for (const int what : { 0, 1, 2, 3 })
+    {
+        Copy(ready, s_root);
+        RunUpdater(first, 5);
+        if (what == 0) Write(s_root / "update/plan.txt", Read(s_root / "update/plan.txt").substr(0, 60));
+        if (what == 1) Write(s_root / "update/files/update_files.json", "{");
+        if (what == 2) Damage(kUpdater);
+        if (what == 3) fs::remove(s_root / "update/files/zz/new.txt");
+        CHECK(StartHub().find("missing or damaged") != std::string::npos && s_started.empty() && CanStart());
+        CHECK(fs::exists(s_root / "update/backup/RecompArch"));
+    }
+    // finishing never works: after three tries the program starts, and tries again next time
+    Copy(ready, s_root);
+    RunUpdater(first, 5);
+    for (int i = 0; i < 3; i++) CHECK(Resumes(false));
+    CHECK(StartHub().find("didn't work") != std::string::npos && s_started.empty() && fs::exists(s_root / "update/backup"));
+    CHECK(Resumes(false) && RunUpdater(s_started, 0) == 0 && IsNew());
+
+    // the hub is started while the updater is at work: it leaves it alone and ends, and so does a second updater
+    Copy(ready, s_root);
+    RunUpdater(first, 5);
+    const fs::path working = s_root / "update/working";
+#ifdef _WIN32
+    const HANDLE lock = CreateFileW(working.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, 0, nullptr);
+#else
+    const int lock = open(working.c_str(), O_RDWR);
+    flock(lock, LOCK_EX);
+#endif
+    bool ended = false;
+    try { StartHub(); }
+    catch (const Ended&) { ended = true; }
+    SetEnv("RECOMP_UPDATE_AS", "");
+    CHECK(ended && s_started.empty() && RunUpdater(first, 0) == 3 && fs::exists(s_root / "update/backup"));
+#ifdef _WIN32
+    CloseHandle(lock);
+#else
+    close(lock);
+#endif
+    CHECK(Resumes(false) && RunUpdater(s_started, 0) == 0 && IsNew());
+
+    std::printf("cut off: %d steps, %d pairs of cuts\n", steps, pairs);
+    std::error_code ec;
+    fs::remove_all(ready, ec);
+    fs::remove_all(cut, ec);
+    s_old = &kOld;
+    s_new = &kNew;
+}
 }   // namespace
 
 int main(int argc, char** argv)
@@ -962,6 +1229,7 @@ int main(int argc, char** argv)
     TestAsking();
     TestKeyFile();
     TestUpdater(argc > 1 ? argv[1] : nullptr);
+    if (argc > 1) TestCutOff(argv[1]);
 
     std::error_code ec;
     fs::remove_all(s_root, ec);

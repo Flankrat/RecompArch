@@ -36,6 +36,8 @@
 #define NOMINMAX
 #include <windows.h>
 #else
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -68,6 +70,7 @@ UpdateInfo s_info;
 std::string s_error;
 bool s_attention = false;  // Updater_NeedsAttention
 std::string s_installed;   // the version RecompArch-Updater installed at this start
+bool s_wasCutOff = false;  // Updater_WasCutOff
 HttpProgress s_progress;
 std::atomic<bool> s_busy{ false };
 
@@ -221,6 +224,18 @@ uint64_t OwnBuildTime()
     return j.is_object() && JStr(j, "version") == OurVersion() ? JU64(j, "built") : 0;
 }
 
+// Whether the program and its list of files are of two versions: an update puts the program in place
+// first and the list last, so one was cut off in between and never finished. (A development build
+// has no list of its own version.)
+bool FilesOfTwoVersions()
+{
+    if (!Updater_IsReleaseBuild()) return false;
+    std::ifstream f(Platform_ExeDir() / kOwnList, std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    const nlohmann::json j = nlohmann::json::parse(text, nullptr, false);
+    return j.is_object() && !JStr(j, "version").empty() && JStr(j, "version") != OurVersion();
+}
+
 // Test aid: RECOMP_UPDATE_ADDRESSES=<address>;<address>... asks these instead ("file:<folder>" for a
 // local one). What they give must be signed all the same.
 std::vector<update::Address> TestAddresses()
@@ -256,7 +271,9 @@ void CheckSigned(bool manual)
         return;
     }
     const update::Manifest& m = d.manifest;
-    const update::Offer offer = update::OfferFor(m, OurVersion(), g_versionCommit, OwnBuildTime());
+    update::Offer offer = update::OfferFor(m, OurVersion(), g_versionCommit, OwnBuildTime());
+    const bool repair = offer != update::Offer::Newer && m.version == OurVersion() && FilesOfTwoVersions();
+    if (repair) offer = update::Offer::Rebuilt;   // (our own version again: it has the files that are missing here)
     if (offer == update::Offer::None)
     {
         Set(UpdateState::UpToDate);
@@ -269,6 +286,7 @@ void CheckSigned(bool manual)
     best.notes = update::ChangesSince(m, OurVersion());
     best.pageUrl = m.page;
     best.sameVersion = offer == update::Offer::Rebuilt;
+    best.repair = repair;
     const update::FileRecord *files = m.Find(update::kPlatform, "list"), *zip = m.Find(update::kPlatform, "zip");
     if (files && zip)
     {
@@ -312,6 +330,7 @@ void CheckWorker(bool manual)
     // same version built from another commit (a release redone under its version)
     UpdateInfo best;
     int bestV[3] = { -1, -1, -1 };
+    const bool twoVersions = FilesOfTwoVersions();
     bool found = false;
     // what changed in each release since ours (newest first), shown together: a player who
     // skipped versions sees all of their changes
@@ -334,7 +353,8 @@ void CheckWorker(bool manual)
         int cmp = Compare(v, ours);
         std::string commit = JStr(r, "target_commitish");
         bool newer = cmp > 0;
-        bool rebuilt = release && cmp == 0 && IsCommit(commit) && IsCommit(g_versionCommit) && commit != g_versionCommit;
+        bool rebuilt = release && cmp == 0 &&
+                       (twoVersions || (IsCommit(commit) && IsCommit(g_versionCommit) && commit != g_versionCommit));
         if (!(newer || rebuilt)) continue;
         changes.push_back({ { v[0], v[1], v[2] }, OwnChanges(JStr(r, "body"), tag) });
         if (found && Compare(v, bestV) <= 0) continue;
@@ -359,6 +379,7 @@ void CheckWorker(bool manual)
                 best.sources.push_back({ url, JStr(*zip, "browser_download_url") });
         }
         best.sameVersion = cmp == 0;
+        best.repair = best.sameVersion && twoVersions;
     }
     std::sort(changes.begin(), changes.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
     for (const auto& [v, text] : changes)
@@ -744,6 +765,9 @@ void InstallWorker(UpdateInfo info)
         LOG_WARN("update: {}", why);
         Set(UpdateState::Failed, s_progress.cancel ? std::string("canceled") : why);
     };
+    // (what an earlier update left there would be taken for this one's)
+    if (fs::exists(WorkDir() / "result.txt", ec) || fs::exists(WorkDir() / "backup", ec))
+        return fail("cannot empty " + U8(WorkDir()) + ": is a program using it?");
 
     // the release's list of files, checked against its checksum (signed, or GitHub's), from the
     // first place that gives the right one
@@ -852,6 +876,142 @@ void InstallWorker(UpdateInfo info)
     LOG_INFO("update: {} is ready to install ({} steps)", info.version, plan.size());
     Set(UpdateState::Ready);
 }
+
+// ---- an update that was cut off
+std::string ReadText(const fs::path& file)
+{
+    std::ifstream f(file, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+}
+
+// Whether RecompArch-Updater is working in the update folder right now: it holds this file open for
+// itself until it ends (tools/recomparch_updater TakeLock)
+bool UpdaterAtWork()
+{
+    const fs::path file = WorkDir() / "working";
+#ifdef _WIN32
+    HANDLE h = CreateFileW(file.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_SHARING_VIOLATION;
+    CloseHandle(h);
+    return false;
+#else
+    const int fd = open(file.c_str(), O_RDWR | O_CLOEXEC);
+    if (fd < 0) return false;
+    const bool held = flock(fd, LOCK_EX | LOCK_NB) != 0;
+    close(fd);
+    return held;
+#endif
+}
+
+bool HasHash(const fs::path& file, const std::string& sha256)
+{
+    std::error_code ec;
+    std::string hex;
+    return !sha256.empty() && fs::is_regular_file(file, ec) && FileSha256(file, hex) && hex == sha256;
+}
+
+// RecompArch-Updater began an update and didn't end it. Starts it again: to go on, or, when a file it
+// needs isn't what the release's list says, to put the old files back. Returns only when it couldn't be
+// started, with the message to show; the update folder stays, for the next start.
+std::string FinishCutOff()
+{
+    const fs::path root = Platform_ExeDir(), work = WorkDir(), files = work / "files";
+    const std::string help = " Choose Help > Check for updates and install the update again, or download the release from its page. "
+                             "Your games, settings and saves aren't touched.";
+    if (UpdaterAtWork())
+    {
+        LOG_INFO("update: RecompArch-Updater is still at work: it starts the program when it is done");
+        Platform_ExitProcess(0);
+    }
+    // Three tries in a row, then the program starts all the same (and the next start tries again): if
+    // finishing never works on this PC, the player mustn't be locked out
+    int tries = 0;
+    std::ifstream(work / "tries.txt") >> tries;
+    const bool enough = tries >= 3;
+    std::ofstream count(work / "tries.txt", std::ios::trunc);
+    count << (enough ? 0 : tries + 1);
+    count.close();
+    if (enough || !count) return "An update was cut off, and finishing it didn't work." + help;
+
+    // the plan, whole: its last line is the list of files
+    const std::string plan = ReadText(work / "plan.txt"), last = std::string("\nput\t") + kOwnList + "\n";
+    std::string version;
+    std::vector<std::pair<std::string, std::string>> steps;
+    for (size_t at = 0; at < plan.size();)
+    {
+        const size_t end = std::min(plan.find('\n', at), plan.size());
+        const std::string line = plan.substr(at, end - at);
+        const size_t tab = line.find('\t');
+        at = end + 1;
+        if (tab == std::string::npos) continue;
+        if (line.starts_with("version\t")) version = line.substr(tab + 1);
+        else if (!line.starts_with("start\t")) steps.push_back({ line.substr(0, tab), line.substr(tab + 1) });
+    }
+    // the new release's list of files: still to be put in place, or there already
+    std::error_code ec;
+    const std::string listText = ReadText(fs::exists(files / kOwnList, ec) ? files / kOwnList : root / kOwnList);
+    const nlohmann::json j = nlohmann::json::parse(listText, nullptr, false);
+    std::map<std::string, FileEntry> list, own;
+    bool usable = plan.starts_with("recomparch-update 1\n") && plan.ends_with(last) && !version.empty() && j.is_object() &&
+                  JStr(j, "version") == version && ParseList(listText, list);
+
+    // every new file is right, where it waits or where it was put; if not, the old ones have to go back
+    bool back = false;
+    for (const auto& [op, path] : steps)
+    {
+        if (!usable) break;
+        if (op == "remove" || path == kOwnList) continue;
+        const bool waits = fs::exists(files / FromU8(path), ec);
+        if (op == "append" && !waits) continue;   // (it is part of a file that grows)
+        if (HasHash((waits ? files : root) / FromU8(path), list[path].sha256)) continue;
+        LOG_WARN("update: {} isn't the release's", path);
+        back = true;
+        // neither the new file nor the old one is known to be there: nothing to go on from
+        if (!waits && !fs::exists(work / "backup" / FromU8(path), ec)) usable = false;
+    }
+
+    // the updater itself: only one that a list knows (the new release's, or ours while we are the old one)
+    fs::path updater;
+    if (usable)
+    {
+        for (const fs::path& p : { files / kUpdaterName, root / kUpdaterName })
+            if (updater.empty() && HasHash(p, list[kUpdaterName].sha256)) updater = p;
+        if (const std::string text = ReadText(root / kOwnList); updater.empty() && !FilesOfTwoVersions() && ParseList(text, own) &&
+                                                                HasHash(root / kUpdaterName, own[kUpdaterName].sha256))
+            updater = root / kUpdaterName;
+    }
+    if (updater.empty()) return "An update was cut off, and what is needed to finish it is missing or damaged." + help;
+
+    const fs::path run = work / "run" / kUpdaterName;
+    fs::create_directories(run.parent_path(), ec);
+    // (the copy that ran last may still be ending: a few tries)
+    for (int i = 0; i < 25; i++)
+    {
+        fs::copy_file(updater, run, fs::copy_options::overwrite_existing, ec);
+        if (!ec) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    }
+    std::string error = ec ? ec.message() : "";
+#ifdef _WIN32
+    const long pid = (long)GetCurrentProcessId();
+#else
+    chmod(run.c_str(), 0755);
+    const long pid = (long)getpid();
+#endif
+    LOG_INFO("update: the update to {} was cut off: starting {} to {}", version, U8(run), back ? "put the old files back" : "finish it");
+    std::vector<std::string> args = { "--dir", U8(root), "--pid", std::to_string(pid) };
+    if (back) args.push_back("--back");
+    if (!ec && Platform_ExecProgram(run, args, root, error)) return {};
+    return "An update was cut off, and the program that finishes it can't be started (" + error + ")." + help;
+}
+
+// A message for the player about an update: shown in its window
+std::string ShowFailed(const std::string& shown)
+{
+    LOG_WARN("update: {}", shown);
+    Set(UpdateState::Failed, shown);
+    return shown;
+}
 }   // namespace
 
 bool Updater_IsReleaseBuild()
@@ -951,7 +1111,14 @@ std::string Updater_CleanUp()
     // what RecompArch-Updater did last time (update/result.txt), then the update folder goes
     fs::path work = WorkDir();
     std::error_code ec;
-    if (!fs::exists(work, ec)) return {};
+    // (nothing left of a cut-off update but the mixed files: the check for updates offers this version again)
+    auto nothingToDo = [] {
+        return FilesOfTwoVersions() ? ShowFailed("An update was cut off, and some of RecompArch's files are still the old ones. Choose Help > Check for "
+                                                 "updates and install the update again, or download the release from its page. Your games, "
+                                                 "settings and saves aren't touched.")
+                                    : std::string();
+    };
+    if (!fs::exists(work, ec)) return nothingToDo();
     std::string said;
     {
         std::ifstream f(work / "result.txt", std::ios::binary);
@@ -960,17 +1127,19 @@ std::string Updater_CleanUp()
     std::string shown;
     if (said.starts_with("ok\t"))
     {
+        const std::string version = said.substr(3, said.find('\t', 3) - 3);
         LOG_INFO("update: RecompArch-Updater installed {}", said.substr(3));
         std::lock_guard lk(s_mutex);
-        s_installed = said.substr(3);
+        s_installed = version;
+        s_wasCutOff = version.size() + 3 < said.size();
     }
     else if (said.starts_with("failed\t"))
+        shown = ShowFailed("The update didn't install (" + said.substr(7) + "). RecompArch was put back as it was.");
+    else if (fs::exists(work / "result.txt", ec))
     {
-        shown = "The update didn't install (" + said.substr(7) + "). RecompArch was put back as it was.";
-        LOG_WARN("update: RecompArch-Updater failed: {}", said.substr(7));
-        std::lock_guard lk(s_mutex);
-        s_state = UpdateState::Failed;
-        s_error = shown;
+        // begun and not ended
+        const std::string why = FinishCutOff();
+        return why.empty() ? why : ShowFailed(why);
     }
     // (the updater's copy may still be ending: a few tries)
     for (int i = 0; i < 10; i++)
@@ -980,11 +1149,17 @@ std::string Updater_CleanUp()
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
     }
     if (ec) LOG_WARN("update: cannot remove {} yet: {}", U8(work), ec.message());
-    return shown;
+    return shown.empty() ? nothingToDo() : shown;
 }
 
 std::string Updater_JustInstalled()
 {
     std::lock_guard lk(s_mutex);
     return s_installed;
+}
+
+bool Updater_WasCutOff()
+{
+    std::lock_guard lk(s_mutex);
+    return s_wasCutOff;
 }

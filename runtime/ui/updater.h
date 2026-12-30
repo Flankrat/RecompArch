@@ -56,6 +56,7 @@ struct UpdateInfo
     int changedFiles = 0;        // known once installing has compared the files
     uint64_t downloadBytes = 0;  // ... and what it downloads for them
     bool sameVersion = false;   // a rebuilt release of the version we are
+    bool repair = false;        // ... or the same one, because our files are of two versions (an update was cut off)
 };
 
 // Starts a check on a worker thread (nothing if one runs). manual: also for a development
@@ -78,7 +79,12 @@ void Updater_Cancel();
 // ends this program; returns only if the updater couldn't be started (error says why)
 bool Updater_FinishAndRestart(std::string& error);
 // At the hub's start: what RecompArch-Updater did last time (a failed update: the message to
-// show, and the state is Failed), then the update folder is removed
+// show, and the state is Failed), then the update folder is removed. An update that was cut off
+// (its marker update/result.txt is there, but empty) is finished instead: this starts
+// RecompArch-Updater again and ends this program; it returns only when that isn't possible, with
+// the message to show.
 std::string Updater_CleanUp();
 // The version RecompArch-Updater installed just before this start, or empty
 std::string Updater_JustInstalled();
+// ... and whether that update had been cut off and was finished later
+bool Updater_WasCutOff();
