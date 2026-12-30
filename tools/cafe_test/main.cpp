@@ -416,7 +416,7 @@ static uint32 KeepAndWant(uint32 keeper, std::initializer_list<std::pair<int, ui
 }
 // Who goes first while a thread is noted as passed over. The hog holds the mutex by TryLock, which lets nobody go first, until one or two
 // others are noted; then it asks with Lock, as the keeper does.
-enum { kLimit, kAgain, kTwice, kLowCameFirst, kHighCameFirst, kSuspended };
+enum { kLimit, kAgain, kTwice, kLowCameFirst, kHighCameFirst, kSuspended, kMadeAnew };
 static OSThread_t* s_high;
 static OSThread_t* s_low;
 static OSThread_t* s_busy;
@@ -457,6 +457,18 @@ GUEST(Hogger)       // argument: which case
             OSFastMutex_Lock(s_fastMutex);
             s_whoHadIt += '.';
         }
+        OSFastMutex_Unlock(s_fastMutex);
+        return;
+    }
+    if (what == kMadeAnew)
+    {
+        // the game makes the noted one anew while it waits, and that fails (there is no priority 40): it is gone, and nobody lets it go first
+        constexpr uint32 kStack = 0x4000;
+        CHECK(!OSCreateThread(s_low, cafe::MakeCallable(Wanter), 1, nullptr, Make<uint8>(kStack) + kStack, kStack, 40, 1));
+        OSFastMutex_Unlock(s_fastMutex);
+        const uint64 before = cafe::Cycles();
+        OSFastMutex_Lock(s_fastMutex);
+        s_longestWait = (uint32)(cafe::Cycles() - before);
         OSFastMutex_Unlock(s_fastMutex);
         return;
     }
@@ -583,6 +595,8 @@ static void PassedOver()
     // noted, suspended while the hog asks once, and awake again: it is still noted, and doesn't have to be passed over for long once more
     WhoGoesFirst(kSuspended);
     CHECK(s_whoHadIt.starts_with(".l") || s_whoHadIt.starts_with("..l"));
+    WhoGoesFirst(kMadeAnew);
+    CHECK(s_longestWait < 1243125 / 2 && s_whoHadIt.empty());
     // two on other cores are passed over: the one with the higher priority is noted, whichever came first. (Only taking turns: side by
     // side they may take the mutex between the hog's giving it back and its trying.)
     if (s_settings.sideBySide) return;
