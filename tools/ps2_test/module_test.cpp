@@ -113,7 +113,7 @@ struct Bench
     Bytes main = Bytes(1u << 20);
     iop::Side io;
     std::string printed;
-    int64_t now = 0;
+    int64_t now = 0, step = 8000; // (how many cycles at a time)
     Bench()
     {
         io.read_main = [this](uint32_t a, void* out, uint32_t n) { return a < main.size() && n <= main.size() - a ? std::memcpy(out, &main[a], n), true : false; };
@@ -127,7 +127,7 @@ struct Bench
     void Run(int64_t cycles) // of the main processor
     {
         for (const int64_t end = now + cycles; now < end;)
-            now = std::min(now + 8000, end), io.Run(now);
+            now = std::min(now + step, end), io.Run(now);
     }
     Words Answer()
     {
@@ -283,15 +283,20 @@ void TestThreads()
     m.Place(A0, 0x10), m.Call("thbase", 4), m.Store(V0, 0xA0), m.Move(A0, V0), m.Number(A1, 0), m.Call("thbase", 6);
     m.Place(A0, 0x30), m.Call("thbase", 4), m.Store(V0, 0xA4), m.Move(A0, V0), m.Number(A1, 0), m.Call("thbase", 6);
     m.Log(1), m.End(0);
-    Bench b;
-    Check(b.Load(m.File(start)) >= 32, "threads: a start");
-    Words got = b.List();
-    const uint32_t time = got.empty() ? 0 : got.back();
-    if (!got.empty())
-        got.pop_back();
-    Same(got, {1, 0x100, 0x200, 0x101, 0x201, 0x102, 0x202, 0x203, 6, 0x204, (uint32_t)-421, 1, 0x205, 0x103, 0x206, 0, (uint32_t)-420, 0, (uint32_t)-419}, "threads: who runs when");
-    Check(time >= 36864 && time < 37500, "threads: a thousandth of a second is that many cycles: " + std::to_string(time));
-    Clean(b, "threads");
+    for (const int64_t step : {8000, 8}) // (the second: one cycle of this processor at a time, so that everything also happens just before a stretch of time ends)
+    {
+        const std::string what = "threads, " + std::to_string(step) + " cycles at a time";
+        Bench b;
+        b.step = step;
+        Check(b.Load(m.File(start)) >= 32, what + ": a start");
+        Words got = b.List();
+        const uint32_t time = got.empty() ? 0 : got.back();
+        if (!got.empty())
+            got.pop_back();
+        Same(got, {1, 0x100, 0x200, 0x101, 0x201, 0x102, 0x202, 0x203, 6, 0x204, (uint32_t)-421, 1, 0x205, 0x103, 0x206, 0, (uint32_t)-420, 0, (uint32_t)-419}, what + ": who runs when");
+        Check(time >= 36864 && time < 37500, what + ": a thousandth of a second is that many cycles: " + std::to_string(time));
+        Clean(b, what);
+    }
 }
 
 // A service of a module's own: two calls at once are served in order, the answer is the server's, and a call nobody waits for is given back.
