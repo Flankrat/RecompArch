@@ -233,6 +233,15 @@ def of_other_files(obj, gen, same_runtime, known):
         return not same_runtime
 
 
+def forget(obj):
+    """An object and its note go, if they are there (another build of the same game may be faster)."""
+    for path in (obj, obj + USED):
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+
+
 def note_used(obj, gen, known):
     with open(obj + USED, 'w', encoding='utf-8') as f:
         f.write(files_used(obj + '.d', gen, known))
@@ -496,7 +505,7 @@ def main():
                 if not same_flags or of_other_files(o, gen, same_runtime, known)}
     if not a.plan:   # (which changes nothing; the stamp file would make itself look changed)
         for o in outdated:
-            os.remove(o)
+            forget(o)
         for o in (os.path.join(objs, n) for n in os.listdir(objs) if n.endswith('.o')):
             if not os.path.exists(o + USED):
                 note_used(o, gen, known)
@@ -516,9 +525,7 @@ def main():
     def compile_one(src):
         obj = obj_of(src)
         # (an old object must not stand beside a new list of the files used, when this is stopped in between)
-        for old in (obj, obj + USED):
-            if os.path.exists(old):
-                os.remove(old)
+        forget(obj)
         # the support file's own memcpy/memset must stay loops, not calls to themselves
         extra = ['-fno-builtin'] if src.endswith('game_dll_support.cpp') else []
         # recompiled DSP microcode (tools/build_generated.py dsp_microcode): the DSP interpreter's

@@ -367,6 +367,36 @@ class UpdateTest(unittest.TestCase):
                 self.assertIn('compiling 1 of 4 files', self.build())
                 self.assertEqual(self.words(), ['the first version', word])
 
+    def test_its_objects_on_another_disk(self):
+        # the folder itself may be a link (a junction on Windows); what a link in it leads to isn't the build's
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from test_build_rom_code import link_folder
+        for name in ('another disk', 'elsewhere'):
+            os.makedirs(self.at(name))
+        open(self.at('elsewhere/mine.o'), 'w').close()
+        link_folder(self.at('objs'), self.at('another disk'))
+        link_folder(self.at('objs/link'), self.at('elsewhere'))
+        self.build()
+        self.change('runtime/cpu/ppc_context.h', 'the second version')
+        self.assertIn('compiling 3 of 4 files', self.build())
+        self.assertEqual(self.words(), ['the first version', 'the second version'])
+        self.assertTrue(os.path.exists(self.at('elsewhere/mine.o')))
+
+    def test_two_builds_at_once(self):
+        # the other one always removes a file a little faster
+        self.build()
+        self.change('runtime/cpu/ppc_context.h', 'the second version')
+        real = os.remove
+
+        def remove(path):
+            real(path)
+            real(path)
+        with mock.patch.object(b.os, 'remove', remove), mock.patch.object(sys, 'argv', self.command()), \
+                contextlib.redirect_stdout(io.StringIO()) as said:
+            b.main()
+        self.assertIn('compiling 3 of 4 files', said.getvalue())
+        self.assertEqual(self.words(), ['the first version', 'the second version'])
+
     def test_stopped_before_the_first_file(self):
         # what is noted about the new build must not vouch for the old objects
         self.build()
