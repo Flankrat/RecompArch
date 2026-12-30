@@ -851,6 +851,7 @@ MemoryCard::Time MemoryCard::Now() const
 // --- to the disk ---
 int32_t MemoryCard::WriteFile(int wait_ms)
 {
+    const SaveWriting writing; // (nobody ends the program on purpose before the new card is in its place: platform/save_gate.h)
     kept = false;
     fs::path to = file_;
     to += ".new";

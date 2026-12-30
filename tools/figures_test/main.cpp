@@ -914,6 +914,13 @@ static void RealPortalTests()
         libusb_get_device_descriptor(MadeUpUsb_Device(), &d);
         return std::make_unique<LibusbDevice>(MadeUpUsb_Device(), d);
     };
+    // what was asked of libusb. (On a Mac the system's driver is never taken off, libusb_device.cpp ClaimAllInterfaces, so none is given back)
+    const auto called = [](std::vector<std::string> want) {
+#ifdef __APPLE__
+        std::erase_if(want, [](const std::string& c) { return c.starts_with("detach") || c.starts_with("attach"); });
+#endif
+        return g_usb.calls == want;
+    };
     g_usb.openFails = LIBUSB_ERROR_ACCESS;
     CHECK(!device(0x057e, 0x0308)->Attach());
     CHECK(s_notices.empty());              // (nothing about other devices)
@@ -928,7 +935,7 @@ static void RealPortalTests()
     g_usb.claimFails = LIBUSB_ERROR_BUSY;  // (opened, but another program has it: ready, so another reason)
     CHECK(!device(0x0e6f, 0x0129)->Attach());
     CHECK(s_notices.size() == 2 && Has(s_notices[1], "Disney Infinity base couldn't be opened. Close other programs"));
-    CHECK(g_usb.calls == std::vector<std::string>({ "open", "detach 0", "attach 0", "close" }));   // (and it is given back)
+    CHECK(called({ "open", "detach 0", "attach 0", "close" }));   // (and it is given back)
     g_usb.claimFails = 0;
 
     // opened, and given back when nobody holds it any more: the system's driver after the claims are gone
@@ -937,10 +944,10 @@ static void RealPortalTests()
         auto d = device(0x1430, 0x0150);
         CHECK(g_usb.calls.empty());        // (found, not opened)
         CHECK(d->Attach() && d->Attach());
-        CHECK(g_usb.calls == std::vector<std::string>({ "open", "detach 0", "claim 0", "detach 1", "claim 1" }));
+        CHECK(called({ "open", "detach 0", "claim 0", "detach 1", "claim 1" }));
         g_usb.calls.clear();
     }
-    CHECK(g_usb.calls == std::vector<std::string>({ "release 0", "release 1", "attach 0", "attach 1", "close" }));
+    CHECK(called({ "release 0", "release 1", "attach 0", "attach 1", "close" }));
     // no driver was on it: none is put on
     g_usb.systemDriver = false;
     {
@@ -948,7 +955,7 @@ static void RealPortalTests()
         CHECK(d->Attach());
         g_usb.calls.clear();
     }
-    CHECK(g_usb.calls == std::vector<std::string>({ "release 0", "release 1", "close" }));
+    CHECK(called({ "release 0", "release 1", "close" }));
     g_usb.systemDriver = true;
 #ifdef __linux__
     // Stop ends the program without closing anything: the last thing it does gives the device back
@@ -959,7 +966,7 @@ static void RealPortalTests()
         void (*last)() = g_platformAtEnd.exchange(nullptr);
         CHECK(last != nullptr);
         if (last) last();
-        CHECK(g_usb.calls == std::vector<std::string>({ "release 0", "attach 0", "release 1", "attach 1" }));
+        CHECK(called({ "release 0", "attach 0", "release 1", "attach 1" }));
     }
     LibusbDevice::GiveAllBack();           // (nothing is open: nothing to do)
 #endif

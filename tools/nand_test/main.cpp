@@ -45,6 +45,7 @@
 #include "mods/mods.h"
 #include "notices.h"
 #include "platform/save_file.h"
+#include "platform/self_path.h"
 #include "region.h"
 #include "../test_harness/test_harness.h"
 

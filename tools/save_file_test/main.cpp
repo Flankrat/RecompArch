@@ -19,6 +19,8 @@
 #include <random>
 
 #ifndef _WIN32
+#include "platform/self_path.h"
+
 #include <csignal>
 #include <sys/stat.h>
 #include <sys/resource.h>
@@ -100,12 +102,13 @@ std::wstring Arg(int64_t n) { return std::to_wstring(n); }
 typedef pid_t Process;
 Process Start(const std::vector<std::string>& args)
 {
+    const fs::path self = Platform_SelfPath();
     const pid_t p = fork();
     if (p) return p;
     std::vector<char*> v{ const_cast<char*>("save_file_test") };
     for (const std::string& a : args) v.push_back(const_cast<char*>(a.c_str()));
     v.push_back(nullptr);
-    execv("/proc/self/exe", v.data());
+    execv(self.c_str(), v.data());
     _exit(127);
 }
 bool Runs(Process p)

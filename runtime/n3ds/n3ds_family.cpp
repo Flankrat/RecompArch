@@ -57,6 +57,7 @@
 #endif
 
 #include "family/family.h"
+#include "platform/save_gate.h"
 #include "platform/utf8_path.h"
 #include "n3ds/loader/n3ds_program.h"
 #include "n3ds/loader/sha256.h"
@@ -113,6 +114,16 @@ void SavesAreThrough()
     std::lock_guard lock(s_game->lock);
     s_game->saved = true;
     s_game->changed.notify_all();
+}
+
+// Every end of the saves goes through here: the console's own, and Stop's when the console doesn't come back. What is finished goes to
+// its place, all files of a save, before the program may end (platform/save_gate.h)
+std::mutex s_savesLock;
+void EndSaves(bool stopped)
+{
+    std::lock_guard g(s_savesLock);
+    const SaveWriting writing;
+    RecompArch::EndSaves(stopped);          // (a second time it does nothing)
 }
 
 // ------------------------------------------------------------------ the player's controls
@@ -631,9 +642,10 @@ void RunConsole()
     // core/recomparch/saving.h). However this function ends, a save that isn't whole is thrown away then
     const n3ds::UnfinishedFolder unfinished(PathFromUtf8(game.user));
     if (unfinished.Path().empty()) Say(RA_LOG_WARN, "no folder for unfinished saves: they are written where they are");
-    else RecompArch::StartSaves(PathToUtf8(unfinished.Path()), [](const std::string& text) { Tell("Saving failed", text); });
+    else if (std::lock_guard g(s_savesLock); true)
+        RecompArch::StartSaves(PathToUtf8(unfinished.Path()), [](const std::string& text) { Tell("Saving failed", text); });
     RecompArch::ConsoleTime(std::chrono::microseconds(0));
-    const struct EndOfSaves { ~EndOfSaves() { RecompArch::EndSaves(true); } } end;
+    const struct EndOfSaves { ~EndOfSaves() { EndSaves(true); } } end;
     PutSoundStandIn(game.user);
     Core::System& system = Core::System::GetInstance();
     // (whoever ends the process with exit(), as the X library does when its server is gone: the console stops before
@@ -679,7 +691,7 @@ void RunConsole()
         ~Off()
         {
             if (!system.IsPoweredOn()) return;
-            RecompArch::EndSaves(true);
+            EndSaves(true);
             SavesAreThrough();
             try { system.Shutdown(); }
             catch (const std::exception& e) { Say(RA_LOG_WARN, std::format("switching off: {}", e.what())); }
@@ -726,7 +738,7 @@ void RunConsole()
     }
     if (status != Core::System::ResultStatus::Success && status != Core::System::ResultStatus::ShutdownRequested)
         Tell("The game stopped", Sentence(status, system.GetStatusDetails()));
-    RecompArch::EndSaves(n3ds::OldSavesStay(game.stopping, status));
+    EndSaves(n3ds::OldSavesStay(game.stopping, status));
     SavesAreThrough();
     system.Shutdown();
 }
@@ -901,9 +913,15 @@ int Stop(RaGame* game)
     game->stuck.Asked(Clock::now());
     game->stopping = true;
     game->changed.notify_all();
-    if (!game->changed.wait_for(lock, std::chrono::seconds(4), [&] { return game->saved || game->over || !game->running; })) return RA_ERR_FAILED;
-    game->changed.wait_for(lock, std::chrono::seconds(1), [&] { return game->over.load(); });
-    return RA_OK;
+    if (game->changed.wait_for(lock, std::chrono::seconds(4), [&] { return game->saved || game->over || !game->running; }))
+    {
+        game->changed.wait_for(lock, std::chrono::seconds(1), [&] { return game->over.load(); });
+        return RA_OK;
+    }
+    lock.unlock();
+    // (the console hangs, and the program ends without it: what it had finished before that still goes to its place)
+    if (!game->here()) EndSaves(true);
+    return RA_ERR_FAILED;
 }
 int Status(RaGame* game, char* out, size_t size)
 {

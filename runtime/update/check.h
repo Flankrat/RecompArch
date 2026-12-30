@@ -16,6 +16,8 @@ namespace update
 constexpr const char* kPlatform = "android-arm64";
 #elif defined(_WIN32)
 constexpr const char* kPlatform = "windows-x64";
+#elif defined(__APPLE__)
+constexpr const char* kPlatform = "macos-arm64";   // (no release has files for it yet: a newer one is only named, with its page)
 #else
 constexpr const char* kPlatform = "linux-x86_64";
 #endif
