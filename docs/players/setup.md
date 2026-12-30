@@ -3,9 +3,9 @@
 This page is for getting your games and files in place before you play. It goes console by console,
 then explains the red and green key file rows in Settings.
 
-RecompArch never includes console keys, BIOS files, firmware or games, and never will. Everything here is
-about your own copies of your own games, and files from your own console. This guide can't help with
-finding any of those.
+The RecompArch download contains no console keys, BIOS files, firmware or games. You need your own copies of
+your games. Some consoles also need a key file or BIOS file, which RecompArch doesn't provide. This guide can't
+help with finding any of those.
 
 ## The short version
 
@@ -35,8 +35,8 @@ finding any of those.
 | Nintendo 3DS | A homebrew program (3DSX); or a game file (CXI, 3DS, CCI, CIA). Don't expect bought games to run yet | The 3DS key file, only if the game is encrypted |
 | PlayStation Vita | A homebrew program (VPK); or `eboot.bin` in a game's folder. Don't expect bought games to run yet | The Vita key file and the game's own licence file, only if the game is encrypted |
 
-You only add a key file once per console. RecompArch checks it, keeps a copy, and uses it while it
-installs a game. After that, building and playing the game don't need the key at all.
+You only add a key file once per console. RecompArch checks its form (and, for the Wii and
+Xbox 360, that it is the right key), keeps a copy, and uses it while it installs a game. After that, building and playing the game don't need the key at all.
 
 ## Where key files go
 
@@ -265,11 +265,12 @@ Settings...**, **Program**, **Key files...**), and on a console's own page in
 **Options > Settings...**, for example **Wii**. Only consoles that use a key get a row. Consoles
 that share a key share one row.
 
-Green **Has key file** means RecompArch found the file in its `keys` folder and it's the right key.
+Green **Has key file** means RecompArch found the file in its `keys` folder and could read it. For the Wii and
+Xbox 360 it also knows that the key is right; for the others, a wrong value shows when a game is installed.
 Nothing to do. The button beside it says **Replace...** in case you ever need to swap it.
 
-Red **Missing key file** means one of two things: there's no file, or the file there isn't the right
-key (it's damaged, or it's a different key). Either way it reads the same.
+Red **Missing key file** means one of two things: there's no file, or RecompArch can't use the one there (it's
+damaged, or, for the Wii and Xbox 360, it's a different key). Either way it reads the same.
 
 Red doesn't stop anything else. You can play every game that doesn't need that key, and only
 encrypted games of that console need it. So if you only play GameCube games, a red Wii row is fine.

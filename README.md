@@ -21,7 +21,7 @@ now its own project; see [CREDITS.md](CREDITS.md) and the
 
 RecompArch comes with no games, no BIOS or firmware and no console keys, and it never downloads
 any of them. You use your own copy: your disc image or game file, and for the consoles that encrypt
-their games, your own key file (see [Key files](#key-files)). The game's code is built on your PC
+their games, a key file that you supply (see [Key files](#key-files)). The game's code is built on your PC
 from that copy. That also means the RecompArch folder ends up holding files from your games, so
 keep it to yourself.
 
@@ -106,13 +106,13 @@ checked is in [docs/signed-updates.md](docs/signed-updates.md).
 
 Some consoles encrypt their games. Of the ones in the hub today that's the Wii, the Xbox 360, the
 PlayStation 3, the Wii U, the Nintendo 3DS and the PlayStation Vita, and an encrypted PSP program needs one too; games for the others need no key, and neither does a game that is already
-decrypted. For those that need one, RecompArch asks for your own key file by name, checks it and keeps it in its `keys` folder. Which file each console needs, where it goes and how
+decrypted. For those that need one, RecompArch asks for a key file that you supply, by name. It checks the file's form (and, for the Wii and Xbox 360, that it is the right key) and keeps it in its `keys` folder. Which file each console needs, where it goes and how
 the first-start page and Settings > Program > **Key files...** work is in the
 [setup guide](docs/players/setup.md).
 
-RecompArch ships without console keys. Every release's packages are searched for the known Wii and
-Xbox 360 ones before they are published (`tools/check_packages.py`, which knows them only by their
-hashes). Yours is only used to decrypt a game, normally once while it installs. It never leaves your
+The current packages contain no console keys that we know of. Before a release they are searched for the known
+Wii and Xbox 360 keys (`tools/check_packages.py`, which knows them only by their hashes). There is no such search
+yet for the keys of the PlayStation 3, PSP, PlayStation Vita, Nintendo 3DS and Wii U. Yours is only used to decrypt a game, normally once while it installs. It never leaves your
 PC or ends up in a log or crash report. We can't help you find one.
 
 ## Trying a GameCube or Wii game nobody has added
