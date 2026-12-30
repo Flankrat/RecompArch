@@ -91,6 +91,7 @@ struct Machine // `Reset` comes first: it makes the memory
     // moved any more, and `left_out` counts what was asked for, until somebody sets `work` back, for example with every picture.
     uint64_t work, limit = 0;
     // Once this answers true nothing is drawn any more, so that whoever waits for the end waits no longer than needed (`Reset` keeps it).
+    // With `Share(..., apart)` it is the chip's own thread that asks.
     bool (*stop)(const void* user) = nullptr;
     const void* stop_user = nullptr;
     bool one_by_one = false; // for tests: every shape is drawn pixel by pixel, none by rows (`Reset` keeps it)

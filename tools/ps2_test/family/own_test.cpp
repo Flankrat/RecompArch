@@ -101,15 +101,60 @@ public:
         }
     }
     void Name(uint32_t at) { Put(at, 0x3A30636D), Put(at + 4, 0x5641532F), Put(at + 8, 0x45); } // "mc0:/SAVE"
+    // --- drawing ---
+    static constexpr uint32_t DRAWN = 0x211000, SHAPES = 0x212000, SHAPE_COUNT = 400; // two packets for the graphics chip, one register to a row
+    void Row(uint32_t at, uint64_t v, uint32_t reg)
+    {
+        std::memcpy(&data_[at - PACKET], &v, 8), std::memcpy(&data_[at - PACKET + 8], &reg, 4);
+    }
+    uint32_t Rows(uint32_t at, const std::vector<std::pair<uint32_t, uint64_t>>& rows) // which register, and what goes into it; how many groups of 16 bytes
+    {
+        Row(at, rows.size() | 1 << 15 | 1ull << 60, 0xE);
+        for (size_t k = 0; k < rows.size(); k++)
+            Row(at + 16 + (uint32_t)k * 16, rows[k].second, rows[k].first);
+        return (uint32_t)rows.size() + 1;
+    }
+    // A transfer, and until it is over
+    void Transfer(uint32_t channel, uint32_t at, uint32_t groups, uint32_t how)
+    {
+        Put(channel + 0x10, at), Put(channel + 0x20, groups), Put(channel, how);
+        Load(8, channel), Add(Imm(0x23, 8, 9, 0)), Add(Imm(0x0C, 9, 9, 0x100)), Add(Imm(5, 9, 0, 0xFFFD)), Add(0);
+    }
+    // A small picture is painted black, painted in the colour of r10, and fetched to FILL: if the chip leaves any of that out, what is saved isn't of one
+    // colour. Then hundreds of shapes, so that the chip is still at work while the program writes to the card (small ones: how much it draws in a half
+    // picture has a limit, FIELD_PIXELS).
+    void Draw()
+    {
+        constexpr uint64_t OFFSET = 0, TEST = 1 << 16 | 1 << 17, NO_DEPTH = 1ull << 32;
+        std::vector<std::pair<uint32_t, uint64_t>> shapes = {{0x4C, 64 | 10 << 16}, {0x4E, NO_DEPTH}, {0x18, OFFSET}, {0x40, 639ull << 16 | 447ull << 48}, {0x47, TEST}, {0, 3 | 1 << 3}};
+        for (uint32_t n = 0; n < SHAPE_COUNT; n++)
+            for (uint32_t corner = 0; corner < 3; corner++)
+                shapes.push_back({1, 0x80000000u | (n * 7919 + corner * 0x7F3F)}),
+                    shapes.push_back({5, ((n * 37 % 560 + (corner == 1) * 20) * 16) | (uint64_t)((n * 53 % 380 + (corner == 2) * 20) * 16) << 16});
+        const uint32_t many = Rows(SHAPES, shapes);
+        const std::vector<std::pair<uint32_t, uint64_t>> drawn = {{0x4C, 1 << 16}, {0x4E, NO_DEPTH}, {0x18, OFFSET}, {0x40, 63ull << 16 | 31ull << 48}, {0x47, TEST}, {0, 6},
+            {1, 0}, {5, 0}, {5, 64 * 16 | 32 * 16 << 16}, {1, 0}, {5, 0}, {5, 64 * 16 | 32 * 16 << 16}, {0x50, 1 << 16}, {0x51, 0}, {0x52, 64 | 32ull << 32}, {0x53, 1}};
+        const uint32_t few = Rows(DRAWN, drawn);
+        Put(0x1000E000, 1), PutReg(DRAWN + 16 + 9 * 16, 10);
+        Transfer(0x1000A000, DRAWN, few, 0x101);
+        Put(0x12001040, 1), Put(0x10003C00, 1 << 23);
+        Transfer(0x10009000, FILL, 512, 0x100);
+        Put(0x10003C00, 0), Put(0x12001040, 0);
+        Transfer(0x1000A000, SHAPES, many, 0x101);
+    }
     // Writes the save, 20 pieces of 8 KB; every byte is the round's number (r22). Files: 0 open, 1 close, 3 write, 6 remove.
-    void Save(uint32_t rounds_between, bool whole = true)
+    // `drawn`: each piece is a picture that the graphics chip has just drawn.
+    void Save(uint32_t rounds_between, bool whole = true, bool drawn = false)
     {
         Put(ARGS, 0x603), Name(ARGS + 4), Files(0), Load(8, ANSWER), Add(Imm(0x23, 8, 20, 0)); // r20: the file
         Add(Imm(0x0C, 22, 10, 0xFF)), Add(10u << 16 | 11u << 11 | 8 << 6), Add(10u << 21 | 11u << 16 | 10u << 11 | 0x25), Add(10u << 16 | 11u << 11 | 16 << 6),
             Add(10u << 21 | 11u << 16 | 10u << 11 | 0x25);
-        Load(8, FILL), Load(9, 2048), Add(Imm(0x2B, 8, 10, 0)), Add(Imm(9, 8, 8, 4)), Add(Imm(9, 9, 9, 0xFFFF)), Add(Imm(5, 9, 0, 0xFFFC)), Add(0);
+        if (!drawn)
+            Load(8, FILL), Load(9, 2048), Add(Imm(0x2B, 8, 10, 0)), Add(Imm(9, 8, 8, 4)), Add(Imm(9, 9, 9, 0xFFFF)), Add(Imm(5, 9, 0, 0xFFFC)), Add(0);
         Add(Imm(9, 0, 21, whole ? PIECES : PIECES / 2));
         const uint32_t piece = Here();
+        if (drawn)
+            Draw();
         PutReg(ARGS, 20), Put(ARGS + 4, FILL), Put(ARGS + 8, 8192), Put(ARGS + 12, 0), Files(3);
         Wait(rounds_between), Add(Imm(9, 21, 21, 0xFFFF)), Add(Imm(4, 21, 0, 3)), Add(0), Jump(piece);
         if (whole)
@@ -130,7 +175,7 @@ public:
             std::memcpy(&f[52 + k * 32], head, 32);
         }
         f.insert(f.end(), (const uint8_t*)code_.data(), (const uint8_t*)code_.data() + size);
-        std::vector<uint8_t> data(0x20000);
+        std::vector<uint8_t> data = data_;
         data[BLOCK - PACKET + 4] = 1; // (a semaphore that counts to one)
         f.insert(f.end(), data.begin(), data.end());
         std::ofstream(file, std::ios::binary).write((const char*)f.data(), (std::streamsize)f.size());
@@ -138,6 +183,7 @@ public:
 
 private:
     std::vector<uint32_t> code_;
+    std::vector<uint8_t> data_ = std::vector<uint8_t>(0x20000); // what lies from PACKET on
 };
 
 // --- a host for one game; several can play side by side ---
@@ -149,6 +195,15 @@ struct Host
     std::mutex lock;
     std::string said; // everything logged and told
     int notices = 0;
+    std::thread::id console; // who asks for buttons, shows pictures, stops the motors ...: always the same thread, the console's
+    std::atomic<int> strangers{0};
+    void Seen()
+    {
+        std::lock_guard<std::mutex> l(lock);
+        if (console == std::thread::id())
+            console = std::this_thread::get_id();
+        strangers += console != std::this_thread::get_id();
+    }
 };
 Host& Of(const RaHost* h) { return *reinterpret_cast<Host*>(const_cast<RaHost*>(h)); }
 class Game
@@ -162,11 +217,11 @@ public:
         r.struct_size = sizeof r, r.abi = RA_FAMILY_ABI;
         r.path = [](const RaHost* h, RaPathKind, char* out, size_t size) { return std::snprintf(out, size, "%s", Of(h).saves.c_str()) < (int)size ? RA_OK : RA_ERR_ARGS; };
         r.setting = [](const RaHost*, const char*) -> const char* { return nullptr; };
-        r.present = [](const RaHost* h, const RaFrame*) { return Of(h).pictures++, RA_OK; };
+        r.present = [](const RaHost* h, const RaFrame*) { return Of(h).Seen(), Of(h).pictures++, RA_OK; };
         r.frame_target = [](const RaHost*, RaFrameTarget* t) { return t->width = 640, t->height = 480, RA_OK; };
-        r.audio_push = [](const RaHost*, const RaAudioBlock*) { return RA_OK; };
-        r.pad = [](const RaHost*, uint32_t port, RaPad* out) { return out->connected = port == 0, RA_OK; };
-        r.rumble = [](const RaHost*, uint32_t, uint16_t, uint16_t) { return RA_OK; };
+        r.audio_push = [](const RaHost* h, const RaAudioBlock*) { return Of(h).Seen(), RA_OK; };
+        r.pad = [](const RaHost* h, uint32_t port, RaPad* out) { return Of(h).Seen(), out->connected = port == 0, RA_OK; };
+        r.rumble = [](const RaHost* h, uint32_t, uint16_t, uint16_t) { return Of(h).Seen(), RA_OK; }; // (a pause does this first)
         r.log = [](const RaHost* h, RaLogLevel, const char*, const char* text) { std::lock_guard<std::mutex> l(Of(h).lock); Of(h).said += std::string(text) + "\n"; };
         r.notice = [](const RaHost* h, RaNoticeKind, const char*, const char* text) { std::lock_guard<std::mutex> l(Of(h).lock); Of(h).said += std::string("NOTICE ") + text + "\n", Of(h).notices++; };
         RaGameInfo info{};
@@ -194,6 +249,7 @@ public:
             Stop("at the end");
         if (thread_.joinable())
             thread_.join();
+        Check(!h_.strangers, "only the console's own thread stands still, shows and plays; another one did " + std::to_string(h_.strangers) + " times");
     }
     bool WaitForPictures(uint64_t n)
     {
@@ -223,6 +279,7 @@ public:
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         return is && (family_->state(game_) == RA_STATE_PAUSED) == on;
     }
+    bool Paused() const { return family_->state(game_) == RA_STATE_PAUSED; }
     bool WaitForWords(const char* words)
     {
         for (int n = 0; n < 5000 && Said().find(words) == std::string::npos; n++)
@@ -266,7 +323,14 @@ int RoundOf(const fs::path& saves)
     std::vector<uint8_t> d(e.length);
     const int32_t f = card.Open("/SAVE", ps2::MemoryCard::READ), n = card.Read(f, d.data(), e.length);
     if (e.length != Writer::PIECES * 8192 || n != (int32_t)e.length || std::any_of(d.begin(), d.end(), [&](uint8_t b) { return b != d[0]; }))
+    {
+        std::string bytes; // the first of each piece
+        for (size_t k = 0; k < d.size(); k += 8192)
+            bytes += " " + std::to_string(d[k]);
+        std::lock_guard<std::mutex> l(g_lock);
+        std::printf("%s: %u bytes, %d read:%s\n", saves.string().c_str(), (uint32_t)e.length, n, bytes.c_str());
         return -2;
+    }
     return d[0];
 }
 // A program played in a process of its own, which can be ended at any moment without a word, as by a crash or a power cut.
@@ -346,6 +410,20 @@ int OwnTests(const RaFamily* family, const std::string& self, const std::string&
         const uint32_t top = w.Here();
         w.Add(Writer::Imm(9, 22, 22, 1)), w.Name(Writer::ARGS), w.Files(6), w.Wait(1600000), w.Save(20000), w.Wait(3000000), w.Jump(top);
     });
+    // `always` and `replaces` with a graphics chip at work: what is saved are pictures it has just drawn.
+    const fs::path draws = program("draws", [](Writer& w) {
+        w.Add(Writer::Imm(9, 0, 22, 1));
+        const uint32_t top = w.Here();
+        w.Save(20000, true, true), w.Add(Writer::Imm(9, 22, 22, 1)), w.Jump(top);
+    });
+    const fs::path redraws = program("redraws", [](Writer& w) {
+        w.Add(Writer::Imm(9, 0, 22, 1)), w.Save(1, true, true);
+        const uint32_t top = w.Here();
+        w.Add(Writer::Imm(9, 22, 22, 1)), w.Name(Writer::ARGS), w.Files(6), w.Draw(), w.Wait(1600000), w.Save(20000, true, true);
+        for (int n = 0; n < 20; n++) // (it rests, but the chip doesn't)
+            w.Draw(), w.Wait(150000);
+        w.Jump(top);
+    });
     // One whole save, the next one half: then the program falls over, or stands still for good.
     const auto half = [](bool falls) {
         return [falls](Writer& w) {
@@ -365,23 +443,35 @@ int OwnTests(const RaFamily* family, const std::string& self, const std::string&
     if (only_write)
     {
         fs::create_directories(code);
-        for (const fs::path& p : {always, replaces, falls, stands, changes})
+        for (const fs::path& p : {always, replaces, draws, redraws, falls, stands, changes})
             fs::copy_file(p, fs::path(code) / p.filename(), fs::copy_options::overwrite_existing);
         fs::remove_all(at);
         return std::printf("the programs are in %s\n", code.c_str()), 0;
     }
     std::vector<std::thread> side;
-    for (int lane = 0; lane < 6; lane++)
-        side.emplace_back([&, lane] {
-            const fs::path saves = at / ("saves" + std::to_string(lane));
-            const bool replace = lane & 1;
+    for (int lane = 0; lane < 12; lane++) // (the last six are the first six again, but drawing, and paused in between)
+        side.emplace_back([&, which = lane] {
+            const fs::path saves = at / ("saves" + std::to_string(which));
+            const bool drawing = which >= 6, replace = which & 1;
+            const int lane = which % 6;
             int before = -1, whole = 0;
             for (int n = 0; n < 5; n++)
             {
-                const std::string what = std::string(replace ? "replaces" : "always") + ", lane " + std::to_string(lane) + ", time " + std::to_string(n);
+                const std::string what = std::string(drawing ? "drawing, " : "") + (replace ? "replaces" : "always") + ", lane " + std::to_string(lane) + ", time " + std::to_string(n);
                 {
-                    Game g(family, replace ? replaces : always, saves);
+                    Game g(family, drawing ? replace ? redraws : draws : replace ? replaces : always, saves);
                     g.WaitForPictures(2 + lane + n * 3);
+                    for (int k = 0; drawing && k < 6; k++) // the chip may be in the middle of anything
+                    {
+                        Check(g.Pause(true), what + ": is paused");
+                        const uint64_t was = g.Pictures();
+                        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+                        Check(g.Paused() && g.Pictures() == was, what + ": stands still");
+                        Check(g.Pause(false), what + ": and goes on");
+                        g.WaitForPictures(g.Pictures() + 1);
+                    }
+                    if (drawing && n == 4)
+                        g.Pause(true); // (and is ended out of the pause)
                     if (lane >= 4) // a reset first; the last lane stops right behind it
                         g.Reset();
                     if (lane == 4)
@@ -393,15 +483,15 @@ int OwnTests(const RaFamily* family, const std::string& self, const std::string&
                 Check(now != -2 && (now > 0 || before < 0), what + ": the save is " + (now == -2 ? "not whole" : now == -1 ? "gone" : "round " + std::to_string(now)));
                 before = now, whole += now > 0;
             }
-            Check(whole >= 3, "lane " + std::to_string(lane) + ": there were saves: " + std::to_string(whole));
+            Check(whole >= 3, "lane " + std::to_string(which) + ": there were saves: " + std::to_string(whole));
         });
     for (std::thread& t : side)
         t.join();
-    // --- the same, but nobody says stop: the process is gone from one moment to the next, four times six times ---
+    // --- the same, but nobody says stop: the process is gone from one moment to the next, eight times six times ---
     side.clear();
-    for (int lane = 0; lane < 4; lane++)
+    for (int lane = 0; lane < 8; lane++)
         side.emplace_back([&, lane] {
-            const fs::path program_file = lane & 1 ? replaces : always, saves = at / ("killed" + std::to_string(lane));
+            const fs::path program_file = lane < 4 ? lane & 1 ? replaces : always : lane & 1 ? redraws : draws, saves = at / ("killed" + std::to_string(lane));
             uint32_t random = 12345u + (uint32_t)lane * 777;
             for (int n = 0; n < 6; n++)
             {

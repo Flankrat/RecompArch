@@ -3,6 +3,7 @@
 // The graphics chip (runtime/ps2/gs.h) on packets put together here: where pixels lie in its memory, what
 // each test and mixing step does to a pixel, and first whole pictures. The expected values follow from the rules; the numbers
 // of the memory's layout are single entries of PCSX2's tables (pcsx2/GS/GSTables.cpp, GPL-3.0+).
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <random>
@@ -617,6 +618,31 @@ void TransferRules()
     Check(ReadPixel(s.m, TO_BLOCK, 1, CT32, 3, 0) == 0x11111111 && ReadPixel(s.m, TO_BLOCK, 1, CT32, 7, 1) == 0x22222222 && s.m.moving == 3, "graphics, registers changed in the middle of a transfer");
 }
 
+// What somebody asks right after a packet, by himself or with the chip on a thread of its own.
+void AskedAtOnce()
+{
+    for (const bool apart : {false, true})
+    {
+        const std::string how = apart ? ", the chip on a thread of its own" : "";
+        Screen s;
+        Share(s.m, apart ? 2 : 0, apart);
+        s.m.pmode = 1, s.m.dispfb[0] = 1 << 9, s.m.display[0] = 63ull << 32 | 63ull << 44, s.m.smode2 = 0;
+        for (const uint32_t c : {RED, GREEN, BLUE})
+        {
+            s.Box(c, 0, 0, 64, 64); // (so little that nobody has begun with it)
+            const Picture p = Shown(s.m, 0);
+            Check(p.pixels.size() == 64 * 64 && std::all_of(p.pixels.begin(), p.pixels.end(), [&](uint32_t v) { return v == (c | 0xFF000000); }), "graphics, what is shown has everything that was sent before" + how);
+        }
+        for (const uint64_t next : {0, 2}) // a transfer to the main processor that nobody fetched, and then another one
+        {
+            s.Set(BITBLTBUF, 1 << 16 | 1024ull << 32 | 1ull << 48), s.Set(TRXPOS, 0), s.Set(TRXREG, 8 | 2ull << 32), s.Set(TRXDIR, 1), s.Send();
+            const bool was = s.m.hands_out;
+            s.Set(TRXDIR, next), s.Send();
+            Check(was && !s.m.hands_out && ReadBack(s.m).empty(), "graphics, pixels that nobody fetched are gone with the next transfer" + how);
+        }
+    }
+}
+
 // A few bytes can ask for millions of pixels: whoever runs the chip can say when it is enough.
 void Limit()
 {
@@ -1038,6 +1064,7 @@ void TestGraphics()
     PixelRules();
     TextureRules();
     TransferRules();
+    AskedAtOnce();
     Limit();
     Quick();
     Anything();
