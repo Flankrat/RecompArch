@@ -33,7 +33,7 @@ import struct
 import sys
 
 # Bumped whenever a change can move function bounds, so builds analyse again.
-VERSION = 5
+VERSION = 6
 
 # Exact words (blr, bctr, rfi) that may sit right before a code pointer's target.
 TERMINATORS = (0x4E800020, 0x4E800420, 0x4C000064)
@@ -282,12 +282,13 @@ class BoundaryAnalysis:
         return word_map
 
     def recognise_get_pc_pairs(self):
-        branch_count_by_target = {}
+        branch_sources_by_target = {}
         for word_address, word_value in self.words.items():
             if read_primary_opcode(word_value) in (PRIMARY_OPCODE_BRANCH,
                                                    PRIMARY_OPCODE_BRANCH_CONDITIONAL):
                 target_address = compute_branch_target(word_value, word_address)
-                branch_count_by_target[target_address] = branch_count_by_target.get(target_address, 0) + 1
+                branch_sources_by_target.setdefault(target_address, []).append(word_address)
+        candidates = []
         for call_address, word_value in self.words.items():
             if read_primary_opcode(word_value) != PRIMARY_OPCODE_BRANCH or not read_link_bit(word_value):
                 continue
@@ -298,11 +299,24 @@ class BoundaryAnalysis:
             landing_word = self.words.get(target_address)
             if landing_word is None or (landing_word & ~D_FIELD_MASK) != MFLR_WORD_WITHOUT_D_FIELD:
                 continue
-            if read_d_field(landing_word) == 0 or branch_count_by_target.get(target_address) != 1:
+            if read_d_field(landing_word) == 0:
                 continue
-            self.get_pc_target_by_call[call_address] = target_address
-            self.get_pc_targets.add(target_address)
-            self.inline_data.update(range(call_address + 4, target_address, 4))
+            candidates.append((call_address, target_address))
+        for call_address, target_address in candidates:
+            if len(branch_sources_by_target[target_address]) == 1:
+                self.add_get_pc_pair(call_address, target_address)
+        # a word of one pair's data can read as a branch to another pair's target: it is no branch
+        certain_data = frozenset(self.inline_data)
+        for call_address, target_address in candidates:
+            if (call_address not in self.get_pc_target_by_call and call_address not in certain_data
+                    and all(source == call_address or source in certain_data
+                            for source in branch_sources_by_target[target_address])):
+                self.add_get_pc_pair(call_address, target_address)
+
+    def add_get_pc_pair(self, call_address, target_address):
+        self.get_pc_target_by_call[call_address] = target_address
+        self.get_pc_targets.add(target_address)
+        self.inline_data.update(range(call_address + 4, target_address, 4))
 
     def collect_initial_starts(self, seeds):
         self.start_set.add(self.program.entry)
@@ -575,6 +589,9 @@ class BoundaryAnalysis:
         for examining_function in functions:
             def consider_target(target_address):
                 if target_address not in self.words:
+                    return
+                # (nothing jumps into data the code steps over: the branch is a data word itself)
+                if target_address in self.inline_data:
                     return
                 if examining_function.start <= target_address < examining_function.end:
                     return

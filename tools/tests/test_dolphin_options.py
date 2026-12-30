@@ -15,6 +15,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, 'tools'))
 os.environ.setdefault('RECOMP_GAME', 'brawl')   # game_config needs a game to import
+import dolphin_flags   # noqa: E402
 import stage   # noqa: E402
 
 with open(stage.DOLPHIN_OPTIONS, encoding='utf-8') as _f:
@@ -47,6 +48,22 @@ class DolphinOptions(unittest.TestCase):
         finally:
             stage.DOLPHIN_OPTIONS = old
             os.remove(path)
+
+    def test_games_keep_their_own_checks(self):
+        # Dolphin's files offer a code that switches a game's own checks off: neither turned on nor
+        # offered here (dolphin_flags.py NOT_OFFERED)
+        ini = ('[OnFrame]\n$Bypass Metafortress [someone]\n0x80001000:dword:0x60000000\n'
+               '$Something else\n0x80001004:dword:0x60000000\n')
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'GXXE01.ini')
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(ini)
+            self.assertEqual(dolphin_flags.read_patches(path), [])
+            self.assertEqual([o['name'] for o in dolphin_flags.read_optional(path)], ['Something else'])
+        with open(stage.DOLPHIN_PATCHES, encoding='utf-8') as f:
+            on = json.load(f)['patches']
+        for lists in (on, LIST['options']):
+            self.assertEqual([k for k, v in lists.items() if any('metafortress' in p['name'].lower() for p in v)], [])
 
     def test_same_dolphin_commit_as_the_tables(self):
         # one run of tools/dolphin_flags.py makes the option list, the patches and both tables

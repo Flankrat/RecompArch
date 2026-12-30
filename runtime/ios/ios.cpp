@@ -16,7 +16,7 @@
 //   the ioctlv vector table and its vectors, at most 64 vectors): one outside RAM answers
 //   IPC_EINVAL without calling the device; a request block outside RAM is ignored;
 // - opens are routed by name (/dev/di, /dev/es, /dev/fs, /dev/stm/*, /dev/net/kd/*,
-//   /dev/sdio/slot0, /dev/usb/*); another /dev/ name does not exist; any other path is a NAND
+//   /dev/sdio/slot0 and slot1, /dev/usb/*); another /dev/ name does not exist; any other path is a NAND
 //   file opened through /dev/fs;
 // - an IOS reload is only for IOSes this program can run (version_info.cpp, IOS30 and newer);
 //   it closes every fd, drops STM's pending event hook unanswered, drops the queued requests,
@@ -109,6 +109,11 @@ void DeliverReply(uint64_t blockAddress, int64_t /*lateness*/) { EnqueueAndUpdat
 void OnRequest(uint64_t blockAddress, int64_t /*lateness*/) { EnqueueAndUpdate(s_requests, blockAddress); }
 
 // ---- opening (IOS.cpp OpenDevice)
+// The second SD host is there on every Wii, whatever is plugged in (the wireless chip hangs on it).
+// As Dolphin's IOS.cpp AddStaticDevices has it: a stand-in that opens and answers every ioctl with
+// success
+std::shared_ptr<IOSDevice> MakeSdioSlot1() { return MakeStubDevice("/dev/sdio/slot1"); }
+
 // Device nodes served by a device object of their own, with the factory that builds it
 struct DevicePathEntry
 {
@@ -122,6 +127,7 @@ const DevicePathEntry kDevicePathTable[] = {
     // storage: NAND file system and SD slot
     {"/dev/fs", MakeFSDevice},
     {"/dev/sdio/slot0", MakeSDIODevice},
+    {"/dev/sdio/slot1", MakeSdioSlot1},
     // WiiConnect24
     {"/dev/net/kd/time", MakeKDTime},
     {"/dev/net/kd/request", MakeKDRequest},

@@ -43,7 +43,7 @@ LIB_FILES = ('runtime/cpu/ppc_context.h', 'runtime/cpu/interp/FloatRules.h', 'ru
              'runtime/cpu/game_dll_stack_probe.h')
 # Files besides the scripts that the generator reads and that change the code it makes:
 #   tools/data/dolphin_patches.json   Dolphin's default-on game patches, put into main.dol
-#                                     (tools/stage.py; Kirby's MetaFortress bypass)
+#                                     (tools/stage.py)
 #   tools/data/sdk_refs.json          the reference pack the build's own SDK search answers from
 #                                     (tools/sdk_find.py, game_addrs.py)
 #   runtime/dolphin_game_flags.inc    Dolphin's per-game settings, some of which change the code
