@@ -1018,7 +1018,7 @@ std::string StartHub()
 }
 bool Resumes(bool back)
 {
-    return StartHub().empty() && s_started.size() == (back ? 6u : 5u) && s_started[0] == (s_root / "update/run" / kUpdater).string() &&
+    return StartHub().empty() && s_started.size() == (back ? 6u : 5u) && fs::path(s_started[0]) == s_root / "update/run" / kUpdater &&
            (!back || s_started.back() == "--back") && Read(s_started[0]) == s_cutNew[kUpdater];
 }
 void Damage(const std::string& name)
