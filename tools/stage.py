@@ -292,13 +292,16 @@ def module_places(region):
         return []
     import rel_modules
     out = []
-    for path in rel_modules.wanted_files(region):
-        name = rel_modules.cname(path)
+    files = rel_modules.wanted_files(region)
+    for path, name in zip(files, rel_modules.module_names(files)):
         if name not in want:
             continue
         # (a .rso too: link_any; its imports are placeholders here, as they are masked anyway)
-        linked = rel_modules.link_any(path, rel_modules.read_file(region.data_dir(), path))[0]
-        begin, _, img = linked.code_range()
+        try:
+            linked = rel_modules.link_any(path, rel_modules.read_file(region.data_dir(), path))[0]
+            begin, _, img = linked.code_range()
+        except rel_modules.READ_ERRORS:
+            continue   # (damaged: tools/rel_modules.py says so)
         out.append(gecko.ModulePlace(name, int(want[name], 16), begin, img))
     return out
 

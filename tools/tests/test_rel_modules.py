@@ -5,12 +5,15 @@ the same wherever the game links the module.
 
   python -m unittest discover -s tools/tests -v
 """
+import json
 import os
 import struct
 import sys
 import unittest
+import unittest.mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+os.environ.setdefault('RECOMP_GAME', 'melee')   # game_config needs a game to import
 import rel_link  # noqa: E402
 import rel_modules  # noqa: E402
 from test_rel_link import make_rel  # noqa: E402
@@ -107,6 +110,98 @@ class RelModulesTest(unittest.TestCase):
                 f.write(yaz)
             self.assertEqual(rel_modules.read_file(d, 'foresta.rel.szs'), raw)
 
+
+    def test_a_module_is_told_by_its_header_whatever_the_file_is_called(self):
+        import tempfile
+        raw = make_rel()
+        other = bytearray(raw)
+        other[-1] ^= 0xFF
+        other = bytes(other)
+        # LZ10 of only literal bytes (each group: a flag byte 0, then 8 bytes)
+        packed = b'\x10' + len(other).to_bytes(3, 'little') + b''.join(b'\0' + other[i:i + 8] for i in range(0, len(other), 8))
+        linked = bytearray(raw)
+        struct.pack_into('>I', linked, 4, 0x80001000)      # "next": a module in use, not a file's
+        files = {'rel/main.bin': packed, 'module_copy.dat': raw, 'relS.rel': raw, 'rel/texture.bin': b'\x10\0\x02\0' + b'\1' * 600,
+                 'rel/zero.bin': bytes(4096), 'rel/short.bin': raw[:0x60], 'rel/dump.bin': bytes(linked),
+                 'barrel.dat': raw}        # ("rel" only inside a word: not looked at)
+        with tempfile.TemporaryDirectory() as d:
+            for name, data in files.items():
+                os.makedirs(os.path.dirname(os.path.join(d, 'files', name)), exist_ok=True)
+                with open(os.path.join(d, 'files', name), 'wb') as f:
+                    f.write(data)
+            cache = os.path.join(d, 'out', 'unnamed_modules.json')
+            root = os.path.join(d, 'files')
+            for _ in range(2):   # found, then remembered
+                self.assertEqual(rel_modules.unnamed_modules(root, ['relS.rel'], cache), ['rel/main.bin'])
+            self.assertEqual(rel_modules.unnamed_modules(root, [], cache), ['module_copy.dat', 'rel/main.bin'])
+            self.assertEqual(rel_modules.read_file(root, 'rel/main.bin'), other)
+            self.assertEqual(rel_modules.read_file(root, 'module_copy.dat'), raw)
+            self.assertEqual(rel_modules.read_file(root, 'rel/texture.bin'), files['rel/texture.bin'])
+            os.remove(os.path.join(root, 'module_copy.dat'))      # the install changed: looked at again
+            self.assertEqual(rel_modules.unnamed_modules(root, [], cache), ['rel/main.bin'])
+
+    def test_a_kept_answer_that_cannot_be_used_is_made_again(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            root, out = os.path.join(d, 'install'), os.path.join(d, 'out')
+            cache = os.path.join(out, 'unnamed_modules.json')
+            os.makedirs(os.path.join(root, 'rel'))
+            with open(os.path.join(root, 'rel', 'main.bin'), 'wb') as f:
+                f.write(make_rel())
+            self.assertEqual(rel_modules.unnamed_modules(root, [], cache), ['rel/main.bin'])
+            with open(cache, 'rb') as f:
+                whole = f.read()
+            key = json.loads(whole)['key']
+            damaged = [whole[:n] for n in range(len(whole))] + [b'\xff\xfe\0', b'[]', b'null', b'[' * 100000,
+                       json.dumps({'key': key}).encode(), json.dumps({'key': key, 'found': [1]}).encode(),
+                       json.dumps({'key': key, 'found': 'rel/main.bin'}).encode()]
+            for data in damaged:
+                with open(cache, 'wb') as f:
+                    f.write(data)
+                self.assertEqual(rel_modules.unnamed_modules(root, [], cache), ['rel/main.bin'], data[:80])
+                with open(cache, 'rb') as f:
+                    self.assertEqual(f.read(), whole)
+            self.assertEqual(os.listdir(out), ['unnamed_modules.json'])   # (no half-written one left)
+
+            def stopped(*_):
+                raise KeyboardInterrupt
+            with open(os.path.join(root, 'rel', 'new.bin'), 'wb') as f:
+                f.write(b'x')
+            with unittest.mock.patch.object(json, 'dump', stopped), self.assertRaises(KeyboardInterrupt):
+                rel_modules.unnamed_modules(root, [], cache)
+            with open(cache, 'rb') as f:
+                self.assertEqual(f.read(), whole)      # a stopped build leaves the old one as it was
+
+    def test_modules_in_a_cri_archive(self):
+        import tempfile
+        raw = make_rel()
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, 'image.cvm'), 'wb') as f:
+                f.write(make_cvm({'_MAIN.REL': raw, 'TEXTURE.BIN': bytes(3000)}))
+            self.assertEqual(rel_modules.unnamed_modules(d, []), ['image.cvm:_MAIN.REL'])
+            self.assertEqual(rel_modules.read_file(d, 'image.cvm:_MAIN.REL'), raw)
+            self.assertEqual(rel_modules.module_names(['image.cvm:_MAIN.REL']), ['_MAIN'])
+
+    def test_damaged_files_are_passed_over(self):
+        import tempfile
+        raw = make_rel()
+        packed = b'\x10' + len(raw).to_bytes(3, 'little') + b''.join(b'\0' + raw[i:i + 8] for i in range(0, len(raw), 8))
+        files = {'rel/good.bin': raw,
+                 'rel/cut.bin': packed[:len(packed) - 40],              # starts like a module, ends too early
+                 'a.cvm': make_cvm({'A.REL': raw}, folder_at=17),      # its folder is the root again
+                 'b.cvm': make_cvm({'B.REL': raw}, root_size=0xFFFFFFF0),
+                 'c.cvm': make_cvm({'C.REL': raw})[:17 * 2048 + 40],    # cut off inside the root's list
+                 'd.cvm': b'CVMH' + bytes(5000)}
+        with tempfile.TemporaryDirectory() as d:
+            for name, data in files.items():
+                os.makedirs(os.path.dirname(os.path.join(d, name)), exist_ok=True)
+                with open(os.path.join(d, name), 'wb') as f:
+                    f.write(data)
+            for have in ([], ['rel/cut.bin']):
+                self.assertEqual(rel_modules.unnamed_modules(d, have), ['a.cvm:A.REL', 'rel/good.bin'])
+            path, what, functions = rel_modules.build(('GZZE01', d, 'rel/cut.bin', os.path.join(d, 'out'), None, None, None, None))
+            self.assertEqual((path, functions), ('rel/cut.bin', -1))
+            self.assertIn('not read', what)
 
     def test_modules_in_a_disc_u8_archive(self):
         # Skyward Sword keeps its actors' modules in files/rels.arc, a U8 archive: they are
@@ -206,6 +301,31 @@ class RsoModulesTest(unittest.TestCase):
             struct.pack_into('>I', other, 0x100 + o, 0x38600000)
             struct.pack_into('>I', other, 0x100 + o - 4 if o else 0x13C, 0x38600000)
         self.assertIsNone(rel_modules.sel_text_exports(bytes(sel), bytes(other)))
+
+
+def make_cvm(files, folder_at=None, root_size=None):
+    """A CRI .cvm archive's ISO9660 volume (made up): the files in its root, and with folder_at a
+    folder FOLDER whose list is that sector."""
+    sector = 2048
+
+    def record(name, lba, size, flags):
+        name = name.encode()
+        rec = bytearray(33) + name + (b'' if len(name) % 2 else b'\0')
+        rec[0], rec[25], rec[32] = len(rec), flags, len(name)
+        struct.pack_into('<I', rec, 2, lba)
+        struct.pack_into('<I', rec, 10, size)
+        return bytes(rec)
+    listing, body, lba = record('\0', 17, sector, 2) + record('\1', 17, sector, 2), b'', 18
+    for name, data in files.items():
+        listing += record(name + ';1', lba, len(data), 0)
+        body += data + bytes(-len(data) % sector)
+        lba += -(-len(data) // sector)
+    if folder_at is not None:
+        listing += record('FOLDER', folder_at, sector, 2)
+    pvd = bytearray(sector)
+    pvd[:6] = b'\x01CD001'
+    pvd[156:156 + 34] = record('\0', 17, sector if root_size is None else root_size, 2)
+    return bytes(16 * sector) + bytes(pvd) + listing + bytes(-len(listing) % sector) + body
 
 
 def make_u8(files):

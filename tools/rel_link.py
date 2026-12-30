@@ -44,6 +44,54 @@ class LinkedModule:
         return begin, end, bytes(img)
 
 
+SECTION_LIMIT = 256   # (a relocation names its section in one byte)
+
+
+def check_sections(sections, file_size):
+    """Refuses a section table no real module has, before anything is copied. sections: [(offset in the
+    file, size)], offset 0 for one without a place in it (.bss). In a real file no two sections share
+    bytes, so together they are no longer than the file; in a damaged or prepared one each of many
+    could be the whole file, and copying them all would take gigabytes."""
+    if len(sections) > SECTION_LIMIT:
+        raise ValueError(f'{len(sections)} sections')
+    if sum(size for off, size in sections if off) > file_size:
+        raise ValueError('its sections are longer than the file')
+
+
+def section_table(rel):
+    """[(offset, size, executable)] of a .rel's sections, checked (check_sections)."""
+    count, table = struct.unpack_from('>II', rel, 0x0C)
+    if count > SECTION_LIMIT:
+        raise ValueError(f'{count} sections')
+    raw = [struct.unpack_from('>II', rel, table + 8 * i) for i in range(count)]
+    check_sections([(off & ~1, size) for off, size in raw], len(rel))
+    return [(off & ~1, size, bool(off & 1)) for off, size in raw]
+
+
+def relocations(rel, table, table_size):
+    """The relocations of a .rel's import table: (module it is against, section and place in it to
+    change, type, section and offset it is against). Each import has a list of its own, so all lists
+    together fit in the file; in a prepared one thousands of imports could name the same long list, and
+    reading it for each of them would hardly end."""
+    left = len(rel) // 8
+    for k in range(table_size // 8):
+        module, at = struct.unpack_from('>II', rel, table + 8 * k)
+        section, place = 0, 0
+        while True:
+            if not left:
+                raise ValueError('its relocation lists are longer than the file')
+            left -= 1
+            skip, kind, against, addend = struct.unpack_from('>HBBI', rel, at)
+            at += 8
+            place += skip
+            if kind == R_DOLPHIN_END:
+                break
+            if kind == R_DOLPHIN_SECTION:
+                section, place = against, 0
+            elif kind != R_DOLPHIN_NOP:
+                yield module, section, place, kind, against, addend
+
+
 def apply_reloc(sec, pos, typ, S, P):
     """Applies one relocation of type `typ` at byte `pos` of section `sec` ([addr, size,
     exec, data]): S is the target address, P the address being patched."""
@@ -55,6 +103,8 @@ def apply_reloc(sec, pos, typ, S, P):
         struct.pack_into({4: '>I', 2: '>H'}[width], data, pos, value & (0xFFFFFFFF if width == 4 else 0xFFFF))
 
     def word():
+        if data is None or not 0 <= pos <= size - 4:
+            raise ValueError(f'relocation outside its section at +{pos:#x}')
         return struct.unpack_from('>I', data, pos)[0]
 
     if typ == R_PPC_ADDR32:
@@ -94,14 +144,11 @@ def verify(m, dump, dump_base):
 
 def link(rel, base, bss):
     """Links the .rel file `rel` (bytes) loaded at `base`, its .bss at `bss`."""
-    (mod_id, _next, _prev, nsec, secoff, _name, _namesz, version, bss_size, _reloff, impoff,
+    (mod_id, _next, _prev, _nsec, _secoff, _name, _namesz, version, bss_size, _reloff, impoff,
      impsize) = struct.unpack_from('>12I', rel, 0)
     secs = []      # per section index: [addr, size, exec, data]
     addr = {}
-    for i in range(nsec):
-        off, size = struct.unpack_from('>II', rel, secoff + 8 * i)
-        execu = bool(off & 1)
-        off &= ~1
+    for i, (off, size, execu) in enumerate(section_table(rel)):
         if off:
             a = base + off
             data = bytearray(rel[off:off + size])
@@ -113,25 +160,13 @@ def link(rel, base, bss):
         addr[i] = a
 
     for k in range(impsize // 8):
-        imp_id, rel_off = struct.unpack_from('>II', rel, impoff + 8 * k)
+        imp_id = struct.unpack_from('>I', rel, impoff + 8 * k)[0]
         if imp_id not in (0, mod_id):
             raise ValueError(f'module imports from module {imp_id}: linking against other modules is not supported')
-        sec, pos = 0, 0
-        p = rel_off
-        while True:
-            off, typ, rsec, addend = struct.unpack_from('>HBBI', rel, p)
-            p += 8
-            pos += off
-            if typ == R_DOLPHIN_END:
-                break
-            if typ == R_DOLPHIN_SECTION:
-                sec, pos = rsec, 0
-                continue
-            if typ == R_DOLPHIN_NOP:
-                continue
-            # target: an absolute address in main.dol, or a section of the module itself
-            S = addend if imp_id == 0 else (addr[rsec] + addend) & 0xFFFFFFFF
-            apply_reloc(secs[sec], pos, typ, S, secs[sec][0] + pos)
+    for imp_id, sec, pos, typ, rsec, addend in relocations(rel, impoff, impsize):
+        # target: an absolute address in main.dol, or a section of the module itself
+        S = addend if imp_id == 0 else (addr[rsec] + addend) & 0xFFFFFFFF
+        apply_reloc(secs[sec], pos, typ, S, secs[sec][0] + pos)
     return LinkedModule(mod_id, [(i, a, s, x, d) for i, (a, s, x, d) in enumerate(secs)])
 
 

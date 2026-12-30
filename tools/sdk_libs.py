@@ -110,12 +110,35 @@ def find(dol, funcs_json, pack=None):
         k = g.key(f['start'])
         if k in pack and g.key_count(k) == 1:
             out[f['start']] = pack[k]
+    out.update(_without_dead_word(g, pack, set(out.values())))
     out.update(_exact(g, set(out.values())))
     out.update(_pe_token(g, set(out.values())))
     out.update(_breakpoints(g, out))
     out.update(_set_gp_fifo(g, out))
     out.update(_by_calls(g, out))
     return out
+
+
+def _ends_in_a_dead_word(words):
+    """Whether nothing runs a function's last word: a blr after a jump away (__OSReschedule,
+    TRKResetBuffer) or a nop after an rfi (OSExceptionVector). The analysis counts it to the
+    function since its version 5; the pack's hashes and EXACT's lengths were made without it."""
+    if len(words) < 3:
+        return False
+    last, before = words[-1], words[-2]
+    return (last == 0x4E800020 and (before == 0x4E800420 or before >> 26 == 18 and not before & 1)
+            or last == 0x60000000 and before == 0x4C000064)
+
+
+def _without_dead_word(g, pack, have):
+    """{address: name} by the pack's hashes for functions that end in a dead word."""
+    keys = {}
+    for f in g.funcs:
+        words = g.words(f['start'])
+        if _ends_in_a_dead_word(words):
+            keys.setdefault(sdk_find.code_hash(words[:-1]), []).append(f['start'])
+    return {starts[0]: pack[k] for k, starts in keys.items()
+            if k in pack and len(starts) == 1 and pack[k] not in have and not g.key_count(k)}
 
 
 def _bl_targets(g, start):
@@ -506,6 +529,8 @@ def _exact(g, have):
     builds = [(1 if name in EXACT_SPLIT else c.words // 2, c, name) for name, code in EXACT.items() for c in code]
     for f in g.funcs:
         n = (f['end'] - f['start']) // 4
+        tail = [g.dol.read32(f['end'] - 4 * back) for back in (3, 2, 1)] if n >= 3 else []
+        n -= _ends_in_a_dead_word(tail)
         for lo, c, name in builds:
             if lo <= n <= c.words and c.at(g.dol.words_at, f['start']):
                 hits.setdefault(name, []).append(f['start'])
