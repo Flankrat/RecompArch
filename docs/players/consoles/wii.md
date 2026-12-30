@@ -5,7 +5,7 @@
 | **Works on** | Windows, Linux, Android (experimental) |
 | **Your game as** | A disc image: ISO, WBFS, RVZ, WIA, CISO or GCZ |
 | **Key or system file** | The Wii common key, which RecompArch asks for once. It doesn't come with the program |
-| **Building** | A few minutes, once |
+| **Building** | Most games a few minutes, the largest up to an hour, once |
 | **New games** | You can try any disc. One that nobody has tried is marked Experimental |
 
 **Controls.** Your controller stands in for the Wii Remote and Nunchuk. The right stick or the mouse

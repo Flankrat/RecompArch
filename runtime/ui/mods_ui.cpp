@@ -1189,7 +1189,7 @@ void DrawCodeBuildGroup()
     }
     ImGui::EndDisabled();
     OfferHelpForLastItem("Compiles a fresh copy of the game's code from every switched-on code mod, following "
-                         "the list order. Expect several minutes; when finished, the launcher restarts on it.");
+                         "the list order. Most games take a few minutes, the largest can take an hour; when finished, the launcher restarts on it.");
     if (!buildState.ok && !buildState.message.empty())
     {
         // Wrapped so a long compiler reason breaks onto further lines instead of running off the tab.

@@ -11,7 +11,7 @@ You build a game once. After that you only press **Play**.
 
 | Games | On a PC | On an Android phone |
 |---|---|---|
-| GameCube, Wii | a few minutes | a few minutes |
+| GameCube, Wii | most a few minutes, the largest up to an hour | longer than on a PC |
 | Game Boy, NES and the other small consoles | often under a minute; a big Game Boy Advance game takes longer | not possible yet |
 | Xbox | a few minutes | not possible yet |
 | Xbox 360 | 10 to 30 minutes | not in the Android app yet |
