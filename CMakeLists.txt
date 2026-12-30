@@ -1575,7 +1575,8 @@ if(WIN32 OR LINUX OR MACOS)
     foreach(kind good old table empty broken)
         add_library(recomparch_test_${kind} SHARED tools/library_console_test/library.cpp)
         target_compile_definitions(recomparch_test_${kind} PRIVATE TEST_${kind}=1)
-        set_target_properties(recomparch_test_${kind} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${_library_test}
+        # (hidden, as the consoles' own libraries are: else a Mac joins its inline variables, the save gate, with the program's)
+        set_target_properties(recomparch_test_${kind} PROPERTIES CXX_VISIBILITY_PRESET hidden RUNTIME_OUTPUT_DIRECTORY ${_library_test}
             RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${_library_test} RUNTIME_OUTPUT_DIRECTORY_RELEASE ${_library_test}
             LIBRARY_OUTPUT_DIRECTORY ${_library_test})
         add_dependencies(recomparch_library_console_test recomparch_test_${kind})
