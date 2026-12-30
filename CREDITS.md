@@ -540,6 +540,7 @@ for both renderers, not behind the console-fixes switch),
 `0042-guest-cpu-by-priority` (Linux: the order of a title's threads kept by the runtime),
 `0043-drawing-threads-count-apart` (software drawing: threads no longer wait for each other),
 `0044-threads-that-end-or-are-held` (Linux: the end of a thread, and one held by an interrupt),
+`0045-tell-whether-a-thread-has-suspended-itself` (for the tests),
 `0050-ask-our-own-kernel-functions-first`, `0051-directory-object-argument-sizes`,
 `0052-tell-what-guest-memory-is-there`, `0053-tell-whether-the-physical-window-is-there`,
 `0054-hold-the-physical-window-with-the-ram`, `0060-fill-eight-pixels-at-a-time` (the software

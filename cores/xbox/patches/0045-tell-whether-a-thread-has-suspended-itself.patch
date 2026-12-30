@@ -1,0 +1,41 @@
+RecompArch patch to xboxrecomp 0.18.0 (github.com/sp00nznet/xboxrecomp, MIT), applied by
+cores/xbox/CMakeLists.txt. xbox_GuestThreadParked says whether a guest thread has suspended itself and
+is still held. The self-test (selftest/main.c) resumes such threads and has to know that they got there:
+a resume that comes earlier is lost or kept, as on the console. It waited a tenth of a second instead,
+which is too short on a full PC. Nothing else asks, and it changes nothing.
+
+diff --git a/src/kernel/kernel.h b/src/kernel/kernel.h
+index 183c408..da8675b 100644
+--- a/src/kernel/kernel.h
++++ b/src/kernel/kernel.h
+@@ -812,6 +812,8 @@ void      xbox_GuestThreadInit(HANDLE thread);
+ /* ... the title created it suspended (its suspend count is 1); the calling
+  * guest thread ends (its last resumes take effect, its slot is free). */
+ void      xbox_GuestThreadHeld(HANDLE thread);
++/* Has it suspended itself, and is still held? (RecompArch patch: for tests; it changes nothing) */
++int       xbox_GuestThreadParked(HANDLE thread);
+ void      xbox_GuestThreadDone(void);
+ /* The calling guest thread has started an asynchronous transfer; a wait of it
+  * has ended at once: the console would have waited for the transfer. */
+diff --git a/src/kernel/kernel_thread.c b/src/kernel/kernel_thread.c
+index a83772c..2e87bdb 100644
+--- a/src/kernel/kernel_thread.c
++++ b/src/kernel/kernel_thread.c
+@@ -431,6 +431,17 @@ void xbox_GuestThreadHeld(HANDLE thread)
+     ReleaseSRWLockExclusive(&s_thread_lock);
+ }
+ 
++int xbox_GuestThreadParked(HANDLE thread)
++{
++    int s, parked;
++
++    AcquireSRWLockShared(&s_thread_lock);
++    s = thread_slot_of(thread);
++    parked = s >= 0 && s_thread[s].parked;
++    ReleaseSRWLockShared(&s_thread_lock);
++    return parked;
++}
++
+ /* The calling guest thread ends: what it resumed runs on, and its slot is
+  * free for a later thread. (Without that a title that starts a thread for
+  * every load ran out of slots, and from then on lost early wakes again.) */
