@@ -15,6 +15,7 @@
     You should have received a copy of the GNU General Public License along
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
+// Modified for RecompArch (Dec 2026): PostSavestate, as the drawing thread needs no start of its own any more.
 
 #include "NDS.h"
 #include "GPU_Soft.h"
@@ -81,7 +82,7 @@ void SoftRenderer::PostSavestate()
 {
     auto rend3d = dynamic_cast<SoftRenderer3D*>(Rend3D.get());
     if (rend3d->IsThreaded())
-        rend3d->EnableRenderThread();
+        rend3d->SetupRenderThread();
 }
 
 

@@ -22,6 +22,7 @@
 #include <iterator>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <random>
 #include <string>
 #include <thread>
@@ -36,6 +37,27 @@
 #include "programs.inc"
 
 namespace fs = std::filesystem;
+
+#if defined(__has_feature)
+#if __has_feature(thread_sanitizer) || __has_feature(address_sanitizer) || __has_feature(memory_sanitizer)
+#define OWN_NEW   // (the checkers bring their own operator new)
+#endif
+#endif
+#ifndef OWN_NEW
+// Memory never holds zeros by luck here: each piece is filled with other numbers, every second byte or so a zero. A console
+// that reads what nobody has set shows it by running differently from the one beside it
+void* operator new(size_t size)
+{
+    static std::atomic<uint32_t> s_pieces{ 0 };
+    auto* p = (unsigned char*)std::malloc(size ? size : 1);
+    if (!p) throw std::bad_alloc();
+    uint32_t n = ++s_pieces * 0x9E3779B9u | 1;
+    for (size_t i = 0; i < size; i++) n ^= n << 13, n ^= n >> 17, n ^= n << 5, p[i] = n & 0x100 ? 0 : (unsigned char)n;
+    return p;
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, size_t) noexcept { std::free(p); }
+#endif
 
 static int s_failed = 0, s_checks = 0;
 #define CHECK(ok, ...) \
@@ -250,7 +272,7 @@ static std::vector<uint64_t> Hashes(const char* name, int pictures, NdsConsole* 
 
 static void SameEveryTime()
 {
-    for (const char* name : { "input", "turns", "pic3d" })
+    for (const char* name : { "input", "turns", "pic3d", "draws" })
     {
         const auto alone = Hashes(name, 60);
         CHECK(alone == Hashes(name, 60), "%s: a second run differs", name);
@@ -277,16 +299,13 @@ static void SameEveryTime()
     CHECK(RunUntilDone(*c) && Result(*c, 0) == kCpuAnswers[0], "after a reset");
 }
 
-#ifdef RECOMPARCH_NDS_TEST_CODE
-#include "nds_test_code.inc"
-// Each program's code compiled ahead of time (make_code.py, tools/nds_recomp.py) beside the same program interpreted:
-// memory, both pictures and the sound must be equal after every picture, and nearly all of it must really run compiled
-static int FirstDifference(NdsConsole& a, NdsConsole& b, int pictures)   // 0: none
+// Memory, both pictures and the sound of two consoles after every picture, with the same buttons held
+static int FirstDifference(NdsConsole& a, NdsConsole& b, int pictures, uint32_t course = 0)   // 0: none
 {
     for (int i = 1; i <= pictures; i++)
     {
         NdsConsole::Input in;
-        in.buttons = (i / 7) & 0xF;
+        in.buttons = course ? course : (i / 7) & 0xF;
         in.touching = i % 5 == 0;
         in.touchX = i, in.touchY = i / 2;
         a.Run(in);
@@ -300,6 +319,63 @@ static int FirstDifference(NdsConsole& a, NdsConsole& b, int pictures)   // 0: n
     return 0;
 }
 
+// The 3D picture drawn by a thread of its own beside the console, against the same drawn in between: "draws" (arm9.c) makes
+// pictures by chance and does what a game can do to one while it is drawn. Each course is another run of it
+static void DrawnBeside()
+{
+    const auto open = [&](bool beside) {
+        auto c = Start("draws");
+        c->DrawBeside(beside);
+        CHECK(c->DrawsBeside() == beside, "asked for a drawing thread: %d", beside);
+        return c;
+    };
+    CHECK(Start("draws")->DrawsBeside() == (std::thread::hardware_concurrency() > 1), "the default");
+    std::vector<uint64_t> seen;
+    for (uint32_t course = 0; course < 12; course++)
+    {
+        auto a = open(false), b = open(true);
+        const int differs = FirstDifference(*a, *b, 150, course);
+        CHECK(!differs, "course %u: drawn beside and drawn in between differ after picture %d", course, differs);
+        CHECK(a->MemoryWord(kResults) == kDone, "course %u: only %u pictures made", course, Result(*a, 0));
+        uint64_t p = 0;
+        for (int k = 0; k < NdsConsole::kWidth * NdsConsole::kHeight; k++) p = p * 31 + a->Picture()[k];
+        seen.push_back(p);
+    }
+    std::sort(seen.begin(), seen.end());
+    const auto different = std::unique(seen.begin(), seen.end()) - seen.begin();
+    CHECK(different >= 10, "12 courses, only %d different pictures: too little is drawn", (int)different);
+
+    // off and on again, and the thread taken away and given back, in the middle of everything
+    std::mt19937 dice(3);
+    auto a = open(false), b = open(true);
+    for (int i = 0; i < 40; i++)
+    {
+        const int differs = FirstDifference(*a, *b, 1 + (int)(dice() % 12), 1 + dice() % 15);
+        CHECK(!differs, "stretch %d differs after picture %d", i, differs);
+        if (dice() % 3 == 0) a->Reset(), b->Reset();
+        if (dice() % 3 == 0) b->DrawBeside(!b->DrawsBeside());
+    }
+    // closed while a picture is being drawn
+    for (int i = 0; i < 60; i++)
+    {
+        auto c = open(true);
+        for (int k = 0; k <= i % 6; k++) c->Run({});
+    }
+    // every processor busy
+    std::atomic<bool> stop{ false };
+    std::vector<std::thread> load;
+    for (unsigned i = 0; i < std::max(1u, std::thread::hardware_concurrency()); i++) load.emplace_back([&] { while (!stop) {} });
+    a = open(false), b = open(true);
+    const int differs = FirstDifference(*a, *b, 60, 5);
+    stop = true;
+    for (auto& l : load) l.join();
+    CHECK(!differs, "on a busy PC: differs after picture %d", differs);
+}
+
+#ifdef RECOMPARCH_NDS_TEST_CODE
+#include "nds_test_code.inc"
+// Each program's code compiled ahead of time (make_code.py, tools/nds_recomp.py) beside the same program interpreted:
+// memory, both pictures and the sound must be equal after every picture, and nearly all of it must really run compiled
 static void CompiledCode()
 {
     std::string error;
@@ -1198,7 +1274,7 @@ int main(int argc, char** argv)
     const std::pair<const char*, std::function<void()>> parts[] = {
         { "run folders", [&] { RunFolders(base); } },
         { "answers", Answers }, { "pictures", Pictures }, { "buttons and touch", ButtonsAndTouch }, { "sound", SoundTone },
-        { "same every time", SameEveryTime }, { "saves", Saves }, { "save chip", SaveChip }, { "save sizes", SaveSizes }, { "car navigation", CarNavigation }, { "bad files", BadFiles },
+        { "same every time", SameEveryTime }, { "drawn beside", DrawnBeside }, { "saves", Saves }, { "save chip", SaveChip }, { "save sizes", SaveSizes }, { "car navigation", CarNavigation }, { "bad files", BadFiles },
         { "family", [&] { Family(folder); } }, { "library view", LibraryView },
 #ifdef RECOMPARCH_NDS_TEST_CODE
         { "compiled code", CompiledCode }, { "game library", GameLibrary },

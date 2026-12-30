@@ -6,6 +6,8 @@
 #include "nds_platform.h"
 
 #include "Args.h"
+#include "GPU.h"
+#include "GPU_Soft.h"
 #include "NDS.h"
 #include "NDSCart.h"
 #include "NDSCart/CartRetail.h"
@@ -17,6 +19,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <thread>
 #include <utility>
 
 namespace
@@ -107,6 +110,7 @@ public:
         user.NameLength = std::size(kName) - 1;
         user.UpdateChecksum();
         m_nds.reset(new Hardware(std::move(args), static_cast<NdsPlatformEvents*>(this)));
+        DrawBeside(std::thread::hardware_concurrency() > 1);
         if (code)
         {
             m_code = NdsCode::Make(*m_nds, *code);
@@ -186,6 +190,17 @@ public:
         m_stopped = nullptr;
         m_nds->Reset();
         PowerOn();
+    }
+
+    void DrawBeside(bool on) override
+    {
+        melonDS::RendererSettings settings{ 1, on, false, false };
+        m_nds->GetRenderer().SetRenderSettings(settings);
+    }
+    bool DrawsBeside() const override
+    {
+        auto* renderer = dynamic_cast<const melonDS::SoftRenderer*>(&m_nds->GetRenderer());
+        return renderer && renderer->DrawsBeside();
     }
 
     bool TakesSave(size_t size) const   // (a program without save memory leaves the file alone altogether)

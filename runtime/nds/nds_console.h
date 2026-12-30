@@ -67,6 +67,10 @@ public:
     virtual const uint32_t* Picture() const = 0;       // kWidth x kHeight, 0xXXRRGGBB, until the next Run
     virtual const int16_t* Sound(size_t& pairs) = 0;   // left, right since the last call, at kSoundRate
     virtual void Reset() = 0;                          // off and on again; the save stays
+    // Whether the 3D picture is drawn by a thread of its own beside the console: from Open() on where the PC has more than one
+    // processor. The picture is the same either way
+    virtual void DrawBeside(bool on) = 0;
+    virtual bool DrawsBeside() const = 0;
     virtual const char* Stopped() const = 0;           // why the console switched itself off, or nullptr
 
     // How a cartridge's save memory works shows only while the game uses it (nds_save.h). Until SaveKnown(),

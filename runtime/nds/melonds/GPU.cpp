@@ -15,6 +15,7 @@
     You should have received a copy of the GNU General Public License along
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
+// Modified for RecompArch (Dec 2026): Reset waits for the thread that draws the 3D picture.
 
 #include <string.h>
 #include "NDS.h"
@@ -126,6 +127,8 @@ void GPU::ResetVRAMCache() noexcept
 
 void GPU::Reset() noexcept
 {
+    Rend->Finish3DRendering();   // (RecompArch: before what its thread reads goes away)
+
     ScreensEnabled = false;
     ScreenSwap = false;
 

@@ -15,6 +15,7 @@
     You should have received a copy of the GNU General Public License along
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
+// Modified for RecompArch (Dec 2026): DrawsBeside.
 
 #ifndef GPU_SOFT_H
 #define GPU_SOFT_H
@@ -39,6 +40,7 @@ public:
     void PostSavestate() override;
 
     void SetRenderSettings(RendererSettings& settings) override;
+    [[nodiscard]] bool DrawsBeside() const noexcept { return static_cast<const SoftRenderer3D*>(Rend3D.get())->HasThread(); }   // (RecompArch)
 
     void DrawScanline(u32 line) override;
     void DrawSprites(u32 line) override;
