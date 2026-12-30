@@ -187,10 +187,19 @@ static PPCFunc SwapModuleLookup(uint32_t addr)
 // out the words the game's linker fills in, so it holds at any address) and its
 // g_ppcModDelta entry (the game library's, ppc_context.h) is set to where it is. A module
 // that doesn't match is interpreted.
+//
+// What a comparison found holds only while that module stays linked: another one of the same id
+// and size can be linked at the same place later, or other code put there. So the answer is
+// dropped when the module leaves the OS's list (RelRefresh) and when the game links one there
+// again (NoteModuleLinked, from the SDK's Link()); a header alone proves nothing, since the OS
+// leaves it in memory when it unlinks a module (RelStillLinked). And the recompiled code of a
+// module has one g_ppcModDelta entry, so it can run at one place only: a second copy linked at
+// the same time is interpreted.
 struct RelModule
 {
     const PPCRelModule* code;
     std::vector<PPCFunc> table;   // by (stand-in address - textBegin) / 4
+    uint32_t usedBy = 0;          // the header of the linked copy it runs for
 };
 struct RelActive
 {
@@ -198,6 +207,8 @@ struct RelActive
     uint32_t lo, hi;                // its code there
     RelModule* mod;                 // nullptr: not recompiled (or different code)
     bool recheck = false;           // the game invalidated its code (icbi): compare it again
+    bool hasPrev = false;           // its header names the module before it (RelStillLinked)
+    bool secondCopy = false;        // the recompiled code runs for another copy of it
 };
 static std::vector<RelModule> s_rel;
 static std::unordered_multimap<uint32_t, RelModule*> s_relById;
@@ -216,6 +227,24 @@ static std::unordered_map<uint64_t, bool> s_relChecked;   // (id, code address, 
 static uint64_t RelKey(uint32_t id, uint32_t lo, const RelModule* rm)
 {
     return ((uint64_t)((rm ? rm->code->deltaIndex + 1 : 0) & 0xFFFF) << 48) | ((uint64_t)(id & 0xFFFF) << 32) | lo;
+}
+
+// Is the module at header m in the OS's list, going by what comes before it: the module its
+// header names (+8), or the list's head? OSUnlink closes the list over a module and leaves the
+// module's own header as it was. Two reads, for every lookup.
+static bool RelInList(uint32_t m)
+{
+    const uint32_t prev = Read32(m + 8);
+    if (!prev) return Read32(0x800030C8) == m;
+    return prev - 0x80000000u < MEM1_SIZE - 8 && Read32(prev + 4) == m;
+}
+
+// Still the module that was found there: its header unchanged, and still linked. (A linker that
+// doesn't keep +8 as the SDK's does: the whole list is walked.)
+static bool RelStillLinked(const RelActive& a)
+{
+    return Read32(a.header) == a.id && Read32(a.header + 0x10) == a.secInfo &&
+           (a.hasPrev ? RelInList(a.header) : LinkedModulesSignature() == s_relListSig);
 }
 
 static bool RelModuleMatches(const RelModule& m, uint32_t lo)
@@ -296,6 +325,7 @@ static void RelRefresh()
             continue;
         }
         RelActive a{ m, id, info, lo, hi, nullptr };
+        a.hasPrev = RelInList(m);
         auto range = s_relById.equal_range(id);
         for (auto it = range.first; it != range.second && !a.mod; ++it)
         {
@@ -305,7 +335,17 @@ static void RelRefresh()
             auto c = s_relChecked.find(key);
             bool ok = c != s_relChecked.end() ? c->second : (s_relChecked[key] = RelModuleMatches(*rm, lo));
             if (!ok) continue;
+            // the same module linked twice: the copy that runs recompiled keeps it
+            if (rm->usedBy && rm->usedBy != m && Read32(rm->usedBy) == id && RelInList(rm->usedBy))
+            {
+                static std::unordered_set<uint32_t> told;
+                if (told.insert(lo).second)
+                    LOG_INFO("module {} (id {}) at {:08x} is also linked elsewhere: interpreting this copy", rm->code->name, id, lo);
+                a.secondCopy = true;
+                continue;
+            }
             a.mod = rm;
+            rm->usedBy = m;
             uint32_t delta = lo - rm->code->textBegin;
             if (g_ppcModDelta[rm->code->deltaIndex] != delta)
             {
@@ -313,7 +353,7 @@ static void RelRefresh()
                 LOG_INFO("module {} (id {}) is linked at {:08x}: using its recompiled code", rm->code->name, id, lo);
             }
         }
-        if (!a.mod && range.first != range.second && !s_relChecked.count(((uint64_t)id << 32) | 1))
+        if (!a.mod && !a.secondCopy && range.first != range.second && !s_relChecked.count(((uint64_t)id << 32) | 1))
         {
             s_relChecked[((uint64_t)id << 32) | 1] = true;
             LOG_INFO("module id {} at {:08x} differs from the recompiled one: interpreting it", id, lo);
@@ -332,6 +372,38 @@ static void RelRefresh()
         }
         s_relActive.push_back(a);
     }
+    // what was found out about modules that aren't linked any more says nothing about the next
+    // one there (the odd keys: what the log has said already)
+    std::erase_if(s_relChecked, [](const auto& c) {
+        const uint32_t lo = (uint32_t)c.first, id = (uint32_t)(c.first >> 32) & 0xFFFF;
+        return !(lo & 1) && std::none_of(s_relActive.begin(), s_relActive.end(),
+                                         [&](const RelActive& a) { return a.lo == lo && (a.id & 0xFFFF) == id; });
+    });
+}
+
+// The SDK's Link() has linked the module at header m: whatever was known about the code there
+// was about the code before it, also when nobody looked in between and the module list reads the
+// same as then (another module of that id at that place).
+static void NoteModuleLinked(uint32_t m)
+{
+    if (m < 0x80000000 || m >= 0x80000000 + MEM1_SIZE) return;   // (the lists here are of modules in MEM1)
+    const uint32_t id = Read32(m), n = Read32(m + 0x0C), info = Read32(m + 0x10);
+    uint32_t lo = 0xFFFFFFFF, hi = 0;
+    if (info < 0x80000000 || info >= 0x80000000 + MEM1_SIZE) return;   // (it wasn't linked)
+    for (uint32_t i = 0; i < n && i < 64; i++)
+    {
+        const uint32_t off = Read32(info + 8 * i), size = Read32(info + 8 * i + 4);
+        if ((off & 1) && size) { lo = std::min(lo, off & ~1u); hi = std::max(hi, (off & ~1u) + size); }
+    }
+    if (hi <= lo) return;
+    std::erase_if(s_relActive, [&](const RelActive& a) { return a.header == m || (a.lo < hi && lo < a.hi); });
+    for (auto [it, end] = s_relById.equal_range(id); it != end; ++it) s_relChecked.erase(RelKey(id, lo, it->second));
+    s_relPending = true;   // (look at the list again)
+    // the modules with a place of their own: compared again too when it was linked over them
+    for (SwapModule& sm : s_mods)
+        if (sm.code->textBegin < hi && lo < sm.code->textEnd) sm.state = 0;
+    if (s_rsoBegin < hi && lo < s_rsoEnd) s_rsoState = 0;
+    s_modGen++;
 }
 
 // ---- Wii .rso modules recompiled for any load address (tools/rel_modules.py
@@ -1180,7 +1252,7 @@ extern "C" bool ppc_patch_site(PPCContext& ctx, uint8_t* base, uint32_t addr, ui
 bool Cpu_ModuleStandIn(uint32_t addr, const char** name, uint32_t* standIn)
 {
     for (const RelActive& a : s_relActive)
-        if (a.mod && addr >= a.lo && addr < a.hi)
+        if (a.mod && addr >= a.lo && addr < a.hi && RelStillLinked(a))
         {
             *name = a.mod->code->name;
             *standIn = a.mod->code->textBegin + (addr - a.lo);
@@ -1304,9 +1376,13 @@ static PPCFunc RelLookup(uint32_t addr)
         for (RelActive& a : s_relActive)
         {
             if (addr < a.lo || addr >= a.hi) continue;
-            // still that module (its header unchanged): use it
-            if (Read32(a.header) == a.id && Read32(a.header + 0x10) == a.secInfo)
+            // still that module: use it
+            if (RelStillLinked(a))
             {
+                // A game whose Link() the build didn't find (NoteModuleLinked never hears of it): what was
+                // invalidated may be another module linked there. Unless the code is still this
+                // one's, it is compared below with every module of its id.
+                if (a.mod && a.recheck && !GameAddr(GA::Link) && !RelModuleMatches(*a.mod, a.lo)) a.mod = nullptr;
                 if (a.recheck && !a.mod && s_relById.count(a.id))
                 {
                     // compared before the game finished linking it: compare it again
@@ -1318,8 +1394,11 @@ static PPCFunc RelLookup(uint32_t addr)
                     return RelLookup(addr);   // in the new list (a was in the old one)
                 }
                 if (a.mod && a.recheck && !RelRecheck(a)) return nullptr;
-                return a.mod ? a.mod->table[(addr - a.lo) / 4] : nullptr;
+                if (a.mod) return a.mod->table[(addr - a.lo) / 4];
+                if (!a.secondCopy) return nullptr;
+                break;   // (its turn comes when the other copy leaves the list)
             }
+            s_relPending = true;   // unlinked, or another one is there now
             break;
         }
         // not found, or the module there changed: look at the module list again (only when
@@ -1650,6 +1729,7 @@ PPC_OVERRIDE(Link)
         }
     }
     PPC_ORIGINAL(Link);
+    NoteModuleLinked(m);
 }
 
 bool Threads_TakeISI(PPCContext& ctx, uint8_t* base, uint32_t addr);   // kernel/threads.cpp

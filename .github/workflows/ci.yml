@@ -520,6 +520,8 @@ jobs:
         run: out/recomparch_irq_time_test
       - name: recomparch_hot_code_test
         run: out/recomparch_hot_code_test
+      - name: recomparch_module_code_test
+        run: out/recomparch_module_code_test
 
       - name: recomparch_gx_fifo_test
         run: out/recomparch_gx_fifo_test
