@@ -277,6 +277,7 @@ namespace coreinit
 			if (thread->currentWaitQueue)
 				thread->currentWaitQueue->removeThread(thread, &thread->waitQueueLink);
 			thread->currentWaitQueue = nullptr;
+			thread->waitingForFastMutex = nullptr;	// (here already: if the creation fails, nothing below clears it)
 			__OSRemoveThreadFromRunQueues(thread);
 			thread->state = OSThread_t::THREAD_STATE::STATE_NONE;
 			__OSDeactivateThread(thread);
