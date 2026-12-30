@@ -1231,13 +1231,13 @@ void TestFaults(const char* self)
         if (!CHECK(changed == 0)) std::printf("    unpacked by hand: %d of %zu files changed\n", changed, byHand.size());
     }
 
-    // 4. the updater can't run on this PC: three tries, one to go back, then the program starts every second time
+    // 4. the updater can't run on this PC: the program starts every second time
     {
         Copy(ready, s_root);
         CHECK(RunUpdater(first, 900) == 9 && Read(s_root / "RecompArch") == "program two" && Read(s_root / "tools/build.py") == "old tool");
         std::string seen;
         for (int i = 0; i < 9; i++) seen += StartHub().empty() && !s_started.empty() ? 'u' : 'p';
-        if (!CHECK(seen == "uuuupupup")) std::printf("    starts: %s\n", seen.c_str());
+        if (!CHECK(seen == "upupupupu")) std::printf("    starts: %s\n", seen.c_str());
     }
 
     // 5. the program started again after the updater was, and before that changed anything: the folder stays

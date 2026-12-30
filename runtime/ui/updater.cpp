@@ -818,21 +818,19 @@ long OwnPid()
 }
 
 // Starts RecompArch-Updater to finish the update that was cut off (the lock is ours), and ends this program.
-// Returns only when that isn't possible, with the reason. After three tries the old version goes back. If that
-// doesn't work either (a file held for good), every second start tries it again and the others start the program: so
-// nobody is locked out, also where the updater doesn't run at all.
+// Returns only when that isn't possible, with the reason. After a try that didn't end well the next start is one of
+// the program, with a message, and the one after that tries again: so nobody starts it twice without seeing anything,
+// also where the updater dies without a word. After three tries the old version goes back.
 std::string StartFinishing(update::Journal& j)
 {
     const fs::path root = Platform_ExeDir(), updater = root / update::kOurFolder / kUpdaterFile;
     std::string error;
     if (HashOf(updater) != j.updater) return "the program that finishes it is missing or damaged." + std::string(kByHand);
     j.tries++;
-    if (j.tries > 4 && j.tries % 2)
-    {
-        update::WriteJournal(root, j);
-        return "neither finishing it nor putting the old version back has worked yet. Is a file in use, or the disk full? The next start tries it again.";
-    }
-    if (j.tries > 3 && j.forwards)   // (with an old file lost it goes forwards all the same: update/apply.cpp)
+    if (j.tries % 2 == 0 && update::WriteJournal(root, j))
+        return "finishing it hasn't worked yet. Close RecompArch and start it again: it then tries once more. If you keep seeing this, restart "
+               "your PC and check that the disk isn't full.";
+    if (j.tries > 6 && j.forwards)   // (with an old file lost it goes forwards all the same: update/apply.cpp)
     {
         j.forwards = j.finished = false;
         j.why = "finishing it didn't work three times";

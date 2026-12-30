@@ -229,7 +229,12 @@ std::string PlayerStarts(bool oldHub)
         }
         s_started.clear();
         MUST(Updater_AtStart());
-        if (s_started.empty()) return Updater_CleanUp();
+        if (s_started.empty())
+        {
+            const std::string shown = Updater_CleanUp();
+            if (shown.find("tries once more") == std::string::npos) return shown;
+            continue;   // (the player does what it says)
+        }
         MUST(s_started.back() == "--finish" && fs::path(s_started[0]) == Root() / "updating" / update::kUpdaterFile);
         g_updateLock.Drop();   // (the hub has ended)
         Updater(true);
@@ -651,9 +656,9 @@ std::pair<int, int> TestCuts()
     MUST(Work(false).result == Result::Installed && Read(Root() / "old/Name.txt") == "a name" && !fs::exists(Root() / "gone.txt"));
     s_cases += 5;
 
-    // The updater doesn't work on this PC: three tries, one to go back, then the program starts every second time and
-    // says so. As soon as the updater works, the old version is back, and the player reads why
-    for (const int starts : { 3, 4, 9 })
+    // The updater doesn't work on this PC: every second start is one of the program, and says so. As soon as the
+    // updater works the new version is there, or after three tries the old one, and then the player reads why
+    for (const int starts : { 1, 2, 5, 6, 7, 10 })
     {
         Case("the updater doesn't work" + N(starts));
         Restore(s_ready);
@@ -665,12 +670,12 @@ std::pair<int, int> TestCuts()
             MUST(Updater_AtStart());
             g_updateLock.Drop();
             seen += s_started.empty() ? 'p' : 'u';
-            if (s_started.empty()) MUST(Updater_CleanUp().find("next start tries it again") != std::string::npos);
+            if (s_started.empty()) MUST(Updater_CleanUp().find("tries once more") != std::string::npos);
         }
-        MUST(seen == std::string("uuuupupup").substr(0, starts) && fs::exists(Root() / "updating/backup/RecompArch"));
+        MUST(seen == std::string("upupupupup").substr(0, starts) && fs::exists(Root() / "updating/backup/RecompArch"));
         Session(false, false, 0, &shown);
-        if (starts == 4) Session(false, false, 0, &shown);   // (that one was a start of the program)
-        MUST(IsOld(Load()) && shown.find("three times") != std::string::npos && !update::JournalThere(Root()));
+        MUST(starts < 5 ? IsNew(Load()) && shown.empty() : IsOld(Load()) && shown.find("three times") != std::string::npos);
+        MUST(!update::JournalThere(Root()));
         s_cases++;
     }
     // ... with an old file lost there is no way back: it goes on forwards
@@ -678,7 +683,7 @@ std::pair<int, int> TestCuts()
     Restore(s_ready);
     Session(true, false, (int)begun + 8);
     fs::remove(Root() / "updating/backup/usb.dll");
-    for (int i = 0; i < 5; i++)
+    for (int i = 0; i < 8; i++)
     {
         MUST(Updater_AtStart());
         g_updateLock.Drop();
