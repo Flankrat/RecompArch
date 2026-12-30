@@ -93,6 +93,65 @@ class StampTest(unittest.TestCase):
         self.assertEqual(build_rom_code.library_cores(os.path.join(TOOLS, 'no such folder')), {})
 
 
+def link_folder(link, to):
+    """A folder that is somewhere else: a junction on Windows (which needs no rights), a symbolic link elsewhere"""
+    if os.name == 'nt':
+        import _winapi
+        _winapi.CreateJunction(to, link)
+    else:
+        os.symlink(to, link, target_is_directory=True)
+
+
+class KeepOnlyTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+        self.note = self.put('work/version.txt', 'one')
+
+    def put(self, name, text=''):
+        path = os.path.join(self.dir, *name.split('/'))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w') as f:
+            f.write(text)
+        return path
+
+    def keep(self, now):
+        build_rom_code.keep_only(self.note, now, *(os.path.join(self.dir, 'work', n) for n in build_rom_code.OBJECTS))
+        with open(self.note) as f:
+            self.assertEqual(f.read(), now)
+
+    def test_only_its_own_files(self):
+        gone = [self.put(f'work/{n}') for n in ('objs/a.c.o', 'objs/a.c.o.d', 'objects/b.cpp.o')]
+        stay = [self.put(n) for n in ('work/objs/flags.sha1', 'work/objs/a.c', 'work/generated/c.o', 'elsewhere/d.o', 'elsewhere/deep/e.o.d')]
+        link_folder(os.path.join(self.dir, 'work', 'objs', 'link'), os.path.join(self.dir, 'elsewhere'))
+        link_folder(os.path.join(self.dir, 'work', 'link'), os.path.join(self.dir, 'elsewhere'))
+        self.keep('one')
+        self.assertTrue(all(map(os.path.exists, gone + stay)))
+        self.keep('two')
+        self.assertEqual([p for p in gone if os.path.exists(p)], [])
+        self.assertEqual([p for p in stay if not os.path.exists(p)], [])
+
+    def test_a_folder_of_objects_that_is_somewhere_else(self):
+        # (a player with a full disk put it on another one: the build's objects are there)
+        for name in build_rom_code.OBJECTS:
+            with self.subTest(name):
+                obj = self.put(f'{name} on another disk/a.c.o')
+                link_folder(os.path.join(self.dir, 'work', name), os.path.dirname(obj))
+                self.keep(f'for {name}')
+                self.assertFalse(os.path.exists(obj))
+
+    def test_two_builds_at_once(self):
+        objects, real = [self.put(f'work/objs/{n}.o') for n in 'abc'], os.remove
+
+        def remove(path):   # the other one is always a little faster
+            real(path)
+            real(path)
+        with mock.patch.object(os, 'remove', remove):
+            self.keep('two')
+        self.assertEqual([p for p in objects if os.path.exists(p)], [])
+
+
 @unittest.skipUnless(have_tools(), 'no clang and lld here')
 class BuildTest(unittest.TestCase):
     def setUp(self):
@@ -154,6 +213,17 @@ class BuildTest(unittest.TestCase):
         with open(os.path.join(objs, 'flags.sha1'), 'w') as f:
             f.write('others')
         self.assertIn('compiling 3 of 3 files', self.build(5)[1])
+
+    def test_its_objects_on_another_disk(self):
+        other, work = os.path.join(self.dir, 'another disk'), os.path.join(self.dir, 'build')
+        os.makedirs(other)
+        os.makedirs(work)
+        link_folder(os.path.join(work, 'objs'), other)
+        self.assertIn('compiling 3 of 3 files', self.build(1)[1])
+        self.assertIn('compiling 0 of 3 files', self.build(2)[1])
+        with open(os.path.join(work, 'version.txt'), 'w') as f:
+            f.write('rom:core_gb:0123456789abcdef')
+        self.assertIn('compiling 3 of 3 files', self.build(3)[1])
 
     def test_a_build_that_was_stopped_goes_on(self):
         # Its very first build too. (Stopped: one file is compiled, the next one never begins)
@@ -326,7 +396,7 @@ class BuildTest(unittest.TestCase):
         self.assertEqual((jobs[0].rom, jobs[0].out, jobs[0].missed, jobs[0].stamp), (os.path.abspath(self.rom), os.path.abspath(out), None, stamp))
         self.assertTrue(os.path.isdir(jobs[0].work) and os.path.isdir(jobs[0].llvm))
         self.assertEqual(self.made_up(b'x', 5, build=lambda job: 'this game needs more memory')[2], 'failed this game needs more memory\n')
-        # what it compiled is there the next time, wherever in its folder, but not in another version (whose files' names are this one's here)
+        # what it compiled is there the next time, but not in another version (whose files' names are this one's here)
         obj, other = (os.path.join(jobs[0].work, 'objects', n) for n in ('a.cpp.o', 'a.cpp'))
         os.makedirs(os.path.dirname(obj))
         for path in (obj, other):
