@@ -7,7 +7,7 @@ exe when it is built. Source files say their licence in an SPDX line
 (`SPDX-License-Identifier: GPL-3.0-or-later`); files ported from Dolphin keep Dolphin's copyright
 and licence header (`GPL-2.0-or-later`) instead. On 18 December 2026 RecompArch moved from
 GPL-2.0-only to GPL-2.0-or-later and, later that day, to GPL-3.0-or-later (the last commit
-under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
+under GPL-2.0-or-later is `a3b07d8c2cdc81e1ceabe6cf4939b2944eef6fbe`, of that day); see
 [docs/licence-history.md](docs/licence-history.md) for why.
 
 ## Foundation
