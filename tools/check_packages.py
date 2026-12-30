@@ -94,7 +94,8 @@ def looks_like_bios(path, size):
 FOLDER = re.compile(rb'(?:[A-Za-z]:[\\/]{1,2}Users|/(?:home|Users))[\\/]{1,2}([A-Za-z0-9][\w.-]*)')
 FOLDER_WIDE = re.compile(rb'(?:[A-Za-z]\0:\0[\\/]\0U\0s\0e\0r\0s\0|/\0(?:h\0o\0m\0e|U\0s\0e\0r\0s)\0)[\\/]\0((?:[\w.-]\0)+)')
 HOST = re.compile(rb'[A-Za-z0-9-]\.[a-z]{2,12}$')   # (in front of it: an address, example.org/home/x)
-NOBODY = {b'runner', b'runneradmin', b'Public', b'user', b'bob', b'kingb', b'Galahad', b'MyUser'}
+NOBODY = {b'runner', b'runneradmin', b'Public', b'user', b'bob', b'kingb', b'Galahad', b'MyUser',
+          b'00000001'}   # (a PlayStation 3's first user, on every console: /dev_hdd0/home/00000001/savedata)
 
 
 def user_folders(data):

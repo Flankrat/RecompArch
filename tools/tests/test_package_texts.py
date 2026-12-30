@@ -161,6 +161,7 @@ class PackageTextsTest(unittest.TestCase):
         for data, users in ((rb'C:\Users\Jane\a.cpp', ['Jane']), (b'x="/home/jane-doe/a"', ['jane-doe']), (b'-L/Users/j.d/lib', ['j.d']), (b'/mnt/c/Users/jane/a', ['jane']), (b'/c/Users/jane/a', ['jane']),
                             (b'-isystem/home/jane/a', ['jane']), ('/mnt/c/Users/jane/a'.encode('utf-16-le'), ['jane']),
                             (r'D:\\Users\\Jane\\a'.encode('utf-16-le'), []), (r'D:\Users\Jane\a'.encode('utf-16-le'), ['Jane']), ('/home/jane/a'.encode('utf-16-le'), ['jane']),
+                            (b'/dev_hdd0/home/00000001/savedata', []), (b'/home/000000012/a', ['000000012']),   # (a PlayStation 3's first user)
                             (b'C:/Users/runneradmin/a /home/runner/a https://example.org/home/page /home/<name>/ %USERPROFILE%', [])):
             self.assertEqual(cp.user_folders(data), users, data)
 
