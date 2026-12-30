@@ -104,6 +104,7 @@ if [ $upload = 1 ]; then
     "$python" "$root/tools/sentry_symbols.py" "$out/RecompArch" || echo "Warning: the debug files weren't uploaded to Sentry" >&2
 fi
 cp -L "$out/libSDL3.so.0" "$out/libdxvk_d3d11.so.0" "$out/libdxvk_dxgi.so.0" "$dist/"
+strip --strip-debug "$dist/libSDL3.so.0"   # (built here, with the build's folders in its debug information; dxvk's come as they are)
 # webcam body tracking (batch 14; cmake/pose.cmake): ONNX Runtime and the pose models in pose/,
 # loaded only when a game's Kinect input is Webcam (their licences: out/licenses, below)
 if [ -f "$out/pose/libonnxruntime.so.1" ]; then
