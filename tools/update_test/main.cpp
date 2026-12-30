@@ -1037,7 +1037,11 @@ void Damage(const std::string& name)
 void TestCutOff(const char* finisher)
 {
     s_finisher = finisher;
-    const std::string updater = Read(finisher);
+#ifdef _WIN32
+    if (!s_finisher.ends_with(".exe")) s_finisher += ".exe";   // (cmd.exe finds it without, a file is read by its whole name)
+#endif
+    const std::string updater = Read(s_finisher);
+    if (!CHECK(updater.size() > 10000)) return;
     // (CREDITS.md stands before the program in the list, tools/ after it)
     s_cutOld = { { "CREDITS.md", "old credits" }, { "RecompArch", "program one" }, { "README.md", "read me" }, { "gone.txt", "gone" }, { "usb.dll", "library one" },
                  { kUpdater, "an old updater" }, { kKeys, "key1 " }, { "tools/build.py", "old tool" } };
@@ -1052,7 +1056,7 @@ void TestCutOff(const char* finisher)
     ready += "_ready";
     cut += "_cut";
     Copy(s_root, ready);
-    const std::vector<std::string> first = { finisher, "--dir", s_root.string(), "--pid", "999999999" };
+    const std::vector<std::string> first = { s_finisher, "--dir", s_root.string(), "--pid", "999999999" };
 
     // cut off after each step of the first run, and after each step of the second (Windows, where starting a
     // program takes longer: after every third, others for each first cut)
