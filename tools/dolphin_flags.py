@@ -29,8 +29,8 @@ options for any game (tools/stage.py dolphin_options).
 
 It also writes tools/data/dolphin_patches.json (--patches): the memory patches Dolphin turns
 on by default for a game ([OnFrame] patches named in [OnFrame_Enabled]), per file like the
-flags, plus the few Dolphin leaves off that RecompArch turns on (ALSO_ON below). Most are
-fixes for the game itself (The Hulk's frame-rate limiter, without which it runs uncapped).
+flags. Most are fixes for the game itself (The Hulk's frame-rate limiter, without which it runs
+uncapped).
 tools/stage.py applies them before recompiling (as Gecko writes, so writes
 into the code are baked in).
 
@@ -143,18 +143,11 @@ def read_settings(path):
 
 PATCH_SIZES = {'byte': 1, 'word': 2, 'dword': 4}
 
-# Patches Dolphin offers but leaves off that RecompArch turns on too: {file stem: [patch name]}.
-# Kirby's Return to Dream Land (SUKE01/SUKJ01/SUKP01) carries MetaFortress, an anti-tamper
-# layer of self-checking code. Recompiled, one of its checks fails even though the game's
-# code in memory is byte for byte the disc's (checked Dec 8 2026: its first checksum, over
-# 8026B9EC-8027F640, matches): it then jumps to an address it computes (80176978) and the
-# game crashes in fn_806FAFC0 after the title screen. Dolphin's bypass turns its checks off
-# (8017682C is the branch to that jump, for one).
-ALSO_ON = {
-    'SUKE01': ['Bypass Metafortress'],
-    'SUKJ01': ['Bypass MetaFortress'],
-    'SUKP01': ['Bypass Metafortress'],
-}
+# Codes that switch a game's own checks off, by the start of the name (lower case): Dolphin leaves
+# them off, and they aren't offered as options here either. Games run with their checks in place;
+# where one fails, RecompArch answers something differently from the console, and that is what to
+# mend.
+NOT_OFFERED = ('bypass metafortress',)
 
 
 def read_patches(path):
@@ -183,20 +176,13 @@ def read_patches(path):
                                                   int(p[3], 16) if len(p) == 4 else None])
                     except ValueError:
                         print(f'{os.path.basename(path)}: skipped patch line {line!r}', file=sys.stderr)
-    stem = os.path.splitext(os.path.basename(path))[0]
-    for want in ALSO_ON.get(stem, []):   # (the ones RecompArch turns on too: ALSO_ON)
-        # (by the start of the name: Dolphin's names end with their authors, "[crediar]")
-        names = [n for n in defined if n.lower().startswith(want.lower()) and defined[n]]
-        if not names:
-            print(f'{os.path.basename(path)}: no patch {want!r} to turn on (ALSO_ON)', file=sys.stderr)
-        enabled += [n for n in names if n not in enabled]
     return [{'name': n, 'writes': defined[n]} for n in enabled if defined.get(n)]
 
 
 def read_optional(path):
     """The codes the file offers that Dolphin leaves off (its Game Config's Patches and Gecko Codes
     tabs, unticked): [{"name", "kind": "patch", "writes": [...]}] for [OnFrame] patches not in
-    [OnFrame_Enabled] (nor ALSO_ON), [{"name", "kind": "gecko", "lines": [[hi, lo], ...]}] for
+    [OnFrame_Enabled] (nor NOT_OFFERED), [{"name", "kind": "gecko", "lines": [[hi, lo], ...]}] for
     [Gecko] codes not in [Gecko_Enabled]. RecompArch offers them as game options (tools/stage.py
     dolphin_options): 16:9 widescreen for 149 games, 60 FPS for 35, and the like."""
     sec, cur = '', None
@@ -239,10 +225,8 @@ def read_optional(path):
                             gecko[cur].append([int(w[0], 16), int(w[1], 16)])
                         except ValueError:
                             pass
-    stem = os.path.splitext(os.path.basename(path))[0]
-    also = [w.lower() for w in ALSO_ON.get(stem, [])]
     out = [{'name': n, 'kind': 'patch', 'writes': w} for n, w in patches.items()
-           if w and short(n) not in on_patch and not any(n.lower().startswith(a) for a in also)]
+           if w and short(n) not in on_patch and not n.lower().startswith(NOT_OFFERED)]
     out += [{'name': n, 'kind': 'gecko', 'lines': l} for n, l in gecko.items() if l and short(n) not in on_gecko]
     return out
 
