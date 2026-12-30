@@ -56,7 +56,6 @@ struct UpdateInfo
     int changedFiles = 0;        // known once installing has compared the files
     uint64_t downloadBytes = 0;  // ... and what it downloads for them
     bool sameVersion = false;   // a rebuilt release of the version we are
-    bool repair = false;        // ... or the same one, because our files are of two versions (an update was cut off)
 };
 
 // Starts a check on a worker thread (nothing if one runs). manual: also for a development
@@ -78,11 +77,18 @@ void Updater_Cancel();
 // Ready: starts RecompArch-Updater, which installs the update once this program has ended, and
 // ends this program; returns only if the updater couldn't be started (error says why)
 bool Updater_FinishAndRestart(std::string& error);
-// At the hub's start: what RecompArch-Updater did last time (a failed update: the message to
-// show, and the state is Failed), then the update folder is removed. An update that was cut off
-// (its marker update/result.txt is there, but empty) is finished instead: this starts
-// RecompArch-Updater again and ends this program; it returns only when that isn't possible, with
-// the message to show.
+// The very first thing the hub does (runtime/main.cpp), before it reads or shows anything: an update that was
+// cut off is finished. This starts RecompArch-Updater and ends this program; when that isn't possible it
+// returns, and Updater_Unfinished says why. False: the updater is at work, so this program should end (the
+// updater starts it when it is done).
+bool Updater_AtStart();
+// Why an update that was cut off isn't finished, or empty. The player chooses: Updater_Finish tries again
+// (install), or puts the old files back if Updater_CanPutBack. It ends this program, or gives the error.
+std::string Updater_Unfinished();
+bool Updater_CanPutBack();
+bool Updater_Finish(bool install, std::string& error);
+// Once the hub is there: what RecompArch-Updater did last time (a failed update: the message to show, and the
+// state is Failed); then what it left is removed.
 std::string Updater_CleanUp();
 // The version RecompArch-Updater installed just before this start, or empty
 std::string Updater_JustInstalled();

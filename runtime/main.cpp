@@ -45,6 +45,7 @@
 #include "install/player_bios.h"
 #include "install/player_key.h"
 #include "ps1/ps1_family.h"
+#include "ui/updater.h"
 #include "install/xex_plain.h"
 #include <algorithm>
 #include <clocale>
@@ -307,6 +308,17 @@ int main(int argc, char** argv)
     for (const std::string& line : AppRename_TakeNotes()) LOG_INFO("{}", line);
 #if (defined(__linux__) && !defined(__ANDROID__)) || defined(__APPLE__)
     if (!utf8Ctype) LOG_WARN("no UTF-8 locale found (tried C.UTF-8, C.utf8, en_US.UTF-8): files with non-ASCII names in an update or mod archive cannot be read");
+#endif
+
+#ifndef __ANDROID__
+    // an update that was cut off is finished before anything else is read or shown (ui/updater.h)
+    if (kGameCount > 1 && !playsGame && !(argc >= 3 && std::strcmp(argv[1], "--send-report") == 0) && !Updater_AtStart())
+    {
+        LOG_INFO("update: RecompArch-Updater is at work: it starts the program when it is done");
+        if (!g_noMessageBox && !HasArg(argc, argv, "--nobox"))
+            Platform_MessageBox(AppInfo::kTitle, "RecompArch is being updated. It starts by itself when that is done.", MsgButtons::Ok, MsgIcon::Info);
+        Platform_ExitProcess(0);
+    }
 #endif
 
     LocalGames_SetHubDir(Platform_UserDir());

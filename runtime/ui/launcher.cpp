@@ -3548,8 +3548,7 @@ void DrawUpdate(State& st)
     default:
     {
         // what the release is
-        if (u.repair) ImGui::Text("An update to your version (%s) was cut off: this puts the missing files in place.", g_version);
-        else if (u.sameVersion) ImGui::Text("Your version (%s) was built again with fixes.", g_version);
+        if (u.sameVersion) ImGui::Text("Your version (%s) was built again with fixes.", g_version);
         else ImGui::Text("%s is out; you have %s.", u.version.c_str(), g_version);
         if (!u.title.empty() || !u.published.empty())
             ImGui::TextDisabled("%s%s%s", u.title.c_str(), u.published.empty() ? "" : ", released ", u.published.c_str());
@@ -3612,7 +3611,19 @@ void DrawUpdate(State& st)
         if (ImGui::Button("Release page") && u.pageUrl.rfind("https://", 0) == 0) Shell_OpenUrl(u.pageUrl);
         ImGui::SameLine();
     }
-    if (us == UpdateState::Failed && !u.version.empty())
+    if (us == UpdateState::Failed && !Updater_Unfinished().empty())
+    {
+        // an update that was cut off, and that finishing by itself didn't work for
+        for (const bool install : { true, false })
+        {
+            if (!install && !Updater_CanPutBack()) continue;
+            ImGui::BeginDisabled(HubGame_Running());
+            if (ImGui::Button(install ? "Try again" : "Don't install it") && !Updater_Finish(install, st.updateError)) LOG_WARN("launcher: {}", st.updateError);
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+        }
+    }
+    else if (us == UpdateState::Failed && !u.version.empty())
     {
         if (ImGui::Button("Check again")) Updater_StartCheck(true);
         ImGui::SameLine();
