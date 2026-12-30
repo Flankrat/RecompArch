@@ -1747,6 +1747,15 @@ class FamilyTest(unittest.TestCase):
                 self.assertEqual([answer for name, answer in answered if name != result], ['0'] * 5, lines)
                 self.assertEqual([answer for name, answer in answered if name == result], [failure], lines)
 
+    def test_the_film_decoder_is_there_before_the_game(self):
+        # loaded in the middle of a game, it could stop the console for long on a full PC. A game without films doesn't load it
+        said, told, lines = self.answers('has films', [('h264', 'H264DECCheckMemSegmentation', 0, 0x100)])
+        films = [i for i, line in enumerate(lines) if '] films: ' in line]
+        self.assertEqual(len(films), 1, lines)
+        self.assertLess(films[0], next(i for i, line in enumerate(lines) if '[OSConsole]' in line), lines)
+        said, told, lines = self.answers('has no films', [('vpad', 'VPADSetSensorBar', 0, 0)])
+        self.assertFalse([line for line in lines if '] films: ' in line], lines)
+
     def test_the_state_of_going_online_by_the_c_names(self):
         # homebrew asks by these: once it has begun, the state is "failed", with an error; closed again, neither is left. None ends the game
         asks = [(('nn_ac', name, 'out'), ('hex', 'out')) for name in ('ACGetStatus', 'ACGetConnectStatus', 'ACGetLastErrorCode')]
