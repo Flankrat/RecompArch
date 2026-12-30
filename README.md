@@ -100,7 +100,8 @@ console. The short version:
 6. Press **Play**.
 
 Later versions come through the hub itself (**Help > Check for updates**); how an update is
-checked is in [docs/signed-updates.md](docs/signed-updates.md).
+checked is in [docs/signed-updates.md](docs/signed-updates.md). If an update was cut off and RecompArch
+no longer starts, start RecompArch-Updater in its folder.
 
 ## Key files
 

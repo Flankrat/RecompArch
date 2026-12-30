@@ -4115,7 +4115,8 @@ void DrawStatusBar(State& st)
         if (std::string v = Updater_JustInstalled(); !v.empty())
         {
             ImGui::SameLine();
-            ImGui::TextColored(ImVec4(0.5f, 0.9f, 0.5f, 1), "  |  Updated to %s", v.c_str());
+            ImGui::TextColored(ImVec4(0.5f, 0.9f, 0.5f, 1), "  |  Updated to %s%s", v.c_str(),
+                               Updater_WasCutOff() ? " (the update had been cut off and was finished now)" : "");
         }
         if (us == UpdateState::Available || us == UpdateState::Downloading || us == UpdateState::Preparing || us == UpdateState::Ready)
         {

@@ -2985,11 +2985,15 @@ set_target_properties(RecompArch PROPERTIES OUTPUT_NAME ${APP_NAME} LIBRARY_OUTP
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 # RecompArch-Updater: installs an update the hub downloaded, while the hub is closed
 # (tools/recomparch_updater/main.cpp, runtime/ui/updater.h); built with the program and
-# shipped next to it. No libraries: the standard library and the system only.
+# shipped next to it. No libraries beside it: it must run whatever an update has replaced already.
 if(NOT ANDROID)   # (the app updates as an app does)
-add_executable(RecompArch-Updater WIN32 tools/recomparch_updater/main.cpp)
+add_executable(RecompArch-Updater WIN32 tools/recomparch_updater/main.cpp runtime/update/apply.cpp)
+target_include_directories(RecompArch-Updater PRIVATE runtime)
+target_link_libraries(RecompArch-Updater PRIVATE recomp_json)
 if(WIN32)
     target_sources(RecompArch-Updater PRIVATE data/icons/recomparch.rc)   # RecompArch's icon
+elseif(LINUX)
+    target_link_options(RecompArch-Updater PRIVATE ${RECOMP_STATIC_CXX})
 endif()
 if(MSVC_FRONTEND)
     target_compile_options(RecompArch-Updater PRIVATE /EHsc /utf-8)

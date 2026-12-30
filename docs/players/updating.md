@@ -11,7 +11,9 @@ installs one by itself.
 4. Press **Restart now**.
 
 Your games, saves and settings stay. If the update can't be installed, RecompArch puts the old
-version back and tells you why.
+version back and tells you why. If it is cut off (the PC switches off, for example), just start RecompArch
+again: it finishes the update first. If RecompArch itself no longer starts after that, start
+**RecompArch-Updater** in its folder: it finishes the update too.
 
 To stop it from looking by itself, untick **Help > Check for updates at start**.
 

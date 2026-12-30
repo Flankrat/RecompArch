@@ -7,6 +7,7 @@
 #include "../platform/platform.h"
 #include "../platform/utf8_path.h"
 #include "../sha256.h"
+#include "../update/apply.h"
 #include "../update/check.h"
 #include "../version.h"
 
@@ -54,17 +55,14 @@ constexpr const char* kReleasesApi = "https://api.github.com/repos/Flankrat/Reco
 #if defined(_WIN32)
 constexpr const char* kFilesSuffix = "-windows-x64-files.json";
 constexpr const char* kZipSuffix = "-windows-x64.zip";
-constexpr const char* kUpdaterName = "RecompArch-Updater.exe";
 #elif defined(__APPLE__)
 constexpr const char* kFilesSuffix = "-macos-arm64-files.json";
 constexpr const char* kZipSuffix = "-macos-arm64-update.zip";
-constexpr const char* kUpdaterName = "RecompArch-Updater";
 #else
 constexpr const char* kFilesSuffix = "-linux-x86_64-files.json";
 constexpr const char* kZipSuffix = "-linux-x86_64-update.zip";
-constexpr const char* kUpdaterName = "RecompArch-Updater";
 #endif
-constexpr const char* kOwnList = "update_files.json";   // an installed program's list of its files
+using update::kListFile, update::kUpdaterFile, update::HashOf, update::IsKeyList, update::ListedFile, update::ParseList, update::SafeRelative;
 
 std::mutex s_mutex;
 UpdateState s_state = UpdateState::Idle;
@@ -72,6 +70,8 @@ UpdateInfo s_info;
 std::string s_error;
 bool s_attention = false;  // Updater_NeedsAttention
 std::string s_installed;   // the version RecompArch-Updater installed at this start
+bool s_wasCutOff = false;  // Updater_WasCutOff
+std::string s_unfinished;  // why an update that was cut off isn't finished yet
 HttpProgress s_progress;
 std::atomic<bool> s_busy{ false };
 
@@ -119,21 +119,6 @@ std::string OurVersion()
 }
 
 bool IsCommit(const std::string& s) { return s.size() == 40 && s.find_first_not_of("0123456789abcdef") == std::string::npos; }
-
-bool FileSha256(const fs::path& file, std::string& hex)
-{
-    std::ifstream f(file, std::ios::binary);
-    if (!f) return false;
-    Sha256 s;
-    std::vector<char> buf(1 << 20);
-    while (f)
-    {
-        f.read(buf.data(), (std::streamsize)buf.size());
-        s.Add((const uint8_t*)buf.data(), (size_t)f.gcount());
-    }
-    hex = s.Hex();
-    return true;
-}
 
 // ---- downloads (test aid: "file:<path>" addresses read a local file instead, for a release
 // list given with RECOMP_UPDATE_RELEASES=<file>, so an update can be tried without publishing one)
@@ -220,7 +205,7 @@ fs::path StateFile() { return Platform_UserDir() / "update_state.json"; }
 // not known (a development build, or a release from before the lists said it)
 uint64_t OwnBuildTime()
 {
-    std::ifstream f(Platform_ExeDir() / kOwnList, std::ios::binary);
+    std::ifstream f(Platform_ExeDir() / kListFile, std::ios::binary);
     const std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     const nlohmann::json j = nlohmann::json::parse(text, nullptr, false);
     return j.is_object() && JStr(j, "version") == OurVersion() ? JU64(j, "built") : 0;
@@ -389,31 +374,10 @@ void CheckWorker(bool manual)
 // against its SHA-256 and writes a plan; RecompArch-Updater (tools/recomparch_updater) carries
 // out the plan once the hub has quit, and undoes it if a step fails.
 
-// A path from a list or a zip as a relative path with /, or "" for one that would leave the folder
-// or that has a control character (the plan for RecompArch-Updater has a line for each file)
-std::string SafeRelative(const std::string& name)
+}   // namespace
+update::Lock g_updateLock;   // (tools/update_test lets go of it where this process would have ended)
+namespace
 {
-    if (name.empty()) return {};
-    std::string s = name;
-    for (char& c : s)
-        if (c == '\\') c = '/';
-    if (s[0] == '/' || s.find(':') != std::string::npos) return {};
-    for (unsigned char c : s)
-        if (c < 32 || c == 127) return {};
-    std::string out;
-    size_t pos = 0;
-    while (pos <= s.size())
-    {
-        size_t next = s.find('/', pos);
-        std::string part = s.substr(pos, next == std::string::npos ? std::string::npos : next - pos);
-        if (part == "..") return {};
-        if (!part.empty() && part != ".") out += (out.empty() ? "" : "/") + part;
-        if (next == std::string::npos) break;
-        pos = next + 1;
-    }
-    return out;
-}
-
 fs::path FromU8(const std::string& s) { return fs::path(std::u8string(s.begin(), s.end())); }
 fs::path WorkDir() { return Platform_ExeDir() / "update"; }
 
@@ -423,30 +387,6 @@ std::string Sha256Of(const std::string& data)
     s.Add((const uint8_t*)data.data(), data.size());
     return s.Hex();
 }
-
-struct FileEntry
-{
-    uint64_t size = 0;
-    std::string sha256;
-    bool exec = false;   // Linux: a program or library (made runnable when staged)
-};
-
-// A list of files (tools/make_update_files.py): path -> size and SHA-256
-bool ParseList(const std::string& text, std::map<std::string, FileEntry>& out)
-{
-    nlohmann::json j = nlohmann::json::parse(text, nullptr, false);
-    if (!j.is_object() || !j.contains("files") || !j.at("files").is_array()) return false;
-    for (const auto& f : j.at("files"))
-    {
-        if (!f.is_object()) return false;
-        std::string path = SafeRelative(JStr(f, "path"));
-        if (path.empty()) return false;
-        out[path] = { JU64(f, "size"), JStr(f, "sha256"), JBool(f, "exec") };
-    }
-    return !out.empty();
-}
-
-bool IsKeyList(const std::string& path) { return path.starts_with("shadercache/") && path.ends_with("_keys.bin"); }
 
 // ---- the release's zip, read in parts
 uint16_t U16(const uint8_t* p) { return (uint16_t)(p[0] | p[1] << 8); }
@@ -567,7 +507,7 @@ bool ReadZipDirectory(const std::string& url, uint64_t zipSize, std::map<std::st
 }
 
 // A downloaded file, checked against the release's list and put in update/files/<path>
-bool StageFile(const std::string& path, const std::string& data, const FileEntry& want, std::string& error)
+bool StageFile(const std::string& path, const std::string& data, const ListedFile& want, std::string& error)
 {
     if (data.size() != want.size || Sha256Of(data) != want.sha256)
     {
@@ -601,7 +541,7 @@ bool StageFile(const std::string& path, const std::string& data, const FileEntry
 
 // Stages the wanted files a zip reader holds (each under the zip's top folder) that aren't
 // staged yet
-bool StageFromArchive(archive* a, const std::map<std::string, FileEntry>& want, std::set<std::string>& staged,
+bool StageFromArchive(archive* a, const std::map<std::string, ListedFile>& want, std::set<std::string>& staged,
                       std::string& error)
 {
     archive_entry* entry = nullptr;
@@ -641,7 +581,7 @@ bool StageFromArchive(archive* a, const std::map<std::string, FileEntry>& want, 
 // Downloads the changed files that aren't staged yet from one source's zip into update/files,
 // each checked against the release's list. False (error) when one of them couldn't be had from
 // there; the ones that were right stay staged, for the next source to go on from.
-bool DownloadChanged(const std::string& zipUrl, const UpdateInfo& info, const std::map<std::string, FileEntry>& needed,
+bool DownloadChanged(const std::string& zipUrl, const UpdateInfo& info, const std::map<std::string, ListedFile>& needed,
                      std::set<std::string>& staged, std::string& error)
 {
     auto no = [&](const std::string& why) {
@@ -691,8 +631,7 @@ bool DownloadChanged(const std::string& zipUrl, const UpdateInfo& info, const st
         fs::path zip = WorkDir() / "package.zip";
         if (!FetchFile(zipUrl, zip, error, &s_progress, info.zipSize)) return false;
         if (info.zipSha256.empty()) return no("the release gives no checksum for its zip; try again later");
-        std::string hex;
-        if (!FileSha256(zip, hex) || hex != info.zipSha256) return no("the downloaded zip doesn't match its checksum");
+        if (HashOf(zip) != info.zipSha256) return no("the downloaded zip doesn't match its checksum");
         archive* a = archive_read_new();
         archive_read_support_format_zip(a);
 #ifdef _WIN32
@@ -740,15 +679,23 @@ void InstallWorker(UpdateInfo info)
     s_progress.total = 0;
     s_progress.cancel = false;
     Set(UpdateState::Preparing);
-    std::error_code ec;
-    fs::remove_all(WorkDir(), ec);
-    fs::create_directories(WorkDir() / "files", ec);
 
     // every way of failing: logged, and shown ("canceled" when the player stopped it)
     auto fail = [](const std::string& why) {
         LOG_WARN("update: {}", why);
+        g_updateLock.Drop();
         Set(UpdateState::Failed, s_progress.cancel ? std::string("canceled") : why);
     };
+    // only one program prepares an update here, and only when no other one is unfinished (the lock is
+    // held until RecompArch-Updater takes over)
+    if (!s_unfinished.empty()) return fail(s_unfinished);
+    const update::Lock::State lock = g_updateLock.Take(Platform_ExeDir(), false);
+    if (lock == update::Lock::State::Impossible) return fail("cannot write to " + U8(Platform_ExeDir()));
+    if (lock != update::Lock::State::Ours) return fail("another RecompArch is installing an update; close it first");
+    if (update::JournalThere(Platform_ExeDir())) return fail("another update hasn't been finished: start RecompArch again");
+    std::error_code ec;
+    fs::remove_all(WorkDir(), ec);
+    fs::create_directories(WorkDir() / "files", ec);
 
     // the release's list of files, checked against its checksum (signed, or GitHub's), from the
     // first place that gives the right one
@@ -769,20 +716,20 @@ void InstallWorker(UpdateInfo info)
         LOG_WARN("update: {}: {}", source.filesUrl, error);
     }
     if (!haveList) return fail(error);
-    std::map<std::string, FileEntry> files, own;
+    std::map<std::string, ListedFile> files, own;
     if (!ParseList(listText, files)) return fail("the release's list of files can't be read");
 
     // the installed program's own list (none, or unreadable: every file is compared by its content)
     fs::path root = Platform_ExeDir();
     std::string ownText;
     {
-        std::ifstream f(root / kOwnList, std::ios::binary);
+        std::ifstream f(root / kListFile, std::ios::binary);
         ownText.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
     }
     if (!ownText.empty() && !ParseList(ownText, own)) own.clear();
 
     // which files changed, and the plan's steps for them
-    std::map<std::string, FileEntry> needed;
+    std::map<std::string, ListedFile> needed;
     std::vector<std::string> plan;
     for (const auto& [path, want] : files)
     {
@@ -800,8 +747,7 @@ void InstallWorker(UpdateInfo info)
         {
             // not in the program's list: compared by its content
             uint64_t size = fs::file_size(target, ec);
-            std::string hex;
-            if (!ec && size == want.size && FileSha256(target, hex) && hex == want.sha256) continue;
+            if (!ec && size == want.size && HashOf(target) == want.sha256) continue;
         }
         needed[path] = want;
         // a key list is appended to only over a regular file (nothing, or a directory: put)
@@ -834,14 +780,14 @@ void InstallWorker(UpdateInfo info)
     // the new list goes in last, so the program knows its files after the update (a failed write
     // isn't fatal: it is only logged, and the plan still puts the list)
     Set(UpdateState::Preparing);
-    fs::path listFile = WorkDir() / "files" / kOwnList;
+    fs::path listFile = WorkDir() / "files" / kListFile;
     {
         std::ofstream f(listFile, std::ios::binary | std::ios::trunc);
         f.write(listText.data(), (std::streamsize)listText.size());
         f.close();
         if (!f) LOG_WARN("update: cannot write {}", U8(listFile));
     }
-    plan.push_back(std::string("put\t") + kOwnList);
+    plan.push_back(std::string("put\t") + kListFile);
 
     // the plan for RecompArch-Updater (tools/recomparch_updater)
     fs::path planFile = WorkDir() / "plan.txt";
@@ -856,6 +802,54 @@ void InstallWorker(UpdateInfo info)
     }
     LOG_INFO("update: {} is ready to install ({} steps)", info.version, plan.size());
     Set(UpdateState::Ready);
+}
+
+// ---- at the hub's start
+constexpr const char* kSafe = " Your games, settings and saves aren't touched.";
+constexpr const char* kByHand = " Download the release from its page and unpack it over RecompArch's folder.";
+
+long OwnPid()
+{
+#ifdef _WIN32
+    return (long)GetCurrentProcessId();
+#else
+    return (long)getpid();   // (Linux: the updater takes this process's place, same id)
+#endif
+}
+
+// Starts RecompArch-Updater to finish the update that was cut off (the lock is ours), and ends this program.
+// Returns only when that isn't possible, with the reason. After a try that didn't end well the next start is one of
+// the program, with a message, and the one after that tries again: so nobody starts it twice without seeing anything,
+// also where the updater dies without a word. After three tries the old version goes back.
+std::string StartFinishing(update::Journal& j)
+{
+    const fs::path root = Platform_ExeDir(), updater = root / update::kOurFolder / kUpdaterFile;
+    std::string error;
+    if (HashOf(updater) != j.updater) return "the program that finishes it is missing or damaged." + std::string(kByHand);
+    j.tries++;
+    if (j.tries % 2 == 0 && update::WriteJournal(root, j))
+        return "finishing it hasn't worked yet. Close RecompArch and start it again: it then tries once more. If you keep seeing this, restart "
+               "your PC and check that the disk isn't full.";
+    if (j.tries > 6 && j.forwards)   // (with an old file lost it goes forwards all the same: update/apply.cpp)
+    {
+        j.forwards = j.finished = false;
+        j.why = "finishing it didn't work three times";
+    }
+    if (!update::WriteJournal(root, j)) return "nothing can be written to " + U8(root) + " (is the disk full?).";
+    LOG_INFO("update: the update to {} was cut off: starting {} (try {})", j.version, U8(updater), j.tries);
+    if (Platform_ExecProgram(updater, { "--dir", U8(root), "--pid", std::to_string(OwnPid()), "--finish" }, root, error)) return {};
+    return "the program that finishes it can't be started (" + error + ")." + kByHand;
+}
+
+// A message for the player about an update: shown in its window
+std::string ShowFailed(const std::string& version, const std::string& shown)
+{
+    LOG_WARN("update: {}", shown);
+    Set(UpdateState::Failed, shown);
+    std::lock_guard lk(s_mutex);
+    s_info = {};
+    s_info.version = version;
+    return shown;
 }
 }   // namespace
 
@@ -930,53 +924,89 @@ bool Updater_FinishAndRestart(std::string& error)
     // a copy of the updater runs (the new release's, if it has one), so the real one can be
     // replaced too
     fs::path root = Platform_ExeDir(), work = WorkDir();
-    fs::path from = work / "files" / kUpdaterName;
+    fs::path from = work / "files" / kUpdaterFile;
     std::error_code ec;
-    if (!fs::exists(from, ec)) from = root / kUpdaterName;
-    fs::path run = work / "run" / kUpdaterName;
+    if (!fs::exists(from, ec)) from = root / kUpdaterFile;
+    fs::path run = work / "run" / kUpdaterFile;
     fs::create_directories(run.parent_path(), ec);
     fs::copy_file(from, run, fs::copy_options::overwrite_existing, ec);
     if (ec)
     {
-        error = kUpdaterName + std::string(" is missing (") + ec.message() + "): download the release from its page";
+        error = kUpdaterFile + std::string(" is missing (") + ec.message() + "): download the release from its page";
         return false;
     }
-#ifdef _WIN32
-    long pid = (long)GetCurrentProcessId();
-#else
-    long pid = (long)getpid();   // (Linux: the updater takes this process's place, same id)
-#endif
     LOG_INFO("update: starting {} to finish {}", U8(run), Updater_Info().version);
     // starts it and ends this process (returns only if it couldn't be started)
-    return Platform_ExecProgram(run, { "--dir", U8(root), "--pid", std::to_string(pid) }, root, error);
+    return Platform_ExecProgram(run, { "--dir", U8(root), "--pid", std::to_string(OwnPid()) }, root, error);
+}
+
+bool Updater_AtStart()
+{
+    using State = update::Lock::State;
+    const fs::path root = Platform_ExeDir();
+    std::error_code ec;
+    s_unfinished.clear();
+    if (!fs::exists(root / update::kOurFolder, ec)) return true;
+    // an updater at work starts this program itself when it is done (it may be about to)
+    State state = g_updateLock.Take(root, false);
+    for (int i = 0; i < 30 && state == State::Updater; i++)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        state = g_updateLock.Take(root, false);
+    }
+    if (state == State::Updater) return false;
+    if (!update::JournalThere(root)) g_updateLock.Drop();
+    // (another hub that prepares an update looked at the journal itself)
+    if (state == State::Hub || !update::JournalThere(root)) return true;
+
+    update::Journal j;
+    std::string why;
+    if (state == State::Impossible) why = "nothing can be written to " + U8(root) + ".";
+    else if (!update::ReadJournal(root, j)) why = update::WholeRelease(root) ? "" : std::string("its notes can't be read.") + kByHand;
+    else if (const update::View v = update::LookAt(root, j); !update::Settled(root, j, v))
+    {
+        if (!v.canNew && !v.canOld) why = std::string("files it needs are missing or damaged.") + kByHand;
+        else if (why = StartFinishing(j); why.empty()) return true;
+    }
+    if (!why.empty()) s_unfinished = "An update was cut off, and " + why + kSafe;
+    g_updateLock.Drop();
+    return true;
 }
 
 std::string Updater_CleanUp()
 {
-    // what RecompArch-Updater did last time (update/result.txt), then the update folder goes
-    fs::path work = WorkDir();
+    if (!s_unfinished.empty()) return ShowFailed("the update", s_unfinished);
+    const fs::path root = Platform_ExeDir(), work = WorkDir();
     std::error_code ec;
-    if (!fs::exists(work, ec)) return {};
-    std::string said;
+    if (!fs::exists(work, ec) && !fs::exists(root / update::kOurFolder, ec)) return {};
+    if (g_updateLock.Take(root, false) != update::Lock::State::Ours) return {};   // (somebody else is at it)
+
+    // what RecompArch-Updater did last time: its journal says it, or, when it never began, update/result.txt
+    std::string shown, said;
+    auto putBack = [&](const std::string& version, const std::string& why) {
+        shown = ShowFailed(version, "The update didn't install (" + why + "). RecompArch is as it was before.");
+    };
+    if (std::ifstream f(work / "result.txt", std::ios::binary); f) std::getline(f, said);
+    update::Journal j;
+    if (update::ReadJournal(root, j))
     {
-        std::ifstream f(work / "result.txt", std::ios::binary);
-        std::getline(f, said);
+        const update::View v = update::LookAt(root, j);   // (once more, before the copies go)
+        if (!update::Settled(root, j, v))
+        {
+            g_updateLock.Drop();
+            return {};
+        }
+        if (v.allNew)
+        {
+            LOG_INFO("update: RecompArch-Updater installed {}", j.version);
+            std::lock_guard lk(s_mutex);
+            s_installed = j.version;
+            s_wasCutOff = j.tries > 0;
+        }
+        else if (v.allOld) putBack(j.version, j.why);
+        else LOG_INFO("update: the update to {} was cut off, and another release has been put here since", j.version);
     }
-    std::string shown;
-    if (said.starts_with("ok\t"))
-    {
-        LOG_INFO("update: RecompArch-Updater installed {}", said.substr(3));
-        std::lock_guard lk(s_mutex);
-        s_installed = said.substr(3);
-    }
-    else if (said.starts_with("failed\t"))
-    {
-        shown = "The update didn't install (" + said.substr(7) + "). RecompArch was put back as it was.";
-        LOG_WARN("update: RecompArch-Updater failed: {}", said.substr(7));
-        std::lock_guard lk(s_mutex);
-        s_state = UpdateState::Failed;
-        s_error = shown;
-    }
+    else if (said.starts_with("failed\t")) putBack("the update", said.substr(7));
     // (the updater's copy may still be ending: a few tries)
     for (int i = 0; i < 10; i++)
     {
@@ -985,6 +1015,8 @@ std::string Updater_CleanUp()
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
     }
     if (ec) LOG_WARN("update: cannot remove {} yet: {}", U8(work), ec.message());
+    update::ClearUp(root);
+    g_updateLock.Drop();
     return shown;
 }
 
@@ -992,4 +1024,10 @@ std::string Updater_JustInstalled()
 {
     std::lock_guard lk(s_mutex);
     return s_installed;
+}
+
+bool Updater_WasCutOff()
+{
+    std::lock_guard lk(s_mutex);
+    return s_wasCutOff;
 }

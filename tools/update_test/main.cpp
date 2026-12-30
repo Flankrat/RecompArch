@@ -6,6 +6,8 @@
 //   - runtime/ui/updater.cpp as it is, from the check to the files in place: a made-up internet
 //     (the Http_ functions below) whose addresses can be down, cut downloads or change files, a
 //     made-up installed program in a temporary folder, and the real RecompArch-Updater
+//   - an update cut off after every single step, and cut off again while it is being finished: hundreds of
+//     made-up ones in this process (cuts.cpp), and some with the real RecompArch-Updater
 // Every key is made at the start of the run and forgotten at its end: none is in the repository.
 // Usage: recomparch_update_test [path of RecompArch-Updater]   (without it that last step is left out)
 #include "../update_sign/signing.h"
@@ -13,6 +15,7 @@
 #include "net/http.h"
 #include "platform/platform.h"
 #include "ui/updater.h"
+#include "update/apply.h"
 #include "platform/utf8_path.h"
 #include "update/check.h"
 #include "version.h"
@@ -30,6 +33,17 @@
 #include <map>
 #include <set>
 #include <thread>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 namespace fs = std::filesystem;
 using namespace update;
@@ -95,11 +109,18 @@ void Log_Write(int level, const std::string& text)
 fs::path Platform_ExeDir() { return s_root; }
 fs::path Platform_UserDir() { return s_root; }
 fs::path Platform_ExePath() { return s_root / "RecompArch"; }
+struct Ended {};
+void Platform_ExitProcess(int) { throw Ended(); }   // (the test goes on)
 std::vector<std::string> s_started;
+extern update::Lock g_updateLock;   // ui/updater.cpp
+std::pair<int, int> TestCuts();       // cuts.cpp
 bool Platform_ExecProgram(const fs::path& target, const std::vector<std::string>& args, const fs::path&, std::string&)
 {
     s_started = args;
     s_started.insert(s_started.begin(), target.string());
+    for (size_t i = 0; i + 1 < s_started.size(); i++)   // (this process goes on, and the updater would wait for its end)
+        if (s_started[i] == "--pid") s_started[i + 1] = "999999999";
+    g_updateLock.Drop();
     return true;
 }
 bool Http_Get(const std::string& url, std::string& body, std::string& error, HttpProgress*)
@@ -602,17 +623,20 @@ const Files kNew = { { "RecompArch", "program two" }, { "README.md", "read me" }
                      { "big2.dat", Bulk('k', 700000) } };
 const std::string kList = std::string("RecompArch-v1.1.0-") + kPlatform + "-files.json", kZip = std::string("RecompArch-v1.1.0-") + kPlatform + ".zip";
 
+const Files *s_old = &kOld, *s_new = &kNew;
+
 // The installed program v1.0.0 with a player's file, and v1.1.0 at both addresses
 void Setup(const std::function<void(Manifest&)>& change = {}, const std::vector<const signing::PrivateKey*>& keys = { &s_main })
 {
+    g_updateLock.Drop();
     fs::remove_all(s_root);
     fs::create_directories(s_root);
-    for (const auto& [name, body] : kOld) Write(s_root / name, body);
-    Write(s_root / "update_files.json", ListOf(kOld, "v1.0.0", kNow - 9000));
+    for (const auto& [name, body] : *s_old) Write(s_root / name, body);
+    Write(s_root / "update_files.json", ListOf(*s_old, "v1.0.0", kNow - 9000));
     Write(s_root / "saves/mine.sav", "a player's save");
-    const std::string list = ListOf(kNew, "v1.1.0", kNow - 1000);
+    const std::string list = ListOf(*s_new, "v1.1.0", kNow - 1000);
     Zip z;
-    for (const auto& [name, body] : kNew) z.Add("RecompArch/" + name, body);
+    for (const auto& [name, body] : *s_new) z.Add("RecompArch/" + name, body);
     const std::string zip = z.Done();
     Manifest m = Sample();
     m.files = { { kPlatform, "list", kList, list.size(), Sha256Hex(list), kNow - 1000 }, { kPlatform, "zip", kZip, zip.size(), Sha256Hex(zip), kNow - 1000 } };
@@ -688,6 +712,7 @@ void TestUpdater(const char* finisher)
     CHECK(!fs::exists(s_root / "update/files/README.md"));
     if (finisher)
     {
+        g_updateLock.Drop();   // (the hub has ended)
         // the real RecompArch-Updater (its --pid: a process that isn't there; it then starts the
         // "program", which here is a text file: that fails, after the work is done)
         const std::string cmd = "\"" + std::string(finisher) + "\" --dir \"" + s_root.string() + "\" --pid 999999999";
@@ -699,7 +724,9 @@ void TestUpdater(const char* finisher)
         CHECK(r == 0);
         for (const auto& [name, body] : kNew) CHECK(Read(s_root / name) == body);
         CHECK(!fs::exists(s_root / "gone.txt") && Read(s_root / "saves/mine.sav") == "a player's save");
-        CHECK(Updater_CleanUp().empty() && Updater_JustInstalled() == "v1.1.0" && !fs::exists(s_root / "update"));
+        SetEnv("RECOMP_UPDATE_AS", "v1.1.0");   // (the new program looks)
+        CHECK(Updater_CleanUp().empty() && Updater_JustInstalled() == "v1.1.0" && !Updater_WasCutOff() && !fs::exists(s_root / "update"));
+        SetEnv("RECOMP_UPDATE_AS", "");
     }
 
     // GitHub's files changed (a taken-over account), the list or the zip: the second address has the right ones
@@ -940,10 +967,311 @@ void TestUpdater(const char* finisher)
     CHECK(CheckNow() == UpdateState::Available && Install() == UpdateState::Failed && Said("no checksum"));
     s_keys = keys;
 }
+
+// ---- an update that is cut off, with the real RecompArch-Updater
+const std::string kUpdater = kUpdaterFile;
+const std::string kKeys = "shadercache/a_keys.bin";
+Files s_cutOld, s_cutNew;
+
+// Starts RecompArch-Updater (path and arguments), ended after its stop-th change on the disk (0: not); its exit code
+// (Started is the one that was built: on Windows the virus scanner looks at each new program for a second or two.)
+std::string s_finisher;
+int RunUpdater(std::vector<std::string> command, int stop, bool copy = false)
+{
+    if (!copy) command[0] = s_finisher;
+    std::string cmd;
+    for (const std::string& part : command) cmd += (cmd.empty() ? "\"" : " \"") + part + "\"";
+    g_updateLock.Drop();   // (the hub has ended)
+    SetEnv("RECOMP_UPDATER_STOP", stop ? std::to_string(stop) : "");
+#ifdef _WIN32
+    const int r = std::system(("\"" + cmd + "\"").c_str());
+#else
+    const int status = std::system(cmd.c_str()), r = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+#endif
+    SetEnv("RECOMP_UPDATER_STOP", "");
+    return r;
+}
+void Copy(const fs::path& from, const fs::path& to)
+{
+    fs::remove_all(to);
+    fs::copy(from, to, fs::copy_options::recursive);
+}
+// Every file as this release has it, the player's key list with what he added, and nothing else gone
+bool Whole(const Files& files, const std::string& keys)
+{
+    for (const auto& [name, body] : files)
+        if (Read(s_root / name) != (name == kKeys ? keys : body)) return false;
+    return Read(s_root / "saves/mine.sav") == "a player's save" && fs::exists(s_root / "gone.txt") == (files.count("gone.txt") > 0) &&
+           fs::exists(s_root / "zz/new.txt") == (files.count("zz/new.txt") > 0) &&
+           Read(s_root / "update_files.json").find(&files == &s_cutNew ? "\"v1.1.0\"" : "\"v1.0.0\"") != std::string::npos;
+}
+bool IsNew() { return Whole(s_cutNew, "key1 mine key2 "); }
+bool IsOld() { return Whole(s_cutOld, "key1 mine "); }
+// The hub starts, the old or the new program, whichever is there: what it shows, and s_started
+std::string StartHub()
+{
+    const std::string program = Read(s_root / "RecompArch");
+    SetEnv("RECOMP_UPDATE_AS", program == "program two" ? "v1.1.0" : program == "program three" ? "v1.2.0" : "v1.0.0");
+    s_started.clear();
+    if (!Updater_AtStart()) throw Ended();
+    const std::string shown = s_started.empty() ? Updater_CleanUp() : "";
+    SetEnv("RECOMP_UPDATE_AS", "");
+    return shown;
+}
+
+void TestCutOff(const char* finisher)
+{
+    s_finisher = finisher;
+#ifdef _WIN32
+    if (!s_finisher.ends_with(".exe")) s_finisher += ".exe";   // (cmd.exe finds it without, a file is read by its whole name)
+#endif
+    const std::string updater = Read(s_finisher);
+    if (!CHECK(updater.size() > 10000)) return;
+    s_cutOld = { { "CREDITS.md", "old credits" }, { "RecompArch", "program one" }, { "README.md", "read me" }, { "gone.txt", "gone" }, { "usb.dll", "library one" },
+                 { kUpdater, "an old updater" }, { kKeys, "key1 " }, { "tools/build.py", "old tool" } };
+    s_cutNew = { { "CREDITS.md", "new credits" }, { "RecompArch", "program two" }, { "README.md", "read me" }, { "zz/new.txt", "new" }, { "usb.dll", "library two" },
+                 { kUpdater, updater }, { kKeys, "key2 " }, { "tools/build.py", "new tool" } };
+    s_old = &s_cutOld;
+    s_new = &s_cutNew;
+    Setup();
+    Write(s_root / kKeys, "key1 mine ");
+    CHECK(CheckNow() == UpdateState::Available && Install() == UpdateState::Ready && IsOld());
+    // (another hub, started meanwhile, may not touch it, and an updater that comes too early waits)
+    {
+        Lock other;
+        CHECK(other.Take(s_root, false) == Lock::State::Hub);
+    }
+    g_updateLock.Drop();
+    fs::path ready = s_root;
+    ready += "_ready";
+    Copy(s_root, ready);
+    const std::vector<std::string> first = { s_finisher, "--dir", s_root.string(), "--pid", "999999999" };
+
+    // cut off after each change, then finished by the copy of the updater that the hub starts
+    int cuts = 0;
+    for (int n = 1;; n++)
+    {
+        Copy(ready, s_root);
+        const int r = RunUpdater(first, n);
+        if (r != 9)
+        {
+            CHECK(r == 0 && IsNew() && StartHub().empty() && s_started.empty());
+            break;
+        }
+        cuts++;
+        StartHub();
+        if (!s_started.empty())
+        {
+            CHECK(Read(s_started[0]) == updater);
+            RunUpdater(s_started, 0, n % 8 == 0);
+            CHECK(StartHub().empty() && s_started.empty() && Updater_WasCutOff() && IsNew());
+        }
+        if (!CHECK((IsNew() || IsOld()) && !fs::exists(s_root / "update"))) std::printf("    cut after change %d\n", n);
+    }
+    CHECK(cuts > 30);
+
+    // a full disk: nothing was changed, and it says why
+    Copy(ready, s_root);
+    SetEnv("RECOMP_UPDATER_FULL", "1");
+    CHECK(RunUpdater(first, 0) == 1 && IsOld());
+    SetEnv("RECOMP_UPDATER_FULL", "");
+    CHECK(StartHub().find("disk full") != std::string::npos && s_started.empty() && IsOld());
+
+    // the hub installs nothing over an update that isn't finished
+    Copy(ready, s_root);
+    CHECK(RunUpdater(first, 28) == 9 && JournalThere(s_root));
+    CHECK(CheckNow() == UpdateState::Available && Install() == UpdateState::Failed && Said("hasn't been finished") && JournalThere(s_root));
+
+    // started by hand in the program's folder, on what a cut left: it finishes that; and with nothing to do it says so
+    Copy(ready, s_root);
+    CHECK(RunUpdater(first, 28) == 9 && JournalThere(s_root) && !IsNew());
+    const fs::path byHand = s_root / "updating" / kUpdater;
+    CHECK(RunUpdater({ byHand.string() }, 0, true) == 0 && IsNew());
+    fs::permissions(s_root / kUpdater, fs::perms::owner_exec, fs::perm_options::add);   // (the made-up list doesn't say it)
+    CHECK(StartHub().empty() && s_started.empty() && RunUpdater({ (s_root / kUpdater).string() }, 0, true) == 2);
+
+#ifdef _WIN32
+    // files in use: one that programs may move meanwhile (as a program that runs) is replaced, one that is held fast
+    // is not: then all is as it was, at the latest at the next start
+    for (const char* name : { "tools/build.py", "RecompArch" })
+        for (const DWORD share : { (DWORD)FILE_SHARE_READ | FILE_SHARE_DELETE, (DWORD)FILE_SHARE_READ, (DWORD)0 })
+        {
+            Copy(ready, s_root);
+            const HANDLE held = CreateFileW((s_root / name).c_str(), GENERIC_READ, share, nullptr, OPEN_EXISTING, 0, nullptr);
+            CHECK(held != INVALID_HANDLE_VALUE);
+            const int r = RunUpdater(first, 0);
+            CHECK(r == (share & FILE_SHARE_DELETE ? 0 : 1));
+            CloseHandle(held);
+            StartHub();
+            if (!s_started.empty()) RunUpdater(s_started, 0), StartHub();
+            CHECK(share & FILE_SHARE_DELETE ? IsNew() : IsOld());
+        }
+    // a write-protected file is replaced, and its copy cleared away
+    Copy(ready, s_root);
+    SetFileAttributesW((s_root / "tools/build.py").c_str(), FILE_ATTRIBUTE_READONLY);
+    CHECK(RunUpdater(first, 0) == 0 && IsNew() && StartHub().empty() && !fs::exists(s_root / "updating/backup"));
+#endif
+
+    // the hub is started while the updater is at work: it ends
+    Copy(ready, s_root);
+    Lock lock;
+    CHECK(lock.Take(s_root, true) == Lock::State::Ours);
+    bool ended = false;
+    try { StartHub(); }
+    catch (const Ended&) { ended = true; }
+    SetEnv("RECOMP_UPDATE_AS", "");
+    CHECK(ended && s_started.empty() && fs::exists(s_root / "update/files"));
+    lock.Drop();
+
+    std::printf("cut off: %d cuts with the real updater\n", cuts);
+    std::error_code ec;
+    fs::remove_all(ready, ec);
+    s_old = &kOld;
+    s_new = &kNew;
+}
+
+// ---- what a reviewer broke at 819531f7, with the real RecompArch-Updater: each came from working out what was
+// done from which files are there
+constexpr int kMany = 300;   // (so many small files, so that there is time to come in between)
+
+// A program that only waits: this test itself, started with --wait (the hub that is just ending). Its process id
+long StartWaiting(const char* self, int seconds)
+{
+#ifdef _WIN32
+    std::wstring line = L"\"" + fs::path(self).wstring() + L"\" --wait " + std::to_wstring(seconds);
+    STARTUPINFOW si{ sizeof(si) };
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return 0;
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return (long)pi.dwProcessId;
+#else
+    const pid_t child = fork();
+    if (child == 0)
+    {
+        execl(self, self, "--wait", std::to_string(seconds).c_str(), (char*)nullptr);
+        _exit(1);
+    }
+    std::thread([child] { waitpid(child, nullptr, 0); }).detach();   // (or it stays as a dead process that is still there)
+    return child;
+#endif
+}
+// A new file goes away wherever it waits, as when a virus scanner takes it
+void Vanish(const std::string& name)
+{
+    std::error_code ec;
+    for (const char* folder : { "update/files", "update/copies/new", "updating/new" }) fs::remove(s_root / folder / name, ec);
+}
+// The program is started, and the updater when it asks for it, until nothing is left to do
+void StartUntilDone()
+{
+    for (int i = 0; i < 4; i++)
+    {
+        StartHub();
+        if (s_started.empty()) return;
+        RunUpdater(s_started, 0);
+    }
+}
+bool SaysInstalled() { return Read(s_root / "update/result.txt").starts_with("ok\t"); }
+
+void TestFaults(const char* self)
+{
+    Files oldFiles = s_cutOld, newFiles = s_cutNew;
+    for (int i = 0; i < kMany; i++)
+    {
+        const std::string name = "m/" + std::to_string(1000 + i) + ".txt";
+        s_cutOld[name] = "old " + name;
+        s_cutNew[name] = "new " + name;
+    }
+    s_old = &s_cutOld;
+    s_new = &s_cutNew;
+    Setup();
+    Write(s_root / kKeys, "key1 mine ");
+    CHECK(CheckNow() == UpdateState::Available && Install() == UpdateState::Ready && IsOld());
+    g_updateLock.Drop();
+    fs::path ready = s_root;
+    ready += "_ready";
+    Copy(s_root, ready);
+    const std::vector<std::string> first = { s_finisher, "--dir", s_root.string(), "--pid", "999999999" };
+
+    // 1. a new file vanishes while an ordinary update runs: never "installed" with an old file left in place
+    // 2. ... and another one can't be put in place: the old file stays
+    for (const bool blocked : { false, true })
+    {
+        Copy(ready, s_root);
+        if (blocked) Write(s_root / "zz", "in the way");
+        int code = -1;
+        std::thread updater([&] { code = RunUpdater(first, 0); });
+        for (int i = 0; i < 20000 && Read(s_root / "RecompArch") != "program two" && Read(s_root / "update/result.txt").empty(); i++)
+            std::this_thread::sleep_for(std::chrono::microseconds(500));
+        Vanish("tools/build.py");
+        updater.join();
+        if (blocked) fs::remove(s_root / "zz");
+        CHECK(!SaysInstalled() || IsNew());
+        StartUntilDone();
+        if (!CHECK(IsNew() || IsOld())) std::printf("    a new file vanished%s: tools/build.py is \"%s\"\n", blocked ? ", another is in the way" : "", Read(s_root / "tools/build.py").c_str());
+    }
+
+    // 3. a newer release unpacked by hand over a program whose update was cut off: it stays as it is
+    {
+        Copy(ready, s_root);
+        CHECK(RunUpdater(first, 900) == 9 && Read(s_root / "RecompArch") == "program two" && Read(s_root / "tools/build.py") == "old tool");
+        Files byHand;
+        for (const auto& [name, body] : s_cutNew) byHand[name] = name == "RecompArch" ? "program three" : "by hand " + name;
+        for (const auto& [name, body] : byHand)
+        {
+            fs::remove(s_root / name);   // (as programs that unpack do)
+            Write(s_root / name, body);
+        }
+        fs::remove(s_root / "update_files.json");
+        Write(s_root / "update_files.json", ListOf(byHand, "v1.2.0", kNow));
+        StartUntilDone();
+        int changed = 0;
+        for (const auto& [name, body] : byHand) changed += Read(s_root / name) != body;
+        if (!CHECK(changed == 0)) std::printf("    unpacked by hand: %d of %zu files changed\n", changed, byHand.size());
+    }
+
+    // 4. the updater can't run on this PC: the program starts every second time
+    {
+        Copy(ready, s_root);
+        CHECK(RunUpdater(first, 900) == 9 && Read(s_root / "RecompArch") == "program two" && Read(s_root / "tools/build.py") == "old tool");
+        std::string seen;
+        for (int i = 0; i < 9; i++) seen += StartHub().empty() && !s_started.empty() ? 'u' : 'p';
+        if (!CHECK(seen == "upupupupu")) std::printf("    starts: %s\n", seen.c_str());
+    }
+
+    // 5. the program started again after the updater was, and before that changed anything: the folder stays
+    {
+        Copy(ready, s_root);
+        std::vector<std::string> command = first;
+        const long hub = StartWaiting(self, 8);
+        CHECK(hub != 0);
+        command[4] = std::to_string(hub);
+        std::thread updater([&] { RunUpdater(command, 0); });
+        std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+        bool ended = false;
+        try { StartHub(); }
+        catch (const Ended&) { ended = true; }
+        CHECK(ended && fs::exists(s_root / "update/files/zz/new.txt"));
+        updater.join();
+        CHECK(IsNew());
+    }
+    std::error_code ec;
+    fs::remove_all(ready, ec);
+    s_cutOld = oldFiles;
+    s_cutNew = newFiles;
+    s_old = &kOld;
+    s_new = &kNew;
+}
 }   // namespace
 
 int main(int argc, char** argv)
 {
+    if (argc == 3 && !std::strcmp(argv[1], "--wait"))
+    {
+        std::this_thread::sleep_for(std::chrono::seconds(std::atoi(argv[2])));
+        return 0;
+    }
     signing::NewKey(false, s_main);
     signing::NewKey(true, s_spare);
     signing::NewKey(false, s_stranger);
@@ -962,7 +1290,16 @@ int main(int argc, char** argv)
     TestOffer();
     TestAsking();
     TestKeyFile();
+    SetEnv("RECOMP_UPDATER_QUIET", "1");
     TestUpdater(argc > 1 ? argv[1] : nullptr);
+    g_updateLock.Drop();
+    const auto [cases, wrong] = TestCuts();
+    CHECK(cases > 1000 && wrong == 0);
+    if (argc > 1)
+    {
+        TestCutOff(argv[1]);
+        TestFaults(argv[0]);
+    }
 
     std::error_code ec;
     fs::remove_all(s_root, ec);
