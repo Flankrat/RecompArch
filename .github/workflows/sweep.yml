@@ -1,0 +1,118 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Every console's tests on Linux, built with the compiler's checkers: address and undefined behaviour, and apart from them threads.
+#   gh workflow run sweep.yml -R Flankrat/RecompArch                                        (main, everything)
+#   gh workflow run sweep.yml -R Flankrat/RecompArch -f ref=<branch> -f checks=thread -f only="config_test save_file_test"
+# Started by hand only, and for when GitHub's machines have nothing more important to do: it takes 6 of the 20 at most. The page of the
+# run has the table: which test, what was found, where. What it does and why some findings are only counted: .github/ci/sweep.py
+# This file and .github/ci come from the branch the run was started on, the tests from `ref`.
+name: Checkers
+run-name: "Checkers: ${{ inputs.ref || 'main' }} (${{ inputs.checks || 'both' }})"
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch or commit of this repository (empty: main)"
+        type: string
+        default: ''
+      checks:
+        description: Which checkers
+        type: choice
+        options: [both, address, thread]
+        default: both
+      parts:
+        description: "Only these parts: hub small consoles n3ds program python (empty: all)"
+        type: string
+        default: ''
+      only:
+        description: "Only these tests: config_test test_dreamcast ... (empty: all)"
+        type: string
+        default: ''
+
+# (read-only, and no secret is used)
+permissions:
+  contents: read
+
+concurrency:
+  group: sweep
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      commit: ${{ steps.plan.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Plan
+        id: plan
+        env:
+          SWEEP_REF: ${{ inputs.ref }}
+          SWEEP_CHECKS: ${{ inputs.checks || 'both' }}
+          SWEEP_PARTS: ${{ inputs.parts }}
+          SWEEP_ONLY: ${{ inputs.only }}
+        run: |
+          python -m pip install --quiet --disable-pip-version-check pyyaml==6.0.3
+          python .github/ci/sweep.py plan "$RUNNER_TEMP/plan"
+          cp .github/ci/sweep.py .github/ci/parts.py .github/ci/times.json "$RUNNER_TEMP/plan/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plan
+          path: ${{ runner.temp }}/plan
+          retention-days: 5
+
+  part:
+    name: ${{ matrix.id }}
+    needs: plan
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    env:
+      RECOMP_TOOLCHAIN_CACHE: ${{ github.workspace }}/../llvm-cache
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - uses: actions/download-artifact@v4
+        with:
+          name: plan
+          path: ${{ runner.temp }}/plan
+      - name: Build and test
+        env:
+          PART: ${{ matrix.id }}
+        run: python "$RUNNER_TEMP/plan/sweep.py" run "$RUNNER_TEMP/plan" "$PART"
+      # (never the reports themselves: some are only counted in public)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-${{ matrix.id }}
+          path: ${{ runner.temp }}/plan/result-*.json
+          retention-days: 14
+          overwrite: true
+
+  table:
+    needs: [plan, part]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/all
+      - name: Table
+        run: python3 "$RUNNER_TEMP/all/plan/sweep.py" table "$RUNNER_TEMP/all/plan" "$RUNNER_TEMP/all"
