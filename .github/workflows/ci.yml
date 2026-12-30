@@ -602,6 +602,8 @@ jobs:
       - name: recomparch_xbox_check
         run: |
           build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_check
+          build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_check --frames
+          build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_fixes_check
           build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_order_check
           if [ "$RUNNER_OS" = Linux ]; then build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_wait_check; fi
 

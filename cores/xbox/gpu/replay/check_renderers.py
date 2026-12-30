@@ -16,7 +16,8 @@ import sys
 import tempfile
 
 FIVE = [(r, g, b) for r in range(28, 37) for g in range(195, 210) for b in range(60, 70)]   # (32, 200, 64) in five bits a colour
-OFF = {470: (0, 0, 0), 430: (0, 0, 0), 390: (74, 148, 65)}   # x of the three squares only the fixes draw right: their colours without them
+OFF = {470: (0, 0, 0), 430: (0, 0, 0), 390: (74, 148, 65), 350: (255, 255, 255)}   # x of squares only the fixes draw right: their colours without them
+BONES = (200, 0, 200)
 HERE = os.path.dirname(os.path.abspath(__file__))
 failed = []
 
@@ -101,16 +102,19 @@ def main():
         check(pixel(soft, 336, 48) == (128, 64, 192), "software: a palette in RAM's first mirror")
         r, far = play('far', copies, '--fixes')
         check(far is not None and far[2] == soft[2], 'software: 2D copies from and to impossible addresses are left out (exit %d)' % r.returncode)
+        check(pixel(soft, 350, 30) == (0, 0, 255), 'software: a swizzled A8B8G8R8 texture is blue')
+        check(pixel(soft, 310, 30) == BONES, 'software: a square moved by two bones lies between them')
         check(pixel(soft, 366, 48) == (224, 160, 32), 'software: a surface drawn by its tiled name and read by the other')
         r, safe = play('safe', code, '--fixes')
         check(r.returncode == 0 and "the title's image: 0 bytes overwritten\n" in r.stdout,
               "software: surfaces, clears and copies over the title's code are left out (%s)" % overwritten(r))
         check(safe is not None and safe[2] == soft[2], 'and leave the picture as it is')
-        # the setting on software: none of what came with the graphics-card renderer (patches 0022 to 0029)
+        # without the switch (nv2a_console_fixes; a game's host always sets it): none of what patches 0021 to 0029 put right
         r, off = play('off', plain, '--word', '80CBBCB0')
-        check('word at 80CBBCB0: 0\n' in r.stdout, 'software, as the setting leaves it: no 2D copy is made')   # (a pixel of the copy)
-        check(off is not None and [pixel(off, x, 30) for x in OFF] == list(OFF.values()), 'software, as the setting leaves it: draws as it did before')
-        check(off is not None and pixel(off, 306, 48) == (32, 64, 96), "software, as the setting leaves it: RAM's mirrors hold no vertices, as before")
+        check('word at 80CBBCB0: 0\n' in r.stdout, 'software without the switch: no 2D copy is made')   # (a pixel of the copy)
+        check(off is not None and [pixel(off, x, 30) for x in OFF] == list(OFF.values()), 'software without the switch: draws as it did before')
+        check(off is not None and pixel(off, 310, 30) == BONES, 'software without the switch: a square moved by two bones lies between them all the same (0025)')
+        check(off is not None and pixel(off, 306, 48) == (32, 64, 96), "software without the switch: RAM's mirrors hold no vertices, as before")
         r, gpu = play('gpu', plain, '--gpu', NV2A_VK_NO_MIPS='1')
         if r.returncode == 3:
             print(r.stdout.strip())
@@ -158,6 +162,8 @@ def main():
             check(pixel(full, 470, 30) == (40, 80, 255), 'graphics card: two dot products find texel (10, 20)')
             check(pixel(full, 430, 30) == (40, 80, 255), 'graphics card: a 2D copy of the picture is drawn from')
             check(pixel(full, 390, 30) in FIVE, 'graphics card: a 5:5:5 surface keeps its colours')
+            check(pixel(full, 350, 30) == (0, 0, 255), 'graphics card: a swizzled A8B8G8R8 texture is blue')
+            check(pixel(full, 310, 30) == BONES, 'graphics card: a square moved by two bones lies between them')
             check(pixel(full, 306, 48) == (224, 160, 32), "graphics card: vertices, a surface, a 2D copy and a texture in RAM's first mirror")
             check(pixel(full, 336, 48) == (128, 64, 192), "graphics card: a palette in RAM's first mirror")
             check(pixel(full, 366, 48) == (224, 160, 32), 'graphics card: a surface drawn by its tiled name and read by the other')
