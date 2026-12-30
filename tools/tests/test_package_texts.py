@@ -57,6 +57,8 @@ class PackageTextsTest(unittest.TestCase):
             # (a package without the folder lacks all of them; as check_packages.py names files, below the package's own name)
             self.assertEqual(len(pt.missing([n for n in names if n not in texts])), len(texts), platform)
             self.assertEqual(pt.missing(['p.zip!' + n for n in names]), [], platform)
+            if platform in pt.WL:   # (the program's own folder, not packed)
+                self.assertEqual(pt.missing([n[len('RecompArch/'):] for n in names]), [], platform)
 
     def test_a_text_is_asked_for_only_with_its_part(self):
         names = [n for n in package('linux') if 'recomparch_ps2' not in n and not n.endswith('/play.txt')]
@@ -132,6 +134,7 @@ class PackageTextsTest(unittest.TestCase):
             self.assertTrue(os.path.getsize(os.path.join(tmp, 'licenses', 'SOURCE.txt')))
 
     def test_packages_are_built_without_the_builders_folders(self):
+        self.assertNotIn('CMAKE_SOURCE_DIR', read('cmake', 'app_info.h.in'))   # (a program would hold it)
         for name in ('package_all.ps1', 'package_linux_hub.sh', 'package_android.sh'):
             self.assertIn('-DRECOMP_SHORT_PATHS=ON', read('tools', name), name)
         for data, users in ((rb'C:\Users\Jane\a.cpp', ['Jane']), (b'x="/home/jane-doe/a"', ['jane-doe']), (b'-L/Users/j.d/lib', ['j.d']),

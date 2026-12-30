@@ -194,12 +194,12 @@ def missing(names, platform=None, found=()):
     if not platform:
         return []
     # (the package's own licenses folder is the one highest up: a toolkit in it has one too)
-    tops = [n[:n.index('/licenses/') + 10] for n in (n.replace('!', '/') for n in names) if '/licenses/' in n]
-    top = min(tops, key=lambda t: t.count('/')) if tops else None
-    have = {n.replace('!', '/')[len(top):] for n in names if n.replace('!', '/').startswith(top)} if top else set()
+    paths = ['/' + n.replace('!', '/') for n in names]
+    top = min((p[:p.index('/licenses/') + 10] for p in paths if '/licenses/' in p), key=lambda t: t.count('/'), default=None)
+    have = {p[len(top):] for p in paths if p.startswith(top)} if top else set()
     lack = []
     for file, platforms, _, *needs in TEXTS:
-        if platform in platforms and file not in have and (not needs or any(re.search(needs[0], n.replace('!', '/')) for n in names)):
+        if platform in platforms and file not in have and (not needs or any(re.search(needs[0], p) for p in paths)):
             lack.append(f'licenses/{file}')
     if 'SOURCE.txt' not in have:
         lack.append('licenses/SOURCE.txt')
