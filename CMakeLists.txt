@@ -682,7 +682,7 @@ if(WIN32 OR LINUX OR MACOS)
         target_compile_definitions(recomparch_wiimote_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
     else()
         target_compile_options(recomparch_wiimote_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
-        target_link_options(recomparch_wiimote_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_wiimote_test PRIVATE ${RECOMP_STATIC_CXX})
         target_link_libraries(recomparch_wiimote_test PRIVATE pthread)
     endif()
     set_target_properties(recomparch_wiimote_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
@@ -2256,7 +2256,7 @@ endif()
 
 # recomparch_hub_pipe_test: the hub and its game as two real processes with the real pipes (runtime/platform/<os>/
 # platform.cpp, runtime/log.cpp): a hub that crashes doesn't take the game along before it has saved (tools/hub_pipe_test)
-if(WIN32 OR LINUX)
+if(WIN32 OR LINUX OR MACOS)
     if(WIN32)
         add_executable(recomparch_hub_pipe_test tools/hub_pipe_test/main.cpp runtime/log.cpp runtime/platform/win32/platform.cpp)
         target_link_libraries(recomparch_hub_pipe_test PRIVATE user32 shell32 winmm)
@@ -2265,7 +2265,7 @@ if(WIN32 OR LINUX)
                                                 runtime/platform/linux/crash.cpp)
         target_link_libraries(recomparch_hub_pipe_test PRIVATE SDL3::SDL3 pthread)
         target_compile_options(recomparch_hub_pipe_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
-        target_link_options(recomparch_hub_pipe_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_hub_pipe_test PRIVATE ${RECOMP_STATIC_CXX})
     endif()
     target_include_directories(recomparch_hub_pipe_test PRIVATE runtime ${CMAKE_BINARY_DIR}/game)   # (app_info.h)
     if(MSVC_FRONTEND)
@@ -3164,13 +3164,18 @@ if(LINUX)
 endif()
 if(MACOS)
     # SDL3 and MoltenVK lie beside the program, where it looks for them (@loader_path: the folder
-    # of the file that loads them, macOS's $ORIGIN)
-    set_target_properties(RecompArch PROPERTIES BUILD_RPATH "@loader_path" INSTALL_RPATH "@loader_path"
+    # of the file that loads them, macOS's $ORIGIN); in the app bundle (tools/package_macos.py) in
+    # Contents/Frameworks, the place Apple gives libraries there
+    set(_macos_rpath "@loader_path;@loader_path/../Frameworks")
+    set_target_properties(RecompArch PROPERTIES BUILD_RPATH "${_macos_rpath}" INSTALL_RPATH "${_macos_rpath}"
                                                 BUILD_WITH_INSTALL_RPATH ON)
     add_custom_command(TARGET RecompArch POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_SONAME_FILE:SDL3-shared> ${RECOMP_MOLTENVK_LIB} $<TARGET_FILE_DIR:RecompArch>
         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${RECOMP_MOLTENVK_LICENSE} ${RECOMP_OUT_DIR}/licenses/MoltenVK-LICENSE.txt
         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_SOURCE_DIR}/data/macos/licenses/MoltenVK-parts.txt ${RECOMP_OUT_DIR}/licenses/MoltenVK-parts.txt
+        # (vkd3d-shader is linked in: LGPL-2.1-or-later)
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_BINARY_DIR}/vkd3d-2.1/src/vkd3d_build/LICENSE ${RECOMP_OUT_DIR}/licenses/vkd3d-shader-LICENSE.txt
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_BINARY_DIR}/vkd3d-2.1/src/vkd3d_build/COPYING ${RECOMP_OUT_DIR}/licenses/vkd3d-shader-COPYING.txt
         VERBATIM)
 endif()
 

@@ -3,10 +3,11 @@
 """Plays RecompArch's own GameCube test program from start to end and checks what it answers.
 
   python tools/console_test/run_test.py --exe <the built RecompArch> [--llvm <folder>] [--seconds 60]
-                                        [--kit <folder>] [--build-only]
+                                        [--kit <folder>] [--hub <folder>] [--build-only]
 
   1. make_test_disc.py: compiles program.c for the GameCube and lays it out as an installed game,
      in a hub folder of its own (the program's folder, games/RecompArchTest/)
+     --hub: in this folder instead, for a program whose own folder must stay as it is (macOS's app)
   2. tools/build_game_code.py --new-game: what the hub runs for a game without a recipe: recipe,
      analysis, C++, and the library, with the kit's clang and lld only
      --kit: with the clang, linker and Python of a player's kit (tools/fetch_toolchain.py --dest)
@@ -89,7 +90,8 @@ def build_library(hub, install, llvm, kit=None):
         kit = os.path.abspath(kit)
         nowhere = os.path.join(kit, 'nowhere')   # (macOS's own clang, a stand-in that starts Xcode's, fails with these)
         env = {k: v for k, v in os.environ.items() if k in ('HOME', 'TMPDIR', 'SYSTEMROOT', 'TEMP', 'TMP')}
-        env.update(PATH=nowhere, DEVELOPER_DIR=nowhere, SDKROOT=nowhere)
+        env.update(PATH=nowhere, DEVELOPER_DIR=nowhere, SDKROOT=nowhere,
+                   PYTHONDONTWRITEBYTECODE='1')   # (as the app does: a signed kit stays as it is)
         llvm = os.path.join(kit, 'tools', 'llvm', 'bin')
         python = os.path.join(kit, 'python', *(['python.exe'] if os.name == 'nt' else ['bin', 'python3']))
     if llvm:
@@ -135,11 +137,12 @@ def main():
     ap.add_argument('--exe', required=True, help='the built program (out/RecompArch)')
     ap.add_argument('--llvm', help='folder with clang and lld (default: as tools/build_game_dll.py finds them)')
     ap.add_argument('--kit', help="a player's kit (tools/fetch_toolchain.py --dest): the library is built with it alone")
+    ap.add_argument('--hub', help="the folder with games/ (default: the program's)")
     ap.add_argument('--seconds', type=float, default=60, help='how long the program may take')
     ap.add_argument('--build-only', action='store_true', help='steps 1 and 2 only')
     a = ap.parse_args()
     exe = os.path.abspath(a.exe)
-    hub = os.path.dirname(exe)
+    hub = os.path.abspath(a.hub) if a.hub else os.path.dirname(exe)
     work = os.path.join(hub, 'console_test')
     os.makedirs(work, exist_ok=True)
     folder = os.path.join(hub, 'games', disc.NAME)

@@ -163,6 +163,7 @@ class LibraryTest(unittest.TestCase):
         return head + b"".join(struct.pack("<4I", unit, start, len(spans), len(jumps)) + b"".join(struct.pack("<2I", a, len(d)) for a, d in spans) + struct.pack(f"<{len(jumps)}I", *jumps) + b"".join(d for _, d in spans)
                                for unit, start, spans, *jumps in programs)
 
+    @unittest.skipIf(sys.platform == "darwin", "no PlayStation 2 library on macOS (as above)")
     def test_the_hubs_way(self):
         """tools/build_rom_code.py from the program file to the library: without found code, again, with found code of both kinds, and with a program more."""
         import build_game_dll
@@ -244,6 +245,8 @@ class LibraryTest(unittest.TestCase):
         good = file(*two)
         for bad in (good[:-1], good[:30], file((2, 0, [(0, code)])), file((0, 0, [(0xFF8, code)])), file((1, 0, []))):
             self.assertFalse("vu_programs0.cpp" in build_library.generate(elf, bad)[0])
+        if sys.platform == "darwin":
+            self.skipTest("no PlayStation 2 library on macOS (as above)")
         cxx = clang()
         if not cxx:
             self.skipTest("no clang++")
@@ -326,7 +329,10 @@ class LibraryTest(unittest.TestCase):
         t.join()
         turns.free = lambda: None  # (a system that doesn't say: as many as there are jobs)
         self.assertTrue(turns.fits(1 << 60))
-        self.assertGreater(build_library.free_memory(), 1 << 20)
+        if sys.platform == "darwin":  # (it doesn't say)
+            self.assertIsNone(build_library.free_memory())
+        else:
+            self.assertGreater(build_library.free_memory(), 1 << 20)
 
     def test_what_fails_is_left_out(self):
         """Found code the compiler can't do never fails the build; the program's own code does. What was done isn't done again, what was left out is."""

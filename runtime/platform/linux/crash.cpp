@@ -63,6 +63,7 @@ static const char* DescribeSignal(int sig)
     case SIGSEGV: return "SIGSEGV (invalid memory access)";
     case SIGBUS: return "SIGBUS (bad memory access)";
     case SIGILL: return "SIGILL (illegal instruction)";
+    case SIGTRAP: return "SIGTRAP (the program stopped itself: a check in its code failed)";
     case SIGFPE: return "SIGFPE (arithmetic fault)";
     case SIGABRT: return "SIGABRT (aborted: a library gave up, or a C++ exception was never caught)";
     default: return "signal";
@@ -209,12 +210,12 @@ void Crash_Init()
     // backtrace() allocates on its first call (it loads the unwinder): do that now, not in a crash.
     void* warm[1];
     backtrace(warm, 1);
-    // The fatal signals, on the alternate stack.
+    // The fatal signals, on the alternate stack. (SIGTRAP: what a compiler's __builtin_trap arrives as on ARM; on a PC that is SIGILL)
     struct sigaction sa{};
     sa.sa_sigaction = OnFatalSignal;
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
     sigemptyset(&sa.sa_mask);
-    for (int sig : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT}) sigaction(sig, &sa, nullptr);
+    for (int sig : {SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGFPE, SIGABRT}) sigaction(sig, &sa, nullptr);
     // The sampling signal.
     struct sigaction ss{};
     ss.sa_sigaction = NoteInterruptedAddress;

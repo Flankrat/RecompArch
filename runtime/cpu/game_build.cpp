@@ -209,7 +209,7 @@ bool GameBuild_Start(const GameInfo& game, std::string& error, const std::vector
 #ifdef _WIN32
         fs::path self = Platform_ExeDir() / (std::string(AppInfo::kName) + ".exe");
 #else
-        fs::path self = Platform_ExeDir() / AppInfo::kName;
+        fs::path self = Platform_ExePath();   // (not ExeDir: in a macOS app bundle that is another folder)
 #endif
 #ifndef __ANDROID__   // (the app has no program to try it with: no probe there)
         args.insert(args.end(), { "--probe-exe", Utf8(self) });
