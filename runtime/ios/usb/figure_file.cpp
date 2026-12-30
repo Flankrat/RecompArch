@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // A player's figure file (figure_file.h).
 #include "figure_file.h"
+#include "platform/save_gate.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -13,6 +14,8 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include "../../platform/full_sync.h"
+
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -57,7 +60,7 @@ bool WriteNew(const fs::path& path, const std::vector<uint8_t>& data, const fs::
         good = done > 0;
         if (good) at += (size_t)done;
     }
-    good = (::fsync(fd) == 0 || errno == EINVAL) && good;   // (EINVAL: a file system without it)
+    good = (FullSync(fd) == 0 || errno == EINVAL) && good;   // (EINVAL: a file system without it)
     return ::close(fd) == 0 && good;                        // (a full disk may only show here)
 #endif
 }
@@ -162,6 +165,7 @@ bool FigureFile::Is(const fs::path& other) const
 
 bool FigureFile::Store()
 {
+    const SaveWriting writing;   // (platform/save_gate.h)
     fs::path beside = m_path;
     beside += ".tmp";
     std::error_code ec;
@@ -192,7 +196,7 @@ bool FigureFile::Store()
     if (good)
         if (const int dir = ::open(m_path.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC); dir >= 0)
         {
-            ::fsync(dir);
+            FullSync(dir);
             ::close(dir);
         }
 #endif

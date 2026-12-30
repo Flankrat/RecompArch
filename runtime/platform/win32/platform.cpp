@@ -16,6 +16,7 @@
 #include <mutex>
 #include <thread>
 #include <timeapi.h>   // timeBeginPeriod (winmm)
+#include <tlhelp32.h>   // the list of threads (RaiseSlowThreads)
 
 namespace fs = std::filesystem;
 
@@ -55,12 +56,40 @@ void Platform_LogHost()
     }
 }
 
+static std::atomic<bool> s_ending{ false };   // the program ends: no thread makes itself slower any more (Thread_SetPriority)
+
+// Before the program ends: each of its threads below normal priority becomes a normal one. A process is gone only when each of its threads
+// has run once more to end itself, and on a full computer one below normal gets no processor for seconds. NVIDIA's D3D11 driver keeps one of
+// idle priority, and our own that build shaders are below normal (gx/renderer.cpp): the game had saved and ended, and its process was still
+// there 5 s later. Looked through again until none is left, because one can be made meanwhile
+static void RaiseSlowThreads()
+{
+    s_ending = true;
+    for (int pass = 0, raised = 1; raised && pass < 10; pass++)
+    {
+        raised = 0;
+        const HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);   // (every process' threads: it can't be asked for less)
+        if (all == INVALID_HANDLE_VALUE) return;
+        THREADENTRY32 t{ sizeof(t) };
+        for (BOOL more = Thread32First(all, &t); more; more = Thread32Next(all, &t))
+        {
+            if (t.th32OwnerProcessID != GetCurrentProcessId()) continue;
+            const HANDLE h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION | THREAD_SET_LIMITED_INFORMATION, FALSE, t.th32ThreadID);
+            if (!h) continue;
+            if (GetThreadPriority(h) < THREAD_PRIORITY_NORMAL && SetThreadPriority(h, THREAD_PRIORITY_NORMAL)) raised++;
+            CloseHandle(h);
+        }
+        CloseHandle(all);
+    }
+}
+
 // both are the program ending on purpose: no crash report for this session (crash_report.h)
 void Platform_Terminate(int code)
 {
     void NativeReport_Write();
     NativeReport_Write();   // (the session's last native_report.txt, native_report.h)
     CrashReport_SessionEnd();
+    RaiseSlowThreads();
     // kill the process outright (no DLL detach, no static destructors); TerminateProcess
     // returns before the process is gone, so wait here until it is
     TerminateProcess(GetCurrentProcess(), (UINT)code);
@@ -83,6 +112,7 @@ void Platform_ExitProcess(int code)
     void NativeReport_Write();
     NativeReport_Write();   // (the session's last native_report.txt, native_report.h)
     CrashReport_SessionEnd();
+    RaiseSlowThreads();
     ExitProcess((UINT)code);   // the orderly way out
 }
 
@@ -344,7 +374,7 @@ std::atomic<bool> s_parentGone{ false };
 
 bool Platform_ParentGone() { return s_parentGone; }
 
-std::vector<std::string> Platform_ParentLines()
+void Platform_ParentListen()
 {
     static std::once_flag once;
     std::call_once(once, [] {
@@ -356,6 +386,11 @@ std::vector<std::string> Platform_ParentLines()
             if (pipe) s_parentGone = true;
         }).detach();
     });
+}
+
+std::vector<std::string> Platform_ParentLines()
+{
+    Platform_ParentListen();
     std::lock_guard g(s_parentMutex);
     std::vector<std::string> out;
     out.swap(s_parentLines);
@@ -658,6 +693,7 @@ void Thread_SetName(const char* name)
 
 void Thread_SetPriority(ThreadPriority p)
 {
+    if (s_ending && p != ThreadPriority::TimeCritical) return;   // (RaiseSlowThreads)
     SetThreadPriority(GetCurrentThread(),
                       p == ThreadPriority::TimeCritical ? THREAD_PRIORITY_TIME_CRITICAL : THREAD_PRIORITY_BELOW_NORMAL);
 }

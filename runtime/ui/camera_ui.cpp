@@ -12,7 +12,9 @@
 #include "../motion/pose_onnx.h"
 #endif
 
+#ifndef RECOMP_UI_SDL
 #include <d3d11.h>
+#endif
 #include <imgui.h>
 
 #include <algorithm>
@@ -26,8 +28,10 @@ std::unique_ptr<motion::CameraPlayer> s_preview;
 std::string s_previewFor;          // device|mirror the preview was opened for
 bool s_previewWanted = false;      // the box is ticked
 bool s_previewDrawn = false;       // its page was drawn this frame
+#ifndef RECOMP_UI_SDL
 ID3D11Texture2D* s_tex = nullptr;
-ID3D11ShaderResourceView* s_view = nullptr;
+#endif
+UiTexture* s_view = nullptr;
 uint32_t s_texW = 0, s_texH = 0;
 motion::PoseImage s_picture;
 motion::PoseLandmarks s_body{};
@@ -35,18 +39,26 @@ bool s_found = false;
 
 void FreeTexture()
 {
+#ifdef RECOMP_UI_SDL
+    if (s_view) UiTexture_Free(s_view), s_view = nullptr;
+#else
     if (s_view) s_view->Release(), s_view = nullptr;
     if (s_tex) s_tex->Release(), s_tex = nullptr;
+#endif
     s_texW = s_texH = 0;
 }
 
 void Upload()
 {
-    ID3D11Device* dev = UiImage_Device();
+    UiDevice* dev = UiImage_Device();
     if (!dev || !s_picture.width) return;
     if (s_texW != s_picture.width || s_texH != s_picture.height)
     {
         FreeTexture();
+#ifdef RECOMP_UI_SDL
+        s_view = UiGfx_MakeTexture(dev, s_picture.width, s_picture.height, nullptr, true);
+        if (!s_view) return;
+#else
         D3D11_TEXTURE2D_DESC td{};
         td.Width = s_picture.width, td.Height = s_picture.height;
         td.MipLevels = td.ArraySize = 1;
@@ -59,8 +71,12 @@ void Upload()
             FreeTexture();
             return;
         }
+#endif
         s_texW = s_picture.width, s_texH = s_picture.height;
     }
+#ifdef RECOMP_UI_SDL
+    UiGfx_UpdateTexture(s_view, s_picture.bgra.data(), s_picture.width);
+#else
     ID3D11DeviceContext* ctx = nullptr;
     dev->GetImmediateContext(&ctx);
     if (ctx)
@@ -68,6 +84,7 @@ void Upload()
         ctx->UpdateSubresource(s_tex, 0, nullptr, s_picture.bgra.data(), s_picture.width * 4, 0);
         ctx->Release();
     }
+#endif
 }
 }  // namespace
 

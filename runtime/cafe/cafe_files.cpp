@@ -9,10 +9,14 @@
 #include <set>
 #include <system_error>
 #include <utility>
+#ifndef _WIN32
+#include <sys/resource.h>
+#endif
 
 #include "../install/file_names.h"
 #include "../platform/utf8_path.h"
 #include "cafe_unfinished.h"
+#include "../platform/save_gate.h"
 #include "common/PPCCallback.h"
 #include "coreinit/coreinit_FS.h"
 #include "coreinit/coreinit_Memory.h"
@@ -109,13 +113,16 @@ std::vector<std::string> Parts(const Client& client, const char* path)
 //  - could lead out of the folder, or is a device on Windows: what is written to "nul" is gone
 //    (install/file_names.h);
 //  - ends in a dot or a space on Windows, which drops those: "a." would be "a", and "..." the folder itself;
-//  - isn't UTF-8 (Shift-JIS, say) on Windows, whose conversion throws for it.
+//  - isn't UTF-8 (Shift-JIS, say) on Windows, whose conversion throws for it, and on macOS, whose disks
+//    refuse it.
 // Elsewhere the last two are names like any other.
 fs::path NameOnPc(const std::string& name)
 {
     if (!FileName_IsPlain(name)) return {};
 #ifdef _WIN32
     if (name.back() == '.' || name.back() == ' ') return {};
+#elif defined(__APPLE__)
+    if (!Utf8_IsValid(name)) return {};
 #endif
     try { return PathFromUtf8(name); }
     catch (const std::system_error&) { return {}; }
@@ -265,6 +272,7 @@ void Wrote(OpenFile& open)
 }
 void Tidy()
 {
+    const SaveWriting writing;   // (all that is due now, not only each file: platform/save_gate.h)
     PlaceOpenOnes();
     unfinished::Settle();
     if (const std::string trouble = unfinished::Trouble(); !trouble.empty()) TellPlayer("A save could not be put in its place yet", trouble);
@@ -657,12 +665,22 @@ void InitializeFiles(const std::string& contentFolder, const std::string& saveFo
 #ifdef _WIN32
     // (Microsoft's C library stops at 512 open files, the console at kMostHandles; twice that leaves room for ours)
     if (_getmaxstdio() < 2 * (int)kMostHandles) _setmaxstdio(2 * (int)kMostHandles);
+#else
+    // (the same elsewhere: a program started from the Mac's Finder may have 256 files open until it asks for more)
+    rlimit files{};
+    const rlim_t wanted = 2 * kMostHandles;
+    if (!getrlimit(RLIMIT_NOFILE, &files) && files.rlim_cur < wanted)
+    {
+        files.rlim_cur = std::min(wanted, files.rlim_max);
+        setrlimit(RLIMIT_NOFILE, &files);
+    }
 #endif
 }
 void ResetFiles(bool cutOff)
 {
     // (one that could not be written all the way, the disk full say, gets its old content back also when the game
     // leaves by itself without closing it: else the half file would stay and the old save be thrown away)
+    const SaveWriting writing;   // (from the first file that is closed to the last that takes its place)
     SetIdleWork(nullptr);        // (the works' thread has ended already: End below does the last tidying)
     std::vector<fs::path> whole;
     for (const OpenFile& open : s_open)

@@ -249,7 +249,20 @@ void TestStopThenEnd()
     Check(wait([] { return s_stopped.load(); }), "(the hanging family is let go)");
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     Check(s_ends == 2, "the end comes once");
+    // a family that answers that its console isn't through (the game's thread may still be saving): it gets the rest of the time,
+    // and the program is told that it wasn't through
+    static std::atomic<bool> answered{ false };
+    RaFamily failing = Fake();
+    failing.stop = [](RaGame*) { answered = true; return RA_ERR_FAILED; };
+    Family_SetActive(&failing, nullptr);
+    s_toldStopped = true;
+    Check(!Family_Stop() && answered.exchange(false), "a stop that failed is passed on");
+    const auto asked = std::chrono::steady_clock::now();
+    Family_StopThenEnd(end, 1000);
+    Check(wait([] { return s_ends == 3; }) && answered && !s_toldStopped, "a family that says it isn't through is not taken for one that is");
+    Check(std::chrono::steady_clock::now() - asked >= std::chrono::milliseconds(1000), "and has all of the time to come to its end");
     Family_SetActive(nullptr, nullptr);
+    Check(Family_Stop(), "without a family there is nothing to wait for");
 }
 
 // A family whose start() comes back as soon as its stop() is called, and which saves after that

@@ -60,6 +60,7 @@ struct SaveFile : VFile
 
     bool Store()
     {
+        const SaveWriting writing;   // (from the comparison to what is remembered: platform/save_gate.h)
         if (stored.size() == size && std::equal(stored.begin(), stored.end(), room.get()))
         {
             // (the last write was blocked, and the game has put back since what the file holds, by deleting its save, say: what waits

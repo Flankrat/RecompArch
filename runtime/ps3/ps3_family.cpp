@@ -45,6 +45,7 @@ struct RaGame
     std::mutex lock;
     std::condition_variable changed;
     bool running = false, paused = false, stopping = false, over = false; // under lock
+    bool saved = false;                                                   // under lock: the program is over and its saves are settled
     // the newest picture that wasn't shown yet (blue, green, red, unused); under lock
     std::vector<uint32_t> picture;
     int width = 0, height = 0;
@@ -207,6 +208,25 @@ void ShowPictures(RaGame* game)
 
 void Play(RaGame* game)
 {
+    // (the card first: its driver can take seconds to start on a full computer, and until the program runs Stop has nothing to wait for)
+#ifdef PS3_CARD
+    const char* const how = game->host->setting(game->host, "ps3.graphics");
+    if (!how || std::strcmp(how, "processor") != 0)
+    {
+        std::string what;
+        if (ps3::rsx::card::Start(what))
+        {
+            Say(RA_LOG_INFO, "drawing with the graphics card: " + what);
+            ps3::rsx::g_keep = ps3::rsx::card::Keep(), ps3::rsx::g_card = ps3::rsx::card::Draw;
+            ps3::rsx::card::g_lost = [] {
+                Say(RA_LOG_ERROR, "the graphics card stopped answering: the processor draws from now on");
+                s_game->host->notice(s_game->host, RA_NOTICE_WARNING, "The graphics card stopped answering",
+                                     "The game goes on, but the PC's processor draws it, which is slow. Save, and start the game again.");
+            };
+        }
+        else Say(RA_LOG_WARN, "drawing with the processor, which is slow: " + what);
+    }
+#endif
     bool runs;
     {
         std::lock_guard lock(game->lock);
@@ -214,32 +234,15 @@ void Play(RaGame* game)
     }
     if (runs)
     {
-#ifdef PS3_CARD
-        const char* const how = game->host->setting(game->host, "ps3.graphics");
-        if (!how || std::strcmp(how, "processor") != 0)
-        {
-            std::string what;
-            if (ps3::rsx::card::Start(what))
-            {
-                Say(RA_LOG_INFO, "drawing with the graphics card: " + what);
-                ps3::rsx::g_keep = ps3::rsx::card::Keep(), ps3::rsx::g_card = ps3::rsx::card::Draw;
-                ps3::rsx::card::g_lost = [] {
-                    Say(RA_LOG_ERROR, "the graphics card stopped answering: the processor draws from now on");
-                    s_game->host->notice(s_game->host, RA_NOTICE_WARNING, "The graphics card stopped answering",
-                                         "The game goes on, but the PC's processor draws it, which is slow. Save, and start the game again.");
-                };
-            }
-            else Say(RA_LOG_WARN, "drawing with the processor, which is slow: " + what);
-        }
-#endif
         ps3::g_ppu_missed = game->missed_list.empty() ? nullptr : [](uint32_t at) { s_game->missed.insert(at); };
         const ps3::lv2::Outcome r = ps3::lv2::RunProgram(game->program, game->options);
         ps3::g_ppu_missed = nullptr;
+        {
+            std::lock_guard lock(game->lock);
+            game->saved = true;
+        }
+        game->changed.notify_all();
         if (!game->text.empty()) Print(0, "\n", 1);
-#ifdef PS3_CARD
-        ps3::rsx::g_keep = nullptr, ps3::rsx::g_card = nullptr;
-        ps3::rsx::card::Stop();
-#endif
         for (int port = 0; port < 4; port++) Rumble(port, false, 0);
         if (r.end == End::Exited) Say(RA_LOG_INFO, r.stopped ? "the program was ended: it did not leave by itself" : "the program ended itself (" + std::to_string(r.code) + ")");
         else
@@ -251,6 +254,14 @@ void Play(RaGame* game)
         Say(RA_LOG_INFO, "instructions interpreted: " + std::to_string(ps3::g_ppu_interpreted.load()));
         WriteMissed(*game);
     }
+    // (the card last: on a full computer its driver can take seconds, and Stop waits only for the saves)
+#ifdef PS3_CHECKS
+    if (const char* slow = std::getenv("RECOMP_TEST_SLOW_GRAPHICS")) std::this_thread::sleep_for(std::chrono::milliseconds(std::atoi(slow)));
+#endif
+#ifdef PS3_CARD
+    ps3::rsx::g_keep = nullptr, ps3::rsx::g_card = nullptr;
+    ps3::rsx::card::Stop();
+#endif
     {
         std::lock_guard lock(game->lock);
         game->over = true;
@@ -370,20 +381,25 @@ RaRunState State(RaGame* game)
 }
 // The program is asked to leave, as the console's menu does it, so that it can save. Many never listen: if nobody has
 // taken the message after kNobody, or the program is still there after kPatience, it is ended. The host waits 5 seconds.
+// Once its saves are settled the answer is yes: what is left (the graphics card is put away) gets kLastThings and no more.
 int Stop(RaGame* game)
 {
-    constexpr std::chrono::milliseconds kNobody{ 500 }, kPatience{ 2500 }, kAll{ 4900 }; // (after StopProgram it may finish a file first; a busy PC needs all the time there is)
+    constexpr std::chrono::milliseconds kNobody{ 500 }, kPatience{ 2500 }, kLastThings{ 1000 }, kAll{ 4900 }; // (after StopProgram it may finish a file first; a busy PC needs all the time there is)
     const auto end = std::chrono::steady_clock::now() + kAll;
     std::unique_lock lock(game->lock);
     game->stopping = true;
     if (!game->running || game->over) return RA_OK;
     ps3::lv2::RequestExit();
     ps3::lv2::HoldProgram(false);
-    const auto over = [&] { return game->over; };
-    if (game->changed.wait_for(lock, kNobody, over)) return RA_OK;
-    if (!ps3::lv2::ExitWaits() && game->changed.wait_for(lock, kPatience - kNobody, over)) return RA_OK;
+    const auto saved = [&] { return game->saved || game->over; };
+    const auto lastThings = [&] {
+        game->changed.wait_until(lock, std::min(end, std::chrono::steady_clock::now() + kLastThings), [&] { return game->over; });
+        return RA_OK;
+    };
+    if (game->changed.wait_for(lock, kNobody, saved)) return lastThings();
+    if (!ps3::lv2::ExitWaits() && game->changed.wait_for(lock, kPatience - kNobody, saved)) return lastThings();
     ps3::lv2::StopProgram();
-    return game->changed.wait_until(lock, end, over) ? RA_OK : RA_ERR_FAILED;
+    return game->changed.wait_until(lock, end, saved) ? lastThings() : RA_ERR_FAILED;
 }
 } // namespace
 

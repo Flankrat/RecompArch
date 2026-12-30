@@ -412,10 +412,16 @@ void Play()
     {
         Tell("The game stopped", std::string("RecompArch's Vita part failed: ") + e.what());
     }
+    {
+        std::lock_guard lock(s_game->lock);
+        s_game->over = true;
+        s_game->changed.notify_all();
+    }
+    // (only now: the saves are through, and on a full computer the driver can take seconds to put the card away. Stop doesn't wait for that)
+#ifdef VITA_CHECKS
+    if (const char* slow = std::getenv("RECOMP_TEST_SLOW_GRAPHICS")) std::this_thread::sleep_for(std::chrono::milliseconds(std::atoi(slow)));
+#endif
     s_game->card.reset();
-    std::lock_guard lock(s_game->lock);
-    s_game->over = true;
-    s_game->changed.notify_all();
 }
 
 // The console's thread. Compiled functions call each other on the PC's stack, as deep as the program does on its own, so it gets a large one

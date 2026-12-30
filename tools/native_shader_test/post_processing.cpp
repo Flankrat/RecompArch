@@ -39,10 +39,13 @@ int PostProcessingTexts()
     // #include: a file of the user's Shaders folder that includes another
     std::error_code ignored;
     fs::create_directories(UserShaderDir(), ignored);
-    // (its name isn't UTF-8: the bytes of an old editor's file; on Windows the letter they stand for)
+    // (its name isn't UTF-8: the bytes of an old editor's file; on Windows the letter they stand for, and
+    // on macOS too, whose disks take UTF-8 names only)
     std::ofstream(UserShaderDir() / "outer.inc") << "#include <inn\xE9r.inc>\nfloat4 Outer() { return Inner() * 0.5; }\n";
-    #ifdef _WIN32
+#ifdef _WIN32
     const fs::path inner = L"inn\x00E9r.inc";
+#elif defined(__APPLE__)
+    const fs::path inner = PathFromUtf8("inn\xC3\xA9r.inc");
 #else
     const fs::path inner = "inn\xE9r.inc";
 #endif

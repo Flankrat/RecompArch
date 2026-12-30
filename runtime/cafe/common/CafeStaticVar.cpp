@@ -4,7 +4,8 @@
 // MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 //
 // From Cemu, src/Common/CafeStaticVar.cpp, commit cf79c58637cd.
-// Modified for RecompArch: the IOSU half left out; the memory comes from cafe::AllocSystem.
+// Modified for RecompArch: the IOSU half left out; the memory comes from cafe::AllocSystem; the mutex is
+// never destroyed.
 #include "../cafe_base.h"
 
 namespace
@@ -16,13 +17,21 @@ namespace
 		return static_cast<uint32>(aligned);
 	}
 
-	std::mutex s_cafeStaticDataMutex;
+	// Used by the constructors and destructors of static objects in many files, whose order nobody sets. So it is
+	// made when it is first needed and never destroyed: on macOS (libc++) locking a destroyed mutex throws, and
+	// every program ended with that after its last line. Elsewhere destroying a mutex does nothing, and it went
+	// unnoticed (tools/tests/test_cafe_static_var.py shows it on every system).
+	std::mutex& StaticDataMutex()
+	{
+		static std::mutex* const s_mutex = new std::mutex;
+		return *s_mutex;
+	}
 }
 
 CafeStaticVarBase::CafeStaticVarBase(CafeStaticData& owner, uint32 size, uint32 alignment)
 	: m_owner(&owner), m_size(size), m_alignment(alignment)
 {
-	std::unique_lock _l(s_cafeStaticDataMutex);
+	std::unique_lock _l(StaticDataMutex());
 	if (!owner.m_vars)
 		owner.m_vars = new std::vector<CafeStaticVarBase*>();
 	owner.m_vars->push_back(this);
@@ -30,7 +39,7 @@ CafeStaticVarBase::CafeStaticVarBase(CafeStaticData& owner, uint32 size, uint32 
 
 CafeStaticVarBase::~CafeStaticVarBase()
 {
-	std::unique_lock _l(s_cafeStaticDataMutex);
+	std::unique_lock _l(StaticDataMutex());
 	if (m_owner)
 	{
 		cemu_assert(!m_owner->IsAllocated());
@@ -40,7 +49,7 @@ CafeStaticVarBase::~CafeStaticVarBase()
 
 void CafeStaticData::Allocate()
 {
-	std::unique_lock _l(s_cafeStaticDataMutex);
+	std::unique_lock _l(StaticDataMutex());
 	if (!m_vars)
 		return; // empty
 	cemu_assert_debug(!m_allocation);
@@ -70,7 +79,7 @@ void CafeStaticData::Allocate()
 
 void CafeStaticData::Deallocate()
 {
-	std::unique_lock _l(s_cafeStaticDataMutex);
+	std::unique_lock _l(StaticDataMutex());
 	if (!m_vars)
 		return; // empty
 	cemu_assert(m_allocation);
@@ -81,7 +90,7 @@ void CafeStaticData::Deallocate()
 
 CafeStaticData::~CafeStaticData()
 {
-	std::unique_lock _l(s_cafeStaticDataMutex);
+	std::unique_lock _l(StaticDataMutex());
 	if (!m_vars)
 		return;
 	for (auto& it : *m_vars)

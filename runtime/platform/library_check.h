@@ -7,7 +7,7 @@
 // so before this only the game itself found out, at its start.
 //
 // What it can't see: changed bytes inside a whole file; on Windows, a file of the right size whose end
-// was never written. macOS: its libraries (Mach-O) aren't looked at, the system judges them.
+// was never written; the same on macOS, whose signature the system checks when a part is touched.
 #pragma once
 
 #include <algorithm>
@@ -18,13 +18,60 @@
 #include <string>
 #include <system_error>
 
+// macOS' kind of library (Mach-O, 64 bit), for Apple silicon. On every system, so that every system's test checks it
+// (tools/gamedll_test). A file for several processors at once ("universal") is left to the system: ours never are.
+inline std::string LibraryFile_MachOProblem(const std::filesystem::path& file)
+{
+    static constexpr const char* kCut = "part of the file is missing";
+    std::error_code ec;
+    const uint64_t size = std::filesystem::file_size(file, ec);
+    if (ec) return {};
+    std::ifstream f(file, std::ios::binary);
+    if (!f) return {};
+    if (!size) return "the file is empty";
+    auto inside = [size](uint64_t at, uint64_t bytes) { return at <= size && bytes <= size - at; };
+    auto read = [&](uint64_t at, void* out, size_t bytes) {
+        if (!inside(at, bytes)) return false;
+        f.clear();
+        f.seekg((std::streamoff)at);
+        return (bool)f.read((char*)out, (std::streamsize)bytes);
+    };
+    auto u32 = [](const uint8_t* p) { uint32_t v; std::memcpy(&v, p, 4); return v; };
+    auto u64 = [](const uint8_t* p) { uint64_t v; std::memcpy(&v, p, 8); return v; };
+    // The header names the processor and how many "load commands" follow. Each part of the file that is
+    // loaded has one, and so has the signature, which stands last: all their bytes must lie inside
+    // (<mach-o/loader.h> describes the format; the numbers here are written out)
+    uint8_t h[32];
+    if (!read(0, h, sizeof(h))) return kCut;
+    if (u32(h) == 0xBEBAFECAu || u32(h) == 0xBFBAFECAu) return {};   // (universal)
+    if (u32(h) != 0xFEEDFACFu) return "it isn't a library file";
+    if (u32(h + 4) != 0x0100000Cu) return "it was made for another kind of processor";   // (ARM, 64 bit)
+    uint64_t at = sizeof(h);
+    for (uint32_t n = 0; n < u32(h + 16); n++)
+    {
+        uint8_t c[56];
+        if (!read(at, c, 8)) return kCut;
+        const uint32_t kind = u32(c), bytes = u32(c + 4);
+        if (bytes < 8 || !inside(at, bytes)) return kCut;
+        if (kind == 0x19 /* a part of the memory */ && bytes >= sizeof(c))
+        {
+            if (!read(at, c, sizeof(c)) || !inside(u64(c + 40), u64(c + 48))) return kCut;
+        }
+        else if (kind == 0x1D /* the signature */ && bytes >= 16)
+        {
+            if (!read(at, c, 16) || !inside(u32(c + 8), u32(c + 12))) return kCut;
+        }
+        at += bytes;
+    }
+    return {};
+}
+
 // What is wrong with it in a few words, or "" when nothing is (also when it can't be opened or isn't
 // there: loading it says why). Takes no memory for what the file claims about itself.
 inline std::string LibraryFile_Problem(const std::filesystem::path& file)
 {
 #ifdef __APPLE__
-    (void)file;
-    return {};
+    return LibraryFile_MachOProblem(file);
 #else
     static constexpr const char* kCut = "part of the file is missing";
     static constexpr const char* kNotOne = "it isn't a library file";
