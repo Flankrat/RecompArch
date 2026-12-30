@@ -51,10 +51,6 @@ def nobody_reads(path):
         path.chmod(mode)
 
 
-def tearDownModule():
-    system.s_built.cleanup()
-
-
 @unittest.skipUnless(CXX and (system.GCC and os.name == "posix" or system.gcc_in_wsl()), "needs powerpc64-linux-gnu-gcc (Windows: in WSL) and a C++ compiler")
 class MoreTest(unittest.TestCase):
     @classmethod
