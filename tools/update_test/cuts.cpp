@@ -564,6 +564,16 @@ std::pair<int, int> TestCuts()
         MUST(!update::JournalThere(Root()) && Updater_Unfinished().empty() && Load()["RecompArch"].body == "program three");
         s_cases++;
     }
+    // an installed file goes away just before the copies would: they stay, and the next start puts it right
+    Case("a file goes away before the copies do");
+    Restore(s_ready);
+    Updater(false);
+    s_started.clear();
+    MUST(Updater_AtStart() && s_started.empty());
+    fs::remove(Root() / "tools/build.py");
+    MUST(Updater_CleanUp().empty() && update::JournalThere(Root()));
+    EndsWell(false);
+    MUST(IsNew(Load()));
     // v0.1.66 updates once more after an update was put back, which it can't clear up
     Case("v0.1.66 after an update was put back");
     Restore(s_ready);
