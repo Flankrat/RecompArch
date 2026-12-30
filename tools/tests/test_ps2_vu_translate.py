@@ -211,16 +211,17 @@ int main(int argc, char** argv)
     std::printf("%d products with nearly nothing below, in %d the carry is missing\n", close, missing);
     if (missing < close / 20 || missing > close * 19 / 20)
         bad++;
-    // Round first numbers have an answer of their own: every lower half of the second, with 1 and three others whose lowest 15 bits are 0.
-    for (uint32_t low = 0; low < 0x10000; low++)
+    // Round first numbers have an answer of their own: every lower half of the second, with 1 and three others whose lowest 15 bits are 0. And the ones
+    // that just miss it: only the highest of those bits is set.
+    for (uint32_t n = 0; n < 0x20000; n++)
     {
-        const uint32_t some = (uint32_t)rng();
-        const U4 a{0x3F800000, 0x3F800000 | (some & 0xFF8000 & 0x7FFFFF), 0xBF400000, low & 1 ? 0u : 0x80000000u}, b{0x3F800000 | low, 0x40000000 | (some & 0x7F) << 16 | low, 0xC2550000 ^ low, 0x3F810000 | low};
+        const uint32_t low = n & 0xFFFF, not_quite = n >> 16 << 14, some = (uint32_t)rng();
+        const U4 a{0x3F800000 | not_quite, 0x3F800000 | (some & 0xFF8000 & 0x7FFFFF) | not_quite, 0xBF400000 | not_quite, low & 1 ? 0u : 0x80000000u}, b{0x3F800000 | low, 0x40000000 | (some & 0x7F) << 16 | low, 0xC2550000 ^ low, 0x3F810000 | low};
         U4 want;
         for (int k = 0; k < 4; k++)
             want[k] = FMul(a[k], b[k]).v;
         if (const wide::Out o = wide::Mul(wide::Widen(a), wide::Widen(b)); Any4(wide::Narrow(o.v) ^ want) && ++bad < 4)
-            std::printf("round: %08x: %08x %08x %08x %08x\n", low, wide::Narrow(o.v)[0], wide::Narrow(o.v)[1], wide::Narrow(o.v)[2], wide::Narrow(o.v)[3]);
+            std::printf("round: %08x: %08x %08x %08x %08x\n", n, wide::Narrow(o.v)[0], wide::Narrow(o.v)[1], wide::Narrow(o.v)[2], wide::Narrow(o.v)[3]);
     }
     for (int n = 0; n < rounds; n++)
     {
