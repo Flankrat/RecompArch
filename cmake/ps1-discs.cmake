@@ -17,7 +17,7 @@ if(TARGET recomp_ps1)
         target_compile_options(recomparch_ps1_disc_test PRIVATE /EHsc /utf-8 /std:c++latest)
         target_compile_definitions(recomparch_ps1_disc_test PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
     else()
-        target_link_options(recomparch_ps1_disc_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(recomparch_ps1_disc_test PRIVATE ${RECOMP_STATIC_CXX})
     endif()
     set_target_properties(recomparch_ps1_disc_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                           RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR} RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})

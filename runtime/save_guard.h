@@ -37,6 +37,9 @@ std::filesystem::path SaveGuard_Start(const std::filesystem::path& gameFolder, c
 // after 2 s at most. False: it wasn't (don't reset then; end the game instead)
 bool SaveGuard_Wait();
 
+// Whether the game seems to be saving at this moment: it wrote to a save less than a second ago. Never waits
+bool SaveGuard_Busy();
+
 // The game's own end, by itself or after a Stop: nothing was cut off, unless the last wait said so
 void SaveGuard_Ended();
 

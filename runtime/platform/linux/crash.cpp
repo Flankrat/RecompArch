@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Linux/Android crash handling: a signal handler that logs where the program faulted, walks
+// Linux/Android/macOS crash handling: a signal handler that logs where the program faulted, walks
 // the host stack, writes a crash report and tells the player; plus the guest-pc sampler the
 // watchdog uses (a real-time signal sent to the guest thread).
 #include "../../crash_report.h"
@@ -21,7 +21,11 @@
 #include <format>
 #include <pthread.h>
 #include <string>
+#ifdef __APPLE__
+#include <sys/ucontext.h>   // (macOS: <ucontext.h> is for swapcontext, which this doesn't use)
+#else
 #include <ucontext.h>
+#endif
 #include <unistd.h>
 
 extern bool g_noMessageBox;     // --no-message-box: no dialog after a crash
@@ -34,10 +38,16 @@ static std::atomic<bool> s_samplingTargetSet{false};
 static std::atomic<uintptr_t> s_sampledPc{0};
 static std::atomic<bool> s_addressStored{false};
 // The real-time signal used to interrupt the guest thread for a sample.
+#ifdef __APPLE__
+static int SampleSignal() { return SIGUSR2; }   // (macOS has no real-time signals)
+#else
 static int SampleSignal() { return SIGRTMIN + 3; }
+#endif
 
 // the faulting instruction's address from the signal context
-#if defined(__x86_64__)
+#if defined(__APPLE__) && defined(__aarch64__)
+static uintptr_t ContextPc(const ucontext_t* uc) { return (uintptr_t)uc->uc_mcontext->__ss.__pc; }
+#elif defined(__x86_64__)
 static uintptr_t ContextPc(const ucontext_t* uc) { return (uintptr_t)uc->uc_mcontext.gregs[REG_RIP]; }
 #elif defined(__aarch64__)
 static uintptr_t ContextPc(const ucontext_t* uc) { return (uintptr_t)uc->uc_mcontext.pc; }
@@ -53,6 +63,7 @@ static const char* DescribeSignal(int sig)
     case SIGSEGV: return "SIGSEGV (invalid memory access)";
     case SIGBUS: return "SIGBUS (bad memory access)";
     case SIGILL: return "SIGILL (illegal instruction)";
+    case SIGTRAP: return "SIGTRAP (the program stopped itself: a check in its code failed)";
     case SIGFPE: return "SIGFPE (arithmetic fault)";
     case SIGABRT: return "SIGABRT (aborted: a library gave up, or a C++ exception was never caught)";
     default: return "signal";
@@ -71,7 +82,11 @@ static void OnFatalSignal(int sig, siginfo_t* info, void* ucv)
     // one's report, or with its time limit below.
     static std::atomic<pid_t> s_reporting{0};
     pid_t reporter = 0;
+#ifdef __APPLE__
+    const pid_t me = (pid_t)pthread_mach_thread_np(pthread_self());   // (a thread's number there)
+#else
     const pid_t me = gettid();
+#endif
     if (!s_reporting.compare_exchange_strong(reporter, me))
     {
         if (reporter == me) _exit(2);
@@ -195,12 +210,12 @@ void Crash_Init()
     // backtrace() allocates on its first call (it loads the unwinder): do that now, not in a crash.
     void* warm[1];
     backtrace(warm, 1);
-    // The fatal signals, on the alternate stack.
+    // The fatal signals, on the alternate stack. (SIGTRAP: what a compiler's __builtin_trap arrives as on ARM; on a PC that is SIGILL)
     struct sigaction sa{};
     sa.sa_sigaction = OnFatalSignal;
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
     sigemptyset(&sa.sa_mask);
-    for (int sig : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT}) sigaction(sig, &sa, nullptr);
+    for (int sig : {SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGFPE, SIGABRT}) sigaction(sig, &sa, nullptr);
     // The sampling signal.
     struct sigaction ss{};
     ss.sa_sigaction = NoteInterruptedAddress;

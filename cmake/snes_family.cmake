@@ -17,7 +17,7 @@ add_library(recomp_snes STATIC EXCLUDE_FROM_ALL ${CMAKE_SOURCE_DIR}/runtime/retr
 target_link_libraries(recomp_snes PRIVATE retro_mesen PUBLIC recomp_retro)
 recomp_retro_options(recomp_snes)
 
-if(WIN32 OR LINUX)
+if(WIN32 OR LINUX OR MACOS)
     # recomparch_snes_family_test: the SNES family driven by a made-up hub, interpreted and with a library of compiled code, and
     # with an NES beside it in the same program
     set(SNES_FAMILY_GEN ${CMAKE_BINARY_DIR}/snes_family)

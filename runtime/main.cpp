@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The program's entry: reads the command line and the settings, shows the launcher (hub) or
 // goes straight to a game, then runs the game on its own thread through the platform layer.
+#include "hub_gone.h"
 #include "log.h"
 #include "app_info.h"
 #include "app_rename.h"
@@ -257,7 +258,7 @@ int RecompArch_Main(int argc, char** argv)   // platform/android/jni.cpp calls i
 int main(int argc, char** argv)
 #endif
 {
-#if defined(__linux__) && !defined(__ANDROID__)
+#if (defined(__linux__) && !defined(__ANDROID__)) || defined(__APPLE__)
     // Text conversions in UTF-8. A program starts in the plain C locale, where libarchive
     // cannot turn a zip entry's non-ASCII name into text, so an update holding such a file
     // failed. Only LC_CTYPE changes: numbers and messages keep the C rules. The first of
@@ -304,7 +305,7 @@ int main(int argc, char** argv)
     CrashReport_SetLogPath(logPath);
     Log_Open(logPath.c_str());
     for (const std::string& line : AppRename_TakeNotes()) LOG_INFO("{}", line);
-#if defined(__linux__) && !defined(__ANDROID__)
+#if (defined(__linux__) && !defined(__ANDROID__)) || defined(__APPLE__)
     if (!utf8Ctype) LOG_WARN("no UTF-8 locale found (tried C.UTF-8, C.utf8, en_US.UTF-8): files with non-ASCII names in an update or mod archive cannot be read");
 #endif
 
@@ -428,6 +429,8 @@ int main(int argc, char** argv)
         // (--console, --hidden, --precompile-shaders and --send-report were handled above;
         // anything unknown is skipped)
     }
+    // (from here on, not only once the game plays: what comes before can hang too)
+    if (hubChild) HubGone_Watch();
     // ---- a FIFO recording instead of a game
     if (!s_fifo.file.empty())
     {
@@ -489,6 +492,14 @@ int main(int argc, char** argv)
     const std::string gameId = Release_InstalledId(dataDir);
     const GameRelease* release = Release_Find(gameId);
     if (release) CrashReport_SetGameName(*release);
+    // the same game, still ending because its hub crashed a moment ago: this one must neither read a save that isn't written
+    // yet nor write it at the same time (hub_gone.h). Nearly always that is over at once, or after 6 s when the game hangs
+    {
+        const fs::path saves = devFamily.empty() && release && release->gameInfo ? GameFolder_Of(*release->gameInfo) : fs::path(dataDir);
+        if (!HubGone_WaitForLast(saves, 20'000))
+            RefuseGame("The last session of this game is still saving, because RecompArch ended unexpectedly. Wait a moment, then start the game again. If it still says so after a few minutes, the disk may not be answering: restart the computer.", hubChild);
+        HubGone_SetFolder(saves);
+    }
     // the game's own settings, before any of them is used below
     if (release && release->gameInfo) GameFolder_UseSettings(*release->gameInfo);
     const int scale = internalScaleArg ? internalScaleArg : g_config.internalScale;
@@ -643,8 +654,8 @@ int main(int argc, char** argv)
     services.hubChild = hubChild;
     services.familyId = family->id;
     std::string error, refusal;
-#if defined(__linux__) && !defined(__ANDROID__)
-    // Linux: SDL keeps a window's events on the main thread (platform/linux/window.cpp), and a
+#if (defined(__linux__) && !defined(__ANDROID__)) || defined(__APPLE__)
+    // Linux and macOS: SDL keeps a window's events on the main thread (platform/linux/window.cpp), and a
     // library family's start runs its game until the end (the Xbox 360's ReXGlue, the Xbox's
     // boot): so the family plays on a game thread, as GameCube/Wii games do (Platform_RunGame),
     // and the main thread keeps the compositor's window (close, resize, focus, fullscreen). (On

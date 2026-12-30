@@ -18,6 +18,8 @@
 #endif
 #include <windows.h>
 #else
+#include "../../runtime/platform/self_path.h"
+
 #include <csignal>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -39,9 +41,10 @@ public:
         CloseHandle(pi.hThread);
         m_process = pi.hProcess;
 #else
+        const std::filesystem::path self = Platform_SelfPath();
         m_process = fork();
         if (m_process) return;
-        if (!chdir(folder.c_str())) execl("/proc/self/exe", "test", argument, (char*)nullptr);
+        if (!chdir(folder.c_str())) execl(self.c_str(), "test", argument, (char*)nullptr);
         _exit(127);
 #endif
     }

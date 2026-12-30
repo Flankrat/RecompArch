@@ -31,7 +31,13 @@ inline ChildWatch ChildWatch_Make()
     return {};
 #endif
     int fd[2];
+#ifdef __APPLE__
+    // (no pipe2 there: two steps, so platform.cpp starts one program at a time, s_startingChild)
+    if (pipe(fd) != 0) return {};
+    for (const int end : fd) fcntl(end, F_SETFD, FD_CLOEXEC);
+#else
     if (pipe2(fd, O_CLOEXEC) != 0) return {};
+#endif
     // (never 0 to 2, which the child replaces: this program may have been started without them)
     ChildWatch w{ fcntl(fd[1], F_DUPFD_CLOEXEC, 3), fcntl(fd[0], F_DUPFD_CLOEXEC, 3) };
     close(fd[0]);

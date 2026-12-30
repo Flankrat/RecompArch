@@ -25,6 +25,8 @@
 #include <utility>
 
 #ifndef _WIN32
+#include "platform/self_path.h"
+
 #include <csignal>
 #include <sys/wait.h>
 #endif
@@ -756,9 +758,10 @@ void End(Process p)
 typedef pid_t Process;
 Process Start(const fs::path& folder)
 {
+    const fs::path self = Platform_SelfPath();
     const pid_t p = fork();
     if (p) return p;
-    execl("/proc/self/exe", "save_rest_test", "--play", folder.c_str(), (char*)nullptr);
+    execl(self.c_str(), "save_rest_test", "--play", folder.c_str(), (char*)nullptr);
     _exit(127);
 }
 bool Runs(Process p)

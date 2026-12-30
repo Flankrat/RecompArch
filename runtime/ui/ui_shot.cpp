@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // UI screenshot test aid (ui_shot.h): reads the bound render target back through a staging
 // texture and writes it as an uncompressed 24-bit BMP.
+#ifndef RECOMP_UI_SDL   // (macOS: UiGfx_Save, ui_gfx_sdl.cpp)
 #include "ui_shot.h"
 #include <cstdio>
 #include <cstring>
@@ -123,3 +124,4 @@ bool UI_SaveBoundTarget(ID3D11Device* device, ID3D11DeviceContext* ctx, const ch
     fclose(f);
     return true;
 }
+#endif
