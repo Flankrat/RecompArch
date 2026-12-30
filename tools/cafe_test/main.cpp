@@ -416,7 +416,7 @@ static uint32 KeepAndWant(uint32 keeper, std::initializer_list<std::pair<int, ui
 }
 // Who goes first while a thread is noted as passed over. The hog holds the mutex by TryLock, which lets nobody go first, until one or two
 // others are noted; then it asks with Lock, as the keeper does.
-enum { kLimit, kLowCameFirst, kHighCameFirst, kSuspended };
+enum { kLimit, kAgain, kTwice, kLowCameFirst, kHighCameFirst, kSuspended, kMadeAnew };
 static OSThread_t* s_high;
 static OSThread_t* s_low;
 static OSThread_t* s_busy;
@@ -431,16 +431,45 @@ GUEST(Hogger)       // argument: which case
     (void)base;
     const uint32 what = ctx.r[3];
     OSFastMutex_Lock(s_fastMutex);
-    OSResumeThread(what == kHighCameFirst ? s_high : s_low);
+    OSResumeThread(what == kHighCameFirst || what == kTwice ? s_high : s_low);
     Hog(70);                                // (noted after 50 ms and a little)
-    if (what == kLimit)
+    if (what == kLimit || what == kAgain)
     {
         // gives it back, but its core has other work: the noted one can't run
         OSFastMutex_Unlock(s_fastMutex);
         s_stage = 1;
         const uint64 from = cafe::Cycles();
-        while (s_stage == 1 && cafe::Cycles() - from < 50 * 1243125) WORK(5000);
+        while (s_stage == 1 && cafe::Cycles() - from < (what == kLimit ? 50 : 100) * 1243125) WORK(5000);
         s_stage = 2;
+        return;
+    }
+    if (what == kTwice)
+    {
+        // both times its core is busy for 4 ms: together more than one note allows, but the second time it is noted anew
+        s_whoHadIt.clear();
+        for (OSThread_t* busy : { s_busy, s_low })
+        {
+            Hog(3);
+            OSSleepTicks(kMillisecond / 2);
+            OSResumeThread(busy);
+            OSSleepTicks(kMillisecond / 2);
+            OSFastMutex_Unlock(s_fastMutex);
+            OSFastMutex_Lock(s_fastMutex);
+            s_whoHadIt += '.';
+        }
+        OSFastMutex_Unlock(s_fastMutex);
+        return;
+    }
+    if (what == kMadeAnew)
+    {
+        // the game makes the noted one anew while it waits, and that fails (there is no priority 40): it is gone, and nobody lets it go first
+        constexpr uint32 kStack = 0x4000;
+        CHECK(!OSCreateThread(s_low, cafe::MakeCallable(Wanter), 1, nullptr, Make<uint8>(kStack) + kStack, kStack, 40, 1));
+        OSFastMutex_Unlock(s_fastMutex);
+        const uint64 before = cafe::Cycles();
+        OSFastMutex_Lock(s_fastMutex);
+        s_longestWait = (uint32)(cafe::Cycles() - before);
+        OSFastMutex_Unlock(s_fastMutex);
         return;
     }
     if (what == kSuspended) OSSuspendThread(s_low);
@@ -469,52 +498,61 @@ GUEST(Hogger)       // argument: which case
     }
     OSFastMutex_Unlock(s_fastMutex);
 }
-GUEST(Wants)        // argument: its letter
+GUEST(Wants)        // argument: its letter; plus 256: twice
 {
     (void)base;
-    OSFastMutex_Lock(s_fastMutex);
-    s_whoHadIt += (char)ctx.r[3];
-    s_stage = 3;
-    OSSleepTicks(kMillisecond);
-    OSFastMutex_Unlock(s_fastMutex);
+    for (uint32 times = 1 + (ctx.r[3] >> 8); times; times--)
+    {
+        OSFastMutex_Lock(s_fastMutex);
+        s_whoHadIt += (char)ctx.r[3];
+        s_stage = 3;
+        OSSleepTicks(kMillisecond);
+        OSFastMutex_Unlock(s_fastMutex);
+        OSSleepTicks(kMillisecond / 2);         // (the hog's turn)
+    }
 }
-GUEST(Occupies)     // the higher one's core: for 3 ms, or (argument) until the lower one has the mutex
+GUEST(Occupies)     // the higher one's core: for 4 ms, or (argument) until the lower one has the mutex
 {
     (void)base;
     const uint64 from = cafe::Cycles();
-    while (s_stage != 3 && (ctx.r[3] || cafe::Cycles() - from < 3 * 1243125)) WORK(5000);
+    while (ctx.r[3] ? s_stage != 3 : cafe::Cycles() - from < 4 * 1243125) WORK(5000);
 }
-GUEST(Tries)        // on another core: has the mutex for a moment again and again
+GUEST(Tries)        // on another core: has the mutex for a moment (argument: cycles) again and again
 {
     (void)base;
     while (!s_stage) OSSleepTicks(kMillisecond / 4);
     while (s_stage == 1)
     {
-        if (OSFastMutex_TryLock(s_fastMutex)) { WORK(100); OSFastMutex_Unlock(s_fastMutex); }
+        if (OSFastMutex_TryLock(s_fastMutex)) { WORK(ctx.r[3]); OSFastMutex_Unlock(s_fastMutex); }
         WORK(200000);
     }
 }
-GUEST(Asks)
+GUEST(Asks)         // argument: again and again; what it waited, all together
 {
     (void)base;
     while (!s_stage) OSSleepTicks(kMillisecond / 4);
-    const uint64 before = cafe::Cycles();
-    OSFastMutex_Lock(s_fastMutex);
-    s_longestWait = (uint32)(cafe::Cycles() - before);
-    s_stage = 2;
-    OSFastMutex_Unlock(s_fastMutex);
+    do
+    {
+        const uint64 before = cafe::Cycles();
+        OSFastMutex_Lock(s_fastMutex);
+        s_longestWait += (uint32)(cafe::Cycles() - before);
+        if (!ctx.r[3]) s_stage = 2;
+        WORK(1000);
+        OSFastMutex_Unlock(s_fastMutex);
+        WORK(100000);
+    } while (s_stage == 1);
 }
 static void WhoGoesFirst(uint32 what)
 {
     Begin();
-    s_stage = 0;
+    s_stage = s_longestWait = 0;
     s_whoHadIt.clear();
     OSFastMutex_Init(s_fastMutex = Make<OSFastMutex>(), nullptr);
     const bool two = what == kLowCameFirst || what == kHighCameFirst;
-    s_high = two ? MakeThread(4, 18, Wants, 'h', false) : nullptr;
-    s_busy = two ? MakeThread(4, 17, Occupies, what == kHighCameFirst, false) : nullptr;
-    s_low = MakeThread(two ? 2 : 1, 19, Wants, 'l', false);
-    if (what == kLimit) { MakeThread(2, 16, Tries); MakeThread(4, 16, Asks); }
+    s_high = two || what == kTwice ? MakeThread(4, 18, Wants, what == kTwice ? 256 + 'h' : 'h', false) : nullptr;
+    s_busy = two || what == kTwice ? MakeThread(4, 17, Occupies, what == kHighCameFirst, false) : nullptr;
+    s_low = what == kTwice ? MakeThread(4, 17, Occupies, 0, false) : MakeThread(two ? 2 : 1, 19, Wants, 'l', false);
+    if (what == kLimit || what == kAgain) { MakeThread(2, 16, Tries, what == kLimit ? 100 : 20000); MakeThread(4, 16, Asks, what == kAgain); }
     MakeThread(1, 16, Hogger, what);
     Run();
     CHECK(s_fastMutex->owner == nullptr && s_fastMutex->lockCount == 0 && s_fastMutex->threadQueueSmall.isEmpty());
@@ -551,14 +589,21 @@ static void PassedOver()
     WhoGoesFirst(kLimit);
     CHECK(s_longestWait < 8 * 1243125);
     CHECK(s_settings.sideBySide || s_longestWait > 1243125);
+    // the same, but it asks again and again for 100 ms: the few milliseconds are for all of that together. (The rest is what the third one takes.)
+    WhoGoesFirst(kAgain);
+    CHECK(s_longestWait < 25 * 1243125);
     // noted, suspended while the hog asks once, and awake again: it is still noted, and doesn't have to be passed over for long once more
     WhoGoesFirst(kSuspended);
     CHECK(s_whoHadIt.starts_with(".l") || s_whoHadIt.starts_with("..l"));
+    WhoGoesFirst(kMadeAnew);
+    CHECK(s_longestWait < 1243125 / 2 && s_whoHadIt.empty());
     // two on other cores are passed over: the one with the higher priority is noted, whichever came first. (Only taking turns: side by
     // side they may take the mutex between the hog's giving it back and its trying.)
     if (s_settings.sideBySide) return;
     WhoGoesFirst(kLowCameFirst);
     CHECK_EQ(s_whoHadIt.substr(0, 1), "h");
+    WhoGoesFirst(kTwice);
+    CHECK_EQ(s_whoHadIt, std::string("h.h."));
     WhoGoesFirst(kHighCameFirst);                                        // (it can't run until the lower one had it, but then it is next)
     CHECK(s_whoHadIt.starts_with("lh") || s_whoHadIt.starts_with("l.h"));
 }

@@ -1747,6 +1747,25 @@ class FamilyTest(unittest.TestCase):
                 self.assertEqual([answer for name, answer in answered if name != result], ['0'] * 5, lines)
                 self.assertEqual([answer for name, answer in answered if name == result], [failure], lines)
 
+    def test_the_state_of_going_online_by_the_c_names(self):
+        # homebrew asks by these: once it has begun, the state is "failed", with an error; closed again, neither is left. None ends the game
+        asks = [(('nn_ac', name, 'out'), ('hex', 'out')) for name in ('ACGetStatus', 'ACGetConnectStatus', 'ACGetLastErrorCode')]
+        asks = [call for ask in asks for call in ask]
+        said, told, lines = self.answers('asks by the C names', [('nn_ac', 'ACInitialize'), *asks, ('nn_ac', 'ACConnectAsync'), *asks, ('nn_ac', 'ACClose'), *asks], out=b'\x55' * 4)
+        self.assertEqual(told, [], lines)
+        self.assertEqual([line for line in said if line.startswith('out')], ['out 0'] * 3 + ['out ffffffff', 'out ffffffff', f'out {1030001:x}'] + ['out 0'] * 3, lines)
+        self.assertEqual({line.split()[-1] for line in said if not line.startswith('out')}, {'0'}, lines)      # (every call itself went well)
+
+    def test_a_refused_connection_by_the_c_names(self):
+        # the call itself is refused, and the state and the error say the same afterwards, never "connected"
+        asks = [('nn_ac', 'ACGetStatus', 'out'), ('hex', 'out'), ('nn_ac', 'ACGetConnectStatus', 'out'), ('hex', 'out'), ('nn_ac', 'ACGetLastErrorCode', 'out'), ('hex', 'out')]
+        for connect in (('nn_ac', 'ACConnect'), ('nn_ac', 'ACConnectWithConfigId', 1)):
+            with self.subTest(connect=connect[1]):
+                said, told, lines = self.answers('refused ' + connect[1], [('nn_ac', 'ACInitialize'), connect, *asks, ('nn_ac', 'ACClose'), *asks], out=b'\x55' * 4)
+                self.assertEqual(told, [], lines)
+                self.assertIn(f'{connect[1]} {5 << 29 | 13 << 20 | 1:x}', said, lines)
+                self.assertEqual([line for line in said if line.startswith('out')], ['out ffffffff', 'out ffffffff', f'out {1030001:x}'] + ['out 0'] * 3, lines)
+
     def test_the_player_and_the_players_saves(self):
         shutil.rmtree(os.path.join(self.here, 'saves'), ignore_errors=True)
         here = ('client a', 'block a')
