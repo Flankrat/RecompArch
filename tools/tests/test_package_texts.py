@@ -37,9 +37,10 @@ def package(platform):
     names = [PROGRAM[platform], top + 'pose/onnxruntime' + ending, top + 'pose/pose_estimation_mediapipe_2023mar.onnx', top + 'python/x']
     names += ['lib/arm64-v8a/libllvm.so'] if platform == 'android' else [top + 'tools/llvm/bin/clang' + ('.exe' if platform == 'windows' else '')]
     if platform in pt.WL:
-        names += [f'{top}recomparch_{c}{ending}' for c in LIBRARIES] + [top + 'console_files/wiiu/a', top + 'console_files/n3ds/a', top + 'cores/x360/sdk/licenses/x/LICENSE']
+        names += [f'{top}recomparch_{c}{ending}' for c in LIBRARIES] + [top + 'console_files/wiiu/a', top + 'console_files/n3ds/a', top + 'cores/x360/sdk/licenses/x/LICENSE',
+                                                                              top + 'cores/xbox/a', top + 'python/capstone/a']
     if platform == 'windows':
-        names += [top + n for n in ('cores/xbox/a', 'python/capstone/a', 'tools/mingw/a', 'tools/cmake/a', 'tools/ninja/a')]
+        names += [top + n for n in ('tools/mingw/a', 'tools/cmake/a', 'tools/ninja/a')]
     texts = [f for f, platforms, *_ in pt.TEXTS if platform in platforms] + ['SOURCE.txt']
     return names + [f'{top}licenses/{f}' for f in texts]
 
