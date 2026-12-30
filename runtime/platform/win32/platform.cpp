@@ -15,29 +15,52 @@
 #include <vector>
 #include <mutex>
 #include <thread>
+#include <processsnapshot.h>   // the list of this program's threads (OwnThreads)
 #include <timeapi.h>   // timeBeginPeriod (winmm)
-#include <tlhelp32.h>   // the list of threads (RaiseThreads)
+#include <tlhelp32.h>   // the list of all programs' threads (OwnThreads)
 
 namespace fs = std::filesystem;
 
 void Gamepad_StopRumble();   // platform/win32/input.cpp: no pad keeps shaking after we exit
 
+static std::atomic<bool> s_listIsSlow{ false };   // (OwnThreads had to go through all programs' threads)
+
+// The numbers of this program's threads
+static std::vector<DWORD> OwnThreads()
+{
+    std::vector<DWORD> ids;
+    if (HPSS list{}; PssCaptureSnapshot(GetCurrentProcess(), PSS_CAPTURE_THREADS, 0, &list) == ERROR_SUCCESS)
+    {
+        if (HPSSWALK place{}; PssWalkMarkerCreate(nullptr, &place) == ERROR_SUCCESS)
+        {
+            for (PSS_THREAD_ENTRY t{}; PssWalkSnapshot(list, PSS_WALK_THREADS, place, &t, sizeof(t)) == ERROR_SUCCESS;) ids.push_back(t.ThreadId);
+            PssWalkMarkerFree(place);
+        }
+        PssFreeSnapshot(GetCurrentProcess(), list);
+        if (!ids.empty()) return ids;      // (this thread at least is always there)
+    }
+    // Where that isn't possible: the threads of all programs, gone through for ours. A hundred times slower on a PC with 7,000 threads
+    s_listIsSlow = true;
+    const HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (all == INVALID_HANDLE_VALUE) return ids;
+    THREADENTRY32 t{ sizeof(t) };
+    for (BOOL more = Thread32First(all, &t); more; more = Thread32Next(all, &t))
+        if (t.th32OwnerProcessID == GetCurrentProcessId()) ids.push_back(t.th32ThreadID);
+    CloseHandle(all);
+    return ids;
+}
+
 // This program's threads at or below a priority become normal ones, once through all of them. Whether there was one
 static bool RaiseThreads(int upTo)
 {
-    const HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);   // (every process' threads: it can't be asked for less)
-    if (all == INVALID_HANDLE_VALUE) return false;
     bool raised = false;
-    THREADENTRY32 t{ sizeof(t) };
-    for (BOOL more = Thread32First(all, &t); more; more = Thread32Next(all, &t))
+    for (const DWORD id : OwnThreads())
     {
-        if (t.th32OwnerProcessID != GetCurrentProcessId()) continue;
-        const HANDLE h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION | THREAD_SET_LIMITED_INFORMATION, FALSE, t.th32ThreadID);
+        const HANDLE h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION | THREAD_SET_LIMITED_INFORMATION, FALSE, id);
         if (!h) continue;
         if (GetThreadPriority(h) <= upTo && SetThreadPriority(h, THREAD_PRIORITY_NORMAL)) raised = true;
         CloseHandle(h);
     }
-    CloseHandle(all);
     return raised;
 }
 
@@ -45,8 +68,8 @@ static bool RaiseThreads(int upTo)
 // libraries for a moment, and on a full computer one of idle priority gets no processor for that moment, for seconds or for good.
 // NVIDIA's driver begins a dozen of them with the graphics card: whatever loaded a library then stood still (a Wii U game's start took
 // up to a minute, and a film in the middle of a game could stop it). Ours that are below normal on purpose stay so.
-// It has to look again and again, because the driver doesn't say when it begins one. The list costs some milliseconds of one
-// processor: ten times a second in the first half minute, when nearly all of them begin, then once a second.
+// It has to look again and again, because the driver doesn't say when it begins one: ten times a second in the first half minute, when
+// nearly all of them begin, then once a second (and only that where the list is slow to get).
 static void WatchIdleThreads()
 {
     std::thread([] {
@@ -54,7 +77,7 @@ static void WatchIdleThreads()
         for (int n = 0;; n++)
         {
             RaiseThreads(THREAD_PRIORITY_IDLE);
-            Sleep(n < 300 ? 100 : 1000);
+            Sleep(n < 300 && !s_listIsSlow ? 100 : 1000);
         }
     }).detach();
 }
