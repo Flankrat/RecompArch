@@ -46,6 +46,60 @@ static void check(int ok, const char *what)
     s_failed = 1;
 }
 
+/* ---- Limits that don't depend on how busy the PC is ----
+ * Where the host grants no raised priorities (inside a job object, say), the workers here rank below every ordinary
+ * program, and on a full PC such a thread gets no processor time for many seconds. A limit in seconds then fails though
+ * nothing is wrong. So a limit counts the turns of a thread that ranks as low as the lowest worker: 3,000 of them are 30
+ * seconds on a PC with time to spare, and as long as it takes on a full one. A worker that hasn't run by then never will. */
+enum { PATIENCE = 3000 };
+static volatile LONG s_turns;
+static DWORD WINAPI counts_turns(LPVOID unused)
+{
+    (void)unused;
+    for (;;) { Sleep(10); InterlockedIncrement(&s_turns); }
+    return 0;
+}
+
+typedef struct { LONG since; ULONGLONG began; int said; } Patience;
+static Patience patience(void) { Patience p = { s_turns, GetTickCount64(), 0 }; return p; }
+
+/* Is there still hope? Says once what it waits for, so that a run somebody ends shows where it stood. */
+static int patient(Patience *p, const char *what)
+{
+    LONG turns = s_turns - p->since;
+    if (!p->said && GetTickCount64() - p->began > 20000) {
+        p->said = 1;
+        printf("still waiting after 20 s, in which a thread of low priority got %ld turns: %s\n", (long)turns, what);
+    }
+    return turns < PATIENCE;
+}
+
+/* For something that must come. If it doesn't, the rest can't be tested: a signal sent again before the first was taken is
+ * one signal, and the worker would wait for the second one for good. So every wait of the test's main thread ends here. */
+static void or_end(Patience *p, const char *what)
+{
+    if (patient(p, what)) return;
+    printf("FAILED: %s\n(it never came: the test ends here)\n", what);
+    exit(1);
+}
+static void must_come(HANDLE h, const char *what)
+{
+    Patience p = patience();
+    while (WaitForSingleObject(h, 10) != WAIT_OBJECT_0) or_end(&p, what);
+}
+
+/* Until the thread has suspended itself */
+static int stops(HANDLE thread)
+{
+    static const char what[] = "a worker suspends itself";
+    Patience p = patience();
+    while (!xbox_GuestThreadParked(thread)) {
+        if (!patient(&p, what)) { check(0, what); return 0; }
+        Sleep(10);
+    }
+    return 1;
+}
+
 /* A worker that parks itself (NtSuspendThread on the current thread) each time it is told to, twice,
  * as a title's loader threads do, and says when it runs again. */
 static HANDLE s_go, s_awake;
@@ -71,6 +125,13 @@ static void wake(HANDLE worker)
     xbox_GuestThreadResumesDue();
 }
 
+/* The same for what a worker does once it is woken: it is woken again and again until then */
+static void must_come_woken(HANDLE h, HANDLE worker, const char *what)
+{
+    Patience p = patience();
+    while (WaitForSingleObject(h, 10) != WAIT_OBJECT_0) { wake(worker); or_end(&p, what); }
+}
+
 /* Is a wake that comes before the worker has parked kept for its park? Asked twice of one worker:
  * before its first park, which must always keep it (one wake, though three come), and then of a
  * worker that has parked before and is busy. (1 yes, 0 no) */
@@ -83,13 +144,13 @@ static int early_wake_is_kept(LONG priority)
     ResumeThread(worker);
     for (i = 0; i < (priority > 0 ? 1 : 3); i++) wake(worker);   /* early: it still waits for s_go */
     SetEvent(s_go);
-    check(WaitForSingleObject(s_awake, 10000) == WAIT_OBJECT_0, "a wake before a worker's first park is kept");
+    must_come(s_awake, "a wake before a worker's first park is kept");
     if (priority > 0) wake(worker);
     else {
         SetEvent(s_go);   /* (no wake: it must park, whatever came before its first park) */
         check(WaitForSingleObject(s_awake, 200) != WAIT_OBJECT_0, "only one wake before the first park is kept");
-        while (WaitForSingleObject(s_awake, 10) != WAIT_OBJECT_0) wake(worker);
-        WaitForSingleObject(worker, INFINITE);
+        must_come_woken(s_awake, worker, "a worker woken early goes on from its second park");
+        must_come(worker, "... and ends");
         CloseHandle(worker);
         worker = CreateThread(NULL, 0, parks_itself, NULL, CREATE_SUSPENDED, NULL);
         xbox_GuestThreadInit(worker);
@@ -97,15 +158,15 @@ static int early_wake_is_kept(LONG priority)
         ResumeThread(worker);
         wake(worker);
         SetEvent(s_go);
-        WaitForSingleObject(s_awake, 10000);
+        must_come(s_awake, "a second worker's early wake is kept too");
         wake(worker);   /* it has parked before and is busy now */
     }
     SetEvent(s_go);
-    kept = WaitForSingleObject(s_awake, priority > 0 ? 10000 : 200) == WAIT_OBJECT_0;
-    if (!kept) {                         /* parked (or about to): woken until it is through */
-        while (WaitForSingleObject(s_awake, 10) != WAIT_OBJECT_0) wake(worker);
-    }
-    WaitForSingleObject(worker, INFINITE);
+    if (priority > 0) { must_come(s_awake, "an early wake of a worker that outranks the waker is kept"); kept = 1; }
+    else kept = WaitForSingleObject(s_awake, 200) == WAIT_OBJECT_0;
+    if (!kept)                           /* parked (or about to): woken until it is through */
+        must_come_woken(s_awake, worker, "a worker whose early wake was lost goes on once it is woken");
+    must_come(worker, "a worker woken early ends");
     CloseHandle(worker);
     return kept;
 }
@@ -142,9 +203,9 @@ static void guest_priorities(void)
     ResumeThread(worker);
     for (i = 0; i < 2; i++) {
         SetEvent(s_go);
-        while (WaitForSingleObject(s_awake, 10) != WAIT_OBJECT_0) wake(worker);
+        must_come_woken(s_awake, worker, "a worker of the highest priority goes on once it is woken");
     }
-    WaitForSingleObject(worker, INFINITE);
+    must_come(worker, "a worker of the highest priority ends");
     CloseHandle(worker);
     /* a lower-priority worker runs when its waker waits, not before; an equal one at once */
     for (i = 0; i < 2; i++) {
@@ -154,16 +215,16 @@ static void guest_priorities(void)
         s_parks_now = 0;
         ResumeThread(worker);
         SetEvent(s_go);
-        while (!s_parks_now) Sleep(10);
-        Sleep(100);   /* (parked by now) */
+        { Patience p = patience(); while (!s_parks_now) { Sleep(10); or_end(&p, i ? "an equal worker starts" : "a lower worker starts"); } }
+        stops(worker);
         xbox_NtResumeThread(worker, NULL);
-        check((WaitForSingleObject(s_awake, i ? 10000 : 200) == WAIT_OBJECT_0) == (i == 1),
-              i ? "an equal worker is woken at once" : "a lower worker doesn't run before its waker waits");
+        if (i) must_come(s_awake, "an equal worker is woken at once");
+        else check(WaitForSingleObject(s_awake, 200) != WAIT_OBJECT_0, "a lower worker doesn't run before its waker waits");
         xbox_GuestThreadResumesDue();
-        if (!i) check(WaitForSingleObject(s_awake, 10000) == WAIT_OBJECT_0, "a lower worker runs once its waker waits");
+        if (!i) must_come(s_awake, "a lower worker runs once its waker waits");
         SetEvent(s_go);
-        while (WaitForSingleObject(s_awake, 10) != WAIT_OBJECT_0) wake(worker);
-        WaitForSingleObject(worker, INFINITE);
+        must_come_woken(s_awake, worker, i ? "an equal worker goes on from its second park" : "a lower worker goes on from its second park");
+        must_come(worker, i ? "an equal worker ends" : "a lower worker ends");
         CloseHandle(worker);
     }
     /* patch 0002's rule, by the title's own numbers (a host may not grant them) */
@@ -235,7 +296,7 @@ static void finished_frames(void)
 /* ---- patch 0040: the same rules in the cases patch 0011 left out ---- */
 
 /* A worker that suspends itself for its next job, over and over, and counts its runs. */
-typedef struct { volatile LONG runs, stop, stops_now; HANDLE thread; } Worker;
+typedef struct { volatile LONG runs, stop, stops_now; HANDLE thread; LONG seen; } Worker;
 
 static DWORD WINAPI counts_its_runs(LPVOID param)
 {
@@ -250,13 +311,13 @@ static DWORD WINAPI counts_its_runs(LPVOID param)
     return 0;
 }
 
-/* Until it has got to its first own suspend, and a moment for the call itself. Not a fixed time: on a busy PC a thread of
- * low priority may need longer to start, and a resume that comes before counts otherwise (it is kept for that suspend). */
+/* Until it has suspended itself for the first time. Not a fixed time: on a busy PC a thread of low priority may need
+ * longer to start, and a resume that comes before counts otherwise (it is kept for that suspend). */
 static void worker_stops(Worker *w)
 {
-    int i;
-    for (i = 0; i < 1000 && !w->stops_now; i++) Sleep(10);
-    Sleep(100);
+    Patience p = patience();
+    while (!w->stops_now && patient(&p, "a worker starts")) Sleep(10);
+    stops(w->thread);
 }
 
 static void worker_start(Worker *w, LONG priority)
@@ -272,15 +333,17 @@ static void worker_start(Worker *w, LONG priority)
 static void worker_end(Worker *w)
 {
     w->stop = 1;
-    while (WaitForSingleObject(w->thread, 10) != WAIT_OBJECT_0) wake(w->thread);
+    must_come_woken(w->thread, w->thread, "a worker that is told to end does");
     CloseHandle(w->thread);
 }
 
-/* Did it run n times? Gives it time to, and to run once too often. */
+/* Did it run n times? Gives it time to, and to run once too often. When it ran, it must have suspended itself again
+ * before the caller goes on: a resume before that is lost. (Not asked when it didn't run: its resume may be held back.) */
 static int ran(Worker *w, LONG n)
 {
-    int i;
-    for (i = 0; i < 300 && w->runs < n; i++) Sleep(10);
+    Patience p = patience();
+    while (w->runs < n && patient(&p, "a resumed worker runs")) Sleep(10);
+    if (w->runs != w->seen) { stops(w->thread); w->seen = w->runs; }
     Sleep(150);
     return w->runs == n;
 }
@@ -346,7 +409,7 @@ static void order_of_threads(void)
     other = CreateThread(NULL, 0, resumes_too, &w, CREATE_SUSPENDED, NULL);
     xbox_GuestThreadInit(other);
     ResumeThread(other);
-    WaitForSingleObject(other, INFINITE);
+    must_come(other, "a second waker ends");
     CloseHandle(other);
     check(ran(&w, 0), "a worker resumed twice still waits for its first waker");
     xbox_GuestThreadResumesDue();
@@ -401,7 +464,7 @@ static void order_of_threads(void)
         xbox_GuestThreadInit(many[i]);
         xbox_KeSetBasePriorityThread(many[i], 1);
         ResumeThread(many[i]);
-        WaitForSingleObject(many[i], INFINITE);
+        must_come(many[i], "each of 300 threads ends");
         xbox_KeSetBasePriorityThread(many[i], 2);   /* (an ended thread takes no place either) */
     }
     worker_start(&w, -2);
@@ -446,7 +509,7 @@ static void more_order_of_threads(void)
     t = CreateThread(NULL, 0, resumes_too, &w[0], CREATE_SUSPENDED, NULL);
     xbox_GuestThreadInit(t);
     ResumeThread(t);
-    WaitForSingleObject(t, INFINITE);
+    must_come(t, "a thread that resumes a lower one ends");
     CloseHandle(t);
     check(ran(&w[0], 1), "what a thread resumed last runs when it ends");
     worker_end(&w[0]);
@@ -456,7 +519,7 @@ static void more_order_of_threads(void)
     xbox_GuestThreadInit(t);
     ResumeThread(t);
     check(ran(&w[0], 1), "what a thread resumed last runs when it suspends itself");
-    while (WaitForSingleObject(t, 10) != WAIT_OBJECT_0) wake(t);
+    must_come_woken(t, t, "a thread that suspended itself ends once it is woken");
     CloseHandle(t);
     worker_end(&w[0]);
 
@@ -480,7 +543,7 @@ static void more_order_of_threads(void)
     Sleep(150);
     check(started == 0, "a thread created suspended and resumed waits for its waker");
     xbox_GuestThreadResumesDue();
-    for (i = 0; i < 300 && !started; i++) Sleep(10);
+    { Patience p = patience(); while (!started && patient(&p, "a thread whose handle is closed runs")) Sleep(10); }
     check(started == 1, "it runs though the title closed its handle");
 
     /* the host gives a new thread the id of an old one: nothing of the old one is left */
@@ -574,7 +637,7 @@ static void places_and_wakers(void)
     xbox_KeSetBasePriorityThread(GetCurrentThread(), 2);
     t = title_thread(resumes_and_computes, &w, 0);
     ResumeThread(t);
-    WaitForSingleObject(s_awake, INFINITE);
+    must_come(s_awake, "a waker that computes starts");
     check(ran(&w, 2), "a computing waker holds its worker back");
     xbox_NtSuspendThread(t, NULL);
     check(ran(&w, 2), "suspended by a higher thread, that one holds it back");
@@ -583,7 +646,7 @@ static void places_and_wakers(void)
     xbox_NtResumeThread(t, NULL);
     xbox_GuestThreadResumesDue();
     s_stop_computing = 1;
-    WaitForSingleObject(t, INFINITE);
+    must_come(t, "a waker that computed ends");
     CloseHandle(t);
     xbox_KeSetBasePriorityThread(GetCurrentThread(), 0);
     worker_end(&w);
@@ -593,7 +656,7 @@ static void places_and_wakers(void)
     for (i = 0; i < SLOW; i++) {
         slow[i] = title_thread(ends_slowly, over, 1);
         ResumeThread(slow[i]);
-        WaitForSingleObject(over, INFINITE);
+        must_come(over, "each of 150 threads says that it is over");
         xbox_KeSetBasePriorityThread(slow[i], 2);
         xbox_NtResumeThread(slow[i], NULL);
     }
@@ -602,7 +665,7 @@ static void places_and_wakers(void)
     worker_end(&w);
     SetEvent(s_go_now);
     for (i = 0; i < SLOW; i++) {
-        WaitForSingleObject(slow[i], INFINITE);
+        must_come(slow[i], "each of 150 threads that end slowly ends");
         CloseHandle(slow[i]);
     }
     CloseHandle(s_go_now);
@@ -615,22 +678,17 @@ static void places_and_wakers(void)
     t = title_thread(says_it_ran, (void *)&started, 0);
     xbox_GuestThreadHeld(t);
     xbox_NtResumeThread(full[0], NULL);
-    WaitForSingleObject(full[0], INFINITE);
+    must_come(full[0], "the first of the threads created suspended ends");
     xbox_NtResumeThread(t, &count);
     check(count == 1, "resuming a thread created without a place reports 1");
-    check(WaitForSingleObject(t, 3000) == WAIT_OBJECT_0 && started == 1, "a thread created without a place starts");
-    if (!started) ResumeThread(t);
-    WaitForSingleObject(t, INFINITE);
+    must_come(t, "a thread created without a place starts");
+    check(started == 1, "... and runs once");
     CloseHandle(t);
     for (i = 0; i < PLACES; i++) {
         if (i) {
             /* (the last ones had no place either: this test's own thread has one) */
             xbox_NtResumeThread(full[i], NULL);
-            if (WaitForSingleObject(full[i], 3000) != WAIT_OBJECT_0) {
-                check(0, "every thread created suspended starts");
-                ResumeThread(full[i]);
-                WaitForSingleObject(full[i], INFINITE);
-            }
+            must_come(full[i], "every thread created suspended starts");
         }
         CloseHandle(full[i]);
     }
@@ -767,15 +825,13 @@ static void time_outs(void)
         s_frozen = title_thread(times_out, NULL, 0);
         ResumeThread(high);
         ResumeThread(s_frozen);
-        WaitForSingleObject(high, 5000);
-        check(s_got_through, "a thread suspended while the device catches up doesn't block the others");
-        if (!s_got_through) ResumeThread(s_frozen);
-        WaitForSingleObject(high, INFINITE);
+        must_come(high, "a thread suspended while the device catches up doesn't block the others");
+        check(s_got_through, "... they get through their wait");
         xbox_KeSetBasePriorityThread(GetCurrentThread(), -2);   /* (so that this resume takes effect at once) */
         xbox_NtResumeThread(s_frozen, NULL);
         xbox_KeSetBasePriorityThread(GetCurrentThread(), 0);
         s_may_end = 1;
-        check(WaitForSingleObject(s_frozen, 5000) == WAIT_OBJECT_0, "... and goes on when it is resumed");
+        must_come(s_frozen, "... and goes on when it is resumed");
         CloseHandle(high);
         CloseHandle(s_frozen);
     }
@@ -823,6 +879,11 @@ int main(int argc, char **argv)
     setenv("RECOMP_KERNEL_LOG_BUDGET", "0", 1);
 #endif
     printf("RecompArch Xbox core: xboxrecomp libraries linked%s\n", get ? "" : " (no input layer)");
+    {
+        HANDLE turns = CreateThread(NULL, 0, counts_turns, NULL, 0, NULL);
+        SetThreadPriority(turns, THREAD_PRIORITY_LOWEST);
+        CloseHandle(turns);
+    }
     guest_priorities();
     /* The seam's test before patch 0040's: it sets the console's memory up (kernel_twin.c, console_memory), as a game's
      * boot does before its threads, and checks the windows at 0x80000000 and 0xF0000000. After order_of_threads (300
