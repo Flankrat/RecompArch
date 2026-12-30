@@ -83,7 +83,9 @@ if ($App -eq 'RecompArch' -and (Test-Path $consoleList)) {
 # the hub's updater (runtime/ui/updater.h): installs a downloaded update while the hub is closed
 $updater = Join-Path $outDir "RecompArch-Updater.exe"
 if ($App -eq 'RecompArch' -and (Test-Path $updater)) { Copy-Item $updater $dist -Force }
-Copy-Item (Join-Path $root "README.md") $dist -Force
+# README.md with the address of this build's source, and licenses\SOURCE.txt
+& py -3 (Join-Path $PSScriptRoot "package_texts.py") --stamp $dist
+if ($LASTEXITCODE -ne 0) { throw "writing README.md and licenses\SOURCE.txt failed" }
 # webcam body tracking (batch 14; cmake/pose.cmake): ONNX Runtime and the MediaPipe pose models in
 # pose\, loaded only when a game's Kinect input is set to Webcam; their licences are in out\licenses
 $pose = Join-Path $outDir "pose"

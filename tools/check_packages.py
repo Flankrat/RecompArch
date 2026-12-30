@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Reads finished release packages whole and says whether one holds a known console key, or source code
-of the build kit that decrypts or handles keys. The packaging scripts run it on what they made; no
-package is published before it passed.
+of the build kit that decrypts or handles keys, or a folder of the computer it was built on, or lacks a
+licence text (tools/package_texts.py). The packaging scripts run it on what they made; no package is
+published before it passed.
 
   python tools/check_packages.py PACKAGE...      a package (zip, apk, tar.xz ...) or a folder
   python tools/check_packages.py --self-test     only tries itself on made-up packages
@@ -43,6 +44,7 @@ TOOLS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOLS)
 sys.path.insert(0, os.path.join(TOOLS, 'tests'))
 import build_game_dll  # noqa: E402
+import package_texts  # noqa: E402
 import stage_build_kit  # noqa: E402
 import test_no_console_keys as known  # noqa: E402
 
@@ -85,6 +87,25 @@ def looks_like_bios(path, size):
     with open(path, 'rb') as f:
         data = f.read()
     return bool(BIOS_LINE.search(data)) or size == BIOS_SIZE and any(data[:4]) and all(data[i + 3] >> 2 in BIOS_KINDS for i in range(0, 64, 4))
+
+
+# a user's folder on Windows, Linux or a Mac, as plain or 16-bit text, also right behind other letters (-isystem/home/x, /mnt/c/Users/x), and the
+# names that say nothing about who built the package: GitHub's machines, and examples in the texts of the tools it brings
+FOLDER = re.compile(rb'(?:[A-Za-z]:[\\/]{1,2}Users|/(?:home|Users))[\\/]{1,2}([A-Za-z0-9][\w.-]*)')
+FOLDER_WIDE = re.compile(rb'(?:[A-Za-z]\0:\0[\\/]\0U\0s\0e\0r\0s\0|/\0(?:h\0o\0m\0e|U\0s\0e\0r\0s)\0)[\\/]\0((?:[\w.-]\0)+)')
+HOST = re.compile(rb'[A-Za-z0-9-]\.[a-z]{2,12}$')   # (in front of it: an address, example.org/home/x)
+NOBODY = {b'runner', b'runneradmin', b'Public', b'user', b'bob', b'kingb', b'Galahad', b'MyUser'}
+
+
+def user_folders(data):
+    """The users whose folders are named in data."""
+    found = {m.group(1) for m in FOLDER.finditer(data) if not HOST.search(data[max(0, m.start() - 16):m.start()])} | {m.group(1).replace(b'\0', b'') for m in FOLDER_WIDE.finditer(data)}
+    return sorted(n.decode('latin-1') for n in found - NOBODY)
+
+
+def blank(path):
+    with open(path, 'rb') as f:
+        return not f.read().strip()
 
 
 class NotRead(Exception):
@@ -183,12 +204,13 @@ def look_python(job):
 
 
 def look_text(job):
-    """The keys written out as text in a file, by their numbers."""
+    """The keys written out as text in a file, by their numbers, the users whose folders it names, and the libraries in it when it is a program."""
     path, start, keys = job
     with open(path, 'rb') as f:
+        binary = f.read(4).startswith(package_texts.BINARY)
         f.seek(start)
         data = f.read(TEXT_STEP + TEXT_OVER)
-    return path, sorted({keys[h] for h in (hashlib.sha256(c).digest() for c in set(known.candidates(data))) if h in keys})
+    return path, sorted({keys[h] for h in (hashlib.sha256(c).digest() for c in set(known.candidates(data))) if h in keys}), user_folders(data), package_texts.inside(data) if binary else []
 
 
 def check(sources, keys, exe, jobs, package=False):
@@ -231,9 +253,32 @@ def check(sources, keys, exe, jobs, package=False):
                 results = pool.imap_unordered(look_python, [(p, at, number) for p in paths for at in range(0, sizes[p], STEP)])
             for hits in results:
                 found += [f'KEY {names[k]}: {name_of[p]} at offset {at:#x} ({form})' for p, k, at, form in hits]
-            for p, ks in pool.imap_unordered(look_text, [(p, at, number) for p in paths for at in range(0, max(sizes[p], 1), TEXT_STEP)], 8):
+            libraries = []
+            for p, ks, users, held in pool.imap_unordered(look_text, [(p, at, number) for p in paths for at in range(0, max(sizes[p], 1), TEXT_STEP)], 8):
                 found += [f'KEY {names[k]}: {name_of[p]}, written out as text' for k in ks]
+                found += [f'FOLDER: {name_of[p]} names the folder of the user {u}' for u in users]
+                libraries += [(library, name_of[p]) for library in held]
+        empty = [name for name, path in zip(listing, paths) if sizes[path] < 4096 and blank(path)]
+        found += [f'TEXT: {text} is missing' for text in package_texts.missing(listing, found=libraries, empty=empty)]
         return sorted(set(found)), len(listing), sum(sizes.values())
+
+
+def folders_and_texts(top):
+    """What the folder of a finished package has of users' folders and lacks of licence texts, without the search for keys (which takes
+    hours without a processor with SHA instructions: tools/package_macos.py)."""
+    found, names, libraries, empty = [], [], [], []
+    for root, _, files in os.walk(top):
+        for path in (os.path.join(root, f) for f in files):
+            if os.path.islink(path):
+                continue
+            names.append(os.path.relpath(path, top).replace(os.sep, '/'))
+            with open(path, 'rb') as f:
+                data = f.read()
+            empty += [] if data.strip() else [names[-1]]
+            found += [f'FOLDER: {names[-1]} names the folder of the user {u}' for u in user_folders(data)]
+            if data.startswith(package_texts.BINARY):
+                libraries += [(library, names[-1]) for library in package_texts.inside(data)]
+    return found + [f'TEXT: {text} is missing' for text in package_texts.missing(names, found=libraries, empty=empty)]
 
 
 # ---- the self-test
@@ -290,6 +335,11 @@ def self_test(exe, jobs, say=print):
     found = check([('test', packed)], keys, exe, jobs)[0]
     missed = [what for what in cases if not any(f.startswith('KEY made up') and f': test!{what}!' in f for f in found)]
     missed += [] if any(f.startswith(f'KEY CODE: test!{code}') for f in found) else ['source code that decrypts']
+    folders = {'w': rb'x C:\Users\Made.Up\src\a.cpp', 'l': b'-I/home/made-up/src', 'i': b'-isystem/home/made-up/src', 'c': b'/mnt/c/Users/made-up/src', 'm': b'\0/Users/made_up/a', 'u': 'C:\\Users\\MadeUp\\a'.encode('utf-16-le')}
+    named = check([('test', zipped({'f.zip': zipped({k: noise(999, k) + v for k, v in folders.items()}), 'RecompArch.exe': b'', 'lib.dll': b'MZ' + noise(999, 'v') + b'OpenSSL 3.0.1 14 Dec 2021'}))], keys, exe, jobs)[0]
+    missed += [f'a user\'s folder: {k}' for k in folders if not any(f.startswith(f'FOLDER: test!f.zip!{k} ') for f in named)]
+    missed += [] if 'TEXT: licenses/zlib-LICENSE.txt is missing' in named else ['a missing licence text']
+    missed += [] if 'TEXT: the licence of OpenSSL, which is in test!lib.dll is missing' in named else ['a library within another']
     # (made up: sixteen times the same instruction, then nothing; and the line in the middle of a larger file)
     bios = b'\1\0\x08\x3c' * 16
     bios += bytes(BIOS_SIZE - len(bios))
@@ -299,7 +349,8 @@ def self_test(exe, jobs, say=print):
     for what in missed:
         say(f'self-test: NOT FOUND: {what}')
     wrong = check([('test', zipped({'i': noise(3000, 'q'), 'j': bytes(BIOS_SIZE), 'm': (b'\x4c\0\0' * 15 + noise(CARD_SIZE, 'p'))[:CARD_SIZE], 'k': noise(BIOS_SIZE - 1, 'k')[:BIOS_SIZE],
-                                       'l': noise(BIOS_SIZE, 'l') + b'System ROM Version \0region' + noise(99, 'n'), 'runtime/cpu/ppc_context.h': b'int y;'}))], keys, exe, jobs)[0]
+                                       'l': noise(BIOS_SIZE, 'l') + b'System ROM Version \0region' + noise(99, 'n'), 'runtime/cpu/ppc_context.h': b'int y;',
+                                       'n': b'C:\\Users\\runneradmin\\a /home/runner/b https://example.org/home/page /home/ C:\\Users\\'}))], keys, exe, jobs)[0]
     if wrong:
         say(f'self-test: found in a package without anything: {wrong}')
     return not missed and not wrong
@@ -331,7 +382,7 @@ def main(argv=None):
                     with open(f, 'rb') as h:
                         sources.append((os.path.basename(p) if f == p else os.path.relpath(f, p).replace('\\', '/'), h.read()))
                 found, n, size = check(sources, known.KEYS, exe, a.jobs, files == [p])
-                print(f'{os.path.basename(p)}: {n} files, {size / 1e6:.0f} MB read: ' + (f'{len(found)} FOUND' if found else 'no console key, no key code'))
+                print(f'{os.path.basename(p)}: {n} files, {size / 1e6:.0f} MB read: ' + (f'{len(found)} FOUND' if found else 'no console key, no key code, no user folder, every licence text'))
                 for f in found:
                     print('  ' + f)
                 sys.stdout.flush()

@@ -649,7 +649,7 @@ def strip_symbols(files, platform):
 # What the Linux Python leaves out (paths inside it, after python/): the Tk GUI toolkit (Tcl/Tk
 # and tkinter), headers and build files (include/, share/, pkgconfig, the config-* folder with
 # a static libpython), Python's own tests and test modules, IDLE, the turtle demo, pip with
-# its installer (ensurepip), venv and pydoc's topic data: the build scripts (tools/*.py) use
+# its installer (ensurepip), venv, pydoc's topic data and _dbm (with Berkeley DB in it): the build scripts (tools/*.py) use
 # none of them. That is about 70 of its 113 MB. (The Windows embeddable package has none of
 # these to begin with.)
 _PY = 'lib/python' + PYTHON_VERSION.rsplit('.', 1)[0]
@@ -659,7 +659,7 @@ PYTHON_SKIP = (
     f'{_PY}/test/', f'{_PY}/idlelib/', f'{_PY}/tkinter/', f'{_PY}/turtledemo/', f'{_PY}/turtle.py',
     f'{_PY}/ensurepip/', f'{_PY}/venv/', f'{_PY}/pydoc_data/', f'{_PY}/__phello__/',
     f'{_PY}/site-packages/pip', f'{_PY}/config-', f'{_PY}/lib-dynload/_tkinter',
-    f'{_PY}/lib-dynload/_test', f'{_PY}/lib-dynload/xxlimited', f'{_PY}/lib-dynload/_xxtestfuzz',
+    f'{_PY}/lib-dynload/_dbm.', f'{_PY}/lib-dynload/_test', f'{_PY}/lib-dynload/xxlimited', f'{_PY}/lib-dynload/_xxtestfuzz',
 )
 
 
@@ -668,6 +668,20 @@ def python_skipped(member):
     in the archive (python/...)."""
     rel = member.split('/', 1)[1] if '/' in member else ''
     return rel.startswith(PYTHON_SKIP) or (rel.startswith('bin/python') and rel.endswith('-config'))
+
+
+def copy_python_parts(lic):
+    """The licences of the libraries built into Python (OpenSSL, libffi ...): its own LICENSE.txt doesn't have them."""
+    shutil.copyfile(os.path.join(REPO, *'data/licenses/python-parts.txt'.split('/')), os.path.join(lic, 'python-parts.txt'))
+
+
+def android_licences(lic, cache):
+    """The licences of the tools in the Android app's build kit, which come from elsewhere (tools/package_android.sh): LLVM's, built
+    without the libraries its own releases have in them, and Python's libraries."""
+    os.makedirs(lic, exist_ok=True)
+    for name in ('LLVM-LICENSE.txt', 'clang-LICENSE.txt', 'lld-LICENSE.txt'):
+        shutil.copyfile(fetch(*LICENSES[name], os.path.join(cache, 'licenses', name)), os.path.join(lic, name))
+    copy_python_parts(lic)
 
 
 def extract_python(archive, dest):
@@ -693,6 +707,8 @@ def extract_python(archive, dest):
             t.extractall(dest, members=kept, filter='tar')
         licence = os.path.join(out, 'lib', f'python{PYTHON_VERSION.rsplit(".", 1)[0]}', 'LICENSE.txt')
     os.makedirs(os.path.join(dest, 'licenses'), exist_ok=True)
+    if not archive.endswith('.zip'):   # (the Windows one's LICENSE.txt has them)
+        copy_python_parts(os.path.join(dest, 'licenses'))
     shutil.copyfile(licence, os.path.join(dest, 'licenses', 'Python-LICENSE.txt'))
     print(f'Python {PYTHON_VERSION}: {out}')
 
@@ -715,7 +731,11 @@ def main():
                          "into the cache's mingw-<pins> folder, and compiler-rt's builtins and llvm-windres into "
                          "the --developer LLVM folder (run --developer first); prints the folder")
     ap.add_argument('--print-mingw-dir', action='store_true', help='print where --mingw puts it and stop')
+    ap.add_argument('--android-licences', metavar='FOLDER', help="only the licences of the tools in the Android app's build kit")
     a = ap.parse_args()
+    if a.android_licences:
+        android_licences(a.android_licences, a.cache)
+        return
     if a.print_mingw_dir:
         print(mingw_dir(a.cache))
         return

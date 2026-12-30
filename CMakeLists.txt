@@ -70,6 +70,8 @@ if(MSVC)
     endif()
 endif()
 
+include(cmake/build_paths.cmake)   # (before anything that is compiled)
+
 # The games: the recipes, recipes/<console>/<game>/recipe.json (tools/recipes.py; the folder
 # name <game> is the game's short name and must be unique). RECOMP_GAMES picks which are built
 # in: empty builds every game into one exe (the installed disc's game ID picks one at run
@@ -2053,7 +2055,7 @@ if(LINUX OR ANDROID OR MACOS)
         CONFIGURE_COMMAND ${VKD3D_ENV} <SOURCE_DIR>/configure ${VKD3D_HOST} --disable-tests --disable-demos
                           --disable-doxygen-doc --enable-static --without-ncurses --without-opengl
                           --without-xcb --with-spirv-tools=no "CC=${VKD3D_CC}" ${VKD3D_TOOLS}
-                          "CFLAGS=-O2 -fPIC -fno-lto${VKD3D_QUIET}"
+                          "CFLAGS=-O2 -fPIC -fno-lto${RECOMP_PATH_FLAGS}${VKD3D_QUIET}"
                           "CPPFLAGS=-I${vulkan_headers_SOURCE_DIR}/include -I${spirv_headers_SOURCE_DIR}/include"
         BUILD_COMMAND ${VKD3D_ENV} ${VKD3D_MAKE} -j8
         INSTALL_COMMAND ""
@@ -3077,6 +3079,15 @@ if(RECOMP_MESEN_LICENSE AND NOT ANDROID)
         COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/data/licenses/magic_enum-LICENSE.txt ${RECOMP_OUT_DIR}/licenses/
         VERBATIM)
 endif()
+# vkd3d-shader's (LGPL-2.1-or-later): its notice and the licence's text, where it is linked into the program (Windows has it as a
+# library beside the program: above)
+if(LINUX OR ANDROID)
+    add_custom_command(TARGET RecompArch POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${RECOMP_OUT_DIR}/licenses
+        COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_BINARY_DIR}/vkd3d-2.1/src/vkd3d_build/LICENSE ${RECOMP_OUT_DIR}/licenses/vkd3d-shader-LICENSE.txt
+        COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_BINARY_DIR}/vkd3d-2.1/src/vkd3d_build/COPYING ${RECOMP_OUT_DIR}/licenses/vkd3d-shader-COPYING.txt
+        VERBATIM)
+endif()
 # libusb's licence (LGPL-2.1), likewise (cmake/libusb.cmake)
 if(RECOMP_LIBUSB_LICENSE)
     add_custom_command(TARGET RecompArch POST_BUILD
@@ -3120,7 +3131,7 @@ add_custom_command(TARGET RecompArch POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory ${RECOMP_OUT_DIR}/licenses
     COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/data/licenses/nod-crates.txt ${RECOMP_OUT_DIR}/licenses/nod-crates.txt
     COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/data/licenses/ps3-libsce.txt ${CMAKE_SOURCE_DIR}/data/licenses/vita-decrypt.txt
-            ${CMAKE_SOURCE_DIR}/data/licenses/psp-decrypt.txt ${RECOMP_OUT_DIR}/licenses/
+            ${CMAKE_SOURCE_DIR}/data/licenses/psp-decrypt.txt ${CMAKE_SOURCE_DIR}/data/licenses/small-parts.txt ${RECOMP_OUT_DIR}/licenses/
     VERBATIM)
 # a built-in game's options under their own licence (recipes/<console>/<game>/options/LICENSE,
 # e.g. Melee's Slippi codes, GPL-3.0): shipped next to the others as <game>-options-LICENSE.txt
