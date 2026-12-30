@@ -6,6 +6,11 @@ same way as one with a recipe. What it misses still runs: in the interpreter, un
 is compiled (`docs/fully-native.md`). So a miss costs speed and a wrong find costs a little too,
 but neither makes a game play wrong.
 
+A function cut in two by mistake goes on in its second half with a jump, so it does what it did
+before. For that a jump backwards into another function lets a waiting interrupt in, as one inside
+a function does (`tools/recomp.py` `_jump_to_function_address`): a loop can be spread over two
+functions, and one that waits for what an interrupt handler writes would never end otherwise.
+
 ## Main program
 
 `BoundaryAnalysis` cuts the code by what is certain: a function starts where a call goes, and ends

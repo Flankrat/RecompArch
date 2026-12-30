@@ -676,6 +676,8 @@ the module (addresses of the module's own data, calls into other modules) read t
 from memory while they run, and the module's own code addresses add where it really is. The
 program finds each module in the OS's module list, checks its code (the hash leaves out the
 words the linker fills in) and uses the recompiled code, or the interpreter if it differs.
+It checks again each time the game links a module there, uses the recompiled code only while the
+module is in that list, and interprets a second copy linked at the same time.
 No memory dump, no addresses to write down. `"relocatable_modules"` in `recipe.json` can
 limit it to some install folders (`["files/module"]`) or turn it off (`false`).
 
