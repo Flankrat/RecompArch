@@ -39,6 +39,7 @@
 #include "kernel/threads.h"
 #include "notices.h"
 #include "platform/save_gate.h"
+#include "platform/save_file.h"
 #include "region.h"
 #include "../test_harness/test_harness.h"
 
@@ -90,11 +91,23 @@ static bool s_mayEnd = false;
     printf("FAILED: the program would end here (%d)\n", code);
     std::exit(1);
 }
+// (there: the hub is asked, and a minute of the console's time goes by before it ends the program)
+static bool s_hub = false;
+static int s_hubAsked = 0;
+extern void (*s_whenAsked)();
+bool HubLink_AskRestart()
+{
+    if (!s_hub) return false;
+    s_hubAsked++;
+    s_whenAsked();
+    return true;
+}
 [[noreturn]] void Platform_Restart(bool, bool)
 {
-    if (s_mayEnd) throw ProgramEnds{ true };
+    if (s_mayEnd && !s_hubAsked) throw ProgramEnds{ true };   // (asked, the hub starts the game, and nobody else)
     printf("FAILED: the program would restart here\n");
-    std::exit(1);
+    fflush(stdout);
+    std::_Exit(1);   // (at once: other threads of the test are waiting, and exit would wait for them)
 }
 // devices other units make (not checked here). /dev/net/kd/request is a device that counts its
 // ioctlv calls and answers 0, so a test can see whether the framework let a request through.
@@ -178,6 +191,7 @@ bool Disc_ReadRaw(uint64_t, uint32_t len, uint8_t* out)
 
 // ---- a made-up timebase and scheduler: events run in time order when the test advances time
 static uint64_t s_now = 1'000'000;
+void (*s_whenAsked)() = [] { s_now += 60ull * TB_FREQ; };
 uint64_t Timebase_Now() { return s_now; }
 static std::atomic<uint32_t> s_speed{ 100 };
 uint32_t Timebase_Speed() { return s_speed; }
@@ -800,13 +814,55 @@ static void FinishSavesTests(const fs::path& nand)
         }
         CHECK(ReadHostFile(nand / "shared2" / "stop" / "save") == (restarts ? "HALF!?hole" : "HALF!whole"));
     }
-    s_mayEnd = false;
-    CHECK(ends == 2 && game->Close(open) == FS::ResultCode::Success);
+    // with a hub it is the hub that starts the game again, on Windows (Linux: this process becomes the new one)
+    // Until the program is ended the game's thread goes on writing: here a file that another program blocks at the reset, and no longer
+    // a minute after it
+    CHECK(game->WriteBytesToFile(open, (const u8*)"+", 1).has_value());
+    s_hub = true;
+#ifdef _WIN32
+    static fs::path s_save;
+    static std::string s_atTheReset;
+    s_save = nand / "shared2" / "stop" / "save";
+    g_saveFileFailRename = [](const fs::path&, const fs::path& to) -> bool {
+        if (to.filename() != "save") return false;
+        if (s_hubAsked) throw ProgramEnds{ true };   // (the hub ends the program while it writes)
+        return true;
+    };
+    const auto later = s_whenAsked;
+    s_whenAsked = [] {
+        s_atTheReset = ReadHostFile(s_save);
+        s_now += 60ull * TB_FREQ;
+    };
+    std::atomic<bool> ended{ false };
+    std::thread watch([&] {
+        for (int i = 0; i < 6000 && !ended; i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        if (ended) return;
+        printf("FAILED: nothing is written while the game waits for its hub\n");
+        fflush(stdout);
+        std::_Exit(1);
+    });
+#endif
+    try { IOS_HotReset(); }
+    catch (const ProgramEnds& e) { ends += e.restarts; }
+#ifdef _WIN32
+    ended = true;
+    watch.join();
+    g_saveFileFailRename = nullptr;
+    s_whenAsked = later;
+    CHECK(s_hubAsked == 1 && s_atTheReset == "HALF!?hole");
+    pass(1000);   // (the test goes on, and the file isn't blocked any more)
+#else
+    CHECK(s_hubAsked == 0);
+#endif
+    CHECK(ReadHostFile(nand / "shared2" / "stop" / "save") == "HALF!?+ole");
+    s_hub = s_mayEnd = false;
+    s_hubAsked = 0;
+    CHECK(ends == 3 && game->Close(open) == FS::ResultCode::Success);
 
     // a game that hangs in the middle: given up after the limit, the old file stays
     CHECK(game->Delete(0, 0, "/shared2/stop/save") == FS::ResultCode::Success);
     CHECK(!IOS_FinishNandSaves(20));
-    CHECK(ReadHostFile(nand / "shared2" / "stop" / "save") == "HALF!?hole");
+    CHECK(ReadHostFile(nand / "shared2" / "stop" / "save") == "HALF!?+ole");
     CHECK(LogContains("still saving after 20 ms"));
 }
 

@@ -281,6 +281,12 @@ void HubLink_Ended(bool stopped)
     if (s_started) Platform_ParentSend(stopped ? "@@hub state ended" : "@@hub state gave-up");
 }
 
+bool HubLink_AskRestart()
+{
+    if (s_started) Platform_ParentSend("@@hub reset-failed");
+    return s_started;
+}
+
 void HubLink_Start()
 {
     s_started = true;

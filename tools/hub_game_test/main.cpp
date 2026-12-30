@@ -287,6 +287,16 @@ int main()
     End();
     CHECK(s_started == started + 1);
 
+    std::printf("a game that the player has ended in the game itself, and that resets at that moment: it stays ended\n");
+    started = s_started;
+    s_said.push_back("@@hub state ending");
+    s_said.push_back("@@hub reset-failed");
+    HubGame_Poll();
+    CHECK(HubGame_Ending() && !HubGame_StartsAgain());
+    End();
+    CHECK(s_started == started && !HubGame_Running());
+    Start();
+
     std::printf("a reset in place that fails after Stop: the game stays ended, and a hub that closes can go\n");
     s_said.push_back("@@hub reset-in-place 1");
     HubGame_Poll();

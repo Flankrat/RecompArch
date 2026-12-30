@@ -20,8 +20,10 @@
 #include "../test_harness/second_self.h"
 #include "../test_harness/end_asked.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <functional>
 #include <thread>
 #ifndef _WIN32
@@ -236,6 +238,15 @@ static int Talk()
     return 0;
 }
 
+// A game that wants to start anew: it asks the hub, if it has one
+static int Asks()
+{
+    const bool without = HubLink_AskRestart();
+    HubLink_Start();
+    const bool with = HubLink_AskRestart();
+    std::_Exit(!without && with ? 0 : 1);
+}
+
 int main(int argc, char** argv)
 {
     Platform_Init(argc, argv);
@@ -247,6 +258,7 @@ int main(int argc, char** argv)
     if (role == "--hub-deaf") return Hub("--loud", false, true);
     if (role.starts_with("--hub-")) return Hub(("--" + role.substr(6)).c_str(), true);
     if (role == "--talk") return Talk();
+    if (role == "--asks") return Asks();
     if (role == "--quick") return 0;
 #ifndef _WIN32
     if (role == "--crash") return Crash();
@@ -347,6 +359,19 @@ int main(int argc, char** argv)
         take(rest);
         CHECK(code == 0 && lines == 4);
         CHECK(words == std::vector<std::string>{ "@@hub state running" });
+    }
+    else CHECK(!"it starts");
+    std::printf("a game that wants to start anew asks its hub, once it has one\n");
+    if (PlatformChild* game = Platform_StartChildPiped(Platform_ExePath(), { "--asks" }, root, error))
+    {
+        std::vector<std::string> said, rest;
+        int code = -1;
+        CHECK(Wait([&] {
+            for (const std::string& l : Platform_ChildLines(game)) said.push_back(l);
+            return Platform_ChildDone(game, code, &rest);
+        }));
+        said.insert(said.end(), rest.begin(), rest.end());
+        CHECK(code == 0 && std::count(said.begin(), said.end(), "@@hub reset-failed") == 1);   // (the words ui/hub_game.cpp knows)
     }
     else CHECK(!"it starts");
     CHECK(!Platform_ParentGone());   // (this program itself has no hub, and wasn't asked for its lines)
