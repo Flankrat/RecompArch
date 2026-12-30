@@ -94,6 +94,11 @@ class CheckPackagesTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn('self-test FAILED', said)
 
+    def test_an_empty_licence_text_is_none(self):
+        for text, bad in ((b'the licence', False), (b'', True), (b' \r\n', True)):
+            code, said = self.main(self.package('p.zip', cp.zipped({'RecompArch.exe': b'x', 'licenses/zlib-LICENSE.txt': text})))
+            self.assertEqual('licenses/zlib-LICENSE.txt is missing' in said, bad, said)
+
     def test_source_that_decrypts(self):
         files = {'app/runtime/install/npdrm.cpp': True, 'app/cores/xbox/host/x_decrypt.c': True, 'app/runtime/cpu/ppc_context.h': False,
                  'app/cores/xbox/xboxrecomp/src/kernel/crypto.c': False, 'app/tools/game_icon.py': False}

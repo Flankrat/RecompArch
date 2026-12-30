@@ -164,6 +164,8 @@ NO_TEXT = {
     'PSL1GHT': 'its notice is in tools/ps3/import_names.txt, the only file with something of it',
     'envytools': 'numbers only, no code',
     'Mesa': 'facts only, no code',
+    'Synergistic Processor Unit': 'documents, nothing copied',
+    'spu_mfcio.h': 'numbers only, no code; a test program is compiled with it, which is in no package',
     'Android NDK': "with the Xbox 360's build kit, which the app doesn't have yet (tools/package_android.sh -x)",
 }
 
@@ -187,14 +189,14 @@ def inside(data):
     return [name for name, words, _ in INSIDE if words.search(data)]
 
 
-def missing(names, platform=None, found=()):
+def missing(names, platform=None, found=(), empty=()):
     """What a package with these files lacks (names as check_packages.py has them: / and ! between folders and archives). found: what
-    inside() said of its programs and libraries, as (name of the library, file)."""
+    inside() said of its programs and libraries, as (name of the library, file). empty: files with nothing in them, which are no texts."""
     platform = platform or platform_of(names)
     if not platform:
         return []
     # (the package's own licenses folder is the one highest up: a toolkit in it has one too)
-    paths = ['/' + n.replace('!', '/') for n in names]
+    paths = ['/' + n.replace('!', '/') for n in names if n not in empty]
     top = min((p[:p.index('/licenses/') + 10] for p in paths if '/licenses/' in p), key=lambda t: t.count('/'), default=None)
     have = {p[len(top):] for p in paths if p.startswith(top)} if top else set()
     lack = []

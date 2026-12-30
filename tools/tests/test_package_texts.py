@@ -147,6 +147,9 @@ class PackageTextsTest(unittest.TestCase):
             with open(os.path.join(resources, 'python', 'x'), 'wb') as f:
                 f.write(b'\xcf\xfa\xed\xfe OpenSSL 3.5.9 29 Sep 2026\0/Users/jane/a')
             found = cp.folders_and_texts(os.path.join(tmp, 'RecompArch.app'))
+            with open(os.path.join(resources, 'licenses', 'python-parts.txt'), 'wb') as f:
+                f.write(b' \n')   # (a text with nothing in it is none)
+            self.assertEqual(cp.folders_and_texts(os.path.join(tmp, 'RecompArch.app')), found)
             self.assertEqual(found[0], 'FOLDER: Contents/Resources/python/x names the folder of the user jane')
             self.assertEqual(found[1:], ['TEXT: licenses/python-parts.txt is missing',
                                          'TEXT: the licence of OpenSSL, which is in Contents/Resources/python/x is missing'])
@@ -155,7 +158,8 @@ class PackageTextsTest(unittest.TestCase):
         self.assertNotIn('CMAKE_SOURCE_DIR', read('cmake', 'app_info.h.in'))   # (a program would hold it)
         for name in ('package_all.ps1', 'package_linux_hub.sh', 'package_android.sh'):
             self.assertIn('-DRECOMP_SHORT_PATHS=ON', read('tools', name), name)
-        for data, users in ((rb'C:\Users\Jane\a.cpp', ['Jane']), (b'x="/home/jane-doe/a"', ['jane-doe']), (b'-L/Users/j.d/lib', ['j.d']),
+        for data, users in ((rb'C:\Users\Jane\a.cpp', ['Jane']), (b'x="/home/jane-doe/a"', ['jane-doe']), (b'-L/Users/j.d/lib', ['j.d']), (b'/mnt/c/Users/jane/a', ['jane']), (b'/c/Users/jane/a', ['jane']),
+                            (b'-isystem/home/jane/a', ['jane']), ('/mnt/c/Users/jane/a'.encode('utf-16-le'), ['jane']),
                             (r'D:\\Users\\Jane\\a'.encode('utf-16-le'), []), (r'D:\Users\Jane\a'.encode('utf-16-le'), ['Jane']), ('/home/jane/a'.encode('utf-16-le'), ['jane']),
                             (b'C:/Users/runneradmin/a /home/runner/a https://example.org/home/page /home/<name>/ %USERPROFILE%', [])):
             self.assertEqual(cp.user_folders(data), users, data)
