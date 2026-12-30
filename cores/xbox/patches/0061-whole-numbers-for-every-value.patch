@@ -31,19 +31,20 @@ index 0113446..078651c 100644
          /* Both portions read before either writes (psh.c emits all the
           * arithmetic, then the assignments). */
 diff --git a/src/kernel/nv2a_fill_rows.h b/src/kernel/nv2a_fill_rows.h
-index e509034..b21bcf2 100644
+index e509034..f18e9cf 100644
 --- a/src/kernel/nv2a_fill_rows.h
 +++ b/src/kernel/nv2a_fill_rows.h
-@@ -49,6 +49,8 @@
+@@ -49,6 +49,9 @@
  #define fill_stencil_ops FILL_FN(fill_stencil_ops)
  #define fill_rows        FILL_FN(fill_rows)
  #define FillHalves       FILL_FN(FillHalves)
 +#define FillWhole        FILL_FN(FillWhole)
++#define reach8           FILL_FN(reach8)
 +#define texel8           FILL_FN(texel8)
  #define FI static inline __attribute__((always_inline))
  
  FI F8 f8(float x) { return (F8){x, x, x, x, x, x, x, x}; }
-@@ -58,12 +60,30 @@ FI F8 sel(I8 m, F8 a, F8 b) { return (F8)(((I8)a & m) | ((I8)b & ~m)); }
+@@ -58,12 +61,30 @@ FI F8 sel(I8 m, F8 a, F8 b) { return (F8)(((I8)a & m) | ((I8)b & ~m)); }
  FI U8 selu(I8 m, U8 a, U8 b) { return (a & (U8)m) | (b & ~(U8)m); }
  FI F8 load8(const float *p) { F8 v; memcpy(&v, p, sizeof v); return v; }
  FI U8 load8u(const uint32_t *p) { U8 v; memcpy(&v, p, sizeof v); return v; }
@@ -77,28 +78,31 @@ index e509034..b21bcf2 100644
  /* x < lo ? lo : x, and x > hi ? hi : x; NaN stays NaN, as in clampf. */
  #if defined(FILL_AVX2)
  FI F8 at_least(F8 x, float lo) { return (F8)_mm256_max_ps(_mm256_set1_ps(lo), (__m256)x); }
-@@ -101,6 +121,8 @@ FI int bits8(I8 m)
+@@ -101,6 +122,9 @@ FI int bits8(I8 m)
  }
  #endif
  FI F8 clamp8(F8 x, float lo, float hi) { return at_most(at_least(x, lo), hi); }
-+/* nv2a_texel for eight; x is whole. */
-+FI I8 texel8(F8 x) { return toi(clamp8(x, -NV2A_FAR_TEXEL, NV2A_FAR_TEXEL)); }
++/* nv2a_reach and nv2a_texel for eight; for texel8 x is whole. */
++FI F8 reach8(F8 x) { return clamp8(x, -NV2A_FAR_TEXEL, NV2A_FAR_TEXEL); }
++FI I8 texel8(F8 x) { return toi(reach8(x)); }
  FI I8 mask8(int bits)
  {
      I8 b = {1, 2, 4, 8, 16, 32, 64, 128};
-@@ -330,8 +352,9 @@ static void fill_sample(int st, uint32_t face, FillBlock *cache, int bits, F8 u,
+@@ -329,9 +353,10 @@ static void fill_sample(int st, uint32_t face, FillBlock *cache, int bits, F8 u,
+     }
      if (t->tent) {
          F8 wu, wv, ru, rv;
-         u = u - f8(0.5f); v = v - f8(0.5f);
+-        u = u - f8(0.5f); v = v - f8(0.5f);
 -        iu = toi(floor8(u)); iv = toi(floor8(v));
 -        wu = u - tof(iu); wv = v - tof(iv);
++        u = reach8(u - f8(0.5f)); v = reach8(v - f8(0.5f));
 +        ru = floor8(u); rv = floor8(v);
-+        iu = texel8(ru); iv = texel8(rv);
++        iu = toi(ru); iv = toi(rv);
 +        wu = u - ru; wv = v - rv;
          ru = f8(1.0f) - wu; rv = f8(1.0f) - wv;
          fill_fetch(st, face, cache, bits, iu, iv, 1, px);
          memcpy(p, px, sizeof p);
-@@ -340,7 +363,7 @@ static void fill_sample(int st, uint32_t face, FillBlock *cache, int bits, F8 u,
+@@ -340,7 +365,7 @@ static void fill_sample(int st, uint32_t face, FillBlock *cache, int bits, F8 u,
                     + (channel(p[2], sh[k]) * ru + channel(p[3], sh[k]) * wu) * wv;
          return;
      }
@@ -107,17 +111,18 @@ index e509034..b21bcf2 100644
      memcpy(p, px, sizeof p);
      for (k = from; k < to; k++)
          out[k] = channel(p[0], sh[k]);
-@@ -991,6 +1014,8 @@ static void fill_rows(const XfTri *T, int y0, int y1, XfCount *cnt, FillThread *
+@@ -991,6 +1016,9 @@ static void fill_rows(const XfTri *T, int y0, int y1, XfCount *cnt, FillThread *
  #undef fill_stencil_ops
  #undef fill_rows
  #undef FillHalves
 +#undef FillWhole
++#undef reach8
 +#undef texel8
  #undef FI
  #undef FILL_FN
  #undef FILL_CAT
 diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
-index 86cc45f..d403ad5 100644
+index 86cc45f..f470d2e 100644
 --- a/src/kernel/nv2a_pb_exec.c
 +++ b/src/kernel/nv2a_pb_exec.c
 @@ -44,6 +44,7 @@
@@ -128,13 +133,15 @@ index 86cc45f..d403ad5 100644
  #include "nv2a_backend.h"
  #if defined(_WIN32)
  #include <windows.h>
-@@ -1777,9 +1778,10 @@ static int bilinear_accum(float su, float sv, uint32_t acc[4])
+@@ -1776,10 +1777,11 @@ static void tex_filter_config(int *bilinear, int *aniso)
+ static int bilinear_accum(float su, float sv, uint32_t acc[4])
  {
      const Texture *t = &s_gpu.texs[0];
-     float fx = su - 0.5f, fy = sv - 0.5f;
+-    float fx = su - 0.5f, fy = sv - 0.5f;
 -    int32_t x0 = (int32_t)floorf(fx), y0 = (int32_t)floorf(fy);
 -    uint32_t wx = (uint32_t)((fx - (float)x0) * 256.0f);
 -    uint32_t wy = (uint32_t)((fy - (float)y0) * 256.0f);
++    float fx = nv2a_reach(su - 0.5f), fy = nv2a_reach(sv - 0.5f);
 +    float lx = floorf(fx), ly = floorf(fy);
 +    int32_t x0 = nv2a_texel(lx), y0 = nv2a_texel(ly);
 +    uint32_t wx = (uint32_t)nv2a_whole((fx - lx) * 256.0f);     /* (NaN: 255, by the lines below) */
@@ -183,11 +190,13 @@ index 86cc45f..d403ad5 100644
      }
      return (b[3] << 24) | (b[0] << 16) | (b[1] << 8) | b[2];
  }
-@@ -2705,10 +2709,11 @@ static void rc_tent(const Texture *t, uint32_t face, float u, float v,
+@@ -2704,11 +2708,12 @@ static void rc_tent(const Texture *t, uint32_t face, float u, float v,
+                     float out[4])
  {
      uint32_t texel;
-     float fu = u - 0.5f, fv = v - 0.5f, wu, wv, c[4][4];
+-    float fu = u - 0.5f, fv = v - 0.5f, wu, wv, c[4][4];
 -    int32_t iu = (int32_t)floorf(fu), iv = (int32_t)floorf(fv), k, j;
++    float fu = nv2a_reach(u - 0.5f), fv = nv2a_reach(v - 0.5f), wu, wv, c[4][4];
 +    float lu = floorf(fu), lv = floorf(fv);
 +    int32_t iu = nv2a_texel(lu), iv = nv2a_texel(lv), k, j;
  
@@ -283,10 +292,10 @@ index bf82283..26b6d62 100644
      return r;
 diff --git a/src/kernel/nv2a_whole.h b/src/kernel/nv2a_whole.h
 new file mode 100755
-index 0000000..2ec0d93
+index 0000000..1a42fa8
 --- /dev/null
 +++ b/src/kernel/nv2a_whole.h
-@@ -0,0 +1,42 @@
+@@ -0,0 +1,47 @@
 +/* SPDX-License-Identifier: MIT */
 +/**
 + * Whole numbers from floating-point ones, for the software renderer (RecompArch).
@@ -310,16 +319,21 @@ index 0000000..2ec0d93
 +    return f >= -2147483648.0f && f < 2147483648.0f ? (int32_t)f : INT32_MIN;
 +}
 +
-+/* A texel's coordinate, rounded down already (`f` is whole). One far outside
-+ * the image is still on its side of it: with clamping the edge there is read,
-+ * as Direct3D and OpenGL describe it, not the other edge. 2^30 is a multiple of
-+ * every size, and leaves room for the neighbour. NaN: as above. */
++/* A texture coordinate far outside the image is still on its side of it: with
++ * clamping the edge there is read, as Direct3D and OpenGL describe it, not the
++ * other edge. 2^30 is a multiple of every size, and leaves room for the
++ * neighbour. A filter does this before it takes the fraction: infinity less
++ * infinity is no number. NaN stays NaN. */
 +#define NV2A_FAR_TEXEL 1073741824.0f
++static inline float nv2a_reach(float f)
++{
++    return f > NV2A_FAR_TEXEL ? NV2A_FAR_TEXEL : (f < -NV2A_FAR_TEXEL ? -NV2A_FAR_TEXEL : f);
++}
++
++/* The texel's number, rounded down already (`f` is whole). NaN: as nv2a_whole. */
 +static inline int32_t nv2a_texel(float f)
 +{
-+    if (f > NV2A_FAR_TEXEL) f = NV2A_FAR_TEXEL;
-+    if (f < -NV2A_FAR_TEXEL) f = -NV2A_FAR_TEXEL;
-+    return nv2a_whole(f);
++    return nv2a_whole(nv2a_reach(f));
 +}
 +
 +/* 0 to 1 as 0 to 255, rounded down; outside of it the nearer end, NaN 0. */

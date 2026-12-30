@@ -284,7 +284,7 @@ static uint32_t odd_numbers(void)
     static const int32_t whole[] = {INT32_MIN, INT32_MIN, INT32_MIN, INT32_MIN, INT32_MIN, 2147483520, INT32_MIN, INT32_MIN, INT32_MIN, INT32_MIN, 254, 0};
     static const int32_t texel[] = {INT32_MIN, 1 << 30, -(1 << 30), 1 << 30, 1 << 30, 1 << 30, -(1 << 30), -(1 << 30), 1 << 30, -(1 << 30), 254, 0};
     static const uint32_t byte[] = {0, 255, 0, 255, 255, 255, 0, 0, 255, 0, 255, 0};
-    static const float far_off[] = {1e6f, 1e12f, 3e38f};
+    static const float far_off[] = {1e6f, 1e12f, 3e38f, INFINITY};
     uint32_t i, k, bad = 0;
     Texture *t = &s_gpu.texs[0];
     for (i = 0; i < sizeof f / sizeof f[0]; i++) {
@@ -298,7 +298,7 @@ static uint32_t odd_numbers(void)
     t->valid = 1; t->offset = 65536; t->width = t->height = 16; t->pitch = 64; t->color = 0x12; t->levels = 1;
     t->addr_u = t->addr_v = 3;                      /* (clamp to the edge) */
     for (i = 0; i < 16 * 16; i++) { uint32_t c = 0xFF000000u | (i & 15) << 4 | (i >> 4) << 12; memcpy(s_ram + 65536 + i * 4, &c, 4); }
-    for (i = 0; i < 3; i++) for (k = 0; k < 2; k++) {
+    for (i = 0; i < sizeof far_off / sizeof far_off[0]; i++) for (k = 0; k < 2; k++) {
         float at = k ? -far_off[i] : far_off[i], out[4];
         const float want = k ? 0.0f : 240.0f / 255.0f;
         rc_tent(t, 0, at, at, out);
