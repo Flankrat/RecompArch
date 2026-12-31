@@ -164,7 +164,8 @@ class _Result:
         d['entry'], d['thumb'] = entry, thumb
         addresses = self.list()
         d['lazy_code'] = LazyCode(addresses, self.some(len(addresses)), thumb, made)
-        for name in ('labels', 'links', 'unknown', 'literals', 'data', 'made', 'lost', 'pads', 'doors', 'far', 'backs'):
+        for name in ('labels', 'links', 'unknown', 'literals', 'data',
+                     'made', 'lost', 'pads', 'doors', 'far', 'backs'):
             d[name] = set(self.list())
         for name in ('calls', 'tails', 'falls'):
             d[name] = {a: _key(k) for a, k in self.dict()}
