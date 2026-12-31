@@ -46,7 +46,8 @@ ANDROID_TARGET = 'aarch64-unknown-linux-android28'
 # the Python files whose work the program does, or that say what it works on. It holds their hashes and isn't used once one changed
 # (tools/blood_run.py)
 REFERENCES = ('analyze.py', 'blood_*.py', 'cafe_recomp.py', 'code_shape.py', 'dol.py', 'native_layers.py', 'ppc.py', 'ppc_isa.py', 'recomp.py',
-              'saturn_sh2.py', 'sdk_find.py', 'sdk_libs.py', 'arm/*.py', 'dreamcast/program.py', 'mips/*.py', 'ps3/ppu*.py', 'superh/*.py')
+              'saturn_sh2.py', 'sdk_find.py', 'sdk_libs.py', 'arm/*.py', 'dreamcast/program.py', 'mips/*.py', 'ps3/ppu*.py', 'superh/*.py',
+              '../runtime/ps3/ppu/ppu_isa.inc')     # (the table that ps3/ppu_isa.py reads)
 MADE_FOR = os.path.join(SOURCE, 'made_for.blood')     # (written here for every build, not kept in the repository)
 
 
@@ -125,6 +126,8 @@ def build(platform, out, cache, ndk=None):
     for name, sub in (('BLOOD_CACHE_DIR', 'store'), ('BLOOD_PKG_CACHE', 'packages')):
         env[name] = os.path.join(kept, sub)
         os.makedirs(env[name], mode=0o700, exist_ok=True)
+    if hasattr(os, 'getuid') and os.stat(kept).st_uid != os.getuid():
+        sys.exit(f'build_lifter: {kept} belongs to somebody else: give another folder with --cache')
     if host != 'windows':
         env['BLOOD_STD_STORE'] = os.path.join(folder, 'std-store')
     if platform == 'android':

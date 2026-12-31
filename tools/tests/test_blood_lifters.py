@@ -90,6 +90,11 @@ class LifterTest(unittest.TestCase):
             self.assertIn('tools/mips/semantics.py changed since it was made', used().stderr)
             self.assertNotEqual(used(RECOMP_BLOOD='check').returncode, 0)
 
+    def test_the_program_knows_every_file_its_result_depends_on(self):
+        names = {word.partition(':')[2] for word in build_lifter.made_for().split()}
+        self.assertLessEqual({'recomp.py', 'arm/isa.py', 'ps3/ppu_isa.py', '../runtime/ps3/ppu/ppu_isa.inc', 'blood_run.py'}, names)
+        self.assertTrue(all(len(build_lifter.glob.glob(os.path.join(TOOLS, *p.split('/')))) for p in build_lifter.REFERENCES))
+
     def test_a_result_that_was_cut_off_is_noticed(self):
         with mock.patch.dict(os.environ, RECOMP_BLOOD='1', RECOMP_BLOOD_EXE=PROGRAM):
             dol, funcs = small_program(), [{'start': 0x80003100, 'end': 0x80003110}]
