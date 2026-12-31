@@ -80,6 +80,10 @@ class Code:
     def __len__(self):
         return len(self.insns[False]) + len(self.insns[True])
 
+    def counts(self):
+        """How many ARM and Thumb instructions"""
+        return len(self.insns[False]), len(self.insns[True])
+
     def at(self, address, thumb):
         if address & (1 if thumb else 3):
             return None

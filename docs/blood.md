@@ -16,6 +16,7 @@ results end with their length, so one that was cut off is never taken.
 | PlayStation 3: finding the functions and writing them | `tools/ps3/ppu_translate.py` | `tools/blood/ps3/` | `tools/blood_ps3.py` |
 | PlayStation, PlayStation 2, PSP: finding the functions and writing them; Nintendo 64: finding them (its writer stays in Python) | `tools/mips/` | `tools/blood/mips/` | `tools/blood_mips.py` |
 | Game Boy Advance, DS, 3DS, Vita: finding the functions and writing them | `tools/arm/` | `tools/blood/arm/` | `tools/blood_arm.py` |
+| Game Boy Advance: the whole cartridge in one run, from its bytes to its files | `tools/gameboy/gba_recomp.py`, `tools/arm/` | `tools/blood/arm/cartridge.blood` | `tools/blood_gba.py` |
 | GameCube, Wii: recognising the console's own library (who refers to whom, fingerprints, exact shapes) | `tools/native_layers.py`, `tools/sdk_find.py`, `tools/sdk_libs.py` | `tools/blood/library.blood` | `tools/blood_library.py` |
 
 Not in Blood, so as slow as before: the vector units of the PlayStation 2, the DSP programs, and the consoles whose games are small
