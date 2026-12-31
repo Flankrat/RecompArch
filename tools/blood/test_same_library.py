@@ -87,11 +87,14 @@ def random_program(rng):
         if e - s >= 12 and rng.random() < .5:
             tail = rng.choice(([0x4E800020], [0x4E800420, 0x4E800020], [18 << 26 | 8, 0x4E800020], [18 << 26 | 9, 0x4E800020], [0x4C000064, 0x60000000], [18 << 26 | 8], [0x60000000]))
             words[(e - base) // 4 - len(tail):(e - base) // 4] = tail
-    if rng.random() < .5 and len(starts) > 3:       # two functions with the same code
+    if rng.random() < .7 and len(starts) > 3:       # two functions with the same code
         a, b = rng.sample(range(len(starts)), 2)
         n = min(ends[a] - starts[a], ends[b] - starts[b]) // 4
         i, j = (starts[a] - base) // 4, (starts[b] - base) // 4
         words[j:j + n] = words[i:i + n]
+        calls = [k for k in range(j, j + n) if words[k] & 0xFC000003 == 0x48000001]
+        if calls and rng.random() < .7:         # ... but for a call that is a jump there
+            words[rng.choice(calls)] ^= rng.choice((1, 2))
     data = [rng.choice((near(), near(), starts[0], 0, rng.getrandbits(32), near() + 1)) for _ in range(rng.randrange(60))]
     raw = struct.pack(f'>{len(words)}I', *words)
     cut = 4 * rng.randrange(len(words) + 1) if rng.random() < .2 else 0         # (code in two sections that touch)
