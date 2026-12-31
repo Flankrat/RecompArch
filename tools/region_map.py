@@ -17,7 +17,9 @@ The analysis must have written out/<ID>/functions.json for both DOLs.
 """
 import bisect
 import difflib
+import hashlib
 import json
+import struct
 import os
 import sys
 
@@ -275,6 +277,25 @@ class RegionMap:
         if addr < 0x80004000:   # (low memory holds the OS globals, which main.dol does not contain)
             return addr
         return self.map_data(addr)
+
+
+def kinds_of(dol, funcs, fewest=8):
+    """{code but for what may be an address (norm): [starts of the functions with it]}. Two of a kind can be made of different
+    numbers all the same: what they share is only that one text can serve both (tools/recomp.py Generator.merge). fewest: words;
+    a shorter function saves nothing."""
+    kinds = {}
+    for start, end in funcs:
+        if end - start >= 4 * fewest:
+            code = _masked_words(dol, start, end)
+            if None not in code:
+                kinds.setdefault(hashlib.sha1(struct.pack(f'>{len(code)}I', *code)).digest(), []).append(start)
+    return kinds
+
+
+def same_functions(ours, theirs):
+    """{function start: start in the other program} from two kinds_of(): the first with the first of its kind and so on,
+    where both have as many of a kind."""
+    return {x: y for code, starts in ours.items() if len(theirs.get(code, ())) == len(starts) for x, y in zip(starts, theirs[code])}
 
 
 def shift_order(shifts):
